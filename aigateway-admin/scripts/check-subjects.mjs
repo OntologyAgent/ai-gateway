@@ -76,6 +76,8 @@ const cleanFixtures = () => {
     KEYS_DB,
     "DELETE FROM virtual_keys WHERE id IN (" + quoted(KEY_IDS) + ");" +
       "DELETE FROM subjects WHERE id IN (" + quoted(SUBJ_IDS) + ");" +
+      "DELETE FROM organization_memberships WHERE user_id IN (" + quoted(SUBJ_IDS) + ");" +
+      "DELETE FROM users WHERE id IN (" + quoted(SUBJ_IDS) + ");" +
       "DELETE FROM organizations WHERE id IN (" + quoted(ORG_IDS) + ");"
   );
 };
@@ -97,9 +99,13 @@ try {
       "INSERT INTO organizations (id, tenant_id, kind, enabled) VALUES ('" + ORG_T2 + "', 't2', 'external', 1);" +
       "INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES ('" + SUBJ + "', 't1', 'person', '" + ORG + "', 1);" +
       "INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES ('" + SUBJ_B + "', 't1', 'person', '" + ORG + "', 1);" +
-      "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled) VALUES ('key-sub-1', 't1', '" + SUBJ + "', '" + sha(KEY_TEXT) + "', 1);" +
-      "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled) VALUES ('key-sub-2', 't1', '" + SUBJ + "', '" + sha(KEY_OFF_TEXT) + "', 0);" +
-      "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled) VALUES ('key-sub-3', 't1', '" + SUBJ_B + "', '" + sha(KEY2_TEXT) + "', 1);"
+      "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('" + SUBJ + "', 't1', 'internal', NULL, NULL, 1, 'active');" +
+      "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('" + SUBJ_B + "', 't1', 'internal', NULL, NULL, 1, 'active');" +
+      "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES ('" + SUBJ + "', '" + ORG + "', 'org_member', 1);" +
+      "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES ('" + SUBJ_B + "', '" + ORG + "', 'org_member', 1);" +
+      "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, is_service_account) VALUES ('key-sub-1', 't1', '" + SUBJ + "', '" + sha(KEY_TEXT) + "', 1, '" + SUBJ + "', '" + ORG + "', 0);" +
+      "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, is_service_account) VALUES ('key-sub-2', 't1', '" + SUBJ + "', '" + sha(KEY_OFF_TEXT) + "', 0, '" + SUBJ + "', '" + ORG + "', 0);" +
+      "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, is_service_account) VALUES ('key-sub-3', 't1', '" + SUBJ_B + "', '" + sha(KEY2_TEXT) + "', 1, '" + SUBJ_B + "', '" + ORG + "', 0);"
   );
 
   // 用这把密钥发一次对话请求；返回网关给的状态码

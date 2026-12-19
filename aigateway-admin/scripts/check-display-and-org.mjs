@@ -71,13 +71,17 @@ try {
     KEYS_DB,
     "DELETE FROM virtual_keys WHERE id='" + KEY_ID + "';" +
       "DELETE FROM subjects WHERE id='" + SUBJECT + "';" +
+      "DELETE FROM organization_memberships WHERE user_id='" + SUBJECT + "';" +
+      "DELETE FROM users WHERE id='" + SUBJECT + "';" +
       "DELETE FROM organizations WHERE id IN ('" + ORG + "', '" + ORG_UI + "');"
   );
   runSql(
     KEYS_DB,
     "INSERT INTO organizations (id, tenant_id, kind, enabled, name) VALUES ('" + ORG + "', 't1', 'internal', 1, '展示用组织');" +
       "INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES ('" + SUBJECT + "', 't1', 'person', '" + ORG + "', 1);" +
-      "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled) VALUES ('" + KEY_ID + "', 't1', '" + SUBJECT + "', '" + KEY_HASH + "', 1);"
+      "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('" + SUBJECT + "', 't1', 'internal', NULL, NULL, 1, 'active');" +
+      "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES ('" + SUBJECT + "', '" + ORG + "', 'org_member', 1);" +
+      "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, is_service_account) VALUES ('" + KEY_ID + "', 't1', '" + SUBJECT + "', '" + KEY_HASH + "', 1, '" + SUBJECT + "', '" + ORG + "', 0);"
   );
 
   // 用这把密钥发一次对话请求；返回网关给的状态码

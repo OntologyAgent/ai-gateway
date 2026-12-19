@@ -966,3 +966,50 @@ pub(super) async fn apply_keys(
     report.exit_code = EXIT_OK;
     Ok(report)
 }
+
+/// 旧主体接口兼容：keys v7 库上把旧的 person 主体镜像进 users 与组织成员关系，
+/// 让旧的 subject.upsert / subject.disable 流程下数据面新模型也能正确失败关闭/恢复。
+pub(super) async fn sync_subject_identity(
+    conn: &mut sqlx::SqliteConnection,
+    subject_id: &str,
+    tenant_id: &str,
+    enabled: bool,
+    name: Option<&str>,
+    org_id: &str,
+    display: DisplayColumns,
+) -> Result<(), sqlx::Error> {
+    if !display.users || !display.org_memberships {
+        return Ok(());
+    }
+    let enabled_int = i64::from(enabled);
+    let status = if enabled { "active" } else { "disabled" };
+    sqlx::query(
+        "INSERT OR IGNORE INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES (?1, ?2, 'internal', NULL, ?3, ?4, ?5)",
+    )
+    .bind(subject_id)
+    .bind(tenant_id)
+    .bind(name)
+    .bind(enabled_int)
+    .bind(status)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "UPDATE users SET enabled = ?1, status = ?2, display_name = COALESCE(?3, display_name) WHERE id = ?4 AND tenant_id = ?5",
+    )
+    .bind(enabled_int)
+    .bind(status)
+    .bind(name)
+    .bind(subject_id)
+    .bind(tenant_id)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES (?1, ?2, 'org_member', ?3) ON CONFLICT(user_id, organization_id) DO UPDATE SET enabled = excluded.enabled WHERE user_role = 'org_member'",
+    )
+    .bind(subject_id)
+    .bind(org_id)
+    .bind(enabled_int)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}

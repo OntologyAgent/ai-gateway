@@ -227,18 +227,42 @@ pub(super) async fn apply_op(
                     .execute(&mut *conn)
                     .await?;
             }
+            if kind == "person" {
+                sync_subject_identity(
+                    conn,
+                    id,
+                    tenant_id,
+                    *enabled,
+                    name.as_deref(),
+                    org_id,
+                    display,
+                )
+                .await?;
+            }
         }
         Op::SubjectDisable { id } => {
             let before = existing_subject(&mut *conn, id, display).await?;
-            if before.is_none() {
+            let Some(before) = before else {
                 return Err(sqlx::Error::Protocol(format!(
                     "{REJECTED_PREFIX}主体不存在：{id}"
                 )));
-            }
+            };
             sqlx::query(SUBJECT_DISABLE_SQL)
                 .bind(id)
                 .execute(&mut *conn)
                 .await?;
+            if before.kind == "person" {
+                sync_subject_identity(
+                    conn,
+                    id,
+                    &before.tenant_id,
+                    false,
+                    before.name.as_deref(),
+                    &before.org_id,
+                    display,
+                )
+                .await?;
+            }
         }
         Op::UserUpsert {
             id,

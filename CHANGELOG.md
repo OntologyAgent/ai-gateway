@@ -8,6 +8,12 @@
 
 - **模型列表 `GET /v1/models`（V1.2.1 关键特性）**：按密钥可见模型过滤（组织发布矩阵 × 密钥 `allowed_models`，只列当前快照已加载的模型组）；按 `anthropic-version` 请求头切换 OpenAI / Anthropic 两种返回格式，401 错误信封同样切换；列表请求不产出用量事件，只写一条请求观测；单上游模式（无登记库）返回空列表。
 
+### 工程与测试
+
+- 管理面后端按领域分包（`server/core` / `auth` / `pricing` / `chat` / `subscriptions` / `tracking` / `usage` / `system`），后端单测迁到 `tests/backend/`；新增路由层接口单测，后端行覆盖率门 79%。
+- 数据面新增 Rust 单元测试覆盖率门 80%（`scripts/gateway-coverage.sh`，`-C instrument-coverage` + `llvm-cov`）。
+- 新增 `.githooks/`（pre-commit 快检查 + pre-push 按改动跑单测与覆盖率门）与 GitHub Actions CI 流水线（管理面单测/覆盖率/前端构建 + 数据面 fmt/clippy/全量测试/覆盖率）。
+
 ## [1.2.0] - 2026-12-19
 
 V1.2「管得住」封版：配额与限流、模型可见性、路由与可靠性集中配置、被拒请求记录、告警与通知、账号数据范围绑定、找回密码，以及计价规则、订阅套餐、积分包、平台费与上游动态跟踪。

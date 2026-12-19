@@ -68,6 +68,9 @@ mod subject_write_tests;
 #[cfg(test)]
 #[path = "tests/tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "tests/user_write_tests.rs"]
+mod user_write_tests;
 
 // ─── 命令行入口 ───────────────────────────────────────────────────────────────
 

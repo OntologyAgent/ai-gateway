@@ -265,6 +265,89 @@ where
     }))
 }
 
+/// 读一条内部用户行。没有这张表/列时由上层校验先拦住，这里照常查询。
+pub(super) async fn existing_user<'a, E>(
+    executor: E,
+    id: &str,
+) -> Result<Option<UserRow>, sqlx::Error>
+where
+    E: sqlx::Executor<'a, Database = sqlx::Sqlite>,
+{
+    let row = sqlx::query(USER_SELECT_SQL)
+        .bind(id)
+        .fetch_optional(executor)
+        .await?;
+    Ok(row.map(|r| UserRow {
+        id: r.get("id"),
+        tenant_id: r.get("tenant_id"),
+        kind: r.get("kind"),
+        login_name: text_column(&r, "login_name"),
+        display_name: text_column(&r, "display_name"),
+        enabled: r.get::<i64, _>("enabled") != 0,
+        status: r.get("status"),
+    }))
+}
+
+/// 读一条组织成员关系。
+pub(super) async fn existing_org_member<'a, E>(
+    executor: E,
+    user_id: &str,
+    organization_id: &str,
+) -> Result<Option<OrgMemberRow>, sqlx::Error>
+where
+    E: sqlx::Executor<'a, Database = sqlx::Sqlite>,
+{
+    let row = sqlx::query(
+        "SELECT user_id, organization_id, user_role, enabled FROM organization_memberships WHERE user_id = ?1 AND organization_id = ?2",
+    )
+    .bind(user_id)
+    .bind(organization_id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(row.map(|r| OrgMemberRow {
+        user_id: r.get("user_id"),
+        organization_id: r.get("organization_id"),
+        user_role: r.get("user_role"),
+        enabled: r.get::<i64, _>("enabled") != 0,
+    }))
+}
+
+/// 组织里除指定用户外还有多少个启用中的组织管理员。
+pub(super) async fn other_enabled_org_admins(
+    conn: &mut sqlx::SqliteConnection,
+    organization_id: &str,
+    exclude_user_id: &str,
+) -> Result<i64, sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT COUNT(*) AS n FROM organization_memberships WHERE organization_id = ?1 AND user_role = 'org_admin' AND enabled = 1 AND user_id <> ?2",
+    )
+    .bind(organization_id)
+    .bind(exclude_user_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(row.get("n"))
+}
+
+/// 组织成员关系变更的最后一道保护：不能把组织最后一个启用中的管理员删掉/降级/停用。
+pub(super) async fn removed_last_admin_error(
+    conn: &mut sqlx::SqliteConnection,
+    existing: Option<&OrgMemberRow>,
+    organization_id: &str,
+    user_id: &str,
+    stays_enabled_admin: bool,
+) -> Result<Option<String>, sqlx::Error> {
+    let was_enabled_admin =
+        existing.is_some_and(|member| member.enabled && member.user_role == "org_admin");
+    if was_enabled_admin && !stays_enabled_admin {
+        if other_enabled_org_admins(conn, organization_id, user_id).await? == 0 {
+            return Ok(Some(format!(
+                "至少保留一个启用中的组织管理员：{organization_id}"
+            )));
+        }
+    }
+    Ok(None)
+}
+
 /// 所属组织的（租户, 是否启用）。没有这个组织就是 None。
 pub(super) async fn org_tenant_and_enabled<'a, E>(
     executor: E,

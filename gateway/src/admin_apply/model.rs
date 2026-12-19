@@ -101,6 +101,34 @@ pub(super) const SUBJECT_DISABLE_SQL: &str = "UPDATE subjects SET enabled = 0 WH
 /// 主体类型只有这两种：人和 Agent。建好后不可修改——改它等于换了一个主体。
 pub(super) const SUBJECT_KINDS: [&str; 2] = ["person", "agent"];
 
+/// 内部用户（keys v7 `users`）：表列（用于探测）、种类与状态枚举、写入语句。
+pub(super) const USER_COLUMNS: [&str; 7] = [
+    "id",
+    "tenant_id",
+    "kind",
+    "login_name",
+    "display_name",
+    "enabled",
+    "status",
+];
+pub(super) const USER_KINDS: [&str; 2] = ["internal", "external"];
+pub(super) const USER_STATUSES: [&str; 3] = ["invited", "active", "disabled"];
+pub(super) const USER_UPSERT_SQL: &str = "INSERT INTO users (id, tenant_id, kind, login_name, display_name, name, enabled, status) VALUES (?1,?2,?3,?4,?5,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET login_name=excluded.login_name, display_name=excluded.display_name, name=excluded.name, enabled=excluded.enabled, status=excluded.status WHERE users.kind = excluded.kind AND users.tenant_id = excluded.tenant_id";
+pub(super) const USER_SELECT_SQL: &str =
+    "SELECT id, tenant_id, kind, login_name, display_name, enabled, status FROM users WHERE id = ?1";
+pub(super) const USER_DISABLE_SQL: &str =
+    "UPDATE users SET enabled = 0, status = 'disabled' WHERE id = ?1";
+pub(super) const USER_ENABLE_SQL: &str =
+    "UPDATE users SET enabled = 1, status = 'active' WHERE id = ?1";
+
+/// 组织成员关系（keys v7 `organization_memberships`）。
+pub(super) const ORG_MEMBERSHIP_COLUMNS: [&str; 4] =
+    ["user_id", "organization_id", "user_role", "enabled"];
+pub(super) const ORG_MEMBER_ROLES: [&str; 2] = ["org_admin", "org_member"];
+pub(super) const ORG_MEMBER_UPSERT_SQL: &str = "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES (?1,?2,?3,?4) ON CONFLICT(user_id, organization_id) DO UPDATE SET user_role=excluded.user_role, enabled=excluded.enabled";
+pub(super) const ORG_MEMBER_REMOVE_SQL: &str =
+    "DELETE FROM organization_memberships WHERE user_id = ?1 AND organization_id = ?2";
+
 /// 归属字典（M1.4）：项目 / 应用 / 工具三类共表，kind + id 为主键。放身份库，供密钥默认归属引用。
 pub(super) const DICTIONARY_KINDS: [&str; 3] = ["project", "application", "tool"];
 pub(super) const DICTIONARY_COLUMNS: [&str; 5] = ["kind", "id", "tenant_id", "name", "enabled"];
@@ -300,6 +328,42 @@ pub(super) enum Op {
     },
     #[serde(rename = "subject.disable")]
     SubjectDisable { id: String },
+    /// 新建或修改内部用户（keys v7 users）。撞上已有编号按修改处理：可改登录名、展示名、启用与状态；
+    /// 类型与租户建好后不可修改。
+    #[serde(rename = "user.upsert")]
+    UserUpsert {
+        id: String,
+        tenant_id: String,
+        #[serde(default = "default_user_kind")]
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        login_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
+        #[serde(default = "default_true")]
+        enabled: bool,
+        #[serde(default = "default_user_status")]
+        status: String,
+    },
+    #[serde(rename = "user.disable")]
+    UserDisable { id: String },
+    #[serde(rename = "user.enable")]
+    UserEnable { id: String },
+    /// 新建或修改组织成员关系：组织内角色 org_admin / org_member。
+    #[serde(rename = "org.member.upsert")]
+    OrgMemberUpsert {
+        user_id: String,
+        organization_id: String,
+        #[serde(default = "default_org_member_role")]
+        user_role: String,
+        #[serde(default = "default_true")]
+        enabled: bool,
+    },
+    #[serde(rename = "org.member.remove")]
+    OrgMemberRemove {
+        user_id: String,
+        organization_id: String,
+    },
     /// 新建或修改归属字典条目（M1.4）：kind ∈ project / application / tool，kind + id 为主键。
     /// 撞上已有条目按修改处理，只改展示名与启用状态；租户建好后不可改。
     #[serde(rename = "dictionary.upsert")]
@@ -421,6 +485,18 @@ pub(super) fn default_kind() -> String {
     "chat".to_string()
 }
 
+pub(super) fn default_user_kind() -> String {
+    "internal".to_string()
+}
+
+pub(super) fn default_user_status() -> String {
+    "active".to_string()
+}
+
+pub(super) fn default_org_member_role() -> String {
+    "org_member".to_string()
+}
+
 pub(super) fn default_true() -> bool {
     true
 }
@@ -528,6 +604,29 @@ pub(super) struct SubjectRow {
     /// 展示名。库缺这一列时恒为 None。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) name: Option<String>,
+}
+
+/// 内部用户行在报告里的样子（不含密码哈希等敏感列）。
+#[derive(Debug, Serialize, Clone)]
+pub(super) struct UserRow {
+    pub(super) id: String,
+    pub(super) tenant_id: String,
+    pub(super) kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) login_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) display_name: Option<String>,
+    pub(super) enabled: bool,
+    pub(super) status: String,
+}
+
+/// 组织成员关系在报告里的样子。
+#[derive(Debug, Serialize, Clone)]
+pub(super) struct OrgMemberRow {
+    pub(super) user_id: String,
+    pub(super) organization_id: String,
+    pub(super) user_role: String,
+    pub(super) enabled: bool,
 }
 
 /// 密钥行在报告里的样子：非机密视图，**没有哈希**。
@@ -690,6 +789,11 @@ pub(super) fn is_principal_op(op: &Op) -> bool {
             | Op::OrgDisable { .. }
             | Op::SubjectUpsert { .. }
             | Op::SubjectDisable { .. }
+            | Op::UserUpsert { .. }
+            | Op::UserDisable { .. }
+            | Op::UserEnable { .. }
+            | Op::OrgMemberUpsert { .. }
+            | Op::OrgMemberRemove { .. }
             | Op::DictionaryUpsert { .. }
             | Op::DictionaryDisable { .. }
     )

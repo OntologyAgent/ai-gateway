@@ -264,6 +264,183 @@ pub(super) async fn plan_with(
                     after: None,
                 });
             }
+            Op::UserUpsert {
+                id,
+                tenant_id,
+                kind,
+                login_name,
+                display_name,
+                enabled,
+                status,
+            } => {
+                let before = if display.users {
+                    existing_user(pool, id).await?
+                } else {
+                    None
+                };
+                if let Some(before) = &before {
+                    if before.kind != *kind {
+                        report.errors.push(format!(
+                            "用户类型建好后不可修改（{id} 现在是 {}，不能改成 {kind}）",
+                            before.kind
+                        ));
+                    }
+                    if before.tenant_id != *tenant_id {
+                        report.errors.push(format!(
+                            "用户所属租户建好后不可修改（{id} 现在是 {}，不能改成 {tenant_id}）",
+                            before.tenant_id
+                        ));
+                    }
+                }
+                report.changes.push(Change {
+                    op: "user.upsert".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: to_value(&UserRow {
+                        id: id.clone(),
+                        tenant_id: tenant_id.clone(),
+                        kind: kind.clone(),
+                        login_name: login_name.clone(),
+                        display_name: display_name.clone(),
+                        enabled: *enabled,
+                        status: status.clone(),
+                    }),
+                });
+            }
+            Op::UserDisable { id } => {
+                let before = if display.users {
+                    existing_user(pool, id).await?
+                } else {
+                    None
+                };
+                if before.is_none() {
+                    report.errors.push(format!("用户不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.enabled = false;
+                    row.status = "disabled".into();
+                    row
+                });
+                report.changes.push(Change {
+                    op: "user.disable".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
+            Op::UserEnable { id } => {
+                let before = if display.users {
+                    existing_user(pool, id).await?
+                } else {
+                    None
+                };
+                if before.is_none() {
+                    report.errors.push(format!("用户不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.enabled = true;
+                    row.status = "active".into();
+                    row
+                });
+                report.changes.push(Change {
+                    op: "user.enable".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
+            Op::OrgMemberUpsert {
+                user_id,
+                organization_id,
+                user_role,
+                enabled,
+            } => {
+                let before = if display.org_memberships {
+                    existing_org_member(pool, user_id, organization_id).await?
+                } else {
+                    None
+                };
+                if display.users && display.org_memberships {
+                    let mut conn = pool.acquire().await?;
+                    let user = existing_user(&mut *conn, user_id).await?;
+                    let org = org_tenant_and_enabled(&mut *conn, organization_id).await?;
+                    match (&user, &org) {
+                        (None, _) => report.errors.push(format!("用户不存在：{user_id}")),
+                        (_, None) => report.errors.push(format!("组织不存在：{organization_id}")),
+                        (Some(user), Some((org_tenant, _))) => {
+                            if user.tenant_id != *org_tenant {
+                                report.errors.push(format!(
+                                    "组织成员的用户与组织必须在同一个租户（用户 {user_id} 属于 {}，组织 {organization_id} 属于 {org_tenant}）",
+                                    user.tenant_id
+                                ));
+                            }
+                        }
+                    }
+                    let stays_enabled_admin = *enabled && user_role == "org_admin";
+                    if let Some(error) = removed_last_admin_error(
+                        &mut conn,
+                        before.as_ref(),
+                        organization_id,
+                        user_id,
+                        stays_enabled_admin,
+                    )
+                    .await?
+                    {
+                        report.errors.push(error);
+                    }
+                }
+                report.changes.push(Change {
+                    op: "org.member.upsert".into(),
+                    id: format!("{user_id}@{organization_id}"),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: to_value(&OrgMemberRow {
+                        user_id: user_id.clone(),
+                        organization_id: organization_id.clone(),
+                        user_role: user_role.clone(),
+                        enabled: *enabled,
+                    }),
+                });
+            }
+            Op::OrgMemberRemove {
+                user_id,
+                organization_id,
+            } => {
+                let before = if display.org_memberships {
+                    existing_org_member(pool, user_id, organization_id).await?
+                } else {
+                    None
+                };
+                if before.is_none() {
+                    report
+                        .errors
+                        .push(format!("组织成员关系不存在：{user_id}@{organization_id}"));
+                }
+                if display.org_memberships {
+                    let mut conn = pool.acquire().await?;
+                    if let Some(error) = removed_last_admin_error(
+                        &mut conn,
+                        before.as_ref(),
+                        organization_id,
+                        user_id,
+                        false,
+                    )
+                    .await?
+                    {
+                        report.errors.push(error);
+                    }
+                }
+                report.changes.push(Change {
+                    op: "org.member.remove".into(),
+                    id: format!("{user_id}@{organization_id}"),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: None,
+                });
+            }
             Op::DictionaryUpsert {
                 kind,
                 id,
@@ -564,6 +741,7 @@ pub(super) fn snapshot_view(
     if op.starts_with("setting.")
         || op.starts_with("org.")
         || op.starts_with("subject.")
+        || op.starts_with("user.")
         || op.starts_with("dictionary.")
         || op.starts_with("key.")
     {

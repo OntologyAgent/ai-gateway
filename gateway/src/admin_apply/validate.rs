@@ -356,6 +356,101 @@ pub(super) fn validate_subject(op: &Op) -> Vec<String> {
     errors
 }
 
+/// 内部用户（keys v7）：编号/租户/种类/状态与登录名、展示名的形状。
+pub(super) fn validate_user(op: &Op) -> Vec<String> {
+    let mut errors = Vec::new();
+    let Op::UserUpsert {
+        id,
+        tenant_id,
+        kind,
+        login_name,
+        display_name,
+        status,
+        ..
+    } = op
+    else {
+        return errors;
+    };
+    if !valid_id(id) {
+        errors.push(format!("用户 id 非法（只允许小写字母、数字、- _）：{id}"));
+    }
+    if !valid_tenant_id(tenant_id) {
+        errors.push(format!(
+            "tenant_id 非法（非空、不超过 64 字节、不含空白字符）：{tenant_id}"
+        ));
+    }
+    if !USER_KINDS.contains(&kind.as_str()) {
+        errors.push(format!(
+            "用户类型非法：{kind}（只能是 internal / external）"
+        ));
+    }
+    if !USER_STATUSES.contains(&status.as_str()) {
+        errors.push(format!(
+            "用户状态非法：{status}（只能是 invited / active / disabled）"
+        ));
+    }
+    if let Some(name) = login_name {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            errors.push("登录名不能是空白（不想要登录名就不带这一项）".into());
+        } else if trimmed.chars().count() > 128 {
+            errors.push("登录名最长 128 字".into());
+        } else if name.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            errors.push("登录名里不能有空白或控制字符".into());
+        }
+    }
+    if let Some(error) = display_name_error(display_name.as_deref(), "用户展示名") {
+        errors.push(error);
+    }
+    errors
+}
+
+/// 组织成员关系（keys v7）：两边编号与角色枚举。
+pub(super) fn validate_org_member(op: &Op) -> Vec<String> {
+    let mut errors = Vec::new();
+    match op {
+        Op::OrgMemberUpsert {
+            user_id,
+            organization_id,
+            user_role,
+            ..
+        } => {
+            if !valid_id(user_id) {
+                errors.push(format!(
+                    "用户 id 非法（只允许小写字母、数字、- _）：{user_id}"
+                ));
+            }
+            if !valid_id(organization_id) {
+                errors.push(format!(
+                    "组织 id 非法（只允许小写字母、数字、- _）：{organization_id}"
+                ));
+            }
+            if !ORG_MEMBER_ROLES.contains(&user_role.as_str()) {
+                errors.push(format!(
+                    "组织内角色非法：{user_role}（只能是 org_admin / org_member）"
+                ));
+            }
+        }
+        Op::OrgMemberRemove {
+            user_id,
+            organization_id,
+        } => {
+            if !valid_id(user_id) {
+                errors.push(format!(
+                    "用户 id 非法（只允许小写字母、数字、- _）：{user_id}"
+                ));
+            }
+            if !valid_id(organization_id) {
+                errors.push(format!(
+                    "组织 id 非法（只允许小写字母、数字、- _）：{organization_id}"
+                ));
+            }
+        }
+        _ => {}
+    }
+    errors
+}
+
 /// 归属字典条目（M1.4）：kind 枚举、id 与请求路径归属值同形、租户与名称规则。
 pub(super) fn validate_dictionary(op: &Op) -> Vec<String> {
     let mut errors = Vec::new();
@@ -780,6 +875,8 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
     errors.extend(validate_endpoint(op));
     errors.extend(validate_org(op));
     errors.extend(validate_subject(op));
+    errors.extend(validate_user(op));
+    errors.extend(validate_org_member(op));
     errors.extend(validate_dictionary(op));
     errors.extend(validate_key(op));
     errors.extend(validate_setting(op, display.settings));
@@ -805,6 +902,22 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
             "身份库缺少归属字典表或列不全（需要 dictionary_entries：kind / id / tenant_id / name / enabled），先运行 admin migrate --keys <path> 补齐".into(),
         );
     }
+    if matches!(
+        op,
+        Op::UserUpsert { .. } | Op::UserDisable { .. } | Op::UserEnable { .. }
+    ) && !display.users
+    {
+        errors.push(
+            "身份库缺少用户表或列不全（需要 users：id / tenant_id / kind / login_name / display_name / enabled / status），先运行 admin migrate --keys <path> 补齐".into(),
+        );
+    }
+    if matches!(op, Op::OrgMemberUpsert { .. } | Op::OrgMemberRemove { .. })
+        && !display.org_memberships
+    {
+        errors.push(
+            "身份库缺少组织成员表或列不全（需要 organization_memberships：user_id / organization_id / user_role / enabled），先运行 admin migrate --keys <path> 补齐".into(),
+        );
+    }
     if let Op::OrgUpsert {
         cost_center: Some(_),
         ..
@@ -821,6 +934,8 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
         | Op::EndpointDisable { id }
         | Op::OrgDisable { id }
         | Op::SubjectDisable { id }
+        | Op::UserDisable { id }
+        | Op::UserEnable { id }
         | Op::KeyRevoke { id } => {
             if !valid_id(id) {
                 errors.push(format!("id 非法：{id}"));
@@ -936,6 +1051,10 @@ pub(super) struct DisplayColumns {
     pub(super) org_contact: bool,
     /// 身份库有没有完整的归属字典表（M1.4）。
     pub(super) dictionary: bool,
+    /// 身份库有没有 keys v7 的 users 表（且核心列齐）。
+    pub(super) users: bool,
+    /// 身份库有没有 keys v7 的 organization_memberships 表（且核心列齐）。
+    pub(super) org_memberships: bool,
     /// 身份库的 subjects 有没有展示名列。
     pub(super) subject_name: bool,
     /// 身份库的 virtual_keys 上签发用得到的可选列。
@@ -998,6 +1117,13 @@ impl DisplayColumns {
             org_cost_center: Self::has(pool, "organizations", ORG_COST_CENTER_COLUMN).await,
             org_contact: Self::has_all(pool, "organizations", &ORG_CONTACT_COLUMNS).await,
             dictionary: Self::has_all(pool, "dictionary_entries", &DICTIONARY_COLUMNS).await,
+            users: Self::has_all(pool, "users", &USER_COLUMNS).await,
+            org_memberships: Self::has_all(
+                pool,
+                "organization_memberships",
+                &ORG_MEMBERSHIP_COLUMNS,
+            )
+            .await,
             subject_name: Self::has_all(pool, "subjects", &SUBJECT_DISPLAY_COLUMNS).await,
             key: Self::detect_key_columns(pool).await,
             ..Self::default()

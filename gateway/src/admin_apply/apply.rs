@@ -240,6 +240,132 @@ pub(super) async fn apply_op(
                 .execute(&mut *conn)
                 .await?;
         }
+        Op::UserUpsert {
+            id,
+            tenant_id,
+            kind,
+            login_name,
+            display_name,
+            enabled,
+            status,
+        } => {
+            let before = existing_user(&mut *conn, id).await?;
+            if let Some(before) = &before {
+                if before.kind != *kind {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "{REJECTED_PREFIX}用户类型建好后不可修改：{id}"
+                    )));
+                }
+                if before.tenant_id != *tenant_id {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "{REJECTED_PREFIX}用户所属租户建好后不可修改：{id}"
+                    )));
+                }
+            }
+            let done = sqlx::query(USER_UPSERT_SQL)
+                .bind(id)
+                .bind(tenant_id)
+                .bind(kind)
+                .bind(login_name.as_deref())
+                .bind(display_name.as_deref())
+                .bind(if *enabled { 1_i64 } else { 0 })
+                .bind(status)
+                .execute(&mut *conn)
+                .await?;
+            if done.rows_affected() == 0 {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}用户的类型或所属租户与库里不一致：{id}（建好后不可修改）"
+                )));
+            }
+        }
+        Op::UserDisable { id } => {
+            if existing_user(&mut *conn, id).await?.is_none() {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}用户不存在：{id}"
+                )));
+            }
+            sqlx::query(USER_DISABLE_SQL)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::UserEnable { id } => {
+            if existing_user(&mut *conn, id).await?.is_none() {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}用户不存在：{id}"
+                )));
+            }
+            sqlx::query(USER_ENABLE_SQL)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::OrgMemberUpsert {
+            user_id,
+            organization_id,
+            user_role,
+            enabled,
+        } => {
+            let before = existing_org_member(&mut *conn, user_id, organization_id).await?;
+            let user = existing_user(&mut *conn, user_id).await?;
+            let org = org_tenant_and_enabled(&mut *conn, organization_id).await?;
+            let Some(user) = user else {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}用户不存在：{user_id}"
+                )));
+            };
+            let Some((org_tenant, _)) = org else {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}组织不存在：{organization_id}"
+                )));
+            };
+            if user.tenant_id != org_tenant {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}组织成员的用户与组织必须在同一个租户：{user_id}@{organization_id}"
+                )));
+            }
+            let stays_enabled_admin = *enabled && user_role == "org_admin";
+            if let Some(error) = removed_last_admin_error(
+                conn,
+                before.as_ref(),
+                organization_id,
+                user_id,
+                stays_enabled_admin,
+            )
+            .await?
+            {
+                return Err(sqlx::Error::Protocol(format!("{REJECTED_PREFIX}{error}")));
+            }
+            sqlx::query(ORG_MEMBER_UPSERT_SQL)
+                .bind(user_id)
+                .bind(organization_id)
+                .bind(user_role)
+                .bind(if *enabled { 1_i64 } else { 0 })
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::OrgMemberRemove {
+            user_id,
+            organization_id,
+        } => {
+            let before = existing_org_member(&mut *conn, user_id, organization_id).await?;
+            if before.is_none() {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}组织成员关系不存在：{user_id}@{organization_id}"
+                )));
+            }
+            if let Some(error) =
+                removed_last_admin_error(conn, before.as_ref(), organization_id, user_id, false)
+                    .await?
+            {
+                return Err(sqlx::Error::Protocol(format!("{REJECTED_PREFIX}{error}")));
+            }
+            sqlx::query(ORG_MEMBER_REMOVE_SQL)
+                .bind(user_id)
+                .bind(organization_id)
+                .execute(&mut *conn)
+                .await?;
+        }
         Op::DictionaryUpsert {
             kind,
             id,

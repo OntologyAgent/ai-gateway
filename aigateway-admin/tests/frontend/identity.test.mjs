@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  keyCreateOp,
   keyStatusText,
   keyStatusTone,
   keyTypeOf,
@@ -38,6 +39,28 @@ test("keys：归属类型判定与查询串组装", () => {
   assert.equal(keyTypeOf({ user_id: "u1", team_id: "tm1" }), "unknown");
   assert.equal(keyTypeText("personal"), "个人");
   assert.equal(keyTypeText("service_account"), "服务账号");
+  assert.deepEqual(keyCreateOp({ subject_id: "u1", project_id: "p1" }), {
+    op: "key.create",
+    subject_id: "u1",
+    project_id: "p1",
+  });
+  assert.deepEqual(
+    keyCreateOp({
+      user_id: "u1",
+      team_id: "tm1",
+      organization_id: "o1",
+      project_id: "p1",
+      service_account: true,
+    }),
+    {
+      op: "key.create",
+      user_id: "u1",
+      team_id: "tm1",
+      organization_id: "o1",
+      service_account: true,
+      project_id: "p1",
+    },
+  );
   assert.equal(keysQueryString({}), "");
   assert.equal(
     keysQueryString({ user: "u1", team: "tm1", org: "", type: "personal", service_account: true }),

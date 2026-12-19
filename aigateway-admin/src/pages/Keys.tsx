@@ -388,9 +388,18 @@ export function Keys() {
         onOpenChange={setFormOpen}
         expirySupported={expirySupported}
         onSubmit={(ops) => {
-          const subjectId = String(ops[0]?.subject_id ?? "");
+          const op = ops[0] ?? {};
+          const ownerLabel = op.subject_id
+            ? "主体 " + String(op.subject_id)
+            : op.service_account
+              ? "团队服务账号 " + String(op.team_id ?? "")
+              : op.user_id
+                ? "用户 " + String(op.user_id)
+                : op.team_id
+                  ? "团队 " + String(op.team_id)
+                  : "Agent " + String(op.agent_id ?? "");
           setFormOpen(false);
-          setPending({ title: "签发密钥 · 主体 " + subjectId, ops, issuing: true, label: "主体 " + subjectId });
+          setPending({ title: "签发密钥 · " + ownerLabel, ops, issuing: true, label: ownerLabel });
         }}
       />
 

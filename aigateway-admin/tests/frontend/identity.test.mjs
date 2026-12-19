@@ -16,6 +16,7 @@ import {
   sortTimeline,
   timelineEventText,
   timelineSourceText,
+  usageTrendSeries,
   userDisplayName,
   userStatusText,
 } from "../../src/lib/identity.ts";
@@ -107,4 +108,23 @@ test("identity：时间线倒序、空时间靠后、摘要文案", () => {
   assert.equal(timelineEventText({ source: "auth", event: "login_success", result: "success" }), "login_success（success）");
   assert.equal(timelineEventText({ source: "usage", model: "m-alpha", status_code: 200 }), "m-alpha · 200");
   assert.equal(timelineEventText({ source: "other" }), "other");
+});
+
+
+test("identity：用量趋势按日期升序并相对最大值归一", () => {
+  const series = usageTrendSeries([
+    { group: { day: "2026-12-17" }, calls: 2 },
+    { group: { day: "2026-12-15" }, calls: 5 },
+    { group: { day: "" }, calls: 9 },
+    { group: { day: "2026-12-16" }, calls: 0 },
+  ]);
+  assert.deepEqual(series, [
+    { day: "2026-12-15", calls: 5, percent: 100 },
+    { day: "2026-12-16", calls: 0, percent: 0 },
+    { day: "2026-12-17", calls: 2, percent: 40 },
+  ]);
+  assert.deepEqual(usageTrendSeries([{ group: { day: "2026-12-15" }, calls: 0 }]), [
+    { day: "2026-12-15", calls: 0, percent: 0 },
+  ]);
+  assert.deepEqual(usageTrendSeries([]), []);
 });

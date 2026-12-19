@@ -246,3 +246,20 @@ export function timelineEventText(event: TimelineEvent): string {
   }
   return source;
 }
+
+export type TrendPoint = { day: string; calls: number; percent: number };
+
+/** 把按天聚合结果整理成趋势条：按日期升序、百分比相对最大值（全 0 时为 0）。 */
+export function usageTrendSeries(
+  rows: { group: Record<string, string | null>; calls: number }[],
+): TrendPoint[] {
+  const points = rows
+    .map((row) => ({ day: row.group.day ?? "", calls: row.calls }))
+    .filter((point) => point.day !== "")
+    .sort((a, b) => a.day.localeCompare(b.day));
+  const max = Math.max(0, ...points.map((point) => point.calls));
+  return points.map((point) => ({
+    ...point,
+    percent: max > 0 ? Math.round((point.calls / max) * 100) : 0,
+  }));
+}

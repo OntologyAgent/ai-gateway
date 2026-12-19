@@ -316,6 +316,21 @@ class NewDimensionTests(unittest.TestCase):
         agent = us.aggregate(self.db, window_days=1, group_by="agent", today=TODAY)
         self.assertIn({"agent": "a1"}, [r["group"] for r in agent["rows"]])
 
+    def test_group_by_day_for_trend(self):
+        out = us.aggregate(
+            self.db,
+            from_day="2026-12-15",
+            to_day="2026-12-15",
+            group_by="day",
+            filters={"team": "tm1"},
+            today=TODAY,
+        )
+        self.assertEqual(out["group_by"], ["day"])
+        self.assertEqual(len(out["rows"]), 1)
+        self.assertEqual(out["rows"][0]["group"], {"day": "2026-12-15"})
+        self.assertEqual(out["rows"][0]["calls"], 4)
+        self.assertEqual(out["totals"]["calls"], 4)
+
     def test_filters_on_new_dimensions(self):
         for name, value, expected_calls in [
             ("user", "u1", 4),

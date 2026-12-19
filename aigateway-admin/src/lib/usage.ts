@@ -20,7 +20,7 @@ export type UsageSummary = {
   timezone_label: string;
 };
 
-export type UsageDimension = "org" | "project" | "application" | "key" | "model" | "provider";
+export type UsageDimension = "day" | "org" | "project" | "application" | "key" | "user" | "team" | "agent" | "customer" | "model" | "provider";
 
 export type UsageAggregateRow = {
   label: string;
@@ -146,12 +146,26 @@ export async function fetchUsageSummary(windowDays = 1): Promise<UsageSummary> {
   return (await get("/api/usage/summary?window_days=" + windowDays)) as UsageSummary;
 }
 
+export type UsageAggregateFilter = {
+  org?: string;
+  project?: string;
+  application?: string;
+  key?: string;
+  user?: string;
+  team?: string;
+  agent?: string;
+  customer?: string;
+  model?: string;
+  provider?: string;
+};
+
 export async function fetchUsageAggregate(params: {
   windowDays?: number;
   fromDay?: string;
   toDay?: string;
   groupBy: UsageDimension;
   limit?: number;
+  filters?: UsageAggregateFilter;
 }): Promise<UsageAggregate> {
   const query = new URLSearchParams({
     group_by: params.groupBy,
@@ -162,6 +176,9 @@ export async function fetchUsageAggregate(params: {
     query.set("to_day", params.toDay);
   } else {
     query.set("window_days", String(params.windowDays ?? 1));
+  }
+  for (const [name, value] of Object.entries(params.filters ?? {})) {
+    if (value) query.set(name, value);
   }
   return (await get("/api/usage/aggregate?" + query.toString())) as UsageAggregate;
 }

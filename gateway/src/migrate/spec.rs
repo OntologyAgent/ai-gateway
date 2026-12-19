@@ -417,6 +417,101 @@ pub(crate) const KEYS: &[Migration] = &[
             },
         ],
     },
+    Migration {
+        version: 7,
+        name: "identity model: users, memberships, teams, projects, agents, customers",
+        steps: &[
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS users (\n                   id TEXT PRIMARY KEY,\n                   tenant_id TEXT NOT NULL,\n                   kind TEXT NOT NULL DEFAULT 'internal',\n                   login_name TEXT,\n                   display_name TEXT,\n                   password_hash TEXT,\n                   enabled INTEGER NOT NULL DEFAULT 1,\n                   status TEXT NOT NULL DEFAULT 'active',\n                   must_change_password INTEGER NOT NULL DEFAULT 0,\n                   user_role TEXT,\n                   budget_id TEXT,\n                   spend_micros INTEGER NOT NULL DEFAULT 0,\n                   last_login_at TEXT,\n                   name TEXT,\n                   created_by TEXT,\n                   created_at TEXT,\n                   updated_by TEXT,\n                   updated_at TEXT\n                 )",
+            ),
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS organization_memberships (\n                   user_id TEXT NOT NULL,\n                   organization_id TEXT NOT NULL,\n                   user_role TEXT NOT NULL DEFAULT 'org_member',\n                   enabled INTEGER NOT NULL DEFAULT 1,\n                   spend_micros INTEGER NOT NULL DEFAULT 0,\n                   budget_id TEXT,\n                   created_by TEXT,\n                   created_at TEXT,\n                   updated_by TEXT,\n                   updated_at TEXT,\n                   PRIMARY KEY (user_id, organization_id)\n                 )",
+            ),
+            Step::Sql(
+                "CREATE INDEX IF NOT EXISTS idx_org_memberships_org ON organization_memberships(organization_id)",
+            ),
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS teams (\n                   id TEXT PRIMARY KEY,\n                   tenant_id TEXT NOT NULL,\n                   organization_id TEXT,\n                   name TEXT,\n                   team_alias TEXT,\n                   description TEXT,\n                   enabled INTEGER NOT NULL DEFAULT 1,\n                   budget_id TEXT,\n                   spend_micros INTEGER NOT NULL DEFAULT 0,\n                   models TEXT,\n                   created_by TEXT,\n                   created_at TEXT,\n                   updated_by TEXT,\n                   updated_at TEXT\n                 )",
+            ),
+            Step::Sql(
+                "CREATE INDEX IF NOT EXISTS idx_teams_org ON teams(organization_id)",
+            ),
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS team_memberships (\n                   team_id TEXT NOT NULL,\n                   user_id TEXT NOT NULL,\n                   role TEXT NOT NULL DEFAULT 'user',\n                   enabled INTEGER NOT NULL DEFAULT 1,\n                   spend_micros INTEGER NOT NULL DEFAULT 0,\n                   budget_id TEXT,\n                   created_by TEXT,\n                   created_at TEXT,\n                   updated_by TEXT,\n                   updated_at TEXT,\n                   PRIMARY KEY (team_id, user_id)\n                 )",
+            ),
+            Step::Sql(
+                "CREATE INDEX IF NOT EXISTS idx_team_memberships_user ON team_memberships(user_id)",
+            ),
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS projects (\n                   id TEXT PRIMARY KEY,\n                   tenant_id TEXT NOT NULL,\n                   team_id TEXT,\n                   project_alias TEXT,\n                   name TEXT,\n                   description TEXT,\n                   enabled INTEGER NOT NULL DEFAULT 1,\n                   budget_id TEXT,\n                   spend_micros INTEGER NOT NULL DEFAULT 0,\n                   models TEXT,\n                   created_by TEXT,\n                   created_at TEXT,\n                   updated_by TEXT,\n                   updated_at TEXT\n                 )",
+            ),
+            Step::Sql(
+                "CREATE INDEX IF NOT EXISTS idx_projects_team ON projects(team_id)",
+            ),
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS agents (\n                   id TEXT PRIMARY KEY,\n                   tenant_id TEXT NOT NULL,\n                   name TEXT,\n                   enabled INTEGER NOT NULL DEFAULT 1,\n                   kill_switch INTEGER NOT NULL DEFAULT 0,\n                   metadata TEXT,\n                   prompt TEXT,\n                   budget_id TEXT,\n                   spend_micros INTEGER NOT NULL DEFAULT 0,\n                   created_by TEXT,\n                   created_at TEXT,\n                   updated_by TEXT,\n                   updated_at TEXT\n                 )",
+            ),
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS customers (\n                   id TEXT PRIMARY KEY,\n                   tenant_id TEXT NOT NULL,\n                   name TEXT,\n                   alias TEXT,\n                   metadata TEXT,\n                   budget_id TEXT,\n                   spend_micros INTEGER NOT NULL DEFAULT 0,\n                   created_by TEXT,\n                   created_at TEXT,\n                   updated_by TEXT,\n                   updated_at TEXT\n                 )",
+            ),
+            // virtual_keys 新归属列（全部可空 / 有默认值，旧行不受影响）；旧 subject_id 保留过渡。
+            Step::AddColumn {
+                table: "virtual_keys",
+                column: "user_id",
+                ddl: "ALTER TABLE virtual_keys ADD COLUMN user_id TEXT",
+            },
+            Step::AddColumn {
+                table: "virtual_keys",
+                column: "organization_id",
+                ddl: "ALTER TABLE virtual_keys ADD COLUMN organization_id TEXT",
+            },
+            Step::AddColumn {
+                table: "virtual_keys",
+                column: "team_id",
+                ddl: "ALTER TABLE virtual_keys ADD COLUMN team_id TEXT",
+            },
+            Step::AddColumn {
+                table: "virtual_keys",
+                column: "project_id",
+                ddl: "ALTER TABLE virtual_keys ADD COLUMN project_id TEXT",
+            },
+            Step::AddColumn {
+                table: "virtual_keys",
+                column: "agent_id",
+                ddl: "ALTER TABLE virtual_keys ADD COLUMN agent_id TEXT",
+            },
+            Step::AddColumn {
+                table: "virtual_keys",
+                column: "is_service_account",
+                ddl: "ALTER TABLE virtual_keys ADD COLUMN is_service_account INTEGER NOT NULL DEFAULT 0",
+            },
+            Step::AddColumn {
+                table: "virtual_keys",
+                column: "metadata",
+                ddl: "ALTER TABLE virtual_keys ADD COLUMN metadata TEXT",
+            },
+            // 回填：旧 subjects 拆开（person → users，agent → agents），字典 project → projects，
+            // 密钥归属列按旧 subject 推导；team/project 归属留空等后续补录。
+            Step::Sql(
+                "INSERT OR IGNORE INTO users (id, tenant_id, kind, enabled, status, name) SELECT id, tenant_id, 'internal', enabled, CASE WHEN enabled <> 0 THEN 'active' ELSE 'disabled' END, name FROM subjects WHERE kind = 'person'",
+            ),
+            Step::Sql(
+                "INSERT OR IGNORE INTO agents (id, tenant_id, name, enabled) SELECT id, tenant_id, name, enabled FROM subjects WHERE kind = 'agent'",
+            ),
+            Step::Sql(
+                "INSERT OR IGNORE INTO projects (id, tenant_id, name, enabled) SELECT id, tenant_id, name, enabled FROM dictionary_entries WHERE kind = 'project'",
+            ),
+            Step::Sql(
+                "UPDATE virtual_keys SET user_id = subject_id WHERE user_id IS NULL AND EXISTS (SELECT 1 FROM subjects s WHERE s.id = virtual_keys.subject_id AND s.kind = 'person')",
+            ),
+            Step::Sql(
+                "UPDATE virtual_keys SET agent_id = subject_id WHERE agent_id IS NULL AND EXISTS (SELECT 1 FROM subjects s WHERE s.id = virtual_keys.subject_id AND s.kind = 'agent')",
+            ),
+            Step::Sql(
+                "UPDATE virtual_keys SET organization_id = (SELECT s.org_id FROM subjects s WHERE s.id = virtual_keys.subject_id) WHERE organization_id IS NULL AND EXISTS (SELECT 1 FROM subjects s WHERE s.id = virtual_keys.subject_id)",
+            ),
+        ],
+    },
 ];
 
 // ─── 用量库：用量事件表 ──────────────────────────────────────────────────────

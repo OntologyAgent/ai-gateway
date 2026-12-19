@@ -112,7 +112,7 @@ async fn fresh_keys_and_usage_match_the_expected_columns() {
     let (_dir, keys) = temp_store("fresh-keys");
     let keys_report = run_store(&store("keys", &keys, KEYS), false, None).await;
     assert!(keys_report.ok, "{keys_report:?}");
-    assert_eq!(keys_report.after_version, 6);
+    assert_eq!(keys_report.after_version, 7);
     assert_eq!(
         columns_of(&keys, "organizations").await,
         [
@@ -150,6 +150,138 @@ async fn fresh_keys_and_usage_match_the_expected_columns() {
             "created_at",
             "note",
             "allowed_models",
+            "user_id",
+            "organization_id",
+            "team_id",
+            "project_id",
+            "agent_id",
+            "is_service_account",
+            "metadata",
+        ]
+    );
+    assert_eq!(
+        columns_of(&keys, "users").await,
+        [
+            "id",
+            "tenant_id",
+            "kind",
+            "login_name",
+            "display_name",
+            "password_hash",
+            "enabled",
+            "status",
+            "must_change_password",
+            "user_role",
+            "budget_id",
+            "spend_micros",
+            "last_login_at",
+            "name",
+            "created_by",
+            "created_at",
+            "updated_by",
+            "updated_at"
+        ]
+    );
+    assert_eq!(
+        columns_of(&keys, "organization_memberships").await,
+        [
+            "user_id",
+            "organization_id",
+            "user_role",
+            "enabled",
+            "spend_micros",
+            "budget_id",
+            "created_by",
+            "created_at",
+            "updated_by",
+            "updated_at"
+        ]
+    );
+    assert_eq!(
+        columns_of(&keys, "teams").await,
+        [
+            "id",
+            "tenant_id",
+            "organization_id",
+            "name",
+            "team_alias",
+            "description",
+            "enabled",
+            "budget_id",
+            "spend_micros",
+            "models",
+            "created_by",
+            "created_at",
+            "updated_by",
+            "updated_at"
+        ]
+    );
+    assert_eq!(
+        columns_of(&keys, "team_memberships").await,
+        [
+            "team_id",
+            "user_id",
+            "role",
+            "enabled",
+            "spend_micros",
+            "budget_id",
+            "created_by",
+            "created_at",
+            "updated_by",
+            "updated_at"
+        ]
+    );
+    assert_eq!(
+        columns_of(&keys, "projects").await,
+        [
+            "id",
+            "tenant_id",
+            "team_id",
+            "project_alias",
+            "name",
+            "description",
+            "enabled",
+            "budget_id",
+            "spend_micros",
+            "models",
+            "created_by",
+            "created_at",
+            "updated_by",
+            "updated_at"
+        ]
+    );
+    assert_eq!(
+        columns_of(&keys, "agents").await,
+        [
+            "id",
+            "tenant_id",
+            "name",
+            "enabled",
+            "kill_switch",
+            "metadata",
+            "prompt",
+            "budget_id",
+            "spend_micros",
+            "created_by",
+            "created_at",
+            "updated_by",
+            "updated_at"
+        ]
+    );
+    assert_eq!(
+        columns_of(&keys, "customers").await,
+        [
+            "id",
+            "tenant_id",
+            "name",
+            "alias",
+            "metadata",
+            "budget_id",
+            "spend_micros",
+            "created_by",
+            "created_at",
+            "updated_by",
+            "updated_at"
         ]
     );
 
@@ -376,10 +508,10 @@ async fn legacy_store_is_completed_without_touching_rows() {
     let report = run_store(&store("keys", &path, KEYS), false, None).await;
     assert!(report.ok, "{report:?}");
     assert_eq!(report.before_version, 0);
-    assert_eq!(report.after_version, 6);
-    assert_eq!(report.pending.len(), 6);
-    assert_eq!(report.applied.len(), 6);
-    // 老库的四个版本要全部补上：缺的列都到位。
+    assert_eq!(report.after_version, 7);
+    assert_eq!(report.pending.len(), 7);
+    assert_eq!(report.applied.len(), 7);
+    // 老库的版本要全部补上：缺的列都到位。
     let keys_columns = columns_of(&path, "virtual_keys").await;
     for column in [
         "default_project_id",
@@ -387,6 +519,13 @@ async fn legacy_store_is_completed_without_touching_rows() {
         "key_prefix",
         "created_at",
         "note",
+        "user_id",
+        "organization_id",
+        "team_id",
+        "project_id",
+        "agent_id",
+        "is_service_account",
+        "metadata",
     ] {
         assert!(
             keys_columns.contains(&column.to_string()),
@@ -411,7 +550,7 @@ async fn legacy_store_is_completed_without_touching_rows() {
     assert!(again.pending.is_empty());
     assert!(again.applied.is_empty());
     assert!(again.backup.is_none());
-    assert_eq!(again.after_version, 6);
+    assert_eq!(again.after_version, 7);
 }
 
 /// 预览：一个字节都不写（连迁移记录表都不建）。
@@ -422,7 +561,7 @@ async fn plan_mode_writes_nothing() {
     let before = std::fs::read(&path).expect("读文件");
     let report = run_store(&store("keys", &path, KEYS), true, None).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.pending.len(), 6);
+    assert_eq!(report.pending.len(), 7);
     assert!(report.applied.is_empty());
     assert!(report.backup.is_none());
     assert_eq!(
@@ -568,7 +707,7 @@ async fn a_store_with_some_columns_already_added_is_completed() {
         .await;
     let report = run_store(&store("keys", &path, KEYS), false, None).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 6);
+    assert_eq!(report.after_version, 7);
     let columns = columns_of(&path, "virtual_keys").await;
     for column in [
         "default_project_id",
@@ -578,6 +717,13 @@ async fn a_store_with_some_columns_already_added_is_completed() {
         "key_prefix",
         "created_at",
         "note",
+        "user_id",
+        "organization_id",
+        "team_id",
+        "project_id",
+        "agent_id",
+        "is_service_account",
+        "metadata",
     ] {
         assert_eq!(
             columns.iter().filter(|name| *name == column).count(),
@@ -585,4 +731,102 @@ async fn a_store_with_some_columns_already_added_is_completed() {
             "{column} 应当恰好一列：{columns:?}"
         );
     }
+}
+
+/// keys v7 回填：旧 subjects 拆成 users/agents，字典项目搬进 projects，密钥归属列按 subject 回填；
+/// 旧表旧列保留，重复跑是空操作。
+#[tokio::test]
+async fn keys_v7_backfills_identity_from_legacy_tables() {
+    let (_dir, path) = temp_store("v7-backfill");
+    exec(
+            &path,
+            "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL);\
+             CREATE TABLE subjects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL, enabled INTEGER NOT NULL, name TEXT);\
+             CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL);\
+             CREATE TABLE dictionary_entries (kind TEXT NOT NULL CHECK(kind IN ('project', 'application', 'tool')), id TEXT NOT NULL, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL, PRIMARY KEY (kind, id));\
+             INSERT INTO organizations VALUES ('o1', 't1', 'internal', 1);\
+             INSERT INTO subjects (id, tenant_id, kind, org_id, enabled, name) VALUES ('u1', 't1', 'person', 'o1', 1, '张三');\
+             INSERT INTO subjects (id, tenant_id, kind, org_id, enabled, name) VALUES ('a1', 't1', 'agent', 'o1', 0, '助手');\
+             INSERT INTO dictionary_entries VALUES ('project', 'p-legacy', 't1', '老项目', 1);\
+             INSERT INTO dictionary_entries VALUES ('application', 'app1', 't1', '应用一', 1);\
+             INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled) VALUES ('k1', 't1', 'u1', 'hash-1', 1);\
+             INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled) VALUES ('k2', 't1', 'a1', 'hash-2', 1);",
+        )
+        .await;
+    let report = run_store(&store("keys", &path, KEYS), false, None).await;
+    assert!(report.ok, "{report:?}");
+    assert_eq!(report.after_version, 7);
+
+    let pool = open(&path, true).await.expect("只读打开");
+    // subjects 里的人 → users；agent → agents；旧 subjects 一行不动。
+    let user: (String, String, String, i64) =
+        sqlx::query_as("SELECT tenant_id, kind, status, enabled FROM users WHERE id = 'u1'")
+            .fetch_one(&pool)
+            .await
+            .expect("u1 进了 users");
+    assert_eq!(user, ("t1".into(), "internal".into(), "active".into(), 1));
+    let user_name: Option<String> = sqlx::query_scalar("SELECT name FROM users WHERE id = 'u1'")
+        .fetch_one(&pool)
+        .await
+        .expect("读 name");
+    assert_eq!(user_name.as_deref(), Some("张三"));
+    assert!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users WHERE id = 'a1'")
+            .fetch_one(&pool)
+            .await
+            .expect("数 users")
+            == 0,
+        "agent 不该进 users"
+    );
+    let agent: (String, i64) = sqlx::query_as("SELECT name, enabled FROM agents WHERE id = 'a1'")
+        .fetch_one(&pool)
+        .await
+        .expect("a1 进了 agents");
+    assert_eq!(agent, ("助手".into(), 0));
+
+    // 字典 project → projects（team_id 为空的历史项目）；application 不搬。
+    let project: (Option<String>, String, i64) =
+        sqlx::query_as("SELECT team_id, name, enabled FROM projects WHERE id = 'p-legacy'")
+            .fetch_one(&pool)
+            .await
+            .expect("p-legacy 进了 projects");
+    assert_eq!(project, (None, "老项目".into(), 1));
+    assert!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = 'app1'")
+            .fetch_one(&pool)
+            .await
+            .expect("数 projects")
+            == 0,
+        "application 不该进 projects"
+    );
+
+    // 密钥归属回填：人 → user_id + organization_id；agent → agent_id + organization_id。
+    let k1: (Option<String>, Option<String>, Option<String>, i64) = sqlx::query_as(
+        "SELECT user_id, organization_id, agent_id, is_service_account FROM virtual_keys WHERE id = 'k1'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("读 k1");
+    assert_eq!(k1, (Some("u1".into()), Some("o1".into()), None, 0));
+    let k2: (Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT user_id, organization_id, agent_id FROM virtual_keys WHERE id = 'k2'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("读 k2");
+    assert_eq!(k2, (None, Some("o1".into()), Some("a1".into())));
+    // 旧表旧列保留。
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM subjects")
+            .fetch_one(&pool)
+            .await
+            .expect("数 subjects"),
+        2
+    );
+    pool.close().await;
+
+    let again = run_store(&store("keys", &path, KEYS), false, None).await;
+    assert!(again.ok, "{again:?}");
+    assert!(again.pending.is_empty());
+    assert_eq!(again.after_version, 7);
 }

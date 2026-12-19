@@ -403,6 +403,13 @@ pub(super) enum Op {
     UserDisable { id: String },
     #[serde(rename = "user.enable")]
     UserEnable { id: String },
+    /// 手工把同一个人在两个不同 id 下的用户记录合并（source 并入 target，随后删除 source）：
+    /// 密钥归属、组织成员、团队成员全部改挂 target；成员关系冲突时管理员角色优先、启用优先。
+    #[serde(rename = "user.merge")]
+    UserMerge {
+        source_user_id: String,
+        target_user_id: String,
+    },
     /// 新建或修改组织成员关系：组织内角色 org_admin / org_member。
     #[serde(rename = "org.member.upsert")]
     OrgMemberUpsert {
@@ -977,6 +984,7 @@ pub(super) fn is_principal_op(op: &Op) -> bool {
             | Op::UserUpsert { .. }
             | Op::UserDisable { .. }
             | Op::UserEnable { .. }
+            | Op::UserMerge { .. }
             | Op::OrgMemberUpsert { .. }
             | Op::OrgMemberRemove { .. }
             | Op::TeamUpsert { .. }

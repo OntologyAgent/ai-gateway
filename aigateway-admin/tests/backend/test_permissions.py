@@ -96,6 +96,7 @@ class MappingTests(unittest.TestCase):
             ("subject.disable", "identity.write"),
             ("user.upsert", "user.write"),
             ("user.disable", "user.write"),
+            ("user.merge", "user.write"),
             ("org.member.upsert", "identity.write"),
             ("org.member.remove", "identity.write"),
             ("team.upsert", "team.write"),

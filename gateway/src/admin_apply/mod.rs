@@ -78,6 +78,9 @@ mod team_project_write_tests;
 #[path = "tests/tests.rs"]
 mod tests;
 #[cfg(test)]
+#[path = "tests/user_merge_tests.rs"]
+mod user_merge_tests;
+#[cfg(test)]
 #[path = "tests/user_write_tests.rs"]
 mod user_write_tests;
 

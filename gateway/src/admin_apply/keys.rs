@@ -809,6 +809,25 @@ pub(super) async fn apply_keys(
         if let Some(report) = key_create_replay(&mut conn, keys, doc, &hash, &category).await? {
             return Ok(report);
         }
+    } else if let Some((prior_hash, prior_result)) = prior_change(&mut conn, &doc.change_id).await?
+    {
+        if prior_result == "applied" {
+            // 已应用的同号变更：在跑预览之前就认出重放/冲突（否则幂等删除类操作如 user.merge
+            // 第二次预览会因数据已变而报错，把重放误判成被拒绝）。
+            let mut report = Report::empty("replay", &doc.change_id);
+            if prior_hash == hash {
+                report.ok = true;
+                report.replayed = true;
+                report.exit_code = EXIT_OK;
+            } else {
+                report.exit_code = EXIT_CONFLICT;
+                report.errors = vec![format!(
+                    "change_id 已用于另一份变更内容：{}（换一个 change_id 再提交）",
+                    doc.change_id
+                )];
+            }
+            return Ok(report);
+        }
     }
 
     let (mut report, issued) = plan_keys(keys, doc, display, issuing).await?;

@@ -307,6 +307,161 @@ pub(super) async fn apply_op(
                 .execute(&mut *conn)
                 .await?;
         }
+        Op::UserMerge {
+            source_user_id,
+            target_user_id,
+        } => {
+            if !display.users
+                || !display.org_memberships
+                || !display.team_memberships
+                || !display.key.ownership_ready()
+            {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}身份库缺少用户合并所需的表或列，先运行 admin migrate --keys <path> 补齐"
+                )));
+            }
+            if source_user_id == target_user_id {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}不能把用户合并到自己：{source_user_id}"
+                )));
+            }
+            if existing_user(&mut *conn, source_user_id).await?.is_none() {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}待合并用户不存在：{source_user_id}"
+                )));
+            }
+            let Some(target) = existing_user(&mut *conn, target_user_id).await? else {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}目标用户不存在：{target_user_id}"
+                )));
+            };
+            if !target.enabled || target.status == "disabled" {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}目标用户已停用，不能作为合并目标：{target_user_id}"
+                )));
+            }
+            // 组织成员关系：冲突时管理员角色优先、启用优先；否则改挂目标。
+            let org_rows = sqlx::query(
+                "SELECT organization_id, user_role, enabled FROM organization_memberships WHERE user_id = ?1 ORDER BY organization_id",
+            )
+            .bind(source_user_id)
+            .fetch_all(&mut *conn)
+            .await?;
+            for row in org_rows {
+                let org_id: String = row.try_get("organization_id")?;
+                let source_role: String = row.try_get("user_role")?;
+                let source_enabled: i64 = row.try_get("enabled")?;
+                let existing = sqlx::query(
+                    "SELECT user_role, enabled FROM organization_memberships WHERE user_id = ?1 AND organization_id = ?2",
+                )
+                .bind(target_user_id)
+                .bind(&org_id)
+                .fetch_optional(&mut *conn)
+                .await?;
+                if let Some(existing) = existing {
+                    let target_role: String = existing.try_get("user_role")?;
+                    let target_enabled: i64 = existing.try_get("enabled")?;
+                    let role = if source_role == "org_admin" || target_role == "org_admin" {
+                        "org_admin"
+                    } else {
+                        "org_member"
+                    };
+                    let enabled = i64::from(source_enabled != 0 || target_enabled != 0);
+                    sqlx::query(
+                        "UPDATE organization_memberships SET user_role = ?1, enabled = ?2 WHERE user_id = ?3 AND organization_id = ?4",
+                    )
+                    .bind(role)
+                    .bind(enabled)
+                    .bind(target_user_id)
+                    .bind(&org_id)
+                    .execute(&mut *conn)
+                    .await?;
+                    sqlx::query(
+                        "DELETE FROM organization_memberships WHERE user_id = ?1 AND organization_id = ?2",
+                    )
+                    .bind(source_user_id)
+                    .bind(&org_id)
+                    .execute(&mut *conn)
+                    .await?;
+                } else {
+                    sqlx::query(
+                        "UPDATE organization_memberships SET user_id = ?1 WHERE user_id = ?2 AND organization_id = ?3",
+                    )
+                    .bind(target_user_id)
+                    .bind(source_user_id)
+                    .bind(&org_id)
+                    .execute(&mut *conn)
+                    .await?;
+                }
+            }
+            // 团队成员关系：冲突时 admin 角色优先、启用优先；否则改挂目标。
+            let team_rows = sqlx::query(
+                "SELECT team_id, role, enabled FROM team_memberships WHERE user_id = ?1 ORDER BY team_id",
+            )
+            .bind(source_user_id)
+            .fetch_all(&mut *conn)
+            .await?;
+            for row in team_rows {
+                let team_id: String = row.try_get("team_id")?;
+                let source_role: String = row.try_get("role")?;
+                let source_enabled: i64 = row.try_get("enabled")?;
+                let existing = sqlx::query(
+                    "SELECT role, enabled FROM team_memberships WHERE user_id = ?1 AND team_id = ?2",
+                )
+                .bind(target_user_id)
+                .bind(&team_id)
+                .fetch_optional(&mut *conn)
+                .await?;
+                if let Some(existing) = existing {
+                    let target_role: String = existing.try_get("role")?;
+                    let target_enabled: i64 = existing.try_get("enabled")?;
+                    let role = if source_role == "admin" || target_role == "admin" {
+                        "admin"
+                    } else {
+                        "user"
+                    };
+                    let enabled = i64::from(source_enabled != 0 || target_enabled != 0);
+                    sqlx::query(
+                        "UPDATE team_memberships SET role = ?1, enabled = ?2 WHERE user_id = ?3 AND team_id = ?4",
+                    )
+                    .bind(role)
+                    .bind(enabled)
+                    .bind(target_user_id)
+                    .bind(&team_id)
+                    .execute(&mut *conn)
+                    .await?;
+                    sqlx::query("DELETE FROM team_memberships WHERE user_id = ?1 AND team_id = ?2")
+                        .bind(source_user_id)
+                        .bind(&team_id)
+                        .execute(&mut *conn)
+                        .await?;
+                } else {
+                    sqlx::query(
+                        "UPDATE team_memberships SET user_id = ?1 WHERE user_id = ?2 AND team_id = ?3",
+                    )
+                    .bind(target_user_id)
+                    .bind(source_user_id)
+                    .bind(&team_id)
+                    .execute(&mut *conn)
+                    .await?;
+                }
+            }
+            // 密钥归属改挂目标（服务账号 user_id 为空，不在其中）。
+            sqlx::query("UPDATE virtual_keys SET user_id = ?1 WHERE user_id = ?2")
+                .bind(target_user_id)
+                .bind(source_user_id)
+                .execute(&mut *conn)
+                .await?;
+            let deleted = sqlx::query("DELETE FROM users WHERE id = ?1")
+                .bind(source_user_id)
+                .execute(&mut *conn)
+                .await?;
+            if deleted.rows_affected() == 0 {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}待合并用户不存在：{source_user_id}"
+                )));
+            }
+        }
         Op::OrgMemberUpsert {
             user_id,
             organization_id,

@@ -405,6 +405,32 @@ pub(super) fn validate_user(op: &Op) -> Vec<String> {
     errors
 }
 
+/// 手工用户合并：两边编号合法且不能相同。
+pub(super) fn validate_user_merge(op: &Op) -> Vec<String> {
+    let Op::UserMerge {
+        source_user_id,
+        target_user_id,
+    } = op
+    else {
+        return Vec::new();
+    };
+    let mut errors = Vec::new();
+    if !valid_id(source_user_id) {
+        errors.push(format!(
+            "待合并用户 id 非法（只允许小写字母、数字、- _）：{source_user_id}"
+        ));
+    }
+    if !valid_id(target_user_id) {
+        errors.push(format!(
+            "目标用户 id 非法（只允许小写字母、数字、- _）：{target_user_id}"
+        ));
+    }
+    if source_user_id == target_user_id {
+        errors.push("不能把用户合并到自己".into());
+    }
+    errors
+}
+
 /// 组织成员关系（keys v7）：两边编号与角色枚举。
 pub(super) fn validate_org_member(op: &Op) -> Vec<String> {
     let mut errors = Vec::new();
@@ -1043,6 +1069,7 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
     errors.extend(validate_org(op));
     errors.extend(validate_subject(op));
     errors.extend(validate_user(op));
+    errors.extend(validate_user_merge(op));
     errors.extend(validate_org_member(op));
     errors.extend(validate_team(op));
     errors.extend(validate_team_member(op));
@@ -1080,6 +1107,25 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
         errors.push(
             "身份库缺少用户表或列不全（需要 users：id / tenant_id / kind / login_name / display_name / enabled / status），先运行 admin migrate --keys <path> 补齐".into(),
         );
+    }
+    if matches!(op, Op::UserMerge { .. }) {
+        let mut missing = Vec::new();
+        for (name, present) in [
+            ("users", display.users),
+            ("organization_memberships", display.org_memberships),
+            ("team_memberships", display.team_memberships),
+            ("virtual_keys(新归属列)", display.key.ownership_ready()),
+        ] {
+            if !present {
+                missing.push(name);
+            }
+        }
+        if !missing.is_empty() {
+            errors.push(format!(
+                "身份库缺少用户合并所需的表或列（缺：{}），先运行 admin migrate --keys <path> 补齐",
+                missing.join("、")
+            ));
+        }
     }
     if matches!(op, Op::OrgMemberUpsert { .. } | Op::OrgMemberRemove { .. })
         && !display.org_memberships

@@ -352,6 +352,92 @@ pub(super) async fn plan_with(
                     after: after.as_ref().and_then(to_value),
                 });
             }
+            Op::UserMerge {
+                source_user_id,
+                target_user_id,
+            } => {
+                let source = if display.users {
+                    existing_user(pool, source_user_id).await?
+                } else {
+                    None
+                };
+                let target = if display.users {
+                    existing_user(pool, target_user_id).await?
+                } else {
+                    None
+                };
+                if display.users {
+                    if source.is_none() {
+                        report
+                            .errors
+                            .push(format!("待合并用户不存在：{source_user_id}"));
+                    }
+                    if target.is_none() {
+                        report
+                            .errors
+                            .push(format!("目标用户不存在：{target_user_id}"));
+                    }
+                    if let Some(target) = &target {
+                        if !target.enabled || target.status == "disabled" {
+                            report.errors.push(format!(
+                                "目标用户已停用，不能作为合并目标：{target_user_id}（先启用目标用户再来）"
+                            ));
+                        }
+                    }
+                }
+                let mut key_ids: Vec<String> = Vec::new();
+                let mut org_ids: Vec<String> = Vec::new();
+                let mut team_ids: Vec<String> = Vec::new();
+                if display.users
+                    && display.org_memberships
+                    && display.team_memberships
+                    && display.key.ownership_ready()
+                    && source.is_some()
+                    && target.is_some()
+                {
+                    let mut conn = pool.acquire().await?;
+                    key_ids = sqlx::query_scalar(
+                        "SELECT id FROM virtual_keys WHERE user_id = ?1 ORDER BY id",
+                    )
+                    .bind(source_user_id)
+                    .fetch_all(&mut *conn)
+                    .await?;
+                    org_ids = sqlx::query_scalar(
+                        "SELECT organization_id FROM organization_memberships WHERE user_id = ?1 ORDER BY organization_id",
+                    )
+                    .bind(source_user_id)
+                    .fetch_all(&mut *conn)
+                    .await?;
+                    team_ids = sqlx::query_scalar(
+                        "SELECT team_id FROM team_memberships WHERE user_id = ?1 ORDER BY team_id",
+                    )
+                    .bind(source_user_id)
+                    .fetch_all(&mut *conn)
+                    .await?;
+                }
+                let before = match (&source, &target) {
+                    (Some(source), Some(target)) => Some(serde_json::json!({
+                        "source_user": source,
+                        "target_user": target,
+                    })),
+                    _ => None,
+                };
+                let after = target.as_ref().map(|target| {
+                    serde_json::json!({
+                        "target_user": target,
+                        "moved_key_ids": key_ids,
+                        "merged_org_ids": org_ids,
+                        "merged_team_ids": team_ids,
+                    })
+                });
+                report.changes.push(Change {
+                    op: "user.merge".into(),
+                    id: format!("{source_user_id}->{target_user_id}"),
+                    secret: None,
+                    before,
+                    after,
+                });
+            }
             Op::OrgMemberUpsert {
                 user_id,
                 organization_id,

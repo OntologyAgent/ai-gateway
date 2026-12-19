@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -19,7 +19,9 @@ from fastapi.responses import JSONResponse
 import server.main as main
 from server.auth.store import AuthStore
 
-TODAY = datetime.now(timezone.utc).date().isoformat()
+UTC_TODAY = datetime.now(timezone.utc).date().isoformat()
+# 测试夹具的登记库时区是 +08:00，日汇总的「今天」按统计时区算，跨零点前后与 UTC 日可能差一天
+REPORT_DAY = (datetime.now(timezone.utc) + timedelta(hours=8)).date().isoformat()
 
 
 def _registry_db(path: Path) -> None:
@@ -132,13 +134,13 @@ def _usage_db(path: Path) -> None:
     conn.execute("INSERT INTO usage_meta(key, value) VALUES ('day_offset_minutes', '480')")
     conn.execute(
         "INSERT INTO usage_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (TODAY, "org-a", "internal", "p1", "app1", "k1", "deepseek-v4", "deepseek", "e1",
-         200, 3, 0, 0, 120, 60, 10, 0, f"{TODAY}T08:00:00Z"),
+        (REPORT_DAY, "org-a", "internal", "p1", "app1", "k1", "deepseek-v4", "deepseek", "e1",
+         200, 3, 0, 0, 120, 60, 10, 0, f"{REPORT_DAY}T08:00:00Z"),
     )
     conn.execute(
         "INSERT INTO usage_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (TODAY, "org-b", "external", "", "", "k2", "deepseek-v4", "deepseek", "e1",
-         500, 1, 1, 0, 20, 0, 0, 0, f"{TODAY}T09:00:00Z"),
+        (REPORT_DAY, "org-b", "external", "", "", "k2", "deepseek-v4", "deepseek", "e1",
+         500, 1, 1, 0, 20, 0, 0, 0, f"{REPORT_DAY}T09:00:00Z"),
     )
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     conn.executemany(
@@ -277,7 +279,7 @@ class IdentityAndUsageRoutesTests(ReadRoutesTestBase):
         self.assertEqual(invalid_status.status_code, 422)
         self.assertEqual(invalid_status.json()["error"], "invalid_status")
         dated = await self.client.get(
-            f"/api/usage/events?from={TODAY}T00:00:00Z&to={TODAY}T23:59:59Z&org=org-a"
+            f"/api/usage/events?from={UTC_TODAY}T00:00:00Z&to={UTC_TODAY}T23:59:59Z&org=org-a"
         )
         self.assertEqual(dated.status_code, 200, dated.text)
         self.assertEqual(dated.json()["total"], 1)

@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  admin:
+    name: 管理面（后端单测+覆盖率 / 前端单测+lint+build）
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: aigateway-admin
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            aigateway-admin/server/requirements.txt
+            aigateway-admin/server/requirements-dev.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: aigateway-admin/package-lock.json
+
+      - name: 安装管理面依赖
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r server/requirements.txt -r server/requirements-dev.txt
+          npm ci
+
+      - name: 前端纯函数单测
+        run: node --test scripts/check-frontend-pure.mjs
+
+      - name: 前端 lint（oxlint）
+        run: npm run lint
+
+      - name: 前端构建
+        run: npm run build
+
+      - name: 后端单测 + 覆盖率门（79%）
+        env:
+          COVERAGE_MIN: "79"
+        run: bash scripts/coverage-backend.sh
+
+  gateway:
+    name: 数据面（fmt / clippy / 全量测试 / 单元测试覆盖率门）
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gateway
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.93.1"
+          components: rustfmt, clippy, llvm-tools-preview
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: gateway -> target
+
+      - name: 格式检查
+        run: cargo fmt --check
+
+      - name: Clippy（零告警）
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: 全量测试
+        run: cargo test --locked
+
+      - name: 单元测试 + 行覆盖率门（80%）
+        working-directory: .
+        env:
+          RUST_COVERAGE_MIN: "80"
+        run: bash scripts/gateway-coverage.sh

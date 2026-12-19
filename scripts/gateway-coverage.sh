@@ -10,8 +10,35 @@ TMP="$(mktemp -d)"
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT
 
-LLVM_PROFDATA="$(xcrun -f llvm-profdata 2>/dev/null || command -v llvm-profdata || true)"
-LLVM_COV="$(xcrun -f llvm-cov 2>/dev/null || command -v llvm-cov || true)"
+find_llvm_tool() {
+  local name="$1"
+  if command -v xcrun >/dev/null 2>&1; then
+    local found
+    found="$(xcrun -f "$name" 2>/dev/null || true)"
+    if [ -n "$found" ] && [ -x "$found" ]; then
+      printf '%s\n' "$found"
+      return 0
+    fi
+  fi
+  if command -v "$name" >/dev/null 2>&1; then
+    command -v "$name"
+    return 0
+  fi
+  local sysroot dir
+  sysroot="$(rustc --print sysroot 2>/dev/null || true)"
+  if [ -n "$sysroot" ]; then
+    for dir in "$sysroot"/lib/rustlib/*/bin; do
+      if [ -x "$dir/$name" ]; then
+        printf '%s\n' "$dir/$name"
+        return 0
+      fi
+    done
+  fi
+  return 1
+}
+
+LLVM_PROFDATA="$(find_llvm_tool llvm-profdata || true)"
+LLVM_COV="$(find_llvm_tool llvm-cov || true)"
 if [ -z "$LLVM_PROFDATA" ] || [ -z "$LLVM_COV" ]; then
   echo "缺少 llvm-profdata / llvm-cov（macOS 用 xcrun；Linux 装 rustup component add llvm-tools-preview）" >&2
   exit 1

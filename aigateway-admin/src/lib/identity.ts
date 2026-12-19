@@ -263,3 +263,22 @@ export function usageTrendSeries(
     percent: max > 0 ? Math.round((point.calls / max) * 100) : 0,
   }));
 }
+
+export type QuotaScopeRef = { kind: string; id: string };
+
+/** 从配额列表里挑出与实体相关的作用域策略（保持后端返回顺序）。 */
+export function quotasForScopes<T extends { scope_kind: string; scope_id: string }>(
+  policies: T[],
+  scopes: QuotaScopeRef[],
+): T[] {
+  const wanted = new Set(scopes.map((scope) => scope.kind + ":" + scope.id));
+  return policies.filter((policy) => wanted.has(policy.scope_kind + ":" + policy.scope_id));
+}
+
+/** 配额数值展示：null 继承、-1 不限、0 禁止，其余原样。 */
+export function quotaLimitText(value: number | null | undefined): string {
+  if (value === null || value === undefined) return "继承";
+  if (value === -1) return "不限";
+  if (value === 0) return "禁止";
+  return String(value);
+}

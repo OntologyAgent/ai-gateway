@@ -15,6 +15,8 @@ import {
   membershipRoleText,
   sortTimeline,
   timelineEventText,
+  quotasForScopes,
+  quotaLimitText,
   timelineSourceText,
   usageTrendSeries,
   userDisplayName,
@@ -127,4 +129,27 @@ test("identity：用量趋势按日期升序并相对最大值归一", () => {
     { day: "2026-12-15", calls: 0, percent: 0 },
   ]);
   assert.deepEqual(usageTrendSeries([]), []);
+});
+
+
+test("identity：按作用域筛选配额并展示上限值", () => {
+  const policies = [
+    { scope_kind: "org", scope_id: "o1", max_requests: 100 },
+    { scope_kind: "team", scope_id: "tm1", max_requests: 50 },
+    { scope_kind: "team_member", scope_id: "tm1:u1", max_requests: 10 },
+    { scope_kind: "user", scope_id: "u1", max_requests: 20 },
+  ];
+  const picked = quotasForScopes(policies, [
+    { kind: "user", id: "u1" },
+    { kind: "team_member", id: "tm1:u1" },
+    { kind: "team", id: "tm-other" },
+  ]);
+  assert.deepEqual(
+    picked.map((item) => item.scope_kind + ":" + item.scope_id),
+    ["team_member:tm1:u1", "user:u1"],
+  );
+  assert.equal(quotaLimitText(null), "继承");
+  assert.equal(quotaLimitText(-1), "不限");
+  assert.equal(quotaLimitText(0), "禁止");
+  assert.equal(quotaLimitText(42), "42");
 });

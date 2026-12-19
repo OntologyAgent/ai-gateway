@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { MetricCard } from "@/components/app/MetricCard";
 import { IdentityTimeline } from "@/components/app/IdentityTimeline";
 import { EntityUsageTrend } from "@/components/app/EntityUsageTrend";
+import { EntityQuotaCard } from "@/components/app/EntityQuotaCard";
 import { StatusBadge } from "@/components/app/StatusBadge";
 import { TableState } from "@/components/app/TableState";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -106,6 +107,13 @@ export function UserDetail() {
       </div>
 
       <EntityUsageTrend kind="user" id={user.id} />
+
+      <EntityQuotaCard
+        scopes={[
+          { kind: "user", id: user.id },
+          ...data.teams.map((team) => ({ kind: "team_member", id: team.team_id + ":" + user.id })),
+        ]}
+      />
 
       <div className="glass mt-4 overflow-hidden rounded-card">
         <div className="border-b border-border px-4.5 py-3 text-[length:var(--text-section-title)] font-medium">活动时间线</div>

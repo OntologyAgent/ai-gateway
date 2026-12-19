@@ -76,11 +76,16 @@ INSERT INTO organizations (id, tenant_id, kind, enabled, name) VALUES ('org-int'
 INSERT INTO organizations (id, tenant_id, kind, enabled, name) VALUES ('org-ext', 't1', 'external', 1, '外部合作方');
 INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES ('subj-int', 't1', 'person', 'org-int', 1);
 INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES ('subj-ext', 't1', 'person', 'org-ext', 1);
+-- keys v7/v8 新身份模型夹具：主体同步为内部用户 + 组织成员关系，默认密钥带归属（数据面新模型要求）
+INSERT INTO users (id, tenant_id, kind, login_name, display_name, name, enabled, status) VALUES ('subj-int', 't1', 'internal', 'subj-int', '内部用户', '内部用户', 1, 'active');
+INSERT INTO users (id, tenant_id, kind, login_name, display_name, name, enabled, status) VALUES ('subj-ext', 't1', 'internal', 'subj-ext', '外部用户', '外部用户', 1, 'active');
+INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES ('subj-int', 'org-int', 'org_member', 1);
+INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES ('subj-ext', 'org-ext', 'org_member', 1);
 SQL
 if [ -n "${AGW_LOCAL_VIRTUAL_KEY:-}" ]; then
   # 库里只存明文的 SHA-256（小写十六进制），明文只在 env.sh 里
   hash="$(printf '%s' "$AGW_LOCAL_VIRTUAL_KEY" | shasum -a 256 | cut -d' ' -f1)"
-  sqlite3 "$DB/gw-keys.db" "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled) VALUES ('key-local-1', 't1', 'subj-int', '$hash', 1);"
+  sqlite3 "$DB/gw-keys.db" "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, is_service_account) VALUES ('key-local-1', 't1', 'subj-int', '$hash', 1, 'subj-int', 'org-int', 0);"
 fi
 
 # ── 用量库 ──

@@ -151,6 +151,8 @@ pub(super) struct KeyDraft {
     pub(super) organization_id: Option<String>,
     pub(super) agent_id: Option<String>,
     pub(super) service_account: bool,
+    /// 兼容旧接口：keys v7 库上用旧 `subject_id` 签发（没给新归属字段），按旧主体推导归属并补镜像行。
+    pub(super) compat_subject: bool,
     /// trim 后的合法值，与请求路径读出来的同一个形状。
     pub(super) project_id: Option<String>,
     /// 默认应用（M4.6）：口径同默认项目。
@@ -326,7 +328,51 @@ pub(super) async fn check_key_issue(
         && display.agents
         && display.org_memberships
         && display.team_memberships;
-    if new_model_ready {
+    if draft.compat_subject {
+        // 旧接口兼容：按旧 subject → organization 链校验，归属字段由主体推导（写入时同步镜像 users/成员/agent 行）。
+        let subject =
+            existing_subject(&mut *conn, &draft.subject_id, DisplayColumns::default()).await?;
+        match &subject {
+            None => errors.push(format!("主体不存在：{}", draft.subject_id)),
+            Some(subject) => {
+                if !subject.enabled {
+                    errors.push(format!(
+                        "主体已停用，不能给它签发密钥：{}（先启用主体再来）",
+                        draft.subject_id
+                    ));
+                }
+                match org_tenant_and_enabled(&mut *conn, &subject.org_id).await? {
+                    Some((_, true)) => {}
+                    Some((_, false)) => errors.push(format!(
+                        "主体 {} 所属组织已停用，不能签发密钥：{}（先启用组织再来）",
+                        draft.subject_id, subject.org_id
+                    )),
+                    None => errors.push(format!(
+                        "主体 {} 所属组织不存在：{}（身份链不完整，不能签发密钥）",
+                        draft.subject_id, subject.org_id
+                    )),
+                }
+                if display.dictionary {
+                    for (kind, wanted) in [
+                        ("project", &draft.project_id),
+                        ("application", &draft.application_id),
+                        ("tool", &draft.tool_id),
+                    ] {
+                        if let Some(id) = wanted {
+                            let entry = existing_dictionary(&mut *conn, kind, id).await?;
+                            errors.extend(dictionary_ref_errors(
+                                entry,
+                                kind,
+                                id,
+                                &subject.tenant_id,
+                            ));
+                        }
+                    }
+                }
+                tenant = Some(subject.tenant_id.clone());
+            }
+        }
+    } else if new_model_ready {
         let mut tenants: Vec<(&'static str, String)> = Vec::new();
         if draft.service_account && (draft.user_id.is_some() || draft.team_id.is_none()) {
             errors.push("服务账号密钥必须指定 team_id，且 user_id 必须为空".into());

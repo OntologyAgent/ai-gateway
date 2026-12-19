@@ -528,6 +528,17 @@ pub(crate) const KEYS: &[Migration] = &[
             ),
         ],
     },
+    Migration {
+        version: 8,
+        name: "backfill org memberships for migrated subjects",
+        steps: &[
+            // v7 把旧 person 主体迁进 users，但没建组织成员关系；新模型数据面要求用户具备
+            // 启用中的组织成员关系，这里按旧主体所属组织补一条（已有行不动）。
+            Step::Sql(
+                "INSERT OR IGNORE INTO organization_memberships (user_id, organization_id, user_role, enabled) SELECT s.id, s.org_id, 'org_member', CASE WHEN s.enabled <> 0 THEN 1 ELSE 0 END FROM subjects s JOIN users u ON u.id = s.id WHERE s.kind = 'person'",
+            ),
+        ],
+    },
 ];
 
 // ─── 用量库：用量事件表 ──────────────────────────────────────────────────────

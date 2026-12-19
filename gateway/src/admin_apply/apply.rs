@@ -799,6 +799,52 @@ pub(super) async fn apply_op(
                     "key.create 没有签发材料：apply 才生成明文，预览不写库".into(),
                 ));
             };
+            // 兼容旧接口：v7 库上用 subject_id 签发时，补齐新模型数据面需要的最小镜像行。
+            if draft.compat_subject {
+                if let Some(subject) =
+                    existing_subject(&mut *conn, &draft.subject_id, DisplayColumns::default())
+                        .await?
+                {
+                    let enabled = if subject.enabled { 1_i64 } else { 0_i64 };
+                    let status = if subject.enabled {
+                        "active"
+                    } else {
+                        "disabled"
+                    };
+                    if let (Some(user_id), Some(org_id)) = (&draft.user_id, &draft.organization_id)
+                    {
+                        sqlx::query(
+                            "INSERT OR IGNORE INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES (?1, ?2, 'internal', NULL, ?3, ?4, ?5)",
+                        )
+                        .bind(user_id)
+                        .bind(&subject.tenant_id)
+                        .bind(subject.name.as_deref())
+                        .bind(enabled)
+                        .bind(status)
+                        .execute(&mut *conn)
+                        .await?;
+                        sqlx::query(
+                            "INSERT OR IGNORE INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES (?1, ?2, 'org_member', ?3)",
+                        )
+                        .bind(user_id)
+                        .bind(org_id)
+                        .bind(enabled)
+                        .execute(&mut *conn)
+                        .await?;
+                    }
+                    if let Some(agent_id) = &draft.agent_id {
+                        sqlx::query(
+                            "INSERT OR IGNORE INTO agents (id, tenant_id, name, enabled) VALUES (?1, ?2, ?3, ?4)",
+                        )
+                        .bind(agent_id)
+                        .bind(&subject.tenant_id)
+                        .bind(subject.name.as_deref())
+                        .bind(enabled)
+                        .execute(&mut *conn)
+                        .await?;
+                    }
+                }
+            }
             // 预览之后、写入之前，主体/归属可能被停用或删掉、编号可能被占：事务里重读一遍
             let (errors, tenant) = check_key_issue(&mut *conn, draft, display).await?;
             if let Some(error) = errors.first() {

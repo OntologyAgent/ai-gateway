@@ -1,7 +1,7 @@
 """管理面权限管理（V1.0）：角色动作矩阵、授权判定、路由分类与角色存储。
 
-矩阵唯一数据源是 design/AiGateway-管理面功能清单.xlsx「角色权限矩阵」；
-tests/backend/test_permissions.py 会逐格比对，不允许手工改出偏离。
+矩阵的唯一真值来源是本文件的 MATRIX_ZH / ACTION_ROWS（运行代码只读这里）；
+tests/backend/test_permissions.py 用不变量与逐格规则测试守住它，不依赖任何外部文档。
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-# ── 角色与动作（与 Excel「角色权限矩阵」逐格一致）────────────────────────
+# ── 角色与动作（矩阵唯一真值来源）────────────────────────────────────────
 
 ROLES_ZH: dict[str, str] = {
     "platform_admin": "平台超管",
@@ -33,7 +33,7 @@ INTERNAL_ROLES: tuple[str, ...] = (
     "platform_admin", "ops", "cost_admin", "internal_readonly",
 )
 
-# (动作编号, 类别, 动作说明)；前 24 个是动作，之后是 Excel 的说明条目（不入矩阵）
+# (动作编号, 类别, 动作说明)；前 24 个是动作，之后是说明条目（不入矩阵）
 ACTION_ROWS: list[tuple[str, str, str]] = [
     ("system.read", "只读", "看健康、版本、配置项、库结构、快照 / 待重载、路由表、熔断、接入方模板、迁移状态、事件通道健康、容量与性能"),
     ("identity.read", "只读", "看组织、主体、归属字典、成本中心、组织联系人"),
@@ -92,7 +92,7 @@ MATRIX_ZH: dict[str, dict[str, str]] = {
     "chat.use": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "禁止", "org_member": "禁止", "machine": "禁止"},
 }
 
-# Excel 中的中文规则与内部判定含义
+# 中文规则与内部判定含义
 ALLOWED_TENANT = "allowed"
 DENIED = "denied"
 BOUND_ONLY = "bound_only"

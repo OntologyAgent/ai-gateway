@@ -3,8 +3,6 @@
 import sqlite3
 import tempfile
 import unittest
-import zipfile
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from server.auth.store import (
@@ -17,41 +15,19 @@ from server.chat import tools as chat_tools
 from server.chat import write as chat_write
 
 
-def _design_xlsx() -> Path | None:
-    here = Path(__file__).resolve()
-    path = here.parents[3] / "design" / "AiGateway-管理面功能清单.xlsx"
-    return path if path.exists() else None
-
-
 class MatrixTests(unittest.TestCase):
-    def test_matrix_matches_excel(self):
-        workbook = _design_xlsx()
-        if workbook is None:
-            self.skipTest("design/AiGateway-管理面功能清单.xlsx 不在仓库（研发过程文档），本地有该表时才逐格比对")
-        z = zipfile.ZipFile(workbook)
-        ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
-        root = ET.fromstring(z.read("xl/worksheets/sheet3.xml"))
-        rows = []
-        for row in root.findall(".//m:row", ns):
-            vals = {}
-            for c in row.findall("m:c", ns):
-                col = "".join(ch for ch in c.attrib.get("r", "") if ch.isalpha())
-                vals[col] = "".join(c.itertext())
-            rows.append(vals)
-        role_cols = {
-            "D": "platform_admin", "E": "ops", "F": "cost_admin", "G": "internal_readonly",
-            "H": "org_admin", "I": "org_member", "J": "machine",
-        }
-        expected = {}
-        for r in rows[1:]:
-            aid = r.get("B", "")
-            if aid not in perm.ACTIONS:
-                continue
-            expected[aid] = {role: r.get(col, "") for col, role in role_cols.items()}
-        self.assertEqual(list(expected.keys()), list(perm.ACTIONS))
-        self.assertEqual(expected, perm.MATRIX_ZH)
+    def test_matrix_shape_and_action_coverage(self):
+        """矩阵结构不变量：24 个动作 × 7 个角色，动作集合与 ORDER 一致、每格都是已登记规则。"""
         self.assertEqual(len(perm.ACTIONS), 24)
         self.assertEqual(len(perm.ROLES), 7)
+        self.assertEqual(list(perm.ACTIONS), [row[0] for row in perm.ACTION_ROWS[:24]])
+        self.assertEqual(list(perm.MATRIX_ZH), list(perm.ACTIONS))
+        allowed_rules = {"允许", "禁止", "永不授予", "仅绑定范围", "本组织相关", "配置类", "价格与配额类", "按令牌授权"}
+        for action in perm.ACTIONS:
+            row = perm.MATRIX_ZH[action]
+            self.assertEqual(set(row), set(perm.ROLES), action)
+            for role in perm.ROLES:
+                self.assertIn(row[role], allowed_rules, (action, role, row[role]))
 
     def test_evaluate_rules_all_cells(self):
         for action in perm.ACTIONS:

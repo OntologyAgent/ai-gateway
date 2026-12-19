@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# 提交前快检查（秒级）：禁用随研发过程/本地运行态文件入库、敏感信息扫描、
+# 暂存 Rust 文件 rustfmt 检查、暂存前端文件 oxlint 检查。
+set -uo pipefail
+REPO="$(git rev-parse --show-toplevel)"
+cd "$REPO" || exit 1
+
+fail=0
+staged=()
+while IFS= read -r f; do
+  [ -n "$f" ] && staged+=("$f")
+done < <(git diff --cached --name-only --diff-filter=ACMR)
+if [ "${#staged[@]}" -eq 0 ]; then
+  exit 0
+fi
+
+# 1) 过程性内容与本地运行态 / 密钥文件不入库
+blocked=""
+for f in "${staged[@]}"; do
+  case "$f" in
+    AGENTS.md|.claudeignore|.coverage|*.profraw|*.profdata|design/*|kitty-specs/*|kitty-ops/*|.kittify/*|keys/*|*/.local/*|.local/*|\
+    *.db|*.sqlite|*.pem|*.key|*/.env|*/.env.*|*.env|.env.*)
+      blocked="$blocked $f" ;;
+  esac
+done
+if [ -n "$blocked" ]; then
+  echo "[pre-commit] 拒绝：这些是研发过程性内容 / 本地运行态 / 密钥文件，不入库：$blocked" >&2
+  fail=1
+fi
+
+# 2) 敏感信息扫描（只看新增行；占位示例放行）
+SECRET_RE='-----BEGIN [A-Z ]*PRIVATE KEY-----|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|agw-[a-z0-9-]+-[0-9a-f]{64}|(DEEPSEEK_API_KEY|GATEWAY_TOKEN|GATEWAY_ADMIN_TOKEN|AGW_KEK|SESSION_SECRET)[[:space:]]*=[[:space:]]*["'"'"']?[A-Za-z0-9_-]{12,}'
+added="$(git diff --cached --no-color --unified=0 --diff-filter=ACMR -- . \
+  ':(exclude)*.png' ':(exclude)*.jpg' ':(exclude)*.xlsx' \
+  | grep -E '^\+' | grep -v '^+++' || true)"
+if [ -n "$added" ]; then
+  hits="$(printf '%s\n' "$added" | grep -Ei -- "$SECRET_RE" | grep -viE 'placeholder|example' || true)"
+  if [ -n "$hits" ]; then
+    echo "[pre-commit] 拒绝：新增内容里像真实密钥/令牌（脱敏后片段）：" >&2
+    printf '%s\n' "$hits" | cut -c1-120 | sed 's/^/  /' >&2
+    fail=1
+  fi
+fi
+
+# 3) 暂存 Rust 文件格式检查
+rs_files=()
+for f in "${staged[@]}"; do
+  case "$f" in
+    gateway/*.rs|gateway/**/*.rs) [ -f "$f" ] && rs_files+=("$f") ;;
+  esac
+done
+if [ "${#rs_files[@]}" -gt 0 ]; then
+  if command -v rustfmt >/dev/null 2>&1; then
+    if ! rustfmt --edition 2021 --check "${rs_files[@]}"; then
+      echo "[pre-commit] 上述 Rust 文件格式不符合 rustfmt，先跑 cargo fmt" >&2
+      fail=1
+    fi
+  else
+    echo "[pre-commit] 未找到 rustfmt，跳过 Rust 格式检查" >&2
+  fi
+fi
+
+# 4) 暂存前端文件 lint（只查暂存文件，避免无关历史告警干扰）
+js_files=()
+for f in "${staged[@]}"; do
+  case "$f" in
+    aigateway-admin/src/*.ts|aigateway-admin/src/*.tsx|aigateway-admin/src/*.js|aigateway-admin/src/*.jsx|\
+    aigateway-admin/scripts/*.mjs|aigateway-admin/scripts/*.js|aigateway-admin/tests/frontend/*.mjs)
+      [ -f "$f" ] && js_files+=("${f#aigateway-admin/}") ;;
+  esac
+done
+if [ "${#js_files[@]}" -gt 0 ]; then
+  OXLINT="$REPO/aigateway-admin/node_modules/.bin/oxlint"
+  if [ -x "$OXLINT" ]; then
+    if ! (cd "$REPO/aigateway-admin" && "$OXLINT" "${js_files[@]}"); then
+      echo "[pre-commit] 暂存前端文件 lint 未通过" >&2
+      fail=1
+    fi
+  else
+    echo "[pre-commit] 未找到 oxlint（先 npm ci），跳过前端 lint" >&2
+  fi
+fi
+
+exit "$fail"

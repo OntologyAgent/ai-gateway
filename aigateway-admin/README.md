@@ -23,7 +23,10 @@ aigateway-admin/
 │   ├── main.py          装配入口（uvicorn server.main:app）
 │   ├── bootstrap_admin.py   首个管理员 CLI
 │   └── pricing_migration.py 价格表迁移 CLI
-├── tests/backend/       后端 unittest（scripts/test-backend.sh / npm run test:backend）
+├── tests/backend/       后端 unittest（scripts/test-backend.sh / npm run test:backend；
+│                      scripts/coverage-backend.sh / npm run test:coverage 带覆盖率门，默认 79%；
+│                      网关 Rust 单元测试覆盖率门见 ../scripts/gateway-coverage.sh，默认 80%）
+├── server/requirements-dev.txt  开发/校验依赖（coverage；不进运行镜像）
 ├── src/                 前端（React + shadcn/ui）
 │   ├── pages/           页面：一个路由一个文件，文件名就是页面名（组织管理 → Organizations.tsx）
 │   ├── components/app/  业务组件：表单、确认框、状态条这类带业务含义的
@@ -31,6 +34,7 @@ aigateway-admin/
 │   ├── lib/             取数与类型：一个后端主题一个文件（endpoints / changes / organizations …）
 │   └── hooks/           跨页面共享的状态
 ├── scripts/             开发与校验脚本，进版本库
+│   ├── install-hooks.sh 根目录 ../scripts/install-hooks.sh：设置 core.hooksPath=.githooks
 │   ├── dev-init-env.sh  第一次用：生成本机口令文件 .local/env.sh（只生成，不覆盖已有的）
 │   ├── dev-init-db.sh   重建联调用的三个库（登记库、身份库、用量库），可重复执行
 │   ├── dev-gateway.sh   起 / 重启网关（127.0.0.1:18080），等 /healthz 通过才返回
@@ -38,9 +42,13 @@ aigateway-admin/
 │   ├── dev-stop.sh      两个都停
 │   ├── dev-api.sh       管理面前台启动（npm run api 走的就是它），口令只从环境变量读
 │   ├── test-backend.sh  后端 unittest（tests/backend，不依赖常驻服务）
+│   ├── coverage-backend.sh 后端 unittest + 行覆盖率门（COVERAGE_MIN 可调）
 │   ├── run-checks.sh    逐支跑回归并汇总（39 支，含 check-ui / check-unsaved-close；两支都需 5177 前端开发服务）；测试账号由 login-helper.mjs 自动初始化
 │   ├── check-*.mjs      回归脚本（Playwright）
 │   └── seed-*.py、probe-upstream.py、m051-seed.py   造数与本机假上游
+├── ../.githooks/        提交钩子：pre-commit（过程文件/密钥扫描、rustfmt、oxlint）、
+│                      pre-push（后端单测 + 覆盖率门、前端纯函数单测、动了 gateway 再跑 fmt/clippy 与 Rust 单元测试 + 覆盖率门）；
+│                      安装：../scripts/install-hooks.sh
 ├── .local/              本机运行态，不进版本库
 │   ├── env.sh           口令（测试占位值）与三个库的路径
 │   ├── db/              登记库、身份库、用量库、管理库（gw-admin.db：账号 / 邀请 / 会话 / 角色权限 / 认证审计 / 对话日志）

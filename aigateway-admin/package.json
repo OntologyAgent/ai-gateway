@@ -11,7 +11,8 @@
     "lint": "oxlint",
     "test:pure": "node --test scripts/check-frontend-pure.mjs",
     "preview": "vite preview",
-    "test:backend": "bash scripts/test-backend.sh"
+    "test:backend": "bash scripts/test-backend.sh",
+    "test:coverage": "bash scripts/coverage-backend.sh"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.1",

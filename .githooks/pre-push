@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# 推送前检查：管理面后端单测 + 覆盖率质量门、前端纯函数单测；动了 gateway/ 再跑 Rust 三门。
+set -uo pipefail
+REPO="$(git rev-parse --show-toplevel)"
+cd "$REPO" || exit 1
+
+remote="${1:-origin}"
+ZERO="0000000000000000000000000000000000000000"
+changed=()
+while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
+  [ -n "${local_sha:-}" ] || continue
+  [ "$local_sha" = "$ZERO" ] && continue
+  if [ "$remote_sha" = "$ZERO" ]; then
+    while IFS= read -r f; do [ -n "$f" ] && changed+=("$f"); done < <(git ls-tree -r --name-only "$local_sha")
+  else
+    while IFS= read -r f; do [ -n "$f" ] && changed+=("$f"); done < <(git diff --name-only "$remote_sha" "$local_sha")
+  fi
+done
+if [ "${#changed[@]}" -eq 0 ]; then
+  # 手工执行且没喂 ref 行时，退回比较上游
+  if git rev-parse --abbrev-ref '@{upstream}' >/dev/null 2>&1; then
+    while IFS= read -r f; do [ -n "$f" ] && changed+=("$f"); done < <(git diff --name-only '@{upstream}..HEAD')
+  else
+    while IFS= read -r f; do [ -n "$f" ] && changed+=("$f"); done < <(git ls-files)
+  fi
+fi
+
+has_change() {
+  local prefix="$1"
+  for f in "${changed[@]}"; do
+    case "$f" in "$prefix"*) return 0 ;; esac
+  done
+  return 1
+}
+
+failed=0
+
+# 管理面后端：单测 + 覆盖率门（默认 79%，COVERAGE_MIN 可调）
+if has_change 'aigateway-admin/server/' || has_change 'aigateway-admin/tests/backend/' \
+   || has_change 'aigateway-admin/scripts/test-backend.sh' \
+   || has_change 'aigateway-admin/scripts/coverage-backend.sh' \
+   || has_change 'aigateway-admin/server/requirements-dev.txt'; then
+  echo "[pre-push] 管理面后端单测 + 覆盖率门（COVERAGE_MIN=${COVERAGE_MIN:-79}）…"
+  if ! bash "$REPO/aigateway-admin/scripts/coverage-backend.sh"; then
+    echo "[pre-push] 后端单测/覆盖率门未通过" >&2
+    failed=1
+  fi
+fi
+
+# 管理面前端：纯函数单测
+if has_change 'aigateway-admin/src/' || has_change 'aigateway-admin/scripts/check-frontend-pure.mjs' \
+   || has_change 'aigateway-admin/tests/frontend/'; then
+  echo "[pre-push] 管理面前端纯函数单测…"
+  if ! (cd "$REPO/aigateway-admin" && node --test scripts/check-frontend-pure.mjs); then
+    echo "[pre-push] 前端纯函数单测未通过" >&2
+    failed=1
+  fi
+fi
+
+# 数据面：动了 gateway/ 才跑
+if has_change 'gateway/'; then
+  echo "[pre-push] 数据面 Rust：fmt / clippy / test…"
+  if ! (cd "$REPO/gateway" && cargo fmt --check); then
+    echo "[pre-push] cargo fmt --check 未通过" >&2
+    failed=1
+  fi
+  if [ "$failed" -eq 0 ]; then
+    if ! (cd "$REPO/gateway" && cargo clippy --locked --all-targets -- -D warnings); then
+      echo "[pre-push] cargo clippy 未通过" >&2
+      failed=1
+    fi
+  fi
+  if [ "$failed" -eq 0 ]; then
+    echo "[pre-push] 数据面单元测试 + 覆盖率门（RUST_COVERAGE_MIN=${RUST_COVERAGE_MIN:-80}）…"
+    if ! bash "$REPO/scripts/gateway-coverage.sh"; then
+      echo "[pre-push] 数据面单元测试/覆盖率门未通过" >&2
+      failed=1
+    fi
+  fi
+fi
+
+if [ "$failed" -ne 0 ]; then
+  echo "[pre-push] 门禁未通过，已中止推送（确需跳过用 git push --no-verify）" >&2
+  exit 1
+fi
+echo "[pre-push] 门禁通过"

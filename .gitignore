@@ -54,3 +54,7 @@ keys/
 /AGENTS.md
 /.claudeignore
 /gateway/ACCEPTANCE.md
+
+# 覆盖率/插桩产物
+*.profraw
+*.profdata

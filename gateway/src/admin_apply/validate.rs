@@ -706,10 +706,8 @@ pub(super) fn validate_key(op: &Op) -> Vec<String> {
                     }
                 }
             }
-            if *service_account {
-                if team_id.is_none() || user_id.is_some() {
-                    errors.push("服务账号密钥必须指定 team_id，且 user_id 必须为空".into());
-                }
+            if *service_account && (team_id.is_none() || user_id.is_some()) {
+                errors.push("服务账号密钥必须指定 team_id，且 user_id 必须为空".into());
             }
             if let Some(id) = id {
                 if !valid_id(id) {

@@ -452,12 +452,13 @@ pub(super) async fn removed_last_admin_error(
 ) -> Result<Option<String>, sqlx::Error> {
     let was_enabled_admin =
         existing.is_some_and(|member| member.enabled && member.user_role == "org_admin");
-    if was_enabled_admin && !stays_enabled_admin {
-        if other_enabled_org_admins(conn, organization_id, user_id).await? == 0 {
-            return Ok(Some(format!(
-                "至少保留一个启用中的组织管理员：{organization_id}"
-            )));
-        }
+    if was_enabled_admin
+        && !stays_enabled_admin
+        && other_enabled_org_admins(conn, organization_id, user_id).await? == 0
+    {
+        return Ok(Some(format!(
+            "至少保留一个启用中的组织管理员：{organization_id}"
+        )));
     }
     Ok(None)
 }
@@ -487,10 +488,11 @@ pub(super) async fn removed_last_team_admin_error(
     stays_enabled_admin: bool,
 ) -> Result<Option<String>, sqlx::Error> {
     let was_enabled_admin = existing.is_some_and(|member| member.enabled && member.role == "admin");
-    if was_enabled_admin && !stays_enabled_admin {
-        if other_enabled_team_admins(conn, team_id, user_id).await? == 0 {
-            return Ok(Some(format!("至少保留一个启用中的团队管理员：{team_id}")));
-        }
+    if was_enabled_admin
+        && !stays_enabled_admin
+        && other_enabled_team_admins(conn, team_id, user_id).await? == 0
+    {
+        return Ok(Some(format!("至少保留一个启用中的团队管理员：{team_id}")));
     }
     Ok(None)
 }

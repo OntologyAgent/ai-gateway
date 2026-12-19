@@ -701,8 +701,14 @@ mod tests {
             .connect_with(SqliteConnectOptions::new().filename(&path))
             .await
             .expect("打开查看");
-        let events: Vec<(String, Option<String>, Option<String>, Option<String>, Option<String>)> =
-            sqlx::query_as(
+        type EventDimsRow = (
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let events: Vec<EventDimsRow> = sqlx::query_as(
                 "SELECT request_id, user_id, team_id, agent_id, customer_id FROM usage_events ORDER BY request_id",
             )
             .fetch_all(&pool)

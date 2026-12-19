@@ -260,7 +260,7 @@ async fn team_disable_and_enable_toggle_the_flag() {
     .await
     .unwrap();
     assert!(disabled.ok, "{:?}", disabled.errors);
-    assert_eq!(team_row(&keys, "tm1").await.unwrap().3, false);
+    assert!(!team_row(&keys, "tm1").await.unwrap().3);
 
     let enabled = apply_keys(
         &registry,
@@ -271,7 +271,7 @@ async fn team_disable_and_enable_toggle_the_flag() {
     .await
     .unwrap();
     assert!(enabled.ok, "{:?}", enabled.errors);
-    assert_eq!(team_row(&keys, "tm1").await.unwrap().3, true);
+    assert!(team_row(&keys, "tm1").await.unwrap().3);
 
     let missing = apply_keys(
         &registry,
@@ -498,7 +498,7 @@ async fn project_upsert_requires_a_valid_team_and_disable_works() {
     .await
     .unwrap();
     assert!(disabled.ok, "{:?}", disabled.errors);
-    assert_eq!(project_row(&keys, "p1").await.unwrap().3, false);
+    assert!(!project_row(&keys, "p1").await.unwrap().3);
 
     let missing = apply_keys(
         &registry,

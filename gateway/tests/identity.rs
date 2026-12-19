@@ -1518,3 +1518,343 @@ async fn failure_reasons_are_distinguishable_in_logs() {
         );
     }
 }
+
+// ─── keys v7 新模型（LiteLLM 归属）────────────────────────────────────────────
+//
+// 库具备全部六个新归属列时启用新模型校验：key 的 user / team / project / agent / organization
+// 绑定逐项校验，任一环缺失、停用或不一致都 401 失败关闭并记下原因。旧列模式的用例在文件
+// 前面，建表语句没有新列，它们继续证明旧行为不变。
+
+struct LiteKey {
+    id: &'static str,
+    plaintext: &'static str,
+    tenant: &'static str,
+    subject_id: &'static str,
+    user_id: Option<&'static str>,
+    organization_id: Option<&'static str>,
+    team_id: Option<&'static str>,
+    project_id: Option<&'static str>,
+    agent_id: Option<&'static str>,
+    is_service_account: bool,
+}
+
+impl LiteKey {
+    fn new(id: &'static str, plaintext: &'static str) -> Self {
+        Self {
+            id,
+            plaintext,
+            tenant: "t1",
+            subject_id: "u1",
+            user_id: None,
+            organization_id: None,
+            team_id: None,
+            project_id: None,
+            agent_id: None,
+            is_service_account: false,
+        }
+    }
+}
+
+async fn build_lite_db(seed_sql: &str, keys: &[LiteKey]) -> TempDb {
+    let path = std::env::temp_dir().join(format!(
+        "aigateway-lite-{}.db",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true),
+        )
+        .await
+        .expect("open fixture db");
+    for sql in [
+        "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL)",
+        "CREATE TABLE subjects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL, enabled INTEGER NOT NULL)",
+        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0)",
+        "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, enabled INTEGER NOT NULL, status TEXT NOT NULL)",
+        "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id))",
+        "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, enabled INTEGER NOT NULL)",
+        "CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (team_id, user_id))",
+        "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, enabled INTEGER NOT NULL)",
+        "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, enabled INTEGER NOT NULL, kill_switch INTEGER NOT NULL DEFAULT 0)",
+    ] {
+        sqlx::query(sql).execute(&pool).await.expect("create table");
+    }
+    for statement in seed_sql.split(';') {
+        let statement = statement.trim();
+        if statement.is_empty() {
+            continue;
+        }
+        sqlx::query(statement)
+            .execute(&pool)
+            .await
+            .expect("seed lite db");
+    }
+    for key in keys {
+        sqlx::query(
+            "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES (?1,?2,?3,?4,1,?5,?6,?7,?8,?9,?10)",
+        )
+        .bind(key.id)
+        .bind(key.tenant)
+        .bind(key.subject_id)
+        .bind(key_hash(key.plaintext))
+        .bind(key.user_id)
+        .bind(key.organization_id)
+        .bind(key.team_id)
+        .bind(key.project_id)
+        .bind(key.agent_id)
+        .bind(i64::from(key.is_service_account))
+        .execute(&pool)
+        .await
+        .expect("insert lite key");
+    }
+    pool.close().await;
+    TempDb { path }
+}
+
+const LITE_SEED_OK: &str = "
+    INSERT INTO organizations VALUES ('o1','t1','internal',1);
+    INSERT INTO subjects VALUES ('u1','t1','person','o1',1);
+    INSERT INTO users VALUES ('u1','t1',1,'active');
+    INSERT INTO organization_memberships VALUES ('u1','o1',1);
+    INSERT INTO teams VALUES ('tm1','t1','o1',1);
+    INSERT INTO team_memberships VALUES ('tm1','u1',1);
+    INSERT INTO projects VALUES ('p1','t1','tm1',1);
+    INSERT INTO agents VALUES ('a1','t1',1,0);
+";
+
+#[tokio::test]
+async fn lite_model_personal_team_service_account_and_agent_keys_reach_upstream() {
+    let keys = [
+        {
+            let mut k = LiteKey::new("kp", "aigateway-lite-personal");
+            k.user_id = Some("u1");
+            k.organization_id = Some("o1");
+            k
+        },
+        {
+            let mut k = LiteKey::new("ktm", "aigateway-lite-team-member");
+            k.user_id = Some("u1");
+            k.organization_id = Some("o1");
+            k.team_id = Some("tm1");
+            k
+        },
+        {
+            let mut k = LiteKey::new("ktp", "aigateway-lite-team-project");
+            k.user_id = Some("u1");
+            k.organization_id = Some("o1");
+            k.team_id = Some("tm1");
+            k.project_id = Some("p1");
+            k
+        },
+        {
+            let mut k = LiteKey::new("kt", "aigateway-lite-team-key");
+            k.organization_id = Some("o1");
+            k.team_id = Some("tm1");
+            k
+        },
+        {
+            let mut k = LiteKey::new("ksa", "aigateway-lite-service-account");
+            k.organization_id = Some("o1");
+            k.team_id = Some("tm1");
+            k.is_service_account = true;
+            k
+        },
+        {
+            let mut k = LiteKey::new("ka", "aigateway-lite-agent");
+            k.organization_id = Some("o1");
+            k.agent_id = Some("a1");
+            k
+        },
+    ];
+    let db = build_lite_db(LITE_SEED_OK, &keys).await;
+    let (up, gw) = spawn_with_keys(&db).await;
+    for key in &keys {
+        assert_key_reaches_upstream(&gw, &up, key.plaintext).await;
+        up.reset().await;
+    }
+}
+
+const LITE_SEED_FAILURES: &str = "
+    INSERT INTO organizations VALUES ('o1','t1','internal',1);
+    INSERT INTO organizations VALUES ('o2','t1','internal',1);
+    INSERT INTO organizations VALUES ('o_dis','t1','internal',0);
+    INSERT INTO subjects VALUES ('u1','t1','person','o1',1);
+    INSERT INTO users VALUES ('u1','t1',1,'active');
+    INSERT INTO users VALUES ('u_dis','t1',0,'active');
+    INSERT INTO users VALUES ('u_om','t1',1,'active');
+    INSERT INTO users VALUES ('u_tm2','t1',1,'active');
+    INSERT INTO users VALUES ('u_ts','t1',1,'active');
+    INSERT INTO users VALUES ('u_od','t1',1,'active');
+    INSERT INTO organization_memberships VALUES ('u1','o1',1);
+    INSERT INTO organization_memberships VALUES ('u_dis','o1',1);
+    INSERT INTO organization_memberships VALUES ('u_om','o1',0);
+    INSERT INTO organization_memberships VALUES ('u_tm2','o1',1);
+    INSERT INTO organization_memberships VALUES ('u_ts','o1',1);
+    INSERT INTO organization_memberships VALUES ('u_od','o_dis',1);
+    INSERT INTO teams VALUES ('tm1','t1','o1',1);
+    INSERT INTO teams VALUES ('tm2','t1','o1',1);
+    INSERT INTO teams VALUES ('tm_dis','t1','o1',0);
+    INSERT INTO teams VALUES ('tm_other','t1','o1',1);
+    INSERT INTO team_memberships VALUES ('tm1','u1',1);
+    INSERT INTO team_memberships VALUES ('tm_dis','u_ts',1);
+    INSERT INTO projects VALUES ('p_other','t1','tm_other',1);
+    INSERT INTO agents VALUES ('a_dis','t1',0,0);
+";
+
+#[tokio::test]
+async fn lite_model_broken_ownership_fails_closed_with_distinct_reasons() {
+    let mut keys: Vec<LiteKey> = Vec::new();
+    // user_disabled
+    let mut k = LiteKey::new("k_user_disabled", "aigateway-lite-fail-user-disabled");
+    k.user_id = Some("u_dis");
+    k.organization_id = Some("o1");
+    keys.push(k);
+    // org_member_disabled
+    let mut k = LiteKey::new(
+        "k_org_member_disabled",
+        "aigateway-lite-fail-org-member-disabled",
+    );
+    k.user_id = Some("u_om");
+    k.organization_id = Some("o1");
+    keys.push(k);
+    // team_member_missing
+    let mut k = LiteKey::new(
+        "k_team_member_missing",
+        "aigateway-lite-fail-team-member-missing",
+    );
+    k.user_id = Some("u_tm2");
+    k.organization_id = Some("o1");
+    k.team_id = Some("tm2");
+    keys.push(k);
+    // team_disabled
+    let mut k = LiteKey::new("k_team_disabled", "aigateway-lite-fail-team-disabled");
+    k.user_id = Some("u_ts");
+    k.organization_id = Some("o1");
+    k.team_id = Some("tm_dis");
+    keys.push(k);
+    // project_team_mismatch
+    let mut k = LiteKey::new("k_project_mismatch", "aigateway-lite-fail-project-mismatch");
+    k.user_id = Some("u1");
+    k.organization_id = Some("o1");
+    k.team_id = Some("tm1");
+    k.project_id = Some("p_other");
+    keys.push(k);
+    // agent_disabled
+    let mut k = LiteKey::new("k_agent_disabled", "aigateway-lite-fail-agent-disabled");
+    k.organization_id = Some("o1");
+    k.agent_id = Some("a_dis");
+    keys.push(k);
+    // service_account_invalid
+    let mut k = LiteKey::new("k_service_invalid", "aigateway-lite-fail-service-invalid");
+    k.user_id = Some("u1");
+    k.organization_id = Some("o1");
+    k.team_id = Some("tm1");
+    k.is_service_account = true;
+    keys.push(k);
+    // key_owner_missing
+    let k = LiteKey::new("k_owner_missing", "aigateway-lite-fail-owner-missing");
+    keys.push(k);
+    // organization_team_mismatch
+    let mut k = LiteKey::new(
+        "k_org_team_mismatch",
+        "aigateway-lite-fail-org-team-mismatch",
+    );
+    k.user_id = Some("u1");
+    k.organization_id = Some("o2");
+    k.team_id = Some("tm1");
+    keys.push(k);
+    // user_missing
+    let mut k = LiteKey::new("k_user_missing", "aigateway-lite-fail-user-missing");
+    k.user_id = Some("u_missing");
+    k.organization_id = Some("o1");
+    keys.push(k);
+    // team_missing
+    let mut k = LiteKey::new("k_team_missing", "aigateway-lite-fail-team-missing");
+    k.user_id = Some("u1");
+    k.organization_id = Some("o1");
+    k.team_id = Some("tm_missing");
+    keys.push(k);
+    // project_missing
+    let mut k = LiteKey::new("k_project_missing", "aigateway-lite-fail-project-missing");
+    k.user_id = Some("u1");
+    k.organization_id = Some("o1");
+    k.team_id = Some("tm1");
+    k.project_id = Some("p_missing");
+    keys.push(k);
+    // agent_missing
+    let mut k = LiteKey::new("k_agent_missing", "aigateway-lite-fail-agent-missing");
+    k.organization_id = Some("o1");
+    k.agent_id = Some("a_missing");
+    keys.push(k);
+    // organization_missing
+    let mut k = LiteKey::new("k_org_missing", "aigateway-lite-fail-org-missing");
+    k.user_id = Some("u1");
+    k.organization_id = Some("o_missing");
+    keys.push(k);
+    // organization_disabled
+    let mut k = LiteKey::new("k_org_disabled", "aigateway-lite-fail-org-disabled");
+    k.user_id = Some("u_od");
+    k.organization_id = Some("o_dis");
+    keys.push(k);
+    // tenant_mismatch
+    let mut k = LiteKey::new("k_tenant_mismatch", "aigateway-lite-fail-tenant-mismatch");
+    k.tenant = "t2";
+    k.user_id = Some("u1");
+    k.organization_id = Some("o1");
+    keys.push(k);
+
+    let db = build_lite_db(LITE_SEED_FAILURES, &keys).await;
+    let (up, gw) = spawn_with_keys(&db).await;
+    let expected = [
+        ("aigateway-lite-fail-user-disabled", "user_disabled"),
+        (
+            "aigateway-lite-fail-org-member-disabled",
+            "org_member_disabled",
+        ),
+        (
+            "aigateway-lite-fail-team-member-missing",
+            "team_member_missing",
+        ),
+        ("aigateway-lite-fail-team-disabled", "team_disabled"),
+        (
+            "aigateway-lite-fail-project-mismatch",
+            "project_team_mismatch",
+        ),
+        ("aigateway-lite-fail-agent-disabled", "agent_disabled"),
+        (
+            "aigateway-lite-fail-service-invalid",
+            "service_account_invalid",
+        ),
+        ("aigateway-lite-fail-owner-missing", "key_owner_missing"),
+        (
+            "aigateway-lite-fail-org-team-mismatch",
+            "organization_team_mismatch",
+        ),
+        ("aigateway-lite-fail-user-missing", "user_missing"),
+        ("aigateway-lite-fail-team-missing", "team_missing"),
+        ("aigateway-lite-fail-project-missing", "project_missing"),
+        ("aigateway-lite-fail-agent-missing", "agent_missing"),
+        ("aigateway-lite-fail-org-missing", "organization_missing"),
+        ("aigateway-lite-fail-org-disabled", "organization_disabled"),
+        ("aigateway-lite-fail-tenant-mismatch", "tenant_mismatch"),
+    ];
+    for (key, _) in expected {
+        assert_401_and_upstream_untouched(
+            &gw,
+            &up,
+            Some(("authorization", format!("Bearer {key}"))),
+            &[key],
+        )
+        .await;
+    }
+    let log = common::read_log(&gw).await;
+    for (key, reason) in expected {
+        assert!(
+            log.contains(reason),
+            "身份错误事件应标明原因 {reason}（{key}）: {log}"
+        );
+    }
+}

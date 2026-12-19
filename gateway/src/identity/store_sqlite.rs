@@ -14,8 +14,8 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
 use sqlx::{Row, SqlitePool};
 
 use super::port::{
-    IdentityRows, KeyStore, OrganizationRow, StoreFuture, StoreUnavailable, SubjectRow,
-    VirtualKeyRow,
+    AgentRow, IdentityRows, KeyStore, MembershipRow, OrganizationRow, ProjectRow, StoreFuture,
+    StoreUnavailable, SubjectRow, TeamRow, UserRow, VirtualKeyRow,
 };
 use super::KeyResolver;
 use crate::schema::OptionalColumns;
@@ -102,7 +102,41 @@ const OPTIONAL_KEY_COLUMNS: [(&str, &str); 5] = [
     ("allowed_models", "k_allowed_models"),
 ];
 
-/// 一次逻辑读的 SELECT 列表（不含四个可选列，那部分由 [`load_sql`] 按探测结果拼）。
+/// keys v7 新归属列及其读取别名。全部缺失（旧库）= 走旧链；逐列探测，全齐才启用新模型。
+///
+/// 别名故意不用 `k_project` 等前缀，避免与已有可选列的别名相互包含。
+const NEW_KEY_COLUMNS: [(&str, &str); 6] = [
+    ("user_id", "k_own_user"),
+    ("organization_id", "k_own_org"),
+    ("team_id", "k_own_team"),
+    ("project_id", "k_own_project"),
+    ("agent_id", "k_own_agent"),
+    ("is_service_account", "k_service_account"),
+];
+
+/// keys v7 新归属列的探测结果。六列全都在时启用新模型校验（`lite_model`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct OwnershipColumns {
+    user_id: bool,
+    organization_id: bool,
+    team_id: bool,
+    project_id: bool,
+    agent_id: bool,
+    is_service_account: bool,
+}
+
+impl OwnershipColumns {
+    fn lite_model(self) -> bool {
+        self.user_id
+            && self.organization_id
+            && self.team_id
+            && self.project_id
+            && self.agent_id
+            && self.is_service_account
+    }
+}
+
+/// 一次逻辑读的 SELECT 列表（不含可选列，那部分由 [`load_sql`] 按探测结果拼）。
 const LOAD_SELECT_CORE: &str = "SELECT \
      k.id AS k_id, k.tenant_id AS k_tenant, k.subject_id AS k_subject, \
      k.key_hash AS k_hash, k.enabled AS k_enabled, \
@@ -117,7 +151,7 @@ const LOAD_FROM_WHERE: &str = " FROM virtual_keys k \
 /// 按库里有哪些可选列选择 SQL 形态。
 ///
 /// **旧库绝不能执行引用不存在列的 SQL**——所以这里拼字符串，而不是查出 NULL。
-fn load_sql(columns: OptionalColumns) -> String {
+fn load_sql(columns: OptionalColumns, ownership: OwnershipColumns) -> String {
     let mut sql = String::from(LOAD_SELECT_CORE);
     let present = [
         columns.default_project_id,
@@ -134,6 +168,21 @@ fn load_sql(columns: OptionalColumns) -> String {
             sql.push_str(&format!(", NULL AS {alias}"));
         }
     }
+    let ownership_present = [
+        ownership.user_id,
+        ownership.organization_id,
+        ownership.team_id,
+        ownership.project_id,
+        ownership.agent_id,
+        ownership.is_service_account,
+    ];
+    for ((column, alias), exists) in NEW_KEY_COLUMNS.iter().zip(ownership_present) {
+        if exists {
+            sql.push_str(&format!(", k.{column} AS {alias}"));
+        } else {
+            sql.push_str(&format!(", NULL AS {alias}"));
+        }
+    }
     sql.push_str(LOAD_FROM_WHERE);
     sql
 }
@@ -141,8 +190,10 @@ fn load_sql(columns: OptionalColumns) -> String {
 /// 只读 SQLite key 库。
 pub struct SqliteKeyStore {
     pool: SqlitePool,
-    /// 四个可选列各自是否存在。启动时逐列探测一次，之后只读。
+    /// 可选列各自是否存在。启动时逐列探测一次，之后只读。
     optional_columns: OptionalColumns,
+    /// keys v7 新归属列各自是否存在。全齐才启用新模型校验。
+    ownership_columns: OwnershipColumns,
 }
 
 impl SqliteKeyStore {
@@ -160,6 +211,7 @@ impl SqliteKeyStore {
         Ok(Self {
             pool,
             optional_columns: OptionalColumns::default(),
+            ownership_columns: OwnershipColumns::default(),
         })
     }
 
@@ -184,6 +236,24 @@ impl SqliteKeyStore {
             *slot = exists;
         }
         self.optional_columns = columns;
+
+        let mut ownership = OwnershipColumns::default();
+        let slots = [
+            &mut ownership.user_id,
+            &mut ownership.organization_id,
+            &mut ownership.team_id,
+            &mut ownership.project_id,
+            &mut ownership.agent_id,
+            &mut ownership.is_service_account,
+        ];
+        for (slot, (column, _)) in slots.into_iter().zip(NEW_KEY_COLUMNS.iter()) {
+            let exists = sqlx::query(&format!("SELECT {column} FROM virtual_keys LIMIT 0"))
+                .fetch_optional(&self.pool)
+                .await
+                .is_ok();
+            *slot = exists;
+        }
+        self.ownership_columns = ownership;
     }
 
     /// 启动探测，两步：
@@ -225,6 +295,165 @@ fn required<T>(value: Option<T>) -> Result<T, StoreUnavailable> {
     value.ok_or(StoreUnavailable)
 }
 
+/// 可选 0/1 列（`is_service_account`）。列不存在或 `NULL` 读作 `None`。
+fn optional_flag(row: &SqliteRow, column: &str) -> Result<Option<bool>, StoreUnavailable> {
+    match row.try_get::<Option<i64>, _>(column) {
+        Ok(value) => Ok(value.map(|n| n != 0)),
+        Err(sqlx::Error::ColumnNotFound(_)) => Ok(None),
+        Err(_) => Err(StoreUnavailable),
+    }
+}
+
+/// 新模型的关联行：按 key 上已有的归属列逐项读取，缺表/读失败都算存储不可用（失败关闭）。
+async fn load_lite_rows(
+    pool: &SqlitePool,
+    key: &VirtualKeyRow,
+) -> Result<IdentityRows, StoreUnavailable> {
+    let team = match key.team_id.as_deref() {
+        Some(id) => {
+            sqlx::query("SELECT id, tenant_id, organization_id, enabled FROM teams WHERE id = ?1")
+                .bind(id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|_| StoreUnavailable)?
+                .map(|row| {
+                    Ok::<TeamRow, StoreUnavailable>(TeamRow {
+                        id: required(text(&row, "id")?)?,
+                        tenant_id: required(text(&row, "tenant_id")?)?,
+                        organization_id: text(&row, "organization_id")?,
+                        enabled: required(flag(&row, "enabled")?)?,
+                    })
+                })
+                .transpose()?
+        }
+        None => None,
+    };
+    let project = match key.project_id.as_deref() {
+        Some(id) => {
+            sqlx::query("SELECT id, tenant_id, team_id, enabled FROM projects WHERE id = ?1")
+                .bind(id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|_| StoreUnavailable)?
+                .map(|row| {
+                    Ok::<ProjectRow, StoreUnavailable>(ProjectRow {
+                        id: required(text(&row, "id")?)?,
+                        tenant_id: required(text(&row, "tenant_id")?)?,
+                        team_id: text(&row, "team_id")?,
+                        enabled: required(flag(&row, "enabled")?)?,
+                    })
+                })
+                .transpose()?
+        }
+        None => None,
+    };
+    let user = match key.user_id.as_deref() {
+        Some(id) => sqlx::query("SELECT id, tenant_id, enabled, status FROM users WHERE id = ?1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|_| StoreUnavailable)?
+            .map(|row| {
+                Ok::<UserRow, StoreUnavailable>(UserRow {
+                    id: required(text(&row, "id")?)?,
+                    tenant_id: required(text(&row, "tenant_id")?)?,
+                    enabled: required(flag(&row, "enabled")?)?,
+                    status: required(text(&row, "status")?)?,
+                })
+            })
+            .transpose()?,
+        None => None,
+    };
+    let agent = match key.agent_id.as_deref() {
+        Some(id) => {
+            sqlx::query("SELECT id, tenant_id, enabled, kill_switch FROM agents WHERE id = ?1")
+                .bind(id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|_| StoreUnavailable)?
+                .map(|row| {
+                    Ok::<AgentRow, StoreUnavailable>(AgentRow {
+                        id: required(text(&row, "id")?)?,
+                        tenant_id: required(text(&row, "tenant_id")?)?,
+                        enabled: required(flag(&row, "enabled")?)?,
+                        kill_switch: flag(&row, "kill_switch")?.unwrap_or(false),
+                    })
+                })
+                .transpose()?
+        }
+        None => None,
+    };
+    let effective_org = key
+        .organization_id
+        .clone()
+        .or_else(|| team.as_ref().and_then(|t| t.organization_id.clone()));
+    let organization = match effective_org.as_deref() {
+        Some(id) => {
+            sqlx::query("SELECT id, tenant_id, kind, enabled FROM organizations WHERE id = ?1")
+                .bind(id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|_| StoreUnavailable)?
+                .map(|row| {
+                    Ok::<OrganizationRow, StoreUnavailable>(OrganizationRow {
+                        id: required(text(&row, "id")?)?,
+                        tenant_id: required(text(&row, "tenant_id")?)?,
+                        kind: required(text(&row, "kind")?)?,
+                        enabled: required(flag(&row, "enabled")?)?,
+                    })
+                })
+                .transpose()?
+        }
+        None => None,
+    };
+    let org_membership = match (key.user_id.as_deref(), effective_org.as_deref()) {
+        (Some(user), Some(org)) => sqlx::query(
+            "SELECT enabled FROM organization_memberships WHERE user_id = ?1 AND organization_id = ?2",
+        )
+        .bind(user)
+        .bind(org)
+        .fetch_optional(pool)
+        .await
+        .map_err(|_| StoreUnavailable)?
+        .map(|row| {
+            Ok::<MembershipRow, StoreUnavailable>(MembershipRow {
+                enabled: required(flag(&row, "enabled")?)?,
+            })
+        })
+        .transpose()?,
+        _ => None,
+    };
+    let team_membership = match (key.team_id.as_deref(), key.user_id.as_deref()) {
+        (Some(team), Some(user)) => {
+            sqlx::query("SELECT enabled FROM team_memberships WHERE team_id = ?1 AND user_id = ?2")
+                .bind(team)
+                .bind(user)
+                .fetch_optional(pool)
+                .await
+                .map_err(|_| StoreUnavailable)?
+                .map(|row| {
+                    Ok::<MembershipRow, StoreUnavailable>(MembershipRow {
+                        enabled: required(flag(&row, "enabled")?)?,
+                    })
+                })
+                .transpose()?
+        }
+        _ => None,
+    };
+    Ok(IdentityRows {
+        key: None,
+        subject: None,
+        organization,
+        ownership_model: true,
+        user,
+        team,
+        project,
+        agent,
+        org_membership,
+        team_membership,
+    })
+}
+
 /// 可选文本列（归属列与到期列）。列不存在（旧库）或值为 `NULL` 都读作 `None`。
 fn optional_text(row: &SqliteRow, column: &str) -> Result<Option<String>, StoreUnavailable> {
     match row.try_get::<Option<String>, _>(column) {
@@ -239,7 +468,7 @@ fn optional_text(row: &SqliteRow, column: &str) -> Result<Option<String>, StoreU
 impl KeyStore for SqliteKeyStore {
     fn load<'a>(&'a self, key_hash: &'a str) -> StoreFuture<'a, IdentityRows> {
         Box::pin(async move {
-            let Some(row) = sqlx::query(&load_sql(self.optional_columns))
+            let Some(row) = sqlx::query(&load_sql(self.optional_columns, self.ownership_columns))
                 .bind(key_hash)
                 .fetch_optional(&self.pool)
                 .await
@@ -259,7 +488,22 @@ impl KeyStore for SqliteKeyStore {
                 default_tool_id: optional_text(&row, "k_tool")?,
                 expires_at: optional_text(&row, "k_expires_at")?,
                 allowed_models: optional_text(&row, "k_allowed_models")?,
+                user_id: optional_text(&row, "k_own_user")?,
+                organization_id: optional_text(&row, "k_own_org")?,
+                team_id: optional_text(&row, "k_own_team")?,
+                project_id: optional_text(&row, "k_own_project")?,
+                agent_id: optional_text(&row, "k_own_agent")?,
+                is_service_account: optional_flag(&row, "k_service_account")?.unwrap_or(false),
             };
+
+            if self.ownership_columns.lite_model() {
+                let lite = load_lite_rows(&self.pool, &key).await?;
+                return Ok(IdentityRows {
+                    key: Some(key),
+                    subject: None,
+                    ..lite
+                });
+            }
 
             let subject = match text(&row, "s_id")? {
                 Some(id) => Some(SubjectRow {
@@ -286,6 +530,7 @@ impl KeyStore for SqliteKeyStore {
                 key: Some(key),
                 subject,
                 organization,
+                ..IdentityRows::default()
             })
         })
     }
@@ -546,7 +791,7 @@ mod tests {
 
     #[test]
     fn load_sql_never_references_optional_columns_for_legacy_db() {
-        let legacy = load_sql(OptionalColumns::default());
+        let legacy = load_sql(OptionalColumns::default(), OwnershipColumns::default());
         assert!(!legacy.contains("default_project_id"), "{legacy}");
         assert!(!legacy.contains("default_application_id"), "{legacy}");
         assert!(!legacy.contains("default_tool_id"), "{legacy}");
@@ -558,21 +803,27 @@ mod tests {
         assert!(legacy.contains("NULL AS k_project"), "{legacy}");
         assert!(legacy.contains("NULL AS k_expires_at"), "{legacy}");
 
-        let modern = load_sql(OptionalColumns {
-            default_project_id: true,
-            default_application_id: true,
-            default_tool_id: true,
-            expires_at: true,
-            allowed_models: false,
-        });
+        let modern = load_sql(
+            OptionalColumns {
+                default_project_id: true,
+                default_application_id: true,
+                default_tool_id: true,
+                expires_at: true,
+                allowed_models: false,
+            },
+            OwnershipColumns::default(),
+        );
         assert!(modern.contains("default_project_id"), "{modern}");
         assert!(modern.contains("k.expires_at AS k_expires_at"), "{modern}");
 
         // 只有项目列：项目读真实列，其余补 NULL。
-        let partial = load_sql(OptionalColumns {
-            default_project_id: true,
-            ..OptionalColumns::default()
-        });
+        let partial = load_sql(
+            OptionalColumns {
+                default_project_id: true,
+                ..OptionalColumns::default()
+            },
+            OwnershipColumns::default(),
+        );
         assert!(
             partial.contains("k.default_project_id AS k_project"),
             "{partial}"
@@ -581,10 +832,13 @@ mod tests {
         assert!(partial.contains("NULL AS k_application"), "{partial}");
 
         // 只有到期列：到期读真实列，三个归属列补 NULL。
-        let expiry_only = load_sql(OptionalColumns {
-            expires_at: true,
-            ..OptionalColumns::default()
-        });
+        let expiry_only = load_sql(
+            OptionalColumns {
+                expires_at: true,
+                ..OptionalColumns::default()
+            },
+            OwnershipColumns::default(),
+        );
         assert!(
             expiry_only.contains("k.expires_at AS k_expires_at"),
             "{expiry_only}"
@@ -602,6 +856,219 @@ mod tests {
                 assert_eq!(sql.matches(alias).count(), 1, "{alias} in {sql}");
             }
         }
+    }
+
+    /// keys v7 新归属列：旧库的 SQL 不得引用任何真实新列；全在时才拼真实列。
+    #[test]
+    fn load_sql_never_references_new_ownership_columns_for_legacy_db() {
+        let legacy = load_sql(OptionalColumns::default(), OwnershipColumns::default());
+        for real in [
+            ".user_id",
+            ".organization_id",
+            ".team_id",
+            ".project_id",
+            ".agent_id",
+            ".is_service_account",
+        ] {
+            assert!(
+                !legacy.contains(real),
+                "旧库 SQL 引用了不存在的列 {real}: {legacy}"
+            );
+        }
+        for alias in [
+            "k_own_user",
+            "k_own_org",
+            "k_own_team",
+            "k_own_project",
+            "k_own_agent",
+            "k_service_account",
+        ] {
+            assert_eq!(legacy.matches(alias).count(), 1, "{alias} in {legacy}");
+            assert!(legacy.contains(&format!("NULL AS {alias}")), "{legacy}");
+        }
+
+        let lite = load_sql(
+            OptionalColumns::default(),
+            OwnershipColumns {
+                user_id: true,
+                organization_id: true,
+                team_id: true,
+                project_id: true,
+                agent_id: true,
+                is_service_account: true,
+            },
+        );
+        for real in [
+            "k.user_id AS k_own_user",
+            "k.organization_id AS k_own_org",
+            "k.team_id AS k_own_team",
+            "k.project_id AS k_own_project",
+            "k.agent_id AS k_own_agent",
+            "k.is_service_account AS k_service_account",
+        ] {
+            assert!(lite.contains(real), "{real} 不在新模型 SQL: {lite}");
+        }
+    }
+
+    /// 建一个 keys v7 形状的库：`new_columns` 指定给 virtual_keys 补哪些新归属列。
+    async fn lite_db(new_columns: &[&str]) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "aigateway-lite-{}.db",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(true),
+            )
+            .await
+            .expect("open fixture db");
+        for sql in [
+            "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL)",
+            "CREATE TABLE subjects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL, enabled INTEGER NOT NULL)",
+            "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL)",
+            "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, enabled INTEGER NOT NULL, status TEXT NOT NULL)",
+            "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id))",
+            "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, enabled INTEGER NOT NULL)",
+            "CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (team_id, user_id))",
+            "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, enabled INTEGER NOT NULL)",
+            "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, enabled INTEGER NOT NULL, kill_switch INTEGER NOT NULL DEFAULT 0)",
+        ] {
+            sqlx::query(sql).execute(&pool).await.expect("create table");
+        }
+        for column in new_columns {
+            let ddl = if *column == "is_service_account" {
+                format!("ALTER TABLE virtual_keys ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+            } else {
+                format!("ALTER TABLE virtual_keys ADD COLUMN {column} TEXT")
+            };
+            sqlx::query(&ddl)
+                .execute(&pool)
+                .await
+                .expect("add ownership column");
+        }
+        sqlx::query("INSERT INTO organizations VALUES ('o1','t1','internal',1)")
+            .execute(&pool)
+            .await
+            .expect("seed org");
+        sqlx::query("INSERT INTO subjects VALUES ('u1','t1','person','o1',1)")
+            .execute(&pool)
+            .await
+            .expect("seed subject");
+        sqlx::query("INSERT INTO users VALUES ('u1','t1',1,'active')")
+            .execute(&pool)
+            .await
+            .expect("seed user");
+        sqlx::query("INSERT INTO organization_memberships VALUES ('u1','o1',1)")
+            .execute(&pool)
+            .await
+            .expect("seed org membership");
+        sqlx::query("INSERT INTO teams VALUES ('tm1','t1','o1',1)")
+            .execute(&pool)
+            .await
+            .expect("seed team");
+        sqlx::query("INSERT INTO team_memberships VALUES ('tm1','u1',1)")
+            .execute(&pool)
+            .await
+            .expect("seed team membership");
+        sqlx::query("INSERT INTO projects VALUES ('p1','t1','tm1',1)")
+            .execute(&pool)
+            .await
+            .expect("seed project");
+        sqlx::query("INSERT INTO agents VALUES ('a1','t1',1,0)")
+            .execute(&pool)
+            .await
+            .expect("seed agent");
+        sqlx::query("INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled) VALUES ('k1','t1','u1',?1,1)")
+            .bind(key_hash(b"plain"))
+            .execute(&pool).await.expect("seed key");
+        if new_columns.contains(&"user_id") {
+            sqlx::query("UPDATE virtual_keys SET user_id='u1' WHERE id='k1'")
+                .execute(&pool)
+                .await
+                .expect("seed user_id");
+        }
+        if new_columns.contains(&"organization_id") {
+            sqlx::query("UPDATE virtual_keys SET organization_id='o1' WHERE id='k1'")
+                .execute(&pool)
+                .await
+                .expect("seed organization_id");
+        }
+        if new_columns.contains(&"team_id") {
+            sqlx::query("UPDATE virtual_keys SET team_id='tm1' WHERE id='k1'")
+                .execute(&pool)
+                .await
+                .expect("seed team_id");
+        }
+        if new_columns.contains(&"project_id") {
+            sqlx::query("UPDATE virtual_keys SET project_id='p1' WHERE id='k1'")
+                .execute(&pool)
+                .await
+                .expect("seed project_id");
+        }
+        if new_columns.contains(&"agent_id") {
+            sqlx::query("UPDATE virtual_keys SET agent_id='a1' WHERE id='k1'")
+                .execute(&pool)
+                .await
+                .expect("seed agent_id");
+        }
+        if new_columns.contains(&"is_service_account") {
+            sqlx::query("UPDATE virtual_keys SET is_service_account=0 WHERE id='k1'")
+                .execute(&pool)
+                .await
+                .expect("seed is_service_account");
+        }
+        pool.close().await;
+        path
+    }
+
+    const ALL_OWNERSHIP_COLUMNS: &[&str] = &[
+        "user_id",
+        "organization_id",
+        "team_id",
+        "project_id",
+        "agent_id",
+        "is_service_account",
+    ];
+
+    #[tokio::test]
+    async fn all_ownership_columns_activate_lite_model_and_load_related_rows() {
+        let path = lite_db(ALL_OWNERSHIP_COLUMNS).await;
+        let (_columns, rows) = open_and_load(&path).await;
+        assert!(rows.ownership_model, "六列全在应启用新模型");
+        let key = rows.key.expect("key row");
+        assert_eq!(key.user_id.as_deref(), Some("u1"));
+        assert_eq!(key.organization_id.as_deref(), Some("o1"));
+        assert_eq!(key.team_id.as_deref(), Some("tm1"));
+        assert_eq!(key.project_id.as_deref(), Some("p1"));
+        assert_eq!(key.agent_id.as_deref(), Some("a1"));
+        assert!(!key.is_service_account);
+        assert_eq!(rows.user.expect("user").id, "u1");
+        let team = rows.team.expect("team");
+        assert_eq!(team.organization_id.as_deref(), Some("o1"));
+        assert_eq!(
+            rows.project.expect("project").team_id.as_deref(),
+            Some("tm1")
+        );
+        assert_eq!(rows.agent.expect("agent").id, "a1");
+        assert!(rows.org_membership.expect("org membership").enabled);
+        assert!(rows.team_membership.expect("team membership").enabled);
+        let organization = rows.organization.expect("organization");
+        assert_eq!(organization.id, "o1");
+    }
+
+    #[tokio::test]
+    async fn partial_ownership_columns_keep_the_legacy_chain() {
+        // 只手工补了 user_id：不齐六列，按旧模型走；新列值读得出来但不影响语义。
+        let path = lite_db(&["user_id"]).await;
+        let (_columns, rows) = open_and_load(&path).await;
+        assert!(!rows.ownership_model, "列不齐不能切新模型");
+        let key = rows.key.expect("key row");
+        assert_eq!(key.user_id.as_deref(), Some("u1"));
+        assert!(rows.subject.is_some(), "旧链的 subject 还在");
+        assert!(rows.user.is_none(), "旧模型不加载新关联行");
     }
 }
 

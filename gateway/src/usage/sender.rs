@@ -121,6 +121,7 @@ pub(crate) fn subject_kind(kind: SubjectKind) -> &'static str {
     match kind {
         SubjectKind::Person => "person",
         SubjectKind::Agent => "agent",
+        SubjectKind::Team => "team",
     }
 }
 

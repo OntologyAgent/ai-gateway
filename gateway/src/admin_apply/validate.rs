@@ -972,7 +972,7 @@ fn validate_model_group(op: &Op) -> Vec<String> {
 }
 
 /// 配额策略的形状校验（M4.5 / M6）：-1 不限、0 禁止、正数上限。
-fn validate_quota(op: &Op) -> Vec<String> {
+pub(super) fn validate_quota(op: &Op) -> Vec<String> {
     let mut errors = Vec::new();
     match op {
         Op::QuotaUpsert {
@@ -991,7 +991,7 @@ fn validate_quota(op: &Op) -> Vec<String> {
         } => {
             if !QUOTA_SCOPE_KINDS.contains(&scope_kind.as_str()) {
                 errors.push(format!(
-                    "scope_kind 非法：{scope_kind}（只能是 org / project / key）"
+                    "scope_kind 非法：{scope_kind}（只能是 org / team / team_member / project / user / key）"
                 ));
             }
             if scope_id.trim().is_empty()
@@ -1001,6 +1001,14 @@ fn validate_quota(op: &Op) -> Vec<String> {
                 || scope_id.chars().count() > 64
             {
                 errors.push(format!("scope_id 非法：{scope_id}"));
+            }
+            if scope_kind == "team_member" {
+                let parts: Vec<&str> = scope_id.split(':').collect();
+                if parts.len() != 2 || !valid_id(parts[0]) || !valid_id(parts[1]) {
+                    errors.push(format!(
+                        "team_member 的 scope_id 必须是 team_id:user_id：{scope_id}"
+                    ));
+                }
             }
             if !QUOTA_PERIODS.contains(&period.as_str()) {
                 errors.push(format!(
@@ -1046,7 +1054,7 @@ fn validate_quota(op: &Op) -> Vec<String> {
         } => {
             if !QUOTA_SCOPE_KINDS.contains(&scope_kind.as_str()) {
                 errors.push(format!(
-                    "scope_kind 非法：{scope_kind}（只能是 org / project / key）"
+                    "scope_kind 非法：{scope_kind}（只能是 org / team / team_member / project / user / key）"
                 ));
             }
             if scope_id.trim().is_empty() {

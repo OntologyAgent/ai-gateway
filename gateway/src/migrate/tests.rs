@@ -88,8 +88,8 @@ async fn fresh_registry_matches_the_schema_file() {
     let report = run_store(&store("registry", &path, REGISTRY), false, None).await;
     assert!(report.ok, "{report:?}");
     assert_eq!(report.before_version, 0);
-    assert_eq!(report.after_version, 8);
-    assert_eq!(report.applied.len(), 8);
+    assert_eq!(report.after_version, 9);
+    assert_eq!(report.applied.len(), 9);
     for table in ["providers", "endpoints", "settings"] {
         assert_eq!(
             columns_of(&path, table).await,
@@ -925,4 +925,63 @@ async fn usage_v5_backfills_user_and_agent_dimensions() {
     assert!(again.ok, "{again:?}");
     assert!(again.pending.is_empty());
     assert_eq!(again.after_version, 5);
+}
+
+/// 登记库 v9：quota_policies 作用域扩到身份模型六类，已有策略原样保留，新 scope 可写入。
+#[tokio::test]
+async fn registry_v9_extends_quota_scope_kinds_and_preserves_policies() {
+    let (_dir, path) = temp_store("registry-v9");
+    exec(
+        &path,
+        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);\
+         INSERT INTO schema_migrations VALUES (8, 'model catalog, visibility and quotas', '2026-12-19T00:00:00Z');\
+         CREATE TABLE quota_policies (\
+           scope_kind TEXT NOT NULL CHECK(scope_kind IN ('org','project','key')),\
+           scope_id TEXT NOT NULL,\
+           period TEXT NOT NULL DEFAULT 'month' CHECK(period IN ('day','month','total')),\
+           max_amount_micros INTEGER, max_tokens INTEGER, max_requests INTEGER, rpm INTEGER, tpm INTEGER, concurrency INTEGER,\
+           limit_mode TEXT NOT NULL DEFAULT 'soft' CHECK(limit_mode IN ('soft','hard')),\
+           overage_action TEXT NOT NULL DEFAULT 'alert' CHECK(overage_action IN ('alert','reject','downgrade')),\
+           reason TEXT NOT NULL DEFAULT '', updated_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',\
+           PRIMARY KEY (scope_kind, scope_id));\
+         INSERT INTO quota_policies (scope_kind, scope_id, period, max_requests, limit_mode, overage_action) VALUES ('org', 'org-a', 'month', 100, 'hard', 'reject');",
+    )
+    .await;
+    let report = run_store(&store("registry", &path, REGISTRY), false, None).await;
+    assert!(report.ok, "{report:?}");
+    assert_eq!(report.before_version, 8);
+    assert_eq!(report.after_version, 9);
+
+    let pool = open(&path, true).await.expect("只读打开");
+    let kept: (String, i64, String) = sqlx::query_as(
+        "SELECT scope_kind, max_requests, limit_mode FROM quota_policies WHERE scope_id = 'org-a'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("旧策略保留");
+    assert_eq!(kept, ("org".into(), 100, "hard".into()));
+    pool.close().await;
+
+    // 新作用域 team / team_member / user 可写入
+    let pool = open(&path, false).await.expect("打开");
+    for (kind, id) in [("team", "tm1"), ("team_member", "tm1:u1"), ("user", "u1")] {
+        sqlx::query(
+            "INSERT INTO quota_policies (scope_kind, scope_id, period, max_requests, limit_mode, overage_action) VALUES (?1, ?2, 'month', 10, 'hard', 'reject')",
+        )
+        .bind(kind)
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap_or_else(|error| panic!("{kind} 应可写入：{error}"));
+    }
+    assert!(
+        sqlx::query(
+            "INSERT INTO quota_policies (scope_kind, scope_id, period) VALUES ('bogus', 'x')"
+        )
+        .execute(&pool)
+        .await
+        .is_err(),
+        "未登记作用域必须被 CHECK 拒绝"
+    );
+    pool.close().await;
 }

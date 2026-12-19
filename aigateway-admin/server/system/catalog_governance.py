@@ -231,15 +231,31 @@ def _scope_usage(
     conn = _ro(usage_db)
     if conn is None:
         return out
-    column = {"org": "org_id", "project": "project_id", "key": "virtual_key_id"}.get(scope_kind)
-    if not column:
+    column = {
+        "org": "org_id",
+        "team": "team_id",
+        "project": "project_id",
+        "user": "user_id",
+        "key": "virtual_key_id",
+    }.get(scope_kind)
+    team_member: tuple[str, str] | None = None
+    if scope_kind == "team_member":
+        parts = scope_id.split(":", 1)
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            return out
+        team_member = (parts[0], parts[1])
+    elif not column:
         return out
     try:
         if not _table_exists(conn, "usage_daily"):
             return out
         start, end = _period_bounds(period)
-        where = f"{column} = ?"
-        args: list[Any] = [scope_id]
+        if team_member is not None:
+            where = "team_id = ? AND user_id = ?"
+            args: list[Any] = [team_member[0], team_member[1]]
+        else:
+            where = f"{column} = ?"
+            args = [scope_id]
         if start and end:
             where += " AND day >= ? AND day <= ?"
             args.extend([start, end])
@@ -384,6 +400,54 @@ def validate_v12_ops(ops: list[Any], *, registry_db: str | None, keys_db: str | 
                             return f"配额对象项目不在归属字典：{scope_id}"
                         if not bool(row["enabled"]):
                             return f"配额对象项目已停用：{scope_id}"
+                elif kind == "team":
+                    if not _table_exists(keys_conn, "teams"):
+                        return f"配额对象团队不存在：{scope_id}"
+                    row = keys_conn.execute(
+                        "SELECT enabled FROM teams WHERE id=?", (scope_id,)
+                    ).fetchone()
+                    if row is None:
+                        return f"配额对象团队不存在：{scope_id}"
+                    if not bool(row["enabled"]):
+                        return f"配额对象团队已停用：{scope_id}"
+                elif kind == "user":
+                    if not _table_exists(keys_conn, "users"):
+                        return f"配额对象用户不存在：{scope_id}"
+                    row = keys_conn.execute(
+                        "SELECT enabled FROM users WHERE id=?", (scope_id,)
+                    ).fetchone()
+                    if row is None:
+                        return f"配额对象用户不存在：{scope_id}"
+                    if not bool(row["enabled"]):
+                        return f"配额对象用户已停用：{scope_id}"
+                elif kind == "team_member":
+                    parts = scope_id.split(":", 1)
+                    if len(parts) != 2 or not parts[0] or not parts[1]:
+                        return f"团队成 scope_id 必须是 team_id:user_id：{scope_id}"
+                    team_id, user_id = parts
+                    if not _table_exists(keys_conn, "teams") or not _table_exists(keys_conn, "team_memberships"):
+                        return f"配额对象团队成员不存在：{scope_id}"
+                    team_row = keys_conn.execute(
+                        "SELECT enabled FROM teams WHERE id=?", (team_id,)
+                    ).fetchone()
+                    if team_row is None:
+                        return f"配额对象团队不存在：{team_id}"
+                    if not bool(team_row["enabled"]):
+                        return f"配额对象团队已停用：{team_id}"
+                    if _table_exists(keys_conn, "users"):
+                        user_row = keys_conn.execute(
+                            "SELECT enabled FROM users WHERE id=?", (user_id,)
+                        ).fetchone()
+                        if user_row is None:
+                            return f"配额对象用户不存在：{user_id}"
+                        if not bool(user_row["enabled"]):
+                            return f"配额对象用户已停用：{user_id}"
+                    member = keys_conn.execute(
+                        "SELECT 1 FROM team_memberships WHERE team_id=? AND user_id=?",
+                        (team_id, user_id),
+                    ).fetchone()
+                    if member is None:
+                        return f"配额对象团队成员关系不存在：{scope_id}"
                 else:
                     return f"配额对象类型非法：{kind}"
             elif name in ("key.create", "key.set_allowed_models"):

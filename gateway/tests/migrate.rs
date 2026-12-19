@@ -136,7 +136,7 @@ async fn legacy_stores_are_completed_in_one_run() {
             .clone()
     };
     assert_eq!(version_of("registry")["before_version"], json!(0));
-    assert_eq!(version_of("registry")["after_version"], json!(8));
+    assert_eq!(version_of("registry")["after_version"], json!(9));
     assert_eq!(version_of("keys")["after_version"], json!(7));
     assert_eq!(version_of("usage")["after_version"], json!(5));
     for store in stores {
@@ -287,6 +287,13 @@ async fn a_migrated_store_reports_its_migration_and_can_issue_keys() {
     let (code, report, stderr) = migrate(&args_for(&registry, &keys, &usage, &backups)).await;
     assert_eq!(code, 0, "{report} {stderr}");
 
+    // keys v7 后新签发的密钥走新归属模型：给旧主体补一条启用中的组织成员关系
+    exec(
+        &keys,
+        "INSERT OR IGNORE INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES ('u1', 'o1', 'org_member', 1)",
+    )
+    .await;
+
     let (_upstream, base) = mock_upstream().await;
     let admin = random_token();
     let gw: TestGateway = spawn_gateway(
@@ -320,7 +327,13 @@ async fn a_migrated_store_reports_its_migration_and_can_issue_keys() {
         "actor": "test",
         "reason": "迁移后签发",
         "source_ip": "127.0.0.1",
-        "ops": [{ "op": "key.create", "subject_id": "u1", "expires_at": "2999-12-31T00:00:00Z" }],
+        "ops": [{
+            "op": "key.create",
+            "subject_id": "u1",
+            "user_id": "u1",
+            "organization_id": "o1",
+            "expires_at": "2999-12-31T00:00:00Z"
+        }],
     });
     let mut child = tokio::process::Command::new(gateway_bin())
         .arg("admin")

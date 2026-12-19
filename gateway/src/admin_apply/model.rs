@@ -242,7 +242,8 @@ pub(super) const QUOTA_SELECT_SQL: &str =
     "SELECT scope_kind, scope_id, period, max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode, overage_action, reason, updated_by, updated_at FROM quota_policies WHERE scope_kind = ?1 AND scope_id = ?2";
 pub(super) const QUOTA_REMOVE_SQL: &str =
     "DELETE FROM quota_policies WHERE scope_kind = ?1 AND scope_id = ?2";
-pub(super) const QUOTA_SCOPE_KINDS: [&str; 3] = ["org", "project", "key"];
+pub(super) const QUOTA_SCOPE_KINDS: [&str; 6] =
+    ["org", "team", "team_member", "project", "user", "key"];
 pub(super) const QUOTA_PERIODS: [&str; 3] = ["day", "month", "total"];
 pub(super) const QUOTA_LIMIT_MODES: [&str; 2] = ["soft", "hard"];
 pub(super) const QUOTA_OVERAGE_ACTIONS: [&str; 3] = ["reject", "alert", "downgrade"];

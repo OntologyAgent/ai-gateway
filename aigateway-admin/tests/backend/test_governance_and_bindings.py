@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -617,3 +618,77 @@ class TeamAdminScopeTests(GovernanceTestBase):
                 ctx, [{"op": "project.upsert", "id": "p-new", "team_id": "tm-a"}]
             )
         )
+
+
+class QuotaIdentityScopeTests(GovernanceTestBase):
+    async def test_new_quota_scopes_validate_and_read_usage(self):
+        conn = sqlite3.connect(self.keys)
+        conn.executescript(
+            """
+            CREATE TABLE teams (
+                id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT,
+                name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL
+            );
+            CREATE TABLE users (
+                id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL,
+                login_name TEXT, display_name TEXT, enabled INTEGER NOT NULL, status TEXT NOT NULL
+            );
+            CREATE TABLE team_memberships (
+                team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL,
+                enabled INTEGER NOT NULL, PRIMARY KEY (team_id, user_id)
+            );
+            INSERT INTO teams VALUES ('tm-a','t1','org-a','团队 A',NULL,NULL,1);
+            INSERT INTO teams VALUES ('tm-b','t1','org-b','团队 B',NULL,NULL,1);
+            INSERT INTO teams VALUES ('tm-off','t1','org-a','停用团队',NULL,NULL,0);
+            INSERT INTO users (id, tenant_id, kind, enabled, status) VALUES ('u1','t1','internal',1,'active');
+            INSERT INTO users (id, tenant_id, kind, enabled, status) VALUES ('u-off','t1','internal',0,'disabled');
+            INSERT INTO team_memberships VALUES ('tm-a','u1','admin',1);
+            """
+        )
+        conn.commit()
+        conn.close()
+        kw = dict(
+            registry_db=str(self.registry),
+            keys_db=str(self.keys),
+            admin_db=str(self.admin),
+            usage_db=str(self.usage),
+        )
+        for op in [
+            {"op": "quota.upsert", "scope_kind": "team", "scope_id": "tm-a"},
+            {"op": "quota.upsert", "scope_kind": "user", "scope_id": "u1"},
+            {"op": "quota.upsert", "scope_kind": "team_member", "scope_id": "tm-a:u1"},
+        ]:
+            self.assertIsNone(governance.validate_v12_ops([op], **kw), f"{op} 应通过")
+        cases = [
+            ({"op": "quota.upsert", "scope_kind": "team", "scope_id": "nope"}, "团队不存在"),
+            ({"op": "quota.upsert", "scope_kind": "team", "scope_id": "tm-off"}, "团队已停用"),
+            ({"op": "quota.upsert", "scope_kind": "user", "scope_id": "nope"}, "用户不存在"),
+            ({"op": "quota.upsert", "scope_kind": "user", "scope_id": "u-off"}, "用户已停用"),
+            ({"op": "quota.upsert", "scope_kind": "team_member", "scope_id": "tm-a"}, "team_id:user_id"),
+            ({"op": "quota.upsert", "scope_kind": "team_member", "scope_id": "tm-b:u1"}, "成员关系不存在"),
+        ]
+        for op, expected in cases:
+            problem = governance.validate_v12_ops([op], **kw) or ""
+            self.assertIn(expected, problem, f"{op}: {problem}")
+
+        # 新维度用量按 usage_daily 的 team/user 列聚合（team_member 按 team+user）
+        usage_v5 = Path(self.tmp.name) / "usage-v5.db"
+        conn = sqlite3.connect(usage_v5)
+        conn.execute(
+            "CREATE TABLE usage_daily (day TEXT, org_id TEXT, org_kind TEXT, project_id TEXT, application_id TEXT, "
+            "virtual_key_id TEXT, model TEXT, provider TEXT, endpoint_id TEXT, status_code INTEGER, calls INTEGER, "
+            "failed INTEGER, rejected INTEGER, tokens_in INTEGER, tokens_out INTEGER, cached_tokens INTEGER, "
+            "not_captured INTEGER, last_ts TEXT, user_id TEXT, team_id TEXT, agent_id TEXT, customer_id TEXT)"
+        )
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        conn.execute(
+            "INSERT INTO usage_daily (day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code, calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts, user_id, team_id, agent_id, customer_id) "
+            "VALUES (?, 'org-a','internal','','','k1','m1','deepseek','ep1',200,3,0,0,40,20,0,0,?, 'u1','tm-a','','')",
+            (today, f"{today}T00:00:00Z"),
+        )
+        conn.commit()
+        conn.close()
+        for kind, scope_id in [("team", "tm-a"), ("user", "u1"), ("team_member", "tm-a:u1")]:
+            usage = governance._scope_usage(str(usage_v5), str(self.admin), kind, scope_id, "month")
+            self.assertEqual(usage["requests"], 3, f"{kind}/{scope_id}")
+            self.assertEqual(usage["tokens"], 60, f"{kind}/{scope_id}")

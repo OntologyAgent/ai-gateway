@@ -1,0 +1,248 @@
+/** 新身份模型只读接口：用户（/api/users）、团队（/api/teams）、项目（/api/projects）与详情时间线。 */
+
+export type IdentityKind = "internal" | "external";
+
+export type OrgMembership = {
+  organization_id: string;
+  organization_name?: string | null;
+  user_role: string;
+  enabled: boolean;
+};
+
+export type TeamMembership = {
+  team_id: string;
+  team_name?: string | null;
+  role: string;
+  enabled: boolean;
+};
+
+export type IdentityKey = {
+  id: string;
+  subject_id: string;
+  enabled: boolean;
+  user_id?: string | null;
+  organization_id?: string | null;
+  team_id?: string | null;
+  project_id?: string | null;
+  agent_id?: string | null;
+  is_service_account?: boolean;
+};
+
+export type IdentityUser = {
+  id: string;
+  tenant_id: string;
+  kind: string;
+  login_name?: string | null;
+  display_name?: string | null;
+  enabled: boolean;
+  status: string;
+  org_ids: string[];
+  team_ids: string[];
+  key_count: number;
+  enabled_key_count: number;
+};
+
+export type IdentityTeam = {
+  id: string;
+  tenant_id: string;
+  organization_id: string | null;
+  name?: string | null;
+  team_alias?: string | null;
+  description?: string | null;
+  enabled: boolean;
+  member_count: number;
+  project_count: number;
+  key_count: number;
+};
+
+export type IdentityProject = {
+  id: string;
+  tenant_id: string;
+  team_id: string | null;
+  team_name?: string | null;
+  organization_id?: string | null;
+  project_alias?: string | null;
+  name?: string | null;
+  description?: string | null;
+  enabled: boolean;
+  key_count: number;
+};
+
+export type TimelineEvent = {
+  source: string;
+  ts?: string | null;
+  change_id?: string;
+  category?: string;
+  actor?: string | null;
+  reason?: string | null;
+  result?: string | null;
+  ops?: string[];
+  event?: string;
+  actor_id?: string | null;
+  method?: string | null;
+  request_id?: string;
+  model?: string | null;
+  status_code?: number | null;
+  tokens_in?: number | null;
+  tokens_out?: number | null;
+};
+
+export type UserDetailPayload = {
+  sampled_at: string;
+  user: IdentityUser;
+  organizations: OrgMembership[];
+  teams: TeamMembership[];
+  keys: IdentityKey[];
+  timeline: TimelineEvent[];
+};
+
+export type TeamDetailPayload = {
+  sampled_at: string;
+  team: IdentityTeam;
+  members: {
+    user_id: string;
+    role: string;
+    enabled: boolean;
+    login_name?: string | null;
+    display_name?: string | null;
+  }[];
+  projects: IdentityProject[];
+  keys: IdentityKey[];
+  timeline: TimelineEvent[];
+};
+
+export type ProjectDetailPayload = {
+  sampled_at: string;
+  project: IdentityProject;
+  keys: IdentityKey[];
+  timeline: TimelineEvent[];
+};
+
+const BASE = (import.meta as { env?: Record<string, string> }).env?.VITE_ADMIN_API_BASE ?? "";
+
+async function getJson<T>(path: string): Promise<T> {
+  const res = await fetch(BASE + path, { headers: { Accept: "application/json" } });
+  if (res.status === 401) {
+    window.dispatchEvent(new Event("agw:unauthorized"));
+    throw new Error("会话已失效");
+  }
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string; detail?: string };
+    throw new Error(body.detail || body.error || `HTTP ${res.status}`);
+  }
+  return (await res.json()) as T;
+}
+
+/** 组装查询串：空值跳过，键值都做 URL 编码。 */
+export function identityQueryString(params: Record<string, string | null | undefined>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (typeof value === "string" && value) search.set(key, value);
+  }
+  const query = search.toString();
+  return query ? "?" + query : "";
+}
+
+export type UserFilter = { org?: string; team?: string; status?: string; q?: string };
+export type TeamFilter = { org?: string; q?: string };
+export type ProjectFilter = { team?: string; q?: string };
+
+export async function fetchUsers(filter: UserFilter = {}) {
+  return getJson<{ sampled_at: string; users: IdentityUser[] }>(
+    "/api/users" + identityQueryString({ org: filter.org, team: filter.team, status: filter.status, q: filter.q }),
+  );
+}
+
+export async function fetchUserDetail(id: string) {
+  return getJson<UserDetailPayload>("/api/users/" + encodeURIComponent(id));
+}
+
+export async function fetchTeams(filter: TeamFilter = {}) {
+  return getJson<{ sampled_at: string; teams: IdentityTeam[] }>(
+    "/api/teams" + identityQueryString({ org: filter.org, q: filter.q }),
+  );
+}
+
+export async function fetchTeamDetail(id: string) {
+  return getJson<TeamDetailPayload>("/api/teams/" + encodeURIComponent(id));
+}
+
+export async function fetchProjects(filter: ProjectFilter = {}) {
+  return getJson<{ sampled_at: string; projects: IdentityProject[] }>(
+    "/api/projects" + identityQueryString({ team: filter.team, q: filter.q }),
+  );
+}
+
+export async function fetchProjectDetail(id: string) {
+  return getJson<ProjectDetailPayload>("/api/projects/" + encodeURIComponent(id));
+}
+
+export const identityKindLabel: Record<string, string> = { internal: "内部", external: "外部" };
+export const userStatusLabel: Record<string, string> = {
+  invited: "待激活",
+  active: "启用中",
+  disabled: "已停用",
+};
+export const membershipRoleLabel: Record<string, string> = {
+  org_admin: "组织管理员",
+  org_member: "组织成员",
+  admin: "团队管理员",
+  user: "团队成员",
+};
+export const timelineSourceLabel: Record<string, string> = {
+  change: "变更",
+  auth: "认证",
+  usage: "用量",
+};
+
+export function identityKindText(kind: string | null | undefined): string {
+  return identityKindLabel[kind ?? ""] ?? kind ?? "未知";
+}
+
+export function userStatusText(status: string | null | undefined): string {
+  return userStatusLabel[status ?? ""] ?? status ?? "未知";
+}
+
+export function membershipRoleText(role: string | null | undefined): string {
+  return membershipRoleLabel[role ?? ""] ?? role ?? "未知";
+}
+
+export function timelineSourceText(source: string | null | undefined): string {
+  return timelineSourceLabel[source ?? ""] ?? source ?? "事件";
+}
+
+export function userDisplayName(user: Pick<IdentityUser, "id" | "display_name" | "login_name">): string {
+  return user.display_name || user.login_name || user.id;
+}
+
+/** 时间线按 ts 倒序；没有时间的排最后（保持原相对顺序）。 */
+export function sortTimeline<T extends { ts?: string | null }>(events: T[]): T[] {
+  return events
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => {
+      const ta = a.item.ts ?? "";
+      const tb = b.item.ts ?? "";
+      if (ta === tb) return a.index - b.index;
+      if (!ta) return 1;
+      if (!tb) return -1;
+      return tb.localeCompare(ta);
+    })
+    .map((entry) => entry.item);
+}
+
+export function timelineEventText(event: TimelineEvent): string {
+  const source = event.source;
+  if (source === "change") {
+    const ops = event.ops && event.ops.length > 0 ? event.ops.join("、") : "变更";
+    const reason = event.reason ? "：" + event.reason : "";
+    return ops + reason;
+  }
+  if (source === "auth") {
+    return (event.event ?? "认证事件") + (event.result ? "（" + event.result + "）" : "");
+  }
+  if (source === "usage") {
+    const status = event.status_code == null ? "" : " · " + event.status_code;
+    return (event.model ?? "模型调用") + status;
+  }
+  return source;
+}

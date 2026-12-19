@@ -1,0 +1,84 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  keyStatusText,
+  keyStatusTone,
+  keyTypeOf,
+  keysQueryString,
+} from "../../src/lib/keys.ts";
+import {
+  identityKindText,
+  identityQueryString,
+  membershipRoleText,
+  sortTimeline,
+  timelineEventText,
+  timelineSourceText,
+  userDisplayName,
+  userStatusText,
+} from "../../src/lib/identity.ts";
+
+test("keys：新模型状态文案与颜色分档", () => {
+  assert.equal(keyStatusText("user_disabled"), "用户已停用");
+  assert.equal(keyStatusText("team_member_disabled"), "团队成员关系已停用");
+  assert.equal(keyStatusText("organization_team_mismatch"), "组织与团队不一致");
+  assert.equal(keyStatusTone.active, "ok");
+  assert.equal(keyStatusTone.user_disabled, "off");
+  assert.equal(keyStatusTone.user_missing, "pending");
+  assert.equal(keyStatusTone.team_disabled, "off");
+  assert.equal(keyStatusTone.project_team_mismatch, "pending");
+});
+
+test("keys：归属类型判定与查询串组装", () => {
+  assert.equal(keyTypeOf({ is_service_account: true, team_id: "tm1", user_id: "u1" }), "service_account");
+  assert.equal(keyTypeOf({ agent_id: "a1", user_id: "u1" }), "agent");
+  assert.equal(keyTypeOf({ team_id: "tm1" }), "team");
+  assert.equal(keyTypeOf({ user_id: "u1" }), "personal");
+  assert.equal(keyTypeOf({ user_id: "u1", team_id: "tm1" }), "unknown");
+  assert.equal(keysQueryString({}), "");
+  assert.equal(
+    keysQueryString({ user: "u1", team: "tm1", org: "", type: "personal", service_account: true }),
+    "?user=u1&team=tm1&type=personal&service_account=true",
+  );
+  assert.equal(keysQueryString({ service_account: false, agent: "a1" }), "?agent=a1&service_account=false");
+});
+
+test("identity：查询串跳过空值并编码", () => {
+  assert.equal(identityQueryString({ org: "o1", team: "", q: "hello world", status: undefined }), "?org=o1&q=hello+world");
+  assert.equal(identityQueryString({}), "");
+});
+
+test("identity：标签文案与展示名回退", () => {
+  assert.equal(identityKindText("internal"), "内部");
+  assert.equal(identityKindText("external"), "外部");
+  assert.equal(userStatusText("invited"), "待激活");
+  assert.equal(userStatusText("active"), "启用中");
+  assert.equal(userStatusText("disabled"), "已停用");
+  assert.equal(membershipRoleText("org_admin"), "组织管理员");
+  assert.equal(membershipRoleText("admin"), "团队管理员");
+  assert.equal(membershipRoleText("user"), "团队成员");
+  assert.equal(timelineSourceText("change"), "变更");
+  assert.equal(timelineSourceText("auth"), "认证");
+  assert.equal(timelineSourceText("usage"), "用量");
+  assert.equal(userDisplayName({ id: "u1", display_name: "张三", login_name: "zs" }), "张三");
+  assert.equal(userDisplayName({ id: "u1", display_name: null, login_name: "zs" }), "zs");
+  assert.equal(userDisplayName({ id: "u1", display_name: "", login_name: null }), "u1");
+});
+
+test("identity：时间线倒序、空时间靠后、摘要文案", () => {
+  const sorted = sortTimeline([
+    { source: "change", ts: "2026-12-19T10:00:00Z" },
+    { source: "usage", ts: null },
+    { source: "auth", ts: "2026-12-20T10:00:00Z" },
+    { source: "change", ts: "" },
+  ]);
+  assert.deepEqual(sorted.map((item) => item.source), ["auth", "change", "usage", "change"]);
+  assert.equal(
+    timelineEventText({ source: "change", ops: ["team.upsert", "team.member.upsert"], reason: "初始化" }),
+    "team.upsert、team.member.upsert：初始化",
+  );
+  assert.equal(timelineEventText({ source: "change" }), "变更");
+  assert.equal(timelineEventText({ source: "auth", event: "login_success", result: "success" }), "login_success（success）");
+  assert.equal(timelineEventText({ source: "usage", model: "m-alpha", status_code: 200 }), "m-alpha · 200");
+  assert.equal(timelineEventText({ source: "other" }), "other");
+});

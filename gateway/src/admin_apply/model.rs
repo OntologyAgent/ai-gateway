@@ -201,6 +201,11 @@ pub(super) const KEY_APPLICATION_COLUMN: &str = "default_application_id";
 pub(super) const KEY_TOOL_COLUMN: &str = "default_tool_id";
 /// 密钥可用模型（M4.7）：JSON 数组文本（模型组名单）；NULL / 空 = 不限。
 pub(super) const KEY_ALLOWED_MODELS_COLUMN: &str = "allowed_models";
+/// 级联停用：用户停用 / 移出团队成员时禁用其名下密钥（服务账号密钥保留）。
+pub(super) const KEY_DISABLE_USER_SQL: &str =
+    "UPDATE virtual_keys SET enabled = 0 WHERE user_id = ?1 AND is_service_account = 0";
+pub(super) const KEY_DISABLE_TEAM_MEMBER_SQL: &str =
+    "UPDATE virtual_keys SET enabled = 0 WHERE user_id = ?1 AND team_id = ?2 AND is_service_account = 0";
 /// keys v7 新归属列（可选，六列全齐才启用新模型签发校验）。
 pub(super) const KEY_USER_COLUMN: &str = "user_id";
 pub(super) const KEY_ORGANIZATION_COLUMN: &str = "organization_id";

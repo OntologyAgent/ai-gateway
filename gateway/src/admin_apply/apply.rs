@@ -288,6 +288,13 @@ pub(super) async fn apply_op(
                 .bind(id)
                 .execute(&mut *conn)
                 .await?;
+            // 停用用户级联禁用其名下密钥（服务账号密钥无主人，保留）。
+            if display.key.ownership_ready() {
+                sqlx::query(KEY_DISABLE_USER_SQL)
+                    .bind(id)
+                    .execute(&mut *conn)
+                    .await?;
+            }
         }
         Op::UserEnable { id } => {
             if existing_user(&mut *conn, id).await?.is_none() {
@@ -501,6 +508,14 @@ pub(super) async fn apply_op(
                 .bind(if *enabled { 1_i64 } else { 0 })
                 .execute(&mut *conn)
                 .await?;
+            // 成员关系停用等同移出团队：禁用其在该团队下的密钥。
+            if !*enabled && display.key.ownership_ready() {
+                sqlx::query(KEY_DISABLE_TEAM_MEMBER_SQL)
+                    .bind(user_id)
+                    .bind(team_id)
+                    .execute(&mut *conn)
+                    .await?;
+            }
         }
         Op::TeamMemberRemove { team_id, user_id } => {
             let before = existing_team_member(&mut *conn, team_id, user_id).await?;
@@ -520,6 +535,14 @@ pub(super) async fn apply_op(
                 .bind(user_id)
                 .execute(&mut *conn)
                 .await?;
+            // 移出团队时禁用该用户在该团队下的密钥（其个人/其他团队密钥不受影响）。
+            if display.key.ownership_ready() {
+                sqlx::query(KEY_DISABLE_TEAM_MEMBER_SQL)
+                    .bind(user_id)
+                    .bind(team_id)
+                    .execute(&mut *conn)
+                    .await?;
+            }
         }
         Op::ProjectUpsert {
             id,

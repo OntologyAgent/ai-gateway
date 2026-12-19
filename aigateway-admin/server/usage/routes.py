@@ -465,3 +465,457 @@ async def usage_events(
         "offset": offset,
         "rows": rows,
     })
+
+
+# ─── keys v7 新身份模型：用户 / 团队 / 项目只读路由 ────────────────────────────
+
+_IDENTITY_TABLES = {
+    "users": ("id", "tenant_id", "kind", "login_name", "display_name", "enabled", "status"),
+    "organization_memberships": ("user_id", "organization_id", "user_role", "enabled"),
+    "teams": ("id", "tenant_id", "organization_id", "name", "team_alias", "description", "enabled"),
+    "team_memberships": ("team_id", "user_id", "role", "enabled"),
+    "projects": ("id", "tenant_id", "team_id", "project_alias", "name", "description", "enabled"),
+}
+_KEY_OWNERSHIP_COLUMNS = ("user_id", "organization_id", "team_id", "project_id", "agent_id", "is_service_account")
+
+
+def _missing_identity_model(main, conn) -> list[str]:
+    missing: list[str] = []
+    for table, columns in _IDENTITY_TABLES.items():
+        present = set(main._optional_columns(conn, table, columns))
+        if not set(columns).issubset(present):
+            missing.append(table)
+    key_cols = set(main._optional_columns(conn, "virtual_keys", _KEY_OWNERSHIP_COLUMNS))
+    if not set(_KEY_OWNERSHIP_COLUMNS).issubset(key_cols):
+        missing.append("virtual_keys(新归属列)")
+    return missing
+
+
+def _identity_model_ready(main, conn) -> JSONResponse | None:
+    missing = _missing_identity_model(main, conn)
+    if not missing:
+        return None
+    return JSONResponse(
+        {
+            "error": "identity_model_not_ready",
+            "detail": "身份库还没有新身份模型表/列（缺：" + "、".join(missing) + "），先运行 admin migrate --keys <path> 补齐",
+        },
+        status_code=503,
+    )
+
+
+def _keys_store_guard(main):
+    if not main.KEYS_DB or not Path(main.KEYS_DB).exists():
+        return JSONResponse({"error": "keys_store_not_configured"}, status_code=503)
+    return None
+
+
+def _connect_keys(main):
+    conn = sqlite3.connect(f"file:{main.KEYS_DB}?mode=ro", uri=True, timeout=5)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _user_visibility_ok(scope, org_ids: list[str]) -> bool:
+    if scope.get("unrestricted"):
+        return True
+    return any(scope_bindings_ok(scope, org_id) for org_id in org_ids)
+
+
+def scope_bindings_ok(scope, org_id: str | None) -> bool:
+    from server.auth import bindings as bindings_module
+
+    return bindings_module.can_see_org(scope, org_id)
+
+
+def _team_visibility_ok(scope, organization_id: str | None) -> bool:
+    if scope.get("unrestricted"):
+        return True
+    return scope_bindings_ok(scope, organization_id)
+
+
+def _project_visibility_ok(scope, project_id: str, organization_id: str | None) -> bool:
+    from server.auth import bindings as bindings_module
+
+    if scope.get("unrestricted"):
+        return True
+    return bindings_module.can_see_org(scope, organization_id) and bindings_module.can_see_project(
+        scope, project_id
+    )
+
+
+def _load_user_bundle(main, conn):
+    users = [
+        dict(row)
+        for row in conn.execute(
+            "SELECT id, tenant_id, kind, login_name, display_name, enabled, status FROM users ORDER BY id"
+        ).fetchall()
+    ]
+    memberships: dict[str, list[dict]] = {}
+    for row in conn.execute(
+        "SELECT user_id, organization_id, user_role, enabled FROM organization_memberships ORDER BY organization_id"
+    ).fetchall():
+        memberships.setdefault(row["user_id"], []).append(dict(row))
+    team_members: dict[str, list[dict]] = {}
+    for row in conn.execute(
+        "SELECT team_id, user_id, role, enabled FROM team_memberships ORDER BY team_id"
+    ).fetchall():
+        team_members.setdefault(row["user_id"], []).append(dict(row))
+    key_counts: dict[str, dict] = {}
+    if "user_id" in main._optional_columns(conn, "virtual_keys", ("user_id",)):
+        for row in conn.execute(
+            "SELECT user_id, COUNT(*) AS key_count, SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END) AS enabled_key_count FROM virtual_keys WHERE user_id IS NOT NULL GROUP BY user_id"
+        ).fetchall():
+            key_counts[str(row["user_id"])] = {
+                "key_count": int(row["key_count"] or 0),
+                "enabled_key_count": int(row["enabled_key_count"] or 0),
+            }
+    return users, memberships, team_members, key_counts
+
+
+def _user_payload(user: dict, orgs: list[dict], teams: list[dict], counts: dict) -> dict:
+    return {
+        **user,
+        "enabled": bool(user["enabled"]),
+        "org_ids": [m["organization_id"] for m in orgs],
+        "team_ids": [m["team_id"] for m in teams],
+        "key_count": counts.get("key_count", 0),
+        "enabled_key_count": counts.get("enabled_key_count", 0),
+    }
+
+
+@router.get("/api/users")
+async def users(
+    request: Request,
+    org: str | None = None,
+    team: str | None = None,
+    status: str | None = None,
+    q: str | None = None,
+) -> JSONResponse:
+    """内部用户列表（只读身份库 keys v7 users + 组织/团队成员关系）。"""
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    if (resp := _keys_store_guard(main)) is not None:
+        return resp
+    if status is not None and status not in ("invited", "active", "disabled"):
+        return JSONResponse(
+            {"error": "invalid_parameters", "detail": "status 只能是 invited / active / disabled"},
+            status_code=422,
+        )
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    try:
+        conn = _connect_keys(main)
+        try:
+            if (resp := _identity_model_ready(main, conn)) is not None:
+                return resp
+            raw_users, memberships, team_members, key_counts = _load_user_bundle(main, conn)
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
+
+    needle = q.strip().lower() if q else ""
+    rows = []
+    for user in raw_users:
+        orgs = memberships.get(user["id"], [])
+        teams = team_members.get(user["id"], [])
+        if org and not any(m["organization_id"] == org for m in orgs):
+            continue
+        if team and not any(m["team_id"] == team for m in teams):
+            continue
+        if status and user["status"] != status:
+            continue
+        if needle and needle not in " ".join(
+            str(v or "") for v in (user["id"], user["login_name"], user["display_name"])
+        ).lower():
+            continue
+        if not _user_visibility_ok(scope, [m["organization_id"] for m in orgs]):
+            continue
+        rows.append(_user_payload(user, orgs, teams, key_counts.get(user["id"], {})))
+    return JSONResponse({"sampled_at": main._now_iso(), "users": rows})
+
+
+@router.get("/api/users/{user_id}")
+async def user_detail(request: Request, user_id: str) -> JSONResponse:
+    """用户详情：基础信息、组织/团队成员关系、名下密钥（脱敏，不含哈希）。"""
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    if (resp := _keys_store_guard(main)) is not None:
+        return resp
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    try:
+        conn = _connect_keys(main)
+        try:
+            if (resp := _identity_model_ready(main, conn)) is not None:
+                return resp
+            raw_users, memberships, team_members, key_counts = _load_user_bundle(main, conn)
+            keys = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT id, subject_id, enabled, organization_id, team_id, project_id, agent_id, is_service_account FROM virtual_keys WHERE user_id = ? ORDER BY id",
+                    (user_id,),
+                ).fetchall()
+            ]
+            org_names = {
+                row["id"]: row["name"]
+                for row in conn.execute("SELECT id, name FROM organizations").fetchall()
+            } if "name" in main._optional_columns(conn, "organizations", ("name",)) else {}
+            team_names = {row["id"]: row["name"] for row in conn.execute("SELECT id, name FROM teams").fetchall()}
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
+
+    user = next((u for u in raw_users if u["id"] == user_id), None)
+    orgs = memberships.get(user_id, [])
+    if user is None or not _user_visibility_ok(scope, [m["organization_id"] for m in orgs]):
+        return JSONResponse({"error": "user_not_found"}, status_code=404)
+    for org in orgs:
+        org["organization_name"] = org_names.get(org["organization_id"])
+    teams = team_members.get(user_id, [])
+    for team in teams:
+        team["team_name"] = team_names.get(team["team_id"])
+    for key in keys:
+        key["enabled"] = bool(key["enabled"])
+        key["is_service_account"] = bool(key["is_service_account"])
+    return JSONResponse(
+        {
+            "sampled_at": main._now_iso(),
+            "user": _user_payload(user, orgs, teams, key_counts.get(user_id, {})),
+            "organizations": orgs,
+            "teams": teams,
+            "keys": keys,
+        }
+    )
+
+
+@router.get("/api/teams")
+async def teams(request: Request, org: str | None = None, q: str | None = None) -> JSONResponse:
+    """团队列表（只读身份库 keys v7 teams，带成员/项目/密钥计数）。"""
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    if (resp := _keys_store_guard(main)) is not None:
+        return resp
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    try:
+        conn = _connect_keys(main)
+        try:
+            if (resp := _identity_model_ready(main, conn)) is not None:
+                return resp
+            rows = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT id, tenant_id, organization_id, name, team_alias, description, enabled FROM teams ORDER BY id"
+                ).fetchall()
+            ]
+            member_counts = {
+                row["team_id"]: int(row["n"] or 0)
+                for row in conn.execute("SELECT team_id, COUNT(*) AS n FROM team_memberships GROUP BY team_id").fetchall()
+            }
+            project_counts = {
+                row["team_id"]: int(row["n"] or 0)
+                for row in conn.execute("SELECT team_id, COUNT(*) AS n FROM projects GROUP BY team_id").fetchall()
+            }
+            key_counts = {
+                row["team_id"]: int(row["n"] or 0)
+                for row in conn.execute(
+                    "SELECT team_id, COUNT(*) AS n FROM virtual_keys WHERE team_id IS NOT NULL GROUP BY team_id"
+                ).fetchall()
+            }
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
+
+    needle = q.strip().lower() if q else ""
+    out = []
+    for row in rows:
+        if org and row["organization_id"] != org:
+            continue
+        if needle and needle not in " ".join(str(row.get(k) or "") for k in ("id", "name", "team_alias")).lower():
+            continue
+        if not _team_visibility_ok(scope, row["organization_id"]):
+            continue
+        row["enabled"] = bool(row["enabled"])
+        row["member_count"] = member_counts.get(row["id"], 0)
+        row["project_count"] = project_counts.get(row["id"], 0)
+        row["key_count"] = key_counts.get(row["id"], 0)
+        out.append(row)
+    return JSONResponse({"sampled_at": main._now_iso(), "teams": out})
+
+
+@router.get("/api/teams/{team_id}")
+async def team_detail(request: Request, team_id: str) -> JSONResponse:
+    """团队详情：基础信息、成员（含用户展示名）、项目、团队密钥。"""
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    if (resp := _keys_store_guard(main)) is not None:
+        return resp
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    try:
+        conn = _connect_keys(main)
+        try:
+            if (resp := _identity_model_ready(main, conn)) is not None:
+                return resp
+            team_row = conn.execute(
+                "SELECT id, tenant_id, organization_id, name, team_alias, description, enabled FROM teams WHERE id = ?",
+                (team_id,),
+            ).fetchone()
+            if team_row is None:
+                return JSONResponse({"error": "team_not_found"}, status_code=404)
+            team = dict(team_row)
+            members = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT tm.user_id, tm.role, tm.enabled, u.login_name, u.display_name "
+                    "FROM team_memberships tm LEFT JOIN users u ON u.id = tm.user_id "
+                    "WHERE tm.team_id = ? ORDER BY tm.user_id",
+                    (team_id,),
+                ).fetchall()
+            ]
+            projects = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT id, tenant_id, team_id, project_alias, name, description, enabled FROM projects WHERE team_id = ? ORDER BY id",
+                    (team_id,),
+                ).fetchall()
+            ]
+            keys = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT id, subject_id, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account FROM virtual_keys WHERE team_id = ? ORDER BY id",
+                    (team_id,),
+                ).fetchall()
+            ]
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
+
+    if not _team_visibility_ok(scope, team.get("organization_id")):
+        return JSONResponse({"error": "team_not_found"}, status_code=404)
+    team["enabled"] = bool(team["enabled"])
+    for member in members:
+        member["enabled"] = bool(member["enabled"])
+    for project in projects:
+        project["enabled"] = bool(project["enabled"])
+    for key in keys:
+        key["enabled"] = bool(key["enabled"])
+        key["is_service_account"] = bool(key["is_service_account"])
+    return JSONResponse(
+        {
+            "sampled_at": main._now_iso(),
+            "team": team,
+            "members": members,
+            "projects": projects,
+            "keys": keys,
+        }
+    )
+
+
+@router.get("/api/projects")
+async def projects(request: Request, team: str | None = None, q: str | None = None) -> JSONResponse:
+    """项目列表（只读身份库 keys v7 projects，带所属团队名与密钥计数）。"""
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    if (resp := _keys_store_guard(main)) is not None:
+        return resp
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    try:
+        conn = _connect_keys(main)
+        try:
+            if (resp := _identity_model_ready(main, conn)) is not None:
+                return resp
+            rows = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT p.id, p.tenant_id, p.team_id, p.project_alias, p.name, p.description, p.enabled, "
+                    "t.name AS team_name, t.organization_id AS organization_id "
+                    "FROM projects p LEFT JOIN teams t ON t.id = p.team_id ORDER BY p.id"
+                ).fetchall()
+            ]
+            key_counts = {
+                row["project_id"]: int(row["n"] or 0)
+                for row in conn.execute(
+                    "SELECT project_id, COUNT(*) AS n FROM virtual_keys WHERE project_id IS NOT NULL GROUP BY project_id"
+                ).fetchall()
+            }
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
+
+    needle = q.strip().lower() if q else ""
+    out = []
+    for row in rows:
+        if team and row["team_id"] != team:
+            continue
+        if needle and needle not in " ".join(str(row.get(k) or "") for k in ("id", "name", "project_alias")).lower():
+            continue
+        if not _project_visibility_ok(scope, row["id"], row.get("organization_id")):
+            continue
+        row["enabled"] = bool(row["enabled"])
+        row["key_count"] = key_counts.get(row["id"], 0)
+        out.append(row)
+    return JSONResponse({"sampled_at": main._now_iso(), "projects": out})
+
+
+@router.get("/api/projects/{project_id}")
+async def project_detail(request: Request, project_id: str) -> JSONResponse:
+    """项目详情：基础信息（含团队/组织）与项目下密钥。"""
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    if (resp := _keys_store_guard(main)) is not None:
+        return resp
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    try:
+        conn = _connect_keys(main)
+        try:
+            if (resp := _identity_model_ready(main, conn)) is not None:
+                return resp
+            row = conn.execute(
+                "SELECT p.id, p.tenant_id, p.team_id, p.project_alias, p.name, p.description, p.enabled, "
+                "t.name AS team_name, t.organization_id AS organization_id "
+                "FROM projects p LEFT JOIN teams t ON t.id = p.team_id WHERE p.id = ?",
+                (project_id,),
+            ).fetchone()
+            if row is None:
+                return JSONResponse({"error": "project_not_found"}, status_code=404)
+            project = dict(row)
+            keys = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT id, subject_id, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account FROM virtual_keys WHERE project_id = ? ORDER BY id",
+                    (project_id,),
+                ).fetchall()
+            ]
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
+
+    if not _project_visibility_ok(scope, project_id, project.get("organization_id")):
+        return JSONResponse({"error": "project_not_found"}, status_code=404)
+    project["enabled"] = bool(project["enabled"])
+    for key in keys:
+        key["enabled"] = bool(key["enabled"])
+        key["is_service_account"] = bool(key["is_service_account"])
+    return JSONResponse(
+        {
+            "sampled_at": main._now_iso(),
+            "project": project,
+            "keys": keys,
+        }
+    )

@@ -1,0 +1,223 @@
+"""keys v7 身份模型只读路由单测：/api/users、/api/teams、/api/projects（ASGI 直连 + 临时库）。"""
+
+from __future__ import annotations
+
+import sqlite3
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+import httpx
+
+import server.main as main
+
+
+def _identity_db(path: Path) -> None:
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE organizations (
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL, name TEXT
+        );
+        CREATE TABLE users (
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, login_name TEXT,
+            display_name TEXT, enabled INTEGER NOT NULL, status TEXT NOT NULL
+        );
+        CREATE TABLE organization_memberships (
+            user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL, enabled INTEGER NOT NULL,
+            PRIMARY KEY (user_id, organization_id)
+        );
+        CREATE TABLE teams (
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT,
+            team_alias TEXT, description TEXT, enabled INTEGER NOT NULL
+        );
+        CREATE TABLE team_memberships (
+            team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, enabled INTEGER NOT NULL,
+            PRIMARY KEY (team_id, user_id)
+        );
+        CREATE TABLE projects (
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT,
+            name TEXT, description TEXT, enabled INTEGER NOT NULL
+        );
+        CREATE TABLE virtual_keys (
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE,
+            enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT,
+            expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT, allowed_models TEXT,
+            user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT,
+            is_service_account INTEGER NOT NULL DEFAULT 0, metadata TEXT
+        );
+        """
+    )
+    for sql in [
+        "INSERT INTO organizations VALUES ('o1','t1','internal',1,'研发部')",
+        "INSERT INTO organizations VALUES ('o2','t1','external',1,'外部合作方')",
+        "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('u1','t1','internal','alice','Alice',1,'active')",
+        "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('u2','t1','internal','bob','Bob',0,'disabled')",
+        "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('u3','t1','internal','carol','Carol',1,'active')",
+        "INSERT INTO organization_memberships VALUES ('u1','o1','org_admin',1)",
+        "INSERT INTO organization_memberships VALUES ('u1','o2','org_member',1)",
+        "INSERT INTO organization_memberships VALUES ('u2','o1','org_member',1)",
+        "INSERT INTO organization_memberships VALUES ('u3','o2','org_member',1)",
+        "INSERT INTO teams VALUES ('tm1','t1','o1','团队一','team-one','研发团队',1)",
+        "INSERT INTO teams VALUES ('tm2','t1','o2','团队二',NULL,NULL,1)",
+        "INSERT INTO teams VALUES ('tm-free','t1',NULL,'独立团队',NULL,NULL,1)",
+        "INSERT INTO team_memberships VALUES ('tm1','u1','admin',1)",
+        "INSERT INTO team_memberships VALUES ('tm1','u2','user',1)",
+        "INSERT INTO team_memberships VALUES ('tm2','u1','user',1)",
+        "INSERT INTO team_memberships VALUES ('tm-free','u2','user',1)",
+        "INSERT INTO projects VALUES ('p1','t1','tm1','proj-one','项目一','研发项目',1)",
+        "INSERT INTO projects VALUES ('p2','t1','tm2',NULL,'项目二',NULL,1)",
+        "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k1','t1','u1','h1',1,'u1','o1','tm1','p1',NULL,0)",
+        "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k2','t1','tm1','h2',1,NULL,'o1','tm1',NULL,NULL,1)",
+        "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k3','t1','u2','h3',0,'u2','o1',NULL,NULL,NULL,0)",
+        "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k4','t1','u1','h4',1,'u1','o2','tm2','p2',NULL,0)",
+    ]:
+        conn.execute(sql)
+    conn.commit()
+    conn.close()
+
+
+def _old_db(path: Path) -> None:
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL);
+        CREATE TABLE subjects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL, enabled INTEGER NOT NULL);
+        CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL);
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
+class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.keys = root / "keys.db"
+        self.old = root / "old-keys.db"
+        _identity_db(self.keys)
+        _old_db(self.old)
+        self.ctx = {"account_id": "acc-1", "login_name": "root", "display_name": "Root",
+                    "kind": "internal", "session_id": "sess-1", "must_change_password": False}
+        self.patches = [
+            mock.patch.object(main, "KEYS_DB", str(self.keys)),
+            mock.patch.object(main, "_session", side_effect=lambda request: self.ctx),
+            mock.patch.object(main, "_role_of", side_effect=lambda account_id=None: "platform_admin"),
+        ]
+        for patcher in self.patches:
+            patcher.start()
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main.app), base_url="http://test"
+        )
+
+    async def asyncTearDown(self) -> None:
+        await self.client.aclose()
+        for patcher in reversed(self.patches):
+            patcher.stop()
+        self.tmp.cleanup()
+
+    async def test_users_list_and_detail(self):
+        response = await self.client.get("/api/users")
+        self.assertEqual(response.status_code, 200, response.text)
+        users = {row["id"]: row for row in response.json()["users"]}
+        self.assertEqual(set(users), {"u1", "u2", "u3"})
+        self.assertEqual(users["u1"]["org_ids"], ["o1", "o2"])
+        self.assertEqual(users["u1"]["team_ids"], ["tm1", "tm2"])
+        self.assertEqual(users["u1"]["key_count"], 2)
+        self.assertEqual(users["u1"]["enabled_key_count"], 2)
+        self.assertTrue(users["u1"]["enabled"])
+
+        filtered = await self.client.get("/api/users?org=o2")
+        self.assertEqual([r["id"] for r in filtered.json()["users"]], ["u1", "u3"])
+        by_team = await self.client.get("/api/users?team=tm1")
+        self.assertEqual([r["id"] for r in by_team.json()["users"]], ["u1", "u2"])
+        disabled = await self.client.get("/api/users?status=disabled")
+        self.assertEqual([r["id"] for r in disabled.json()["users"]], ["u2"])
+        search = await self.client.get("/api/users?q=alice")
+        self.assertEqual([r["id"] for r in search.json()["users"]], ["u1"])
+        bad = await self.client.get("/api/users?status=weird")
+        self.assertEqual(bad.status_code, 422)
+
+        detail = await self.client.get("/api/users/u1")
+        self.assertEqual(detail.status_code, 200, detail.text)
+        body = detail.json()
+        self.assertEqual({m["organization_id"] for m in body["organizations"]}, {"o1", "o2"})
+        self.assertEqual({m["team_id"] for m in body["teams"]}, {"tm1", "tm2"})
+        self.assertEqual({k["id"] for k in body["keys"]}, {"k1", "k4"})
+        for key in body["keys"]:
+            self.assertNotIn("key_hash", key)
+        self.assertEqual((await self.client.get("/api/users/nope")).status_code, 404)
+
+    async def test_teams_list_and_detail(self):
+        response = await self.client.get("/api/teams")
+        self.assertEqual(response.status_code, 200, response.text)
+        teams = {row["id"]: row for row in response.json()["teams"]}
+        self.assertEqual(set(teams), {"tm1", "tm2", "tm-free"})
+        self.assertEqual(teams["tm1"]["member_count"], 2)
+        self.assertEqual(teams["tm1"]["project_count"], 1)
+        self.assertEqual(teams["tm1"]["key_count"], 2)
+        self.assertIsNone(teams["tm-free"]["organization_id"])
+        filtered = await self.client.get("/api/teams?org=o2")
+        self.assertEqual([r["id"] for r in filtered.json()["teams"]], ["tm2"])
+        search = await self.client.get("/api/teams?q=team-one")
+        self.assertEqual([r["id"] for r in search.json()["teams"]], ["tm1"])
+
+        detail = await self.client.get("/api/teams/tm1")
+        self.assertEqual(detail.status_code, 200, detail.text)
+        body = detail.json()
+        self.assertEqual({m["user_id"] for m in body["members"]}, {"u1", "u2"})
+        self.assertEqual(body["members"][0]["login_name"], "alice")
+        self.assertEqual([p["id"] for p in body["projects"]], ["p1"])
+        self.assertEqual([k["id"] for k in body["keys"]], ["k1", "k2"])
+        self.assertEqual((await self.client.get("/api/teams/nope")).status_code, 404)
+
+    async def test_projects_list_and_detail(self):
+        response = await self.client.get("/api/projects")
+        self.assertEqual(response.status_code, 200, response.text)
+        projects = {row["id"]: row for row in response.json()["projects"]}
+        self.assertEqual(set(projects), {"p1", "p2"})
+        self.assertEqual(projects["p1"]["team_name"], "团队一")
+        self.assertEqual(projects["p1"]["key_count"], 1)
+        filtered = await self.client.get("/api/projects?team=tm2")
+        self.assertEqual([r["id"] for r in filtered.json()["projects"]], ["p2"])
+        search = await self.client.get("/api/projects?q=proj-one")
+        self.assertEqual([r["id"] for r in search.json()["projects"]], ["p1"])
+
+        detail = await self.client.get("/api/projects/p1")
+        self.assertEqual(detail.status_code, 200, detail.text)
+        body = detail.json()
+        self.assertEqual(body["project"]["team_name"], "团队一")
+        self.assertEqual([k["id"] for k in body["keys"]], ["k1"])
+        self.assertEqual((await self.client.get("/api/projects/nope")).status_code, 404)
+
+    async def test_scope_filters_org_bound_reads(self):
+        scoped = {"unrestricted": False, "org_id": "o1", "projects": None, "role": "org_admin"}
+        with mock.patch.object(main.bindings_module, "scope_for_ctx", return_value=scoped):
+            users = await self.client.get("/api/users")
+            self.assertEqual({r["id"] for r in users.json()["users"]}, {"u1", "u2"})
+            teams = await self.client.get("/api/teams")
+            self.assertEqual({r["id"] for r in teams.json()["teams"]}, {"tm1"})
+            projects = await self.client.get("/api/projects")
+            self.assertEqual({r["id"] for r in projects.json()["projects"]}, {"p1"})
+            self.assertEqual((await self.client.get("/api/teams/tm2")).status_code, 404)
+            self.assertEqual((await self.client.get("/api/projects/p2")).status_code, 404)
+            self.assertEqual((await self.client.get("/api/users/u3")).status_code, 404)
+
+    async def test_old_or_missing_keys_db_fails_closed(self):
+        with mock.patch.object(main, "KEYS_DB", str(self.old)):
+            for path in ("/api/users", "/api/teams", "/api/projects"):
+                response = await self.client.get(path)
+                self.assertEqual(response.status_code, 503, path)
+                body = response.json()
+                self.assertEqual(body["error"], "identity_model_not_ready", path)
+                self.assertIn("admin migrate --keys", body["detail"])
+        with mock.patch.object(main, "KEYS_DB", ""):
+            response = await self.client.get("/api/users")
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.json()["error"], "keys_store_not_configured")
+
+
+if __name__ == "__main__":
+    unittest.main()

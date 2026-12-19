@@ -84,7 +84,6 @@ def _ensure_user_conn(
             "name=excluded.name, enabled=excluded.enabled, status=excluded.status, updated_at=excluded.updated_at",
             (user_id, tenant, kind, login_name, display_name, display_name, enabled, status, now, now),
         )
-        conn.commit()
     except sqlite3.Error:
         return False
     return True
@@ -96,7 +95,10 @@ def ensure_user(keys_db: str | None, account: dict[str, Any], *, org_id: str | N
     if conn is None:
         return False
     try:
-        return _ensure_user_conn(conn, account, org_id=org_id)
+        ok = _ensure_user_conn(conn, account, org_id=org_id)
+        if ok:
+            conn.commit()
+        return ok
     finally:
         conn.close()
 
@@ -117,9 +119,10 @@ def sync_account_status(keys_db: str | None, account: dict[str, Any]) -> bool:
                     "UPDATE virtual_keys SET enabled = 0 WHERE user_id = ? AND is_service_account = 0",
                     (str(account.get("id")),),
                 )
-                conn.commit()
             except sqlite3.Error:
+                conn.rollback()
                 return False
+        conn.commit()
         return True
     finally:
         conn.close()
@@ -171,3 +174,189 @@ def remove_binding(keys_db: str | None, account_id: str, org_id: str) -> bool:
         return True
     finally:
         conn.close()
+
+
+def _read_admin_accounts(admin_db: str) -> list[dict[str, Any]]:
+    conn = sqlite3.connect(f"file:{admin_db}?mode=ro", uri=True, timeout=5)
+    conn.row_factory = sqlite3.Row
+    try:
+        return [
+            dict(row)
+            for row in conn.execute(
+                "SELECT id, kind, login_name, display_name, status FROM admin_accounts ORDER BY id"
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def _read_admin_bindings(admin_db: str) -> list[dict[str, Any]]:
+    conn = sqlite3.connect(f"file:{admin_db}?mode=ro", uri=True, timeout=5)
+    conn.row_factory = sqlite3.Row
+    try:
+        tables = {
+            row["name"]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if "admin_account_bindings" not in tables:
+            return []
+        return [
+            dict(row)
+            for row in conn.execute(
+                "SELECT account_id, org_id, role FROM admin_account_bindings ORDER BY account_id"
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def backfill(
+    admin_db: str | None, keys_db: str | None, *, apply: bool = False
+) -> dict[str, Any]:
+    """旧 admin_accounts / admin_account_bindings → 身份库 users / organization_memberships。
+
+    先算清单再写库：有错误（绑定引用不存在的组织、身份库缺新表）时整体不写，失败关闭。
+    `apply=False` 只返回计划，不写任何数据。
+    """
+    report: dict[str, Any] = {
+        "mode": "apply" if apply else "plan",
+        "ok": False,
+        "errors": [],
+        "accounts": [],
+        "bindings": [],
+        "applied": {"accounts": 0, "bindings": 0},
+    }
+    if not admin_db or not Path(admin_db).exists():
+        report["errors"].append("管理库不存在")
+        return report
+    if not keys_db or not Path(keys_db).exists():
+        report["errors"].append("身份库不存在")
+        return report
+    try:
+        accounts = _read_admin_accounts(admin_db)
+        bindings = _read_admin_bindings(admin_db)
+    except sqlite3.Error as exc:
+        report["errors"].append(f"读管理库失败：{exc}")
+        return report
+    conn = _open(keys_db)
+    if conn is None:
+        report["errors"].append("身份库打不开")
+        return report
+    try:
+        if not _has_columns(conn, "users", _USERS_COLUMNS):
+            report["errors"].append("身份库缺少 users 表或列不全，先运行 admin migrate --keys <path> 补齐")
+        if not _has_columns(conn, "organization_memberships", _ORG_MEMBERSHIP_COLUMNS):
+            report["errors"].append(
+                "身份库缺少 organization_memberships 表或列不全，先运行 admin migrate --keys <path> 补齐"
+            )
+        if report["errors"]:
+            return report
+
+        existing_users = {
+            row["id"]: dict(row)
+            for row in conn.execute(
+                "SELECT id, login_name, display_name, name, enabled, status FROM users"
+            ).fetchall()
+        }
+        for account in accounts:
+            status = str(account.get("status") or "invited")
+            expected = {
+                "login_name": account.get("login_name"),
+                "display_name": account.get("display_name"),
+                "name": account.get("display_name"),
+                "enabled": 1 if status == "active" else 0,
+                "status": status,
+            }
+            current = existing_users.get(account["id"])
+            if current is None:
+                action = "create"
+            elif any(current.get(key) != value for key, value in expected.items()):
+                action = "update"
+            else:
+                action = "unchanged"
+            report["accounts"].append({"account_id": account["id"], "action": action})
+
+        bindings_plan = []
+        for binding in bindings:
+            org = conn.execute(
+                "SELECT enabled FROM organizations WHERE id = ?", (binding["org_id"],)
+            ).fetchone()
+            if org is None:
+                report["errors"].append(
+                    f"绑定引用的组织不存在：{binding['account_id']}@{binding['org_id']}"
+                )
+                continue
+            if not bool(org["enabled"]):
+                report["errors"].append(
+                    f"绑定引用的组织已停用：{binding['account_id']}@{binding['org_id']}"
+                )
+                continue
+            row = conn.execute(
+                "SELECT user_role, enabled FROM organization_memberships WHERE user_id = ? AND organization_id = ?",
+                (binding["account_id"], binding["org_id"]),
+            ).fetchone()
+            if row is None:
+                action = "create"
+            elif row["user_role"] != binding["role"] or not bool(row["enabled"]):
+                action = "update"
+            else:
+                action = "unchanged"
+            bindings_plan.append({**binding, "action": action})
+        report["bindings"] = bindings_plan
+        if report["errors"]:
+            return report
+
+        if not apply:
+            report["ok"] = True
+            return report
+
+        accounts_by_id = {account["id"]: account for account in accounts}
+        try:
+            for entry in report["accounts"]:
+                if entry["action"] == "unchanged":
+                    continue
+                if not _ensure_user_conn(conn, accounts_by_id[entry["account_id"]]):
+                    raise sqlite3.Error("账号写入失败")
+                report["applied"]["accounts"] += 1
+            for entry in report["bindings"]:
+                if entry["action"] == "unchanged":
+                    continue
+                if not _ensure_user_conn(
+                    conn, accounts_by_id[entry["account_id"]], org_id=entry["org_id"]
+                ):
+                    raise sqlite3.Error("账号写入失败")
+                conn.execute(
+                    "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled, updated_at) "
+                    "VALUES (?,?,?,1,?) ON CONFLICT(user_id, organization_id) DO UPDATE SET "
+                    "user_role=excluded.user_role, enabled=excluded.enabled, updated_at=excluded.updated_at",
+                    (entry["account_id"], entry["org_id"], entry["role"], _now_iso()),
+                )
+                report["applied"]["bindings"] += 1
+            conn.commit()
+        except sqlite3.Error as exc:
+            conn.rollback()
+            report["errors"].append(f"回填写入失败：{exc}")
+            return report
+        report["ok"] = True
+        return report
+    finally:
+        conn.close()
+
+
+def _main(argv: list[str] | None = None) -> int:
+    import argparse
+    import json
+    import sys
+
+    parser = argparse.ArgumentParser(description="旧管理账号/绑定回填身份库")
+    parser.add_argument("--admin-db", required=True)
+    parser.add_argument("--keys-db", required=True)
+    parser.add_argument("--plan", action="store_true")
+    args = parser.parse_args(argv)
+    report = backfill(args.admin_db, args.keys_db, apply=not args.plan)
+    print(json.dumps(report, ensure_ascii=False))
+    return 0 if report["ok"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

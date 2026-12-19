@@ -201,6 +201,97 @@ class IdentitySyncModuleTests(unittest.TestCase):
         self.assertFalse(identity_sync.remove_binding(str(old), "u-abc123", "o1"))
 
 
+class IdentitySyncBackfillTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.admin = root / "admin.db"
+        self.keys = root / "keys.db"
+        _create_keys_db(self.keys)
+        self.store = AuthStore(str(self.admin))
+        self.store.initialize()
+        root_acc, inv = self.store.create_account("root", "internal", "Root", created_by="bootstrap")
+        self.store.accept_invite(inv["token"], PASSWORD)
+        self.root_id = root_acc["id"]
+        ext, inv = self.store.create_account("ext", "external", "外部", created_by=self.root_id)
+        self.store.accept_invite(inv["token"], PASSWORD)
+        self.ext_id = ext["id"]
+        dis, inv = self.store.create_account("dis", "internal", "停用", created_by=self.root_id)
+        self.store.accept_invite(inv["token"], PASSWORD)
+        self.store.set_account_status(dis["id"], False)
+        self.dis_id = dis["id"]
+        conn = sqlite3.connect(self.admin)
+        conn.execute(
+            "INSERT INTO admin_account_bindings (account_id, org_id, scope_kind, project_ids_json, role, created_by, created_at, updated_at) "
+            "VALUES (?, 'o1', 'org', '[]', 'org_admin', 'test', '2026-12-19T00:00:00Z', '2026-12-19T00:00:00Z')",
+            (self.ext_id,),
+        )
+        conn.commit()
+        conn.close()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _user_rows(self):
+        conn = sqlite3.connect(self.keys)
+        conn.row_factory = sqlite3.Row
+        rows = {row["id"]: dict(row) for row in conn.execute("SELECT * FROM users").fetchall()}
+        conn.close()
+        return rows
+
+    def test_plan_does_not_write_and_apply_backfills_accounts_and_bindings(self):
+        plan = identity_sync.backfill(str(self.admin), str(self.keys), apply=False)
+        self.assertTrue(plan["ok"], plan)
+        self.assertEqual(plan["mode"], "plan")
+        self.assertEqual(
+            {entry["account_id"]: entry["action"] for entry in plan["accounts"]},
+            {self.root_id: "create", self.ext_id: "create", self.dis_id: "create"},
+        )
+        self.assertEqual(plan["bindings"][0]["action"], "create")
+        self.assertEqual(self._user_rows(), {}, "预览不写身份库")
+
+        applied = identity_sync.backfill(str(self.admin), str(self.keys), apply=True)
+        self.assertTrue(applied["ok"], applied)
+        self.assertEqual(applied["applied"], {"accounts": 3, "bindings": 1})
+        users = self._user_rows()
+        self.assertEqual(set(users), {self.root_id, self.ext_id, self.dis_id})
+        self.assertEqual(users[self.root_id]["status"], "active")
+        self.assertEqual(users[self.root_id]["enabled"], 1)
+        self.assertEqual(users[self.dis_id]["status"], "disabled")
+        self.assertEqual(users[self.dis_id]["enabled"], 0)
+        conn = sqlite3.connect(self.keys)
+        self.assertEqual(
+            conn.execute(
+                "SELECT user_role, enabled FROM organization_memberships WHERE user_id=? AND organization_id='o1'",
+                (self.ext_id,),
+            ).fetchone(),
+            ("org_admin", 1),
+        )
+        conn.close()
+
+        again = identity_sync.backfill(str(self.admin), str(self.keys), apply=True)
+        self.assertTrue(again["ok"], again)
+        self.assertEqual(again["applied"], {"accounts": 0, "bindings": 0})
+        self.assertTrue(all(entry["action"] == "unchanged" for entry in again["accounts"]))
+        self.assertEqual(again["bindings"][0]["action"], "unchanged")
+
+    def test_invalid_binding_blocks_apply_and_missing_keys_db_fails_closed(self):
+        conn = sqlite3.connect(self.admin)
+        conn.execute(
+            "UPDATE admin_account_bindings SET org_id='nope' WHERE account_id=?", (self.ext_id,)
+        )
+        conn.commit()
+        conn.close()
+        report = identity_sync.backfill(str(self.admin), str(self.keys), apply=True)
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("组织不存在" in error for error in report["errors"]), report)
+        self.assertEqual(self._user_rows(), {}, "有错误时整体不写")
+
+        missing = identity_sync.backfill(str(self.admin), str(Path(self.tmp.name) / "nope.db"))
+        self.assertFalse(missing["ok"])
+        self.assertTrue(any("身份库不存在" in error for error in missing["errors"]), missing)
+
+
 class IdentitySyncRouteTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = TemporaryDirectory()

@@ -44,6 +44,10 @@ def _identity_db(path: Path) -> None:
             id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT,
             name TEXT, description TEXT, enabled INTEGER NOT NULL
         );
+        CREATE TABLE agents (
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, enabled INTEGER NOT NULL,
+            kill_switch INTEGER NOT NULL DEFAULT 0
+        );
         CREATE TABLE virtual_keys (
             id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE,
             enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT,
@@ -74,9 +78,10 @@ def _identity_db(path: Path) -> None:
         "INSERT INTO team_memberships VALUES ('tm-free','u2','user',1)",
         "INSERT INTO projects VALUES ('p1','t1','tm1','proj-one','项目一','研发项目',1)",
         "INSERT INTO projects VALUES ('p2','t1','tm2',NULL,'项目二',NULL,1)",
+        "INSERT INTO agents VALUES ('a1','t1',1,0)",
         "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k1','t1','u1','h1',1,'u1','o1','tm1','p1',NULL,0)",
         "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k2','t1','tm1','h2',1,NULL,'o1','tm1',NULL,NULL,1)",
-        "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k3','t1','u2','h3',0,'u2','o1',NULL,NULL,NULL,0)",
+        "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k3','t1','u2','h3',1,'u2','o1',NULL,NULL,NULL,0)",
         "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k4','t1','u1','h4',1,'u1','o2','tm2','p2',NULL,0)",
         "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k5','t1','tm1','h5',1,NULL,'o1','tm1',NULL,NULL,0)",
         "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k6','t1','a1','h6',1,NULL,'o1',NULL,NULL,'a1',0)",
@@ -215,6 +220,12 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(rows["k1"]["is_service_account"])
         self.assertTrue(rows["k2"]["is_service_account"])
         self.assertIsNone(rows["k2"]["user_id"])
+        self.assertEqual(rows["k1"]["status"], "active")
+        self.assertEqual(rows["k2"]["status"], "active")
+        self.assertEqual(rows["k3"]["status"], "user_disabled")
+        self.assertEqual(rows["k4"]["status"], "active")
+        self.assertEqual(rows["k5"]["status"], "active")
+        self.assertEqual(rows["k6"]["status"], "active")
 
         for query, expected in [
             ("user=u1", {"k1", "k4"}),
@@ -234,6 +245,71 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({r["id"] for r in resp.json()["keys"]}, expected, query)
         self.assertEqual((await self.client.get("/api/keys?service_account=maybe")).status_code, 422)
         self.assertEqual((await self.client.get("/api/keys?type=robot")).status_code, 422)
+
+    async def _update_db(self, sql: str, params: tuple = ()) -> None:
+        conn = sqlite3.connect(self.keys)
+        conn.execute(sql, params)
+        conn.commit()
+        conn.close()
+
+    async def _status_of(self, key_id: str) -> str:
+        resp = await self.client.get("/api/keys")
+        self.assertEqual(resp.status_code, 200, resp.text)
+        return {r["id"]: r for r in resp.json()["keys"]}[key_id]["status"]
+
+    async def test_new_model_key_status_tracks_team_project_agent_and_org(self):
+        self.assertEqual(await self._status_of("k1"), "active")
+
+        # 停用团队 -> team_disabled
+        await self._update_db("UPDATE teams SET enabled=0 WHERE id='tm2'")
+        self.assertEqual(await self._status_of("k4"), "team_disabled")
+        await self._update_db("UPDATE teams SET enabled=1 WHERE id='tm2'")
+
+        # 停用项目 -> project_disabled
+        await self._update_db("UPDATE projects SET enabled=0 WHERE id='p1'")
+        self.assertEqual(await self._status_of("k1"), "project_disabled")
+        await self._update_db("UPDATE projects SET enabled=1 WHERE id='p1'")
+
+        # 停用/隔离 Agent -> agent_disabled
+        await self._update_db("UPDATE agents SET kill_switch=1 WHERE id='a1'")
+        self.assertEqual(await self._status_of("k6"), "agent_disabled")
+        await self._update_db("UPDATE agents SET kill_switch=0, enabled=0 WHERE id='a1'")
+        self.assertEqual(await self._status_of("k6"), "agent_disabled")
+        await self._update_db("UPDATE agents SET enabled=1 WHERE id='a1'")
+
+        # 组织成员关系停用/缺失 -> org_member_*
+        await self._update_db(
+            "UPDATE organization_memberships SET enabled=0 WHERE user_id='u1' AND organization_id='o1'"
+        )
+        self.assertEqual(await self._status_of("k1"), "org_member_disabled")
+        await self._update_db(
+            "UPDATE organization_memberships SET enabled=1 WHERE user_id='u1' AND organization_id='o1'"
+        )
+
+        # 团队成员关系停用 -> team_member_disabled
+        await self._update_db(
+            "UPDATE team_memberships SET enabled=0 WHERE team_id='tm1' AND user_id='u1'"
+        )
+        self.assertEqual(await self._status_of("k1"), "team_member_disabled")
+        await self._update_db(
+            "UPDATE team_memberships SET enabled=1 WHERE team_id='tm1' AND user_id='u1'"
+        )
+
+        # 显式组织与团队组织冲突 -> organization_team_mismatch
+        await self._update_db("UPDATE virtual_keys SET organization_id='o2' WHERE id='k1'")
+        self.assertEqual(await self._status_of("k1"), "organization_team_mismatch")
+        await self._update_db("UPDATE virtual_keys SET organization_id='o1' WHERE id='k1'")
+
+        # 服务账号带用户 -> service_account_invalid
+        await self._update_db("UPDATE virtual_keys SET user_id='u1' WHERE id='k2'")
+        self.assertEqual(await self._status_of("k2"), "service_account_invalid")
+        await self._update_db("UPDATE virtual_keys SET user_id=NULL WHERE id='k2'")
+
+        # 无任何归属 -> key_owner_missing
+        await self._update_db(
+            "UPDATE virtual_keys SET user_id=NULL, team_id=NULL, agent_id=NULL WHERE id='k6'"
+        )
+        self.assertEqual(await self._status_of("k6"), "key_owner_missing")
 
     async def test_scope_filters_org_bound_reads(self):
         scoped = {"unrestricted": False, "org_id": "o1", "projects": None, "role": "org_admin"}

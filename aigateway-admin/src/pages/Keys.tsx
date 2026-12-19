@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -16,7 +17,11 @@ import {
   fmtTimeShort,
   keyStatusText,
   keyStatusTone,
+  keyTypeOf,
+  keyTypeText,
   usageUnavailableWhy,
+  type KeyFilter,
+  type KeyTypeFilter,
   type KeyUsageInfo,
   type VirtualKey,
 } from "@/lib/keys";
@@ -58,10 +63,30 @@ export function Keys() {
   const [confirming, setConfirming] = useState<string | null>(null);
   // null = 还在向网关确认；false = 签发表单不收到期时间
   const [expirySupported, setExpirySupported] = useState<boolean | null>(null);
+  // 归属筛选：服务端过滤，输入即请求
+  const [filterType, setFilterType] = useState("");
+  const [filterUser, setFilterUser] = useState("");
+  const [filterTeam, setFilterTeam] = useState("");
+  const [filterOrg, setFilterOrg] = useState("");
+  const [filterProject, setFilterProject] = useState("");
+  const [filterServiceAccount, setFilterServiceAccount] = useState("");
+
+  const filter = useMemo<KeyFilter>(
+    () => ({
+      type: (filterType || undefined) as KeyTypeFilter | undefined,
+      user: filterUser.trim() || undefined,
+      team: filterTeam.trim() || undefined,
+      org: filterOrg.trim() || undefined,
+      project: filterProject.trim() || undefined,
+      service_account:
+        filterServiceAccount === "true" ? true : filterServiceAccount === "false" ? false : undefined,
+    }),
+    [filterType, filterUser, filterTeam, filterOrg, filterProject, filterServiceAccount],
+  );
 
   const load = useCallback(() => {
     setLoading(true);
-    fetchKeys()
+    fetchKeys(filter)
       .then((payload) => {
         setRows(payload.keys);
         setUsage(payload.usage ?? null);
@@ -69,7 +94,7 @@ export function Keys() {
       })
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false));
-  }, []);
+  }, [filter]);
 
   useEffect(() => {
     load();
@@ -114,6 +139,35 @@ export function Keys() {
         </div>
       </div>
 
+      <div className="mb-3 flex flex-wrap items-center gap-2.5">
+        <select
+          className="h-8 rounded-md border border-border bg-transparent px-2 text-[length:var(--text-table)]"
+          value={filterType}
+          onChange={(event) => setFilterType(event.target.value)}
+          aria-label="密钥类型"
+        >
+          <option value="">全部类型</option>
+          <option value="personal">个人</option>
+          <option value="team">团队</option>
+          <option value="service_account">服务账号</option>
+          <option value="agent">Agent</option>
+        </select>
+        <Input className="h-8 w-[130px] font-mono" placeholder="用户 id" value={filterUser} onChange={(event) => setFilterUser(event.target.value)} />
+        <Input className="h-8 w-[120px] font-mono" placeholder="团队 id" value={filterTeam} onChange={(event) => setFilterTeam(event.target.value)} />
+        <Input className="h-8 w-[120px] font-mono" placeholder="组织 id" value={filterOrg} onChange={(event) => setFilterOrg(event.target.value)} />
+        <Input className="h-8 w-[120px] font-mono" placeholder="项目 id" value={filterProject} onChange={(event) => setFilterProject(event.target.value)} />
+        <select
+          className="h-8 rounded-md border border-border bg-transparent px-2 text-[length:var(--text-table)]"
+          value={filterServiceAccount}
+          onChange={(event) => setFilterServiceAccount(event.target.value)}
+          aria-label="服务账号"
+        >
+          <option value="">服务账号：全部</option>
+          <option value="true">仅服务账号</option>
+          <option value="false">排除服务账号</option>
+        </select>
+      </div>
+
       <div className="mb-4 flex items-center gap-4 text-[length:var(--text-table)] text-muted-foreground">
         <span>共 {loading ? "—" : rows.length} 个</span>
         <span className="text-ok">启用中 {loading ? "—" : active}</span>
@@ -140,13 +194,21 @@ export function Keys() {
             detail={error}
           />
         ) : rows.length === 0 ? (
-          <TableState kind="empty" title="密钥库里还没有密钥。点右上角「签发 Key」签第一把。" />
+          <TableState
+            kind="empty"
+            title={
+              filterType || filterUser || filterTeam || filterOrg || filterProject || filterServiceAccount
+                ? "没有匹配筛选条件的密钥。"
+                : "密钥库里还没有密钥。点右上角「签发 Key」签第一把。"
+            }
+          />
         ) : (
           <div className="overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow className="border-border hover:bg-transparent">
                   <TableHead className="h-10 px-3">Key</TableHead>
+                  <TableHead className="w-[80px]">类型</TableHead>
                   <TableHead>归属</TableHead>
                   <TableHead className="w-[84px]">状态</TableHead>
                   <TableHead className="w-[132px]">近况</TableHead>
@@ -190,29 +252,61 @@ export function Keys() {
                         </div>
                       ) : null}
                     </TableCell>
+                    <TableCell className="py-3 align-top text-[length:var(--text-table)] text-muted-foreground">
+                      {keyTypeText(keyTypeOf(k))}
+                    </TableCell>
                     <TableCell className="py-3 align-top text-[length:var(--text-page-desc)] text-ink-2">
-                      {/* 有展示名就只写名字，编号放进悬停提示；主区窄（右侧面板打开）时少占一截 */}
-                      <div title={k.subject_id}>
-                        {k.subject_name ?? (
-                          <span className={cn("font-mono", k.subject_kind === null ? "text-warn" : "text-[length:var(--text-section-title)]")}>
-                            {k.subject_id}
-                          </span>
-                        )}
-                        {k.subject_kind !== null ? (
-                          <span className={cn(k.subject_name ? "ml-1.5 text-[length:var(--text-table)] text-faint" : "ml-1.5 font-sans text-[length:var(--text-table)] text-faint")}>
-                            {k.subject_name ? k.subject_id + " · " : ""}
-                            {subjectKindText(k.subject_kind)}
-                          </span>
-                        ) : null}
-                      </div>
-                      {k.org_id ? (
-                        <div title={k.org_id} className={cn(k.org_name ? "text-[length:var(--text-mono)] text-faint" : "font-mono text-[length:var(--text-mono)] text-muted-foreground")}>
-                          {k.org_name ?? k.org_id}
-                          <span className={cn("ml-1.5 font-sans", k.org_kind === null ? "text-warn" : "text-faint")}>
-                            {k.org_kind === null ? "找不到这个组织" : k.org_name ? "· " + orgKindText(k.org_kind) : orgKindText(k.org_kind)}
-                          </span>
+                      {k.user_id !== undefined ? (
+                        <div className="space-y-0.5">
+                          {k.user_id ? (
+                            <div>
+                              <span className="text-faint">用户 </span>
+                              <Link to={`/users/${encodeURIComponent(k.user_id)}`} className="font-mono text-primary hover:underline">{k.user_id}</Link>
+                            </div>
+                          ) : null}
+                          {k.team_id ? (
+                            <div>
+                              <span className="text-faint">团队 </span>
+                              <Link to={`/teams/${encodeURIComponent(k.team_id)}`} className="font-mono text-primary hover:underline">{k.team_id}</Link>
+                            </div>
+                          ) : null}
+                          {k.project_id ? (
+                            <div>
+                              <span className="text-faint">项目 </span>
+                              <Link to={`/projects/${encodeURIComponent(k.project_id)}`} className="font-mono text-primary hover:underline">{k.project_id}</Link>
+                            </div>
+                          ) : null}
+                          {k.agent_id ? <div><span className="text-faint">Agent </span><span className="font-mono">{k.agent_id}</span></div> : null}
+                          {k.organization_id ? <div><span className="text-faint">组织 </span><span className="font-mono">{k.organization_id}</span></div> : null}
+                          {k.is_service_account ? <div className="text-[length:var(--text-table)] text-faint">服务账号密钥（无持有人）</div> : null}
+                          {!k.user_id && !k.team_id && !k.agent_id ? <div className="text-warn">未绑定归属</div> : null}
                         </div>
-                      ) : null}
+                      ) : (
+                        <>
+                          {/* 旧库没有新归属列：沿用主体/组织展示 */}
+                          <div title={k.subject_id}>
+                            {k.subject_name ?? (
+                              <span className={cn("font-mono", k.subject_kind === null ? "text-warn" : "text-[length:var(--text-section-title)]")}>
+                                {k.subject_id}
+                              </span>
+                            )}
+                            {k.subject_kind !== null ? (
+                              <span className={cn(k.subject_name ? "ml-1.5 text-[length:var(--text-table)] text-faint" : "ml-1.5 font-sans text-[length:var(--text-table)] text-faint")}>
+                                {k.subject_name ? k.subject_id + " · " : ""}
+                                {subjectKindText(k.subject_kind)}
+                              </span>
+                            ) : null}
+                          </div>
+                          {k.org_id ? (
+                            <div title={k.org_id} className={cn(k.org_name ? "text-[length:var(--text-mono)] text-faint" : "font-mono text-[length:var(--text-mono)] text-muted-foreground")}>
+                              {k.org_name ?? k.org_id}
+                              <span className={cn("ml-1.5 font-sans", k.org_kind === null ? "text-warn" : "text-faint")}>
+                                {k.org_kind === null ? "找不到这个组织" : k.org_name ? "· " + orgKindText(k.org_kind) : orgKindText(k.org_kind)}
+                              </span>
+                            </div>
+                          ) : null}
+                        </>
+                      )}
                     </TableCell>
                     <TableCell className="py-3 align-top">
                       <StatusBadge tone={keyStatusTone[k.status] ?? "off"}>{keyStatusText(k.status)}</StatusBadge>

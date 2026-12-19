@@ -5,6 +5,7 @@ import {
   keyStatusText,
   keyStatusTone,
   keyTypeOf,
+  keyTypeText,
   keysQueryString,
 } from "../../src/lib/keys.ts";
 import {
@@ -35,6 +36,8 @@ test("keys：归属类型判定与查询串组装", () => {
   assert.equal(keyTypeOf({ team_id: "tm1" }), "team");
   assert.equal(keyTypeOf({ user_id: "u1" }), "personal");
   assert.equal(keyTypeOf({ user_id: "u1", team_id: "tm1" }), "unknown");
+  assert.equal(keyTypeText("personal"), "个人");
+  assert.equal(keyTypeText("service_account"), "服务账号");
   assert.equal(keysQueryString({}), "");
   assert.equal(
     keysQueryString({ user: "u1", team: "tm1", org: "", type: "personal", service_account: true }),

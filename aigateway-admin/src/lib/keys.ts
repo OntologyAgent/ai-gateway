@@ -159,6 +159,18 @@ export type KeyFilter = {
   type?: KeyTypeFilter;
 };
 
+export const keyTypeLabel: Record<string, string> = {
+  personal: "个人",
+  team: "团队",
+  service_account: "服务账号",
+  agent: "Agent",
+  unknown: "其它",
+};
+
+export function keyTypeText(type: string | null | undefined): string {
+  return keyTypeLabel[type ?? ""] ?? type ?? "其它";
+}
+
 /** 密钥归属类型：服务账号优先；否则按 user+team / agent 判定，认不出返回 unknown。 */
 export function keyTypeOf(key: Pick<VirtualKey, "user_id" | "team_id" | "agent_id" | "is_service_account">): KeyTypeFilter | "unknown" {
   if (key.is_service_account) return "service_account";

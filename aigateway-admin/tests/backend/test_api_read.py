@@ -1,0 +1,487 @@
+"""管理面只读路由接口级单测：身份/用量/计价/系统/库存/网关代理（ASGI 真路由 + 临时库）。
+
+不起常驻服务、不起浏览器：登录态用 main._session / _role_of 桩，库全部临时建。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+import httpx
+from fastapi.responses import JSONResponse
+
+import server.main as main
+from server.auth.store import AuthStore
+
+TODAY = datetime.now(timezone.utc).date().isoformat()
+
+
+def _registry_db(path: Path) -> None:
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE providers (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, credential_ref TEXT NOT NULL,
+            enabled INTEGER NOT NULL, type TEXT, logo TEXT, logo_color TEXT,
+            website TEXT, api_key_url TEXT, sort_order INTEGER,
+            credential_mode TEXT, credential_hint TEXT, credential_fingerprint TEXT
+        );
+        CREATE TABLE endpoints (
+            id TEXT PRIMARY KEY, provider_id TEXT NOT NULL,
+            model_name TEXT NOT NULL, native_format TEXT NOT NULL,
+            upstream_model TEXT NOT NULL, base_url TEXT NOT NULL,
+            model_kind TEXT NOT NULL, priority INTEGER NOT NULL, enabled INTEGER NOT NULL,
+            model_version TEXT, context_window INTEGER, max_output_tokens INTEGER,
+            input_modalities TEXT, effort_levels TEXT, effort_default TEXT
+        );
+        CREATE TABLE admin_changes (
+            change_id TEXT PRIMARY KEY, ts TEXT NOT NULL, actor TEXT,
+            source_ip TEXT NOT NULL DEFAULT '', reason TEXT, result TEXT NOT NULL,
+            ops_json TEXT NOT NULL DEFAULT '[]', category TEXT NOT NULL DEFAULT 'config',
+            scope TEXT, detail TEXT NOT NULL DEFAULT '', changes_json TEXT NOT NULL DEFAULT '[]'
+        );
+        CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        """
+    )
+    conn.execute(
+        "INSERT INTO providers(id, name, credential_ref, enabled, type) VALUES ('deepseek','DeepSeek','DEEPSEEK_API_KEY',1,'deepseek')"
+    )
+    conn.execute(
+        "INSERT INTO endpoints VALUES ('e1','deepseek','deepseek-v4','openai_chat','deepseek-v4',"
+        "'https://api.deepseek.com/v1','chat',10,1,'2026-12-01',64000,8192,'[\"text\"]','[\"low\",\"high\"]','high')"
+    )
+    conn.execute(
+        "INSERT INTO admin_changes(change_id, ts, actor, source_ip, reason, result, ops_json, category, scope, detail, changes_json) "
+        "VALUES ('c-config-1','2026-12-18T10:00:00Z','root','127.0.0.1','初始化接入方','applied',"
+        "'[{\"op\":\"provider.upsert\"}]','config','c1','配置变更','[]')"
+    )
+    conn.execute("INSERT INTO settings(key, value) VALUES ('usage.day_offset','+08:00')")
+    conn.commit()
+    conn.close()
+
+
+def _keys_db(path: Path) -> None:
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE organizations (
+            id TEXT PRIMARY KEY, kind TEXT NOT NULL, enabled INTEGER NOT NULL,
+            name TEXT, cost_center TEXT, contact_name TEXT, contact_email TEXT, tenant_id TEXT
+        );
+        CREATE TABLE subjects (
+            id TEXT PRIMARY KEY, kind TEXT NOT NULL, org_id TEXT NOT NULL,
+            enabled INTEGER NOT NULL, name TEXT, tenant_id TEXT
+        );
+        CREATE TABLE dictionary_entries (
+            kind TEXT NOT NULL, id TEXT NOT NULL, tenant_id TEXT NOT NULL,
+            name TEXT, enabled INTEGER NOT NULL, PRIMARY KEY (kind, id)
+        );
+        CREATE TABLE virtual_keys (
+            id TEXT PRIMARY KEY, subject_id TEXT NOT NULL, enabled INTEGER NOT NULL,
+            default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT,
+            expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT, allowed_models TEXT
+        );
+        """
+    )
+    conn.execute("INSERT INTO organizations VALUES ('org-a','internal',1,'研发部','CC-01','张三','a@example.com','t1')")
+    conn.execute("INSERT INTO organizations VALUES ('org-b','external',1,'外部','',NULL,NULL,'t1')")
+    conn.execute("INSERT INTO subjects VALUES ('sub-a','user','org-a',1,'alice','t1')")
+    conn.execute("INSERT INTO subjects VALUES ('sub-b','user','org-a',0,'bob','t1')")
+    conn.execute("INSERT INTO dictionary_entries VALUES ('project','p1','t1','项目一',1)")
+    conn.execute("INSERT INTO dictionary_entries VALUES ('application','app1','t1','应用一',1)")
+    conn.execute("INSERT INTO dictionary_entries VALUES ('tool','tool1','t1','工具一',1)")
+    conn.execute(
+        "INSERT INTO virtual_keys VALUES ('k1','sub-a',1,'p1','app1','tool1',NULL,'agw-abc','2026-12-01T00:00:00Z','主密钥','[]')"
+    )
+    conn.execute(
+        "INSERT INTO virtual_keys VALUES ('k2','sub-b',1,NULL,NULL,NULL,'2020-01-01T00:00:00Z','agw-old','2026-12-02T00:00:00Z',NULL,'[]')"
+    )
+    conn.commit()
+    conn.close()
+
+
+def _usage_db(path: Path) -> None:
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE usage_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE usage_daily (
+            day TEXT NOT NULL, org_id TEXT NOT NULL, org_kind TEXT NOT NULL,
+            project_id TEXT NOT NULL, application_id TEXT NOT NULL, virtual_key_id TEXT NOT NULL,
+            model TEXT NOT NULL, provider TEXT NOT NULL, endpoint_id TEXT NOT NULL,
+            status_code INTEGER NOT NULL, calls INTEGER NOT NULL, failed INTEGER NOT NULL,
+            rejected INTEGER NOT NULL, tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL,
+            cached_tokens INTEGER NOT NULL, not_captured INTEGER NOT NULL, last_ts TEXT NOT NULL,
+            PRIMARY KEY (day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code)
+        );
+        CREATE TABLE usage_events (
+            request_id TEXT, ts TEXT, org_id TEXT, org_kind TEXT, subject_kind TEXT,
+            subject_id TEXT, virtual_key_id TEXT, project_id TEXT, application_id TEXT,
+            tool_id TEXT, model TEXT, endpoint_id TEXT, status_code INTEGER,
+            tokens_in INTEGER, tokens_out INTEGER, cached_tokens INTEGER,
+            usage_state TEXT, latency_ms INTEGER, ttft_ms INTEGER
+        );
+        """
+    )
+    conn.execute("INSERT INTO usage_meta(key, value) VALUES ('day_offset_minutes', '480')")
+    conn.execute(
+        "INSERT INTO usage_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (TODAY, "org-a", "internal", "p1", "app1", "k1", "deepseek-v4", "deepseek", "e1",
+         200, 3, 0, 0, 120, 60, 10, 0, f"{TODAY}T08:00:00Z"),
+    )
+    conn.execute(
+        "INSERT INTO usage_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (TODAY, "org-b", "external", "", "", "k2", "deepseek-v4", "deepseek", "e1",
+         500, 1, 1, 0, 20, 0, 0, 0, f"{TODAY}T09:00:00Z"),
+    )
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    conn.executemany(
+        "INSERT INTO usage_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            ("req-1", now, "org-a", "internal", "user", "sub-a", "k1", "p1", "app1", "tool1",
+             "deepseek-v4", "e1", 200, 100, 50, 10, "captured", 900, 120),
+            ("req-2", now, "org-b", "external", "", "", "k2", "", "", "",
+             "deepseek-v4", "e1", 500, 10, 0, 0, "captured", 1200, 200),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+
+class ReadRoutesTestBase(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.admin = root / "admin.db"
+        self.registry = root / "reg.db"
+        self.keys = root / "keys.db"
+        self.usage = root / "usage.db"
+        AuthStore(self.admin).initialize()
+        _registry_db(self.registry)
+        _keys_db(self.keys)
+        _usage_db(self.usage)
+        self.ctx = {"account_id": "acc-1", "login_name": "root", "display_name": "Root",
+                    "kind": "internal", "session_id": "sess-1", "must_change_password": False}
+        self.forward_calls = []
+        async def fake_forward(request, path, method, body=None, timeout=10.0):
+            self.forward_calls.append((method, path))
+            return JSONResponse({"ok": True, "path": path, "method": method})
+        self.reloads = []
+        async def fake_record_reload(ip, outcome, change_id):
+            self.reloads.append((ip, outcome, change_id))
+        self.patches = [
+            mock.patch.object(main, "ADMIN_DB", str(self.admin)),
+            mock.patch.object(main, "REGISTRY_DB", str(self.registry)),
+            mock.patch.object(main, "KEYS_DB", str(self.keys)),
+            mock.patch.object(main, "USAGE_DB", str(self.usage)),
+            mock.patch.object(main, "BACKUP_DIRS", []),
+            mock.patch.object(main, "GATEWAY_BASE_URL", "http://127.0.0.1:18080"),
+            mock.patch.object(main, "GATEWAY_ADMIN_TOKEN", "gw-admin-token"),
+            mock.patch.object(main, "GATEWAY_BIN", ""),
+            mock.patch.object(main, "_session", side_effect=lambda request: self.ctx),
+            mock.patch.object(main, "_role_of", side_effect=lambda account_id=None: "platform_admin"),
+            mock.patch.object(main, "_forward", side_effect=fake_forward),
+            mock.patch.object(main, "_record_reload", side_effect=fake_record_reload),
+        ]
+        for patcher in self.patches:
+            patcher.start()
+        transport = httpx.ASGITransport(app=main.app)
+        self.client = httpx.AsyncClient(transport=transport, base_url="http://test")
+
+    async def asyncTearDown(self) -> None:
+        await self.client.aclose()
+        for patcher in reversed(self.patches):
+            patcher.stop()
+        self.tmp.cleanup()
+
+
+class IdentityAndUsageRoutesTests(ReadRoutesTestBase):
+    async def test_identity_read_routes(self):
+        keys = await self.client.get("/api/keys")
+        self.assertEqual(keys.status_code, 200, keys.text)
+        rows = {row["id"]: row for row in keys.json()["keys"]}
+        self.assertEqual(set(rows), {"k1", "k2"})
+        self.assertTrue(rows["k1"]["enabled"])
+        self.assertNotIn("key_hash", rows["k1"])
+        self.assertTrue(rows["k1"]["status"])
+        self.assertIn("last_used_at", rows["k1"])
+
+        orgs = await self.client.get("/api/organizations")
+        self.assertEqual(orgs.status_code, 200, orgs.text)
+        org_map = {row["id"]: row for row in orgs.json()["organizations"]}
+        self.assertEqual(org_map["org-a"]["subject_count"], 2)
+        self.assertEqual(org_map["org-a"]["key_count"], 2)
+        self.assertEqual(org_map["org-a"]["enabled_key_count"], 1)
+        self.assertEqual(org_map["org-a"]["cost_center"], "CC-01")
+
+        subjects = await self.client.get("/api/subjects")
+        self.assertEqual(subjects.status_code, 200, subjects.text)
+        sub_map = {row["id"]: row for row in subjects.json()["subjects"]}
+        self.assertEqual(sub_map["sub-a"]["key_count"], 1)
+        self.assertEqual(sub_map["sub-b"]["enabled_key_count"], 0)
+
+        dictionary = await self.client.get("/api/dictionary")
+        self.assertEqual(dictionary.status_code, 200, dictionary.text)
+        entries = {row["id"]: row for row in dictionary.json()["entries"]}
+        self.assertEqual(entries["p1"]["default_key_count"], 1)
+        filtered = await self.client.get("/api/dictionary?kind=application")
+        self.assertEqual(filtered.status_code, 200)
+        self.assertEqual([row["id"] for row in filtered.json()["entries"]], ["app1"])
+        bad_kind = await self.client.get("/api/dictionary?kind=region")
+        self.assertEqual(bad_kind.status_code, 422)
+
+    async def test_identity_routes_without_keys_db(self):
+        with mock.patch.object(main, "KEYS_DB", ""):
+            for path in ("/api/keys", "/api/organizations", "/api/subjects"):
+                response = await self.client.get(path)
+                self.assertEqual(response.status_code, 503, path)
+                self.assertEqual(response.json()["error"], "keys_store_not_configured")
+
+    async def test_usage_routes(self):
+        summary = await self.client.get("/api/usage/summary?window_days=1")
+        self.assertEqual(summary.status_code, 200, summary.text)
+        body = summary.json()
+        self.assertEqual(body["total"], 4)
+        self.assertEqual(body["failed"], 1)
+        self.assertEqual(body["tokens_in"], 140)
+
+        bad = await self.client.get("/api/usage/summary?window_days=0")
+        self.assertEqual(bad.status_code, 422)
+        self.assertEqual(bad.json()["error"], "invalid_parameters")
+
+        aggregate = await self.client.get("/api/usage/aggregate?window_days=1&group_by=org&limit=10")
+        self.assertEqual(aggregate.status_code, 200, aggregate.text)
+        self.assertEqual(aggregate.json()["totals"]["calls"], 4)
+        self.assertEqual(aggregate.json()["group_by"], ["org"])
+
+        facets = await self.client.get("/api/usage/facets")
+        self.assertEqual(facets.status_code, 200, facets.text)
+        self.assertIn("models", facets.json())
+
+        events = await self.client.get("/api/usage/events?limit=10")
+        self.assertEqual(events.status_code, 200, events.text)
+        event_body = events.json()
+        self.assertEqual(event_body["total"], 2)
+        self.assertEqual(event_body["failed"], 1)
+        self.assertEqual({r["request_id"] for r in event_body["rows"]}, {"req-1", "req-2"})
+        filtered = await self.client.get("/api/usage/events?status=5xx&model=deepseek-v4")
+        self.assertEqual(filtered.status_code, 200, filtered.text)
+        self.assertEqual([r["request_id"] for r in filtered.json()["rows"]], ["req-2"])
+        invalid_status = await self.client.get("/api/usage/events?status=weird")
+        self.assertEqual(invalid_status.status_code, 422)
+        self.assertEqual(invalid_status.json()["error"], "invalid_status")
+        dated = await self.client.get(
+            f"/api/usage/events?from={TODAY}T00:00:00Z&to={TODAY}T23:59:59Z&org=org-a"
+        )
+        self.assertEqual(dated.status_code, 200, dated.text)
+        self.assertEqual(dated.json()["total"], 1)
+
+        with mock.patch.object(main, "USAGE_DB", ""):
+            unavailable = await self.client.get("/api/usage/summary?window_days=1")
+            self.assertEqual(unavailable.status_code, 503)
+            events_unavailable = await self.client.get("/api/usage/events")
+            self.assertEqual(events_unavailable.status_code, 503)
+            self.assertEqual(events_unavailable.json()["error"], "usage_db_not_configured")
+
+
+class PricingRoutesTests(ReadRoutesTestBase):
+    async def test_pricing_catalog_routes_empty_catalog(self):
+        for path in (
+            "/api/prices", "/api/pricing/rules", "/api/pricing/fees",
+            "/api/pricing/credit-packs", "/api/pricing/ledger", "/api/pricing/plans",
+            "/api/pricing/holdings", "/api/subscriptions", "/api/costs/periods",
+        ):
+            response = await self.client.get(path)
+            self.assertEqual(response.status_code, 200, f"{path}: {response.text}")
+            self.assertIn("sampled_at", response.json())
+
+        self.assertEqual((await self.client.get("/api/pricing/rules?limit=0")).status_code, 422)
+        self.assertEqual((await self.client.get("/api/pricing/rules?limit=999")).status_code, 422)
+        self.assertEqual((await self.client.get("/api/pricing/rules/r1")).status_code, 404)
+        self.assertEqual((await self.client.get("/api/pricing/rules/r1/versions")).status_code, 404)
+        self.assertEqual((await self.client.get("/api/pricing/rules/r1?version=0")).status_code, 422)
+        self.assertEqual((await self.client.get("/api/pricing/fees/f1")).status_code, 404)
+        self.assertEqual((await self.client.get("/api/pricing/fees/f1/versions")).status_code, 404)
+        self.assertEqual((await self.client.get("/api/pricing/credit-packs/c1")).status_code, 404)
+        self.assertEqual((await self.client.get("/api/pricing/credit-packs/c1/versions")).status_code, 404)
+        self.assertEqual((await self.client.get("/api/pricing/plans/p1")).status_code, 404)
+        self.assertEqual((await self.client.get("/api/pricing/plans/p1/versions")).status_code, 404)
+        self.assertEqual((await self.client.get("/api/pricing/holdings/h1")).status_code, 404)
+        self.assertEqual((await self.client.get("/api/subscriptions/s1")).status_code, 404)
+        self.assertEqual((await self.client.get("/api/subscriptions?s=bad")).status_code, 200)
+
+        drafts = await self.client.get("/api/pricing/official-drafts")
+        self.assertEqual(drafts.status_code, 422, drafts.text)
+        self.assertEqual(drafts.json()["error"], "invalid_draft_query")
+        templates = await self.client.get("/api/pricing/subscription-templates")
+        self.assertEqual(templates.status_code, 200, templates.text)
+
+    async def test_subscription_and_cost_routes_validation(self):
+        verify_bad = await self.client.post("/api/subscriptions/verify-key", content="not json")
+        self.assertEqual(verify_bad.status_code, 422)
+        verify_missing = await self.client.post("/api/subscriptions/verify-key", json={})
+        self.assertEqual(verify_missing.status_code, 422)
+        self.assertEqual(verify_missing.json()["error"], "template_id_required")
+
+        self.assertEqual((await self.client.get("/api/subscriptions?limit=0")).status_code, 422)
+        self.assertEqual((await self.client.get("/api/subscriptions?state=bad")).status_code, 422)
+
+        self.assertEqual((await self.client.get("/api/costs/subscription-bills")).status_code, 422)
+        self.assertEqual((await self.client.get("/api/costs/allocation")).status_code, 422)
+        self.assertEqual((await self.client.get("/api/costs/adjustments")).status_code, 422)
+        bad_group = await self.client.get("/api/costs/allocation?period=2026-12&group_by=region")
+        self.assertEqual(bad_group.status_code, 422)
+        bad_json = await self.client.post("/api/costs/allocation/run", content="not json")
+        self.assertEqual(bad_json.status_code, 422)
+
+        simulate_bad = await self.client.post("/api/pricing/simulate", content="not json")
+        self.assertEqual(simulate_bad.status_code, 422)
+        simulate_missing = await self.client.post("/api/pricing/simulate", json={})
+        self.assertGreaterEqual(simulate_missing.status_code, 400)
+
+    async def test_prices_with_row_and_state(self):
+        conn = sqlite3.connect(self.admin)
+        conn.execute(
+            "INSERT INTO model_prices(id, version, provider_id, model, native_format, currency, "
+            "input_price_micros, output_price_micros, cache_read_price_micros, cache_write_price_micros, "
+            "effective_from, effective_to, note, created_at, change_id) "
+            "VALUES('deepseek-v4', 1, 'deepseek', 'deepseek-v4', 'openai_chat', 'USD', "
+            "1000000, 2000000, 500000, NULL, '2026-01-01T00:00:00Z', NULL, '', "
+            "'2026-12-01T00:00:00Z', 'c-1')"
+        )
+        conn.commit()
+        conn.close()
+        response = await self.client.get("/api/prices")
+        self.assertEqual(response.status_code, 200, response.text)
+        rows = response.json()["prices"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["id"], "deepseek-v4")
+        self.assertIn(rows[0]["state"], ("active", "expired", "scheduled"))
+
+
+class SystemAndInventoryRoutesTests(ReadRoutesTestBase):
+    async def test_changes_merges_sources_and_filters(self):
+        conn = sqlite3.connect(self.admin)
+        conn.execute(
+            "INSERT INTO pricing_changes(change_id, ts, actor, source_ip, reason, ops_json, result, category, scope, detail, changes_json) "
+            "VALUES ('c-price-1','2026-12-18T11:00:00Z','root','127.0.0.1','调价','[{\"op\":\"price.publish\"}]','applied','price','c2','价格变更','[]')"
+        )
+        conn.commit()
+        conn.close()
+        conn = sqlite3.connect(self.admin)
+        conn.execute(
+            "INSERT INTO admin_auth_events(event, ts, actor_id, target_account_id, login_name, source_ip, method, result, detail) "
+            "VALUES ('role_changed','2026-12-18T12:00:00Z','acc-1','acc-2','bob','127.0.0.1','role','success','{}')"
+        )
+        conn.commit()
+        conn.close()
+
+        response = await self.client.get("/api/changes?limit=10")
+        self.assertEqual(response.status_code, 200, response.text)
+        rows = response.json()["changes"]
+        sources = {row["source"] for row in rows}
+        self.assertIn("admin_changes", sources)
+        self.assertIn("pricing_changes", sources)
+        self.assertIn("admin_auth_events", sources)
+        self.assertEqual(rows, sorted(rows, key=lambda r: str(r.get("ts") or ""), reverse=True))
+
+        price_only = await self.client.get("/api/changes?category=price")
+        self.assertEqual(price_only.status_code, 200)
+        self.assertTrue(all(row["category"] == "price" for row in price_only.json()["changes"]))
+        self.assertTrue(any(row["change_id"] == "c-price-1" for row in price_only.json()["changes"]))
+        config_only = await self.client.get("/api/changes?category=config")
+        self.assertTrue(all(row["category"] == "config" for row in config_only.json()["changes"]))
+        self.assertTrue(any(row["change_id"] == "c-config-1" for row in config_only.json()["changes"]))
+        invalid = await self.client.get("/api/changes?category=unknown")
+        self.assertEqual(invalid.status_code, 422)
+        self.assertEqual(invalid.json()["error"], "invalid_category")
+
+    async def test_changes_legacy_registry_schema(self):
+        legacy = Path(self.tmp.name) / "legacy.db"
+        conn = sqlite3.connect(legacy)
+        conn.executescript(
+            "CREATE TABLE admin_changes (change_id TEXT PRIMARY KEY, ts TEXT NOT NULL, actor TEXT, "
+            "source_ip TEXT, reason TEXT, result TEXT, ops_json TEXT);"
+            "INSERT INTO admin_changes VALUES ('c-old','2026-01-01T00:00:00Z','root','127.0.0.1','老库','applied','[]');"
+        )
+        conn.commit()
+        conn.close()
+        with mock.patch.object(main, "REGISTRY_DB", str(legacy)), mock.patch.object(main, "ADMIN_DB", ""):
+            response = await self.client.get("/api/changes")
+        self.assertEqual(response.status_code, 200, response.text)
+        rows = response.json()["changes"]
+        self.assertEqual(rows[0]["change_id"], "c-old")
+        self.assertEqual(rows[0]["category"], "config")
+        self.assertEqual(rows[0]["ops"], [])
+
+    async def test_system_config_backups_and_timezone(self):
+        config = await self.client.get("/api/system/config")
+        self.assertEqual(config.status_code, 200, config.text)
+        body = config.json()
+        self.assertTrue(body["gateway_admin_token_configured"])
+        self.assertEqual(body["backup_dirs"], [])
+        self.assertIn("session_idle_ttl_seconds", body)
+
+        backups = await self.client.get("/api/system/backups")
+        self.assertEqual(backups.status_code, 200, backups.text)
+        self.assertIn("bundles", backups.json())
+
+        no_bin = await self.client.post("/api/system/backups")
+        self.assertEqual(no_bin.status_code, 503)
+        self.assertEqual(no_bin.json()["error"], "apply_binary_not_configured")
+
+        timezone_response = await self.client.get("/api/system/usage-timezone")
+        self.assertEqual(timezone_response.status_code, 200, timezone_response.text)
+        zone = timezone_response.json()
+        self.assertEqual(zone["key"], "usage.day_offset")
+        self.assertEqual(zone["value"], "+08:00")
+        self.assertEqual(zone["offset_minutes"], 480)
+        self.assertEqual(zone["stored_offset_minutes"], 480)
+        self.assertFalse(zone["rebuild_required"])
+
+    async def test_inventory_gateway_and_provider_routes(self):
+        endpoints = await self.client.get("/api/endpoints")
+        self.assertEqual(endpoints.status_code, 200, endpoints.text)
+        self.assertEqual(endpoints.json()["endpoints"][0]["id"], "e1")
+        providers = await self.client.get("/api/providers")
+        self.assertEqual(providers.status_code, 200, providers.text)
+        self.assertEqual(providers.json()["providers"][0]["id"], "deepseek")
+        probe_bad = await self.client.post("/api/endpoints/BAD%20ID/probe")
+        self.assertEqual(probe_bad.status_code, 422)
+
+        health = await self.client.get("/api/health")
+        self.assertEqual(health.status_code, 200, health.text)
+        self.assertTrue(health.json()["ok"])
+        self.assertIn("admin_db_ready", health.json())
+
+        for path in (
+            "/api/gateway/status", "/api/gateway/version", "/api/gateway/schema",
+            "/api/gateway/config", "/api/presets", "/api/gateway/circuits",
+            "/api/gateway/routes",
+        ):
+            response = await self.client.get(path)
+            self.assertEqual(response.status_code, 200, f"{path}: {response.text}")
+        self.assertTrue(any(call[1].startswith("/admin/routes") for call in self.forward_calls))
+        bad_model = await self.client.get("/api/gateway/routes?model=bad%20model")
+        self.assertEqual(bad_model.status_code, 422)
+
+        reloaded = await self.client.post("/api/gateway/reload")
+        self.assertEqual(reloaded.status_code, 200, reloaded.text)
+        self.assertTrue(self.reloads)
+
+        with mock.patch.object(main, "GATEWAY_ADMIN_TOKEN", ""):
+            no_token = await self.client.post("/api/provider-models", json={"preset_id": "deepseek"})
+            self.assertEqual(no_token.status_code, 503)
+            self.assertEqual(no_token.json()["error"], "admin_token_not_configured")
+        with mock.patch.object(main, "GATEWAY_ADMIN_TOKEN", "gw-admin-token"):
+            bad_json = await self.client.post("/api/provider-models", content="not json")
+            self.assertEqual(bad_json.status_code, 400)
+            missing_preset = await self.client.post("/api/provider-models", json={})
+            self.assertEqual(missing_preset.status_code, 400)
+            self.assertEqual(missing_preset.json()["error"], "preset_required")

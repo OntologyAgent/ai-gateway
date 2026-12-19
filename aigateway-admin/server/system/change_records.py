@@ -84,7 +84,7 @@ def _load_changes(limit: int, category: str | None, audit_filter: str | None) ->
         scope = row.get("scope")
         row["scope"] = None if scope is None else [item for item in scope.split(",") if item]
         try:
-            row["changes"] = json.loads(row.pop("changes_json") or "[]")
+            row["changes"] = json.loads(row.pop("changes_json", "") or "[]")
         except ValueError:
             row["changes"] = []
         row.setdefault("category", "config")

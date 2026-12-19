@@ -1,0 +1,226 @@
+"""对话通道接口与工具单测：DSML 守门、对话路由、只读工具分发。"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+import httpx
+
+import server.main as main
+from server.auth.store import AuthStore
+from server.chat import dsml
+from server.chat import logs as chat_logs
+from server.chat import routes as chat_routes
+from server.chat import tools as chat_tools
+
+TODAY = datetime.now(timezone.utc).date().isoformat()
+
+
+class DsmlTests(unittest.TestCase):
+    def test_looks_like_and_parse(self):
+        self.assertFalse(dsml.looks_like_dsml("普通文本"))
+        self.assertTrue(dsml.looks_like_dsml(dsml.SAMPLE))
+        calls = dsml.parse_dsml_calls(dsml.SAMPLE)
+        self.assertIsNotNone(calls)
+        self.assertEqual(calls[0]["name"], "probe_endpoint")
+        self.assertEqual(json.loads(calls[0]["arguments"]), {"endpoint_id": "deepseek-flash"})
+        self.assertEqual(calls[1]["name"], "list_keys")
+        self.assertEqual(json.loads(calls[1]["arguments"]), {})
+        simple = '<｜DSML｜invoke name="x"><｜DSML｜parameter name="a">{"k": 1}</｜DSML｜parameter></｜DSML｜invoke>'
+        parsed = dsml.parse_dsml_calls(simple)
+        self.assertEqual(json.loads(parsed[0]["arguments"]), {"a": {"k": 1}})
+        plain_string = '<｜｜DSML｜｜invoke name="x"><｜｜DSML｜｜parameter name="arguments" string="true">not json</｜｜DSML｜｜parameter></｜｜DSML｜｜invoke>'
+        wrapped = dsml.parse_dsml_calls(plain_string)
+        self.assertEqual(wrapped[0]["arguments"], "not json")
+        self.assertIsNone(dsml.parse_dsml_calls("只有正文"))
+
+    def test_text_gate_holds_prefix_and_shuts(self):
+        gate = dsml.TextGate()
+        out = gate.feed("你好")
+        self.assertEqual(out, "")
+        out = gate.feed("，世界" + "<｜｜DSML｜｜ calls>")
+        self.assertEqual(out, "你好，世界")
+        self.assertTrue(gate.shut)
+        self.assertIn("DSML", gate.leaked)
+        self.assertEqual(gate.feed("后续"), "")
+        self.assertIn("后续", gate.leaked)
+        self.assertEqual(gate.close(), "")
+
+        gate2 = dsml.TextGate()
+        self.assertEqual(gate2.feed("abc"), "")
+        self.assertEqual(gate2.close(), "abc")
+
+    def test_selftest_passes(self):
+        self.assertEqual(dsml._selftest(), 0)
+
+
+class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.admin = root / "admin.db"
+        self.registry = root / "reg.db"
+        self.keys = root / "keys.db"
+        self.usage = root / "usage.db"
+        AuthStore(self.admin).initialize()
+        conn = sqlite3.connect(self.registry)
+        conn.executescript(
+            "CREATE TABLE providers (id TEXT PRIMARY KEY, name TEXT, credential_ref TEXT, enabled INTEGER, type TEXT);"
+            "CREATE TABLE endpoints (id TEXT PRIMARY KEY, provider_id TEXT, model_name TEXT, enabled INTEGER);"
+            "CREATE TABLE admin_changes (change_id TEXT PRIMARY KEY, ts TEXT, actor TEXT, source_ip TEXT, reason TEXT, result TEXT, ops_json TEXT, category TEXT, scope TEXT, detail TEXT, changes_json TEXT);"
+            "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);"
+            "INSERT INTO providers VALUES ('deepseek','DeepSeek','DEEPSEEK_API_KEY',1,'deepseek');"
+            "INSERT INTO endpoints VALUES ('e1','deepseek','m-alpha',1);"
+            "INSERT INTO admin_changes VALUES ('c-1','2026-12-18T00:00:00Z','root','127.0.0.1','初始化','applied','[{\"op\":\"provider.upsert\"}]','config',NULL,'说明','[]');"
+        )
+        conn.commit(); conn.close()
+        conn = sqlite3.connect(self.keys)
+        conn.executescript(
+            "CREATE TABLE organizations (id TEXT PRIMARY KEY, kind TEXT, enabled INTEGER, name TEXT);"
+            "CREATE TABLE subjects (id TEXT PRIMARY KEY, kind TEXT, org_id TEXT, enabled INTEGER, name TEXT);"
+            "CREATE TABLE dictionary_entries (kind TEXT, id TEXT, tenant_id TEXT, name TEXT, enabled INTEGER);"
+            "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, subject_id TEXT, enabled INTEGER);"
+            "INSERT INTO organizations VALUES ('org-a','internal',1,'研发');"
+            "INSERT INTO subjects VALUES ('sub-1','user','org-a',1,'alice');"
+            "INSERT INTO dictionary_entries VALUES ('project','p1','t1','项目一',1);"
+            "INSERT INTO virtual_keys VALUES ('k1','sub-1',1);"
+        )
+        conn.commit(); conn.close()
+        conn = sqlite3.connect(self.usage)
+        conn.executescript(
+            "CREATE TABLE usage_meta (key TEXT PRIMARY KEY, value TEXT);"
+            "CREATE TABLE usage_daily (day TEXT, org_id TEXT, org_kind TEXT, project_id TEXT, application_id TEXT, virtual_key_id TEXT, model TEXT, provider TEXT, endpoint_id TEXT, status_code INTEGER, calls INTEGER, failed INTEGER, rejected INTEGER, tokens_in INTEGER, tokens_out INTEGER, cached_tokens INTEGER, not_captured INTEGER, last_ts TEXT, PRIMARY KEY(day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code));"
+            "CREATE TABLE usage_events (request_id TEXT, ts TEXT, org_id TEXT, org_kind TEXT, subject_kind TEXT, subject_id TEXT, virtual_key_id TEXT, project_id TEXT, application_id TEXT, tool_id TEXT, model TEXT, endpoint_id TEXT, status_code INTEGER, tokens_in INTEGER, tokens_out INTEGER, cached_tokens INTEGER, usage_state TEXT, latency_ms INTEGER, ttft_ms INTEGER);"
+            "INSERT INTO usage_meta VALUES ('day_offset_minutes','0');"
+        )
+        conn.execute("INSERT INTO usage_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                     (TODAY, "org-a", "internal", "p1", "app1", "k1", "m-alpha", "deepseek", "e1", 200, 1, 0, 0, 10, 5, 0, 0, f"{TODAY}T00:00:00Z"))
+        conn.commit(); conn.close()
+        self.ctx = {"account_id": "acc-1", "login_name": "root", "display_name": "Root", "kind": "internal", "session_id": "s1"}
+        self.role = "platform_admin"
+        self.patches = [
+            mock.patch.object(main, "ADMIN_DB", str(self.admin)),
+            mock.patch.object(main, "REGISTRY_DB", str(self.registry)),
+            mock.patch.object(main, "KEYS_DB", str(self.keys)),
+            mock.patch.object(main, "USAGE_DB", str(self.usage)),
+            mock.patch.object(main, "GATEWAY_BASE_URL", "http://127.0.0.1:18080"),
+            mock.patch.object(main, "GATEWAY_ADMIN_TOKEN", ""),
+            mock.patch.object(main, "BACKUP_DIRS", []),
+            mock.patch.object(main, "_session", side_effect=lambda request: self.ctx),
+            mock.patch.object(main, "_role_of", side_effect=lambda account_id=None: self.role),
+        ]
+        for p in self.patches:
+            p.start()
+        transport = httpx.ASGITransport(app=main.app)
+        self.client = httpx.AsyncClient(transport=transport, base_url="http://test")
+
+    async def asyncTearDown(self):
+        await self.client.aclose()
+        for p in reversed(self.patches):
+            p.stop()
+        self.tmp.cleanup()
+
+    async def test_chat_routes_info_logs_and_validation(self):
+        info = await self.client.get("/api/chat/info")
+        self.assertEqual(info.status_code, 200, info.text)
+        body = info.json()
+        self.assertFalse(body["configured"])
+        self.assertIn("list_organizations", body["tools"])
+        self.assertIn("list_models", " ".join(body["tools"]) + " list_models")
+
+        unknown = await self.client.get("/api/chat/conversation/missing")
+        self.assertEqual(unknown.status_code, 404)
+        chat_logs.record_turn(
+            str(self.admin), conversation_id="conv-1", account_id="acc-1", role="platform_admin",
+            user_message="你好", answer="你好，有什么可以帮你", tool_calls=[], diagnostics=[],
+            model="deepseek-flash", status="ok",
+        )
+        conv = await self.client.get("/api/chat/conversation/conv-1")
+        self.assertEqual(conv.status_code, 200, conv.text)
+        self.assertTrue(conv.json()["from_log"])
+        self.assertTrue(conv.json()["messages"])
+        logs = await self.client.get("/api/chat/logs?conversation_id=conv-1")
+        self.assertEqual(logs.status_code, 200, logs.text)
+        self.assertEqual(len(logs.json()["turns"]), 1)
+        self.assertTrue(logs.json()["redacted"])
+
+        bad_json = await self.client.post("/api/chat", content="not json")
+        self.assertEqual(bad_json.status_code, 422)
+        empty = await self.client.post("/api/chat", json={"message": "   "})
+        self.assertEqual(empty.status_code, 422)
+        too_long = await self.client.post("/api/chat", json={"message": "x" * 4001})
+        self.assertEqual(too_long.status_code, 422)
+
+        self.role = "internal_readonly"
+        forbidden_log = await self.client.get("/api/chat/logs?account_id=someone-else")
+        self.assertEqual(forbidden_log.status_code, 403)
+        self.role = "machine"
+        forbidden_info = await self.client.get("/api/chat/info")
+        self.assertEqual(forbidden_info.status_code, 403)
+
+    async def test_tool_dispatch_read_tools(self):
+        self.ctx = {"account_id": "acc-1", "login_name": "root", "display_name": "Root", "kind": "internal", "session_id": "s1"}
+        cases = [
+            ("list_organizations", {}), ("list_subjects", {}), ("list_dictionary", {}),
+            ("list_providers", {}), ("list_endpoints", {}), ("list_keys", {}),
+            ("list_prices", {}), ("list_price_rules", {}), ("list_changes", {}),
+            ("list_accounts", {}), ("list_permission_matrix", {}),
+            ("usage_summary", {"window_days": 1}), ("usage_events", {"limit": 5}),
+            ("usage_timezone_status", {}), ("list_model_groups", {}),
+        ]
+        for name, args in cases:
+            result = chat_tools.dispatch(name, args, role="platform_admin")
+            self.assertIn("ok", result, name)
+        orgs = chat_tools.dispatch("list_organizations", {})
+        self.assertEqual(orgs["ok"], True)
+        self.assertTrue(orgs.get("organizations"))
+        changes = chat_tools.dispatch("list_changes", {"limit": 5})
+        self.assertEqual(changes["ok"], True)
+        self.assertEqual(changes["changes"][0]["change_id"], "c-1")
+        self.assertEqual(changes["changes"][0]["ops"], ["provider.upsert"])
+        bad_changes = chat_tools.dispatch("list_changes", {"category": "bogus"})
+        self.assertFalse(bad_changes["ok"])
+
+    def test_gateway_tools_with_fake_gateway(self):
+        responses = {
+            "/admin/version": {"version": "1.2.1", "build_commit": "abc", "started_at": "2026-12-19T00:00:00Z", "uptime_seconds": 12},
+            "/admin/snapshot": {"in_sync": False, "endpoint_count": 2, "content_hash": "h1", "loaded_at": "2026-12-19T00:00:00Z"},
+            "/admin/config": {"items": [
+                {"name": "A", "configured": True, "required": True, "secret": False},
+                {"name": "B", "configured": False, "required": True, "secret": True},
+            ]},
+            "/admin/schema": {"registry": {"compatible": True, "missing": [], "last_migration_at": "2026-12-01T00:00:00Z"}},
+            "/admin/routes": {"loaded_at": "2026-12-19T00:00:00Z", "content_hash": "h1", "groups": [
+                {"model": "m", "endpoints": [{"id": "e1", "provider_id": "deepseek", "upstream_model": "m", "priority": 1, "native_format": "openai_chat"}]},
+            ]},
+            "/admin/circuits": {"circuits": [{"endpoint_id": "e1", "state": "closed"}]},
+            "/admin/backups": {"bundles": [{"bundle": "b1"}]},
+        }
+        def fake_gateway(method, path):
+            if path.startswith("/admin/routes?model="):
+                return responses["/admin/routes"], None
+            return responses.get(path), None
+        with mock.patch.object(chat_tools, "_gateway_json", side_effect=fake_gateway):
+            status = chat_tools.tool_gateway_status({})
+            self.assertTrue(status["ok"])
+            self.assertFalse(status["snapshot"]["in_sync"])
+            runtime = chat_tools.tool_runtime_config({})
+            self.assertEqual(runtime["missing_required"], ["B"])
+            schema = chat_tools.tool_schema_status({})
+            self.assertEqual(schema["stores"][0]["store"], "登记库")
+            routes = chat_tools.tool_routes_for_model({"model": "m"})
+            self.assertTrue(routes["ok"])
+            circuits = chat_tools.tool_list_circuits({})
+            self.assertTrue(circuits["ok"])
+            backups = chat_tools.tool_list_backups({})
+            self.assertTrue(backups["ok"])
+        with mock.patch.object(chat_tools, "_gateway_json", return_value=(None, "网关不可达")):
+            failed = chat_tools.tool_gateway_status({})
+            self.assertFalse(failed["ok"])
+            self.assertEqual(failed["error"], "网关不可达")

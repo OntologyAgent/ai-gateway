@@ -1,0 +1,412 @@
+"""账号数据范围绑定与 V1.2 治理路由单测（bindings / model-groups / quotas / routing-policy / denied-requests）。"""
+
+from __future__ import annotations
+
+import sqlite3
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+import httpx
+
+import server.main as main
+from server.auth import bindings
+from server.auth import context as auth_context
+from server.auth.permissions import PermissionStore
+from server.auth.store import AuthStore
+from server.system import catalog_governance as governance
+
+PASSWORD = "StrongPassw0rd!"
+
+
+class FakeGatewayResponse:
+    def __init__(self, status=200, payload=None):
+        self.status_code = status
+        self._payload = payload or {}
+
+    def json(self):
+        return self._payload
+
+
+class FakeGatewayClient:
+    def __init__(self, response):
+        self.response = response
+        self.calls = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def post(self, url, headers=None, json=None):
+        self.calls.append((url, headers, json))
+        return self.response
+
+
+class GovernanceTestBase(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.admin = root / "admin.db"
+        self.registry = root / "reg.db"
+        self.keys = root / "keys.db"
+        self.usage = root / "usage.db"
+        self.store = AuthStore(str(self.admin))
+        self.store.initialize()
+        self.perm = PermissionStore(self.admin)
+        root_acc, invite = self.store.create_account("root", "internal", "Root", created_by="bootstrap")
+        self.store.accept_invite(invite["token"], PASSWORD)
+        self.perm.set_role(root_acc["id"], "platform_admin", updated_by="test")
+        self.root_id = root_acc["id"]
+        ext_acc, ext_invite = self.store.create_account("ext", "external", "外部", created_by=self.root_id)
+        self.store.accept_invite(ext_invite["token"], PASSWORD)
+        self.ext_id = ext_acc["id"]
+
+        conn = sqlite3.connect(self.registry)
+        conn.executescript(
+            """
+            CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE endpoints (
+                id TEXT PRIMARY KEY, provider_id TEXT, model_name TEXT, native_format TEXT,
+                priority INTEGER, enabled INTEGER
+            );
+            CREATE TABLE model_groups (
+                id TEXT PRIMARY KEY, display_name TEXT, description TEXT, published INTEGER,
+                default_context_window INTEGER, default_max_output_tokens INTEGER,
+                sort_strategy TEXT, sort_order INTEGER
+            );
+            CREATE TABLE model_group_visibility (model_group_id TEXT, org_id TEXT);
+            CREATE TABLE quota_policies (
+                id TEXT PRIMARY KEY, scope_kind TEXT, scope_id TEXT, period TEXT,
+                max_requests INTEGER, max_tokens INTEGER, max_amount_micros INTEGER,
+                max_concurrency INTEGER, rpm INTEGER, tpm INTEGER
+            );
+            INSERT INTO endpoints VALUES ('e1','deepseek','m-alpha','openai_chat',10,1);
+            INSERT INTO endpoints VALUES ('e2','deepseek','m-beta','anthropic_messages',5,1);
+            INSERT INTO model_groups VALUES ('m-alpha','Alpha','说明',1,64000,4096,'priority',1);
+            INSERT INTO model_group_visibility VALUES ('m-alpha','org-a');
+            INSERT INTO quota_policies VALUES ('q1','org','org-a','month',100,100000,NULL,NULL,NULL,NULL);
+            """
+        )
+        conn.execute(
+            "INSERT INTO settings(key, value) VALUES ('routing.policy', ?)",
+            ('{"failover_enabled": true, "candidate_order": ["e1"]}',),
+        )
+        conn.commit(); conn.close()
+
+        conn = sqlite3.connect(self.keys)
+        conn.executescript(
+            """
+            CREATE TABLE organizations (id TEXT PRIMARY KEY, kind TEXT, enabled INTEGER, name TEXT);
+            CREATE TABLE subjects (id TEXT PRIMARY KEY, kind TEXT, org_id TEXT, enabled INTEGER);
+            CREATE TABLE dictionary_entries (kind TEXT, id TEXT, tenant_id TEXT, name TEXT, enabled INTEGER);
+            CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, subject_id TEXT, enabled INTEGER, allowed_models TEXT);
+            INSERT INTO organizations VALUES ('org-a','internal',1,'研发');
+            INSERT INTO organizations VALUES ('org-b','external',1,'外部');
+            INSERT INTO organizations VALUES ('org-off','external',0,'停用组织');
+            INSERT INTO subjects VALUES ('sub-1','user','org-a',1);
+            INSERT INTO dictionary_entries VALUES ('project','p1','t1','项目一',1);
+            INSERT INTO dictionary_entries VALUES ('project','p2','t1','停用项目',0);
+            INSERT INTO virtual_keys VALUES ('k1','sub-1',1,NULL);
+            """
+        )
+        conn.commit(); conn.close()
+
+        conn = sqlite3.connect(self.usage)
+        conn.executescript(
+            """
+            CREATE TABLE usage_meta (key TEXT PRIMARY KEY, value TEXT);
+            CREATE TABLE usage_daily (
+                day TEXT, org_id TEXT, org_kind TEXT, project_id TEXT, application_id TEXT,
+                virtual_key_id TEXT, model TEXT, provider TEXT, endpoint_id TEXT,
+                status_code INTEGER, calls INTEGER, failed INTEGER, rejected INTEGER,
+                tokens_in INTEGER, tokens_out INTEGER, cached_tokens INTEGER,
+                not_captured INTEGER, last_ts TEXT,
+                PRIMARY KEY(day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code)
+            );
+            CREATE TABLE rejected_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, request_id TEXT, path TEXT,
+                status_code INTEGER, reason TEXT, key_prefix TEXT, source_ip TEXT,
+                client_id TEXT, detail TEXT
+            );
+            INSERT INTO usage_meta VALUES ('day_offset_minutes', '0');
+            """
+        )
+        conn.execute(
+            "INSERT INTO usage_daily VALUES ('2026-12-19','org-a','internal','p1','app1','k1','m-alpha','deepseek','e1',200,5,0,0,50,20,0,0,'2026-12-19T00:00:00Z')"
+        )
+        conn.execute(
+            "INSERT INTO rejected_requests(ts, request_id, path, status_code, reason, key_prefix, source_ip, client_id, detail) "
+            "VALUES ('2026-12-19T01:00:00Z','r1','/v1/chat/completions',429,'quota_exceeded','agw-abcd','127.0.0.1','c1','{}')"
+        )
+        conn.execute(
+            "INSERT INTO rejected_requests(ts, request_id, path, status_code, reason, key_prefix, source_ip, client_id, detail) "
+            "VALUES ('2026-12-19T02:00:00Z','r2','/v1/chat/completions',401,'key_expired','agw-efgh','127.0.0.1','c2','{}')"
+        )
+        conn.commit(); conn.close()
+
+        self.ctx = {"account_id": self.root_id, "login_name": "root", "display_name": "Root",
+                    "kind": "internal", "session_id": "s1"}
+        self.role = "platform_admin"
+        self.fake_client = FakeGatewayClient(FakeGatewayResponse(200, {"ok": True, "routes": []}))
+        self.patches = [
+            mock.patch.object(auth_context, "_AUTH_STORE", self.store),
+            mock.patch.object(auth_context, "_AUTH_STORE_CHECKED", True),
+            mock.patch.object(auth_context, "_AUTH_STORE_ERROR", False),
+            mock.patch.object(auth_context, "_PERMISSION_STORE", self.perm),
+            mock.patch.object(main, "ADMIN_DB", str(self.admin)),
+            mock.patch.object(main, "REGISTRY_DB", str(self.registry)),
+            mock.patch.object(main, "KEYS_DB", str(self.keys)),
+            mock.patch.object(main, "USAGE_DB", str(self.usage)),
+            mock.patch.object(main, "GATEWAY_BASE_URL", "http://127.0.0.1:18080"),
+            mock.patch.object(main, "GATEWAY_ADMIN_TOKEN", "token"),
+            mock.patch.object(main, "_session", side_effect=lambda request: self.ctx),
+            mock.patch.object(main, "_role_of", side_effect=lambda account_id=None: self.perm.get_role(account_id) if account_id else self.role),
+            mock.patch.object(main, "_gateway_client", side_effect=lambda timeout=10.0: self.fake_client),
+        ]
+        for p in self.patches:
+            p.start()
+        transport = httpx.ASGITransport(app=main.app)
+        self.client = httpx.AsyncClient(transport=transport, base_url="http://test")
+
+    async def asyncTearDown(self):
+        await self.client.aclose()
+        for p in reversed(self.patches):
+            p.stop()
+        self.tmp.cleanup()
+
+
+class BindingsTests(GovernanceTestBase):
+    async def test_binding_lifecycle_and_scope(self):
+        listed = await self.client.get("/api/auth/bindings")
+        self.assertEqual(listed.status_code, 200, listed.text)
+        self.assertEqual(listed.json()["bindings"], [])
+        self.assertEqual({o["id"] for o in listed.json()["organizations"]}, {"org-a", "org-b", "org-off"})
+
+        bad = await self.client.post(f"/api/auth/accounts/{self.ext_id}/binding", json={})
+        self.assertEqual(bad.status_code, 422)
+        internal = await self.client.post(
+            f"/api/auth/accounts/{self.root_id}/binding",
+            json={"org_id": "org-a", "role": "org_admin"},
+        )
+        self.assertEqual(internal.status_code, 400)
+        self.assertEqual(internal.json()["error"], "internal_role_not_bindable")
+        missing_org = await self.client.post(
+            f"/api/auth/accounts/{self.ext_id}/binding",
+            json={"org_id": "org-missing", "role": "org_admin"},
+        )
+        self.assertEqual(missing_org.status_code, 422)
+        self.assertEqual(missing_org.json()["reason"], "organization_missing")
+        disabled_org = await self.client.post(
+            f"/api/auth/accounts/{self.ext_id}/binding",
+            json={"org_id": "org-off", "role": "org_admin"},
+        )
+        self.assertEqual(disabled_org.status_code, 422)
+        self.assertEqual(disabled_org.json()["reason"], "organization_disabled")
+        bad_role = await self.client.post(
+            f"/api/auth/accounts/{self.ext_id}/binding",
+            json={"org_id": "org-a", "role": "root"},
+        )
+        self.assertEqual(bad_role.status_code, 422)
+        missing_project = await self.client.post(
+            f"/api/auth/accounts/{self.ext_id}/binding",
+            json={"org_id": "org-a", "role": "org_member", "scope_kind": "project", "project_ids": ["nope"]},
+        )
+        self.assertEqual(missing_project.status_code, 422)
+        self.assertEqual(missing_project.json()["reason"], "project_missing")
+        disabled_project = await self.client.post(
+            f"/api/auth/accounts/{self.ext_id}/binding",
+            json={"org_id": "org-a", "role": "org_member", "scope_kind": "project", "project_ids": ["p2"]},
+        )
+        self.assertEqual(disabled_project.status_code, 422)
+        self.assertEqual(disabled_project.json()["reason"], "project_disabled")
+
+        created = await self.client.post(
+            f"/api/auth/accounts/{self.ext_id}/binding",
+            json={"org_id": "org-a", "role": "org_admin", "scope_kind": "project", "project_ids": ["p1", "p1"]},
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        self.assertEqual(created.json()["binding"]["project_ids"], ["p1"])
+        self.assertTrue(created.json()["binding"]["valid"])
+        self.assertEqual(self.perm.get_role(self.ext_id), "org_admin")
+
+        listed2 = await self.client.get("/api/auth/bindings")
+        self.assertEqual(listed2.status_code, 200)
+        item = listed2.json()["bindings"][0]
+        self.assertEqual(item["account_id"], self.ext_id)
+        self.assertEqual(item["login_name"], "ext")
+        self.assertTrue(item["valid"])
+        self.assertEqual(item["org"]["id"], "org-a")
+        self.assertEqual(item["projects"][0]["id"], "p1")
+
+        ext_ctx = {"account_id": self.ext_id, "login_name": "ext", "display_name": "外部", "kind": "external"}
+        scope = bindings.scope_for_ctx(main, ext_ctx)
+        self.assertFalse(scope["unrestricted"])
+        self.assertEqual(scope["org_id"], "org-a")
+        self.assertEqual(scope["projects"], ["p1"])
+        self.assertTrue(bindings.bound_ok(main, self.ext_id))
+        self.assertTrue(bindings.can_see_org(scope, "org-a"))
+        self.assertFalse(bindings.can_see_org(scope, "org-b"))
+        self.assertTrue(bindings.can_see_project(scope, "p1"))
+        self.assertFalse(bindings.can_see_project(scope, "p2"))
+        self.assertEqual(bindings.scope_filters(scope), {"org": "org-a", "project": ["p1"]})
+        internal_scope = bindings.scope_for_ctx(main, self.ctx)
+        self.assertTrue(internal_scope["unrestricted"])
+        self.assertEqual(bindings.scope_filters(internal_scope), {})
+
+        events = await self.client.get("/api/auth/events?limit=20")
+        self.assertTrue(any(e["event"] == "binding_set" for e in events.json()["events"]))
+
+        removed = await self.client.post(f"/api/auth/accounts/{self.ext_id}/binding/remove")
+        self.assertEqual(removed.status_code, 200, removed.text)
+        removed_again = await self.client.post(f"/api/auth/accounts/{self.ext_id}/binding/remove")
+        self.assertEqual(removed_again.status_code, 404)
+        self.assertIsNone(self.perm.get_role(self.ext_id))
+
+
+class GovernanceRoutesTests(GovernanceTestBase):
+    async def test_read_governance_routes(self):
+        groups = await self.client.get("/api/model-groups")
+        self.assertEqual(groups.status_code, 200, groups.text)
+        by_id = {g["id"]: g for g in groups.json()["model_groups"]}
+        self.assertEqual(by_id["m-alpha"]["display_name"], "Alpha")
+        self.assertEqual(by_id["m-alpha"]["visible_orgs"], ["org-a"])
+        self.assertEqual(by_id["m-beta"]["configured"], False)
+        self.assertIn("org-a", {o["id"] for o in groups.json()["organizations"]})
+
+        quotas = await self.client.get("/api/quotas")
+        self.assertEqual(quotas.status_code, 200, quotas.text)
+        policy = quotas.json()["policies"][0]
+        self.assertEqual(policy["id"], "q1")
+        self.assertEqual(policy["usage"]["requests"], 5)
+        self.assertEqual(policy["used_percent"], 5.0)
+
+        routing = await self.client.get("/api/routing-policy")
+        self.assertEqual(routing.status_code, 200, routing.text)
+        self.assertTrue(routing.json()["available"])
+        self.assertTrue(routing.json()["routing"]["failover_enabled"])
+        self.assertEqual([e["id"] for e in routing.json()["endpoints"]], ["e1", "e2"])
+
+        denied = await self.client.get("/api/denied-requests")
+        self.assertEqual(denied.status_code, 200, denied.text)
+        self.assertEqual(len(denied.json()["rejected"]), 2)
+        filtered_status = await self.client.get("/api/denied-requests?status_code=429")
+        self.assertEqual([r["request_id"] for r in filtered_status.json()["rejected"]], ["r1"])
+        filtered_reason = await self.client.get("/api/denied-requests?reason=key_expired")
+        self.assertEqual([r["request_id"] for r in filtered_reason.json()["rejected"]], ["r2"])
+        self.assertEqual((await self.client.get("/api/denied-requests?status_code=500")).status_code, 422)
+        self.assertEqual((await self.client.get("/api/denied-requests?limit=0")).status_code, 422)
+
+        self.role = "org_member"
+        with mock.patch.object(main, "_role_of", return_value="org_member"):
+            forbidden = await self.client.get("/api/denied-requests")
+        self.assertEqual(forbidden.status_code, 403)
+
+        with mock.patch.object(main, "USAGE_DB", ""):
+            no_usage = await self.client.get("/api/denied-requests")
+            self.assertEqual(no_usage.status_code, 503)
+            self.assertEqual(no_usage.json()["error"], "usage_store_not_configured")
+
+    async def test_sync_spend_and_route_preview(self):
+        with mock.patch.object(main, "GATEWAY_ADMIN_TOKEN", ""):
+            no_token = await self.client.post("/api/quotas/sync-spend")
+            self.assertEqual(no_token.status_code, 503)
+            no_token_preview = await self.client.post("/api/routes/preview", json={"model": "m-alpha"})
+            self.assertEqual(no_token_preview.status_code, 503)
+
+        synced = await self.client.post("/api/quotas/sync-spend")
+        self.assertEqual(synced.status_code, 200, synced.text)
+        self.assertEqual(synced.json()["synced"], 1)
+        self.assertTrue(self.fake_client.calls[-1][0].endswith("/admin/quota-spend"))
+        self.assertEqual(self.fake_client.calls[-1][2]["entries"][0]["spent_micros"], 0)
+
+        bad_json = await self.client.post("/api/routes/preview", content="not json")
+        self.assertEqual(bad_json.status_code, 422)
+        missing_model = await self.client.post("/api/routes/preview", json={})
+        self.assertEqual(missing_model.status_code, 422)
+        bad_format = await self.client.post("/api/routes/preview", json={"model": "m-alpha", "entry_format": "bad"})
+        self.assertEqual(bad_format.status_code, 422)
+        missing_key = await self.client.post("/api/routes/preview", json={"model": "m-alpha", "key_id": "nope"})
+        self.assertEqual(missing_key.status_code, 404)
+        ok = await self.client.post("/api/routes/preview", json={"model": "m-alpha", "key_id": "k1"})
+        self.assertEqual(ok.status_code, 200, ok.text)
+        payload = self.fake_client.calls[-1][2]
+        self.assertEqual(payload["model"], "m-alpha")
+        self.assertEqual(payload["org_id"], "org-a")
+
+        self.fake_client = FakeGatewayClient(FakeGatewayResponse(502, {"error": "gateway_down"}))
+        rejected = await self.client.post("/api/routes/preview", json={"model": "m-alpha"})
+        self.assertEqual(rejected.status_code, 502)
+
+    def test_validate_v12_ops(self):
+        kw = dict(registry_db=str(self.registry), keys_db=str(self.keys), admin_db=str(self.admin), usage_db=str(self.usage))
+        self.assertIn("单独成文档", governance.validate_v12_ops(
+            [{"op": "quota.upsert"}, {"op": "provider.upsert"}], **kw
+        ))
+        self.assertIn("操作必须是对象", governance.validate_v12_ops(["not dict"], **kw))
+        self.assertIsNone(governance.validate_v12_ops(
+            [{"op": "model_group.upsert", "id": "m-alpha", "visibility_mode": "selected", "visible_orgs": ["org-a"]}], **kw
+        ))
+        self.assertIn("至少要有一个组织", governance.validate_v12_ops(
+            [{"op": "model_group.upsert", "id": "m-alpha", "visibility_mode": "selected", "visible_orgs": []}], **kw
+        ))
+        self.assertIn("可见组织不存在", governance.validate_v12_ops(
+            [{"op": "model_group.upsert", "id": "m-alpha", "visibility_mode": "selected", "visible_orgs": ["nope"]}], **kw
+        ))
+        self.assertIn("可见组织已停用", governance.validate_v12_ops(
+            [{"op": "model_group.upsert", "id": "m-alpha", "visibility_mode": "selected", "visible_orgs": ["org-off"]}], **kw
+        ))
+        self.assertIn("模型组在登记里不存在", governance.validate_v12_ops(
+            [{"op": "model_group.upsert", "id": "nope"}], **kw
+        ))
+        self.assertIsNone(governance.validate_v12_ops(
+            [{"op": "quota.upsert", "scope_kind": "org", "scope_id": "org-a", "period": "month"}], **kw
+        ))
+        self.assertIn("密钥不存在", governance.validate_v12_ops(
+            [{"op": "quota.upsert", "scope_kind": "key", "scope_id": "nope"}], **kw
+        ))
+        self.assertIn("项目不在归属字典", governance.validate_v12_ops(
+            [{"op": "quota.upsert", "scope_kind": "project", "scope_id": "nope"}], **kw
+        ))
+        self.assertIn("类型非法", governance.validate_v12_ops(
+            [{"op": "quota.upsert", "scope_kind": "weird", "scope_id": "x"}], **kw
+        ))
+        self.assertIsNone(governance.validate_v12_ops(
+            [{"op": "key.create", "allowed_models": ["m-alpha"]}], **kw
+        ))
+        self.assertIn("可用模型不存在", governance.validate_v12_ops(
+            [{"op": "key.create", "allowed_models": ["nope"]}], **kw
+        ))
+        self.assertIn("可用模型不存在", governance.validate_v12_ops(
+            [{"op": "key.set_allowed_models", "allowed_models": ["nope"]}], **kw
+        ))
+        self.assertIsNone(governance.validate_v12_ops(
+            [{"op": "setting.upsert", "key": "routing.policy", "value": '{"candidate_order": ["e1"]}'}], **kw
+        ))
+        self.assertIn("候选顺序里的接入点不存在", governance.validate_v12_ops(
+            [{"op": "setting.upsert", "key": "routing.policy", "value": '{"candidate_order": ["nope"]}'}], **kw
+        ))
+        kw_no_keys = {**kw, "keys_db": ""}
+        self.assertIn("身份库不可读", governance.validate_v12_ops(
+            [{"op": "quota.upsert", "scope_kind": "org", "scope_id": "org-a"}], **kw_no_keys
+        ))
+        self.assertIn("身份库不可读", governance.validate_v12_ops(
+            [{"op": "model_group.upsert", "id": "m-alpha", "visibility_mode": "selected", "visible_orgs": ["org-a"]}],
+            **kw_no_keys
+        ))
+
+    def test_read_settings_handles_bad_json(self):
+        conn = sqlite3.connect(self.registry)
+        conn.execute("UPDATE settings SET value='not json' WHERE key='routing.policy'")
+        conn.commit(); conn.close()
+        settings = governance.read_registry_settings(str(self.registry))
+        self.assertTrue(settings["available"])
+        self.assertEqual(settings["routing"], governance.DEFAULT_ROUTING_POLICY)
+        self.assertEqual(governance.read_registry_settings(""), {
+            "available": False, "routing": dict(governance.DEFAULT_ROUTING_POLICY),
+            "timing": dict(governance.DEFAULT_TIMING), "circuit": dict(governance.DEFAULT_CIRCUIT), "raw": {},
+        })
+        self.assertEqual(governance.read_model_groups(""), [])
+        self.assertEqual(governance.read_quotas("", None, None), [])

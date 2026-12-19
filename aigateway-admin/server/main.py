@@ -173,6 +173,8 @@ from server.core.key_status import (
     _KEY_USAGE_LOOKUP_MAX,
     _key_status,
     _key_usage,
+    _load_key_status_maps,
+    _new_model_key_status,
     _not_expired,
     _usage_offset_minutes,
 )

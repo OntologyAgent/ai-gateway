@@ -54,6 +54,22 @@ STATUS_TEXT = {
     "org_disabled": "组织已停用",
     "subject_missing": "主体缺失",
     "org_missing": "组织缺失",
+    "key_owner_missing": "缺少归属",
+    "service_account_invalid": "服务账号归属异常",
+    "user_missing": "用户缺失",
+    "user_disabled": "用户已停用",
+    "team_missing": "团队缺失",
+    "team_disabled": "团队已停用",
+    "project_missing": "项目缺失",
+    "project_disabled": "项目已停用",
+    "project_team_mismatch": "项目与团队不一致",
+    "agent_missing": "Agent 缺失",
+    "agent_disabled": "Agent 已停用",
+    "organization_team_mismatch": "组织与团队不一致",
+    "org_member_missing": "非组织成员",
+    "org_member_disabled": "组织成员关系已停用",
+    "team_member_missing": "非团队成员",
+    "team_member_disabled": "团队成员关系已停用",
 }
 
 
@@ -802,7 +818,14 @@ def tool_list_keys(args: dict) -> dict:
     try:
         conn = _ro(path)
         try:
-            columns = main._optional_columns(conn, "virtual_keys", ("key_prefix", "expires_at"))
+            columns = main._optional_columns(
+                conn,
+                "virtual_keys",
+                (
+                    "key_prefix", "expires_at", "user_id", "organization_id", "team_id",
+                    "project_id", "agent_id", "is_service_account",
+                ),
+            )
             select_columns = "".join(", k." + column for column in columns)
             rows = [
                 dict(row)
@@ -813,19 +836,29 @@ def tool_list_keys(args: dict) -> dict:
                     " LEFT JOIN organizations o ON o.id = s.org_id ORDER BY k.id LIMIT 200"
                 ).fetchall()
             ]
+            has_ownership = "is_service_account" in columns
+            status_maps = main._load_key_status_maps(conn) if has_ownership else None
         finally:
             conn.close()
     except sqlite3.Error as exc:
         return {"ok": False, "error": "身份库读不了（%s）" % type(exc).__name__}
     keys = []
     for row in rows:
-        status = main._key_status(row, int(now.timestamp()))
+        if has_ownership and status_maps is not None:
+            status = main._new_model_key_status(row, status_maps, int(now.timestamp()))
+        else:
+            status = main._key_status(row, int(now.timestamp()))
         keys.append(
             {
                 "id": row.get("id"),
                 "key_prefix": row.get("key_prefix"),
                 "subject_id": row.get("subject_id"),
-                "org_id": row.get("org_id"),
+                "org_id": row.get("organization_id") or row.get("org_id"),
+                "user_id": row.get("user_id"),
+                "team_id": row.get("team_id"),
+                "project_id": row.get("project_id"),
+                "agent_id": row.get("agent_id"),
+                "is_service_account": bool(row.get("is_service_account", False)),
                 "status": status,
                 "status_text": STATUS_TEXT.get(status, status),
                 "expires_at": row.get("expires_at"),
@@ -1519,7 +1552,15 @@ READ_TOOLS = [
         "properties": {
             "status": {
                 "type": "string",
-                "enum": ["active", "revoked", "expired", "expiry_invalid", "subject_disabled", "org_disabled"],
+                "enum": [
+                    "active", "revoked", "expired", "expiry_invalid", "subject_disabled",
+                    "org_disabled", "key_owner_missing", "service_account_invalid",
+                    "user_missing", "user_disabled", "team_missing", "team_disabled",
+                    "project_missing", "project_disabled", "project_team_mismatch",
+                    "agent_missing", "agent_disabled", "organization_team_mismatch",
+                    "org_member_missing", "org_member_disabled", "team_member_missing",
+                    "team_member_disabled",
+                ],
                 "description": "只看某种状态；不给就全列",
             }
         },

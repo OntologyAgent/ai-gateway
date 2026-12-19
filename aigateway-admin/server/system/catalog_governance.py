@@ -326,6 +326,225 @@ def read_quotas(registry_db: str | None, admin_db: str | None, usage_db: str | N
     return rows
 
 
+_QUOTA_FIELDS = (
+    "max_amount_micros",
+    "max_tokens",
+    "max_requests",
+    "rpm",
+    "tpm",
+    "concurrency",
+)
+
+
+def _quota_violation(child_label: str, child: dict[str, Any], parent_label: str, parent: dict[str, Any]) -> str | None:
+    """下层上限不得超过上层：None 继承跳过；-1 不限只允许上层也不限或更高。"""
+    for field in _QUOTA_FIELDS:
+        child_value = child.get(field)
+        parent_value = parent.get(field)
+        if child_value is None or parent_value is None:
+            continue
+        try:
+            child_value = int(child_value)
+            parent_value = int(parent_value)
+        except (TypeError, ValueError):
+            continue
+        if parent_value == -1:
+            continue
+        if child_value == -1 or child_value > parent_value:
+            return (
+                f"{child_label} 的 {field}（{child_value}）超过了上级 {parent_label} 的上限（{parent_value}）"
+            )
+    return None
+
+
+def _quota_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    try:
+        return {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    except sqlite3.Error:
+        return set()
+
+
+def _quota_policies(registry_conn: sqlite3.Connection | None) -> dict[tuple[str, str], dict[str, Any]]:
+    if registry_conn is None or not _table_exists(registry_conn, "quota_policies"):
+        return {}
+    return {
+        (str(row["scope_kind"]), str(row["scope_id"])): dict(row)
+        for row in registry_conn.execute("SELECT * FROM quota_policies").fetchall()
+    }
+
+
+def _check_quota_hierarchy(
+    keys_conn: sqlite3.Connection,
+    registry_conn: sqlite3.Connection | None,
+    kind: str,
+    scope_id: str,
+    op: dict[str, Any],
+) -> str | None:
+    """配额层级校验：team ≤ org；project ≤ team ≤ org；team_member ≤ team ≤ org；key ≤ 各自上层。"""
+    existing = _quota_policies(registry_conn)
+    candidate = {field: op.get(field) for field in _QUOTA_FIELDS}
+    policies = dict(existing)
+    policies[(kind, scope_id)] = candidate
+
+    def policy_of(parent_kind: str, parent_id: str) -> dict[str, Any] | None:
+        return policies.get((parent_kind, parent_id))
+
+    def team_org(team_id: str) -> str | None:
+        if "organization_id" not in _quota_columns(keys_conn, "teams"):
+            return None
+        row = keys_conn.execute("SELECT organization_id FROM teams WHERE id=?", (team_id,)).fetchone()
+        return row[0] if row is not None else None
+
+    def project_team(project_id: str) -> str | None:
+        if "team_id" not in _quota_columns(keys_conn, "projects"):
+            return None
+        row = keys_conn.execute("SELECT team_id FROM projects WHERE id=?", (project_id,)).fetchone()
+        return row[0] if row is not None else None
+
+    def check_ancestors(child_kind: str, child_id: str, child_label: str, chain: list[tuple[str, str]]) -> str | None:
+        child_policy = policies.get((child_kind, child_id))
+        if child_policy is None:
+            return None
+        for parent_kind, parent_id in chain:
+            parent_policy = policy_of(parent_kind, parent_id)
+            if parent_policy is None:
+                continue
+            problem = _quota_violation(
+                child_label, child_policy, f"{parent_kind} {parent_id}", parent_policy
+            )
+            if problem:
+                return problem
+        return None
+
+    # 1) 本层对上级
+    if kind == "team":
+        org_id = team_org(scope_id)
+        if org_id:
+            problem = check_ancestors("team", scope_id, f"team {scope_id}", [("org", org_id)])
+            if problem:
+                return problem
+    elif kind == "project":
+        team_id = project_team(scope_id)
+        if team_id:
+            chain = [("team", team_id)]
+            org_id = team_org(team_id)
+            if org_id:
+                chain.append(("org", org_id))
+            problem = check_ancestors("project", scope_id, f"project {scope_id}", chain)
+            if problem:
+                return problem
+    elif kind == "team_member":
+        team_id = scope_id.split(":", 1)[0]
+        chain = [("team", team_id)]
+        org_id = team_org(team_id)
+        if org_id:
+            chain.append(("org", org_id))
+        problem = check_ancestors("team_member", scope_id, f"team_member {scope_id}", chain)
+        if problem:
+            return problem
+    elif kind == "key":
+        columns = _quota_columns(keys_conn, "virtual_keys")
+        row = keys_conn.execute(
+            "SELECT * FROM virtual_keys WHERE id=?", (scope_id,)
+        ).fetchone()
+        if row is not None:
+            row_map = dict(row)
+            chain: list[tuple[str, str]] = []
+            if "project_id" in columns and row_map.get("project_id"):
+                chain.append(("project", str(row_map["project_id"])))
+            if "team_id" in columns and row_map.get("team_id"):
+                chain.append(("team", str(row_map["team_id"])))
+                org_id = team_org(str(row_map["team_id"]))
+                if org_id:
+                    chain.append(("org", org_id))
+            if "user_id" in columns and row_map.get("user_id"):
+                chain.append(("user", str(row_map["user_id"])))
+            if "organization_id" in columns and row_map.get("organization_id"):
+                org_id = str(row_map["organization_id"])
+                if ("org", org_id) not in chain:
+                    chain.append(("org", org_id))
+            problem = check_ancestors("key", scope_id, f"key {scope_id}", chain)
+            if problem:
+                return problem
+
+    # 2) 改上层时，检查已有直属下层策略
+    if kind == "org" and "organization_id" in _quota_columns(keys_conn, "teams"):
+        teams = keys_conn.execute(
+            "SELECT id FROM teams WHERE organization_id=?", (scope_id,)
+        ).fetchall()
+        for (team_id,) in teams:
+            child = policy_of("team", str(team_id))
+            if child is None:
+                continue
+            problem = _quota_violation(
+                f"team {team_id}", child, f"org {scope_id}", candidate
+            )
+            if problem:
+                return problem
+    elif kind == "team":
+        if "team_id" in _quota_columns(keys_conn, "projects"):
+            projects = keys_conn.execute(
+                "SELECT id FROM projects WHERE team_id=?", (scope_id,)
+            ).fetchall()
+            for (project_id,) in projects:
+                child = policy_of("project", str(project_id))
+                if child is None:
+                    continue
+                problem = _quota_violation(
+                    f"project {project_id}", child, f"team {scope_id}", candidate
+                )
+                if problem:
+                    return problem
+        prefix = scope_id + ":"
+        for (child_kind, child_id), child in existing.items():
+            if child_kind == "team_member" and child_id.startswith(prefix):
+                problem = _quota_violation(
+                    f"team_member {child_id}", child, f"team {scope_id}", candidate
+                )
+                if problem:
+                    return problem
+        if "team_id" in _quota_columns(keys_conn, "virtual_keys"):
+            keys = keys_conn.execute(
+                "SELECT id FROM virtual_keys WHERE team_id=?", (scope_id,)
+            ).fetchall()
+            for (key_id,) in keys:
+                child = policy_of("key", str(key_id))
+                if child is None:
+                    continue
+                problem = _quota_violation(
+                    f"key {key_id}", child, f"team {scope_id}", candidate
+                )
+                if problem:
+                    return problem
+    elif kind == "project" and "project_id" in _quota_columns(keys_conn, "virtual_keys"):
+        keys = keys_conn.execute(
+            "SELECT id FROM virtual_keys WHERE project_id=?", (scope_id,)
+        ).fetchall()
+        for (key_id,) in keys:
+            child = policy_of("key", str(key_id))
+            if child is None:
+                continue
+            problem = _quota_violation(
+                f"key {key_id}", child, f"project {scope_id}", candidate
+            )
+            if problem:
+                return problem
+    elif kind == "user" and "user_id" in _quota_columns(keys_conn, "virtual_keys"):
+        keys = keys_conn.execute(
+            "SELECT id FROM virtual_keys WHERE user_id=?", (scope_id,)
+        ).fetchall()
+        for (key_id,) in keys:
+            child = policy_of("key", str(key_id))
+            if child is None:
+                continue
+            problem = _quota_violation(
+                f"key {key_id}", child, f"user {scope_id}", candidate
+            )
+            if problem:
+                return problem
+    return None
+
+
 # ─── 写入前跨库校验（供 change_routes 调用）────────────────────────────────────
 
 
@@ -450,6 +669,10 @@ def validate_v12_ops(ops: list[Any], *, registry_db: str | None, keys_db: str | 
                         return f"配额对象团队成员关系不存在：{scope_id}"
                 else:
                     return f"配额对象类型非法：{kind}"
+                if name == "quota.upsert":
+                    hierarchy = _check_quota_hierarchy(keys_conn, registry_conn, kind, scope_id, op)
+                    if hierarchy:
+                        return hierarchy
             elif name in ("key.create", "key.set_allowed_models"):
                 models = op.get("allowed_models")
                 if models:

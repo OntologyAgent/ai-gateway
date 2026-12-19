@@ -692,3 +692,77 @@ class QuotaIdentityScopeTests(GovernanceTestBase):
             usage = governance._scope_usage(str(usage_v5), str(self.admin), kind, scope_id, "month")
             self.assertEqual(usage["requests"], 3, f"{kind}/{scope_id}")
             self.assertEqual(usage["tokens"], 60, f"{kind}/{scope_id}")
+
+        # 层级上限约束：team ≤ org；project / team_member ≤ team；改上层时检查已有下层
+        keys_conn = sqlite3.connect(self.keys)
+        keys_conn.execute(
+            "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, "
+            "project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL)"
+        )
+        keys_conn.execute("INSERT INTO projects VALUES ('p-a','t1','tm-a',NULL,'项目 A',NULL,1)")
+        keys_conn.execute("INSERT OR IGNORE INTO dictionary_entries VALUES ('project','p-a','t1','项目 A',1)")
+        keys_conn.commit(); keys_conn.close()
+        base_kw = dict(
+            registry_db=str(self.registry),
+            keys_db=str(self.keys),
+            admin_db=str(self.admin),
+            usage_db=str(self.usage),
+        )
+        # 组织 org-a 已有 max_requests=100 / max_tokens=100000
+        self.assertIn(
+            "超过了上级 org org-a",
+            governance.validate_v12_ops(
+                [{"op": "quota.upsert", "scope_kind": "team", "scope_id": "tm-a", "max_requests": 200}],
+                **base_kw,
+            ) or "",
+        )
+        self.assertIsNone(governance.validate_v12_ops(
+            [{"op": "quota.upsert", "scope_kind": "team", "scope_id": "tm-a", "max_requests": 100, "max_tokens": 100000}],
+            **base_kw,
+        ))
+        reg = sqlite3.connect(self.registry)
+        reg.execute(
+            "INSERT INTO quota_policies (id, scope_kind, scope_id, period, max_requests, max_tokens, "
+            "max_amount_micros, max_concurrency, rpm, tpm) VALUES "
+            "('q-team','team','tm-a','month',50,5000,NULL,NULL,NULL,NULL)"
+        )
+        reg.execute(
+            "INSERT INTO quota_policies (id, scope_kind, scope_id, period, max_requests, max_tokens, "
+            "max_amount_micros, max_concurrency, rpm, tpm) VALUES "
+            "('q-project','project','p-a','month',60,NULL,NULL,NULL,NULL,NULL)"
+        )
+        reg.commit(); reg.close()
+        self.assertIn(
+            "超过了上级 team tm-a",
+            governance.validate_v12_ops(
+                [{"op": "quota.upsert", "scope_kind": "project", "scope_id": "p-a", "max_requests": 60}],
+                **base_kw,
+            ) or "",
+        )
+        self.assertIsNone(governance.validate_v12_ops(
+            [{"op": "quota.upsert", "scope_kind": "project", "scope_id": "p-a", "max_requests": 50}],
+            **base_kw,
+        ))
+        self.assertIn(
+            "超过了上级 team tm-a",
+            governance.validate_v12_ops(
+                [{"op": "quota.upsert", "scope_kind": "team_member", "scope_id": "tm-a:u1", "max_requests": 51}],
+                **base_kw,
+            ) or "",
+        )
+        # 降低组织上限：已有团队策略 50 超过新的 org 上限 40 → 拒绝
+        self.assertIn(
+            "超过了上级 org org-a",
+            governance.validate_v12_ops(
+                [{"op": "quota.upsert", "scope_kind": "org", "scope_id": "org-a", "max_requests": 40}],
+                **base_kw,
+            ) or "",
+        )
+        # 降低团队上限：已有项目策略 60 超过新的 team 上限 50 → 拒绝
+        self.assertIn(
+            "超过了上级 team tm-a",
+            governance.validate_v12_ops(
+                [{"op": "quota.upsert", "scope_kind": "team", "scope_id": "tm-a", "max_requests": 45}],
+                **base_kw,
+            ) or "",
+        )

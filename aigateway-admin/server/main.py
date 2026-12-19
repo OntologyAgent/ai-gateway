@@ -28,28 +28,47 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from server.auth import (
-    AuthError, AuthStore, LoginRateLimiter, admin_db_path_from_env,
-    max_sessions_per_account, session_idle_ttl_seconds, session_max_ttl_seconds,
+from server.auth.store import (
+    AuthError,
+    AuthStore,
+    LoginRateLimiter,
+    admin_db_path_from_env,
+    max_sessions_per_account,
+    session_idle_ttl_seconds,
+    session_max_ttl_seconds,
 )
-from server.permissions import (
-    ACTIONS, DYNAMIC, INTERNAL_ROLES, PUBLIC, ROLES_ZH, SELF,
-    PermissionStore, PermissionStoreError, actions_for_ops, audit_filter_for,
-    classify_route, evaluate, matrix_payload,
+from server.auth.permissions import (
+    ACTIONS,
+    DYNAMIC,
+    INTERNAL_ROLES,
+    PUBLIC,
+    ROLES_ZH,
+    SELF,
+    PermissionStore,
+    PermissionStoreError,
+    actions_for_ops,
+    audit_filter_for,
+    classify_route,
+    evaluate,
+    matrix_payload,
 )
-from server.backups import backup_dirs_from_env, build_backup_args, scan_backup_dirs
-from server import pricing as pricing_service
-from server import pricing_drafts as pricing_drafts_service
-from server import pricing_simulate as pricing_simulate_service
-from server import subscription_access
-from server import subscription_service
-from server import gateway_routes as gateway_routes_module
-from server import system_routes as system_routes_module
-from server import catalog_governance as catalog_governance_module
-from server import alerts as alerts_module
-from server import bindings as bindings_module
-from server import password_reset as password_reset_module
-from server.gateway_routes import (
+from server.system.backups import (
+    backup_dirs_from_env,
+    build_backup_args,
+    scan_backup_dirs,
+)
+from server.pricing import service as pricing_service
+from server.pricing import drafts as pricing_drafts_service
+from server.pricing import simulate as pricing_simulate_service
+from server.subscriptions import access as subscription_access
+from server.subscriptions import service as subscription_service
+from server.system import gateway_routes as gateway_routes_module
+from server.system import routes as system_routes_module
+from server.system import catalog_governance as catalog_governance_module
+from server.system import alerts as alerts_module
+from server.auth import bindings as bindings_module
+from server.auth import password_reset as password_reset_module
+from server.system.gateway_routes import (
     gateway_circuits,
     gateway_config,
     gateway_reload,
@@ -60,15 +79,15 @@ from server.gateway_routes import (
     health,
     presets,
 )
-from server.system_routes import (
+from server.system.routes import (
     changes,
     create_system_backup,
     system_backups,
     system_config,
     system_usage_timezone,
 )
-from server import auth_routes
-from server.auth_context import (
+from server.auth import routes as auth_routes
+from server.auth.context import (
     _LOGIN_LIMITER,
     _REAUTH_LIMITER,
     _account_public,
@@ -85,7 +104,7 @@ from server.auth_context import (
     _session,
     _set_account_cookie,
 )
-from server.auth_routes import (
+from server.auth.routes import (
     _set_account_enabled,
     auth_invite_accept,
     auth_invite_info,
@@ -107,8 +126,8 @@ from server.auth_routes import (
     session,
     set_auth_account_role,
 )
-from server import change_routes as change_routes_module
-from server.change_flow import (
+from server.system import change_routes as change_routes_module
+from server.system.change_flow import (
     _REDACT_KEYS,
     _change_context,
     _check_ops_permission,
@@ -123,16 +142,19 @@ from server.change_flow import (
     _touches_keys_store,
     _validate_change_proposal,
 )
-from server.change_routes import change_apply, change_plan
-from server import inventory_routes
-from server import usage_routes
-from server.inventory_routes import (
+from server.system.change_routes import (
+    change_apply,
+    change_plan,
+)
+from server.system import inventory_routes as inventory_routes
+from server.usage import routes as usage_routes
+from server.system.inventory_routes import (
     endpoints,
     probe_endpoint,
     provider_models,
     providers,
 )
-from server.usage_routes import (
+from server.usage.routes import (
     dictionary,
     keys,
     organizations,
@@ -142,23 +164,27 @@ from server.usage_routes import (
     usage_facets,
     usage_summary,
 )
-from server.change_records import CHANGE_CATEGORIES, _changes_legacy, _load_changes
-from server.key_status import (
+from server.system.change_records import (
+    CHANGE_CATEGORIES,
+    _changes_legacy,
+    _load_changes,
+)
+from server.core.key_status import (
     _KEY_USAGE_LOOKUP_MAX,
     _key_status,
     _key_usage,
     _not_expired,
     _usage_offset_minutes,
 )
-from server.read_helpers import (
+from server.core.read_helpers import (
     _RFC3339_SECONDS,
     _decode_json_lists,
     _optional_columns,
     _rfc3339_unix,
     _select_columns,
 )
-from server import pricing_routes
-from server.pricing_routes import (
+from server.pricing import routes as pricing_routes
+from server.pricing.routes import (
     _price_state,
     _subscription_error_response,
     costs_adjustments,
@@ -205,8 +231,8 @@ from server.tracking import runner as tracking_runner_service
 from server.tracking import scheduler as tracking_scheduler_service
 from server.tracking import store as tracking_store
 from server.tracking import workflow as tracking_workflow
-from server.permission_audit import permission_changes
-from server.usage_summary import (
+from server.auth.permission_audit import permission_changes
+from server.usage.summary import (
     DAY_OFFSET_KEY,
     UsageSummaryError,
     aggregate as aggregate_usage,
@@ -225,7 +251,7 @@ from server.usage_summary import (
     timezone_fields,
 )
 
-from server.impact import (
+from server.usage.impact import (
     _affected_models,
     _changed_ids,
     _estimate_impact,
@@ -344,7 +370,8 @@ async def enforce_password_change(request: Request, call_next):
                 role = _role_of(ctx.get("account_id"))
                 bound = False
                 if role in ("org_admin", "org_member"):
-                    from server import bindings, main as main_module
+                    from server import main as main_module
+                    from server.auth import bindings as bindings
 
                     bound = bindings.bound_ok(main_module, ctx.get("account_id"))
                 decision = evaluate(role, action, bound=bound)
@@ -678,7 +705,7 @@ async def _on_shutdown_tracking_scheduler() -> None:
 
 # ── 对话通道（M12.1）──────────────────────────────────
 # 放在托管之前：SPA 的兜底路由会把没匹配到的 /api/* 也接过去。
-from server.chat import router as chat_router  # noqa: E402
+from server.chat.routes import router as chat_router
 from server.tracking.api import router as tracking_router  # noqa: E402
 
 app.include_router(chat_router)

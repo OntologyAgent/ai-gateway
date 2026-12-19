@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from server import pricing
+from server.pricing import service as pricing
 from server.tracking import common
 from server.tracking.diff import extract_change_fragments
 

@@ -8,7 +8,7 @@ import uuid
 from typing import Any, Callable
 from urllib.parse import urlparse
 
-from server.gateway_presets import load_gateway_presets
+from server.system.gateway_presets import load_gateway_presets
 from server.tracking import analyzer as analyzer_service
 from server.tracking import common
 from server.tracking import diff as diff_service

@@ -17,8 +17,16 @@ import sys
 from typing import Any
 from urllib.parse import quote
 
-from server.auth import AuthError, AuthStore, admin_db_path_from_env
-from server.permissions import PermissionStore, PermissionStoreError, ensure_role_for_bootstrap
+from server.auth.store import (
+    AuthError,
+    AuthStore,
+    admin_db_path_from_env,
+)
+from server.auth.permissions import (
+    PermissionStore,
+    PermissionStoreError,
+    ensure_role_for_bootstrap,
+)
 
 
 def _invite_public(invite: dict[str, Any]) -> dict[str, Any]:

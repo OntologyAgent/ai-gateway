@@ -11,7 +11,19 @@
 
 ```
 aigateway-admin/
-├── server/              后端服务。main.py 装配路由与接口；按主题模块：auth.py（身份认证）、permissions.py（权限）、usage_summary.py（用量日汇总查询）
+├── server/              后端服务。main.py 装配路由与接口；按领域分包：
+│   ├── core/            DB 连接/列探测、时间、结构常量等共享基础
+│   ├── auth/            身份认证、会话、权限矩阵、账号绑定与找回密码
+│   ├── pricing/         价格表、规则集、平台费、积分包、订阅套餐、试算与计价引擎
+│   ├── chat/            对话通道（表单、预填、校验、工具、A2UI、日志）
+│   ├── subscriptions/   订阅服务、成本分摊与模板
+│   ├── tracking/        上游动态跟踪
+│   ├── usage/           用量汇总与查询
+│   ├── system/          网关代理、系统/变更路由、告警、备份与治理
+│   ├── main.py          装配入口（uvicorn server.main:app）
+│   ├── bootstrap_admin.py   首个管理员 CLI
+│   └── pricing_migration.py 价格表迁移 CLI
+├── tests/backend/       后端 unittest（scripts/test-backend.sh / npm run test:backend）
 ├── src/                 前端（React + shadcn/ui）
 │   ├── pages/           页面：一个路由一个文件，文件名就是页面名（组织管理 → Organizations.tsx）
 │   ├── components/app/  业务组件：表单、确认框、状态条这类带业务含义的
@@ -25,6 +37,7 @@ aigateway-admin/
 │   ├── dev-admin.sh     起 / 重启管理面（127.0.0.1:8788）
 │   ├── dev-stop.sh      两个都停
 │   ├── dev-api.sh       管理面前台启动（npm run api 走的就是它），口令只从环境变量读
+│   ├── test-backend.sh  后端 unittest（tests/backend，不依赖常驻服务）
 │   ├── run-checks.sh    逐支跑回归并汇总（39 支，含 check-ui / check-unsaved-close；两支都需 5177 前端开发服务）；测试账号由 login-helper.mjs 自动初始化
 │   ├── check-*.mjs      回归脚本（Playwright）
 │   └── seed-*.py、probe-upstream.py、m051-seed.py   造数与本机假上游

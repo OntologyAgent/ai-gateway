@@ -835,7 +835,7 @@ try {
   };
 
   // 7) 选路表按模型组出表：工具返回的是 groups（一个模型组一张表），协议列要有值（工具把 native_format 带出来了）。
-  //    常驻网关没有路线就跳过（纯逻辑由 server.chat_a2ui --selftest 守）。
+  //    常驻网关没有路线就跳过（纯逻辑由 server.chat.a2ui --selftest 守）。
   const escapeRe = (text) => text.replace(/[.()[\]{}*+?^$|\\]/g, "\\$&");
   const liveRoutes = await fetch("http://127.0.0.1:18080/admin/routes", { headers: { Authorization: "Bearer " + GATEWAY_ADMIN } })
     .then((r) => r.json())

@@ -1,0 +1,624 @@
+"""认证 / 账号 / 会话 / 邀请 / 改密 / 权限事件路由（从 main.py 迁出的 19 条 APIRouter 路由）。
+
+存储/会话助手、限流器、计划表与敏感操作判断经 server.main 动态解析，
+保持测试对 main.* 的 patch 生效；强制改密中间件留在 main。
+"""
+
+from __future__ import annotations
+
+import time
+from urllib.parse import quote
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+
+router = APIRouter()
+
+
+def _main():
+    from server import main
+
+    return main
+
+
+@router.post("/api/auth/login")
+async def login(request: Request) -> JSONResponse:
+    main = _main()
+    body = await main._json_body(request)
+    client = main._client_ip(request)
+    ua = request.headers.get("user-agent")
+
+    store = main._get_auth_store()
+    if store is None:
+        return main._admin_db_unavailable()
+    username = body.get("username", "")
+    password = body.get("password", "")
+    if not isinstance(username, str) or not isinstance(password, str) or not username or not password:
+        return JSONResponse({"error": "invalid_parameters"}, status_code=400)
+    wait = main._LOGIN_LIMITER.retry_after(client, username)
+    if wait is not None:
+        return JSONResponse(
+            {"error": "too_many_attempts", "retry_after": wait},
+            status_code=429,
+            headers={"Retry-After": str(wait)},
+        )
+    try:
+        account = store.authenticate_password(username, password)
+    except Exception:
+        return main._admin_db_unavailable()
+    if account is None:
+        main._LOGIN_LIMITER.record_failure(client, username)
+        try:
+            store.record_auth_event(
+                "login_failed", login_name=username.strip() if isinstance(username, str) else None,
+                source_ip=client, user_agent=ua, method="password", result="failed",
+                detail={"reason": "invalid_credentials"},
+            )
+        except Exception:
+            pass
+        return JSONResponse({"error": "invalid_credentials", "message": "登录名或密码不正确。"}, status_code=401)
+    main._LOGIN_LIMITER.clear(client, username)
+    try:
+        sess = store.create_session(account["id"], client, ua)
+        store.mark_login_success(account["id"])
+        store.record_auth_event(
+            "login_success", target_account_id=account["id"], login_name=account["login_name"],
+            source_ip=client, user_agent=ua, method="password", result="success",
+        )
+    except main.AuthError as exc:
+        return main._auth_error(exc)
+    except Exception:
+        return main._admin_db_unavailable()
+    account_out = {**account, "role": main._role_of(account["id"])}
+    response = JSONResponse({
+        "authenticated": True, "via": "password",
+        "account": account_out, "permissions": main._permissions_for_account(account["id"]),
+        "expires_at": sess["expires_at"], "ttl": sess["ttl"], "idle_ttl": sess["idle_ttl"],
+    })
+    main._set_account_cookie(response, sess["token"], sess["ttl"])
+    return response
+
+
+@router.post("/api/auth/logout")
+async def logout(request: Request) -> JSONResponse:
+    main = _main()
+    ctx = main._session(request)
+    raw = request.cookies.get(main.COOKIE_NAME)
+    if ctx is not None and raw:
+        store = main._get_auth_store()
+        if store is not None:
+            try:
+                store.revoke_session_by_token(raw, "logout")
+                store.record_auth_event(
+                    "logout", actor_id=ctx.get("account_id"), target_account_id=ctx.get("account_id"),
+                    login_name=ctx.get("login_name"), source_ip=main._client_ip(request),
+                    user_agent=request.headers.get("user-agent"), method="password", result="success",
+                )
+            except Exception:
+                pass
+    response = JSONResponse({"authenticated": False})
+    response.delete_cookie(main.COOKIE_NAME, path="/")
+    return response
+
+
+@router.get("/api/auth/session")
+async def session(request: Request) -> JSONResponse:
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return JSONResponse({"error": "unauthenticated"}, status_code=401)
+    return JSONResponse({
+        "authenticated": True, "via": "password",
+        "account": main._account_public(ctx), "permissions": main._permissions_for_account(ctx.get("account_id")),
+        "expires_at": ctx.get("expires_at"),
+        "idle_ttl": ctx.get("idle_ttl"), "idle_expires_at": ctx.get("idle_expires_at"),
+    })
+
+
+@router.post("/api/auth/reauth")
+async def reauth(request: Request) -> JSONResponse:
+    """敏感操作二次验证（M9.4）：核对当前密码，签发绑定账号 + 会话 + 计划的一次性凭证。"""
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    store = main._get_auth_store()
+    if store is None:
+        return main._admin_db_unavailable()
+    body = await main._json_body(request)
+    client = main._client_ip(request)
+    ua = request.headers.get("user-agent")
+    login_name = str(ctx.get("login_name") or "")
+    wait = main._REAUTH_LIMITER.retry_after(client, login_name)
+    if wait is not None:
+        return JSONResponse(
+            {"error": "too_many_attempts", "retry_after": wait, "message": "尝试次数太多，请稍后再试。"},
+            status_code=429,
+            headers={"Retry-After": str(wait)},
+        )
+    password = body.get("password", "")
+    change_token = body.get("change_token", "")
+    if not isinstance(password, str) or not password or not isinstance(change_token, str) or not change_token:
+        return JSONResponse({"error": "invalid_parameters", "message": "需要当前密码与变更计划编号。"}, status_code=400)
+    entry = main._plans.get(change_token)
+    if entry is None or entry.get("used") or entry["expires_at"] < time.time():
+        return JSONResponse({"error": "change_token_invalid", "detail": "先预览再应用"}, status_code=422)
+    if not main._sensitive_ops(entry["doc"].get("ops")):
+        return JSONResponse({"error": "reauth_not_required", "detail": "这份计划不包含需要二次验证的操作"}, status_code=422)
+    try:
+        ok = store.verify_account_password(ctx.get("account_id"), password)
+    except Exception:
+        return main._admin_db_unavailable()
+    if not ok:
+        main._REAUTH_LIMITER.record_failure(client, login_name)
+        try:
+            store.record_auth_event(
+                "reauth_failed", actor_id=main._actor_id(ctx), target_account_id=main._actor_id(ctx),
+                login_name=login_name, source_ip=client, user_agent=ua, method="password",
+                result="failed", detail={"reason": "invalid_credentials", "scope": main.REAUTH_SCOPE},
+            )
+        except Exception:
+            pass
+        return JSONResponse({"error": "invalid_credentials", "message": "密码不正确。"}, status_code=401)
+    main._REAUTH_LIMITER.clear(client, login_name)
+    try:
+        issued = store.issue_reauth_token(
+            main._actor_id(ctx), str(ctx.get("session_id") or ""), main.REAUTH_SCOPE,
+            main._change_context(change_token), main.REAUTH_TTL_SECONDS,
+        )
+        store.record_auth_event(
+            "reauth_success", actor_id=main._actor_id(ctx), target_account_id=main._actor_id(ctx),
+            login_name=login_name, source_ip=client, user_agent=ua, method="password",
+            result="success", detail={"scope": main.REAUTH_SCOPE},
+        )
+    except Exception:
+        return main._admin_db_unavailable()
+    return JSONResponse({"ok": True, "reauth_token": issued["token"], "expires_in": issued["ttl"]})
+
+
+@router.get("/api/auth/accounts")
+async def list_auth_accounts(request: Request) -> JSONResponse:
+    main = _main()
+    if main._session(request) is None:
+        return main._unauthorized()
+    store = main._get_auth_store()
+    if store is None:
+        return main._admin_db_unavailable()
+    perm = main._get_permission_store()
+    if perm is None:
+        return main._admin_db_unavailable()
+    try:
+        accounts = store.list_accounts()
+        roles = perm.role_map()
+    except main.PermissionStoreError:
+        return main._admin_db_unavailable()
+    except Exception:
+        return main._admin_db_unavailable()
+    for item in accounts:
+        item["role"] = roles.get(item["id"])
+    return JSONResponse({"accounts": accounts})
+
+
+@router.get("/api/auth/permissions")
+async def auth_permissions_matrix(request: Request) -> JSONResponse:
+    main = _main()
+    if main._session(request) is None:
+        return main._unauthorized()
+    return JSONResponse(main.matrix_payload())
+
+
+@router.post("/api/auth/accounts")
+async def create_auth_account(request: Request) -> JSONResponse:
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    store = main._get_auth_store()
+    if store is None:
+        return main._admin_db_unavailable()
+    body = await main._json_body(request)
+    invite = body.get("invite", True) is not False
+    kind = body.get("kind", "internal")
+    role = body.get("role")
+    if kind == "internal":
+        role = role or "internal_readonly"
+        if role not in main.INTERNAL_ROLES:
+            return JSONResponse({"error": "invalid_role", "message": "角色无效。"}, status_code=400)
+    else:
+        role = None
+    perm = main._get_permission_store()
+    if kind == "internal" and perm is None:
+        return main._admin_db_unavailable()
+    try:
+        account, inv = store.create_account(
+            body.get("login_name"), kind, body.get("display_name", ""),
+            created_by=main._actor_id(ctx), invite=invite,
+        )
+    except main.AuthError as exc:
+        return main._auth_error(exc)
+    except Exception:
+        return main._admin_db_unavailable()
+    if role is not None:
+        try:
+            perm.set_role(account["id"], role, updated_by=main._actor_id(ctx))
+        except main.PermissionStoreError:
+            return main._admin_db_unavailable()
+    account = {**account, "role": role}
+    try:
+        store.record_auth_event(
+            "account_created", actor_id=main._actor_id(ctx), target_account_id=account["id"],
+            login_name=account["login_name"], source_ip=main._client_ip(request),
+            user_agent=request.headers.get("user-agent"), method="account_create", result="success",
+            detail={"kind": kind, "role": role},
+        )
+        if inv is not None:
+            store.record_auth_event(
+                "invite_issued", actor_id=main._actor_id(ctx), target_account_id=account["id"],
+                login_name=account["login_name"], source_ip=main._client_ip(request),
+                user_agent=request.headers.get("user-agent"), method="invite", result="success",
+            )
+    except Exception:
+        pass
+    result: dict = {"account": account}
+    if inv is not None:
+        result["invite"] = {
+            "token": inv["token"],
+            "link": "/accept-invite#token=" + quote(inv["token"], safe=""),
+            "expires_at": inv["expires_at"],
+        }
+    return JSONResponse(result)
+
+
+@router.post("/api/auth/accounts/{account_id}/disable")
+async def disable_auth_account(account_id: str, request: Request) -> JSONResponse:
+    main = _main()
+    return await main._set_account_enabled(account_id, request, enabled=False)
+
+
+@router.post("/api/auth/accounts/{account_id}/enable")
+async def enable_auth_account(account_id: str, request: Request) -> JSONResponse:
+    main = _main()
+    return await main._set_account_enabled(account_id, request, enabled=True)
+
+
+@router.post("/api/auth/accounts/{account_id}/role")
+async def set_auth_account_role(account_id: str, request: Request) -> JSONResponse:
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    store = main._get_auth_store()
+    perm = main._get_permission_store()
+    if store is None or perm is None:
+        return main._admin_db_unavailable()
+    body = await main._json_body(request)
+    role = body.get("role")
+    if not isinstance(role, str) or role not in main.INTERNAL_ROLES:
+        return JSONResponse({"error": "invalid_role", "message": "角色无效。"}, status_code=400)
+    try:
+        target = store.get_account(account_id)
+    except main.AuthError as exc:
+        return main._auth_error(exc)
+    except Exception:
+        return main._admin_db_unavailable()
+    if target.get("kind") != "internal":
+        return JSONResponse({"error": "role_not_applicable", "message": "只有内部账号可以设置内部角色。"}, status_code=400)
+    try:
+        before = perm.get_role(account_id)
+        if before == role:
+            return JSONResponse({"account": {**target, "role": role}, "before": before, "revoked_sessions": 0})
+        if before == "platform_admin" and role != "platform_admin" and perm.active_platform_admin_count() <= 1:
+            return JSONResponse({"error": "last_platform_admin", "message": "至少保留一个启用的平台超管。"}, status_code=409)
+        before, revoked = perm.change_role(
+            account_id, role, actor_id=main._actor_id(ctx), login_name=target.get("login_name"),
+            source_ip=main._client_ip(request), user_agent=request.headers.get("user-agent"),
+        )
+    except main.PermissionStoreError:
+        return main._admin_db_unavailable()
+    response = JSONResponse({"account": {**target, "role": role}, "before": before, "revoked_sessions": revoked})
+    if account_id == ctx.get("account_id"):
+        response.delete_cookie(main.COOKIE_NAME, path="/")
+    return response
+
+
+async def _set_account_enabled(account_id: str, request: Request, *, enabled: bool) -> JSONResponse:
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    store = main._get_auth_store()
+    if store is None:
+        return main._admin_db_unavailable()
+    before_status: str | None = None
+    try:
+        before_status = store.get_account(account_id).get("status")
+    except main.AuthError:
+        pass
+    except Exception:
+        return main._admin_db_unavailable()
+    if not enabled:
+        perm = main._get_permission_store()
+        if perm is not None:
+            try:
+                target = store.get_account(account_id)
+                if target.get("status") == "active" and main._role_of(account_id) == "platform_admin" and perm.active_platform_admin_count() <= 1:
+                    return JSONResponse({"error": "last_platform_admin", "message": "至少保留一个启用的平台超管。"}, status_code=409)
+            except main.AuthError:
+                pass
+            except main.PermissionStoreError:
+                return main._admin_db_unavailable()
+    try:
+        account = store.set_account_status(account_id, enabled)
+    except main.AuthError as exc:
+        return main._auth_error(exc)
+    except Exception:
+        return main._admin_db_unavailable()
+    try:
+        store.record_auth_event(
+            "account_enabled" if enabled else "account_disabled",
+            actor_id=main._actor_id(ctx), target_account_id=account_id, login_name=account["login_name"],
+            source_ip=main._client_ip(request), user_agent=request.headers.get("user-agent"),
+            method="account_status", result="success",
+            detail={"status_before": before_status, "status_after": account.get("status")},
+        )
+    except Exception:
+        pass
+    return JSONResponse({"account": {**account, "role": main._role_of(account_id)}})
+
+
+@router.post("/api/auth/accounts/{account_id}/invite")
+async def invite_auth_account(account_id: str, request: Request) -> JSONResponse:
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    store = main._get_auth_store()
+    if store is None:
+        return main._admin_db_unavailable()
+    try:
+        account, inv = store.issue_invite(account_id, created_by=main._actor_id(ctx))
+    except main.AuthError as exc:
+        return main._auth_error(exc)
+    except Exception:
+        return main._admin_db_unavailable()
+    try:
+        store.record_auth_event(
+            "invite_issued", actor_id=main._actor_id(ctx), target_account_id=account["id"],
+            login_name=account["login_name"], source_ip=main._client_ip(request),
+            user_agent=request.headers.get("user-agent"), method="invite", result="success",
+        )
+    except Exception:
+        pass
+    return JSONResponse({
+        "account": account,
+        "invite": {
+            "token": inv["token"],
+            "link": "/accept-invite#token=" + quote(inv["token"], safe=""),
+            "expires_at": inv["expires_at"],
+        },
+    })
+
+
+@router.post("/api/auth/accounts/{account_id}/reset-password")
+async def reset_auth_account_password(account_id: str, request: Request) -> JSONResponse:
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    store = main._get_auth_store()
+    if store is None:
+        return main._admin_db_unavailable()
+    body = await main._json_body(request)
+    admin_password = body.get("admin_password", "")
+    new_password = body.get("new_password", "")
+    try:
+        ok = store.verify_account_password(ctx.get("account_id"), admin_password)
+    except Exception:
+        return main._admin_db_unavailable()
+    if not ok:
+        return JSONResponse({"error": "admin_password_invalid", "message": "管理员密码不正确。"}, status_code=403)
+    try:
+        before_account = store.get_account(account_id)
+    except main.AuthError as exc:
+        return main._auth_error(exc)
+    except Exception:
+        return main._admin_db_unavailable()
+    try:
+        account = store.admin_reset_password(account_id, new_password)
+    except main.AuthError as exc:
+        return main._auth_error(exc)
+    except Exception:
+        return main._admin_db_unavailable()
+    try:
+        store.record_auth_event(
+            "password_reset", actor_id=main._actor_id(ctx), target_account_id=account_id,
+            login_name=account["login_name"], source_ip=main._client_ip(request),
+            user_agent=request.headers.get("user-agent"), method="admin_reset", result="success",
+            detail={
+                "must_change_password_before": bool(before_account.get("must_change_password")),
+                "must_change_password_after": True,
+                "revoked_sessions": True,
+            },
+        )
+    except Exception:
+        return main._admin_db_unavailable()
+    try:
+        from server.system import alerts as alerts
+
+        await alerts.notify_security_event(
+            main.ADMIN_DB,
+            "管理员已重置你的密码",
+            {"login_name": account.get("login_name"), "method": "admin_reset"},
+            account_login=account.get("login_name"),
+        )
+    except Exception:
+        pass
+    return JSONResponse({"account": account})
+
+
+@router.post("/api/auth/invite/info")
+async def auth_invite_info(request: Request) -> JSONResponse:
+    main = _main()
+    store = main._get_auth_store()
+    if store is None:
+        return main._admin_db_unavailable()
+    body = await main._json_body(request)
+    try:
+        return JSONResponse(store.get_invite_info(body.get("token")))
+    except Exception:
+        return main._admin_db_unavailable()
+
+
+@router.post("/api/auth/invite/accept")
+async def auth_invite_accept(request: Request) -> JSONResponse:
+    main = _main()
+    store = main._get_auth_store()
+    if store is None:
+        return main._admin_db_unavailable()
+    body = await main._json_body(request)
+    try:
+        account = store.accept_invite(body.get("token"), body.get("password"))
+    except main.AuthError as exc:
+        return main._auth_error(exc)
+    except Exception:
+        return main._admin_db_unavailable()
+    try:
+        store.record_auth_event(
+            "invite_accepted", actor_id=account["id"], target_account_id=account["id"],
+            login_name=account["login_name"], source_ip=main._client_ip(request),
+            user_agent=request.headers.get("user-agent"), method="invite", result="success",
+        )
+    except Exception:
+        pass
+    return JSONResponse({"activated": True, "login_name": account["login_name"]})
+
+
+@router.post("/api/auth/password/change")
+async def change_auth_password(request: Request) -> JSONResponse:
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    store = main._get_auth_store()
+    if store is None:
+        return main._admin_db_unavailable()
+    body = await main._json_body(request)
+    try:
+        account = store.change_password(
+            ctx["account_id"], body.get("current_password", ""), body.get("new_password", ""),
+            ctx.get("session_id"),
+        )
+    except main.AuthError as exc:
+        return main._auth_error(exc)
+    except Exception:
+        return main._admin_db_unavailable()
+    try:
+        store.record_auth_event(
+            "password_changed", actor_id=ctx["account_id"], target_account_id=ctx["account_id"],
+            login_name=ctx.get("login_name"), source_ip=main._client_ip(request),
+            user_agent=request.headers.get("user-agent"), method="password", result="success",
+        )
+    except Exception:
+        pass
+    try:
+        from server.system import alerts as alerts
+
+        await alerts.notify_security_event(
+            main.ADMIN_DB,
+            "你的密码已修改",
+            {"login_name": ctx.get("login_name"), "method": "password_change"},
+            account_login=ctx.get("login_name"),
+        )
+    except Exception:
+        pass
+    return JSONResponse({"account": account, "must_change_password": False})
+
+
+@router.get("/api/auth/sessions")
+async def list_auth_sessions(request: Request) -> JSONResponse:
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    store = main._get_auth_store()
+    if store is None:
+        return main._admin_db_unavailable()
+    try:
+        return JSONResponse({"sessions": store.list_sessions(ctx["account_id"], ctx.get("session_id"))})
+    except Exception:
+        return main._admin_db_unavailable()
+
+
+@router.delete("/api/auth/sessions/{session_id}")
+async def revoke_auth_session(session_id: str, request: Request) -> JSONResponse:
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    store = main._get_auth_store()
+    if store is None:
+        return main._admin_db_unavailable()
+    try:
+        revoked = store.revoke_session(session_id, ctx["account_id"], "kicked")
+    except Exception:
+        return main._admin_db_unavailable()
+    if not revoked:
+        return JSONResponse({"error": "session_not_found", "message": "会话不存在。"}, status_code=404)
+    try:
+        store.record_auth_event(
+            "session_revoked", actor_id=ctx["account_id"], target_account_id=ctx["account_id"],
+            login_name=ctx.get("login_name"), source_ip=main._client_ip(request),
+            user_agent=request.headers.get("user-agent"), method="session", result="success",
+            detail={"session_id": session_id},
+        )
+    except Exception:
+        pass
+    response = JSONResponse({"revoked": True})
+    if session_id == ctx.get("session_id"):
+        response.delete_cookie(main.COOKIE_NAME, path="/")
+    return response
+
+
+@router.post("/api/auth/sessions/revoke-others")
+async def revoke_other_auth_sessions(request: Request) -> JSONResponse:
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    store = main._get_auth_store()
+    if store is None:
+        return main._admin_db_unavailable()
+    try:
+        count = store.revoke_other_sessions(ctx["account_id"], ctx["session_id"], "revoke_others")
+    except Exception:
+        return main._admin_db_unavailable()
+    try:
+        store.record_auth_event(
+            "session_revoked", actor_id=ctx["account_id"], target_account_id=ctx["account_id"],
+            login_name=ctx.get("login_name"), source_ip=main._client_ip(request),
+            user_agent=request.headers.get("user-agent"), method="session", result="success",
+            detail={"revoked_others": count},
+        )
+    except Exception:
+        pass
+    return JSONResponse({"revoked": count})
+
+
+@router.get("/api/auth/events")
+async def list_auth_events(request: Request, event: str | None = None, account_id: str | None = None, limit: int = 200) -> JSONResponse:
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    store = main._get_auth_store()
+    if store is None:
+        return main._admin_db_unavailable()
+    decision = main.evaluate(main._role_of(ctx.get("account_id")), "audit.read")
+    if not decision.allowed:
+        return main._forbidden("audit.read", reason=decision.reason)
+    if decision.audit_filter is not None:
+        return main._forbidden("audit.read", "当前角色只能查看部分审计类别。", reason="partial_audit")
+    try:
+        return JSONResponse({"events": store.list_auth_events(limit=limit, event=event, account_id=account_id)})
+    except Exception:
+        return main._admin_db_unavailable()

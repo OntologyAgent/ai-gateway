@@ -18,8 +18,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from server import pricing
-from server.auth import AuthError, AuthStore
+from server.pricing import service as pricing
+from server.auth.store import (
+    AuthError,
+    AuthStore,
+)
 
 COLUMNS = list(pricing.PRICE_COLUMNS)
 

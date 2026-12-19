@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from server.auth import REQUIRED_TABLES as _ADMIN_REQUIRED_TABLES
+from server.auth.store import REQUIRED_TABLES as _ADMIN_REQUIRED_TABLES
 from server.tracking import common
 from server.tracking import sources as sources_service
 

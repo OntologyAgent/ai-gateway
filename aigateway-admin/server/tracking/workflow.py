@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from server import permissions, pricing
+from server.auth import permissions as permissions
+from server.pricing import service as pricing
 
 PRICE_CHANGE_TYPES = frozenset({"price", "rule", "billing_plan", "credit_pack", "provider_fee"})
 PROPOSAL_TARGET_OPS: dict[str, str] = {

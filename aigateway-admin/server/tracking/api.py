@@ -15,7 +15,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from server import pricing as pricing_service
+from server.pricing import service as pricing_service
 from server.tracking import analyzer as analyzer_service
 from server.tracking import common
 from server.tracking import sources as sources_service

@@ -67,6 +67,9 @@ const groups: { label: string; items: NavItem[] }[] = [
     items: [
       { to: "/keys", label: "虚拟 Key", icon: KeyRound, state: "done", action: "key.read" },
       { to: "/organizations", label: "组织管理", icon: Users, state: "done", action: "identity.read" },
+      { to: "/users", label: "用户管理", icon: IdCard, state: "done", action: "user.read" },
+      { to: "/teams", label: "团队管理", icon: Users, state: "done", action: "team.read" },
+      { to: "/projects", label: "项目管理", icon: BookOpen, state: "done", action: "project.read" },
       { to: "/subjects", label: "主体管理", icon: IdCard, state: "done", action: "identity.read" },
       { to: "/dictionary", label: "归属字典", icon: BookOpen, state: "done", action: "identity.read" },
     ],

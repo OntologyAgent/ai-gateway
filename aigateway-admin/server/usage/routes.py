@@ -7,6 +7,7 @@ _select_columns / _now_iso / EVENT_COLUMNS / _STATUS_CLASSES）经 server.main �
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -655,6 +656,181 @@ def _user_payload(user: dict, orgs: list[dict], teams: list[dict], counts: dict)
     }
 
 
+def _audit_read_allowed(main, ctx) -> bool:
+    role = main._role_of(ctx.get("account_id"))
+    bound = False
+    if role in ("org_admin", "org_member"):
+        try:
+            bound = main.bindings_module.bound_ok(main, ctx.get("account_id"))
+        except Exception:
+            bound = False
+    try:
+        return bool(main.evaluate(role, "audit.read", bound=bound).allowed)
+    except Exception:
+        return False
+
+
+def _change_matches(change_id: str, targets: set[str]) -> bool:
+    if change_id in targets:
+        return True
+    if "@" in change_id:
+        return any(part in targets for part in change_id.split("@"))
+    return False
+
+
+def _action_allowed(main, ctx, action: str) -> bool:
+    role = main._role_of(ctx.get("account_id"))
+    bound = False
+    if role in ("org_admin", "org_member"):
+        try:
+            bound = main.bindings_module.bound_ok(main, ctx.get("account_id"))
+        except Exception:
+            bound = False
+    try:
+        return bool(main.evaluate(role, action, bound=bound).allowed)
+    except Exception:
+        return False
+
+
+def _identity_timeline(
+    main,
+    ctx,
+    targets: list[str],
+    *,
+    usage_column: str | None = None,
+    auth_user_id: str | None = None,
+    limit: int = 20,
+) -> list[dict]:
+    """实体活动时间线：变更审计（按实体 id 匹配）+ 认证事件 + 用量事件，新到旧。"""
+    events: list[dict] = []
+    target_set = {str(item) for item in targets if item}
+    if not target_set:
+        return events
+    audit_allowed = _action_allowed(main, ctx, "audit.read")
+    usage_allowed = _action_allowed(main, ctx, "usage.events.read")
+    if audit_allowed:
+        reg = main.REGISTRY_DB
+        if reg and Path(reg).exists():
+            try:
+                conn = sqlite3.connect(f"file:{reg}?mode=ro", uri=True, timeout=5)
+                conn.row_factory = sqlite3.Row
+                try:
+                    tables = {
+                        row["name"]
+                        for row in conn.execute(
+                            "SELECT name FROM sqlite_master WHERE type='table'"
+                        ).fetchall()
+                    }
+                    if "admin_changes" in tables:
+                        columns = {row["name"] for row in conn.execute("PRAGMA table_info(admin_changes)")}
+                        select = "change_id, ts, actor, reason, result, ops_json"
+                        if "changes_json" in columns:
+                            select += ", changes_json"
+                        if "category" in columns:
+                            select += ", category"
+                        for row in conn.execute(
+                            f"SELECT {select} FROM admin_changes ORDER BY ts DESC, rowid DESC LIMIT 200"
+                        ).fetchall():
+                            raw_changes = row["changes_json"] if "changes_json" in row.keys() else ""
+                            try:
+                                changes = json.loads(raw_changes or "[]")
+                            except ValueError:
+                                changes = []
+                            if not any(
+                                isinstance(change, dict)
+                                and _change_matches(str(change.get("id") or ""), target_set)
+                                for change in (changes if isinstance(changes, list) else [])
+                            ):
+                                continue
+                            try:
+                                ops = json.loads(row["ops_json"] or "[]")
+                            except ValueError:
+                                ops = []
+                            events.append(
+                                {
+                                    "source": "change",
+                                    "ts": row["ts"],
+                                    "change_id": row["change_id"],
+                                    "category": row["category"] if "category" in row.keys() else "config",
+                                    "actor": row["actor"],
+                                    "reason": row["reason"],
+                                    "result": row["result"],
+                                    "ops": [
+                                        str(item.get("op"))
+                                        for item in ops
+                                        if isinstance(item, dict) and item.get("op")
+                                    ],
+                                }
+                            )
+                finally:
+                    conn.close()
+            except sqlite3.Error:
+                pass
+    if audit_allowed and auth_user_id and main.ADMIN_DB and Path(main.ADMIN_DB).exists():
+        try:
+            conn = sqlite3.connect(f"file:{main.ADMIN_DB}?mode=ro", uri=True, timeout=5)
+            conn.row_factory = sqlite3.Row
+            try:
+                tables = {
+                    row["name"]
+                    for row in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    ).fetchall()
+                }
+                if "admin_auth_events" in tables:
+                    for row in conn.execute(
+                        "SELECT ts, event, actor_id, result, method FROM admin_auth_events "
+                        "WHERE target_account_id = ? OR actor_id = ? ORDER BY ts DESC, id DESC LIMIT 20",
+                        (auth_user_id, auth_user_id),
+                    ).fetchall():
+                        events.append(
+                            {
+                                "source": "auth",
+                                "ts": row["ts"],
+                                "event": row["event"],
+                                "actor_id": row["actor_id"],
+                                "result": row["result"],
+                                "method": row["method"],
+                            }
+                        )
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass
+    if usage_allowed and usage_column and main.USAGE_DB and Path(main.USAGE_DB).exists():
+        try:
+            conn = sqlite3.connect(f"file:{main.USAGE_DB}?mode=ro", uri=True, timeout=5)
+            conn.row_factory = sqlite3.Row
+            try:
+                columns = {
+                    row["name"] for row in conn.execute("PRAGMA table_info(usage_events)")
+                }
+                if usage_column in columns and "request_id" in columns:
+                    for row in conn.execute(
+                        f"SELECT request_id, ts, model, status_code, tokens_in, tokens_out, virtual_key_id "
+                        f"FROM usage_events WHERE {usage_column} = ? ORDER BY ts DESC LIMIT 10",
+                        (targets[0],),
+                    ).fetchall():
+                        events.append(
+                            {
+                                "source": "usage",
+                                "ts": row["ts"],
+                                "request_id": row["request_id"],
+                                "model": row["model"],
+                                "status_code": row["status_code"],
+                                "tokens_in": row["tokens_in"],
+                                "tokens_out": row["tokens_out"],
+                                "virtual_key_id": row["virtual_key_id"],
+                            }
+                        )
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass
+    events.sort(key=lambda item: str(item.get("ts") or ""), reverse=True)
+    return events[:limit]
+
+
 @router.get("/api/users")
 async def users(
     request: Request,
@@ -760,6 +936,13 @@ async def user_detail(request: Request, user_id: str) -> JSONResponse:
             "organizations": orgs,
             "teams": teams,
             "keys": keys,
+            "timeline": _identity_timeline(
+                main,
+                ctx,
+                [user_id],
+                usage_column="user_id",
+                auth_user_id=user_id,
+            ),
         }
     )
 
@@ -888,6 +1071,9 @@ async def team_detail(request: Request, team_id: str) -> JSONResponse:
             "members": members,
             "projects": projects,
             "keys": keys,
+            "timeline": _identity_timeline(
+                main, ctx, [team_id], usage_column="team_id"
+            ),
         }
     )
 
@@ -988,5 +1174,8 @@ async def project_detail(request: Request, project_id: str) -> JSONResponse:
             "sampled_at": main._now_iso(),
             "project": project,
             "keys": keys,
+            "timeline": _identity_timeline(
+                main, ctx, [project_id], usage_column="project_id"
+            ),
         }
     )

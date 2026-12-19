@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import unittest
 from pathlib import Path
@@ -110,12 +111,68 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
         root = Path(self.tmp.name)
         self.keys = root / "keys.db"
         self.old = root / "old-keys.db"
+        self.admin = root / "admin.db"
+        self.registry = root / "reg.db"
+        self.usage = root / "usage.db"
         _identity_db(self.keys)
         _old_db(self.old)
+        conn = sqlite3.connect(self.admin)
+        conn.executescript(
+            """
+            CREATE TABLE admin_auth_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, event TEXT NOT NULL,
+                actor_id TEXT, target_account_id TEXT, login_name TEXT, source_ip TEXT,
+                user_agent TEXT, method TEXT, result TEXT NOT NULL, detail TEXT
+            );
+            INSERT INTO admin_auth_events (ts, event, actor_id, target_account_id, method, result)
+            VALUES ('2026-12-20T08:00:00Z','login_success','u1','u1','password','success');
+            """
+        )
+        conn.commit()
+        conn.close()
+        conn = sqlite3.connect(self.registry)
+        conn.execute(
+            "CREATE TABLE admin_changes (change_id TEXT PRIMARY KEY, ts TEXT NOT NULL, actor TEXT, "
+            "source_ip TEXT NOT NULL DEFAULT '', reason TEXT, result TEXT NOT NULL, ops_json TEXT NOT NULL DEFAULT '[]', "
+            "category TEXT NOT NULL DEFAULT 'config', scope TEXT, detail TEXT NOT NULL DEFAULT '', "
+            "changes_json TEXT NOT NULL DEFAULT '[]')"
+        )
+        changes = [
+            ("c-team", "2026-12-19T10:00:00Z", [{"op": "team.upsert", "id": "tm1"}], "创建团队"),
+            ("c-member", "2026-12-19T11:00:00Z", [{"op": "team.member.upsert", "id": "u1@tm1"}], "加成员"),
+            ("c-project", "2026-12-19T12:00:00Z", [{"op": "project.upsert", "id": "p1"}], "建项目"),
+            ("c-user", "2026-12-19T13:00:00Z", [{"op": "user.upsert", "id": "u1"}], "建用户"),
+            ("c-other", "2026-12-19T14:00:00Z", [{"op": "team.upsert", "id": "other"}], "别的"),
+        ]
+        for change_id, ts, items, reason in changes:
+            conn.execute(
+                "INSERT INTO admin_changes (change_id, ts, actor, reason, result, ops_json, category, changes_json) "
+                "VALUES (?,?, 'root', ?, 'applied', ?, 'permission', ?)",
+                (change_id, ts, reason, json.dumps(items), json.dumps(items)),
+            )
+        conn.commit()
+        conn.close()
+        conn = sqlite3.connect(self.usage)
+        conn.executescript(
+            """
+            CREATE TABLE usage_events (
+                request_id TEXT, ts TEXT, user_id TEXT, team_id TEXT, project_id TEXT,
+                model TEXT, status_code INTEGER, tokens_in INTEGER, tokens_out INTEGER, virtual_key_id TEXT
+            );
+            INSERT INTO usage_events VALUES ('r-user','2026-12-20T01:00:00Z','u1',NULL,NULL,'m-alpha',200,5,2,'k1');
+            INSERT INTO usage_events VALUES ('r-team','2026-12-20T02:00:00Z',NULL,'tm1',NULL,'m-alpha',200,3,1,'k1');
+            INSERT INTO usage_events VALUES ('r-project','2026-12-20T03:00:00Z',NULL,NULL,'p1','m-alpha',200,4,2,'k1');
+            """
+        )
+        conn.commit()
+        conn.close()
         self.ctx = {"account_id": "acc-1", "login_name": "root", "display_name": "Root",
                     "kind": "internal", "session_id": "sess-1", "must_change_password": False}
         self.patches = [
             mock.patch.object(main, "KEYS_DB", str(self.keys)),
+            mock.patch.object(main, "ADMIN_DB", str(self.admin)),
+            mock.patch.object(main, "REGISTRY_DB", str(self.registry)),
+            mock.patch.object(main, "USAGE_DB", str(self.usage)),
             mock.patch.object(main, "_session", side_effect=lambda request: self.ctx),
             mock.patch.object(main, "_role_of", side_effect=lambda account_id=None: "platform_admin"),
         ]
@@ -162,6 +219,13 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
         for key in body["keys"]:
             self.assertNotIn("key_hash", key)
         self.assertEqual((await self.client.get("/api/users/nope")).status_code, 404)
+        timeline = body["timeline"]
+        self.assertIn("auth", {item["source"] for item in timeline})
+        self.assertIn("usage", {item["source"] for item in timeline})
+        change_ids = {item.get("change_id") for item in timeline if item["source"] == "change"}
+        self.assertIn("c-member", change_ids)
+        self.assertIn("c-user", change_ids)
+        self.assertNotIn("c-other", change_ids)
 
     async def test_teams_list_and_detail(self):
         response = await self.client.get("/api/teams")
@@ -185,6 +249,11 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([p["id"] for p in body["projects"]], ["p1"])
         self.assertEqual([k["id"] for k in body["keys"]], ["k1", "k2", "k5"])
         self.assertEqual((await self.client.get("/api/teams/nope")).status_code, 404)
+        team_changes = {
+            item.get("change_id") for item in body["timeline"] if item["source"] == "change"
+        }
+        self.assertEqual(team_changes, {"c-team", "c-member"})
+        self.assertIn("usage", {item["source"] for item in body["timeline"]})
 
     async def test_projects_list_and_detail(self):
         response = await self.client.get("/api/projects")
@@ -204,6 +273,11 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["project"]["team_name"], "团队一")
         self.assertEqual([k["id"] for k in body["keys"]], ["k1"])
         self.assertEqual((await self.client.get("/api/projects/nope")).status_code, 404)
+        project_changes = {
+            item.get("change_id") for item in body["timeline"] if item["source"] == "change"
+        }
+        self.assertEqual(project_changes, {"c-project"})
+        self.assertIn("usage", {item["source"] for item in body["timeline"]})
 
     async def test_keys_ownership_fields_and_filters(self):
         response = await self.client.get("/api/keys")

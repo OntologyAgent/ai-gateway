@@ -1,0 +1,537 @@
+use super::org_write_tests::{change, registry_pool};
+use super::*;
+
+async fn keys_pool(with_model_tables: bool) -> SqlitePool {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("memory sqlite");
+    let mut ddls = vec![
+        "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL)",
+        "CREATE TABLE subjects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL, enabled INTEGER NOT NULL)",
+        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL)",
+        "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, login_name TEXT, display_name TEXT, enabled INTEGER NOT NULL, status TEXT NOT NULL)",
+        "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id))",
+    ];
+    if with_model_tables {
+        ddls.push("CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL)");
+        ddls.push("CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (team_id, user_id))");
+        ddls.push("CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL)");
+    }
+    for ddl in ddls {
+        sqlx::query(ddl).execute(&pool).await.unwrap();
+    }
+    pool
+}
+
+async fn seed_org(pool: &SqlitePool, id: &str, tenant: &str, enabled: bool) {
+    sqlx::query(
+        "INSERT INTO organizations (id, tenant_id, kind, enabled) VALUES (?1, ?2, 'internal', ?3)",
+    )
+    .bind(id)
+    .bind(tenant)
+    .bind(i64::from(enabled))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn seed_user(pool: &SqlitePool, id: &str, tenant: &str) {
+    sqlx::query(
+        "INSERT INTO users (id, tenant_id, kind, enabled, status) VALUES (?1, ?2, 'internal', 1, 'active')",
+    )
+    .bind(id)
+    .bind(tenant)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn seed_org_member(pool: &SqlitePool, user_id: &str, org_id: &str, enabled: bool) {
+    sqlx::query(
+        "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES (?1, ?2, 'org_member', ?3)",
+    )
+    .bind(user_id)
+    .bind(org_id)
+    .bind(i64::from(enabled))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+fn team(id: &str, org_id: Option<&str>, name: Option<&str>, enabled: bool) -> Op {
+    Op::TeamUpsert {
+        id: id.into(),
+        tenant_id: "t1".into(),
+        organization_id: org_id.map(Into::into),
+        name: name.map(Into::into),
+        team_alias: None,
+        description: None,
+        enabled,
+    }
+}
+
+fn team_member(team_id: &str, user_id: &str, role: &str, enabled: bool) -> Op {
+    Op::TeamMemberUpsert {
+        team_id: team_id.into(),
+        user_id: user_id.into(),
+        role: role.into(),
+        enabled,
+    }
+}
+
+fn project(id: &str, team_id: &str, name: Option<&str>, enabled: bool) -> Op {
+    Op::ProjectUpsert {
+        id: id.into(),
+        tenant_id: "t1".into(),
+        team_id: team_id.into(),
+        project_alias: None,
+        name: name.map(Into::into),
+        description: None,
+        enabled,
+    }
+}
+
+async fn team_row(
+    pool: &SqlitePool,
+    id: &str,
+) -> Option<(String, Option<String>, Option<String>, bool)> {
+    let row =
+        sqlx::query("SELECT tenant_id, organization_id, name, enabled FROM teams WHERE id = ?1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .unwrap()?;
+    Some((
+        row.get("tenant_id"),
+        row.get("organization_id"),
+        row.get("name"),
+        row.get::<i64, _>("enabled") != 0,
+    ))
+}
+
+async fn team_member_row(
+    pool: &SqlitePool,
+    team_id: &str,
+    user_id: &str,
+) -> Option<(String, bool)> {
+    let row = sqlx::query(
+        "SELECT role, enabled FROM team_memberships WHERE team_id = ?1 AND user_id = ?2",
+    )
+    .bind(team_id)
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .unwrap()?;
+    Some((row.get("role"), row.get::<i64, _>("enabled") != 0))
+}
+
+async fn project_row(
+    pool: &SqlitePool,
+    id: &str,
+) -> Option<(String, String, Option<String>, bool)> {
+    let row = sqlx::query("SELECT tenant_id, team_id, name, enabled FROM projects WHERE id = ?1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .unwrap()?;
+    Some((
+        row.get("tenant_id"),
+        row.get("team_id"),
+        row.get("name"),
+        row.get::<i64, _>("enabled") != 0,
+    ))
+}
+
+#[tokio::test]
+async fn team_upsert_lands_moves_and_checks_org_tenant() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(true).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    assert!(display.teams && display.team_memberships && display.projects);
+    seed_org(&keys, "org-a", "t1", true).await;
+    seed_org(&keys, "org-b", "t2", true).await;
+    seed_org(&keys, "org-off", "t1", false).await;
+
+    // 独立团队（不挂组织）允许
+    let independent = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_team_1",
+            vec![team("tm-free", None, Some("自由团队"), true)],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(independent.ok, "{:?}", independent.errors);
+    assert!(!independent.reload_required);
+    assert_eq!(
+        team_row(&keys, "tm-free").await,
+        Some(("t1".into(), None, Some("自由团队".into()), true))
+    );
+
+    // 挂到组织
+    let attached = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_team_2",
+            vec![team("tm-a", Some("org-a"), Some("研发团队"), true)],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(attached.ok, "{:?}", attached.errors);
+    assert_eq!(
+        team_row(&keys, "tm-a").await,
+        Some((
+            "t1".into(),
+            Some("org-a".into()),
+            Some("研发团队".into()),
+            true
+        ))
+    );
+
+    for (change_id, org_id, expected) in [
+        ("c_team_3", "nope", "所属组织不存在"),
+        ("c_team_4", "org-b", "必须在同一个租户"),
+        ("c_team_5", "org-off", "所属组织已停用"),
+    ] {
+        let report = apply_keys(
+            &registry,
+            &keys,
+            &change(change_id, vec![team("tm-x", Some(org_id), None, true)]),
+            display,
+        )
+        .await
+        .unwrap();
+        assert!(!report.ok, "{change_id} 应被拒绝");
+        assert!(
+            report.errors.iter().any(|e| e.contains(expected)),
+            "{change_id}: {:?}",
+            report.errors
+        );
+    }
+    assert!(team_row(&keys, "tm-x").await.is_none());
+
+    let mut retenant = team("tm-a", Some("org-a"), None, true);
+    if let Op::TeamUpsert { tenant_id, .. } = &mut retenant {
+        *tenant_id = "t2".into();
+    }
+    let report = apply_keys(
+        &registry,
+        &keys,
+        &change("c_team_6", vec![retenant]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(!report.ok);
+    assert!(report
+        .errors
+        .iter()
+        .any(|e| e.contains("团队所属租户建好后不可修改")));
+}
+
+#[tokio::test]
+async fn team_disable_and_enable_toggle_the_flag() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(true).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    apply_keys(
+        &registry,
+        &keys,
+        &change("c_team_7", vec![team("tm1", None, None, true)]),
+        display,
+    )
+    .await
+    .unwrap();
+
+    let disabled = apply_keys(
+        &registry,
+        &keys,
+        &change("c_team_8", vec![Op::TeamDisable { id: "tm1".into() }]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(disabled.ok, "{:?}", disabled.errors);
+    assert_eq!(team_row(&keys, "tm1").await.unwrap().3, false);
+
+    let enabled = apply_keys(
+        &registry,
+        &keys,
+        &change("c_team_9", vec![Op::TeamEnable { id: "tm1".into() }]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(enabled.ok, "{:?}", enabled.errors);
+    assert_eq!(team_row(&keys, "tm1").await.unwrap().3, true);
+
+    let missing = apply_keys(
+        &registry,
+        &keys,
+        &change("c_team_10", vec![Op::TeamDisable { id: "nope".into() }]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(!missing.ok);
+    assert!(missing.errors.iter().any(|e| e.contains("团队不存在")));
+}
+
+#[tokio::test]
+async fn team_member_checks_org_membership_and_protects_last_admin() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(true).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    seed_org(&keys, "org-a", "t1", true).await;
+    for (id, tenant) in [("u1", "t1"), ("u2", "t1"), ("u3", "t1"), ("u-other", "t2")] {
+        seed_user(&keys, id, tenant).await;
+    }
+    seed_org_member(&keys, "u1", "org-a", true).await;
+    seed_org_member(&keys, "u2", "org-a", true).await;
+    seed_org_member(&keys, "u3", "org-a", false).await;
+    apply_keys(
+        &registry,
+        &keys,
+        &change("c_tm_1", vec![team("tm-a", Some("org-a"), None, true)]),
+        display,
+    )
+    .await
+    .unwrap();
+
+    // 停用的组织成员关系与跨租户用户都不能加入团队
+    for (change_id, user_id, expected) in [
+        ("c_tm_2", "u3", "成员关系已停用"),
+        ("c_tm_3", "u-other", "必须在同一个租户"),
+    ] {
+        let report = apply_keys(
+            &registry,
+            &keys,
+            &change(change_id, vec![team_member("tm-a", user_id, "user", true)]),
+            display,
+        )
+        .await
+        .unwrap();
+        assert!(!report.ok, "{change_id}");
+        assert!(
+            report.errors.iter().any(|e| e.contains(expected)),
+            "{change_id}: {:?}",
+            report.errors
+        );
+    }
+    let missing = apply_keys(
+        &registry,
+        &keys,
+        &change("c_tm_4", vec![team_member("nope", "u1", "user", true)]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(!missing.ok);
+    assert!(missing.errors.iter().any(|e| e.contains("团队不存在")));
+
+    for (change_id, op) in [
+        ("c_tm_5", team_member("tm-a", "u1", "admin", true)),
+        ("c_tm_6", team_member("tm-a", "u2", "user", true)),
+    ] {
+        let report = apply_keys(&registry, &keys, &change(change_id, vec![op]), display)
+            .await
+            .unwrap();
+        assert!(report.ok, "{:?}", report.errors);
+    }
+    assert_eq!(
+        team_member_row(&keys, "tm-a", "u1").await,
+        Some(("admin".into(), true))
+    );
+
+    // 最后一个启用管理员不能被移除、降级、停用
+    for (change_id, op) in [
+        (
+            "c_tm_7",
+            Op::TeamMemberRemove {
+                team_id: "tm-a".into(),
+                user_id: "u1".into(),
+            },
+        ),
+        ("c_tm_8", team_member("tm-a", "u1", "user", true)),
+        ("c_tm_9", team_member("tm-a", "u1", "admin", false)),
+    ] {
+        let report = apply_keys(&registry, &keys, &change(change_id, vec![op]), display)
+            .await
+            .unwrap();
+        assert!(!report.ok, "{change_id}");
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|e| e.contains("至少保留一个启用中的团队管理员")),
+            "{change_id}: {:?}",
+            report.errors
+        );
+    }
+    let promoted = apply_keys(
+        &registry,
+        &keys,
+        &change("c_tm_10", vec![team_member("tm-a", "u2", "admin", true)]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(promoted.ok, "{:?}", promoted.errors);
+    let demoted = apply_keys(
+        &registry,
+        &keys,
+        &change("c_tm_11", vec![team_member("tm-a", "u1", "user", true)]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(demoted.ok, "{:?}", demoted.errors);
+
+    // 独立团队（不挂组织）不要求组织成员关系
+    let free_team = apply_keys(
+        &registry,
+        &keys,
+        &change("c_tm_12", vec![team("tm-free", None, None, true)]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(free_team.ok, "{:?}", free_team.errors);
+    let no_org = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_tm_13",
+            vec![team_member("tm-free", "u-other", "admin", true)],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(!no_org.ok, "跨租户仍拒绝");
+    let free = apply_keys(
+        &registry,
+        &keys,
+        &change("c_tm_14", vec![team_member("tm-free", "u3", "user", true)]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(free.ok, "{:?}", free.errors);
+}
+
+#[tokio::test]
+async fn project_upsert_requires_a_valid_team_and_disable_works() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(true).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    seed_org(&keys, "org-a", "t1", true).await;
+    seed_user(&keys, "u1", "t1").await;
+    for (change_id, op) in [
+        ("c_pj_team_1", team("tm-a", Some("org-a"), None, true)),
+        ("c_pj_team_2", team("tm-off", None, None, false)),
+        ("c_pj_team_3", team("tm-t2", None, None, true)),
+    ] {
+        let report = apply_keys(&registry, &keys, &change(change_id, vec![op]), display)
+            .await
+            .unwrap();
+        assert!(report.ok, "{:?}", report.errors);
+    }
+    sqlx::query("UPDATE teams SET tenant_id = 't2' WHERE id = 'tm-t2'")
+        .execute(&keys)
+        .await
+        .unwrap();
+
+    let created = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_pj_1",
+            vec![project("p1", "tm-a", Some("结算项目"), true)],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(created.ok, "{:?}", created.errors);
+    assert_eq!(
+        project_row(&keys, "p1").await,
+        Some(("t1".into(), "tm-a".into(), Some("结算项目".into()), true))
+    );
+
+    for (change_id, team_id, expected) in [
+        ("c_pj_2", "nope", "所属团队不存在"),
+        ("c_pj_3", "tm-t2", "必须在同一个租户"),
+        ("c_pj_4", "tm-off", "所属团队已停用"),
+    ] {
+        let report = apply_keys(
+            &registry,
+            &keys,
+            &change(change_id, vec![project("p2", team_id, None, true)]),
+            display,
+        )
+        .await
+        .unwrap();
+        assert!(!report.ok, "{change_id}");
+        assert!(
+            report.errors.iter().any(|e| e.contains(expected)),
+            "{change_id}: {:?}",
+            report.errors
+        );
+    }
+    assert!(project_row(&keys, "p2").await.is_none());
+
+    let disabled = apply_keys(
+        &registry,
+        &keys,
+        &change("c_pj_5", vec![Op::ProjectDisable { id: "p1".into() }]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(disabled.ok, "{:?}", disabled.errors);
+    assert_eq!(project_row(&keys, "p1").await.unwrap().3, false);
+
+    let missing = apply_keys(
+        &registry,
+        &keys,
+        &change("c_pj_6", vec![Op::ProjectDisable { id: "nope".into() }]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(!missing.ok);
+    assert!(missing.errors.iter().any(|e| e.contains("项目不存在")));
+}
+
+#[tokio::test]
+async fn old_keys_store_without_team_and_project_tables_is_refused() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(false).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    for (change_id, op, expected) in [
+        ("c_team_old", team("tm1", None, None, true), "缺少团队表"),
+        (
+            "c_tm_old",
+            team_member("tm1", "u1", "user", true),
+            "缺少团队成员表",
+        ),
+        ("c_pj_old", project("p1", "tm1", None, true), "缺少项目表"),
+    ] {
+        let report = apply_keys(&registry, &keys, &change(change_id, vec![op]), display)
+            .await
+            .unwrap();
+        assert!(!report.ok, "{change_id}");
+        let message = report.errors.join("；");
+        assert!(message.contains(expected), "{change_id}: {message}");
+        assert!(message.contains("admin migrate --keys"), "{message}");
+    }
+}

@@ -66,6 +66,9 @@ mod setting_tests;
 #[path = "tests/subject_write_tests.rs"]
 mod subject_write_tests;
 #[cfg(test)]
+#[path = "tests/team_project_write_tests.rs"]
+mod team_project_write_tests;
+#[cfg(test)]
 #[path = "tests/tests.rs"]
 mod tests;
 #[cfg(test)]

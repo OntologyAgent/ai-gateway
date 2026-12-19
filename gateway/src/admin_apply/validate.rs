@@ -451,6 +451,139 @@ pub(super) fn validate_org_member(op: &Op) -> Vec<String> {
     errors
 }
 
+/// 团队（keys v7）：编号/租户/可选组织/展示字段的形状。
+pub(super) fn validate_team(op: &Op) -> Vec<String> {
+    let mut errors = Vec::new();
+    let Op::TeamUpsert {
+        id,
+        tenant_id,
+        organization_id,
+        name,
+        team_alias,
+        description,
+        ..
+    } = op
+    else {
+        return errors;
+    };
+    if !valid_id(id) {
+        errors.push(format!("团队 id 非法（只允许小写字母、数字、- _）：{id}"));
+    }
+    if !valid_tenant_id(tenant_id) {
+        errors.push(format!(
+            "tenant_id 非法（非空、不超过 64 字节、不含空白字符）：{tenant_id}"
+        ));
+    }
+    if let Some(org_id) = organization_id {
+        if !valid_id(org_id) {
+            errors.push(format!(
+                "所属组织 id 非法（只允许小写字母、数字、- _）：{org_id}"
+            ));
+        }
+    }
+    if let Some(error) = display_name_error(name.as_deref(), "团队展示名") {
+        errors.push(error);
+    }
+    if let Some(error) = display_name_error(team_alias.as_deref(), "团队别名") {
+        errors.push(error);
+    }
+    if let Some(value) = description {
+        if value.chars().count() > 512 {
+            errors.push("团队简介最长 512 字".into());
+        }
+        if value.chars().any(char::is_control) {
+            errors.push("团队简介里不能有控制字符".into());
+        }
+    }
+    errors
+}
+
+/// 团队成员关系（keys v7）：两边编号与角色枚举。
+pub(super) fn validate_team_member(op: &Op) -> Vec<String> {
+    let mut errors = Vec::new();
+    match op {
+        Op::TeamMemberUpsert {
+            team_id,
+            user_id,
+            role,
+            ..
+        } => {
+            if !valid_id(team_id) {
+                errors.push(format!(
+                    "团队 id 非法（只允许小写字母、数字、- _）：{team_id}"
+                ));
+            }
+            if !valid_id(user_id) {
+                errors.push(format!(
+                    "用户 id 非法（只允许小写字母、数字、- _）：{user_id}"
+                ));
+            }
+            if !TEAM_MEMBER_ROLES.contains(&role.as_str()) {
+                errors.push(format!("团队角色非法：{role}（只能是 admin / user）"));
+            }
+        }
+        Op::TeamMemberRemove { team_id, user_id } => {
+            if !valid_id(team_id) {
+                errors.push(format!(
+                    "团队 id 非法（只允许小写字母、数字、- _）：{team_id}"
+                ));
+            }
+            if !valid_id(user_id) {
+                errors.push(format!(
+                    "用户 id 非法（只允许小写字母、数字、- _）：{user_id}"
+                ));
+            }
+        }
+        _ => {}
+    }
+    errors
+}
+
+/// 项目（keys v7）：新建/修改必填团队；展示字段形状。
+pub(super) fn validate_project(op: &Op) -> Vec<String> {
+    let mut errors = Vec::new();
+    let Op::ProjectUpsert {
+        id,
+        tenant_id,
+        team_id,
+        project_alias,
+        name,
+        description,
+        ..
+    } = op
+    else {
+        return errors;
+    };
+    if !valid_id(id) {
+        errors.push(format!("项目 id 非法（只允许小写字母、数字、- _）：{id}"));
+    }
+    if !valid_tenant_id(tenant_id) {
+        errors.push(format!(
+            "tenant_id 非法（非空、不超过 64 字节、不含空白字符）：{tenant_id}"
+        ));
+    }
+    if !valid_id(team_id) {
+        errors.push(format!(
+            "所属团队 id 必填且合法（只允许小写字母、数字、- _）：{team_id}"
+        ));
+    }
+    if let Some(error) = display_name_error(name.as_deref(), "项目展示名") {
+        errors.push(error);
+    }
+    if let Some(error) = display_name_error(project_alias.as_deref(), "项目别名") {
+        errors.push(error);
+    }
+    if let Some(value) = description {
+        if value.chars().count() > 512 {
+            errors.push("项目简介最长 512 字".into());
+        }
+        if value.chars().any(char::is_control) {
+            errors.push("项目简介里不能有控制字符".into());
+        }
+    }
+    errors
+}
+
 /// 归属字典条目（M1.4）：kind 枚举、id 与请求路径归属值同形、租户与名称规则。
 pub(super) fn validate_dictionary(op: &Op) -> Vec<String> {
     let mut errors = Vec::new();
@@ -877,6 +1010,9 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
     errors.extend(validate_subject(op));
     errors.extend(validate_user(op));
     errors.extend(validate_org_member(op));
+    errors.extend(validate_team(op));
+    errors.extend(validate_team_member(op));
+    errors.extend(validate_project(op));
     errors.extend(validate_dictionary(op));
     errors.extend(validate_key(op));
     errors.extend(validate_setting(op, display.settings));
@@ -918,6 +1054,29 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
             "身份库缺少组织成员表或列不全（需要 organization_memberships：user_id / organization_id / user_role / enabled），先运行 admin migrate --keys <path> 补齐".into(),
         );
     }
+    if matches!(
+        op,
+        Op::TeamUpsert { .. } | Op::TeamDisable { .. } | Op::TeamEnable { .. }
+    ) && !display.teams
+    {
+        errors.push(
+            "身份库缺少团队表或列不全（需要 teams：id / tenant_id / organization_id / name / team_alias / description / enabled），先运行 admin migrate --keys <path> 补齐".into(),
+        );
+    }
+    if matches!(
+        op,
+        Op::TeamMemberUpsert { .. } | Op::TeamMemberRemove { .. }
+    ) && !display.team_memberships
+    {
+        errors.push(
+            "身份库缺少团队成员表或列不全（需要 team_memberships：team_id / user_id / role / enabled），先运行 admin migrate --keys <path> 补齐".into(),
+        );
+    }
+    if matches!(op, Op::ProjectUpsert { .. } | Op::ProjectDisable { .. }) && !display.projects {
+        errors.push(
+            "身份库缺少项目表或列不全（需要 projects：id / tenant_id / team_id / project_alias / name / description / enabled），先运行 admin migrate --keys <path> 补齐".into(),
+        );
+    }
     if let Op::OrgUpsert {
         cost_center: Some(_),
         ..
@@ -936,6 +1095,9 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
         | Op::SubjectDisable { id }
         | Op::UserDisable { id }
         | Op::UserEnable { id }
+        | Op::TeamDisable { id }
+        | Op::TeamEnable { id }
+        | Op::ProjectDisable { id }
         | Op::KeyRevoke { id } => {
             if !valid_id(id) {
                 errors.push(format!("id 非法：{id}"));
@@ -1055,6 +1217,12 @@ pub(super) struct DisplayColumns {
     pub(super) users: bool,
     /// 身份库有没有 keys v7 的 organization_memberships 表（且核心列齐）。
     pub(super) org_memberships: bool,
+    /// 身份库有没有 keys v7 的 teams 表（且核心列齐）。
+    pub(super) teams: bool,
+    /// 身份库有没有 keys v7 的 team_memberships 表（且核心列齐）。
+    pub(super) team_memberships: bool,
+    /// 身份库有没有 keys v7 的 projects 表（且核心列齐）。
+    pub(super) projects: bool,
     /// 身份库的 subjects 有没有展示名列。
     pub(super) subject_name: bool,
     /// 身份库的 virtual_keys 上签发用得到的可选列。
@@ -1124,6 +1292,10 @@ impl DisplayColumns {
                 &ORG_MEMBERSHIP_COLUMNS,
             )
             .await,
+            teams: Self::has_all(pool, "teams", &TEAM_COLUMNS).await,
+            team_memberships: Self::has_all(pool, "team_memberships", &TEAM_MEMBERSHIP_COLUMNS)
+                .await,
+            projects: Self::has_all(pool, "projects", &PROJECT_COLUMNS).await,
             subject_name: Self::has_all(pool, "subjects", &SUBJECT_DISPLAY_COLUMNS).await,
             key: Self::detect_key_columns(pool).await,
             ..Self::default()

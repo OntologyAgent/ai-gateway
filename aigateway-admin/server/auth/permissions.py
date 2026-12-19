@@ -154,6 +154,8 @@ OP_PREFIX_ACTIONS: tuple[tuple[str, str], ...] = (
     ("org.", "identity.write"),
     ("subject.", "identity.write"),
     ("user.", "identity.write"),
+    ("team.", "identity.write"),
+    ("project.", "identity.write"),
     ("dictionary.", "identity.write"),
     ("key.", "key.write"),
     ("price.", "price.write"),

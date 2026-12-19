@@ -441,6 +441,289 @@ pub(super) async fn plan_with(
                     after: None,
                 });
             }
+            Op::TeamUpsert {
+                id,
+                tenant_id,
+                organization_id,
+                name,
+                team_alias,
+                description,
+                enabled,
+            } => {
+                let before = if display.teams {
+                    existing_team(pool, id).await?
+                } else {
+                    None
+                };
+                if let Some(before) = &before {
+                    if before.tenant_id != *tenant_id {
+                        report.errors.push(format!(
+                            "团队所属租户建好后不可修改（{id} 现在是 {}，不能改成 {tenant_id}）",
+                            before.tenant_id
+                        ));
+                    }
+                }
+                if display.teams {
+                    if let Some(org_id) = organization_id {
+                        match org_tenant_and_enabled(pool, org_id).await? {
+                            None => report.errors.push(format!("所属组织不存在：{org_id}")),
+                            Some((org_tenant, org_enabled)) => {
+                                if org_tenant != *tenant_id {
+                                    report.errors.push(format!(
+                                        "团队与所属组织必须在同一个租户（组织 {org_id} 属于租户 {org_tenant}，团队属于 {tenant_id}）"
+                                    ));
+                                }
+                                let newly_attached = before.as_ref().is_none_or(|row| {
+                                    row.organization_id.as_deref() != Some(org_id.as_str())
+                                });
+                                if newly_attached && !org_enabled {
+                                    report.errors.push(format!(
+                                        "所属组织已停用，不能把团队挂到它下面：{org_id}（先启用组织再来）"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                report.changes.push(Change {
+                    op: "team.upsert".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: to_value(&TeamRow {
+                        id: id.clone(),
+                        tenant_id: tenant_id.clone(),
+                        organization_id: organization_id.clone(),
+                        name: name.clone(),
+                        team_alias: team_alias.clone(),
+                        description: description.clone(),
+                        enabled: *enabled,
+                    }),
+                });
+            }
+            Op::TeamDisable { id } => {
+                let before = if display.teams {
+                    existing_team(pool, id).await?
+                } else {
+                    None
+                };
+                if before.is_none() {
+                    report.errors.push(format!("团队不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.enabled = false;
+                    row
+                });
+                report.changes.push(Change {
+                    op: "team.disable".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
+            Op::TeamEnable { id } => {
+                let before = if display.teams {
+                    existing_team(pool, id).await?
+                } else {
+                    None
+                };
+                if before.is_none() {
+                    report.errors.push(format!("团队不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.enabled = true;
+                    row
+                });
+                report.changes.push(Change {
+                    op: "team.enable".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
+            Op::TeamMemberUpsert {
+                team_id,
+                user_id,
+                role,
+                enabled,
+            } => {
+                let before = if display.team_memberships {
+                    existing_team_member(pool, team_id, user_id).await?
+                } else {
+                    None
+                };
+                if display.team_memberships && display.teams && display.users {
+                    let mut conn = pool.acquire().await?;
+                    let team = team_tenant_org_enabled(&mut *conn, team_id).await?;
+                    let user = existing_user(&mut *conn, user_id).await?;
+                    match (&team, &user) {
+                        (None, _) => report.errors.push(format!("团队不存在：{team_id}")),
+                        (_, None) => report.errors.push(format!("用户不存在：{user_id}")),
+                        (Some((team_tenant, team_org, _)), Some(user)) => {
+                            if user.tenant_id != *team_tenant {
+                                report.errors.push(format!(
+                                    "团队成员的用户与团队必须在同一个租户（用户 {user_id} 属于 {}，团队 {team_id} 属于 {team_tenant}）",
+                                    user.tenant_id
+                                ));
+                            }
+                            if let Some(org_id) = team_org {
+                                if !display.org_memberships {
+                                    report.errors.push(
+                                        "身份库缺少组织成员表，无法校验团队成员是否属于团队所属组织；先运行 admin migrate --keys <path> 补齐".into(),
+                                    );
+                                } else {
+                                    match existing_org_member(&mut *conn, user_id, org_id).await? {
+                                        Some(member) if member.enabled => {}
+                                        Some(_) => report.errors.push(format!(
+                                            "用户 {user_id} 在团队所属组织 {org_id} 的成员关系已停用，不能加入该团队"
+                                        )),
+                                        None => report.errors.push(format!(
+                                            "用户 {user_id} 还不是团队所属组织 {org_id} 的成员，不能加入该团队（先加入组织）"
+                                        )),
+                                    }
+                                }
+                            }
+                            let stays_enabled_admin = *enabled && role == "admin";
+                            if let Some(error) = removed_last_team_admin_error(
+                                &mut conn,
+                                before.as_ref(),
+                                team_id,
+                                user_id,
+                                stays_enabled_admin,
+                            )
+                            .await?
+                            {
+                                report.errors.push(error);
+                            }
+                        }
+                    }
+                }
+                report.changes.push(Change {
+                    op: "team.member.upsert".into(),
+                    id: format!("{user_id}@{team_id}"),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: to_value(&TeamMemberRow {
+                        team_id: team_id.clone(),
+                        user_id: user_id.clone(),
+                        role: role.clone(),
+                        enabled: *enabled,
+                    }),
+                });
+            }
+            Op::TeamMemberRemove { team_id, user_id } => {
+                let before = if display.team_memberships {
+                    existing_team_member(pool, team_id, user_id).await?
+                } else {
+                    None
+                };
+                if before.is_none() {
+                    report
+                        .errors
+                        .push(format!("团队成员关系不存在：{user_id}@{team_id}"));
+                }
+                if display.team_memberships {
+                    let mut conn = pool.acquire().await?;
+                    if let Some(error) = removed_last_team_admin_error(
+                        &mut conn,
+                        before.as_ref(),
+                        team_id,
+                        user_id,
+                        false,
+                    )
+                    .await?
+                    {
+                        report.errors.push(error);
+                    }
+                }
+                report.changes.push(Change {
+                    op: "team.member.remove".into(),
+                    id: format!("{user_id}@{team_id}"),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: None,
+                });
+            }
+            Op::ProjectUpsert {
+                id,
+                tenant_id,
+                team_id,
+                project_alias,
+                name,
+                description,
+                enabled,
+            } => {
+                let before = if display.projects {
+                    existing_project(pool, id).await?
+                } else {
+                    None
+                };
+                if let Some(before) = &before {
+                    if before.tenant_id != *tenant_id {
+                        report.errors.push(format!(
+                            "项目所属租户建好后不可修改（{id} 现在是 {}，不能改成 {tenant_id}）",
+                            before.tenant_id
+                        ));
+                    }
+                }
+                if display.projects && display.teams {
+                    match team_tenant_org_enabled(pool, team_id).await? {
+                        None => report.errors.push(format!("所属团队不存在：{team_id}")),
+                        Some((team_tenant, _, team_enabled)) => {
+                            if team_tenant != *tenant_id {
+                                report.errors.push(format!(
+                                    "项目与所属团队必须在同一个租户（团队 {team_id} 属于租户 {team_tenant}，项目属于 {tenant_id}）"
+                                ));
+                            }
+                            let newly_attached =
+                                before.as_ref().is_none_or(|row| row.team_id != *team_id);
+                            if newly_attached && !team_enabled {
+                                report.errors.push(format!(
+                                    "所属团队已停用，不能把项目挂到它下面：{team_id}（先启用团队再来）"
+                                ));
+                            }
+                        }
+                    }
+                }
+                report.changes.push(Change {
+                    op: "project.upsert".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: to_value(&ProjectRow {
+                        id: id.clone(),
+                        tenant_id: tenant_id.clone(),
+                        team_id: team_id.clone(),
+                        project_alias: project_alias.clone(),
+                        name: name.clone(),
+                        description: description.clone(),
+                        enabled: *enabled,
+                    }),
+                });
+            }
+            Op::ProjectDisable { id } => {
+                let before = if display.projects {
+                    existing_project(pool, id).await?
+                } else {
+                    None
+                };
+                if before.is_none() {
+                    report.errors.push(format!("项目不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.enabled = false;
+                    row
+                });
+                report.changes.push(Change {
+                    op: "project.disable".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
             Op::DictionaryUpsert {
                 kind,
                 id,
@@ -742,6 +1025,8 @@ pub(super) fn snapshot_view(
         || op.starts_with("org.")
         || op.starts_with("subject.")
         || op.starts_with("user.")
+        || op.starts_with("team.")
+        || op.starts_with("project.")
         || op.starts_with("dictionary.")
         || op.starts_with("key.")
     {

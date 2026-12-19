@@ -129,6 +129,42 @@ pub(super) const ORG_MEMBER_UPSERT_SQL: &str = "INSERT INTO organization_members
 pub(super) const ORG_MEMBER_REMOVE_SQL: &str =
     "DELETE FROM organization_memberships WHERE user_id = ?1 AND organization_id = ?2";
 
+/// 团队（keys v7 `teams`）。`organization_id` 可空（独立团队）。
+pub(super) const TEAM_COLUMNS: [&str; 7] = [
+    "id",
+    "tenant_id",
+    "organization_id",
+    "name",
+    "team_alias",
+    "description",
+    "enabled",
+];
+pub(super) const TEAM_UPSERT_SQL: &str = "INSERT INTO teams (id, tenant_id, organization_id, name, team_alias, description, enabled) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET organization_id=excluded.organization_id, name=excluded.name, team_alias=excluded.team_alias, description=excluded.description, enabled=excluded.enabled WHERE teams.tenant_id = excluded.tenant_id";
+pub(super) const TEAM_SELECT_SQL: &str = "SELECT id, tenant_id, organization_id, name, team_alias, description, enabled FROM teams WHERE id = ?1";
+pub(super) const TEAM_DISABLE_SQL: &str = "UPDATE teams SET enabled = 0 WHERE id = ?1";
+pub(super) const TEAM_ENABLE_SQL: &str = "UPDATE teams SET enabled = 1 WHERE id = ?1";
+
+/// 团队成员关系（keys v7 `team_memberships`）。
+pub(super) const TEAM_MEMBERSHIP_COLUMNS: [&str; 4] = ["team_id", "user_id", "role", "enabled"];
+pub(super) const TEAM_MEMBER_ROLES: [&str; 2] = ["admin", "user"];
+pub(super) const TEAM_MEMBER_UPSERT_SQL: &str = "INSERT INTO team_memberships (team_id, user_id, role, enabled) VALUES (?1,?2,?3,?4) ON CONFLICT(team_id, user_id) DO UPDATE SET role=excluded.role, enabled=excluded.enabled";
+pub(super) const TEAM_MEMBER_REMOVE_SQL: &str =
+    "DELETE FROM team_memberships WHERE team_id = ?1 AND user_id = ?2";
+
+/// 项目（keys v7 `projects`）：新建必填 `team_id`。
+pub(super) const PROJECT_COLUMNS: [&str; 7] = [
+    "id",
+    "tenant_id",
+    "team_id",
+    "project_alias",
+    "name",
+    "description",
+    "enabled",
+];
+pub(super) const PROJECT_UPSERT_SQL: &str = "INSERT INTO projects (id, tenant_id, team_id, project_alias, name, description, enabled) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET team_id=excluded.team_id, project_alias=excluded.project_alias, name=excluded.name, description=excluded.description, enabled=excluded.enabled WHERE projects.tenant_id = excluded.tenant_id";
+pub(super) const PROJECT_SELECT_SQL: &str = "SELECT id, tenant_id, team_id, project_alias, name, description, enabled FROM projects WHERE id = ?1";
+pub(super) const PROJECT_DISABLE_SQL: &str = "UPDATE projects SET enabled = 0 WHERE id = ?1";
+
 /// 归属字典（M1.4）：项目 / 应用 / 工具三类共表，kind + id 为主键。放身份库，供密钥默认归属引用。
 pub(super) const DICTIONARY_KINDS: [&str; 3] = ["project", "application", "tool"];
 pub(super) const DICTIONARY_COLUMNS: [&str; 5] = ["kind", "id", "tenant_id", "name", "enabled"];
@@ -364,6 +400,55 @@ pub(super) enum Op {
         user_id: String,
         organization_id: String,
     },
+    /// 新建或修改团队（keys v7 teams）。`organization_id` 可空（独立团队）；挂组织时校验存在/同租户。
+    #[serde(rename = "team.upsert")]
+    TeamUpsert {
+        id: String,
+        tenant_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        organization_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team_alias: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(default = "default_true")]
+        enabled: bool,
+    },
+    #[serde(rename = "team.disable")]
+    TeamDisable { id: String },
+    #[serde(rename = "team.enable")]
+    TeamEnable { id: String },
+    /// 团队成员关系：admin = team_admin / user = team_member。
+    #[serde(rename = "team.member.upsert")]
+    TeamMemberUpsert {
+        team_id: String,
+        user_id: String,
+        #[serde(default = "default_team_role")]
+        role: String,
+        #[serde(default = "default_true")]
+        enabled: bool,
+    },
+    #[serde(rename = "team.member.remove")]
+    TeamMemberRemove { team_id: String, user_id: String },
+    /// 新建或修改项目：新建必填 `team_id`（团队不存在/停用拒绝）。
+    #[serde(rename = "project.upsert")]
+    ProjectUpsert {
+        id: String,
+        tenant_id: String,
+        team_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_alias: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(default = "default_true")]
+        enabled: bool,
+    },
+    #[serde(rename = "project.disable")]
+    ProjectDisable { id: String },
     /// 新建或修改归属字典条目（M1.4）：kind ∈ project / application / tool，kind + id 为主键。
     /// 撞上已有条目按修改处理，只改展示名与启用状态；租户建好后不可改。
     #[serde(rename = "dictionary.upsert")]
@@ -497,6 +582,10 @@ pub(super) fn default_org_member_role() -> String {
     "org_member".to_string()
 }
 
+pub(super) fn default_team_role() -> String {
+    "user".to_string()
+}
+
 pub(super) fn default_true() -> bool {
     true
 }
@@ -626,6 +715,46 @@ pub(super) struct OrgMemberRow {
     pub(super) user_id: String,
     pub(super) organization_id: String,
     pub(super) user_role: String,
+    pub(super) enabled: bool,
+}
+
+/// 团队行在报告里的样子。
+#[derive(Debug, Serialize, Clone)]
+pub(super) struct TeamRow {
+    pub(super) id: String,
+    pub(super) tenant_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) organization_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) team_alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) description: Option<String>,
+    pub(super) enabled: bool,
+}
+
+/// 团队成员关系在报告里的样子。
+#[derive(Debug, Serialize, Clone)]
+pub(super) struct TeamMemberRow {
+    pub(super) team_id: String,
+    pub(super) user_id: String,
+    pub(super) role: String,
+    pub(super) enabled: bool,
+}
+
+/// 项目行在报告里的样子。
+#[derive(Debug, Serialize, Clone)]
+pub(super) struct ProjectRow {
+    pub(super) id: String,
+    pub(super) tenant_id: String,
+    pub(super) team_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) project_alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) description: Option<String>,
     pub(super) enabled: bool,
 }
 
@@ -794,6 +923,13 @@ pub(super) fn is_principal_op(op: &Op) -> bool {
             | Op::UserEnable { .. }
             | Op::OrgMemberUpsert { .. }
             | Op::OrgMemberRemove { .. }
+            | Op::TeamUpsert { .. }
+            | Op::TeamDisable { .. }
+            | Op::TeamEnable { .. }
+            | Op::TeamMemberUpsert { .. }
+            | Op::TeamMemberRemove { .. }
+            | Op::ProjectUpsert { .. }
+            | Op::ProjectDisable { .. }
             | Op::DictionaryUpsert { .. }
             | Op::DictionaryDisable { .. }
     )

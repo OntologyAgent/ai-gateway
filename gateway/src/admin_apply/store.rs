@@ -312,6 +312,101 @@ where
     }))
 }
 
+/// 读一条团队行。
+pub(super) async fn existing_team<'a, E>(
+    executor: E,
+    id: &str,
+) -> Result<Option<TeamRow>, sqlx::Error>
+where
+    E: sqlx::Executor<'a, Database = sqlx::Sqlite>,
+{
+    let row = sqlx::query(TEAM_SELECT_SQL)
+        .bind(id)
+        .fetch_optional(executor)
+        .await?;
+    Ok(row.map(|r| TeamRow {
+        id: r.get("id"),
+        tenant_id: r.get("tenant_id"),
+        organization_id: text_column(&r, "organization_id"),
+        name: text_column(&r, "name"),
+        team_alias: text_column(&r, "team_alias"),
+        description: text_column(&r, "description"),
+        enabled: r.get::<i64, _>("enabled") != 0,
+    }))
+}
+
+/// 读一条团队成员关系。
+pub(super) async fn existing_team_member<'a, E>(
+    executor: E,
+    team_id: &str,
+    user_id: &str,
+) -> Result<Option<TeamMemberRow>, sqlx::Error>
+where
+    E: sqlx::Executor<'a, Database = sqlx::Sqlite>,
+{
+    let row = sqlx::query(
+        "SELECT team_id, user_id, role, enabled FROM team_memberships WHERE team_id = ?1 AND user_id = ?2",
+    )
+    .bind(team_id)
+    .bind(user_id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(row.map(|r| TeamMemberRow {
+        team_id: r.get("team_id"),
+        user_id: r.get("user_id"),
+        role: r.get("role"),
+        enabled: r.get::<i64, _>("enabled") != 0,
+    }))
+}
+
+/// 读一条项目行。
+pub(super) async fn existing_project<'a, E>(
+    executor: E,
+    id: &str,
+) -> Result<Option<ProjectRow>, sqlx::Error>
+where
+    E: sqlx::Executor<'a, Database = sqlx::Sqlite>,
+{
+    let row = sqlx::query(PROJECT_SELECT_SQL)
+        .bind(id)
+        .fetch_optional(executor)
+        .await?;
+    Ok(row.map(|r| ProjectRow {
+        id: r.get("id"),
+        tenant_id: r.get("tenant_id"),
+        team_id: r
+            .try_get::<Option<String>, _>("team_id")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+        project_alias: text_column(&r, "project_alias"),
+        name: text_column(&r, "name"),
+        description: text_column(&r, "description"),
+        enabled: r.get::<i64, _>("enabled") != 0,
+    }))
+}
+
+/// 团队的（租户, 所属组织, 是否启用）。没有这个团队就是 None。
+pub(super) async fn team_tenant_org_enabled<'a, E>(
+    executor: E,
+    team_id: &str,
+) -> Result<Option<(String, Option<String>, bool)>, sqlx::Error>
+where
+    E: sqlx::Executor<'a, Database = sqlx::Sqlite>,
+{
+    let row = sqlx::query("SELECT tenant_id, organization_id, enabled FROM teams WHERE id = ?1")
+        .bind(team_id)
+        .fetch_optional(executor)
+        .await?;
+    Ok(row.map(|r| {
+        (
+            r.get("tenant_id"),
+            text_column(&r, "organization_id"),
+            r.get::<i64, _>("enabled") != 0,
+        )
+    }))
+}
+
 /// 组织里除指定用户外还有多少个启用中的组织管理员。
 pub(super) async fn other_enabled_org_admins(
     conn: &mut sqlx::SqliteConnection,
@@ -343,6 +438,39 @@ pub(super) async fn removed_last_admin_error(
             return Ok(Some(format!(
                 "至少保留一个启用中的组织管理员：{organization_id}"
             )));
+        }
+    }
+    Ok(None)
+}
+
+/// 团队里除指定用户外还有多少个启用中的团队管理员。
+pub(super) async fn other_enabled_team_admins(
+    conn: &mut sqlx::SqliteConnection,
+    team_id: &str,
+    exclude_user_id: &str,
+) -> Result<i64, sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT COUNT(*) AS n FROM team_memberships WHERE team_id = ?1 AND role = 'admin' AND enabled = 1 AND user_id <> ?2",
+    )
+    .bind(team_id)
+    .bind(exclude_user_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(row.get("n"))
+}
+
+/// 团队成员变更的保护：每个团队至少保留一个启用中的团队管理员。
+pub(super) async fn removed_last_team_admin_error(
+    conn: &mut sqlx::SqliteConnection,
+    existing: Option<&TeamMemberRow>,
+    team_id: &str,
+    user_id: &str,
+    stays_enabled_admin: bool,
+) -> Result<Option<String>, sqlx::Error> {
+    let was_enabled_admin = existing.is_some_and(|member| member.enabled && member.role == "admin");
+    if was_enabled_admin && !stays_enabled_admin {
+        if other_enabled_team_admins(conn, team_id, user_id).await? == 0 {
+            return Ok(Some(format!("至少保留一个启用中的团队管理员：{team_id}")));
         }
     }
     Ok(None)

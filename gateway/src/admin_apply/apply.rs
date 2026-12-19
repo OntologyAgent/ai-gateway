@@ -366,6 +366,223 @@ pub(super) async fn apply_op(
                 .execute(&mut *conn)
                 .await?;
         }
+        Op::TeamUpsert {
+            id,
+            tenant_id,
+            organization_id,
+            name,
+            team_alias,
+            description,
+            enabled,
+        } => {
+            let before = existing_team(&mut *conn, id).await?;
+            if let Some(before) = &before {
+                if before.tenant_id != *tenant_id {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "{REJECTED_PREFIX}团队所属租户建好后不可修改：{id}"
+                    )));
+                }
+            }
+            if let Some(org_id) = organization_id {
+                let Some((org_tenant, org_enabled)) =
+                    org_tenant_and_enabled(&mut *conn, org_id).await?
+                else {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "{REJECTED_PREFIX}所属组织不存在：{org_id}"
+                    )));
+                };
+                if org_tenant != *tenant_id {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "{REJECTED_PREFIX}团队与所属组织必须在同一个租户：{id}@{org_id}"
+                    )));
+                }
+                let newly_attached = before
+                    .as_ref()
+                    .is_none_or(|row| row.organization_id.as_deref() != Some(org_id.as_str()));
+                if newly_attached && !org_enabled {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "{REJECTED_PREFIX}所属组织已停用，不能把团队挂到它下面：{org_id}"
+                    )));
+                }
+            }
+            let done = sqlx::query(TEAM_UPSERT_SQL)
+                .bind(id)
+                .bind(tenant_id)
+                .bind(organization_id.as_deref())
+                .bind(name.as_deref())
+                .bind(team_alias.as_deref())
+                .bind(description.as_deref())
+                .bind(if *enabled { 1_i64 } else { 0 })
+                .execute(&mut *conn)
+                .await?;
+            if done.rows_affected() == 0 {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}团队的所属租户与库里不一致：{id}（建好后不可修改）"
+                )));
+            }
+        }
+        Op::TeamDisable { id } => {
+            if existing_team(&mut *conn, id).await?.is_none() {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}团队不存在：{id}"
+                )));
+            }
+            sqlx::query(TEAM_DISABLE_SQL)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::TeamEnable { id } => {
+            if existing_team(&mut *conn, id).await?.is_none() {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}团队不存在：{id}"
+                )));
+            }
+            sqlx::query(TEAM_ENABLE_SQL)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::TeamMemberUpsert {
+            team_id,
+            user_id,
+            role,
+            enabled,
+        } => {
+            let before = existing_team_member(&mut *conn, team_id, user_id).await?;
+            let Some((team_tenant, team_org, _)) =
+                team_tenant_org_enabled(&mut *conn, team_id).await?
+            else {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}团队不存在：{team_id}"
+                )));
+            };
+            let Some(user) = existing_user(&mut *conn, user_id).await? else {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}用户不存在：{user_id}"
+                )));
+            };
+            if user.tenant_id != team_tenant {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}团队成员的用户与团队必须在同一个租户：{user_id}@{team_id}"
+                )));
+            }
+            if let Some(org_id) = team_org {
+                match existing_org_member(&mut *conn, user_id, &org_id).await? {
+                    Some(member) if member.enabled => {}
+                    Some(_) => {
+                        return Err(sqlx::Error::Protocol(format!(
+                            "{REJECTED_PREFIX}用户 {user_id} 在团队所属组织 {org_id} 的成员关系已停用，不能加入该团队"
+                        )))
+                    }
+                    None => {
+                        return Err(sqlx::Error::Protocol(format!(
+                            "{REJECTED_PREFIX}用户 {user_id} 还不是团队所属组织 {org_id} 的成员，不能加入该团队"
+                        )))
+                    }
+                }
+            }
+            let stays_enabled_admin = *enabled && role == "admin";
+            if let Some(error) = removed_last_team_admin_error(
+                conn,
+                before.as_ref(),
+                team_id,
+                user_id,
+                stays_enabled_admin,
+            )
+            .await?
+            {
+                return Err(sqlx::Error::Protocol(format!("{REJECTED_PREFIX}{error}")));
+            }
+            sqlx::query(TEAM_MEMBER_UPSERT_SQL)
+                .bind(team_id)
+                .bind(user_id)
+                .bind(role)
+                .bind(if *enabled { 1_i64 } else { 0 })
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::TeamMemberRemove { team_id, user_id } => {
+            let before = existing_team_member(&mut *conn, team_id, user_id).await?;
+            if before.is_none() {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}团队成员关系不存在：{user_id}@{team_id}"
+                )));
+            }
+            if let Some(error) =
+                removed_last_team_admin_error(conn, before.as_ref(), team_id, user_id, false)
+                    .await?
+            {
+                return Err(sqlx::Error::Protocol(format!("{REJECTED_PREFIX}{error}")));
+            }
+            sqlx::query(TEAM_MEMBER_REMOVE_SQL)
+                .bind(team_id)
+                .bind(user_id)
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::ProjectUpsert {
+            id,
+            tenant_id,
+            team_id,
+            project_alias,
+            name,
+            description,
+            enabled,
+        } => {
+            let before = existing_project(&mut *conn, id).await?;
+            if let Some(before) = &before {
+                if before.tenant_id != *tenant_id {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "{REJECTED_PREFIX}项目所属租户建好后不可修改：{id}"
+                    )));
+                }
+            }
+            let Some((team_tenant, _, team_enabled)) =
+                team_tenant_org_enabled(&mut *conn, team_id).await?
+            else {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}所属团队不存在：{team_id}"
+                )));
+            };
+            if team_tenant != *tenant_id {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}项目与所属团队必须在同一个租户：{id}@{team_id}"
+                )));
+            }
+            let newly_attached = before.as_ref().is_none_or(|row| row.team_id != *team_id);
+            if newly_attached && !team_enabled {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}所属团队已停用，不能把项目挂到它下面：{team_id}"
+                )));
+            }
+            let done = sqlx::query(PROJECT_UPSERT_SQL)
+                .bind(id)
+                .bind(tenant_id)
+                .bind(team_id)
+                .bind(project_alias.as_deref())
+                .bind(name.as_deref())
+                .bind(description.as_deref())
+                .bind(if *enabled { 1_i64 } else { 0 })
+                .execute(&mut *conn)
+                .await?;
+            if done.rows_affected() == 0 {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}项目的所属租户与库里不一致：{id}（建好后不可修改）"
+                )));
+            }
+        }
+        Op::ProjectDisable { id } => {
+            if existing_project(&mut *conn, id).await?.is_none() {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}项目不存在：{id}"
+                )));
+            }
+            sqlx::query(PROJECT_DISABLE_SQL)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
         Op::DictionaryUpsert {
             kind,
             id,

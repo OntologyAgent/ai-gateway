@@ -151,6 +151,11 @@ pub(super) const TEAM_MEMBER_UPSERT_SQL: &str = "INSERT INTO team_memberships (t
 pub(super) const TEAM_MEMBER_REMOVE_SQL: &str =
     "DELETE FROM team_memberships WHERE team_id = ?1 AND user_id = ?2";
 
+/// Agent（keys v7 `agents`）：密钥新归属校验用。
+pub(super) const AGENT_COLUMNS: [&str; 4] = ["id", "tenant_id", "enabled", "kill_switch"];
+pub(super) const AGENT_SELECT_SQL: &str =
+    "SELECT tenant_id, enabled, kill_switch FROM agents WHERE id = ?1";
+
 /// 项目（keys v7 `projects`）：新建必填 `team_id`。
 pub(super) const PROJECT_COLUMNS: [&str; 7] = [
     "id",
@@ -196,6 +201,14 @@ pub(super) const KEY_APPLICATION_COLUMN: &str = "default_application_id";
 pub(super) const KEY_TOOL_COLUMN: &str = "default_tool_id";
 /// 密钥可用模型（M4.7）：JSON 数组文本（模型组名单）；NULL / 空 = 不限。
 pub(super) const KEY_ALLOWED_MODELS_COLUMN: &str = "allowed_models";
+/// keys v7 新归属列（可选，六列全齐才启用新模型签发校验）。
+pub(super) const KEY_USER_COLUMN: &str = "user_id";
+pub(super) const KEY_ORGANIZATION_COLUMN: &str = "organization_id";
+pub(super) const KEY_TEAM_COLUMN: &str = "team_id";
+pub(super) const KEY_OWNER_PROJECT_COLUMN: &str = "project_id";
+pub(super) const KEY_AGENT_COLUMN: &str = "agent_id";
+pub(super) const KEY_SERVICE_ACCOUNT_COLUMN: &str = "is_service_account";
+pub(super) const KEY_METADATA_COLUMN: &str = "metadata";
 pub(super) const KEY_SET_ALLOWED_MODELS_SQL: &str =
     "UPDATE virtual_keys SET allowed_models = ?1 WHERE id = ?2";
 /// 备注最长多少个字。
@@ -468,9 +481,22 @@ pub(super) enum Op {
     /// 撞上已有编号按被拒绝处理——密钥不支持「按修改处理」，改一把密钥等于换一把。
     #[serde(rename = "key.create")]
     KeyCreate {
+        /// 旧模型必填；新模型（keys v7 归属列齐）可省略，主体只作过渡存储。
+        #[serde(default)]
         subject_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// keys v7 新归属：用户 / 团队 / 组织 / Agent；`service_account` 表示服务账号（必须无用户、有团队）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        organization_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
+        #[serde(default, alias = "is_service_account")]
+        service_account: bool,
         /// 默认项目：请求未声明归属时的默认值；身份库具备字典表时校验存在、同租户且启用。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project_id: Option<String>,
@@ -758,6 +784,14 @@ pub(super) struct ProjectRow {
     pub(super) enabled: bool,
 }
 
+/// Agent 行（keys v7 agents）：签发校验用。
+#[derive(Debug, Clone)]
+pub(super) struct AgentRow {
+    pub(super) tenant_id: String,
+    pub(super) enabled: bool,
+    pub(super) kill_switch: bool,
+}
+
 /// 密钥行在报告里的样子：非机密视图，**没有哈希**。
 #[derive(Debug, Serialize, Clone)]
 pub(super) struct KeyRow {
@@ -783,6 +817,19 @@ pub(super) struct KeyRow {
     /// 可用模型（M4.7）：解析后的模型组名单；空 / 缺列时恒为 None。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) allowed_models: Option<serde_json::Value>,
+    /// keys v7 新归属（库缺列时恒为 None）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) organization_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) team_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) owner_project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(super) service_account: bool,
 }
 
 /// 模型组在报告里的样子（M3.2 / M3.3）。
@@ -851,6 +898,10 @@ pub(super) struct Report {
 /// `notes` 没有或为空时都不序列化。
 pub(super) fn no_notes(notes: &Option<Vec<String>>) -> bool {
     notes.as_ref().is_none_or(Vec::is_empty)
+}
+
+pub(super) fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Report {

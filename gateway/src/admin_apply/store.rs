@@ -386,6 +386,25 @@ where
     }))
 }
 
+/// 读一条 Agent 行（keys v7 agents）。
+pub(super) async fn existing_agent<'a, E>(
+    executor: E,
+    id: &str,
+) -> Result<Option<AgentRow>, sqlx::Error>
+where
+    E: sqlx::Executor<'a, Database = sqlx::Sqlite>,
+{
+    let row = sqlx::query(AGENT_SELECT_SQL)
+        .bind(id)
+        .fetch_optional(executor)
+        .await?;
+    Ok(row.map(|r| AgentRow {
+        tenant_id: r.get("tenant_id"),
+        enabled: r.get::<i64, _>("enabled") != 0,
+        kill_switch: r.get::<i64, _>("kill_switch") != 0,
+    }))
+}
+
 /// 团队的（租户, 所属组织, 是否启用）。没有这个团队就是 None。
 pub(super) async fn team_tenant_org_enabled<'a, E>(
     executor: E,

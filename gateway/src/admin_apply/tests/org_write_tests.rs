@@ -683,6 +683,11 @@ async fn cost_center_row(pool: &SqlitePool, id: &str) -> Option<Option<String>> 
 fn key_create(id: &str, project: Option<&str>) -> Op {
     Op::KeyCreate {
         subject_id: "sub-x".into(),
+        user_id: None,
+        team_id: None,
+        organization_id: None,
+        agent_id: None,
+        service_account: false,
         id: Some(id.into()),
         project_id: project.map(Into::into),
         application_id: None,
@@ -992,6 +997,11 @@ async fn key_create_checks_application_and_tool_references_against_dictionary_en
 
     let make = |id: &str, application: Option<&str>, tool: Option<&str>| Op::KeyCreate {
         subject_id: "sub-x".into(),
+        user_id: None,
+        team_id: None,
+        organization_id: None,
+        agent_id: None,
+        service_account: false,
         id: Some(id.into()),
         project_id: None,
         application_id: application.map(Into::into),

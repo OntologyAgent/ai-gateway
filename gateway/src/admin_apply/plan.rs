@@ -778,6 +778,11 @@ pub(super) async fn plan_with(
             Op::KeyCreate {
                 subject_id,
                 id,
+                user_id,
+                team_id,
+                organization_id,
+                agent_id,
+                service_account,
                 project_id,
                 application_id,
                 tool_id,
@@ -787,9 +792,23 @@ pub(super) async fn plan_with(
             } => {
                 // 编号：自带就用自带的，否则从变更号推——同一份变更重试时推出来的编号相同
                 let key_id = key_create_id(id.as_deref(), &doc.change_id, index);
+                let resolved_subject = if subject_id.is_empty() {
+                    user_id
+                        .clone()
+                        .or_else(|| team_id.clone())
+                        .or_else(|| agent_id.clone())
+                        .unwrap_or_default()
+                } else {
+                    subject_id.clone()
+                };
                 let mut draft = KeyDraft {
                     id: key_id.clone(),
-                    subject_id: subject_id.clone(),
+                    subject_id: resolved_subject,
+                    user_id: user_id.clone(),
+                    team_id: team_id.clone(),
+                    organization_id: organization_id.clone(),
+                    agent_id: agent_id.clone(),
+                    service_account: *service_account,
                     // 形状不合法的值在校验里已经报了错，这里留空，不往差异里放
                     project_id: project_id.as_deref().and_then(crate::usage::valid_value),
                     application_id: application_id
@@ -804,26 +823,26 @@ pub(super) async fn plan_with(
                     allowed_models: allowed_models.clone(),
                     sealed: None,
                 };
-                let (errors, subject) = {
+                let (errors, tenant) = {
                     let mut conn = pool.acquire().await?;
-                    check_key_issue(&mut conn, &draft, display.key, display.dictionary).await?
+                    check_key_issue(&mut conn, &draft, display).await?
                 };
                 report.errors.extend(errors);
-                // 明文只在签发模式生成。主体不在就没有租户可拼——这份变更一定被拒。
+                // 明文只在签发模式生成。没有可用租户就拼不出——这份变更一定被拒。
                 if issuing {
-                    if let Some(subject) = &subject {
-                        draft.sealed = Some(SealedKey::issue(&subject.tenant_id));
+                    if let Some(tenant) = &tenant {
+                        draft.sealed = Some(SealedKey::issue(tenant));
                     }
                 }
                 report.changes.push(Change {
                     op: "key.create".into(),
                     id: key_id,
                     secret: None,
-                    // 新增：改前为空。主体不在就给不出改后的样子（这份变更一定被拒）。
+                    // 新增：改前为空。归属不全就给不出改后的样子（这份变更一定被拒）。
                     before: None,
-                    after: subject
+                    after: tenant
                         .as_ref()
-                        .map(|subject| draft.row(&subject.tenant_id, true, display.key))
+                        .map(|tenant| draft.row(tenant, true, display.key))
                         .and_then(|row| to_value(&row)),
                 });
                 issued[index] = Some(draft);

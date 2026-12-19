@@ -65,6 +65,11 @@ async fn seed_pair(pool: &SqlitePool, org: &str, subject: &str) {
 fn create(subject_id: &str) -> Op {
     Op::KeyCreate {
         subject_id: subject_id.into(),
+        user_id: None,
+        team_id: None,
+        organization_id: None,
+        agent_id: None,
+        service_account: false,
         id: None,
         project_id: None,
         application_id: None,
@@ -148,6 +153,13 @@ async fn issuing_lands_the_row_and_hands_out_the_plaintext_once() {
             created_at: true,
             note: true,
             allowed_models: true,
+            user: false,
+            organization: false,
+            team: false,
+            owner_project: false,
+            agent: false,
+            service_account: false,
+            metadata: false,
         }
     );
     seed_pair(&keys, "org-fin", "svc-pay").await;
@@ -159,6 +171,11 @@ async fn issuing_lands_the_row_and_hands_out_the_plaintext_once() {
             "c_key_1",
             vec![Op::KeyCreate {
                 subject_id: "svc-pay".into(),
+                user_id: None,
+                team_id: None,
+                organization_id: None,
+                agent_id: None,
+                service_account: false,
                 id: None,
                 project_id: Some(" payment-gateway ".into()),
                 application_id: Some(" payment-ui ".into()),
@@ -283,6 +300,11 @@ fn key_values_are_shape_checked() {
         |id: Option<&str>, project: Option<&str>, expires: Option<&str>, note: Option<&str>| {
             Op::KeyCreate {
                 subject_id: "u-1".into(),
+                user_id: None,
+                team_id: None,
+                organization_id: None,
+                agent_id: None,
+                service_account: false,
                 id: id.map(Into::into),
                 project_id: project.map(Into::into),
                 application_id: None,
@@ -320,6 +342,11 @@ fn key_values_are_shape_checked() {
     assert!(errors(&with(None, Some(""), None, None)).contains("project_id 非法"));
     let with_application = Op::KeyCreate {
         subject_id: "u-1".into(),
+        user_id: None,
+        team_id: None,
+        organization_id: None,
+        agent_id: None,
+        service_account: false,
         id: None,
         project_id: None,
         application_id: Some("has space".into()),
@@ -331,6 +358,11 @@ fn key_values_are_shape_checked() {
     assert!(errors(&with_application).contains("application_id 非法"));
     let with_tool = Op::KeyCreate {
         subject_id: "u-1".into(),
+        user_id: None,
+        team_id: None,
+        organization_id: None,
+        agent_id: None,
+        service_account: false,
         id: None,
         project_id: None,
         application_id: None,
@@ -430,6 +462,11 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
     // 填了到期：预览和应用都拒绝，指名缺的列，库里不动
     let with_expiry = Op::KeyCreate {
         subject_id: "u-old".into(),
+        user_id: None,
+        team_id: None,
+        organization_id: None,
+        agent_id: None,
+        service_account: false,
         id: None,
         project_id: None,
         application_id: None,
@@ -462,6 +499,11 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
     // 不填到期、只带备注：照常签发；备注列也缺，就不写它
     let plain_issue = Op::KeyCreate {
         subject_id: "u-old".into(),
+        user_id: None,
+        team_id: None,
+        organization_id: None,
+        agent_id: None,
+        service_account: false,
         id: None,
         project_id: None,
         application_id: None,
@@ -505,6 +547,11 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
     // 填了默认项目而没有这一列：同样拒绝并指名
     let with_project = Op::KeyCreate {
         subject_id: "u-old".into(),
+        user_id: None,
+        team_id: None,
+        organization_id: None,
+        agent_id: None,
+        service_account: false,
         id: None,
         project_id: Some("proj".into()),
         application_id: None,
@@ -545,6 +592,11 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
     ] {
         let op = Op::KeyCreate {
             subject_id: "u-old".into(),
+            user_id: None,
+            team_id: None,
+            organization_id: None,
+            agent_id: None,
+            service_account: false,
             id: None,
             project_id: None,
             application_id: application.map(Into::into),
@@ -762,6 +814,11 @@ async fn a_racing_duplicate_issuance_settles_as_a_replay_instead_of_a_rejection(
     let late = KeyDraft {
         id: id.clone(),
         subject_id: "u-c".into(),
+        user_id: None,
+        team_id: None,
+        organization_id: None,
+        agent_id: None,
+        service_account: false,
         project_id: None,
         application_id: None,
         tool_id: None,
@@ -939,6 +996,11 @@ async fn the_preview_generates_no_plaintext() {
         "c_key_29",
         vec![Op::KeyCreate {
             subject_id: "u-f".into(),
+            user_id: None,
+            team_id: None,
+            organization_id: None,
+            agent_id: None,
+            service_account: false,
             id: None,
             project_id: Some("proj".into()),
             application_id: None,
@@ -1062,6 +1124,11 @@ async fn the_transaction_rechecks_the_subject_the_tenant_and_the_key_id() {
     let draft = |id: &str, tenant: &str| KeyDraft {
         id: id.into(),
         subject_id: "u-tx".into(),
+        user_id: None,
+        team_id: None,
+        organization_id: None,
+        agent_id: None,
+        service_account: false,
         project_id: None,
         application_id: None,
         tool_id: None,
@@ -1262,6 +1329,13 @@ fn every_written_key_column_is_declared_and_reads_never_touch_the_hash() {
         created_at: true,
         note: true,
         allowed_models: true,
+        user: false,
+        organization: false,
+        team: false,
+        owner_project: false,
+        agent: false,
+        service_account: false,
+        metadata: false,
     });
     assert!(!select.contains("key_hash"), "读取语句永远不选哈希列");
     for column in optional {

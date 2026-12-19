@@ -621,19 +621,18 @@ pub(super) async fn apply_op(
                     "key.create 没有签发材料：apply 才生成明文，预览不写库".into(),
                 ));
             };
-            // 预览之后、写入之前，主体可能被停用或删掉、编号可能被占：事务里重读一遍
-            let (errors, subject) =
-                check_key_issue(&mut *conn, draft, display.key, display.dictionary).await?;
+            // 预览之后、写入之前，主体/归属可能被停用或删掉、编号可能被占：事务里重读一遍
+            let (errors, tenant) = check_key_issue(&mut *conn, draft, display).await?;
             if let Some(error) = errors.first() {
                 return Err(sqlx::Error::Protocol(format!("{REJECTED_PREFIX}{error}")));
             }
-            // 明文的租户前缀是按预览时读到的租户拼的：主体换了租户就对不上，拒掉
-            if subject
+            // 明文的租户前缀是按预览时读到的租户拼的：归属租户变了就对不上，拒掉
+            if tenant
                 .as_ref()
-                .is_some_and(|subject| subject.tenant_id != sealed.tenant_id)
+                .is_some_and(|tenant| *tenant != sealed.tenant_id)
             {
                 return Err(sqlx::Error::Protocol(format!(
-                    "{REJECTED_PREFIX}主体的租户在预览之后变了：{subject_id}（重新预览再来）"
+                    "{REJECTED_PREFIX}密钥归属的租户在预览之后变了：{subject_id}（重新预览再来）"
                 )));
             }
             if !insert_key(conn, sealed, draft, display.key).await? {

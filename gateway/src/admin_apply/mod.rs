@@ -51,6 +51,9 @@ mod audit_trail_tests;
 #[path = "tests/display_columns_tests.rs"]
 mod display_columns_tests;
 #[cfg(test)]
+#[path = "tests/key_ownership_tests.rs"]
+mod key_ownership_tests;
+#[cfg(test)]
 #[path = "tests/key_write_tests.rs"]
 mod key_write_tests;
 #[cfg(test)]

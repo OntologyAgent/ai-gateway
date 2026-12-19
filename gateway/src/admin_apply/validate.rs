@@ -639,6 +639,11 @@ pub(super) fn validate_key(op: &Op) -> Vec<String> {
         Op::KeyCreate {
             subject_id,
             id,
+            user_id,
+            team_id,
+            organization_id,
+            agent_id,
+            service_account,
             project_id,
             application_id,
             tool_id,
@@ -646,10 +651,39 @@ pub(super) fn validate_key(op: &Op) -> Vec<String> {
             note,
             allowed_models,
         } => {
-            if !valid_id(subject_id) {
+            let has_new_owner = user_id.is_some()
+                || team_id.is_some()
+                || organization_id.is_some()
+                || agent_id.is_some()
+                || *service_account;
+            if subject_id.is_empty() {
+                if !has_new_owner {
+                    errors.push(
+                        "主体 id 非法（旧模型必填；新模型需至少给 user_id / team_id / agent_id 之一）"
+                            .into(),
+                    );
+                }
+            } else if !valid_id(subject_id) {
                 errors.push(format!(
                     "主体 id 非法（只允许小写字母、数字、- _）：{subject_id}"
                 ));
+            }
+            for (field, value) in [
+                ("user_id", user_id),
+                ("team_id", team_id),
+                ("organization_id", organization_id),
+                ("agent_id", agent_id),
+            ] {
+                if let Some(raw) = value {
+                    if !valid_id(raw) {
+                        errors.push(format!("{field} 非法（只允许小写字母、数字、- _）：{raw}"));
+                    }
+                }
+            }
+            if *service_account {
+                if team_id.is_none() || user_id.is_some() {
+                    errors.push("服务账号密钥必须指定 team_id，且 user_id 必须为空".into());
+                }
             }
             if let Some(id) = id {
                 if !valid_id(id) {
@@ -1105,6 +1139,27 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
         }
         _ => {}
     }
+    if matches!(op, Op::KeyCreate { .. }) && display.key.ownership_ready() {
+        let mut missing = Vec::new();
+        for (name, present) in [
+            ("users", display.users),
+            ("teams", display.teams),
+            ("team_memberships", display.team_memberships),
+            ("projects", display.projects),
+            ("agents", display.agents),
+            ("organization_memberships", display.org_memberships),
+        ] {
+            if !present {
+                missing.push(name);
+            }
+        }
+        if !missing.is_empty() {
+            errors.push(format!(
+                "身份库启用了密钥新归属列，但缺少新模型表或列不全（{}），先运行 admin migrate --keys <path> 补齐",
+                missing.join("、")
+            ));
+        }
+    }
     errors.extend(missing_key_columns(op, display.key));
     // 想写展示字段而库里没有地方存：指名缺哪几列、怎么补。其余字段照常可改。
     if let Some((table, missing, what)) = missing_display_columns(op, display) {
@@ -1136,6 +1191,11 @@ pub(super) fn missing_key_columns(op: &Op, key: KeyColumns) -> Vec<String> {
         Op::KeyCreate {
             id: _,
             subject_id: _,
+            user_id,
+            team_id,
+            organization_id,
+            agent_id,
+            service_account,
             project_id,
             application_id,
             tool_id,
@@ -1143,6 +1203,17 @@ pub(super) fn missing_key_columns(op: &Op, key: KeyColumns) -> Vec<String> {
             note: _,
             allowed_models,
         } => {
+            if !key.ownership_ready()
+                && (user_id.is_some()
+                    || team_id.is_some()
+                    || organization_id.is_some()
+                    || agent_id.is_some()
+                    || *service_account)
+            {
+                errors.push(
+                    "身份库的 virtual_keys 表缺少新归属列（需要 user_id / organization_id / team_id / project_id / agent_id / is_service_account 六列），存不了新的密钥归属。先运行 admin migrate --keys <path> 补齐再来".into(),
+                );
+            }
             if allowed_models.as_ref().is_some_and(|list| !list.is_empty()) && !key.allowed_models {
                 errors.push(
                     "身份库的 virtual_keys 表没有 allowed_models 列，存不了密钥可用模型（virtual_keys.allowed_models）。给 virtual_keys 表补上这一列、重启网关后再来；不限制模型则照常签发".into(),
@@ -1223,6 +1294,8 @@ pub(super) struct DisplayColumns {
     pub(super) team_memberships: bool,
     /// 身份库有没有 keys v7 的 projects 表（且核心列齐）。
     pub(super) projects: bool,
+    /// 身份库有没有 keys v7 的 agents 表（且核心列齐）。
+    pub(super) agents: bool,
     /// 身份库的 subjects 有没有展示名列。
     pub(super) subject_name: bool,
     /// 身份库的 virtual_keys 上签发用得到的可选列。
@@ -1257,6 +1330,26 @@ pub(super) struct KeyColumns {
     pub(super) note: bool,
     /// `allowed_models`：密钥可用模型（M4.7）。
     pub(super) allowed_models: bool,
+    /// keys v7 新归属列（六列）。
+    pub(super) user: bool,
+    pub(super) organization: bool,
+    pub(super) team: bool,
+    pub(super) owner_project: bool,
+    pub(super) agent: bool,
+    pub(super) service_account: bool,
+    pub(super) metadata: bool,
+}
+
+impl KeyColumns {
+    /// 六列全齐才启用新模型签发校验（与数据面开关一致）。
+    pub(super) fn ownership_ready(self) -> bool {
+        self.user
+            && self.organization
+            && self.team
+            && self.owner_project
+            && self.agent
+            && self.service_account
+    }
 }
 
 impl DisplayColumns {
@@ -1296,6 +1389,7 @@ impl DisplayColumns {
             team_memberships: Self::has_all(pool, "team_memberships", &TEAM_MEMBERSHIP_COLUMNS)
                 .await,
             projects: Self::has_all(pool, "projects", &PROJECT_COLUMNS).await,
+            agents: Self::has_all(pool, "agents", &AGENT_COLUMNS).await,
             subject_name: Self::has_all(pool, "subjects", &SUBJECT_DISPLAY_COLUMNS).await,
             key: Self::detect_key_columns(pool).await,
             ..Self::default()
@@ -1314,6 +1408,13 @@ impl DisplayColumns {
             created_at: Self::has(pool, table, KEY_CREATED_AT_COLUMN).await,
             note: Self::has(pool, table, KEY_NOTE_COLUMN).await,
             allowed_models: Self::has(pool, table, KEY_ALLOWED_MODELS_COLUMN).await,
+            user: Self::has(pool, table, KEY_USER_COLUMN).await,
+            organization: Self::has(pool, table, KEY_ORGANIZATION_COLUMN).await,
+            team: Self::has(pool, table, KEY_TEAM_COLUMN).await,
+            owner_project: Self::has(pool, table, KEY_OWNER_PROJECT_COLUMN).await,
+            agent: Self::has(pool, table, KEY_AGENT_COLUMN).await,
+            service_account: Self::has(pool, table, KEY_SERVICE_ACCOUNT_COLUMN).await,
+            metadata: Self::has(pool, table, KEY_METADATA_COLUMN).await,
         }
     }
 

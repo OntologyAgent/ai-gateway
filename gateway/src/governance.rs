@@ -140,28 +140,56 @@ fn period_bucket<'a>(period: &str, day: &'a str, month: &'a str) -> &'a str {
     }
 }
 
+/// 一次请求命中的配额层级（org / team / user / team_member / project / key）。
+pub struct QuotaScopes<'a> {
+    pub org_id: &'a str,
+    pub team_id: Option<&'a str>,
+    pub user_id: Option<&'a str>,
+    pub owner_project_id: Option<&'a str>,
+    pub attr_project_id: Option<&'a str>,
+    pub key_id: &'a str,
+}
+
 impl QuotaGovernor {
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 检查并占用配额。所有层级（组织 / 项目 / 密钥）都在这里判定，任一层硬限触发即拒绝。
+    /// 检查并占用配额。所有层级（组织 / 团队 / 用户 / 团队成员 / 项目 / 密钥）都在这里判定，
+    /// 任一层硬限触发即拒绝。同一项目 id 只计一次（所有权项目与归属标签可能是同一个）。
     pub fn check_and_acquire(
         self: &Arc<Self>,
         registry: &crate::registry::Registry,
-        org_id: &str,
-        project_id: Option<&str>,
-        key_id: &str,
+        scopes: &QuotaScopes<'_>,
     ) -> Result<QuotaLease, QuotaReject> {
-        let policies: Vec<QuotaPolicy> = [
-            registry.quota("org", org_id),
-            project_id.and_then(|project| registry.quota("project", project)),
-            registry.quota("key", key_id),
-        ]
-        .into_iter()
-        .flatten()
-        .cloned()
-        .collect();
+        let mut policies: Vec<QuotaPolicy> = Vec::new();
+        let mut push = |policy: Option<&QuotaPolicy>| {
+            if let Some(policy) = policy {
+                policies.push(policy.clone());
+            }
+        };
+        push(registry.quota("org", scopes.org_id));
+        if let Some(team_id) = scopes.team_id {
+            push(registry.quota("team", team_id));
+        }
+        if let Some(user_id) = scopes.user_id {
+            push(registry.quota("user", user_id));
+        }
+        if let (Some(team_id), Some(user_id)) = (scopes.team_id, scopes.user_id) {
+            let member_id = format!("{team_id}:{user_id}");
+            push(registry.quota("team_member", &member_id));
+        }
+        let mut seen_projects: Vec<&str> = Vec::new();
+        for project_id in [scopes.owner_project_id, scopes.attr_project_id]
+            .into_iter()
+            .flatten()
+        {
+            if !seen_projects.contains(&project_id) {
+                seen_projects.push(project_id);
+                push(registry.quota("project", project_id));
+            }
+        }
+        push(registry.quota("key", scopes.key_id));
         if policies.is_empty() {
             return Ok(QuotaLease {
                 governor: Arc::clone(self),

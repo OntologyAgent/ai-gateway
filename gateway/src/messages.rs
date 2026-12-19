@@ -186,19 +186,30 @@ pub async fn handle_messages(State(state): State<AppState>, req: Request) -> Res
             );
         }
         let identity = usage.as_ref().map(|u| {
+            let resolved = &u.record.resolved;
             (
-                u.record.resolved.organization.id.clone(),
+                resolved.organization.id.clone(),
+                resolved.team_id.clone(),
+                resolved.user_id.clone(),
+                resolved.project_id.clone(),
                 u.record.attributions.project.value.clone(),
-                u.record.resolved.key.id.clone(),
+                resolved.key.id.clone(),
             )
         });
-        if let (Some((org_id, project_id, key_id)), Some(registry)) =
-            (identity, state.registry_snapshot())
+        if let (
+            Some((org_id, team_id, user_id, owner_project_id, attr_project_id, key_id)),
+            Some(registry),
+        ) = (identity, state.registry_snapshot())
         {
-            match state
-                .quotas
-                .check_and_acquire(&registry, &org_id, project_id.as_deref(), &key_id)
-            {
+            let scopes = crate::governance::QuotaScopes {
+                org_id: &org_id,
+                team_id: team_id.as_deref(),
+                user_id: user_id.as_deref(),
+                owner_project_id: owner_project_id.as_deref(),
+                attr_project_id: attr_project_id.as_deref(),
+                key_id: &key_id,
+            };
+            match state.quotas.check_and_acquire(&registry, &scopes) {
                 Ok(lease) => crate::governance::attach_lease(&mut usage, Some(lease)),
                 Err(reject) => {
                     crate::governance::record_rejection(

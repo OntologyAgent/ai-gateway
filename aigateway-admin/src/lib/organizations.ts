@@ -45,3 +45,40 @@ export async function fetchOrganizations(): Promise<OrganizationsPayload> {
   }
   return (await res.json()) as OrganizationsPayload;
 }
+
+import type { IdentityKey, IdentityProject, IdentityTeam, TimelineEvent } from "@/lib/identity";
+
+export type OrganizationMember = {
+  user_id: string;
+  user_role: string;
+  enabled: boolean;
+  login_name?: string | null;
+  display_name?: string | null;
+  user_enabled?: boolean | null;
+  user_status?: string | null;
+};
+
+export type OrganizationDetailPayload = {
+  sampled_at: string;
+  organization: Organization;
+  members: OrganizationMember[];
+  teams: IdentityTeam[];
+  projects: IdentityProject[];
+  keys: IdentityKey[];
+  timeline: TimelineEvent[];
+};
+
+export async function fetchOrganizationDetail(id: string): Promise<OrganizationDetailPayload> {
+  const res = await fetch(`${BASE}/api/organizations/${encodeURIComponent(id)}`, {
+    headers: { Accept: "application/json" },
+  });
+  if (res.status === 401) {
+    window.dispatchEvent(new Event("agw:unauthorized"));
+    throw new Error("会话已失效");
+  }
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string; detail?: string };
+    throw new Error(body.detail || body.error || `HTTP ${res.status}`);
+  }
+  return (await res.json()) as OrganizationDetailPayload;
+}

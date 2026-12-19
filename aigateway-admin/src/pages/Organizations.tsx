@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Plus } from "lucide-react";
+import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { useCan } from "@/lib/permissions";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -153,8 +154,12 @@ export function Organizations() {
               <TableBody>
                 {rows.map((org) => (
                   <TableRow key={org.id} className="border-border/60 hover:bg-white/60">
-                    <TableCell className="px-4.5 py-3 font-mono text-[length:var(--text-page-desc)]">{org.id}</TableCell>
-                    <TableCell className="text-[length:var(--text-page-desc)] text-ink-2">{org.name || "—"}</TableCell>
+                    <TableCell className="px-4.5 py-3 font-mono text-[length:var(--text-page-desc)]">
+                      <Link to={`/organizations/${encodeURIComponent(org.id)}`} className="text-primary hover:underline">{org.id}</Link>
+                    </TableCell>
+                    <TableCell className="text-[length:var(--text-page-desc)] text-ink-2">
+                      <Link to={`/organizations/${encodeURIComponent(org.id)}`} className="hover:text-primary hover:underline">{org.name || "—"}</Link>
+                    </TableCell>
                     <TableCell className="font-mono text-[length:var(--text-section-title)] text-muted-foreground">{org.cost_center || "—"}</TableCell>
                     <TableCell className="text-[length:var(--text-table)] text-ink-2">
                       {org.contact_name || org.contact_email ? (

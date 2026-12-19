@@ -99,6 +99,7 @@ def _old_db(path: Path) -> None:
         CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL);
         CREATE TABLE subjects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL, enabled INTEGER NOT NULL);
         CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL);
+        INSERT INTO organizations VALUES ('o1','t1','internal',1);
         """
     )
     conn.commit()
@@ -143,6 +144,7 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
             ("c-project", "2026-12-19T12:00:00Z", [{"op": "project.upsert", "id": "p1"}], "建项目"),
             ("c-user", "2026-12-19T13:00:00Z", [{"op": "user.upsert", "id": "u1"}], "建用户"),
             ("c-other", "2026-12-19T14:00:00Z", [{"op": "team.upsert", "id": "other"}], "别的"),
+            ("c-org", "2026-12-19T09:00:00Z", [{"op": "org.upsert", "id": "o1"}], "建组织"),
         ]
         for change_id, ts, items, reason in changes:
             conn.execute(
@@ -384,6 +386,36 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
             "UPDATE virtual_keys SET user_id=NULL, team_id=NULL, agent_id=NULL WHERE id='k6'"
         )
         self.assertEqual(await self._status_of("k6"), "key_owner_missing")
+
+    async def test_organization_detail_aggregates_members_teams_projects_and_keys(self):
+        response = await self.client.get("/api/organizations/o1")
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["organization"]["id"], "o1")
+        self.assertEqual(body["organization"]["name"], "研发部")
+        self.assertTrue(body["organization"]["enabled"])
+        self.assertEqual({m["user_id"] for m in body["members"]}, {"u1", "u2"})
+        self.assertEqual(body["members"][0]["login_name"], "alice")
+        self.assertEqual([t["id"] for t in body["teams"]], ["tm1"])
+        self.assertEqual(body["teams"][0]["member_count"], 2)
+        self.assertEqual([p["id"] for p in body["projects"]], ["p1"])
+        self.assertEqual(
+            {k["id"] for k in body["keys"]}, {"k1", "k2", "k3", "k5", "k6"}
+        )
+        self.assertIn(
+            "c-org",
+            {item.get("change_id") for item in body["timeline"] if item["source"] == "change"},
+        )
+        self.assertEqual((await self.client.get("/api/organizations/nope")).status_code, 404)
+
+        with mock.patch.object(main, "KEYS_DB", str(self.old)):
+            old_resp = await self.client.get("/api/organizations/o1")
+            self.assertEqual(old_resp.status_code, 503)
+            self.assertEqual(old_resp.json()["error"], "identity_model_not_ready")
+
+        scoped = {"unrestricted": False, "org_id": "o2", "projects": None, "role": "org_admin"}
+        with mock.patch.object(main.bindings_module, "scope_for_ctx", return_value=scoped):
+            self.assertEqual((await self.client.get("/api/organizations/o1")).status_code, 404)
 
     async def test_chat_list_keys_uses_new_model_status(self):
         from server.chat import tools as chat_tools

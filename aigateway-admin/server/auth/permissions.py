@@ -410,6 +410,7 @@ _ACTION_ROUTES = (
     ("GET", r"^/api/projects$", "project.read"),
     ("GET", r"^/api/projects/[^/]+$", "project.read"),
     ("GET", r"^/api/organizations$", "identity.read"),
+    ("GET", r"^/api/organizations/[^/]+$", "identity.read"),
     ("GET", r"^/api/subjects$", "identity.read"),
     ("GET", r"^/api/dictionary$", "identity.read"),
     ("GET", r"^/api/usage/summary$", "usage.summary.read"),

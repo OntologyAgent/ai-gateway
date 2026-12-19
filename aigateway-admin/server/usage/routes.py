@@ -225,6 +225,117 @@ async def organizations(request: Request) -> JSONResponse:
     return JSONResponse({"sampled_at": main._now_iso(), "organizations": rows})
 
 
+@router.get("/api/organizations/{org_id}")
+async def organization_detail(request: Request, org_id: str) -> JSONResponse:
+    """组织详情：基础信息 + 成员、团队、项目、组织归属密钥与活动时间线（只读身份库 keys v7）。"""
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    if (resp := _keys_store_guard(main)) is not None:
+        return resp
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    try:
+        conn = _connect_keys(main)
+        try:
+            optional = main._optional_columns(
+                conn, "organizations", ("tenant_id", "name", "cost_center", "contact_name", "contact_email")
+            )
+            select_org = "id, kind, enabled"
+            for column in optional:
+                select_org += ", " + column
+            org_row = conn.execute(
+                f"SELECT {select_org} FROM organizations WHERE id = ?", (org_id,)
+            ).fetchone()
+            if org_row is None:
+                return JSONResponse({"error": "organization_not_found"}, status_code=404)
+            organization = dict(org_row)
+            if (resp := _identity_model_ready(main, conn)) is not None:
+                return resp
+            members = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT om.user_id, om.user_role, om.enabled, u.login_name, u.display_name, "
+                    "u.enabled AS user_enabled, u.status AS user_status "
+                    "FROM organization_memberships om LEFT JOIN users u ON u.id = om.user_id "
+                    "WHERE om.organization_id = ? ORDER BY om.user_id",
+                    (org_id,),
+                ).fetchall()
+            ]
+            teams = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT t.id, t.tenant_id, t.organization_id, t.name, t.team_alias, t.description, t.enabled, "
+                    "(SELECT COUNT(*) FROM team_memberships tm WHERE tm.team_id = t.id) AS member_count, "
+                    "(SELECT COUNT(*) FROM projects p WHERE p.team_id = t.id) AS project_count, "
+                    "(SELECT COUNT(*) FROM virtual_keys k WHERE k.team_id = t.id) AS key_count "
+                    "FROM teams t WHERE t.organization_id = ? ORDER BY t.id",
+                    (org_id,),
+                ).fetchall()
+            ]
+            projects = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT p.id, p.tenant_id, p.team_id, p.project_alias, p.name, p.description, p.enabled, "
+                    "t.name AS team_name, t.organization_id AS organization_id, "
+                    "(SELECT COUNT(*) FROM virtual_keys k WHERE k.project_id = p.id) AS key_count "
+                    "FROM projects p JOIN teams t ON t.id = p.team_id "
+                    "WHERE t.organization_id = ? ORDER BY p.id",
+                    (org_id,),
+                ).fetchall()
+            ]
+            keys = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT k.id, k.subject_id, k.enabled, k.user_id, k.organization_id, k.team_id, "
+                    "k.project_id, k.agent_id, k.is_service_account FROM virtual_keys k "
+                    "WHERE k.organization_id = ? OR k.team_id IN (SELECT id FROM teams WHERE organization_id = ?) "
+                    "ORDER BY k.id",
+                    (org_id, org_id),
+                ).fetchall()
+            ]
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
+
+    if not main.bindings_module.can_see_org(scope, org_id):
+        return JSONResponse({"error": "organization_not_found"}, status_code=404)
+    allowed_projects = scope.get("projects") if not scope.get("unrestricted") else None
+    if allowed_projects is not None:
+        allowed = set(allowed_projects)
+        projects = [row for row in projects if row["id"] in allowed]
+        keys = [
+            row
+            for row in keys
+            if row.get("project_id") is None or row.get("project_id") in allowed
+        ]
+    for column in ("enabled",):
+        if column in organization:
+            organization[column] = bool(organization[column])
+    for member in members:
+        member["enabled"] = bool(member["enabled"])
+        member["user_enabled"] = None if member.get("user_enabled") is None else bool(member["user_enabled"])
+    for team in teams:
+        team["enabled"] = bool(team["enabled"])
+    for project in projects:
+        project["enabled"] = bool(project["enabled"])
+    for key in keys:
+        key["enabled"] = bool(key["enabled"])
+        key["is_service_account"] = bool(key.get("is_service_account"))
+    return JSONResponse(
+        {
+            "sampled_at": main._now_iso(),
+            "organization": organization,
+            "members": members,
+            "teams": teams,
+            "projects": projects,
+            "keys": keys,
+            "timeline": _identity_timeline(main, ctx, [org_id], usage_column="org_id"),
+        }
+    )
+
+
 @router.get("/api/dictionary")
 async def dictionary(request: Request, kind: str | None = None) -> JSONResponse:
     """归属字典（M1.4）：项目 / 应用 / 工具三类条目只读身份库；写入走 dictionary.upsert / disable。"""

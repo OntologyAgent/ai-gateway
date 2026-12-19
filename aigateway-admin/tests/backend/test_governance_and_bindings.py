@@ -522,3 +522,98 @@ class ScopedWriteScopeTests(GovernanceTestBase):
                 self.ctx, [{"op": "team.upsert", "id": "tm-b", "organization_id": "org-b"}]
             )
         )
+
+
+class TeamAdminScopeTests(GovernanceTestBase):
+    async def test_team_admin_can_only_manage_own_team_members_and_projects(self):
+        conn = sqlite3.connect(self.keys)
+        conn.executescript(
+            """
+            CREATE TABLE teams (
+                id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT,
+                name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL
+            );
+            CREATE TABLE projects (
+                id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT,
+                project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL
+            );
+            CREATE TABLE organization_memberships (
+                user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL,
+                enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id)
+            );
+            CREATE TABLE team_memberships (
+                team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL,
+                enabled INTEGER NOT NULL, PRIMARY KEY (team_id, user_id)
+            );
+            INSERT INTO teams VALUES ('tm-a','t1','org-a','团队 A',NULL,NULL,1);
+            INSERT INTO teams VALUES ('tm-b','t1','org-b','团队 B',NULL,NULL,1);
+            INSERT INTO projects VALUES ('p-a','t1','tm-a',NULL,'项目 A',NULL,1);
+            INSERT INTO projects VALUES ('p-b','t1','tm-b',NULL,'项目 B',NULL,1);
+            """
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO organization_memberships VALUES (?,'org-a','org_admin',1)",
+            (self.ext_id,),
+        )
+        conn.commit()
+        conn.close()
+        member_acc, _ = self.store.create_account(
+            "teamlead", "external", "团队管理员", created_by=self.root_id, invite=False
+        )
+        member_id = member_acc["id"]
+        bound = await self.client.post(
+            f"/api/auth/accounts/{member_id}/binding",
+            json={"org_id": "org-a", "role": "org_member", "scope_kind": "org"},
+        )
+        self.assertEqual(bound.status_code, 200, bound.text)
+        conn = sqlite3.connect(self.keys)
+        conn.execute(
+            "INSERT OR REPLACE INTO organization_memberships VALUES (?,'org-a','org_member',1)",
+            (member_id,),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO team_memberships VALUES ('tm-a',?,'admin',1)",
+            (member_id,),
+        )
+        conn.commit()
+        conn.close()
+        ctx = {"account_id": member_id, "login_name": "teamlead", "kind": "external"}
+
+        allowed = [
+            {"op": "team.member.upsert", "team_id": "tm-a", "user_id": self.ext_id},
+            {"op": "team.member.remove", "team_id": "tm-a", "user_id": self.ext_id},
+            {"op": "project.upsert", "id": "p-new", "team_id": "tm-a"},
+            {"op": "project.disable", "id": "p-a"},
+        ]
+        for op in allowed:
+            self.assertIsNone(main._check_ops_permission(ctx, [op]), f"{op} 应允许")
+        denied_ops = [
+            {"op": "team.upsert", "id": "tm-a", "organization_id": "org-a"},
+            {"op": "team.disable", "id": "tm-a"},
+            {"op": "team.member.upsert", "team_id": "tm-b", "user_id": self.ext_id},
+            {"op": "project.upsert", "id": "p-new", "team_id": "tm-b"},
+            {"op": "project.disable", "id": "p-b"},
+        ]
+        for op in denied_ops:
+            denied = main._check_ops_permission(ctx, [op])
+            self.assertIsNotNone(denied, f"{op} 应被拒绝")
+            self.assertEqual(denied.status_code, 403)
+
+        # 团队管理员身份停了之后，本团队维护也被拒
+        conn = sqlite3.connect(self.keys)
+        conn.execute(
+            "UPDATE team_memberships SET enabled=0 WHERE team_id='tm-a' AND user_id=?",
+            (member_id,),
+        )
+        conn.commit()
+        conn.close()
+        self.assertIsNotNone(
+            main._check_ops_permission(
+                ctx, [{"op": "team.member.upsert", "team_id": "tm-a", "user_id": self.ext_id}]
+            )
+        )
+        self.assertIsNotNone(
+            main._check_ops_permission(
+                ctx, [{"op": "project.upsert", "id": "p-new", "team_id": "tm-a"}]
+            )
+        )

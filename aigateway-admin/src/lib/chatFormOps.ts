@@ -1,0 +1,761 @@
+/**
+ * 对话表单动作构建：把 A2UI 表单提交的字段校验成变更文档 ops 或对话框路由结果。
+ * 校验、ops 拼装与结果路由集中在这里（纯逻辑，不依赖 React/DOM、不写库）；
+ * AgentPanel 只负责执行副作用：显示提示、打开确认框/对话框、设置待确认计划。
+ * 字段名与 admin apply 的 op 同名；表单文案、pending 标题与 ops 结构保持与拆分前逐字一致。
+ */
+import { fetchBillingPlans } from "@/lib/billingPlans";
+import { parseJsonObjectField, RFC3339_SECONDS_RE } from "@/lib/formValidation";
+import { deriveCredentialRef } from "@/lib/providers";
+import {
+  buildAdjustmentOp,
+  buildBillOp,
+  buildBindingOp,
+  buildLockOp,
+  buildSubscriptionOps,
+  buildUnbindOp,
+  fetchSubscriptionTemplates,
+  parseMoneyToMicros,
+} from "@/lib/subscriptions";
+
+export type AccountAction =
+  | { kind: "create"; loginName: string; accountKind: string; displayName: string; role?: string }
+  | { kind: "disable" | "enable" | "invite" | "role"; id: string; loginName: string; role?: string }
+  | { kind: "reset_password"; id: string; loginName: string };
+
+export type TrackingDecisionDraft = {
+  action: "ignore" | "reject";
+  proposalId: string;
+  title: string;
+  reason: string;
+};
+
+export type ChatFormOutcome =
+  | { type: "notice"; text: string }
+  | { type: "pending"; title: string; ops: Record<string, unknown>[]; proposalId?: string }
+  | { type: "reload" }
+  | { type: "backup" }
+  | { type: "trackingDecision"; decision: TrackingDecisionDraft }
+  | { type: "accountAction"; action: AccountAction };
+
+export type ChatFormValues = Record<string, string>;
+
+export type ChatFormDeps = {
+  fetchSubscriptionTemplates: typeof fetchSubscriptionTemplates;
+  fetchBillingPlans: typeof fetchBillingPlans;
+};
+
+const DEFAULT_DEPS: ChatFormDeps = { fetchSubscriptionTemplates, fetchBillingPlans };
+
+type FormContext = {
+  name: string;
+  kind: string;
+  values: ChatFormValues;
+  defaults: ChatFormValues;
+  deps: ChatFormDeps;
+  pick: (key: string) => string;
+  number: (key: string) => number;
+  flag: (key: string) => boolean;
+  list: (key: string) => string[];
+  optional: (target: Record<string, unknown>, pairs: [string, unknown][]) => Record<string, unknown>;
+};
+
+type OpsHandlerResult = { ops: Record<string, unknown>[]; title?: string } | { notice: string };
+type OpsHandler = (ctx: FormContext) => OpsHandlerResult;
+type OutcomeHandler = (ctx: FormContext) => ChatFormOutcome | Promise<ChatFormOutcome>;
+
+function makeContext(name: string, values: ChatFormValues, defaults: ChatFormValues, deps: ChatFormDeps): FormContext {
+  const pick = (key: string) => (values[key] ?? "").trim();
+  const number = (key: string) => {
+    const parsed = Number(pick(key));
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  // 表单里没有这个字段时按启用处理（新建默认启用）；有就照填的值来
+  const flag = (key: string) => (pick(key) === "" ? true : pick(key) === "true");
+  const list = (key: string) => pick(key).split(",").map((item) => item.trim()).filter(Boolean);
+  const optional = (target: Record<string, unknown>, pairs: [string, unknown][]) => {
+    for (const [key, value] of pairs) {
+      if (Array.isArray(value) ? value.length > 0 : value !== "" && value !== undefined) target[key] = value;
+    }
+    return target;
+  };
+  const kind = name.startsWith("plan_") ? name.slice(5) : "";
+  return { name, kind, values, defaults, deps, pick, number, flag, list, optional };
+}
+
+function parseSignedAmount(text: string): number | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const negative = trimmed.startsWith("-");
+  const body = negative ? trimmed.slice(1) : trimmed;
+  const value = parseMoneyToMicros(body);
+  if (value === null || value === 0) return null;
+  return negative ? -value : value;
+}
+
+const unknownActionNotice = (name: string) => "这个动作我还不会处理：" + name;
+
+/* ── 直接产出结果的分派（打开对话框 / 特殊路由 / 订阅与成本表单） ───────────── */
+
+const trackDecision: OutcomeHandler = (ctx) => {
+  const proposalId = ctx.pick("proposal_id");
+  if (!proposalId) return { type: "notice", text: "要给提案编号" };
+  const reason = ctx.pick("reason");
+  if (!reason) return { type: "notice", text: "忽略或驳回需要填写理由" };
+  return {
+    type: "trackingDecision",
+    decision: {
+      action: ctx.kind === "tracking_proposal_ignore" ? "ignore" : "reject",
+      proposalId,
+      title: ctx.pick("title"),
+      reason,
+    },
+  };
+};
+
+const accountCreate: OutcomeHandler = (ctx) => {
+  const loginName = ctx.pick("login_name");
+  if (!loginName) return { type: "notice", text: "要给登录名" };
+  const accountKind = ctx.pick("kind") || "internal";
+  return {
+    type: "accountAction",
+    action: {
+      kind: "create",
+      loginName,
+      accountKind,
+      displayName: ctx.pick("display_name"),
+      role: accountKind === "internal" ? ctx.pick("role") || "internal_readonly" : undefined,
+    },
+  };
+};
+
+const ACCOUNT_ACTION_KIND: Record<string, "disable" | "enable" | "invite"> = {
+  account_disable: "disable",
+  account_enable: "enable",
+  account_invite: "invite",
+};
+
+const accountToggle: OutcomeHandler = (ctx) => {
+  const accountId = ctx.pick("id");
+  if (!accountId) return { type: "notice", text: "要给账号编号" };
+  const loginName = ctx.pick("login_name");
+  if (ctx.kind === "account_reset_password") {
+    return { type: "accountAction", action: { kind: "reset_password", id: accountId, loginName } };
+  }
+  return { type: "accountAction", action: { kind: ACCOUNT_ACTION_KIND[ctx.kind], id: accountId, loginName } };
+};
+
+const accountRole: OutcomeHandler = (ctx) => {
+  const accountId = ctx.pick("id");
+  const role = ctx.pick("role");
+  if (!accountId || !role) return { type: "notice", text: "要给账号编号与新角色" };
+  return { type: "accountAction", action: { kind: "role", id: accountId, loginName: ctx.pick("login_name"), role } };
+};
+
+const subscriptionCreate: OutcomeHandler = async (ctx) => {
+  const templateId = ctx.pick("template_id");
+  const term = ctx.pick("term") || "month";
+  const subscriptionId = ctx.pick("subscription_id");
+  const date = ctx.pick("date");
+  if (!templateId) return { type: "notice", text: "要选择订阅模板" };
+  if (!subscriptionId) return { type: "notice", text: "要给订阅编号" };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { type: "notice", text: "起始日期格式应为 YYYY-MM-DD" };
+  try {
+    const [templatePayload, planPayload] = await Promise.all([ctx.deps.fetchSubscriptionTemplates(), ctx.deps.fetchBillingPlans()]);
+    const template = templatePayload.templates.find((item) => item.template_id === templateId);
+    if (!template) return { type: "notice", text: "没有这个订阅模板：" + templateId };
+    if (!template.terms.some((item) => item.term === term)) {
+      return { type: "notice", text: "该订阅模板不支持这个周期，可选：" + template.terms.map((item) => item.label).join(" / ") };
+    }
+    const versions = planPayload.plans.filter((plan) => plan.id === template.plan_id).map((plan) => plan.version);
+    const existingVersion = versions.length > 0 ? Math.max(...versions) : null;
+    const ops = buildSubscriptionOps(template, {
+      subscriptionId,
+      accountRef: ctx.pick("account_ref"),
+      date,
+      term,
+      planVersion: existingVersion,
+      note: ctx.pick("note"),
+    });
+    const termLabel = template.terms.find((item) => item.term === term)?.label ?? term;
+    return { type: "pending", title: "对话表单：新建订阅 " + template.name + " · " + termLabel, ops };
+  } catch (error) {
+    return { type: "notice", text: error instanceof Error ? error.message : "订阅模板读取失败" };
+  }
+};
+
+const subscriptionBinding: OutcomeHandler = (ctx) => {
+  const holdingId = ctx.pick("holding_id");
+  const scopeKind = ctx.pick("scope_kind") || "provider_id";
+  const scopeValue = ctx.pick("scope_value");
+  if (!holdingId || !scopeValue) return { type: "notice", text: "要填订阅编号与范围取值" };
+  const isUpsert = ctx.kind === "subscription_binding_upsert";
+  const op = isUpsert ? buildBindingOp(holdingId, scopeKind, scopeValue) : buildUnbindOp(holdingId, scopeKind, scopeValue);
+  return {
+    type: "pending",
+    title: (isUpsert ? "对话表单：绑定接入到订阅 " : "对话表单：解除订阅绑定 ") + holdingId,
+    ops: [op],
+  };
+};
+
+const subscriptionCostRecord: OutcomeHandler = (ctx) => {
+  const period = ctx.pick("period");
+  const holdingId = ctx.pick("holding_id");
+  if (!/^\d{4}-\d{2}$/.test(period)) return { type: "notice", text: "账期格式应为 YYYY-MM" };
+  if (!holdingId) return { type: "notice", text: "要给订阅编号" };
+  const micros = parseMoneyToMicros(ctx.pick("amount"));
+  if (micros === null) return { type: "notice", text: "本期实际金额要是非负数字（最多 6 位小数）" };
+  return {
+    type: "pending",
+    title: "对话表单：录入订阅账单 " + period + " / " + holdingId,
+    ops: [buildBillOp(period, holdingId, micros, ctx.pick("invoice_ref"), ctx.pick("note"))],
+  };
+};
+
+const costAdjustmentCreate: OutcomeHandler = (ctx) => {
+  const period = ctx.pick("period");
+  if (!/^\d{4}-\d{2}$/.test(period)) return { type: "notice", text: "账期格式应为 YYYY-MM" };
+  const target: Record<string, unknown> = {};
+  if (ctx.pick("org_id")) target.org_id = ctx.pick("org_id");
+  if (ctx.pick("project_id")) target.project_id = ctx.pick("project_id");
+  if (ctx.pick("model")) target.model = ctx.pick("model");
+  if (ctx.pick("virtual_key_id")) target.virtual_key_id = ctx.pick("virtual_key_id");
+  if (Object.keys(target).length === 0) return { type: "notice", text: "至少填一个目标范围（组织 / 项目 / 模型 / 密钥编号）" };
+  const micros = parseSignedAmount(ctx.pick("amount"));
+  if (micros === null) return { type: "notice", text: "调整金额要是非零数字（可负数，最多 6 位小数）" };
+  const reason = ctx.pick("reason");
+  if (!reason) return { type: "notice", text: "调整理由必填" };
+  return {
+    type: "pending",
+    title: "对话表单：新增成本调整单 " + period,
+    ops: [buildAdjustmentOp(period, target, micros, ctx.pick("currency") || "CNY", reason)],
+  };
+};
+
+const costPeriodLock: OutcomeHandler = (ctx) => {
+  const period = ctx.pick("period");
+  if (!/^\d{4}-\d{2}$/.test(period)) return { type: "notice", text: "账期格式应为 YYYY-MM" };
+  return { type: "pending", title: "对话表单：锁定成本账期 " + period, ops: [buildLockOp(period)] };
+};
+
+const DIRECT_HANDLERS: Record<string, OutcomeHandler> = {
+  reload: () => ({ type: "reload" }),
+  backup: () => ({ type: "backup" }),
+  tracking_proposal_ignore: trackDecision,
+  tracking_proposal_reject: trackDecision,
+  account_create: accountCreate,
+  account_disable: accountToggle,
+  account_enable: accountToggle,
+  account_invite: accountToggle,
+  account_reset_password: accountToggle,
+  account_role: accountRole,
+  subscription_create: subscriptionCreate,
+  subscription_binding_upsert: subscriptionBinding,
+  subscription_binding_remove: subscriptionBinding,
+  subscription_cost_record: subscriptionCostRecord,
+  cost_adjustment_create: costAdjustmentCreate,
+  cost_period_lock: costPeriodLock,
+};
+
+/* ── ops 类表单分派（产出变更文档，标题由 TITLE_BUILDERS 拼接） ────────────── */
+
+const TITLE_BUILDERS: Record<string, (ctx: FormContext) => string> = {
+  quota_upsert: (ctx) => "对话表单：配置配额 " + (ctx.pick("scope_kind") || "org") + "/" + ctx.pick("scope_id"),
+  quota_remove: (ctx) => "对话表单：移除配额 " + (ctx.pick("scope_kind") || "org") + "/" + ctx.pick("scope_id"),
+  model_group_upsert: (ctx) => "对话表单：模型组 " + ctx.pick("id"),
+  key_set_allowed_models: (ctx) => "对话表单：密钥可用模型 " + ctx.pick("id"),
+  org_upsert: (ctx) => "对话表单：新建 / 修改组织 " + ctx.pick("id"),
+  org_disable: (ctx) => "对话表单：停用组织 " + ctx.pick("id"),
+  subject_upsert: (ctx) => "对话表单：新建 / 修改主体 " + ctx.pick("id"),
+  subject_disable: (ctx) => "对话表单：停用主体 " + ctx.pick("id"),
+  dictionary_upsert: (ctx) => "对话表单：新建 / 修改归属字典 " + (ctx.pick("kind") || "project") + "/" + ctx.pick("id"),
+  dictionary_disable: (ctx) => "对话表单：停用归属字典 " + (ctx.pick("kind") || "project") + "/" + ctx.pick("id"),
+  price_publish: (ctx) => "对话表单：发布价格版本 " + ctx.pick("id"),
+  price_rule_publish: (ctx) => "对话表单：发布计价规则版本 " + ctx.pick("id"),
+  provider_fee_publish: (ctx) => "对话表单：发布平台费 / BYOK 费版本 " + ctx.pick("id"),
+  credit_pack_publish: (ctx) => "对话表单：发布积分包版本 " + ctx.pick("id"),
+  billing_plan_publish: (ctx) => "对话表单：发布订阅套餐版本 " + ctx.pick("id"),
+  provider_upsert: (ctx) => "对话表单：新建 / 修改接入方 " + ctx.pick("id"),
+  provider_set_secret: (ctx) => "对话表单：更换接入方 " + ctx.pick("id") + " 的上游密钥",
+  provider_disable: (ctx) => "对话表单：停用接入方 " + ctx.pick("id"),
+  endpoint_upsert: (ctx) => "对话表单：新建 / 修改接入点 " + ctx.pick("id"),
+  endpoint_disable: (ctx) => "对话表单：停用接入点 " + ctx.pick("id"),
+  key_create: (ctx) => "对话表单：给主体 " + ctx.pick("subject_id") + " 签发密钥",
+  key_revoke: (ctx) => "对话表单：吊销密钥 " + ctx.pick("id"),
+  key_rotate: () => "对话表单：轮换密钥",
+  setting_upsert: () => "对话表单：修改统计时区",
+};
+
+const orgUpsert: OpsHandler = (ctx) => {
+  const id = ctx.pick("id");
+  return {
+    ops: [
+      ctx.optional({ op: "org.upsert", id, kind: ctx.pick("kind") || "internal", enabled: ctx.flag("enabled") }, [
+        ["name", ctx.pick("name")],
+        ["cost_center", ctx.pick("cost_center")],
+      ]),
+    ],
+  };
+};
+
+const dictionaryUpsert: OpsHandler = (ctx) => {
+  const id = ctx.pick("id");
+  const dictKind = ctx.pick("kind") || "project";
+  if (!id) return { notice: "要给归属字典条目编号" };
+  return {
+    ops: [
+      ctx.optional({ op: "dictionary.upsert", kind: dictKind, id, enabled: ctx.flag("enabled") }, [["name", ctx.pick("name")]]),
+    ],
+  };
+};
+
+const providerUpsert: OpsHandler = (ctx) => {
+  const id = ctx.pick("id");
+  const credentialRef = ctx.pick("credential_ref") || (ctx.defaults.credential_ref ?? "").trim() || deriveCredentialRef(id);
+  return {
+    ops: [
+      ctx.optional(
+        { op: "provider.upsert", id, name: ctx.pick("name"), credential_ref: credentialRef, enabled: ctx.flag("enabled") },
+        [
+          ["logo", ctx.pick("logo")],
+          ["logo_color", ctx.pick("logo_color")],
+          ["type", ctx.pick("type")],
+          ["website", ctx.pick("website")],
+          ["api_key_url", ctx.pick("api_key_url")],
+          ["sort_order", ctx.pick("sort_order") === "" ? "" : ctx.number("sort_order")],
+        ]
+      ),
+    ],
+  };
+};
+
+const endpointUpsert: OpsHandler = (ctx) => {
+  const id = ctx.pick("id");
+  return {
+    ops: [
+      ctx.optional(
+        {
+          op: "endpoint.upsert",
+          id,
+          provider_id: ctx.pick("provider_id"),
+          model_name: ctx.pick("model_name"),
+          native_format: ctx.pick("native_format") || "anthropic_messages",
+          upstream_model: ctx.pick("upstream_model"),
+          base_url: ctx.pick("base_url"),
+          model_kind: ctx.pick("model_kind") || "chat",
+          priority: ctx.number("priority"),
+          enabled: ctx.flag("enabled"),
+        },
+        [
+          ["model_version", ctx.pick("model_version")],
+          ["context_window", ctx.pick("context_window") === "" ? "" : ctx.number("context_window")],
+          ["max_output_tokens", ctx.pick("max_output_tokens") === "" ? "" : ctx.number("max_output_tokens")],
+          ["input_modalities", ctx.list("input_modalities")],
+          ["effort_levels", ctx.list("effort_levels")],
+          ["effort_default", ctx.pick("effort_default")],
+        ]
+      ),
+    ],
+  };
+};
+
+const pricePublish: OpsHandler = (ctx) => {
+  const id = ctx.pick("id");
+  if (!id) return { notice: "要给价格条目编号" };
+  const modelName = ctx.pick("model");
+  if (!modelName) return { notice: "要给模型名" };
+  let failure = "";
+  const parsePriceValue = (key: string, label: string, required: boolean): number | null | undefined => {
+    const raw = ctx.pick(key);
+    if (!raw) {
+      if (required) {
+        failure = "要填" + label;
+        return undefined;
+      }
+      return null;
+    }
+    if (!/^\d+$/.test(raw)) {
+      failure = label + " 要是非负整数（1e-6 单位 / 百万 token）";
+      return undefined;
+    }
+    const value = Number(raw);
+    if (!Number.isSafeInteger(value) || value > 1_000_000_000) {
+      failure = label + " 超出范围（0–1000000000）";
+      return undefined;
+    }
+    return value;
+  };
+  const inputPrice = parsePriceValue("input_price_micros", "输入单价", true);
+  if (inputPrice === undefined) return { notice: failure };
+  const outputPrice = parsePriceValue("output_price_micros", "输出单价", true);
+  if (outputPrice === undefined) return { notice: failure };
+  const cacheReadPrice = parsePriceValue("cache_read_price_micros", "缓存读取单价", true);
+  if (cacheReadPrice === undefined) return { notice: failure };
+  const cacheWritePrice = parsePriceValue("cache_write_price_micros", "缓存写入单价", false);
+  if (cacheWritePrice === undefined) return { notice: failure };
+  const effectiveFrom = ctx.pick("effective_from");
+  if (!effectiveFrom) return { notice: "请选择生效起" };
+  const effectiveTo = ctx.pick("effective_to");
+  return {
+    ops: [
+      ctx.optional(
+        {
+          op: "price.publish",
+          id,
+          provider_id: ctx.pick("provider_id"),
+          model: modelName,
+          native_format: ctx.pick("native_format"),
+          currency: ctx.pick("currency") || "USD",
+          input_price_micros: inputPrice,
+          output_price_micros: outputPrice,
+          cache_read_price_micros: cacheReadPrice,
+          effective_from: effectiveFrom,
+        },
+        [
+          ["cache_write_price_micros", cacheWritePrice === null ? "" : cacheWritePrice],
+          ["effective_to", effectiveTo],
+          ["note", ctx.pick("note")],
+        ]
+      ),
+    ],
+  };
+};
+
+const priceRulePublish: OpsHandler = (ctx) => {
+  const id = ctx.pick("id");
+  if (!id) return { notice: "要给规则条目编号" };
+  const modelName = ctx.pick("model");
+  if (!modelName) return { notice: "要给模型名" };
+  const modelType = ctx.pick("pricing_model_type") || "rule_set";
+  const ruleText = ctx.pick("rule_json");
+  if (!ruleText) return { notice: "要填规则 JSON" };
+  const parsedRule = parseJsonObjectField(ruleText, "规则 JSON");
+  if (!parsedRule.ok) return { notice: parsedRule.error };
+  const effectiveFrom = ctx.pick("effective_from");
+  if (!effectiveFrom) return { notice: "请选择生效起" };
+  const effectiveTo = ctx.pick("effective_to");
+  return {
+    ops: [
+      ctx.optional(
+        {
+          op: "price_rule.publish",
+          id,
+          provider_id: ctx.pick("provider_id"),
+          model: modelName,
+          native_format: ctx.pick("native_format"),
+          currency: ctx.pick("currency") || "USD",
+          pricing_model_type: modelType,
+          rule_json: parsedRule.value,
+          effective_from: effectiveFrom,
+        },
+        [
+          ["base_price_id", ctx.pick("base_price_id")],
+          ["effective_to", effectiveTo],
+          ["note", ctx.pick("note")],
+        ]
+      ),
+    ],
+  };
+};
+
+const providerFeePublish: OpsHandler = (ctx) => {
+  const id = ctx.pick("id");
+  if (!id) return { notice: "要给费用条目编号" };
+  const feeName = ctx.pick("name");
+  if (!feeName) return { notice: "要给费用名称" };
+  const parsedCondition = parseJsonObjectField(ctx.pick("condition_json") || "{}", "条件 JSON");
+  if (!parsedCondition.ok) return { notice: parsedCondition.error };
+  const effectText = ctx.pick("effect_json");
+  if (!effectText) return { notice: "要填效果 JSON" };
+  const parsedEffect = parseJsonObjectField(effectText, "效果 JSON");
+  if (!parsedEffect.ok) return { notice: parsedEffect.error };
+  const effectiveFrom = ctx.pick("effective_from");
+  if (!effectiveFrom) return { notice: "请选择生效起" };
+  const effectiveTo = ctx.pick("effective_to");
+  return {
+    ops: [
+      ctx.optional(
+        {
+          op: "provider_fee.publish",
+          id,
+          provider_id: ctx.pick("provider_id"),
+          name: feeName,
+          fee_type: ctx.pick("fee_type") || "platform_fee",
+          basis: ctx.pick("basis") || "topup_amount",
+          currency: ctx.pick("currency") || "USD",
+          charge_to: ctx.pick("charge_to") || "on_top",
+          condition_json: parsedCondition.value,
+          effect_json: parsedEffect.value,
+          effective_from: effectiveFrom,
+        },
+        [
+          ["stack_group", ctx.pick("stack_group")],
+          ["effective_to", effectiveTo],
+          ["note", ctx.pick("note")],
+        ]
+      ),
+    ],
+  };
+};
+
+const billingPlanPublish: OpsHandler = (ctx) => {
+  const id = ctx.pick("id");
+  if (!id) return { notice: "要给套餐条目编号" };
+  const productLine = ctx.pick("product_line");
+  if (!productLine) return { notice: "要填产品线" };
+  const planName = ctx.pick("name");
+  if (!planName) return { notice: "要给套餐名称" };
+  const priceJson = parseJsonObjectField(ctx.pick("price_json") || "{}", "价格 JSON");
+  if (!priceJson.ok) return { notice: priceJson.error };
+  const quotasJson = parseJsonObjectField(ctx.pick("quotas_json") || "{}", "额度池 JSON");
+  if (!quotasJson.ok) return { notice: quotasJson.error };
+  const creditChargeJson = parseJsonObjectField(ctx.pick("credit_charge_json") || "{}", "抵扣规则 JSON");
+  if (!creditChargeJson.ok) return { notice: creditChargeJson.error };
+  const rateLimitsJson = parseJsonObjectField(ctx.pick("rate_limits_json") || "{}", "限速配置 JSON");
+  if (!rateLimitsJson.ok) return { notice: rateLimitsJson.error };
+  const overageJson = parseJsonObjectField(ctx.pick("overage_json") || "{}", "超限配置 JSON");
+  if (!overageJson.ok) return { notice: overageJson.error };
+  const eligibilityJson = parseJsonObjectField(ctx.pick("eligibility_json") || "{}", "资格配置 JSON");
+  if (!eligibilityJson.ok) return { notice: eligibilityJson.error };
+  const effectiveFrom = ctx.pick("effective_from");
+  if (!effectiveFrom) return { notice: "请选择生效起" };
+  const effectiveTo = ctx.pick("effective_to");
+  return {
+    ops: [
+      ctx.optional(
+        {
+          op: "billing_plan.publish",
+          id,
+          provider_id: ctx.pick("provider_id"),
+          product_line: productLine,
+          name: planName,
+          tier: ctx.pick("tier"),
+          currency: ctx.pick("currency") || "USD",
+          price_json: priceJson.value,
+          quotas_json: quotasJson.value,
+          credit_charge_json: creditChargeJson.value,
+          rate_limits_json: rateLimitsJson.value,
+          overage_json: overageJson.value,
+          eligibility_json: eligibilityJson.value,
+          effective_from: effectiveFrom,
+        },
+        [
+          ["effective_to", effectiveTo],
+          ["note", ctx.pick("note")],
+        ]
+      ),
+    ],
+  };
+};
+
+const creditPackPublish: OpsHandler = (ctx) => {
+  const id = ctx.pick("id");
+  if (!id) return { notice: "要给积分包条目编号" };
+  const packName = ctx.pick("name");
+  if (!packName) return { notice: "要给积分包名称" };
+  const priceJson = parseJsonObjectField(ctx.pick("price_json") || "{}", "价格 JSON");
+  if (!priceJson.ok) return { notice: priceJson.error };
+  const creditsJson = parseJsonObjectField(ctx.pick("credits_json") || "{}", "面额 JSON");
+  if (!creditsJson.ok) return { notice: creditsJson.error };
+  const validityJson = parseJsonObjectField(ctx.pick("validity_json") || "{}", "有效期 JSON");
+  if (!validityJson.ok) return { notice: validityJson.error };
+  const limitsJson = parseJsonObjectField(ctx.pick("limits_json") || "{}", "购买限制 JSON");
+  if (!limitsJson.ok) return { notice: limitsJson.error };
+  const eligibilityJson = parseJsonObjectField(ctx.pick("eligibility_json") || "{}", "资格 JSON");
+  if (!eligibilityJson.ok) return { notice: eligibilityJson.error };
+  const applicationJson = parseJsonObjectField(ctx.pick("application_json") || "{}", "应用 JSON");
+  if (!applicationJson.ok) return { notice: applicationJson.error };
+  const refundJson = parseJsonObjectField(ctx.pick("refund_json") || "{}", "退款 JSON");
+  if (!refundJson.ok) return { notice: refundJson.error };
+  const effectiveFrom = ctx.pick("effective_from");
+  if (!effectiveFrom) return { notice: "请选择生效起" };
+  const effectiveTo = ctx.pick("effective_to");
+  return {
+    ops: [
+      ctx.optional(
+        {
+          op: "credit_pack.publish",
+          id,
+          provider_id: ctx.pick("provider_id"),
+          kind: ctx.pick("kind") || "pack",
+          name: packName,
+          currency: ctx.pick("currency") || "CNY",
+          price_json: priceJson.value,
+          credits_json: creditsJson.value,
+          validity_json: validityJson.value,
+          limits_json: limitsJson.value,
+          eligibility_json: eligibilityJson.value,
+          application_json: applicationJson.value,
+          refund_json: refundJson.value,
+          effective_from: effectiveFrom,
+        },
+        [
+          ["effective_to", effectiveTo],
+          ["note", ctx.pick("note")],
+        ]
+      ),
+    ],
+  };
+};
+
+const keyRotate: OpsHandler = (ctx) => {
+  const targetId = (ctx.defaults.id ?? "").trim();
+  const subjectId = (ctx.defaults.subject_id ?? "").trim();
+  const targetLabel = ctx.pick("target") || targetId;
+  const graceHours = Number(ctx.pick("grace_hours"));
+  const graceMs = Number.isFinite(graceHours) && graceHours > 0 && graceHours <= 8760 ? Math.round(graceHours * 3_600_000) : 0;
+  if (!targetId || !subjectId || !graceMs) {
+    return { notice: "轮换参数不完整：需要旧密钥编号、主体和 0～8760 小时之间的宽限期" };
+  }
+  const now = Date.now();
+  let effective = now + graceMs;
+  const oldExpires = (ctx.defaults.old_expires_at ?? "").trim();
+  if (oldExpires) {
+    const parsed = Date.parse(oldExpires);
+    if (Number.isFinite(parsed)) effective = Math.min(effective, parsed);
+  }
+  if (effective <= now) {
+    return { notice: "宽限截止已经过去（旧密钥原到期更早或已过期），这把密钥不能轮换" };
+  }
+  const until = new Date(effective).toISOString().slice(0, 19) + "Z";
+  const newExpires = ctx.pick("new_expires_at");
+  if (newExpires) {
+    const parsed = Date.parse(newExpires);
+    if (!RFC3339_SECONDS_RE.test(newExpires) || !Number.isFinite(parsed) || parsed <= now) {
+      return { notice: "新密钥到期时间要晚于当前时刻；留空表示永不过期" };
+    }
+  }
+  return {
+    ops: [
+      ctx.optional({ op: "key.create", subject_id: subjectId }, [
+        ["project_id", ctx.pick("project_id")],
+        ["application_id", ctx.pick("application_id")],
+        ["tool_id", ctx.pick("tool_id")],
+        ["note", ctx.pick("note")],
+        ["expires_at", newExpires],
+      ]),
+      { op: "key.set_expiry", id: targetId, expires_at: until },
+    ],
+    title: "对话表单：轮换密钥 " + targetLabel,
+  };
+};
+
+const settingUpsert: OpsHandler = (ctx) => {
+  const key = ctx.pick("key") || "usage.day_offset";
+  const value = ctx.pick("value");
+  if (!value) return { notice: "要填新的统计时区（UTC 或 ±HH:MM）" };
+  return { ops: [{ op: "setting.upsert", key, value }] };
+};
+
+const quotaNumber = (text: string): number | undefined => {
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? Math.trunc(n) : undefined;
+};
+
+const quotaUpsert: OpsHandler = (ctx) => {
+  const scopeKind = ctx.pick("scope_kind") || "org";
+  const scopeId = ctx.pick("scope_id");
+  if (!scopeId) return { notice: "要给范围对象编号" };
+  const op: Record<string, unknown> = {
+    op: "quota.upsert", scope_kind: scopeKind, scope_id: scopeId,
+    period: ctx.pick("period") || "month", limit_mode: ctx.pick("limit_mode") || "soft",
+    overage_action: ctx.pick("overage_action") || "alert",
+  };
+  for (const field of ["max_amount_micros", "max_tokens", "max_requests", "rpm", "tpm", "concurrency"]) {
+    const value = quotaNumber(ctx.pick(field));
+    if (value !== undefined) op[field] = value;
+  }
+  if (ctx.pick("reason")) op.reason = ctx.pick("reason");
+  return { ops: [op] };
+};
+
+const modelGroupUpsert: OpsHandler = (ctx) => {
+  const id = ctx.pick("id");
+  if (!id) return { notice: "要填模型组名" };
+  const visibility = ctx.pick("visibility_mode") || "all";
+  const op: Record<string, unknown> = {
+    op: "model_group.upsert", id, published: ctx.flag("published"),
+    sort_strategy: ctx.pick("sort_strategy") || "priority", visibility_mode: visibility,
+    visible_orgs: visibility === "selected" ? ctx.pick("visible_orgs").split(/[,，]/).map((s) => s.trim()).filter(Boolean) : [],
+  };
+  if (ctx.pick("display_name")) op.display_name = ctx.pick("display_name");
+  if (ctx.pick("description")) op.description = ctx.pick("description");
+  return { ops: [op] };
+};
+
+const keySetAllowedModels: OpsHandler = (ctx) => {
+  const id = ctx.pick("id");
+  if (!id) return { notice: "要给密钥编号" };
+  const allowed = ctx.pick("allowed_models").split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+  return { ops: [{ op: "key.set_allowed_models", id, allowed_models: allowed }] };
+};
+
+const OPS_HANDLERS: Record<string, OpsHandler> = {
+  quota_upsert: quotaUpsert,
+  quota_remove: (ctx) => ({ ops: [{ op: "quota.remove", scope_kind: ctx.pick("scope_kind") || "org", scope_id: ctx.pick("scope_id") }] }),
+  model_group_upsert: modelGroupUpsert,
+  key_set_allowed_models: keySetAllowedModels,
+  org_upsert: orgUpsert,
+  org_disable: (ctx) => ({ ops: [{ op: "org.disable", id: ctx.pick("id") }] }),
+  dictionary_upsert: dictionaryUpsert,
+  dictionary_disable: (ctx) => ({ ops: [{ op: "dictionary.disable", kind: ctx.pick("kind") || "project", id: ctx.pick("id") }] }),
+  subject_upsert: (ctx) => ({
+    ops: [
+      ctx.optional({ op: "subject.upsert", id: ctx.pick("id"), kind: ctx.pick("kind") || "agent", org_id: ctx.pick("org_id"), enabled: ctx.flag("enabled") }, [
+        ["name", ctx.pick("name")],
+      ]),
+    ],
+  }),
+  subject_disable: (ctx) => ({ ops: [{ op: "subject.disable", id: ctx.pick("id") }] }),
+  provider_upsert: providerUpsert,
+  provider_set_secret: (ctx) => ({ ops: [{ op: "provider.set_secret", id: ctx.pick("id"), secret: ctx.values.secret ?? "" }] }),
+  provider_disable: (ctx) => ({ ops: [{ op: "provider.disable", id: ctx.pick("id") }] }),
+  endpoint_upsert: endpointUpsert,
+  endpoint_disable: (ctx) => ({ ops: [{ op: "endpoint.disable", id: ctx.pick("id") }] }),
+  price_publish: pricePublish,
+  price_rule_publish: priceRulePublish,
+  provider_fee_publish: providerFeePublish,
+  billing_plan_publish: billingPlanPublish,
+  credit_pack_publish: creditPackPublish,
+  key_create: (ctx) => ({
+    ops: [
+      ctx.optional({ op: "key.create", subject_id: ctx.pick("subject_id") }, [
+        ["id", ctx.pick("id")],
+        ["project_id", ctx.pick("project_id")],
+        ["application_id", ctx.pick("application_id")],
+        ["tool_id", ctx.pick("tool_id")],
+        ["note", ctx.pick("note")],
+        ["expires_at", ctx.pick("expires_at")],
+      ]),
+    ],
+  }),
+  key_revoke: (ctx) => ({ ops: [{ op: "key.revoke", id: ctx.pick("id") }] }),
+  key_rotate: keyRotate,
+  setting_upsert: settingUpsert,
+};
+
+/**
+ * 把对话表单（plan_* 动作名 + 表单字段）解析为结果：
+ * 校验失败或未知动作给 notice；需要确认的变更给 pending；其余给要打开的对话框/确认框。
+ */
+export async function buildChatFormOutcome(
+  name: string,
+  values: ChatFormValues,
+  defaults: ChatFormValues = {},
+  deps: ChatFormDeps = DEFAULT_DEPS
+): Promise<ChatFormOutcome> {
+  const ctx = makeContext(name, values, defaults, deps);
+  const direct = DIRECT_HANDLERS[ctx.kind];
+  if (direct) return direct(ctx);
+  const handler = OPS_HANDLERS[ctx.kind];
+  if (!handler) return { type: "notice", text: unknownActionNotice(name) };
+  const result = handler(ctx);
+  if ("notice" in result) return { type: "notice", text: result.notice };
+  if (result.ops.length === 0) return { type: "notice", text: unknownActionNotice(name) };
+  const title = result.title ?? TITLE_BUILDERS[ctx.kind]?.(ctx) ?? "对话表单：" + ctx.kind;
+  const proposalId = String(ctx.defaults.proposal_id ?? "").trim();
+  if (proposalId) return { type: "pending", title, ops: result.ops, proposalId };
+  return { type: "pending", title, ops: result.ops };
+}

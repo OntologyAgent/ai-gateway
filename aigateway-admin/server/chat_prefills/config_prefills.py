@@ -1,0 +1,527 @@
+"""配置域写操作预填（组织/主体/字典/接入方/接入点/密钥/设置，从 chat_write 迁出）。"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .common import _admin, _ro
+
+
+def _org_row(org_id: str) -> tuple[dict | None, str | None]:
+    main = _admin()
+    path = main.KEYS_DB or ""
+    if not path or not Path(path).exists():
+        return None, "管理面没有接身份库"
+    try:
+        conn = _ro(path)
+        try:
+            cols = main._optional_columns(conn, "organizations", ("name", "cost_center"))
+            extra = "".join(", " + column for column in cols)
+            row = conn.execute(
+                "SELECT id, kind, enabled" + extra + " FROM organizations WHERE id = ?", (org_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return None, "身份库读不了（%s）" % type(exc).__name__
+    return (dict(row) if row else None), None
+
+
+def _subject_row(subject_id: str) -> tuple[dict | None, str | None]:
+    main = _admin()
+    path = main.KEYS_DB or ""
+    if not path or not Path(path).exists():
+        return None, "管理面没有接身份库"
+    try:
+        conn = _ro(path)
+        try:
+            cols = main._optional_columns(conn, "subjects", ("name",))
+            extra = ", name" if "name" in cols else ""
+            row = conn.execute(
+                "SELECT id, kind, org_id, enabled" + extra + " FROM subjects WHERE id = ?", (subject_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return None, "身份库读不了（%s）" % type(exc).__name__
+    return (dict(row) if row else None), None
+
+
+def _key_row(key_id: str) -> tuple[dict | None, str | None]:
+    main = _admin()
+    path = main.KEYS_DB or ""
+    if not path or not Path(path).exists():
+        return None, "管理面没有接身份库"
+    try:
+        conn = _ro(path)
+        try:
+            cols = main._optional_columns(conn, "virtual_keys", ("key_prefix", "expires_at"))
+            extra = "".join(", " + column for column in cols)
+            row = conn.execute(
+                "SELECT id, subject_id, enabled" + extra + " FROM virtual_keys WHERE id = ?", (key_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return None, "身份库读不了（%s）" % type(exc).__name__
+    return (dict(row) if row else None), None
+
+
+def _key_rotate_row(key_id: str) -> tuple[dict | None, str | None]:
+    """轮换预填：多取默认项目列；没有到期列的老库不能轮换。"""
+    main = _admin()
+    path = main.KEYS_DB or ""
+    if not path or not Path(path).exists():
+        return None, "管理面没有接身份库"
+    try:
+        conn = _ro(path)
+        try:
+            cols = main._optional_columns(
+                conn,
+                "virtual_keys",
+                (
+                    "key_prefix",
+                    "expires_at",
+                    "default_project_id",
+                    "default_application_id",
+                    "default_tool_id",
+                ),
+            )
+            extra = "".join(", " + column for column in cols)
+            row = conn.execute(
+                "SELECT id, subject_id, enabled" + extra + " FROM virtual_keys WHERE id = ?", (key_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return None, "身份库读不了（%s）" % type(exc).__name__
+    if "expires_at" not in cols:
+        return None, "密钥库没有到期列，不能轮换（先给 virtual_keys 补 expires_at 列并重启网关）"
+    return (dict(row) if row else None), None
+
+
+def _past_iso(value: str) -> bool:
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if parsed.tzinfo is None:
+        return False
+    return parsed <= datetime.now(timezone.utc)
+
+
+def _registry_row(table: str, row_id: str, columns: tuple[str, ...], wanted: tuple[str, ...]) -> tuple[dict | None, str | None]:
+    main = _admin()
+    path = main.REGISTRY_DB or ""
+    if not path or not Path(path).exists():
+        return None, "管理面没有接登记库"
+    try:
+        conn = _ro(path)
+        try:
+            optional = main._optional_columns(conn, table, wanted)
+            extra = "".join(", " + column for column in optional)
+            row = conn.execute(
+                "SELECT " + ", ".join(columns) + extra + " FROM " + table + " WHERE id = ?", (row_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return None, "登记库读不了（%s）" % type(exc).__name__
+    if row is None:
+        return None, None
+    data = dict(row)
+    main._decode_json_lists(data)
+    return data, None
+
+
+def derive_credential_ref(provider_id: str) -> str:
+    """与新建向导 deriveCredentialRef 同一规则：只是迁移来源备注，网关仍校验它的形状。"""
+    base = re.sub(r"[^A-Z0-9]+", "_", provider_id.upper())
+    return (base if base[:1].isalpha() else "KEY_" + base) + "_API_KEY"
+
+
+DICTIONARY_KINDS = ("project", "application", "tool")
+
+
+DICTIONARY_KIND_TEXT = {"project": "项目", "application": "应用", "tool": "工具"}
+
+
+DICTIONARY_COLUMNS = ("kind", "id", "tenant_id", "name", "enabled")
+
+
+def _dictionary_row(kind: str, item_id: str) -> tuple[dict | None, str | None]:
+    """只读归属字典条目现状（M1.4）。"""
+    main = _admin()
+    path = main.KEYS_DB or ""
+    if not path or not Path(path).exists():
+        return None, "管理面没有接身份库"
+    if kind not in DICTIONARY_KINDS:
+        return None, "字典类型非法：" + str(kind) + "（只能是 project / application / tool）"
+    try:
+        conn = _ro(path)
+        try:
+            present = main._optional_columns(conn, "dictionary_entries", DICTIONARY_COLUMNS)
+            if len(present) < len(DICTIONARY_COLUMNS):
+                return None, "身份库还没有归属字典表（dictionary_entries），先运行 admin migrate --keys <path> 补齐"
+            row = conn.execute(
+                "SELECT kind, id, name, enabled FROM dictionary_entries WHERE kind = ? AND id = ?",
+                (kind, item_id),
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return None, "身份库读不了（%s）" % type(exc).__name__
+    return (dict(row) if row else None), None
+
+
+def prefill_dictionary_upsert(args: dict) -> tuple[dict | None, str | None]:
+    kind = str(args.get("kind") or "project").strip() or "project"
+    if kind not in DICTIONARY_KINDS:
+        return None, "字典类型非法：" + kind + "（只能是 project / application / tool）"
+    item_id = str(args.get("id") or "").strip()
+    if not item_id:
+        return None, "要给归属字典条目编号"
+    row, err = _dictionary_row(kind, item_id)
+    if err:
+        return None, err
+    if row:
+        return {
+            "kind": row.get("kind") or kind,
+            "id": row.get("id") or item_id,
+            "name": row.get("name") or "",
+            "enabled": bool(row.get("enabled")),
+        }, None
+    return {
+        "kind": kind,
+        "id": item_id,
+        "name": str(args.get("name") or "").strip(),
+        "enabled": True,
+    }, None
+
+
+def prefill_dictionary_disable(args: dict) -> tuple[dict | None, str | None]:
+    kind = str(args.get("kind") or "").strip()
+    if not kind:
+        return None, "要给字典类型（project / application / tool）"
+    if kind not in DICTIONARY_KINDS:
+        return None, "字典类型非法：" + kind + "（只能是 project / application / tool）"
+    item_id = str(args.get("id") or "").strip()
+    if not item_id:
+        return None, "要给归属字典条目编号"
+    row, err = _dictionary_row(kind, item_id)
+    if err:
+        return None, err
+    if not row:
+        return None, "没有这个归属字典条目：" + kind + "/" + item_id
+    if not row.get("enabled"):
+        return None, "归属字典条目已经停用，不需要重复停用：" + kind + "/" + item_id
+    return {
+        "kind": kind,
+        "id": item_id,
+        "name": row.get("name") or "",
+        "enabled": bool(row.get("enabled")),
+    }, None
+
+
+def prefill_org_upsert(args: dict) -> tuple[dict | None, str | None]:
+    org_id = str(args.get("id") or "").strip()
+    if not org_id:
+        return None, "要给组织编号"
+    row, err = _org_row(org_id)
+    if err:
+        return None, err
+    if row:
+        row["cost_center"] = row.get("cost_center") or ""
+        return row, None
+    return {
+        "id": org_id,
+        "kind": "internal",
+        "enabled": True,
+        "name": "",
+        "cost_center": "",
+    }, None
+
+
+def prefill_org_disable(args: dict) -> tuple[dict | None, str | None]:
+    org_id = str(args.get("id") or "").strip()
+    if not org_id:
+        return None, "要给组织编号"
+    row, err = _org_row(org_id)
+    if err:
+        return None, err
+    if not row:
+        return None, "没有这个组织：" + org_id
+    return row, None
+
+
+def prefill_subject_upsert(args: dict) -> tuple[dict | None, str | None]:
+    subject_id = str(args.get("id") or "").strip()
+    if not subject_id:
+        return None, "要给主体编号"
+    row, err = _subject_row(subject_id)
+    if err:
+        return None, err
+    if row:
+        return row, None
+    org_id = str(args.get("org_id") or "").strip()
+    return {
+        "id": subject_id,
+        "kind": "agent",
+        "org_id": org_id,
+        "enabled": True,
+        "name": "",
+    }, None
+
+
+def prefill_subject_disable(args: dict) -> tuple[dict | None, str | None]:
+    subject_id = str(args.get("id") or "").strip()
+    if not subject_id:
+        return None, "要给主体编号"
+    row, err = _subject_row(subject_id)
+    if err:
+        return None, err
+    if not row:
+        return None, "没有这个主体：" + subject_id
+    return row, None
+
+
+def prefill_provider_upsert(args: dict) -> tuple[dict | None, str | None]:
+    """M12.9 / M12.10：id 可空（空 id 也能出空表单）；credential_ref 自动生成，不再手填。"""
+    provider_id = str(args.get("id") or "").strip()
+    row = None
+    if provider_id:
+        row, err = _registry_row(
+            "providers",
+            provider_id,
+            ("id", "name", "credential_ref", "enabled"),
+            ("logo", "logo_color", "type", "website", "api_key_url", "sort_order"),
+        )
+        if err:
+            return None, err
+        if row:
+            return row, None
+    return {
+        "id": provider_id,
+        "name": str(args.get("name") or "").strip(),
+        "credential_ref": derive_credential_ref(provider_id) if provider_id else "",
+        "enabled": True,
+        "logo": "",
+        "logo_color": "",
+        "type": "custom",
+        "website": "",
+        "api_key_url": "",
+        "sort_order": "",
+    }, None
+
+
+def prefill_provider_set_secret(args: dict) -> tuple[dict | None, str | None]:
+    provider_id = str(args.get("id") or "").strip()
+    if not provider_id:
+        return None, "要给接入方编号"
+    row, err = _registry_row(
+        "providers", provider_id, ("id", "name", "enabled"), ("credential_hint", "credential_fingerprint")
+    )
+    if err:
+        return None, err
+    if not row:
+        return None, "没有这个接入方：" + provider_id
+    return {
+        "id": provider_id,
+        "name": row.get("name") or "",
+        "credential_hint": row.get("credential_hint") or "",
+        "credential_fingerprint": row.get("credential_fingerprint") or "",
+        "secret": "",
+    }, None
+
+
+def prefill_provider_disable(args: dict) -> tuple[dict | None, str | None]:
+    provider_id = str(args.get("id") or "").strip()
+    if not provider_id:
+        return None, "要给接入方编号"
+    row, err = _registry_row("providers", provider_id, ("id", "name", "enabled"), ())
+    if err:
+        return None, err
+    if not row:
+        return None, "没有这个接入方：" + provider_id
+    return row, None
+
+
+def prefill_endpoint_upsert(args: dict) -> tuple[dict | None, str | None]:
+    endpoint_id = str(args.get("id") or "").strip()
+    if not endpoint_id:
+        return None, "要给接入点编号"
+    row, err = _registry_row(
+        "endpoints",
+        endpoint_id,
+        (
+            "id",
+            "provider_id",
+            "model_name",
+            "native_format",
+            "upstream_model",
+            "base_url",
+            "model_kind",
+            "priority",
+            "enabled",
+        ),
+        ("model_version", "context_window", "max_output_tokens", "input_modalities", "effort_levels", "effort_default"),
+    )
+    if err:
+        return None, err
+    if row:
+        return row, None
+    return {
+        "id": endpoint_id,
+        "provider_id": str(args.get("provider_id") or "").strip(),
+        "model_name": str(args.get("model_name") or "").strip(),
+        "native_format": "anthropic_messages",
+        "upstream_model": str(args.get("upstream_model") or "").strip(),
+        "base_url": str(args.get("base_url") or "").strip(),
+        "model_kind": "chat",
+        "priority": str(args.get("priority") or "100"),
+        "enabled": True,
+        "model_version": "",
+        "context_window": "",
+        "max_output_tokens": "",
+        "input_modalities": "",
+        "effort_levels": "",
+        "effort_default": "",
+    }, None
+
+
+def prefill_endpoint_disable(args: dict) -> tuple[dict | None, str | None]:
+    endpoint_id = str(args.get("id") or "").strip()
+    if not endpoint_id:
+        return None, "要给接入点编号"
+    row, err = _registry_row("endpoints", endpoint_id, ("id", "provider_id", "model_name", "priority", "enabled"), ())
+    if err:
+        return None, err
+    if not row:
+        return None, "没有这个接入点：" + endpoint_id
+    return row, None
+
+
+def prefill_key_create(args: dict) -> tuple[dict | None, str | None]:
+    subject_id = str(args.get("subject_id") or "").strip()
+    if not subject_id:
+        return None, "要给主体编号"
+    row, err = _subject_row(subject_id)
+    if err:
+        return None, err
+    if not row:
+        return None, "没有这个主体：" + subject_id
+    return {
+        "subject_id": subject_id,
+        "id": str(args.get("id") or ""),
+        "project_id": str(args.get("project_id") or ""),
+        "application_id": str(args.get("application_id") or ""),
+        "tool_id": str(args.get("tool_id") or ""),
+        "note": str(args.get("note") or ""),
+        "expires_at": str(args.get("expires_at") or ""),
+    }, None
+
+
+def prefill_key_revoke(args: dict) -> tuple[dict | None, str | None]:
+    key_id = str(args.get("id") or "").strip()
+    if not key_id:
+        return None, "要给密钥编号"
+    row, err = _key_row(key_id)
+    if err:
+        return None, err
+    if not row:
+        return None, "没有这把密钥：" + key_id
+    return row, None
+
+
+def prefill_key_rotate(args: dict) -> tuple[dict | None, str | None]:
+    """轮换密钥预填：旧密钥信息只读展示，真正落库由 AgentPanel 拼 key.create + key.set_expiry。"""
+    key_id = str(args.get("id") or "").strip()
+    if not key_id:
+        return None, "要给密钥编号"
+    row, err = _key_rotate_row(key_id)
+    if err:
+        return None, err
+    if not row:
+        return None, "没有这把密钥：" + key_id
+    if not row.get("enabled"):
+        return None, "这把密钥已停用或吊销，不能轮换"
+    expires_at = str(row.get("expires_at") or "")
+    if expires_at and _past_iso(expires_at):
+        return None, "这把密钥已经过期（" + expires_at + "），不能轮换"
+    raw_grace = args.get("grace_hours")
+    if raw_grace in (None, ""):
+        raw_grace = 72
+    try:
+        grace = float(raw_grace)
+    except (TypeError, ValueError):
+        return None, "旧密钥宽限期（小时）要是数字"
+    if not (0 < grace <= 8760):
+        return None, "旧密钥宽限期（小时）要在 0 到 8760 之间"
+    note = str(args.get("note") if args.get("note") is not None else ("轮换自 " + key_id))
+    if len(note) > 256:
+        return None, "新密钥备注最长 256 个字"
+    project_id = args.get("project_id")
+    if project_id is None:
+        project_id = row.get("default_project_id") or ""
+    application_id = args.get("application_id")
+    if application_id is None:
+        application_id = row.get("default_application_id") or ""
+    tool_id = args.get("tool_id")
+    if tool_id is None:
+        tool_id = row.get("default_tool_id") or ""
+    new_expires = args.get("new_expires_at") or args.get("expires_at") or ""
+    prefix = str(row.get("key_prefix") or "")
+    target = (prefix + "…" if prefix else key_id) + "（" + key_id + "）" if prefix else key_id
+    return {
+        "target": target,
+        "expires_at": expires_at or "永不过期",
+        "grace_hours": str(int(grace) if float(grace).is_integer() else grace),
+        "project_id": str(project_id or ""),
+        "application_id": str(application_id or ""),
+        "tool_id": str(tool_id or ""),
+        "note": note,
+        "new_expires_at": str(new_expires),
+        "id": key_id,
+        "subject_id": str(row.get("subject_id") or ""),
+        "old_expires_at": expires_at,
+    }, None
+
+
+def prefill_reload(args: dict) -> tuple[dict | None, str | None]:
+    return {
+        "scope": "重新读取登记库并原子替换内存快照；失败保留旧快照；成功或失败都会记一行重载审计",
+    }, None
+
+
+def prefill_setting_upsert(args: dict) -> tuple[dict | None, str | None]:
+    main = _admin()
+    key = str(args.get("key") or getattr(main, "DAY_OFFSET_KEY", "usage.day_offset") or "usage.day_offset").strip() or "usage.day_offset"
+    if key != "usage.day_offset":
+        return None, "目前只支持统计时区键 usage.day_offset"
+    try:
+        raw = main.registry_day_offset_raw(main.REGISTRY_DB)
+        offset = main.reporting_offset_minutes(main.REGISTRY_DB)
+        current = main.normalize_offset(offset)
+        label = main.offset_label(offset)
+        usage_ready = bool(main.USAGE_DB and Path(main.USAGE_DB).exists())
+        stored = main.stored_day_offset(main.USAGE_DB) if usage_ready else None
+        stored_value = stored if stored is not None else 0
+        rebuild = bool(usage_ready and stored_value != offset)
+        stored_text = (
+            "未接用量库"
+            if not usage_ready
+            else main.offset_label(stored_value) + ("（与配置不一致，保存重载后需重跑日汇总）" if rebuild else "（已按当前统计时区生成）")
+        )
+    except Exception as exc:
+        return None, "统计时区读不了（%s）" % type(exc).__name__
+    value_arg = str(args.get("value") or "").strip()
+    return {
+        "key": "usage.day_offset",
+        "current": label + "（" + current + "）",
+        "stored": stored_text,
+        "value": value_arg or current,
+        "raw": raw or "",
+    }, None

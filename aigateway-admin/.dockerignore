@@ -1,0 +1,15 @@
+# 构建上下文只留镜像需要的东西：前端源码 + 服务端 + 备好的网关二进制。
+node_modules
+.venv
+.local
+dist
+scripts
+data
+public/.DS_Store
+**/__pycache__
+**/*.pyc
+.git
+.gitignore
+*.md
+Dockerfile
+.dockerignore

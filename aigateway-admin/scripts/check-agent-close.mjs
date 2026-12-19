@@ -1,0 +1,15 @@
+import { chromium } from "playwright";
+const browser = await chromium.launch({ channel: "chrome" });
+const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+await page.goto("http://localhost:5177/upstreams", { waitUntil: "networkidle" });
+await page.waitForTimeout(500);
+const initial = await page.evaluate(() => ({ open: !!document.querySelector('[data-slot="sheet-content"]'), main: Math.round(document.querySelector("main").getBoundingClientRect().width) }));
+await page.getByLabel("收起 Agent").click();
+await page.waitForTimeout(500);
+const closed = await page.evaluate(() => ({ open: !!document.querySelector('[data-slot="sheet-content"]'), main: Math.round(document.querySelector("main").getBoundingClientRect().width) }));
+await page.getByLabel("打开 Agent").click();
+await page.waitForTimeout(500);
+const again = await page.evaluate(() => ({ open: !!document.querySelector('[data-slot="sheet-content"]') }));
+await page.screenshot({ path: "/tmp/agent-close-btn-1280.png" });
+console.log(JSON.stringify({ initial, closed, again }));
+await browser.close();

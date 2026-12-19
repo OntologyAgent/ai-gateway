@@ -1,0 +1,7 @@
+target
+tests
+.git
+.gitignore
+Dockerfile
+.dockerignore
+ACCEPTANCE.md

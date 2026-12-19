@@ -1,0 +1,487 @@
+{
+  "template_version": "2026-12-18.1",
+  "entries": [
+    {
+      "draft_id": "deepseek-deepseek-flash",
+      "preset_id": "deepseek",
+      "model": "deepseek-flash",
+      "model_aliases": [
+        "deepseek-v4-flash",
+        "deepseek-v4-flash-vision-exp"
+      ],
+      "native_format": "",
+      "currency": "CNY",
+      "base_price": {
+        "input_price_micros": 2000000,
+        "output_price_micros": 8000000,
+        "cache_read_price_micros": 40000,
+        "cache_write_price_micros": null
+      },
+      "rule": {
+        "pricing_model_type": "rule_set",
+        "rule_json": {
+          "include_base_price": true,
+          "modifiers": [
+            {
+              "id": "off_peak_half",
+              "effect": "multiply",
+              "params": {
+                "numerator": 1,
+                "denominator": 2
+              },
+              "when": {
+                "not": {
+                  "any": [
+                    {
+                      "time_window": {
+                        "timezone": "Asia/Shanghai",
+                        "days": [
+                          "mon",
+                          "tue",
+                          "wed",
+                          "thu",
+                          "fri"
+                        ],
+                        "start": "09:00",
+                        "end": "12:00"
+                      }
+                    },
+                    {
+                      "time_window": {
+                        "timezone": "Asia/Shanghai",
+                        "days": [
+                          "mon",
+                          "tue",
+                          "wed",
+                          "thu",
+                          "fri"
+                        ],
+                        "start": "14:00",
+                        "end": "18:00"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      },
+      "note": "DeepSeek Flash 高峰时段标准价（¥2 输入 / ¥8 输出 / ¥0.04 缓存命中 每百万 tokens）；空闲时段五折见规则草案",
+      "unmodeled_terms": [
+        "峰谷规则草案只建模工作日峰时时段（北京时间周一至周五 9:00-12:00、14:00-18:00），未内置中国法定节假日日历与调休安排；节假日全天错峰请在确认前按官方安排补充 holidays 核对",
+        "Search API / Fetch API 每 1,000 次成功请求 5 元、文件解析 / OCR 每 1,000 页 1.5 元等按次/按页计费项未纳入基础价",
+        "服务端搜索/抓取工具调用本身自 2026-11-18 起不再计费，结果拼入上下文后按模型 token 计费，未单列",
+        "旧模型名 deepseek-v4-flash / deepseek-v4-flash-vision-exp 按 Flash 价计费，已作为 deepseek-flash 别名",
+        "对话前缀续写（Beta）、FIM 补全（Beta）仅非思考模式支持等能力差异未建模（仅 Flash 支持图像理解）"
+      ],
+      "source": {
+        "label": "DeepSeek 官方定价页（模型 & 价格）",
+        "url": "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+        "captured_at": "2026-12-18"
+      }
+    },
+    {
+      "draft_id": "deepseek-deepseek-v4-pro",
+      "preset_id": "deepseek",
+      "model": "deepseek-v4-pro",
+      "native_format": "",
+      "currency": "CNY",
+      "base_price": {
+        "input_price_micros": 9000000,
+        "output_price_micros": 27000000,
+        "cache_read_price_micros": 300000,
+        "cache_write_price_micros": null
+      },
+      "rule": {
+        "pricing_model_type": "rule_set",
+        "rule_json": {
+          "include_base_price": true,
+          "modifiers": [
+            {
+              "id": "off_peak_half",
+              "effect": "multiply",
+              "params": {
+                "numerator": 1,
+                "denominator": 2
+              },
+              "when": {
+                "not": {
+                  "any": [
+                    {
+                      "time_window": {
+                        "timezone": "Asia/Shanghai",
+                        "days": [
+                          "mon",
+                          "tue",
+                          "wed",
+                          "thu",
+                          "fri"
+                        ],
+                        "start": "09:00",
+                        "end": "12:00"
+                      }
+                    },
+                    {
+                      "time_window": {
+                        "timezone": "Asia/Shanghai",
+                        "days": [
+                          "mon",
+                          "tue",
+                          "wed",
+                          "thu",
+                          "fri"
+                        ],
+                        "start": "14:00",
+                        "end": "18:00"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      },
+      "note": "DeepSeek V4 Pro 高峰时段标准价（¥9 输入 / ¥27 输出 / ¥0.30 缓存命中 每百万 tokens）；空闲时段五折见规则草案",
+      "unmodeled_terms": [
+        "峰谷规则草案只建模工作日峰时时段（北京时间周一至周五 9:00-12:00、14:00-18:00），未内置中国法定节假日日历与调休安排；节假日全天错峰请在确认前按官方安排补充 holidays 核对",
+        "Search API / Fetch API 每 1,000 次成功请求 5 元、文件解析 / OCR 每 1,000 页 1.5 元等按次/按页计费项未纳入基础价",
+        "服务端搜索/抓取工具调用本身自 2026-11-18 起不再计费，结果拼入上下文后按模型 token 计费，未单列",
+        "旧模型名 deepseek-v4-flash / deepseek-v4-flash-vision-exp 按 Flash 价计费，不在本条目范围",
+        "对话前缀续写（Beta）、FIM 补全（Beta）仅非思考模式支持等能力差异未建模（V4 Pro 不支持图像理解）"
+      ],
+      "source": {
+        "label": "DeepSeek 官方定价页（模型 & 价格）",
+        "url": "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+        "captured_at": "2026-12-18"
+      }
+    },
+    {
+      "draft_id": "openai-gpt-6.3-astra",
+      "preset_id": "openai",
+      "model": "gpt-6.3-astra",
+      "native_format": "",
+      "currency": "USD",
+      "base_price": {
+        "input_price_micros": 8000000,
+        "output_price_micros": 40000000,
+        "cache_read_price_micros": 400000,
+        "cache_write_price_micros": 10000000
+      },
+      "note": "OpenAI GPT-6.3 Astra Standard 短上下文标准价（$8 输入 / $40 输出 / $0.40 缓存读取 / $10 缓存写入30分钟 每百万 tokens）",
+      "unmodeled_terms": [
+        "上下文分档：GPT-6.3 Astra 输入超过 272,000 tokens 后整请求按长上下文档计价（$16 / $60 / $0.80 / $20 / $40 每百万 tokens），未纳入基础价与规则草案",
+        "缓存写入区分 30 分钟 $10/M 与 12 小时 $20/M，基础价缓存写入列取 30 分钟档，12 小时档未建模",
+        "服务层级 Standard / Fast / Ultrafast / Batch / Flex、促销期与 2 小时/8 小时后台完成窗口未建模",
+        "区域驻留 +10%、FedRAMP +10%、私有推理 +40% 与图像/音频/容器等专项计费未建模"
+      ],
+      "source": {
+        "label": "OpenAI API Pricing",
+        "url": "https://developers.openai.com/api/docs/pricing.md",
+        "captured_at": "2026-12-15"
+      }
+    },
+    {
+      "draft_id": "anthropic-claude-sonnet",
+      "preset_id": "anthropic",
+      "model": "claude-sonnet",
+      "native_format": "anthropic_messages",
+      "currency": "USD",
+      "base_price": {
+        "input_price_micros": 2000000,
+        "output_price_micros": 10000000,
+        "cache_read_price_micros": 200000,
+        "cache_write_price_micros": 2500000
+      },
+      "note": "Claude Sonnet 标准价（$2 输入 / $10 输出 每百万 tokens）；缓存按官方倍率换算：读取 0.1×、5 分钟写入 1.25×",
+      "unmodeled_terms": [
+        "1 小时缓存写入为输入价 2×（$4/M），与 5 分钟缓存写入 1.25× 区分未建模；基础价缓存写入列取 5 分钟档",
+        "部分新模型缓存读取 0.025× 或 0.05× 特例未建模；本条目按常见 0.1× 换算",
+        "Batch API 输入输出五折可与缓存、数据驻留叠加，未建模",
+        "数据驻留 inference_geo=us 全部分类 1.1×、Fast mode 与长上下文（Haiku 5.5 >100k）未建模",
+        "搜索/抓取按次与托管智能体会话按小时计费未纳入"
+      ],
+      "source": {
+        "label": "Anthropic Claude Pricing",
+        "url": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+        "captured_at": "2026-12-15"
+      }
+    },
+    {
+      "draft_id": "openrouter-deepseek-v4.1-flash",
+      "preset_id": "openrouter",
+      "model": "deepseek-v4.1-flash",
+      "native_format": "openai_chat",
+      "currency": "USD",
+      "base_price": {
+        "input_price_micros": 300000,
+        "output_price_micros": 1200000,
+        "cache_read_price_micros": 6000,
+        "cache_write_price_micros": null
+      },
+      "note": "OpenRouter 透传底层模型价格：deepseek-v4.1-flash 按 DeepSeek Flash 峰时标准价草案预填",
+      "unmodeled_terms": [
+        "OpenRouter 按底层 provider 透传模型价格，本条目按 DeepSeek Flash 峰时标准价给出草案，实际以 OpenRouter 对应模型页为准",
+        "充值平台费（银行卡 5.5% 最低 $0.80、加密货币 5%、商业账户 8%）未纳入 token 价",
+        "BYOK 每月 $25,000 免额后按 5% 收取的规则未建模",
+        "web_search 等平台工具按次计费、模型变体与 provider 差异未建模"
+      ],
+      "source": {
+        "label": "OpenRouter Pricing",
+        "url": "https://openrouter.ai/pricing",
+        "captured_at": "2026-12-15"
+      }
+    },
+    {
+      "draft_id": "moonshot-kimi-k3.1-pro",
+      "preset_id": "moonshot",
+      "model": "kimi-k3.1-pro",
+      "native_format": "",
+      "currency": "CNY",
+      "base_price": {
+        "input_price_micros": 13000000,
+        "output_price_micros": 68000000,
+        "cache_read_price_micros": 1300000,
+        "cache_write_price_micros": 13000000
+      },
+      "note": "Kimi K3.1 Pro 标准价（¥13 输入 / ¥68 输出 / ¥1.30 缓存命中 / ¥13 缓存写入5分钟 每百万 tokens）",
+      "unmodeled_terms": [
+        "1 小时缓存写入（¥26/M 或高速版 ¥52/M）与 5 分钟缓存写入区分未建模；基础价缓存写入列取 5 分钟档",
+        "Batch API 按标准价 60% 计费未建模",
+        "Kimi Code / 会员订阅、积分池与 Extra Usage 充值余额未纳入 API 按量价格",
+        "K2 系列已停止新用户开放并计划下线，本批模板只覆盖 K3 系列"
+      ],
+      "source": {
+        "label": "Kimi / Moonshot 官方 API 定价",
+        "url": "https://platform.kimi.com/docs/pricing/chat",
+        "captured_at": "2026-12-15"
+      }
+    },
+    {
+      "draft_id": "moonshot-kimi-k3.1-pro-highspeed",
+      "preset_id": "moonshot",
+      "model": "kimi-k3.1-pro-highspeed",
+      "native_format": "",
+      "currency": "CNY",
+      "base_price": {
+        "input_price_micros": 26000000,
+        "output_price_micros": 136000000,
+        "cache_read_price_micros": 1300000,
+        "cache_write_price_micros": 26000000
+      },
+      "note": "Kimi K3.1 Pro 高速版标准价（¥26 输入 / ¥136 输出 / ¥1.30 缓存命中 / ¥26 缓存写入5分钟 每百万 tokens）",
+      "unmodeled_terms": [
+        "1 小时缓存写入（¥26/M 或高速版 ¥52/M）与 5 分钟缓存写入区分未建模；基础价缓存写入列取 5 分钟档",
+        "Batch API 按标准价 60% 计费未建模",
+        "Kimi Code / 会员订阅、积分池与 Extra Usage 充值余额未纳入 API 按量价格",
+        "K2 系列已停止新用户开放并计划下线，本批模板只覆盖 K3 系列"
+      ],
+      "source": {
+        "label": "Kimi / Moonshot 官方 API 定价",
+        "url": "https://platform.kimi.com/docs/pricing/chat",
+        "captured_at": "2026-12-15"
+      }
+    },
+    {
+      "draft_id": "moonshot-kimi-k3",
+      "preset_id": "moonshot",
+      "model": "kimi-k3",
+      "native_format": "",
+      "currency": "CNY",
+      "base_price": {
+        "input_price_micros": 20000000,
+        "output_price_micros": 100000000,
+        "cache_read_price_micros": 2000000,
+        "cache_write_price_micros": 20000000
+      },
+      "note": "Kimi K3 标准价（¥20 输入 / ¥100 输出 / ¥2.00 缓存命中 / ¥20 缓存写入5分钟 每百万 tokens）",
+      "unmodeled_terms": [
+        "1 小时缓存写入（¥26/M 或高速版 ¥52/M）与 5 分钟缓存写入区分未建模；基础价缓存写入列取 5 分钟档",
+        "Batch API 按标准价 60% 计费未建模",
+        "Kimi Code / 会员订阅、积分池与 Extra Usage 充值余额未纳入 API 按量价格",
+        "K2 系列已停止新用户开放并计划下线，本批模板只覆盖 K3 系列"
+      ],
+      "source": {
+        "label": "Kimi / Moonshot 官方 API 定价",
+        "url": "https://platform.kimi.com/docs/pricing/chat",
+        "captured_at": "2026-12-15"
+      }
+    },
+    {
+      "draft_id": "zhipu-glm-5.4",
+      "preset_id": "zhipu",
+      "model": "glm-5.4",
+      "native_format": "",
+      "currency": "CNY",
+      "base_price": {
+        "input_price_micros": 8000000,
+        "output_price_micros": 28000000,
+        "cache_read_price_micros": 2000000,
+        "cache_write_price_micros": null
+      },
+      "note": "GLM-5.4 标准 API 价（¥8 输入 / ¥28 输出 / ¥2 缓存命中 每百万 tokens）",
+      "unmodeled_terms": [
+        "缓存存储按元/百万 tokens/小时计费，与 token 缓存写入单价不同，未建模",
+        "上下文分档模型（如 GLM-5.1 的 32K 分档）未建模；本条目对应统一价模型",
+        "Batch API 五折、搜索工具按次与知识库解析/存储计费未建模",
+        "GLM Coding Plan 订阅套餐、积分公式、加油包与团队超额 9 折未纳入 API 按量价格"
+      ],
+      "source": {
+        "label": "智谱 GLM 官方定价",
+        "url": "https://docs.bigmodel.cn/cn/guide/start/pricing.md",
+        "captured_at": "2026-12-15"
+      }
+    },
+    {
+      "draft_id": "zhipu-glm-5.3",
+      "preset_id": "zhipu",
+      "model": "glm-5.3",
+      "native_format": "",
+      "currency": "CNY",
+      "base_price": {
+        "input_price_micros": 8000000,
+        "output_price_micros": 28000000,
+        "cache_read_price_micros": 2000000,
+        "cache_write_price_micros": null
+      },
+      "note": "GLM-5.3 标准 API 价（¥8 输入 / ¥28 输出 / ¥2 缓存命中 每百万 tokens）",
+      "unmodeled_terms": [
+        "缓存存储按元/百万 tokens/小时计费，与 token 缓存写入单价不同，未建模",
+        "上下文分档模型（如 GLM-5.1 的 32K 分档）未建模；本条目对应统一价模型",
+        "Batch API 五折、搜索工具按次与知识库解析/存储计费未建模",
+        "GLM Coding Plan 订阅套餐、积分公式、加油包与团队超额 9 折未纳入 API 按量价格"
+      ],
+      "source": {
+        "label": "智谱 GLM 官方定价",
+        "url": "https://docs.bigmodel.cn/cn/guide/start/pricing.md",
+        "captured_at": "2026-12-15"
+      }
+    },
+    {
+      "draft_id": "zhipu-glm-5.3-flash",
+      "preset_id": "zhipu",
+      "model": "glm-5.3-flash",
+      "native_format": "",
+      "currency": "CNY",
+      "base_price": {
+        "input_price_micros": 800000,
+        "output_price_micros": 2800000,
+        "cache_read_price_micros": 230000,
+        "cache_write_price_micros": null
+      },
+      "note": "GLM-5.3-Flash 标准 API 价（¥0.8 输入 / ¥2.8 输出 / ¥0.23 缓存命中 每百万 tokens）",
+      "unmodeled_terms": [
+        "缓存存储按元/百万 tokens/小时计费，与 token 缓存写入单价不同，未建模",
+        "上下文分档模型（如 GLM-5.1 的 32K 分档）未建模；本条目对应统一价模型",
+        "Batch API 五折、搜索工具按次与知识库解析/存储计费未建模",
+        "GLM Coding Plan 订阅套餐、积分公式、加油包与团队超额 9 折未纳入 API 按量价格"
+      ],
+      "source": {
+        "label": "智谱 GLM 官方定价",
+        "url": "https://docs.bigmodel.cn/cn/guide/start/pricing.md",
+        "captured_at": "2026-12-15"
+      }
+    },
+    {
+      "draft_id": "zhipu-glm-5.3-flashx",
+      "preset_id": "zhipu",
+      "model": "glm-5.3-flashx",
+      "native_format": "",
+      "currency": "CNY",
+      "base_price": {
+        "input_price_micros": 2000000,
+        "output_price_micros": 7000000,
+        "cache_read_price_micros": 570000,
+        "cache_write_price_micros": null
+      },
+      "note": "GLM-5.3-FlashX 标准 API 价（¥2 输入 / ¥7 输出 / ¥0.57 缓存命中 每百万 tokens）",
+      "unmodeled_terms": [
+        "缓存存储按元/百万 tokens/小时计费，与 token 缓存写入单价不同，未建模",
+        "上下文分档模型（如 GLM-5.1 的 32K 分档）未建模；本条目对应统一价模型",
+        "Batch API 五折、搜索工具按次与知识库解析/存储计费未建模",
+        "GLM Coding Plan 订阅套餐、积分公式、加油包与团队超额 9 折未纳入 API 按量价格"
+      ],
+      "source": {
+        "label": "智谱 GLM 官方定价",
+        "url": "https://docs.bigmodel.cn/cn/guide/start/pricing.md",
+        "captured_at": "2026-12-15"
+      }
+    },
+    {
+      "draft_id": "minimax-minimax-m4",
+      "preset_id": "minimax",
+      "model": "MiniMax-M4",
+      "native_format": "",
+      "currency": "CNY",
+      "base_price": {
+        "input_price_micros": 5000000,
+        "output_price_micros": 20000000,
+        "cache_read_price_micros": 300000,
+        "cache_write_price_micros": null
+      },
+      "note": "MiniMax-M4 标准 API 价（¥5 输入 / ¥20 输出 / ¥0.30 缓存读取 每百万 tokens）",
+      "unmodeled_terms": [
+        "缓存写入未单独列价，未建模",
+        "M3 的 ≤512K / >512K 输入分档、Priority 服务层级 1.5× 与视频/图像/语音按秒按张计费未建模",
+        "M Plan 订阅套餐、5 小时/周额度窗口与 Credits 积分包未纳入 API 按量价格",
+        "MiniMax 平台转售的第三方 DeepSeek-Flash 峰谷价未纳入本条目，需按 DeepSeek 规则单独处理"
+      ],
+      "source": {
+        "label": "MiniMax 官方 API 定价",
+        "url": "https://platform.minimax.cn/docs/pricing/overview",
+        "captured_at": "2026-12-15"
+      }
+    },
+    {
+      "draft_id": "minimax-minimax-m4-highspeed",
+      "preset_id": "minimax",
+      "model": "MiniMax-M4-Highspeed",
+      "native_format": "",
+      "currency": "CNY",
+      "base_price": {
+        "input_price_micros": 10000000,
+        "output_price_micros": 40000000,
+        "cache_read_price_micros": 600000,
+        "cache_write_price_micros": null
+      },
+      "note": "MiniMax-M4 高速版标准 API 价（¥10 输入 / ¥40 输出 / ¥0.60 缓存读取 每百万 tokens）",
+      "unmodeled_terms": [
+        "缓存写入未单独列价，未建模",
+        "M3 的 ≤512K / >512K 输入分档、Priority 服务层级 1.5× 与视频/图像/语音按秒按张计费未建模",
+        "M Plan 订阅套餐、5 小时/周额度窗口与 Credits 积分包未纳入 API 按量价格",
+        "MiniMax 平台转售的第三方 DeepSeek-Flash 峰谷价未纳入本条目，需按 DeepSeek 规则单独处理"
+      ],
+      "source": {
+        "label": "MiniMax 官方 API 定价",
+        "url": "https://platform.minimax.cn/docs/pricing/overview",
+        "captured_at": "2026-12-15"
+      }
+    },
+    {
+      "draft_id": "minimax-minimax-m3.1-flash",
+      "preset_id": "minimax",
+      "model": "MiniMax-M3.1-Flash",
+      "native_format": "",
+      "currency": "CNY",
+      "base_price": {
+        "input_price_micros": 1000000,
+        "output_price_micros": 4000000,
+        "cache_read_price_micros": 100000,
+        "cache_write_price_micros": null
+      },
+      "note": "MiniMax-M3.1-Flash 标准 API 价（¥1 输入 / ¥4 输出 / ¥0.10 缓存读取 每百万 tokens）",
+      "unmodeled_terms": [
+        "缓存写入未单独列价，未建模",
+        "M3 的 ≤512K / >512K 输入分档、Priority 服务层级 1.5× 与视频/图像/语音按秒按张计费未建模",
+        "M Plan 订阅套餐、5 小时/周额度窗口与 Credits 积分包未纳入 API 按量价格",
+        "MiniMax 平台转售的第三方 DeepSeek-Flash 峰谷价未纳入本条目，需按 DeepSeek 规则单独处理"
+      ],
+      "source": {
+        "label": "MiniMax 官方 API 定价",
+        "url": "https://platform.minimax.cn/docs/pricing/overview",
+        "captured_at": "2026-12-15"
+      }
+    }
+  ]
+}

@@ -1,0 +1,144 @@
+# AiGateway 数据面
+
+企业内部 AI 资源控制平面的数据面：接收三种主流协议、按登记选路、转发到上游模型服务，并把每次请求的用量记成事件。
+
+单一 Rust crate，无 Python 依赖，请求路径上不跑脚本。
+
+## 能力清单
+
+括号内是配置项与默认值；标「固定」的是代码常量，没有配置入口。
+
+### 接入与边界
+
+- 提供三种入口协议：`/v1/messages`、`/v1/chat/completions`、`/v1/responses`
+- 校验请求体上限并拒绝（413）—— 固定 64 MiB
+- 解压 gzip / deflate 并限制解压后体积与压缩比 —— 固定 50 MiB、比值 200
+- 剥离 hop-by-hop 头与网关自有头 —— 固定清单
+- 强制上游 `Accept-Encoding: identity` —— 固定
+- 按白名单回写响应头并追加 `x-request-id` —— 固定清单
+- 透传 3xx 的 `Location`
+
+### 鉴权与身份
+
+- 接受 `Authorization: Bearer` 与 `x-api-key`，同时提供时 Bearer 优先
+- 常量时间比对静态 token（`GATEWAY_TOKEN`，必填）
+- 解析虚拟 key 到 tenant / subject / organization（`GATEWAY_KEYS_STORE`，默认不启用）
+- 支持三个可选归属：项目、应用、工具
+- 未支持 Redis 存储（接缝在，选中即启动失败）
+
+### 三协议与转换
+
+- 声明每个接入点的原生协议：`anthropic_messages` / `openai_chat` / `openai_responses`
+- 原生面整条链路直通：请求体与响应体（含 SSE）原样转发
+- 转换面把 Chat / Responses 双向映射到 Anthropic Messages
+- 支持工具调用双向映射、`stop` → `stop_sequences`
+- Chat 入口缺省补 `max_tokens` —— 默认 4096（`GATEWAY_CHAT_DEFAULT_MAX_TOKENS`）
+- 剥离模型名末尾的 `[1m]` 客户端标记
+- 内容安全拒答映射为 `content_filter` / `incomplete`
+- 未支持跨协议兜底（Chat 入口只能靠 Anthropic 面兜住）
+
+### 登记与选路
+
+- 管理接入方、模型名、接入点三者的登记（`GATEWAY_REGISTRY_SQLITE_PATH`，默认不加载）
+- 支持接入点声明协议与地址前缀
+- 按 `priority` 做全局默认顺序（固定规则：降序，同值按 id）
+- 按「模型名 + 入口协议」过滤，原生优先、可转换兜底
+- 支持接入点级故障转移：失败换下一家；故障转移开关、是否允许跨服务商与候选顺序由登记库 `settings.routing.policy` 配置（重载生效，未配置沿用默认）
+- 超时与重试集中在登记库 `settings.upstream.timing`（连接 / 等待响应头超时、最大重试次数），熔断阈值与冷却集中在 `settings.circuit.policy`（重载生效；环境变量仍作兜底）
+- 熔断按接入点分键 —— 默认阈值 5、冷却 30000 ms、半开成功 2、半开名额 1（`GATEWAY_CIRCUIT_*`，可被 `circuit.policy` 覆盖）
+- 校验接入点地址必须 https（http 仅 loopback）
+- 未支持排序预设（质量 / 成本 / 性能）
+- 未支持改写请求体里的 `model`
+
+### 模型可见性与配额（V1.2）
+
+- 模型可见性（M3.3 / M4.7）：登记库 `model_groups` / `model_group_visibility` 控制模型组是否对外发布及可见组织，身份库 `virtual_keys.allowed_models` 控制密钥可用模型；不可见按模型不存在处理（404）
+- 模型列表 `GET /v1/models`（V1.2.1）：按密钥可见模型列出当前快照已加载的模型组（组织发布矩阵 × `allowed_models`，不暴露未发布、无接入点或停用接入点的组）；带 `anthropic-version` 请求头返回 Anthropic 形状，否则返回 OpenAI 形状，401 错误信封同步切换；单上游模式返回空列表；列表请求不产出用量事件，只写一条请求观测
+- 配额与限流（M4.5 / M6）：登记库 `quota_policies` 支持组织 / 项目 / 密钥三级、`day` / `month` / `total` 周期、金额（micros）/ 令牌数 / 请求数 / 并发上限与 `rpm` / `tpm`
+- 软限（`limit_mode=soft`，默认）只计数不拦截；硬限且 `overage_action=reject` 才返回 429 `rate_limit_error`（`rate_limited` / `quota_exceeded`）；判定异常一律放行（fail-open）
+- 配额计数在进程内近似统计（令牌数在请求收尾回填）；管理面可通过 `POST /admin/quota-spend` 同步金额消耗，`GET /admin/quota-usage` 查询当前计数
+- 选路预演 `POST /admin/route-preview`：输入模型名与归属返回命中接入点与理由，不发真实请求
+- 未支持降级到便宜模型（`overage_action=downgrade` 仅预留字段）
+
+### 响应与用量
+
+- 透传原生面响应（非流式与 SSE 逐帧）
+- 转换面逐事件转换响应与流
+- 按三种协议分别提取 token（非流式 + 流式）
+- 归属合并并产出 `UsageFact`，含命中的接入点 id
+- 有界队列旁路投递 —— 容量 1024，上限 65536（`GATEWAY_USAGE_QUEUE_CAPACITY`）
+- 选路日志与 `UsageFact` 可用 `request_id` 逐条关联
+
+### 观测与运维
+
+- 输出请求级结构化日志（request id、耗时、首字节、outcome）
+- 提供 `/healthz`
+- 支持 SIGTERM / SIGINT 优雅关闭
+- 启动校验配置，失败退出码 2 且只报变量名
+- 密钥类型化脱敏，`Debug` 不泄露
+- 被拒请求记录（M9.3）：401 / 413 / 415 / 429 写入用量库 `rejected_requests`（来源地址、UA 摘要、脱敏前缀与原因，不落请求体与明文）
+- 管理接口：`GET /admin/quota-usage`、`POST /admin/quota-spend`、`POST /admin/route-preview`、`GET /admin/routes`、`GET /admin/circuits`
+
+## 明确不做
+
+- 计费、结算与发票（配额只记用量与限额，不算 cost_usd）
+- 内容安全、降级到便宜模型（只预留决策位）
+- 管理面 UI、模型列表接口、`count_tokens`
+- 场景判定、多副本状态共享（配额计数在进程内，重启清零）
+
+## 配置
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `GATEWAY_LISTEN_ADDR` | `127.0.0.1:8080` | 监听地址 |
+| `GATEWAY_UPSTREAM_BASE_URL` | `https://api.deepseek.com/anthropic` | 单上游兜底基址 |
+| `GATEWAY_TOKEN` | 必填 | 客户端凭据 |
+| `DEEPSEEK_API_KEY` | 必填 | 上游密钥；与 `GATEWAY_TOKEN` 不得相同 |
+| `GATEWAY_UPSTREAM_ALLOW_HTTP` | 不设 | 仅在监听 loopback 时允许 http 上游 |
+| `GATEWAY_UPSTREAM_CONNECT_TIMEOUT_MS` | 5000 | 连接超时 |
+| `GATEWAY_UPSTREAM_HEADERS_TIMEOUT_MS` | 60000 | 等响应头超时 |
+| `GATEWAY_UPSTREAM_MAX_RETRIES` | 1 | 仅在没拿到响应头时重试 |
+| `GATEWAY_KEYS_STORE` | 不设 | `sqlite` / `redis`（后者未实现） |
+| `GATEWAY_KEYS_SQLITE_PATH` | 选 sqlite 时必填 | 身份库 |
+| `GATEWAY_REGISTRY_SQLITE_PATH` | 不设 | 登记库；不设即全部走单上游。库内 `base_url` 必须 https，http 仅 loopback |
+| `GATEWAY_USAGE_QUEUE_CAPACITY` | 1024 | 用量队列容量，上限 65536 |
+| `GATEWAY_CIRCUIT_FAILURE_THRESHOLD` | 5 | 连续失败多少次开熔断 |
+| `GATEWAY_CIRCUIT_OPEN_COOLDOWN_MS` | 30000 | 冷却时长 |
+| `GATEWAY_CIRCUIT_HALF_OPEN_SUCCESSES` | 2 | 半开转正常所需成功次数 |
+| `GATEWAY_CIRCUIT_HALF_OPEN_PERMITS` | 1 | 半开探测名额 |
+| `GATEWAY_CHAT_DEFAULT_MAX_TOKENS` | 4096 | Chat 入口缺省输出上限 |
+
+凭证只走环境变量，不要写进文件或仓库。
+
+## 快速开始
+
+```bash
+cd gateway
+cargo build --release --locked
+GATEWAY_TOKEN=... DEEPSEEK_API_KEY=... ./target/release/ai-gateway-passthrough
+```
+
+容器（在仓库根目录）：
+
+```bash
+docker build -t ai-gateway-passthrough ./gateway
+```
+
+登记库的表结构见 `gateway/registry-schema.sql`，其中带一段 DeepSeek 的示例种子。
+
+## 验证
+
+```bash
+cd gateway
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --all-targets -- -D dead_code
+cargo test --locked          # 全量通过（条见 AGENTS.md）
+```
+
+## 文档
+
+- `design/ai-gateway-v1-数据面设计.md` —— 六层分层与 16 个核心抽象
+- `design/ai-gateway-v1-登记与选路设计.md` —— 登记、协议、选路的当前设计（标注已实现 / 未实现）
+- `gateway/ACCEPTANCE.md` —— 逐轮真实验收记录
+- `AGENTS.md` —— 仓库约定、已知限制与模块布局表（`app` / `messages` / `chat` / `responses` / `pipeline` / `wire` / `upstream` / `edge` 等各自职责）

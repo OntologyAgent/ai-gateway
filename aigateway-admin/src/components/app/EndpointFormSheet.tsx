@@ -1,0 +1,537 @@
+import { useEffect, useMemo, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { FormSheetContent } from "@/components/app/FormSheetContent";
+import { FormSheet, FormSheetCancel } from "@/components/app/FormSheet";
+import { isFormDirty } from "@/lib/unsavedChanges";
+import { FormField } from "@/components/app/FormField";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { MODALITIES, modalityText, protocolLabel, type Endpoint } from "@/lib/endpoints";
+import { cn } from "@/lib/utils";
+import type { Provider } from "@/lib/changes";
+
+/** 档位名的形状，和网关一致：小写字母开头，之后只能是小写字母、数字、- 和 _，最长 32 个字符。 */
+const EFFORT_LEVEL_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+const MAX_EFFORT_LEVELS = 16;
+/** 默认档位下拉里「未设」的值。档位名必须以字母开头，所以不会和它撞。 */
+const NO_DEFAULT = "__none__";
+
+/** 「low, high, max」这样的文本拆成档位：中英文逗号、空白都算分隔，空项丢掉。 */
+function parseEffortLevels(text: string): string[] {
+  return text.split(/[,，\s]+/).filter(Boolean);
+}
+
+type Form = {
+  id: string;
+  provider_id: string;
+  model_name: string;
+  native_format: string;
+  upstream_model: string;
+  base_url: string;
+  priority: string;
+  model_version: string;
+  context_window: string;
+  max_output_tokens: string;
+  enabled: string;
+};
+
+type FieldErrors = Partial<
+  Record<
+    "id" | "provider_id" | "model_name" | "upstream_model" | "base_url" | "priority" | "effort" | "effortDefault",
+    string
+  >
+>;
+
+const EMPTY: Form = {
+  id: "",
+  provider_id: "",
+  model_name: "",
+  native_format: "anthropic_messages",
+  upstream_model: "",
+  base_url: "https://api.deepseek.com",
+  priority: "100",
+  model_version: "",
+  context_window: "",
+  max_output_tokens: "",
+  enabled: "1",
+};
+
+/** 表单只产出变更文档（ops），校验与落库都在网关二进制里做。 */
+export function EndpointFormSheet({
+  open,
+  onOpenChange,
+  endpoint,
+  providers,
+  onSubmit,
+  displayColumns = true,
+  defaultProviderId,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  endpoint: Endpoint | null;
+  providers: Provider[];
+  onSubmit: (ops: Record<string, unknown>[]) => void;
+  /** 从接入方详情页「添加线路」进来时指定这家；不传就按列表第一个。 */
+  defaultProviderId?: string;
+  /** 登记库有没有多模态与思考档位这三列。老库可以缺，缺了就先不让填（填了网关也存不进去）。 */
+  displayColumns?: boolean;
+}) {
+  const [form, setForm] = useState<Form>(EMPTY);
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+  // 多模态：null = 没登记（提交时不带这个键）；登记过的至少含 text。
+  const [modalities, setModalities] = useState<string[] | null>(null);
+  // 思考档位有三种状态，都要原样带回去：null = 没登记；[] = 登记过、这个模型不提供档位；有值 = 有档位。
+  const [effortLevels, setEffortLevels] = useState<string[] | null>(null);
+  const [effortText, setEffortText] = useState("");
+  const [effortDefault, setEffortDefault] = useState("");
+
+  const initialValues = useMemo(() => {
+    if (endpoint) {
+      const levels = endpoint.effort_levels ?? null;
+      return {
+        form: {
+          id: endpoint.id,
+          provider_id: endpoint.provider_id,
+          model_name: endpoint.model_name,
+          native_format: endpoint.native_format,
+          upstream_model: endpoint.upstream_model,
+          base_url: endpoint.base_url,
+          priority: String(endpoint.priority),
+          model_version: endpoint.model_version ?? "",
+          context_window: endpoint.context_window ? String(endpoint.context_window) : "",
+          max_output_tokens: endpoint.max_output_tokens ? String(endpoint.max_output_tokens) : "",
+          enabled: endpoint.enabled ? "1" : "0",
+        } as Form,
+        // 模态的空数组过不了网关校验（必须含文本），不可能是正常登记，按没登记回填
+        modalities: endpoint.input_modalities?.length ? endpoint.input_modalities : null,
+        // 原样回填：[] 就是 []。用户没动档位，提交时就该还是 []，不能变成「没登记」
+        effortLevels: levels,
+        effortText: levels?.length ? levels.join(", ") : "",
+        // 默认档位必须真是档位之一。对不上的只可能是绕过网关写进去的，不回填，免得表单卡在「选不了又清不掉」
+        effortDefault: levels?.includes(endpoint.effort_default ?? "") ? (endpoint.effort_default ?? "") : "",
+      };
+    }
+    return {
+      form: { ...EMPTY, provider_id: defaultProviderId ?? providers[0]?.id ?? "" } as Form,
+      modalities: null as string[] | null,
+      effortLevels: null as string[] | null,
+      effortText: "",
+      effortDefault: "",
+    };
+  }, [endpoint, providers, defaultProviderId]);
+
+  useEffect(() => {
+    if (!open) return;
+    setFieldErrors({});
+    setForm(initialValues.form);
+    setModalities(initialValues.modalities);
+    setEffortLevels(initialValues.effortLevels);
+    setEffortText(initialValues.effortText);
+    setEffortDefault(initialValues.effortDefault);
+  }, [open, initialValues]);
+
+  const dirty = isFormDirty(open, initialValues, { form, modalities, effortLevels, effortText, effortDefault });
+
+  const editing = endpoint !== null;
+  const modelNames = useMemo(() => [...new Set(providers.map((p) => p.id))], [providers]);
+
+  const patch = (key: keyof Form, value: string) => setForm((prev) => ({ ...prev, [key]: value }));
+
+  const toggleModality = (value: string) => {
+    if (value === "text") return;
+    setModalities((prev) => {
+      const current = prev ?? ["text"];
+      return current.includes(value) ? current.filter((item) => item !== value) : [...current, value];
+    });
+  };
+
+  // 档位文本动了就按文本重算：留空 = 没登记，填了内容就按填的算
+  const changeEffortText = (text: string) => {
+    setEffortText(text);
+    const parsed = parseEffortLevels(text);
+    setEffortLevels(parsed.length ? parsed : null);
+    // 默认档位只能从现有档位里选：那个档位没了，默认档位跟着回「未设」
+    if (effortDefault && !parsed.includes(effortDefault)) setEffortDefault("");
+  };
+
+  // 现在是三种状态里的哪一种
+  const effortState: "none" | "empty" | "levels" = effortLevels === null ? "none" : effortLevels.length === 0 ? "empty" : "levels";
+
+  const submit = () => {
+    const id = form.id.trim();
+    const next: FieldErrors = {};
+    if (!/^[a-z0-9_-]{1,64}$/.test(id)) {
+      next.id = "接入点 id 只能用小写字母、数字、- 和 _";
+    }
+    if (!form.provider_id) {
+      next.provider_id = "先选接入方";
+    }
+    if (!form.model_name.trim()) {
+      next.model_name = "客户端模型不能空";
+    }
+    if (!form.upstream_model.trim()) {
+      next.upstream_model = "接入方的模型 ID 不能空";
+    }
+    if (!form.base_url.trim()) {
+      next.base_url = "上游地址不能空";
+    }
+    const priority = Number(form.priority);
+    if (!Number.isInteger(priority) || priority < 0 || priority > 10000) {
+      next.priority = "优先级要是 0–10000 的整数";
+    }
+    if (effortLevels) {
+      if (effortLevels.length > MAX_EFFORT_LEVELS) {
+        next.effort = `思考档位最多 ${MAX_EFFORT_LEVELS} 个，现在 ${effortLevels.length} 个`;
+      } else {
+        const repeated = effortLevels.find((level, index) => effortLevels.indexOf(level) !== index);
+        if (repeated) {
+          next.effort = `思考档位里有重复的：${repeated}`;
+        } else {
+          const bad = effortLevels.find((level) => !EFFORT_LEVEL_RE.test(level));
+          if (bad) {
+            next.effort = `档位名「${bad}」不合法：小写字母开头，只能用小写字母、数字、- 和 _，最长 32 个字符`;
+          }
+        }
+      }
+    }
+    if (effortDefault && !effortLevels?.includes(effortDefault)) {
+      next.effortDefault = "默认档位得是思考档位里的一个：先把档位填上，或把默认档位设回「未设」";
+    }
+    setFieldErrors(next);
+    if (Object.keys(next).length > 0) return;
+    const op: Record<string, unknown> = {
+      op: "endpoint.upsert",
+      id,
+      provider_id: form.provider_id,
+      model_name: form.model_name.trim(),
+      native_format: form.native_format,
+      upstream_model: form.upstream_model.trim(),
+      base_url: form.base_url.trim(),
+      model_kind: "chat",
+      priority,
+      enabled: form.enabled === "1",
+    };
+    if (form.model_version.trim()) op.model_version = form.model_version.trim();
+    if (form.context_window.trim()) op.context_window = Number(form.context_window);
+    if (form.max_output_tokens.trim()) op.max_output_tokens = Number(form.max_output_tokens);
+    // 下面三项只登记、不参与选路。没登记不带键；登记过但为空数组要原样带上（[] 是一种状态，省略等于清空登记）。
+    if (modalities) {
+      // 顺序固定按标签顺序来，文本永远排第一
+      op.input_modalities = MODALITIES.map((item) => item.value).filter((value) => value === "text" || modalities.includes(value));
+    }
+    if (effortLevels) op.effort_levels = effortLevels;
+    if (effortDefault) op.effort_default = effortDefault;
+    onSubmit([op]);
+  };
+
+  return (
+    <FormSheet open={open} onOpenChange={onOpenChange} dirty={dirty}>
+      <FormSheetContent side="right" size="single">
+        <SheetHeader className="border-b border-border px-5 py-4">
+          <SheetTitle className="text-[length:var(--text-sheet-title)]">{editing ? "编辑接入点" : "新增接入点"}</SheetTitle>
+          <SheetDescription className="text-[length:var(--text-table)] text-muted-foreground">
+            提交后先 dry-run 看差异，确认才落库；落库后需要重载网关。
+          </SheetDescription>
+        </SheetHeader>
+
+        <div className="flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
+          <FormField
+            id="ep-id"
+            label="接入点 id"
+            required
+            error={fieldErrors.id}
+            help="库里唯一；停用不删行，历史用量靠它回溯。"
+          >
+            <Input
+              id="ep-id"
+              value={form.id}
+              onChange={(e) => patch("id", e.target.value)}
+              disabled={editing}
+              placeholder="ds-cn-2"
+              className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
+            />
+          </FormField>
+
+          <FormField id="ep-provider" label="接入方" required error={fieldErrors.provider_id}>
+            <Select value={form.provider_id} onValueChange={(v) => patch("provider_id", v)}>
+              <SelectTrigger id="ep-provider" className="h-9 w-full rounded-ctl text-[length:var(--text-control)]">
+                <SelectValue placeholder="选择接入方" />
+              </SelectTrigger>
+              <SelectContent>
+                {modelNames.map((id) => (
+                  <SelectItem key={id} value={id} className="text-[length:var(--text-control)]">
+                    {providers.find((p) => p.id === id)?.name ?? id}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </FormField>
+
+          <div className="grid grid-cols-2 gap-3">
+            <FormField id="ep-model" label="客户端模型" required error={fieldErrors.model_name}>
+              <Input
+                id="ep-model"
+                value={form.model_name}
+                onChange={(e) => patch("model_name", e.target.value)}
+                placeholder="deepseek-v4-pro"
+                className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
+              />
+            </FormField>
+            <FormField id="ep-upstream" label="接入方的模型 ID" required error={fieldErrors.upstream_model}>
+              <Input
+                id="ep-upstream"
+                value={form.upstream_model}
+                onChange={(e) => patch("upstream_model", e.target.value)}
+                placeholder="deepseek-v4-pro"
+                className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
+              />
+            </FormField>
+          </div>
+
+          <FormField id="ep-format" label="协议">
+            <Select value={form.native_format} onValueChange={(v) => patch("native_format", v)}>
+              <SelectTrigger id="ep-format" className="h-9 w-full rounded-ctl text-[length:var(--text-control)]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {Object.entries(protocolLabel).map(([value, label]) => (
+                  <SelectItem key={value} value={value} className="text-[length:var(--text-control)]">
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </FormField>
+
+          <FormField
+            id="ep-base"
+            label="上游地址"
+            required
+            error={fieldErrors.base_url}
+            help="只接受 https，或本机 loopback 的 http。"
+          >
+            <Input
+              id="ep-base"
+              value={form.base_url}
+              onChange={(e) => patch("base_url", e.target.value)}
+              placeholder="https://api.deepseek.com"
+              className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
+            />
+          </FormField>
+
+          <div className="grid grid-cols-2 gap-3">
+            <FormField id="ep-priority" label="优先级" required error={fieldErrors.priority}>
+              <Input
+                id="ep-priority"
+                value={form.priority}
+                onChange={(e) => patch("priority", e.target.value)}
+                inputMode="numeric"
+                className="h-9 rounded-ctl font-mono text-[length:var(--text-control)] tabular-nums"
+              />
+            </FormField>
+            <FormField id="ep-enabled" label="状态">
+              <Select value={form.enabled} onValueChange={(v) => patch("enabled", v)}>
+                <SelectTrigger id="ep-enabled" className="h-9 w-full rounded-ctl text-[length:var(--text-control)]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="1" className="text-[length:var(--text-control)]">启用</SelectItem>
+                  <SelectItem value="0" className="text-[length:var(--text-control)]">停用</SelectItem>
+                </SelectContent>
+              </Select>
+            </FormField>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3">
+            <FormField id="ep-ctx" label="上下文窗口">
+              <Input
+                id="ep-ctx"
+                value={form.context_window}
+                onChange={(e) => patch("context_window", e.target.value)}
+                inputMode="numeric"
+                placeholder="可选"
+                className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
+              />
+            </FormField>
+            <FormField id="ep-max" label="输出上限">
+              <Input
+                id="ep-max"
+                value={form.max_output_tokens}
+                onChange={(e) => patch("max_output_tokens", e.target.value)}
+                inputMode="numeric"
+                placeholder="可选"
+                className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
+              />
+            </FormField>
+            <FormField id="ep-version" label="模型版本">
+              <Input
+                id="ep-version"
+                value={form.model_version}
+                onChange={(e) => patch("model_version", e.target.value)}
+                placeholder="可选"
+                className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
+              />
+            </FormField>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex h-5 items-center justify-between">
+              <Label className="text-[length:var(--text-table)] text-ink-2">多模态能力</Label>
+              {modalities ? (
+                <Button
+                  variant="ghost"
+                  className="h-6 px-1.5 text-[length:var(--text-table)] text-muted-foreground hover:text-warn"
+                  disabled={!displayColumns}
+                  onClick={() => setModalities(null)}
+                >
+                  清除登记
+                </Button>
+              ) : (
+                <Button
+                  variant="ghost"
+                  className="h-6 px-1.5 text-[length:var(--text-table)] text-muted-foreground hover:text-primary"
+                  disabled={!displayColumns}
+                  onClick={() => setModalities(["text"])}
+                >
+                  登记为仅文本
+                </Button>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {MODALITIES.map((item) => {
+                // 文本固定选中、取消不了：对话模型至少收文本
+                const fixed = item.value === "text";
+                const checked = fixed || (modalities?.includes(item.value) ?? false);
+                return (
+                  <button
+                    key={item.value}
+                    type="button"
+                    aria-pressed={checked}
+                    disabled={!displayColumns || fixed}
+                    onClick={() => toggleModality(item.value)}
+                    className={cn(
+                      "h-7 rounded-full border px-2.5 text-[length:var(--text-table)] transition",
+                      checked ? "border-primary/40 bg-primary/10 text-primary" : "border-border bg-white/60 text-ink-2 hover:bg-white",
+                      fixed && "cursor-default",
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[length:var(--text-caption)] text-faint">
+              {modalities
+                ? `已登记：${modalityText(modalities)}。文本固定在，取消不了。`
+                : "还没登记，保存时不写入这一项。点一下要加的能力，或登记为仅文本。"}
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex h-5 items-center justify-between">
+              <Label htmlFor="ep-effort" className="text-[length:var(--text-table)] text-ink-2">
+                思考档位
+              </Label>
+              {effortState === "none" ? (
+                <Button
+                  variant="ghost"
+                  className="h-6 px-1.5 text-[length:var(--text-table)] text-muted-foreground hover:text-primary"
+                  disabled={!displayColumns}
+                  onClick={() => {
+                    setEffortLevels([]);
+                    setEffortText("");
+                    setEffortDefault("");
+                  }}
+                >
+                  登记为不提供档位
+                </Button>
+              ) : (
+                <Button
+                  variant="ghost"
+                  className="h-6 px-1.5 text-[length:var(--text-table)] text-muted-foreground hover:text-warn"
+                  disabled={!displayColumns}
+                  onClick={() => {
+                    setEffortLevels(null);
+                    setEffortText("");
+                    setEffortDefault("");
+                  }}
+                >
+                  清除登记
+                </Button>
+              )}
+            </div>
+            <Input
+              id="ep-effort"
+              value={effortText}
+              onChange={(e) => changeEffortText(e.target.value)}
+              disabled={!displayColumns}
+              placeholder="low, high, max（留空表示没登记）"
+              spellCheck={false}
+              aria-invalid={fieldErrors.effort ? true : undefined}
+              aria-describedby={fieldErrors.effort ? "ep-effort-error" : "ep-effort-help"}
+              className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
+            />
+            {fieldErrors.effort ? (
+              <p id="ep-effort-error" role="alert" className="text-[length:var(--text-caption)] text-destructive">
+                {fieldErrors.effort}
+              </p>
+            ) : null}
+            <p id="ep-effort-help" className="text-[length:var(--text-caption)] text-faint">
+              {effortState === "none"
+                ? "还没登记，保存时不写入这一项。"
+                : effortState === "empty"
+                  ? "已登记：这个模型不提供档位。"
+                  : `已登记 ${effortLevels?.length ?? 0} 个档位，用逗号分隔，最多 ${MAX_EFFORT_LEVELS} 个。`}
+            </p>
+          </div>
+
+          <FormField
+            id="ep-effort-default"
+            label="默认档位"
+            error={fieldErrors.effortDefault}
+            help="只能从上面填的档位里选；没有档位时选不了。"
+          >
+            <Select
+              value={effortDefault || NO_DEFAULT}
+              onValueChange={(value) => setEffortDefault(value === NO_DEFAULT ? "" : value)}
+              disabled={!displayColumns || effortState !== "levels"}
+            >
+              <SelectTrigger
+                id="ep-effort-default"
+                className="h-9 w-full rounded-ctl font-mono text-[length:var(--text-control)]"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={NO_DEFAULT} className="text-[length:var(--text-control)]">
+                  未设
+                </SelectItem>
+                {(effortLevels ?? []).map((level) => (
+                  <SelectItem key={level} value={level} className="font-mono text-[length:var(--text-control)]">
+                    {level}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </FormField>
+
+          {!displayColumns ? (
+            <p className="rounded-ctl border border-warn/30 bg-warn/8 px-3 py-2 text-[length:var(--text-section-title)] text-warn">
+              登记库还没有多模态与思考档位这三列（endpoints.input_modalities / effort_levels / effort_default），按
+              registry-schema.sql 给 endpoints 补上后才能设置。
+            </p>
+          ) : null}
+        </div>
+
+        <SheetFooter className="flex-row justify-end gap-2 border-t border-border px-5 py-3.5">
+          <FormSheetCancel />
+          <Button className="h-8.5 bg-primary" onClick={submit}>
+            预览变更
+          </Button>
+        </SheetFooter>
+      </FormSheetContent>
+    </FormSheet>
+  );
+}

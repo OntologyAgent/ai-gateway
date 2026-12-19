@@ -1,0 +1,82 @@
+/**
+ * 发布类表单的共享校验口径：编号形状、生效期、变更说明长度与 JSON 对象文本。
+ * 价格 / 规则 / 平台费 / 订阅套餐 / 积分包 / 官方计价草案共用同一份规则与文案，
+ * 各表单只负责把返回的错误挂到对应字段上，不改自己的字段错误结构。
+ */
+
+/** 编号形状：小写字母、数字、- 和 _，1–64 个字符（与网关 / 管理面一致）。 */
+export const ITEM_ID_RE = /^[a-z0-9_-]{1,64}$/;
+
+/** 带时区的秒级 RFC 3339 时间戳。 */
+export const RFC3339_SECONDS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})$/;
+
+/** 变更说明最长字符数（按字符数算，不是字节）。 */
+export const MAX_NOTE_CHARS = 256;
+
+/** JSON 对象文本默认上限：64KB。 */
+export const MAX_JSON_BYTES = 64 * 1024;
+
+export type EffectiveRangeErrors = { effectiveFrom?: string; effectiveTo?: string };
+
+export type EffectiveRangeResult = {
+  from: string;
+  to: string;
+  errors: EffectiveRangeErrors;
+};
+
+/**
+ * 校验生效期：生效起必填且为带时区秒级 RFC 3339，生效止可空、填了要合法且晚于生效起。
+ * 返回去空白后的值与字段错误（没有错误时 errors 为空对象）。
+ */
+export function checkEffectiveRange(rawFrom: string, rawTo: string): EffectiveRangeResult {
+  const from = rawFrom.trim();
+  const to = rawTo.trim();
+  const errors: EffectiveRangeErrors = {};
+  let fromMs = Number.NaN;
+  if (!from) {
+    errors.effectiveFrom = "请选择生效起";
+  } else if (!RFC3339_SECONDS_RE.test(from)) {
+    errors.effectiveFrom = "生效起格式不正确，请重新选择";
+  } else {
+    fromMs = Date.parse(from);
+    if (!Number.isFinite(fromMs)) errors.effectiveFrom = "生效起不是合法时间";
+  }
+  if (to) {
+    if (!RFC3339_SECONDS_RE.test(to)) {
+      errors.effectiveTo = "生效止格式不正确，请重新选择；留空表示长期有效";
+    } else {
+      const toMs = Date.parse(to);
+      if (!Number.isFinite(toMs)) {
+        errors.effectiveTo = "生效止不是合法时间";
+      } else if (Number.isFinite(fromMs) && toMs <= fromMs) {
+        errors.effectiveTo = "生效止必须晚于生效起";
+      }
+    }
+  }
+  return { from, to, errors };
+}
+
+/** 变更说明长度校验：超长返回错误文案，否则返回 undefined。 */
+export function noteLengthError(raw: string): string | undefined {
+  return Array.from(raw.trim()).length > MAX_NOTE_CHARS ? `变更说明最长 ${MAX_NOTE_CHARS} 个字` : undefined;
+}
+
+export type JsonObjectParse = { ok: true; value: Record<string, unknown> } | { ok: false; error: string };
+
+/** 解析 JSON 对象文本并校验字节上限；失败返回可直接展示的错误文案。 */
+export function parseJsonObjectField(raw: string, label: string, maxBytes: number = MAX_JSON_BYTES): JsonObjectParse {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.trim() || "{}");
+  } catch {
+    return { ok: false, error: label + " 不是合法 JSON，请检查括号、引号与逗号" };
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, error: label + " 必须是 JSON 对象（以 { 开头）" };
+  }
+  const bytes = new TextEncoder().encode(JSON.stringify(parsed)).length;
+  if (bytes > maxBytes) {
+    return { ok: false, error: label + " 超过上限 " + maxBytes + " 字节" };
+  }
+  return { ok: true, value: parsed as Record<string, unknown> };
+}

@@ -1,0 +1,533 @@
+//! WP06 黑盒验收（T020）：OpenAI Responses 入口（`POST /v1/responses`）**流式**矩阵。
+//!
+//! 上游用 `common::tcp_upstream` 脚本化：只有它能控制分片时序（wiremock 一个响应体
+//! 要么整体到要么不到），从而测出「首字节先到、事件逐个到」「客户端中途断连」这类行为。
+//!
+//! 覆盖：流式文本完整生命周期 / 工具增量可拼成合法 JSON / `ping` 不产事件 /
+//! `sequence_number` 从 1 起连续 / `response.completed` + `data: [DONE]` 收尾 /
+//! 提前 EOF 写 `response.failed` 且不补 `[DONE]` / 上游 `error` 事件 /
+//! 客户端断连 / 流式请求但上游回 JSON（按非流式收集）/
+//! 上游第一帧之前就返回错误状态（不开始 SSE 流）。
+mod common;
+
+use std::time::Duration;
+
+use common::{
+    assert_openai_error, chat_client, read_log, spawn_chat_gateway, tcp_upstream, TestGateway,
+    UpstreamStep,
+};
+use serde_json::{json, Value};
+
+/// 虚拟 key 库里的明文 key（只进请求头，不进日志）。
+const KEY: &str = common::CHAT_KEY;
+
+// ─── 助手 ────────────────────────────────────────────────────────────────────
+
+/// 一个上游 SSE 事件（两行分帧 + 结尾空行）。
+fn sse(event: &str, data: Value) -> Vec<u8> {
+    format!("event: {event}\ndata: {data}\n\n").into_bytes()
+}
+
+/// SSE 响应头（无 content-length：以关连接为结束）。
+fn sse_headers() -> UpstreamStep {
+    UpstreamStep::Headers {
+        status: "200 OK",
+        content_type: "text/event-stream",
+        content_length: None,
+    }
+}
+
+/// POST `/v1/responses`（流式），把上游吐出的字节全读回来。
+async fn post_stream(gw: &TestGateway, body: &str) -> (u16, String, Option<String>) {
+    let resp = chat_client()
+        .post(format!("{}/v1/responses", gw.base))
+        .header("authorization", format!("Bearer {KEY}"))
+        .header("content-type", "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .expect("send streaming request");
+    let status = resp.status().as_u16();
+    let request_id = resp
+        .headers()
+        .get("x-request-id")
+        .map(|v| v.to_str().unwrap_or_default().to_string());
+    let text = resp.text().await.unwrap_or_default();
+    (status, text, request_id)
+}
+
+/// 一个下游帧。
+struct Frame {
+    /// `event:` 行；结束标记没有这一行。
+    event: Option<String>,
+    /// `data:` 载荷（结束标记是 `[DONE]`）。
+    data: String,
+}
+
+/// 把下游 SSE 文本切成帧。
+fn frames(text: &str) -> Vec<Frame> {
+    text.split("\n\n")
+        .filter(|block| !block.trim().is_empty())
+        .map(|block| {
+            let mut event = None;
+            let mut data = String::new();
+            for line in block.lines() {
+                if let Some(rest) = line.strip_prefix("event: ") {
+                    event = Some(rest.to_string());
+                } else if let Some(rest) = line.strip_prefix("data: ") {
+                    data.push_str(rest);
+                }
+            }
+            Frame { event, data }
+        })
+        .collect()
+}
+
+/// 事件类型序列（跳过结束标记）。
+fn event_types(text: &str) -> Vec<String> {
+    frames(text)
+        .into_iter()
+        .filter_map(|frame| frame.event)
+        .collect()
+}
+
+/// 事件序号序列。
+fn sequence_numbers(text: &str) -> Vec<u64> {
+    frames(text)
+        .iter()
+        .filter(|frame| frame.event.is_some())
+        .map(|frame| {
+            serde_json::from_str::<Value>(&frame.data).expect("data 是 JSON")["sequence_number"]
+                .as_u64()
+                .expect("每个事件都带序号")
+        })
+        .collect()
+}
+
+/// 按事件类型取第一个载荷。
+fn first_payload(text: &str, event: &str) -> Value {
+    frames(text)
+        .into_iter()
+        .find(|frame| frame.event.as_deref() == Some(event))
+        .map(|frame| serde_json::from_str(&frame.data).expect("data 是 JSON"))
+        .unwrap_or_else(|| panic!("没有 {event} 事件：{text}"))
+}
+
+/// 结束时上游脚本：一条完整的文本流。
+fn text_stream_steps() -> Vec<UpstreamStep> {
+    vec![
+        sse_headers(),
+        UpstreamStep::Bytes(sse(
+            "message_start",
+            json!({"type": "message_start", "message": {
+                "id": "msg_s", "model": "claude-x", "usage": {"input_tokens": 10}
+            }}),
+        )),
+        UpstreamStep::Bytes(sse(
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 0,
+                   "content_block": {"type": "text", "text": ""}}),
+        )),
+        UpstreamStep::Bytes(sse(
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+                   "delta": {"type": "text_delta", "text": "你好"}}),
+        )),
+        UpstreamStep::Bytes(sse(
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+                   "delta": {"type": "text_delta", "text": "世界"}}),
+        )),
+        UpstreamStep::Bytes(sse(
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": 0}),
+        )),
+        UpstreamStep::Bytes(sse(
+            "message_delta",
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                   "usage": {"output_tokens": 7}}),
+        )),
+        UpstreamStep::Bytes(sse("message_stop", json!({"type": "message_stop"}))),
+        UpstreamStep::Close,
+    ]
+}
+
+// ─── 正常流 ──────────────────────────────────────────────────────────────────
+
+/// 流式文本：事件顺序、序号连续、以 `response.completed` + `[DONE]` 收尾。
+#[tokio::test]
+async fn stream_text_produces_full_lifecycle_and_done() {
+    let (addr, _log, _handle) = tcp_upstream(text_stream_steps()).await;
+    let (_db, gw) = spawn_chat_gateway(&format!("http://{addr}"), &[]).await;
+
+    let (status, text, request_id) =
+        post_stream(&gw, r#"{"model":"gpt-5","input":"hi","stream":true}"#).await;
+    assert_eq!(status, 200, "text={text}");
+    assert!(request_id.is_some(), "流式响应也要带 x-request-id");
+
+    assert_eq!(
+        event_types(&text),
+        vec![
+            "response.created",
+            "response.in_progress",
+            "output_item.added",
+            "content_part.added",
+            "output_text.delta",
+            "output_text.delta",
+            "output_text.done",
+            "content_part.done",
+            "output_item.done",
+            "response.completed",
+        ]
+    );
+    // 序号从 1 起连续，无断号无重复。
+    let numbers = sequence_numbers(&text);
+    assert_eq!(
+        numbers,
+        (1..=numbers.len() as u64).collect::<Vec<_>>(),
+        "序号必须从 1 起连续"
+    );
+    // 收尾：`[DONE]` 不带 event 行、不占序号。
+    let all = frames(&text);
+    let last = all.last().expect("有帧");
+    assert!(last.event.is_none(), "结束标记不带 event 行");
+    assert_eq!(last.data, "[DONE]");
+
+    // 正文与用量在终止事件里。
+    let completed = first_payload(&text, "response.completed");
+    assert_eq!(completed["response"]["status"], json!("completed"));
+    assert_eq!(completed["response"]["output"][0]["type"], json!("message"));
+    assert_eq!(
+        completed["response"]["output"][0]["content"][0]["text"],
+        json!("你好世界")
+    );
+    assert_eq!(completed["response"]["usage"]["input_tokens"], json!(10));
+    assert_eq!(completed["response"]["usage"]["output_tokens"], json!(7));
+    assert_eq!(
+        completed["response"]["id"],
+        json!("msg_s"),
+        "id 用上游 id 原样"
+    );
+}
+
+/// `ping` 不产事件、不占序号。
+#[tokio::test]
+async fn ping_produces_no_event_and_consumes_no_sequence_number() {
+    let mut steps = vec![
+        sse_headers(),
+        UpstreamStep::Bytes(sse("ping", json!({"type": "ping"}))),
+    ];
+    steps.extend(text_stream_steps().into_iter().skip(1));
+    let (addr, _log, _handle) = tcp_upstream(steps).await;
+    let (_db, gw) = spawn_chat_gateway(&format!("http://{addr}"), &[]).await;
+
+    let (status, text, _) =
+        post_stream(&gw, r#"{"model":"gpt-5","input":"hi","stream":true}"#).await;
+    assert_eq!(status, 200);
+    let types = event_types(&text);
+    assert_eq!(types.len(), 10, "ping 不该产事件：{types:?}");
+    let numbers = sequence_numbers(&text);
+    assert_eq!(numbers, (1..=numbers.len() as u64).collect::<Vec<_>>());
+}
+
+/// 工具增量：可拼成合法 JSON；done 的 arguments 与拼接结果一致。
+#[tokio::test]
+async fn stream_tool_arguments_concatenate_into_valid_json() {
+    let steps = vec![
+        sse_headers(),
+        UpstreamStep::Bytes(sse(
+            "message_start",
+            json!({"type": "message_start", "message": {"id": "msg_t", "model": "claude-x"}}),
+        )),
+        UpstreamStep::Bytes(sse(
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 0,
+                   "content_block": {"type": "tool_use", "id": "toolu_1",
+                                     "name": "get_weather", "input": {}}}),
+        )),
+        UpstreamStep::Bytes(sse(
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+                   "delta": {"type": "input_json_delta", "partial_json": "{\"city\":\""}}),
+        )),
+        UpstreamStep::Bytes(sse(
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+                   "delta": {"type": "input_json_delta", "partial_json": "北京\"}"}}),
+        )),
+        UpstreamStep::Bytes(sse(
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": 0}),
+        )),
+        UpstreamStep::Bytes(sse(
+            "message_delta",
+            json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}}),
+        )),
+        UpstreamStep::Bytes(sse("message_stop", json!({"type": "message_stop"}))),
+        UpstreamStep::Close,
+    ];
+    let (addr, _log, _handle) = tcp_upstream(steps).await;
+    let (_db, gw) = spawn_chat_gateway(&format!("http://{addr}"), &[]).await;
+
+    let (status, text, _) =
+        post_stream(&gw, r#"{"model":"gpt-5","input":"hi","stream":true}"#).await;
+    assert_eq!(status, 200, "text={text}");
+
+    let added = first_payload(&text, "output_item.added");
+    assert_eq!(added["item"]["type"], json!("function_call"));
+    assert_eq!(added["item"]["id"], json!("toolu_1"));
+    assert_eq!(added["item"]["call_id"], json!("toolu_1"));
+    assert_eq!(added["item"]["arguments"], json!(""), "首帧参数是空串");
+
+    let concatenated: String = frames(&text)
+        .iter()
+        .filter(|frame| frame.event.as_deref() == Some("function_call_arguments.delta"))
+        .map(|frame| {
+            serde_json::from_str::<Value>(&frame.data).expect("JSON")["delta"]
+                .as_str()
+                .expect("增量是字符串")
+                .to_string()
+        })
+        .collect();
+    assert_eq!(concatenated, "{\"city\":\"北京\"}");
+    let parsed: Value = serde_json::from_str(&concatenated).expect("拼起来是合法 JSON");
+    assert_eq!(parsed["city"], json!("北京"));
+
+    let done = first_payload(&text, "function_call_arguments.done");
+    assert_eq!(done["arguments"], json!(concatenated));
+
+    // 完成态 item 与非流式同形。
+    let item_done = first_payload(&text, "output_item.done");
+    assert_eq!(item_done["item"]["type"], json!("function_call"));
+    assert_eq!(item_done["item"]["status"], json!("completed"));
+    assert_eq!(item_done["item"]["arguments"], json!(concatenated));
+}
+
+// ─── 终止纪律 ────────────────────────────────────────────────────────────────
+
+/// 提前 EOF（没有 `message_stop`）：写一帧 `response.failed`，不补 `[DONE]`。
+#[tokio::test]
+async fn early_eof_writes_response_failed_without_done() {
+    let steps = vec![
+        sse_headers(),
+        UpstreamStep::Bytes(sse(
+            "message_start",
+            json!({"type": "message_start", "message": {"id": "msg_e", "model": "claude-x"}}),
+        )),
+        UpstreamStep::Bytes(sse(
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 0,
+                   "content_block": {"type": "text", "text": ""}}),
+        )),
+        UpstreamStep::Bytes(sse(
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+                   "delta": {"type": "text_delta", "text": "半句"}}),
+        )),
+        // 没有 content_block_stop / message_stop，直接关连接。
+        UpstreamStep::Close,
+    ];
+    let (addr, _log, _handle) = tcp_upstream(steps).await;
+    let (_db, gw) = spawn_chat_gateway(&format!("http://{addr}"), &[]).await;
+
+    let (status, text, _) =
+        post_stream(&gw, r#"{"model":"gpt-5","input":"hi","stream":true}"#).await;
+    assert_eq!(status, 200, "响应头早已发出，状态码仍是 200：{text}");
+
+    let types = event_types(&text);
+    assert_eq!(
+        types.last().map(String::as_str),
+        Some("response.failed"),
+        "截断必须以失败事件收尾：{types:?}"
+    );
+    assert_eq!(
+        types.iter().filter(|t| *t == "response.failed").count(),
+        1,
+        "失败帧只有一帧：{types:?}"
+    );
+    assert!(
+        !types.iter().any(|t| t == "response.completed"),
+        "不许补造成功事件：{types:?}"
+    );
+    assert!(!text.contains("[DONE]"), "失败路径不补 [DONE]：{text}");
+
+    let failed = first_payload(&text, "response.failed");
+    assert_eq!(failed["response"]["status"], json!("failed"));
+    assert_eq!(
+        failed["response"]["error"]["code"],
+        json!("stream_truncated")
+    );
+
+    // 序号在失败帧上继续连续。
+    let numbers = sequence_numbers(&text);
+    assert_eq!(numbers, (1..=numbers.len() as u64).collect::<Vec<_>>());
+}
+
+/// 上游 `error` 事件：一帧 `response.failed`，不补 `[DONE]`，message 原文保留但 URL 遮蔽。
+#[tokio::test]
+async fn upstream_error_event_writes_response_failed() {
+    let steps = vec![
+        sse_headers(),
+        UpstreamStep::Bytes(sse(
+            "message_start",
+            json!({"type": "message_start", "message": {"id": "msg_x", "model": "claude-x"}}),
+        )),
+        UpstreamStep::Bytes(sse(
+            "error",
+            json!({"type": "error", "error": {
+                "type": "overloaded_error",
+                "message": "boom at https://api.example.com/v1/messages?key=abc"
+            }}),
+        )),
+        UpstreamStep::Close,
+    ];
+    let (addr, _log, _handle) = tcp_upstream(steps).await;
+    let (_db, gw) = spawn_chat_gateway(&format!("http://{addr}"), &[]).await;
+
+    let (status, text, _) =
+        post_stream(&gw, r#"{"model":"gpt-5","input":"hi","stream":true}"#).await;
+    assert_eq!(status, 200, "text={text}");
+
+    let types = event_types(&text);
+    assert_eq!(types.iter().filter(|t| *t == "response.failed").count(), 1);
+    assert!(!types.iter().any(|t| t == "response.completed"));
+    assert!(!text.contains("[DONE]"));
+
+    let failed = first_payload(&text, "response.failed");
+    let message = failed["response"]["error"]["message"]
+        .as_str()
+        .expect("message 是字符串");
+    assert!(
+        !message.contains("api.example.com"),
+        "URL 必须遮蔽：{message}"
+    );
+    assert!(message.contains("[redacted-url]"));
+    assert!(message.contains("boom at"), "message 原文保留：{message}");
+}
+
+/// 客户端中途断连：流的观测结局记为客户端断连，且只收尾一次。
+#[tokio::test]
+async fn client_disconnect_is_recorded_as_client_disconnected() {
+    // 上游先给两个事件，然后长时间等待——客户端在此期间断开。
+    let steps = vec![
+        sse_headers(),
+        UpstreamStep::Bytes(sse(
+            "message_start",
+            json!({"type": "message_start", "message": {"id": "msg_d", "model": "claude-x"}}),
+        )),
+        UpstreamStep::Bytes(sse(
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 0,
+                   "content_block": {"type": "text", "text": ""}}),
+        )),
+        UpstreamStep::Sleep(Duration::from_secs(5)),
+        UpstreamStep::Bytes(sse("message_stop", json!({"type": "message_stop"}))),
+        UpstreamStep::Close,
+    ];
+    let (addr, _log, _handle) = tcp_upstream(steps).await;
+    let (_db, gw) = spawn_chat_gateway(&format!("http://{addr}"), &[]).await;
+
+    // 收下第一块就丢掉响应体。
+    let resp = chat_client()
+        .post(format!("{}/v1/responses", gw.base))
+        .header("authorization", format!("Bearer {KEY}"))
+        .header("content-type", "application/json")
+        .body(r#"{"model":"gpt-5","input":"hi","stream":true}"#.to_string())
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(resp.status().as_u16(), 200);
+    drop(resp);
+
+    // 等收尾把观测行写出来。
+    let mut saw = None;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let log = read_log(&gw).await;
+        if let Some(row) = common::observations(&log)
+            .into_iter()
+            .find(|row| row["fields"]["path"] == json!("/v1/responses"))
+        {
+            saw = Some(row);
+            break;
+        }
+    }
+    let row = saw.expect("断连也必须落一条观测行（恰好收尾一次）");
+    assert_eq!(row["fields"]["stream"], json!(true));
+    assert_eq!(
+        row["fields"]["outcome"],
+        json!("ClientDisconnected"),
+        "客户端断连不能记成上游失败：{row}"
+    );
+}
+
+// ─── 分流：流式请求但上游回 JSON / 上游错误状态 ──────────────────────────────
+
+/// 客户端要流式，但上游回的是 JSON：按非流式收集后返回 `response` 对象。
+#[tokio::test]
+async fn stream_request_with_json_upstream_is_collected_as_non_stream() {
+    let body = r#"{"id":"msg_j","type":"message","model":"claude-x","content":[{"type":"text","text":"一次性"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}"#;
+    let steps = vec![
+        UpstreamStep::Headers {
+            status: "200 OK",
+            content_type: "application/json",
+            content_length: Some(body.len()),
+        },
+        UpstreamStep::Bytes(body.as_bytes().to_vec()),
+        UpstreamStep::Close,
+    ];
+    let (addr, _log, _handle) = tcp_upstream(steps).await;
+    let (_db, gw) = spawn_chat_gateway(&format!("http://{addr}"), &[]).await;
+
+    let resp = chat_client()
+        .post(format!("{}/v1/responses", gw.base))
+        .header("authorization", format!("Bearer {KEY}"))
+        .header("content-type", "application/json")
+        .body(r#"{"model":"gpt-5","input":"hi","stream":true}"#.to_string())
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(
+        resp.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("application/json"),
+        "上游回 JSON 时不开始 SSE 流"
+    );
+    let text = resp.text().await.unwrap_or_default();
+    let v: Value = serde_json::from_str(&text).expect("响应是 JSON");
+    assert_eq!(v["object"], json!("response"));
+    assert_eq!(v["output"][0]["content"][0]["text"], json!("一次性"));
+    assert!(!text.contains("event:"), "不该出现 SSE 帧");
+}
+
+/// 上游在第一帧之前就返回错误状态：客户端拿到 OpenAI 错误信封，不开始 SSE 流。
+#[tokio::test]
+async fn upstream_error_status_before_first_frame_does_not_start_sse() {
+    let body = json!({
+        "type": "error",
+        "error": {"type": "invalid_request_error", "message": "bad upstream request"}
+    })
+    .to_string();
+    let steps = vec![
+        UpstreamStep::Headers {
+            status: "400 Bad Request",
+            content_type: "application/json",
+            content_length: Some(body.len()),
+        },
+        UpstreamStep::Bytes(body.as_bytes().to_vec()),
+        UpstreamStep::Close,
+    ];
+    let (addr, _log, _handle) = tcp_upstream(steps).await;
+    let (_db, gw) = spawn_chat_gateway(&format!("http://{addr}"), &[]).await;
+
+    let (status, text, request_id) =
+        post_stream(&gw, r#"{"model":"gpt-5","input":"hi","stream":true}"#).await;
+    assert_eq!(status, 400, "保留上游状态码；text={text}");
+    assert!(request_id.is_some(), "必须带 x-request-id");
+    let v = assert_openai_error(&text);
+    assert_eq!(v["error"]["type"], json!("invalid_request_error"));
+    assert_eq!(v["error"]["message"], json!("bad upstream request"));
+    assert!(!text.contains("event:"), "不许开始 SSE 流");
+}

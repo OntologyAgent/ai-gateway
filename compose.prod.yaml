@@ -1,0 +1,63 @@
+# AiGateway V1.2 生产部署（本机容器）
+# 启动：docker compose -f compose.prod.yaml up -d
+# 停止：docker compose -f compose.prod.yaml down
+# 数据：./aigateway-admin/.local/prod/data （先清空数据即删除该目录后重新初始化）
+# 环境变量（含密钥）来自 ./aigateway-admin/.local/prod.env（已在 .gitignore 内，权限 600）。
+
+name: aigateway-prod
+
+services:
+  gateway:
+    image: ai-gateway-passthrough:v1.2.1
+    container_name: aigw-prod
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    env_file:
+      - ./aigateway-admin/.local/prod.env
+    environment:
+      GATEWAY_LISTEN_ADDR: 0.0.0.0:8080
+      GATEWAY_KEYS_STORE: sqlite
+      GATEWAY_KEYS_SQLITE_PATH: /data/db/gw-keys.db
+      GATEWAY_REGISTRY_SQLITE_PATH: /data/db/gw-reg.db
+      GATEWAY_USAGE_SINK: both
+      GATEWAY_USAGE_SQLITE_PATH: /data/db/gw-usage.db
+    volumes:
+      - ./aigateway-admin/.local/prod/data:/data
+    stop_signal: SIGTERM
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  admin:
+    image: aigateway-admin:v1.2.1
+    container_name: aigw-admin-prod
+    restart: unless-stopped
+    depends_on:
+      - gateway
+    ports:
+      - "127.0.0.1:8788:8788"
+    env_file:
+      - ./aigateway-admin/.local/prod.env
+    environment:
+      ADMIN_DB: /data/db/gw-admin.db
+      GATEWAY_BASE_URL: http://gateway:8080
+      GATEWAY_REGISTRY_SQLITE_PATH: /data/db/gw-reg.db
+      GATEWAY_KEYS_SQLITE_PATH: /data/db/gw-keys.db
+      GATEWAY_USAGE_SQLITE_PATH: /data/db/gw-usage.db
+      GATEWAY_BACKUP_DIRS: /data/backups
+      ADMIN_COOKIE_SECURE: "0"
+      # Docker Desktop 会把宿主代理注入容器（HTTP_PROXY/HTTPS_PROXY）；
+      # 管理面访问同网络的 gateway 必须绕过代理，否则会拿到代理的非 JSON 响应（502 gateway_invalid_json）。
+      NO_PROXY: localhost,127.0.0.1,gateway,aigw-prod,host.docker.internal
+      no_proxy: localhost,127.0.0.1,gateway,aigw-prod,host.docker.internal
+    volumes:
+      - ./aigateway-admin/.local/prod/data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

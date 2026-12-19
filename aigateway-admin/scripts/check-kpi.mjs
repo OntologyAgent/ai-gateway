@@ -1,0 +1,11 @@
+import { loginAdmin } from "./login-helper.mjs";
+import { chromium } from "playwright";
+const browser = await chromium.launch({ channel: "chrome" });
+const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+const page = await ctx.newPage();
+await page.goto("http://localhost:8788/upstreams", { waitUntil: "networkidle" });
+await loginAdmin(page, { waitMs: 1800 });
+const kpi = await page.evaluate(() => [...document.querySelectorAll("section")][0]?.innerText.replace(/\n+/g, " / "));
+await page.screenshot({ path: "/tmp/kpi-gw-sink.png" });
+console.log(JSON.stringify({ kpi }));
+await browser.close();

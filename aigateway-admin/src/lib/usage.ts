@@ -1,0 +1,189 @@
+export type EndpointUsage = { endpoint_id: string; total: number; failed: number };
+
+export type UsageSummary = {
+  window_hours: number;
+  window_days: number;
+  from_day: string;
+  to_day: string;
+  sampled_at: string;
+  last_event_at: string | null;
+  total: number;
+  failed: number;
+  rejected: number;
+  tokens_in: number;
+  tokens_out: number;
+  cached_tokens: number;
+  not_captured: number;
+  by_status: Record<string, number>;
+  by_endpoint: EndpointUsage[];
+  timezone_offset_minutes: number;
+  timezone_label: string;
+};
+
+export type UsageDimension = "org" | "project" | "application" | "key" | "model" | "provider";
+
+export type UsageAggregateRow = {
+  label: string;
+  group: Record<string, string | null>;
+  calls: number;
+  failed: number;
+  rejected: number;
+  tokens_in: number;
+  tokens_out: number;
+  cached_tokens: number;
+  not_captured: number;
+  last_event_at: string | null;
+};
+
+export type UsageTotals = {
+  calls: number;
+  failed: number;
+  rejected: number;
+  tokens_in: number;
+  tokens_out: number;
+  cached_tokens: number;
+  not_captured: number;
+};
+
+export type UsageAggregate = {
+  sampled_at: string;
+  from_day: string;
+  to_day: string;
+  window_days: number;
+  group_by: UsageDimension[];
+  filters: Record<string, string | number>;
+  rows: UsageAggregateRow[];
+  totals: UsageTotals;
+  total_groups: number;
+  limit: number;
+  truncated: boolean;
+  timezone_offset_minutes: number;
+  timezone_label: string;
+};
+
+/** 一次调用的记账凭据：归属 + 计量。没有请求内容，接口也只给这组字段。 */
+export type UsageEvent = {
+  request_id: string;
+  ts: string;
+  org_id: string | null;
+  org_kind: string | null;
+  subject_kind: string | null;
+  subject_id: string | null;
+  virtual_key_id: string | null;
+  project_id: string | null;
+  application_id: string | null;
+  tool_id: string | null;
+  model: string | null;
+  endpoint_id: string | null;
+  status_code: number | null;
+  tokens_in: number | null;
+  tokens_out: number | null;
+  cached_tokens: number | null;
+  usage_state: string | null;
+  latency_ms: number | null;
+  ttft_ms: number | null;
+};
+
+export type UsageEventFilter = {
+  hours: number;
+  org?: string;
+  project?: string;
+  key?: string;
+  model?: string;
+  status?: string;
+  limit: number;
+  offset: number;
+};
+
+export type UsageEventPage = {
+  total: number;
+  failed: number;
+  rejected: number;
+  tokens_in: number;
+  tokens_out: number;
+  limit: number;
+  offset: number;
+  rows: UsageEvent[];
+};
+
+export type UsageFacets = {
+  orgs: { id: string; total: number }[];
+  models: { id: string; total: number }[];
+  keys: { id: string; total: number }[];
+  statuses: { code: number; total: number }[];
+  timezone_offset_minutes: number;
+  timezone_label: string;
+};
+
+export type UsageTimezoneInfo = {
+  key: string;
+  value: string | null;
+  offset_minutes: number;
+  label: string;
+  config_valid: boolean;
+  stored_offset_minutes: number | null;
+  stored_label: string;
+  usage_db_configured: boolean;
+  rebuild_required: boolean;
+};
+
+const BASE = import.meta.env.VITE_ADMIN_API_BASE ?? "";
+
+async function get(path: string): Promise<unknown> {
+  const res = await fetch(BASE + path, { headers: { Accept: "application/json" } });
+  if (res.status === 401) {
+    window.dispatchEvent(new Event("agw:unauthorized"));
+    throw new Error("会话已失效");
+  }
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? "HTTP " + res.status);
+  }
+  return res.json();
+}
+
+export async function fetchUsageSummary(windowDays = 1): Promise<UsageSummary> {
+  return (await get("/api/usage/summary?window_days=" + windowDays)) as UsageSummary;
+}
+
+export async function fetchUsageAggregate(params: {
+  windowDays?: number;
+  fromDay?: string;
+  toDay?: string;
+  groupBy: UsageDimension;
+  limit?: number;
+}): Promise<UsageAggregate> {
+  const query = new URLSearchParams({
+    group_by: params.groupBy,
+    limit: String(params.limit ?? 50),
+  });
+  if (params.fromDay && params.toDay) {
+    query.set("from_day", params.fromDay);
+    query.set("to_day", params.toDay);
+  } else {
+    query.set("window_days", String(params.windowDays ?? 1));
+  }
+  return (await get("/api/usage/aggregate?" + query.toString())) as UsageAggregate;
+}
+
+export async function fetchUsageTimezone(): Promise<UsageTimezoneInfo> {
+  return (await get("/api/system/usage-timezone")) as UsageTimezoneInfo;
+}
+
+export async function fetchUsageFacets(): Promise<UsageFacets> {
+  return (await get("/api/usage/facets")) as UsageFacets;
+}
+
+export async function fetchUsageEvents(filter: UsageEventFilter): Promise<UsageEventPage> {
+  const params = new URLSearchParams({
+    hours: String(filter.hours),
+    limit: String(filter.limit),
+    offset: String(filter.offset),
+  });
+  if (filter.org) params.set("org", filter.org);
+  if (filter.project) params.set("project", filter.project);
+  if (filter.key) params.set("key", filter.key);
+  if (filter.model) params.set("model", filter.model);
+  if (filter.status) params.set("status", filter.status);
+  return (await get("/api/usage/events?" + params.toString())) as UsageEventPage;
+}

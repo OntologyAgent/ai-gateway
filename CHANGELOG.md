@@ -1,0 +1,38 @@
+# 更新记录
+
+本文件记录 AiGateway 对外发布的版本变化。数据面在 `gateway/`（Rust），管理面在 `aigateway-admin/`（Python + React）。
+
+## [Unreleased] - V1.2.1
+
+### 数据面（Rust 网关）
+
+- **模型列表 `GET /v1/models`（V1.2.1 关键特性）**：按密钥可见模型过滤（组织发布矩阵 × 密钥 `allowed_models`，只列当前快照已加载的模型组）；按 `anthropic-version` 请求头切换 OpenAI / Anthropic 两种返回格式，401 错误信封同样切换；列表请求不产出用量事件，只写一条请求观测；单上游模式（无登记库）返回空列表。
+
+## [1.2.0] - 2026-12-19
+
+V1.2「管得住」封版：配额与限流、模型可见性、路由与可靠性集中配置、被拒请求记录、告警与通知、账号数据范围绑定、找回密码，以及计价规则、订阅套餐、积分包、平台费与上游动态跟踪。
+
+### 数据面（Rust 网关）
+
+- **模型可见性**：登记库 `model_groups` / `model_group_visibility` 与身份库 `virtual_keys.allowed_models`；未发布、不在可见组织或不在密钥名单的模型按不存在处理（404）。
+- **配额与限流**：登记库 `quota_policies`，支持组织 / 项目 / 密钥三级、日 / 月 / 总量周期、金额 / 令牌 / 请求 / 并发上限与 rpm / tpm；软限只计数，硬限返回 429（`rate_limit_error`）。进程内近似计数，管理面可同步外部金额消耗；判定异常 fail-open。
+- **被拒请求记录**：用量库新增 `rejected_requests`，401 / 413 / 415 / 429 记录来源地址、UA 摘要、脱敏前缀与原因，不落请求体与明文。
+- **路由与可靠性配置**：登记库 `settings` 新增 `routing.policy`（故障转移开关、是否允许跨服务商、候选顺序）、`upstream.timing`（连接 / 响应头超时、重试次数）与 `circuit.policy`（熔断阈值与冷却），重载生效；新增选路预演 `POST /admin/route-preview`。
+- **迁移**：登记库 v8、身份库 v6（联系人与密钥可用模型）、用量库 v4（被拒记录与配额用量）；`admin migrate` 按版本「缺才补」，不自动运行。
+- **管理接口**：`GET /admin/quota-usage`、`POST /admin/route-preview`、`POST /admin/quota-spend`。
+
+### 管理面
+
+- **模型组与配额**：`/api/model-groups`、`/api/quotas`、`/api/quotas/sync-spend`、`/api/routing-policy`、`/api/routes/preview`、`/api/denied-requests`；新增「配额与模型」「被拒请求」页面；组织管理支持联系人姓名与邮箱。
+- **告警与通知**：管理库 v7 新增 `notification_channels`、`alert_rules`、`alert_silences`、`alert_events`、`alert_deliveries`；默认规则覆盖配额阈值（50% / 80% / 100%）、成本异常（日环比、单 key、单价变化）、上游故障（熔断、5xx、首字节恶化）、凭证到期与上游密钥轮换；通知渠道支持 Webhook / 飞书 / 企业微信 / 邮件，只保存环境变量名引用，失败重试不阻塞写入；新增「告警与通知」页面。
+- **账号绑定与数据范围**：管理库新增 `admin_account_bindings`；外部账号可绑定一个组织或若干项目，只收窄读取范围、不授予写操作；每次请求跨库校验组织 / 项目启用，失败关闭；新增「账号绑定」页面，组织 / 项目创建与版本读取均按范围过滤。
+- **找回密码与安全通知**：`POST /api/auth/forgot-password`（通用响应防枚举）、一次性重置令牌（10 分钟、只存 SHA-256、重置后撤销全部会话并写审计）、管理员生成一次性重置链接；改密与管理员重置后发送安全提醒（失败只告警不回滚）；新增 `/reset-password` 页面与登录页入口。
+- **计价与订阅**：计价规则集、订阅套餐、积分包与充值、平台费 / BYOK 费版本化发布（`price_rule.publish` / `billing_plan.publish` / `credit_pack.publish` / `provider_fee.publish`，敏感操作二次认证、审计分类 price），订阅方案模板与订阅管理、订阅成本月度分摊与调整单（M5.15–M5.18）。
+- **上游动态跟踪**：接入方数据源模板、跟踪范围与覆盖源、每日自动检索与原文快照、变化识别、模型分析提案、概览待处理提示、提案确认 / 忽略 / 驳回、同键合并、有效期切换、运行状态与审计（M15.1–M15.12）。
+- **对话工具**：新增只读工具 `list_quotas`、`list_model_groups`、`list_alerts`（共 33 个读工具）与写表单 `quota_upsert` / `quota_remove` / `model_group_upsert` / `key_set_allowed_models`（共 40 个写表单，继续遵守「预览确认后才落库」）。
+
+### 兼容性与升级
+
+- 管理库自动迁移到结构 v7；登记库 / 身份库 / 用量库使用 `admin migrate --registry <path> --keys <path> --usage <path>` 升级到 v8 / v6 / v4（先备份、失败还原，可 `--plan` 预览）。
+- 已有老库在未迁移时维持原行为：管理库缺新表时相关接口返回 503，数据面看不到新列时按未配置处理。
+- 版本号：网关 crate 与管理面 `package.json` 统一为 `1.2.0`。

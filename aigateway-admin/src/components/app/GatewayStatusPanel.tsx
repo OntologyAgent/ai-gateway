@@ -1,0 +1,123 @@
+import { LogOut, UserRound } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { useGatewayStatus } from "@/hooks/use-gateway-status";
+import { logout, type Account } from "@/lib/auth";
+import { useCan } from "@/lib/permissions";
+import type { GatewayState } from "@/lib/gateway";
+
+type Tone = "ok" | "warn" | "bad" | "idle";
+
+const DOT: Record<Tone, string> = {
+  ok: "bg-ok shadow-[0_0_0_3px_rgba(44,122,90,.14)]",
+  warn: "bg-warn shadow-[0_0_0_3px_rgba(169,118,42,.16)]",
+  bad: "bg-[#c0392b]",
+  idle: "bg-off animate-pulse",
+};
+
+const LABEL: Record<Tone, string> = {
+  ok: "text-foreground",
+  warn: "text-warn",
+  bad: "text-[#c0392b]",
+  idle: "text-muted-foreground",
+};
+
+const BUTTON: Record<"warn" | "bad", string> = {
+  warn: "text-warn hover:bg-warn/15 hover:text-warn",
+  bad: "text-[#c0392b] hover:bg-[#c0392b]/10 hover:text-[#c0392b]",
+};
+
+const BAD_LABEL: Record<Exclude<GatewayState["kind"], "ok">, string> = {
+  unreachable: "不可达",
+  unauthorized: "令牌错误",
+  disabled: "管理接口未开启",
+};
+
+type View = { tone: Tone; label: string; action?: "重载" | "重连"; detail?: string };
+
+/** 侧栏底部只回答两件事：网关现在怎么样，要不要我动手。细节留给「待重载」页。 */
+function summarize(state: GatewayState | null, reloadError: string | null): View {
+  if (!state) return { tone: "idle", label: "连接中" };
+  if (state.kind !== "ok") return { tone: "bad", label: BAD_LABEL[state.kind], action: "重连", detail: state.detail };
+  const snapshot = state.snapshot;
+  if (snapshot.db_error) return { tone: "warn", label: "库异常", detail: snapshot.db_error };
+  if (snapshot.registry_loaded && !snapshot.in_sync) {
+    return reloadError
+      ? { tone: "warn", label: "重载失败", action: "重载", detail: reloadError + "（网关仍在用旧快照）" }
+      : { tone: "warn", label: "待重载", action: "重载", detail: "库里的登记变了，网关还在用旧快照" };
+  }
+  return { tone: "ok", label: "在线" };
+}
+
+export function GatewayStatusPanel({ account }: { account?: Account | null }) {
+  const { state, reloading, reloadError, reload, refresh } = useGatewayStatus();
+  const can = useCan();
+  const canReload = can("reload.run");
+  const view = summarize(state, reloadError);
+  const label = reloading ? "重载中…" : view.label;
+
+  return (
+    <div className="group-data-[collapsible=icon]:hidden">
+      <div className="flex h-8 items-center gap-2 px-1" title={view.detail}>
+        <span className={cn("size-2 shrink-0 rounded-full", DOT[view.tone])} />
+        <b className={cn("min-w-0 truncate text-[length:var(--text-table)] leading-none", LABEL[view.tone])}>{label}</b>
+        {view.action && (view.action === "重连" || canReload) ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={reloading}
+            onClick={view.action === "重载" ? () => void reload() : () => void refresh()}
+            className={cn(
+              "ml-auto h-6 rounded-md px-1.5 text-[length:var(--text-caption)] font-medium",
+              view.tone === "bad" ? BUTTON.bad : BUTTON.warn,
+            )}
+          >
+            {view.action}
+          </Button>
+        ) : null}
+      </div>
+      <div className="flex h-7 items-center gap-1.5 border-t border-border/60 px-1">
+        <UserRound className="size-3 shrink-0 text-faint" />
+        <span
+          className="min-w-0 flex-1 truncate text-[length:var(--text-table)] text-muted-foreground"
+          title={
+            account
+              ? "当前账号：" + (account.display_name || account.login_name) +
+                (account.display_name && account.display_name !== account.login_name ? "（" + account.login_name + "）" : "") +
+                " · " + (account.kind === "external" ? "外部账号" : "内部账号")
+              : "当前未登录"
+          }
+        >
+          {account
+            ? account.display_name && account.display_name !== account.login_name
+              ? account.display_name + "（" + account.login_name + "）"
+              : account.login_name
+            : "未登录"}
+        </span>
+        <button
+          type="button"
+          title="退出登录"
+          onClick={async () => {
+            await logout();
+            window.location.reload();
+          }}
+          className="ml-auto grid size-5.5 place-items-center rounded-md text-faint transition hover:bg-foreground/5 hover:text-foreground"
+        >
+          <LogOut className="size-3" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** 侧栏折叠成图标时只放得下一个点：它必须反映真实状态，不能是个写死的绿点。 */
+export function GatewayStatusDot() {
+  const { state, reloading, reloadError } = useGatewayStatus();
+  const view = summarize(state, reloadError);
+  return (
+    <span
+      className={cn("size-2 rounded-full", DOT[view.tone])}
+      title={reloading ? "重载中…" : view.label}
+    />
+  );
+}

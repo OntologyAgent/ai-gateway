@@ -1,0 +1,595 @@
+//! M0.2 后端地基：`GET /admin/snapshot` 暴露已加载快照的行数、哈希与加载时间。
+//!
+//! 契约要点（对应 design/ai-gateway-管理面功能规划-全量.md 的 M0.2）：
+//! - 未配置管理令牌 → 404 `admin_surface_disabled`（不给匿名探测任何信息）；
+//! - 令牌错误 → 401，Anthropic 错误信封，message 为 invalid admin token，不回显令牌；
+//! - 令牌正确 → 200 `{registry_loaded, endpoint_count, content_hash, loaded_at}`；
+//! - 同一个库起两个进程，哈希必须一致（管理面跨进程比对的前提）；
+//! - 改参与选路的行（优先级）→ 哈希变；只加停用行 → 哈希与条数都不变（防误报）；
+//! - 未配置登记库（单上游模式）→ 404 `registry_not_configured`；
+//! - M0.3 闭环：改库后 `in_sync` 变 false，`POST /admin/reload` 成功后回到 true；
+//!   reload 失败（表结构坏）→ 500 + 原因，旧快照原样保留（loaded 侧不变）；
+//! - M0.3 边界：重载只换登记快照，不碰虚拟密钥——密钥每请求查库，
+//!   新密钥写进库即生效、旧密钥不受重载影响。
+mod common;
+
+use common::{
+    build_key_db, build_registry_db, chat_client, mock_upstream, random_token, spawn_gateway,
+    RegistrySeed, TempDb, TestGateway, CHAT_KEY,
+};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use wiremock::matchers::method;
+use wiremock::{Mock, ResponseTemplate};
+
+async fn get_snapshot(gw: &TestGateway, token: Option<&str>) -> (u16, Value) {
+    let mut req = chat_client().get(format!("{}/admin/snapshot", gw.base));
+    if let Some(t) = token {
+        req = req.header("authorization", format!("Bearer {t}"));
+    }
+    let resp = req.send().await.expect("send snapshot request");
+    let status = resp.status().as_u16();
+    let body: Value = resp.json().await.expect("snapshot body is json");
+    (status, body)
+}
+
+fn seed_two() -> Vec<RegistrySeed> {
+    vec![
+        RegistrySeed::chat("d1", "deepseek-flash", 20),
+        RegistrySeed::chat("d2", "deepseek-v4-pro", 10),
+    ]
+}
+
+/// 起一个带登记库与管理令牌的网关，返回快照哈希与条数。
+async fn snapshot_of(base: &str, db: &TempDb, admin: &str) -> (String, i64) {
+    let path = db.path.to_string_lossy().into_owned();
+    let gw = spawn_gateway(
+        base,
+        &[
+            ("GATEWAY_REGISTRY_SQLITE_PATH", path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin),
+        ],
+    )
+    .await;
+    let (_, body) = get_snapshot(&gw, Some(admin)).await;
+    (
+        body["content_hash"].as_str().expect("hash").to_string(),
+        body["endpoint_count"].as_i64().expect("count"),
+    )
+}
+
+#[tokio::test]
+async fn admin_surface_disabled_without_token() {
+    let (_up, base) = mock_upstream().await;
+    let db = build_registry_db(&seed_two()).await;
+    let path = db.path.to_string_lossy().into_owned();
+    let gw = spawn_gateway(&base, &[("GATEWAY_REGISTRY_SQLITE_PATH", path.as_str())]).await;
+    let (status, body) = get_snapshot(&gw, None).await;
+    assert_eq!(status, 404);
+    assert_eq!(body["error"], "admin_surface_disabled");
+}
+
+#[tokio::test]
+async fn wrong_admin_token_is_401_envelope() {
+    let (_up, base) = mock_upstream().await;
+    let db = build_registry_db(&seed_two()).await;
+    let path = db.path.to_string_lossy().into_owned();
+    let admin = random_token();
+    let gw = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_REGISTRY_SQLITE_PATH", path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+        ],
+    )
+    .await;
+    let wrong = random_token();
+    let (status, body) = get_snapshot(&gw, Some(&wrong)).await;
+    assert_eq!(status, 401);
+    assert_eq!(body["type"], "error");
+    assert_eq!(body["error"]["type"], "authentication_error");
+    assert_eq!(body["error"]["message"], "invalid admin token");
+    let raw = body.to_string();
+    assert!(
+        !raw.contains(&admin),
+        "401 body must not echo the admin token"
+    );
+}
+
+#[tokio::test]
+async fn correct_token_returns_snapshot_meta() {
+    let (_up, base) = mock_upstream().await;
+    let db = build_registry_db(&seed_two()).await;
+    let path = db.path.to_string_lossy().into_owned();
+    let admin = random_token();
+    let gw = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_REGISTRY_SQLITE_PATH", path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+        ],
+    )
+    .await;
+    let (status, body) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["registry_loaded"], true);
+    assert_eq!(body["endpoint_count"], 2);
+    let hash = body["content_hash"].as_str().expect("content_hash string");
+    assert_eq!(hash.len(), 64);
+    assert!(
+        hash.chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+        "哈希必须是小写十六进制: {hash}"
+    );
+    let loaded_at = body["loaded_at"].as_str().expect("loaded_at string");
+    assert_eq!(loaded_at.len(), 20);
+    assert!(loaded_at.ends_with('Z'), "{loaded_at}");
+}
+
+/// 同一个库起两个网关进程：哈希必须一致——管理面跨进程比对的前提。
+#[tokio::test]
+async fn hash_is_deterministic_across_restarts() {
+    let (_up, base) = mock_upstream().await;
+    let db = build_registry_db(&seed_two()).await;
+    let path = db.path.to_string_lossy().into_owned();
+    let admin = random_token();
+    let env = [
+        ("GATEWAY_REGISTRY_SQLITE_PATH", path.as_str()),
+        ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+    ];
+    let gw1 = spawn_gateway(&base, &env).await;
+    let (_, b1) = get_snapshot(&gw1, Some(&admin)).await;
+    let gw2 = spawn_gateway(&base, &env).await;
+    let (_, b2) = get_snapshot(&gw2, Some(&admin)).await;
+    assert_eq!(b1["content_hash"], b2["content_hash"]);
+}
+
+/// 改参与选路的行（优先级）→ 哈希必须变；只加一条停用行 → 哈希与条数都不变。
+#[tokio::test]
+async fn hash_tracks_participating_rows_and_ignores_disabled() {
+    let (_up, base) = mock_upstream().await;
+    let admin = random_token();
+    let db1 = build_registry_db(&seed_two()).await;
+
+    let mut bumped = RegistrySeed::chat("d1", "deepseek-flash", 20);
+    bumped.priority = 5;
+    let db2 = build_registry_db(&[bumped, RegistrySeed::chat("d2", "deepseek-v4-pro", 10)]).await;
+
+    let mut disabled = RegistrySeed::chat("d3", "deepseek-flash", 1);
+    disabled.enabled = false;
+    let mut with_disabled = seed_two();
+    with_disabled.push(disabled);
+    let db3 = build_registry_db(&with_disabled).await;
+
+    let (h1, c1) = snapshot_of(&base, &db1, &admin).await;
+    let (h2, c2) = snapshot_of(&base, &db2, &admin).await;
+    let (h3, c3) = snapshot_of(&base, &db3, &admin).await;
+    assert_ne!(h1, h2, "优先级变化必须改变哈希");
+    assert_eq!(h1, h3, "停用行不得影响哈希");
+    assert_eq!(c1, c2);
+    assert_eq!(c1, c3);
+}
+
+#[tokio::test]
+async fn single_upstream_mode_reports_registry_not_configured() {
+    let (_up, base) = mock_upstream().await;
+    let admin = random_token();
+    let gw = spawn_gateway(&base, &[("GATEWAY_ADMIN_TOKEN", admin.as_str())]).await;
+    let (status, body) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(status, 404);
+    assert_eq!(body["error"], "registry_not_configured");
+}
+
+// ─── M0.3：重载与待重载闭环 ─────────────────────────────────────────────────
+
+/// 直接改夹具库。网关加载完就关连接，测试可安全写回。
+async fn exec_db(path: &std::path::Path, sql: &str) {
+    use sqlx::sqlite::SqliteConnectOptions;
+    let pool = sqlx::SqlitePool::connect_with(
+        SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(false),
+    )
+    .await
+    .expect("open fixture db for write");
+    sqlx::query(sql)
+        .execute(&pool)
+        .await
+        .expect("execute fixture sql");
+    pool.close().await;
+}
+
+async fn post_reload(gw: &TestGateway, token: &str) -> (u16, Value) {
+    let resp = chat_client()
+        .post(format!("{}/admin/reload", gw.base))
+        .header("authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .expect("send reload request");
+    let status = resp.status().as_u16();
+    let body: Value = resp.json().await.expect("reload body is json");
+    (status, body)
+}
+
+/// 新起网关：两侧哈希逐字节一致（加载与探测共用同一套读取与序列化的闭环证明）。
+#[tokio::test]
+async fn fresh_start_is_in_sync_and_hashes_match() {
+    let (_up, base) = mock_upstream().await;
+    let db = build_registry_db(&seed_two()).await;
+    let path = db.path.to_string_lossy().into_owned();
+    let admin = random_token();
+    let gw = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_REGISTRY_SQLITE_PATH", path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+        ],
+    )
+    .await;
+    let (status, body) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["in_sync"], true);
+    assert_eq!(body["content_hash"], body["db_content_hash"]);
+    assert_eq!(body["db_endpoint_count"], 2);
+    assert!(body["db_error"].is_null());
+}
+
+/// 改库（新增启用行）→ in_sync 变 false 且 db 侧条数更新 → reload 成功 → in_sync 回 true。
+#[tokio::test]
+async fn db_change_flags_pending_and_reload_syncs() {
+    let (_up, base) = mock_upstream().await;
+    let db = build_registry_db(&seed_two()).await;
+    let path = db.path.to_string_lossy().into_owned();
+    let admin = random_token();
+    let gw = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_REGISTRY_SQLITE_PATH", path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+        ],
+    )
+    .await;
+
+    exec_db(
+        &db.path,
+        "INSERT INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled) VALUES ('d3', 'p1', 'deepseek-flash', 'anthropic_messages', 'deepseek-flash', 'http://127.0.0.1:9', 'chat', 1, 1)",
+    )
+    .await;
+
+    let (_, before) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(before["in_sync"], false);
+    assert_eq!(before["db_endpoint_count"], 3);
+
+    let (status, reloaded) = post_reload(&gw, &admin).await;
+    assert_eq!(status, 200);
+    assert_eq!(reloaded["reloaded"], true);
+    assert_eq!(reloaded["endpoint_count"], 3);
+    assert!(reloaded["content_hash"].as_str().expect("hash").len() == 64);
+
+    let (_, after) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(after["in_sync"], true);
+    assert_eq!(after["endpoint_count"], 3);
+    assert_eq!(after["content_hash"], after["db_content_hash"]);
+}
+
+/// reload 失败（表结构坏）→ 500 + 原因（不含令牌），旧快照原样保留，db_error 如实上报。
+#[tokio::test]
+async fn reload_failure_keeps_old_snapshot_and_reports_reason() {
+    let (up, base) = mock_upstream().await;
+    // 假上游对任何 POST 都回一份合法的 Anthropic 响应，用来证明「旧快照真的还能跑」
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": "deepseek-v4-pro",
+            "content": [{"type": "text", "text": "still-serving"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1}
+        })))
+        .mount(&up)
+        .await;
+    // 种子默认指向死端口 (127.0.0.1:9)；这里改成假上游，才谈得上「旧快照还能服务」
+    let upstream_base: &'static str = Box::leak(base.clone().into_boxed_str());
+    let seeds: Vec<RegistrySeed> = seed_two()
+        .into_iter()
+        .map(|mut seed| {
+            seed.base = upstream_base;
+            seed
+        })
+        .collect();
+    let db = build_registry_db(&seeds).await;
+    let path = db.path.to_string_lossy().into_owned();
+    let admin = random_token();
+    let gw = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_REGISTRY_SQLITE_PATH", path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+        ],
+    )
+    .await;
+
+    exec_db(&db.path, "DROP TABLE endpoints").await;
+
+    let (status, body) = post_reload(&gw, &admin).await;
+    assert_eq!(status, 500);
+    assert_eq!(body["error"], "registry_reload_failed");
+    let reason = body["reason"].as_str().expect("reason string");
+    assert!(
+        reason.contains("GATEWAY_REGISTRY_SQLITE_PATH"),
+        "原因必须指向配置变量名: {reason}"
+    );
+    assert!(!reason.contains(&admin), "失败原因不得回显令牌: {reason}");
+    // 旧快照保留：kept_* 与 loaded 侧一致（仍是起网关时那两行）。
+    assert_eq!(body["kept_endpoint_count"], 2);
+    let (_, snap) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(snap["endpoint_count"], 2);
+    assert_eq!(snap["in_sync"], false);
+    assert!(snap["db_error"].is_string(), "表坏了必须如实上报: {}", snap);
+    assert!(snap["db_content_hash"].is_null());
+
+    // 报错说「网关还在用旧快照」，那就要证明旧快照真的还能服务。
+    let resp = chat_client()
+        .post(format!("{}/v1/messages", gw.base))
+        .header("x-api-key", &gw.gateway_token)
+        .header("content-type", "application/json")
+        .body(
+            serde_json::json!({
+                "model": "deepseek-v4-pro",
+                "max_tokens": 8,
+                "messages": [{"role": "user", "content": "hi"}]
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .expect("send messages request");
+    let status = resp.status().as_u16();
+    let served = resp.text().await.unwrap_or_default();
+    assert_eq!(status, 200, "重载失败后旧快照必须还能服务: {served}");
+    assert!(
+        served.contains("still-serving"),
+        "应当真的拿到上游响应: {served}"
+    );
+}
+
+/// reload 同样受管理守卫保护：缺令牌 / 错令牌 → 401；管理面未开启 → 404。
+#[tokio::test]
+async fn reload_requires_admin_token() {
+    let (_up, base) = mock_upstream().await;
+    let db = build_registry_db(&seed_two()).await;
+    let path = db.path.to_string_lossy().into_owned();
+    let admin = random_token();
+    let gw = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_REGISTRY_SQLITE_PATH", path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+        ],
+    )
+    .await;
+
+    // 管理面开着：凭据必须出示，缺令牌 → 401。
+    let resp = chat_client()
+        .post(format!("{}/admin/reload", gw.base))
+        .send()
+        .await
+        .expect("send reload without token");
+    assert_eq!(resp.status().as_u16(), 401);
+    let body: Value = resp.json().await.expect("json");
+    assert_eq!(body["error"]["message"], "invalid admin token");
+
+    // 错误令牌 → 401。
+    let wrong = random_token();
+    let (status, body) = post_reload(&gw, &wrong).await;
+    assert_eq!(status, 401);
+    assert_eq!(body["error"]["message"], "invalid admin token");
+
+    // 管理面未开启的网关（未配置令牌）→ 404 admin_surface_disabled。
+    let gw_off = spawn_gateway(&base, &[("GATEWAY_REGISTRY_SQLITE_PATH", path.as_str())]).await;
+    let resp = chat_client()
+        .post(format!("{}/admin/reload", gw_off.base))
+        .header("authorization", format!("Bearer {}", random_token()))
+        .send()
+        .await
+        .expect("send reload to disabled surface");
+    assert_eq!(resp.status().as_u16(), 404);
+    let body: Value = resp.json().await.expect("json");
+    assert_eq!(body["error"], "admin_surface_disabled");
+}
+
+/// 只加停用行：两侧哈希不受影响，in_sync 保持 true（防误报）。
+#[tokio::test]
+async fn disabled_row_change_does_not_flag_pending() {
+    let (_up, base) = mock_upstream().await;
+    let db = build_registry_db(&seed_two()).await;
+    let path = db.path.to_string_lossy().into_owned();
+    let admin = random_token();
+    let gw = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_REGISTRY_SQLITE_PATH", path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+        ],
+    )
+    .await;
+
+    exec_db(
+        &db.path,
+        "INSERT INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled) VALUES ('d4', 'p1', 'deepseek-flash', 'anthropic_messages', 'deepseek-flash', 'http://127.0.0.1:9', 'chat', 1, 0)",
+    )
+    .await;
+
+    let (_, body) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(body["in_sync"], true);
+    assert_eq!(body["db_endpoint_count"], 2);
+}
+
+/// 两台假上游回同一形状、不同正文的 Anthropic 响应，用来分辨请求到底打到了哪一台。
+async fn mount_reply(server: &wiremock::MockServer, text: &str) {
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": "m",
+            "content": [{"type": "text", "text": text}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1}
+        })))
+        .mount(server)
+        .await;
+}
+
+/// M0.3：重载只换登记快照，不碰虚拟密钥——密钥是每请求查库的。
+///
+/// 模型组没登记时会走单上游兜底，所以不能用状态码判断「新模型进没进快照」：
+/// 登记里的接入点与兜底各指一台假上游，看响应来自哪一台。
+/// 同一次重载里三件事同时成立：登记生效（新模型从兜底改走登记）、
+/// 旧密钥照常可用、直接写进库里的新密钥不用重载就能用。
+#[tokio::test]
+async fn reload_swaps_registry_but_leaves_virtual_keys_untouched() {
+    let (registry_up, registry_base) = mock_upstream().await;
+    mount_reply(&registry_up, "from-registry").await;
+    let (fallback_up, fallback_base) = mock_upstream().await;
+    mount_reply(&fallback_up, "from-fallback").await;
+
+    // 种子默认指向死端口，这里指到假上游，才能证明「登记里的接入点真的在服务」
+    let live: &'static str = Box::leak(registry_base.clone().into_boxed_str());
+    let seeds: Vec<RegistrySeed> = seed_two()
+        .into_iter()
+        .map(|mut seed| {
+            seed.base = live;
+            seed
+        })
+        .collect();
+    let registry = build_registry_db(&seeds).await;
+    let registry_path = registry.path.to_string_lossy().into_owned();
+    let keys = build_key_db(CHAT_KEY, &[], None).await;
+    let keys_path = keys.path.to_string_lossy().into_owned();
+    let admin = random_token();
+    let gw = spawn_gateway(
+        &fallback_base,
+        &[
+            ("GATEWAY_REGISTRY_SQLITE_PATH", registry_path.as_str()),
+            ("GATEWAY_KEYS_STORE", "sqlite"),
+            ("GATEWAY_KEYS_SQLITE_PATH", keys_path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+        ],
+    )
+    .await;
+
+    /// 断言：状态 200，且响应正文带着某台假上游的标记（网关原样透传上游正文）。
+    async fn assert_from(gw: &TestGateway, key: &str, model: &str, origin: &str, why: &str) {
+        let resp = chat_client()
+            .post(format!("{}/v1/messages", gw.base))
+            .header("authorization", format!("Bearer {key}"))
+            .header("content-type", "application/json")
+            .body(
+                serde_json::json!({
+                    "model": model,
+                    "max_tokens": 8,
+                    "messages": [{"role": "user", "content": "hi"}]
+                })
+                .to_string(),
+            )
+            .send()
+            .await
+            .expect("send messages request");
+        let status = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        assert_eq!(status, 200, "{why}: {body}");
+        assert!(
+            body.contains(origin),
+            "{why}：期望来自 {origin}，实际 {body}"
+        );
+    }
+
+    // 重载前：虚拟密钥可用；快照里没有的模型只能走兜底。
+    assert_from(
+        &gw,
+        CHAT_KEY,
+        "deepseek-flash",
+        "from-registry",
+        "重载前已有密钥可用",
+    )
+    .await;
+    assert_from(
+        &gw,
+        CHAT_KEY,
+        "late-model",
+        "from-fallback",
+        "重载前新模型不在快照里，只能走兜底",
+    )
+    .await;
+
+    // 不经管理面，直接写库：登记加一个模型（指向登记那台假上游），密钥库加一把密钥。
+    exec_db(
+        &registry.path,
+        &format!(
+            "INSERT INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled) VALUES ('d9', 'p1', 'late-model', 'anthropic_messages', 'late-model', '{registry_base}', 'chat', 5, 1)"
+        ),
+    )
+    .await;
+    let late_key = "late-key-0123456789abcdef";
+    let hash = Sha256::digest(late_key.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    exec_db(
+        &keys.path,
+        &format!(
+            "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled) VALUES ('k2', 't1', 'u1', '{hash}', 1)"
+        ),
+    )
+    .await;
+
+    // 新密钥不用重载：此刻还没重载，它已经能用。
+    assert_from(
+        &gw,
+        late_key,
+        "deepseek-flash",
+        "from-registry",
+        "密钥即时生效，不依赖重载",
+    )
+    .await;
+    // 而新模型此刻仍走兜底——登记改动必须等重载。
+    assert_from(
+        &gw,
+        CHAT_KEY,
+        "late-model",
+        "from-fallback",
+        "登记改动要等重载才生效",
+    )
+    .await;
+
+    let (status, body) = post_reload(&gw, &admin).await;
+    assert_eq!(status, 200, "{body}");
+
+    // 同一次重载之后：登记生效，旧密钥与新密钥都不受影响。
+    assert_from(
+        &gw,
+        CHAT_KEY,
+        "late-model",
+        "from-registry",
+        "重载后新模型改走登记里的接入点",
+    )
+    .await;
+    assert_from(
+        &gw,
+        CHAT_KEY,
+        "deepseek-flash",
+        "from-registry",
+        "旧密钥不受重载影响",
+    )
+    .await;
+    assert_from(
+        &gw,
+        late_key,
+        "late-model",
+        "from-registry",
+        "重载前写入的密钥仍可用",
+    )
+    .await;
+}

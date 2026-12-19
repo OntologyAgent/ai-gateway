@@ -1,0 +1,1168 @@
+"""A2UI 1.0 的一小份实现：信封、组件目录与校验、工具结果 → 组件。
+
+为什么只做子集：A2UI v1.0 的 agent → renderer 消息有四种（createSurface / updateComponents /
+updateDataModel / deleteSurface），另有双向函数调用。管理面这一版只需要「开一块面板、给组件、给数据」，
+所以只实现前三种；renderer → agent 只处理 action（按钮与表单提交）。子集范围写在管理面 README 里，
+不宣称完整实现。
+
+为什么组件要过白名单：A2UI 的安全模型是「agent 只能请求宿主应用目录里有的组件」。我们把目录硬编码在这里，
+模型给什么组件名都只能命中这七个；属性也逐项白名单，越界的一律丢掉并记一条诊断（不抛给用户）。
+
+自检：python -m server.chat_a2ui --selftest（纯函数，不依赖网络与数据库）。
+"""
+
+from __future__ import annotations
+
+import sys
+
+A2UI_VERSION = "1.0"
+CATALOG_ID = "aigw.chat"
+
+# 目录里的组件。名字大小写按 A2UI 的习惯用大驼峰。
+COMPONENTS = ("Column", "Text", "Table", "BarChart", "Form", "TextField", "Button")
+
+# 每个组件允许的属性。不在表里的一律丢弃——包括模型自创的属性。
+ALLOWED_PROPS: dict[str, frozenset[str]] = {
+    "Column": frozenset({"children"}),
+    "Text": frozenset({"text", "tone"}),
+    "Table": frozenset({"title", "columns", "rows", "truncated", "empty"}),
+    "BarChart": frozenset({"title", "unit", "series", "truncated"}),
+    "Form": frozenset({"title", "description", "fields", "submitLabel", "action", "defaults"}),
+    "TextField": frozenset({"label", "value", "placeholder", "required"}),
+    "Button": frozenset({"label", "action"}),
+}
+
+# 表格行数与条形根数的上限：模型与数据都不该把面板撑爆。
+MAX_TABLE_ROWS = 50
+MAX_SERIES = 12
+
+
+def create_surface(surface_id: str, components: list[dict], data_model: dict | None = None) -> dict:
+    """开一块面板。catalogId 指向我们自己的目录。"""
+    message: dict = {
+        "surfaceId": surface_id,
+        "catalogId": CATALOG_ID,
+        "components": sanitize_components(components)[0],
+    }
+    if data_model is not None:
+        message["dataModel"] = data_model
+    return {"version": A2UI_VERSION, "createSurface": message}
+
+
+def update_components(surface_id: str, components: list[dict]) -> dict:
+    """给面板补/改组件。"""
+    return {
+        "version": A2UI_VERSION,
+        "updateComponents": {"surfaceId": surface_id, "components": sanitize_components(components)[0]},
+    }
+
+
+def update_data_model(surface_id: str, value: dict, path: str = "/") -> dict:
+    """给面板换数据模型。path 缺省是根。"""
+    return {
+        "version": A2UI_VERSION,
+        "updateDataModel": {"surfaceId": surface_id, "path": path, "value": value},
+    }
+
+
+def sanitize_components(components: list[dict]) -> tuple[list[dict], list[str]]:
+    """按目录与属性白名单清洗组件；返回（留下的, 诊断）。
+
+    未知组件整条丢掉；已知组件里越界的属性逐个丢掉；rows / series 截到上限并标 truncated。
+    """
+    kept: list[dict] = []
+    diagnostics: list[str] = []
+    for raw in components:
+        if not isinstance(raw, dict):
+            diagnostics.append("组件不是对象，已丢弃")
+            continue
+        name = raw.get("component")
+        if name not in COMPONENTS:
+            diagnostics.append("目录里没有组件 %r，已丢弃" % (name,))
+            continue
+        allowed = ALLOWED_PROPS[name]
+        component_id = str(raw.get("id") or "")
+        if not component_id:
+            diagnostics.append("%s 缺 id，已丢弃" % name)
+            continue
+        clean: dict = {"id": component_id, "component": name}
+        for key, value in raw.items():
+            if key in ("id", "component"):
+                continue
+            if key not in allowed:
+                diagnostics.append("%s.%s 不在目录属性表里，已丢弃" % (name, key))
+                continue
+            if key == "rows" and isinstance(value, list):
+                if len(value) > MAX_TABLE_ROWS:
+                    diagnostics.append("%s.rows 超过 %d 行，已截断" % (name, MAX_TABLE_ROWS))
+                    value = value[:MAX_TABLE_ROWS]
+                    clean["truncated"] = True
+            if key == "series" and isinstance(value, list):
+                if len(value) > MAX_SERIES:
+                    diagnostics.append("%s.series 超过 %d 根，已截断" % (name, MAX_SERIES))
+                    value = value[:MAX_SERIES]
+                    clean["truncated"] = True
+            clean[key] = value
+        if name == "Table" and "rows" in clean and not clean["rows"]:
+            clean["empty"] = True
+        kept.append(clean)
+    return kept, diagnostics
+
+
+def validate_action_name(name: str) -> bool:
+    """renderer → agent 的 action 只认「出变更计划」这一类：plan_<写操作>。写操作本身不在这里。"""
+    from . import chat_write
+
+    allowed = {"plan_" + kind for kind in chat_write.WRITE_KINDS} | {"plan_endpoint_upsert", "plan_key_create"}
+    return name in allowed
+
+
+# ─── 工具结果 → 组件 ────────────────────────────────────────────────────────
+
+
+def table_block(component_id: str, title: str, columns: list[str], rows: list[list[str]]) -> dict:
+    return {"id": component_id, "component": "Table", "title": title, "columns": columns, "rows": rows}
+
+
+def _money_text(value, currency: str = "USD") -> str:
+    if value is None:
+        return "—"
+    symbol = "¥" if currency == "CNY" else "$"
+    try:
+        return symbol + ("%.6f" % (float(value) / 1_000_000)).rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        return "—"
+
+
+def bar_block(component_id: str, title: str, series: list[dict], unit: str = "") -> dict:
+    return {"id": component_id, "component": "BarChart", "title": title, "unit": unit, "series": series}
+
+
+def text_block(component_id: str, text: str, tone: str = "normal") -> dict:
+    return {"id": component_id, "component": "Text", "text": text, "tone": tone}
+
+
+def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], list[str]]:
+    """把一个只读工具的结果整理成组件。列与数值都在这里定，不交给模型拼 JSON。"""
+    if not result.get("ok"):
+        return [text_block(prefix + "-err", "这项查不到：" + str(result.get("error") or "原因未知"), "warn")], []
+    if name == "list_keys":
+        rows = [
+            [
+                item.get("key_prefix") or item.get("id") or "—",
+                item.get("subject_id") or "—",
+                item.get("org_id") or "—",
+                item.get("status_text") or "—",
+                item.get("expires_at") or "永不过期",
+            ]
+            for item in result.get("keys", [])
+        ]
+        return [table_block(prefix + "-keys", "虚拟密钥", ["密钥", "主体", "组织", "状态", "到期"], rows)], []
+    if name == "usage_summary":
+        buckets = result.get("buckets", [])
+        series = [{"label": str(item.get("label") or ""), "value": int(item.get("calls") or 0)} for item in buckets]
+        rows = [
+            [
+                str(item.get("label") or ""),
+                str(item.get("calls") or 0),
+                str(int(item.get("tokens_in") or 0) + int(item.get("tokens_out") or 0)),
+            ]
+            for item in buckets
+        ]
+        days = result.get("window_days")
+        tz_label = result.get("timezone_label") or "UTC"
+        if days == 1:
+            title = "今日（%s）调用" % (tz_label,)
+        elif days:
+            title = "近 %s 天（%s）调用" % (days, tz_label)
+        else:
+            title = "近 %s 小时调用" % (result.get("window_hours", 24),)
+        return [
+            bar_block(prefix + "-chart", title, series, "次"),
+            table_block(prefix + "-table", title + "明细", ["分组", "调用数", "令牌"], rows),
+        ], []
+    if name == "routes_for_model":
+        # 工具按模型组返回（groups），一个组一张表；一个组都没有也给一张空表，让「没有路线」看得见。
+        columns = ["顺序", "接入点", "优先级", "协议"]
+        blocks: list[dict] = []
+        for group in result.get("groups") or []:
+            if not isinstance(group, dict):
+                continue
+            rows = [
+                [str(index + 1), item.get("id") or "—", str(item.get("priority") or 0), item.get("native_format") or "—"]
+                for index, item in enumerate(group.get("endpoints") or [])
+                if isinstance(item, dict)
+            ]
+            blocks.append(
+                table_block("%s-routes-%d" % (prefix, len(blocks)), "%s 的尝试顺序" % (group.get("model") or "模型",), columns, rows)
+            )
+        if not blocks:
+            blocks.append(table_block(prefix + "-routes", "网关已加载的选路表", columns, []))
+        return blocks, []
+    if name == "list_circuits":
+        state_labels = {"closed": "正常", "open": "熔断", "half_open": "半开"}
+        rows = [
+            [
+                str(item.get("key") or "—"),
+                state_labels.get(str(item.get("state") or ""), str(item.get("state") or "—")),
+                str(item.get("consecutive_failures") or 0),
+                str(item.get("cooldown_remaining_ms") or 0),
+                str(item.get("last_failure_at") or "—"),
+                "是" if item.get("loaded") else "否",
+            ]
+            for item in result.get("circuits", [])
+            if isinstance(item, dict)
+        ]
+        return [table_block(prefix + "-circuits", "熔断器快照", ["线路", "状态", "连续失败", "剩余冷却(ms)", "最近失败", "已加载"], rows)], []
+    if name == "list_backups":
+        rows = [
+            [
+                str(item.get("name") or "—"),
+                str(item.get("created_at") or "—"),
+                str(item.get("total_bytes") or 0),
+                "通过" if item.get("valid") else (str(item.get("error") or "不通过")),
+                str(item.get("locations") or 0),
+            ]
+            for item in result.get("bundles", [])
+            if isinstance(item, dict)
+        ]
+        return [table_block(prefix + "-backups", "最近备份", ["备份", "时间", "总字节", "校验", "位置数"], rows)], []
+    if name == "usage_timezone_status":
+        rows = [
+            [
+                str(result.get("value") or "UTC"),
+                str(result.get("label") or "UTC"),
+                str(result.get("stored_label") or "UTC"),
+                "是" if result.get("rebuild_required") else "否",
+            ]
+        ]
+        return [table_block(prefix + "-tz", "统计时区", ["当前偏移", "标签", "已生成偏移", "待重算"], rows)], []
+    if name == "list_accounts":
+        from .permissions import ROLES_ZH
+
+        kind_labels = {"internal": "内部", "external": "外部"}
+        status_labels = {"active": "启用中", "invited": "待激活", "disabled": "已停用"}
+        rows = [
+            [
+                str(item.get("login_name") or "—"),
+                str(item.get("display_name") or "—"),
+                kind_labels.get(str(item.get("kind") or ""), str(item.get("kind") or "—")),
+                ROLES_ZH.get(str(item.get("role") or ""), str(item.get("role") or "—")),
+                status_labels.get(str(item.get("status") or ""), str(item.get("status") or "—")),
+                str(item.get("last_login_at") or "—"),
+            ]
+            for item in result.get("accounts", [])
+            if isinstance(item, dict)
+        ]
+        return [table_block(prefix + "-accounts", "账号清单", ["登录名", "展示名", "类型", "角色", "状态", "最近登录"], rows)], []
+    if name == "list_permission_matrix":
+        roles = ["platform_admin", "ops", "cost_admin", "internal_readonly"]
+        shown = [label for rid, label in (("platform_admin", "平台超管"), ("ops", "运维"), ("cost_admin", "成本管理员"), ("internal_readonly", "内部只读"))]
+        rows = []
+        for action in result.get("actions", []):
+            if not isinstance(action, dict):
+                continue
+            rules = action.get("rules") if isinstance(action.get("rules"), dict) else {}
+            rows.append(
+                [str(action.get("label") or action.get("id") or "—"), str(action.get("category") or "")]
+                + [str(rules.get(role) or "—") for role in roles]
+            )
+        return [
+            table_block(prefix + "-matrix", "权限矩阵（V1.0 可分配角色）", ["动作", "类别"] + shown, rows),
+            text_block(prefix + "-matrix-note", "其余角色（组织管理员 / 组织成员 / 机器账号）规则见权限对照页；完整矩阵以工具返回的 rules 为准。", "normal"),
+        ], []
+    if name == "list_auth_events":
+        event_labels = {
+            "login_success": "登录成功",
+            "login_failed": "登录失败",
+            "logout": "退出登录",
+            "password_changed": "修改密码",
+            "password_reset": "重置密码",
+            "account_created": "创建账号",
+            "account_enabled": "启用账号",
+            "account_disabled": "停用账号",
+            "account_status": "账号状态",
+            "role_changed": "改角色",
+            "reauth_success": "二次验证成功",
+            "reauth_failed": "二次验证失败",
+            "invite_issued": "发出邀请",
+            "invite_accepted": "接受邀请",
+            "session_revoked": "撤销会话",
+        }
+        rows = [
+            [
+                str(item.get("ts") or "—"),
+                event_labels.get(str(item.get("event") or ""), str(item.get("event") or "—")),
+                str(item.get("login_name") or item.get("actor_id") or "—"),
+                str(item.get("source_ip") or "—"),
+                str(item.get("result") or "—"),
+            ]
+            for item in result.get("events", [])
+            if isinstance(item, dict)
+        ]
+        return [table_block(prefix + "-events", "账号与认证审计", ["时间", "事件", "账号", "来源", "结果"], rows)], []
+    if name == "list_prices":
+        state_labels = {"active": "生效中", "scheduled": "待生效", "expired": "已过期"}
+        format_labels = {
+            "": "不限",
+            "anthropic_messages": "Anthropic Messages",
+            "openai_chat": "OpenAI Chat",
+            "openai_responses": "OpenAI Responses",
+        }
+
+        def money(value, currency):
+            if value is None:
+                return "—"
+            symbol = "¥" if currency == "CNY" else "$"
+            return symbol + ("%.6f" % (float(value) / 1_000_000)).rstrip("0").rstrip(".")
+
+        rows = []
+        for item in result.get("prices", []):
+            if not isinstance(item, dict):
+                continue
+            currency = str(item.get("currency") or "USD")
+            provider = (item.get("provider_name") or item.get("provider_id") or "通用")
+            period = str(item.get("effective_from") or "—") + " ~ " + str(item.get("effective_to") or "长期")
+            rows.append(
+                [
+                    str(item.get("id") or "—"),
+                    "v" + str(item.get("version") or "—"),
+                    str(item.get("model") or "—"),
+                    str(provider),
+                    format_labels.get(str(item.get("native_format") or ""), str(item.get("native_format") or "不限")),
+                    currency,
+                    money(item.get("input_price_micros"), currency),
+                    money(item.get("output_price_micros"), currency),
+                    money(item.get("cache_read_price_micros"), currency),
+                    money(item.get("cache_write_price_micros"), currency),
+                    period,
+                    state_labels.get(str(item.get("state") or ""), str(item.get("state") or "—")),
+                ]
+            )
+        return [
+            table_block(
+                prefix + "-prices",
+                "价格表（原币 / 百万 token）",
+                ["编号", "版本", "模型", "服务商", "协议面", "币种", "输入", "输出", "缓存读", "缓存写", "生效期", "状态"],
+                rows,
+            )
+        ], []
+    if name == "list_price_rules":
+        state_labels = {"active": "生效中", "scheduled": "待生效", "expired": "已过期"}
+        format_labels = {
+            "": "不限",
+            "anthropic_messages": "Anthropic Messages",
+            "openai_chat": "OpenAI Chat",
+            "openai_responses": "OpenAI Responses",
+        }
+        type_labels = {"rule_set": "组合规则集"}
+        rows = []
+        for item in result.get("rules", []):
+            if not isinstance(item, dict):
+                continue
+            provider = item.get("provider_name") or item.get("provider_id") or "通用"
+            period = str(item.get("effective_from") or "—") + " ~ " + str(item.get("effective_to") or "长期")
+            rows.append(
+                [
+                    str(item.get("id") or "—"),
+                    "v" + str(item.get("version") or "—"),
+                    str(item.get("model") or "—"),
+                    str(provider),
+                    format_labels.get(str(item.get("native_format") or ""), str(item.get("native_format") or "不限")),
+                    str(item.get("currency") or "—"),
+                    type_labels.get(str(item.get("pricing_model_type") or ""), str(item.get("pricing_model_type") or "—")),
+                    str(item.get("base_price_id") or "—"),
+                    period,
+                    state_labels.get(str(item.get("state") or ""), str(item.get("state") or "—")),
+                ]
+            )
+        return [
+            table_block(
+                prefix + "-price-rules",
+                "计价规则集",
+                ["编号", "版本", "模型", "服务商", "协议面", "币种", "规则类型", "基础价", "生效期", "状态"],
+                rows,
+            )
+        ], []
+    if name == "list_change_proposals":
+        status_labels = {
+            "pending": "待处理", "applying": "确认中", "applied": "已生效",
+            "rejected": "已驳回", "ignored": "已忽略", "stale": "已过期",
+        }
+        type_labels = {
+            "price": "价格", "rule": "规则", "billing_plan": "订阅套餐",
+            "credit_pack": "积分包", "provider_fee": "平台费", "model": "模型", "other": "其它",
+        }
+        rows = []
+        for item in result.get("proposals", []):
+            if not isinstance(item, dict):
+                continue
+            period = str(item.get("effective_from") or "—") + " ~ " + str(item.get("effective_to") or "长期")
+            urls = item.get("evidence_urls") if isinstance(item.get("evidence_urls"), list) else []
+            rows.append(
+                [
+                    str(item.get("id") or "—"),
+                    str(item.get("provider_id") or "—"),
+                    type_labels.get(str(item.get("change_type") or ""), str(item.get("change_type") or "—")),
+                    str(item.get("title") or "—"),
+                    status_labels.get(str(item.get("status") or ""), str(item.get("status") or "—")),
+                    str(item.get("target_op") or "仅提醒"),
+                    period,
+                    str(item.get("merge_count") or 1),
+                    " ".join(str(url) for url in urls[:3]) or "—",
+                    str(item.get("summary") or "—"),
+                ]
+            )
+        return [
+            table_block(
+                prefix + "-tracking-proposals",
+                "上游跟踪提案",
+                ["编号", "接入方", "类型", "标题", "状态", "目标操作", "生效期", "合并次数", "证据链接", "摘要"],
+                rows,
+            )
+        ], []
+    if name == "list_billing_plans":
+        state_labels = {"active": "生效中", "scheduled": "待生效", "expired": "已过期"}
+        holding_state_labels = {"active": "生效中", "scheduled": "未开始", "expired": "已过期", "cancelled": "已取消"}
+        cycle_labels = {"month": "月", "quarter": "季", "year": "年", "one_time": "一次性"}
+        window_labels = {"5h": "5 小时", "week": "周", "month": "月", "billing_cycle": "购买周期"}
+        charge_labels = {"api_price": "按接口价", "per_call": "按次", "coefficient": "系数"}
+        overage_labels = {"wait": "等待刷新", "api_pricing": "按量计费", "credit_pack": "积分包", "exempt": "豁免"}
+
+        def money(value, currency):
+            if value is None:
+                return "—"
+            symbol = "¥" if currency == "CNY" else "$"
+            return symbol + ("%.6f" % (float(value) / 1_000_000)).rstrip("0").rstrip(".")
+
+        rows = []
+        for item in result.get("plans", []):
+            if not isinstance(item, dict):
+                continue
+            currency = str(item.get("currency") or "USD")
+            price_cfg = item.get("price_json") if isinstance(item.get("price_json"), dict) else {}
+            cycle = cycle_labels.get(str(price_cfg.get("cycle") or "month"), str(price_cfg.get("cycle") or "月"))
+            price_text = money(price_cfg.get("price_micros"), currency) + " / " + cycle
+            bg = price_cfg.get("buy_get") if isinstance(price_cfg.get("buy_get"), dict) else None
+            if bg:
+                price_text += "（买" + str(bg.get("buy_months")) + "送" + str(bg.get("get_months")) + "）"
+            quotas_cfg = item.get("quotas_json") if isinstance(item.get("quotas_json"), dict) else {}
+            pools = quotas_cfg.get("pools") if isinstance(quotas_cfg.get("pools"), list) else []
+            pool_parts = [
+                str(pool.get("id") or "?") + " " + str(pool.get("credits") or 0) + "（" + window_labels.get(str(pool.get("window") or ""), str(pool.get("window") or "—")) + "）"
+                for pool in pools if isinstance(pool, dict)
+            ]
+            pools_text = "，".join(pool_parts) or "—"
+            charge_cfg = item.get("credit_charge_json") if isinstance(item.get("credit_charge_json"), dict) else {}
+            charge_text = charge_labels.get(str(charge_cfg.get("mode") or "api_price"), str(charge_cfg.get("mode") or "—"))
+            if charge_cfg.get("mode") == "coefficient" and (charge_cfg.get("coefficient_cel") or charge_cfg.get("coefficient") is not None):
+                charge_text += " · CEL" if charge_cfg.get("coefficient_cel") else " ×" + str(charge_cfg.get("coefficient"))
+            if charge_cfg.get("off_peak_percent") is not None:
+                charge_text += " · 非高峰 " + str(charge_cfg.get("off_peak_percent")) + "%"
+            if charge_cfg.get("unconfirmed") is True:
+                charge_text += " · 待确认"
+            overage_cfg = item.get("overage_json") if isinstance(item.get("overage_json"), dict) else {}
+            overage_text = overage_labels.get(str(overage_cfg.get("mode") or "wait"), str(overage_cfg.get("mode") or "—"))
+            if overage_cfg.get("mode") == "api_pricing" and overage_cfg.get("discount_percent") is not None:
+                overage_text += " " + str(overage_cfg.get("discount_percent")) + "%"
+            if overage_cfg.get("mode") == "wait" and overage_cfg.get("wait_for"):
+                overage_text += "（等待 " + str(overage_cfg.get("wait_for")) + "）"
+            provider = item.get("provider_name") or item.get("provider_id") or "通用"
+            line_text = str(item.get("product_line") or "—")
+            if item.get("tier"):
+                line_text += " / " + str(item.get("tier"))
+            period = str(item.get("effective_from") or "—") + " ~ " + str(item.get("effective_to") or "长期")
+            rows.append(
+                [
+                    str(item.get("id") or "—"),
+                    "v" + str(item.get("version") or "—"),
+                    str(item.get("name") or "—"),
+                    line_text,
+                    str(provider),
+                    currency,
+                    price_text,
+                    pools_text,
+                    charge_text,
+                    overage_text,
+                    period,
+                    state_labels.get(str(item.get("state") or ""), str(item.get("state") or "—")),
+                ]
+            )
+        blocks = [
+            table_block(
+                prefix + "-billing-plans",
+                "订阅套餐目录",
+                ["编号", "版本", "名称", "产品线 / 档位", "服务商", "币种", "价格 / 周期", "额度池", "抵扣", "超限", "生效期", "状态"],
+                rows,
+            )
+        ]
+        if isinstance(result.get("holdings"), list):
+            holding_rows = []
+            for item in result.get("holdings"):
+                if not isinstance(item, dict):
+                    continue
+                plan_text = str(item.get("plan_id") or "—") + " v" + str(item.get("plan_version") or "—")
+                if item.get("plan_name"):
+                    plan_text += " · " + str(item.get("plan_name"))
+                account = "acct " + str(item.get("provider_account_ref")) if item.get("provider_account_ref") else "acct —"
+                account += " · " + str(item.get("note") or "无备注")
+                paid = money(item.get("paid_amount_micros"), str(item.get("currency") or "USD"))
+                holding_rows.append(
+                    [
+                        str(item.get("id") or "—"),
+                        plan_text,
+                        str(item.get("provider_id") or "—") + " · " + account,
+                        holding_state_labels.get(str(item.get("effective_state") or ""), str(item.get("effective_state") or "—")) + "（" + str(item.get("status") or "—") + "）",
+                        str(item.get("starts_at") or "—") + " ~ " + str(item.get("ends_at") or "长期"),
+                        paid,
+                        "自动续费" if item.get("auto_renew") else "不自动续费",
+                    ]
+                )
+            blocks.append(
+                table_block(
+                    prefix + "-billing-plan-holdings",
+                    "套餐持有实例",
+                    ["持有编号", "套餐 / 版本", "服务商 / 账号", "生效状态", "起止", "支付金额", "续费"],
+                    holding_rows,
+                )
+            )
+        return blocks, []
+    if name == "list_subscription_templates":
+        cycle_labels = {"month": "连续包月", "quarter": "连续包季", "year": "连续包年"}
+        rows = []
+        for item in result.get("templates", []):
+            if not isinstance(item, dict):
+                continue
+            currency = str(item.get("currency") or "USD")
+            term_parts = []
+            for option in item.get("terms") or []:
+                if not isinstance(option, dict):
+                    continue
+                label = str(option.get("label") or cycle_labels.get(str(option.get("term") or ""), option.get("term") or "—"))
+                text = label + " " + _money_text(option.get("price_micros"), currency)
+                if option.get("discount_label"):
+                    text += "（" + str(option.get("discount_label")) + "）"
+                term_parts.append(text)
+            tier = str(item.get("tier") or "")
+            rows.append(
+                [
+                    str(item.get("template_id") or "—"),
+                    str(item.get("provider_name") or item.get("preset_id") or "—"),
+                    str(item.get("product_line") or "—") + (" / " + tier if tier else ""),
+                    str(item.get("name") or "—"),
+                    currency,
+                    "；".join(term_parts) or "—",
+                    "、".join(str(model) for model in (item.get("models") or [])[:6]) or "—",
+                ]
+            )
+        return [
+            table_block(
+                prefix + "-subscription-templates",
+                "订阅方案模板",
+                ["模板", "厂商", "产品线 / 档位", "名称", "币种", "周期价", "模型"],
+                rows,
+            )
+        ], []
+    if name == "list_subscriptions":
+        state_labels = {"active": "生效中", "scheduled": "未开始", "expired": "已过期", "cancelled": "已取消"}
+
+        def _subscription_rows(items):
+            out_rows = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                bindings = item.get("bindings") if isinstance(item.get("bindings"), list) else []
+                binding_parts = [
+                    str(binding.get("scope_kind") or "?") + ":" + str(binding.get("scope_value") or "?")
+                    for binding in bindings
+                    if isinstance(binding, dict)
+                ]
+                plan_text = str(item.get("plan_id") or "—") + " v" + str(item.get("plan_version") or "—")
+                if item.get("plan_name"):
+                    plan_text += " · " + str(item.get("plan_name"))
+                currency = str(item.get("currency") or "USD")
+                out_rows.append(
+                    [
+                        str(item.get("id") or "—"),
+                        str(item.get("provider_name") or item.get("provider_id") or "—"),
+                        plan_text,
+                        state_labels.get(str(item.get("effective_state") or ""), str(item.get("effective_state") or "—")),
+                        str(item.get("starts_at") or "—") + " ~ " + str(item.get("ends_at") or "长期"),
+                        _money_text(item.get("paid_amount_micros"), currency),
+                        "，".join(binding_parts) or "未绑定",
+                    ]
+                )
+            return out_rows
+
+        if isinstance(result.get("subscription"), dict):
+            rows = _subscription_rows([result["subscription"]])
+            title = "订阅详情"
+        else:
+            rows = _subscription_rows(result.get("subscriptions") or [])
+            title = "订阅清单"
+        return [
+            table_block(
+                prefix + "-subscriptions",
+                title,
+                ["订阅", "厂商", "套餐 / 版本", "状态", "起止", "支付金额", "绑定"],
+                rows,
+            )
+        ], []
+    if name == "list_subscription_costs":
+        state_labels = {"open": "进行中", "draft": "草稿", "locked": "已锁定"}
+        reason_labels = {
+            "no_subscription_binding": "未绑定订阅",
+            "ambiguous_subscription": "多个订阅归属不唯一",
+            "no_active_subscription": "订阅不在有效期",
+            "missing_plan_version": "缺少套餐版本",
+            "model_not_covered": "模型不在套餐白名单",
+            "missing_tokens": "缺少令牌数",
+            "billing_conflict": "按量与订阅冲突",
+        }
+        blocks: list[dict] = []
+        periods = result.get("periods")
+        if isinstance(periods, list):
+            period_rows = [
+                [
+                    str(item.get("period") or "—"),
+                    state_labels.get(str(item.get("status") or ""), str(item.get("status") or "—")),
+                    str(item.get("day_offset_minutes") or 0),
+                    str(item.get("explicit_bills") or 0),
+                    str(item.get("locked_at") or "—"),
+                ]
+                for item in periods
+                if isinstance(item, dict)
+            ]
+            blocks.append(
+                table_block(
+                    prefix + "-cost-periods",
+                    "成本账期",
+                    ["账期", "状态", "统计偏移(分钟)", "手工账单数", "锁定时间"],
+                    period_rows,
+                )
+            )
+        bills_payload = result.get("bills")
+        if isinstance(bills_payload, list):
+            bills_payload = {"period": result.get("period"), "bills": bills_payload}
+        if not isinstance(bills_payload, dict):
+            bills_payload = None
+        if bills_payload is not None:
+            bill_rows = []
+            for item in bills_payload.get("bills") or []:
+                if not isinstance(item, dict):
+                    continue
+                currency = str(item.get("currency") or "USD")
+                bill_rows.append(
+                    [
+                        str(item.get("id") or "—"),
+                        str(item.get("holding_id") or "—"),
+                        currency,
+                        _money_text(item.get("amount_micros"), currency),
+                        "手工确认" if item.get("source") == "manual" else "自动摊销",
+                        str(item.get("invoice_ref") or item.get("note") or "—"),
+                        "是" if item.get("confirmed") else "否",
+                    ]
+                )
+            blocks.append(
+                table_block(
+                    prefix + "-cost-bills",
+                    "订阅账单 " + str(bills_payload.get("period") or ""),
+                    ["账单", "订阅", "币种", "金额", "来源", "凭证 / 备注", "已确认"],
+                    bill_rows,
+                )
+            )
+        allocation = result.get("allocation")
+        if not isinstance(allocation, dict) and (
+            isinstance(result.get("lines"), list) or isinstance(result.get("summary"), dict)
+        ):
+            allocation = result
+        if not isinstance(allocation, dict):
+            allocation = None
+        if allocation is not None:
+            summary = allocation.get("summary") if isinstance(allocation.get("summary"), dict) else {}
+            totals = summary.get("currency_totals") if isinstance(summary.get("currency_totals"), list) else []
+            total_rows = []
+            for item in totals:
+                if not isinstance(item, dict):
+                    continue
+                currency = str(item.get("currency") or "USD")
+                total_rows.append(
+                    [
+                        currency,
+                        _money_text(item.get("bill_micros"), currency),
+                        _money_text(item.get("allocated_micros"), currency),
+                        _money_text(item.get("unallocated_micros"), currency),
+                        str(item.get("tokens_total") or 0),
+                        _money_text(item.get("reference_unit_price_micros"), currency),
+                    ]
+                )
+            blocks.append(
+                table_block(
+                    prefix + "-cost-totals",
+                    "分摊汇总 " + str(allocation.get("period") or "") + "（" + str(allocation.get("status") or "—") + "）",
+                    ["币种", "账单金额", "已分摊", "未分摊", "令牌", "参考单价 / 百万 token"],
+                    total_rows,
+                )
+            )
+            group_by = str(result.get("group_by") or "")
+            group_label = {"org": "组织", "project": "项目", "model": "模型", "key": "密钥"}.get(group_by, "归属")
+            line_rows = []
+            for item in allocation.get("lines") or []:
+                if not isinstance(item, dict):
+                    continue
+                currency = str(item.get("currency") or "USD")
+                if item.get("unallocated"):
+                    label = "未分摊"
+                else:
+                    label = str(
+                        item.get(group_by)
+                        or item.get("org_id")
+                        or item.get("project_id")
+                        or item.get("model")
+                        or item.get("virtual_key_id")
+                        or "（未分配）"
+                    )
+                line_rows.append(
+                    [
+                        label,
+                        currency,
+                        _money_text(item.get("amount_micros"), currency),
+                        str(item.get("tokens_total") or 0),
+                        str(item.get("weight_value") or 0),
+                        str(item.get("event_count") or 0),
+                        reason_labels.get(str(item.get("unallocated_reason") or ""), str(item.get("unallocated_reason") or "—")),
+                        _money_text(item.get("reference_unit_price_micros"), currency),
+                    ]
+                )
+            blocks.append(
+                table_block(
+                    prefix + "-cost-lines",
+                    "分摊明细（按" + group_label + "）",
+                    ["分组", "币种", "分摊金额", "令牌", "权重", "事件数", "未分摊原因", "参考单价 / 百万 token"],
+                    line_rows,
+                )
+            )
+            unrated = summary.get("unrated") if isinstance(summary.get("unrated"), list) else []
+            if unrated:
+                unrated_rows = [
+                    [
+                        reason_labels.get(str(item.get("reason") or ""), str(item.get("reason") or "—")),
+                        str(item.get("event_count") or 0),
+                        str(item.get("tokens_in") or 0),
+                        str(item.get("tokens_out") or 0),
+                    ]
+                    for item in unrated
+                    if isinstance(item, dict)
+                ]
+                blocks.append(
+                    table_block(
+                        prefix + "-cost-unrated",
+                        "未评级用量",
+                        ["原因", "事件数", "输入令牌", "输出令牌"],
+                        unrated_rows,
+                    )
+                )
+        adjustments = result.get("adjustments")
+        if isinstance(adjustments, list):
+            adjustment_rows = []
+            for item in adjustments:
+                if not isinstance(item, dict):
+                    continue
+                currency = str(item.get("currency") or "USD")
+                target = item.get("target") if isinstance(item.get("target"), dict) else {}
+                target_text = "，".join(str(key) + "=" + str(value) for key, value in target.items()) or "—"
+                adjustment_rows.append(
+                    [
+                        str(item.get("id") or "—"),
+                        str(item.get("period") or "—"),
+                        target_text,
+                        _money_text(item.get("amount_micros"), currency),
+                        currency,
+                        str(item.get("reason") or "—"),
+                        str(item.get("created_at") or "—"),
+                    ]
+                )
+            blocks.append(
+                table_block(
+                    prefix + "-cost-adjustments",
+                    "成本调整单",
+                    ["调整单", "账期", "目标", "金额", "币种", "理由", "时间"],
+                    adjustment_rows,
+                )
+            )
+        if not blocks:
+            blocks.append(text_block(prefix + "-cost-empty", "没有查到成本分摊数据（管理库可能还没有账期记录）。"))
+        return blocks, []
+    if name == "list_credit_packs":
+        state_labels = {"active": "生效中", "scheduled": "待生效", "expired": "已过期"}
+        kind_labels = {"pack": "固定积分包", "balance_topup": "充值余额", "extra_usage": "额外用量"}
+        rows = []
+        for item in result.get("packs", []):
+            if not isinstance(item, dict):
+                continue
+            credits_cfg = item.get("credits_json") if isinstance(item.get("credits_json"), dict) else {}
+            validity = item.get("validity_json") if isinstance(item.get("validity_json"), dict) else {}
+            if credits_cfg.get("mode", "fixed") == "api_price":
+                credits_text = "按接口价折算"
+            else:
+                credits_text = str(credits_cfg.get("credits") or 0) + " 积分"
+            if validity.get("never_expires") is True:
+                validity_text = "永不过期"
+            elif validity.get("months"):
+                validity_text = str(validity.get("months")) + " 个月"
+            elif validity.get("days"):
+                validity_text = str(validity.get("days")) + " 天"
+            else:
+                validity_text = "—"
+            limits = item.get("limits_json") if isinstance(item.get("limits_json"), dict) else {}
+            limit_parts = []
+            if limits.get("min_amount_micros") is not None:
+                limit_parts.append("单次最低 " + str(limits.get("min_amount_micros")))
+            if limits.get("daily_amount_limit_micros") is not None:
+                limit_parts.append("每日上限 " + str(limits.get("daily_amount_limit_micros")))
+            if limits.get("balance_cap_micros") is not None:
+                limit_parts.append("余额上限 " + str(limits.get("balance_cap_micros")))
+            if limits.get("max_purchases_per_day") is not None:
+                limit_parts.append("每日 " + str(limits.get("max_purchases_per_day")) + " 次")
+            if limits.get("max_purchases_per_month") is not None:
+                limit_parts.append("每月 " + str(limits.get("max_purchases_per_month")) + " 个")
+            refund = item.get("refund_json") if isinstance(item.get("refund_json"), dict) else {}
+            refund_text = "可退款" if refund.get("refundable") is True else "不可退款"
+            provider = item.get("provider_name") or item.get("provider_id") or "通用"
+            period = str(item.get("effective_from") or "—") + " ~ " + str(item.get("effective_to") or "长期")
+            rows.append(
+                [
+                    str(item.get("id") or "—"),
+                    "v" + str(item.get("version") or "—"),
+                    str(item.get("name") or "—"),
+                    kind_labels.get(str(item.get("kind") or ""), str(item.get("kind") or "—")),
+                    str(provider),
+                    credits_text + " / " + str(item.get("currency") or "—"),
+                    validity_text,
+                    "，".join(limit_parts) + " " + refund_text if limit_parts else refund_text,
+                    period,
+                    state_labels.get(str(item.get("state") or ""), str(item.get("state") or "—")),
+                ]
+            )
+        return [
+            table_block(
+                prefix + "-credit-packs",
+                "积分包与充值目录",
+                ["编号", "版本", "名称", "类型", "服务商", "面额 / 币种", "有效期", "限制 / 退款", "生效期", "状态"],
+                rows,
+            )
+        ], []
+    if name == "list_provider_fees":
+        state_labels = {"active": "生效中", "scheduled": "待生效", "expired": "已过期"}
+        type_labels = {"platform_fee": "平台费", "byok_fee": "BYOK 费"}
+        basis_labels = {
+            "topup_amount": "充值金额",
+            "list_cost": "推理刊例成本",
+            "byok_cost": "BYOK 推理成本",
+            "monthly_subtotal": "月小计",
+        }
+        charge_labels = {"on_top": "加在所购之上", "credit_balance": "从余额扣除"}
+        period_labels = {"one_time": "一次性", "day": "按日", "month": "按月", "year": "按年"}
+        rows = []
+        for item in result.get("fees", []):
+            if not isinstance(item, dict):
+                continue
+            effect = item.get("effect_json") if isinstance(item.get("effect_json"), dict) else {}
+            fee_parts = []
+            if effect.get("percentage") is not None:
+                fee_parts.append(str(effect.get("percentage")) + "%")
+            if effect.get("fixed_micros"):
+                fee_parts.append("固定 " + str(effect.get("fixed_micros")))
+            if effect.get("minimum_micros"):
+                fee_parts.append("最低 " + str(effect.get("minimum_micros")))
+            if effect.get("maximum_micros") is not None:
+                fee_parts.append("上限 " + str(effect.get("maximum_micros")))
+            if effect.get("waiver_micros"):
+                fee_parts.append("免额 " + str(effect.get("waiver_micros")))
+            fee_parts.append(period_labels.get(str(effect.get("period") or "one_time"), str(effect.get("period") or "一次性")))
+            provider = item.get("provider_name") or item.get("provider_id") or "通用"
+            period = str(item.get("effective_from") or "—") + " ~ " + str(item.get("effective_to") or "长期")
+            rows.append(
+                [
+                    str(item.get("id") or "—"),
+                    "v" + str(item.get("version") or "—"),
+                    str(item.get("name") or "—") + " / " + type_labels.get(str(item.get("fee_type") or ""), str(item.get("fee_type") or "—")),
+                    str(provider),
+                    basis_labels.get(str(item.get("basis") or ""), str(item.get("basis") or "—")) + " / " + str(item.get("currency") or "—"),
+                    "，".join(fee_parts) + " · " + charge_labels.get(str(item.get("charge_to") or ""), str(item.get("charge_to") or "—")),
+                    period,
+                    state_labels.get(str(item.get("state") or ""), str(item.get("state") or "—")),
+                ]
+            )
+        return [
+            table_block(
+                prefix + "-provider-fees",
+                "平台费与 BYOK 费",
+                ["编号", "版本", "名称 / 类型", "服务商", "基数 / 币种", "费用 / 收费方式", "生效期", "状态"],
+                rows,
+            )
+        ], []
+    if name == "list_official_price_drafts":
+        mode_labels = {"new": "新建", "next_version": "新版本"}
+        rows = []
+        for item in result.get("drafts") or []:
+            if not isinstance(item, dict):
+                continue
+            price = item.get("base_price") if isinstance(item.get("base_price"), dict) else None
+            rule = item.get("rule") if isinstance(item.get("rule"), dict) else None
+
+            def label_for(draft_part: dict | None) -> str:
+                if not draft_part:
+                    return "—"
+                mode = mode_labels.get(str(draft_part.get("mode") or ""), str(draft_part.get("mode") or "—"))
+                return "%s %s" % (mode, draft_part.get("entry_id") or "—")
+
+            reasons = [str(reason) for reason in (item.get("review_reasons") or [])]
+            terms = list(item.get("unmodeled_terms") or [])
+            if reasons or terms:
+                review_parts = list(reasons)
+                if terms:
+                    review_parts.append("未建模条款 %d 条" % len(terms))
+                review_text = "需核对：" + "、".join(review_parts)
+            else:
+                review_text = "无"
+            source = item.get("source") if isinstance(item.get("source"), dict) else {}
+            rows.append(
+                [
+                    str(item.get("draft_id") or "—"),
+                    label_for(price),
+                    label_for(rule),
+                    review_text,
+                    str(source.get("label") or "—"),
+                ]
+            )
+        return [table_block(prefix + "-official-drafts", "官方计价草案", ["草案", "基础价", "规则", "待核对", "来源"], rows)], []
+    if name == "list_dictionary":
+        kind_labels = {"project": "项目", "application": "应用", "tool": "工具"}
+        rows = [
+            [
+                kind_labels.get(str(item.get("kind") or ""), str(item.get("kind") or "—")),
+                str(item.get("id") or "—"),
+                str(item.get("name") or "—"),
+                "启用" if item.get("enabled") else "停用",
+                str(item.get("default_key_count") or 0),
+            ]
+            for item in result.get("entries", [])
+            if isinstance(item, dict)
+        ]
+        return [table_block(prefix + "-dictionary", "归属字典", ["类型", "编号", "名称", "状态", "默认密钥数"], rows)], []
+    if name.startswith("propose_") and isinstance(result.get("form"), dict):
+        return [form_block_from_spec(result, prefix + "-form")], []
+    if name == "propose_change":
+        return blocks_for_propose_change(result, prefix)
+    if name == "schema_status":
+        rows = [
+            [
+                store.get("store") or "",
+                "齐" if store.get("compatible") else "不齐",
+                store.get("last_migration_at") or "无记录",
+                "、".join(store.get("missing") or []) or "—",
+            ]
+            for store in result.get("stores", [])
+        ]
+        return [table_block(prefix + "-schema", "库结构", ["库", "结构", "最近迁移", "缺的列"], rows)], []
+    return [], ["没有为工具 %s 定义组件" % name]
+
+
+# ─── 自检 ────────────────────────────────────────────────────────────────────
+
+
+def _selftest() -> int:
+    failures: list[str] = []
+
+    def check(label: str, condition: bool) -> None:
+        if not condition:
+            failures.append(label)
+
+    kept, diagnostics = sanitize_components(
+        [
+            {"id": "a", "component": "Text", "text": "你好"},
+            {"id": "b", "component": "Script", "src": "evil()"},
+            {"id": "c", "component": "Table", "columns": ["x"], "rows": [["1"]], "onClick": "x"},
+        ]
+    )
+    check("未知组件被丢弃", [item["component"] for item in kept] == ["Text", "Table"])
+    check("越界属性被丢弃", "onClick" not in kept[1])
+    check("诊断记下了两次拦截", len(diagnostics) == 2)
+
+    many_rows = [[str(i)] for i in range(MAX_TABLE_ROWS + 5)]
+    kept, _ = sanitize_components([{"id": "t", "component": "Table", "columns": ["x"], "rows": many_rows}])
+    check("表格行数被截断", len(kept[0]["rows"]) == MAX_TABLE_ROWS and kept[0].get("truncated") is True)
+
+    many_series = [{"label": str(i), "value": i} for i in range(MAX_SERIES + 3)]
+    kept, _ = sanitize_components([{"id": "b", "component": "BarChart", "series": many_series}])
+    check("条形根数被截断", len(kept[0]["series"]) == MAX_SERIES)
+
+    check("动作只认计划两类", validate_action_name("plan_endpoint_upsert") and not validate_action_name("apply_now"))
+
+    blocks, _ = blocks_for_tool(
+        "list_keys",
+        {"ok": True, "keys": [{"key_prefix": "agw-t1-abc", "subject_id": "s", "org_id": "o", "status_text": "启用中"}]},
+        "p",
+    )
+    check("密钥表格不含哈希", "hash" not in str(blocks).lower())
+    blocks, _ = blocks_for_tool(
+        "usage_summary",
+        {"ok": True, "window_hours": 24, "buckets": [{"label": "org-a", "calls": 3, "tokens_in": 1, "tokens_out": 2}]},
+        "p",
+    )
+    check("用量给图表加表格", [item["component"] for item in blocks] == ["BarChart", "Table"])
+    blocks, _ = blocks_for_tool("propose_change", {"ok": True, "kind": "endpoint", "prefill": {"provider_id": "deepseek"}}, "p")
+    check("表单带动作与预填", blocks[0]["component"] == "Form" and blocks[0]["action"] == "plan_endpoint_upsert" and any(f.get("value") == "deepseek" for f in blocks[0]["fields"]))
+    blocks, _ = blocks_for_tool("schema_status", {"ok": False, "error": "网关不可达"}, "p")
+    check("工具失败给一段话", blocks[0]["component"] == "Text" and blocks[0]["tone"] == "warn")
+    blocks, _ = blocks_for_tool(
+        "routes_for_model",
+        {
+            "ok": True,
+            "groups": [
+                {
+                    "model": "deepseek-v4-pro",
+                    "endpoints": [
+                        {"id": "ds-a", "priority": 40, "native_format": "anthropic_messages"},
+                        {"id": "ds-b", "priority": 30, "native_format": "openai_chat"},
+                    ],
+                },
+                {"model": "deepseek-flash", "endpoints": []},
+            ],
+        },
+        "p",
+    )
+    check(
+        "选路表按模型组出表、协议列有值",
+        [item["title"] for item in blocks] == ["deepseek-v4-pro 的尝试顺序", "deepseek-flash 的尝试顺序"]
+        and blocks[0]["rows"][0] == ["1", "ds-a", "40", "anthropic_messages"]
+        and blocks[1]["rows"] == [],
+    )
+    blocks, _ = blocks_for_tool("routes_for_model", {"ok": True, "groups": []}, "p")
+    check("没有模型组也给一张空表", len(blocks) == 1 and blocks[0]["rows"] == [])
+    blocks, _ = blocks_for_tool(
+        "list_official_price_drafts",
+        {
+            "ok": True,
+            "drafts": [
+                {
+                    "draft_id": "deepseek-deepseek-flash",
+                    "base_price": {"mode": "new", "entry_id": "deepseek-deepseek-flash"},
+                    "rule": {"mode": "next_version", "entry_id": "deepseek-deepseek-flash-rule"},
+                    "review_reasons": ["effective_from_missing"],
+                    "unmodeled_terms": ["峰谷时段", "缓存写入"],
+                    "source": {"label": "DeepSeek 官方定价页"},
+                }
+            ],
+        },
+        "p",
+    )
+    check(
+        "官方草案给表格并标待核对项",
+        len(blocks) == 1
+        and blocks[0]["component"] == "Table"
+        and blocks[0]["title"] == "官方计价草案"
+        and blocks[0]["rows"][0][0] == "deepseek-deepseek-flash"
+        and "effective_from_missing" in blocks[0]["rows"][0][3]
+        and "未建模条款 2 条" in blocks[0]["rows"][0][3],
+    )
+
+    envelope = create_surface("s1", [{"id": "root", "component": "Column", "children": []}])
+    check("信封带版本与目录", envelope["version"] == "1.0" and envelope["createSurface"]["catalogId"] == CATALOG_ID)
+
+    if failures:
+        print("A2UI 自检未通过：" + "；".join(failures))
+        return 1
+    print("A2UI 自检通过")
+    return 0
+
+
+
+
+# ─── 表单（propose_change）：只出规格，不写库 ─────────────────────────────────
+
+FORM_FIELDS = {
+    "endpoint": [
+        {"name": "id", "label": "接入点编号", "placeholder": "ds-backup-1", "required": True},
+        {"name": "provider_id", "label": "接入方编号", "placeholder": "deepseek", "required": True},
+        {"name": "model_name", "label": "客户端模型名", "placeholder": "deepseek-v4-pro", "required": True},
+        {"name": "native_format", "label": "协议面", "placeholder": "anthropic_messages", "required": True},
+        {"name": "upstream_model", "label": "上游模型名", "placeholder": "deepseek-v4-pro", "required": True},
+        {"name": "base_url", "label": "基础地址", "placeholder": "https://api.deepseek.com/anthropic", "required": True},
+        {"name": "priority", "label": "优先级（越大越先试）", "placeholder": "40", "required": True},
+    ],
+    "key": [
+        {"name": "subject_id", "label": "主体编号", "placeholder": "svc-pay", "required": True},
+        {"name": "project_id", "label": "项目（可选，只是备注）", "placeholder": "payment-gateway", "required": False},
+        {"name": "note", "label": "备注（可选）", "placeholder": "谁在用、干什么", "required": False},
+        {"name": "expires_at", "label": "到期时间（可选）", "type": "datetime", "placeholder": "留空 = 永不过期", "required": False},
+    ],
+}
+
+
+def form_block(component_id: str, kind: str, title: str, description: str, action: str, prefill: dict) -> dict:
+    fields = [dict(field) for field in FORM_FIELDS.get(kind, [])]
+    for field in fields:
+        if field["name"] in prefill and prefill[field["name"]] is not None:
+            field["value"] = str(prefill[field["name"]])
+    return {
+        "id": component_id,
+        "component": "Form",
+        "title": title,
+        "description": description,
+        "fields": fields,
+        "submitLabel": "出变更计划",
+        "action": action,
+    }
+
+
+def form_block_from_spec(result: dict, component_id: str) -> dict:
+    """写操作工具返回的 form 规格 → 一张表单组件。字段的 type / options 交给渲染器。"""
+    form = result.get("form") or {}
+    return {
+        "id": component_id,
+        "component": "Form",
+        "title": form.get("title") or "",
+        "description": form.get("description") or "",
+        "fields": form.get("fields") or [],
+        "submitLabel": form.get("submitLabel") or "出变更计划",
+        "action": form.get("action") or "",
+        # 不显示在表单里、拼 ops 时必须带上的字段（单租户的租户就从这里来）
+        "defaults": result.get("defaults") or {},
+    }
+
+
+def blocks_for_propose_change(result: dict, prefix: str) -> tuple[list[dict], list[str]]:
+    """propose_change 的结果 → 一张表单。动作名与前端约定的两个一一对应。"""
+    kind = str(result.get("kind") or "")
+    prefill = result.get("prefill") or {}
+    if kind == "endpoint":
+        return [
+            form_block(
+                prefix + "-form",
+                "endpoint",
+                "新增 / 修改接入点",
+                "填完点「出变更计划」：会打开预览确认框，看清 diff 与影响面再决定；这里不会直接写库。",
+                "plan_endpoint_upsert",
+                prefill,
+            )
+        ], []
+    if kind == "key":
+        return [
+            form_block(
+                prefix + "-form",
+                "key",
+                "签发虚拟密钥",
+                "填完点「出变更计划」：先预览，确认后才签发；明文只在签发成功时显示一次。",
+                "plan_key_create",
+                prefill,
+            )
+        ], []
+    return [], ["propose_change 的 kind 不认识：%r" % kind]
+
+
+if __name__ == "__main__":
+    if "--selftest" in sys.argv:
+        raise SystemExit(_selftest())
+    print("用法：python -m server.chat_a2ui --selftest")

@@ -1,0 +1,363 @@
+import { useCallback, useEffect, useState } from "react";
+import { Plus } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { useCan } from "@/lib/permissions";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { TableState } from "@/components/app/TableState";
+import { StatusBadge } from "@/components/app/StatusBadge";
+import { KeyFormSheet } from "@/components/app/KeyFormSheet";
+import { KeyRotateSheet } from "@/components/app/KeyRotateSheet";
+import { OneTimeKeyCard } from "@/components/app/OneTimeKeyCard";
+import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import {
+  fetchKeys,
+  fmtTimeShort,
+  keyStatusText,
+  keyStatusTone,
+  usageUnavailableWhy,
+  type KeyUsageInfo,
+  type VirtualKey,
+} from "@/lib/keys";
+import { fetchGatewaySchema } from "@/lib/gateway";
+import { orgKindText } from "@/lib/organizations";
+import { subjectKindText } from "@/lib/subjects";
+import { cn } from "@/lib/utils";
+
+type Pending = { title: string; ops: Record<string, unknown>[]; issuing: boolean; label: string };
+
+/** 读不了身份库时，把错误码翻成一句人话：[标题, 怎么办]。 */
+const STORE_ERRORS: Record<string, [string, string]> = {
+  keys_store_not_configured: [
+    "管理面没有接身份库",
+    "把 GATEWAY_KEYS_SQLITE_PATH 指向网关用的身份库，刷新后就能在这里签发和吊销密钥。",
+  ],
+  keys_unreadable: ["身份库读不了", "检查文件在不在、管理面有没有读权限。"],
+};
+
+/** 虚拟密钥：签发、吊销、列表。写入走变更文档的 key.create / key.revoke，落库在网关二进制里；明文只在签发成功时显示一次。 */
+export function Keys() {
+  const can = useCan();
+  const canWrite = can("key.write");
+  const canModelWrite = can("model_catalog.write");
+  const canChat = can("chat.use");
+  const [rows, setRows] = useState<VirtualKey[]>([]);
+  const [usage, setUsage] = useState<KeyUsageInfo | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  // 正在轮换的那一把（null = 没开弹窗）
+  const [rotateFor, setRotateFor] = useState<VirtualKey | null>(null);
+  const [modelsFor, setModelsFor] = useState<VirtualKey | null>(null);
+  const [modelsText, setModelsText] = useState("");
+  const [pending, setPending] = useState<Pending | null>(null);
+  // 明文只放在这一个状态里；明文卡关掉就清空
+  const [issued, setIssued] = useState<{ secret: string; label: string } | null>(null);
+  // 正在原地确认吊销的那一把
+  const [confirming, setConfirming] = useState<string | null>(null);
+  // null = 还在向网关确认；false = 签发表单不收到期时间
+  const [expirySupported, setExpirySupported] = useState<boolean | null>(null);
+
+  const load = useCallback(() => {
+    setLoading(true);
+    fetchKeys()
+      .then((payload) => {
+        setRows(payload.keys);
+        setUsage(payload.usage ?? null);
+        setError(null);
+      })
+      .catch((e: Error) => setError(e.message))
+      .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  useEffect(() => {
+    // 网关启动时看到的密钥库可选列：没看到到期列，签发表单就不收到期时间（收了也不会生效）
+    fetchGatewaySchema()
+      .then((state) => setExpirySupported(state.kind === "ok" && state.info.keys?.gateway_sees?.expires_at === true))
+      .catch(() => setExpirySupported(false));
+  }, []);
+
+  const active = rows.filter((row) => row.status === "active").length;
+  const revoked = rows.filter((row) => row.status === "revoked").length;
+  const usageWhy = usage && !usage.available ? (usageUnavailableWhy[usage.reason ?? ""] ?? "用量库不可用") : null;
+  const storeError = error ? (STORE_ERRORS[error] ?? null) : null;
+
+  const revoke = (row: VirtualKey) => {
+    setConfirming(null);
+    setPending({
+      title: "吊销密钥 " + (row.key_prefix ? row.key_prefix + "…" : row.id),
+      ops: [{ op: "key.revoke", id: row.id }],
+      issuing: false,
+      label: "",
+    });
+  };
+
+  return (
+    <>
+      <div className="mb-5.5 flex items-start gap-4">
+        <div>
+          <h1 className="mb-1.5 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">虚拟 Key</h1>
+          <p className="text-[length:var(--text-page-desc)] text-muted-foreground">库里只有 SHA-256 哈希。明文仅在签发时显示一次，关闭即无法找回。</p>
+        </div>
+        <div className="ml-auto flex gap-2">
+          {canChat && canWrite ? <Button variant="outline" className="h-8.5">用对话签发</Button> : null}
+          {canWrite ? (
+            <Button className="h-8.5 bg-primary" onClick={() => setFormOpen(true)} disabled={loading || error !== null}>
+              <Plus className="mr-1.5 size-3.5" /> 签发 Key
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="mb-4 flex items-center gap-4 text-[length:var(--text-table)] text-muted-foreground">
+        <span>共 {loading ? "—" : rows.length} 个</span>
+        <span className="text-ok">启用中 {loading ? "—" : active}</span>
+        <span className="text-faint">已吊销 {loading ? "—" : revoked}</span>
+      </div>
+
+      <div className="glass overflow-hidden rounded-card">
+        <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
+          <span className="shrink-0 whitespace-nowrap text-[length:var(--text-section-title)] font-medium">密钥</span>
+          <span className="min-w-0 pl-4 text-right text-[length:var(--text-table)] leading-relaxed text-faint">
+            {usageWhy
+              ? `近况算不出来（${usageWhy}），最后使用时间与本月用量先不显示；签发和吊销不受影响`
+              : `近况按统计时区 ${usage?.timezone_label ?? "UTC"} 自然日 / 自然月计算；签发和吊销都不用重载，吊销不可逆。状态是现在能不能通过认证：已过期、主体或组织停用时都不通`}
+          </span>
+        </div>
+
+        {loading && rows.length === 0 ? (
+          <TableState kind="loading" title="读取密钥库…" />
+        ) : error ? (
+          <TableState
+            kind="error"
+            title={storeError ? storeError[0] : "读取失败"}
+            description={storeError ? storeError[1] : error}
+            detail={error}
+          />
+        ) : rows.length === 0 ? (
+          <TableState kind="empty" title="密钥库里还没有密钥。点右上角「签发 Key」签第一把。" />
+        ) : (
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow className="border-border hover:bg-transparent">
+                  <TableHead className="h-10 px-3">Key</TableHead>
+                  <TableHead>归属</TableHead>
+                  <TableHead className="w-[84px]">状态</TableHead>
+                  <TableHead className="w-[132px]">近况</TableHead>
+                  {/* 右侧 Agent 面板打开时主区只有七百多像素：操作列固定在右边，窄的时候也看得见 */}
+                  <TableHead className="sticky right-0 w-[92px] bg-white/95 pl-2" />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map((k) => (
+                  <TableRow key={k.id} className="border-border/60 hover:bg-white/60">
+                    <TableCell className="px-3 py-3 align-top">
+                      {k.key_prefix ? (
+                        <>
+                          <div className="font-mono text-[length:var(--text-page-desc)]">{k.key_prefix}…</div>
+                          <div className="font-mono text-[length:var(--text-mono)] text-faint">{k.id}</div>
+                        </>
+                      ) : (
+                        <div className="font-mono text-[length:var(--text-page-desc)]">{k.id}</div>
+                      )}
+                      {/* 创建与到期并进这一格，各占一行：库缺列时接口不带键，就不显示这一行 */}
+                      {k.created_at !== undefined ? (
+                        <div className="text-[length:var(--text-table)] text-faint">
+                          <span>创建 </span>
+                          {fmtTimeShort(k.created_at)}
+                        </div>
+                      ) : null}
+                      {k.expires_at !== undefined ? (
+                        <div className="text-[length:var(--text-table)] text-faint">
+                          <span>到期 </span>
+                          {k.expires_at === null ? "永不过期" : fmtTimeShort(k.expires_at)}
+                        </div>
+                      ) : null}
+                      {[k.default_project_id, k.default_application_id, k.default_tool_id].some(Boolean) || k.note || (k.allowed_models?.length ?? 0) > 0 ? (
+                        <div className="max-w-[180px] truncate text-[length:var(--text-table)]" title={[k.default_project_id, k.default_application_id, k.default_tool_id, k.note].filter(Boolean).join(" · ")}>
+                          <span className="text-faint">
+                            {[k.default_project_id, k.default_application_id, k.default_tool_id].filter(Boolean).join(" · ")}
+                            {[k.default_project_id, k.default_application_id, k.default_tool_id].some(Boolean) && k.note ? " · " : ""}
+                            {(k.allowed_models?.length ?? 0) > 0 ? (k.note ? " · " : "") + "模型限制：" + (k.allowed_models ?? []).join(",") : ""}
+                          </span>
+                          {k.note ? <span className="text-ink-2">{k.note}</span> : null}
+                        </div>
+                      ) : null}
+                    </TableCell>
+                    <TableCell className="py-3 align-top text-[length:var(--text-page-desc)] text-ink-2">
+                      {/* 有展示名就只写名字，编号放进悬停提示；主区窄（右侧面板打开）时少占一截 */}
+                      <div title={k.subject_id}>
+                        {k.subject_name ?? (
+                          <span className={cn("font-mono", k.subject_kind === null ? "text-warn" : "text-[length:var(--text-section-title)]")}>
+                            {k.subject_id}
+                          </span>
+                        )}
+                        {k.subject_kind !== null ? (
+                          <span className={cn(k.subject_name ? "ml-1.5 text-[length:var(--text-table)] text-faint" : "ml-1.5 font-sans text-[length:var(--text-table)] text-faint")}>
+                            {k.subject_name ? k.subject_id + " · " : ""}
+                            {subjectKindText(k.subject_kind)}
+                          </span>
+                        ) : null}
+                      </div>
+                      {k.org_id ? (
+                        <div title={k.org_id} className={cn(k.org_name ? "text-[length:var(--text-mono)] text-faint" : "font-mono text-[length:var(--text-mono)] text-muted-foreground")}>
+                          {k.org_name ?? k.org_id}
+                          <span className={cn("ml-1.5 font-sans", k.org_kind === null ? "text-warn" : "text-faint")}>
+                            {k.org_kind === null ? "找不到这个组织" : k.org_name ? "· " + orgKindText(k.org_kind) : orgKindText(k.org_kind)}
+                          </span>
+                        </div>
+                      ) : null}
+                    </TableCell>
+                    <TableCell className="py-3 align-top">
+                      <StatusBadge tone={keyStatusTone[k.status] ?? "off"}>{keyStatusText(k.status)}</StatusBadge>
+                    </TableCell>
+                    <TableCell className="py-3 align-top text-[length:var(--text-section-title)] text-ink-2">
+                      <div className="whitespace-nowrap">
+                        <span className="text-faint">最后 </span>
+                        {!usage?.available ? (
+                          <span className="text-faint">算不出来</span>
+                        ) : k.last_used_at ? (
+                          fmtTimeShort(k.last_used_at)
+                        ) : (
+                          <span className="text-faint">近 {usage.window_days} 天未使用</span>
+                        )}
+                      </div>
+                      <div className="whitespace-nowrap">
+                        <span className="text-faint">本月 </span>
+                        {!usage?.available ? (
+                          <span className="text-faint">算不出来</span>
+                        ) : k.month_calls ? (
+                          `${k.month_calls} 次 · ${(k.month_tokens_in ?? 0) + (k.month_tokens_out ?? 0)} 令牌`
+                        ) : (
+                          <span className="text-faint">本月无调用</span>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell className="sticky right-0 bg-white/95 py-3 pr-2 pl-1 text-right align-top">
+                      {k.status === "revoked" ? (
+                        <span className="text-[length:var(--text-table)] text-faint">已吊销</span>
+                      ) : !canWrite ? null : confirming === k.id ? (
+                        <div className="flex items-center justify-end gap-0">
+                          <Button variant="ghost" className="h-7 px-0.5 text-[length:var(--text-table)] text-muted-foreground" onClick={() => setConfirming(null)}>
+                            取消
+                          </Button>
+                          <Button variant="ghost" className="h-7 px-0.5 text-[length:var(--text-table)] text-warn" onClick={() => revoke(k)}>
+                            确认吊销
+                          </Button>
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-end gap-0">
+                          {canModelWrite ? (
+                            <Button
+                              variant="ghost"
+                              className="h-7 px-0.5 text-[length:var(--text-table)] text-muted-foreground hover:text-primary"
+                              onClick={() => { setModelsFor(k); setModelsText((k.allowed_models ?? []).join(",")); }}
+                            >
+                              模型
+                            </Button>
+                          ) : null}
+                          {expirySupported === true && k.status === "active" ? (
+                            <Button
+                              variant="ghost"
+                              className="h-7 px-0.5 text-[length:var(--text-table)] text-muted-foreground hover:text-primary"
+                              onClick={() => setRotateFor(k)}
+                            >
+                              轮换
+                            </Button>
+                          ) : null}
+                          <Button
+                            variant="ghost"
+                            className="h-7 px-0.5 text-[length:var(--text-table)] text-muted-foreground hover:text-warn"
+                            onClick={() => setConfirming(k.id)}
+                          >
+                            吊销
+                          </Button>
+                        </div>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </div>
+
+      <KeyFormSheet
+        open={formOpen}
+        onOpenChange={setFormOpen}
+        expirySupported={expirySupported}
+        onSubmit={(ops) => {
+          const subjectId = String(ops[0]?.subject_id ?? "");
+          setFormOpen(false);
+          setPending({ title: "签发密钥 · 主体 " + subjectId, ops, issuing: true, label: "主体 " + subjectId });
+        }}
+      />
+
+      <PlanApplyDialog
+        open={pending !== null}
+        onOpenChange={(open) => {
+          if (!open) setPending(null);
+        }}
+        title={pending?.title ?? ""}
+        ops={pending?.ops ?? null}
+        onApplied={load}
+        onSecret={pending?.issuing ? (secret) => setIssued({ secret, label: pending.label }) : undefined}
+      />
+
+      <KeyRotateSheet
+        open={rotateFor !== null}
+        keyRow={rotateFor}
+        onOpenChange={(openState) => {
+          if (!openState) setRotateFor(null);
+        }}
+        onSubmit={(ops, graceUntil) => {
+          const row = rotateFor;
+          if (!row) return;
+          setRotateFor(null);
+          setPending({
+            title: "轮换密钥 " + (row.key_prefix ? row.key_prefix + "…" : row.id),
+            ops,
+            issuing: true,
+            label: "主体 " + row.subject_id + " · 旧密钥宽限到 " + fmtTimeShort(graceUntil),
+          });
+        }}
+      />
+
+      <Dialog open={modelsFor !== null} onOpenChange={(open) => { if (!open) setModelsFor(null); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>限制可用模型</DialogTitle>
+            <DialogDescription>逗号分隔的模型组名单；留空 = 不限制。该密钥只能调用名单里的模型组，其它按不存在返回 404。</DialogDescription>
+          </DialogHeader>
+          <label className="block space-y-1 text-[length:var(--text-table)]">可用模型
+            <Input id="key-models-edit" value={modelsText} onChange={(e) => setModelsText(e.target.value)} placeholder="deepseek-chat,deepseek-v4-pro" className="font-mono" />
+          </label>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setModelsFor(null)}>取消</Button>
+            <Button className="bg-primary" onClick={() => {
+              const row = modelsFor;
+              if (!row) return;
+              const allowed = modelsText.split(",").map((s) => s.trim()).filter(Boolean);
+              setModelsFor(null);
+              setPending({
+                title: "设置密钥可用模型 " + (row.key_prefix ? row.key_prefix + "…" : row.id),
+                ops: [{ op: "key.set_allowed_models", id: row.id, allowed_models: allowed }],
+                issuing: false,
+                label: "",
+              });
+            }}>预览变更</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <OneTimeKeyCard issued={issued} onClose={() => setIssued(null)} />
+    </>
+  );
+}

@@ -1,0 +1,65 @@
+# AiGateway —— 容器编排（docker compose）
+#
+# 用法：
+#   export GATEWAY_TOKEN=$(openssl rand -hex 32)   # 客户端 → 网关
+#   export DEEPSEEK_API_KEY=<真实上游 key>          # 网关 → 上游
+#   docker compose up -d --build
+#   curl http://127.0.0.1:8080/healthz             # 期望 ok + 200
+#   docker compose down
+#
+# 凭证只从环境变量来，**本文件不含任何密钥**。两个变量用 `:?` 语法：没设置时
+# compose 直接报错退出，不会静默启动一个没有凭证的网关。
+#
+# 为什么这里没有 healthcheck：运行镜像是 distroless，没有 shell 也没有 curl，
+# 而 compose 的 healthcheck 只能 exec 命令，跑不起来。存活探针请由外层编排或
+# 反向代理直接 GET /healthz（恒 200、不访问上游、cache-control: no-store）。
+
+services:
+  gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    image: ai-gateway-passthrough:local
+    container_name: aigw
+    restart: unless-stopped
+
+    ports:
+      # 只绑本机回环。网关自身不做 TLS，把 8080 直接暴露到公网等于把令牌放在明文上；
+      # 对外请放在 TLS 反代后面。
+      - "127.0.0.1:8080:8080"
+
+    environment:
+      # 容器内必须监听 0.0.0.0。二进制默认是 127.0.0.1:8080，那样端口映射打不进去。
+      GATEWAY_LISTEN_ADDR: 0.0.0.0:8080
+      # 两把密钥都不许缺，且不许相等（两把相等时 config 直接拒绝启动）。
+      GATEWAY_TOKEN: ${GATEWAY_TOKEN:?需要设置 GATEWAY_TOKEN（客户端 → 网关）}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:?需要设置 DEEPSEEK_API_KEY（网关 → 上游）}
+      # 换供应商时改这个；网关会在后面拼 /v1/messages。必须是 https：
+      # 明文 http 只在「监听 loopback 且显式放行」时才允许，容器里监听 0.0.0.0 用不上。
+      GATEWAY_UPSTREAM_BASE_URL: ${GATEWAY_UPSTREAM_BASE_URL:-https://api.deepseek.com/anthropic}
+      RUST_LOG: ${RUST_LOG:-info}
+
+      # ── 可选：虚拟 key 库（SQLite）────────────────────────────────────────
+      # 打开后不再用静态 GATEWAY_TOKEN 鉴权，改按库里的虚拟 key 解析身份。
+      # 镜像以非 root（uid 65532）运行，命名卷默认属主是 root、写不进去，
+      # 所以要先建目录改属主，再用下面的 bind mount：
+      #   mkdir -p ./keys && sudo chown -R 65532:65532 ./keys
+      # 然后取消这三行注释：
+      # GATEWAY_KEYS_STORE: sqlite
+      # GATEWAY_KEYS_SQLITE_PATH: /data/keys.db
+      # （并把文件末尾 volumes 那两行也取消注释）
+
+    # 二进制自己处理 SIGTERM 并优雅关闭；宽限期给足，别让 PID 1 被 SIGKILL（退出码 137）。
+    stop_signal: SIGTERM
+    stop_grace_period: 15s
+
+    # 日志只留在本机，做体量上限，避免长跑把磁盘写满。
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    # 配合上面「虚拟 key 库」那三行一起启用：
+    # volumes:
+    #   - ./keys:/data

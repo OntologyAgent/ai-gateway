@@ -1,0 +1,620 @@
+//! admin_apply · dry-run 计划：遍历变更文档算差异、生成快照视图并判断是否需要重载。
+
+use super::*;
+
+pub(super) async fn plan(pool: &SqlitePool, doc: &ChangeDoc) -> Result<Report, sqlx::Error> {
+    let display = DisplayColumns::detect(pool).await;
+    plan_with(pool, doc, display, false)
+        .await
+        .map(|(report, _)| report)
+}
+
+/// 校验并算差异。`issuing` = 这是 apply、会写库：签发操作在这一遍里就把明文生成出来，
+/// 差异里的前缀、创建时间取自它；预览不生成明文，这两项留空。
+///
+/// 第二个返回值与 `doc.ops` 按下标一一对应：是签发操作的位置放着定下来的签发材料，其余为 None。
+pub(super) async fn plan_with(
+    pool: &SqlitePool,
+    doc: &ChangeDoc,
+    display: DisplayColumns,
+    issuing: bool,
+) -> Result<(Report, Vec<Option<KeyDraft>>), sqlx::Error> {
+    let mut report = Report::empty("plan", &doc.change_id);
+    let mut issued: Vec<Option<KeyDraft>> = doc.ops.iter().map(|_| None).collect();
+
+    for (index, op) in doc.ops.iter().enumerate() {
+        report.errors.extend(validate_op(op, display));
+        match op {
+            Op::ProviderUpsert {
+                id,
+                name,
+                credential_ref,
+                enabled,
+                logo,
+                logo_color,
+                provider_type,
+                website,
+                api_key_url,
+                sort_order,
+            } => {
+                let before = existing_provider(pool, id, display).await?;
+                report.changes.push(Change {
+                    op: "provider.upsert".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: to_value(&ProviderRow {
+                        id: id.clone(),
+                        name: name.clone(),
+                        credential_ref: credential_ref.clone(),
+                        enabled: *enabled,
+                        logo: logo.clone(),
+                        logo_color: logo_color.clone(),
+                        provider_type: provider_type.clone(),
+                        website: website.clone(),
+                        api_key_url: api_key_url.clone(),
+                        sort_order: *sort_order,
+                    }),
+                });
+            }
+            Op::ProviderSetSecret { id, secret } => {
+                // 报告与审计只出现掩码与指纹；密文与明文都不进这两处。
+                let before = existing_provider(pool, id, display).await?;
+                if before.is_none() {
+                    report.errors.push(format!("接入方不存在：{id}"));
+                }
+                report.changes.push(Change {
+                    op: "provider.set_secret".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: None,
+                    after: Some(serde_json::json!({
+                        "credential_hint": crate::secret_box::hint(secret),
+                        "credential_fingerprint": crate::secret_box::fingerprint(secret),
+                    })),
+                });
+            }
+            Op::ProviderDisable { id } => {
+                let before = existing_provider(pool, id, display).await?;
+                if before.is_none() {
+                    report.errors.push(format!("接入方不存在：{id}"));
+                }
+                report.changes.push(Change {
+                    op: "provider.disable".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: None,
+                });
+            }
+            Op::EndpointUpsert {
+                id,
+                provider_id,
+                model_name,
+                native_format,
+                upstream_model,
+                base_url,
+                model_kind,
+                priority,
+                enabled,
+                model_version,
+                context_window,
+                max_output_tokens,
+                input_modalities,
+                effort_levels,
+                effort_default,
+            } => {
+                if !provider_exists(pool, provider_id).await? {
+                    report.errors.push(format!("接入方不存在：{provider_id}"));
+                }
+                let before = existing_endpoint(pool, id, display).await?;
+                report.changes.push(Change {
+                    op: "endpoint.upsert".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: to_value(&EndpointRow {
+                        id: id.clone(),
+                        provider_id: provider_id.clone(),
+                        model_name: model_name.clone(),
+                        native_format: native_format.clone(),
+                        upstream_model: upstream_model.clone(),
+                        base_url: base_url.clone(),
+                        model_kind: model_kind.clone(),
+                        priority: *priority,
+                        enabled: *enabled,
+                        model_version: model_version.clone(),
+                        context_window: *context_window,
+                        max_output_tokens: *max_output_tokens,
+                        input_modalities: list_value(input_modalities.as_deref()),
+                        effort_levels: list_value(effort_levels.as_deref()),
+                        effort_default: effort_default.clone(),
+                    }),
+                });
+            }
+            Op::EndpointDisable { id } => {
+                let before = existing_endpoint(pool, id, display).await?;
+                if before.is_none() {
+                    report.errors.push(format!("接入点不存在：{id}"));
+                }
+                report.changes.push(Change {
+                    op: "endpoint.disable".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: None,
+                });
+            }
+            Op::OrgUpsert {
+                id,
+                tenant_id,
+                kind,
+                enabled,
+                name,
+                cost_center,
+                contact_name,
+                contact_email,
+            } => {
+                let before = existing_org(pool, id, display).await?;
+                // 撞上已有编号按修改处理，但类型与租户必须和库里一致
+                if let Some(before) = &before {
+                    if before.kind != *kind {
+                        report.errors.push(format!(
+                            "组织类型建好后不可修改（{id} 现在是 {}，不能改成 {kind}）",
+                            before.kind
+                        ));
+                    }
+                    if before.tenant_id != *tenant_id {
+                        report.errors.push(format!(
+                            "组织所属租户建好后不可修改（{id} 现在是 {}，不能改成 {tenant_id}）",
+                            before.tenant_id
+                        ));
+                    }
+                }
+                report.changes.push(Change {
+                    op: "org.upsert".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: to_value(&OrgRow {
+                        id: id.clone(),
+                        tenant_id: tenant_id.clone(),
+                        kind: kind.clone(),
+                        enabled: *enabled,
+                        name: name.clone(),
+                        cost_center: cost_center.clone(),
+                        contact_name: contact_name.clone(),
+                        contact_email: contact_email.clone(),
+                    }),
+                });
+            }
+            Op::OrgDisable { id } => {
+                let before = existing_org(pool, id, display).await?;
+                if before.is_none() {
+                    report.errors.push(format!("组织不存在：{id}"));
+                }
+                report.changes.push(Change {
+                    op: "org.disable".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: None,
+                });
+            }
+            Op::SubjectUpsert {
+                id,
+                tenant_id,
+                kind,
+                org_id,
+                enabled,
+                name,
+            } => {
+                let before = existing_subject(pool, id, display).await?;
+                // 撞上已有编号按修改处理，但租户、类型与所属组织必须和库里一致
+                if let Some(before) = &before {
+                    if before.kind != *kind {
+                        report.errors.push(format!(
+                            "主体类型建好后不可修改（{id} 现在是 {}，不能改成 {kind}）",
+                            before.kind
+                        ));
+                    }
+                    if before.tenant_id != *tenant_id {
+                        report.errors.push(format!(
+                            "主体所属租户建好后不可修改（{id} 现在是 {}，不能改成 {tenant_id}）",
+                            before.tenant_id
+                        ));
+                    }
+                    if before.org_id != *org_id {
+                        report.errors.push(format!(
+                            "主体所属组织建好后不可改（{id} 现在属于 {}，不能改到 {org_id}）；要换组织只能新建主体",
+                            before.org_id
+                        ));
+                    }
+                }
+                // 「组织必须启用」只对新建生效，所以要先知道这一行在不在
+                let org = org_tenant_and_enabled(pool, org_id).await?;
+                report
+                    .errors
+                    .extend(org_rule_errors(org, org_id, tenant_id, before.is_none()));
+                report.changes.push(Change {
+                    op: "subject.upsert".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: to_value(&SubjectRow {
+                        id: id.clone(),
+                        tenant_id: tenant_id.clone(),
+                        kind: kind.clone(),
+                        org_id: org_id.clone(),
+                        enabled: *enabled,
+                        name: name.clone(),
+                    }),
+                });
+            }
+            Op::SubjectDisable { id } => {
+                let before = existing_subject(pool, id, display).await?;
+                if before.is_none() {
+                    report.errors.push(format!("主体不存在：{id}"));
+                }
+                report.changes.push(Change {
+                    op: "subject.disable".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: None,
+                });
+            }
+            Op::DictionaryUpsert {
+                kind,
+                id,
+                tenant_id,
+                enabled,
+                name,
+            } => {
+                let before = if display.dictionary {
+                    existing_dictionary(pool, kind, id).await?
+                } else {
+                    None
+                };
+                if let Some(before) = &before {
+                    if before.tenant_id != *tenant_id {
+                        report.errors.push(format!(
+                            "字典条目所属租户建好后不可修改（{kind}/{id} 现在是 {}，不能改成 {tenant_id}）",
+                            before.tenant_id
+                        ));
+                    }
+                }
+                report.changes.push(Change {
+                    op: "dictionary.upsert".into(),
+                    id: format!("{kind}/{id}"),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: to_value(&DictionaryRow {
+                        kind: kind.clone(),
+                        id: id.clone(),
+                        tenant_id: tenant_id.clone(),
+                        name: name.clone(),
+                        enabled: *enabled,
+                    }),
+                });
+            }
+            Op::DictionaryDisable { kind, id } => {
+                let before = if display.dictionary {
+                    existing_dictionary(pool, kind, id).await?
+                } else {
+                    None
+                };
+                if before.is_none() {
+                    report.errors.push(format!("字典条目不存在：{kind}/{id}"));
+                }
+                report.changes.push(Change {
+                    op: "dictionary.disable".into(),
+                    id: format!("{kind}/{id}"),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: None,
+                });
+            }
+            Op::KeyCreate {
+                subject_id,
+                id,
+                project_id,
+                application_id,
+                tool_id,
+                expires_at,
+                note,
+                allowed_models,
+            } => {
+                // 编号：自带就用自带的，否则从变更号推——同一份变更重试时推出来的编号相同
+                let key_id = key_create_id(id.as_deref(), &doc.change_id, index);
+                let mut draft = KeyDraft {
+                    id: key_id.clone(),
+                    subject_id: subject_id.clone(),
+                    // 形状不合法的值在校验里已经报了错，这里留空，不往差异里放
+                    project_id: project_id.as_deref().and_then(crate::usage::valid_value),
+                    application_id: application_id
+                        .as_deref()
+                        .and_then(crate::usage::valid_value),
+                    tool_id: tool_id.as_deref().and_then(crate::usage::valid_value),
+                    expires_at: expires_at
+                        .as_deref()
+                        .and_then(crate::time::unix_from_rfc3339)
+                        .map(|secs| crate::time::rfc3339_from_unix(secs.max(0) as u64)),
+                    note: note.clone(),
+                    allowed_models: allowed_models.clone(),
+                    sealed: None,
+                };
+                let (errors, subject) = {
+                    let mut conn = pool.acquire().await?;
+                    check_key_issue(&mut conn, &draft, display.key, display.dictionary).await?
+                };
+                report.errors.extend(errors);
+                // 明文只在签发模式生成。主体不在就没有租户可拼——这份变更一定被拒。
+                if issuing {
+                    if let Some(subject) = &subject {
+                        draft.sealed = Some(SealedKey::issue(&subject.tenant_id));
+                    }
+                }
+                report.changes.push(Change {
+                    op: "key.create".into(),
+                    id: key_id,
+                    secret: None,
+                    // 新增：改前为空。主体不在就给不出改后的样子（这份变更一定被拒）。
+                    before: None,
+                    after: subject
+                        .as_ref()
+                        .map(|subject| draft.row(&subject.tenant_id, true, display.key))
+                        .and_then(|row| to_value(&row)),
+                });
+                issued[index] = Some(draft);
+            }
+            Op::KeyRevoke { id } => {
+                let before = existing_key(pool, id.as_str(), display.key).await?;
+                if before.is_none() {
+                    report.errors.push(format!("密钥不存在：{id}"));
+                }
+                // 吊销不动行里的其它字段：改前改后是同一行的非机密视图，只有启用标志变了
+                let after = before.clone().map(|mut row| {
+                    row.enabled = false;
+                    row
+                });
+                report.changes.push(Change {
+                    op: "key.revoke".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
+            Op::KeySetAllowedModels { id, allowed_models } => {
+                let before = existing_key(pool, id.as_str(), display.key).await?;
+                if before.is_none() {
+                    report.errors.push(format!("密钥不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.allowed_models = if allowed_models.is_empty() {
+                        None
+                    } else {
+                        list_value(Some(allowed_models))
+                    };
+                    row
+                });
+                report.changes.push(Change {
+                    op: "key.set_allowed_models".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
+            Op::ModelGroupUpsert {
+                id,
+                display_name,
+                description,
+                published,
+                default_context_window,
+                default_max_output_tokens,
+                sort_strategy,
+                sort_order,
+                visibility_mode,
+                visible_orgs,
+            } => {
+                let before = existing_model_group(pool, id).await?;
+                let mut visible = visible_orgs.clone();
+                visible.sort();
+                visible.dedup();
+                report.changes.push(Change {
+                    op: "model_group.upsert".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: to_value(&ModelGroupRow {
+                        id: id.clone(),
+                        display_name: display_name.clone(),
+                        description: description.clone(),
+                        published: *published,
+                        default_context_window: *default_context_window,
+                        default_max_output_tokens: *default_max_output_tokens,
+                        sort_strategy: sort_strategy.clone(),
+                        sort_order: *sort_order,
+                        visibility_mode: visibility_mode.clone(),
+                        visible_orgs: if visibility_mode == "selected" {
+                            visible
+                        } else {
+                            Vec::new()
+                        },
+                    }),
+                });
+            }
+            Op::QuotaUpsert {
+                scope_kind,
+                scope_id,
+                period,
+                max_amount_micros,
+                max_tokens,
+                max_requests,
+                rpm,
+                tpm,
+                concurrency,
+                limit_mode,
+                overage_action,
+                reason,
+            } => {
+                let before = existing_quota(pool, scope_kind, scope_id).await?;
+                report.changes.push(Change {
+                    op: "quota.upsert".into(),
+                    id: format!("{scope_kind}/{scope_id}"),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: to_value(&QuotaRow {
+                        scope_kind: scope_kind.clone(),
+                        scope_id: scope_id.clone(),
+                        period: period.clone(),
+                        max_amount_micros: *max_amount_micros,
+                        max_tokens: *max_tokens,
+                        max_requests: *max_requests,
+                        rpm: *rpm,
+                        tpm: *tpm,
+                        concurrency: *concurrency,
+                        limit_mode: limit_mode.clone(),
+                        overage_action: overage_action.clone(),
+                        reason: reason.clone().unwrap_or_default(),
+                    }),
+                });
+            }
+            Op::QuotaRemove {
+                scope_kind,
+                scope_id,
+            } => {
+                let before = existing_quota(pool, scope_kind, scope_id).await?;
+                if before.is_none() {
+                    report
+                        .errors
+                        .push(format!("配额策略不存在：{scope_kind}/{scope_id}"));
+                }
+                report.changes.push(Change {
+                    op: "quota.remove".into(),
+                    id: format!("{scope_kind}/{scope_id}"),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: None,
+                });
+            }
+            Op::SettingUpsert { key, value } => {
+                let before = existing_setting(pool, key).await?;
+                let normalized = normalize_setting_value(key, value);
+                let view = |raw: &str| serde_json::json!({"key": key, "value": raw});
+                report.changes.push(Change {
+                    op: "setting.upsert".into(),
+                    id: key.clone(),
+                    secret: None,
+                    before: before.as_deref().map(view),
+                    after: normalized.as_deref().map(view),
+                });
+            }
+            Op::KeySetExpiry { id, expires_at } => {
+                let before = existing_key(pool, id.as_str(), display.key).await?;
+                if before.is_none() {
+                    report.errors.push(format!("密钥不存在：{id}"));
+                }
+                // 只动 expires_at：规范成协调世界时写法，与签发时一致。
+                let normalized = crate::time::unix_from_rfc3339(expires_at)
+                    .map(|secs| crate::time::rfc3339_from_unix(secs.max(0) as u64));
+                let after = match (&before, normalized) {
+                    (Some(row), Some(value)) => {
+                        let mut row = row.clone();
+                        row.expires_at = Some(value);
+                        Some(row)
+                    }
+                    _ => None,
+                };
+                report.changes.push(Change {
+                    op: "key.set_expiry".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
+        }
+    }
+
+    report.ok = report.errors.is_empty();
+    // 要不要重载按「网关眼里的前后」算：只动了展示用列的操作免重载，其余一律要（含原样重试与停用）。
+    // 被拒绝的变更没有落到数据上，自然也不需要。
+    report.reload_required = report.ok
+        && report
+            .changes
+            .iter()
+            .any(|change| !touches_only_display_columns(change));
+    report.exit_code = if report.ok { EXIT_OK } else { EXIT_INVALID };
+    Ok((report, issued))
+}
+
+/// 网关加载快照时，这一行在它眼里的样子：只留 REQUIRED_TABLES 声明的列（网关要读的、或写入必需的），
+/// 停用的行整个儿不算——加载查询只取启用的。
+///
+/// 展示用列不在 REQUIRED_TABLES 里，所以只改图标、品牌色、输入模态、思考档位时前后两个样子相同，
+/// 快照没有过期，不用重载。
+pub(super) fn snapshot_view(
+    op: &str,
+    row: Option<&serde_json::Value>,
+) -> Option<serde_json::Value> {
+    let row = row?;
+    if op.starts_with("setting.")
+        || op.starts_with("org.")
+        || op.starts_with("subject.")
+        || op.starts_with("dictionary.")
+        || op.starts_with("key.")
+    {
+        return None;
+    }
+    let table = if op.starts_with("provider.") {
+        "providers"
+    } else {
+        "endpoints"
+    };
+    let declared = crate::registry::REQUIRED_TABLES
+        .iter()
+        .find(|required| required.name == table)?
+        .columns;
+    if row.get("enabled") == Some(&serde_json::Value::Bool(false)) {
+        return None;
+    }
+    let mut view = serde_json::Map::new();
+    for column in declared.iter().filter(|column| **column != "id") {
+        view.insert(
+            (*column).to_string(),
+            row.get(*column).cloned().unwrap_or(serde_json::Value::Null),
+        );
+    }
+    Some(serde_json::Value::Object(view))
+}
+
+/// 展示用列在变更报告里的键名。
+pub(super) const DISPLAY_KEYS: [&str; 5] = [
+    "logo",
+    "logo_color",
+    "input_modalities",
+    "effort_levels",
+    "effort_default",
+];
+
+/// 这条操作是不是只动了展示用列：两头都是网关会加载的行（启用中），网关眼里的前后相同，
+/// 而展示字段里至少一项变了。
+///
+/// 只有这种操作免重载。其余一律要重载——包括一个字段都没改的操作（多半是「上次落库了、
+/// 重载失败」之后的原样重试），和落在停用行上的一切改动（看不出网关那边是不是还留着旧状态：
+/// 上次停用落库后重载失败时，网关还开着它）。
+pub(super) fn touches_only_display_columns(change: &Change) -> bool {
+    let (Some(before), Some(after)) = (&change.before, &change.after) else {
+        return false;
+    };
+    let loaded = snapshot_view(&change.op, Some(before));
+    if loaded.is_none() || loaded != snapshot_view(&change.op, Some(after)) {
+        return false;
+    }
+    DISPLAY_KEYS
+        .iter()
+        .any(|key| before.get(*key) != after.get(*key))
+}

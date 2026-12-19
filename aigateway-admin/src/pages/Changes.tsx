@@ -1,0 +1,353 @@
+import { Fragment, useEffect, useState } from "react";
+import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { TableState } from "@/components/app/TableState";
+import { fetchChanges, type ChangeDiffEntry, type ChangeRecord } from "@/lib/changes";
+import { changedFields, fieldLabel, formatValue, operationLabel } from "@/components/app/changeFormat";
+import { cn } from "@/lib/utils";
+
+/** 审计分类（M9.1）。前五类对应五类管理操作，重载是它自己的一类。 */
+const CATEGORY: Record<string, string> = {
+  config: "配置",
+  key: "密钥",
+  quota: "配额",
+  price: "价格",
+  permission: "权限",
+  reload: "重载",
+};
+/** 与管理面的 CHANGE_IMPACT_WINDOW_DAYS 默认值一致，只用于文案。 */
+const IMPACT_WINDOW_DAYS = 30;
+/** M9.10：分类筛选；permission 来自管理库账号审计（admin_auth_events），其余来自登记库变更审计。 */
+const CATEGORY_TABS: Array<[string, string]> = [
+  ["all", "全部"],
+  ["config", "配置"],
+  ["key", "密钥"],
+  ["permission", "权限"],
+  ["reload", "重载"],
+  ["price", "价格"],
+  ["quota", "配额"],
+];
+
+function SourceTag({ source }: { source: string | undefined }) {
+  const permission = source === "admin_auth_events";
+  const pricing = source === "pricing_changes";
+  return (
+    <span
+      className={cn(
+        "inline-flex rounded-[5px] border px-1.5 py-0.5 text-[length:var(--text-caption)] whitespace-nowrap",
+        permission
+          ? "border-primary/25 bg-primary/8 text-primary"
+          : pricing
+            ? "border-warn/25 bg-warn/10 text-warn"
+            : "border-border/60 bg-white/60 text-faint",
+      )}
+    >
+      {permission ? "账号与权限审计" : pricing ? "管理库计价审计" : "登记库变更审计"}
+    </span>
+  );
+}
+
+function when(ts: string): string {
+  const date = new Date(ts);
+  if (Number.isNaN(date.getTime())) return ts;
+  return date.toLocaleString("zh-CN", { hour12: false });
+}
+
+function opChip(op: Record<string, unknown>): string {
+  const kind = typeof op.op === "string" ? op.op : "op";
+  const id = typeof op.id === "string" ? op.id : "";
+  return operationLabel(kind) + " " + id;
+}
+
+function CategoryTag({ category }: { category: string | undefined }) {
+  const reload = category === "reload";
+  return (
+    <span
+      className={cn(
+        "inline-flex rounded-[5px] border px-1.5 py-0.5 text-[length:var(--text-caption)] whitespace-nowrap",
+        reload ? "border-primary/25 bg-primary/8 text-primary" : "border-border/70 bg-white/70 text-ink-2",
+      )}
+    >
+      {CATEGORY[category ?? "config"] ?? category}
+    </span>
+  );
+}
+
+/** applied / failed / rejected / pending 四种结果分清：重载失败不是「被拒绝」；
+ * pending 是改身份库时占了位、还没写完（进程中途挂了），用同一份内容重新提交会接着写完。 */
+function ResultLabel({ row }: { row: ChangeRecord }) {
+  if (row.result === "applied") {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-[length:var(--text-table)] whitespace-nowrap text-ok">
+        <span className="size-1.5 rounded-full bg-ok" />
+        已应用
+      </span>
+    );
+  }
+  if (row.result === "failed") {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-[length:var(--text-table)] whitespace-nowrap text-[#c0392b]">
+        <span className="size-1.5 rounded-full bg-[#c0392b]" />
+        {row.category === "reload" ? "重载失败" : "失败"}
+      </span>
+    );
+  }
+  if (row.result === "pending") {
+    return (
+      <span
+        className="inline-flex items-center gap-1.5 text-[length:var(--text-table)] whitespace-nowrap text-warn"
+        title="改身份库时占了位、还没写完；用同一份内容重新提交会接着写完"
+      >
+        <span className="size-1.5 rounded-full border border-warn" />
+        未完成
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5 text-[length:var(--text-table)] whitespace-nowrap text-warn">
+      <span className="size-1.5 rounded-full bg-warn" />
+      被拒绝
+    </span>
+  );
+}
+
+/** 数据范围（这次变更影响哪些组织）：未知和「没有人用」是两回事。 */
+function ScopeLine({ row }: { row: ChangeRecord }) {
+  if (row.category === "reload" || row.category === "permission") return null;
+  let text: string;
+  if (row.scope === undefined || row.scope === null) text = "影响范围未知（没接用量库，估不出来）";
+  else if (row.scope.length === 0) text = "近 " + IMPACT_WINDOW_DAYS + " 天没有这些模型的调用记录";
+  else {
+    // 组织类变更的范围就是被改的那个组织本身，说「影响到」读起来像波及了别人；
+    // 主体类变更记的是主体所在的组织，也不是波及
+    const ops = row.ops ?? [];
+    const every = (prefix: string) => ops.length > 0 && ops.every((op) => String(op.op ?? "").startsWith(prefix));
+    const lead = every("org.") ? "改的组织：" : every("subject.") ? "主体所在组织：" : "影响到 ";
+    text = lead + row.scope.join("、");
+  }
+  return <span className="text-faint">{text}</span>;
+}
+
+type DiffPair = { field: string; before: unknown; after: unknown };
+
+/** 把一条改动的差异统一成字段对：优先用字段级 diff；计价类审计行只给整行 before / after 时按同一套展示规则算差异。 */
+function diffPairs(change: ChangeDiffEntry): DiffPair[] {
+  const diff = change.diff;
+  if (diff && typeof diff === "object" && !Array.isArray(diff)) {
+    return Object.entries(diff)
+      .filter(([field]) => field !== "tenant_id")
+      .map(([field, pair]) => ({
+        field,
+        before: Array.isArray(pair) ? pair[0] : undefined,
+        after: Array.isArray(pair) ? pair[1] : undefined,
+      }));
+  }
+  const before = change.before && typeof change.before === "object" ? change.before : null;
+  const after = change.after && typeof change.after === "object" ? change.after : null;
+  if (before === null && after === null) return [];
+  return changedFields(before, after, change.op).map((field) => ({
+    field,
+    before: before?.[field],
+    after: after?.[field],
+  }));
+}
+
+/** 改前改后：只有关键字段的差异，字段旧值划掉、新值在后。 */
+function DiffPanel({ changes }: { changes: ChangeDiffEntry[] }) {
+  const withDiff = changes
+    .map((change) => ({ change, pairs: diffPairs(change) }))
+    .filter((item) => item.pairs.length > 0);
+  if (withDiff.length === 0) {
+    return (
+      <p className="text-[length:var(--text-table)] text-faint">这条记录没有存改前改后（审计补全之前的记录只存了操作内容）。</p>
+    );
+  }
+  return (
+    <div className="space-y-2.5">
+      {withDiff.map(({ change, pairs }) => (
+        <div key={change.op + change.id}>
+          <div className="text-[length:var(--text-caption)] text-faint">
+            {operationLabel(change.op)}
+            <b className="ml-2 font-mono text-[length:var(--text-mono)] text-ink-2">{change.id}</b>
+          </div>
+          <dl className="mt-1 grid max-w-[640px] grid-cols-[max-content_1fr] gap-x-4 gap-y-0.5">
+            {pairs.map(({ field, before, after }) => (
+              <Fragment key={field}>
+                <dt className="text-[length:var(--text-table)] text-muted-foreground">{fieldLabel(field, change.op)}</dt>
+                <dd className="break-all font-mono text-[length:var(--text-mono)] tabular-nums">
+                  <span className="text-faint line-through decoration-faint/60">{formatValue(field, before, change.op)}</span>
+                  <span className="mx-1.5 text-faint">→</span>
+                  <span className="text-ink-2">{formatValue(field, after, change.op)}</span>
+                </dd>
+              </Fragment>
+            ))}
+          </dl>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function Changes() {
+  const [rows, setRows] = useState<ChangeRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [category, setCategory] = useState("all");
+
+  const load = (nextCategory = category) => {
+    setLoading(true);
+    fetchChanges(100, nextCategory === "all" ? undefined : nextCategory)
+      .then((list) => {
+        setRows(list);
+        setError(null);
+      })
+      .catch((e: Error) => setError(e.message))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    load(category);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [category]);
+
+  const toggle = (id: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  return (
+    <>
+      <div className="mb-5.5 flex items-start gap-4">
+        <div>
+          <h1 className="mb-1.5 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">变更记录</h1>
+          <p className="text-[length:var(--text-page-desc)] text-muted-foreground">
+            审计行与数据在同一个事务里写。每条有分类、影响范围、改前改后、原因和来源。
+            操作者记录为已登录账号（展示名 / 登录名）与来源 IP。
+          </p>
+        </div>
+        <div className="ml-auto flex items-center gap-2">
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="审计分类筛选">
+            {CATEGORY_TABS.map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setCategory(value)}
+                className={cn(
+                  "rounded-full border px-2.5 py-1 text-[length:var(--text-table)] transition",
+                  category === value
+                    ? "border-primary/40 bg-primary/10 text-primary"
+                    : "border-border/70 bg-white/60 text-ink-2 hover:bg-white/90",
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <Button variant="outline" className="h-8.5" onClick={() => load()} disabled={loading}>
+            <RefreshCw className={cn("mr-1.5 size-3.5", loading && "animate-spin")} /> 刷新
+          </Button>
+        </div>
+      </div>
+
+      <div className="glass overflow-hidden rounded-card">
+        {loading && rows.length === 0 ? (
+          <TableState kind="loading" title="读取审计表…" />
+        ) : error ? (
+          <TableState kind="error" title={`读取失败：${error}`} description="检查管理面的 GATEWAY_REGISTRY_SQLITE_PATH。" />
+        ) : rows.length === 0 ? (
+          <TableState kind="empty" title="还没有变更。改一次配置就会出现在这里。" />
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow className="border-border hover:bg-transparent">
+                <TableHead className="h-10 px-4.5">时间</TableHead>
+                <TableHead className="w-[64px]">分类</TableHead>
+                <TableHead className="w-[92px]">结果</TableHead>
+                <TableHead className="w-full">改了什么</TableHead>
+                <TableHead className="w-[180px]">原因</TableHead>
+                <TableHead className="w-[132px] pr-4.5 text-right">操作者 / 来源</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((row) => {
+                const open = expanded.has(row.change_id);
+                const hasDiff = (row.changes ?? []).some((change) => diffPairs(change).length > 0);
+                return (
+                  <Fragment key={row.change_id}>
+                    <TableRow className="border-border/60 hover:bg-white/60">
+                      <TableCell className="px-4.5 py-3 font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">{when(row.ts)}</TableCell>
+                      <TableCell className="py-3">
+                        <CategoryTag category={row.category} />
+                        <div className="mt-1">
+                          <SourceTag source={row.source} />
+                        </div>
+                      </TableCell>
+                      <TableCell className="py-3">
+                        <ResultLabel row={row} />
+                      </TableCell>
+                      <TableCell className="w-full py-3 whitespace-normal [overflow-wrap:anywhere]">
+                        {row.category === "reload" ? (
+                          <div className="text-[length:var(--text-section-title)] text-ink-2">
+                            {row.detail || (row.result === "applied" ? "网关已换新快照" : "—")}
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {row.ops.map((op, index) => (
+                                <code
+                                  key={index}
+                                  className="rounded-[7px] bg-foreground/5 px-1.5 py-0.5 font-mono text-[length:var(--text-caption)] text-ink-2"
+                                >
+                                  {opChip(op)}
+                                </code>
+                              ))}
+                              {hasDiff ? (
+                                <button
+                                  type="button"
+                                  onClick={() => toggle(row.change_id)}
+                                  className="inline-flex items-center gap-1 rounded-[7px] px-1.5 py-0.5 text-[length:var(--text-caption)] text-primary transition hover:bg-primary/8"
+                                >
+                                  {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+                                  改前 → 改后
+                                </button>
+                              ) : row.category === "permission" && row.detail ? (
+                                <span className="text-[length:var(--text-caption)] text-faint">{row.detail}</span>
+                              ) : row.ops.length > 0 ? (
+                                <span className="text-[length:var(--text-caption)] text-faint">没有存改前改后</span>
+                              ) : null}
+                            </div>
+                            <div className="mt-1 text-[length:var(--text-caption)]">
+                              <ScopeLine row={row} />
+                            </div>
+                          </>
+                        )}
+                        <small className="mt-0.5 block font-mono text-[length:var(--text-caption)] text-faint">{row.change_id}</small>
+                      </TableCell>
+                      <TableCell className="w-[180px] py-3 text-[length:var(--text-section-title)] whitespace-normal break-all text-ink-2">{row.reason || "—"}</TableCell>
+                      <TableCell className="py-3 pr-4.5 text-right text-[length:var(--text-table)] text-muted-foreground">
+                        {row.actor || "—"}
+                        <small className="mt-0.5 block font-mono text-[length:var(--text-caption)] text-faint">{row.source_ip || "—"}</small>
+                      </TableCell>
+                    </TableRow>
+                    {open && hasDiff ? (
+                      <TableRow className="border-border/60 bg-white/40 hover:bg-white/40">
+                        <TableCell colSpan={6} className="px-4.5 py-3">
+                          <DiffPanel changes={row.changes ?? []} />
+                        </TableCell>
+                      </TableRow>
+                    ) : null}
+                  </Fragment>
+                );
+              })}
+            </TableBody>
+          </Table>
+        )}
+      </div>
+    </>
+  );
+}

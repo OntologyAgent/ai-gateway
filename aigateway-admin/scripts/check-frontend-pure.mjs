@@ -1,0 +1,120 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  ITEM_ID_RE,
+  RFC3339_SECONDS_RE,
+  MAX_NOTE_CHARS,
+  MAX_JSON_BYTES,
+  checkEffectiveRange,
+  noteLengthError,
+  parseJsonObjectField,
+} from "../src/lib/formValidation.ts";
+import { utcStamp, utcStampOrDash } from "../src/lib/time.ts";
+
+import "../tests/frontend/money.test.mjs";
+import "../tests/frontend/unsavedChanges.test.mjs";
+import "../tests/frontend/dateTimePicker.test.mjs";
+
+test("编号与时间正则的边界", () => {
+  assert.equal(ITEM_ID_RE.test("abc-123_x"), true);
+  assert.equal(ITEM_ID_RE.test("ABC"), false);
+  assert.equal(ITEM_ID_RE.test("a b"), false);
+  assert.equal(ITEM_ID_RE.test("a".repeat(64)), true);
+  assert.equal(ITEM_ID_RE.test("a".repeat(65)), false);
+  assert.equal(RFC3339_SECONDS_RE.test("2027-01-01T00:00:00+08:00"), true);
+  assert.equal(RFC3339_SECONDS_RE.test("2027-01-01T00:00:00Z"), true);
+  assert.equal(RFC3339_SECONDS_RE.test("2027-01-01T00:00:00.123Z"), false);
+  assert.equal(RFC3339_SECONDS_RE.test("2027-01-01T00:00:00"), false);
+  assert.equal(RFC3339_SECONDS_RE.test("2027-01-01"), false);
+  assert.equal(MAX_NOTE_CHARS, 256);
+  assert.equal(MAX_JSON_BYTES, 65536);
+});
+
+test("checkEffectiveRange：合法区间去空白返回空错误", () => {
+  const result = checkEffectiveRange(" 2027-01-01T00:00:00+08:00 ", " 2027-01-02T00:00:00+08:00 ");
+  assert.equal(result.from, "2027-01-01T00:00:00+08:00");
+  assert.equal(result.to, "2027-01-02T00:00:00+08:00");
+  assert.deepEqual(result.errors, {});
+});
+
+test("checkEffectiveRange：生效起必选/格式/合法时间", () => {
+  assert.equal(checkEffectiveRange("", "").errors.effectiveFrom, "请选择生效起");
+  assert.equal(
+    checkEffectiveRange("2027-01-01", "").errors.effectiveFrom,
+    "生效起格式不正确，请重新选择",
+  );
+  assert.equal(checkEffectiveRange("2027-13-01T00:00:00Z", "").errors.effectiveFrom, "生效起不是合法时间");
+});
+
+test("checkEffectiveRange：生效止可空、格式、合法时间与晚于生效起", () => {
+  assert.deepEqual(checkEffectiveRange("2027-01-01T00:00:00Z", "").errors, {});
+  assert.equal(
+    checkEffectiveRange("2027-01-01T00:00:00Z", "2027-01-02").errors.effectiveTo,
+    "生效止格式不正确，请重新选择；留空表示长期有效",
+  );
+  assert.equal(
+    checkEffectiveRange("2027-01-01T00:00:00Z", "2027-13-01T00:00:00Z").errors.effectiveTo,
+    "生效止不是合法时间",
+  );
+  assert.equal(
+    checkEffectiveRange("2027-01-01T00:00:00+08:00", "2026-12-31T16:00:00Z").errors.effectiveTo,
+    "生效止必须晚于生效起",
+  );
+  const invalidFrom = checkEffectiveRange("2027-01-01", "2027-01-02T00:00:00Z");
+  assert.ok(invalidFrom.errors.effectiveFrom);
+  assert.equal(invalidFrom.errors.effectiveTo, undefined);
+});
+
+test("noteLengthError：按字符数算、先 trim、256 边界", () => {
+  assert.equal(noteLengthError(""), undefined);
+  assert.equal(noteLengthError("a".repeat(256)), undefined);
+  assert.equal(noteLengthError("  " + "a".repeat(256) + "  "), undefined);
+  assert.equal(noteLengthError("a".repeat(257)), "变更说明最长 256 个字");
+  assert.equal(noteLengthError("😀".repeat(256)), undefined);
+  assert.equal(noteLengthError("😀".repeat(257)), "变更说明最长 256 个字");
+});
+
+test("parseJsonObjectField：空文本按空对象，合法对象返回 value", () => {
+  assert.deepEqual(parseJsonObjectField("   ", "参数"), { ok: true, value: {} });
+  assert.deepEqual(parseJsonObjectField('{"b":2,"a":[1,2]}', "参数"), {
+    ok: true,
+    value: { b: 2, a: [1, 2] },
+  });
+});
+
+test("parseJsonObjectField：非法 JSON / 非对象文案", () => {
+  assert.deepEqual(parseJsonObjectField("{", "规则"), {
+    ok: false,
+    error: "规则 不是合法 JSON，请检查括号、引号与逗号",
+  });
+  for (const raw of ["[]", "null", "\"text\"", "42"]) {
+    assert.deepEqual(parseJsonObjectField(raw, "规则"), {
+      ok: false,
+      error: "规则 必须是 JSON 对象（以 { 开头）",
+    });
+  }
+});
+
+test("parseJsonObjectField：按重序列化后的 UTF-8 字节数卡上限", () => {
+  assert.deepEqual(parseJsonObjectField('{"a": 1}', "参数", 7), { ok: true, value: { a: 1 } });
+  assert.deepEqual(parseJsonObjectField('{"a": 1}', "参数", 6), {
+    ok: false,
+    error: "参数 超过上限 6 字节",
+  });
+  // 序列化后是 {"a":"你"}：ASCII 8 字节 + UTF-8 汉字 3 字节 = 11 字节
+  assert.deepEqual(parseJsonObjectField('{"a":"你"}', "参数", 11), { ok: true, value: { a: "你" } });
+  assert.deepEqual(parseJsonObjectField('{"a":"你"}', "参数", 10), {
+    ok: false,
+    error: "参数 超过上限 10 字节",
+  });
+});
+
+test("utcStamp / utcStampOrDash：UTC 展示与空值占位", () => {
+  assert.equal(utcStamp("2026-12-15T08:00:00Z"), "2026-12-15 08:00:00 UTC");
+  assert.equal(utcStamp("2026-12-15T08:00:00+08:00"), "2026-12-15 08:00:00+08:00");
+  assert.equal(utcStampOrDash("2026-12-15T08:00:00Z"), "2026-12-15 08:00:00 UTC");
+  assert.equal(utcStampOrDash(""), "—");
+  assert.equal(utcStampOrDash(null), "—");
+  assert.equal(utcStampOrDash(undefined), "—");
+});

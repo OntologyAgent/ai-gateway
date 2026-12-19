@@ -1,0 +1,260 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+    --font-heading: var(--font-sans);
+    --font-sans: 'Geist Variable', sans-serif;
+    --color-sidebar-ring: var(--sidebar-ring);
+    --color-sidebar-border: var(--sidebar-border);
+    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+    --color-sidebar-accent: var(--sidebar-accent);
+    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+    --color-sidebar-primary: var(--sidebar-primary);
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar: var(--sidebar);
+    --color-chart-5: var(--chart-5);
+    --color-chart-4: var(--chart-4);
+    --color-chart-3: var(--chart-3);
+    --color-chart-2: var(--chart-2);
+    --color-chart-1: var(--chart-1);
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+    --radius-3xl: calc(var(--radius) * 2.2);
+    --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+    /* P2 雾蓝藏青：背景 / 文字 / 线 / 主色 */
+    --background: #eaeef4;
+    --foreground: #16202b;
+    --card: #ffffff;
+    --card-foreground: #16202b;
+    --popover: #ffffff;
+    --popover-foreground: #16202b;
+    --primary: #1f5fa8;
+    --primary-foreground: #ffffff;
+    --secondary: #f1f4f8;
+    --secondary-foreground: #16202b;
+    --muted: #f1f4f8;
+    --muted-foreground: #78848f;
+    --accent: #eef2f7;
+    --accent-foreground: #16202b;
+    --destructive: #b91c1c;
+    --border: rgba(22, 32, 43, 0.09);
+    --input: rgba(22, 32, 43, 0.09);
+    --ring: #1f5fa8;
+    --chart-1: #1f5fa8;
+    --chart-2: #2c7a5a;
+    --chart-3: #a9762a;
+    --chart-4: #78848f;
+    --chart-5: #c9d3dd;
+    --radius: 0.6875rem;
+    --sidebar: rgba(255, 255, 255, 0.5);
+    --sidebar-foreground: #16202b;
+    --sidebar-primary: #1f5fa8;
+    --sidebar-primary-foreground: #ffffff;
+    --sidebar-accent: #ffffff;
+    --sidebar-accent-foreground: #16202b;
+    --sidebar-border: rgba(22, 32, 43, 0.09);
+    --sidebar-ring: #1f5fa8;
+
+    /* 项目自有语义色 */
+    --ok: #2c7a5a;
+    --warn: #a9762a;
+    --off: #aab3bc;
+    --ink-2: #3c4956;
+    --faint: #98a3ad;
+    --glass-1: rgba(255, 255, 255, 0.72);
+    --glass-2: rgba(255, 255, 255, 0.5);
+}
+
+.dark {
+    --background: oklch(0.145 0 0);
+    --foreground: oklch(0.985 0 0);
+    --card: oklch(0.205 0 0);
+    --card-foreground: oklch(0.985 0 0);
+    --popover: oklch(0.205 0 0);
+    --popover-foreground: oklch(0.985 0 0);
+    --primary: oklch(0.922 0 0);
+    --primary-foreground: oklch(0.205 0 0);
+    --secondary: oklch(0.269 0 0);
+    --secondary-foreground: oklch(0.985 0 0);
+    --muted: oklch(0.269 0 0);
+    --muted-foreground: oklch(0.708 0 0);
+    --accent: oklch(0.269 0 0);
+    --accent-foreground: oklch(0.985 0 0);
+    --destructive: oklch(0.704 0.191 22.216);
+    --border: oklch(1 0 0 / 10%);
+    --input: oklch(1 0 0 / 15%);
+    --ring: oklch(0.556 0 0);
+    --chart-1: oklch(0.87 0 0);
+    --chart-2: oklch(0.556 0 0);
+    --chart-3: oklch(0.439 0 0);
+    --chart-4: oklch(0.371 0 0);
+    --chart-5: oklch(0.269 0 0);
+    --sidebar: oklch(0.205 0 0);
+    --sidebar-foreground: oklch(0.985 0 0);
+    --sidebar-primary: oklch(0.488 0.243 264.376);
+    --sidebar-primary-foreground: oklch(0.985 0 0);
+    --sidebar-accent: oklch(0.269 0 0);
+    --sidebar-accent-foreground: oklch(0.985 0 0);
+    --sidebar-border: oklch(1 0 0 / 10%);
+    --sidebar-ring: oklch(0.556 0 0);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    }
+  body {
+    @apply bg-background text-foreground;
+    }
+  html {
+    @apply font-sans;
+    }
+}
+
+/* ── 项目的材质层：磨砂玻璃 + 背景光 + 颗粒 ───────────────── */
+@theme inline {
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-off: var(--off);
+  --color-ink-2: var(--ink-2);
+  --color-faint: var(--faint);
+  --radius-card: 20px;
+  --radius-ctl: 11px;
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* 字阶 tokens（UI 规范 §2.3；设计文档第 5 节）。
+   用非 inline 的 @theme，保证变量在运行时可用，同时生成 tracking-table-head 工具类。
+   组件/页面通过 text-[length:var(--text-…)] 消费，避免 cn 把自定义 text-* 与颜色类误判冲突。 */
+@theme {
+  --text-page-title: 22px;
+  --text-page-desc: 12.5px;
+  --text-sheet-title: 14.5px;
+  --text-dialog-title: 15px;
+  --text-section-title: 12px;
+  --text-body: 13px;
+  --text-control: 12.5px;
+  --text-table: 11.5px;
+  --text-table-head: 10.5px;
+  --text-caption: 10.5px;
+  --text-mono: 11.5px;
+  --tracking-table-head: 0.09em;
+}
+
+html, body, #root { height: 100%; }
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 13px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(900px 520px at 12% -8%, rgba(255, 255, 255, 0.9), transparent 60%),
+    radial-gradient(760px 460px at 92% 4%, rgba(31, 95, 168, 0.10), transparent 58%),
+    radial-gradient(700px 500px at 60% 100%, rgba(255, 255, 255, 0.6), transparent 60%);
+}
+
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.035;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='4'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.5'/%3E%3C/svg%3E");
+}
+
+@utility glass {
+  background: linear-gradient(180deg, var(--glass-1), var(--glass-2));
+  border: 1px solid var(--border);
+  -webkit-backdrop-filter: blur(22px) saturate(120%);
+  backdrop-filter: blur(22px) saturate(120%);
+  box-shadow: inset 0 1px 0 #fff, 0 30px 60px -46px rgba(22, 32, 43, 0.5);
+}
+
+@utility glass-soft {
+  background: var(--glass-2);
+  border: 1px solid var(--border);
+  -webkit-backdrop-filter: blur(18px) saturate(120%);
+  backdrop-filter: blur(18px) saturate(120%);
+}
+
+/* 兜底：不支持 backdrop-filter 时纯色，绝不出现半透明叠字 */
+@supports (not (backdrop-filter: blur(1px))) and (not (-webkit-backdrop-filter: blur(1px))) {
+  .glass {
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(22, 32, 43, 0.05), 0 14px 30px -26px rgba(22, 32, 43, 0.4);
+  }
+  .glass-soft { background: #f4f7fb; }
+  * {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
+
+/* ── 外壳贴合已发布设计稿的微调（shadcn 之上的一层） ─────── */
+[data-sidebar="sidebar"] {
+  background: rgba(255, 255, 255, 0.5);
+  -webkit-backdrop-filter: blur(22px) saturate(120%);
+  backdrop-filter: blur(22px) saturate(120%);
+  border-right: 1px solid var(--border);
+}
+
+[data-slot="sidebar-menu-button"][data-active="true"] {
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid var(--border);
+  box-shadow: 0 10px 24px -20px rgba(22, 32, 43, 0.5), inset 0 1px 0 #fff;
+  font-weight: 500;
+}
+
+
+
+/* 控件字号与已发布设计稿对齐 */
+[data-slot="button"] { font-size: var(--text-control); }
+
+
+/* 抽屉遮罩：去掉 shadcn 默认的背景模糊，只留一层极淡的压暗 */
+[data-slot="sheet-overlay"] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  background: rgba(22, 32, 43, 0.12);
+}

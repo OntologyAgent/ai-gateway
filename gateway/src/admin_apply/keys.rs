@@ -1,0 +1,652 @@
+//! admin_apply · 密钥领域：编号推导、明文生成与哈希、签发 / 吊销 / 改到期的计划、写入与重放补完。
+
+use super::*;
+
+// ─── 密钥：签发与吊销（M4.1 / M4.3）───────────────────────────────────────────
+//
+// 密钥和组织、主体走同一条身份库写入（占位 → 写数据 → 记成功），不同处只有两点：
+// 签发会生成明文，签发不可重放。
+
+/// 签发操作的编号：自带就用自带的，否则从变更号推。
+pub(super) fn key_create_id(id: Option<&str>, change_id: &str, index: usize) -> String {
+    id.map(str::to_string)
+        .unwrap_or_else(|| derived_key_id(change_id, index))
+}
+
+/// 没给编号时：`vk_` 加「变更号加序号」的 SHA-256 前 12 位十六进制。
+///
+/// 不靠随机：同一份变更重试时推出来的编号相同，才认得出「这把密钥是不是上次已经签过」。
+/// 序号是操作在文档里的下标，所以同一份文档里两条签发操作编号不同。
+pub(super) fn derived_key_id(change_id: &str, index: usize) -> String {
+    let digest = Sha256::digest(format!("{change_id}:{index}").as_bytes());
+    let mut out = String::with_capacity(15);
+    out.push_str("vk_");
+    for byte in digest.iter().take(6) {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// 读密钥行的语句。只选非机密列——**哈希列永远不在里面**；
+/// 可选列按探测结果拼，旧库绝不能执行引用不存在列的 SQL。
+pub(super) fn key_select_sql(key: KeyColumns) -> String {
+    let mut select = String::from("SELECT id, tenant_id, subject_id, enabled");
+    for (present, column) in [
+        (key.expires_at, KEY_EXPIRES_AT_COLUMN),
+        (key.key_prefix, KEY_PREFIX_COLUMN),
+        (key.created_at, KEY_CREATED_AT_COLUMN),
+        (key.note, KEY_NOTE_COLUMN),
+        (key.project, KEY_PROJECT_COLUMN),
+        (key.application, KEY_APPLICATION_COLUMN),
+        (key.tool, KEY_TOOL_COLUMN),
+        (key.allowed_models, KEY_ALLOWED_MODELS_COLUMN),
+    ] {
+        if present {
+            select.push_str(", ");
+            select.push_str(column);
+        }
+    }
+    select.push_str(" FROM virtual_keys WHERE id = ?1");
+    select
+}
+
+/// 读一行密钥的非机密视图。报告里的改前改后都从这里来，审计的差异又是从报告算的，
+/// 所以哈希进不了任何一处。
+pub(super) async fn existing_key<'a, E>(
+    executor: E,
+    id: &str,
+    key: KeyColumns,
+) -> Result<Option<KeyRow>, sqlx::Error>
+where
+    E: sqlx::Executor<'a, Database = sqlx::Sqlite>,
+{
+    let row = sqlx::query(&key_select_sql(key))
+        .bind(id)
+        .fetch_optional(executor)
+        .await?;
+    Ok(row.map(|r| {
+        let mut out = KeyRow {
+            id: r.get("id"),
+            tenant_id: r.get("tenant_id"),
+            subject_id: r.get("subject_id"),
+            enabled: r.get::<i64, _>("enabled") != 0,
+            expires_at: None,
+            key_prefix: None,
+            created_at: None,
+            note: None,
+            default_project_id: None,
+            default_application_id: None,
+            default_tool_id: None,
+            allowed_models: None,
+        };
+        if key.expires_at {
+            out.expires_at = text_column(&r, KEY_EXPIRES_AT_COLUMN);
+        }
+        if key.key_prefix {
+            out.key_prefix = text_column(&r, KEY_PREFIX_COLUMN);
+        }
+        if key.created_at {
+            out.created_at = text_column(&r, KEY_CREATED_AT_COLUMN);
+        }
+        if key.note {
+            out.note = text_column(&r, KEY_NOTE_COLUMN);
+        }
+        if key.project {
+            out.default_project_id = text_column(&r, KEY_PROJECT_COLUMN);
+        }
+        if key.application {
+            out.default_application_id = text_column(&r, KEY_APPLICATION_COLUMN);
+        }
+        if key.tool {
+            out.default_tool_id = text_column(&r, KEY_TOOL_COLUMN);
+        }
+        if key.allowed_models {
+            out.allowed_models = json_column(text_column(&r, KEY_ALLOWED_MODELS_COLUMN));
+        }
+        out
+    }))
+}
+
+/// 一条签发操作定下来的非机密部分：编号、归属、规范化之后的到期时间与默认项目 / 应用 / 工具。
+pub(super) struct KeyDraft {
+    pub(super) id: String,
+    pub(super) subject_id: String,
+    /// trim 后的合法值，与请求路径读出来的同一个形状。
+    pub(super) project_id: Option<String>,
+    /// 默认应用（M4.6）：口径同默认项目。
+    pub(super) application_id: Option<String>,
+    /// 默认工具（M4.6）：口径同默认项目。
+    pub(super) tool_id: Option<String>,
+    /// 规范写法：协调世界时、到秒、以 Z 结尾，与 `time::rfc3339_now` 同一种。
+    pub(super) expires_at: Option<String>,
+    pub(super) note: Option<String>,
+    /// 可用模型（M4.7）：None / 空 = 不限。
+    pub(super) allowed_models: Option<Vec<String>>,
+    /// 只有签发模式（apply）才有；预览一律是 None。
+    pub(super) sealed: Option<SealedKey>,
+}
+
+impl KeyDraft {
+    /// 这次签发用得到的可选列及其值，顺序固定。库里没有的列不出现——缺哪列就不写哪列。
+    /// 前缀与创建时间是签发时才有的：预览没有 `sealed`，这两列的值就是 None（差异里留空）。
+    pub(super) fn optional_columns(&self, key: KeyColumns) -> Vec<(&'static str, Option<String>)> {
+        let sealed = self.sealed.as_ref();
+        let mut out = Vec::new();
+        if key.expires_at {
+            out.push((KEY_EXPIRES_AT_COLUMN, self.expires_at.clone()));
+        }
+        if key.key_prefix {
+            out.push((
+                KEY_PREFIX_COLUMN,
+                sealed.map(|sealed| sealed.key_prefix.clone()),
+            ));
+        }
+        if key.created_at {
+            out.push((
+                KEY_CREATED_AT_COLUMN,
+                sealed.map(|sealed| sealed.created_at.clone()),
+            ));
+        }
+        if key.note {
+            out.push((KEY_NOTE_COLUMN, self.note.clone()));
+        }
+        if key.project {
+            out.push((KEY_PROJECT_COLUMN, self.project_id.clone()));
+        }
+        if key.application {
+            out.push((KEY_APPLICATION_COLUMN, self.application_id.clone()));
+        }
+        if key.tool {
+            out.push((KEY_TOOL_COLUMN, self.tool_id.clone()));
+        }
+        if key.allowed_models {
+            out.push((
+                KEY_ALLOWED_MODELS_COLUMN,
+                self.allowed_models
+                    .as_ref()
+                    .filter(|list| !list.is_empty())
+                    .map(|list| json_text(list)),
+            ));
+        }
+        out
+    }
+
+    /// 这一行在报告里的样子：非机密视图，没有哈希。
+    pub(super) fn row(&self, tenant_id: &str, enabled: bool, key: KeyColumns) -> KeyRow {
+        let value = |wanted: &str| {
+            self.optional_columns(key)
+                .into_iter()
+                .find(|(column, _)| *column == wanted)
+                .and_then(|(_, value)| value)
+        };
+        KeyRow {
+            id: self.id.clone(),
+            tenant_id: tenant_id.to_string(),
+            subject_id: self.subject_id.clone(),
+            enabled,
+            expires_at: value(KEY_EXPIRES_AT_COLUMN),
+            key_prefix: value(KEY_PREFIX_COLUMN),
+            created_at: value(KEY_CREATED_AT_COLUMN),
+            note: value(KEY_NOTE_COLUMN),
+            default_project_id: value(KEY_PROJECT_COLUMN),
+            default_application_id: value(KEY_APPLICATION_COLUMN),
+            default_tool_id: value(KEY_TOOL_COLUMN),
+            allowed_models: self
+                .allowed_models
+                .as_deref()
+                .filter(|list| !list.is_empty())
+                .and_then(|list| list_value(Some(list))),
+        }
+    }
+}
+
+/// 签发模式才生成的部分：明文，以及从明文算出来的东西。预览里没有它。
+pub(super) struct SealedKey {
+    /// 明文的租户前缀是按它拼的；写入时主体还是这个租户才写得进去。
+    pub(super) tenant_id: String,
+    pub(super) key_hash: String,
+    pub(super) key_prefix: String,
+    pub(super) created_at: String,
+    /// 明文。`Debug` / `Display` 都脱敏。全文件 `expose()` 只有两处调用：
+    /// 这里（算哈希与前缀）和 `Exposed::serialize`（写标准输出）。
+    pub(super) secret: SecretString,
+}
+
+impl SealedKey {
+    /// 生成明文，并从明文本身算出哈希与前缀——两者必然与明文对得上。
+    pub(super) fn issue(tenant_id: &str) -> Self {
+        let secret = SecretString::new(format!(
+            "agw-{tenant_id}-{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        // `expose()` 调用处 1／2：哈希与前缀都从明文算，不另拼一份。
+        let plain = secret.expose();
+        let key_hash = crate::identity::key_hash(plain.as_bytes());
+        // 随机部分固定 64 位十六进制，切口在倒数第 64 个字节处。
+        let random_at = plain.len() - KEY_RANDOM_HEX_CHARS;
+        let key_prefix = format!(
+            "{}{}",
+            &plain[..random_at],
+            &plain[random_at..random_at + KEY_PREFIX_RANDOM_CHARS]
+        );
+        Self {
+            tenant_id: tenant_id.to_string(),
+            key_hash,
+            key_prefix,
+            created_at: crate::time::rfc3339_now(),
+            secret,
+        }
+    }
+}
+
+/// 签发要查库才判得了的三条规则：主体存在且启用、主体的所属组织存在且启用、编号没被占用。
+/// 返回（错误, 主体行）——主体在就带回来，调用方还要用它的租户拼明文和差异。
+///
+/// 预览和写入各调一次，写入时在事务里重读：预览之后主体可能被停用，编号也可能被别人占了。
+pub(super) async fn check_key_issue(
+    conn: &mut sqlx::SqliteConnection,
+    draft: &KeyDraft,
+    key: KeyColumns,
+    dictionary: bool,
+) -> Result<(Vec<String>, Option<SubjectRow>), sqlx::Error> {
+    let mut errors = Vec::new();
+    let subject =
+        existing_subject(&mut *conn, &draft.subject_id, DisplayColumns::default()).await?;
+    match &subject {
+        None => errors.push(format!("主体不存在：{}", draft.subject_id)),
+        Some(subject) => {
+            if !subject.enabled {
+                errors.push(format!(
+                    "主体已停用，不能给它签发密钥：{}（先启用主体再来）",
+                    draft.subject_id
+                ));
+            }
+            match org_tenant_and_enabled(&mut *conn, &subject.org_id).await? {
+                Some((_, true)) => {}
+                Some((_, false)) => errors.push(format!(
+                    "主体 {} 所属组织已停用，不能签发密钥：{}（先启用组织再来）",
+                    draft.subject_id, subject.org_id
+                )),
+                None => errors.push(format!(
+                    "主体 {} 所属组织不存在：{}（身份链不完整，不能签发密钥）",
+                    draft.subject_id, subject.org_id
+                )),
+            }
+            // M1.4 / M4.6：身份库具备字典表时，默认项目 / 应用 / 工具必须存在、同租户且启用；老库无表维持旧行为。
+            if dictionary {
+                for (kind, wanted) in [
+                    ("project", &draft.project_id),
+                    ("application", &draft.application_id),
+                    ("tool", &draft.tool_id),
+                ] {
+                    if let Some(id) = wanted {
+                        let entry = existing_dictionary(&mut *conn, kind, id).await?;
+                        errors.extend(dictionary_ref_errors(entry, kind, id, &subject.tenant_id));
+                    }
+                }
+            }
+        }
+    }
+    if existing_key(&mut *conn, &draft.id, key).await?.is_some() {
+        errors.push(format!(
+            "密钥编号已存在：{}（密钥不支持按修改处理，要换一把请吊销后重新签发）",
+            draft.id
+        ));
+    }
+    Ok((errors, subject))
+}
+
+/// 签发的写入语句，按可选列拼列清单。`WHERE NOT EXISTS` 是事务里的最后一道关：
+/// 校验拦得住单进程，拦不住并发的两个进程拿同一个编号签两次——后到的那次一行都写不进去
+/// （按被拒绝处理），而不是撞唯一约束报成 IO 错误。
+pub(super) fn key_insert_sql(optional: &[(&'static str, Option<String>)]) -> String {
+    let mut columns = String::from("id, tenant_id, subject_id, key_hash, enabled");
+    let mut values = String::from("?1, ?2, ?3, ?4, ?5");
+    for (offset, (column, _)) in optional.iter().enumerate() {
+        columns.push_str(", ");
+        columns.push_str(column);
+        values.push_str(&format!(", ?{}", 6 + offset));
+    }
+    format!("INSERT INTO virtual_keys ({columns}) SELECT {values} WHERE NOT EXISTS (SELECT 1 FROM virtual_keys WHERE id = ?1)")
+}
+
+/// 写入一行密钥，值全部参数化绑定。返回 false = 编号已被占用，一行都没写。
+pub(super) async fn insert_key(
+    conn: &mut sqlx::SqliteConnection,
+    sealed: &SealedKey,
+    draft: &KeyDraft,
+    key: KeyColumns,
+) -> Result<bool, sqlx::Error> {
+    let optional = draft.optional_columns(key);
+    let sql = key_insert_sql(&optional);
+    let mut query = sqlx::query(&sql)
+        .bind(&draft.id)
+        .bind(&sealed.tenant_id)
+        .bind(&draft.subject_id)
+        .bind(&sealed.key_hash)
+        .bind(1_i64);
+    for (_, value) in &optional {
+        query = query.bind(value.as_deref());
+    }
+    Ok(query.execute(conn).await?.rows_affected() == 1)
+}
+
+/// 身份库的差异：不要求重载——每次请求按哈希查库，改完即生效。预览与 apply 共用这一遍。
+pub(super) async fn plan_keys(
+    pool: &SqlitePool,
+    doc: &ChangeDoc,
+    display: DisplayColumns,
+    issuing: bool,
+) -> Result<(Report, Vec<Option<KeyDraft>>), sqlx::Error> {
+    let (mut report, issued) = plan_with(pool, doc, display, issuing).await?;
+    report.reload_required = false;
+    Ok((report, issued))
+}
+
+/// 审计结果里「未完成」的取值：同一变更号已经占位，数据还没写成功。
+pub(super) const RESULT_PENDING: &str = "pending";
+
+/// 事务里「按被拒绝处理」的信号前缀。借道 sqlx 的错误通道，但靠这个前缀和驱动自己的协议错误区分开。
+pub(super) const REJECTED_PREFIX: &str = "rejected: ";
+
+/// 身份库事务里的写入结果。校验性质的失败（撞上类型或租户不同的已有组织）回滚后按「被拒绝」记，
+/// 读写失败按「失败」记——两种都不会留下写了一半的数据。
+#[derive(Debug)]
+pub(super) enum KeysWrite {
+    Ok,
+    Rejected(String),
+    Io(sqlx::Error),
+}
+
+/// `issued` 是 `plan_keys` 定下来的签发材料，与 `doc.ops` 按下标对应——签发操作缺了它写不进去。
+pub(super) async fn write_keys(
+    keys: &SqlitePool,
+    doc: &ChangeDoc,
+    display: DisplayColumns,
+    issued: &[Option<KeyDraft>],
+) -> KeysWrite {
+    let mut tx = match keys.begin().await {
+        Ok(tx) => tx,
+        Err(error) => return KeysWrite::Io(error),
+    };
+    for (index, op) in doc.ops.iter().enumerate() {
+        let issued = issued.get(index).and_then(Option::as_ref);
+        if let Err(error) = apply_op(&mut tx, op, display, issued, &doc.actor).await {
+            let _ = tx.rollback().await;
+            return match error {
+                sqlx::Error::Protocol(message) => match message.strip_prefix(REJECTED_PREFIX) {
+                    Some(reason) => KeysWrite::Rejected(reason.to_string()),
+                    None => KeysWrite::Io(sqlx::Error::Protocol(message)),
+                },
+                other => KeysWrite::Io(other),
+            };
+        }
+    }
+    match tx.commit().await {
+        Ok(()) => KeysWrite::Ok,
+        Err(error) => KeysWrite::Io(error),
+    }
+}
+
+/// 审计表里这个变更号的那一行：(内容哈希, 结果)。没有就是 None。
+pub(super) async fn prior_change(
+    conn: &mut sqlx::SqliteConnection,
+    change_id: &str,
+) -> Result<Option<(String, String)>, sqlx::Error> {
+    let row = sqlx::query("SELECT payload_sha256, result FROM admin_changes WHERE change_id = ?1")
+        .bind(change_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+    Ok(row.map(|row| {
+        (
+            row.get::<String, _>("payload_sha256"),
+            row.get::<String, _>("result"),
+        )
+    }))
+}
+
+/// 这份文档要签的每一把密钥都已经在库里，而且签给了同一个主体。
+pub(super) async fn every_key_issued(
+    keys: &SqlitePool,
+    doc: &ChangeDoc,
+) -> Result<bool, sqlx::Error> {
+    for (index, op) in doc.ops.iter().enumerate() {
+        if let Op::KeyCreate { id, subject_id, .. } = op {
+            let key_id = key_create_id(id.as_deref(), &doc.change_id, index);
+            let row = existing_key(keys, key_id.as_str(), KeyColumns::default()).await?;
+            if row.is_none_or(|row| row.subject_id != *subject_id) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// 重放与补完两种「不再给明文」的报告共用的一句提示。
+pub(super) const PLAINTEXT_NOT_RETURNED: &str =
+    "明文只在第一次应用时给过，这次不再返回。没保存的话，到密钥列表里找到这把密钥、吊销后重新签发。";
+
+/// 重放与补完的报告：都成功、都不带改动明细（这次没有写任何东西）、都不带明文，只带一句提示。
+pub(super) fn key_replay_report(
+    mode: &str,
+    change_id: &str,
+    replayed: bool,
+    note: String,
+) -> Report {
+    let mut report = Report::empty(mode, change_id);
+    report.ok = true;
+    report.replayed = replayed;
+    report.exit_code = EXIT_OK;
+    report.notes = Some(vec![note]);
+    report
+}
+
+/// 这份签发的内容已经落了库，审计却还没记成「已应用」——上次占位之后、记成功之前挂了，
+/// 或者并发的另一个进程刚签完、这一边在事务里撞了编号。把审计补成「已应用」，交一份不带明文的报告。
+///
+/// 条件：审计行的内容哈希相同、结果是「已应用」或「未完成」，且要签的每一把密钥都已在库里。
+/// 不满足返回 None，调用方按原来的路走。
+pub(super) async fn key_create_settled(
+    conn: &mut sqlx::SqliteConnection,
+    keys: &SqlitePool,
+    doc: &ChangeDoc,
+    hash: &str,
+    category: &str,
+) -> Result<Option<Report>, sqlx::Error> {
+    let Some((prior_hash, prior_result)) = prior_change(conn, &doc.change_id).await? else {
+        return Ok(None);
+    };
+    if prior_hash != hash
+        || !matches!(prior_result.as_str(), "applied" | RESULT_PENDING)
+        || !every_key_issued(keys, doc).await?
+    {
+        return Ok(None);
+    }
+    let completed = prior_result == RESULT_PENDING;
+    if completed {
+        // 改前的状态没留下，差异无从还原，只把结果如实补成「已应用」；操作本身在 ops_json 里
+        Audit::new(doc, hash, category, "[]", "applied")
+            .overwrite(conn)
+            .await?;
+    }
+    let (mode, replayed, lead) = if completed {
+        (
+            "apply",
+            false,
+            "上次的数据其实已经写入，这次只把变更记录补成「已应用」，不重复签发。",
+        )
+    } else {
+        ("replay", true, "这份变更之前已经应用过，不重复签发。")
+    };
+    Ok(Some(key_replay_report(
+        mode,
+        &doc.change_id,
+        replayed,
+        format!("{lead}{PLAINTEXT_NOT_RETURNED}"),
+    )))
+}
+
+/// 签发不可重放（关键设计决定 3）。apply 且文档里有签发操作时，在读库校验之前、占位之前调用：
+/// - 已应用、内容相同 → 重放：`replayed`、退出码 0、不给明文；
+/// - 已应用、内容不同 → 冲突，退出码 3；
+/// - 占位未完成、内容相同、推出来的编号已在库里 → 上次数据其实落了，见 [`key_create_settled`]；
+/// - 其余（没有审计行、上次被拒绝或失败、占位未完成而数据没落）→ None，按首次写入继续；
+///   没有审计行而编号已被占的，在校验里按被拒绝处理。
+///
+/// 不先查这一遍，重放会走进「占位 → 再写一次 → 撞编号被拒 → 审计被记成被拒绝」那条老路。
+pub(super) async fn key_create_replay(
+    conn: &mut sqlx::SqliteConnection,
+    keys: &SqlitePool,
+    doc: &ChangeDoc,
+    hash: &str,
+    category: &str,
+) -> Result<Option<Report>, sqlx::Error> {
+    let Some((prior_hash, prior_result)) = prior_change(conn, &doc.change_id).await? else {
+        return Ok(None);
+    };
+    if prior_result == "applied" {
+        if prior_hash != hash {
+            let mut report = Report::empty("apply", &doc.change_id);
+            report.exit_code = EXIT_CONFLICT;
+            report.errors = vec![format!(
+                "change_id 已用于另一份变更内容：{}（换一个 change_id 再提交）",
+                doc.change_id
+            )];
+            return Ok(Some(report));
+        }
+        let note = format!("这份变更之前已经应用过，不重复签发。{PLAINTEXT_NOT_RETURNED}");
+        return Ok(Some(key_replay_report(
+            "replay",
+            &doc.change_id,
+            true,
+            note,
+        )));
+    }
+    if prior_hash == hash && prior_result == RESULT_PENDING {
+        return key_create_settled(conn, keys, doc, hash, category).await;
+    }
+    Ok(None)
+}
+
+/// 身份库的写入。审计表在登记库，两个文件做不到同一个事务，所以分三步：
+/// 先在登记库给同一变更号占位（记一行「未完成」，带内容哈希）→ 身份库一个事务写数据 →
+/// 成功后把那一行改成「已应用」。
+///
+/// 这样不会有「审计记了成功、数据没写」；占位之后挂掉的，用同一份内容重放会接着写完。
+/// 占位带内容哈希，并发的第二个进程在这里排队，轮到时看得到它：内容不同就冲突（退出码 3），
+/// 不会出现两个都报成功、审计和数据对不上。
+///
+/// 签发是例外，不能照这条「接着写完」走：数据上次其实落了，再写一次会撞编号、审计被记成「被拒绝」。
+/// 所以 apply 且文档里有签发操作时，先查审计（[`key_create_replay`]），占位之前就把重放和补完认出来。
+pub(super) async fn apply_keys(
+    registry: &SqlitePool,
+    keys: &SqlitePool,
+    doc: &ChangeDoc,
+    display: DisplayColumns,
+) -> Result<Report, sqlx::Error> {
+    ensure_audit(registry).await?;
+    let hash = payload_hash(doc);
+    let category = category_of(doc).unwrap_or_else(|_| "config".into());
+    let result = result_of(doc).unwrap_or("applied");
+    let issuing = doc.ops.iter().any(is_key_create);
+
+    let mut conn = registry.acquire().await?;
+
+    // 签发不可重放：在读库校验之前、占位之前，先看审计表里这个变更号的那一行。
+    if issuing {
+        if let Some(report) = key_create_replay(&mut conn, keys, doc, &hash, &category).await? {
+            return Ok(report);
+        }
+    }
+
+    let (mut report, issued) = plan_keys(keys, doc, display, issuing).await?;
+    report.mode = "apply".into();
+    if !report.ok {
+        // 被拒绝的变更没有落到数据上，所以没有改前改后
+        Audit::new(doc, &hash, &category, "[]", "rejected")
+            .insert(&mut conn, true)
+            .await?;
+        report.exit_code = EXIT_INVALID;
+        return Ok(report);
+    }
+
+    // 占位。就在这个连接上开事务：登记库的连接池只有一个连接，另开一个会自己等自己。
+    let placeholder = Audit::new(doc, &hash, &category, "[]", RESULT_PENDING);
+    let mut claim = sqlx::Connection::begin(&mut *conn).await?;
+    match claim_change_id(&mut claim, &placeholder).await? {
+        None => claim.commit().await?,
+        Some((previous_hash, previous_result)) => {
+            // 能接着写的三种：上次被拒绝、上次失败、同一份内容上次没写完
+            let resumable = matches!(previous_result.as_str(), "rejected" | "failed")
+                || (previous_result == RESULT_PENDING && previous_hash == hash);
+            if !resumable {
+                claim.rollback().await?;
+                report.ok = previous_result == "applied" && previous_hash == hash;
+                report.replayed = report.ok;
+                report.mode = if report.ok {
+                    "replay".into()
+                } else {
+                    "apply".into()
+                };
+                report.exit_code = if report.ok { EXIT_OK } else { EXIT_CONFLICT };
+                report.errors = if report.ok {
+                    Vec::new()
+                } else {
+                    vec![format!(
+                        "change_id 已用于另一份变更内容，或同一变更号的上一次还没写完：{}（换一个 change_id 再提交）",
+                        doc.change_id
+                    )]
+                };
+                return Ok(report);
+            }
+            placeholder.overwrite(&mut claim).await?;
+            claim.commit().await?;
+        }
+    }
+
+    match write_keys(keys, doc, display, &issued).await {
+        KeysWrite::Ok => {}
+        KeysWrite::Rejected(message) => {
+            // 只有并发才会走到：另一个进程刚把同一份变更签完（或签完数据、还没记审计就挂了）。
+            // 数据在库里，不能把审计改写成「被拒绝」——按重放或补完处理，同样不给明文。
+            if issuing {
+                if let Some(settled) =
+                    key_create_settled(&mut conn, keys, doc, &hash, &category).await?
+                {
+                    return Ok(settled);
+                }
+            }
+            report.errors.push(message);
+            report.ok = false;
+            report.exit_code = EXIT_INVALID;
+            Audit::new(doc, &hash, &category, "[]", "rejected")
+                .overwrite(&mut conn)
+                .await?;
+            return Ok(report);
+        }
+        KeysWrite::Io(error) => {
+            // 数据没写成功：把占位那一行如实记成失败，不留一个悬着的「未完成」
+            let _ = Audit::new(doc, &hash, &category, "[]", "failed")
+                .overwrite(&mut conn)
+                .await;
+            return Err(error);
+        }
+    }
+
+    let changes_json =
+        serde_json::to_string(&key_changes(&report.changes)).unwrap_or_else(|_| "[]".into());
+    Audit::new(doc, &hash, &category, &changes_json, result)
+        .overwrite(&mut conn)
+        .await?;
+    // 明文只在这第一次成功应用时交出去：数据与审计此刻都对得上。预览、重放、补完、被拒绝
+    // 的路径都走不到这里，报告里也就没有明文。
+    for (change, draft) in report.changes.iter_mut().zip(issued) {
+        if let Some(draft) = draft {
+            change.secret = draft.sealed.map(|sealed| sealed.secret);
+        }
+    }
+    report.ok = true;
+    report.exit_code = EXIT_OK;
+    Ok(report)
+}

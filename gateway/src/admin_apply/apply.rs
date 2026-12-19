@@ -1,0 +1,528 @@
+//! admin_apply · 事务落库：按操作写登记库与身份库；密钥签发复用 keys 模块准备好的材料。
+
+use super::*;
+
+/// 事务里写一条操作。`issued` 是签发操作定下来的材料（编号、哈希、明文）——只有 apply 才有，
+/// 其它操作不看它。
+pub(super) async fn apply_op(
+    conn: &mut sqlx::SqliteConnection,
+    op: &Op,
+    display: DisplayColumns,
+    issued: Option<&KeyDraft>,
+    actor: &str,
+) -> Result<(), sqlx::Error> {
+    match op {
+        Op::ProviderUpsert {
+            id,
+            name,
+            credential_ref,
+            enabled,
+            logo,
+            logo_color,
+            provider_type,
+            website,
+            api_key_url,
+            sort_order,
+        } => {
+            sqlx::query(PROVIDER_UPSERT_SQL)
+                .bind(id)
+                .bind(name)
+                .bind(credential_ref)
+                .bind(if *enabled { 1_i64 } else { 0 })
+                .execute(&mut *conn)
+                .await?;
+            // 展示列跟在整行 upsert 后面写。库没有这两列就不写——想写而没地方存的，校验阶段已经拦下。
+            if display.provider {
+                sqlx::query(PROVIDER_DISPLAY_UPDATE_SQL)
+                    .bind(id)
+                    .bind(logo.as_deref())
+                    .bind(logo_color.as_deref())
+                    .execute(&mut *conn)
+                    .await?;
+            }
+            // 目录列（M2.1）同理：缺列不写，想写就被校验拦下。
+            if display.provider_catalog {
+                sqlx::query(PROVIDER_CATALOG_UPDATE_SQL)
+                    .bind(id)
+                    .bind(provider_type.as_deref())
+                    .bind(website.as_deref())
+                    .bind(api_key_url.as_deref())
+                    .bind(sort_order)
+                    .execute(&mut *conn)
+                    .await?;
+            }
+        }
+        Op::ProviderSetSecret { id, secret } => {
+            let keys = crate::secret_box::SecretBox::from_env()
+                .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+            let ciphertext = keys
+                .seal(secret)
+                .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+            sqlx::query(PROVIDER_SECRET_UPDATE_SQL)
+                .bind(id)
+                .bind(ciphertext)
+                .bind(crate::secret_box::fingerprint(secret))
+                .bind(crate::secret_box::hint(secret))
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::ProviderDisable { id } => {
+            sqlx::query("UPDATE providers SET enabled = 0 WHERE id = ?1")
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::EndpointUpsert {
+            id,
+            provider_id,
+            model_name,
+            native_format,
+            upstream_model,
+            base_url,
+            model_kind,
+            priority,
+            enabled,
+            model_version,
+            context_window,
+            max_output_tokens,
+            input_modalities,
+            effort_levels,
+            effort_default,
+        } => {
+            sqlx::query(ENDPOINT_UPSERT_SQL)
+                .bind(id)
+                .bind(provider_id)
+                .bind(model_name)
+                .bind(native_format)
+                .bind(upstream_model)
+                .bind(base_url)
+                .bind(model_kind)
+                .bind(priority)
+                .bind(if *enabled { 1_i64 } else { 0 })
+                .bind(model_version)
+                .bind(context_window)
+                .bind(max_output_tokens)
+                .execute(&mut *conn)
+                .await?;
+            if display.endpoint {
+                sqlx::query(ENDPOINT_DISPLAY_UPDATE_SQL)
+                    .bind(id)
+                    .bind(input_modalities.as_deref().map(json_text))
+                    .bind(effort_levels.as_deref().map(json_text))
+                    .bind(effort_default.as_deref())
+                    .execute(&mut *conn)
+                    .await?;
+            }
+        }
+        Op::EndpointDisable { id } => {
+            sqlx::query("UPDATE endpoints SET enabled = 0 WHERE id = ?1")
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::OrgUpsert {
+            id,
+            tenant_id,
+            kind,
+            enabled,
+            name,
+            cost_center,
+            contact_name,
+            contact_email,
+        } => {
+            let done = sqlx::query(ORG_UPSERT_SQL)
+                .bind(id)
+                .bind(tenant_id)
+                .bind(kind)
+                .bind(if *enabled { 1_i64 } else { 0 })
+                .execute(&mut *conn)
+                .await?;
+            // 一行都没动：编号已存在，而类型或租户和要写的不一样
+            if done.rows_affected() == 0 {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}组织类型或所属租户与库里不一致：{id}（建好后不可修改）"
+                )));
+            }
+            // 展示名列同样「库里才有」；想写而没有的，校验阶段已经拦下。
+            if display.org_name {
+                sqlx::query(ORG_DISPLAY_UPDATE_SQL)
+                    .bind(id)
+                    .bind(name.as_deref())
+                    .execute(&mut *conn)
+                    .await?;
+            }
+            if display.org_cost_center {
+                sqlx::query(ORG_COST_CENTER_UPDATE_SQL)
+                    .bind(id)
+                    .bind(cost_center.as_deref())
+                    .execute(&mut *conn)
+                    .await?;
+            }
+            if display.org_contact {
+                sqlx::query(ORG_CONTACT_UPDATE_SQL)
+                    .bind(id)
+                    .bind(contact_name.as_deref())
+                    .bind(contact_email.as_deref())
+                    .execute(&mut *conn)
+                    .await?;
+            }
+        }
+        Op::OrgDisable { id } => {
+            sqlx::query(ORG_DISABLE_SQL)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::SubjectUpsert {
+            id,
+            tenant_id,
+            kind,
+            org_id,
+            enabled,
+            name,
+        } => {
+            // 先读后写：一条写入语句分不清「插入」和「更新」，而「组织必须启用」只对新建生效。
+            let before = existing_subject(&mut *conn, id, display).await?;
+            if let Some(before) = &before {
+                if before.kind != *kind {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "{REJECTED_PREFIX}主体类型建好后不可修改：{id}"
+                    )));
+                }
+                if before.tenant_id != *tenant_id {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "{REJECTED_PREFIX}主体所属租户建好后不可修改：{id}"
+                    )));
+                }
+                if before.org_id != *org_id {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "{REJECTED_PREFIX}主体所属组织建好后不可改：{id}（要换组织只能新建主体）"
+                    )));
+                }
+            }
+            // 预览之后、写入之前，组织可能被停用、改租户或删掉：事务里重读一遍
+            let org = org_tenant_and_enabled(&mut *conn, org_id).await?;
+            if let Some(error) = org_rule_errors(org, org_id, tenant_id, before.is_none()).first() {
+                return Err(sqlx::Error::Protocol(format!("{REJECTED_PREFIX}{error}")));
+            }
+            let done = sqlx::query(SUBJECT_UPSERT_SQL)
+                .bind(id)
+                .bind(tenant_id)
+                .bind(kind)
+                .bind(org_id)
+                .bind(if *enabled { 1_i64 } else { 0 })
+                .execute(&mut *conn)
+                .await?;
+            // 一行都没动：编号已存在，而租户、类型或所属组织和要写的不一样（并发写入时的最后一道关）
+            if done.rows_affected() == 0 {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}主体的租户、类型或所属组织与库里不一致：{id}（建好后不可修改）"
+                )));
+            }
+            // 展示名列同样「库里才有」；想写而没有的，校验阶段已经拦下。
+            if display.subject_name {
+                sqlx::query(SUBJECT_DISPLAY_UPDATE_SQL)
+                    .bind(id)
+                    .bind(name.as_deref())
+                    .execute(&mut *conn)
+                    .await?;
+            }
+        }
+        Op::SubjectDisable { id } => {
+            let before = existing_subject(&mut *conn, id, display).await?;
+            if before.is_none() {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}主体不存在：{id}"
+                )));
+            }
+            sqlx::query(SUBJECT_DISABLE_SQL)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::DictionaryUpsert {
+            kind,
+            id,
+            tenant_id,
+            enabled,
+            name,
+        } => {
+            let done = sqlx::query(DICTIONARY_UPSERT_SQL)
+                .bind(kind)
+                .bind(id)
+                .bind(tenant_id)
+                .bind(name.as_deref())
+                .bind(if *enabled { 1_i64 } else { 0 })
+                .execute(&mut *conn)
+                .await?;
+            // 一行都没动：编号已存在，而租户和要写的不一样（并发写入时的最后一道关）
+            if done.rows_affected() == 0 {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}字典条目所属租户与库里不一致：{kind}/{id}（建好后不可修改）"
+                )));
+            }
+        }
+        Op::DictionaryDisable { kind, id } => {
+            sqlx::query(DICTIONARY_DISABLE_SQL)
+                .bind(kind)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::KeyCreate { subject_id, .. } => {
+            // 签发材料（编号、明文、哈希）在算差异时就定下了；这里只是事务里的重读与写入。
+            let Some((draft, sealed)) =
+                issued.and_then(|draft| Some((draft, draft.sealed.as_ref()?)))
+            else {
+                return Err(sqlx::Error::Protocol(
+                    "key.create 没有签发材料：apply 才生成明文，预览不写库".into(),
+                ));
+            };
+            // 预览之后、写入之前，主体可能被停用或删掉、编号可能被占：事务里重读一遍
+            let (errors, subject) =
+                check_key_issue(&mut *conn, draft, display.key, display.dictionary).await?;
+            if let Some(error) = errors.first() {
+                return Err(sqlx::Error::Protocol(format!("{REJECTED_PREFIX}{error}")));
+            }
+            // 明文的租户前缀是按预览时读到的租户拼的：主体换了租户就对不上，拒掉
+            if subject
+                .as_ref()
+                .is_some_and(|subject| subject.tenant_id != sealed.tenant_id)
+            {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}主体的租户在预览之后变了：{subject_id}（重新预览再来）"
+                )));
+            }
+            if !insert_key(conn, sealed, draft, display.key).await? {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}密钥编号已存在：{}（密钥不支持按修改处理）",
+                    draft.id
+                )));
+            }
+        }
+        Op::KeyRevoke { id } => {
+            // 先读后写：不存在就按被拒绝处理，一行都不动。已吊销的照常 UPDATE，实际没有变化。
+            if existing_key(&mut *conn, id.as_str(), display.key)
+                .await?
+                .is_none()
+            {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}密钥不存在：{id}"
+                )));
+            }
+            sqlx::query(KEY_DISABLE_SQL)
+                .bind(id.as_str())
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::SettingUpsert { key, value } => {
+            let Some(normalized) = normalize_setting_value(key, value) else {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}设置值不合法：{key} = {value}"
+                )));
+            };
+            sqlx::query(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(key)
+            .bind(normalized)
+            .execute(&mut *conn)
+            .await?;
+        }
+        Op::KeySetAllowedModels { id, allowed_models } => {
+            if existing_key(&mut *conn, id.as_str(), display.key)
+                .await?
+                .is_none()
+            {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}密钥不存在：{id}"
+                )));
+            }
+            let value = if allowed_models.is_empty() {
+                None
+            } else {
+                Some(json_text(allowed_models))
+            };
+            sqlx::query(KEY_SET_ALLOWED_MODELS_SQL)
+                .bind(value)
+                .bind(id.as_str())
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::ModelGroupUpsert {
+            id,
+            display_name,
+            description,
+            published,
+            default_context_window,
+            default_max_output_tokens,
+            sort_strategy,
+            sort_order,
+            visibility_mode,
+            visible_orgs,
+        } => {
+            sqlx::query(MODEL_GROUP_UPSERT_SQL)
+                .bind(id)
+                .bind(display_name.as_deref())
+                .bind(description.as_deref())
+                .bind(if *published { 1_i64 } else { 0 })
+                .bind(*default_context_window)
+                .bind(*default_max_output_tokens)
+                .bind(sort_strategy)
+                .bind(*sort_order)
+                .execute(&mut *conn)
+                .await?;
+            sqlx::query("DELETE FROM model_group_visibility WHERE model_group_id = ?1")
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+            if visibility_mode == "selected" {
+                let mut seen: Vec<&String> = visible_orgs.iter().collect();
+                seen.sort();
+                seen.dedup();
+                for org_id in seen {
+                    sqlx::query(
+                        "INSERT OR IGNORE INTO model_group_visibility (model_group_id, org_id) VALUES (?1, ?2)",
+                    )
+                    .bind(id)
+                    .bind(org_id)
+                    .execute(&mut *conn)
+                    .await?;
+                }
+            }
+        }
+        Op::QuotaUpsert {
+            scope_kind,
+            scope_id,
+            period,
+            max_amount_micros,
+            max_tokens,
+            max_requests,
+            rpm,
+            tpm,
+            concurrency,
+            limit_mode,
+            overage_action,
+            reason,
+        } => {
+            sqlx::query(QUOTA_UPSERT_SQL)
+                .bind(scope_kind)
+                .bind(scope_id)
+                .bind(period)
+                .bind(*max_amount_micros)
+                .bind(*max_tokens)
+                .bind(*max_requests)
+                .bind(*rpm)
+                .bind(*tpm)
+                .bind(*concurrency)
+                .bind(limit_mode)
+                .bind(overage_action)
+                .bind(reason.as_deref().unwrap_or(""))
+                .bind(actor)
+                .bind(crate::time::rfc3339_now())
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::QuotaRemove {
+            scope_kind,
+            scope_id,
+        } => {
+            sqlx::query(QUOTA_REMOVE_SQL)
+                .bind(scope_kind)
+                .bind(scope_id)
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::KeySetExpiry { id, expires_at } => {
+            // 事务里重读：预览之后密钥可能被别的写入删掉 / 改走。不存在按被拒绝处理。
+            if existing_key(&mut *conn, id.as_str(), display.key)
+                .await?
+                .is_none()
+            {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}密钥不存在：{id}"
+                )));
+            }
+            let Some(secs) = crate::time::unix_from_rfc3339(expires_at) else {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}到期时间不合法：{expires_at}"
+                )));
+            };
+            let normalized = crate::time::rfc3339_from_unix(secs.max(0) as u64);
+            sqlx::query(KEY_SET_EXPIRY_SQL)
+                .bind(normalized)
+                .bind(id.as_str())
+                .execute(&mut *conn)
+                .await?;
+        }
+    }
+    Ok(())
+}
+pub(super) async fn apply(pool: &SqlitePool, doc: &ChangeDoc) -> Result<Report, sqlx::Error> {
+    ensure_audit(pool).await?;
+    let hash = payload_hash(doc);
+    // 分类与结果在入口已经校验过；这里再算一次，是为了测试直接调用时也有值。
+    let category = category_of(doc).unwrap_or_else(|_| "config".into());
+    let result = result_of(doc).unwrap_or("applied");
+
+    let display = DisplayColumns::detect(pool).await;
+    let (mut report, _) = plan_with(pool, doc, display, false).await?;
+    report.mode = "apply".into();
+    if !report.ok {
+        // 被拒绝的变更没有落到数据上，所以没有改前改后
+        let mut conn = pool.acquire().await?;
+        Audit::new(doc, &hash, &category, "[]", "rejected")
+            .insert(&mut conn, true)
+            .await?;
+        report.exit_code = EXIT_INVALID;
+        report.reload_required = false;
+        return Ok(report);
+    }
+
+    let changes_json =
+        serde_json::to_string(&key_changes(&report.changes)).unwrap_or_else(|_| "[]".into());
+    let audit = Audit::new(doc, &hash, &category, &changes_json, result);
+
+    let mut tx = pool.begin().await?;
+    match claim_change_id(&mut tx, &audit).await? {
+        None => {}
+        Some((previous_hash, previous_result)) => {
+            if previous_result == "applied" {
+                // 内容一致 = 幂等重放；不一致 = 409。两种都不写库，直接回滚。
+                tx.rollback().await?;
+                report.ok = previous_hash == hash;
+                report.replayed = report.ok;
+                report.mode = if report.ok {
+                    "replay".into()
+                } else {
+                    "apply".into()
+                };
+                report.exit_code = if report.ok { EXIT_OK } else { EXIT_CONFLICT };
+                report.reload_required = report.ok;
+                report.errors = if report.ok {
+                    Vec::new()
+                } else {
+                    vec![format!(
+                        "change_id 已用于另一份变更内容：{}（换一个 change_id 再提交）",
+                        doc.change_id
+                    )]
+                };
+                return Ok(report);
+            }
+            // 上次被拒绝的是同一个 id：同一条事务里改写审计行，接着写这次的 ops。
+            audit.overwrite(&mut tx).await?;
+        }
+    }
+
+    for op in &doc.ops {
+        apply_op(&mut tx, op, display, None, &doc.actor).await?;
+    }
+    tx.commit().await?;
+
+    report.ok = true;
+    report.exit_code = EXIT_OK;
+    // reload_required 由 plan_with 按实际差异算好，这里不再按「有没有操作」覆盖：
+    // 只记审计的行（例如重载）和只改展示用列的变更，都不动网关的快照。
+    Ok(report)
+}

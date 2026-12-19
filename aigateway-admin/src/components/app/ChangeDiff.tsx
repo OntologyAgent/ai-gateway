@@ -1,0 +1,379 @@
+import { cn } from "@/lib/utils";
+import { utcStamp } from "@/lib/time";
+import { changedFields, fieldLabel, formatValue, opLabels } from "@/components/app/changeFormat";
+import type { ChangeImpactInfo, ChangeRow } from "@/lib/changes";
+
+/** M2.8 / M8.2 的影响面：模型组、组织、密钥数量。
+ *
+ * 模型组来自变更本身（接入方的改动会落到它名下每一个接入点上）；组织与密钥来自近 N 天的用量——
+ * 密钥和模型在配置上没有绑定关系，只能看谁实际调过这些模型。
+ * 算不出来（用量库没接或读不了）时整块变成警示：算不出谁会受影响，这份变更不能确认。
+ */
+/** 影响面算不出来时的原因与怎么办。按模型估、按组织数两条路共用。 */
+const UNAVAILABLE_WHY: Record<string, string> = {
+  usage_db_not_configured: "管理面没有接用量库",
+  usage_db_unreadable: "用量库读不了",
+  registry_unreadable: "登记库读不了，补不全接入方名下的模型",
+  keys_store_not_configured: "管理面没有接身份库",
+  keys_store_unreadable: "身份库读不了",
+};
+const UNAVAILABLE_ADVICE: Record<string, string> = {
+  usage_db_not_configured: "要先把管理面的 GATEWAY_USAGE_SQLITE_PATH 指向网关落库的用量库。",
+  usage_db_unreadable: "查看用量库是否还在、能不能读。",
+  registry_unreadable: "查看登记库是否还在、管理面能不能读。",
+  keys_store_not_configured: "要先把管理面的 GATEWAY_KEYS_SQLITE_PATH 指向网关用的身份库。",
+  keys_store_unreadable: "查看身份库是否还在、能不能读。",
+};
+
+export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact?: ChangeImpactInfo }) {
+  // 动的是密钥（身份库）：要动的是哪一把已经确定，一律算得出来；用量只是提醒，算不出来也允许确认
+  if (impact && impact.available && impact.key_ops !== undefined) {
+    const onlyCreating = changes.length > 0 && changes.every((change) => change.op === "key.create");
+    const creating = changes.some((change) => change.op === "key.create");
+    const settingExpiry = changes.some((change) => change.op === "key.set_expiry");
+    const rotating = creating && settingExpiry;
+    const revokingLive = impact.key_ops.some((item) => item.op === "key.revoke" && item.enabled_before !== false);
+    return (
+      <div className="space-y-1.5 rounded-ctl border border-border bg-white/60 px-3 py-2.5 text-[length:var(--text-table)] leading-relaxed text-ink-2">
+        {impact.key_ops.map((item) => {
+          const change = changes.find((row) => row.op === item.op && row.id === item.id);
+          const expiry = (change?.after as Record<string, unknown> | null | undefined)?.expires_at;
+          return (
+            <div key={item.op + item.id}>
+              {item.op === "key.create" ? (
+                <>
+                  <span className="text-faint">在主体 </span>
+                  <b className="font-mono font-medium">{item.subject_id}</b>
+                  <span className="text-faint"> 下签发一把密钥</span>
+                </>
+              ) : item.op === "key.set_expiry" ? (
+                <>
+                  <span className="text-faint">把密钥 </span>
+                  <b className="font-mono font-medium">{item.key_prefix ? item.key_prefix + "…" : item.id}</b>
+                  {item.subject_id ? (
+                    <>
+                      <span className="text-faint">（主体 </span>
+                      <b className="font-mono font-medium">{item.subject_id}</b>
+                      <span className="text-faint">）</span>
+                    </>
+                  ) : null}
+                  <span className="text-faint"> 的到期时间改为 </span>
+                  <b className="font-medium">
+                    {typeof expiry === "string" ? utcStamp(expiry) : "宽限截止"}
+                  </b>
+                </>
+              ) : (
+                <>
+                  <span className="text-faint">吊销密钥 </span>
+                  <b className="font-mono font-medium">{item.key_prefix ? item.key_prefix + "…" : item.id}</b>
+                  <span className="text-faint">（主体 </span>
+                  <b className="font-mono font-medium">{item.subject_id}</b>
+                  <span className="text-faint">）</span>
+                </>
+              )}
+            </div>
+          );
+        })}
+        {impact.organizations.length > 0 ? (
+          <div>
+            <span className="text-faint">所属组织 </span>
+            {impact.organizations.map((org, index) => (
+              <span key={org.org_id}>
+                {index > 0 ? "、" : ""}
+                <b className="font-mono font-medium">{org.org_id}</b>
+              </span>
+            ))}
+          </div>
+        ) : null}
+        {onlyCreating ? null : impact.calls === null ? (
+          <div>
+            <span className="text-warn">近 {impact.window_days} 天的调用数算不出来（没接用量库或读不了），只是少一个参考</span>
+          </div>
+        ) : (
+          <div>
+            <span className="text-faint">近 {impact.window_days} 天调用 </span>
+            <b className="font-semibold tabular-nums">{impact.calls}</b>
+            <span className="text-faint"> 次</span>
+          </div>
+        )}
+        <p className="text-[length:var(--text-caption)] text-faint">
+          {onlyCreating
+            ? "签发后立刻可用，不需要重载。明文只在签发成功时显示这一次。"
+            : rotating
+              ? "轮换：新密钥立刻可用，明文只在成功后显示这一次；旧密钥在宽限期结束前仍可用，到点自动认证失败，不需要重载。"
+              : settingExpiry
+                ? "改到期后立即生效，不需要重载；到这一刻这把密钥自动认证失败。"
+                : revokingLive
+                  ? "吊销后这把密钥立即认证失败，不需要重载。吊销不可逆，要恢复只能重新签发。"
+                  : "这把密钥已经是吊销状态，这次不产生变化。"}
+        </p>
+      </div>
+    );
+  }
+
+  // 归属字典变更：不涉及模型组与密钥，确认后立即生效
+  if (
+    impact &&
+    impact.available &&
+    changes.length > 0 &&
+    changes.every((change) => change.op.startsWith("dictionary."))
+  ) {
+    return (
+      <div className="space-y-1.5 rounded-ctl border border-border bg-white/60 px-3 py-2.5 text-[length:var(--text-table)] leading-relaxed text-ink-2">
+        <div>
+          <span className="text-faint">归属字典条目 </span>
+          <b className="font-semibold tabular-nums">{changes.length}</b>
+          <span className="text-faint"> 条改动：不涉及模型组与密钥，确认后立即生效，不需要重载网关。</span>
+        </div>
+        <p className="text-[length:var(--text-caption)] text-faint">停用条目只影响后续新签发密钥的默认项目引用校验，已签发密钥照常可用。</p>
+      </div>
+    );
+  }
+
+  // 价格表变更：只影响成本计算，不涉及模型组与路由选路，确认后立即生效
+  if (
+    impact &&
+    impact.available &&
+    changes.length > 0 &&
+    changes.every((change) => change.op.startsWith("price.") || change.op.startsWith("price_rule."))
+  ) {
+    const onlyRules = changes.every((change) => change.op.startsWith("price_rule."));
+    const onlyPrices = changes.every((change) => change.op.startsWith("price."));
+    return (
+      <div className="space-y-1.5 rounded-ctl border border-border bg-white/60 px-3 py-2.5 text-[length:var(--text-table)] leading-relaxed text-ink-2">
+        <div>
+          <span className="text-faint">{onlyRules ? "规则集条目 " : onlyPrices ? "价格表条目 " : "价格 / 规则条目 "}</span>
+          <b className="font-semibold tabular-nums">{changes.length}</b>
+          <span className="text-faint"> 条改动：只影响成本计算，不涉及模型组与路由选路，不需要重载网关。</span>
+        </div>
+        <p className="text-[length:var(--text-caption)] text-faint">{onlyRules ? "改规则即发布新版本，旧版本保留；类型化原语、条件与 CEL 校验及生效期不重叠由管理面完成。" : "改价即发布新版本，旧版本保留；生效期不重叠由管理面校验。"}</p>
+      </div>
+    );
+  }
+
+  // 动的是主体（身份库）：名下密钥是实打实挂着的，数量是数出来的，不按模型从用量里估
+  if (impact && impact.available && impact.subject_keys !== undefined) {
+    const disabling = changes.some((change) => change.op === "subject.disable");
+    // 恢复：主体原本是停用的，这次把它启用回来。只改展示名的编辑不算——改前改后都是停用
+    const restoring = changes.some(
+      (change) => change.op === "subject.upsert" && change.before?.enabled === false && change.after?.enabled === true
+    );
+    return (
+      <div className="space-y-1.5 rounded-ctl border border-border bg-white/60 px-3 py-2.5 text-[length:var(--text-table)] leading-relaxed text-ink-2">
+        {impact.subject_keys.map((item) => (
+          <div key={item.subject_id}>
+            <span className="text-faint">主体 </span>
+            <b className="font-mono font-medium">{item.subject_id}</b>
+            <span className="text-faint"> 名下 </span>
+            <b className="font-semibold tabular-nums">{item.keys}</b>
+            <span className="text-faint"> 把密钥（</span>
+            <b className="font-semibold tabular-nums">{item.enabled_keys}</b>
+            <span className="text-faint"> 把启用中）</span>
+          </div>
+        ))}
+        <p className="text-[length:var(--text-caption)] text-faint">
+          {disabling
+            ? "停用后这些密钥立即认证失败，不需要重载。"
+            : restoring
+              ? "恢复后其中启用中的密钥立即恢复认证，不需要重载。"
+              : "主体的改动不需要重载。"}
+        </p>
+      </div>
+    );
+  }
+
+  // 动的是组织（身份库）：主体和密钥在身份库里是实打实挂着的，数量是数出来的，不按模型从用量里估
+  if (impact && impact.available && impact.subjects !== undefined) {
+    const orgs = impact.organizations.map((org) => org.org_id);
+    return (
+      <div className="space-y-1.5 rounded-ctl border border-border bg-white/60 px-3 py-2.5 text-[length:var(--text-table)] leading-relaxed text-ink-2">
+        <div>
+          <span className="text-faint">影响组织 </span>
+          {orgs.map((org, index) => (
+            <span key={org}>
+              {index > 0 ? "、" : ""}
+              <b className="font-mono font-medium">{org}</b>
+            </span>
+          ))}
+          <span className="text-faint">：</span>
+          <b className="font-semibold tabular-nums">{impact.subjects}</b>
+          <span className="text-faint"> 个主体、</span>
+          <b className="font-semibold tabular-nums">{impact.keys}</b>
+          <span className="text-faint"> 把密钥（其中 </span>
+          <b className="font-semibold tabular-nums">{impact.enabled_keys ?? 0}</b>
+          <span className="text-faint"> 把启用中）</span>
+        </div>
+        <div>
+          {impact.calls === null ? (
+            <span className="text-warn">用量未接入，未计入</span>
+          ) : (
+            <>
+              <span className="text-faint">近 {impact.window_days} 天调用 </span>
+              <b className="font-semibold tabular-nums">{impact.calls}</b>
+              <span className="text-faint"> 次</span>
+            </>
+          )}
+        </div>
+        <p className="text-[length:var(--text-caption)] text-faint">
+          {changes.some((change) => change.op === "org.disable")
+            ? "停用后这些密钥立即认证失败，不需要重载。"
+            : "组织的改动不需要重载。"}
+        </p>
+      </div>
+    );
+  }
+
+  // 每个模型组各自动了几个接入点（新增 / 修改 / 停用）
+  const tallyOf = new Map<string, { added: number; edited: number; disabled: number }>();
+  for (const change of changes) {
+    const model = (change.after?.model_name ?? change.before?.model_name) as string | undefined;
+    if (!model) continue;
+    const tally = tallyOf.get(model) ?? { added: 0, edited: 0, disabled: 0 };
+    if (change.after === null) tally.disabled += 1;
+    else if (change.before === null) tally.added += 1;
+    else tally.edited += 1;
+    tallyOf.set(model, tally);
+  }
+  const actionsOf = (model: string) => {
+    const tally = tallyOf.get(model);
+    if (!tally) return "";
+    const parts = [
+      tally.added ? "新增 " + tally.added : "",
+      tally.edited ? "修改 " + tally.edited : "",
+      tally.disabled ? "停用 " + tally.disabled : "",
+    ].filter(Boolean);
+    return parts.length ? "（" + parts.join(" / ") + "）" : "";
+  };
+
+  if (!impact || !impact.available) {
+    // 管理面没给出影响面时没有原因可查，按「没接用量库」给建议
+    const reason = impact?.reason ?? "usage_db_not_configured";
+    const why = !impact ? "管理面没有给出影响面" : (UNAVAILABLE_WHY[reason] ?? "管理面没有接用量库");
+    const advice = UNAVAILABLE_ADVICE[reason] ?? "查看用量库是否还在、能不能读。";
+    return (
+      <div className="rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2 text-[length:var(--text-section-title)] leading-relaxed text-warn">
+        影响面算不出来（{why}）。算不出谁会受影响，这份变更不能确认。{advice}
+      </div>
+    );
+  }
+
+  const days = impact.window_days;
+  const models = impact.model_groups;
+  const orgKind = (kind: string | null) => (kind === "external" ? "外部" : kind === "internal" ? "内部" : "");
+  return (
+    <div className="space-y-1.5 rounded-ctl border border-border bg-white/60 px-3 py-2.5 text-[length:var(--text-table)] leading-relaxed text-ink-2">
+      <div>
+        <span className="text-faint">影响客户端模型 </span>
+        <b className="font-semibold tabular-nums">{models.length}</b>
+        <span className="text-faint"> 个</span>
+        {models.length > 0 ? (
+          <>
+            <span className="text-faint">：</span>
+            {models.map((model, index) => (
+              <span key={model}>
+                {index > 0 ? "、" : ""}
+                <b className="font-mono font-medium">{model}</b>
+                <span className="text-faint">{actionsOf(model)}</span>
+              </span>
+            ))}
+          </>
+        ) : (
+          <span className="text-faint">（这份变更不涉及任何客户端模型，例如新建一个还没有接入点的接入方）</span>
+        )}
+      </div>
+      <div>
+        <span className="text-faint">组织 </span>
+        <b className="font-semibold tabular-nums">{impact.organizations.length}</b>
+        <span className="text-faint"> 个</span>
+        {models.length > 0 ? (
+          <>
+            <span className="text-faint">（近 {days} 天调过这些模型的）</span>
+            {impact.organizations.length === 0 ? (
+              <span className="text-warn">：近 {days} 天没有调用记录（不代表没人用）</span>
+            ) : (
+              <>
+                <span className="text-faint">：</span>
+                {impact.organizations.map((org, index) => (
+                  <span key={org.org_id}>
+                    {index > 0 ? "、" : ""}
+                    <b className="font-mono font-medium">{org.org_id}</b>
+                    <span className="text-faint">
+                      {orgKind(org.org_kind) ? "（" + orgKind(org.org_kind) + "，" : "（"}
+                      {org.keys} 把密钥，{org.calls} 次）
+                    </span>
+                  </span>
+                ))}
+              </>
+            )}
+          </>
+        ) : null}
+      </div>
+      <div>
+        <span className="text-faint">密钥 </span>
+        <b className="font-semibold tabular-nums">{impact.keys}</b>
+        <span className="text-faint"> 把</span>
+        {models.length > 0 ? <span className="text-faint">（近 {days} 天）</span> : null}
+      </div>
+      <p className="text-[length:var(--text-caption)] text-faint">
+        密钥和模型在配置上没有绑定关系，所以组织与密钥是按近 {days} 天实际调过这些模型的用量估的。
+      </p>
+    </div>
+  );
+}
+
+export function ChangeDiff({ changes }: { changes: ChangeRow[] }) {
+  if (changes.length === 0) {
+    return <p className="text-[length:var(--text-section-title)] text-muted-foreground">这份变更没有可展示的差异。</p>;
+  }
+
+  return (
+    <div className="space-y-2.5">
+      {changes.map((change) => {
+        const meta = opLabels[change.op] ?? { label: change.op, verb: "" };
+        const created = change.before === null && change.after !== null;
+        const removed = change.after === null;
+        const kind = removed ? "停用" : created ? "新增" : meta.verb || "修改";
+        const fields = changedFields(change.before, change.after, change.op);
+        return (
+          <div key={change.op + change.id} className="rounded-ctl border border-border bg-white/70 px-3.5 py-3">
+            <div className="mb-2 flex items-center gap-2">
+              <span
+                className={cn(
+                  "rounded-[7px] px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium",
+                  kind === "停用" || kind === "吊销" ? "bg-warn/12 text-warn" : created ? "bg-primary/10 text-primary" : "bg-foreground/6 text-ink-2",
+                )}
+              >
+                {kind}
+              </span>
+              <span className="text-[length:var(--text-table)] text-faint">{meta.label}</span>
+              <b className="font-mono text-[length:var(--text-section-title)] font-semibold">{change.id}</b>
+            </div>
+            {removed ? (
+              <p className="text-[length:var(--text-section-title)] text-muted-foreground">标记为停用（不删行，历史用量仍可回溯）。</p>
+            ) : (
+              <dl className="grid grid-cols-1 gap-1.5">
+                {fields.map((field) => (
+                  <div key={field} className="flex items-baseline gap-2 text-[length:var(--text-section-title)]">
+                    <dt className="w-[76px] shrink-0 text-faint">{fieldLabel(field, change.op)}</dt>
+                    {created ? (
+                      <dd className="font-mono text-[length:var(--text-mono)] text-ink-2">{formatValue(field, change.after?.[field], change.op)}</dd>
+                    ) : (
+                      <dd className="flex flex-wrap items-baseline gap-1.5 font-mono text-[length:var(--text-mono)]">
+                        <span className="text-faint line-through decoration-faint/60">
+                          {formatValue(field, change.before?.[field], change.op)}
+                        </span>
+                        <span className="text-faint">→</span>
+                        <span className="text-ink-2">{formatValue(field, change.after?.[field], change.op)}</span>
+                      </dd>
+                    )}
+                  </div>
+                ))}
+                {fields.length === 0 ? <p className="text-[length:var(--text-section-title)] text-muted-foreground">内容与库里一致，不会产生改动。</p> : null}
+              </dl>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}

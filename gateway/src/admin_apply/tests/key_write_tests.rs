@@ -1,0 +1,1278 @@
+use super::org_write_tests::{
+    audit_column, audit_rows, change, registry_pool, KEYS_DDL, SUBJECTS_DDL,
+};
+use super::*;
+
+/// 密钥表上签发用得到的可选列，建库脚本建全的形态。
+const ALL_KEY_COLUMNS: &[&str] = &[
+    "default_project_id",
+    "default_application_id",
+    "default_tool_id",
+    "expires_at",
+    "key_prefix",
+    "created_at",
+    "note",
+    "allowed_models",
+];
+/// 明文的固定开头：这组测试的主体都在租户 t1。
+const PLAIN_HEAD: &str = "agw-t1-";
+
+/// 身份库：密钥表除核心五列外，按参数补可选列。
+async fn keys_pool(columns: &[&str]) -> SqlitePool {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("memory sqlite");
+    for ddl in [
+            "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL)",
+            SUBJECTS_DDL,
+            KEYS_DDL,
+        ] {
+            sqlx::query(ddl).execute(&pool).await.unwrap();
+        }
+    for column in columns {
+        sqlx::query(&format!(
+            "ALTER TABLE virtual_keys ADD COLUMN {column} TEXT"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    pool
+}
+
+/// 种一对启用的组织与主体，租户 t1。
+async fn seed_pair(pool: &SqlitePool, org: &str, subject: &str) {
+    // 组织已在了就不重复种：同一组织下可以挂多个主体
+    sqlx::query(
+            "INSERT OR IGNORE INTO organizations (id, tenant_id, kind, enabled) VALUES (?1, 't1', 'internal', 1)",
+        )
+        .bind(org)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+            "INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES (?1, 't1', 'agent', ?2, 1)",
+        )
+        .bind(subject)
+        .bind(org)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+fn create(subject_id: &str) -> Op {
+    Op::KeyCreate {
+        subject_id: subject_id.into(),
+        id: None,
+        project_id: None,
+        application_id: None,
+        tool_id: None,
+        expires_at: None,
+        note: None,
+        allowed_models: None,
+    }
+}
+
+fn revoke(id: &str) -> Op {
+    Op::KeyRevoke { id: id.into() }
+}
+
+/// 报告里每一条带明文的改动，按顺序取出明文。单测里唯一一处 `expose()`：
+/// 明文只用来核对形状、哈希与「别处有没有它」，断言信息里不带它。
+fn plaintexts_of(report: &Report) -> Vec<String> {
+    report
+        .changes
+        .iter()
+        .filter_map(|change| change.secret.as_ref())
+        .map(|secret| secret.expose().to_string())
+        .collect()
+}
+
+fn no_plaintext(report: &Report) -> bool {
+    report.changes.iter().all(|change| change.secret.is_none())
+}
+
+async fn count_keys(pool: &SqlitePool) -> i64 {
+    sqlx::query("SELECT COUNT(*) AS n FROM virtual_keys")
+        .fetch_one(pool)
+        .await
+        .map(|row| row.get::<i64, _>("n"))
+        .unwrap_or(0)
+}
+
+/// 密钥行的核心列：(租户, 主体, 哈希, 启用)。
+async fn key_row_core(pool: &SqlitePool, id: &str) -> Option<(String, String, String, bool)> {
+    let row = sqlx::query(
+        "SELECT tenant_id, subject_id, key_hash, enabled FROM virtual_keys WHERE id = ?1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .unwrap()?;
+    Some((
+        row.get::<String, _>("tenant_id"),
+        row.get::<String, _>("subject_id"),
+        row.get::<String, _>("key_hash"),
+        row.get::<i64, _>("enabled") != 0,
+    ))
+}
+
+/// 密钥行某个文本列的值。只在建了这一列的库里用——没有这一列时 SQLite 会报错。
+async fn key_text(pool: &SqlitePool, id: &str, column: &str) -> Option<String> {
+    let sql = format!("SELECT {column} FROM virtual_keys WHERE id = ?1");
+    let row = sqlx::query(&sql)
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .unwrap()?;
+    row.get::<Option<String>, _>(column)
+}
+
+/// 签发落库：哈希对得上明文、前缀、创建时间、到期换算成协调世界时、默认项目、备注；
+/// 差异里没有哈希，审计里既没有明文也没有哈希。
+#[tokio::test]
+async fn issuing_lands_the_row_and_hands_out_the_plaintext_once() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(ALL_KEY_COLUMNS).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    assert_eq!(
+        display.key,
+        KeyColumns {
+            project: true,
+            application: true,
+            tool: true,
+            expires_at: true,
+            key_prefix: true,
+            created_at: true,
+            note: true,
+            allowed_models: true,
+        }
+    );
+    seed_pair(&keys, "org-fin", "svc-pay").await;
+
+    let issued = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_key_1",
+            vec![Op::KeyCreate {
+                subject_id: "svc-pay".into(),
+                id: None,
+                project_id: Some(" payment-gateway ".into()),
+                application_id: Some(" payment-ui ".into()),
+                tool_id: Some(" billing-bot ".into()),
+                expires_at: Some("2999-12-31T23:59:59+08:00".into()),
+                note: Some("支付服务".into()),
+                allowed_models: None,
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(issued.ok, "{:?}", issued.errors);
+    assert_eq!(issued.exit_code, EXIT_OK);
+    assert!(!issued.replayed);
+    assert!(!issued.reload_required, "身份库的改动不用重载");
+    assert!(issued.notes.is_none(), "第一次成功应用不带提示");
+    assert_eq!(issued.changes.len(), 1);
+    assert_eq!(issued.changes[0].op, "key.create");
+
+    // 明文的形状：agw-<租户编号>-<64 位小写十六进制>
+    let plains = plaintexts_of(&issued);
+    assert_eq!(plains.len(), 1, "签发成功恰好交出一份明文");
+    let plain = &plains[0];
+    assert!(plain.starts_with(PLAIN_HEAD), "明文应以租户前缀开头");
+    let random = &plain[PLAIN_HEAD.len()..];
+    assert_eq!(random.len(), KEY_RANDOM_HEX_CHARS);
+    assert!(
+        random
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "随机部分应是十六进制"
+    );
+
+    // 编号由变更号推出来：vk_ 加 12 位十六进制
+    let id = &issued.changes[0].id;
+    assert!(id.starts_with("vk_") && id.len() == 15, "编号形状不对");
+
+    // 落库
+    let (tenant, subject, hash, enabled) = key_row_core(&keys, id).await.unwrap();
+    assert_eq!(tenant, "t1", "租户取自主体");
+    assert_eq!(subject, "svc-pay");
+    assert!(enabled);
+    assert_eq!(
+        hash,
+        crate::identity::key_hash(plain.as_bytes()),
+        "库里的哈希必须对得上明文"
+    );
+    let prefix = format!("{PLAIN_HEAD}{}", &random[..KEY_PREFIX_RANDOM_CHARS]);
+    assert_eq!(
+        key_text(&keys, id, "key_prefix").await.as_deref(),
+        Some(prefix.as_str())
+    );
+    let created_at = key_text(&keys, id, "created_at").await.unwrap();
+    let created = crate::time::unix_from_rfc3339(&created_at).expect("创建时间是规范写法");
+    assert!((crate::time::unix_now() - created).abs() < 60);
+    // 23:59:59+08:00 就是当天的 15:59:59Z
+    assert_eq!(
+        key_text(&keys, id, "expires_at").await.as_deref(),
+        Some("2999-12-31T15:59:59Z")
+    );
+    assert_eq!(
+        key_text(&keys, id, "note").await.as_deref(),
+        Some("支付服务")
+    );
+    assert_eq!(
+        key_text(&keys, id, "default_project_id").await.as_deref(),
+        Some("payment-gateway"),
+        "项目编号 trim 后落库"
+    );
+    assert_eq!(
+        key_text(&keys, id, "default_application_id")
+            .await
+            .as_deref(),
+        Some("payment-ui"),
+        "应用编号 trim 后落库"
+    );
+    assert_eq!(
+        key_text(&keys, id, "default_tool_id").await.as_deref(),
+        Some("billing-bot"),
+        "工具编号 trim 后落库"
+    );
+
+    // 差异：改前为空，改后是非机密视图，没有哈希
+    assert!(issued.changes[0].before.is_none());
+    let after = issued.changes[0].after.as_ref().unwrap();
+    assert!(after.get("key_hash").is_none(), "差异里不得有哈希");
+    assert_eq!(after["id"], id.as_str());
+    assert_eq!(after["tenant_id"], "t1");
+    assert_eq!(after["enabled"], true);
+    assert_eq!(after["key_prefix"], prefix.as_str());
+    assert_eq!(after["expires_at"], "2999-12-31T15:59:59Z");
+    assert_eq!(after["created_at"], created_at.as_str());
+    assert_eq!(after["default_project_id"], "payment-gateway");
+    assert_eq!(after["default_application_id"], "payment-ui");
+    assert_eq!(after["default_tool_id"], "billing-bot");
+
+    // 审计：分类 key、已应用；没有明文也没有哈希
+    assert_eq!(audit_column(&registry, "c_key_1", "category").await, "key");
+    assert_eq!(
+        audit_column(&registry, "c_key_1", "result").await,
+        "applied"
+    );
+    for column in ["ops_json", "changes_json", "reason", "actor", "detail"] {
+        let text = audit_column(&registry, "c_key_1", column).await;
+        assert!(
+            !text.contains(plain.as_str()) && !text.contains(&hash),
+            "审计的 {column} 里不得有明文或哈希"
+        );
+    }
+    let diff = audit_column(&registry, "c_key_1", "changes_json").await;
+    assert!(
+        diff.contains("key.create") && diff.contains("支付服务"),
+        "{diff}"
+    );
+}
+
+#[test]
+fn key_values_are_shape_checked() {
+    let with =
+        |id: Option<&str>, project: Option<&str>, expires: Option<&str>, note: Option<&str>| {
+            Op::KeyCreate {
+                subject_id: "u-1".into(),
+                id: id.map(Into::into),
+                project_id: project.map(Into::into),
+                application_id: None,
+                tool_id: None,
+                expires_at: expires.map(Into::into),
+                note: note.map(Into::into),
+                allowed_models: None,
+            }
+        };
+    let errors = |op: &Op| validate_key(op).join("；");
+    assert!(errors(&create("u-1")).is_empty());
+    assert!(errors(&with(None, None, Some("2999-12-31T23:59:59+08:00"), None)).is_empty());
+    assert!(errors(&with(None, None, Some("2999-12-31T23:59:59Z"), None)).is_empty());
+    assert!(errors(&with(Some("vk_abc123def456"), None, None, None)).is_empty());
+    assert!(errors(&with(None, Some("a/b:c.d-e_f9"), None, None)).is_empty());
+    // 过去的时间、不带时区、坏形状分别被拒
+    assert!(errors(&with(None, None, Some("2000-01-01T00:00:00Z"), None)).contains("已经过去"));
+    assert!(errors(&with(None, None, Some("2999-12-31T23:59:59"), None)).contains("到期时间不合法"));
+    assert!(
+        errors(&with(None, None, Some("2999-12-31 23:59:59Z"), None)).contains("到期时间不合法")
+    );
+    assert!(
+        errors(&with(None, None, Some("2999-02-30T00:00:00Z"), None)).contains("到期时间不合法")
+    );
+    assert!(
+        errors(&with(None, None, Some("2999-12-31T23:59:59.000Z"), None))
+            .contains("到期时间不合法")
+    );
+    assert!(errors(&create("U 1")).contains("主体 id 非法"));
+    assert!(errors(&with(Some("VK 1"), None, None, None)).contains("密钥 id 非法"));
+    // 项目编号沿用用量归属的规则
+    assert!(errors(&with(None, Some("has space"), None, None)).contains("project_id 非法"));
+    let too_long = "p".repeat(65);
+    assert!(errors(&with(None, Some(too_long.as_str()), None, None)).contains("project_id 非法"));
+    assert!(errors(&with(None, Some(""), None, None)).contains("project_id 非法"));
+    let with_application = Op::KeyCreate {
+        subject_id: "u-1".into(),
+        id: None,
+        project_id: None,
+        application_id: Some("has space".into()),
+        tool_id: None,
+        expires_at: None,
+        note: None,
+        allowed_models: None,
+    };
+    assert!(errors(&with_application).contains("application_id 非法"));
+    let with_tool = Op::KeyCreate {
+        subject_id: "u-1".into(),
+        id: None,
+        project_id: None,
+        application_id: None,
+        tool_id: Some("has space".into()),
+        expires_at: None,
+        note: None,
+        allowed_models: None,
+    };
+    assert!(errors(&with_tool).contains("tool_id 非法"));
+    let too_long_note = "长".repeat(MAX_NOTE_CHARS + 1);
+    let fits = "长".repeat(MAX_NOTE_CHARS);
+    assert!(errors(&with(None, None, None, Some(too_long_note.as_str()))).contains("备注最长"));
+    assert!(errors(&with(None, None, None, Some(fits.as_str()))).is_empty());
+    assert!(errors(&with(None, None, None, Some("备注\n换行"))).contains("控制字符"));
+    assert!(
+        validate_key(&revoke("vk_1")).is_empty(),
+        "吊销没有自己的形状规则，编号在 validate_op 里查"
+    );
+    assert!(validate_op(&revoke("VK 1"), DisplayColumns::default())
+        .join("；")
+        .contains("id 非法"));
+}
+
+/// 主体不存在、已停用、组织已停用、组织不存在：分别被拒并指名，库里不留密钥，审计记被拒绝。
+#[tokio::test]
+async fn issuing_requires_an_enabled_subject_under_an_enabled_org() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(ALL_KEY_COLUMNS).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    seed_pair(&keys, "org-on", "u-on").await;
+    seed_pair(&keys, "org-on", "u-off").await;
+    seed_pair(&keys, "org-off", "u-under-off").await;
+    sqlx::query("UPDATE subjects SET enabled = 0 WHERE id = 'u-off'")
+        .execute(&keys)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE organizations SET enabled = 0 WHERE id = 'org-off'")
+        .execute(&keys)
+        .await
+        .unwrap();
+    // 组织不在了：身份链断掉的主体
+    sqlx::query("INSERT INTO subjects VALUES ('u-orphan', 't1', 'agent', 'org-gone', 1)")
+        .execute(&keys)
+        .await
+        .unwrap();
+
+    let cases = [
+        ("c_key_13", "u-nope", "主体不存在"),
+        ("c_key_14", "u-off", "主体已停用"),
+        ("c_key_15", "u-under-off", "所属组织已停用"),
+        ("c_key_16", "u-orphan", "所属组织不存在"),
+    ];
+    for (change_id, subject_id, expected) in cases {
+        let report = apply_keys(
+            &registry,
+            &keys,
+            &change(change_id, vec![create(subject_id)]),
+            display,
+        )
+        .await
+        .unwrap();
+        assert!(!report.ok, "{subject_id} 应当被拒");
+        assert_eq!(report.exit_code, EXIT_INVALID);
+        let text = report.errors.join("；");
+        assert!(text.contains(expected), "{subject_id}: {text}");
+        assert!(text.contains(subject_id), "要指名是哪个主体：{text}");
+        assert!(no_plaintext(&report), "被拒绝的签发不交明文");
+        assert_eq!(
+            audit_column(&registry, change_id, "result").await,
+            "rejected"
+        );
+    }
+    assert_eq!(count_keys(&keys).await, 0, "被拒绝的变更不得留下密钥");
+
+    // 主体不在：连改后的样子都给不出
+    let missing = apply_keys(
+        &registry,
+        &keys,
+        &change("c_key_17", vec![create("u-nope")]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(missing.changes[0].after.is_none());
+}
+
+/// 老库没有到期列：填了到期被拒并指名 virtual_keys.expires_at，不填照常签发；
+/// 前缀、创建时间、备注三列也缺，缺哪列就不写哪列。
+#[tokio::test]
+async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_rest() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(&[]).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    assert_eq!(display.key, KeyColumns::default(), "老库：五个可选列都没有");
+    seed_pair(&keys, "org-old", "u-old").await;
+
+    // 填了到期：预览和应用都拒绝，指名缺的列，库里不动
+    let with_expiry = Op::KeyCreate {
+        subject_id: "u-old".into(),
+        id: None,
+        project_id: None,
+        application_id: None,
+        tool_id: None,
+        expires_at: Some("2999-01-01T00:00:00Z".into()),
+        note: None,
+        allowed_models: None,
+    };
+    let doc = change("c_key_18", vec![with_expiry.clone()]);
+    let (preview, _) = plan_keys(&keys, &doc, display, false).await.unwrap();
+    assert!(!preview.ok);
+    assert!(preview
+        .errors
+        .iter()
+        .any(|e| e.contains("virtual_keys.expires_at")));
+    let blocked = apply_keys(&registry, &keys, &doc, display).await.unwrap();
+    assert!(!blocked.ok);
+    assert_eq!(blocked.exit_code, EXIT_INVALID);
+    assert!(
+        blocked
+            .errors
+            .iter()
+            .any(|e| e.contains("virtual_keys.expires_at")),
+        "{:?}",
+        blocked.errors
+    );
+    assert!(no_plaintext(&blocked));
+    assert_eq!(count_keys(&keys).await, 0);
+
+    // 不填到期、只带备注：照常签发；备注列也缺，就不写它
+    let plain_issue = Op::KeyCreate {
+        subject_id: "u-old".into(),
+        id: None,
+        project_id: None,
+        application_id: None,
+        tool_id: None,
+        expires_at: None,
+        note: Some("备注".into()),
+        allowed_models: None,
+    };
+    let issued = apply_keys(
+        &registry,
+        &keys,
+        &change("c_key_19", vec![plain_issue]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(issued.ok, "{:?}", issued.errors);
+    let plains = plaintexts_of(&issued);
+    assert_eq!(plains.len(), 1);
+    let id = &issued.changes[0].id;
+    let (_, _, hash, _) = key_row_core(&keys, id).await.unwrap();
+    assert_eq!(hash, crate::identity::key_hash(plains[0].as_bytes()));
+    let after = issued.changes[0].after.as_ref().unwrap();
+    for absent in [
+        "expires_at",
+        "key_prefix",
+        "created_at",
+        "note",
+        "default_project_id",
+        "default_application_id",
+        "default_tool_id",
+    ] {
+        assert!(
+            after.get(absent).is_none(),
+            "库里没有 {absent} 列，差异里也不该有它"
+        );
+    }
+    assert_eq!(after["tenant_id"], "t1");
+    assert_eq!(after["enabled"], true);
+
+    // 填了默认项目而没有这一列：同样拒绝并指名
+    let with_project = Op::KeyCreate {
+        subject_id: "u-old".into(),
+        id: None,
+        project_id: Some("proj".into()),
+        application_id: None,
+        tool_id: None,
+        expires_at: None,
+        note: None,
+        allowed_models: None,
+    };
+    let report = apply_keys(
+        &registry,
+        &keys,
+        &change("c_key_20", vec![with_project]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(!report.ok);
+    assert!(report
+        .errors
+        .iter()
+        .any(|e| e.contains("virtual_keys.default_project_id")));
+    assert_eq!(count_keys(&keys).await, 1);
+
+    // 填了默认应用 / 工具而没有对应列：同样拒绝并指名
+    for (change_id, application, tool, column) in [
+        (
+            "c_key_20a",
+            Some("app"),
+            None,
+            "virtual_keys.default_application_id",
+        ),
+        (
+            "c_key_20b",
+            None,
+            Some("tool"),
+            "virtual_keys.default_tool_id",
+        ),
+    ] {
+        let op = Op::KeyCreate {
+            subject_id: "u-old".into(),
+            id: None,
+            project_id: None,
+            application_id: application.map(Into::into),
+            tool_id: tool.map(Into::into),
+            expires_at: None,
+            note: None,
+            allowed_models: None,
+        };
+        let report = apply_keys(&registry, &keys, &change(change_id, vec![op]), display)
+            .await
+            .unwrap();
+        assert!(!report.ok);
+        assert!(
+            report.errors.iter().any(|e| e.contains(column)),
+            "{:?}",
+            report.errors
+        );
+    }
+    assert_eq!(count_keys(&keys).await, 1);
+}
+
+/// 密钥操作走身份库、审计记 key；给了分类就必须是 key；与组织、主体操作混在一份文档里拒绝。
+#[test]
+fn key_ops_are_keys_store_ops_audited_as_key_and_never_mixed_with_principals() {
+    assert_eq!(store_usage(&change("c", vec![create("u1")])), (false, true));
+    assert_eq!(
+        store_usage(&change("c", vec![revoke("vk_1")])),
+        (false, true)
+    );
+    assert_eq!(
+        store_usage(&change(
+            "c",
+            vec![create("u1"), Op::EndpointDisable { id: "ds-1".into() }]
+        )),
+        (true, true),
+        "同时动两个库的变更要能被认出来"
+    );
+
+    assert_eq!(
+        category_of(&change("c", vec![create("u1")])).unwrap(),
+        "key"
+    );
+    assert_eq!(
+        category_of(&change("c", vec![revoke("vk_1")])).unwrap(),
+        "key"
+    );
+    assert_eq!(
+        category_of(&change("c", vec![create("u1"), revoke("vk_1")])).unwrap(),
+        "key"
+    );
+    let mut labeled = change("c", vec![revoke("vk_1")]);
+    labeled.kind = Some("key".into());
+    assert_eq!(category_of(&labeled).unwrap(), "key");
+    for wrong in ["config", "permission", "quota", "price", "reload"] {
+        labeled.kind = Some(wrong.into());
+        let error = category_of(&labeled).unwrap_err();
+        assert!(error.contains("只能是 key"), "{wrong}: {error}");
+    }
+
+    // 密钥操作与组织、主体操作混在一份文档：拒绝，给不给 kind 都一样
+    let mut mixed = change(
+        "c",
+        vec![revoke("vk_1"), Op::OrgDisable { id: "o1".into() }],
+    );
+    let error = category_of(&mixed).unwrap_err();
+    assert!(error.contains("拆成两份"), "{error}");
+    mixed.kind = Some("key".into());
+    assert!(category_of(&mixed).is_err());
+    mixed.kind = Some("permission".into());
+    assert!(category_of(&mixed).is_err());
+    // 反过来：组织、主体类变更仍然不能记成 key
+    let mut mislabeled = change("c", vec![Op::SubjectDisable { id: "u1".into() }]);
+    mislabeled.kind = Some("key".into());
+    assert!(category_of(&mislabeled)
+        .unwrap_err()
+        .contains("只能是 permission"));
+}
+
+/// 重放：已应用、内容相同 → replayed、退出码 0、不给明文、不新增行；内容不同 → 退出码 3，数据与审计都不动。
+#[tokio::test]
+async fn replaying_an_issued_change_hands_out_no_plaintext_and_adds_no_row() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(ALL_KEY_COLUMNS).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    seed_pair(&keys, "org-a", "u-a").await;
+    let doc = change("c_key_21", vec![create("u-a")]);
+    let first = apply_keys(&registry, &keys, &doc, display).await.unwrap();
+    assert!(first.ok, "{:?}", first.errors);
+    let plain = plaintexts_of(&first).remove(0);
+    let (_, _, hash, _) = key_row_core(&keys, &first.changes[0].id).await.unwrap();
+
+    let replay = apply_keys(&registry, &keys, &doc, display).await.unwrap();
+    assert!(replay.ok);
+    assert!(replay.replayed);
+    assert_eq!(replay.mode, "replay");
+    assert_eq!(replay.exit_code, EXIT_OK);
+    assert!(no_plaintext(&replay), "重放不返明文");
+    assert!(replay.changes.is_empty(), "重放没有改动明细");
+    let notes = replay.notes.clone().expect("重放要带一句提示");
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("明文只在第一次应用时给过")),
+        "{notes:?}"
+    );
+    assert!(!notes.iter().any(|note| note.contains(&plain)));
+    assert_eq!(count_keys(&keys).await, 1, "重放不新增行");
+    assert_eq!(audit_rows(&registry).await, 1, "重放不新增审计行");
+    assert_eq!(
+        audit_column(&registry, "c_key_21", "result").await,
+        "applied"
+    );
+
+    let other = change("c_key_21", vec![create("u-a"), create("u-a")]);
+    let conflict = apply_keys(&registry, &keys, &other, display).await.unwrap();
+    assert!(!conflict.ok);
+    assert_eq!(conflict.exit_code, EXIT_CONFLICT);
+    assert!(no_plaintext(&conflict));
+    assert_eq!(count_keys(&keys).await, 1, "冲突的一方可不能写数据");
+    let (_, _, hash_after, _) = key_row_core(&keys, &first.changes[0].id).await.unwrap();
+    assert_eq!(hash_after, hash);
+    assert_eq!(
+        audit_column(&registry, "c_key_21", "result").await,
+        "applied"
+    );
+    assert_eq!(audit_rows(&registry).await, 1);
+}
+
+/// 补完：数据落了、审计停在「未完成」→ 把审计补成「已应用」，不给明文、不新增行。
+/// 只占了位、数据没落的那种按首次写入继续，这一把的明文照给。
+#[tokio::test]
+async fn completing_an_interrupted_issuance_marks_it_applied_without_the_plaintext() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(ALL_KEY_COLUMNS).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    seed_pair(&keys, "org-b", "u-b").await;
+    let doc = change("c_key_22", vec![create("u-b")]);
+    let first = apply_keys(&registry, &keys, &doc, display).await.unwrap();
+    assert!(first.ok, "{:?}", first.errors);
+    let plain = plaintexts_of(&first).remove(0);
+    let id = first.changes[0].id.clone();
+
+    // 手工造出「数据落了、审计停在未完成」的现场
+    sqlx::query("UPDATE admin_changes SET result = 'pending' WHERE change_id = 'c_key_22'")
+        .execute(&registry)
+        .await
+        .unwrap();
+    let completed = apply_keys(&registry, &keys, &doc, display).await.unwrap();
+    assert!(completed.ok, "{:?}", completed.errors);
+    assert_eq!(completed.exit_code, EXIT_OK);
+    assert!(!completed.replayed);
+    assert_eq!(completed.mode, "apply");
+    assert!(no_plaintext(&completed), "补完不返明文");
+    assert!(completed.changes.is_empty());
+    let notes = completed.notes.clone().expect("补完要带一句提示");
+    assert!(
+        notes.iter().any(|note| note.contains("补成「已应用」")),
+        "{notes:?}"
+    );
+    assert_eq!(
+        audit_column(&registry, "c_key_22", "result").await,
+        "applied"
+    );
+    assert_eq!(audit_rows(&registry).await, 1);
+    assert_eq!(count_keys(&keys).await, 1, "补完不新增行");
+    let (_, _, hash, _) = key_row_core(&keys, &id).await.unwrap();
+    assert_eq!(
+        hash,
+        crate::identity::key_hash(plain.as_bytes()),
+        "库里还是原来那一把"
+    );
+
+    // 只占了位、数据没落：按首次写入继续
+    let pending = change("c_key_23", vec![create("u-b")]);
+    ensure_audit(&registry).await.unwrap();
+    let mut conn = registry.acquire().await.unwrap();
+    Audit::new(
+        &pending,
+        &payload_hash(&pending),
+        "key",
+        "[]",
+        RESULT_PENDING,
+    )
+    .insert(&mut conn, true)
+    .await
+    .unwrap();
+    drop(conn);
+    let resumed = apply_keys(&registry, &keys, &pending, display)
+        .await
+        .unwrap();
+    assert!(resumed.ok, "{:?}", resumed.errors);
+    assert_eq!(plaintexts_of(&resumed).len(), 1, "首次写入的明文照给");
+    assert_eq!(count_keys(&keys).await, 2);
+    assert_eq!(
+        audit_column(&registry, "c_key_23", "result").await,
+        "applied"
+    );
+}
+
+/// 并发的两个进程签同一份变更：后到的在事务里撞编号（最后一道关），apply_keys 的收尾据此按重放处理，
+/// 不把审计改写成「被拒绝」——数据在库里。
+#[tokio::test]
+async fn a_racing_duplicate_issuance_settles_as_a_replay_instead_of_a_rejection() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(ALL_KEY_COLUMNS).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    seed_pair(&keys, "org-c", "u-c").await;
+    let doc = change("c_key_24", vec![create("u-c")]);
+    let first = apply_keys(&registry, &keys, &doc, display).await.unwrap();
+    assert!(first.ok, "{:?}", first.errors);
+    let id = first.changes[0].id.clone();
+    let hash = payload_hash(&doc);
+
+    // 后到的那个进程：预览时编号还在，事务里才发现已被占用
+    let late = KeyDraft {
+        id: id.clone(),
+        subject_id: "u-c".into(),
+        project_id: None,
+        application_id: None,
+        tool_id: None,
+        expires_at: None,
+        note: None,
+        allowed_models: None,
+        sealed: Some(SealedKey::issue("t1")),
+    };
+    match write_keys(&keys, &doc, display, &[Some(late)]).await {
+        KeysWrite::Rejected(message) => {
+            assert!(message.contains("密钥编号已存在"), "{message}")
+        }
+        other => panic!("应当被拒，实际是 {other:?}"),
+    }
+
+    // 收尾：审计已是「已应用」、内容相同、密钥在库里 → 按重放处理，审计一行不改
+    let mut conn = registry.acquire().await.unwrap();
+    let settled = key_create_settled(&mut conn, &keys, &doc, &hash, "key")
+        .await
+        .unwrap()
+        .expect("应当认出是重放");
+    assert!(settled.replayed);
+    assert!(no_plaintext(&settled));
+
+    // 内容不同、没有审计行、数据没落：都不算，交回原来的路
+    let other = change("c_key_24", vec![create("u-c"), create("u-c")]);
+    assert!(
+        key_create_settled(&mut conn, &keys, &other, &payload_hash(&other), "key")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let never = change("c_key_never", vec![create("u-c")]);
+    assert!(
+        key_create_settled(&mut conn, &keys, &never, &payload_hash(&never), "key")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let not_landed = change("c_key_25", vec![create("u-c")]);
+    Audit::new(
+        &not_landed,
+        &payload_hash(&not_landed),
+        "key",
+        "[]",
+        RESULT_PENDING,
+    )
+    .insert(&mut conn, true)
+    .await
+    .unwrap();
+    assert!(
+        key_create_settled(
+            &mut conn,
+            &keys,
+            &not_landed,
+            &payload_hash(&not_landed),
+            "key"
+        )
+        .await
+        .unwrap()
+        .is_none(),
+        "只占了位、数据没落：不能记成已应用"
+    );
+    // 登记库的连接池只有一个连接：查审计之前先把它还回去
+    drop(conn);
+
+    assert_eq!(
+        audit_column(&registry, "c_key_24", "result").await,
+        "applied",
+        "重放的收尾一行不改"
+    );
+    assert_eq!(count_keys(&keys).await, 1);
+    assert_eq!(
+        audit_column(&registry, "c_key_25", "result").await,
+        "pending"
+    );
+    assert_eq!(audit_rows(&registry).await, 2, "只多了手工造的那一行未完成");
+}
+
+/// 调用方自带编号撞上已有密钥：拒绝，不按修改处理；预览与应用都拦下。
+#[tokio::test]
+async fn a_taken_key_id_is_rejected_instead_of_treated_as_an_update() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(ALL_KEY_COLUMNS).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    seed_pair(&keys, "org-d", "u-d").await;
+    let first = apply_keys(
+        &registry,
+        &keys,
+        &change("c_key_26", vec![create("u-d")]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(first.ok);
+    let id = first.changes[0].id.clone();
+    let (_, _, hash, _) = key_row_core(&keys, &id).await.unwrap();
+
+    let mut again = create("u-d");
+    if let Op::KeyCreate { id: taken, .. } = &mut again {
+        *taken = Some(id.clone());
+    }
+    let doc = change("c_key_27", vec![again]);
+    let (preview, _) = plan_keys(&keys, &doc, display, false).await.unwrap();
+    assert!(!preview.ok);
+    let rejected = apply_keys(&registry, &keys, &doc, display).await.unwrap();
+    assert!(!rejected.ok);
+    assert_eq!(rejected.exit_code, EXIT_INVALID);
+    assert!(rejected
+        .errors
+        .iter()
+        .any(|e| e.contains("密钥编号已存在") && e.contains(&id)));
+    assert!(no_plaintext(&rejected));
+    assert_eq!(
+        audit_column(&registry, "c_key_27", "result").await,
+        "rejected"
+    );
+    assert_eq!(count_keys(&keys).await, 1, "已有的那把不能被改动");
+    let (_, _, hash_after, _) = key_row_core(&keys, &id).await.unwrap();
+    assert_eq!(hash_after, hash);
+}
+
+/// 同一份文档里两条签发操作：序号不同，编号不同，各给一份明文。
+#[tokio::test]
+async fn two_issuances_in_one_document_get_different_ids_and_secrets() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(ALL_KEY_COLUMNS).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    seed_pair(&keys, "org-e", "u-e").await;
+
+    let report = apply_keys(
+        &registry,
+        &keys,
+        &change("c_key_28", vec![create("u-e"), create("u-e")]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(report.ok, "{:?}", report.errors);
+    assert_eq!(report.changes.len(), 2);
+    let ids: std::collections::HashSet<&str> =
+        report.changes.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids.len(), 2, "两条签发操作的编号不同");
+    let plains = plaintexts_of(&report);
+    assert_eq!(plains.len(), 2);
+    assert_ne!(plains[0], plains[1]);
+    assert_eq!(count_keys(&keys).await, 2);
+    for (change, plain) in report.changes.iter().zip(&plains) {
+        let (_, _, hash, _) = key_row_core(&keys, &change.id).await.unwrap();
+        assert_eq!(hash, crate::identity::key_hash(plain.as_bytes()));
+    }
+    // 同一份变更再推一次，编号还是这两个
+    let again = change("c_key_28", vec![create("u-e"), create("u-e")]);
+    let (preview, drafts) = plan_keys(&keys, &again, display, false).await.unwrap();
+    assert!(!preview.ok, "编号已被上一次签走，预览拦下");
+    let derived: Vec<&str> = drafts
+        .iter()
+        .flatten()
+        .map(|draft| draft.id.as_str())
+        .collect();
+    assert!(
+        ids.contains(derived[0]) && ids.contains(derived[1]),
+        "重试推出来的编号相同"
+    );
+}
+
+/// 预览不生成明文：签发材料里没有它，签发时才有的字段在差异里留空。
+#[tokio::test]
+async fn the_preview_generates_no_plaintext() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(ALL_KEY_COLUMNS).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    seed_pair(&keys, "org-f", "u-f").await;
+    let doc = change(
+        "c_key_29",
+        vec![Op::KeyCreate {
+            subject_id: "u-f".into(),
+            id: None,
+            project_id: Some("proj".into()),
+            application_id: None,
+            tool_id: None,
+            expires_at: Some("2999-01-01T00:00:00Z".into()),
+            note: Some("备注".into()),
+            allowed_models: None,
+        }],
+    );
+    let (preview, drafts) = plan_keys(&keys, &doc, display, false).await.unwrap();
+    assert!(preview.ok, "{:?}", preview.errors);
+    assert!(!preview.reload_required);
+    assert!(no_plaintext(&preview));
+    assert!(
+        drafts.iter().flatten().all(|draft| draft.sealed.is_none()),
+        "预览不生成明文"
+    );
+    let after = preview.changes[0].after.as_ref().unwrap();
+    assert!(
+        after.get("key_prefix").is_none() && after.get("created_at").is_none(),
+        "签发时才有的字段在预览里留空"
+    );
+    assert_eq!(after["expires_at"], "2999-01-01T00:00:00Z");
+    assert_eq!(after["note"], "备注");
+    assert_eq!(after["default_project_id"], "proj");
+    assert_eq!(count_keys(&keys).await, 0, "预览不写库");
+    assert_eq!(audit_rows(&registry).await, 0, "预览不记审计");
+}
+
+/// 吊销落库、立即生效、可重复、不存在的被拒；审计行记录，差异里只有启用标志、没有哈希。
+#[tokio::test]
+async fn revoking_lands_is_audited_and_can_repeat() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(ALL_KEY_COLUMNS).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    seed_pair(&keys, "org-g", "u-g").await;
+    let first = apply_keys(
+        &registry,
+        &keys,
+        &change("c_key_30", vec![create("u-g")]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(first.ok);
+    let id = first.changes[0].id.clone();
+    let (_, _, hash, _) = key_row_core(&keys, &id).await.unwrap();
+
+    let revoked = apply_keys(
+        &registry,
+        &keys,
+        &change("c_key_31", vec![revoke(&id)]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(revoked.ok, "{:?}", revoked.errors);
+    assert!(!revoked.reload_required, "吊销不用重载");
+    assert!(no_plaintext(&revoked));
+    assert_eq!(key_row_core(&keys, &id).await.map(|row| row.3), Some(false));
+    assert_eq!(audit_column(&registry, "c_key_31", "category").await, "key");
+    let diff: serde_json::Value =
+        serde_json::from_str(&audit_column(&registry, "c_key_31", "changes_json").await).unwrap();
+    assert_eq!(diff[0]["diff"]["enabled"], serde_json::json!([true, false]));
+    assert_eq!(
+        diff[0]["diff"].as_object().unwrap().len(),
+        1,
+        "只动了启用标志"
+    );
+
+    // 改前改后是同一行的非机密视图：除了启用标志都相同，没有哈希
+    let before = revoked.changes[0].before.as_ref().unwrap();
+    let after = revoked.changes[0].after.as_ref().unwrap();
+    assert_eq!(before["enabled"], true);
+    assert_eq!(after["enabled"], false);
+    assert_eq!(before["key_prefix"], after["key_prefix"]);
+    assert!(before.get("key_hash").is_none() && after.get("key_hash").is_none());
+    assert!(!serde_json::to_string(&revoked.changes)
+        .unwrap()
+        .contains(&hash));
+
+    // 已吊销再吊销：允许、不产生数据变化、照常记审计
+    let again = apply_keys(
+        &registry,
+        &keys,
+        &change("c_key_32", vec![revoke(&id)]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(again.ok, "{:?}", again.errors);
+    let diff: serde_json::Value =
+        serde_json::from_str(&audit_column(&registry, "c_key_32", "changes_json").await).unwrap();
+    assert_eq!(diff[0]["diff"], serde_json::json!({}));
+    assert_eq!(audit_rows(&registry).await, 3);
+
+    // 不存在的：拒绝，不写库
+    let missing = apply_keys(
+        &registry,
+        &keys,
+        &change("c_key_33", vec![revoke("vk_nope")]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(!missing.ok);
+    assert_eq!(missing.exit_code, EXIT_INVALID);
+    assert!(missing.errors.iter().any(|e| e.contains("密钥不存在")));
+    assert_eq!(
+        audit_column(&registry, "c_key_33", "result").await,
+        "rejected"
+    );
+}
+
+/// 预览之后、写入之前，主体被停用、编号被占、主体的租户变了：事务里重读，拦下来。
+#[tokio::test]
+async fn the_transaction_rechecks_the_subject_the_tenant_and_the_key_id() {
+    let keys = keys_pool(ALL_KEY_COLUMNS).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    seed_pair(&keys, "org-tx", "u-tx").await;
+    let draft = |id: &str, tenant: &str| KeyDraft {
+        id: id.into(),
+        subject_id: "u-tx".into(),
+        project_id: None,
+        application_id: None,
+        tool_id: None,
+        expires_at: None,
+        note: None,
+        allowed_models: None,
+        sealed: Some(SealedKey::issue(tenant)),
+    };
+    let op = create("u-tx");
+
+    // 主体在预览之后被停用
+    sqlx::query("UPDATE subjects SET enabled = 0 WHERE id = 'u-tx'")
+        .execute(&keys)
+        .await
+        .unwrap();
+    let mut tx = keys.begin().await.unwrap();
+    let error = apply_op(&mut tx, &op, display, Some(&draft("vk_tx_1", "t1")), "")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains(REJECTED_PREFIX) && error.contains("主体已停用"),
+        "{error}"
+    );
+    tx.rollback().await.unwrap();
+    assert_eq!(count_keys(&keys).await, 0);
+
+    // 编号已被占用：事务里的最后一道关，一行都不写
+    sqlx::query("UPDATE subjects SET enabled = 1 WHERE id = 'u-tx'")
+        .execute(&keys)
+        .await
+        .unwrap();
+    sqlx::query(
+            "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled) VALUES ('vk_tx_2', 't1', 'u-tx', 'someone-elses-hash', 1)",
+        )
+        .execute(&keys)
+        .await
+        .unwrap();
+    let mut tx = keys.begin().await.unwrap();
+    let error = apply_op(&mut tx, &op, display, Some(&draft("vk_tx_2", "t1")), "")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("密钥编号已存在"), "{error}");
+    tx.rollback().await.unwrap();
+    assert_eq!(
+        key_row_core(&keys, "vk_tx_2").await.map(|row| row.2),
+        Some("someone-elses-hash".into()),
+        "别人的那一把不能被顶掉"
+    );
+
+    // 明文的租户前缀和事务里读到的租户对不上：拒掉
+    let mut tx = keys.begin().await.unwrap();
+    let error = apply_op(&mut tx, &op, display, Some(&draft("vk_tx_3", "t2")), "")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("租户在预览之后变了"), "{error}");
+    tx.rollback().await.unwrap();
+
+    // 吊销不存在的密钥：事务里拦下
+    let mut tx = keys.begin().await.unwrap();
+    let error = apply_op(&mut tx, &revoke("vk_nope"), display, None, "")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("密钥不存在"), "{error}");
+    tx.rollback().await.unwrap();
+    assert_eq!(count_keys(&keys).await, 1);
+}
+
+/// 明文的出口只有一条：报告的直接序列化、Debug 输出、审计的差异里都没有它；
+/// 只有输出视图里有，而且每份明文恰好出现一次。
+#[tokio::test]
+async fn the_plaintext_only_ever_leaves_through_the_output_view() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(ALL_KEY_COLUMNS).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    seed_pair(&keys, "org-h", "u-h").await;
+    let report = apply_keys(
+        &registry,
+        &keys,
+        &change("c_key_34", vec![create("u-h")]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(report.ok, "{:?}", report.errors);
+    let plains = plaintexts_of(&report);
+    assert_eq!(plains.len(), 1);
+    let (_, _, hash, _) = key_row_core(&keys, &report.changes[0].id).await.unwrap();
+    let plain = plains[0].as_str();
+
+    let serialized = serde_json::to_string(&report).unwrap();
+    assert!(!serialized.contains(plain), "报告的直接序列化不得含明文");
+    assert!(
+        !serialized.contains("secret"),
+        "没有输出视图就没有 secret 字段"
+    );
+    let debug = format!("{report:?}");
+    assert!(!debug.contains(plain), "Debug 输出不得含明文");
+    assert!(!format!("{:?}", report.changes).contains(plain));
+    assert!(!format!("{:?}", report.changes[0].secret).contains(plain));
+    let diff = key_changes(&report.changes).to_string();
+    assert!(
+        !diff.contains(plain) && !diff.contains(&hash),
+        "审计的差异里不得有明文或哈希"
+    );
+    assert!(!serialized.contains(&hash), "差异里不得有哈希");
+
+    // 输出视图：明文只出现在它那一条改动的 secret 字段里，恰好一次
+    let id = report.changes[0].id.clone();
+    let out = stdout_report(report);
+    assert_eq!(out.matches(plain).count(), 1, "输出视图里明文恰好出现一次");
+    let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(value["changes"][0]["secret"] == serde_json::Value::String(plains[0].clone()));
+    assert!(value.get("notes").is_none(), "第一次成功应用不带提示");
+    assert!(!out.contains(&hash));
+
+    // 没有明文的报告走同一个出口，也不带 secret 字段：吊销的、重放的都一样
+    let revoked = apply_keys(
+        &registry,
+        &keys,
+        &change("c_key_35", vec![revoke(&id)]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(revoked.ok, "{:?}", revoked.errors);
+    let revoked_out = stdout_report(revoked);
+    assert!(!revoked_out.contains("secret") && !revoked_out.contains(plain));
+    let bare = stdout_report(key_replay_report("replay", "c", true, "提示".into()));
+    assert!(!bare.contains("secret"));
+    assert!(bare.contains("notes") && bare.contains("replayed"));
+}
+
+/// 写进密钥表的列都在清单里：核心五列在 REQUIRED_TABLES，其余是这里声明的可选列；
+/// 读取语句永远不碰哈希列。
+#[test]
+fn every_written_key_column_is_declared_and_reads_never_touch_the_hash() {
+    let core = crate::identity::store_sqlite::REQUIRED_TABLES
+        .iter()
+        .find(|table| table.name == "virtual_keys")
+        .expect("virtual_keys 声明")
+        .columns;
+    let optional = [
+        KEY_EXPIRES_AT_COLUMN,
+        KEY_PREFIX_COLUMN,
+        KEY_CREATED_AT_COLUMN,
+        KEY_NOTE_COLUMN,
+        KEY_PROJECT_COLUMN,
+        KEY_APPLICATION_COLUMN,
+        KEY_TOOL_COLUMN,
+    ];
+    let sql = key_insert_sql(
+        &optional
+            .iter()
+            .map(|column| (*column, Some("x".into())))
+            .collect::<Vec<_>>(),
+    );
+    let list = sql
+        .split_once("INSERT INTO virtual_keys (")
+        .expect("INSERT INTO")
+        .1
+        .split_once(')')
+        .expect("列清单")
+        .0;
+    let columns: Vec<&str> = list.split(',').map(str::trim).collect();
+    assert_eq!(columns.len(), core.len() + optional.len());
+    for column in &columns {
+        assert!(
+            core.contains(column) || optional.contains(column),
+            "{column} 既不是核心列，也没在这里声明成可选列"
+        );
+    }
+    let values = sql
+        .split_once(" SELECT ")
+        .expect("SELECT")
+        .1
+        .split_once(" WHERE ")
+        .expect("WHERE")
+        .0;
+    assert_eq!(
+        values.split(',').count(),
+        columns.len(),
+        "占位符个数要和列数对得上"
+    );
+    assert!(
+        sql.contains("WHERE NOT EXISTS (SELECT 1 FROM virtual_keys WHERE id = ?1)"),
+        "事务里的最后一道关要写死在语句里"
+    );
+    let select = key_select_sql(KeyColumns {
+        project: true,
+        application: true,
+        tool: true,
+        expires_at: true,
+        key_prefix: true,
+        created_at: true,
+        note: true,
+        allowed_models: true,
+    });
+    assert!(!select.contains("key_hash"), "读取语句永远不选哈希列");
+    for column in optional {
+        assert!(select.contains(column), "{column}");
+    }
+    assert!(
+        !key_select_sql(KeyColumns::default()).contains("expires_at"),
+        "老库：不引用不存在的列"
+    );
+    assert_eq!(
+        KEY_DISABLE_SQL,
+        "UPDATE virtual_keys SET enabled = 0 WHERE id = ?1"
+    );
+}

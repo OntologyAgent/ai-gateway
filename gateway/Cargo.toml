@@ -1,0 +1,48 @@
+[package]
+name = "ai-gateway-passthrough"
+version = "1.2.0"
+edition = "2021"
+rust-version = "1.93"
+publish = false
+description = "AiGateway Anthropic Messages 原样直通验证器（protocol-conversion-spike）"
+
+# 依赖按 plan.md「Primary Dependencies」用 "=" 锁死（原则 12：Cargo.toml 是权威依赖图）。
+# 标「待核对版本」的 crate 已对照 sparse 索引与 crates.io API 核对后锁死补丁号。
+# 禁止开启 reqwest 的 gzip / brotli / deflate / zstd：透传场景必须原样字节。
+
+[dependencies]
+axum = "=0.8.9"
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "http2", "stream"] }
+tokio = { version = "=1.54.1", features = ["full"] }
+http-body-util = "=0.1.5"
+futures-util = "=0.3.34"
+bytes = "=1.12.2"
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "json"] }
+# 常量时间比较（密钥相等性、Bearer 校验）
+subtle = "=2.6.1"
+# request_id（WP05）
+uuid = { version = "=1.29.3", features = ["v4"] }
+# 上游端点构造：set_path，不用 join（plan IC-03）
+url = "=2.5.9"
+# WP02 请求侧 gzip/deflate 解压；v1 只做这两种
+# 请求侧 gzip/deflate 解压；只开纯 Rust 后端 miniz_oxide，不引入 C（WP02 DoD）
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+
+# 主题1 身份解析：只读 SQLite key 库。关闭默认特性，不引入 macros / migrate（编译期不需要连库）。
+sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-tokio", "sqlite"] }
+# key 哈希：SHA-256。库里只存哈希，不存明文。
+sha2 = "=0.11.3"
+# 由 dev-dependencies 提升为生产依赖，版本不变（锁到 2026-10-11 的稳定版：
+# 1.0.155–1.0.157 为 24h 内连发版本，不满足 plan 的「成熟下载量」标准）。
+serde_json = "=1.0.154"
+
+# WP01 OpenAI Chat Completions 入口：入口 / 上游协议类型的 derive。
+# 版本锁死（原则 12）；serde / serde_derive 1.0.229 已在 Cargo.lock 的传递图里，
+# 只把本 crate 的依赖列表多一项，不引入新包（C-004：只新增这一个直接依赖）。
+serde = { version = "=1.0.229", features = ["derive"] }
+chacha20poly1305 = "=0.10.1"
+
+[dev-dependencies]
+wiremock = "=0.6.5"
+reqwest = { version = "=0.13.5", default-features = false, features = ["json"] }

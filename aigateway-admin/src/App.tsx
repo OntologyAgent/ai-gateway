@@ -1,0 +1,120 @@
+import { useCallback, useEffect, useState } from "react";
+import { Navigate, Route, Routes } from "react-router-dom";
+import { AppShell } from "@/components/app/AppShell";
+import { Upstreams } from "@/pages/Upstreams";
+import { Providers } from "@/pages/Providers";
+import { ProviderDetail } from "@/pages/ProviderDetail";
+import { Keys } from "@/pages/Keys";
+import { Organizations } from "@/pages/Organizations";
+import { Subjects } from "@/pages/Subjects";
+import { Dictionary } from "@/pages/Dictionary";
+import { Prices } from "@/pages/Prices";
+import { PriceRules } from "@/pages/PriceRules";
+import { ProviderFees } from "@/pages/ProviderFees";
+import { CreditPacks } from "@/pages/CreditPacks";
+import { BillingPlans } from "@/pages/BillingPlans";
+import { Subscriptions } from "@/pages/Subscriptions";
+import { CostAllocation } from "@/pages/CostAllocation";
+import { Tracking } from "@/pages/Tracking";
+import { Login } from "@/pages/Login";
+import { AcceptInvite } from "@/pages/AcceptInvite";
+import { ResetPassword } from "@/pages/ResetPassword";
+import { Governance } from "@/pages/Governance";
+import { Alerts } from "@/pages/Alerts";
+import { DeniedRequests } from "@/pages/DeniedRequests";
+import { Bindings } from "@/pages/Bindings";
+import { Accounts } from "@/pages/Accounts";
+import { Security } from "@/pages/Security";
+import { Changes } from "@/pages/Changes";
+import { Pending } from "@/pages/Pending";
+import { System } from "@/pages/System";
+import { UsageEvents } from "@/pages/UsageEvents";
+import { Overview } from "@/pages/Overview";
+import { Health } from "@/pages/Health";
+import { getSession, type Session } from "@/lib/auth";
+import { Permissions } from "@/pages/Permissions";
+import { UsageSummary } from "@/pages/UsageSummary";
+import { useCan } from "@/lib/permissions";
+import type { ReactNode } from "react";
+
+function RequireAction({ action, children }: { action: string; children: ReactNode }) {
+  const can = useCan();
+  return can(action) ? <>{children}</> : <Navigate to="/security" replace />;
+}
+
+export default function App() {
+  const [session, setSession] = useState<Session | null | undefined>(undefined);
+
+  const refresh = useCallback(async () => {
+    try {
+      setSession(await getSession());
+    } catch {
+      setSession(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    const onUnauthorized = () => setSession(null);
+    window.addEventListener("agw:unauthorized", onUnauthorized);
+    return () => {
+      window.removeEventListener("agw:unauthorized", onUnauthorized);
+    };
+  }, [refresh]);
+
+  if (window.location.pathname.startsWith("/accept-invite")) {
+    return <AcceptInvite />;
+  }
+
+  if (window.location.pathname.startsWith("/reset-password")) {
+    return <ResetPassword />;
+  }
+
+  if (session === undefined) {
+    return <div className="grid min-h-dvh place-items-center text-[length:var(--text-section-title)] text-faint">正在校验会话…</div>;
+  }
+
+  if (session === null) {
+    return <Login onSuccess={() => void refresh()} />;
+  }
+
+  if (session.account?.must_change_password) {
+    return <Security forceOnly onPasswordChanged={() => void refresh()} />;
+  }
+
+  return (
+    <Routes>
+      <Route element={<AppShell session={session} />}>
+        <Route index element={<RequireAction action="system.read"><Overview /></RequireAction>} />
+        <Route path="providers" element={<RequireAction action="config.read"><Providers /></RequireAction>} />
+        <Route path="providers/:id" element={<RequireAction action="config.read"><ProviderDetail /></RequireAction>} />
+        <Route path="upstreams" element={<RequireAction action="config.read"><Upstreams /></RequireAction>} />
+        <Route path="governance" element={<RequireAction action="config.read"><Governance /></RequireAction>} />
+        <Route path="alerts" element={<RequireAction action="config.read"><Alerts /></RequireAction>} />
+        <Route path="denied-requests" element={<RequireAction action="audit.read"><DeniedRequests /></RequireAction>} />
+        <Route path="bindings" element={<RequireAction action="account.read"><Bindings /></RequireAction>} />
+        <Route path="keys" element={<RequireAction action="key.read"><Keys /></RequireAction>} />
+        <Route path="health" element={<RequireAction action="system.read"><Health /></RequireAction>} />
+        <Route path="organizations" element={<RequireAction action="identity.read"><Organizations /></RequireAction>} />
+        <Route path="subjects" element={<RequireAction action="identity.read"><Subjects /></RequireAction>} />
+        <Route path="dictionary" element={<RequireAction action="identity.read"><Dictionary /></RequireAction>} />
+        <Route path="prices" element={<RequireAction action="config.read"><Prices /></RequireAction>} />
+        <Route path="price-rules" element={<RequireAction action="config.read"><PriceRules /></RequireAction>} />
+        <Route path="provider-fees" element={<RequireAction action="config.read"><ProviderFees /></RequireAction>} />
+        <Route path="credit-packs" element={<RequireAction action="config.read"><CreditPacks /></RequireAction>} />
+        <Route path="billing-plans" element={<RequireAction action="config.read"><BillingPlans /></RequireAction>} />
+        <Route path="subscriptions" element={<RequireAction action="config.read"><Subscriptions /></RequireAction>} />
+        <Route path="cost-allocation" element={<RequireAction action="usage.summary.read"><CostAllocation /></RequireAction>} />
+        <Route path="tracking" element={<RequireAction action="config.read"><Tracking /></RequireAction>} />
+        <Route path="changes" element={<RequireAction action="audit.read"><Changes /></RequireAction>} />
+        <Route path="pending" element={<RequireAction action="system.read"><Pending /></RequireAction>} />
+        <Route path="usage" element={<RequireAction action="usage.events.read"><UsageEvents /></RequireAction>} />
+        <Route path="usage-summary" element={<RequireAction action="usage.summary.read"><UsageSummary /></RequireAction>} />
+        <Route path="accounts" element={<RequireAction action="account.read"><Accounts /></RequireAction>} />
+        <Route path="permissions" element={<RequireAction action="account.read"><Permissions /></RequireAction>} />
+        <Route path="security" element={<Security />} />
+        <Route path="system" element={<RequireAction action="system.read"><System /></RequireAction>} />
+      </Route>
+    </Routes>
+  );
+}

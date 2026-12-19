@@ -1,0 +1,240 @@
+import { useEffect, useState } from "react";
+import { RotateCcw } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { DatePicker } from "@/components/ui/date-picker";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { TableState } from "@/components/app/TableState";
+import {
+  fetchUsageAggregate,
+  type UsageAggregate,
+  type UsageDimension,
+} from "@/lib/usage";
+
+type RangeValue = "1" | "7" | "30" | "custom";
+
+const RANGES: { value: RangeValue; label: string }[] = [
+  { value: "1", label: "今日" },
+  { value: "7", label: "近 7 天" },
+  { value: "30", label: "近 30 天" },
+  { value: "custom", label: "自定义日期" },
+];
+const GROUPS: { value: UsageDimension; label: string }[] = [
+  { value: "org", label: "组织" },
+  { value: "project", label: "项目" },
+  { value: "application", label: "应用" },
+  { value: "key", label: "密钥" },
+  { value: "model", label: "模型" },
+  { value: "provider", label: "服务商" },
+];
+const ERRORS: Record<string, string> = {
+  usage_db_not_configured: "管理面没有接用量库",
+  usage_summary_not_ready: "用量汇总表未建，请先运行 admin migrate --usage",
+  usage_summary_rebuild_required: "统计时区已变更：请先重载网关，再运行 admin rebuild-usage-daily 重建日汇总",
+  usage_db_unreadable: "用量库读不了",
+  invalid_parameters: "查询参数不合法",
+};
+const selectClass = "h-8 rounded-ctl text-[length:var(--text-section-title)]";
+
+function clock(iso: string | null): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString("zh-CN", { hour12: false });
+}
+
+/** M5.2 / M5.3 用量汇总：按统计时区日汇总表查六维度交叉聚合，只读，不扫明细表。 */
+export function UsageSummary() {
+  const [range, setRange] = useState<RangeValue>("1");
+  const [fromDay, setFromDay] = useState("");
+  const [toDay, setToDay] = useState("");
+  const [groupBy, setGroupBy] = useState<UsageDimension>("org");
+  const [data, setData] = useState<UsageAggregate | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const customReady = range !== "custom" || (!!fromDay && !!toDay);
+
+  useEffect(() => {
+    if (!customReady) {
+      setLoading(false);
+      return;
+    }
+    let alive = true;
+    setLoading(true);
+    fetchUsageAggregate(
+      range === "custom"
+        ? { fromDay, toDay, groupBy }
+        : { windowDays: Number(range), groupBy },
+    )
+      .then((payload) => {
+        if (!alive) return;
+        setData(payload);
+        setError(null);
+      })
+      .catch((e: Error) => {
+        if (!alive) return;
+        setError(ERRORS[e.message] ?? e.message);
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [range, fromDay, toDay, groupBy, customReady]);
+
+  const reset = () => {
+    setRange("1");
+    setFromDay("");
+    setToDay("");
+    setGroupBy("org");
+  };
+  const groupLabel = GROUPS.find((item) => item.value === groupBy)?.label ?? groupBy;
+  const tzLabel = data?.timezone_label ?? "UTC";
+
+  return (
+    <>
+      <div className="mb-5.5 flex items-start gap-4">
+        <div>
+          <h1 className="mb-1.5 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">用量汇总</h1>
+          <p className="text-[length:var(--text-page-desc)] text-muted-foreground">
+            按 {tzLabel} 自然日汇总，数据来自用量日汇总表；支持按组织、项目、应用、密钥、模型、服务商六个维度查看，不扫用量明细。
+          </p>
+        </div>
+        <div className="ml-auto flex gap-2">
+          <Button variant="outline" className="h-8.5" onClick={reset}>
+            <RotateCcw className="mr-1.5 size-3.5" /> 重置
+          </Button>
+        </div>
+      </div>
+
+      <div className="glass mb-4 flex flex-wrap items-center gap-x-4 gap-y-2.5 rounded-card px-4.5 py-3">
+        <div className="flex items-center gap-2 text-[length:var(--text-table)] text-muted-foreground">
+          <span className="shrink-0">时间范围</span>
+          <Select value={range} onValueChange={(v) => setRange(v as RangeValue)}>
+            <SelectTrigger aria-label="时间范围" className={selectClass}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {RANGES.map((item) => (
+                <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        {range === "custom" ? (
+          <div className="flex items-center gap-2 text-[length:var(--text-table)] text-muted-foreground">
+            <DatePicker
+              aria-label="开始日期"
+              value={fromDay}
+              placeholder="开始日期"
+              max={toDay || undefined}
+              clearable
+              onChange={setFromDay}
+              className="h-8 w-[132px] text-[length:var(--text-control)]"
+            />
+            <span>~</span>
+            <DatePicker
+              aria-label="结束日期"
+              value={toDay}
+              placeholder="结束日期"
+              min={fromDay || undefined}
+              clearable
+              onChange={setToDay}
+              className="h-8 w-[132px] text-[length:var(--text-control)]"
+            />
+          </div>
+        ) : null}
+        <div className="flex items-center gap-2 text-[length:var(--text-table)] text-muted-foreground">
+          <span className="shrink-0">汇总维度</span>
+          <Select value={groupBy} onValueChange={(v) => setGroupBy(v as UsageDimension)}>
+            <SelectTrigger aria-label="汇总维度" className={selectClass}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {GROUPS.map((item) => (
+                <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <span className="rounded-[7px] border border-border/70 px-2 py-1 text-[length:var(--text-table)] text-muted-foreground">
+          统计时区 <b className="font-mono text-ink-2">{tzLabel}</b>
+        </span>
+        {data ? (
+          <span className="ml-auto text-[length:var(--text-table)] text-faint">
+            {data.from_day} ~ {data.to_day} · 按{groupLabel}汇总 · 采样于 {data.sampled_at}
+          </span>
+        ) : null}
+      </div>
+
+      <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[length:var(--text-section-title)] text-muted-foreground">
+        {error ? (
+          <span className="text-[#c0392b]">读取失败：{error}</span>
+        ) : range === "custom" && !customReady ? (
+          <span>请选择开始日期与结束日期（最多 366 天）。</span>
+        ) : data ? (
+          <>
+            <span>共 <b className="font-mono tabular-nums text-foreground">{data.total_groups}</b> 组</span>
+            <span>调用 <b className="font-mono tabular-nums text-foreground">{data.totals.calls}</b></span>
+            <span className="text-[#c0392b]">5xx {data.totals.failed}</span>
+            <span className="text-warn">4xx {data.totals.rejected}</span>
+            <span>
+              输入 <b className="font-mono tabular-nums text-foreground">{data.totals.tokens_in}</b> / 输出{" "}
+              <b className="font-mono tabular-nums text-foreground">{data.totals.tokens_out}</b> / 缓存{" "}
+              <b className="font-mono tabular-nums text-foreground">{data.totals.cached_tokens}</b> 令牌
+            </span>
+            {data.truncated ? <span className="text-warn">仅显示前 {data.limit} 组</span> : null}
+          </>
+        ) : null}
+      </div>
+
+      <div className="glass overflow-hidden rounded-card">
+        {loading && !data ? (
+          <TableState kind="loading" title="读取中…" />
+        ) : error ? (
+          <TableState kind="error" title={error} />
+        ) : range === "custom" && !customReady ? (
+          <TableState kind="empty" title="选择起止日期后显示汇总。" />
+        ) : !data || data.rows.length === 0 ? (
+          <TableState kind="empty" title="所选时间范围没有用量汇总数据。" />
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow className="border-border hover:bg-transparent">
+                <TableHead className="h-10 px-4.5">
+                  {groupLabel}
+                </TableHead>
+                <TableHead className="w-[96px] text-right">调用次数</TableHead>
+                <TableHead className="w-[80px] text-right">失败 5xx</TableHead>
+                <TableHead className="w-[80px] text-right">被拒 4xx</TableHead>
+                <TableHead className="w-[110px] text-right">输入令牌</TableHead>
+                <TableHead className="w-[110px] text-right">输出令牌</TableHead>
+                <TableHead className="w-[100px] text-right">缓存令牌</TableHead>
+                <TableHead className="w-[80px] text-right">未采集</TableHead>
+                <TableHead className="w-[170px] pr-4.5 text-right">最近调用</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data.rows.map((row) => (
+                <TableRow key={row.label} className="border-border/60 hover:bg-white/60">
+                  <TableCell className="px-4.5 py-2.5 font-mono text-[length:var(--text-mono)] text-ink-2" title={row.label}>
+                    <span className={row.label.includes("(未归属)") ? "text-faint" : ""}>{row.label}</span>
+                  </TableCell>
+                  <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">{row.calls}</TableCell>
+                  <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-[#c0392b]">{row.failed}</TableCell>
+                  <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-warn">{row.rejected}</TableCell>
+                  <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">{row.tokens_in}</TableCell>
+                  <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">{row.tokens_out}</TableCell>
+                  <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">{row.cached_tokens}</TableCell>
+                  <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">{row.not_captured}</TableCell>
+                  <TableCell className="py-2.5 pr-4.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">{clock(row.last_event_at)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </div>
+    </>
+  );
+}

@@ -1,0 +1,1396 @@
+//! 登记读取：接入方 / 模型组 / 部署。只读 SQLite，启动时一次加载成内存快照。
+//!
+//! 边界：不认识 HTTP、不认识协议、不做选路。只回答「系统里有哪些可用的部署」。
+//! 选路的过滤与排序在 router；本模块只保证「读出来的顺序是全局默认顺序」。
+//!
+//! 默认顺序：priority 降序，同优先级按 id 升序。后者是为了确定性——同样的库
+//! 每次启动给同样的顺序，排查时不会因为排序不稳定而以为是别的原因。
+
+use std::collections::HashMap;
+use std::fmt;
+use std::path::Path;
+
+use sha2::{Digest, Sha256};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteRow};
+use sqlx::Row;
+use url::{Host, Url};
+
+use crate::secret::SecretString;
+use crate::secret_box::SecretBox;
+
+/// 接入点讲哪种对话协议：决定请求路径、鉴权方式，以及响应是否需要转换。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeFormat {
+    AnthropicMessages,
+    OpenAiChat,
+    OpenAiResponses,
+}
+
+impl NativeFormat {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "anthropic_messages" => Some(Self::AnthropicMessages),
+            "openai_chat" => Some(Self::OpenAiChat),
+            "openai_responses" => Some(Self::OpenAiResponses),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AnthropicMessages => "anthropic_messages",
+            Self::OpenAiChat => "openai_chat",
+            Self::OpenAiResponses => "openai_responses",
+        }
+    }
+}
+
+/// 一个可路由单元：凭证 + 模型 + 协议 + 接入点。只携带选路与转发要读的字段——
+/// 组名在 `Registry::by_group` 的键上，凭证变量名只进快照哈希（`RowValues`），都不随它流转。
+#[derive(Debug)]
+pub struct Endpoint {
+    /// 稳定标识，来自登记表主键。熔断器按它分键。
+    pub id: String,
+    /// 接入方展示名，只用于日志。
+    pub provider: String,
+    /// 这个接入点讲哪种协议。
+    pub native_format: NativeFormat,
+    /// 上游真实模型名。
+    pub upstream_model: String,
+    /// 协议面地址前缀，不含 /v1/messages。
+    pub base_url: String,
+    /// 该部署自己的凭证（启动时从环境变量解析好的）。
+    pub api_key: SecretString,
+    /// 人工顺序，越大越先试。
+    pub priority: i64,
+    /// 模型版本快照名。上游会悄悄切换，只做展示与告警，不参与路由。
+    pub model_version: Option<String>,
+    /// 上下文窗口总容量：输入与输出 token 合计。
+    pub context_window: Option<i64>,
+    /// 单次响应输出上限，含思考 token。
+    pub max_output_tokens: Option<i64>,
+}
+
+/// 已加载快照的元数据：加载时一次算好，随快照存亡。
+///
+/// 这是 M0.2「对比配置快照版本」的网关侧一半：管理面用**同一套算法**对库复算，
+/// 两个哈希不同 = 「库里改了、网关还没生效」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotMeta {
+    /// 参与选路的接入点条数（= 加载查询返回的行数）。
+    pub endpoint_count: usize,
+    /// 快照内容哈希，SHA-256 的小写十六进制（64 字符）。
+    ///
+    /// 规范序列化算法（管理面按此复算，字段顺序就是契约）：
+    /// 1. 输入是加载查询的全部结果行，过滤条件与加载查询一致：
+    ///    `endpoints.enabled = 1 AND providers.enabled = 1 AND model_kind = 'chat'`，
+    ///    并 JOIN `providers`。停用的行不进哈希——改它们不该亮「待重载」。
+    /// 2. 全部行按 `id` 升序（字节序）排序。
+    /// 3. 每行序列化为 11 个字段，顺序固定：`id, model_name, native_format, provider_name,`
+    ///    `upstream_model, base_url, priority, model_version, context_window,`
+    ///    `max_output_tokens, credential_ref`。可空字段（model_version / context_window /
+    ///    max_output_tokens）为 NULL 时序列化为空串；数值字段用十进制。
+    /// 4. 字段间以 0x1F 连接，每行以换行符结尾。
+    /// 5. 对全部字节取 SHA-256，小写十六进制。
+    ///
+    /// 凭证**值**不参与——它来自环境变量，不属于库内容；库里能改的只有凭证变量名。
+    pub content_hash: String,
+    /// 加载完成时刻，RFC 3339 UTC（秒级）。
+    pub loaded_at: String,
+}
+
+impl SnapshotMeta {
+    fn from_lines(lines: &[String]) -> Self {
+        Self {
+            endpoint_count: lines.len(),
+            content_hash: hash_lines(lines),
+            loaded_at: crate::time::rfc3339_now(),
+        }
+    }
+}
+
+impl Default for SnapshotMeta {
+    fn default() -> Self {
+        Self {
+            endpoint_count: 0,
+            content_hash: hash_lines(&[]),
+            loaded_at: crate::time::rfc3339_now(),
+        }
+    }
+}
+
+/// 模型组属性（M3.2）与对外发布范围（M3.3）：组名就是客户端请求的 model。
+#[derive(Debug, Clone, Default)]
+#[allow(dead_code)]
+pub struct ModelGroupInfo {
+    pub id: String,
+    pub display_name: Option<String>,
+    pub description: Option<String>,
+    pub published: bool,
+    pub default_context_window: Option<i64>,
+    pub default_max_output_tokens: Option<i64>,
+    pub sort_strategy: String,
+    pub sort_order: Option<i64>,
+    /// all = 发布后所有组织可见；selected = 仅 visible_orgs 里的组织可见。
+    pub visibility_mode: String,
+    pub visible_orgs: Vec<String>,
+}
+
+/// 配额与限流策略（M4.5 / M6）：按 scope_kind（org / project / key）+ scope_id 一条。
+/// 可空字段：None = 继承上级，0 = 零额度（禁止），-1 = 不限。
+#[derive(Debug, Clone, Default)]
+pub struct QuotaPolicy {
+    pub scope_kind: String,
+    pub scope_id: String,
+    pub period: String,
+    pub max_amount_micros: Option<i64>,
+    pub max_tokens: Option<i64>,
+    pub max_requests: Option<i64>,
+    pub rpm: Option<i64>,
+    pub tpm: Option<i64>,
+    pub concurrency: Option<i64>,
+    pub limit_mode: String,
+    pub overage_action: String,
+    #[allow(dead_code)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RoutingPolicy {
+    pub failover_enabled: bool,
+    pub allow_cross_provider: bool,
+    pub candidate_order: Vec<String>,
+}
+
+impl Default for RoutingPolicy {
+    fn default() -> Self {
+        Self {
+            failover_enabled: true,
+            allow_cross_provider: true,
+            candidate_order: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TimingPolicy {
+    pub connect_timeout_ms: u64,
+    pub headers_timeout_ms: u64,
+    pub max_retries: u32,
+}
+
+impl Default for TimingPolicy {
+    fn default() -> Self {
+        Self {
+            connect_timeout_ms: 5000,
+            headers_timeout_ms: 60000,
+            max_retries: 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct CircuitPolicy {
+    pub failure_threshold: u32,
+    pub open_cooldown_ms: u64,
+    pub half_open_successes: u32,
+    pub half_open_permits: u32,
+}
+
+impl Default for CircuitPolicy {
+    fn default() -> Self {
+        Self {
+            failure_threshold: 5,
+            open_cooldown_ms: 30000,
+            half_open_successes: 2,
+            half_open_permits: 1,
+        }
+    }
+}
+
+/// 登记快照：按模型组索引，附带加载元数据。
+#[derive(Debug, Default)]
+pub struct Registry {
+    by_group: HashMap<String, Vec<Endpoint>>,
+    meta: SnapshotMeta,
+    /// 模型组属性与可见性（M3.2 / M3.3）；组没有行时按「未登记组、全部可见」兼容。
+    model_groups: HashMap<String, ModelGroupInfo>,
+    /// 配额策略（M6）：键是 (scope_kind, scope_id)。
+    quotas: HashMap<(String, String), QuotaPolicy>,
+    routing_policy: RoutingPolicy,
+    timing_policy: Option<TimingPolicy>,
+    circuit_policy: Option<CircuitPolicy>,
+    /// 各接入点引用的凭证环境变量名（去重、排序）。加载时就把变量名换成密钥了，
+    /// 名字单独留一份：管理接口只报「有没有配」，不报值。
+    credential_refs: Vec<String>,
+    /// 启动时被跳过的接入点及原因（M2.1）：缺密钥、缺总钥匙、解不开密文。
+    /// 只含接入点 id 与变量名，不含任何密钥材料；`/admin/snapshot` 原样报出。
+    diagnostics: Vec<String>,
+    /// 统计时区偏移（分钟，M5.2/M5.3）：来自登记库 settings 的 usage.day_offset，缺省 0（UTC）。
+    day_offset_minutes: i32,
+}
+
+/// 从加载查询的一行结果读出的字段值。
+///
+/// 加载与库侧探测（`probe_db`）共用同一套读取函数与默认值——两边算出的哈希
+/// 要逐字节一致，读取口径就不能有两份（原则 12）。
+#[derive(Clone)]
+struct RowValues {
+    id: String,
+    group: String,
+    format_raw: String,
+    provider: String,
+    upstream_model: String,
+    base_url: String,
+    priority: i64,
+    model_version: Option<String>,
+    context_window: Option<i64>,
+    max_output_tokens: Option<i64>,
+    credential_ref: String,
+    /// 凭证模式与密文（M2.1）。老库没有这两列时为 None；**不进哈希**，
+    /// 哈希口径只认 canonical_line 里那些列，与库侧探测保持一致。
+    credential_mode: Option<String>,
+    credential_ciphertext: Option<String>,
+}
+
+fn read_row_values(row: &SqliteRow) -> Result<RowValues, sqlx::Error> {
+    Ok(RowValues {
+        id: row.try_get("d_id")?,
+        group: row.try_get("d_group")?,
+        format_raw: row.try_get("d_format")?,
+        provider: row.try_get("p_name")?,
+        upstream_model: row.try_get("d_model")?,
+        base_url: row.try_get("d_base")?,
+        priority: row.try_get("d_priority")?,
+        model_version: row.try_get("d_version")?,
+        context_window: row.try_get("d_ctx")?,
+        max_output_tokens: row.try_get("d_max_out")?,
+        credential_ref: row.try_get("p_credential")?,
+        credential_mode: row.try_get::<Option<String>, _>("p_mode").ok().flatten(),
+        credential_ciphertext: row.try_get::<Option<String>, _>("p_cipher").ok().flatten(),
+    })
+}
+
+/// 规范序列化的一行。字段顺序与 `SnapshotMeta::content_hash` 的文档一一对应。
+#[allow(clippy::uninlined_format_args)] // 字段表达式不能内联，占位符与实参一一对应更可读
+fn canonical_line(v: &RowValues) -> String {
+    format!(
+        "{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\n",
+        v.id,
+        v.group,
+        v.format_raw,
+        v.provider,
+        v.upstream_model,
+        v.base_url,
+        v.priority,
+        v.model_version.as_deref().unwrap_or(""),
+        v.context_window.map_or(String::new(), |x| x.to_string()),
+        v.max_output_tokens.map_or(String::new(), |x| x.to_string()),
+        v.credential_ref,
+    )
+}
+
+/// 按 id 升序排序并序列化。加载与库侧探测共用这一个排序口径。
+fn sorted_canonical_lines(mut values: Vec<RowValues>) -> Vec<String> {
+    values.sort_by(|a, b| a.id.cmp(&b.id));
+    values.iter().map(canonical_line).collect()
+}
+
+fn hash_lines(lines: &[String]) -> String {
+    let mut hasher = Sha256::new();
+    for line in lines {
+        hasher.update(line.as_bytes());
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// 库侧探测结果：登记库**当前内容**的行数与哈希（不含凭证解析）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DbProbe {
+    pub endpoint_count: usize,
+    pub content_hash: String,
+}
+
+/// 库侧快照探测（M0.2/M0.3 闭环的「库」一半）：只读打开登记库，按与加载查询
+/// 相同的过滤与排序，对库的当前内容算行数与哈希。
+///
+/// 与 `load` 的差别：不解析凭证、不校验 base_url、不构建可路由快照——
+/// 它只描述「库现在写的是什么」；这些内容能不能加载成功由 `POST /admin/reload` 回答。
+/// `native_format` 直接取库里的原始串：对可加载的库，它与 `NativeFormat::as_str()`
+/// 逐字节相同，因此两边哈希一致。
+pub async fn probe_db(path: &Path) -> Result<DbProbe, RegistryError> {
+    let pool = open_read_only(path).await?;
+    for (table, probe) in REQUIRED_PROBES {
+        if sqlx::query(probe).fetch_all(&pool).await.is_err() {
+            pool.close().await;
+            return Err(RegistryError::Schema(table));
+        }
+    }
+    let sql = load_sql(&pool).await;
+    let rows = match sqlx::query(sql).fetch_all(&pool).await {
+        Ok(rows) => rows,
+        Err(_) => {
+            pool.close().await;
+            return Err(RegistryError::Unreadable);
+        }
+    };
+    pool.close().await;
+    let values: Vec<RowValues> = rows
+        .iter()
+        .map(read_row_values)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| RegistryError::Unreadable)?;
+    let lines = sorted_canonical_lines(values);
+    Ok(DbProbe {
+        endpoint_count: lines.len(),
+        content_hash: hash_lines(&lines),
+    })
+}
+
+/// 启动期失败。文案只含本模块自己的变量名与表名，不含路径、不含凭证值。
+#[derive(Debug, PartialEq, Eq)]
+pub enum RegistryError {
+    /// 文件打不开：不存在、不是 SQLite、无权限。
+    Open,
+    /// 打开了但读不出来（WAL 缺 -wal/-shm 且目录不可写，或查询失败）。
+    Unreadable,
+    /// 缺表或缺列。
+    Schema(&'static str),
+
+    /// base_url 不是合法地址，或用了非 https 且主机不在 loopback。只带部署 id。
+    BaseUrl(String),
+    /// native_format 不是已知取值。只带接入点 id。
+    Format(String),
+}
+
+impl fmt::Display for RegistryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Open => f.write_str(
+                "GATEWAY_REGISTRY_SQLITE_PATH cannot be opened as a read-only SQLite database",
+            ),
+            Self::Unreadable => f.write_str(
+                "GATEWAY_REGISTRY_SQLITE_PATH cannot be read by a read-only connection (for a WAL database this usually means the -wal/-shm files are absent and the directory is not writable)",
+            ),
+            Self::Schema(table) => write!(
+                f,
+                "GATEWAY_REGISTRY_SQLITE_PATH is missing a required table or column in {}",
+                table
+            ),
+
+            Self::Format(id) => write!(
+                f,
+                "GATEWAY_REGISTRY_SQLITE_PATH has an endpoint {id} whose native_format is not one of anthropic_messages, openai_chat, openai_responses"
+            ),
+            Self::BaseUrl(id) => write!(
+                f,
+                "GATEWAY_REGISTRY_SQLITE_PATH has a endpoint {id} whose base_url must be https (plain http is only allowed on a loopback host)"
+            ),
+        }
+    }
+}
+
+/// 启动探测：三张主表各做一次零行查询。缺表或缺列 -> RegistryError::Schema。
+const REQUIRED_PROBES: [(&str, &str); 2] = [
+    (
+        "providers",
+        "SELECT id, name, credential_ref, enabled FROM providers LIMIT 0",
+    ),
+    (
+        "endpoints",
+        "SELECT id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled FROM endpoints LIMIT 0",
+    ),
+];
+
+/// 本二进制对登记库的结构要求（`/admin/schema` 与 `admin apply` 的写前校验共用）。
+///
+/// 是「加载要读的列」与「`admin apply` 要写的列」的并集：比上面的 `REQUIRED_PROBES` 多出
+/// `model_version` / `context_window` / `max_output_tokens` 三列，它们由 `LOAD_SQL` 读。
+/// 只列必需列——建表脚本里的展示用列（logo、effort_* 等）缺了不影响读写，不算不兼容：
+/// `admin apply` 按库的实际列决定读不读、写不写，缺列时只拒绝想写这些字段的变更。
+/// 这份清单同时是「要不要重载」的依据：一条改动前后只在这些列上相同，才算没动网关的快照。
+pub const REQUIRED_TABLES: [crate::schema::RequiredTable; 2] = [
+    crate::schema::RequiredTable {
+        name: "providers",
+        columns: &["id", "name", "credential_ref", "enabled"],
+    },
+    crate::schema::RequiredTable {
+        name: "endpoints",
+        columns: &[
+            "id",
+            "provider_id",
+            "model_name",
+            "native_format",
+            "upstream_model",
+            "base_url",
+            "model_kind",
+            "priority",
+            "enabled",
+            "model_version",
+            "context_window",
+            "max_output_tokens",
+        ],
+    },
+];
+
+/// v1 只服务对话类模型。embedding / rerank 等即使登记了也不进候选池。
+const LOAD_SQL_BASE: &str = "SELECT d.id AS d_id, d.model_name AS d_group, d.native_format AS d_format, d.upstream_model AS d_model, d.base_url AS d_base, d.priority AS d_priority, d.model_version AS d_version, d.context_window AS d_ctx, d.max_output_tokens AS d_max_out, p.name AS p_name, p.credential_ref AS p_credential FROM endpoints d JOIN providers p ON p.id = d.provider_id WHERE d.enabled = 1 AND p.enabled = 1 AND d.model_kind = 'chat'";
+
+/// 带密文两列的版本（M2.1）。老库没有这两列时仍用上面那条——读路径不能因为
+/// 少了可选列就起不来。加载与库侧探测必须选同一条，否则两边的哈希会不一致。
+const LOAD_SQL_SECRET: &str = "SELECT d.id AS d_id, d.model_name AS d_group, d.native_format AS d_format, d.upstream_model AS d_model, d.base_url AS d_base, d.priority AS d_priority, d.model_version AS d_version, d.context_window AS d_ctx, d.max_output_tokens AS d_max_out, p.name AS p_name, p.credential_ref AS p_credential, p.credential_mode AS p_mode, p.credential_ciphertext AS p_cipher FROM endpoints d JOIN providers p ON p.id = d.provider_id WHERE d.enabled = 1 AND p.enabled = 1 AND d.model_kind = 'chat'";
+
+async fn load_sql(pool: &sqlx::SqlitePool) -> &'static str {
+    let columns = sqlx::query("SELECT name FROM pragma_table_info('providers')")
+        .fetch_all(pool)
+        .await
+        .map(|rows| {
+            rows.iter()
+                .map(|row| row.get::<String, _>("name"))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let has = |name: &str| columns.iter().any(|column| column == name);
+    if has("credential_mode") && has("credential_ciphertext") {
+        LOAD_SQL_SECRET
+    } else {
+        LOAD_SQL_BASE
+    }
+}
+
+/// 校验一条部署的 base_url。
+///
+/// 规则与配置层一致但**不依赖那个开关**：https 一律放行；http 只允许 loopback 主机，
+/// 因为 loopback 本身不出网，凭证明文不会过网络，没必要再让人确认一次。
+/// 其它 scheme、缺主机、解析失败一律拒绝。
+///
+/// 为什么必须在加载时校验：配置层的 GATEWAY_UPSTREAM_BASE_URL 有这道关，
+/// 但登记库绕过了它——不补的话运维在库里写一个 http 地址，凭证就明文出去了。
+pub(crate) fn validate_base_url(endpoint_id: &str, raw: &str) -> Result<(), RegistryError> {
+    let parsed = Url::parse(raw).map_err(|_| RegistryError::BaseUrl(endpoint_id.to_string()))?;
+    let allowed = match parsed.scheme() {
+        "https" => parsed.host().is_some(),
+        "http" => match parsed.host() {
+            Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+            Some(Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        },
+        _ => false,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(RegistryError::BaseUrl(endpoint_id.to_string()))
+    }
+}
+
+/// 只读打开登记库。加载与库侧探测共用同一个连接口径（WAL 行为一致，哈希才可比）。
+async fn open_read_only(path: &Path) -> Result<sqlx::SqlitePool, RegistryError> {
+    let options = SqliteConnectOptions::new().filename(path).read_only(true);
+    sqlx::SqlitePool::connect_with(options)
+        .await
+        .map_err(|_| RegistryError::Open)
+}
+
+/// 取一条部署的密钥：优先用库里的密文（M2.1），老行仍按环境变量取。
+/// 拿不到只跳过这一行——诊断里只出现接入点 id 与变量名，永远不带密钥材料。
+fn credential_for(
+    row: &RowValues,
+    keys: &mut Option<Option<SecretBox>>,
+    diagnostics: &mut Vec<String>,
+) -> Option<SecretString> {
+    // 只有显式标成 stored 的行才走密文；老行（NULL）继续按 credential_ref 取环境变量。
+    let stored = row
+        .credential_mode
+        .as_deref()
+        .is_some_and(|mode| mode.eq_ignore_ascii_case("stored"));
+    if stored {
+        let ciphertext = row
+            .credential_ciphertext
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let Some(ciphertext) = ciphertext else {
+            diagnostics.push(format!(
+                "接入点 {} 标成存密文，但库里没有密文（先跑 admin import-credentials 或在界面上录入）：已跳过",
+                row.id
+            ));
+            return None;
+        };
+        let cache = keys.get_or_insert_with(|| SecretBox::from_env().ok());
+        let Some(sealed) = cache.as_ref() else {
+            diagnostics.push(format!(
+                "接入点 {} 的密钥存在库里，但没配总钥匙（AGW_KEK / AGW_KEK_FILE）：已跳过",
+                row.id
+            ));
+            return None;
+        };
+        return match sealed.open(ciphertext) {
+            Ok(plaintext) => Some(SecretString::from_env_value(plaintext)),
+            Err(_) => {
+                diagnostics.push(format!(
+                    "接入点 {} 的密文解不开（总钥匙不对或密文被改过）：已跳过",
+                    row.id
+                ));
+                None
+            }
+        };
+    }
+    match std::env::var(&row.credential_ref) {
+        Ok(raw) if !raw.is_empty() => Some(SecretString::from_env_value(raw)),
+        _ => {
+            diagnostics.push(format!(
+                "接入点 {} 的凭证环境变量 {} 没设或为空：已跳过",
+                row.id, row.credential_ref
+            ));
+            None
+        }
+    }
+}
+
+async fn read_setting_value(pool: &sqlx::SqlitePool, key: &str) -> Option<String> {
+    let row = sqlx::query("SELECT value FROM settings WHERE key = ?1")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .ok()??;
+    row.try_get::<String, _>("value").ok()
+}
+
+async fn load_model_groups(pool: &sqlx::SqlitePool) -> HashMap<String, ModelGroupInfo> {
+    let mut out = HashMap::new();
+    let Ok(rows) = sqlx::query(
+        "SELECT id, display_name, description, published, default_context_window, default_max_output_tokens, sort_strategy, sort_order FROM model_groups",
+    )
+    .fetch_all(pool)
+    .await
+    else {
+        return out;
+    };
+    for row in rows {
+        let id: String = row.try_get("id").unwrap_or_default();
+        if id.is_empty() {
+            continue;
+        }
+        let info = ModelGroupInfo {
+            id: id.clone(),
+            display_name: row
+                .try_get::<Option<String>, _>("display_name")
+                .ok()
+                .flatten(),
+            description: row
+                .try_get::<Option<String>, _>("description")
+                .ok()
+                .flatten(),
+            published: row
+                .try_get::<i64, _>("published")
+                .map(|v| v != 0)
+                .unwrap_or(true),
+            default_context_window: row
+                .try_get::<Option<i64>, _>("default_context_window")
+                .ok()
+                .flatten(),
+            default_max_output_tokens: row
+                .try_get::<Option<i64>, _>("default_max_output_tokens")
+                .ok()
+                .flatten(),
+            sort_strategy: row
+                .try_get::<String, _>("sort_strategy")
+                .unwrap_or_else(|_| "priority".into()),
+            sort_order: row.try_get::<Option<i64>, _>("sort_order").ok().flatten(),
+            visibility_mode: "all".into(),
+            visible_orgs: Vec::new(),
+        };
+        out.insert(id, info);
+    }
+    if let Ok(rows) = sqlx::query("SELECT model_group_id, org_id FROM model_group_visibility")
+        .fetch_all(pool)
+        .await
+    {
+        for row in rows {
+            let group: String = row.try_get("model_group_id").unwrap_or_default();
+            let org: String = row.try_get("org_id").unwrap_or_default();
+            if let Some(info) = out.get_mut(&group) {
+                info.visibility_mode = "selected".into();
+                info.visible_orgs.push(org);
+            }
+        }
+    }
+    out
+}
+
+async fn load_quotas(pool: &sqlx::SqlitePool) -> HashMap<(String, String), QuotaPolicy> {
+    let mut out = HashMap::new();
+    let Ok(rows) = sqlx::query(
+        "SELECT scope_kind, scope_id, period, max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode, overage_action, reason FROM quota_policies",
+    )
+    .fetch_all(pool)
+    .await
+    else {
+        return out;
+    };
+    for row in rows {
+        let scope_kind: String = row.try_get("scope_kind").unwrap_or_default();
+        let scope_id: String = row.try_get("scope_id").unwrap_or_default();
+        if scope_kind.is_empty() || scope_id.is_empty() {
+            continue;
+        }
+        let policy = QuotaPolicy {
+            scope_kind: scope_kind.clone(),
+            scope_id: scope_id.clone(),
+            period: row.try_get("period").unwrap_or_else(|_| "month".into()),
+            max_amount_micros: row
+                .try_get::<Option<i64>, _>("max_amount_micros")
+                .ok()
+                .flatten(),
+            max_tokens: row.try_get::<Option<i64>, _>("max_tokens").ok().flatten(),
+            max_requests: row.try_get::<Option<i64>, _>("max_requests").ok().flatten(),
+            rpm: row.try_get::<Option<i64>, _>("rpm").ok().flatten(),
+            tpm: row.try_get::<Option<i64>, _>("tpm").ok().flatten(),
+            concurrency: row.try_get::<Option<i64>, _>("concurrency").ok().flatten(),
+            limit_mode: row.try_get("limit_mode").unwrap_or_else(|_| "soft".into()),
+            overage_action: row
+                .try_get("overage_action")
+                .unwrap_or_else(|_| "alert".into()),
+            reason: row.try_get("reason").unwrap_or_default(),
+        };
+        out.insert((scope_kind, scope_id), policy);
+    }
+    out
+}
+
+async fn load_routing_policy(pool: &sqlx::SqlitePool) -> RoutingPolicy {
+    let mut policy = RoutingPolicy::default();
+    let Some(raw) = read_setting_value(pool, "routing.policy").await else {
+        return policy;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return policy;
+    };
+    if let Some(v) = value.get("failover_enabled").and_then(|v| v.as_bool()) {
+        policy.failover_enabled = v;
+    }
+    if let Some(v) = value.get("allow_cross_provider").and_then(|v| v.as_bool()) {
+        policy.allow_cross_provider = v;
+    }
+    if let Some(items) = value.get("candidate_order").and_then(|v| v.as_array()) {
+        policy.candidate_order = items
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect();
+    }
+    policy
+}
+
+async fn load_timing_policy(pool: &sqlx::SqlitePool) -> Option<TimingPolicy> {
+    let mut policy = TimingPolicy::default();
+    let raw = read_setting_value(pool, "upstream.timing").await?;
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return None;
+    };
+    if let Some(v) = value.get("connect_timeout_ms").and_then(|v| v.as_u64()) {
+        if v > 0 {
+            policy.connect_timeout_ms = v;
+        }
+    }
+    if let Some(v) = value.get("headers_timeout_ms").and_then(|v| v.as_u64()) {
+        if v > 0 {
+            policy.headers_timeout_ms = v;
+        }
+    }
+    if let Some(v) = value.get("max_retries").and_then(|v| v.as_u64()) {
+        policy.max_retries = v.min(u32::MAX as u64) as u32;
+    }
+    Some(policy)
+}
+
+async fn load_circuit_policy(pool: &sqlx::SqlitePool) -> Option<CircuitPolicy> {
+    let mut policy = CircuitPolicy::default();
+    let raw = read_setting_value(pool, "circuit.policy").await?;
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return None;
+    };
+    if let Some(v) = value.get("failure_threshold").and_then(|v| v.as_u64()) {
+        if v > 0 {
+            policy.failure_threshold = v.min(u32::MAX as u64) as u32;
+        }
+    }
+    if let Some(v) = value.get("open_cooldown_ms").and_then(|v| v.as_u64()) {
+        policy.open_cooldown_ms = v;
+    }
+    if let Some(v) = value.get("half_open_successes").and_then(|v| v.as_u64()) {
+        if v > 0 {
+            policy.half_open_successes = v.min(u32::MAX as u64) as u32;
+        }
+    }
+    if let Some(v) = value.get("half_open_permits").and_then(|v| v.as_u64()) {
+        if v > 0 {
+            policy.half_open_permits = v.min(u32::MAX as u64) as u32;
+        }
+    }
+    Some(policy)
+}
+
+impl Registry {
+    /// 打开只读库并加载全部部署。失败一律返回错误，不静默降级到单上游——
+    /// 运维配了登记却读不出来，静默退回单上游会让「为什么只有一家在跑」无从追查。
+    pub async fn load(path: &Path) -> Result<Self, RegistryError> {
+        let pool = open_read_only(path).await?;
+
+        for (table, probe) in REQUIRED_PROBES {
+            if sqlx::query(probe).fetch_all(&pool).await.is_err() {
+                pool.close().await;
+                return Err(RegistryError::Schema(table));
+            }
+        }
+
+        let sql = load_sql(&pool).await;
+        let rows = match sqlx::query(sql).fetch_all(&pool).await {
+            Ok(rows) => rows,
+            Err(_) => {
+                pool.close().await;
+                return Err(RegistryError::Unreadable);
+            }
+        };
+        // 统计时区配置：settings 表或键缺失按 UTC 处理（老库没有这张表也能起）。
+        let day_offset_minutes = crate::usage_time::read_day_offset(&pool).await;
+        let model_groups = load_model_groups(&pool).await;
+        let quotas = load_quotas(&pool).await;
+        let routing_policy = load_routing_policy(&pool).await;
+        let timing_policy = load_timing_policy(&pool).await;
+        let circuit_policy = load_circuit_policy(&pool).await;
+        pool.close().await;
+
+        let values: Vec<RowValues> = rows
+            .iter()
+            .map(read_row_values)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| RegistryError::Unreadable)?;
+
+        // 快照哈希按**全部**参与选路的行算，与库侧探测同一口径（见 SnapshotMeta::content_hash）：
+        // 凭证缺失不影响它，否则「少一把钥匙」会被误判成「库改过、待重载」。
+        let lines = sorted_canonical_lines(values.clone());
+        let meta = SnapshotMeta::from_lines(&lines);
+
+        // 逐行准备可用部署。凭证拿不到就跳过这一行并记诊断（M1.1），不再拦整个启动。
+        let mut diagnostics: Vec<String> = Vec::new();
+        let mut keys: Option<Option<SecretBox>> = None;
+        let mut prepared: Vec<(RowValues, NativeFormat, SecretString)> =
+            Vec::with_capacity(values.len());
+        let mut by_group: HashMap<String, Vec<Endpoint>> = HashMap::new();
+        for v in values {
+            let group = v.group.clone();
+            let Some(api_key) = credential_for(&v, &mut keys, &mut diagnostics) else {
+                // 组本身仍然存在，只是这次没有可用部署：选路会按「无可用上游」处理，
+                // 而不是当成「这个组没登记」退回单上游。
+                by_group.entry(group).or_default();
+                continue;
+            };
+            let Some(native_format) = NativeFormat::parse(&v.format_raw) else {
+                return Err(RegistryError::Format(v.id.clone()));
+            };
+            validate_base_url(&v.id, &v.base_url)?;
+            prepared.push((v, native_format, api_key));
+        }
+
+        let mut credential_refs: Vec<String> = prepared
+            .iter()
+            .map(|(v, _, _)| v.credential_ref.clone())
+            .collect();
+        credential_refs.sort();
+        credential_refs.dedup();
+
+        for (v, native_format, api_key) in prepared {
+            by_group.entry(v.group.clone()).or_default().push(Endpoint {
+                id: v.id,
+                native_format,
+                provider: v.provider,
+                upstream_model: v.upstream_model,
+                base_url: v.base_url,
+                api_key,
+                priority: v.priority,
+                model_version: v.model_version,
+                context_window: v.context_window,
+                max_output_tokens: v.max_output_tokens,
+            });
+        }
+
+        for list in by_group.values_mut() {
+            // 全局默认顺序：priority 降序，同优先级按 id 升序（确定性）。
+            list.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.id.cmp(&b.id)));
+        }
+
+        Ok(Self {
+            by_group,
+            meta,
+            model_groups,
+            quotas,
+            routing_policy,
+            timing_policy,
+            circuit_policy,
+            credential_refs,
+            diagnostics,
+            day_offset_minutes,
+        })
+    }
+
+    /// 某个模型组的候选部署，已按全局默认顺序排好。
+    ///
+    /// 返回 None 表示这个组没登记（调用方退回单上游）；返回空切片表示组存在但没有可用部署
+    /// （调用方按「无可用上游」处理）。两者语义不同，不能合并。
+    /// 启动时被跳过的接入点及原因（M2.1）。只给管理接口看，不含任何密钥材料。
+    pub fn diagnostics(&self) -> &[String] {
+        &self.diagnostics
+    }
+
+    /// 统计时区偏移（分钟）。
+    pub fn day_offset_minutes(&self) -> i32 {
+        self.day_offset_minutes
+    }
+
+    pub fn candidates(&self, model: &str) -> Option<&[Endpoint]> {
+        self.by_group.get(model).map(Vec::as_slice)
+    }
+
+    /// 选路表的只读导出（规划 M3.1）：每个模型组的候选接入点，按**已加载的顺序**，组按名字排序。
+    ///
+    /// 顺序就是选路时逐个尝试的顺序（priority 降序、同优先级 id 升序）。这里**不再排序**，
+    /// 交出的就是选路器迭代的那同一个切片——界面照它展示，才不会在待重载时误导人。
+    pub fn routes(&self) -> Vec<(&str, &[Endpoint])> {
+        let mut groups: Vec<(&str, &[Endpoint])> = self
+            .by_group
+            .iter()
+            .map(|(model, list)| (model.as_str(), list.as_slice()))
+            .collect();
+        groups.sort_by(|a, b| a.0.cmp(b.0));
+        groups
+    }
+
+    /// 按 id 找一个**已加载**的接入点。停用的、改了还没重载的都不在快照里，找不到就是找不到——
+    /// 连通性测试要的是「网关现在实际会连的那一头」。
+    pub fn find(&self, id: &str) -> Option<&Endpoint> {
+        self.by_group
+            .values()
+            .flatten()
+            .find(|endpoint| endpoint.id == id)
+    }
+
+    /// 已登记的模型组数量，只用于启动日志。
+    pub fn group_count(&self) -> usize {
+        self.by_group.len()
+    }
+
+    /// 登记里各接入点引用的凭证环境变量名（去重、排序）。只给名字，不给值。
+    pub fn credential_refs(&self) -> Vec<String> {
+        self.credential_refs.clone()
+    }
+
+    /// 已加载快照的元数据（行数、哈希、加载时间）。管理只读接口对外暴露它。
+    pub fn meta(&self) -> &SnapshotMeta {
+        &self.meta
+    }
+
+    /// 模型组属性；没有这一行返回 None（按兼容口径全部可见）。
+    #[allow(dead_code)]
+    pub fn model_group(&self, model: &str) -> Option<&ModelGroupInfo> {
+        self.model_groups.get(model)
+    }
+
+    /// 模型组对该组织是否可见（M3.3）：未登记组、未发布、或限定组织而不在名单里都不可见。
+    pub fn is_model_visible(&self, model: &str, org_id: Option<&str>) -> bool {
+        let Some(group) = self.model_groups.get(model) else {
+            return true;
+        };
+        if !group.published {
+            return false;
+        }
+        if group.visibility_mode == "selected" {
+            return match org_id {
+                Some(org) => group.visible_orgs.iter().any(|allowed| allowed == org),
+                None => false,
+            };
+        }
+        true
+    }
+
+    /// 取某个 scope 的配额策略（M6）。
+    pub fn quota(&self, scope_kind: &str, scope_id: &str) -> Option<&QuotaPolicy> {
+        self.quotas
+            .get(&(scope_kind.to_string(), scope_id.to_string()))
+    }
+
+    pub fn routing_policy(&self) -> &RoutingPolicy {
+        &self.routing_policy
+    }
+
+    pub fn timing_policy(&self) -> Option<TimingPolicy> {
+        self.timing_policy
+    }
+
+    pub fn circuit_policy(&self) -> Option<CircuitPolicy> {
+        self.circuit_policy
+    }
+
+    /// 模型组的候选部署在路由时采用的排序策略（M3.2）。
+    pub fn sort_strategy(&self, model: &str) -> &str {
+        self.model_groups
+            .get(model)
+            .map(|group| group.sort_strategy.as_str())
+            .unwrap_or("priority")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 一行参与选路的数据。凭证值不在其中——哈希在类型上就与凭证值无关。
+    fn value(id: &str, group: &str, priority: i64) -> RowValues {
+        RowValues {
+            id: id.to_string(),
+            group: group.to_string(),
+            format_raw: "anthropic_messages".to_string(),
+            provider: "p".to_string(),
+            upstream_model: "m".to_string(),
+            base_url: "https://example.test/anthropic".to_string(),
+            priority,
+            model_version: None,
+            context_window: None,
+            max_output_tokens: None,
+            credential_ref: "DEEPSEEK_API_KEY".to_string(),
+            credential_mode: None,
+            credential_ciphertext: None,
+        }
+    }
+
+    fn registry_of(values: Vec<RowValues>) -> Registry {
+        // 与 load() 一致：排序 → 哈希 → 分组 → 组内默认顺序。
+        let lines = sorted_canonical_lines(values.clone());
+        let meta = SnapshotMeta::from_lines(&lines);
+        let mut by_group: HashMap<String, Vec<Endpoint>> = HashMap::new();
+        for v in values {
+            by_group.entry(v.group.clone()).or_default().push(Endpoint {
+                id: v.id,
+                native_format: NativeFormat::parse(&v.format_raw).expect("测试用合法协议"),
+                provider: v.provider,
+                upstream_model: v.upstream_model,
+                base_url: v.base_url,
+                api_key: SecretString::from_str_for_test("sk-test"),
+                priority: v.priority,
+                model_version: v.model_version,
+                context_window: v.context_window,
+                max_output_tokens: v.max_output_tokens,
+            });
+        }
+        for group in by_group.values_mut() {
+            group.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.id.cmp(&b.id)));
+        }
+        Registry {
+            by_group,
+            meta,
+            model_groups: HashMap::new(),
+            quotas: HashMap::new(),
+            routing_policy: RoutingPolicy::default(),
+            timing_policy: None,
+            circuit_policy: None,
+            credential_refs: Vec::new(),
+            diagnostics: Vec::new(),
+            day_offset_minutes: 0,
+        }
+    }
+
+    /// 默认顺序：priority 降序；同优先级按 id 升序，保证确定性。
+    #[test]
+    fn default_order_is_priority_desc_then_id() {
+        let r = registry_of(vec![
+            value("b", "g", 5),
+            value("a", "g", 5),
+            value("c", "g", 9),
+            value("d", "g", 1),
+        ]);
+        let ids: Vec<&str> = r
+            .candidates("g")
+            .expect("组存在")
+            .iter()
+            .map(|d| d.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["c", "a", "b", "d"]);
+    }
+
+    /// 未登记的组返回 None（-> 退回单上游），不是空切片。
+    #[test]
+    fn unknown_group_is_none_not_empty() {
+        let r = registry_of(vec![value("a", "g", 1)]);
+        assert!(r.candidates("nope").is_none());
+        assert_eq!(r.candidates("g").expect("组存在").len(), 1);
+    }
+
+    /// base_url 校验：https 一律放行；http 只放 loopback；其它一律拒绝。
+    #[test]
+    fn base_url_must_be_https_or_loopback_http() {
+        for ok in [
+            "https://api.deepseek.com/anthropic",
+            "https://api.deepseek.com/anthropic/",
+            "http://127.0.0.1:1234",
+            "http://127.0.0.1",
+            "http://[::1]:1234",
+            "http://localhost:1234",
+            "http://LOCALHOST:1234",
+        ] {
+            assert!(validate_base_url("d", ok).is_ok(), "应当放行: {ok}");
+        }
+        for bad in [
+            "http://api.deepseek.com",
+            "http://169.254.169.254",
+            "ftp://api.deepseek.com/anthropic",
+            "api.deepseek.com/anthropic",
+            "https://",
+            "",
+        ] {
+            assert_eq!(
+                validate_base_url("d", bad),
+                Err(RegistryError::BaseUrl("d".to_string())),
+                "应当拒绝: {bad}"
+            );
+        }
+    }
+
+    /// 快照元数据：条数正确；同一组行不管以什么顺序给出，哈希一致（确定性）。
+    #[test]
+    fn meta_hash_is_order_independent_and_counts_rows() {
+        let r1 = registry_of(vec![value("a", "g", 1), value("b", "g", 2)]);
+        let r2 = registry_of(vec![value("b", "g", 2), value("a", "g", 1)]);
+        assert_eq!(r1.meta.endpoint_count, 2);
+        assert_eq!(r1.meta.content_hash, r2.meta.content_hash);
+    }
+
+    /// 参与选路的字段变化必须改变哈希——抽优先级与凭证变量名两个代表。
+    #[test]
+    fn meta_hash_changes_when_participating_fields_change() {
+        let base = registry_of(vec![value("a", "g", 1)]);
+        let r2 = registry_of(vec![value("a", "g", 2)]);
+        assert_ne!(base.meta.content_hash, r2.meta.content_hash);
+
+        let mut switched = value("a", "g", 1);
+        switched.credential_ref = "OTHER_API_KEY".to_string();
+        let r3 = registry_of(vec![switched]);
+        assert_ne!(base.meta.content_hash, r3.meta.content_hash);
+    }
+    // 凭证值不进哈希由类型保证：`RowValues` 没有 api_key 字段，凭证值在哈希计算之后才出现。
+
+    /// 空快照的哈希是 SHA-256 对空串的摘要；管理面复算零行时必须得到同一个值。
+    #[test]
+    fn empty_snapshot_hash_is_sha256_of_nothing() {
+        let r = registry_of(Vec::new());
+        assert_eq!(r.meta.endpoint_count, 0);
+        assert_eq!(
+            r.meta.content_hash,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+
+    /// 加载时间戳：RFC 3339 UTC（秒级）形态，供管理面直接显示。
+    #[test]
+    fn meta_loaded_at_is_rfc3339_utc() {
+        let r = registry_of(vec![value("a", "g", 1)]);
+        assert_eq!(r.meta.loaded_at.len(), 20);
+        assert!(r.meta.loaded_at.ends_with('Z'), "{}", r.meta.loaded_at);
+    }
+
+    // ─── M0.3：库侧探测 ───
+
+    /// 探测夹具：最小登记库，行内容 (id, group, priority, enabled)。
+    async fn probe_fixture(rows: &[(&str, &str, i64, bool)]) -> std::path::PathBuf {
+        use sqlx::sqlite::SqliteConnectOptions;
+        let path = std::env::temp_dir().join(format!(
+            "aigateway-probe-{}.db",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let pool = sqlx::SqlitePool::connect_with(
+            SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true),
+        )
+        .await
+        .expect("open probe fixture");
+        sqlx::query("CREATE TABLE providers (id TEXT PRIMARY KEY, name TEXT NOT NULL, credential_ref TEXT NOT NULL, enabled INTEGER NOT NULL)")
+            .execute(&pool).await.expect("create providers");
+        sqlx::query("CREATE TABLE endpoints (id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, model_name TEXT NOT NULL, native_format TEXT NOT NULL, upstream_model TEXT NOT NULL, base_url TEXT NOT NULL, model_kind TEXT NOT NULL, priority INTEGER NOT NULL, enabled INTEGER NOT NULL, model_version TEXT, context_window INTEGER, max_output_tokens INTEGER)")
+            .execute(&pool).await.expect("create endpoints");
+        sqlx::query("INSERT INTO providers (id, name, credential_ref, enabled) VALUES ('p1', 'P', 'DEEPSEEK_API_KEY', 1)")
+            .execute(&pool).await.expect("seed provider");
+        for (id, group, priority, enabled) in rows {
+            sqlx::query("INSERT INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled) VALUES (?1, 'p1', ?2, 'anthropic_messages', ?2, 'http://127.0.0.1:9', 'chat', ?3, ?4)")
+                .bind(id)
+                .bind(group)
+                .bind(priority)
+                .bind(*enabled as i64)
+                .execute(&pool)
+                .await
+                .expect("seed endpoint");
+        }
+        pool.close().await;
+        path
+    }
+
+    /// M2.1 的夹具：providers 带密文两列，一个接入点。`sealed` 为 None 时留空，
+    /// 走「老库还没导入」的环境变量分支。
+    async fn stored_fixture(
+        mode: Option<&str>,
+        sealed: Option<&str>,
+        credential_ref: &str,
+    ) -> std::path::PathBuf {
+        use sqlx::sqlite::SqliteConnectOptions;
+        let path = std::env::temp_dir().join(format!(
+            "aigateway-secret-{}.db",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let pool = sqlx::SqlitePool::connect_with(
+            SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true),
+        )
+        .await
+        .expect("open secret fixture");
+        for ddl in [
+            "CREATE TABLE providers (id TEXT PRIMARY KEY, name TEXT NOT NULL, credential_ref TEXT NOT NULL, enabled INTEGER NOT NULL, credential_mode TEXT, credential_ciphertext TEXT)",
+            "CREATE TABLE endpoints (id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, model_name TEXT NOT NULL, native_format TEXT NOT NULL, upstream_model TEXT NOT NULL, base_url TEXT NOT NULL, model_kind TEXT NOT NULL, priority INTEGER NOT NULL, enabled INTEGER NOT NULL, model_version TEXT, context_window INTEGER, max_output_tokens INTEGER)",
+        ] {
+            sqlx::query(ddl).execute(&pool).await.expect("ddl");
+        }
+        sqlx::query("INSERT INTO providers (id, name, credential_ref, enabled, credential_mode, credential_ciphertext) VALUES ('p1', 'P', ?1, 1, ?2, ?3)")
+            .bind(credential_ref)
+            .bind(mode)
+            .bind(sealed)
+            .execute(&pool)
+            .await
+            .expect("seed provider");
+        sqlx::query("INSERT INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled) VALUES ('e1', 'p1', 'g', 'anthropic_messages', 'm', 'https://example.test/anthropic', 'chat', 10, 1)")
+            .execute(&pool)
+            .await
+            .expect("seed endpoint");
+        pool.close().await;
+        path
+    }
+
+    /// 库里的密文用总钥匙解开；同一把钥匙改一个字节就解不开——只跳过并记诊断，不影响加载。
+    #[tokio::test]
+    async fn stored_secret_is_decrypted_or_skipped_with_diagnostic() {
+        std::env::set_var("AGW_KEK", "ef".repeat(32));
+        let keys = SecretBox::from_env().expect("钥匙");
+        let sealed = keys.seal("sk-live-registry-test").expect("加密");
+        let path = stored_fixture(Some("stored"), Some(&sealed), "").await;
+        let registry = Registry::load(&path).await.expect("加载成功");
+        assert!(
+            registry.diagnostics().is_empty(),
+            "{:?}",
+            registry.diagnostics()
+        );
+        assert_eq!(registry.candidates("g").expect("组在").len(), 1);
+        let _ = std::fs::remove_file(&path);
+
+        // 换一把钥匙加密同一段明文：解不开，但加载仍然成功。
+        let other = SecretBox::from_key_text(&"34".repeat(32)).expect("另一把钥匙");
+        let sealed_other = other.seal("sk-live-registry-test").expect("加密");
+        let path = stored_fixture(Some("stored"), Some(&sealed_other), "").await;
+        let registry = Registry::load(&path).await.expect("加载不该失败");
+        assert_eq!(registry.candidates("g").expect("组还在").len(), 0);
+        let joined = registry.diagnostics().join("；");
+        assert!(joined.contains("解不开"), "{joined}");
+        assert!(!joined.contains("sk-live"), "诊断不能带密钥：{joined}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 老库还没导入密钥：只跳过并记诊断，不再让启动失败（M1.1）。
+    #[tokio::test]
+    async fn missing_env_credential_is_skipped_not_fatal() {
+        let path = stored_fixture(None, None, "MISSING_KEY_FOR_TEST").await;
+        let registry = Registry::load(&path).await.expect("加载不该失败");
+        assert_eq!(registry.candidates("g").expect("组还在").len(), 0);
+        let joined = registry.diagnostics().join("；");
+        assert!(joined.contains("MISSING_KEY_FOR_TEST"), "{joined}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 探测只数参与选路的行：停用行不进计数也不进哈希（M0.2 防误报）。
+    #[tokio::test]
+    async fn probe_db_counts_only_participating_rows() {
+        let path = probe_fixture(&[
+            ("a", "g", 1, true),
+            ("b", "g", 2, true),
+            ("c", "g", 3, false),
+        ])
+        .await;
+        let probe = probe_db(&path).await.expect("probe ok");
+        assert_eq!(probe.endpoint_count, 2);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 同一库探测两次哈希一致；库文件不存在 → Open。
+    #[tokio::test]
+    async fn probe_db_is_deterministic_and_missing_file_is_open() {
+        let path = probe_fixture(&[("a", "g", 1, true)]).await;
+        let p1 = probe_db(&path).await.expect("probe ok");
+        let p2 = probe_db(&path).await.expect("probe deterministic");
+        assert_eq!(p1.content_hash, p2.content_hash);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            probe_db(Path::new("/nonexistent/aigateway-probe-x.db")).await,
+            Err(RegistryError::Open)
+        );
+    }
+
+    /// 启动文案不带路径、不带凭证值。
+    #[test]
+    fn errors_never_expose_paths_or_secrets() {
+        for err in [
+            RegistryError::Open,
+            RegistryError::Unreadable,
+            RegistryError::Schema("endpoints"),
+        ] {
+            let msg = err.to_string();
+            // 只查两件事：文案指向本模块的变量名或凭证变量名；不含凭证值。
+            // 不查斜杠——Unreadable 的文案里本来就有 -wal/-shm。
+            assert!(
+                msg.contains("GATEWAY_REGISTRY_SQLITE_PATH") || msg.contains("SOME_KEY"),
+                "{msg}"
+            );
+            assert!(!msg.contains("sk-"), "{msg}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod schema_drift_tests {
+    use super::*;
+
+    /// `SELECT a, b FROM t …` 里选了哪些列。
+    fn selected_columns(sql: &str) -> Vec<String> {
+        sql.split("SELECT ")
+            .nth(1)
+            .and_then(|rest| rest.split(" FROM ").next())
+            .unwrap_or_default()
+            .split(',')
+            .map(|column| column.trim().to_string())
+            .filter(|column| !column.is_empty())
+            .collect()
+    }
+
+    /// 语句里所有 `别名.列` 引用。
+    fn qualified_references(sql: &str) -> Vec<(char, String)> {
+        sql.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+            .filter_map(|token| {
+                let (alias, column) = token.split_once('.')?;
+                let mut chars = alias.chars();
+                let first = chars.next()?;
+                (chars.next().is_none() && !column.is_empty()).then(|| (first, column.to_string()))
+            })
+            .collect()
+    }
+
+    fn declared(table: &str) -> &'static [&'static str] {
+        REQUIRED_TABLES
+            .iter()
+            .find(|t| t.name == table)
+            .unwrap_or_else(|| panic!("{table} 没在 REQUIRED_TABLES 里声明"))
+            .columns
+    }
+
+    /// 所需清单不能落后于实际读的列：探测查询与加载查询引用到的每一列都得声明，
+    /// 否则写前校验会放行一个随后加载失败的库。
+    #[test]
+    fn required_tables_cover_every_column_the_loader_reads() {
+        for (table, probe) in REQUIRED_PROBES {
+            for column in selected_columns(probe) {
+                assert!(
+                    declared(table).contains(&column.as_str()),
+                    "{table}.{column} 被启动探测读取，但没在 REQUIRED_TABLES 里声明"
+                );
+            }
+        }
+        for (alias, column) in qualified_references(LOAD_SQL_BASE) {
+            let table = match alias {
+                'd' => "endpoints",
+                'p' => "providers",
+                other => panic!("LOAD_SQL 里出现未知别名 {other}.{column}"),
+            };
+            assert!(
+                declared(table).contains(&column.as_str()),
+                "{table}.{column} 被加载查询读取，但没在 REQUIRED_TABLES 里声明"
+            );
+        }
+        // 并集确实比启动探测多：这三列由 LOAD_SQL 读，写前校验也必须管到它们。
+        for column in ["model_version", "context_window", "max_output_tokens"] {
+            assert!(declared("endpoints").contains(&column));
+        }
+    }
+}
+
+#[cfg(test)]
+mod routes_export_tests {
+    use super::*;
+
+    fn endpoint(id: &str, priority: i64) -> Endpoint {
+        Endpoint {
+            id: id.into(),
+            provider: "p".into(),
+            native_format: NativeFormat::AnthropicMessages,
+            upstream_model: "m".into(),
+            base_url: "https://a.example".into(),
+            api_key: SecretString::from_env_value("k".into()),
+            priority,
+            model_version: None,
+            context_window: None,
+            max_output_tokens: None,
+        }
+    }
+
+    /// 导出的顺序就是选路时逐个尝试的顺序：每个模型组交出的都是选路器迭代的那同一个切片。
+    #[test]
+    fn routes_preserve_the_exact_order_the_router_iterates() {
+        let mut by_group: HashMap<String, Vec<Endpoint>> = HashMap::new();
+        by_group.insert(
+            "z-model".into(),
+            vec![endpoint("b", 20), endpoint("a", 20), endpoint("c", 10)],
+        );
+        by_group.insert("a-model".into(), vec![endpoint("x", 5)]);
+        let registry = Registry {
+            by_group,
+            meta: SnapshotMeta::from_lines(&[]),
+            model_groups: HashMap::new(),
+            quotas: HashMap::new(),
+            routing_policy: RoutingPolicy::default(),
+            timing_policy: None,
+            circuit_policy: None,
+            credential_refs: Vec::new(),
+            diagnostics: Vec::new(),
+            day_offset_minutes: 0,
+        };
+
+        let routes = registry.routes();
+        let names: Vec<&str> = routes.iter().map(|(model, _)| *model).collect();
+        assert_eq!(
+            names,
+            ["a-model", "z-model"],
+            "模型组按名字排序，界面上顺序稳定"
+        );
+        for (model, list) in &routes {
+            let candidates = registry.candidates(model).expect("组存在");
+            assert!(
+                std::ptr::eq(list.as_ptr(), candidates.as_ptr()),
+                "{model}: 导出的必须是选路器迭代的同一个切片"
+            );
+        }
+        let order: Vec<&str> = routes[1].1.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            order,
+            ["b", "a", "c"],
+            "已加载的顺序原样交出：priority 降序，同优先级 id 升序"
+        );
+    }
+}

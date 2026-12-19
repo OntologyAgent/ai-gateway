@@ -1,0 +1,40 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Python 管理面（uv venv + 字节码）
+.venv/
+__pycache__/
+*.py[cod]
+
+# 本地运行时数据（sqlite 等，不进库）
+data/
+
+# 本机联调运行态：口令占位值（env.sh）、三个库（db/）、日志与进程号（run/）。上面的 *.local 已经盖住它，这里写明用途
+/.local/
+
+# 环境变量（凭证只走环境变量，不落文件）
+.env
+.env.*
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+/bin/

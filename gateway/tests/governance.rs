@@ -1,0 +1,336 @@
+//! V1.2 数据面治理集成测试：模型可见性（M3.3/M4.7）、配额限流 429（M4.5/M6）、
+//! 被拒请求记录（M9.3）、选路预演（M7.4）与路由策略（M7.2）。
+mod common;
+
+use std::path::PathBuf;
+
+use common::{mock_upstream, spawn_gateway, TestGateway};
+use sha2::{Digest, Sha256};
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::SqlitePool;
+use wiremock::matchers::method;
+use wiremock::{Mock, ResponseTemplate};
+
+struct TempFile {
+    path: PathBuf,
+}
+
+impl TempFile {
+    fn new(prefix: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("{prefix}-{}.db", uuid::Uuid::new_v4().simple()));
+        Self { path }
+    }
+    fn as_env(&self) -> String {
+        self.path.to_string_lossy().into_owned()
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        for suffix in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", self.path.display()));
+        }
+    }
+}
+
+async fn open(path: &PathBuf) -> SqlitePool {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(path)
+                .create_if_missing(true),
+        )
+        .await
+        .expect("open sqlite");
+    pool
+}
+
+async fn build_registry(base_url: &str, with_quota: bool) -> TempFile {
+    let file = TempFile::new("agw-gov-registry");
+    let pool = open(&file.path).await;
+    for ddl in [
+        "CREATE TABLE providers (id TEXT PRIMARY KEY, name TEXT NOT NULL, credential_ref TEXT NOT NULL, enabled INTEGER NOT NULL)",
+        "CREATE TABLE endpoints (id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, model_name TEXT NOT NULL, native_format TEXT NOT NULL, upstream_model TEXT NOT NULL, base_url TEXT NOT NULL, model_kind TEXT NOT NULL, priority INTEGER NOT NULL, enabled INTEGER NOT NULL, model_version TEXT, context_window INTEGER, max_output_tokens INTEGER)",
+        "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        "CREATE TABLE model_groups (id TEXT PRIMARY KEY, display_name TEXT, description TEXT, published INTEGER NOT NULL DEFAULT 1, default_context_window INTEGER, default_max_output_tokens INTEGER, sort_strategy TEXT NOT NULL DEFAULT 'priority', sort_order INTEGER)",
+        "CREATE TABLE model_group_visibility (model_group_id TEXT NOT NULL, org_id TEXT NOT NULL, PRIMARY KEY (model_group_id, org_id))",
+        "CREATE TABLE quota_policies (scope_kind TEXT NOT NULL CHECK(scope_kind IN ('org','project','key')), scope_id TEXT NOT NULL, period TEXT NOT NULL DEFAULT 'month' CHECK(period IN ('day','month','total')), max_amount_micros INTEGER, max_tokens INTEGER, max_requests INTEGER, rpm INTEGER, tpm INTEGER, concurrency INTEGER, limit_mode TEXT NOT NULL DEFAULT 'soft' CHECK(limit_mode IN ('soft','hard')), overage_action TEXT NOT NULL DEFAULT 'alert' CHECK(overage_action IN ('alert','reject','downgrade')), reason TEXT NOT NULL DEFAULT '', updated_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (scope_kind, scope_id))",
+    ] {
+        sqlx::query(ddl).execute(&pool).await.expect("ddl");
+    }
+    sqlx::query("INSERT INTO providers (id, name, credential_ref, enabled) VALUES ('p1', 'Provider One', 'DEEPSEEK_API_KEY', 1)")
+        .execute(&pool)
+        .await
+        .expect("seed provider");
+    for (id, group, priority) in [
+        ("ep-g1", "g1", 20_i64),
+        ("ep-g2", "g2", 20_i64),
+        ("ep-g4", "g4", 20_i64),
+    ] {
+        let sql = format!(
+            "INSERT INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled) VALUES ('{id}', 'p1', '{group}', 'anthropic_messages', '{group}', '{base_url}', 'chat', {priority}, 1)"
+        );
+        sqlx::query(&sql)
+            .execute(&pool)
+            .await
+            .expect("seed endpoint");
+    }
+    // g1 未发布；g2 发布且不限制组织；g4 不建行（未登记组按兼容可见）。
+    sqlx::query("INSERT INTO model_groups (id, display_name, published, sort_strategy) VALUES ('g1', 'Unpublished', 0, 'priority')")
+        .execute(&pool)
+        .await
+        .expect("seed group g1");
+    sqlx::query("INSERT INTO model_groups (id, display_name, published, sort_strategy) VALUES ('g2', 'Visible', 1, 'priority')")
+        .execute(&pool)
+        .await
+        .expect("seed group g2");
+    if with_quota {
+        sqlx::query("INSERT INTO quota_policies (scope_kind, scope_id, period, max_requests, limit_mode, overage_action, reason) VALUES ('key', 'k1', 'total', 1, 'hard', 'reject', 'test')")
+            .execute(&pool)
+            .await
+            .expect("seed quota");
+    }
+    pool.close().await;
+    file
+}
+
+async fn build_keys(allowed_models: Option<&str>) -> TempFile {
+    let file = TempFile::new("agw-gov-keys");
+    let pool = open(&file.path).await;
+    for ddl in [
+        "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL)",
+        "CREATE TABLE subjects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL, enabled INTEGER NOT NULL)",
+        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, allowed_models TEXT)",
+    ] {
+        sqlx::query(ddl).execute(&pool).await.expect("ddl");
+    }
+    sqlx::query(
+        "INSERT INTO organizations (id, tenant_id, kind, enabled) VALUES ('o1','t1','internal',1)",
+    )
+    .execute(&pool)
+    .await
+    .expect("seed org");
+    sqlx::query("INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES ('u1','t1','person','o1',1)")
+        .execute(&pool)
+        .await
+        .expect("seed subject");
+    let hash = Sha256::digest(b"test-key-plaintext")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    sqlx::query("INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, allowed_models) VALUES ('k1','t1','u1',?1,1,?2)")
+        .bind(hash)
+        .bind(allowed_models)
+        .execute(&pool)
+        .await
+        .expect("seed key");
+    pool.close().await;
+    file
+}
+
+const KEY: &str = "test-key-plaintext";
+
+async fn spawn_governance(
+    base: &str,
+    registry: &TempFile,
+    keys: &TempFile,
+    usage: &TempFile,
+    admin_token: &str,
+) -> TestGateway {
+    let registry_path = registry.as_env();
+    let keys_path = keys.as_env();
+    let usage_path = usage.as_env();
+    let gw = spawn_gateway(
+        base,
+        &[
+            ("GATEWAY_KEYS_STORE", "sqlite"),
+            ("GATEWAY_KEYS_SQLITE_PATH", &keys_path),
+            ("GATEWAY_REGISTRY_SQLITE_PATH", &registry_path),
+            ("GATEWAY_USAGE_SINK", "sqlite"),
+            ("GATEWAY_USAGE_SQLITE_PATH", &usage_path),
+            ("GATEWAY_ADMIN_TOKEN", admin_token),
+        ],
+    )
+    .await;
+    gw
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder().no_proxy().build().unwrap()
+}
+
+async fn messages(gw: &TestGateway, key: &str, model: &str) -> reqwest::Response {
+    client()
+        .post(format!("{}/v1/messages", gw.base))
+        .header("authorization", format!("Bearer {key}"))
+        .json(&serde_json::json!({"model": model, "max_tokens": 16, "messages": [{"role": "user", "content": "hi"}]}))
+        .send()
+        .await
+        .expect("send")
+}
+
+#[tokio::test]
+async fn unpublished_model_is_404_and_key_allowed_models_limits_visibility() {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&up)
+        .await;
+    // 用独立登记库与密钥库，allowed_models 只含 g2。
+    let registry = build_registry(&base, false).await;
+    let keys = build_keys(Some(r#"["g2"]"#)).await;
+    let usage = TempFile::new("agw-gov-usage");
+    let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+    let resp = messages(&gw, KEY, "g1").await;
+    assert_eq!(resp.status(), 404, "未发布模型组应不可见");
+    let resp = messages(&gw, KEY, "g2").await;
+    assert_eq!(resp.status(), 200, "密钥可用模型里的 g2 应放行");
+    let resp = messages(&gw, KEY, "g4").await;
+    assert_eq!(resp.status(), 404, "密钥可用模型之外的 g4 应不可见");
+    drop(up);
+}
+
+#[tokio::test]
+async fn hard_quota_rejects_second_request_429_and_records_rejection() {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&up)
+        .await;
+    let registry = build_registry(&base, true).await;
+    let keys = build_keys(None).await;
+    let usage = TempFile::new("agw-gov-usage");
+    let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+    let first = messages(&gw, KEY, "g2").await;
+    assert_eq!(first.status(), 200);
+    let second = messages(&gw, KEY, "g2").await;
+    assert_eq!(second.status(), 429, "硬限配额第二请求应 429");
+    let body = second.text().await.expect("body");
+    assert!(body.contains("quota exceeded"), "{body}");
+    // 被拒记录落库：usage.DB 的 rejected_requests
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(SqliteConnectOptions::new().filename(&usage.path))
+        .await
+        .expect("open usage");
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT status_code, reason, path FROM rejected_requests WHERE status_code = 429",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("read rejected");
+    assert!(!rows.is_empty(), "429 应写入 rejected_requests");
+    assert_eq!(rows[0].1, "quota_exceeded");
+    assert_eq!(rows[0].2, "/v1/messages");
+    pool.close().await;
+    drop(up);
+}
+
+#[tokio::test]
+async fn denied_requests_record_401_413_415_and_route_preview_works() {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&up)
+        .await;
+    let registry = build_registry(&base, false).await;
+    let keys = build_keys(None).await;
+    let usage = TempFile::new("agw-gov-usage");
+    let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+    // 401：未知 key
+    let resp = client()
+        .post(format!("{}/v1/messages", gw.base))
+        .header("authorization", "Bearer nope")
+        .body("{}")
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(resp.status(), 401);
+    // 413：实际请求体超过 64 MiB 上限（预检即拒，客户端可能先被断连）
+    let big = vec![b'x'; (64 << 20) + 1];
+    let resp = client()
+        .post(format!("{}/v1/messages", gw.base))
+        .header("authorization", format!("Bearer {KEY}"))
+        .body(big)
+        .send()
+        .await;
+    if let Ok(resp) = resp {
+        assert_eq!(resp.status(), 413);
+    }
+    // 415：不支持的 Content-Encoding
+    let resp = client()
+        .post(format!("{}/v1/messages", gw.base))
+        .header("authorization", format!("Bearer {KEY}"))
+        .header("content-encoding", "br")
+        .body("{}")
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(resp.status(), 415);
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(SqliteConnectOptions::new().filename(&usage.path))
+        .await
+        .expect("open usage");
+    let rows: Vec<(i64, String)> =
+        sqlx::query_as("SELECT status_code, reason FROM rejected_requests ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("read rejected");
+    for (status, reason) in &rows {
+        assert!(
+            matches!(status, 401 | 413 | 415 | 429),
+            "unexpected status {status}/{reason}"
+        );
+    }
+    assert!(
+        rows.iter().any(|(s, r)| *s == 401 && r == "unknown_key"),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|(s, r)| *s == 413 && r == "body_too_large"),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|(s, r)| *s == 415 && r == "unsupported_encoding"),
+        "{rows:?}"
+    );
+    pool.close().await;
+
+    // 选路预演：需要管理员令牌
+    let resp = client()
+        .post(format!("{}/admin/route-preview", gw.base))
+        .header("authorization", "Bearer admin-token-gov")
+        .json(&serde_json::json!({"model": "g2", "org_id": "o1"}))
+        .send()
+        .await
+        .expect("preview");
+    assert_eq!(resp.status(), 200);
+    let preview: serde_json::Value = resp.json().await.expect("json");
+    assert_eq!(preview["selected_endpoint_id"], "ep-g2");
+    assert_eq!(preview["reason"], "selected");
+    let resp = client()
+        .post(format!("{}/admin/route-preview", gw.base))
+        .header("authorization", "Bearer admin-token-gov")
+        .json(&serde_json::json!({"model": "g1", "org_id": "o1"}))
+        .send()
+        .await
+        .expect("preview");
+    let preview: serde_json::Value = resp.json().await.expect("json");
+    assert_eq!(preview["reason"], "model_not_visible");
+    let resp = client()
+        .post(format!("{}/admin/route-preview", gw.base))
+        .header("authorization", "Bearer admin-token-gov")
+        .json(&serde_json::json!({"model": "g2"}))
+        .send()
+        .await
+        .expect("preview");
+    assert_eq!(resp.status(), 200);
+    drop(up);
+}

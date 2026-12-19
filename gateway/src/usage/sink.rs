@@ -1,0 +1,635 @@
+//! 用量事件的落地端（可替换存储层）。
+//!
+//! 边界：只负责把一条已构造好的 `UsageFact` 写到某个存储；不改变事件内容、
+//! 不参与归属计算、不影响请求路径（消费者是旁路任务）。
+//!
+//! 可替换性：`UsageSink` 是唯一契约；新增存储只加一个实现 + 一个配置变体，
+//! 入口与语义层都不动。
+
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
+
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::SqlitePool;
+
+use super::sender::{org_kind, subject_kind};
+use super::{UsageFact, UsageState};
+
+/// 存储层契约。返回 boxed future 以便 `Arc<dyn UsageSink>` 可用。
+pub trait UsageSink: Send + Sync {
+    fn record<'a>(&'a self, fact: &'a UsageFact) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+}
+
+/// 结构化日志：v1 的默认行为，保持不变。
+pub struct LogSink;
+
+impl UsageSink for LogSink {
+    fn record<'a>(&'a self, fact: &'a UsageFact) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        tracing::info!(usage_fact = %fact.to_json_line(), "usage_fact");
+        Box::pin(async {})
+    }
+}
+
+/// SQLite：管理面查询层的存储。写入失败只计数与告警，不影响转发。
+pub struct SqliteSink {
+    pool: SqlitePool,
+    /// 统计时区偏移（分钟）。启动时来自登记库，重载时由 `/admin/reload` 更新；每条事件写入时读取。
+    day_offset_minutes: Arc<AtomicI32>,
+}
+
+const DDL: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS usage_events (
+        request_id     TEXT PRIMARY KEY,
+        ts             TEXT NOT NULL,
+        tenant_id      TEXT NOT NULL,
+        virtual_key_id TEXT,
+        subject_kind   TEXT,
+        subject_id     TEXT,
+        org_id         TEXT,
+        org_kind       TEXT,
+        project_id     TEXT,
+        project_source TEXT,
+        application_id TEXT,
+        application_source TEXT,
+        tool_id        TEXT,
+        tool_source    TEXT,
+        provider       TEXT,
+        model          TEXT,
+        endpoint_id    TEXT,
+        status_code    INTEGER,
+        tokens_in      INTEGER,
+        tokens_out     INTEGER,
+        cached_tokens  INTEGER,
+        usage_state    TEXT,
+        latency_ms     INTEGER,
+        ttft_ms        INTEGER
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_events(ts)",
+    "CREATE INDEX IF NOT EXISTS idx_usage_status ON usage_events(status_code)",
+    "CREATE INDEX IF NOT EXISTS idx_usage_endpoint ON usage_events(endpoint_id)",
+    "CREATE TABLE IF NOT EXISTS usage_daily (
+        day            TEXT NOT NULL,
+        org_id         TEXT NOT NULL,
+        org_kind       TEXT NOT NULL,
+        project_id     TEXT NOT NULL,
+        application_id TEXT NOT NULL,
+        virtual_key_id TEXT NOT NULL,
+        model          TEXT NOT NULL,
+        provider       TEXT NOT NULL,
+        endpoint_id    TEXT NOT NULL,
+        status_code    INTEGER NOT NULL,
+        calls          INTEGER NOT NULL,
+        failed         INTEGER NOT NULL,
+        rejected       INTEGER NOT NULL,
+        tokens_in      INTEGER NOT NULL,
+        tokens_out     INTEGER NOT NULL,
+        cached_tokens  INTEGER NOT NULL,
+        not_captured   INTEGER NOT NULL,
+        last_ts        TEXT NOT NULL,
+        PRIMARY KEY (day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code)
+    )",
+    "CREATE TABLE IF NOT EXISTS usage_meta (\n        key   TEXT PRIMARY KEY,\n        value TEXT NOT NULL\n    )",
+    "CREATE TABLE IF NOT EXISTS rejected_requests (\n        id             INTEGER PRIMARY KEY AUTOINCREMENT,\n        ts             TEXT NOT NULL,\n        request_id     TEXT NOT NULL,\n        path           TEXT NOT NULL,\n        status_code    INTEGER NOT NULL,\n        reason         TEXT NOT NULL,\n        key_prefix     TEXT,\n        source_ip      TEXT,\n        client_id      TEXT,\n        detail         TEXT\n    )",
+    "CREATE INDEX IF NOT EXISTS idx_rejected_ts ON rejected_requests(ts)",
+    "CREATE INDEX IF NOT EXISTS idx_rejected_status ON rejected_requests(status_code)",
+    "CREATE TABLE IF NOT EXISTS quota_usage (\n        day            TEXT NOT NULL,\n        org_id         TEXT NOT NULL,\n        project_id     TEXT NOT NULL,\n        virtual_key_id TEXT NOT NULL,\n        requests       INTEGER NOT NULL DEFAULT 0,\n        tokens         INTEGER NOT NULL DEFAULT 0,\n        updated_at     TEXT NOT NULL,\n        PRIMARY KEY (day, org_id, project_id, virtual_key_id)\n    )",
+];
+
+const INSERT: &str = "INSERT OR IGNORE INTO usage_events (
+    request_id, ts, tenant_id, virtual_key_id, subject_kind, subject_id, org_id, org_kind,
+    project_id, project_source, application_id, application_source, tool_id, tool_source,
+    provider, model, endpoint_id, status_code, tokens_in, tokens_out, cached_tokens,
+    usage_state, latency_ms, ttft_ms
+) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+
+const UPSERT_DAILY: &str = "INSERT INTO usage_daily (
+    day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code,
+    calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts
+) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?)
+ON CONFLICT(day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code)
+DO UPDATE SET
+    calls = calls + 1,
+    failed = failed + excluded.failed,
+    rejected = rejected + excluded.rejected,
+    tokens_in = tokens_in + excluded.tokens_in,
+    tokens_out = tokens_out + excluded.tokens_out,
+    cached_tokens = cached_tokens + excluded.cached_tokens,
+    not_captured = not_captured + excluded.not_captured,
+    last_ts = CASE WHEN excluded.last_ts > last_ts THEN excluded.last_ts ELSE last_ts END";
+
+const UPSERT_QUOTA: &str = "INSERT INTO quota_usage (day, org_id, project_id, virtual_key_id, requests, tokens, updated_at)
+ VALUES (?,?,?,?,1,?,?)
+ ON CONFLICT(day, org_id, project_id, virtual_key_id)
+ DO UPDATE SET requests = requests + 1, tokens = tokens + excluded.tokens, updated_at = excluded.updated_at";
+
+fn as_i64(v: Option<u64>) -> Option<i64> {
+    v.map(|x| x as i64)
+}
+
+impl SqliteSink {
+    #[cfg(test)]
+    pub async fn open(path: &Path) -> Result<Self, sqlx::Error> {
+        Self::open_with_offset(path, Arc::new(AtomicI32::new(0))).await
+    }
+
+    /// 带统计时区偏移打开；偏移通过共享原子值在重载时更新，不用重建 sink。
+    pub async fn open_with_offset(
+        path: &Path,
+        day_offset_minutes: Arc<AtomicI32>,
+    ) -> Result<Self, sqlx::Error> {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(options)
+            .await?;
+        for stmt in DDL {
+            sqlx::query(stmt).execute(&pool).await?;
+        }
+        let sink = Self {
+            pool,
+            day_offset_minutes,
+        };
+        sink.seed_meta_if_safe().await?;
+        Ok(sink)
+    }
+
+    /// 给 usage_meta 补初始值，只在两种安全情形：
+    /// - 全新库（还没有明细事件）：当前偏移就是它生成日汇总用的偏移；
+    /// - 偏移为 0：老库的日汇总本来就是按 UTC 生成的。
+    ///   非 0 偏移又已有明细时不写——查询层会因偏移不一致失败关闭，等 admin rebuild-usage-daily 重算。
+    async fn seed_meta_if_safe(&self) -> Result<(), sqlx::Error> {
+        let existing = sqlx::query("SELECT value FROM usage_meta WHERE key = 'day_offset_minutes'")
+            .fetch_optional(&self.pool)
+            .await?;
+        if existing.is_some() {
+            return Ok(());
+        }
+        let offset = self.day_offset_minutes.load(Ordering::Relaxed);
+        let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM usage_events")
+            .fetch_one(&self.pool)
+            .await?;
+        if events == 0 || offset == 0 {
+            let mut tx = self.pool.begin().await?;
+            for (key, value) in [
+                ("day_offset_minutes", offset.to_string()),
+                ("rebuilt_at", crate::time::rfc3339_now()),
+            ] {
+                sqlx::query("INSERT OR REPLACE INTO usage_meta (key, value) VALUES (?1, ?2)")
+                    .bind(key)
+                    .bind(value)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            tx.commit().await?;
+        }
+        Ok(())
+    }
+}
+
+impl UsageSink for SqliteSink {
+    fn record<'a>(&'a self, fact: &'a UsageFact) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            let mut tx = match self.pool.begin().await {
+                Ok(tx) => tx,
+                Err(e) => {
+                    tracing::warn!(error = %e, "usage_sink_write_failed");
+                    return;
+                }
+            };
+            let inserted = match sqlx::query(INSERT)
+                .bind(&fact.request_id)
+                .bind(&fact.ts)
+                .bind(&fact.tenant_id)
+                .bind(&fact.virtual_key_id)
+                .bind(subject_kind(fact.subject_kind))
+                .bind(&fact.subject_id)
+                .bind(&fact.org_id)
+                .bind(org_kind(fact.org_kind))
+                .bind(fact.attributions.project.value.as_deref())
+                .bind(fact.attributions.project.source.map(|s| s.as_str()))
+                .bind(fact.attributions.application.value.as_deref())
+                .bind(fact.attributions.application.source.map(|s| s.as_str()))
+                .bind(fact.attributions.tool.value.as_deref())
+                .bind(fact.attributions.tool.source.map(|s| s.as_str()))
+                .bind(fact.provider.as_deref())
+                .bind(&fact.model)
+                .bind(fact.endpoint_id.as_deref())
+                .bind(fact.status_code as i64)
+                .bind(as_i64(fact.usage.tokens_in))
+                .bind(as_i64(fact.usage.tokens_out))
+                .bind(as_i64(fact.usage.cached_tokens))
+                .bind(fact.usage_state.as_str())
+                .bind(fact.latency_ms as i64)
+                .bind(as_i64(fact.ttft_ms))
+                .execute(&mut *tx)
+                .await
+            {
+                Ok(done) => done,
+                Err(e) => {
+                    tracing::warn!(error = %e, "usage_sink_write_failed");
+                    let _ = tx.rollback().await;
+                    return;
+                }
+            };
+            // 重复 request_id：明细没新增，日汇总也不能重复累加。
+            if inserted.rows_affected() == 0 {
+                if let Err(e) = tx.commit().await {
+                    tracing::warn!(error = %e, "usage_sink_write_failed");
+                }
+                return;
+            }
+            let day = crate::usage_time::reporting_day(
+                &fact.ts,
+                self.day_offset_minutes.load(Ordering::Relaxed),
+            );
+            let failed: i64 = i64::from(fact.status_code >= 500);
+            let rejected: i64 = i64::from(matches!(fact.status_code, 401 | 429));
+            let not_captured: i64 = i64::from(matches!(fact.usage_state, UsageState::NotCaptured));
+            let result = sqlx::query(UPSERT_DAILY)
+                .bind(&day)
+                .bind(&fact.org_id)
+                .bind(org_kind(fact.org_kind))
+                .bind(fact.attributions.project.value.as_deref().unwrap_or(""))
+                .bind(fact.attributions.application.value.as_deref().unwrap_or(""))
+                .bind(&fact.virtual_key_id)
+                .bind(&fact.model)
+                .bind(fact.provider.as_deref().unwrap_or(""))
+                .bind(fact.endpoint_id.as_deref().unwrap_or(""))
+                .bind(fact.status_code as i64)
+                .bind(failed)
+                .bind(rejected)
+                .bind(as_i64(fact.usage.tokens_in).unwrap_or(0))
+                .bind(as_i64(fact.usage.tokens_out).unwrap_or(0))
+                .bind(as_i64(fact.usage.cached_tokens).unwrap_or(0))
+                .bind(not_captured)
+                .bind(&fact.ts)
+                .execute(&mut *tx)
+                .await;
+            if result.is_ok() {
+                let tokens = as_i64(fact.usage.tokens_in).unwrap_or(0)
+                    + as_i64(fact.usage.tokens_out).unwrap_or(0);
+                let quota = sqlx::query(UPSERT_QUOTA)
+                    .bind(day)
+                    .bind(&fact.org_id)
+                    .bind(fact.attributions.project.value.as_deref().unwrap_or(""))
+                    .bind(&fact.virtual_key_id)
+                    .bind(tokens)
+                    .bind(&fact.ts)
+                    .execute(&mut *tx)
+                    .await;
+                if let Err(e) = quota {
+                    tracing::warn!(error = %e, "quota_usage_write_failed");
+                }
+            }
+            match result {
+                Ok(_) => {
+                    if let Err(e) = tx.commit().await {
+                        tracing::warn!(error = %e, "usage_sink_write_failed");
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "usage_sink_write_failed");
+                    let _ = tx.rollback().await;
+                }
+            }
+        })
+    }
+}
+
+/// 双写：日志 + 某个存储。失败互不影响。
+pub struct TeeSink {
+    a: Arc<dyn UsageSink>,
+    b: Arc<dyn UsageSink>,
+}
+
+impl TeeSink {
+    pub fn new(a: Arc<dyn UsageSink>, b: Arc<dyn UsageSink>) -> Self {
+        Self { a, b }
+    }
+}
+
+impl UsageSink for TeeSink {
+    fn record<'a>(&'a self, fact: &'a UsageFact) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            self.a.record(fact).await;
+            self.b.record(fact).await;
+        })
+    }
+}
+
+/// 被拒请求（M9.3）的落库端：只写 rejected_requests，不参与转发。
+///
+/// 与用量 sink 共用同一个用量库文件；用量 sink 是 log 模式时没有库可写，由装配点留 None。
+pub struct RejectedSink {
+    pool: SqlitePool,
+}
+
+impl RejectedSink {
+    pub async fn open(path: &Path) -> Result<Self, sqlx::Error> {
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect_with(options)
+            .await?;
+        for stmt in DDL
+            .iter()
+            .filter(|stmt| stmt.contains("rejected_requests") || stmt.contains("idx_rejected"))
+        {
+            sqlx::query(stmt).execute(&pool).await?;
+        }
+        Ok(Self { pool })
+    }
+
+    /// 写一条被拒记录；失败只告警，不影响拒绝响应本身。
+    pub async fn record(&self, entry: &RejectedEntry<'_>) {
+        let result = sqlx::query(
+            "INSERT INTO rejected_requests (ts, request_id, path, status_code, reason, key_prefix, source_ip, client_id, detail) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        )
+        .bind(entry.ts)
+        .bind(entry.request_id)
+        .bind(entry.path)
+        .bind(entry.status_code as i64)
+        .bind(entry.reason)
+        .bind(entry.key_prefix)
+        .bind(entry.source_ip)
+        .bind(entry.client_id)
+        .bind(entry.detail)
+        .execute(&self.pool)
+        .await;
+        if let Err(e) = result {
+            tracing::warn!(error = %e, "rejected_request_write_failed");
+        }
+    }
+}
+
+/// 一条被拒请求（M9.3）：只有取证必需的字段，没有请求体与明文密钥。
+pub struct RejectedEntry<'a> {
+    pub ts: &'a str,
+    pub request_id: &'a str,
+    pub path: &'a str,
+    pub status_code: u16,
+    pub reason: &'a str,
+    pub key_prefix: Option<&'a str>,
+    pub source_ip: Option<&'a str>,
+    pub client_id: Option<&'a str>,
+    pub detail: Option<&'a str>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::{OrgKind, SubjectKind};
+    use crate::usage::{Attribution, AttributionSource, Attributions, TokenUsage};
+    use sqlx::Row;
+
+    fn test_path() -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("usage-sink-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        dir.join("usage.db")
+    }
+
+    fn fact(
+        request_id: &str,
+        ts: &str,
+        org_id: &str,
+        model: &str,
+        status_code: u16,
+        tokens: Option<(u64, u64)>,
+        usage_state: UsageState,
+    ) -> UsageFact {
+        UsageFact {
+            ts: ts.into(),
+            request_id: request_id.into(),
+            tenant_id: "t1".into(),
+            virtual_key_id: "k1".into(),
+            subject_kind: SubjectKind::Person,
+            subject_id: "s1".into(),
+            org_id: org_id.into(),
+            org_kind: OrgKind::Internal,
+            attributions: Attributions {
+                project: Attribution {
+                    value: Some("proj-1".into()),
+                    source: Some(AttributionSource::Key),
+                },
+                application: Attribution::default(),
+                tool: Attribution::default(),
+            },
+            provider: Some("deepseek".into()),
+            endpoint_id: Some("ep-1".into()),
+            model: model.into(),
+            usage: TokenUsage {
+                tokens_in: tokens.map(|(i, _)| i),
+                tokens_out: tokens.map(|(_, o)| o),
+                cached_tokens: tokens.map(|_| 2),
+            },
+            usage_state,
+            latency_ms: 100,
+            ttft_ms: Some(20),
+            status_code,
+        }
+    }
+
+    async fn rows(path: &std::path::Path) -> Vec<sqlx::sqlite::SqliteRow> {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(path))
+            .await
+            .expect("打开查看");
+        let rows = sqlx::query("SELECT * FROM usage_daily ORDER BY day, model, status_code")
+            .fetch_all(&pool)
+            .await
+            .expect("读 usage_daily");
+        pool.close().await;
+        rows
+    }
+
+    #[tokio::test]
+    async fn sink_aggregates_new_events_and_ignores_duplicate_request() {
+        let path = test_path();
+        let sink = SqliteSink::open(&path).await.expect("打开 sink");
+        let ok = fact(
+            "r1",
+            "2026-12-15T08:00:00Z",
+            "org-a",
+            "m-alpha",
+            200,
+            Some((10, 5)),
+            UsageState::Captured,
+        );
+        sink.record(&ok).await;
+        // 同一个 request_id 回放：明细不新增，日汇总也不累加。
+        sink.record(&ok).await;
+        // 同桶第二条：计数与令牌累加。
+        sink.record(&fact(
+            "r2",
+            "2026-12-15T09:00:00Z",
+            "org-a",
+            "m-alpha",
+            500,
+            Some((7, 3)),
+            UsageState::Captured,
+        ))
+        .await;
+        // 未采集用量：令牌按 0，not_captured 计数。
+        sink.record(&fact(
+            "r3",
+            "2026-12-15T10:00:00Z",
+            "org-a",
+            "m-alpha",
+            401,
+            None,
+            UsageState::NotCaptured,
+        ))
+        .await;
+        // 跨天 / 不同模型：独立桶。
+        sink.record(&fact(
+            "r4",
+            "2026-12-16T00:00:01Z",
+            "org-b",
+            "m-beta",
+            429,
+            Some((1, 2)),
+            UsageState::Captured,
+        ))
+        .await;
+
+        let daily = rows(&path).await;
+        assert_eq!(
+            daily.len(),
+            4,
+            "同桶同状态码合并；跨状态 / 跨天 / 换模型分行"
+        );
+        let ok_row = daily
+            .iter()
+            .find(|r| {
+                r.get::<String, _>("day") == "2026-12-15" && r.get::<i64, _>("status_code") == 200
+            })
+            .expect("200 桶");
+        assert_eq!(ok_row.get::<String, _>("model"), "m-alpha");
+        assert_eq!(
+            ok_row.get::<i64, _>("calls"),
+            1,
+            "r1 重复只算一次，r2 是 500 另起一行"
+        );
+        assert_eq!(ok_row.get::<i64, _>("failed"), 0);
+        assert_eq!(ok_row.get::<i64, _>("rejected"), 0);
+        assert_eq!(ok_row.get::<i64, _>("tokens_in"), 10);
+        assert_eq!(ok_row.get::<i64, _>("tokens_out"), 5);
+        assert_eq!(ok_row.get::<i64, _>("cached_tokens"), 2);
+        assert_eq!(ok_row.get::<i64, _>("not_captured"), 0);
+        assert_eq!(ok_row.get::<String, _>("last_ts"), "2026-12-15T08:00:00Z");
+        let failed_row = daily
+            .iter()
+            .find(|r| r.get::<i64, _>("status_code") == 500)
+            .expect("500 桶");
+        assert_eq!(failed_row.get::<i64, _>("calls"), 1);
+        assert_eq!(failed_row.get::<i64, _>("failed"), 1);
+        assert_eq!(failed_row.get::<i64, _>("tokens_in"), 7);
+        let rejected_row = daily
+            .iter()
+            .find(|r| r.get::<i64, _>("status_code") == 401)
+            .expect("401 桶");
+        assert_eq!(rejected_row.get::<i64, _>("calls"), 1);
+        assert_eq!(rejected_row.get::<i64, _>("rejected"), 1);
+        assert_eq!(rejected_row.get::<i64, _>("not_captured"), 1);
+        assert_eq!(rejected_row.get::<i64, _>("tokens_in"), 0);
+        assert_eq!(
+            rejected_row.get::<String, _>("last_ts"),
+            "2026-12-15T10:00:00Z"
+        );
+        let next_day = daily
+            .iter()
+            .find(|r| r.get::<String, _>("day") == "2026-12-16")
+            .expect("跨天桶");
+        assert_eq!(next_day.get::<String, _>("org_id"), "org-b");
+        assert_eq!(next_day.get::<String, _>("model"), "m-beta");
+        assert_eq!(next_day.get::<i64, _>("rejected"), 1);
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(&path))
+            .await
+            .expect("打开查看");
+        let events: i64 = sqlx::query("SELECT COUNT(*) AS n FROM usage_events")
+            .fetch_one(&pool)
+            .await
+            .expect("读事件")
+            .get("n");
+        assert_eq!(events, 4, "重复 request_id 只落一条明细");
+        let failed: i64 = sqlx::query("SELECT SUM(failed) AS n FROM usage_daily")
+            .fetch_one(&pool)
+            .await
+            .expect("读汇总")
+            .get("n");
+        assert_eq!(failed, 1);
+        let rejected: i64 = sqlx::query("SELECT SUM(rejected) AS n FROM usage_daily")
+            .fetch_one(&pool)
+            .await
+            .expect("读汇总")
+            .get("n");
+        assert_eq!(rejected, 2, "401 与 429 各算一次被拒");
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(path.parent().expect("临时目录"));
+    }
+
+    #[tokio::test]
+    async fn sink_uses_configured_day_offset_and_seeds_meta() {
+        let path = test_path();
+        let offset = Arc::new(AtomicI32::new(480));
+        let sink = SqliteSink::open_with_offset(&path, offset.clone())
+            .await
+            .expect("打开 sink");
+        sink.record(&fact(
+            "r-off",
+            "2026-12-14T16:00:00Z",
+            "org-a",
+            "m-alpha",
+            200,
+            Some((1, 1)),
+            UsageState::Captured,
+        ))
+        .await;
+        let first_rows = rows(&path).await;
+        assert_eq!(first_rows[0].get::<String, _>("day"), "2026-12-15");
+
+        // 全新库打开时把当前偏移记进 usage_meta，查询层不会误判成「待重算」。
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(&path))
+            .await
+            .expect("打开查看");
+        let meta: String =
+            sqlx::query_scalar("SELECT value FROM usage_meta WHERE key = 'day_offset_minutes'")
+                .fetch_one(&pool)
+                .await
+                .expect("读 meta");
+        assert_eq!(meta, "480");
+        pool.close().await;
+
+        // 重载改偏移后，新事件按新偏移归日（旧日汇总行不自动搬）。
+        offset.store(-300, Ordering::Relaxed);
+        sink.record(&fact(
+            "r-off-2",
+            "2026-12-15T02:00:00Z",
+            "org-a",
+            "m-alpha",
+            200,
+            Some((1, 1)),
+            UsageState::Captured,
+        ))
+        .await;
+        let next_rows = rows(&path).await;
+        assert!(next_rows
+            .iter()
+            .any(|row| row.get::<String, _>("day") == "2026-12-14"));
+        let _ = std::fs::remove_dir_all(path.parent().expect("临时目录"));
+    }
+}

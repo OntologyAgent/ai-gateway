@@ -1,0 +1,325 @@
+"""变更写入路由（change_plan / change_apply；从 main.py 迁出的 2 条 APIRouter 路由）。
+
+全部状态、配置、权限、定价/订阅服务与网关助手经 server.main 动态解析（保留 main._plans /
+_sensitive_ops / pricing_service / _estimate_impact / ADMIN_DB 等 patch 点）。
+"""
+
+from __future__ import annotations
+
+import re
+import time
+import uuid
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+
+router = APIRouter()
+
+
+def _main():
+    from server import main
+
+    return main
+
+
+@router.post("/api/change/plan")
+async def change_plan(request: Request) -> JSONResponse:
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "invalid_json"}, status_code=422)
+
+    ops = body.get("ops")
+    if not isinstance(ops, list) or not ops or len(ops) > 50:
+        return JSONResponse({"error": "invalid_ops", "detail": "ops 必须是 1–50 条操作"}, status_code=422)
+    denied = main._check_ops_permission(ctx, ops)
+    if denied is not None:
+        return denied
+    # 租户只是内置参数，不由用户/界面提供：这里统一注入。
+    main._inject_builtin_tenant(ops)
+    v12_problem = main.catalog_governance_module.validate_v12_ops(
+        ops,
+        registry_db=main.REGISTRY_DB,
+        keys_db=main.KEYS_DB,
+        admin_db=main.ADMIN_DB,
+        usage_db=main.USAGE_DB,
+    )
+    if v12_problem is not None:
+        return JSONResponse(
+            {"error": "change_document_rejected", "detail": v12_problem, "exit_code": 2},
+            status_code=422,
+        )
+    if main.pricing_service.has_price_ops(ops) and not main.pricing_service.is_price_only_ops(ops):
+        return JSONResponse(
+            {
+                "error": "change_document_rejected",
+                "detail": "价格类操作必须单独成文档，不能与其他类别混在一起。",
+                "exit_code": 2,
+            },
+            status_code=422,
+        )
+    if main.subscription_service.has_subscription_ops(ops) and not main.subscription_service.is_subscription_only_ops(ops):
+        return JSONResponse(
+            {
+                "error": "change_document_rejected",
+                "detail": "订阅管理与订阅成本操作必须单独成文档，不能与配置/价格操作混在一起。",
+                "exit_code": 2,
+            },
+            status_code=422,
+        )
+
+    proposal_id = body.get("proposal_id")
+    proposal_detail = None
+    if proposal_id is not None:
+        if not isinstance(proposal_id, str) or not re.match(r"^[A-Za-z0-9_-]{1,64}$", proposal_id):
+            return JSONResponse({"error": "invalid_proposal_id", "detail": "提案编号非法"}, status_code=422)
+        proposal_error, proposal_detail = main._validate_change_proposal(proposal_id, ops)
+        if proposal_error is not None:
+            return proposal_error
+
+    # 网关没认得到期列就不许签「带到期时间」的密钥、也不许改旧 key 的到期（M4.1 / M4.4）：
+    # 网关在加列之前启动的话看不到这一列，写进去也不会生效。取不到结构报告一律按「没看到」处理。
+    # 表单也置灰，这里是绕过界面也拦得住的那一道。
+    wants_expiry = any(
+        isinstance(op, dict)
+        and (
+            (op.get("op") == "key.create" and op.get("expires_at"))
+            or op.get("op") == "key.set_expiry"
+        )
+        for op in ops
+    )
+    if wants_expiry:
+        if not await main._gateway_sees_expiry():
+            return JSONResponse(
+                {
+                    "error": "expiry_column_not_seen_by_gateway",
+                    "detail": "网关启动时没有看到密钥库的 expires_at 列，写进去的到期时间不会生效。给 virtual_keys 表补上这一列后重启网关，再来签发或轮换；不填到期时间则照常。",
+                },
+                status_code=422,
+            )
+
+    main._prune_plans()
+    ip = request.client.host if request.client else "unknown"
+    doc = {
+        "change_id": "c_" + uuid.uuid4().hex[:20],
+
+        "actor": "admin",
+        "reason": str(body.get("reason", ""))[:500],
+        "source_ip": ip,
+        "ops": ops,
+    }
+    if proposal_id is not None:
+        doc["proposal_id"] = proposal_id
+    if main.subscription_service.has_subscription_ops(ops):
+        code, report, detail = main.subscription_service.plan_change(ops, doc["change_id"], main.ADMIN_DB, main.REGISTRY_DB)
+    elif main.pricing_service.has_price_ops(ops):
+        code, report, detail = main.pricing_service.plan_price_change(ops, doc["change_id"], main.ADMIN_DB, main.REGISTRY_DB)
+    else:
+        code, report, detail, _ = await main._run_admin(doc, plan_only=True)
+    main.logger.info("change.plan ip=%s ops=%d ok=%s", ip, len(ops), bool(report and report.get("ok")))
+
+    if report is None:
+        # 二进制连变更文档都没解析出来（stdout 为空），stderr 是唯一线索
+        status = 422 if code == 2 else 500
+        return JSONResponse({"error": "change_document_rejected", "detail": detail, "exit_code": code}, status_code=status)
+    if code not in (0, 2):
+        # 退出码 4 多是库打不开或结构不匹配：报告里有逐条原因，要带给前端，别只剩一句 plan_failed
+        errors = "；".join(str(item) for item in report.get("errors", []))
+        return JSONResponse(
+            {
+                "error": "plan_failed",
+                "detail": errors or detail,
+                "exit_code": code,
+                "write_blocked": report.get("write_blocked"),
+                "report": report,
+            },
+            status_code=500,
+        )
+
+    # M2.8 / M8.2：预览的同时算出影响面。算不出来时 impact.available=False，前端不给确认按钮。
+    impact = main._estimate_impact(report)
+    # M9.1 数据范围：影响面估出来了，就把受影响的组织记进这份计划，应用时随文档落进审计；
+    # 没估出来（没接用量库）就不带这个字段——审计里记的是「未知」，不是「没有人用」。
+    if impact.get("available"):
+        doc["affected_orgs"] = [org["org_id"] for org in impact.get("organizations", [])]
+    sensitive = main._sensitive_ops(ops)
+    response = {
+        "change_id": doc["change_id"],
+        "report": report,
+        "impact": impact,
+        "exit_code": code,
+        "change_token": None,
+        "reauth": {"required": bool(sensitive), "ops": sensitive, "ttl_seconds": main.REAUTH_TTL_SECONDS},
+    }
+    if proposal_detail is not None:
+        proposal_row = proposal_detail["proposal"]
+        response["proposal"] = {
+            key: proposal_row.get(key)
+            for key in (
+                "id", "provider_id", "change_type", "logical_key", "status", "target_op",
+                "effective_from", "effective_to", "title", "merge_count",
+            )
+        }
+    if report.get("ok"):
+        token = uuid.uuid4().hex
+        main._plans[token] = {"doc": doc, "expires_at": time.time() + main.PLAN_TTL_SECONDS, "used": False}
+        response["change_token"] = token
+        response["expires_in"] = main.PLAN_TTL_SECONDS
+    return JSONResponse(response)
+
+
+@router.post("/api/change/apply")
+async def change_apply(request: Request) -> JSONResponse:
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "invalid_json"}, status_code=422)
+
+    token = str(body.get("change_token", ""))
+    entry = main._plans.get(token)
+    if entry is None:
+        return JSONResponse({"error": "change_token_invalid", "detail": "先预览再应用"}, status_code=422)
+    if entry["used"]:
+        return JSONResponse({"error": "change_token_used", "detail": "这份计划已经应用过"}, status_code=422)
+    if entry["expires_at"] < time.time():
+        main._plans.pop(token, None)
+        return JSONResponse({"error": "change_token_expired", "detail": "计划已过期，重新预览"}, status_code=422)
+    denied = main._check_ops_permission(ctx, entry["doc"].get("ops"))
+    if denied is not None:
+        return denied
+
+    sensitive = main._sensitive_ops(entry["doc"].get("ops"))
+    if sensitive:
+        proof = request.headers.get("x-reauth-token") or ""
+        if not proof:
+            return JSONResponse(
+                {"error": "reauth_required", "ops": sensitive, "message": "敏感操作需要输入当前密码再次验证。"},
+                status_code=403,
+            )
+        store = main._get_auth_store()
+        if store is None:
+            return main._admin_db_unavailable()
+        try:
+            ok, reason = store.consume_reauth_token(
+                proof, main._actor_id(ctx), str(ctx.get("session_id") or ""),
+                main.REAUTH_SCOPE, main._change_context(token),
+            )
+        except Exception:
+            return main._admin_db_unavailable()
+        if not ok:
+            failures = {
+                "expired": ("reauth_expired", "二次验证已过期，请重新输入当前密码。"),
+                "scope_mismatch": ("reauth_scope_mismatch", "二次验证与这份变更计划不匹配，请重新验证。"),
+                "consumed": ("reauth_consumed", "这次二次验证已经用过，请重新输入当前密码。"),
+            }
+            err_code, message = failures.get(reason or "", ("reauth_invalid", "二次验证无效，请重新输入当前密码。"))
+            return JSONResponse({"error": err_code, "ops": sensitive, "message": message}, status_code=403)
+
+    proposal_id = entry["doc"].get("proposal_id")
+    proposal_began = False
+    if proposal_id:
+        try:
+            main.tracking_store.begin_proposal_applying(
+                main.ADMIN_DB, proposal_id, actor_id=main._actor_id(ctx),
+                now_iso=main.tracking_common.utc_now_iso(),
+            )
+            proposal_began = True
+        except main.tracking_store.TrackingNotFound:
+            return JSONResponse(
+                {"error": "tracking_proposal_not_found", "detail": f"找不到跟踪提案：{proposal_id}"},
+                status_code=404,
+            )
+        except main.tracking_store.TrackingConflict as exc:
+            conflict_body: dict = {"error": exc.code, "detail": str(exc)}
+            if exc.status:
+                conflict_body["status"] = exc.status
+            return JSONResponse(conflict_body, status_code=409)
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse(
+                {"error": "tracking_not_ready", "detail": "跟踪数据写入失败：" + type(exc).__name__},
+                status_code=503,
+            )
+
+    entry_ops = entry["doc"].get("ops")
+    secret = None
+    if isinstance(entry_ops, list) and main.subscription_service.has_subscription_ops(entry_ops):
+        code, report, detail = main.subscription_service.apply_change(entry["doc"], main.ADMIN_DB, main.REGISTRY_DB, main.USAGE_DB)
+    elif isinstance(entry_ops, list) and main.pricing_service.has_price_ops(entry_ops):
+        code, report, detail = main.pricing_service.apply_price_change(entry["doc"], main.ADMIN_DB, main.REGISTRY_DB)
+    else:
+        code, report, detail, secret = await main._run_admin(entry["doc"], plan_only=False)
+    if code == 0:
+        entry["used"] = True
+        main._plans.pop(token, None)
+
+    reload_info = {"called": False, "ok": None, "detail": None}
+    if code == 0 and report and report.get("reload_required"):
+        reload_info = await main._gateway_reload()
+        ip = request.client.host if request.client else "unknown"
+        await main._record_reload(
+            ip,
+            reload_info if reload_info.get("called") else {"ok": False, "detail": "没有调用重载：" + str(reload_info.get("detail"))},
+            entry["doc"]["change_id"],
+        )
+
+    ip = request.client.host if request.client else "unknown"
+    main.logger.info(
+        "change.apply ip=%s change_id=%s exit=%s reload=%s",
+        ip, entry["doc"]["change_id"], code, reload_info["ok"],
+    )
+    proposal_finished = None
+    if proposal_began and proposal_id:
+        error_text = None
+        if code != 0:
+            report_errors = report.get("errors") if isinstance(report, dict) else None
+            if report_errors:
+                error_text = "；".join(str(item) for item in report_errors)
+            elif detail:
+                error_text = str(detail)
+            else:
+                error_text = f"exit_code={code}"
+        try:
+            proposal_finished = main.tracking_store.finish_proposal_applying(
+                main.ADMIN_DB,
+                proposal_id,
+                success=(code == 0),
+                change_id=entry["doc"]["change_id"] if code == 0 else None,
+                error=error_text,
+                actor_id=main._actor_id(ctx),
+                now_iso=main.tracking_common.utc_now_iso(),
+            )
+        except Exception as exc:  # noqa: BLE001
+            main.logger.warning(
+                "tracking.proposal finish failed proposal=%s error=%s",
+                proposal_id, type(exc).__name__,
+            )
+    status = {0: 200, 2: 422, 3: 409}.get(code, 500)
+    response = {
+        "change_id": entry["doc"]["change_id"],
+        "exit_code": code,
+        "report": report,
+        "reload": reload_info,
+        "detail": detail,
+    }
+    if proposal_finished is not None:
+        finished_row = proposal_finished["proposal"]
+        response["proposal"] = {
+            key: finished_row.get(key)
+            for key in (
+                "id", "provider_id", "change_type", "logical_key", "status",
+                "effective_from", "effective_to", "applied_change_id",
+                "decision_reason", "updated_at",
+            )
+        }
+    # 明文只在这一个响应里出现一次，放在与 report 并列的顶层：前端的通用确认框会把 report 留在状态里
+    if code == 0 and secret:
+        response["secret"] = secret
+    return JSONResponse(response, status_code=status)

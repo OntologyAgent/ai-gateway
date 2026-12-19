@@ -99,9 +99,9 @@ MATRIX_ZH: dict[str, dict[str, str]] = {
     "user.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "禁止", "machine": "按令牌授权"},
     "user.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
     "team.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "禁止", "machine": "按令牌授权"},
-    "team.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
+    "team.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "仅绑定范围", "org_member": "禁止", "machine": "按令牌授权"},
     "project.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "禁止", "machine": "按令牌授权"},
-    "project.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
+    "project.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "仅绑定范围", "org_member": "禁止", "machine": "按令牌授权"},
 }
 
 # 中文规则与内部判定含义

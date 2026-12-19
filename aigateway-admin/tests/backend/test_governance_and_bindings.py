@@ -410,3 +410,115 @@ class GovernanceRoutesTests(GovernanceTestBase):
         })
         self.assertEqual(governance.read_model_groups(""), [])
         self.assertEqual(governance.read_quotas("", None, None), [])
+
+
+class ScopedWriteScopeTests(GovernanceTestBase):
+    async def test_org_admin_writes_are_scoped_to_bound_org(self):
+        conn = sqlite3.connect(self.keys)
+        conn.executescript(
+            """
+            CREATE TABLE teams (
+                id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT,
+                name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL
+            );
+            CREATE TABLE projects (
+                id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT,
+                project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL
+            );
+            CREATE TABLE organization_memberships (
+                user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL,
+                enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id)
+            );
+            INSERT INTO teams VALUES ('tm-a','t1','org-a','团队 A',NULL,NULL,1);
+            INSERT INTO teams VALUES ('tm-b','t1','org-b','团队 B',NULL,NULL,1);
+            INSERT INTO projects VALUES ('p-a','t1','tm-a',NULL,'项目 A',NULL,1);
+            INSERT INTO projects VALUES ('p-b','t1','tm-b',NULL,'项目 B',NULL,1);
+            INSERT OR IGNORE INTO dictionary_entries VALUES ('project','p-a','t1','项目 A',1);
+            """
+        )
+        conn.commit()
+        conn.close()
+
+        bound = await self.client.post(
+            f"/api/auth/accounts/{self.ext_id}/binding",
+            json={"org_id": "org-a", "role": "org_admin", "scope_kind": "org"},
+        )
+        self.assertEqual(bound.status_code, 200, bound.text)
+        conn = sqlite3.connect(self.keys)
+        conn.execute(
+            "INSERT OR REPLACE INTO organization_memberships VALUES (?,'org-a','org_admin',1)",
+            (self.ext_id,),
+        )
+        conn.commit()
+        conn.close()
+        ext_ctx = {"account_id": self.ext_id, "login_name": "ext", "kind": "external"}
+
+        allowed = [
+            {"op": "team.upsert", "id": "tm-new", "organization_id": "org-a"},
+            {"op": "team.upsert", "id": "tm-a", "organization_id": "org-a"},
+            {"op": "team.disable", "id": "tm-a"},
+            {"op": "team.enable", "id": "tm-a"},
+            {"op": "team.member.upsert", "team_id": "tm-a", "user_id": self.ext_id},
+            {"op": "team.member.remove", "team_id": "tm-a", "user_id": self.ext_id},
+            {"op": "project.upsert", "id": "p-new", "team_id": "tm-a"},
+            {"op": "project.disable", "id": "p-a"},
+        ]
+        for op in allowed:
+            denied = main._check_ops_permission(ext_ctx, [op])
+            self.assertIsNone(denied, f"{op} 应允许")
+
+        denied_ops = [
+            {"op": "team.upsert", "id": "tm-b", "organization_id": "org-b"},
+            {"op": "team.upsert", "id": "tm-a", "organization_id": "org-b"},
+            {"op": "team.upsert", "id": "tm-new", "organization_id": "org-b"},
+            {"op": "team.upsert", "id": "tm-new"},
+            {"op": "team.disable", "id": "tm-b"},
+            {"op": "team.member.upsert", "team_id": "tm-a", "user_id": "stranger"},
+            {"op": "team.member.upsert", "team_id": "tm-b", "user_id": self.ext_id},
+            {"op": "project.upsert", "id": "p-new", "team_id": "tm-b"},
+            {"op": "project.disable", "id": "p-b"},
+            {"op": "user.upsert", "id": "u-x"},
+        ]
+        for op in denied_ops:
+            denied = main._check_ops_permission(ext_ctx, [op])
+            self.assertIsNotNone(denied, f"{op} 应被拒绝")
+            self.assertEqual(denied.status_code, 403)
+
+        # 项目范围绑定再收窄：只能维护指定项目
+        narrowed = await self.client.post(
+            f"/api/auth/accounts/{self.ext_id}/binding",
+            json={
+                "org_id": "org-a",
+                "role": "org_admin",
+                "scope_kind": "project",
+                "project_ids": ["p-a"],
+            },
+        )
+        self.assertEqual(narrowed.status_code, 200, narrowed.text)
+        self.assertIsNone(
+            main._check_ops_permission(
+                ext_ctx, [{"op": "project.upsert", "id": "p-a", "team_id": "tm-a"}]
+            )
+        )
+        self.assertIsNotNone(
+            main._check_ops_permission(
+                ext_ctx, [{"op": "project.upsert", "id": "p-new", "team_id": "tm-a"}]
+            )
+        )
+        self.assertIsNotNone(
+            main._check_ops_permission(
+                ext_ctx, [{"op": "project.disable", "id": "p-b"}]
+            )
+        )
+        self.assertIsNotNone(
+            main._check_ops_permission(
+                ext_ctx, [{"op": "team.upsert", "id": "tm-a", "organization_id": "org-a"}]
+            )
+        )
+
+        # 平台超管不受组织范围限制
+        self.assertIsNone(
+            main._check_ops_permission(
+                self.ctx, [{"op": "team.upsert", "id": "tm-b", "organization_id": "org-b"}]
+            )
+        )

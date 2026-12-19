@@ -33,7 +33,7 @@ INTERNAL_ROLES: tuple[str, ...] = (
     "platform_admin", "ops", "cost_admin", "internal_readonly",
 )
 
-# (动作编号, 类别, 动作说明)；前 24 个是动作，之后是说明条目（不入矩阵）
+# (动作编号, 类别, 动作说明)；前 30 个是动作，之后是说明条目（不入矩阵）
 ACTION_ROWS: list[tuple[str, str, str]] = [
     ("system.read", "只读", "看健康、版本、配置项、库结构、快照 / 待重载、路由表、熔断、接入方模板、迁移状态、事件通道健康、容量与性能"),
     ("identity.read", "只读", "看组织、主体、归属字典、成本中心、组织联系人"),
@@ -59,6 +59,12 @@ ACTION_ROWS: list[tuple[str, str, str]] = [
     ("account.write", "写", "创建 / 停用账号、邀请外部账号、重置密码、踢出他人会话、绑定与解除组织 / 项目"),
     ("machine_token.write", "写", "签发、授权、轮换、吊销机器令牌"),
     ("chat.use", "对话", "使用管理面对话控制台（工具按目标动作与数据范围再判）"),
+    ("user.read", "只读", "看内部用户列表与详情（组织/团队成员关系、名下密钥）"),
+    ("user.write", "写", "维护内部用户（新建、修改、停用、启用）"),
+    ("team.read", "只读", "看团队列表与详情（成员、项目、团队密钥）"),
+    ("team.write", "写", "维护团队与团队成员（新建、修改、启停、成员角色）"),
+    ("project.read", "只读", "看项目列表与详情（所属团队、项目下密钥）"),
+    ("project.write", "写", "维护项目（新建、修改、停用）"),
 ]
 ACTIONS: tuple[str, ...] = tuple(row[0] for row in ACTION_ROWS)
 ACTION_META: dict[str, dict[str, str]] = {
@@ -90,6 +96,12 @@ MATRIX_ZH: dict[str, dict[str, str]] = {
     "account.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "永不授予"},
     "machine_token.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "永不授予"},
     "chat.use": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "禁止", "org_member": "禁止", "machine": "禁止"},
+    "user.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "禁止", "machine": "按令牌授权"},
+    "user.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
+    "team.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "禁止", "machine": "按令牌授权"},
+    "team.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
+    "project.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "禁止", "machine": "按令牌授权"},
+    "project.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
 }
 
 # 中文规则与内部判定含义
@@ -153,9 +165,9 @@ OP_PREFIX_ACTIONS: tuple[tuple[str, str], ...] = (
     ("setting.", "config.write"),
     ("org.", "identity.write"),
     ("subject.", "identity.write"),
-    ("user.", "identity.write"),
-    ("team.", "identity.write"),
-    ("project.", "identity.write"),
+    ("user.", "user.write"),
+    ("team.", "team.write"),
+    ("project.", "project.write"),
     ("dictionary.", "identity.write"),
     ("key.", "key.write"),
     ("price.", "price.write"),
@@ -391,12 +403,12 @@ _ACTION_ROUTES = (
     ("GET", r"^/api/tracking/proposals/[^/]+$", "config.read"),
     ("GET", r"^/api/tracking/proposals$", "config.read"),
     ("GET", r"^/api/keys$", "key.read"),
-    ("GET", r"^/api/users$", "identity.read"),
-    ("GET", r"^/api/users/[^/]+$", "identity.read"),
-    ("GET", r"^/api/teams$", "identity.read"),
-    ("GET", r"^/api/teams/[^/]+$", "identity.read"),
-    ("GET", r"^/api/projects$", "identity.read"),
-    ("GET", r"^/api/projects/[^/]+$", "identity.read"),
+    ("GET", r"^/api/users$", "user.read"),
+    ("GET", r"^/api/users/[^/]+$", "user.read"),
+    ("GET", r"^/api/teams$", "team.read"),
+    ("GET", r"^/api/teams/[^/]+$", "team.read"),
+    ("GET", r"^/api/projects$", "project.read"),
+    ("GET", r"^/api/projects/[^/]+$", "project.read"),
     ("GET", r"^/api/organizations$", "identity.read"),
     ("GET", r"^/api/subjects$", "identity.read"),
     ("GET", r"^/api/dictionary$", "identity.read"),

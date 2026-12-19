@@ -17,10 +17,10 @@ from server.chat import write as chat_write
 
 class MatrixTests(unittest.TestCase):
     def test_matrix_shape_and_action_coverage(self):
-        """矩阵结构不变量：24 个动作 × 7 个角色，动作集合与 ORDER 一致、每格都是已登记规则。"""
-        self.assertEqual(len(perm.ACTIONS), 24)
+        """矩阵结构不变量：30 个动作 × 7 个角色，动作集合与 ORDER 一致、每格都是已登记规则。"""
+        self.assertEqual(len(perm.ACTIONS), 30)
         self.assertEqual(len(perm.ROLES), 7)
-        self.assertEqual(list(perm.ACTIONS), [row[0] for row in perm.ACTION_ROWS[:24]])
+        self.assertEqual(list(perm.ACTIONS), [row[0] for row in perm.ACTION_ROWS[:30]])
         self.assertEqual(list(perm.MATRIX_ZH), list(perm.ACTIONS))
         allowed_rules = {"允许", "禁止", "永不授予", "仅绑定范围", "本组织相关", "配置类", "价格与配额类", "按令牌授权"}
         for action in perm.ACTIONS:
@@ -94,13 +94,13 @@ class MappingTests(unittest.TestCase):
             ("endpoint.disable", "config.write"),
             ("org.upsert", "identity.write"),
             ("subject.disable", "identity.write"),
-            ("user.upsert", "identity.write"),
-            ("user.disable", "identity.write"),
+            ("user.upsert", "user.write"),
+            ("user.disable", "user.write"),
             ("org.member.upsert", "identity.write"),
             ("org.member.remove", "identity.write"),
-            ("team.upsert", "identity.write"),
-            ("team.member.remove", "identity.write"),
-            ("project.disable", "identity.write"),
+            ("team.upsert", "team.write"),
+            ("team.member.remove", "team.write"),
+            ("project.disable", "project.write"),
             ("key.create", "key.write"),
             ("key.set_expiry", "key.write"),
             ("price.update", "price.write"),
@@ -196,6 +196,12 @@ class RouteCoverageTests(unittest.TestCase):
         self.assertEqual(perm.classify_route("POST", "/api/change/plan"), ("dynamic", None))
         self.assertEqual(perm.classify_route("GET", "/api/keys"), ("action", "key.read"))
         self.assertEqual(perm.classify_route("GET", "/api/dictionary"), ("action", "identity.read"))
+        self.assertEqual(perm.classify_route("GET", "/api/users"), ("action", "user.read"))
+        self.assertEqual(perm.classify_route("GET", "/api/users/u1"), ("action", "user.read"))
+        self.assertEqual(perm.classify_route("GET", "/api/teams"), ("action", "team.read"))
+        self.assertEqual(perm.classify_route("GET", "/api/teams/tm1"), ("action", "team.read"))
+        self.assertEqual(perm.classify_route("GET", "/api/projects"), ("action", "project.read"))
+        self.assertEqual(perm.classify_route("GET", "/api/projects/p1"), ("action", "project.read"))
         self.assertEqual(perm.classify_route("GET", "/api/prices"), ("action", "config.read"))
         self.assertEqual(perm.classify_route("POST", "/api/prices"), None)
         self.assertEqual(perm.classify_route("POST", "/api/endpoint/x/probe"), None)

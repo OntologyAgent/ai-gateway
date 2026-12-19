@@ -25,6 +25,8 @@ ORG_ROLES = ("org_admin", "org_member")
 INTERNAL_ROLES = ("platform_admin", "ops", "cost_admin", "internal_readonly")
 
 
+from server.auth import identity_sync
+
 def _main():
     from server import main
 
@@ -371,6 +373,10 @@ async def set_binding(account_id: str, request: Request) -> JSONResponse:
     finally:
         conn.close()
     try:
+        identity_sync.set_binding(main.KEYS_DB, account, org_id.strip(), role)
+    except Exception:
+        pass
+    try:
         store.record_auth_event(
             "binding_set",
             actor_id=main._actor_id(ctx),
@@ -419,6 +425,10 @@ async def remove_binding(account_id: str, request: Request) -> JSONResponse:
         return main._admin_db_unavailable()
     finally:
         conn.close()
+    try:
+        identity_sync.remove_binding(main.KEYS_DB, account_id, before["org_id"])
+    except Exception:
+        pass
     try:
         store.record_auth_event(
             "binding_removed",

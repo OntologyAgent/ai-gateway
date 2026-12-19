@@ -12,6 +12,8 @@ from urllib.parse import quote
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from server.auth import identity_sync
+
 router = APIRouter()
 
 
@@ -245,6 +247,10 @@ async def create_auth_account(request: Request) -> JSONResponse:
             return main._admin_db_unavailable()
     account = {**account, "role": role}
     try:
+        identity_sync.ensure_user(main.KEYS_DB, account)
+    except Exception:
+        pass
+    try:
         store.record_auth_event(
             "account_created", actor_id=main._actor_id(ctx), target_account_id=account["id"],
             login_name=account["login_name"], source_ip=main._client_ip(request),
@@ -353,6 +359,10 @@ async def _set_account_enabled(account_id: str, request: Request, *, enabled: bo
         return main._auth_error(exc)
     except Exception:
         return main._admin_db_unavailable()
+    try:
+        identity_sync.sync_account_status(main.KEYS_DB, account)
+    except Exception:
+        pass
     try:
         store.record_auth_event(
             "account_enabled" if enabled else "account_disabled",
@@ -482,6 +492,10 @@ async def auth_invite_accept(request: Request) -> JSONResponse:
         return main._auth_error(exc)
     except Exception:
         return main._admin_db_unavailable()
+    try:
+        identity_sync.sync_account_status(main.KEYS_DB, account)
+    except Exception:
+        pass
     try:
         store.record_auth_event(
             "invite_accepted", actor_id=account["id"], target_account_id=account["id"],

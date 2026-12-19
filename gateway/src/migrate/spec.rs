@@ -632,4 +632,74 @@ pub(crate) const USAGE: &[Migration] = &[
             ),
         ],
     },
+    Migration {
+        version: 5,
+        name: "team, user, agent and customer dimensions",
+        steps: &[
+            Step::AddColumn {
+                table: "usage_events",
+                column: "user_id",
+                ddl: "ALTER TABLE usage_events ADD COLUMN user_id TEXT",
+            },
+            Step::AddColumn {
+                table: "usage_events",
+                column: "team_id",
+                ddl: "ALTER TABLE usage_events ADD COLUMN team_id TEXT",
+            },
+            Step::AddColumn {
+                table: "usage_events",
+                column: "agent_id",
+                ddl: "ALTER TABLE usage_events ADD COLUMN agent_id TEXT",
+            },
+            Step::AddColumn {
+                table: "usage_events",
+                column: "customer_id",
+                ddl: "ALTER TABLE usage_events ADD COLUMN customer_id TEXT",
+            },
+            // 旧事件回填可推导维度：person 主体 → user_id，agent 主体 → agent_id；team/customer 保留空值。
+            Step::Sql(
+                "UPDATE usage_events SET user_id = subject_id WHERE user_id IS NULL AND subject_kind = 'person'",
+            ),
+            Step::Sql(
+                "UPDATE usage_events SET agent_id = subject_id WHERE agent_id IS NULL AND subject_kind = 'agent'",
+            ),
+            // 日汇总主键变了（多四维），只能重建；按 usage_meta 记录的统计时区从明细回填。
+            Step::Sql("DROP TABLE IF EXISTS usage_daily"),
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS usage_daily (\n                   day            TEXT NOT NULL,\n                   org_id         TEXT NOT NULL,\n                   org_kind       TEXT NOT NULL,\n                   project_id     TEXT NOT NULL,\n                   application_id TEXT NOT NULL,\n                   virtual_key_id TEXT NOT NULL,\n                   model          TEXT NOT NULL,\n                   provider       TEXT NOT NULL,\n                   endpoint_id    TEXT NOT NULL,\n                   status_code    INTEGER NOT NULL,\n                   calls          INTEGER NOT NULL,\n                   failed         INTEGER NOT NULL,\n                   rejected       INTEGER NOT NULL,\n                   tokens_in      INTEGER NOT NULL,\n                   tokens_out     INTEGER NOT NULL,\n                   cached_tokens  INTEGER NOT NULL,\n                   not_captured   INTEGER NOT NULL,\n                   last_ts        TEXT NOT NULL,\n                   user_id        TEXT NOT NULL DEFAULT '',\n                   team_id        TEXT NOT NULL DEFAULT '',\n                   agent_id       TEXT NOT NULL DEFAULT '',\n                   customer_id    TEXT NOT NULL DEFAULT '',\n                   PRIMARY KEY (day, org_id, org_kind, project_id, application_id, virtual_key_id, user_id, team_id, agent_id, customer_id, model, provider, endpoint_id, status_code)\n                 )",
+            ),
+            Step::Sql(
+                r#"INSERT INTO usage_daily (
+                   day, org_id, org_kind, project_id, application_id, virtual_key_id,
+                   user_id, team_id, agent_id, customer_id, model, provider, endpoint_id, status_code,
+                   calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts
+               )
+               SELECT
+                   date(substr(ts, 1, 19), printf('%+d minutes', COALESCE((SELECT CAST(value AS INTEGER) FROM usage_meta WHERE key = 'day_offset_minutes'), 0))),
+                   COALESCE(org_id, ''),
+                   COALESCE(org_kind, ''),
+                   COALESCE(project_id, ''),
+                   COALESCE(application_id, ''),
+                   COALESCE(virtual_key_id, ''),
+                   COALESCE(user_id, ''),
+                   COALESCE(team_id, ''),
+                   COALESCE(agent_id, ''),
+                   COALESCE(customer_id, ''),
+                   COALESCE(model, ''),
+                   COALESCE(provider, ''),
+                   COALESCE(endpoint_id, ''),
+                   COALESCE(status_code, 0),
+                   COUNT(*),
+                   COALESCE(SUM(CASE WHEN status_code >= 500 THEN 1 ELSE 0 END), 0),
+                   COALESCE(SUM(CASE WHEN status_code IN (401, 429) THEN 1 ELSE 0 END), 0),
+                   COALESCE(SUM(tokens_in), 0),
+                   COALESCE(SUM(tokens_out), 0),
+                   COALESCE(SUM(cached_tokens), 0),
+                   COALESCE(SUM(CASE WHEN usage_state = 'not_captured' THEN 1 ELSE 0 END), 0),
+                   COALESCE(MAX(ts), '')
+               FROM usage_events
+               GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14"#,
+            ),
+        ],
+    },
 ];

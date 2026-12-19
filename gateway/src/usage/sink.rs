@@ -65,7 +65,11 @@ const DDL: &[&str] = &[
         cached_tokens  INTEGER,
         usage_state    TEXT,
         latency_ms     INTEGER,
-        ttft_ms        INTEGER
+        ttft_ms        INTEGER,
+        user_id        TEXT,
+        team_id        TEXT,
+        agent_id       TEXT,
+        customer_id    TEXT
     )",
     "CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_events(ts)",
     "CREATE INDEX IF NOT EXISTS idx_usage_status ON usage_events(status_code)",
@@ -89,7 +93,11 @@ const DDL: &[&str] = &[
         cached_tokens  INTEGER NOT NULL,
         not_captured   INTEGER NOT NULL,
         last_ts        TEXT NOT NULL,
-        PRIMARY KEY (day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code)
+        user_id        TEXT NOT NULL DEFAULT '',
+        team_id        TEXT NOT NULL DEFAULT '',
+        agent_id       TEXT NOT NULL DEFAULT '',
+        customer_id    TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (day, org_id, org_kind, project_id, application_id, virtual_key_id, user_id, team_id, agent_id, customer_id, model, provider, endpoint_id, status_code)
     )",
     "CREATE TABLE IF NOT EXISTS usage_meta (\n        key   TEXT PRIMARY KEY,\n        value TEXT NOT NULL\n    )",
     "CREATE TABLE IF NOT EXISTS rejected_requests (\n        id             INTEGER PRIMARY KEY AUTOINCREMENT,\n        ts             TEXT NOT NULL,\n        request_id     TEXT NOT NULL,\n        path           TEXT NOT NULL,\n        status_code    INTEGER NOT NULL,\n        reason         TEXT NOT NULL,\n        key_prefix     TEXT,\n        source_ip      TEXT,\n        client_id      TEXT,\n        detail         TEXT\n    )",
@@ -102,14 +110,15 @@ const INSERT: &str = "INSERT OR IGNORE INTO usage_events (
     request_id, ts, tenant_id, virtual_key_id, subject_kind, subject_id, org_id, org_kind,
     project_id, project_source, application_id, application_source, tool_id, tool_source,
     provider, model, endpoint_id, status_code, tokens_in, tokens_out, cached_tokens,
-    usage_state, latency_ms, ttft_ms
-) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+    usage_state, latency_ms, ttft_ms, user_id, team_id, agent_id, customer_id
+) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
 
 const UPSERT_DAILY: &str = "INSERT INTO usage_daily (
     day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code,
-    calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts
-) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?)
-ON CONFLICT(day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code)
+    calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts,
+    user_id, team_id, agent_id, customer_id
+) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(day, org_id, org_kind, project_id, application_id, virtual_key_id, user_id, team_id, agent_id, customer_id, model, provider, endpoint_id, status_code)
 DO UPDATE SET
     calls = calls + 1,
     failed = failed + excluded.failed,
@@ -226,6 +235,10 @@ impl UsageSink for SqliteSink {
                 .bind(fact.usage_state.as_str())
                 .bind(fact.latency_ms as i64)
                 .bind(as_i64(fact.ttft_ms))
+                .bind(fact.user_id.as_deref())
+                .bind(fact.team_id.as_deref())
+                .bind(fact.agent_id.as_deref())
+                .bind(fact.customer_id.as_deref())
                 .execute(&mut *tx)
                 .await
             {
@@ -268,6 +281,10 @@ impl UsageSink for SqliteSink {
                 .bind(as_i64(fact.usage.cached_tokens).unwrap_or(0))
                 .bind(not_captured)
                 .bind(&fact.ts)
+                .bind(fact.user_id.as_deref().unwrap_or(""))
+                .bind(fact.team_id.as_deref().unwrap_or(""))
+                .bind(fact.agent_id.as_deref().unwrap_or(""))
+                .bind(fact.customer_id.as_deref().unwrap_or(""))
                 .execute(&mut *tx)
                 .await;
             if result.is_ok() {
@@ -414,6 +431,10 @@ mod tests {
             subject_id: "s1".into(),
             org_id: org_id.into(),
             org_kind: OrgKind::Internal,
+            user_id: Some("s1".into()),
+            team_id: None,
+            agent_id: None,
+            customer_id: None,
             attributions: Attributions {
                 project: Attribution {
                     value: Some("proj-1".into()),
@@ -630,6 +651,110 @@ mod tests {
         assert!(next_rows
             .iter()
             .any(|row| row.get::<String, _>("day") == "2026-12-14"));
+        let _ = std::fs::remove_dir_all(path.parent().expect("临时目录"));
+    }
+
+    #[tokio::test]
+    async fn sink_writes_and_aggregates_team_user_agent_and_customer_dimensions() {
+        let path = test_path();
+        let sink = SqliteSink::open(&path).await.expect("打开 sink");
+        let mut first = fact(
+            "r-dim-1",
+            "2026-12-15T08:00:00Z",
+            "org-a",
+            "m-alpha",
+            200,
+            Some((10, 5)),
+            UsageState::Captured,
+        );
+        first.user_id = Some("u1".into());
+        first.team_id = Some("tm1".into());
+        first.agent_id = None;
+        first.customer_id = Some("cust-1".into());
+        sink.record(&first).await;
+
+        // 同一 key / 模型，但用户与团队不同：应落到独立日汇总桶。
+        let mut second = first.clone();
+        second.request_id = "r-dim-2".into();
+        second.user_id = Some("u2".into());
+        second.team_id = Some("tm2".into());
+        second.customer_id = None;
+        sink.record(&second).await;
+
+        // 团队密钥（无用户）与 Agent 密钥。
+        let mut team_key = first.clone();
+        team_key.request_id = "r-dim-3".into();
+        team_key.user_id = None;
+        team_key.team_id = Some("tm1".into());
+        team_key.customer_id = None;
+        sink.record(&team_key).await;
+        let mut agent_key = first.clone();
+        agent_key.request_id = "r-dim-4".into();
+        agent_key.user_id = None;
+        agent_key.team_id = None;
+        agent_key.agent_id = Some("a1".into());
+        agent_key.customer_id = None;
+        sink.record(&agent_key).await;
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(&path))
+            .await
+            .expect("打开查看");
+        let events: Vec<(String, Option<String>, Option<String>, Option<String>, Option<String>)> =
+            sqlx::query_as(
+                "SELECT request_id, user_id, team_id, agent_id, customer_id FROM usage_events ORDER BY request_id",
+            )
+            .fetch_all(&pool)
+            .await
+            .expect("读事件");
+        assert_eq!(
+            events,
+            vec![
+                (
+                    "r-dim-1".to_string(),
+                    Some("u1".to_string()),
+                    Some("tm1".to_string()),
+                    None,
+                    Some("cust-1".to_string())
+                ),
+                (
+                    "r-dim-2".to_string(),
+                    Some("u2".to_string()),
+                    Some("tm2".to_string()),
+                    None,
+                    None
+                ),
+                (
+                    "r-dim-3".to_string(),
+                    None,
+                    Some("tm1".to_string()),
+                    None,
+                    None
+                ),
+                (
+                    "r-dim-4".to_string(),
+                    None,
+                    None,
+                    Some("a1".to_string()),
+                    None
+                ),
+            ]
+        );
+        let daily = rows(&path).await;
+        assert_eq!(daily.len(), 4, "新维度应分到不同日汇总桶");
+        let user_row = daily
+            .iter()
+            .find(|row| row.get::<String, _>("user_id") == "u1")
+            .expect("u1 桶");
+        assert_eq!(user_row.get::<String, _>("team_id"), "tm1");
+        assert_eq!(user_row.get::<String, _>("customer_id"), "cust-1");
+        let agent_row = daily
+            .iter()
+            .find(|row| row.get::<String, _>("agent_id") == "a1")
+            .expect("a1 桶");
+        assert_eq!(agent_row.get::<String, _>("user_id"), "");
+        pool.close().await;
         let _ = std::fs::remove_dir_all(path.parent().expect("临时目录"));
     }
 }

@@ -148,6 +148,10 @@ impl UsageFact {
             "subject_id": self.subject_id,
             "org_id": self.org_id,
             "org_kind": org_kind(self.org_kind),
+            "user_id": self.user_id,
+            "team_id": self.team_id,
+            "agent_id": self.agent_id,
+            "customer_id": self.customer_id,
             "project_id": attr.project.value,
             "project_source": attr.project.source.map(|s| s.as_str()),
             "application_id": attr.application.value,
@@ -202,6 +206,10 @@ mod tests {
                 kind: OrgKind::Internal,
                 enabled: true,
             },
+            user_id: Some("u1".into()),
+            team_id: None,
+            project_id: None,
+            agent_id: None,
         };
         let mut record = CallRecord::new(
             "2026-12-08T00:00:00Z".into(),
@@ -232,6 +240,10 @@ mod tests {
         assert_eq!(value["virtual_key_id"], "k1");
         assert_eq!(value["subject_kind"], "person");
         assert_eq!(value["org_kind"], "internal");
+        assert_eq!(value["user_id"], "u1");
+        assert_eq!(value["team_id"], serde_json::Value::Null);
+        assert_eq!(value["agent_id"], serde_json::Value::Null);
+        assert_eq!(value["customer_id"], serde_json::Value::Null);
         assert_eq!(value["project_id"], "proj-key");
         assert_eq!(value["project_source"], "key");
         assert_eq!(value["application_id"], serde_json::Value::Null);

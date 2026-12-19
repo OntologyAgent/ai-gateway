@@ -119,6 +119,10 @@ async fn non_stream_success_emits_one_fact_with_identity_and_usage() {
     assert_eq!(f["subject_kind"], "person");
     assert_eq!(f["org_id"], "o1");
     assert_eq!(f["org_kind"], "internal");
+    assert_eq!(f["user_id"], "u1");
+    assert_eq!(f["team_id"], Value::Null);
+    assert_eq!(f["agent_id"], Value::Null);
+    assert_eq!(f["customer_id"], Value::Null);
     assert_eq!(f["model"], "deepseek-chat");
     assert_eq!(f["tokens_in"], 11);
     assert_eq!(f["tokens_out"], 7);

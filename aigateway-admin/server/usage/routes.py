@@ -308,12 +308,16 @@ async def usage_aggregate(
     project: str | None = None,
     application: str | None = None,
     key: str | None = None,
+    user: str | None = None,
+    team: str | None = None,
+    agent: str | None = None,
+    customer: str | None = None,
     model: str | None = None,
     provider: str | None = None,
     status: str | None = None,
     limit: str | None = None,
 ) -> JSONResponse:
-    """按组织 / 项目 / 应用 / 密钥 / 模型 / 服务商六维交叉汇总；只读 usage_daily。"""
+    """按组织 / 项目 / 应用 / 密钥 / 用户 / 团队 / Agent / 客户 / 模型 / 服务商多维交叉汇总；只读 usage_daily。"""
     main = _main()
     ctx = main._session(request)
     if ctx is None:
@@ -321,7 +325,8 @@ async def usage_aggregate(
     scope = main.bindings_module.scope_for_ctx(main, ctx)
     filters = {
         "org": org, "project": project, "application": application,
-        "key": key, "model": model, "provider": provider, "status": status,
+        "key": key, "user": user, "team": team, "agent": agent,
+        "customer": customer, "model": model, "provider": provider, "status": status,
     }
     filters.update(main.bindings_module.scope_filters(scope))
     try:

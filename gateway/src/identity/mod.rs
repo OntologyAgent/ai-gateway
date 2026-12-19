@@ -118,6 +118,11 @@ pub struct ResolvedKey {
     pub key: VirtualKey,
     pub subject: Subject,
     pub organization: Organization,
+    /// keys v7 新模型归属（用量落库的新维度）：旧模型下 user/agent 从 subject 推导，team/project 为空。
+    pub user_id: Option<String>,
+    pub team_id: Option<String>,
+    pub project_id: Option<String>,
+    pub agent_id: Option<String>,
 }
 
 // ─── error ───────────────────────────────────────────────────────────────────
@@ -272,6 +277,11 @@ pub(crate) fn validate_chain(
     if key.tenant_id != subject.tenant_id || subject.tenant_id != organization.tenant_id {
         return Err(ChainReason::TenantMismatch);
     }
+    let (user_id, agent_id) = match subject_kind {
+        SubjectKind::Person => (Some(subject.id.clone()), None),
+        SubjectKind::Agent => (None, Some(subject.id.clone())),
+        SubjectKind::Team => (None, None),
+    };
     Ok(ResolvedKey {
         key: VirtualKey {
             id: key.id,
@@ -296,6 +306,10 @@ pub(crate) fn validate_chain(
             kind: org_kind,
             enabled: organization.enabled,
         },
+        user_id,
+        team_id: None,
+        project_id: None,
+        agent_id,
     })
 }
 
@@ -458,6 +472,10 @@ pub(crate) fn validate_chain_lite(
             kind: org_kind,
             enabled: organization.enabled,
         },
+        user_id: key.user_id.clone(),
+        team_id: key.team_id.clone(),
+        project_id: key.project_id.clone(),
+        agent_id: key.agent_id.clone(),
     })
 }
 
@@ -615,6 +633,8 @@ mod tests {
         assert_eq!(resolved.subject.kind, SubjectKind::Person);
         assert_eq!(resolved.organization.kind, OrgKind::Internal);
         assert_eq!(resolved.subject.tenant_id, "t1");
+        assert_eq!(resolved.user_id.as_deref(), Some("u1"));
+        assert_eq!(resolved.team_id, None);
     }
 
     #[test]
@@ -833,6 +853,8 @@ mod tests {
         assert_eq!(resolved.subject.id, "u1");
         assert_eq!(resolved.subject.kind, SubjectKind::Person);
         assert_eq!(resolved.organization.id, "o1");
+        assert_eq!(resolved.user_id.as_deref(), Some("u1"));
+        assert_eq!(resolved.team_id, None);
 
         // 团队成员密钥：user_id + team_id + 两条成员关系。
         let mut key = lite_key();
@@ -857,6 +879,8 @@ mod tests {
         assert_eq!(resolved.subject.id, "tm1");
         assert_eq!(resolved.subject.kind, SubjectKind::Team);
         assert_eq!(resolved.organization.id, "o1");
+        assert_eq!(resolved.team_id.as_deref(), Some("tm1"));
+        assert_eq!(resolved.user_id, None);
 
         // 服务账号：团队密钥 + is_service_account 标记。
         let mut service = key.clone();
@@ -875,6 +899,7 @@ mod tests {
         let resolved = validate_lite(key, rows, NOW).unwrap();
         assert_eq!(resolved.subject.id, "a1");
         assert_eq!(resolved.subject.kind, SubjectKind::Agent);
+        assert_eq!(resolved.agent_id.as_deref(), Some("a1"));
     }
 
     #[test]

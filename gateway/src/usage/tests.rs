@@ -30,6 +30,10 @@ fn resolved() -> ResolvedKey {
             kind: OrgKind::Internal,
             enabled: true,
         },
+        user_id: Some("u1".into()),
+        team_id: None,
+        project_id: None,
+        agent_id: None,
     }
 }
 

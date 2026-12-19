@@ -288,7 +288,7 @@ async fn fresh_keys_and_usage_match_the_expected_columns() {
     let (_usage_dir, usage) = temp_store("fresh-usage");
     let usage_report = run_store(&store("usage", &usage, USAGE), false, None).await;
     assert!(usage_report.ok, "{usage_report:?}");
-    assert_eq!(usage_report.after_version, 4);
+    assert_eq!(usage_report.after_version, 5);
     assert_eq!(
         columns_of(&usage, "usage_events").await,
         [
@@ -316,6 +316,10 @@ async fn fresh_keys_and_usage_match_the_expected_columns() {
             "usage_state",
             "latency_ms",
             "ttft_ms",
+            "user_id",
+            "team_id",
+            "agent_id",
+            "customer_id",
         ]
     );
     assert_eq!(
@@ -339,6 +343,10 @@ async fn fresh_keys_and_usage_match_the_expected_columns() {
             "cached_tokens",
             "not_captured",
             "last_ts",
+            "user_id",
+            "team_id",
+            "agent_id",
+            "customer_id",
         ]
     );
     assert_eq!(columns_of(&usage, "usage_meta").await, ["key", "value"]);
@@ -382,7 +390,7 @@ async fn usage_v2_backfills_daily_from_existing_events() {
         .await;
     let report = run_store(&store("usage", &path, USAGE), false, None).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 4);
+    assert_eq!(report.after_version, 5);
     let pool = open(&path, true).await.expect("只读打开");
     let rows = sqlx::query("SELECT * FROM usage_daily ORDER BY status_code")
         .fetch_all(&pool)
@@ -402,7 +410,7 @@ async fn usage_v2_backfills_daily_from_existing_events() {
     assert!(again.ok, "{again:?}");
     assert!(again.pending.is_empty());
     assert!(again.applied.is_empty());
-    assert_eq!(again.after_version, 4);
+    assert_eq!(again.after_version, 5);
 }
 
 /// 用量迁移配合统计时区偏移：回填按偏移归日，meta 记录偏移；再迁一次不重算。
@@ -425,7 +433,7 @@ async fn usage_daily_backfill_uses_the_configured_day_offset() {
         .await;
     let report = run_store_with(&store("usage", &path, USAGE), false, None, Some(480)).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 4);
+    assert_eq!(report.after_version, 5);
     let pool = open(&path, true).await.expect("只读打开");
     let days: Vec<(String, i64)> = sqlx::query("SELECT day, calls FROM usage_daily ORDER BY day")
         .fetch_all(&pool)
@@ -829,4 +837,92 @@ async fn keys_v7_backfills_identity_from_legacy_tables() {
     assert!(again.ok, "{again:?}");
     assert!(again.pending.is_empty());
     assert_eq!(again.after_version, 7);
+}
+
+/// 用量库 v5：旧明细回填 user_id / agent_id，日汇总重建出四维新维度（team/customer 留空）。
+#[tokio::test]
+async fn usage_v5_backfills_user_and_agent_dimensions() {
+    let (_dir, path) = temp_store("usage-v5");
+    exec(
+            &path,
+            "CREATE TABLE usage_events (
+               request_id     TEXT PRIMARY KEY,
+               ts             TEXT NOT NULL,
+               tenant_id      TEXT NOT NULL,
+               virtual_key_id TEXT,
+               subject_kind   TEXT,
+               subject_id     TEXT,
+               org_id         TEXT,
+               org_kind       TEXT,
+               project_id     TEXT,
+               project_source TEXT,
+               application_id TEXT,
+               application_source TEXT,
+               tool_id        TEXT,
+               tool_source    TEXT,
+               provider       TEXT,
+               model          TEXT,
+               endpoint_id    TEXT,
+               status_code    INTEGER,
+               tokens_in      INTEGER,
+               tokens_out     INTEGER,
+               cached_tokens  INTEGER,
+               usage_state    TEXT,
+               latency_ms     INTEGER,
+               ttft_ms        INTEGER
+             );
+             INSERT INTO usage_events VALUES
+               ('e1','2026-12-15T01:00:00Z','t1','k1','person','u1','o1','internal','p1',NULL,'app1',NULL,NULL,NULL,'ds','m1','ep1',200,10,5,1,'captured',100,NULL),
+               ('e2','2026-12-15T02:00:00Z','t1','k2','agent','a1','o1','internal','p1',NULL,'app1',NULL,NULL,NULL,'ds','m1','ep1',200,4,2,0,'captured',120,NULL);",
+        )
+        .await;
+    let report = run_store(&store("usage", &path, USAGE), false, None).await;
+    assert!(report.ok, "{report:?}");
+    assert_eq!(report.after_version, 5);
+
+    let pool = open(&path, true).await.expect("只读打开");
+    let events = sqlx::query(
+        "SELECT request_id, user_id, team_id, agent_id, customer_id FROM usage_events ORDER BY request_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("读事件");
+    let e1 = &events[0];
+    assert_eq!(
+        e1.get::<Option<String>, _>("user_id").as_deref(),
+        Some("u1")
+    );
+    assert_eq!(e1.get::<Option<String>, _>("agent_id"), None);
+    assert_eq!(e1.get::<Option<String>, _>("team_id"), None);
+    assert_eq!(e1.get::<Option<String>, _>("customer_id"), None);
+    let e2 = &events[1];
+    assert_eq!(
+        e2.get::<Option<String>, _>("agent_id").as_deref(),
+        Some("a1")
+    );
+    assert_eq!(e2.get::<Option<String>, _>("user_id"), None);
+
+    let daily = sqlx::query(
+        "SELECT virtual_key_id, user_id, team_id, agent_id, customer_id, calls FROM usage_daily ORDER BY virtual_key_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("读日汇总");
+    assert_eq!(daily.len(), 2, "按新维度分桶");
+    let u = &daily[0];
+    assert_eq!(u.get::<String, _>("virtual_key_id"), "k1");
+    assert_eq!(u.get::<String, _>("user_id"), "u1");
+    assert_eq!(u.get::<String, _>("team_id"), "");
+    assert_eq!(u.get::<String, _>("agent_id"), "");
+    assert_eq!(u.get::<String, _>("customer_id"), "");
+    assert_eq!(u.get::<i64, _>("calls"), 1);
+    let a = &daily[1];
+    assert_eq!(a.get::<String, _>("agent_id"), "a1");
+    assert_eq!(a.get::<String, _>("user_id"), "");
+    pool.close().await;
+
+    let again = run_store(&store("usage", &path, USAGE), false, None).await;
+    assert!(again.ok, "{again:?}");
+    assert!(again.pending.is_empty());
+    assert_eq!(again.after_version, 5);
 }

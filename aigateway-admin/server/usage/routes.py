@@ -24,11 +24,22 @@ def _main():
 
 
 @router.get("/api/keys")
-async def keys(request: Request) -> JSONResponse:
+async def keys(
+    request: Request,
+    user: str | None = None,
+    team: str | None = None,
+    org: str | None = None,
+    project: str | None = None,
+    agent: str | None = None,
+    service_account: str | None = None,
+    key_type: str | None = Query(None, alias="type"),
+) -> JSONResponse:
     """虚拟密钥（M4.2）。只读身份库；签发与吊销走变更文档的 key.create / key.revoke。
 
-    库里只有哈希，这里永远不返回它，也没有明文可返回。四个新列（到期、前缀、创建时间、备注）与主体、组织的展示名
-    都是后加的列：有这一列才带键，没有就不带。状态在读取时推导，顺序和网关的判定一致：已吊销 → 已过期 → 主体 → 组织。
+    库里只有哈希，这里永远不返回它，也没有明文可返回。四个新列（到期、前缀、创建时间、备注）、展示名与 keys v7
+    归属列（user_id / organization_id / team_id / project_id / agent_id / is_service_account）都是后加的列：
+    有这一列才带键，没有就不带。支持按归属/类型筛选：`type` = personal / team / service_account / agent。
+    状态在读取时推导，顺序和网关的判定一致：已吊销 → 已过期 → 主体 → 组织。
     近况（最后使用时间、本月用量）从用量库算，算不出来就在 usage 里写明原因，密钥列表本身照常。
     """
     main = _main()
@@ -37,6 +48,28 @@ async def keys(request: Request) -> JSONResponse:
         return main._unauthorized()
     if not main.KEYS_DB or not Path(main.KEYS_DB).exists():
         return JSONResponse({"error": "keys_store_not_configured"}, status_code=503)
+    sa_filter: bool | None = None
+    if service_account not in (None, ""):
+        lowered = service_account.strip().lower()
+        if lowered in ("true", "1"):
+            sa_filter = True
+        elif lowered in ("false", "0"):
+            sa_filter = False
+        else:
+            return JSONResponse(
+                {"error": "invalid_parameters", "detail": "service_account 只能是 true / false"},
+                status_code=422,
+            )
+    if key_type not in (None, "") and key_type not in (
+        "personal", "team", "service_account", "agent"
+    ):
+        return JSONResponse(
+            {
+                "error": "invalid_parameters",
+                "detail": "type 只能是 personal / team / service_account / agent",
+            },
+            status_code=422,
+        )
     scope = main.bindings_module.scope_for_ctx(main, ctx)
 
     sql = """
@@ -68,12 +101,44 @@ async def keys(request: Request) -> JSONResponse:
     except sqlite3.Error as exc:
         return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
 
+    for r in rows:
+        if "is_service_account" in r:
+            r["is_service_account"] = bool(r["is_service_account"])
     if not scope.get("unrestricted"):
         rows = [
             r for r in rows
-            if main.bindings_module.can_see_org(scope, r.get("org_id"))
-            and main.bindings_module.can_see_project(scope, r.get("default_project_id"))
+            if main.bindings_module.can_see_org(scope, r.get("organization_id") or r.get("org_id"))
+            and main.bindings_module.can_see_project(
+                scope, r.get("project_id") or r.get("default_project_id")
+            )
         ]
+    def _key_matches(r: dict) -> bool:
+        if user and r.get("user_id") != user:
+            return False
+        if team and r.get("team_id") != team:
+            return False
+        if org and r.get("organization_id") != org:
+            return False
+        if project and r.get("project_id") != project:
+            return False
+        if agent and r.get("agent_id") != agent:
+            return False
+        if sa_filter is not None and bool(r.get("is_service_account", False)) != sa_filter:
+            return False
+        if key_type not in (None, ""):
+            is_sa = bool(r.get("is_service_account", False))
+            if key_type == "service_account" and not is_sa:
+                return False
+            if key_type == "personal" and not (
+                r.get("user_id") and not r.get("team_id") and not r.get("agent_id")
+            ):
+                return False
+            if key_type == "team" and not (r.get("team_id") and not r.get("user_id") and not is_sa):
+                return False
+            if key_type == "agent" and not r.get("agent_id"):
+                return False
+        return True
+    rows = [r for r in rows if _key_matches(r)]
     now = datetime.now(timezone.utc)
     for r in rows:
         r["enabled"] = bool(r["enabled"])

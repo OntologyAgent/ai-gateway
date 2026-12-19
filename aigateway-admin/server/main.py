@@ -519,7 +519,10 @@ _PROVIDER_DISPLAY_COLUMNS = (
     "credential_fingerprint",
 )
 # 密钥表上签发用得到的四个可选列（M4.1）：建库脚本建全，老库可以缺。到期列数据面要读，其余三列只给人看。
-_KEY_OPTIONAL_COLUMNS = ("expires_at", "key_prefix", "created_at", "note", "allowed_models")
+_KEY_OPTIONAL_COLUMNS = (
+    "expires_at", "key_prefix", "created_at", "note", "allowed_models",
+    "user_id", "organization_id", "team_id", "project_id", "agent_id", "is_service_account",
+)
 
 
 def _builtin_tenant_id() -> str:

@@ -20,6 +20,10 @@ def _identity_db(path: Path) -> None:
         CREATE TABLE organizations (
             id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL, name TEXT
         );
+        CREATE TABLE subjects (
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL,
+            enabled INTEGER NOT NULL, name TEXT
+        );
         CREATE TABLE users (
             id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, login_name TEXT,
             display_name TEXT, enabled INTEGER NOT NULL, status TEXT NOT NULL
@@ -52,6 +56,8 @@ def _identity_db(path: Path) -> None:
     for sql in [
         "INSERT INTO organizations VALUES ('o1','t1','internal',1,'研发部')",
         "INSERT INTO organizations VALUES ('o2','t1','external',1,'外部合作方')",
+        "INSERT INTO subjects VALUES ('u1','t1','person','o1',1,'Alice')",
+        "INSERT INTO subjects VALUES ('u2','t1','person','o1',1,'Bob')",
         "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('u1','t1','internal','alice','Alice',1,'active')",
         "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('u2','t1','internal','bob','Bob',0,'disabled')",
         "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('u3','t1','internal','carol','Carol',1,'active')",
@@ -72,6 +78,8 @@ def _identity_db(path: Path) -> None:
         "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k2','t1','tm1','h2',1,NULL,'o1','tm1',NULL,NULL,1)",
         "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k3','t1','u2','h3',0,'u2','o1',NULL,NULL,NULL,0)",
         "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k4','t1','u1','h4',1,'u1','o2','tm2','p2',NULL,0)",
+        "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k5','t1','tm1','h5',1,NULL,'o1','tm1',NULL,NULL,0)",
+        "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k6','t1','a1','h6',1,NULL,'o1',NULL,NULL,'a1',0)",
     ]:
         conn.execute(sql)
     conn.commit()
@@ -157,7 +165,7 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(teams), {"tm1", "tm2", "tm-free"})
         self.assertEqual(teams["tm1"]["member_count"], 2)
         self.assertEqual(teams["tm1"]["project_count"], 1)
-        self.assertEqual(teams["tm1"]["key_count"], 2)
+        self.assertEqual(teams["tm1"]["key_count"], 3)
         self.assertIsNone(teams["tm-free"]["organization_id"])
         filtered = await self.client.get("/api/teams?org=o2")
         self.assertEqual([r["id"] for r in filtered.json()["teams"]], ["tm2"])
@@ -170,7 +178,7 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({m["user_id"] for m in body["members"]}, {"u1", "u2"})
         self.assertEqual(body["members"][0]["login_name"], "alice")
         self.assertEqual([p["id"] for p in body["projects"]], ["p1"])
-        self.assertEqual([k["id"] for k in body["keys"]], ["k1", "k2"])
+        self.assertEqual([k["id"] for k in body["keys"]], ["k1", "k2", "k5"])
         self.assertEqual((await self.client.get("/api/teams/nope")).status_code, 404)
 
     async def test_projects_list_and_detail(self):
@@ -192,6 +200,41 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([k["id"] for k in body["keys"]], ["k1"])
         self.assertEqual((await self.client.get("/api/projects/nope")).status_code, 404)
 
+    async def test_keys_ownership_fields_and_filters(self):
+        response = await self.client.get("/api/keys")
+        self.assertEqual(response.status_code, 200, response.text)
+        rows = {row["id"]: row for row in response.json()["keys"]}
+        self.assertEqual(set(rows), {"k1", "k2", "k3", "k4", "k5", "k6"})
+        for row in rows.values():
+            self.assertNotIn("key_hash", row)
+            self.assertIsInstance(row["is_service_account"], bool)
+        self.assertEqual(rows["k1"]["user_id"], "u1")
+        self.assertEqual(rows["k1"]["team_id"], "tm1")
+        self.assertEqual(rows["k1"]["organization_id"], "o1")
+        self.assertEqual(rows["k1"]["project_id"], "p1")
+        self.assertFalse(rows["k1"]["is_service_account"])
+        self.assertTrue(rows["k2"]["is_service_account"])
+        self.assertIsNone(rows["k2"]["user_id"])
+
+        for query, expected in [
+            ("user=u1", {"k1", "k4"}),
+            ("team=tm1", {"k1", "k2", "k5"}),
+            ("org=o2", {"k4"}),
+            ("project=p1", {"k1"}),
+            ("agent=a1", {"k6"}),
+            ("service_account=true", {"k2"}),
+            ("service_account=false", {"k1", "k3", "k4", "k5", "k6"}),
+            ("type=personal", {"k3"}),
+            ("type=team", {"k5"}),
+            ("type=service_account", {"k2"}),
+            ("type=agent", {"k6"}),
+        ]:
+            resp = await self.client.get("/api/keys?" + query)
+            self.assertEqual(resp.status_code, 200, f"{query}: {resp.text}")
+            self.assertEqual({r["id"] for r in resp.json()["keys"]}, expected, query)
+        self.assertEqual((await self.client.get("/api/keys?service_account=maybe")).status_code, 422)
+        self.assertEqual((await self.client.get("/api/keys?type=robot")).status_code, 422)
+
     async def test_scope_filters_org_bound_reads(self):
         scoped = {"unrestricted": False, "org_id": "o1", "projects": None, "role": "org_admin"}
         with mock.patch.object(main.bindings_module, "scope_for_ctx", return_value=scoped):
@@ -201,6 +244,10 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({r["id"] for r in teams.json()["teams"]}, {"tm1"})
             projects = await self.client.get("/api/projects")
             self.assertEqual({r["id"] for r in projects.json()["projects"]}, {"p1"})
+            keys = await self.client.get("/api/keys")
+            self.assertEqual(
+                {r["id"] for r in keys.json()["keys"]}, {"k1", "k2", "k3", "k5", "k6"}
+            )
             self.assertEqual((await self.client.get("/api/teams/tm2")).status_code, 404)
             self.assertEqual((await self.client.get("/api/projects/p2")).status_code, 404)
             self.assertEqual((await self.client.get("/api/users/u3")).status_code, 404)

@@ -8,9 +8,11 @@ import { TableState } from "@/components/app/TableState";
 import {
   fetchUsageAggregate,
   fetchUsageSpend,
+  fetchUsageUnpriced,
   type UsageAggregate,
   type UsageDimension,
   type UsageSpend,
+  type UsageUnpriced,
 } from "@/lib/usage";
 import { formatMicrosAmount } from "@/lib/money";
 import { fetchQuotas, type QuotaPolicyRow } from "@/lib/v12";
@@ -46,6 +48,23 @@ const SPEND_GROUPS: { value: string; label: string }[] = [
   { value: "org", label: "组织" },
   { value: "model", label: "模型" },
 ];
+const UNPRICED_REASONS: { value: string; label: string }[] = [
+  { value: "", label: "全部原因" },
+  { value: "missing_price", label: "缺价格" },
+  { value: "missing_tokens", label: "缺令牌数" },
+  { value: "missing_endpoint", label: "无接入点" },
+];
+const REASON_LABEL: Record<string, string> = {
+  missing_price: "缺价格",
+  missing_tokens: "缺令牌数",
+  missing_endpoint: "无接入点",
+};
+const ratioText = (value: number | null): string => {
+  if (value === null || value === undefined) return "—";
+  const percent = Math.round(value * 1000) / 10;
+  return (Number.isInteger(percent) ? String(percent) : percent.toFixed(1)) + "%";
+};
+
 const ERRORS: Record<string, string> = {
   usage_db_not_configured: "管理面没有接用量库",
   usage_summary_not_ready: "用量汇总表未建，请先运行 admin migrate --usage",
@@ -71,6 +90,11 @@ export function UsageSummary() {
   const [spend, setSpend] = useState<UsageSpend | null>(null);
   const [spendError, setSpendError] = useState<string | null>(null);
   const [spendLoading, setSpendLoading] = useState(false);
+  const [unpricedGroup, setUnpricedGroup] = useState("model");
+  const [unpricedReason, setUnpricedReason] = useState("");
+  const [unpriced, setUnpriced] = useState<UsageUnpriced | null>(null);
+  const [unpricedError, setUnpricedError] = useState<string | null>(null);
+  const [unpricedLoading, setUnpricedLoading] = useState(false);
   const [quotas, setQuotas] = useState<QuotaPolicyRow[]>([]);
   const [data, setData] = useState<UsageAggregate | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -130,6 +154,27 @@ export function UsageSummary() {
       .finally(() => { if (alive) setSpendLoading(false); });
     return () => { alive = false; };
   }, [range, fromDay, toDay, spendGroup, customReady]);
+
+  useEffect(() => {
+    if (!customReady) {
+      setUnpriced(null);
+      return;
+    }
+    let alive = true;
+    setUnpricedLoading(true);
+    setUnpricedError(null);
+    const request = {
+      groupBy: unpricedGroup,
+      reason: unpricedReason || undefined,
+      limit: 20,
+      ...(range === "custom" ? { fromDay, toDay } : { windowDays: Number(range) }),
+    };
+    fetchUsageUnpriced(request)
+      .then((payload) => { if (alive) setUnpriced(payload); })
+      .catch((e: Error) => { if (alive) setUnpricedError(ERRORS[e.message] ?? e.message); })
+      .finally(() => { if (alive) setUnpricedLoading(false); });
+    return () => { alive = false; };
+  }, [range, fromDay, toDay, unpricedGroup, unpricedReason, customReady]);
 
   const reset = () => {
     setRange("1");
@@ -375,6 +420,89 @@ export function UsageSummary() {
         )}
         <div className="border-t border-border/60 px-4.5 py-2 text-[length:var(--text-table)] text-faint">
           按最新模型价格估算（micros 口径换算美元），未匹配价格的模型令牌计入「未计价令牌」；只读用量日汇总，不扫明细。
+        </div>
+      </div>
+
+      <div className="glass mt-4 overflow-hidden rounded-card">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4.5 py-3">
+          <div className="flex items-center gap-2">
+            <span className="text-[length:var(--text-section-title)] font-medium">未计价跟踪</span>
+            <span className="text-[length:var(--text-table)] text-faint">缺价格 / 缺令牌数 / 无接入点的调用与占比，可按维度与原因下钻</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[length:var(--text-table)] text-muted-foreground">
+            <Select value={unpricedGroup} onValueChange={setUnpricedGroup}>
+              <SelectTrigger aria-label="未计价维度" className={selectClass}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {SPEND_GROUPS.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={unpricedReason || "all"} onValueChange={(value) => setUnpricedReason(value === "all" ? "" : value)}>
+              <SelectTrigger aria-label="未计价原因" className={selectClass}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">全部原因</SelectItem>
+                {UNPRICED_REASONS.filter((item) => item.value).map((item) => (
+                  <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+        {unpricedError ? (
+          <div className="px-4.5 py-5 text-[length:var(--text-table)] text-[#c0392b]">未计价跟踪读取失败：{unpricedError}</div>
+        ) : unpricedLoading && !unpriced ? (
+          <TableState kind="loading" title="读取未计价跟踪…" />
+        ) : !unpriced ? (
+          <TableState kind="empty" title="所选时间范围没有未计价数据。" />
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-border/60 px-4.5 py-2.5 text-[length:var(--text-table)] text-ink-2">
+              <span>未计价占比 <b className="font-mono text-warn tabular-nums">{ratioText(unpriced.totals.unpriced_ratio)}</b></span>
+              <span>未计价令牌 {unpriced.totals.unpriced_tokens} / {unpriced.totals.tokens}</span>
+              <span>未计价调用 {unpriced.totals.unpriced_calls} / {unpriced.totals.calls}</span>
+              <span className="text-faint">缺价格 {unpriced.totals.by_reason.missing_price} 次 · 缺令牌数 {unpriced.totals.by_reason.missing_tokens} 条 · 无接入点 {unpriced.totals.by_reason.missing_endpoint} 次</span>
+            </div>
+            {unpriced.rows.length === 0 ? (
+              <TableState kind="empty" title="窗口内没有未计价的调用。" />
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow className="border-border hover:bg-transparent">
+                    <TableHead className="h-10 px-4.5">对象</TableHead>
+                    <TableHead className="w-[90px] text-right">调用</TableHead>
+                    <TableHead className="w-[110px] text-right">令牌</TableHead>
+                    <TableHead className="w-[110px] text-right">未计价调用</TableHead>
+                    <TableHead className="w-[120px] text-right">未计价令牌</TableHead>
+                    <TableHead className="w-[110px] text-right">未计价占比</TableHead>
+                    <TableHead className="w-[180px] pr-4.5">原因</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {unpriced.rows.map((row) => (
+                    <TableRow key={row.id} className="border-border/60 hover:bg-white/60">
+                      <TableCell className="px-4.5 py-2.5 font-mono text-[length:var(--text-mono)] text-ink-2">{row.id || "(未归属)"}</TableCell>
+                      <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">{row.calls}</TableCell>
+                      <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">{row.tokens}</TableCell>
+                      <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">{row.unpriced_calls}</TableCell>
+                      <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-warn">{row.unpriced_tokens}</TableCell>
+                      <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">{ratioText(row.unpriced_ratio)}</TableCell>
+                      <TableCell className="py-2.5 pr-4.5 text-[length:var(--text-table)] text-muted-foreground">
+                        {row.reasons.map((reason) => REASON_LABEL[reason] ?? reason).join("、") || "—"}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </>
+        )}
+        <div className="border-t border-border/60 px-4.5 py-2 text-[length:var(--text-table)] text-faint">
+          缺价格 = 模型在管理库没有任何价格条目；缺令牌数 = 用量日汇总里未采集到的令牌计数；无接入点 = 接入点为空且状态码 ≥ 400 的失败调用；单上游兜底的 2xx 调用不算。只读用量日汇总，不扫明细。
         </div>
       </div>
     </>

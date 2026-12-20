@@ -181,6 +181,50 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             bar_block(prefix + "-chart", title, series, "次"),
             table_block(prefix + "-table", title + "明细", ["分组", "调用数", "令牌"], rows),
         ], []
+    if name == "usage_unpriced":
+        reason_labels = {"missing_price": "缺价格", "missing_tokens": "缺令牌数", "missing_endpoint": "无接入点"}
+
+        def ratio_text(value) -> str:
+            if value is None:
+                return "—"
+            try:
+                return ("%.1f" % (float(value) * 100)).rstrip("0").rstrip(".") + "%"
+            except (TypeError, ValueError):
+                return "—"
+
+        totals = result.get("totals") or {}
+        by_reason = totals.get("by_reason") or {}
+        rows = [
+            [
+                str(item.get("id") or "—"),
+                str(item.get("calls") or 0),
+                str(item.get("tokens") or 0),
+                str(item.get("unpriced_calls") or 0),
+                str(item.get("unpriced_tokens") or 0),
+                ratio_text(item.get("unpriced_ratio")),
+                "、".join(reason_labels.get(str(name), str(name)) for name in item.get("reasons") or []) or "—",
+            ]
+            for item in result.get("rows", [])
+            if isinstance(item, dict)
+        ]
+        summary = "未计价令牌占比 %s（未计价令牌 %s / 令牌 %s），未计价调用 %s；缺价格 %s 次、缺令牌数 %s 条、无接入点 %s 次" % (
+            ratio_text(totals.get("unpriced_ratio")),
+            totals.get("unpriced_tokens") or 0,
+            totals.get("tokens") or 0,
+            totals.get("unpriced_calls") or 0,
+            by_reason.get("missing_price") or 0,
+            by_reason.get("missing_tokens") or 0,
+            by_reason.get("missing_endpoint") or 0,
+        )
+        return [
+            text_block(prefix + "-unpriced-summary", summary, "normal"),
+            table_block(
+                prefix + "-unpriced",
+                "未计价跟踪（按%s）" % (result.get("group_by") or "model"),
+                ["对象", "调用", "令牌", "未计价调用", "未计价令牌", "未计价占比", "原因"],
+                rows,
+            ),
+        ], []
     if name == "routes_for_model":
         # 工具按模型组返回（groups），一个组一张表；一个组都没有也给一张空表，让「没有路线」看得见。
         columns = ["顺序", "接入点", "优先级", "协议"]

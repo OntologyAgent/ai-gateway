@@ -456,6 +456,196 @@ def spend_breakdown(
     return out
 
 
+_UNPRICED_REASONS = ("missing_price", "missing_tokens", "missing_endpoint")
+
+
+def unpriced_breakdown(
+    usage_db: str | None,
+    admin_db: str | None,
+    *,
+    window_days: Any = None,
+    window_hours: Any = None,
+    from_day: Any = None,
+    to_day: Any = None,
+    group_by: str = "model",
+    reason: str | None = None,
+    filters: dict[str, Any] | None = None,
+    limit: Any = 20,
+    offset_minutes: int = 0,
+) -> dict[str, Any]:
+    """未计价跟踪（M5.9）：按单一维度统计缺价格 / 缺令牌数 / 无接入点的调用与未计价占比，只读。"""
+    from server.usage import summary as usage_summary
+
+    dim = str(group_by or "model").strip()
+    if dim not in _SPEND_GROUP_COLUMNS:
+        raise usage_summary.UsageSummaryError(
+            "invalid_parameters",
+            "group_by 只能取 org / team / project / user / agent / key / model",
+        )
+    wanted_reason = str(reason or "").strip()
+    if wanted_reason and wanted_reason not in _UNPRICED_REASONS:
+        raise usage_summary.UsageSummaryError(
+            "invalid_parameters",
+            "reason 只能取 missing_price / missing_tokens / missing_endpoint",
+        )
+    try:
+        lim = int(limit)
+    except (TypeError, ValueError) as exc:
+        raise usage_summary.UsageSummaryError("invalid_parameters", "limit 必须是 1–100 的整数") from exc
+    if lim < 1 or lim > 100:
+        raise usage_summary.UsageSummaryError("invalid_parameters", "limit 必须是 1–100 的整数")
+    start, end, days = usage_summary.resolve_range(
+        window_days=window_days,
+        window_hours=window_hours,
+        from_day=from_day,
+        to_day=to_day,
+        offset_minutes=offset_minutes,
+    )
+    applied = usage_summary._parse_filters(filters or {})
+    column = _SPEND_GROUP_COLUMNS[dim]
+    totals: dict[str, Any] = {
+        "calls": 0,
+        "tokens": 0,
+        "unpriced_calls": 0,
+        "unpriced_tokens": 0,
+        "unpriced_ratio": None,
+        "by_reason": {name: 0 for name in _UNPRICED_REASONS},
+    }
+    out = {
+        "from_day": start,
+        "to_day": end,
+        "window_days": days,
+        "group_by": dim,
+        "reason": wanted_reason or None,
+        "rows": [],
+        "totals": totals,
+        "total_groups": 0,
+        "limit": lim,
+        "truncated": False,
+        "filters": applied,
+        "timezone_offset_minutes": offset_minutes,
+        "timezone_label": usage_summary.offset_label(offset_minutes),
+    }
+    conn = _ro(usage_db)
+    if conn is None:
+        return out
+    try:
+        usage_summary._check_meta(conn, offset_minutes)
+        present = {row[1] for row in conn.execute("PRAGMA table_info(usage_daily)").fetchall()}
+        if column not in present:
+            return out
+        has_nc = "not_captured" in present
+        has_ep = "endpoint_id" in present
+        has_st = "status_code" in present
+        ep_expr = "endpoint_id" if has_ep else "''"
+        st_expr = "status_code" if has_st else "0"
+        nc_expr = "COALESCE(SUM(not_captured),0)" if has_nc else "0"
+        where, args = usage_summary._where(start, end, applied)
+        clauses = [where]
+        if dim != "org":
+            clauses.append(f"{column} IS NOT NULL AND {column} != ''")
+        where_sql = " AND ".join(clauses)
+        rows = conn.execute(
+            f"SELECT {column} AS group_id, model, {ep_expr} AS endpoint_id, {st_expr} AS status_code, "
+            f"COALESCE(SUM(calls),0) AS calls, COALESCE(SUM(tokens_in),0) AS ti, "
+            f"COALESCE(SUM(tokens_out),0) AS to_, {nc_expr} AS nc "
+            f"FROM usage_daily WHERE {where_sql} "
+            f"GROUP BY {column}, model, {ep_expr}, {st_expr}",
+            args,
+        ).fetchall()
+    except sqlite3.Error as exc:
+        if isinstance(exc, sqlite3.OperationalError):
+            raise usage_summary.UsageSummaryError("usage_db_unreadable", str(exc)) from exc
+        raise
+    finally:
+        conn.close()
+    prices = _latest_prices(admin_db)
+    grouped: dict[str, dict[str, Any]] = {}
+    by_reason_totals = {name: 0 for name in _UNPRICED_REASONS}
+    for row in rows:
+        gid = str(row["group_id"] or "")
+        calls = int(row["calls"] or 0)
+        tokens = int(row["ti"] or 0) + int(row["to_"] or 0)
+        not_captured = int(row["nc"] or 0)
+        endpoint = str(row["endpoint_id"] or "")
+        status = int(row["status_code"] or 0)
+        price_missing = prices.get(str(row["model"] or "")) is None
+        missing_endpoint_calls = calls if (endpoint == "" and status >= 400) else 0
+        reasons: list[str] = []
+        row_unpriced_calls = 0
+        row_unpriced_tokens = 0
+        if price_missing:
+            reasons.append("missing_price")
+            row_unpriced_calls = max(row_unpriced_calls, calls)
+            row_unpriced_tokens = tokens
+        if not_captured > 0:
+            reasons.append("missing_tokens")
+            row_unpriced_calls = max(row_unpriced_calls, not_captured)
+        if missing_endpoint_calls > 0:
+            reasons.append("missing_endpoint")
+            row_unpriced_calls = max(row_unpriced_calls, missing_endpoint_calls)
+        bucket = grouped.setdefault(
+            gid,
+            {
+                "calls": 0,
+                "tokens": 0,
+                "unpriced_calls": 0,
+                "unpriced_tokens": 0,
+                "reasons": set(),
+                "by_reason": {name: 0 for name in _UNPRICED_REASONS},
+            },
+        )
+        bucket["calls"] += calls
+        bucket["tokens"] += tokens
+        totals["calls"] += calls
+        totals["tokens"] += tokens
+        if reasons:
+            bucket["unpriced_calls"] += row_unpriced_calls
+            bucket["unpriced_tokens"] += row_unpriced_tokens
+            totals["unpriced_calls"] += row_unpriced_calls
+            totals["unpriced_tokens"] += row_unpriced_tokens
+            for name in reasons:
+                bucket["reasons"].add(name)
+            if "missing_price" in reasons:
+                bucket["by_reason"]["missing_price"] += calls
+                by_reason_totals["missing_price"] += calls
+            if "missing_tokens" in reasons:
+                bucket["by_reason"]["missing_tokens"] += not_captured
+                by_reason_totals["missing_tokens"] += not_captured
+            if "missing_endpoint" in reasons:
+                bucket["by_reason"]["missing_endpoint"] += missing_endpoint_calls
+                by_reason_totals["missing_endpoint"] += missing_endpoint_calls
+    def ratio(unpriced: int, tokens: int) -> float | None:
+        if tokens <= 0:
+            return None
+        return round(unpriced / tokens, 6)
+
+    totals["unpriced_ratio"] = ratio(totals["unpriced_tokens"], totals["tokens"])
+    totals["by_reason"] = by_reason_totals
+    filtered = [
+        (gid, values)
+        for gid, values in grouped.items()
+        if values["reasons"] and (not wanted_reason or wanted_reason in values["reasons"])
+    ]
+    filtered.sort(key=lambda item: (-item[1]["unpriced_tokens"], -item[1]["unpriced_calls"], item[0]))
+    out["total_groups"] = len(filtered)
+    out["truncated"] = len(filtered) > lim
+    out["rows"] = [
+        {
+            "id": gid,
+            "calls": values["calls"],
+            "tokens": values["tokens"],
+            "unpriced_calls": values["unpriced_calls"],
+            "unpriced_tokens": values["unpriced_tokens"],
+            "unpriced_ratio": ratio(values["unpriced_tokens"], values["tokens"]),
+            "reasons": [name for name in _UNPRICED_REASONS if name in values["reasons"]],
+            "by_reason": values["by_reason"],
+        }
+        for gid, values in filtered[:lim]
+    ]
+    return out
+
+
 _QUOTA_FIELDS = (
     "max_amount_micros",
     "max_tokens",

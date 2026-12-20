@@ -4,11 +4,18 @@
 
 ## [Unreleased]
 
+### 未计价跟踪（M5.9）
+
+- 新增只读接口 `GET /api/usage/unpriced`（权限 `usage.summary.read`，沿用数据范围过滤）：按单一维度（org / team / project / user / agent / key / model）统计缺价格（模型无任何价格条目）、缺令牌数（`usage_daily.not_captured`）、无接入点（`endpoint_id` 为空且状态码 ≥ 400）三类未计价调用，返回未计价令牌数与占比、分原因调用计数与可下钻明细，支持 `reason` 过滤；旧用量库缺新维度列时返回空结果而不报错。
+- 用量汇总页新增「未计价跟踪」卡片：固定展示未计价占比与三类原因计数，支持维度与原因切换的明细表；对话新增只读工具 `usage_unpriced`（读工具 36→37）。
+- 设计口径见 `design/ai-gateway-管理面用量汇总设计.md` 第 8 节。
+
+
 ### 对话工具补齐（M12.11 / M12.12）
 
-- 新增只读工具 4 个（共 36 个）：`list_users`、`list_teams`、`list_projects`、`list_agents`（权限分别为 `user.read` / `team.read` / `project.read` / `identity.read`），可按组织、团队、状态或关键词过滤，带 A2UI 表格；缺身份模型表失败关闭。
+- 新增只读工具 4 个：`list_users`、`list_teams`、`list_projects`、`list_agents`（权限分别为 `user.read` / `team.read` / `project.read` / `identity.read`），可按组织、团队、状态或关键词过滤，带 A2UI 表格；缺身份模型表失败关闭。
 - 新增写表单 24 个（共 62 个）：用户（`user_upsert` / `user_disable` / `user_enable` / `user_delete`）、组织删除（`org_delete`）、组织成员（`org_member_upsert` / `org_member_remove`）、团队与成员（`team_upsert` / `team_disable` / `team_enable` / `team_delete` / `team_member_upsert` / `team_member_remove`）、项目（`project_upsert` / `project_disable` / `project_delete`）、Agent（`agent_upsert` / `agent_disable` / `agent_enable`）、密钥（`key_set_note` / `key_set_alias` / `key_block` / `key_unblock` / `key_delete`）。预填读身份库现状，缺表 / 缺列明确拒绝；权限动作按现有矩阵映射；前端 `chatFormOps` 产出与页面一致的变更文档，仍走预览确认与敏感操作二次认证。
-- 修正对话工具自检中的读写工具数量断言；`check-chat` 回归补 4 个新增读工具的调用。
+- 修正对话工具自检中的读写工具数量断言；`check-chat` 回归补 4 个新增读工具的调用（当时读工具 32→36，随后未计价跟踪新增到 37 个）。
 
 ## [1.2.1] - 2026-12-20
 

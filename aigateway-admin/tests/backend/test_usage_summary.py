@@ -404,3 +404,93 @@ class SpendBreakdownTests(unittest.TestCase):
                 str(self.usage), str(self.admin), group_by="bogus",
                 from_day="2026-12-15", to_day="2026-12-15",
             )
+
+
+class UnpricedBreakdownTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.usage = root / "usage.db"
+        self.admin = root / "admin.db"
+        conn = sqlite3.connect(self.usage)
+        conn.execute(SCHEMA)
+        conn.executemany("INSERT INTO usage_daily VALUES (" + ",".join("?" * 18) + ")", ROWS)
+        conn.execute(
+            "INSERT INTO usage_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("2026-12-15", "org-c", "internal", "", "", "k9", "m-alpha", "", "", 502, 3, 3, 0, 0, 0, 0, 0, "2026-12-15T11:00:00Z"),
+        )
+        conn.commit()
+        conn.close()
+        conn = sqlite3.connect(self.admin)
+        conn.execute(
+            "CREATE TABLE model_prices (id TEXT, version INTEGER, model TEXT, input_price_micros INTEGER, "
+            "output_price_micros INTEGER, cache_read_price_micros INTEGER)"
+        )
+        conn.execute("INSERT INTO model_prices VALUES ('p1', 1, 'm-alpha', 1000000, 2000000, 500000)")
+        conn.commit()
+        conn.close()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_unpriced_breakdown_classifies_reasons_and_totals(self):
+        from server.system import catalog_governance as cg
+
+        out = cg.unpriced_breakdown(
+            str(self.usage), str(self.admin), from_day="2026-12-15", to_day="2026-12-15", group_by="model",
+        )
+        totals = out["totals"]
+        self.assertEqual(totals["calls"], 10)
+        self.assertEqual(totals["tokens"], 62)
+        self.assertEqual(totals["unpriced_tokens"], 2)
+        self.assertEqual(totals["unpriced_calls"], 5)
+        self.assertEqual(totals["unpriced_ratio"], round(2 / 62, 6))
+        self.assertEqual(totals["by_reason"], {"missing_price": 1, "missing_tokens": 1, "missing_endpoint": 3})
+        rows = {row["id"]: row for row in out["rows"]}
+        self.assertEqual(set(rows), {"m-alpha", "m-beta"})
+        self.assertEqual(out["rows"][0]["id"], "m-beta")
+        self.assertEqual(rows["m-beta"]["reasons"], ["missing_price"])
+        self.assertEqual(rows["m-beta"]["unpriced_calls"], 1)
+        self.assertEqual(rows["m-beta"]["unpriced_tokens"], 2)
+        self.assertEqual(rows["m-beta"]["unpriced_ratio"], 1.0)
+        self.assertEqual(rows["m-alpha"]["reasons"], ["missing_tokens", "missing_endpoint"])
+        self.assertEqual(rows["m-alpha"]["unpriced_calls"], 4)
+        self.assertEqual(rows["m-alpha"]["unpriced_tokens"], 0)
+        self.assertEqual(rows["m-alpha"]["by_reason"], {"missing_price": 0, "missing_tokens": 1, "missing_endpoint": 3})
+        self.assertEqual(out["total_groups"], 2)
+        self.assertFalse(out["truncated"])
+
+    def test_unpriced_breakdown_reason_filter_and_grouping(self):
+        from server.system import catalog_governance as cg
+
+        price_only = cg.unpriced_breakdown(
+            str(self.usage), str(self.admin), from_day="2026-12-15", to_day="2026-12-15",
+            group_by="model", reason="missing_price",
+        )
+        self.assertEqual([row["id"] for row in price_only["rows"]], ["m-beta"])
+        endpoint_only = cg.unpriced_breakdown(
+            str(self.usage), str(self.admin), from_day="2026-12-15", to_day="2026-12-15",
+            group_by="model", reason="missing_endpoint",
+        )
+        self.assertEqual([row["id"] for row in endpoint_only["rows"]], ["m-alpha"])
+        by_org = cg.unpriced_breakdown(
+            str(self.usage), str(self.admin), from_day="2026-12-15", to_day="2026-12-15", group_by="org",
+        )
+        self.assertEqual({row["id"] for row in by_org["rows"]}, {"", "org-b", "org-c"})
+        self.assertEqual(by_org["rows"][0]["id"], "")
+        self.assertEqual(by_org["totals"]["unpriced_calls"], 5)
+
+    def test_unpriced_breakdown_rejects_bad_parameters_and_missing_dimension(self):
+        from server.system import catalog_governance as cg
+        from server.usage import summary as us
+
+        for kwargs in ({"group_by": "bogus"}, {"reason": "bogus"}, {"limit": 0}):
+            with self.assertRaises(us.UsageSummaryError):
+                cg.unpriced_breakdown(
+                    str(self.usage), str(self.admin), from_day="2026-12-15", to_day="2026-12-15", **kwargs,
+                )
+        legacy = cg.unpriced_breakdown(
+            str(self.usage), str(self.admin), from_day="2026-12-15", to_day="2026-12-15", group_by="user",
+        )
+        self.assertEqual(legacy["rows"], [])
+        self.assertEqual(legacy["totals"]["calls"], 0)

@@ -1137,6 +1137,41 @@ def tool_usage_summary(args: dict) -> dict:
     }
 
 
+def tool_usage_unpriced(args: dict) -> dict:
+    """未计价跟踪（M5.9）：缺价格 / 缺令牌数 / 无接入点的调用与占比，可按维度与原因下钻。"""
+    from server.system import catalog_governance
+    from server.usage import summary as usage_summary_q
+
+    main = _admin()
+    kwargs: dict = {}
+    try:
+        if args.get("window_days") not in (None, ""):
+            kwargs["window_days"] = args.get("window_days")
+        elif args.get("window_hours") not in (None, ""):
+            kwargs["window_hours"] = args.get("window_hours")
+        out = catalog_governance.unpriced_breakdown(
+            main.USAGE_DB or "",
+            main.ADMIN_DB,
+            group_by=str(args.get("group_by") or "model"),
+            reason=args.get("reason"),
+            limit=args.get("limit") or 20,
+            offset_minutes=main._usage_offset_minutes(),
+            **kwargs,
+        )
+    except usage_summary_q.UsageSummaryError as exc:
+        messages = {
+            "usage_db_not_configured": "管理面没有接用量库",
+            "usage_summary_not_ready": "用量汇总表未建，请先运行 admin migrate --usage",
+            "usage_summary_rebuild_required": "统计时区已变更，请先重载网关并运行 admin rebuild-usage-daily 重算日汇总",
+            "usage_db_unreadable": "用量库读不了",
+            "invalid_parameters": "查询参数不合法",
+        }
+        return {"ok": False, "error": messages.get(exc.code, exc.detail or exc.code)}
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "查询参数不合法"}
+    return {"ok": True, **out}
+
+
 def tool_usage_events(args: dict) -> dict:
     """按时间、组织、密钥、模型、状态检索用量事件（M5.1 / M9.2）；不返回请求内容。"""
     main = _admin()
@@ -1841,6 +1876,23 @@ READ_TOOLS = [
         },
         "required": [],
         "handler": tool_usage_events,
+    },
+    {
+        "name": "usage_unpriced",
+        "summary": "未计价跟踪：缺价格、缺令牌数、无接入点的调用与未计价占比，可按维度（org / team / project / user / agent / key / model）与原因下钻。",
+        "properties": {
+            "window_days": {"type": "integer", "description": "最近多少个统计日（含今日），默认 1，最多 366"},
+            "window_hours": {"type": "integer", "description": "兼容旧参数：按小时换算成天数（最多 720 小时）"},
+            "group_by": {"type": "string", "enum": ["model", "org", "team", "project", "user", "agent", "key"], "description": "下钻维度，默认 model"},
+            "reason": {
+                "type": "string",
+                "enum": ["missing_price", "missing_tokens", "missing_endpoint"],
+                "description": "只看某类未计价原因；不给就全列",
+            },
+            "limit": {"type": "integer", "description": "最多返回几组，默认 20，最多 100"},
+        },
+        "required": [],
+        "handler": tool_usage_unpriced,
     },
     {
         "name": "list_changes",

@@ -225,6 +225,64 @@ export async function fetchUsageSpend(params: {
   return (await get("/api/usage/spend?" + query.toString())) as UsageSpend;
 }
 
+export type UsageUnpricedReason = "missing_price" | "missing_tokens" | "missing_endpoint";
+
+export type UsageUnpricedRow = {
+  id: string;
+  calls: number;
+  tokens: number;
+  unpriced_calls: number;
+  unpriced_tokens: number;
+  unpriced_ratio: number | null;
+  reasons: UsageUnpricedReason[];
+  by_reason: Record<UsageUnpricedReason, number>;
+};
+
+export type UsageUnpriced = {
+  sampled_at: string;
+  from_day: string;
+  to_day: string;
+  window_days: number;
+  group_by: string;
+  reason: string | null;
+  rows: UsageUnpricedRow[];
+  totals: {
+    calls: number;
+    tokens: number;
+    unpriced_calls: number;
+    unpriced_tokens: number;
+    unpriced_ratio: number | null;
+    by_reason: Record<UsageUnpricedReason, number>;
+  };
+  total_groups: number;
+  limit: number;
+  truncated: boolean;
+  timezone_offset_minutes: number;
+  timezone_label: string;
+};
+
+export async function fetchUsageUnpriced(params: {
+  windowDays?: number;
+  fromDay?: string;
+  toDay?: string;
+  groupBy?: string;
+  reason?: string;
+  limit?: number;
+}): Promise<UsageUnpriced> {
+  const query = new URLSearchParams({
+    group_by: params.groupBy ?? "model",
+    limit: String(params.limit ?? 20),
+  });
+  if (params.fromDay && params.toDay) {
+    query.set("from_day", params.fromDay);
+    query.set("to_day", params.toDay);
+  } else {
+    query.set("window_days", String(params.windowDays ?? 1));
+  }
+  if (params.reason) query.set("reason", params.reason);
+  return (await get("/api/usage/unpriced?" + query.toString())) as UsageUnpriced;
+}
+
 export async function fetchUsageTimezone(): Promise<UsageTimezoneInfo> {
   return (await get("/api/system/usage-timezone")) as UsageTimezoneInfo;
 }

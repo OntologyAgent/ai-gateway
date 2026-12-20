@@ -31,7 +31,7 @@ async fn keys_pool(columns: &[&str]) -> SqlitePool {
         "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1)",
         "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL DEFAULT 1, kill_switch INTEGER NOT NULL DEFAULT 0)",
         "CREATE TABLE dictionary_entries (kind TEXT NOT NULL, id TEXT NOT NULL, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL, PRIMARY KEY (kind, id))",
-        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0)",
+        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0)",
     ] {
         sqlx::query(ddl).execute(&pool).await.unwrap();
     }
@@ -74,7 +74,6 @@ async fn seed_pair(pool: &SqlitePool, org: &str, subject: &str) {
 
 fn create_in(subject_id: &str, org_id: &str) -> Op {
     Op::KeyCreate {
-        subject_id: String::new(),
         user_id: Some(subject_id.into()),
         team_id: None,
         organization_id: Some(org_id.into()),
@@ -120,7 +119,7 @@ async fn count_keys(pool: &SqlitePool) -> i64 {
 /// 密钥行的核心列：(租户, 主体, 哈希, 启用)。
 async fn key_row_core(pool: &SqlitePool, id: &str) -> Option<(String, String, String, bool)> {
     let row = sqlx::query(
-        "SELECT tenant_id, subject_id, key_hash, enabled FROM virtual_keys WHERE id = ?1",
+        "SELECT tenant_id, COALESCE(user_id, team_id, agent_id, '') AS subject_id, key_hash, enabled FROM virtual_keys WHERE id = ?1",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -185,7 +184,6 @@ async fn issuing_lands_the_row_and_hands_out_the_plaintext_once() {
         &change(
             "c_key_1",
             vec![Op::KeyCreate {
-                subject_id: String::new(),
                 user_id: Some("svc-pay".into()),
                 team_id: Some("team-fin".into()),
                 organization_id: Some("org-fin".into()),
@@ -314,7 +312,6 @@ fn key_values_are_shape_checked() {
     let with =
         |id: Option<&str>, project: Option<&str>, expires: Option<&str>, note: Option<&str>| {
             Op::KeyCreate {
-                subject_id: String::new(),
                 user_id: Some("u-1".into()),
                 team_id: None,
                 organization_id: Some("org-a".into()),
@@ -348,7 +345,6 @@ fn key_values_are_shape_checked() {
             .contains("到期时间不合法")
     );
     let legacy_only = Op::KeyCreate {
-        subject_id: "u-1".into(),
         user_id: None,
         team_id: None,
         organization_id: None,
@@ -364,7 +360,6 @@ fn key_values_are_shape_checked() {
     };
     assert!(errors(&legacy_only).contains("密钥必须至少给"));
     let bad_user = Op::KeyCreate {
-        subject_id: String::new(),
         user_id: Some("U 1".into()),
         team_id: None,
         organization_id: Some("org-a".into()),
@@ -385,7 +380,6 @@ fn key_values_are_shape_checked() {
     assert!(errors(&with(None, Some(too_long.as_str()), None, None)).contains("project_id 非法"));
     assert!(errors(&with(None, Some(""), None, None)).contains("project_id 非法"));
     let with_application = Op::KeyCreate {
-        subject_id: String::new(),
         user_id: Some("u-1".into()),
         team_id: None,
         organization_id: Some("org-a".into()),
@@ -401,7 +395,6 @@ fn key_values_are_shape_checked() {
     };
     assert!(errors(&with_application).contains("application_id 非法"));
     let with_tool = Op::KeyCreate {
-        subject_id: String::new(),
         user_id: Some("u-1".into()),
         team_id: None,
         organization_id: Some("org-a".into()),
@@ -520,7 +513,6 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
 
     // 填了到期：预览和应用都拒绝，指名缺的列，库里不动
     let with_expiry = Op::KeyCreate {
-        subject_id: String::new(),
         user_id: Some("u-old".into()),
         team_id: None,
         organization_id: Some("org-old".into()),
@@ -557,7 +549,6 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
 
     // 不填到期、只带备注：照常签发；备注列也缺，就不写它
     let plain_issue = Op::KeyCreate {
-        subject_id: String::new(),
         user_id: Some("u-old".into()),
         team_id: None,
         organization_id: Some("org-old".into()),
@@ -607,7 +598,6 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
     sqlx::query("INSERT INTO teams (id, tenant_id, organization_id, enabled) VALUES ('team-old', 't1', 'org-old', 1)").execute(&keys).await.unwrap();
     sqlx::query("INSERT INTO projects (id, tenant_id, team_id, enabled) VALUES ('proj', 't1', 'team-old', 1)").execute(&keys).await.unwrap();
     let with_project = Op::KeyCreate {
-        subject_id: String::new(),
         user_id: None,
         team_id: Some("team-old".into()),
         organization_id: Some("org-old".into()),
@@ -652,7 +642,6 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
         ),
     ] {
         let op = Op::KeyCreate {
-            subject_id: String::new(),
             user_id: Some("u-old".into()),
             team_id: None,
             organization_id: Some("org-old".into()),
@@ -883,7 +872,6 @@ async fn a_racing_duplicate_issuance_settles_as_a_replay_instead_of_a_rejection(
     // 后到的那个进程：预览时编号还在，事务里才发现已被占用
     let late = KeyDraft {
         id: id.clone(),
-        subject_id: "u-c".into(),
         user_id: Some("u-c".into()),
         team_id: None,
         organization_id: Some("org-c".into()),
@@ -1081,7 +1069,6 @@ async fn the_preview_generates_no_plaintext() {
     let doc = change(
         "c_key_29",
         vec![Op::KeyCreate {
-            subject_id: String::new(),
             user_id: None,
             team_id: Some("team-f".into()),
             organization_id: Some("org-f".into()),
@@ -1209,7 +1196,6 @@ async fn the_transaction_rechecks_the_subject_the_tenant_and_the_key_id() {
     seed_pair(&keys, "org-tx", "u-tx").await;
     let draft = |id: &str, tenant: &str| KeyDraft {
         id: id.into(),
-        subject_id: "u-tx".into(),
         user_id: Some("u-tx".into()),
         team_id: None,
         organization_id: Some("org-tx".into()),
@@ -1248,7 +1234,7 @@ async fn the_transaction_rechecks_the_subject_the_tenant_and_the_key_id() {
         .await
         .unwrap();
     sqlx::query(
-            "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled) VALUES ('vk_tx_2', 't1', 'u-tx', 'someone-elses-hash', 1)",
+            "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled) VALUES ('vk_tx_2', 't1', 'someone-elses-hash', 1)",
         )
         .execute(&keys)
         .await
@@ -1383,7 +1369,7 @@ fn every_written_key_column_is_declared_and_reads_never_touch_the_hash() {
         .expect("列清单")
         .0;
     let columns: Vec<&str> = list.split(',').map(str::trim).collect();
-    assert_eq!(columns.len(), core.len() + optional.len());
+    assert_eq!(columns.len(), 4 + optional.len());
     for column in &columns {
         assert!(
             core.contains(column) || optional.contains(column),

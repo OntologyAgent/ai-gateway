@@ -112,7 +112,7 @@ async fn fresh_keys_and_usage_match_the_expected_columns() {
     let (_dir, keys) = temp_store("fresh-keys");
     let keys_report = run_store(&store("keys", &keys, KEYS), false, None).await;
     assert!(keys_report.ok, "{keys_report:?}");
-    assert_eq!(keys_report.after_version, 8);
+    assert_eq!(keys_report.after_version, 9);
     assert_eq!(
         columns_of(&keys, "organizations").await,
         [
@@ -131,15 +131,10 @@ async fn fresh_keys_and_usage_match_the_expected_columns() {
         ["kind", "id", "tenant_id", "name", "enabled"]
     );
     assert_eq!(
-        columns_of(&keys, "subjects").await,
-        ["id", "tenant_id", "kind", "org_id", "enabled", "name"]
-    );
-    assert_eq!(
         columns_of(&keys, "virtual_keys").await,
         [
             "id",
             "tenant_id",
-            "subject_id",
             "key_hash",
             "enabled",
             "default_project_id",
@@ -516,9 +511,9 @@ async fn legacy_store_is_completed_without_touching_rows() {
     let report = run_store(&store("keys", &path, KEYS), false, None).await;
     assert!(report.ok, "{report:?}");
     assert_eq!(report.before_version, 0);
-    assert_eq!(report.after_version, 8);
-    assert_eq!(report.pending.len(), 8);
-    assert_eq!(report.applied.len(), 8);
+    assert_eq!(report.after_version, 9);
+    assert_eq!(report.pending.len(), 9);
+    assert_eq!(report.applied.len(), 9);
     // 老库的版本要全部补上：缺的列都到位。
     let keys_columns = columns_of(&path, "virtual_keys").await;
     for column in [
@@ -542,14 +537,13 @@ async fn legacy_store_is_completed_without_touching_rows() {
     }
     // 已有行原样保留（迁移只加列）。
     let pool = open(&path, true).await.expect("只读打开");
-    let row = sqlx::query(
-        "SELECT tenant_id, subject_id, key_hash, enabled FROM virtual_keys WHERE id = 'k1'",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("读老行");
+    let row = sqlx::query("SELECT tenant_id, key_hash, enabled FROM virtual_keys WHERE id = 'k1'")
+        .fetch_one(&pool)
+        .await
+        .expect("读老行");
     assert_eq!(row.get::<String, _>("key_hash"), "hash-1");
     assert_eq!(row.get::<i64, _>("enabled"), 1);
+    assert!(!tables_of(&path).await.contains(&"subjects".to_string()));
     pool.close().await;
 
     // 再跑一次：空操作，不产生新备份。
@@ -558,7 +552,7 @@ async fn legacy_store_is_completed_without_touching_rows() {
     assert!(again.pending.is_empty());
     assert!(again.applied.is_empty());
     assert!(again.backup.is_none());
-    assert_eq!(again.after_version, 8);
+    assert_eq!(again.after_version, 9);
 }
 
 /// 预览：一个字节都不写（连迁移记录表都不建）。
@@ -569,7 +563,7 @@ async fn plan_mode_writes_nothing() {
     let before = std::fs::read(&path).expect("读文件");
     let report = run_store(&store("keys", &path, KEYS), true, None).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.pending.len(), 8);
+    assert_eq!(report.pending.len(), 9);
     assert!(report.applied.is_empty());
     assert!(report.backup.is_none());
     assert_eq!(
@@ -676,7 +670,7 @@ async fn a_newer_store_is_refused_without_touching_it() {
     exec(
             &path,
             "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);\
-             INSERT INTO schema_migrations VALUES (9, 'from the future', '2030-01-01T00:00:00Z');",
+             INSERT INTO schema_migrations VALUES (10, 'from the future', '2030-01-01T00:00:00Z');",
         )
         .await;
     let before = std::fs::read(&path).expect("读文件");
@@ -715,7 +709,7 @@ async fn a_store_with_some_columns_already_added_is_completed() {
         .await;
     let report = run_store(&store("keys", &path, KEYS), false, None).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 8);
+    assert_eq!(report.after_version, 9);
     let columns = columns_of(&path, "virtual_keys").await;
     for column in [
         "default_project_id",
@@ -763,7 +757,7 @@ async fn keys_v7_backfills_identity_from_legacy_tables() {
         .await;
     let report = run_store(&store("keys", &path, KEYS), false, None).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 8);
+    assert_eq!(report.after_version, 9);
 
     let pool = open(&path, true).await.expect("只读打开");
     // subjects 里的人 → users；agent → agents；旧 subjects 一行不动。
@@ -823,14 +817,8 @@ async fn keys_v7_backfills_identity_from_legacy_tables() {
     .await
     .expect("读 k2");
     assert_eq!(k2, (None, Some("o1".into()), Some("a1".into())));
-    // 旧表旧列保留；person 主体补上了组织成员关系（v8），agent 不补。
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM subjects")
-            .fetch_one(&pool)
-            .await
-            .expect("数 subjects"),
-        2
-    );
+    // v9 已删掉旧 subjects 表与 subject_id 列；person 主体补上了组织成员关系（v8），agent 不补。
+    assert!(!tables_of(&path).await.contains(&"subjects".to_string()));
     let member: (String, String, String, i64) = sqlx::query_as(
         "SELECT user_id, organization_id, user_role, enabled FROM organization_memberships WHERE user_id = 'u1'",
     )
@@ -853,7 +841,7 @@ async fn keys_v7_backfills_identity_from_legacy_tables() {
     let again = run_store(&store("keys", &path, KEYS), false, None).await;
     assert!(again.ok, "{again:?}");
     assert!(again.pending.is_empty());
-    assert_eq!(again.after_version, 8);
+    assert_eq!(again.after_version, 9);
 }
 
 /// 用量库 v5：旧明细回填 user_id / agent_id，日汇总重建出四维新维度（team/customer 留空）。

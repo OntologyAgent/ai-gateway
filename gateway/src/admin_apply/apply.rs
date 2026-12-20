@@ -723,7 +723,7 @@ pub(super) async fn apply_op(
                 .execute(&mut *conn)
                 .await?;
         }
-        Op::KeyCreate { subject_id, .. } => {
+        Op::KeyCreate { .. } => {
             // 签发材料（编号、明文、哈希）在算差异时就定下了；这里只是事务里的重读与写入。
             let Some((draft, sealed)) =
                 issued.and_then(|draft| Some((draft, draft.sealed.as_ref()?)))
@@ -743,7 +743,8 @@ pub(super) async fn apply_op(
                 .is_some_and(|tenant| *tenant != sealed.tenant_id)
             {
                 return Err(sqlx::Error::Protocol(format!(
-                    "{REJECTED_PREFIX}密钥归属的租户在预览之后变了：{subject_id}（重新预览再来）"
+                    "{REJECTED_PREFIX}密钥归属的租户在预览之后变了：{}（重新预览再来）",
+                    draft.id
                 )));
             }
             if !insert_key(conn, sealed, draft, display.key).await? {

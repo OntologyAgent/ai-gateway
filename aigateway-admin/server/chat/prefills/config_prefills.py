@@ -33,26 +33,6 @@ def _org_row(org_id: str) -> tuple[dict | None, str | None]:
     return (dict(row) if row else None), None
 
 
-def _subject_row(subject_id: str) -> tuple[dict | None, str | None]:
-    main = _admin()
-    path = main.KEYS_DB or ""
-    if not path or not Path(path).exists():
-        return None, "管理面没有接身份库"
-    try:
-        conn = _ro(path)
-        try:
-            cols = main._optional_columns(conn, "subjects", ("name",))
-            extra = ", name" if "name" in cols else ""
-            row = conn.execute(
-                "SELECT id, kind, org_id, enabled" + extra + " FROM subjects WHERE id = ?", (subject_id,)
-            ).fetchone()
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
-        return None, "身份库读不了（%s）" % type(exc).__name__
-    return (dict(row) if row else None), None
-
-
 def _key_row(key_id: str) -> tuple[dict | None, str | None]:
     main = _admin()
     path = main.KEYS_DB or ""
@@ -64,7 +44,7 @@ def _key_row(key_id: str) -> tuple[dict | None, str | None]:
             cols = main._optional_columns(conn, "virtual_keys", ("key_prefix", "expires_at"))
             extra = "".join(", " + column for column in cols)
             row = conn.execute(
-                "SELECT id, subject_id, enabled" + extra + " FROM virtual_keys WHERE id = ?", (key_id,)
+                "SELECT id, enabled" + extra + " FROM virtual_keys WHERE id = ?", (key_id,)
             ).fetchone()
         finally:
             conn.close()
@@ -101,7 +81,7 @@ def _key_rotate_row(key_id: str) -> tuple[dict | None, str | None]:
             )
             extra = "".join(", " + column for column in cols)
             row = conn.execute(
-                "SELECT id, subject_id, enabled" + extra + " FROM virtual_keys WHERE id = ?", (key_id,)
+                "SELECT id, enabled" + extra + " FROM virtual_keys WHERE id = ?", (key_id,)
             ).fetchone()
         finally:
             conn.close()
@@ -463,7 +443,6 @@ def prefill_key_rotate(args: dict) -> tuple[dict | None, str | None]:
         "note": note,
         "new_expires_at": str(new_expires),
         "id": key_id,
-        "subject_id": str(row.get("subject_id") or ""),
         "user_id": str(row.get("user_id") or ""),
         "team_id": str(row.get("team_id") or ""),
         "organization_id": str(row.get("organization_id") or ""),

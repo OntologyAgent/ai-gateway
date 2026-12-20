@@ -247,12 +247,12 @@ def tool_list_organizations(args: dict) -> dict:
                     + " FROM organizations o ORDER BY o.id LIMIT 200"
                 ).fetchall()
             ]
-            subjects = [dict(row) for row in conn.execute("SELECT id, org_id, enabled FROM subjects").fetchall()]
+            memberships = [dict(row) for row in conn.execute("SELECT user_id, organization_id, enabled FROM organization_memberships").fetchall()]
             keys = [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT k.id, k.enabled, s.org_id FROM virtual_keys k"
-                    " LEFT JOIN subjects s ON s.id = k.subject_id"
+                    "SELECT k.id, k.enabled, COALESCE(k.organization_id, t.organization_id) AS org_id"
+                    " FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id"
                 ).fetchall()
             ]
         finally:
@@ -261,15 +261,15 @@ def tool_list_organizations(args: dict) -> dict:
         return {"ok": False, "error": "身份库读不了（%s）" % type(exc).__name__}
     items = []
     for org in orgs:
-        mine = [row for row in subjects if row.get("org_id") == org["id"]]
+        mine = [row for row in memberships if row.get("organization_id") == org["id"]]
         keys_mine = [row for row in keys if row.get("org_id") == org["id"]]
         item = {
             "id": org["id"],
             "name": org.get("name"),
             "kind": org.get("kind"),
             "enabled": bool(org.get("enabled")),
-            "subjects": len(mine),
-            "subjects_enabled": sum(1 for row in mine if row.get("enabled")),
+            "subjects": len({row.get("user_id") for row in mine}),
+            "subjects_enabled": len({row.get("user_id") for row in mine if row.get("enabled")}),
             "keys": len(keys_mine),
             "keys_enabled": sum(1 for row in keys_mine if row.get("enabled")),
         }
@@ -776,7 +776,7 @@ def tool_list_endpoints(args: dict) -> dict:
 
 
 def tool_list_keys(args: dict) -> dict:
-    """虚拟密钥清单：脱敏前缀、主体、组织、状态、到期；不含哈希与明文（M4.2）。"""
+    """虚拟密钥清单：脱敏前缀、归属、状态、到期；不含哈希与明文（M4.2）。"""
     main = _admin()
     path = _keys_store()
     if not path or not Path(path).exists():
@@ -789,39 +789,36 @@ def tool_list_keys(args: dict) -> dict:
             columns = main._optional_columns(
                 conn,
                 "virtual_keys",
-                (
-                    "key_prefix", "expires_at", "user_id", "organization_id", "team_id",
-                    "project_id", "agent_id", "is_service_account",
-                ),
+                ("key_prefix", "expires_at", "user_id", "organization_id", "team_id",
+                 "project_id", "agent_id", "is_service_account"),
             )
             select_columns = "".join(", k." + column for column in columns)
             rows = [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT k.id, k.subject_id, k.enabled, s.org_id, s.enabled AS subject_enabled,"
-                    " o.enabled AS org_enabled" + select_columns
-                    + " FROM virtual_keys k LEFT JOIN subjects s ON s.id = k.subject_id"
-                    " LEFT JOIN organizations o ON o.id = s.org_id ORDER BY k.id LIMIT 200"
+                    "SELECT k.id, k.enabled, k.organization_id, k.user_id, k.team_id, k.project_id, k.agent_id,"
+                    " k.is_service_account, COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id,"
+                    " COALESCE(k.organization_id, t.organization_id) AS org_id" + select_columns
+                    + " FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id ORDER BY k.id LIMIT 200"
                 ).fetchall()
             ]
-            has_ownership = "is_service_account" in columns
-            status_maps = main._load_key_status_maps(conn) if has_ownership else None
+            status_maps = main._load_key_status_maps(conn)
+            if status_maps is None:
+                return {"ok": False, "error": "身份库缺少新身份模型表，先运行 admin migrate --keys <path> 补齐"}
         finally:
             conn.close()
     except sqlite3.Error as exc:
         return {"ok": False, "error": "身份库读不了（%s）" % type(exc).__name__}
     keys = []
     for row in rows:
-        if has_ownership and status_maps is not None:
-            status = main._new_model_key_status(row, status_maps, int(now.timestamp()))
-        else:
-            status = main._key_status(row, int(now.timestamp()))
+        row["organization_id"] = row.get("organization_id")
+        status = main._new_model_key_status(row, status_maps, int(now.timestamp()))
         keys.append(
             {
                 "id": row.get("id"),
                 "key_prefix": row.get("key_prefix"),
                 "subject_id": row.get("subject_id"),
-                "org_id": row.get("organization_id") or row.get("org_id"),
+                "org_id": row.get("org_id"),
                 "user_id": row.get("user_id"),
                 "team_id": row.get("team_id"),
                 "project_id": row.get("project_id"),

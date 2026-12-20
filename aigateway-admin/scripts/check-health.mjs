@@ -139,7 +139,7 @@ try {
 
   // 收尾：删除夹具并重载
   runSql(REGISTRY, "DELETE FROM endpoints WHERE id='" + ENDPOINT + "';");
-  runSql(KEYS_DB, "DELETE FROM virtual_keys WHERE subject_id='" + SUBJ + "' OR user_id='" + SUBJ + "'; DELETE FROM organization_memberships WHERE user_id='" + SUBJ + "'; DELETE FROM users WHERE id='" + SUBJ + "'; DELETE FROM subjects WHERE id='" + SUBJ + "'; DELETE FROM organizations WHERE id='" + ORG + "';");
+  runSql(KEYS_DB, "DELETE FROM virtual_keys WHERE user_id='" + SUBJ + "'; DELETE FROM organization_memberships WHERE user_id='" + SUBJ + "'; DELETE FROM users WHERE id='" + SUBJ + "'; DELETE FROM organizations WHERE id='" + ORG + "';");
   // 这次失败请求落下的用量事件也清掉：它们带独特模型名，删掉不会误伤别的行
   runSql(USAGE_DB, "DELETE FROM usage_events WHERE model='" + MODEL + "'; DELETE FROM usage_daily WHERE model='" + MODEL + "';");
   await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
@@ -149,7 +149,7 @@ try {
   out.error = String(err?.stack ?? err).slice(0, 1200);
   try {
     runSql(REGISTRY, "DELETE FROM endpoints WHERE id='" + ENDPOINT + "';");
-    runSql(KEYS_DB, "DELETE FROM virtual_keys WHERE subject_id='" + SUBJ + "' OR user_id='" + SUBJ + "'; DELETE FROM organization_memberships WHERE user_id='" + SUBJ + "'; DELETE FROM users WHERE id='" + SUBJ + "'; DELETE FROM subjects WHERE id='" + SUBJ + "'; DELETE FROM organizations WHERE id='" + ORG + "';");
+    runSql(KEYS_DB, "DELETE FROM virtual_keys WHERE user_id='" + SUBJ + "'; DELETE FROM organization_memberships WHERE user_id='" + SUBJ + "'; DELETE FROM users WHERE id='" + SUBJ + "'; DELETE FROM organizations WHERE id='" + ORG + "';");
     runSql(USAGE_DB, "DELETE FROM usage_events WHERE model='" + MODEL + "'; DELETE FROM usage_daily WHERE model='" + MODEL + "';");
   } catch {}
 } finally {

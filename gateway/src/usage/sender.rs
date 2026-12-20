@@ -183,7 +183,6 @@ mod tests {
         let key = VirtualKey {
             id: "k1".into(),
             tenant_id: "t1".into(),
-            subject_id: "u1".into(),
             enabled: true,
             default_project_id: Some("proj-key".into()),
             default_application_id: None,

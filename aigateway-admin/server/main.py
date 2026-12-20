@@ -170,7 +170,6 @@ from server.system.change_records import (
 )
 from server.core.key_status import (
     _KEY_USAGE_LOOKUP_MAX,
-    _key_status,
     _key_usage,
     _load_key_status_maps,
     _new_model_key_status,
@@ -262,8 +261,6 @@ from server.usage.impact import (
     _org_ids,
     _org_impact,
     _org_recent_calls,
-    _subject_ids,
-    _subject_impact,
 )
 
 
@@ -532,7 +529,7 @@ def _builtin_tenant_id() -> str:
         try:
             conn = sqlite3.connect(f"file:{KEYS_DB}?mode=ro", uri=True, timeout=5)
             try:
-                for table in ("organizations", "subjects", "dictionary_entries", "virtual_keys"):
+                for table in ("organizations", "dictionary_entries", "virtual_keys", "users"):
                     try:
                         row = conn.execute(
                             f"SELECT tenant_id FROM {table} WHERE tenant_id IS NOT NULL AND tenant_id != '' LIMIT 1"

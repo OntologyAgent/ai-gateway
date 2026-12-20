@@ -9,7 +9,6 @@ async fn keys_pool(with_ownership_columns: bool) -> SqlitePool {
         .expect("memory sqlite");
     let mut ddls = vec![
         "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL)",
-        "CREATE TABLE subjects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL, enabled INTEGER NOT NULL)",
         "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, login_name TEXT, display_name TEXT, enabled INTEGER NOT NULL, status TEXT NOT NULL)",
         "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id))",
         "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL)",
@@ -19,9 +18,9 @@ async fn keys_pool(with_ownership_columns: bool) -> SqlitePool {
         "CREATE TABLE dictionary_entries (kind TEXT NOT NULL, id TEXT NOT NULL, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL, PRIMARY KEY (kind, id))",
     ];
     if with_ownership_columns {
-        ddls.push("CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT, expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT, allowed_models TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0, metadata TEXT)");
+        ddls.push("CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT, expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT, allowed_models TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0, metadata TEXT)");
     } else {
-        ddls.push("CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT)");
+        ddls.push("CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT)");
     }
     for ddl in ddls {
         sqlx::query(ddl).execute(&pool).await.unwrap();
@@ -64,7 +63,6 @@ fn key_op(
     service_account: bool,
 ) -> Op {
     Op::KeyCreate {
-        subject_id: String::new(),
         id: None,
         user_id: user_id.map(Into::into),
         team_id: team_id.map(Into::into),
@@ -82,7 +80,6 @@ fn key_op(
 
 struct OwnedKeyRow {
     tenant_id: String,
-    subject_id: String,
     user_id: Option<String>,
     organization_id: Option<String>,
     team_id: Option<String>,
@@ -94,7 +91,7 @@ struct OwnedKeyRow {
 
 async fn owned_key(pool: &SqlitePool, id: &str) -> Option<OwnedKeyRow> {
     let row = sqlx::query(
-        "SELECT tenant_id, subject_id, user_id, organization_id, team_id, project_id, agent_id, is_service_account, default_project_id FROM virtual_keys WHERE id = ?1",
+        "SELECT tenant_id, user_id, organization_id, team_id, project_id, agent_id, is_service_account, default_project_id FROM virtual_keys WHERE id = ?1",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -102,7 +99,6 @@ async fn owned_key(pool: &SqlitePool, id: &str) -> Option<OwnedKeyRow> {
     .unwrap()?;
     Some(OwnedKeyRow {
         tenant_id: row.get("tenant_id"),
-        subject_id: row.get("subject_id"),
         user_id: row.get("user_id"),
         organization_id: row.get("organization_id"),
         team_id: row.get("team_id"),
@@ -158,7 +154,6 @@ async fn new_model_keys_issue_for_personal_team_member_service_account_and_agent
 
     let personal = owned_key(&keys, "k-personal").await.expect("personal row");
     assert_eq!(personal.tenant_id, "t1");
-    assert_eq!(personal.subject_id, "u1", "缺省主体按 user_id 派生");
     assert_eq!(personal.user_id.as_deref(), Some("u1"));
     assert_eq!(personal.organization_id.as_deref(), Some("o1"));
     assert_eq!(personal.team_id, None);
@@ -178,12 +173,10 @@ async fn new_model_keys_issue_for_personal_team_member_service_account_and_agent
     assert_eq!(service.user_id, None);
     assert_eq!(service.team_id.as_deref(), Some("tm1"));
     assert!(service.service_account);
-    assert_eq!(service.subject_id, "tm1");
 
     let agent = owned_key(&keys, "k-agent").await.unwrap();
     assert_eq!(agent.agent_id.as_deref(), Some("a1"));
     assert_eq!(agent.user_id, None);
-    assert_eq!(agent.subject_id, "a1");
 
     // 同一份文档重放：不重复签发也不给明文
     let op = key_op(Some("u1"), None, Some("o1"), None, None, false);

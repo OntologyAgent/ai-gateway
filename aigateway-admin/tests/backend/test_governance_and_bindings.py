@@ -100,17 +100,23 @@ class GovernanceTestBase(unittest.IsolatedAsyncioTestCase):
         conn = sqlite3.connect(self.keys)
         conn.executescript(
             """
-            CREATE TABLE organizations (id TEXT PRIMARY KEY, kind TEXT, enabled INTEGER, name TEXT);
-            CREATE TABLE subjects (id TEXT PRIMARY KEY, kind TEXT, org_id TEXT, enabled INTEGER);
+            CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT, enabled INTEGER, name TEXT);
+            CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT, login_name TEXT, display_name TEXT, name TEXT, enabled INTEGER, status TEXT);
+            CREATE TABLE IF NOT EXISTS organization_memberships (user_id TEXT, organization_id TEXT, user_role TEXT, enabled INTEGER, PRIMARY KEY (user_id, organization_id));
+            CREATE TABLE IF NOT EXISTS teams (id TEXT PRIMARY KEY, tenant_id TEXT, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER);
+            CREATE TABLE IF NOT EXISTS team_memberships (team_id TEXT, user_id TEXT, role TEXT, enabled INTEGER, PRIMARY KEY (team_id, user_id));
+            CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, tenant_id TEXT, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER);
+            CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT, name TEXT, enabled INTEGER, kill_switch INTEGER DEFAULT 0);
             CREATE TABLE dictionary_entries (kind TEXT, id TEXT, tenant_id TEXT, name TEXT, enabled INTEGER);
-            CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, subject_id TEXT, enabled INTEGER, allowed_models TEXT);
-            INSERT INTO organizations VALUES ('org-a','internal',1,'研发');
-            INSERT INTO organizations VALUES ('org-b','external',1,'外部');
-            INSERT INTO organizations VALUES ('org-off','external',0,'停用组织');
-            INSERT INTO subjects VALUES ('sub-1','user','org-a',1);
-            INSERT INTO dictionary_entries VALUES ('project','p1','t1','项目一',1);
-            INSERT INTO dictionary_entries VALUES ('project','p2','t1','停用项目',0);
-            INSERT INTO virtual_keys VALUES ('k1','sub-1',1,NULL);
+            CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT, key_hash TEXT, enabled INTEGER, allowed_models TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER DEFAULT 0);
+            INSERT INTO organizations VALUES ('org-a','t1','internal',1,'研发');
+            INSERT INTO organizations VALUES ('org-b','t1','external',1,'外部');
+            INSERT INTO organizations VALUES ('org-off','t1','external',0,'停用组织');
+            INSERT INTO users VALUES ('sub-1','t1','internal','alice','alice','alice',1,'active');
+            INSERT INTO organization_memberships VALUES ('sub-1','org-a','org_member',1);
+            INSERT INTO dictionary_entries VALUES ('application','app1','t1','应用一',1);
+            INSERT INTO dictionary_entries VALUES ('tool','tool1','t1','工具一',1);
+            INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, is_service_account) VALUES ('k1','t1','h1',1,'sub-1','org-a',0);
             """
         )
         conn.commit(); conn.close()
@@ -455,15 +461,15 @@ class ScopedWriteScopeTests(GovernanceTestBase):
         conn = sqlite3.connect(self.keys)
         conn.executescript(
             """
-            CREATE TABLE teams (
+            CREATE TABLE IF NOT EXISTS teams (
                 id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT,
                 name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL
             );
-            CREATE TABLE projects (
+            CREATE TABLE IF NOT EXISTS projects (
                 id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT,
                 project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL
             );
-            CREATE TABLE organization_memberships (
+            CREATE TABLE IF NOT EXISTS organization_memberships (
                 user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL,
                 enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id)
             );
@@ -530,19 +536,19 @@ class TeamAdminScopeTests(GovernanceTestBase):
         conn = sqlite3.connect(self.keys)
         conn.executescript(
             """
-            CREATE TABLE teams (
+            CREATE TABLE IF NOT EXISTS teams (
                 id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT,
                 name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL
             );
-            CREATE TABLE projects (
+            CREATE TABLE IF NOT EXISTS projects (
                 id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT,
                 project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL
             );
-            CREATE TABLE organization_memberships (
+            CREATE TABLE IF NOT EXISTS organization_memberships (
                 user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL,
                 enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id)
             );
-            CREATE TABLE team_memberships (
+            CREATE TABLE IF NOT EXISTS team_memberships (
                 team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL,
                 enabled INTEGER NOT NULL, PRIMARY KEY (team_id, user_id)
             );
@@ -617,15 +623,15 @@ class QuotaIdentityScopeTests(GovernanceTestBase):
         conn = sqlite3.connect(self.keys)
         conn.executescript(
             """
-            CREATE TABLE teams (
+            CREATE TABLE IF NOT EXISTS teams (
                 id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT,
                 name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL
             );
-            CREATE TABLE users (
+            CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL,
                 login_name TEXT, display_name TEXT, enabled INTEGER NOT NULL, status TEXT NOT NULL
             );
-            CREATE TABLE team_memberships (
+            CREATE TABLE IF NOT EXISTS team_memberships (
                 team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL,
                 enabled INTEGER NOT NULL, PRIMARY KEY (team_id, user_id)
             );
@@ -688,7 +694,7 @@ class QuotaIdentityScopeTests(GovernanceTestBase):
         # 层级上限约束：team ≤ org；project / team_member ≤ team；改上层时检查已有下层
         keys_conn = sqlite3.connect(self.keys)
         keys_conn.execute(
-            "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, "
+            "CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, "
             "project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL)"
         )
         keys_conn.execute("INSERT INTO projects VALUES ('p-a','t1','tm-a',NULL,'项目 A',NULL,1)")

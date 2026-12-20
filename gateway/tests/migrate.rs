@@ -137,7 +137,7 @@ async fn legacy_stores_are_completed_in_one_run() {
     };
     assert_eq!(version_of("registry")["before_version"], json!(0));
     assert_eq!(version_of("registry")["after_version"], json!(9));
-    assert_eq!(version_of("keys")["after_version"], json!(8));
+    assert_eq!(version_of("keys")["after_version"], json!(9));
     assert_eq!(version_of("usage")["after_version"], json!(5));
     for store in stores {
         assert_eq!(store["ok"], json!(true), "{store}");
@@ -190,12 +190,14 @@ async fn legacy_stores_are_completed_in_one_run() {
         .connect_with(SqliteConnectOptions::new().filename(&keys).read_only(true))
         .await
         .expect("只读打开");
-    let subjects = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM subjects")
-        .fetch_one(&pool)
-        .await
-        .expect("数行");
+    let subjects_exists = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'subjects'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("查 subjects");
     pool.close().await;
-    assert_eq!(subjects, 1);
+    assert_eq!(subjects_exists, 0, "v9 应删掉 subjects 表");
 }
 
 /// 预览不写库；已经是最新的库再跑是空操作（不产生新备份）。
@@ -212,7 +214,7 @@ async fn plan_writes_nothing_and_a_second_run_is_a_noop() {
     assert_eq!(report["mode"], json!("plan"));
     assert_eq!(
         report["stores"][1]["pending"].as_array().map(|a| a.len()),
-        Some(8)
+        Some(9)
     );
     assert!(report["stores"][1]["applied"]
         .as_array()
@@ -329,7 +331,6 @@ async fn a_migrated_store_reports_its_migration_and_can_issue_keys() {
         "source_ip": "127.0.0.1",
         "ops": [{
             "op": "key.create",
-            "subject_id": "u1",
             "user_id": "u1",
             "organization_id": "o1",
             "expires_at": "2999-12-31T00:00:00Z"

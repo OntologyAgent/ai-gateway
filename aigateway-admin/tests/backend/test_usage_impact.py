@@ -46,16 +46,23 @@ class ImpactTests(unittest.TestCase):
 
         conn = sqlite3.connect(self.keys)
         conn.executescript(
-            "CREATE TABLE organizations (id TEXT PRIMARY KEY, kind TEXT, enabled INTEGER, name TEXT);"
-            "CREATE TABLE subjects (id TEXT PRIMARY KEY, kind TEXT, org_id TEXT, enabled INTEGER, name TEXT);"
-            "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, subject_id TEXT, enabled INTEGER, expires_at TEXT, key_prefix TEXT);"
-            "INSERT INTO organizations VALUES ('org-a','internal',1,'研发');"
-            "INSERT INTO organizations VALUES ('org-b','external',1,'外部');"
-            "INSERT INTO subjects VALUES ('sub-1','user','org-a',1,'alice');"
-            "INSERT INTO subjects VALUES ('sub-2','user','org-a',1,'bob');"
-            "INSERT INTO virtual_keys VALUES ('k1','sub-1',1,NULL,'agw-one');"
-            "INSERT INTO virtual_keys VALUES ('k2','sub-1',1,NULL,'agw-two');"
-            "INSERT INTO virtual_keys VALUES ('k3','sub-2',0,NULL,'agw-three');"
+            "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT, enabled INTEGER, name TEXT);"
+            "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT, enabled INTEGER, status TEXT);"
+            "CREATE TABLE organization_memberships (user_id TEXT, organization_id TEXT, enabled INTEGER, PRIMARY KEY (user_id, organization_id));"
+            "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT, organization_id TEXT, enabled INTEGER);"
+            "CREATE TABLE team_memberships (team_id TEXT, user_id TEXT, enabled INTEGER, PRIMARY KEY (team_id, user_id));"
+            "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT, team_id TEXT, enabled INTEGER);"
+            "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT, enabled INTEGER, kill_switch INTEGER DEFAULT 0);"
+            "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT, key_hash TEXT, enabled INTEGER, expires_at TEXT, key_prefix TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER DEFAULT 0);"
+            "INSERT INTO organizations VALUES ('org-a','t1','internal',1,'研发');"
+            "INSERT INTO organizations VALUES ('org-b','t1','external',1,'外部');"
+            "INSERT INTO users VALUES ('sub-1','t1',1,'active');"
+            "INSERT INTO users VALUES ('sub-2','t1',1,'active');"
+            "INSERT INTO organization_memberships VALUES ('sub-1','org-a',1);"
+            "INSERT INTO organization_memberships VALUES ('sub-2','org-a',1);"
+            "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, expires_at, key_prefix, user_id, organization_id) VALUES ('k1','t1','h1',1,NULL,'agw-one','sub-1','org-a');"
+            "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, expires_at, key_prefix, user_id, organization_id) VALUES ('k2','t1','h2',1,NULL,'agw-two','sub-1','org-a');"
+            "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, expires_at, key_prefix, user_id, organization_id) VALUES ('k3','t1','h3',0,NULL,'agw-three','sub-2','org-a');"
         )
         conn.commit()
         conn.close()
@@ -148,27 +155,11 @@ class ImpactTests(unittest.TestCase):
             out = impact._estimate_impact({"changes": [{"op": "org.disable", "id": "org-a"}]})
         self.assertEqual(out["reason"], "keys_store_not_configured")
 
-    def test_subject_impact_counts_and_org_union(self):
-        report = {"changes": [{
-            "op": "subject.upsert", "id": "sub-1", "after": {"org_id": "org-b"},
-        }, {
-            "op": "subject.disable", "id": "sub-2", "before": {"org_id": "org-a"},
-        }]}
-        out = impact._estimate_impact(report)
-        self.assertTrue(out["available"])
-        self.assertEqual(out["keys"], 3)
-        self.assertEqual(out["enabled_keys"], 2)
-        self.assertEqual(
-            {row["subject_id"]: (row["keys"], row["enabled_keys"]) for row in out["subject_keys"]},
-            {"sub-1": (2, 2), "sub-2": (1, 0)},
-        )
-        self.assertEqual(out["organizations"], [{"org_id": "org-a"}, {"org_id": "org-b"}])
-
     def test_key_impact_orgs_and_calls(self):
         report = {"changes": [{
-            "op": "key.create", "id": "k1", "after": {"subject_id": "sub-1", "enabled": True, "key_prefix": "agw-one"},
+            "op": "key.create", "id": "k1", "after": {"organization_id": "org-a", "enabled": True, "key_prefix": "agw-one"},
         }, {
-            "op": "key.revoke", "id": "k2", "before": {"subject_id": "sub-1", "enabled": True, "key_prefix": "agw-two"},
+            "op": "key.revoke", "id": "k2", "before": {"organization_id": "org-a", "enabled": True, "key_prefix": "agw-two"},
         }]}
         out = impact._estimate_impact(report)
         self.assertTrue(out["available"])
@@ -197,7 +188,6 @@ class ImpactTests(unittest.TestCase):
         ]}
         self.assertEqual(impact._key_ids(report), ["k1", "k2"])
         self.assertEqual(impact._org_ids(report), ["org-b"])
-        self.assertEqual(impact._subject_ids(report), ["sub-2"])
         self.assertEqual(impact._changed_ids(report, "missing."), [])
 
     def test_affected_models_ignores_unknown_ops(self):

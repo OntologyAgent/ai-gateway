@@ -539,6 +539,24 @@ pub(crate) const KEYS: &[Migration] = &[
             ),
         ],
     },
+    Migration {
+        version: 9,
+        name: "drop legacy subjects and virtual_keys.subject_id",
+        steps: &[
+            // 重建 virtual_keys 去掉 subject_id（SQLite 只能换表）；旧行的新归属列已由 v7/v8 回填。
+            Step::Sql(
+                "CREATE TABLE virtual_keys_v9 (\n                   id TEXT PRIMARY KEY,\n                   tenant_id TEXT NOT NULL,\n                   key_hash TEXT NOT NULL UNIQUE,\n                   enabled INTEGER NOT NULL,\n                   default_project_id TEXT,\n                   default_application_id TEXT,\n                   default_tool_id TEXT,\n                   expires_at TEXT,\n                   key_prefix TEXT,\n                   created_at TEXT,\n                   note TEXT,\n                   allowed_models TEXT,\n                   user_id TEXT,\n                   organization_id TEXT,\n                   team_id TEXT,\n                   project_id TEXT,\n                   agent_id TEXT,\n                   is_service_account INTEGER NOT NULL DEFAULT 0,\n                   metadata TEXT\n                 )",
+            ),
+            Step::Sql(
+                "INSERT INTO virtual_keys_v9 (id, tenant_id, key_hash, enabled, default_project_id, default_application_id, default_tool_id, expires_at, key_prefix, created_at, note, allowed_models, user_id, organization_id, team_id, project_id, agent_id, is_service_account, metadata) SELECT id, tenant_id, key_hash, enabled, default_project_id, default_application_id, default_tool_id, expires_at, key_prefix, created_at, note, allowed_models, user_id, organization_id, team_id, project_id, agent_id, is_service_account, metadata FROM virtual_keys",
+            ),
+            Step::Sql("DROP TABLE virtual_keys"),
+            Step::Sql("ALTER TABLE virtual_keys_v9 RENAME TO virtual_keys"),
+            Step::Sql("DROP TABLE subjects"),
+            // 项目已迁入 projects（v7）；归属字典不再保留 project 旧行与旧约束入口。
+            Step::Sql("DELETE FROM dictionary_entries WHERE kind = 'project'"),
+        ],
+    },
 ];
 
 // ─── 用量库：用量事件表 ──────────────────────────────────────────────────────

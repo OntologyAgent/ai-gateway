@@ -21,7 +21,7 @@ use std::pin::Pin;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use port::{IdentityRows, KeyStore, OrganizationRow, StoreUnavailable, SubjectRow, VirtualKeyRow};
+use port::{IdentityRows, KeyStore, StoreUnavailable, VirtualKeyRow};
 
 // ─── key_hash ────────────────────────────────────────────────────────────────
 
@@ -51,17 +51,6 @@ pub enum SubjectKind {
     Team,
 }
 
-impl SubjectKind {
-    /// 存储里的字符串 → 枚举。非法值返回 `None`，由调用方按链不完整处理。
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "person" => Some(Self::Person),
-            "agent" => Some(Self::Agent),
-            _ => None,
-        }
-    }
-}
-
 /// 组织类型：内部或外部。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrgKind {
@@ -84,7 +73,6 @@ impl OrgKind {
 pub struct VirtualKey {
     pub id: String,
     pub tenant_id: String,
-    pub subject_id: String,
     pub enabled: bool,
     /// 可选默认归属；调用端合法非空值可按用量主题的规则覆盖。
     /// 语义层不知道「列是否存在」——缺列由适配器映射为 `None`。
@@ -136,9 +124,6 @@ pub enum ChainReason {
     /// 库里的到期时间读不出来（不是带时区的秒级 RFC 3339）。与「已过期」分得开：一个是正常到期，
     /// 一个是数据坏了；两者都失败关闭。
     KeyExpiryInvalid,
-    SubjectMissing,
-    SubjectDisabled,
-    SubjectKindInvalid,
     OrganizationMissing,
     OrganizationDisabled,
     OrganizationKindInvalid,
@@ -169,9 +154,6 @@ impl ChainReason {
             Self::KeyDisabled => "key_disabled",
             Self::KeyExpired => "key_expired",
             Self::KeyExpiryInvalid => "key_expiry_invalid",
-            Self::SubjectMissing => "subject_missing",
-            Self::SubjectDisabled => "subject_disabled",
-            Self::SubjectKindInvalid => "subject_kind_invalid",
             Self::OrganizationMissing => "organization_missing",
             Self::OrganizationDisabled => "organization_disabled",
             Self::OrganizationKindInvalid => "organization_kind_invalid",
@@ -238,87 +220,12 @@ impl IdentityFailure {
 
 // ─── 链校验（纯函数）─────────────────────────────────────────────────────────
 
-/// 三段原始数据 → 完整身份，或链不成立的原因。
-///
-/// 校验：key / Subject / Organization 都启用；两个 kind 合法；三者 tenant 相同。
-/// 「Subject 或 Organization 根本不存在」由 resolver 在读取后判定，不在这里。
-///
-/// 纯函数：「现在」由调用方以 Unix 秒传入，这里不取时钟。
-///
-/// 判定顺序是 **已吊销 → 到期 → 主体 → 组织 → 租户**：先看 key 自己的两个状态，再看链。
-/// 一把既过期又已吊销的 key 报「已吊销」。到期只在 key 带到期值时判——没有值（到期列不存在
-/// 或为 `NULL`）就是永不过期，老库因此行为不变。
-pub(crate) fn validate_chain(
-    key: VirtualKeyRow,
-    subject: SubjectRow,
-    organization: OrganizationRow,
-    now_unix: i64,
-) -> Result<ResolvedKey, ChainReason> {
-    if !key.enabled {
-        return Err(ChainReason::KeyDisabled);
-    }
-    if let Some(expires_at) = key.expires_at.as_deref() {
-        // 读不出来按不通过处理，原因与「已过期」分开。
-        let expires_unix =
-            crate::time::unix_from_rfc3339(expires_at).ok_or(ChainReason::KeyExpiryInvalid)?;
-        if now_unix >= expires_unix {
-            return Err(ChainReason::KeyExpired);
-        }
-    }
-    if !subject.enabled {
-        return Err(ChainReason::SubjectDisabled);
-    }
-    if !organization.enabled {
-        return Err(ChainReason::OrganizationDisabled);
-    }
-    let subject_kind = SubjectKind::parse(&subject.kind).ok_or(ChainReason::SubjectKindInvalid)?;
-    let org_kind =
-        OrgKind::parse(&organization.kind).ok_or(ChainReason::OrganizationKindInvalid)?;
-    if key.tenant_id != subject.tenant_id || subject.tenant_id != organization.tenant_id {
-        return Err(ChainReason::TenantMismatch);
-    }
-    let (user_id, agent_id) = match subject_kind {
-        SubjectKind::Person => (Some(subject.id.clone()), None),
-        SubjectKind::Agent => (None, Some(subject.id.clone())),
-        SubjectKind::Team => (None, None),
-    };
-    Ok(ResolvedKey {
-        key: VirtualKey {
-            id: key.id,
-            tenant_id: key.tenant_id,
-            subject_id: key.subject_id,
-            enabled: key.enabled,
-            default_project_id: key.default_project_id,
-            default_application_id: key.default_application_id,
-            default_tool_id: key.default_tool_id,
-            allowed_models: key.allowed_models,
-        },
-        subject: Subject {
-            id: subject.id,
-            tenant_id: subject.tenant_id,
-            kind: subject_kind,
-            org_id: subject.org_id,
-            enabled: subject.enabled,
-        },
-        organization: Organization {
-            id: organization.id,
-            tenant_id: organization.tenant_id,
-            kind: org_kind,
-            enabled: organization.enabled,
-        },
-        user_id,
-        team_id: None,
-        project_id: None,
-        agent_id,
-    })
-}
-
-/// keys v7 新模型的链校验（纯函数）：按 LiteLLM 归属规则把 key 的 user / team / project /
+/// 新模型链校验（纯函数）：按 LiteLLM 归属规则把 key 的 user / team / project /
 /// agent / organization 绑定逐项校验，任何一环缺失、停用或不一致都失败关闭。
 ///
 /// 判定顺序：key 状态（已吊销 → 到期）→ 服务账号形状 → 归属存在性 → 团队/项目一致性 →
 /// Agent 存在性 → 组织一致性 → 租户一致 → 用户启用 → 成员关系 → 团队/项目/Agent/组织启用。
-pub(crate) fn validate_chain_lite(
+pub(crate) fn validate_chain(
     key: VirtualKeyRow,
     rows: IdentityRows,
     now_unix: i64,
@@ -452,7 +359,6 @@ pub(crate) fn validate_chain_lite(
         key: VirtualKey {
             id: key.id,
             tenant_id: key.tenant_id,
-            subject_id: key.subject_id,
             enabled: key.enabled,
             default_project_id: key.default_project_id,
             default_application_id: key.default_application_id,
@@ -518,23 +424,11 @@ impl<S: KeyStore> VirtualKeyResolver for KeyResolver<S> {
             if !bool::from(key.key_hash.as_bytes().ct_eq(hash.as_bytes())) {
                 return Ok(None);
             }
-            // 时钟只在这里取一次；`validate_chain*` 是纯函数，单测里可以钉死「现在」。
+            // 时钟只在这里取一次；`validate_chain` 是纯函数，单测里可以钉死「现在」。
             let now_unix = crate::time::unix_now();
-            if rows.ownership_model {
-                validate_chain_lite(key, rows, now_unix)
-                    .map(Some)
-                    .map_err(IdentityError::ChainBroken)
-            } else {
-                let subject = rows
-                    .subject
-                    .ok_or(IdentityError::ChainBroken(ChainReason::SubjectMissing))?;
-                let organization = rows
-                    .organization
-                    .ok_or(IdentityError::ChainBroken(ChainReason::OrganizationMissing))?;
-                validate_chain(key, subject, organization, now_unix)
-                    .map(Some)
-                    .map_err(IdentityError::ChainBroken)
-            }
+            validate_chain(key, rows, now_unix)
+                .map(Some)
+                .map_err(IdentityError::ChainBroken)
         })
     }
 }
@@ -542,7 +436,8 @@ impl<S: KeyStore> VirtualKeyResolver for KeyResolver<S> {
 #[cfg(test)]
 mod tests {
     use super::port::{
-        AgentRow, IdentityRows, MembershipRow, ProjectRow, StoreFuture, TeamRow, UserRow,
+        AgentRow, IdentityRows, MembershipRow, OrganizationRow, ProjectRow, StoreFuture, TeamRow,
+        UserRow,
     };
     use super::*;
 
@@ -572,10 +467,6 @@ mod tests {
 
     #[test]
     fn kind_parsing_accepts_only_known_values() {
-        assert_eq!(SubjectKind::parse("person"), Some(SubjectKind::Person));
-        assert_eq!(SubjectKind::parse("agent"), Some(SubjectKind::Agent));
-        assert_eq!(SubjectKind::parse("Person"), None);
-        assert_eq!(SubjectKind::parse(""), None);
         assert_eq!(OrgKind::parse("internal"), Some(OrgKind::Internal));
         assert_eq!(OrgKind::parse("external"), Some(OrgKind::External));
         assert_eq!(OrgKind::parse("partner"), None);
@@ -586,37 +477,6 @@ mod tests {
     /// 链校验用例里随便取的一个「现在」（2023-11-14），与到期无关的用例都传它。
     const NOW: i64 = 1_700_000_000;
 
-    fn key_row() -> VirtualKeyRow {
-        VirtualKeyRow {
-            id: "k1".into(),
-            tenant_id: "t1".into(),
-            subject_id: "u1".into(),
-            key_hash: key_hash(b"plain"),
-            enabled: true,
-            default_project_id: None,
-            default_application_id: None,
-            default_tool_id: None,
-            expires_at: None,
-            allowed_models: None,
-            user_id: None,
-            organization_id: None,
-            team_id: None,
-            project_id: None,
-            agent_id: None,
-            is_service_account: false,
-        }
-    }
-
-    fn subject_row() -> SubjectRow {
-        SubjectRow {
-            id: "u1".into(),
-            tenant_id: "t1".into(),
-            kind: "person".into(),
-            org_id: "o1".into(),
-            enabled: true,
-        }
-    }
-
     fn org_row() -> OrganizationRow {
         OrganizationRow {
             id: "o1".into(),
@@ -626,169 +486,35 @@ mod tests {
         }
     }
 
-    #[test]
-    fn validate_chain_accepts_a_complete_chain() {
-        let resolved = validate_chain(key_row(), subject_row(), org_row(), NOW).unwrap();
-        assert_eq!(resolved.key.id, "k1");
-        assert_eq!(resolved.subject.kind, SubjectKind::Person);
-        assert_eq!(resolved.organization.kind, OrgKind::Internal);
-        assert_eq!(resolved.subject.tenant_id, "t1");
-        assert_eq!(resolved.user_id.as_deref(), Some("u1"));
-        assert_eq!(resolved.team_id, None);
-    }
-
-    #[test]
-    fn validate_chain_rejects_every_broken_link() {
-        let mut key = key_row();
-        key.enabled = false;
-        assert_eq!(
-            validate_chain(key, subject_row(), org_row(), NOW).unwrap_err(),
-            ChainReason::KeyDisabled
-        );
-
-        let mut subject = subject_row();
-        subject.enabled = false;
-        assert_eq!(
-            validate_chain(key_row(), subject, org_row(), NOW).unwrap_err(),
-            ChainReason::SubjectDisabled
-        );
-
-        let mut organization = org_row();
-        organization.enabled = false;
-        assert_eq!(
-            validate_chain(key_row(), subject_row(), organization, NOW).unwrap_err(),
-            ChainReason::OrganizationDisabled
-        );
-
-        let mut subject = subject_row();
-        subject.kind = "robot".into();
-        assert_eq!(
-            validate_chain(key_row(), subject, org_row(), NOW).unwrap_err(),
-            ChainReason::SubjectKindInvalid
-        );
-
-        let mut organization = org_row();
-        organization.kind = "partner".into();
-        assert_eq!(
-            validate_chain(key_row(), subject_row(), organization, NOW).unwrap_err(),
-            ChainReason::OrganizationKindInvalid
-        );
-
-        // tenant 三者必须相同：分别破坏 key↔Subject 与 Subject↔Organization。
-        let mut key = key_row();
-        key.tenant_id = "t2".into();
-        assert_eq!(
-            validate_chain(key, subject_row(), org_row(), NOW).unwrap_err(),
-            ChainReason::TenantMismatch
-        );
-        let mut organization = org_row();
-        organization.tenant_id = "t2".into();
-        assert_eq!(
-            validate_chain(key_row(), subject_row(), organization, NOW).unwrap_err(),
-            ChainReason::TenantMismatch
-        );
-    }
-
-    // ─── 到期判定 ───
-    //
-    // 时间边界用显式的「现在」钉死，不靠休眠：到期取 2000-01-01T00:00:00Z。
-
-    /// 2000-01-01T00:00:00Z 的 Unix 秒（time.rs 的单测独立核对过）。
-    const EXPIRY_UNIX: i64 = 946_684_800;
-    const EXPIRY_UTC: &str = "2000-01-01T00:00:00Z";
-
-    fn key_expiring_at(expires_at: &str) -> VirtualKeyRow {
-        let mut key = key_row();
-        key.expires_at = Some(expires_at.to_string());
-        key
-    }
-
-    #[test]
-    fn validate_chain_passes_until_the_expiry_second_and_fails_from_it_on() {
-        let key = key_expiring_at(EXPIRY_UTC);
-        assert!(
-            validate_chain(key.clone(), subject_row(), org_row(), EXPIRY_UNIX - 1).is_ok(),
-            "到期前一秒通过"
-        );
-        // 恰好等于到期时刻也算过期。
-        for now in [EXPIRY_UNIX, EXPIRY_UNIX + 1] {
-            assert_eq!(
-                validate_chain(key.clone(), subject_row(), org_row(), now).unwrap_err(),
-                ChainReason::KeyExpired,
-                "now = {now}"
-            );
-        }
-    }
-
-    #[test]
-    fn validate_chain_judges_an_offset_expiry_at_the_same_instant() {
-        // 东八区的 08:00 就是协调世界时的 00:00：按同一时刻判。
-        let key = key_expiring_at("2000-01-01T08:00:00+08:00");
-        assert!(validate_chain(key.clone(), subject_row(), org_row(), EXPIRY_UNIX - 1).is_ok());
-        assert_eq!(
-            validate_chain(key, subject_row(), org_row(), EXPIRY_UNIX).unwrap_err(),
-            ChainReason::KeyExpired
-        );
-    }
-
-    #[test]
-    fn validate_chain_reports_revoked_before_expired() {
-        let mut key = key_expiring_at(EXPIRY_UTC);
-        key.enabled = false;
-        assert_eq!(
-            validate_chain(key, subject_row(), org_row(), EXPIRY_UNIX + 1).unwrap_err(),
-            ChainReason::KeyDisabled,
-            "既吊销又过期：报已吊销，不被已过期盖掉"
-        );
-    }
-
-    #[test]
-    fn validate_chain_checks_expiry_before_the_rest_of_the_chain() {
-        // 过期的 key 挂在停用的主体下：先到期，后主体。
-        let mut subject = subject_row();
-        subject.enabled = false;
-        assert_eq!(
-            validate_chain(key_expiring_at(EXPIRY_UTC), subject, org_row(), EXPIRY_UNIX)
-                .unwrap_err(),
-            ChainReason::KeyExpired
-        );
-    }
-
-    #[test]
-    fn validate_chain_fails_closed_when_the_expiry_cannot_be_read() {
-        // 形状不对、不带时区、日期非法、小数秒、空串：都读不出来，哪怕「现在」远早于到期也一律
-        // 不通过，而且原因与「已过期」分得开。
-        for expires_at in [
-            "not-a-timestamp",
-            "2000-01-01T00:00:00",
-            "2000-02-30T00:00:00Z",
-            "2000-01-01T00:00:00.000Z",
-            "",
-        ] {
-            assert_eq!(
-                validate_chain(key_expiring_at(expires_at), subject_row(), org_row(), 0)
-                    .unwrap_err(),
-                ChainReason::KeyExpiryInvalid,
-                "{expires_at:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn validate_chain_ignores_the_clock_when_the_key_never_expires() {
-        assert!(
-            validate_chain(key_row(), subject_row(), org_row(), i64::MAX).is_ok(),
-            "没有到期值：再晚也不过期"
-        );
-    }
+    const EXPIRY_UTC: &str = "2999-12-31T23:59:59Z";
+    const EXPIRY_UNIX: i64 = 32_503_679_999;
 
     // ─── keys v7 新模型（LiteLLM 归属）链校验 ───
 
-    fn lite_key() -> VirtualKeyRow {
-        let mut key = key_row();
-        key.user_id = Some("u1".into());
-        key.organization_id = Some("o1".into());
+    fn key_expiring_at(expires_at: &str) -> VirtualKeyRow {
+        let mut key = lite_key();
+        key.expires_at = Some(expires_at.into());
         key
+    }
+
+    fn lite_key() -> VirtualKeyRow {
+        VirtualKeyRow {
+            id: "k1".into(),
+            tenant_id: "t1".into(),
+            key_hash: key_hash(b"plain"),
+            enabled: true,
+            default_project_id: None,
+            default_application_id: None,
+            default_tool_id: None,
+            expires_at: None,
+            allowed_models: None,
+            user_id: Some("u1".into()),
+            organization_id: Some("o1".into()),
+            team_id: None,
+            project_id: None,
+            agent_id: None,
+            is_service_account: false,
+        }
     }
 
     fn lite_user() -> UserRow {
@@ -831,7 +557,6 @@ mod tests {
     fn lite_rows() -> IdentityRows {
         IdentityRows {
             organization: Some(org_row()),
-            ownership_model: true,
             user: Some(lite_user()),
             org_membership: Some(MembershipRow { enabled: true }),
             ..IdentityRows::default()
@@ -843,11 +568,11 @@ mod tests {
         rows: IdentityRows,
         now: i64,
     ) -> Result<ResolvedKey, ChainReason> {
-        validate_chain_lite(key, rows, now)
+        validate_chain(key, rows, now)
     }
 
     #[test]
-    fn validate_chain_lite_accepts_personal_team_service_account_and_agent_keys() {
+    fn validate_chain_accepts_personal_team_service_account_and_agent_keys() {
         // 个人密钥：user_id + organization_id。
         let resolved = validate_lite(lite_key(), lite_rows(), NOW).unwrap();
         assert_eq!(resolved.subject.id, "u1");
@@ -903,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_chain_lite_rejects_each_broken_link() {
+    fn validate_chain_rejects_each_broken_link() {
         // key 自己的状态优先。
         let mut key = lite_key();
         key.enabled = false;
@@ -1106,7 +831,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_chain_lite_checks_tenant_across_every_row() {
+    fn validate_chain_checks_tenant_across_every_row() {
         for mutate in [
             |rows: &mut IdentityRows| rows.organization.as_mut().unwrap().tenant_id = "t2".into(),
             |rows: &mut IdentityRows| rows.user.as_mut().unwrap().tenant_id = "t2".into(),
@@ -1166,10 +891,8 @@ mod tests {
         fn healthy() -> Self {
             Self {
                 rows: IdentityRows {
-                    key: Some(key_row()),
-                    subject: Some(subject_row()),
-                    organization: Some(org_row()),
-                    ..IdentityRows::default()
+                    key: Some(lite_key()),
+                    ..lite_rows()
                 },
                 fail: false,
             }
@@ -1216,14 +939,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolver_fails_closed_when_subject_or_organization_is_missing() {
-        let mut no_subject = FakeStore::healthy();
-        no_subject.rows.subject = None;
-        no_subject.rows.organization = None;
-        let resolver = KeyResolver::new(no_subject);
+    async fn resolver_fails_closed_when_organization_or_user_is_missing() {
+        let mut no_user = FakeStore::healthy();
+        no_user.rows.user = None;
+        no_user.rows.org_membership = None;
+        let resolver = KeyResolver::new(no_user);
         assert_eq!(
             resolver.resolve(b"plain").await.unwrap_err(),
-            IdentityError::ChainBroken(ChainReason::SubjectMissing)
+            IdentityError::ChainBroken(ChainReason::UserMissing)
         );
 
         let mut no_org = FakeStore::healthy();
@@ -1239,7 +962,7 @@ mod tests {
     async fn resolver_fails_closed_for_an_expired_key_on_the_wall_clock() {
         // 解析器里取的是真实时钟；2000 年早就过了。到期判定经 resolve 真的走得到。
         let mut store = FakeStore::healthy();
-        store.rows.key = Some(key_expiring_at(EXPIRY_UTC));
+        store.rows.key = Some(key_expiring_at("2000-01-01T00:00:00Z"));
         let resolver = KeyResolver::new(store);
         assert_eq!(
             resolver.resolve(b"plain").await.unwrap_err(),
@@ -1266,8 +989,8 @@ mod tests {
             "tenant_mismatch"
         );
         assert_eq!(
-            IdentityFailure::ChainBroken(ChainReason::SubjectMissing).reason(),
-            "subject_missing"
+            IdentityFailure::ChainBroken(ChainReason::UserMissing).reason(),
+            "user_missing"
         );
         assert_eq!(
             IdentityFailure::ChainBroken(ChainReason::OrganizationMissing).reason(),

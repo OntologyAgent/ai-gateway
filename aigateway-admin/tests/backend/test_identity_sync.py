@@ -43,7 +43,7 @@ def _create_keys_db(path: Path) -> None:
             PRIMARY KEY (user_id, organization_id)
         );
         CREATE TABLE virtual_keys (
-            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL,
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL,
             key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL,
             user_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0
         );
@@ -118,13 +118,13 @@ class IdentitySyncModuleTests(unittest.TestCase):
             ("k-other", "u-other", 0),
         ]
         conn.execute(
-            "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, is_service_account) VALUES ('k-sa','t1','tm1','h-sa',1,NULL,1)"
+            "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, is_service_account) VALUES ('k-sa','t1','h-sa',1,NULL,1)"
         )
         conn.execute(
-            "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, is_service_account) VALUES ('k-user','t1','u-abc123','h-user',1,'u-abc123',0)"
+            "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, is_service_account) VALUES ('k-user','t1','h-user',1,'u-abc123',0)"
         )
         conn.execute(
-            "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, is_service_account) VALUES ('k-other','t1','u-other','h-other',1,'u-other',0)"
+            "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, is_service_account) VALUES ('k-other','t1','h-other',1,'u-other',0)"
         )
         conn.commit()
         conn.close()
@@ -378,9 +378,9 @@ class IdentitySyncRouteTests(unittest.IsolatedAsyncioTestCase):
             (account_id,),
         )
         conn.execute(
-            "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, is_service_account) "
-            "VALUES ('k-ext','t1',?,'h-ext',1,?,0)",
-            (account_id, account_id),
+            "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, is_service_account) "
+            "VALUES ('k-ext','t1','h-ext',1,?,0)",
+            (account_id,),
         )
         conn.commit()
         conn.close()

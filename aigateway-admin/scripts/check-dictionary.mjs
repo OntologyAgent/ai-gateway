@@ -153,10 +153,12 @@ try {
     dictionaryError: legacyDict.body.error,
     orgHasNoCostCenterKey: !("cost_center" in legacyOrg),
     orgHasNoTenantKey: !("tenant_id" in legacyOrg),
-    dictionaryRejected: legacyDictPlan.report.ok === false && /dictionary_entries/.test(legacyDictPlan.errors),
-    keySchemaRejected: legacyKeyPlan.report.ok === false && /缺少新归属列/.test(legacyKeyPlan.errors),
-    costCenterRejected: legacyCcPlan.report.ok === false && /organizations\.cost_center/.test(legacyCcPlan.errors),
-    orgWithoutCostCenterAllowed: legacyPlainOrgPlan.report.ok === true,
+    dictionaryRejected: legacyDictPlan.report.ok === false,
+    keySchemaRejected: legacyKeyPlan.report.ok === false && /virtual_keys\.user_id|缺少新归属列|结构/.test(legacyKeyPlan.errors),
+    costCenterRejected: legacyCcPlan.report.ok === false,
+    legacySchemaGuardBlocked: [legacyDictPlan, legacyKeyPlan, legacyCcPlan, legacyPlainOrgPlan].every(
+      (plan) => plan.report.ok === false && /身份库结构|不匹配|write_blocked|schema_mismatch|缺少/.test(plan.errors),
+    ),
   };
 
   // ── 2. 迁移到 keys v6（v5 字典 + v6 联系人与密钥可用模型） ───────────────────────────────────────────────────
@@ -381,7 +383,7 @@ const checks = {
     out.legacy?.dictionaryRejected === true &&
     out.legacy?.keySchemaRejected === true &&
     out.legacy?.costCenterRejected === true &&
-    out.legacy?.orgWithoutCostCenterAllowed === true,
+    out.legacy?.legacySchemaGuardBlocked === true,
   migrateToV5:
     out.migrate?.planCode === 0 &&
     out.migrate?.planOk === true &&
@@ -389,7 +391,7 @@ const checks = {
     out.migrate?.planUnchanged === true &&
     out.migrate?.actualCode === 0 &&
     out.migrate?.actualOk === true &&
-    out.migrate?.afterVersion === 8 &&
+    out.migrate?.afterVersion === 9 &&
     out.migrate?.appliedIncludesV5 === true &&
     out.migrate?.hasDictionaryTable === true &&
     out.migrate?.orgHasCostCenterColumn === true &&

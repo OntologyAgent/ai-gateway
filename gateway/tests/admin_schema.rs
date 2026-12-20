@@ -696,7 +696,7 @@ async fn admin_apply_checks_the_keys_store_and_keeps_one_store_per_change() {
     );
 
     // 身份库结构不齐：退出码 4，两个库都保持原样——不写数据，也不建审计表
-    exec_db(&keys.path, "DROP TABLE subjects;").await;
+    exec_db(&keys.path, "DROP TABLE users;").await;
     let orgs_before = count(&keys.path, "SELECT count(*) FROM organizations").await;
     let (code, report, stderr) =
         run_apply_on(&registry.path, Some(&keys.path), &org_only, false).await;
@@ -704,7 +704,7 @@ async fn admin_apply_checks_the_keys_store_and_keeps_one_store_per_change() {
     assert_eq!(report["write_blocked"], "schema_mismatch");
     let joined = errors_of(&report);
     assert!(joined.contains("身份库"), "{joined}");
-    assert!(joined.contains("subjects"), "{joined}");
+    assert!(joined.contains("users"), "{joined}");
     assert_eq!(
         count(&keys.path, "SELECT count(*) FROM organizations").await,
         orgs_before
@@ -722,7 +722,7 @@ async fn admin_apply_checks_the_keys_store_and_keeps_one_store_per_change() {
     // 补回缺的表：写入放行，不用重载；审计记在登记库，分类是权限
     exec_db(
         &keys.path,
-        "CREATE TABLE subjects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL, enabled INTEGER NOT NULL)",
+        "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, enabled INTEGER NOT NULL, status TEXT NOT NULL)",
     )
     .await;
     let (code, report, stderr) =
@@ -752,7 +752,7 @@ async fn admin_apply_checks_the_keys_store_and_keeps_one_store_per_change() {
 async fn a_keys_store_flag_does_not_hijack_registry_only_changes() {
     let registry = build_registry_db(&[]).await;
     let keys = build_key_db("k", &[], None).await;
-    exec_db(&keys.path, "DROP TABLE subjects;").await;
+    exec_db(&keys.path, "DROP TABLE users;").await;
     let doc = json!({
         "change_id": "c_keys_flag", "actor": "admin", "reason": "test",
         "ops": [{"op": "provider.upsert", "id": "px", "name": "P",

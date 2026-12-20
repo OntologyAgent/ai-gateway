@@ -30,12 +30,6 @@ const BIN = pick("GATEWAY_BIN");
 const BASE = "http://localhost:8788";
 const GW = "http://127.0.0.1:18080";
 const UP_PORT = 18190; // 本机假上游：对任何请求都回 200
-const GW2_PORT = 18089; // 用老库（没有到期列）另起一个临时网关
-const PLANE_PORT = 8796; // 指向临时网关（老库）的临时管理面
-const PLANE2_PORT = 8797; // 指向常驻网关（看得到到期列）、身份库却是老库的临时管理面
-const PLAIN_REG = "/tmp/m4-plain-reg.db";
-const PLAIN_KEYS = "/tmp/m4-plain-keys.db";
-const ADMIN2 = "check-keys-temp-admin-" + crypto.randomBytes(8).toString("hex");
 
 const PROVIDER = "dsp-key-show";
 const ENDPOINT = "ds-key-show-1";
@@ -64,13 +58,6 @@ const waitApi = async (port) => {
   }
   return false;
 };
-const waitHealth = async (port) => {
-  for (let i = 0; i < 40; i++) {
-    if (await fetch("http://127.0.0.1:" + port + "/healthz").then((r) => r.ok).catch(() => false)) return true;
-    await sleep(300);
-  }
-  return false;
-};
 const runSql = (db, statement) => execFileSync("sqlite3", [db, statement]).toString();
 const quoted = (ids) => ids.map((id) => "'" + id + "'").join(",");
 const count = (text, needle) => (needle ? text.split(needle).length - 1 : -1);
@@ -89,8 +76,7 @@ const cleanFixtures = () => {
   // 签出来的密钥编号是从变更号推的，脚本不认得：按主体整批清
   runSql(
     KEYS_DB,
-    "DELETE FROM virtual_keys WHERE subject_id IN (" + quoted(SUBJ_IDS.concat(["u-plain"])) + ");" +
-      "DELETE FROM subjects WHERE id IN (" + quoted(SUBJ_IDS) + ");" +
+    "DELETE FROM virtual_keys WHERE user_id IN (" + quoted(SUBJ_IDS.concat(["u-plain"])) + ") OR team_id='team-key-model';" +
       "DELETE FROM organizations WHERE id IN (" + quoted(ORG_IDS) + ");" +
       (tableExists(KEYS_DB, "teams")
         ? "DELETE FROM team_memberships WHERE team_id IN ('team-key-model');" +
@@ -139,9 +125,6 @@ try {
   runSql(
     KEYS_DB,
     "INSERT INTO organizations (id, tenant_id, kind, enabled) VALUES ('" + ORG_OFF + "', 't1', 'internal', 0);" +
-      "INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES ('subj-key-on', 't1', 'person', '" + ORG + "', 1);" +
-      "INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES ('" + SUBJ_OFF + "', 't1', 'person', '" + ORG + "', 0);" +
-      "INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES ('" + SUBJ_UNDER_OFF + "', 't1', 'person', '" + ORG_OFF + "', 1);" +
       "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('subj-key-on', 't1', 'internal', 'subj-key-on', '重放用户', 1, 'active');" +
       "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('" + SUBJ_OFF + "', 't1', 'internal', '" + SUBJ_OFF + "', '停用用户', 0, 'disabled');" +
       "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('" + SUBJ_UNDER_OFF + "', 't1', 'internal', '" + SUBJ_UNDER_OFF + "', '停用组织用户', 1, 'active');" +
@@ -207,7 +190,7 @@ try {
     );
   const getJson = (page, url) => page.evaluate((u) => fetch(u).then((r) => r.json()), url);
   const keyOf = async (page, id) => (await getJson(page, "/api/keys")).keys?.find((k) => k.id === id);
-  const keysUnder = async (page, subjectId) => ((await getJson(page, "/api/keys")).keys ?? []).filter((k) => k.subject_id === subjectId);
+  const keysUnder = async (page, userId) => ((await getJson(page, "/api/keys")).keys ?? []).filter((k) => k.user_id === userId);
   // 等预览确认框变成可确认，点「确认并应用」，等它报「已落库」，再点「完成」
   const confirmDialog = async (page) => {
     const button = page.getByRole("button", { name: "确认并应用" });
@@ -321,11 +304,6 @@ try {
     [{ op: "org.member.upsert", user_id: SUBJ, organization_id: ORG, user_role: "org_member", enabled: true }],
     "密钥回归：组织成员"
   );
-  // 组织页的启用中统计仍读 subjects 兼容展示行（T4 清理），主体行只作展示，不再用于签发
-  runSql(
-    KEYS_DB,
-    "INSERT OR REPLACE INTO subjects (id, tenant_id, kind, org_id, enabled, name) VALUES ('" + SUBJ + "', 't1', 'person', '" + ORG + "', 1, '" + SUBJ_NAME + "');"
-  );
   out.demo = { orgExit: orgMade.applied?.exit_code, subjExit: userMade.applied?.exit_code, memberExit: memberMade.applied?.exit_code };
   if (tableExists(KEYS_DB, "teams")) {
     runSql(
@@ -365,7 +343,7 @@ try {
     prefixIsHeadOfSecret: Boolean(after1.key_prefix) && secret1.startsWith(after1.key_prefix),
     prefixLen: after1.key_prefix?.length ?? 0,
     tenant: after1.tenant_id,
-    subject: after1.subject_id,
+    subject: after1.user_id,
     enabled: after1.enabled,
     note: after1.note,
     project: after1.default_project_id,
@@ -452,7 +430,7 @@ try {
   const key2 = issued2.applied?.report?.changes?.[0]?.after?.id;
   // 密钥列表的启用中状态与组织页的「启用中」是现在能认证的把数：过期前算这两把，过期后少一把
   const enabledCounts = async () => ({
-    keys: ((await getJson(page, "/api/keys")).keys ?? []).filter((k) => k.subject_id === SUBJ && k.status === "active").length,
+    keys: ((await getJson(page, "/api/keys")).keys ?? []).filter((k) => k.user_id === SUBJ && k.status === "active").length,
     orgs: (await getJson(page, "/api/organizations")).organizations?.find((o) => o.id === ORG)?.enabled_key_count,
   });
   out.expiry = { exit: issued2.applied?.exit_code, worksBefore: await chat(secret2), stored: (await keyOf(page, key2))?.expires_at };
@@ -693,97 +671,6 @@ try {
     gatewayLogBytes: gatewayLog.length,
   };
 
-  // ── 7. 老库：没有到期列、没有展示名列 ──
-  execFileSync("rm", ["-f", PLAIN_REG, PLAIN_KEYS]);
-  runSql(
-    PLAIN_REG,
-    "CREATE TABLE providers (id TEXT PRIMARY KEY, name TEXT NOT NULL, credential_ref TEXT NOT NULL, enabled INTEGER NOT NULL);" +
-      "CREATE TABLE endpoints (id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, model_name TEXT NOT NULL, native_format TEXT NOT NULL, upstream_model TEXT NOT NULL, base_url TEXT NOT NULL, model_kind TEXT NOT NULL, priority INTEGER NOT NULL, enabled INTEGER NOT NULL, model_version TEXT, context_window INTEGER, max_output_tokens INTEGER);" +
-      "INSERT INTO providers VALUES ('px', '老库接入方', 'DEEPSEEK_API_KEY', 1);" +
-      "INSERT INTO endpoints VALUES ('ex', 'px', 'm', 'anthropic_messages', 'm', 'https://api.example.com', 'chat', 1, 1, NULL, NULL, NULL);"
-  );
-  // 只有核心列加三个默认归属列（/api/keys 一直要读它们）：没有到期列，也没有主体、组织的展示名列
-  runSql(
-    PLAIN_KEYS,
-    "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL);" +
-      "CREATE TABLE subjects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL, enabled INTEGER NOT NULL);" +
-      "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT);" +
-      "INSERT INTO organizations VALUES ('o1', 't1', 'internal', 1);" +
-      "INSERT INTO subjects VALUES ('u1', 't1', 'person', 'o1', 1);" +
-      "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled) VALUES ('legacy-1', 't1', 'u1', '" + crypto.createHash("sha256").update("legacy-plain").digest("hex") + "', 1);"
-  );
-  // 另起一个网关指着这个老库：它启动时看不到到期列
-  start(BIN, [], {
-    GATEWAY_LISTEN_ADDR: "127.0.0.1:" + GW2_PORT,
-    GATEWAY_TOKEN: "keyreg-client-placeholder",
-    GATEWAY_ADMIN_TOKEN: ADMIN2,
-    GATEWAY_KEYS_STORE: "sqlite",
-    GATEWAY_KEYS_SQLITE_PATH: PLAIN_KEYS,
-    GATEWAY_UPSTREAM_BASE_URL: "https://api.deepseek.com",
-    DEEPSEEK_API_KEY: "keyreg-upstream-placeholder",
-  });
-  out.tempGatewayUp = await waitHealth(GW2_PORT);
-  await sleep(600);
-  start(
-    path.join(ROOT, ".venv", "bin", "uvicorn"),
-    ["server.main:app", "--port", String(PLANE_PORT)],
-    {
-      GATEWAY_BASE_URL: "http://127.0.0.1:" + GW2_PORT,
-      GATEWAY_ADMIN_TOKEN: ADMIN2,
-      GATEWAY_BIN: BIN,
-      GATEWAY_REGISTRY_SQLITE_PATH: PLAIN_REG,
-      GATEWAY_KEYS_SQLITE_PATH: PLAIN_KEYS,
-    }
-  );
-  out.tempPlaneUp = await waitApi(PLANE_PORT);
-  const page2 = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
-  await loginWith(page2, "http://localhost:" + PLANE_PORT);
-  out.legacy = {};
-  const schema2 = await page2.evaluate(() => fetch("/api/gateway/schema").then((r) => r.json()));
-  out.legacy.gatewaySees = schema2.keys?.gateway_sees ?? null;
-  const legacyRows = (await getJson(page2, "/api/keys")).keys ?? [];
-  out.legacy.listed = legacyRows.map((row) => ({
-    id: row.id,
-    status: row.status,
-    hasPrefix: "key_prefix" in row,
-    hasCreated: "created_at" in row,
-    hasSubjectName: "subject_name" in row,
-    subject: row.subject_id,
-  }));
-  out.legacy.usage = (await getJson(page2, "/api/keys")).usage;
-  const plainCreate = { op: "key.create", user_id: "u1", organization_id: "o1" };
-  const withExpiry = await apply(page2, [{ ...plainCreate, expires_at: "2999-12-31T00:00:00Z" }], "老库回归：带到期", true);
-  out.legacy.withExpiry = { status: withExpiry.plan.status, ok: withExpiry.plan.ok, error: withExpiry.plan.error, errors: withExpiry.plan.errors };
-  // 网关启动时没看到到期列：管理面在预览接口上就拦下，不调二进制
-  out.legacy.blockedByPlane =
-    withExpiry.plan.status === 422 && withExpiry.plan.error === "expiry_column_not_seen_by_gateway";
-  const withProject = await apply(page2, [{ ...plainCreate, project_id: "p1" }], "老库回归：带项目", true);
-  out.legacy.withProject = { status: withProject.plan.status, ok: withProject.plan.ok, errors: withProject.plan.errors };
-  const plain = await apply(page2, [plainCreate], "老库回归：不带到期");
-  out.legacy.plain = {
-    exit: plain.applied?.exit_code ?? (plain.plan?.ok === false ? 2 : null),
-    errors: plain.applied?.report?.errors ?? plain.plan?.errors ?? [],
-    hasSecret: typeof plain.applied?.secret === "string",
-  };
-
-
-  // ── 8. 网关看得到到期列、二进制对着的老库却没有：预览通过管理面这一关，被二进制按缺列拒绝 ──
-  start(
-    path.join(ROOT, ".venv", "bin", "uvicorn"),
-    ["server.main:app", "--port", String(PLANE2_PORT)],
-    {
-      GATEWAY_BASE_URL: GW,
-      GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
-      GATEWAY_BIN: BIN,
-      GATEWAY_REGISTRY_SQLITE_PATH: PLAIN_REG,
-      GATEWAY_KEYS_SQLITE_PATH: PLAIN_KEYS,
-    }
-  );
-  out.tempPlane2Up = await waitApi(PLANE2_PORT);
-  const page3 = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
-  await loginWith(page3, "http://localhost:" + PLANE2_PORT);
-  const binaryRejects = await apply(page3, [{ ...plainCreate, expires_at: "2999-12-31T00:00:00Z" }], "老库回归：网关看得到列、库没有列", true);
-  out.binaryRejects = { status: binaryRejects.plan.status, ok: binaryRejects.plan.ok, errors: binaryRejects.plan.errors };
 } finally {
   await browser.close();
   for (const child of children) child.kill("SIGTERM");
@@ -793,8 +680,8 @@ try {
   } catch {
     out.cleaned = false;
   }
-  execFileSync("rm", ["-f", PLAIN_REG, PLAIN_KEYS]);
 }
+
 
 const checks = {
   // A 阶段演示判据第 1 条：新建外部组织 → 新建主体 → 签发 → 调通 → 后台看到这次调用（吊销在后面）
@@ -863,29 +750,6 @@ const checks = {
     out.rotateSheet?.hasGraceLabel >= 1 && out.rotateSheet?.hasPreviewButton === true && out.rotateSheet?.cancelLeavesCount === true && out.rotateSheet?.expirySlot === "date-time-picker" && out.rotateSheet?.expiryCalendarOk === true,
   // 零留存
   plaintextLeavesNoTrace: out.zeroTrace?.secrets >= 4 && out.zeroTrace?.allWellFormed === true && ["list", "changes", "adminLog", "gatewayLog"].every((k) => out.zeroTrace?.[k] === false),
-  // 老库
-  legacyListedWithBlanks:
-    out.tempGatewayUp === true &&
-    out.tempPlaneUp === true &&
-    out.legacy?.gatewaySees?.expires_at === false &&
-    out.legacy?.gatewaySees?.default_project_id === true &&
-    out.legacy?.listed?.[0]?.id === "legacy-1" &&
-    out.legacy?.listed?.[0]?.status === "active" &&
-    out.legacy?.listed?.[0]?.hasPrefix === false &&
-    out.legacy?.listed?.[0]?.hasCreated === false &&
-    out.legacy?.listed?.[0]?.hasSubjectName === false &&
-    out.legacy?.usage?.available === false,
-  legacyKeyIssuanceBlocked:
-    out.legacy?.plain?.exit === 2 &&
-    out.legacy?.plain?.hasSecret === false &&
-    JSON.stringify(out.legacy?.plain?.errors).includes("缺少新归属列"),
-  legacyExpiryBlockedBeforeBinary: out.legacy?.blockedByPlane === true,
-  // 网关看得到列、库没有列：管理面放行，二进制按缺列拒绝并指名
-  binaryNamesMissingColumn:
-    out.tempPlane2Up === true &&
-    out.binaryRejects?.status === 200 &&
-    out.binaryRejects?.ok === false &&
-    JSON.stringify(out.binaryRejects?.errors).includes("virtual_keys.expires_at"),
   // 密钥列表与组织页的「启用中」不算过期密钥
   enabledCountsExcludeExpired:
     out.expiry?.enabledBefore?.keys === 2 &&

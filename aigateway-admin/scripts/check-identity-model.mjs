@@ -59,8 +59,8 @@ runSql(
     "INSERT INTO teams (id, tenant_id, organization_id, name, enabled) VALUES ('" + TEAM + "','t1','" + ORG + "','" + TEAM_NAME + "',1);" +
     "INSERT INTO team_memberships (team_id, user_id, role, enabled) VALUES ('" + TEAM + "','" + USER + "','admin',1);" +
     "INSERT INTO projects (id, tenant_id, team_id, name, enabled) VALUES ('" + PROJ + "','t1','" + TEAM + "','" + PROJ_NAME + "',1);" +
-    "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, is_service_account) VALUES ('" + KEY + "','t1','" + USER + "','idm-hash-1',1,'" + USER + "','" + ORG + "','" + TEAM + "','" + PROJ + "',0);" +
-    "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, is_service_account) VALUES ('" + KEY_SA + "','t1','" + TEAM + "','idm-hash-2',1,NULL,'" + ORG + "','" + TEAM + "',1);"
+    "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, team_id, project_id, is_service_account) VALUES ('" + KEY + "','t1','idm-hash-1',1,'" + USER + "','" + ORG + "','" + TEAM + "','" + PROJ + "',0);" +
+    "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, team_id, is_service_account) VALUES ('" + KEY_SA + "','t1','idm-hash-2',1,NULL,'" + ORG + "','" + TEAM + "',1);"
 );
 
 const browser = await chromium.launch({ channel: "chrome" });

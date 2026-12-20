@@ -211,7 +211,6 @@ def build(prefills: dict) -> dict:
             "fields": [
                 _field("id", "密钥编号", required=True, placeholder="vk-1"),
                 _field("key_prefix", "脱敏前缀（只读展示）", placeholder=""),
-                _field("subject_id", "所属主体（只读展示）", placeholder=""),
             ],
         },
         "key_rotate": {

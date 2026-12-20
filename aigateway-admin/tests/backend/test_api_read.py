@@ -76,37 +76,62 @@ def _keys_db(path: Path) -> None:
             id TEXT PRIMARY KEY, kind TEXT NOT NULL, enabled INTEGER NOT NULL,
             name TEXT, cost_center TEXT, contact_name TEXT, contact_email TEXT, tenant_id TEXT
         );
-        CREATE TABLE subjects (
-            id TEXT PRIMARY KEY, kind TEXT NOT NULL, org_id TEXT NOT NULL,
-            enabled INTEGER NOT NULL, name TEXT, tenant_id TEXT
+        CREATE TABLE users (
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'internal',
+            login_name TEXT, display_name TEXT, name TEXT, enabled INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'active'
+        );
+        CREATE TABLE organization_memberships (
+            user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL DEFAULT 'org_member',
+            enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (user_id, organization_id)
+        );
+        CREATE TABLE teams (
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT,
+            team_alias TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE team_memberships (
+            team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user',
+            enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (team_id, user_id)
+        );
+        CREATE TABLE projects (
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT,
+            name TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE agents (
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL DEFAULT 1,
+            kill_switch INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE dictionary_entries (
             kind TEXT NOT NULL, id TEXT NOT NULL, tenant_id TEXT NOT NULL,
             name TEXT, enabled INTEGER NOT NULL, PRIMARY KEY (kind, id)
         );
         CREATE TABLE virtual_keys (
-            id TEXT PRIMARY KEY, subject_id TEXT NOT NULL, enabled INTEGER NOT NULL,
-            default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT,
-            expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT, allowed_models TEXT
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE,
+            enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT,
+            default_tool_id TEXT, expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT,
+            allowed_models TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT,
+            agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0
         );
         """
     )
     conn.execute("INSERT INTO organizations VALUES ('org-a','internal',1,'研发部','CC-01','张三','a@example.com','t1')")
     conn.execute("INSERT INTO organizations VALUES ('org-b','external',1,'外部','',NULL,NULL,'t1')")
-    conn.execute("INSERT INTO subjects VALUES ('sub-a','user','org-a',1,'alice','t1')")
-    conn.execute("INSERT INTO subjects VALUES ('sub-b','user','org-a',0,'bob','t1')")
-    conn.execute("INSERT INTO dictionary_entries VALUES ('project','p1','t1','项目一',1)")
+    conn.execute("INSERT INTO users (id, tenant_id, kind, login_name, display_name, name, enabled, status) VALUES ('sub-a','t1','internal','alice','alice','alice',1,'active')")
+    conn.execute("INSERT INTO users (id, tenant_id, kind, login_name, display_name, name, enabled, status) VALUES ('sub-b','t1','internal','bob','bob','bob',0,'disabled')")
+    conn.execute("INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES ('sub-a','org-a','org_member',1)")
+    conn.execute("INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES ('sub-b','org-a','org_member',1)")
     conn.execute("INSERT INTO dictionary_entries VALUES ('application','app1','t1','应用一',1)")
     conn.execute("INSERT INTO dictionary_entries VALUES ('tool','tool1','t1','工具一',1)")
     conn.execute(
-        "INSERT INTO virtual_keys VALUES ('k1','sub-a',1,'p1','app1','tool1',NULL,'agw-abc','2026-12-01T00:00:00Z','主密钥','[]')"
+        "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, default_project_id, default_application_id, default_tool_id, expires_at, key_prefix, created_at, note, allowed_models, user_id, organization_id, is_service_account) "
+        "VALUES ('k1','t1','h1',1,'p1','app1','tool1',NULL,'agw-abc','2026-12-01T00:00:00Z','主密钥','[]','sub-a','org-a',0)"
     )
     conn.execute(
-        "INSERT INTO virtual_keys VALUES ('k2','sub-b',1,NULL,NULL,NULL,'2020-01-01T00:00:00Z','agw-old','2026-12-02T00:00:00Z',NULL,'[]')"
+        "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, expires_at, key_prefix, created_at, allowed_models, user_id, organization_id, is_service_account) "
+        "VALUES ('k2','t1','h2',1,'2020-01-01T00:00:00Z','agw-old','2026-12-02T00:00:00Z','[]','sub-b','org-a',0)"
     )
     conn.commit()
     conn.close()
-
 
 def _usage_db(path: Path) -> None:
     conn = sqlite3.connect(path)
@@ -154,7 +179,6 @@ def _usage_db(path: Path) -> None:
     )
     conn.commit()
     conn.close()
-
 
 class ReadRoutesTestBase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:

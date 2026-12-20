@@ -277,12 +277,18 @@ pub async fn build_key_db(
         )
         .await
         .expect("open fixture db");
-    sqlx::query("CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL)")
-        .execute(&pool).await.expect("create organizations");
-    sqlx::query("CREATE TABLE subjects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL, enabled INTEGER NOT NULL)")
-        .execute(&pool).await.expect("create subjects");
-    sqlx::query("CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL)")
-        .execute(&pool).await.expect("create virtual_keys");
+    for ddl in [
+        "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL)",
+        "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'internal', login_name TEXT, display_name TEXT, enabled INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'active')",
+        "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL DEFAULT 'org_member', enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (user_id, organization_id))",
+        "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1)",
+        "CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user', enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (team_id, user_id))",
+        "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1)",
+        "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL DEFAULT 1, kill_switch INTEGER NOT NULL DEFAULT 0)",
+        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0)",
+    ] {
+        sqlx::query(ddl).execute(&pool).await.expect("create table");
+    }
     for column in columns {
         sqlx::query(&format!(
             "ALTER TABLE virtual_keys ADD COLUMN {column} TEXT"
@@ -291,19 +297,18 @@ pub async fn build_key_db(
         .await
         .expect("add optional column");
     }
-    sqlx::query("INSERT INTO organizations VALUES ('o1','t1','internal',1)")
-        .execute(&pool)
-        .await
-        .expect("seed org");
-    sqlx::query("INSERT INTO subjects VALUES ('u1','t1','person','o1',1)")
-        .execute(&pool)
-        .await
-        .expect("seed subject");
+    for seed in [
+        "INSERT INTO organizations VALUES ('o1','t1','internal',1)",
+        "INSERT INTO users (id, tenant_id, kind, enabled, status) VALUES ('u1','t1','internal',1,'active')",
+        "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES ('u1','o1','org_member',1)",
+    ] {
+        sqlx::query(seed).execute(&pool).await.expect("seed");
+    }
     let hash = Sha256::digest(plaintext.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
-    sqlx::query("INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled) VALUES ('k1','t1','u1',?1,1)")
+    sqlx::query("INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id) VALUES ('k1','t1',?1,1,'u1','o1')")
         .bind(hash)
         .execute(&pool).await.expect("seed key");
     if let Some((project, application, tool)) = bindings {

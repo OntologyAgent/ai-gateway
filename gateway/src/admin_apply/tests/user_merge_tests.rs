@@ -9,7 +9,6 @@ async fn keys_pool(with_model_tables: bool) -> SqlitePool {
         .expect("memory sqlite");
     let mut ddls = vec![
         "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL)",
-        "CREATE TABLE subjects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL, enabled INTEGER NOT NULL)",
     ];
     if with_model_tables {
         ddls.push("CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, login_name TEXT, display_name TEXT, enabled INTEGER NOT NULL, status TEXT NOT NULL)");
@@ -18,9 +17,9 @@ async fn keys_pool(with_model_tables: bool) -> SqlitePool {
         ddls.push("CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL)");
         ddls.push("CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL)");
         ddls.push("CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, enabled INTEGER NOT NULL, kill_switch INTEGER NOT NULL DEFAULT 0)");
-        ddls.push("CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT, expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT, allowed_models TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0, metadata TEXT)");
+        ddls.push("CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT, expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT, allowed_models TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0, metadata TEXT)");
     } else {
-        ddls.push("CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL)");
+        ddls.push("CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL)");
     }
     for ddl in ddls {
         sqlx::query(ddl).execute(&pool).await.unwrap();
@@ -38,10 +37,10 @@ async fn keys_pool(with_model_tables: bool) -> SqlitePool {
             "INSERT INTO team_memberships VALUES ('tm1','u-src','user',1)",
             "INSERT INTO team_memberships VALUES ('tm2','u-src','admin',1)",
             "INSERT INTO team_memberships VALUES ('tm1','u-dst','admin',1)",
-            "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, team_id, is_service_account) VALUES ('k1','t1','u-src','h1',1,'u-src',NULL,0)",
-            "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, team_id, is_service_account) VALUES ('k2','t1','u-src','h2',1,'u-src','tm1',0)",
-            "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, team_id, is_service_account) VALUES ('k3','t1','u-dst','h3',1,'u-dst',NULL,0)",
-            "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, team_id, is_service_account) VALUES ('k4','t1','tm1','h4',1,NULL,'tm1',1)",
+            "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, team_id, is_service_account) VALUES ('k1','t1','h1',1,'u-src',NULL,0)",
+            "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, team_id, is_service_account) VALUES ('k2','t1','h2',1,'u-src','tm1',0)",
+            "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, team_id, is_service_account) VALUES ('k3','t1','h3',1,'u-dst',NULL,0)",
+            "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, team_id, is_service_account) VALUES ('k4','t1','h4',1,NULL,'tm1',1)",
         ] {
             sqlx::query(sql).execute(&pool).await.unwrap();
         }

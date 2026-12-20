@@ -31,22 +31,20 @@ class PrefillsTests(unittest.TestCase):
             CREATE TABLE organizations (
                 id TEXT PRIMARY KEY, kind TEXT, enabled INTEGER, name TEXT, cost_center TEXT
             );
-            CREATE TABLE subjects (id TEXT PRIMARY KEY, kind TEXT, org_id TEXT, enabled INTEGER, name TEXT);
             CREATE TABLE dictionary_entries (
                 kind TEXT, id TEXT, tenant_id TEXT, name TEXT, enabled INTEGER
             );
             CREATE TABLE virtual_keys (
-                id TEXT PRIMARY KEY, subject_id TEXT, enabled INTEGER, key_prefix TEXT, expires_at TEXT,
+                id TEXT PRIMARY KEY, enabled INTEGER, key_prefix TEXT, expires_at TEXT,
                 default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT
             );
             INSERT INTO organizations VALUES ('org-a','internal',1,'研发部','CC-01');
-            INSERT INTO subjects VALUES ('sub-1','user','org-a',1,'alice');
             INSERT INTO dictionary_entries VALUES ('application','app1','t1','应用一',1);
             INSERT INTO dictionary_entries VALUES ('application','app-off','t1','停用应用',0);
             INSERT INTO dictionary_entries VALUES ('tool','tool1','t1','工具一',1);
-            INSERT INTO virtual_keys VALUES ('k1','sub-1',1,'agw-abc','2027-01-01T00:00:00Z','p1','app1',NULL);
-            INSERT INTO virtual_keys VALUES ('k2','sub-1',0,'agw-off',NULL,NULL,NULL,NULL);
-            INSERT INTO virtual_keys VALUES ('k3','sub-1',1,'agw-old','2020-01-01T00:00:00Z',NULL,NULL,NULL);
+            INSERT INTO virtual_keys VALUES ('k1',1,'agw-abc','2027-01-01T00:00:00Z','p1','app1',NULL);
+            INSERT INTO virtual_keys VALUES ('k2',0,'agw-off',NULL,NULL,NULL,NULL);
+            INSERT INTO virtual_keys VALUES ('k3',1,'agw-old','2020-01-01T00:00:00Z',NULL,NULL,NULL);
             """
         )
         conn.commit(); conn.close()

@@ -81,11 +81,6 @@ def _org_ids(report: dict) -> list[str]:
     return _changed_ids(report, "org.")
 
 
-def _subject_ids(report: dict) -> list[str]:
-    """这份变更动到哪些主体。没有主体操作就是空列表。"""
-    return _changed_ids(report, "subject.")
-
-
 def _org_recent_calls(org_ids: list[str]) -> int | None:
     """近 N 天这些组织的调用次数（日汇总）。用量库没接或读不了返回 None——只是少一个参考数，不挡确认。"""
     main = _main()
@@ -103,12 +98,7 @@ def _org_recent_calls(org_ids: list[str]) -> int | None:
 
 
 def _org_impact(org_ids: list[str], impact: dict) -> dict:
-    """组织改动的影响面：这些组织名下有多少主体、多少把密钥、近 N 天调了多少次。
-
-    组织和模型不一样：密钥 → 主体 → 组织在身份库里是实打实挂着的，所以数量是数出来的，不是从用量里估的。
-    用量库只用来补「近 N 天调了多少次」，没接或读不了就是 None，不影响能不能确认。
-    身份库没接或读不了才算不出来（available=False）。调用方保证 org_ids 不为空。
-    """
+    """组织改动的影响面：组织成员数、名下密钥数与近 N 天调用次数。"""
     main = _main()
     impact["organizations"] = [{"org_id": org_id} for org_id in org_ids]
     if not main.KEYS_DB or not Path(main.KEYS_DB).exists():
@@ -122,13 +112,16 @@ def _org_impact(org_ids: list[str], impact: dict) -> dict:
         try:
             fragment, expiry_args = main._not_expired(conn, "k", datetime.now(timezone.utc))
             not_expired = " AND " + fragment
+            subjects = conn.execute(
+                f"SELECT COUNT(DISTINCT user_id) AS n FROM organization_memberships WHERE organization_id IN ({placeholders})",
+                org_ids,
+            ).fetchone()["n"]
             counts = conn.execute(
-                f"""SELECT COUNT(DISTINCT s.id) AS subjects,
-                           COUNT(DISTINCT k.id) AS keys,
-                           COUNT(DISTINCT CASE WHEN k.enabled = 1 AND s.enabled = 1{not_expired} THEN k.id END) AS enabled_keys
-                    FROM organizations o
-                    LEFT JOIN subjects s ON s.org_id = o.id
-                    LEFT JOIN virtual_keys k ON k.subject_id = s.id
+                f"""SELECT COUNT(DISTINCT k.id) AS keys,
+                           COUNT(DISTINCT CASE WHEN k.enabled = 1 AND o.enabled = 1{not_expired} THEN k.id END) AS enabled_keys
+                    FROM virtual_keys k
+                    LEFT JOIN teams t ON t.id = k.team_id
+                    JOIN organizations o ON o.id = COALESCE(k.organization_id, t.organization_id)
                     WHERE o.id IN ({placeholders})""",
                 [*expiry_args, *org_ids],
             ).fetchone()
@@ -141,77 +134,10 @@ def _org_impact(org_ids: list[str], impact: dict) -> dict:
     impact.update(
         {
             "available": True,
-            "subjects": counts["subjects"] or 0,
+            "subjects": int(subjects or 0),
             "keys": counts["keys"] or 0,
             "enabled_keys": counts["enabled_keys"] or 0,
             "calls": _org_recent_calls(org_ids),
-        }
-    )
-    return impact
-
-
-def _subject_impact(subject_ids: list[str], report: dict, impact: dict) -> dict:
-    """主体改动的影响面：这些主体名下有多少把密钥、其中多少把启用中。
-
-    和组织一样，密钥 → 主体在身份库里是实打实挂着的，数量是数出来的，不从用量里估。
-    这里的「启用中」只看密钥自己，和列表里的口径不同：停用时它就是会失效的把数，
-    恢复时就是会回来的把数——恢复前要给人看的正是这个数。
-    顺带记下这些主体所在的组织，应用时随文档落进审计的数据范围。
-    身份库没接或读不了才算不出来（available=False）。调用方保证 subject_ids 不为空。
-    """
-    main = _main()
-    if not main.KEYS_DB or not Path(main.KEYS_DB).exists():
-        impact["reason"] = "keys_store_not_configured"
-        return impact
-
-    placeholders = ",".join("?" for _ in subject_ids)
-    try:
-        conn = sqlite3.connect(f"file:{main.KEYS_DB}?mode=ro", uri=True, timeout=5)
-        conn.row_factory = sqlite3.Row
-        try:
-            stored = {
-                row["id"]: row
-                for row in conn.execute(
-                    f"""SELECT s.id, s.org_id,
-                               COUNT(k.id) AS keys,
-                               COUNT(CASE WHEN k.enabled = 1 THEN 1 END) AS enabled_keys
-                        FROM subjects s
-                        LEFT JOIN virtual_keys k ON k.subject_id = s.id
-                        WHERE s.id IN ({placeholders})
-                        GROUP BY s.id""",
-                    subject_ids,
-                ).fetchall()
-            }
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        impact["reason"] = "keys_store_unreadable"
-        return impact
-
-    counts = {subject_id: {"keys": 0, "enabled_keys": 0} for subject_id in subject_ids}
-    org_ids: set[str] = set()
-    for subject_id, row in stored.items():
-        counts[subject_id] = {"keys": row["keys"], "enabled_keys": row["enabled_keys"]}
-        if row["org_id"]:
-            org_ids.add(row["org_id"])
-    # 新建的主体库里还没有行，所在的组织只能从报告里拿
-    for change in report.get("changes", []):
-        if not str(change.get("op", "")).startswith("subject."):
-            continue
-        row = change.get("after") or change.get("before") or {}
-        if row.get("org_id"):
-            org_ids.add(str(row["org_id"]))
-
-    impact.update(
-        {
-            "available": True,
-            "subject_keys": [
-                {"subject_id": subject_id, "keys": counts[subject_id]["keys"], "enabled_keys": counts[subject_id]["enabled_keys"]}
-                for subject_id in subject_ids
-            ],
-            "organizations": [{"org_id": org_id} for org_id in sorted(org_ids)],
-            "keys": sum(item["keys"] for item in counts.values()),
-            "enabled_keys": sum(item["enabled_keys"] for item in counts.values()),
         }
     )
     return impact
@@ -239,46 +165,46 @@ def _key_recent_calls(key_ids: list[str]) -> int | None:
 
 
 def _key_impact(report: dict, impact: dict) -> dict:
-    """密钥改动的影响面（M4.1 / M4.3）：动的是哪几把、挂在哪个主体和组织下、近 N 天调了多少次。
-
-    要动的是哪一把已经确定，所以一律算得出来（available=True）；用量只是提醒，没接或读不了就是 None，
-    确认框写明「算不出来」但仍允许确认。顺带记下这些密钥所在的组织，应用时随文档落进审计的数据范围。
-    """
+    """密钥改动的影响面：动的是哪几把、挂在哪个组织下、近 N 天调了多少次。"""
     main = _main()
     items: list[dict] = []
+    key_ids: list[str] = []
     for change in report.get("changes", []):
         op = str(change.get("op", ""))
         if not op.startswith("key.") or not change.get("id"):
             continue
         before = change.get("before") or {}
         row = before or change.get("after") or {}
+        key_id = str(change["id"])
+        key_ids.append(key_id)
         items.append(
             {
                 "op": op,
-                "id": str(change["id"]),
-                "subject_id": row.get("subject_id"),
+                "id": key_id,
+                "subject_id": row.get("user_id") or row.get("agent_id") or row.get("team_id"),
                 "enabled_before": before.get("enabled"),
                 "key_prefix": row.get("key_prefix"),
             }
         )
-    # 密钥行里没有组织：去身份库看这些主体各挂在哪个组织下
     org_ids: set[str] = set()
-    subject_ids = sorted({str(item["subject_id"]) for item in items if item.get("subject_id")})
-    if subject_ids and main.KEYS_DB and Path(main.KEYS_DB).exists():
-        placeholders = ",".join("?" for _ in subject_ids)
-        try:
-            conn = sqlite3.connect(f"file:{main.KEYS_DB}?mode=ro", uri=True, timeout=5)
+    for item in items:
+        row = next(
+            (change.get("before") or change.get("after") or {} for change in report.get("changes", []) if str(change.get("id")) == item["id"]),
+            {},
+        )
+        if row.get("organization_id"):
+            org_ids.add(str(row["organization_id"]))
+        if row.get("team_id") and main.KEYS_DB and Path(main.KEYS_DB).exists():
             try:
-                org_ids = {
-                    row[0]
-                    for row in conn.execute(f"SELECT org_id FROM subjects WHERE id IN ({placeholders})", subject_ids).fetchall()
-                    if row[0]
-                }
-            finally:
-                conn.close()
-        except sqlite3.Error:
-            org_ids = set()
-    key_ids = [item["id"] for item in items]
+                conn = sqlite3.connect(f"file:{main.KEYS_DB}?mode=ro", uri=True, timeout=5)
+                try:
+                    found = conn.execute("SELECT organization_id FROM teams WHERE id = ?", (row["team_id"],)).fetchone()
+                    if found and found[0]:
+                        org_ids.add(str(found[0]))
+                finally:
+                    conn.close()
+            except sqlite3.Error:
+                pass
     impact.update(
         {
             "available": True,
@@ -322,9 +248,6 @@ def _estimate_impact(report: dict) -> dict:
     # 动的是密钥（身份库）：要动的是哪一把已经确定，一律算得出来
     if _key_ids(report):
         return _key_impact(report, impact)
-    subject_ids = _subject_ids(report)
-    if subject_ids:
-        return _subject_impact(subject_ids, report, impact)
     org_ids = _org_ids(report)
     if org_ids:
         return _org_impact(org_ids, impact)

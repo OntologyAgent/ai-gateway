@@ -135,8 +135,16 @@ export function KeyRotateSheet({
                 <b className="font-mono font-medium">
                   {keyRow.key_prefix ? keyRow.key_prefix + "…" : keyRow.id}
                 </b>
-                <span className="text-faint">（主体 </span>
-                <b className="font-mono font-medium">{keyRow.subject_id}</b>
+                <span className="text-faint">（归属 </span>
+                <b className="font-mono font-medium">
+                  {keyRow.is_service_account
+                    ? "服务账号 · " + (keyRow.team_id ?? "—")
+                    : keyRow.user_id
+                      ? "用户 " + keyRow.user_id
+                      : keyRow.agent_id
+                        ? "Agent " + keyRow.agent_id
+                        : "团队 " + (keyRow.team_id ?? "—")}
+                </b>
                 <span className="text-faint">）</span>
               </div>
               <div className="mt-0.5 text-faint">

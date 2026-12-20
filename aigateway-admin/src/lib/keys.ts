@@ -240,7 +240,6 @@ export function fmtTimeShort(value: string | null | undefined): string {
 /** 签发操作：不带编号（网关从变更号推出来）。留空的项不带键。 */
 
 export function keyCreateOp(input: {
-  subject_id?: string;
   user_id?: string;
   team_id?: string;
   organization_id?: string;
@@ -254,7 +253,6 @@ export function keyCreateOp(input: {
   allowed_models?: string[];
 }): Record<string, unknown> {
   const op: Record<string, unknown> = { op: "key.create" };
-  if (input.subject_id) op.subject_id = input.subject_id;
   if (input.user_id) op.user_id = input.user_id;
   if (input.team_id) op.team_id = input.team_id;
   if (input.organization_id) op.organization_id = input.organization_id;

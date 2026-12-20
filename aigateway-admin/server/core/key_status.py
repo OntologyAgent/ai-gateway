@@ -1,4 +1,4 @@
-"""密钥展示状态与近况只读计算：到期判定、按主体/组织启用状态排序与按密钥用量近况。
+"""密钥展示状态与近况只读计算：按新身份模型归属判定状态与按密钥用量近况。
 
 从 main.py 迁出；配置与用量助手经 server.main 动态解析，保持 main.REGISTRY_DB / USAGE_DB 等 patch 点。
 """
@@ -41,29 +41,8 @@ def _not_expired(conn: sqlite3.Connection, alias: str, now: datetime) -> tuple[s
     )
 
 
-def _key_status(row: dict, now_unix: int) -> str:
-    """一把密钥现在的状态。顺序和网关的判定一致：已吊销 → 到期 → 主体 → 组织，先看密钥自己的两个状态。"""
-    if not row["enabled"]:
-        return "revoked"
-    if row.get("expires_at") is not None:
-        expires_unix = _rfc3339_unix(row["expires_at"])
-        if expires_unix is None:
-            return "expiry_invalid"
-        if now_unix >= expires_unix:
-            return "expired"
-    if row.get("subject_enabled") is None:
-        return "subject_missing"
-    if not row["subject_enabled"]:
-        return "subject_disabled"
-    if row.get("org_enabled") is None:
-        return "org_missing"
-    if not row["org_enabled"]:
-        return "org_disabled"
-    return "active"
-
-
 def _load_key_status_maps(conn: sqlite3.Connection) -> dict | None:
-    """keys v7 各表启用状态映射；缺表/缺列时返回 None（退回旧状态推导）。"""
+    """新身份模型各表启用状态映射；缺表/缺列时返回 None。"""
     required = {
         "users": ("id", "tenant_id", "kind", "login_name", "display_name", "enabled", "status"),
         "organization_memberships": ("user_id", "organization_id", "user_role", "enabled"),

@@ -461,9 +461,6 @@ pub(super) enum Op {
     /// 撞上已有编号按被拒绝处理——密钥不支持「按修改处理」，改一把密钥等于换一把。
     #[serde(rename = "key.create")]
     KeyCreate {
-        /// 旧模型必填；新模型（keys v7 归属列齐）可省略，主体只作过渡存储。
-        #[serde(default)]
-        subject_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         /// keys v7 新归属：用户 / 团队 / 组织 / Agent；`service_account` 表示服务账号（必须无用户、有团队）。
@@ -765,7 +762,6 @@ pub(super) struct AgentRow {
 pub(super) struct KeyRow {
     pub(super) id: String,
     pub(super) tenant_id: String,
-    pub(super) subject_id: String,
     pub(super) enabled: bool,
     /// 以下几列库里可能没有：没有就恒为 None，改前改后都不出现。
     #[serde(default, skip_serializing_if = "Option::is_none")]

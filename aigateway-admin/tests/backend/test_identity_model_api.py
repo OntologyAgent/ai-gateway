@@ -21,13 +21,9 @@ def _identity_db(path: Path) -> None:
         CREATE TABLE organizations (
             id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL, name TEXT
         );
-        CREATE TABLE subjects (
-            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL,
-            enabled INTEGER NOT NULL, name TEXT
-        );
         CREATE TABLE users (
             id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, login_name TEXT,
-            display_name TEXT, enabled INTEGER NOT NULL, status TEXT NOT NULL
+            display_name TEXT, name TEXT, enabled INTEGER NOT NULL, status TEXT NOT NULL
         );
         CREATE TABLE organization_memberships (
             user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL, enabled INTEGER NOT NULL,
@@ -46,11 +42,11 @@ def _identity_db(path: Path) -> None:
             name TEXT, description TEXT, enabled INTEGER NOT NULL
         );
         CREATE TABLE agents (
-            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, enabled INTEGER NOT NULL,
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL,
             kill_switch INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE virtual_keys (
-            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE,
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE,
             enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT,
             expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT, allowed_models TEXT,
             user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT,
@@ -61,8 +57,6 @@ def _identity_db(path: Path) -> None:
     for sql in [
         "INSERT INTO organizations VALUES ('o1','t1','internal',1,'研发部')",
         "INSERT INTO organizations VALUES ('o2','t1','external',1,'外部合作方')",
-        "INSERT INTO subjects VALUES ('u1','t1','person','o1',1,'Alice')",
-        "INSERT INTO subjects VALUES ('u2','t1','person','o1',1,'Bob')",
         "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('u1','t1','internal','alice','Alice',1,'active')",
         "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('u2','t1','internal','bob','Bob',0,'disabled')",
         "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('u3','t1','internal','carol','Carol',1,'active')",
@@ -79,13 +73,13 @@ def _identity_db(path: Path) -> None:
         "INSERT INTO team_memberships VALUES ('tm-free','u2','user',1)",
         "INSERT INTO projects VALUES ('p1','t1','tm1','proj-one','项目一','研发项目',1)",
         "INSERT INTO projects VALUES ('p2','t1','tm2',NULL,'项目二',NULL,1)",
-        "INSERT INTO agents VALUES ('a1','t1',1,0)",
-        "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k1','t1','u1','h1',1,'u1','o1','tm1','p1',NULL,0)",
-        "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k2','t1','tm1','h2',1,NULL,'o1','tm1',NULL,NULL,1)",
-        "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k3','t1','u2','h3',1,'u2','o1',NULL,NULL,NULL,0)",
-        "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k4','t1','u1','h4',1,'u1','o2','tm2','p2',NULL,0)",
-        "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k5','t1','tm1','h5',1,NULL,'o1','tm1',NULL,NULL,0)",
-        "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k6','t1','a1','h6',1,NULL,'o1',NULL,NULL,'a1',0)",
+        "INSERT INTO agents VALUES ('a1','t1','Agent 1',1,0)",
+        "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k1','t1','h1',1,'u1','o1','tm1','p1',NULL,0)",
+        "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k2','t1','h2',1,NULL,'o1','tm1',NULL,NULL,1)",
+        "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k3','t1','h3',1,'u2','o1',NULL,NULL,NULL,0)",
+        "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k4','t1','h4',1,'u1','o2','tm2','p2',NULL,0)",
+        "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k5','t1','h5',1,NULL,'o1','tm1',NULL,NULL,0)",
+        "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k6','t1','h6',1,NULL,'o1',NULL,NULL,'a1',0)",
     ]:
         conn.execute(sql)
     conn.commit()

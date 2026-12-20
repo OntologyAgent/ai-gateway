@@ -53,13 +53,12 @@ SQL
 # ── 身份库 ──
 # 核心列照 gateway/src/identity/store_sqlite.rs；三个可选归属列是管理面 /api/keys 要读的；
 # 密钥表另有四个签发用到的可选列（expires_at / key_prefix / created_at / note）：expires_at 数据面要读，建库先于网关启动，所以网关看得到；
-# 已有的库要手工补这四列再重启网关（README 有语句）。organizations 与 subjects 各多一列展示名 name；
+# 已有的库要手工补这四列再重启网关（README 有语句）。organizations 多一列展示名 name；
 # M1.4 / M1.5（keys v5）另加 dictionary_entries 与 organizations.cost_center；V1.2（keys v6）再加 organizations.contact_name / contact_email 与 virtual_keys.allowed_models；身份模型重构（keys v7）再加 users / organization_memberships / teams / team_memberships / projects / agents / customers 与 virtual_keys 新归属列，老库用 admin migrate --keys 补齐。
 rm -f "$DB/gw-keys.db" "$DB/gw-keys.db-journal" "$DB/gw-keys.db-wal" "$DB/gw-keys.db-shm"
 sqlite3 "$DB/gw-keys.db" <<'SQL'
 CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL, name TEXT, cost_center TEXT, contact_name TEXT, contact_email TEXT);
-CREATE TABLE subjects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL, enabled INTEGER NOT NULL, name TEXT);
-CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT, expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT, allowed_models TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0, metadata TEXT);
+CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT, expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT, allowed_models TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0, metadata TEXT);
 CREATE TABLE dictionary_entries (kind TEXT NOT NULL CHECK(kind IN ('application','tool')), id TEXT NOT NULL, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL, PRIMARY KEY (kind, id));
 CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'internal', login_name TEXT, display_name TEXT, password_hash TEXT, enabled INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'active', must_change_password INTEGER NOT NULL DEFAULT 0, user_role TEXT, budget_id TEXT, spend_micros INTEGER NOT NULL DEFAULT 0, last_login_at TEXT, name TEXT, created_by TEXT, created_at TEXT, updated_by TEXT, updated_at TEXT);
 CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL DEFAULT 'org_member', enabled INTEGER NOT NULL DEFAULT 1, spend_micros INTEGER NOT NULL DEFAULT 0, budget_id TEXT, created_by TEXT, created_at TEXT, updated_by TEXT, updated_at TEXT, PRIMARY KEY (user_id, organization_id));
@@ -74,8 +73,6 @@ CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, en
 CREATE TABLE customers (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, alias TEXT, metadata TEXT, budget_id TEXT, spend_micros INTEGER NOT NULL DEFAULT 0, created_by TEXT, created_at TEXT, updated_by TEXT, updated_at TEXT);
 INSERT INTO organizations (id, tenant_id, kind, enabled, name) VALUES ('org-int', 't1', 'internal', 1, '内部团队');
 INSERT INTO organizations (id, tenant_id, kind, enabled, name) VALUES ('org-ext', 't1', 'external', 1, '外部合作方');
-INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES ('subj-int', 't1', 'person', 'org-int', 1);
-INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES ('subj-ext', 't1', 'person', 'org-ext', 1);
 -- keys v7/v8 新身份模型夹具：主体同步为内部用户 + 组织成员关系，默认密钥带归属（数据面新模型要求）
 INSERT INTO users (id, tenant_id, kind, login_name, display_name, name, enabled, status) VALUES ('subj-int', 't1', 'internal', 'subj-int', '内部用户', '内部用户', 1, 'active');
 INSERT INTO users (id, tenant_id, kind, login_name, display_name, name, enabled, status) VALUES ('subj-ext', 't1', 'internal', 'subj-ext', '外部用户', '外部用户', 1, 'active');
@@ -85,7 +82,7 @@ SQL
 if [ -n "${AGW_LOCAL_VIRTUAL_KEY:-}" ]; then
   # 库里只存明文的 SHA-256（小写十六进制），明文只在 env.sh 里
   hash="$(printf '%s' "$AGW_LOCAL_VIRTUAL_KEY" | shasum -a 256 | cut -d' ' -f1)"
-  sqlite3 "$DB/gw-keys.db" "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, is_service_account) VALUES ('key-local-1', 't1', 'subj-int', '$hash', 1, 'subj-int', 'org-int', 0);"
+  sqlite3 "$DB/gw-keys.db" "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, is_service_account) VALUES ('key-local-1', 't1', '$hash', 1, 'subj-int', 'org-int', 0);"
 fi
 
 # ── 用量库 ──

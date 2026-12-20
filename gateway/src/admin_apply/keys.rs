@@ -30,7 +30,7 @@ pub(super) fn derived_key_id(change_id: &str, index: usize) -> String {
 /// 读密钥行的语句。只选非机密列——**哈希列永远不在里面**；
 /// 可选列按探测结果拼，旧库绝不能执行引用不存在列的 SQL。
 pub(super) fn key_select_sql(key: KeyColumns) -> String {
-    let mut select = String::from("SELECT id, tenant_id, subject_id, enabled");
+    let mut select = String::from("SELECT id, tenant_id, enabled");
     for (present, column) in [
         (key.expires_at, KEY_EXPIRES_AT_COLUMN),
         (key.key_prefix, KEY_PREFIX_COLUMN),
@@ -74,7 +74,6 @@ where
         let mut out = KeyRow {
             id: r.get("id"),
             tenant_id: r.get("tenant_id"),
-            subject_id: r.get("subject_id"),
             enabled: r.get::<i64, _>("enabled") != 0,
             expires_at: None,
             key_prefix: None,
@@ -144,7 +143,6 @@ where
 /// 一条签发操作定下来的非机密部分：编号、归属、规范化之后的到期时间与默认项目 / 应用 / 工具。
 pub(super) struct KeyDraft {
     pub(super) id: String,
-    pub(super) subject_id: String,
     /// keys v7 新归属。
     pub(super) user_id: Option<String>,
     pub(super) team_id: Option<String>,
@@ -244,7 +242,6 @@ impl KeyDraft {
         KeyRow {
             id: self.id.clone(),
             tenant_id: tenant_id.to_string(),
-            subject_id: self.subject_id.clone(),
             enabled,
             expires_at: value(KEY_EXPIRES_AT_COLUMN),
             key_prefix: value(KEY_PREFIX_COLUMN),
@@ -483,12 +480,12 @@ pub(super) async fn check_key_issue(
 /// 校验拦得住单进程，拦不住并发的两个进程拿同一个编号签两次——后到的那次一行都写不进去
 /// （按被拒绝处理），而不是撞唯一约束报成 IO 错误。
 pub(super) fn key_insert_sql(optional: &[(&'static str, Option<String>)]) -> String {
-    let mut columns = String::from("id, tenant_id, subject_id, key_hash, enabled");
-    let mut values = String::from("?1, ?2, ?3, ?4, ?5");
+    let mut columns = String::from("id, tenant_id, key_hash, enabled");
+    let mut values = String::from("?1, ?2, ?3, ?4");
     for (offset, (column, _)) in optional.iter().enumerate() {
         columns.push_str(", ");
         columns.push_str(column);
-        values.push_str(&format!(", ?{}", 6 + offset));
+        values.push_str(&format!(", ?{}", 5 + offset));
     }
     format!("INSERT INTO virtual_keys ({columns}) SELECT {values} WHERE NOT EXISTS (SELECT 1 FROM virtual_keys WHERE id = ?1)")
 }
@@ -505,7 +502,6 @@ pub(super) async fn insert_key(
     let mut query = sqlx::query(&sql)
         .bind(&draft.id)
         .bind(&sealed.tenant_id)
-        .bind(&draft.subject_id)
         .bind(&sealed.key_hash)
         .bind(1_i64);
     for (_, value) in &optional {
@@ -597,7 +593,6 @@ pub(super) async fn every_key_issued(
     for (index, op) in doc.ops.iter().enumerate() {
         if let Op::KeyCreate {
             id,
-            subject_id,
             user_id,
             team_id,
             organization_id,
@@ -607,15 +602,9 @@ pub(super) async fn every_key_issued(
         } = op
         {
             let key_id = key_create_id(id.as_deref(), &doc.change_id, index);
-            let expected_subject = user_id
-                .clone()
-                .or_else(|| team_id.clone())
-                .or_else(|| agent_id.clone())
-                .unwrap_or_else(|| subject_id.clone());
             let row = existing_key(keys, key_id.as_str(), key_columns).await?;
             let matched = row.is_some_and(|row| {
-                row.subject_id == expected_subject
-                    && row.user_id == *user_id
+                row.user_id == *user_id
                     && row.team_id == *team_id
                     && row.organization_id == *organization_id
                     && row.agent_id == *agent_id

@@ -5,7 +5,6 @@ fn key_with(project: Option<&str>, application: Option<&str>, tool: Option<&str>
     VirtualKey {
         id: "k1".into(),
         tenant_id: "t1".into(),
-        subject_id: "u1".into(),
         enabled: true,
         default_project_id: project.map(str::to_string),
         default_application_id: application.map(str::to_string),

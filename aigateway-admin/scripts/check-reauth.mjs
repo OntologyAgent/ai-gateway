@@ -23,7 +23,7 @@ const sizeOf = (file) => (fs.existsSync(file) ? fs.statSync(file).size : 0);
 const since = (file, start) => (fs.existsSync(file) ? fs.readFileSync(file).subarray(start).toString("utf8") : "");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const cleanFixtures = () => {
-  runSql(KEYS_DB, "DELETE FROM virtual_keys WHERE subject_id='" + SUBJ + "' OR user_id='" + SUBJ + "'; DELETE FROM organization_memberships WHERE user_id='" + SUBJ + "'; DELETE FROM users WHERE id='" + SUBJ + "'; DELETE FROM subjects WHERE id='" + SUBJ + "'; DELETE FROM organizations WHERE id='" + ORG + "';");
+  runSql(KEYS_DB, "DELETE FROM virtual_keys WHERE user_id='" + SUBJ + "'; DELETE FROM organization_memberships WHERE user_id='" + SUBJ + "'; DELETE FROM users WHERE id='" + SUBJ + "'; DELETE FROM organizations WHERE id='" + ORG + "';");
   try {
     if (fs.existsSync(ADMIN_DB)) {
       runSql(ADMIN_DB, "DELETE FROM model_prices WHERE id LIKE 'reauth-price-%'; DELETE FROM price_rules WHERE id LIKE 'reauth-rule-%'; DELETE FROM pricing_changes WHERE ops_json LIKE '%reauth-price-%' OR ops_json LIKE '%reauth-rule-%';");

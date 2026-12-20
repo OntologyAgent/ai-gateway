@@ -80,21 +80,18 @@ try {
   fs.writeFileSync(KEYS_DB, "");
   sql(KEYS_DB,
     "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL, name TEXT, cost_center TEXT);" +
-    "CREATE TABLE subjects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL, enabled INTEGER NOT NULL, name TEXT);" +
-    "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, login_name TEXT, display_name TEXT, enabled INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'active');" +
+    "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, login_name TEXT, display_name TEXT, name TEXT, enabled INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'active');" +
     "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL DEFAULT 'org_member', enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (user_id, organization_id));" +
     "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1);" +
     "CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user', enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (team_id, user_id));" +
     "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1);" +
     "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL DEFAULT 1, kill_switch INTEGER NOT NULL DEFAULT 0);" +
-    "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT, key_prefix TEXT, expires_at TEXT, created_at TEXT, note TEXT, allowed_models TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0);" +
+    "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT, key_prefix TEXT, expires_at TEXT, created_at TEXT, note TEXT, allowed_models TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0);" +
     "CREATE TABLE dictionary_entries (kind TEXT NOT NULL CHECK(kind IN ('application','tool')), id TEXT NOT NULL, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL, PRIMARY KEY (kind, id));" +
     "INSERT INTO organizations (id,tenant_id,kind,enabled,name) VALUES ('org-chat','t1','internal',1,'对话回归组织');" +
-    "INSERT INTO subjects VALUES ('subj-chat','t1','agent','org-chat',1,NULL);" +
-    "INSERT INTO subjects VALUES ('subj-off','t1','agent','org-chat',0,NULL);" +
     "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('subj-chat','t1','internal','subj-chat','对话回归用户',1,'active');" +
     "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES ('subj-chat','org-chat','org_member',1);" +
-    "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, key_prefix, user_id, organization_id) VALUES ('vk-chat','t1','subj-chat','hash-not-used',1,'agw-t1-abcdef12','subj-chat','org-chat');" +
+    "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, key_prefix, user_id, organization_id) VALUES ('vk-chat','t1','hash-not-used',1,'agw-t1-abcdef12','subj-chat','org-chat');" +
     "INSERT INTO dictionary_entries (kind,id,tenant_id,name,enabled) VALUES ('application','payment-gateway','t1','支付网关应用',1);");
   fs.writeFileSync(USAGE_DB, "");
   const chatToday = new Date(Date.now() + tzOffsetMinutes * 60000).toISOString().slice(0, 10);

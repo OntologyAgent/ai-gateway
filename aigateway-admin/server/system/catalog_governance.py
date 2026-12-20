@@ -843,8 +843,9 @@ async def route_preview(request: Request) -> JSONResponse:
                 columns = {row[1] for row in conn.execute("PRAGMA table_info(virtual_keys)").fetchall()}
                 allowed_expr = "k.allowed_models" if "allowed_models" in columns else "NULL"
                 row = conn.execute(
-                    "SELECT k.id, {expr} AS allowed_models, s.org_id FROM virtual_keys k "
-                    "LEFT JOIN subjects s ON s.id = k.subject_id WHERE k.id = ?".format(expr=allowed_expr),
+                    "SELECT k.id, {expr} AS allowed_models, "
+                    "COALESCE(k.organization_id, t.organization_id) AS org_id FROM virtual_keys k "
+                    "LEFT JOIN teams t ON t.id = k.team_id WHERE k.id = ?".format(expr=allowed_expr),
                     (key_id,),
                 ).fetchone()
                 if row is None:

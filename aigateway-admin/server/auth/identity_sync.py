@@ -39,7 +39,7 @@ def _has_columns(conn: sqlite3.Connection, table: str, columns: tuple[str, ...])
 
 
 def _default_tenant(conn: sqlite3.Connection) -> str:
-    for table in ("organizations", "subjects", "virtual_keys"):
+    for table in ("organizations", "virtual_keys", "users"):
         try:
             row = conn.execute(
                 f"SELECT tenant_id FROM {table} WHERE tenant_id IS NOT NULL AND tenant_id != '' LIMIT 1"

@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) const SUBJECTS_DDL: &str = "CREATE TABLE subjects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL, enabled INTEGER NOT NULL)";
-pub(super) const KEYS_DDL: &str = "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL)";
+pub(super) const KEYS_DDL: &str = "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL)";
 
 /// 登记库在这组测试里只用来放审计表。
 pub(super) async fn registry_pool() -> SqlitePool {
@@ -567,8 +567,7 @@ async fn the_audit_row_stays_pending_until_the_data_is_in() {
     let keys = file_pool(&dir.join("keys.db")).await;
     for ddl in [
             "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL, name TEXT)",
-            SUBJECTS_DDL,
-            KEYS_DDL,
+                KEYS_DDL,
         ] {
             sqlx::query(ddl).execute(&keys).await.unwrap();
         }
@@ -634,7 +633,7 @@ async fn full_keys_pool() -> SqlitePool {
         "CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user', enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (team_id, user_id))",
         "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1)",
         "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL DEFAULT 1, kill_switch INTEGER NOT NULL DEFAULT 0)",
-        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT)",
+        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT)",
         "CREATE TABLE dictionary_entries (kind TEXT NOT NULL CHECK(kind IN ('application','tool')), id TEXT NOT NULL, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL, PRIMARY KEY (kind, id))",
     ] {
         sqlx::query(ddl).execute(&pool).await.unwrap();
@@ -687,7 +686,6 @@ async fn cost_center_row(pool: &SqlitePool, id: &str) -> Option<Option<String>> 
 
 fn key_create(id: &str, project: Option<&str>) -> Op {
     Op::KeyCreate {
-        subject_id: String::new(),
         user_id: Some("sub-x".into()),
         team_id: None,
         organization_id: Some("org-x".into()),
@@ -907,7 +905,6 @@ async fn key_create_checks_application_and_tool_references_against_dictionary_en
     }
 
     let make = |id: &str, application: Option<&str>, tool: Option<&str>| Op::KeyCreate {
-        subject_id: String::new(),
         user_id: Some("sub-x".into()),
         team_id: None,
         organization_id: Some("org-x".into()),

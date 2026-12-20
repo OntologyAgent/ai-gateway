@@ -799,7 +799,6 @@ pub(super) async fn plan_with(
                 });
             }
             Op::KeyCreate {
-                subject_id,
                 id,
                 user_id,
                 team_id,
@@ -815,14 +814,8 @@ pub(super) async fn plan_with(
             } => {
                 // 编号：自带就用自带的，否则从变更号推——同一份变更重试时推出来的编号相同
                 let key_id = key_create_id(id.as_deref(), &doc.change_id, index);
-                let resolved_subject = user_id
-                    .clone()
-                    .or_else(|| team_id.clone())
-                    .or_else(|| agent_id.clone())
-                    .unwrap_or_else(|| subject_id.clone());
                 let mut draft = KeyDraft {
                     id: key_id.clone(),
-                    subject_id: resolved_subject,
                     user_id: user_id.clone(),
                     team_id: team_id.clone(),
                     organization_id: organization_id.clone(),

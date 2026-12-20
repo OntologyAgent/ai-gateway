@@ -628,7 +628,6 @@ pub(super) fn validate_key(op: &Op) -> Vec<String> {
     let mut errors = Vec::new();
     match op {
         Op::KeyCreate {
-            subject_id,
             id,
             user_id,
             team_id,
@@ -646,14 +645,8 @@ pub(super) fn validate_key(op: &Op) -> Vec<String> {
                 user_id.is_some() || team_id.is_some() || agent_id.is_some() || *service_account;
             if !has_new_owner {
                 errors.push(
-                    "密钥必须至少给 user_id / team_id / agent_id 之一（组织不是所有者；旧主体兼容路径已退场）"
-                        .into(),
+                    "密钥必须至少给 user_id / team_id / agent_id 之一（组织不是所有者）".into(),
                 );
-            }
-            if !subject_id.is_empty() && !valid_id(subject_id) {
-                errors.push(format!(
-                    "主体 id 非法（只允许小写字母、数字、- _）：{subject_id}"
-                ));
             }
             for (field, value) in [
                 ("user_id", user_id),
@@ -1181,8 +1174,6 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
             .join("、");
         let (store, advice) = if table == "organizations" {
             ("身份库", "给 organizations 表补上这一列再来")
-        } else if table == "subjects" {
-            ("身份库", "给 subjects 表补上这一列再来")
         } else {
             ("登记库", "按 registry-schema.sql 给这张表补上这几列再来")
         };
@@ -1201,7 +1192,6 @@ pub(super) fn missing_key_columns(op: &Op, key: KeyColumns) -> Vec<String> {
     match op {
         Op::KeyCreate {
             id: _,
-            subject_id: _,
             user_id: _,
             team_id: _,
             organization_id: _,

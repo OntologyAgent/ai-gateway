@@ -1,6 +1,6 @@
 """身份 / 用量读路由（从 main.py 迁出的 8 条 APIRouter 路由：密钥/组织/字典/主体/用量）。
 
-配置与助手（KEYS_DB / USAGE_DB / usage_summary 别名 / _not_expired / _key_status /
+配置与助手（KEYS_DB / USAGE_DB / usage_summary 别名 / _not_expired /
 _key_usage / _rfc3339_unix / _usage_* / _session / _unauthorized / _optional_columns /
 _select_columns / _now_iso / EVENT_COLUMNS / _STATUS_CLASSES）经 server.main 动态解析。
 """
@@ -74,32 +74,41 @@ async def keys(
     scope = main.bindings_module.scope_for_ctx(main, ctx)
 
     sql = """
-        SELECT k.id, k.subject_id, k.enabled,
+        SELECT k.id, k.enabled,
                k.default_project_id, k.default_application_id, k.default_tool_id,
-               s.kind AS subject_kind, s.enabled AS subject_enabled, s.org_id{subject_name},
-               o.kind AS org_kind, o.enabled AS org_enabled{org_name}{key_columns}
+               COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id,
+               CASE WHEN k.user_id IS NOT NULL THEN 'person'
+                    WHEN k.agent_id IS NOT NULL THEN 'agent' ELSE 'team' END AS subject_kind,
+               CASE WHEN k.user_id IS NOT NULL THEN u.enabled
+                    WHEN k.agent_id IS NOT NULL THEN a.enabled
+                    ELSE t.enabled END AS subject_enabled,
+               COALESCE(k.organization_id, t.organization_id) AS org_id,
+               o.kind AS org_kind, o.enabled AS org_enabled, o.name AS org_name,
+               CASE WHEN k.user_id IS NOT NULL THEN COALESCE(u.display_name, u.name, u.login_name, u.id)
+                    WHEN k.agent_id IS NOT NULL THEN COALESCE(a.name, a.id)
+                    ELSE COALESCE(t.name, t.team_alias, t.id) END AS subject_name{key_columns}
         FROM virtual_keys k
-        LEFT JOIN subjects s ON s.id = k.subject_id
-        LEFT JOIN organizations o ON o.id = s.org_id
+        LEFT JOIN users u ON u.id = k.user_id
+        LEFT JOIN teams t ON t.id = k.team_id
+        LEFT JOIN agents a ON a.id = k.agent_id
+        LEFT JOIN organizations o ON o.id = COALESCE(k.organization_id, t.organization_id)
         ORDER BY k.id
     """
     try:
         conn = sqlite3.connect(f"file:{main.KEYS_DB}?mode=ro", uri=True, timeout=5)
         conn.row_factory = sqlite3.Row
         try:
-            # 四个新列与两个展示名都是后加的列，各自看各表的实际情况：有这一列才带键，没有就不带
+            if (resp := _identity_model_ready(main, conn)) is not None:
+                return resp
             key_columns_present = main._optional_columns(conn, "virtual_keys", main._KEY_OPTIONAL_COLUMNS)
             key_columns = main._select_columns("k", key_columns_present)
-            subject_name = ", s.name AS subject_name" if main._optional_columns(conn, "subjects", ("name",)) else ""
-            org_name = ", o.name AS org_name" if main._optional_columns(conn, "organizations", ("name",)) else ""
             rows = [
                 dict(r)
-                for r in conn.execute(
-                    sql.format(subject_name=subject_name, org_name=org_name, key_columns=key_columns)
-                ).fetchall()
+                for r in conn.execute(sql.format(key_columns=key_columns)).fetchall()
             ]
-            has_ownership = "is_service_account" in key_columns_present
-            status_maps = main._load_key_status_maps(conn) if has_ownership else None
+            status_maps = main._load_key_status_maps(conn)
+            if status_maps is None:
+                return JSONResponse({"error": "identity_model_not_ready"}, status_code=503)
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -152,10 +161,7 @@ async def keys(
         r["enabled"] = bool(r["enabled"])
         r["subject_enabled"] = None if r["subject_enabled"] is None else bool(r["subject_enabled"])
         r["org_enabled"] = None if r["org_enabled"] is None else bool(r["org_enabled"])
-        if has_ownership and status_maps is not None:
-            r["status"] = main._new_model_key_status(r, status_maps, int(now.timestamp()))
-        else:
-            r["status"] = main._key_status(r, int(now.timestamp()))
+        r["status"] = main._new_model_key_status(r, status_maps, int(now.timestamp()))
     # 有创建时间的按新到旧排在前头；没有的（签发功能上线前就在库里的）按编号排在后面
     rows.sort(
         key=lambda r: (
@@ -195,11 +201,11 @@ async def organizations(request: Request) -> JSONResponse:
 
     sql = """
         SELECT o.id, o.kind, o.enabled{display},
-               (SELECT COUNT(*) FROM subjects s WHERE s.org_id = o.id) AS subject_count,
-               (SELECT COUNT(*) FROM virtual_keys k JOIN subjects s ON s.id = k.subject_id
-                 WHERE s.org_id = o.id) AS key_count,
-               (SELECT COUNT(*) FROM virtual_keys k JOIN subjects s ON s.id = k.subject_id
-                 WHERE s.org_id = o.id AND k.enabled = 1 AND s.enabled = 1{not_expired}) AS enabled_key_count
+               (SELECT COUNT(*) FROM organization_memberships om WHERE om.organization_id = o.id) AS subject_count,
+               (SELECT COUNT(*) FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id
+                 WHERE COALESCE(k.organization_id, t.organization_id) = o.id) AS key_count,
+               (SELECT COUNT(*) FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id
+                 WHERE COALESCE(k.organization_id, t.organization_id) = o.id AND k.enabled = 1 AND o.enabled = 1{not_expired}) AS enabled_key_count
         FROM organizations o
         ORDER BY o.id
     """
@@ -291,8 +297,8 @@ async def organization_detail(request: Request, org_id: str) -> JSONResponse:
             keys = [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT k.id, k.subject_id, k.enabled, k.user_id, k.organization_id, k.team_id, "
-                    "k.project_id, k.agent_id, k.is_service_account FROM virtual_keys k "
+                    "SELECT k.id, COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id, k.enabled, "
+                    "k.user_id, k.organization_id, k.team_id, k.project_id, k.agent_id, k.is_service_account FROM virtual_keys k "
                     "WHERE k.organization_id = ? OR k.team_id IN (SELECT id FROM teams WHERE organization_id = ?) "
                     "ORDER BY k.id",
                     (org_id, org_id),
@@ -602,6 +608,7 @@ _IDENTITY_TABLES = {
     "teams": ("id", "tenant_id", "organization_id", "name", "team_alias", "description", "enabled"),
     "team_memberships": ("team_id", "user_id", "role", "enabled"),
     "projects": ("id", "tenant_id", "team_id", "project_alias", "name", "description", "enabled"),
+    "agents": ("id", "tenant_id", "name", "enabled", "kill_switch"),
 }
 _KEY_OWNERSHIP_COLUMNS = ("user_id", "organization_id", "team_id", "project_id", "agent_id", "is_service_account")
 
@@ -958,7 +965,7 @@ async def user_detail(request: Request, user_id: str) -> JSONResponse:
             keys = [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT id, subject_id, enabled, organization_id, team_id, project_id, agent_id, is_service_account FROM virtual_keys WHERE user_id = ? ORDER BY id",
+                    "SELECT id, COALESCE(user_id, agent_id, team_id, '') AS subject_id, enabled, organization_id, team_id, project_id, agent_id, is_service_account FROM virtual_keys WHERE user_id = ? ORDER BY id",
                     (user_id,),
                 ).fetchall()
             ]
@@ -1100,7 +1107,7 @@ async def team_detail(request: Request, team_id: str) -> JSONResponse:
             keys = [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT id, subject_id, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account FROM virtual_keys WHERE team_id = ? ORDER BY id",
+                    "SELECT id, COALESCE(user_id, agent_id, team_id, '') AS subject_id, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account FROM virtual_keys WHERE team_id = ? ORDER BY id",
                     (team_id,),
                 ).fetchall()
             ]
@@ -1209,7 +1216,7 @@ async def project_detail(request: Request, project_id: str) -> JSONResponse:
             keys = [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT id, subject_id, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account FROM virtual_keys WHERE project_id = ? ORDER BY id",
+                    "SELECT id, COALESCE(user_id, agent_id, team_id, '') AS subject_id, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account FROM virtual_keys WHERE project_id = ? ORDER BY id",
                     (project_id,),
                 ).fetchall()
             ]

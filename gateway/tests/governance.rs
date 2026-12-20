@@ -57,7 +57,7 @@ async fn build_registry(base_url: &str, with_quota: bool) -> TempFile {
         "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
         "CREATE TABLE model_groups (id TEXT PRIMARY KEY, display_name TEXT, description TEXT, published INTEGER NOT NULL DEFAULT 1, default_context_window INTEGER, default_max_output_tokens INTEGER, sort_strategy TEXT NOT NULL DEFAULT 'priority', sort_order INTEGER)",
         "CREATE TABLE model_group_visibility (model_group_id TEXT NOT NULL, org_id TEXT NOT NULL, PRIMARY KEY (model_group_id, org_id))",
-        "CREATE TABLE quota_policies (scope_kind TEXT NOT NULL CHECK(scope_kind IN ('org','team','team_member','project','user','key')), scope_id TEXT NOT NULL, period TEXT NOT NULL DEFAULT 'month' CHECK(period IN ('day','month','total')), max_amount_micros INTEGER, max_tokens INTEGER, max_requests INTEGER, rpm INTEGER, tpm INTEGER, concurrency INTEGER, limit_mode TEXT NOT NULL DEFAULT 'soft' CHECK(limit_mode IN ('soft','hard')), overage_action TEXT NOT NULL DEFAULT 'alert' CHECK(overage_action IN ('alert','reject','downgrade')), reason TEXT NOT NULL DEFAULT '', updated_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (scope_kind, scope_id))",
+        "CREATE TABLE quota_policies (scope_kind TEXT NOT NULL CHECK(scope_kind IN ('org','team','team_member','project','user','key','agent','customer')), scope_id TEXT NOT NULL, period TEXT NOT NULL DEFAULT 'month' CHECK(period IN ('day','month','total')), max_amount_micros INTEGER, max_tokens INTEGER, max_requests INTEGER, rpm INTEGER, tpm INTEGER, concurrency INTEGER, limit_mode TEXT NOT NULL DEFAULT 'soft' CHECK(limit_mode IN ('soft','hard')), overage_action TEXT NOT NULL DEFAULT 'alert' CHECK(overage_action IN ('alert','reject','downgrade')), reason TEXT NOT NULL DEFAULT '', updated_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (scope_kind, scope_id))",
     ] {
         sqlx::query(ddl).execute(&pool).await.expect("ddl");
     }
@@ -199,6 +199,51 @@ async fn unpublished_model_is_404_and_key_allowed_models_limits_visibility() {
     assert_eq!(resp.status(), 200, "密钥可用模型里的 g2 应放行");
     let resp = messages(&gw, KEY, "g4").await;
     assert_eq!(resp.status(), 404, "密钥可用模型之外的 g4 应不可见");
+    drop(up);
+}
+
+#[tokio::test]
+async fn agent_and_customer_quota_layers_each_reject_second_request() {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&up)
+        .await;
+    // Agent 配额：用 agent 归属的密钥命中
+    let registry = build_registry(&base, false).await;
+    insert_quota(&registry, "agent", "a1", 1).await;
+    let keys = build_lite_keys().await;
+    let usage = TempFile::new("agw-gov-usage-agent");
+    let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+    assert_eq!(messages(&gw, AGENT_QUOTA_KEY, "g2").await.status(), 200);
+    let second = messages(&gw, AGENT_QUOTA_KEY, "g2").await;
+    assert_eq!(second.status(), 429);
+    assert!(second
+        .text()
+        .await
+        .expect("body")
+        .contains("quota exceeded"));
+
+    // 客户配额：请求头 x-ai-gateway-customer-id 命中
+    let registry = build_registry(&base, false).await;
+    insert_quota(&registry, "customer", "cust-1", 1).await;
+    let keys = build_lite_keys().await;
+    let usage = TempFile::new("agw-gov-usage-customer");
+    let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+    for expected in [200, 429] {
+        let resp = client()
+            .post(format!("{}/v1/messages", gw.base))
+            .header("authorization", format!("Bearer {QUOTA_KEY}"))
+            .header("x-ai-gateway-customer-id", "cust-1")
+            .json(&serde_json::json!({"model": "g2", "max_tokens": 16, "messages": [{"role": "user", "content": "hi"}]}))
+            .send()
+            .await
+            .expect("send");
+        assert_eq!(resp.status(), expected);
+        if expected == 429 {
+            assert!(resp.text().await.expect("body").contains("quota exceeded"));
+        }
+    }
     drop(up);
 }
 
@@ -345,6 +390,7 @@ async fn denied_requests_record_401_413_415_and_route_preview_works() {
 }
 
 const QUOTA_KEY: &str = "test-key-lite-quota";
+const AGENT_QUOTA_KEY: &str = "test-key-lite-agent-quota";
 
 /// keys v7 形状的身份库：用户 u1 + 组织 o1 + 团队 tm1 + 成员关系 + 项目 p1 + 一把全归属密钥。
 async fn build_lite_keys() -> TempFile {
@@ -384,6 +430,17 @@ async fn build_lite_keys() -> TempFile {
     .execute(&pool)
     .await
     .expect("seed key");
+    let agent_hash = Sha256::digest(AGENT_QUOTA_KEY.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    sqlx::query(
+        "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, organization_id, agent_id, is_service_account) VALUES ('k-agent','t1',?1,1,'o1','a1',0)",
+    )
+    .bind(agent_hash)
+    .execute(&pool)
+    .await
+    .expect("seed agent key");
     pool.close().await;
     file
 }

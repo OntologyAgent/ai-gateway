@@ -301,6 +301,8 @@ fn quota_scope_kinds_cover_identity_model_scopes() {
         ("project", "p1"),
         ("user", "u1"),
         ("key", "k1"),
+        ("agent", "agent-1"),
+        ("customer", "cust-1"),
     ] {
         assert!(
             validate_quota(&quota(kind, id)).is_empty(),
@@ -311,7 +313,7 @@ fn quota_scope_kinds_cover_identity_model_scopes() {
     assert!(validate_quota(&quota("team_member", "bad"))
         .join("；")
         .contains("team_id:user_id"));
-    assert!(validate_quota(&quota("agent", "a1"))
+    assert!(validate_quota(&quota("bogus", "x"))
         .join("；")
-        .contains("只能是 org / team / team_member / project / user / key"));
+        .contains("只能是 org / team / team_member / project / user / key / agent / customer"));
 }

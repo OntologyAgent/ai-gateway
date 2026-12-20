@@ -1117,13 +1117,20 @@ pub(super) async fn plan_with(
                 if before.is_none() {
                     report.errors.push(format!("密钥不存在：{id}"));
                 }
-                // 只动 expires_at：规范成协调世界时写法，与签发时一致。
-                let normalized = crate::time::unix_from_rfc3339(expires_at)
-                    .map(|secs| crate::time::rfc3339_from_unix(secs.max(0) as u64));
-                let after = match (&before, normalized) {
-                    (Some(row), Some(value)) => {
+                // 只动 expires_at：规范成协调世界时写法，与签发时一致；None 表示清掉到期时间。
+                let normalized = expires_at.as_deref().and_then(|raw| {
+                    crate::time::unix_from_rfc3339(raw)
+                        .map(|secs| crate::time::rfc3339_from_unix(secs.max(0) as u64))
+                });
+                let after = match (&before, expires_at) {
+                    (Some(row), None) => {
                         let mut row = row.clone();
-                        row.expires_at = Some(value);
+                        row.expires_at = None;
+                        Some(row)
+                    }
+                    (Some(row), Some(_)) => {
+                        let mut row = row.clone();
+                        row.expires_at = normalized;
                         Some(row)
                     }
                     _ => None,

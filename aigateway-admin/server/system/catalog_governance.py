@@ -237,6 +237,8 @@ def _scope_usage(
         "project": "project_id",
         "user": "user_id",
         "key": "virtual_key_id",
+        "agent": "agent_id",
+        "customer": "customer_id",
     }.get(scope_kind)
     team_member: tuple[str, str] | None = None
     if scope_kind == "team_member":
@@ -463,6 +465,8 @@ def _check_quota_hierarchy(
                 org_id = str(row_map["organization_id"])
                 if ("org", org_id) not in chain:
                     chain.append(("org", org_id))
+            if "agent_id" in columns and row_map.get("agent_id"):
+                chain.append(("agent", str(row_map["agent_id"])))
             problem = check_ancestors("key", scope_id, f"key {scope_id}", chain)
             if problem:
                 return problem
@@ -539,6 +543,19 @@ def _check_quota_hierarchy(
                 continue
             problem = _quota_violation(
                 f"key {key_id}", child, f"user {scope_id}", candidate
+            )
+            if problem:
+                return problem
+    elif kind == "agent" and "agent_id" in _quota_columns(keys_conn, "virtual_keys"):
+        keys = keys_conn.execute(
+            "SELECT id FROM virtual_keys WHERE agent_id=?", (scope_id,)
+        ).fetchall()
+        for (key_id,) in keys:
+            child = policy_of("key", str(key_id))
+            if child is None:
+                continue
+            problem = _quota_violation(
+                f"key {key_id}", child, f"agent {scope_id}", candidate
             )
             if problem:
                 return problem
@@ -639,6 +656,24 @@ def validate_v12_ops(ops: list[Any], *, registry_db: str | None, keys_db: str | 
                         return f"配额对象用户不存在：{scope_id}"
                     if not bool(row["enabled"]):
                         return f"配额对象用户已停用：{scope_id}"
+                elif kind == "agent":
+                    if not _table_exists(keys_conn, "agents"):
+                        return f"配额对象 Agent 不存在：{scope_id}"
+                    row = keys_conn.execute(
+                        "SELECT enabled FROM agents WHERE id=?", (scope_id,)
+                    ).fetchone()
+                    if row is None:
+                        return f"配额对象 Agent 不存在：{scope_id}"
+                    if not bool(row["enabled"]):
+                        return f"配额对象 Agent 已停用：{scope_id}"
+                elif kind == "customer":
+                    if not _table_exists(keys_conn, "customers"):
+                        return f"配额对象客户不存在：{scope_id}"
+                    row = keys_conn.execute(
+                        "SELECT 1 FROM customers WHERE id=?", (scope_id,)
+                    ).fetchone()
+                    if row is None:
+                        return f"配额对象客户不存在：{scope_id}"
                 elif kind == "team_member":
                     parts = scope_id.split(":", 1)
                     if len(parts) != 2 or not parts[0] or not parts[1]:

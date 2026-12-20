@@ -989,12 +989,17 @@ pub(super) async fn apply_op(
                     "{REJECTED_PREFIX}密钥不存在：{id}"
                 )));
             }
-            let Some(secs) = crate::time::unix_from_rfc3339(expires_at) else {
-                return Err(sqlx::Error::Protocol(format!(
-                    "{REJECTED_PREFIX}到期时间不合法：{expires_at}"
-                )));
+            let normalized = match expires_at.as_deref() {
+                None => None,
+                Some(raw) => {
+                    let Some(secs) = crate::time::unix_from_rfc3339(raw) else {
+                        return Err(sqlx::Error::Protocol(format!(
+                            "{REJECTED_PREFIX}到期时间不合法：{raw}"
+                        )));
+                    };
+                    Some(crate::time::rfc3339_from_unix(secs.max(0) as u64))
+                }
             };
-            let normalized = crate::time::rfc3339_from_unix(secs.max(0) as u64);
             sqlx::query(KEY_SET_EXPIRY_SQL)
                 .bind(normalized)
                 .bind(id.as_str())

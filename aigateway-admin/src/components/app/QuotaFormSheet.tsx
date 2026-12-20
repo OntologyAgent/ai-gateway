@@ -23,6 +23,8 @@ const SCOPE_LABEL: Record<string, string> = {
   project: "项目",
   user: "用户",
   key: "密钥",
+  agent: "Agent",
+  customer: "客户",
 };
 
 function scopeKey(scope: QuotaScopeRef): string {

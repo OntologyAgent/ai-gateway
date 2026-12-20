@@ -20,6 +20,7 @@ import {
   type KeyDetailPayload,
 } from "@/lib/keys";
 import { useCan } from "@/lib/permissions";
+import { fetchGatewaySchema } from "@/lib/gateway";
 
 type Pending = { title: string; ops: Record<string, unknown>[] };
 
@@ -32,6 +33,7 @@ export function KeyDetail() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editOpen, setEditOpen] = useState(false);
+  const [expirySupported, setExpirySupported] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
 
   const load = useCallback(() => {
@@ -43,6 +45,11 @@ export function KeyDetail() {
   }, [id]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    fetchGatewaySchema()
+      .then((state) => setExpirySupported(state.kind === "ok" && state.info.keys?.gateway_sees?.expires_at === true))
+      .catch(() => setExpirySupported(false));
+  }, []);
 
   if (loading && !data) return <TableState kind="loading" title="读取密钥详情…" />;
   if (error || !data) return <TableState kind="error" title="读取密钥详情失败" description={error ?? ""} detail={error ?? ""} onRetry={load} />;
@@ -112,6 +119,7 @@ export function KeyDetail() {
         open={editOpen}
         onOpenChange={setEditOpen}
         row={key}
+        expirySupported={expirySupported}
         onSubmit={(ops) => { setEditOpen(false); setPending({ title: "编辑密钥 " + label, ops }); }}
       />
       <PlanApplyDialog

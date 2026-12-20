@@ -603,6 +603,21 @@ try {
       hasTimeline: Array.isArray(detailAfter.timeline),
       bodyHasNote: await page.evaluate(() => document.body.innerText.includes("详情页备注")),
     };
+    await page.getByRole("button", { name: "编辑密钥" }).click();
+    await page.locator("#key-edit-expires").waitFor({ timeout: 15000 });
+    await setDateTime(page, "#key-edit-expires", "2030-01-01T00:00:00+08:00");
+    await page.getByRole("button", { name: "预览变更" }).click();
+    await confirmDialog(page);
+    await page.waitForTimeout(400);
+    const expirySet = (await getJson(page, "/api/keys/" + uiKey.id)).key?.expires_at;
+    await page.getByRole("button", { name: "编辑密钥" }).click();
+    await page.locator("#key-edit-expires").waitFor({ timeout: 15000 });
+    await clearDateTime(page, "#key-edit-expires");
+    await page.getByRole("button", { name: "预览变更" }).click();
+    await confirmDialog(page);
+    await page.waitForTimeout(400);
+    const expiryCleared = (await getJson(page, "/api/keys/" + uiKey.id)).key?.expires_at;
+    out.keyDetailExpiry = { set: expirySet, cleared: expiryCleared };
   }
 
   // ── 5a2. 密钥配额入口：列表行「配额」打开表单，新建 / 编辑 / 移除 ──
@@ -804,6 +819,7 @@ const checks = {
     same(out.keyDetailEdit?.models, [MODEL]) &&
     out.keyDetailEdit?.hasTimeline === true &&
     out.keyDetailEdit?.bodyHasNote === true,
+  keyDetailExpiryEditable: out.keyDetailExpiry?.set === "2029-12-31T16:00:00Z" && out.keyDetailExpiry?.cleared === null,
   keyQuotaFormCreatedEditedRemoved:
     out.keyQuota?.created === true &&
     out.keyQuota?.edited === true &&

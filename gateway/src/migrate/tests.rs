@@ -88,8 +88,8 @@ async fn fresh_registry_matches_the_schema_file() {
     let report = run_store(&store("registry", &path, REGISTRY), false, None).await;
     assert!(report.ok, "{report:?}");
     assert_eq!(report.before_version, 0);
-    assert_eq!(report.after_version, 9);
-    assert_eq!(report.applied.len(), 9);
+    assert_eq!(report.after_version, 10);
+    assert_eq!(report.applied.len(), 10);
     for table in ["providers", "endpoints", "settings"] {
         assert_eq!(
             columns_of(&path, table).await,
@@ -955,7 +955,7 @@ async fn registry_v9_extends_quota_scope_kinds_and_preserves_policies() {
     let report = run_store(&store("registry", &path, REGISTRY), false, None).await;
     assert!(report.ok, "{report:?}");
     assert_eq!(report.before_version, 8);
-    assert_eq!(report.after_version, 9);
+    assert_eq!(report.after_version, 10);
 
     let pool = open(&path, true).await.expect("只读打开");
     let kept: (String, i64, String) = sqlx::query_as(
@@ -969,7 +969,13 @@ async fn registry_v9_extends_quota_scope_kinds_and_preserves_policies() {
 
     // 新作用域 team / team_member / user 可写入
     let pool = open(&path, false).await.expect("打开");
-    for (kind, id) in [("team", "tm1"), ("team_member", "tm1:u1"), ("user", "u1")] {
+    for (kind, id) in [
+        ("team", "tm1"),
+        ("team_member", "tm1:u1"),
+        ("user", "u1"),
+        ("agent", "agent-1"),
+        ("customer", "cust-1"),
+    ] {
         sqlx::query(
             "INSERT INTO quota_policies (scope_kind, scope_id, period, max_requests, limit_mode, overage_action) VALUES (?1, ?2, 'month', 10, 'hard', 'reject')",
         )

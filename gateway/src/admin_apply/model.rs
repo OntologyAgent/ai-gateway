@@ -240,8 +240,16 @@ pub(super) const QUOTA_SELECT_SQL: &str =
     "SELECT scope_kind, scope_id, period, max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode, overage_action, reason, updated_by, updated_at FROM quota_policies WHERE scope_kind = ?1 AND scope_id = ?2";
 pub(super) const QUOTA_REMOVE_SQL: &str =
     "DELETE FROM quota_policies WHERE scope_kind = ?1 AND scope_id = ?2";
-pub(super) const QUOTA_SCOPE_KINDS: [&str; 6] =
-    ["org", "team", "team_member", "project", "user", "key"];
+pub(super) const QUOTA_SCOPE_KINDS: [&str; 8] = [
+    "org",
+    "team",
+    "team_member",
+    "project",
+    "user",
+    "key",
+    "agent",
+    "customer",
+];
 pub(super) const QUOTA_PERIODS: [&str; 3] = ["day", "month", "total"];
 pub(super) const QUOTA_LIMIT_MODES: [&str; 2] = ["soft", "hard"];
 pub(super) const QUOTA_OVERAGE_ACTIONS: [&str; 3] = ["reject", "alert", "downgrade"];
@@ -611,8 +619,9 @@ pub(super) enum Op {
     #[serde(rename = "key.set_expiry")]
     KeySetExpiry {
         id: String,
-        /// 到期时间：带时区的 RFC 3339 写法，存库时换算成协调世界时。
-        expires_at: String,
+        /// 到期时间：带时区的 RFC 3339 写法，存库时换算成协调世界时；缺省 / null 表示清掉到期时间。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_at: Option<String>,
     },
     /// 改一条全局设置（M5.2/M5.3）：当前只支持 usage.day_offset（UTC 或 ±HH:MM）。
     #[serde(rename = "setting.upsert")]

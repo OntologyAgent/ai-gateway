@@ -761,7 +761,7 @@ pub(super) fn validate_key(op: &Op) -> Vec<String> {
             if !valid_id(id) {
                 errors.push(format!("密钥 id 非法（只允许小写字母、数字、- _）：{id}"));
             }
-            if let Some(error) = expires_at_error(Some(expires_at.as_str())) {
+            if let Some(error) = expires_at_error(expires_at.as_deref()) {
                 errors.push(error);
             }
         }
@@ -1006,7 +1006,7 @@ pub(super) fn validate_quota(op: &Op) -> Vec<String> {
         } => {
             if !QUOTA_SCOPE_KINDS.contains(&scope_kind.as_str()) {
                 errors.push(format!(
-                    "scope_kind 非法：{scope_kind}（只能是 org / team / team_member / project / user / key）"
+                    "scope_kind 非法：{scope_kind}（只能是 org / team / team_member / project / user / key / agent / customer）"
                 ));
             }
             if scope_id.trim().is_empty()
@@ -1069,7 +1069,7 @@ pub(super) fn validate_quota(op: &Op) -> Vec<String> {
         } => {
             if !QUOTA_SCOPE_KINDS.contains(&scope_kind.as_str()) {
                 errors.push(format!(
-                    "scope_kind 非法：{scope_kind}（只能是 org / team / team_member / project / user / key）"
+                    "scope_kind 非法：{scope_kind}（只能是 org / team / team_member / project / user / key / agent / customer）"
                 ));
             }
             if scope_id.trim().is_empty() {

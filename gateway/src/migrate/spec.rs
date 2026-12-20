@@ -290,6 +290,20 @@ pub(crate) const REGISTRY: &[Migration] = &[
             Step::Sql("ALTER TABLE quota_policies_v9 RENAME TO quota_policies"),
         ],
     },
+    Migration {
+        version: 10,
+        name: "quota scopes for agent and customer budgets",
+        steps: &[
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS quota_policies_v10 (\n                   scope_kind TEXT NOT NULL CHECK(scope_kind IN ('org','team','team_member','project','user','key','agent','customer')),\n                   scope_id TEXT NOT NULL,\n                   period TEXT NOT NULL DEFAULT 'month' CHECK(period IN ('day','month','total')),\n                   max_amount_micros INTEGER,\n                   max_tokens INTEGER,\n                   max_requests INTEGER,\n                   rpm INTEGER,\n                   tpm INTEGER,\n                   concurrency INTEGER,\n                   limit_mode TEXT NOT NULL DEFAULT 'soft' CHECK(limit_mode IN ('soft','hard')),\n                   overage_action TEXT NOT NULL DEFAULT 'alert' CHECK(overage_action IN ('alert','reject','downgrade')),\n                   reason TEXT NOT NULL DEFAULT '',\n                   updated_by TEXT NOT NULL DEFAULT '',\n                   updated_at TEXT NOT NULL DEFAULT '',\n                   PRIMARY KEY (scope_kind, scope_id)\n                 )",
+            ),
+            Step::Sql(
+                "INSERT INTO quota_policies_v10 (scope_kind, scope_id, period, max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode, overage_action, reason, updated_by, updated_at) SELECT scope_kind, scope_id, period, max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode, overage_action, reason, updated_by, updated_at FROM quota_policies",
+            ),
+            Step::Sql("DROP TABLE quota_policies"),
+            Step::Sql("ALTER TABLE quota_policies_v10 RENAME TO quota_policies"),
+        ],
+    },
 ];
 
 // ─── 身份库：核心表 → 展示名 → 密钥归属列 → 密钥签发列 ──────────────────────

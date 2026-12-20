@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { MetricCard } from "@/components/app/MetricCard";
 import { IdentityTimeline } from "@/components/app/IdentityTimeline";
 import { EntityUsageTrend } from "@/components/app/EntityUsageTrend";
+import { EntityQuotaCard } from "@/components/app/EntityQuotaCard";
 import { StatusBadge } from "@/components/app/StatusBadge";
 import { TableState } from "@/components/app/TableState";
 import { AgentFormSheet } from "@/components/app/AgentFormSheet";
@@ -107,6 +108,11 @@ export function AgentDetail() {
       </div>
 
       <EntityUsageTrend kind="agent" id={agent.id} />
+      <EntityQuotaCard
+        scopes={[{ kind: "agent", id: agent.id, label: agentDisplayName(agent) }]}
+        canWrite={can("quota.write")}
+        onChanged={load}
+      />
 
       <div className="glass mt-4 overflow-hidden rounded-card">
         <div className="border-b border-border px-4.5 py-3 text-[length:var(--text-section-title)] font-medium">活动时间线</div>

@@ -874,6 +874,27 @@ async fn setting_expiry_on_an_existing_key_works_without_reload_and_is_validated
         }
     }
     assert_eq!(key_records(&keys.path).await.len(), 1, "被拒绝的改动不落库");
+
+    // 清掉到期时间（expires_at: null）：永不过期，密钥恢复可用
+    let clear = json!({
+        "change_id": "c_set_expiry_clear",
+        "actor": "admin",
+        "reason": "解除到期",
+        "ops": [{"op": "key.set_expiry", "id": id, "expires_at": null}],
+    });
+    let (code, report, stdout, stderr) = run_apply(&registry.path, &keys.path, &clear, false).await;
+    assert_eq!(code, 0, "stderr: {stderr}; {report}");
+    assert!(!stdout.contains(&secret));
+    assert!(
+        report["changes"][0]["after"].get("expires_at").is_none(),
+        "清掉后改后不再带到期时间"
+    );
+    assert!(key_records(&keys.path).await[0].expires_at.is_none());
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
+        .mount(&upstream)
+        .await;
+    assert_eq!(post_with(&gw, &secret).await.0, 200, "清掉到期后恢复可用");
 }
 
 /// 老库（没有 `expires_at` 列）用 `key.set_expiry`：被拒并指名缺的列。

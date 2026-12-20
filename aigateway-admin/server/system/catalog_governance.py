@@ -828,7 +828,7 @@ def validate_v12_ops(ops: list[Any], *, registry_db: str | None, keys_db: str | 
                     hierarchy = _check_quota_hierarchy(keys_conn, registry_conn, kind, scope_id, op)
                     if hierarchy:
                         return hierarchy
-            elif name in ("team.upsert", "project.upsert"):
+            elif name in ("team.upsert", "project.upsert", "org.upsert"):
                 models = op.get("models")
                 if models:
                     if not isinstance(models, list):

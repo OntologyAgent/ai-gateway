@@ -1,4 +1,4 @@
-use super::org_write_tests::{change, registry_pool};
+use super::org_write_tests::{audit_column, change, registry_pool};
 use super::*;
 
 async fn keys_pool(with_model_tables: bool) -> SqlitePool {
@@ -9,7 +9,7 @@ async fn keys_pool(with_model_tables: bool) -> SqlitePool {
         .expect("memory sqlite");
     let mut ddls = vec![
         "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL)",
-        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL)",
+        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT)",
         "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, login_name TEXT, display_name TEXT, enabled INTEGER NOT NULL, status TEXT NOT NULL)",
         "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id))",
     ];
@@ -617,4 +617,202 @@ async fn team_and_project_models_are_saved_preserved_and_cleared() {
         .await
         .unwrap();
     assert_eq!(raw.as_deref(), Some(r#"["g2"]"#));
+}
+
+#[tokio::test]
+async fn physical_delete_checks_references_and_keeps_audit_snapshot() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(true).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    seed_org(&keys, "org-a", "t1", true).await;
+    seed_user(&keys, "u-del", "t1").await;
+    let created_org = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_del_org",
+            vec![Op::OrgUpsert {
+                id: "org-del".into(),
+                tenant_id: "t1".into(),
+                kind: "internal".into(),
+                enabled: true,
+                name: None,
+                cost_center: None,
+                contact_name: None,
+                contact_email: None,
+                models: None,
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(created_org.ok, "{:?}", created_org.errors);
+
+    // 空组织可删；有团队引用被拒
+    let create_team = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_del_team_new",
+            vec![team("tm-del", Some("org-del"), None, true)],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(create_team.ok, "{:?}", create_team.errors);
+    let blocked = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_del_org_blocked",
+            vec![Op::OrgDelete {
+                id: "org-del".into(),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(!blocked.ok);
+    assert!(
+        blocked.errors.iter().any(|e| e.contains("团队")),
+        "{:?}",
+        blocked.errors
+    );
+
+    // 团队下有项目不能删；项目删掉后团队可删
+    let create_project = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_del_project",
+            vec![project("p-del", "tm-del", None, true)],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(create_project.ok, "{:?}", create_project.errors);
+    let blocked_team = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_del_team_blocked",
+            vec![Op::TeamDelete {
+                id: "tm-del".into(),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(!blocked_team.ok);
+    assert!(
+        blocked_team.errors.iter().any(|e| e.contains("项目")),
+        "{:?}",
+        blocked_team.errors
+    );
+    let deleted_project = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_del_project_ok",
+            vec![Op::ProjectDelete { id: "p-del".into() }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(deleted_project.ok, "{:?}", deleted_project.errors);
+    assert!(project_row(&keys, "p-del").await.is_none());
+    let deleted_team = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_del_team_ok",
+            vec![Op::TeamDelete {
+                id: "tm-del".into(),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(deleted_team.ok, "{:?}", deleted_team.errors);
+    assert!(team_row(&keys, "tm-del").await.is_none());
+    let deleted_org = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_del_org_ok",
+            vec![Op::OrgDelete {
+                id: "org-del".into(),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(deleted_org.ok, "{:?}", deleted_org.errors);
+    assert!(audit_column(&registry, "c_del_org_ok", "changes_json")
+        .await
+        .contains("org-del"));
+
+    // 用户有成员关系不能删；清掉后可删
+    let add_member = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_del_user_member",
+            vec![Op::OrgMemberUpsert {
+                user_id: "u-del".into(),
+                organization_id: "org-a".into(),
+                user_role: "org_member".into(),
+                enabled: true,
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(add_member.ok, "{:?}", add_member.errors);
+    let blocked_user = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_del_user_blocked",
+            vec![Op::UserDelete { id: "u-del".into() }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(!blocked_user.ok);
+    let remove_member = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_del_user_member_rm",
+            vec![Op::OrgMemberRemove {
+                user_id: "u-del".into(),
+                organization_id: "org-a".into(),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(remove_member.ok, "{:?}", remove_member.errors);
+    let deleted_user = apply_keys(
+        &registry,
+        &keys,
+        &change("c_del_user_ok", vec![Op::UserDelete { id: "u-del".into() }]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(deleted_user.ok, "{:?}", deleted_user.errors);
+    assert!(existing_user(&keys, "u-del").await.unwrap().is_none());
 }

@@ -78,6 +78,9 @@ pub(super) const ORG_DISPLAY_UPDATE_SQL: &str = "UPDATE organizations SET name =
 pub(super) const ORG_COST_CENTER_UPDATE_SQL: &str =
     "UPDATE organizations SET cost_center = ?2 WHERE id = ?1";
 pub(super) const ORG_DISABLE_SQL: &str = "UPDATE organizations SET enabled = 0 WHERE id = ?1";
+pub(super) const ORG_DELETE_SQL: &str = "DELETE FROM organizations WHERE id = ?1";
+pub(super) const ORG_MODELS_COLUMN: &str = "models";
+pub(super) const ORG_MODELS_UPDATE_SQL: &str = "UPDATE organizations SET models = ?2 WHERE id = ?1";
 /// 组织类型只有这两种。建好后不可修改——改它等于换主体性质。
 pub(super) const ORG_KINDS: [&str; 2] = ["internal", "external"];
 /// 展示名最长多少个字。
@@ -102,6 +105,7 @@ pub(super) const USER_DISABLE_SQL: &str =
     "UPDATE users SET enabled = 0, status = 'disabled' WHERE id = ?1";
 pub(super) const USER_ENABLE_SQL: &str =
     "UPDATE users SET enabled = 1, status = 'active' WHERE id = ?1";
+pub(super) const USER_DELETE_SQL: &str = "DELETE FROM users WHERE id = ?1";
 
 /// 组织成员关系（keys v7 `organization_memberships`）。
 pub(super) const ORG_MEMBERSHIP_COLUMNS: [&str; 4] =
@@ -127,6 +131,7 @@ pub(super) const TEAM_SELECT_SQL: &str = "SELECT * FROM teams WHERE id = ?1";
 pub(super) const TEAM_UPSERT_SQL_MODELS: &str = "INSERT INTO teams (id, tenant_id, organization_id, name, team_alias, description, enabled, models) VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(id) DO UPDATE SET organization_id=excluded.organization_id, name=excluded.name, team_alias=excluded.team_alias, description=excluded.description, enabled=excluded.enabled, models=CASE WHEN excluded.models IS NOT NULL THEN excluded.models ELSE teams.models END WHERE teams.tenant_id = excluded.tenant_id";
 pub(super) const TEAM_DISABLE_SQL: &str = "UPDATE teams SET enabled = 0 WHERE id = ?1";
 pub(super) const TEAM_ENABLE_SQL: &str = "UPDATE teams SET enabled = 1 WHERE id = ?1";
+pub(super) const TEAM_DELETE_SQL: &str = "DELETE FROM teams WHERE id = ?1";
 
 /// 团队成员关系（keys v7 `team_memberships`）。
 pub(super) const TEAM_MEMBERSHIP_COLUMNS: [&str; 4] = ["team_id", "user_id", "role", "enabled"];
@@ -163,6 +168,7 @@ pub(super) const PROJECT_MODELS_COLUMN: &str = "models";
 pub(super) const PROJECT_SELECT_SQL: &str = "SELECT * FROM projects WHERE id = ?1";
 pub(super) const PROJECT_UPSERT_SQL_MODELS: &str = "INSERT INTO projects (id, tenant_id, team_id, project_alias, name, description, enabled, models) VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(id) DO UPDATE SET team_id=excluded.team_id, project_alias=excluded.project_alias, name=excluded.name, description=excluded.description, enabled=excluded.enabled, models=CASE WHEN excluded.models IS NOT NULL THEN excluded.models ELSE projects.models END WHERE projects.tenant_id = excluded.tenant_id";
 pub(super) const PROJECT_DISABLE_SQL: &str = "UPDATE projects SET enabled = 0 WHERE id = ?1";
+pub(super) const PROJECT_DELETE_SQL: &str = "DELETE FROM projects WHERE id = ?1";
 
 /// 归属字典（M1.4）：项目 / 应用 / 工具三类共表，kind + id 为主键。放身份库，供密钥默认归属引用。
 pub(super) const DICTIONARY_KINDS: [&str; 2] = ["application", "tool"];
@@ -197,6 +203,9 @@ pub(super) const KEY_TOOL_COLUMN: &str = "default_tool_id";
 pub(super) const KEY_ALLOWED_MODELS_COLUMN: &str = "allowed_models";
 /// 密钥封禁列（keys v10）：block/unblock 改写它；老库缺列时被拒并提示迁移。
 pub(super) const KEY_BLOCKED_COLUMN: &str = "blocked";
+/// 密钥别名列（keys v13）：给人看的短标签；老库缺列时被拒并提示迁移。
+pub(super) const KEY_ALIAS_COLUMN: &str = "key_alias";
+pub(super) const KEY_SET_ALIAS_SQL: &str = "UPDATE virtual_keys SET key_alias = ?1 WHERE id = ?2";
 pub(super) const KEY_BLOCK_SQL: &str = "UPDATE virtual_keys SET blocked = 1 WHERE id = ?1";
 pub(super) const KEY_UNBLOCK_SQL: &str = "UPDATE virtual_keys SET blocked = 0 WHERE id = ?1";
 pub(super) const KEY_DELETE_SQL: &str = "DELETE FROM virtual_keys WHERE id = ?1";
@@ -373,9 +382,15 @@ pub(super) enum Op {
         /// 组织联系人邮箱（M1.6）。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         contact_email: Option<String>,
+        /// 组织可用模型上限（organizations.models）；不传保留原值，空数组清空（不限）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        models: Option<Vec<String>>,
     },
     #[serde(rename = "org.disable")]
     OrgDisable { id: String },
+    /// 物理删除组织（仅当没有团队成员、成员关系与密钥引用时允许）；审计保留改前快照。
+    #[serde(rename = "org.delete")]
+    OrgDelete { id: String },
     /// 新建或修改内部用户（keys v7 users）。撞上已有编号按修改处理：可改登录名、展示名、启用与状态；
     /// 类型与租户建好后不可修改。
     #[serde(rename = "user.upsert")]
@@ -397,6 +412,9 @@ pub(super) enum Op {
     UserDisable { id: String },
     #[serde(rename = "user.enable")]
     UserEnable { id: String },
+    /// 物理删除用户（仅当没有成员关系与密钥引用时允许）；审计保留改前快照。
+    #[serde(rename = "user.delete")]
+    UserDelete { id: String },
     /// 手工把同一个人在两个不同 id 下的用户记录合并（source 并入 target，随后删除 source）：
     /// 密钥归属、组织成员、团队成员全部改挂 target；成员关系冲突时管理员角色优先、启用优先。
     #[serde(rename = "user.merge")]
@@ -442,6 +460,9 @@ pub(super) enum Op {
     TeamDisable { id: String },
     #[serde(rename = "team.enable")]
     TeamEnable { id: String },
+    /// 物理删除团队（仅当没有项目与密钥引用时允许，团队成员关系一并清掉）；审计保留改前快照。
+    #[serde(rename = "team.delete")]
+    TeamDelete { id: String },
     /// 团队成员关系：admin = team_admin / user = team_member。
     #[serde(rename = "team.member.upsert")]
     TeamMemberUpsert {
@@ -474,6 +495,9 @@ pub(super) enum Op {
     },
     #[serde(rename = "project.disable")]
     ProjectDisable { id: String },
+    /// 物理删除项目（仅当没有密钥引用时允许）；审计保留改前快照。
+    #[serde(rename = "project.delete")]
+    ProjectDelete { id: String },
     /// 新建或修改 Agent（keys v7 agents，M16.16）。撞上已有编号按修改处理：可改名称、启用与隔离开关；
     /// 租户建好后不可修改。agent.kill_switch 为 true 时即使密钥本身有效也拒绝认证。
     #[serde(rename = "agent.upsert")]
@@ -540,6 +564,9 @@ pub(super) enum Op {
         /// 密钥可用模型（M4.7）：模型组名单；不传 = 不限。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         allowed_models: Option<Vec<String>>,
+        /// 密钥别名（keys v13）：给人看的短标签。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_alias: Option<String>,
     },
     /// 改写密钥可用模型（M4.7）：空数组 = 不限；立即生效，不需要重载。
     #[serde(rename = "key.set_allowed_models")]
@@ -553,6 +580,13 @@ pub(super) enum Op {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
+    },
+    /// 改写密钥别名（keys v13）：置空清空。
+    #[serde(rename = "key.set_alias")]
+    KeySetAlias {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_alias: Option<String>,
     },
     /// 临时封禁密钥：认证失败但保留行，可解封（区别于不可逆的吊销）。
     #[serde(rename = "key.block")]
@@ -740,6 +774,9 @@ pub(super) struct OrgRow {
     pub(super) contact_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) contact_email: Option<String>,
+    /// 组织模型上限（organizations.models 解析后的 JSON 数组）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) models: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -866,6 +903,8 @@ pub(super) struct KeyRow {
     /// 是否封禁（keys v10）：缺列为 None，不出现。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) blocked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) key_alias: Option<String>,
     /// keys v7 新归属（库缺列时恒为 None）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) user_id: Option<String>,
@@ -1016,19 +1055,23 @@ pub(super) fn is_principal_op(op: &Op) -> bool {
         op,
         Op::OrgUpsert { .. }
             | Op::OrgDisable { .. }
+            | Op::OrgDelete { .. }
             | Op::UserUpsert { .. }
             | Op::UserDisable { .. }
             | Op::UserEnable { .. }
+            | Op::UserDelete { .. }
             | Op::UserMerge { .. }
             | Op::OrgMemberUpsert { .. }
             | Op::OrgMemberRemove { .. }
             | Op::TeamUpsert { .. }
             | Op::TeamDisable { .. }
             | Op::TeamEnable { .. }
+            | Op::TeamDelete { .. }
             | Op::TeamMemberUpsert { .. }
             | Op::TeamMemberRemove { .. }
             | Op::ProjectUpsert { .. }
             | Op::ProjectDisable { .. }
+            | Op::ProjectDelete { .. }
             | Op::AgentUpsert { .. }
             | Op::AgentDisable { .. }
             | Op::AgentEnable { .. }
@@ -1046,6 +1089,7 @@ pub(super) fn is_key_op(op: &Op) -> bool {
             | Op::KeySetExpiry { .. }
             | Op::KeySetAllowedModels { .. }
             | Op::KeySetNote { .. }
+            | Op::KeySetAlias { .. }
             | Op::KeyBlock { .. }
             | Op::KeyUnblock { .. }
             | Op::KeyDelete { .. }

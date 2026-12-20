@@ -217,6 +217,10 @@ impl SqliteKeyStore {
             .fetch_optional(&self.pool)
             .await
             .is_ok();
+        columns.org_models = sqlx::query("SELECT models FROM organizations LIMIT 0")
+            .fetch_optional(&self.pool)
+            .await
+            .is_ok();
         self.optional_columns = columns;
     }
 
@@ -365,7 +369,12 @@ async fn load_lite_rows(
         .or_else(|| team.as_ref().and_then(|t| t.organization_id.clone()));
     let organization = match effective_org.as_deref() {
         Some(id) => {
-            sqlx::query("SELECT id, tenant_id, kind, enabled FROM organizations WHERE id = ?1")
+            let sql = if columns.org_models {
+                "SELECT id, tenant_id, kind, enabled, models FROM organizations WHERE id = ?1"
+            } else {
+                "SELECT id, tenant_id, kind, enabled, NULL AS models FROM organizations WHERE id = ?1"
+            };
+            sqlx::query(sql)
                 .bind(id)
                 .fetch_optional(pool)
                 .await
@@ -376,6 +385,7 @@ async fn load_lite_rows(
                         tenant_id: required(text(&row, "tenant_id")?)?,
                         kind: required(text(&row, "kind")?)?,
                         enabled: required(flag(&row, "enabled")?)?,
+                        models: optional_text(&row, "models")?,
                     })
                 })
                 .transpose()?
@@ -642,6 +652,7 @@ mod tests {
                 blocked: true,
                 team_models: false,
                 project_models: false,
+                org_models: false,
             }
         );
         let key = rows.key.expect("key row");
@@ -721,6 +732,7 @@ mod tests {
             blocked: true,
             team_models: false,
             project_models: false,
+            org_models: false,
         });
         assert!(modern.contains("k.expires_at AS k_expires_at"), "{modern}");
         assert!(modern.contains("k.user_id AS k_own_user"), "{modern}");

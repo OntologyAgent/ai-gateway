@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { MetricCard } from "@/components/app/MetricCard";
 import { IdentityTimeline } from "@/components/app/IdentityTimeline";
@@ -16,10 +16,11 @@ import { fetchProjectDetail, type ProjectDetailPayload } from "@/lib/identity";
 import { fetchGatewaySchema } from "@/lib/gateway";
 import { useCan } from "@/lib/permissions";
 
-type Pending = { title: string; ops: Record<string, unknown>[]; issuing?: boolean; label?: string };
+type Pending = { title: string; ops: Record<string, unknown>[]; issuing?: boolean; label?: string; deleting?: boolean };
 
 export function ProjectDetail() {
   const { id = "" } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const can = useCan();
   const canWrite = can("project.write");
   const canKeyWrite = can("key.write");
@@ -88,6 +89,7 @@ export function ProjectDetail() {
             ) : null}
             <Button variant="outline" className="h-8.5" onClick={() => setFormOpen(true)}>编辑项目</Button>
             <Button variant="ghost" className="h-8.5 text-warn" onClick={toggle}>{project.enabled ? "停用" : "启用"}</Button>
+            <Button variant="ghost" className="h-8.5 text-warn" onClick={() => setPending({ title: "删除项目 " + project.id, ops: [{ op: "project.delete", id: project.id }], deleting: true })}>删除</Button>
           </div>
         ) : null}
       </div>
@@ -168,7 +170,7 @@ export function ProjectDetail() {
         onOpenChange={(open) => { if (!open) setPending(null); }}
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
-        onApplied={load}
+        onApplied={pending?.deleting ? () => { setPending(null); navigate("/projects"); } : load}
         onSecret={pending?.issuing ? (secret) => setIssued({ secret, label: pending.label ?? "" }) : undefined}
       />
       <OneTimeKeyCard issued={issued} onClose={() => setIssued(null)} />

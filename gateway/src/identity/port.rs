@@ -92,6 +92,8 @@ pub(crate) struct OrganizationRow {
     pub tenant_id: String,
     pub kind: String,
     pub enabled: bool,
+    /// organizations.models 原始列值；None = 不限制模型。
+    pub models: Option<String>,
 }
 
 /// 一次逻辑读的结果：key 可缺（表示库里没有这把 key），其余是归属关联行。

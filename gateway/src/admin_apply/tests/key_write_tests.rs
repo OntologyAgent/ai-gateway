@@ -12,6 +12,7 @@ const ALL_KEY_COLUMNS: &[&str] = &[
     "note",
     "allowed_models",
     "blocked",
+    "key_alias",
 ];
 /// 明文的固定开头：这组测试的主体都在租户 t1。
 const PLAIN_HEAD: &str = "agw-t1-";
@@ -87,6 +88,7 @@ fn create_in(subject_id: &str, org_id: &str) -> Op {
         expires_at: None,
         note: None,
         allowed_models: None,
+        key_alias: None,
     }
 }
 
@@ -164,6 +166,7 @@ async fn issuing_lands_the_row_and_hands_out_the_plaintext_once() {
             note: true,
             allowed_models: true,
             blocked: true,
+            key_alias: true,
             user: true,
             organization: true,
             team: true,
@@ -198,6 +201,7 @@ async fn issuing_lands_the_row_and_hands_out_the_plaintext_once() {
                 expires_at: Some("2999-12-31T23:59:59+08:00".into()),
                 note: Some("支付服务".into()),
                 allowed_models: None,
+                key_alias: None,
             }],
         ),
         display,
@@ -326,6 +330,7 @@ fn key_values_are_shape_checked() {
                 expires_at: expires.map(Into::into),
                 note: note.map(Into::into),
                 allowed_models: None,
+                key_alias: None,
             }
         };
     let errors = |op: &Op| validate_key(op).join("；");
@@ -359,6 +364,7 @@ fn key_values_are_shape_checked() {
         expires_at: None,
         note: None,
         allowed_models: None,
+        key_alias: None,
     };
     assert!(errors(&legacy_only).contains("密钥必须至少给"));
     let bad_user = Op::KeyCreate {
@@ -374,6 +380,7 @@ fn key_values_are_shape_checked() {
         expires_at: None,
         note: None,
         allowed_models: None,
+        key_alias: None,
     };
     assert!(errors(&bad_user).contains("user_id 非法"));
     assert!(errors(&with(Some("VK 1"), None, None, None)).contains("密钥 id 非法"));
@@ -394,6 +401,7 @@ fn key_values_are_shape_checked() {
         expires_at: None,
         note: None,
         allowed_models: None,
+        key_alias: None,
     };
     assert!(errors(&with_application).contains("application_id 非法"));
     let with_tool = Op::KeyCreate {
@@ -409,6 +417,7 @@ fn key_values_are_shape_checked() {
         expires_at: None,
         note: None,
         allowed_models: None,
+        key_alias: None,
     };
     assert!(errors(&with_tool).contains("tool_id 非法"));
     let too_long_note = "长".repeat(MAX_NOTE_CHARS + 1);
@@ -527,6 +536,7 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
         expires_at: Some("2999-01-01T00:00:00Z".into()),
         note: None,
         allowed_models: None,
+        key_alias: None,
     };
     let doc = change("c_key_18", vec![with_expiry.clone()]);
     let (preview, _) = plan_keys(&keys, &doc, display, false).await.unwrap();
@@ -563,6 +573,7 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
         expires_at: None,
         note: Some("备注".into()),
         allowed_models: None,
+        key_alias: None,
     };
     let issued = apply_keys(
         &registry,
@@ -612,6 +623,7 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
         expires_at: None,
         note: None,
         allowed_models: None,
+        key_alias: None,
     };
     let report = apply_keys(
         &registry,
@@ -656,6 +668,7 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
             expires_at: None,
             note: None,
             allowed_models: None,
+            key_alias: None,
         };
         let report = apply_keys(&registry, &keys, &change(change_id, vec![op]), display)
             .await
@@ -885,6 +898,7 @@ async fn a_racing_duplicate_issuance_settles_as_a_replay_instead_of_a_rejection(
         expires_at: None,
         note: None,
         allowed_models: None,
+        key_alias: None,
         sealed: Some(SealedKey::issue("t1")),
     };
     match write_keys(&keys, &doc, display, &[Some(late)]).await {
@@ -1083,6 +1097,7 @@ async fn the_preview_generates_no_plaintext() {
             expires_at: Some("2999-01-01T00:00:00Z".into()),
             note: Some("备注".into()),
             allowed_models: None,
+            key_alias: None,
         }],
     );
     let (preview, drafts) = plan_keys(&keys, &doc, display, false).await.unwrap();
@@ -1209,6 +1224,7 @@ async fn the_transaction_rechecks_the_subject_the_tenant_and_the_key_id() {
         expires_at: None,
         note: None,
         allowed_models: None,
+        key_alias: None,
         sealed: Some(SealedKey::issue(tenant)),
     };
     let op = create_in("u-tx", "org-tx");
@@ -1404,6 +1420,7 @@ fn every_written_key_column_is_declared_and_reads_never_touch_the_hash() {
         note: true,
         allowed_models: true,
         blocked: true,
+        key_alias: true,
         user: false,
         organization: false,
         team: false,

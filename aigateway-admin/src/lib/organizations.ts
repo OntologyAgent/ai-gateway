@@ -13,6 +13,8 @@ export type Organization = {
   /** 组织联系人（M1.6）。身份库没有这两列时接口不带这些键。 */
   contact_name?: string | null;
   contact_email?: string | null;
+  /** 组织可用模型上限（organizations.models）；缺列时接口不带这个键。 */
+  models?: string[] | null;
   /** 名下主体数。 */
   subject_count: number;
   /** 经主体挂在该组织下的密钥数。 */

@@ -75,6 +75,7 @@ fn key_op(
         expires_at: None,
         note: None,
         allowed_models: None,
+        key_alias: None,
     }
 }
 

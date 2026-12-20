@@ -592,6 +592,7 @@ try {
     await page.getByText("基本信息").first().waitFor({ timeout: 15000 });
     await page.getByRole("button", { name: "编辑密钥" }).click();
     await page.locator("#key-edit-note").fill("详情页备注");
+    await page.locator("#key-edit-alias").fill("详情页别名");
     await page.locator("#key-edit-models").fill(MODEL);
     await page.getByRole("button", { name: "预览变更" }).click();
     await confirmDialog(page);
@@ -599,6 +600,7 @@ try {
     const detailAfter = await getJson(page, "/api/keys/" + uiKey.id);
     out.keyDetailEdit = {
       note: detailAfter.key?.note,
+      alias: detailAfter.key?.key_alias,
       models: detailAfter.key?.allowed_models,
       hasTimeline: Array.isArray(detailAfter.timeline),
       bodyHasNote: await page.evaluate(() => document.body.innerText.includes("详情页备注")),
@@ -844,6 +846,7 @@ const checks = {
     out.keyBlocked?.unblockedChat === 200,
   keyDetailEditSaved:
     out.keyDetailEdit?.note === "详情页备注" &&
+    out.keyDetailEdit?.alias === "详情页别名" &&
     same(out.keyDetailEdit?.models, [MODEL]) &&
     out.keyDetailEdit?.hasTimeline === true &&
     out.keyDetailEdit?.bodyHasNote === true,

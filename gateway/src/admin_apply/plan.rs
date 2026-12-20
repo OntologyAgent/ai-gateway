@@ -154,6 +154,7 @@ pub(super) async fn plan_with(
                 cost_center,
                 contact_name,
                 contact_email,
+                models,
             } => {
                 let before = existing_org(pool, id, display).await?;
                 // 撞上已有编号按修改处理，但类型与租户必须和库里一致
@@ -185,6 +186,10 @@ pub(super) async fn plan_with(
                         cost_center: cost_center.clone(),
                         contact_name: contact_name.clone(),
                         contact_email: contact_email.clone(),
+                        models: models
+                            .as_ref()
+                            .map(|list| serde_json::json!(list))
+                            .or_else(|| before.as_ref().and_then(|row| row.models.clone())),
                     }),
                 });
             }
@@ -195,6 +200,19 @@ pub(super) async fn plan_with(
                 }
                 report.changes.push(Change {
                     op: "org.disable".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: None,
+                });
+            }
+            Op::OrgDelete { id } => {
+                let before = existing_org(pool, id, display).await?;
+                if before.is_none() {
+                    report.errors.push(format!("组织不存在：{id}"));
+                }
+                report.changes.push(Change {
+                    op: "org.delete".into(),
                     id: id.clone(),
                     secret: None,
                     before: before.as_ref().and_then(to_value),
@@ -287,6 +305,19 @@ pub(super) async fn plan_with(
                     secret: None,
                     before: before.as_ref().and_then(to_value),
                     after: after.as_ref().and_then(to_value),
+                });
+            }
+            Op::UserDelete { id } => {
+                let before = existing_user(pool, id).await?;
+                if before.is_none() {
+                    report.errors.push(format!("用户不存在：{id}"));
+                }
+                report.changes.push(Change {
+                    op: "user.delete".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: None,
                 });
             }
             Op::UserMerge {
@@ -571,6 +602,19 @@ pub(super) async fn plan_with(
                     after: after.as_ref().and_then(to_value),
                 });
             }
+            Op::TeamDelete { id } => {
+                let before = existing_team(pool, id).await?;
+                if before.is_none() {
+                    report.errors.push(format!("团队不存在：{id}"));
+                }
+                report.changes.push(Change {
+                    op: "team.delete".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: None,
+                });
+            }
             Op::TeamMemberUpsert {
                 team_id,
                 user_id,
@@ -757,6 +801,19 @@ pub(super) async fn plan_with(
                     after: after.as_ref().and_then(to_value),
                 });
             }
+            Op::ProjectDelete { id } => {
+                let before = existing_project(pool, id).await?;
+                if before.is_none() {
+                    report.errors.push(format!("项目不存在：{id}"));
+                }
+                report.changes.push(Change {
+                    op: "project.delete".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: None,
+                });
+            }
             Op::AgentUpsert {
                 id,
                 tenant_id,
@@ -885,6 +942,7 @@ pub(super) async fn plan_with(
                 expires_at,
                 note,
                 allowed_models,
+                key_alias,
             } => {
                 // 编号：自带就用自带的，否则从变更号推——同一份变更重试时推出来的编号相同
                 let key_id = key_create_id(id.as_deref(), &doc.change_id, index);
@@ -906,6 +964,7 @@ pub(super) async fn plan_with(
                         .and_then(crate::time::unix_from_rfc3339)
                         .map(|secs| crate::time::rfc3339_from_unix(secs.max(0) as u64)),
                     note: note.clone(),
+                    key_alias: key_alias.clone(),
                     allowed_models: allowed_models.clone(),
                     sealed: None,
                 };
@@ -1122,6 +1181,23 @@ pub(super) async fn plan_with(
                     secret: None,
                     before: before.as_ref().and_then(to_value),
                     after: None,
+                });
+            }
+            Op::KeySetAlias { id, key_alias } => {
+                let before = existing_key(pool, id.as_str(), display.key).await?;
+                if before.is_none() {
+                    report.errors.push(format!("密钥不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.key_alias = key_alias.clone().filter(|value| !value.trim().is_empty());
+                    row
+                });
+                report.changes.push(Change {
+                    op: "key.set_alias".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
                 });
             }
             Op::KeySetNote { id, note } => {

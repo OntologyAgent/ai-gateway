@@ -129,6 +129,7 @@ pub(super) async fn apply_op(
             cost_center,
             contact_name,
             contact_email,
+            models,
         } => {
             let done = sqlx::query(ORG_UPSERT_SQL)
                 .bind(id)
@@ -158,6 +159,15 @@ pub(super) async fn apply_op(
                     .execute(&mut *conn)
                     .await?;
             }
+            if display.org_models {
+                if let Some(list) = models {
+                    sqlx::query(ORG_MODELS_UPDATE_SQL)
+                        .bind(id)
+                        .bind(Some(json_text(list)))
+                        .execute(&mut *conn)
+                        .await?;
+                }
+            }
             if display.org_contact {
                 sqlx::query(ORG_CONTACT_UPDATE_SQL)
                     .bind(id)
@@ -169,6 +179,32 @@ pub(super) async fn apply_op(
         }
         Op::OrgDisable { id } => {
             sqlx::query(ORG_DISABLE_SQL)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::OrgDelete { id } => {
+            let exists = sqlx::query("SELECT 1 FROM organizations WHERE id = ?1")
+                .bind(id)
+                .fetch_optional(&mut *conn)
+                .await?;
+            if exists.is_none() {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}组织不存在：{id}"
+                )));
+            }
+            for (table, column, label) in [
+                ("organization_memberships", "organization_id", "成员关系"),
+                ("teams", "organization_id", "团队"),
+                ("virtual_keys", "organization_id", "密钥"),
+            ] {
+                if count_refs(&mut *conn, table, column, id).await? > 0 {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "{REJECTED_PREFIX}组织下还有{label}引用，先清理再删除：{id}"
+                    )));
+                }
+            }
+            sqlx::query(ORG_DELETE_SQL)
                 .bind(id)
                 .execute(&mut *conn)
                 .await?;
@@ -236,6 +272,28 @@ pub(super) async fn apply_op(
                 )));
             }
             sqlx::query(USER_ENABLE_SQL)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::UserDelete { id } => {
+            if existing_user(&mut *conn, id).await?.is_none() {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}用户不存在：{id}"
+                )));
+            }
+            for (table, column, label) in [
+                ("virtual_keys", "user_id", "密钥"),
+                ("organization_memberships", "user_id", "组织成员关系"),
+                ("team_memberships", "user_id", "团队成员关系"),
+            ] {
+                if count_refs(&mut *conn, table, column, id).await? > 0 {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "{REJECTED_PREFIX}用户还有{label}引用，先清理再删除：{id}"
+                    )));
+                }
+            }
+            sqlx::query(USER_DELETE_SQL)
                 .bind(id)
                 .execute(&mut *conn)
                 .await?;
@@ -554,6 +612,31 @@ pub(super) async fn apply_op(
                 .execute(&mut *conn)
                 .await?;
         }
+        Op::TeamDelete { id } => {
+            if existing_team(&mut *conn, id).await?.is_none() {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}团队不存在：{id}"
+                )));
+            }
+            for (table, column, label) in [
+                ("projects", "team_id", "项目"),
+                ("virtual_keys", "team_id", "密钥"),
+            ] {
+                if count_refs(&mut *conn, table, column, id).await? > 0 {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "{REJECTED_PREFIX}团队下还有{label}引用，先清理再删除：{id}"
+                    )));
+                }
+            }
+            sqlx::query("DELETE FROM team_memberships WHERE team_id = ?1")
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+            sqlx::query(TEAM_DELETE_SQL)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
         Op::TeamMemberUpsert {
             team_id,
             user_id,
@@ -722,6 +805,22 @@ pub(super) async fn apply_op(
                 )));
             }
             sqlx::query(PROJECT_DISABLE_SQL)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::ProjectDelete { id } => {
+            if existing_project(&mut *conn, id).await?.is_none() {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}项目不存在：{id}"
+                )));
+            }
+            if count_refs(&mut *conn, "virtual_keys", "project_id", id).await? > 0 {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}项目下还有密钥引用，先清理再删除：{id}"
+                )));
+            }
+            sqlx::query(PROJECT_DELETE_SQL)
                 .bind(id)
                 .execute(&mut *conn)
                 .await?;
@@ -1004,6 +1103,25 @@ pub(super) async fn apply_op(
                 )));
             }
             sqlx::query(KEY_DELETE_SQL)
+                .bind(id.as_str())
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::KeySetAlias { id, key_alias } => {
+            if existing_key(&mut *conn, id.as_str(), display.key)
+                .await?
+                .is_none()
+            {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}密钥不存在：{id}"
+                )));
+            }
+            let value = key_alias
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            sqlx::query(KEY_SET_ALIAS_SQL)
+                .bind(value)
                 .bind(id.as_str())
                 .execute(&mut *conn)
                 .await?;

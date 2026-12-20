@@ -137,7 +137,7 @@ async fn legacy_stores_are_completed_in_one_run() {
     };
     assert_eq!(version_of("registry")["before_version"], json!(0));
     assert_eq!(version_of("registry")["after_version"], json!(11));
-    assert_eq!(version_of("keys")["after_version"], json!(11));
+    assert_eq!(version_of("keys")["after_version"], json!(13));
     assert_eq!(version_of("usage")["after_version"], json!(6));
     for store in stores {
         assert_eq!(store["ok"], json!(true), "{store}");
@@ -221,7 +221,7 @@ async fn plan_writes_nothing_and_a_second_run_is_a_noop() {
     assert_eq!(report["mode"], json!("plan"));
     assert_eq!(
         report["stores"][1]["pending"].as_array().map(|a| a.len()),
-        Some(11)
+        Some(13)
     );
     assert!(report["stores"][1]["applied"]
         .as_array()

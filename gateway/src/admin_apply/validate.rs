@@ -218,6 +218,7 @@ pub(super) fn validate_org(op: &Op) -> Vec<String> {
         cost_center,
         contact_name,
         contact_email,
+        models,
         ..
     } = op
     else {
@@ -259,6 +260,9 @@ pub(super) fn validate_org(op: &Op) -> Vec<String> {
         if let Some(error) = contact_email_error(value) {
             errors.push(error);
         }
+    }
+    if let Some(list) = models {
+        errors.extend(validate_list("models", list, valid_model_name));
     }
     errors
 }
@@ -674,6 +678,7 @@ pub(super) fn validate_key(op: &Op) -> Vec<String> {
             expires_at,
             note,
             allowed_models,
+            key_alias,
         } => {
             let has_new_owner =
                 user_id.is_some() || team_id.is_some() || agent_id.is_some() || *service_account;
@@ -719,6 +724,9 @@ pub(super) fn validate_key(op: &Op) -> Vec<String> {
             if let Some(error) = note_error(note.as_deref()) {
                 errors.push(error);
             }
+            if let Some(error) = alias_error(key_alias.as_deref()) {
+                errors.push(error);
+            }
             if let Some(error) = expires_at_error(expires_at.as_deref()) {
                 errors.push(error);
             }
@@ -752,6 +760,14 @@ pub(super) fn validate_key(op: &Op) -> Vec<String> {
                 errors.push(error);
             }
         }
+        Op::KeySetAlias { id, key_alias } => {
+            if !valid_id(id) {
+                errors.push(format!("密钥 id 非法（只允许小写字母、数字、- _）：{id}"));
+            }
+            if let Some(error) = alias_error(key_alias.as_deref()) {
+                errors.push(error);
+            }
+        }
         Op::KeyBlock { id } | Op::KeyUnblock { id } | Op::KeyDelete { id } => {
             if !valid_id(id) {
                 errors.push(format!("密钥 id 非法（只允许小写字母、数字、- _）：{id}"));
@@ -760,6 +776,18 @@ pub(super) fn validate_key(op: &Op) -> Vec<String> {
         _ => {}
     }
     errors
+}
+
+/// 密钥别名的形状：最长 128 字、不含控制字符。
+pub(super) fn alias_error(alias: Option<&str>) -> Option<String> {
+    let alias = alias?;
+    if alias.chars().count() > 128 {
+        Some("密钥别名最长 128 字".into())
+    } else if alias.chars().any(char::is_control) {
+        Some("密钥别名里不能有控制字符".into())
+    } else {
+        None
+    }
 }
 
 /// 备注的形状：最长 256 字、不含控制字符。
@@ -1108,7 +1136,10 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
     }
     if matches!(
         op,
-        Op::UserUpsert { .. } | Op::UserDisable { .. } | Op::UserEnable { .. }
+        Op::UserUpsert { .. }
+            | Op::UserDisable { .. }
+            | Op::UserEnable { .. }
+            | Op::UserDelete { .. }
     ) && !display.users
     {
         errors.push(
@@ -1143,7 +1174,10 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
     }
     if matches!(
         op,
-        Op::TeamUpsert { .. } | Op::TeamDisable { .. } | Op::TeamEnable { .. }
+        Op::TeamUpsert { .. }
+            | Op::TeamDisable { .. }
+            | Op::TeamEnable { .. }
+            | Op::TeamDelete { .. }
     ) && !display.teams
     {
         errors.push(
@@ -1175,7 +1209,11 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
             "身份库缺少团队成员表或列不全（需要 team_memberships：team_id / user_id / role / enabled），先运行 admin migrate --keys <path> 补齐".into(),
         );
     }
-    if matches!(op, Op::ProjectUpsert { .. } | Op::ProjectDisable { .. }) && !display.projects {
+    if matches!(
+        op,
+        Op::ProjectUpsert { .. } | Op::ProjectDisable { .. } | Op::ProjectDelete { .. }
+    ) && !display.projects
+    {
         errors.push(
             "身份库缺少项目表或列不全（需要 projects：id / tenant_id / team_id / project_alias / name / description / enabled），先运行 admin migrate --keys <path> 补齐".into(),
         );
@@ -1188,6 +1226,14 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
         errors.push(
             "身份库缺少 Agent 表或列不全（需要 agents：id / tenant_id / name / enabled / kill_switch），先运行 admin migrate --keys <path> 补齐".into(),
         );
+    }
+    if let Op::OrgUpsert {
+        models: Some(_), ..
+    } = op
+    {
+        if !display.org_models {
+            errors.push("身份库的 organizations 表没有 models 列，存不了组织可用模型上限（organizations.models）。先运行 admin migrate --keys <path> 补齐".into());
+        }
     }
     if let Op::OrgUpsert {
         cost_center: Some(_),
@@ -1278,10 +1324,16 @@ pub(super) fn missing_key_columns(op: &Op, key: KeyColumns) -> Vec<String> {
             expires_at,
             note: _,
             allowed_models,
+            key_alias,
         } => {
             if !key.ownership_ready() {
                 errors.push(
                     "身份库的 virtual_keys 表缺少新归属列（需要 user_id / organization_id / team_id / project_id / agent_id / is_service_account 六列），存不了新的密钥归属。先运行 admin migrate --keys <path> 补齐再来".into(),
+                );
+            }
+            if key_alias.is_some() && !key.key_alias {
+                errors.push(
+                    "身份库的 virtual_keys 表没有 key_alias 列，存不了密钥别名（virtual_keys.key_alias）。先运行 admin migrate --keys <path> 补齐".into(),
                 );
             }
             if allowed_models.as_ref().is_some_and(|list| !list.is_empty()) && !key.allowed_models {
@@ -1337,6 +1389,13 @@ pub(super) fn missing_key_columns(op: &Op, key: KeyColumns) -> Vec<String> {
                 );
             }
         }
+        Op::KeySetAlias { .. } => {
+            if !key.key_alias {
+                errors.push(
+                    "身份库的 virtual_keys 表没有 key_alias 列，存不了密钥别名（virtual_keys.key_alias）。先运行 admin migrate --keys <path> 补齐".into(),
+                );
+            }
+        }
         Op::KeyBlock { .. } | Op::KeyUnblock { .. } => {
             if !key.blocked {
                 errors.push(
@@ -1366,6 +1425,8 @@ pub(super) struct DisplayColumns {
     pub(super) org_cost_center: bool,
     /// 身份库的 organizations 有没有组织联系人两列（M1.6）。
     pub(super) org_contact: bool,
+    /// 身份库的 organizations 有没有 models 列（组织模型上限）。
+    pub(super) org_models: bool,
     /// 身份库有没有完整的归属字典表（M1.4）。
     pub(super) dictionary: bool,
     /// 身份库有没有 keys v7 的 users 表（且核心列齐）。
@@ -1419,6 +1480,8 @@ pub(super) struct KeyColumns {
     pub(super) allowed_models: bool,
     /// `blocked`：密钥临时封禁列（keys v10）。
     pub(super) blocked: bool,
+    /// `key_alias`：密钥别名列（keys v13）。
+    pub(super) key_alias: bool,
     /// keys v7 新归属列（六列）。
     pub(super) user: bool,
     pub(super) organization: bool,
@@ -1466,6 +1529,7 @@ impl DisplayColumns {
             org_name: Self::has_all(pool, "organizations", &ORG_DISPLAY_COLUMNS).await,
             org_cost_center: Self::has(pool, "organizations", ORG_COST_CENTER_COLUMN).await,
             org_contact: Self::has_all(pool, "organizations", &ORG_CONTACT_COLUMNS).await,
+            org_models: Self::has(pool, "organizations", ORG_MODELS_COLUMN).await,
             dictionary: Self::has_all(pool, "dictionary_entries", &DICTIONARY_COLUMNS).await,
             users: Self::has_all(pool, "users", &USER_COLUMNS).await,
             org_memberships: Self::has_all(
@@ -1500,6 +1564,7 @@ impl DisplayColumns {
             note: Self::has(pool, table, KEY_NOTE_COLUMN).await,
             allowed_models: Self::has(pool, table, KEY_ALLOWED_MODELS_COLUMN).await,
             blocked: Self::has(pool, table, KEY_BLOCKED_COLUMN).await,
+            key_alias: Self::has(pool, table, KEY_ALIAS_COLUMN).await,
             user: Self::has(pool, table, KEY_USER_COLUMN).await,
             organization: Self::has(pool, table, KEY_ORGANIZATION_COLUMN).await,
             team: Self::has(pool, table, KEY_TEAM_COLUMN).await,

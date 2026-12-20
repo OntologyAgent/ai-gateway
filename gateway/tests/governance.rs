@@ -101,7 +101,7 @@ async fn build_keys(allowed_models: Option<&str>) -> TempFile {
     let file = TempFile::new("agw-gov-keys");
     let pool = open(&file.path).await;
     for ddl in [
-        "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL)",
+        "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL, models TEXT)",
         "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, enabled INTEGER NOT NULL, status TEXT NOT NULL)",
         "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id))",
         "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, enabled INTEGER NOT NULL)",
@@ -377,7 +377,7 @@ async fn build_lite_keys() -> TempFile {
     let file = TempFile::new("agw-gov-lite-keys");
     let pool = open(&file.path).await;
     for ddl in [
-        "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL)",
+        "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL, models TEXT)",
         "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, login_name TEXT, display_name TEXT, enabled INTEGER NOT NULL, status TEXT NOT NULL)",
         "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id))",
         "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL, models TEXT)",
@@ -389,7 +389,7 @@ async fn build_lite_keys() -> TempFile {
         sqlx::query(ddl).execute(&pool).await.expect("ddl");
     }
     for sql in [
-        "INSERT INTO organizations VALUES ('o1','t1','internal',1)",
+        "INSERT INTO organizations (id, tenant_id, kind, enabled) VALUES ('o1','t1','internal',1)",
         "INSERT INTO users (id, tenant_id, kind, enabled, status) VALUES ('u1','t1','internal',1,'active')",
         "INSERT INTO organization_memberships VALUES ('u1','o1','org_member',1)",
         "INSERT INTO teams (id, tenant_id, organization_id, name, team_alias, description, enabled) VALUES ('tm1','t1','o1','团队1',NULL,NULL,1)",
@@ -437,6 +437,32 @@ async fn insert_quota(registry: &TempFile, scope_kind: &str, scope_id: &str, max
     .await
     .expect("seed quota");
     pool.close().await;
+}
+
+#[tokio::test]
+async fn organization_models_limit_visibility() {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&up)
+        .await;
+    let registry = build_registry(&base, false).await;
+    let keys = build_lite_keys().await;
+    let usage = TempFile::new("agw-gov-usage-org-models");
+    let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+    let pool = open(&keys.path).await;
+    sqlx::query("UPDATE organizations SET models = '[\"g2\"]' WHERE id = 'o1'")
+        .execute(&pool)
+        .await
+        .expect("org models");
+    pool.close().await;
+    assert_eq!(messages(&gw, QUOTA_KEY, "g2").await.status(), 200);
+    assert_eq!(
+        messages(&gw, QUOTA_KEY, "g4").await.status(),
+        404,
+        "组织模型上限外不可见"
+    );
+    drop(up);
 }
 
 #[tokio::test]

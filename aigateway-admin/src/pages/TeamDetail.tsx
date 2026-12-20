@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { MetricCard } from "@/components/app/MetricCard";
 import { IdentityTimeline } from "@/components/app/IdentityTimeline";
@@ -15,10 +15,11 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { fetchTeamDetail, membershipRoleText, type TeamDetailPayload } from "@/lib/identity";
 import { useCan } from "@/lib/permissions";
 
-type Pending = { title: string; ops: Record<string, unknown>[] };
+type Pending = { title: string; ops: Record<string, unknown>[]; deleting?: boolean };
 
 export function TeamDetail() {
   const { id = "" } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const can = useCan();
   const canWriteTeam = can("team.write");
   const canWriteProject = can("project.write");
@@ -66,6 +67,7 @@ export function TeamDetail() {
             <>
               <Button variant="outline" className="h-8.5" onClick={() => setTeamFormOpen(true)}>编辑团队</Button>
               <Button variant="ghost" className="h-8.5 text-warn" onClick={toggleTeam}>{team.enabled ? "停用" : "启用"}</Button>
+              <Button variant="ghost" className="h-8.5 text-warn" onClick={() => setPending({ title: "删除团队 " + team.id, ops: [{ op: "team.delete", id: team.id }], deleting: true })}>删除</Button>
             </>
           ) : null}
           {canWriteProject ? <Button className="h-8.5 bg-primary" onClick={() => setProjectFormOpen(true)}>新建项目</Button> : null}
@@ -190,7 +192,7 @@ export function TeamDetail() {
         onOpenChange={(open) => { if (!open) setPending(null); }}
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
-        onApplied={load}
+        onApplied={pending?.deleting ? () => { setPending(null); navigate("/teams"); } : load}
       />
     </>
   );

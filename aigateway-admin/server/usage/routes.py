@@ -321,7 +321,7 @@ async def organizations(request: Request) -> JSONResponse:
         conn.row_factory = sqlite3.Row
         try:
             # 展示名列与成本中心列是后加的：有这一列才带（null = 有列但没填），没有就不带这个键
-            display = main._optional_columns(conn, "organizations", ("name", "cost_center", "contact_name", "contact_email"))
+            display = main._optional_columns(conn, "organizations", ("name", "cost_center", "contact_name", "contact_email", "models"))
             fragment, expiry_args = main._not_expired(conn, "k", datetime.now(timezone.utc))
             rows = [
                 dict(r)
@@ -339,6 +339,8 @@ async def organizations(request: Request) -> JSONResponse:
         rows = [row for row in rows if main.bindings_module.can_see_org(scope, row.get("id"))]
     for row in rows:
         row["enabled"] = bool(row["enabled"])
+        if "models" in row:
+            row["models"] = _normalize_allowed_models(row["models"])
     return JSONResponse({"sampled_at": main._now_iso(), "organizations": rows})
 
 
@@ -356,7 +358,7 @@ async def organization_detail(request: Request, org_id: str) -> JSONResponse:
         conn = _connect_keys(main)
         try:
             optional = main._optional_columns(
-                conn, "organizations", ("tenant_id", "name", "cost_center", "contact_name", "contact_email")
+                conn, "organizations", ("tenant_id", "name", "cost_center", "contact_name", "contact_email", "models")
             )
             select_org = "id, kind, enabled"
             for column in optional:
@@ -430,6 +432,8 @@ async def organization_detail(request: Request, org_id: str) -> JSONResponse:
     for column in ("enabled",):
         if column in organization:
             organization[column] = bool(organization[column])
+    if "models" in organization:
+        organization["models"] = _normalize_allowed_models(organization["models"])
     for member in members:
         member["enabled"] = bool(member["enabled"])
         member["user_enabled"] = None if member.get("user_enabled") is None else bool(member["user_enabled"])

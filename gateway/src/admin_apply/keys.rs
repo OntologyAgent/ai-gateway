@@ -41,6 +41,7 @@ pub(super) fn key_select_sql(key: KeyColumns) -> String {
         (key.tool, KEY_TOOL_COLUMN),
         (key.allowed_models, KEY_ALLOWED_MODELS_COLUMN),
         (key.blocked, KEY_BLOCKED_COLUMN),
+        (key.key_alias, KEY_ALIAS_COLUMN),
         (key.user, KEY_USER_COLUMN),
         (key.organization, KEY_ORGANIZATION_COLUMN),
         (key.team, KEY_TEAM_COLUMN),
@@ -85,6 +86,7 @@ where
             default_tool_id: None,
             allowed_models: None,
             blocked: None,
+            key_alias: None,
             user_id: None,
             organization_id: None,
             team_id: None,
@@ -118,6 +120,9 @@ where
         }
         if key.blocked {
             out.blocked = Some(r.get::<i64, _>(KEY_BLOCKED_COLUMN) != 0);
+        }
+        if key.key_alias {
+            out.key_alias = text_column(&r, KEY_ALIAS_COLUMN);
         }
         if key.user {
             out.user_id = text_column(&r, KEY_USER_COLUMN);
@@ -163,6 +168,8 @@ pub(super) struct KeyDraft {
     /// 规范写法：协调世界时、到秒、以 Z 结尾，与 `time::rfc3339_now` 同一种。
     pub(super) expires_at: Option<String>,
     pub(super) note: Option<String>,
+    /// 密钥别名（keys v13）。
+    pub(super) key_alias: Option<String>,
     /// 可用模型（M4.7）：None / 空 = 不限。
     pub(super) allowed_models: Option<Vec<String>>,
     /// 只有签发模式（apply）才有；预览一律是 None。
@@ -192,6 +199,9 @@ impl KeyDraft {
         }
         if key.note {
             out.push((KEY_NOTE_COLUMN, self.note.clone()));
+        }
+        if key.key_alias {
+            out.push((KEY_ALIAS_COLUMN, self.key_alias.clone()));
         }
         if key.project {
             out.push((KEY_PROJECT_COLUMN, self.project_id.clone()));
@@ -252,6 +262,7 @@ impl KeyDraft {
             key_prefix: value(KEY_PREFIX_COLUMN),
             created_at: value(KEY_CREATED_AT_COLUMN),
             note: value(KEY_NOTE_COLUMN),
+            key_alias: value(KEY_ALIAS_COLUMN),
             default_project_id: value(KEY_PROJECT_COLUMN),
             default_application_id: value(KEY_APPLICATION_COLUMN),
             default_tool_id: value(KEY_TOOL_COLUMN),

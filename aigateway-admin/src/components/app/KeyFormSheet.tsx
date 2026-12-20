@@ -29,6 +29,7 @@ const EMPTY_FORM = {
   applicationId: "",
   toolId: "",
   note: "",
+  keyAlias: "",
   allowedModels: "",
   expiresAt: "",
 };
@@ -80,6 +81,7 @@ export function KeyFormSheet({
   const [applicationId, setApplicationId] = useState("");
   const [toolId, setToolId] = useState("");
   const [note, setNote] = useState("");
+  const [keyAlias, setKeyAlias] = useState("");
   const [allowedModels, setAllowedModels] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
   const [orgs, setOrgs] = useState<Organization[]>([]);
@@ -97,6 +99,7 @@ export function KeyFormSheet({
     application?: string;
     tool?: string;
     note?: string;
+    keyAlias?: string;
     allowedModels?: string;
     expires?: string;
   }>({});
@@ -123,6 +126,7 @@ export function KeyFormSheet({
     setApplicationId("");
     setToolId("");
     setNote("");
+    setKeyAlias("");
     setAllowedModels("");
     setExpiresAt("");
     setNewModel(null);
@@ -202,6 +206,8 @@ export function KeyFormSheet({
     if (Array.from(trimmedNote).length > MAX_NOTE_CHARS) {
       next.note = "备注最长 " + MAX_NOTE_CHARS + " 个字，现在 " + Array.from(trimmedNote).length + " 个";
     }
+    const trimmedAlias = keyAlias.trim();
+    if (Array.from(trimmedAlias).length > 128) next.keyAlias = "密钥别名最长 128 字";
     let op: Record<string, unknown> | null = null;
     if (newModel === true) {
       if (grantType === "personal") {
@@ -245,6 +251,7 @@ export function KeyFormSheet({
           application_id: application || undefined,
           tool_id: tool || undefined,
           note: trimmedNote || undefined,
+          key_alias: trimmedAlias || undefined,
           allowed_models: allowedModels.split(",").map((s) => s.trim()).filter(Boolean),
         });
       }
@@ -274,6 +281,7 @@ export function KeyFormSheet({
         applicationId,
         toolId,
         note,
+        keyAlias,
         allowedModels,
         expiresAt,
       })}
@@ -469,6 +477,10 @@ export function KeyFormSheet({
               身份库还没有迁移到新的用户 / 团队 / 项目模型：先运行 admin migrate --keys，再回来签发密钥。
             </p>
           )}
+
+          <FormField id="key-alias" label="密钥别名（可选）" error={fieldErrors.keyAlias} help="给人看的短标签，最长 128 字；不改变归属与权限。">
+            <Input id="key-alias" value={keyAlias} onChange={(e) => setKeyAlias(e.target.value)} placeholder="例如 客服机器人生产" className="h-9 rounded-ctl text-[length:var(--text-control)]" />
+          </FormField>
 
           <FormField
             id="key-expires"

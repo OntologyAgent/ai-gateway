@@ -23,6 +23,7 @@ export function OrganizationFormSheet({
   hasNameColumn = true,
   hasCostCenterColumn = true,
   hasContactColumn = true,
+  hasModelsColumn = true,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -34,6 +35,8 @@ export function OrganizationFormSheet({
   hasCostCenterColumn?: boolean;
   /** 身份库有没有组织联系人两列（M1.6）。老库可以缺，缺了就不收。 */
   hasContactColumn?: boolean;
+  /** 身份库有没有 models 列（组织模型上限）。老库可以缺，缺了就不收。 */
+  hasModelsColumn?: boolean;
 }) {
   const [id, setId] = useState("");
   const [kind, setKind] = useState("internal");
@@ -41,6 +44,7 @@ export function OrganizationFormSheet({
   const [costCenter, setCostCenter] = useState("");
   const [contactName, setContactName] = useState("");
   const [contactEmail, setContactEmail] = useState("");
+  const [modelsText, setModelsText] = useState("");
   const [enabled, setEnabled] = useState("1");
   const [fieldErrors, setFieldErrors] = useState<{ id?: string; name?: string; costCenter?: string; contactEmail?: string }>({});
 
@@ -52,6 +56,7 @@ export function OrganizationFormSheet({
       costCenter: organization?.cost_center ?? "",
       contactName: organization?.contact_name ?? "",
       contactEmail: organization?.contact_email ?? "",
+      modelsText: (organization?.models ?? []).join(", "),
       enabled: organization ? (organization.enabled ? "1" : "0") : "1",
     }),
     [organization],
@@ -66,10 +71,11 @@ export function OrganizationFormSheet({
     setCostCenter(initialValues.costCenter);
     setContactName(initialValues.contactName);
     setContactEmail(initialValues.contactEmail);
+    setModelsText(initialValues.modelsText);
     setEnabled(initialValues.enabled);
   }, [open, initialValues]);
 
-  const dirty = isFormDirty(open, initialValues, { id, kind, name, costCenter, contactName, contactEmail, enabled });
+  const dirty = isFormDirty(open, initialValues, { id, kind, name, costCenter, contactName, contactEmail, modelsText, enabled });
 
   const editing = organization !== null;
   // 编辑时看这一行带没带 name / cost_center 键（接口缺列时不带），新建时看列表页从行里得出的结论。
@@ -77,6 +83,7 @@ export function OrganizationFormSheet({
   const canName = editing ? organization.name !== undefined : hasNameColumn;
   const canCostCenter = editing ? organization.cost_center !== undefined : hasCostCenterColumn;
   const canContact = editing ? organization.contact_name !== undefined || organization.contact_email !== undefined : hasContactColumn;
+  const canModels = editing ? organization.models !== undefined : hasModelsColumn;
 
   const submit = () => {
     const next: { id?: string; name?: string; costCenter?: string; contactEmail?: string } = {};
@@ -102,6 +109,9 @@ export function OrganizationFormSheet({
     if (canCostCenter && trimmedCostCenter) op.cost_center = trimmedCostCenter;
     if (canContact && trimmedContactName) op.contact_name = trimmedContactName;
     if (canContact && trimmedContactEmail) op.contact_email = trimmedContactEmail;
+    if (canModels && (modelsText.trim() || (editing && organization.models !== undefined))) {
+      op.models = modelsText.split(",").map((item) => item.trim()).filter(Boolean);
+    }
     onSubmit([op]);
   };
 
@@ -189,6 +199,12 @@ export function OrganizationFormSheet({
                 <Input id="org-contact-email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} placeholder="owner@example.com" className="h-9 rounded-ctl text-[length:var(--text-control)]" />
               </FormField>
             </>
+          ) : null}
+
+          {canModels ? (
+            <FormField id="org-models" label="可用模型上限（可选）" help="逗号分隔的模型组名单；留空表示组织不额外限制模型，团队、项目与密钥仍受各自模型限制。">
+              <Input id="org-models" value={modelsText} onChange={(e) => setModelsText(e.target.value)} placeholder="例如 deepseek-flash, deepseek-v4-pro" className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]" />
+            </FormField>
           ) : null}
 
           <FormField id="org-status" label="状态" help="停用后它名下的密钥立即认证失败，不需要重载网关。">

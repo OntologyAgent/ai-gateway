@@ -599,6 +599,24 @@ pub(crate) const KEYS: &[Migration] = &[
         name: "remove customers table",
         steps: &[Step::Sql("DROP TABLE IF EXISTS customers")],
     },
+    Migration {
+        version: 12,
+        name: "organization models list",
+        steps: &[Step::AddColumn {
+            table: "organizations",
+            column: "models",
+            ddl: "ALTER TABLE organizations ADD COLUMN models TEXT",
+        }],
+    },
+    Migration {
+        version: 13,
+        name: "virtual key alias",
+        steps: &[Step::AddColumn {
+            table: "virtual_keys",
+            column: "key_alias",
+            ddl: "ALTER TABLE virtual_keys ADD COLUMN key_alias TEXT",
+        }],
+    },
 ];
 
 // ─── 用量库：用量事件表 ──────────────────────────────────────────────────────

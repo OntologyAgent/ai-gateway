@@ -111,7 +111,8 @@ pub struct ResolvedKey {
     pub team_id: Option<String>,
     pub project_id: Option<String>,
     pub agent_id: Option<String>,
-    /// 团队级 / 项目级模型限制（models 列原文）；None = 不限制。
+    /// 组织级 / 团队级 / 项目级模型限制（models 列原文）；None = 不限制。
+    pub org_models: Option<String>,
     pub team_models: Option<String>,
     pub project_models: Option<String>,
 }
@@ -391,6 +392,10 @@ pub(crate) fn validate_chain(
         team_id: key.team_id.clone(),
         project_id: key.project_id.clone(),
         agent_id: key.agent_id.clone(),
+        org_models: rows
+            .organization
+            .as_ref()
+            .and_then(|org| org.models.clone()),
         team_models: rows.team.as_ref().and_then(|team| team.models.clone()),
         project_models: rows
             .project
@@ -497,6 +502,7 @@ mod tests {
             tenant_id: "t1".into(),
             kind: "internal".into(),
             enabled: true,
+            models: None,
         }
     }
 

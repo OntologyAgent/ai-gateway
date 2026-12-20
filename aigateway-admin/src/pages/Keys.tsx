@@ -277,6 +277,7 @@ export function Keys() {
                         checked={selected.has(k.id)}
                         onChange={(e) => setSelected(toggleSelection(selected, k.id, e.target.checked))}
                       />
+                      {k.key_alias ? <div className="truncate text-[length:var(--text-table)] text-ink-2">{k.key_alias}</div> : null}
                       <Link to={`/keys/${encodeURIComponent(k.id)}`} className="block hover:text-primary hover:underline">
                         {k.key_prefix ? (
                           <>

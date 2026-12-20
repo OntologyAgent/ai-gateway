@@ -13,6 +13,7 @@ import {
   type UsageSpend,
 } from "@/lib/usage";
 import { formatMicrosAmount } from "@/lib/money";
+import { fetchQuotas, type QuotaPolicyRow } from "@/lib/v12";
 
 type RangeValue = "1" | "7" | "30" | "custom";
 
@@ -33,6 +34,9 @@ const GROUPS: { value: UsageDimension; label: string }[] = [
   { value: "model", label: "模型" },
   { value: "provider", label: "服务商" },
 ];
+const SCOPE_LABEL: Record<string, string> = {
+  org: "组织", team: "团队", team_member: "团队成员", project: "项目", user: "用户", key: "密钥", agent: "Agent",
+};
 const SPEND_GROUPS: { value: string; label: string }[] = [
   { value: "agent", label: "Agent" },
   { value: "user", label: "用户" },
@@ -67,11 +71,18 @@ export function UsageSummary() {
   const [spend, setSpend] = useState<UsageSpend | null>(null);
   const [spendError, setSpendError] = useState<string | null>(null);
   const [spendLoading, setSpendLoading] = useState(false);
+  const [quotas, setQuotas] = useState<QuotaPolicyRow[]>([]);
   const [data, setData] = useState<UsageAggregate | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const customReady = range !== "custom" || (!!fromDay && !!toDay);
+
+  useEffect(() => {
+    fetchQuotas()
+      .then((payload) => setQuotas(payload.policies))
+      .catch(() => setQuotas([]));
+  }, []);
 
   useEffect(() => {
     if (!customReady) {
@@ -128,6 +139,10 @@ export function UsageSummary() {
   };
   const groupLabel = GROUPS.find((item) => item.value === groupBy)?.label ?? groupBy;
   const tzLabel = data?.timezone_label ?? "UTC";
+  const budgetWarnings = quotas
+    .filter((policy) => policy.used_percent !== null && policy.used_percent >= 80)
+    .sort((a, b) => (b.used_percent ?? 0) - (a.used_percent ?? 0))
+    .slice(0, 10);
 
   return (
     <>
@@ -274,8 +289,46 @@ export function UsageSummary() {
       </div>
 
       <div className="glass mt-4 overflow-hidden rounded-card">
+        <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
+          <span className="text-[length:var(--text-section-title)] font-medium">预算余量与超限提示</span>
+          <span className="text-[length:var(--text-table)] text-faint">已用比例 ≥ 80% 的配额策略，按余量从紧到松</span>
+        </div>
+        {budgetWarnings.length === 0 ? (
+          <div className="px-4.5 py-4 text-[length:var(--text-table)] text-faint">暂无接近或超过上限的配额策略。</div>
+        ) : (
+          <div className="divide-y divide-border/60">
+            {budgetWarnings.map((policy) => (
+              <div key={policy.scope_kind + ":" + policy.scope_id} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4.5 py-2.5 text-[length:var(--text-table)]">
+                <span className="font-medium text-ink-2">
+                  {(SCOPE_LABEL[policy.scope_kind] ?? policy.scope_kind)} · <span className="font-mono">{policy.scope_id}</span>
+                </span>
+                <span className="font-mono text-warn tabular-nums">已用 {policy.used_percent}%</span>
+                <span className="text-muted-foreground">请求 {policy.usage.requests} / {policy.max_requests ?? "继承"}</span>
+                <span className="text-muted-foreground">令牌 {policy.usage.tokens} / {policy.max_tokens ?? "继承"}</span>
+                <span className="text-muted-foreground">花费 {formatMicrosAmount(policy.usage.spent_micros, "USD")} / {policy.max_amount_micros === null ? "继承" : formatMicrosAmount(policy.max_amount_micros, "USD")}</span>
+                <span className="text-faint">{policy.limit_mode === "hard" ? "硬限" : "软限"} · {policy.overage_action}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="glass mt-4 overflow-hidden rounded-card">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4.5 py-3">
-          <span className="text-[length:var(--text-section-title)] font-medium">花费估算 Top 10</span>
+          <span className="text-[length:var(--text-section-title)] font-medium">花费排行榜（Top 10）</span>
+          <div className="flex flex-wrap items-center gap-1.5 text-[length:var(--text-table)] text-muted-foreground">
+            {["user", "team", "project", "agent", "key"].map((value) => (
+              <Button
+                key={value}
+                type="button"
+                variant={spendGroup === value ? "outline" : "ghost"}
+                className="h-7 px-2 text-[length:var(--text-table)]"
+                onClick={() => setSpendGroup(value)}
+              >
+                {SPEND_GROUPS.find((item) => item.value === value)?.label ?? value}
+              </Button>
+            ))}
+          </div>
           <div className="flex items-center gap-2 text-[length:var(--text-table)] text-muted-foreground">
             <span>维度</span>
             <Select value={spendGroup} onValueChange={setSpendGroup}>

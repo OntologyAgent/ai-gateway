@@ -437,6 +437,12 @@ class GovernanceRoutesTests(GovernanceTestBase):
         self.assertIsNone(governance.validate_v12_ops(
             [{"op": "project.upsert", "id": "proj-models", "models": ["m-alpha"]}], **kw
         ))
+        self.assertIsNone(governance.validate_v12_ops(
+            [{"op": "org.upsert", "id": "org-models", "models": ["m-alpha"]}], **kw
+        ))
+        self.assertIn("可用模型不存在", governance.validate_v12_ops(
+            [{"op": "org.upsert", "id": "org-models", "models": ["nope"]}], **kw
+        ))
         self.assertIn("可用模型不存在", governance.validate_v12_ops(
             [{"op": "project.upsert", "id": "proj-models", "models": ["nope"]}], **kw
         ))
@@ -524,6 +530,8 @@ class ScopedWriteScopeTests(GovernanceTestBase):
             {"op": "team.member.remove", "team_id": "tm-a", "user_id": self.ext_id},
             {"op": "project.upsert", "id": "p-new", "team_id": "tm-a"},
             {"op": "project.disable", "id": "p-a"},
+            {"op": "team.delete", "id": "tm-a"},
+            {"op": "project.delete", "id": "p-a"},
             {"op": "key.create", "team_id": "tm-a", "service_account": True},
             {"op": "key.create", "user_id": "u1", "organization_id": "org-a"},
             {"op": "key.revoke", "id": "k-a"},
@@ -543,6 +551,8 @@ class ScopedWriteScopeTests(GovernanceTestBase):
             {"op": "team.member.upsert", "team_id": "tm-b", "user_id": self.ext_id},
             {"op": "project.upsert", "id": "p-new", "team_id": "tm-b"},
             {"op": "project.disable", "id": "p-b"},
+            {"op": "team.delete", "id": "tm-b"},
+            {"op": "project.delete", "id": "p-b"},
             {"op": "user.upsert", "id": "u-x"},
             {"op": "key.create", "team_id": "tm-b", "service_account": True},
             {"op": "key.create", "user_id": "u1", "organization_id": "org-b"},
@@ -626,6 +636,7 @@ class TeamAdminScopeTests(GovernanceTestBase):
             {"op": "team.member.remove", "team_id": "tm-a", "user_id": self.ext_id},
             {"op": "project.upsert", "id": "p-new", "team_id": "tm-a"},
             {"op": "project.disable", "id": "p-a"},
+            {"op": "project.delete", "id": "p-a"},
             {"op": "key.create", "team_id": "tm-a", "service_account": True},
             {"op": "key.revoke", "id": "k-a"},
             {"op": "key.set_note", "id": "k-a", "note": "团队管理员可改"},
@@ -638,6 +649,8 @@ class TeamAdminScopeTests(GovernanceTestBase):
             {"op": "team.member.upsert", "team_id": "tm-b", "user_id": self.ext_id},
             {"op": "project.upsert", "id": "p-new", "team_id": "tm-b"},
             {"op": "project.disable", "id": "p-b"},
+            {"op": "team.delete", "id": "tm-a"},
+            {"op": "project.delete", "id": "p-b"},
             {"op": "key.create", "team_id": "tm-b", "service_account": True},
             {"op": "key.create", "user_id": "member-x"},
             {"op": "key.revoke", "id": "k-b"},

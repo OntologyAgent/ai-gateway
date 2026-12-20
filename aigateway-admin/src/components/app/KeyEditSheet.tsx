@@ -26,13 +26,15 @@ export function KeyEditSheet({
   expirySupported?: boolean;
 }) {
   const [note, setNote] = useState("");
+  const [alias, setAlias] = useState("");
   const [modelsText, setModelsText] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
-  const [fieldErrors, setFieldErrors] = useState<{ note?: string; expires?: string }>({});
+  const [fieldErrors, setFieldErrors] = useState<{ note?: string; alias?: string; expires?: string }>({});
 
   const initialValues = useMemo(
     () => ({
       note: row?.note ?? "",
+      alias: row?.key_alias ?? "",
       modelsText: (row?.allowed_models ?? []).join(", "),
       expiresAt: row?.expires_at ?? "",
     }),
@@ -42,11 +44,12 @@ export function KeyEditSheet({
     if (!open) return;
     setFieldErrors({});
     setNote(initialValues.note);
+    setAlias(initialValues.alias);
     setModelsText(initialValues.modelsText);
     setExpiresAt(expirySupported ? initialValues.expiresAt : "");
   }, [open, initialValues, expirySupported]);
 
-  const dirty = isFormDirty(open, initialValues, { note, modelsText, expiresAt: expirySupported ? expiresAt : initialValues.expiresAt });
+  const dirty = isFormDirty(open, initialValues, { note, alias, modelsText, expiresAt: expirySupported ? expiresAt : initialValues.expiresAt });
   const submit = () => {
     if (!row) return;
     const trimmedNote = note.trim();
@@ -54,7 +57,9 @@ export function KeyEditSheet({
       setFieldErrors({ note: "备注最长 " + MAX_NOTE_CHARS + " 个字" });
       return;
     }
-    const nextErrors: { note?: string; expires?: string } = {};
+    const trimmedAlias = alias.trim();
+    const nextErrors: { note?: string; alias?: string; expires?: string } = {};
+    if (Array.from(trimmedAlias).length > 128) nextErrors.alias = "密钥别名最长 128 字";
     if (expirySupported && expiresAt !== initialValues.expiresAt) {
       if (expiresAt && !Number.isFinite(Date.parse(expiresAt))) nextErrors.expires = "到期时间读不出来，换一个时间";
       else if (expiresAt && Date.parse(expiresAt) <= Date.now()) nextErrors.expires = "到期时间已经过去：要选一个将来的时间，或者留空表示永不过期";
@@ -64,6 +69,9 @@ export function KeyEditSheet({
     const ops: Record<string, unknown>[] = [];
     if (trimmedNote !== (row.note ?? "")) {
       ops.push({ op: "key.set_note", id: row.id, note: trimmedNote || null });
+    }
+    if (row.key_alias !== undefined && trimmedAlias !== (row.key_alias ?? "")) {
+      ops.push({ op: "key.set_alias", id: row.id, key_alias: trimmedAlias || null });
     }
     const nextModels = Array.from(new Set(modelsText.split(",").map((item) => item.trim()).filter(Boolean)));
     const currentModels = row.allowed_models ?? [];
@@ -89,6 +97,11 @@ export function KeyEditSheet({
           <FormField id="key-edit-note" label="备注（可选）" error={fieldErrors.note} help={"最长 " + MAX_NOTE_CHARS + " 个字；留空清空。"}>
             <Input id="key-edit-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="这把手钥给谁用、用在哪" className="h-9 rounded-ctl text-[length:var(--text-control)]" />
           </FormField>
+          {row?.key_alias !== undefined ? (
+            <FormField id="key-edit-alias" label="密钥别名（可选）" error={fieldErrors.alias} help="给人看的短标签，最长 128 字；留空清空。">
+              <Input id="key-edit-alias" value={alias} onChange={(e) => setAlias(e.target.value)} placeholder="例如 客服机器人生产" className="h-9 rounded-ctl text-[length:var(--text-control)]" />
+            </FormField>
+          ) : null}
           <FormField id="key-edit-models" label="可用模型（可选）" help="用逗号分隔模型组名单；留空表示不限制模型。">
             <Input id="key-edit-models" value={modelsText} onChange={(e) => setModelsText(e.target.value)} placeholder="deepseek-chat, deepseek-v4-pro" className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]" />
           </FormField>

@@ -33,6 +33,7 @@ fn resolved() -> ResolvedKey {
         team_id: None,
         project_id: None,
         agent_id: None,
+        org_models: None,
         team_models: None,
         project_models: None,
     }

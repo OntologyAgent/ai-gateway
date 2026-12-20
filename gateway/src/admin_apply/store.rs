@@ -147,6 +147,9 @@ pub(super) async fn existing_org(
     if display.org_contact {
         sql.push_str(", contact_name, contact_email");
     }
+    if display.org_models {
+        sql.push_str(", models");
+    }
     sql.push_str(" FROM organizations WHERE id = ?1");
     let row = sqlx::query(&sql).bind(id).fetch_optional(pool).await?;
     Ok(row.map(|r| {
@@ -159,6 +162,7 @@ pub(super) async fn existing_org(
             cost_center: None,
             contact_name: None,
             contact_email: None,
+            models: None,
         };
         if display.org_name {
             out.name = text_column(&r, "name");
@@ -169,6 +173,9 @@ pub(super) async fn existing_org(
         if display.org_contact {
             out.contact_name = text_column(&r, "contact_name");
             out.contact_email = text_column(&r, "contact_email");
+        }
+        if display.org_models {
+            out.models = json_column(text_column(&r, ORG_MODELS_COLUMN));
         }
         out
     }))
@@ -585,4 +592,16 @@ pub(super) async fn existing_quota(
         overage_action: r.get("overage_action"),
         reason: r.get("reason"),
     }))
+}
+
+/// 统计一张表里某列等于给定值的行数（删除前依赖检查用）。
+pub(super) async fn count_refs(
+    conn: &mut sqlx::SqliteConnection,
+    table: &str,
+    column: &str,
+    value: &str,
+) -> Result<i64, sqlx::Error> {
+    let sql = format!("SELECT COUNT(*) AS n FROM {table} WHERE {column} = ?1");
+    let row = sqlx::query(&sql).bind(value).fetch_one(conn).await?;
+    Ok(row.get::<i64, _>("n"))
 }

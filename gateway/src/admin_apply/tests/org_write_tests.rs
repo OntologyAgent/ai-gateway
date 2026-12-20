@@ -47,6 +47,7 @@ fn org(id: &str, kind: &str, name: Option<&str>) -> Op {
         cost_center: None,
         contact_name: None,
         contact_email: None,
+        models: None,
     }
 }
 
@@ -698,6 +699,7 @@ fn key_create(id: &str, project: Option<&str>) -> Op {
         expires_at: None,
         note: None,
         allowed_models: None,
+        key_alias: None,
     }
 }
 
@@ -917,6 +919,7 @@ async fn key_create_checks_application_and_tool_references_against_dictionary_en
         expires_at: None,
         note: None,
         allowed_models: None,
+        key_alias: None,
     };
     let ok = apply_keys(
         &registry,

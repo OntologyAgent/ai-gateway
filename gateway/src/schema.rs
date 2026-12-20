@@ -49,6 +49,9 @@ pub struct OptionalColumns {
     pub team_models: bool,
     #[serde(skip)]
     pub project_models: bool,
+    /// organizations.models 列在不在（组织级模型可见性上限）。
+    #[serde(skip)]
+    pub org_models: bool,
 }
 
 /// 一个库的结构报告。

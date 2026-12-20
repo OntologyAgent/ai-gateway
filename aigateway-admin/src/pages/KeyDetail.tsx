@@ -102,6 +102,7 @@ export function KeyDetail() {
           <StatusBadge tone={keyStatusTone[key.status] ?? "off"}>{keyStatusText(key.status)}</StatusBadge>
         </div>
         <dl className="grid gap-x-6 gap-y-3 px-4.5 py-4 text-[length:var(--text-table)] sm:grid-cols-2">
+          <div><dt className="text-faint">别名</dt><dd className="mt-0.5 text-ink-2">{key.key_alias || "—"}</dd></div>
           <div><dt className="text-faint">备注</dt><dd className="mt-0.5 text-ink-2">{key.note || "—"}</dd></div>
           <div><dt className="text-faint">到期时间</dt><dd className="mt-0.5 text-ink-2">{key.expires_at === undefined ? "库缺到期列" : key.expires_at === null ? "永不过期" : fmtTimeShort(key.expires_at)}</dd></div>
           <div><dt className="text-faint">可用模型</dt><dd className="mt-0.5 font-mono text-ink-2">{key.allowed_models && key.allowed_models.length > 0 ? key.allowed_models.join("、") : "不限制"}</dd></div>

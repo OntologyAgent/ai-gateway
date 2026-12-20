@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { MetricCard } from "@/components/app/MetricCard";
 import { IdentityTimeline } from "@/components/app/IdentityTimeline";
@@ -14,10 +14,11 @@ import { membershipRoleText } from "@/lib/identity";
 import { useCan } from "@/lib/permissions";
 import { fetchOrganizationDetail, orgKindText, type OrganizationDetailPayload } from "@/lib/organizations";
 
-type Pending = { title: string; ops: Record<string, unknown>[] };
+type Pending = { title: string; ops: Record<string, unknown>[]; deleting?: boolean };
 
 export function OrganizationDetail() {
   const { id = "" } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const can = useCan();
   const canWrite = can("identity.write");
   const canWriteMember = can("team.write");
@@ -70,12 +71,13 @@ export function OrganizationDetail() {
         <div>
           <Link to="/organizations" className="text-[length:var(--text-table)] text-muted-foreground hover:text-primary">← 返回组织管理</Link>
           <h1 className="mt-1.5 mb-1 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">{organization.name || organization.id}</h1>
-          <p className="font-mono text-[length:var(--text-table)] text-faint">{organization.id} · {orgKindText(organization.kind)} · {organization.enabled ? "启用中" : "已停用"}</p>
+          <p className="font-mono text-[length:var(--text-table)] text-faint">{organization.id} · {orgKindText(organization.kind)} · {organization.enabled ? "启用中" : "已停用"}{organization.models && organization.models.length > 0 ? " · 模型上限：" + organization.models.join("、") : ""}</p>
         </div>
         {canWrite ? (
           <div className="ml-auto flex items-center gap-2">
             <Button variant="outline" className="h-8.5" onClick={() => setOrgFormOpen(true)}>编辑组织</Button>
             <Button variant="ghost" className="h-8.5 text-warn" onClick={toggleOrg}>{organization.enabled ? "停用" : "启用"}</Button>
+            <Button variant="ghost" className="h-8.5 text-warn" onClick={() => setPending({ title: "删除组织 " + organization.id, ops: [{ op: "org.delete", id: organization.id }], deleting: true })}>删除</Button>
           </div>
         ) : null}
       </div>
@@ -209,7 +211,7 @@ export function OrganizationDetail() {
         onOpenChange={(open) => { if (!open) setPending(null); }}
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
-        onApplied={load}
+        onApplied={pending?.deleting ? () => { setPending(null); navigate("/organizations"); } : load}
       />
     </>
   );

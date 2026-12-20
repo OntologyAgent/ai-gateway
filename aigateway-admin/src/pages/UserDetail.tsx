@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { MetricCard } from "@/components/app/MetricCard";
 import { IdentityTimeline } from "@/components/app/IdentityTimeline";
@@ -23,11 +23,12 @@ import {
 import { useCan } from "@/lib/permissions";
 import { disableAccount, enableAccount, type AccountRow } from "@/lib/accounts";
 
-type Pending = { title: string; ops: Record<string, unknown>[] };
+type Pending = { title: string; ops: Record<string, unknown>[]; deleting?: boolean };
 type EditingMembership = { mode: "org" | "team"; user_id: string; role: string; enabled?: boolean; orgId?: string; teamId?: string } | null;
 
 export function UserDetail() {
   const { id = "" } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const can = useCan();
   const canWriteUser = can("user.write");
   const canWriteOrgMember = can("identity.write");
@@ -93,6 +94,7 @@ export function UserDetail() {
           <div className="ml-auto flex items-center gap-2">
             <Button variant="outline" className="h-8.5" onClick={() => setUserFormOpen(true)}>编辑用户</Button>
             <Button variant="ghost" className="h-8.5 text-warn" onClick={() => void toggleUser()} disabled={authBusy}>{user.enabled && user.status !== "disabled" ? "停用" : "启用"}</Button>
+            <Button variant="ghost" className="h-8.5 text-warn" onClick={() => setPending({ title: "删除用户 " + user.id, ops: [{ op: "user.delete", id: user.id }], deleting: true })}>删除</Button>
           </div>
         ) : null}
       </div>
@@ -229,7 +231,7 @@ export function UserDetail() {
         onOpenChange={(open) => { if (!open) setPending(null); }}
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
-        onApplied={() => { load(); setAuthRefresh((n) => n + 1); }}
+        onApplied={pending?.deleting ? () => { setPending(null); navigate("/users"); } : () => { load(); setAuthRefresh((n) => n + 1); }}
       />
     </>
   );

@@ -401,13 +401,13 @@ def _scope_problem(
             problem = check_org_member(op)
         elif name == "team.upsert":
             problem = check_team(op, is_upsert=True)
-        elif name in ("team.disable", "team.enable"):
+        elif name in ("team.disable", "team.enable", "team.delete"):
             problem = check_team(op, is_upsert=False)
         elif name in ("team.member.upsert", "team.member.remove"):
             problem = check_team_member(op, upsert=name == "team.member.upsert")
         elif name == "project.upsert":
             problem = check_project(op, is_upsert=True)
-        elif name == "project.disable":
+        elif name in ("project.disable", "project.delete"):
             problem = check_project(op, is_upsert=False)
         else:
             problem = deny("组织角色只能写入本组织的成员关系、团队、团队成员与项目。")

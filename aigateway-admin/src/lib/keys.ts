@@ -33,6 +33,7 @@ export type VirtualKey = {
   subject_id: string;
   enabled: boolean;
   blocked?: boolean;
+  key_alias?: string | null;
   /** 读取时推导的状态，顺序和网关的判定一致：已吊销 → 已过期 → 主体 → 组织。 */
   status: KeyStatus;
   subject_kind: string | null;
@@ -261,6 +262,7 @@ export function keyCreateOp(input: {
   tool_id?: string;
   expires_at?: string;
   note?: string;
+  key_alias?: string;
   allowed_models?: string[];
 }): Record<string, unknown> {
   const op: Record<string, unknown> = { op: "key.create" };
@@ -274,6 +276,7 @@ export function keyCreateOp(input: {
   if (input.tool_id) op.tool_id = input.tool_id;
   if (input.expires_at) op.expires_at = input.expires_at;
   if (input.note) op.note = input.note;
+  if (input.key_alias) op.key_alias = input.key_alias;
   if (input.allowed_models && input.allowed_models.length > 0) op.allowed_models = input.allowed_models;
   return op;
 }

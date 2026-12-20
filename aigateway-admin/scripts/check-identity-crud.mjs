@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loginAdmin } from "./login-helper.mjs";
+import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.join(ROOT, ".local");
@@ -31,7 +31,7 @@ const cleanup = () => {
   sql(
     "DELETE FROM team_memberships WHERE team_id='" + TEAM + "' AND user_id='" + USER + "';" +
       "DELETE FROM organization_memberships WHERE user_id='" + USER + "' AND organization_id='" + ORG + "';" +
-      "DELETE FROM virtual_keys WHERE user_id='" + USER + "';" +
+      "DELETE FROM virtual_keys WHERE user_id='" + USER + "' OR team_id='" + TEAM + "' OR project_id='" + PROJECT + "';" +
       "DELETE FROM projects WHERE id='" + PROJECT + "';" +
       "DELETE FROM teams WHERE id='" + TEAM + "';" +
       "DELETE FROM users WHERE id='" + USER + "';" +
@@ -77,6 +77,30 @@ try {
     const done = page.getByRole("button", { name: "完成", exact: true });
     if (await done.count()) await done.first().click();
     await page.waitForTimeout(400);
+  };
+  // 签发密钥是敏感操作：确认区需要输入当前密码，成功后明文卡单独出现。
+  const confirmIssue = async () => {
+    const btn = page.getByRole("button", { name: "确认并应用" });
+    await btn.waitFor({ state: "visible", timeout: 20000 });
+    const reauth = page.locator("#reauth-password");
+    if (await reauth.count()) await reauth.fill(TEST_PASSWORD);
+    await page.waitForFunction(
+      () => {
+        const found = [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("确认并应用"));
+        return found && !found.disabled;
+      },
+      null,
+      { timeout: 20000 }
+    );
+    await btn.click();
+    const card = page.locator('[role="dialog"]').filter({ hasText: "密钥已签发" });
+    await card.waitFor({ timeout: 30000 });
+    await page.waitForTimeout(300);
+    const secret = (await card.locator(".break-all").innerText()).trim();
+    await card.getByRole("button", { name: "复制并关闭" }).click();
+    await page.locator('[role="dialog"]').filter({ hasText: "密钥已签发" }).waitFor({ state: "detached", timeout: 10000 });
+    await page.waitForTimeout(400);
+    return secret;
   };
   const getJson = (url) => page.evaluate((u) => fetch(u).then(async (r) => ({ status: r.status, body: await r.json().catch(() => ({})) })), url);
 
@@ -152,6 +176,39 @@ try {
   await page.getByText("交互回归Agent改").first().waitFor({ timeout: 15000 });
   await page.getByText("名下的密钥").first().waitFor({ timeout: 10000 });
   out.agentDetail = await page.evaluate(() => document.body.innerText.includes("活动时间线"));
+
+  // 3c. 项目详情签发项目密钥（服务账号，团队/项目预选且不可改）；密钥页有独立服务账号入口
+  await page.goto(BASE + "/projects/" + PROJECT, { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "签发项目密钥" }).click();
+  await page.locator("#key-grant-type").waitFor({ timeout: 15000 });
+  out.projectKeyPrefill = await page.evaluate(() => {
+    const grant = document.querySelector("#key-grant-type");
+    const team = document.querySelector("#key-team");
+    const project = document.querySelector("#key-project");
+    return {
+      grant: grant?.value,
+      team: team?.value,
+      teamDisabled: team?.disabled,
+      project: project?.value,
+      projectDisabled: project?.disabled,
+    };
+  });
+  await page.locator("#key-organization").selectOption(ORG);
+  await page.getByRole("button", { name: "预览变更" }).click();
+  const projectSecret = await confirmIssue();
+  const projectKey = ((await getJson("/api/keys?project=" + PROJECT)).body.keys ?? [])[0];
+  out.projectKeyIssued = Boolean(projectKey) && /^agw-t1-[0-9a-f]{64}$/.test(projectSecret) && projectKey.team_id === TEAM && projectKey.project_id === PROJECT && projectKey.is_service_account === true;
+  await page.goto(BASE + "/keys", { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "签发服务账号" }).click();
+  await page.locator("#key-grant-type").waitFor({ timeout: 15000 });
+  out.serviceAccountEntry = await page.evaluate(() => {
+    const grant = document.querySelector("#key-grant-type");
+    const note = document.querySelector("#key-sa-note");
+    const inputs = [...document.querySelectorAll('[role="dialog"] input')].map((el) => el.value);
+    return { grant: grant?.value, hasNote: Boolean(note), inputs };
+  });
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  await page.waitForTimeout(300);
 
   // 4. 用户详情加入组织
   await page.goto(BASE + "/users/" + USER, { waitUntil: "networkidle" });
@@ -305,6 +362,9 @@ const checks = {
   authEnabled: out.authEnabled === true,
   authActivated: out.authActivated === true,
   userToggle: out.userToggle === true,
+  projectKeyPrefill: out.projectKeyPrefill?.grant === "service_account" && out.projectKeyPrefill?.team === TEAM && out.projectKeyPrefill?.teamDisabled === true && out.projectKeyPrefill?.project === PROJECT && out.projectKeyPrefill?.projectDisabled === true,
+  projectKeyIssued: out.projectKeyIssued === true,
+  serviceAccountEntry: out.serviceAccountEntry?.grant === "service_account" && out.serviceAccountEntry?.hasNote === true && out.serviceAccountEntry?.inputs?.includes("服务账号（无持有人）"),
   quotaUserCreated: out.quotaUserCreated === true,
   quotaUserEdited: out.quotaUserEdited === true,
   quotaUserRemoved: out.quotaUserRemoved === true,

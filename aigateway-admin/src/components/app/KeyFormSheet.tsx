@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DateTimePicker } from "@/components/ui/date-time-picker";
@@ -57,12 +57,19 @@ export function KeyFormSheet({
   onOpenChange,
   onSubmit,
   expirySupported,
+  initialGrantType,
+  fixedTeamId,
+  fixedProjectId,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSubmit: (ops: Record<string, unknown>[]) => void;
   /** 网关启动时有没有看到密钥库的到期列。null = 还在问网关；false = 这一项不收。 */
   expirySupported: boolean | null;
+  /** 从项目详情或服务账号入口进来时预选归属类型。 */
+  initialGrantType?: GrantType;
+  fixedTeamId?: string;
+  fixedProjectId?: string;
 }) {
   const [grantType, setGrantType] = useState<GrantType>("personal");
   const [userId, setUserId] = useState("");
@@ -94,22 +101,32 @@ export function KeyFormSheet({
     expires?: string;
   }>({});
 
+  const initialForm = useMemo(
+    () => ({
+      ...EMPTY_FORM,
+      grantType: initialGrantType ?? "personal",
+      teamId: fixedTeamId ?? "",
+      projectId: fixedProjectId ?? "",
+    }),
+    [initialGrantType, fixedTeamId, fixedProjectId],
+  );
+
   useEffect(() => {
     if (!open) return;
     setFieldErrors({});
-    setGrantType("personal");
+    setGrantType(initialForm.grantType);
     setUserId("");
-    setTeamId("");
+    setTeamId(initialForm.teamId);
     setOrganizationId("");
     setAgentId("");
-    setProjectId("");
+    setProjectId(initialForm.projectId);
     setApplicationId("");
     setToolId("");
     setNote("");
     setAllowedModels("");
     setExpiresAt("");
     setNewModel(null);
-  }, [open]);
+  }, [open, initialForm]);
 
   useEffect(() => {
     if (!open) return;
@@ -157,6 +174,9 @@ export function KeyFormSheet({
       ? teams.filter((team) => (selectedUser ? selectedUser.team_ids.includes(team.id) : false))
       : teams;
   const teamProjects = projects.filter((project) => project.team_id === teamId);
+  const selectedTeam = teams.find((team) => team.id === teamId) ?? null;
+  const teamOrgId = selectedTeam?.organization_id ?? "";
+  const effectiveOrgId = teamOrgId || organizationId;
   const enabledOrgs = orgs.filter((org) => org.enabled);
   const activeUsers = users.filter((user) => user.org_ids.some((orgId) => enabledOrgs.some((org) => org.id === orgId)));
   const userOrgOptions = (selectedUser?.org_ids ?? []).map((orgId) => ({
@@ -196,20 +216,29 @@ export function KeyFormSheet({
         else if (selectedUser && !selectedUser.team_ids.includes(teamId)) {
           next.team = "只能选该用户已加入的启用团队";
         }
+        if (teamId && !effectiveOrgId) next.organization = "独立团队要先给密钥选一个所属组织";
       } else if (grantType === "service_account") {
         if (!teamId) next.team = "服务账号必须选一个团队";
+        if (teamId && !effectiveOrgId) next.organization = "独立团队要先给密钥选一个所属组织";
       } else if (grantType === "agent") {
         if (!agentId.trim()) next.agent = "要填一个 Agent 编号";
         if (!organizationId) next.organization = "要选一个组织";
       }
       if ((grantType === "team_member" || grantType === "service_account") && project) {
-        if (!teamProjects.some((item) => item.id === project)) next.project = "项目必须属于已选团队";
+        if (project !== fixedProjectId && !teamProjects.some((item) => item.id === project)) {
+          next.project = "项目必须属于已选团队";
+        }
       }
       if (Object.keys(next).length === 0) {
         op = keyCreateOp({
           user_id: grantType === "personal" || grantType === "team_member" ? userId : undefined,
           team_id: grantType === "team_member" || grantType === "service_account" ? teamId : undefined,
-          organization_id: grantType === "personal" || grantType === "agent" ? organizationId : undefined,
+          organization_id:
+            grantType === "personal" || grantType === "agent"
+              ? organizationId
+              : grantType === "team_member" || grantType === "service_account"
+                ? effectiveOrgId || undefined
+                : undefined,
           agent_id: grantType === "agent" ? agentId.trim() : undefined,
           service_account: grantType === "service_account",
           project_id: project || undefined,
@@ -235,7 +264,7 @@ export function KeyFormSheet({
     <FormSheet
       open={open}
       onOpenChange={onOpenChange}
-      dirty={isFormDirty(open, EMPTY_FORM, {
+      dirty={isFormDirty(open, initialForm, {
         grantType,
         userId,
         teamId,
@@ -268,10 +297,10 @@ export function KeyFormSheet({
                   onChange={(event) => {
                     setGrantType(event.target.value as GrantType);
                     setUserId("");
-                    setTeamId("");
+                    setTeamId(fixedTeamId ?? "");
                     setOrganizationId("");
                     setAgentId("");
-                    setProjectId("");
+                    setProjectId(fixedProjectId ?? "");
                   }}
                 >
                   {GRANT_TYPES.map((type) => (
@@ -289,8 +318,8 @@ export function KeyFormSheet({
                     onChange={(event) => {
                       const nextUser = users.find((item) => item.id === event.target.value) ?? null;
                       setUserId(event.target.value);
-                      setTeamId("");
-                      setProjectId("");
+                      setTeamId(fixedTeamId ?? "");
+                      setProjectId(fixedProjectId ?? "");
                       setOrganizationId(nextUser && nextUser.org_ids.length === 1 ? nextUser.org_ids[0] : "");
                     }}
                   >
@@ -328,14 +357,48 @@ export function KeyFormSheet({
                     className={selectClass}
                     value={teamId}
                     onChange={(event) => {
+                      const nextTeam = teams.find((team) => team.id === event.target.value) ?? null;
                       setTeamId(event.target.value);
-                      setProjectId("");
+                      setOrganizationId(nextTeam?.organization_id ?? "");
+                      setProjectId(fixedProjectId ?? "");
                     }}
+                    disabled={Boolean(fixedTeamId)}
                   >
                     <option value="">选一个启用中的团队</option>
+                    {fixedTeamId && !eligibleTeams.some((team) => team.id === fixedTeamId) ? (
+                      <option value={fixedTeamId}>{fixedTeamId}（当前项目团队）</option>
+                    ) : null}
                     {eligibleTeams.map((team) => (
                       <option key={team.id} value={team.id}>
                         {(team.name || team.team_alias || team.id) + " · " + team.id}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+              ) : null}
+
+              {(grantType === "team_member" || grantType === "service_account") && teamId ? (
+                <FormField
+                  id="key-organization"
+                  label="所属组织"
+                  required
+                  error={fieldErrors.organization}
+                  help={teamOrgId ? "团队已归属组织，密钥自动继承该组织。" : "团队没有归属组织（独立团队），要选一个启用中的组织给密钥归属。"}
+                >
+                  <select
+                    id="key-organization"
+                    className={selectClass}
+                    value={effectiveOrgId}
+                    onChange={(event) => setOrganizationId(event.target.value)}
+                    disabled={Boolean(teamOrgId)}
+                  >
+                    <option value="">选一个启用中的组织</option>
+                    {teamOrgId && !enabledOrgs.some((org) => org.id === teamOrgId) ? (
+                      <option value={teamOrgId}>{teamOrgId}（团队所属组织）</option>
+                    ) : null}
+                    {enabledOrgs.map((org) => (
+                      <option key={org.id} value={org.id}>
+                        {(org.name || org.id) + "（" + orgKindText(org.kind) + "）"}
                       </option>
                     ))}
                   </select>
@@ -384,9 +447,12 @@ export function KeyFormSheet({
                     className={selectClass}
                     value={projectId}
                     onChange={(event) => setProjectId(event.target.value)}
-                    disabled={!teamId}
+                    disabled={!teamId || Boolean(fixedProjectId)}
                   >
                     <option value="">{teamId ? "不绑定项目" : "先选团队"}</option>
+                    {fixedProjectId && !teamProjects.some((project) => project.id === fixedProjectId) ? (
+                      <option value={fixedProjectId}>{fixedProjectId}（当前项目）</option>
+                    ) : null}
                     {teamProjects.map((project) => (
                       <option key={project.id} value={project.id}>
                         {(project.name || project.project_alias || project.id) + " · " + project.id}

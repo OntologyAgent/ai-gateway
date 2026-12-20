@@ -8,21 +8,28 @@ import { EntityQuotaCard } from "@/components/app/EntityQuotaCard";
 import { StatusBadge } from "@/components/app/StatusBadge";
 import { TableState } from "@/components/app/TableState";
 import { ProjectFormSheet } from "@/components/app/ProjectFormSheet";
+import { KeyFormSheet } from "@/components/app/KeyFormSheet";
+import { OneTimeKeyCard } from "@/components/app/OneTimeKeyCard";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { fetchProjectDetail, type ProjectDetailPayload } from "@/lib/identity";
+import { fetchGatewaySchema } from "@/lib/gateway";
 import { useCan } from "@/lib/permissions";
 
-type Pending = { title: string; ops: Record<string, unknown>[] };
+type Pending = { title: string; ops: Record<string, unknown>[]; issuing?: boolean; label?: string };
 
 export function ProjectDetail() {
   const { id = "" } = useParams<{ id: string }>();
   const can = useCan();
   const canWrite = can("project.write");
+  const canKeyWrite = can("key.write");
   const [data, setData] = useState<ProjectDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
+  const [keyFormOpen, setKeyFormOpen] = useState(false);
+  const [expirySupported, setExpirySupported] = useState<boolean | null>(null);
+  const [issued, setIssued] = useState<{ secret: string; label: string } | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
 
   const load = useCallback(() => {
@@ -34,6 +41,12 @@ export function ProjectDetail() {
   }, [id]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (!keyFormOpen) return;
+    fetchGatewaySchema()
+      .then((state) => setExpirySupported(state.kind === "ok" && state.info.keys?.gateway_sees?.expires_at === true))
+      .catch(() => setExpirySupported(false));
+  }, [keyFormOpen]);
 
   if (loading && !data) return <TableState kind="loading" title="读取项目详情…" />;
   if (error || !data) return <TableState kind="error" title="读取项目详情失败" description={error ?? ""} detail={error ?? ""} onRetry={load} />;
@@ -69,6 +82,9 @@ export function ProjectDetail() {
         </div>
         {canWrite ? (
           <div className="ml-auto flex items-center gap-2">
+            {canKeyWrite && project.team_id ? (
+              <Button variant="outline" className="h-8.5" onClick={() => setKeyFormOpen(true)}>签发项目密钥</Button>
+            ) : null}
             <Button variant="outline" className="h-8.5" onClick={() => setFormOpen(true)}>编辑项目</Button>
             <Button variant="ghost" className="h-8.5 text-warn" onClick={toggle}>{project.enabled ? "停用" : "启用"}</Button>
           </div>
@@ -133,13 +149,28 @@ export function ProjectDetail() {
         project={project}
         onSubmit={(ops) => { setFormOpen(false); setPending({ title: "编辑项目 " + project.id, ops }); }}
       />
+      <KeyFormSheet
+        open={keyFormOpen}
+        onOpenChange={setKeyFormOpen}
+        expirySupported={expirySupported}
+        initialGrantType="service_account"
+        fixedTeamId={project.team_id ?? undefined}
+        fixedProjectId={project.id}
+        onSubmit={(ops) => {
+          const label = "项目 " + project.id + " 服务账号";
+          setKeyFormOpen(false);
+          setPending({ title: "签发密钥 · " + label, ops, issuing: true, label });
+        }}
+      />
       <PlanApplyDialog
         open={pending !== null}
         onOpenChange={(open) => { if (!open) setPending(null); }}
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
         onApplied={load}
+        onSecret={pending?.issuing ? (secret) => setIssued({ secret, label: pending.label ?? "" }) : undefined}
       />
+      <OneTimeKeyCard issued={issued} onClose={() => setIssued(null)} />
     </>
   );
 }

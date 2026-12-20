@@ -55,6 +55,7 @@ export function Keys() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
+  const [formGrant, setFormGrant] = useState<"personal" | "service_account">("personal");
   // 正在轮换的那一把（null = 没开弹窗）
   const [rotateFor, setRotateFor] = useState<VirtualKey | null>(null);
   const [quotaFor, setQuotaFor] = useState<VirtualKey | null>(null);
@@ -138,9 +139,14 @@ export function Keys() {
         <div className="ml-auto flex gap-2">
           {canChat && canWrite ? <Button variant="outline" className="h-8.5">用对话签发</Button> : null}
           {canWrite ? (
-            <Button className="h-8.5 bg-primary" onClick={() => setFormOpen(true)} disabled={loading || error !== null}>
-              <Plus className="mr-1.5 size-3.5" /> 签发 Key
-            </Button>
+            <>
+              <Button variant="outline" className="h-8.5" onClick={() => { setFormGrant("service_account"); setFormOpen(true); }} disabled={loading || error !== null}>
+                签发服务账号
+              </Button>
+              <Button className="h-8.5 bg-primary" onClick={() => { setFormGrant("personal"); setFormOpen(true); }} disabled={loading || error !== null}>
+                <Plus className="mr-1.5 size-3.5" /> 签发 Key
+              </Button>
+            </>
           ) : null}
         </div>
       </div>
@@ -409,6 +415,7 @@ export function Keys() {
         open={formOpen}
         onOpenChange={setFormOpen}
         expirySupported={expirySupported}
+        initialGrantType={formGrant}
         onSubmit={(ops) => {
           const op = ops[0] ?? {};
           const ownerLabel = op.service_account

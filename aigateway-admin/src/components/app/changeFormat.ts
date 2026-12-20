@@ -110,6 +110,7 @@ export const fieldLabels: Record<string, string> = {
   kill_switch: "隔离状态",
   alias: "别名",
   spend_micros: "花费（1e-6）",
+  blocked: "封禁状态",
   budget_id: "预算编号",
   contact_name: "联系人",
   contact_email: "联系人邮箱",
@@ -153,6 +154,9 @@ export const opLabels: Record<string, { label: string; verb: string }> = {
   "key.revoke": { label: "密钥", verb: "吊销" },
   "key.set_expiry": { label: "密钥", verb: "改到期" },
   "key.set_note": { label: "密钥备注", verb: "修改" },
+  "key.block": { label: "密钥", verb: "封禁" },
+  "key.unblock": { label: "密钥", verb: "解封" },
+  "key.delete": { label: "密钥", verb: "删除" },
   "setting.upsert": { label: "统计设置", verb: "" },
   "price.publish": { label: "价格表", verb: "发布版本" },
   "price_rule.publish": { label: "计价规则", verb: "发布版本" },
@@ -243,6 +247,7 @@ function show(field: string, value: unknown): string {
   if (typeof value === "boolean") {
     if (field === "published") return value ? "已发布" : "未发布";
     if (field === "kill_switch") return value ? "已隔离" : "正常";
+    if (field === "blocked") return value ? "已封禁" : "正常";
     return value ? "启用" : "停用";
   }
   if (typeof value === "string" && FIELD_VALUE_LABELS[field]?.[value]) return FIELD_VALUE_LABELS[field][value];

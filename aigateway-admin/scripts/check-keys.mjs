@@ -618,6 +618,26 @@ try {
     await page.waitForTimeout(400);
     const expiryCleared = (await getJson(page, "/api/keys/" + uiKey.id)).key?.expires_at;
     out.keyDetailExpiry = { set: expirySet, cleared: expiryCleared };
+    const beforeBlock = await chat(secretUi);
+    await page.getByRole("button", { name: "封禁", exact: true }).click();
+    await confirmDialog(page);
+    await page.waitForTimeout(400);
+    const blockedKey = (await getJson(page, "/api/keys/" + uiKey.id)).key;
+    const blockedChat = await chat(secretUi);
+    await page.getByRole("button", { name: "解除封禁", exact: true }).click();
+    await confirmDialog(page);
+    await page.waitForTimeout(400);
+    const unblockedKey = (await getJson(page, "/api/keys/" + uiKey.id)).key;
+    const unblockedChat = await chat(secretUi);
+    out.keyBlocked = {
+      before: beforeBlock,
+      blockedStatus: blockedKey?.status,
+      blockedFlag: blockedKey?.blocked,
+      blockedChat,
+      unblockedStatus: unblockedKey?.status,
+      unblockedFlag: unblockedKey?.blocked,
+      unblockedChat,
+    };
   }
 
   // ── 5a2. 密钥配额入口：列表行「配额」打开表单，新建 / 编辑 / 移除 ──
@@ -814,6 +834,14 @@ const checks = {
     out.rotate?.inheritedApplication === "ui-application" &&
     out.rotate?.inheritedTool === "ui-tool" &&
     out.rotate?.leakedOldSecret === false,
+  keyBlockUnblockLifecycle:
+    out.keyBlocked?.before === 200 &&
+    out.keyBlocked?.blockedStatus === "blocked" &&
+    out.keyBlocked?.blockedFlag === true &&
+    out.keyBlocked?.blockedChat === 401 &&
+    out.keyBlocked?.unblockedStatus === "active" &&
+    out.keyBlocked?.unblockedFlag === false &&
+    out.keyBlocked?.unblockedChat === 200,
   keyDetailEditSaved:
     out.keyDetailEdit?.note === "详情页备注" &&
     same(out.keyDetailEdit?.models, [MODEL]) &&

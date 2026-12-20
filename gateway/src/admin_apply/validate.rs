@@ -773,6 +773,11 @@ pub(super) fn validate_key(op: &Op) -> Vec<String> {
                 errors.push(error);
             }
         }
+        Op::KeyBlock { id } | Op::KeyUnblock { id } | Op::KeyDelete { id } => {
+            if !valid_id(id) {
+                errors.push(format!("密钥 id 非法（只允许小写字母、数字、- _）：{id}"));
+            }
+        }
         _ => {}
     }
     errors
@@ -1343,6 +1348,13 @@ pub(super) fn missing_key_columns(op: &Op, key: KeyColumns) -> Vec<String> {
                 );
             }
         }
+        Op::KeyBlock { .. } | Op::KeyUnblock { .. } => {
+            if !key.blocked {
+                errors.push(
+                    "身份库的 virtual_keys 表没有 blocked 列，存不了密钥封禁状态（virtual_keys.blocked）。先运行 admin migrate --keys <path> 补齐".into(),
+                );
+            }
+        }
         _ => {}
     }
     errors
@@ -1415,6 +1427,8 @@ pub(super) struct KeyColumns {
     pub(super) note: bool,
     /// `allowed_models`：密钥可用模型（M4.7）。
     pub(super) allowed_models: bool,
+    /// `blocked`：密钥临时封禁列（keys v10）。
+    pub(super) blocked: bool,
     /// keys v7 新归属列（六列）。
     pub(super) user: bool,
     pub(super) organization: bool,
@@ -1494,6 +1508,7 @@ impl DisplayColumns {
             created_at: Self::has(pool, table, KEY_CREATED_AT_COLUMN).await,
             note: Self::has(pool, table, KEY_NOTE_COLUMN).await,
             allowed_models: Self::has(pool, table, KEY_ALLOWED_MODELS_COLUMN).await,
+            blocked: Self::has(pool, table, KEY_BLOCKED_COLUMN).await,
             user: Self::has(pool, table, KEY_USER_COLUMN).await,
             organization: Self::has(pool, table, KEY_ORGANIZATION_COLUMN).await,
             team: Self::has(pool, table, KEY_TEAM_COLUMN).await,

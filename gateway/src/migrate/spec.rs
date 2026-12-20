@@ -571,6 +571,15 @@ pub(crate) const KEYS: &[Migration] = &[
             Step::Sql("DELETE FROM dictionary_entries WHERE kind = 'project'"),
         ],
     },
+    Migration {
+        version: 10,
+        name: "block virtual keys",
+        steps: &[Step::AddColumn {
+            table: "virtual_keys",
+            column: "blocked",
+            ddl: "ALTER TABLE virtual_keys ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0",
+        }],
+    },
 ];
 
 // ─── 用量库：用量事件表 ──────────────────────────────────────────────────────

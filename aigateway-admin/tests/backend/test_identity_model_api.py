@@ -53,7 +53,7 @@ def _identity_db(path: Path) -> None:
         CREATE TABLE virtual_keys (
             id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE,
             enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT,
-            expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT, allowed_models TEXT,
+            expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT, allowed_models TEXT, blocked INTEGER NOT NULL DEFAULT 0,
             user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT,
             is_service_account INTEGER NOT NULL DEFAULT 0, metadata TEXT
         );
@@ -482,6 +482,12 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
         await self._update_db("UPDATE virtual_keys SET user_id='u1' WHERE id='k2'")
         self.assertEqual(await self._status_of("k2"), "service_account_invalid")
         await self._update_db("UPDATE virtual_keys SET user_id=NULL WHERE id='k2'")
+
+        # 封禁：enabled 仍为 1 但 blocked=1 -> blocked；解除后恢复 active
+        await self._update_db("UPDATE virtual_keys SET blocked=1 WHERE id='k2'")
+        self.assertEqual(await self._status_of("k2"), "blocked")
+        await self._update_db("UPDATE virtual_keys SET blocked=0 WHERE id='k2'")
+        self.assertEqual(await self._status_of("k2"), "active")
 
         # 无任何归属 -> key_owner_missing
         await self._update_db(

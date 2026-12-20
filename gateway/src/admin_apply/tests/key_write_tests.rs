@@ -11,6 +11,7 @@ const ALL_KEY_COLUMNS: &[&str] = &[
     "created_at",
     "note",
     "allowed_models",
+    "blocked",
 ];
 /// 明文的固定开头：这组测试的主体都在租户 t1。
 const PLAIN_HEAD: &str = "agw-t1-";
@@ -162,6 +163,7 @@ async fn issuing_lands_the_row_and_hands_out_the_plaintext_once() {
             created_at: true,
             note: true,
             allowed_models: true,
+            blocked: true,
             user: true,
             organization: true,
             team: true,
@@ -1401,6 +1403,7 @@ fn every_written_key_column_is_declared_and_reads_never_touch_the_hash() {
         created_at: true,
         note: true,
         allowed_models: true,
+        blocked: true,
         user: false,
         organization: false,
         team: false,

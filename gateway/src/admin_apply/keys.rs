@@ -40,6 +40,7 @@ pub(super) fn key_select_sql(key: KeyColumns) -> String {
         (key.application, KEY_APPLICATION_COLUMN),
         (key.tool, KEY_TOOL_COLUMN),
         (key.allowed_models, KEY_ALLOWED_MODELS_COLUMN),
+        (key.blocked, KEY_BLOCKED_COLUMN),
         (key.user, KEY_USER_COLUMN),
         (key.organization, KEY_ORGANIZATION_COLUMN),
         (key.team, KEY_TEAM_COLUMN),
@@ -83,6 +84,7 @@ where
             default_application_id: None,
             default_tool_id: None,
             allowed_models: None,
+            blocked: None,
             user_id: None,
             organization_id: None,
             team_id: None,
@@ -113,6 +115,9 @@ where
         }
         if key.allowed_models {
             out.allowed_models = json_column(text_column(&r, KEY_ALLOWED_MODELS_COLUMN));
+        }
+        if key.blocked {
+            out.blocked = Some(r.get::<i64, _>(KEY_BLOCKED_COLUMN) != 0);
         }
         if key.user {
             out.user_id = text_column(&r, KEY_USER_COLUMN);
@@ -255,6 +260,7 @@ impl KeyDraft {
                 .as_deref()
                 .filter(|list| !list.is_empty())
                 .and_then(|list| list_value(Some(list))),
+            blocked: None,
             user_id: value(KEY_USER_COLUMN),
             organization_id: value(KEY_ORGANIZATION_COLUMN),
             team_id: value(KEY_TEAM_COLUMN),

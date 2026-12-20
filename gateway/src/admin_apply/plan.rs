@@ -1095,6 +1095,53 @@ pub(super) async fn plan_with(
                     after: normalized.as_deref().map(view),
                 });
             }
+            Op::KeyBlock { id } => {
+                let before = existing_key(pool, id.as_str(), display.key).await?;
+                if before.is_none() {
+                    report.errors.push(format!("密钥不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.blocked = Some(true);
+                    row
+                });
+                report.changes.push(Change {
+                    op: "key.block".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
+            Op::KeyUnblock { id } => {
+                let before = existing_key(pool, id.as_str(), display.key).await?;
+                if before.is_none() {
+                    report.errors.push(format!("密钥不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.blocked = Some(false);
+                    row
+                });
+                report.changes.push(Change {
+                    op: "key.unblock".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
+            Op::KeyDelete { id } => {
+                let before = existing_key(pool, id.as_str(), display.key).await?;
+                if before.is_none() {
+                    report.errors.push(format!("密钥不存在：{id}"));
+                }
+                report.changes.push(Change {
+                    op: "key.delete".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: None,
+                });
+            }
             Op::KeySetNote { id, note } => {
                 let before = existing_key(pool, id.as_str(), display.key).await?;
                 if before.is_none() {

@@ -132,13 +132,14 @@ pub const REQUIRED_TABLES: [crate::schema::RequiredTable; 8] = [
     },
 ];
 
-/// 密钥表上的五个**可选**列：(列名, 读取时的别名)。
-const OPTIONAL_KEY_COLUMNS: [(&str, &str); 5] = [
+/// 密钥表上的六个**可选**列：(列名, 读取时的别名)。
+const OPTIONAL_KEY_COLUMNS: [(&str, &str); 6] = [
     ("default_project_id", "k_project"),
     ("default_application_id", "k_application"),
     ("default_tool_id", "k_tool"),
     ("expires_at", "k_expires_at"),
     ("allowed_models", "k_allowed_models"),
+    ("blocked", "k_blocked"),
 ];
 
 const LOAD_SELECT_CORE: &str = "SELECT k.id AS k_id, k.tenant_id AS k_tenant, k.key_hash AS k_hash, k.enabled AS k_enabled, \
@@ -154,6 +155,7 @@ fn load_sql(columns: OptionalColumns) -> String {
         columns.default_tool_id,
         columns.expires_at,
         columns.allowed_models,
+        columns.blocked,
     ];
     for ((column, alias), exists) in OPTIONAL_KEY_COLUMNS.iter().zip(present) {
         if exists {
@@ -198,6 +200,7 @@ impl SqliteKeyStore {
             &mut columns.default_tool_id,
             &mut columns.expires_at,
             &mut columns.allowed_models,
+            &mut columns.blocked,
         ];
         for (slot, (column, _)) in slots.into_iter().zip(OPTIONAL_KEY_COLUMNS.iter()) {
             let exists = sqlx::query(&format!("SELECT {column} FROM virtual_keys LIMIT 0"))
@@ -426,6 +429,7 @@ impl KeyStore for SqliteKeyStore {
                 default_tool_id: optional_text(&row, "k_tool")?,
                 expires_at: optional_text(&row, "k_expires_at")?,
                 allowed_models: optional_text(&row, "k_allowed_models")?,
+                blocked: optional_flag(&row, "k_blocked")?.unwrap_or(false),
                 user_id: optional_text(&row, "k_own_user")?,
                 organization_id: optional_text(&row, "k_own_org")?,
                 team_id: optional_text(&row, "k_own_team")?,
@@ -598,6 +602,7 @@ mod tests {
         "default_tool_id",
         "expires_at",
         "allowed_models",
+        "blocked",
     ];
 
     #[tokio::test]
@@ -613,6 +618,7 @@ mod tests {
                 default_tool_id: true,
                 expires_at: true,
                 allowed_models: true,
+                blocked: true,
             }
         );
         let key = rows.key.expect("key row");
@@ -689,6 +695,7 @@ mod tests {
             default_tool_id: true,
             expires_at: true,
             allowed_models: true,
+            blocked: true,
         });
         assert!(modern.contains("k.expires_at AS k_expires_at"), "{modern}");
         assert!(modern.contains("k.user_id AS k_own_user"), "{modern}");

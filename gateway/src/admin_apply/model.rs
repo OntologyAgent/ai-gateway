@@ -197,6 +197,11 @@ pub(super) const KEY_APPLICATION_COLUMN: &str = "default_application_id";
 pub(super) const KEY_TOOL_COLUMN: &str = "default_tool_id";
 /// 密钥可用模型（M4.7）：JSON 数组文本（模型组名单）；NULL / 空 = 不限。
 pub(super) const KEY_ALLOWED_MODELS_COLUMN: &str = "allowed_models";
+/// 密钥封禁列（keys v10）：block/unblock 改写它；老库缺列时被拒并提示迁移。
+pub(super) const KEY_BLOCKED_COLUMN: &str = "blocked";
+pub(super) const KEY_BLOCK_SQL: &str = "UPDATE virtual_keys SET blocked = 1 WHERE id = ?1";
+pub(super) const KEY_UNBLOCK_SQL: &str = "UPDATE virtual_keys SET blocked = 0 WHERE id = ?1";
+pub(super) const KEY_DELETE_SQL: &str = "DELETE FROM virtual_keys WHERE id = ?1";
 /// 级联停用：用户停用 / 移出团队成员时禁用其名下密钥（服务账号密钥保留）。
 pub(super) const KEY_DISABLE_USER_SQL: &str =
     "UPDATE virtual_keys SET enabled = 0 WHERE user_id = ?1 AND is_service_account = 0";
@@ -556,6 +561,14 @@ pub(super) enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
+    /// 临时封禁密钥：认证失败但保留行，可解封（区别于不可逆的吊销）。
+    #[serde(rename = "key.block")]
+    KeyBlock { id: String },
+    #[serde(rename = "key.unblock")]
+    KeyUnblock { id: String },
+    /// 物理删除密钥：行删掉，审计 changes_json 保留改前快照可追溯。
+    #[serde(rename = "key.delete")]
+    KeyDelete { id: String },
     /// 新建或修改模型组属性（M3.2）与对外发布范围（M3.3）。
     #[serde(rename = "model_group.upsert")]
     ModelGroupUpsert {
@@ -862,6 +875,9 @@ pub(super) struct KeyRow {
     /// 可用模型（M4.7）：解析后的模型组名单；空 / 缺列时恒为 None。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) allowed_models: Option<serde_json::Value>,
+    /// 是否封禁（keys v10）：缺列为 None，不出现。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) blocked: Option<bool>,
     /// keys v7 新归属（库缺列时恒为 None）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) user_id: Option<String>,
@@ -1043,6 +1059,9 @@ pub(super) fn is_key_op(op: &Op) -> bool {
             | Op::KeySetExpiry { .. }
             | Op::KeySetAllowedModels { .. }
             | Op::KeySetNote { .. }
+            | Op::KeyBlock { .. }
+            | Op::KeyUnblock { .. }
+            | Op::KeyDelete { .. }
     )
 }
 

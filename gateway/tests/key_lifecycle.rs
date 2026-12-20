@@ -28,7 +28,7 @@ use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
 // ─── 夹具 ────────────────────────────────────────────────────────────────────
 
 /// 建库脚本建全的密钥表：核心五列 + 三个默认归属列 + 四个新列。
-const CREATE_VIRTUAL_KEYS_FULL: &str = "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT, expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0)";
+const CREATE_VIRTUAL_KEYS_FULL: &str = "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT, expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0, blocked INTEGER NOT NULL DEFAULT 0)";
 /// 只有核心五列的老库。
 const CREATE_VIRTUAL_KEYS_CORE: &str = "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL)";
 
@@ -1050,4 +1050,65 @@ async fn rotating_composes_key_create_and_set_expiry_and_replay_hides_plaintext(
         .find(|row| row.id == old_id)
         .expect("old row");
     assert_eq!(old_row.expires_at.as_deref(), Some("2999-12-31T15:59:59Z"));
+}
+
+/// 封禁 / 解封 / 删除：block 后立即 401（key_blocked）、unblock 恢复、delete 物理删行但审计保留改前快照。
+#[tokio::test]
+async fn block_unblock_and_delete_key_lifecycle() {
+    let keys = build_keys_db(true).await;
+    let registry = build_registry_db(&[]).await;
+    let (upstream, gw) = spawn_with_keys(&keys).await;
+    let (code, report, _, stderr) = run_apply(
+        &registry.path,
+        &keys.path,
+        &issue_doc("c_block_issue", json!({})),
+        false,
+    )
+    .await;
+    assert_eq!(code, 0, "stderr: {stderr}; {report}");
+    let secret = report["changes"][0]["secret"].as_str().unwrap().to_string();
+    let id = report["changes"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(post_with(&gw, &secret).await.0, 200);
+
+    let block = json!({
+        "change_id": "c_block_1", "actor": "admin", "reason": "test",
+        "ops": [{"op": "key.block", "id": id}],
+    });
+    let (code, report, _, stderr) = run_apply(&registry.path, &keys.path, &block, false).await;
+    assert_eq!(code, 0, "stderr: {stderr}; {report}");
+    assert_eq!(report["changes"][0]["after"]["blocked"], true);
+    upstream.reset().await;
+    let (status, body) = post_with(&gw, &secret).await;
+    assert_eq!(status, 401);
+    assert!(!body.contains(&secret));
+    assert!(common::read_log(&gw).await.contains("key_blocked"));
+
+    let unblock = json!({
+        "change_id": "c_unblock_1", "actor": "admin", "reason": "test",
+        "ops": [{"op": "key.unblock", "id": id}],
+    });
+    let (code, report, _, stderr) = run_apply(&registry.path, &keys.path, &unblock, false).await;
+    assert_eq!(code, 0, "stderr: {stderr}; {report}");
+    assert_eq!(report["changes"][0]["after"]["blocked"], false);
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
+        .mount(&upstream)
+        .await;
+    assert_eq!(post_with(&gw, &secret).await.0, 200);
+
+    let delete = json!({
+        "change_id": "c_delete_1", "actor": "admin", "reason": "test",
+        "ops": [{"op": "key.delete", "id": id}],
+    });
+    let (code, report, _, stderr) = run_apply(&registry.path, &keys.path, &delete, false).await;
+    assert_eq!(code, 0, "stderr: {stderr}; {report}");
+    assert!(report["changes"][0].get("after").is_none() || report["changes"][0]["after"].is_null());
+    assert!(report["changes"][0]["before"]["id"] == id.as_str());
+    assert!(key_records(&keys.path).await.is_empty());
+    assert_eq!(post_with(&gw, &secret).await.0, 401);
+    let audit = audit_dump(&registry.path).await;
+    assert!(
+        audit.contains("key.delete") && audit.contains(&id),
+        "{audit}"
+    );
 }

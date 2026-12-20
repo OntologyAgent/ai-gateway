@@ -4,6 +4,7 @@
 export type KeyStatus =
   | "active"
   | "revoked"
+  | "blocked"
   | "expired"
   | "expiry_invalid"
   | "subject_disabled"
@@ -31,6 +32,7 @@ export type VirtualKey = {
   id: string;
   subject_id: string;
   enabled: boolean;
+  blocked?: boolean;
   /** 读取时推导的状态，顺序和网关的判定一致：已吊销 → 已过期 → 主体 → 组织。 */
   status: KeyStatus;
   subject_kind: string | null;
@@ -107,6 +109,7 @@ export const orgKindLabel: Record<string, string> = {
 export const keyStatusLabel: Record<string, string> = {
   active: "启用中",
   revoked: "已吊销",
+  blocked: "已封禁",
   expired: "已过期",
   expiry_invalid: "到期时间无效",
   subject_disabled: "主体已停用",
@@ -135,6 +138,7 @@ export const keyStatusLabel: Record<string, string> = {
 export const keyStatusTone: Record<string, "ok" | "pending" | "off"> = {
   active: "ok",
   revoked: "off",
+  blocked: "off",
   expired: "off",
   expiry_invalid: "pending",
   subject_disabled: "off",

@@ -119,6 +119,8 @@ pub struct ResolvedKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChainReason {
     KeyDisabled,
+    /// 密钥被临时封禁（blocked=1）：可解封，区别于不可逆的吊销。
+    KeyBlocked,
     /// 到了到期时刻（`now >= expires_at`）。
     KeyExpired,
     /// 库里的到期时间读不出来（不是带时区的秒级 RFC 3339）。与「已过期」分得开：一个是正常到期，
@@ -152,6 +154,7 @@ impl ChainReason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::KeyDisabled => "key_disabled",
+            Self::KeyBlocked => "key_blocked",
             Self::KeyExpired => "key_expired",
             Self::KeyExpiryInvalid => "key_expiry_invalid",
             Self::OrganizationMissing => "organization_missing",
@@ -232,6 +235,9 @@ pub(crate) fn validate_chain(
 ) -> Result<ResolvedKey, ChainReason> {
     if !key.enabled {
         return Err(ChainReason::KeyDisabled);
+    }
+    if key.blocked {
+        return Err(ChainReason::KeyBlocked);
     }
     if let Some(expires_at) = key.expires_at.as_deref() {
         let expires_unix =
@@ -508,6 +514,7 @@ mod tests {
             default_tool_id: None,
             expires_at: None,
             allowed_models: None,
+            blocked: false,
             user_id: Some("u1".into()),
             organization_id: Some("o1".into()),
             team_id: None,

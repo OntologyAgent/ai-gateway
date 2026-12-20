@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { MetricCard } from "@/components/app/MetricCard";
 import { IdentityTimeline } from "@/components/app/IdentityTimeline";
@@ -22,10 +22,11 @@ import {
 import { useCan } from "@/lib/permissions";
 import { fetchGatewaySchema } from "@/lib/gateway";
 
-type Pending = { title: string; ops: Record<string, unknown>[] };
+type Pending = { title: string; ops: Record<string, unknown>[]; deleting?: boolean };
 
 export function KeyDetail() {
   const { id = "" } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const can = useCan();
   const canWrite = can("key.write");
   const canQuota = can("quota.write");
@@ -60,6 +61,15 @@ export function KeyDetail() {
     title: "吊销密钥 " + label,
     ops: [{ op: "key.revoke", id: key.id }],
   });
+  const toggleBlocked = () => setPending({
+    title: (key.blocked ? "解封密钥 " : "封禁密钥 ") + label,
+    ops: [{ op: key.blocked ? "key.unblock" : "key.block", id: key.id }],
+  });
+  const deleteKey = () => setPending({
+    title: "删除密钥 " + label,
+    ops: [{ op: "key.delete", id: key.id }],
+    deleting: true,
+  });
 
   return (
     <>
@@ -72,7 +82,9 @@ export function KeyDetail() {
         {canWrite ? (
           <div className="ml-auto flex items-center gap-2">
             <Button variant="outline" className="h-8.5" onClick={() => setEditOpen(true)}>编辑密钥</Button>
+            <Button variant="ghost" className="h-8.5 text-warn" disabled={!key.enabled} onClick={toggleBlocked}>{key.blocked ? "解除封禁" : "封禁"}</Button>
             <Button variant="ghost" className="h-8.5 text-warn" disabled={!key.enabled} onClick={revoke}>吊销</Button>
+            <Button variant="ghost" className="h-8.5 text-warn" onClick={deleteKey}>删除</Button>
           </div>
         ) : null}
       </div>
@@ -127,7 +139,7 @@ export function KeyDetail() {
         onOpenChange={(open) => { if (!open) setPending(null); }}
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
-        onApplied={load}
+        onApplied={pending?.deleting ? () => { setPending(null); navigate("/keys"); } : load}
       />
     </>
   );

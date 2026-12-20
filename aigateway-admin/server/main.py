@@ -300,7 +300,8 @@ app.add_middleware(
 REAUTH_SCOPE = "change.apply"
 REAUTH_TTL_SECONDS = 300
 SENSITIVE_CHANGE_OPS = frozenset({
-    "key.create", "key.revoke", "key.set_expiry", "provider.set_secret",
+    "key.create", "key.revoke", "key.set_expiry", "key.block", "key.unblock", "key.delete",
+    "provider.set_secret",
     "price.publish", "price_rule.publish", "provider_fee.publish",
     "credit_pack.publish", "credit_ledger.append",
     "billing_plan.publish", "billing_plan_holding.upsert",
@@ -518,7 +519,7 @@ _PROVIDER_DISPLAY_COLUMNS = (
 )
 # 密钥表上签发用得到的四个可选列（M4.1）：建库脚本建全，老库可以缺。到期列数据面要读，其余三列只给人看。
 _KEY_OPTIONAL_COLUMNS = (
-    "expires_at", "key_prefix", "created_at", "note", "allowed_models",
+    "expires_at", "key_prefix", "created_at", "note", "allowed_models", "blocked",
     "user_id", "organization_id", "team_id", "project_id", "agent_id", "is_service_account",
 )
 

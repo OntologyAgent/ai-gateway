@@ -137,7 +137,7 @@ async fn legacy_stores_are_completed_in_one_run() {
     };
     assert_eq!(version_of("registry")["before_version"], json!(0));
     assert_eq!(version_of("registry")["after_version"], json!(10));
-    assert_eq!(version_of("keys")["after_version"], json!(9));
+    assert_eq!(version_of("keys")["after_version"], json!(10));
     assert_eq!(version_of("usage")["after_version"], json!(5));
     for store in stores {
         assert_eq!(store["ok"], json!(true), "{store}");

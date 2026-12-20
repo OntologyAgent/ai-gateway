@@ -106,6 +106,8 @@ def _new_model_key_status(row: dict, maps: dict, now_unix: int) -> str:
     """keys v7 新模型的密钥状态：顺序对齐数据面校验（已吊销→到期→归属与启用）。"""
     if not row["enabled"]:
         return "revoked"
+    if bool(row.get("blocked")):
+        return "blocked"
     if row.get("expires_at") is not None:
         expires_unix = _rfc3339_unix(row["expires_at"])
         if expires_unix is None:

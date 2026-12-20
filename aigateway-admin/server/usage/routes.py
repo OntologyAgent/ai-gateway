@@ -180,6 +180,8 @@ async def keys(
     for r in rows:
         if "allowed_models" in r:
             r["allowed_models"] = _normalize_allowed_models(r["allowed_models"])
+        if "blocked" in r:
+            r["blocked"] = bool(r["blocked"])
         r["enabled"] = bool(r["enabled"])
         r["subject_enabled"] = None if r["subject_enabled"] is None else bool(r["subject_enabled"])
         r["org_enabled"] = None if r["org_enabled"] is None else bool(r["org_enabled"])
@@ -257,6 +259,8 @@ async def key_detail(request: Request, key_id: str) -> JSONResponse:
     key = dict(row)
     if "allowed_models" in key:
         key["allowed_models"] = _normalize_allowed_models(key["allowed_models"])
+    if "blocked" in key:
+        key["blocked"] = bool(key["blocked"])
     if "is_service_account" in key:
         key["is_service_account"] = bool(key["is_service_account"])
     if not scope.get("unrestricted") and not _key_row_visible(main, scope, key):

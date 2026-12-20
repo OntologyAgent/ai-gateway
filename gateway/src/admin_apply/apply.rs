@@ -960,6 +960,48 @@ pub(super) async fn apply_op(
                 .execute(&mut *conn)
                 .await?;
         }
+        Op::KeyBlock { id } => {
+            if existing_key(&mut *conn, id.as_str(), display.key)
+                .await?
+                .is_none()
+            {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}密钥不存在：{id}"
+                )));
+            }
+            sqlx::query(KEY_BLOCK_SQL)
+                .bind(id.as_str())
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::KeyUnblock { id } => {
+            if existing_key(&mut *conn, id.as_str(), display.key)
+                .await?
+                .is_none()
+            {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}密钥不存在：{id}"
+                )));
+            }
+            sqlx::query(KEY_UNBLOCK_SQL)
+                .bind(id.as_str())
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::KeyDelete { id } => {
+            if existing_key(&mut *conn, id.as_str(), display.key)
+                .await?
+                .is_none()
+            {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}密钥不存在：{id}"
+                )));
+            }
+            sqlx::query(KEY_DELETE_SQL)
+                .bind(id.as_str())
+                .execute(&mut *conn)
+                .await?;
+        }
         Op::KeySetNote { id, note } => {
             if existing_key(&mut *conn, id.as_str(), display.key)
                 .await?

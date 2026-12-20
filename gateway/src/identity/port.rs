@@ -28,6 +28,8 @@ pub(crate) struct VirtualKeyRow {
     pub expires_at: Option<String>,
     /// 密钥可用模型（M4.7）原始列值（JSON 数组或逗号分隔）；空或缺失 = 不限制。
     pub allowed_models: Option<String>,
+    /// 密钥封禁标志（keys v10）：封禁后认证失败，可解封；老库缺列恒为 false。
+    pub blocked: bool,
     /// keys v7+ 新归属列：用户 / 组织 / 团队 / 项目 / Agent；`is_service_account` 标记服务账号。
     pub user_id: Option<String>,
     pub organization_id: Option<String>,

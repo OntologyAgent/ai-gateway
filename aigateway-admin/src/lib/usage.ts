@@ -20,7 +20,7 @@ export type UsageSummary = {
   timezone_label: string;
 };
 
-export type UsageDimension = "day" | "org" | "project" | "application" | "key" | "user" | "team" | "agent" | "customer" | "model" | "provider";
+export type UsageDimension = "day" | "org" | "project" | "application" | "key" | "user" | "team" | "agent" | "model" | "provider";
 
 export type UsageAggregateRow = {
   label: string;
@@ -154,7 +154,6 @@ export type UsageAggregateFilter = {
   user?: string;
   team?: string;
   agent?: string;
-  customer?: string;
   model?: string;
   provider?: string;
 };

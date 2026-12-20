@@ -266,16 +266,15 @@ SCHEMA_V2 = """CREATE TABLE usage_daily (
     user_id TEXT NOT NULL DEFAULT '',
     team_id TEXT NOT NULL DEFAULT '',
     agent_id TEXT NOT NULL DEFAULT '',
-    customer_id TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (day, org_id, org_kind, project_id, application_id, virtual_key_id, user_id, team_id, agent_id, customer_id, model, provider, endpoint_id, status_code)
+    PRIMARY KEY (day, org_id, org_kind, project_id, application_id, virtual_key_id, user_id, team_id, agent_id, model, provider, endpoint_id, status_code)
 )"""
 
 ROWS_V2 = [
-    # day, org, kind, project, app, key, model, provider, ep, status, calls, failed, rejected, tin, tout, cached, nc, last_ts, user, team, agent, customer
-    ("2026-12-15", "org-a", "internal", "p1", "app1", "k1", "m-alpha", "deepseek", "ep1", 200, 3, 0, 0, 30, 15, 0, 0, "2026-12-15T09:00:00Z", "u1", "tm1", "", "cust-1"),
-    ("2026-12-15", "org-a", "internal", "p1", "app1", "k1", "m-alpha", "deepseek", "ep1", 200, 1, 0, 0, 10, 5, 0, 0, "2026-12-15T10:00:00Z", "u1", "tm2", "", ""),
-    ("2026-12-15", "org-a", "internal", "p1", "app1", "k2", "m-alpha", "deepseek", "ep1", 200, 1, 0, 0, 10, 5, 0, 0, "2026-12-15T11:00:00Z", "", "tm1", "", "cust-1"),
-    ("2026-12-15", "org-a", "internal", "", "", "k3", "m-alpha", "deepseek", "ep1", 200, 1, 0, 0, 5, 5, 0, 0, "2026-12-15T12:00:00Z", "", "", "a1", ""),
+    # day, org, kind, project, app, key, model, provider, ep, status, calls, failed, rejected, tin, tout, cached, nc, last_ts, user, team, agent
+    ("2026-12-15", "org-a", "internal", "p1", "app1", "k1", "m-alpha", "deepseek", "ep1", 200, 3, 0, 0, 30, 15, 0, 0, "2026-12-15T09:00:00Z", "u1", "tm1", ""),
+    ("2026-12-15", "org-a", "internal", "p1", "app1", "k1", "m-alpha", "deepseek", "ep1", 200, 1, 0, 0, 10, 5, 0, 0, "2026-12-15T10:00:00Z", "u1", "tm2", ""),
+    ("2026-12-15", "org-a", "internal", "p1", "app1", "k2", "m-alpha", "deepseek", "ep1", 200, 1, 0, 0, 10, 5, 0, 0, "2026-12-15T11:00:00Z", "", "tm1", ""),
+    ("2026-12-15", "org-a", "internal", "", "", "k3", "m-alpha", "deepseek", "ep1", 200, 1, 0, 0, 5, 5, 0, 0, "2026-12-15T12:00:00Z", "", "", "a1"),
 ]
 
 
@@ -286,7 +285,7 @@ class NewDimensionTests(unittest.TestCase):
         conn = sqlite3.connect(self.db)
         conn.execute(SCHEMA_V2)
         conn.executemany(
-            "INSERT INTO usage_daily VALUES (" + ",".join("?" * 22) + ")",
+            "INSERT INTO usage_daily VALUES (" + ",".join("?" * 21) + ")",
             ROWS_V2,
         )
         conn.commit()
@@ -295,22 +294,22 @@ class NewDimensionTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_group_by_user_team_agent_and_customer(self):
+    def test_group_by_user_team_and_agent(self):
         teams = us.aggregate(self.db, window_days=1, group_by="team", today=TODAY)
         rows = {r["group"]["team"]: r["calls"] for r in teams["rows"]}
         self.assertEqual(rows, {"tm1": 4, "tm2": 1, None: 1})
         self.assertEqual(teams["totals"]["calls"], 6)
 
         multi = us.aggregate(
-            self.db, window_days=1, group_by="user,team,customer", today=TODAY
+            self.db, window_days=1, group_by="user,team", today=TODAY
         )
-        triples = {
-            (r["group"]["user"], r["group"]["team"], r["group"]["customer"])
+        pairs = {
+            (r["group"]["user"], r["group"]["team"])
             for r in multi["rows"]
         }
         self.assertEqual(
-            triples,
-            {("u1", "tm1", "cust-1"), ("u1", "tm2", None), (None, "tm1", "cust-1"), (None, None, None)},
+            pairs,
+            {("u1", "tm1"), ("u1", "tm2"), (None, "tm1"), (None, None)},
         )
 
         agent = us.aggregate(self.db, window_days=1, group_by="agent", today=TODAY)
@@ -336,7 +335,6 @@ class NewDimensionTests(unittest.TestCase):
             ("user", "u1", 4),
             ("team", "tm1", 4),
             ("agent", "a1", 1),
-            ("customer", "cust-1", 4),
         ]:
             out = us.aggregate(
                 self.db, window_days=1, group_by="org", filters={name: value}, today=TODAY

@@ -467,7 +467,7 @@ def _validate_key_create(values: dict, errors: list[str]) -> None:
 
 def _validate_quota_upsert(values: dict, errors: list[str]) -> None:
     scope_kind = str(values.get("scope_kind") or "").strip()
-    if scope_kind and scope_kind not in ("org", "team", "team_member", "project", "user", "key", "agent", "customer"):
+    if scope_kind and scope_kind not in ("org", "team", "team_member", "project", "user", "key", "agent"):
         errors.append("范围类型 只能是 org / team / team_member / project / user / key")
     scope_id = str(values.get("scope_id") or "").strip()
     if scope_id and len(scope_id) > 64:
@@ -497,7 +497,7 @@ def _validate_quota_upsert(values: dict, errors: list[str]) -> None:
 
 def _validate_quota_remove(values: dict, errors: list[str]) -> None:
     scope_kind = str(values.get("scope_kind") or "").strip()
-    if scope_kind and scope_kind not in ("org", "team", "team_member", "project", "user", "key", "agent", "customer"):
+    if scope_kind and scope_kind not in ("org", "team", "team_member", "project", "user", "key", "agent"):
         errors.append("范围类型 只能是 org / team / team_member / project / user / key")
 
 

@@ -304,6 +304,20 @@ pub(crate) const REGISTRY: &[Migration] = &[
             Step::Sql("ALTER TABLE quota_policies_v10 RENAME TO quota_policies"),
         ],
     },
+    Migration {
+        version: 11,
+        name: "remove customer quota scope",
+        steps: &[
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS quota_policies_v11 (\n                   scope_kind TEXT NOT NULL CHECK(scope_kind IN ('org','team','team_member','project','user','key','agent')),\n                   scope_id TEXT NOT NULL,\n                   period TEXT NOT NULL DEFAULT 'month' CHECK(period IN ('day','month','total')),\n                   max_amount_micros INTEGER,\n                   max_tokens INTEGER,\n                   max_requests INTEGER,\n                   rpm INTEGER,\n                   tpm INTEGER,\n                   concurrency INTEGER,\n                   limit_mode TEXT NOT NULL DEFAULT 'soft' CHECK(limit_mode IN ('soft','hard')),\n                   overage_action TEXT NOT NULL DEFAULT 'alert' CHECK(overage_action IN ('alert','reject','downgrade')),\n                   reason TEXT NOT NULL DEFAULT '',\n                   updated_by TEXT NOT NULL DEFAULT '',\n                   updated_at TEXT NOT NULL DEFAULT '',\n                   PRIMARY KEY (scope_kind, scope_id)\n                 )",
+            ),
+            Step::Sql(
+                "INSERT INTO quota_policies_v11 (scope_kind, scope_id, period, max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode, overage_action, reason, updated_by, updated_at) SELECT scope_kind, scope_id, period, max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode, overage_action, reason, updated_by, updated_at FROM quota_policies WHERE scope_kind != 'customer'",
+            ),
+            Step::Sql("DROP TABLE quota_policies"),
+            Step::Sql("ALTER TABLE quota_policies_v11 RENAME TO quota_policies"),
+        ],
+    },
 ];
 
 // ─── 身份库：核心表 → 展示名 → 密钥归属列 → 密钥签发列 ──────────────────────
@@ -580,6 +594,11 @@ pub(crate) const KEYS: &[Migration] = &[
             ddl: "ALTER TABLE virtual_keys ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0",
         }],
     },
+    Migration {
+        version: 11,
+        name: "remove customers table",
+        steps: &[Step::Sql("DROP TABLE IF EXISTS customers")],
+    },
 ];
 
 // ─── 用量库：用量事件表 ──────────────────────────────────────────────────────
@@ -768,6 +787,21 @@ pub(crate) const USAGE: &[Migration] = &[
                FROM usage_events
                GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14"#,
             ),
+        ],
+    },
+    Migration {
+        version: 6,
+        name: "remove customer dimension",
+        steps: &[
+            Step::Sql("ALTER TABLE usage_events DROP COLUMN customer_id"),
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS usage_daily_v6 (\n                   day            TEXT NOT NULL,\n                   org_id         TEXT NOT NULL,\n                   org_kind       TEXT NOT NULL,\n                   project_id     TEXT NOT NULL,\n                   application_id TEXT NOT NULL,\n                   virtual_key_id TEXT NOT NULL,\n                   model          TEXT NOT NULL,\n                   provider       TEXT NOT NULL,\n                   endpoint_id    TEXT NOT NULL,\n                   status_code    INTEGER NOT NULL,\n                   calls          INTEGER NOT NULL,\n                   failed         INTEGER NOT NULL,\n                   rejected       INTEGER NOT NULL,\n                   tokens_in      INTEGER NOT NULL,\n                   tokens_out     INTEGER NOT NULL,\n                   cached_tokens  INTEGER NOT NULL,\n                   not_captured   INTEGER NOT NULL,\n                   last_ts        TEXT NOT NULL,\n                   user_id        TEXT NOT NULL DEFAULT '',\n                   team_id        TEXT NOT NULL DEFAULT '',\n                   agent_id       TEXT NOT NULL DEFAULT '',\n                   PRIMARY KEY (day, org_id, org_kind, project_id, application_id, virtual_key_id, user_id, team_id, agent_id, model, provider, endpoint_id, status_code)\n                 )",
+            ),
+            Step::Sql(
+                "INSERT INTO usage_daily_v6 (day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code, calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts, user_id, team_id, agent_id) SELECT day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code, calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts, user_id, team_id, agent_id FROM usage_daily",
+            ),
+            Step::Sql("DROP TABLE usage_daily"),
+            Step::Sql("ALTER TABLE usage_daily_v6 RENAME TO usage_daily"),
         ],
     },
 ];

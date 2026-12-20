@@ -58,8 +58,7 @@ const buildFromScripts = (registry, keys, usage) => {
       "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1, budget_id TEXT, spend_micros INTEGER NOT NULL DEFAULT 0, models TEXT, created_by TEXT, created_at TEXT, updated_by TEXT, updated_at TEXT);" +
       "CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user', enabled INTEGER NOT NULL DEFAULT 1, spend_micros INTEGER NOT NULL DEFAULT 0, budget_id TEXT, created_by TEXT, created_at TEXT, updated_by TEXT, updated_at TEXT, PRIMARY KEY (team_id, user_id));" +
       "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1, budget_id TEXT, spend_micros INTEGER NOT NULL DEFAULT 0, models TEXT, created_by TEXT, created_at TEXT, updated_by TEXT, updated_at TEXT);" +
-      "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL DEFAULT 1, kill_switch INTEGER NOT NULL DEFAULT 0, metadata TEXT, prompt TEXT, budget_id TEXT, spend_micros INTEGER NOT NULL DEFAULT 0, created_by TEXT, created_at TEXT, updated_by TEXT, updated_at TEXT);" +
-      "CREATE TABLE customers (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, alias TEXT, metadata TEXT, budget_id TEXT, spend_micros INTEGER NOT NULL DEFAULT 0, created_by TEXT, created_at TEXT, updated_by TEXT, updated_at TEXT);"
+      "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL DEFAULT 1, kill_switch INTEGER NOT NULL DEFAULT 0, metadata TEXT, prompt TEXT, budget_id TEXT, spend_micros INTEGER NOT NULL DEFAULT 0, created_by TEXT, created_at TEXT, updated_by TEXT, updated_at TEXT);"
   );
   fs.writeFileSync(usage, "");
 };
@@ -235,7 +234,7 @@ const checks = {
   previewWritesNothing:
     out.preview?.code === 0 &&
     out.preview?.mode === "plan" &&
-    out.preview?.pendingKeys === 10 &&
+    out.preview?.pendingKeys === 11 &&
     out.preview?.appliedKeys === 0 &&
     out.preview?.hasBackup === false &&
     out.preview?.bytesUnchanged === true &&
@@ -244,10 +243,10 @@ const checks = {
   threeStoresCompletedInOneRun:
     out.apply?.code === 0 &&
     out.apply?.ok === true &&
-    // 登记库 10 步（v10 Agent/客户配额作用域），身份库 10 步（v10 密钥封禁列），用量库 5 步（v5 四维迁移）
-    out.apply?.registry?.before === 0 && out.apply?.registry?.after === 10 && out.apply?.registry?.applied === 10 &&
-    out.apply?.keys?.before === 0 && out.apply?.keys?.after === 10 && out.apply?.keys?.applied === 10 &&
-    out.apply?.usage?.before === 0 && out.apply?.usage?.after === 5 && out.apply?.usage?.applied === 5 &&
+    // 登记库 11 步（v11 移除客户配额作用域），身份库 11 步（v11 删 customers 表），用量库 6 步（v6 移除客户维度）
+    out.apply?.registry?.before === 0 && out.apply?.registry?.after === 11 && out.apply?.registry?.applied === 11 &&
+    out.apply?.keys?.before === 0 && out.apply?.keys?.after === 11 && out.apply?.keys?.applied === 11 &&
+    out.apply?.usage?.before === 0 && out.apply?.usage?.after === 6 && out.apply?.usage?.applied === 6 &&
     out.apply?.backupsExist === true,
   bothPathsProduceTheSameShape: out.shapes?.keysEqual === true && out.shapes?.registryEqual === true && out.shapes?.usageHasEvents === true && out.shapes?.usageHasDaily === true && out.shapes?.usageHasMeta === true,
   rerunIsANoop: out.rerun?.code === 0 && out.rerun?.ok === true && out.rerun?.allNoop === true && out.rerun?.noNewBackups === true,

@@ -107,14 +107,12 @@ class GovernanceTestBase(unittest.IsolatedAsyncioTestCase):
             CREATE TABLE IF NOT EXISTS team_memberships (team_id TEXT, user_id TEXT, role TEXT, enabled INTEGER, PRIMARY KEY (team_id, user_id));
             CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, tenant_id TEXT, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER);
             CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT, name TEXT, enabled INTEGER, kill_switch INTEGER DEFAULT 0);
-            CREATE TABLE customers (id TEXT PRIMARY KEY, tenant_id TEXT, name TEXT, alias TEXT, metadata TEXT, budget_id TEXT, spend_micros INTEGER NOT NULL DEFAULT 0, created_by TEXT, created_at TEXT, updated_by TEXT, updated_at TEXT);
             CREATE TABLE dictionary_entries (kind TEXT, id TEXT, tenant_id TEXT, name TEXT, enabled INTEGER);
             CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT, key_hash TEXT, enabled INTEGER, allowed_models TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER DEFAULT 0);
             INSERT INTO organizations VALUES ('org-a','t1','internal',1,'研发');
             INSERT INTO organizations VALUES ('org-b','t1','external',1,'外部');
             INSERT INTO agents VALUES ('agent-a','t1','Agent A',1,0);
             INSERT INTO agents VALUES ('agent-off','t1','Agent Off',0,0);
-            INSERT INTO customers VALUES ('cust-a','t1','客户 A','a',NULL,NULL,0,NULL,NULL,NULL,NULL);
             INSERT INTO organizations VALUES ('org-off','t1','external',0,'停用组织');
             INSERT INTO users VALUES ('sub-1','t1','internal','alice','alice','alice',1,'active');
             INSERT INTO organization_memberships VALUES ('sub-1','org-a','org_member',1);
@@ -702,7 +700,6 @@ class QuotaIdentityScopeTests(GovernanceTestBase):
             {"op": "quota.upsert", "scope_kind": "user", "scope_id": "u1"},
             {"op": "quota.upsert", "scope_kind": "team_member", "scope_id": "tm-a:u1"},
             {"op": "quota.upsert", "scope_kind": "agent", "scope_id": "agent-a"},
-            {"op": "quota.upsert", "scope_kind": "customer", "scope_id": "cust-a"},
         ]:
             self.assertIsNone(governance.validate_v12_ops([op], **kw), f"{op} 应通过")
         cases = [
@@ -714,7 +711,6 @@ class QuotaIdentityScopeTests(GovernanceTestBase):
             ({"op": "quota.upsert", "scope_kind": "team_member", "scope_id": "tm-b:u1"}, "成员关系不存在"),
             ({"op": "quota.upsert", "scope_kind": "agent", "scope_id": "nope"}, "Agent 不存在"),
             ({"op": "quota.upsert", "scope_kind": "agent", "scope_id": "agent-off"}, "Agent 已停用"),
-            ({"op": "quota.upsert", "scope_kind": "customer", "scope_id": "nope"}, "客户不存在"),
         ]
         for op, expected in cases:
             problem = governance.validate_v12_ops([op], **kw) or ""
@@ -727,17 +723,17 @@ class QuotaIdentityScopeTests(GovernanceTestBase):
             "CREATE TABLE usage_daily (day TEXT, org_id TEXT, org_kind TEXT, project_id TEXT, application_id TEXT, "
             "virtual_key_id TEXT, model TEXT, provider TEXT, endpoint_id TEXT, status_code INTEGER, calls INTEGER, "
             "failed INTEGER, rejected INTEGER, tokens_in INTEGER, tokens_out INTEGER, cached_tokens INTEGER, "
-            "not_captured INTEGER, last_ts TEXT, user_id TEXT, team_id TEXT, agent_id TEXT, customer_id TEXT)"
+            "not_captured INTEGER, last_ts TEXT, user_id TEXT, team_id TEXT, agent_id TEXT)"
         )
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         conn.execute(
-            "INSERT INTO usage_daily (day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code, calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts, user_id, team_id, agent_id, customer_id) "
-            "VALUES (?, 'org-a','internal','','','k1','m1','deepseek','ep1',200,3,0,0,40,20,0,0,?, 'u1','tm-a','','')",
+            "INSERT INTO usage_daily (day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code, calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts, user_id, team_id, agent_id) "
+            "VALUES (?, 'org-a','internal','','','k1','m1','deepseek','ep1',200,3,0,0,40,20,0,0,?, 'u1','tm-a','')",
             (today, f"{today}T00:00:00Z"),
         )
         conn.execute(
-            "INSERT INTO usage_daily (day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code, calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts, user_id, team_id, agent_id, customer_id) "
-            "VALUES (?, 'org-a','internal','','','k2','m1','deepseek','ep1',200,2,0,0,10,5,0,0,?, '','','agent-a','cust-a')",
+            "INSERT INTO usage_daily (day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code, calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts, user_id, team_id, agent_id) "
+            "VALUES (?, 'org-a','internal','','','k2','m1','deepseek','ep1',200,2,0,0,10,5,0,0,?, '','','agent-a')",
             (today, f"{today}T00:00:01Z"),
         )
         conn.commit()
@@ -746,10 +742,9 @@ class QuotaIdentityScopeTests(GovernanceTestBase):
             usage = governance._scope_usage(str(usage_v5), str(self.admin), kind, scope_id, "month")
             self.assertEqual(usage["requests"], 3, f"{kind}/{scope_id}")
             self.assertEqual(usage["tokens"], 60, f"{kind}/{scope_id}")
-        for kind, scope_id in [("agent", "agent-a"), ("customer", "cust-a")]:
-            usage = governance._scope_usage(str(usage_v5), str(self.admin), kind, scope_id, "month")
-            self.assertEqual(usage["requests"], 2, f"{kind}/{scope_id}")
-            self.assertEqual(usage["tokens"], 15, f"{kind}/{scope_id}")
+        usage = governance._scope_usage(str(usage_v5), str(self.admin), "agent", "agent-a", "month")
+        self.assertEqual(usage["requests"], 2, "agent/agent-a")
+        self.assertEqual(usage["tokens"], 15, "agent/agent-a")
 
         # 层级上限约束：team ≤ org；project / team_member ≤ team；改上层时检查已有下层
         keys_conn = sqlite3.connect(self.keys)

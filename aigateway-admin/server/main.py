@@ -559,7 +559,7 @@ def _inject_builtin_tenant(ops: list) -> None:
             op["tenant_id"] = default
         elif name == "dictionary.upsert":
             op["tenant_id"] = default
-        elif name in ("user.upsert", "team.upsert", "project.upsert", "agent.upsert", "customer.upsert"):
+        elif name in ("user.upsert", "team.upsert", "project.upsert", "agent.upsert"):
             op["tenant_id"] = default
 
 

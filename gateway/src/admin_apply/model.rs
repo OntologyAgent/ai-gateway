@@ -146,12 +146,6 @@ pub(super) const AGENT_UPSERT_SQL: &str = "INSERT INTO agents (id, tenant_id, na
 pub(super) const AGENT_DISABLE_SQL: &str = "UPDATE agents SET enabled = 0 WHERE id = ?1";
 pub(super) const AGENT_ENABLE_SQL: &str = "UPDATE agents SET enabled = 1 WHERE id = ?1";
 
-/// 客户（keys v7 `customers`，M16.17）：租户级客户目录；没有 enabled 列，不可停用。
-pub(super) const CUSTOMER_COLUMNS: [&str; 4] = ["id", "tenant_id", "name", "alias"];
-pub(super) const CUSTOMER_SELECT_SQL: &str =
-    "SELECT id, tenant_id, name, alias FROM customers WHERE id = ?1";
-pub(super) const CUSTOMER_UPSERT_SQL: &str = "INSERT INTO customers (id, tenant_id, name, alias, created_by, created_at, updated_by, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?5,?7) ON CONFLICT(id) DO UPDATE SET name=excluded.name, alias=excluded.alias, updated_by=excluded.updated_by, updated_at=excluded.updated_at WHERE customers.tenant_id = excluded.tenant_id";
-
 /// 项目（keys v7 `projects`）：新建必填 `team_id`。
 pub(super) const PROJECT_COLUMNS: [&str; 7] = [
     "id",
@@ -245,7 +239,7 @@ pub(super) const QUOTA_SELECT_SQL: &str =
     "SELECT scope_kind, scope_id, period, max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode, overage_action, reason, updated_by, updated_at FROM quota_policies WHERE scope_kind = ?1 AND scope_id = ?2";
 pub(super) const QUOTA_REMOVE_SQL: &str =
     "DELETE FROM quota_policies WHERE scope_kind = ?1 AND scope_id = ?2";
-pub(super) const QUOTA_SCOPE_KINDS: [&str; 8] = [
+pub(super) const QUOTA_SCOPE_KINDS: [&str; 7] = [
     "org",
     "team",
     "team_member",
@@ -253,7 +247,6 @@ pub(super) const QUOTA_SCOPE_KINDS: [&str; 8] = [
     "user",
     "key",
     "agent",
-    "customer",
 ];
 pub(super) const QUOTA_PERIODS: [&str; 3] = ["day", "month", "total"];
 pub(super) const QUOTA_LIMIT_MODES: [&str; 2] = ["soft", "hard"];
@@ -488,16 +481,6 @@ pub(super) enum Op {
     AgentDisable { id: String },
     #[serde(rename = "agent.enable")]
     AgentEnable { id: String },
-    /// 新建或修改客户（keys v7 customers，M16.17）。租户建好后不可改；花费与预算列不随 upsert 改写。
-    #[serde(rename = "customer.upsert")]
-    CustomerUpsert {
-        id: String,
-        tenant_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        name: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        alias: Option<String>,
-    },
     /// 新建或修改归属字典条目（M1.4）：kind ∈ application / tool（项目已迁到 projects 表，不再走字典）。
     /// 撞上已有条目按修改处理，只改展示名与启用状态；租户建好后不可改。
     #[serde(rename = "dictionary.upsert")]
@@ -840,17 +823,6 @@ pub(super) struct AgentRecord {
     pub(super) kill_switch: bool,
 }
 
-/// 客户行（keys v7 customers）：管理报告里的改前改后视图。
-#[derive(Debug, Clone, Serialize)]
-pub(super) struct CustomerRecord {
-    pub(super) id: String,
-    pub(super) tenant_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) alias: Option<String>,
-}
-
 /// 密钥行在报告里的样子：非机密视图，**没有哈希**。
 #[derive(Debug, Serialize, Clone)]
 pub(super) struct KeyRow {
@@ -1044,7 +1016,6 @@ pub(super) fn is_principal_op(op: &Op) -> bool {
             | Op::AgentUpsert { .. }
             | Op::AgentDisable { .. }
             | Op::AgentEnable { .. }
-            | Op::CustomerUpsert { .. }
             | Op::DictionaryUpsert { .. }
             | Op::DictionaryDisable { .. }
     )

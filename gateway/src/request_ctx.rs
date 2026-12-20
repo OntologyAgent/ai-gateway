@@ -77,11 +77,10 @@ pub async fn authenticate(state: &AppState, headers: &HeaderMap, request_id: &st
     let attr_project = attribution_header(headers, "x-ai-gateway-project-id");
     let attr_application = attribution_header(headers, "x-ai-gateway-application-id");
     let attr_tool = attribution_header(headers, "x-ai-gateway-tool-id");
-    let attr_customer = attribution_header(headers, "x-ai-gateway-customer-id");
 
     // 3. 主题2：只有完整身份才有用量上下文；静态 token 模式恒为 `None`，零 UsageFact。
     let usage = resolved_key.map(|resolved| {
-        let (attributions, mut discards) = crate::usage::merge_attributions(
+        let (attributions, discards) = crate::usage::merge_attributions(
             crate::usage::RequestAttributionInput {
                 project: attr_project.as_deref(),
                 application: attr_application.as_deref(),
@@ -89,24 +88,13 @@ pub async fn authenticate(state: &AppState, headers: &HeaderMap, request_id: &st
             },
             &resolved.key,
         );
-        let customer_id = attr_customer.as_deref().and_then(|raw| {
-            match crate::usage::classify_attribution(raw) {
-                crate::usage::AttributionValue::Valid => crate::usage::valid_value(raw),
-                crate::usage::AttributionValue::Invalid => {
-                    discards.invalid_request_values += 1;
-                    None
-                }
-                crate::usage::AttributionValue::Missing => None,
-            }
-        });
-        let mut record = crate::usage::CallRecord::new(
+        let record = crate::usage::CallRecord::new(
             crate::time::rfc3339_now(),
             request_id.to_string(),
             resolved,
             attributions,
             discards,
         );
-        record.customer_id = customer_id;
         UsageContext {
             record,
             sender: state.usage.clone(),

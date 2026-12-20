@@ -54,9 +54,6 @@ mod audit_trail_tests;
 #[path = "tests/cascade_tests.rs"]
 mod cascade_tests;
 #[cfg(test)]
-#[path = "tests/customer_write_tests.rs"]
-mod customer_write_tests;
-#[cfg(test)]
 #[path = "tests/display_columns_tests.rs"]
 mod display_columns_tests;
 #[cfg(test)]

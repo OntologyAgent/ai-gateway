@@ -16,7 +16,7 @@ from typing import Any, Callable, TypeVar
 T = TypeVar("T")
 
 # 对外维度名 → usage_daily 列名（多维交叉汇总的唯一映射）
-# keys v7 / usage v5 新增 user/team/agent/customer；旧库未升级时这四维查询会报错，需先迁移。
+# keys v7 / usage v5 新增 user/team/agent；旧库未升级时这三维查询会报错，需先迁移。
 DIMENSIONS: dict[str, str] = {
     "day": "day",
     "org": "org_id",
@@ -26,7 +26,6 @@ DIMENSIONS: dict[str, str] = {
     "user": "user_id",
     "team": "team_id",
     "agent": "agent_id",
-    "customer": "customer_id",
     "model": "model",
     "provider": "provider",
 }
@@ -39,7 +38,6 @@ DIMENSION_LABELS: dict[str, str] = {
     "user": "用户",
     "team": "团队",
     "agent": "Agent",
-    "customer": "客户",
     "model": "模型",
     "provider": "服务商",
 }

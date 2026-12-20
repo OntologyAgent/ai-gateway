@@ -30,12 +30,10 @@ const GROUPS: { value: UsageDimension; label: string }[] = [
   { value: "user", label: "用户" },
   { value: "team", label: "团队" },
   { value: "agent", label: "Agent" },
-  { value: "customer", label: "客户" },
   { value: "model", label: "模型" },
   { value: "provider", label: "服务商" },
 ];
 const SPEND_GROUPS: { value: string; label: string }[] = [
-  { value: "customer", label: "客户" },
   { value: "agent", label: "Agent" },
   { value: "user", label: "用户" },
   { value: "team", label: "团队" },
@@ -65,7 +63,7 @@ export function UsageSummary() {
   const [fromDay, setFromDay] = useState("");
   const [toDay, setToDay] = useState("");
   const [groupBy, setGroupBy] = useState<UsageDimension>("org");
-  const [spendGroup, setSpendGroup] = useState("customer");
+  const [spendGroup, setSpendGroup] = useState("agent");
   const [spend, setSpend] = useState<UsageSpend | null>(null);
   const [spendError, setSpendError] = useState<string | null>(null);
   const [spendLoading, setSpendLoading] = useState(false);

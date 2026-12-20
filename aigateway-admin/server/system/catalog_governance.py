@@ -238,7 +238,6 @@ def _scope_usage(
         "user": "user_id",
         "key": "virtual_key_id",
         "agent": "agent_id",
-        "customer": "customer_id",
     }.get(scope_kind)
     team_member: tuple[str, str] | None = None
     if scope_kind == "team_member":
@@ -329,7 +328,6 @@ _SPEND_GROUP_COLUMNS = {
     "project": "project_id",
     "user": "user_id",
     "agent": "agent_id",
-    "customer": "customer_id",
     "key": "virtual_key_id",
     "model": "model",
 }
@@ -353,7 +351,7 @@ def spend_breakdown(
     window_hours: Any = None,
     from_day: Any = None,
     to_day: Any = None,
-    group_by: str = "customer",
+    group_by: str = "agent",
     filters: dict[str, Any] | None = None,
     limit: Any = 10,
     offset_minutes: int = 0,
@@ -361,11 +359,11 @@ def spend_breakdown(
     """按单一维度汇总用量并估算花费（Top 榜），只读 usage_daily 与价格表。"""
     from server.usage import summary as usage_summary
 
-    dim = str(group_by or "customer").strip()
+    dim = str(group_by or "agent").strip()
     if dim not in _SPEND_GROUP_COLUMNS:
         raise usage_summary.UsageSummaryError(
             "invalid_parameters",
-            "group_by 只能取 org / team / project / user / agent / customer / key / model",
+            "group_by 只能取 org / team / project / user / agent / key / model",
         )
     try:
         lim = int(limit)
@@ -796,14 +794,6 @@ def validate_v12_ops(ops: list[Any], *, registry_db: str | None, keys_db: str | 
                         return f"配额对象 Agent 不存在：{scope_id}"
                     if not bool(row["enabled"]):
                         return f"配额对象 Agent 已停用：{scope_id}"
-                elif kind == "customer":
-                    if not _table_exists(keys_conn, "customers"):
-                        return f"配额对象客户不存在：{scope_id}"
-                    row = keys_conn.execute(
-                        "SELECT 1 FROM customers WHERE id=?", (scope_id,)
-                    ).fetchone()
-                    if row is None:
-                        return f"配额对象客户不存在：{scope_id}"
                 elif kind == "team_member":
                     parts = scope_id.split(":", 1)
                     if len(parts) != 2 or not parts[0] or not parts[1]:

@@ -740,32 +740,6 @@ pub(super) async fn apply_op(
                 .execute(&mut *conn)
                 .await?;
         }
-        Op::CustomerUpsert {
-            id,
-            tenant_id,
-            name,
-            alias,
-        } => {
-            let before = existing_customer_record(&mut *conn, id).await?;
-            if let Some(before) = &before {
-                if before.tenant_id != *tenant_id {
-                    return Err(sqlx::Error::Protocol(format!(
-                        "{REJECTED_PREFIX}客户所属租户建好后不可修改：{id}"
-                    )));
-                }
-            }
-            let now = crate::time::rfc3339_now();
-            sqlx::query(CUSTOMER_UPSERT_SQL)
-                .bind(id)
-                .bind(tenant_id)
-                .bind(name)
-                .bind(alias)
-                .bind(actor)
-                .bind(&now)
-                .bind(&now)
-                .execute(&mut *conn)
-                .await?;
-        }
         Op::DictionaryUpsert {
             kind,
             id,

@@ -88,8 +88,8 @@ async fn fresh_registry_matches_the_schema_file() {
     let report = run_store(&store("registry", &path, REGISTRY), false, None).await;
     assert!(report.ok, "{report:?}");
     assert_eq!(report.before_version, 0);
-    assert_eq!(report.after_version, 10);
-    assert_eq!(report.applied.len(), 10);
+    assert_eq!(report.after_version, 11);
+    assert_eq!(report.applied.len(), 11);
     for table in ["providers", "endpoints", "settings"] {
         assert_eq!(
             columns_of(&path, table).await,
@@ -112,7 +112,7 @@ async fn fresh_keys_and_usage_match_the_expected_columns() {
     let (_dir, keys) = temp_store("fresh-keys");
     let keys_report = run_store(&store("keys", &keys, KEYS), false, None).await;
     assert!(keys_report.ok, "{keys_report:?}");
-    assert_eq!(keys_report.after_version, 10);
+    assert_eq!(keys_report.after_version, 11);
     assert_eq!(
         columns_of(&keys, "organizations").await,
         [
@@ -264,27 +264,10 @@ async fn fresh_keys_and_usage_match_the_expected_columns() {
             "updated_at"
         ]
     );
-    assert_eq!(
-        columns_of(&keys, "customers").await,
-        [
-            "id",
-            "tenant_id",
-            "name",
-            "alias",
-            "metadata",
-            "budget_id",
-            "spend_micros",
-            "created_by",
-            "created_at",
-            "updated_by",
-            "updated_at"
-        ]
-    );
-
     let (_usage_dir, usage) = temp_store("fresh-usage");
     let usage_report = run_store(&store("usage", &usage, USAGE), false, None).await;
     assert!(usage_report.ok, "{usage_report:?}");
-    assert_eq!(usage_report.after_version, 5);
+    assert_eq!(usage_report.after_version, 6);
     assert_eq!(
         columns_of(&usage, "usage_events").await,
         [
@@ -315,7 +298,6 @@ async fn fresh_keys_and_usage_match_the_expected_columns() {
             "user_id",
             "team_id",
             "agent_id",
-            "customer_id",
         ]
     );
     assert_eq!(
@@ -342,7 +324,6 @@ async fn fresh_keys_and_usage_match_the_expected_columns() {
             "user_id",
             "team_id",
             "agent_id",
-            "customer_id",
         ]
     );
     assert_eq!(columns_of(&usage, "usage_meta").await, ["key", "value"]);
@@ -386,7 +367,7 @@ async fn usage_v2_backfills_daily_from_existing_events() {
         .await;
     let report = run_store(&store("usage", &path, USAGE), false, None).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 5);
+    assert_eq!(report.after_version, 6);
     let pool = open(&path, true).await.expect("只读打开");
     let rows = sqlx::query("SELECT * FROM usage_daily ORDER BY status_code")
         .fetch_all(&pool)
@@ -406,7 +387,7 @@ async fn usage_v2_backfills_daily_from_existing_events() {
     assert!(again.ok, "{again:?}");
     assert!(again.pending.is_empty());
     assert!(again.applied.is_empty());
-    assert_eq!(again.after_version, 5);
+    assert_eq!(again.after_version, 6);
 }
 
 /// 用量迁移配合统计时区偏移：回填按偏移归日，meta 记录偏移；再迁一次不重算。
@@ -429,7 +410,7 @@ async fn usage_daily_backfill_uses_the_configured_day_offset() {
         .await;
     let report = run_store_with(&store("usage", &path, USAGE), false, None, Some(480)).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 5);
+    assert_eq!(report.after_version, 6);
     let pool = open(&path, true).await.expect("只读打开");
     let days: Vec<(String, i64)> = sqlx::query("SELECT day, calls FROM usage_daily ORDER BY day")
         .fetch_all(&pool)
@@ -512,9 +493,9 @@ async fn legacy_store_is_completed_without_touching_rows() {
     let report = run_store(&store("keys", &path, KEYS), false, None).await;
     assert!(report.ok, "{report:?}");
     assert_eq!(report.before_version, 0);
-    assert_eq!(report.after_version, 10);
-    assert_eq!(report.pending.len(), 10);
-    assert_eq!(report.applied.len(), 10);
+    assert_eq!(report.after_version, 11);
+    assert_eq!(report.pending.len(), 11);
+    assert_eq!(report.applied.len(), 11);
     // 老库的版本要全部补上：缺的列都到位。
     let keys_columns = columns_of(&path, "virtual_keys").await;
     for column in [
@@ -553,7 +534,7 @@ async fn legacy_store_is_completed_without_touching_rows() {
     assert!(again.pending.is_empty());
     assert!(again.applied.is_empty());
     assert!(again.backup.is_none());
-    assert_eq!(again.after_version, 10);
+    assert_eq!(again.after_version, 11);
 }
 
 /// 预览：一个字节都不写（连迁移记录表都不建）。
@@ -564,7 +545,7 @@ async fn plan_mode_writes_nothing() {
     let before = std::fs::read(&path).expect("读文件");
     let report = run_store(&store("keys", &path, KEYS), true, None).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.pending.len(), 10);
+    assert_eq!(report.pending.len(), 11);
     assert!(report.applied.is_empty());
     assert!(report.backup.is_none());
     assert_eq!(
@@ -671,7 +652,7 @@ async fn a_newer_store_is_refused_without_touching_it() {
     exec(
             &path,
             "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);\
-             INSERT INTO schema_migrations VALUES (11, 'from the future', '2030-01-01T00:00:00Z');",
+             INSERT INTO schema_migrations VALUES (12, 'from the future', '2030-01-01T00:00:00Z');",
         )
         .await;
     let before = std::fs::read(&path).expect("读文件");
@@ -710,7 +691,7 @@ async fn a_store_with_some_columns_already_added_is_completed() {
         .await;
     let report = run_store(&store("keys", &path, KEYS), false, None).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 10);
+    assert_eq!(report.after_version, 11);
     let columns = columns_of(&path, "virtual_keys").await;
     for column in [
         "default_project_id",
@@ -758,7 +739,7 @@ async fn keys_v7_backfills_identity_from_legacy_tables() {
         .await;
     let report = run_store(&store("keys", &path, KEYS), false, None).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 10);
+    assert_eq!(report.after_version, 11);
 
     let pool = open(&path, true).await.expect("只读打开");
     // subjects 里的人 → users；agent → agents；旧 subjects 一行不动。
@@ -842,10 +823,10 @@ async fn keys_v7_backfills_identity_from_legacy_tables() {
     let again = run_store(&store("keys", &path, KEYS), false, None).await;
     assert!(again.ok, "{again:?}");
     assert!(again.pending.is_empty());
-    assert_eq!(again.after_version, 10);
+    assert_eq!(again.after_version, 11);
 }
 
-/// 用量库 v5：旧明细回填 user_id / agent_id，日汇总重建出四维新维度（team/customer 留空）。
+/// 用量库升到 v6：旧明细回填 user_id / agent_id，日汇总重建为新维度（team 留空），客户维度已删。
 #[tokio::test]
 async fn usage_v5_backfills_user_and_agent_dimensions() {
     let (_dir, path) = temp_store("usage-v5");
@@ -884,11 +865,11 @@ async fn usage_v5_backfills_user_and_agent_dimensions() {
         .await;
     let report = run_store(&store("usage", &path, USAGE), false, None).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 5);
+    assert_eq!(report.after_version, 6);
 
     let pool = open(&path, true).await.expect("只读打开");
     let events = sqlx::query(
-        "SELECT request_id, user_id, team_id, agent_id, customer_id FROM usage_events ORDER BY request_id",
+        "SELECT request_id, user_id, team_id, agent_id FROM usage_events ORDER BY request_id",
     )
     .fetch_all(&pool)
     .await
@@ -900,7 +881,6 @@ async fn usage_v5_backfills_user_and_agent_dimensions() {
     );
     assert_eq!(e1.get::<Option<String>, _>("agent_id"), None);
     assert_eq!(e1.get::<Option<String>, _>("team_id"), None);
-    assert_eq!(e1.get::<Option<String>, _>("customer_id"), None);
     let e2 = &events[1];
     assert_eq!(
         e2.get::<Option<String>, _>("agent_id").as_deref(),
@@ -909,7 +889,7 @@ async fn usage_v5_backfills_user_and_agent_dimensions() {
     assert_eq!(e2.get::<Option<String>, _>("user_id"), None);
 
     let daily = sqlx::query(
-        "SELECT virtual_key_id, user_id, team_id, agent_id, customer_id, calls FROM usage_daily ORDER BY virtual_key_id",
+        "SELECT virtual_key_id, user_id, team_id, agent_id, calls FROM usage_daily ORDER BY virtual_key_id",
     )
     .fetch_all(&pool)
     .await
@@ -920,7 +900,6 @@ async fn usage_v5_backfills_user_and_agent_dimensions() {
     assert_eq!(u.get::<String, _>("user_id"), "u1");
     assert_eq!(u.get::<String, _>("team_id"), "");
     assert_eq!(u.get::<String, _>("agent_id"), "");
-    assert_eq!(u.get::<String, _>("customer_id"), "");
     assert_eq!(u.get::<i64, _>("calls"), 1);
     let a = &daily[1];
     assert_eq!(a.get::<String, _>("agent_id"), "a1");
@@ -930,7 +909,7 @@ async fn usage_v5_backfills_user_and_agent_dimensions() {
     let again = run_store(&store("usage", &path, USAGE), false, None).await;
     assert!(again.ok, "{again:?}");
     assert!(again.pending.is_empty());
-    assert_eq!(again.after_version, 5);
+    assert_eq!(again.after_version, 6);
 }
 
 /// 登记库 v9：quota_policies 作用域扩到身份模型六类，已有策略原样保留，新 scope 可写入。
@@ -956,7 +935,7 @@ async fn registry_v9_extends_quota_scope_kinds_and_preserves_policies() {
     let report = run_store(&store("registry", &path, REGISTRY), false, None).await;
     assert!(report.ok, "{report:?}");
     assert_eq!(report.before_version, 8);
-    assert_eq!(report.after_version, 10);
+    assert_eq!(report.after_version, 11);
 
     let pool = open(&path, true).await.expect("只读打开");
     let kept: (String, i64, String) = sqlx::query_as(
@@ -975,7 +954,6 @@ async fn registry_v9_extends_quota_scope_kinds_and_preserves_policies() {
         ("team_member", "tm1:u1"),
         ("user", "u1"),
         ("agent", "agent-1"),
-        ("customer", "cust-1"),
     ] {
         sqlx::query(
             "INSERT INTO quota_policies (scope_kind, scope_id, period, max_requests, limit_mode, overage_action) VALUES (?1, ?2, 'month', 10, 'hard', 'reject')",

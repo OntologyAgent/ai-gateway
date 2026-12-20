@@ -140,7 +140,7 @@ fn period_bucket<'a>(period: &str, day: &'a str, month: &'a str) -> &'a str {
     }
 }
 
-/// 一次请求命中的配额层级（org / team / user / team_member / project / key / agent / customer）。
+/// 一次请求命中的配额层级（org / team / user / team_member / project / key / agent）。
 pub struct QuotaScopes<'a> {
     pub org_id: &'a str,
     pub team_id: Option<&'a str>,
@@ -149,7 +149,6 @@ pub struct QuotaScopes<'a> {
     pub attr_project_id: Option<&'a str>,
     pub key_id: &'a str,
     pub agent_id: Option<&'a str>,
-    pub customer_id: Option<&'a str>,
 }
 
 impl QuotaGovernor {
@@ -157,7 +156,7 @@ impl QuotaGovernor {
         Self::default()
     }
 
-    /// 检查并占用配额。所有层级（组织 / 团队 / 用户 / 团队成员 / 项目 / 密钥 / Agent / 客户）都在这里判定，
+    /// 检查并占用配额。所有层级（组织 / 团队 / 用户 / 团队成员 / 项目 / 密钥 / Agent）都在这里判定，
     /// 任一层硬限触发即拒绝。同一项目 id 只计一次（所有权项目与归属标签可能是同一个）。
     pub fn check_and_acquire(
         self: &Arc<Self>,
@@ -194,9 +193,6 @@ impl QuotaGovernor {
         push(registry.quota("key", scopes.key_id));
         if let Some(agent_id) = scopes.agent_id {
             push(registry.quota("agent", agent_id));
-        }
-        if let Some(customer_id) = scopes.customer_id {
-            push(registry.quota("customer", customer_id));
         }
         if policies.is_empty() {
             return Ok(QuotaLease {

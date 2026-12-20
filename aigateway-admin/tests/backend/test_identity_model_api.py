@@ -45,11 +45,6 @@ def _identity_db(path: Path) -> None:
             id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL,
             kill_switch INTEGER NOT NULL DEFAULT 0
         );
-        CREATE TABLE customers (
-            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, alias TEXT, metadata TEXT,
-            budget_id TEXT, spend_micros INTEGER NOT NULL DEFAULT 0, created_by TEXT,
-            created_at TEXT, updated_by TEXT, updated_at TEXT
-        );
         CREATE TABLE virtual_keys (
             id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE,
             enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT,
@@ -79,7 +74,6 @@ def _identity_db(path: Path) -> None:
         "INSERT INTO projects VALUES ('p1','t1','tm1','proj-one','项目一','研发项目',1)",
         "INSERT INTO projects VALUES ('p2','t1','tm2',NULL,'项目二',NULL,1)",
         "INSERT INTO agents VALUES ('a1','t1','Agent 1',1,0)",
-        "INSERT INTO customers (id, tenant_id, name, alias, budget_id, spend_micros) VALUES ('cust-1','t1','Acme','acme','bud-1',2500000)",
         "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k1','t1','h1',1,'u1','o1','tm1','p1',NULL,0)",
         "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k2','t1','h2',1,NULL,'o1','tm1',NULL,NULL,1)",
         "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k3','t1','h3',1,'u2','o1',NULL,NULL,NULL,0)",
@@ -227,40 +221,6 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
             old_resp = await self.client.get("/api/agents")
             self.assertEqual(old_resp.status_code, 503)
             self.assertEqual(old_resp.json()["error"], "identity_model_not_ready")
-
-    async def test_customers_list_and_detail(self):
-        response = await self.client.get("/api/customers")
-        self.assertEqual(response.status_code, 200, response.text)
-        rows = {row["id"]: row for row in response.json()["customers"]}
-        self.assertEqual(set(rows), {"cust-1"})
-        self.assertEqual(rows["cust-1"]["name"], "Acme")
-        self.assertEqual(rows["cust-1"]["alias"], "acme")
-        self.assertEqual(rows["cust-1"]["budget_id"], "bud-1")
-        self.assertEqual(rows["cust-1"]["spend_micros"], 2500000)
-        self.assertEqual((await self.client.get("/api/customers?q=zzz")).json()["customers"], [])
-
-        detail = await self.client.get("/api/customers/cust-1")
-        self.assertEqual(detail.status_code, 200, detail.text)
-        body = detail.json()
-        self.assertEqual(body["customer"]["id"], "cust-1")
-        self.assertIn("usage", body)
-        self.assertEqual(set(body["usage"]), {"requests", "tokens", "spent_micros", "unpriced_tokens"})
-        self.assertEqual(body["customer"]["spend_micros"], 2500000)
-        self.assertIsInstance(body["timeline"], list)
-        self.assertEqual((await self.client.get("/api/customers/nope")).status_code, 404)
-
-        scoped = {"unrestricted": False, "org_id": "o1", "projects": None, "role": "org_admin"}
-        with mock.patch.object(main.bindings_module, "scope_for_ctx", return_value=scoped):
-            self.assertEqual((await self.client.get("/api/customers")).json()["customers"], [])
-            self.assertEqual((await self.client.get("/api/customers/cust-1")).status_code, 404)
-        # 旧库缺 customers 表：503 customers_not_ready
-        conn = sqlite3.connect(self.keys)
-        conn.execute("DROP TABLE customers")
-        conn.commit()
-        conn.close()
-        missing = await self.client.get("/api/customers")
-        self.assertEqual(missing.status_code, 503)
-        self.assertEqual(missing.json()["error"], "customers_not_ready")
 
     async def test_users_list_and_detail(self):
         response = await self.client.get("/api/users")

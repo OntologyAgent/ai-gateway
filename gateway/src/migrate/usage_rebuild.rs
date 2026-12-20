@@ -58,7 +58,7 @@ pub(crate) async fn rebuild_usage_daily(pool: &SqlitePool, offset: i32) -> Resul
     sqlx::query(
         r#"INSERT INTO usage_daily (
         day, org_id, org_kind, project_id, application_id, virtual_key_id,
-        user_id, team_id, agent_id, customer_id, model, provider, endpoint_id, status_code,
+        user_id, team_id, agent_id, model, provider, endpoint_id, status_code,
         calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts
     )
     SELECT
@@ -71,7 +71,6 @@ pub(crate) async fn rebuild_usage_daily(pool: &SqlitePool, offset: i32) -> Resul
         COALESCE(user_id, ''),
         COALESCE(team_id, ''),
         COALESCE(agent_id, ''),
-        COALESCE(customer_id, ''),
         COALESCE(model, ''),
         COALESCE(provider, ''),
         COALESCE(endpoint_id, ''),
@@ -85,7 +84,7 @@ pub(crate) async fn rebuild_usage_daily(pool: &SqlitePool, offset: i32) -> Resul
         COALESCE(SUM(CASE WHEN usage_state = 'not_captured' THEN 1 ELSE 0 END), 0),
         COALESCE(MAX(ts), '')
     FROM usage_events
-    GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14"#,
+    GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13"#,
     )
     .bind(offset)
     .execute(&mut *tx)

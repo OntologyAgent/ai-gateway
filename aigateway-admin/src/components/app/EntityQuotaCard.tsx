@@ -14,7 +14,6 @@ const SCOPE_LABEL: Record<string, string> = {
   user: "用户配额",
   key: "密钥配额",
   agent: "Agent 配额",
-  customer: "客户配额",
 };
 
 function scopeTitle(scope: QuotaScopeRef): string {

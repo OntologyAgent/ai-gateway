@@ -54,7 +54,7 @@ SQL
 # 核心列照 gateway/src/identity/store_sqlite.rs；三个可选归属列是管理面 /api/keys 要读的；
 # 密钥表另有四个签发用到的可选列（expires_at / key_prefix / created_at / note）：expires_at 数据面要读，建库先于网关启动，所以网关看得到；
 # 已有的库要手工补这四列再重启网关（README 有语句）。organizations 多一列展示名 name；
-# M1.4 / M1.5（keys v5）另加 dictionary_entries 与 organizations.cost_center；V1.2（keys v6）再加 organizations.contact_name / contact_email 与 virtual_keys.allowed_models；身份模型重构（keys v7）再加 users / organization_memberships / teams / team_memberships / projects / agents / customers 与 virtual_keys 新归属列，老库用 admin migrate --keys 补齐。
+# M1.4 / M1.5（keys v5）另加 dictionary_entries 与 organizations.cost_center；V1.2（keys v6）再加 organizations.contact_name / contact_email 与 virtual_keys.allowed_models；身份模型重构（keys v7）再加 users / organization_memberships / teams / team_memberships / projects / agents 与 virtual_keys 新归属列，老库用 admin migrate --keys 补齐。
 rm -f "$DB/gw-keys.db" "$DB/gw-keys.db-journal" "$DB/gw-keys.db-wal" "$DB/gw-keys.db-shm"
 sqlite3 "$DB/gw-keys.db" <<'SQL'
 CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL, name TEXT, cost_center TEXT, contact_name TEXT, contact_email TEXT);
@@ -70,7 +70,6 @@ CREATE INDEX idx_team_memberships_user ON team_memberships(user_id);
 CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1, budget_id TEXT, spend_micros INTEGER NOT NULL DEFAULT 0, models TEXT, created_by TEXT, created_at TEXT, updated_by TEXT, updated_at TEXT);
 CREATE INDEX idx_projects_team ON projects(team_id);
 CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL DEFAULT 1, kill_switch INTEGER NOT NULL DEFAULT 0, metadata TEXT, prompt TEXT, budget_id TEXT, spend_micros INTEGER NOT NULL DEFAULT 0, created_by TEXT, created_at TEXT, updated_by TEXT, updated_at TEXT);
-CREATE TABLE customers (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, alias TEXT, metadata TEXT, budget_id TEXT, spend_micros INTEGER NOT NULL DEFAULT 0, created_by TEXT, created_at TEXT, updated_by TEXT, updated_at TEXT);
 INSERT INTO organizations (id, tenant_id, kind, enabled, name) VALUES ('org-int', 't1', 'internal', 1, '内部团队');
 INSERT INTO organizations (id, tenant_id, kind, enabled, name) VALUES ('org-ext', 't1', 'external', 1, '外部合作方');
 -- keys v7/v8 新身份模型夹具：主体同步为内部用户 + 组织成员关系，默认密钥带归属（数据面新模型要求）

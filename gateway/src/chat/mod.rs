@@ -211,20 +211,10 @@ pub async fn handle_chat_completions(State(state): State<AppState>, req: Request
                 u.record.attributions.project.value.clone(),
                 resolved.key.id.clone(),
                 resolved.agent_id.clone(),
-                u.record.customer_id.clone(),
             )
         });
         if let (
-            Some((
-                org_id,
-                team_id,
-                user_id,
-                owner_project_id,
-                attr_project_id,
-                key_id,
-                agent_id,
-                customer_id,
-            )),
+            Some((org_id, team_id, user_id, owner_project_id, attr_project_id, key_id, agent_id)),
             Some(registry),
         ) = (identity, state.registry_snapshot())
         {
@@ -236,7 +226,6 @@ pub async fn handle_chat_completions(State(state): State<AppState>, req: Request
                 attr_project_id: attr_project_id.as_deref(),
                 key_id: &key_id,
                 agent_id: agent_id.as_deref(),
-                customer_id: customer_id.as_deref(),
             };
             match state.quotas.check_and_acquire(&registry, &scopes) {
                 Ok(lease) => crate::governance::attach_lease(&mut entry.usage, Some(lease)),

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { fetchUsageAggregate } from "@/lib/usage";
 import { usageTrendSeries, type TrendPoint } from "@/lib/identity";
 
-type TrendKind = "user" | "team" | "project" | "agent" | "customer" | "key";
+type TrendKind = "user" | "team" | "project" | "agent" | "key";
 
 /** 实体近 7 天调用趋势迷你条：只读 usage_daily 按天聚合，自己按实体维度过滤。 */
 export function EntityUsageTrend({ kind, id }: { kind: TrendKind; id: string }) {
@@ -18,8 +18,7 @@ export function EntityUsageTrend({ kind, id }: { kind: TrendKind; id: string }) 
       kind === "user" ? { user: id }
         : kind === "team" ? { team: id }
           : kind === "agent" ? { agent: id }
-            : kind === "customer" ? { customer: id }
-              : kind === "key" ? { key: id }
+            : kind === "key" ? { key: id }
                 : { project: id };
     fetchUsageAggregate({ windowDays: 7, groupBy: "day", limit: 7, filters })
       .then((payload) => {

@@ -122,7 +122,6 @@ async fn non_stream_success_emits_one_fact_with_identity_and_usage() {
     assert_eq!(f["user_id"], "u1");
     assert_eq!(f["team_id"], Value::Null);
     assert_eq!(f["agent_id"], Value::Null);
-    assert_eq!(f["customer_id"], Value::Null);
     assert_eq!(f["model"], "deepseek-chat");
     assert_eq!(f["tokens_in"], 11);
     assert_eq!(f["tokens_out"], 7);
@@ -196,43 +195,6 @@ async fn request_header_overrides_only_its_own_field() {
     assert!(
         !upstream_saw_gateway_headers(&recorded),
         "归属头不得转发到上游"
-    );
-}
-
-#[tokio::test]
-async fn customer_header_is_captured_validated_and_stripped() {
-    let db = build_key_db(KEY, &[], None).await;
-    let (up, gw) = spawn_with(&db, &[]).await;
-    mount_json(
-        &up,
-        200,
-        json!({"model":"m","usage":{"input_tokens":1,"output_tokens":1}}),
-    )
-    .await;
-    let (status, _) = post(
-        &gw,
-        KEY,
-        &[("x-ai-gateway-customer-id", "cust-acme-1")],
-        REQUEST_BODY,
-    )
-    .await;
-    assert_eq!(status, 200);
-    let (status2, _) = post(
-        &gw,
-        KEY,
-        &[("x-ai-gateway-customer-id", "bad value")],
-        REQUEST_BODY,
-    )
-    .await;
-    assert_eq!(status2, 200, "非法客户值不得让请求失败");
-    let facts = facts_of(&gw).await;
-    assert_eq!(facts.len(), 2);
-    assert_eq!(facts[0]["customer_id"], "cust-acme-1");
-    assert_eq!(facts[1]["customer_id"], Value::Null);
-    let recorded = up.received_requests().await.expect("recorded");
-    assert!(
-        !upstream_saw_gateway_headers(&recorded),
-        "客户归属头不得转发到上游"
     );
 }
 

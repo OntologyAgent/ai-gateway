@@ -136,9 +136,9 @@ async fn legacy_stores_are_completed_in_one_run() {
             .clone()
     };
     assert_eq!(version_of("registry")["before_version"], json!(0));
-    assert_eq!(version_of("registry")["after_version"], json!(10));
-    assert_eq!(version_of("keys")["after_version"], json!(10));
-    assert_eq!(version_of("usage")["after_version"], json!(5));
+    assert_eq!(version_of("registry")["after_version"], json!(11));
+    assert_eq!(version_of("keys")["after_version"], json!(11));
+    assert_eq!(version_of("usage")["after_version"], json!(6));
     for store in stores {
         assert_eq!(store["ok"], json!(true), "{store}");
         assert!(!store["applied"].as_array().expect("applied").is_empty());
@@ -196,8 +196,15 @@ async fn legacy_stores_are_completed_in_one_run() {
     .fetch_one(&pool)
     .await
     .expect("查 subjects");
+    let customers_exists: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'customers'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("查 customers");
     pool.close().await;
     assert_eq!(subjects_exists, 0, "v9 应删掉 subjects 表");
+    assert_eq!(customers_exists, 0, "v11 应删掉 customers 表");
 }
 
 /// 预览不写库；已经是最新的库再跑是空操作（不产生新备份）。
@@ -214,7 +221,7 @@ async fn plan_writes_nothing_and_a_second_run_is_a_noop() {
     assert_eq!(report["mode"], json!("plan"));
     assert_eq!(
         report["stores"][1]["pending"].as_array().map(|a| a.len()),
-        Some(10)
+        Some(11)
     );
     assert!(report["stores"][1]["applied"]
         .as_array()

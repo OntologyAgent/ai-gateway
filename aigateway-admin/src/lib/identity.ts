@@ -65,15 +65,6 @@ export type IdentityAgent = {
   enabled_key_count: number;
 };
 
-export type IdentityCustomer = {
-  id: string;
-  tenant_id: string;
-  name?: string | null;
-  alias?: string | null;
-  budget_id?: string | null;
-  spend_micros: number;
-};
-
 export type IdentityProject = {
   id: string;
   tenant_id: string;
@@ -98,13 +89,6 @@ export type AgentDetailPayload = {
   sampled_at: string;
   agent: IdentityAgent;
   keys: IdentityKey[];
-  usage?: ScopeUsageStat;
-  timeline: TimelineEvent[];
-};
-
-export type CustomerDetailPayload = {
-  sampled_at: string;
-  customer: IdentityCustomer;
   usage?: ScopeUsageStat;
   timeline: TimelineEvent[];
 };
@@ -188,7 +172,6 @@ export type UserFilter = { org?: string; team?: string; status?: string; q?: str
 export type TeamFilter = { org?: string; q?: string };
 export type ProjectFilter = { team?: string; q?: string };
 export type AgentFilter = { q?: string };
-export type CustomerFilter = { q?: string };
 
 export async function fetchUsers(filter: UserFilter = {}) {
   return getJson<{ sampled_at: string; users: IdentityUser[] }>(
@@ -208,16 +191,6 @@ export async function fetchAgents(filter: AgentFilter = {}) {
 
 export async function fetchAgentDetail(id: string) {
   return getJson<AgentDetailPayload>("/api/agents/" + encodeURIComponent(id));
-}
-
-export async function fetchCustomers(filter: CustomerFilter = {}) {
-  return getJson<{ sampled_at: string; customers: IdentityCustomer[] }>(
-    "/api/customers" + identityQueryString({ q: filter.q }),
-  );
-}
-
-export async function fetchCustomerDetail(id: string) {
-  return getJson<CustomerDetailPayload>("/api/customers/" + encodeURIComponent(id));
 }
 
 export async function fetchTeams(filter: TeamFilter = {}) {
@@ -285,16 +258,6 @@ export function agentDisplayName(agent: Pick<IdentityAgent, "id" | "name">): str
 export function agentStatusText(agent: Pick<IdentityAgent, "enabled" | "kill_switch">): string {
   if (agent.kill_switch) return "已隔离";
   return agent.enabled ? "启用中" : "已停用";
-}
-
-export function customerDisplayName(customer: Pick<IdentityCustomer, "id" | "name" | "alias">): string {
-  return customer.name || customer.alias || customer.id;
-}
-
-export function formatSpendMicros(micros: number | null | undefined): string {
-  const value = Number(micros ?? 0);
-  if (!Number.isFinite(value)) return "—";
-  return (value / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 6 });
 }
 
 /** 时间线按 ts 倒序；没有时间的排最后（保持原相对顺序）。 */

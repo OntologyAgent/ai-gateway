@@ -811,34 +811,6 @@ pub(super) async fn plan_with(
                     after: after.as_ref().and_then(to_value),
                 });
             }
-            Op::CustomerUpsert {
-                id,
-                tenant_id,
-                name,
-                alias,
-            } => {
-                let before = existing_customer_record(pool, id).await?;
-                if let Some(before) = &before {
-                    if before.tenant_id != *tenant_id {
-                        report.errors.push(format!(
-                            "客户所属租户建好后不可修改（{id} 现在是 {}，不能改成 {tenant_id}）",
-                            before.tenant_id
-                        ));
-                    }
-                }
-                report.changes.push(Change {
-                    op: "customer.upsert".into(),
-                    id: id.clone(),
-                    secret: None,
-                    before: before.as_ref().and_then(to_value),
-                    after: to_value(&CustomerRecord {
-                        id: id.clone(),
-                        tenant_id: tenant_id.clone(),
-                        name: name.clone(),
-                        alias: alias.clone(),
-                    }),
-                });
-            }
             Op::DictionaryUpsert {
                 kind,
                 id,

@@ -83,8 +83,6 @@ from server.chat.prefills.config_prefills import (
     prefill_provider_upsert,
     prefill_reload,
     prefill_setting_upsert,
-    prefill_subject_disable,
-    prefill_subject_upsert,
 )
 from server.chat.prefills.account_prefills import (
     _account_display,

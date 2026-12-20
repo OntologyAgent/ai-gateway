@@ -42,7 +42,7 @@ const LINKS: { to: string; label: string; hint: string }[] = [
   { to: "/upstreams", label: "模型与路由", hint: "模型组与尝试顺序" },
   { to: "/keys", label: "虚拟 Key", hint: "签发、轮换与吊销" },
   { to: "/organizations", label: "组织管理", hint: "内部 / 外部组织" },
-  { to: "/subjects", label: "主体管理", hint: "人与 Agent" },
+  { to: "/users", label: "用户管理", hint: "内部用户与成员关系" },
   { to: "/changes", label: "变更记录", hint: "谁改了什么" },
   { to: "/pending", label: "待重载", hint: "库与网关快照对账" },
   { to: "/health", label: "熔断与失败", hint: "线路熔断与 5xx" },

@@ -321,41 +321,6 @@ pub(super) fn display_name_error(name: Option<&str>, what: &str) -> Option<Strin
     }
 }
 
-pub(super) fn validate_subject(op: &Op) -> Vec<String> {
-    let mut errors = Vec::new();
-    let Op::SubjectUpsert {
-        id,
-        tenant_id,
-        kind,
-        org_id,
-        name,
-        ..
-    } = op
-    else {
-        return errors;
-    };
-    if !valid_id(id) {
-        errors.push(format!("主体 id 非法（只允许小写字母、数字、- _）：{id}"));
-    }
-    if !valid_tenant_id(tenant_id) {
-        errors.push(format!(
-            "tenant_id 非法（非空、不超过 64 字节、不含空白字符）：{tenant_id}"
-        ));
-    }
-    if !SUBJECT_KINDS.contains(&kind.as_str()) {
-        errors.push(format!("主体类型非法：{kind}（只能是 person / agent）"));
-    }
-    if !valid_id(org_id) {
-        errors.push(format!(
-            "所属组织 id 非法（只允许小写字母、数字、- _）：{org_id}"
-        ));
-    }
-    if let Some(error) = display_name_error(name.as_deref(), "主体展示名") {
-        errors.push(error);
-    }
-    errors
-}
-
 /// 内部用户（keys v7）：编号/租户/种类/状态与登录名、展示名的形状。
 pub(super) fn validate_user(op: &Op) -> Vec<String> {
     let mut errors = Vec::new();
@@ -657,7 +622,7 @@ pub(super) fn validate_dictionary(op: &Op) -> Vec<String> {
     errors
 }
 
-/// 签发与吊销不查库就判得了的形状规则，与 `validate_org` / `validate_subject` 并列。
+/// 签发与吊销不查库就判得了的形状规则，与 `validate_org` / `validate_user` 并列。
 /// 要查库的三条（主体存在且启用、所属组织存在且启用、编号没被占用）在 `check_key_issue`。
 pub(super) fn validate_key(op: &Op) -> Vec<String> {
     let mut errors = Vec::new();
@@ -1073,7 +1038,6 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
     errors.extend(validate_provider_secret(op));
     errors.extend(validate_endpoint(op));
     errors.extend(validate_org(op));
-    errors.extend(validate_subject(op));
     errors.extend(validate_user(op));
     errors.extend(validate_user_merge(op));
     errors.extend(validate_org_member(op));
@@ -1178,7 +1142,6 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
         Op::ProviderDisable { id }
         | Op::EndpointDisable { id }
         | Op::OrgDisable { id }
-        | Op::SubjectDisable { id }
         | Op::UserDisable { id }
         | Op::UserEnable { id }
         | Op::TeamDisable { id }
@@ -1558,13 +1521,6 @@ pub(super) fn missing_display_columns(
             display.org_contact,
             true,
             "组织联系人",
-        ),
-        Op::SubjectUpsert { name, .. } => (
-            "subjects",
-            &SUBJECT_DISPLAY_COLUMNS[..],
-            display.subject_name,
-            name.is_some(),
-            "主体展示名",
         ),
         _ => return None,
     };

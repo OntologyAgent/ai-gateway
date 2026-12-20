@@ -43,38 +43,6 @@ def build(prefills: dict) -> dict:
                 _field("enabled", "当前状态（只读展示，停用后为否）", kind="checkbox"),
             ],
         },
-        "subject_upsert": {
-            "title": "新建 / 修改主体",
-            "description": "所属组织建好后不可改（换组织只能新建主体）；改已有主体只能改展示名与启用状态。",
-            "op": "subject.upsert",
-            "prefill": prefills["prefill_subject_upsert"],
-            "summary": "新建主体或改已有主体的展示名 / 启用状态。出表单，不写库。",
-            "properties": {
-                "id": {"type": "string", "description": "主体编号"},
-                "org_id": {"type": "string", "description": "所属组织，新建时必填"},
-            },
-            "required": ["id"],
-            "fields": [
-                _field("id", "主体编号", required=True, placeholder="svc-pay"),
-                _field("kind", "类型", required=True, kind="select", options=(("person", "人"), ("agent", "Agent"))),
-                _field("org_id", "所属组织", required=True, placeholder="org-fin"),
-                _field("enabled", "启用", kind="checkbox"),
-                _field("name", "展示名", placeholder="支付服务"),
-            ],
-        },
-        "subject_disable": {
-            "title": "停用主体",
-            "description": "停用后该主体名下密钥下一个请求就是 401，不需要重载。",
-            "op": "subject.disable",
-            "prefill": prefills["prefill_subject_disable"],
-            "summary": "停用一个主体；先出表单，人确认后才落库。",
-            "properties": {"id": {"type": "string", "description": "主体编号"}},
-            "required": ["id"],
-            "fields": [
-                _field("id", "主体编号", required=True, placeholder="svc-pay"),
-                _field("enabled", "当前状态（只读展示）", kind="checkbox"),
-            ],
-        },
         "dictionary_upsert": {
             "title": "新建 / 修改归属字典条目",
             "description": "维护项目 / 应用 / 工具三类归属字典条目；编号与类型建好后不可改，改已有条目只能改名称与启用状态。填完先预览，确认后才落库。",

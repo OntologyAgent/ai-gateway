@@ -59,7 +59,6 @@ const KEY_ORG_MISSING: &str = "aigateway-test-key-orgmissing-5555";
 const KEY_SUBJECT_DISABLED: &str = "aigateway-test-key-subjectdisabled-6666";
 const KEY_BAD_ORG_KIND: &str = "aigateway-test-key-orgkind-7777";
 const KEY_SUBJECT_MISSING: &str = "aigateway-test-key-subjectmissing-8888";
-const KEY_SIBLING: &str = "aigateway-test-key-sibling-9999";
 
 fn key_hash(plaintext: &str) -> String {
     let digest = Sha256::digest(plaintext.as_bytes());
@@ -1174,100 +1173,6 @@ async fn disabling_an_org_through_admin_apply_fails_closed_without_reload() {
     .await;
     assert_eq!(code, 0, "stderr: {stderr}; {report}");
     assert_key_reaches_upstream(&gw, &upstream, KEY_ALPHA).await;
-}
-
-/// M1.3：经 `admin apply --keys` 停用主体后，名下密钥立刻认证失败、上游零请求；恢复启用后立刻恢复。
-/// 同样不重载——身份解析每次请求按哈希查库。读侧「主体停用 → 401」早有专门的用例，这条补的是写入一侧的闭环。
-#[tokio::test]
-async fn disabling_a_subject_through_admin_apply_fails_closed_without_reload() {
-    let db = healthy_db().await;
-    let registry = common::build_registry_db(&[]).await;
-    let (upstream, gw) = spawn_with_keys(&db).await;
-
-    // 阳性对照：停用前这把 key 能到达上游
-    assert_key_reaches_upstream(&gw, &upstream, KEY_ALPHA).await;
-
-    // 停用主体 u1
-    let (code, report, stderr) = run_apply_org(
-        &registry.path,
-        &db.path,
-        "c_identity_disable_subject",
-        serde_json::json!([{"op": "subject.disable", "id": "u1"}]),
-    )
-    .await;
-    assert_eq!(code, 0, "stderr: {stderr}; {report}");
-    assert_eq!(report["reload_required"], false, "身份库的改动不用重载");
-
-    upstream.reset().await;
-    assert_401_and_upstream_untouched(
-        &gw,
-        &upstream,
-        Some(("authorization", format!("Bearer {KEY_ALPHA}"))),
-        &[KEY_ALPHA],
-    )
-    .await;
-
-    // 恢复启用：立刻恢复
-    let (code, report, stderr) = run_apply_org(
-        &registry.path,
-        &db.path,
-        "c_identity_enable_subject",
-        serde_json::json!([{"op": "subject.upsert", "id": "u1", "tenant_id": "t1",
-                            "kind": "person", "org_id": "o1", "enabled": true}]),
-    )
-    .await;
-    assert_eq!(code, 0, "stderr: {stderr}; {report}");
-    assert_key_reaches_upstream(&gw, &upstream, KEY_ALPHA).await;
-}
-
-/// M1.3：停用一个主体，同一组织下另一个主体的密钥不受影响。
-#[tokio::test]
-async fn disabling_one_subject_leaves_its_siblings_alone() {
-    let sibling = SubjectSeed {
-        id: "u2",
-        tenant: "t1",
-        kind: "agent",
-        org_id: "o1",
-        enabled: true,
-    };
-    let mut keys = healthy_keys();
-    keys.push(KeySeed {
-        id: "k3",
-        tenant: "t1",
-        subject_id: "u2",
-        plaintext: KEY_SIBLING,
-        enabled: true,
-    });
-    let db = build_db(
-        &["virtual_keys", "subjects", "organizations"],
-        &[healthy_org()],
-        &[healthy_subject(), sibling],
-        &keys,
-    )
-    .await;
-    let registry = common::build_registry_db(&[]).await;
-    let (upstream, gw) = spawn_with_keys(&db).await;
-    assert_key_reaches_upstream(&gw, &upstream, KEY_SIBLING).await;
-
-    let (code, report, stderr) = run_apply_org(
-        &registry.path,
-        &db.path,
-        "c_identity_disable_u1_only",
-        serde_json::json!([{"op": "subject.disable", "id": "u1"}]),
-    )
-    .await;
-    assert_eq!(code, 0, "stderr: {stderr}; {report}");
-
-    // u1 名下的密钥失败关闭；u2 名下的那把照常到达上游
-    upstream.reset().await;
-    assert_401_and_upstream_untouched(
-        &gw,
-        &upstream,
-        Some(("authorization", format!("Bearer {KEY_ALPHA}"))),
-        &[KEY_ALPHA],
-    )
-    .await;
-    assert_key_reaches_upstream(&gw, &upstream, KEY_SIBLING).await;
 }
 
 /// WAL 干净库 + 只读目录 → 启动失败，错误必须是「读不出来」而不是「缺表」。

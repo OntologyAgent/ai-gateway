@@ -167,7 +167,7 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
     async def test_tool_dispatch_read_tools(self):
         self.ctx = {"account_id": "acc-1", "login_name": "root", "display_name": "Root", "kind": "internal", "session_id": "s1"}
         cases = [
-            ("list_organizations", {}), ("list_subjects", {}), ("list_dictionary", {}),
+            ("list_organizations", {}), ("list_dictionary", {}),
             ("list_providers", {}), ("list_endpoints", {}), ("list_keys", {}),
             ("list_prices", {}), ("list_price_rules", {}), ("list_changes", {}),
             ("list_accounts", {}), ("list_permission_matrix", {}),

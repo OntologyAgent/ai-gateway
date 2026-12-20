@@ -403,62 +403,6 @@ async def dictionary(request: Request, kind: str | None = None) -> JSONResponse:
     return JSONResponse({"sampled_at": main._now_iso(), "entries": rows})
 
 
-@router.get("/api/subjects")
-async def subjects(request: Request) -> JSONResponse:
-    """主体（归属字典的第二节）。只读身份库；写入走变更文档的 subject.upsert / subject.disable。
-
-    两个数量在同一条查询里数出来：名下密钥总数、其中启用中的。
-    「启用中」与组织页同一口径：密钥启用、主体也启用，库里有了到期列还要没过期——也就是现在能通过认证的把数。
-    主体停用时它名下的密钥整体认证失败，所以是 0；恢复后会有几把回来，看停用 / 恢复确认框里的数。
-    """
-    main = _main()
-    ctx = main._session(request)
-    if ctx is None:
-        return main._unauthorized()
-    if not main.KEYS_DB or not Path(main.KEYS_DB).exists():
-        return JSONResponse({"error": "keys_store_not_configured"}, status_code=503)
-    scope = main.bindings_module.scope_for_ctx(main, ctx)
-
-    sql = """
-        SELECT s.id, s.kind, s.org_id, s.enabled{display},
-               o.kind AS org_kind{org_display},
-               (SELECT COUNT(*) FROM virtual_keys k WHERE k.subject_id = s.id) AS key_count,
-               (SELECT COUNT(*) FROM virtual_keys k WHERE k.subject_id = s.id AND k.enabled = 1 AND s.enabled = 1{not_expired}) AS enabled_key_count
-        FROM subjects s
-        LEFT JOIN organizations o ON o.id = s.org_id
-        ORDER BY s.id
-    """
-    try:
-        conn = sqlite3.connect(f"file:{main.KEYS_DB}?mode=ro", uri=True, timeout=5)
-        conn.row_factory = sqlite3.Row
-        try:
-            # 两处展示名都是后加的列，各自看各表的实际情况：有这一列才带键（null = 有列但没起名），没有就不带
-            display = main._optional_columns(conn, "subjects", ("name",))
-            has_org_name = bool(main._optional_columns(conn, "organizations", ("name",)))
-            fragment, expiry_args = main._not_expired(conn, "k", datetime.now(timezone.utc))
-            rows = [
-                dict(r)
-                for r in conn.execute(
-                    sql.format(
-                        display=main._select_columns("s", display),
-                        org_display=", o.name AS org_name" if has_org_name else "",
-                        not_expired=" AND " + fragment,
-                    ),
-                    expiry_args,
-                ).fetchall()
-            ]
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
-        return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
-
-    if not scope.get("unrestricted"):
-        rows = [row for row in rows if main.bindings_module.can_see_org(scope, row.get("org_id"))]
-    for row in rows:
-        row["enabled"] = bool(row["enabled"])
-    return JSONResponse({"sampled_at": main._now_iso(), "subjects": rows})
-
-
 @router.get("/api/usage/summary")
 async def usage_summary(
     request: Request,

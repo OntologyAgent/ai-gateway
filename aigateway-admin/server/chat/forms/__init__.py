@@ -7,8 +7,6 @@ from . import account_forms, config_forms, pricing_forms, subscription_forms, v1
 WRITE_KIND_ORDER = (
     "org_upsert",
     "org_disable",
-    "subject_upsert",
-    "subject_disable",
     "dictionary_upsert",
     "dictionary_disable",
     "price_publish",

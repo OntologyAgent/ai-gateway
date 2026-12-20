@@ -279,37 +279,6 @@ def tool_list_organizations(args: dict) -> dict:
     return {"ok": True, "organizations": items, "total": len(items)}
 
 
-def tool_list_subjects(args: dict) -> dict:
-    """主体清单：所属组织、启停、名下密钥数；可按组织过滤（M1.3）。"""
-    main = _admin()
-    path = _keys_store()
-    if not path or not Path(path).exists():
-        return {"ok": False, "error": "管理面没有接身份库"}
-    wanted_org = str(args.get("org_id") or "").strip()
-    try:
-        conn = _ro(path)
-        try:
-            cols = main._optional_columns(conn, "subjects", ("name",))
-            name_col = ", s.name" if "name" in cols else ""
-            sql = "SELECT s.id, s.kind, s.org_id, s.enabled" + name_col + " FROM subjects s"
-            params: tuple = ()
-            if wanted_org:
-                sql += " WHERE s.org_id = ?"
-                params = (wanted_org,)
-            rows = [dict(row) for row in conn.execute(sql + " ORDER BY s.id LIMIT 200", params).fetchall()]
-            keys = [dict(row) for row in conn.execute("SELECT id, subject_id, enabled FROM virtual_keys").fetchall()]
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
-        return {"ok": False, "error": "身份库读不了（%s）" % type(exc).__name__}
-    for row in rows:
-        mine = [item for item in keys if item.get("subject_id") == row["id"]]
-        row["enabled"] = bool(row.get("enabled"))
-        row["keys"] = len(mine)
-        row["keys_enabled"] = sum(1 for item in mine if item.get("enabled"))
-    return {"ok": True, "subjects": rows, "total": len(rows)}
-
-
 def tool_list_dictionary(args: dict) -> dict:
     """归属字典条目（M1.4）：项目 / 应用 / 工具三类，含启用状态与默认密钥引用数。"""
     main = _admin()
@@ -1371,13 +1340,6 @@ READ_TOOLS = [
         "properties": {},
         "required": [],
         "handler": tool_list_organizations,
-    },
-    {
-        "name": "list_subjects",
-        "summary": "主体清单：所属组织、启停、名下密钥数；可按组织过滤。",
-        "properties": {"org_id": {"type": "string", "description": "只看这个组织下的主体；不给就全列"}},
-        "required": [],
-        "handler": tool_list_subjects,
     },
     {
         "name": "list_dictionary",

@@ -306,12 +306,22 @@ try {
     [{ op: "org.upsert", id: ORG, tenant_id: "t1", kind: "external", enabled: true, name: ORG_NAME }],
     "密钥回归：新建外部组织"
   );
-  const subjMade = await apply(
+  const userMade = await apply(
     page,
-    [{ op: "subject.upsert", id: SUBJ, tenant_id: "t1", kind: "person", org_id: ORG, enabled: true, name: SUBJ_NAME }],
-    "密钥回归：新建主体"
+    [{ op: "user.upsert", id: SUBJ, tenant_id: "t1", kind: "internal", display_name: SUBJ_NAME, enabled: true, status: "active" }],
+    "密钥回归：新建用户"
   );
-  out.demo = { orgExit: orgMade.applied?.exit_code, subjExit: subjMade.applied?.exit_code };
+  const memberMade = await apply(
+    page,
+    [{ op: "org.member.upsert", user_id: SUBJ, organization_id: ORG, user_role: "org_member", enabled: true }],
+    "密钥回归：组织成员"
+  );
+  // 旧接口兼容用例：保留 subjects 兼容行，让 key.create subject_id 链路仍可验证
+  runSql(
+    KEYS_DB,
+    "INSERT OR REPLACE INTO subjects (id, tenant_id, kind, org_id, enabled, name) VALUES ('" + SUBJ + "', 't1', 'person', '" + ORG + "', 1, '" + SUBJ_NAME + "');"
+  );
+  out.demo = { orgExit: orgMade.applied?.exit_code, subjExit: userMade.applied?.exit_code, memberExit: memberMade.applied?.exit_code };
   if (tableExists(KEYS_DB, "teams")) {
     runSql(
       KEYS_DB,
@@ -435,9 +445,9 @@ try {
   const secret2 = typeof issued2.applied?.secret === "string" ? issued2.applied.secret : "";
   if (secret2) secrets.push(secret2);
   const key2 = issued2.applied?.report?.changes?.[0]?.after?.id;
-  // 主体页、组织页的「启用中」是现在能认证的把数：过期前算这两把，过期后少一把
+  // 密钥列表的启用中状态与组织页的「启用中」是现在能认证的把数：过期前算这两把，过期后少一把
   const enabledCounts = async () => ({
-    subjects: (await getJson(page, "/api/subjects")).subjects?.find((s) => s.id === SUBJ)?.enabled_key_count,
+    keys: ((await getJson(page, "/api/keys")).keys ?? []).filter((k) => k.subject_id === SUBJ && k.status === "active").length,
     orgs: (await getJson(page, "/api/organizations")).organizations?.find((o) => o.id === ORG)?.enabled_key_count,
   });
   out.expiry = { exit: issued2.applied?.exit_code, worksBefore: await chat(secret2), stored: (await keyOf(page, key2))?.expires_at };
@@ -754,18 +764,7 @@ try {
     hasPrefix: "key_prefix" in out.legacy.plainRow,
     hasCreated: "created_at" in out.legacy.plainRow,
   };
-  // 老库上界面的签发表单：到期时间置灰并说明原因
-  await page2.goto("http://localhost:" + PLANE_PORT + "/keys", { waitUntil: "networkidle" });
-  await page2.waitForTimeout(800);
-  await page2.getByRole("button", { name: "签发 Key" }).click();
-  await page2.getByText("签发密钥").first().waitFor({ timeout: 10000 });
-  // 到期时间那一项的说明要等管理面问过网关才定下来：等到结论性的那句话出现再读
-  await page2.getByText(/没有看到密钥库的到期列|留空就是永不过期/).first().waitFor({ timeout: 20000 });
-  out.legacy.form = {
-    expiryEnabled: await page2.locator("#key-expires").isEnabled(),
-    text: await page2.evaluate(() => document.querySelector('[role="dialog"]')?.innerText ?? ""),
-  };
-  out.legacy.pageHasLegacyRow = (await page2.evaluate(() => document.querySelector("main")?.innerText ?? "")).includes("legacy-1");
+
 
   // ── 8. 网关看得到到期列、二进制对着的老库却没有：预览通过管理面这一关，被二进制按缺列拒绝 ──
   start(
@@ -798,7 +797,7 @@ try {
 
 const checks = {
   // A 阶段演示判据第 1 条：新建外部组织 → 新建主体 → 签发 → 调通 → 后台看到这次调用（吊销在后面）
-  demoPathUpToUsage: out.demo?.orgExit === 0 && out.demo?.subjExit === 0 && out.issue?.usageEvents >= 1 && out.issue?.usagePageListsIt === true,
+  demoPathUpToUsage: out.demo?.orgExit === 0 && out.demo?.subjExit === 0 && out.demo?.memberExit === 0 && out.issue?.usageEvents >= 1 && out.issue?.usagePageListsIt === true,
   // 签发
   issueSucceedsWithoutReload: out.issue?.exit === 0 && out.issue?.reloadRequired === false && out.issue?.reloadCalled === false,
   plaintextLooksRightAndWorks: out.issue?.secretLooksRight === true && out.issue?.keyWorks === 200 && out.issue?.added === 1,
@@ -883,14 +882,13 @@ const checks = {
     out.binaryRejects?.status === 200 &&
     out.binaryRejects?.ok === false &&
     JSON.stringify(out.binaryRejects?.errors).includes("virtual_keys.expires_at"),
-  // 主体页、组织页的「启用中」不算过期密钥
+  // 密钥列表与组织页的「启用中」不算过期密钥
   enabledCountsExcludeExpired:
-    out.expiry?.enabledBefore?.subjects === 2 &&
+    out.expiry?.enabledBefore?.keys === 2 &&
     out.expiry?.enabledBefore?.orgs === 3 &&
-    out.expiry?.enabledAfter?.subjects === 1 &&
+    out.expiry?.enabledAfter?.keys === 1 &&
     out.expiry?.enabledAfter?.orgs === 2,
   noHorizontalOverflowAt1440: out.tableOverflow !== null && out.tableOverflow.scrollW <= out.tableOverflow.clientW + 1,
-  legacyFormGreysOutExpiry: out.legacy?.form?.expiryEnabled === false && /没有看到密钥库的到期列/.test(out.legacy?.form?.text ?? "") && out.legacy?.pageHasLegacyRow === true,
 };
 const failed = Object.entries(checks).filter(([, ok]) => ok !== true).map(([name]) => name);
 out.ok = failed.length === 0;

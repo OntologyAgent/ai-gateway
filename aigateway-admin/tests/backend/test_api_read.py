@@ -222,12 +222,6 @@ class IdentityAndUsageRoutesTests(ReadRoutesTestBase):
         self.assertEqual(org_map["org-a"]["enabled_key_count"], 1)
         self.assertEqual(org_map["org-a"]["cost_center"], "CC-01")
 
-        subjects = await self.client.get("/api/subjects")
-        self.assertEqual(subjects.status_code, 200, subjects.text)
-        sub_map = {row["id"]: row for row in subjects.json()["subjects"]}
-        self.assertEqual(sub_map["sub-a"]["key_count"], 1)
-        self.assertEqual(sub_map["sub-b"]["enabled_key_count"], 0)
-
         dictionary = await self.client.get("/api/dictionary")
         self.assertEqual(dictionary.status_code, 200, dictionary.text)
         entries = {row["id"]: row for row in dictionary.json()["entries"]}
@@ -240,7 +234,7 @@ class IdentityAndUsageRoutesTests(ReadRoutesTestBase):
 
     async def test_identity_routes_without_keys_db(self):
         with mock.patch.object(main, "KEYS_DB", ""):
-            for path in ("/api/keys", "/api/organizations", "/api/subjects"):
+            for path in ("/api/keys", "/api/organizations"):
                 response = await self.client.get(path)
                 self.assertEqual(response.status_code, 503, path)
                 self.assertEqual(response.json()["error"], "keys_store_not_configured")

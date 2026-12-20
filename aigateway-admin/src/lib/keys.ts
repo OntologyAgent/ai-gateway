@@ -86,6 +86,11 @@ export const subjectKindLabel: Record<string, string> = {
   agent: "Agent",
 };
 
+/** 主体类型写成中文（旧审计记录与旧密钥兼容展示用）；库里出现不认识的值就原样显示。 */
+export function subjectKindText(kind: string | null | undefined): string {
+  return subjectKindLabel[kind ?? ""] ?? kind ?? "未知";
+}
+
 /** 网关 identity::OrgKind 只认这两个值 */
 export const orgKindLabel: Record<string, string> = {
   internal: "内部",

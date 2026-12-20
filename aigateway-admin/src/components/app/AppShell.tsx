@@ -17,7 +17,6 @@ const titles: Record<string, string> = {
   "/keys": "虚拟 Key",
   "/health": "熔断与失败",
   "/organizations": "组织管理",
-  "/subjects": "主体管理",
   "/dictionary": "归属字典",
   "/changes": "变更记录",
   "/pending": "待重载",

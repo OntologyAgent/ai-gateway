@@ -158,7 +158,6 @@ from server.usage.routes import (
     dictionary,
     keys,
     organizations,
-    subjects,
     usage_aggregate,
     usage_events,
     usage_facets,
@@ -549,18 +548,6 @@ def _builtin_tenant_id() -> str:
     return "t1"
 
 
-def _tenant_for_org(org_id: str, default: str) -> str:
-    if not org_id or not KEYS_DB or not Path(KEYS_DB).exists():
-        return default
-    try:
-        conn = sqlite3.connect(f"file:{KEYS_DB}?mode=ro", uri=True, timeout=5)
-        try:
-            row = conn.execute("SELECT tenant_id FROM organizations WHERE id = ?", (org_id,)).fetchone()
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        return default
-    return str(row[0]) if row and row[0] else default
 
 
 def _inject_builtin_tenant(ops: list) -> None:
@@ -572,8 +559,6 @@ def _inject_builtin_tenant(ops: list) -> None:
         name = op.get("op")
         if name == "org.upsert":
             op["tenant_id"] = default
-        elif name == "subject.upsert":
-            op["tenant_id"] = _tenant_for_org(str(op.get("org_id") or ""), default)
         elif name == "dictionary.upsert":
             op["tenant_id"] = default
         elif name in ("user.upsert", "team.upsert", "project.upsert"):

@@ -594,26 +594,3 @@ pub(super) async fn existing_quota(
         reason: r.get("reason"),
     }))
 }
-
-pub(super) fn org_rule_errors(
-    org: Option<(String, bool)>,
-    org_id: &str,
-    tenant_id: &str,
-    creating: bool,
-) -> Vec<String> {
-    let Some((org_tenant, org_enabled)) = org else {
-        return vec![format!("所属组织不存在：{org_id}")];
-    };
-    let mut errors = Vec::new();
-    if org_tenant != tenant_id {
-        errors.push(format!(
-            "主体与所属组织必须在同一个租户（组织 {org_id} 属于租户 {org_tenant}，主体属于 {tenant_id}）"
-        ));
-    }
-    if creating && !org_enabled {
-        errors.push(format!(
-            "所属组织已停用，不能在它下面新建主体：{org_id}（先启用组织再来）"
-        ));
-    }
-    errors
-}

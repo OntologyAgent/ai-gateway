@@ -19,6 +19,7 @@ import {
   keyStatusTone,
   keyTypeOf,
   keyTypeText,
+  subjectKindText,
   usageUnavailableWhy,
   type KeyFilter,
   type KeyTypeFilter,
@@ -27,7 +28,6 @@ import {
 } from "@/lib/keys";
 import { fetchGatewaySchema } from "@/lib/gateway";
 import { orgKindText } from "@/lib/organizations";
-import { subjectKindText } from "@/lib/subjects";
 import { cn } from "@/lib/utils";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; issuing: boolean; label: string };

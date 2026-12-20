@@ -65,10 +65,15 @@ try {
     [{ op: "org.upsert", id: ORG, tenant_id: "t1", kind: "external", enabled: true, name: "熔断回归组织" }],
     "熔断回归：临时组织",
   );
-  const subj = await planApply(
-    [{ op: "subject.upsert", id: SUBJ, tenant_id: "t1", kind: "agent", org_id: ORG, enabled: true, name: "熔断回归主体" }],
-    "熔断回归：临时主体",
+  const subjUser = await planApply(
+    [{ op: "user.upsert", id: SUBJ, tenant_id: "t1", kind: "internal", display_name: "熔断回归用户", enabled: true, status: "active" }],
+    "熔断回归：临时用户",
   );
+  const subjMember = await planApply(
+    [{ op: "org.member.upsert", user_id: SUBJ, organization_id: ORG, user_role: "org_member", enabled: true }],
+    "熔断回归：临时组织成员",
+  );
+  const subj = { ok: subjUser.ok && subjMember.ok };
   const endpoint = await planApply(
     [{
       op: "endpoint.upsert", id: ENDPOINT, provider_id: provider, model_name: MODEL,
@@ -77,7 +82,7 @@ try {
     }],
     "熔断回归：指向死端口的临时接入点",
   );
-  const issued = await planApply([{ op: "key.create", subject_id: SUBJ, note: "熔断回归" }], "熔断回归：临时密钥");
+  const issued = await planApply([{ op: "key.create", user_id: SUBJ, organization_id: ORG, note: "熔断回归" }], "熔断回归：临时密钥");
   const secret = issued.applied?.secret;
   if (!secret) throw new Error("临时密钥没签出来：" + JSON.stringify(issued).slice(0, 300));
   if (!(org.ok && subj.ok && endpoint.ok && issued.ok)) throw new Error("夹具创建失败：" + JSON.stringify({ org, subj, endpoint, issued }).slice(0, 400));
@@ -134,7 +139,7 @@ try {
 
   // 收尾：删除夹具并重载
   runSql(REGISTRY, "DELETE FROM endpoints WHERE id='" + ENDPOINT + "';");
-  runSql(KEYS_DB, "DELETE FROM virtual_keys WHERE subject_id='" + SUBJ + "'; DELETE FROM subjects WHERE id='" + SUBJ + "'; DELETE FROM organizations WHERE id='" + ORG + "';");
+  runSql(KEYS_DB, "DELETE FROM virtual_keys WHERE subject_id='" + SUBJ + "' OR user_id='" + SUBJ + "'; DELETE FROM organization_memberships WHERE user_id='" + SUBJ + "'; DELETE FROM users WHERE id='" + SUBJ + "'; DELETE FROM subjects WHERE id='" + SUBJ + "'; DELETE FROM organizations WHERE id='" + ORG + "';");
   // 这次失败请求落下的用量事件也清掉：它们带独特模型名，删掉不会误伤别的行
   runSql(USAGE_DB, "DELETE FROM usage_events WHERE model='" + MODEL + "'; DELETE FROM usage_daily WHERE model='" + MODEL + "';");
   await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
@@ -144,7 +149,7 @@ try {
   out.error = String(err?.stack ?? err).slice(0, 1200);
   try {
     runSql(REGISTRY, "DELETE FROM endpoints WHERE id='" + ENDPOINT + "';");
-    runSql(KEYS_DB, "DELETE FROM virtual_keys WHERE subject_id='" + SUBJ + "'; DELETE FROM subjects WHERE id='" + SUBJ + "'; DELETE FROM organizations WHERE id='" + ORG + "';");
+    runSql(KEYS_DB, "DELETE FROM virtual_keys WHERE subject_id='" + SUBJ + "' OR user_id='" + SUBJ + "'; DELETE FROM organization_memberships WHERE user_id='" + SUBJ + "'; DELETE FROM users WHERE id='" + SUBJ + "'; DELETE FROM subjects WHERE id='" + SUBJ + "'; DELETE FROM organizations WHERE id='" + ORG + "';");
     runSql(USAGE_DB, "DELETE FROM usage_events WHERE model='" + MODEL + "'; DELETE FROM usage_daily WHERE model='" + MODEL + "';");
   } catch {}
 } finally {

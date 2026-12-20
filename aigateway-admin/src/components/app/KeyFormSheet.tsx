@@ -3,14 +3,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DateTimePicker } from "@/components/ui/date-time-picker";
 import { Textarea } from "@/components/ui/textarea";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { FormSheetContent } from "@/components/app/FormSheetContent";
 import { FormSheet, FormSheetCancel } from "@/components/app/FormSheet";
 import { FormField } from "@/components/app/FormField";
 import { isFormDirty } from "@/lib/unsavedChanges";
 import { fetchOrganizations, orgKindText, type Organization } from "@/lib/organizations";
-import { fetchSubjects, subjectKindText, type Subject } from "@/lib/subjects";
 import {
   fetchProjects,
   fetchTeams,
@@ -23,7 +21,6 @@ import { keyCreateOp } from "@/lib/keys";
 
 const EMPTY_FORM = {
   grantType: "personal",
-  subjectId: "",
   userId: "",
   teamId: "",
   organizationId: "",
@@ -68,7 +65,6 @@ export function KeyFormSheet({
   expirySupported: boolean | null;
 }) {
   const [grantType, setGrantType] = useState<GrantType>("personal");
-  const [subjectId, setSubjectId] = useState("");
   const [userId, setUserId] = useState("");
   const [teamId, setTeamId] = useState("");
   const [organizationId, setOrganizationId] = useState("");
@@ -79,11 +75,8 @@ export function KeyFormSheet({
   const [note, setNote] = useState("");
   const [allowedModels, setAllowedModels] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
-  // 可选的主体：null = 还在读（旧模型用）
-  const [subjects, setSubjects] = useState<Subject[] | null>(null);
   const [orgs, setOrgs] = useState<Organization[]>([]);
-  const [listError, setListError] = useState<string | null>(null);
-  // 新模型：null = 还在探测；true = 身份库支持新归属；false = 走旧主体表单
+  // 新模型：null = 还在探测；true = 身份库支持新归属；false = 旧库未迁移
   const [newModel, setNewModel] = useState<boolean | null>(null);
   const [users, setUsers] = useState<IdentityUser[]>([]);
   const [teams, setTeams] = useState<IdentityTeam[]>([]);
@@ -93,7 +86,6 @@ export function KeyFormSheet({
     team?: string;
     organization?: string;
     agent?: string;
-    subject?: string;
     project?: string;
     application?: string;
     tool?: string;
@@ -106,7 +98,6 @@ export function KeyFormSheet({
     if (!open) return;
     setFieldErrors({});
     setGrantType("personal");
-    setSubjectId("");
     setUserId("");
     setTeamId("");
     setOrganizationId("");
@@ -123,15 +114,15 @@ export function KeyFormSheet({
   useEffect(() => {
     if (!open) return;
     let alive = true;
-    setSubjects(null);
-    setListError(null);
-    Promise.all([fetchSubjects(), fetchOrganizations().catch(() => ({ organizations: [] as Organization[] }))])
-      .then(([subjectPayload, orgPayload]) => {
+    fetchOrganizations()
+      .then((orgPayload) => {
         if (!alive) return;
         setOrgs(orgPayload.organizations);
-        setSubjects(subjectPayload.subjects);
       })
-      .catch((e: Error) => alive && setListError(e.message));
+      .catch(() => {
+        if (!alive) return;
+        setOrgs([]);
+      });
     return () => {
       alive = false;
     };
@@ -159,11 +150,6 @@ export function KeyFormSheet({
       alive = false;
     };
   }, [open]);
-
-  const orgEnabled = (id: string | null) => (id ? orgs.find((org) => org.id === id)?.enabled === true : false);
-  const eligible = (subjects ?? []).filter((subject) => subject.enabled && orgEnabled(subject.org_id));
-  const picked = (subjects ?? []).find((subject) => subject.id === subjectId) ?? null;
-  const pickedOrg = picked ? (orgs.find((org) => org.id === picked.org_id) ?? null) : null;
 
   const selectedUser = users.find((user) => user.id === userId) ?? null;
   const eligibleTeams =
@@ -232,18 +218,6 @@ export function KeyFormSheet({
           allowed_models: allowedModels.split(",").map((s) => s.trim()).filter(Boolean),
         });
       }
-    } else if (newModel === false) {
-      if (!picked) next.subject = "要选一个主体";
-      if (Object.keys(next).length === 0 && picked) {
-        op = keyCreateOp({
-          subject_id: picked.id,
-          project_id: project || undefined,
-          application_id: application || undefined,
-          tool_id: tool || undefined,
-          note: trimmedNote || undefined,
-          allowed_models: allowedModels.split(",").map((s) => s.trim()).filter(Boolean),
-        });
-      }
     }
     if (op && expiresAt && expirySupported === true) {
       if (!Number.isFinite(Date.parse(expiresAt))) next.expires = "到期时间读不出来，换一个时间";
@@ -262,7 +236,6 @@ export function KeyFormSheet({
       onOpenChange={onOpenChange}
       dirty={isFormDirty(open, EMPTY_FORM, {
         grantType,
-        subjectId,
         userId,
         teamId,
         organizationId,
@@ -279,9 +252,7 @@ export function KeyFormSheet({
         <SheetHeader className="border-b border-border px-5 py-4">
           <SheetTitle className="text-[length:var(--text-sheet-title)]">签发密钥</SheetTitle>
           <SheetDescription className="text-[length:var(--text-table)] text-muted-foreground">
-            {newModel
-              ? "按身份模型选择归属：个人、团队成员、团队服务账号或 Agent；密钥受所属用户/团队/项目/组织约束。提交后先预览，确认才签发。"
-              : "密钥挂在主体上，组织跟着主体走。提交后先预览，确认才签发；明文只在签发成功时显示一次，立刻可用，不需要重载。"}
+            按身份模型选择归属：个人、团队成员、团队服务账号或 Agent；密钥受所属用户/团队/项目/组织约束。提交后先预览，确认才签发。
           </SheetDescription>
         </SheetHeader>
 
@@ -427,58 +398,9 @@ export function KeyFormSheet({
           ) : newModel === null ? (
             <p className="py-2 text-[length:var(--text-section-title)] text-faint">正在读取身份模型数据…</p>
           ) : (
-            <>
-              <FormField
-                id="key-subject"
-                label="主体"
-                required
-                error={fieldErrors.subject}
-                help="只能选启用中的主体，而且它所属的组织也要启用中。"
-              >
-                {listError ? (
-                  <p className="rounded-ctl border border-warn/30 bg-warn/8 px-3 py-2 text-[length:var(--text-section-title)] text-warn">主体列表读不了：{listError}</p>
-                ) : subjects === null ? (
-                  <p className="py-2 text-[length:var(--text-section-title)] text-faint">正在读取主体…</p>
-                ) : eligible.length === 0 ? (
-                  <p className="rounded-ctl border border-warn/30 bg-warn/8 px-3 py-2 text-[length:var(--text-section-title)] text-warn">
-                    没有能签发的主体：主体要启用中，它所属的组织也要启用中。先到主体管理里看一下。
-                  </p>
-                ) : (
-                  <Select value={subjectId} onValueChange={setSubjectId}>
-                    <SelectTrigger
-                      id="key-subject"
-                      aria-invalid={fieldErrors.subject ? true : undefined}
-                      aria-describedby={fieldErrors.subject ? "key-subject-error" : "key-subject-help"}
-                      aria-required
-                      className="h-9 w-full rounded-ctl text-[length:var(--text-control)]"
-                    >
-                      <SelectValue placeholder="选一个主体" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {eligible.map((subject) => (
-                        <SelectItem key={subject.id} value={subject.id} className="text-[length:var(--text-control)]">
-                          {subject.name || subject.id}
-                          <span className="ml-1.5 text-[length:var(--text-table)] text-faint">
-                            {subject.name ? subject.id + " · " : ""}
-                            {subjectKindText(subject.kind)}
-                          </span>
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-              </FormField>
-
-              <FormField id="key-org" label="所属组织" help="组织由主体决定，不单独选。">
-                <Input
-                  id="key-org"
-                  value={pickedOrg ? (pickedOrg.name || pickedOrg.id) + "（" + orgKindText(pickedOrg.kind) + "）" : ""}
-                  disabled
-                  placeholder="选了主体以后带出来"
-                  className="h-9 rounded-ctl text-[length:var(--text-control)]"
-                />
-              </FormField>
-            </>
+            <p className="rounded-ctl border border-warn/30 bg-warn/8 px-3 py-2 text-[length:var(--text-section-title)] text-warn">
+              身份库还没有迁移到新的用户 / 团队 / 项目模型：先运行 admin migrate --keys，再回来签发密钥。
+            </p>
           )}
 
           <FormField
@@ -573,7 +495,7 @@ export function KeyFormSheet({
 
         <SheetFooter className="flex-row justify-end gap-2 border-t border-border px-5 py-3.5">
           <FormSheetCancel />
-          <Button className="h-8.5 bg-primary" onClick={submit} disabled={expirySupported === null || newModel === null}>
+          <Button className="h-8.5 bg-primary" onClick={submit} disabled={expirySupported === null || newModel !== true}>
             预览变更
           </Button>
         </SheetFooter>

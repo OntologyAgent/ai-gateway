@@ -201,69 +201,6 @@ pub(super) async fn plan_with(
                     after: None,
                 });
             }
-            Op::SubjectUpsert {
-                id,
-                tenant_id,
-                kind,
-                org_id,
-                enabled,
-                name,
-            } => {
-                let before = existing_subject(pool, id, display).await?;
-                // 撞上已有编号按修改处理，但租户、类型与所属组织必须和库里一致
-                if let Some(before) = &before {
-                    if before.kind != *kind {
-                        report.errors.push(format!(
-                            "主体类型建好后不可修改（{id} 现在是 {}，不能改成 {kind}）",
-                            before.kind
-                        ));
-                    }
-                    if before.tenant_id != *tenant_id {
-                        report.errors.push(format!(
-                            "主体所属租户建好后不可修改（{id} 现在是 {}，不能改成 {tenant_id}）",
-                            before.tenant_id
-                        ));
-                    }
-                    if before.org_id != *org_id {
-                        report.errors.push(format!(
-                            "主体所属组织建好后不可改（{id} 现在属于 {}，不能改到 {org_id}）；要换组织只能新建主体",
-                            before.org_id
-                        ));
-                    }
-                }
-                // 「组织必须启用」只对新建生效，所以要先知道这一行在不在
-                let org = org_tenant_and_enabled(pool, org_id).await?;
-                report
-                    .errors
-                    .extend(org_rule_errors(org, org_id, tenant_id, before.is_none()));
-                report.changes.push(Change {
-                    op: "subject.upsert".into(),
-                    id: id.clone(),
-                    secret: None,
-                    before: before.as_ref().and_then(to_value),
-                    after: to_value(&SubjectRow {
-                        id: id.clone(),
-                        tenant_id: tenant_id.clone(),
-                        kind: kind.clone(),
-                        org_id: org_id.clone(),
-                        enabled: *enabled,
-                        name: name.clone(),
-                    }),
-                });
-            }
-            Op::SubjectDisable { id } => {
-                let before = existing_subject(pool, id, display).await?;
-                if before.is_none() {
-                    report.errors.push(format!("主体不存在：{id}"));
-                }
-                report.changes.push(Change {
-                    op: "subject.disable".into(),
-                    id: id.clone(),
-                    secret: None,
-                    before: before.as_ref().and_then(to_value),
-                    after: None,
-                });
-            }
             Op::UserUpsert {
                 id,
                 tenant_id,
@@ -1153,7 +1090,6 @@ pub(super) fn snapshot_view(
     let row = row?;
     if op.starts_with("setting.")
         || op.starts_with("org.")
-        || op.starts_with("subject.")
         || op.starts_with("user.")
         || op.starts_with("team.")
         || op.starts_with("project.")

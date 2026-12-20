@@ -121,7 +121,7 @@ class PrefillsTests(unittest.TestCase):
         self.assertIsNone(err)
         self.assertEqual(row["id"], "p1")
 
-    def test_org_and_subject_prefills(self):
+    def test_org_prefills(self):
         values, err = cp.prefill_org_upsert({"id": "org-a"})
         self.assertIsNone(err)
         self.assertEqual(values["cost_center"], "CC-01")
@@ -131,16 +131,6 @@ class PrefillsTests(unittest.TestCase):
         self.assertEqual(cp.prefill_org_disable({"id": "org-a"})[0]["id"], "org-a")
         self.assertIn("没有这个组织", cp.prefill_org_disable({"id": "missing"})[1])
         self.assertIsNotNone(cp.prefill_org_disable({})[1])
-
-        values, err = cp.prefill_subject_upsert({"id": "sub-1"})
-        self.assertIsNone(err)
-        self.assertEqual(values["org_id"], "org-a")
-        values, err = cp.prefill_subject_upsert({"id": "sub-new", "org_id": "org-a"})
-        self.assertEqual((values["id"], values["org_id"]), ("sub-new", "org-a"))
-        self.assertIsNotNone(cp.prefill_subject_upsert({})[1])
-        self.assertEqual(cp.prefill_subject_disable({"id": "sub-1"})[0]["id"], "sub-1")
-        self.assertIn("没有这个主体", cp.prefill_subject_disable({"id": "missing"})[1])
-        self.assertIsNotNone(cp.prefill_subject_disable({})[1])
 
     def test_provider_and_endpoint_prefills(self):
         values, err = cp.prefill_provider_upsert({"id": "deepseek"})
@@ -237,7 +227,6 @@ class PrefillsTests(unittest.TestCase):
 
         for kind, args in [
             ("org_upsert", {"id": "org-a"}),
-            ("subject_upsert", {"id": "sub-1"}),
             ("dictionary_upsert", {"kind": "project", "id": "p1"}),
             ("provider_upsert", {"id": "deepseek"}),
             ("endpoint_upsert", {"id": "e1"}),

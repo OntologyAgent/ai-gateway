@@ -266,8 +266,6 @@ const TITLE_BUILDERS: Record<string, (ctx: FormContext) => string> = {
   key_set_allowed_models: (ctx) => "对话表单：密钥可用模型 " + ctx.pick("id"),
   org_upsert: (ctx) => "对话表单：新建 / 修改组织 " + ctx.pick("id"),
   org_disable: (ctx) => "对话表单：停用组织 " + ctx.pick("id"),
-  subject_upsert: (ctx) => "对话表单：新建 / 修改主体 " + ctx.pick("id"),
-  subject_disable: (ctx) => "对话表单：停用主体 " + ctx.pick("id"),
   dictionary_upsert: (ctx) => "对话表单：新建 / 修改归属字典 " + (ctx.pick("kind") || "project") + "/" + ctx.pick("id"),
   dictionary_disable: (ctx) => "对话表单：停用归属字典 " + (ctx.pick("kind") || "project") + "/" + ctx.pick("id"),
   price_publish: (ctx) => "对话表单：发布价格版本 " + ctx.pick("id"),
@@ -701,14 +699,6 @@ const OPS_HANDLERS: Record<string, OpsHandler> = {
   org_disable: (ctx) => ({ ops: [{ op: "org.disable", id: ctx.pick("id") }] }),
   dictionary_upsert: dictionaryUpsert,
   dictionary_disable: (ctx) => ({ ops: [{ op: "dictionary.disable", kind: ctx.pick("kind") || "project", id: ctx.pick("id") }] }),
-  subject_upsert: (ctx) => ({
-    ops: [
-      ctx.optional({ op: "subject.upsert", id: ctx.pick("id"), kind: ctx.pick("kind") || "agent", org_id: ctx.pick("org_id"), enabled: ctx.flag("enabled") }, [
-        ["name", ctx.pick("name")],
-      ]),
-    ],
-  }),
-  subject_disable: (ctx) => ({ ops: [{ op: "subject.disable", id: ctx.pick("id") }] }),
   provider_upsert: providerUpsert,
   provider_set_secret: (ctx) => ({ ops: [{ op: "provider.set_secret", id: ctx.pick("id"), secret: ctx.values.secret ?? "" }] }),
   provider_disable: (ctx) => ({ ops: [{ op: "provider.disable", id: ctx.pick("id") }] }),

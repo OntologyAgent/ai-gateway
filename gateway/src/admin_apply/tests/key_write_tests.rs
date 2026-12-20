@@ -668,7 +668,7 @@ fn key_ops_are_keys_store_ops_audited_as_key_and_never_mixed_with_principals() {
     mixed.kind = Some("permission".into());
     assert!(category_of(&mixed).is_err());
     // 反过来：组织、主体类变更仍然不能记成 key
-    let mut mislabeled = change("c", vec![Op::SubjectDisable { id: "u1".into() }]);
+    let mut mislabeled = change("c", vec![Op::OrgDisable { id: "o1".into() }]);
     mislabeled.kind = Some("key".into());
     assert!(category_of(&mislabeled)
         .unwrap_err()

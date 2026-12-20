@@ -551,7 +551,7 @@ try {
   assert(!opsTools.includes("list_auth_events") && !opsTools.includes("list_accounts") && !opsTools.includes("list_permission_matrix"), "运维看不到完整账号审计与账号工具");
   assert(opsTools.includes("propose_provider_upsert") && opsTools.includes("propose_endpoint_upsert") && opsTools.includes("propose_change"), "运维有配置类写表单");
   assert(opsTools.includes("propose_reload") && opsTools.includes("propose_setting_upsert"), "运维有重载与统计时区写表单");
-  assert(!opsTools.includes("propose_key_create") && !opsTools.includes("propose_key_rotate") && !opsTools.includes("propose_org_upsert") && !opsTools.includes("propose_subject_upsert") && !opsTools.includes("propose_key_revoke"), "运维无密钥/组织写表单");
+  assert(!opsTools.includes("propose_key_create") && !opsTools.includes("propose_key_rotate") && !opsTools.includes("propose_org_upsert") && !opsTools.includes("propose_key_revoke"), "运维无密钥/组织写表单");
   assert(m12bForms.every((name) => !opsTools.includes(name)), "运维无账号与备份写表单");
   const infoCost = await cost.req("GET", "/api/chat/info");
   const costTools = infoCost.json.tools;

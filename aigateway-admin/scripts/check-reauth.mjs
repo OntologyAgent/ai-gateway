@@ -23,7 +23,7 @@ const sizeOf = (file) => (fs.existsSync(file) ? fs.statSync(file).size : 0);
 const since = (file, start) => (fs.existsSync(file) ? fs.readFileSync(file).subarray(start).toString("utf8") : "");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const cleanFixtures = () => {
-  runSql(KEYS_DB, "DELETE FROM virtual_keys WHERE subject_id='" + SUBJ + "'; DELETE FROM subjects WHERE id='" + SUBJ + "'; DELETE FROM organizations WHERE id='" + ORG + "';");
+  runSql(KEYS_DB, "DELETE FROM virtual_keys WHERE subject_id='" + SUBJ + "' OR user_id='" + SUBJ + "'; DELETE FROM organization_memberships WHERE user_id='" + SUBJ + "'; DELETE FROM users WHERE id='" + SUBJ + "'; DELETE FROM subjects WHERE id='" + SUBJ + "'; DELETE FROM organizations WHERE id='" + ORG + "';");
   try {
     if (fs.existsSync(ADMIN_DB)) {
       runSql(ADMIN_DB, "DELETE FROM model_prices WHERE id LIKE 'reauth-price-%'; DELETE FROM price_rules WHERE id LIKE 'reauth-rule-%'; DELETE FROM pricing_changes WHERE ops_json LIKE '%reauth-price-%' OR ops_json LIKE '%reauth-rule-%';");
@@ -60,19 +60,26 @@ try {
   // 非敏感计划不能换再认证凭证（还没应用，计划令牌仍有效）
   const notNeeded = await reauth(TEST_PASSWORD, orgPlan.body.change_token);
   const orgApply = await apply(orgPlan.body.change_token);
-  const subjPlan = await plan([{ op: "subject.upsert", id: SUBJ, tenant_id: "t1", kind: "agent", org_id: ORG, enabled: true, name: "二次确认回归主体" }], "二次确认回归：主体");
+  const subjPlan = await plan([
+    { op: "user.upsert", id: SUBJ, tenant_id: "t1", kind: "internal", display_name: "二次确认回归用户", enabled: true, status: "active" },
+  ], "二次确认回归：用户");
   const subjApply = await apply(subjPlan.body.change_token);
+  const memberPlan = await plan([
+    { op: "org.member.upsert", user_id: SUBJ, organization_id: ORG, user_role: "org_member", enabled: true },
+  ], "二次确认回归：组织成员");
+  const memberApply = await apply(memberPlan.body.change_token);
   out.nonSensitive = {
     orgExit: orgApply.body.exit_code,
     subjExit: subjApply.body.exit_code,
+    memberExit: memberApply.body.exit_code,
     reauthRequired: orgPlan.body.reauth?.required,
     ops: orgPlan.body.reauth?.ops ?? [],
     reauthOnPlainPlan: { status: notNeeded.status, error: notNeeded.body.error },
   };
 
   // 敏感计划：key.create
-  const planA = await plan([{ op: "key.create", subject_id: SUBJ, note: "二次确认 A" }], "二次确认回归：签发 A");
-  const planB = await plan([{ op: "key.create", subject_id: SUBJ, note: "二次确认 B" }], "二次确认回归：签发 B");
+  const planA = await plan([{ op: "key.create", user_id: SUBJ, organization_id: ORG, note: "二次确认 A" }], "二次确认回归：签发 A");
+  const planB = await plan([{ op: "key.create", user_id: SUBJ, organization_id: ORG, note: "二次确认 B" }], "二次确认回归：签发 B");
   out.planFlag = {
     required: planA.body.reauth?.required,
     ops: planA.body.reauth?.ops ?? [],
@@ -250,7 +257,7 @@ try {
 }
 
 const checks = {
-  nonSensitiveDoesNotAskReauth: out.nonSensitive?.orgExit === 0 && out.nonSensitive?.subjExit === 0 && out.nonSensitive?.reauthRequired === false && (out.nonSensitive?.ops ?? []).length === 0 && out.nonSensitive?.reauthOnPlainPlan?.status === 422 && out.nonSensitive?.reauthOnPlainPlan?.error === "reauth_not_required",
+  nonSensitiveDoesNotAskReauth: out.nonSensitive?.orgExit === 0 && out.nonSensitive?.subjExit === 0 && out.nonSensitive?.memberExit === 0 && out.nonSensitive?.reauthRequired === false && (out.nonSensitive?.ops ?? []).length === 0 && out.nonSensitive?.reauthOnPlainPlan?.status === 422 && out.nonSensitive?.reauthOnPlainPlan?.error === "reauth_not_required",
   sensitivePlanIsFlagged: out.planFlag?.required === true && JSON.stringify(out.planFlag?.ops) === JSON.stringify(["key.create"]) && out.planFlag?.token === true,
   missingProofIsRejected: out.noProof?.status === 403 && out.noProof?.error === "reauth_required" && (out.noProof?.ops ?? []).includes("key.create"),
   wrongPasswordIsRejected: out.wrongPassword?.status === 401 && out.wrongPassword?.error === "invalid_credentials",

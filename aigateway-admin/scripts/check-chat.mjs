@@ -221,7 +221,6 @@ try {
     ["runtime_config", {}],
     ["schema_status", {}],
     ["list_organizations", {}],
-    ["list_subjects", {}],
     ["list_dictionary", {}],
     ["list_prices", {}],
     ["list_price_rules", {}],
@@ -279,8 +278,6 @@ try {
     ["propose_provider_fee_publish", { id: "or-chat-fee", provider_id: "", name: "对话平台费", fee_type: "platform_fee", basis: "topup_amount", currency: "USD", charge_to: "on_top", condition_json: '{"payment_method": "card"}', effect_json: '{"percentage": "5.5", "minimum_micros": 800000, "period": "one_time"}', effective_from: "2031-01-01T00:00:00+08:00" }],
     ["propose_credit_pack_publish", { id: "glm-chat-pack", provider_id: "", kind: "pack", name: "对话积分包", currency: "CNY", price_json: "{}", credits_json: '{"mode": "fixed", "credits": 10000}', validity_json: '{"months": 2}', limits_json: '{"max_purchases_per_month": 3}', eligibility_json: '{}', application_json: '{"exempt_overage": true}', refund_json: '{"refundable": true, "unused_only": true}', effective_from: "2031-01-01T00:00:00+08:00" }],
     ["propose_billing_plan_publish", { id: "glm-chat-plan", provider_id: "", product_line: "glm_coding", name: "对话订阅套餐", tier: "lite", currency: "CNY", price_json: '{"cycle": "month", "price_micros": 94000000}', quotas_json: '{"pools": [{"id": "5h", "credits": 2000, "window": "5h"}]}', credit_charge_json: '{"mode": "coefficient", "coefficient_cel": "1.0"}', rate_limits_json: '{"allowed_models": ["glm-5"]}', overage_json: '{"mode": "wait", "wait_for": "5h"}', eligibility_json: '{"key_isolation": "shared"}', effective_from: "2031-01-01T00:00:02+08:00" }],
-    ["propose_subject_upsert", { id: "subj-off" }],
-    ["propose_subject_disable", { id: "subj-off" }],
     ["propose_key_create", { subject_id: "subj-chat" }],
     ["propose_key_revoke", { id: "vk-chat" }],
   ];
@@ -292,14 +289,12 @@ try {
   }
   const counts = () =>
     page.evaluate(async () => {
-      const [orgs, subs, keys] = await Promise.all([
+      const [orgs, keys] = await Promise.all([
         fetch("/api/organizations").then((r) => r.json()),
-        fetch("/api/subjects").then((r) => r.json()),
         fetch("/api/keys").then((r) => r.json()),
       ]);
       return {
         orgs: (orgs.organizations ?? []).length,
-        subs: (subs.subjects ?? []).length,
         keys: (keys.keys ?? []).length,
       };
     });
@@ -307,16 +302,12 @@ try {
   const before = await counts();
   out.writeForms = {};
   out.confirmCards = {};
-  out.prefillDisabled = null;
   out.keyCardSaysNotModels = null;
   for (const [name, args] of writeCases) {
     try {
       await askTool(name, args);
       const form = page.locator("[data-testid=a2ui-form]").last();
       await form.waitFor({ timeout: 20000 });
-      if (name === "propose_subject_upsert") {
-        out.prefillDisabled = (await form.locator("#a2ui-enabled").innerText()).trim();
-      }
       if (name === "propose_provider_upsert") {
         // M2.1：接入方目录四列要出现在对话表单里（设计 5.3）
         const text = await form.innerText();
@@ -966,7 +957,7 @@ const checks = {
   errorIsReadable: out.error === true,
   noKeyLeak: out.leak?.inPage === false && out.leak?.inLog === false,
   narrowScreenNoOverflow: out.overflow1280 !== undefined && out.overflow1280.scrollW <= out.overflow1280.clientW + 1,
-  readToolsAllCovered: Object.keys(out.readTools ?? {}).length >= 26 && Object.values(out.readTools).every((value) => value === true),
+  readToolsAllCovered: Object.keys(out.readTools ?? {}).length >= 25 && Object.values(out.readTools).every((value) => value === true),
   officialDraftToolCovered: out.readTools?.list_official_price_drafts === true,
   officialDraftFormPrefill: out.officialDraftForm?.priceId === "deepseek-deepseek-flash" && out.officialDraftForm?.priceModel === "deepseek-flash" && out.officialDraftForm?.priceInput === "2000000" && out.officialDraftForm?.priceEffectiveIsNow === true && out.officialDraftForm?.priceEffectivePicker === true && out.officialDraftForm?.pricePlanOp === "price.publish" && out.officialDraftForm?.ruleId === "deepseek-deepseek-flash-rule" && out.officialDraftForm?.ruleBasePrice === "deepseek-deepseek-flash" && out.officialDraftForm?.ruleHasTextarea === true && (out.officialDraftForm?.ruleJson ?? "").includes("include_base_price"),
   writeFormsAllCovered: Object.keys(out.writeForms ?? {}).length >= 9 && Object.values(out.writeForms).every((value) => value === true),
@@ -974,7 +965,6 @@ const checks = {
     (card) => card.includes("改了什么：") && card.includes("影响哪些模型组：") && card.includes("是否需要重载：")
   ),
   writeCancelLeavesStoreUntouched: out.writeCancel?.same === true,
-  prefillKeepsDisabledSubject: out.prefillDisabled === "否",
   keyFormSaysNoModelGroups: out.keyCardSaysNotModels === true,
   // M2.1：接入方表单带上目录四列（类型 / 官网 / 取密钥地址 / 排序）
   providerFormHasCatalogFields: JSON.stringify(out.providerFormFields ?? []) === JSON.stringify(["接入方类型", "官网", "去取密钥的地址", "排序"]),

@@ -93,7 +93,6 @@ class MappingTests(unittest.TestCase):
             ("provider.set_secret", "config.write"),
             ("endpoint.disable", "config.write"),
             ("org.upsert", "identity.write"),
-            ("subject.disable", "identity.write"),
             ("user.upsert", "user.write"),
             ("user.disable", "user.write"),
             ("user.merge", "user.write"),
@@ -112,7 +111,7 @@ class MappingTests(unittest.TestCase):
         for op, expected in cases:
             self.assertEqual(perm.action_for_op(op), expected, op)
         self.assertEqual(perm.actions_for_ops([{"op": "endpoint.upsert"}, {"op": "key.create"}]), ["config.write", "key.write"])
-        self.assertEqual(perm.actions_for_ops([{"op": "org.upsert"}, {"op": "subject.upsert"}]), ["identity.write"])
+        self.assertEqual(perm.actions_for_ops([{"op": "org.upsert"}, {"op": "org.member.upsert"}]), ["identity.write"])
         self.assertIsNone(perm.actions_for_ops([{"op": "endpoint.upsert"}, {"op": "bogus.op"}]))
         self.assertIsNone(perm.actions_for_ops(["not-a-dict"]))
 

@@ -260,37 +260,6 @@ def prefill_org_disable(args: dict) -> tuple[dict | None, str | None]:
     return row, None
 
 
-def prefill_subject_upsert(args: dict) -> tuple[dict | None, str | None]:
-    subject_id = str(args.get("id") or "").strip()
-    if not subject_id:
-        return None, "要给主体编号"
-    row, err = _subject_row(subject_id)
-    if err:
-        return None, err
-    if row:
-        return row, None
-    org_id = str(args.get("org_id") or "").strip()
-    return {
-        "id": subject_id,
-        "kind": "agent",
-        "org_id": org_id,
-        "enabled": True,
-        "name": "",
-    }, None
-
-
-def prefill_subject_disable(args: dict) -> tuple[dict | None, str | None]:
-    subject_id = str(args.get("id") or "").strip()
-    if not subject_id:
-        return None, "要给主体编号"
-    row, err = _subject_row(subject_id)
-    if err:
-        return None, err
-    if not row:
-        return None, "没有这个主体：" + subject_id
-    return row, None
-
-
 def prefill_provider_upsert(args: dict) -> tuple[dict | None, str | None]:
     """M12.9 / M12.10：id 可空（空 id 也能出空表单）；credential_ref 自动生成，不再手填。"""
     provider_id = str(args.get("id") or "").strip()

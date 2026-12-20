@@ -89,18 +89,6 @@ pub(super) const SUBJECT_SELECT_SQL: &str =
     "SELECT id, tenant_id, kind, org_id, enabled FROM subjects WHERE id = ?1";
 pub(super) const SUBJECT_SELECT_DISPLAY_SQL: &str =
     "SELECT id, tenant_id, kind, org_id, enabled, name FROM subjects WHERE id = ?1";
-/// 整行写入只补启用标志：撞上已有编号、而租户、类型或所属组织和要写的不一样时，一行都不会动——
-/// 校验阶段拦得住单进程，拦不住并发的两个进程，这里是事务里的最后一道关。
-pub(super) const SUBJECT_UPSERT_SQL: &str =
-    "INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES (?1,?2,?3,?4,?5)
-                 ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled
-                 WHERE subjects.kind = excluded.kind AND subjects.tenant_id = excluded.tenant_id
-                   AND subjects.org_id = excluded.org_id";
-pub(super) const SUBJECT_DISPLAY_UPDATE_SQL: &str = "UPDATE subjects SET name = ?2 WHERE id = ?1";
-pub(super) const SUBJECT_DISABLE_SQL: &str = "UPDATE subjects SET enabled = 0 WHERE id = ?1";
-/// 主体类型只有这两种：人和 Agent。建好后不可修改——改它等于换了一个主体。
-pub(super) const SUBJECT_KINDS: [&str; 2] = ["person", "agent"];
-
 /// 内部用户（keys v7 `users`）：表列（用于探测）、种类与状态枚举、写入语句。
 pub(super) const USER_COLUMNS: [&str; 7] = [
     "id",
@@ -368,21 +356,6 @@ pub(super) enum Op {
     },
     #[serde(rename = "org.disable")]
     OrgDisable { id: String },
-    /// 新建或修改主体（M1.3）。撞上已有编号按修改处理：能改的只有展示名与启用状态，
-    /// 租户、类型与所属组织必须和库里一致（建好后不可改）。展示名不给就是清空，口径同上。
-    #[serde(rename = "subject.upsert")]
-    SubjectUpsert {
-        id: String,
-        tenant_id: String,
-        kind: String,
-        org_id: String,
-        #[serde(default = "default_true")]
-        enabled: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        name: Option<String>,
-    },
-    #[serde(rename = "subject.disable")]
-    SubjectDisable { id: String },
     /// 新建或修改内部用户（keys v7 users）。撞上已有编号按修改处理：可改登录名、展示名、启用与状态；
     /// 类型与租户建好后不可修改。
     #[serde(rename = "user.upsert")]
@@ -980,8 +953,6 @@ pub(super) fn is_principal_op(op: &Op) -> bool {
         op,
         Op::OrgUpsert { .. }
             | Op::OrgDisable { .. }
-            | Op::SubjectUpsert { .. }
-            | Op::SubjectDisable { .. }
             | Op::UserUpsert { .. }
             | Op::UserDisable { .. }
             | Op::UserEnable { .. }

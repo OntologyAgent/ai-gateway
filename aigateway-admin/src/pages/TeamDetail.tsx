@@ -59,7 +59,7 @@ export function TeamDetail() {
         <div>
           <Link to="/teams" className="text-[length:var(--text-table)] text-muted-foreground hover:text-primary">← 返回团队列表</Link>
           <h1 className="mt-1.5 mb-1 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">{team.name || team.team_alias || team.id}</h1>
-          <p className="font-mono text-[length:var(--text-table)] text-faint">{team.id} · {team.organization_id ?? "独立团队"} · {team.enabled ? "启用中" : "已停用"}</p>
+          <p className="font-mono text-[length:var(--text-table)] text-faint">{team.id} · {team.organization_id ?? "独立团队"} · {team.enabled ? "启用中" : "已停用"}{team.models && team.models.length > 0 ? " · 模型限制：" + team.models.join("、") : ""}</p>
         </div>
         <div className="ml-auto flex items-center gap-2">
           {canWriteTeam ? (

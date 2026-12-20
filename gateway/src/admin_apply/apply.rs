@@ -468,6 +468,7 @@ pub(super) async fn apply_op(
             name,
             team_alias,
             description,
+            models,
             enabled,
         } => {
             let before = existing_team(&mut *conn, id).await?;
@@ -500,16 +501,31 @@ pub(super) async fn apply_op(
                     )));
                 }
             }
-            let done = sqlx::query(TEAM_UPSERT_SQL)
-                .bind(id)
-                .bind(tenant_id)
-                .bind(organization_id.as_deref())
-                .bind(name.as_deref())
-                .bind(team_alias.as_deref())
-                .bind(description.as_deref())
-                .bind(if *enabled { 1_i64 } else { 0 })
-                .execute(&mut *conn)
-                .await?;
+            let models_text = models.as_ref().map(|list| json_text(list));
+            let done = if display.team_models {
+                sqlx::query(TEAM_UPSERT_SQL_MODELS)
+                    .bind(id)
+                    .bind(tenant_id)
+                    .bind(organization_id.as_deref())
+                    .bind(name.as_deref())
+                    .bind(team_alias.as_deref())
+                    .bind(description.as_deref())
+                    .bind(if *enabled { 1_i64 } else { 0 })
+                    .bind(models_text.as_deref())
+                    .execute(&mut *conn)
+                    .await?
+            } else {
+                sqlx::query(TEAM_UPSERT_SQL)
+                    .bind(id)
+                    .bind(tenant_id)
+                    .bind(organization_id.as_deref())
+                    .bind(name.as_deref())
+                    .bind(team_alias.as_deref())
+                    .bind(description.as_deref())
+                    .bind(if *enabled { 1_i64 } else { 0 })
+                    .execute(&mut *conn)
+                    .await?
+            };
             if done.rows_affected() == 0 {
                 return Err(sqlx::Error::Protocol(format!(
                     "{REJECTED_PREFIX}团队的所属租户与库里不一致：{id}（建好后不可修改）"
@@ -639,6 +655,7 @@ pub(super) async fn apply_op(
             project_alias,
             name,
             description,
+            models,
             enabled,
         } => {
             let before = existing_project(&mut *conn, id).await?;
@@ -667,16 +684,31 @@ pub(super) async fn apply_op(
                     "{REJECTED_PREFIX}所属团队已停用，不能把项目挂到它下面：{team_id}"
                 )));
             }
-            let done = sqlx::query(PROJECT_UPSERT_SQL)
-                .bind(id)
-                .bind(tenant_id)
-                .bind(team_id)
-                .bind(project_alias.as_deref())
-                .bind(name.as_deref())
-                .bind(description.as_deref())
-                .bind(if *enabled { 1_i64 } else { 0 })
-                .execute(&mut *conn)
-                .await?;
+            let models_text = models.as_ref().map(|list| json_text(list));
+            let done = if display.project_models {
+                sqlx::query(PROJECT_UPSERT_SQL_MODELS)
+                    .bind(id)
+                    .bind(tenant_id)
+                    .bind(team_id)
+                    .bind(project_alias.as_deref())
+                    .bind(name.as_deref())
+                    .bind(description.as_deref())
+                    .bind(if *enabled { 1_i64 } else { 0 })
+                    .bind(models_text.as_deref())
+                    .execute(&mut *conn)
+                    .await?
+            } else {
+                sqlx::query(PROJECT_UPSERT_SQL)
+                    .bind(id)
+                    .bind(tenant_id)
+                    .bind(team_id)
+                    .bind(project_alias.as_deref())
+                    .bind(name.as_deref())
+                    .bind(description.as_deref())
+                    .bind(if *enabled { 1_i64 } else { 0 })
+                    .execute(&mut *conn)
+                    .await?
+            };
             if done.rows_affected() == 0 {
                 return Err(sqlx::Error::Protocol(format!(
                     "{REJECTED_PREFIX}项目的所属租户与库里不一致：{id}（建好后不可修改）"

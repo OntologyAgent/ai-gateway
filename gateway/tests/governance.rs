@@ -380,9 +380,9 @@ async fn build_lite_keys() -> TempFile {
         "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL)",
         "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, login_name TEXT, display_name TEXT, enabled INTEGER NOT NULL, status TEXT NOT NULL)",
         "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id))",
-        "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL)",
+        "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL, models TEXT)",
         "CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (team_id, user_id))",
-        "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL)",
+        "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL, models TEXT)",
         "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, enabled INTEGER NOT NULL, kill_switch INTEGER NOT NULL DEFAULT 0)",
         "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT, expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT, allowed_models TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0, metadata TEXT)",
     ] {
@@ -392,9 +392,9 @@ async fn build_lite_keys() -> TempFile {
         "INSERT INTO organizations VALUES ('o1','t1','internal',1)",
         "INSERT INTO users (id, tenant_id, kind, enabled, status) VALUES ('u1','t1','internal',1,'active')",
         "INSERT INTO organization_memberships VALUES ('u1','o1','org_member',1)",
-        "INSERT INTO teams VALUES ('tm1','t1','o1','团队1',NULL,NULL,1)",
+        "INSERT INTO teams (id, tenant_id, organization_id, name, team_alias, description, enabled) VALUES ('tm1','t1','o1','团队1',NULL,NULL,1)",
         "INSERT INTO team_memberships VALUES ('tm1','u1','admin',1)",
-        "INSERT INTO projects VALUES ('p1','t1','tm1',NULL,'项目1',NULL,1)",
+        "INSERT INTO projects (id, tenant_id, team_id, project_alias, name, description, enabled) VALUES ('p1','t1','tm1',NULL,'项目1',NULL,1)",
         "INSERT INTO agents VALUES ('a1','t1',1,0)",
     ] {
         sqlx::query(sql).execute(&pool).await.expect("seed");
@@ -437,6 +437,49 @@ async fn insert_quota(registry: &TempFile, scope_kind: &str, scope_id: &str, max
     .await
     .expect("seed quota");
     pool.close().await;
+}
+
+#[tokio::test]
+async fn team_and_project_models_limit_visibility() {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&up)
+        .await;
+    let registry = build_registry(&base, false).await;
+    let keys = build_lite_keys().await;
+    let usage = TempFile::new("agw-gov-usage-models");
+    let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+    assert_eq!(messages(&gw, QUOTA_KEY, "g2").await.status(), 200);
+    let pool = open(&keys.path).await;
+    sqlx::query("UPDATE teams SET models = '[\"g2\"]' WHERE id = 'tm1'")
+        .execute(&pool)
+        .await
+        .expect("team models");
+    pool.close().await;
+    assert_eq!(messages(&gw, QUOTA_KEY, "g2").await.status(), 200);
+    assert_eq!(
+        messages(&gw, QUOTA_KEY, "g4").await.status(),
+        404,
+        "团队模型名单外不可见"
+    );
+    let pool = open(&keys.path).await;
+    sqlx::query("UPDATE teams SET models = NULL WHERE id = 'tm1'")
+        .execute(&pool)
+        .await
+        .expect("clear team models");
+    sqlx::query("UPDATE projects SET models = '[\"g2\"]' WHERE id = 'p1'")
+        .execute(&pool)
+        .await
+        .expect("project models");
+    pool.close().await;
+    assert_eq!(messages(&gw, QUOTA_KEY, "g2").await.status(), 200);
+    assert_eq!(
+        messages(&gw, QUOTA_KEY, "g4").await.status(),
+        404,
+        "项目模型名单外不可见"
+    );
+    drop(up);
 }
 
 /// 新身份模型的每一层配额（团队 / 用户 / 团队成员 / 项目）在请求时都独立检查。

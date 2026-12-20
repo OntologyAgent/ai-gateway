@@ -78,6 +78,7 @@ export function ProjectDetail() {
             {project.team_id ? (
               <Link to={`/teams/${encodeURIComponent(project.team_id)}`} className="text-primary hover:underline">{project.team_name ?? project.team_id}</Link>
             ) : "未归属团队"}{" "}· {project.organization_id ?? "—"}
+            {project.models && project.models.length > 0 ? " · 模型限制：" + project.models.join("、") : ""}
           </p>
         </div>
         {canWrite ? (

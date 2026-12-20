@@ -129,10 +129,13 @@ try {
   await confirm();
   await page.locator("tr", { hasText: TEAM }).getByRole("button", { name: "编辑" }).click();
   await page.locator("#team-form-name").fill(TEAM_EDITED);
+  await page.locator("#team-form-models").fill("deepseek-flash");
   await page.getByRole("button", { name: "预览变更" }).click();
   await confirm();
   await page.getByText(TEAM_EDITED).first().waitFor({ timeout: 15000 });
+  const teamModels = ((await getJson("/api/teams")).body.teams ?? []).find((t) => t.id === TEAM)?.models;
   out.teamCreatedAndEdited = true;
+  out.teamModels = Array.isArray(teamModels) && teamModels.includes("deepseek-flash");
 
   // 3. 新建项目（必须选团队）
   await page.goto(BASE + "/projects", { waitUntil: "networkidle" });
@@ -363,6 +366,7 @@ try {
 const checks = {
   userCreatedAndEdited: out.userCreatedAndEdited === true,
   teamCreatedAndEdited: out.teamCreatedAndEdited === true,
+  teamModelsSaved: out.teamModels === true,
   projectCreated: out.projectCreated === true,
   agentCreatedEdited: out.agentCreatedEdited === true,
   agentKillSwitch: out.agentKillSwitch === true,

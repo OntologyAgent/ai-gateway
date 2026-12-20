@@ -300,6 +300,7 @@ where
         name: text_column(&r, "name"),
         team_alias: text_column(&r, "team_alias"),
         description: text_column(&r, "description"),
+        models: json_column(text_column(&r, "models")),
         enabled: r.get::<i64, _>("enabled") != 0,
     }))
 }
@@ -351,6 +352,7 @@ where
         project_alias: text_column(&r, "project_alias"),
         name: text_column(&r, "name"),
         description: text_column(&r, "description"),
+        models: json_column(text_column(&r, "models")),
         enabled: r.get::<i64, _>("enabled") != 0,
     }))
 }

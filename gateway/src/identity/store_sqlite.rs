@@ -209,6 +209,14 @@ impl SqliteKeyStore {
                 .is_ok();
             *slot = exists;
         }
+        columns.team_models = sqlx::query("SELECT models FROM teams LIMIT 0")
+            .fetch_optional(&self.pool)
+            .await
+            .is_ok();
+        columns.project_models = sqlx::query("SELECT models FROM projects LIMIT 0")
+            .fetch_optional(&self.pool)
+            .await
+            .is_ok();
         self.optional_columns = columns;
     }
 
@@ -263,10 +271,16 @@ fn optional_text(row: &SqliteRow, column: &str) -> Result<Option<String>, StoreU
 async fn load_lite_rows(
     pool: &SqlitePool,
     key: &VirtualKeyRow,
+    columns: OptionalColumns,
 ) -> Result<IdentityRows, StoreUnavailable> {
     let team = match key.team_id.as_deref() {
         Some(id) => {
-            sqlx::query("SELECT id, tenant_id, organization_id, enabled FROM teams WHERE id = ?1")
+            let sql = if columns.team_models {
+                "SELECT id, tenant_id, organization_id, enabled, models FROM teams WHERE id = ?1"
+            } else {
+                "SELECT id, tenant_id, organization_id, enabled, NULL AS models FROM teams WHERE id = ?1"
+            };
+            sqlx::query(sql)
                 .bind(id)
                 .fetch_optional(pool)
                 .await
@@ -277,6 +291,7 @@ async fn load_lite_rows(
                         tenant_id: required(text(&row, "tenant_id")?)?,
                         organization_id: text(&row, "organization_id")?,
                         enabled: required(flag(&row, "enabled")?)?,
+                        models: optional_text(&row, "models")?,
                     })
                 })
                 .transpose()?
@@ -285,7 +300,12 @@ async fn load_lite_rows(
     };
     let project = match key.project_id.as_deref() {
         Some(id) => {
-            sqlx::query("SELECT id, tenant_id, team_id, enabled FROM projects WHERE id = ?1")
+            let sql = if columns.project_models {
+                "SELECT id, tenant_id, team_id, enabled, models FROM projects WHERE id = ?1"
+            } else {
+                "SELECT id, tenant_id, team_id, enabled, NULL AS models FROM projects WHERE id = ?1"
+            };
+            sqlx::query(sql)
                 .bind(id)
                 .fetch_optional(pool)
                 .await
@@ -296,6 +316,7 @@ async fn load_lite_rows(
                         tenant_id: required(text(&row, "tenant_id")?)?,
                         team_id: text(&row, "team_id")?,
                         enabled: required(flag(&row, "enabled")?)?,
+                        models: optional_text(&row, "models")?,
                     })
                 })
                 .transpose()?
@@ -437,7 +458,7 @@ impl KeyStore for SqliteKeyStore {
                 agent_id: optional_text(&row, "k_own_agent")?,
                 is_service_account: optional_flag(&row, "k_service_account")?.unwrap_or(false),
             };
-            let lite = load_lite_rows(&self.pool, &key).await?;
+            let lite = load_lite_rows(&self.pool, &key, self.optional_columns).await?;
             Ok(IdentityRows {
                 key: Some(key),
                 ..lite
@@ -619,6 +640,8 @@ mod tests {
                 expires_at: true,
                 allowed_models: true,
                 blocked: true,
+                team_models: false,
+                project_models: false,
             }
         );
         let key = rows.key.expect("key row");
@@ -696,6 +719,8 @@ mod tests {
             expires_at: true,
             allowed_models: true,
             blocked: true,
+            team_models: false,
+            project_models: false,
         });
         assert!(modern.contains("k.expires_at AS k_expires_at"), "{modern}");
         assert!(modern.contains("k.user_id AS k_own_user"), "{modern}");

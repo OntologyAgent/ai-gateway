@@ -55,6 +55,8 @@ pub(crate) struct TeamRow {
     pub tenant_id: String,
     pub organization_id: Option<String>,
     pub enabled: bool,
+    /// teams.models 原始列值（JSON 数组或逗号分隔）；None = 不限制模型。
+    pub models: Option<String>,
 }
 
 /// 项目一行（`projects`）。
@@ -64,6 +66,8 @@ pub(crate) struct ProjectRow {
     pub tenant_id: String,
     pub team_id: Option<String>,
     pub enabled: bool,
+    /// projects.models 原始列值；None = 不限制模型。
+    pub models: Option<String>,
 }
 
 /// Agent 一行（`agents`）。

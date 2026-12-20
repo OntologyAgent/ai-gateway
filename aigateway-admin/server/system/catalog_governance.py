@@ -828,6 +828,19 @@ def validate_v12_ops(ops: list[Any], *, registry_db: str | None, keys_db: str | 
                     hierarchy = _check_quota_hierarchy(keys_conn, registry_conn, kind, scope_id, op)
                     if hierarchy:
                         return hierarchy
+            elif name in ("team.upsert", "project.upsert"):
+                models = op.get("models")
+                if models:
+                    if not isinstance(models, list):
+                        return "models 必须是模型组名单"
+                    if registry_conn is None:
+                        return "登记库不可读，无法校验团队/项目可用模型"
+                    for model in models:
+                        exists = registry_conn.execute(
+                            "SELECT 1 FROM endpoints WHERE model_name=? LIMIT 1", (str(model),)
+                        ).fetchone()
+                        if exists is None:
+                            return f"可用模型不存在：{model}"
             elif name in ("key.create", "key.set_allowed_models"):
                 models = op.get("allowed_models")
                 if models:

@@ -429,6 +429,18 @@ class GovernanceRoutesTests(GovernanceTestBase):
             [{"op": "key.set_allowed_models", "allowed_models": ["nope"]}], **kw
         ))
         self.assertIsNone(governance.validate_v12_ops(
+            [{"op": "team.upsert", "id": "team-models", "models": ["m-alpha"]}], **kw
+        ))
+        self.assertIn("可用模型不存在", governance.validate_v12_ops(
+            [{"op": "team.upsert", "id": "team-models", "models": ["nope"]}], **kw
+        ))
+        self.assertIsNone(governance.validate_v12_ops(
+            [{"op": "project.upsert", "id": "proj-models", "models": ["m-alpha"]}], **kw
+        ))
+        self.assertIn("可用模型不存在", governance.validate_v12_ops(
+            [{"op": "project.upsert", "id": "proj-models", "models": ["nope"]}], **kw
+        ))
+        self.assertIsNone(governance.validate_v12_ops(
             [{"op": "setting.upsert", "key": "routing.policy", "value": '{"candidate_order": ["e1"]}'}], **kw
         ))
         self.assertIn("候选顺序里的接入点不存在", governance.validate_v12_ops(

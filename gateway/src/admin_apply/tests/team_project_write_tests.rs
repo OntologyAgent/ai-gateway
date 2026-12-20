@@ -14,9 +14,9 @@ async fn keys_pool(with_model_tables: bool) -> SqlitePool {
         "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id))",
     ];
     if with_model_tables {
-        ddls.push("CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL)");
+        ddls.push("CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL, models TEXT)");
         ddls.push("CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (team_id, user_id))");
-        ddls.push("CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL)");
+        ddls.push("CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL, models TEXT)");
     }
     for ddl in ddls {
         sqlx::query(ddl).execute(&pool).await.unwrap();
@@ -67,6 +67,7 @@ fn team(id: &str, org_id: Option<&str>, name: Option<&str>, enabled: bool) -> Op
         name: name.map(Into::into),
         team_alias: None,
         description: None,
+        models: None,
         enabled,
     }
 }
@@ -88,6 +89,7 @@ fn project(id: &str, team_id: &str, name: Option<&str>, enabled: bool) -> Op {
         project_alias: None,
         name: name.map(Into::into),
         description: None,
+        models: None,
         enabled,
     }
 }
@@ -533,4 +535,86 @@ async fn old_keys_store_without_team_and_project_tables_is_refused() {
         assert!(message.contains(expected), "{change_id}: {message}");
         assert!(message.contains("admin migrate --keys"), "{message}");
     }
+}
+
+#[tokio::test]
+async fn team_and_project_models_are_saved_preserved_and_cleared() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(true).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    assert!(display.team_models && display.project_models);
+    let mut create_team = team("tm-m", None, Some("模型团队"), true);
+    if let Op::TeamUpsert { models, .. } = &mut create_team {
+        *models = Some(vec!["g2".into(), "g4".into()]);
+    }
+    let created = apply_keys(
+        &registry,
+        &keys,
+        &change("c_models_1", vec![create_team]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(created.ok, "{:?}", created.errors);
+    let raw: Option<String> = sqlx::query_scalar("SELECT models FROM teams WHERE id = 'tm-m'")
+        .fetch_one(&keys)
+        .await
+        .unwrap();
+    assert_eq!(raw.as_deref(), Some(r#"["g2","g4"]"#));
+
+    // 不传 models 时保留原值
+    let kept = apply_keys(
+        &registry,
+        &keys,
+        &change("c_models_2", vec![team("tm-m", None, Some("改名"), true)]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(kept.ok, "{:?}", kept.errors);
+    let raw: Option<String> = sqlx::query_scalar("SELECT models FROM teams WHERE id = 'tm-m'")
+        .fetch_one(&keys)
+        .await
+        .unwrap();
+    assert_eq!(raw.as_deref(), Some(r#"["g2","g4"]"#));
+
+    // 传空数组清空
+    let mut clear_team = team("tm-m", None, Some("改名"), true);
+    if let Op::TeamUpsert { models, .. } = &mut clear_team {
+        *models = Some(vec![]);
+    }
+    let cleared = apply_keys(
+        &registry,
+        &keys,
+        &change("c_models_3", vec![clear_team]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(cleared.ok, "{:?}", cleared.errors);
+    let raw: Option<String> = sqlx::query_scalar("SELECT models FROM teams WHERE id = 'tm-m'")
+        .fetch_one(&keys)
+        .await
+        .unwrap();
+    assert_eq!(raw.as_deref(), Some("[]"));
+
+    // 项目同理
+    let mut create_project = project("p-m", "tm-m", Some("模型项目"), true);
+    if let Op::ProjectUpsert { models, .. } = &mut create_project {
+        *models = Some(vec!["g2".into()]);
+    }
+    let created = apply_keys(
+        &registry,
+        &keys,
+        &change("c_models_4", vec![create_project]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(created.ok, "{:?}", created.errors);
+    let raw: Option<String> = sqlx::query_scalar("SELECT models FROM projects WHERE id = 'p-m'")
+        .fetch_one(&keys)
+        .await
+        .unwrap();
+    assert_eq!(raw.as_deref(), Some(r#"["g2"]"#));
 }

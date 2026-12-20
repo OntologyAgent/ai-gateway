@@ -122,7 +122,9 @@ pub(super) const TEAM_COLUMNS: [&str; 7] = [
     "enabled",
 ];
 pub(super) const TEAM_UPSERT_SQL: &str = "INSERT INTO teams (id, tenant_id, organization_id, name, team_alias, description, enabled) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET organization_id=excluded.organization_id, name=excluded.name, team_alias=excluded.team_alias, description=excluded.description, enabled=excluded.enabled WHERE teams.tenant_id = excluded.tenant_id";
-pub(super) const TEAM_SELECT_SQL: &str = "SELECT id, tenant_id, organization_id, name, team_alias, description, enabled FROM teams WHERE id = ?1";
+pub(super) const TEAM_MODELS_COLUMN: &str = "models";
+pub(super) const TEAM_SELECT_SQL: &str = "SELECT * FROM teams WHERE id = ?1";
+pub(super) const TEAM_UPSERT_SQL_MODELS: &str = "INSERT INTO teams (id, tenant_id, organization_id, name, team_alias, description, enabled, models) VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(id) DO UPDATE SET organization_id=excluded.organization_id, name=excluded.name, team_alias=excluded.team_alias, description=excluded.description, enabled=excluded.enabled, models=CASE WHEN excluded.models IS NOT NULL THEN excluded.models ELSE teams.models END WHERE teams.tenant_id = excluded.tenant_id";
 pub(super) const TEAM_DISABLE_SQL: &str = "UPDATE teams SET enabled = 0 WHERE id = ?1";
 pub(super) const TEAM_ENABLE_SQL: &str = "UPDATE teams SET enabled = 1 WHERE id = ?1";
 
@@ -157,7 +159,9 @@ pub(super) const PROJECT_COLUMNS: [&str; 7] = [
     "enabled",
 ];
 pub(super) const PROJECT_UPSERT_SQL: &str = "INSERT INTO projects (id, tenant_id, team_id, project_alias, name, description, enabled) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET team_id=excluded.team_id, project_alias=excluded.project_alias, name=excluded.name, description=excluded.description, enabled=excluded.enabled WHERE projects.tenant_id = excluded.tenant_id";
-pub(super) const PROJECT_SELECT_SQL: &str = "SELECT id, tenant_id, team_id, project_alias, name, description, enabled FROM projects WHERE id = ?1";
+pub(super) const PROJECT_MODELS_COLUMN: &str = "models";
+pub(super) const PROJECT_SELECT_SQL: &str = "SELECT * FROM projects WHERE id = ?1";
+pub(super) const PROJECT_UPSERT_SQL_MODELS: &str = "INSERT INTO projects (id, tenant_id, team_id, project_alias, name, description, enabled, models) VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(id) DO UPDATE SET team_id=excluded.team_id, project_alias=excluded.project_alias, name=excluded.name, description=excluded.description, enabled=excluded.enabled, models=CASE WHEN excluded.models IS NOT NULL THEN excluded.models ELSE projects.models END WHERE projects.tenant_id = excluded.tenant_id";
 pub(super) const PROJECT_DISABLE_SQL: &str = "UPDATE projects SET enabled = 0 WHERE id = ?1";
 
 /// 归属字典（M1.4）：项目 / 应用 / 工具三类共表，kind + id 为主键。放身份库，供密钥默认归属引用。
@@ -428,6 +432,9 @@ pub(super) enum Op {
         team_alias: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
+        /// 团队可用模型名单（teams.models）；不传保留原值，空数组清空（不限）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        models: Option<Vec<String>>,
         #[serde(default = "default_true")]
         enabled: bool,
     },
@@ -459,6 +466,9 @@ pub(super) enum Op {
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         description: Option<String>,
+        /// 项目可用模型名单（projects.models）；不传保留原值，空数组清空（不限）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        models: Option<Vec<String>>,
         #[serde(default = "default_true")]
         enabled: bool,
     },
@@ -777,6 +787,9 @@ pub(super) struct TeamRow {
     pub(super) team_alias: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) description: Option<String>,
+    /// 模型名单（teams.models 解析后的 JSON 数组）；缺列 / NULL 不出现。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) models: Option<serde_json::Value>,
     pub(super) enabled: bool,
 }
 
@@ -801,6 +814,9 @@ pub(super) struct ProjectRow {
     pub(super) name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) description: Option<String>,
+    /// 模型名单（projects.models 解析后的 JSON 数组）；缺列 / NULL 不出现。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) models: Option<serde_json::Value>,
     pub(super) enabled: bool,
 }
 

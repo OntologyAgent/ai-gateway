@@ -452,6 +452,7 @@ pub(super) fn validate_team(op: &Op) -> Vec<String> {
         name,
         team_alias,
         description,
+        models,
         ..
     } = op
     else {
@@ -485,6 +486,9 @@ pub(super) fn validate_team(op: &Op) -> Vec<String> {
         if value.chars().any(char::is_control) {
             errors.push("团队简介里不能有控制字符".into());
         }
+    }
+    if let Some(list) = models {
+        errors.extend(validate_list("models", list, valid_model_name));
     }
     errors
 }
@@ -566,6 +570,7 @@ pub(super) fn validate_project(op: &Op) -> Vec<String> {
         project_alias,
         name,
         description,
+        models,
         ..
     } = op
     else {
@@ -597,6 +602,9 @@ pub(super) fn validate_project(op: &Op) -> Vec<String> {
         if value.chars().any(char::is_control) {
             errors.push("项目简介里不能有控制字符".into());
         }
+    }
+    if let Some(list) = models {
+        errors.extend(validate_list("models", list, valid_model_name));
     }
     errors
 }
@@ -1142,6 +1150,22 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
             "身份库缺少团队表或列不全（需要 teams：id / tenant_id / organization_id / name / team_alias / description / enabled），先运行 admin migrate --keys <path> 补齐".into(),
         );
     }
+    if let Op::TeamUpsert {
+        models: Some(_), ..
+    } = op
+    {
+        if !display.team_models {
+            errors.push("身份库的 teams 表没有 models 列，存不了团队可用模型（teams.models）。先运行 admin migrate --keys <path> 补齐".into());
+        }
+    }
+    if let Op::ProjectUpsert {
+        models: Some(_), ..
+    } = op
+    {
+        if !display.project_models {
+            errors.push("身份库的 projects 表没有 models 列，存不了项目可用模型（projects.models）。先运行 admin migrate --keys <path> 补齐".into());
+        }
+    }
     if matches!(
         op,
         Op::TeamMemberUpsert { .. } | Op::TeamMemberRemove { .. }
@@ -1354,6 +1378,9 @@ pub(super) struct DisplayColumns {
     pub(super) team_memberships: bool,
     /// 身份库有没有 keys v7 的 projects 表（且核心列齐）。
     pub(super) projects: bool,
+    /// 身份库 teams / projects 上的 models 列（模型可见性约束）。
+    pub(super) team_models: bool,
+    pub(super) project_models: bool,
     /// 身份库有没有 keys v7 的 agents 表（且核心列齐）。
     pub(super) agents: bool,
     /// 身份库的 agents 表是否带展示名（Agent 管理用；老库缺 name 不拦密钥签发）。
@@ -1451,6 +1478,8 @@ impl DisplayColumns {
             team_memberships: Self::has_all(pool, "team_memberships", &TEAM_MEMBERSHIP_COLUMNS)
                 .await,
             projects: Self::has_all(pool, "projects", &PROJECT_COLUMNS).await,
+            team_models: Self::has(pool, "teams", TEAM_MODELS_COLUMN).await,
+            project_models: Self::has(pool, "projects", PROJECT_MODELS_COLUMN).await,
             agents: Self::has_all(pool, "agents", &AGENT_COLUMNS).await,
             agent_manage: Self::has_all(pool, "agents", &AGENT_MANAGE_COLUMNS).await,
             key: Self::detect_key_columns(pool).await,

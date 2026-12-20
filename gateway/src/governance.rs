@@ -38,7 +38,10 @@ pub fn model_visible(state: &AppState, usage: Option<&UsageContext>, model: &str
         return true;
     };
     let resolved = &usage.record.resolved;
-    if !key_allows_model(resolved.key.allowed_models.as_deref(), model) {
+    if !key_allows_model(resolved.key.allowed_models.as_deref(), model)
+        || !key_allows_model(resolved.team_models.as_deref(), model)
+        || !key_allows_model(resolved.project_models.as_deref(), model)
+    {
         return false;
     }
     match state.registry_snapshot() {

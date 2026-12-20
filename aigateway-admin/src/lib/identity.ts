@@ -49,6 +49,7 @@ export type IdentityTeam = {
   name?: string | null;
   team_alias?: string | null;
   description?: string | null;
+  models?: string[] | null;
   enabled: boolean;
   member_count: number;
   project_count: number;
@@ -74,6 +75,7 @@ export type IdentityProject = {
   project_alias?: string | null;
   name?: string | null;
   description?: string | null;
+  models?: string[] | null;
   enabled: boolean;
   key_count: number;
 };

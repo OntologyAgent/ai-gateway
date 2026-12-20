@@ -32,6 +32,7 @@ export function TeamFormSheet({
   const [name, setName] = useState("");
   const [teamAlias, setTeamAlias] = useState("");
   const [description, setDescription] = useState("");
+  const [modelsText, setModelsText] = useState("");
   const [orgs, setOrgs] = useState<Organization[]>([]);
   const [fieldErrors, setFieldErrors] = useState<{ id?: string; name?: string; description?: string }>({});
 
@@ -42,6 +43,7 @@ export function TeamFormSheet({
       name: team?.name ?? "",
       teamAlias: team?.team_alias ?? "",
       description: team?.description ?? "",
+      modelsText: (team?.models ?? []).join(", "),
     }),
     [team, fixedOrganizationId],
   );
@@ -53,11 +55,13 @@ export function TeamFormSheet({
     setName(initialValues.name);
     setTeamAlias(initialValues.teamAlias);
     setDescription(initialValues.description);
+    setModelsText(initialValues.modelsText);
     fetchOrganizations().then((p) => setOrgs(p.organizations)).catch(() => setOrgs([]));
   }, [open, initialValues]);
 
-  const dirty = isFormDirty(open, initialValues, { id, organizationId, name, teamAlias, description });
+  const dirty = isFormDirty(open, initialValues, { id, organizationId, name, teamAlias, description, modelsText });
   const editing = team !== null;
+  const canModels = !editing || team.models !== undefined;
 
   const submit = () => {
     const next: { id?: string; name?: string; description?: string } = {};
@@ -78,6 +82,9 @@ export function TeamFormSheet({
       description: trimmedDesc || null,
       enabled: editing ? team.enabled : true,
     };
+    if (canModels && (modelsText.trim() || (editing && team.models !== undefined))) {
+      op.models = modelsText.split(",").map((item) => item.trim()).filter(Boolean);
+    }
     onSubmit([op]);
   };
 
@@ -111,6 +118,11 @@ export function TeamFormSheet({
           <FormField id="team-form-desc" label="简介（可选）" error={fieldErrors.description} help="最长 512 字。">
             <Input id="team-form-desc" value={description} onChange={(e) => setDescription(e.target.value)} className="h-9 rounded-ctl text-[length:var(--text-control)]" />
           </FormField>
+          {canModels ? (
+            <FormField id="team-form-models" label="可用模型（可选）" help="逗号分隔的模型组名单；留空表示团队不额外限制模型，成员与密钥仍受各自模型限制。">
+              <Input id="team-form-models" value={modelsText} onChange={(e) => setModelsText(e.target.value)} placeholder="例如 deepseek-flash, deepseek-v4-pro" className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]" />
+            </FormField>
+          ) : null}
         </div>
         <SheetFooter className="flex-row justify-end gap-2 border-t border-border px-5 py-3.5">
           <FormSheetCancel />

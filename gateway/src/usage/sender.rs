@@ -208,6 +208,8 @@ mod tests {
             team_id: None,
             project_id: None,
             agent_id: None,
+            team_models: None,
+            project_models: None,
         };
         let mut record = CallRecord::new(
             "2026-12-08T00:00:00Z".into(),

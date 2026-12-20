@@ -471,6 +471,7 @@ pub(super) async fn plan_with(
                 name,
                 team_alias,
                 description,
+                models,
                 enabled,
             } => {
                 let before = if display.teams {
@@ -520,6 +521,10 @@ pub(super) async fn plan_with(
                         name: name.clone(),
                         team_alias: team_alias.clone(),
                         description: description.clone(),
+                        models: models
+                            .as_ref()
+                            .map(|list| serde_json::json!(list))
+                            .or_else(|| before.as_ref().and_then(|row| row.models.clone())),
                         enabled: *enabled,
                     }),
                 });
@@ -676,6 +681,7 @@ pub(super) async fn plan_with(
                 project_alias,
                 name,
                 description,
+                models,
                 enabled,
             } => {
                 let before = if display.projects {
@@ -722,6 +728,10 @@ pub(super) async fn plan_with(
                         project_alias: project_alias.clone(),
                         name: name.clone(),
                         description: description.clone(),
+                        models: models
+                            .as_ref()
+                            .map(|list| serde_json::json!(list))
+                            .or_else(|| before.as_ref().and_then(|row| row.models.clone())),
                         enabled: *enabled,
                     }),
                 });

@@ -437,6 +437,8 @@ async def organization_detail(request: Request, org_id: str) -> JSONResponse:
         team["enabled"] = bool(team["enabled"])
     for project in projects:
         project["enabled"] = bool(project["enabled"])
+    if "models" in project:
+        project["models"] = _normalize_allowed_models(project["models"])
     for key in keys:
         key["enabled"] = bool(key["enabled"])
         key["is_service_account"] = bool(key.get("is_service_account"))
@@ -1166,10 +1168,12 @@ async def teams(request: Request, org: str | None = None, q: str | None = None) 
         try:
             if (resp := _identity_model_ready(main, conn)) is not None:
                 return resp
+            team_cols = main._optional_columns(conn, "teams", ("models",))
+            extra = ", models" if "models" in team_cols else ""
             rows = [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT id, tenant_id, organization_id, name, team_alias, description, enabled FROM teams ORDER BY id"
+                    f"SELECT id, tenant_id, organization_id, name, team_alias, description, enabled{extra} FROM teams ORDER BY id"
                 ).fetchall()
             ]
             member_counts = {
@@ -1201,6 +1205,8 @@ async def teams(request: Request, org: str | None = None, q: str | None = None) 
         if not _team_visibility_ok(scope, row["organization_id"]):
             continue
         row["enabled"] = bool(row["enabled"])
+        if "models" in row:
+            row["models"] = _normalize_allowed_models(row["models"])
         row["member_count"] = member_counts.get(row["id"], 0)
         row["project_count"] = project_counts.get(row["id"], 0)
         row["key_count"] = key_counts.get(row["id"], 0)
@@ -1223,8 +1229,10 @@ async def team_detail(request: Request, team_id: str) -> JSONResponse:
         try:
             if (resp := _identity_model_ready(main, conn)) is not None:
                 return resp
+            team_cols = main._optional_columns(conn, "teams", ("models",))
+            extra = ", models" if "models" in team_cols else ""
             team_row = conn.execute(
-                "SELECT id, tenant_id, organization_id, name, team_alias, description, enabled FROM teams WHERE id = ?",
+                f"SELECT id, tenant_id, organization_id, name, team_alias, description, enabled{extra} FROM teams WHERE id = ?",
                 (team_id,),
             ).fetchone()
             if team_row is None:
@@ -1261,6 +1269,8 @@ async def team_detail(request: Request, team_id: str) -> JSONResponse:
     if not _team_visibility_ok(scope, team.get("organization_id")):
         return JSONResponse({"error": "team_not_found"}, status_code=404)
     team["enabled"] = bool(team["enabled"])
+    if "models" in team:
+        team["models"] = _normalize_allowed_models(team["models"])
     for member in members:
         member["enabled"] = bool(member["enabled"])
     for project in projects:
@@ -1408,11 +1418,13 @@ async def projects(request: Request, team: str | None = None, q: str | None = No
         try:
             if (resp := _identity_model_ready(main, conn)) is not None:
                 return resp
+            project_cols = main._optional_columns(conn, "projects", ("models",))
+            extra = "p.models, " if "models" in project_cols else ""
             rows = [
                 dict(row)
                 for row in conn.execute(
                     "SELECT p.id, p.tenant_id, p.team_id, p.project_alias, p.name, p.description, p.enabled, "
-                    "t.name AS team_name, t.organization_id AS organization_id "
+                    f"{extra}t.name AS team_name, t.organization_id AS organization_id "
                     "FROM projects p LEFT JOIN teams t ON t.id = p.team_id ORDER BY p.id"
                 ).fetchall()
             ]
@@ -1437,6 +1449,8 @@ async def projects(request: Request, team: str | None = None, q: str | None = No
         if not _project_visibility_ok(scope, row["id"], row.get("organization_id")):
             continue
         row["enabled"] = bool(row["enabled"])
+        if "models" in row:
+            row["models"] = _normalize_allowed_models(row["models"])
         row["key_count"] = key_counts.get(row["id"], 0)
         out.append(row)
     return JSONResponse({"sampled_at": main._now_iso(), "projects": out})
@@ -1457,9 +1471,11 @@ async def project_detail(request: Request, project_id: str) -> JSONResponse:
         try:
             if (resp := _identity_model_ready(main, conn)) is not None:
                 return resp
+            project_cols = main._optional_columns(conn, "projects", ("models",))
+            extra = "p.models, " if "models" in project_cols else ""
             row = conn.execute(
                 "SELECT p.id, p.tenant_id, p.team_id, p.project_alias, p.name, p.description, p.enabled, "
-                "t.name AS team_name, t.organization_id AS organization_id "
+                f"{extra}t.name AS team_name, t.organization_id AS organization_id "
                 "FROM projects p LEFT JOIN teams t ON t.id = p.team_id WHERE p.id = ?",
                 (project_id,),
             ).fetchone()

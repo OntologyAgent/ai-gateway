@@ -31,6 +31,7 @@ export function ProjectFormSheet({
   const [projectAlias, setProjectAlias] = useState("");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [modelsText, setModelsText] = useState("");
   const [teams, setTeams] = useState<IdentityTeam[]>([]);
   const [fieldErrors, setFieldErrors] = useState<{ id?: string; team?: string; name?: string; description?: string }>({});
 
@@ -41,6 +42,7 @@ export function ProjectFormSheet({
       projectAlias: project?.project_alias ?? "",
       name: project?.name ?? "",
       description: project?.description ?? "",
+      modelsText: (project?.models ?? []).join(", "),
     }),
     [project, fixedTeamId],
   );
@@ -52,11 +54,13 @@ export function ProjectFormSheet({
     setProjectAlias(initialValues.projectAlias);
     setName(initialValues.name);
     setDescription(initialValues.description);
+    setModelsText(initialValues.modelsText);
     fetchTeams().then((p) => setTeams(p.teams)).catch(() => setTeams([]));
   }, [open, initialValues]);
 
-  const dirty = isFormDirty(open, initialValues, { id, teamId, projectAlias, name, description });
+  const dirty = isFormDirty(open, initialValues, { id, teamId, projectAlias, name, description, modelsText });
   const editing = project !== null;
+  const canModels = !editing || project.models !== undefined;
 
   const submit = () => {
     const next: { id?: string; team?: string; name?: string; description?: string } = {};
@@ -78,6 +82,9 @@ export function ProjectFormSheet({
       description: trimmedDesc || null,
       enabled: editing ? project.enabled : true,
     };
+    if (canModels && (modelsText.trim() || (editing && project.models !== undefined))) {
+      op.models = modelsText.split(",").map((item) => item.trim()).filter(Boolean);
+    }
     onSubmit([op]);
   };
 
@@ -111,6 +118,11 @@ export function ProjectFormSheet({
           <FormField id="project-form-desc" label="简介（可选）" error={fieldErrors.description} help="最长 512 字。">
             <Input id="project-form-desc" value={description} onChange={(e) => setDescription(e.target.value)} className="h-9 rounded-ctl text-[length:var(--text-control)]" />
           </FormField>
+          {canModels ? (
+            <FormField id="project-form-models" label="可用模型（可选）" help="逗号分隔的模型组名单；留空表示项目不额外限制模型。">
+              <Input id="project-form-models" value={modelsText} onChange={(e) => setModelsText(e.target.value)} placeholder="例如 deepseek-flash, deepseek-v4-pro" className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]" />
+            </FormField>
+          ) : null}
         </div>
         <SheetFooter className="flex-row justify-end gap-2 border-t border-border px-5 py-3.5">
           <FormSheetCancel />

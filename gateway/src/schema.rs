@@ -44,6 +44,11 @@ pub struct OptionalColumns {
     pub allowed_models: bool,
     /// 密钥封禁列在不在。不在 = 不判封禁（老库兼容）。
     pub blocked: bool,
+    /// teams.models / projects.models 列在不在（模型可见性约束；不进 gateway_sees 对外 JSON）。
+    #[serde(skip)]
+    pub team_models: bool,
+    #[serde(skip)]
+    pub project_models: bool,
 }
 
 /// 一个库的结构报告。

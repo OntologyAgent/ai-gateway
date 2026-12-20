@@ -1,7 +1,7 @@
 import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
-// V1.1-A（M1.4 / M1.5）：归属字典与成本中心端到端回归。
+// V1.1-A（M1.4 / M1.5）：归属字典（应用 / 工具）与成本中心端到端回归。
 // 覆盖：老身份库兼容（无字典表 / 无 cost_center）→ admin migrate --keys 升到当前版本 → 页面新建/改名/停用/启用 →
-// 字典写入校验 → key.create 默认项目引用校验（启用/停用/不存在，老库兼容）→
+// 字典写入校验 → key.create 默认应用引用校验（启用/停用/不存在，老库旧 schema 拒绝签发）→
 // 组织成本中心设置/清空/审计差异 → 权限规则 → 零明文与清理。
 // 全部走真实链路：临时 uvicorn + 临时身份库 / 登记库 / 管理库 + 网关二进制 admin apply / migrate + Playwright。
 import { chromium } from "playwright";
@@ -144,8 +144,8 @@ try {
   const legacyDict = await getJson("/api/dictionary");
   const legacyOrgs = await getJson("/api/organizations");
   const legacyOrg = (legacyOrgs.body.organizations ?? [])[0] ?? {};
-  const legacyDictPlan = await plan([{ op: "dictionary.upsert", kind: "project", id: "payment-gateway", enabled: true, name: "支付网关" }]);
-  const legacyKeyPlan = await plan([{ op: "key.create", subject_id: "subj-dict", project_id: "legacy-proj" }]);
+  const legacyDictPlan = await plan([{ op: "dictionary.upsert", kind: "application", id: "chat-app", enabled: true, name: "对话应用" }]);
+  const legacyKeyPlan = await plan([{ op: "key.create", user_id: "u-legacy", organization_id: "org-dict" }]);
   const legacyCcPlan = await plan([{ op: "org.upsert", id: "org-dict", kind: "internal", enabled: true, name: "归属字典回归组织", cost_center: "CC-1" }]);
   const legacyPlainOrgPlan = await plan([{ op: "org.upsert", id: "org-dict", kind: "internal", enabled: true, name: "归属字典回归组织" }]);
   out.legacy = {
@@ -154,7 +154,7 @@ try {
     orgHasNoCostCenterKey: !("cost_center" in legacyOrg),
     orgHasNoTenantKey: !("tenant_id" in legacyOrg),
     dictionaryRejected: legacyDictPlan.report.ok === false && /dictionary_entries/.test(legacyDictPlan.errors),
-    keyProjectStillAllowed: legacyKeyPlan.report.ok === true,
+    keySchemaRejected: legacyKeyPlan.report.ok === false && /缺少新归属列/.test(legacyKeyPlan.errors),
     costCenterRejected: legacyCcPlan.report.ok === false && /organizations\.cost_center/.test(legacyCcPlan.errors),
     orgWithoutCostCenterAllowed: legacyPlainOrgPlan.report.ok === true,
   };
@@ -198,7 +198,7 @@ try {
     orgCostCenterNull: ((afterOrgs.body.organizations ?? [])[0] ?? {}).cost_center === null,
   };
 
-  // ── 3. 页面：归属字典新建 / 改名 / 停用 / 启用（三类） ──────────────────
+  // ── 3. 页面：归属字典新建 / 改名 / 停用 / 启用（应用 / 工具两类） ──────────
   const dialog = () => page.locator("[role=dialog]").filter({ hasText: "改了什么：" }).last();
   const confirmApply = async () => {
     await page.waitForFunction(() => {
@@ -225,37 +225,36 @@ try {
   };
   await page.goto(BASE + "/dictionary", { waitUntil: "networkidle" });
   await page.getByRole("heading", { name: "归属字典" }).waitFor({ timeout: 15000 });
-  const projectFormText = await createViaUi("project", "payment-gateway", "支付网关");
   const appFormText = await createViaUi("application", "chat-app", "对话应用");
-  const toolFormText = await createViaUi("tool", "codex-cli", "命令行工具");
+  await createViaUi("tool", "codex-cli", "命令行工具");
   const tabCounts = {
-    project: await page.locator("[data-testid=dict-tab-project]").innerText(),
     application: await page.locator("[data-testid=dict-tab-application]").innerText(),
     tool: await page.locator("[data-testid=dict-tab-tool]").innerText(),
+    hasProjectTab: await page.locator("[data-testid=dict-tab-project]").count(),
   };
-  // 改名（项目）
-  await page.locator("[data-testid=dict-tab-project]").click();
-  await page.locator("tr", { hasText: "payment-gateway" }).getByRole("button", { name: "编辑", exact: true }).click();
-  await page.locator("#dict-name").fill("支付网关二期");
+  // 改名（应用）
+  await page.locator("[data-testid=dict-tab-application]").click();
+  await page.locator("tr", { hasText: "chat-app" }).getByRole("button", { name: "编辑", exact: true }).click();
+  await page.locator("#dict-name").fill("对话应用二期");
   await page.getByRole("button", { name: "预览变更" }).click();
   await dialog().waitFor({ timeout: 20000 });
   const renamePreviewText = await dialog().innerText();
   await confirmApply();
   // 停用再启用
-  await page.locator("tr", { hasText: "payment-gateway" }).getByRole("button", { name: "停用", exact: true }).click();
+  await page.locator("tr", { hasText: "chat-app" }).getByRole("button", { name: "停用", exact: true }).click();
   await dialog().waitFor({ timeout: 20000 });
   await confirmApply();
-  const afterDisableRow = await page.locator("tr", { hasText: "payment-gateway" }).innerText();
-  await page.locator("tr", { hasText: "payment-gateway" }).getByRole("button", { name: "启用", exact: true }).click();
+  const afterDisableRow = await page.locator("tr", { hasText: "chat-app" }).innerText();
+  await page.locator("tr", { hasText: "chat-app" }).getByRole("button", { name: "启用", exact: true }).click();
   await dialog().waitFor({ timeout: 20000 });
   await confirmApply();
-  const afterEnableRow = await page.locator("tr", { hasText: "payment-gateway" }).innerText();
+  const afterEnableRow = await page.locator("tr", { hasText: "chat-app" }).innerText();
   const entriesAfterUi = (await getJson("/api/dictionary")).body.entries ?? [];
-  const pg = entriesAfterUi.find((e) => e.kind === "project" && e.id === "payment-gateway");
+  const pg = entriesAfterUi.find((e) => e.kind === "application" && e.id === "chat-app");
   out.ui = {
-    threeKindsCreated: ["payment-gateway", "chat-app", "codex-cli"].every((id) => entriesAfterUi.some((e) => e.id === id)),
-    previewSaysDictionary: projectFormText.includes("不涉及（这份变更维护的是归属字典）") && renamePreviewText.includes("支付网关二期"),
-    renameApplied: pg?.name === "支付网关二期",
+    twoKindsCreated: ["chat-app", "codex-cli"].every((id) => entriesAfterUi.some((e) => e.id === id)) && !entriesAfterUi.some((e) => e.kind === "project"),
+    previewSaysDictionary: appFormText.includes("不涉及（这份变更维护的是归属字典）") && renamePreviewText.includes("对话应用二期"),
+    renameApplied: pg?.name === "对话应用二期",
     disabledThenEnabled: afterDisableRow.includes("停用") && afterEnableRow.includes("启用") && pg?.enabled === true,
     pageHasNoDelete: (await page.getByRole("button", { name: /删除/ }).count()) === 0,
     noTenantOnPage: !(await page.locator("main").innerText()).includes("租户"),
@@ -264,9 +263,9 @@ try {
 
   // ── 4. 写入校验与边界 ───────────────────────────────────────────────────
   const badKind = await plan([{ op: "dictionary.upsert", kind: "bogus", id: "p1", enabled: true }]);
-  const badId = await plan([{ op: "dictionary.upsert", kind: "project", id: "has space", enabled: true }]);
-  const longName = await plan([{ op: "dictionary.upsert", kind: "project", id: "p1", enabled: true, name: "长".repeat(65) }]);
-  const disableMissing = await plan([{ op: "dictionary.disable", kind: "project", id: "no-such" }]);
+  const badId = await plan([{ op: "dictionary.upsert", kind: "application", id: "has space", enabled: true }]);
+  const longName = await plan([{ op: "dictionary.upsert", kind: "application", id: "app-x", enabled: true, name: "长".repeat(65) }]);
+  const disableMissing = await plan([{ op: "dictionary.disable", kind: "application", id: "no-such" }]);
   out.validation = {
     badKindRejected: badKind.report.ok === false && /字典类型非法/.test(badKind.errors),
     badIdRejected: badId.report.ok === false && /归属字典 id 非法/.test(badId.errors),
@@ -274,27 +273,26 @@ try {
     disableMissingRejected: disableMissing.report.ok === false && /字典条目不存在/.test(disableMissing.errors),
   };
 
-  // ── 5. key.create 默认项目引用校验 ──────────────────────────────────────
-  await apply([{ op: "dictionary.upsert", kind: "project", id: "proj-off", enabled: false, name: "停用项目" }]);
+  // ── 5. key.create 默认应用 / 工具引用校验（新模型归属） ─────────────────
+  await apply([{ op: "dictionary.upsert", kind: "application", id: "app-off", enabled: false, name: "停用应用" }]);
   const keysBefore = ((await getJson("/api/keys")).body.keys ?? []).length;
-  const keyMissing = await plan([{ op: "key.create", subject_id: "subj-dict", project_id: "proj-none" }]);
-  const keyOff = await plan([{ op: "key.create", subject_id: "subj-dict", project_id: "proj-off" }]);
-  const issueRes = await apply([{ op: "key.create", subject_id: "subj-dict", project_id: "payment-gateway" }], "字典回归：签发");
+  const keyMissing = await plan([{ op: "key.create", agent_id: "subj-dict", organization_id: "org-dict", application_id: "app-none" }]);
+  const keyOff = await plan([{ op: "key.create", agent_id: "subj-dict", organization_id: "org-dict", application_id: "app-off" }]);
+  const issueRes = await apply([{ op: "key.create", agent_id: "subj-dict", organization_id: "org-dict", application_id: "chat-app" }], "字典回归：签发");
   const keysAfterIssue = (await getJson("/api/keys")).body.keys ?? [];
-  const issuedKey = keysAfterIssue.find((k) => k.default_project_id === "payment-gateway" && k.subject_id === "subj-dict");
-  // 停用项目后：已签发密钥仍在、状态照常
-  await apply([{ op: "dictionary.disable", kind: "project", id: "payment-gateway" }], "字典回归：停用项目");
+  const issuedKey = keysAfterIssue.find((k) => k.default_application_id === "chat-app" && k.subject_id === "subj-dict");
+  await apply([{ op: "dictionary.disable", kind: "application", id: "chat-app" }], "字典回归：停用应用");
   const keysAfterDisable = (await getJson("/api/keys")).body.keys ?? [];
   const issuedStillThere = keysAfterDisable.find((k) => k.id === issuedKey?.id);
-  await apply([{ op: "dictionary.upsert", kind: "project", id: "payment-gateway", enabled: true, name: "支付网关二期" }], "字典回归：恢复项目");
-  const keyAfterRestore = await getJson("/api/dictionary?kind=project");
+  await apply([{ op: "dictionary.upsert", kind: "application", id: "chat-app", enabled: true, name: "对话应用二期" }], "字典回归：恢复应用");
+  const keyAfterRestore = await getJson("/api/dictionary?kind=application");
   out.reference = {
-    missingRejected: keyMissing.report.ok === false && /项目不在归属字典/.test(keyMissing.errors),
-    disabledRejected: keyOff.report.ok === false && /项目已停用/.test(keyOff.errors),
+    missingRejected: keyMissing.report.ok === false && /应用不在归属字典/.test(keyMissing.errors),
+    disabledRejected: keyOff.report.ok === false && /应用已停用/.test(keyOff.errors),
     issueOk: issueRes.applied?.exit_code === 0 && Boolean(issuedKey),
     keysCountUnchangedOnReject: ((await getJson("/api/keys")).body.keys ?? []).length >= keysBefore,
-    existingKeyUnaffectedByDisable: Boolean(issuedStillThere) && issuedStillThere?.default_project_id === "payment-gateway",
-    projectCountsVisible: (keyAfterRestore.body.entries ?? []).find((e) => e.id === "payment-gateway")?.default_key_count >= 1,
+    existingKeyUnaffectedByDisable: Boolean(issuedStillThere) && issuedStillThere?.default_application_id === "chat-app",
+    applicationCountsVisible: (keyAfterRestore.body.entries ?? []).find((e) => e.id === "chat-app")?.default_key_count >= 1,
   };
 
   // ── 6. 组织成本中心（页面设置 → 清空 → 审计差异） ───────────────────────
@@ -345,14 +343,14 @@ try {
   };
   await page.goto(BASE + "/changes", { waitUntil: "networkidle" });
   await page.waitForTimeout(600);
-  const dictRow = page.locator("tr", { hasText: "归属字典" }).filter({ hasText: "新建项目" }).filter({ hasText: "改前 → 改后" }).first();
+  const dictRow = page.locator("tr", { hasText: "归属字典" }).filter({ hasText: "改前 → 改后" }).first();
   if (await dictRow.count()) await dictRow.getByRole("button", { name: /改前 → 改后/ }).click();
   const ccRow = page.locator("tr", { hasText: "org-dict" }).filter({ hasText: "改前 → 改后" }).first();
   if (await ccRow.count()) await ccRow.getByRole("button", { name: /改前 → 改后/ }).click();
   await page.waitForTimeout(400);
   const changesText = await page.evaluate(() => document.querySelector("main")?.innerText ?? "");
   out.changesPage = {
-    showsDictionary: changesText.includes("归属字典") && changesText.includes("字典类型"),
+    showsDictionary: changesText.includes("归属字典") && changesText.includes("应用"),
     showsCostCenter: changesText.includes("成本中心"),
   };
 
@@ -381,7 +379,7 @@ const checks = {
     out.legacy?.orgHasNoCostCenterKey === true &&
     out.legacy?.orgHasNoTenantKey === true &&
     out.legacy?.dictionaryRejected === true &&
-    out.legacy?.keyProjectStillAllowed === true &&
+    out.legacy?.keySchemaRejected === true &&
     out.legacy?.costCenterRejected === true &&
     out.legacy?.orgWithoutCostCenterAllowed === true,
   migrateToV5:
@@ -403,13 +401,14 @@ const checks = {
     out.afterMigrate?.orgHasCostCenterKey === true &&
     out.afterMigrate?.orgCostCenterNull === true,
   dictionaryUiFlow:
-    out.ui?.threeKindsCreated === true &&
+    out.ui?.twoKindsCreated === true &&
     out.ui?.previewSaysDictionary === true &&
     out.ui?.renameApplied === true &&
     out.ui?.disabledThenEnabled === true &&
     out.ui?.pageHasNoDelete === true &&
     out.ui?.noTenantOnPage === true &&
-    ["项目", "应用", "工具"].every((label, i) => out.ui?.tabCounts?.[["project", "application", "tool"][i]]?.includes(label)),
+    out.ui?.tabCounts?.hasProjectTab === 0 &&
+    ["应用", "工具"].every((label, i) => out.ui?.tabCounts?.[["application", "tool"][i]]?.includes(label)),
   validationBoundaries:
     out.validation?.badKindRejected === true &&
     out.validation?.badIdRejected === true &&
@@ -421,7 +420,7 @@ const checks = {
     out.reference?.issueOk === true &&
     out.reference?.keysCountUnchangedOnReject === true &&
     out.reference?.existingKeyUnaffectedByDisable === true &&
-    out.reference?.projectCountsVisible === true,
+    out.reference?.applicationCountsVisible === true,
   costCenterFlow:
     out.costCenter?.previewShowsCostCenter === true &&
     out.costCenter?.apiShowsCostCenter === true &&

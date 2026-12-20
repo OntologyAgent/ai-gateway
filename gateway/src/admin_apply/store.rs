@@ -234,37 +234,6 @@ pub(super) fn dictionary_ref_errors(
     errors
 }
 
-/// 一次读出主体行。连接与连接池都能传：预览用连接池，写入在事务里用连接。
-pub(super) async fn existing_subject<'a, E>(
-    executor: E,
-    id: &str,
-    display: DisplayColumns,
-) -> Result<Option<SubjectRow>, sqlx::Error>
-where
-    E: sqlx::Executor<'a, Database = sqlx::Sqlite>,
-{
-    let sql = if display.subject_name {
-        SUBJECT_SELECT_DISPLAY_SQL
-    } else {
-        SUBJECT_SELECT_SQL
-    };
-    let row = sqlx::query(sql).bind(id).fetch_optional(executor).await?;
-    Ok(row.map(|r| {
-        let mut out = SubjectRow {
-            id: r.get("id"),
-            tenant_id: r.get("tenant_id"),
-            kind: r.get("kind"),
-            org_id: r.get("org_id"),
-            enabled: r.get::<i64, _>("enabled") != 0,
-            name: None,
-        };
-        if display.subject_name {
-            out.name = text_column(&r, "name");
-        }
-        out
-    }))
-}
-
 /// 读一条内部用户行。没有这张表/列时由上层校验先拦住，这里照常查询。
 pub(super) async fn existing_user<'a, E>(
     executor: E,

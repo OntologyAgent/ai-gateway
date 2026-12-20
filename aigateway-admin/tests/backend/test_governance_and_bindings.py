@@ -405,7 +405,7 @@ class GovernanceRoutesTests(GovernanceTestBase):
         self.assertIn("密钥不存在", governance.validate_v12_ops(
             [{"op": "quota.upsert", "scope_kind": "key", "scope_id": "nope"}], **kw
         ))
-        self.assertIn("项目不在归属字典", governance.validate_v12_ops(
+        self.assertIn("配额对象项目不存在", governance.validate_v12_ops(
             [{"op": "quota.upsert", "scope_kind": "project", "scope_id": "nope"}], **kw
         ))
         self.assertIn("类型非法", governance.validate_v12_ops(

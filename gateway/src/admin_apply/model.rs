@@ -83,12 +83,6 @@ pub(super) const ORG_KINDS: [&str; 2] = ["internal", "external"];
 /// 展示名最长多少个字。
 pub(super) const MAX_NAME_CHARS: usize = 64;
 
-/// 主体的展示用列（M1.3）：主体的展示名。口径同上——数据面不读，老库可以缺。
-pub(super) const SUBJECT_DISPLAY_COLUMNS: [&str; 1] = ["name"];
-pub(super) const SUBJECT_SELECT_SQL: &str =
-    "SELECT id, tenant_id, kind, org_id, enabled FROM subjects WHERE id = ?1";
-pub(super) const SUBJECT_SELECT_DISPLAY_SQL: &str =
-    "SELECT id, tenant_id, kind, org_id, enabled, name FROM subjects WHERE id = ?1";
 /// 内部用户（keys v7 `users`）：表列（用于探测）、种类与状态枚举、写入语句。
 pub(super) const USER_COLUMNS: [&str; 7] = [
     "id",
@@ -159,7 +153,7 @@ pub(super) const PROJECT_SELECT_SQL: &str = "SELECT id, tenant_id, team_id, proj
 pub(super) const PROJECT_DISABLE_SQL: &str = "UPDATE projects SET enabled = 0 WHERE id = ?1";
 
 /// 归属字典（M1.4）：项目 / 应用 / 工具三类共表，kind + id 为主键。放身份库，供密钥默认归属引用。
-pub(super) const DICTIONARY_KINDS: [&str; 3] = ["project", "application", "tool"];
+pub(super) const DICTIONARY_KINDS: [&str; 2] = ["application", "tool"];
 pub(super) const DICTIONARY_COLUMNS: [&str; 5] = ["kind", "id", "tenant_id", "name", "enabled"];
 pub(super) const DICTIONARY_SELECT_SQL: &str =
     "SELECT kind, id, tenant_id, name, enabled FROM dictionary_entries WHERE kind = ?1 AND id = ?2";
@@ -448,7 +442,7 @@ pub(super) enum Op {
     },
     #[serde(rename = "project.disable")]
     ProjectDisable { id: String },
-    /// 新建或修改归属字典条目（M1.4）：kind ∈ project / application / tool，kind + id 为主键。
+    /// 新建或修改归属字典条目（M1.4）：kind ∈ application / tool（项目已迁到 projects 表，不再走字典）。
     /// 撞上已有条目按修改处理，只改展示名与启用状态；租户建好后不可改。
     #[serde(rename = "dictionary.upsert")]
     DictionaryUpsert {
@@ -483,13 +477,13 @@ pub(super) enum Op {
         agent_id: Option<String>,
         #[serde(default, alias = "is_service_account")]
         service_account: bool,
-        /// 默认项目：请求未声明归属时的默认值；身份库具备字典表时校验存在、同租户且启用。
+        /// 默认项目（新模型）：必须与密钥同团队且属于 projects 表；不再查归属字典。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project_id: Option<String>,
-        /// 默认应用（M4.6）：口径同默认项目。
+        /// 默认应用（M4.6）：归属字典条目，必须存在、同租户且启用。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         application_id: Option<String>,
-        /// 默认工具（M4.6）：口径同默认项目。
+        /// 默认工具（M4.6）：归属字典条目，必须存在、同租户且启用。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool_id: Option<String>,
         /// 到期时间：带时区的 RFC 3339 写法，存库时换算成协调世界时。
@@ -693,18 +687,6 @@ pub(super) struct DictionaryRow {
     pub(super) tenant_id: String,
     pub(super) name: Option<String>,
     pub(super) enabled: bool,
-}
-
-#[derive(Debug, Serialize, Clone)]
-pub(super) struct SubjectRow {
-    pub(super) id: String,
-    pub(super) tenant_id: String,
-    pub(super) kind: String,
-    pub(super) org_id: String,
-    pub(super) enabled: bool,
-    /// 展示名。库缺这一列时恒为 None。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) name: Option<String>,
 }
 
 /// 内部用户行在报告里的样子（不含密码哈希等敏感列）。

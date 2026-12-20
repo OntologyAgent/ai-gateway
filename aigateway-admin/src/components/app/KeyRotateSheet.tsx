@@ -101,8 +101,12 @@ export function KeyRotateSheet({
     if (Object.keys(next).length > 0 || !until) return;
     const ops: Record<string, unknown>[] = [
       keyCreateOp({
-        subject_id: keyRow.subject_id,
-        project_id: keyRow.default_project_id ?? undefined,
+        user_id: keyRow.user_id ?? undefined,
+        team_id: keyRow.team_id ?? undefined,
+        organization_id: keyRow.organization_id ?? undefined,
+        agent_id: keyRow.agent_id ?? undefined,
+        service_account: keyRow.is_service_account === true,
+        project_id: keyRow.project_id ?? undefined,
         application_id: keyRow.default_application_id ?? undefined,
         tool_id: keyRow.default_tool_id ?? undefined,
         expires_at: newExpiresIso,

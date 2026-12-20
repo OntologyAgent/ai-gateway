@@ -450,6 +450,8 @@ def _validate_cost_period_lock(values: dict, errors: list[str]) -> None:
 
 
 def _validate_key_create(values: dict, errors: list[str]) -> None:
+    if not any(str(values.get(name) or "").strip() for name in ("user_id", "team_id", "agent_id")):
+        errors.append("密钥必须至少给用户编号 / 团队编号 / Agent 编号之一（组织不是所有者）")
     for key, label in (
         ("project_id", "项目编号"),
         ("application_id", "应用编号"),

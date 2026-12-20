@@ -151,8 +151,6 @@ pub(super) struct KeyDraft {
     pub(super) organization_id: Option<String>,
     pub(super) agent_id: Option<String>,
     pub(super) service_account: bool,
-    /// 兼容旧接口：keys v7 库上用旧 `subject_id` 签发（没给新归属字段），按旧主体推导归属并补镜像行。
-    pub(super) compat_subject: bool,
     /// trim 后的合法值，与请求路径读出来的同一个形状。
     pub(super) project_id: Option<String>,
     /// 默认应用（M4.6）：口径同默认项目。
@@ -220,16 +218,8 @@ impl KeyDraft {
             out.push((KEY_TEAM_COLUMN, self.team_id.clone()));
         }
         if key.owner_project {
-            // 旧主体接口的项目只是默认归属（字典标签），不写成新模型的项目所有权；
-            // 新模型的项目所有权必须与 team_id 同团队，否则旧形态密钥会被判 project_team_mismatch。
-            out.push((
-                KEY_OWNER_PROJECT_COLUMN,
-                if self.compat_subject {
-                    None
-                } else {
-                    self.project_id.clone()
-                },
-            ));
+            // 新模型的项目所有权必须与 team_id 同团队（校验阶段已查 projects 表）。
+            out.push((KEY_OWNER_PROJECT_COLUMN, self.project_id.clone()));
         }
         if key.agent {
             out.push((KEY_AGENT_COLUMN, self.agent_id.clone()));
@@ -337,51 +327,11 @@ pub(super) async fn check_key_issue(
         && display.agents
         && display.org_memberships
         && display.team_memberships;
-    if draft.compat_subject {
-        // 旧接口兼容：按旧 subject → organization 链校验，归属字段由主体推导（写入时同步镜像 users/成员/agent 行）。
-        let subject =
-            existing_subject(&mut *conn, &draft.subject_id, DisplayColumns::default()).await?;
-        match &subject {
-            None => errors.push(format!("主体不存在：{}", draft.subject_id)),
-            Some(subject) => {
-                if !subject.enabled {
-                    errors.push(format!(
-                        "主体已停用，不能给它签发密钥：{}（先启用主体再来）",
-                        draft.subject_id
-                    ));
-                }
-                match org_tenant_and_enabled(&mut *conn, &subject.org_id).await? {
-                    Some((_, true)) => {}
-                    Some((_, false)) => errors.push(format!(
-                        "主体 {} 所属组织已停用，不能签发密钥：{}（先启用组织再来）",
-                        draft.subject_id, subject.org_id
-                    )),
-                    None => errors.push(format!(
-                        "主体 {} 所属组织不存在：{}（身份链不完整，不能签发密钥）",
-                        draft.subject_id, subject.org_id
-                    )),
-                }
-                if display.dictionary {
-                    for (kind, wanted) in [
-                        ("project", &draft.project_id),
-                        ("application", &draft.application_id),
-                        ("tool", &draft.tool_id),
-                    ] {
-                        if let Some(id) = wanted {
-                            let entry = existing_dictionary(&mut *conn, kind, id).await?;
-                            errors.extend(dictionary_ref_errors(
-                                entry,
-                                kind,
-                                id,
-                                &subject.tenant_id,
-                            ));
-                        }
-                    }
-                }
-                tenant = Some(subject.tenant_id.clone());
-            }
-        }
-    } else if new_model_ready {
+    if !new_model_ready {
+        errors.push(
+            "身份库缺少新身份模型表或新归属列，先运行 admin migrate --keys <path> 补齐".into(),
+        );
+    } else {
         let mut tenants: Vec<(&'static str, String)> = Vec::new();
         if draft.service_account && (draft.user_id.is_some() || draft.team_id.is_none()) {
             errors.push("服务账号密钥必须指定 team_id，且 user_id 必须为空".into());
@@ -517,52 +467,6 @@ pub(super) async fn check_key_issue(
                     let entry = existing_dictionary(&mut *conn, kind, id).await?;
                     errors.extend(dictionary_ref_errors(entry, kind, id, &scope_tenant));
                 }
-            }
-        }
-    } else if key.ownership_ready() {
-        // 新归属列已齐但配套表缺失时校验阶段已经报错，这里不查库避免硬错误。
-    } else {
-        let subject =
-            existing_subject(&mut *conn, &draft.subject_id, DisplayColumns::default()).await?;
-        match &subject {
-            None => errors.push(format!("主体不存在：{}", draft.subject_id)),
-            Some(subject) => {
-                if !subject.enabled {
-                    errors.push(format!(
-                        "主体已停用，不能给它签发密钥：{}（先启用主体再来）",
-                        draft.subject_id
-                    ));
-                }
-                match org_tenant_and_enabled(&mut *conn, &subject.org_id).await? {
-                    Some((_, true)) => {}
-                    Some((_, false)) => errors.push(format!(
-                        "主体 {} 所属组织已停用，不能签发密钥：{}（先启用组织再来）",
-                        draft.subject_id, subject.org_id
-                    )),
-                    None => errors.push(format!(
-                        "主体 {} 所属组织不存在：{}（身份链不完整，不能签发密钥）",
-                        draft.subject_id, subject.org_id
-                    )),
-                }
-                // M1.4 / M4.6：身份库具备字典表时，默认项目 / 应用 / 工具必须存在、同租户且启用；老库无表维持旧行为。
-                if display.dictionary {
-                    for (kind, wanted) in [
-                        ("project", &draft.project_id),
-                        ("application", &draft.application_id),
-                        ("tool", &draft.tool_id),
-                    ] {
-                        if let Some(id) = wanted {
-                            let entry = existing_dictionary(&mut *conn, kind, id).await?;
-                            errors.extend(dictionary_ref_errors(
-                                entry,
-                                kind,
-                                id,
-                                &subject.tenant_id,
-                            ));
-                        }
-                    }
-                }
-                tenant = Some(subject.tenant_id.clone());
             }
         }
     }
@@ -703,15 +607,11 @@ pub(super) async fn every_key_issued(
         } = op
         {
             let key_id = key_create_id(id.as_deref(), &doc.change_id, index);
-            let expected_subject = if subject_id.is_empty() {
-                user_id
-                    .clone()
-                    .or_else(|| team_id.clone())
-                    .or_else(|| agent_id.clone())
-                    .unwrap_or_default()
-            } else {
-                subject_id.clone()
-            };
+            let expected_subject = user_id
+                .clone()
+                .or_else(|| team_id.clone())
+                .or_else(|| agent_id.clone())
+                .unwrap_or_else(|| subject_id.clone());
             let row = existing_key(keys, key_id.as_str(), key_columns).await?;
             let matched = row.is_some_and(|row| {
                 row.subject_id == expected_subject

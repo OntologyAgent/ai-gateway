@@ -342,7 +342,7 @@ async def organization_detail(request: Request, org_id: str) -> JSONResponse:
 
 @router.get("/api/dictionary")
 async def dictionary(request: Request, kind: str | None = None) -> JSONResponse:
-    """归属字典（M1.4）：项目 / 应用 / 工具三类条目只读身份库；写入走 dictionary.upsert / disable。"""
+    """归属字典（M1.4）：只保留应用 / 工具两类条目（项目已迁到 projects 表）；写入走 dictionary.upsert / disable。"""
     main = _main()
     ctx = main._session(request)
     if ctx is None:
@@ -350,9 +350,9 @@ async def dictionary(request: Request, kind: str | None = None) -> JSONResponse:
     if not main.KEYS_DB or not Path(main.KEYS_DB).exists():
         return JSONResponse({"error": "keys_store_not_configured"}, status_code=503)
     scope = main.bindings_module.scope_for_ctx(main, ctx)
-    if kind is not None and kind not in ("project", "application", "tool"):
+    if kind is not None and kind not in ("application", "tool"):
         return JSONResponse(
-            {"error": "invalid_parameters", "detail": "kind 只能是 project / application / tool"},
+            {"error": "invalid_parameters", "detail": "kind 只能是 application / tool"},
             status_code=422,
         )
     try:
@@ -368,16 +368,14 @@ async def dictionary(request: Request, kind: str | None = None) -> JSONResponse:
                     },
                     status_code=503,
                 )
-            sql = "SELECT kind, id, name, enabled FROM dictionary_entries"
+            sql = "SELECT kind, id, name, enabled FROM dictionary_entries WHERE kind IN ('application','tool')"
             params: tuple = ()
             if kind is not None:
-                sql += " WHERE kind = ?"
+                sql += " AND kind = ?"
                 params = (kind,)
             rows = [dict(r) for r in conn.execute(sql + " ORDER BY kind, id", params).fetchall()]
-            # 默认归属引用数：密钥表缺哪一列就不统计哪一类
             counts: dict[tuple[str, str], int] = {}
             for entry_kind, column in (
-                ("project", "default_project_id"),
                 ("application", "default_application_id"),
                 ("tool", "default_tool_id"),
             ):
@@ -392,11 +390,8 @@ async def dictionary(request: Request, kind: str | None = None) -> JSONResponse:
     except sqlite3.Error as exc:
         return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
     if not scope.get("unrestricted"):
-        if scope.get("invalid") or not scope.get("org_id"):
+        if scope.get("invalid") or not scope.get("org_id") or scope.get("projects") is not None:
             rows = []
-        elif scope.get("projects") is not None:
-            allowed = set(scope["projects"])
-            rows = [row for row in rows if row["kind"] == "project" and row["id"] in allowed]
     for row in rows:
         row["enabled"] = bool(row["enabled"])
         row["default_key_count"] = counts.get((str(row["kind"]), str(row["id"])), 0)

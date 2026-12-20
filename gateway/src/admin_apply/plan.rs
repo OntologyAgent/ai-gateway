@@ -815,22 +815,11 @@ pub(super) async fn plan_with(
             } => {
                 // 编号：自带就用自带的，否则从变更号推——同一份变更重试时推出来的编号相同
                 let key_id = key_create_id(id.as_deref(), &doc.change_id, index);
-                let resolved_subject = if subject_id.is_empty() {
-                    user_id
-                        .clone()
-                        .or_else(|| team_id.clone())
-                        .or_else(|| agent_id.clone())
-                        .unwrap_or_default()
-                } else {
-                    subject_id.clone()
-                };
-                let compat_subject = display.key.ownership_ready()
-                    && !subject_id.is_empty()
-                    && user_id.is_none()
-                    && team_id.is_none()
-                    && organization_id.is_none()
-                    && agent_id.is_none()
-                    && !*service_account;
+                let resolved_subject = user_id
+                    .clone()
+                    .or_else(|| team_id.clone())
+                    .or_else(|| agent_id.clone())
+                    .unwrap_or_else(|| subject_id.clone());
                 let mut draft = KeyDraft {
                     id: key_id.clone(),
                     subject_id: resolved_subject,
@@ -839,7 +828,6 @@ pub(super) async fn plan_with(
                     organization_id: organization_id.clone(),
                     agent_id: agent_id.clone(),
                     service_account: *service_account,
-                    compat_subject,
                     // 形状不合法的值在校验里已经报了错，这里留空，不往差异里放
                     project_id: project_id.as_deref().and_then(crate::usage::valid_value),
                     application_id: application_id
@@ -856,23 +844,6 @@ pub(super) async fn plan_with(
                 };
                 let (errors, tenant) = {
                     let mut conn = pool.acquire().await?;
-                    if draft.compat_subject {
-                        // 兼容旧接口：按旧主体推导新归属列（找不到主体时留给校验报错）。
-                        if let Some(subject) = existing_subject(
-                            &mut *conn,
-                            &draft.subject_id,
-                            DisplayColumns::default(),
-                        )
-                        .await?
-                        {
-                            draft.organization_id = Some(subject.org_id.clone());
-                            if subject.kind == "person" {
-                                draft.user_id = Some(subject.id.clone());
-                            } else if subject.kind == "agent" {
-                                draft.agent_id = Some(subject.id.clone());
-                            }
-                        }
-                    }
                     check_key_issue(&mut conn, &draft, display).await?
                 };
                 report.errors.extend(errors);

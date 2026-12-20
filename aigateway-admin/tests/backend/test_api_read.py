@@ -225,10 +225,14 @@ class IdentityAndUsageRoutesTests(ReadRoutesTestBase):
         dictionary = await self.client.get("/api/dictionary")
         self.assertEqual(dictionary.status_code, 200, dictionary.text)
         entries = {row["id"]: row for row in dictionary.json()["entries"]}
-        self.assertEqual(entries["p1"]["default_key_count"], 1)
+        self.assertEqual(set(entries), {"app1", "tool1"})
+        self.assertEqual(entries["app1"]["default_key_count"], 1)
+        self.assertEqual(entries["tool1"]["default_key_count"], 1)
         filtered = await self.client.get("/api/dictionary?kind=application")
         self.assertEqual(filtered.status_code, 200)
         self.assertEqual([row["id"] for row in filtered.json()["entries"]], ["app1"])
+        project_kind = await self.client.get("/api/dictionary?kind=project")
+        self.assertEqual(project_kind.status_code, 422)
         bad_kind = await self.client.get("/api/dictionary?kind=region")
         self.assertEqual(bad_kind.status_code, 422)
 

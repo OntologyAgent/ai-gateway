@@ -610,15 +610,15 @@ def validate_v12_ops(ops: list[Any], *, registry_db: str | None, keys_db: str | 
                     if row is None:
                         return f"配额对象密钥不存在：{scope_id}"
                 elif kind == "project":
-                    if _table_exists(keys_conn, "dictionary_entries"):
-                        row = keys_conn.execute(
-                            "SELECT enabled FROM dictionary_entries WHERE kind='project' AND id=?",
-                            (scope_id,),
-                        ).fetchone()
-                        if row is None:
-                            return f"配额对象项目不在归属字典：{scope_id}"
-                        if not bool(row["enabled"]):
-                            return f"配额对象项目已停用：{scope_id}"
+                    if not _table_exists(keys_conn, "projects"):
+                        return f"配额对象项目不存在：{scope_id}"
+                    row = keys_conn.execute(
+                        "SELECT enabled FROM projects WHERE id=?", (scope_id,)
+                    ).fetchone()
+                    if row is None:
+                        return f"配额对象项目不存在：{scope_id}"
+                    if not bool(row["enabled"]):
+                        return f"配额对象项目已停用：{scope_id}"
                 elif kind == "team":
                     if not _table_exists(keys_conn, "teams"):
                         return f"配额对象团队不存在：{scope_id}"

@@ -158,6 +158,7 @@ export function KeyFormSheet({
       : teams;
   const teamProjects = projects.filter((project) => project.team_id === teamId);
   const enabledOrgs = orgs.filter((org) => org.enabled);
+  const activeUsers = users.filter((user) => user.org_ids.some((orgId) => enabledOrgs.some((org) => org.id === orgId)));
   const userOrgOptions = (selectedUser?.org_ids ?? []).map((orgId) => ({
     id: orgId,
     name: orgs.find((org) => org.id === orgId)?.name || orgId,
@@ -294,7 +295,7 @@ export function KeyFormSheet({
                     }}
                   >
                     <option value="">选一个启用中的用户</option>
-                    {users.map((user) => (
+                    {activeUsers.map((user) => (
                       <option key={user.id} value={user.id}>
                         {(user.display_name || user.login_name || user.id) + " · " + user.id}
                       </option>

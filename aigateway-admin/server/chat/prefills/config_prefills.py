@@ -91,6 +91,12 @@ def _key_rotate_row(key_id: str) -> tuple[dict | None, str | None]:
                     "default_project_id",
                     "default_application_id",
                     "default_tool_id",
+                    "user_id",
+                    "team_id",
+                    "organization_id",
+                    "agent_id",
+                    "is_service_account",
+                    "project_id",
                 ),
             )
             extra = "".join(", " + column for column in cols)
@@ -146,10 +152,10 @@ def derive_credential_ref(provider_id: str) -> str:
     return (base if base[:1].isalpha() else "KEY_" + base) + "_API_KEY"
 
 
-DICTIONARY_KINDS = ("project", "application", "tool")
+DICTIONARY_KINDS = ("application", "tool")
 
 
-DICTIONARY_KIND_TEXT = {"project": "项目", "application": "应用", "tool": "工具"}
+DICTIONARY_KIND_TEXT = {"application": "应用", "tool": "工具"}
 
 
 DICTIONARY_COLUMNS = ("kind", "id", "tenant_id", "name", "enabled")
@@ -162,7 +168,7 @@ def _dictionary_row(kind: str, item_id: str) -> tuple[dict | None, str | None]:
     if not path or not Path(path).exists():
         return None, "管理面没有接身份库"
     if kind not in DICTIONARY_KINDS:
-        return None, "字典类型非法：" + str(kind) + "（只能是 project / application / tool）"
+        return None, "字典类型非法：" + str(kind) + "（只能是 application / tool）"
     try:
         conn = _ro(path)
         try:
@@ -181,9 +187,9 @@ def _dictionary_row(kind: str, item_id: str) -> tuple[dict | None, str | None]:
 
 
 def prefill_dictionary_upsert(args: dict) -> tuple[dict | None, str | None]:
-    kind = str(args.get("kind") or "project").strip() or "project"
+    kind = str(args.get("kind") or "application").strip() or "application"
     if kind not in DICTIONARY_KINDS:
-        return None, "字典类型非法：" + kind + "（只能是 project / application / tool）"
+        return None, "字典类型非法：" + kind + "（只能是 application / tool）"
     item_id = str(args.get("id") or "").strip()
     if not item_id:
         return None, "要给归属字典条目编号"
@@ -208,9 +214,9 @@ def prefill_dictionary_upsert(args: dict) -> tuple[dict | None, str | None]:
 def prefill_dictionary_disable(args: dict) -> tuple[dict | None, str | None]:
     kind = str(args.get("kind") or "").strip()
     if not kind:
-        return None, "要给字典类型（project / application / tool）"
+        return None, "要给字典类型（application / tool）"
     if kind not in DICTIONARY_KINDS:
-        return None, "字典类型非法：" + kind + "（只能是 project / application / tool）"
+        return None, "字典类型非法：" + kind + "（只能是 application / tool）"
     item_id = str(args.get("id") or "").strip()
     if not item_id:
         return None, "要给归属字典条目编号"
@@ -377,16 +383,17 @@ def prefill_endpoint_disable(args: dict) -> tuple[dict | None, str | None]:
 
 
 def prefill_key_create(args: dict) -> tuple[dict | None, str | None]:
-    subject_id = str(args.get("subject_id") or "").strip()
-    if not subject_id:
-        return None, "要给主体编号"
-    row, err = _subject_row(subject_id)
-    if err:
-        return None, err
-    if not row:
-        return None, "没有这个主体：" + subject_id
+    user_id = str(args.get("user_id") or "").strip()
+    team_id = str(args.get("team_id") or "").strip()
+    agent_id = str(args.get("agent_id") or "").strip()
+    if not (user_id or team_id or agent_id):
+        return None, "要给 user_id / team_id / agent_id 之一（组织不是所有者；旧主体兼容路径已退场）"
     return {
-        "subject_id": subject_id,
+        "user_id": user_id,
+        "team_id": team_id,
+        "organization_id": str(args.get("organization_id") or "").strip(),
+        "agent_id": agent_id,
+        "service_account": "1" if args.get("service_account") in (True, "1", "true", "on") else "0",
         "id": str(args.get("id") or ""),
         "project_id": str(args.get("project_id") or ""),
         "application_id": str(args.get("application_id") or ""),
@@ -394,7 +401,6 @@ def prefill_key_create(args: dict) -> tuple[dict | None, str | None]:
         "note": str(args.get("note") or ""),
         "expires_at": str(args.get("expires_at") or ""),
     }, None
-
 
 def prefill_key_revoke(args: dict) -> tuple[dict | None, str | None]:
     key_id = str(args.get("id") or "").strip()
@@ -437,7 +443,7 @@ def prefill_key_rotate(args: dict) -> tuple[dict | None, str | None]:
         return None, "新密钥备注最长 256 个字"
     project_id = args.get("project_id")
     if project_id is None:
-        project_id = row.get("default_project_id") or ""
+        project_id = row.get("project_id") or row.get("default_project_id") or ""
     application_id = args.get("application_id")
     if application_id is None:
         application_id = row.get("default_application_id") or ""
@@ -458,6 +464,11 @@ def prefill_key_rotate(args: dict) -> tuple[dict | None, str | None]:
         "new_expires_at": str(new_expires),
         "id": key_id,
         "subject_id": str(row.get("subject_id") or ""),
+        "user_id": str(row.get("user_id") or ""),
+        "team_id": str(row.get("team_id") or ""),
+        "organization_id": str(row.get("organization_id") or ""),
+        "agent_id": str(row.get("agent_id") or ""),
+        "service_account": "1" if row.get("is_service_account") else "0",
         "old_expires_at": expires_at,
     }, None
 

@@ -642,19 +642,15 @@ pub(super) fn validate_key(op: &Op) -> Vec<String> {
             note,
             allowed_models,
         } => {
-            let has_new_owner = user_id.is_some()
-                || team_id.is_some()
-                || organization_id.is_some()
-                || agent_id.is_some()
-                || *service_account;
-            if subject_id.is_empty() {
-                if !has_new_owner {
-                    errors.push(
-                        "主体 id 非法（旧模型必填；新模型需至少给 user_id / team_id / agent_id 之一）"
-                            .into(),
-                    );
-                }
-            } else if !valid_id(subject_id) {
+            let has_new_owner =
+                user_id.is_some() || team_id.is_some() || agent_id.is_some() || *service_account;
+            if !has_new_owner {
+                errors.push(
+                    "密钥必须至少给 user_id / team_id / agent_id 之一（组织不是所有者；旧主体兼容路径已退场）"
+                        .into(),
+                );
+            }
+            if !subject_id.is_empty() && !valid_id(subject_id) {
                 errors.push(format!(
                     "主体 id 非法（只允许小写字母、数字、- _）：{subject_id}"
                 ));
@@ -1154,7 +1150,7 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
         }
         _ => {}
     }
-    if matches!(op, Op::KeyCreate { .. }) && display.key.ownership_ready() {
+    if matches!(op, Op::KeyCreate { .. }) {
         let mut missing = Vec::new();
         for (name, present) in [
             ("users", display.users),
@@ -1170,7 +1166,7 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
         }
         if !missing.is_empty() {
             errors.push(format!(
-                "身份库启用了密钥新归属列，但缺少新模型表或列不全（{}），先运行 admin migrate --keys <path> 补齐",
+                "身份库缺少新身份模型表或列不全（{}），先运行 admin migrate --keys <path> 补齐",
                 missing.join("、")
             ));
         }
@@ -1206,11 +1202,11 @@ pub(super) fn missing_key_columns(op: &Op, key: KeyColumns) -> Vec<String> {
         Op::KeyCreate {
             id: _,
             subject_id: _,
-            user_id,
-            team_id,
-            organization_id,
-            agent_id,
-            service_account,
+            user_id: _,
+            team_id: _,
+            organization_id: _,
+            agent_id: _,
+            service_account: _,
             project_id,
             application_id,
             tool_id,
@@ -1218,13 +1214,7 @@ pub(super) fn missing_key_columns(op: &Op, key: KeyColumns) -> Vec<String> {
             note: _,
             allowed_models,
         } => {
-            if !key.ownership_ready()
-                && (user_id.is_some()
-                    || team_id.is_some()
-                    || organization_id.is_some()
-                    || agent_id.is_some()
-                    || *service_account)
-            {
+            if !key.ownership_ready() {
                 errors.push(
                     "身份库的 virtual_keys 表缺少新归属列（需要 user_id / organization_id / team_id / project_id / agent_id / is_service_account 六列），存不了新的密钥归属。先运行 admin migrate --keys <path> 补齐再来".into(),
                 );
@@ -1311,8 +1301,6 @@ pub(super) struct DisplayColumns {
     pub(super) projects: bool,
     /// 身份库有没有 keys v7 的 agents 表（且核心列齐）。
     pub(super) agents: bool,
-    /// 身份库的 subjects 有没有展示名列。
-    pub(super) subject_name: bool,
     /// 身份库的 virtual_keys 上签发用得到的可选列。
     pub(super) key: KeyColumns,
     /// 登记库有没有 settings 表（M5.2/M5.3 统计时区）。老库缺它不影响读，只拦 setting.upsert。
@@ -1405,7 +1393,6 @@ impl DisplayColumns {
                 .await,
             projects: Self::has_all(pool, "projects", &PROJECT_COLUMNS).await,
             agents: Self::has_all(pool, "agents", &AGENT_COLUMNS).await,
-            subject_name: Self::has_all(pool, "subjects", &SUBJECT_DISPLAY_COLUMNS).await,
             key: Self::detect_key_columns(pool).await,
             ..Self::default()
         }

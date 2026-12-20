@@ -81,7 +81,6 @@ const since = (file, start) => (fs.existsSync(file) ? fs.readFileSync(file).suba
 const tableExists = (db, table) =>
   runSql(db, "SELECT name FROM sqlite_master WHERE type='table' AND name='" + table + "';").trim() === table;
 const DICT_ENTRIES = {
-  project: ["payment-gateway", "ui-project"],
   application: ["payment-ui", "ui-application"],
   tool: ["billing-bot", "ui-tool"],
 };
@@ -142,7 +141,13 @@ try {
     "INSERT INTO organizations (id, tenant_id, kind, enabled) VALUES ('" + ORG_OFF + "', 't1', 'internal', 0);" +
       "INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES ('subj-key-on', 't1', 'person', '" + ORG + "', 1);" +
       "INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES ('" + SUBJ_OFF + "', 't1', 'person', '" + ORG + "', 0);" +
-      "INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES ('" + SUBJ_UNDER_OFF + "', 't1', 'person', '" + ORG_OFF + "', 1);"
+      "INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES ('" + SUBJ_UNDER_OFF + "', 't1', 'person', '" + ORG_OFF + "', 1);" +
+      "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('subj-key-on', 't1', 'internal', 'subj-key-on', '重放用户', 1, 'active');" +
+      "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('" + SUBJ_OFF + "', 't1', 'internal', '" + SUBJ_OFF + "', '停用用户', 0, 'disabled');" +
+      "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('" + SUBJ_UNDER_OFF + "', 't1', 'internal', '" + SUBJ_UNDER_OFF + "', '停用组织用户', 1, 'active');" +
+      "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES ('subj-key-on', '" + ORG + "', 'org_member', 1);" +
+      "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES ('" + SUBJ_OFF + "', '" + ORG + "', 'org_member', 1);" +
+      "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES ('" + SUBJ_UNDER_OFF + "', '" + ORG_OFF + "', 'org_member', 1);"
   );
 
   // 用一把密钥发一次对话请求；返回网关给的状态码
@@ -316,7 +321,7 @@ try {
     [{ op: "org.member.upsert", user_id: SUBJ, organization_id: ORG, user_role: "org_member", enabled: true }],
     "密钥回归：组织成员"
   );
-  // 旧接口兼容用例：保留 subjects 兼容行，让 key.create subject_id 链路仍可验证
+  // 组织页的启用中统计仍读 subjects 兼容展示行（T4 清理），主体行只作展示，不再用于签发
   runSql(
     KEYS_DB,
     "INSERT OR REPLACE INTO subjects (id, tenant_id, kind, org_id, enabled, name) VALUES ('" + SUBJ + "', 't1', 'person', '" + ORG + "', 1, '" + SUBJ_NAME + "');"
@@ -338,7 +343,7 @@ try {
   const issued = await apply(
     page,
     [{
-      op: "key.create", subject_id: SUBJ, project_id: "payment-gateway",
+      op: "key.create", user_id: SUBJ, team_id: "team-key-model", project_id: "payment-gateway",
       application_id: "payment-ui", tool_id: "billing-bot", note: "接口签的",
     }],
     "密钥回归：接口签发"
@@ -410,7 +415,7 @@ try {
     actor: "admin",
     reason: "密钥回归：重放",
     source_ip: "127.0.0.1",
-    ops: [{ op: "key.create", subject_id: "subj-key-on" }],
+    ops: [{ op: "key.create", user_id: "subj-key-on", organization_id: ORG }],
   };
   const runBin = (doc) =>
     JSON.parse(
@@ -441,7 +446,7 @@ try {
 
   // ── 3. 到期：带到期时间签发能用；把库里的到期时间改成过去就 401，列表同步显示已过期 ──
   expiresAt = new Date(Date.now() + 3600 * 1000).toISOString().slice(0, 19) + "Z";
-  const issued2 = await apply(page, [{ op: "key.create", subject_id: SUBJ, expires_at: expiresAt }], "密钥回归：带到期签发");
+  const issued2 = await apply(page, [{ op: "key.create", user_id: SUBJ, organization_id: ORG, expires_at: expiresAt }], "密钥回归：带到期签发");
   const secret2 = typeof issued2.applied?.secret === "string" ? issued2.applied.secret : "";
   if (secret2) secrets.push(secret2);
   const key2 = issued2.applied?.report?.changes?.[0]?.after?.id;
@@ -465,19 +470,20 @@ try {
     return result.plan.status === wantStatus && result.plan.ok !== true && JSON.stringify(result.plan.errors).includes(needle);
   };
   out.rejections = {
-    subjectDisabled: await reject([{ op: "key.create", subject_id: SUBJ_OFF }], "subjectDisabled", "主体已停用"),
-    orgDisabled: await reject([{ op: "key.create", subject_id: SUBJ_UNDER_OFF }], "orgDisabled", "所属组织已停用"),
-    subjectMissing: await reject([{ op: "key.create", subject_id: "subj-nope" }], "subjectMissing", "主体不存在"),
-    expiryPast: await reject([{ op: "key.create", subject_id: SUBJ, expires_at: "2000-01-01T00:00:00Z" }], "expiryPast", "到期时间已经过去"),
-    expiryNoZone: await reject([{ op: "key.create", subject_id: SUBJ, expires_at: "2999-12-31 23:59:59" }], "expiryNoZone", "到期时间不合法"),
-    noteTooLong: await reject([{ op: "key.create", subject_id: SUBJ, note: "长".repeat(257) }], "noteTooLong", "备注最长"),
-    projectBad: await reject([{ op: "key.create", subject_id: SUBJ, project_id: "有 空格" }], "projectBad", "project_id 非法"),
-    applicationBad: await reject([{ op: "key.create", subject_id: SUBJ, application_id: "有 空格" }], "applicationBad", "application_id 非法"),
-    toolBad: await reject([{ op: "key.create", subject_id: SUBJ, tool_id: "有 空格" }], "toolBad", "tool_id 非法"),
-    applicationMissing: await reject([{ op: "key.create", subject_id: SUBJ, application_id: "app-none" }], "applicationMissing", "应用不在归属字典"),
-    toolMissing: await reject([{ op: "key.create", subject_id: SUBJ, tool_id: "tool-none" }], "toolMissing", "工具不在归属字典"),
+    userDisabled: await reject([{ op: "key.create", user_id: SUBJ_OFF, organization_id: ORG }], "userDisabled", "用户已停用"),
+    orgDisabled: await reject([{ op: "key.create", user_id: SUBJ_UNDER_OFF, organization_id: ORG_OFF }], "orgDisabled", "组织已停用"),
+    userMissing: await reject([{ op: "key.create", user_id: "user-nope", organization_id: ORG }], "userMissing", "用户不存在"),
+    legacySubjectOnly: await reject([{ op: "key.create", subject_id: SUBJ }], "legacySubjectOnly", "密钥必须至少给"),
+    expiryPast: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, expires_at: "2000-01-01T00:00:00Z" }], "expiryPast", "到期时间已经过去"),
+    expiryNoZone: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, expires_at: "2999-12-31 23:59:59" }], "expiryNoZone", "到期时间不合法"),
+    noteTooLong: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, note: "长".repeat(257) }], "noteTooLong", "备注最长"),
+    projectBad: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, project_id: "有 空格" }], "projectBad", "project_id 非法"),
+    applicationBad: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, application_id: "有 空格" }], "applicationBad", "application_id 非法"),
+    toolBad: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, tool_id: "有 空格" }], "toolBad", "tool_id 非法"),
+    applicationMissing: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, application_id: "app-none" }], "applicationMissing", "应用不在归属字典"),
+    toolMissing: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, tool_id: "tool-none" }], "toolMissing", "工具不在归属字典"),
     revokeMissing: await reject([{ op: "key.revoke", id: "vk-nope" }], "revokeMissing", "密钥不存在"),
-    mixedDoc: await reject([{ op: "key.create", subject_id: SUBJ }, { op: "org.disable", id: ORG }], "mixedDoc", "不能和组织、主体类变更写在同一份文档", 422),
+    mixedDoc: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG }, { op: "org.disable", id: ORG }], "mixedDoc", "不能和组织、主体类变更写在同一份文档", 422),
   };
   out.orgStillOn = ((await getJson(page, "/api/organizations")).organizations ?? []).find((o) => o.id === ORG)?.enabled;
 
@@ -602,7 +608,7 @@ try {
     const graceIso = "2999-12-31T15:59:59Z";
     const rotateOps = [
       {
-        op: "key.create", subject_id: SUBJ, project_id: "ui-project",
+        op: "key.create", user_id: SUBJ, team_id: "team-key-model", project_id: "ui-project",
         application_id: "ui-application", tool_id: "ui-tool", note: "轮换自 " + uiKey.id,
       },
       { op: "key.set_expiry", id: uiKey.id, expires_at: graceIso },
@@ -745,7 +751,7 @@ try {
     subject: row.subject_id,
   }));
   out.legacy.usage = (await getJson(page2, "/api/keys")).usage;
-  const plainCreate = { op: "key.create", subject_id: "u1" };
+  const plainCreate = { op: "key.create", user_id: "u1", organization_id: "o1" };
   const withExpiry = await apply(page2, [{ ...plainCreate, expires_at: "2999-12-31T00:00:00Z" }], "老库回归：带到期", true);
   out.legacy.withExpiry = { status: withExpiry.plan.status, ok: withExpiry.plan.ok, error: withExpiry.plan.error, errors: withExpiry.plan.errors };
   // 网关启动时没看到到期列：管理面在预览接口上就拦下，不调二进制
@@ -754,15 +760,10 @@ try {
   const withProject = await apply(page2, [{ ...plainCreate, project_id: "p1" }], "老库回归：带项目", true);
   out.legacy.withProject = { status: withProject.plan.status, ok: withProject.plan.ok, errors: withProject.plan.errors };
   const plain = await apply(page2, [plainCreate], "老库回归：不带到期");
-  const secretP = typeof plain.applied?.secret === "string" ? plain.applied.secret : "";
-  if (secretP) secrets.push(secretP);
-  out.legacy.plain = { exit: plain.applied?.exit_code, secretLooksRight: /^agw-t1-[0-9a-f]{64}$/.test(secretP) };
-  out.legacy.plainRow = ((await getJson(page2, "/api/keys")).keys ?? []).find((row) => row.subject_id === "u1" && row.id !== "legacy-1");
-  out.legacy.plainRow = out.legacy.plainRow && {
-    id: out.legacy.plainRow.id,
-    status: out.legacy.plainRow.status,
-    hasPrefix: "key_prefix" in out.legacy.plainRow,
-    hasCreated: "created_at" in out.legacy.plainRow,
+  out.legacy.plain = {
+    exit: plain.applied?.exit_code ?? (plain.plan?.ok === false ? 2 : null),
+    errors: plain.applied?.report?.errors ?? plain.plan?.errors ?? [],
+    hasSecret: typeof plain.applied?.secret === "string",
   };
 
 
@@ -874,7 +875,10 @@ const checks = {
     out.legacy?.listed?.[0]?.hasCreated === false &&
     out.legacy?.listed?.[0]?.hasSubjectName === false &&
     out.legacy?.usage?.available === false,
-  legacyIssuesWithoutExpiry: out.legacy?.plain?.exit === 0 && out.legacy?.plain?.secretLooksRight === true && out.legacy?.plainRow?.hasPrefix === false && out.legacy?.plainRow?.hasCreated === false,
+  legacyKeyIssuanceBlocked:
+    out.legacy?.plain?.exit === 2 &&
+    out.legacy?.plain?.hasSecret === false &&
+    JSON.stringify(out.legacy?.plain?.errors).includes("缺少新归属列"),
   legacyExpiryBlockedBeforeBinary: out.legacy?.blockedByPlane === true,
   // 网关看得到列、库没有列：管理面放行，二进制按缺列拒绝并指名
   binaryNamesMissingColumn:

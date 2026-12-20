@@ -1,6 +1,6 @@
 /** 归属字典（M1.4）：管理面只读身份库（GET /api/dictionary），写入走变更文档的 dictionary.upsert / dictionary.disable。 */
 
-export type DictionaryKind = "project" | "application" | "tool";
+export type DictionaryKind = "application" | "tool";
 
 export type DictionaryEntry = {
   kind: DictionaryKind;
@@ -13,12 +13,11 @@ export type DictionaryEntry = {
 export type DictionaryPayload = { sampled_at: string; entries: DictionaryEntry[] };
 
 export const dictionaryKindLabel: Record<string, string> = {
-  project: "项目",
   application: "应用",
   tool: "工具",
 };
 
-export const DICTIONARY_KINDS: DictionaryKind[] = ["project", "application", "tool"];
+export const DICTIONARY_KINDS: DictionaryKind[] = ["application", "tool"];
 
 export function dictionaryKindText(kind: string | null | undefined): string {
   return dictionaryKindLabel[kind ?? ""] ?? kind ?? "未知";

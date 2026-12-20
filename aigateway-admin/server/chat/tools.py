@@ -280,14 +280,14 @@ def tool_list_organizations(args: dict) -> dict:
 
 
 def tool_list_dictionary(args: dict) -> dict:
-    """归属字典条目（M1.4）：项目 / 应用 / 工具三类，含启用状态与默认密钥引用数。"""
+    """归属字典条目（M1.4）：应用 / 工具两类，含启用状态与默认密钥引用数。"""
     main = _admin()
     path = _keys_store()
     if not path or not Path(path).exists():
         return {"ok": False, "error": "管理面没有接身份库"}
     kind = str(args.get("kind") or "").strip()
-    if kind and kind not in ("project", "application", "tool"):
-        return {"ok": False, "error": "kind 只能是 project / application / tool"}
+    if kind and kind not in ("application", "tool"):
+        return {"ok": False, "error": "kind 只能是 application / tool"}
     try:
         conn = _ro(path)
         try:
@@ -297,15 +297,14 @@ def tool_list_dictionary(args: dict) -> dict:
                     "ok": False,
                     "error": "身份库还没有归属字典表（dictionary_entries），先运行 admin migrate --keys <path> 补齐",
                 }
-            sql = "SELECT kind, id, name, enabled FROM dictionary_entries"
+            sql = "SELECT kind, id, name, enabled FROM dictionary_entries WHERE kind IN ('application','tool')"
             params: tuple = ()
             if kind:
-                sql += " WHERE kind = ?"
+                sql += " AND kind = ?"
                 params = (kind,)
             rows = [dict(row) for row in conn.execute(sql + " ORDER BY kind, id LIMIT 200", params).fetchall()]
             counts: dict[tuple[str, str], int] = {}
             for entry_kind, column in (
-                ("project", "default_project_id"),
                 ("application", "default_application_id"),
                 ("tool", "default_tool_id"),
             ):
@@ -1343,11 +1342,11 @@ READ_TOOLS = [
     },
     {
         "name": "list_dictionary",
-        "summary": "归属字典条目：项目 / 应用 / 工具的编号、名称、启用状态与默认密钥引用数；可按 kind 过滤。",
+        "summary": "归属字典条目：应用 / 工具的编号、名称、启用状态与默认密钥引用数；可按 kind 过滤。",
         "properties": {
             "kind": {
                 "type": "string",
-                "enum": ["project", "application", "tool"],
+                "enum": ["application", "tool"],
                 "description": "只看某一类；不给就全列",
             }
         },

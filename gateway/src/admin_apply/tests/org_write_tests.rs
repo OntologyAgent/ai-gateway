@@ -628,9 +628,14 @@ async fn full_keys_pool() -> SqlitePool {
         .expect("memory sqlite");
     for ddl in [
         "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL, name TEXT, cost_center TEXT)",
-        SUBJECTS_DDL,
-        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT)",
-        "CREATE TABLE dictionary_entries (kind TEXT NOT NULL CHECK(kind IN ('project','application','tool')), id TEXT NOT NULL, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL, PRIMARY KEY (kind, id))",
+        "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'internal', login_name TEXT, display_name TEXT, enabled INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'active')",
+        "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL DEFAULT 'org_member', enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (user_id, organization_id))",
+        "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1)",
+        "CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user', enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (team_id, user_id))",
+        "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1)",
+        "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL DEFAULT 1, kill_switch INTEGER NOT NULL DEFAULT 0)",
+        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT)",
+        "CREATE TABLE dictionary_entries (kind TEXT NOT NULL CHECK(kind IN ('application','tool')), id TEXT NOT NULL, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL, PRIMARY KEY (kind, id))",
     ] {
         sqlx::query(ddl).execute(&pool).await.unwrap();
     }
@@ -682,10 +687,10 @@ async fn cost_center_row(pool: &SqlitePool, id: &str) -> Option<Option<String>> 
 
 fn key_create(id: &str, project: Option<&str>) -> Op {
     Op::KeyCreate {
-        subject_id: "sub-x".into(),
-        user_id: None,
+        subject_id: String::new(),
+        user_id: Some("sub-x".into()),
         team_id: None,
-        organization_id: None,
+        organization_id: Some("org-x".into()),
         agent_id: None,
         service_account: false,
         id: Some(id.into()),
@@ -701,7 +706,8 @@ fn key_create(id: &str, project: Option<&str>) -> Op {
 async fn seed_org_and_subject(pool: &SqlitePool) {
     for stmt in [
         "INSERT INTO organizations (id, tenant_id, kind, enabled, name) VALUES ('org-x', 't1', 'internal', 1, '财务部')",
-        "INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES ('sub-x', 't1', 'agent', 'org-x', 1)",
+        "INSERT INTO users (id, tenant_id, kind, enabled, status) VALUES ('sub-x', 't1', 'internal', 1, 'active')",
+        "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES ('sub-x', 'org-x', 'org_member', 1)",
     ] {
         sqlx::query(stmt).execute(pool).await.unwrap();
     }
@@ -720,7 +726,7 @@ async fn dictionary_entries_are_versioned_disabled_and_audited_as_permission() {
         &change(
             "c_dict_1",
             vec![dict_upsert(
-                "project",
+                "application",
                 "payment-gateway",
                 "t1",
                 true,
@@ -734,7 +740,7 @@ async fn dictionary_entries_are_versioned_disabled_and_audited_as_permission() {
     assert!(created.ok, "{:?}", created.errors);
     assert!(!created.reload_required);
     assert_eq!(
-        dictionary_row(&keys, "project", "payment-gateway").await,
+        dictionary_row(&keys, "application", "payment-gateway").await,
         Some(("t1".into(), Some("支付网关".into()), true))
     );
     assert_eq!(
@@ -750,7 +756,7 @@ async fn dictionary_entries_are_versioned_disabled_and_audited_as_permission() {
         &change(
             "c_dict_2",
             vec![dict_upsert(
-                "project",
+                "application",
                 "payment-gateway",
                 "t1",
                 true,
@@ -763,7 +769,7 @@ async fn dictionary_entries_are_versioned_disabled_and_audited_as_permission() {
     .unwrap();
     assert!(renamed.ok, "{:?}", renamed.errors);
     assert_eq!(
-        dictionary_row(&keys, "project", "payment-gateway")
+        dictionary_row(&keys, "application", "payment-gateway")
             .await
             .map(|row| row.1),
         Some(Some("支付网关二期".into()))
@@ -776,8 +782,8 @@ async fn dictionary_entries_are_versioned_disabled_and_audited_as_permission() {
     );
 
     for (change_id, id, kind) in [
-        ("c_dict_3", "payment-gateway", "project"),
-        ("c_dict_4", "payment-gateway", "project"),
+        ("c_dict_3", "payment-gateway", "application"),
+        ("c_dict_4", "payment-gateway", "application"),
     ] {
         let report = apply_keys(
             &registry,
@@ -796,7 +802,7 @@ async fn dictionary_entries_are_versioned_disabled_and_audited_as_permission() {
         assert!(report.ok, "{:?}", report.errors);
     }
     assert_eq!(
-        dictionary_row(&keys, "project", "payment-gateway").await,
+        dictionary_row(&keys, "application", "payment-gateway").await,
         Some(("t1".into(), Some("支付网关二期".into()), false))
     );
     assert_eq!(
@@ -810,7 +816,7 @@ async fn dictionary_entries_are_versioned_disabled_and_audited_as_permission() {
         &change(
             "c_dict_5",
             vec![dict_upsert(
-                "project",
+                "application",
                 "payment-gateway",
                 "t2",
                 true,
@@ -825,7 +831,7 @@ async fn dictionary_entries_are_versioned_disabled_and_audited_as_permission() {
     let text = retenant.errors.join("；");
     assert!(text.contains("字典条目所属租户建好后不可修改"), "{text}");
     assert_eq!(
-        dictionary_row(&keys, "project", "payment-gateway")
+        dictionary_row(&keys, "application", "payment-gateway")
             .await
             .map(|row| row.0),
         Some("t1".into())
@@ -837,7 +843,7 @@ async fn dictionary_entries_are_versioned_disabled_and_audited_as_permission() {
         &change(
             "c_dict_6",
             vec![Op::DictionaryDisable {
-                kind: "project".into(),
+                kind: "application".into(),
                 id: "nope".into(),
             }],
         ),
@@ -873,101 +879,6 @@ async fn dictionary_ops_fail_clearly_when_table_is_missing() {
 }
 
 #[tokio::test]
-async fn key_create_checks_project_reference_against_dictionary_entries() {
-    let registry = registry_pool().await;
-    let keys = full_keys_pool().await;
-    seed_org_and_subject(&keys).await;
-    let display = DisplayColumns::detect_keys(&keys).await;
-    for (index, op) in [
-        dict_upsert("project", "proj-ok", "t1", true, None),
-        dict_upsert("project", "proj-off", "t1", false, None),
-        dict_upsert("project", "proj-t2", "t2", true, None),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let report = apply_keys(
-            &registry,
-            &keys,
-            &change(&format!("seed-dict-{index}"), vec![op]),
-            display,
-        )
-        .await
-        .unwrap();
-        assert!(report.ok, "{:?}", report.errors);
-    }
-
-    let ok = apply_keys(
-        &registry,
-        &keys,
-        &change("c_key_ok", vec![key_create("k-ok", Some("proj-ok"))]),
-        display,
-    )
-    .await
-    .unwrap();
-    assert!(ok.ok, "{:?}", ok.errors);
-    let row = sqlx::query("SELECT default_project_id FROM virtual_keys WHERE id = 'k-ok'")
-        .fetch_one(&keys)
-        .await
-        .unwrap();
-    assert_eq!(
-        row.get::<Option<String>, _>("default_project_id")
-            .as_deref(),
-        Some("proj-ok")
-    );
-
-    for (change_id, id, project, needle) in [
-        ("c_key_off", "k-off", "proj-off", "项目已停用"),
-        (
-            "c_key_missing_proj",
-            "k-missing",
-            "proj-none",
-            "项目不在归属字典",
-        ),
-        ("c_key_cross", "k-cross", "proj-t2", "不一致"),
-    ] {
-        let report = apply_keys(
-            &registry,
-            &keys,
-            &change(change_id, vec![key_create(id, Some(project))]),
-            display,
-        )
-        .await
-        .unwrap();
-        assert!(!report.ok, "{change_id}");
-        let text = report.errors.join("；");
-        assert!(text.contains(needle), "{text}");
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM virtual_keys WHERE id = ?1")
-            .bind(id)
-            .fetch_one(&keys)
-            .await
-            .unwrap();
-        assert_eq!(count, 0, "{change_id} 被拒绝却写了库");
-    }
-
-    let off = apply_keys(
-        &registry,
-        &keys,
-        &change(
-            "c_proj_off",
-            vec![Op::DictionaryDisable {
-                kind: "project".into(),
-                id: "proj-ok".into(),
-            }],
-        ),
-        display,
-    )
-    .await
-    .unwrap();
-    assert!(off.ok, "{:?}", off.errors);
-    let enabled: i64 = sqlx::query_scalar("SELECT enabled FROM virtual_keys WHERE id = 'k-ok'")
-        .fetch_one(&keys)
-        .await
-        .unwrap();
-    assert_eq!(enabled, 1);
-}
-
-#[tokio::test]
 async fn key_create_checks_application_and_tool_references_against_dictionary_entries() {
     let registry = registry_pool().await;
     let keys = full_keys_pool().await;
@@ -996,10 +907,10 @@ async fn key_create_checks_application_and_tool_references_against_dictionary_en
     }
 
     let make = |id: &str, application: Option<&str>, tool: Option<&str>| Op::KeyCreate {
-        subject_id: "sub-x".into(),
-        user_id: None,
+        subject_id: String::new(),
+        user_id: Some("sub-x".into()),
         team_id: None,
-        organization_id: None,
+        organization_id: Some("org-x".into()),
         agent_id: None,
         service_account: false,
         id: Some(id.into()),
@@ -1105,41 +1016,30 @@ async fn key_create_checks_application_and_tool_references_against_dictionary_en
 #[tokio::test]
 async fn key_create_keeps_legacy_behaviour_when_dictionary_table_is_absent() {
     let registry = registry_pool().await;
-    let keys = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
+    let keys = full_keys_pool().await;
+    sqlx::query("DROP TABLE dictionary_entries")
+        .execute(&keys)
         .await
-        .expect("memory sqlite");
-    for ddl in [
-        "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL, name TEXT)",
-        SUBJECTS_DDL,
-        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT)",
-    ] {
-        sqlx::query(ddl).execute(&keys).await.unwrap();
-    }
+        .unwrap();
     seed_org_and_subject(&keys).await;
     let display = DisplayColumns::detect_keys(&keys).await;
     assert!(!display.dictionary);
     let report = apply_keys(
         &registry,
         &keys,
-        &change(
-            "c_key_legacy",
-            vec![key_create("k-legacy", Some("legacy-proj"))],
-        ),
+        &change("c_key_legacy", vec![key_create("k-legacy", None)]),
         display,
     )
     .await
     .unwrap();
     assert!(report.ok, "{:?}", report.errors);
-    let row = sqlx::query("SELECT default_project_id FROM virtual_keys WHERE id = 'k-legacy'")
+    let row = sqlx::query("SELECT user_id FROM virtual_keys WHERE id = 'k-legacy'")
         .fetch_one(&keys)
         .await
         .unwrap();
     assert_eq!(
-        row.get::<Option<String>, _>("default_project_id")
-            .as_deref(),
-        Some("legacy-proj")
+        row.get::<Option<String>, _>("user_id").as_deref(),
+        Some("sub-x")
     );
 }
 

@@ -1095,6 +1095,23 @@ pub(super) async fn plan_with(
                     after: normalized.as_deref().map(view),
                 });
             }
+            Op::KeySetNote { id, note } => {
+                let before = existing_key(pool, id.as_str(), display.key).await?;
+                if before.is_none() {
+                    report.errors.push(format!("密钥不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.note = note.clone().filter(|value| !value.trim().is_empty());
+                    row
+                });
+                report.changes.push(Change {
+                    op: "key.set_note".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
             Op::KeySetExpiry { id, expires_at } => {
                 let before = existing_key(pool, id.as_str(), display.key).await?;
                 if before.is_none() {

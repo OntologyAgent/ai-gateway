@@ -765,6 +765,14 @@ pub(super) fn validate_key(op: &Op) -> Vec<String> {
                 errors.push(error);
             }
         }
+        Op::KeySetNote { id, note } => {
+            if !valid_id(id) {
+                errors.push(format!("密钥 id 非法（只允许小写字母、数字、- _）：{id}"));
+            }
+            if let Some(error) = note_error(note.as_deref()) {
+                errors.push(error);
+            }
+        }
         _ => {}
     }
     errors
@@ -1325,6 +1333,13 @@ pub(super) fn missing_key_columns(op: &Op, key: KeyColumns) -> Vec<String> {
             if !key.expires_at {
                 errors.push(
                     "身份库的 virtual_keys 表没有 expires_at 列，存不了到期时间（virtual_keys.expires_at）。给 virtual_keys 表补上这一列、重启网关后再来".into(),
+                );
+            }
+        }
+        Op::KeySetNote { .. } => {
+            if !key.note {
+                errors.push(
+                    "身份库的 virtual_keys 表没有 note 列，存不了备注（virtual_keys.note）。先运行 admin migrate --keys <path> 补齐".into(),
                 );
             }
         }

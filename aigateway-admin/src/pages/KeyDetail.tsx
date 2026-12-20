@@ -1,0 +1,126 @@
+import { useCallback, useEffect, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import { Button } from "@/components/ui/button";
+import { MetricCard } from "@/components/app/MetricCard";
+import { IdentityTimeline } from "@/components/app/IdentityTimeline";
+import { EntityUsageTrend } from "@/components/app/EntityUsageTrend";
+import { EntityQuotaCard } from "@/components/app/EntityQuotaCard";
+import { StatusBadge } from "@/components/app/StatusBadge";
+import { TableState } from "@/components/app/TableState";
+import { KeyEditSheet } from "@/components/app/KeyEditSheet";
+import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import {
+  fetchKeyDetail,
+  fmtTimeShort,
+  keyStatusText,
+  keyStatusTone,
+  keyTypeOf,
+  keyTypeText,
+  usageUnavailableWhy,
+  type KeyDetailPayload,
+} from "@/lib/keys";
+import { useCan } from "@/lib/permissions";
+
+type Pending = { title: string; ops: Record<string, unknown>[] };
+
+export function KeyDetail() {
+  const { id = "" } = useParams<{ id: string }>();
+  const can = useCan();
+  const canWrite = can("key.write");
+  const canQuota = can("quota.write");
+  const [data, setData] = useState<KeyDetailPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [editOpen, setEditOpen] = useState(false);
+  const [pending, setPending] = useState<Pending | null>(null);
+
+  const load = useCallback(() => {
+    setLoading(true);
+    fetchKeyDetail(id)
+      .then((payload) => { setData(payload); setError(null); })
+      .catch((e: Error) => setError(e.message))
+      .finally(() => setLoading(false));
+  }, [id]);
+
+  useEffect(() => { load(); }, [load]);
+
+  if (loading && !data) return <TableState kind="loading" title="读取密钥详情…" />;
+  if (error || !data) return <TableState kind="error" title="读取密钥详情失败" description={error ?? ""} detail={error ?? ""} onRetry={load} />;
+  const { key } = data;
+  const usageWhy = data.usage && !data.usage.available ? (usageUnavailableWhy[data.usage.reason ?? ""] ?? "用量库不可用") : null;
+  const label = key.key_prefix ? key.key_prefix + "…" : key.id;
+  const revoke = () => setPending({
+    title: "吊销密钥 " + label,
+    ops: [{ op: "key.revoke", id: key.id }],
+  });
+
+  return (
+    <>
+      <div className="mb-5.5 flex items-start gap-4">
+        <div>
+          <Link to="/keys" className="text-[length:var(--text-table)] text-muted-foreground hover:text-primary">← 返回密钥列表</Link>
+          <h1 className="mt-1.5 mb-1 font-mono text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">{label}</h1>
+          <p className="font-mono text-[length:var(--text-table)] text-faint">{key.id} · {keyTypeText(keyTypeOf(key))}</p>
+        </div>
+        {canWrite ? (
+          <div className="ml-auto flex items-center gap-2">
+            <Button variant="outline" className="h-8.5" onClick={() => setEditOpen(true)}>编辑密钥</Button>
+            <Button variant="ghost" className="h-8.5 text-warn" disabled={!key.enabled} onClick={revoke}>吊销</Button>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <MetricCard label="状态" value={keyStatusText(key.status)} hint={key.enabled ? "密钥启用中" : "密钥已吊销"} />
+        <MetricCard label="本月调用" value={data.usage?.available ? String(key.month_calls ?? 0) : "—"} hint={usageWhy ?? "按统计月聚合"} />
+        <MetricCard label="本月令牌" value={data.usage?.available ? String((key.month_tokens_in ?? 0) + (key.month_tokens_out ?? 0)) : "—"} hint="输入 + 输出" />
+        <MetricCard label="最后使用" value={key.last_used_at ? fmtTimeShort(key.last_used_at) : "—"} hint={usageWhy ?? "最近一次调用时间"} />
+      </div>
+
+      <div className="glass overflow-hidden rounded-card">
+        <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
+          <span className="text-[length:var(--text-section-title)] font-medium">基本信息</span>
+          <StatusBadge tone={keyStatusTone[key.status] ?? "off"}>{keyStatusText(key.status)}</StatusBadge>
+        </div>
+        <dl className="grid gap-x-6 gap-y-3 px-4.5 py-4 text-[length:var(--text-table)] sm:grid-cols-2">
+          <div><dt className="text-faint">备注</dt><dd className="mt-0.5 text-ink-2">{key.note || "—"}</dd></div>
+          <div><dt className="text-faint">到期时间</dt><dd className="mt-0.5 text-ink-2">{key.expires_at === undefined ? "库缺到期列" : key.expires_at === null ? "永不过期" : fmtTimeShort(key.expires_at)}</dd></div>
+          <div><dt className="text-faint">可用模型</dt><dd className="mt-0.5 font-mono text-ink-2">{key.allowed_models && key.allowed_models.length > 0 ? key.allowed_models.join("、") : "不限制"}</dd></div>
+          <div><dt className="text-faint">创建时间</dt><dd className="mt-0.5 text-ink-2">{key.created_at ? fmtTimeShort(key.created_at) : "—"}</dd></div>
+          <div><dt className="text-faint">用户</dt><dd className="mt-0.5 font-mono text-ink-2">{key.user_id ? <Link to={`/users/${encodeURIComponent(key.user_id)}`} className="text-primary hover:underline">{key.user_id}</Link> : "—"}</dd></div>
+          <div><dt className="text-faint">团队</dt><dd className="mt-0.5 font-mono text-ink-2">{key.team_id ? <Link to={`/teams/${encodeURIComponent(key.team_id)}`} className="text-primary hover:underline">{key.team_id}</Link> : "—"}</dd></div>
+          <div><dt className="text-faint">项目</dt><dd className="mt-0.5 font-mono text-ink-2">{key.project_id ? <Link to={`/projects/${encodeURIComponent(key.project_id)}`} className="text-primary hover:underline">{key.project_id}</Link> : "—"}</dd></div>
+          <div><dt className="text-faint">Agent</dt><dd className="mt-0.5 font-mono text-ink-2">{key.agent_id ? <Link to={`/agents/${encodeURIComponent(key.agent_id)}`} className="text-primary hover:underline">{key.agent_id}</Link> : "—"}</dd></div>
+          <div><dt className="text-faint">所属组织</dt><dd className="mt-0.5 font-mono text-ink-2">{key.organization_id || key.org_id || "—"}</dd></div>
+          <div><dt className="text-faint">默认应用 / 工具</dt><dd className="mt-0.5 font-mono text-ink-2">{[key.default_application_id, key.default_tool_id].filter(Boolean).join(" / ") || "—"}</dd></div>
+        </dl>
+      </div>
+
+      <EntityUsageTrend kind="key" id={key.id} />
+      <EntityQuotaCard
+        scopes={[{ kind: "key", id: key.id, label }]}
+        canWrite={canQuota}
+        onChanged={load}
+      />
+
+      <div className="glass mt-4 overflow-hidden rounded-card">
+        <div className="border-b border-border px-4.5 py-3 text-[length:var(--text-section-title)] font-medium">活动时间线</div>
+        <IdentityTimeline events={data.timeline} />
+      </div>
+
+      <KeyEditSheet
+        open={editOpen}
+        onOpenChange={setEditOpen}
+        row={key}
+        onSubmit={(ops) => { setEditOpen(false); setPending({ title: "编辑密钥 " + label, ops }); }}
+      />
+      <PlanApplyDialog
+        open={pending !== null}
+        onOpenChange={(open) => { if (!open) setPending(null); }}
+        title={pending?.title ?? ""}
+        ops={pending?.ops ?? null}
+        onApplied={load}
+      />
+    </>
+  );
+}

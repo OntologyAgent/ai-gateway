@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -236,14 +237,16 @@ export function Keys() {
                 {rows.map((k) => (
                   <TableRow key={k.id} className="border-border/60 hover:bg-white/60">
                     <TableCell className="px-3 py-3 align-top">
-                      {k.key_prefix ? (
-                        <>
-                          <div className="font-mono text-[length:var(--text-page-desc)]">{k.key_prefix}…</div>
-                          <div className="font-mono text-[length:var(--text-mono)] text-faint">{k.id}</div>
-                        </>
-                      ) : (
-                        <div className="font-mono text-[length:var(--text-page-desc)]">{k.id}</div>
-                      )}
+                      <Link to={`/keys/${encodeURIComponent(k.id)}`} className="block hover:text-primary hover:underline">
+                        {k.key_prefix ? (
+                          <>
+                            <div className="font-mono text-[length:var(--text-page-desc)]">{k.key_prefix}…</div>
+                            <div className="font-mono text-[length:var(--text-mono)] text-faint">{k.id}</div>
+                          </>
+                        ) : (
+                          <div className="font-mono text-[length:var(--text-page-desc)]">{k.id}</div>
+                        )}
+                      </Link>
                       {/* 创建与到期并进这一格，各占一行：库缺列时接口不带键，就不显示这一行 */}
                       {k.created_at !== undefined ? (
                         <div className="text-[length:var(--text-table)] text-faint">

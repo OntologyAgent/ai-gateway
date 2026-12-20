@@ -960,6 +960,25 @@ pub(super) async fn apply_op(
                 .execute(&mut *conn)
                 .await?;
         }
+        Op::KeySetNote { id, note } => {
+            if existing_key(&mut *conn, id.as_str(), display.key)
+                .await?
+                .is_none()
+            {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}密钥不存在：{id}"
+                )));
+            }
+            let value = note
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            sqlx::query(KEY_SET_NOTE_SQL)
+                .bind(value)
+                .bind(id.as_str())
+                .execute(&mut *conn)
+                .await?;
+        }
         Op::KeySetExpiry { id, expires_at } => {
             // 事务里重读：预览之后密钥可能被别的写入删掉 / 改走。不存在按被拒绝处理。
             if existing_key(&mut *conn, id.as_str(), display.key)

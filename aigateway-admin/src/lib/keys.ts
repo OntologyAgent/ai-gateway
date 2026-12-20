@@ -78,6 +78,13 @@ export type KeyUsageInfo = {
 
 export type KeysPayload = { sampled_at: string; keys: VirtualKey[]; usage?: KeyUsageInfo };
 
+export type KeyDetailPayload = {
+  sampled_at: string;
+  key: VirtualKey;
+  usage?: KeyUsageInfo;
+  timeline: import("@/lib/identity").TimelineEvent[];
+};
+
 const BASE = (import.meta as { env?: Record<string, string> }).env?.VITE_ADMIN_API_BASE ?? "";
 
 /** 网关 identity::SubjectKind 只认这两个值（gateway/src/identity/mod.rs） */
@@ -265,6 +272,19 @@ export function keyCreateOp(input: {
   if (input.note) op.note = input.note;
   if (input.allowed_models && input.allowed_models.length > 0) op.allowed_models = input.allowed_models;
   return op;
+}
+
+export async function fetchKeyDetail(id: string): Promise<KeyDetailPayload> {
+  const res = await fetch(`${BASE}/api/keys/${encodeURIComponent(id)}`, { headers: { Accept: "application/json" } });
+  if (res.status === 401) {
+    window.dispatchEvent(new Event("agw:unauthorized"));
+    throw new Error("会话已失效");
+  }
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? `HTTP ${res.status}`);
+  }
+  return (await res.json()) as KeyDetailPayload;
 }
 
 export async function fetchKeys(filter: KeyFilter = {}): Promise<KeysPayload> {

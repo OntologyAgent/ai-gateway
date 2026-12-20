@@ -586,6 +586,25 @@ try {
     tool: uiKey.default_tool_id,
   };
 
+  // ── 5a1. 密钥详情页：备注与可用模型编辑 ──
+  if (uiKey) {
+    await page.goto(BASE + "/keys/" + uiKey.id, { waitUntil: "networkidle" });
+    await page.getByText("基本信息").first().waitFor({ timeout: 15000 });
+    await page.getByRole("button", { name: "编辑密钥" }).click();
+    await page.locator("#key-edit-note").fill("详情页备注");
+    await page.locator("#key-edit-models").fill(MODEL);
+    await page.getByRole("button", { name: "预览变更" }).click();
+    await confirmDialog(page);
+    await page.waitForTimeout(400);
+    const detailAfter = await getJson(page, "/api/keys/" + uiKey.id);
+    out.keyDetailEdit = {
+      note: detailAfter.key?.note,
+      models: detailAfter.key?.allowed_models,
+      hasTimeline: Array.isArray(detailAfter.timeline),
+      bodyHasNote: await page.evaluate(() => document.body.innerText.includes("详情页备注")),
+    };
+  }
+
   // ── 5a2. 密钥配额入口：列表行「配额」打开表单，新建 / 编辑 / 移除 ──
   if (uiKey) {
     const quotaOf = async () => ((await getJson(page, "/api/quotas")).policies ?? []).find((p) => p.scope_kind === "key" && p.scope_id === uiKey.id) ?? null;
@@ -780,6 +799,11 @@ const checks = {
     out.rotate?.inheritedApplication === "ui-application" &&
     out.rotate?.inheritedTool === "ui-tool" &&
     out.rotate?.leakedOldSecret === false,
+  keyDetailEditSaved:
+    out.keyDetailEdit?.note === "详情页备注" &&
+    same(out.keyDetailEdit?.models, [MODEL]) &&
+    out.keyDetailEdit?.hasTimeline === true &&
+    out.keyDetailEdit?.bodyHasNote === true,
   keyQuotaFormCreatedEditedRemoved:
     out.keyQuota?.created === true &&
     out.keyQuota?.edited === true &&

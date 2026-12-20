@@ -152,6 +152,7 @@ export const opLabels: Record<string, { label: string; verb: string }> = {
   "key.create": { label: "密钥", verb: "" },
   "key.revoke": { label: "密钥", verb: "吊销" },
   "key.set_expiry": { label: "密钥", verb: "改到期" },
+  "key.set_note": { label: "密钥备注", verb: "修改" },
   "setting.upsert": { label: "统计设置", verb: "" },
   "price.publish": { label: "价格表", verb: "发布版本" },
   "price_rule.publish": { label: "计价规则", verb: "发布版本" },

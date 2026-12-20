@@ -404,6 +404,7 @@ _ACTION_ROUTES = (
     ("GET", r"^/api/tracking/proposals/[^/]+$", "config.read"),
     ("GET", r"^/api/tracking/proposals$", "config.read"),
     ("GET", r"^/api/keys$", "key.read"),
+    ("GET", r"^/api/keys/[^/]+$", "key.read"),
     ("GET", r"^/api/users$", "user.read"),
     ("GET", r"^/api/users/[^/]+$", "user.read"),
     ("GET", r"^/api/teams$", "team.read"),

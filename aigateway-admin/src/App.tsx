@@ -5,6 +5,7 @@ import { Upstreams } from "@/pages/Upstreams";
 import { Providers } from "@/pages/Providers";
 import { ProviderDetail } from "@/pages/ProviderDetail";
 import { Keys } from "@/pages/Keys";
+import { KeyDetail } from "@/pages/KeyDetail";
 import { Organizations } from "@/pages/Organizations";
 import { OrganizationDetail } from "@/pages/OrganizationDetail";
 import { Users } from "@/pages/Users";
@@ -101,6 +102,7 @@ export default function App() {
         <Route path="alerts" element={<RequireAction action="config.read"><Alerts /></RequireAction>} />
         <Route path="denied-requests" element={<RequireAction action="audit.read"><DeniedRequests /></RequireAction>} />
         <Route path="keys" element={<RequireAction action="key.read"><Keys /></RequireAction>} />
+        <Route path="keys/:id" element={<RequireAction action="key.read"><KeyDetail /></RequireAction>} />
         <Route path="health" element={<RequireAction action="system.read"><Health /></RequireAction>} />
         <Route path="organizations" element={<RequireAction action="identity.read"><Organizations /></RequireAction>} />
         <Route path="organizations/:id" element={<RequireAction action="identity.read"><OrganizationDetail /></RequireAction>} />

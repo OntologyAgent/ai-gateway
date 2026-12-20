@@ -297,6 +297,39 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("c-user", change_ids)
         self.assertNotIn("c-other", change_ids)
 
+    async def test_key_detail(self):
+        response = await self.client.get("/api/keys/k1")
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["key"]["id"], "k1")
+        self.assertEqual(body["key"]["status"], "active")
+        # allowed_models 列存 JSON 文本，读接口必须还原成数组
+        conn = sqlite3.connect(self.keys)
+        conn.execute("UPDATE virtual_keys SET allowed_models='[\"m-alpha\"]' WHERE id='k1'")
+        conn.commit()
+        conn.close()
+        parsed = await self.client.get("/api/keys/k1")
+        self.assertEqual(parsed.json()["key"]["allowed_models"], ["m-alpha"])
+        listed = await self.client.get("/api/keys")
+        self.assertEqual(
+            next(row for row in listed.json()["keys"] if row["id"] == "k1")["allowed_models"],
+            ["m-alpha"],
+        )
+        conn = sqlite3.connect(self.keys)
+        conn.execute("UPDATE virtual_keys SET allowed_models=NULL WHERE id='k1'")
+        conn.commit()
+        conn.close()
+        self.assertTrue(body["key"]["enabled"])
+        self.assertIsInstance(body["timeline"], list)
+        self.assertEqual((await self.client.get("/api/keys/nope")).status_code, 404)
+        scoped = {"unrestricted": False, "org_id": "o2", "projects": None, "role": "org_admin"}
+        with mock.patch.object(main.bindings_module, "scope_for_ctx", return_value=scoped):
+            self.assertEqual((await self.client.get("/api/keys/k1")).status_code, 404)
+        with mock.patch.object(main, "KEYS_DB", str(self.old)):
+            old_resp = await self.client.get("/api/keys/k1")
+            self.assertEqual(old_resp.status_code, 503)
+            self.assertEqual(old_resp.json()["error"], "identity_model_not_ready")
+
     async def test_teams_list_and_detail(self):
         response = await self.client.get("/api/teams")
         self.assertEqual(response.status_code, 200, response.text)

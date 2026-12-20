@@ -1422,3 +1422,64 @@ fn every_written_key_column_is_declared_and_reads_never_touch_the_hash() {
         "UPDATE virtual_keys SET enabled = 0 WHERE id = ?1"
     );
 }
+
+#[tokio::test]
+async fn set_note_updates_and_clears_note() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(ALL_KEY_COLUMNS).await;
+    seed_pair(&keys, "o1", "u1").await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    let created = apply_keys(
+        &registry,
+        &keys,
+        &change("c_note_1", vec![create_in("u1", "o1")]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(created.ok, "{:?}", created.errors);
+    let id = created.changes[0].id.clone();
+    let updated = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_note_2",
+            vec![Op::KeySetNote {
+                id: id.clone(),
+                note: Some("给详情页用".into()),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(updated.ok, "{:?}", updated.errors);
+    assert_eq!(audit_column(&registry, "c_note_2", "category").await, "key");
+    let note: Option<String> = sqlx::query_scalar("SELECT note FROM virtual_keys WHERE id = ?1")
+        .bind(&id)
+        .fetch_one(&keys)
+        .await
+        .unwrap();
+    assert_eq!(note.as_deref(), Some("给详情页用"));
+    let cleared = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_note_3",
+            vec![Op::KeySetNote {
+                id: id.clone(),
+                note: None,
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(cleared.ok, "{:?}", cleared.errors);
+    let note: Option<String> = sqlx::query_scalar("SELECT note FROM virtual_keys WHERE id = ?1")
+        .bind(&id)
+        .fetch_one(&keys)
+        .await
+        .unwrap();
+    assert_eq!(note, None);
+}

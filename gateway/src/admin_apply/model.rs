@@ -222,6 +222,8 @@ pub(super) const KEY_PREFIX_RANDOM_CHARS: usize = 8;
 pub(super) const KEY_DISABLE_SQL: &str = "UPDATE virtual_keys SET enabled = 0 WHERE id = ?1";
 /// 改到期时间只动这一列：轮换时把旧 key 设到宽限截止（M4.4）。立即生效，不需要重载。
 pub(super) const KEY_SET_EXPIRY_SQL: &str = "UPDATE virtual_keys SET expires_at = ?1 WHERE id = ?2";
+/// 改写密钥备注（M16.14）：只动 note 列，不改归属与启用状态。
+pub(super) const KEY_SET_NOTE_SQL: &str = "UPDATE virtual_keys SET note = ?1 WHERE id = ?2";
 
 /// 模型组属性（M3.2）：登记库 model_groups；对外发布矩阵（M3.3）落在 model_group_visibility。
 pub(super) const MODEL_GROUP_UPSERT_SQL: &str =
@@ -538,6 +540,13 @@ pub(super) enum Op {
     KeySetAllowedModels {
         id: String,
         allowed_models: Vec<String>,
+    },
+    /// 改写密钥备注（M16.14）：置空就是清空；不改归属与可用模型。
+    #[serde(rename = "key.set_note")]
+    KeySetNote {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     /// 新建或修改模型组属性（M3.2）与对外发布范围（M3.3）。
     #[serde(rename = "model_group.upsert")]
@@ -1024,6 +1033,7 @@ pub(super) fn is_key_op(op: &Op) -> bool {
             | Op::KeyRevoke { .. }
             | Op::KeySetExpiry { .. }
             | Op::KeySetAllowedModels { .. }
+            | Op::KeySetNote { .. }
     )
 }
 

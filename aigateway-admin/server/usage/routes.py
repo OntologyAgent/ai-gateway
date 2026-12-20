@@ -24,6 +24,19 @@ def _main():
     return main
 
 
+def _normalize_allowed_models(value):
+    """密钥可用模型列是 JSON 数组文本：读接口统一还原成数组（NULL / 坏值当作不限）。"""
+    if value is None or isinstance(value, list):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return None
+        return parsed if isinstance(parsed, list) else None
+    return None
+
+
 @router.get("/api/keys")
 async def keys(
     request: Request,
@@ -158,6 +171,8 @@ async def keys(
     rows = [r for r in rows if _key_matches(r)]
     now = datetime.now(timezone.utc)
     for r in rows:
+        if "allowed_models" in r:
+            r["allowed_models"] = _normalize_allowed_models(r["allowed_models"])
         r["enabled"] = bool(r["enabled"])
         r["subject_enabled"] = None if r["subject_enabled"] is None else bool(r["subject_enabled"])
         r["org_enabled"] = None if r["org_enabled"] is None else bool(r["org_enabled"])
@@ -182,6 +197,93 @@ async def keys(
             r["month_tokens_in"] = (month or {}).get("tokens_in") or 0
             r["month_tokens_out"] = (month or {}).get("tokens_out") or 0
     return JSONResponse({"sampled_at": main._now_iso(), "keys": rows, "usage": usage})
+
+
+@router.get("/api/keys/{key_id}")
+async def key_detail(request: Request, key_id: str) -> JSONResponse:
+    """单把密钥详情：与列表同口径的状态、归属、备注、可用模型、近况与活动时间线（脱敏，不含哈希）。"""
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    if (resp := _keys_store_guard(main)) is not None:
+        return resp
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    sql = """
+        SELECT k.id, k.enabled,
+               k.default_project_id, k.default_application_id, k.default_tool_id,
+               COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id,
+               CASE WHEN k.user_id IS NOT NULL THEN 'person'
+                    WHEN k.agent_id IS NOT NULL THEN 'agent' ELSE 'team' END AS subject_kind,
+               CASE WHEN k.user_id IS NOT NULL THEN u.enabled
+                    WHEN k.agent_id IS NOT NULL THEN a.enabled
+                    ELSE t.enabled END AS subject_enabled,
+               COALESCE(k.organization_id, t.organization_id) AS org_id,
+               o.kind AS org_kind, o.enabled AS org_enabled, o.name AS org_name,
+               CASE WHEN k.user_id IS NOT NULL THEN COALESCE(u.display_name, u.name, u.login_name, u.id)
+                    WHEN k.agent_id IS NOT NULL THEN COALESCE(a.name, a.id)
+                    ELSE COALESCE(t.name, t.team_alias, t.id) END AS subject_name{key_columns}
+        FROM virtual_keys k
+        LEFT JOIN users u ON u.id = k.user_id
+        LEFT JOIN teams t ON t.id = k.team_id
+        LEFT JOIN agents a ON a.id = k.agent_id
+        LEFT JOIN organizations o ON o.id = COALESCE(k.organization_id, t.organization_id)
+        WHERE k.id = ?
+    """
+    try:
+        conn = _connect_keys(main)
+        try:
+            if (resp := _identity_model_ready(main, conn)) is not None:
+                return resp
+            key_columns_present = main._optional_columns(conn, "virtual_keys", main._KEY_OPTIONAL_COLUMNS)
+            key_columns = main._select_columns("k", key_columns_present)
+            row = conn.execute(sql.format(key_columns=key_columns), (key_id,)).fetchone()
+            status_maps = main._load_key_status_maps(conn)
+            if status_maps is None:
+                return JSONResponse({"error": "identity_model_not_ready"}, status_code=503)
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
+    if row is None:
+        return JSONResponse({"error": "key_not_found"}, status_code=404)
+    key = dict(row)
+    if "allowed_models" in key:
+        key["allowed_models"] = _normalize_allowed_models(key["allowed_models"])
+    if "is_service_account" in key:
+        key["is_service_account"] = bool(key["is_service_account"])
+    if not scope.get("unrestricted"):
+        if not (
+            main.bindings_module.can_see_org(scope, key.get("organization_id") or key.get("org_id"))
+            and main.bindings_module.can_see_project(
+                scope, key.get("project_id") or key.get("default_project_id")
+            )
+        ):
+            return JSONResponse({"error": "key_not_found"}, status_code=404)
+    now = datetime.now(timezone.utc)
+    key["enabled"] = bool(key["enabled"])
+    key["subject_enabled"] = None if key["subject_enabled"] is None else bool(key["subject_enabled"])
+    key["org_enabled"] = None if key["org_enabled"] is None else bool(key["org_enabled"])
+    key["status"] = main._new_model_key_status(key, status_maps, int(now.timestamp()))
+    usage = main._key_usage([key["id"]], now)
+    if usage.get("available"):
+        last_used = usage.pop("last_used")
+        monthly = usage.pop("monthly")
+        key["last_used_at"] = last_used.get(key["id"])
+        month = monthly.get(key["id"])
+        key["month_calls"] = (month or {}).get("calls") or 0
+        key["month_tokens_in"] = (month or {}).get("tokens_in") or 0
+        key["month_tokens_out"] = (month or {}).get("tokens_out") or 0
+    return JSONResponse(
+        {
+            "sampled_at": main._now_iso(),
+            "key": key,
+            "usage": usage,
+            "timeline": _identity_timeline(
+                main, ctx, [key_id], usage_column="virtual_key_id"
+            ),
+        }
+    )
 
 
 @router.get("/api/organizations")

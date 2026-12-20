@@ -214,7 +214,7 @@ async fn plan_writes_nothing_and_a_second_run_is_a_noop() {
     assert_eq!(report["mode"], json!("plan"));
     assert_eq!(
         report["stores"][1]["pending"].as_array().map(|a| a.len()),
-        Some(9)
+        Some(10)
     );
     assert!(report["stores"][1]["applied"]
         .as_array()

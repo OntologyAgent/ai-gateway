@@ -694,6 +694,52 @@ pub(super) async fn apply_op(
                 .execute(&mut *conn)
                 .await?;
         }
+        Op::AgentUpsert {
+            id,
+            tenant_id,
+            name,
+            enabled,
+            kill_switch,
+        } => {
+            let before = existing_agent_record(&mut *conn, id).await?;
+            if let Some(before) = &before {
+                if before.tenant_id != *tenant_id {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "{REJECTED_PREFIX}Agent 所属租户建好后不可修改：{id}"
+                    )));
+                }
+            }
+            sqlx::query(AGENT_UPSERT_SQL)
+                .bind(id)
+                .bind(tenant_id)
+                .bind(name)
+                .bind(i64::from(*enabled))
+                .bind(i64::from(*kill_switch))
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::AgentDisable { id } => {
+            if existing_agent_record(&mut *conn, id).await?.is_none() {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}Agent 不存在：{id}"
+                )));
+            }
+            sqlx::query(AGENT_DISABLE_SQL)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::AgentEnable { id } => {
+            if existing_agent_record(&mut *conn, id).await?.is_none() {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}Agent 不存在：{id}"
+                )));
+            }
+            sqlx::query(AGENT_ENABLE_SQL)
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
         Op::DictionaryUpsert {
             kind,
             id,

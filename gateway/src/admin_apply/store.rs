@@ -355,6 +355,27 @@ where
     }))
 }
 
+/// 读一条 Agent 完整行（M16.16，含展示名）。
+pub(super) async fn existing_agent_record<'a, E>(
+    executor: E,
+    id: &str,
+) -> Result<Option<AgentRecord>, sqlx::Error>
+where
+    E: sqlx::Executor<'a, Database = sqlx::Sqlite>,
+{
+    let row = sqlx::query(AGENT_RECORD_SELECT_SQL)
+        .bind(id)
+        .fetch_optional(executor)
+        .await?;
+    Ok(row.map(|r| AgentRecord {
+        id: r.get("id"),
+        tenant_id: r.get("tenant_id"),
+        name: text_column(&r, "name"),
+        enabled: r.get::<i64, _>("enabled") != 0,
+        kill_switch: r.get::<i64, _>("kill_switch") != 0,
+    }))
+}
+
 /// 读一条 Agent 行（keys v7 agents）。
 pub(super) async fn existing_agent<'a, E>(
     executor: E,

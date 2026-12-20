@@ -45,6 +45,9 @@ use store::*;
 use validate::*;
 
 #[cfg(test)]
+#[path = "tests/agent_write_tests.rs"]
+mod agent_write_tests;
+#[cfg(test)]
 #[path = "tests/audit_trail_tests.rs"]
 mod audit_trail_tests;
 #[cfg(test)]

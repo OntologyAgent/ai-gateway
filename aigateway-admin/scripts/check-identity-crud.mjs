@@ -25,6 +25,7 @@ const TEAM_EDITED = "交互回归团队改";
 const PROJECT = "crud-project";
 const PROJECT_NAME = "交互回归项目";
 const ORG = "org-int";
+const AGENT = "crud-agent";
 const sql = (statement) => execFileSync("sqlite3", [KEYS_DB, statement]).toString();
 const cleanup = () => {
   sql(
@@ -33,7 +34,8 @@ const cleanup = () => {
       "DELETE FROM virtual_keys WHERE user_id='" + USER + "';" +
       "DELETE FROM projects WHERE id='" + PROJECT + "';" +
       "DELETE FROM teams WHERE id='" + TEAM + "';" +
-      "DELETE FROM users WHERE id='" + USER + "';"
+      "DELETE FROM users WHERE id='" + USER + "';" +
+      "DELETE FROM agents WHERE id='" + AGENT + "';"
   );
   try {
     execFileSync("sqlite3", [ADMIN_DB,
@@ -117,6 +119,39 @@ try {
   await confirm();
   await page.getByText(PROJECT_NAME).first().waitFor({ timeout: 15000 });
   out.projectCreated = true;
+
+  // 3b. Agent 管理页：新建、编辑、隔离/恢复、停用/启用与详情页
+  await page.goto(BASE + "/agents", { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "新建 Agent" }).click();
+  await page.locator("#agent-form-id").fill(AGENT);
+  await page.locator("#agent-form-name").fill("交互回归Agent");
+  await page.getByRole("button", { name: "预览变更" }).click();
+  await confirm();
+  await page.getByText("交互回归Agent").first().waitFor({ timeout: 15000 });
+  await page.locator("tr", { hasText: AGENT }).getByRole("button", { name: "编辑" }).click();
+  await page.locator("#agent-form-name").fill("交互回归Agent改");
+  await page.getByRole("button", { name: "预览变更" }).click();
+  await confirm();
+  await page.getByText("交互回归Agent改").first().waitFor({ timeout: 15000 });
+  out.agentCreatedEdited = true;
+  await page.locator("tr", { hasText: AGENT }).getByRole("button", { name: "隔离", exact: true }).click();
+  await confirm();
+  const agentIsolated = (await getJson("/api/agents")).body.agents?.find((a) => a.id === AGENT);
+  await page.locator("tr", { hasText: AGENT }).getByRole("button", { name: "恢复", exact: true }).click();
+  await confirm();
+  const agentRestored = (await getJson("/api/agents")).body.agents?.find((a) => a.id === AGENT);
+  await page.locator("tr", { hasText: AGENT }).getByRole("button", { name: "停用", exact: true }).click();
+  await confirm();
+  const agentDisabled = (await getJson("/api/agents")).body.agents?.find((a) => a.id === AGENT);
+  await page.locator("tr", { hasText: AGENT }).getByRole("button", { name: "启用", exact: true }).click();
+  await confirm();
+  const agentEnabled = (await getJson("/api/agents")).body.agents?.find((a) => a.id === AGENT);
+  out.agentKillSwitch = agentIsolated?.kill_switch === true && agentRestored?.kill_switch === false;
+  out.agentDisabledEnabled = agentDisabled?.enabled === false && agentEnabled?.enabled === true;
+  await page.goto(BASE + "/agents/" + AGENT, { waitUntil: "networkidle" });
+  await page.getByText("交互回归Agent改").first().waitFor({ timeout: 15000 });
+  await page.getByText("名下的密钥").first().waitFor({ timeout: 10000 });
+  out.agentDetail = await page.evaluate(() => document.body.innerText.includes("活动时间线"));
 
   // 4. 用户详情加入组织
   await page.goto(BASE + "/users/" + USER, { waitUntil: "networkidle" });
@@ -259,6 +294,10 @@ const checks = {
   userCreatedAndEdited: out.userCreatedAndEdited === true,
   teamCreatedAndEdited: out.teamCreatedAndEdited === true,
   projectCreated: out.projectCreated === true,
+  agentCreatedEdited: out.agentCreatedEdited === true,
+  agentKillSwitch: out.agentKillSwitch === true,
+  agentDisabledEnabled: out.agentDisabledEnabled === true,
+  agentDetail: out.agentDetail === true,
   orgMemberAdded: out.orgMemberAdded === true,
   teamMemberAdded: out.teamMemberAdded === true,
   authLinked: out.authLinked === true,

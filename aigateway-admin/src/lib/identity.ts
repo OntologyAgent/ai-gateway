@@ -55,6 +55,16 @@ export type IdentityTeam = {
   key_count: number;
 };
 
+export type IdentityAgent = {
+  id: string;
+  tenant_id: string;
+  name?: string | null;
+  enabled: boolean;
+  kill_switch: boolean;
+  key_count: number;
+  enabled_key_count: number;
+};
+
 export type IdentityProject = {
   id: string;
   tenant_id: string;
@@ -66,6 +76,13 @@ export type IdentityProject = {
   description?: string | null;
   enabled: boolean;
   key_count: number;
+};
+
+export type AgentDetailPayload = {
+  sampled_at: string;
+  agent: IdentityAgent;
+  keys: IdentityKey[];
+  timeline: TimelineEvent[];
 };
 
 export type TimelineEvent = {
@@ -146,6 +163,7 @@ export function identityQueryString(params: Record<string, string | null | undef
 export type UserFilter = { org?: string; team?: string; status?: string; q?: string };
 export type TeamFilter = { org?: string; q?: string };
 export type ProjectFilter = { team?: string; q?: string };
+export type AgentFilter = { q?: string };
 
 export async function fetchUsers(filter: UserFilter = {}) {
   return getJson<{ sampled_at: string; users: IdentityUser[] }>(
@@ -155,6 +173,16 @@ export async function fetchUsers(filter: UserFilter = {}) {
 
 export async function fetchUserDetail(id: string) {
   return getJson<UserDetailPayload>("/api/users/" + encodeURIComponent(id));
+}
+
+export async function fetchAgents(filter: AgentFilter = {}) {
+  return getJson<{ sampled_at: string; agents: IdentityAgent[] }>(
+    "/api/agents" + identityQueryString({ q: filter.q }),
+  );
+}
+
+export async function fetchAgentDetail(id: string) {
+  return getJson<AgentDetailPayload>("/api/agents/" + encodeURIComponent(id));
 }
 
 export async function fetchTeams(filter: TeamFilter = {}) {
@@ -213,6 +241,15 @@ export function timelineSourceText(source: string | null | undefined): string {
 
 export function userDisplayName(user: Pick<IdentityUser, "id" | "display_name" | "login_name">): string {
   return user.display_name || user.login_name || user.id;
+}
+
+export function agentDisplayName(agent: Pick<IdentityAgent, "id" | "name">): string {
+  return agent.name || agent.id;
+}
+
+export function agentStatusText(agent: Pick<IdentityAgent, "enabled" | "kill_switch">): string {
+  if (agent.kill_switch) return "已隔离";
+  return agent.enabled ? "启用中" : "已停用";
 }
 
 /** 时间线按 ts 倒序；没有时间的排最后（保持原相对顺序）。 */

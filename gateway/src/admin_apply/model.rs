@@ -133,10 +133,18 @@ pub(super) const TEAM_MEMBER_UPSERT_SQL: &str = "INSERT INTO team_memberships (t
 pub(super) const TEAM_MEMBER_REMOVE_SQL: &str =
     "DELETE FROM team_memberships WHERE team_id = ?1 AND user_id = ?2";
 
-/// Agent（keys v7 `agents`）：密钥新归属校验用。
+/// Agent（keys v7 `agents`）：密钥新归属校验用（老库可能缺 name 列，签发不依赖它）。
 pub(super) const AGENT_COLUMNS: [&str; 4] = ["id", "tenant_id", "enabled", "kill_switch"];
 pub(super) const AGENT_SELECT_SQL: &str =
     "SELECT tenant_id, enabled, kill_switch FROM agents WHERE id = ?1";
+/// Agent 管理（M16.16）：完整表形状（含展示名 name）。
+pub(super) const AGENT_MANAGE_COLUMNS: [&str; 5] =
+    ["id", "tenant_id", "name", "enabled", "kill_switch"];
+pub(super) const AGENT_RECORD_SELECT_SQL: &str =
+    "SELECT id, tenant_id, name, enabled, kill_switch FROM agents WHERE id = ?1";
+pub(super) const AGENT_UPSERT_SQL: &str = "INSERT INTO agents (id, tenant_id, name, enabled, kill_switch) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET name=excluded.name, enabled=excluded.enabled, kill_switch=excluded.kill_switch WHERE agents.tenant_id = excluded.tenant_id";
+pub(super) const AGENT_DISABLE_SQL: &str = "UPDATE agents SET enabled = 0 WHERE id = ?1";
+pub(super) const AGENT_ENABLE_SQL: &str = "UPDATE agents SET enabled = 1 WHERE id = ?1";
 
 /// 项目（keys v7 `projects`）：新建必填 `team_id`。
 pub(super) const PROJECT_COLUMNS: [&str; 7] = [
@@ -442,6 +450,23 @@ pub(super) enum Op {
     },
     #[serde(rename = "project.disable")]
     ProjectDisable { id: String },
+    /// 新建或修改 Agent（keys v7 agents，M16.16）。撞上已有编号按修改处理：可改名称、启用与隔离开关；
+    /// 租户建好后不可修改。agent.kill_switch 为 true 时即使密钥本身有效也拒绝认证。
+    #[serde(rename = "agent.upsert")]
+    AgentUpsert {
+        id: String,
+        tenant_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default = "default_true")]
+        enabled: bool,
+        #[serde(default)]
+        kill_switch: bool,
+    },
+    #[serde(rename = "agent.disable")]
+    AgentDisable { id: String },
+    #[serde(rename = "agent.enable")]
+    AgentEnable { id: String },
     /// 新建或修改归属字典条目（M1.4）：kind ∈ application / tool（项目已迁到 projects 表，不再走字典）。
     /// 撞上已有条目按修改处理，只改展示名与启用状态；租户建好后不可改。
     #[serde(rename = "dictionary.upsert")]
@@ -757,6 +782,17 @@ pub(super) struct AgentRow {
     pub(super) kill_switch: bool,
 }
 
+/// Agent 管理报告里的完整行（M16.16）：带展示名，用于改前改后差异。
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct AgentRecord {
+    pub(super) id: String,
+    pub(super) tenant_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) name: Option<String>,
+    pub(super) enabled: bool,
+    pub(super) kill_switch: bool,
+}
+
 /// 密钥行在报告里的样子：非机密视图，**没有哈希**。
 #[derive(Debug, Serialize, Clone)]
 pub(super) struct KeyRow {
@@ -944,6 +980,9 @@ pub(super) fn is_principal_op(op: &Op) -> bool {
             | Op::TeamMemberRemove { .. }
             | Op::ProjectUpsert { .. }
             | Op::ProjectDisable { .. }
+            | Op::AgentUpsert { .. }
+            | Op::AgentDisable { .. }
+            | Op::AgentEnable { .. }
             | Op::DictionaryUpsert { .. }
             | Op::DictionaryDisable { .. }
     )

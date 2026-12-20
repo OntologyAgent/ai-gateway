@@ -139,6 +139,7 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
             ("c-user", "2026-12-19T13:00:00Z", [{"op": "user.upsert", "id": "u1"}], "建用户"),
             ("c-other", "2026-12-19T14:00:00Z", [{"op": "team.upsert", "id": "other"}], "别的"),
             ("c-org", "2026-12-19T09:00:00Z", [{"op": "org.upsert", "id": "o1"}], "建组织"),
+            ("c-agent", "2026-12-19T15:00:00Z", [{"op": "agent.upsert", "id": "a1"}], "建 Agent"),
         ]
         for change_id, ts, items, reason in changes:
             conn.execute(
@@ -183,6 +184,41 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
         for patcher in reversed(self.patches):
             patcher.stop()
         self.tmp.cleanup()
+
+    async def test_agents_list_and_detail(self):
+        response = await self.client.get("/api/agents")
+        self.assertEqual(response.status_code, 200, response.text)
+        agents = {row["id"]: row for row in response.json()["agents"]}
+        self.assertEqual(set(agents), {"a1"})
+        self.assertEqual(agents["a1"]["name"], "Agent 1")
+        self.assertTrue(agents["a1"]["enabled"])
+        self.assertFalse(agents["a1"]["kill_switch"])
+        self.assertEqual(agents["a1"]["key_count"], 1)
+        self.assertEqual(agents["a1"]["enabled_key_count"], 1)
+        filtered = await self.client.get("/api/agents?q=nope")
+        self.assertEqual(filtered.json()["agents"], [])
+
+        detail = await self.client.get("/api/agents/a1")
+        self.assertEqual(detail.status_code, 200, detail.text)
+        body = detail.json()
+        self.assertEqual(body["agent"]["id"], "a1")
+        self.assertEqual({k["id"] for k in body["keys"]}, {"k6"})
+        self.assertIn(
+            "c-agent",
+            {item.get("change_id") for item in body["timeline"] if item["source"] == "change"},
+        )
+        self.assertEqual((await self.client.get("/api/agents/nope")).status_code, 404)
+
+        scoped = {"unrestricted": False, "org_id": "o1", "projects": None, "role": "org_admin"}
+        with mock.patch.object(main.bindings_module, "scope_for_ctx", return_value=scoped):
+            scoped_list = await self.client.get("/api/agents")
+            self.assertEqual(scoped_list.status_code, 200)
+            self.assertEqual(scoped_list.json()["agents"], [])
+            self.assertEqual((await self.client.get("/api/agents/a1")).status_code, 404)
+        with mock.patch.object(main, "KEYS_DB", str(self.old)):
+            old_resp = await self.client.get("/api/agents")
+            self.assertEqual(old_resp.status_code, 503)
+            self.assertEqual(old_resp.json()["error"], "identity_model_not_ready")
 
     async def test_users_list_and_detail(self):
         response = await self.client.get("/api/users")
@@ -444,7 +480,7 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_old_or_missing_keys_db_fails_closed(self):
         with mock.patch.object(main, "KEYS_DB", str(self.old)):
-            for path in ("/api/users", "/api/teams", "/api/projects"):
+            for path in ("/api/users", "/api/teams", "/api/projects", "/api/agents"):
                 response = await self.client.get(path)
                 self.assertEqual(response.status_code, 503, path)
                 body = response.json()

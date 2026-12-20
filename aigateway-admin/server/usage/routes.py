@@ -1140,6 +1140,111 @@ async def team_detail(request: Request, team_id: str) -> JSONResponse:
     )
 
 
+@router.get("/api/agents")
+async def agents(request: Request, q: str | None = None) -> JSONResponse:
+    """Agent 列表（只读身份库 keys v7 agents + 名下密钥计数）。
+
+    Agent 是租户级实体，没有组织归属列；只有不受组织范围限制的角色能看到列表。
+    """
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    if (resp := _keys_store_guard(main)) is not None:
+        return resp
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    if not scope.get("unrestricted"):
+        return JSONResponse({"sampled_at": main._now_iso(), "agents": []})
+    try:
+        conn = _connect_keys(main)
+        try:
+            if (resp := _identity_model_ready(main, conn)) is not None:
+                return resp
+            rows = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT id, tenant_id, name, enabled, kill_switch FROM agents ORDER BY id"
+                ).fetchall()
+            ]
+            key_counts = {
+                row["agent_id"]: (int(row["n"] or 0), int(row["enabled_n"] or 0))
+                for row in conn.execute(
+                    "SELECT agent_id, COUNT(*) AS n, SUM(CASE WHEN enabled != 0 THEN 1 ELSE 0 END) AS enabled_n "
+                    "FROM virtual_keys WHERE agent_id IS NOT NULL GROUP BY agent_id"
+                ).fetchall()
+            }
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
+
+    needle = q.strip().lower() if q else ""
+    out = []
+    for row in rows:
+        if needle and needle not in " ".join(str(row.get(k) or "") for k in ("id", "name")).lower():
+            continue
+        row["enabled"] = bool(row["enabled"])
+        row["kill_switch"] = bool(row["kill_switch"])
+        total, enabled_total = key_counts.get(row["id"], (0, 0))
+        row["key_count"] = total
+        row["enabled_key_count"] = enabled_total
+        out.append(row)
+    return JSONResponse({"sampled_at": main._now_iso(), "agents": out})
+
+
+@router.get("/api/agents/{agent_id}")
+async def agent_detail(request: Request, agent_id: str) -> JSONResponse:
+    """Agent 详情：基础信息、名下密钥（脱敏）与活动时间线。"""
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    if (resp := _keys_store_guard(main)) is not None:
+        return resp
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    if not scope.get("unrestricted"):
+        return JSONResponse({"error": "agent_not_found"}, status_code=404)
+    try:
+        conn = _connect_keys(main)
+        try:
+            if (resp := _identity_model_ready(main, conn)) is not None:
+                return resp
+            row = conn.execute(
+                "SELECT id, tenant_id, name, enabled, kill_switch FROM agents WHERE id = ?",
+                (agent_id,),
+            ).fetchone()
+            if row is None:
+                return JSONResponse({"error": "agent_not_found"}, status_code=404)
+            agent = dict(row)
+            keys = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT id, COALESCE(user_id, agent_id, team_id, '') AS subject_id, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account FROM virtual_keys WHERE agent_id = ? ORDER BY id",
+                    (agent_id,),
+                ).fetchall()
+            ]
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
+
+    agent["enabled"] = bool(agent["enabled"])
+    agent["kill_switch"] = bool(agent["kill_switch"])
+    for key in keys:
+        key["enabled"] = bool(key["enabled"])
+        key["is_service_account"] = bool(key["is_service_account"])
+    return JSONResponse(
+        {
+            "sampled_at": main._now_iso(),
+            "agent": agent,
+            "keys": keys,
+            "timeline": _identity_timeline(
+                main, ctx, [agent_id], usage_column="agent_id"
+            ),
+        }
+    )
+
+
 @router.get("/api/projects")
 async def projects(request: Request, team: str | None = None, q: str | None = None) -> JSONResponse:
     """项目列表（只读身份库 keys v7 projects，带所属团队名与密钥计数）。"""

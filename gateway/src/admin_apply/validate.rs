@@ -489,6 +489,32 @@ pub(super) fn validate_team(op: &Op) -> Vec<String> {
     errors
 }
 
+/// Agent（keys v7）：编号/租户/展示名。
+pub(super) fn validate_agent(op: &Op) -> Vec<String> {
+    let mut errors = Vec::new();
+    let Op::AgentUpsert {
+        id,
+        tenant_id,
+        name,
+        ..
+    } = op
+    else {
+        return errors;
+    };
+    if !valid_id(id) {
+        errors.push(format!("Agent id 非法（只允许小写字母、数字、- _）：{id}"));
+    }
+    if !valid_tenant_id(tenant_id) {
+        errors.push(format!(
+            "tenant_id 非法（非空、不超过 64 字节、不含空白字符）：{tenant_id}"
+        ));
+    }
+    if let Some(error) = display_name_error(name.as_deref(), "Agent 名称") {
+        errors.push(error);
+    }
+    errors
+}
+
 /// 团队成员关系（keys v7）：两边编号与角色枚举。
 pub(super) fn validate_team_member(op: &Op) -> Vec<String> {
     let mut errors = Vec::new();
@@ -1033,6 +1059,7 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
     errors.extend(validate_team(op));
     errors.extend(validate_team_member(op));
     errors.extend(validate_project(op));
+    errors.extend(validate_agent(op));
     errors.extend(validate_dictionary(op));
     errors.extend(validate_key(op));
     errors.extend(validate_setting(op, display.settings));
@@ -1116,6 +1143,15 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
             "身份库缺少项目表或列不全（需要 projects：id / tenant_id / team_id / project_alias / name / description / enabled），先运行 admin migrate --keys <path> 补齐".into(),
         );
     }
+    if matches!(
+        op,
+        Op::AgentUpsert { .. } | Op::AgentDisable { .. } | Op::AgentEnable { .. }
+    ) && !display.agent_manage
+    {
+        errors.push(
+            "身份库缺少 Agent 表或列不全（需要 agents：id / tenant_id / name / enabled / kill_switch），先运行 admin migrate --keys <path> 补齐".into(),
+        );
+    }
     if let Op::OrgUpsert {
         cost_center: Some(_),
         ..
@@ -1136,6 +1172,8 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
         | Op::TeamDisable { id }
         | Op::TeamEnable { id }
         | Op::ProjectDisable { id }
+        | Op::AgentDisable { id }
+        | Op::AgentEnable { id }
         | Op::KeyRevoke { id } => {
             if !valid_id(id) {
                 errors.push(format!("id 非法：{id}"));
@@ -1291,6 +1329,8 @@ pub(super) struct DisplayColumns {
     pub(super) projects: bool,
     /// 身份库有没有 keys v7 的 agents 表（且核心列齐）。
     pub(super) agents: bool,
+    /// 身份库的 agents 表是否带展示名（Agent 管理用；老库缺 name 不拦密钥签发）。
+    pub(super) agent_manage: bool,
     /// 身份库的 virtual_keys 上签发用得到的可选列。
     pub(super) key: KeyColumns,
     /// 登记库有没有 settings 表（M5.2/M5.3 统计时区）。老库缺它不影响读，只拦 setting.upsert。
@@ -1383,6 +1423,7 @@ impl DisplayColumns {
                 .await,
             projects: Self::has_all(pool, "projects", &PROJECT_COLUMNS).await,
             agents: Self::has_all(pool, "agents", &AGENT_COLUMNS).await,
+            agent_manage: Self::has_all(pool, "agents", &AGENT_MANAGE_COLUMNS).await,
             key: Self::detect_key_columns(pool).await,
             ..Self::default()
         }

@@ -8,6 +8,8 @@ import { Keys } from "@/pages/Keys";
 import { Organizations } from "@/pages/Organizations";
 import { OrganizationDetail } from "@/pages/OrganizationDetail";
 import { Users } from "@/pages/Users";
+import { Agents } from "@/pages/Agents";
+import { AgentDetail } from "@/pages/AgentDetail";
 import { UserDetail } from "@/pages/UserDetail";
 import { Teams } from "@/pages/Teams";
 import { TeamDetail } from "@/pages/TeamDetail";
@@ -102,6 +104,8 @@ export default function App() {
         <Route path="organizations/:id" element={<RequireAction action="identity.read"><OrganizationDetail /></RequireAction>} />
         <Route path="users" element={<RequireAction action="user.read"><Users /></RequireAction>} />
         <Route path="users/:id" element={<RequireAction action="user.read"><UserDetail /></RequireAction>} />
+        <Route path="agents" element={<RequireAction action="identity.read"><Agents /></RequireAction>} />
+        <Route path="agents/:id" element={<RequireAction action="identity.read"><AgentDetail /></RequireAction>} />
         <Route path="teams" element={<RequireAction action="team.read"><Teams /></RequireAction>} />
         <Route path="teams/:id" element={<RequireAction action="team.read"><TeamDetail /></RequireAction>} />
         <Route path="projects" element={<RequireAction action="project.read"><Projects /></RequireAction>} />

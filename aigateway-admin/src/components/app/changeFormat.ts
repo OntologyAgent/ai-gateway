@@ -107,6 +107,7 @@ export const fieldLabels: Record<string, string> = {
   limit_mode: "软限 / 硬限",
   overage_action: "超额行为",
   allowed_models: "可用模型",
+  kill_switch: "隔离状态",
   contact_name: "联系人",
   contact_email: "联系人邮箱",
   key: "设置项",
@@ -123,6 +124,21 @@ export const opLabels: Record<string, { label: string; verb: string }> = {
   "provider.upsert": { label: "接入方", verb: "" },
   "provider.disable": { label: "接入方", verb: "停用" },
   "provider.set_secret": { label: "换密钥", verb: "" },
+  "agent.upsert": { label: "Agent", verb: "" },
+  "agent.disable": { label: "Agent", verb: "停用" },
+  "agent.enable": { label: "Agent", verb: "启用" },
+  "user.upsert": { label: "用户", verb: "" },
+  "user.disable": { label: "用户", verb: "停用" },
+  "user.enable": { label: "用户", verb: "启用" },
+  "team.upsert": { label: "团队", verb: "" },
+  "team.disable": { label: "团队", verb: "停用" },
+  "team.enable": { label: "团队", verb: "启用" },
+  "project.upsert": { label: "项目", verb: "" },
+  "project.disable": { label: "项目", verb: "停用" },
+  "org.member.upsert": { label: "组织成员", verb: "" },
+  "org.member.remove": { label: "组织成员", verb: "移除" },
+  "team.member.upsert": { label: "团队成员", verb: "" },
+  "team.member.remove": { label: "团队成员", verb: "移除" },
   "org.upsert": { label: "组织", verb: "" },
   "org.disable": { label: "组织", verb: "停用" },
   "subject.upsert": { label: "主体", verb: "" },
@@ -221,6 +237,7 @@ function show(field: string, value: unknown): string {
   if (value === null || value === undefined || value === "") return "—";
   if (typeof value === "boolean") {
     if (field === "published") return value ? "已发布" : "未发布";
+    if (field === "kill_switch") return value ? "已隔离" : "正常";
     return value ? "启用" : "停用";
   }
   if (typeof value === "string" && FIELD_VALUE_LABELS[field]?.[value]) return FIELD_VALUE_LABELS[field][value];

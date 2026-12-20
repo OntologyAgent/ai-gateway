@@ -284,6 +284,8 @@ pub struct CallRecord {
     pub endpoint_id: Option<String>,
     pub usage: TokenUsage,
     pub attribution_discards: AttributionDiscards,
+    /// 请求头 `x-ai-gateway-customer-id` 带来的客户维度（合法非空才有值）。
+    pub customer_id: Option<String>,
 }
 
 /// `finish` 的结果：要么一条事件，要么一个「为什么不落」的原因。
@@ -315,6 +317,7 @@ impl CallRecord {
             endpoint_id: None,
             usage: TokenUsage::default(),
             attribution_discards,
+            customer_id: None,
         }
     }
 
@@ -341,7 +344,7 @@ impl CallRecord {
             user_id: self.resolved.user_id.clone(),
             team_id: self.resolved.team_id.clone(),
             agent_id: self.resolved.agent_id.clone(),
-            customer_id: None,
+            customer_id: self.customer_id,
             attributions: self.attributions,
             provider: if self.served {
                 self.upstream_host.clone()

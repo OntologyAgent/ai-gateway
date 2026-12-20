@@ -42,7 +42,7 @@ def _redact(value):
 
 def _touches_keys_store(doc: dict) -> bool:
     """这份变更文档里有没有身份库的操作（org.* / subject.* / dictionary.* / key.*）。ops 来自请求体，逐项确认是对象再看。"""
-    prefixes = ("org.", "subject.", "dictionary.", "key.", "user.", "team.", "project.", "agent.")
+    prefixes = ("org.", "subject.", "dictionary.", "key.", "user.", "team.", "project.", "agent.", "customer.")
     return any(str(op.get("op", "")).startswith(prefixes) for op in doc.get("ops", []) if isinstance(op, dict))
 
 

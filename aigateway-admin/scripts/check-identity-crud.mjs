@@ -26,6 +26,7 @@ const PROJECT = "crud-project";
 const PROJECT_NAME = "交互回归项目";
 const ORG = "org-int";
 const AGENT = "crud-agent";
+const CUSTOMER = "crud-customer";
 const sql = (statement) => execFileSync("sqlite3", [KEYS_DB, statement]).toString();
 const cleanup = () => {
   sql(
@@ -35,7 +36,8 @@ const cleanup = () => {
       "DELETE FROM projects WHERE id='" + PROJECT + "';" +
       "DELETE FROM teams WHERE id='" + TEAM + "';" +
       "DELETE FROM users WHERE id='" + USER + "';" +
-      "DELETE FROM agents WHERE id='" + AGENT + "';"
+      "DELETE FROM agents WHERE id='" + AGENT + "';" +
+      "DELETE FROM customers WHERE id='" + CUSTOMER + "';"
   );
   try {
     execFileSync("sqlite3", [ADMIN_DB,
@@ -210,6 +212,25 @@ try {
   await page.getByRole("button", { name: "取消", exact: true }).click();
   await page.waitForTimeout(300);
 
+  // 3d. 客户管理页：新建、编辑与详情页
+  await page.goto(BASE + "/customers", { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "新建客户" }).click();
+  await page.locator("#customer-form-id").fill(CUSTOMER);
+  await page.locator("#customer-form-name").fill("交互回归客户");
+  await page.locator("#customer-form-alias").fill("crud-alias");
+  await page.getByRole("button", { name: "预览变更" }).click();
+  await confirm();
+  await page.getByText("交互回归客户").first().waitFor({ timeout: 15000 });
+  await page.locator("tr", { hasText: CUSTOMER }).getByRole("button", { name: "编辑" }).click();
+  await page.locator("#customer-form-alias").fill("crud-alias-2");
+  await page.getByRole("button", { name: "预览变更" }).click();
+  await confirm();
+  const custRow = ((await getJson("/api/customers")).body.customers ?? []).find((c) => c.id === CUSTOMER);
+  out.customerCreatedEdited = custRow?.name === "交互回归客户" && custRow?.alias === "crud-alias-2";
+  await page.goto(BASE + "/customers/" + CUSTOMER, { waitUntil: "networkidle" });
+  await page.getByText("活动时间线").first().waitFor({ timeout: 15000 });
+  out.customerDetail = await page.evaluate(() => document.body.innerText.includes("crud-alias-2"));
+
   // 4. 用户详情加入组织
   await page.goto(BASE + "/users/" + USER, { waitUntil: "networkidle" });
   await page.getByRole("button", { name: "加入组织" }).click();
@@ -352,6 +373,8 @@ const checks = {
   teamCreatedAndEdited: out.teamCreatedAndEdited === true,
   projectCreated: out.projectCreated === true,
   agentCreatedEdited: out.agentCreatedEdited === true,
+  customerCreatedEdited: out.customerCreatedEdited === true,
+  customerDetail: out.customerDetail === true,
   agentKillSwitch: out.agentKillSwitch === true,
   agentDisabledEnabled: out.agentDisabledEnabled === true,
   agentDetail: out.agentDetail === true,

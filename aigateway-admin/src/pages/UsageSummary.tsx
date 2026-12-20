@@ -24,6 +24,10 @@ const GROUPS: { value: UsageDimension; label: string }[] = [
   { value: "project", label: "项目" },
   { value: "application", label: "应用" },
   { value: "key", label: "密钥" },
+  { value: "user", label: "用户" },
+  { value: "team", label: "团队" },
+  { value: "agent", label: "Agent" },
+  { value: "customer", label: "客户" },
   { value: "model", label: "模型" },
   { value: "provider", label: "服务商" },
 ];

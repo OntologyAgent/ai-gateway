@@ -355,6 +355,26 @@ where
     }))
 }
 
+/// 读一条客户行（M16.17）。
+pub(super) async fn existing_customer_record<'a, E>(
+    executor: E,
+    id: &str,
+) -> Result<Option<CustomerRecord>, sqlx::Error>
+where
+    E: sqlx::Executor<'a, Database = sqlx::Sqlite>,
+{
+    let row = sqlx::query(CUSTOMER_SELECT_SQL)
+        .bind(id)
+        .fetch_optional(executor)
+        .await?;
+    Ok(row.map(|r| CustomerRecord {
+        id: r.get("id"),
+        tenant_id: r.get("tenant_id"),
+        name: text_column(&r, "name"),
+        alias: text_column(&r, "alias"),
+    }))
+}
+
 /// 读一条 Agent 完整行（M16.16，含展示名）。
 pub(super) async fn existing_agent_record<'a, E>(
     executor: E,

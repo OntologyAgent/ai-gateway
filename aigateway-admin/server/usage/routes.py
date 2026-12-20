@@ -1245,6 +1245,101 @@ async def agent_detail(request: Request, agent_id: str) -> JSONResponse:
     )
 
 
+_CUSTOMER_COLUMNS = ("id", "tenant_id", "name", "alias", "budget_id", "spend_micros")
+
+
+def _customers_guard(main, conn) -> list[str]:
+    present = set(main._optional_columns(conn, "customers", _CUSTOMER_COLUMNS))
+    return [column for column in _CUSTOMER_COLUMNS if column not in present]
+
+
+@router.get("/api/customers")
+async def customers(request: Request, q: str | None = None) -> JSONResponse:
+    """客户列表（只读身份库 keys v7 customers）；客户是租户级目录，受限组织角色不可见。"""
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    if (resp := _keys_store_guard(main)) is not None:
+        return resp
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    if not scope.get("unrestricted"):
+        return JSONResponse({"sampled_at": main._now_iso(), "customers": []})
+    try:
+        conn = _connect_keys(main)
+        try:
+            missing = _customers_guard(main, conn)
+            if missing:
+                return JSONResponse(
+                    {"error": "customers_not_ready", "detail": "身份库缺少客户表或列不全：先运行 admin migrate --keys <path>"},
+                    status_code=503,
+                )
+            rows = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT id, tenant_id, name, alias, budget_id, spend_micros FROM customers ORDER BY id"
+                ).fetchall()
+            ]
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
+
+    needle = q.strip().lower() if q else ""
+    out = []
+    for row in rows:
+        if needle and needle not in " ".join(str(row.get(k) or "") for k in ("id", "name", "alias")).lower():
+            continue
+        row["spend_micros"] = int(row.get("spend_micros") or 0)
+        out.append(row)
+    return JSONResponse({"sampled_at": main._now_iso(), "customers": out})
+
+
+@router.get("/api/customers/{customer_id}")
+async def customer_detail(request: Request, customer_id: str) -> JSONResponse:
+    """客户详情：基础信息（含花费与预算编号）与活动时间线。"""
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    if (resp := _keys_store_guard(main)) is not None:
+        return resp
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    if not scope.get("unrestricted"):
+        return JSONResponse({"error": "customer_not_found"}, status_code=404)
+    try:
+        conn = _connect_keys(main)
+        try:
+            missing = _customers_guard(main, conn)
+            if missing:
+                return JSONResponse(
+                    {"error": "customers_not_ready", "detail": "身份库缺少客户表或列不全：先运行 admin migrate --keys <path>"},
+                    status_code=503,
+                )
+            row = conn.execute(
+                "SELECT id, tenant_id, name, alias, budget_id, spend_micros FROM customers WHERE id = ?",
+                (customer_id,),
+            ).fetchone()
+            if row is None:
+                return JSONResponse({"error": "customer_not_found"}, status_code=404)
+            customer = dict(row)
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
+
+    customer["spend_micros"] = int(customer.get("spend_micros") or 0)
+    return JSONResponse(
+        {
+            "sampled_at": main._now_iso(),
+            "customer": customer,
+            "timeline": _identity_timeline(
+                main, ctx, [customer_id], usage_column="customer_id"
+            ),
+        }
+    )
+
+
 @router.get("/api/projects")
 async def projects(request: Request, team: str | None = None, q: str | None = None) -> JSONResponse:
     """项目列表（只读身份库 keys v7 projects，带所属团队名与密钥计数）。"""

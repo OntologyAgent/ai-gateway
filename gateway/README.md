@@ -22,8 +22,8 @@
 
 - 接受 `Authorization: Bearer` 与 `x-api-key`，同时提供时 Bearer 优先
 - 常量时间比对静态 token（`GATEWAY_TOKEN`，必填）
-- 解析虚拟 key 到 tenant / subject / organization（`GATEWAY_KEYS_STORE`，默认不启用）
-- 支持三个可选归属：项目、应用、工具
+- 解析虚拟 key 到 tenant / 用户 / 团队 / 项目 / Agent / 组织，逐层失败关闭校验（`GATEWAY_KEYS_STORE`，默认不启用；身份库 keys v13 新模型）
+- 支持三个可选默认归属：项目、应用、工具；封禁密钥返回 `key_blocked`
 - 未支持 Redis 存储（接缝在，选中即启动失败）
 
 ### 三协议与转换
@@ -52,9 +52,9 @@
 
 ### 模型可见性与配额（V1.2）
 
-- 模型可见性（M3.3 / M4.7）：登记库 `model_groups` / `model_group_visibility` 控制模型组是否对外发布及可见组织，身份库 `virtual_keys.allowed_models` 控制密钥可用模型；不可见按模型不存在处理（404）
+- 模型可见性（M3.3 / M4.7）：登记库 `model_groups` / `model_group_visibility` 控制模型组是否对外发布及可见组织，身份库组织 / 团队 / 项目三级 `models` 名单与 `virtual_keys.allowed_models` 叠加控制可用模型（空或缺省不限、`*` 放行）；不可见按模型不存在处理（404）
 - 模型列表 `GET /v1/models`（V1.2.1）：按密钥可见模型列出当前快照已加载的模型组（组织发布矩阵 × `allowed_models`，不暴露未发布、无接入点或停用接入点的组）；带 `anthropic-version` 请求头返回 Anthropic 形状，否则返回 OpenAI 形状，401 错误信封同步切换；单上游模式返回空列表；列表请求不产出用量事件，只写一条请求观测
-- 配额与限流（M4.5 / M6）：登记库 `quota_policies` 支持组织 / 项目 / 密钥三级、`day` / `month` / `total` 周期、金额（micros）/ 令牌数 / 请求数 / 并发上限与 `rpm` / `tpm`
+- 配额与限流（M4.5 / M6）：登记库 `quota_policies` 支持组织 / 团队 / 团队成员 / 项目 / 用户 / 密钥 / Agent 作用域、`day` / `month` / `total` 周期、金额（micros）/ 令牌数 / 请求数 / 并发上限与 `rpm` / `tpm`，请求时逐层同时检查
 - 软限（`limit_mode=soft`，默认）只计数不拦截；硬限且 `overage_action=reject` 才返回 429 `rate_limit_error`（`rate_limited` / `quota_exceeded`）；判定异常一律放行（fail-open）
 - 配额计数在进程内近似统计（令牌数在请求收尾回填）；管理面可通过 `POST /admin/quota-spend` 同步金额消耗，`GET /admin/quota-usage` 查询当前计数
 - 选路预演 `POST /admin/route-preview`：输入模型名与归属返回命中接入点与理由，不发真实请求
@@ -83,7 +83,7 @@
 
 - 计费、结算与发票（配额只记用量与限额，不算 cost_usd）
 - 内容安全、降级到便宜模型（只预留决策位）
-- 管理面 UI、模型列表接口、`count_tokens`
+- 管理面 UI、`count_tokens`
 - 场景判定、多副本状态共享（配额计数在进程内，重启清零）
 
 ## 配置

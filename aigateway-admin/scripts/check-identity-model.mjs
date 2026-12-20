@@ -66,7 +66,7 @@ runSql(
 const browser = await chromium.launch({ channel: "chrome" });
 const out = {};
 try {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await page.goto(BASE + "/", { waitUntil: "networkidle" });
   await loginAdmin(page, { waitMs: 1200 });
   const getJson = (url) => page.evaluate((u) => fetch(u).then((r) => r.json()), url);
@@ -81,7 +81,7 @@ try {
   out.projectRow = projects.projects?.find((item) => item.id === PROJ);
   out.projectDetail = await getJson("/api/projects/" + PROJ);
   out.orgDetail = await getJson("/api/organizations/" + ORG);
-  out.keysPersonal = await getJson("/api/keys?type=personal&user=" + USER);
+  out.keysPersonal = await getJson("/api/keys?type=team_member&user=" + USER);
   out.keysSa = await getJson("/api/keys?service_account=true&team=" + TEAM);
 
   await page.goto(BASE + "/users", { waitUntil: "networkidle" });
@@ -99,6 +99,7 @@ try {
   await page.getByRole("heading", { name: "团队管理" }).waitFor({ timeout: 15000 });
   await page.getByRole("link", { name: TEAM_NAME }).first().click();
   await page.waitForURL("**/teams/" + TEAM, { timeout: 15000 });
+  await page.getByText(USER_NAME).first().waitFor({ timeout: 15000 });
   out.teamPage = {
     members: await page.getByText(USER_NAME).count(),
     projects: await page.getByRole("link", { name: PROJ_NAME }).count(),
@@ -109,6 +110,7 @@ try {
   await page.getByRole("heading", { name: "项目管理" }).waitFor({ timeout: 15000 });
   await page.getByRole("link", { name: PROJ_NAME }).first().click();
   await page.waitForURL("**/projects/" + PROJ, { timeout: 15000 });
+  await page.getByText(KEY).first().waitFor({ timeout: 15000 });
   out.projectPage = {
     teamLink: await page.getByRole("link", { name: TEAM_NAME }).count(),
     keys: await page.getByText(KEY).count(),
@@ -119,6 +121,7 @@ try {
   await page.getByRole("heading", { name: "组织管理" }).waitFor({ timeout: 15000 });
   await page.getByRole("link", { name: ORG_NAME }).first().click();
   await page.waitForURL("**/organizations/" + ORG, { timeout: 15000 });
+  await page.getByText(USER_NAME).first().waitFor({ timeout: 15000 });
   out.orgPage = {
     members: await page.getByText(USER_NAME).count(),
     teams: await page.getByRole("link", { name: TEAM_NAME }).count(),

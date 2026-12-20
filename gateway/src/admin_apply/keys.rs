@@ -220,7 +220,16 @@ impl KeyDraft {
             out.push((KEY_TEAM_COLUMN, self.team_id.clone()));
         }
         if key.owner_project {
-            out.push((KEY_OWNER_PROJECT_COLUMN, self.project_id.clone()));
+            // 旧主体接口的项目只是默认归属（字典标签），不写成新模型的项目所有权；
+            // 新模型的项目所有权必须与 team_id 同团队，否则旧形态密钥会被判 project_team_mismatch。
+            out.push((
+                KEY_OWNER_PROJECT_COLUMN,
+                if self.compat_subject {
+                    None
+                } else {
+                    self.project_id.clone()
+                },
+            ));
         }
         if key.agent {
             out.push((KEY_AGENT_COLUMN, self.agent_id.clone()));

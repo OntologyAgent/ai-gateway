@@ -148,6 +148,7 @@ export function Keys() {
         >
           <option value="">全部类型</option>
           <option value="personal">个人</option>
+          <option value="team_member">团队成员</option>
           <option value="team">团队</option>
           <option value="service_account">服务账号</option>
           <option value="agent">Agent</option>
@@ -208,7 +209,6 @@ export function Keys() {
               <TableHeader>
                 <TableRow className="border-border hover:bg-transparent">
                   <TableHead className="h-10 px-3">Key</TableHead>
-                  <TableHead className="w-[80px]">类型</TableHead>
                   <TableHead>归属</TableHead>
                   <TableHead className="w-[84px]">状态</TableHead>
                   <TableHead className="w-[132px]">近况</TableHead>
@@ -252,10 +252,8 @@ export function Keys() {
                         </div>
                       ) : null}
                     </TableCell>
-                    <TableCell className="py-3 align-top text-[length:var(--text-table)] text-muted-foreground">
-                      {keyTypeText(keyTypeOf(k))}
-                    </TableCell>
                     <TableCell className="py-3 align-top text-[length:var(--text-page-desc)] text-ink-2">
+                      <div className="mb-1 text-[length:var(--text-table)] text-faint">{keyTypeText(keyTypeOf(k))}</div>
                       {k.user_id !== undefined ? (
                         <div className="space-y-0.5">
                           {k.user_id ? (

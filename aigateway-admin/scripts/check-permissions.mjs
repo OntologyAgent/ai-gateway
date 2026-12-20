@@ -228,10 +228,13 @@ try {
 
   // ── 2. 权限矩阵接口 ───────────────────────────────────
   r = await admin.req("GET", "/api/auth/permissions");
-  assert(r.status === 200 && r.json.roles.length === 7 && r.json.actions.length === 24, "权限矩阵 7 角色 × 24 动作");
+  assert(r.status === 200 && r.json.roles.length === 7 && r.json.actions.length >= 24, "权限矩阵 7 角色 × 至少 24 动作");
   const roleMap = Object.fromEntries(r.json.roles.map((x) => [x.id, x]));
   assert(roleMap.platform_admin.label === "平台超管" && roleMap.cost_admin.label === "成本管理员" && roleMap.machine.label === "机器账号", "角色中文名");
   const acts = Object.fromEntries(r.json.actions.map((a) => [a.id, a]));
+  assert(r.json.actions.length === 30, "权限矩阵 30 动作（新增用户/团队/项目读写 6 项）");
+  assert(acts["user.read"].rules.platform_admin === "允许" && acts["user.read"].rules.org_admin === "仅绑定范围", "矩阵 user.read 规则");
+  assert(acts["team.write"].rules.org_member === "仅绑定范围" && acts["project.write"].rules.org_member === "仅绑定范围", "矩阵 team/project.write 规则");
   assert(acts["system.read"].rules.platform_admin === "允许", "矩阵 system.read/平台超管");
   assert(acts["audit.read"].rules.ops === "配置类" && acts["audit.read"].rules.cost_admin === "价格与配额类", "矩阵审计分类规则");
   assert(acts["audit.read"].rules.org_admin === "本组织相关", "矩阵组织管理员审计规则");
@@ -658,7 +661,8 @@ try {
   const permText = await rootUI.page.evaluate(() => document.body.innerText);
   assert(permText.includes("权限对照") && permText.includes("平台超管") && permText.includes("成本管理员") && permText.includes("按令牌授权") && permText.includes("永不授予"), "权限对照页内容");
   const rowCount = await rootUI.page.locator("table tbody tr").count();
-  assert(rowCount === 24, "权限矩阵渲染 24 行，实际 " + rowCount);
+  assert(rowCount === 30, "权限矩阵渲染 30 行，实际 " + rowCount);
+  assert(permText.includes("user.read") && permText.includes("team.write") && permText.includes("project.read"), "权限对照页包含新身份模型动作");
   await rootUI.page.goto(BASE + "/accounts", { waitUntil: "networkidle" });
   await rootUI.page.getByText("新建账号").waitFor({ timeout: 15000 });
   const accText = await rootUI.page.evaluate(() => document.body.innerText);

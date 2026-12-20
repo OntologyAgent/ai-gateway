@@ -93,6 +93,13 @@ const cleanFixtures = () => {
     "DELETE FROM virtual_keys WHERE subject_id IN (" + quoted(SUBJ_IDS.concat(["u-plain"])) + ");" +
       "DELETE FROM subjects WHERE id IN (" + quoted(SUBJ_IDS) + ");" +
       "DELETE FROM organizations WHERE id IN (" + quoted(ORG_IDS) + ");" +
+      (tableExists(KEYS_DB, "teams")
+        ? "DELETE FROM team_memberships WHERE team_id IN ('team-key-model');" +
+          "DELETE FROM projects WHERE id IN ('ui-project','payment-gateway') AND team_id='team-key-model';" +
+          "DELETE FROM teams WHERE id='team-key-model';" +
+          "DELETE FROM organization_memberships WHERE user_id IN (" + quoted(SUBJ_IDS) + ");" +
+          "DELETE FROM users WHERE id IN (" + quoted(SUBJ_IDS) + ");"
+        : "") +
       (tableExists(KEYS_DB, "dictionary_entries")
         ? Object.entries(DICT_ENTRIES)
             .map(([kind, ids]) => "DELETE FROM dictionary_entries WHERE kind='" + kind + "' AND id IN (" + quoted(ids) + ");")
@@ -246,7 +253,9 @@ try {
   const findRow = (page, id) =>
     page.evaluate((id) => {
       const row = [...document.querySelectorAll("tr")].find(
-        (tr) => (tr.cells[0]?.innerText ?? "").includes(id) && tr.querySelectorAll("button").length > 0
+        (tr) =>
+          (tr.cells[0]?.innerText ?? "").split("\n").map((s) => s.trim()).includes(id) &&
+          tr.querySelectorAll("button").length > 0
       );
       if (!row) return false;
       row.scrollIntoView({ block: "center" });
@@ -257,7 +266,9 @@ try {
     await page.evaluate(
       ({ id, label }) => {
         const row = [...document.querySelectorAll("tr")].find(
-          (tr) => (tr.cells[0]?.innerText ?? "").includes(id) && tr.querySelectorAll("button").length > 0
+          (tr) =>
+            (tr.cells[0]?.innerText ?? "").split("\n").map((s) => s.trim()).includes(id) &&
+            tr.querySelectorAll("button").length > 0
         );
         [...(row?.querySelectorAll("button") ?? [])].find((b) => b.textContent?.trim() === label)?.click();
       },
@@ -297,10 +308,19 @@ try {
   );
   const subjMade = await apply(
     page,
-    [{ op: "subject.upsert", id: SUBJ, tenant_id: "t1", kind: "agent", org_id: ORG, enabled: true, name: SUBJ_NAME }],
+    [{ op: "subject.upsert", id: SUBJ, tenant_id: "t1", kind: "person", org_id: ORG, enabled: true, name: SUBJ_NAME }],
     "密钥回归：新建主体"
   );
   out.demo = { orgExit: orgMade.applied?.exit_code, subjExit: subjMade.applied?.exit_code };
+  if (tableExists(KEYS_DB, "teams")) {
+    runSql(
+      KEYS_DB,
+      "INSERT OR REPLACE INTO teams (id, tenant_id, organization_id, name, enabled) VALUES ('team-key-model', 't1', '" + ORG + "', '密钥回归团队', 1);" +
+        "INSERT OR REPLACE INTO team_memberships (team_id, user_id, role, enabled) VALUES ('team-key-model', '" + SUBJ + "', 'admin', 1);" +
+        "INSERT OR REPLACE INTO projects (id, tenant_id, team_id, name, enabled) VALUES ('ui-project', 't1', 'team-key-model', '界面项目', 1);" +
+        "INSERT OR REPLACE INTO projects (id, tenant_id, team_id, name, enabled) VALUES ('payment-gateway', 't1', 'team-key-model', '支付网关', 1);"
+    );
+  }
   await sleep(800);
 
   // ── 1. 接口签发：明文只出现一次，签完立刻能用 ──
@@ -454,7 +474,7 @@ try {
   // ── 5. 界面：签发、明文卡、吊销 ──
   await page.goto(BASE + "/keys", { waitUntil: "networkidle" });
   // 等列表里出现这次签的密钥那一行，不靠固定等待
-  await page.locator("tr", { hasText: SUBJ_NAME }).first().waitFor({ timeout: 20000 });
+  await page.locator("tr", { hasText: SUBJ }).first().waitFor({ timeout: 20000 });
   await page.waitForTimeout(300);
   out.page = {
     title: await page.getByRole("heading", { name: "虚拟 Key" }).count(),
@@ -485,15 +505,34 @@ try {
   const again = await apply(page, [{ op: "key.revoke", id: key1 }], "密钥回归：重复吊销");
   out.revoke.againExit = again.applied?.exit_code;
 
-  // 界面上签一把：主体下拉不含停用的主体；组织带出来；不填到期；明文卡出现一次，关掉就没了
+  // 界面上签一把：新身份模型按归属类型选用户/团队/项目，旧库回退主体下拉；不填到期；明文卡出现一次，关掉就没了
   await page.getByRole("button", { name: "签发 Key" }).click();
   await page.getByText("签发密钥").first().waitFor({ timeout: 10000 });
-  await page.locator("#key-subject").waitFor({ timeout: 10000 });
-  await page.locator("#key-subject").click();
-  await page.getByRole("option").first().waitFor({ timeout: 10000 });
-  const options = await page.getByRole("option").allInnerTexts();
-  await page.getByRole("option", { name: new RegExp(SUBJ_NAME) }).click();
-  await page.locator("#key-project").fill("ui-project");
+  await page.locator("#key-grant-type, #key-subject").first().waitFor({ timeout: 10000 });
+  const isNewForm = (await page.locator("#key-grant-type").count()) > 0;
+  let options = [];
+  let orgShown = false;
+  if (isNewForm) {
+    await page.locator("#key-grant-type").selectOption("team_member");
+    await page.locator("#key-user").selectOption(SUBJ);
+    await page.locator("#key-team").selectOption("team-key-model");
+    await page.locator("#key-project").selectOption("ui-project");
+    options = await page.locator("#key-user option").allInnerTexts();
+    if (await page.locator("#key-organization").count()) {
+      const orgText = await page.locator("#key-organization option:checked").innerText().catch(() => "");
+      orgShown = orgText.includes(ORG_NAME) || (await page.locator("#key-organization").inputValue()) === ORG;
+    } else {
+      orgShown = true; // 团队成员密钥的组织由团队带出，表单不单独选
+    }
+  } else {
+    await page.locator("#key-subject").waitFor({ timeout: 10000 });
+    await page.locator("#key-subject").click();
+    await page.getByRole("option").first().waitFor({ timeout: 10000 });
+    options = await page.getByRole("option").allInnerTexts();
+    await page.getByRole("option", { name: new RegExp(SUBJ_NAME) }).click();
+    await page.locator("#key-project").fill("ui-project");
+    orgShown = (await page.locator("#key-org").inputValue()).includes(ORG_NAME);
+  }
   await page.locator("#key-application").fill("ui-application");
   await page.locator("#key-tool").fill("ui-tool");
   await page.locator("#key-note").fill("界面上签的");
@@ -504,8 +543,7 @@ try {
   out.form = {
     options,
     listsDisabledSubject: options.some((text) => text.includes(SUBJ_OFF)) || options.some((text) => text.includes(SUBJ_UNDER_OFF)),
-    // 组织那一栏是只读输入框：输入框的值不算进 innerText，要读它的值
-    orgShown: (await page.locator("#key-org").inputValue()).includes(ORG_NAME),
+    orgShown,
     expiryEnabled: await expiryPicker.isEnabled(),
     expirySlot: await expiryPicker.getAttribute("data-slot"),
     expiryNativeInput: (await page.locator("input#key-expires").count()) === 0,
@@ -585,7 +623,7 @@ try {
     };
     // 界面：轮换弹窗可打开、取消不落库
     await page.goto(BASE + "/keys", { waitUntil: "networkidle" });
-    await page.locator("tr", { hasText: SUBJ_NAME }).first().waitFor({ timeout: 20000 });
+    await page.locator("tr", { hasText: SUBJ }).first().waitFor({ timeout: 20000 });
     await page.waitForTimeout(300);
     await rowAction(page, uiKey.id, "轮换");
     await page.getByText("轮换密钥").first().waitFor({ timeout: 10000 });
@@ -799,7 +837,7 @@ const checks = {
   // 拒绝
   rejectionsAllCaught: Object.values(out.rejections ?? {}).every((ok) => ok === true) && out.orgStillOn === true,
   // 界面
-  pageShown: out.page?.title === 1 && out.page?.issueButton === true && (out.page?.row ?? "").includes(SUBJ_NAME) && (out.page?.row ?? "").includes("启用中"),
+  pageShown: out.page?.title === 1 && out.page?.issueButton === true && ((out.page?.row ?? "").includes(SUBJ_NAME) || (out.page?.row ?? "").includes(SUBJ)) && (out.page?.row ?? "").includes("启用中"),
   revokeInlineThenConfirmed: out.revokeInlineText === true && /吊销密钥/.test(out.revokeImpactText ?? "") && (out.revokeImpactText ?? "").includes(SUBJ) && (/近 30 天调用 \d+ 次/.test(out.revokeImpactText ?? "") || /算不出来/.test(out.revokeImpactText ?? "")),
   revokeFailsClosedImmediately: out.revoke?.after === 401 && out.revoke?.status === "revoked" && out.revoke?.rowHasButton === 0 && out.revoke?.againExit === 0,
   issueFormListsOnlyEligibleSubjects: out.form?.listsDisabledSubject === false && out.form?.orgShown === true && out.form?.expiryEnabled === true && out.form?.expirySlot === "date-time-picker" && out.form?.expiryNativeInput === true && out.form?.expiryCalendarOk === true && out.form?.expiryRoundTrip === true,

@@ -451,3 +451,52 @@ async fn legacy_subject_key_create_still_works_on_v7_store_with_derived_ownershi
     .unwrap();
     assert_eq!(member, 1);
 }
+
+#[tokio::test]
+async fn legacy_subject_key_project_stays_attribution_not_ownership() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(true).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    sqlx::query("INSERT INTO subjects VALUES ('subj-legacy','t1','person','o1',1)")
+        .execute(&keys)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO dictionary_entries VALUES ('project','legacy-proj','t1','旧项目',1)")
+        .execute(&keys)
+        .await
+        .unwrap();
+    let op = Op::KeyCreate {
+        subject_id: "subj-legacy".into(),
+        id: Some("k-legacy-compat".into()),
+        user_id: None,
+        team_id: None,
+        organization_id: None,
+        agent_id: None,
+        service_account: false,
+        project_id: Some("legacy-proj".into()),
+        application_id: None,
+        tool_id: None,
+        expires_at: None,
+        note: None,
+        allowed_models: None,
+    };
+    let report = apply_keys(
+        &registry,
+        &keys,
+        &change("c_legacy_compat", vec![op]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(report.ok, "{:?}", report.errors);
+    let row = owned_key(&keys, "k-legacy-compat")
+        .await
+        .expect("compat key row");
+    assert_eq!(row.user_id.as_deref(), Some("subj-legacy"));
+    assert_eq!(row.organization_id.as_deref(), Some("o1"));
+    assert_eq!(
+        row.project_id, None,
+        "旧主体接口的项目只是用量归属标签，不写成所有权项目"
+    );
+    assert_eq!(row.default_project_id.as_deref(), Some("legacy-proj"));
+}

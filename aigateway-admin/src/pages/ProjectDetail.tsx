@@ -39,7 +39,15 @@ export function ProjectDetail() {
         <Link to="/projects" className="text-[length:var(--text-table)] text-muted-foreground hover:text-primary">← 返回项目列表</Link>
         <h1 className="mt-1.5 mb-1 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">{project.name || project.project_alias || project.id}</h1>
         <p className="font-mono text-[length:var(--text-table)] text-faint">
-          {project.id} · {project.team_name ?? project.team_id ?? "未归属团队"} · {project.organization_id ?? "—"}
+          {project.id} ·{" "}
+          {project.team_id ? (
+            <Link to={`/teams/${encodeURIComponent(project.team_id)}`} className="text-primary hover:underline">
+              {project.team_name ?? project.team_id}
+            </Link>
+          ) : (
+            "未归属团队"
+          )}{" "}
+          · {project.organization_id ?? "—"}
         </p>
       </div>
 

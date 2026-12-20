@@ -312,6 +312,7 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
             ("service_account=true", {"k2"}),
             ("service_account=false", {"k1", "k3", "k4", "k5", "k6"}),
             ("type=personal", {"k3"}),
+            ("type=team_member", {"k1", "k4"}),
             ("type=team", {"k5"}),
             ("type=service_account", {"k2"}),
             ("type=agent", {"k6"}),

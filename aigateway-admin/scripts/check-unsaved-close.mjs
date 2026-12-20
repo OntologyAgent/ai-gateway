@@ -35,7 +35,7 @@ out.cleanEsc = { sheetOpen: (await sheet().count()) > 0, confirmOpen: (await con
 // 2) 改过字段：Esc 弹确认；再按 Esc 只关确认框、留在表单；再按 Esc 又弹确认；点「继续编辑」内容还在
 await page.getByRole("button", { name: "签发 Key" }).click();
 await page.getByText("签发密钥").first().waitFor({ timeout: 10000 });
-await page.locator("#key-project").fill("draft-project");
+await page.locator("#key-note").fill("draft-note");
 await page.keyboard.press("Escape");
 await waitConfirmOpen();
 out.dirtyEsc = {
@@ -56,7 +56,7 @@ await waitConfirmGone();
 out.keepEditing = {
   sheetOpen: (await sheet().count()) > 0,
   confirmOpen: (await confirm().count()) > 0,
-  value: await page.locator("#key-project").inputValue(),
+  value: await page.locator("#key-note").inputValue(),
 };
 
 // 3) 点表单底部「取消」也先确认，点「放弃修改」才关；重新打开时表单是干净的
@@ -70,7 +70,7 @@ out.discardCloses = { sheetOpen: (await sheet().count()) > 0, confirmOpen: (awai
 await page.getByRole("button", { name: "签发 Key" }).click();
 await page.getByText("签发密钥").first().waitFor({ timeout: 10000 });
 await page.waitForTimeout(250);
-out.reopenClean = await page.locator("#key-project").inputValue();
+out.reopenClean = await page.locator("#key-note").inputValue();
 await page.keyboard.press("Escape");
 await waitSheetGone();
 out.reopenEscCloses = { sheetOpen: (await sheet().count()) > 0, confirmOpen: (await confirm().count()) > 0 };
@@ -112,7 +112,7 @@ const checks = {
   dirtyEscAsks: out.dirtyEsc?.sheetOpen === true && out.dirtyEsc?.confirmOpen === true && out.dirtyEsc?.title === "放弃未保存的修改？",
   confirmEscKeepsSheet: out.confirmEsc?.sheetOpen === true && out.confirmEsc?.confirmOpen === false,
   keepEditingPreservesValue:
-    out.keepEditing?.sheetOpen === true && out.keepEditing?.confirmOpen === false && out.keepEditing?.value === "draft-project",
+    out.keepEditing?.sheetOpen === true && out.keepEditing?.confirmOpen === false && out.keepEditing?.value === "draft-note",
   cancelAsksAndDiscardCloses:
     out.cancelAsk?.confirmOpen === true && out.discardCloses?.sheetOpen === false && out.discardCloses?.confirmOpen === false,
   reopenIsClean: out.reopenClean === "" && out.reopenEscCloses?.sheetOpen === false && out.reopenEscCloses?.confirmOpen === false,

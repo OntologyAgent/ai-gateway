@@ -147,7 +147,7 @@ export const keyStatusTone: Record<string, "ok" | "pending" | "off"> = {
   team_member_disabled: "off",
 };
 
-export type KeyTypeFilter = "personal" | "team" | "service_account" | "agent";
+export type KeyTypeFilter = "personal" | "team_member" | "team" | "service_account" | "agent";
 
 export type KeyFilter = {
   user?: string;
@@ -161,6 +161,7 @@ export type KeyFilter = {
 
 export const keyTypeLabel: Record<string, string> = {
   personal: "个人",
+  team_member: "团队成员",
   team: "团队",
   service_account: "服务账号",
   agent: "Agent",
@@ -176,6 +177,7 @@ export function keyTypeOf(key: Pick<VirtualKey, "user_id" | "team_id" | "agent_i
   if (key.is_service_account) return "service_account";
   if (key.agent_id) return "agent";
   if (key.team_id && !key.user_id) return "team";
+  if (key.user_id && key.team_id && !key.agent_id) return "team_member";
   if (key.user_id && !key.team_id && !key.agent_id) return "personal";
   return "unknown";
 }

@@ -39,7 +39,7 @@ async def keys(
 
     库里只有哈希，这里永远不返回它，也没有明文可返回。四个新列（到期、前缀、创建时间、备注）、展示名与 keys v7
     归属列（user_id / organization_id / team_id / project_id / agent_id / is_service_account）都是后加的列：
-    有这一列才带键，没有就不带。支持按归属/类型筛选：`type` = personal / team / service_account / agent。
+    有这一列才带键，没有就不带。支持按归属/类型筛选：`type` = personal / team_member / team / service_account / agent。
     状态在读取时推导，顺序和网关的判定一致：已吊销 → 已过期 → 主体 → 组织。
     近况（最后使用时间、本月用量）从用量库算，算不出来就在 usage 里写明原因，密钥列表本身照常。
     """
@@ -62,12 +62,12 @@ async def keys(
                 status_code=422,
             )
     if key_type not in (None, "") and key_type not in (
-        "personal", "team", "service_account", "agent"
+        "personal", "team_member", "team", "service_account", "agent"
     ):
         return JSONResponse(
             {
                 "error": "invalid_parameters",
-                "detail": "type 只能是 personal / team / service_account / agent",
+                "detail": "type 只能是 personal / team_member / team / service_account / agent",
             },
             status_code=422,
         )
@@ -135,6 +135,10 @@ async def keys(
                 return False
             if key_type == "personal" and not (
                 r.get("user_id") and not r.get("team_id") and not r.get("agent_id")
+            ):
+                return False
+            if key_type == "team_member" and not (
+                r.get("user_id") and r.get("team_id") and not is_sa
             ):
                 return False
             if key_type == "team" and not (r.get("team_id") and not r.get("user_id") and not is_sa):

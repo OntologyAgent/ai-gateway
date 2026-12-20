@@ -39,6 +39,7 @@ function startServer(port, extraEnv) {
       SESSION_MAX_TTL_SECONDS: "",
       MAX_SESSIONS_PER_ACCOUNT: "",
       GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
+      GATEWAY_BASE_URL: "http://127.0.0.1:9",
       ADMIN_DB,
       ...extraEnv,
     },
@@ -380,7 +381,7 @@ try {
     await page.locator("#username").fill("root");
     await page.locator("#password").fill(P_ROOT);
     await page.getByRole("button", { name: "登录", exact: true }).click();
-    await page.waitForTimeout(1000);
+    await page.getByText("账号管理").first().waitFor({ timeout: 10000 });
     assert(await page.evaluate(() => document.body.innerText.includes("账号管理")), "平台超管登录后进入控制台");
     await page.goto(BASE + "/accounts", { waitUntil: "networkidle" });
     await page.waitForTimeout(500);

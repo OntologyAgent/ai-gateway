@@ -39,8 +39,9 @@ test("keys：归属类型判定与查询串组装", () => {
   assert.equal(keyTypeOf({ agent_id: "a1", user_id: "u1" }), "agent");
   assert.equal(keyTypeOf({ team_id: "tm1" }), "team");
   assert.equal(keyTypeOf({ user_id: "u1" }), "personal");
-  assert.equal(keyTypeOf({ user_id: "u1", team_id: "tm1" }), "unknown");
+  assert.equal(keyTypeOf({ user_id: "u1", team_id: "tm1" }), "team_member");
   assert.equal(keyTypeText("personal"), "个人");
+  assert.equal(keyTypeText("team_member"), "团队成员");
   assert.equal(keyTypeText("service_account"), "服务账号");
   assert.deepEqual(keyCreateOp({ subject_id: "u1", project_id: "p1" }), {
     op: "key.create",

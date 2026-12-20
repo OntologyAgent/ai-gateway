@@ -108,6 +108,34 @@ def _team_scoped_projects(main: Any, account_id: str, org_ids: list[str]) -> lis
         conn.close()
 
 
+def _admin_team_ids(main: Any, account_id: str | None, org_ids: list[str]) -> list[str]:
+    """当前账号在绑定组织内担任管理员（team_memberships.role=admin）的启用团队。"""
+    if not account_id or not org_ids:
+        return []
+    try:
+        conn = _keys_conn(main.KEYS_DB)
+    except sqlite3.Error:
+        return []
+    if conn is None:
+        return []
+    try:
+        if not (_table_exists(conn, "team_memberships") and _table_exists(conn, "teams")):
+            return []
+        placeholders = ",".join("?" for _ in org_ids)
+        rows = conn.execute(
+            "SELECT DISTINCT tm.team_id FROM team_memberships tm "
+            "JOIN teams t ON t.id = tm.team_id "
+            "WHERE tm.user_id = ? AND tm.role = 'admin' AND tm.enabled = 1 AND t.enabled = 1 "
+            f"AND t.organization_id IN ({placeholders}) ORDER BY tm.team_id",
+            (account_id, *org_ids),
+        ).fetchall()
+        return [str(row["team_id"]) for row in rows]
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+
 def scope_for_ctx(main: Any, ctx: dict | None) -> dict[str, Any]:
     """当前请求的数据范围。
 
@@ -141,6 +169,7 @@ def scope_for_ctx(main: Any, ctx: dict | None) -> dict[str, Any]:
         "scope_kind": "project" if projects is not None else "org",
         "role": effective_role,
         "memberships": rows,
+        "admin_team_ids": _admin_team_ids(main, str(account_id), org_ids),
     }
 
 

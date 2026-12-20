@@ -478,6 +478,15 @@ class ScopedWriteScopeTests(GovernanceTestBase):
             INSERT INTO projects VALUES ('p-a','t1','tm-a',NULL,'项目 A',NULL,1);
             INSERT INTO projects VALUES ('p-b','t1','tm-b',NULL,'项目 B',NULL,1);
             INSERT OR IGNORE INTO dictionary_entries VALUES ('project','p-a','t1','项目 A',1);
+            CREATE TABLE IF NOT EXISTS virtual_keys (
+                id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE,
+                enabled INTEGER NOT NULL, user_id TEXT, organization_id TEXT, team_id TEXT,
+                project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, team_id, project_id)
+                VALUES ('k-a','t1','h-a',1,'tm-a','p-a');
+            INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, team_id, project_id)
+                VALUES ('k-b','t1','h-b',1,'tm-b','p-b');
             """
         )
         conn.commit()
@@ -501,6 +510,10 @@ class ScopedWriteScopeTests(GovernanceTestBase):
             {"op": "team.member.remove", "team_id": "tm-a", "user_id": self.ext_id},
             {"op": "project.upsert", "id": "p-new", "team_id": "tm-a"},
             {"op": "project.disable", "id": "p-a"},
+            {"op": "key.create", "team_id": "tm-a", "service_account": True},
+            {"op": "key.create", "user_id": "u1", "organization_id": "org-a"},
+            {"op": "key.revoke", "id": "k-a"},
+            {"op": "key.set_note", "id": "k-a", "note": "组织管理员可改"},
         ]
         for op in allowed:
             denied = main._check_ops_permission(ext_ctx, [op])
@@ -517,6 +530,11 @@ class ScopedWriteScopeTests(GovernanceTestBase):
             {"op": "project.upsert", "id": "p-new", "team_id": "tm-b"},
             {"op": "project.disable", "id": "p-b"},
             {"op": "user.upsert", "id": "u-x"},
+            {"op": "key.create", "team_id": "tm-b", "service_account": True},
+            {"op": "key.create", "user_id": "u1", "organization_id": "org-b"},
+            {"op": "key.create", "user_id": "u1"},
+            {"op": "key.revoke", "id": "k-b"},
+            {"op": "key.set_note", "id": "k-b", "note": "越权"},
         ]
         for op in denied_ops:
             denied = main._check_ops_permission(ext_ctx, [op])
@@ -556,6 +574,17 @@ class TeamAdminScopeTests(GovernanceTestBase):
             INSERT INTO teams VALUES ('tm-b','t1','org-b','团队 B',NULL,NULL,1);
             INSERT INTO projects VALUES ('p-a','t1','tm-a',NULL,'项目 A',NULL,1);
             INSERT INTO projects VALUES ('p-b','t1','tm-b',NULL,'项目 B',NULL,1);
+            CREATE TABLE IF NOT EXISTS virtual_keys (
+                id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE,
+                enabled INTEGER NOT NULL, user_id TEXT, organization_id TEXT, team_id TEXT,
+                project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, team_id, project_id)
+                VALUES ('k-a','t1','h-a',1,'tm-a','p-a');
+            INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, team_id, project_id)
+                VALUES ('k-b','t1','h-b',1,'tm-b','p-b');
+            INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id)
+                VALUES ('k-personal','t1','h-p',1,'member-x');
             """
         )
         member_acc, _ = self.store.create_account(
@@ -583,6 +612,9 @@ class TeamAdminScopeTests(GovernanceTestBase):
             {"op": "team.member.remove", "team_id": "tm-a", "user_id": self.ext_id},
             {"op": "project.upsert", "id": "p-new", "team_id": "tm-a"},
             {"op": "project.disable", "id": "p-a"},
+            {"op": "key.create", "team_id": "tm-a", "service_account": True},
+            {"op": "key.revoke", "id": "k-a"},
+            {"op": "key.set_note", "id": "k-a", "note": "团队管理员可改"},
         ]
         for op in allowed:
             self.assertIsNone(main._check_ops_permission(ctx, [op]), f"{op} 应允许")
@@ -592,6 +624,11 @@ class TeamAdminScopeTests(GovernanceTestBase):
             {"op": "team.member.upsert", "team_id": "tm-b", "user_id": self.ext_id},
             {"op": "project.upsert", "id": "p-new", "team_id": "tm-b"},
             {"op": "project.disable", "id": "p-b"},
+            {"op": "key.create", "team_id": "tm-b", "service_account": True},
+            {"op": "key.create", "user_id": "member-x"},
+            {"op": "key.revoke", "id": "k-b"},
+            {"op": "key.set_note", "id": "k-a2", "note": "不存在"},
+            {"op": "key.revoke", "id": "k-personal"},
         ]
         for op in denied_ops:
             denied = main._check_ops_permission(ctx, [op])
@@ -614,6 +651,11 @@ class TeamAdminScopeTests(GovernanceTestBase):
         self.assertIsNotNone(
             main._check_ops_permission(
                 ctx, [{"op": "project.upsert", "id": "p-new", "team_id": "tm-a"}]
+            )
+        )
+        self.assertIsNotNone(
+            main._check_ops_permission(
+                ctx, [{"op": "key.revoke", "id": "k-a"}]
             )
         )
 

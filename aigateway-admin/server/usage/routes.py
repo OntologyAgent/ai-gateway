@@ -24,6 +24,19 @@ def _main():
     return main
 
 
+def _key_row_visible(main, scope, row) -> bool:
+    """密钥对当前数据范围是否可见：绑定组织 + 项目范围；团队管理员额外可看本团队密钥。"""
+    if scope.get("unrestricted"):
+        return True
+    if not main.bindings_module.can_see_org(scope, row.get("organization_id") or row.get("org_id")):
+        return False
+    if scope.get("role") == "org_member" and row.get("team_id") in (scope.get("admin_team_ids") or []):
+        return True
+    return main.bindings_module.can_see_project(
+        scope, row.get("project_id") or row.get("default_project_id")
+    )
+
+
 def _normalize_allowed_models(value):
     """密钥可用模型列是 JSON 数组文本：读接口统一还原成数组（NULL / 坏值当作不限）。"""
     if value is None or isinstance(value, list):
@@ -131,13 +144,7 @@ async def keys(
         if "is_service_account" in r:
             r["is_service_account"] = bool(r["is_service_account"])
     if not scope.get("unrestricted"):
-        rows = [
-            r for r in rows
-            if main.bindings_module.can_see_org(scope, r.get("organization_id") or r.get("org_id"))
-            and main.bindings_module.can_see_project(
-                scope, r.get("project_id") or r.get("default_project_id")
-            )
-        ]
+        rows = [r for r in rows if _key_row_visible(main, scope, r)]
     def _key_matches(r: dict) -> bool:
         if user and r.get("user_id") != user:
             return False
@@ -252,14 +259,8 @@ async def key_detail(request: Request, key_id: str) -> JSONResponse:
         key["allowed_models"] = _normalize_allowed_models(key["allowed_models"])
     if "is_service_account" in key:
         key["is_service_account"] = bool(key["is_service_account"])
-    if not scope.get("unrestricted"):
-        if not (
-            main.bindings_module.can_see_org(scope, key.get("organization_id") or key.get("org_id"))
-            and main.bindings_module.can_see_project(
-                scope, key.get("project_id") or key.get("default_project_id")
-            )
-        ):
-            return JSONResponse({"error": "key_not_found"}, status_code=404)
+    if not scope.get("unrestricted") and not _key_row_visible(main, scope, key):
+        return JSONResponse({"error": "key_not_found"}, status_code=404)
     now = datetime.now(timezone.utc)
     key["enabled"] = bool(key["enabled"])
     key["subject_enabled"] = None if key["subject_enabled"] is None else bool(key["subject_enabled"])

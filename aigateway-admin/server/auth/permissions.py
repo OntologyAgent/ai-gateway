@@ -73,7 +73,7 @@ ACTION_META: dict[str, dict[str, str]] = {
 
 MATRIX_ZH: dict[str, dict[str, str]] = {
     "system.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
-    "identity.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "禁止", "machine": "按令牌授权"},
+    "identity.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
     "config.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
     "catalog.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
     "key.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
@@ -83,7 +83,7 @@ MATRIX_ZH: dict[str, dict[str, str]] = {
     "account.read": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "永不授予"},
     "config.write": {"platform_admin": "允许", "ops": "允许", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
     "identity.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
-    "key.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
+    "key.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
     "model_catalog.write": {"platform_admin": "允许", "ops": "允许", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
     "reload.run": {"platform_admin": "允许", "ops": "允许", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
     "probe.run": {"platform_admin": "允许", "ops": "允许", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
@@ -96,11 +96,11 @@ MATRIX_ZH: dict[str, dict[str, str]] = {
     "account.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "永不授予"},
     "machine_token.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "永不授予"},
     "chat.use": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "禁止", "org_member": "禁止", "machine": "禁止"},
-    "user.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "禁止", "machine": "按令牌授权"},
+    "user.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
     "user.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
-    "team.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "禁止", "machine": "按令牌授权"},
+    "team.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
     "team.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
-    "project.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "禁止", "machine": "按令牌授权"},
+    "project.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
     "project.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
 }
 
@@ -189,7 +189,7 @@ OP_PREFIX_ACTIONS: tuple[tuple[str, str], ...] = (
 
 # 个别操作不按前缀归动作（M4.7：限制密钥可用模型属于模型目录写）
 OP_EXACT_ACTIONS: dict[str, str] = {
-    "key.set_allowed_models": "model_catalog.write",
+    "key.set_allowed_models": "key.write",
     # 组织成员关系由组织管理员（绑定范围）维护；对应 team.write 的「仅绑定范围」。
     "org.member.upsert": "team.write",
     "org.member.remove": "team.write",
@@ -294,7 +294,7 @@ WRITE_KIND_ACTIONS: dict[str, str] = {
     "quota_upsert": "quota.write",
     "quota_remove": "quota.write",
     "model_group_upsert": "model_catalog.write",
-    "key_set_allowed_models": "model_catalog.write",
+    "key_set_allowed_models": "key.write",
 }
 
 

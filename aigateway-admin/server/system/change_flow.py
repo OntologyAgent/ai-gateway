@@ -222,6 +222,7 @@ def _scope_problem(
     org_id = str(scope.get("org_id") or next(iter(org_ids)))
     account_id = str(ctx.get("account_id") or "")
     is_org_admin = role == "org_admin"
+    admin_team_ids = set(scope.get("admin_team_ids") or [])
 
     def deny(message: str) -> JSONResponse:
         return main._forbidden(None, message, reason="out_of_scope")
@@ -310,6 +311,54 @@ def _scope_problem(
             return deny("缺少用户 id。")
         return None
 
+    def check_key(op: dict) -> JSONResponse | None:
+        if not isinstance(op, dict):
+            return deny("操作形状不合法。")
+        name = str(op.get("op") or "")
+        if name == "key.create":
+            team_id = str(op.get("team_id") or "")
+            explicit_org = str(op.get("organization_id") or "")
+            if explicit_org and explicit_org not in org_ids:
+                return deny("不能签发到其他组织的密钥。")
+            if is_org_admin:
+                if team_id:
+                    rows = _keys_rows(
+                        main, "SELECT organization_id FROM teams WHERE id = ?", (team_id,)
+                    )
+                    if rows is None:
+                        return deny("身份库读不了，无法校验团队范围。")
+                    if not rows or rows[0]["organization_id"] not in org_ids:
+                        return deny("只能签发所属组织下的团队密钥。")
+                    return None
+                if not explicit_org:
+                    return deny("组织管理员签发个人或 Agent 密钥必须指定所属组织。")
+                return None
+            if not team_id:
+                return deny("团队管理员只能签发归属本团队的密钥。")
+            if team_id not in admin_team_ids:
+                return deny("只能管理自己担任管理员的团队密钥。")
+            return None
+        key_id = str(op.get("id") or "")
+        if not key_id:
+            return deny("缺少密钥 id。")
+        rows = _keys_rows(
+            main,
+            "SELECT k.team_id AS team_id, COALESCE(k.organization_id, t.organization_id) AS organization_id "
+            "FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id WHERE k.id = ?",
+            (key_id,),
+        )
+        if rows is None:
+            return deny("身份库读不了，无法校验密钥范围。")
+        if not rows:
+            return deny("只能操作所属组织或本团队的密钥。")
+        if is_org_admin:
+            if rows[0]["organization_id"] not in org_ids:
+                return deny("只能操作所属组织下的密钥。")
+            return None
+        if rows[0]["team_id"] not in admin_team_ids:
+            return deny("只能管理自己担任管理员的团队密钥。")
+        return None
+
     def check_project(op: dict, is_upsert: bool) -> JSONResponse | None:
         project_id = str(op.get("id") or "")
         if not project_id:
@@ -346,7 +395,9 @@ def _scope_problem(
         if not isinstance(op, dict):
             return deny("操作形状不合法。")
         name = str(op.get("op") or "")
-        if name in ("org.member.upsert", "org.member.remove"):
+        if name.startswith("key."):
+            problem = check_key(op)
+        elif name in ("org.member.upsert", "org.member.remove"):
             problem = check_org_member(op)
         elif name == "team.upsert":
             problem = check_team(op, is_upsert=True)

@@ -240,6 +240,8 @@ try {
   assert(r.json.actions.length === 30, "权限矩阵 30 动作（新增用户/团队/项目读写 6 项）");
   assert(acts["user.read"].rules.platform_admin === "允许" && acts["user.read"].rules.org_admin === "仅绑定范围", "矩阵 user.read 规则");
   assert(acts["team.write"].rules.org_member === "仅绑定范围" && acts["project.write"].rules.org_member === "仅绑定范围", "矩阵 team/project.write 规则");
+  assert(acts["key.write"].rules.org_admin === "仅绑定范围" && acts["key.write"].rules.org_member === "仅绑定范围", "矩阵 key.write 组织范围委托");
+  assert(acts["user.read"].rules.org_member === "仅绑定范围" && acts["team.read"].rules.org_member === "仅绑定范围" && acts["project.read"].rules.org_member === "仅绑定范围", "矩阵组织成员绑定范围读");
   assert(acts["system.read"].rules.platform_admin === "允许", "矩阵 system.read/平台超管");
   assert(acts["audit.read"].rules.ops === "配置类" && acts["audit.read"].rules.cost_admin === "价格与配额类", "矩阵审计分类规则");
   assert(acts["audit.read"].rules.org_admin === "本组织相关", "矩阵组织管理员审计规则");

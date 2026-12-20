@@ -84,6 +84,10 @@ class MatrixTests(unittest.TestCase):
         self.assertNotIn("config.write", readonly)
         self.assertNotIn("account.read", readonly)
         self.assertNotIn("probe.run", readonly)
+        for action in ("key.write", "user.read", "team.read", "project.read", "identity.read"):
+            self.assertTrue(perm.evaluate("org_admin", action, bound=True).allowed, action)
+            self.assertTrue(perm.evaluate("org_member", action, bound=True).allowed, action)
+            self.assertFalse(perm.evaluate("org_member", action, bound=False).allowed, action)
 
 
 class MappingTests(unittest.TestCase):
@@ -103,6 +107,7 @@ class MappingTests(unittest.TestCase):
             ("project.disable", "project.write"),
             ("key.create", "key.write"),
             ("key.set_expiry", "key.write"),
+            ("key.set_allowed_models", "key.write"),
             ("price.update", "price.write"),
             ("quota.set", "quota.write"),
             ("alert.rule", "alert.write"),

@@ -1062,14 +1062,19 @@ class AuthStore:
 
     def create_account(
         self, login_name: Any, kind: Any = "internal", display_name: Any = "",
-        created_by: str | None = None, invite: bool = True,
+        created_by: str | None = None, invite: bool = True, account_id: str | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         if kind not in ACCOUNT_KINDS:
             raise AuthError("invalid_kind", 400, "账号类型只能是 internal 或 external。")
         name = _validate_login_name(login_name)
         shown = _validate_display_name(display_name, name)
         now = self.now()
-        account_id = _new_id("u-", 6)
+        if account_id is not None:
+            if not isinstance(account_id, str) or not account_id or len(account_id) > 64:
+                raise AuthError("invalid_account_id", 400, "账号编号非法。")
+            account_id = account_id
+        else:
+            account_id = _new_id("u-", 6)
         invite_info: dict[str, Any] | None = None
         with self._tx() as conn:
             try:

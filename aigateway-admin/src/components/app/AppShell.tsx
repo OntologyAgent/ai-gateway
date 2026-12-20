@@ -24,7 +24,6 @@ const titles: Record<string, string> = {
   "/usage-summary": "用量汇总",
   "/subscriptions": "订阅管理",
   "/cost-allocation": "订阅分摊",
-  "/accounts": "账号管理",
   "/permissions": "权限对照",
   "/security": "安全设置",
   "/system": "系统信息",

@@ -73,9 +73,20 @@ def _role_of(account_id: str | None) -> str | None:
     if store is None:
         return None
     try:
-        return store.get_role(account_id)
+        stored = store.get_role(account_id)
     except PermissionStoreError:
-        return None
+        stored = None
+    if stored in ("platform_admin", "ops", "cost_admin", "internal_readonly", "machine"):
+        return stored
+    try:
+        from server.auth import bindings
+
+        derived = bindings.derived_org_role(main, account_id)
+    except Exception:
+        derived = None
+    if derived is not None:
+        return derived
+    return stored
 
 
 def _permissions_for_account(account_id: str | None) -> dict:
@@ -87,13 +98,13 @@ def _permissions_for_account(account_id: str | None) -> dict:
     if store is None:
         return empty
     try:
-        role = store.get_role(account_id)
+        role = _role_of(account_id)
         bound = False
         if role in ("org_admin", "org_member"):
             from server.auth import bindings as bindings
 
             bound = bindings.bound_ok(main, account_id)
-        return store.permissions_for(account_id, bound=bound)
+        return store.permissions_for(account_id, bound=bound, role_override=role)
     except Exception:
         return empty
 

@@ -9,6 +9,7 @@ import { StatusBadge } from "@/components/app/StatusBadge";
 import { TableState } from "@/components/app/TableState";
 import { UserFormSheet } from "@/components/app/UserFormSheet";
 import { MembershipFormSheet } from "@/components/app/MembershipFormSheet";
+import { UserAuthCard } from "@/components/app/UserAuthCard";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
@@ -20,6 +21,7 @@ import {
   type UserDetailPayload,
 } from "@/lib/identity";
 import { useCan } from "@/lib/permissions";
+import { disableAccount, enableAccount, type AccountRow } from "@/lib/accounts";
 
 type Pending = { title: string; ops: Record<string, unknown>[] };
 type EditingMembership = { mode: "org" | "team"; user_id: string; role: string; enabled?: boolean; orgId?: string; teamId?: string } | null;
@@ -37,6 +39,10 @@ export function UserDetail() {
   const [memberFormOpen, setMemberFormOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<EditingMembership>(null);
   const [pending, setPending] = useState<Pending | null>(null);
+  const [authAccount, setAuthAccount] = useState<AccountRow | null | undefined>(undefined);
+  const [authRefresh, setAuthRefresh] = useState(0);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -52,7 +58,23 @@ export function UserDetail() {
   if (error || !data) return <TableState kind="error" title="读取用户详情失败" description={error ?? ""} detail={error ?? ""} onRetry={load} />;
   const { user } = data;
 
-  const toggleUser = () => {
+  const toggleUser = async () => {
+    if (authAccount) {
+      setAuthBusy(true);
+      setAuthError(null);
+      try {
+        const shouldEnable = !(user.enabled && user.status !== "disabled");
+        if (shouldEnable) await enableAccount(user.id);
+        else await disableAccount(user.id);
+        load();
+        setAuthRefresh((n) => n + 1);
+      } catch (e) {
+        setAuthError(e instanceof Error ? e.message : "操作失败");
+      } finally {
+        setAuthBusy(false);
+      }
+      return;
+    }
     if (user.enabled && user.status !== "disabled") setPending({ title: "停用用户 " + user.id, ops: [{ op: "user.disable", id: user.id }] });
     else setPending({ title: "启用用户 " + user.id, ops: [{ op: "user.enable", id: user.id }] });
   };
@@ -70,10 +92,11 @@ export function UserDetail() {
         {canWriteUser ? (
           <div className="ml-auto flex items-center gap-2">
             <Button variant="outline" className="h-8.5" onClick={() => setUserFormOpen(true)}>编辑用户</Button>
-            <Button variant="ghost" className="h-8.5 text-warn" onClick={toggleUser}>{user.enabled && user.status !== "disabled" ? "停用" : "启用"}</Button>
+            <Button variant="ghost" className="h-8.5 text-warn" onClick={() => void toggleUser()} disabled={authBusy}>{user.enabled && user.status !== "disabled" ? "停用" : "启用"}</Button>
           </div>
         ) : null}
       </div>
+      {authError ? <p className="mb-3 rounded-ctl border border-[#c0392b]/30 bg-[#c0392b]/5 px-3 py-2 text-[length:var(--text-table)] text-[#c0392b]">{authError}</p> : null}
 
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <MetricCard label="密钥总数" value={String(user.key_count)} hint="user_id 归属本用户的密钥" />
@@ -153,6 +176,16 @@ export function UserDetail() {
         </div>
       </div>
 
+      <UserAuthCard
+        userId={user.id}
+        userKind={user.kind}
+        defaultLoginName={user.login_name}
+        defaultDisplayName={user.display_name}
+        refreshSignal={authRefresh}
+        onChanged={() => { load(); }}
+        onAuthState={setAuthAccount}
+      />
+
       <EntityUsageTrend kind="user" id={user.id} />
       <EntityQuotaCard
         scopes={[
@@ -190,7 +223,7 @@ export function UserDetail() {
         onOpenChange={(open) => { if (!open) setPending(null); }}
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
-        onApplied={load}
+        onApplied={() => { load(); setAuthRefresh((n) => n + 1); }}
       />
     </>
   );

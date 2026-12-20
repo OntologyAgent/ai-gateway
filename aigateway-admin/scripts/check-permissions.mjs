@@ -213,6 +213,11 @@ try {
   const viewerLogin = await login(viewer, "perm-viewer", P_VIEWER);
   const extLogin = await login(ext, "perm-ext", P_EXT);
   await login(promote, "perm-promote", P_PROMOTE);
+  const detailApi = await admin.req("GET", "/api/auth/accounts/" + encodeURIComponent(viewerRec.account.id));
+  assert(detailApi.status === 200 && detailApi.json.account.login_name === "perm-viewer" && Array.isArray(detailApi.json.sessions), "账号详情接口包含账号与登录会话");
+  const detailOps = await ops.req("GET", "/api/auth/accounts/" + encodeURIComponent(viewerRec.account.id));
+  assert(detailOps.status === 403 && detailOps.json.action === "account.read", "运维读账号详情被拒");
+
 
   assert(opsLogin.json.account.role === "ops" && opsLogin.json.permissions.role === "ops", "ops 登录角色");
   const opsActions = opsLogin.json.permissions.actions;
@@ -663,10 +668,7 @@ try {
   const rowCount = await rootUI.page.locator("table tbody tr").count();
   assert(rowCount === 30, "权限矩阵渲染 30 行，实际 " + rowCount);
   assert(permText.includes("user.read") && permText.includes("team.write") && permText.includes("project.read"), "权限对照页包含新身份模型动作");
-  await rootUI.page.goto(BASE + "/accounts", { waitUntil: "networkidle" });
-  await rootUI.page.getByText("新建账号").waitFor({ timeout: 15000 });
-  const accText = await rootUI.page.evaluate(() => document.body.innerText);
-  assert(accText.includes("角色") && accText.includes("改角色") && accText.includes("权限对照") && accText.includes("平台超管"), "账号页显示角色列与权限对照入口");
+  assert(!permText.includes("账号管理") && !permText.includes("账号绑定"), "旧账号与绑定导航已退场");
   await rootUI.page.goto(BASE + "/changes", { waitUntil: "networkidle" });
   await rootUI.page.getByRole("button", { name: "权限", exact: true }).waitFor({ timeout: 15000 });
   await rootUI.page.getByRole("button", { name: "权限", exact: true }).click();
@@ -687,9 +689,9 @@ try {
   await opsUI.page.goto(BASE + "/organizations", { waitUntil: "networkidle" });
   await opsUI.page.waitForTimeout(500);
   assert((await opsUI.page.getByRole("button", { name: /新建组织/ }).count()) === 0, "运维看不到新建组织按钮");
-  await opsUI.page.goto(BASE + "/accounts", { waitUntil: "networkidle" });
+  await opsUI.page.goto(BASE + "/permissions", { waitUntil: "networkidle" });
   await opsUI.page.waitForTimeout(500);
-  assert(opsUI.page.url().endsWith("/security"), "运维打开账号页被转到安全页");
+  assert(opsUI.page.url().endsWith("/security"), "运维打开权限对照被转到安全页");
   assert((await opsUI.page.locator('button[aria-label="收起右侧面板"], button[aria-label="展开右侧面板"]').count()) > 0, "运维有对话面板入口");
   await opsUI.ctx.close();
 
@@ -727,7 +729,7 @@ try {
   assert(extUI.page.url().endsWith("/security"), "外部账号登录后落到安全页");
   const extText = await extUI.page.evaluate(() => document.body.innerText);
   assert(extText.includes("当前账号暂无管理功能权限"), "外部账号看到无权限提示");
-  assert(!extText.includes("账号管理") && !extText.includes("接入方"), "外部账号看不到业务导航");
+  assert(!extText.includes("账号管理") && !extText.includes("账号绑定") && !extText.includes("接入方"), "外部账号看不到业务导航");
   assert((await extUI.page.locator('button[aria-label="收起右侧面板"], button[aria-label="展开右侧面板"]').count()) === 0, "外部账号看不到对话面板入口");
   await extUI.ctx.close();
 

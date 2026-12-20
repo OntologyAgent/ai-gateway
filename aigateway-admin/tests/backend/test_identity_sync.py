@@ -366,18 +366,16 @@ class IdentitySyncRouteTests(unittest.IsolatedAsyncioTestCase):
         )
         conn.close()
 
+        # 组织成员关系不再通过旧绑定接口写入（由 admin_apply org.member.* 维护）
         bound = await self.client.post(
             f"/api/auth/accounts/{account_id}/binding",
             json={"org_id": "o1", "role": "org_admin", "scope_kind": "org"},
         )
-        self.assertEqual(bound.status_code, 200, bound.text)
+        self.assertIn(bound.status_code, (403, 404))
         conn = sqlite3.connect(self.keys)
-        self.assertEqual(
-            conn.execute(
-                "SELECT user_role, enabled FROM organization_memberships WHERE user_id=? AND organization_id='o1'",
-                (account_id,),
-            ).fetchone(),
-            ("org_admin", 1),
+        conn.execute(
+            "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES (?, 'o1', 'org_admin', 1)",
+            (account_id,),
         )
         conn.execute(
             "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, user_id, is_service_account) "
@@ -399,9 +397,9 @@ class IdentitySyncRouteTests(unittest.IsolatedAsyncioTestCase):
         )
         conn.close()
 
-        removed = await self.client.post(f"/api/auth/accounts/{account_id}/binding/remove")
-        self.assertEqual(removed.status_code, 200, removed.text)
         conn = sqlite3.connect(self.keys)
+        conn.execute("DELETE FROM organization_memberships WHERE user_id=?", (account_id,))
+        conn.commit()
         self.assertEqual(
             conn.execute(
                 "SELECT COUNT(*) FROM organization_memberships WHERE user_id=?", (account_id,)

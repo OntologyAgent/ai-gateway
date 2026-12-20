@@ -335,8 +335,11 @@ _DYNAMIC_ROUTES = (
 _ACTION_ROUTES = (
     ("GET", r"^/api/auth/accounts$", "account.read"),
     ("POST", r"^/api/auth/accounts$", "account.write"),
-    ("POST", r"^/api/auth/accounts/[^/]+/(disable|enable|invite|reset-password|role|binding|binding/remove|reset-link)$", "account.write"),
-    ("GET", r"^/api/auth/bindings$", "account.read"),
+    ("GET", r"^/api/auth/accounts/[^/]+$", "account.read"),
+    ("GET", r"^/api/auth/accounts/[^/]+/sessions$", "account.read"),
+    ("POST", r"^/api/auth/accounts/[^/]+/sessions/revoke-all$", "account.write"),
+    ("DELETE", r"^/api/auth/accounts/[^/]+/sessions/[^/]+$", "account.write"),
+    ("POST", r"^/api/auth/accounts/[^/]+/(disable|enable|invite|reset-password|role|reset-link)$", "account.write"),
     ("GET", r"^/api/model-groups$", "config.read"),
     ("GET", r"^/api/quotas$", "usage.summary.read"),
     ("POST", r"^/api/quotas/sync-spend$", "quota.write"),
@@ -505,15 +508,18 @@ class PermissionStore:
         except sqlite3.Error as exc:
             raise PermissionStoreError(str(exc))
 
-    def permissions_for(self, account_id: str, *, bound: bool = False) -> dict[str, Any]:
+    def permissions_for(
+        self, account_id: str, *, bound: bool = False, role_override: str | None = None
+    ) -> dict[str, Any]:
         """返回 {role, role_label, actions, scope, audit_filter}；失败关闭为无权限。
 
-        bound = 账号有有效组织绑定；组织角色只有绑定有效时才拿到「仅绑定范围」的动作。
+        bound = 账号有有效组织成员关系；组织角色只有成员关系有效时才拿到「仅绑定范围」的动作。
+        role_override = 外部账号由组织成员关系推出的有效组织角色（admin_account_roles 没存）。
         """
         try:
-            role = self.get_role(account_id)
+            role = role_override or self.get_role(account_id)
         except PermissionStoreError:
-            role = None
+            role = role_override
         if role is None:
             return {"role": None, "role_label": None, "actions": [], "scope": None, "audit_filter": False}
         decisions = {action: evaluate(role, action, bound=bound) for action in ACTIONS}

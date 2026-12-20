@@ -593,7 +593,7 @@ export function System() {
       </div>
 
       <p className="mt-3 text-[length:var(--text-table)] text-faint">
-        配置变更审计记录操作者账号与来源 IP；登录、会话、账号与改密审计在「账号管理」的认证审计里查看。
+        配置变更审计记录操作者账号与来源 IP；登录、会话、账号与改密审计在「用户详情 → 登录账号」与安全设置里查看。
       </p>
     </>
   );

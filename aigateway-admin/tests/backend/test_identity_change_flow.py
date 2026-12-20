@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import server.main as main
+from server.auth.store import AuthStore
 from server.system import change_flow
+from server.system.change_routes import _sync_auth_account_status
 
 
 class IdentityChangeFlowTests(unittest.TestCase):
@@ -36,6 +41,33 @@ class IdentityChangeFlowTests(unittest.TestCase):
             main._inject_builtin_tenant(ops)
         for op in ops:
             self.assertEqual(op.get("tenant_id"), "t1", op)
+
+
+class AuthStatusSyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_user_toggle_syncs_linked_login_account_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            admin_db = Path(tmp) / "admin.db"
+            keys_db = Path(tmp) / "keys.db"
+            store = AuthStore(str(admin_db))
+            store.initialize()
+            account, invite = store.create_account("linked", "internal", "Linked", created_by="test")
+            store.accept_invite(invite["token"], "StrongPassw0rd!")
+            request = SimpleNamespace(headers={}, client=SimpleNamespace(host="127.0.0.1"))
+            ctx = {"account_id": "tester"}
+            with mock.patch.object(main, "_get_auth_store", return_value=store), \
+                 mock.patch.object(main, "KEYS_DB", str(keys_db)):
+                await _sync_auth_account_status(
+                    main, ctx, request, [{"op": "user.disable", "id": account["id"]}], {"ok": True}
+                )
+                self.assertEqual(store.get_account(account["id"])["status"], "disabled")
+                await _sync_auth_account_status(
+                    main, ctx, request, [{"op": "user.enable", "id": account["id"]}], {"ok": True}
+                )
+                self.assertEqual(store.get_account(account["id"])["status"], "active")
+                await _sync_auth_account_status(
+                    main, ctx, request, [{"op": "user.disable", "id": account["id"]}], {"ok": False}
+                )
+                self.assertEqual(store.get_account(account["id"])["status"], "active")
 
 
 if __name__ == "__main__":

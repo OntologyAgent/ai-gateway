@@ -172,6 +172,59 @@ async def change_plan(request: Request) -> JSONResponse:
     return JSONResponse(response)
 
 
+async def _sync_auth_account_status(main, ctx: dict, request: Request, ops: list, report: dict | None) -> None:
+    """身份库 user.disable / user.enable 落库后，把同一编号的登录账号状态一并同步。"""
+    if not isinstance(report, dict) or report.get("ok") is not True:
+        return
+    store = main._get_auth_store()
+    if store is None:
+        return
+    from server.auth import identity_sync
+
+    for op in ops:
+        if not isinstance(op, dict) or op.get("op") not in ("user.disable", "user.enable"):
+            continue
+        account_id = str(op.get("id") or "")
+        if not account_id:
+            continue
+        want_enabled = op.get("op") == "user.enable"
+        try:
+            account = store.get_account(account_id)
+        except main.AuthError:
+            continue
+        except Exception:
+            continue
+        before_status = account.get("status")
+        if want_enabled and before_status == "disabled":
+            pass
+        elif not want_enabled and before_status != "disabled":
+            pass
+        else:
+            continue
+        try:
+            updated = store.set_account_status(account_id, want_enabled)
+        except Exception:
+            continue
+        try:
+            identity_sync.sync_account_status(main.KEYS_DB, updated)
+        except Exception:
+            pass
+        try:
+            store.record_auth_event(
+                "account_enabled" if want_enabled else "account_disabled",
+                actor_id=main._actor_id(ctx),
+                target_account_id=account_id,
+                login_name=updated.get("login_name"),
+                source_ip=main._client_ip(request),
+                user_agent=request.headers.get("user-agent"),
+                method="identity_change",
+                result="success",
+                detail={"status_before": before_status, "status_after": updated.get("status")},
+            )
+        except Exception:
+            pass
+
+
 @router.post("/api/change/apply")
 async def change_apply(request: Request) -> JSONResponse:
     main = _main()
@@ -259,6 +312,8 @@ async def change_apply(request: Request) -> JSONResponse:
     if code == 0:
         entry["used"] = True
         main._plans.pop(token, None)
+        if isinstance(entry_ops, list):
+            await _sync_auth_account_status(main, ctx, request, entry_ops, report)
 
     reload_info = {"called": False, "ok": None, "detail": None}
     if code == 0 and report and report.get("reload_required"):

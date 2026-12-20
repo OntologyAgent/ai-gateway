@@ -5,7 +5,6 @@ import {
   BarChart3,
   Bell,
   Gauge,
-  Link2,
   BookOpen,
   CircleDollarSign,
   Cloud,
@@ -95,8 +94,6 @@ const groups: { label: string; items: NavItem[] }[] = [
   {
     label: "账号与安全",
     items: [
-      { to: "/accounts", label: "账号管理", icon: Users, state: "done", action: "account.read" },
-      { to: "/bindings", label: "账号绑定", icon: Link2, state: "done", action: "account.read" },
       { to: "/permissions", label: "权限对照", icon: LockKeyhole, state: "done", action: "account.read" },
       { to: "/security", label: "安全设置", icon: ShieldCheck, state: "done" },
     ],

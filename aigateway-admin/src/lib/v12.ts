@@ -1,4 +1,4 @@
-/** V1.2 管理面接口：模型组 / 配额 / 路由策略 / 被拒记录 / 告警通知 / 账号绑定 / 找回密码。 */
+/** V1.2 管理面接口：模型组 / 配额 / 路由策略 / 被拒记录 / 告警通知 / 找回密码。 */
 
 const BASE = import.meta.env.VITE_ADMIN_API_BASE ?? "";
 
@@ -159,29 +159,6 @@ export type AlertsPayload = {
   channel_kinds: string[];
 };
 
-export type BindingRow = {
-  account_id: string;
-  org_id: string;
-  scope_kind: string;
-  project_ids: string[];
-  role: string;
-  created_at: string;
-  updated_at: string;
-  login_name?: string | null;
-  display_name?: string | null;
-  account_status?: string | null;
-  valid?: boolean;
-  invalid_reason?: string | null;
-  org?: { id: string; name?: string | null; enabled: boolean } | null;
-  projects?: { id: string; name?: string | null; enabled: boolean }[];
-};
-export type BindingsPayload = {
-  sampled_at?: string;
-  bindings: BindingRow[];
-  organizations: OrgOption[];
-  projects: OrgOption[];
-};
-
 export function fetchModelGroups(): Promise<ModelGroupsPayload> {
   return request("/api/model-groups");
 }
@@ -224,19 +201,6 @@ export function ackAlert(id: number): Promise<{ event: AlertEvent }> {
   return request("/api/alerts/events/" + id + "/ack", { method: "POST", body: "{}" });
 }
 
-export function fetchBindings(): Promise<BindingsPayload> {
-  return request("/api/auth/bindings");
-}
-export function saveBinding(accountId: string, body: Record<string, unknown>): Promise<{ binding: BindingRow }> {
-  return request("/api/auth/accounts/" + encodeURIComponent(accountId) + "/binding", { method: "POST", body: JSON.stringify(body) });
-}
-export function removeBinding(accountId: string): Promise<{ ok: boolean }> {
-  return request("/api/auth/accounts/" + encodeURIComponent(accountId) + "/binding/remove", { method: "POST", body: "{}" });
-}
-export function issueResetLink(accountId: string): Promise<{ ok?: boolean; link?: string; expires_at?: string; delivered?: boolean; detail?: string; error?: string }> {
-  return request("/api/auth/accounts/" + encodeURIComponent(accountId) + "/reset-link", { method: "POST", body: "{}" });
-}
-
 export const RULE_KIND_LABEL: Record<string, string> = {
   quota_threshold: "配额阈值",
   cost_anomaly: "成本异常",
@@ -249,10 +213,6 @@ export const CHANNEL_KIND_LABEL: Record<string, string> = {
   feishu: "飞书",
   wecom: "企业微信",
   email: "邮件",
-};
-export const ROLE_LABEL: Record<string, string> = {
-  org_admin: "组织管理员",
-  org_member: "组织成员",
 };
 export const DENY_REASON_LABEL: Record<string, string> = {
   malformed_authorization: "Authorization 格式错误",

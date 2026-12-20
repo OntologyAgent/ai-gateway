@@ -28,8 +28,6 @@ import { ResetPassword } from "@/pages/ResetPassword";
 import { Governance } from "@/pages/Governance";
 import { Alerts } from "@/pages/Alerts";
 import { DeniedRequests } from "@/pages/DeniedRequests";
-import { Bindings } from "@/pages/Bindings";
-import { Accounts } from "@/pages/Accounts";
 import { Security } from "@/pages/Security";
 import { Changes } from "@/pages/Changes";
 import { Pending } from "@/pages/Pending";
@@ -98,7 +96,6 @@ export default function App() {
         <Route path="governance" element={<RequireAction action="config.read"><Governance /></RequireAction>} />
         <Route path="alerts" element={<RequireAction action="config.read"><Alerts /></RequireAction>} />
         <Route path="denied-requests" element={<RequireAction action="audit.read"><DeniedRequests /></RequireAction>} />
-        <Route path="bindings" element={<RequireAction action="account.read"><Bindings /></RequireAction>} />
         <Route path="keys" element={<RequireAction action="key.read"><Keys /></RequireAction>} />
         <Route path="health" element={<RequireAction action="system.read"><Health /></RequireAction>} />
         <Route path="organizations" element={<RequireAction action="identity.read"><Organizations /></RequireAction>} />
@@ -122,7 +119,6 @@ export default function App() {
         <Route path="pending" element={<RequireAction action="system.read"><Pending /></RequireAction>} />
         <Route path="usage" element={<RequireAction action="usage.events.read"><UsageEvents /></RequireAction>} />
         <Route path="usage-summary" element={<RequireAction action="usage.summary.read"><UsageSummary /></RequireAction>} />
-        <Route path="accounts" element={<RequireAction action="account.read"><Accounts /></RequireAction>} />
         <Route path="permissions" element={<RequireAction action="account.read"><Permissions /></RequireAction>} />
         <Route path="security" element={<Security />} />
         <Route path="system" element={<RequireAction action="system.read"><System /></RequireAction>} />

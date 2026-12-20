@@ -164,13 +164,22 @@ class GovernanceTestBase(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(main, "GATEWAY_BASE_URL", "http://127.0.0.1:18080"),
             mock.patch.object(main, "GATEWAY_ADMIN_TOKEN", "token"),
             mock.patch.object(main, "_session", side_effect=lambda request: self.ctx),
-            mock.patch.object(main, "_role_of", side_effect=lambda account_id=None: self.perm.get_role(account_id) if account_id else self.role),
+            mock.patch.object(main, "_role_of", side_effect=self._role_of),
             mock.patch.object(main, "_gateway_client", side_effect=lambda timeout=10.0: self.fake_client),
         ]
         for p in self.patches:
             p.start()
         transport = httpx.ASGITransport(app=main.app)
         self.client = httpx.AsyncClient(transport=transport, base_url="http://test")
+
+    def _role_of(self, account_id=None):
+        if not account_id:
+            return self.role
+        stored = self.perm.get_role(account_id)
+        if stored in ("platform_admin", "ops", "cost_admin", "internal_readonly", "machine"):
+            return stored
+        derived = bindings.derived_org_role(main, account_id)
+        return derived if derived is not None else stored
 
     async def asyncTearDown(self):
         await self.client.aclose()
@@ -180,91 +189,119 @@ class GovernanceTestBase(unittest.IsolatedAsyncioTestCase):
 
 
 class BindingsTests(GovernanceTestBase):
-    async def test_binding_lifecycle_and_scope(self):
-        listed = await self.client.get("/api/auth/bindings")
-        self.assertEqual(listed.status_code, 200, listed.text)
-        self.assertEqual(listed.json()["bindings"], [])
-        self.assertEqual({o["id"] for o in listed.json()["organizations"]}, {"org-a", "org-b", "org-off"})
-
-        bad = await self.client.post(f"/api/auth/accounts/{self.ext_id}/binding", json={})
-        self.assertEqual(bad.status_code, 422)
-        internal = await self.client.post(
-            f"/api/auth/accounts/{self.root_id}/binding",
-            json={"org_id": "org-a", "role": "org_admin"},
+    async def test_membership_scope_and_legacy_bindings_ignored(self):
+        # 旧绑定表即使有行也不再决定范围
+        conn = sqlite3.connect(self.admin)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS admin_account_bindings (account_id TEXT PRIMARY KEY, org_id TEXT, scope_kind TEXT, project_ids_json TEXT, role TEXT, created_by TEXT, created_at TEXT, updated_at TEXT)"
         )
-        self.assertEqual(internal.status_code, 400)
-        self.assertEqual(internal.json()["error"], "internal_role_not_bindable")
-        missing_org = await self.client.post(
-            f"/api/auth/accounts/{self.ext_id}/binding",
-            json={"org_id": "org-missing", "role": "org_admin"},
+        conn.execute(
+            "INSERT OR REPLACE INTO admin_account_bindings VALUES (?, 'org-b', 'org', '[]', 'org_admin', 'test', '2026-12-19T00:00:00Z', '2026-12-19T00:00:00Z')",
+            (self.ext_id,),
         )
-        self.assertEqual(missing_org.status_code, 422)
-        self.assertEqual(missing_org.json()["reason"], "organization_missing")
-        disabled_org = await self.client.post(
-            f"/api/auth/accounts/{self.ext_id}/binding",
-            json={"org_id": "org-off", "role": "org_admin"},
+        conn.commit(); conn.close()
+        conn = sqlite3.connect(self.keys)
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS teams (
+                id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT,
+                name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS projects (
+                id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT,
+                project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS organization_memberships (
+                user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL,
+                enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id)
+            );
+            CREATE TABLE IF NOT EXISTS team_memberships (
+                team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL,
+                enabled INTEGER NOT NULL, PRIMARY KEY (team_id, user_id)
+            );
+            INSERT OR IGNORE INTO teams VALUES ('tm-a','t1','org-a','团队 A',NULL,NULL,1);
+            INSERT OR IGNORE INTO projects VALUES ('p-a','t1','tm-a',NULL,'项目 A',NULL,1);
+            INSERT OR IGNORE INTO projects VALUES ('p-b','t1',NULL,NULL,'项目 B',NULL,1);
+            """
         )
-        self.assertEqual(disabled_org.status_code, 422)
-        self.assertEqual(disabled_org.json()["reason"], "organization_disabled")
-        bad_role = await self.client.post(
-            f"/api/auth/accounts/{self.ext_id}/binding",
-            json={"org_id": "org-a", "role": "root"},
-        )
-        self.assertEqual(bad_role.status_code, 422)
-        missing_project = await self.client.post(
-            f"/api/auth/accounts/{self.ext_id}/binding",
-            json={"org_id": "org-a", "role": "org_member", "scope_kind": "project", "project_ids": ["nope"]},
-        )
-        self.assertEqual(missing_project.status_code, 422)
-        self.assertEqual(missing_project.json()["reason"], "project_missing")
-        disabled_project = await self.client.post(
-            f"/api/auth/accounts/{self.ext_id}/binding",
-            json={"org_id": "org-a", "role": "org_member", "scope_kind": "project", "project_ids": ["p2"]},
-        )
-        self.assertEqual(disabled_project.status_code, 422)
-        self.assertEqual(disabled_project.json()["reason"], "project_disabled")
-
-        created = await self.client.post(
-            f"/api/auth/accounts/{self.ext_id}/binding",
-            json={"org_id": "org-a", "role": "org_admin", "scope_kind": "project", "project_ids": ["p1", "p1"]},
-        )
-        self.assertEqual(created.status_code, 200, created.text)
-        self.assertEqual(created.json()["binding"]["project_ids"], ["p1"])
-        self.assertTrue(created.json()["binding"]["valid"])
-        self.assertEqual(self.perm.get_role(self.ext_id), "org_admin")
-
-        listed2 = await self.client.get("/api/auth/bindings")
-        self.assertEqual(listed2.status_code, 200)
-        item = listed2.json()["bindings"][0]
-        self.assertEqual(item["account_id"], self.ext_id)
-        self.assertEqual(item["login_name"], "ext")
-        self.assertTrue(item["valid"])
-        self.assertEqual(item["org"]["id"], "org-a")
-        self.assertEqual(item["projects"][0]["id"], "p1")
+        conn.commit(); conn.close()
 
         ext_ctx = {"account_id": self.ext_id, "login_name": "ext", "display_name": "外部", "kind": "external"}
         scope = bindings.scope_for_ctx(main, ext_ctx)
+        self.assertTrue(scope.get("invalid"))
+        self.assertFalse(bindings.bound_ok(main, self.ext_id))
+        self.assertEqual(bindings.scope_filters(scope), {"org": "__no_permission__"})
+        self.assertIsNone(bindings.effective_binding(main, self.ext_id))
+
+        conn = sqlite3.connect(self.keys)
+        conn.execute(
+            "INSERT INTO organization_memberships VALUES (?,'org-a','org_admin',1)",
+            (self.ext_id,),
+        )
+        conn.commit(); conn.close()
+        # 外部账号没有 admin_account_roles 行，角色由启用中的组织成员关系推出
+        self.assertEqual(main._role_of(self.ext_id), "org_admin")
+        scope = bindings.scope_for_ctx(main, ext_ctx)
         self.assertFalse(scope["unrestricted"])
-        self.assertEqual(scope["org_id"], "org-a")
-        self.assertEqual(scope["projects"], ["p1"])
+        self.assertEqual(scope["org_ids"], ["org-a"])
+        self.assertEqual(scope["projects"], None)
         self.assertTrue(bindings.bound_ok(main, self.ext_id))
         self.assertTrue(bindings.can_see_org(scope, "org-a"))
         self.assertFalse(bindings.can_see_org(scope, "org-b"))
-        self.assertTrue(bindings.can_see_project(scope, "p1"))
-        self.assertFalse(bindings.can_see_project(scope, "p2"))
-        self.assertEqual(bindings.scope_filters(scope), {"org": "org-a", "project": ["p1"]})
-        internal_scope = bindings.scope_for_ctx(main, self.ctx)
-        self.assertTrue(internal_scope["unrestricted"])
-        self.assertEqual(bindings.scope_filters(internal_scope), {})
+        self.assertTrue(bindings.can_see_project(scope, "p-any"))
+        self.assertEqual(bindings.scope_filters(scope), {"org": "org-a"})
+        effective = bindings.effective_binding(main, self.ext_id)
+        self.assertEqual(effective["org_id"], "org-a")
+        self.assertEqual(effective["role"], "org_admin")
 
-        events = await self.client.get("/api/auth/events?limit=20")
-        self.assertTrue(any(e["event"] == "binding_set" for e in events.json()["events"]))
+        # org_member 加入团队后，读范围收窄到项目
+        conn = sqlite3.connect(self.keys)
+        conn.execute(
+            "UPDATE organization_memberships SET user_role='org_member' WHERE user_id=? AND organization_id='org-a'",
+            (self.ext_id,),
+        )
+        conn.execute("INSERT INTO team_memberships VALUES ('tm-a',?,'admin',1)", (self.ext_id,))
+        conn.commit(); conn.close()
+        self.assertEqual(main._role_of(self.ext_id), "org_member")
+        scope = bindings.scope_for_ctx(main, ext_ctx)
+        self.assertEqual(scope["projects"], ["p-a"])
+        self.assertTrue(bindings.can_see_project(scope, "p-a"))
+        self.assertFalse(bindings.can_see_project(scope, "p-b"))
+        self.assertEqual(bindings.scope_filters(scope), {"org": "org-a", "project": ["p-a"]})
+        self.assertEqual(scope["role"], "org_member")
 
-        removed = await self.client.post(f"/api/auth/accounts/{self.ext_id}/binding/remove")
-        self.assertEqual(removed.status_code, 200, removed.text)
-        removed_again = await self.client.post(f"/api/auth/accounts/{self.ext_id}/binding/remove")
-        self.assertEqual(removed_again.status_code, 404)
-        self.assertIsNone(self.perm.get_role(self.ext_id))
+        # 多组织：两个组织都在范围内；成员关系或组织停用失败关闭
+        conn = sqlite3.connect(self.keys)
+        conn.execute("INSERT INTO organization_memberships VALUES (?,'org-b','org_member',1)", (self.ext_id,))
+        conn.commit(); conn.close()
+        scope = bindings.scope_for_ctx(main, ext_ctx)
+        self.assertEqual(scope["org_ids"], ["org-a", "org-b"])
+        self.assertTrue(bindings.can_see_org(scope, "org-b"))
+        self.assertEqual(bindings.scope_filters(scope)["org"], ["org-a", "org-b"])
+        conn = sqlite3.connect(self.keys)
+        conn.execute("UPDATE organizations SET enabled=0 WHERE id='org-b'")
+        conn.commit(); conn.close()
+        scope = bindings.scope_for_ctx(main, ext_ctx)
+        self.assertEqual(scope["org_ids"], ["org-a"])
+        conn = sqlite3.connect(self.keys)
+        conn.execute("UPDATE organizations SET enabled=1 WHERE id='org-b'")
+        conn.execute("UPDATE organization_memberships SET enabled=0 WHERE user_id=? AND organization_id='org-a'", (self.ext_id,))
+        conn.commit(); conn.close()
+        scope = bindings.scope_for_ctx(main, ext_ctx)
+        self.assertEqual(scope["org_ids"], ["org-b"])
+        conn = sqlite3.connect(self.keys)
+        conn.execute("UPDATE organization_memberships SET enabled=0 WHERE user_id=?", (self.ext_id,))
+        conn.commit(); conn.close()
+        self.assertTrue(bindings.scope_for_ctx(main, ext_ctx).get("invalid"))
+
+        # 旧绑定接口已下线
+        listed = await self.client.get("/api/auth/bindings")
+        self.assertIn(listed.status_code, (403, 404))
+        legacy = await self.client.post(
+            f"/api/auth/accounts/{self.ext_id}/binding",
+            json={"org_id": "org-a", "role": "org_admin"},
+        )
+        self.assertIn(legacy.status_code, (403, 404))
 
 
 class GovernanceRoutesTests(GovernanceTestBase):
@@ -440,11 +477,6 @@ class ScopedWriteScopeTests(GovernanceTestBase):
         conn.commit()
         conn.close()
 
-        bound = await self.client.post(
-            f"/api/auth/accounts/{self.ext_id}/binding",
-            json={"org_id": "org-a", "role": "org_admin", "scope_kind": "org"},
-        )
-        self.assertEqual(bound.status_code, 200, bound.text)
         conn = sqlite3.connect(self.keys)
         conn.execute(
             "INSERT OR REPLACE INTO organization_memberships VALUES (?,'org-a','org_admin',1)",
@@ -485,38 +517,6 @@ class ScopedWriteScopeTests(GovernanceTestBase):
             self.assertIsNotNone(denied, f"{op} 应被拒绝")
             self.assertEqual(denied.status_code, 403)
 
-        # 项目范围绑定再收窄：只能维护指定项目
-        narrowed = await self.client.post(
-            f"/api/auth/accounts/{self.ext_id}/binding",
-            json={
-                "org_id": "org-a",
-                "role": "org_admin",
-                "scope_kind": "project",
-                "project_ids": ["p-a"],
-            },
-        )
-        self.assertEqual(narrowed.status_code, 200, narrowed.text)
-        self.assertIsNone(
-            main._check_ops_permission(
-                ext_ctx, [{"op": "project.upsert", "id": "p-a", "team_id": "tm-a"}]
-            )
-        )
-        self.assertIsNotNone(
-            main._check_ops_permission(
-                ext_ctx, [{"op": "project.upsert", "id": "p-new", "team_id": "tm-a"}]
-            )
-        )
-        self.assertIsNotNone(
-            main._check_ops_permission(
-                ext_ctx, [{"op": "project.disable", "id": "p-b"}]
-            )
-        )
-        self.assertIsNotNone(
-            main._check_ops_permission(
-                ext_ctx, [{"op": "team.upsert", "id": "tm-a", "organization_id": "org-a"}]
-            )
-        )
-
         # 平台超管不受组织范围限制
         self.assertIsNone(
             main._check_ops_permission(
@@ -552,22 +552,14 @@ class TeamAdminScopeTests(GovernanceTestBase):
             INSERT INTO projects VALUES ('p-b','t1','tm-b',NULL,'项目 B',NULL,1);
             """
         )
-        conn.execute(
-            "INSERT OR REPLACE INTO organization_memberships VALUES (?,'org-a','org_admin',1)",
-            (self.ext_id,),
-        )
-        conn.commit()
-        conn.close()
         member_acc, _ = self.store.create_account(
             "teamlead", "external", "团队管理员", created_by=self.root_id, invite=False
         )
         member_id = member_acc["id"]
-        bound = await self.client.post(
-            f"/api/auth/accounts/{member_id}/binding",
-            json={"org_id": "org-a", "role": "org_member", "scope_kind": "org"},
+        conn.execute(
+            "INSERT OR REPLACE INTO organization_memberships VALUES (?,'org-a','org_admin',1)",
+            (self.ext_id,),
         )
-        self.assertEqual(bound.status_code, 200, bound.text)
-        conn = sqlite3.connect(self.keys)
         conn.execute(
             "INSERT OR REPLACE INTO organization_memberships VALUES (?,'org-a','org_member',1)",
             (member_id,),

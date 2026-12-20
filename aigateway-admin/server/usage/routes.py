@@ -527,11 +527,12 @@ async def usage_events(
 
     where, args = ["1=1"], []
     if not scope.get("unrestricted"):
-        if scope.get("invalid") or not scope.get("org_id"):
+        org_ids = list(scope.get("org_ids") or ([scope["org_id"]] if scope.get("org_id") else []))
+        if scope.get("invalid") or not org_ids:
             where.append("1 = 0")
         else:
-            where.append("org_id = ?")
-            args.append(scope["org_id"])
+            where.append("org_id IN (" + ",".join("?" for _ in org_ids) + ")")
+            args.extend(org_ids)
             if scope.get("projects") is not None:
                 projects = list(scope["projects"])
                 if projects:

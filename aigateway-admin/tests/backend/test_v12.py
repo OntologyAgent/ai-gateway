@@ -361,36 +361,41 @@ class CatalogGovernanceTests(BaseFixture):
 
 
 class BindingTests(BaseFixture):
-    def test_scope_validation_and_filters(self) -> None:
+    def test_membership_scope_validation_and_filters(self) -> None:
         keys = str(self.dir / "keys.db")
         conn = sqlite3.connect(keys)
-        conn.execute("CREATE TABLE organizations (id TEXT PRIMARY KEY, enabled INTEGER, name TEXT)")
-        conn.execute("INSERT INTO organizations VALUES ('o1',1,'Org One')")
-        conn.execute("CREATE TABLE dictionary_entries (kind TEXT, id TEXT, tenant_id TEXT, name TEXT, enabled INTEGER, PRIMARY KEY (kind,id))")
-        conn.execute("INSERT INTO dictionary_entries VALUES ('project','p1','t1','P1',1)")
-        conn.execute("INSERT INTO dictionary_entries VALUES ('project','p2','t1','P2',1)")
-        conn.commit()
-        conn.close()
-        main = SimpleNamespace(ADMIN_DB=self.admin_db, KEYS_DB=keys, _role_of=lambda account_id: "org_member")
-        valid = {"account_id": "a1", "org_id": "o1", "scope_kind": "project", "project_ids": ["p1"], "role": "org_member"}
-        self.assertEqual(bindings.validate_binding(main, valid), (True, None))
-        bad = {**valid, "project_ids": ["nope"]}
-        ok, reason = bindings.validate_binding(main, bad)
-        self.assertFalse(ok)
-        self.assertEqual(reason, "project_missing")
-        # 停用组织后失败关闭
-        conn = sqlite3.connect(keys)
-        conn.execute("UPDATE organizations SET enabled=0 WHERE id='o1'")
-        conn.commit()
-        conn.close()
-        ok, reason = bindings.validate_binding(main, valid)
-        self.assertEqual((ok, reason), (False, "organization_disabled"))
-        scope = {"org_id": "o1", "projects": ["p1"], "scope_kind": "project", "unrestricted": False}
+        conn.executescript(
+            """
+            CREATE TABLE organizations (id TEXT PRIMARY KEY, enabled INTEGER, name TEXT);
+            INSERT INTO organizations VALUES ('o1',1,'Org One');
+            INSERT INTO organizations VALUES ('o2',0,'Org Off');
+            CREATE TABLE organization_memberships (
+                user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL,
+                enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id)
+            );
+            INSERT INTO organization_memberships VALUES ('a1','o1','org_admin',1);
+            INSERT INTO organization_memberships VALUES ('a1','o2','org_admin',1);
+            """
+        )
+        conn.commit(); conn.close()
+        main = SimpleNamespace(ADMIN_DB=self.admin_db, KEYS_DB=keys, _role_of=lambda account_id: "org_admin")
+        scope = bindings.scope_for_ctx(main, {"account_id": "a1"})
+        self.assertFalse(scope.get("unrestricted"))
+        self.assertEqual(scope["org_ids"], ["o1"])
         self.assertTrue(bindings.can_see_org(scope, "o1"))
         self.assertFalse(bindings.can_see_org(scope, "o2"))
         self.assertTrue(bindings.can_see_project(scope, "p1"))
-        self.assertFalse(bindings.can_see_project(scope, "p2"))
-        self.assertEqual(bindings.scope_filters(scope), {"org": "o1", "project": ["p1"]})
+        self.assertEqual(bindings.scope_filters(scope), {"org": "o1"})
+
+        conn = sqlite3.connect(keys)
+        conn.execute("UPDATE organizations SET enabled=0 WHERE id='o1'")
+        conn.commit(); conn.close()
+        scope = bindings.scope_for_ctx(main, {"account_id": "a1"})
+        self.assertTrue(scope.get("invalid"))
+        self.assertEqual(bindings.scope_filters(scope), {"org": "__no_permission__"})
+        # 未加入任何组织失败关闭
+        empty = bindings.scope_for_ctx(main, {"account_id": "nobody"})
+        self.assertTrue(empty.get("invalid"))
         self.assertEqual(bindings.scope_filters({"invalid": True}), {"org": "__no_permission__"})
 
 

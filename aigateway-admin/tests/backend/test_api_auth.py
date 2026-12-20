@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import time
 import unittest
 from pathlib import Path
@@ -95,6 +96,61 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(out.json()["authenticated"])
         again = await self.client.get("/api/auth/session")
         self.assertEqual(again.status_code, 401)
+
+    async def test_link_existing_user_auth_detail_and_admin_sessions(self):
+        self.assertEqual((await self.login()).status_code, 200)
+        keys = Path(self.tmp.name) / "keys.db"
+        conn = sqlite3.connect(keys)
+        conn.execute(
+            "CREATE TABLE users (id TEXT PRIMARY KEY, kind TEXT, login_name TEXT, display_name TEXT, name TEXT)"
+        )
+        conn.execute("INSERT INTO users VALUES ('u-link','internal','linkuser','Link User','Link User')")
+        conn.commit(); conn.close()
+
+        created = await self.client.post(
+            "/api/auth/accounts",
+            json={"user_id": "u-link", "login_name": "linkuser", "display_name": "Link User", "kind": "internal", "role": "internal_readonly"},
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        self.assertEqual(created.json()["account"]["id"], "u-link")
+        self.assertEqual(created.json()["account"]["role"], "internal_readonly")
+        self.assertTrue(created.json()["invite"]["token"])
+        again = await self.client.post("/api/auth/accounts", json={"user_id": "u-link", "login_name": "linkuser"})
+        self.assertEqual(again.status_code, 409)
+        self.assertEqual(again.json()["error"], "account_exists")
+        missing = await self.client.post("/api/auth/accounts", json={"user_id": "u-missing", "login_name": "x"})
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(missing.json()["error"], "user_not_found")
+        unknown = await self.client.get("/api/auth/accounts/no-such")
+        self.assertEqual(unknown.status_code, 404)
+
+        detail = await self.client.get("/api/auth/accounts/u-link")
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(detail.json()["account"]["login_name"], "linkuser")
+        self.assertEqual(detail.json()["account"]["role"], "internal_readonly")
+        self.assertEqual(detail.json()["sessions"], [])
+
+        self.store.accept_invite(created.json()["invite"]["token"], PASSWORD)
+        first = self.store.create_session("u-link", "127.0.0.1", "ua-1")
+        listed = await self.client.get("/api/auth/accounts/u-link")
+        sessions = listed.json()["sessions"]
+        self.assertEqual(len(sessions), 1)
+        revoked = await self.client.delete(f"/api/auth/accounts/u-link/sessions/{sessions[0]['id']}")
+        self.assertEqual(revoked.status_code, 200, revoked.text)
+        self.assertTrue(revoked.json()["revoked"])
+        self.assertIsNone(self.store.resolve_session(first["token"]))
+        missing_session = await self.client.delete("/api/auth/accounts/u-link/sessions/no-such")
+        self.assertEqual(missing_session.status_code, 404)
+
+        second = self.store.create_session("u-link", "127.0.0.1", "ua-2")
+        revoked_all = await self.client.post("/api/auth/accounts/u-link/sessions/revoke-all")
+        self.assertEqual(revoked_all.status_code, 200, revoked_all.text)
+        self.assertEqual(revoked_all.json()["revoked"], 1)
+        self.assertIsNone(self.store.resolve_session(second["token"]))
+        detail_after = await self.client.get("/api/auth/accounts/u-link")
+        self.assertEqual(detail_after.json()["sessions"], [])
+        events = await self.client.get("/api/auth/events?limit=50")
+        self.assertTrue(any(e["event"] == "session_revoked" and e["target_account_id"] == "u-link" for e in events.json()["events"]))
 
     async def test_account_invite_role_toggle_and_events(self):
         self.assertEqual((await self.login()).status_code, 200)

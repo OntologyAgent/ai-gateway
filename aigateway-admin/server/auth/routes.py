@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import sqlite3
 import time
+from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, Request
@@ -191,7 +193,7 @@ async def list_auth_accounts(request: Request) -> JSONResponse:
         return main._admin_db_unavailable()
     try:
         accounts = store.list_accounts()
-        roles = perm.role_map()
+        roles = {item["id"]: main._role_of(item["id"]) for item in accounts}
     except main.PermissionStoreError:
         return main._admin_db_unavailable()
     except Exception:
@@ -201,12 +203,129 @@ async def list_auth_accounts(request: Request) -> JSONResponse:
     return JSONResponse({"accounts": accounts})
 
 
+@router.get("/api/auth/accounts/{account_id}")
+async def get_auth_account_detail(account_id: str, request: Request) -> JSONResponse:
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    store = main._get_auth_store()
+    if store is None:
+        return main._admin_db_unavailable()
+    try:
+        account = store.get_account(account_id)
+    except main.AuthError as exc:
+        return main._auth_error(exc)
+    except Exception:
+        return main._admin_db_unavailable()
+    try:
+        role = main._role_of(account_id)
+    except Exception:
+        role = None
+    try:
+        sessions = store.list_sessions(account_id, ctx.get("session_id"))
+    except Exception:
+        return main._admin_db_unavailable()
+    return JSONResponse({
+        "account": {**account, "role": role},
+        "sessions": sessions,
+    })
+
+
+@router.delete("/api/auth/accounts/{account_id}/sessions/{session_id}")
+async def revoke_account_session(account_id: str, session_id: str, request: Request) -> JSONResponse:
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    store = main._get_auth_store()
+    if store is None:
+        return main._admin_db_unavailable()
+    try:
+        target = store.get_account(account_id)
+    except main.AuthError as exc:
+        return main._auth_error(exc)
+    except Exception:
+        return main._admin_db_unavailable()
+    try:
+        revoked = store.revoke_session(session_id, account_id, "admin_revoked")
+    except Exception:
+        return main._admin_db_unavailable()
+    if not revoked:
+        return JSONResponse({"error": "session_not_found", "message": "会话不存在。"}, status_code=404)
+    try:
+        store.record_auth_event(
+            "session_revoked", actor_id=main._actor_id(ctx), target_account_id=account_id,
+            login_name=target.get("login_name"), source_ip=main._client_ip(request),
+            user_agent=request.headers.get("user-agent"), method="admin_session", result="success",
+            detail={"session_id": session_id},
+        )
+    except Exception:
+        pass
+    response = JSONResponse({"revoked": True})
+    if account_id == ctx.get("account_id") and session_id == ctx.get("session_id"):
+        response.delete_cookie(main.COOKIE_NAME, path="/")
+    return response
+
+
+@router.post("/api/auth/accounts/{account_id}/sessions/revoke-all")
+async def revoke_all_account_sessions(account_id: str, request: Request) -> JSONResponse:
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    store = main._get_auth_store()
+    if store is None:
+        return main._admin_db_unavailable()
+    try:
+        target = store.get_account(account_id)
+    except main.AuthError as exc:
+        return main._auth_error(exc)
+    except Exception:
+        return main._admin_db_unavailable()
+    try:
+        count = store.revoke_all_sessions(account_id, "admin_revoked")
+    except Exception:
+        return main._admin_db_unavailable()
+    try:
+        store.record_auth_event(
+            "session_revoked", actor_id=main._actor_id(ctx), target_account_id=account_id,
+            login_name=target.get("login_name"), source_ip=main._client_ip(request),
+            user_agent=request.headers.get("user-agent"), method="admin_session", result="success",
+            detail={"revoked_all": count},
+        )
+    except Exception:
+        pass
+    response = JSONResponse({"revoked": count})
+    if account_id == ctx.get("account_id"):
+        response.delete_cookie(main.COOKIE_NAME, path="/")
+    return response
+
+
 @router.get("/api/auth/permissions")
 async def auth_permissions_matrix(request: Request) -> JSONResponse:
     main = _main()
     if main._session(request) is None:
         return main._unauthorized()
     return JSONResponse(main.matrix_payload())
+
+
+def _identity_user_row(main, user_id: str) -> tuple[dict | None, int | None, str | None]:
+    """读身份库 users 行（只用于把登录账号挂到已有用户上）。"""
+    if not main.KEYS_DB or not Path(main.KEYS_DB).exists():
+        return None, 503, "keys_store_not_configured"
+    try:
+        conn = sqlite3.connect("file:" + main.KEYS_DB + "?mode=ro", uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+        try:
+            row = conn.execute(
+                "SELECT id, kind, login_name, display_name, name FROM users WHERE id = ?", (user_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None, 503, "identity_model_not_ready"
+    return (dict(row), None, None) if row is not None else (None, 404, "user_not_found")
 
 
 @router.post("/api/auth/accounts")
@@ -221,6 +340,29 @@ async def create_auth_account(request: Request) -> JSONResponse:
     body = await main._json_body(request)
     invite = body.get("invite", True) is not False
     kind = body.get("kind", "internal")
+    login_name = body.get("login_name")
+    display_name = body.get("display_name", "")
+    account_id = None
+    user_id = body.get("user_id")
+    if user_id is not None:
+        if not isinstance(user_id, str) or not user_id.strip():
+            return JSONResponse({"error": "invalid_parameters", "detail": "user_id 非法"}, status_code=422)
+        user_id = user_id.strip()
+        try:
+            store.get_account(user_id)
+            return JSONResponse({"error": "account_exists", "message": "该用户已经有登录账号。"}, status_code=409)
+        except main.AuthError as exc:
+            if exc.code != "account_not_found":
+                return main._auth_error(exc)
+        except Exception:
+            return main._admin_db_unavailable()
+        row, status, error = _identity_user_row(main, user_id)
+        if row is None:
+            return JSONResponse({"error": error}, status_code=status or 404)
+        kind = row.get("kind") if row.get("kind") in ("internal", "external") else "internal"
+        login_name = login_name or row.get("login_name") or user_id
+        display_name = display_name or row.get("display_name") or row.get("name") or ""
+        account_id = user_id
     role = body.get("role")
     if kind == "internal":
         role = role or "internal_readonly"
@@ -233,8 +375,8 @@ async def create_auth_account(request: Request) -> JSONResponse:
         return main._admin_db_unavailable()
     try:
         account, inv = store.create_account(
-            body.get("login_name"), kind, body.get("display_name", ""),
-            created_by=main._actor_id(ctx), invite=invite,
+            login_name, kind, display_name,
+            created_by=main._actor_id(ctx), invite=invite, account_id=account_id,
         )
     except main.AuthError as exc:
         return main._auth_error(exc)

@@ -704,7 +704,6 @@ app.include_router(chat_router)
 app.include_router(tracking_router)
 app.include_router(catalog_governance_module.router)
 app.include_router(alerts_module.router)
-app.include_router(bindings_module.router)
 app.include_router(password_reset_module.router)
 
 

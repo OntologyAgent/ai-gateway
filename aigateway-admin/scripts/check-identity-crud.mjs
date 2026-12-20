@@ -12,6 +12,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.join(ROOT, ".local");
 const ENV_FILE = path.join(LOCAL, "env.sh");
 const KEYS_DB = path.join(LOCAL, "db", "gw-keys.db");
+const ADMIN_DB = process.env.ADMIN_DB ?? path.join(LOCAL, "db", "gw-admin.db");
 if (!fs.existsSync(ENV_FILE)) throw new Error("找不到 " + ENV_FILE + "：先跑 scripts/dev-init-env.sh");
 const BASE = "http://localhost:8788";
 const USER = "crud-user";
@@ -33,6 +34,14 @@ const cleanup = () => {
       "DELETE FROM teams WHERE id='" + TEAM + "';" +
       "DELETE FROM users WHERE id='" + USER + "';"
   );
+  try {
+    execFileSync("sqlite3", [ADMIN_DB,
+      "DELETE FROM admin_invitations WHERE account_id='" + USER + "';" +
+      "DELETE FROM admin_sessions WHERE account_id='" + USER + "';" +
+      "DELETE FROM admin_account_roles WHERE account_id='" + USER + "';" +
+      "DELETE FROM admin_accounts WHERE id='" + USER + "';"
+    ]);
+  } catch {}
 };
 const browser = await chromium.launch({ channel: "chrome" });
 const out = {};
@@ -119,14 +128,50 @@ try {
   const teamDetail = await getJson("/api/teams/" + TEAM);
   out.teamMemberAdded = (teamDetail.body.members ?? []).some((m) => m.user_id === USER && m.enabled);
 
-  // 6. 停用用户后行内恢复/停用状态可见（失败关闭由后端测试守）
+  // 6. 用户详情内开通登录账号、邀请、停用启用（账号管理页已并入用户详情）
+  await page.goto(BASE + "/users/" + USER, { waitUntil: "networkidle" });
+  await page.getByText("登录账号").first().waitFor({ timeout: 15000 });
+  await page.getByRole("button", { name: "开通登录账号" }).click();
+  await page.locator("#auth-create-login").fill(USER + "-login");
+  await page.getByRole("button", { name: "创建并生成邀请" }).click();
+  await page.getByText(/的一次性邀请链接/).first().waitFor({ timeout: 15000 });
+  const inviteShown = await page.evaluate(() => document.body.innerText.includes("/accept-invite#token="));
+  await page.getByRole("button", { name: "关闭", exact: true }).first().click();
+  await page.getByText("登录名：").first().waitFor({ timeout: 10000 });
+  const linkedText = await page.evaluate(() => document.body.innerText);
+  out.authLinked = linkedText.includes(USER + "-login") && linkedText.includes("待激活") && inviteShown;
+  await page.getByRole("button", { name: "停用登录账号" }).click();
+  await page.getByRole("button", { name: "确认", exact: true }).click();
+  await page.getByText("已停用").first().waitFor({ timeout: 15000 });
+  const disabledText = await page.evaluate(() => document.body.innerText);
+  out.authDisabled = disabledText.includes(USER + "-login") && disabledText.includes("已停用");
+  await page.getByRole("button", { name: "启用登录账号" }).click();
+  await page.getByRole("button", { name: "确认", exact: true }).click();
+  await page.getByText("待激活").first().waitFor({ timeout: 15000 });
+  out.authEnabled = true;
+  // 激活登录账号，让用户与登录账号都处于启用态，再验证停用/启用会同步
+  const activated = await page.evaluate(async (userId) => {
+    const inv = await fetch("/api/auth/accounts/" + encodeURIComponent(userId) + "/invite", { method: "POST" }).then((r) => r.json());
+    const token = decodeURIComponent(String(inv.invite?.link || "").split("#token=")[1] || "");
+    const res = await fetch("/api/auth/invite/accept", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token, password: "crud login password 1" }),
+    });
+    return res.status;
+  }, USER);
+  out.authActivated = activated === 200;
+
+  // 7. 停用用户后行内恢复/停用状态可见（并同步登录账号状态）
   await page.goto(BASE + "/users", { waitUntil: "networkidle" });
   await page.locator("tr", { hasText: USER }).getByRole("button", { name: "停用" }).click();
   await confirm();
   await page.locator("tr", { hasText: USER }).getByRole("button", { name: "启用" }).waitFor({ timeout: 15000 });
+  const disabledAuth = await getJson("/api/auth/accounts/" + USER);
   await page.locator("tr", { hasText: USER }).getByRole("button", { name: "启用" }).click();
   await confirm();
-  out.userToggle = true;
+  const enabledAuth = await getJson("/api/auth/accounts/" + USER);
+  out.userToggle = disabledAuth.body.account?.status === "disabled" && enabledAuth.body.account?.status === "active";
 } finally {
   await browser.close();
   cleanup();
@@ -138,6 +183,10 @@ const checks = {
   projectCreated: out.projectCreated === true,
   orgMemberAdded: out.orgMemberAdded === true,
   teamMemberAdded: out.teamMemberAdded === true,
+  authLinked: out.authLinked === true,
+  authDisabled: out.authDisabled === true,
+  authEnabled: out.authEnabled === true,
+  authActivated: out.authActivated === true,
   userToggle: out.userToggle === true,
   cleaned: out.cleaned === true,
 };

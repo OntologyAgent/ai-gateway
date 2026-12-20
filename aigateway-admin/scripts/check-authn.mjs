@@ -1,7 +1,7 @@
 // 管理面身份认证端到端回归（V1.0）：真实 uvicorn 进程 + 临时 ADMIN_DB + 真实 HTTP。
 // 覆盖账号/邀请激活/登录/限流/会话（默认单会话、空闲 30 分钟、最长 12 小时）/改密/强制改密/
 // 管理员重置/初始管理员 CLI/审计/POST 日志零泄露/管理库失败关闭/旧共享口令不再可用；
-// 最后用 Playwright 验登录页（无共享口令入口）、账号页与退出。
+// 最后用 Playwright 验登录页（无共享口令入口）、新模型导航（账号页已并入用户详情）与退出。
 // 不打印任何口令、会话 Cookie 或邀请令牌明文。用法：npm run build && node scripts/check-authn.mjs
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -381,11 +381,13 @@ try {
     await page.locator("#username").fill("root");
     await page.locator("#password").fill(P_ROOT);
     await page.getByRole("button", { name: "登录", exact: true }).click();
-    await page.getByText("账号管理").first().waitFor({ timeout: 10000 });
-    assert(await page.evaluate(() => document.body.innerText.includes("账号管理")), "平台超管登录后进入控制台");
-    await page.goto(BASE + "/accounts", { waitUntil: "networkidle" });
+    await page.getByText("用户管理").first().waitFor({ timeout: 10000 });
+    const shellText = await page.evaluate(() => document.body.innerText);
+    assert(shellText.includes("权限对照") && !shellText.includes("账号管理") && !shellText.includes("账号绑定"), "平台超管登录后进入控制台，旧账号/绑定导航已退场");
+    await page.goto(BASE + "/permissions", { waitUntil: "networkidle" });
+    await page.getByText("账号与安全", { exact: true }).first().waitFor({ timeout: 10000 }).catch(() => {});
     await page.waitForTimeout(500);
-    assert(await page.evaluate(() => document.body.innerText.includes("新建账号")), "账号管理页渲染");
+    assert(await page.evaluate(() => document.body.innerText.includes("权限对照")), "权限对照页可访问");
     await page.getByTitle("退出登录").click();
     await page.waitForTimeout(800);
     assert(await page.evaluate(() => document.body.innerText.includes("登录名")), "退出回到登录页");

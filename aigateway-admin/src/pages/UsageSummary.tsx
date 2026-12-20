@@ -7,9 +7,12 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { TableState } from "@/components/app/TableState";
 import {
   fetchUsageAggregate,
+  fetchUsageSpend,
   type UsageAggregate,
   type UsageDimension,
+  type UsageSpend,
 } from "@/lib/usage";
+import { formatMicrosAmount } from "@/lib/money";
 
 type RangeValue = "1" | "7" | "30" | "custom";
 
@@ -30,6 +33,16 @@ const GROUPS: { value: UsageDimension; label: string }[] = [
   { value: "customer", label: "客户" },
   { value: "model", label: "模型" },
   { value: "provider", label: "服务商" },
+];
+const SPEND_GROUPS: { value: string; label: string }[] = [
+  { value: "customer", label: "客户" },
+  { value: "agent", label: "Agent" },
+  { value: "user", label: "用户" },
+  { value: "team", label: "团队" },
+  { value: "project", label: "项目" },
+  { value: "key", label: "密钥" },
+  { value: "org", label: "组织" },
+  { value: "model", label: "模型" },
 ];
 const ERRORS: Record<string, string> = {
   usage_db_not_configured: "管理面没有接用量库",
@@ -52,6 +65,10 @@ export function UsageSummary() {
   const [fromDay, setFromDay] = useState("");
   const [toDay, setToDay] = useState("");
   const [groupBy, setGroupBy] = useState<UsageDimension>("org");
+  const [spendGroup, setSpendGroup] = useState("customer");
+  const [spend, setSpend] = useState<UsageSpend | null>(null);
+  const [spendError, setSpendError] = useState<string | null>(null);
+  const [spendLoading, setSpendLoading] = useState(false);
   const [data, setData] = useState<UsageAggregate | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -86,6 +103,24 @@ export function UsageSummary() {
       alive = false;
     };
   }, [range, fromDay, toDay, groupBy, customReady]);
+
+  useEffect(() => {
+    if (!customReady) {
+      setSpend(null);
+      return;
+    }
+    let alive = true;
+    setSpendLoading(true);
+    setSpendError(null);
+    const request = range === "custom"
+      ? { fromDay, toDay, groupBy: spendGroup, limit: 10 }
+      : { windowDays: Number(range), groupBy: spendGroup, limit: 10 };
+    fetchUsageSpend(request)
+      .then((payload) => { if (alive) setSpend(payload); })
+      .catch((e: Error) => { if (alive) setSpendError(ERRORS[e.message] ?? e.message); })
+      .finally(() => { if (alive) setSpendLoading(false); });
+    return () => { alive = false; };
+  }, [range, fromDay, toDay, spendGroup, customReady]);
 
   const reset = () => {
     setRange("1");
@@ -238,6 +273,58 @@ export function UsageSummary() {
             </TableBody>
           </Table>
         )}
+      </div>
+
+      <div className="glass mt-4 overflow-hidden rounded-card">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4.5 py-3">
+          <span className="text-[length:var(--text-section-title)] font-medium">花费估算 Top 10</span>
+          <div className="flex items-center gap-2 text-[length:var(--text-table)] text-muted-foreground">
+            <span>维度</span>
+            <Select value={spendGroup} onValueChange={setSpendGroup}>
+              <SelectTrigger aria-label="花费维度" className={selectClass}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {SPEND_GROUPS.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+        {spendError ? (
+          <div className="px-4.5 py-5 text-[length:var(--text-table)] text-[#c0392b]">花费估算读取失败：{spendError}</div>
+        ) : spendLoading && !spend ? (
+          <TableState kind="loading" title="读取花费估算…" />
+        ) : !spend || spend.rows.length === 0 ? (
+          <TableState kind="empty" title="所选时间范围没有可估算的用量。" />
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow className="border-border hover:bg-transparent">
+                <TableHead className="h-10 px-4.5">对象</TableHead>
+                <TableHead className="w-[100px] text-right">调用次数</TableHead>
+                <TableHead className="w-[120px] text-right">令牌总数</TableHead>
+                <TableHead className="w-[140px] text-right">估算花费（USD）</TableHead>
+                <TableHead className="w-[140px] pr-4.5 text-right">未计价令牌</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {spend.rows.map((row) => (
+                <TableRow key={row.id} className="border-border/60 hover:bg-white/60">
+                  <TableCell className="px-4.5 py-2.5 font-mono text-[length:var(--text-mono)] text-ink-2">{row.id || "(未归属)"}</TableCell>
+                  <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">{row.calls}</TableCell>
+                  <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">{row.tokens}</TableCell>
+                  <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">{formatMicrosAmount(row.spent_micros, "USD")}</TableCell>
+                  <TableCell className="py-2.5 pr-4.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-faint">{row.unpriced_tokens}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+        <div className="border-t border-border/60 px-4.5 py-2 text-[length:var(--text-table)] text-faint">
+          按最新模型价格估算（micros 口径换算美元），未匹配价格的模型令牌计入「未计价令牌」；只读用量日汇总，不扫明细。
+        </div>
       </div>
     </>
   );

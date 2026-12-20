@@ -581,6 +581,42 @@ async def usage_aggregate(
     return JSONResponse(body)
 
 
+@router.get("/api/usage/spend")
+async def usage_spend(
+    request: Request,
+    window_days: str | None = None,
+    window_hours: str | None = None,
+    from_day: str | None = None,
+    to_day: str | None = None,
+    group_by: str | None = None,
+    limit: str | None = None,
+) -> JSONResponse:
+    """花费估算 Top 榜：按单一维度聚合 usage_daily 并用最新模型价格估算花费，只读。"""
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    from server.system import catalog_governance as catalog_governance
+
+    try:
+        body = catalog_governance.spend_breakdown(
+            main.USAGE_DB,
+            main.ADMIN_DB,
+            window_days=window_days,
+            window_hours=window_hours,
+            from_day=from_day,
+            to_day=to_day,
+            group_by=group_by if group_by not in (None, "") else "customer",
+            filters=main.bindings_module.scope_filters(scope),
+            limit=10 if limit in (None, "") else limit,
+            offset_minutes=main._usage_offset_minutes(),
+        )
+    except main.UsageSummaryError as exc:
+        return main._usage_summary_error(exc)
+    return JSONResponse({"sampled_at": main._now_iso(), **body})
+
+
 @router.get("/api/usage/facets")
 async def usage_facets(request: Request) -> JSONResponse:
     """筛选项：日汇总里出现过的组织、模型、密钥、状态码。给下拉框用。"""

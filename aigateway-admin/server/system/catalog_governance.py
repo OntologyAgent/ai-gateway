@@ -279,12 +279,7 @@ def _scope_usage(
             if price is None:
                 out["unpriced_tokens"] += ti + to_
                 continue
-            cost = (
-                (ti - cached) * price["input"]
-                + cached * price["cache_read"]
-                + to_ * price["output"]
-            )
-            out["spent_micros"] += cost // 1_000_000
+            out["spent_micros"] += estimate_cost_micros(price, ti, to_, cached)
     except sqlite3.Error:
         pass
     finally:
@@ -326,6 +321,141 @@ def read_quotas(registry_db: str | None, admin_db: str | None, usage_db: str | N
     finally:
         conn.close()
     return rows
+
+
+_SPEND_GROUP_COLUMNS = {
+    "org": "org_id",
+    "team": "team_id",
+    "project": "project_id",
+    "user": "user_id",
+    "agent": "agent_id",
+    "customer": "customer_id",
+    "key": "virtual_key_id",
+    "model": "model",
+}
+
+
+def estimate_cost_micros(price: dict[str, int], tokens_in: int, tokens_out: int, cached: int) -> int:
+    """按最新模型价格估算一次聚合行的花费（micros）；口径与配额用量估算一致。"""
+    cached = min(max(cached, 0), max(tokens_in, 0))
+    return (
+        (max(tokens_in, 0) - cached) * price["input"]
+        + cached * price["cache_read"]
+        + max(tokens_out, 0) * price["output"]
+    ) // 1_000_000
+
+
+def spend_breakdown(
+    usage_db: str | None,
+    admin_db: str | None,
+    *,
+    window_days: Any = None,
+    window_hours: Any = None,
+    from_day: Any = None,
+    to_day: Any = None,
+    group_by: str = "customer",
+    filters: dict[str, Any] | None = None,
+    limit: Any = 10,
+    offset_minutes: int = 0,
+) -> dict[str, Any]:
+    """按单一维度汇总用量并估算花费（Top 榜），只读 usage_daily 与价格表。"""
+    from server.usage import summary as usage_summary
+
+    dim = str(group_by or "customer").strip()
+    if dim not in _SPEND_GROUP_COLUMNS:
+        raise usage_summary.UsageSummaryError(
+            "invalid_parameters",
+            "group_by 只能取 org / team / project / user / agent / customer / key / model",
+        )
+    try:
+        lim = int(limit)
+    except (TypeError, ValueError) as exc:
+        raise usage_summary.UsageSummaryError("invalid_parameters", "limit 必须是 1–100 的整数") from exc
+    if lim < 1 or lim > 100:
+        raise usage_summary.UsageSummaryError("invalid_parameters", "limit 必须是 1–100 的整数")
+    start, end, days = usage_summary.resolve_range(
+        window_days=window_days,
+        window_hours=window_hours,
+        from_day=from_day,
+        to_day=to_day,
+        offset_minutes=offset_minutes,
+    )
+    applied = usage_summary._parse_filters(filters or {})
+    column = _SPEND_GROUP_COLUMNS[dim]
+    out = {
+        "from_day": start,
+        "to_day": end,
+        "window_days": days,
+        "group_by": dim,
+        "rows": [],
+        "totals": {"calls": 0, "tokens": 0, "spent_micros": 0, "unpriced_tokens": 0},
+        "total_groups": 0,
+        "limit": lim,
+        "truncated": False,
+        "filters": applied,
+        "timezone_offset_minutes": offset_minutes,
+        "timezone_label": usage_summary.offset_label(offset_minutes),
+    }
+    conn = _ro(usage_db)
+    if conn is None:
+        return out
+    try:
+        usage_summary._check_meta(conn, offset_minutes)
+        present = {row[1] for row in conn.execute("PRAGMA table_info(usage_daily)").fetchall()}
+        if column not in present:
+            return out
+        where, args = usage_summary._where(start, end, applied)
+        clauses = [where]
+        if dim != "org":
+            clauses.append(f"{column} IS NOT NULL AND {column} != ''")
+        where_sql = " AND ".join(clauses)
+        rows = conn.execute(
+            f"SELECT {column} AS group_id, model, COALESCE(SUM(calls),0) AS calls, "
+            "COALESCE(SUM(tokens_in),0) AS ti, COALESCE(SUM(tokens_out),0) AS to_, "
+            "COALESCE(SUM(cached_tokens),0) AS cached "
+            f"FROM usage_daily WHERE {where_sql} GROUP BY {column}, model",
+            args,
+        ).fetchall()
+    except sqlite3.Error as exc:
+        if isinstance(exc, sqlite3.OperationalError):
+            raise usage_summary.UsageSummaryError("usage_db_unreadable", str(exc)) from exc
+        raise
+    finally:
+        conn.close()
+    prices = _latest_prices(admin_db)
+    grouped: dict[str, dict[str, int]] = {}
+    totals = {"calls": 0, "tokens": 0, "spent_micros": 0, "unpriced_tokens": 0}
+    for row in rows:
+        gid = str(row["group_id"] or "")
+        calls = int(row["calls"] or 0)
+        ti = int(row["ti"] or 0)
+        to_ = int(row["to_"] or 0)
+        cached = int(row["cached"] or 0)
+        tokens = ti + to_
+        bucket = grouped.setdefault(
+            gid, {"calls": 0, "tokens": 0, "spent_micros": 0, "unpriced_tokens": 0}
+        )
+        bucket["calls"] += calls
+        bucket["tokens"] += tokens
+        totals["calls"] += calls
+        totals["tokens"] += tokens
+        price = prices.get(str(row["model"] or ""))
+        if price is None:
+            bucket["unpriced_tokens"] += tokens
+            totals["unpriced_tokens"] += tokens
+            continue
+        cost = estimate_cost_micros(price, ti, to_, cached)
+        bucket["spent_micros"] += cost
+        totals["spent_micros"] += cost
+    ordered = sorted(
+        grouped.items(),
+        key=lambda item: (-item[1]["spent_micros"], -item[1]["calls"], item[0]),
+    )
+    out["total_groups"] = len(ordered)
+    out["truncated"] = len(ordered) > lim
+    out["rows"] = [{"id": gid, **values} for gid, values in ordered[:lim]]
+    out["totals"] = totals
+    return out
 
 
 _QUOTA_FIELDS = (

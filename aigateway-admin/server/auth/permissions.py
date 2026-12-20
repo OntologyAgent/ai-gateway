@@ -423,6 +423,7 @@ _ACTION_ROUTES = (
     ("GET", r"^/api/dictionary$", "identity.read"),
     ("GET", r"^/api/usage/summary$", "usage.summary.read"),
     ("GET", r"^/api/usage/aggregate$", "usage.summary.read"),
+    ("GET", r"^/api/usage/spend$", "usage.summary.read"),
     ("GET", r"^/api/usage/(facets|events)$", "usage.events.read"),
     ("GET", r"^/api/chat/info$", "chat.use"),
     ("GET", r"^/api/chat/conversation/[^/]+$", "chat.use"),

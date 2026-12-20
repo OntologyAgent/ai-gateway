@@ -284,6 +284,17 @@ class IdentityAndUsageRoutesTests(ReadRoutesTestBase):
         self.assertEqual(aggregate.json()["totals"]["calls"], 4)
         self.assertEqual(aggregate.json()["group_by"], ["org"])
 
+        spend = await self.client.get("/api/usage/spend?window_days=1&group_by=org&limit=1")
+        self.assertEqual(spend.status_code, 200, spend.text)
+        spend_body = spend.json()
+        self.assertEqual(spend_body["group_by"], "org")
+        self.assertEqual(len(spend_body["rows"]), 1)
+        self.assertTrue(spend_body["truncated"])
+        self.assertEqual(spend_body["totals"]["calls"], 4)
+        bad_spend = await self.client.get("/api/usage/spend?group_by=bogus")
+        self.assertEqual(bad_spend.status_code, 422)
+        self.assertEqual(bad_spend.json()["error"], "invalid_parameters")
+
         facets = await self.client.get("/api/usage/facets")
         self.assertEqual(facets.status_code, 200, facets.text)
         self.assertIn("models", facets.json())

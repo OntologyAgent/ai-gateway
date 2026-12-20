@@ -352,3 +352,57 @@ class NewDimensionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SpendBreakdownTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.usage = root / "usage.db"
+        self.admin = root / "admin.db"
+        conn = sqlite3.connect(self.usage)
+        conn.execute(SCHEMA)
+        conn.executemany("INSERT INTO usage_daily VALUES (" + ",".join("?" * 18) + ")", ROWS)
+        conn.commit()
+        conn.close()
+        conn = sqlite3.connect(self.admin)
+        conn.execute(
+            "CREATE TABLE model_prices (id TEXT, version INTEGER, model TEXT, input_price_micros INTEGER, "
+            "output_price_micros INTEGER, cache_read_price_micros INTEGER)"
+        )
+        conn.execute(
+            "INSERT INTO model_prices VALUES ('p1', 1, 'm-alpha', 1000000, 2000000, 500000)"
+        )
+        conn.commit()
+        conn.close()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_spend_breakdown_estimates_cost_and_ranks(self):
+        from server.system import catalog_governance as cg
+
+        out = cg.spend_breakdown(
+            str(self.usage), str(self.admin), from_day="2026-12-15", to_day="2026-12-15",
+            group_by="model", limit=10,
+        )
+        rows = {row["id"]: row for row in out["rows"]}
+        self.assertEqual(set(rows), {"m-alpha", "m-beta"})
+        self.assertEqual(rows["m-alpha"]["spent_micros"], 76)
+        self.assertEqual(rows["m-alpha"]["calls"], 6)
+        self.assertEqual(rows["m-beta"]["spent_micros"], 0)
+        self.assertEqual(rows["m-beta"]["unpriced_tokens"], 2)
+        self.assertEqual(out["rows"][0]["id"], "m-alpha")
+        self.assertEqual(out["totals"]["spent_micros"], 76)
+
+        top1 = cg.spend_breakdown(
+            str(self.usage), str(self.admin), from_day="2026-12-15", to_day="2026-12-15",
+            group_by="model", limit=1,
+        )
+        self.assertEqual(len(top1["rows"]), 1)
+        self.assertTrue(top1["truncated"])
+        with self.assertRaises(us.UsageSummaryError):
+            cg.spend_breakdown(
+                str(self.usage), str(self.admin), group_by="bogus",
+                from_day="2026-12-15", to_day="2026-12-15",
+            )

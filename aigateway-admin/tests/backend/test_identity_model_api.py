@@ -502,6 +502,186 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
         filtered = chat_tools.tool_list_keys({"status": "user_disabled"})
         self.assertEqual([row["id"] for row in filtered["keys"]], ["k3"])
 
+    async def test_chat_identity_list_tools(self):
+        from server.chat import tools as chat_tools
+
+        users = chat_tools.tool_list_users({})
+        self.assertTrue(users["ok"], users)
+        by_id = {row["id"]: row for row in users["users"]}
+        self.assertEqual(by_id["u1"]["org_ids"], ["o1", "o2"])
+        self.assertEqual(by_id["u1"]["team_ids"], ["tm1", "tm2"])
+        self.assertEqual(by_id["u1"]["key_count"], 2)
+        self.assertEqual([row["id"] for row in chat_tools.tool_list_users({"org": "o1"})["users"]], ["u1", "u2"])
+        self.assertEqual([row["id"] for row in chat_tools.tool_list_users({"status": "disabled"})["users"]], ["u2"])
+        self.assertEqual([row["id"] for row in chat_tools.tool_list_users({"q": "carol"})["users"]], ["u3"])
+
+        teams = chat_tools.tool_list_teams({})
+        self.assertTrue(teams["ok"], teams)
+        team = next(row for row in teams["teams"] if row["id"] == "tm1")
+        self.assertEqual((team["member_count"], team["project_count"], team["key_count"]), (2, 1, 3))
+        self.assertNotIn("models", team)
+        self.assertEqual([row["id"] for row in chat_tools.tool_list_teams({"org": "o1"})["teams"]], ["tm1"])
+
+        projects = chat_tools.tool_list_projects({})
+        self.assertTrue(projects["ok"], projects)
+        project = next(row for row in projects["projects"] if row["id"] == "p1")
+        self.assertEqual((project["team_id"], project["key_count"]), ("tm1", 1))
+        self.assertEqual([row["id"] for row in chat_tools.tool_list_projects({"team": "tm2"})["projects"]], ["p2"])
+
+        agents = chat_tools.tool_list_agents({})
+        self.assertTrue(agents["ok"], agents)
+        agent = agents["agents"][0]
+        self.assertEqual((agent["id"], agent["key_count"], agent["enabled_key_count"]), ("a1", 1, 1))
+        self.assertFalse(agent["kill_switch"])
+
+    async def test_chat_identity_write_forms(self):
+        from server.chat import write as chat_write
+
+        # 新建用户默认值 / 已有用户回读现状
+        fresh = chat_write.propose("user_upsert", {"id": "u9"})
+        self.assertTrue(fresh["ok"], fresh)
+        self.assertEqual(fresh["prefill"]["kind"], "internal")
+        self.assertTrue(fresh["prefill"]["enabled"])
+        self.assertEqual(fresh["prefill"]["status"], "active")
+        existing = chat_write.propose("user_upsert", {"id": "u1"})
+        self.assertTrue(existing["ok"], existing)
+        self.assertEqual(existing["prefill"]["login_name"], "alice")
+        self.assertEqual(existing["prefill"]["display_name"], "Alice")
+        self.assertIn("status", [f["name"] for f in existing["form"]["fields"]])
+
+        # 停用 / 启用 / 删除用户：存在回读、不存在明确拒绝
+        self.assertTrue(chat_write.propose("user_disable", {"id": "u2"})["ok"])
+        self.assertTrue(chat_write.propose("user_enable", {"id": "u2"})["ok"])
+        self.assertTrue(chat_write.propose("user_delete", {"id": "u2"})["ok"])
+        missing = chat_write.propose("user_disable", {"id": "u-missing"})
+        self.assertFalse(missing["ok"])
+        self.assertIn("没有这个用户", missing["error"])
+
+        # 组织删除
+        self.assertTrue(chat_write.propose("org_delete", {"id": "o1"})["ok"])
+        self.assertIn("没有这个组织", chat_write.propose("org_delete", {"id": "o-missing"})["error"])
+
+        # 组织成员关系：已有成员回读角色，新成员默认 org_member
+        member = chat_write.propose("org_member_upsert", {"user_id": "u1", "organization_id": "o1"})
+        self.assertTrue(member["ok"], member)
+        self.assertEqual(member["prefill"]["user_role"], "org_admin")
+        new_member = chat_write.propose("org_member_upsert", {"user_id": "u2", "organization_id": "o2"}) 
+        self.assertEqual(new_member["prefill"]["user_role"], "org_member")
+        self.assertTrue(new_member["prefill"]["enabled"])
+        self.assertFalse(chat_write.propose("org_member_upsert", {"user_id": "u1"})["ok"])
+        removed = chat_write.propose("org_member_remove", {"user_id": "u1", "organization_id": "o1"})
+        self.assertTrue(removed["ok"], removed)
+        self.assertEqual(removed["prefill"]["user_role"], "org_admin")
+        self.assertIn("不在该组织", chat_write.propose("org_member_remove", {"user_id": "u2", "organization_id": "o2"})["error"])
+
+        # 团队：已有回读（本夹具旧库没有 models 列也照常）、新建默认值
+        team = chat_write.propose("team_upsert", {"id": "tm1"})
+        self.assertTrue(team["ok"], team)
+        self.assertEqual(team["prefill"]["name"], "团队一")
+        self.assertEqual(team["prefill"]["organization_id"], "o1")
+        self.assertEqual(team["prefill"]["models"], "")
+        self.assertEqual(team["prefill"]["models_supported"], "0")
+        new_team = chat_write.propose("team_upsert", {"id": "tm-new", "organization_id": "o1"})
+        self.assertTrue(new_team["ok"], new_team)
+        self.assertEqual(new_team["prefill"]["organization_id"], "o1")
+        self.assertTrue(new_team["prefill"]["enabled"])
+        self.assertTrue(chat_write.propose("team_disable", {"id": "tm1"})["ok"])
+        self.assertTrue(chat_write.propose("team_enable", {"id": "tm1"})["ok"])
+        self.assertTrue(chat_write.propose("team_delete", {"id": "tm1"})["ok"])
+
+        # 团队成员
+        tm_new = chat_write.propose("team_member_upsert", {"team_id": "tm1", "user_id": "u1"})
+        self.assertEqual(tm_new["prefill"]["role"], "admin")
+        tm_other = chat_write.propose("team_member_upsert", {"team_id": "tm2", "user_id": "u3"})
+        self.assertTrue(tm_other["ok"], tm_other)
+        self.assertTrue(tm_other["prefill"]["enabled"])
+        self.assertTrue(chat_write.propose("team_member_remove", {"team_id": "tm1", "user_id": "u1"})["ok"])
+        self.assertIn("不在该团队", chat_write.propose("team_member_remove", {"team_id": "tm2", "user_id": "u3"})["error"])
+
+        # 项目
+        project = chat_write.propose("project_upsert", {"id": "p1"})
+        self.assertTrue(project["ok"], project)
+        self.assertEqual(project["prefill"]["team_id"], "tm1")
+        self.assertEqual(project["prefill"]["name"], "项目一")
+        no_team = chat_write.propose("project_upsert", {"id": "p-new"})
+        self.assertFalse(no_team["ok"])
+        self.assertIn("所属团队", no_team["error"])
+        new_project = chat_write.propose("project_upsert", {"id": "p-new", "team_id": "tm1", "name": "新项目"})
+        self.assertTrue(new_project["ok"], new_project)
+        self.assertEqual(new_project["prefill"]["team_id"], "tm1")
+        self.assertTrue(chat_write.propose("project_disable", {"id": "p1"})["ok"])
+        self.assertTrue(chat_write.propose("project_delete", {"id": "p1"})["ok"])
+
+        # Agent
+        agent = chat_write.propose("agent_upsert", {"id": "a1"})
+        self.assertTrue(agent["ok"], agent)
+        self.assertEqual(agent["prefill"]["name"], "Agent 1")
+        self.assertTrue(agent["prefill"]["enabled"])
+        self.assertFalse(agent["prefill"]["kill_switch"])
+        new_agent = chat_write.propose("agent_upsert", {"id": "a-new"})
+        self.assertTrue(new_agent["prefill"]["enabled"])
+        self.assertTrue(chat_write.propose("agent_disable", {"id": "a1"})["ok"])
+        self.assertTrue(chat_write.propose("agent_enable", {"id": "a1"})["ok"])
+
+        # 密钥后缀操作：备注 / 封禁 / 解封 / 删除；别名在缺列的老库上明确拒绝
+        note = chat_write.propose("key_set_note", {"id": "k1"})
+        self.assertTrue(note["ok"], note)
+        self.assertEqual(note["prefill"]["key_prefix"], "")
+        block = chat_write.propose("key_block", {"id": "k1"})
+        self.assertTrue(block["ok"], block)
+        self.assertFalse(block["prefill"]["blocked"])
+        self.assertTrue(chat_write.propose("key_unblock", {"id": "k1"})["ok"])
+        self.assertTrue(chat_write.propose("key_delete", {"id": "k1"})["ok"])
+        self.assertIn("没有这把密钥", chat_write.propose("key_delete", {"id": "k-missing"})["error"])
+        alias = chat_write.propose("key_set_alias", {"id": "k1"})
+        self.assertFalse(alias["ok"])
+        self.assertIn("密钥别名列", alias["error"])
+
+        # 表单字段校验：枚举与必填由服务端校验拦住
+        errors = chat_write.validate_values("user_upsert", {"id": "u1", "kind": "bogus", "status": "bogus"})
+        self.assertTrue(any("类型" in item for item in errors), errors)
+        self.assertTrue(any("状态" in item for item in errors), errors)
+        self.assertIn("必填", " ".join(chat_write.validate_values("org_member_upsert", {"user_id": "u1"})))
+        bad_role = chat_write.validate_values("team_member_upsert", {"team_id": "tm1", "user_id": "u1", "role": "owner"})
+        self.assertTrue(any("团队角色" in item for item in bad_role), bad_role)
+
+        # 新库列存在时：models 标记支持并回显名单，密钥别名可写
+        conn = sqlite3.connect(self.keys)
+        conn.executescript(
+            "ALTER TABLE teams ADD COLUMN models TEXT;"
+            "ALTER TABLE projects ADD COLUMN models TEXT;"
+            "ALTER TABLE virtual_keys ADD COLUMN key_alias TEXT;"
+        )
+        conn.execute("UPDATE teams SET models = '[\"deepseek-flash\", \"deepseek-v4-pro\"]' WHERE id = 'tm1'")
+        conn.commit()
+        conn.close()
+        team_models = chat_write.propose("team_upsert", {"id": "tm1"})
+        self.assertTrue(team_models["ok"], team_models)
+        self.assertEqual(team_models["prefill"]["models_supported"], "1")
+        self.assertEqual(team_models["prefill"]["models"], "deepseek-flash, deepseek-v4-pro")
+        new_project_models = chat_write.propose("project_upsert", {"id": "p-new", "team_id": "tm1", "models": "deepseek-flash"})
+        self.assertTrue(new_project_models["ok"], new_project_models)
+        self.assertEqual(new_project_models["prefill"]["models_supported"], "1")
+        self.assertEqual(new_project_models["prefill"]["models"], "deepseek-flash")
+        alias_ok = chat_write.propose("key_set_alias", {"id": "k1"})
+        self.assertTrue(alias_ok["ok"], alias_ok)
+        self.assertIn("key_alias", [field["name"] for field in alias_ok["form"]["fields"]])
+
+        # 权限动作与工具声明一一对应（新增 24 个写表单）
+        from server.auth import permissions as perm
+
+        for kind, action in [
+            ("user_upsert", "user.write"),
+            ("org_member_upsert", "team.write"),
+            ("team_upsert", "team.write"),
+            ("project_upsert", "project.write"),
+            ("agent_upsert", "identity.write"),
+            ("key_block", "key.write"),
+            ("org_delete", "identity.write"),
+        ]:
+            self.assertEqual(perm.WRITE_KIND_ACTIONS[kind], action, kind)
+            self.assertIn("propose_" + kind, chat_write.handlers())
+
     async def test_scope_filters_org_bound_reads(self):
         scoped = {"unrestricted": False, "org_id": "o1", "projects": None, "role": "org_admin"}
         with mock.patch.object(main.bindings_module, "scope_for_ctx", return_value=scoped):

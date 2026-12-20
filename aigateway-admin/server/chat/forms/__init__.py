@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from . import account_forms, config_forms, pricing_forms, subscription_forms, v12_forms
+from . import account_forms, config_forms, identity_forms, pricing_forms, subscription_forms, v12_forms
 
 WRITE_KIND_ORDER = (
     "org_upsert",
@@ -43,9 +43,33 @@ WRITE_KIND_ORDER = (
     "quota_remove",
     "model_group_upsert",
     "key_set_allowed_models",
+    "user_upsert",
+    "user_disable",
+    "user_enable",
+    "user_delete",
+    "org_delete",
+    "org_member_upsert",
+    "org_member_remove",
+    "team_upsert",
+    "team_disable",
+    "team_enable",
+    "team_delete",
+    "team_member_upsert",
+    "team_member_remove",
+    "project_upsert",
+    "project_disable",
+    "project_delete",
+    "agent_upsert",
+    "agent_disable",
+    "agent_enable",
+    "key_set_note",
+    "key_set_alias",
+    "key_block",
+    "key_unblock",
+    "key_delete",
 )
 
-_GROUPS = (config_forms, pricing_forms, account_forms, subscription_forms, v12_forms)
+_GROUPS = (config_forms, pricing_forms, account_forms, subscription_forms, v12_forms, identity_forms)
 
 
 def build_chat_forms(prefills: dict) -> dict:

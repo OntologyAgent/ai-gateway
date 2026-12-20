@@ -2,6 +2,14 @@
 
 本文件记录 AiGateway 对外发布的版本变化。数据面在 `gateway/`（Rust），管理面在 `aigateway-admin/`（Python + React）。
 
+## [Unreleased]
+
+### 对话工具补齐（M12.11 / M12.12）
+
+- 新增只读工具 4 个（共 36 个）：`list_users`、`list_teams`、`list_projects`、`list_agents`（权限分别为 `user.read` / `team.read` / `project.read` / `identity.read`），可按组织、团队、状态或关键词过滤，带 A2UI 表格；缺身份模型表失败关闭。
+- 新增写表单 24 个（共 62 个）：用户（`user_upsert` / `user_disable` / `user_enable` / `user_delete`）、组织删除（`org_delete`）、组织成员（`org_member_upsert` / `org_member_remove`）、团队与成员（`team_upsert` / `team_disable` / `team_enable` / `team_delete` / `team_member_upsert` / `team_member_remove`）、项目（`project_upsert` / `project_disable` / `project_delete`）、Agent（`agent_upsert` / `agent_disable` / `agent_enable`）、密钥（`key_set_note` / `key_set_alias` / `key_block` / `key_unblock` / `key_delete`）。预填读身份库现状，缺表 / 缺列明确拒绝；权限动作按现有矩阵映射；前端 `chatFormOps` 产出与页面一致的变更文档，仍走预览确认与敏感操作二次认证。
+- 修正对话工具自检中的读写工具数量断言；`check-chat` 回归补 4 个新增读工具的调用。
+
 ## [1.2.1] - 2026-12-20
 
 V1.2.1「身份模型对齐 LiteLLM」：把原来的「主体」模型迁移为「组织 → 团队 → 项目 → 用户 → 密钥」五层归属，补齐实体管理、成员与管理员委托、配额作用域、模型可见性约束与密钥生命周期，并完成旧模型（主体 / 账号绑定 / 字典项目 / `subject_id`）与客户维度的退场。

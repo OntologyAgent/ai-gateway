@@ -279,6 +279,257 @@ def tool_list_organizations(args: dict) -> dict:
     return {"ok": True, "organizations": items, "total": len(items)}
 
 
+def _models_list(raw) -> list[str]:
+    if raw is None or raw == "":
+        return []
+    if isinstance(raw, (list, tuple)):
+        return [str(item) for item in raw]
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        parsed = None
+    if isinstance(parsed, list):
+        return [str(item) for item in parsed]
+    return [item.strip() for item in str(raw).split(",") if item.strip()]
+
+
+def tool_list_users(args: dict) -> dict:
+    """内部用户清单（身份模型）：登录名、展示名、类型、启停、组织/团队关系与名下密钥数。"""
+    main = _admin()
+    path = _keys_store()
+    if not path or not Path(path).exists():
+        return {"ok": False, "error": "管理面没有接身份库"}
+    wanted_org = str(args.get("org") or "").strip()
+    wanted_team = str(args.get("team") or "").strip()
+    wanted_status = str(args.get("status") or "").strip()
+    if wanted_status and wanted_status not in ("invited", "active", "disabled"):
+        return {"ok": False, "error": "status 只能是 invited / active / disabled"}
+    needle = str(args.get("q") or "").strip().lower()
+    try:
+        conn = _ro(path)
+        try:
+            raw_users = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT id, tenant_id, kind, login_name, display_name, enabled, status FROM users ORDER BY id"
+                ).fetchall()
+            ]
+            memberships: dict[str, list[dict]] = {}
+            for row in conn.execute(
+                "SELECT user_id, organization_id, user_role, enabled FROM organization_memberships ORDER BY organization_id"
+            ).fetchall():
+                memberships.setdefault(row["user_id"], []).append(
+                    {"organization_id": row["organization_id"], "role": row["user_role"], "enabled": bool(row["enabled"])}
+                )
+            team_members: dict[str, list[dict]] = {}
+            for row in conn.execute(
+                "SELECT user_id, team_id, role, enabled FROM team_memberships ORDER BY team_id"
+            ).fetchall():
+                team_members.setdefault(row["user_id"], []).append(
+                    {"team_id": row["team_id"], "role": row["role"], "enabled": bool(row["enabled"])}
+                )
+            key_counts: dict[str, tuple[int, int]] = {}
+            for row in conn.execute(
+                "SELECT user_id, COUNT(*) AS n, SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END) AS m"
+                " FROM virtual_keys WHERE user_id IS NOT NULL GROUP BY user_id"
+            ).fetchall():
+                key_counts[row["user_id"]] = (int(row["n"] or 0), int(row["m"] or 0))
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return {"ok": False, "error": "身份库缺少新身份模型表或读不了（%s）" % type(exc).__name__}
+    out = []
+    for user in raw_users:
+        orgs = memberships.get(user["id"], [])
+        teams = team_members.get(user["id"], [])
+        if wanted_org and not any(item["organization_id"] == wanted_org for item in orgs):
+            continue
+        if wanted_team and not any(item["team_id"] == wanted_team for item in teams):
+            continue
+        if wanted_status and user.get("status") != wanted_status:
+            continue
+        if needle and needle not in " ".join(str(user.get(key) or "") for key in ("id", "login_name", "display_name")).lower():
+            continue
+        total, enabled_total = key_counts.get(user["id"], (0, 0))
+        out.append(
+            {
+                "id": user["id"],
+                "tenant_id": user.get("tenant_id"),
+                "kind": user.get("kind"),
+                "login_name": user.get("login_name"),
+                "display_name": user.get("display_name"),
+                "enabled": bool(user.get("enabled")),
+                "status": user.get("status"),
+                "org_ids": [item["organization_id"] for item in orgs],
+                "team_ids": [item["team_id"] for item in teams],
+                "key_count": total,
+                "enabled_key_count": enabled_total,
+            }
+        )
+    return {"ok": True, "users": out[:200], "total": len(out)}
+
+
+def tool_list_teams(args: dict) -> dict:
+    """团队清单（身份模型）：所属组织、启停、模型名单与成员/项目/密钥计数。"""
+    main = _admin()
+    path = _keys_store()
+    if not path or not Path(path).exists():
+        return {"ok": False, "error": "管理面没有接身份库"}
+    wanted_org = str(args.get("org") or "").strip()
+    needle = str(args.get("q") or "").strip().lower()
+    try:
+        conn = _ro(path)
+        try:
+            cols = main._optional_columns(conn, "teams", ("models",))
+            extra = ", models" if "models" in cols else ""
+            rows = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT id, tenant_id, organization_id, name, team_alias, description, enabled" + extra + " FROM teams ORDER BY id"
+                ).fetchall()
+            ]
+            member_counts = {
+                row["team_id"]: int(row["n"] or 0)
+                for row in conn.execute("SELECT team_id, COUNT(*) AS n FROM team_memberships GROUP BY team_id").fetchall()
+            }
+            project_counts = {
+                row["team_id"]: int(row["n"] or 0)
+                for row in conn.execute("SELECT team_id, COUNT(*) AS n FROM projects GROUP BY team_id").fetchall()
+            }
+            key_counts = {
+                row["team_id"]: int(row["n"] or 0)
+                for row in conn.execute(
+                    "SELECT team_id, COUNT(*) AS n FROM virtual_keys WHERE team_id IS NOT NULL GROUP BY team_id"
+                ).fetchall()
+            }
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return {"ok": False, "error": "身份库缺少新身份模型表或读不了（%s）" % type(exc).__name__}
+    out = []
+    for row in rows:
+        if wanted_org and row.get("organization_id") != wanted_org:
+            continue
+        if needle and needle not in " ".join(str(row.get(key) or "") for key in ("id", "name", "team_alias")).lower():
+            continue
+        item = {
+            "id": row["id"],
+            "tenant_id": row.get("tenant_id"),
+            "organization_id": row.get("organization_id"),
+            "name": row.get("name"),
+            "team_alias": row.get("team_alias"),
+            "description": row.get("description"),
+            "enabled": bool(row.get("enabled")),
+            "member_count": member_counts.get(row["id"], 0),
+            "project_count": project_counts.get(row["id"], 0),
+            "key_count": key_counts.get(row["id"], 0),
+        }
+        if "models" in row:
+            item["models"] = _models_list(row.get("models"))
+        out.append(item)
+    return {"ok": True, "teams": out[:200], "total": len(out)}
+
+
+def tool_list_projects(args: dict) -> dict:
+    """项目清单（身份模型）：所属团队与组织、启停、模型名单与密钥计数。"""
+    main = _admin()
+    path = _keys_store()
+    if not path or not Path(path).exists():
+        return {"ok": False, "error": "管理面没有接身份库"}
+    wanted_team = str(args.get("team") or "").strip()
+    needle = str(args.get("q") or "").strip().lower()
+    try:
+        conn = _ro(path)
+        try:
+            cols = main._optional_columns(conn, "projects", ("models",))
+            extra = "p.models, " if "models" in cols else ""
+            rows = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT p.id, p.tenant_id, p.team_id, p.project_alias, p.name, p.description, p.enabled, "
+                    + extra
+                    + "t.name AS team_name, t.organization_id AS organization_id"
+                    " FROM projects p LEFT JOIN teams t ON t.id = p.team_id ORDER BY p.id"
+                ).fetchall()
+            ]
+            key_counts = {
+                row["project_id"]: int(row["n"] or 0)
+                for row in conn.execute(
+                    "SELECT project_id, COUNT(*) AS n FROM virtual_keys WHERE project_id IS NOT NULL GROUP BY project_id"
+                ).fetchall()
+            }
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return {"ok": False, "error": "身份库缺少新身份模型表或读不了（%s）" % type(exc).__name__}
+    out = []
+    for row in rows:
+        if wanted_team and row.get("team_id") != wanted_team:
+            continue
+        if needle and needle not in " ".join(str(row.get(key) or "") for key in ("id", "name", "project_alias")).lower():
+            continue
+        item = {
+            "id": row["id"],
+            "tenant_id": row.get("tenant_id"),
+            "team_id": row.get("team_id"),
+            "team_name": row.get("team_name"),
+            "organization_id": row.get("organization_id"),
+            "name": row.get("name"),
+            "project_alias": row.get("project_alias"),
+            "description": row.get("description"),
+            "enabled": bool(row.get("enabled")),
+            "key_count": key_counts.get(row["id"], 0),
+        }
+        if "models" in row:
+            item["models"] = _models_list(row.get("models"))
+        out.append(item)
+    return {"ok": True, "projects": out[:200], "total": len(out)}
+
+
+def tool_list_agents(args: dict) -> dict:
+    """Agent 清单（身份模型）：名称、启停、隔离开关与名下密钥计数。"""
+    main = _admin()
+    path = _keys_store()
+    if not path or not Path(path).exists():
+        return {"ok": False, "error": "管理面没有接身份库"}
+    needle = str(args.get("q") or "").strip().lower()
+    try:
+        conn = _ro(path)
+        try:
+            rows = [
+                dict(row)
+                for row in conn.execute("SELECT id, tenant_id, name, enabled, kill_switch FROM agents ORDER BY id").fetchall()
+            ]
+            key_counts = {
+                row["agent_id"]: (int(row["n"] or 0), int(row["m"] or 0))
+                for row in conn.execute(
+                    "SELECT agent_id, COUNT(*) AS n, SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END) AS m"
+                    " FROM virtual_keys WHERE agent_id IS NOT NULL GROUP BY agent_id"
+                ).fetchall()
+            }
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return {"ok": False, "error": "身份库缺少新身份模型表或读不了（%s）" % type(exc).__name__}
+    out = []
+    for row in rows:
+        if needle and needle not in " ".join(str(row.get(key) or "") for key in ("id", "name")).lower():
+            continue
+        total, enabled_total = key_counts.get(row["id"], (0, 0))
+        out.append(
+            {
+                "id": row["id"],
+                "tenant_id": row.get("tenant_id"),
+                "name": row.get("name"),
+                "enabled": bool(row.get("enabled")),
+                "kill_switch": bool(row.get("kill_switch")),
+                "key_count": total,
+                "enabled_key_count": enabled_total,
+            }
+        )
+    return {"ok": True, "agents": out[:200], "total": len(out)}
+
+
 def tool_list_dictionary(args: dict) -> dict:
     """归属字典条目（M1.4）：应用 / 工具两类，含启用状态与默认密钥引用数。"""
     main = _admin()
@@ -1336,6 +1587,47 @@ READ_TOOLS = [
         "properties": {},
         "required": [],
         "handler": tool_list_organizations,
+    },
+    {
+        "name": "list_users",
+        "summary": "内部用户清单：登录名、展示名、类型（内部 / 外部）、启停与状态、所属组织/团队编号、名下密钥数；可按组织、团队、状态或关键词过滤。",
+        "properties": {
+            "org": {"type": "string", "description": "只看这个组织下的用户"},
+            "team": {"type": "string", "description": "只看这个团队下的用户"},
+            "status": {"type": "string", "enum": ["invited", "active", "disabled"], "description": "只看某种用户状态"},
+            "q": {"type": "string", "description": "按编号、登录名或展示名模糊搜索"},
+        },
+        "required": [],
+        "handler": tool_list_users,
+    },
+    {
+        "name": "list_teams",
+        "summary": "团队清单：所属组织、名称与别名、启停、模型名单，以及成员、项目与密钥数量；可按组织或关键词过滤。",
+        "properties": {
+            "org": {"type": "string", "description": "只看这个组织下的团队"},
+            "q": {"type": "string", "description": "按编号、名称或别名模糊搜索"},
+        },
+        "required": [],
+        "handler": tool_list_teams,
+    },
+    {
+        "name": "list_projects",
+        "summary": "项目清单：所属团队与组织、名称与别名、启停、模型名单与密钥数量；可按团队或关键词过滤。",
+        "properties": {
+            "team": {"type": "string", "description": "只看这个团队下的项目"},
+            "q": {"type": "string", "description": "按编号、名称或别名模糊搜索"},
+        },
+        "required": [],
+        "handler": tool_list_projects,
+    },
+    {
+        "name": "list_agents",
+        "summary": "Agent 清单：名称、启停、隔离开关与名下密钥数量；可按关键词过滤。",
+        "properties": {
+            "q": {"type": "string", "description": "按编号或名称模糊搜索"},
+        },
+        "required": [],
+        "handler": tool_list_agents,
     },
     {
         "name": "list_dictionary",

@@ -226,6 +226,10 @@ try {
     ["runtime_config", {}],
     ["schema_status", {}],
     ["list_organizations", {}],
+    ["list_users", {}],
+    ["list_teams", {}],
+    ["list_projects", {}],
+    ["list_agents", {}],
     ["list_dictionary", {}],
     ["list_prices", {}],
     ["list_price_rules", {}],
@@ -285,6 +289,9 @@ try {
     ["propose_billing_plan_publish", { id: "glm-chat-plan", provider_id: "", product_line: "glm_coding", name: "对话订阅套餐", tier: "lite", currency: "CNY", price_json: '{"cycle": "month", "price_micros": 94000000}', quotas_json: '{"pools": [{"id": "5h", "credits": 2000, "window": "5h"}]}', credit_charge_json: '{"mode": "coefficient", "coefficient_cel": "1.0"}', rate_limits_json: '{"allowed_models": ["glm-5"]}', overage_json: '{"mode": "wait", "wait_for": "5h"}', eligibility_json: '{"key_isolation": "shared"}', effective_from: "2031-01-01T00:00:02+08:00" }],
     ["propose_key_create", { user_id: "subj-chat", organization_id: "org-chat" }],
     ["propose_key_revoke", { id: "vk-chat" }],
+    ["propose_user_upsert", { id: "user-chat" }],
+    ["propose_team_upsert", { id: "team-chat" }],
+    ["propose_agent_upsert", { id: "agent-chat" }],
   ];
   if (ids.provider) {
     writeCases.push(["propose_provider_upsert", { id: ids.provider }]);

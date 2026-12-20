@@ -937,6 +937,71 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 ]
             )
         return [table_block(prefix + "-official-drafts", "官方计价草案", ["草案", "基础价", "规则", "待核对", "来源"], rows)], []
+    if name == "list_users":
+        status_labels = {"invited": "待激活", "active": "启用中", "disabled": "已停用"}
+        kind_labels = {"internal": "内部", "external": "外部"}
+        rows = [
+            [
+                str(item.get("id") or "—"),
+                str(item.get("login_name") or "—"),
+                str(item.get("display_name") or "—"),
+                kind_labels.get(str(item.get("kind") or ""), str(item.get("kind") or "—")),
+                status_labels.get(str(item.get("status") or ""), "启用" if item.get("enabled") else "停用"),
+                "、".join(str(v) for v in item.get("org_ids") or []) or "—",
+                "、".join(str(v) for v in item.get("team_ids") or []) or "—",
+                str(item.get("key_count") or 0),
+            ]
+            for item in result.get("users", [])
+            if isinstance(item, dict)
+        ]
+        return [table_block(prefix + "-users", "内部用户", ["用户", "登录名", "展示名", "类型", "状态", "组织", "团队", "密钥数"], rows)], []
+    if name == "list_teams":
+        rows = [
+            [
+                str(item.get("id") or "—"),
+                str(item.get("name") or "—"),
+                str(item.get("team_alias") or "—"),
+                str(item.get("organization_id") or "独立团队"),
+                "启用" if item.get("enabled") else "停用",
+                str(item.get("member_count") or 0),
+                str(item.get("project_count") or 0),
+                str(item.get("key_count") or 0),
+                "、".join(str(v) for v in item.get("models") or []) or "不限",
+            ]
+            for item in result.get("teams", [])
+            if isinstance(item, dict)
+        ]
+        return [table_block(prefix + "-teams", "团队", ["团队", "名称", "别名", "组织", "状态", "成员", "项目", "密钥", "模型限制"], rows)], []
+    if name == "list_projects":
+        rows = [
+            [
+                str(item.get("id") or "—"),
+                str(item.get("name") or "—"),
+                str(item.get("project_alias") or "—"),
+                str(item.get("team_id") or "—"),
+                str(item.get("organization_id") or "—"),
+                "启用" if item.get("enabled") else "停用",
+                str(item.get("key_count") or 0),
+                "、".join(str(v) for v in item.get("models") or []) or "不限",
+            ]
+            for item in result.get("projects", [])
+            if isinstance(item, dict)
+        ]
+        return [table_block(prefix + "-projects", "项目", ["项目", "名称", "别名", "团队", "组织", "状态", "密钥数", "模型限制"], rows)], []
+    if name == "list_agents":
+        rows = [
+            [
+                str(item.get("id") or "—"),
+                str(item.get("name") or "—"),
+                "启用" if item.get("enabled") else "停用",
+                "隔离中" if item.get("kill_switch") else "正常",
+                str(item.get("key_count") or 0),
+                str(item.get("enabled_key_count") or 0),
+            ]
+            for item in result.get("agents", [])
+            if isinstance(item, dict)
+        ]
+        return [table_block(prefix + "-agents", "Agent 清单", ["Agent", "名称", "状态", "隔离开关", "密钥数", "启用密钥数"], rows)], []
     if name == "list_dictionary":
         kind_labels = {"project": "项目", "application": "应用", "tool": "工具"}
         rows = [

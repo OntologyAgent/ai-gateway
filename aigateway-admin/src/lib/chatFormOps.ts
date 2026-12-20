@@ -282,6 +282,30 @@ const TITLE_BUILDERS: Record<string, (ctx: FormContext) => string> = {
   key_revoke: (ctx) => "对话表单：吊销密钥 " + ctx.pick("id"),
   key_rotate: () => "对话表单：轮换密钥",
   setting_upsert: () => "对话表单：修改统计时区",
+  user_upsert: (ctx) => "对话表单：新建 / 修改用户 " + ctx.pick("id"),
+  user_disable: (ctx) => "对话表单：停用用户 " + ctx.pick("id"),
+  user_enable: (ctx) => "对话表单：启用用户 " + ctx.pick("id"),
+  user_delete: (ctx) => "对话表单：删除用户 " + ctx.pick("id"),
+  org_delete: (ctx) => "对话表单：删除组织 " + ctx.pick("id"),
+  org_member_upsert: (ctx) => "对话表单：组织成员 " + ctx.pick("user_id") + "@" + ctx.pick("organization_id"),
+  org_member_remove: (ctx) => "对话表单：移除组织成员 " + ctx.pick("user_id") + "@" + ctx.pick("organization_id"),
+  team_upsert: (ctx) => "对话表单：新建 / 修改团队 " + ctx.pick("id"),
+  team_disable: (ctx) => "对话表单：停用团队 " + ctx.pick("id"),
+  team_enable: (ctx) => "对话表单：启用团队 " + ctx.pick("id"),
+  team_delete: (ctx) => "对话表单：删除团队 " + ctx.pick("id"),
+  team_member_upsert: (ctx) => "对话表单：团队成员 " + ctx.pick("user_id") + "@" + ctx.pick("team_id"),
+  team_member_remove: (ctx) => "对话表单：移除团队成员 " + ctx.pick("user_id") + "@" + ctx.pick("team_id"),
+  project_upsert: (ctx) => "对话表单：新建 / 修改项目 " + ctx.pick("id"),
+  project_disable: (ctx) => "对话表单：停用项目 " + ctx.pick("id"),
+  project_delete: (ctx) => "对话表单：删除项目 " + ctx.pick("id"),
+  agent_upsert: (ctx) => "对话表单：新建 / 修改 Agent " + ctx.pick("id"),
+  agent_disable: (ctx) => "对话表单：停用 Agent " + ctx.pick("id"),
+  agent_enable: (ctx) => "对话表单：启用 Agent " + ctx.pick("id"),
+  key_set_note: (ctx) => "对话表单：修改密钥备注 " + ctx.pick("id"),
+  key_set_alias: (ctx) => "对话表单：修改密钥别名 " + ctx.pick("id"),
+  key_block: (ctx) => "对话表单：封禁密钥 " + ctx.pick("id"),
+  key_unblock: (ctx) => "对话表单：解封密钥 " + ctx.pick("id"),
+  key_delete: (ctx) => "对话表单：删除密钥 " + ctx.pick("id"),
 };
 
 const orgUpsert: OpsHandler = (ctx) => {
@@ -704,6 +728,145 @@ const keySetAllowedModels: OpsHandler = (ctx) => {
   return { ops: [{ op: "key.set_allowed_models", id, allowed_models: allowed }] };
 };
 
+const splitNameList = (text: string): string[] =>
+  text.split(/[,，]/).map((item) => item.trim()).filter(Boolean);
+
+const identityIdOnly = (op: string): OpsHandler => (ctx) => {
+  const id = ctx.pick("id");
+  if (!id) return { notice: "要给编号" };
+  return { ops: [{ op, id }] };
+};
+
+const userUpsert: OpsHandler = (ctx) => {
+  const id = ctx.pick("id");
+  if (!id) return { notice: "要给用户编号" };
+  return {
+    ops: [
+      {
+        op: "user.upsert",
+        id,
+        kind: ctx.pick("kind") || "internal",
+        login_name: ctx.pick("login_name") || null,
+        display_name: ctx.pick("display_name") || null,
+        enabled: ctx.flag("enabled"),
+        status: ctx.pick("status") || "active",
+      },
+    ],
+  };
+};
+
+const orgMemberUpsert: OpsHandler = (ctx) => {
+  const userId = ctx.pick("user_id");
+  const organizationId = ctx.pick("organization_id");
+  if (!userId || !organizationId) return { notice: "要给用户编号和组织编号" };
+  return {
+    ops: [
+      {
+        op: "org.member.upsert",
+        user_id: userId,
+        organization_id: organizationId,
+        user_role: ctx.pick("user_role") || "org_member",
+        enabled: ctx.flag("enabled"),
+      },
+    ],
+  };
+};
+
+const orgMemberRemove: OpsHandler = (ctx) => {
+  const userId = ctx.pick("user_id");
+  const organizationId = ctx.pick("organization_id");
+  if (!userId || !organizationId) return { notice: "要给用户编号和组织编号" };
+  return { ops: [{ op: "org.member.remove", user_id: userId, organization_id: organizationId }] };
+};
+
+const teamUpsert: OpsHandler = (ctx) => {
+  const id = ctx.pick("id");
+  if (!id) return { notice: "要给团队编号" };
+  const op: Record<string, unknown> = {
+    op: "team.upsert",
+    id,
+    organization_id: ctx.pick("organization_id") || null,
+    name: ctx.pick("name") || null,
+    team_alias: ctx.pick("team_alias") || null,
+    description: ctx.pick("description") || null,
+    enabled: ctx.flag("enabled"),
+  };
+  const models = splitNameList(ctx.pick("models"));
+  if (ctx.defaults.models_supported !== "0" || models.length > 0) op.models = models;
+  return { ops: [op] };
+};
+
+const teamMemberUpsert: OpsHandler = (ctx) => {
+  const teamId = ctx.pick("team_id");
+  const userId = ctx.pick("user_id");
+  if (!teamId || !userId) return { notice: "要给团队编号和用户编号" };
+  return {
+    ops: [
+      {
+        op: "team.member.upsert",
+        team_id: teamId,
+        user_id: userId,
+        role: ctx.pick("role") || "user",
+        enabled: ctx.flag("enabled"),
+      },
+    ],
+  };
+};
+
+const teamMemberRemove: OpsHandler = (ctx) => {
+  const teamId = ctx.pick("team_id");
+  const userId = ctx.pick("user_id");
+  if (!teamId || !userId) return { notice: "要给团队编号和用户编号" };
+  return { ops: [{ op: "team.member.remove", team_id: teamId, user_id: userId }] };
+};
+
+const projectUpsert: OpsHandler = (ctx) => {
+  const id = ctx.pick("id");
+  const teamId = ctx.pick("team_id");
+  if (!id) return { notice: "要给项目编号" };
+  if (!teamId) return { notice: "要给项目所属团队" };
+  const op: Record<string, unknown> = {
+    op: "project.upsert",
+    id,
+    team_id: teamId,
+    project_alias: ctx.pick("project_alias") || null,
+    name: ctx.pick("name") || null,
+    description: ctx.pick("description") || null,
+    enabled: ctx.flag("enabled"),
+  };
+  const models = splitNameList(ctx.pick("models"));
+  if (ctx.defaults.models_supported !== "0" || models.length > 0) op.models = models;
+  return { ops: [op] };
+};
+
+const agentUpsert: OpsHandler = (ctx) => {
+  const id = ctx.pick("id");
+  if (!id) return { notice: "要给 Agent 编号" };
+  return {
+    ops: [
+      {
+        op: "agent.upsert",
+        id,
+        name: ctx.pick("name") || null,
+        enabled: ctx.flag("enabled"),
+        kill_switch: ctx.pick("kill_switch") === "true",
+      },
+    ],
+  };
+};
+
+const keySetNote: OpsHandler = (ctx) => {
+  const id = ctx.pick("id");
+  if (!id) return { notice: "要给密钥编号" };
+  return { ops: [{ op: "key.set_note", id, note: ctx.pick("note") || null }] };
+};
+
+const keySetAlias: OpsHandler = (ctx) => {
+  const id = ctx.pick("id");
+  if (!id) return { notice: "要给密钥编号" };
+  return { ops: [{ op: "key.set_alias", id, key_alias: ctx.pick("key_alias") || null }] };
+};
+
 const OPS_HANDLERS: Record<string, OpsHandler> = {
   quota_upsert: quotaUpsert,
   quota_remove: (ctx) => ({ ops: [{ op: "quota.remove", scope_kind: ctx.pick("scope_kind") || "org", scope_id: ctx.pick("scope_id") }] }),
@@ -746,6 +909,30 @@ const OPS_HANDLERS: Record<string, OpsHandler> = {
   key_revoke: (ctx) => ({ ops: [{ op: "key.revoke", id: ctx.pick("id") }] }),
   key_rotate: keyRotate,
   setting_upsert: settingUpsert,
+  user_upsert: userUpsert,
+  user_disable: identityIdOnly("user.disable"),
+  user_enable: identityIdOnly("user.enable"),
+  user_delete: identityIdOnly("user.delete"),
+  org_delete: identityIdOnly("org.delete"),
+  org_member_upsert: orgMemberUpsert,
+  org_member_remove: orgMemberRemove,
+  team_upsert: teamUpsert,
+  team_disable: identityIdOnly("team.disable"),
+  team_enable: identityIdOnly("team.enable"),
+  team_delete: identityIdOnly("team.delete"),
+  team_member_upsert: teamMemberUpsert,
+  team_member_remove: teamMemberRemove,
+  project_upsert: projectUpsert,
+  project_disable: identityIdOnly("project.disable"),
+  project_delete: identityIdOnly("project.delete"),
+  agent_upsert: agentUpsert,
+  agent_disable: identityIdOnly("agent.disable"),
+  agent_enable: identityIdOnly("agent.enable"),
+  key_set_note: keySetNote,
+  key_set_alias: keySetAlias,
+  key_block: identityIdOnly("key.block"),
+  key_unblock: identityIdOnly("key.unblock"),
+  key_delete: identityIdOnly("key.delete"),
 };
 
 /**

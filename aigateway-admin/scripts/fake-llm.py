@@ -139,7 +139,17 @@ class Handler(BaseHTTPRequestHandler):
         nudged = any(NUDGE_MARK in text for text in user_texts)
         reasked = any(REASK_MARK in text for text in user_texts)
         user_text = next((text for text in reversed(user_texts) if NUDGE_MARK not in text and REASK_MARK not in text), "")
-        has_tool_result = any(item.get("role") == "tool" for item in messages)
+        # 只看本次提问之后有没有工具结果：历史轮次里的 tool 消息不能影响这一轮的剧本
+        # （提醒 / 重发消息也是 user，要跳过它们找真正的提问位置）
+        real_indexes = [
+            index
+            for index, item in enumerate(messages)
+            if item.get("role") == "user"
+            and NUDGE_MARK not in str(item.get("content") or "")
+            and REASK_MARK not in str(item.get("content") or "")
+        ]
+        turn_start = max(real_indexes) if real_indexes else 0
+        has_tool_result = any(item.get("role") == "tool" for item in messages[turn_start + 1 :])
         mode = scenario(user_text)
         # 回归用：消息写成 CALL <工具名> <JSON 参数>，假模型就照着调那一个工具；
         # 这样每个工具都能被单独触发，不用靠关键词猜。

@@ -20,6 +20,7 @@ export function OrganizationDetail() {
   const { id = "" } = useParams<{ id: string }>();
   const can = useCan();
   const canWrite = can("identity.write");
+  const canWriteMember = can("team.write");
   const [data, setData] = useState<OrganizationDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -90,7 +91,7 @@ export function OrganizationDetail() {
         <div className="glass overflow-hidden rounded-card">
           <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
             <span className="text-[length:var(--text-section-title)] font-medium">成员</span>
-            {canWrite ? <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-primary" onClick={() => { setEditingMember(null); setMemberFormOpen(true); }}>添加成员</Button> : null}
+            {canWriteMember ? <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-primary" onClick={() => { setEditingMember(null); setMemberFormOpen(true); }}>添加成员</Button> : null}
           </div>
           {data.members.length === 0 ? (
             <div className="px-4.5 py-5 text-[length:var(--text-table)] text-faint">暂无成员</div>
@@ -101,7 +102,7 @@ export function OrganizationDetail() {
                   <Link to={`/users/${encodeURIComponent(member.user_id)}`} className="text-primary hover:underline">{member.display_name || member.login_name || member.user_id}</Link>
                   <span className="flex items-center gap-1.5 text-muted-foreground">
                     {membershipRoleText(member.user_role)} · {member.enabled ? "启用" : "停用"}
-                    {canWrite ? (
+                    {canWriteMember ? (
                       <>
                         <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)]" onClick={() => { setEditingMember({ user_id: member.user_id, role: member.user_role, enabled: member.enabled }); setMemberFormOpen(true); }}>改角色</Button>
                         <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)] text-warn" onClick={() => removeMember(member.user_id)}>移除</Button>

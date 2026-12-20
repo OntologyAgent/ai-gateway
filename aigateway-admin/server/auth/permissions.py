@@ -190,6 +190,9 @@ OP_PREFIX_ACTIONS: tuple[tuple[str, str], ...] = (
 # 个别操作不按前缀归动作（M4.7：限制密钥可用模型属于模型目录写）
 OP_EXACT_ACTIONS: dict[str, str] = {
     "key.set_allowed_models": "model_catalog.write",
+    # 组织成员关系由组织管理员（绑定范围）维护；对应 team.write 的「仅绑定范围」。
+    "org.member.upsert": "team.write",
+    "org.member.remove": "team.write",
 }
 
 

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { FormSheetContent } from "@/components/app/FormSheetContent";
 import { FormSheet, FormSheetCancel } from "@/components/app/FormSheet";
@@ -37,6 +38,7 @@ export function MembershipFormSheet({
   const [orgs, setOrgs] = useState<Organization[]>([]);
   const [teams, setTeams] = useState<IdentityTeam[]>([]);
   const [userId, setUserId] = useState("");
+  const [manualUserId, setManualUserId] = useState("");
   const [orgId, setOrgId] = useState("");
   const [teamId, setTeamId] = useState("");
   const [role, setRole] = useState(mode === "org" ? "org_member" : "user");
@@ -57,6 +59,7 @@ export function MembershipFormSheet({
     if (!open) return;
     setError(null);
     setUserId(initialValues.userId);
+    setManualUserId("");
     setOrgId(initialValues.orgId);
     setTeamId(initialValues.teamId);
     setRole(initialValues.role);
@@ -66,18 +69,19 @@ export function MembershipFormSheet({
     if (mode === "team" && !fixedTeamId) fetchTeams().then((p) => setTeams(p.teams.filter((t) => t.enabled))).catch(() => setTeams([]));
   }, [open, initialValues, mode, fixedUserId, fixedOrgId, fixedTeamId]);
 
-  const dirty = isFormDirty(open, initialValues, { userId, orgId, teamId, role, enabled });
+  const dirty = isFormDirty(open, initialValues, { userId, manualUserId, orgId, teamId, role, enabled });
   const editingMode = Boolean(editing);
 
   const submit = () => {
-    if (!userId.trim()) return setError("要选择一个用户");
+    const effectiveUserId = (manualUserId.trim() || userId).trim();
+    if (!effectiveUserId) return setError("要选择一个用户");
     if (mode === "org" && !orgId.trim()) return setError("要选择一个组织");
     if (mode === "team" && !teamId.trim()) return setError("要选择一个团队");
     setError(null);
     if (mode === "org") {
-      onSubmit([{ op: "org.member.upsert", user_id: userId.trim(), organization_id: orgId.trim(), user_role: role, enabled: enabled === "1" }]);
+      onSubmit([{ op: "org.member.upsert", user_id: effectiveUserId, organization_id: orgId.trim(), user_role: role, enabled: enabled === "1" }]);
     } else {
-      onSubmit([{ op: "team.member.upsert", team_id: teamId.trim(), user_id: userId.trim(), role, enabled: enabled === "1" }]);
+      onSubmit([{ op: "team.member.upsert", team_id: teamId.trim(), user_id: effectiveUserId, role, enabled: enabled === "1" }]);
     }
   };
 
@@ -96,12 +100,19 @@ export function MembershipFormSheet({
         </SheetHeader>
         <div className="flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
           {!fixedUserId ? (
-            <FormField id="member-form-user" label="用户" required>
-              <select id="member-form-user" className={selectClass} value={userId} onChange={(e) => setUserId(e.target.value)} disabled={editingMode}>
-                <option value="">选一个启用中的用户</option>
-                {users.map((u) => <option key={u.id} value={u.id}>{(u.display_name || u.login_name || u.id) + " · " + u.id}</option>)}
-              </select>
-            </FormField>
+            <>
+              <FormField id="member-form-user" label="用户" required>
+                <select id="member-form-user" className={selectClass} value={userId} onChange={(e) => { setUserId(e.target.value); if (e.target.value) setManualUserId(""); }} disabled={editingMode}>
+                  <option value="">选一个启用中的用户</option>
+                  {users.map((u) => <option key={u.id} value={u.id}>{(u.display_name || u.login_name || u.id) + " · " + u.id}</option>)}
+                </select>
+              </FormField>
+              {mode === "org" && !editingMode ? (
+                <FormField id="member-form-user-manual" label="或直接填用户编号（可选）" help="不在下拉列表里的用户可在这里填编号；填了就优先用它。">
+                  <Input id="member-form-user-manual" value={manualUserId} onChange={(e) => setManualUserId(e.target.value)} placeholder="user-1" className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]" />
+                </FormField>
+              ) : null}
+            </>
           ) : (
             <FormField id="member-form-user-fixed" label="用户" help="固定为用户详情当前用户。">
               <div className="h-9 rounded-ctl border border-border bg-muted/30 px-2.5 py-2 font-mono text-[length:var(--text-table)]">{fixedUserId}</div>

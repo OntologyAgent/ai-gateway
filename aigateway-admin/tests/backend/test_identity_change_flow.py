@@ -43,6 +43,33 @@ class IdentityChangeFlowTests(unittest.TestCase):
             self.assertEqual(op.get("tenant_id"), "t1", op)
 
 
+class OrgMemberScopeTests(unittest.TestCase):
+    def test_org_admin_can_manage_members_only_in_own_org(self):
+        scope = {
+            "unrestricted": False, "invalid": False, "org_id": "o1", "org_ids": ["o1"],
+            "projects": None, "role": "org_admin",
+        }
+        with mock.patch.object(main.bindings_module, "scope_for_ctx", return_value=scope):
+            allowed = change_flow._scope_problem(
+                main, {"account_id": "u1"},
+                [{"op": "org.member.upsert", "user_id": "u2", "organization_id": "o1"}],
+                "org_admin",
+            )
+            self.assertIsNone(allowed)
+            denied = change_flow._scope_problem(
+                main, {"account_id": "u1"},
+                [{"op": "org.member.remove", "user_id": "u2", "organization_id": "o2"}],
+                "org_admin",
+            )
+            self.assertIsNotNone(denied)
+            member_denied = change_flow._scope_problem(
+                main, {"account_id": "u1"},
+                [{"op": "org.member.upsert", "user_id": "u2", "organization_id": "o1"}],
+                "org_member",
+            )
+            self.assertIsNotNone(member_denied)
+
+
 class AuthStatusSyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_user_toggle_syncs_linked_login_account_status(self):
         with tempfile.TemporaryDirectory() as tmp:

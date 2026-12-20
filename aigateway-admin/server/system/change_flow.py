@@ -296,6 +296,20 @@ def _scope_problem(
             return deny("该用户在所属组织内的成员关系已停用。")
         return None
 
+    def check_org_member(op: dict) -> JSONResponse | None:
+        if not is_org_admin:
+            return deny("只有平台超管或组织管理员可以维护组织成员关系。")
+        if not isinstance(op, dict):
+            return deny("操作形状不合法。")
+        org_id = str(op.get("organization_id") or "")
+        if not org_id:
+            return deny("缺少组织 id。")
+        if org_id not in org_ids:
+            return deny("只能维护所属组织的成员关系。")
+        if not str(op.get("user_id") or ""):
+            return deny("缺少用户 id。")
+        return None
+
     def check_project(op: dict, is_upsert: bool) -> JSONResponse | None:
         project_id = str(op.get("id") or "")
         if not project_id:
@@ -332,7 +346,9 @@ def _scope_problem(
         if not isinstance(op, dict):
             return deny("操作形状不合法。")
         name = str(op.get("op") or "")
-        if name == "team.upsert":
+        if name in ("org.member.upsert", "org.member.remove"):
+            problem = check_org_member(op)
+        elif name == "team.upsert":
             problem = check_team(op, is_upsert=True)
         elif name in ("team.disable", "team.enable"):
             problem = check_team(op, is_upsert=False)
@@ -343,7 +359,7 @@ def _scope_problem(
         elif name == "project.disable":
             problem = check_project(op, is_upsert=False)
         else:
-            problem = deny("组织角色只能写入本组织或本团队的团队、团队成员与项目。")
+            problem = deny("组织角色只能写入本组织的成员关系、团队、团队成员与项目。")
         if problem is not None:
             return problem
     return None

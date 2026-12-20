@@ -1,54 +1,78 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { Button } from "@/components/ui/button";
 import { MetricCard } from "@/components/app/MetricCard";
 import { IdentityTimeline } from "@/components/app/IdentityTimeline";
 import { EntityUsageTrend } from "@/components/app/EntityUsageTrend";
 import { EntityQuotaCard } from "@/components/app/EntityQuotaCard";
 import { StatusBadge } from "@/components/app/StatusBadge";
 import { TableState } from "@/components/app/TableState";
+import { ProjectFormSheet } from "@/components/app/ProjectFormSheet";
+import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { fetchProjectDetail, type ProjectDetailPayload } from "@/lib/identity";
+import { useCan } from "@/lib/permissions";
+
+type Pending = { title: string; ops: Record<string, unknown>[] };
 
 export function ProjectDetail() {
   const { id = "" } = useParams<{ id: string }>();
+  const can = useCan();
+  const canWrite = can("project.write");
   const [data, setData] = useState<ProjectDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [pending, setPending] = useState<Pending | null>(null);
 
   const load = useCallback(() => {
     setLoading(true);
     fetchProjectDetail(id)
-      .then((payload) => {
-        setData(payload);
-        setError(null);
-      })
+      .then((payload) => { setData(payload); setError(null); })
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false));
   }, [id]);
 
-  useEffect(() => {
-    load();
-  }, [load]);
+  useEffect(() => { load(); }, [load]);
 
   if (loading && !data) return <TableState kind="loading" title="读取项目详情…" />;
   if (error || !data) return <TableState kind="error" title="读取项目详情失败" description={error ?? ""} detail={error ?? ""} onRetry={load} />;
   const { project } = data;
+
+  const toggle = () => {
+    if (project.enabled) {
+      setPending({ title: "停用项目 " + project.id, ops: [{ op: "project.disable", id: project.id }] });
+      return;
+    }
+    setPending({
+      title: "启用项目 " + project.id,
+      ops: [{
+        op: "project.upsert", id: project.id, team_id: project.team_id,
+        project_alias: project.project_alias ?? null, name: project.name ?? null,
+        description: project.description ?? null, enabled: true,
+      }],
+    });
+  };
+
   return (
     <>
-      <div className="mb-5.5">
-        <Link to="/projects" className="text-[length:var(--text-table)] text-muted-foreground hover:text-primary">← 返回项目列表</Link>
-        <h1 className="mt-1.5 mb-1 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">{project.name || project.project_alias || project.id}</h1>
-        <p className="font-mono text-[length:var(--text-table)] text-faint">
-          {project.id} ·{" "}
-          {project.team_id ? (
-            <Link to={`/teams/${encodeURIComponent(project.team_id)}`} className="text-primary hover:underline">
-              {project.team_name ?? project.team_id}
-            </Link>
-          ) : (
-            "未归属团队"
-          )}{" "}
-          · {project.organization_id ?? "—"}
-        </p>
+      <div className="mb-5.5 flex items-start gap-4">
+        <div>
+          <Link to="/projects" className="text-[length:var(--text-table)] text-muted-foreground hover:text-primary">← 返回项目列表</Link>
+          <h1 className="mt-1.5 mb-1 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">{project.name || project.project_alias || project.id}</h1>
+          <p className="font-mono text-[length:var(--text-table)] text-faint">
+            {project.id} ·{" "}
+            {project.team_id ? (
+              <Link to={`/teams/${encodeURIComponent(project.team_id)}`} className="text-primary hover:underline">{project.team_name ?? project.team_id}</Link>
+            ) : "未归属团队"}{" "}· {project.organization_id ?? "—"}
+          </p>
+        </div>
+        {canWrite ? (
+          <div className="ml-auto flex items-center gap-2">
+            <Button variant="outline" className="h-8.5" onClick={() => setFormOpen(true)}>编辑项目</Button>
+            <Button variant="ghost" className="h-8.5 text-warn" onClick={toggle}>{project.enabled ? "停用" : "启用"}</Button>
+          </div>
+        ) : null}
       </div>
 
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -62,9 +86,7 @@ export function ProjectDetail() {
         <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
           <span className="text-[length:var(--text-section-title)] font-medium">项目密钥</span>
           {project.team_id ? (
-            <Link to={`/teams/${encodeURIComponent(project.team_id)}`} className="text-[length:var(--text-table)] text-primary hover:underline">
-              查看团队
-            </Link>
+            <Link to={`/teams/${encodeURIComponent(project.team_id)}`} className="text-[length:var(--text-table)] text-primary hover:underline">查看团队</Link>
           ) : null}
         </div>
         {data.keys.length === 0 ? (
@@ -94,13 +116,26 @@ export function ProjectDetail() {
       </div>
 
       <EntityUsageTrend kind="project" id={project.id} />
-
       <EntityQuotaCard scopes={[{ kind: "project", id: project.id }]} />
 
       <div className="glass mt-4 overflow-hidden rounded-card">
         <div className="border-b border-border px-4.5 py-3 text-[length:var(--text-section-title)] font-medium">活动时间线</div>
         <IdentityTimeline events={data.timeline} />
       </div>
+
+      <ProjectFormSheet
+        open={formOpen}
+        onOpenChange={setFormOpen}
+        project={project}
+        onSubmit={(ops) => { setFormOpen(false); setPending({ title: "编辑项目 " + project.id, ops }); }}
+      />
+      <PlanApplyDialog
+        open={pending !== null}
+        onOpenChange={(open) => { if (!open) setPending(null); }}
+        title={pending?.title ?? ""}
+        ops={pending?.ops ?? null}
+        onApplied={load}
+      />
     </>
   );
 }

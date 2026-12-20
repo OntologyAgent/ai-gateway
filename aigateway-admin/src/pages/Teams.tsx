@@ -1,43 +1,66 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { Plus } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { TableState } from "@/components/app/TableState";
 import { StatusBadge } from "@/components/app/StatusBadge";
+import { TeamFormSheet } from "@/components/app/TeamFormSheet";
+import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import { useCan } from "@/lib/permissions";
 import { fetchTeams, type IdentityTeam } from "@/lib/identity";
 
+type Pending = { title: string; ops: Record<string, unknown>[] };
+
 export function Teams() {
+  const can = useCan();
+  const canWrite = can("team.write");
   const [rows, setRows] = useState<IdentityTeam[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [q, setQ] = useState("");
+  const [orgFilter, setOrgFilter] = useState("");
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<IdentityTeam | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
 
   const load = useCallback(() => {
     setLoading(true);
-    fetchTeams({ q: q.trim() })
-      .then((payload) => {
-        setRows(payload.teams);
-        setError(null);
-      })
+    fetchTeams({ q: q.trim(), org: orgFilter.trim() || undefined })
+      .then((payload) => { setRows(payload.teams); setError(null); })
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false));
-  }, [q]);
+  }, [q, orgFilter]);
 
-  useEffect(() => {
-    load();
-  }, [load]);
+  useEffect(() => { load(); }, [load]);
+
+  const toggle = (team: IdentityTeam) => {
+    if (team.enabled) setPending({ title: "停用团队 " + team.id, ops: [{ op: "team.disable", id: team.id }] });
+    else setPending({ title: "启用团队 " + team.id, ops: [{ op: "team.enable", id: team.id }] });
+  };
 
   return (
     <>
-      <div className="mb-5.5">
-        <h1 className="mb-1.5 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">团队管理</h1>
-        <p className="text-[length:var(--text-page-desc)] text-muted-foreground">
-          团队是核心授权单元：可挂组织或独立存在，拥有成员、项目与团队密钥。点击团队查看成员、项目与活动。
-        </p>
+      <div className="mb-5.5 flex items-start gap-4">
+        <div>
+          <h1 className="mb-1.5 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">团队管理</h1>
+          <p className="text-[length:var(--text-page-desc)] text-muted-foreground">
+            团队是核心授权单元：可挂组织或独立存在，拥有成员、项目与团队密钥。点击团队查看成员、项目与活动。
+          </p>
+        </div>
+        {canWrite ? (
+          <div className="ml-auto flex gap-2">
+            <Button className="h-8.5 bg-primary" onClick={() => { setEditing(null); setFormOpen(true); }} disabled={loading || error !== null}>
+              <Plus className="mr-1.5 size-3.5" /> 新建团队
+            </Button>
+          </div>
+        ) : null}
       </div>
 
-      <div className="mb-4 flex items-center gap-2.5">
+      <div className="mb-4 flex flex-wrap items-center gap-2.5">
         <Input className="h-8 w-[240px]" placeholder="搜索团队编号 / 名称 / 别名" value={q} onChange={(event) => setQ(event.target.value)} />
+        <Input className="h-8 w-[180px] font-mono" placeholder="按组织 id 筛选" value={orgFilter} onChange={(event) => setOrgFilter(event.target.value)} />
         <span className="ml-auto text-[length:var(--text-table)] text-muted-foreground">共 {loading ? "—" : rows.length} 个团队</span>
       </div>
 
@@ -47,7 +70,7 @@ export function Teams() {
         ) : error ? (
           <TableState kind="error" title="读取团队失败" description={error} detail={error} onRetry={load} />
         ) : rows.length === 0 ? (
-          <TableState kind="empty" title="没有匹配的团队。" description="先运行 admin migrate --keys 补齐身份模型表，或调整筛选条件。" />
+          <TableState kind="empty" title="没有匹配的团队。" description="点右上角「新建团队」创建第一支团队，或调整筛选条件。" />
         ) : (
           <div className="overflow-x-auto">
             <Table>
@@ -59,6 +82,7 @@ export function Teams() {
                   <TableHead className="w-[80px] text-right">项目数</TableHead>
                   <TableHead className="w-[80px] text-right">密钥数</TableHead>
                   <TableHead className="w-[92px]">状态</TableHead>
+                  <TableHead className="w-[130px]" />
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -74,8 +98,14 @@ export function Teams() {
                     <TableCell className="text-right font-mono text-[length:var(--text-table)] tabular-nums">{team.member_count}</TableCell>
                     <TableCell className="text-right font-mono text-[length:var(--text-table)] tabular-nums">{team.project_count}</TableCell>
                     <TableCell className="text-right font-mono text-[length:var(--text-table)] tabular-nums">{team.key_count}</TableCell>
-                    <TableCell>
-                      <StatusBadge tone={team.enabled ? "ok" : "off"} />
+                    <TableCell><StatusBadge tone={team.enabled ? "ok" : "off"} /></TableCell>
+                    <TableCell className="pr-4.5 text-right">
+                      {canWrite ? (
+                        <>
+                          <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-muted-foreground hover:text-primary" onClick={() => { setEditing(team); setFormOpen(true); }}>编辑</Button>
+                          <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-muted-foreground hover:text-warn" onClick={() => toggle(team)}>{team.enabled ? "停用" : "启用"}</Button>
+                        </>
+                      ) : null}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -84,6 +114,24 @@ export function Teams() {
           </div>
         )}
       </div>
+
+      <TeamFormSheet
+        open={formOpen}
+        onOpenChange={setFormOpen}
+        team={editing}
+        onSubmit={(ops) => {
+          const title = editing ? "编辑团队 " + editing.id : "新建团队";
+          setFormOpen(false);
+          setPending({ title, ops });
+        }}
+      />
+      <PlanApplyDialog
+        open={pending !== null}
+        onOpenChange={(open) => { if (!open) setPending(null); }}
+        title={pending?.title ?? ""}
+        ops={pending?.ops ?? null}
+        onApplied={load}
+      />
     </>
   );
 }

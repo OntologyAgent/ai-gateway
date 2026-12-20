@@ -1,46 +1,75 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { Button } from "@/components/ui/button";
 import { MetricCard } from "@/components/app/MetricCard";
 import { IdentityTimeline } from "@/components/app/IdentityTimeline";
 import { EntityUsageTrend } from "@/components/app/EntityUsageTrend";
 import { EntityQuotaCard } from "@/components/app/EntityQuotaCard";
 import { StatusBadge } from "@/components/app/StatusBadge";
 import { TableState } from "@/components/app/TableState";
+import { TeamFormSheet } from "@/components/app/TeamFormSheet";
+import { MembershipFormSheet } from "@/components/app/MembershipFormSheet";
+import { ProjectFormSheet } from "@/components/app/ProjectFormSheet";
+import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { fetchTeamDetail, membershipRoleText, type TeamDetailPayload } from "@/lib/identity";
+import { useCan } from "@/lib/permissions";
+
+type Pending = { title: string; ops: Record<string, unknown>[] };
 
 export function TeamDetail() {
   const { id = "" } = useParams<{ id: string }>();
+  const can = useCan();
+  const canWriteTeam = can("team.write");
+  const canWriteProject = can("project.write");
   const [data, setData] = useState<TeamDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [teamFormOpen, setTeamFormOpen] = useState(false);
+  const [memberFormOpen, setMemberFormOpen] = useState(false);
+  const [editingMember, setEditingMember] = useState<{ user_id: string; role: string; enabled?: boolean } | null>(null);
+  const [projectFormOpen, setProjectFormOpen] = useState(false);
+  const [pending, setPending] = useState<Pending | null>(null);
 
   const load = useCallback(() => {
     setLoading(true);
     fetchTeamDetail(id)
-      .then((payload) => {
-        setData(payload);
-        setError(null);
-      })
+      .then((payload) => { setData(payload); setError(null); })
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false));
   }, [id]);
 
-  useEffect(() => {
-    load();
-  }, [load]);
+  useEffect(() => { load(); }, [load]);
 
   if (loading && !data) return <TableState kind="loading" title="读取团队详情…" />;
   if (error || !data) return <TableState kind="error" title="读取团队详情失败" description={error ?? ""} detail={error ?? ""} onRetry={load} />;
   const { team } = data;
+
+  const toggleTeam = () => {
+    if (team.enabled) setPending({ title: "停用团队 " + team.id, ops: [{ op: "team.disable", id: team.id }] });
+    else setPending({ title: "启用团队 " + team.id, ops: [{ op: "team.enable", id: team.id }] });
+  };
+  const removeMember = (userId: string) => {
+    setPending({ title: "移除团队成员 " + userId, ops: [{ op: "team.member.remove", team_id: team.id, user_id: userId }] });
+  };
+
   return (
     <>
-      <div className="mb-5.5">
-        <Link to="/teams" className="text-[length:var(--text-table)] text-muted-foreground hover:text-primary">← 返回团队列表</Link>
-        <h1 className="mt-1.5 mb-1 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">{team.name || team.team_alias || team.id}</h1>
-        <p className="font-mono text-[length:var(--text-table)] text-faint">
-          {team.id} · {team.organization_id ?? "独立团队"} · {team.enabled ? "启用中" : "已停用"}
-        </p>
+      <div className="mb-5.5 flex items-start gap-4">
+        <div>
+          <Link to="/teams" className="text-[length:var(--text-table)] text-muted-foreground hover:text-primary">← 返回团队列表</Link>
+          <h1 className="mt-1.5 mb-1 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">{team.name || team.team_alias || team.id}</h1>
+          <p className="font-mono text-[length:var(--text-table)] text-faint">{team.id} · {team.organization_id ?? "独立团队"} · {team.enabled ? "启用中" : "已停用"}</p>
+        </div>
+        <div className="ml-auto flex items-center gap-2">
+          {canWriteTeam ? (
+            <>
+              <Button variant="outline" className="h-8.5" onClick={() => setTeamFormOpen(true)}>编辑团队</Button>
+              <Button variant="ghost" className="h-8.5 text-warn" onClick={toggleTeam}>{team.enabled ? "停用" : "启用"}</Button>
+            </>
+          ) : null}
+          {canWriteProject ? <Button className="h-8.5 bg-primary" onClick={() => setProjectFormOpen(true)}>新建项目</Button> : null}
+        </div>
       </div>
 
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -52,17 +81,26 @@ export function TeamDetail() {
 
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="glass overflow-hidden rounded-card">
-          <div className="border-b border-border px-4.5 py-3 text-[length:var(--text-section-title)] font-medium">成员</div>
+          <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
+            <span className="text-[length:var(--text-section-title)] font-medium">成员</span>
+            {canWriteTeam ? <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-primary" onClick={() => { setEditingMember(null); setMemberFormOpen(true); }}>添加成员</Button> : null}
+          </div>
           {data.members.length === 0 ? (
             <div className="px-4.5 py-5 text-[length:var(--text-table)] text-faint">暂无成员</div>
           ) : (
             <div className="divide-y divide-border/60">
               {data.members.map((member) => (
                 <div key={member.user_id} className="flex items-center justify-between gap-2 px-4.5 py-2.5 text-[length:var(--text-table)]">
-                  <Link to={`/users/${encodeURIComponent(member.user_id)}`} className="text-primary hover:underline">
-                    {member.display_name || member.login_name || member.user_id}
-                  </Link>
-                  <span className="text-muted-foreground">{membershipRoleText(member.role)} · {member.enabled ? "启用" : "停用"}</span>
+                  <Link to={`/users/${encodeURIComponent(member.user_id)}`} className="text-primary hover:underline">{member.display_name || member.login_name || member.user_id}</Link>
+                  <span className="flex items-center gap-1.5 text-muted-foreground">
+                    {membershipRoleText(member.role)} · {member.enabled ? "启用" : "停用"}
+                    {canWriteTeam ? (
+                      <>
+                        <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)]" onClick={() => { setEditingMember({ user_id: member.user_id, role: member.role, enabled: member.enabled }); setMemberFormOpen(true); }}>改角色</Button>
+                        <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)] text-warn" onClick={() => removeMember(member.user_id)}>移除</Button>
+                      </>
+                    ) : null}
+                  </span>
                 </div>
               ))}
             </div>
@@ -77,9 +115,7 @@ export function TeamDetail() {
             <div className="divide-y divide-border/60">
               {data.projects.map((project) => (
                 <div key={project.id} className="flex items-center justify-between gap-2 px-4.5 py-2.5 text-[length:var(--text-table)]">
-                  <Link to={`/projects/${encodeURIComponent(project.id)}`} className="text-primary hover:underline">
-                    {project.name || project.project_alias || project.id}
-                  </Link>
+                  <Link to={`/projects/${encodeURIComponent(project.id)}`} className="text-primary hover:underline">{project.name || project.project_alias || project.id}</Link>
                   <StatusBadge tone={project.enabled ? "ok" : "off"} />
                 </div>
               ))}
@@ -117,13 +153,41 @@ export function TeamDetail() {
       </div>
 
       <EntityUsageTrend kind="team" id={team.id} />
-
       <EntityQuotaCard scopes={[{ kind: "team", id: team.id }]} />
 
       <div className="glass mt-4 overflow-hidden rounded-card">
         <div className="border-b border-border px-4.5 py-3 text-[length:var(--text-section-title)] font-medium">活动时间线</div>
         <IdentityTimeline events={data.timeline} />
       </div>
+
+      <TeamFormSheet
+        open={teamFormOpen}
+        onOpenChange={setTeamFormOpen}
+        team={team}
+        onSubmit={(ops) => { setTeamFormOpen(false); setPending({ title: "编辑团队 " + team.id, ops }); }}
+      />
+      <MembershipFormSheet
+        open={memberFormOpen}
+        onOpenChange={setMemberFormOpen}
+        mode="team"
+        fixedTeamId={team.id}
+        editing={editingMember}
+        onSubmit={(ops) => { setMemberFormOpen(false); setPending({ title: (editingMember ? "修改团队成员 " : "添加团队成员 ") + team.id, ops }); }}
+      />
+      <ProjectFormSheet
+        open={projectFormOpen}
+        onOpenChange={setProjectFormOpen}
+        project={null}
+        fixedTeamId={team.id}
+        onSubmit={(ops) => { setProjectFormOpen(false); setPending({ title: "在团队下新建项目", ops }); }}
+      />
+      <PlanApplyDialog
+        open={pending !== null}
+        onOpenChange={(open) => { if (!open) setPending(null); }}
+        title={pending?.title ?? ""}
+        ops={pending?.ops ?? null}
+        onApplied={load}
+      />
     </>
   );
 }

@@ -1,0 +1,149 @@
+// 身份模型页面交互回归：用户/团队/项目的界面新建、编辑、停用启用，以及组织/团队成员关系添加与移除。
+// 夹具全部经真实界面 + 变更预览确认链路落库，收尾物理清理临时行，不依赖常驻数据。
+// 用法：先 scripts/dev-gateway.sh、scripts/dev-admin.sh 起好常驻环境，再 node scripts/check-identity-crud.mjs
+import { chromium } from "playwright";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { loginAdmin } from "./login-helper.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const LOCAL = process.env.AGW_LOCAL_DIR ?? path.join(ROOT, ".local");
+const ENV_FILE = path.join(LOCAL, "env.sh");
+const KEYS_DB = path.join(LOCAL, "db", "gw-keys.db");
+if (!fs.existsSync(ENV_FILE)) throw new Error("找不到 " + ENV_FILE + "：先跑 scripts/dev-init-env.sh");
+const BASE = "http://localhost:8788";
+const USER = "crud-user";
+const USER_NAME = "交互回归用户";
+const USER_EDITED = "交互回归用户改";
+const TEAM = "crud-team";
+const TEAM_NAME = "交互回归团队";
+const TEAM_EDITED = "交互回归团队改";
+const PROJECT = "crud-project";
+const PROJECT_NAME = "交互回归项目";
+const ORG = "org-int";
+const sql = (statement) => execFileSync("sqlite3", [KEYS_DB, statement]).toString();
+const cleanup = () => {
+  sql(
+    "DELETE FROM team_memberships WHERE team_id='" + TEAM + "' AND user_id='" + USER + "';" +
+      "DELETE FROM organization_memberships WHERE user_id='" + USER + "' AND organization_id='" + ORG + "';" +
+      "DELETE FROM virtual_keys WHERE user_id='" + USER + "';" +
+      "DELETE FROM projects WHERE id='" + PROJECT + "';" +
+      "DELETE FROM teams WHERE id='" + TEAM + "';" +
+      "DELETE FROM users WHERE id='" + USER + "';"
+  );
+};
+const browser = await chromium.launch({ channel: "chrome" });
+const out = {};
+try {
+  cleanup();
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto(BASE + "/", { waitUntil: "networkidle" });
+  await loginAdmin(page, { waitMs: 1200 });
+  const confirm = async () => {
+    const btn = page.getByRole("button", { name: "确认并应用" });
+    await btn.waitFor({ state: "visible", timeout: 20000 });
+    await page.waitForFunction(
+      () => {
+        const found = [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("确认并应用"));
+        return found && !found.disabled;
+      },
+      null,
+      { timeout: 20000 }
+    );
+    await btn.click();
+    await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
+    const done = page.getByRole("button", { name: "完成", exact: true });
+    if (await done.count()) await done.first().click();
+    await page.waitForTimeout(400);
+  };
+  const getJson = (url) => page.evaluate((u) => fetch(u).then(async (r) => ({ status: r.status, body: await r.json().catch(() => ({})) })), url);
+
+  // 1. 新建用户 + 编辑展示名
+  await page.goto(BASE + "/users", { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "新建用户" }).click();
+  await page.locator("#user-form-id").fill(USER);
+  await page.locator("#user-form-display").fill(USER_NAME);
+  await page.getByRole("button", { name: "预览变更" }).click();
+  await confirm();
+  await page.getByText(USER_NAME).first().waitFor({ timeout: 15000 });
+  await page.locator("tr", { hasText: USER }).getByRole("button", { name: "编辑" }).click();
+  await page.locator("#user-form-display").fill(USER_EDITED);
+  await page.getByRole("button", { name: "预览变更" }).click();
+  await confirm();
+  await page.getByText(USER_EDITED).first().waitFor({ timeout: 15000 });
+  out.userCreatedAndEdited = true;
+
+  // 2. 新建团队 + 编辑展示名
+  await page.goto(BASE + "/teams", { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "新建团队" }).click();
+  await page.locator("#team-form-id").fill(TEAM);
+  await page.locator("#team-form-name").fill(TEAM_NAME);
+  await page.getByRole("button", { name: "预览变更" }).click();
+  await confirm();
+  await page.locator("tr", { hasText: TEAM }).getByRole("button", { name: "编辑" }).click();
+  await page.locator("#team-form-name").fill(TEAM_EDITED);
+  await page.getByRole("button", { name: "预览变更" }).click();
+  await confirm();
+  await page.getByText(TEAM_EDITED).first().waitFor({ timeout: 15000 });
+  out.teamCreatedAndEdited = true;
+
+  // 3. 新建项目（必须选团队）
+  await page.goto(BASE + "/projects", { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "新建项目" }).click();
+  await page.locator("#project-form-id").fill(PROJECT);
+  await page.locator("#project-form-team").selectOption(TEAM);
+  await page.locator("#project-form-name").fill(PROJECT_NAME);
+  await page.getByRole("button", { name: "预览变更" }).click();
+  await confirm();
+  await page.getByText(PROJECT_NAME).first().waitFor({ timeout: 15000 });
+  out.projectCreated = true;
+
+  // 4. 用户详情加入组织
+  await page.goto(BASE + "/users/" + USER, { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "加入组织" }).click();
+  await page.locator("#member-form-org").selectOption(ORG);
+  await page.getByRole("button", { name: "预览变更" }).click();
+  await confirm();
+  const userDetail = await getJson("/api/users/" + USER);
+  out.orgMemberAdded = (userDetail.body.organizations ?? []).some((m) => m.organization_id === ORG && m.enabled);
+
+  // 5. 团队详情加入成员（必须是组织成员）
+  await page.goto(BASE + "/teams/" + TEAM, { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "添加成员" }).click();
+  await page.locator("#member-form-user").selectOption(USER);
+  await page.getByRole("button", { name: "预览变更" }).click();
+  await confirm();
+  await page.getByText(USER_EDITED).first().waitFor({ timeout: 15000 });
+  const teamDetail = await getJson("/api/teams/" + TEAM);
+  out.teamMemberAdded = (teamDetail.body.members ?? []).some((m) => m.user_id === USER && m.enabled);
+
+  // 6. 停用用户后行内恢复/停用状态可见（失败关闭由后端测试守）
+  await page.goto(BASE + "/users", { waitUntil: "networkidle" });
+  await page.locator("tr", { hasText: USER }).getByRole("button", { name: "停用" }).click();
+  await confirm();
+  await page.locator("tr", { hasText: USER }).getByRole("button", { name: "启用" }).waitFor({ timeout: 15000 });
+  await page.locator("tr", { hasText: USER }).getByRole("button", { name: "启用" }).click();
+  await confirm();
+  out.userToggle = true;
+} finally {
+  await browser.close();
+  cleanup();
+  out.cleaned = true;
+}
+const checks = {
+  userCreatedAndEdited: out.userCreatedAndEdited === true,
+  teamCreatedAndEdited: out.teamCreatedAndEdited === true,
+  projectCreated: out.projectCreated === true,
+  orgMemberAdded: out.orgMemberAdded === true,
+  teamMemberAdded: out.teamMemberAdded === true,
+  userToggle: out.userToggle === true,
+  cleaned: out.cleaned === true,
+};
+console.log(JSON.stringify({ checks, out }, null, 2));
+const failed = Object.entries(checks).filter(([, ok]) => ok !== true).map(([name]) => name);
+if (failed.length) {
+  console.error("FAILED: " + failed.join(", "));
+  process.exit(1);
+}

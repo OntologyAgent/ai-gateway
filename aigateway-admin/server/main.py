@@ -576,6 +576,8 @@ def _inject_builtin_tenant(ops: list) -> None:
             op["tenant_id"] = _tenant_for_org(str(op.get("org_id") or ""), default)
         elif name == "dictionary.upsert":
             op["tenant_id"] = default
+        elif name in ("user.upsert", "team.upsert", "project.upsert"):
+            op["tenant_id"] = default
 
 
 # ── 虚拟 Key 只读查询 ────────────────────────────────

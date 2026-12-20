@@ -184,10 +184,20 @@ export function UsageSummary() {
   };
   const groupLabel = GROUPS.find((item) => item.value === groupBy)?.label ?? groupBy;
   const tzLabel = data?.timezone_label ?? "UTC";
-  const budgetWarnings = quotas
-    .filter((policy) => policy.used_percent !== null && policy.used_percent >= 80)
-    .sort((a, b) => (b.used_percent ?? 0) - (a.used_percent ?? 0))
-    .slice(0, 10);
+  const hasLimit = (policy: QuotaPolicyRow) =>
+    [policy.max_requests, policy.max_tokens, policy.max_amount_micros].some(
+      (value) => value !== null && value !== undefined && value >= 0,
+    );
+  const budgetRows = quotas
+    .filter(hasLimit)
+    .sort((a, b) => (b.used_percent ?? -1) - (a.used_percent ?? -1))
+    .slice(0, 15);
+  const remainingText = (limit: number | null, remaining: number | null | undefined) => {
+    if (limit === null || limit === undefined) return "—";
+    if (limit === -1) return "不限";
+    if (remaining === null || remaining === undefined) return "—";
+    return remaining < 0 ? "超支 " + Math.abs(remaining) : "余 " + remaining;
+  };
 
   return (
     <>
@@ -335,27 +345,32 @@ export function UsageSummary() {
 
       <div className="glass mt-4 overflow-hidden rounded-card">
         <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
-          <span className="text-[length:var(--text-section-title)] font-medium">预算余量与超限提示</span>
-          <span className="text-[length:var(--text-table)] text-faint">已用比例 ≥ 80% 的配额策略，按余量从紧到松</span>
+          <span className="text-[length:var(--text-section-title)] font-medium">预算执行情况</span>
+          <span className="text-[length:var(--text-table)] text-faint">设置了上限的配额策略，按已用比例从高到低；软限只提醒不拦截</span>
         </div>
-        {budgetWarnings.length === 0 ? (
-          <div className="px-4.5 py-4 text-[length:var(--text-table)] text-faint">暂无接近或超过上限的配额策略。</div>
+        {budgetRows.length === 0 ? (
+          <div className="px-4.5 py-4 text-[length:var(--text-table)] text-faint">还没有设置任何配额上限。</div>
         ) : (
           <div className="divide-y divide-border/60">
-            {budgetWarnings.map((policy) => (
+            {budgetRows.map((policy) => (
               <div key={policy.scope_kind + ":" + policy.scope_id} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4.5 py-2.5 text-[length:var(--text-table)]">
                 <span className="font-medium text-ink-2">
                   {(SCOPE_LABEL[policy.scope_kind] ?? policy.scope_kind)} · <span className="font-mono">{policy.scope_id}</span>
                 </span>
-                <span className="font-mono text-warn tabular-nums">已用 {policy.used_percent}%</span>
-                <span className="text-muted-foreground">请求 {policy.usage.requests} / {policy.max_requests ?? "继承"}</span>
-                <span className="text-muted-foreground">令牌 {policy.usage.tokens} / {policy.max_tokens ?? "继承"}</span>
-                <span className="text-muted-foreground">花费 {formatMicrosAmount(policy.usage.spent_micros, "USD")} / {policy.max_amount_micros === null ? "继承" : formatMicrosAmount(policy.max_amount_micros, "USD")}</span>
-                <span className="text-faint">{policy.limit_mode === "hard" ? "硬限" : "软限"} · {policy.overage_action}</span>
+                <span className={"font-mono tabular-nums " + ((policy.used_percent ?? 0) >= 100 ? "text-[#c0392b]" : (policy.used_percent ?? 0) >= 80 ? "text-warn" : "text-ink-2")}>
+                  {policy.used_percent === null ? "—" : "已用 " + policy.used_percent + "%"}
+                </span>
+                <span className="text-muted-foreground">请求 {policy.usage.requests} / {policy.max_requests === null ? "继承" : policy.max_requests}（{remainingText(policy.max_requests, policy.remaining?.requests)}）</span>
+                <span className="text-muted-foreground">令牌 {policy.usage.tokens} / {policy.max_tokens === null ? "继承" : policy.max_tokens}（{remainingText(policy.max_tokens, policy.remaining?.tokens)}）</span>
+                <span className="text-muted-foreground">花费 {formatMicrosAmount(policy.usage.spent_micros, "USD")} / {policy.max_amount_micros === null ? "继承" : formatMicrosAmount(policy.max_amount_micros, "USD")}（{remainingText(policy.max_amount_micros, policy.remaining?.spent_micros)}）</span>
+                <span className="text-faint">{policy.period === "day" ? "日" : policy.period === "total" ? "总量" : "月"} · {policy.limit_mode === "hard" ? "硬限" : "软限（只提醒）"} · {policy.overage_action}</span>
               </div>
             ))}
           </div>
         )}
+        <div className="border-t border-border/60 px-4.5 py-2 text-[length:var(--text-table)] text-faint">
+          余量 = 上限 - 当前周期已用；余量为负显示超支。配额计数为网关进程内近似值，金额按最新价格估算，结算以用量事件为准。
+        </div>
       </div>
 
       <div className="glass mt-4 overflow-hidden rounded-card">

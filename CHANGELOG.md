@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### 预算执行情况（M5.10）
+
+- `GET /api/quotas` 与对话 `list_quotas` 的每条配额策略补充 `remaining`（三项上限相对当前周期用量的差额，可为负表示超支，未设上限或 `-1` 不限为 `null`）与 `over_by`（超支量）；`used_percent` 口径不变。
+- 用量汇总页卡片改为「预算执行情况」：列出设置了至少一项上限的配额策略，按已用比例排序，显示已用百分比（≥80% 告警、≥100% 红色）、请求 / 令牌 / 花费的已用、上限与余量（负值显示超支）、周期与软硬限（软限标明只提醒不拦截）。
+- 设计口径见 `design/ai-gateway-管理面配额与预算设计.md`。
+
 ### 未计价跟踪（M5.9）
 
 - 新增只读接口 `GET /api/usage/unpriced`（权限 `usage.summary.read`，沿用数据范围过滤）：按单一维度（org / team / project / user / agent / key / model）统计缺价格（模型无任何价格条目）、缺令牌数（`usage_daily.not_captured`）、无接入点（`endpoint_id` 为空且状态码 ≥ 400）三类未计价调用，返回未计价令牌数与占比、分原因调用计数与可下钻明细，支持 `reason` 过滤；旧用量库缺新维度列时返回空结果而不报错。

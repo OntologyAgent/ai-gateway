@@ -314,6 +314,23 @@ def read_quotas(registry_db: str | None, admin_db: str | None, usage_db: str | N
                 if isinstance(limit, int) and limit > 0:
                     ratios.append(round(100.0 * usage[usage_key] / limit, 2))
             policy["used_percent"] = max(ratios) if ratios else None
+            remaining: dict[str, Any] = {}
+            over_by: dict[str, int] = {}
+            for limit_key, usage_key, name in (
+                ("max_requests", "requests", "requests"),
+                ("max_tokens", "tokens", "tokens"),
+                ("max_amount_micros", "spent_micros", "spent_micros"),
+            ):
+                limit = policy.get(limit_key)
+                used = int(usage[usage_key])
+                if isinstance(limit, int) and limit >= 0:
+                    remaining[name] = limit - used
+                    over_by[name] = max(used - limit, 0)
+                else:
+                    remaining[name] = None
+                    over_by[name] = 0
+            policy["remaining"] = remaining
+            policy["over_by"] = over_by
             rows.append(policy)
     except sqlite3.Error:
         return []

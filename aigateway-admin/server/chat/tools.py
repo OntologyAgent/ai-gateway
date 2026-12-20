@@ -1519,6 +1519,8 @@ def tool_list_quotas(args: dict) -> dict:
             "limit_mode": item.get("limit_mode"),
             "overage_action": item.get("overage_action"),
             "used_percent": item.get("used_percent"),
+            "remaining": item.get("remaining"),
+            "over_by": item.get("over_by"),
             "usage": item.get("usage"),
         }
         for item in policies

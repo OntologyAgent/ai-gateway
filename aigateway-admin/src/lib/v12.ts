@@ -51,6 +51,8 @@ export type QuotaPolicyRow = {
   reason: string;
   usage: { requests: number; tokens: number; spent_micros: number; unpriced_tokens: number };
   used_percent: number | null;
+  remaining?: { requests: number | null; tokens: number | null; spent_micros: number | null };
+  over_by?: { requests: number; tokens: number; spent_micros: number };
 };
 export type QuotasPayload = { sampled_at: string; policies: QuotaPolicyRow[]; note?: string };
 export type RoutingPayload = {

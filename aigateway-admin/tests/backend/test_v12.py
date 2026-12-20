@@ -337,6 +337,16 @@ class CatalogGovernanceTests(BaseFixture):
         self.assertEqual(policies[0]["usage"]["tokens"], 400)
         self.assertEqual(policies[0]["usage"]["spent_micros"], 500)
         self.assertEqual(policies[0]["used_percent"], 90.0)
+        self.assertEqual(policies[0]["remaining"], {"requests": 1, "tokens": None, "spent_micros": None})
+        self.assertEqual(policies[0]["over_by"], {"requests": 0, "tokens": 0, "spent_micros": 0})
+        conn = sqlite3.connect(registry)
+        conn.execute("UPDATE quota_policies SET max_requests = 5 WHERE scope_id = 'o1'")
+        conn.commit()
+        conn.close()
+        over = catalog_governance.read_quotas(registry, self.admin_db, usage)[0]
+        self.assertEqual(over["remaining"]["requests"], -4)
+        self.assertEqual(over["over_by"]["requests"], 4)
+        self.assertEqual(over["used_percent"], 180.0)
 
     def test_validate_v12_ops_checks_cross_db_references(self) -> None:
         registry, keys, usage = self._build_dbs()

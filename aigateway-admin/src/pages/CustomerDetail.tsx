@@ -10,6 +10,7 @@ import { CustomerFormSheet } from "@/components/app/CustomerFormSheet";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { customerDisplayName, fetchCustomerDetail, formatSpendMicros, type CustomerDetailPayload } from "@/lib/identity";
 import { useCan } from "@/lib/permissions";
+import { formatMicrosAmount } from "@/lib/money";
 
 type Pending = { title: string; ops: Record<string, unknown>[] };
 
@@ -52,11 +53,12 @@ export function CustomerDetail() {
         ) : null}
       </div>
 
-      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-5">
         <MetricCard label="花费（原币）" value={formatSpendMicros(customer.spend_micros)} hint="customers.spend_micros" />
         <MetricCard label="预算编号" value={customer.budget_id || "—"} hint="customers.budget_id" />
         <MetricCard label="别名" value={customer.alias || "—"} hint="展示别名" />
         <MetricCard label="客户编号" value={customer.id} hint="请求头 x-ai-gateway-customer-id" />
+        <MetricCard label="本月估算花费（USD）" value={data.usage ? formatMicrosAmount(data.usage.spent_micros, "USD") : "—"} hint={data.usage ? "调用 " + data.usage.requests + " 次 · 未计价令牌 " + data.usage.unpriced_tokens : "按最新模型价格估算"} />
       </div>
 
       <EntityUsageTrend kind="customer" id={customer.id} />

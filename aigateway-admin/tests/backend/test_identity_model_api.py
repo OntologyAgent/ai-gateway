@@ -208,6 +208,8 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(detail.status_code, 200, detail.text)
         body = detail.json()
         self.assertEqual(body["agent"]["id"], "a1")
+        self.assertIn("usage", body)
+        self.assertEqual(set(body["usage"]), {"requests", "tokens", "spent_micros", "unpriced_tokens"})
         self.assertEqual({k["id"] for k in body["keys"]}, {"k6"})
         self.assertIn(
             "c-agent",
@@ -241,6 +243,8 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(detail.status_code, 200, detail.text)
         body = detail.json()
         self.assertEqual(body["customer"]["id"], "cust-1")
+        self.assertIn("usage", body)
+        self.assertEqual(set(body["usage"]), {"requests", "tokens", "spent_micros", "unpriced_tokens"})
         self.assertEqual(body["customer"]["spend_micros"], 2500000)
         self.assertIsInstance(body["timeline"], list)
         self.assertEqual((await self.client.get("/api/customers/nope")).status_code, 404)

@@ -12,6 +12,7 @@ import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { agentDisplayName, agentStatusText, fetchAgentDetail, type AgentDetailPayload } from "@/lib/identity";
 import { useCan } from "@/lib/permissions";
+import { formatMicrosAmount } from "@/lib/money";
 
 type Pending = { title: string; ops: Record<string, unknown>[] };
 
@@ -74,11 +75,12 @@ export function AgentDetail() {
         ) : null}
       </div>
 
-      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-5">
         <MetricCard label="密钥总数" value={String(data.keys.length)} hint="agent_id 归属本 Agent 的密钥" />
         <MetricCard label="启用中密钥" value={String(data.keys.filter((key) => key.enabled).length)} hint="密钥自身未吊销" />
         <MetricCard label="隔离状态" value={agent.kill_switch ? "已隔离" : "正常"} hint="隔离后名下密钥全部认证失败" tone={agent.kill_switch ? "warn" : "neutral"} />
         <MetricCard label="状态" value={agent.enabled ? "启用中" : "已停用"} hint="停用后名下密钥全部认证失败" />
+        <MetricCard label="本月估算花费（USD）" value={data.usage ? formatMicrosAmount(data.usage.spent_micros, "USD") : "—"} hint={data.usage ? "调用 " + data.usage.requests + " 次 · 未计价令牌 " + data.usage.unpriced_tokens : "按最新模型价格估算"} />
       </div>
 
       <div className="glass overflow-hidden rounded-card">

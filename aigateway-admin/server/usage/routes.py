@@ -1376,11 +1376,17 @@ async def agent_detail(request: Request, agent_id: str) -> JSONResponse:
     for key in keys:
         key["enabled"] = bool(key["enabled"])
         key["is_service_account"] = bool(key["is_service_account"])
+    from server.system import catalog_governance as catalog_governance
+
+    usage = catalog_governance._scope_usage(
+        main.USAGE_DB, main.ADMIN_DB, "agent", agent_id, "month"
+    )
     return JSONResponse(
         {
             "sampled_at": main._now_iso(),
             "agent": agent,
             "keys": keys,
+            "usage": usage,
             "timeline": _identity_timeline(
                 main, ctx, [agent_id], usage_column="agent_id"
             ),
@@ -1472,10 +1478,16 @@ async def customer_detail(request: Request, customer_id: str) -> JSONResponse:
         return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
 
     customer["spend_micros"] = int(customer.get("spend_micros") or 0)
+    from server.system import catalog_governance as catalog_governance
+
+    usage = catalog_governance._scope_usage(
+        main.USAGE_DB, main.ADMIN_DB, "customer", customer_id, "month"
+    )
     return JSONResponse(
         {
             "sampled_at": main._now_iso(),
             "customer": customer,
+            "usage": usage,
             "timeline": _identity_timeline(
                 main, ctx, [customer_id], usage_column="customer_id"
             ),

@@ -257,6 +257,7 @@ fn sees(
     tool: bool,
     expires_at: bool,
     allowed_models: bool,
+    blocked: bool,
 ) -> Value {
     json!({
         "default_project_id": project,
@@ -264,6 +265,7 @@ fn sees(
         "default_tool_id": tool,
         "expires_at": expires_at,
         "allowed_models": allowed_models,
+        "blocked": blocked,
     })
 }
 
@@ -298,12 +300,17 @@ async fn schema_reports_all_four_optional_columns_when_the_keys_store_has_them()
         "ALTER TABLE virtual_keys ADD COLUMN allowed_models TEXT",
     )
     .await;
+    exec_db(
+        &keys.path,
+        "ALTER TABLE virtual_keys ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0",
+    )
+    .await;
     let (gw, admin) = spawn_with_keys_store(&base, &keys.path).await;
     let (status, body, _) = get_schema(&gw, Some(&admin)).await;
     assert_eq!(status, 200);
     assert_eq!(
         body["keys"]["gateway_sees"],
-        sees(true, true, true, true, true)
+        sees(true, true, true, true, true, true)
     );
     assert_eq!(body["keys"]["compatible"], true, "可选列不在必填清单里");
     assert_eq!(body["keys"]["missing"], json!([]));
@@ -321,7 +328,7 @@ async fn schema_reports_a_legacy_keys_store_as_having_no_optional_columns() {
     assert_eq!(status, 200);
     assert_eq!(
         body["keys"]["gateway_sees"],
-        sees(false, false, false, false, false)
+        sees(false, false, false, false, false, false)
     );
     assert_eq!(body["keys"]["compatible"], true, "老库照样兼容");
 
@@ -333,7 +340,7 @@ async fn schema_reports_a_legacy_keys_store_as_having_no_optional_columns() {
     let (_, body, _) = get_schema(&gw, Some(&admin)).await;
     assert_eq!(
         body["keys"]["gateway_sees"],
-        sees(false, false, false, false, false),
+        sees(false, false, false, false, false, false),
         "启动时看到的，不随库变"
     );
     // 库的实际形状是现查的，照实报——两项对比正好说明差别。
@@ -367,7 +374,7 @@ async fn schema_reports_partial_optional_columns_one_by_one() {
     assert_eq!(status, 200);
     assert_eq!(
         body["keys"]["gateway_sees"],
-        sees(false, false, false, true, false)
+        sees(false, false, false, true, false, false)
     );
 }
 

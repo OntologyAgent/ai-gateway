@@ -87,16 +87,25 @@ export type IdentityProject = {
   key_count: number;
 };
 
+export type ScopeUsageStat = {
+  requests: number;
+  tokens: number;
+  spent_micros: number;
+  unpriced_tokens: number;
+};
+
 export type AgentDetailPayload = {
   sampled_at: string;
   agent: IdentityAgent;
   keys: IdentityKey[];
+  usage?: ScopeUsageStat;
   timeline: TimelineEvent[];
 };
 
 export type CustomerDetailPayload = {
   sampled_at: string;
   customer: IdentityCustomer;
+  usage?: ScopeUsageStat;
   timeline: TimelineEvent[];
 };
 

@@ -1,4 +1,4 @@
-// 身份模型页面交互回归：用户/团队/项目的界面新建、编辑、停用启用，以及组织/团队成员关系添加与移除。
+// 身份模型页面交互回归：用户/团队/项目的界面新建、编辑、停用启用、组织/团队成员关系，以及用户/团队/项目配额表单。
 // 夹具全部经真实界面 + 变更预览确认链路落库，收尾物理清理临时行，不依赖常驻数据。
 // 用法：先 scripts/dev-gateway.sh、scripts/dev-admin.sh 起好常驻环境，再 node scripts/check-identity-crud.mjs
 import { chromium } from "playwright";
@@ -13,6 +13,7 @@ const LOCAL = process.env.AGW_LOCAL_DIR ?? path.join(ROOT, ".local");
 const ENV_FILE = path.join(LOCAL, "env.sh");
 const KEYS_DB = path.join(LOCAL, "db", "gw-keys.db");
 const ADMIN_DB = process.env.ADMIN_DB ?? path.join(LOCAL, "db", "gw-admin.db");
+const REGISTRY_DB = path.join(LOCAL, "db", "gw-reg.db");
 if (!fs.existsSync(ENV_FILE)) throw new Error("找不到 " + ENV_FILE + "：先跑 scripts/dev-init-env.sh");
 const BASE = "http://localhost:8788";
 const USER = "crud-user";
@@ -40,6 +41,14 @@ const cleanup = () => {
       "DELETE FROM admin_sessions WHERE account_id='" + USER + "';" +
       "DELETE FROM admin_account_roles WHERE account_id='" + USER + "';" +
       "DELETE FROM admin_accounts WHERE id='" + USER + "';"
+    ]);
+  } catch {}
+  try {
+    execFileSync("sqlite3", [REGISTRY_DB,
+      "DELETE FROM quota_policies WHERE scope_kind='user' AND scope_id='" + USER + "';" +
+      "DELETE FROM quota_policies WHERE scope_kind='team_member' AND scope_id LIKE '%:" + USER + "';" +
+      "DELETE FROM quota_policies WHERE scope_kind='team' AND scope_id='" + TEAM + "';" +
+      "DELETE FROM quota_policies WHERE scope_kind='project' AND scope_id='" + PROJECT + "';"
     ]);
   } catch {}
 };
@@ -172,6 +181,75 @@ try {
   await confirm();
   const enabledAuth = await getJson("/api/auth/accounts/" + USER);
   out.userToggle = disabledAuth.body.account?.status === "disabled" && enabledAuth.body.account?.status === "active";
+
+  // 8. 配额与预算表单：用户（作用域选择 + 新建/编辑/移除）、团队、项目
+  const quotaCard = () => page.locator(".glass", { hasText: "配额与预算余量" }).last();
+  const quotaPolicy = async (kind, id) => {
+    const quotas = await getJson("/api/quotas");
+    return (quotas.body.policies ?? []).find((policy) => policy.scope_kind === kind && policy.scope_id === id) ?? null;
+  };
+  const openQuotaForm = async () => {
+    await quotaCard().getByRole("button", { name: "配置配额" }).click();
+    await page.locator("#quota-period").waitFor({ timeout: 10000 });
+  };
+  const previewQuota = async () => {
+    await page.getByRole("button", { name: "预览变更" }).last().click();
+    await confirm();
+    await page.waitForTimeout(400);
+  };
+  const removeQuota = async (kind, id) => {
+    await quotaCard().getByRole("button", { name: "移除", exact: true }).first().waitFor({ timeout: 15000 });
+    await quotaCard().getByRole("button", { name: "移除", exact: true }).first().click();
+    await confirm();
+    await page.waitForTimeout(400);
+    return (await quotaPolicy(kind, id)) === null;
+  };
+
+  await page.goto(BASE + "/users/" + USER, { waitUntil: "networkidle" });
+  await openQuotaForm();
+  if (await page.locator("#quota-scope").count()) await page.locator("#quota-scope").selectOption("user:" + USER);
+  await page.locator("#quota-period").selectOption("month");
+  await page.locator("#quota-max-requests").fill("50");
+  await page.locator("#quota-max-tokens").fill("1000");
+  await page.locator("#quota-max-amount").fill("12.5");
+  await page.locator("#quota-rpm").fill("-1");
+  await page.locator("#quota-concurrency").fill("2");
+  await page.locator("#quota-limit-mode").selectOption("hard");
+  await page.locator("#quota-overage").selectOption("reject");
+  await page.locator("#quota-reason").fill("交互回归配额");
+  await previewQuota();
+  const userQuota = await quotaPolicy("user", USER);
+  out.quotaUserCreated =
+    userQuota?.max_requests === 50 &&
+    userQuota?.max_tokens === 1000 &&
+    userQuota?.max_amount_micros === 12500000 &&
+    userQuota?.rpm === -1 &&
+    userQuota?.concurrency === 2 &&
+    userQuota?.limit_mode === "hard" &&
+    userQuota?.overage_action === "reject" &&
+    userQuota?.reason === "交互回归配额";
+
+  await quotaCard().getByRole("button", { name: "编辑", exact: true }).first().click();
+  await page.locator("#quota-max-requests").fill("80");
+  await previewQuota();
+  out.quotaUserEdited = (await quotaPolicy("user", USER))?.max_requests === 80;
+  out.quotaUserRemoved = await removeQuota("user", USER);
+
+  await page.goto(BASE + "/teams/" + TEAM, { waitUntil: "networkidle" });
+  await openQuotaForm();
+  await page.locator("#quota-max-tokens").fill("2000");
+  await previewQuota();
+  const teamQuota = await quotaPolicy("team", TEAM);
+  out.quotaTeamCreated = teamQuota?.max_tokens === 2000;
+  out.quotaTeamRemoved = await removeQuota("team", TEAM);
+
+  await page.goto(BASE + "/projects/" + PROJECT, { waitUntil: "networkidle" });
+  await openQuotaForm();
+  await page.locator("#quota-max-requests").fill("10");
+  await previewQuota();
+  const projectQuota = await quotaPolicy("project", PROJECT);
+  out.quotaProjectCreated = projectQuota?.max_requests === 10;
+  out.quotaProjectRemoved = await removeQuota("project", PROJECT);
 } finally {
   await browser.close();
   cleanup();
@@ -188,6 +266,13 @@ const checks = {
   authEnabled: out.authEnabled === true,
   authActivated: out.authActivated === true,
   userToggle: out.userToggle === true,
+  quotaUserCreated: out.quotaUserCreated === true,
+  quotaUserEdited: out.quotaUserEdited === true,
+  quotaUserRemoved: out.quotaUserRemoved === true,
+  quotaTeamCreated: out.quotaTeamCreated === true,
+  quotaTeamRemoved: out.quotaTeamRemoved === true,
+  quotaProjectCreated: out.quotaProjectCreated === true,
+  quotaProjectRemoved: out.quotaProjectRemoved === true,
   cleaned: out.cleaned === true,
 };
 console.log(JSON.stringify({ checks, out }, null, 2));

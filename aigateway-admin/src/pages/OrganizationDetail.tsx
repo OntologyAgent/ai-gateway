@@ -175,7 +175,11 @@ export function OrganizationDetail() {
         )}
       </div>
 
-      <EntityQuotaCard scopes={[{ kind: "org", id: organization.id }]} />
+      <EntityQuotaCard
+        scopes={[{ kind: "org", id: organization.id, label: organization.name || organization.id }]}
+        canWrite={can("quota.write")}
+        onChanged={load}
+      />
 
       <div className="glass mt-4 overflow-hidden rounded-card">
         <div className="border-b border-border px-4.5 py-3 text-[length:var(--text-section-title)] font-medium">活动时间线</div>

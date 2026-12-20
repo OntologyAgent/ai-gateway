@@ -189,9 +189,15 @@ export function UserDetail() {
       <EntityUsageTrend kind="user" id={user.id} />
       <EntityQuotaCard
         scopes={[
-          { kind: "user", id: user.id },
-          ...data.teams.map((team) => ({ kind: "team_member" as const, id: team.team_id + ":" + user.id })),
+          { kind: "user", id: user.id, label: userDisplayName(user) },
+          ...data.teams.map((team) => ({
+            kind: "team_member" as const,
+            id: team.team_id + ":" + user.id,
+            label: (team.team_name || team.team_id) + " · " + userDisplayName(user),
+          })),
         ]}
+        canWrite={can("quota.write")}
+        onChanged={load}
       />
 
       <div className="glass mt-4 overflow-hidden rounded-card">

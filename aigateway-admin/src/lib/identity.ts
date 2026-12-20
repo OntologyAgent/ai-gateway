@@ -264,7 +264,7 @@ export function usageTrendSeries(
   }));
 }
 
-export type QuotaScopeRef = { kind: string; id: string };
+export type QuotaScopeRef = { kind: string; id: string; label?: string };
 
 /** 从配额列表里挑出与实体相关的作用域策略（保持后端返回顺序）。 */
 export function quotasForScopes<T extends { scope_kind: string; scope_id: string }>(

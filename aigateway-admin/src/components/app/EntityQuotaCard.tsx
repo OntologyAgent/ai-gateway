@@ -1,7 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
 import { fetchQuotas, type QuotaPolicyRow } from "@/lib/v12";
 import { quotasForScopes, quotaLimitText, type QuotaScopeRef } from "@/lib/identity";
 import { formatMicrosAmount } from "@/lib/money";
+import { QuotaFormSheet } from "@/components/app/QuotaFormSheet";
+import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 
 const SCOPE_LABEL: Record<string, string> = {
   org: "组织配额",
@@ -12,48 +15,95 @@ const SCOPE_LABEL: Record<string, string> = {
   key: "密钥配额",
 };
 
-/** 实体配额 / 预算余量卡片：直接读 /api/quotas 的周期用量与已用百分比。 */
-export function EntityQuotaCard({ scopes }: { scopes: QuotaScopeRef[] }) {
-  const [policies, setPolicies] = useState<QuotaPolicyRow[] | null>(null);
+function scopeTitle(scope: QuotaScopeRef): string {
+  const base = (SCOPE_LABEL[scope.kind] ?? scope.kind) + " · " + scope.id;
+  return scope.label ? scope.label + "（" + base + "）" : base;
+}
+
+type Pending = { title: string; ops: Record<string, unknown>[] };
+
+/** 实体配额 / 预算余量卡片：展示 /api/quotas 的周期用量与已用百分比，可配置、编辑或移除当前作用域的配额。 */
+export function EntityQuotaCard({
+  scopes,
+  canWrite = false,
+  onChanged,
+}: {
+  scopes: QuotaScopeRef[];
+  canWrite?: boolean;
+  onChanged?: () => void;
+}) {
+  const [allPolicies, setAllPolicies] = useState<QuotaPolicyRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [formInitialScope, setFormInitialScope] = useState<string | undefined>(undefined);
+  const [pending, setPending] = useState<Pending | null>(null);
   const scopeKey = scopes.map((scope) => scope.kind + ":" + scope.id).join("|");
 
-  useEffect(() => {
-    let alive = true;
-    setPolicies(null);
+  const load = useCallback(() => {
+    setAllPolicies(null);
     setError(null);
     fetchQuotas()
-      .then((payload) => {
-        if (!alive) return;
-        setPolicies(quotasForScopes(payload.policies, scopes));
-      })
-      .catch((e: Error) => alive && setError(e.message));
-    return () => {
-      alive = false;
-    };
-    // scopeKey 是 scopes 的稳定摘要，避免数组引用变化导致重复请求
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scopeKey]);
+      .then((payload) => setAllPolicies(payload.policies))
+      .catch((e: Error) => {
+        setAllPolicies([]);
+        setError(e.message);
+      });
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load, scopeKey]);
+
+  const policies = allPolicies === null ? [] : quotasForScopes(allPolicies, scopes);
+  const scopeOf = (policy: QuotaPolicyRow) => scopes.find((scope) => scope.kind === policy.scope_kind && scope.id === policy.scope_id);
+
+  const openForm = (policy?: QuotaPolicyRow) => {
+    setFormInitialScope(policy ? policy.scope_kind + ":" + policy.scope_id : scopes[0] ? scopes[0].kind + ":" + scopes[0].id : undefined);
+    setFormOpen(true);
+  };
+
+  const removePolicy = (policy: QuotaPolicyRow) => {
+    const scope = scopeOf(policy);
+    setPending({
+      title: "移除配额 · " + (scope ? scopeTitle(scope) : policy.scope_kind + ":" + policy.scope_id),
+      ops: [{ op: "quota.remove", scope_kind: policy.scope_kind, scope_id: policy.scope_id }],
+    });
+  };
 
   return (
     <div className="glass mt-4 overflow-hidden rounded-card">
-      <div className="border-b border-border px-4.5 py-3 text-[length:var(--text-section-title)] font-medium">配额与预算余量</div>
+      <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
+        <span className="text-[length:var(--text-section-title)] font-medium">配额与预算余量</span>
+        {canWrite ? (
+          <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-primary" onClick={() => openForm()}>
+            配置配额
+          </Button>
+        ) : null}
+      </div>
       {error ? (
         <div className="px-4.5 py-4 text-[length:var(--text-table)] text-faint">配额读不了：{error}</div>
-      ) : policies === null ? (
+      ) : allPolicies === null ? (
         <div className="px-4.5 py-4 text-[length:var(--text-table)] text-faint">正在读取配额策略…</div>
       ) : policies.length === 0 ? (
-        <div className="px-4.5 py-4 text-[length:var(--text-table)] text-faint">未配置该实体的配额或预算</div>
+        <div className="px-4.5 py-4 text-[length:var(--text-table)] text-faint">
+          未配置该实体的配额或预算{canWrite ? "；点右上角「配置配额」新增" : ""}
+        </div>
       ) : (
         <div className="divide-y divide-border/60">
           {policies.map((policy) => (
             <div key={policy.scope_kind + ":" + policy.scope_id} className="px-4.5 py-3">
-              <div className="mb-1 flex items-center justify-between gap-2 text-[length:var(--text-table)]">
+              <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-[length:var(--text-table)]">
                 <span className="font-medium text-ink-2">
-                  {(SCOPE_LABEL[policy.scope_kind] ?? policy.scope_kind) + " · " + policy.scope_id}
+                  {scopeOf(policy) ? scopeTitle(scopeOf(policy) as QuotaScopeRef) : (SCOPE_LABEL[policy.scope_kind] ?? policy.scope_kind) + " · " + policy.scope_id}
                 </span>
-                <span className="text-faint">
+                <span className="flex items-center gap-1.5 text-faint">
                   {policy.period} · {policy.limit_mode === "hard" ? "硬限" : "软限"} · {policy.overage_action}
+                  {canWrite ? (
+                    <>
+                      <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)] text-muted-foreground hover:text-primary" onClick={() => openForm(policy)}>编辑</Button>
+                      <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)] text-warn" onClick={() => removePolicy(policy)}>移除</Button>
+                    </>
+                  ) : null}
                 </span>
               </div>
               <div className="grid grid-cols-3 gap-2 text-[length:var(--text-table)] text-muted-foreground">
@@ -64,6 +114,7 @@ export function EntityQuotaCard({ scopes }: { scopes: QuotaScopeRef[] }) {
                   {policy.max_amount_micros === null ? "继承" : quotaLimitText(policy.max_amount_micros)}
                 </span>
               </div>
+              {policy.reason ? <div className="mt-1 text-[length:var(--text-caption)] text-faint">理由：{policy.reason}</div> : null}
               {policy.used_percent !== null ? (
                 <div className="mt-1.5 flex items-center gap-2">
                   <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-border/60">
@@ -81,6 +132,29 @@ export function EntityQuotaCard({ scopes }: { scopes: QuotaScopeRef[] }) {
           ))}
         </div>
       )}
+
+      <QuotaFormSheet
+        open={formOpen}
+        onOpenChange={setFormOpen}
+        scopes={scopes}
+        policies={allPolicies ?? []}
+        initialScopeKey={formInitialScope}
+        onSubmit={(ops) => {
+          const op = ops[0] ?? {};
+          const kind = String(op.scope_kind ?? "");
+          const id = String(op.scope_id ?? "");
+          const scope = scopes.find((item) => item.kind === kind && item.id === id);
+          setFormOpen(false);
+          setPending({ title: "配置配额 · " + (scope ? scopeTitle(scope) : kind + ":" + id), ops });
+        }}
+      />
+      <PlanApplyDialog
+        open={pending !== null}
+        onOpenChange={(open) => { if (!open) setPending(null); }}
+        title={pending?.title ?? ""}
+        ops={pending?.ops ?? null}
+        onApplied={() => { load(); onChanged?.(); }}
+      />
     </div>
   );
 }

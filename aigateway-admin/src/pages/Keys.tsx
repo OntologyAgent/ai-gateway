@@ -14,6 +14,7 @@ import { KeyRotateSheet } from "@/components/app/KeyRotateSheet";
 import { OneTimeKeyCard } from "@/components/app/OneTimeKeyCard";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { QuotaFormSheet } from "@/components/app/QuotaFormSheet";
+import { BatchActionBar } from "@/components/app/BatchActionBar";
 import {
   fetchKeys,
   fmtTimeShort,
@@ -32,6 +33,7 @@ import { fetchGatewaySchema } from "@/lib/gateway";
 import { fetchQuotas, type QuotaPolicyRow } from "@/lib/v12";
 import { orgKindText } from "@/lib/organizations";
 import { cn } from "@/lib/utils";
+import { selectedRows, toggleAllSelection, toggleSelection } from "@/lib/batch";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; issuing: boolean; label: string };
 
@@ -78,6 +80,7 @@ export function Keys() {
   const [filterOrg, setFilterOrg] = useState("");
   const [filterProject, setFilterProject] = useState("");
   const [filterServiceAccount, setFilterServiceAccount] = useState("");
+  const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const filter = useMemo<KeyFilter>(
     () => ({
@@ -93,6 +96,7 @@ export function Keys() {
   );
 
   const load = useCallback(() => {
+    setSelected(new Set());
     setLoading(true);
     fetchKeys(filter)
       .then((payload) => {
@@ -192,6 +196,26 @@ export function Keys() {
         <span className="text-faint">已吊销 {loading ? "—" : revoked}</span>
       </div>
 
+      <BatchActionBar
+        count={selected.size}
+        onClear={() => setSelected(new Set())}
+        actions={[
+          {
+            label: "批量吊销",
+            tone: "warn" as const,
+            onClick: () => {
+              const picked = selectedRows(rows, selected).filter((row) => row.enabled);
+              if (picked.length) setPending({
+                title: "批量吊销 " + picked.length + " 把密钥",
+                ops: picked.map((row) => ({ op: "key.revoke", id: row.id })),
+                issuing: false,
+                label: "",
+              });
+            },
+          },
+        ].filter(() => selectedRows(rows, selected).some((row) => row.enabled))}
+      />
+
       <div className="glass overflow-hidden rounded-card">
         <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
           <span className="shrink-0 whitespace-nowrap text-[length:var(--text-section-title)] font-medium">密钥</span>
@@ -225,18 +249,34 @@ export function Keys() {
             <Table>
               <TableHeader>
                 <TableRow className="border-border hover:bg-transparent">
-                  <TableHead className="h-10 px-3">Key</TableHead>
+                  <TableHead className="relative h-10 px-3">
+                    <input
+                      type="checkbox"
+                      aria-label="全选密钥"
+                      className="absolute left-0 top-[13px] size-3 accent-[var(--color-primary)]"
+                      checked={rows.length > 0 && rows.every((row) => selected.has(row.id))}
+                      onChange={(e) => setSelected(toggleAllSelection(selected, rows.map((row) => row.id), e.target.checked))}
+                    />
+                    Key
+                  </TableHead>
                   <TableHead>归属</TableHead>
-                  <TableHead className="w-[84px]">状态</TableHead>
-                  <TableHead className="w-[132px]">近况</TableHead>
+                  <TableHead className="w-[76px]">状态</TableHead>
+                  <TableHead className="w-[112px]">近况</TableHead>
                   {/* 右侧 Agent 面板打开时主区只有七百多像素：操作列固定在右边，窄的时候也看得见 */}
-                  <TableHead className="sticky right-0 w-[112px] bg-white/95 pl-2" />
+                  <TableHead className="sticky right-0 w-[104px] bg-white/95 pl-2" />
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {rows.map((k) => (
                   <TableRow key={k.id} className="border-border/60 hover:bg-white/60">
-                    <TableCell className="px-3 py-3 align-top">
+                    <TableCell className="relative px-3 py-3 align-top">
+                      <input
+                        type="checkbox"
+                        aria-label={"选择密钥 " + k.id}
+                        className="absolute left-0 top-3.5 size-3 accent-[var(--color-primary)]"
+                        checked={selected.has(k.id)}
+                        onChange={(e) => setSelected(toggleSelection(selected, k.id, e.target.checked))}
+                      />
                       <Link to={`/keys/${encodeURIComponent(k.id)}`} className="block hover:text-primary hover:underline">
                         {k.key_prefix ? (
                           <>

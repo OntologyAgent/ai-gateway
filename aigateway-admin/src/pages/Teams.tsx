@@ -8,8 +8,10 @@ import { TableState } from "@/components/app/TableState";
 import { StatusBadge } from "@/components/app/StatusBadge";
 import { TeamFormSheet } from "@/components/app/TeamFormSheet";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import { BatchActionBar } from "@/components/app/BatchActionBar";
 import { useCan } from "@/lib/permissions";
 import { fetchTeams, type IdentityTeam } from "@/lib/identity";
+import { selectedRows, toggleAllSelection, toggleSelection } from "@/lib/batch";
 
 type Pending = { title: string; ops: Record<string, unknown>[] };
 
@@ -24,8 +26,10 @@ export function Teams() {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<IdentityTeam | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const load = useCallback(() => {
+    setSelected(new Set());
     setLoading(true);
     fetchTeams({ q: q.trim(), org: orgFilter.trim() || undefined })
       .then((payload) => { setRows(payload.teams); setError(null); })
@@ -64,6 +68,28 @@ export function Teams() {
         <span className="ml-auto text-[length:var(--text-table)] text-muted-foreground">共 {loading ? "—" : rows.length} 个团队</span>
       </div>
 
+      <BatchActionBar
+        count={selected.size}
+        onClear={() => setSelected(new Set())}
+        actions={[
+          {
+            label: "批量停用",
+            tone: "warn" as const,
+            onClick: () => {
+              const picked = selectedRows(rows, selected).filter((t) => t.enabled);
+              if (picked.length) setPending({ title: "批量停用 " + picked.length + " 个团队", ops: picked.map((t) => ({ op: "team.disable", id: t.id })) });
+            },
+          },
+          {
+            label: "批量启用",
+            onClick: () => {
+              const picked = selectedRows(rows, selected).filter((t) => !t.enabled);
+              if (picked.length) setPending({ title: "批量启用 " + picked.length + " 个团队", ops: picked.map((t) => ({ op: "team.enable", id: t.id })) });
+            },
+          },
+        ].filter((action) => selectedRows(rows, selected).some((t) => action.label === "批量停用" ? t.enabled : !t.enabled))}
+      />
+
       <div className="glass overflow-hidden rounded-card">
         {loading && rows.length === 0 ? (
           <TableState kind="loading" title="读取身份库…" />
@@ -76,6 +102,15 @@ export function Teams() {
             <Table>
               <TableHeader>
                 <TableRow className="border-border hover:bg-transparent">
+                  <TableHead className="w-[36px] px-3">
+                    <input
+                      type="checkbox"
+                      aria-label="全选团队"
+                      className="size-3.5 accent-[var(--color-primary)]"
+                      checked={rows.length > 0 && rows.every((t) => selected.has(t.id))}
+                      onChange={(e) => setSelected(toggleAllSelection(selected, rows.map((t) => t.id), e.target.checked))}
+                    />
+                  </TableHead>
                   <TableHead className="h-10 px-4.5">团队</TableHead>
                   <TableHead>所属组织</TableHead>
                   <TableHead className="w-[80px] text-right">成员数</TableHead>
@@ -88,6 +123,15 @@ export function Teams() {
               <TableBody>
                 {rows.map((team) => (
                   <TableRow key={team.id} className="border-border/60 hover:bg-white/60">
+                    <TableCell className="px-3 py-3">
+                      <input
+                        type="checkbox"
+                        aria-label={"选择团队 " + team.id}
+                        className="size-3.5 accent-[var(--color-primary)]"
+                        checked={selected.has(team.id)}
+                        onChange={(e) => setSelected(toggleSelection(selected, team.id, e.target.checked))}
+                      />
+                    </TableCell>
                     <TableCell className="px-4.5 py-3">
                       <Link to={`/teams/${encodeURIComponent(team.id)}`} className="text-[length:var(--text-page-desc)] font-medium text-primary hover:underline">
                         {team.name || team.team_alias || team.id}

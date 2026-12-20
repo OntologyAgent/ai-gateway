@@ -8,8 +8,10 @@ import { TableState } from "@/components/app/TableState";
 import { StatusBadge } from "@/components/app/StatusBadge";
 import { ProjectFormSheet } from "@/components/app/ProjectFormSheet";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import { BatchActionBar } from "@/components/app/BatchActionBar";
 import { useCan } from "@/lib/permissions";
 import { fetchProjects, type IdentityProject } from "@/lib/identity";
+import { selectedRows, toggleAllSelection, toggleSelection } from "@/lib/batch";
 
 type Pending = { title: string; ops: Record<string, unknown>[] };
 
@@ -24,8 +26,10 @@ export function Projects() {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<IdentityProject | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const load = useCallback(() => {
+    setSelected(new Set());
     setLoading(true);
     fetchProjects({ q: q.trim(), team: teamFilter.trim() || undefined })
       .then((payload) => { setRows(payload.projects); setError(null); })
@@ -74,6 +78,35 @@ export function Projects() {
         <span className="ml-auto text-[length:var(--text-table)] text-muted-foreground">共 {loading ? "—" : rows.length} 个项目</span>
       </div>
 
+      <BatchActionBar
+        count={selected.size}
+        onClear={() => setSelected(new Set())}
+        actions={[
+          {
+            label: "批量停用",
+            tone: "warn" as const,
+            onClick: () => {
+              const picked = selectedRows(rows, selected).filter((row) => row.enabled);
+              if (picked.length) setPending({ title: "批量停用 " + picked.length + " 个项目", ops: picked.map((row) => ({ op: "project.disable", id: row.id })) });
+            },
+          },
+          {
+            label: "批量启用",
+            onClick: () => {
+              const picked = selectedRows(rows, selected).filter((row) => !row.enabled && row.team_id);
+              if (picked.length) setPending({
+                title: "批量启用 " + picked.length + " 个项目",
+                ops: picked.map((row) => ({
+                  op: "project.upsert", id: row.id, team_id: row.team_id,
+                  project_alias: row.project_alias ?? null, name: row.name ?? null,
+                  description: row.description ?? null, enabled: true,
+                })),
+              });
+            },
+          },
+        ].filter((action) => selectedRows(rows, selected).some((row) => action.label === "批量停用" ? row.enabled : !row.enabled && Boolean(row.team_id)))}
+      />
+
       <div className="glass overflow-hidden rounded-card">
         {loading && rows.length === 0 ? (
           <TableState kind="loading" title="读取身份库…" />
@@ -86,6 +119,15 @@ export function Projects() {
             <Table>
               <TableHeader>
                 <TableRow className="border-border hover:bg-transparent">
+                  <TableHead className="w-[36px] px-3">
+                    <input
+                      type="checkbox"
+                      aria-label="全选项目"
+                      className="size-3.5 accent-[var(--color-primary)]"
+                      checked={rows.length > 0 && rows.every((p) => selected.has(p.id))}
+                      onChange={(e) => setSelected(toggleAllSelection(selected, rows.map((p) => p.id), e.target.checked))}
+                    />
+                  </TableHead>
                   <TableHead className="h-10 px-4.5">项目</TableHead>
                   <TableHead>所属团队</TableHead>
                   <TableHead className="w-[80px]">类型</TableHead>
@@ -97,6 +139,15 @@ export function Projects() {
               <TableBody>
                 {rows.map((project) => (
                   <TableRow key={project.id} className="border-border/60 hover:bg-white/60">
+                    <TableCell className="px-3 py-3">
+                      <input
+                        type="checkbox"
+                        aria-label={"选择项目 " + project.id}
+                        className="size-3.5 accent-[var(--color-primary)]"
+                        checked={selected.has(project.id)}
+                        onChange={(e) => setSelected(toggleSelection(selected, project.id, e.target.checked))}
+                      />
+                    </TableCell>
                     <TableCell className="px-4.5 py-3">
                       <Link to={`/projects/${encodeURIComponent(project.id)}`} className="text-[length:var(--text-page-desc)] font-medium text-primary hover:underline">
                         {project.name || project.project_alias || project.id}

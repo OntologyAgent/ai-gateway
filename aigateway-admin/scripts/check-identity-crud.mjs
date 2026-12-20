@@ -295,6 +295,18 @@ try {
   const enabledAuth = await getJson("/api/auth/accounts/" + USER);
   out.userToggle = disabledAuth.body.account?.status === "disabled" && enabledAuth.body.account?.status === "active";
 
+  // 7b. 列表批量操作：勾选用户 → 批量停用 → 再勾选批量启用
+  await page.goto(BASE + "/users", { waitUntil: "networkidle" });
+  await page.getByLabel("选择用户 " + USER).check();
+  await page.getByRole("button", { name: "批量停用", exact: true }).click();
+  await confirm();
+  const batchDisabled = ((await getJson("/api/users")).body.users ?? []).find((u) => u.id === USER);
+  await page.getByLabel("选择用户 " + USER).check();
+  await page.getByRole("button", { name: "批量启用", exact: true }).click();
+  await confirm();
+  const batchEnabled = ((await getJson("/api/users")).body.users ?? []).find((u) => u.id === USER);
+  out.batchUserToggle = batchDisabled?.enabled === false && batchEnabled?.enabled === true;
+
   // 8. 配额与预算表单：用户（作用域选择 + 新建/编辑/移除）、团队、项目
   const quotaCard = () => page.locator(".glass", { hasText: "配额与预算余量" }).last();
   const quotaPolicy = async (kind, id) => {
@@ -385,6 +397,7 @@ const checks = {
   authEnabled: out.authEnabled === true,
   authActivated: out.authActivated === true,
   userToggle: out.userToggle === true,
+  batchUserToggle: out.batchUserToggle === true,
   projectKeyPrefill: out.projectKeyPrefill?.grant === "service_account" && out.projectKeyPrefill?.team === TEAM && out.projectKeyPrefill?.teamDisabled === true && out.projectKeyPrefill?.project === PROJECT && out.projectKeyPrefill?.projectDisabled === true,
   projectKeyIssued: out.projectKeyIssued === true,
   serviceAccountEntry: out.serviceAccountEntry?.grant === "service_account" && out.serviceAccountEntry?.hasNote === true && out.serviceAccountEntry?.inputs?.includes("服务账号（无持有人）"),

@@ -8,8 +8,10 @@ import { TableState } from "@/components/app/TableState";
 import { StatusBadge } from "@/components/app/StatusBadge";
 import { AgentFormSheet } from "@/components/app/AgentFormSheet";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import { BatchActionBar } from "@/components/app/BatchActionBar";
 import { useCan } from "@/lib/permissions";
 import { agentDisplayName, fetchAgents, type IdentityAgent } from "@/lib/identity";
+import { selectedRows, toggleAllSelection, toggleSelection } from "@/lib/batch";
 
 type Pending = { title: string; ops: Record<string, unknown>[] };
 
@@ -23,8 +25,10 @@ export function Agents() {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<IdentityAgent | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const load = useCallback(() => {
+    setSelected(new Set());
     setLoading(true);
     fetchAgents({ q: q.trim() })
       .then((payload) => { setRows(payload.agents); setError(null); })
@@ -76,6 +80,28 @@ export function Agents() {
         <span className="ml-auto text-[length:var(--text-table)] text-muted-foreground">共 {loading ? "—" : rows.length} 个 Agent</span>
       </div>
 
+      <BatchActionBar
+        count={selected.size}
+        onClear={() => setSelected(new Set())}
+        actions={[
+          {
+            label: "批量停用",
+            tone: "warn" as const,
+            onClick: () => {
+              const picked = selectedRows(rows, selected).filter((a) => a.enabled);
+              if (picked.length) setPending({ title: "批量停用 " + picked.length + " 个 Agent", ops: picked.map((a) => ({ op: "agent.disable", id: a.id })) });
+            },
+          },
+          {
+            label: "批量启用",
+            onClick: () => {
+              const picked = selectedRows(rows, selected).filter((a) => !a.enabled);
+              if (picked.length) setPending({ title: "批量启用 " + picked.length + " 个 Agent", ops: picked.map((a) => ({ op: "agent.enable", id: a.id })) });
+            },
+          },
+        ].filter((action) => selectedRows(rows, selected).some((a) => action.label === "批量停用" ? a.enabled : !a.enabled))}
+      />
+
       <div className="glass overflow-hidden rounded-card">
         {loading && rows.length === 0 ? (
           <TableState kind="loading" title="读取身份库…" />
@@ -88,6 +114,15 @@ export function Agents() {
             <Table>
               <TableHeader>
                 <TableRow className="border-border hover:bg-transparent">
+                  <TableHead className="w-[36px] px-3">
+                    <input
+                      type="checkbox"
+                      aria-label="全选 Agent"
+                      className="size-3.5 accent-[var(--color-primary)]"
+                      checked={rows.length > 0 && rows.every((a) => selected.has(a.id))}
+                      onChange={(e) => setSelected(toggleAllSelection(selected, rows.map((a) => a.id), e.target.checked))}
+                    />
+                  </TableHead>
                   <TableHead className="h-10 px-4.5">Agent</TableHead>
                   <TableHead className="w-[140px]">隔离</TableHead>
                   <TableHead className="w-[140px] text-right">密钥数（启用中/合计）</TableHead>
@@ -98,6 +133,15 @@ export function Agents() {
               <TableBody>
                 {rows.map((agent) => (
                   <TableRow key={agent.id} className="border-border/60 hover:bg-white/60">
+                    <TableCell className="px-3 py-3">
+                      <input
+                        type="checkbox"
+                        aria-label={"选择 Agent " + agent.id}
+                        className="size-3.5 accent-[var(--color-primary)]"
+                        checked={selected.has(agent.id)}
+                        onChange={(e) => setSelected(toggleSelection(selected, agent.id, e.target.checked))}
+                      />
+                    </TableCell>
                     <TableCell className="px-4.5 py-3">
                       <Link to={`/agents/${encodeURIComponent(agent.id)}`} className="text-[length:var(--text-page-desc)] font-medium text-primary hover:underline">{agentDisplayName(agent)}</Link>
                       <div className="font-mono text-[length:var(--text-mono)] text-faint">{agent.id}</div>

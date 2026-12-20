@@ -266,8 +266,6 @@ const TITLE_BUILDERS: Record<string, (ctx: FormContext) => string> = {
   key_set_allowed_models: (ctx) => "对话表单：密钥可用模型 " + ctx.pick("id"),
   org_upsert: (ctx) => "对话表单：新建 / 修改组织 " + ctx.pick("id"),
   org_disable: (ctx) => "对话表单：停用组织 " + ctx.pick("id"),
-  subject_upsert: (ctx) => "对话表单：新建 / 修改主体 " + ctx.pick("id"),
-  subject_disable: (ctx) => "对话表单：停用主体 " + ctx.pick("id"),
   dictionary_upsert: (ctx) => "对话表单：新建 / 修改归属字典 " + (ctx.pick("kind") || "project") + "/" + ctx.pick("id"),
   dictionary_disable: (ctx) => "对话表单：停用归属字典 " + (ctx.pick("kind") || "project") + "/" + ctx.pick("id"),
   price_publish: (ctx) => "对话表单：发布价格版本 " + ctx.pick("id"),
@@ -280,7 +278,7 @@ const TITLE_BUILDERS: Record<string, (ctx: FormContext) => string> = {
   provider_disable: (ctx) => "对话表单：停用接入方 " + ctx.pick("id"),
   endpoint_upsert: (ctx) => "对话表单：新建 / 修改接入点 " + ctx.pick("id"),
   endpoint_disable: (ctx) => "对话表单：停用接入点 " + ctx.pick("id"),
-  key_create: (ctx) => "对话表单：给主体 " + ctx.pick("subject_id") + " 签发密钥",
+  key_create: (ctx) => "对话表单：签发密钥 " + (ctx.pick("user_id") || ctx.pick("team_id") || ctx.pick("agent_id") || ""),
   key_revoke: (ctx) => "对话表单：吊销密钥 " + ctx.pick("id"),
   key_rotate: () => "对话表单：轮换密钥",
   setting_upsert: () => "对话表单：修改统计时区",
@@ -300,7 +298,7 @@ const orgUpsert: OpsHandler = (ctx) => {
 
 const dictionaryUpsert: OpsHandler = (ctx) => {
   const id = ctx.pick("id");
-  const dictKind = ctx.pick("kind") || "project";
+  const dictKind = ctx.pick("kind") || "application";
   if (!id) return { notice: "要给归属字典条目编号" };
   return {
     ops: [
@@ -600,12 +598,16 @@ const creditPackPublish: OpsHandler = (ctx) => {
 
 const keyRotate: OpsHandler = (ctx) => {
   const targetId = (ctx.defaults.id ?? "").trim();
-  const subjectId = (ctx.defaults.subject_id ?? "").trim();
+  const userId = (ctx.defaults.user_id ?? "").trim();
+  const teamId = (ctx.defaults.team_id ?? "").trim();
+  const organizationId = (ctx.defaults.organization_id ?? "").trim();
+  const agentId = (ctx.defaults.agent_id ?? "").trim();
+  const serviceAccount = (ctx.defaults.service_account ?? "") === "1";
   const targetLabel = ctx.pick("target") || targetId;
   const graceHours = Number(ctx.pick("grace_hours"));
   const graceMs = Number.isFinite(graceHours) && graceHours > 0 && graceHours <= 8760 ? Math.round(graceHours * 3_600_000) : 0;
-  if (!targetId || !subjectId || !graceMs) {
-    return { notice: "轮换参数不完整：需要旧密钥编号、主体和 0～8760 小时之间的宽限期" };
+  if (!targetId || !(userId || teamId || agentId) || !graceMs) {
+    return { notice: "轮换参数不完整：需要旧密钥编号、用户 / 团队 / Agent 归属之一和 0～8760 小时之间的宽限期" };
   }
   const now = Date.now();
   let effective = now + graceMs;
@@ -625,9 +627,19 @@ const keyRotate: OpsHandler = (ctx) => {
       return { notice: "新密钥到期时间要晚于当前时刻；留空表示永不过期" };
     }
   }
+  const createOp: Record<string, unknown> = { op: "key.create" };
+  for (const [field, value] of [
+    ["user_id", userId],
+    ["team_id", teamId],
+    ["organization_id", organizationId],
+    ["agent_id", agentId],
+  ] as const) {
+    if (value) createOp[field] = value;
+  }
+  if (serviceAccount) createOp.service_account = true;
   return {
     ops: [
-      ctx.optional({ op: "key.create", subject_id: subjectId }, [
+      ctx.optional(createOp, [
         ["project_id", ctx.pick("project_id")],
         ["application_id", ctx.pick("application_id")],
         ["tool_id", ctx.pick("tool_id")],
@@ -700,15 +712,7 @@ const OPS_HANDLERS: Record<string, OpsHandler> = {
   org_upsert: orgUpsert,
   org_disable: (ctx) => ({ ops: [{ op: "org.disable", id: ctx.pick("id") }] }),
   dictionary_upsert: dictionaryUpsert,
-  dictionary_disable: (ctx) => ({ ops: [{ op: "dictionary.disable", kind: ctx.pick("kind") || "project", id: ctx.pick("id") }] }),
-  subject_upsert: (ctx) => ({
-    ops: [
-      ctx.optional({ op: "subject.upsert", id: ctx.pick("id"), kind: ctx.pick("kind") || "agent", org_id: ctx.pick("org_id"), enabled: ctx.flag("enabled") }, [
-        ["name", ctx.pick("name")],
-      ]),
-    ],
-  }),
-  subject_disable: (ctx) => ({ ops: [{ op: "subject.disable", id: ctx.pick("id") }] }),
+  dictionary_disable: (ctx) => ({ ops: [{ op: "dictionary.disable", kind: ctx.pick("kind") || "application", id: ctx.pick("id") }] }),
   provider_upsert: providerUpsert,
   provider_set_secret: (ctx) => ({ ops: [{ op: "provider.set_secret", id: ctx.pick("id"), secret: ctx.values.secret ?? "" }] }),
   provider_disable: (ctx) => ({ ops: [{ op: "provider.disable", id: ctx.pick("id") }] }),
@@ -719,18 +723,26 @@ const OPS_HANDLERS: Record<string, OpsHandler> = {
   provider_fee_publish: providerFeePublish,
   billing_plan_publish: billingPlanPublish,
   credit_pack_publish: creditPackPublish,
-  key_create: (ctx) => ({
-    ops: [
-      ctx.optional({ op: "key.create", subject_id: ctx.pick("subject_id") }, [
-        ["id", ctx.pick("id")],
-        ["project_id", ctx.pick("project_id")],
-        ["application_id", ctx.pick("application_id")],
-        ["tool_id", ctx.pick("tool_id")],
-        ["note", ctx.pick("note")],
-        ["expires_at", ctx.pick("expires_at")],
-      ]),
-    ],
-  }),
+  key_create: (ctx) => {
+    const op: Record<string, unknown> = { op: "key.create" };
+    for (const field of ["user_id", "team_id", "organization_id", "agent_id"]) {
+      const value = ctx.pick(field);
+      if (value) op[field] = value;
+    }
+    if (ctx.pick("service_account") === "1") op.service_account = true;
+    return {
+      ops: [
+        ctx.optional(op, [
+          ["id", ctx.pick("id")],
+          ["project_id", ctx.pick("project_id")],
+          ["application_id", ctx.pick("application_id")],
+          ["tool_id", ctx.pick("tool_id")],
+          ["note", ctx.pick("note")],
+          ["expires_at", ctx.pick("expires_at")],
+        ]),
+      ],
+    };
+  },
   key_revoke: (ctx) => ({ ops: [{ op: "key.revoke", id: ctx.pick("id") }] }),
   key_rotate: keyRotate,
   setting_upsert: settingUpsert,

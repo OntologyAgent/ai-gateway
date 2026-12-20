@@ -42,6 +42,16 @@ pub struct OptionalColumns {
     pub expires_at: bool,
     /// 密钥可用模型列（M4.7）在不在。不在 = 不限制模型可见性。
     pub allowed_models: bool,
+    /// 密钥封禁列在不在。不在 = 不判封禁（老库兼容）。
+    pub blocked: bool,
+    /// teams.models / projects.models 列在不在（模型可见性约束；不进 gateway_sees 对外 JSON）。
+    #[serde(skip)]
+    pub team_models: bool,
+    #[serde(skip)]
+    pub project_models: bool,
+    /// organizations.models 列在不在（组织级模型可见性上限）。
+    #[serde(skip)]
+    pub org_models: bool,
 }
 
 /// 一个库的结构报告。
@@ -366,6 +376,7 @@ mod tests {
                 "default_tool_id": false,
                 "expires_at": true,
                 "allowed_models": false,
+                "blocked": false,
             })
         );
         // 既有字段原样。

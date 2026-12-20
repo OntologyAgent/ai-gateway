@@ -495,8 +495,9 @@ def _org_contact_emails(main: Any, policy: dict[str, Any]) -> list[str]:
             ).fetchone()
         elif kind == "key":
             row = conn.execute(
-                "SELECT o.contact_email FROM virtual_keys k JOIN subjects s ON s.id = k.subject_id "
-                "JOIN organizations o ON o.id = s.org_id WHERE k.id = ?",
+                "SELECT o.contact_email FROM virtual_keys k "
+                "LEFT JOIN teams t ON t.id = k.team_id "
+                "JOIN organizations o ON o.id = COALESCE(k.organization_id, t.organization_id) WHERE k.id = ?",
                 (scope_id,),
             ).fetchone()
         else:

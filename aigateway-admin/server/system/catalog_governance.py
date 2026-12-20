@@ -231,15 +231,32 @@ def _scope_usage(
     conn = _ro(usage_db)
     if conn is None:
         return out
-    column = {"org": "org_id", "project": "project_id", "key": "virtual_key_id"}.get(scope_kind)
-    if not column:
+    column = {
+        "org": "org_id",
+        "team": "team_id",
+        "project": "project_id",
+        "user": "user_id",
+        "key": "virtual_key_id",
+        "agent": "agent_id",
+    }.get(scope_kind)
+    team_member: tuple[str, str] | None = None
+    if scope_kind == "team_member":
+        parts = scope_id.split(":", 1)
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            return out
+        team_member = (parts[0], parts[1])
+    elif not column:
         return out
     try:
         if not _table_exists(conn, "usage_daily"):
             return out
         start, end = _period_bounds(period)
-        where = f"{column} = ?"
-        args: list[Any] = [scope_id]
+        if team_member is not None:
+            where = "team_id = ? AND user_id = ?"
+            args: list[Any] = [team_member[0], team_member[1]]
+        else:
+            where = f"{column} = ?"
+            args = [scope_id]
         if start and end:
             where += " AND day >= ? AND day <= ?"
             args.extend([start, end])
@@ -261,12 +278,7 @@ def _scope_usage(
             if price is None:
                 out["unpriced_tokens"] += ti + to_
                 continue
-            cost = (
-                (ti - cached) * price["input"]
-                + cached * price["cache_read"]
-                + to_ * price["output"]
-            )
-            out["spent_micros"] += cost // 1_000_000
+            out["spent_micros"] += estimate_cost_micros(price, ti, to_, cached)
     except sqlite3.Error:
         pass
     finally:
@@ -308,6 +320,374 @@ def read_quotas(registry_db: str | None, admin_db: str | None, usage_db: str | N
     finally:
         conn.close()
     return rows
+
+
+_SPEND_GROUP_COLUMNS = {
+    "org": "org_id",
+    "team": "team_id",
+    "project": "project_id",
+    "user": "user_id",
+    "agent": "agent_id",
+    "key": "virtual_key_id",
+    "model": "model",
+}
+
+
+def estimate_cost_micros(price: dict[str, int], tokens_in: int, tokens_out: int, cached: int) -> int:
+    """按最新模型价格估算一次聚合行的花费（micros）；口径与配额用量估算一致。"""
+    cached = min(max(cached, 0), max(tokens_in, 0))
+    return (
+        (max(tokens_in, 0) - cached) * price["input"]
+        + cached * price["cache_read"]
+        + max(tokens_out, 0) * price["output"]
+    ) // 1_000_000
+
+
+def spend_breakdown(
+    usage_db: str | None,
+    admin_db: str | None,
+    *,
+    window_days: Any = None,
+    window_hours: Any = None,
+    from_day: Any = None,
+    to_day: Any = None,
+    group_by: str = "agent",
+    filters: dict[str, Any] | None = None,
+    limit: Any = 10,
+    offset_minutes: int = 0,
+) -> dict[str, Any]:
+    """按单一维度汇总用量并估算花费（Top 榜），只读 usage_daily 与价格表。"""
+    from server.usage import summary as usage_summary
+
+    dim = str(group_by or "agent").strip()
+    if dim not in _SPEND_GROUP_COLUMNS:
+        raise usage_summary.UsageSummaryError(
+            "invalid_parameters",
+            "group_by 只能取 org / team / project / user / agent / key / model",
+        )
+    try:
+        lim = int(limit)
+    except (TypeError, ValueError) as exc:
+        raise usage_summary.UsageSummaryError("invalid_parameters", "limit 必须是 1–100 的整数") from exc
+    if lim < 1 or lim > 100:
+        raise usage_summary.UsageSummaryError("invalid_parameters", "limit 必须是 1–100 的整数")
+    start, end, days = usage_summary.resolve_range(
+        window_days=window_days,
+        window_hours=window_hours,
+        from_day=from_day,
+        to_day=to_day,
+        offset_minutes=offset_minutes,
+    )
+    applied = usage_summary._parse_filters(filters or {})
+    column = _SPEND_GROUP_COLUMNS[dim]
+    out = {
+        "from_day": start,
+        "to_day": end,
+        "window_days": days,
+        "group_by": dim,
+        "rows": [],
+        "totals": {"calls": 0, "tokens": 0, "spent_micros": 0, "unpriced_tokens": 0},
+        "total_groups": 0,
+        "limit": lim,
+        "truncated": False,
+        "filters": applied,
+        "timezone_offset_minutes": offset_minutes,
+        "timezone_label": usage_summary.offset_label(offset_minutes),
+    }
+    conn = _ro(usage_db)
+    if conn is None:
+        return out
+    try:
+        usage_summary._check_meta(conn, offset_minutes)
+        present = {row[1] for row in conn.execute("PRAGMA table_info(usage_daily)").fetchall()}
+        if column not in present:
+            return out
+        where, args = usage_summary._where(start, end, applied)
+        clauses = [where]
+        if dim != "org":
+            clauses.append(f"{column} IS NOT NULL AND {column} != ''")
+        where_sql = " AND ".join(clauses)
+        rows = conn.execute(
+            f"SELECT {column} AS group_id, model, COALESCE(SUM(calls),0) AS calls, "
+            "COALESCE(SUM(tokens_in),0) AS ti, COALESCE(SUM(tokens_out),0) AS to_, "
+            "COALESCE(SUM(cached_tokens),0) AS cached "
+            f"FROM usage_daily WHERE {where_sql} GROUP BY {column}, model",
+            args,
+        ).fetchall()
+    except sqlite3.Error as exc:
+        if isinstance(exc, sqlite3.OperationalError):
+            raise usage_summary.UsageSummaryError("usage_db_unreadable", str(exc)) from exc
+        raise
+    finally:
+        conn.close()
+    prices = _latest_prices(admin_db)
+    grouped: dict[str, dict[str, int]] = {}
+    totals = {"calls": 0, "tokens": 0, "spent_micros": 0, "unpriced_tokens": 0}
+    for row in rows:
+        gid = str(row["group_id"] or "")
+        calls = int(row["calls"] or 0)
+        ti = int(row["ti"] or 0)
+        to_ = int(row["to_"] or 0)
+        cached = int(row["cached"] or 0)
+        tokens = ti + to_
+        bucket = grouped.setdefault(
+            gid, {"calls": 0, "tokens": 0, "spent_micros": 0, "unpriced_tokens": 0}
+        )
+        bucket["calls"] += calls
+        bucket["tokens"] += tokens
+        totals["calls"] += calls
+        totals["tokens"] += tokens
+        price = prices.get(str(row["model"] or ""))
+        if price is None:
+            bucket["unpriced_tokens"] += tokens
+            totals["unpriced_tokens"] += tokens
+            continue
+        cost = estimate_cost_micros(price, ti, to_, cached)
+        bucket["spent_micros"] += cost
+        totals["spent_micros"] += cost
+    ordered = sorted(
+        grouped.items(),
+        key=lambda item: (-item[1]["spent_micros"], -item[1]["calls"], item[0]),
+    )
+    out["total_groups"] = len(ordered)
+    out["truncated"] = len(ordered) > lim
+    out["rows"] = [{"id": gid, **values} for gid, values in ordered[:lim]]
+    out["totals"] = totals
+    return out
+
+
+_QUOTA_FIELDS = (
+    "max_amount_micros",
+    "max_tokens",
+    "max_requests",
+    "rpm",
+    "tpm",
+    "concurrency",
+)
+
+
+def _quota_violation(child_label: str, child: dict[str, Any], parent_label: str, parent: dict[str, Any]) -> str | None:
+    """下层上限不得超过上层：None 继承跳过；-1 不限只允许上层也不限或更高。"""
+    for field in _QUOTA_FIELDS:
+        child_value = child.get(field)
+        parent_value = parent.get(field)
+        if child_value is None or parent_value is None:
+            continue
+        try:
+            child_value = int(child_value)
+            parent_value = int(parent_value)
+        except (TypeError, ValueError):
+            continue
+        if parent_value == -1:
+            continue
+        if child_value == -1 or child_value > parent_value:
+            return (
+                f"{child_label} 的 {field}（{child_value}）超过了上级 {parent_label} 的上限（{parent_value}）"
+            )
+    return None
+
+
+def _quota_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    try:
+        return {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    except sqlite3.Error:
+        return set()
+
+
+def _quota_policies(registry_conn: sqlite3.Connection | None) -> dict[tuple[str, str], dict[str, Any]]:
+    if registry_conn is None or not _table_exists(registry_conn, "quota_policies"):
+        return {}
+    return {
+        (str(row["scope_kind"]), str(row["scope_id"])): dict(row)
+        for row in registry_conn.execute("SELECT * FROM quota_policies").fetchall()
+    }
+
+
+def _check_quota_hierarchy(
+    keys_conn: sqlite3.Connection,
+    registry_conn: sqlite3.Connection | None,
+    kind: str,
+    scope_id: str,
+    op: dict[str, Any],
+) -> str | None:
+    """配额层级校验：team ≤ org；project ≤ team ≤ org；team_member ≤ team ≤ org；key ≤ 各自上层。"""
+    existing = _quota_policies(registry_conn)
+    candidate = {field: op.get(field) for field in _QUOTA_FIELDS}
+    policies = dict(existing)
+    policies[(kind, scope_id)] = candidate
+
+    def policy_of(parent_kind: str, parent_id: str) -> dict[str, Any] | None:
+        return policies.get((parent_kind, parent_id))
+
+    def team_org(team_id: str) -> str | None:
+        if "organization_id" not in _quota_columns(keys_conn, "teams"):
+            return None
+        row = keys_conn.execute("SELECT organization_id FROM teams WHERE id=?", (team_id,)).fetchone()
+        return row[0] if row is not None else None
+
+    def project_team(project_id: str) -> str | None:
+        if "team_id" not in _quota_columns(keys_conn, "projects"):
+            return None
+        row = keys_conn.execute("SELECT team_id FROM projects WHERE id=?", (project_id,)).fetchone()
+        return row[0] if row is not None else None
+
+    def check_ancestors(child_kind: str, child_id: str, child_label: str, chain: list[tuple[str, str]]) -> str | None:
+        child_policy = policies.get((child_kind, child_id))
+        if child_policy is None:
+            return None
+        for parent_kind, parent_id in chain:
+            parent_policy = policy_of(parent_kind, parent_id)
+            if parent_policy is None:
+                continue
+            problem = _quota_violation(
+                child_label, child_policy, f"{parent_kind} {parent_id}", parent_policy
+            )
+            if problem:
+                return problem
+        return None
+
+    # 1) 本层对上级
+    if kind == "team":
+        org_id = team_org(scope_id)
+        if org_id:
+            problem = check_ancestors("team", scope_id, f"team {scope_id}", [("org", org_id)])
+            if problem:
+                return problem
+    elif kind == "project":
+        team_id = project_team(scope_id)
+        if team_id:
+            chain = [("team", team_id)]
+            org_id = team_org(team_id)
+            if org_id:
+                chain.append(("org", org_id))
+            problem = check_ancestors("project", scope_id, f"project {scope_id}", chain)
+            if problem:
+                return problem
+    elif kind == "team_member":
+        team_id = scope_id.split(":", 1)[0]
+        chain = [("team", team_id)]
+        org_id = team_org(team_id)
+        if org_id:
+            chain.append(("org", org_id))
+        problem = check_ancestors("team_member", scope_id, f"team_member {scope_id}", chain)
+        if problem:
+            return problem
+    elif kind == "key":
+        columns = _quota_columns(keys_conn, "virtual_keys")
+        row = keys_conn.execute(
+            "SELECT * FROM virtual_keys WHERE id=?", (scope_id,)
+        ).fetchone()
+        if row is not None:
+            row_map = dict(row)
+            chain: list[tuple[str, str]] = []
+            if "project_id" in columns and row_map.get("project_id"):
+                chain.append(("project", str(row_map["project_id"])))
+            if "team_id" in columns and row_map.get("team_id"):
+                chain.append(("team", str(row_map["team_id"])))
+                org_id = team_org(str(row_map["team_id"]))
+                if org_id:
+                    chain.append(("org", org_id))
+            if "user_id" in columns and row_map.get("user_id"):
+                chain.append(("user", str(row_map["user_id"])))
+            if "organization_id" in columns and row_map.get("organization_id"):
+                org_id = str(row_map["organization_id"])
+                if ("org", org_id) not in chain:
+                    chain.append(("org", org_id))
+            if "agent_id" in columns and row_map.get("agent_id"):
+                chain.append(("agent", str(row_map["agent_id"])))
+            problem = check_ancestors("key", scope_id, f"key {scope_id}", chain)
+            if problem:
+                return problem
+
+    # 2) 改上层时，检查已有直属下层策略
+    if kind == "org" and "organization_id" in _quota_columns(keys_conn, "teams"):
+        teams = keys_conn.execute(
+            "SELECT id FROM teams WHERE organization_id=?", (scope_id,)
+        ).fetchall()
+        for (team_id,) in teams:
+            child = policy_of("team", str(team_id))
+            if child is None:
+                continue
+            problem = _quota_violation(
+                f"team {team_id}", child, f"org {scope_id}", candidate
+            )
+            if problem:
+                return problem
+    elif kind == "team":
+        if "team_id" in _quota_columns(keys_conn, "projects"):
+            projects = keys_conn.execute(
+                "SELECT id FROM projects WHERE team_id=?", (scope_id,)
+            ).fetchall()
+            for (project_id,) in projects:
+                child = policy_of("project", str(project_id))
+                if child is None:
+                    continue
+                problem = _quota_violation(
+                    f"project {project_id}", child, f"team {scope_id}", candidate
+                )
+                if problem:
+                    return problem
+        prefix = scope_id + ":"
+        for (child_kind, child_id), child in existing.items():
+            if child_kind == "team_member" and child_id.startswith(prefix):
+                problem = _quota_violation(
+                    f"team_member {child_id}", child, f"team {scope_id}", candidate
+                )
+                if problem:
+                    return problem
+        if "team_id" in _quota_columns(keys_conn, "virtual_keys"):
+            keys = keys_conn.execute(
+                "SELECT id FROM virtual_keys WHERE team_id=?", (scope_id,)
+            ).fetchall()
+            for (key_id,) in keys:
+                child = policy_of("key", str(key_id))
+                if child is None:
+                    continue
+                problem = _quota_violation(
+                    f"key {key_id}", child, f"team {scope_id}", candidate
+                )
+                if problem:
+                    return problem
+    elif kind == "project" and "project_id" in _quota_columns(keys_conn, "virtual_keys"):
+        keys = keys_conn.execute(
+            "SELECT id FROM virtual_keys WHERE project_id=?", (scope_id,)
+        ).fetchall()
+        for (key_id,) in keys:
+            child = policy_of("key", str(key_id))
+            if child is None:
+                continue
+            problem = _quota_violation(
+                f"key {key_id}", child, f"project {scope_id}", candidate
+            )
+            if problem:
+                return problem
+    elif kind == "user" and "user_id" in _quota_columns(keys_conn, "virtual_keys"):
+        keys = keys_conn.execute(
+            "SELECT id FROM virtual_keys WHERE user_id=?", (scope_id,)
+        ).fetchall()
+        for (key_id,) in keys:
+            child = policy_of("key", str(key_id))
+            if child is None:
+                continue
+            problem = _quota_violation(
+                f"key {key_id}", child, f"user {scope_id}", candidate
+            )
+            if problem:
+                return problem
+    elif kind == "agent" and "agent_id" in _quota_columns(keys_conn, "virtual_keys"):
+        keys = keys_conn.execute(
+            "SELECT id FROM virtual_keys WHERE agent_id=?", (scope_id,)
+        ).fetchall()
+        for (key_id,) in keys:
+            child = policy_of("key", str(key_id))
+            if child is None:
+                continue
+            problem = _quota_violation(
+                f"key {key_id}", child, f"agent {scope_id}", candidate
+            )
+            if problem:
+                return problem
+    return None
 
 
 # ─── 写入前跨库校验（供 change_routes 调用）────────────────────────────────────
@@ -375,17 +755,92 @@ def validate_v12_ops(ops: list[Any], *, registry_db: str | None, keys_db: str | 
                     if row is None:
                         return f"配额对象密钥不存在：{scope_id}"
                 elif kind == "project":
-                    if _table_exists(keys_conn, "dictionary_entries"):
-                        row = keys_conn.execute(
-                            "SELECT enabled FROM dictionary_entries WHERE kind='project' AND id=?",
-                            (scope_id,),
+                    if not _table_exists(keys_conn, "projects"):
+                        return f"配额对象项目不存在：{scope_id}"
+                    row = keys_conn.execute(
+                        "SELECT enabled FROM projects WHERE id=?", (scope_id,)
+                    ).fetchone()
+                    if row is None:
+                        return f"配额对象项目不存在：{scope_id}"
+                    if not bool(row["enabled"]):
+                        return f"配额对象项目已停用：{scope_id}"
+                elif kind == "team":
+                    if not _table_exists(keys_conn, "teams"):
+                        return f"配额对象团队不存在：{scope_id}"
+                    row = keys_conn.execute(
+                        "SELECT enabled FROM teams WHERE id=?", (scope_id,)
+                    ).fetchone()
+                    if row is None:
+                        return f"配额对象团队不存在：{scope_id}"
+                    if not bool(row["enabled"]):
+                        return f"配额对象团队已停用：{scope_id}"
+                elif kind == "user":
+                    if not _table_exists(keys_conn, "users"):
+                        return f"配额对象用户不存在：{scope_id}"
+                    row = keys_conn.execute(
+                        "SELECT enabled FROM users WHERE id=?", (scope_id,)
+                    ).fetchone()
+                    if row is None:
+                        return f"配额对象用户不存在：{scope_id}"
+                    if not bool(row["enabled"]):
+                        return f"配额对象用户已停用：{scope_id}"
+                elif kind == "agent":
+                    if not _table_exists(keys_conn, "agents"):
+                        return f"配额对象 Agent 不存在：{scope_id}"
+                    row = keys_conn.execute(
+                        "SELECT enabled FROM agents WHERE id=?", (scope_id,)
+                    ).fetchone()
+                    if row is None:
+                        return f"配额对象 Agent 不存在：{scope_id}"
+                    if not bool(row["enabled"]):
+                        return f"配额对象 Agent 已停用：{scope_id}"
+                elif kind == "team_member":
+                    parts = scope_id.split(":", 1)
+                    if len(parts) != 2 or not parts[0] or not parts[1]:
+                        return f"团队成 scope_id 必须是 team_id:user_id：{scope_id}"
+                    team_id, user_id = parts
+                    if not _table_exists(keys_conn, "teams") or not _table_exists(keys_conn, "team_memberships"):
+                        return f"配额对象团队成员不存在：{scope_id}"
+                    team_row = keys_conn.execute(
+                        "SELECT enabled FROM teams WHERE id=?", (team_id,)
+                    ).fetchone()
+                    if team_row is None:
+                        return f"配额对象团队不存在：{team_id}"
+                    if not bool(team_row["enabled"]):
+                        return f"配额对象团队已停用：{team_id}"
+                    if _table_exists(keys_conn, "users"):
+                        user_row = keys_conn.execute(
+                            "SELECT enabled FROM users WHERE id=?", (user_id,)
                         ).fetchone()
-                        if row is None:
-                            return f"配额对象项目不在归属字典：{scope_id}"
-                        if not bool(row["enabled"]):
-                            return f"配额对象项目已停用：{scope_id}"
+                        if user_row is None:
+                            return f"配额对象用户不存在：{user_id}"
+                        if not bool(user_row["enabled"]):
+                            return f"配额对象用户已停用：{user_id}"
+                    member = keys_conn.execute(
+                        "SELECT 1 FROM team_memberships WHERE team_id=? AND user_id=?",
+                        (team_id, user_id),
+                    ).fetchone()
+                    if member is None:
+                        return f"配额对象团队成员关系不存在：{scope_id}"
                 else:
                     return f"配额对象类型非法：{kind}"
+                if name == "quota.upsert":
+                    hierarchy = _check_quota_hierarchy(keys_conn, registry_conn, kind, scope_id, op)
+                    if hierarchy:
+                        return hierarchy
+            elif name in ("team.upsert", "project.upsert", "org.upsert"):
+                models = op.get("models")
+                if models:
+                    if not isinstance(models, list):
+                        return "models 必须是模型组名单"
+                    if registry_conn is None:
+                        return "登记库不可读，无法校验团队/项目可用模型"
+                    for model in models:
+                        exists = registry_conn.execute(
+                            "SELECT 1 FROM endpoints WHERE model_name=? LIMIT 1", (str(model),)
+                        ).fetchone()
+                        if exists is None:
+                            return f"可用模型不存在：{model}"
             elif name in ("key.create", "key.set_allowed_models"):
                 models = op.get("allowed_models")
                 if models:
@@ -556,8 +1011,9 @@ async def route_preview(request: Request) -> JSONResponse:
                 columns = {row[1] for row in conn.execute("PRAGMA table_info(virtual_keys)").fetchall()}
                 allowed_expr = "k.allowed_models" if "allowed_models" in columns else "NULL"
                 row = conn.execute(
-                    "SELECT k.id, {expr} AS allowed_models, s.org_id FROM virtual_keys k "
-                    "LEFT JOIN subjects s ON s.id = k.subject_id WHERE k.id = ?".format(expr=allowed_expr),
+                    "SELECT k.id, {expr} AS allowed_models, "
+                    "COALESCE(k.organization_id, t.organization_id) AS org_id FROM virtual_keys k "
+                    "LEFT JOIN teams t ON t.id = k.team_id WHERE k.id = ?".format(expr=allowed_expr),
                     (key_id,),
                 ).fetchone()
                 if row is None:

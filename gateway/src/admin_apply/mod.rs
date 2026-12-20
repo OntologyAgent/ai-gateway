@@ -45,11 +45,20 @@ use store::*;
 use validate::*;
 
 #[cfg(test)]
+#[path = "tests/agent_write_tests.rs"]
+mod agent_write_tests;
+#[cfg(test)]
 #[path = "tests/audit_trail_tests.rs"]
 mod audit_trail_tests;
 #[cfg(test)]
+#[path = "tests/cascade_tests.rs"]
+mod cascade_tests;
+#[cfg(test)]
 #[path = "tests/display_columns_tests.rs"]
 mod display_columns_tests;
+#[cfg(test)]
+#[path = "tests/key_ownership_tests.rs"]
+mod key_ownership_tests;
 #[cfg(test)]
 #[path = "tests/key_write_tests.rs"]
 mod key_write_tests;
@@ -63,11 +72,17 @@ mod schema_guard_tests;
 #[path = "tests/setting_tests.rs"]
 mod setting_tests;
 #[cfg(test)]
-#[path = "tests/subject_write_tests.rs"]
-mod subject_write_tests;
+#[path = "tests/team_project_write_tests.rs"]
+mod team_project_write_tests;
 #[cfg(test)]
 #[path = "tests/tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "tests/user_merge_tests.rs"]
+mod user_merge_tests;
+#[cfg(test)]
+#[path = "tests/user_write_tests.rs"]
+mod user_write_tests;
 
 // ─── 命令行入口 ───────────────────────────────────────────────────────────────
 

@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -11,19 +13,27 @@ import { KeyFormSheet } from "@/components/app/KeyFormSheet";
 import { KeyRotateSheet } from "@/components/app/KeyRotateSheet";
 import { OneTimeKeyCard } from "@/components/app/OneTimeKeyCard";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import { QuotaFormSheet } from "@/components/app/QuotaFormSheet";
+import { BatchActionBar } from "@/components/app/BatchActionBar";
 import {
   fetchKeys,
   fmtTimeShort,
   keyStatusText,
   keyStatusTone,
+  keyTypeOf,
+  keyTypeText,
+  subjectKindText,
   usageUnavailableWhy,
+  type KeyFilter,
+  type KeyTypeFilter,
   type KeyUsageInfo,
   type VirtualKey,
 } from "@/lib/keys";
 import { fetchGatewaySchema } from "@/lib/gateway";
+import { fetchQuotas, type QuotaPolicyRow } from "@/lib/v12";
 import { orgKindText } from "@/lib/organizations";
-import { subjectKindText } from "@/lib/subjects";
 import { cn } from "@/lib/utils";
+import { selectedRows, toggleAllSelection, toggleSelection } from "@/lib/batch";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; issuing: boolean; label: string };
 
@@ -41,14 +51,19 @@ export function Keys() {
   const can = useCan();
   const canWrite = can("key.write");
   const canModelWrite = can("model_catalog.write");
+  const canQuotaWrite = can("quota.write");
   const canChat = can("chat.use");
   const [rows, setRows] = useState<VirtualKey[]>([]);
   const [usage, setUsage] = useState<KeyUsageInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
+  const [formGrant, setFormGrant] = useState<"personal" | "service_account">("personal");
   // 正在轮换的那一把（null = 没开弹窗）
   const [rotateFor, setRotateFor] = useState<VirtualKey | null>(null);
+  const [quotaFor, setQuotaFor] = useState<VirtualKey | null>(null);
+  const [quotaPolicies, setQuotaPolicies] = useState<QuotaPolicyRow[]>([]);
+  const [quotaError, setQuotaError] = useState<string | null>(null);
   const [modelsFor, setModelsFor] = useState<VirtualKey | null>(null);
   const [modelsText, setModelsText] = useState("");
   const [pending, setPending] = useState<Pending | null>(null);
@@ -58,10 +73,32 @@ export function Keys() {
   const [confirming, setConfirming] = useState<string | null>(null);
   // null = 还在向网关确认；false = 签发表单不收到期时间
   const [expirySupported, setExpirySupported] = useState<boolean | null>(null);
+  // 归属筛选：服务端过滤，输入即请求
+  const [filterType, setFilterType] = useState("");
+  const [filterUser, setFilterUser] = useState("");
+  const [filterTeam, setFilterTeam] = useState("");
+  const [filterOrg, setFilterOrg] = useState("");
+  const [filterProject, setFilterProject] = useState("");
+  const [filterServiceAccount, setFilterServiceAccount] = useState("");
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+
+  const filter = useMemo<KeyFilter>(
+    () => ({
+      type: (filterType || undefined) as KeyTypeFilter | undefined,
+      user: filterUser.trim() || undefined,
+      team: filterTeam.trim() || undefined,
+      org: filterOrg.trim() || undefined,
+      project: filterProject.trim() || undefined,
+      service_account:
+        filterServiceAccount === "true" ? true : filterServiceAccount === "false" ? false : undefined,
+    }),
+    [filterType, filterUser, filterTeam, filterOrg, filterProject, filterServiceAccount],
+  );
 
   const load = useCallback(() => {
+    setSelected(new Set());
     setLoading(true);
-    fetchKeys()
+    fetchKeys(filter)
       .then((payload) => {
         setRows(payload.keys);
         setUsage(payload.usage ?? null);
@@ -69,7 +106,7 @@ export function Keys() {
       })
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false));
-  }, []);
+  }, [filter]);
 
   useEffect(() => {
     load();
@@ -107,18 +144,77 @@ export function Keys() {
         <div className="ml-auto flex gap-2">
           {canChat && canWrite ? <Button variant="outline" className="h-8.5">用对话签发</Button> : null}
           {canWrite ? (
-            <Button className="h-8.5 bg-primary" onClick={() => setFormOpen(true)} disabled={loading || error !== null}>
-              <Plus className="mr-1.5 size-3.5" /> 签发 Key
-            </Button>
+            <>
+              <Button variant="outline" className="h-8.5" onClick={() => { setFormGrant("service_account"); setFormOpen(true); }} disabled={loading || error !== null}>
+                签发服务账号
+              </Button>
+              <Button className="h-8.5 bg-primary" onClick={() => { setFormGrant("personal"); setFormOpen(true); }} disabled={loading || error !== null}>
+                <Plus className="mr-1.5 size-3.5" /> 签发 Key
+              </Button>
+            </>
           ) : null}
         </div>
       </div>
+
+      <div className="mb-3 flex flex-wrap items-center gap-2.5">
+        <select
+          className="h-8 rounded-md border border-border bg-transparent px-2 text-[length:var(--text-table)]"
+          value={filterType}
+          onChange={(event) => setFilterType(event.target.value)}
+          aria-label="密钥类型"
+        >
+          <option value="">全部类型</option>
+          <option value="personal">个人</option>
+          <option value="team_member">团队成员</option>
+          <option value="team">团队</option>
+          <option value="service_account">服务账号</option>
+          <option value="agent">Agent</option>
+        </select>
+        <Input className="h-8 w-[130px] font-mono" placeholder="用户 id" value={filterUser} onChange={(event) => setFilterUser(event.target.value)} />
+        <Input className="h-8 w-[120px] font-mono" placeholder="团队 id" value={filterTeam} onChange={(event) => setFilterTeam(event.target.value)} />
+        <Input className="h-8 w-[120px] font-mono" placeholder="组织 id" value={filterOrg} onChange={(event) => setFilterOrg(event.target.value)} />
+        <Input className="h-8 w-[120px] font-mono" placeholder="项目 id" value={filterProject} onChange={(event) => setFilterProject(event.target.value)} />
+        <select
+          className="h-8 rounded-md border border-border bg-transparent px-2 text-[length:var(--text-table)]"
+          value={filterServiceAccount}
+          onChange={(event) => setFilterServiceAccount(event.target.value)}
+          aria-label="服务账号"
+        >
+          <option value="">服务账号：全部</option>
+          <option value="true">仅服务账号</option>
+          <option value="false">排除服务账号</option>
+        </select>
+      </div>
+
+      {quotaError ? (
+        <p className="mb-3 rounded-ctl border border-warn/30 bg-warn/8 px-3 py-2 text-[length:var(--text-table)] text-warn">配额读不了：{quotaError}</p>
+      ) : null}
 
       <div className="mb-4 flex items-center gap-4 text-[length:var(--text-table)] text-muted-foreground">
         <span>共 {loading ? "—" : rows.length} 个</span>
         <span className="text-ok">启用中 {loading ? "—" : active}</span>
         <span className="text-faint">已吊销 {loading ? "—" : revoked}</span>
       </div>
+
+      <BatchActionBar
+        count={selected.size}
+        onClear={() => setSelected(new Set())}
+        actions={[
+          {
+            label: "批量吊销",
+            tone: "warn" as const,
+            onClick: () => {
+              const picked = selectedRows(rows, selected).filter((row) => row.enabled);
+              if (picked.length) setPending({
+                title: "批量吊销 " + picked.length + " 把密钥",
+                ops: picked.map((row) => ({ op: "key.revoke", id: row.id })),
+                issuing: false,
+                label: "",
+              });
+            },
+          },
+        ].filter(() => selectedRows(rows, selected).some((row) => row.enabled))}
+      />
 
       <div className="glass overflow-hidden rounded-card">
         <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
@@ -140,32 +236,58 @@ export function Keys() {
             detail={error}
           />
         ) : rows.length === 0 ? (
-          <TableState kind="empty" title="密钥库里还没有密钥。点右上角「签发 Key」签第一把。" />
+          <TableState
+            kind="empty"
+            title={
+              filterType || filterUser || filterTeam || filterOrg || filterProject || filterServiceAccount
+                ? "没有匹配筛选条件的密钥。"
+                : "密钥库里还没有密钥。点右上角「签发 Key」签第一把。"
+            }
+          />
         ) : (
           <div className="overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow className="border-border hover:bg-transparent">
-                  <TableHead className="h-10 px-3">Key</TableHead>
+                  <TableHead className="relative h-10 px-3">
+                    <input
+                      type="checkbox"
+                      aria-label="全选密钥"
+                      className="absolute left-0 top-[13px] size-3 accent-[var(--color-primary)]"
+                      checked={rows.length > 0 && rows.every((row) => selected.has(row.id))}
+                      onChange={(e) => setSelected(toggleAllSelection(selected, rows.map((row) => row.id), e.target.checked))}
+                    />
+                    Key
+                  </TableHead>
                   <TableHead>归属</TableHead>
-                  <TableHead className="w-[84px]">状态</TableHead>
-                  <TableHead className="w-[132px]">近况</TableHead>
+                  <TableHead className="w-[76px]">状态</TableHead>
+                  <TableHead className="w-[112px]">近况</TableHead>
                   {/* 右侧 Agent 面板打开时主区只有七百多像素：操作列固定在右边，窄的时候也看得见 */}
-                  <TableHead className="sticky right-0 w-[92px] bg-white/95 pl-2" />
+                  <TableHead className="sticky right-0 w-[104px] bg-white/95 pl-2" />
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {rows.map((k) => (
                   <TableRow key={k.id} className="border-border/60 hover:bg-white/60">
-                    <TableCell className="px-3 py-3 align-top">
-                      {k.key_prefix ? (
-                        <>
-                          <div className="font-mono text-[length:var(--text-page-desc)]">{k.key_prefix}…</div>
-                          <div className="font-mono text-[length:var(--text-mono)] text-faint">{k.id}</div>
-                        </>
-                      ) : (
-                        <div className="font-mono text-[length:var(--text-page-desc)]">{k.id}</div>
-                      )}
+                    <TableCell className="relative px-3 py-3 align-top">
+                      <input
+                        type="checkbox"
+                        aria-label={"选择密钥 " + k.id}
+                        className="absolute left-0 top-3.5 size-3 accent-[var(--color-primary)]"
+                        checked={selected.has(k.id)}
+                        onChange={(e) => setSelected(toggleSelection(selected, k.id, e.target.checked))}
+                      />
+                      {k.key_alias ? <div className="truncate text-[length:var(--text-table)] text-ink-2">{k.key_alias}</div> : null}
+                      <Link to={`/keys/${encodeURIComponent(k.id)}`} className="block hover:text-primary hover:underline">
+                        {k.key_prefix ? (
+                          <>
+                            <div className="font-mono text-[length:var(--text-page-desc)]">{k.key_prefix}…</div>
+                            <div className="font-mono text-[length:var(--text-mono)] text-faint">{k.id}</div>
+                          </>
+                        ) : (
+                          <div className="font-mono text-[length:var(--text-page-desc)]">{k.id}</div>
+                        )}
+                      </Link>
                       {/* 创建与到期并进这一格，各占一行：库缺列时接口不带键，就不显示这一行 */}
                       {k.created_at !== undefined ? (
                         <div className="text-[length:var(--text-table)] text-faint">
@@ -191,28 +313,58 @@ export function Keys() {
                       ) : null}
                     </TableCell>
                     <TableCell className="py-3 align-top text-[length:var(--text-page-desc)] text-ink-2">
-                      {/* 有展示名就只写名字，编号放进悬停提示；主区窄（右侧面板打开）时少占一截 */}
-                      <div title={k.subject_id}>
-                        {k.subject_name ?? (
-                          <span className={cn("font-mono", k.subject_kind === null ? "text-warn" : "text-[length:var(--text-section-title)]")}>
-                            {k.subject_id}
-                          </span>
-                        )}
-                        {k.subject_kind !== null ? (
-                          <span className={cn(k.subject_name ? "ml-1.5 text-[length:var(--text-table)] text-faint" : "ml-1.5 font-sans text-[length:var(--text-table)] text-faint")}>
-                            {k.subject_name ? k.subject_id + " · " : ""}
-                            {subjectKindText(k.subject_kind)}
-                          </span>
-                        ) : null}
-                      </div>
-                      {k.org_id ? (
-                        <div title={k.org_id} className={cn(k.org_name ? "text-[length:var(--text-mono)] text-faint" : "font-mono text-[length:var(--text-mono)] text-muted-foreground")}>
-                          {k.org_name ?? k.org_id}
-                          <span className={cn("ml-1.5 font-sans", k.org_kind === null ? "text-warn" : "text-faint")}>
-                            {k.org_kind === null ? "找不到这个组织" : k.org_name ? "· " + orgKindText(k.org_kind) : orgKindText(k.org_kind)}
-                          </span>
+                      <div className="mb-1 text-[length:var(--text-table)] text-faint">{keyTypeText(keyTypeOf(k))}</div>
+                      {k.user_id !== undefined ? (
+                        <div className="space-y-0.5">
+                          {k.user_id ? (
+                            <div>
+                              <span className="text-faint">用户 </span>
+                              <Link to={`/users/${encodeURIComponent(k.user_id)}`} className="font-mono text-primary hover:underline">{k.user_id}</Link>
+                            </div>
+                          ) : null}
+                          {k.team_id ? (
+                            <div>
+                              <span className="text-faint">团队 </span>
+                              <Link to={`/teams/${encodeURIComponent(k.team_id)}`} className="font-mono text-primary hover:underline">{k.team_id}</Link>
+                            </div>
+                          ) : null}
+                          {k.project_id ? (
+                            <div>
+                              <span className="text-faint">项目 </span>
+                              <Link to={`/projects/${encodeURIComponent(k.project_id)}`} className="font-mono text-primary hover:underline">{k.project_id}</Link>
+                            </div>
+                          ) : null}
+                          {k.agent_id ? <div><span className="text-faint">Agent </span><span className="font-mono">{k.agent_id}</span></div> : null}
+                          {k.organization_id ? <div><span className="text-faint">组织 </span><span className="font-mono">{k.organization_id}</span></div> : null}
+                          {k.is_service_account ? <div className="text-[length:var(--text-table)] text-faint">服务账号密钥（无持有人）</div> : null}
+                          {!k.user_id && !k.team_id && !k.agent_id ? <div className="text-warn">未绑定归属</div> : null}
                         </div>
-                      ) : null}
+                      ) : (
+                        <>
+                          {/* 旧库没有新归属列：沿用主体/组织展示 */}
+                          <div title={k.subject_id}>
+                            {k.subject_name ?? (
+                              <span className={cn("font-mono", k.subject_kind === null ? "text-warn" : "text-[length:var(--text-section-title)]")}>
+                                {k.subject_id}
+                              </span>
+                            )}
+                            {k.subject_kind !== null ? (
+                              <span className={cn(k.subject_name ? "ml-1.5 text-[length:var(--text-table)] text-faint" : "ml-1.5 font-sans text-[length:var(--text-table)] text-faint")}>
+                                {k.subject_name ? k.subject_id + " · " : ""}
+                                {subjectKindText(k.subject_kind)}
+                              </span>
+                            ) : null}
+                          </div>
+                          {k.org_id ? (
+                            <div title={k.org_id} className={cn(k.org_name ? "text-[length:var(--text-mono)] text-faint" : "font-mono text-[length:var(--text-mono)] text-muted-foreground")}>
+                              {k.org_name ?? k.org_id}
+                              <span className={cn("ml-1.5 font-sans", k.org_kind === null ? "text-warn" : "text-faint")}>
+                                {k.org_kind === null ? "找不到这个组织" : k.org_name ? "· " + orgKindText(k.org_kind) : orgKindText(k.org_kind)}
+                              </span>
+                            </div>
+                          ) : null}
+                        </>
+                      )}
                     </TableCell>
                     <TableCell className="py-3 align-top">
                       <StatusBadge tone={keyStatusTone[k.status] ?? "off"}>{keyStatusText(k.status)}</StatusBadge>
@@ -253,6 +405,20 @@ export function Keys() {
                         </div>
                       ) : (
                         <div className="flex items-center justify-end gap-0">
+                          {canQuotaWrite ? (
+                            <Button
+                              variant="ghost"
+                              className="h-7 px-0.5 text-[length:var(--text-table)] text-muted-foreground hover:text-primary"
+                              onClick={() => {
+                                setQuotaError(null);
+                                fetchQuotas()
+                                  .then((payload) => { setQuotaPolicies(payload.policies); setQuotaFor(k); })
+                                  .catch((e: Error) => setQuotaError(e.message));
+                              }}
+                            >
+                              配额
+                            </Button>
+                          ) : null}
                           {canModelWrite ? (
                             <Button
                               variant="ghost"
@@ -293,10 +459,18 @@ export function Keys() {
         open={formOpen}
         onOpenChange={setFormOpen}
         expirySupported={expirySupported}
+        initialGrantType={formGrant}
         onSubmit={(ops) => {
-          const subjectId = String(ops[0]?.subject_id ?? "");
+          const op = ops[0] ?? {};
+          const ownerLabel = op.service_account
+            ? "团队服务账号 " + String(op.team_id ?? "")
+            : op.user_id
+              ? "用户 " + String(op.user_id)
+              : op.team_id
+                ? "团队 " + String(op.team_id)
+                : "Agent " + String(op.agent_id ?? "");
           setFormOpen(false);
-          setPending({ title: "签发密钥 · 主体 " + subjectId, ops, issuing: true, label: "主体 " + subjectId });
+          setPending({ title: "签发密钥 · " + ownerLabel, ops, issuing: true, label: ownerLabel });
         }}
       />
 
@@ -309,6 +483,35 @@ export function Keys() {
         ops={pending?.ops ?? null}
         onApplied={load}
         onSecret={pending?.issuing ? (secret) => setIssued({ secret, label: pending.label }) : undefined}
+      />
+
+      <QuotaFormSheet
+        open={quotaFor !== null}
+        onOpenChange={(openState) => { if (!openState) setQuotaFor(null); }}
+        scopes={quotaFor ? [{ kind: "key", id: quotaFor.id, label: quotaFor.key_prefix ?? quotaFor.id }] : []}
+        policies={quotaPolicies}
+        initialScopeKey={quotaFor ? "key:" + quotaFor.id : undefined}
+        onSubmit={(ops) => {
+          const row = quotaFor;
+          if (!row) return;
+          setQuotaFor(null);
+          setPending({
+            title: "配置密钥配额 · " + (row.key_prefix ?? row.id),
+            ops,
+            issuing: false,
+            label: "",
+          });
+        }}
+        onRemove={quotaFor ? () => {
+          const row = quotaFor;
+          setQuotaFor(null);
+          setPending({
+            title: "移除密钥配额 · " + (row.key_prefix ?? row.id),
+            ops: [{ op: "quota.remove", scope_kind: "key", scope_id: row.id }],
+            issuing: false,
+            label: "",
+          });
+        } : undefined}
       />
 
       <KeyRotateSheet
@@ -325,7 +528,7 @@ export function Keys() {
             title: "轮换密钥 " + (row.key_prefix ? row.key_prefix + "…" : row.id),
             ops,
             issuing: true,
-            label: "主体 " + row.subject_id + " · 旧密钥宽限到 " + fmtTimeShort(graceUntil),
+            label: "密钥 " + (row.key_prefix ?? row.id) + " · 旧密钥宽限到 " + fmtTimeShort(graceUntil),
           });
         }}
       />

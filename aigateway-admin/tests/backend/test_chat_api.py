@@ -82,14 +82,20 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
         conn.commit(); conn.close()
         conn = sqlite3.connect(self.keys)
         conn.executescript(
-            "CREATE TABLE organizations (id TEXT PRIMARY KEY, kind TEXT, enabled INTEGER, name TEXT);"
-            "CREATE TABLE subjects (id TEXT PRIMARY KEY, kind TEXT, org_id TEXT, enabled INTEGER, name TEXT);"
+            "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT, enabled INTEGER, name TEXT);"
+            "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT, login_name TEXT, display_name TEXT, name TEXT, enabled INTEGER, status TEXT);"
+            "CREATE TABLE organization_memberships (user_id TEXT, organization_id TEXT, user_role TEXT, enabled INTEGER, PRIMARY KEY (user_id, organization_id));"
+            "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER);"
+            "CREATE TABLE team_memberships (team_id TEXT, user_id TEXT, role TEXT, enabled INTEGER, PRIMARY KEY (team_id, user_id));"
+            "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER);"
+            "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT, name TEXT, enabled INTEGER, kill_switch INTEGER DEFAULT 0);"
             "CREATE TABLE dictionary_entries (kind TEXT, id TEXT, tenant_id TEXT, name TEXT, enabled INTEGER);"
-            "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, subject_id TEXT, enabled INTEGER);"
-            "INSERT INTO organizations VALUES ('org-a','internal',1,'研发');"
-            "INSERT INTO subjects VALUES ('sub-1','user','org-a',1,'alice');"
-            "INSERT INTO dictionary_entries VALUES ('project','p1','t1','项目一',1);"
-            "INSERT INTO virtual_keys VALUES ('k1','sub-1',1);"
+            "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT, key_hash TEXT, enabled INTEGER, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER DEFAULT 0, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT, expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT, allowed_models TEXT);"
+            "INSERT INTO organizations VALUES ('org-a','t1','internal',1,'研发');"
+            "INSERT INTO users VALUES ('sub-1','t1','internal','alice','alice','alice',1,'active');"
+            "INSERT INTO organization_memberships VALUES ('sub-1','org-a','org_member',1);"
+            "INSERT INTO dictionary_entries VALUES ('application','app1','t1','应用一',1);"
+            "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, is_service_account) VALUES ('k1','t1','h1',1,'sub-1','org-a',0);"
         )
         conn.commit(); conn.close()
         conn = sqlite3.connect(self.usage)
@@ -167,7 +173,7 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
     async def test_tool_dispatch_read_tools(self):
         self.ctx = {"account_id": "acc-1", "login_name": "root", "display_name": "Root", "kind": "internal", "session_id": "s1"}
         cases = [
-            ("list_organizations", {}), ("list_subjects", {}), ("list_dictionary", {}),
+            ("list_organizations", {}), ("list_dictionary", {}),
             ("list_providers", {}), ("list_endpoints", {}), ("list_keys", {}),
             ("list_prices", {}), ("list_price_rules", {}), ("list_changes", {}),
             ("list_accounts", {}), ("list_permission_matrix", {}),

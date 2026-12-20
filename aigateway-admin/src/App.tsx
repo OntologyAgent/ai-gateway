@@ -5,8 +5,17 @@ import { Upstreams } from "@/pages/Upstreams";
 import { Providers } from "@/pages/Providers";
 import { ProviderDetail } from "@/pages/ProviderDetail";
 import { Keys } from "@/pages/Keys";
+import { KeyDetail } from "@/pages/KeyDetail";
 import { Organizations } from "@/pages/Organizations";
-import { Subjects } from "@/pages/Subjects";
+import { OrganizationDetail } from "@/pages/OrganizationDetail";
+import { Users } from "@/pages/Users";
+import { Agents } from "@/pages/Agents";
+import { AgentDetail } from "@/pages/AgentDetail";
+import { UserDetail } from "@/pages/UserDetail";
+import { Teams } from "@/pages/Teams";
+import { TeamDetail } from "@/pages/TeamDetail";
+import { Projects } from "@/pages/Projects";
+import { ProjectDetail } from "@/pages/ProjectDetail";
 import { Dictionary } from "@/pages/Dictionary";
 import { Prices } from "@/pages/Prices";
 import { PriceRules } from "@/pages/PriceRules";
@@ -22,8 +31,6 @@ import { ResetPassword } from "@/pages/ResetPassword";
 import { Governance } from "@/pages/Governance";
 import { Alerts } from "@/pages/Alerts";
 import { DeniedRequests } from "@/pages/DeniedRequests";
-import { Bindings } from "@/pages/Bindings";
-import { Accounts } from "@/pages/Accounts";
 import { Security } from "@/pages/Security";
 import { Changes } from "@/pages/Changes";
 import { Pending } from "@/pages/Pending";
@@ -92,11 +99,19 @@ export default function App() {
         <Route path="governance" element={<RequireAction action="config.read"><Governance /></RequireAction>} />
         <Route path="alerts" element={<RequireAction action="config.read"><Alerts /></RequireAction>} />
         <Route path="denied-requests" element={<RequireAction action="audit.read"><DeniedRequests /></RequireAction>} />
-        <Route path="bindings" element={<RequireAction action="account.read"><Bindings /></RequireAction>} />
         <Route path="keys" element={<RequireAction action="key.read"><Keys /></RequireAction>} />
+        <Route path="keys/:id" element={<RequireAction action="key.read"><KeyDetail /></RequireAction>} />
         <Route path="health" element={<RequireAction action="system.read"><Health /></RequireAction>} />
         <Route path="organizations" element={<RequireAction action="identity.read"><Organizations /></RequireAction>} />
-        <Route path="subjects" element={<RequireAction action="identity.read"><Subjects /></RequireAction>} />
+        <Route path="organizations/:id" element={<RequireAction action="identity.read"><OrganizationDetail /></RequireAction>} />
+        <Route path="users" element={<RequireAction action="user.read"><Users /></RequireAction>} />
+        <Route path="users/:id" element={<RequireAction action="user.read"><UserDetail /></RequireAction>} />
+        <Route path="agents" element={<RequireAction action="identity.read"><Agents /></RequireAction>} />
+        <Route path="agents/:id" element={<RequireAction action="identity.read"><AgentDetail /></RequireAction>} />
+        <Route path="teams" element={<RequireAction action="team.read"><Teams /></RequireAction>} />
+        <Route path="teams/:id" element={<RequireAction action="team.read"><TeamDetail /></RequireAction>} />
+        <Route path="projects" element={<RequireAction action="project.read"><Projects /></RequireAction>} />
+        <Route path="projects/:id" element={<RequireAction action="project.read"><ProjectDetail /></RequireAction>} />
         <Route path="dictionary" element={<RequireAction action="identity.read"><Dictionary /></RequireAction>} />
         <Route path="prices" element={<RequireAction action="config.read"><Prices /></RequireAction>} />
         <Route path="price-rules" element={<RequireAction action="config.read"><PriceRules /></RequireAction>} />
@@ -110,7 +125,6 @@ export default function App() {
         <Route path="pending" element={<RequireAction action="system.read"><Pending /></RequireAction>} />
         <Route path="usage" element={<RequireAction action="usage.events.read"><UsageEvents /></RequireAction>} />
         <Route path="usage-summary" element={<RequireAction action="usage.summary.read"><UsageSummary /></RequireAction>} />
-        <Route path="accounts" element={<RequireAction action="account.read"><Accounts /></RequireAction>} />
         <Route path="permissions" element={<RequireAction action="account.read"><Permissions /></RequireAction>} />
         <Route path="security" element={<Security />} />
         <Route path="system" element={<RequireAction action="system.read"><System /></RequireAction>} />

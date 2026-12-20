@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS model_group_visibility (
 
 -- 配额与限流策略（M4.5 / M6，V1.2）
 CREATE TABLE IF NOT EXISTS quota_policies (
-  scope_kind TEXT NOT NULL CHECK(scope_kind IN ('org','project','key')),
+  scope_kind TEXT NOT NULL CHECK(scope_kind IN ('org','team','team_member','project','user','key')),
   scope_id TEXT NOT NULL,
   period TEXT NOT NULL DEFAULT 'month' CHECK(period IN ('day','month','total')),
   max_amount_micros INTEGER,

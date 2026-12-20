@@ -17,10 +17,10 @@ from server.chat import write as chat_write
 
 class MatrixTests(unittest.TestCase):
     def test_matrix_shape_and_action_coverage(self):
-        """矩阵结构不变量：24 个动作 × 7 个角色，动作集合与 ORDER 一致、每格都是已登记规则。"""
-        self.assertEqual(len(perm.ACTIONS), 24)
+        """矩阵结构不变量：30 个动作 × 7 个角色，动作集合与 ORDER 一致、每格都是已登记规则。"""
+        self.assertEqual(len(perm.ACTIONS), 30)
         self.assertEqual(len(perm.ROLES), 7)
-        self.assertEqual(list(perm.ACTIONS), [row[0] for row in perm.ACTION_ROWS[:24]])
+        self.assertEqual(list(perm.ACTIONS), [row[0] for row in perm.ACTION_ROWS[:30]])
         self.assertEqual(list(perm.MATRIX_ZH), list(perm.ACTIONS))
         allowed_rules = {"允许", "禁止", "永不授予", "仅绑定范围", "本组织相关", "配置类", "价格与配额类", "按令牌授权"}
         for action in perm.ACTIONS:
@@ -84,6 +84,10 @@ class MatrixTests(unittest.TestCase):
         self.assertNotIn("config.write", readonly)
         self.assertNotIn("account.read", readonly)
         self.assertNotIn("probe.run", readonly)
+        for action in ("key.write", "user.read", "team.read", "project.read", "identity.read"):
+            self.assertTrue(perm.evaluate("org_admin", action, bound=True).allowed, action)
+            self.assertTrue(perm.evaluate("org_member", action, bound=True).allowed, action)
+            self.assertFalse(perm.evaluate("org_member", action, bound=False).allowed, action)
 
 
 class MappingTests(unittest.TestCase):
@@ -93,9 +97,17 @@ class MappingTests(unittest.TestCase):
             ("provider.set_secret", "config.write"),
             ("endpoint.disable", "config.write"),
             ("org.upsert", "identity.write"),
-            ("subject.disable", "identity.write"),
+            ("user.upsert", "user.write"),
+            ("user.disable", "user.write"),
+            ("user.merge", "user.write"),
+            ("org.member.upsert", "team.write"),
+            ("org.member.remove", "team.write"),
+            ("team.upsert", "team.write"),
+            ("team.member.remove", "team.write"),
+            ("project.disable", "project.write"),
             ("key.create", "key.write"),
             ("key.set_expiry", "key.write"),
+            ("key.set_allowed_models", "key.write"),
             ("price.update", "price.write"),
             ("quota.set", "quota.write"),
             ("alert.rule", "alert.write"),
@@ -104,7 +116,7 @@ class MappingTests(unittest.TestCase):
         for op, expected in cases:
             self.assertEqual(perm.action_for_op(op), expected, op)
         self.assertEqual(perm.actions_for_ops([{"op": "endpoint.upsert"}, {"op": "key.create"}]), ["config.write", "key.write"])
-        self.assertEqual(perm.actions_for_ops([{"op": "org.upsert"}, {"op": "subject.upsert"}]), ["identity.write"])
+        self.assertEqual(perm.actions_for_ops([{"op": "org.upsert"}, {"op": "org.member.upsert"}]), ["identity.write", "team.write"])
         self.assertIsNone(perm.actions_for_ops([{"op": "endpoint.upsert"}, {"op": "bogus.op"}]))
         self.assertIsNone(perm.actions_for_ops(["not-a-dict"]))
 
@@ -189,6 +201,12 @@ class RouteCoverageTests(unittest.TestCase):
         self.assertEqual(perm.classify_route("POST", "/api/change/plan"), ("dynamic", None))
         self.assertEqual(perm.classify_route("GET", "/api/keys"), ("action", "key.read"))
         self.assertEqual(perm.classify_route("GET", "/api/dictionary"), ("action", "identity.read"))
+        self.assertEqual(perm.classify_route("GET", "/api/users"), ("action", "user.read"))
+        self.assertEqual(perm.classify_route("GET", "/api/users/u1"), ("action", "user.read"))
+        self.assertEqual(perm.classify_route("GET", "/api/teams"), ("action", "team.read"))
+        self.assertEqual(perm.classify_route("GET", "/api/teams/tm1"), ("action", "team.read"))
+        self.assertEqual(perm.classify_route("GET", "/api/projects"), ("action", "project.read"))
+        self.assertEqual(perm.classify_route("GET", "/api/projects/p1"), ("action", "project.read"))
         self.assertEqual(perm.classify_route("GET", "/api/prices"), ("action", "config.read"))
         self.assertEqual(perm.classify_route("POST", "/api/prices"), None)
         self.assertEqual(perm.classify_route("POST", "/api/endpoint/x/probe"), None)

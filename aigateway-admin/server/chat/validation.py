@@ -450,6 +450,8 @@ def _validate_cost_period_lock(values: dict, errors: list[str]) -> None:
 
 
 def _validate_key_create(values: dict, errors: list[str]) -> None:
+    if not any(str(values.get(name) or "").strip() for name in ("user_id", "team_id", "agent_id")):
+        errors.append("密钥必须至少给用户编号 / 团队编号 / Agent 编号之一（组织不是所有者）")
     for key, label in (
         ("project_id", "项目编号"),
         ("application_id", "应用编号"),
@@ -465,8 +467,8 @@ def _validate_key_create(values: dict, errors: list[str]) -> None:
 
 def _validate_quota_upsert(values: dict, errors: list[str]) -> None:
     scope_kind = str(values.get("scope_kind") or "").strip()
-    if scope_kind and scope_kind not in ("org", "project", "key"):
-        errors.append("范围类型 只能是 org / project / key")
+    if scope_kind and scope_kind not in ("org", "team", "team_member", "project", "user", "key", "agent"):
+        errors.append("范围类型 只能是 org / team / team_member / project / user / key")
     scope_id = str(values.get("scope_id") or "").strip()
     if scope_id and len(scope_id) > 64:
         errors.append("范围对象编号 最长 64 个字")
@@ -495,8 +497,8 @@ def _validate_quota_upsert(values: dict, errors: list[str]) -> None:
 
 def _validate_quota_remove(values: dict, errors: list[str]) -> None:
     scope_kind = str(values.get("scope_kind") or "").strip()
-    if scope_kind and scope_kind not in ("org", "project", "key"):
-        errors.append("范围类型 只能是 org / project / key")
+    if scope_kind and scope_kind not in ("org", "team", "team_member", "project", "user", "key", "agent"):
+        errors.append("范围类型 只能是 org / team / team_member / project / user / key")
 
 
 def _validate_model_group_upsert(values: dict, errors: list[str]) -> None:

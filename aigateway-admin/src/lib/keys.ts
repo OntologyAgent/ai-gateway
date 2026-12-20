@@ -4,17 +4,36 @@
 export type KeyStatus =
   | "active"
   | "revoked"
+  | "blocked"
   | "expired"
   | "expiry_invalid"
   | "subject_disabled"
   | "org_disabled"
   | "subject_missing"
-  | "org_missing";
+  | "org_missing"
+  | "key_owner_missing"
+  | "service_account_invalid"
+  | "user_missing"
+  | "user_disabled"
+  | "team_missing"
+  | "team_disabled"
+  | "project_missing"
+  | "project_disabled"
+  | "project_team_mismatch"
+  | "agent_missing"
+  | "agent_disabled"
+  | "organization_team_mismatch"
+  | "org_member_missing"
+  | "org_member_disabled"
+  | "team_member_missing"
+  | "team_member_disabled";
 
 export type VirtualKey = {
   id: string;
   subject_id: string;
   enabled: boolean;
+  blocked?: boolean;
+  key_alias?: string | null;
   /** 读取时推导的状态，顺序和网关的判定一致：已吊销 → 已过期 → 主体 → 组织。 */
   status: KeyStatus;
   subject_kind: string | null;
@@ -35,6 +54,13 @@ export type VirtualKey = {
   note?: string | null;
   /** V1.2 M4.7：密钥可用模型清单；缺键/空表示不限制。 */
   allowed_models?: string[] | null;
+  /** keys v7 新归属列：旧库接口不带这些键；带了但为 null 表示没有。 */
+  user_id?: string | null;
+  organization_id?: string | null;
+  team_id?: string | null;
+  project_id?: string | null;
+  agent_id?: string | null;
+  is_service_account?: boolean;
   /** 近况：用量库可用时接口才带这几个键。 */
   last_used_at?: string | null;
   month_calls?: number;
@@ -55,13 +81,25 @@ export type KeyUsageInfo = {
 
 export type KeysPayload = { sampled_at: string; keys: VirtualKey[]; usage?: KeyUsageInfo };
 
-const BASE = import.meta.env.VITE_ADMIN_API_BASE ?? "";
+export type KeyDetailPayload = {
+  sampled_at: string;
+  key: VirtualKey;
+  usage?: KeyUsageInfo;
+  timeline: import("@/lib/identity").TimelineEvent[];
+};
+
+const BASE = (import.meta as { env?: Record<string, string> }).env?.VITE_ADMIN_API_BASE ?? "";
 
 /** 网关 identity::SubjectKind 只认这两个值（gateway/src/identity/mod.rs） */
 export const subjectKindLabel: Record<string, string> = {
   person: "人",
   agent: "Agent",
 };
+
+/** 主体类型写成中文（旧审计记录与旧密钥兼容展示用）；库里出现不认识的值就原样显示。 */
+export function subjectKindText(kind: string | null | undefined): string {
+  return subjectKindLabel[kind ?? ""] ?? kind ?? "未知";
+}
 
 /** 网关 identity::OrgKind 只认这两个值 */
 export const orgKindLabel: Record<string, string> = {
@@ -72,25 +110,108 @@ export const orgKindLabel: Record<string, string> = {
 export const keyStatusLabel: Record<string, string> = {
   active: "启用中",
   revoked: "已吊销",
+  blocked: "已封禁",
   expired: "已过期",
   expiry_invalid: "到期时间无效",
   subject_disabled: "主体已停用",
   org_disabled: "组织已停用",
   subject_missing: "主体缺失",
   org_missing: "组织缺失",
+  key_owner_missing: "缺少归属",
+  service_account_invalid: "服务账号归属异常",
+  user_missing: "用户缺失",
+  user_disabled: "用户已停用",
+  team_missing: "团队缺失",
+  team_disabled: "团队已停用",
+  project_missing: "项目缺失",
+  project_disabled: "项目已停用",
+  project_team_mismatch: "项目与团队不一致",
+  agent_missing: "Agent 缺失",
+  agent_disabled: "Agent 已停用",
+  organization_team_mismatch: "组织与团队不一致",
+  org_member_missing: "非组织成员",
+  org_member_disabled: "组织成员关系已停用",
+  team_member_missing: "非团队成员",
+  team_member_disabled: "团队成员关系已停用",
 };
 
 /** 启用中是绿的；吊销、过期、上级停用、缺失都是灰的（现在不通）；只有到期时间读不出来是黄的（库里的值坏了，要人去看）。 */
 export const keyStatusTone: Record<string, "ok" | "pending" | "off"> = {
   active: "ok",
   revoked: "off",
+  blocked: "off",
   expired: "off",
   expiry_invalid: "pending",
   subject_disabled: "off",
   org_disabled: "off",
   subject_missing: "pending",
   org_missing: "pending",
+  key_owner_missing: "pending",
+  service_account_invalid: "pending",
+  user_missing: "pending",
+  user_disabled: "off",
+  team_missing: "pending",
+  team_disabled: "off",
+  project_missing: "pending",
+  project_disabled: "off",
+  project_team_mismatch: "pending",
+  agent_missing: "pending",
+  agent_disabled: "off",
+  organization_team_mismatch: "pending",
+  org_member_missing: "pending",
+  org_member_disabled: "off",
+  team_member_missing: "pending",
+  team_member_disabled: "off",
 };
+
+export type KeyTypeFilter = "personal" | "team_member" | "team" | "service_account" | "agent";
+
+export type KeyFilter = {
+  user?: string;
+  team?: string;
+  org?: string;
+  project?: string;
+  agent?: string;
+  service_account?: boolean;
+  type?: KeyTypeFilter;
+};
+
+export const keyTypeLabel: Record<string, string> = {
+  personal: "个人",
+  team_member: "团队成员",
+  team: "团队",
+  service_account: "服务账号",
+  agent: "Agent",
+  unknown: "其它",
+};
+
+export function keyTypeText(type: string | null | undefined): string {
+  return keyTypeLabel[type ?? ""] ?? type ?? "其它";
+}
+
+/** 密钥归属类型：服务账号优先；否则按 user+team / agent 判定，认不出返回 unknown。 */
+export function keyTypeOf(key: Pick<VirtualKey, "user_id" | "team_id" | "agent_id" | "is_service_account">): KeyTypeFilter | "unknown" {
+  if (key.is_service_account) return "service_account";
+  if (key.agent_id) return "agent";
+  if (key.team_id && !key.user_id) return "team";
+  if (key.user_id && key.team_id && !key.agent_id) return "team_member";
+  if (key.user_id && !key.team_id && !key.agent_id) return "personal";
+  return "unknown";
+}
+
+/** 组装 /api/keys 查询串：空值跳过，布尔转 true/false。 */
+export function keysQueryString(filter: KeyFilter): string {
+  const params = new URLSearchParams();
+  for (const name of ["user", "team", "org", "project", "agent", "type"] as const) {
+    const value = filter[name as keyof KeyFilter];
+    if (typeof value === "string" && value) params.set(name, value);
+  }
+  if (typeof filter.service_account === "boolean") {
+    params.set("service_account", filter.service_account ? "true" : "false");
+  }
+  const query = params.toString();
+  return query ? "?" + query : "";
+}
 
 export function keyStatusText(status: string): string {
   return keyStatusLabel[status] ?? status;
@@ -131,26 +252,50 @@ export function fmtTimeShort(value: string | null | undefined): string {
 /** 签发操作：不带编号（网关从变更号推出来）。留空的项不带键。 */
 
 export function keyCreateOp(input: {
-  subject_id: string;
+  user_id?: string;
+  team_id?: string;
+  organization_id?: string;
+  agent_id?: string;
+  service_account?: boolean;
   project_id?: string;
   application_id?: string;
   tool_id?: string;
   expires_at?: string;
   note?: string;
+  key_alias?: string;
   allowed_models?: string[];
 }): Record<string, unknown> {
-  const op: Record<string, unknown> = { op: "key.create", subject_id: input.subject_id };
+  const op: Record<string, unknown> = { op: "key.create" };
+  if (input.user_id) op.user_id = input.user_id;
+  if (input.team_id) op.team_id = input.team_id;
+  if (input.organization_id) op.organization_id = input.organization_id;
+  if (input.agent_id) op.agent_id = input.agent_id;
+  if (input.service_account) op.service_account = true;
   if (input.project_id) op.project_id = input.project_id;
   if (input.application_id) op.application_id = input.application_id;
   if (input.tool_id) op.tool_id = input.tool_id;
   if (input.expires_at) op.expires_at = input.expires_at;
   if (input.note) op.note = input.note;
+  if (input.key_alias) op.key_alias = input.key_alias;
   if (input.allowed_models && input.allowed_models.length > 0) op.allowed_models = input.allowed_models;
   return op;
 }
 
-export async function fetchKeys(): Promise<KeysPayload> {
-  const res = await fetch(`${BASE}/api/keys`, { headers: { Accept: "application/json" } });
+export async function fetchKeyDetail(id: string): Promise<KeyDetailPayload> {
+  const res = await fetch(`${BASE}/api/keys/${encodeURIComponent(id)}`, { headers: { Accept: "application/json" } });
+  if (res.status === 401) {
+    window.dispatchEvent(new Event("agw:unauthorized"));
+    throw new Error("会话已失效");
+  }
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? `HTTP ${res.status}`);
+  }
+  return (await res.json()) as KeyDetailPayload;
+}
+
+export async function fetchKeys(filter: KeyFilter = {}): Promise<KeysPayload> {
+  const res = await fetch(`${BASE}/api/keys${keysQueryString(filter)}`, { headers: { Accept: "application/json" } });
   if (res.status === 401) {
     window.dispatchEvent(new Event("agw:unauthorized"));
     throw new Error("会话已失效");

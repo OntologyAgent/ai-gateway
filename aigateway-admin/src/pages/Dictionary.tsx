@@ -31,11 +31,11 @@ const NOT_READY: [string, string] = [
   "运行 admin migrate --keys <身份库路径> 补齐 dictionary_entries 与成本中心列后再刷新；补齐前旧库行为照常。",
 ];
 
-/** 归属字典（M1.4）：项目 / 应用 / 工具三类条目维护。写入走 dictionary.upsert / dictionary.disable。 */
+/** 归属字典（M1.4）：应用 / 工具两类条目维护（项目已迁到项目管理）。写入走 dictionary.upsert / dictionary.disable。 */
 export function Dictionary() {
   const can = useCan();
   const canWrite = can("identity.write");
-  const [activeKind, setActiveKind] = useState<DictionaryKind>("project");
+  const [activeKind, setActiveKind] = useState<DictionaryKind>("application");
   const [rows, setRows] = useState<DictionaryEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -102,7 +102,7 @@ export function Dictionary() {
         <div>
           <h1 className="mb-1.5 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">归属字典</h1>
           <p className="text-[length:var(--text-page-desc)] text-muted-foreground">
-            项目、应用、工具三类归属条目：可改名、可停用，不物理删除。新密钥的默认项目必须引用这里启用的条目；停用不会让已签发密钥失效。
+            应用、工具两类归属条目：可改名、可停用，不物理删除。新密钥的默认应用 / 工具必须引用这里启用的条目；停用不会让已签发密钥失效。
           </p>
         </div>
         {canWrite ? (

@@ -67,7 +67,6 @@ from server.chat.prefills.config_prefills import (
     _org_row,
     _past_iso,
     _registry_row,
-    _subject_row,
     derive_credential_ref,
     prefill_dictionary_disable,
     prefill_dictionary_upsert,
@@ -83,8 +82,6 @@ from server.chat.prefills.config_prefills import (
     prefill_provider_upsert,
     prefill_reload,
     prefill_setting_upsert,
-    prefill_subject_disable,
-    prefill_subject_upsert,
 )
 from server.chat.prefills.account_prefills import (
     _account_display,
@@ -305,8 +302,8 @@ def _selftest() -> int:
         "id": "e", "provider_id": "p", "model_name": "m", "native_format": "anthropic_messages",
         "upstream_model": "u", "base_url": "https://x", "model_kind": "chat", "priority": "abc",
     }) != [])
-    spec = form_spec("key_create", {"subject_id": "s", "note": "x"})
-    check("预填进字段", any(f["name"] == "subject_id" and f.get("value") == "s" for f in spec["fields"]))
+    spec = form_spec("key_create", {"user_id": "u-1", "note": "x"})
+    check("预填进字段", any(f["name"] == "user_id" and f.get("value") == "u-1" for f in spec["fields"]))
     check("复选框值是 true/false", form_spec("org_disable", {"id": "o", "enabled": False})["fields"][1].get("value") == "false")
     if failures:
         print("写操作自检未通过：" + "；".join(failures))

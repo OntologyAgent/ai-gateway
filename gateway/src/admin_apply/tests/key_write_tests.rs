@@ -1,6 +1,4 @@
-use super::org_write_tests::{
-    audit_column, audit_rows, change, registry_pool, KEYS_DDL, SUBJECTS_DDL,
-};
+use super::org_write_tests::{audit_column, audit_rows, change, registry_pool};
 use super::*;
 
 /// 密钥表上签发用得到的可选列，建库脚本建全的形态。
@@ -13,6 +11,8 @@ const ALL_KEY_COLUMNS: &[&str] = &[
     "created_at",
     "note",
     "allowed_models",
+    "blocked",
+    "key_alias",
 ];
 /// 明文的固定开头：这组测试的主体都在租户 t1。
 const PLAIN_HEAD: &str = "agw-t1-";
@@ -25,12 +25,18 @@ async fn keys_pool(columns: &[&str]) -> SqlitePool {
         .await
         .expect("memory sqlite");
     for ddl in [
-            "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL)",
-            SUBJECTS_DDL,
-            KEYS_DDL,
-        ] {
-            sqlx::query(ddl).execute(&pool).await.unwrap();
-        }
+        "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL)",
+        "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'internal', login_name TEXT, display_name TEXT, enabled INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'active')",
+        "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL DEFAULT 'org_member', enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (user_id, organization_id))",
+        "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1)",
+        "CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user', enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (team_id, user_id))",
+        "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1)",
+        "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL DEFAULT 1, kill_switch INTEGER NOT NULL DEFAULT 0)",
+        "CREATE TABLE dictionary_entries (kind TEXT NOT NULL, id TEXT NOT NULL, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL, PRIMARY KEY (kind, id))",
+        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0)",
+    ] {
+        sqlx::query(ddl).execute(&pool).await.unwrap();
+    }
     for column in columns {
         sqlx::query(&format!(
             "ALTER TABLE virtual_keys ADD COLUMN {column} TEXT"
@@ -42,9 +48,8 @@ async fn keys_pool(columns: &[&str]) -> SqlitePool {
     pool
 }
 
-/// 种一对启用的组织与主体，租户 t1。
+/// 种一对启用的组织与用户（含组织成员关系），租户 t1。
 async fn seed_pair(pool: &SqlitePool, org: &str, subject: &str) {
-    // 组织已在了就不重复种：同一组织下可以挂多个主体
     sqlx::query(
             "INSERT OR IGNORE INTO organizations (id, tenant_id, kind, enabled) VALUES (?1, 't1', 'internal', 1)",
         )
@@ -53,7 +58,14 @@ async fn seed_pair(pool: &SqlitePool, org: &str, subject: &str) {
         .await
         .unwrap();
     sqlx::query(
-            "INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES (?1, 't1', 'agent', ?2, 1)",
+            "INSERT INTO users (id, tenant_id, kind, enabled, status) VALUES (?1, 't1', 'internal', 1, 'active')",
+        )
+        .bind(subject)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+            "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES (?1, ?2, 'org_member', 1)",
         )
         .bind(subject)
         .bind(org)
@@ -62,9 +74,13 @@ async fn seed_pair(pool: &SqlitePool, org: &str, subject: &str) {
         .unwrap();
 }
 
-fn create(subject_id: &str) -> Op {
+fn create_in(subject_id: &str, org_id: &str) -> Op {
     Op::KeyCreate {
-        subject_id: subject_id.into(),
+        user_id: Some(subject_id.into()),
+        team_id: None,
+        organization_id: Some(org_id.into()),
+        agent_id: None,
+        service_account: false,
         id: None,
         project_id: None,
         application_id: None,
@@ -72,6 +88,7 @@ fn create(subject_id: &str) -> Op {
         expires_at: None,
         note: None,
         allowed_models: None,
+        key_alias: None,
     }
 }
 
@@ -105,7 +122,7 @@ async fn count_keys(pool: &SqlitePool) -> i64 {
 /// 密钥行的核心列：(租户, 主体, 哈希, 启用)。
 async fn key_row_core(pool: &SqlitePool, id: &str) -> Option<(String, String, String, bool)> {
     let row = sqlx::query(
-        "SELECT tenant_id, subject_id, key_hash, enabled FROM virtual_keys WHERE id = ?1",
+        "SELECT tenant_id, COALESCE(user_id, team_id, agent_id, '') AS subject_id, key_hash, enabled FROM virtual_keys WHERE id = ?1",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -148,9 +165,23 @@ async fn issuing_lands_the_row_and_hands_out_the_plaintext_once() {
             created_at: true,
             note: true,
             allowed_models: true,
+            blocked: true,
+            key_alias: true,
+            user: true,
+            organization: true,
+            team: true,
+            owner_project: true,
+            agent: true,
+            service_account: true,
+            metadata: false,
         }
     );
     seed_pair(&keys, "org-fin", "svc-pay").await;
+    sqlx::query("INSERT INTO teams (id, tenant_id, organization_id, enabled) VALUES ('team-fin', 't1', 'org-fin', 1)").execute(&keys).await.unwrap();
+    sqlx::query("INSERT INTO team_memberships (team_id, user_id, role, enabled) VALUES ('team-fin', 'svc-pay', 'admin', 1)").execute(&keys).await.unwrap();
+    sqlx::query("INSERT INTO projects (id, tenant_id, team_id, enabled) VALUES ('payment-gateway', 't1', 'team-fin', 1)").execute(&keys).await.unwrap();
+    sqlx::query("INSERT INTO dictionary_entries (kind, id, tenant_id, enabled) VALUES ('application', 'payment-ui', 't1', 1)").execute(&keys).await.unwrap();
+    sqlx::query("INSERT INTO dictionary_entries (kind, id, tenant_id, enabled) VALUES ('tool', 'billing-bot', 't1', 1)").execute(&keys).await.unwrap();
 
     let issued = apply_keys(
         &registry,
@@ -158,7 +189,11 @@ async fn issuing_lands_the_row_and_hands_out_the_plaintext_once() {
         &change(
             "c_key_1",
             vec![Op::KeyCreate {
-                subject_id: "svc-pay".into(),
+                user_id: Some("svc-pay".into()),
+                team_id: Some("team-fin".into()),
+                organization_id: Some("org-fin".into()),
+                agent_id: None,
+                service_account: false,
                 id: None,
                 project_id: Some(" payment-gateway ".into()),
                 application_id: Some(" payment-ui ".into()),
@@ -166,6 +201,7 @@ async fn issuing_lands_the_row_and_hands_out_the_plaintext_once() {
                 expires_at: Some("2999-12-31T23:59:59+08:00".into()),
                 note: Some("支付服务".into()),
                 allowed_models: None,
+                key_alias: None,
             }],
         ),
         display,
@@ -282,7 +318,11 @@ fn key_values_are_shape_checked() {
     let with =
         |id: Option<&str>, project: Option<&str>, expires: Option<&str>, note: Option<&str>| {
             Op::KeyCreate {
-                subject_id: "u-1".into(),
+                user_id: Some("u-1".into()),
+                team_id: None,
+                organization_id: Some("org-a".into()),
+                agent_id: None,
+                service_account: false,
                 id: id.map(Into::into),
                 project_id: project.map(Into::into),
                 application_id: None,
@@ -290,15 +330,15 @@ fn key_values_are_shape_checked() {
                 expires_at: expires.map(Into::into),
                 note: note.map(Into::into),
                 allowed_models: None,
+                key_alias: None,
             }
         };
     let errors = |op: &Op| validate_key(op).join("；");
-    assert!(errors(&create("u-1")).is_empty());
+    assert!(errors(&with(None, None, None, None)).is_empty());
     assert!(errors(&with(None, None, Some("2999-12-31T23:59:59+08:00"), None)).is_empty());
     assert!(errors(&with(None, None, Some("2999-12-31T23:59:59Z"), None)).is_empty());
     assert!(errors(&with(Some("vk_abc123def456"), None, None, None)).is_empty());
     assert!(errors(&with(None, Some("a/b:c.d-e_f9"), None, None)).is_empty());
-    // 过去的时间、不带时区、坏形状分别被拒
     assert!(errors(&with(None, None, Some("2000-01-01T00:00:00Z"), None)).contains("已经过去"));
     assert!(errors(&with(None, None, Some("2999-12-31T23:59:59"), None)).contains("到期时间不合法"));
     assert!(
@@ -311,15 +351,49 @@ fn key_values_are_shape_checked() {
         errors(&with(None, None, Some("2999-12-31T23:59:59.000Z"), None))
             .contains("到期时间不合法")
     );
-    assert!(errors(&create("U 1")).contains("主体 id 非法"));
+    let legacy_only = Op::KeyCreate {
+        user_id: None,
+        team_id: None,
+        organization_id: None,
+        agent_id: None,
+        service_account: false,
+        id: None,
+        project_id: None,
+        application_id: None,
+        tool_id: None,
+        expires_at: None,
+        note: None,
+        allowed_models: None,
+        key_alias: None,
+    };
+    assert!(errors(&legacy_only).contains("密钥必须至少给"));
+    let bad_user = Op::KeyCreate {
+        user_id: Some("U 1".into()),
+        team_id: None,
+        organization_id: Some("org-a".into()),
+        agent_id: None,
+        service_account: false,
+        id: None,
+        project_id: None,
+        application_id: None,
+        tool_id: None,
+        expires_at: None,
+        note: None,
+        allowed_models: None,
+        key_alias: None,
+    };
+    assert!(errors(&bad_user).contains("user_id 非法"));
     assert!(errors(&with(Some("VK 1"), None, None, None)).contains("密钥 id 非法"));
-    // 项目编号沿用用量归属的规则
     assert!(errors(&with(None, Some("has space"), None, None)).contains("project_id 非法"));
     let too_long = "p".repeat(65);
     assert!(errors(&with(None, Some(too_long.as_str()), None, None)).contains("project_id 非法"));
     assert!(errors(&with(None, Some(""), None, None)).contains("project_id 非法"));
     let with_application = Op::KeyCreate {
-        subject_id: "u-1".into(),
+        user_id: Some("u-1".into()),
+        team_id: None,
+        organization_id: Some("org-a".into()),
+        agent_id: None,
+        service_account: false,
         id: None,
         project_id: None,
         application_id: Some("has space".into()),
@@ -327,10 +401,15 @@ fn key_values_are_shape_checked() {
         expires_at: None,
         note: None,
         allowed_models: None,
+        key_alias: None,
     };
     assert!(errors(&with_application).contains("application_id 非法"));
     let with_tool = Op::KeyCreate {
-        subject_id: "u-1".into(),
+        user_id: Some("u-1".into()),
+        team_id: None,
+        organization_id: Some("org-a".into()),
+        agent_id: None,
+        service_account: false,
         id: None,
         project_id: None,
         application_id: None,
@@ -338,6 +417,7 @@ fn key_values_are_shape_checked() {
         expires_at: None,
         note: None,
         allowed_models: None,
+        key_alias: None,
     };
     assert!(errors(&with_tool).contains("tool_id 非法"));
     let too_long_note = "长".repeat(MAX_NOTE_CHARS + 1);
@@ -354,7 +434,7 @@ fn key_values_are_shape_checked() {
         .contains("id 非法"));
 }
 
-/// 主体不存在、已停用、组织已停用、组织不存在：分别被拒并指名，库里不留密钥，审计记被拒绝。
+/// 用户不存在、已停用、组织已停用、组织不存在/不是成员：分别被拒并指名，库里不留密钥，审计记被拒绝。
 #[tokio::test]
 async fn issuing_requires_an_enabled_subject_under_an_enabled_org() {
     let registry = registry_pool().await;
@@ -363,7 +443,7 @@ async fn issuing_requires_an_enabled_subject_under_an_enabled_org() {
     seed_pair(&keys, "org-on", "u-on").await;
     seed_pair(&keys, "org-on", "u-off").await;
     seed_pair(&keys, "org-off", "u-under-off").await;
-    sqlx::query("UPDATE subjects SET enabled = 0 WHERE id = 'u-off'")
+    sqlx::query("UPDATE users SET enabled = 0, status = 'disabled' WHERE id = 'u-off'")
         .execute(&keys)
         .await
         .unwrap();
@@ -371,32 +451,35 @@ async fn issuing_requires_an_enabled_subject_under_an_enabled_org() {
         .execute(&keys)
         .await
         .unwrap();
-    // 组织不在了：身份链断掉的主体
-    sqlx::query("INSERT INTO subjects VALUES ('u-orphan', 't1', 'agent', 'org-gone', 1)")
+    sqlx::query("INSERT INTO users (id, tenant_id, kind, enabled, status) VALUES ('u-nomember', 't1', 'internal', 1, 'active')")
         .execute(&keys)
         .await
         .unwrap();
 
     let cases = [
-        ("c_key_13", "u-nope", "主体不存在"),
-        ("c_key_14", "u-off", "主体已停用"),
-        ("c_key_15", "u-under-off", "所属组织已停用"),
-        ("c_key_16", "u-orphan", "所属组织不存在"),
+        ("c_key_13", "u-nope", "org-on", "用户不存在"),
+        ("c_key_14", "u-off", "org-on", "用户已停用"),
+        ("c_key_15", "u-under-off", "org-off", "组织已停用"),
+        ("c_key_16", "u-on", "org-gone", "组织不存在"),
+        ("c_key_16b", "u-nomember", "org-on", "还不是组织"),
     ];
-    for (change_id, subject_id, expected) in cases {
+    for (change_id, user_id, org_id, expected) in cases {
         let report = apply_keys(
             &registry,
             &keys,
-            &change(change_id, vec![create(subject_id)]),
+            &change(change_id, vec![create_in(user_id, org_id)]),
             display,
         )
         .await
         .unwrap();
-        assert!(!report.ok, "{subject_id} 应当被拒");
+        assert!(!report.ok, "{user_id} 应当被拒");
         assert_eq!(report.exit_code, EXIT_INVALID);
         let text = report.errors.join("；");
-        assert!(text.contains(expected), "{subject_id}: {text}");
-        assert!(text.contains(subject_id), "要指名是哪个主体：{text}");
+        assert!(text.contains(expected), "{user_id}: {text}");
+        assert!(
+            text.contains(user_id) || text.contains(org_id),
+            "要指名是哪个用户或组织：{text}"
+        );
         assert!(no_plaintext(&report), "被拒绝的签发不交明文");
         assert_eq!(
             audit_column(&registry, change_id, "result").await,
@@ -405,16 +488,16 @@ async fn issuing_requires_an_enabled_subject_under_an_enabled_org() {
     }
     assert_eq!(count_keys(&keys).await, 0, "被拒绝的变更不得留下密钥");
 
-    // 主体不在：连改后的样子都给不出
     let missing = apply_keys(
         &registry,
         &keys,
-        &change("c_key_17", vec![create("u-nope")]),
+        &change("c_key_17", vec![create_in("u-nope", "org-on")]),
         display,
     )
     .await
     .unwrap();
-    assert!(missing.changes[0].after.is_none());
+    assert!(!missing.ok);
+    assert!(missing.errors.join("；").contains("用户不存在"));
 }
 
 /// 老库没有到期列：填了到期被拒并指名 virtual_keys.expires_at，不填照常签发；
@@ -424,12 +507,28 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
     let registry = registry_pool().await;
     let keys = keys_pool(&[]).await;
     let display = DisplayColumns::detect_keys(&keys).await;
-    assert_eq!(display.key, KeyColumns::default(), "老库：五个可选列都没有");
+    assert_eq!(
+        display.key,
+        KeyColumns {
+            user: true,
+            organization: true,
+            team: true,
+            owner_project: true,
+            agent: true,
+            service_account: true,
+            ..KeyColumns::default()
+        },
+        "只有归属列，五个可选列都没有"
+    );
     seed_pair(&keys, "org-old", "u-old").await;
 
     // 填了到期：预览和应用都拒绝，指名缺的列，库里不动
     let with_expiry = Op::KeyCreate {
-        subject_id: "u-old".into(),
+        user_id: Some("u-old".into()),
+        team_id: None,
+        organization_id: Some("org-old".into()),
+        agent_id: None,
+        service_account: false,
         id: None,
         project_id: None,
         application_id: None,
@@ -437,6 +536,7 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
         expires_at: Some("2999-01-01T00:00:00Z".into()),
         note: None,
         allowed_models: None,
+        key_alias: None,
     };
     let doc = change("c_key_18", vec![with_expiry.clone()]);
     let (preview, _) = plan_keys(&keys, &doc, display, false).await.unwrap();
@@ -461,7 +561,11 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
 
     // 不填到期、只带备注：照常签发；备注列也缺，就不写它
     let plain_issue = Op::KeyCreate {
-        subject_id: "u-old".into(),
+        user_id: Some("u-old".into()),
+        team_id: None,
+        organization_id: Some("org-old".into()),
+        agent_id: None,
+        service_account: false,
         id: None,
         project_id: None,
         application_id: None,
@@ -469,6 +573,7 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
         expires_at: None,
         note: Some("备注".into()),
         allowed_models: None,
+        key_alias: None,
     };
     let issued = apply_keys(
         &registry,
@@ -503,8 +608,14 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
     assert_eq!(after["enabled"], true);
 
     // 填了默认项目而没有这一列：同样拒绝并指名
+    sqlx::query("INSERT INTO teams (id, tenant_id, organization_id, enabled) VALUES ('team-old', 't1', 'org-old', 1)").execute(&keys).await.unwrap();
+    sqlx::query("INSERT INTO projects (id, tenant_id, team_id, enabled) VALUES ('proj', 't1', 'team-old', 1)").execute(&keys).await.unwrap();
     let with_project = Op::KeyCreate {
-        subject_id: "u-old".into(),
+        user_id: None,
+        team_id: Some("team-old".into()),
+        organization_id: Some("org-old".into()),
+        agent_id: None,
+        service_account: false,
         id: None,
         project_id: Some("proj".into()),
         application_id: None,
@@ -512,6 +623,7 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
         expires_at: None,
         note: None,
         allowed_models: None,
+        key_alias: None,
     };
     let report = apply_keys(
         &registry,
@@ -544,7 +656,11 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
         ),
     ] {
         let op = Op::KeyCreate {
-            subject_id: "u-old".into(),
+            user_id: Some("u-old".into()),
+            team_id: None,
+            organization_id: Some("org-old".into()),
+            agent_id: None,
+            service_account: false,
             id: None,
             project_id: None,
             application_id: application.map(Into::into),
@@ -552,6 +668,7 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
             expires_at: None,
             note: None,
             allowed_models: None,
+            key_alias: None,
         };
         let report = apply_keys(&registry, &keys, &change(change_id, vec![op]), display)
             .await
@@ -569,7 +686,10 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
 /// 密钥操作走身份库、审计记 key；给了分类就必须是 key；与组织、主体操作混在一份文档里拒绝。
 #[test]
 fn key_ops_are_keys_store_ops_audited_as_key_and_never_mixed_with_principals() {
-    assert_eq!(store_usage(&change("c", vec![create("u1")])), (false, true));
+    assert_eq!(
+        store_usage(&change("c", vec![create_in("u1", "org-a")])),
+        (false, true)
+    );
     assert_eq!(
         store_usage(&change("c", vec![revoke("vk_1")])),
         (false, true)
@@ -577,14 +697,17 @@ fn key_ops_are_keys_store_ops_audited_as_key_and_never_mixed_with_principals() {
     assert_eq!(
         store_usage(&change(
             "c",
-            vec![create("u1"), Op::EndpointDisable { id: "ds-1".into() }]
+            vec![
+                create_in("u1", "org-a"),
+                Op::EndpointDisable { id: "ds-1".into() }
+            ]
         )),
         (true, true),
         "同时动两个库的变更要能被认出来"
     );
 
     assert_eq!(
-        category_of(&change("c", vec![create("u1")])).unwrap(),
+        category_of(&change("c", vec![create_in("u1", "org-a")])).unwrap(),
         "key"
     );
     assert_eq!(
@@ -592,7 +715,7 @@ fn key_ops_are_keys_store_ops_audited_as_key_and_never_mixed_with_principals() {
         "key"
     );
     assert_eq!(
-        category_of(&change("c", vec![create("u1"), revoke("vk_1")])).unwrap(),
+        category_of(&change("c", vec![create_in("u1", "org-a"), revoke("vk_1")])).unwrap(),
         "key"
     );
     let mut labeled = change("c", vec![revoke("vk_1")]);
@@ -616,7 +739,7 @@ fn key_ops_are_keys_store_ops_audited_as_key_and_never_mixed_with_principals() {
     mixed.kind = Some("permission".into());
     assert!(category_of(&mixed).is_err());
     // 反过来：组织、主体类变更仍然不能记成 key
-    let mut mislabeled = change("c", vec![Op::SubjectDisable { id: "u1".into() }]);
+    let mut mislabeled = change("c", vec![Op::OrgDisable { id: "o1".into() }]);
     mislabeled.kind = Some("key".into());
     assert!(category_of(&mislabeled)
         .unwrap_err()
@@ -630,7 +753,7 @@ async fn replaying_an_issued_change_hands_out_no_plaintext_and_adds_no_row() {
     let keys = keys_pool(ALL_KEY_COLUMNS).await;
     let display = DisplayColumns::detect_keys(&keys).await;
     seed_pair(&keys, "org-a", "u-a").await;
-    let doc = change("c_key_21", vec![create("u-a")]);
+    let doc = change("c_key_21", vec![create_in("u-a", "org-a")]);
     let first = apply_keys(&registry, &keys, &doc, display).await.unwrap();
     assert!(first.ok, "{:?}", first.errors);
     let plain = plaintexts_of(&first).remove(0);
@@ -658,7 +781,10 @@ async fn replaying_an_issued_change_hands_out_no_plaintext_and_adds_no_row() {
         "applied"
     );
 
-    let other = change("c_key_21", vec![create("u-a"), create("u-a")]);
+    let other = change(
+        "c_key_21",
+        vec![create_in("u-a", "org-a"), create_in("u-a", "org-a")],
+    );
     let conflict = apply_keys(&registry, &keys, &other, display).await.unwrap();
     assert!(!conflict.ok);
     assert_eq!(conflict.exit_code, EXIT_CONFLICT);
@@ -681,7 +807,7 @@ async fn completing_an_interrupted_issuance_marks_it_applied_without_the_plainte
     let keys = keys_pool(ALL_KEY_COLUMNS).await;
     let display = DisplayColumns::detect_keys(&keys).await;
     seed_pair(&keys, "org-b", "u-b").await;
-    let doc = change("c_key_22", vec![create("u-b")]);
+    let doc = change("c_key_22", vec![create_in("u-b", "org-b")]);
     let first = apply_keys(&registry, &keys, &doc, display).await.unwrap();
     assert!(first.ok, "{:?}", first.errors);
     let plain = plaintexts_of(&first).remove(0);
@@ -718,7 +844,7 @@ async fn completing_an_interrupted_issuance_marks_it_applied_without_the_plainte
     );
 
     // 只占了位、数据没落：按首次写入继续
-    let pending = change("c_key_23", vec![create("u-b")]);
+    let pending = change("c_key_23", vec![create_in("u-b", "org-b")]);
     ensure_audit(&registry).await.unwrap();
     let mut conn = registry.acquire().await.unwrap();
     Audit::new(
@@ -752,7 +878,7 @@ async fn a_racing_duplicate_issuance_settles_as_a_replay_instead_of_a_rejection(
     let keys = keys_pool(ALL_KEY_COLUMNS).await;
     let display = DisplayColumns::detect_keys(&keys).await;
     seed_pair(&keys, "org-c", "u-c").await;
-    let doc = change("c_key_24", vec![create("u-c")]);
+    let doc = change("c_key_24", vec![create_in("u-c", "org-c")]);
     let first = apply_keys(&registry, &keys, &doc, display).await.unwrap();
     assert!(first.ok, "{:?}", first.errors);
     let id = first.changes[0].id.clone();
@@ -761,13 +887,18 @@ async fn a_racing_duplicate_issuance_settles_as_a_replay_instead_of_a_rejection(
     // 后到的那个进程：预览时编号还在，事务里才发现已被占用
     let late = KeyDraft {
         id: id.clone(),
-        subject_id: "u-c".into(),
+        user_id: Some("u-c".into()),
+        team_id: None,
+        organization_id: Some("org-c".into()),
+        agent_id: None,
+        service_account: false,
         project_id: None,
         application_id: None,
         tool_id: None,
         expires_at: None,
         note: None,
         allowed_models: None,
+        key_alias: None,
         sealed: Some(SealedKey::issue("t1")),
     };
     match write_keys(&keys, &doc, display, &[Some(late)]).await {
@@ -787,21 +918,24 @@ async fn a_racing_duplicate_issuance_settles_as_a_replay_instead_of_a_rejection(
     assert!(no_plaintext(&settled));
 
     // 内容不同、没有审计行、数据没落：都不算，交回原来的路
-    let other = change("c_key_24", vec![create("u-c"), create("u-c")]);
+    let other = change(
+        "c_key_24",
+        vec![create_in("u-c", "org-c"), create_in("u-c", "org-c")],
+    );
     assert!(
         key_create_settled(&mut conn, &keys, &other, &payload_hash(&other), "key")
             .await
             .unwrap()
             .is_none()
     );
-    let never = change("c_key_never", vec![create("u-c")]);
+    let never = change("c_key_never", vec![create_in("u-c", "org-c")]);
     assert!(
         key_create_settled(&mut conn, &keys, &never, &payload_hash(&never), "key")
             .await
             .unwrap()
             .is_none()
     );
-    let not_landed = change("c_key_25", vec![create("u-c")]);
+    let not_landed = change("c_key_25", vec![create_in("u-c", "org-c")]);
     Audit::new(
         &not_landed,
         &payload_hash(&not_landed),
@@ -851,7 +985,7 @@ async fn a_taken_key_id_is_rejected_instead_of_treated_as_an_update() {
     let first = apply_keys(
         &registry,
         &keys,
-        &change("c_key_26", vec![create("u-d")]),
+        &change("c_key_26", vec![create_in("u-d", "org-d")]),
         display,
     )
     .await
@@ -860,7 +994,7 @@ async fn a_taken_key_id_is_rejected_instead_of_treated_as_an_update() {
     let id = first.changes[0].id.clone();
     let (_, _, hash, _) = key_row_core(&keys, &id).await.unwrap();
 
-    let mut again = create("u-d");
+    let mut again = create_in("u-d", "org-d");
     if let Op::KeyCreate { id: taken, .. } = &mut again {
         *taken = Some(id.clone());
     }
@@ -895,7 +1029,10 @@ async fn two_issuances_in_one_document_get_different_ids_and_secrets() {
     let report = apply_keys(
         &registry,
         &keys,
-        &change("c_key_28", vec![create("u-e"), create("u-e")]),
+        &change(
+            "c_key_28",
+            vec![create_in("u-e", "org-e"), create_in("u-e", "org-e")],
+        ),
         display,
     )
     .await
@@ -914,7 +1051,10 @@ async fn two_issuances_in_one_document_get_different_ids_and_secrets() {
         assert_eq!(hash, crate::identity::key_hash(plain.as_bytes()));
     }
     // 同一份变更再推一次，编号还是这两个
-    let again = change("c_key_28", vec![create("u-e"), create("u-e")]);
+    let again = change(
+        "c_key_28",
+        vec![create_in("u-e", "org-e"), create_in("u-e", "org-e")],
+    );
     let (preview, drafts) = plan_keys(&keys, &again, display, false).await.unwrap();
     assert!(!preview.ok, "编号已被上一次签走，预览拦下");
     let derived: Vec<&str> = drafts
@@ -935,10 +1075,21 @@ async fn the_preview_generates_no_plaintext() {
     let keys = keys_pool(ALL_KEY_COLUMNS).await;
     let display = DisplayColumns::detect_keys(&keys).await;
     seed_pair(&keys, "org-f", "u-f").await;
+    sqlx::query("INSERT INTO teams (id, tenant_id, organization_id, enabled) VALUES ('team-f', 't1', 'org-f', 1)").execute(&keys).await.unwrap();
+    sqlx::query(
+        "INSERT INTO projects (id, tenant_id, team_id, enabled) VALUES ('proj', 't1', 'team-f', 1)",
+    )
+    .execute(&keys)
+    .await
+    .unwrap();
     let doc = change(
         "c_key_29",
         vec![Op::KeyCreate {
-            subject_id: "u-f".into(),
+            user_id: None,
+            team_id: Some("team-f".into()),
+            organization_id: Some("org-f".into()),
+            agent_id: None,
+            service_account: false,
             id: None,
             project_id: Some("proj".into()),
             application_id: None,
@@ -946,6 +1097,7 @@ async fn the_preview_generates_no_plaintext() {
             expires_at: Some("2999-01-01T00:00:00Z".into()),
             note: Some("备注".into()),
             allowed_models: None,
+            key_alias: None,
         }],
     );
     let (preview, drafts) = plan_keys(&keys, &doc, display, false).await.unwrap();
@@ -978,7 +1130,7 @@ async fn revoking_lands_is_audited_and_can_repeat() {
     let first = apply_keys(
         &registry,
         &keys,
-        &change("c_key_30", vec![create("u-g")]),
+        &change("c_key_30", vec![create_in("u-g", "org-g")]),
         display,
     )
     .await
@@ -1061,19 +1213,24 @@ async fn the_transaction_rechecks_the_subject_the_tenant_and_the_key_id() {
     seed_pair(&keys, "org-tx", "u-tx").await;
     let draft = |id: &str, tenant: &str| KeyDraft {
         id: id.into(),
-        subject_id: "u-tx".into(),
+        user_id: Some("u-tx".into()),
+        team_id: None,
+        organization_id: Some("org-tx".into()),
+        agent_id: None,
+        service_account: false,
         project_id: None,
         application_id: None,
         tool_id: None,
         expires_at: None,
         note: None,
         allowed_models: None,
+        key_alias: None,
         sealed: Some(SealedKey::issue(tenant)),
     };
-    let op = create("u-tx");
+    let op = create_in("u-tx", "org-tx");
 
-    // 主体在预览之后被停用
-    sqlx::query("UPDATE subjects SET enabled = 0 WHERE id = 'u-tx'")
+    // 用户在预览之后被停用
+    sqlx::query("UPDATE users SET enabled = 0, status = 'disabled' WHERE id = 'u-tx'")
         .execute(&keys)
         .await
         .unwrap();
@@ -1083,19 +1240,19 @@ async fn the_transaction_rechecks_the_subject_the_tenant_and_the_key_id() {
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains(REJECTED_PREFIX) && error.contains("主体已停用"),
+        error.contains(REJECTED_PREFIX) && error.contains("用户已停用"),
         "{error}"
     );
     tx.rollback().await.unwrap();
     assert_eq!(count_keys(&keys).await, 0);
 
     // 编号已被占用：事务里的最后一道关，一行都不写
-    sqlx::query("UPDATE subjects SET enabled = 1 WHERE id = 'u-tx'")
+    sqlx::query("UPDATE users SET enabled = 1, status = 'active' WHERE id = 'u-tx'")
         .execute(&keys)
         .await
         .unwrap();
     sqlx::query(
-            "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled) VALUES ('vk_tx_2', 't1', 'u-tx', 'someone-elses-hash', 1)",
+            "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled) VALUES ('vk_tx_2', 't1', 'someone-elses-hash', 1)",
         )
         .execute(&keys)
         .await
@@ -1144,7 +1301,7 @@ async fn the_plaintext_only_ever_leaves_through_the_output_view() {
     let report = apply_keys(
         &registry,
         &keys,
-        &change("c_key_34", vec![create("u-h")]),
+        &change("c_key_34", vec![create_in("u-h", "org-h")]),
         display,
     )
     .await
@@ -1230,7 +1387,7 @@ fn every_written_key_column_is_declared_and_reads_never_touch_the_hash() {
         .expect("列清单")
         .0;
     let columns: Vec<&str> = list.split(',').map(str::trim).collect();
-    assert_eq!(columns.len(), core.len() + optional.len());
+    assert_eq!(columns.len(), 4 + optional.len());
     for column in &columns {
         assert!(
             core.contains(column) || optional.contains(column),
@@ -1262,6 +1419,15 @@ fn every_written_key_column_is_declared_and_reads_never_touch_the_hash() {
         created_at: true,
         note: true,
         allowed_models: true,
+        blocked: true,
+        key_alias: true,
+        user: false,
+        organization: false,
+        team: false,
+        owner_project: false,
+        agent: false,
+        service_account: false,
+        metadata: false,
     });
     assert!(!select.contains("key_hash"), "读取语句永远不选哈希列");
     for column in optional {
@@ -1275,4 +1441,65 @@ fn every_written_key_column_is_declared_and_reads_never_touch_the_hash() {
         KEY_DISABLE_SQL,
         "UPDATE virtual_keys SET enabled = 0 WHERE id = ?1"
     );
+}
+
+#[tokio::test]
+async fn set_note_updates_and_clears_note() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(ALL_KEY_COLUMNS).await;
+    seed_pair(&keys, "o1", "u1").await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    let created = apply_keys(
+        &registry,
+        &keys,
+        &change("c_note_1", vec![create_in("u1", "o1")]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(created.ok, "{:?}", created.errors);
+    let id = created.changes[0].id.clone();
+    let updated = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_note_2",
+            vec![Op::KeySetNote {
+                id: id.clone(),
+                note: Some("给详情页用".into()),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(updated.ok, "{:?}", updated.errors);
+    assert_eq!(audit_column(&registry, "c_note_2", "category").await, "key");
+    let note: Option<String> = sqlx::query_scalar("SELECT note FROM virtual_keys WHERE id = ?1")
+        .bind(&id)
+        .fetch_one(&keys)
+        .await
+        .unwrap();
+    assert_eq!(note.as_deref(), Some("给详情页用"));
+    let cleared = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_note_3",
+            vec![Op::KeySetNote {
+                id: id.clone(),
+                note: None,
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(cleared.ok, "{:?}", cleared.errors);
+    let note: Option<String> = sqlx::query_scalar("SELECT note FROM virtual_keys WHERE id = ?1")
+        .bind(&id)
+        .fetch_one(&keys)
+        .await
+        .unwrap();
+    assert_eq!(note, None);
 }

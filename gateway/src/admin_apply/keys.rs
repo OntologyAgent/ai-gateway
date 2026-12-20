@@ -30,7 +30,7 @@ pub(super) fn derived_key_id(change_id: &str, index: usize) -> String {
 /// 读密钥行的语句。只选非机密列——**哈希列永远不在里面**；
 /// 可选列按探测结果拼，旧库绝不能执行引用不存在列的 SQL。
 pub(super) fn key_select_sql(key: KeyColumns) -> String {
-    let mut select = String::from("SELECT id, tenant_id, subject_id, enabled");
+    let mut select = String::from("SELECT id, tenant_id, enabled");
     for (present, column) in [
         (key.expires_at, KEY_EXPIRES_AT_COLUMN),
         (key.key_prefix, KEY_PREFIX_COLUMN),
@@ -40,6 +40,14 @@ pub(super) fn key_select_sql(key: KeyColumns) -> String {
         (key.application, KEY_APPLICATION_COLUMN),
         (key.tool, KEY_TOOL_COLUMN),
         (key.allowed_models, KEY_ALLOWED_MODELS_COLUMN),
+        (key.blocked, KEY_BLOCKED_COLUMN),
+        (key.key_alias, KEY_ALIAS_COLUMN),
+        (key.user, KEY_USER_COLUMN),
+        (key.organization, KEY_ORGANIZATION_COLUMN),
+        (key.team, KEY_TEAM_COLUMN),
+        (key.owner_project, KEY_OWNER_PROJECT_COLUMN),
+        (key.agent, KEY_AGENT_COLUMN),
+        (key.service_account, KEY_SERVICE_ACCOUNT_COLUMN),
     ] {
         if present {
             select.push_str(", ");
@@ -68,7 +76,6 @@ where
         let mut out = KeyRow {
             id: r.get("id"),
             tenant_id: r.get("tenant_id"),
-            subject_id: r.get("subject_id"),
             enabled: r.get::<i64, _>("enabled") != 0,
             expires_at: None,
             key_prefix: None,
@@ -78,6 +85,14 @@ where
             default_application_id: None,
             default_tool_id: None,
             allowed_models: None,
+            blocked: None,
+            key_alias: None,
+            user_id: None,
+            organization_id: None,
+            team_id: None,
+            owner_project_id: None,
+            agent_id: None,
+            service_account: false,
         };
         if key.expires_at {
             out.expires_at = text_column(&r, KEY_EXPIRES_AT_COLUMN);
@@ -103,6 +118,34 @@ where
         if key.allowed_models {
             out.allowed_models = json_column(text_column(&r, KEY_ALLOWED_MODELS_COLUMN));
         }
+        if key.blocked {
+            out.blocked = Some(r.get::<i64, _>(KEY_BLOCKED_COLUMN) != 0);
+        }
+        if key.key_alias {
+            out.key_alias = text_column(&r, KEY_ALIAS_COLUMN);
+        }
+        if key.user {
+            out.user_id = text_column(&r, KEY_USER_COLUMN);
+        }
+        if key.organization {
+            out.organization_id = text_column(&r, KEY_ORGANIZATION_COLUMN);
+        }
+        if key.team {
+            out.team_id = text_column(&r, KEY_TEAM_COLUMN);
+        }
+        if key.owner_project {
+            out.owner_project_id = text_column(&r, KEY_OWNER_PROJECT_COLUMN);
+        }
+        if key.agent {
+            out.agent_id = text_column(&r, KEY_AGENT_COLUMN);
+        }
+        if key.service_account {
+            out.service_account = r
+                .try_get::<Option<i64>, _>(KEY_SERVICE_ACCOUNT_COLUMN)
+                .ok()
+                .flatten()
+                .is_some_and(|value| value != 0);
+        }
         out
     }))
 }
@@ -110,7 +153,12 @@ where
 /// 一条签发操作定下来的非机密部分：编号、归属、规范化之后的到期时间与默认项目 / 应用 / 工具。
 pub(super) struct KeyDraft {
     pub(super) id: String,
-    pub(super) subject_id: String,
+    /// keys v7 新归属。
+    pub(super) user_id: Option<String>,
+    pub(super) team_id: Option<String>,
+    pub(super) organization_id: Option<String>,
+    pub(super) agent_id: Option<String>,
+    pub(super) service_account: bool,
     /// trim 后的合法值，与请求路径读出来的同一个形状。
     pub(super) project_id: Option<String>,
     /// 默认应用（M4.6）：口径同默认项目。
@@ -120,6 +168,8 @@ pub(super) struct KeyDraft {
     /// 规范写法：协调世界时、到秒、以 Z 结尾，与 `time::rfc3339_now` 同一种。
     pub(super) expires_at: Option<String>,
     pub(super) note: Option<String>,
+    /// 密钥别名（keys v13）。
+    pub(super) key_alias: Option<String>,
     /// 可用模型（M4.7）：None / 空 = 不限。
     pub(super) allowed_models: Option<Vec<String>>,
     /// 只有签发模式（apply）才有；预览一律是 None。
@@ -150,6 +200,9 @@ impl KeyDraft {
         if key.note {
             out.push((KEY_NOTE_COLUMN, self.note.clone()));
         }
+        if key.key_alias {
+            out.push((KEY_ALIAS_COLUMN, self.key_alias.clone()));
+        }
         if key.project {
             out.push((KEY_PROJECT_COLUMN, self.project_id.clone()));
         }
@@ -168,6 +221,28 @@ impl KeyDraft {
                     .map(|list| json_text(list)),
             ));
         }
+        if key.user {
+            out.push((KEY_USER_COLUMN, self.user_id.clone()));
+        }
+        if key.organization {
+            out.push((KEY_ORGANIZATION_COLUMN, self.organization_id.clone()));
+        }
+        if key.team {
+            out.push((KEY_TEAM_COLUMN, self.team_id.clone()));
+        }
+        if key.owner_project {
+            // 新模型的项目所有权必须与 team_id 同团队（校验阶段已查 projects 表）。
+            out.push((KEY_OWNER_PROJECT_COLUMN, self.project_id.clone()));
+        }
+        if key.agent {
+            out.push((KEY_AGENT_COLUMN, self.agent_id.clone()));
+        }
+        if key.service_account {
+            out.push((
+                KEY_SERVICE_ACCOUNT_COLUMN,
+                Some(if self.service_account { "1" } else { "0" }.to_string()),
+            ));
+        }
         out
     }
 
@@ -182,12 +257,12 @@ impl KeyDraft {
         KeyRow {
             id: self.id.clone(),
             tenant_id: tenant_id.to_string(),
-            subject_id: self.subject_id.clone(),
             enabled,
             expires_at: value(KEY_EXPIRES_AT_COLUMN),
             key_prefix: value(KEY_PREFIX_COLUMN),
             created_at: value(KEY_CREATED_AT_COLUMN),
             note: value(KEY_NOTE_COLUMN),
+            key_alias: value(KEY_ALIAS_COLUMN),
             default_project_id: value(KEY_PROJECT_COLUMN),
             default_application_id: value(KEY_APPLICATION_COLUMN),
             default_tool_id: value(KEY_TOOL_COLUMN),
@@ -196,6 +271,13 @@ impl KeyDraft {
                 .as_deref()
                 .filter(|list| !list.is_empty())
                 .and_then(|list| list_value(Some(list))),
+            blocked: None,
+            user_id: value(KEY_USER_COLUMN),
+            organization_id: value(KEY_ORGANIZATION_COLUMN),
+            team_id: value(KEY_TEAM_COLUMN),
+            owner_project_id: value(KEY_OWNER_PROJECT_COLUMN),
+            agent_id: value(KEY_AGENT_COLUMN),
+            service_account: value(KEY_SERVICE_ACCOUNT_COLUMN).is_some_and(|value| value == "1"),
         }
     }
 }
@@ -247,43 +329,157 @@ impl SealedKey {
 pub(super) async fn check_key_issue(
     conn: &mut sqlx::SqliteConnection,
     draft: &KeyDraft,
-    key: KeyColumns,
-    dictionary: bool,
-) -> Result<(Vec<String>, Option<SubjectRow>), sqlx::Error> {
+    display: DisplayColumns,
+) -> Result<(Vec<String>, Option<String>), sqlx::Error> {
+    let key = display.key;
     let mut errors = Vec::new();
-    let subject =
-        existing_subject(&mut *conn, &draft.subject_id, DisplayColumns::default()).await?;
-    match &subject {
-        None => errors.push(format!("主体不存在：{}", draft.subject_id)),
-        Some(subject) => {
-            if !subject.enabled {
+    let mut tenant: Option<String> = None;
+    let new_model_ready = key.ownership_ready()
+        && display.users
+        && display.teams
+        && display.projects
+        && display.agents
+        && display.org_memberships
+        && display.team_memberships;
+    if !new_model_ready {
+        errors.push(
+            "身份库缺少新身份模型表或新归属列，先运行 admin migrate --keys <path> 补齐".into(),
+        );
+    } else {
+        let mut tenants: Vec<(&'static str, String)> = Vec::new();
+        if draft.service_account && (draft.user_id.is_some() || draft.team_id.is_none()) {
+            errors.push("服务账号密钥必须指定 team_id，且 user_id 必须为空".into());
+        }
+        if draft.user_id.is_none() && draft.team_id.is_none() && draft.agent_id.is_none() {
+            errors.push(
+                "新模型密钥至少要有 user_id / team_id / agent_id 之一（组织不是所有者）".into(),
+            );
+        }
+        if let Some(uid) = &draft.user_id {
+            match existing_user(&mut *conn, uid).await? {
+                None => errors.push(format!("用户不存在：{uid}")),
+                Some(user) => {
+                    if !user.enabled || user.status == "disabled" {
+                        errors.push(format!("用户已停用，不能给它签发密钥：{uid}"));
+                    }
+                    tenants.push(("用户", user.tenant_id));
+                }
+            }
+        }
+        let team_org = match &draft.team_id {
+            Some(tid) => match team_tenant_org_enabled(&mut *conn, tid).await? {
+                None => {
+                    errors.push(format!("团队不存在：{tid}"));
+                    None
+                }
+                Some((team_tenant, team_org, enabled)) => {
+                    if !enabled {
+                        errors.push(format!("团队已停用，不能签发密钥：{tid}"));
+                    }
+                    tenants.push(("团队", team_tenant));
+                    team_org
+                }
+            },
+            None => None,
+        };
+        if let Some(pid) = &draft.project_id {
+            match &draft.team_id {
+                None => {
+                    errors.push("密钥指定了项目时必须有 team_id（项目必须与密钥同团队）".into())
+                }
+                Some(tid) => match existing_project(&mut *conn, pid).await? {
+                    None => errors.push(format!("项目不存在：{pid}")),
+                    Some(project) => {
+                        if !project.enabled {
+                            errors.push(format!("项目已停用，不能签发密钥：{pid}"));
+                        }
+                        tenants.push(("项目", project.tenant_id));
+                        if project.team_id != *tid {
+                            errors.push(format!(
+                                "项目 {pid} 属于团队 {}，与密钥团队 {tid} 不一致",
+                                project.team_id
+                            ));
+                        }
+                    }
+                },
+            }
+        }
+        if let Some(aid) = &draft.agent_id {
+            match existing_agent(&mut *conn, aid).await? {
+                None => errors.push(format!("Agent 不存在：{aid}")),
+                Some(agent) => {
+                    if !agent.enabled || agent.kill_switch {
+                        errors.push(format!("Agent 已停用或被隔离，不能签发密钥：{aid}"));
+                    }
+                    tenants.push(("Agent", agent.tenant_id));
+                }
+            }
+        }
+        if let (Some(explicit), Some(team_org_id)) = (&draft.organization_id, &team_org) {
+            if explicit != team_org_id {
                 errors.push(format!(
-                    "主体已停用，不能给它签发密钥：{}（先启用主体再来）",
-                    draft.subject_id
+                    "密钥显式组织 {explicit} 与团队所属组织 {team_org_id} 冲突"
                 ));
             }
-            match org_tenant_and_enabled(&mut *conn, &subject.org_id).await? {
-                Some((_, true)) => {}
-                Some((_, false)) => errors.push(format!(
-                    "主体 {} 所属组织已停用，不能签发密钥：{}（先启用组织再来）",
-                    draft.subject_id, subject.org_id
-                )),
-                None => errors.push(format!(
-                    "主体 {} 所属组织不存在：{}（身份链不完整，不能签发密钥）",
-                    draft.subject_id, subject.org_id
-                )),
-            }
-            // M1.4 / M4.6：身份库具备字典表时，默认项目 / 应用 / 工具必须存在、同租户且启用；老库无表维持旧行为。
-            if dictionary {
-                for (kind, wanted) in [
-                    ("project", &draft.project_id),
-                    ("application", &draft.application_id),
-                    ("tool", &draft.tool_id),
-                ] {
-                    if let Some(id) = wanted {
-                        let entry = existing_dictionary(&mut *conn, kind, id).await?;
-                        errors.extend(dictionary_ref_errors(entry, kind, id, &subject.tenant_id));
+        }
+        let effective_org = draft.organization_id.clone().or(team_org);
+        if let Some(oid) = &effective_org {
+            match org_tenant_and_enabled(&mut *conn, oid).await? {
+                None => errors.push(format!("组织不存在：{oid}")),
+                Some((org_tenant, org_enabled)) => {
+                    if !org_enabled {
+                        errors.push(format!("组织已停用，不能签发密钥：{oid}"));
                     }
+                    tenants.push(("组织", org_tenant));
+                }
+            }
+        } else {
+            errors.push("密钥缺少有效组织：organization_id 为空且团队没有所属组织".into());
+        }
+        if let Some(uid) = &draft.user_id {
+            if let Some(oid) = &effective_org {
+                match existing_org_member(&mut *conn, uid, oid).await? {
+                    Some(member) if member.enabled => {}
+                    Some(_) => errors.push(format!(
+                        "用户 {uid} 在组织 {oid} 的成员关系已停用，不能签发密钥"
+                    )),
+                    None => {
+                        errors.push(format!("用户 {uid} 还不是组织 {oid} 的成员，不能签发密钥"))
+                    }
+                }
+            }
+            if let Some(tid) = &draft.team_id {
+                match existing_team_member(&mut *conn, tid, uid).await? {
+                    Some(member) if member.enabled => {}
+                    Some(_) => errors.push(format!(
+                        "用户 {uid} 在团队 {tid} 的成员关系已停用，不能签发密钥"
+                    )),
+                    None => {
+                        errors.push(format!("用户 {uid} 还不是团队 {tid} 的成员，不能签发密钥"))
+                    }
+                }
+            }
+        }
+        if let Some((_, first)) = tenants.first() {
+            if tenants.iter().any(|(_, other)| other != first) {
+                let detail = tenants
+                    .iter()
+                    .map(|(label, value)| format!("{label} {value}"))
+                    .collect::<Vec<_>>()
+                    .join("、");
+                errors.push(format!("密钥归属的租户不一致：{detail}"));
+            }
+            tenant = Some(first.clone());
+        }
+        if display.dictionary {
+            let scope_tenant = tenant.clone().unwrap_or_default();
+            for (kind, wanted) in [
+                ("application", &draft.application_id),
+                ("tool", &draft.tool_id),
+            ] {
+                if let Some(id) = wanted {
+                    let entry = existing_dictionary(&mut *conn, kind, id).await?;
+                    errors.extend(dictionary_ref_errors(entry, kind, id, &scope_tenant));
                 }
             }
         }
@@ -294,19 +490,19 @@ pub(super) async fn check_key_issue(
             draft.id
         ));
     }
-    Ok((errors, subject))
+    Ok((errors, tenant))
 }
 
 /// 签发的写入语句，按可选列拼列清单。`WHERE NOT EXISTS` 是事务里的最后一道关：
 /// 校验拦得住单进程，拦不住并发的两个进程拿同一个编号签两次——后到的那次一行都写不进去
 /// （按被拒绝处理），而不是撞唯一约束报成 IO 错误。
 pub(super) fn key_insert_sql(optional: &[(&'static str, Option<String>)]) -> String {
-    let mut columns = String::from("id, tenant_id, subject_id, key_hash, enabled");
-    let mut values = String::from("?1, ?2, ?3, ?4, ?5");
+    let mut columns = String::from("id, tenant_id, key_hash, enabled");
+    let mut values = String::from("?1, ?2, ?3, ?4");
     for (offset, (column, _)) in optional.iter().enumerate() {
         columns.push_str(", ");
         columns.push_str(column);
-        values.push_str(&format!(", ?{}", 6 + offset));
+        values.push_str(&format!(", ?{}", 5 + offset));
     }
     format!("INSERT INTO virtual_keys ({columns}) SELECT {values} WHERE NOT EXISTS (SELECT 1 FROM virtual_keys WHERE id = ?1)")
 }
@@ -323,7 +519,6 @@ pub(super) async fn insert_key(
     let mut query = sqlx::query(&sql)
         .bind(&draft.id)
         .bind(&sealed.tenant_id)
-        .bind(&draft.subject_id)
         .bind(&sealed.key_hash)
         .bind(1_i64);
     for (_, value) in &optional {
@@ -411,11 +606,28 @@ pub(super) async fn every_key_issued(
     keys: &SqlitePool,
     doc: &ChangeDoc,
 ) -> Result<bool, sqlx::Error> {
+    let key_columns = DisplayColumns::detect_key_columns(keys).await;
     for (index, op) in doc.ops.iter().enumerate() {
-        if let Op::KeyCreate { id, subject_id, .. } = op {
+        if let Op::KeyCreate {
+            id,
+            user_id,
+            team_id,
+            organization_id,
+            agent_id,
+            service_account,
+            ..
+        } = op
+        {
             let key_id = key_create_id(id.as_deref(), &doc.change_id, index);
-            let row = existing_key(keys, key_id.as_str(), KeyColumns::default()).await?;
-            if row.is_none_or(|row| row.subject_id != *subject_id) {
+            let row = existing_key(keys, key_id.as_str(), key_columns).await?;
+            let matched = row.is_some_and(|row| {
+                row.user_id == *user_id
+                    && row.team_id == *team_id
+                    && row.organization_id == *organization_id
+                    && row.agent_id == *agent_id
+                    && row.service_account == *service_account
+            });
+            if !matched {
                 return Ok(false);
             }
         }
@@ -556,6 +768,25 @@ pub(super) async fn apply_keys(
     // 签发不可重放：在读库校验之前、占位之前，先看审计表里这个变更号的那一行。
     if issuing {
         if let Some(report) = key_create_replay(&mut conn, keys, doc, &hash, &category).await? {
+            return Ok(report);
+        }
+    } else if let Some((prior_hash, prior_result)) = prior_change(&mut conn, &doc.change_id).await?
+    {
+        if prior_result == "applied" {
+            // 已应用的同号变更：在跑预览之前就认出重放/冲突（否则幂等删除类操作如 user.merge
+            // 第二次预览会因数据已变而报错，把重放误判成被拒绝）。
+            let mut report = Report::empty("replay", &doc.change_id);
+            if prior_hash == hash {
+                report.ok = true;
+                report.replayed = true;
+                report.exit_code = EXIT_OK;
+            } else {
+                report.exit_code = EXIT_CONFLICT;
+                report.errors = vec![format!(
+                    "change_id 已用于另一份变更内容：{}（换一个 change_id 再提交）",
+                    doc.change_id
+                )];
+            }
             return Ok(report);
         }
     }

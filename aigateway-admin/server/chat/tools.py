@@ -54,6 +54,22 @@ STATUS_TEXT = {
     "org_disabled": "组织已停用",
     "subject_missing": "主体缺失",
     "org_missing": "组织缺失",
+    "key_owner_missing": "缺少归属",
+    "service_account_invalid": "服务账号归属异常",
+    "user_missing": "用户缺失",
+    "user_disabled": "用户已停用",
+    "team_missing": "团队缺失",
+    "team_disabled": "团队已停用",
+    "project_missing": "项目缺失",
+    "project_disabled": "项目已停用",
+    "project_team_mismatch": "项目与团队不一致",
+    "agent_missing": "Agent 缺失",
+    "agent_disabled": "Agent 已停用",
+    "organization_team_mismatch": "组织与团队不一致",
+    "org_member_missing": "非组织成员",
+    "org_member_disabled": "组织成员关系已停用",
+    "team_member_missing": "非团队成员",
+    "team_member_disabled": "团队成员关系已停用",
 }
 
 
@@ -231,12 +247,12 @@ def tool_list_organizations(args: dict) -> dict:
                     + " FROM organizations o ORDER BY o.id LIMIT 200"
                 ).fetchall()
             ]
-            subjects = [dict(row) for row in conn.execute("SELECT id, org_id, enabled FROM subjects").fetchall()]
+            memberships = [dict(row) for row in conn.execute("SELECT user_id, organization_id, enabled FROM organization_memberships").fetchall()]
             keys = [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT k.id, k.enabled, s.org_id FROM virtual_keys k"
-                    " LEFT JOIN subjects s ON s.id = k.subject_id"
+                    "SELECT k.id, k.enabled, COALESCE(k.organization_id, t.organization_id) AS org_id"
+                    " FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id"
                 ).fetchall()
             ]
         finally:
@@ -245,15 +261,15 @@ def tool_list_organizations(args: dict) -> dict:
         return {"ok": False, "error": "身份库读不了（%s）" % type(exc).__name__}
     items = []
     for org in orgs:
-        mine = [row for row in subjects if row.get("org_id") == org["id"]]
+        mine = [row for row in memberships if row.get("organization_id") == org["id"]]
         keys_mine = [row for row in keys if row.get("org_id") == org["id"]]
         item = {
             "id": org["id"],
             "name": org.get("name"),
             "kind": org.get("kind"),
             "enabled": bool(org.get("enabled")),
-            "subjects": len(mine),
-            "subjects_enabled": sum(1 for row in mine if row.get("enabled")),
+            "subjects": len({row.get("user_id") for row in mine}),
+            "subjects_enabled": len({row.get("user_id") for row in mine if row.get("enabled")}),
             "keys": len(keys_mine),
             "keys_enabled": sum(1 for row in keys_mine if row.get("enabled")),
         }
@@ -263,46 +279,15 @@ def tool_list_organizations(args: dict) -> dict:
     return {"ok": True, "organizations": items, "total": len(items)}
 
 
-def tool_list_subjects(args: dict) -> dict:
-    """主体清单：所属组织、启停、名下密钥数；可按组织过滤（M1.3）。"""
-    main = _admin()
-    path = _keys_store()
-    if not path or not Path(path).exists():
-        return {"ok": False, "error": "管理面没有接身份库"}
-    wanted_org = str(args.get("org_id") or "").strip()
-    try:
-        conn = _ro(path)
-        try:
-            cols = main._optional_columns(conn, "subjects", ("name",))
-            name_col = ", s.name" if "name" in cols else ""
-            sql = "SELECT s.id, s.kind, s.org_id, s.enabled" + name_col + " FROM subjects s"
-            params: tuple = ()
-            if wanted_org:
-                sql += " WHERE s.org_id = ?"
-                params = (wanted_org,)
-            rows = [dict(row) for row in conn.execute(sql + " ORDER BY s.id LIMIT 200", params).fetchall()]
-            keys = [dict(row) for row in conn.execute("SELECT id, subject_id, enabled FROM virtual_keys").fetchall()]
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
-        return {"ok": False, "error": "身份库读不了（%s）" % type(exc).__name__}
-    for row in rows:
-        mine = [item for item in keys if item.get("subject_id") == row["id"]]
-        row["enabled"] = bool(row.get("enabled"))
-        row["keys"] = len(mine)
-        row["keys_enabled"] = sum(1 for item in mine if item.get("enabled"))
-    return {"ok": True, "subjects": rows, "total": len(rows)}
-
-
 def tool_list_dictionary(args: dict) -> dict:
-    """归属字典条目（M1.4）：项目 / 应用 / 工具三类，含启用状态与默认密钥引用数。"""
+    """归属字典条目（M1.4）：应用 / 工具两类，含启用状态与默认密钥引用数。"""
     main = _admin()
     path = _keys_store()
     if not path or not Path(path).exists():
         return {"ok": False, "error": "管理面没有接身份库"}
     kind = str(args.get("kind") or "").strip()
-    if kind and kind not in ("project", "application", "tool"):
-        return {"ok": False, "error": "kind 只能是 project / application / tool"}
+    if kind and kind not in ("application", "tool"):
+        return {"ok": False, "error": "kind 只能是 application / tool"}
     try:
         conn = _ro(path)
         try:
@@ -312,15 +297,14 @@ def tool_list_dictionary(args: dict) -> dict:
                     "ok": False,
                     "error": "身份库还没有归属字典表（dictionary_entries），先运行 admin migrate --keys <path> 补齐",
                 }
-            sql = "SELECT kind, id, name, enabled FROM dictionary_entries"
+            sql = "SELECT kind, id, name, enabled FROM dictionary_entries WHERE kind IN ('application','tool')"
             params: tuple = ()
             if kind:
-                sql += " WHERE kind = ?"
+                sql += " AND kind = ?"
                 params = (kind,)
             rows = [dict(row) for row in conn.execute(sql + " ORDER BY kind, id LIMIT 200", params).fetchall()]
             counts: dict[tuple[str, str], int] = {}
             for entry_kind, column in (
-                ("project", "default_project_id"),
                 ("application", "default_application_id"),
                 ("tool", "default_tool_id"),
             ):
@@ -792,7 +776,7 @@ def tool_list_endpoints(args: dict) -> dict:
 
 
 def tool_list_keys(args: dict) -> dict:
-    """虚拟密钥清单：脱敏前缀、主体、组织、状态、到期；不含哈希与明文（M4.2）。"""
+    """虚拟密钥清单：脱敏前缀、归属、状态、到期；不含哈希与明文（M4.2）。"""
     main = _admin()
     path = _keys_store()
     if not path or not Path(path).exists():
@@ -802,30 +786,44 @@ def tool_list_keys(args: dict) -> dict:
     try:
         conn = _ro(path)
         try:
-            columns = main._optional_columns(conn, "virtual_keys", ("key_prefix", "expires_at"))
+            columns = main._optional_columns(
+                conn,
+                "virtual_keys",
+                ("key_prefix", "expires_at", "user_id", "organization_id", "team_id",
+                 "project_id", "agent_id", "is_service_account"),
+            )
             select_columns = "".join(", k." + column for column in columns)
             rows = [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT k.id, k.subject_id, k.enabled, s.org_id, s.enabled AS subject_enabled,"
-                    " o.enabled AS org_enabled" + select_columns
-                    + " FROM virtual_keys k LEFT JOIN subjects s ON s.id = k.subject_id"
-                    " LEFT JOIN organizations o ON o.id = s.org_id ORDER BY k.id LIMIT 200"
+                    "SELECT k.id, k.enabled, k.organization_id, k.user_id, k.team_id, k.project_id, k.agent_id,"
+                    " k.is_service_account, COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id,"
+                    " COALESCE(k.organization_id, t.organization_id) AS org_id" + select_columns
+                    + " FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id ORDER BY k.id LIMIT 200"
                 ).fetchall()
             ]
+            status_maps = main._load_key_status_maps(conn)
+            if status_maps is None:
+                return {"ok": False, "error": "身份库缺少新身份模型表，先运行 admin migrate --keys <path> 补齐"}
         finally:
             conn.close()
     except sqlite3.Error as exc:
         return {"ok": False, "error": "身份库读不了（%s）" % type(exc).__name__}
     keys = []
     for row in rows:
-        status = main._key_status(row, int(now.timestamp()))
+        row["organization_id"] = row.get("organization_id")
+        status = main._new_model_key_status(row, status_maps, int(now.timestamp()))
         keys.append(
             {
                 "id": row.get("id"),
                 "key_prefix": row.get("key_prefix"),
                 "subject_id": row.get("subject_id"),
                 "org_id": row.get("org_id"),
+                "user_id": row.get("user_id"),
+                "team_id": row.get("team_id"),
+                "project_id": row.get("project_id"),
+                "agent_id": row.get("agent_id"),
+                "is_service_account": bool(row.get("is_service_account", False)),
                 "status": status,
                 "status_text": STATUS_TEXT.get(status, status),
                 "expires_at": row.get("expires_at"),
@@ -1340,19 +1338,12 @@ READ_TOOLS = [
         "handler": tool_list_organizations,
     },
     {
-        "name": "list_subjects",
-        "summary": "主体清单：所属组织、启停、名下密钥数；可按组织过滤。",
-        "properties": {"org_id": {"type": "string", "description": "只看这个组织下的主体；不给就全列"}},
-        "required": [],
-        "handler": tool_list_subjects,
-    },
-    {
         "name": "list_dictionary",
-        "summary": "归属字典条目：项目 / 应用 / 工具的编号、名称、启用状态与默认密钥引用数；可按 kind 过滤。",
+        "summary": "归属字典条目：应用 / 工具的编号、名称、启用状态与默认密钥引用数；可按 kind 过滤。",
         "properties": {
             "kind": {
                 "type": "string",
-                "enum": ["project", "application", "tool"],
+                "enum": ["application", "tool"],
                 "description": "只看某一类；不给就全列",
             }
         },
@@ -1519,7 +1510,15 @@ READ_TOOLS = [
         "properties": {
             "status": {
                 "type": "string",
-                "enum": ["active", "revoked", "expired", "expiry_invalid", "subject_disabled", "org_disabled"],
+                "enum": [
+                    "active", "revoked", "expired", "expiry_invalid", "subject_disabled",
+                    "org_disabled", "key_owner_missing", "service_account_invalid",
+                    "user_missing", "user_disabled", "team_missing", "team_disabled",
+                    "project_missing", "project_disabled", "project_team_mismatch",
+                    "agent_missing", "agent_disabled", "organization_team_mismatch",
+                    "org_member_missing", "org_member_disabled", "team_member_missing",
+                    "team_member_disabled",
+                ],
                 "description": "只看某种状态；不给就全列",
             }
         },

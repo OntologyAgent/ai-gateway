@@ -78,31 +78,100 @@ pub(super) const ORG_DISPLAY_UPDATE_SQL: &str = "UPDATE organizations SET name =
 pub(super) const ORG_COST_CENTER_UPDATE_SQL: &str =
     "UPDATE organizations SET cost_center = ?2 WHERE id = ?1";
 pub(super) const ORG_DISABLE_SQL: &str = "UPDATE organizations SET enabled = 0 WHERE id = ?1";
+pub(super) const ORG_DELETE_SQL: &str = "DELETE FROM organizations WHERE id = ?1";
+pub(super) const ORG_MODELS_COLUMN: &str = "models";
+pub(super) const ORG_MODELS_UPDATE_SQL: &str = "UPDATE organizations SET models = ?2 WHERE id = ?1";
 /// 组织类型只有这两种。建好后不可修改——改它等于换主体性质。
 pub(super) const ORG_KINDS: [&str; 2] = ["internal", "external"];
 /// 展示名最长多少个字。
 pub(super) const MAX_NAME_CHARS: usize = 64;
 
-/// 主体的展示用列（M1.3）：主体的展示名。口径同上——数据面不读，老库可以缺。
-pub(super) const SUBJECT_DISPLAY_COLUMNS: [&str; 1] = ["name"];
-pub(super) const SUBJECT_SELECT_SQL: &str =
-    "SELECT id, tenant_id, kind, org_id, enabled FROM subjects WHERE id = ?1";
-pub(super) const SUBJECT_SELECT_DISPLAY_SQL: &str =
-    "SELECT id, tenant_id, kind, org_id, enabled, name FROM subjects WHERE id = ?1";
-/// 整行写入只补启用标志：撞上已有编号、而租户、类型或所属组织和要写的不一样时，一行都不会动——
-/// 校验阶段拦得住单进程，拦不住并发的两个进程，这里是事务里的最后一道关。
-pub(super) const SUBJECT_UPSERT_SQL: &str =
-    "INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES (?1,?2,?3,?4,?5)
-                 ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled
-                 WHERE subjects.kind = excluded.kind AND subjects.tenant_id = excluded.tenant_id
-                   AND subjects.org_id = excluded.org_id";
-pub(super) const SUBJECT_DISPLAY_UPDATE_SQL: &str = "UPDATE subjects SET name = ?2 WHERE id = ?1";
-pub(super) const SUBJECT_DISABLE_SQL: &str = "UPDATE subjects SET enabled = 0 WHERE id = ?1";
-/// 主体类型只有这两种：人和 Agent。建好后不可修改——改它等于换了一个主体。
-pub(super) const SUBJECT_KINDS: [&str; 2] = ["person", "agent"];
+/// 内部用户（keys v7 `users`）：表列（用于探测）、种类与状态枚举、写入语句。
+pub(super) const USER_COLUMNS: [&str; 7] = [
+    "id",
+    "tenant_id",
+    "kind",
+    "login_name",
+    "display_name",
+    "enabled",
+    "status",
+];
+pub(super) const USER_KINDS: [&str; 2] = ["internal", "external"];
+pub(super) const USER_STATUSES: [&str; 3] = ["invited", "active", "disabled"];
+pub(super) const USER_UPSERT_SQL: &str = "INSERT INTO users (id, tenant_id, kind, login_name, display_name, name, enabled, status) VALUES (?1,?2,?3,?4,?5,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET login_name=excluded.login_name, display_name=excluded.display_name, name=excluded.name, enabled=excluded.enabled, status=excluded.status WHERE users.kind = excluded.kind AND users.tenant_id = excluded.tenant_id";
+pub(super) const USER_SELECT_SQL: &str =
+    "SELECT id, tenant_id, kind, login_name, display_name, enabled, status FROM users WHERE id = ?1";
+pub(super) const USER_DISABLE_SQL: &str =
+    "UPDATE users SET enabled = 0, status = 'disabled' WHERE id = ?1";
+pub(super) const USER_ENABLE_SQL: &str =
+    "UPDATE users SET enabled = 1, status = 'active' WHERE id = ?1";
+pub(super) const USER_DELETE_SQL: &str = "DELETE FROM users WHERE id = ?1";
+
+/// 组织成员关系（keys v7 `organization_memberships`）。
+pub(super) const ORG_MEMBERSHIP_COLUMNS: [&str; 4] =
+    ["user_id", "organization_id", "user_role", "enabled"];
+pub(super) const ORG_MEMBER_ROLES: [&str; 2] = ["org_admin", "org_member"];
+pub(super) const ORG_MEMBER_UPSERT_SQL: &str = "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES (?1,?2,?3,?4) ON CONFLICT(user_id, organization_id) DO UPDATE SET user_role=excluded.user_role, enabled=excluded.enabled";
+pub(super) const ORG_MEMBER_REMOVE_SQL: &str =
+    "DELETE FROM organization_memberships WHERE user_id = ?1 AND organization_id = ?2";
+
+/// 团队（keys v7 `teams`）。`organization_id` 可空（独立团队）。
+pub(super) const TEAM_COLUMNS: [&str; 7] = [
+    "id",
+    "tenant_id",
+    "organization_id",
+    "name",
+    "team_alias",
+    "description",
+    "enabled",
+];
+pub(super) const TEAM_UPSERT_SQL: &str = "INSERT INTO teams (id, tenant_id, organization_id, name, team_alias, description, enabled) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET organization_id=excluded.organization_id, name=excluded.name, team_alias=excluded.team_alias, description=excluded.description, enabled=excluded.enabled WHERE teams.tenant_id = excluded.tenant_id";
+pub(super) const TEAM_MODELS_COLUMN: &str = "models";
+pub(super) const TEAM_SELECT_SQL: &str = "SELECT * FROM teams WHERE id = ?1";
+pub(super) const TEAM_UPSERT_SQL_MODELS: &str = "INSERT INTO teams (id, tenant_id, organization_id, name, team_alias, description, enabled, models) VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(id) DO UPDATE SET organization_id=excluded.organization_id, name=excluded.name, team_alias=excluded.team_alias, description=excluded.description, enabled=excluded.enabled, models=CASE WHEN excluded.models IS NOT NULL THEN excluded.models ELSE teams.models END WHERE teams.tenant_id = excluded.tenant_id";
+pub(super) const TEAM_DISABLE_SQL: &str = "UPDATE teams SET enabled = 0 WHERE id = ?1";
+pub(super) const TEAM_ENABLE_SQL: &str = "UPDATE teams SET enabled = 1 WHERE id = ?1";
+pub(super) const TEAM_DELETE_SQL: &str = "DELETE FROM teams WHERE id = ?1";
+
+/// 团队成员关系（keys v7 `team_memberships`）。
+pub(super) const TEAM_MEMBERSHIP_COLUMNS: [&str; 4] = ["team_id", "user_id", "role", "enabled"];
+pub(super) const TEAM_MEMBER_ROLES: [&str; 2] = ["admin", "user"];
+pub(super) const TEAM_MEMBER_UPSERT_SQL: &str = "INSERT INTO team_memberships (team_id, user_id, role, enabled) VALUES (?1,?2,?3,?4) ON CONFLICT(team_id, user_id) DO UPDATE SET role=excluded.role, enabled=excluded.enabled";
+pub(super) const TEAM_MEMBER_REMOVE_SQL: &str =
+    "DELETE FROM team_memberships WHERE team_id = ?1 AND user_id = ?2";
+
+/// Agent（keys v7 `agents`）：密钥新归属校验用（老库可能缺 name 列，签发不依赖它）。
+pub(super) const AGENT_COLUMNS: [&str; 4] = ["id", "tenant_id", "enabled", "kill_switch"];
+pub(super) const AGENT_SELECT_SQL: &str =
+    "SELECT tenant_id, enabled, kill_switch FROM agents WHERE id = ?1";
+/// Agent 管理（M16.16）：完整表形状（含展示名 name）。
+pub(super) const AGENT_MANAGE_COLUMNS: [&str; 5] =
+    ["id", "tenant_id", "name", "enabled", "kill_switch"];
+pub(super) const AGENT_RECORD_SELECT_SQL: &str =
+    "SELECT id, tenant_id, name, enabled, kill_switch FROM agents WHERE id = ?1";
+pub(super) const AGENT_UPSERT_SQL: &str = "INSERT INTO agents (id, tenant_id, name, enabled, kill_switch) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET name=excluded.name, enabled=excluded.enabled, kill_switch=excluded.kill_switch WHERE agents.tenant_id = excluded.tenant_id";
+pub(super) const AGENT_DISABLE_SQL: &str = "UPDATE agents SET enabled = 0 WHERE id = ?1";
+pub(super) const AGENT_ENABLE_SQL: &str = "UPDATE agents SET enabled = 1 WHERE id = ?1";
+
+/// 项目（keys v7 `projects`）：新建必填 `team_id`。
+pub(super) const PROJECT_COLUMNS: [&str; 7] = [
+    "id",
+    "tenant_id",
+    "team_id",
+    "project_alias",
+    "name",
+    "description",
+    "enabled",
+];
+pub(super) const PROJECT_UPSERT_SQL: &str = "INSERT INTO projects (id, tenant_id, team_id, project_alias, name, description, enabled) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET team_id=excluded.team_id, project_alias=excluded.project_alias, name=excluded.name, description=excluded.description, enabled=excluded.enabled WHERE projects.tenant_id = excluded.tenant_id";
+pub(super) const PROJECT_MODELS_COLUMN: &str = "models";
+pub(super) const PROJECT_SELECT_SQL: &str = "SELECT * FROM projects WHERE id = ?1";
+pub(super) const PROJECT_UPSERT_SQL_MODELS: &str = "INSERT INTO projects (id, tenant_id, team_id, project_alias, name, description, enabled, models) VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(id) DO UPDATE SET team_id=excluded.team_id, project_alias=excluded.project_alias, name=excluded.name, description=excluded.description, enabled=excluded.enabled, models=CASE WHEN excluded.models IS NOT NULL THEN excluded.models ELSE projects.models END WHERE projects.tenant_id = excluded.tenant_id";
+pub(super) const PROJECT_DISABLE_SQL: &str = "UPDATE projects SET enabled = 0 WHERE id = ?1";
+pub(super) const PROJECT_DELETE_SQL: &str = "DELETE FROM projects WHERE id = ?1";
 
 /// 归属字典（M1.4）：项目 / 应用 / 工具三类共表，kind + id 为主键。放身份库，供密钥默认归属引用。
-pub(super) const DICTIONARY_KINDS: [&str; 3] = ["project", "application", "tool"];
+pub(super) const DICTIONARY_KINDS: [&str; 2] = ["application", "tool"];
 pub(super) const DICTIONARY_COLUMNS: [&str; 5] = ["kind", "id", "tenant_id", "name", "enabled"];
 pub(super) const DICTIONARY_SELECT_SQL: &str =
     "SELECT kind, id, tenant_id, name, enabled FROM dictionary_entries WHERE kind = ?1 AND id = ?2";
@@ -132,6 +201,27 @@ pub(super) const KEY_APPLICATION_COLUMN: &str = "default_application_id";
 pub(super) const KEY_TOOL_COLUMN: &str = "default_tool_id";
 /// 密钥可用模型（M4.7）：JSON 数组文本（模型组名单）；NULL / 空 = 不限。
 pub(super) const KEY_ALLOWED_MODELS_COLUMN: &str = "allowed_models";
+/// 密钥封禁列（keys v10）：block/unblock 改写它；老库缺列时被拒并提示迁移。
+pub(super) const KEY_BLOCKED_COLUMN: &str = "blocked";
+/// 密钥别名列（keys v13）：给人看的短标签；老库缺列时被拒并提示迁移。
+pub(super) const KEY_ALIAS_COLUMN: &str = "key_alias";
+pub(super) const KEY_SET_ALIAS_SQL: &str = "UPDATE virtual_keys SET key_alias = ?1 WHERE id = ?2";
+pub(super) const KEY_BLOCK_SQL: &str = "UPDATE virtual_keys SET blocked = 1 WHERE id = ?1";
+pub(super) const KEY_UNBLOCK_SQL: &str = "UPDATE virtual_keys SET blocked = 0 WHERE id = ?1";
+pub(super) const KEY_DELETE_SQL: &str = "DELETE FROM virtual_keys WHERE id = ?1";
+/// 级联停用：用户停用 / 移出团队成员时禁用其名下密钥（服务账号密钥保留）。
+pub(super) const KEY_DISABLE_USER_SQL: &str =
+    "UPDATE virtual_keys SET enabled = 0 WHERE user_id = ?1 AND is_service_account = 0";
+pub(super) const KEY_DISABLE_TEAM_MEMBER_SQL: &str =
+    "UPDATE virtual_keys SET enabled = 0 WHERE user_id = ?1 AND team_id = ?2 AND is_service_account = 0";
+/// keys v7 新归属列（可选，六列全齐才启用新模型签发校验）。
+pub(super) const KEY_USER_COLUMN: &str = "user_id";
+pub(super) const KEY_ORGANIZATION_COLUMN: &str = "organization_id";
+pub(super) const KEY_TEAM_COLUMN: &str = "team_id";
+pub(super) const KEY_OWNER_PROJECT_COLUMN: &str = "project_id";
+pub(super) const KEY_AGENT_COLUMN: &str = "agent_id";
+pub(super) const KEY_SERVICE_ACCOUNT_COLUMN: &str = "is_service_account";
+pub(super) const KEY_METADATA_COLUMN: &str = "metadata";
 pub(super) const KEY_SET_ALLOWED_MODELS_SQL: &str =
     "UPDATE virtual_keys SET allowed_models = ?1 WHERE id = ?2";
 /// 备注最长多少个字。
@@ -144,6 +234,8 @@ pub(super) const KEY_PREFIX_RANDOM_CHARS: usize = 8;
 pub(super) const KEY_DISABLE_SQL: &str = "UPDATE virtual_keys SET enabled = 0 WHERE id = ?1";
 /// 改到期时间只动这一列：轮换时把旧 key 设到宽限截止（M4.4）。立即生效，不需要重载。
 pub(super) const KEY_SET_EXPIRY_SQL: &str = "UPDATE virtual_keys SET expires_at = ?1 WHERE id = ?2";
+/// 改写密钥备注（M16.14）：只动 note 列，不改归属与启用状态。
+pub(super) const KEY_SET_NOTE_SQL: &str = "UPDATE virtual_keys SET note = ?1 WHERE id = ?2";
 
 /// 模型组属性（M3.2）：登记库 model_groups；对外发布矩阵（M3.3）落在 model_group_visibility。
 pub(super) const MODEL_GROUP_UPSERT_SQL: &str =
@@ -160,7 +252,15 @@ pub(super) const QUOTA_SELECT_SQL: &str =
     "SELECT scope_kind, scope_id, period, max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode, overage_action, reason, updated_by, updated_at FROM quota_policies WHERE scope_kind = ?1 AND scope_id = ?2";
 pub(super) const QUOTA_REMOVE_SQL: &str =
     "DELETE FROM quota_policies WHERE scope_kind = ?1 AND scope_id = ?2";
-pub(super) const QUOTA_SCOPE_KINDS: [&str; 3] = ["org", "project", "key"];
+pub(super) const QUOTA_SCOPE_KINDS: [&str; 7] = [
+    "org",
+    "team",
+    "team_member",
+    "project",
+    "user",
+    "key",
+    "agent",
+];
 pub(super) const QUOTA_PERIODS: [&str; 3] = ["day", "month", "total"];
 pub(super) const QUOTA_LIMIT_MODES: [&str; 2] = ["soft", "hard"];
 pub(super) const QUOTA_OVERAGE_ACTIONS: [&str; 3] = ["reject", "alert", "downgrade"];
@@ -282,25 +382,140 @@ pub(super) enum Op {
         /// 组织联系人邮箱（M1.6）。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         contact_email: Option<String>,
+        /// 组织可用模型上限（organizations.models）；不传保留原值，空数组清空（不限）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        models: Option<Vec<String>>,
     },
     #[serde(rename = "org.disable")]
     OrgDisable { id: String },
-    /// 新建或修改主体（M1.3）。撞上已有编号按修改处理：能改的只有展示名与启用状态，
-    /// 租户、类型与所属组织必须和库里一致（建好后不可改）。展示名不给就是清空，口径同上。
-    #[serde(rename = "subject.upsert")]
-    SubjectUpsert {
+    /// 物理删除组织（仅当没有团队成员、成员关系与密钥引用时允许）；审计保留改前快照。
+    #[serde(rename = "org.delete")]
+    OrgDelete { id: String },
+    /// 新建或修改内部用户（keys v7 users）。撞上已有编号按修改处理：可改登录名、展示名、启用与状态；
+    /// 类型与租户建好后不可修改。
+    #[serde(rename = "user.upsert")]
+    UserUpsert {
         id: String,
         tenant_id: String,
+        #[serde(default = "default_user_kind")]
         kind: String,
-        org_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        login_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_name: Option<String>,
         #[serde(default = "default_true")]
         enabled: bool,
+        #[serde(default = "default_user_status")]
+        status: String,
+    },
+    #[serde(rename = "user.disable")]
+    UserDisable { id: String },
+    #[serde(rename = "user.enable")]
+    UserEnable { id: String },
+    /// 物理删除用户（仅当没有成员关系与密钥引用时允许）；审计保留改前快照。
+    #[serde(rename = "user.delete")]
+    UserDelete { id: String },
+    /// 手工把同一个人在两个不同 id 下的用户记录合并（source 并入 target，随后删除 source）：
+    /// 密钥归属、组织成员、团队成员全部改挂 target；成员关系冲突时管理员角色优先、启用优先。
+    #[serde(rename = "user.merge")]
+    UserMerge {
+        source_user_id: String,
+        target_user_id: String,
+    },
+    /// 新建或修改组织成员关系：组织内角色 org_admin / org_member。
+    #[serde(rename = "org.member.upsert")]
+    OrgMemberUpsert {
+        user_id: String,
+        organization_id: String,
+        #[serde(default = "default_org_member_role")]
+        user_role: String,
+        #[serde(default = "default_true")]
+        enabled: bool,
+    },
+    #[serde(rename = "org.member.remove")]
+    OrgMemberRemove {
+        user_id: String,
+        organization_id: String,
+    },
+    /// 新建或修改团队（keys v7 teams）。`organization_id` 可空（独立团队）；挂组织时校验存在/同租户。
+    #[serde(rename = "team.upsert")]
+    TeamUpsert {
+        id: String,
+        tenant_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        organization_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team_alias: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        /// 团队可用模型名单（teams.models）；不传保留原值，空数组清空（不限）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        models: Option<Vec<String>>,
+        #[serde(default = "default_true")]
+        enabled: bool,
     },
-    #[serde(rename = "subject.disable")]
-    SubjectDisable { id: String },
-    /// 新建或修改归属字典条目（M1.4）：kind ∈ project / application / tool，kind + id 为主键。
+    #[serde(rename = "team.disable")]
+    TeamDisable { id: String },
+    #[serde(rename = "team.enable")]
+    TeamEnable { id: String },
+    /// 物理删除团队（仅当没有项目与密钥引用时允许，团队成员关系一并清掉）；审计保留改前快照。
+    #[serde(rename = "team.delete")]
+    TeamDelete { id: String },
+    /// 团队成员关系：admin = team_admin / user = team_member。
+    #[serde(rename = "team.member.upsert")]
+    TeamMemberUpsert {
+        team_id: String,
+        user_id: String,
+        #[serde(default = "default_team_role")]
+        role: String,
+        #[serde(default = "default_true")]
+        enabled: bool,
+    },
+    #[serde(rename = "team.member.remove")]
+    TeamMemberRemove { team_id: String, user_id: String },
+    /// 新建或修改项目：新建必填 `team_id`（团队不存在/停用拒绝）。
+    #[serde(rename = "project.upsert")]
+    ProjectUpsert {
+        id: String,
+        tenant_id: String,
+        team_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_alias: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        /// 项目可用模型名单（projects.models）；不传保留原值，空数组清空（不限）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        models: Option<Vec<String>>,
+        #[serde(default = "default_true")]
+        enabled: bool,
+    },
+    #[serde(rename = "project.disable")]
+    ProjectDisable { id: String },
+    /// 物理删除项目（仅当没有密钥引用时允许）；审计保留改前快照。
+    #[serde(rename = "project.delete")]
+    ProjectDelete { id: String },
+    /// 新建或修改 Agent（keys v7 agents，M16.16）。撞上已有编号按修改处理：可改名称、启用与隔离开关；
+    /// 租户建好后不可修改。agent.kill_switch 为 true 时即使密钥本身有效也拒绝认证。
+    #[serde(rename = "agent.upsert")]
+    AgentUpsert {
+        id: String,
+        tenant_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default = "default_true")]
+        enabled: bool,
+        #[serde(default)]
+        kill_switch: bool,
+    },
+    #[serde(rename = "agent.disable")]
+    AgentDisable { id: String },
+    #[serde(rename = "agent.enable")]
+    AgentEnable { id: String },
+    /// 新建或修改归属字典条目（M1.4）：kind ∈ application / tool（项目已迁到 projects 表，不再走字典）。
     /// 撞上已有条目按修改处理，只改展示名与启用状态；租户建好后不可改。
     #[serde(rename = "dictionary.upsert")]
     DictionaryUpsert {
@@ -319,16 +534,26 @@ pub(super) enum Op {
     /// 撞上已有编号按被拒绝处理——密钥不支持「按修改处理」，改一把密钥等于换一把。
     #[serde(rename = "key.create")]
     KeyCreate {
-        subject_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
-        /// 默认项目：请求未声明归属时的默认值；身份库具备字典表时校验存在、同租户且启用。
+        /// keys v7 新归属：用户 / 团队 / 组织 / Agent；`service_account` 表示服务账号（必须无用户、有团队）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        organization_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
+        #[serde(default, alias = "is_service_account")]
+        service_account: bool,
+        /// 默认项目（新模型）：必须与密钥同团队且属于 projects 表；不再查归属字典。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project_id: Option<String>,
-        /// 默认应用（M4.6）：口径同默认项目。
+        /// 默认应用（M4.6）：归属字典条目，必须存在、同租户且启用。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         application_id: Option<String>,
-        /// 默认工具（M4.6）：口径同默认项目。
+        /// 默认工具（M4.6）：归属字典条目，必须存在、同租户且启用。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool_id: Option<String>,
         /// 到期时间：带时区的 RFC 3339 写法，存库时换算成协调世界时。
@@ -339,6 +564,9 @@ pub(super) enum Op {
         /// 密钥可用模型（M4.7）：模型组名单；不传 = 不限。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         allowed_models: Option<Vec<String>>,
+        /// 密钥别名（keys v13）：给人看的短标签。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_alias: Option<String>,
     },
     /// 改写密钥可用模型（M4.7）：空数组 = 不限；立即生效，不需要重载。
     #[serde(rename = "key.set_allowed_models")]
@@ -346,6 +574,28 @@ pub(super) enum Op {
         id: String,
         allowed_models: Vec<String>,
     },
+    /// 改写密钥备注（M16.14）：置空就是清空；不改归属与可用模型。
+    #[serde(rename = "key.set_note")]
+    KeySetNote {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    /// 改写密钥别名（keys v13）：置空清空。
+    #[serde(rename = "key.set_alias")]
+    KeySetAlias {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_alias: Option<String>,
+    },
+    /// 临时封禁密钥：认证失败但保留行，可解封（区别于不可逆的吊销）。
+    #[serde(rename = "key.block")]
+    KeyBlock { id: String },
+    #[serde(rename = "key.unblock")]
+    KeyUnblock { id: String },
+    /// 物理删除密钥：行删掉，审计 changes_json 保留改前快照可追溯。
+    #[serde(rename = "key.delete")]
+    KeyDelete { id: String },
     /// 新建或修改模型组属性（M3.2）与对外发布范围（M3.3）。
     #[serde(rename = "model_group.upsert")]
     ModelGroupUpsert {
@@ -409,8 +659,9 @@ pub(super) enum Op {
     #[serde(rename = "key.set_expiry")]
     KeySetExpiry {
         id: String,
-        /// 到期时间：带时区的 RFC 3339 写法，存库时换算成协调世界时。
-        expires_at: String,
+        /// 到期时间：带时区的 RFC 3339 写法，存库时换算成协调世界时；缺省 / null 表示清掉到期时间。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_at: Option<String>,
     },
     /// 改一条全局设置（M5.2/M5.3）：当前只支持 usage.day_offset（UTC 或 ±HH:MM）。
     #[serde(rename = "setting.upsert")]
@@ -419,6 +670,22 @@ pub(super) enum Op {
 
 pub(super) fn default_kind() -> String {
     "chat".to_string()
+}
+
+pub(super) fn default_user_kind() -> String {
+    "internal".to_string()
+}
+
+pub(super) fn default_user_status() -> String {
+    "active".to_string()
+}
+
+pub(super) fn default_org_member_role() -> String {
+    "org_member".to_string()
+}
+
+pub(super) fn default_team_role() -> String {
+    "user".to_string()
 }
 
 pub(super) fn default_true() -> bool {
@@ -507,6 +774,9 @@ pub(super) struct OrgRow {
     pub(super) contact_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) contact_email: Option<String>,
+    /// 组织模型上限（organizations.models 解析后的 JSON 数组）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) models: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -518,16 +788,92 @@ pub(super) struct DictionaryRow {
     pub(super) enabled: bool,
 }
 
+/// 内部用户行在报告里的样子（不含密码哈希等敏感列）。
 #[derive(Debug, Serialize, Clone)]
-pub(super) struct SubjectRow {
+pub(super) struct UserRow {
     pub(super) id: String,
     pub(super) tenant_id: String,
     pub(super) kind: String,
-    pub(super) org_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) login_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) display_name: Option<String>,
     pub(super) enabled: bool,
-    /// 展示名。库缺这一列时恒为 None。
+    pub(super) status: String,
+}
+
+/// 组织成员关系在报告里的样子。
+#[derive(Debug, Serialize, Clone)]
+pub(super) struct OrgMemberRow {
+    pub(super) user_id: String,
+    pub(super) organization_id: String,
+    pub(super) user_role: String,
+    pub(super) enabled: bool,
+}
+
+/// 团队行在报告里的样子。
+#[derive(Debug, Serialize, Clone)]
+pub(super) struct TeamRow {
+    pub(super) id: String,
+    pub(super) tenant_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) organization_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) team_alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) description: Option<String>,
+    /// 模型名单（teams.models 解析后的 JSON 数组）；缺列 / NULL 不出现。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) models: Option<serde_json::Value>,
+    pub(super) enabled: bool,
+}
+
+/// 团队成员关系在报告里的样子。
+#[derive(Debug, Serialize, Clone)]
+pub(super) struct TeamMemberRow {
+    pub(super) team_id: String,
+    pub(super) user_id: String,
+    pub(super) role: String,
+    pub(super) enabled: bool,
+}
+
+/// 项目行在报告里的样子。
+#[derive(Debug, Serialize, Clone)]
+pub(super) struct ProjectRow {
+    pub(super) id: String,
+    pub(super) tenant_id: String,
+    pub(super) team_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) project_alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) description: Option<String>,
+    /// 模型名单（projects.models 解析后的 JSON 数组）；缺列 / NULL 不出现。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) models: Option<serde_json::Value>,
+    pub(super) enabled: bool,
+}
+
+/// Agent 行（keys v7 agents）：签发校验用。
+#[derive(Debug, Clone)]
+pub(super) struct AgentRow {
+    pub(super) tenant_id: String,
+    pub(super) enabled: bool,
+    pub(super) kill_switch: bool,
+}
+
+/// Agent 管理报告里的完整行（M16.16）：带展示名，用于改前改后差异。
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct AgentRecord {
+    pub(super) id: String,
+    pub(super) tenant_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) name: Option<String>,
+    pub(super) enabled: bool,
+    pub(super) kill_switch: bool,
 }
 
 /// 密钥行在报告里的样子：非机密视图，**没有哈希**。
@@ -535,7 +881,6 @@ pub(super) struct SubjectRow {
 pub(super) struct KeyRow {
     pub(super) id: String,
     pub(super) tenant_id: String,
-    pub(super) subject_id: String,
     pub(super) enabled: bool,
     /// 以下几列库里可能没有：没有就恒为 None，改前改后都不出现。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -555,6 +900,24 @@ pub(super) struct KeyRow {
     /// 可用模型（M4.7）：解析后的模型组名单；空 / 缺列时恒为 None。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) allowed_models: Option<serde_json::Value>,
+    /// 是否封禁（keys v10）：缺列为 None，不出现。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) blocked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) key_alias: Option<String>,
+    /// keys v7 新归属（库缺列时恒为 None）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) organization_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) team_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) owner_project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(super) service_account: bool,
 }
 
 /// 模型组在报告里的样子（M3.2 / M3.3）。
@@ -625,6 +988,10 @@ pub(super) fn no_notes(notes: &Option<Vec<String>>) -> bool {
     notes.as_ref().is_none_or(Vec::is_empty)
 }
 
+pub(super) fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 impl Report {
     pub(super) fn empty(mode: &str, change_id: &str) -> Self {
         Report {
@@ -688,8 +1055,26 @@ pub(super) fn is_principal_op(op: &Op) -> bool {
         op,
         Op::OrgUpsert { .. }
             | Op::OrgDisable { .. }
-            | Op::SubjectUpsert { .. }
-            | Op::SubjectDisable { .. }
+            | Op::OrgDelete { .. }
+            | Op::UserUpsert { .. }
+            | Op::UserDisable { .. }
+            | Op::UserEnable { .. }
+            | Op::UserDelete { .. }
+            | Op::UserMerge { .. }
+            | Op::OrgMemberUpsert { .. }
+            | Op::OrgMemberRemove { .. }
+            | Op::TeamUpsert { .. }
+            | Op::TeamDisable { .. }
+            | Op::TeamEnable { .. }
+            | Op::TeamDelete { .. }
+            | Op::TeamMemberUpsert { .. }
+            | Op::TeamMemberRemove { .. }
+            | Op::ProjectUpsert { .. }
+            | Op::ProjectDisable { .. }
+            | Op::ProjectDelete { .. }
+            | Op::AgentUpsert { .. }
+            | Op::AgentDisable { .. }
+            | Op::AgentEnable { .. }
             | Op::DictionaryUpsert { .. }
             | Op::DictionaryDisable { .. }
     )
@@ -703,6 +1088,11 @@ pub(super) fn is_key_op(op: &Op) -> bool {
             | Op::KeyRevoke { .. }
             | Op::KeySetExpiry { .. }
             | Op::KeySetAllowedModels { .. }
+            | Op::KeySetNote { .. }
+            | Op::KeySetAlias { .. }
+            | Op::KeyBlock { .. }
+            | Op::KeyUnblock { .. }
+            | Op::KeyDelete { .. }
     )
 }
 

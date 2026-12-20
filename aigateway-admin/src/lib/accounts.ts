@@ -53,7 +53,7 @@ export async function listAccounts(): Promise<AccountRow[]> {
   return data.accounts ?? [];
 }
 
-export async function createAccount(input: { login_name: string; kind: string; display_name: string; role?: string }): Promise<{ account: AccountRow; invite?: AccountInvite }> {
+export async function createAccount(input: { user_id?: string; login_name: string; kind: string; display_name: string; role?: string }): Promise<{ account: AccountRow; invite?: AccountInvite }> {
   return request("/api/auth/accounts", { method: "POST", body: JSON.stringify({ ...input, invite: true }) });
 }
 
@@ -116,3 +116,38 @@ export async function listAuthEvents(limit = 50): Promise<AuthEvent[]> {
 }
 
 export type { InviteInfo };
+
+export type AccountDetail = {
+  account: AccountRow & { role?: string | null };
+  sessions: SessionRow[];
+};
+
+export async function getAccountDetail(id: string): Promise<AccountDetail | null> {
+  const res = await fetch(`${BASE}/api/auth/accounts/${encodeURIComponent(id)}`, { headers: { Accept: "application/json" } });
+  if (res.status === 401) {
+    window.dispatchEvent(new Event("agw:unauthorized"));
+    throw new Error("未登录");
+  }
+  if (res.status === 404) return null;
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new Error(typeof body.message === "string" ? body.message : `请求失败（HTTP ${res.status}）`);
+  }
+  return body as unknown as AccountDetail;
+}
+
+export async function issueResetLink(id: string): Promise<{ ok?: boolean; link?: string; expires_at?: string; delivered?: boolean; detail?: string; error?: string }> {
+  return request(`/api/auth/accounts/${encodeURIComponent(id)}/reset-link`, { method: "POST", body: "{}" });
+}
+
+export async function revokeAccountSession(accountId: string, sessionId: string): Promise<void> {
+  await request(`/api/auth/accounts/${encodeURIComponent(accountId)}/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+}
+
+export async function revokeAllAccountSessions(accountId: string): Promise<number> {
+  const data = await request<{ revoked: number }>(`/api/auth/accounts/${encodeURIComponent(accountId)}/sessions/revoke-all`, {
+    method: "POST",
+    body: "{}",
+  });
+  return data.revoked ?? 0;
+}

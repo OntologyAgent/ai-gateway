@@ -20,7 +20,7 @@ export type UsageSummary = {
   timezone_label: string;
 };
 
-export type UsageDimension = "org" | "project" | "application" | "key" | "model" | "provider";
+export type UsageDimension = "day" | "org" | "project" | "application" | "key" | "user" | "team" | "agent" | "model" | "provider";
 
 export type UsageAggregateRow = {
   label: string;
@@ -146,12 +146,25 @@ export async function fetchUsageSummary(windowDays = 1): Promise<UsageSummary> {
   return (await get("/api/usage/summary?window_days=" + windowDays)) as UsageSummary;
 }
 
+export type UsageAggregateFilter = {
+  org?: string;
+  project?: string;
+  application?: string;
+  key?: string;
+  user?: string;
+  team?: string;
+  agent?: string;
+  model?: string;
+  provider?: string;
+};
+
 export async function fetchUsageAggregate(params: {
   windowDays?: number;
   fromDay?: string;
   toDay?: string;
   groupBy: UsageDimension;
   limit?: number;
+  filters?: UsageAggregateFilter;
 }): Promise<UsageAggregate> {
   const query = new URLSearchParams({
     group_by: params.groupBy,
@@ -163,7 +176,53 @@ export async function fetchUsageAggregate(params: {
   } else {
     query.set("window_days", String(params.windowDays ?? 1));
   }
+  for (const [name, value] of Object.entries(params.filters ?? {})) {
+    if (value) query.set(name, value);
+  }
   return (await get("/api/usage/aggregate?" + query.toString())) as UsageAggregate;
+}
+
+export type UsageSpendRow = {
+  id: string;
+  calls: number;
+  tokens: number;
+  spent_micros: number;
+  unpriced_tokens: number;
+};
+
+export type UsageSpend = {
+  sampled_at: string;
+  from_day: string;
+  to_day: string;
+  window_days: number;
+  group_by: string;
+  rows: UsageSpendRow[];
+  totals: { calls: number; tokens: number; spent_micros: number; unpriced_tokens: number };
+  total_groups: number;
+  limit: number;
+  truncated: boolean;
+  timezone_offset_minutes: number;
+  timezone_label: string;
+};
+
+export async function fetchUsageSpend(params: {
+  windowDays?: number;
+  fromDay?: string;
+  toDay?: string;
+  groupBy: string;
+  limit?: number;
+}): Promise<UsageSpend> {
+  const query = new URLSearchParams({
+    group_by: params.groupBy,
+    limit: String(params.limit ?? 10),
+  });
+  if (params.fromDay && params.toDay) {
+    query.set("from_day", params.fromDay);
+    query.set("to_day", params.toDay);
+  } else {
+    query.set("window_days", String(params.windowDays ?? 1));
+  }
+  return (await get("/api/usage/spend?" + query.toString())) as UsageSpend;
 }
 
 export async function fetchUsageTimezone(): Promise<UsageTimezoneInfo> {

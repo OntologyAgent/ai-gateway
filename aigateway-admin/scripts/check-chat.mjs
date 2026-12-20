@@ -80,14 +80,19 @@ try {
   fs.writeFileSync(KEYS_DB, "");
   sql(KEYS_DB,
     "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL, name TEXT, cost_center TEXT);" +
-    "CREATE TABLE subjects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL, enabled INTEGER NOT NULL, name TEXT);" +
-    "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT, key_prefix TEXT, expires_at TEXT, created_at TEXT, note TEXT);" +
-    "CREATE TABLE dictionary_entries (kind TEXT NOT NULL CHECK(kind IN ('project','application','tool')), id TEXT NOT NULL, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL, PRIMARY KEY (kind, id));" +
+    "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, login_name TEXT, display_name TEXT, name TEXT, enabled INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'active');" +
+    "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL DEFAULT 'org_member', enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (user_id, organization_id));" +
+    "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1);" +
+    "CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user', enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (team_id, user_id));" +
+    "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1);" +
+    "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL DEFAULT 1, kill_switch INTEGER NOT NULL DEFAULT 0);" +
+    "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT, key_prefix TEXT, expires_at TEXT, created_at TEXT, note TEXT, allowed_models TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0);" +
+    "CREATE TABLE dictionary_entries (kind TEXT NOT NULL CHECK(kind IN ('application','tool')), id TEXT NOT NULL, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL, PRIMARY KEY (kind, id));" +
     "INSERT INTO organizations (id,tenant_id,kind,enabled,name) VALUES ('org-chat','t1','internal',1,'对话回归组织');" +
-    "INSERT INTO subjects VALUES ('subj-chat','t1','agent','org-chat',1,NULL);" +
-    "INSERT INTO subjects VALUES ('subj-off','t1','agent','org-chat',0,NULL);" +
-    "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, key_prefix) VALUES ('vk-chat','t1','subj-chat','hash-not-used',1,'agw-t1-abcdef12');" +
-    "INSERT INTO dictionary_entries (kind,id,tenant_id,name,enabled) VALUES ('project','payment-gateway','t1','支付网关',1);");
+    "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('subj-chat','t1','internal','subj-chat','对话回归用户',1,'active');" +
+    "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES ('subj-chat','org-chat','org_member',1);" +
+    "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, key_prefix, user_id, organization_id) VALUES ('vk-chat','t1','hash-not-used',1,'agw-t1-abcdef12','subj-chat','org-chat');" +
+    "INSERT INTO dictionary_entries (kind,id,tenant_id,name,enabled) VALUES ('application','payment-gateway','t1','支付网关应用',1);");
   fs.writeFileSync(USAGE_DB, "");
   const chatToday = new Date(Date.now() + tzOffsetMinutes * 60000).toISOString().slice(0, 10);
   const chatLast = new Date(Date.now() - 3600e3).toISOString().slice(0, 19) + "Z";
@@ -221,7 +226,6 @@ try {
     ["runtime_config", {}],
     ["schema_status", {}],
     ["list_organizations", {}],
-    ["list_subjects", {}],
     ["list_dictionary", {}],
     ["list_prices", {}],
     ["list_price_rules", {}],
@@ -272,16 +276,14 @@ try {
   const writeCases = [
     ["propose_org_upsert", { id: "org-chat" }],
     ["propose_org_disable", { id: "org-chat" }],
-    ["propose_dictionary_upsert", { kind: "project", id: "payment-gateway" }],
-    ["propose_dictionary_disable", { kind: "project", id: "payment-gateway" }],
+    ["propose_dictionary_upsert", { kind: "application", id: "payment-gateway" }],
+    ["propose_dictionary_disable", { kind: "application", id: "payment-gateway" }],
     ["propose_price_publish", { id: "price-chat-demo", provider_id: "deepseek", model: "chat-pricing-demo-model", native_format: "anthropic_messages", currency: "USD", input_price_micros: "300000", output_price_micros: "1200000", cache_read_price_micros: "6000", effective_from: "2031-01-01T00:00:00+08:00" }],
     ["propose_price_rule_publish", { id: "rule-chat-demo", provider_id: "deepseek", model: "chat-pricing-demo-model", native_format: "anthropic_messages", currency: "USD", pricing_model_type: "rule_set", rule_json: '{"include_base_price": true}', effective_from: "2031-01-01T00:00:00+08:00" }],
     ["propose_provider_fee_publish", { id: "or-chat-fee", provider_id: "", name: "对话平台费", fee_type: "platform_fee", basis: "topup_amount", currency: "USD", charge_to: "on_top", condition_json: '{"payment_method": "card"}', effect_json: '{"percentage": "5.5", "minimum_micros": 800000, "period": "one_time"}', effective_from: "2031-01-01T00:00:00+08:00" }],
     ["propose_credit_pack_publish", { id: "glm-chat-pack", provider_id: "", kind: "pack", name: "对话积分包", currency: "CNY", price_json: "{}", credits_json: '{"mode": "fixed", "credits": 10000}', validity_json: '{"months": 2}', limits_json: '{"max_purchases_per_month": 3}', eligibility_json: '{}', application_json: '{"exempt_overage": true}', refund_json: '{"refundable": true, "unused_only": true}', effective_from: "2031-01-01T00:00:00+08:00" }],
     ["propose_billing_plan_publish", { id: "glm-chat-plan", provider_id: "", product_line: "glm_coding", name: "对话订阅套餐", tier: "lite", currency: "CNY", price_json: '{"cycle": "month", "price_micros": 94000000}', quotas_json: '{"pools": [{"id": "5h", "credits": 2000, "window": "5h"}]}', credit_charge_json: '{"mode": "coefficient", "coefficient_cel": "1.0"}', rate_limits_json: '{"allowed_models": ["glm-5"]}', overage_json: '{"mode": "wait", "wait_for": "5h"}', eligibility_json: '{"key_isolation": "shared"}', effective_from: "2031-01-01T00:00:02+08:00" }],
-    ["propose_subject_upsert", { id: "subj-off" }],
-    ["propose_subject_disable", { id: "subj-off" }],
-    ["propose_key_create", { subject_id: "subj-chat" }],
+    ["propose_key_create", { user_id: "subj-chat", organization_id: "org-chat" }],
     ["propose_key_revoke", { id: "vk-chat" }],
   ];
   if (ids.provider) {
@@ -292,14 +294,12 @@ try {
   }
   const counts = () =>
     page.evaluate(async () => {
-      const [orgs, subs, keys] = await Promise.all([
+      const [orgs, keys] = await Promise.all([
         fetch("/api/organizations").then((r) => r.json()),
-        fetch("/api/subjects").then((r) => r.json()),
         fetch("/api/keys").then((r) => r.json()),
       ]);
       return {
         orgs: (orgs.organizations ?? []).length,
-        subs: (subs.subjects ?? []).length,
         keys: (keys.keys ?? []).length,
       };
     });
@@ -307,16 +307,12 @@ try {
   const before = await counts();
   out.writeForms = {};
   out.confirmCards = {};
-  out.prefillDisabled = null;
   out.keyCardSaysNotModels = null;
   for (const [name, args] of writeCases) {
     try {
       await askTool(name, args);
       const form = page.locator("[data-testid=a2ui-form]").last();
       await form.waitFor({ timeout: 20000 });
-      if (name === "propose_subject_upsert") {
-        out.prefillDisabled = (await form.locator("#a2ui-enabled").innerText()).trim();
-      }
       if (name === "propose_provider_upsert") {
         // M2.1：接入方目录四列要出现在对话表单里（设计 5.3）
         const text = await form.innerText();
@@ -478,7 +474,7 @@ try {
       shown: true,
       hasGraceField: rotateFormText.includes("旧密钥宽限期"),
       planOps: rotateOps.map((item) => item.op),
-      newKeyFromOldSubject: rotateOps[0]?.op === "key.create" && rotateOps[0]?.subject_id === "subj-chat" && String(rotateOps[0]?.note ?? "").includes("轮换自 vk-chat"),
+      newKeyFromOldSubject: rotateOps[0]?.op === "key.create" && rotateOps[0]?.user_id === "subj-chat" && rotateOps[0]?.organization_id === "org-chat" && String(rotateOps[0]?.note ?? "").includes("轮换自 vk-chat"),
       oldExpirySet: rotateOps[1]?.op === "key.set_expiry" && rotateOps[1]?.id === "vk-chat" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(rotateOps[1]?.expires_at ?? ""),
       reauthShown: (await rotateDialog.locator("#reauth-password").count()) === 1,
     };
@@ -966,7 +962,7 @@ const checks = {
   errorIsReadable: out.error === true,
   noKeyLeak: out.leak?.inPage === false && out.leak?.inLog === false,
   narrowScreenNoOverflow: out.overflow1280 !== undefined && out.overflow1280.scrollW <= out.overflow1280.clientW + 1,
-  readToolsAllCovered: Object.keys(out.readTools ?? {}).length >= 26 && Object.values(out.readTools).every((value) => value === true),
+  readToolsAllCovered: Object.keys(out.readTools ?? {}).length >= 25 && Object.values(out.readTools).every((value) => value === true),
   officialDraftToolCovered: out.readTools?.list_official_price_drafts === true,
   officialDraftFormPrefill: out.officialDraftForm?.priceId === "deepseek-deepseek-flash" && out.officialDraftForm?.priceModel === "deepseek-flash" && out.officialDraftForm?.priceInput === "2000000" && out.officialDraftForm?.priceEffectiveIsNow === true && out.officialDraftForm?.priceEffectivePicker === true && out.officialDraftForm?.pricePlanOp === "price.publish" && out.officialDraftForm?.ruleId === "deepseek-deepseek-flash-rule" && out.officialDraftForm?.ruleBasePrice === "deepseek-deepseek-flash" && out.officialDraftForm?.ruleHasTextarea === true && (out.officialDraftForm?.ruleJson ?? "").includes("include_base_price"),
   writeFormsAllCovered: Object.keys(out.writeForms ?? {}).length >= 9 && Object.values(out.writeForms).every((value) => value === true),
@@ -974,7 +970,6 @@ const checks = {
     (card) => card.includes("改了什么：") && card.includes("影响哪些模型组：") && card.includes("是否需要重载：")
   ),
   writeCancelLeavesStoreUntouched: out.writeCancel?.same === true,
-  prefillKeepsDisabledSubject: out.prefillDisabled === "否",
   keyFormSaysNoModelGroups: out.keyCardSaysNotModels === true,
   // M2.1：接入方表单带上目录四列（类型 / 官网 / 取密钥地址 / 排序）
   providerFormHasCatalogFields: JSON.stringify(out.providerFormFields ?? []) === JSON.stringify(["接入方类型", "官网", "去取密钥的地址", "排序"]),

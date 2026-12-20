@@ -57,7 +57,7 @@ async fn build_registry(base_url: &str, with_quota: bool) -> TempFile {
         "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
         "CREATE TABLE model_groups (id TEXT PRIMARY KEY, display_name TEXT, description TEXT, published INTEGER NOT NULL DEFAULT 1, default_context_window INTEGER, default_max_output_tokens INTEGER, sort_strategy TEXT NOT NULL DEFAULT 'priority', sort_order INTEGER)",
         "CREATE TABLE model_group_visibility (model_group_id TEXT NOT NULL, org_id TEXT NOT NULL, PRIMARY KEY (model_group_id, org_id))",
-        "CREATE TABLE quota_policies (scope_kind TEXT NOT NULL CHECK(scope_kind IN ('org','project','key')), scope_id TEXT NOT NULL, period TEXT NOT NULL DEFAULT 'month' CHECK(period IN ('day','month','total')), max_amount_micros INTEGER, max_tokens INTEGER, max_requests INTEGER, rpm INTEGER, tpm INTEGER, concurrency INTEGER, limit_mode TEXT NOT NULL DEFAULT 'soft' CHECK(limit_mode IN ('soft','hard')), overage_action TEXT NOT NULL DEFAULT 'alert' CHECK(overage_action IN ('alert','reject','downgrade')), reason TEXT NOT NULL DEFAULT '', updated_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (scope_kind, scope_id))",
+        "CREATE TABLE quota_policies (scope_kind TEXT NOT NULL CHECK(scope_kind IN ('org','team','team_member','project','user','key','agent')), scope_id TEXT NOT NULL, period TEXT NOT NULL DEFAULT 'month' CHECK(period IN ('day','month','total')), max_amount_micros INTEGER, max_tokens INTEGER, max_requests INTEGER, rpm INTEGER, tpm INTEGER, concurrency INTEGER, limit_mode TEXT NOT NULL DEFAULT 'soft' CHECK(limit_mode IN ('soft','hard')), overage_action TEXT NOT NULL DEFAULT 'alert' CHECK(overage_action IN ('alert','reject','downgrade')), reason TEXT NOT NULL DEFAULT '', updated_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (scope_kind, scope_id))",
     ] {
         sqlx::query(ddl).execute(&pool).await.expect("ddl");
     }
@@ -101,9 +101,14 @@ async fn build_keys(allowed_models: Option<&str>) -> TempFile {
     let file = TempFile::new("agw-gov-keys");
     let pool = open(&file.path).await;
     for ddl in [
-        "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL)",
-        "CREATE TABLE subjects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL, enabled INTEGER NOT NULL)",
-        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, allowed_models TEXT)",
+        "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL, models TEXT)",
+        "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, enabled INTEGER NOT NULL, status TEXT NOT NULL)",
+        "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id))",
+        "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, enabled INTEGER NOT NULL)",
+        "CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (team_id, user_id))",
+        "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, enabled INTEGER NOT NULL)",
+        "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, enabled INTEGER NOT NULL, kill_switch INTEGER NOT NULL DEFAULT 0)",
+        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, allowed_models TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0)",
     ] {
         sqlx::query(ddl).execute(&pool).await.expect("ddl");
     }
@@ -113,15 +118,19 @@ async fn build_keys(allowed_models: Option<&str>) -> TempFile {
     .execute(&pool)
     .await
     .expect("seed org");
-    sqlx::query("INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES ('u1','t1','person','o1',1)")
+    sqlx::query("INSERT INTO users (id, tenant_id, enabled, status) VALUES ('u1','t1',1,'active')")
         .execute(&pool)
         .await
-        .expect("seed subject");
+        .expect("seed user");
+    sqlx::query("INSERT INTO organization_memberships VALUES ('u1','o1',1)")
+        .execute(&pool)
+        .await
+        .expect("seed membership");
     let hash = Sha256::digest(b"test-key-plaintext")
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
-    sqlx::query("INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, allowed_models) VALUES ('k1','t1','u1',?1,1,?2)")
+    sqlx::query("INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, allowed_models, user_id, organization_id) VALUES ('k1','t1',?1,1,?2,'u1','o1')")
         .bind(hash)
         .bind(allowed_models)
         .execute(&pool)
@@ -190,6 +199,31 @@ async fn unpublished_model_is_404_and_key_allowed_models_limits_visibility() {
     assert_eq!(resp.status(), 200, "密钥可用模型里的 g2 应放行");
     let resp = messages(&gw, KEY, "g4").await;
     assert_eq!(resp.status(), 404, "密钥可用模型之外的 g4 应不可见");
+    drop(up);
+}
+
+#[tokio::test]
+async fn agent_quota_layer_rejects_second_request() {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&up)
+        .await;
+    // Agent 配额：用 agent 归属的密钥命中
+    let registry = build_registry(&base, false).await;
+    insert_quota(&registry, "agent", "a1", 1).await;
+    let keys = build_lite_keys().await;
+    let usage = TempFile::new("agw-gov-usage-agent");
+    let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+    assert_eq!(messages(&gw, AGENT_QUOTA_KEY, "g2").await.status(), 200);
+    let second = messages(&gw, AGENT_QUOTA_KEY, "g2").await;
+    assert_eq!(second.status(), 429);
+    assert!(second
+        .text()
+        .await
+        .expect("body")
+        .contains("quota exceeded"));
+
     drop(up);
 }
 
@@ -332,5 +366,181 @@ async fn denied_requests_record_401_413_415_and_route_preview_works() {
         .await
         .expect("preview");
     assert_eq!(resp.status(), 200);
+    drop(up);
+}
+
+const QUOTA_KEY: &str = "test-key-lite-quota";
+const AGENT_QUOTA_KEY: &str = "test-key-lite-agent-quota";
+
+/// keys v7 形状的身份库：用户 u1 + 组织 o1 + 团队 tm1 + 成员关系 + 项目 p1 + 一把全归属密钥。
+async fn build_lite_keys() -> TempFile {
+    let file = TempFile::new("agw-gov-lite-keys");
+    let pool = open(&file.path).await;
+    for ddl in [
+        "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL, models TEXT)",
+        "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, login_name TEXT, display_name TEXT, enabled INTEGER NOT NULL, status TEXT NOT NULL)",
+        "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id))",
+        "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL, models TEXT)",
+        "CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (team_id, user_id))",
+        "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL, models TEXT)",
+        "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, enabled INTEGER NOT NULL, kill_switch INTEGER NOT NULL DEFAULT 0)",
+        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT, expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT, allowed_models TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0, metadata TEXT)",
+    ] {
+        sqlx::query(ddl).execute(&pool).await.expect("ddl");
+    }
+    for sql in [
+        "INSERT INTO organizations (id, tenant_id, kind, enabled) VALUES ('o1','t1','internal',1)",
+        "INSERT INTO users (id, tenant_id, kind, enabled, status) VALUES ('u1','t1','internal',1,'active')",
+        "INSERT INTO organization_memberships VALUES ('u1','o1','org_member',1)",
+        "INSERT INTO teams (id, tenant_id, organization_id, name, team_alias, description, enabled) VALUES ('tm1','t1','o1','团队1',NULL,NULL,1)",
+        "INSERT INTO team_memberships VALUES ('tm1','u1','admin',1)",
+        "INSERT INTO projects (id, tenant_id, team_id, project_alias, name, description, enabled) VALUES ('p1','t1','tm1',NULL,'项目1',NULL,1)",
+        "INSERT INTO agents VALUES ('a1','t1',1,0)",
+    ] {
+        sqlx::query(sql).execute(&pool).await.expect("seed");
+    }
+    let hash = Sha256::digest(QUOTA_KEY.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    sqlx::query(
+        "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, team_id, project_id, is_service_account) VALUES ('k1','t1',?1,1,'u1','o1','tm1','p1',0)",
+    )
+    .bind(hash)
+    .execute(&pool)
+    .await
+    .expect("seed key");
+    let agent_hash = Sha256::digest(AGENT_QUOTA_KEY.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    sqlx::query(
+        "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, organization_id, agent_id, is_service_account) VALUES ('k-agent','t1',?1,1,'o1','a1',0)",
+    )
+    .bind(agent_hash)
+    .execute(&pool)
+    .await
+    .expect("seed agent key");
+    pool.close().await;
+    file
+}
+
+async fn insert_quota(registry: &TempFile, scope_kind: &str, scope_id: &str, max_requests: i64) {
+    let pool = open(&registry.path).await;
+    sqlx::query(
+        "INSERT INTO quota_policies (scope_kind, scope_id, period, max_requests, limit_mode, overage_action, reason) VALUES (?1, ?2, 'total', ?3, 'hard', 'reject', 'test')",
+    )
+    .bind(scope_kind)
+    .bind(scope_id)
+    .bind(max_requests)
+    .execute(&pool)
+    .await
+    .expect("seed quota");
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn organization_models_limit_visibility() {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&up)
+        .await;
+    let registry = build_registry(&base, false).await;
+    let keys = build_lite_keys().await;
+    let usage = TempFile::new("agw-gov-usage-org-models");
+    let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+    let pool = open(&keys.path).await;
+    sqlx::query("UPDATE organizations SET models = '[\"g2\"]' WHERE id = 'o1'")
+        .execute(&pool)
+        .await
+        .expect("org models");
+    pool.close().await;
+    assert_eq!(messages(&gw, QUOTA_KEY, "g2").await.status(), 200);
+    assert_eq!(
+        messages(&gw, QUOTA_KEY, "g4").await.status(),
+        404,
+        "组织模型上限外不可见"
+    );
+    drop(up);
+}
+
+#[tokio::test]
+async fn team_and_project_models_limit_visibility() {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&up)
+        .await;
+    let registry = build_registry(&base, false).await;
+    let keys = build_lite_keys().await;
+    let usage = TempFile::new("agw-gov-usage-models");
+    let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+    assert_eq!(messages(&gw, QUOTA_KEY, "g2").await.status(), 200);
+    let pool = open(&keys.path).await;
+    sqlx::query("UPDATE teams SET models = '[\"g2\"]' WHERE id = 'tm1'")
+        .execute(&pool)
+        .await
+        .expect("team models");
+    pool.close().await;
+    assert_eq!(messages(&gw, QUOTA_KEY, "g2").await.status(), 200);
+    assert_eq!(
+        messages(&gw, QUOTA_KEY, "g4").await.status(),
+        404,
+        "团队模型名单外不可见"
+    );
+    let pool = open(&keys.path).await;
+    sqlx::query("UPDATE teams SET models = NULL WHERE id = 'tm1'")
+        .execute(&pool)
+        .await
+        .expect("clear team models");
+    sqlx::query("UPDATE projects SET models = '[\"g2\"]' WHERE id = 'p1'")
+        .execute(&pool)
+        .await
+        .expect("project models");
+    pool.close().await;
+    assert_eq!(messages(&gw, QUOTA_KEY, "g2").await.status(), 200);
+    assert_eq!(
+        messages(&gw, QUOTA_KEY, "g4").await.status(),
+        404,
+        "项目模型名单外不可见"
+    );
+    drop(up);
+}
+
+/// 新身份模型的每一层配额（团队 / 用户 / 团队成员 / 项目）在请求时都独立检查。
+#[tokio::test]
+async fn new_model_quota_layers_each_reject_second_request() {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&up)
+        .await;
+    for (scope_kind, scope_id) in [
+        ("team", "tm1"),
+        ("user", "u1"),
+        ("team_member", "tm1:u1"),
+        ("project", "p1"),
+    ] {
+        let registry = build_registry(&base, false).await;
+        insert_quota(&registry, scope_kind, scope_id, 1).await;
+        let keys = build_lite_keys().await;
+        let usage = TempFile::new("agw-gov-usage");
+        let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+        let first = messages(&gw, QUOTA_KEY, "g2").await;
+        assert_eq!(
+            first.status(),
+            200,
+            "{scope_kind}/{scope_id} 第一请求应通过"
+        );
+        let second = messages(&gw, QUOTA_KEY, "g2").await;
+        assert_eq!(
+            second.status(),
+            429,
+            "{scope_kind}/{scope_id} 第二请求应被硬限配额拒绝"
+        );
+        let body = second.text().await.expect("body");
+        assert!(body.contains("quota exceeded"), "{scope_kind}: {body}");
+    }
     drop(up);
 }

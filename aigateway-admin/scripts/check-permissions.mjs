@@ -213,6 +213,11 @@ try {
   const viewerLogin = await login(viewer, "perm-viewer", P_VIEWER);
   const extLogin = await login(ext, "perm-ext", P_EXT);
   await login(promote, "perm-promote", P_PROMOTE);
+  const detailApi = await admin.req("GET", "/api/auth/accounts/" + encodeURIComponent(viewerRec.account.id));
+  assert(detailApi.status === 200 && detailApi.json.account.login_name === "perm-viewer" && Array.isArray(detailApi.json.sessions), "账号详情接口包含账号与登录会话");
+  const detailOps = await ops.req("GET", "/api/auth/accounts/" + encodeURIComponent(viewerRec.account.id));
+  assert(detailOps.status === 403 && detailOps.json.action === "account.read", "运维读账号详情被拒");
+
 
   assert(opsLogin.json.account.role === "ops" && opsLogin.json.permissions.role === "ops", "ops 登录角色");
   const opsActions = opsLogin.json.permissions.actions;
@@ -228,10 +233,15 @@ try {
 
   // ── 2. 权限矩阵接口 ───────────────────────────────────
   r = await admin.req("GET", "/api/auth/permissions");
-  assert(r.status === 200 && r.json.roles.length === 7 && r.json.actions.length === 24, "权限矩阵 7 角色 × 24 动作");
+  assert(r.status === 200 && r.json.roles.length === 7 && r.json.actions.length >= 24, "权限矩阵 7 角色 × 至少 24 动作");
   const roleMap = Object.fromEntries(r.json.roles.map((x) => [x.id, x]));
   assert(roleMap.platform_admin.label === "平台超管" && roleMap.cost_admin.label === "成本管理员" && roleMap.machine.label === "机器账号", "角色中文名");
   const acts = Object.fromEntries(r.json.actions.map((a) => [a.id, a]));
+  assert(r.json.actions.length === 30, "权限矩阵 30 动作（新增用户/团队/项目读写 6 项）");
+  assert(acts["user.read"].rules.platform_admin === "允许" && acts["user.read"].rules.org_admin === "仅绑定范围", "矩阵 user.read 规则");
+  assert(acts["team.write"].rules.org_member === "仅绑定范围" && acts["project.write"].rules.org_member === "仅绑定范围", "矩阵 team/project.write 规则");
+  assert(acts["key.write"].rules.org_admin === "仅绑定范围" && acts["key.write"].rules.org_member === "仅绑定范围", "矩阵 key.write 组织范围委托");
+  assert(acts["user.read"].rules.org_member === "仅绑定范围" && acts["team.read"].rules.org_member === "仅绑定范围" && acts["project.read"].rules.org_member === "仅绑定范围", "矩阵组织成员绑定范围读");
   assert(acts["system.read"].rules.platform_admin === "允许", "矩阵 system.read/平台超管");
   assert(acts["audit.read"].rules.ops === "配置类" && acts["audit.read"].rules.cost_admin === "价格与配额类", "矩阵审计分类规则");
   assert(acts["audit.read"].rules.org_admin === "本组织相关", "矩阵组织管理员审计规则");
@@ -548,7 +558,7 @@ try {
   assert(!opsTools.includes("list_auth_events") && !opsTools.includes("list_accounts") && !opsTools.includes("list_permission_matrix"), "运维看不到完整账号审计与账号工具");
   assert(opsTools.includes("propose_provider_upsert") && opsTools.includes("propose_endpoint_upsert") && opsTools.includes("propose_change"), "运维有配置类写表单");
   assert(opsTools.includes("propose_reload") && opsTools.includes("propose_setting_upsert"), "运维有重载与统计时区写表单");
-  assert(!opsTools.includes("propose_key_create") && !opsTools.includes("propose_key_rotate") && !opsTools.includes("propose_org_upsert") && !opsTools.includes("propose_subject_upsert") && !opsTools.includes("propose_key_revoke"), "运维无密钥/组织写表单");
+  assert(!opsTools.includes("propose_key_create") && !opsTools.includes("propose_key_rotate") && !opsTools.includes("propose_org_upsert") && !opsTools.includes("propose_key_revoke"), "运维无密钥/组织写表单");
   assert(m12bForms.every((name) => !opsTools.includes(name)), "运维无账号与备份写表单");
   const infoCost = await cost.req("GET", "/api/chat/info");
   const costTools = infoCost.json.tools;
@@ -658,11 +668,9 @@ try {
   const permText = await rootUI.page.evaluate(() => document.body.innerText);
   assert(permText.includes("权限对照") && permText.includes("平台超管") && permText.includes("成本管理员") && permText.includes("按令牌授权") && permText.includes("永不授予"), "权限对照页内容");
   const rowCount = await rootUI.page.locator("table tbody tr").count();
-  assert(rowCount === 24, "权限矩阵渲染 24 行，实际 " + rowCount);
-  await rootUI.page.goto(BASE + "/accounts", { waitUntil: "networkidle" });
-  await rootUI.page.getByText("新建账号").waitFor({ timeout: 15000 });
-  const accText = await rootUI.page.evaluate(() => document.body.innerText);
-  assert(accText.includes("角色") && accText.includes("改角色") && accText.includes("权限对照") && accText.includes("平台超管"), "账号页显示角色列与权限对照入口");
+  assert(rowCount === 30, "权限矩阵渲染 30 行，实际 " + rowCount);
+  assert(permText.includes("user.read") && permText.includes("team.write") && permText.includes("project.read"), "权限对照页包含新身份模型动作");
+  assert(!permText.includes("账号管理") && !permText.includes("账号绑定"), "旧账号与绑定导航已退场");
   await rootUI.page.goto(BASE + "/changes", { waitUntil: "networkidle" });
   await rootUI.page.getByRole("button", { name: "权限", exact: true }).waitFor({ timeout: 15000 });
   await rootUI.page.getByRole("button", { name: "权限", exact: true }).click();
@@ -683,9 +691,9 @@ try {
   await opsUI.page.goto(BASE + "/organizations", { waitUntil: "networkidle" });
   await opsUI.page.waitForTimeout(500);
   assert((await opsUI.page.getByRole("button", { name: /新建组织/ }).count()) === 0, "运维看不到新建组织按钮");
-  await opsUI.page.goto(BASE + "/accounts", { waitUntil: "networkidle" });
+  await opsUI.page.goto(BASE + "/permissions", { waitUntil: "networkidle" });
   await opsUI.page.waitForTimeout(500);
-  assert(opsUI.page.url().endsWith("/security"), "运维打开账号页被转到安全页");
+  assert(opsUI.page.url().endsWith("/security"), "运维打开权限对照被转到安全页");
   assert((await opsUI.page.locator('button[aria-label="收起右侧面板"], button[aria-label="展开右侧面板"]').count()) > 0, "运维有对话面板入口");
   await opsUI.ctx.close();
 
@@ -723,7 +731,7 @@ try {
   assert(extUI.page.url().endsWith("/security"), "外部账号登录后落到安全页");
   const extText = await extUI.page.evaluate(() => document.body.innerText);
   assert(extText.includes("当前账号暂无管理功能权限"), "外部账号看到无权限提示");
-  assert(!extText.includes("账号管理") && !extText.includes("接入方"), "外部账号看不到业务导航");
+  assert(!extText.includes("账号管理") && !extText.includes("账号绑定") && !extText.includes("接入方"), "外部账号看不到业务导航");
   assert((await extUI.page.locator('button[aria-label="收起右侧面板"], button[aria-label="展开右侧面板"]').count()) === 0, "外部账号看不到对话面板入口");
   await extUI.ctx.close();
 

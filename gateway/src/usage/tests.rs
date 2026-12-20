@@ -5,7 +5,6 @@ fn key_with(project: Option<&str>, application: Option<&str>, tool: Option<&str>
     VirtualKey {
         id: "k1".into(),
         tenant_id: "t1".into(),
-        subject_id: "u1".into(),
         enabled: true,
         default_project_id: project.map(str::to_string),
         default_application_id: application.map(str::to_string),
@@ -30,6 +29,13 @@ fn resolved() -> ResolvedKey {
             kind: OrgKind::Internal,
             enabled: true,
         },
+        user_id: Some("u1".into()),
+        team_id: None,
+        project_id: None,
+        agent_id: None,
+        org_models: None,
+        team_models: None,
+        project_models: None,
     }
 }
 

@@ -277,3 +277,42 @@ async fn unknown_provider_reference_is_rejected() {
     assert!(!report.ok);
     assert!(report.errors.iter().any(|e| e.contains("接入方不存在")));
 }
+
+#[test]
+fn quota_scope_kinds_cover_identity_model_scopes() {
+    let quota = |kind: &str, id: &str| Op::QuotaUpsert {
+        scope_kind: kind.into(),
+        scope_id: id.into(),
+        period: "month".into(),
+        max_amount_micros: None,
+        max_tokens: None,
+        max_requests: Some(10),
+        rpm: None,
+        tpm: None,
+        concurrency: None,
+        limit_mode: "hard".into(),
+        overage_action: "reject".into(),
+        reason: None,
+    };
+    for (kind, id) in [
+        ("org", "org-a"),
+        ("team", "tm1"),
+        ("team_member", "tm1:u1"),
+        ("project", "p1"),
+        ("user", "u1"),
+        ("key", "k1"),
+        ("agent", "agent-1"),
+    ] {
+        assert!(
+            validate_quota(&quota(kind, id)).is_empty(),
+            "{kind}/{id}: {:?}",
+            validate_quota(&quota(kind, id))
+        );
+    }
+    assert!(validate_quota(&quota("team_member", "bad"))
+        .join("；")
+        .contains("team_id:user_id"));
+    assert!(validate_quota(&quota("bogus", "x"))
+        .join("；")
+        .contains("只能是 org / team / team_member / project / user / key / agent"));
+}

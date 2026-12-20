@@ -274,6 +274,50 @@ pub(crate) const REGISTRY: &[Migration] = &[
             ),
         ],
     },
+    Migration {
+        version: 9,
+        name: "quota scopes for identity model",
+        steps: &[
+            // 作用域从 org/project/key 扩到 org/team/team_member/project/user/key；
+            // SQLite 无法改 CHECK，只能建新表 → 搬数据 → 删旧表 → 改名。
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS quota_policies_v9 (\n                   scope_kind TEXT NOT NULL CHECK(scope_kind IN ('org','team','team_member','project','user','key')),\n                   scope_id TEXT NOT NULL,\n                   period TEXT NOT NULL DEFAULT 'month' CHECK(period IN ('day','month','total')),\n                   max_amount_micros INTEGER,\n                   max_tokens INTEGER,\n                   max_requests INTEGER,\n                   rpm INTEGER,\n                   tpm INTEGER,\n                   concurrency INTEGER,\n                   limit_mode TEXT NOT NULL DEFAULT 'soft' CHECK(limit_mode IN ('soft','hard')),\n                   overage_action TEXT NOT NULL DEFAULT 'alert' CHECK(overage_action IN ('alert','reject','downgrade')),\n                   reason TEXT NOT NULL DEFAULT '',\n                   updated_by TEXT NOT NULL DEFAULT '',\n                   updated_at TEXT NOT NULL DEFAULT '',\n                   PRIMARY KEY (scope_kind, scope_id)\n                 )",
+            ),
+            Step::Sql(
+                "INSERT INTO quota_policies_v9 (scope_kind, scope_id, period, max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode, overage_action, reason, updated_by, updated_at) SELECT scope_kind, scope_id, period, max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode, overage_action, reason, updated_by, updated_at FROM quota_policies",
+            ),
+            Step::Sql("DROP TABLE quota_policies"),
+            Step::Sql("ALTER TABLE quota_policies_v9 RENAME TO quota_policies"),
+        ],
+    },
+    Migration {
+        version: 10,
+        name: "quota scopes for agent and customer budgets",
+        steps: &[
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS quota_policies_v10 (\n                   scope_kind TEXT NOT NULL CHECK(scope_kind IN ('org','team','team_member','project','user','key','agent','customer')),\n                   scope_id TEXT NOT NULL,\n                   period TEXT NOT NULL DEFAULT 'month' CHECK(period IN ('day','month','total')),\n                   max_amount_micros INTEGER,\n                   max_tokens INTEGER,\n                   max_requests INTEGER,\n                   rpm INTEGER,\n                   tpm INTEGER,\n                   concurrency INTEGER,\n                   limit_mode TEXT NOT NULL DEFAULT 'soft' CHECK(limit_mode IN ('soft','hard')),\n                   overage_action TEXT NOT NULL DEFAULT 'alert' CHECK(overage_action IN ('alert','reject','downgrade')),\n                   reason TEXT NOT NULL DEFAULT '',\n                   updated_by TEXT NOT NULL DEFAULT '',\n                   updated_at TEXT NOT NULL DEFAULT '',\n                   PRIMARY KEY (scope_kind, scope_id)\n                 )",
+            ),
+            Step::Sql(
+                "INSERT INTO quota_policies_v10 (scope_kind, scope_id, period, max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode, overage_action, reason, updated_by, updated_at) SELECT scope_kind, scope_id, period, max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode, overage_action, reason, updated_by, updated_at FROM quota_policies",
+            ),
+            Step::Sql("DROP TABLE quota_policies"),
+            Step::Sql("ALTER TABLE quota_policies_v10 RENAME TO quota_policies"),
+        ],
+    },
+    Migration {
+        version: 11,
+        name: "remove customer quota scope",
+        steps: &[
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS quota_policies_v11 (\n                   scope_kind TEXT NOT NULL CHECK(scope_kind IN ('org','team','team_member','project','user','key','agent')),\n                   scope_id TEXT NOT NULL,\n                   period TEXT NOT NULL DEFAULT 'month' CHECK(period IN ('day','month','total')),\n                   max_amount_micros INTEGER,\n                   max_tokens INTEGER,\n                   max_requests INTEGER,\n                   rpm INTEGER,\n                   tpm INTEGER,\n                   concurrency INTEGER,\n                   limit_mode TEXT NOT NULL DEFAULT 'soft' CHECK(limit_mode IN ('soft','hard')),\n                   overage_action TEXT NOT NULL DEFAULT 'alert' CHECK(overage_action IN ('alert','reject','downgrade')),\n                   reason TEXT NOT NULL DEFAULT '',\n                   updated_by TEXT NOT NULL DEFAULT '',\n                   updated_at TEXT NOT NULL DEFAULT '',\n                   PRIMARY KEY (scope_kind, scope_id)\n                 )",
+            ),
+            Step::Sql(
+                "INSERT INTO quota_policies_v11 (scope_kind, scope_id, period, max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode, overage_action, reason, updated_by, updated_at) SELECT scope_kind, scope_id, period, max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode, overage_action, reason, updated_by, updated_at FROM quota_policies WHERE scope_kind != 'customer'",
+            ),
+            Step::Sql("DROP TABLE quota_policies"),
+            Step::Sql("ALTER TABLE quota_policies_v11 RENAME TO quota_policies"),
+        ],
+    },
 ];
 
 // ─── 身份库：核心表 → 展示名 → 密钥归属列 → 密钥签发列 ──────────────────────
@@ -417,6 +461,162 @@ pub(crate) const KEYS: &[Migration] = &[
             },
         ],
     },
+    Migration {
+        version: 7,
+        name: "identity model: users, memberships, teams, projects, agents, customers",
+        steps: &[
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS users (\n                   id TEXT PRIMARY KEY,\n                   tenant_id TEXT NOT NULL,\n                   kind TEXT NOT NULL DEFAULT 'internal',\n                   login_name TEXT,\n                   display_name TEXT,\n                   password_hash TEXT,\n                   enabled INTEGER NOT NULL DEFAULT 1,\n                   status TEXT NOT NULL DEFAULT 'active',\n                   must_change_password INTEGER NOT NULL DEFAULT 0,\n                   user_role TEXT,\n                   budget_id TEXT,\n                   spend_micros INTEGER NOT NULL DEFAULT 0,\n                   last_login_at TEXT,\n                   name TEXT,\n                   created_by TEXT,\n                   created_at TEXT,\n                   updated_by TEXT,\n                   updated_at TEXT\n                 )",
+            ),
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS organization_memberships (\n                   user_id TEXT NOT NULL,\n                   organization_id TEXT NOT NULL,\n                   user_role TEXT NOT NULL DEFAULT 'org_member',\n                   enabled INTEGER NOT NULL DEFAULT 1,\n                   spend_micros INTEGER NOT NULL DEFAULT 0,\n                   budget_id TEXT,\n                   created_by TEXT,\n                   created_at TEXT,\n                   updated_by TEXT,\n                   updated_at TEXT,\n                   PRIMARY KEY (user_id, organization_id)\n                 )",
+            ),
+            Step::Sql(
+                "CREATE INDEX IF NOT EXISTS idx_org_memberships_org ON organization_memberships(organization_id)",
+            ),
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS teams (\n                   id TEXT PRIMARY KEY,\n                   tenant_id TEXT NOT NULL,\n                   organization_id TEXT,\n                   name TEXT,\n                   team_alias TEXT,\n                   description TEXT,\n                   enabled INTEGER NOT NULL DEFAULT 1,\n                   budget_id TEXT,\n                   spend_micros INTEGER NOT NULL DEFAULT 0,\n                   models TEXT,\n                   created_by TEXT,\n                   created_at TEXT,\n                   updated_by TEXT,\n                   updated_at TEXT\n                 )",
+            ),
+            Step::Sql(
+                "CREATE INDEX IF NOT EXISTS idx_teams_org ON teams(organization_id)",
+            ),
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS team_memberships (\n                   team_id TEXT NOT NULL,\n                   user_id TEXT NOT NULL,\n                   role TEXT NOT NULL DEFAULT 'user',\n                   enabled INTEGER NOT NULL DEFAULT 1,\n                   spend_micros INTEGER NOT NULL DEFAULT 0,\n                   budget_id TEXT,\n                   created_by TEXT,\n                   created_at TEXT,\n                   updated_by TEXT,\n                   updated_at TEXT,\n                   PRIMARY KEY (team_id, user_id)\n                 )",
+            ),
+            Step::Sql(
+                "CREATE INDEX IF NOT EXISTS idx_team_memberships_user ON team_memberships(user_id)",
+            ),
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS projects (\n                   id TEXT PRIMARY KEY,\n                   tenant_id TEXT NOT NULL,\n                   team_id TEXT,\n                   project_alias TEXT,\n                   name TEXT,\n                   description TEXT,\n                   enabled INTEGER NOT NULL DEFAULT 1,\n                   budget_id TEXT,\n                   spend_micros INTEGER NOT NULL DEFAULT 0,\n                   models TEXT,\n                   created_by TEXT,\n                   created_at TEXT,\n                   updated_by TEXT,\n                   updated_at TEXT\n                 )",
+            ),
+            Step::Sql(
+                "CREATE INDEX IF NOT EXISTS idx_projects_team ON projects(team_id)",
+            ),
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS agents (\n                   id TEXT PRIMARY KEY,\n                   tenant_id TEXT NOT NULL,\n                   name TEXT,\n                   enabled INTEGER NOT NULL DEFAULT 1,\n                   kill_switch INTEGER NOT NULL DEFAULT 0,\n                   metadata TEXT,\n                   prompt TEXT,\n                   budget_id TEXT,\n                   spend_micros INTEGER NOT NULL DEFAULT 0,\n                   created_by TEXT,\n                   created_at TEXT,\n                   updated_by TEXT,\n                   updated_at TEXT\n                 )",
+            ),
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS customers (\n                   id TEXT PRIMARY KEY,\n                   tenant_id TEXT NOT NULL,\n                   name TEXT,\n                   alias TEXT,\n                   metadata TEXT,\n                   budget_id TEXT,\n                   spend_micros INTEGER NOT NULL DEFAULT 0,\n                   created_by TEXT,\n                   created_at TEXT,\n                   updated_by TEXT,\n                   updated_at TEXT\n                 )",
+            ),
+            // virtual_keys 新归属列（全部可空 / 有默认值，旧行不受影响）；旧 subject_id 保留过渡。
+            Step::AddColumn {
+                table: "virtual_keys",
+                column: "user_id",
+                ddl: "ALTER TABLE virtual_keys ADD COLUMN user_id TEXT",
+            },
+            Step::AddColumn {
+                table: "virtual_keys",
+                column: "organization_id",
+                ddl: "ALTER TABLE virtual_keys ADD COLUMN organization_id TEXT",
+            },
+            Step::AddColumn {
+                table: "virtual_keys",
+                column: "team_id",
+                ddl: "ALTER TABLE virtual_keys ADD COLUMN team_id TEXT",
+            },
+            Step::AddColumn {
+                table: "virtual_keys",
+                column: "project_id",
+                ddl: "ALTER TABLE virtual_keys ADD COLUMN project_id TEXT",
+            },
+            Step::AddColumn {
+                table: "virtual_keys",
+                column: "agent_id",
+                ddl: "ALTER TABLE virtual_keys ADD COLUMN agent_id TEXT",
+            },
+            Step::AddColumn {
+                table: "virtual_keys",
+                column: "is_service_account",
+                ddl: "ALTER TABLE virtual_keys ADD COLUMN is_service_account INTEGER NOT NULL DEFAULT 0",
+            },
+            Step::AddColumn {
+                table: "virtual_keys",
+                column: "metadata",
+                ddl: "ALTER TABLE virtual_keys ADD COLUMN metadata TEXT",
+            },
+            // 回填：旧 subjects 拆开（person → users，agent → agents），字典 project → projects，
+            // 密钥归属列按旧 subject 推导；team/project 归属留空等后续补录。
+            Step::Sql(
+                "INSERT OR IGNORE INTO users (id, tenant_id, kind, enabled, status, name) SELECT id, tenant_id, 'internal', enabled, CASE WHEN enabled <> 0 THEN 'active' ELSE 'disabled' END, name FROM subjects WHERE kind = 'person'",
+            ),
+            Step::Sql(
+                "INSERT OR IGNORE INTO agents (id, tenant_id, name, enabled) SELECT id, tenant_id, name, enabled FROM subjects WHERE kind = 'agent'",
+            ),
+            Step::Sql(
+                "INSERT OR IGNORE INTO projects (id, tenant_id, name, enabled) SELECT id, tenant_id, name, enabled FROM dictionary_entries WHERE kind = 'project'",
+            ),
+            Step::Sql(
+                "UPDATE virtual_keys SET user_id = subject_id WHERE user_id IS NULL AND EXISTS (SELECT 1 FROM subjects s WHERE s.id = virtual_keys.subject_id AND s.kind = 'person')",
+            ),
+            Step::Sql(
+                "UPDATE virtual_keys SET agent_id = subject_id WHERE agent_id IS NULL AND EXISTS (SELECT 1 FROM subjects s WHERE s.id = virtual_keys.subject_id AND s.kind = 'agent')",
+            ),
+            Step::Sql(
+                "UPDATE virtual_keys SET organization_id = (SELECT s.org_id FROM subjects s WHERE s.id = virtual_keys.subject_id) WHERE organization_id IS NULL AND EXISTS (SELECT 1 FROM subjects s WHERE s.id = virtual_keys.subject_id)",
+            ),
+        ],
+    },
+    Migration {
+        version: 8,
+        name: "backfill org memberships for migrated subjects",
+        steps: &[
+            // v7 把旧 person 主体迁进 users，但没建组织成员关系；新模型数据面要求用户具备
+            // 启用中的组织成员关系，这里按旧主体所属组织补一条（已有行不动）。
+            Step::Sql(
+                "INSERT OR IGNORE INTO organization_memberships (user_id, organization_id, user_role, enabled) SELECT s.id, s.org_id, 'org_member', CASE WHEN s.enabled <> 0 THEN 1 ELSE 0 END FROM subjects s JOIN users u ON u.id = s.id WHERE s.kind = 'person'",
+            ),
+        ],
+    },
+    Migration {
+        version: 9,
+        name: "drop legacy subjects and virtual_keys.subject_id",
+        steps: &[
+            // 重建 virtual_keys 去掉 subject_id（SQLite 只能换表）；旧行的新归属列已由 v7/v8 回填。
+            Step::Sql(
+                "CREATE TABLE virtual_keys_v9 (\n                   id TEXT PRIMARY KEY,\n                   tenant_id TEXT NOT NULL,\n                   key_hash TEXT NOT NULL UNIQUE,\n                   enabled INTEGER NOT NULL,\n                   default_project_id TEXT,\n                   default_application_id TEXT,\n                   default_tool_id TEXT,\n                   expires_at TEXT,\n                   key_prefix TEXT,\n                   created_at TEXT,\n                   note TEXT,\n                   allowed_models TEXT,\n                   user_id TEXT,\n                   organization_id TEXT,\n                   team_id TEXT,\n                   project_id TEXT,\n                   agent_id TEXT,\n                   is_service_account INTEGER NOT NULL DEFAULT 0,\n                   metadata TEXT\n                 )",
+            ),
+            Step::Sql(
+                "INSERT INTO virtual_keys_v9 (id, tenant_id, key_hash, enabled, default_project_id, default_application_id, default_tool_id, expires_at, key_prefix, created_at, note, allowed_models, user_id, organization_id, team_id, project_id, agent_id, is_service_account, metadata) SELECT id, tenant_id, key_hash, enabled, default_project_id, default_application_id, default_tool_id, expires_at, key_prefix, created_at, note, allowed_models, user_id, organization_id, team_id, project_id, agent_id, is_service_account, metadata FROM virtual_keys",
+            ),
+            Step::Sql("DROP TABLE virtual_keys"),
+            Step::Sql("ALTER TABLE virtual_keys_v9 RENAME TO virtual_keys"),
+            Step::Sql("DROP TABLE subjects"),
+            // 项目已迁入 projects（v7）；归属字典不再保留 project 旧行与旧约束入口。
+            Step::Sql("DELETE FROM dictionary_entries WHERE kind = 'project'"),
+        ],
+    },
+    Migration {
+        version: 10,
+        name: "block virtual keys",
+        steps: &[Step::AddColumn {
+            table: "virtual_keys",
+            column: "blocked",
+            ddl: "ALTER TABLE virtual_keys ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0",
+        }],
+    },
+    Migration {
+        version: 11,
+        name: "remove customers table",
+        steps: &[Step::Sql("DROP TABLE IF EXISTS customers")],
+    },
+    Migration {
+        version: 12,
+        name: "organization models list",
+        steps: &[Step::AddColumn {
+            table: "organizations",
+            column: "models",
+            ddl: "ALTER TABLE organizations ADD COLUMN models TEXT",
+        }],
+    },
+    Migration {
+        version: 13,
+        name: "virtual key alias",
+        steps: &[Step::AddColumn {
+            table: "virtual_keys",
+            column: "key_alias",
+            ddl: "ALTER TABLE virtual_keys ADD COLUMN key_alias TEXT",
+        }],
+    },
 ];
 
 // ─── 用量库：用量事件表 ──────────────────────────────────────────────────────
@@ -535,6 +735,91 @@ pub(crate) const USAGE: &[Migration] = &[
             Step::Sql(
                 "CREATE TABLE IF NOT EXISTS quota_usage (\n                   day            TEXT NOT NULL,\n                   org_id         TEXT NOT NULL,\n                   project_id     TEXT NOT NULL,\n                   virtual_key_id TEXT NOT NULL,\n                   requests       INTEGER NOT NULL DEFAULT 0,\n                   tokens         INTEGER NOT NULL DEFAULT 0,\n                   updated_at     TEXT NOT NULL,\n                   PRIMARY KEY (day, org_id, project_id, virtual_key_id)\n                 )",
             ),
+        ],
+    },
+    Migration {
+        version: 5,
+        name: "team, user, agent and customer dimensions",
+        steps: &[
+            Step::AddColumn {
+                table: "usage_events",
+                column: "user_id",
+                ddl: "ALTER TABLE usage_events ADD COLUMN user_id TEXT",
+            },
+            Step::AddColumn {
+                table: "usage_events",
+                column: "team_id",
+                ddl: "ALTER TABLE usage_events ADD COLUMN team_id TEXT",
+            },
+            Step::AddColumn {
+                table: "usage_events",
+                column: "agent_id",
+                ddl: "ALTER TABLE usage_events ADD COLUMN agent_id TEXT",
+            },
+            Step::AddColumn {
+                table: "usage_events",
+                column: "customer_id",
+                ddl: "ALTER TABLE usage_events ADD COLUMN customer_id TEXT",
+            },
+            // 旧事件回填可推导维度：person 主体 → user_id，agent 主体 → agent_id；team/customer 保留空值。
+            Step::Sql(
+                "UPDATE usage_events SET user_id = subject_id WHERE user_id IS NULL AND subject_kind = 'person'",
+            ),
+            Step::Sql(
+                "UPDATE usage_events SET agent_id = subject_id WHERE agent_id IS NULL AND subject_kind = 'agent'",
+            ),
+            // 日汇总主键变了（多四维），只能重建；按 usage_meta 记录的统计时区从明细回填。
+            Step::Sql("DROP TABLE IF EXISTS usage_daily"),
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS usage_daily (\n                   day            TEXT NOT NULL,\n                   org_id         TEXT NOT NULL,\n                   org_kind       TEXT NOT NULL,\n                   project_id     TEXT NOT NULL,\n                   application_id TEXT NOT NULL,\n                   virtual_key_id TEXT NOT NULL,\n                   model          TEXT NOT NULL,\n                   provider       TEXT NOT NULL,\n                   endpoint_id    TEXT NOT NULL,\n                   status_code    INTEGER NOT NULL,\n                   calls          INTEGER NOT NULL,\n                   failed         INTEGER NOT NULL,\n                   rejected       INTEGER NOT NULL,\n                   tokens_in      INTEGER NOT NULL,\n                   tokens_out     INTEGER NOT NULL,\n                   cached_tokens  INTEGER NOT NULL,\n                   not_captured   INTEGER NOT NULL,\n                   last_ts        TEXT NOT NULL,\n                   user_id        TEXT NOT NULL DEFAULT '',\n                   team_id        TEXT NOT NULL DEFAULT '',\n                   agent_id       TEXT NOT NULL DEFAULT '',\n                   customer_id    TEXT NOT NULL DEFAULT '',\n                   PRIMARY KEY (day, org_id, org_kind, project_id, application_id, virtual_key_id, user_id, team_id, agent_id, customer_id, model, provider, endpoint_id, status_code)\n                 )",
+            ),
+            Step::Sql(
+                r#"INSERT INTO usage_daily (
+                   day, org_id, org_kind, project_id, application_id, virtual_key_id,
+                   user_id, team_id, agent_id, customer_id, model, provider, endpoint_id, status_code,
+                   calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts
+               )
+               SELECT
+                   date(substr(ts, 1, 19), printf('%+d minutes', COALESCE((SELECT CAST(value AS INTEGER) FROM usage_meta WHERE key = 'day_offset_minutes'), 0))),
+                   COALESCE(org_id, ''),
+                   COALESCE(org_kind, ''),
+                   COALESCE(project_id, ''),
+                   COALESCE(application_id, ''),
+                   COALESCE(virtual_key_id, ''),
+                   COALESCE(user_id, ''),
+                   COALESCE(team_id, ''),
+                   COALESCE(agent_id, ''),
+                   COALESCE(customer_id, ''),
+                   COALESCE(model, ''),
+                   COALESCE(provider, ''),
+                   COALESCE(endpoint_id, ''),
+                   COALESCE(status_code, 0),
+                   COUNT(*),
+                   COALESCE(SUM(CASE WHEN status_code >= 500 THEN 1 ELSE 0 END), 0),
+                   COALESCE(SUM(CASE WHEN status_code IN (401, 429) THEN 1 ELSE 0 END), 0),
+                   COALESCE(SUM(tokens_in), 0),
+                   COALESCE(SUM(tokens_out), 0),
+                   COALESCE(SUM(cached_tokens), 0),
+                   COALESCE(SUM(CASE WHEN usage_state = 'not_captured' THEN 1 ELSE 0 END), 0),
+                   COALESCE(MAX(ts), '')
+               FROM usage_events
+               GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14"#,
+            ),
+        ],
+    },
+    Migration {
+        version: 6,
+        name: "remove customer dimension",
+        steps: &[
+            Step::Sql("ALTER TABLE usage_events DROP COLUMN customer_id"),
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS usage_daily_v6 (\n                   day            TEXT NOT NULL,\n                   org_id         TEXT NOT NULL,\n                   org_kind       TEXT NOT NULL,\n                   project_id     TEXT NOT NULL,\n                   application_id TEXT NOT NULL,\n                   virtual_key_id TEXT NOT NULL,\n                   model          TEXT NOT NULL,\n                   provider       TEXT NOT NULL,\n                   endpoint_id    TEXT NOT NULL,\n                   status_code    INTEGER NOT NULL,\n                   calls          INTEGER NOT NULL,\n                   failed         INTEGER NOT NULL,\n                   rejected       INTEGER NOT NULL,\n                   tokens_in      INTEGER NOT NULL,\n                   tokens_out     INTEGER NOT NULL,\n                   cached_tokens  INTEGER NOT NULL,\n                   not_captured   INTEGER NOT NULL,\n                   last_ts        TEXT NOT NULL,\n                   user_id        TEXT NOT NULL DEFAULT '',\n                   team_id        TEXT NOT NULL DEFAULT '',\n                   agent_id       TEXT NOT NULL DEFAULT '',\n                   PRIMARY KEY (day, org_id, org_kind, project_id, application_id, virtual_key_id, user_id, team_id, agent_id, model, provider, endpoint_id, status_code)\n                 )",
+            ),
+            Step::Sql(
+                "INSERT INTO usage_daily_v6 (day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code, calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts, user_id, team_id, agent_id) SELECT day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code, calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts, user_id, team_id, agent_id FROM usage_daily",
+            ),
+            Step::Sql("DROP TABLE usage_daily"),
+            Step::Sql("ALTER TABLE usage_daily_v6 RENAME TO usage_daily"),
         ],
     },
 ];

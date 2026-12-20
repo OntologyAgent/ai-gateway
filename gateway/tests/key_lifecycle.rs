@@ -6,7 +6,7 @@
 //!   把库里的到期时间改成过去 → 401、上游零请求、原因 `key_expired`；
 //! - 吊销：同一份明文立刻 401、上游零请求、不重载；再吊销一次照常；
 //! - 重放与补完：不重复签发、不给明文；补完把审计如实记成「已应用」；
-//! - 老库：只有核心列的密钥库不填到期照常签发，填到期被拒并指名缺的列；
+//! - 老库：只有核心列的密钥库拒绝签发并指名缺的新归属列；缺到期列时 key.set_expiry 指名缺列；
 //! - 明文零留存：二进制的标准输出（`secret` 字段之外）、标准错误、网关日志、审计表、两个库文件里都检索不到。
 //!
 //! 「恰好到点」这类边界由 WP01 的单测用显式的「现在」钉死；这里不靠休眠卡点。
@@ -28,9 +28,9 @@ use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
 // ─── 夹具 ────────────────────────────────────────────────────────────────────
 
 /// 建库脚本建全的密钥表：核心五列 + 三个默认归属列 + 四个新列。
-const CREATE_VIRTUAL_KEYS_FULL: &str = "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT, expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT)";
+const CREATE_VIRTUAL_KEYS_FULL: &str = "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT, expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0, blocked INTEGER NOT NULL DEFAULT 0)";
 /// 只有核心五列的老库。
-const CREATE_VIRTUAL_KEYS_CORE: &str = "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL)";
+const CREATE_VIRTUAL_KEYS_CORE: &str = "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL)";
 
 fn sha256_hex(text: &str) -> String {
     Sha256::digest(text.as_bytes())
@@ -65,7 +65,13 @@ async fn build_keys_db(full: bool) -> TempDb {
         .expect("create fixture db");
     for sql in [
         "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL)",
-        "CREATE TABLE subjects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL, enabled INTEGER NOT NULL)",
+        "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'internal', login_name TEXT, display_name TEXT, enabled INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'active')",
+        "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL DEFAULT 'org_member', enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (user_id, organization_id))",
+        "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1)",
+        "CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user', enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (team_id, user_id))",
+        "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1)",
+        "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL DEFAULT 1, kill_switch INTEGER NOT NULL DEFAULT 0)",
+        "CREATE TABLE dictionary_entries (kind TEXT NOT NULL, id TEXT NOT NULL, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL, PRIMARY KEY (kind, id))",
         if full {
             CREATE_VIRTUAL_KEYS_FULL
         } else {
@@ -74,14 +80,17 @@ async fn build_keys_db(full: bool) -> TempDb {
     ] {
         sqlx::query(sql).execute(&pool).await.expect("create table");
     }
-    sqlx::query("INSERT INTO organizations VALUES ('o1','t1','internal',1)")
-        .execute(&pool)
-        .await
-        .expect("seed org");
-    sqlx::query("INSERT INTO subjects VALUES ('u1','t1','agent','o1',1)")
-        .execute(&pool)
-        .await
-        .expect("seed subject");
+    for seed in [
+        "INSERT INTO organizations VALUES ('o1','t1','internal',1)",
+        "INSERT INTO users (id, tenant_id, kind, enabled, status) VALUES ('u1','t1','internal',1,'active')",
+        "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES ('u1','o1','org_member',1)",
+        "INSERT INTO teams (id, tenant_id, organization_id, enabled) VALUES ('tm1','t1','o1',1)",
+        "INSERT INTO team_memberships (team_id, user_id, role, enabled) VALUES ('tm1','u1','admin',1)",
+        "INSERT INTO projects (id, tenant_id, team_id, enabled) VALUES ('payment-gateway','t1','tm1',1)",
+        "INSERT INTO projects (id, tenant_id, team_id, enabled) VALUES ('proj','t1','tm1',1)",
+    ] {
+        sqlx::query(seed).execute(&pool).await.expect("seed db");
+    }
     pool.close().await;
     TempDb { path }
 }
@@ -147,7 +156,8 @@ async fn run_apply(
 }
 
 fn issue_doc(change_id: &str, extra: Value) -> Value {
-    let mut op = json!({"op": "key.create", "subject_id": "u1"});
+    let mut op =
+        json!({"op": "key.create", "user_id": "u1", "team_id": "tm1", "organization_id": "o1"});
     for (name, value) in extra.as_object().expect("object") {
         op[name] = value.clone();
     }
@@ -211,7 +221,7 @@ struct KeyRecord {
 async fn key_records(keys: &Path) -> Vec<KeyRecord> {
     let pool = open_db(keys).await;
     let rows = sqlx::query(
-        "SELECT id, tenant_id, subject_id, key_hash, enabled, expires_at, key_prefix, created_at, note, default_project_id FROM virtual_keys ORDER BY id",
+        "SELECT id, tenant_id, COALESCE(user_id, team_id, agent_id, '') AS subject_id, key_hash, enabled, expires_at, key_prefix, created_at, note, default_project_id FROM virtual_keys ORDER BY id",
     )
     .fetch_all(&pool)
     .await
@@ -635,71 +645,28 @@ async fn completing_an_interrupted_issuance_marks_the_audit_applied() {
     assert_eq!(post_with(&gw, &secret).await.0, 200, "库里还是原来那一把");
 }
 
-/// 老库：只有核心列的密钥库不填到期照常签发；填到期被拒并指名缺的列（预览与应用都拦）。
+/// 老库：只有核心列（缺新归属列）的密钥库不再允许签发；预览与应用都拒绝并指名缺列。
 #[tokio::test]
-async fn a_legacy_keys_store_issues_without_expiry_and_names_the_missing_column() {
+async fn a_legacy_keys_store_rejects_issuance_and_names_the_missing_columns() {
     let keys = build_keys_db(false).await;
     let registry = build_registry_db(&[]).await;
-    let (_upstream, gw) = spawn_with_keys(&keys).await;
 
-    let (code, report, _, stderr) = run_apply(
-        &registry.path,
-        &keys.path,
-        &issue_doc("c_legacy_issue", json!({})),
-        false,
-    )
-    .await;
-    assert_eq!(code, 0, "stderr: {stderr}; {report}");
-    let secret = report["changes"][0]["secret"]
-        .as_str()
-        .expect("secret")
-        .to_string();
-    let id = report["changes"][0]["id"].as_str().expect("id").to_string();
-    let after = &report["changes"][0]["after"];
-    for absent in [
-        "expires_at",
-        "key_prefix",
-        "created_at",
-        "note",
-        "default_project_id",
-    ] {
-        assert!(
-            after.get(absent).is_none(),
-            "老库没有 {absent} 列，差异里也不该有它"
-        );
-    }
-    // 库里只有这一把，直接读出来核对
-    let hash = texts(&keys.path, "SELECT key_hash FROM virtual_keys").await;
-    assert_eq!(hash, vec![sha256_hex(&secret)]);
-    let _ = &id;
-    assert_eq!(
-        post_with(&gw, &secret).await.0,
-        200,
-        "老库签出的密钥照常能用"
-    );
-
-    let with_expiry = issue_doc(
-        "c_legacy_expiry",
-        json!({"expires_at": "2999-01-01T00:00:00Z"}),
-    );
+    let doc = issue_doc("c_legacy_issue", json!({}));
     for plan_only in [true, false] {
-        let (code, report, _, _) =
-            run_apply(&registry.path, &keys.path, &with_expiry, plan_only).await;
-        assert_eq!(code, 2, "plan_only = {plan_only}: {report}");
+        let (code, report, _, _) = run_apply(&registry.path, &keys.path, &doc, plan_only).await;
+        assert_eq!(code, 4, "plan_only = {plan_only}: {report}");
+        assert_eq!(report["write_blocked"], "schema_mismatch", "{report}");
         assert!(
-            errors_of(&report).contains("virtual_keys.expires_at"),
+            errors_of(&report).contains("virtual_keys.user_id"),
             "要指名缺的列：{}",
             errors_of(&report)
         );
     }
     assert_eq!(
         count(&keys.path, "SELECT count(*) FROM virtual_keys").await,
-        1,
+        0,
         "被拒绝的签发不落库"
     );
-    assert!(audit_dump(&registry.path)
-        .await
-        .contains("result=rejected；"));
 }
 
 /// 明文零留存：走完签发 → 请求 → 吊销 → 重放，对二进制的标准输出（`secret` 字段之外）、标准错误、
@@ -907,28 +874,51 @@ async fn setting_expiry_on_an_existing_key_works_without_reload_and_is_validated
         }
     }
     assert_eq!(key_records(&keys.path).await.len(), 1, "被拒绝的改动不落库");
+
+    // 清掉到期时间（expires_at: null）：永不过期，密钥恢复可用
+    let clear = json!({
+        "change_id": "c_set_expiry_clear",
+        "actor": "admin",
+        "reason": "解除到期",
+        "ops": [{"op": "key.set_expiry", "id": id, "expires_at": null}],
+    });
+    let (code, report, stdout, stderr) = run_apply(&registry.path, &keys.path, &clear, false).await;
+    assert_eq!(code, 0, "stderr: {stderr}; {report}");
+    assert!(!stdout.contains(&secret));
+    assert!(
+        report["changes"][0]["after"].get("expires_at").is_none(),
+        "清掉后改后不再带到期时间"
+    );
+    assert!(key_records(&keys.path).await[0].expires_at.is_none());
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
+        .mount(&upstream)
+        .await;
+    assert_eq!(post_with(&gw, &secret).await.0, 200, "清掉到期后恢复可用");
 }
 
 /// 老库（没有 `expires_at` 列）用 `key.set_expiry`：被拒并指名缺的列。
 #[tokio::test]
 async fn setting_expiry_on_a_legacy_store_names_the_missing_column() {
-    let keys = build_keys_db(false).await;
+    let keys = build_keys_db(true).await;
     let registry = build_registry_db(&[]).await;
-    let (_upstream, _gw) = spawn_with_keys(&keys).await;
-    let (code, report, _, stderr) = run_apply(
-        &registry.path,
-        &keys.path,
-        &issue_doc("c_legacy_issue_set_expiry", json!({})),
-        false,
+    let pool = open_db(&keys.path).await;
+    sqlx::query("ALTER TABLE virtual_keys DROP COLUMN expires_at")
+        .execute(&pool)
+        .await
+        .expect("drop expires_at");
+    sqlx::query(
+        "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id) VALUES ('vk_legacy','t1','hash',1,'u1','o1')",
     )
-    .await;
-    assert_eq!(code, 0, "stderr: {stderr}; {report}");
-    let id = report["changes"][0]["id"].as_str().expect("id").to_string();
+    .execute(&pool)
+    .await
+    .expect("seed legacy key");
+    pool.close().await;
     let doc = json!({
         "change_id": "c_legacy_set_expiry",
         "actor": "admin",
         "reason": "test",
-        "ops": [{"op": "key.set_expiry", "id": id, "expires_at": "2999-01-01T00:00:00Z"}],
+        "ops": [{"op": "key.set_expiry", "id": "vk_legacy", "expires_at": "2999-01-01T00:00:00Z"}],
     });
     for plan_only in [true, false] {
         let (code, report, _, _) = run_apply(&registry.path, &keys.path, &doc, plan_only).await;
@@ -975,7 +965,7 @@ async fn rotating_composes_key_create_and_set_expiry_and_replay_hides_plaintext(
         "actor": "admin",
         "reason": "轮换",
         "ops": [
-            {"op": "key.create", "subject_id": "u1", "project_id": "proj", "note": "轮换自 ".to_string() + &old_id},
+            {"op": "key.create", "user_id": "u1", "team_id": "tm1", "organization_id": "o1", "project_id": "proj", "note": "轮换自 ".to_string() + &old_id},
             {"op": "key.set_expiry", "id": old_id, "expires_at": "2999-12-31T23:59:59+08:00"},
         ],
     });
@@ -1062,13 +1052,63 @@ async fn rotating_composes_key_create_and_set_expiry_and_replay_hides_plaintext(
     assert_eq!(old_row.expires_at.as_deref(), Some("2999-12-31T15:59:59Z"));
 }
 
-/// 读一格文本列（建全列的库或核心列都用它）。
-async fn texts(path: &Path, sql: &str) -> Vec<String> {
-    let pool = open_db(path).await;
-    let values = sqlx::query_scalar::<_, String>(sql)
-        .fetch_all(&pool)
-        .await
-        .expect("texts");
-    pool.close().await;
-    values
+/// 封禁 / 解封 / 删除：block 后立即 401（key_blocked）、unblock 恢复、delete 物理删行但审计保留改前快照。
+#[tokio::test]
+async fn block_unblock_and_delete_key_lifecycle() {
+    let keys = build_keys_db(true).await;
+    let registry = build_registry_db(&[]).await;
+    let (upstream, gw) = spawn_with_keys(&keys).await;
+    let (code, report, _, stderr) = run_apply(
+        &registry.path,
+        &keys.path,
+        &issue_doc("c_block_issue", json!({})),
+        false,
+    )
+    .await;
+    assert_eq!(code, 0, "stderr: {stderr}; {report}");
+    let secret = report["changes"][0]["secret"].as_str().unwrap().to_string();
+    let id = report["changes"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(post_with(&gw, &secret).await.0, 200);
+
+    let block = json!({
+        "change_id": "c_block_1", "actor": "admin", "reason": "test",
+        "ops": [{"op": "key.block", "id": id}],
+    });
+    let (code, report, _, stderr) = run_apply(&registry.path, &keys.path, &block, false).await;
+    assert_eq!(code, 0, "stderr: {stderr}; {report}");
+    assert_eq!(report["changes"][0]["after"]["blocked"], true);
+    upstream.reset().await;
+    let (status, body) = post_with(&gw, &secret).await;
+    assert_eq!(status, 401);
+    assert!(!body.contains(&secret));
+    assert!(common::read_log(&gw).await.contains("key_blocked"));
+
+    let unblock = json!({
+        "change_id": "c_unblock_1", "actor": "admin", "reason": "test",
+        "ops": [{"op": "key.unblock", "id": id}],
+    });
+    let (code, report, _, stderr) = run_apply(&registry.path, &keys.path, &unblock, false).await;
+    assert_eq!(code, 0, "stderr: {stderr}; {report}");
+    assert_eq!(report["changes"][0]["after"]["blocked"], false);
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
+        .mount(&upstream)
+        .await;
+    assert_eq!(post_with(&gw, &secret).await.0, 200);
+
+    let delete = json!({
+        "change_id": "c_delete_1", "actor": "admin", "reason": "test",
+        "ops": [{"op": "key.delete", "id": id}],
+    });
+    let (code, report, _, stderr) = run_apply(&registry.path, &keys.path, &delete, false).await;
+    assert_eq!(code, 0, "stderr: {stderr}; {report}");
+    assert!(report["changes"][0].get("after").is_none() || report["changes"][0]["after"].is_null());
+    assert!(report["changes"][0]["before"]["id"] == id.as_str());
+    assert!(key_records(&keys.path).await.is_empty());
+    assert_eq!(post_with(&gw, &secret).await.0, 401);
+    let audit = audit_dump(&registry.path).await;
+    assert!(
+        audit.contains("key.delete") && audit.contains(&id),
+        "{audit}"
+    );
 }

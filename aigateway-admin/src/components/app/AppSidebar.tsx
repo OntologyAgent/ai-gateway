@@ -4,8 +4,8 @@ import {
   Ban,
   BarChart3,
   Bell,
+  Bot,
   Gauge,
-  Link2,
   BookOpen,
   CircleDollarSign,
   Cloud,
@@ -67,7 +67,10 @@ const groups: { label: string; items: NavItem[] }[] = [
     items: [
       { to: "/keys", label: "虚拟 Key", icon: KeyRound, state: "done", action: "key.read" },
       { to: "/organizations", label: "组织管理", icon: Users, state: "done", action: "identity.read" },
-      { to: "/subjects", label: "主体管理", icon: IdCard, state: "done", action: "identity.read" },
+      { to: "/users", label: "用户管理", icon: IdCard, state: "done", action: "user.read" },
+      { to: "/agents", label: "Agent 管理", icon: Bot, state: "done", action: "identity.read" },
+      { to: "/teams", label: "团队管理", icon: Users, state: "done", action: "team.read" },
+      { to: "/projects", label: "项目管理", icon: BookOpen, state: "done", action: "project.read" },
       { to: "/dictionary", label: "归属字典", icon: BookOpen, state: "done", action: "identity.read" },
     ],
   },
@@ -93,8 +96,6 @@ const groups: { label: string; items: NavItem[] }[] = [
   {
     label: "账号与安全",
     items: [
-      { to: "/accounts", label: "账号管理", icon: Users, state: "done", action: "account.read" },
-      { to: "/bindings", label: "账号绑定", icon: Link2, state: "done", action: "account.read" },
       { to: "/permissions", label: "权限对照", icon: LockKeyhole, state: "done", action: "account.read" },
       { to: "/security", label: "安全设置", icon: ShieldCheck, state: "done" },
     ],

@@ -257,6 +257,7 @@ fn sees(
     tool: bool,
     expires_at: bool,
     allowed_models: bool,
+    blocked: bool,
 ) -> Value {
     json!({
         "default_project_id": project,
@@ -264,6 +265,7 @@ fn sees(
         "default_tool_id": tool,
         "expires_at": expires_at,
         "allowed_models": allowed_models,
+        "blocked": blocked,
     })
 }
 
@@ -298,12 +300,17 @@ async fn schema_reports_all_four_optional_columns_when_the_keys_store_has_them()
         "ALTER TABLE virtual_keys ADD COLUMN allowed_models TEXT",
     )
     .await;
+    exec_db(
+        &keys.path,
+        "ALTER TABLE virtual_keys ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0",
+    )
+    .await;
     let (gw, admin) = spawn_with_keys_store(&base, &keys.path).await;
     let (status, body, _) = get_schema(&gw, Some(&admin)).await;
     assert_eq!(status, 200);
     assert_eq!(
         body["keys"]["gateway_sees"],
-        sees(true, true, true, true, true)
+        sees(true, true, true, true, true, true)
     );
     assert_eq!(body["keys"]["compatible"], true, "可选列不在必填清单里");
     assert_eq!(body["keys"]["missing"], json!([]));
@@ -321,7 +328,7 @@ async fn schema_reports_a_legacy_keys_store_as_having_no_optional_columns() {
     assert_eq!(status, 200);
     assert_eq!(
         body["keys"]["gateway_sees"],
-        sees(false, false, false, false, false)
+        sees(false, false, false, false, false, false)
     );
     assert_eq!(body["keys"]["compatible"], true, "老库照样兼容");
 
@@ -333,7 +340,7 @@ async fn schema_reports_a_legacy_keys_store_as_having_no_optional_columns() {
     let (_, body, _) = get_schema(&gw, Some(&admin)).await;
     assert_eq!(
         body["keys"]["gateway_sees"],
-        sees(false, false, false, false, false),
+        sees(false, false, false, false, false, false),
         "启动时看到的，不随库变"
     );
     // 库的实际形状是现查的，照实报——两项对比正好说明差别。
@@ -367,7 +374,7 @@ async fn schema_reports_partial_optional_columns_one_by_one() {
     assert_eq!(status, 200);
     assert_eq!(
         body["keys"]["gateway_sees"],
-        sees(false, false, false, true, false)
+        sees(false, false, false, true, false, false)
     );
 }
 
@@ -696,7 +703,7 @@ async fn admin_apply_checks_the_keys_store_and_keeps_one_store_per_change() {
     );
 
     // 身份库结构不齐：退出码 4，两个库都保持原样——不写数据，也不建审计表
-    exec_db(&keys.path, "DROP TABLE subjects;").await;
+    exec_db(&keys.path, "DROP TABLE users;").await;
     let orgs_before = count(&keys.path, "SELECT count(*) FROM organizations").await;
     let (code, report, stderr) =
         run_apply_on(&registry.path, Some(&keys.path), &org_only, false).await;
@@ -704,7 +711,7 @@ async fn admin_apply_checks_the_keys_store_and_keeps_one_store_per_change() {
     assert_eq!(report["write_blocked"], "schema_mismatch");
     let joined = errors_of(&report);
     assert!(joined.contains("身份库"), "{joined}");
-    assert!(joined.contains("subjects"), "{joined}");
+    assert!(joined.contains("users"), "{joined}");
     assert_eq!(
         count(&keys.path, "SELECT count(*) FROM organizations").await,
         orgs_before
@@ -722,7 +729,7 @@ async fn admin_apply_checks_the_keys_store_and_keeps_one_store_per_change() {
     // 补回缺的表：写入放行，不用重载；审计记在登记库，分类是权限
     exec_db(
         &keys.path,
-        "CREATE TABLE subjects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL, enabled INTEGER NOT NULL)",
+        "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, enabled INTEGER NOT NULL, status TEXT NOT NULL)",
     )
     .await;
     let (code, report, stderr) =
@@ -752,7 +759,7 @@ async fn admin_apply_checks_the_keys_store_and_keeps_one_store_per_change() {
 async fn a_keys_store_flag_does_not_hijack_registry_only_changes() {
     let registry = build_registry_db(&[]).await;
     let keys = build_key_db("k", &[], None).await;
-    exec_db(&keys.path, "DROP TABLE subjects;").await;
+    exec_db(&keys.path, "DROP TABLE users;").await;
     let doc = json!({
         "change_id": "c_keys_flag", "actor": "admin", "reason": "test",
         "ops": [{"op": "provider.upsert", "id": "px", "name": "P",
@@ -767,99 +774,5 @@ async fn a_keys_store_flag_does_not_hijack_registry_only_changes() {
         )
         .await,
         1
-    );
-}
-
-/// M1.3：主体写进「只有核心列」的老身份库——不带展示名的变更照常；带展示名的被拒并指名缺的列；
-/// 主体操作与登记库操作混在一个文档里被拒，两个库都保持原样。夹具里已有组织 o1。
-#[tokio::test]
-async fn admin_apply_writes_subjects_into_a_legacy_keys_store() {
-    let registry = build_registry_db(&[]).await;
-    let keys = build_key_db(CHAT_KEY, &[], None).await;
-
-    // 不带展示名：照常写入，不用重载，审计记「权限」
-    let plain = json!({
-        "change_id": "c_sub_plain", "actor": "admin", "reason": "test",
-        "ops": [{"op": "subject.upsert", "id": "u-plain", "tenant_id": "t1",
-                 "kind": "person", "org_id": "o1", "enabled": true}]
-    });
-    let (code, report, stderr) =
-        run_apply_on(&registry.path, Some(&keys.path), &plain, false).await;
-    assert_eq!(code, 0, "stderr: {stderr}; {report}");
-    assert_eq!(report["reload_required"], false);
-    assert_eq!(
-        count(
-            &keys.path,
-            "SELECT count(*) FROM subjects WHERE id = 'u-plain' AND enabled = 1"
-        )
-        .await,
-        1
-    );
-    assert_eq!(
-        text(
-            &registry.path,
-            "SELECT category FROM admin_changes WHERE change_id = 'c_sub_plain'"
-        )
-        .await,
-        "permission"
-    );
-
-    // 带展示名：老库没有这一列，拒绝并指名
-    let named = json!({
-        "change_id": "c_sub_named", "actor": "admin", "reason": "test",
-        "ops": [{"op": "subject.upsert", "id": "u-named", "tenant_id": "t1",
-                 "kind": "agent", "org_id": "o1", "enabled": true, "name": "起个名"}]
-    });
-    let (code, report, stderr) =
-        run_apply_on(&registry.path, Some(&keys.path), &named, false).await;
-    assert_eq!(code, 2, "stderr: {stderr}; {report}");
-    let joined = errors_of(&report);
-    assert!(joined.contains("subjects.name"), "{joined}");
-    assert!(joined.contains("主体展示名"), "{joined}");
-    assert_eq!(
-        count(
-            &keys.path,
-            "SELECT count(*) FROM subjects WHERE id = 'u-named'"
-        )
-        .await,
-        0
-    );
-
-    // 主体操作与登记库操作混在一个文档：拒绝，两个库都保持原样
-    let subjects_before = count(&keys.path, "SELECT count(*) FROM subjects").await;
-    let mixed = json!({
-        "change_id": "c_sub_mixed", "actor": "admin", "reason": "test",
-        "ops": [{"op": "subject.disable", "id": "u-plain"},
-                {"op": "provider.upsert", "id": "px", "name": "P",
-                 "credential_ref": "PX_API_KEY", "enabled": true}]
-    });
-    let (code, report, stderr) =
-        run_apply_on(&registry.path, Some(&keys.path), &mixed, false).await;
-    assert_eq!(code, 2, "stderr: {stderr}; {report}");
-    assert!(
-        errors_of(&report).contains("只能动一个库"),
-        "{}",
-        errors_of(&report)
-    );
-    assert_eq!(
-        count(&keys.path, "SELECT count(*) FROM subjects").await,
-        subjects_before
-    );
-    assert_eq!(
-        count(
-            &keys.path,
-            "SELECT count(*) FROM subjects WHERE id = 'u-plain' AND enabled = 1"
-        )
-        .await,
-        1,
-        "被拒绝的变更不得停用主体"
-    );
-    assert_eq!(
-        count(
-            &registry.path,
-            "SELECT count(*) FROM providers WHERE id = 'px'"
-        )
-        .await,
-        0
     );
 }

@@ -540,7 +540,7 @@ async fn reload_swaps_registry_but_leaves_virtual_keys_untouched() {
     exec_db(
         &keys.path,
         &format!(
-            "INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled) VALUES ('k2', 't1', 'u1', '{hash}', 1)"
+            "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id) VALUES ('k2', 't1', '{hash}', 1, 'u1', 'o1')"
         ),
     )
     .await;

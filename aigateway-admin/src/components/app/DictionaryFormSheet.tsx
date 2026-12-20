@@ -76,12 +76,12 @@ export function DictionaryFormSheet({
             {editing ? "编辑" : "新建"}{dictionaryKindText(kind)}
           </SheetTitle>
           <SheetDescription className="text-[length:var(--text-table)] text-muted-foreground">
-            归属字典用来给用量与成本分摊提供可维护的归属条目：可改名、可停用，不物理删除。提交后先预览差异，确认才落库；改完即生效，不需要重载网关。
+            归属字典用来给用量与成本分摊提供可维护的应用 / 工具归属条目：可改名、可停用，不物理删除。提交后先预览差异，确认才落库；改完即生效，不需要重载网关。
           </SheetDescription>
         </SheetHeader>
 
         <div className="flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
-          <FormField id="dict-kind" label="类型" help="在页面上按当前类别新建；三类同表存储、按类型 + 编号唯一。">
+          <FormField id="dict-kind" label="类型" help="在页面上按当前类别新建；两类同表存储、按类型 + 编号唯一。">
             <Input id="dict-kind" value={dictionaryKindText(kind)} disabled className="h-9 rounded-ctl text-[length:var(--text-control)]" />
           </FormField>
 
@@ -101,7 +101,7 @@ export function DictionaryFormSheet({
               value={id}
               onChange={(e) => setId(e.target.value)}
               disabled={editing}
-              placeholder="payment-gateway"
+              placeholder="chat-app"
               className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
             />
           </FormField>
@@ -116,7 +116,7 @@ export function DictionaryFormSheet({
             />
           </FormField>
 
-          <FormField id="dict-status" label="状态" help="停用后不能再作为新密钥的默认项目；已签发密钥照常可用。">
+          <FormField id="dict-status" label="状态" help="停用后不能再作为新密钥的默认应用 / 工具；已签发密钥照常可用。">
             <Select value={enabled} onValueChange={setEnabled}>
               <SelectTrigger id="dict-status" className="h-9 w-full rounded-ctl text-[length:var(--text-control)]">
                 <SelectValue />

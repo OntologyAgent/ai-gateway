@@ -101,8 +101,12 @@ export function KeyRotateSheet({
     if (Object.keys(next).length > 0 || !until) return;
     const ops: Record<string, unknown>[] = [
       keyCreateOp({
-        subject_id: keyRow.subject_id,
-        project_id: keyRow.default_project_id ?? undefined,
+        user_id: keyRow.user_id ?? undefined,
+        team_id: keyRow.team_id ?? undefined,
+        organization_id: keyRow.organization_id ?? undefined,
+        agent_id: keyRow.agent_id ?? undefined,
+        service_account: keyRow.is_service_account === true,
+        project_id: keyRow.project_id ?? undefined,
         application_id: keyRow.default_application_id ?? undefined,
         tool_id: keyRow.default_tool_id ?? undefined,
         expires_at: newExpiresIso,
@@ -131,8 +135,16 @@ export function KeyRotateSheet({
                 <b className="font-mono font-medium">
                   {keyRow.key_prefix ? keyRow.key_prefix + "…" : keyRow.id}
                 </b>
-                <span className="text-faint">（主体 </span>
-                <b className="font-mono font-medium">{keyRow.subject_id}</b>
+                <span className="text-faint">（归属 </span>
+                <b className="font-mono font-medium">
+                  {keyRow.is_service_account
+                    ? "服务账号 · " + (keyRow.team_id ?? "—")
+                    : keyRow.user_id
+                      ? "用户 " + keyRow.user_id
+                      : keyRow.agent_id
+                        ? "Agent " + keyRow.agent_id
+                        : "团队 " + (keyRow.team_id ?? "—")}
+                </b>
                 <span className="text-faint">）</span>
               </div>
               <div className="mt-0.5 text-faint">

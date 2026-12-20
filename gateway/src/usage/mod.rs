@@ -228,6 +228,10 @@ pub struct UsageFact {
     pub subject_id: String,
     pub org_id: String,
     pub org_kind: OrgKind,
+    /// keys v7 新归属维度（S3）：团队 / 用户 / Agent / 客户。旧模型下 user/agent 取 subject，其余可为空。
+    pub user_id: Option<String>,
+    pub team_id: Option<String>,
+    pub agent_id: Option<String>,
 
     // ---- 可选归属 ----
     pub attributions: Attributions,
@@ -333,6 +337,9 @@ impl CallRecord {
             subject_id: self.resolved.subject.id.clone(),
             org_id: self.resolved.organization.id.clone(),
             org_kind: self.resolved.organization.kind,
+            user_id: self.resolved.user_id.clone(),
+            team_id: self.resolved.team_id.clone(),
+            agent_id: self.resolved.agent_id.clone(),
             attributions: self.attributions,
             provider: if self.served {
                 self.upstream_host.clone()

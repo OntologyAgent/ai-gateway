@@ -158,7 +158,6 @@ from server.usage.routes import (
     dictionary,
     keys,
     organizations,
-    subjects,
     usage_aggregate,
     usage_events,
     usage_facets,
@@ -171,8 +170,9 @@ from server.system.change_records import (
 )
 from server.core.key_status import (
     _KEY_USAGE_LOOKUP_MAX,
-    _key_status,
     _key_usage,
+    _load_key_status_maps,
+    _new_model_key_status,
     _not_expired,
     _usage_offset_minutes,
 )
@@ -261,8 +261,6 @@ from server.usage.impact import (
     _org_ids,
     _org_impact,
     _org_recent_calls,
-    _subject_ids,
-    _subject_impact,
 )
 
 
@@ -302,7 +300,9 @@ app.add_middleware(
 REAUTH_SCOPE = "change.apply"
 REAUTH_TTL_SECONDS = 300
 SENSITIVE_CHANGE_OPS = frozenset({
-    "key.create", "key.revoke", "key.set_expiry", "provider.set_secret",
+    "key.create", "key.revoke", "key.set_expiry", "key.block", "key.unblock", "key.delete",
+    "org.delete", "user.delete", "team.delete", "project.delete",
+    "provider.set_secret",
     "price.publish", "price_rule.publish", "provider_fee.publish",
     "credit_pack.publish", "credit_ledger.append",
     "billing_plan.publish", "billing_plan_holding.upsert",
@@ -519,7 +519,10 @@ _PROVIDER_DISPLAY_COLUMNS = (
     "credential_fingerprint",
 )
 # 密钥表上签发用得到的四个可选列（M4.1）：建库脚本建全，老库可以缺。到期列数据面要读，其余三列只给人看。
-_KEY_OPTIONAL_COLUMNS = ("expires_at", "key_prefix", "created_at", "note", "allowed_models")
+_KEY_OPTIONAL_COLUMNS = (
+    "expires_at", "key_prefix", "created_at", "note", "allowed_models", "blocked", "key_alias",
+    "user_id", "organization_id", "team_id", "project_id", "agent_id", "is_service_account",
+)
 
 
 def _builtin_tenant_id() -> str:
@@ -528,7 +531,7 @@ def _builtin_tenant_id() -> str:
         try:
             conn = sqlite3.connect(f"file:{KEYS_DB}?mode=ro", uri=True, timeout=5)
             try:
-                for table in ("organizations", "subjects", "dictionary_entries", "virtual_keys"):
+                for table in ("organizations", "dictionary_entries", "virtual_keys", "users"):
                     try:
                         row = conn.execute(
                             f"SELECT tenant_id FROM {table} WHERE tenant_id IS NOT NULL AND tenant_id != '' LIMIT 1"
@@ -544,18 +547,6 @@ def _builtin_tenant_id() -> str:
     return "t1"
 
 
-def _tenant_for_org(org_id: str, default: str) -> str:
-    if not org_id or not KEYS_DB or not Path(KEYS_DB).exists():
-        return default
-    try:
-        conn = sqlite3.connect(f"file:{KEYS_DB}?mode=ro", uri=True, timeout=5)
-        try:
-            row = conn.execute("SELECT tenant_id FROM organizations WHERE id = ?", (org_id,)).fetchone()
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        return default
-    return str(row[0]) if row and row[0] else default
 
 
 def _inject_builtin_tenant(ops: list) -> None:
@@ -567,9 +558,9 @@ def _inject_builtin_tenant(ops: list) -> None:
         name = op.get("op")
         if name == "org.upsert":
             op["tenant_id"] = default
-        elif name == "subject.upsert":
-            op["tenant_id"] = _tenant_for_org(str(op.get("org_id") or ""), default)
         elif name == "dictionary.upsert":
+            op["tenant_id"] = default
+        elif name in ("user.upsert", "team.upsert", "project.upsert", "agent.upsert"):
             op["tenant_id"] = default
 
 
@@ -712,7 +703,6 @@ app.include_router(chat_router)
 app.include_router(tracking_router)
 app.include_router(catalog_governance_module.router)
 app.include_router(alerts_module.router)
-app.include_router(bindings_module.router)
 app.include_router(password_reset_module.router)
 
 

@@ -46,13 +46,13 @@ async def changes(request: Request, limit: int = 50, category: str | None = None
     if isinstance(result, JSONResponse):
         return result
     if scope is not None:
-        if scope.get("invalid") or not scope.get("org_id"):
+        org_ids = scope.get("org_ids") or ([scope["org_id"]] if scope.get("org_id") else [])
+        if scope.get("invalid") or not org_ids:
             result = []
         else:
-            org_id = scope["org_id"]
             result = [
                 row for row in result
-                if isinstance(row.get("scope"), list) and org_id in row["scope"]
+                if isinstance(row.get("scope"), list) and any(oid in row["scope"] for oid in org_ids)
             ]
     return JSONResponse({"changes": result, "sampled_at": main._now_iso()})
 

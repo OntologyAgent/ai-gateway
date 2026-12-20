@@ -4,9 +4,22 @@
 
 ## [Unreleased] - V1.2.1
 
+### 身份与租户模型（对齐 LiteLLM）
+
+- **身份库 keys v7/v8 迁移**：新增 `users`、`organization_memberships`、`teams`、`team_memberships`、`projects`、`agents`、`customers` 表与 `virtual_keys` 归属列（`user_id`/`organization_id`/`team_id`/`project_id`/`agent_id`/`is_service_account`/`metadata`）；回填旧 person/agent 主体、字典项目与密钥归属，v8 为迁入的组织用户补建组织成员关系；旧 `subjects`/`subject_id` 保留过渡。
+- **数据面新归属校验**：keys v7 库具备六列归属列时按用户/团队/项目/Agent/组织/成员关系逐层失败关闭校验（`key_owner_missing`、`user_disabled`、`team_disabled`、`project_team_mismatch` 等稳定原因），旧库维持旧链；`key.create` 保留旧 `subject_id` 兼容签发（自动推导归属并补最小镜像行）。
+- **用量库与配额扩展**：用量库 v5 增加 `user_id`/`team_id`/`agent_id`/`customer_id` 事件与日汇总维度并回填旧主体；登记库 v9 把 `quota_policies` 作用域扩到组织/团队/团队成员/项目/用户/密钥，请求时同时检查各层并校验上下级上限约束；`/api/keys` 返回新归属字段、支持归属/类型筛选与新模型状态推导，对话工具 `list_keys` 同步。
+- **管理面写入/读接口**：`admin apply` 新增 `user.*`、`org.member.*`、`team.*`、`team.member.*`、`project.*`、`user.merge`，`key.create` 支持新归属字段与校验；用户停用/移出团队级联停用非服务账号密钥；新增 `GET /api/users`、`/api/teams`、`/api/projects`（列表/详情）、`/api/organizations/{id}` 详情与实体活动时间线；账号与绑定同步身份库并提供批量回填 CLI（`python -m server.auth.identity_sync`），组织管理员/团队管理员写入按绑定/所属团队裁剪；权限矩阵新增 `user.read/write`、`team.read/write`、`project.read/write`。
+- **管理面前端**：新增用户、团队、项目、组织详情页（指标卡、成员/项目/密钥、活动时间线、近 7 天调用趋势、配额与预算余量）；密钥页支持新归属列展示与筛选；签发表单支持「个人 / 团队成员 / 团队服务账号 / Agent」归属选择（旧库回退主体表单）。
+
 ### 数据面（Rust 网关）
 
 - **模型列表 `GET /v1/models`（V1.2.1 关键特性）**：按密钥可见模型过滤（组织发布矩阵 × 密钥 `allowed_models`，只列当前快照已加载的模型组）；按 `anthropic-version` 请求头切换 OpenAI / Anthropic 两种返回格式，401 错误信封同样切换；列表请求不产出用量事件，只写一条请求观测；单上游模式（无登记库）返回空列表。
+
+### 兼容性与升级
+
+- 身份库升级到 keys v8、用量库到 v5、登记库到 v9：继续使用 `admin migrate --registry <path> --keys <path> --usage <path>`（先备份、失败还原，可 `--plan` 预览）；未迁移的旧库维持旧行为。
+- 旧账号/旧绑定可通过 `python -m server.auth.identity_sync --admin-db <path> --keys-db <path> [--plan]` 回填身份库；同人不同 id 可用变更文档 `user.merge` 手工合并。
 
 ### 工程与测试
 

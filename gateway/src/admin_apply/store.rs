@@ -147,6 +147,9 @@ pub(super) async fn existing_org(
     if display.org_contact {
         sql.push_str(", contact_name, contact_email");
     }
+    if display.org_models {
+        sql.push_str(", models");
+    }
     sql.push_str(" FROM organizations WHERE id = ?1");
     let row = sqlx::query(&sql).bind(id).fetch_optional(pool).await?;
     Ok(row.map(|r| {
@@ -159,6 +162,7 @@ pub(super) async fn existing_org(
             cost_center: None,
             contact_name: None,
             contact_email: None,
+            models: None,
         };
         if display.org_name {
             out.name = text_column(&r, "name");
@@ -169,6 +173,9 @@ pub(super) async fn existing_org(
         if display.org_contact {
             out.contact_name = text_column(&r, "contact_name");
             out.contact_email = text_column(&r, "contact_email");
+        }
+        if display.org_models {
+            out.models = json_column(text_column(&r, ORG_MODELS_COLUMN));
         }
         out
     }))
@@ -234,35 +241,259 @@ pub(super) fn dictionary_ref_errors(
     errors
 }
 
-/// 一次读出主体行。连接与连接池都能传：预览用连接池，写入在事务里用连接。
-pub(super) async fn existing_subject<'a, E>(
+/// 读一条内部用户行。没有这张表/列时由上层校验先拦住，这里照常查询。
+pub(super) async fn existing_user<'a, E>(
     executor: E,
     id: &str,
-    display: DisplayColumns,
-) -> Result<Option<SubjectRow>, sqlx::Error>
+) -> Result<Option<UserRow>, sqlx::Error>
 where
     E: sqlx::Executor<'a, Database = sqlx::Sqlite>,
 {
-    let sql = if display.subject_name {
-        SUBJECT_SELECT_DISPLAY_SQL
-    } else {
-        SUBJECT_SELECT_SQL
-    };
-    let row = sqlx::query(sql).bind(id).fetch_optional(executor).await?;
-    Ok(row.map(|r| {
-        let mut out = SubjectRow {
-            id: r.get("id"),
-            tenant_id: r.get("tenant_id"),
-            kind: r.get("kind"),
-            org_id: r.get("org_id"),
-            enabled: r.get::<i64, _>("enabled") != 0,
-            name: None,
-        };
-        if display.subject_name {
-            out.name = text_column(&r, "name");
-        }
-        out
+    let row = sqlx::query(USER_SELECT_SQL)
+        .bind(id)
+        .fetch_optional(executor)
+        .await?;
+    Ok(row.map(|r| UserRow {
+        id: r.get("id"),
+        tenant_id: r.get("tenant_id"),
+        kind: r.get("kind"),
+        login_name: text_column(&r, "login_name"),
+        display_name: text_column(&r, "display_name"),
+        enabled: r.get::<i64, _>("enabled") != 0,
+        status: r.get("status"),
     }))
+}
+
+/// 读一条组织成员关系。
+pub(super) async fn existing_org_member<'a, E>(
+    executor: E,
+    user_id: &str,
+    organization_id: &str,
+) -> Result<Option<OrgMemberRow>, sqlx::Error>
+where
+    E: sqlx::Executor<'a, Database = sqlx::Sqlite>,
+{
+    let row = sqlx::query(
+        "SELECT user_id, organization_id, user_role, enabled FROM organization_memberships WHERE user_id = ?1 AND organization_id = ?2",
+    )
+    .bind(user_id)
+    .bind(organization_id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(row.map(|r| OrgMemberRow {
+        user_id: r.get("user_id"),
+        organization_id: r.get("organization_id"),
+        user_role: r.get("user_role"),
+        enabled: r.get::<i64, _>("enabled") != 0,
+    }))
+}
+
+/// 读一条团队行。
+pub(super) async fn existing_team<'a, E>(
+    executor: E,
+    id: &str,
+) -> Result<Option<TeamRow>, sqlx::Error>
+where
+    E: sqlx::Executor<'a, Database = sqlx::Sqlite>,
+{
+    let row = sqlx::query(TEAM_SELECT_SQL)
+        .bind(id)
+        .fetch_optional(executor)
+        .await?;
+    Ok(row.map(|r| TeamRow {
+        id: r.get("id"),
+        tenant_id: r.get("tenant_id"),
+        organization_id: text_column(&r, "organization_id"),
+        name: text_column(&r, "name"),
+        team_alias: text_column(&r, "team_alias"),
+        description: text_column(&r, "description"),
+        models: json_column(text_column(&r, "models")),
+        enabled: r.get::<i64, _>("enabled") != 0,
+    }))
+}
+
+/// 读一条团队成员关系。
+pub(super) async fn existing_team_member<'a, E>(
+    executor: E,
+    team_id: &str,
+    user_id: &str,
+) -> Result<Option<TeamMemberRow>, sqlx::Error>
+where
+    E: sqlx::Executor<'a, Database = sqlx::Sqlite>,
+{
+    let row = sqlx::query(
+        "SELECT team_id, user_id, role, enabled FROM team_memberships WHERE team_id = ?1 AND user_id = ?2",
+    )
+    .bind(team_id)
+    .bind(user_id)
+    .fetch_optional(executor)
+    .await?;
+    Ok(row.map(|r| TeamMemberRow {
+        team_id: r.get("team_id"),
+        user_id: r.get("user_id"),
+        role: r.get("role"),
+        enabled: r.get::<i64, _>("enabled") != 0,
+    }))
+}
+
+/// 读一条项目行。
+pub(super) async fn existing_project<'a, E>(
+    executor: E,
+    id: &str,
+) -> Result<Option<ProjectRow>, sqlx::Error>
+where
+    E: sqlx::Executor<'a, Database = sqlx::Sqlite>,
+{
+    let row = sqlx::query(PROJECT_SELECT_SQL)
+        .bind(id)
+        .fetch_optional(executor)
+        .await?;
+    Ok(row.map(|r| ProjectRow {
+        id: r.get("id"),
+        tenant_id: r.get("tenant_id"),
+        team_id: r
+            .try_get::<Option<String>, _>("team_id")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+        project_alias: text_column(&r, "project_alias"),
+        name: text_column(&r, "name"),
+        description: text_column(&r, "description"),
+        models: json_column(text_column(&r, "models")),
+        enabled: r.get::<i64, _>("enabled") != 0,
+    }))
+}
+
+/// 读一条 Agent 完整行（M16.16，含展示名）。
+pub(super) async fn existing_agent_record<'a, E>(
+    executor: E,
+    id: &str,
+) -> Result<Option<AgentRecord>, sqlx::Error>
+where
+    E: sqlx::Executor<'a, Database = sqlx::Sqlite>,
+{
+    let row = sqlx::query(AGENT_RECORD_SELECT_SQL)
+        .bind(id)
+        .fetch_optional(executor)
+        .await?;
+    Ok(row.map(|r| AgentRecord {
+        id: r.get("id"),
+        tenant_id: r.get("tenant_id"),
+        name: text_column(&r, "name"),
+        enabled: r.get::<i64, _>("enabled") != 0,
+        kill_switch: r.get::<i64, _>("kill_switch") != 0,
+    }))
+}
+
+/// 读一条 Agent 行（keys v7 agents）。
+pub(super) async fn existing_agent<'a, E>(
+    executor: E,
+    id: &str,
+) -> Result<Option<AgentRow>, sqlx::Error>
+where
+    E: sqlx::Executor<'a, Database = sqlx::Sqlite>,
+{
+    let row = sqlx::query(AGENT_SELECT_SQL)
+        .bind(id)
+        .fetch_optional(executor)
+        .await?;
+    Ok(row.map(|r| AgentRow {
+        tenant_id: r.get("tenant_id"),
+        enabled: r.get::<i64, _>("enabled") != 0,
+        kill_switch: r.get::<i64, _>("kill_switch") != 0,
+    }))
+}
+
+/// 团队的（租户, 所属组织, 是否启用）。没有这个团队就是 None。
+pub(super) async fn team_tenant_org_enabled<'a, E>(
+    executor: E,
+    team_id: &str,
+) -> Result<Option<(String, Option<String>, bool)>, sqlx::Error>
+where
+    E: sqlx::Executor<'a, Database = sqlx::Sqlite>,
+{
+    let row = sqlx::query("SELECT tenant_id, organization_id, enabled FROM teams WHERE id = ?1")
+        .bind(team_id)
+        .fetch_optional(executor)
+        .await?;
+    Ok(row.map(|r| {
+        (
+            r.get("tenant_id"),
+            text_column(&r, "organization_id"),
+            r.get::<i64, _>("enabled") != 0,
+        )
+    }))
+}
+
+/// 组织里除指定用户外还有多少个启用中的组织管理员。
+pub(super) async fn other_enabled_org_admins(
+    conn: &mut sqlx::SqliteConnection,
+    organization_id: &str,
+    exclude_user_id: &str,
+) -> Result<i64, sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT COUNT(*) AS n FROM organization_memberships WHERE organization_id = ?1 AND user_role = 'org_admin' AND enabled = 1 AND user_id <> ?2",
+    )
+    .bind(organization_id)
+    .bind(exclude_user_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(row.get("n"))
+}
+
+/// 组织成员关系变更的最后一道保护：不能把组织最后一个启用中的管理员删掉/降级/停用。
+pub(super) async fn removed_last_admin_error(
+    conn: &mut sqlx::SqliteConnection,
+    existing: Option<&OrgMemberRow>,
+    organization_id: &str,
+    user_id: &str,
+    stays_enabled_admin: bool,
+) -> Result<Option<String>, sqlx::Error> {
+    let was_enabled_admin =
+        existing.is_some_and(|member| member.enabled && member.user_role == "org_admin");
+    if was_enabled_admin
+        && !stays_enabled_admin
+        && other_enabled_org_admins(conn, organization_id, user_id).await? == 0
+    {
+        return Ok(Some(format!(
+            "至少保留一个启用中的组织管理员：{organization_id}"
+        )));
+    }
+    Ok(None)
+}
+
+/// 团队里除指定用户外还有多少个启用中的团队管理员。
+pub(super) async fn other_enabled_team_admins(
+    conn: &mut sqlx::SqliteConnection,
+    team_id: &str,
+    exclude_user_id: &str,
+) -> Result<i64, sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT COUNT(*) AS n FROM team_memberships WHERE team_id = ?1 AND role = 'admin' AND enabled = 1 AND user_id <> ?2",
+    )
+    .bind(team_id)
+    .bind(exclude_user_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(row.get("n"))
+}
+
+/// 团队成员变更的保护：每个团队至少保留一个启用中的团队管理员。
+pub(super) async fn removed_last_team_admin_error(
+    conn: &mut sqlx::SqliteConnection,
+    existing: Option<&TeamMemberRow>,
+    team_id: &str,
+    user_id: &str,
+    stays_enabled_admin: bool,
+) -> Result<Option<String>, sqlx::Error> {
+    let was_enabled_admin = existing.is_some_and(|member| member.enabled && member.role == "admin");
+    if was_enabled_admin
+        && !stays_enabled_admin
+        && other_enabled_team_admins(conn, team_id, user_id).await? == 0
+    {
+        return Ok(Some(format!("至少保留一个启用中的团队管理员：{team_id}")));
+    }
+    Ok(None)
 }
 
 /// 所属组织的（租户, 是否启用）。没有这个组织就是 None。
@@ -363,25 +594,14 @@ pub(super) async fn existing_quota(
     }))
 }
 
-pub(super) fn org_rule_errors(
-    org: Option<(String, bool)>,
-    org_id: &str,
-    tenant_id: &str,
-    creating: bool,
-) -> Vec<String> {
-    let Some((org_tenant, org_enabled)) = org else {
-        return vec![format!("所属组织不存在：{org_id}")];
-    };
-    let mut errors = Vec::new();
-    if org_tenant != tenant_id {
-        errors.push(format!(
-            "主体与所属组织必须在同一个租户（组织 {org_id} 属于租户 {org_tenant}，主体属于 {tenant_id}）"
-        ));
-    }
-    if creating && !org_enabled {
-        errors.push(format!(
-            "所属组织已停用，不能在它下面新建主体：{org_id}（先启用组织再来）"
-        ));
-    }
-    errors
+/// 统计一张表里某列等于给定值的行数（删除前依赖检查用）。
+pub(super) async fn count_refs(
+    conn: &mut sqlx::SqliteConnection,
+    table: &str,
+    column: &str,
+    value: &str,
+) -> Result<i64, sqlx::Error> {
+    let sql = format!("SELECT COUNT(*) AS n FROM {table} WHERE {column} = ?1");
+    let row = sqlx::query(&sql).bind(value).fetch_one(conn).await?;
+    Ok(row.get::<i64, _>("n"))
 }

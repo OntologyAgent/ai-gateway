@@ -129,8 +129,13 @@ async fn build_keys() -> TempFile {
     let pool = open(&file.path).await;
     for ddl in [
         "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL)",
-        "CREATE TABLE subjects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, org_id TEXT NOT NULL, enabled INTEGER NOT NULL)",
-        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, subject_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, allowed_models TEXT)",
+        "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, enabled INTEGER NOT NULL, status TEXT NOT NULL)",
+        "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id))",
+        "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, enabled INTEGER NOT NULL)",
+        "CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (team_id, user_id))",
+        "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, enabled INTEGER NOT NULL)",
+        "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, enabled INTEGER NOT NULL, kill_switch INTEGER NOT NULL DEFAULT 0)",
+        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, allowed_models TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0)",
     ] {
         sqlx::query(ddl).execute(&pool).await.expect("ddl");
     }
@@ -138,30 +143,42 @@ async fn build_keys() -> TempFile {
         .execute(&pool)
         .await
         .expect("seed orgs");
-    sqlx::query("INSERT INTO subjects (id, tenant_id, kind, org_id, enabled) VALUES ('u1','t1','person','o1',1), ('u2','t1','person','o2',1)")
+    sqlx::query("INSERT INTO users (id, tenant_id, enabled, status) VALUES ('u1','t1',1,'active'), ('u2','t1',1,'active')")
         .execute(&pool)
         .await
-        .expect("seed subjects");
-    for (id, subject, plaintext, allowed) in [
+        .expect("seed users");
+    sqlx::query("INSERT INTO organization_memberships VALUES ('u1','o1',1), ('u2','o2',1)")
+        .execute(&pool)
+        .await
+        .expect("seed memberships");
+    for (id, user, org, plaintext, allowed) in [
         (
             "k-main",
             "u1",
+            "o1",
             KEY_MAIN,
             Some(r#"["alpha","beta","gamma","delta","zeta","epsilon","ghost"]"#),
         ),
-        ("k-alpha-only", "u1", KEY_ALPHA_ONLY, Some(r#"["alpha"]"#)),
-        ("k-wild", "u2", KEY_WILD_O2, Some(r#"["*"]"#)),
-        ("k-empty", "u1", KEY_EMPTY, None),
+        (
+            "k-alpha-only",
+            "u1",
+            "o1",
+            KEY_ALPHA_ONLY,
+            Some(r#"["alpha"]"#),
+        ),
+        ("k-wild", "u2", "o2", KEY_WILD_O2, Some(r#"["*"]"#)),
+        ("k-empty", "u1", "o1", KEY_EMPTY, None),
     ] {
         let hash = Sha256::digest(plaintext.as_bytes())
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
-        sqlx::query("INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled, allowed_models) VALUES (?1,'t1',?2,?3,1,?4)")
+        sqlx::query("INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, allowed_models, user_id, organization_id) VALUES (?1,'t1',?2,1,?3,?4,?5)")
             .bind(id)
-            .bind(subject)
             .bind(hash)
             .bind(allowed)
+            .bind(user)
+            .bind(org)
             .execute(&pool)
             .await
             .expect("seed key");

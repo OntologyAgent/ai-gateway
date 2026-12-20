@@ -31,22 +31,20 @@ class PrefillsTests(unittest.TestCase):
             CREATE TABLE organizations (
                 id TEXT PRIMARY KEY, kind TEXT, enabled INTEGER, name TEXT, cost_center TEXT
             );
-            CREATE TABLE subjects (id TEXT PRIMARY KEY, kind TEXT, org_id TEXT, enabled INTEGER, name TEXT);
             CREATE TABLE dictionary_entries (
                 kind TEXT, id TEXT, tenant_id TEXT, name TEXT, enabled INTEGER
             );
             CREATE TABLE virtual_keys (
-                id TEXT PRIMARY KEY, subject_id TEXT, enabled INTEGER, key_prefix TEXT, expires_at TEXT,
+                id TEXT PRIMARY KEY, enabled INTEGER, key_prefix TEXT, expires_at TEXT,
                 default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT
             );
             INSERT INTO organizations VALUES ('org-a','internal',1,'研发部','CC-01');
-            INSERT INTO subjects VALUES ('sub-1','user','org-a',1,'alice');
-            INSERT INTO dictionary_entries VALUES ('project','p1','t1','项目一',1);
-            INSERT INTO dictionary_entries VALUES ('project','p3','t1','停用项目',0);
             INSERT INTO dictionary_entries VALUES ('application','app1','t1','应用一',1);
-            INSERT INTO virtual_keys VALUES ('k1','sub-1',1,'agw-abc','2027-01-01T00:00:00Z','p1','app1',NULL);
-            INSERT INTO virtual_keys VALUES ('k2','sub-1',0,'agw-off',NULL,NULL,NULL,NULL);
-            INSERT INTO virtual_keys VALUES ('k3','sub-1',1,'agw-old','2020-01-01T00:00:00Z',NULL,NULL,NULL);
+            INSERT INTO dictionary_entries VALUES ('application','app-off','t1','停用应用',0);
+            INSERT INTO dictionary_entries VALUES ('tool','tool1','t1','工具一',1);
+            INSERT INTO virtual_keys VALUES ('k1',1,'agw-abc','2027-01-01T00:00:00Z','p1','app1',NULL);
+            INSERT INTO virtual_keys VALUES ('k2',0,'agw-off',NULL,NULL,NULL,NULL);
+            INSERT INTO virtual_keys VALUES ('k3',1,'agw-old','2020-01-01T00:00:00Z',NULL,NULL,NULL);
             """
         )
         conn.commit(); conn.close()
@@ -101,27 +99,28 @@ class PrefillsTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_dictionary_prefills(self):
-        values, err = cp.prefill_dictionary_upsert({"kind": "project", "id": "p1"})
+        values, err = cp.prefill_dictionary_upsert({"kind": "application", "id": "app1"})
         self.assertIsNone(err)
-        self.assertEqual(values["name"], "项目一")
+        self.assertEqual(values["name"], "应用一")
         self.assertTrue(values["enabled"])
-        values, err = cp.prefill_dictionary_upsert({"kind": "application", "id": "app-new", "name": "新应用"})
+        values, err = cp.prefill_dictionary_upsert({"kind": "tool", "id": "tool-new", "name": "新工具"})
         self.assertIsNone(err)
-        self.assertEqual((values["id"], values["name"], values["enabled"]), ("app-new", "新应用", True))
+        self.assertEqual((values["id"], values["name"], values["enabled"]), ("tool-new", "新工具", True))
+        self.assertIn("只能是 application / tool", cp.prefill_dictionary_upsert({"kind": "project", "id": "p1"})[1])
         self.assertIsNotNone(cp.prefill_dictionary_upsert({"kind": "bad", "id": "x"})[1])
-        self.assertIsNotNone(cp.prefill_dictionary_upsert({"kind": "project"})[1])
-        values, err = cp.prefill_dictionary_disable({"kind": "project", "id": "p1"})
+        self.assertIsNotNone(cp.prefill_dictionary_upsert({"kind": "application"})[1])
+        values, err = cp.prefill_dictionary_disable({"kind": "application", "id": "app1"})
         self.assertIsNone(err)
-        self.assertEqual(values["id"], "p1")
-        self.assertIn("已经停用", cp.prefill_dictionary_disable({"kind": "project", "id": "p3"})[1])
-        self.assertIn("没有这个", cp.prefill_dictionary_disable({"kind": "project", "id": "missing"})[1])
+        self.assertEqual(values["id"], "app1")
+        self.assertIn("已经停用", cp.prefill_dictionary_disable({"kind": "application", "id": "app-off"})[1])
+        self.assertIn("没有这个", cp.prefill_dictionary_disable({"kind": "application", "id": "missing"})[1])
         self.assertIsNotNone(cp.prefill_dictionary_disable({"kind": "bad", "id": "x"})[1])
-        self.assertIsNotNone(cp.prefill_dictionary_disable({"kind": "project"})[1])
-        row, err = cp._dictionary_row("project", "p1")
+        self.assertIsNotNone(cp.prefill_dictionary_disable({"kind": "project", "id": "p1"})[1])
+        row, err = cp._dictionary_row("application", "app1")
         self.assertIsNone(err)
-        self.assertEqual(row["id"], "p1")
+        self.assertEqual(row["id"], "app1")
 
-    def test_org_and_subject_prefills(self):
+    def test_org_prefills(self):
         values, err = cp.prefill_org_upsert({"id": "org-a"})
         self.assertIsNone(err)
         self.assertEqual(values["cost_center"], "CC-01")
@@ -131,16 +130,6 @@ class PrefillsTests(unittest.TestCase):
         self.assertEqual(cp.prefill_org_disable({"id": "org-a"})[0]["id"], "org-a")
         self.assertIn("没有这个组织", cp.prefill_org_disable({"id": "missing"})[1])
         self.assertIsNotNone(cp.prefill_org_disable({})[1])
-
-        values, err = cp.prefill_subject_upsert({"id": "sub-1"})
-        self.assertIsNone(err)
-        self.assertEqual(values["org_id"], "org-a")
-        values, err = cp.prefill_subject_upsert({"id": "sub-new", "org_id": "org-a"})
-        self.assertEqual((values["id"], values["org_id"]), ("sub-new", "org-a"))
-        self.assertIsNotNone(cp.prefill_subject_upsert({})[1])
-        self.assertEqual(cp.prefill_subject_disable({"id": "sub-1"})[0]["id"], "sub-1")
-        self.assertIn("没有这个主体", cp.prefill_subject_disable({"id": "missing"})[1])
-        self.assertIsNotNone(cp.prefill_subject_disable({})[1])
 
     def test_provider_and_endpoint_prefills(self):
         values, err = cp.prefill_provider_upsert({"id": "deepseek"})
@@ -175,11 +164,10 @@ class PrefillsTests(unittest.TestCase):
         self.assertIsNotNone(cp.prefill_endpoint_disable({})[1])
 
     def test_key_prefills_and_rotation_rules(self):
-        values, err = cp.prefill_key_create({"subject_id": "sub-1", "id": "k9", "note": "备注"})
+        values, err = cp.prefill_key_create({"user_id": "sub-1", "organization_id": "org-a", "id": "k9", "note": "备注"})
         self.assertIsNone(err)
-        self.assertEqual((values["subject_id"], values["id"], values["note"]), ("sub-1", "k9", "备注"))
-        self.assertIn("没有这个主体", cp.prefill_key_create({"subject_id": "missing"})[1])
-        self.assertIsNotNone(cp.prefill_key_create({})[1])
+        self.assertEqual((values["user_id"], values["organization_id"], values["id"], values["note"]), ("sub-1", "org-a", "k9", "备注"))
+        self.assertIn("要给 user_id", cp.prefill_key_create({})[1])
 
         values, err = cp.prefill_key_revoke({"id": "k1"})
         self.assertIsNone(err)
@@ -237,8 +225,7 @@ class PrefillsTests(unittest.TestCase):
 
         for kind, args in [
             ("org_upsert", {"id": "org-a"}),
-            ("subject_upsert", {"id": "sub-1"}),
-            ("dictionary_upsert", {"kind": "project", "id": "p1"}),
+            ("dictionary_upsert", {"kind": "application", "id": "app1"}),
             ("provider_upsert", {"id": "deepseek"}),
             ("endpoint_upsert", {"id": "e1"}),
             ("key_rotate", {"id": "k1"}),

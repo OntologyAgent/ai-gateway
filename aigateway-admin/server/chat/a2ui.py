@@ -1093,8 +1093,11 @@ FORM_FIELDS = {
         {"name": "priority", "label": "优先级（越大越先试）", "placeholder": "40", "required": True},
     ],
     "key": [
-        {"name": "subject_id", "label": "主体编号", "placeholder": "svc-pay", "required": True},
-        {"name": "project_id", "label": "项目（可选，只是备注）", "placeholder": "payment-gateway", "required": False},
+        {"name": "user_id", "label": "用户编号（个人 / 团队成员）", "placeholder": "u-1001", "required": False},
+        {"name": "team_id", "label": "团队编号（团队成员 / 服务账号）", "placeholder": "tm-1001", "required": False},
+        {"name": "organization_id", "label": "组织编号（个人 / Agent）", "placeholder": "org-int", "required": False},
+        {"name": "agent_id", "label": "Agent 编号", "placeholder": "agent-1", "required": False},
+        {"name": "project_id", "label": "所属项目（可选，须同团队）", "placeholder": "payment-gateway", "required": False},
         {"name": "note", "label": "备注（可选）", "placeholder": "谁在用、干什么", "required": False},
         {"name": "expires_at", "label": "到期时间（可选）", "type": "datetime", "placeholder": "留空 = 永不过期", "required": False},
     ],

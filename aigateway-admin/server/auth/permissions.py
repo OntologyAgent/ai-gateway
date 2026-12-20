@@ -33,10 +33,10 @@ INTERNAL_ROLES: tuple[str, ...] = (
     "platform_admin", "ops", "cost_admin", "internal_readonly",
 )
 
-# (动作编号, 类别, 动作说明)；前 24 个是动作，之后是说明条目（不入矩阵）
+# (动作编号, 类别, 动作说明)；前 30 个是动作，之后是说明条目（不入矩阵）
 ACTION_ROWS: list[tuple[str, str, str]] = [
     ("system.read", "只读", "看健康、版本、配置项、库结构、快照 / 待重载、路由表、熔断、接入方模板、迁移状态、事件通道健康、容量与性能"),
-    ("identity.read", "只读", "看组织、主体、归属字典、成本中心、组织联系人"),
+    ("identity.read", "只读", "看组织、用户、团队、项目、Agent、归属字典、成本中心、组织联系人"),
     ("config.read", "只读", "看接入方、接入点、模型组选路顺序；不含对外发布的模型目录"),
     ("catalog.read", "只读", "看对外发布的模型目录、上下文长度与对外单价"),
     ("key.read", "只读", "看虚拟密钥列表（脱敏）、密钥使用画像"),
@@ -45,7 +45,7 @@ ACTION_ROWS: list[tuple[str, str, str]] = [
     ("audit.read", "只读", "看变更记录 / 管理操作审计、被拒记录、异常行为、门户访问、权限变更、变更日历"),
     ("account.read", "只读", "看账号、绑定关系、机器令牌列表（掩码）与权限对照表"),
     ("config.write", "写", "维护接入方、接入点、上游密钥、模型组排序与优先级、启停、导入导出接入配置、门户公告、对话技能库"),
-    ("identity.write", "写", "维护组织、主体、归属字典、成本中心、组织联系人、归属推断规则、停用与导入"),
+    ("identity.write", "写", "维护组织、Agent、归属字典、成本中心、组织联系人、归属推断规则、停用与导入"),
     ("key.write", "写", "签发、吊销、轮换虚拟密钥、绑定默认归属、限制来源地址"),
     ("model_catalog.write", "写", "维护模型组属性、对外发布矩阵、模型别名、模型上下线与弃用、限制密钥可用模型"),
     ("reload.run", "写", "执行重载"),
@@ -59,6 +59,12 @@ ACTION_ROWS: list[tuple[str, str, str]] = [
     ("account.write", "写", "创建 / 停用账号、邀请外部账号、重置密码、踢出他人会话、绑定与解除组织 / 项目"),
     ("machine_token.write", "写", "签发、授权、轮换、吊销机器令牌"),
     ("chat.use", "对话", "使用管理面对话控制台（工具按目标动作与数据范围再判）"),
+    ("user.read", "只读", "看内部用户列表与详情（组织/团队成员关系、名下密钥）"),
+    ("user.write", "写", "维护内部用户（新建、修改、停用、启用）"),
+    ("team.read", "只读", "看团队列表与详情（成员、项目、团队密钥）"),
+    ("team.write", "写", "维护团队与团队成员（新建、修改、启停、成员角色）"),
+    ("project.read", "只读", "看项目列表与详情（所属团队、项目下密钥）"),
+    ("project.write", "写", "维护项目（新建、修改、停用）"),
 ]
 ACTIONS: tuple[str, ...] = tuple(row[0] for row in ACTION_ROWS)
 ACTION_META: dict[str, dict[str, str]] = {
@@ -67,7 +73,7 @@ ACTION_META: dict[str, dict[str, str]] = {
 
 MATRIX_ZH: dict[str, dict[str, str]] = {
     "system.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
-    "identity.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "禁止", "machine": "按令牌授权"},
+    "identity.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
     "config.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
     "catalog.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
     "key.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
@@ -77,7 +83,7 @@ MATRIX_ZH: dict[str, dict[str, str]] = {
     "account.read": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "永不授予"},
     "config.write": {"platform_admin": "允许", "ops": "允许", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
     "identity.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
-    "key.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
+    "key.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
     "model_catalog.write": {"platform_admin": "允许", "ops": "允许", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
     "reload.run": {"platform_admin": "允许", "ops": "允许", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
     "probe.run": {"platform_admin": "允许", "ops": "允许", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
@@ -90,6 +96,12 @@ MATRIX_ZH: dict[str, dict[str, str]] = {
     "account.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "永不授予"},
     "machine_token.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "永不授予"},
     "chat.use": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "禁止", "org_member": "禁止", "machine": "禁止"},
+    "user.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
+    "user.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
+    "team.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
+    "team.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
+    "project.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
+    "project.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
 }
 
 # 中文规则与内部判定含义
@@ -152,7 +164,10 @@ OP_PREFIX_ACTIONS: tuple[tuple[str, str], ...] = (
     ("endpoint.", "config.write"),
     ("setting.", "config.write"),
     ("org.", "identity.write"),
-    ("subject.", "identity.write"),
+    ("agent.", "identity.write"),
+    ("user.", "user.write"),
+    ("team.", "team.write"),
+    ("project.", "project.write"),
     ("dictionary.", "identity.write"),
     ("key.", "key.write"),
     ("price.", "price.write"),
@@ -173,7 +188,10 @@ OP_PREFIX_ACTIONS: tuple[tuple[str, str], ...] = (
 
 # 个别操作不按前缀归动作（M4.7：限制密钥可用模型属于模型目录写）
 OP_EXACT_ACTIONS: dict[str, str] = {
-    "key.set_allowed_models": "model_catalog.write",
+    "key.set_allowed_models": "key.write",
+    # 组织成员关系由组织管理员（绑定范围）维护；对应 team.write 的「仅绑定范围」。
+    "org.member.upsert": "team.write",
+    "org.member.remove": "team.write",
 }
 
 
@@ -208,7 +226,6 @@ READ_TOOL_ACTIONS: dict[str, str] = {
     "runtime_config": "system.read",
     "schema_status": "system.read",
     "list_organizations": "identity.read",
-    "list_subjects": "identity.read",
     "list_dictionary": "identity.read",
     "list_prices": "config.read",
     "list_price_rules": "config.read",
@@ -241,8 +258,6 @@ READ_TOOL_ACTIONS: dict[str, str] = {
 WRITE_KIND_ACTIONS: dict[str, str] = {
     "org_upsert": "identity.write",
     "org_disable": "identity.write",
-    "subject_upsert": "identity.write",
-    "subject_disable": "identity.write",
     "dictionary_upsert": "identity.write",
     "dictionary_disable": "identity.write",
     "provider_upsert": "config.write",
@@ -278,7 +293,7 @@ WRITE_KIND_ACTIONS: dict[str, str] = {
     "quota_upsert": "quota.write",
     "quota_remove": "quota.write",
     "model_group_upsert": "model_catalog.write",
-    "key_set_allowed_models": "model_catalog.write",
+    "key_set_allowed_models": "key.write",
 }
 
 
@@ -324,8 +339,11 @@ _DYNAMIC_ROUTES = (
 _ACTION_ROUTES = (
     ("GET", r"^/api/auth/accounts$", "account.read"),
     ("POST", r"^/api/auth/accounts$", "account.write"),
-    ("POST", r"^/api/auth/accounts/[^/]+/(disable|enable|invite|reset-password|role|binding|binding/remove|reset-link)$", "account.write"),
-    ("GET", r"^/api/auth/bindings$", "account.read"),
+    ("GET", r"^/api/auth/accounts/[^/]+$", "account.read"),
+    ("GET", r"^/api/auth/accounts/[^/]+/sessions$", "account.read"),
+    ("POST", r"^/api/auth/accounts/[^/]+/sessions/revoke-all$", "account.write"),
+    ("DELETE", r"^/api/auth/accounts/[^/]+/sessions/[^/]+$", "account.write"),
+    ("POST", r"^/api/auth/accounts/[^/]+/(disable|enable|invite|reset-password|role|reset-link)$", "account.write"),
     ("GET", r"^/api/model-groups$", "config.read"),
     ("GET", r"^/api/quotas$", "usage.summary.read"),
     ("POST", r"^/api/quotas/sync-spend$", "quota.write"),
@@ -388,11 +406,21 @@ _ACTION_ROUTES = (
     ("GET", r"^/api/tracking/proposals/[^/]+$", "config.read"),
     ("GET", r"^/api/tracking/proposals$", "config.read"),
     ("GET", r"^/api/keys$", "key.read"),
+    ("GET", r"^/api/keys/[^/]+$", "key.read"),
+    ("GET", r"^/api/users$", "user.read"),
+    ("GET", r"^/api/users/[^/]+$", "user.read"),
+    ("GET", r"^/api/teams$", "team.read"),
+    ("GET", r"^/api/teams/[^/]+$", "team.read"),
+    ("GET", r"^/api/projects$", "project.read"),
+    ("GET", r"^/api/projects/[^/]+$", "project.read"),
     ("GET", r"^/api/organizations$", "identity.read"),
-    ("GET", r"^/api/subjects$", "identity.read"),
+    ("GET", r"^/api/organizations/[^/]+$", "identity.read"),
+    ("GET", r"^/api/agents$", "identity.read"),
+    ("GET", r"^/api/agents/[^/]+$", "identity.read"),
     ("GET", r"^/api/dictionary$", "identity.read"),
     ("GET", r"^/api/usage/summary$", "usage.summary.read"),
     ("GET", r"^/api/usage/aggregate$", "usage.summary.read"),
+    ("GET", r"^/api/usage/spend$", "usage.summary.read"),
     ("GET", r"^/api/usage/(facets|events)$", "usage.events.read"),
     ("GET", r"^/api/chat/info$", "chat.use"),
     ("GET", r"^/api/chat/conversation/[^/]+$", "chat.use"),
@@ -488,15 +516,18 @@ class PermissionStore:
         except sqlite3.Error as exc:
             raise PermissionStoreError(str(exc))
 
-    def permissions_for(self, account_id: str, *, bound: bool = False) -> dict[str, Any]:
+    def permissions_for(
+        self, account_id: str, *, bound: bool = False, role_override: str | None = None
+    ) -> dict[str, Any]:
         """返回 {role, role_label, actions, scope, audit_filter}；失败关闭为无权限。
 
-        bound = 账号有有效组织绑定；组织角色只有绑定有效时才拿到「仅绑定范围」的动作。
+        bound = 账号有有效组织成员关系；组织角色只有成员关系有效时才拿到「仅绑定范围」的动作。
+        role_override = 外部账号由组织成员关系推出的有效组织角色（admin_account_roles 没存）。
         """
         try:
-            role = self.get_role(account_id)
+            role = role_override or self.get_role(account_id)
         except PermissionStoreError:
-            role = None
+            role = role_override
         if role is None:
             return {"role": None, "role_label": None, "actions": [], "scope": None, "audit_filter": False}
         decisions = {action: evaluate(role, action, bound=bound) for action in ACTIONS}

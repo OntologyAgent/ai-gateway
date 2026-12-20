@@ -243,5 +243,164 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(us.reporting_offset_minutes(Path(self.tmp.name) / "none.db"), 0)
 
 
+
+SCHEMA_V2 = """CREATE TABLE usage_daily (
+    day TEXT NOT NULL,
+    org_id TEXT NOT NULL,
+    org_kind TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    application_id TEXT NOT NULL,
+    virtual_key_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    endpoint_id TEXT NOT NULL,
+    status_code INTEGER NOT NULL,
+    calls INTEGER NOT NULL,
+    failed INTEGER NOT NULL,
+    rejected INTEGER NOT NULL,
+    tokens_in INTEGER NOT NULL,
+    tokens_out INTEGER NOT NULL,
+    cached_tokens INTEGER NOT NULL,
+    not_captured INTEGER NOT NULL,
+    last_ts TEXT NOT NULL,
+    user_id TEXT NOT NULL DEFAULT '',
+    team_id TEXT NOT NULL DEFAULT '',
+    agent_id TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (day, org_id, org_kind, project_id, application_id, virtual_key_id, user_id, team_id, agent_id, model, provider, endpoint_id, status_code)
+)"""
+
+ROWS_V2 = [
+    # day, org, kind, project, app, key, model, provider, ep, status, calls, failed, rejected, tin, tout, cached, nc, last_ts, user, team, agent
+    ("2026-12-15", "org-a", "internal", "p1", "app1", "k1", "m-alpha", "deepseek", "ep1", 200, 3, 0, 0, 30, 15, 0, 0, "2026-12-15T09:00:00Z", "u1", "tm1", ""),
+    ("2026-12-15", "org-a", "internal", "p1", "app1", "k1", "m-alpha", "deepseek", "ep1", 200, 1, 0, 0, 10, 5, 0, 0, "2026-12-15T10:00:00Z", "u1", "tm2", ""),
+    ("2026-12-15", "org-a", "internal", "p1", "app1", "k2", "m-alpha", "deepseek", "ep1", 200, 1, 0, 0, 10, 5, 0, 0, "2026-12-15T11:00:00Z", "", "tm1", ""),
+    ("2026-12-15", "org-a", "internal", "", "", "k3", "m-alpha", "deepseek", "ep1", 200, 1, 0, 0, 5, 5, 0, 0, "2026-12-15T12:00:00Z", "", "", "a1"),
+]
+
+
+class NewDimensionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Path(self.tmp.name) / "usage.db"
+        conn = sqlite3.connect(self.db)
+        conn.execute(SCHEMA_V2)
+        conn.executemany(
+            "INSERT INTO usage_daily VALUES (" + ",".join("?" * 21) + ")",
+            ROWS_V2,
+        )
+        conn.commit()
+        conn.close()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_group_by_user_team_and_agent(self):
+        teams = us.aggregate(self.db, window_days=1, group_by="team", today=TODAY)
+        rows = {r["group"]["team"]: r["calls"] for r in teams["rows"]}
+        self.assertEqual(rows, {"tm1": 4, "tm2": 1, None: 1})
+        self.assertEqual(teams["totals"]["calls"], 6)
+
+        multi = us.aggregate(
+            self.db, window_days=1, group_by="user,team", today=TODAY
+        )
+        pairs = {
+            (r["group"]["user"], r["group"]["team"])
+            for r in multi["rows"]
+        }
+        self.assertEqual(
+            pairs,
+            {("u1", "tm1"), ("u1", "tm2"), (None, "tm1"), (None, None)},
+        )
+
+        agent = us.aggregate(self.db, window_days=1, group_by="agent", today=TODAY)
+        self.assertIn({"agent": "a1"}, [r["group"] for r in agent["rows"]])
+
+    def test_group_by_day_for_trend(self):
+        out = us.aggregate(
+            self.db,
+            from_day="2026-12-15",
+            to_day="2026-12-15",
+            group_by="day",
+            filters={"team": "tm1"},
+            today=TODAY,
+        )
+        self.assertEqual(out["group_by"], ["day"])
+        self.assertEqual(len(out["rows"]), 1)
+        self.assertEqual(out["rows"][0]["group"], {"day": "2026-12-15"})
+        self.assertEqual(out["rows"][0]["calls"], 4)
+        self.assertEqual(out["totals"]["calls"], 4)
+
+    def test_filters_on_new_dimensions(self):
+        for name, value, expected_calls in [
+            ("user", "u1", 4),
+            ("team", "tm1", 4),
+            ("agent", "a1", 1),
+        ]:
+            out = us.aggregate(
+                self.db, window_days=1, group_by="org", filters={name: value}, today=TODAY
+            )
+            self.assertEqual(out["totals"]["calls"], expected_calls, name)
+            self.assertEqual(out["filters"], {name: value})
+
+        summary = us.summary(self.db, window_days=1, filters={"team": "tm1"}, today=TODAY)
+        self.assertEqual(summary["total"], 4)
+        facets = us.facets(self.db, filters={"user": "u1"})
+        self.assertEqual(facets["orgs"], [{"id": "org-a", "total": 4}])
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class SpendBreakdownTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.usage = root / "usage.db"
+        self.admin = root / "admin.db"
+        conn = sqlite3.connect(self.usage)
+        conn.execute(SCHEMA)
+        conn.executemany("INSERT INTO usage_daily VALUES (" + ",".join("?" * 18) + ")", ROWS)
+        conn.commit()
+        conn.close()
+        conn = sqlite3.connect(self.admin)
+        conn.execute(
+            "CREATE TABLE model_prices (id TEXT, version INTEGER, model TEXT, input_price_micros INTEGER, "
+            "output_price_micros INTEGER, cache_read_price_micros INTEGER)"
+        )
+        conn.execute(
+            "INSERT INTO model_prices VALUES ('p1', 1, 'm-alpha', 1000000, 2000000, 500000)"
+        )
+        conn.commit()
+        conn.close()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_spend_breakdown_estimates_cost_and_ranks(self):
+        from server.system import catalog_governance as cg
+
+        out = cg.spend_breakdown(
+            str(self.usage), str(self.admin), from_day="2026-12-15", to_day="2026-12-15",
+            group_by="model", limit=10,
+        )
+        rows = {row["id"]: row for row in out["rows"]}
+        self.assertEqual(set(rows), {"m-alpha", "m-beta"})
+        self.assertEqual(rows["m-alpha"]["spent_micros"], 76)
+        self.assertEqual(rows["m-alpha"]["calls"], 6)
+        self.assertEqual(rows["m-beta"]["spent_micros"], 0)
+        self.assertEqual(rows["m-beta"]["unpriced_tokens"], 2)
+        self.assertEqual(out["rows"][0]["id"], "m-alpha")
+        self.assertEqual(out["totals"]["spent_micros"], 76)
+
+        top1 = cg.spend_breakdown(
+            str(self.usage), str(self.admin), from_day="2026-12-15", to_day="2026-12-15",
+            group_by="model", limit=1,
+        )
+        self.assertEqual(len(top1["rows"]), 1)
+        self.assertTrue(top1["truncated"])
+        with self.assertRaises(us.UsageSummaryError):
+            cg.spend_breakdown(
+                str(self.usage), str(self.admin), group_by="bogus",
+                from_day="2026-12-15", to_day="2026-12-15",
+            )

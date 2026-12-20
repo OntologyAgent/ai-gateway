@@ -154,6 +154,7 @@ pub(super) async fn plan_with(
                 cost_center,
                 contact_name,
                 contact_email,
+                models,
             } => {
                 let before = existing_org(pool, id, display).await?;
                 // 撞上已有编号按修改处理，但类型与租户必须和库里一致
@@ -185,6 +186,10 @@ pub(super) async fn plan_with(
                         cost_center: cost_center.clone(),
                         contact_name: contact_name.clone(),
                         contact_email: contact_email.clone(),
+                        models: models
+                            .as_ref()
+                            .map(|list| serde_json::json!(list))
+                            .or_else(|| before.as_ref().and_then(|row| row.models.clone())),
                     }),
                 });
             }
@@ -201,67 +206,676 @@ pub(super) async fn plan_with(
                     after: None,
                 });
             }
-            Op::SubjectUpsert {
+            Op::OrgDelete { id } => {
+                let before = existing_org(pool, id, display).await?;
+                if before.is_none() {
+                    report.errors.push(format!("组织不存在：{id}"));
+                }
+                report.changes.push(Change {
+                    op: "org.delete".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: None,
+                });
+            }
+            Op::UserUpsert {
                 id,
                 tenant_id,
                 kind,
-                org_id,
+                login_name,
+                display_name,
                 enabled,
-                name,
+                status,
             } => {
-                let before = existing_subject(pool, id, display).await?;
-                // 撞上已有编号按修改处理，但租户、类型与所属组织必须和库里一致
+                let before = if display.users {
+                    existing_user(pool, id).await?
+                } else {
+                    None
+                };
                 if let Some(before) = &before {
                     if before.kind != *kind {
                         report.errors.push(format!(
-                            "主体类型建好后不可修改（{id} 现在是 {}，不能改成 {kind}）",
+                            "用户类型建好后不可修改（{id} 现在是 {}，不能改成 {kind}）",
                             before.kind
                         ));
                     }
                     if before.tenant_id != *tenant_id {
                         report.errors.push(format!(
-                            "主体所属租户建好后不可修改（{id} 现在是 {}，不能改成 {tenant_id}）",
+                            "用户所属租户建好后不可修改（{id} 现在是 {}，不能改成 {tenant_id}）",
                             before.tenant_id
                         ));
                     }
-                    if before.org_id != *org_id {
-                        report.errors.push(format!(
-                            "主体所属组织建好后不可改（{id} 现在属于 {}，不能改到 {org_id}）；要换组织只能新建主体",
-                            before.org_id
-                        ));
-                    }
                 }
-                // 「组织必须启用」只对新建生效，所以要先知道这一行在不在
-                let org = org_tenant_and_enabled(pool, org_id).await?;
-                report
-                    .errors
-                    .extend(org_rule_errors(org, org_id, tenant_id, before.is_none()));
                 report.changes.push(Change {
-                    op: "subject.upsert".into(),
+                    op: "user.upsert".into(),
                     id: id.clone(),
                     secret: None,
                     before: before.as_ref().and_then(to_value),
-                    after: to_value(&SubjectRow {
+                    after: to_value(&UserRow {
                         id: id.clone(),
                         tenant_id: tenant_id.clone(),
                         kind: kind.clone(),
-                        org_id: org_id.clone(),
+                        login_name: login_name.clone(),
+                        display_name: display_name.clone(),
                         enabled: *enabled,
-                        name: name.clone(),
+                        status: status.clone(),
                     }),
                 });
             }
-            Op::SubjectDisable { id } => {
-                let before = existing_subject(pool, id, display).await?;
+            Op::UserDisable { id } => {
+                let before = if display.users {
+                    existing_user(pool, id).await?
+                } else {
+                    None
+                };
                 if before.is_none() {
-                    report.errors.push(format!("主体不存在：{id}"));
+                    report.errors.push(format!("用户不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.enabled = false;
+                    row.status = "disabled".into();
+                    row
+                });
+                report.changes.push(Change {
+                    op: "user.disable".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
+            Op::UserEnable { id } => {
+                let before = if display.users {
+                    existing_user(pool, id).await?
+                } else {
+                    None
+                };
+                if before.is_none() {
+                    report.errors.push(format!("用户不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.enabled = true;
+                    row.status = "active".into();
+                    row
+                });
+                report.changes.push(Change {
+                    op: "user.enable".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
+            Op::UserDelete { id } => {
+                let before = existing_user(pool, id).await?;
+                if before.is_none() {
+                    report.errors.push(format!("用户不存在：{id}"));
                 }
                 report.changes.push(Change {
-                    op: "subject.disable".into(),
+                    op: "user.delete".into(),
                     id: id.clone(),
                     secret: None,
                     before: before.as_ref().and_then(to_value),
                     after: None,
+                });
+            }
+            Op::UserMerge {
+                source_user_id,
+                target_user_id,
+            } => {
+                let source = if display.users {
+                    existing_user(pool, source_user_id).await?
+                } else {
+                    None
+                };
+                let target = if display.users {
+                    existing_user(pool, target_user_id).await?
+                } else {
+                    None
+                };
+                if display.users {
+                    if source.is_none() {
+                        report
+                            .errors
+                            .push(format!("待合并用户不存在：{source_user_id}"));
+                    }
+                    if target.is_none() {
+                        report
+                            .errors
+                            .push(format!("目标用户不存在：{target_user_id}"));
+                    }
+                    if let Some(target) = &target {
+                        if !target.enabled || target.status == "disabled" {
+                            report.errors.push(format!(
+                                "目标用户已停用，不能作为合并目标：{target_user_id}（先启用目标用户再来）"
+                            ));
+                        }
+                    }
+                }
+                let mut key_ids: Vec<String> = Vec::new();
+                let mut org_ids: Vec<String> = Vec::new();
+                let mut team_ids: Vec<String> = Vec::new();
+                if display.users
+                    && display.org_memberships
+                    && display.team_memberships
+                    && display.key.ownership_ready()
+                    && source.is_some()
+                    && target.is_some()
+                {
+                    let mut conn = pool.acquire().await?;
+                    key_ids = sqlx::query_scalar(
+                        "SELECT id FROM virtual_keys WHERE user_id = ?1 ORDER BY id",
+                    )
+                    .bind(source_user_id)
+                    .fetch_all(&mut *conn)
+                    .await?;
+                    org_ids = sqlx::query_scalar(
+                        "SELECT organization_id FROM organization_memberships WHERE user_id = ?1 ORDER BY organization_id",
+                    )
+                    .bind(source_user_id)
+                    .fetch_all(&mut *conn)
+                    .await?;
+                    team_ids = sqlx::query_scalar(
+                        "SELECT team_id FROM team_memberships WHERE user_id = ?1 ORDER BY team_id",
+                    )
+                    .bind(source_user_id)
+                    .fetch_all(&mut *conn)
+                    .await?;
+                }
+                let before = match (&source, &target) {
+                    (Some(source), Some(target)) => Some(serde_json::json!({
+                        "source_user": source,
+                        "target_user": target,
+                    })),
+                    _ => None,
+                };
+                let after = target.as_ref().map(|target| {
+                    serde_json::json!({
+                        "target_user": target,
+                        "moved_key_ids": key_ids,
+                        "merged_org_ids": org_ids,
+                        "merged_team_ids": team_ids,
+                    })
+                });
+                report.changes.push(Change {
+                    op: "user.merge".into(),
+                    id: format!("{source_user_id}->{target_user_id}"),
+                    secret: None,
+                    before,
+                    after,
+                });
+            }
+            Op::OrgMemberUpsert {
+                user_id,
+                organization_id,
+                user_role,
+                enabled,
+            } => {
+                let before = if display.org_memberships {
+                    existing_org_member(pool, user_id, organization_id).await?
+                } else {
+                    None
+                };
+                if display.users && display.org_memberships {
+                    let mut conn = pool.acquire().await?;
+                    let user = existing_user(&mut *conn, user_id).await?;
+                    let org = org_tenant_and_enabled(&mut *conn, organization_id).await?;
+                    match (&user, &org) {
+                        (None, _) => report.errors.push(format!("用户不存在：{user_id}")),
+                        (_, None) => report.errors.push(format!("组织不存在：{organization_id}")),
+                        (Some(user), Some((org_tenant, _))) => {
+                            if user.tenant_id != *org_tenant {
+                                report.errors.push(format!(
+                                    "组织成员的用户与组织必须在同一个租户（用户 {user_id} 属于 {}，组织 {organization_id} 属于 {org_tenant}）",
+                                    user.tenant_id
+                                ));
+                            }
+                        }
+                    }
+                    let stays_enabled_admin = *enabled && user_role == "org_admin";
+                    if let Some(error) = removed_last_admin_error(
+                        &mut conn,
+                        before.as_ref(),
+                        organization_id,
+                        user_id,
+                        stays_enabled_admin,
+                    )
+                    .await?
+                    {
+                        report.errors.push(error);
+                    }
+                }
+                report.changes.push(Change {
+                    op: "org.member.upsert".into(),
+                    id: format!("{user_id}@{organization_id}"),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: to_value(&OrgMemberRow {
+                        user_id: user_id.clone(),
+                        organization_id: organization_id.clone(),
+                        user_role: user_role.clone(),
+                        enabled: *enabled,
+                    }),
+                });
+            }
+            Op::OrgMemberRemove {
+                user_id,
+                organization_id,
+            } => {
+                let before = if display.org_memberships {
+                    existing_org_member(pool, user_id, organization_id).await?
+                } else {
+                    None
+                };
+                if before.is_none() {
+                    report
+                        .errors
+                        .push(format!("组织成员关系不存在：{user_id}@{organization_id}"));
+                }
+                if display.org_memberships {
+                    let mut conn = pool.acquire().await?;
+                    if let Some(error) = removed_last_admin_error(
+                        &mut conn,
+                        before.as_ref(),
+                        organization_id,
+                        user_id,
+                        false,
+                    )
+                    .await?
+                    {
+                        report.errors.push(error);
+                    }
+                }
+                report.changes.push(Change {
+                    op: "org.member.remove".into(),
+                    id: format!("{user_id}@{organization_id}"),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: None,
+                });
+            }
+            Op::TeamUpsert {
+                id,
+                tenant_id,
+                organization_id,
+                name,
+                team_alias,
+                description,
+                models,
+                enabled,
+            } => {
+                let before = if display.teams {
+                    existing_team(pool, id).await?
+                } else {
+                    None
+                };
+                if let Some(before) = &before {
+                    if before.tenant_id != *tenant_id {
+                        report.errors.push(format!(
+                            "团队所属租户建好后不可修改（{id} 现在是 {}，不能改成 {tenant_id}）",
+                            before.tenant_id
+                        ));
+                    }
+                }
+                if display.teams {
+                    if let Some(org_id) = organization_id {
+                        match org_tenant_and_enabled(pool, org_id).await? {
+                            None => report.errors.push(format!("所属组织不存在：{org_id}")),
+                            Some((org_tenant, org_enabled)) => {
+                                if org_tenant != *tenant_id {
+                                    report.errors.push(format!(
+                                        "团队与所属组织必须在同一个租户（组织 {org_id} 属于租户 {org_tenant}，团队属于 {tenant_id}）"
+                                    ));
+                                }
+                                let newly_attached = before.as_ref().is_none_or(|row| {
+                                    row.organization_id.as_deref() != Some(org_id.as_str())
+                                });
+                                if newly_attached && !org_enabled {
+                                    report.errors.push(format!(
+                                        "所属组织已停用，不能把团队挂到它下面：{org_id}（先启用组织再来）"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                report.changes.push(Change {
+                    op: "team.upsert".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: to_value(&TeamRow {
+                        id: id.clone(),
+                        tenant_id: tenant_id.clone(),
+                        organization_id: organization_id.clone(),
+                        name: name.clone(),
+                        team_alias: team_alias.clone(),
+                        description: description.clone(),
+                        models: models
+                            .as_ref()
+                            .map(|list| serde_json::json!(list))
+                            .or_else(|| before.as_ref().and_then(|row| row.models.clone())),
+                        enabled: *enabled,
+                    }),
+                });
+            }
+            Op::TeamDisable { id } => {
+                let before = if display.teams {
+                    existing_team(pool, id).await?
+                } else {
+                    None
+                };
+                if before.is_none() {
+                    report.errors.push(format!("团队不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.enabled = false;
+                    row
+                });
+                report.changes.push(Change {
+                    op: "team.disable".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
+            Op::TeamEnable { id } => {
+                let before = if display.teams {
+                    existing_team(pool, id).await?
+                } else {
+                    None
+                };
+                if before.is_none() {
+                    report.errors.push(format!("团队不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.enabled = true;
+                    row
+                });
+                report.changes.push(Change {
+                    op: "team.enable".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
+            Op::TeamDelete { id } => {
+                let before = existing_team(pool, id).await?;
+                if before.is_none() {
+                    report.errors.push(format!("团队不存在：{id}"));
+                }
+                report.changes.push(Change {
+                    op: "team.delete".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: None,
+                });
+            }
+            Op::TeamMemberUpsert {
+                team_id,
+                user_id,
+                role,
+                enabled,
+            } => {
+                let before = if display.team_memberships {
+                    existing_team_member(pool, team_id, user_id).await?
+                } else {
+                    None
+                };
+                if display.team_memberships && display.teams && display.users {
+                    let mut conn = pool.acquire().await?;
+                    let team = team_tenant_org_enabled(&mut *conn, team_id).await?;
+                    let user = existing_user(&mut *conn, user_id).await?;
+                    match (&team, &user) {
+                        (None, _) => report.errors.push(format!("团队不存在：{team_id}")),
+                        (_, None) => report.errors.push(format!("用户不存在：{user_id}")),
+                        (Some((team_tenant, team_org, _)), Some(user)) => {
+                            if user.tenant_id != *team_tenant {
+                                report.errors.push(format!(
+                                    "团队成员的用户与团队必须在同一个租户（用户 {user_id} 属于 {}，团队 {team_id} 属于 {team_tenant}）",
+                                    user.tenant_id
+                                ));
+                            }
+                            if let Some(org_id) = team_org {
+                                if !display.org_memberships {
+                                    report.errors.push(
+                                        "身份库缺少组织成员表，无法校验团队成员是否属于团队所属组织；先运行 admin migrate --keys <path> 补齐".into(),
+                                    );
+                                } else {
+                                    match existing_org_member(&mut *conn, user_id, org_id).await? {
+                                        Some(member) if member.enabled => {}
+                                        Some(_) => report.errors.push(format!(
+                                            "用户 {user_id} 在团队所属组织 {org_id} 的成员关系已停用，不能加入该团队"
+                                        )),
+                                        None => report.errors.push(format!(
+                                            "用户 {user_id} 还不是团队所属组织 {org_id} 的成员，不能加入该团队（先加入组织）"
+                                        )),
+                                    }
+                                }
+                            }
+                            let stays_enabled_admin = *enabled && role == "admin";
+                            if let Some(error) = removed_last_team_admin_error(
+                                &mut conn,
+                                before.as_ref(),
+                                team_id,
+                                user_id,
+                                stays_enabled_admin,
+                            )
+                            .await?
+                            {
+                                report.errors.push(error);
+                            }
+                        }
+                    }
+                }
+                report.changes.push(Change {
+                    op: "team.member.upsert".into(),
+                    id: format!("{user_id}@{team_id}"),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: to_value(&TeamMemberRow {
+                        team_id: team_id.clone(),
+                        user_id: user_id.clone(),
+                        role: role.clone(),
+                        enabled: *enabled,
+                    }),
+                });
+            }
+            Op::TeamMemberRemove { team_id, user_id } => {
+                let before = if display.team_memberships {
+                    existing_team_member(pool, team_id, user_id).await?
+                } else {
+                    None
+                };
+                if before.is_none() {
+                    report
+                        .errors
+                        .push(format!("团队成员关系不存在：{user_id}@{team_id}"));
+                }
+                if display.team_memberships {
+                    let mut conn = pool.acquire().await?;
+                    if let Some(error) = removed_last_team_admin_error(
+                        &mut conn,
+                        before.as_ref(),
+                        team_id,
+                        user_id,
+                        false,
+                    )
+                    .await?
+                    {
+                        report.errors.push(error);
+                    }
+                }
+                report.changes.push(Change {
+                    op: "team.member.remove".into(),
+                    id: format!("{user_id}@{team_id}"),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: None,
+                });
+            }
+            Op::ProjectUpsert {
+                id,
+                tenant_id,
+                team_id,
+                project_alias,
+                name,
+                description,
+                models,
+                enabled,
+            } => {
+                let before = if display.projects {
+                    existing_project(pool, id).await?
+                } else {
+                    None
+                };
+                if let Some(before) = &before {
+                    if before.tenant_id != *tenant_id {
+                        report.errors.push(format!(
+                            "项目所属租户建好后不可修改（{id} 现在是 {}，不能改成 {tenant_id}）",
+                            before.tenant_id
+                        ));
+                    }
+                }
+                if display.projects && display.teams {
+                    match team_tenant_org_enabled(pool, team_id).await? {
+                        None => report.errors.push(format!("所属团队不存在：{team_id}")),
+                        Some((team_tenant, _, team_enabled)) => {
+                            if team_tenant != *tenant_id {
+                                report.errors.push(format!(
+                                    "项目与所属团队必须在同一个租户（团队 {team_id} 属于租户 {team_tenant}，项目属于 {tenant_id}）"
+                                ));
+                            }
+                            let newly_attached =
+                                before.as_ref().is_none_or(|row| row.team_id != *team_id);
+                            if newly_attached && !team_enabled {
+                                report.errors.push(format!(
+                                    "所属团队已停用，不能把项目挂到它下面：{team_id}（先启用团队再来）"
+                                ));
+                            }
+                        }
+                    }
+                }
+                report.changes.push(Change {
+                    op: "project.upsert".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: to_value(&ProjectRow {
+                        id: id.clone(),
+                        tenant_id: tenant_id.clone(),
+                        team_id: team_id.clone(),
+                        project_alias: project_alias.clone(),
+                        name: name.clone(),
+                        description: description.clone(),
+                        models: models
+                            .as_ref()
+                            .map(|list| serde_json::json!(list))
+                            .or_else(|| before.as_ref().and_then(|row| row.models.clone())),
+                        enabled: *enabled,
+                    }),
+                });
+            }
+            Op::ProjectDisable { id } => {
+                let before = if display.projects {
+                    existing_project(pool, id).await?
+                } else {
+                    None
+                };
+                if before.is_none() {
+                    report.errors.push(format!("项目不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.enabled = false;
+                    row
+                });
+                report.changes.push(Change {
+                    op: "project.disable".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
+            Op::ProjectDelete { id } => {
+                let before = existing_project(pool, id).await?;
+                if before.is_none() {
+                    report.errors.push(format!("项目不存在：{id}"));
+                }
+                report.changes.push(Change {
+                    op: "project.delete".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: None,
+                });
+            }
+            Op::AgentUpsert {
+                id,
+                tenant_id,
+                name,
+                enabled,
+                kill_switch,
+            } => {
+                let before = existing_agent_record(pool, id).await?;
+                if let Some(before) = &before {
+                    if before.tenant_id != *tenant_id {
+                        report.errors.push(format!(
+                            "Agent 所属租户建好后不可修改（{id} 现在是 {}，不能改成 {tenant_id}）",
+                            before.tenant_id
+                        ));
+                    }
+                }
+                report.changes.push(Change {
+                    op: "agent.upsert".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: to_value(&AgentRecord {
+                        id: id.clone(),
+                        tenant_id: tenant_id.clone(),
+                        name: name.clone(),
+                        enabled: *enabled,
+                        kill_switch: *kill_switch,
+                    }),
+                });
+            }
+            Op::AgentDisable { id } => {
+                let before = existing_agent_record(pool, id).await?;
+                if before.is_none() {
+                    report.errors.push(format!("Agent 不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.enabled = false;
+                    row
+                });
+                report.changes.push(Change {
+                    op: "agent.disable".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
+            Op::AgentEnable { id } => {
+                let before = existing_agent_record(pool, id).await?;
+                if before.is_none() {
+                    report.errors.push(format!("Agent 不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.enabled = true;
+                    row
+                });
+                report.changes.push(Change {
+                    op: "agent.enable".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
                 });
             }
             Op::DictionaryUpsert {
@@ -316,20 +930,29 @@ pub(super) async fn plan_with(
                 });
             }
             Op::KeyCreate {
-                subject_id,
                 id,
+                user_id,
+                team_id,
+                organization_id,
+                agent_id,
+                service_account,
                 project_id,
                 application_id,
                 tool_id,
                 expires_at,
                 note,
                 allowed_models,
+                key_alias,
             } => {
                 // 编号：自带就用自带的，否则从变更号推——同一份变更重试时推出来的编号相同
                 let key_id = key_create_id(id.as_deref(), &doc.change_id, index);
                 let mut draft = KeyDraft {
                     id: key_id.clone(),
-                    subject_id: subject_id.clone(),
+                    user_id: user_id.clone(),
+                    team_id: team_id.clone(),
+                    organization_id: organization_id.clone(),
+                    agent_id: agent_id.clone(),
+                    service_account: *service_account,
                     // 形状不合法的值在校验里已经报了错，这里留空，不往差异里放
                     project_id: project_id.as_deref().and_then(crate::usage::valid_value),
                     application_id: application_id
@@ -341,29 +964,30 @@ pub(super) async fn plan_with(
                         .and_then(crate::time::unix_from_rfc3339)
                         .map(|secs| crate::time::rfc3339_from_unix(secs.max(0) as u64)),
                     note: note.clone(),
+                    key_alias: key_alias.clone(),
                     allowed_models: allowed_models.clone(),
                     sealed: None,
                 };
-                let (errors, subject) = {
+                let (errors, tenant) = {
                     let mut conn = pool.acquire().await?;
-                    check_key_issue(&mut conn, &draft, display.key, display.dictionary).await?
+                    check_key_issue(&mut conn, &draft, display).await?
                 };
                 report.errors.extend(errors);
-                // 明文只在签发模式生成。主体不在就没有租户可拼——这份变更一定被拒。
+                // 明文只在签发模式生成。没有可用租户就拼不出——这份变更一定被拒。
                 if issuing {
-                    if let Some(subject) = &subject {
-                        draft.sealed = Some(SealedKey::issue(&subject.tenant_id));
+                    if let Some(tenant) = &tenant {
+                        draft.sealed = Some(SealedKey::issue(tenant));
                     }
                 }
                 report.changes.push(Change {
                     op: "key.create".into(),
                     id: key_id,
                     secret: None,
-                    // 新增：改前为空。主体不在就给不出改后的样子（这份变更一定被拒）。
+                    // 新增：改前为空。归属不全就给不出改后的样子（这份变更一定被拒）。
                     before: None,
-                    after: subject
+                    after: tenant
                         .as_ref()
-                        .map(|subject| draft.row(&subject.tenant_id, true, display.key))
+                        .map(|tenant| draft.row(tenant, true, display.key))
                         .and_then(|row| to_value(&row)),
                 });
                 issued[index] = Some(draft);
@@ -512,18 +1136,106 @@ pub(super) async fn plan_with(
                     after: normalized.as_deref().map(view),
                 });
             }
+            Op::KeyBlock { id } => {
+                let before = existing_key(pool, id.as_str(), display.key).await?;
+                if before.is_none() {
+                    report.errors.push(format!("密钥不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.blocked = Some(true);
+                    row
+                });
+                report.changes.push(Change {
+                    op: "key.block".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
+            Op::KeyUnblock { id } => {
+                let before = existing_key(pool, id.as_str(), display.key).await?;
+                if before.is_none() {
+                    report.errors.push(format!("密钥不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.blocked = Some(false);
+                    row
+                });
+                report.changes.push(Change {
+                    op: "key.unblock".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
+            Op::KeyDelete { id } => {
+                let before = existing_key(pool, id.as_str(), display.key).await?;
+                if before.is_none() {
+                    report.errors.push(format!("密钥不存在：{id}"));
+                }
+                report.changes.push(Change {
+                    op: "key.delete".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: None,
+                });
+            }
+            Op::KeySetAlias { id, key_alias } => {
+                let before = existing_key(pool, id.as_str(), display.key).await?;
+                if before.is_none() {
+                    report.errors.push(format!("密钥不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.key_alias = key_alias.clone().filter(|value| !value.trim().is_empty());
+                    row
+                });
+                report.changes.push(Change {
+                    op: "key.set_alias".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
+            Op::KeySetNote { id, note } => {
+                let before = existing_key(pool, id.as_str(), display.key).await?;
+                if before.is_none() {
+                    report.errors.push(format!("密钥不存在：{id}"));
+                }
+                let after = before.clone().map(|mut row| {
+                    row.note = note.clone().filter(|value| !value.trim().is_empty());
+                    row
+                });
+                report.changes.push(Change {
+                    op: "key.set_note".into(),
+                    id: id.clone(),
+                    secret: None,
+                    before: before.as_ref().and_then(to_value),
+                    after: after.as_ref().and_then(to_value),
+                });
+            }
             Op::KeySetExpiry { id, expires_at } => {
                 let before = existing_key(pool, id.as_str(), display.key).await?;
                 if before.is_none() {
                     report.errors.push(format!("密钥不存在：{id}"));
                 }
-                // 只动 expires_at：规范成协调世界时写法，与签发时一致。
-                let normalized = crate::time::unix_from_rfc3339(expires_at)
-                    .map(|secs| crate::time::rfc3339_from_unix(secs.max(0) as u64));
-                let after = match (&before, normalized) {
-                    (Some(row), Some(value)) => {
+                // 只动 expires_at：规范成协调世界时写法，与签发时一致；None 表示清掉到期时间。
+                let normalized = expires_at.as_deref().and_then(|raw| {
+                    crate::time::unix_from_rfc3339(raw)
+                        .map(|secs| crate::time::rfc3339_from_unix(secs.max(0) as u64))
+                });
+                let after = match (&before, expires_at) {
+                    (Some(row), None) => {
                         let mut row = row.clone();
-                        row.expires_at = Some(value);
+                        row.expires_at = None;
+                        Some(row)
+                    }
+                    (Some(row), Some(_)) => {
+                        let mut row = row.clone();
+                        row.expires_at = normalized;
                         Some(row)
                     }
                     _ => None,
@@ -563,7 +1275,9 @@ pub(super) fn snapshot_view(
     let row = row?;
     if op.starts_with("setting.")
         || op.starts_with("org.")
-        || op.starts_with("subject.")
+        || op.starts_with("user.")
+        || op.starts_with("team.")
+        || op.starts_with("project.")
         || op.starts_with("dictionary.")
         || op.starts_with("key.")
     {

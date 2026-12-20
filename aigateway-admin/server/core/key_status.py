@@ -1,4 +1,4 @@
-"""密钥展示状态与近况只读计算：到期判定、按主体/组织启用状态排序与按密钥用量近况。
+"""密钥展示状态与近况只读计算：按新身份模型归属判定状态与按密钥用量近况。
 
 从 main.py 迁出；配置与用量助手经 server.main 动态解析，保持 main.REGISTRY_DB / USAGE_DB 等 patch 点。
 """
@@ -41,23 +41,132 @@ def _not_expired(conn: sqlite3.Connection, alias: str, now: datetime) -> tuple[s
     )
 
 
-def _key_status(row: dict, now_unix: int) -> str:
-    """一把密钥现在的状态。顺序和网关的判定一致：已吊销 → 到期 → 主体 → 组织，先看密钥自己的两个状态。"""
+def _load_key_status_maps(conn: sqlite3.Connection) -> dict | None:
+    """新身份模型各表启用状态映射；缺表/缺列时返回 None。"""
+    required = {
+        "users": ("id", "tenant_id", "kind", "login_name", "display_name", "enabled", "status"),
+        "organization_memberships": ("user_id", "organization_id", "user_role", "enabled"),
+        "teams": ("id", "tenant_id", "organization_id", "name", "team_alias", "description", "enabled"),
+        "team_memberships": ("team_id", "user_id", "role", "enabled"),
+        "projects": ("id", "tenant_id", "team_id", "project_alias", "name", "description", "enabled"),
+        "agents": ("id", "tenant_id", "enabled", "kill_switch"),
+        "organizations": ("id", "tenant_id", "kind", "enabled"),
+    }
+    for table, columns in required.items():
+        present = set(_optional_columns(conn, table, columns))
+        if not set(columns).issubset(present):
+            return None
+    try:
+        users = {
+            row["id"]: {"enabled": bool(row["enabled"]), "status": row["status"]}
+            for row in conn.execute("SELECT id, enabled, status FROM users").fetchall()
+        }
+        teams = {
+            row["id"]: {"organization_id": row["organization_id"], "enabled": bool(row["enabled"])}
+            for row in conn.execute("SELECT id, organization_id, enabled FROM teams").fetchall()
+        }
+        projects = {
+            row["id"]: {"team_id": row["team_id"], "enabled": bool(row["enabled"])}
+            for row in conn.execute("SELECT id, team_id, enabled FROM projects").fetchall()
+        }
+        agents = {
+            row["id"]: {"enabled": bool(row["enabled"]), "kill_switch": bool(row["kill_switch"])}
+            for row in conn.execute("SELECT id, enabled, kill_switch FROM agents").fetchall()
+        }
+        organizations = {
+            row["id"]: bool(row["enabled"])
+            for row in conn.execute("SELECT id, enabled FROM organizations").fetchall()
+        }
+        org_memberships = {
+            (row["user_id"], row["organization_id"]): bool(row["enabled"])
+            for row in conn.execute(
+                "SELECT user_id, organization_id, enabled FROM organization_memberships"
+            ).fetchall()
+        }
+        team_memberships = {
+            (row["team_id"], row["user_id"]): bool(row["enabled"])
+            for row in conn.execute(
+                "SELECT team_id, user_id, enabled FROM team_memberships"
+            ).fetchall()
+        }
+    except sqlite3.Error:
+        return None
+    return {
+        "users": users,
+        "teams": teams,
+        "projects": projects,
+        "agents": agents,
+        "organizations": organizations,
+        "org_memberships": org_memberships,
+        "team_memberships": team_memberships,
+    }
+
+
+def _new_model_key_status(row: dict, maps: dict, now_unix: int) -> str:
+    """keys v7 新模型的密钥状态：顺序对齐数据面校验（已吊销→到期→归属与启用）。"""
     if not row["enabled"]:
         return "revoked"
+    if bool(row.get("blocked")):
+        return "blocked"
     if row.get("expires_at") is not None:
         expires_unix = _rfc3339_unix(row["expires_at"])
         if expires_unix is None:
             return "expiry_invalid"
         if now_unix >= expires_unix:
             return "expired"
-    if row.get("subject_enabled") is None:
-        return "subject_missing"
-    if not row["subject_enabled"]:
-        return "subject_disabled"
-    if row.get("org_enabled") is None:
+    user_id = row.get("user_id")
+    team_id = row.get("team_id")
+    project_id = row.get("project_id")
+    agent_id = row.get("agent_id")
+    org_id = row.get("organization_id")
+    is_sa = bool(row.get("is_service_account"))
+    if is_sa and (user_id or not team_id):
+        return "service_account_invalid"
+    if not user_id and not team_id and not agent_id:
+        return "key_owner_missing"
+    if user_id:
+        user = maps["users"].get(user_id)
+        if user is None:
+            return "user_missing"
+        if not user["enabled"] or user["status"] == "disabled":
+            return "user_disabled"
+    team = maps["teams"].get(team_id) if team_id else None
+    if team_id:
+        if team is None:
+            return "team_missing"
+        if not team["enabled"]:
+            return "team_disabled"
+    if project_id:
+        project = maps["projects"].get(project_id)
+        if project is None:
+            return "project_missing"
+        if not project["enabled"]:
+            return "project_disabled"
+        if not team_id or project["team_id"] != team_id:
+            return "project_team_mismatch"
+    if agent_id:
+        agent = maps["agents"].get(agent_id)
+        if agent is None:
+            return "agent_missing"
+        if not agent["enabled"] or agent["kill_switch"]:
+            return "agent_disabled"
+    team_org = team["organization_id"] if team else None
+    if org_id and team_org and org_id != team_org:
+        return "organization_team_mismatch"
+    effective_org = org_id or team_org
+    if not effective_org or effective_org not in maps["organizations"]:
         return "org_missing"
-    if not row["org_enabled"]:
+    if user_id:
+        if (user_id, effective_org) not in maps["org_memberships"]:
+            return "org_member_missing"
+        if not maps["org_memberships"][(user_id, effective_org)]:
+            return "org_member_disabled"
+        if team_id:
+            if (team_id, user_id) not in maps["team_memberships"]:
+                return "team_member_missing"
+            if not maps["team_memberships"][(team_id, user_id)]:
+                return "team_member_disabled"
+    if not maps["organizations"][effective_org]:
         return "org_disabled"
     return "active"
 

@@ -45,9 +45,8 @@ class ChangeRoutesTests(unittest.IsolatedAsyncioTestCase):
         conn = sqlite3.connect(self.keys)
         conn.executescript(
             "CREATE TABLE organizations (id TEXT PRIMARY KEY, kind TEXT, enabled INTEGER, name TEXT);"
-            "CREATE TABLE subjects (id TEXT PRIMARY KEY, kind TEXT, org_id TEXT, enabled INTEGER);"
             "CREATE TABLE dictionary_entries (kind TEXT, id TEXT, tenant_id TEXT, name TEXT, enabled INTEGER);"
-            "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, subject_id TEXT, enabled INTEGER);"
+            "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, enabled INTEGER);"
         )
         conn.commit(); conn.close()
         conn = sqlite3.connect(self.usage)
@@ -123,7 +122,7 @@ class ChangeRoutesTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(main, "_gateway_sees_expiry", new=mock.AsyncMock(return_value=False)):
             expiry = await self.client.post(
                 "/api/change/plan",
-                json={"ops": [{"op": "key.create", "subject_id": "sub-1", "expires_at": "2027-01-01T00:00:00Z"}]},
+                json={"ops": [{"op": "key.create", "expires_at": "2027-01-01T00:00:00Z"}]},
             )
         self.assertEqual(expiry.status_code, 422)
         self.assertEqual(expiry.json()["error"], "expiry_column_not_seen_by_gateway")

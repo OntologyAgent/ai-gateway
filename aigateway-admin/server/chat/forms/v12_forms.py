@@ -14,12 +14,12 @@ def build(prefills: dict) -> dict:
             "prefill": prefills["prefill_quota_upsert"],
             "summary": "配置配额或速率限制（组织 / 项目 / 密钥）；先出表单，人确认后才落库。",
             "properties": {
-                "scope_kind": {"type": "string", "enum": ["org", "project", "key"]},
+                "scope_kind": {"type": "string", "enum": ["org", "team", "team_member", "project", "user", "key", "agent"]},
                 "scope_id": {"type": "string"},
             },
             "required": ["scope_kind", "scope_id"],
             "fields": [
-                _field("scope_kind", "范围类型", required=True, kind="select", options=(("org", "组织"), ("project", "项目"), ("key", "密钥"))),
+                _field("scope_kind", "范围类型", required=True, kind="select", options=(("org", "组织"), ("team", "团队"), ("team_member", "团队成员"), ("project", "项目"), ("user", "用户"), ("key", "密钥"), ("agent", "Agent"))),
                 _field("scope_id", "范围对象编号", required=True, placeholder="o1"),
                 _field("period", "周期", kind="select", options=(("day", "按日"), ("month", "按月"), ("total", "按总量"))),
                 _field("max_requests", "请求上限", placeholder="留空继承 / 0 禁止 / -1 不限"),
@@ -39,10 +39,10 @@ def build(prefills: dict) -> dict:
             "op": "quota.remove",
             "prefill": prefills["prefill_quota_remove"],
             "summary": "移除一条配额策略；先出表单，人确认后才落库。",
-            "properties": {"scope_kind": {"type": "string", "enum": ["org", "project", "key"]}, "scope_id": {"type": "string"}},
+            "properties": {"scope_kind": {"type": "string", "enum": ["org", "team", "team_member", "project", "user", "key", "agent"]}, "scope_id": {"type": "string"}},
             "required": ["scope_kind", "scope_id"],
             "fields": [
-                _field("scope_kind", "范围类型", required=True, kind="select", options=(("org", "组织"), ("project", "项目"), ("key", "密钥"))),
+                _field("scope_kind", "范围类型", required=True, kind="select", options=(("org", "组织"), ("team", "团队"), ("team_member", "团队成员"), ("project", "项目"), ("user", "用户"), ("key", "密钥"), ("agent", "Agent"))),
                 _field("scope_id", "范围对象编号", required=True),
             ],
         },

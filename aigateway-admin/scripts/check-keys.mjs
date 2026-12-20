@@ -74,6 +74,11 @@ const DICT_ENTRIES = {
 const cleanFixtures = () => {
   runSql(REGISTRY, "DELETE FROM endpoints WHERE id='" + ENDPOINT + "'; DELETE FROM providers WHERE id='" + PROVIDER + "';");
   // 签出来的密钥编号是从变更号推的，脚本不认得：按主体整批清
+  try {
+    const ids = runSql(KEYS_DB, "SELECT id FROM virtual_keys WHERE user_id IN (" + quoted(SUBJ_IDS.concat(["u-plain"])) + ") OR team_id='team-key-model';")
+      .trim().split("\n").filter(Boolean);
+    if (ids.length) runSql(REGISTRY, "DELETE FROM quota_policies WHERE scope_kind='key' AND scope_id IN (" + quoted(ids) + ");");
+  } catch {}
   runSql(
     KEYS_DB,
     "DELETE FROM virtual_keys WHERE user_id IN (" + quoted(SUBJ_IDS.concat(["u-plain"])) + ") OR team_id='team-key-model';" +
@@ -581,6 +586,39 @@ try {
     tool: uiKey.default_tool_id,
   };
 
+  // ── 5a2. 密钥配额入口：列表行「配额」打开表单，新建 / 编辑 / 移除 ──
+  if (uiKey) {
+    const quotaOf = async () => ((await getJson(page, "/api/quotas")).policies ?? []).find((p) => p.scope_kind === "key" && p.scope_id === uiKey.id) ?? null;
+    await page.goto(BASE + "/keys", { waitUntil: "networkidle" });
+    await page.locator("tr", { hasText: SUBJ }).first().waitFor({ timeout: 20000 });
+    await rowAction(page, uiKey.id, "配额");
+    await page.locator("#quota-max-requests").waitFor({ timeout: 10000 });
+    await page.locator("#quota-max-requests").fill("50");
+    await page.locator("#quota-max-tokens").fill("1000");
+    await page.locator("#quota-limit-mode").selectOption("hard");
+    await page.getByRole("button", { name: "预览变更" }).click();
+    await confirmDialog(page);
+    await page.waitForTimeout(500);
+    const created = await quotaOf();
+    await rowAction(page, uiKey.id, "配额");
+    await page.getByRole("button", { name: "移除配额" }).waitFor({ timeout: 15000 });
+    await page.locator("#quota-max-requests").fill("80");
+    await page.getByRole("button", { name: "预览变更" }).click();
+    await confirmDialog(page);
+    await page.waitForTimeout(500);
+    const edited = await quotaOf();
+    await rowAction(page, uiKey.id, "配额");
+    await page.getByRole("button", { name: "移除配额" }).click();
+    await confirmDialog(page);
+    await page.waitForTimeout(500);
+    const removed = await quotaOf();
+    out.keyQuota = {
+      created: created?.max_requests === 50 && created?.max_tokens === 1000 && created?.limit_mode === "hard",
+      edited: edited?.max_requests === 80,
+      removed: removed === null,
+    };
+  }
+
   // ── 5b. 轮换：一份文档组合 key.create + key.set_expiry；预览两条改动；新明文只出现一次；旧 key 宽限截止落库且仍可用 ──
   if (uiKey) {
     const graceIso = "2999-12-31T15:59:59Z";
@@ -742,6 +780,10 @@ const checks = {
     out.rotate?.inheritedApplication === "ui-application" &&
     out.rotate?.inheritedTool === "ui-tool" &&
     out.rotate?.leakedOldSecret === false,
+  keyQuotaFormCreatedEditedRemoved:
+    out.keyQuota?.created === true &&
+    out.keyQuota?.edited === true &&
+    out.keyQuota?.removed === true,
   rotatePreviewShowsBothOps:
     out.rotate?.previewOk === true &&
     same(out.rotate?.previewOps, ["key.create", "key.set_expiry"]) &&

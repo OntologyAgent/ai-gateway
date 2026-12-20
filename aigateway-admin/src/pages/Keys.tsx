@@ -12,6 +12,7 @@ import { KeyFormSheet } from "@/components/app/KeyFormSheet";
 import { KeyRotateSheet } from "@/components/app/KeyRotateSheet";
 import { OneTimeKeyCard } from "@/components/app/OneTimeKeyCard";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import { QuotaFormSheet } from "@/components/app/QuotaFormSheet";
 import {
   fetchKeys,
   fmtTimeShort,
@@ -27,6 +28,7 @@ import {
   type VirtualKey,
 } from "@/lib/keys";
 import { fetchGatewaySchema } from "@/lib/gateway";
+import { fetchQuotas, type QuotaPolicyRow } from "@/lib/v12";
 import { orgKindText } from "@/lib/organizations";
 import { cn } from "@/lib/utils";
 
@@ -46,6 +48,7 @@ export function Keys() {
   const can = useCan();
   const canWrite = can("key.write");
   const canModelWrite = can("model_catalog.write");
+  const canQuotaWrite = can("quota.write");
   const canChat = can("chat.use");
   const [rows, setRows] = useState<VirtualKey[]>([]);
   const [usage, setUsage] = useState<KeyUsageInfo | null>(null);
@@ -54,6 +57,9 @@ export function Keys() {
   const [formOpen, setFormOpen] = useState(false);
   // 正在轮换的那一把（null = 没开弹窗）
   const [rotateFor, setRotateFor] = useState<VirtualKey | null>(null);
+  const [quotaFor, setQuotaFor] = useState<VirtualKey | null>(null);
+  const [quotaPolicies, setQuotaPolicies] = useState<QuotaPolicyRow[]>([]);
+  const [quotaError, setQuotaError] = useState<string | null>(null);
   const [modelsFor, setModelsFor] = useState<VirtualKey | null>(null);
   const [modelsText, setModelsText] = useState("");
   const [pending, setPending] = useState<Pending | null>(null);
@@ -169,6 +175,10 @@ export function Keys() {
         </select>
       </div>
 
+      {quotaError ? (
+        <p className="mb-3 rounded-ctl border border-warn/30 bg-warn/8 px-3 py-2 text-[length:var(--text-table)] text-warn">配额读不了：{quotaError}</p>
+      ) : null}
+
       <div className="mb-4 flex items-center gap-4 text-[length:var(--text-table)] text-muted-foreground">
         <span>共 {loading ? "—" : rows.length} 个</span>
         <span className="text-ok">启用中 {loading ? "—" : active}</span>
@@ -213,7 +223,7 @@ export function Keys() {
                   <TableHead className="w-[84px]">状态</TableHead>
                   <TableHead className="w-[132px]">近况</TableHead>
                   {/* 右侧 Agent 面板打开时主区只有七百多像素：操作列固定在右边，窄的时候也看得见 */}
-                  <TableHead className="sticky right-0 w-[92px] bg-white/95 pl-2" />
+                  <TableHead className="sticky right-0 w-[112px] bg-white/95 pl-2" />
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -345,6 +355,20 @@ export function Keys() {
                         </div>
                       ) : (
                         <div className="flex items-center justify-end gap-0">
+                          {canQuotaWrite ? (
+                            <Button
+                              variant="ghost"
+                              className="h-7 px-0.5 text-[length:var(--text-table)] text-muted-foreground hover:text-primary"
+                              onClick={() => {
+                                setQuotaError(null);
+                                fetchQuotas()
+                                  .then((payload) => { setQuotaPolicies(payload.policies); setQuotaFor(k); })
+                                  .catch((e: Error) => setQuotaError(e.message));
+                              }}
+                            >
+                              配额
+                            </Button>
+                          ) : null}
                           {canModelWrite ? (
                             <Button
                               variant="ghost"
@@ -408,6 +432,35 @@ export function Keys() {
         ops={pending?.ops ?? null}
         onApplied={load}
         onSecret={pending?.issuing ? (secret) => setIssued({ secret, label: pending.label }) : undefined}
+      />
+
+      <QuotaFormSheet
+        open={quotaFor !== null}
+        onOpenChange={(openState) => { if (!openState) setQuotaFor(null); }}
+        scopes={quotaFor ? [{ kind: "key", id: quotaFor.id, label: quotaFor.key_prefix ?? quotaFor.id }] : []}
+        policies={quotaPolicies}
+        initialScopeKey={quotaFor ? "key:" + quotaFor.id : undefined}
+        onSubmit={(ops) => {
+          const row = quotaFor;
+          if (!row) return;
+          setQuotaFor(null);
+          setPending({
+            title: "配置密钥配额 · " + (row.key_prefix ?? row.id),
+            ops,
+            issuing: false,
+            label: "",
+          });
+        }}
+        onRemove={quotaFor ? () => {
+          const row = quotaFor;
+          setQuotaFor(null);
+          setPending({
+            title: "移除密钥配额 · " + (row.key_prefix ?? row.id),
+            ops: [{ op: "quota.remove", scope_kind: "key", scope_id: row.id }],
+            issuing: false,
+            label: "",
+          });
+        } : undefined}
       />
 
       <KeyRotateSheet

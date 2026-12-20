@@ -42,6 +42,7 @@ export function QuotaFormSheet({
   policies,
   initialScopeKey,
   onSubmit,
+  onRemove,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -49,6 +50,7 @@ export function QuotaFormSheet({
   policies: QuotaPolicyRow[];
   initialScopeKey?: string;
   onSubmit: (ops: Record<string, unknown>[]) => void;
+  onRemove?: () => void;
 }) {
   const [scopeKeyValue, setScopeKeyValue] = useState("");
   const [draft, setDraft] = useState<QuotaDraft>(emptyQuotaDraft);
@@ -87,6 +89,7 @@ export function QuotaFormSheet({
   }, [open, initialScopeKey, scopesSignature, policiesSignature]);
 
   const currentScope = scopeFor(scopeKeyValue);
+  const hasPolicy = currentScope ? policyFor(scopeKeyValue) !== null : false;
   const baseline = currentScope
     ? quotaPolicyToDraft(policyFor(scopeKeyValue), currentScope.kind, currentScope.id)
     : emptyQuotaDraft();
@@ -213,6 +216,11 @@ export function QuotaFormSheet({
         </div>
 
         <SheetFooter className="flex-row justify-end gap-2 border-t border-border px-5 py-3.5">
+          {hasPolicy && onRemove ? (
+            <Button className="mr-auto h-8.5 text-warn" variant="ghost" onClick={onRemove}>
+              移除配额
+            </Button>
+          ) : null}
           <FormSheetCancel />
           <Button className="h-8.5 bg-primary" onClick={submit} disabled={!currentScope}>
             预览变更

@@ -45,6 +45,7 @@ services:
     environment:
       ADMIN_DB: /data/db/gw-admin.db
       GATEWAY_BASE_URL: http://gateway:8080
+      GATEWAY_PUBLIC_URL: http://127.0.0.1:8080
       GATEWAY_REGISTRY_SQLITE_PATH: /data/db/gw-reg.db
       GATEWAY_KEYS_SQLITE_PATH: /data/db/gw-keys.db
       GATEWAY_USAGE_SQLITE_PATH: /data/db/gw-usage.db

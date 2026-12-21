@@ -114,6 +114,7 @@ Python 依赖见 `server/requirements.txt`（身份认证新增 `argon2-cffi>=23
 | `LOGIN_FAIL_WINDOW_SECONDS` / `LOGIN_FAIL_LIMIT` / `LOGIN_LOCK_SECONDS` | 登录失败限流窗口 / 阈值 / 封禁时长，默认 60 秒 / 10 次 / 300 秒；按来源 IP 与「IP + 账号」双维度计数 |
 | `ADMIN_COOKIE_SECURE` | 置 1 时 cookie 带 Secure（走 https 时才开） |
 | `GATEWAY_BASE_URL` / `GATEWAY_ADMIN_TOKEN` | 网关地址与独立管理令牌，浏览器不持有 |
+| `GATEWAY_PUBLIC_URL` | 签发密钥后明文卡上给用户复制的网关地址（客户端 Base URL）；不配时退回 `GATEWAY_BASE_URL`。管理面在容器内常把 `GATEWAY_BASE_URL` 配成内网主机名，这时要单独配一个用户机器能访问的地址 |
 | `GATEWAY_BIN` | `ai-gateway-passthrough` 路径；不配则 apply 直接 503 |
 | `GATEWAY_REGISTRY_SQLITE_PATH` | 登记库（只读查询 + 交给二进制写） |
 | `GATEWAY_KEYS_SQLITE_PATH` / `GATEWAY_USAGE_SQLITE_PATH` | 身份库（密钥库）、用量库，管理面都只读查询；改组织、主体与密钥的变更另把身份库交给二进制写入（`--keys`） |
@@ -330,7 +331,7 @@ ALTER TABLE virtual_keys ADD COLUMN note TEXT;         -- 备注
 【V1.2.1 已退场】主体管理页与 `/api/subjects` 已删除，改由用户 / 团队 / 项目 / Agent 管理（地址 /users、/teams、/projects、/agents）；
 
 虚拟密钥（签发、吊销、列表；地址 /keys）：签发先预览再确认，归属支持个人 / 团队成员 / 团队服务账号 / Agent；到期时间可选（留空永不过期），详情页可编辑备注、可用模型、到期、别名，并支持封禁 / 解封与删除；
-明文只在签发成功时用一张卡显示一次，关掉即清空；列表有脱敏前缀、细分状态（已吊销 / 已过期 / 主体或组织停用或缺失）、最后使用时间与本月用量；
+明文只在签发成功时用一张卡显示一次，关掉即清空；卡上同时给出网关地址（来自 `GATEWAY_PUBLIC_URL`，未配退回 `GATEWAY_BASE_URL`）并有单独复制按钮；列表有脱敏前缀、细分状态（已吊销 / 已过期 / 主体或组织停用或缺失）、最后使用时间与本月用量；
 吊销行内二次确认后立即 401，不可逆。到期放在密钥上，主体不做。
 密钥轮换（M4.4，2026-12-15）：对启用中且网关认得到期列的密钥提供「轮换」：新签一把同归属密钥并把旧 key 的到期时间设为 `min(原到期, 现在+宽限期)`（不延长原到期），一份变更文档组合 `key.create` + `key.set_expiry`，走同一套预览确认；新明文只显示一次，旧 key 宽限期内仍可用、到点自动 401。
 熔断与失败页（M1.4 / 7.4，2026-12-15）：地址 /health，展示网关内存里的熔断状态（正常 / 半开 / 熔断、连续失败、打开时间、剩余冷却、最近失败时刻）与近 24 小时 5xx 失败请求；只读。

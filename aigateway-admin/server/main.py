@@ -265,6 +265,9 @@ from server.usage.impact import (
 
 
 GATEWAY_BASE_URL = os.environ.get("GATEWAY_BASE_URL", "http://127.0.0.1:8080").rstrip("/")
+# 给浏览器侧的客户端地址：管理面容器里访问网关常用内网主机名（如 http://gateway:8080），
+# 这个地址发给用户复制就得是用户机器能访问的地址；没配时退回 GATEWAY_BASE_URL。
+GATEWAY_PUBLIC_URL = (os.environ.get("GATEWAY_PUBLIC_URL") or GATEWAY_BASE_URL).strip().rstrip("/")
 GATEWAY_ADMIN_TOKEN = os.environ.get("GATEWAY_ADMIN_TOKEN", "")
 COOKIE_NAME = "agw_session"
 COOKIE_SECURE = os.environ.get("ADMIN_COOKIE_SECURE", "0") == "1"

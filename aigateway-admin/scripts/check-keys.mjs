@@ -275,7 +275,12 @@ try {
       id
     );
 
-  const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+  const page = await (
+    await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      permissions: ["clipboard-read", "clipboard-write"],
+    })
+  ).newPage();
   await login(page, BASE);
 
   // 对话请求要能到达上游：登记一个指向假上游的接入点
@@ -558,17 +563,31 @@ try {
   const uiBefore = await keysUnder(page, SUBJ);
   await page.getByRole("button", { name: "预览变更" }).click();
   const card = await confirmIssue(page);
+  // 明文卡同时给出可复制的网关地址（客户端 Base URL）
+  await card.getByText("网关地址", { exact: true }).waitFor({ timeout: 10000 });
+  const gatewayExpected = await page.evaluate(() =>
+    fetch("/api/system/config").then((r) => r.json()).then((c) => c.gateway_public_url)
+  );
+  const gatewayUrl = (await card.locator("code").innerText()).trim();
   // 卡上的文字要留档核对，但明文那一行要抹掉；截图把明文那一块遮起来
   const cardText = await card.innerText();
   const secretUi = (await card.locator(".break-all").innerText()).trim();
   if (secretUi) secrets.push(secretUi);
   out.cardText = secretUi ? cardText.split(secretUi).join("<明文已略>") : cardText;
   await page.screenshot({ path: "/tmp/m4-key-card-1440.png", mask: [page.locator('[role="dialog"] .break-all')] });
+  await card.getByRole("button", { name: "复制网关地址" }).click();
+  await page.waitForTimeout(150);
+  const gatewayCopied = await page.evaluate(() => navigator.clipboard.readText());
+  const gatewayCopyLabel = (await card.getByRole("button", { name: "已复制" }).innerText()).trim();
   await card.getByRole("button", { name: "复制并关闭" }).click();
   await page.locator('[role="dialog"]').filter({ hasText: "密钥已签发" }).waitFor({ state: "detached", timeout: 10000 });
   await page.waitForTimeout(500);
   out.uiIssue = {
     secretLooksRight: /^agw-t1-[0-9a-f]{64}$/.test(secretUi),
+    gatewayUrl,
+    gatewayExpected,
+    gatewayCopied,
+    gatewayCopyLabel,
     added: (await keysUnder(page, SUBJ)).length - uiBefore.length,
     bodyHasSecretAfterClose: (await page.evaluate(() => document.body.innerText)).includes(secretUi),
     storageHasSecret: await page.evaluate(
@@ -822,7 +841,7 @@ const checks = {
   revokeInlineThenConfirmed: out.revokeInlineText === true && /吊销密钥/.test(out.revokeImpactText ?? "") && (out.revokeImpactText ?? "").includes(SUBJ) && (/近 30 天调用 \d+ 次/.test(out.revokeImpactText ?? "") || /算不出来/.test(out.revokeImpactText ?? "")),
   revokeFailsClosedImmediately: out.revoke?.after === 401 && out.revoke?.status === "revoked" && out.revoke?.rowHasButton === 0 && out.revoke?.againExit === 0,
   issueFormListsOnlyEligibleSubjects: out.form?.listsDisabledSubject === false && out.form?.orgShown === true && out.form?.expiryEnabled === true && out.form?.expirySlot === "date-time-picker" && out.form?.expiryNativeInput === true && out.form?.expiryCalendarOk === true && out.form?.expiryRoundTrip === true,
-  cardShownOnceThenGone: /密钥已签发/.test(out.cardText ?? "") && /只显示这一次/.test(out.cardText ?? "") && out.uiIssue?.secretLooksRight === true && out.uiIssue?.added === 1 && out.uiIssue?.bodyHasSecretAfterClose === false && out.uiIssue?.storageHasSecret === false && out.uiIssue?.works === 200 && out.uiIssue?.row?.project === "ui-project" && out.uiIssue?.row?.application === "ui-application" && out.uiIssue?.row?.tool === "ui-tool",
+  cardShownOnceThenGone: /密钥已签发/.test(out.cardText ?? "") && /只显示这一次/.test(out.cardText ?? "") && out.uiIssue?.secretLooksRight === true && out.uiIssue?.gatewayUrl === out.uiIssue?.gatewayExpected && /^https?:\/\//.test(out.uiIssue?.gatewayUrl ?? "") && out.uiIssue?.gatewayCopied === out.uiIssue?.gatewayExpected && out.uiIssue?.gatewayCopyLabel === "已复制" && out.uiIssue?.added === 1 && out.uiIssue?.bodyHasSecretAfterClose === false && out.uiIssue?.storageHasSecret === false && out.uiIssue?.works === 200 && out.uiIssue?.row?.project === "ui-project" && out.uiIssue?.row?.application === "ui-application" && out.uiIssue?.row?.tool === "ui-tool",
   // 轮换（M4.4）
   rotateIssuesAndKeepsOldInGrace:
     out.rotate?.exit === 0 &&

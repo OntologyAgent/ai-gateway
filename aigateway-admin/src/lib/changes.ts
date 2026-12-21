@@ -228,6 +228,7 @@ export async function fetchChanges(limit = 50, category?: string): Promise<Chang
 
 export type SystemConfig = {
   gateway_base_url: string;
+  gateway_public_url: string;
   gateway_admin_token_configured: boolean;
   admin_db: { configured: boolean; path: string | null };
   apply_binary: { configured: boolean; path: string | null };

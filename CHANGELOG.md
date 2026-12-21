@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### 签发后显示可复制的网关地址
+
+- `GET /api/system/config` 增加 `gateway_public_url`（环境变量 `GATEWAY_PUBLIC_URL`，未配时退回 `GATEWAY_BASE_URL`），供客户端配置 Base URL 用；`compose.prod.yaml` 补 `GATEWAY_PUBLIC_URL=http://127.0.0.1:8080`。
+- 签发（含轮换）成功后的明文卡新增「网关地址」一栏和独立复制按钮，并提示 OpenAI 兼容 SDK 需在地址后加 `/v1`；`check-keys` 回归覆盖地址展示与剪贴板内容。
+
 ### 预算执行情况（M5.10）
 
 - `GET /api/quotas` 与对话 `list_quotas` 的每条配额策略补充 `remaining`（三项上限相对当前周期用量的差额，可为负表示超支，未设上限或 `-1` 不限为 `null`）与 `over_by`（超支量）；`used_percent` 口径不变。

@@ -66,6 +66,7 @@ async def system_config(request: Request) -> JSONResponse:
         main._redact(
             {
                 "gateway_base_url": main.GATEWAY_BASE_URL,
+                "gateway_public_url": main.GATEWAY_PUBLIC_URL,
                 "gateway_admin_token_configured": bool(main.GATEWAY_ADMIN_TOKEN),
                 "admin_db": {"configured": bool(main.ADMIN_DB), "path": main.ADMIN_DB or None},
                 "apply_binary": {"configured": bool(main.GATEWAY_BIN), "path": main.GATEWAY_BIN or None},

@@ -476,6 +476,11 @@ class SystemAndInventoryRoutesTests(ReadRoutesTestBase):
         self.assertTrue(body["gateway_admin_token_configured"])
         self.assertEqual(body["backup_dirs"], [])
         self.assertIn("session_idle_ttl_seconds", body)
+        self.assertEqual(body["gateway_public_url"], main.GATEWAY_PUBLIC_URL)
+        with mock.patch.object(main, "GATEWAY_PUBLIC_URL", "https://gw.example.com"):
+            overridden = await self.client.get("/api/system/config")
+        self.assertEqual(overridden.status_code, 200, overridden.text)
+        self.assertEqual(overridden.json()["gateway_public_url"], "https://gw.example.com")
 
         backups = await self.client.get("/api/system/backups")
         self.assertEqual(backups.status_code, 200, backups.text)

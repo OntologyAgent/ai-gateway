@@ -12,6 +12,7 @@ import {
   buildBillOp,
   buildBindingOp,
   buildLockOp,
+  buildRecomputeOp,
   buildSubscriptionOps,
   buildUnbindOp,
   fetchSubscriptionTemplates,
@@ -238,6 +239,14 @@ const costPeriodLock: OutcomeHandler = (ctx) => {
   return { type: "pending", title: "对话表单：锁定成本账期 " + period, ops: [buildLockOp(period)] };
 };
 
+const costRecomputeRun: OutcomeHandler = (ctx) => {
+  const period = ctx.pick("period");
+  if (!/^\d{4}-\d{2}$/.test(period)) return { type: "notice", text: "账期格式应为 YYYY-MM" };
+  const note = ctx.pick("note");
+  if (Array.from(note).length > 256) return { type: "notice", text: "备注最长 256 个字" };
+  return { type: "pending", title: "对话表单：重算账期成本 " + period, ops: [buildRecomputeOp(period, note)] };
+};
+
 const DIRECT_HANDLERS: Record<string, OutcomeHandler> = {
   reload: () => ({ type: "reload" }),
   backup: () => ({ type: "backup" }),
@@ -255,6 +264,7 @@ const DIRECT_HANDLERS: Record<string, OutcomeHandler> = {
   subscription_cost_record: subscriptionCostRecord,
   cost_adjustment_create: costAdjustmentCreate,
   cost_period_lock: costPeriodLock,
+  cost_recompute_run: costRecomputeRun,
 };
 
 /* ── ops 类表单分派（产出变更文档，标题由 TITLE_BUILDERS 拼接） ────────────── */

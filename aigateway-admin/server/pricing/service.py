@@ -64,6 +64,7 @@ from server.pricing.common import (
     _needs_rule_catalog,
     _needs_alias_catalog,
     _needs_binding_catalog,
+    _needs_recompute_catalog,
     _normalize_currency,
     _note_error,
     _provider_exists,
@@ -224,6 +225,10 @@ from server.pricing.bindings import (
     list_endpoint_bindings,
     registry_available as binding_registry_available,
 )
+from server.costing import (
+    _admin_recompute_ready,
+    apply_cost_recompute_run,
+)
 
 
 
@@ -238,11 +243,13 @@ APPLY_HANDLERS = {
     "model_alias.upsert": apply_model_alias_upsert,
     "endpoint_price_binding.upsert": apply_endpoint_price_binding_upsert,
     "endpoint_price_binding.remove": apply_endpoint_price_binding_remove,
+    "cost_recompute.run": apply_cost_recompute_run,
 }
 
 
 def plan_price_change(
-    ops: list[Any], change_id: str, admin_db: str | None, registry_db: str | None
+    ops: list[Any], change_id: str, admin_db: str | None, registry_db: str | None,
+    usage_db: str | None = None,
 ) -> tuple[int, dict[str, Any] | None, str | None]:
     code, conn, detail = _ready_or_error(
         admin_db, registry_db,
@@ -250,6 +257,7 @@ def plan_price_change(
         need_packs=_needs_pack_catalog(ops), need_ledger=_needs_ledger_catalog(ops),
         need_plans=_needs_plan_catalog(ops), need_holdings=_needs_holding_catalog(ops),
         need_aliases=_needs_alias_catalog(ops), need_bindings=_needs_binding_catalog(ops),
+        need_recompute=_needs_recompute_catalog(ops),
     )
     if conn is None:
         if code == 2:
@@ -261,7 +269,7 @@ def plan_price_change(
         return code, None, detail
     try:
         try:
-            report, _changes, _ready = _eval_ops(conn, ops, change_id, registry_db, "plan")
+            report, _changes, _ready = _eval_ops(conn, ops, change_id, registry_db, "plan", usage_db)
         except PriceDocumentError as exc:
             return 2, None, str(exc)
         except sqlite3.Error:
@@ -272,7 +280,8 @@ def plan_price_change(
 
 
 def apply_price_change(
-    doc: dict[str, Any], admin_db: str | None, registry_db: str | None
+    doc: dict[str, Any], admin_db: str | None, registry_db: str | None,
+    usage_db: str | None = None,
 ) -> tuple[int, dict[str, Any] | None, str | None]:
     change_id = str(doc.get("change_id") or "")
     ops = doc.get("ops") if isinstance(doc.get("ops"), list) else []
@@ -298,8 +307,10 @@ def apply_price_change(
             return 4, None, "管理库还没有模型别名表（model_aliases），请确认管理库已升级到 v8。"
         if _needs_binding_catalog(ops) and not _admin_binding_ready(conn):
             return 4, None, "管理库还没有接入点价格绑定表（endpoint_price_bindings），请确认管理库已升级到 v8。"
+        if _needs_recompute_catalog(ops) and not _admin_recompute_ready(conn):
+            return 4, None, "管理库还没有成本重算记录表（cost_recompute_runs），请确认管理库已升级到 v9。"
         try:
-            report, changes, ready = _eval_ops(conn, ops, change_id, registry_db, "apply")
+            report, changes, ready = _eval_ops(conn, ops, change_id, registry_db, "apply", usage_db)
         except PriceDocumentError as exc:
             return 2, None, str(exc)
         if not report["ok"]:
@@ -307,7 +318,7 @@ def apply_price_change(
         conn.execute("BEGIN IMMEDIATE")
         try:
             # 事务内重算，防止预览之后同一条目被别的请求写入新版本。
-            report2, changes2, ready2 = _eval_ops(conn, ops, change_id, registry_db, "apply")
+            report2, changes2, ready2 = _eval_ops(conn, ops, change_id, registry_db, "apply", usage_db)
             if not report2["ok"]:
                 conn.execute("ROLLBACK")
                 return 2, report2, None

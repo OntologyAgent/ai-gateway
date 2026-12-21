@@ -935,6 +935,31 @@ def tool_list_subscription_costs(args: dict) -> dict:
     }
 
 
+
+def tool_list_cost_recompute_runs(args: dict) -> dict:
+    """账期 API 成本重算历史（V1.1 阶段 3）：版本、UTC 边界、时区、最新合计与差异、未计价原因。"""
+    from server import costing as costing_service
+
+    main = _admin()
+    period = str(args.get("period") or "").strip() or costing_service.current_period(main.REGISTRY_DB)
+    try:
+        limit = int(args.get("limit") or costing_service.DEFAULT_RUN_LIMIT)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "limit 必须是整数"}
+    if limit < 1 or limit > costing_service.MAX_RUN_LIMIT:
+        return {"ok": False, "error": "limit 必须在 1 到 %d 之间" % costing_service.MAX_RUN_LIMIT}
+    try:
+        result = costing_service.list_cost_recompute_runs(
+            main.ADMIN_DB, main.REGISTRY_DB, period, limit=limit
+        )
+    except ValueError:
+        return {"ok": False, "error": "period 必须是 YYYY-MM"}
+    except costing_service.PricingNotReady as exc:
+        return {"ok": False, "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "成本重算记录读不了（%s）" % type(exc).__name__}
+    return {"ok": True, **result}
+
 def tool_list_change_proposals(args: dict) -> dict:
     """上游动态跟踪提案摘要（V1.2 WP5B）：可按状态、变化类型与接入方过滤；返回摘要、状态、生效期、合并次数与证据链接，不返回整页原文与快照。"""
     from server.tracking import store as tracking_store
@@ -1871,6 +1896,16 @@ READ_TOOLS = [
         },
         "required": [],
         "handler": tool_list_subscription_costs,
+    },
+    {
+        "name": "list_cost_recompute_runs",
+        "summary": "账期 API 用量成本重算历史：按版本倒序列出重算记录、UTC 边界与统计时区、最新合计（按币种与未计价原因）以及与上一版本的差异明细。period 为 YYYY-MM（默认当月）。",
+        "properties": {
+            "period": {"type": "string", "description": "账期 YYYY-MM，不给就用当月"},
+            "limit": {"type": "integer", "description": "最多返回几条，默认 20，最多 50"},
+        },
+        "required": [],
+        "handler": tool_list_cost_recompute_runs,
     },
     {
         "name": "list_change_proposals",

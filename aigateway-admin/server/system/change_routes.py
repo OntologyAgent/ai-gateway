@@ -117,7 +117,7 @@ async def change_plan(request: Request) -> JSONResponse:
     if main.subscription_service.has_subscription_ops(ops):
         code, report, detail = main.subscription_service.plan_change(ops, doc["change_id"], main.ADMIN_DB, main.REGISTRY_DB)
     elif main.pricing_service.has_price_ops(ops):
-        code, report, detail = main.pricing_service.plan_price_change(ops, doc["change_id"], main.ADMIN_DB, main.REGISTRY_DB)
+        code, report, detail = main.pricing_service.plan_price_change(ops, doc["change_id"], main.ADMIN_DB, main.REGISTRY_DB, main.USAGE_DB)
     else:
         code, report, detail, _ = await main._run_admin(doc, plan_only=True)
     main.logger.info("change.plan ip=%s ops=%d ok=%s", ip, len(ops), bool(report and report.get("ok")))
@@ -306,7 +306,7 @@ async def change_apply(request: Request) -> JSONResponse:
     if isinstance(entry_ops, list) and main.subscription_service.has_subscription_ops(entry_ops):
         code, report, detail = main.subscription_service.apply_change(entry["doc"], main.ADMIN_DB, main.REGISTRY_DB, main.USAGE_DB)
     elif isinstance(entry_ops, list) and main.pricing_service.has_price_ops(entry_ops):
-        code, report, detail = main.pricing_service.apply_price_change(entry["doc"], main.ADMIN_DB, main.REGISTRY_DB)
+        code, report, detail = main.pricing_service.apply_price_change(entry["doc"], main.ADMIN_DB, main.REGISTRY_DB, main.USAGE_DB)
     else:
         code, report, detail, secret = await main._run_admin(entry["doc"], plan_only=False)
     if code == 0:

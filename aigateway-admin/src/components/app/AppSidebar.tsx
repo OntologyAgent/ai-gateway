@@ -7,6 +7,7 @@ import {
   Bot,
   Gauge,
   BookOpen,
+  CalendarRange,
   CircleDollarSign,
   Cloud,
   Coins,
@@ -87,6 +88,7 @@ const groups: { label: string; items: NavItem[] }[] = [
       { to: "/billing-plans", label: "订阅套餐", icon: CreditCard, state: "done", action: "config.read" },
       { to: "/subscriptions", label: "订阅管理", icon: CreditCard, state: "done", action: "config.read" },
       { to: "/cost-allocation", label: "订阅分摊", icon: CircleDollarSign, state: "done", action: "usage.summary.read" },
+      { to: "/cost-periods", label: "账期与重算", icon: CalendarRange, state: "done", action: "usage.summary.read" },
     ],
   },
   {

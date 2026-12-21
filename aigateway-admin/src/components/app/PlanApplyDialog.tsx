@@ -174,6 +174,7 @@ export function PlanApplyDialog({
   const planHoldingChange = changes.length > 0 && changes.every((change) => change.op.startsWith("billing_plan_holding."));
   const pricingChange = changes.length > 0 && changes.every((change) => change.op.startsWith("price.") || change.op.startsWith("price_rule.") || change.op.startsWith("provider_fee.") || change.op.startsWith("credit_pack.") || change.op.startsWith("credit_ledger.") || change.op.startsWith("billing_plan.") || change.op.startsWith("billing_plan_holding."));
   const lookupChange = changes.length > 0 && changes.every((change) => change.op.startsWith("model_alias.") || change.op.startsWith("endpoint_price_binding."));
+  const recomputeChange = changes.length > 0 && changes.every((change) => change.op.startsWith("cost_recompute."));
   const whatLine =
     changes.length === 0
       ? ""
@@ -203,7 +204,9 @@ export function PlanApplyDialog({
                           ? "不涉及（这份变更登记的是套餐持有实例）"
                           : lookupChange
                             ? "不涉及（这份变更维护的是模型别名或接入点绑价）"
-                            : pricingChange
+                            : recomputeChange
+                              ? "不涉及（这份变更重算账期 API 用量成本）"
+                              : pricingChange
                               ? "不涉及（这份变更维护的是价格表或规则集）"
             : impact.model_groups.length > 0
           ? impact.model_groups.join("、")

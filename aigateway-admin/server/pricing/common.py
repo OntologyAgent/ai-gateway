@@ -67,10 +67,13 @@ ENDPOINT_BINDING_OPS = frozenset({
 })
 
 
+COST_RECOMPUTE_OPS = frozenset({"cost_recompute.run"})
+
+
 PRICE_CLASS_OPS = (
     PRICE_OPS | PRICE_RULE_OPS | PROVIDER_FEE_OPS | CREDIT_PACK_OPS
     | CREDIT_LEDGER_OPS | BILLING_PLAN_OPS | BILLING_HOLDING_OPS
-    | MODEL_ALIAS_OPS | ENDPOINT_BINDING_OPS
+    | MODEL_ALIAS_OPS | ENDPOINT_BINDING_OPS | COST_RECOMPUTE_OPS
 )
 
 
@@ -228,6 +231,15 @@ def _needs_binding_catalog(ops: list[Any]) -> bool:
     return False
 
 
+def _needs_recompute_catalog(ops: list[Any]) -> bool:
+    for op in ops:
+        if isinstance(op, dict):
+            name = str(op.get("op") or "")
+            if name in COST_RECOMPUTE_OPS or name.startswith("cost_recompute."):
+                return True
+    return False
+
+
 def _ready_or_error(
     admin_db: str | None,
     registry_db: str | None,
@@ -240,6 +252,7 @@ def _ready_or_error(
     need_holdings: bool = False,
     need_aliases: bool = False,
     need_bindings: bool = False,
+    need_recompute: bool = False,
 ) -> tuple[int, dict[str, Any] | None, str | None]:
     p = _pricing()
     try:
@@ -276,6 +289,9 @@ def _ready_or_error(
         if need_bindings and not p._admin_binding_ready(conn):
             conn.close()
             return 4, None, "管理库还没有接入点价格绑定表（endpoint_price_bindings），请确认管理库已升级到 v8。"
+        if need_recompute and not p._admin_recompute_ready(conn):
+            conn.close()
+            return 4, None, "管理库还没有成本重算记录表（cost_recompute_runs），请确认管理库已升级到 v9。"
         count = int(conn.execute("SELECT COUNT(*) FROM model_prices").fetchone()[0])
         if count == 0 and p._registry_unmigrated_prices(registry_db):
             return 2, None, (
@@ -289,7 +305,7 @@ def _ready_or_error(
 
 
 def _is_price_class_op_name(value: str) -> bool:
-    return value in PRICE_CLASS_OPS or value.startswith(("price.", "price_rule.", "provider_fee.", "credit_pack.", "credit_ledger.", "billing_plan.", "billing_plan_holding.", "model_alias.", "endpoint_price_binding."))
+    return value in PRICE_CLASS_OPS or value.startswith(("price.", "price_rule.", "provider_fee.", "credit_pack.", "credit_ledger.", "billing_plan.", "billing_plan_holding.", "model_alias.", "endpoint_price_binding.", "cost_recompute."))
 
 
 def has_price_ops(ops: list[Any]) -> bool:

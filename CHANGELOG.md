@@ -4,6 +4,18 @@
 
 ## [Unreleased]
 
+### 账期切分与成本重算（M13.5 / M5.5）
+
+- 管理库升到 v9：新增 `cost_recompute_runs` 表（按账期递增 `version`，保存 `day_offset_minutes` / `period_start` / `period_end` / 事件覆盖、聚合行 `lines_json`、合计 `totals_json`、与上一版本差异 `diff_json` + `diff_lines_json` 及操作人 / 原因 / 变更号），快照只读；迁移自动执行且幂等。
+- 统一账期口径：事件与日汇总继续按 UTC 存储，账期按部署统计时区偏移（`usage.day_offset`，已固化账期优先取 `billing_periods.day_offset_minutes`）的自然月切分，边界 `[period_start, period_end)` 左闭右开；首次重算 apply 在同事务创建 `billing_periods` 行并固化偏移。
+- 成本重算 `server/costing.py`：逐事件按 `ts` 回放统一 `PriceLookup`（接入点绑价 → 启用模型别名 → 标准匹配），按接入点协议面计算费用（Anthropic 输入不含缓存读，OpenAI 输入含缓存读先扣缓存；缓存写入未采集不单独计价）；按组织 / 项目 / 模型 / 接入点 / 服务商 / 币种聚合，行内累加整数分子后整除 1e6；未计价区分 `missing_price` / `missing_tokens` 并单列占比，不记 0。
+- 写入链路：新增 `cost_recompute.run`（权限 `price.write`，敏感操作二次认证，审计写入 `pricing_changes` category=price，无需重载）；已锁定账期在 plan 报错、apply 拒绝且不新增快照；再次重算保存与上一版本的行级差异（新增 / 消失 / 变更行）。`plan_price_change` / `apply_price_change` 增加可选 `usage_db` 参数并由变更路由传入。
+- 只读接口：`GET /api/costs/periods` 增加 `current_period` 与每行 `period_start` / `period_end` / `timezone_offset_minutes` / `timezone_label` / `api_cost` 摘要；新增 `GET /api/costs/recompute-runs?period=&limit=`（`usage.summary.read`，`limit` 1–50，返回最新记录合计 / 差异明细与版本倒序历史）。
+- 前端：新增 `/cost-periods`「账期与重算」页（侧栏成本组，`usage.summary.read`），支持切换账期、展示状态 / 统计时区与 UTC 边界 / 按币种合计 / 未计价原因 / 重算历史 / 与上一版本差异行表；`price.write` 账号可「重算成本」与「锁定账期」，均走预览确认与二次认证，锁定后按钮禁用并提示只能开调整单；新增 `costPeriods` 纯函数与测试。
+- 对话：新增只读工具 `list_cost_recompute_runs`（`usage.summary.read`，A2UI 表格）与写表单 `cost_recompute_run`（`price.write`，字段 `period` / `note`，预填当月，读工具 40→41、写表单 65→66）。
+- 测试：新增 `tests/backend/test_cost_recompute.py`（协议面 token 语义、v9 迁移幂等、plan/apply 边界与审计、二次重算差异、锁定拒绝、参数校验、只读路由与对话覆盖）；现有迁移 / 权限 / 二次认证用例更新到 v9；新增浏览器回归 `scripts/check-cost-recompute.mjs`（加入 `run-checks.sh` 默认清单 44 支）；`check-permissions` 补路由、op 与对话工具断言。
+- 设计口径见 `design/ai-gateway-管理面账期与成本重算设计.md`。
+
 ### 模型别名与接入点绑价（M3.4 / M2.7）
 
 - 管理库升到 v8：自动新增 `model_aliases`（`alias` 主键，三段映射 `alias → actual_model → price_model`，`enabled`、`note`、时间戳）与 `endpoint_price_bindings`（`endpoint_id` 主键指向登记库接入点，绑定 `price_id`、备注与时间戳）；迁移可重复执行，不改登记库 `endpoints`。

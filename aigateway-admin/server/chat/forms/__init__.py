@@ -36,6 +36,7 @@ WRITE_KIND_ORDER = (
     "subscription_cost_record",
     "cost_adjustment_create",
     "cost_period_lock",
+    "cost_recompute_run",
     "credit_pack_publish",
     "tracking_proposal_ignore",
     "tracking_proposal_reject",

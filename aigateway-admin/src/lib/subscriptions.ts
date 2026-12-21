@@ -135,6 +135,133 @@ export type CostAdjustment = {
   created_by?: string | null;
 };
 
+export type CostRecomputeCurrencyTotal = {
+  amount_micros: number;
+  calls: number;
+  tokens_in: number;
+  tokens_out: number;
+  cached_tokens?: number;
+};
+
+export type CostRecomputeTotals = {
+  event_count?: number;
+  priced_events?: number;
+  unpriced_events?: number;
+  calls?: number;
+  tokens_in?: number;
+  tokens_out?: number;
+  cached_tokens?: number;
+  unpriced_calls?: number;
+  unpriced_tokens?: number;
+  unpriced_ratio?: number | null;
+  by_reason?: Record<string, number>;
+  by_currency?: Record<string, CostRecomputeCurrencyTotal>;
+};
+
+export type CostRecomputeDiff = {
+  baseline?: string;
+  by_currency?: Record<string, { amount_delta_micros?: number; calls_delta?: number; tokens_delta?: number }>;
+  amount_delta_micros_by_currency?: Record<string, number>;
+  added_lines?: number;
+  removed_lines?: number;
+  changed_lines?: number;
+  diff_lines?: CostRecomputeDiffLine[];
+};
+
+export type CostRecomputeLine = {
+  org_id: string;
+  project_id: string;
+  model: string;
+  endpoint_id: string;
+  provider_id: string;
+  currency: string;
+  priced: boolean;
+  calls: number;
+  tokens_in: number;
+  tokens_out: number;
+  cached_tokens: number;
+  cost_micros: number;
+  unpriced_calls: number;
+  unpriced_tokens: number;
+  reasons: string[];
+};
+
+export type CostRecomputeDiffLine = {
+  key: {
+    org_id?: string;
+    project_id?: string;
+    model?: string;
+    endpoint_id?: string;
+    provider_id?: string;
+    currency?: string;
+    priced?: boolean;
+  };
+  before: CostRecomputeLine | null;
+  after: CostRecomputeLine | null;
+  delta: {
+    calls?: number;
+    tokens_in?: number;
+    tokens_out?: number;
+    tokens?: number;
+    cached_tokens?: number;
+    cost_micros?: number;
+    unpriced_calls?: number;
+    unpriced_tokens?: number;
+  };
+};
+
+export type CostRecomputeRun = {
+  id: string;
+  period: string;
+  version: number;
+  change_id?: string | null;
+  actor?: string | null;
+  source_ip?: string | null;
+  reason?: string | null;
+  note?: string | null;
+  created_at?: string | null;
+  day_offset_minutes: number;
+  period_start?: string | null;
+  period_end?: string | null;
+  event_count: number;
+  priced_events: number;
+  unpriced_events: number;
+  totals: CostRecomputeTotals;
+  before_run_id?: string | null;
+  before?: CostRecomputeTotals | null;
+  diff: CostRecomputeDiff;
+  lines?: CostRecomputeLine[];
+};
+
+export type CostRecomputeApiCost = {
+  run_id: string;
+  latest_version: number;
+  version: number;
+  created_at?: string | null;
+  actor?: string | null;
+  reason?: string | null;
+  event_count: number;
+  priced_events: number;
+  unpriced_events: number;
+  totals: CostRecomputeTotals;
+  diff: CostRecomputeDiff;
+};
+
+export type CostRecomputeRunsPayload = {
+  sampled_at: string;
+  period: string;
+  status: string;
+  locked_at?: string | null;
+  locked_by?: string | null;
+  day_offset_minutes: number;
+  timezone_offset_minutes: number;
+  timezone_label: string;
+  period_start: string;
+  period_end: string;
+  latest: CostRecomputeRun | null;
+  runs: CostRecomputeRun[];
+};
+
 export type CostPeriod = {
   period: string;
   day_offset_minutes: number;
@@ -144,6 +271,11 @@ export type CostPeriod = {
   explicit_bills: number;
   summary?: AllocationSummary;
   adjustments?: CostAdjustment[];
+  period_start?: string | null;
+  period_end?: string | null;
+  timezone_offset_minutes?: number;
+  timezone_label?: string;
+  api_cost?: CostRecomputeApiCost | null;
 };
 
 export type CostAllocationPayload = {
@@ -189,8 +321,14 @@ export function fetchSubscriptions(params?: { preset_id?: string; provider_id?: 
   return call("/api/subscriptions" + (q ? "?" + q : ""));
 }
 
-export function fetchCostPeriods(): Promise<{ sampled_at: string; timezone?: Record<string, unknown>; periods: CostPeriod[] }> {
+export function fetchCostPeriods(): Promise<{ sampled_at: string; current_period?: string; timezone?: Record<string, unknown>; periods: CostPeriod[] }> {
   return call("/api/costs/periods");
+}
+
+export function fetchCostRecomputeRuns(period: string, limit?: number): Promise<CostRecomputeRunsPayload> {
+  const params = new URLSearchParams({ period });
+  if (limit) params.set("limit", String(limit));
+  return call("/api/costs/recompute-runs?" + params.toString());
 }
 
 export function fetchCostBills(period: string): Promise<{ sampled_at: string; period: string; status: string; bills: SubscriptionBill[] }> {
@@ -351,6 +489,13 @@ export function buildBillOp(period: string, holdingId: string, amountMicros: num
 
 export function buildLockOp(period: string): Record<string, unknown> {
   return { op: "cost_period.lock", period };
+}
+
+export function buildRecomputeOp(period: string, note?: string): Record<string, unknown> {
+  const op: Record<string, unknown> = { op: "cost_recompute.run", period };
+  const trimmed = note?.trim();
+  if (trimmed) op.note = trimmed;
+  return op;
 }
 
 export function buildAdjustmentOp(period: string, target: Record<string, unknown>, amountMicros: number, currency: string, reason: string): Record<string, unknown> {

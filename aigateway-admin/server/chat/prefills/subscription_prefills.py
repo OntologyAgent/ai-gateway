@@ -300,6 +300,25 @@ def prefill_cost_period_lock(args: dict) -> tuple[dict | None, str | None]:
     return {"period": period}, None
 
 
+
+def prefill_cost_recompute_run(args: dict) -> tuple[dict | None, str | None]:
+    period = str(args.get("period") or "").strip() or _current_period()
+    if not subscription_cost_service.valid_period(period):
+        return None, "账期格式应为 YYYY-MM"
+    main = _admin()
+    try:
+        rows = subscription_service.list_periods(main.ADMIN_DB, main.REGISTRY_DB)
+    except Exception:  # noqa: BLE001
+        rows = []
+    for row in rows:
+        if isinstance(row, dict) and row.get("period") == period and row.get("status") == "locked":
+            return None, "账期已锁定，只能开调整单：" + period
+    values = {"period": period}
+    note = str(args.get("note") or "").strip()
+    if note:
+        values["note"] = note
+    return values, None
+
 def _tracking_proposal_row(proposal_id: str) -> tuple[dict | None, str | None]:
     main = _admin()
     from server.tracking import store as tracking_store

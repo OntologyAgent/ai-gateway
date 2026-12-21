@@ -28,7 +28,7 @@ from server.core.v12_schema import (
     V12_SCHEMA_SQL,
 )
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # 与设计文档保持一致的 Argon2id 参数（单位：KiB / 次数 / 线程）
 ARGON2_TIME_COST = 2
@@ -210,6 +210,35 @@ def _clean_ip(source_ip: Any) -> str | None:
     return source_ip[:64]
 
 
+# 成本重算快照（V1.1 阶段 3，M13.5 / M5.5）：账期自然月切分与重算前后差异留档。
+COST_RECOMPUTE_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS cost_recompute_runs (
+    id              TEXT PRIMARY KEY,
+    period          TEXT NOT NULL,
+    version         INTEGER NOT NULL,
+    change_id       TEXT NOT NULL,
+    actor           TEXT NOT NULL,
+    source_ip       TEXT NOT NULL DEFAULT '',
+    reason          TEXT NOT NULL DEFAULT '',
+    note            TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL,
+    day_offset_minutes INTEGER NOT NULL,
+    period_start    TEXT NOT NULL,
+    period_end      TEXT NOT NULL,
+    event_count     INTEGER NOT NULL,
+    priced_events   INTEGER NOT NULL,
+    unpriced_events INTEGER NOT NULL,
+    totals_json     TEXT NOT NULL,
+    before_run_id   TEXT,
+    before_json     TEXT,
+    diff_json       TEXT NOT NULL,
+    diff_lines_json TEXT NOT NULL,
+    lines_json      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cost_recompute_runs_period
+  ON cost_recompute_runs(period, version DESC);
+"""
+
 REQUIRED_TABLES: dict[str, tuple[str, ...]] = {
     "admin_accounts": (
         "id", "kind", "login_name", "display_name", "password_hash", "status",
@@ -356,6 +385,12 @@ REQUIRED_TABLES: dict[str, tuple[str, ...]] = {
     "cost_adjustments": (
         "id", "period", "target_json", "amount_micros", "currency", "reason",
         "created_at", "created_by", "change_id",
+    ),
+    "cost_recompute_runs": (
+        "id", "period", "version", "change_id", "actor", "source_ip", "reason", "note",
+        "created_at", "day_offset_minutes", "period_start", "period_end", "event_count",
+        "priced_events", "unpriced_events", "totals_json", "before_run_id", "before_json",
+        "diff_json", "diff_lines_json", "lines_json",
     ),
 }
 REQUIRED_TABLES.update(V12_REQUIRED_TABLES)
@@ -929,7 +964,7 @@ CREATE TABLE IF NOT EXISTS admin_account_roles (
     updated_by TEXT,
     updated_at TEXT NOT NULL
 );
-""" + CHAT_TURN_LOGS_SCHEMA + REAUTH_TOKENS_SCHEMA + PRICING_SCHEMA_SQL + PRICING_LOOKUP_SCHEMA_SQL + TRACKING_SCHEMA_SQL + SUBSCRIPTION_COST_SCHEMA_SQL + V12_SCHEMA_SQL
+""" + CHAT_TURN_LOGS_SCHEMA + REAUTH_TOKENS_SCHEMA + PRICING_SCHEMA_SQL + PRICING_LOOKUP_SCHEMA_SQL + TRACKING_SCHEMA_SQL + SUBSCRIPTION_COST_SCHEMA_SQL + COST_RECOMPUTE_SCHEMA_SQL + V12_SCHEMA_SQL
 
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
@@ -999,6 +1034,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     if version < 8:
         # v7→v8：模型别名与接入点价格绑定（V1.1 阶段 2）；幂等
         conn.executescript(PRICING_LOOKUP_SCHEMA_SQL)
+        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    if version < 9:
+        # v8→v9：成本重算快照（V1.1 阶段 3）；幂等
+        conn.executescript(COST_RECOMPUTE_SCHEMA_SQL)
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     missing: list[str] = []
     for table, columns in REQUIRED_TABLES.items():

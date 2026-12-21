@@ -752,6 +752,47 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 rows,
             )
         ], []
+    if name == "list_cost_recompute_runs":
+        rows = []
+        for item in result.get("runs") or []:
+            if not isinstance(item, dict):
+                continue
+            totals = item.get("totals") if isinstance(item.get("totals"), dict) else item
+            by_currency = totals.get("by_currency")
+            if not isinstance(by_currency, dict):
+                by_currency = item.get("amounts") if isinstance(item.get("amounts"), dict) else {}
+            money_parts = []
+            for currency, bucket in by_currency.items():
+                if isinstance(bucket, dict):
+                    micros = bucket.get("amount_micros")
+                else:
+                    micros = bucket
+                money_parts.append(str(currency) + " " + _money_text(micros, str(currency)))
+            ratio = totals.get("unpriced_ratio", item.get("unpriced_ratio"))
+            try:
+                ratio_text = ("%.1f%%" % (float(ratio) * 100.0)) if ratio is not None else "—"
+            except (TypeError, ValueError):
+                ratio_text = "—"
+            event_count = totals.get("event_count", item.get("event_count", totals.get("calls", item.get("tokens", 0))))
+            rows.append(
+                [
+                    "v" + str(item.get("version") or 0),
+                    str(item.get("created_at") or "—"),
+                    str(item.get("actor") or "—"),
+                    str(item.get("reason") or "—"),
+                    str(event_count or 0),
+                    ratio_text,
+                    "；".join(money_parts) or "—",
+                ]
+            )
+        return [
+            table_block(
+                prefix + "-cost-recompute-runs",
+                "成本重算历史 " + str(result.get("period") or "") + "（" + str(result.get("status") or "—") + "）",
+                ["版本", "时间", "操作人", "原因", "事件数", "未计价占比", "金额"],
+                rows,
+            )
+        ], []
     if name == "list_subscription_costs":
         state_labels = {"open": "进行中", "draft": "草稿", "locked": "已锁定"}
         reason_labels = {

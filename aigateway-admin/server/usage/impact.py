@@ -242,7 +242,7 @@ def _estimate_impact(report: dict) -> dict:
     }
     # 改设置（如统计时区）不针对任何模型、组织或密钥：一律算得出来
     ops = [str(change.get("op") or "") for change in report.get("changes", [])]
-    if ops and all(op.startswith(("setting.", "dictionary.", "price.", "price_rule.", "provider_fee.", "credit_pack.", "credit_ledger.", "billing_plan.", "billing_plan_holding.", "subscription_binding.", "subscription_cost.", "cost_adjustment.", "cost_period.", "quota.", "model_group.", "model_alias.", "endpoint_price_binding.")) for op in ops):
+    if ops and all(op.startswith(("setting.", "dictionary.", "price.", "price_rule.", "provider_fee.", "credit_pack.", "credit_ledger.", "billing_plan.", "billing_plan_holding.", "subscription_binding.", "subscription_cost.", "cost_adjustment.", "cost_period.", "quota.", "model_group.", "model_alias.", "endpoint_price_binding.", "cost_recompute.")) for op in ops):
         impact["available"] = True
         return impact
     # 动的是密钥（身份库）：要动的是哪一把已经确定，一律算得出来

@@ -30,6 +30,7 @@ from server.pricing.bindings import (
     eval_endpoint_price_binding_remove,
     eval_endpoint_price_binding_upsert,
 )
+from server.costing import eval_cost_recompute_run
 
 
 EVAL_HANDLERS = {
@@ -43,6 +44,7 @@ EVAL_HANDLERS = {
     "model_alias.upsert": eval_model_alias_upsert,
     "endpoint_price_binding.upsert": eval_endpoint_price_binding_upsert,
     "endpoint_price_binding.remove": eval_endpoint_price_binding_remove,
+    "cost_recompute.run": eval_cost_recompute_run,
 }
 
 
@@ -52,6 +54,7 @@ def _eval_ops(
     change_id: str,
     registry_db: str | None,
     mode: str,
+    usage_db: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[tuple[str, dict[str, Any], dict[str, Any]]]]:
     """按 handler 注册表逐条评估写操作；错误顺序、changes/ready 与事务由调用方保持不变。"""
     errors: list[str] = []
@@ -64,7 +67,7 @@ def _eval_ops(
     state = SimpleNamespace(
         conn=conn, errors=errors, changes=changes, ready=ready,
         seen_targets=seen_targets, pending_prices=pending_prices, pending_plans=pending_plans,
-        change_id=change_id, registry_db=registry_db, now_iso=now_iso,
+        change_id=change_id, registry_db=registry_db, usage_db=usage_db, now_iso=now_iso,
     )
     for raw in ops:
         if not isinstance(raw, dict):

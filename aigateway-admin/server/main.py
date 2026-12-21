@@ -316,6 +316,7 @@ SENSITIVE_CHANGE_OPS = frozenset({
     "credit_pack.publish", "credit_ledger.append",
     "billing_plan.publish", "billing_plan_holding.upsert",
     "model_alias.upsert", "endpoint_price_binding.upsert", "endpoint_price_binding.remove",
+    "cost_recompute.run",
     "subscription_cost.record", "cost_adjustment.create", "cost_period.lock",
 })
 _MUST_CHANGE_ALLOWED = {

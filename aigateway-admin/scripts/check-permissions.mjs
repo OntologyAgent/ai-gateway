@@ -262,8 +262,12 @@ try {
   assert(r.status === 200 && Array.isArray(r.json.aliases), "运维可读模型别名");
   r = await ops.req("GET", "/api/pricing/endpoint-bindings");
   assert(r.status === 200 && Array.isArray(r.json.bindings), "运维可读接入点绑价");
+  r = await ops.req("GET", "/api/costs/recompute-runs?period=2026-11");
+  assert(r.status === 200 && Array.isArray(r.json.runs), "运维可读成本重算历史");
   r = await ops.req("POST", "/api/change/plan", { ops: [{ op: "price.publish", id: "p1" }] });
   assert(r.status === 403 && r.json.action === "price.write", "运维写价格表被拒");
+  r = await ops.req("POST", "/api/change/plan", { ops: [{ op: "cost_recompute.run", period: "2026-11" }] });
+  assert(r.status === 403 && r.json.action === "price.write", "运维重算账期成本被拒");
   r = await ops.req("POST", "/api/change/plan", { ops: [{ op: "model_alias.upsert", alias: "ops-alias", actual_model: "ops-model" }] });
   assert(r.status !== 403 && !/forbidden/.test(String(r.json?.error ?? "")), "运维写模型别名通过权限门");
   r = await ops.req("POST", "/api/change/plan", { ops: [{ op: "endpoint_price_binding.upsert", endpoint_id: "ds-1", price_id: "p1" }] });
@@ -329,6 +333,10 @@ try {
   assert(r.status === 200, "成本管理员可读接入方");
   r = await cost.req("GET", "/api/prices");
   assert(r.status === 200 && Array.isArray(r.json.prices), "成本管理员可读价格表");
+  r = await cost.req("GET", "/api/costs/recompute-runs?period=2026-11");
+  assert(r.status === 200 && Array.isArray(r.json.runs), "成本管理员可读成本重算历史");
+  r = await cost.req("POST", "/api/change/plan", { ops: [{ op: "cost_recompute.run", period: "2026-11" }] });
+  assert(r.status !== 403 && !/forbidden/.test(String(r.json?.error ?? "")), "成本管理员重算账期成本通过权限门");
   r = await cost.req("GET", "/api/pricing/official-drafts?provider_id=minimax&model=MiniMax-M4");
   assert(r.status === 200 && r.json.drafts?.[0]?.draft_id === "minimax-minimax-m4" && r.json.drafts?.[0]?.match?.preset_id === "minimax", "成本管理员读官方计价草案（MiniMax 兜底）");
   r = await cost.req("POST", "/api/change/plan", { ops: [{ op: "price.publish", id: "p1" }] });
@@ -429,6 +437,10 @@ try {
   assert(r.status === 200 && Array.isArray(r.json.prices), "内部只读可读价格表");
   r = await viewer.req("POST", "/api/change/plan", { ops: [{ op: "price.publish", id: "p1" }] });
   assert(r.status === 403 && r.json.action === "price.write", "内部只读写价格表被拒");
+  r = await viewer.req("GET", "/api/costs/recompute-runs?period=2026-11");
+  assert(r.status === 200 && Array.isArray(r.json.runs), "内部只读可读成本重算历史");
+  r = await viewer.req("POST", "/api/change/plan", { ops: [{ op: "cost_recompute.run", period: "2026-11" }] });
+  assert(r.status === 403 && r.json.action === "price.write", "内部只读重算账期成本被拒");
   r = await viewer.req("GET", "/api/pricing/rules");
   assert(r.status === 200 && Array.isArray(r.json.rules), "内部只读可读规则集列表");
   r = await viewer.req("GET", "/api/pricing/fees");
@@ -552,6 +564,7 @@ try {
   assert(infoRoot.json.tools.includes("list_billing_plans") && infoRoot.json.tools.includes("propose_billing_plan_publish"), "超管具备 V1.2 WP4 订阅套餐读写工具");
   assert(["list_subscription_templates", "list_subscriptions", "list_subscription_costs"].every((name) => infoRoot.json.tools.includes(name)), "超管具备 M5.15–M5.18 订阅模板 / 订阅 / 成本分摊读工具");
   assert(["propose_subscription_create", "propose_subscription_binding_upsert", "propose_subscription_binding_remove", "propose_subscription_cost_record", "propose_cost_adjustment_create", "propose_cost_period_lock"].every((name) => infoRoot.json.tools.includes(name)), "超管具备 M5.15–M5.18 订阅与成本分摊写表单");
+  assert(infoRoot.json.tools.includes("list_cost_recompute_runs") && infoRoot.json.tools.includes("propose_cost_recompute_run"), "超管具备账期成本重算读写工具");
   assert(infoRoot.json.tools.includes("list_change_proposals") && infoRoot.json.tools.includes("propose_tracking_proposal_ignore") && infoRoot.json.tools.includes("propose_tracking_proposal_reject"), "超管具备 V1.2 WP5B 跟踪提案读写工具");
   const infoOps = await ops.req("GET", "/api/chat/info");
   const opsTools = infoOps.json.tools;
@@ -568,6 +581,7 @@ try {
   assert(["list_subscription_templates", "list_subscriptions", "list_subscription_costs"].every((name) => opsTools.includes(name)), "运维可读订阅模板 / 订阅 / 成本分摊");
   assert(opsTools.includes("propose_subscription_binding_upsert") && opsTools.includes("propose_subscription_binding_remove"), "运维具备订阅绑定写表单");
   assert(!opsTools.includes("propose_subscription_create") && !opsTools.includes("propose_subscription_cost_record") && !opsTools.includes("propose_cost_adjustment_create") && !opsTools.includes("propose_cost_period_lock"), "运维无订阅与账单调整写表单");
+  assert(opsTools.includes("list_cost_recompute_runs") && !opsTools.includes("propose_cost_recompute_run"), "运维可读成本重算历史但无重算写表单");
   assert(opsTools.includes("list_change_proposals") && opsTools.includes("propose_tracking_proposal_ignore") && opsTools.includes("propose_tracking_proposal_reject"), "运维具备跟踪提案读与忽略/驳回表单（按类型判权）");
   assert(!opsTools.includes("list_auth_events") && !opsTools.includes("list_accounts") && !opsTools.includes("list_permission_matrix"), "运维看不到完整账号审计与账号工具");
   assert(opsTools.includes("propose_provider_upsert") && opsTools.includes("propose_endpoint_upsert") && opsTools.includes("propose_change"), "运维有配置类写表单");
@@ -589,6 +603,7 @@ try {
   assert(costTools.includes("list_billing_plans") && costTools.includes("propose_billing_plan_publish"), "成本管理员具备订阅套餐读写工具");
   assert(["list_subscription_templates", "list_subscriptions", "list_subscription_costs"].every((name) => costTools.includes(name)), "成本管理员具备订阅模板 / 订阅 / 成本分摊读工具");
   assert(["propose_subscription_create", "propose_subscription_cost_record", "propose_cost_adjustment_create", "propose_cost_period_lock"].every((name) => costTools.includes(name)), "成本管理员具备订阅与账单调整写表单");
+  assert(costTools.includes("list_cost_recompute_runs") && costTools.includes("propose_cost_recompute_run"), "成本管理员具备账期成本重算读写工具");
   assert(!costTools.includes("propose_subscription_binding_upsert") && !costTools.includes("propose_subscription_binding_remove"), "成本管理员无订阅绑定写表单");
   assert(costTools.includes("list_change_proposals") && costTools.includes("propose_tracking_proposal_ignore") && costTools.includes("propose_tracking_proposal_reject"), "成本管理员具备跟踪提案读与忽略/驳回表单（按类型判权）");
   assert(!costTools.includes("list_auth_events") && !costTools.includes("list_accounts") && !costTools.includes("list_permission_matrix"), "成本管理员看不到完整账号审计与账号工具");
@@ -608,7 +623,8 @@ try {
   assert(viewerTools.includes("list_credit_packs") && !viewerTools.includes("propose_credit_pack_publish"), "内部只读可读积分包但无写表单");
   assert(viewerTools.includes("list_billing_plans") && !viewerTools.includes("propose_billing_plan_publish"), "内部只读可读订阅套餐但无写表单");
   assert(["list_subscription_templates", "list_subscriptions", "list_subscription_costs"].every((name) => viewerTools.includes(name)), "内部只读可读订阅模板 / 订阅 / 成本分摊");
-  assert(["propose_subscription_create", "propose_subscription_binding_upsert", "propose_subscription_binding_remove", "propose_subscription_cost_record", "propose_cost_adjustment_create", "propose_cost_period_lock"].every((name) => !viewerTools.includes(name)), "内部只读无订阅与成本分摊写表单");
+  assert(["propose_subscription_create", "propose_subscription_binding_upsert", "propose_subscription_binding_remove", "propose_subscription_cost_record", "propose_cost_adjustment_create", "propose_cost_period_lock", "propose_cost_recompute_run"].every((name) => !viewerTools.includes(name)), "内部只读无订阅与成本分摊写表单");
+  assert(viewerTools.includes("list_cost_recompute_runs"), "内部只读可读成本重算历史");
   assert(viewerTools.includes("list_change_proposals") && !viewerTools.includes("propose_tracking_proposal_ignore") && !viewerTools.includes("propose_tracking_proposal_reject"), "内部只读可读跟踪提案但无忽略/驳回表单");
 
   // ── 5. 角色修改、会话撤销与审计 ───────────────────────

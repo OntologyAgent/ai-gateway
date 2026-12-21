@@ -12,6 +12,8 @@ import time
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from server import costing as costing_service
+
 router = APIRouter()
 
 
@@ -651,11 +653,43 @@ async def costs_periods(request: Request) -> JSONResponse:
         return main._unauthorized()
     try:
         rows = main.subscription_service.list_periods(main.ADMIN_DB, main.REGISTRY_DB)
+        rows = costing_service.attach_period_summaries(main.ADMIN_DB, main.REGISTRY_DB, rows)
     except main.subscription_service.SubscriptionError as exc:
         return main._subscription_error_response(exc)
     except Exception as exc:  # noqa: BLE001
         return JSONResponse({"error": "cost_tables_not_ready", "detail": "账期读取失败：" + type(exc).__name__}, status_code=503)
-    return JSONResponse({"sampled_at": main._now_iso(), "timezone": main.timezone_fields(main._usage_offset_minutes()), "periods": rows})
+    return JSONResponse({
+        "sampled_at": main._now_iso(),
+        "timezone": main.timezone_fields(main._usage_offset_minutes()),
+        "current_period": costing_service.current_period(main.REGISTRY_DB),
+        "periods": rows,
+    })
+
+
+@router.get("/api/costs/recompute-runs")
+async def costs_recompute_runs(request: Request, period: str | None = None, limit: int | None = None) -> JSONResponse:
+    """账期 API 成本重算历史（V1.1 阶段 3）：只读，按账期倒序列出版本、最新合计与差异。"""
+    main = _main()
+    if main._session(request) is None:
+        return main._unauthorized()
+    if not period:
+        return JSONResponse({"error": "invalid_period", "detail": "period 必填（YYYY-MM）"}, status_code=422)
+    if limit is not None and (limit < 1 or limit > 50):
+        return JSONResponse({"error": "invalid_limit", "detail": "limit 必须在 1 到 50 之间"}, status_code=422)
+    try:
+        result = costing_service.list_cost_recompute_runs(
+            main.ADMIN_DB, main.REGISTRY_DB, period, limit=limit or costing_service.DEFAULT_RUN_LIMIT
+        )
+    except ValueError:
+        return JSONResponse({"error": "invalid_period", "detail": "period 必须是 YYYY-MM"}, status_code=422)
+    except costing_service.PricingNotReady as exc:
+        return JSONResponse({"error": "cost_recompute_not_ready", "detail": str(exc)}, status_code=503)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse(
+            {"error": "cost_recompute_unavailable", "detail": "成本重算记录读取失败：" + type(exc).__name__},
+            status_code=503,
+        )
+    return JSONResponse(result)
 
 
 @router.get("/api/costs/subscription-bills")

@@ -140,6 +140,22 @@ def build(prefills: dict) -> dict:
                 _field("period", "账期（YYYY-MM）", required=True, placeholder="2026-12"),
             ],
         },
+        "cost_recompute_run": {
+            "title": "重算账期成本",
+            "description": "按事件时间回放指定账期的价格版本并重算 API 用量成本；保存重算前后差异与操作记录。已锁定账期只能开调整单；敏感操作需二次验证。",
+            "op": "cost_recompute.run",
+            "prefill": prefills["prefill_cost_recompute_run"],
+            "summary": "重算指定账期的 API 用量成本并保留差异审计；出表单，人确认后落库（敏感操作需二次验证）。",
+            "properties": {
+                "period": {"type": "string", "description": "账期 YYYY-MM，默认当月"},
+                "note": {"type": "string", "description": "备注（可选，≤256 字）"},
+            },
+            "required": ["period"],
+            "fields": [
+                _field("period", "账期（YYYY-MM）", required=True, placeholder="2026-12"),
+                _field("note", "备注（可选）", required=False, placeholder="改价后重算"),
+            ],
+        },
         "tracking_proposal_ignore": {
             "title": "忽略跟踪提案",
             "description": "忽略一条上游动态跟踪提案并记录理由；只改提案状态，不写入任何配置，不需要重载网关。",

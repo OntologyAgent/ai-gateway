@@ -180,6 +180,7 @@ export const opLabels: Record<string, { label: string; verb: string }> = {
   "subscription_cost.record": { label: "订阅账单", verb: "录入" },
   "cost_adjustment.create": { label: "成本调整单", verb: "新增" },
   "cost_period.lock": { label: "成本账期", verb: "锁定" },
+  "cost_recompute.run": { label: "账期成本", verb: "重算" },
   "account.role": { label: "账号", verb: "改角色" },
   "account.create": { label: "账号", verb: "新建" },
   "account.disable": { label: "账号", verb: "停用" },
@@ -195,7 +196,7 @@ const isDictionaryOp = (op?: string) => Boolean(op && op.startsWith("dictionary.
 
 /** 密钥类操作。密钥的启用标志由真变假就是「吊销」，没有恢复这个动作。 */
 const isKeyOp = (op?: string) => Boolean(op && op.startsWith("key."));
-const isPriceOp = (op?: string) => Boolean(op && (op.startsWith("price.") || op.startsWith("price_rule.") || op.startsWith("provider_fee.") || op.startsWith("credit_pack.") || op.startsWith("credit_ledger.") || op.startsWith("billing_plan.") || op.startsWith("billing_plan_holding.") || op.startsWith("subscription_cost.") || op.startsWith("cost_adjustment.") || op.startsWith("cost_period.") || op.startsWith("model_alias.") || op.startsWith("endpoint_price_binding.")));
+const isPriceOp = (op?: string) => Boolean(op && (op.startsWith("price.") || op.startsWith("price_rule.") || op.startsWith("provider_fee.") || op.startsWith("credit_pack.") || op.startsWith("credit_ledger.") || op.startsWith("billing_plan.") || op.startsWith("billing_plan_holding.") || op.startsWith("subscription_cost.") || op.startsWith("cost_adjustment.") || op.startsWith("cost_period.") || op.startsWith("cost_recompute.") || op.startsWith("model_alias.") || op.startsWith("endpoint_price_binding.")));
 
 /** 字段的中文名。主体里的 kind 是主体类型（人 / Agent），name 是展示名。 */
 /** 操作的中文名（「改了什么」这行与差异卡标题共用）。认不出来的原样返回。 */
@@ -295,6 +296,25 @@ export function formatValue(field: string, value: unknown, op?: string): string 
   if (isPriceOp(op) && field === "plan_version" && (typeof value === "number" || typeof value === "string")) {
     return "v" + value;
   }
+  if (op === "cost_recompute.run" && field === "totals" && value && typeof value === "object") {
+    const totals = value as Record<string, unknown>;
+    const byCurrency = (totals.by_currency ?? {}) as Record<string, { amount_micros?: number }>;
+    const money = Object.keys(byCurrency)
+      .sort()
+      .map((currency) => currency + " " + ((Number(byCurrency[currency]?.amount_micros ?? 0)) / 1_000_000) + " ")
+      .join("、");
+    const ratio = totals.unpriced_ratio;
+    const ratioText = typeof ratio === "number" ? " · 未计价占比 " + (ratio * 100).toFixed(1) + "%" : "";
+    return "事件 " + String(totals.event_count ?? 0) + "（已计价 " + String(totals.priced_events ?? 0) + " / 未计价 " + String(totals.unpriced_events ?? 0) + "）" + (money ? " · 金额 " + money.trim() : "") + ratioText;
+  }
+  if (op === "cost_recompute.run" && field === "diff" && value && typeof value === "object") {
+    const diff = value as Record<string, unknown>;
+    const baseline = diff.baseline === "none" ? "首次重算（无上一版本）" : "对比上一版本";
+    return baseline + " · 新增 " + String(diff.added_lines ?? 0) + " 行 / 消失 " + String(diff.removed_lines ?? 0) + " 行 / 变更 " + String(diff.changed_lines ?? 0) + " 行";
+  }
+  if (op === "cost_recompute.run" && (field === "before_run_id" || field === "lines") && (value === null || value === undefined)) {
+    return "无";
+  }
   if (field === "native_format" && typeof value === "string") return protocolLabel[value] ?? value;
   if (field === "kind" && typeof value === "string") {
     if (isSubjectOp(op)) return subjectKindLabel[value] ?? value;
@@ -362,11 +382,23 @@ const FIELD_ORDER = [
   "model_version",
 ];
 
+const COST_RECOMPUTE_FIELDS = new Set([
+  "period",
+  "day_offset_minutes",
+  "event_count",
+  "priced_events",
+  "unpriced_events",
+  "totals",
+  "diff",
+  "note",
+]);
+
 export function changedFields(before: Record<string, unknown> | null, after: Record<string, unknown> | null, op?: string): string[] {
   const keys = new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})]);
   const ignored = new Set(["id", "model_kind", "tenant_id", "change_id"]);
   return [...keys]
     .filter((k) => !ignored.has(k) && formatValue(k, before?.[k], op) !== formatValue(k, after?.[k], op))
+    .filter((k) => (op === "cost_recompute.run" ? COST_RECOMPUTE_FIELDS.has(k) : true))
     .sort((a, b) => {
       const ai = FIELD_ORDER.indexOf(a);
       const bi = FIELD_ORDER.indexOf(b);

@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TableState } from "@/components/app/TableState";
 import { useCan } from "@/lib/permissions";
 import {
@@ -127,15 +128,15 @@ export function Alerts() {
       </div>
       {error ? <p className="mb-2 text-[length:var(--text-table)] text-[#c0392b]">{error}</p> : null}
       {message ? <p className="mb-2 text-[length:var(--text-table)] text-muted-foreground">{message}</p> : null}
-      <div className="mb-4 flex gap-2">
-        {(["events", "rules", "channels", "silences"] as const).map((item) => (
-          <Button key={item} variant={tab === item ? "default" : "outline"} className="h-8" onClick={() => setTab(item)}>
-            {item === "events" ? "告警事件与投递" : item === "rules" ? "告警规则" : item === "channels" ? "通知渠道" : "静默窗口"}
-          </Button>
-        ))}
-      </div>
+      <Tabs value={tab} onValueChange={(value) => setTab(value as Tab)} className="gap-0">
+        <TabsList aria-label="告警与通知" className="mb-4">
+          <TabsTrigger value="events">告警事件与投递</TabsTrigger>
+          <TabsTrigger value="rules">告警规则</TabsTrigger>
+          <TabsTrigger value="channels">通知渠道</TabsTrigger>
+          <TabsTrigger value="silences">静默窗口</TabsTrigger>
+        </TabsList>
 
-      {tab === "events" ? (
+        <TabsContent value="events">
         <div className="space-y-4">
           <div className="rounded-card border border-border bg-white/70">
             <Table>
@@ -175,9 +176,9 @@ export function Alerts() {
             </Table>
           </div>
         </div>
-      ) : null}
+        </TabsContent>
 
-      {tab === "rules" ? (
+        <TabsContent value="rules">
         <div className="rounded-card border border-border bg-white/70">
           <Table>
             <TableHeader><TableRow><TableHead className="px-4.5">编号</TableHead><TableHead>类型</TableHead><TableHead>名称</TableHead><TableHead>启用</TableHead><TableHead>通知渠道</TableHead><TableHead>收件人</TableHead><TableHead className="text-right">操作</TableHead></TableRow></TableHeader>
@@ -197,9 +198,9 @@ export function Alerts() {
           </Table>
           {!data ? <TableState kind="loading" /> : data.rules.length === 0 ? <TableState kind="empty" title="暂无告警规则" /> : null}
         </div>
-      ) : null}
+        </TabsContent>
 
-      {tab === "channels" ? (
+        <TabsContent value="channels">
         <div className="space-y-3">
           {canWrite ? <div className="flex justify-end"><Button className="h-8 bg-primary" onClick={() => openChannel()}>新建通知渠道</Button></div> : null}
           <div className="rounded-card border border-border bg-white/70">
@@ -221,9 +222,9 @@ export function Alerts() {
             {!data ? <TableState kind="loading" /> : data.channels.length === 0 ? <TableState kind="empty" title="还没有通知渠道" /> : null}
           </div>
         </div>
-      ) : null}
+        </TabsContent>
 
-      {tab === "silences" ? (
+        <TabsContent value="silences">
         <div className="space-y-3">
           {canWrite ? <div className="flex justify-end"><Button className="h-8 bg-primary" onClick={() => setSilenceOpen(true)}>新建静默窗口</Button></div> : null}
           <div className="rounded-card border border-border bg-white/70">
@@ -245,7 +246,8 @@ export function Alerts() {
             {!data ? <TableState kind="loading" /> : data.silences.length === 0 ? <TableState kind="empty" title="没有静默窗口" /> : null}
           </div>
         </div>
-      ) : null}
+        </TabsContent>
+      </Tabs>
 
       <Dialog open={channelOpen} onOpenChange={setChannelOpen}>
         <DialogContent className="max-h-[85vh] max-w-xl overflow-y-auto">

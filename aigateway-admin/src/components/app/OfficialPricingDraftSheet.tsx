@@ -7,6 +7,7 @@ import { FormSheetContent } from "@/components/app/FormSheetContent";
 import { FormSheet, FormSheetCancel } from "@/components/app/FormSheet";
 import { isFormDirty } from "@/lib/unsavedChanges";
 import { FormField } from "@/components/app/FormField";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { useCan } from "@/lib/permissions";
@@ -299,59 +300,40 @@ export function OfficialPricingDraftSheet({
             </SheetDescription>
           </SheetHeader>
 
-          {drafts.length > 0 ? (
-            <div
-              role="tablist"
-              aria-label="官方计价草案"
-              className="flex flex-wrap items-center gap-2 border-b border-border px-5 py-3"
-            >
-              {drafts.map((draft) => {
-                const key = draftKey(draft);
-                const form = forms[key];
-                const active = activeTab === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    data-testid="draft-tab"
-                    data-draft-id={draft.draft_id}
-                    data-draft-key={key}
-                    onClick={() => setActiveTab(key)}
-                    className={
-                      "inline-flex items-center gap-1.5 rounded-ctl border px-3 py-1.5 font-mono text-[length:var(--text-section-title)] transition-colors " +
-                      (active
-                        ? "border-primary/40 bg-primary/10 text-primary"
-                        : "border-border bg-white/50 text-muted-foreground hover:bg-white/80")
-                    }
-                  >
-                    {draftTabLabel(draft)}
-                    {draft.needs_review ? <span className="font-sans text-[length:var(--text-caption)] text-warn">需核对</span> : null}
-                    {form && !form.included ? <span className="font-sans text-[length:var(--text-caption)] text-faint">未纳入</span> : null}
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === UNMODELED_TAB}
-                data-testid="draft-tab-unmodeled"
-                onClick={() => setActiveTab(UNMODELED_TAB)}
-                className={
-                  "inline-flex items-center gap-1.5 rounded-ctl border px-3 py-1.5 text-[length:var(--text-section-title)] transition-colors " +
-                  (activeTab === UNMODELED_TAB
-                    ? "border-primary/40 bg-primary/10 text-primary"
-                    : "border-border bg-white/50 text-muted-foreground hover:bg-white/80")
-                }
-              >
-                未建模条款
-                <span className="font-mono text-[length:var(--text-caption)] tabular-nums">{totalUnmodeled}</span>
-              </button>
-            </div>
-          ) : null}
+          <Tabs
+            value={activeTab}
+            onValueChange={setActiveTab}
+            className="flex min-h-0 flex-1 flex-col gap-0"
+          >
+            {drafts.length > 0 ? (
+              <div className="border-b border-border px-5 py-3">
+                <TabsList aria-label="官方计价草案" className="max-w-full flex-wrap justify-start">
+                  {drafts.map((draft) => {
+                    const key = draftKey(draft);
+                    const form = forms[key];
+                    return (
+                      <TabsTrigger
+                        key={key}
+                        value={key}
+                        data-testid="draft-tab"
+                        data-draft-id={draft.draft_id}
+                        data-draft-key={key}
+                      >
+                        <span className="font-mono">{draftTabLabel(draft)}</span>
+                        {draft.needs_review ? <span className="font-sans text-[length:var(--text-caption)] text-warn">需核对</span> : null}
+                        {form && !form.included ? <span className="font-sans text-[length:var(--text-caption)] text-faint">未纳入</span> : null}
+                      </TabsTrigger>
+                    );
+                  })}
+                  <TabsTrigger value={UNMODELED_TAB} data-testid="draft-tab-unmodeled">
+                    未建模条款
+                    <span className="font-mono text-[length:var(--text-caption)] tabular-nums">{totalUnmodeled}</span>
+                  </TabsTrigger>
+                </TabsList>
+              </div>
+            ) : null}
 
-          <div data-testid="official-pricing-draft-sheet" className="flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
+            <div data-testid="official-pricing-draft-sheet" className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
             {drafts.length === 0 ? (
               <p className="rounded-ctl border border-border bg-white/70 px-3 py-6 text-center text-[length:var(--text-section-title)] text-muted-foreground">
                 没有匹配到官方计价模板。
@@ -361,7 +343,6 @@ export function OfficialPricingDraftSheet({
               const key = draftKey(draft);
               const form = forms[key];
               if (!form) return null;
-              if (activeTab !== key) return null;
               const price = draft.base_price;
               const rule = draft.rule;
               const priceSymbol = price ? currencySymbol(price.fields.currency) : "";
@@ -372,8 +353,9 @@ export function OfficialPricingDraftSheet({
                 return fieldError.message.startsWith(prefix) ? fieldError.message.slice(prefix.length) : fieldError.message;
               };
               return (
-                <section
+                <TabsContent
                   key={key}
+                  value={key}
                   data-testid="official-pricing-draft-card"
                   data-draft-id={draft.draft_id}
                   className="space-y-2.5 rounded-ctl border border-border bg-white/70 p-3"
@@ -611,12 +593,12 @@ export function OfficialPricingDraftSheet({
                       </FormField>
                     </div>
                   ) : null}
-                </section>
+                </TabsContent>
               );
             })}
 
-            {drafts.length > 0 && activeTab === UNMODELED_TAB ? (
-              <section data-testid="draft-unmodeled-panel" className="space-y-3">
+            {drafts.length > 0 ? (
+              <TabsContent value={UNMODELED_TAB} data-testid="draft-unmodeled-panel" className="space-y-3">
                 {totalUnmodeled === 0 ? (
                   <p className="rounded-ctl border border-border bg-white/70 px-3 py-6 text-center text-[length:var(--text-section-title)] text-muted-foreground">
                     没有未建模条款。
@@ -655,7 +637,7 @@ export function OfficialPricingDraftSheet({
                       );
                     })
                 )}
-              </section>
+              </TabsContent>
             ) : null}
 
             {error ? (
@@ -663,7 +645,8 @@ export function OfficialPricingDraftSheet({
                 {error}
               </p>
             ) : null}
-          </div>
+            </div>
+          </Tabs>
 
           <SheetFooter className="flex-row items-center justify-end gap-2 border-t border-border px-5 py-3.5">
             {canWritePrice ? null : <span className="text-[length:var(--text-table)] text-faint">需要价格写权限（price.write）才能确认发布</span>}

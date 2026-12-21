@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Loader2, Lock, Plus, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { FormSheetContent } from "@/components/app/FormSheetContent";
 import { FormSheet, FormSheetCancel } from "@/components/app/FormSheet";
@@ -280,18 +281,19 @@ export function CostAllocation() {
           {locked ? "账期已锁定：分摊快照已冻结，修正只能通过调整单。" : "当前为草稿/实时试算：可重算，锁定时冻结为结算快照。"}
         </span>
         {periods.length > 0 ? (
-          <div className="ml-auto flex gap-1">
-            {periods.slice(0, 4).map((row) => (
-              <button
-                key={row.period}
-                type="button"
-                onClick={() => { setPeriodInput(row.period); setPeriod(row.period); }}
-                className="rounded-[6px] border border-border bg-white/70 px-2 py-0.5 font-mono text-[length:var(--text-caption)] text-ink-2 hover:bg-white"
-              >
-                {row.period}（{PERIOD_STATUS_TEXT[row.status] ?? row.status}）
-              </button>
-            ))}
-          </div>
+          <Tabs
+            value={period}
+            onValueChange={(value) => { setPeriodInput(value); setPeriod(value); }}
+            className="contents"
+          >
+            <TabsList aria-label="账期" className="ml-auto">
+              {periods.slice(0, 4).map((row) => (
+                <TabsTrigger key={row.period} value={row.period} className="font-mono">
+                  {row.period}（{PERIOD_STATUS_TEXT[row.status] ?? row.status}）
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
         ) : null}
       </div>
 
@@ -372,26 +374,14 @@ export function CostAllocation() {
           <div className="glass mb-4 overflow-hidden rounded-card">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4.5 py-3">
               <span className="text-[length:var(--text-section-title)] font-medium">分摊结果</span>
-              <div className="flex items-center gap-1.5">
-                {[
-                  ["org", "按组织"],
-                  ["project", "按项目"],
-                  ["model", "按模型"],
-                  ["key", "按密钥"],
-                ].map(([value, label]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    onClick={() => setGroupBy(value)}
-                    className={
-                      "rounded-[6px] border px-2 py-0.5 text-[length:var(--text-table)] transition " +
-                      (groupBy === value ? "border-primary/50 bg-primary/10 text-primary" : "border-border bg-white/70 text-ink-2 hover:bg-white")
-                    }
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+              <Tabs value={groupBy} onValueChange={setGroupBy} className="contents">
+                <TabsList aria-label="分摊维度">
+                  <TabsTrigger value="org">按组织</TabsTrigger>
+                  <TabsTrigger value="project">按项目</TabsTrigger>
+                  <TabsTrigger value="model">按模型</TabsTrigger>
+                  <TabsTrigger value="key">按密钥</TabsTrigger>
+                </TabsList>
+              </Tabs>
             </div>
             {lines.length === 0 ? (
               <TableState kind="empty" compact title="该账期暂无可展示的分摊行。" />

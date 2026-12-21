@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Loader2, Play, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useCan } from "@/lib/permissions";
 import { TrackingProposalDetailSheet } from "@/components/app/TrackingProposalDetailSheet";
 import { TrackingProvidersPanel } from "@/components/app/tracking/TrackingProvidersPanel";
@@ -266,36 +267,30 @@ export function Tracking() {
         </div>
       ) : null}
 
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        {(
-          [
-            ["providers", "接入方与数据源", providers.length],
-            ["runs", "运行记录", runs.length],
-            ["proposals", proposalFilter === "pending" ? "待处理提案" : "提案", proposalFilter === "pending" ? overview?.pending.total ?? proposals.length : proposals.length],
-          ] as [Tab, string, number][]
-        ).map(([key, label, count]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setTab(key)}
-            className={
-              "rounded-ctl px-3 py-1.5 text-[length:var(--text-section-title)] transition-colors " +
-              (tab === key
-                ? "bg-primary text-primary-foreground"
-                : "border border-border bg-white/60 text-ink-2 hover:bg-white")
-            }
-          >
-            {label} <span className="ml-1 opacity-70">{count}</span>
-          </button>
-        ))}
-        {overview?.last_run ? (
-          <span className="ml-auto text-[length:var(--text-table)] text-faint">
-            最近运行：{triggerLabel(overview.last_run.trigger)} · {runStatusLabel(overview.last_run.status)} · 变化 {overview.last_run.changed_count} · 失败 {overview.last_run.failed_count}
-          </span>
-        ) : null}
-      </div>
+      <Tabs value={tab} onValueChange={(value) => setTab(value as Tab)} className="gap-0">
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <TabsList aria-label="上游跟踪">
+            {(
+              [
+                ["providers", "接入方与数据源", providers.length],
+                ["runs", "运行记录", runs.length],
+                ["proposals", proposalFilter === "pending" ? "待处理提案" : "提案", proposalFilter === "pending" ? overview?.pending.total ?? proposals.length : proposals.length],
+              ] as [Tab, string, number][]
+            ).map(([key, label, count]) => (
+              <TabsTrigger key={key} value={key}>
+                {label}
+                <span className="font-mono text-[length:var(--text-caption)] tabular-nums opacity-70">{count}</span>
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          {overview?.last_run ? (
+            <span className="ml-auto text-[length:var(--text-table)] text-faint">
+              最近运行：{triggerLabel(overview.last_run.trigger)} · {runStatusLabel(overview.last_run.status)} · 变化 {overview.last_run.changed_count} · 失败 {overview.last_run.failed_count}
+            </span>
+          ) : null}
+        </div>
 
-      {tab === "providers" ? (
+        <TabsContent value="providers">
         <TrackingProvidersPanel
           providers={providers}
           selectedProvider={selectedProvider}
@@ -309,9 +304,9 @@ export function Tracking() {
           onCreateSource={() => setSourceSheet({ mode: "create", source: null })}
           onEditSource={(source) => setSourceSheet({ mode: "override", source })}
         />
-      ) : null}
+        </TabsContent>
 
-      {tab === "runs" ? (
+        <TabsContent value="runs">
         <TrackingRunsPanel
           runs={runs}
           runsError={runsError}
@@ -320,9 +315,9 @@ export function Tracking() {
           running={running}
           onTriggerRun={triggerRun}
         />
-      ) : null}
+        </TabsContent>
 
-      {tab === "proposals" ? (
+        <TabsContent value="proposals">
         <TrackingProposalsPanel
           proposals={proposals}
           proposalsError={proposalsError}
@@ -331,7 +326,8 @@ export function Tracking() {
           onFilterChange={setProposalFilter}
           onOpenProposal={setDetailProposalId}
         />
-      ) : null}
+        </TabsContent>
+      </Tabs>
 
       {sourceSheet && selectedProvider ? (
         <TrackingSourceFormSheet

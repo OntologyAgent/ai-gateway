@@ -42,10 +42,10 @@ export function TrackingProposalsPanel({
               type="button"
               onClick={() => onFilterChange(value)}
               className={
-                "rounded-ctl px-2.5 py-1 text-[length:var(--text-table)] transition-colors " +
+                "rounded-full border px-2.5 py-1 text-[length:var(--text-table)] transition-colors " +
                 (proposalFilter === value
-                  ? "bg-primary text-primary-foreground"
-                  : "border border-border bg-white/60 text-ink-2 hover:bg-white")
+                  ? "border-primary/40 bg-primary/10 text-primary"
+                  : "border-border/70 bg-white/60 text-ink-2 hover:bg-white/90")
               }
             >
               {label}

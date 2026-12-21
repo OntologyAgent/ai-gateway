@@ -7,6 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TableState } from "@/components/app/TableState";
 import { useCan } from "@/lib/permissions";
 import {
@@ -233,23 +234,26 @@ export function Governance() {
 
   return (
     <>
+      <Tabs
+        value={tab}
+        onValueChange={(value) => setTab(value as "models" | "quotas" | "routing")}
+        className="gap-0"
+      >
       <div className="mb-5 flex items-start justify-between gap-4">
         <div>
           <h1 className="mb-1.5 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">配额与模型治理</h1>
           <p className="text-[length:var(--text-page-desc)] text-muted-foreground">模型组属性与可见性、组织 / 项目 / 密钥三级配额与限流、路由策略与选路预演。</p>
         </div>
-        <div className="flex gap-2">
-          {(["models", "quotas", "routing"] as const).map((item) => (
-            <Button key={item} variant={tab === item ? "default" : "outline"} className="h-8.5" onClick={() => setTab(item)}>
-              {item === "models" ? "模型组与可见性" : item === "quotas" ? "配额与限流" : "路由策略与预演"}
-            </Button>
-          ))}
-        </div>
+        <TabsList aria-label="配额与模型治理">
+          <TabsTrigger value="models">模型组与可见性</TabsTrigger>
+          <TabsTrigger value="quotas">配额与限流</TabsTrigger>
+          <TabsTrigger value="routing">路由策略与预演</TabsTrigger>
+        </TabsList>
       </div>
 
       {error ? <p className="mb-3 text-[length:var(--text-table)] text-[#c0392b]">{error}</p> : null}
 
-      {tab === "models" ? (
+      <TabsContent value="models">
         <div className="space-y-4">
           <div className="flex justify-end">
             {canModelWrite ? (
@@ -290,9 +294,9 @@ export function Governance() {
             {!models ? <TableState kind="loading" /> : models.model_groups.length === 0 ? <TableState kind="empty" title="还没有模型组" /> : null}
           </div>
         </div>
-      ) : null}
+      </TabsContent>
 
-      {tab === "quotas" ? (
+      <TabsContent value="quotas">
         <div className="space-y-4">
           <div className="flex justify-between">
             <p className="text-[length:var(--text-caption)] text-faint">{quotas?.note ?? ""}</p>
@@ -350,9 +354,9 @@ export function Governance() {
             {!quotas ? <TableState kind="loading" /> : quotas.policies.length === 0 ? <TableState kind="empty" title="还没有配额策略" /> : null}
           </div>
         </div>
-      ) : null}
+      </TabsContent>
 
-      {tab === "routing" ? (
+      <TabsContent value="routing">
         <div className="grid gap-4 lg:grid-cols-2">
           <div className="rounded-card border border-border bg-white/70 p-4">
             <div className="mb-3 flex items-center justify-between">
@@ -419,7 +423,8 @@ export function Governance() {
             ) : null}
           </div>
         </div>
-      ) : null}
+      </TabsContent>
+      </Tabs>
 
       <Dialog open={groupOpen} onOpenChange={setGroupOpen}>
         <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">

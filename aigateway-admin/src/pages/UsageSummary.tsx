@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { DatePicker } from "@/components/ui/date-picker";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TableState } from "@/components/app/TableState";
 import {
   fetchUsageAggregate,
@@ -376,32 +377,15 @@ export function UsageSummary() {
       <div className="glass mt-4 overflow-hidden rounded-card">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4.5 py-3">
           <span className="text-[length:var(--text-section-title)] font-medium">花费排行榜（Top 10）</span>
-          <div className="flex flex-wrap items-center gap-1.5 text-[length:var(--text-table)] text-muted-foreground">
-            {["user", "team", "project", "agent", "key"].map((value) => (
-              <Button
-                key={value}
-                type="button"
-                variant={spendGroup === value ? "outline" : "ghost"}
-                className="h-7 px-2 text-[length:var(--text-table)]"
-                onClick={() => setSpendGroup(value)}
-              >
-                {SPEND_GROUPS.find((item) => item.value === value)?.label ?? value}
-              </Button>
-            ))}
-          </div>
-          <div className="flex items-center gap-2 text-[length:var(--text-table)] text-muted-foreground">
-            <span>维度</span>
-            <Select value={spendGroup} onValueChange={setSpendGroup}>
-              <SelectTrigger aria-label="花费维度" className={selectClass}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {SPEND_GROUPS.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          <Tabs value={spendGroup} onValueChange={setSpendGroup} className="contents">
+            <TabsList aria-label="花费维度" className="flex-wrap justify-start">
+              {SPEND_GROUPS.map((item) => (
+                <TabsTrigger key={item.value} value={item.value}>
+                  {item.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
         </div>
         {spendError ? (
           <div className="px-4.5 py-5 text-[length:var(--text-table)] text-[#c0392b]">花费估算读取失败：{spendError}</div>

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { probeEndpoint, probeVerdict, type Endpoint, type ProbeResult } from "@/lib/endpoints";
 import { cn } from "@/lib/utils";
 
@@ -76,25 +77,20 @@ export function ProviderProbeDialog({
           {/* 两种测法分开：流式才有速度指标，非流式只看响应时间 */}
           <div className="mt-2 flex items-center gap-2">
             <span className="text-[length:var(--text-table)] text-faint">测法</span>
-            <div className="flex rounded-ctl border border-border bg-white/60 p-0.5">
-              {[
-                { on: true, label: "流式 · 200 字自我介绍" },
-                { on: false, label: "非流式 · 只看耗时" },
-              ].map((item) => (
-                <button
-                  key={String(item.on)}
-                  type="button"
-                  disabled={running}
-                  onClick={() => switchMode(item.on)}
-                  className={cn(
-                    "rounded-[5px] px-2 py-1 text-[length:var(--text-table)] transition disabled:cursor-not-allowed",
-                    stream === item.on ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-ink-2",
-                  )}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
+            <Tabs
+              value={stream ? "stream" : "plain"}
+              onValueChange={(value) => switchMode(value === "stream")}
+              className="contents"
+            >
+              <TabsList aria-label="测法">
+                <TabsTrigger value="stream" disabled={running}>
+                  流式 · 200 字自我介绍
+                </TabsTrigger>
+                <TabsTrigger value="plain" disabled={running}>
+                  非流式 · 只看耗时
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
           </div>
         </DialogHeader>
 

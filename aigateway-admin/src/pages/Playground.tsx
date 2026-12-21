@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { MarkdownText } from "@/components/app/MarkdownText";
 import { PlaygroundTrace } from "@/components/app/PlaygroundTrace";
@@ -1097,34 +1098,20 @@ export function Playground() {
           {/* 右侧：追踪与调用片段 */}
           <aside className="min-w-0 2xl:col-start-3 2xl:row-start-1 2xl:sticky 2xl:top-0">
             <section className="glass rounded-card p-4">
-              <div className="mb-3 flex w-fit gap-1 rounded-lg bg-foreground/5 p-1">
-                <button
-                  type="button"
-                  className={cn(
-                    "rounded-md px-2.5 py-1 text-[length:var(--text-table)]",
-                    inspectorTab === "trace" ? "bg-background font-medium text-foreground shadow-sm" : "text-muted-foreground",
-                  )}
-                  onClick={() => setInspectorTab("trace")}
-                  data-testid="playground-tab-trace"
-                >
-                  用量追踪
-                </button>
-                <button
-                  type="button"
-                  className={cn(
-                    "rounded-md px-2.5 py-1 text-[length:var(--text-table)]",
-                    inspectorTab === "snippets"
-                      ? "bg-background font-medium text-foreground shadow-sm"
-                      : "text-muted-foreground",
-                  )}
-                  onClick={() => setInspectorTab("snippets")}
-                  data-testid="playground-tab-snippets"
-                >
-                  调用片段
-                </button>
-              </div>
-              {inspectorTab === "trace" ? (
-                <div className="space-y-4">
+              <Tabs
+                value={inspectorTab}
+                onValueChange={(value) => setInspectorTab(value as "trace" | "snippets")}
+                className="gap-3"
+              >
+                <TabsList>
+                  <TabsTrigger value="trace" data-testid="playground-tab-trace">
+                    用量追踪
+                  </TabsTrigger>
+                  <TabsTrigger value="snippets" data-testid="playground-tab-snippets">
+                    调用片段
+                  </TabsTrigger>
+                </TabsList>
+                <TabsContent value="trace" className="space-y-4">
                   <PlaygroundTrace requestId={latestTraceA} />
                   {latestTraceB ? (
                     <div className="border-t border-border/50 pt-3">
@@ -1134,9 +1121,8 @@ export function Playground() {
                       <PlaygroundTrace requestId={latestTraceB} testIdPrefix="playground-b" />
                     </div>
                   ) : null}
-                </div>
-              ) : (
-                <div className="space-y-3">
+                </TabsContent>
+                <TabsContent value="snippets" className="space-y-3">
                   <p className="text-[length:var(--text-caption)] text-faint">
                     密钥用环境变量 GATEWAY_KEY 占位，不嵌入页面里输入的真实值。
                   </p>
@@ -1158,8 +1144,8 @@ export function Playground() {
                       {snippets.env}
                     </pre>
                   </div>
-                </div>
-              )}
+                </TabsContent>
+              </Tabs>
             </section>
           </aside>
         </div>

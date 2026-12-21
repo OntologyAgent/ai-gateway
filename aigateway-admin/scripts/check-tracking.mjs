@@ -467,11 +467,11 @@ try {
   await page.getByText("我的定价源").first().waitFor({ timeout: 20000 });
   const providerTabText = await page.evaluate(() => document.body.innerText);
   assert(providerTabText.includes("接入方与数据源") && providerTabText.includes("我的定价源") && providerTabText.includes("自定义"), "页面展示接入方与数据源覆盖/自定义");
-  await page.getByRole("button", { name: /运行记录/ }).click();
+  await page.getByRole("tab", { name: /运行记录/ }).click();
   await page.getByText("失败原因 / 错误").first().waitFor({ timeout: 20000 });
   const runsTabText = await page.evaluate(() => document.body.innerText);
   assert(runsTabText.includes("http_error") && runsTabText.includes("unsupported_content") && runsTabText.includes("失败"), "页面展示运行记录、单源结果与失败原因");
-  await page.getByRole("button", { name: /待处理提案/ }).click();
+  await page.getByRole("tab", { name: /待处理提案/ }).click();
   await page.getByText("DeepSeek 输入价格变化").first().waitFor({ timeout: 20000 });
   const proposalsTabText = await page.evaluate(() => document.body.innerText);
   assert(proposalsTabText.includes("需人工核对") && proposalsTabText.includes("发布基础价版本"), "页面展示待处理提案、目标操作与人工核对标记");
@@ -514,7 +514,7 @@ try {
   // 恢复页面内容并使用页面按钮触发一次未变化运行
   siteState.mode = "html";
   siteState.pricing = "<html><head><title>DeepSeek 定价</title></head><body><p>deepseek-v4 $0.15</p></body></html>";
-  await page.getByRole("button", { name: /运行记录/ }).click();
+  await page.getByRole("tab", { name: /运行记录/ }).click();
   await page.getByRole("button", { name: /刷新/ }).click();
   await page.waitForTimeout(400);
   await page.getByRole("button", { name: "手动触发运行" }).first().click();
@@ -530,7 +530,7 @@ try {
   };
 
   // 9c. 页面驳回规则回退提案（理由必填）并记录事件
-  await page.getByRole("button", { name: /待处理提案/ }).click();
+  await page.getByRole("tab", { name: /待处理提案/ }).click();
   await page.getByText(ruleProposal.title).first().waitFor({ timeout: 20000 });
   await page.locator("tr", { hasText: ruleProposal.title }).first().getByRole("button", { name: "详情" }).click();
   await page.getByText("跟踪提案详情").first().waitFor({ timeout: 20000 });

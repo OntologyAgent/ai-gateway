@@ -11,6 +11,7 @@ import { isFormDirty } from "@/lib/unsavedChanges";
 const BIND_INITIAL = { scopeKind: "provider_id", scopeValue: "" };
 import { FormField } from "@/components/app/FormField";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TableState } from "@/components/app/TableState";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { useCan } from "@/lib/permissions";
@@ -460,47 +461,33 @@ export function Subscriptions() {
             </SheetDescription>
           </SheetHeader>
           <div className="flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
-            <div className="flex flex-wrap gap-1.5">
-              {providerGroups.map((group) => {
-                const active = group.presetId === providerPreset;
-                return (
-                  <button
-                    key={group.presetId}
-                    type="button"
-                    onClick={() => {
-                      setProviderPreset(group.presetId);
-                      invalidateKeyCheck();
-                    }}
-                    className={
-                      "rounded-[8px] border px-3 py-1.5 text-[length:var(--text-section-title)] font-medium transition " +
-                      (active ? "border-primary/50 bg-primary/10 text-primary" : "border-border bg-white/70 text-ink-2 hover:bg-white")
-                    }
-                  >
+            <Tabs
+              value={providerPreset}
+              onValueChange={(value) => {
+                setProviderPreset(value);
+                invalidateKeyCheck();
+              }}
+              className="contents"
+            >
+              <TabsList aria-label="订阅厂商" className="max-w-full flex-wrap justify-start">
+                {providerGroups.map((group) => (
+                  <TabsTrigger key={group.presetId} value={group.presetId}>
                     {group.name}
-                  </button>
-                );
-              })}
-            </div>
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
 
-            <div className="flex flex-wrap items-center gap-1.5 rounded-[10px] border border-border bg-white/60 p-1">
-              {availableTerms.map((option) => {
-                const active = option.term === term;
-                return (
-                  <button
-                    key={option.term}
-                    type="button"
-                    onClick={() => setTerm(option.term)}
-                    className={
-                      "rounded-[7px] px-3 py-1.5 text-[length:var(--text-table)] font-medium transition " +
-                      (active ? "bg-white text-primary shadow-sm ring-1 ring-primary/20" : "text-ink-2 hover:bg-white/70")
-                    }
-                  >
+            <Tabs value={term} onValueChange={setTerm} className="contents">
+              <TabsList aria-label="订阅周期" className="max-w-full flex-wrap justify-start">
+                {availableTerms.map((option) => (
+                  <TabsTrigger key={option.term} value={option.term}>
                     {option.label}
-                    {option.discount_label ? <span className="ml-1 text-primary">{option.discount_label}</span> : null}
-                  </button>
-                );
-              })}
-            </div>
+                    {option.discount_label ? <span className="text-[length:var(--text-caption)] text-primary">{option.discount_label}</span> : null}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
 
             <div className={"grid gap-2 " + (providerTemplates.length >= 4 ? "grid-cols-2" : "grid-cols-3")}>
               {providerTemplates.map((tpl) => {

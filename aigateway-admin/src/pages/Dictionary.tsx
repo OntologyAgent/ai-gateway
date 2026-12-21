@@ -3,6 +3,7 @@ import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useCan } from "@/lib/permissions";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TableState } from "@/components/app/TableState";
 import { StatusBadge } from "@/components/app/StatusBadge";
 import { DictionaryFormSheet } from "@/components/app/DictionaryFormSheet";
@@ -114,31 +115,28 @@ export function Dictionary() {
         ) : null}
       </div>
 
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        {DICTIONARY_KINDS.map((kind) => (
-          <button
-            key={kind}
-            type="button"
-            data-testid={"dict-tab-" + kind}
-            onClick={() => setActiveKind(kind)}
-            className={
-              "rounded-ctl border px-3 py-1.5 text-[length:var(--text-section-title)] transition-colors " +
-              (activeKind === kind
-                ? "border-primary/40 bg-primary/10 text-primary"
-                : "border-border bg-white/50 text-muted-foreground hover:bg-white/80")
-            }
-          >
-            {dictionaryKindText(kind)}
-            <span className="ml-1.5 font-mono text-[length:var(--text-caption)] tabular-nums">{loading ? "—" : countOf(kind)}</span>
-          </button>
-        ))}
-        <span className="ml-auto text-[length:var(--text-table)] text-muted-foreground">
-          {dictionaryKindText(activeKind)}共 {loading ? "—" : visible.length} 条
-          <span className="ml-3 text-ok">启用 {loading ? "—" : enabledCount}</span>
-          <span className="ml-3 text-faint">停用 {loading ? "—" : visible.length - enabledCount}</span>
-        </span>
-      </div>
+      <Tabs
+        value={activeKind}
+        onValueChange={(value) => setActiveKind(value as DictionaryKind)}
+        className="gap-0"
+      >
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <TabsList aria-label="归属字典类型">
+            {DICTIONARY_KINDS.map((kind) => (
+              <TabsTrigger key={kind} value={kind} data-testid={"dict-tab-" + kind}>
+                {dictionaryKindText(kind)}
+                <span className="font-mono text-[length:var(--text-caption)] tabular-nums">{loading ? "—" : countOf(kind)}</span>
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          <span className="ml-auto text-[length:var(--text-table)] text-muted-foreground">
+            {dictionaryKindText(activeKind)}共 {loading ? "—" : visible.length} 条
+            <span className="ml-3 text-ok">启用 {loading ? "—" : enabledCount}</span>
+            <span className="ml-3 text-faint">停用 {loading ? "—" : visible.length - enabledCount}</span>
+          </span>
+        </div>
 
+        <TabsContent value={activeKind}>
       <div className="glass overflow-hidden rounded-card">
         <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
           <span className="text-[length:var(--text-section-title)] font-medium">{dictionaryKindText(activeKind)}条目</span>
@@ -209,6 +207,8 @@ export function Dictionary() {
           </div>
         )}
       </div>
+        </TabsContent>
+      </Tabs>
 
       <DictionaryFormSheet
         open={formOpen}

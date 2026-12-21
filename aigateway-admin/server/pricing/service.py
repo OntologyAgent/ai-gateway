@@ -65,6 +65,7 @@ from server.pricing.common import (
     _needs_alias_catalog,
     _needs_binding_catalog,
     _needs_recompute_catalog,
+    _needs_settlement_catalog,
     _normalize_currency,
     _note_error,
     _provider_exists,
@@ -229,6 +230,10 @@ from server.costing import (
     _admin_recompute_ready,
     apply_cost_recompute_run,
 )
+from server.settlement import (
+    _admin_settlement_ready,
+    apply_settlement_generate,
+)
 
 
 
@@ -244,6 +249,7 @@ APPLY_HANDLERS = {
     "endpoint_price_binding.upsert": apply_endpoint_price_binding_upsert,
     "endpoint_price_binding.remove": apply_endpoint_price_binding_remove,
     "cost_recompute.run": apply_cost_recompute_run,
+    "settlement.generate": apply_settlement_generate,
 }
 
 
@@ -258,6 +264,7 @@ def plan_price_change(
         need_plans=_needs_plan_catalog(ops), need_holdings=_needs_holding_catalog(ops),
         need_aliases=_needs_alias_catalog(ops), need_bindings=_needs_binding_catalog(ops),
         need_recompute=_needs_recompute_catalog(ops),
+        need_settlement=_needs_settlement_catalog(ops),
     )
     if conn is None:
         if code == 2:
@@ -309,6 +316,8 @@ def apply_price_change(
             return 4, None, "管理库还没有接入点价格绑定表（endpoint_price_bindings），请确认管理库已升级到 v8。"
         if _needs_recompute_catalog(ops) and not _admin_recompute_ready(conn):
             return 4, None, "管理库还没有成本重算记录表（cost_recompute_runs），请确认管理库已升级到 v9。"
+        if _needs_settlement_catalog(ops) and not _admin_settlement_ready(conn):
+            return 4, None, "管理库还没有结算单表（settlement_statements），请确认管理库已升级到 v10。"
         try:
             report, changes, ready = _eval_ops(conn, ops, change_id, registry_db, "apply", usage_db)
         except PriceDocumentError as exc:

@@ -479,6 +479,17 @@ def _validate_cost_period_lock(values: dict, errors: list[str]) -> None:
         errors.append("账期 必须是 YYYY-MM")
 
 
+def _validate_settlement_generate(values: dict, errors: list[str]) -> None:
+    period = str(values.get("period") or "").strip()
+    if period and not subscription_cost_service.valid_period(period):
+        errors.append("账期 必须是 YYYY-MM")
+    if not str(values.get("org_id") or "").strip():
+        errors.append("组织编号必填")
+    note_text = str(values.get("note") or "")
+    if len(note_text) > 256:
+        errors.append("备注 最长 256 个字（现在 %d 个）" % len(note_text))
+
+
 def _validate_cost_recompute_run(values: dict, errors: list[str]) -> None:
     period = str(values.get("period") or "").strip()
     if period and not subscription_cost_service.valid_period(period):
@@ -568,6 +579,7 @@ KIND_VALIDATORS = {
     'cost_adjustment_create': _validate_cost_adjustment_create,
     'cost_period_lock': _validate_cost_period_lock,
     'cost_recompute_run': _validate_cost_recompute_run,
+    'settlement_generate': _validate_settlement_generate,
     'credit_pack_publish': _validate_credit_pack_publish,
     'dictionary_disable': _validate_dictionary,
     'dictionary_upsert': _validate_dictionary,

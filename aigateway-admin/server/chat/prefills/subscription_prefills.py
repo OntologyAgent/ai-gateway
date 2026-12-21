@@ -319,6 +319,32 @@ def prefill_cost_recompute_run(args: dict) -> tuple[dict | None, str | None]:
         values["note"] = note
     return values, None
 
+
+def prefill_settlement_generate(args: dict) -> tuple[dict | None, str | None]:
+    period = str(args.get("period") or "").strip() or _current_period()
+    if not subscription_cost_service.valid_period(period):
+        return None, "账期格式应为 YYYY-MM"
+    org_id = str(args.get("org_id") or "").strip()
+    if not org_id:
+        return None, "要给组织编号"
+    main = _admin()
+    try:
+        rows = subscription_service.list_periods(main.ADMIN_DB, main.REGISTRY_DB)
+    except Exception:  # noqa: BLE001
+        rows = []
+    status = None
+    for row in rows:
+        if isinstance(row, dict) and row.get("period") == period:
+            status = row.get("status")
+            break
+    if status != "locked":
+        return None, "账期尚未锁定，请先锁定账期再生成结算单：" + period
+    values = {"period": period, "org_id": org_id}
+    note = str(args.get("note") or "").strip()
+    if note:
+        values["note"] = note
+    return values, None
+
 def _tracking_proposal_row(proposal_id: str) -> tuple[dict | None, str | None]:
     main = _admin()
     from server.tracking import store as tracking_store

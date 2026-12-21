@@ -7,6 +7,7 @@
 import { fetchBillingPlans } from "@/lib/billingPlans";
 import { parseJsonObjectField, RFC3339_SECONDS_RE } from "@/lib/formValidation";
 import { deriveCredentialRef } from "@/lib/providers";
+import { buildSettlementOp } from "@/lib/settlementExport";
 import {
   buildAdjustmentOp,
   buildBillOp,
@@ -247,6 +248,16 @@ const costRecomputeRun: OutcomeHandler = (ctx) => {
   return { type: "pending", title: "对话表单：重算账期成本 " + period, ops: [buildRecomputeOp(period, note)] };
 };
 
+const settlementGenerate: OutcomeHandler = (ctx) => {
+  const period = ctx.pick("period");
+  const orgId = ctx.pick("org_id");
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) return { type: "notice", text: "账期格式应为 YYYY-MM" };
+  if (!orgId) return { type: "notice", text: "要给组织编号" };
+  const note = ctx.pick("note");
+  if (Array.from(note).length > 256) return { type: "notice", text: "备注最长 256 个字" };
+  return { type: "pending", title: "对话表单：生成组织结算单 " + period + " / " + orgId, ops: [buildSettlementOp(period, orgId, note)] };
+};
+
 const DIRECT_HANDLERS: Record<string, OutcomeHandler> = {
   reload: () => ({ type: "reload" }),
   backup: () => ({ type: "backup" }),
@@ -265,6 +276,7 @@ const DIRECT_HANDLERS: Record<string, OutcomeHandler> = {
   cost_adjustment_create: costAdjustmentCreate,
   cost_period_lock: costPeriodLock,
   cost_recompute_run: costRecomputeRun,
+  settlement_generate: settlementGenerate,
 };
 
 /* ── ops 类表单分派（产出变更文档，标题由 TITLE_BUILDERS 拼接） ────────────── */

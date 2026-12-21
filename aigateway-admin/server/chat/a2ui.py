@@ -752,6 +752,57 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 rows,
             )
         ], []
+    if name == "list_settlement_statements":
+        rows = []
+        for item in result.get("statements") or []:
+            if not isinstance(item, dict):
+                continue
+            by_currency = ((item.get("totals") or {}).get("by_currency") or {}) if isinstance(item.get("totals"), dict) else {}
+            money_parts = []
+            for currency, bucket in by_currency.items():
+                micros = bucket.get("total_micros") if isinstance(bucket, dict) else bucket
+                money_parts.append(str(currency) + " " + _money_text(micros, str(currency)))
+            rows.append([
+                str(item.get("org_id") or "—"),
+                str(item.get("period") or "—"),
+                "v" + str(item.get("version") or 0),
+                str(item.get("created_at") or "—"),
+                str(item.get("actor") or "—"),
+                "；".join(money_parts) or "—",
+            ])
+        return [
+            table_block(
+                prefix + "-settlements",
+                "组织结算单",
+                ["组织", "账期", "版本", "生成时间", "操作人", "按币种合计"],
+                rows,
+            )
+        ], []
+    if name == "list_export_runs":
+        rows = []
+        for item in result.get("runs") or []:
+            if not isinstance(item, dict):
+                continue
+            scope_text = str(item.get("statement_id") or "") or str(item.get("period") or "") or "—"
+            if item.get("org_id"):
+                scope_text += " / " + str(item.get("org_id"))
+            rows.append([
+                str(item.get("id") or "—"),
+                str(item.get("kind") or "—"),
+                str(item.get("format") or "—"),
+                scope_text,
+                str(item.get("rows") or 0) + ("（已截断）" if item.get("truncated") else ""),
+                str(item.get("created_at") or "—"),
+                str(item.get("actor") or "—"),
+            ])
+        return [
+            table_block(
+                prefix + "-exports",
+                "导出留痕",
+                ["导出", "类型", "格式", "范围", "行数", "时间", "操作人"],
+                rows,
+            )
+        ], []
     if name == "list_cost_recompute_runs":
         rows = []
         for item in result.get("runs") or []:

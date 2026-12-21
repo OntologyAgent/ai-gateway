@@ -153,9 +153,9 @@ class CostRecomputeTests(unittest.TestCase):
         return pricing.apply_price_change(doc, str(self.admin), str(self.registry), str(self.usage))
 
     def test_schema_v9_tables_and_idempotent_migration(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 9)
+        self.assertEqual(SCHEMA_VERSION, 10)
         conn = sqlite3.connect(self.admin)
-        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 9)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 10)
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertIn("cost_recompute_runs", tables)
         conn.execute("DROP TABLE cost_recompute_runs")
@@ -166,7 +166,7 @@ class CostRecomputeTests(unittest.TestCase):
         AuthStore(self.admin).initialize()
         conn = sqlite3.connect(self.admin)
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 10)
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertIn("cost_recompute_runs", tables)
         finally:

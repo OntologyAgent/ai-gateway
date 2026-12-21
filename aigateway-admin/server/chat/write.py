@@ -162,6 +162,7 @@ from server.chat.prefills.subscription_prefills import (
     prefill_cost_adjustment_create,
     prefill_cost_period_lock,
     prefill_cost_recompute_run,
+    prefill_settlement_generate,
     prefill_subscription_binding_remove,
     prefill_subscription_binding_upsert,
     prefill_subscription_cost_record,
@@ -283,7 +284,7 @@ def _selftest() -> int:
         if not condition:
             failures.append(label)
 
-    check("写操作六十六个", len(WRITE_KINDS) == 66)
+    check("写操作六十七个", len(WRITE_KINDS) == 67)
     check("价格表单字段", [f["name"] for f in form_spec("price_publish", {})["fields"]] == ["id", "provider_id", "model", "native_format", "currency", "input_price_micros", "output_price_micros", "cache_read_price_micros", "cache_write_price_micros", "effective_from", "effective_to", "note"])
     check("价格表单校验", validate_values("price_publish", {"id": "p1", "model": "m", "currency": "USD", "input_price_micros": "-1", "output_price_micros": "abc", "cache_read_price_micros": "1", "effective_from": "2026-01-01T00:00:00Z"}) != [] and validate_values("price_publish", {"id": "p1", "model": "m", "currency": "EUR", "input_price_micros": "1", "output_price_micros": "1", "cache_read_price_micros": "1", "effective_from": "2026-01-01T00:00:00Z"}) != [])
     check("规则表单字段", [f["name"] for f in form_spec("price_rule_publish", {})["fields"]] == ["id", "provider_id", "model", "native_format", "currency", "effective_from", "effective_to", "base_price_id", "pricing_model_type", "rule_json", "note"])
@@ -315,6 +316,7 @@ def _selftest() -> int:
     check("调整单表单校验目标与金额", validate_values("cost_adjustment_create", {"period": "2026-12", "org_id": "o1", "amount": "-1.5", "currency": "CNY", "reason": "补差"}) == [] and validate_values("cost_adjustment_create", {"period": "2026-12", "amount": "1", "currency": "CNY", "reason": "x"}) != [] and validate_values("cost_adjustment_create", {"period": "2026-12", "org_id": "o1", "amount": "0", "currency": "CNY", "reason": "x"}) != [])
     check("账期锁定表单校验", validate_values("cost_period_lock", {"period": "2026-12"}) == [] and validate_values("cost_period_lock", {"period": "bad"}) != [])
     check("成本重算表单校验", validate_values("cost_recompute_run", {"period": "2026-12", "note": "重算"}) == [] and validate_values("cost_recompute_run", {"period": "bad"}) != [])
+    check("结算单生成表单校验", validate_values("settlement_generate", {"period": "2026-12", "org_id": "o1"}) == [] and validate_values("settlement_generate", {"period": "bad", "org_id": "o1"}) != [])
     check("声明与写操作一一对应", sorted(handlers()) == sorted("propose_" + kind for kind in WRITE_KINDS))
     check("账号创建表单校验必填", validate_values("account_create", {"login_name": "", "kind": "internal"}) != [])
     check("账号角色校验角色枚举", validate_values("account_role", {"id": "u-1", "role": "bogus"}) != [])

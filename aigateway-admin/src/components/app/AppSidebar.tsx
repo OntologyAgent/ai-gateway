@@ -12,6 +12,7 @@ import {
   Cloud,
   Coins,
   CreditCard,
+  FileText,
   FlaskConical,
   IdCard,
   KeyRound,
@@ -89,6 +90,7 @@ const groups: { label: string; items: NavItem[] }[] = [
       { to: "/subscriptions", label: "订阅管理", icon: CreditCard, state: "done", action: "config.read" },
       { to: "/cost-allocation", label: "订阅分摊", icon: CircleDollarSign, state: "done", action: "usage.summary.read" },
       { to: "/cost-periods", label: "账期与重算", icon: CalendarRange, state: "done", action: "usage.summary.read" },
+      { to: "/settlements", label: "结算与导出", icon: FileText, state: "done", action: "usage.summary.read" },
     ],
   },
   {

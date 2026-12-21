@@ -960,6 +960,53 @@ def tool_list_cost_recompute_runs(args: dict) -> dict:
         return {"ok": False, "error": "成本重算记录读不了（%s）" % type(exc).__name__}
     return {"ok": True, **result}
 
+
+def tool_list_settlement_statements(args: dict) -> dict:
+    """组织结算单列表（V1.1 阶段 4）：按账期 / 组织倒序列出版本、按币种合计与生成信息；只读。"""
+    from server import costing as costing_service
+    from server import settlement as settlement_service
+
+    main = _admin()
+    period = str(args.get("period") or "").strip() or costing_service.current_period(main.REGISTRY_DB)
+    org_id = str(args.get("org_id") or "").strip() or None
+    try:
+        limit = int(args.get("limit") or 20)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "limit 必须是整数"}
+    if limit < 1 or limit > settlement_service.MAX_LIMIT:
+        return {"ok": False, "error": "limit 必须在 1 到 %d 之间" % settlement_service.MAX_LIMIT}
+    try:
+        result = settlement_service.list_statements(
+            main.ADMIN_DB, main.REGISTRY_DB, period, org_id, limit=limit
+        )
+    except ValueError:
+        return {"ok": False, "error": "period 必须是 YYYY-MM"}
+    except settlement_service.PricingNotReady as exc:
+        return {"ok": False, "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "结算单读不了（%s）" % type(exc).__name__}
+    return {"ok": True, **result}
+
+
+def tool_list_export_runs(args: dict) -> dict:
+    """导出留痕列表（V1.1 阶段 4）：类型、格式、范围、行数、截断、SHA-256 与签名摘要；只读。"""
+    from server import settlement as settlement_service
+
+    main = _admin()
+    try:
+        limit = int(args.get("limit") or 20)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "limit 必须是整数"}
+    if limit < 1 or limit > settlement_service.MAX_LIMIT:
+        return {"ok": False, "error": "limit 必须在 1 到 %d 之间" % settlement_service.MAX_LIMIT}
+    try:
+        result = settlement_service.list_export_runs(main.ADMIN_DB, limit=limit)
+    except settlement_service.PricingNotReady as exc:
+        return {"ok": False, "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "导出记录读不了（%s）" % type(exc).__name__}
+    return {"ok": True, **result}
+
 def tool_list_change_proposals(args: dict) -> dict:
     """上游动态跟踪提案摘要（V1.2 WP5B）：可按状态、变化类型与接入方过滤；返回摘要、状态、生效期、合并次数与证据链接，不返回整页原文与快照。"""
     from server.tracking import store as tracking_store
@@ -1906,6 +1953,26 @@ READ_TOOLS = [
         },
         "required": [],
         "handler": tool_list_cost_recompute_runs,
+    },
+    {
+        "name": "list_settlement_statements",
+        "summary": "组织结算单列表：按账期倒序列出各组织结算单版本、生成时间、操作人、按币种合计与快照指纹；可按 period（YYYY-MM，默认当月）、org_id 过滤。",
+        "properties": {
+            "period": {"type": "string", "description": "账期 YYYY-MM，不给就用当月"},
+            "org_id": {"type": "string", "description": "只看某个组织"},
+            "limit": {"type": "integer", "description": "最多返回几条，默认 20，最多 200"},
+        },
+        "required": [],
+        "handler": tool_list_settlement_statements,
+    },
+    {
+        "name": "list_export_runs",
+        "summary": "导出留痕：最近的用量事件 / 成本行 / 结算单导出记录，含类型、格式、账期、组织、行数、是否截断、SHA-256、签名与操作人。",
+        "properties": {
+            "limit": {"type": "integer", "description": "最多返回几条，默认 20，最多 200"},
+        },
+        "required": [],
+        "handler": tool_list_export_runs,
     },
     {
         "name": "list_change_proposals",

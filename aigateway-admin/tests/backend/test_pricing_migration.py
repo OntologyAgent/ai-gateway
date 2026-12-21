@@ -78,7 +78,7 @@ class AdminDbV5MigrationTests(unittest.TestCase):
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             conn.close()
-            self.assertEqual(version, 9)
+            self.assertEqual(version, 10)
             for table in (
                 "billing_meters", "model_prices", "price_rules", "billing_plans",
                 "provider_credit_packs", "provider_fees", "billing_plan_holdings",
@@ -92,7 +92,7 @@ class AdminDbV5MigrationTests(unittest.TestCase):
             # 重复初始化是空操作
             AuthStore(path).initialize()
             conn = sqlite3.connect(path)
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 10)
             self.assertEqual(
                 conn.execute("SELECT COUNT(*) FROM model_prices").fetchone()[0], 0
             )
@@ -131,7 +131,7 @@ class AdminDbV5MigrationTests(unittest.TestCase):
             AuthStore(path).initialize()
 
             conn = sqlite3.connect(path)
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 10)
             self.assertEqual(
                 conn.execute("SELECT display_name FROM admin_accounts WHERE id='acct-old'").fetchone()[0],
                 "旧管理员",
@@ -160,7 +160,7 @@ class AdminDbV5MigrationTests(unittest.TestCase):
             path = Path(tmp) / "admin.db"
             AuthStore(path).initialize()
             conn = sqlite3.connect(path)
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 10)
             cols = [row[1] for row in conn.execute("PRAGMA table_info(model_prices)")]
             conn.close()
             self.assertEqual(cols, list(pricing.PRICE_COLUMNS))

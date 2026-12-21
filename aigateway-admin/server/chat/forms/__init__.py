@@ -37,6 +37,7 @@ WRITE_KIND_ORDER = (
     "cost_adjustment_create",
     "cost_period_lock",
     "cost_recompute_run",
+    "settlement_generate",
     "credit_pack_publish",
     "tracking_proposal_ignore",
     "tracking_proposal_reject",

@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+### 组织结算单与用量 / 成本导出（M5.6 / M5.7）
+
+- 管理库升到 v10：新增 `settlement_statements`（不可变结算单快照：账期、组织、递增版本、来源重算 / 分摊快照、快照 JSON、SHA-256 与操作留痕）、`export_runs`（导出留痕：类型、格式、范围、行数、是否截断、字节数、SHA-256、HMAC 签名与操作人）与 `export_signing_keys`（每库惰性生成的 HMAC 密钥，仅存库内）；迁移自动执行且幂等。
+- 组织结算单 `server/settlement.py`：从账期最新 `cost_recompute_runs` 与锁定 `cost_allocation_runs` 派生，不扫描事件；快照包含按模型 / 接入点 API 量价明细与参考单价、未计价次数 / 令牌数 / 占比 / 原因说明、订阅分摊行 / 未分摊行 / 账单（含自动摊销推导）/ 未评级统计、按组织 / 项目 / 模型匹配的调整项与被排除的密钥调整计数，以及按币种分别合计 API / 订阅 / 调整 / 总额（不跨币种相加）。新增变更 op `settlement.generate`（`period`、`org_id`、`note` ≤256；权限 `price.write`、敏感操作二次认证、审计 category=price、无需重载）；要求账期已锁定且存在最新重算快照与锁定分摊快照，plan 预览版本与合计，apply 同事务写入递增版本。
+- 只读接口：`GET /api/costs/statements` 与 `GET /api/costs/statements/{id}`（`usage.summary.read`），非受限账号按组织范围过滤，跨组织或项目级范围返回 403 `scope_forbidden`。
+- 导出：`POST /api/exports`（`export.run`）支持 `usage_events`（账期内事件明细）、`cost_lines`（最新重算聚合行）的 CSV / Parquet 与 `settlement_statement` 的 CSV / PDF；受账号数据范围限制，单次最多 10000 行超出标截断，缺重算快照的成本导出返回 409 `recompute_run_missing`。`POST /api/auth/reauth-export`（当前密码 + 导出请求摘要换取一次性凭证，绑定账号 / 会话 / 请求，300 秒有效）为导出与结算单下载的必填 `X-Reauth-Token`；响应带 `X-Export-Id` / `X-Export-Sha256` / `X-Export-Signature` / `X-Export-Rows` / `X-Export-Truncated`，每次成功导出写入 `export_runs`；`GET /api/exports/runs` 返回留痕列表。Parquet 使用纯 Python 写入器（无新增依赖，已用 pyarrow 验证类型与内容）。
+- 前端：新增 `/settlements`「结算与导出」页（侧栏成本组，`usage.summary.read`），shadcn Tabs 分「结算单」「导出」：结算单页签支持切账期 / 按组织过滤、版本列表、详情（未计价说明、按币种合计、API 量价明细、订阅分摊 / 未分摊 / 账单、调整项）、`price.write` 生成结算单（表单 + 预览确认 + 二次认证）、`export.run` 下载 CSV / PDF；导出页签支持类型 / 格式 / 账期 / 组织 / 原因校验与导出、密码再认证对话框下载、导出留痕表。沿用 glass / token / TableState，1280 无横向溢出；`settlementExport` 纯函数与单测。
+- 对话：新增只读工具 `list_settlement_statements`（`usage.summary.read`，A2UI 表格）与 `list_export_runs`（`export.run`，A2UI 表格），写表单 `settlement_generate`（`price.write`，字段 `period` / `org_id` / `note`，从已锁定账期预填，读工具 41→43、写表单 66→67）。
+- 测试：新增 `tests/backend/test_settlement_export.py`（v10 迁移与惰性签名密钥、结算单版本 / 未计价 / 调整项、未锁定与缺重算拒绝、订阅分摊段、导出 / 再认证 / CSV / Parquet / PDF / 范围 / 截断与留痕、对话覆盖）；现有迁移 / 权限 / 二次认证用例更新到 v10；新增浏览器回归 `scripts/check-settlement-export.mjs`（加入 `run-checks.sh` 默认清单 45 支）；`check-permissions` 补路由、op 与对话工具断言。
+- 设计口径见 `design/ai-gateway-管理面结算单与导出设计.md`。
+
 ### 账期切分与成本重算（M13.5 / M5.5）
 
 - 管理库升到 v9：新增 `cost_recompute_runs` 表（按账期递增 `version`，保存 `day_offset_minutes` / `period_start` / `period_end` / 事件覆盖、聚合行 `lines_json`、合计 `totals_json`、与上一版本差异 `diff_json` + `diff_lines_json` 及操作人 / 原因 / 变更号），快照只读；迁移自动执行且幂等。

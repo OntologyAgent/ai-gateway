@@ -63,6 +63,10 @@ export const fieldLabels: Record<string, string> = {
   source_kind: "来源类型",
   source_id: "来源编号",
   source_version: "来源版本",
+  api_lines: "API 明细行数",
+  subscription_lines: "订阅分摊行数",
+  adjustments: "调整项数",
+  unpriced_ratio: "未计价占比",
   credits: "积分",
   amount_micros: "金额（1e-6 原币）",
   scope_json: "适用范围",
@@ -181,6 +185,7 @@ export const opLabels: Record<string, { label: string; verb: string }> = {
   "cost_adjustment.create": { label: "成本调整单", verb: "新增" },
   "cost_period.lock": { label: "成本账期", verb: "锁定" },
   "cost_recompute.run": { label: "账期成本", verb: "重算" },
+  "settlement.generate": { label: "组织结算单", verb: "生成" },
   "account.role": { label: "账号", verb: "改角色" },
   "account.create": { label: "账号", verb: "新建" },
   "account.disable": { label: "账号", verb: "停用" },
@@ -196,7 +201,7 @@ const isDictionaryOp = (op?: string) => Boolean(op && op.startsWith("dictionary.
 
 /** 密钥类操作。密钥的启用标志由真变假就是「吊销」，没有恢复这个动作。 */
 const isKeyOp = (op?: string) => Boolean(op && op.startsWith("key."));
-const isPriceOp = (op?: string) => Boolean(op && (op.startsWith("price.") || op.startsWith("price_rule.") || op.startsWith("provider_fee.") || op.startsWith("credit_pack.") || op.startsWith("credit_ledger.") || op.startsWith("billing_plan.") || op.startsWith("billing_plan_holding.") || op.startsWith("subscription_cost.") || op.startsWith("cost_adjustment.") || op.startsWith("cost_period.") || op.startsWith("cost_recompute.") || op.startsWith("model_alias.") || op.startsWith("endpoint_price_binding.")));
+const isPriceOp = (op?: string) => Boolean(op && (op.startsWith("price.") || op.startsWith("price_rule.") || op.startsWith("provider_fee.") || op.startsWith("credit_pack.") || op.startsWith("credit_ledger.") || op.startsWith("billing_plan.") || op.startsWith("billing_plan_holding.") || op.startsWith("subscription_cost.") || op.startsWith("cost_adjustment.") || op.startsWith("cost_period.") || op.startsWith("cost_recompute.") || op.startsWith("settlement.") || op.startsWith("model_alias.") || op.startsWith("endpoint_price_binding.")));
 
 /** 字段的中文名。主体里的 kind 是主体类型（人 / Agent），name 是展示名。 */
 /** 操作的中文名（「改了什么」这行与差异卡标题共用）。认不出来的原样返回。 */
@@ -295,6 +300,13 @@ export function formatValue(field: string, value: unknown, op?: string): string 
   }
   if (isPriceOp(op) && field === "plan_version" && (typeof value === "number" || typeof value === "string")) {
     return "v" + value;
+  }
+  if (op === "settlement.generate" && field === "totals" && value && typeof value === "object") {
+    const byCurrency = ((value as Record<string, unknown>).by_currency ?? {}) as Record<string, { total_micros?: number }>;
+    const parts = Object.keys(byCurrency)
+      .sort()
+      .map((currency) => currency + " " + (Number(byCurrency[currency]?.total_micros ?? 0) / 1_000_000));
+    return parts.length ? "按币种合计：" + parts.join("、") : "无金额";
   }
   if (op === "cost_recompute.run" && field === "totals" && value && typeof value === "object") {
     const totals = value as Record<string, unknown>;
@@ -399,6 +411,7 @@ export function changedFields(before: Record<string, unknown> | null, after: Rec
   return [...keys]
     .filter((k) => !ignored.has(k) && formatValue(k, before?.[k], op) !== formatValue(k, after?.[k], op))
     .filter((k) => (op === "cost_recompute.run" ? COST_RECOMPUTE_FIELDS.has(k) : true))
+    .filter((k) => (op === "settlement.generate" ? ["period", "org_id", "version", "totals", "note"].includes(k) : true))
     .sort((a, b) => {
       const ai = FIELD_ORDER.indexOf(a);
       const bi = FIELD_ORDER.indexOf(b);

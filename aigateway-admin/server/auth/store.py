@@ -28,7 +28,7 @@ from server.core.v12_schema import (
     V12_SCHEMA_SQL,
 )
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # 与设计文档保持一致的 Argon2id 参数（单位：KiB / 次数 / 线程）
 ARGON2_TIME_COST = 2
@@ -239,6 +239,59 @@ CREATE INDEX IF NOT EXISTS idx_cost_recompute_runs_period
   ON cost_recompute_runs(period, version DESC);
 """
 
+SETTLEMENT_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS settlement_statements (
+    id              TEXT PRIMARY KEY,
+    period          TEXT NOT NULL,
+    org_id          TEXT NOT NULL,
+    version         INTEGER NOT NULL,
+    change_id       TEXT NOT NULL,
+    actor           TEXT NOT NULL,
+    source_ip       TEXT NOT NULL DEFAULT '',
+    reason          TEXT NOT NULL DEFAULT '',
+    note            TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL,
+    day_offset_minutes INTEGER NOT NULL,
+    period_start    TEXT NOT NULL,
+    period_end      TEXT NOT NULL,
+    source_recompute_run_id TEXT NOT NULL,
+    source_recompute_version INTEGER NOT NULL,
+    source_allocation_run_id TEXT,
+    totals_json     TEXT NOT NULL,
+    snapshot_json   TEXT NOT NULL,
+    sha256          TEXT NOT NULL,
+    UNIQUE(period, org_id, version)
+);
+CREATE INDEX IF NOT EXISTS idx_settlement_statements_period_org
+  ON settlement_statements(period, org_id, version DESC);
+CREATE TABLE IF NOT EXISTS export_runs (
+    id             TEXT PRIMARY KEY,
+    kind           TEXT NOT NULL,
+    format         TEXT NOT NULL,
+    period         TEXT,
+    org_id         TEXT,
+    statement_id   TEXT,
+    actor          TEXT NOT NULL,
+    source_ip      TEXT NOT NULL DEFAULT '',
+    reason         TEXT NOT NULL DEFAULT '',
+    rows           INTEGER NOT NULL,
+    max_rows       INTEGER NOT NULL,
+    truncated      INTEGER NOT NULL DEFAULT 0,
+    byte_size      INTEGER NOT NULL,
+    sha256         TEXT NOT NULL,
+    signature      TEXT NOT NULL,
+    reauth_used    INTEGER NOT NULL DEFAULT 1,
+    params_json    TEXT NOT NULL DEFAULT '{}',
+    created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_export_runs_created ON export_runs(created_at DESC);
+CREATE TABLE IF NOT EXISTS export_signing_keys (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    key        TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+"""
+
 REQUIRED_TABLES: dict[str, tuple[str, ...]] = {
     "admin_accounts": (
         "id", "kind", "login_name", "display_name", "password_hash", "status",
@@ -392,6 +445,18 @@ REQUIRED_TABLES: dict[str, tuple[str, ...]] = {
         "priced_events", "unpriced_events", "totals_json", "before_run_id", "before_json",
         "diff_json", "diff_lines_json", "lines_json",
     ),
+    "settlement_statements": (
+        "id", "period", "org_id", "version", "change_id", "actor", "source_ip", "reason",
+        "note", "created_at", "day_offset_minutes", "period_start", "period_end",
+        "source_recompute_run_id", "source_recompute_version", "source_allocation_run_id",
+        "totals_json", "snapshot_json", "sha256",
+    ),
+    "export_runs": (
+        "id", "kind", "format", "period", "org_id", "statement_id", "actor", "source_ip",
+        "reason", "rows", "max_rows", "truncated", "byte_size", "sha256", "signature",
+        "reauth_used", "params_json", "created_at",
+    ),
+    "export_signing_keys": ("id", "key", "created_at"),
 }
 REQUIRED_TABLES.update(V12_REQUIRED_TABLES)
 
@@ -964,7 +1029,7 @@ CREATE TABLE IF NOT EXISTS admin_account_roles (
     updated_by TEXT,
     updated_at TEXT NOT NULL
 );
-""" + CHAT_TURN_LOGS_SCHEMA + REAUTH_TOKENS_SCHEMA + PRICING_SCHEMA_SQL + PRICING_LOOKUP_SCHEMA_SQL + TRACKING_SCHEMA_SQL + SUBSCRIPTION_COST_SCHEMA_SQL + COST_RECOMPUTE_SCHEMA_SQL + V12_SCHEMA_SQL
+""" + CHAT_TURN_LOGS_SCHEMA + REAUTH_TOKENS_SCHEMA + PRICING_SCHEMA_SQL + PRICING_LOOKUP_SCHEMA_SQL + TRACKING_SCHEMA_SQL + SUBSCRIPTION_COST_SCHEMA_SQL + COST_RECOMPUTE_SCHEMA_SQL + SETTLEMENT_SCHEMA_SQL + V12_SCHEMA_SQL
 
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
@@ -1038,6 +1103,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     if version < 9:
         # v8→v9：成本重算快照（V1.1 阶段 3）；幂等
         conn.executescript(COST_RECOMPUTE_SCHEMA_SQL)
+        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    if version < 10:
+        # v9→v10：结算单、导出留痕与导出签名密钥（V1.1 阶段 4）；幂等
+        conn.executescript(SETTLEMENT_SCHEMA_SQL)
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     missing: list[str] = []
     for table, columns in REQUIRED_TABLES.items():

@@ -25,6 +25,7 @@ import { BillingPlans } from "@/pages/BillingPlans";
 import { Subscriptions } from "@/pages/Subscriptions";
 import { CostAllocation } from "@/pages/CostAllocation";
 import { CostPeriods } from "@/pages/CostPeriods";
+import { Settlements } from "@/pages/Settlements";
 import { Tracking } from "@/pages/Tracking";
 import { Login } from "@/pages/Login";
 import { AcceptInvite } from "@/pages/AcceptInvite";
@@ -125,6 +126,7 @@ export default function App() {
         <Route path="subscriptions" element={<RequireAction action="config.read"><Subscriptions /></RequireAction>} />
         <Route path="cost-allocation" element={<RequireAction action="usage.summary.read"><CostAllocation /></RequireAction>} />
         <Route path="cost-periods" element={<RequireAction action="usage.summary.read"><CostPeriods /></RequireAction>} />
+        <Route path="settlements" element={<RequireAction action="usage.summary.read"><Settlements /></RequireAction>} />
         <Route path="tracking" element={<RequireAction action="config.read"><Tracking /></RequireAction>} />
         <Route path="changes" element={<RequireAction action="audit.read"><Changes /></RequireAction>} />
         <Route path="pending" element={<RequireAction action="system.read"><Pending /></RequireAction>} />

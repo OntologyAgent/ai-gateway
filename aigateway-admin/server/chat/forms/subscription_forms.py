@@ -156,6 +156,24 @@ def build(prefills: dict) -> dict:
                 _field("note", "备注（可选）", required=False, placeholder="改价后重算"),
             ],
         },
+        "settlement_generate": {
+            "title": "生成组织结算单",
+            "description": "对已锁定账期按组织生成不可变结算单版本，包含 API 按模型量价明细、按币种合计、未计价占比说明、订阅分摊与调整项；敏感操作需二次验证。",
+            "op": "settlement.generate",
+            "prefill": prefills["prefill_settlement_generate"],
+            "summary": "生成指定账期某组织的结算单并递增版本；出表单，人确认后落库（敏感操作需二次验证）。",
+            "properties": {
+                "period": {"type": "string", "description": "账期 YYYY-MM（需已锁定且已重算成本）"},
+                "org_id": {"type": "string", "description": "组织编号"},
+                "note": {"type": "string", "description": "备注（可选，≤256 字）"},
+            },
+            "required": ["period", "org_id"],
+            "fields": [
+                _field("period", "账期（YYYY-MM）", required=True, placeholder="2026-12"),
+                _field("org_id", "组织编号", required=True, placeholder="org-1"),
+                _field("note", "备注（可选）", required=False, placeholder="客户对账"),
+            ],
+        },
         "tracking_proposal_ignore": {
             "title": "忽略跟踪提案",
             "description": "忽略一条上游动态跟踪提案并记录理由；只改提案状态，不写入任何配置，不需要重载网关。",

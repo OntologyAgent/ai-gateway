@@ -185,6 +185,7 @@ from server.core.read_helpers import (
     _select_columns,
 )
 from server.pricing import routes as pricing_routes
+from server import settlement_routes
 from server.pricing.routes import (
     _price_state,
     _subscription_error_response,
@@ -317,6 +318,7 @@ SENSITIVE_CHANGE_OPS = frozenset({
     "billing_plan.publish", "billing_plan_holding.upsert",
     "model_alias.upsert", "endpoint_price_binding.upsert", "endpoint_price_binding.remove",
     "cost_recompute.run",
+    "settlement.generate",
     "subscription_cost.record", "cost_adjustment.create", "cost_period.lock",
 })
 _MUST_CHANGE_ALLOWED = {
@@ -655,6 +657,7 @@ app.include_router(playground_routes.router)
 
 # ── 价格表 / 订阅 / 成本只读路由（APIRouter 注册；实现见 server/pricing_routes.py）──
 app.include_router(pricing_routes.router)
+app.include_router(settlement_routes.router)
 
 
 

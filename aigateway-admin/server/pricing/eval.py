@@ -31,6 +31,7 @@ from server.pricing.bindings import (
     eval_endpoint_price_binding_upsert,
 )
 from server.costing import eval_cost_recompute_run
+from server.settlement import eval_settlement_generate
 
 
 EVAL_HANDLERS = {
@@ -45,6 +46,7 @@ EVAL_HANDLERS = {
     "endpoint_price_binding.upsert": eval_endpoint_price_binding_upsert,
     "endpoint_price_binding.remove": eval_endpoint_price_binding_remove,
     "cost_recompute.run": eval_cost_recompute_run,
+    "settlement.generate": eval_settlement_generate,
 }
 
 

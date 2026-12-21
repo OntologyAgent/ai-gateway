@@ -25,6 +25,7 @@ import "../tests/frontend/tabsUsage.test.mjs";
 import "../tests/frontend/pricingLookup.test.mjs";
 import "../tests/frontend/costPeriods.test.mjs";
 import "../tests/frontend/settlementExport.test.mjs";
+import "../tests/frontend/providerModelSync.test.mjs";
 
 test("编号与时间正则的边界", () => {
   assert.equal(ITEM_ID_RE.test("abc-123_x"), true);

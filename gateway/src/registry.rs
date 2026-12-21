@@ -497,6 +497,41 @@ async fn open_read_only(path: &Path) -> Result<sqlx::SqlitePool, RegistryError> 
         .map_err(|_| RegistryError::Open)
 }
 
+/// 取密钥失败的类别；诊断消息与 HTTP 错误码由调用方各自映射，不把内部细节带出去。
+enum CredentialFailure {
+    MissingCiphertext,
+    MissingKek,
+    DecryptFailed,
+    MissingEnv,
+}
+
+/// 统一的凭证解析口径：stored 行解开库里的密文，其余行读 credential_ref 指向的环境变量。
+fn resolve_credential(
+    credential_mode: Option<&str>,
+    credential_ciphertext: Option<&str>,
+    credential_ref: &str,
+    keys: &mut Option<Option<SecretBox>>,
+) -> Result<SecretString, CredentialFailure> {
+    // 只有显式标成 stored 的行才走密文；老行（NULL）继续按 credential_ref 取环境变量。
+    let stored = credential_mode.is_some_and(|mode| mode.eq_ignore_ascii_case("stored"));
+    if stored {
+        let ciphertext = credential_ciphertext
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or(CredentialFailure::MissingCiphertext)?;
+        let cache = keys.get_or_insert_with(|| SecretBox::from_env().ok());
+        let sealed = cache.as_ref().ok_or(CredentialFailure::MissingKek)?;
+        let plaintext = sealed
+            .open(ciphertext)
+            .map_err(|_| CredentialFailure::DecryptFailed)?;
+        return Ok(SecretString::from_env_value(plaintext));
+    }
+    match std::env::var(credential_ref) {
+        Ok(raw) if !raw.is_empty() => Ok(SecretString::from_env_value(raw)),
+        _ => Err(CredentialFailure::MissingEnv),
+    }
+}
+
 /// 取一条部署的密钥：优先用库里的密文（M2.1），老行仍按环境变量取。
 /// 拿不到只跳过这一行——诊断里只出现接入点 id 与变量名，永远不带密钥材料。
 fn credential_for(
@@ -504,46 +539,35 @@ fn credential_for(
     keys: &mut Option<Option<SecretBox>>,
     diagnostics: &mut Vec<String>,
 ) -> Option<SecretString> {
-    // 只有显式标成 stored 的行才走密文；老行（NULL）继续按 credential_ref 取环境变量。
-    let stored = row
-        .credential_mode
-        .as_deref()
-        .is_some_and(|mode| mode.eq_ignore_ascii_case("stored"));
-    if stored {
-        let ciphertext = row
-            .credential_ciphertext
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        let Some(ciphertext) = ciphertext else {
+    match resolve_credential(
+        row.credential_mode.as_deref(),
+        row.credential_ciphertext.as_deref(),
+        &row.credential_ref,
+        keys,
+    ) {
+        Ok(secret) => Some(secret),
+        Err(CredentialFailure::MissingCiphertext) => {
             diagnostics.push(format!(
                 "接入点 {} 标成存密文，但库里没有密文（先跑 admin import-credentials 或在界面上录入）：已跳过",
                 row.id
             ));
-            return None;
-        };
-        let cache = keys.get_or_insert_with(|| SecretBox::from_env().ok());
-        let Some(sealed) = cache.as_ref() else {
+            None
+        }
+        Err(CredentialFailure::MissingKek) => {
             diagnostics.push(format!(
                 "接入点 {} 的密钥存在库里，但没配总钥匙（AGW_KEK / AGW_KEK_FILE）：已跳过",
                 row.id
             ));
-            return None;
-        };
-        return match sealed.open(ciphertext) {
-            Ok(plaintext) => Some(SecretString::from_env_value(plaintext)),
-            Err(_) => {
-                diagnostics.push(format!(
-                    "接入点 {} 的密文解不开（总钥匙不对或密文被改过）：已跳过",
-                    row.id
-                ));
-                None
-            }
-        };
-    }
-    match std::env::var(&row.credential_ref) {
-        Ok(raw) if !raw.is_empty() => Some(SecretString::from_env_value(raw)),
-        _ => {
+            None
+        }
+        Err(CredentialFailure::DecryptFailed) => {
+            diagnostics.push(format!(
+                "接入点 {} 的密文解不开（总钥匙不对或密文被改过）：已跳过",
+                row.id
+            ));
+            None
+        }
+        Err(CredentialFailure::MissingEnv) => {
             diagnostics.push(format!(
                 "接入点 {} 的凭证环境变量 {} 没设或为空：已跳过",
                 row.id, row.credential_ref
@@ -551,6 +575,72 @@ fn credential_for(
             None
         }
     }
+}
+
+/// 拉模型列表时按接入方读出的材料：模板键与可用凭证。
+/// 不返回库路径或失败细节；拿不到凭证时 credential 为 None，由调用方决定是否必须。
+pub(crate) struct ProviderModelsCredential {
+    pub provider_type: Option<String>,
+    pub credential: Option<SecretString>,
+}
+
+/// 对已有接入方拉上游模型列表前，从登记库读它的模板键与凭证（不解密返回给管理面）。
+pub(crate) async fn provider_models_credential(
+    path: &Path,
+    provider_id: &str,
+) -> Result<Option<ProviderModelsCredential>, RegistryError> {
+    let pool = open_read_only(path).await?;
+    let columns = sqlx::query("SELECT name FROM pragma_table_info('providers')")
+        .fetch_all(&pool)
+        .await
+        .map_err(|_| RegistryError::Open)?
+        .iter()
+        .map(|row| row.get::<String, _>("name"))
+        .collect::<Vec<_>>();
+    let has = |name: &str| columns.iter().any(|column| column == name);
+    let type_expr = if has("type") { "\"type\"" } else { "NULL" };
+    let mode_expr = if has("credential_mode") {
+        "credential_mode"
+    } else {
+        "NULL"
+    };
+    let cipher_expr = if has("credential_ciphertext") {
+        "credential_ciphertext"
+    } else {
+        "NULL"
+    };
+    let sql = format!(
+        "SELECT {type_expr} AS p_type, credential_ref AS p_ref, {mode_expr} AS p_mode, {cipher_expr} AS p_cipher FROM providers WHERE id = ?1"
+    );
+    let row = sqlx::query(&sql)
+        .bind(provider_id)
+        .fetch_optional(&pool)
+        .await
+        .map_err(|_| RegistryError::Open)?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let provider_type = row
+        .try_get::<Option<String>, _>("p_type")
+        .ok()
+        .flatten()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let credential_ref = row.try_get::<String, _>("p_ref").unwrap_or_default();
+    let credential_mode = row.try_get::<Option<String>, _>("p_mode").ok().flatten();
+    let credential_ciphertext = row.try_get::<Option<String>, _>("p_cipher").ok().flatten();
+    let mut keys = None;
+    let credential = resolve_credential(
+        credential_mode.as_deref(),
+        credential_ciphertext.as_deref(),
+        &credential_ref,
+        &mut keys,
+    )
+    .ok();
+    Ok(Some(ProviderModelsCredential {
+        provider_type,
+        credential,
+    }))
 }
 
 async fn read_setting_value(pool: &sqlx::SqlitePool, key: &str) -> Option<String> {

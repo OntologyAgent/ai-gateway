@@ -24,7 +24,7 @@ const pick = (name) =>
 const KEK = pick("AGW_KEK");
 const BIN = pick("GATEWAY_BIN");
 
-const BASE = "http://localhost:8788";
+const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
 const MODEL = "deepseek-v4-pro";
 const NEW_PID = "pv-e2e-wizard"; // 两步新建走完的接入方
 const CANCEL_PID = "pv-e2e-cancel"; // 取消后不该存在的接入方
@@ -292,6 +292,147 @@ out.addLine = {
 };
 await page.getByRole("button", { name: "取消" }).first().click();
 await page.waitForTimeout(400);
+
+// ── 4c. M2.5 已有接入方同步上游模型清单：检测差异 → 勾选 → 预览确认 → 应用 ──
+// 上游模型列表在浏览器侧拦下来（不打外部网络），管理面返回真实差异结构；落库仍走真实 /api/change 链路。
+const syncModel = "deepseek-v4-mini";
+const syncShort = { anthropic_messages: "anthropic", openai_chat: "chat", openai_responses: "responses" };
+const syncProtocols = deepseekTemplate?.protocols ?? [];
+const flashEndpointIds = sql(
+  "SELECT id FROM endpoints WHERE provider_id='" + NEW_PID + "' AND model_name='deepseek-flash' ORDER BY id;"
+)
+  .split("\n")
+  .map((line) => line.trim())
+  .filter(Boolean);
+const syncOps = syncProtocols.map((protocol, index) => ({
+  op: "endpoint.upsert",
+  id: (NEW_PID + "-" + syncModel + "-" + (syncShort[protocol] ?? "line")).slice(0, 64),
+  provider_id: NEW_PID,
+  model_name: syncModel,
+  native_format: protocol,
+  upstream_model: syncModel,
+  base_url: deepseekTemplate?.base_urls?.[protocol] ?? "",
+  model_kind: "chat",
+  priority: 100 - index,
+  enabled: true,
+}));
+const syncPayload = {
+  ok: true,
+  provider_id: NEW_PID,
+  preset_id: "deepseek",
+  preset_name: "DeepSeek",
+  protocols: syncProtocols,
+  remote_count: 3,
+  existing_count: 1,
+  new_count: 2,
+  local_only_count: 1,
+  remote_models: [
+    { id: "deepseek-v4-pro", name: "" },
+    { id: syncModel, name: "Mini" },
+    { id: "DeepSeek-V4-Pro", name: "" },
+  ],
+  existing_models: [{ id: "deepseek-v4-pro", name: "", endpoint_ids: endpointIds(NEW_PID).filter((id) => id.includes("deepseek-v4-pro")) }],
+  new_models: [
+    {
+      id: syncModel,
+      name: "Mini",
+      client: syncModel,
+      upstream: syncModel,
+      selectable: true,
+      lines: syncOps.map((op) => ({
+        endpoint_id: op.id,
+        native_format: op.native_format,
+        base_url: op.base_url,
+        conflict: false,
+        conflict_reason: null,
+        op,
+      })),
+    },
+    {
+      id: "DeepSeek-V4-Pro",
+      name: "",
+      client: "DeepSeek-V4-Pro",
+      upstream: "DeepSeek-V4-Pro",
+      selectable: false,
+      lines: [
+        {
+          endpoint_id: NEW_PID + "-deepseek-v4-pro-anthropic",
+          native_format: "anthropic_messages",
+          base_url: deepseekTemplate?.base_urls?.anthropic_messages ?? "",
+          conflict: true,
+          conflict_reason: "endpoint_id_exists",
+        },
+      ],
+    },
+  ],
+  local_only_models: [{ model_name: "deepseek-flash", upstream_model: "deepseek-flash", endpoint_ids: flashEndpointIds }],
+  sampled_at: "2026-12-22T00:00:00Z",
+};
+await page.route("**/api/providers/" + NEW_PID + "/model-sync", (route) =>
+  route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(syncPayload) }),
+);
+await page.goto(BASE + "/providers/" + NEW_PID, { waitUntil: "networkidle" });
+await page.setViewportSize({ width: 1280, height: 800 });
+// 窄屏下右侧对话面板默认是打开的全屏抽屉，先关掉再操作详情页
+const sheetClose = page.locator('[data-slot="sheet-close"]');
+if (await sheetClose.count()) {
+  await sheetClose.first().click();
+  await page.waitForTimeout(400);
+}
+await page.locator('[data-testid="provider-model-sync"]').click();
+const syncDialog = page.locator('[data-testid="provider-model-sync-dialog"]');
+await syncDialog.waitFor({ timeout: 15000 });
+await syncDialog.getByText(syncModel).first().waitFor({ timeout: 15000 });
+const syncDialogText = await syncDialog.innerText();
+const syncSummaryTiles = await syncDialog.locator('[data-testid="model-sync-summary"] > div').allInnerTexts();
+const syncState = await page.evaluate((modelId) => {
+  const dialog = document.querySelector('[data-testid="provider-model-sync-dialog"]');
+  const checkbox = (id) =>
+    dialog?.querySelector('[data-model-id="' + id + '"] input[type=checkbox]');
+  const rect = dialog?.getBoundingClientRect();
+  return {
+    checked: Boolean(checkbox(modelId)?.checked),
+    blockedDisabled: Boolean(checkbox("DeepSeek-V4-Pro")?.disabled),
+    overflow: document.documentElement.scrollWidth <= window.innerWidth + 1,
+    dialogFits: Boolean(rect && rect.left >= -1 && rect.right <= window.innerWidth + 1),
+  };
+}, syncModel);
+await page.screenshot({ path: "/tmp/m25-model-sync-1280.png" });
+await syncDialog.getByRole("button", { name: "预览新增线路" }).click();
+const syncPlan = await confirmInDialog("完成");
+await page.setViewportSize({ width: 1440, height: 900 });
+const syncAfterEndpoints = (await getJson("/api/endpoints")).endpoints.filter((endpoint) => endpoint.provider_id === NEW_PID);
+const createdSync = syncAfterEndpoints.filter((endpoint) => endpoint.model_name === syncModel);
+const flashAfter = syncAfterEndpoints.filter((endpoint) => endpoint.model_name === "deepseek-flash");
+const blockedCreated = syncAfterEndpoints.filter((endpoint) => endpoint.model_name === "DeepSeek-V4-Pro");
+out.modelSync = {
+  dialogOpened: true,
+  summaryCounts:
+    syncSummaryTiles.length === 4 &&
+    syncSummaryTiles[0].includes("3") &&
+    syncSummaryTiles[1].includes("1") &&
+    syncSummaryTiles[2].includes("2") &&
+    syncSummaryTiles[3].includes("1"),
+  newModelChecked: syncState.checked,
+  conflictBlocked: syncState.blockedDisabled && syncDialogText.includes("生成的线路编号已存在"),
+  localOnlyShown: syncDialogText.includes("仅本地有") && syncDialogText.includes("deepseek-flash"),
+  noOverflow1280: syncState.overflow && syncState.dialogFits,
+  planMentionsTitle: /3 条线路/.test(syncPlan.plan ?? ""),
+  createdCount: createdSync.length,
+  createdMatchTemplate:
+    createdSync.length === syncProtocols.length &&
+    createdSync.every((endpoint) => {
+      const protocol = endpoint.native_format;
+      return (
+        endpoint.upstream_model === syncModel &&
+        endpoint.base_url === deepseekTemplate?.base_urls?.[protocol] &&
+        endpoint.priority === 100 - syncProtocols.indexOf(protocol)
+      );
+    }),
+  localOnlyUntouched: flashAfter.length === flashEndpointIds.length,
+  blockedNotCreated: blockedCreated.length === 0,
+};
+await page.unroute("**/api/providers/" + NEW_PID + "/model-sync");
 
 // ── 5. 缺密钥：网关跳过并记诊断，页面红标，选路表里没有它 ──
 // 网关按「改动前状态」校验同一份文档里的每一条，所以「建接入方」与「给它加线路」必须分两份文档

@@ -214,6 +214,8 @@ class RouteCoverageTests(unittest.TestCase):
         self.assertEqual(perm.classify_route("POST", "/api/prices"), None)
         self.assertEqual(perm.classify_route("POST", "/api/endpoint/x/probe"), None)
         self.assertEqual(perm.classify_route("POST", "/api/endpoints/x/probe"), ("action", "probe.run"))
+        self.assertEqual(perm.classify_route("POST", "/api/providers/deepseek/model-sync"), ("action", "probe.run"))
+        self.assertEqual(perm.classify_route("POST", "/api/providers/deepseek/model-sync-extra"), None)
         self.assertEqual(perm.classify_route("POST", "/api/auth/reauth"), ("self", None))
         self.assertEqual(perm.classify_route("GET", "/api/chat/info"), ("action", "chat.use"))
         self.assertEqual(perm.classify_route("GET", "/api/chat/logs"), ("action", "chat.use"))

@@ -223,6 +223,32 @@ def tool_probe_endpoint(args: dict) -> dict:
     }
 
 
+def tool_provider_model_diff(args: dict) -> dict:
+    """M2.5：已有接入方的上游模型清单与本地线路差异（只读，不写库）。"""
+    from server.system import model_sync
+
+    provider_id = str(args.get("provider_id") or "").strip()
+    if not provider_id:
+        return {"ok": False, "error": "要给一个接入方编号"}
+    main = _admin()
+    status, body = model_sync.detect_for_provider(
+        provider_id,
+        registry_db=main.REGISTRY_DB,
+        gateway_base_url=main.GATEWAY_BASE_URL,
+        admin_token=main.GATEWAY_ADMIN_TOKEN,
+    )
+    if status != 200 or not body.get("ok"):
+        code = str(body.get("error") or "unknown")
+        if code == "models_http_error":
+            message = "模型列表接口返回 HTTP %s" % body.get("status")
+        else:
+            message = model_sync.ERROR_TEXT.get(code) or code
+        return {"ok": False, "error": message, "code": code}
+    out = dict(body)
+    out["remote_models"] = [item for item in out.get("remote_models", []) if isinstance(item, dict)][:100]
+    return out
+
+
 # ─── 身份库、登记库与用量库读工具 ──────────────────────────────────────────
 
 
@@ -2230,6 +2256,13 @@ READ_TOOLS = [
         "properties": {"endpoint_id": {"type": "string", "description": "接入点编号"}},
         "required": ["endpoint_id"],
         "handler": tool_probe_endpoint,
+    },
+    {
+        "name": "provider_model_diff",
+        "summary": "对比一个已有接入方的上游模型清单与本地已登记线路：列出可新增的模型、已登记模型、仅本地有的模型；只读，不写库，应用改动仍要先出预览并人工确认。",
+        "properties": {"provider_id": {"type": "string", "description": "接入方编号"}},
+        "required": ["provider_id"],
+        "handler": tool_provider_model_diff,
     },
 ]
 

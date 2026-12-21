@@ -7,6 +7,7 @@ _decode_json_lists / _ENDPOINT_DISPLAY_COLUMNS / _ENDPOINT_ID）经 server.main 
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 import time
 from pathlib import Path
@@ -69,6 +70,26 @@ async def probe_endpoint(request: Request, endpoint_id: str) -> JSONResponse:
     body = await request.body()
     # 流式探测最长 30 秒（200 字写完，思考模型更慢），转发超时要比它宽
     return await main._forward(request, f"/admin/endpoints/{endpoint_id}/probe", "POST", body=body or None, timeout=35.0)
+
+
+@router.post("/api/providers/{provider_id}/model-sync")
+async def provider_model_sync(request: Request, provider_id: str) -> JSONResponse:
+    """M2.5：已有接入方检测上游模型差异（只读；应用仍走现有变更预览与确认）。"""
+    main = _main()
+    if main._session(request) is None:
+        return main._unauthorized()
+    if not main._ENDPOINT_ID.fullmatch(provider_id):
+        return JSONResponse({"ok": False, "error": "invalid_provider_id"}, status_code=422)
+    from server.system import model_sync
+
+    status, body = await asyncio.to_thread(
+        model_sync.detect_for_provider,
+        provider_id,
+        registry_db=main.REGISTRY_DB,
+        gateway_base_url=main.GATEWAY_BASE_URL,
+        admin_token=main.GATEWAY_ADMIN_TOKEN,
+    )
+    return JSONResponse(body, status_code=status)
 
 
 @router.post("/api/provider-models")

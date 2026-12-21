@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+### 已有接入方同步上游模型清单（M2.5）
+
+- 网关新增 `POST /admin/providers/{id}/models`（管理令牌守卫同族）：按接入方模板的 `models_url` / `models_auth` 与登记库里它自己的凭证（stored 密文或环境变量）拉取上游模型列表，凭证只在网关进程内解析；响应只返回 `provider_id`、模板与去重后的 `models`（`id` / `name`），不含地址、凭证或上游原始错误；未配置登记库 / 接入方不存在 / 模板无模型列表接口 / 凭证不可用 / 上游不可达或返回异常分别返回稳定错误码。
+- 管理面新增只读检测接口 `POST /api/providers/{id}/model-sync`（权限 `probe.run`）：对比上游清单与该接入方本地线路，返回已登记模型、可新增模型（按模板协议生成带元数据的 `endpoint.upsert` 候选，线路编号与优先级沿用新建向导口径；编号冲突或模板缺默认地址的模型整项标为不可新增并阻塞）与仅本地有的模型（只提示，不自动停用或删除）；应用仍复用既有 `/api/change/plan` + `apply` 预览确认链路，不新增写操作。
+- 接入方详情页新增「同步模型」按钮与对话框：自动检测、摘要计数、逐项勾选 / 全选可新增模型、冲突禁用原因、仅本地提示，点击「预览新增线路」后交给既有预览确认框落库；沿用 glass / shadcn Dialog / TableState / token，1280 无横向溢出。
+- 对话新增只读工具 `provider_model_diff`（权限 `probe.run`，读工具 44→45）：A2UI 输出差异摘要、新增模型表与仅本地表；成本管理员与内部只读不可见。
+- 测试：网关 `admin.rs` 单元测试覆盖模型清单解析、bearer / anthropic / none 鉴权头与错误分类，`tests/admin_provider_models.rs` 覆盖真实进程守卫与本地错误路径且断言响应不含密文或地址；管理面 `tests/backend/test_model_sync.py` 覆盖差异分类、冲突阻塞、错误透传、路由与对话；前端 `providerModelSync` 纯函数单测；`scripts/check-providers.mjs` 扩展浏览器回归覆盖检测 → 勾选 → 预览确认 → 真实落库与 1280 检查。
+- 设计口径见 `design/ai-gateway-管理面上游模型清单同步设计.md`。
+
 ### 自然语言查账（M12.3）
 
 - 新增共享只读查账服务 `server/billing_report.py` 与接口 `GET /api/costs/report`（`usage.summary.read`）：支持按账期 `period` 或时间段 `from_day` / `to_day` / `window_days` / `window_hours` 查询；按 `group_by` 取 `org` / `project` / `model` / `provider` 分组，支持 `org_id` / `project_id` / `model` / `provider_id` 过滤，`limit` 1–20；返回 `rows`、金额最高的 `top_models`（前 5）、`totals`、未计价占比与说明、各币种分别累计的 `by_currency`（不跨币种相加）；接口对非受限账号叠加组织 / 项目数据范围过滤。

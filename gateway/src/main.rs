@@ -293,6 +293,7 @@ pub async fn serve(
         .route("/admin/route-preview", post(admin::route_preview))
         .route("/admin/quota-spend", post(admin::quota_spend))
         .route("/admin/endpoints/{id}/probe", post(admin::probe))
+        .route("/admin/providers/{id}/models", post(admin::provider_models))
         .route("/admin/snapshot", get(admin::snapshot))
         .route("/admin/reload", post(admin::reload))
         .route("/v1/models", get(models::handle_models))

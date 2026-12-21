@@ -511,6 +511,8 @@ try {
   assert(r.status === 403 && r.json.action === "reload.run", "内部只读不能重载");
   r = await viewer.req("POST", "/api/endpoints/e1/probe");
   assert(r.status === 403 && r.json.action === "probe.run", "内部只读不能探测");
+  r = await viewer.req("POST", "/api/providers/deepseek/model-sync");
+  assert(r.status === 403 && r.json.action === "probe.run", "内部只读不能同步上游模型清单");
   r = await viewer.req("POST", "/api/change/plan", { ops: [{ op: "provider.upsert", id: "p1" }] });
   assert(r.status === 403 && r.json.action === "config.write", "内部只读不能改配置");
   r = await viewer.req("POST", "/api/subscriptions/verify-key", { template_id: "glm-coding-lite", api_key: "" });
@@ -571,6 +573,7 @@ try {
   const infoRoot = await admin.req("GET", "/api/chat/info");
   assert(infoRoot.status === 200 && infoRoot.json.tools.includes("probe_endpoint") && infoRoot.json.tools.includes("propose_key_create") && infoRoot.json.tools.includes("propose_change"), "超管对话工具齐全");
   assert(["list_circuits", "list_backups", "usage_timezone_status", "usage_health", "list_accounts", "list_permission_matrix", "list_auth_events", "list_dictionary"].every((name) => infoRoot.json.tools.includes(name)), "超管具备 M12.11 与 M1.4 新增只读工具");
+  assert(infoRoot.json.tools.includes("provider_model_diff"), "超管具备上游模型清单差异读工具");
   assert(["propose_key_rotate", "propose_reload", "propose_setting_upsert"].every((name) => infoRoot.json.tools.includes(name)), "超管具备 M12.12-A 新增写表单");
   const m12bForms = ["propose_account_create", "propose_account_disable", "propose_account_enable", "propose_account_role", "propose_account_invite", "propose_account_reset_password", "propose_backup"];
   assert(m12bForms.every((name) => infoRoot.json.tools.includes(name)), "超管具备 M12.12-B 账号与备份写表单");
@@ -589,7 +592,7 @@ try {
   assert(infoRoot.json.tools.includes("list_change_proposals") && infoRoot.json.tools.includes("propose_tracking_proposal_ignore") && infoRoot.json.tools.includes("propose_tracking_proposal_reject"), "超管具备 V1.2 WP5B 跟踪提案读写工具");
   const infoOps = await ops.req("GET", "/api/chat/info");
   const opsTools = infoOps.json.tools;
-  assert(infoOps.status === 200 && opsTools.includes("probe_endpoint") && opsTools.includes("list_changes"), "运维有探测与审计读工具");
+  assert(infoOps.status === 200 && opsTools.includes("probe_endpoint") && opsTools.includes("provider_model_diff") && opsTools.includes("list_changes"), "运维有探测与审计读工具");
   assert(opsTools.includes("list_circuits") && opsTools.includes("list_backups") && opsTools.includes("usage_timezone_status") && opsTools.includes("usage_health"), "运维有系统只读工具");
   assert(opsTools.includes("list_dictionary") && !opsTools.includes("propose_dictionary_upsert") && !opsTools.includes("propose_dictionary_disable"), "运维可读归属字典但无写表单");
   assert(opsTools.includes("list_prices") && !opsTools.includes("propose_price_publish"), "运维可读价格表但无写表单");
@@ -614,7 +617,7 @@ try {
   const infoCost = await cost.req("GET", "/api/chat/info");
   const costTools = infoCost.json.tools;
   assert(infoCost.status === 200 && costTools.includes("usage_summary") && costTools.includes("list_changes") && costTools.includes("list_keys"), "成本管理员有汇总与审计读工具");
-  assert(!costTools.includes("usage_events") && !costTools.includes("probe_endpoint") && !costTools.includes("propose_change") && !costTools.includes("propose_provider_upsert") && !costTools.includes("propose_key_rotate") && !costTools.includes("propose_reload") && !costTools.includes("propose_setting_upsert"), "成本管理员对话工具已裁剪");
+  assert(!costTools.includes("usage_events") && !costTools.includes("probe_endpoint") && !costTools.includes("provider_model_diff") && !costTools.includes("propose_change") && !costTools.includes("propose_provider_upsert") && !costTools.includes("propose_key_rotate") && !costTools.includes("propose_reload") && !costTools.includes("propose_setting_upsert"), "成本管理员对话工具已裁剪");
   assert(m12bForms.every((name) => !costTools.includes(name)), "成本管理员无账号与备份写表单");
   assert(costTools.includes("list_dictionary") && !costTools.includes("propose_dictionary_upsert") && !costTools.includes("propose_dictionary_disable"), "成本管理员可读归属字典但无写表单");
   assert(costTools.includes("list_prices") && costTools.includes("propose_price_publish"), "成本管理员具备价格表读写工具");
@@ -637,7 +640,7 @@ try {
   assert(infoViewer.status === 200 && viewerTools.includes("usage_events") && viewerTools.includes("list_keys") && viewerTools.includes("list_changes"), "内部只读有读工具");
   assert(viewerTools.includes("list_auth_events") && viewerTools.includes("list_circuits") && viewerTools.includes("list_backups") && viewerTools.includes("usage_timezone_status") && viewerTools.includes("usage_health"), "内部只读有完整审计与系统只读工具");
   assert(!viewerTools.includes("list_accounts") && !viewerTools.includes("list_permission_matrix"), "内部只读无账号管理读工具");
-  assert(!viewerTools.includes("probe_endpoint") && !viewerTools.includes("propose_change") && !viewerTools.includes("propose_provider_upsert") && !viewerTools.includes("propose_key_create") && !viewerTools.includes("propose_key_rotate") && !viewerTools.includes("propose_reload") && !viewerTools.includes("propose_setting_upsert"), "内部只读无探测与写表单");
+  assert(!viewerTools.includes("probe_endpoint") && !viewerTools.includes("provider_model_diff") && !viewerTools.includes("propose_change") && !viewerTools.includes("propose_provider_upsert") && !viewerTools.includes("propose_key_create") && !viewerTools.includes("propose_key_rotate") && !viewerTools.includes("propose_reload") && !viewerTools.includes("propose_setting_upsert"), "内部只读无探测与写表单");
   assert(m12bForms.every((name) => !viewerTools.includes(name)), "内部只读无账号与备份写表单");
   assert(viewerTools.includes("list_dictionary") && !viewerTools.includes("propose_dictionary_upsert") && !viewerTools.includes("propose_dictionary_disable"), "内部只读可读归属字典但无写表单");
   assert(viewerTools.includes("list_prices") && !viewerTools.includes("propose_price_publish"), "内部只读可读价格表但无写表单");

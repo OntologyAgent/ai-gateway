@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, Loader2, Wifi } from "lucide-react";
+import { ArrowLeft, Loader2, RefreshCw, Wifi } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { TableState } from "@/components/app/TableState";
@@ -8,6 +8,7 @@ import { ProviderLogo } from "@/components/app/ProviderLogo";
 import { ProviderEditSheet } from "@/components/app/ProviderEditSheet";
 import { ProviderSecretSheet } from "@/components/app/ProviderSecretSheet";
 import { ProviderProbeDialog } from "@/components/app/ProviderProbeDialog";
+import { ProviderModelSyncDialog } from "@/components/app/ProviderModelSyncDialog";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { StatusBadge } from "@/components/app/StatusBadge";
 import { EndpointFormSheet } from "@/components/app/EndpointFormSheet";
@@ -58,10 +59,12 @@ export function ProviderDetail() {
   const [lineOpen, setLineOpen] = useState(false);
   const [secretOpen, setSecretOpen] = useState(false);
   const [probeOpen, setProbeOpen] = useState(false);
+  const [syncOpen, setSyncOpen] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
   const [probes, setProbes] = useState<Record<string, ProbeState>>({});
   const can = useCan();
   const canReadPricing = can("config.read");
+  const canProbe = can("probe.run");
   const [pricingDrafts, setPricingDrafts] = useState<PricingDraft[]>([]);
   const [draftSheetOpen, setDraftSheetOpen] = useState(false);
   const [draftSheetDrafts, setDraftSheetDrafts] = useState<PricingDraft[]>([]);
@@ -97,6 +100,9 @@ export function ProviderDetail() {
 
   const presets = presetsState.kind === "ok" ? presetsState.presets : [];
   const provider = providers.find((item) => item.id === id) ?? null;
+  const providerPreset = provider ? presets.find((preset) => preset.preset_id === provider.type) : undefined;
+  const canSyncModels =
+    canProbe && Boolean(provider?.type) && (presetsState.kind !== "ok" || Boolean(providerPreset?.models_url));
   const own = useMemo(
     () =>
       endpoints
@@ -234,6 +240,11 @@ export function ProviderDetail() {
             <Button variant="outline" className="h-8" onClick={() => setProbeOpen(true)} disabled={own.length === 0}>
               <Wifi className="mr-1 size-3.5" /> 测试全部线路
             </Button>
+            {canSyncModels ? (
+              <Button variant="outline" className="h-8" data-testid="provider-model-sync" onClick={() => setSyncOpen(true)}>
+                <RefreshCw className="mr-1 size-3.5" /> 同步模型
+              </Button>
+            ) : null}
             <Button variant="outline" className="h-8" onClick={() => setLineOpen(true)}>
               添加线路
             </Button>
@@ -388,6 +399,17 @@ export function ProviderDetail() {
         onOpenChange={setProbeOpen}
         title={"测试 " + provider.name + " 的全部线路"}
         endpoints={own}
+      />
+
+      <ProviderModelSyncDialog
+        open={syncOpen}
+        onOpenChange={setSyncOpen}
+        providerId={provider.id}
+        providerName={provider.name}
+        onPropose={(title, ops) => {
+          setSyncOpen(false);
+          setPending({ title, ops });
+        }}
       />
 
       <PlanApplyDialog

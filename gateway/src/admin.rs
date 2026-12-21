@@ -456,6 +456,173 @@ pub async fn probe(
     }))
 }
 
+// ─── M2.5 已有接入方拉取上游模型列表 ─────────────────────────────────────────
+//
+// 管理面不持有也不解密上游密钥（密文只在网关进程里解开），所以已有接入方复用它自己
+// 的凭证拉模型列表这一步由网关完成：模板地址只取编译进二进制的 models_url，浏览器和
+// 管理面都不能指定任意 URL；响应不带地址、凭证或上游原文错误。
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct ProviderModel {
+    id: String,
+    name: String,
+}
+
+#[derive(Debug)]
+enum ModelsFetchError {
+    MissingCredential,
+    Unreachable,
+    Http(u16),
+    InvalidJson,
+}
+
+fn parse_provider_models(payload: &serde_json::Value) -> Vec<ProviderModel> {
+    let Some(items) = payload.get("data").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut seen = BTreeSet::new();
+    let mut models = Vec::new();
+    for item in items {
+        let (id, display) = match item {
+            serde_json::Value::String(text) => (text.as_str(), None),
+            serde_json::Value::Object(obj) => {
+                let id = obj
+                    .get("id")
+                    .or_else(|| obj.get("model"))
+                    .or_else(|| obj.get("name"))
+                    .and_then(serde_json::Value::as_str);
+                let display = obj
+                    .get("display_name")
+                    .or_else(|| obj.get("name"))
+                    .and_then(serde_json::Value::as_str);
+                match id {
+                    Some(id) => (id, display),
+                    None => continue,
+                }
+            }
+            _ => continue,
+        };
+        if id.is_empty() || !seen.insert(id.to_string()) {
+            continue;
+        }
+        let name = display
+            .filter(|value| !value.is_empty() && *value != id)
+            .unwrap_or_default()
+            .to_string();
+        models.push(ProviderModel {
+            id: id.to_string(),
+            name,
+        });
+    }
+    models
+}
+
+async fn fetch_provider_models(
+    client: &reqwest::Client,
+    models_url: &str,
+    models_auth: &str,
+    credential: Option<&SecretString>,
+) -> Result<Vec<ProviderModel>, ModelsFetchError> {
+    let mut request = client.get(models_url).header("Accept", "application/json");
+    if models_auth != "none" {
+        let secret = credential.ok_or(ModelsFetchError::MissingCredential)?;
+        if models_auth == "anthropic" {
+            request = request
+                .header("x-api-key", secret.expose())
+                .header("anthropic-version", "2023-06-01");
+        } else {
+            request = request.header("Authorization", format!("Bearer {}", secret.expose()));
+        }
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|_| ModelsFetchError::Unreachable)?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(ModelsFetchError::Http(status.as_u16()));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|_| ModelsFetchError::Unreachable)?;
+    let payload: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| ModelsFetchError::InvalidJson)?;
+    Ok(parse_provider_models(&payload))
+}
+
+/// `POST /admin/providers/{id}/models`：按接入方模板的 models_url + 它自己的凭证拉模型列表。
+///
+/// 只读外部列表，不写登记库、不重载、不产生用量事件。`models_auth = none` 的模板不要求
+/// 凭证；其余读不到可用凭证统一 409。返回里只带模板与模型清单。
+pub async fn provider_models(
+    State(state): State<AppState>,
+    Path(provider_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = authorize(&state, &headers) {
+        return resp;
+    }
+    let Some(path) = state.cfg.registry_path.as_ref() else {
+        return admin_error(StatusCode::NOT_FOUND, "registry_not_configured");
+    };
+    let source = match provider_models_credential(FsPath::new(path), &provider_id).await {
+        Ok(Some(source)) => source,
+        Ok(None) => return admin_error(StatusCode::NOT_FOUND, "provider_not_found"),
+        Err(_) => return admin_error(StatusCode::SERVICE_UNAVAILABLE, "registry_unreadable"),
+    };
+    let Some(preset_id) = source.provider_type.as_deref() else {
+        return admin_error(StatusCode::UNPROCESSABLE_ENTITY, "models_url_missing");
+    };
+    let Ok(presets) = crate::presets::all() else {
+        return admin_error(StatusCode::INTERNAL_SERVER_ERROR, "presets_invalid");
+    };
+    let Some(preset) = presets.iter().find(|item| item.preset_id == preset_id) else {
+        return admin_error(StatusCode::UNPROCESSABLE_ENTITY, "models_url_missing");
+    };
+    let Some(models_url) = preset.models_url.as_deref() else {
+        return admin_error(StatusCode::UNPROCESSABLE_ENTITY, "models_url_missing");
+    };
+    let models_auth = preset.models_auth.as_deref().unwrap_or("bearer");
+    if models_auth != "none" && source.credential.is_none() {
+        return admin_error(StatusCode::CONFLICT, "credential_unavailable");
+    }
+    let models = match fetch_provider_models(
+        &state.client,
+        models_url,
+        models_auth,
+        source.credential.as_ref(),
+    )
+    .await
+    {
+        Ok(models) => models,
+        Err(ModelsFetchError::MissingCredential) => {
+            return admin_error(StatusCode::CONFLICT, "credential_unavailable");
+        }
+        Err(ModelsFetchError::Unreachable) => {
+            return admin_error(StatusCode::BAD_GATEWAY, "models_unreachable");
+        }
+        Err(ModelsFetchError::Http(status)) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                admin_headers(),
+                json!({ "error": "models_http_error", "status": status }).to_string(),
+            )
+                .into_response();
+        }
+        Err(ModelsFetchError::InvalidJson) => {
+            return admin_error(StatusCode::BAD_GATEWAY, "models_invalid_json");
+        }
+    };
+    let preset_json = serde_json::to_value(preset).unwrap_or_else(|_| json!({}));
+    ok_json(json!({
+        "provider_id": provider_id,
+        "preset": preset_json,
+        "models": models,
+        "sampled_at": crate::time::rfc3339_now(),
+    }))
+}
+
 // ─── M0.2/M0.3 闭环 ──────────────────────────────────────────────────────────
 //
 // snapshot 同时给出「已加载快照」（endpoint_count / content_hash / loaded_at）与「库侧
@@ -472,15 +639,18 @@ use axum::{
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use std::collections::HashMap;
+use serde::Serialize;
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path as FsPath;
 
 use serde_json::json;
 
 use crate::app::AppState;
 use crate::auth::verify_static_token;
 use crate::config::{Config, KeysStoreConfig};
-use crate::registry::{probe_db, DbProbe, Registry, RegistryError};
+use crate::registry::{probe_db, provider_models_credential, DbProbe, Registry, RegistryError};
 use crate::schema::{inspect, StoreSchema};
+use crate::secret::SecretString;
 use crate::version;
 
 /// 401 的响应体。message 明确说 admin token，避免运维误以为是客户端凭据配错。
@@ -678,5 +848,152 @@ pub async fn reload(State(state): State<AppState>, headers: HeaderMap) -> Respon
             )
                 .into_response()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn parse_provider_models_accepts_object_and_string_items() {
+        let payload = json!({
+            "data": [
+                {"id": "m-1", "name": "Model One"},
+                {"id": "m-2", "display_name": "Model Two"},
+                {"id": "m-1", "name": "duplicate"},
+                {"name": "m-3"},
+                "m-4",
+                {"id": 42},
+                {"id": ""},
+                "m-4"
+            ]
+        });
+        let models = parse_provider_models(&payload);
+        assert_eq!(
+            models,
+            vec![
+                ProviderModel {
+                    id: "m-1".into(),
+                    name: "Model One".into()
+                },
+                ProviderModel {
+                    id: "m-2".into(),
+                    name: "Model Two".into()
+                },
+                ProviderModel {
+                    id: "m-3".into(),
+                    name: String::new()
+                },
+                ProviderModel {
+                    id: "m-4".into(),
+                    name: String::new()
+                },
+            ]
+        );
+        assert!(parse_provider_models(&json!({"models": []})).is_empty());
+    }
+
+    #[tokio::test]
+    async fn fetch_provider_models_uses_auth_header_and_reports_status() {
+        let server = MockServer::start().await;
+        let secret = SecretString::from_str_for_test("sk-admin-unit-secret");
+        Mock::given(method("GET"))
+            .and(path("/models"))
+            .and(header("authorization", "Bearer sk-admin-unit-secret"))
+            .and(header("accept", "application/json"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{"id": "m-1", "name": "Model One"}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/anthropic-models"))
+            .and(header("x-api-key", "sk-admin-unit-secret"))
+            .and(header("anthropic-version", "2023-06-01"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": ["m-2"]})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/open-models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": ["m-3"]})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/denied"))
+            .respond_with(ResponseTemplate::new(401))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/bad-json"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let base = server.uri();
+        let bearer =
+            fetch_provider_models(&client, &format!("{base}/models"), "bearer", Some(&secret))
+                .await
+                .unwrap();
+        assert_eq!(
+            bearer,
+            vec![ProviderModel {
+                id: "m-1".into(),
+                name: "Model One".into()
+            }]
+        );
+
+        let anthropic = fetch_provider_models(
+            &client,
+            &format!("{base}/anthropic-models"),
+            "anthropic",
+            Some(&secret),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            anthropic,
+            vec![ProviderModel {
+                id: "m-2".into(),
+                name: String::new()
+            }]
+        );
+
+        let public = fetch_provider_models(&client, &format!("{base}/open-models"), "none", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            public,
+            vec![ProviderModel {
+                id: "m-3".into(),
+                name: String::new()
+            }]
+        );
+
+        assert!(matches!(
+            fetch_provider_models(&client, &format!("{base}/denied"), "bearer", Some(&secret))
+                .await,
+            Err(ModelsFetchError::Http(401))
+        ));
+        assert!(matches!(
+            fetch_provider_models(&client, &format!("{base}/bad-json"), "none", None).await,
+            Err(ModelsFetchError::InvalidJson)
+        ));
+        assert!(matches!(
+            fetch_provider_models(&client, &format!("{base}/models"), "bearer", None).await,
+            Err(ModelsFetchError::MissingCredential)
+        ));
     }
 }

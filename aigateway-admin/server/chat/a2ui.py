@@ -298,6 +298,50 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 rows,
             ),
         ], []
+    if name == "provider_model_diff":
+        remote_count = int(result.get("remote_count") or 0)
+        existing_count = int(result.get("existing_count") or 0)
+        new_count = int(result.get("new_count") or 0)
+        local_only_count = int(result.get("local_only_count") or 0)
+        summary = "上游返回 %d 个模型：已登记 %d 个，可新增 %d 个，仅本地有 %d 个。" % (
+            remote_count, existing_count, new_count, local_only_count
+        )
+        if local_only_count:
+            summary += "仅本地有的模型不会自动停用或删除。"
+        new_rows = []
+        for item in result.get("new_models") or []:
+            if not isinstance(item, dict):
+                continue
+            lines = [line for line in (item.get("lines") or []) if isinstance(line, dict)]
+            protocols = "、".join(str(line.get("native_format") or "—") for line in lines) or "—"
+            if item.get("selectable"):
+                status_text = "可新增 %d 条线路" % len(lines)
+            else:
+                status_text = "有冲突，不能直接新增"
+            new_rows.append(
+                [
+                    str(item.get("id") or "—"),
+                    str(item.get("client") or "—") + " / " + str(item.get("upstream") or "—"),
+                    protocols,
+                    status_text,
+                ]
+            )
+        blocks = [
+            text_block(prefix + "-model-sync-summary", summary),
+            table_block(prefix + "-model-sync-new", "上游有、本地未登记的模型", ["上游模型", "客户端 / 上游", "协议", "状态"], new_rows),
+        ]
+        local_rows = [
+            [
+                str(item.get("model_name") or "—"),
+                str(item.get("upstream_model") or "—"),
+                "、".join(str(value) for value in (item.get("endpoint_ids") or [])),
+            ]
+            for item in result.get("local_only_models") or []
+            if isinstance(item, dict)
+        ]
+        if local_rows:
+            blocks.append(table_block(prefix + "-model-sync-local", "仅本地有（不自动处理）", ["客户端模型", "上游模型", "线路"], local_rows))
+        return blocks, []
     if name == "routes_for_model":
         # 工具按模型组返回（groups），一个组一张表；一个组都没有也给一张空表，让「没有路线」看得见。
         columns = ["顺序", "接入点", "优先级", "协议"]
@@ -1390,6 +1434,34 @@ def _selftest() -> int:
     check("表单带动作与预填", blocks[0]["component"] == "Form" and blocks[0]["action"] == "plan_endpoint_upsert" and any(f.get("value") == "deepseek" for f in blocks[0]["fields"]))
     blocks, _ = blocks_for_tool("schema_status", {"ok": False, "error": "网关不可达"}, "p")
     check("工具失败给一段话", blocks[0]["component"] == "Text" and blocks[0]["tone"] == "warn")
+    blocks, _ = blocks_for_tool(
+        "provider_model_diff",
+        {
+            "ok": True,
+            "remote_count": 2,
+            "existing_count": 1,
+            "new_count": 1,
+            "local_only_count": 1,
+            "new_models": [
+                {
+                    "id": "m-new",
+                    "client": "m-new",
+                    "upstream": "m-new",
+                    "selectable": True,
+                    "lines": [{"native_format": "openai_chat"}],
+                }
+            ],
+            "local_only_models": [{"model_name": "old", "upstream_model": "old-up", "endpoint_ids": ["ep-old"]}],
+        },
+        "p",
+    )
+    check(
+        "模型同步差异给摘要、新增表与仅本地表",
+        [item["component"] for item in blocks] == ["Text", "Table", "Table"]
+        and blocks[0]["text"].startswith("上游返回 2 个模型：已登记 1 个，可新增 1 个，仅本地有 1 个")
+        and blocks[1]["rows"][0][0] == "m-new"
+        and blocks[2]["rows"][0][0] == "old",
+    )
     blocks, _ = blocks_for_tool(
         "routes_for_model",
         {

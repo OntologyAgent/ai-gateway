@@ -257,6 +257,7 @@ try {
     ["list_permission_matrix", {}],
     ["list_auth_events", { limit: 5 }],
     ["probe_endpoint", { endpoint_id: "no-such-endpoint" }],
+    ["provider_model_diff", { provider_id: "deepseek" }],
   ];
   out.readTools = {};
   for (const [name, args] of readCases) {

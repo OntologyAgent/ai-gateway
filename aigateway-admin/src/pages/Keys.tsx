@@ -249,11 +249,11 @@ export function Keys() {
             <Table>
               <TableHeader>
                 <TableRow className="border-border hover:bg-transparent">
-                  <TableHead className="relative h-10 px-3">
+                  <TableHead className="relative h-10 pr-3 pl-8">
                     <input
                       type="checkbox"
                       aria-label="全选密钥"
-                      className="absolute left-0 top-[13px] size-3 accent-[var(--color-primary)]"
+                      className="absolute left-3 top-[13px] size-3.5 accent-[var(--color-primary)]"
                       checked={rows.length > 0 && rows.every((row) => selected.has(row.id))}
                       onChange={(e) => setSelected(toggleAllSelection(selected, rows.map((row) => row.id), e.target.checked))}
                     />
@@ -263,17 +263,17 @@ export function Keys() {
                   <TableHead className="w-[76px]">状态</TableHead>
                   <TableHead className="w-[112px]">近况</TableHead>
                   {/* 右侧 Agent 面板打开时主区只有七百多像素：操作列固定在右边，窄的时候也看得见 */}
-                  <TableHead className="sticky right-0 w-[104px] bg-white/95 pl-2" />
+                  <TableHead className="sticky right-0 w-[184px] border-l border-border/60 bg-white/95 px-4.5 text-right">操作</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {rows.map((k) => (
                   <TableRow key={k.id} className="border-border/60 hover:bg-white/60">
-                    <TableCell className="relative px-3 py-3 align-top">
+                    <TableCell className="relative py-3 pr-3 pl-8 align-top">
                       <input
                         type="checkbox"
                         aria-label={"选择密钥 " + k.id}
-                        className="absolute left-0 top-3.5 size-3 accent-[var(--color-primary)]"
+                        className="absolute left-3 top-3.5 size-3.5 accent-[var(--color-primary)]"
                         checked={selected.has(k.id)}
                         onChange={(e) => setSelected(toggleSelection(selected, k.id, e.target.checked))}
                       />
@@ -391,24 +391,24 @@ export function Keys() {
                         )}
                       </div>
                     </TableCell>
-                    <TableCell className="sticky right-0 bg-white/95 py-3 pr-2 pl-1 text-right align-top">
+                    <TableCell className="sticky right-0 border-l border-border/60 bg-white/95 px-4.5 py-3 text-right align-top">
                       {k.status === "revoked" ? (
                         <span className="text-[length:var(--text-table)] text-faint">已吊销</span>
                       ) : !canWrite ? null : confirming === k.id ? (
-                        <div className="flex items-center justify-end gap-0">
-                          <Button variant="ghost" className="h-7 px-0 text-[length:var(--text-table)] text-muted-foreground" onClick={() => setConfirming(null)}>
+                        <div className="flex items-center justify-end gap-1">
+                          <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-muted-foreground" onClick={() => setConfirming(null)}>
                             取消
                           </Button>
-                          <Button variant="ghost" className="h-7 px-0 text-[length:var(--text-table)] text-warn" onClick={() => revoke(k)}>
+                          <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-warn" onClick={() => revoke(k)}>
                             确认吊销
                           </Button>
                         </div>
                       ) : (
-                        <div className="flex items-center justify-end gap-0">
+                        <div className="flex items-center justify-end gap-1">
                           {canQuotaWrite ? (
                             <Button
                               variant="ghost"
-                              className="h-7 px-0 text-[length:var(--text-table)] text-muted-foreground hover:text-primary"
+                              className="h-7 px-2 text-[length:var(--text-section-title)] text-muted-foreground hover:text-primary"
                               onClick={() => {
                                 setQuotaError(null);
                                 fetchQuotas()
@@ -422,7 +422,7 @@ export function Keys() {
                           {canModelWrite ? (
                             <Button
                               variant="ghost"
-                              className="h-7 px-0 text-[length:var(--text-table)] text-muted-foreground hover:text-primary"
+                              className="h-7 px-2 text-[length:var(--text-section-title)] text-muted-foreground hover:text-primary"
                               onClick={() => { setModelsFor(k); setModelsText((k.allowed_models ?? []).join(",")); }}
                             >
                               模型
@@ -431,7 +431,7 @@ export function Keys() {
                           {expirySupported === true && k.status === "active" ? (
                             <Button
                               variant="ghost"
-                              className="h-7 px-0 text-[length:var(--text-table)] text-muted-foreground hover:text-primary"
+                              className="h-7 px-2 text-[length:var(--text-section-title)] text-muted-foreground hover:text-primary"
                               onClick={() => setRotateFor(k)}
                             >
                               轮换
@@ -439,7 +439,7 @@ export function Keys() {
                           ) : null}
                           <Button
                             variant="ghost"
-                            className="h-7 px-0 text-[length:var(--text-table)] text-muted-foreground hover:text-warn"
+                            className="h-7 px-2 text-[length:var(--text-section-title)] text-muted-foreground hover:text-warn"
                             onClick={() => setConfirming(k.id)}
                           >
                             吊销

@@ -2,6 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { fetchUsageEventByRequest, type PlaygroundUsageEvent } from "@/lib/playground";
+import {
+  costEstimateText,
+  rejectionReasonText,
+  type PlaygroundCostEstimate,
+  type PlaygroundRejectedRecord,
+} from "@/lib/playgroundTrace";
 
 const RETRY_DELAYS_MS = [600, 900, 1200, 1500, 2000];
 
@@ -35,6 +41,8 @@ export function PlaygroundTrace({
   testIdPrefix?: string;
 }) {
   const [event, setEvent] = useState<PlaygroundUsageEvent | null>(null);
+  const [rejected, setRejected] = useState<PlaygroundRejectedRecord | null>(null);
+  const [estimatedCost, setEstimatedCost] = useState<PlaygroundCostEstimate | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [retrying, setRetrying] = useState(false);
@@ -44,6 +52,8 @@ export function PlaygroundTrace({
     async (id: string, autoRetry: boolean) => {
       const token = ++runRef.current;
       setEvent(null);
+      setRejected(null);
+      setEstimatedCost(null);
       setError(null);
       setLoading(true);
       setRetrying(autoRetry);
@@ -53,12 +63,16 @@ export function PlaygroundTrace({
           if (runRef.current !== token) return;
           const result = await fetchUsageEventByRequest(id);
           if (runRef.current !== token) return;
-          if (result.event) {
+          if (result.event || result.rejected) {
             setEvent(result.event);
+            setRejected(result.rejected);
+            setEstimatedCost(result.estimated_cost);
             setError(null);
             return;
           }
           setEvent(null);
+          setRejected(null);
+          setEstimatedCost(null);
           if (attempt < attempts - 1) {
             await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
           }
@@ -114,15 +128,59 @@ export function PlaygroundTrace({
         <p className="text-[length:var(--text-section-title)] text-[#c0392b]" data-testid={`${testIdPrefix}-trace-error`}>
           查询失败：{error}
         </p>
-      ) : event ? (
-        <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1.5 text-[length:var(--text-section-title)]" data-testid={`${testIdPrefix}-trace-event`}>
-          {FIELDS.map((field) => (
-            <div key={field.key} className="contents">
-              <dt className="text-muted-foreground">{field.label}</dt>
-              <dd className="min-w-0 break-all font-mono">{display(event[field.key])}</dd>
+      ) : rejected || event ? (
+        <div className="space-y-3">
+          {rejected ? (
+            <div
+              className="space-y-2 rounded-lg border border-warn/30 bg-warn/5 px-3 py-2.5"
+              data-testid={`${testIdPrefix}-trace-rejected`}
+            >
+              <div className="text-[length:var(--text-table)] font-semibold text-warn">
+                请求被拒 · HTTP {rejected.status_code}
+              </div>
+              <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1.5 text-[length:var(--text-section-title)]">
+                <dt className="text-muted-foreground">原因</dt>
+                <dd className="min-w-0 break-all" data-testid={`${testIdPrefix}-trace-rejected-reason`}>
+                  {rejectionReasonText(rejected.reason)}
+                </dd>
+                <dt className="text-muted-foreground">路径</dt>
+                <dd className="min-w-0 break-all font-mono">{display(rejected.path)}</dd>
+                {rejected.detail ? (
+                  <>
+                    <dt className="text-muted-foreground">明细</dt>
+                    <dd className="min-w-0 break-all font-mono">{rejected.detail}</dd>
+                  </>
+                ) : null}
+                {rejected.key_prefix ? (
+                  <>
+                    <dt className="text-muted-foreground">密钥前缀</dt>
+                    <dd className="min-w-0 break-all font-mono">{rejected.key_prefix}</dd>
+                  </>
+                ) : null}
+                <dt className="text-muted-foreground">时间</dt>
+                <dd className="min-w-0 break-all font-mono">{display(rejected.ts)}</dd>
+              </dl>
             </div>
-          ))}
-        </dl>
+          ) : null}
+          {event ? (
+            <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1.5 text-[length:var(--text-section-title)]" data-testid={`${testIdPrefix}-trace-event`}>
+              {FIELDS.map((field) => (
+                <div key={field.key} className="contents">
+                  <dt className="text-muted-foreground">{field.label}</dt>
+                  <dd className="min-w-0 break-all font-mono">{display(event[field.key])}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
+          {event ? (
+            <p
+              className="border-t border-border/50 pt-2 text-[length:var(--text-section-title)] text-ink-2"
+              data-testid={`${testIdPrefix}-trace-cost`}
+            >
+              {costEstimateText(estimatedCost)}
+            </p>
+          ) : null}
+        </div>
       ) : loading ? (
         <p className="text-[length:var(--text-section-title)] text-muted-foreground" data-testid={`${testIdPrefix}-trace-pending`}>
           {retrying ? "用量事件还在落库，自动重试中…" : "查询中…"}

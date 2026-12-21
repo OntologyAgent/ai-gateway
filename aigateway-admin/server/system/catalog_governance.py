@@ -202,15 +202,18 @@ def _latest_prices(admin_db: str | None) -> dict[str, dict[str, int]]:
     try:
         if not _table_exists(conn, "model_prices"):
             return prices
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(model_prices)").fetchall()}
+        currency_expr = "currency" if "currency" in columns else "'USD'"
         rows = conn.execute(
-            "SELECT model, input_price_micros, output_price_micros, cache_read_price_micros, version "
-            "FROM model_prices ORDER BY version ASC"
+            f"SELECT model, input_price_micros, output_price_micros, cache_read_price_micros, "
+            f"{currency_expr} AS currency, version FROM model_prices ORDER BY version ASC"
         ).fetchall()
         for row in rows:
             prices[str(row["model"])] = {
                 "input": int(row["input_price_micros"]),
                 "output": int(row["output_price_micros"]),
                 "cache_read": int(row["cache_read_price_micros"]),
+                "currency": str(row["currency"] or "USD"),
             }
     except sqlite3.Error:
         pass
@@ -358,6 +361,32 @@ def estimate_cost_micros(price: dict[str, int], tokens_in: int, tokens_out: int,
         + cached * price["cache_read"]
         + max(tokens_out, 0) * price["output"]
     ) // 1_000_000
+
+
+def estimate_usage_cost(
+    admin_db: str | None,
+    model: str | None,
+    tokens_in: Any,
+    tokens_out: Any,
+    cached_tokens: Any,
+) -> dict[str, Any] | None:
+    """按模型最新价格估算单次调用的花费；没有价格返回 None（未计价）。"""
+    name = str(model or "")
+    if not name:
+        return None
+    price = _latest_prices(admin_db).get(name)
+    if price is None:
+        return None
+    try:
+        ti = max(int(tokens_in or 0), 0)
+        to = max(int(tokens_out or 0), 0)
+        cached = min(max(int(cached_tokens or 0), 0), ti)
+    except (TypeError, ValueError):
+        return None
+    return {
+        "estimated_cost_micros": estimate_cost_micros(price, ti, to, cached),
+        "currency": price.get("currency") or "USD",
+    }
 
 
 def spend_breakdown(

@@ -798,9 +798,33 @@ async def usage_events(
 
 
 
+def _rejected_by_request(main, request_id: str) -> dict | None:
+    """按 request_id 查最近一条被拒记录；表不存在/不可读返回 None，不影响用量事件查询。"""
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{main.USAGE_DB}?mode=ro", uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='rejected_requests'"
+        ).fetchone()
+        if exists is None:
+            return None
+        row = conn.execute(
+            "SELECT ts, request_id, path, status_code, reason, key_prefix, detail "
+            "FROM rejected_requests WHERE request_id = ? ORDER BY id DESC LIMIT 1",
+            (request_id,),
+        ).fetchone()
+        return dict(row) if row is not None else None
+    except sqlite3.Error:
+        return None
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 @router.get("/api/usage/events/by-request/{request_id}")
 async def usage_event_by_request(request: Request, request_id: str) -> JSONResponse:
-    """按 request_id 查单条用量事件；事件异步落库，查不到返回 event=None 供页面重试。"""
+    """按 request_id 查单条用量事件、被拒记录与费用估算；异步落库查不到时字段为 None 供页面重试。"""
     main = _main()
     ctx = main._session(request)
     if ctx is None:
@@ -820,7 +844,26 @@ async def usage_event_by_request(request: Request, request_id: str) -> JSONRespo
         )
     except sqlite3.Error as exc:
         return JSONResponse({"error": "usage_db_unreadable", "detail": str(exc)}, status_code=503)
-    return JSONResponse({"sampled_at": main._now_iso(), "event": rows[0] if rows else None})
+    event = rows[0] if rows else None
+    estimated_cost = None
+    if event is not None:
+        estimated_cost = main.catalog_governance_module.estimate_usage_cost(
+            main.ADMIN_DB,
+            event.get("model"),
+            event.get("tokens_in"),
+            event.get("tokens_out"),
+            event.get("cached_tokens"),
+        )
+    # 被拒表没有组织列，只对不受数据范围限制的账号返回，避免跨组织泄露。
+    rejected = _rejected_by_request(main, request_id) if scope.get("unrestricted") else None
+    return JSONResponse(
+        {
+            "sampled_at": main._now_iso(),
+            "event": event,
+            "rejected": rejected,
+            "estimated_cost": estimated_cost,
+        }
+    )
 
 
 # ─── keys v7 新身份模型：用户 / 团队 / 项目只读路由 ────────────────────────────

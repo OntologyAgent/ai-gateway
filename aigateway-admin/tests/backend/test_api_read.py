@@ -155,6 +155,10 @@ def _usage_db(path: Path) -> None:
             tokens_in INTEGER, tokens_out INTEGER, cached_tokens INTEGER,
             usage_state TEXT, latency_ms INTEGER, ttft_ms INTEGER
         );
+        CREATE TABLE rejected_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, request_id TEXT, path TEXT,
+            status_code INTEGER, reason TEXT, key_prefix TEXT, source_ip TEXT, client_id TEXT, detail TEXT
+        );
         """
     )
     conn.execute("INSERT INTO usage_meta(key, value) VALUES ('day_offset_minutes', '480')")
@@ -167,6 +171,11 @@ def _usage_db(path: Path) -> None:
         "INSERT INTO usage_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (REPORT_DAY, "org-b", "external", "", "", "k2", "deepseek-v4", "deepseek", "e1",
          500, 1, 1, 0, 20, 0, 0, 0, f"{REPORT_DAY}T09:00:00Z"),
+    )
+    conn.execute(
+        "INSERT INTO rejected_requests (ts, request_id, path, status_code, reason, key_prefix, source_ip, client_id, detail) "
+        "VALUES (?, 'req-rejected-1', '/v1/messages', 429, 'quota_exceeded', 'agw-abc', '127.0.0.1', 'c1', 'quota exceeded')",
+        (f"{REPORT_DAY}T10:00:00Z",),
     )
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     conn.executemany(
@@ -332,6 +341,18 @@ class IdentityAndUsageRoutesTests(ReadRoutesTestBase):
         self.assertEqual(dated.status_code, 200, dated.text)
         self.assertEqual(dated.json()["total"], 1)
 
+        conn = sqlite3.connect(self.admin)
+        conn.execute(
+            "INSERT INTO model_prices(id, version, provider_id, model, native_format, currency, "
+            "input_price_micros, output_price_micros, cache_read_price_micros, cache_write_price_micros, "
+            "effective_from, effective_to, note, created_at, change_id) "
+            "VALUES('price-v4', 1, 'deepseek', 'deepseek-v4', 'openai_chat', 'USD', "
+            "1000000, 2000000, 500000, NULL, '2026-01-01T00:00:00Z', NULL, '', "
+            "'2026-12-01T00:00:00Z', 'c-1')"
+        )
+        conn.commit()
+        conn.close()
+
         found = await self.client.get("/api/usage/events/by-request/req-1")
         self.assertEqual(found.status_code, 200, found.text)
         found_body = found.json()
@@ -339,9 +360,23 @@ class IdentityAndUsageRoutesTests(ReadRoutesTestBase):
         self.assertEqual(found_body["event"]["request_id"], "req-1")
         self.assertEqual(found_body["event"]["status_code"], 200)
         self.assertEqual(found_body["event"]["tokens_out"], 50)
+        self.assertEqual(found_body["estimated_cost"], {"estimated_cost_micros": 195, "currency": "USD"})
+        self.assertIsNone(found_body["rejected"])
         missing = await self.client.get("/api/usage/events/by-request/req-missing")
         self.assertEqual(missing.status_code, 200, missing.text)
         self.assertIsNone(missing.json()["event"])
+        self.assertIsNone(missing.json()["rejected"])
+        self.assertIsNone(missing.json()["estimated_cost"])
+        rejected = await self.client.get("/api/usage/events/by-request/req-rejected-1")
+        self.assertEqual(rejected.status_code, 200, rejected.text)
+        rejected_body = rejected.json()
+        self.assertIsNone(rejected_body["event"])
+        self.assertIsNone(rejected_body["estimated_cost"])
+        self.assertEqual(rejected_body["rejected"]["reason"], "quota_exceeded")
+        self.assertEqual(rejected_body["rejected"]["status_code"], 429)
+        self.assertEqual(rejected_body["rejected"]["path"], "/v1/messages")
+        self.assertNotIn("source_ip", rejected_body["rejected"])
+        self.assertNotIn("client_id", rejected_body["rejected"])
         bad_id = await self.client.get("/api/usage/events/by-request/req!bad")
         self.assertEqual(bad_id.status_code, 422)
         self.assertEqual(bad_id.json()["error"], "invalid_request_id")
@@ -372,6 +407,9 @@ class UsageEventByRequestScopeTests(ReadRoutesTestBase):
             other = await self.client.get("/api/usage/events/by-request/req-2")
             self.assertEqual(other.status_code, 200, other.text)
             self.assertIsNone(other.json()["event"], "范围外的组织事件不可见")
+            scoped_rejected = await self.client.get("/api/usage/events/by-request/req-rejected-1")
+            self.assertEqual(scoped_rejected.status_code, 200, scoped_rejected.text)
+            self.assertIsNone(scoped_rejected.json()["rejected"], "受限数据范围不返回无组织归属的被拒记录")
 
         invalid_scope = {"unrestricted": False, "invalid": True, "org_ids": []}
         with mock.patch.object(main.bindings_module, "scope_for_ctx", return_value=invalid_scope):

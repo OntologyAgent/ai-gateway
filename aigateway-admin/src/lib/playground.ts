@@ -8,6 +8,9 @@ import {
   type PlaygroundProtocolId,
   type PlaygroundRequestInput,
 } from "./playgroundProtocols";
+import type { PlaygroundCostEstimate, PlaygroundRejectedRecord } from "./playgroundTrace";
+
+export type { PlaygroundCostEstimate, PlaygroundRejectedRecord } from "./playgroundTrace";
 
 const BASE = import.meta.env.VITE_ADMIN_API_BASE ?? "";
 
@@ -61,10 +64,15 @@ export async function executePlaygroundRequest(
 
 export type PlaygroundUsageEvent = Record<string, unknown>;
 
-/** 管理面只读接口：按 request_id 查单条用量事件。异步落库，查不到时 event 为 null。 */
+/** 管理面只读接口：按 request_id 查用量事件、被拒记录与费用估算。异步落库，查不到时为 null。 */
 export async function fetchUsageEventByRequest(
   requestId: string,
-): Promise<{ sampled_at: string; event: PlaygroundUsageEvent | null }> {
+): Promise<{
+  sampled_at: string;
+  event: PlaygroundUsageEvent | null;
+  rejected: PlaygroundRejectedRecord | null;
+  estimated_cost: PlaygroundCostEstimate | null;
+}> {
   let response: Response;
   try {
     response = await fetch(BASE + "/api/usage/events/by-request/" + encodeURIComponent(requestId), {
@@ -83,9 +91,29 @@ export async function fetchUsageEventByRequest(
     const server = typeof body.detail === "string" && body.detail ? body.detail : typeof body.error === "string" ? body.error : null;
     throw new Error(server ?? "HTTP " + response.status);
   }
+  const rejectedRaw = body.rejected && typeof body.rejected === "object" ? (body.rejected as Record<string, unknown>) : null;
+  const costRaw = body.estimated_cost && typeof body.estimated_cost === "object" ? (body.estimated_cost as Record<string, unknown>) : null;
   return {
     sampled_at: typeof body.sampled_at === "string" ? body.sampled_at : "",
     event: body.event && typeof body.event === "object" ? (body.event as PlaygroundUsageEvent) : null,
+    rejected:
+      rejectedRaw && typeof rejectedRaw.reason === "string"
+        ? {
+            ts: typeof rejectedRaw.ts === "string" ? rejectedRaw.ts : "",
+            request_id: typeof rejectedRaw.request_id === "string" ? rejectedRaw.request_id : requestId,
+            path: typeof rejectedRaw.path === "string" ? rejectedRaw.path : "",
+            status_code: typeof rejectedRaw.status_code === "number" ? rejectedRaw.status_code : 0,
+            reason: rejectedRaw.reason,
+            key_prefix: typeof rejectedRaw.key_prefix === "string" ? rejectedRaw.key_prefix : null,
+            detail: typeof rejectedRaw.detail === "string" ? rejectedRaw.detail : null,
+          }
+        : null,
+    estimated_cost:
+      costRaw &&
+      typeof costRaw.estimated_cost_micros === "number" &&
+      typeof costRaw.currency === "string"
+        ? { estimated_cost_micros: costRaw.estimated_cost_micros, currency: costRaw.currency }
+        : null,
   };
 }
 

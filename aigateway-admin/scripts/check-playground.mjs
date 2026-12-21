@@ -334,6 +334,11 @@ try {
   startGateway();
   await waitHealth();
   await waitGateway();
+  sql(
+    ADMIN_DB,
+    "INSERT INTO model_prices(id, version, provider_id, model, native_format, currency, input_price_micros, output_price_micros, cache_read_price_micros, cache_write_price_micros, effective_from, effective_to, note, created_at, change_id) " +
+      "VALUES ('price-mock-ok', 1, 'mock', 'mock-ok', '', 'USD', 1000000, 2000000, 500000, NULL, '2026-01-01T00:00:00Z', NULL, '', '2026-01-01T00:00:00Z', '');",
+  );
 
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   page = await context.newPage();
@@ -406,6 +411,8 @@ try {
   const requestId = (await page.locator("[data-testid=playground-request-id]").innerText()).trim();
   await page.locator("[data-testid=playground-trace-event]").waitFor({ timeout: 15000 });
   const traceText = await page.locator("[data-testid=playground-trace-event]").innerText();
+  await page.locator("[data-testid=playground-trace-cost]").waitFor({ timeout: 10000 });
+  const traceCost = await page.locator("[data-testid=playground-trace-cost]").innerText();
   const anthropicUpstream = [...upstreamRequests].reverse().find((r) => r.url === "/anthropic/v1/messages");
   const chatBubble = await page.locator("[data-testid=playground-user-prompt]").innerText();
   out.layout = {
@@ -420,6 +427,8 @@ try {
     traceShowsModel: traceText.includes("mock-ok"),
     traceShowsStatus200: traceText.includes("200"),
     traceShowsTokens: traceText.includes("12") && traceText.includes("9"),
+    traceCost,
+    costEstimated: traceCost.includes("估算花费：$0.00003"),
     thinkingSent: anthropicUpstream?.body?.thinking?.type === "enabled" && anthropicUpstream?.body?.output_config?.effort === "max",
   };
   assert(requestId.length > 0, "响应头没有 x-request-id");
@@ -620,6 +629,30 @@ try {
     "发送前预检缺少路由/密钥/配额：" + JSON.stringify(out.compare.preflight),
   );
 
+  // 6d2. 被拒记录追踪：无效密钥 401 时追踪卡显示被拒原因
+  await page.locator("[data-testid=playground-compare-toggle]").uncheck();
+  const BAD_KEY = "sk-playground-invalid-" + crypto.randomBytes(8).toString("hex");
+  await page.locator("[data-testid=playground-key]").fill(BAD_KEY);
+  await page.locator("[data-testid=playground-model]").fill("mock-ok");
+  await page.locator("[data-testid=playground-prompt]").fill("被拒追踪测试");
+  await page.locator("[data-testid=playground-send]").click();
+  await page.locator("[data-testid=playground-error]").waitFor({ timeout: 15000 });
+  await page.locator("[data-testid=playground-trace-rejected]").waitFor({ timeout: 15000 });
+  const rejectedText = await page.locator("[data-testid=playground-trace-rejected]").innerText();
+  const rejectedReason = await page.locator("[data-testid=playground-trace-rejected-reason]").innerText();
+  out.rejected = {
+    error: await page.locator("[data-testid=playground-error]").innerText(),
+    reason: rejectedReason,
+    text: rejectedText,
+    has401: rejectedText.includes("401"),
+    traceCostHidden: (await page.locator("[data-testid=playground-trace-cost]").count()) === 0,
+  };
+  assert(
+    out.rejected.has401 && out.rejected.reason.includes("密钥不存在或无效") && out.rejected.reason.includes("unknown_key"),
+    "被拒追踪没有显示原因：" + rejectedText,
+  );
+  await page.locator("[data-testid=playground-key]").fill(KEY);
+
   // 6e. P1：签发明文卡一键带入 Playground（密钥只在内存里交接）
   await page.goto(BASE + "/keys", { waitUntil: "networkidle" });
   await page.getByRole("button", { name: "签发 Key" }).waitFor({ timeout: 15000 });
@@ -701,6 +734,7 @@ try {
     out.anthropicStream.reply.includes("你好，流式回复") &&
     out.anthropicStream.requestId.length > 0 &&
     out.anthropicStream.traceShowsModel && out.anthropicStream.traceShowsStatus200 &&
+    out.anthropicStream.costEstimated &&
     out.anthropicStream.thinkingSent &&
     out.chatNonStream.reply.includes("非流式回复：聊天非流式") &&
     out.chatNonStream.upstreamPath === "/openai/chat/completions" &&
@@ -720,6 +754,7 @@ try {
     out.compare.preflight.routeB.includes("mock-ok") &&
     out.compare.preflight.key.includes("key-pg") &&
     out.compare.preflight.quota.includes("key/key-pg") &&
+    out.rejected.has401 && out.rejected.reason.includes("unknown_key") && out.rejected.traceCostHidden &&
     out.handoff.landedOnPlayground && out.handoff.carried &&
     !out.handoff.urlHasSecret && !out.handoff.storageHasSecret &&
     !out.zeroRetention.storageHasKey && !out.zeroRetention.urlHasKey &&

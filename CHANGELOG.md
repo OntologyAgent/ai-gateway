@@ -17,6 +17,8 @@
 - 管理面新增 `GET /api/playground/models`（权限 `key.read`，聚合启用模型组的协议与思考档位）与 `POST /api/playground/preflight`（权限 `key.read`，按密钥 SHA-256 匹配配额余量与网关路由预判，密钥明文不进管理面）；Playground 思考档位不再依赖 `config.read`。
 - Playground P1：多轮对话上下文按通道保留并随下一次请求发送；对比模式同一提示词并排请求第二组模型/协议并各带用量追踪；左栏「发送前预检」展示路由命中、密钥匹配与配额余量；签发明文卡新增「带入 Playground」一次性内存交接（不落存储、不进 URL）。
 - 测试：`chat/convert.rs`、`responses/convert.rs`、`responses/request.rs` 与 `tests/responses.rs` 更新思考映射用例；后端 `test_api_read` / `test_permissions` 覆盖 playground 元数据与预检；前端纯函数与 `check-playground.mjs` 覆盖多轮、对比、预检、带入与零留存。
+- 被拒记录追踪与费用估算：`GET /api/usage/events/by-request/{request_id}` 补充 `rejected`（HTTP 401/413/415/429 被拒原因、路径与明细，仅不受数据范围限制的账号可见）与 `estimated_cost`（按管理库价格表最新价计算，无价格返回 `null`）；Playground 追踪卡在请求被拒时展示原因中文文案，用量事件下方展示估算花费或「未计价」。
+- 测试：`test_api_read` 覆盖被拒记录、范围限制与费用估算；新增 `playgroundTrace.test.mjs` 纯函数测试；`check-playground.mjs` 补费用估算与 401 被拒追踪断言。
 - 设计口径见 `design/ai-gateway-管理面Playground设计.md`。
 
 ### 官方计价草案面板：模型页签与单价显示

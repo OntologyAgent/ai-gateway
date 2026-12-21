@@ -158,6 +158,79 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             for item in result.get("keys", [])
         ]
         return [table_block(prefix + "-keys", "虚拟密钥", ["密钥", "主体", "组织", "状态", "到期"], rows)], []
+    if name == "cost_report":
+        def cost_money(by_currency) -> str:
+            parts = []
+            if isinstance(by_currency, dict):
+                for currency, micros in sorted(by_currency.items()):
+                    parts.append(str(currency) + " " + _money_text(micros, str(currency)))
+            return "；".join(parts) or "—"
+
+        def cost_ratio() -> str:
+            ratio = (result.get("totals") or {}).get("unpriced_ratio") if isinstance(result.get("totals"), dict) else None
+            if ratio is None:
+                return "0%"
+            try:
+                return ("%.1f" % (float(ratio) * 100)).rstrip("0").rstrip(".") + "%"
+            except (TypeError, ValueError):
+                return "—"
+
+        cost_rows = [
+            [
+                str(item.get("id") or "(未归属)"),
+                str(item.get("calls") or 0),
+                str(item.get("tokens_in") or 0),
+                str(item.get("tokens_out") or 0),
+                cost_money(item.get("by_currency")),
+                str(item.get("unpriced_calls") or 0),
+            ]
+            for item in result.get("rows", [])
+            if isinstance(item, dict)
+        ]
+        scope_text = str(result.get("period") or (str(result.get("from_day") or "—") + " ~ " + str(result.get("to_day") or "—")))
+        if result.get("source") == "recompute":
+            title = "成本查账 " + scope_text + "（重算 v" + str(result.get("recompute_version") or 0) + " 冻结快照）"
+        else:
+            title = "成本查账 " + scope_text + "（按当前价格估算）"
+        blocks = [
+            table_block(
+                prefix + "-cost-report",
+                title,
+                ["分组", "调用", "输入令牌", "输出令牌", "花费（按币种）", "未计价调用"],
+                cost_rows,
+            )
+        ]
+        top_models = result.get("top_models")
+        if isinstance(top_models, list) and top_models:
+            top_rows = [
+                [
+                    str(item.get("id") or "(未归属)"),
+                    str(item.get("calls") or 0),
+                    str(item.get("tokens_in") or 0),
+                    str(item.get("tokens_out") or 0),
+                    cost_money(item.get("by_currency")),
+                    str(item.get("unpriced_calls") or 0),
+                ]
+                for item in top_models
+                if isinstance(item, dict)
+            ]
+            blocks.append(
+                table_block(
+                    prefix + "-cost-report-models",
+                    "主要模型（按花费从高到低）",
+                    ["模型", "调用", "输入令牌", "输出令牌", "花费（按币种）", "未计价调用"],
+                    top_rows,
+                )
+            )
+        totals = result.get("totals") if isinstance(result.get("totals"), dict) else {}
+        note_parts = [
+            str(result.get("basis") or ""),
+            "合计花费：" + cost_money(totals.get("by_currency")),
+            "未计价占比：" + cost_ratio(),
+            str(result.get("unpriced_note") or ""),
+        ]
+        blocks.append(text_block(prefix + "-cost-report-note", " ".join(part for part in note_parts if part), "normal"))
+        return blocks, []
     if name == "usage_summary":
         buckets = result.get("buckets", [])
         series = [{"label": str(item.get("label") or ""), "value": int(item.get("calls") or 0)} for item in buckets]

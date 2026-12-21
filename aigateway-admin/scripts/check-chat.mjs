@@ -246,6 +246,7 @@ try {
     ["routes_for_model", {}],
     ["list_keys", {}],
     ["usage_summary", { window_hours: 24, group_by: "org" }],
+    ["cost_report", { window_hours: 24, group_by: "org" }],
     ["usage_events", { limit: 5 }],
     ["usage_unpriced", { group_by: "model" }],
     ["list_changes", { limit: 5 }],

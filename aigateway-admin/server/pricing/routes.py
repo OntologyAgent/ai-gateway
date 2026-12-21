@@ -12,6 +12,7 @@ import time
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from server import billing_report
 from server import costing as costing_service
 
 router = APIRouter()
@@ -687,6 +688,53 @@ async def costs_recompute_runs(request: Request, period: str | None = None, limi
     except Exception as exc:  # noqa: BLE001
         return JSONResponse(
             {"error": "cost_recompute_unavailable", "detail": "成本重算记录读取失败：" + type(exc).__name__},
+            status_code=503,
+        )
+    return JSONResponse(result)
+
+
+@router.get("/api/costs/report")
+async def costs_report(
+    request: Request,
+    period: str | None = None,
+    from_day: str | None = None,
+    to_day: str | None = None,
+    window_days: str | None = None,
+    window_hours: str | None = None,
+    group_by: str | None = None,
+    org_id: str | None = None,
+    project_id: str | None = None,
+    model: str | None = None,
+    provider_id: str | None = None,
+    limit: str | None = None,
+) -> JSONResponse:
+    """自然语言查账报表（V1.1 阶段 5 / M12.3）：账期有重算快照用冻结行，否则用量日汇总当前价估算。"""
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    filters: dict[str, Any] = {}
+    for key, value in (("org", org_id), ("project", project_id), ("model", model), ("provider", provider_id)):
+        if value not in (None, ""):
+            filters[key] = value
+    filters.update(main.bindings_module.scope_filters(scope))
+    try:
+        result = billing_report.cost_report(
+            main.ADMIN_DB, main.USAGE_DB, main.REGISTRY_DB,
+            period=period, from_day=from_day, to_day=to_day,
+            window_days=window_days, window_hours=window_hours,
+            group_by=group_by or "org", filters=filters,
+            limit=limit if limit not in (None, "") else billing_report.DEFAULT_LIMIT,
+            offset_minutes=main._usage_offset_minutes(),
+        )
+    except ValueError as exc:
+        return JSONResponse({"error": "invalid_report_params", "detail": str(exc)}, status_code=422)
+    except main.UsageSummaryError as exc:
+        return main._usage_summary_error(exc)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse(
+            {"error": "billing_report_unavailable", "detail": "查账报表读取失败：" + type(exc).__name__},
             status_code=503,
         )
     return JSONResponse(result)

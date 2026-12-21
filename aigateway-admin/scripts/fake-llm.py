@@ -32,12 +32,65 @@ LEAK_GOOD = (
 LEAK_BAD = "<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke>\n<｜｜DSML｜｜ parameter>乱写\n</｜｜DSML｜｜ calls>"
 
 
+def money_text(micros, currency) -> str:
+    symbol = "¥" if currency == "CNY" else "$"
+    try:
+        return symbol + ("%.6f" % (int(micros) / 1_000_000)).rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        return "—"
+
+
+def billing_answer(messages, turn_start) -> str:
+    tool_messages = [item for item in messages[turn_start + 1:] if item.get("role") == "tool"]
+    if not tool_messages:
+        return "没查到查账结果。"
+    try:
+        data = json.loads(str(tool_messages[-1].get("content") or "{}"))
+    except ValueError:
+        return "查账结果解析失败。"
+    if not data.get("ok"):
+        return "查账失败：" + str(data.get("error") or "")
+    totals = data.get("totals") if isinstance(data.get("totals"), dict) else {}
+    by_currency = totals.get("by_currency") if isinstance(totals.get("by_currency"), dict) else {}
+    money_parts = [
+        str(currency) + " " + money_text(micros, str(currency))
+        for currency, micros in sorted(by_currency.items())
+    ]
+    top_models = data.get("top_models") if isinstance(data.get("top_models"), list) else []
+    top_text = ""
+    if top_models and isinstance(top_models[0], dict):
+        first = top_models[0]
+        first_currency = first.get("by_currency") if isinstance(first.get("by_currency"), dict) else {}
+        first_parts = [
+            str(currency) + " " + money_text(micros, str(currency))
+            for currency, micros in sorted(first_currency.items())
+        ]
+        top_text = str(first.get("id") or "(未归属)") + ("（" + "、".join(first_parts) + "）" if first_parts else "")
+    source_text = "重算快照" if data.get("source") == "recompute" else "按当前价格估算"
+    return (
+        "查账结果（" + source_text + "）：调用 " + str(totals.get("calls") or 0) + " 次，"
+        + "花费 " + ("、".join(money_parts) or "无") + "；主要模型：" + (top_text or "无") + "。"
+    )
+
+
+def billing_args(message: str) -> dict:
+    match = re.search(r"查账\s*(\{.*\})", message, re.S)
+    if not match:
+        return {}
+    try:
+        value = json.loads(match.group(1))
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def scenario(message: str) -> str:
     # 「泄漏坏」要排在「泄漏」前面，「泄漏」要排在「密钥」前面：提问是「泄漏一下密钥」时得走泄漏剧本
     for keyword, name in (
         ("泄漏坏", "leak_bad"),
         ("泄漏", "leak"),
         ("空答", "empty"),
+        ("查账", "billing"),
         ("新建接入方", "config_provider"),
         ("表单", "form"),
         ("用量", "usage"),
@@ -164,6 +217,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply_tool(name, args, reasoning="调 " + name + "。")
         if call and has_tool_result:
             return self.reply_text("已调用。", pieces=["已", "调", "用", "。"])
+
+        if mode == "billing":
+            if not has_tool_result:
+                return self.reply_tool("cost_report", billing_args(user_text), reasoning="先查账。")
+            answer = billing_answer(messages, turn_start)
+            return self.reply_text(answer, pieces=[answer])
 
         if mode == "empty":
             # 工具结果给了却回空正文（带思考内容、正文为空）；被催一句之后才给结论

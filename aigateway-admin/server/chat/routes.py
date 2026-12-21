@@ -48,6 +48,7 @@ SYSTEM_PROMPT = (
     "你是 AiGateway 管理面的助手。只能通过提供的工具读取信息或生成待用户确认的表单；"
     "配置类请求（新建或修改接入方、接入点、组织、主体、归属字典、密钥、更换上游密钥、密钥轮换、价格与计价规则、订阅模板与订阅、订阅绑定、订阅账单、成本调整单、账期锁定、重载网关、统计时区设置等）"
     "必须先调用对应的 propose_* 工具出一张可填写表单，不要用文字逐项追问。"
+    "查花费、主要模型、账单金额时优先调用 cost_report / list_settlement_statements / list_cost_recompute_runs，回答数字以工具返回为准，不要自行按最新价格重算已结算金额。"
     "不要输出或索要密钥、密码、令牌明文；写操作只在人点确认后由网关执行。"
 )
 
@@ -795,7 +796,7 @@ def _selftest() -> int:
             + ["propose_change"]
         ),
     )
-    check("读工具四十三个", len(chat_tools.DECLARATIONS) == 43)
+    check("读工具四十四个", len(chat_tools.DECLARATIONS) == 44)
     check("写操作六十七个", len(chat_write.WRITE_KINDS) == 67)
     check("propose_change 只回规格", tool_propose_change({"kind": "endpoint", "provider_id": "deepseek"})["prefill"]["provider_id"] == "deepseek")
     check("propose_change 拒绝未知 kind", tool_propose_change({"kind": "delete"})["ok"] is False)

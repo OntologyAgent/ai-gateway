@@ -1195,6 +1195,48 @@ def tool_list_keys(args: dict) -> dict:
     return {"ok": True, "keys": keys[:50], "total": len(keys)}
 
 
+def tool_cost_report(args: dict) -> dict:
+    """自然语言查账（V1.1 阶段 5 / M12.3）：账期有重算快照用冻结行，否则用量日汇总当前价估算。"""
+    from server import billing_report
+    from server.usage import summary as usage_summary_q
+
+    main = _admin()
+    filters: dict = {}
+    for key in ("org_id", "project_id", "model", "provider_id"):
+        value = args.get(key)
+        if value not in (None, ""):
+            filters[key] = value
+    try:
+        out = billing_report.cost_report(
+            main.ADMIN_DB,
+            main.USAGE_DB,
+            main.REGISTRY_DB,
+            period=args.get("period") or None,
+            from_day=args.get("from_day"),
+            to_day=args.get("to_day"),
+            window_days=args.get("window_days"),
+            window_hours=args.get("window_hours"),
+            group_by=str(args.get("group_by") or "org"),
+            filters=filters,
+            limit=args.get("limit") if args.get("limit") not in (None, "") else billing_report.DEFAULT_LIMIT,
+            offset_minutes=main._usage_offset_minutes(),
+        )
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    except usage_summary_q.UsageSummaryError as exc:
+        messages = {
+            "usage_db_not_configured": "管理面没有接用量库",
+            "usage_summary_not_ready": "用量汇总表未建，请先运行 admin migrate --usage",
+            "usage_summary_rebuild_required": "统计时区已变更，请先重载网关并运行 admin rebuild-usage-daily 重算日汇总",
+            "usage_db_unreadable": "用量库读不了",
+            "invalid_parameters": "查询参数不合法",
+        }
+        return {"ok": False, "error": messages.get(exc.code, exc.detail or exc.code)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "查账失败（%s）" % type(exc).__name__}
+    return {"ok": True, **out}
+
+
 def tool_usage_summary(args: dict) -> dict:
     """按 UTC 日汇总的调用数与令牌，按六维度之一分组（M5.2 日汇总）。"""
     from server.usage import summary as usage_summary_q
@@ -2032,6 +2074,25 @@ READ_TOOLS = [
         },
         "required": [],
         "handler": tool_list_keys,
+    },
+    {
+        "name": "cost_report",
+        "summary": "自然语言查账：按账期（period）或时间段（from_day/to_day/window_days/window_hours）统计调用数、令牌与花费，可按组织 / 项目 / 模型 / 服务商分组，并返回金额最高的主要模型。指定账期且已有成本重算快照时使用冻结快照（与结算单一致）；否则按用量日汇总与当前价格估算（与用量汇总 / 花费榜一致）。金额按币种分别列出，不跨币种相加。",
+        "properties": {
+            "period": {"type": "string", "description": "账期 YYYY-MM；与 from_day/to_day/window_days/window_hours 互斥"},
+            "from_day": {"type": "string", "description": "起始统计日 YYYY-MM-DD（与 to_day 同用）"},
+            "to_day": {"type": "string", "description": "结束统计日 YYYY-MM-DD（含当日）"},
+            "window_days": {"type": "integer", "description": "最近多少个统计日（含今日），默认 1，最多 366"},
+            "window_hours": {"type": "integer", "description": "兼容参数：按小时换算成天数（最多 720 小时）"},
+            "group_by": {"type": "string", "enum": ["org", "project", "model", "provider"], "description": "分组维度，默认 org"},
+            "org_id": {"type": "string", "description": "只查指定组织"},
+            "project_id": {"type": "string", "description": "只查指定项目"},
+            "model": {"type": "string", "description": "只查指定模型"},
+            "provider_id": {"type": "string", "description": "只查指定服务商"},
+            "limit": {"type": "integer", "description": "最多返回几行，默认 10，最多 20"},
+        },
+        "required": [],
+        "handler": tool_cost_report,
     },
     {
         "name": "usage_summary",

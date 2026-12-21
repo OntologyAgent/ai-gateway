@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+### 自然语言查账（M12.3）
+
+- 新增共享只读查账服务 `server/billing_report.py` 与接口 `GET /api/costs/report`（`usage.summary.read`）：支持按账期 `period` 或时间段 `from_day` / `to_day` / `window_days` / `window_hours` 查询；按 `group_by` 取 `org` / `project` / `model` / `provider` 分组，支持 `org_id` / `project_id` / `model` / `provider_id` 过滤，`limit` 1–20；返回 `rows`、金额最高的 `top_models`（前 5）、`totals`、未计价占比与说明、各币种分别累计的 `by_currency`（不跨币种相加）；接口对非受限账号叠加组织 / 项目数据范围过滤。
+- 口径统一：指定账期且存在成本重算快照时直接读取最新 `cost_recompute_runs` 冻结行，与成本重算记录及结算单 API 明细同口径（`source=recompute`）；账期尚无重算快照或按时间段查询时读取 `usage_daily` 并用统一 `PriceLookup` 当前价与 `estimate_cost_micros` 估算，调用数 / 令牌与用量汇总同表、估算与花费榜同函数（`source=usage_daily_estimate`，响应标注 `estimated` 与 `basis` 提示仅参考、已结算以快照与结算单为准）。
+- 对话：新增只读工具 `cost_report`（权限 `usage.summary.read`，读工具 43→44），模型侧描述说明账期优先冻结快照与主要模型用途；A2UI 输出主表（分组 / 调用 / 输入输出令牌 / 按币种花费 / 未计价调用）、主要模型表与口径说明文本；系统提示词引导查花费与账单金额优先调用 `cost_report` / `list_settlement_statements` / `list_cost_recompute_runs`，以工具数字为准。
+- 测试：新增 `tests/backend/test_billing_report.py`（重算来源与重算记录 / 结算单一致、过滤与主要模型、估算来源与用量汇总 / 花费榜一致、无重算账期降级、参数校验、路由权限与工具 / A2UI）；`fake-llm.py` 新增「查账」剧本；新增浏览器回归 `scripts/check-billing-query.mjs`（加入 `run-checks.sh` 默认清单 46 支），真实对话调用 `cost_report` 并断言面板与回答数字等于报表接口、重算记录与结算单合计；`check-chat` / `check-permissions` 补工具断言。
+- 设计口径见 `design/ai-gateway-管理面自然语言查账设计.md`。
+
 ### 组织结算单与用量 / 成本导出（M5.6 / M5.7）
 
 - 管理库升到 v10：新增 `settlement_statements`（不可变结算单快照：账期、组织、递增版本、来源重算 / 分摊快照、快照 JSON、SHA-256 与操作留痕）、`export_runs`（导出留痕：类型、格式、范围、行数、是否截断、字节数、SHA-256、HMAC 签名与操作人）与 `export_signing_keys`（每库惰性生成的 HMAC 密钥，仅存库内）；迁移自动执行且幂等。

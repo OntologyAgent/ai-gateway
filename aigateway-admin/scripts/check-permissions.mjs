@@ -604,6 +604,7 @@ try {
   assert(!opsTools.includes("propose_subscription_create") && !opsTools.includes("propose_subscription_cost_record") && !opsTools.includes("propose_cost_adjustment_create") && !opsTools.includes("propose_cost_period_lock"), "运维无订阅与账单调整写表单");
   assert(opsTools.includes("list_cost_recompute_runs") && !opsTools.includes("propose_cost_recompute_run"), "运维可读成本重算历史但无重算写表单");
   assert(opsTools.includes("list_settlement_statements") && opsTools.includes("list_export_runs") && !opsTools.includes("propose_settlement_generate"), "运维可读结算单与导出留痕但无结算单生成表单");
+  assert(opsTools.includes("cost_report"), "运维具备自然语言查账工具");
   assert(opsTools.includes("list_change_proposals") && opsTools.includes("propose_tracking_proposal_ignore") && opsTools.includes("propose_tracking_proposal_reject"), "运维具备跟踪提案读与忽略/驳回表单（按类型判权）");
   assert(!opsTools.includes("list_auth_events") && !opsTools.includes("list_accounts") && !opsTools.includes("list_permission_matrix"), "运维看不到完整账号审计与账号工具");
   assert(opsTools.includes("propose_provider_upsert") && opsTools.includes("propose_endpoint_upsert") && opsTools.includes("propose_change"), "运维有配置类写表单");
@@ -627,6 +628,7 @@ try {
   assert(["propose_subscription_create", "propose_subscription_cost_record", "propose_cost_adjustment_create", "propose_cost_period_lock"].every((name) => costTools.includes(name)), "成本管理员具备订阅与账单调整写表单");
   assert(costTools.includes("list_cost_recompute_runs") && costTools.includes("propose_cost_recompute_run"), "成本管理员具备账期成本重算读写工具");
   assert(costTools.includes("list_settlement_statements") && costTools.includes("list_export_runs") && costTools.includes("propose_settlement_generate"), "成本管理员具备组织结算单与导出留痕读写工具");
+  assert(costTools.includes("cost_report"), "成本管理员具备自然语言查账工具");
   assert(!costTools.includes("propose_subscription_binding_upsert") && !costTools.includes("propose_subscription_binding_remove"), "成本管理员无订阅绑定写表单");
   assert(costTools.includes("list_change_proposals") && costTools.includes("propose_tracking_proposal_ignore") && costTools.includes("propose_tracking_proposal_reject"), "成本管理员具备跟踪提案读与忽略/驳回表单（按类型判权）");
   assert(!costTools.includes("list_auth_events") && !costTools.includes("list_accounts") && !costTools.includes("list_permission_matrix"), "成本管理员看不到完整账号审计与账号工具");
@@ -649,6 +651,7 @@ try {
   assert(["propose_subscription_create", "propose_subscription_binding_upsert", "propose_subscription_binding_remove", "propose_subscription_cost_record", "propose_cost_adjustment_create", "propose_cost_period_lock", "propose_cost_recompute_run"].every((name) => !viewerTools.includes(name)), "内部只读无订阅与成本分摊写表单");
   assert(viewerTools.includes("list_cost_recompute_runs"), "内部只读可读成本重算历史");
   assert(viewerTools.includes("list_settlement_statements") && viewerTools.includes("list_export_runs") && !viewerTools.includes("propose_settlement_generate"), "内部只读可读结算单与导出留痕但无生成表单");
+  assert(viewerTools.includes("cost_report"), "内部只读具备自然语言查账工具");
   assert(viewerTools.includes("list_change_proposals") && !viewerTools.includes("propose_tracking_proposal_ignore") && !viewerTools.includes("propose_tracking_proposal_reject"), "内部只读可读跟踪提案但无忽略/驳回表单");
 
   // ── 5. 角色修改、会话撤销与审计 ───────────────────────

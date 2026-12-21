@@ -15,6 +15,7 @@ mod chat;
 mod circuit;
 mod config;
 mod convert_common;
+mod cors;
 mod edge;
 mod forward;
 mod governance;
@@ -284,6 +285,10 @@ pub async fn serve(
         .route("/v1/chat/completions", post(chat::handle_chat_completions))
         .route("/v1/responses", post(responses::handle_responses))
         .layer(edge::router_body_limit(&state.cfg.edge))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            cors::cors_middleware,
+        ))
         .with_state(state);
 
     axum::serve(

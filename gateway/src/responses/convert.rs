@@ -15,7 +15,7 @@
 //!   没有可用工具时 `auto` 不发、`required` 与指定函数 400）；
 //! - `temperature` / `top_p` 原样转发（越界只记诊断，不拒绝、不裁剪）；
 //! - `max_output_tokens` → `max_tokens`，缺失填既有配置默认值（不新增环境变量）；
-//! - `reasoning` **不**映射成 `thinking`（会吞掉 `temperature` / `top_p` 改采样语义）；
+//! - `reasoning.effort` → `thinking` + `output_config`（`none` 关闭；别名归一化；认不出记诊断后忽略）；
 //! - 空串 / 纯空白的文本块丢弃并记诊断；一条消息因此没有内容块就整条丢弃；
 //!   一条可发消息都不剩 → 400。
 //!
@@ -31,8 +31,8 @@ use axum::http::HeaderMap;
 use serde_json::{json, Map, Value};
 
 use crate::convert_common::{
-    check_sampling_ranges, complete_input_schema, content_block, parse_tool_input, push_message,
-    push_text_block, text_blocks_from_parts,
+    check_sampling_ranges, complete_input_schema, content_block, normalize_reasoning_effort,
+    parse_tool_input, push_message, push_text_block, reasoning_controls, text_blocks_from_parts,
 };
 use crate::secret::SecretString;
 use crate::wire::anthropic::{
@@ -128,6 +128,7 @@ pub fn to_upstream_request(
         ToolPlan::Suppress => (None, None, false),
     };
     check_sampling_ranges(request.temperature, request.top_p, &mut diagnostics);
+    let (thinking, output_config) = convert_reasoning(request, &mut diagnostics);
 
     let upstream = MessagesRequest {
         model,
@@ -141,6 +142,8 @@ pub fn to_upstream_request(
         stream: request.stream,
         tools,
         tool_choice,
+        thinking,
+        output_config,
         unknown: Map::new(),
     };
     let mut body = serde_json::to_value(upstream).expect("MessagesRequest 一定序列化成 JSON");
@@ -149,6 +152,52 @@ pub fn to_upstream_request(
         body["tool_choice"] = json!({"type": "none"});
     }
     Ok(UpstreamRequest { body, diagnostics })
+}
+
+// ─── 思考控制 ────────────────────────────────────────────────────────────────
+
+/// Responses 的 `reasoning.effort` → Anthropic 兼容的 `thinking` + `output_config`。
+///
+/// `none` 关闭思考；合法档位/别名开启并映射；形状不对或认不出的档位记诊断后忽略
+///（不拒绝、不回显原值）。
+fn convert_reasoning(
+    request: &ResponsesRequest,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (
+    Option<crate::wire::anthropic::ThinkingSetting>,
+    Option<crate::wire::anthropic::OutputConfig>,
+) {
+    let Some(reasoning) = &request.reasoning else {
+        return (None, None);
+    };
+    let raw = reasoning
+        .as_object()
+        .and_then(|object| object.get("effort"))
+        .and_then(Value::as_str);
+    match raw {
+        Some(effort) if effort.eq_ignore_ascii_case("none") => {
+            reasoning_controls(Some(false), None)
+        }
+        Some(effort) => match normalize_reasoning_effort(effort) {
+            Some(level) => reasoning_controls(Some(true), Some(level)),
+            None => {
+                diagnostics.push(Diagnostic::new(
+                    crate::wire::diagnostics::DIAG_REASONING_CONFIG_IGNORED,
+                    "reasoning",
+                    DiagnosticLevel::Warn,
+                ));
+                (None, None)
+            }
+        },
+        None => {
+            diagnostics.push(Diagnostic::new(
+                crate::wire::diagnostics::DIAG_REASONING_CONFIG_IGNORED,
+                "reasoning",
+                DiagnosticLevel::Warn,
+            ));
+            (None, None)
+        }
+    }
 }
 
 /// 出站最小头集合：**只有四个头**，直接复用 chat 入口的那一份（不复制）。
@@ -1315,18 +1364,43 @@ mod tests {
         assert_eq!(result.body["stream"], json!(true));
     }
 
-    /// `reasoning` **不**映射成 Anthropic `thinking`（会改采样语义）。
+    /// `reasoning.effort` 映射成 Anthropic 兼容的 `thinking` + `output_config`。
     #[test]
-    fn reasoning_is_not_mapped_to_thinking() {
+    fn reasoning_effort_maps_to_thinking_and_output_config() {
         let result = convert(json!({
             "model": "m",
             "input": "hi",
-            "reasoning": {"effort": "high"},
+            "reasoning": {"effort": "medium"},
             "temperature": 0.5
         }))
         .unwrap();
-        assert!(result.body.get("thinking").is_none());
+        assert_eq!(result.body["thinking"], json!({"type": "enabled"}));
+        assert_eq!(result.body["output_config"], json!({"effort": "high"}));
         assert_eq!(result.body["temperature"], json!(0.5));
+        assert!(result.diagnostics.is_empty());
+    }
+
+    /// `reasoning.effort: "none"` 关闭思考；认不出的档位记诊断后忽略。
+    #[test]
+    fn reasoning_none_disables_and_unknown_effort_is_diagnosed() {
+        let off = convert(json!({
+            "model": "m",
+            "input": "hi",
+            "reasoning": {"effort": "none"}
+        }))
+        .unwrap();
+        assert_eq!(off.body["thinking"], json!({"type": "disabled"}));
+        assert!(off.body.get("output_config").is_none());
+
+        let unknown = convert(json!({
+            "model": "m",
+            "input": "hi",
+            "reasoning": {"effort": "turbo"}
+        }))
+        .unwrap();
+        assert!(unknown.body.get("thinking").is_none());
+        assert!(unknown.body.get("output_config").is_none());
+        assert!(codes(&unknown).contains(&"reasoning_config_ignored"));
     }
 
     /// 请求体里只有 Anthropic Messages 的字段。
@@ -1353,6 +1427,8 @@ mod tests {
                     "stop_sequences",
                     "stream",
                     "tools",
+                    "thinking",
+                    "output_config",
                     "tool_choice"
                 ]
                 .contains(&key.as_str()),

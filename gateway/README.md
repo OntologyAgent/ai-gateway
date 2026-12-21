@@ -32,6 +32,7 @@
 - 原生面整条链路直通：请求体与响应体（含 SSE）原样转发
 - 转换面把 Chat / Responses 双向映射到 Anthropic Messages
 - 支持工具调用双向映射、`stop` → `stop_sequences`
+- 思考控制转换：Chat `thinking.type` + `reasoning_effort`、Responses `reasoning.effort` → Anthropic 兼容 `thinking` + `output_config.effort`（别名归一化；`none` / `disabled` 关闭；认不出记 `reasoning_config_ignored`）
 - Chat 入口缺省补 `max_tokens` —— 默认 4096（`GATEWAY_CHAT_DEFAULT_MAX_TOKENS`）
 - 剥离模型名末尾的 `[1m]` 客户端标记
 - 内容安全拒答映射为 `content_filter` / `incomplete`
@@ -107,6 +108,7 @@
 | `GATEWAY_CIRCUIT_HALF_OPEN_SUCCESSES` | 2 | 半开转正常所需成功次数 |
 | `GATEWAY_CIRCUIT_HALF_OPEN_PERMITS` | 1 | 半开探测名额 |
 | `GATEWAY_CHAT_DEFAULT_MAX_TOKENS` | 4096 | Chat 入口缺省输出上限 |
+| `GATEWAY_CORS_ORIGINS` | 不设 | 浏览器直连 CORS 来源白名单（逗号分隔的 `scheme://host[:port]`）；不设即关闭。管理面 Playground 需把管理面来源（如 `http://127.0.0.1:8788`）列进来 |
 
 凭证只走环境变量，不要写进文件或仓库。
 

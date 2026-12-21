@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import unittest
@@ -331,12 +332,52 @@ class IdentityAndUsageRoutesTests(ReadRoutesTestBase):
         self.assertEqual(dated.status_code, 200, dated.text)
         self.assertEqual(dated.json()["total"], 1)
 
+        found = await self.client.get("/api/usage/events/by-request/req-1")
+        self.assertEqual(found.status_code, 200, found.text)
+        found_body = found.json()
+        self.assertIn("sampled_at", found_body)
+        self.assertEqual(found_body["event"]["request_id"], "req-1")
+        self.assertEqual(found_body["event"]["status_code"], 200)
+        self.assertEqual(found_body["event"]["tokens_out"], 50)
+        missing = await self.client.get("/api/usage/events/by-request/req-missing")
+        self.assertEqual(missing.status_code, 200, missing.text)
+        self.assertIsNone(missing.json()["event"])
+        bad_id = await self.client.get("/api/usage/events/by-request/req!bad")
+        self.assertEqual(bad_id.status_code, 422)
+        self.assertEqual(bad_id.json()["error"], "invalid_request_id")
+
         with mock.patch.object(main, "USAGE_DB", ""):
             unavailable = await self.client.get("/api/usage/summary?window_days=1")
             self.assertEqual(unavailable.status_code, 503)
             events_unavailable = await self.client.get("/api/usage/events")
             self.assertEqual(events_unavailable.status_code, 503)
             self.assertEqual(events_unavailable.json()["error"], "usage_db_not_configured")
+            by_request_unavailable = await self.client.get("/api/usage/events/by-request/req-1")
+            self.assertEqual(by_request_unavailable.status_code, 503)
+            self.assertEqual(by_request_unavailable.json()["error"], "usage_db_not_configured")
+
+
+class UsageEventByRequestScopeTests(ReadRoutesTestBase):
+    async def test_by_request_respects_data_scope(self):
+        scoped = {
+            "unrestricted": False,
+            "org_ids": ["org-a"],
+            "projects": None,
+            "role": "org_member",
+        }
+        with mock.patch.object(main.bindings_module, "scope_for_ctx", return_value=scoped):
+            own = await self.client.get("/api/usage/events/by-request/req-1")
+            self.assertEqual(own.status_code, 200, own.text)
+            self.assertEqual(own.json()["event"]["request_id"], "req-1")
+            other = await self.client.get("/api/usage/events/by-request/req-2")
+            self.assertEqual(other.status_code, 200, other.text)
+            self.assertIsNone(other.json()["event"], "范围外的组织事件不可见")
+
+        invalid_scope = {"unrestricted": False, "invalid": True, "org_ids": []}
+        with mock.patch.object(main.bindings_module, "scope_for_ctx", return_value=invalid_scope):
+            none = await self.client.get("/api/usage/events/by-request/req-1")
+            self.assertEqual(none.status_code, 200, none.text)
+            self.assertIsNone(none.json()["event"])
 
 
 class PricingRoutesTests(ReadRoutesTestBase):
@@ -506,6 +547,15 @@ class SystemAndInventoryRoutesTests(ReadRoutesTestBase):
         providers = await self.client.get("/api/providers")
         self.assertEqual(providers.status_code, 200, providers.text)
         self.assertEqual(providers.json()["providers"][0]["id"], "deepseek")
+        playground_models = await self.client.get("/api/playground/models")
+        self.assertEqual(playground_models.status_code, 200, playground_models.text)
+        models = playground_models.json()["models"]
+        self.assertEqual(len(models), 1)
+        self.assertEqual(models[0]["model_name"], "deepseek-v4")
+        self.assertEqual(models[0]["native_formats"], ["openai_chat"])
+        self.assertEqual(models[0]["effort_levels"], ["low", "high"])
+        self.assertEqual(models[0]["effort_default"], "high")
+        self.assertEqual(models[0]["max_output_tokens"], 8192)
         probe_bad = await self.client.post("/api/endpoints/BAD%20ID/probe")
         self.assertEqual(probe_bad.status_code, 422)
 
@@ -539,3 +589,91 @@ class SystemAndInventoryRoutesTests(ReadRoutesTestBase):
             missing_preset = await self.client.post("/api/provider-models", json={})
             self.assertEqual(missing_preset.status_code, 400)
             self.assertEqual(missing_preset.json()["error"], "preset_required")
+
+    async def test_playground_preflight_route_and_quotas(self):
+        secret_hash = hashlib.sha256(b"sk-playground-secret").hexdigest()
+        conn = sqlite3.connect(self.keys)
+        conn.execute("UPDATE virtual_keys SET key_hash = ? WHERE id = 'k1'", (secret_hash,))
+        conn.commit()
+        conn.close()
+        conn = sqlite3.connect(self.registry)
+        conn.execute(
+            "CREATE TABLE quota_policies (scope_kind TEXT, scope_id TEXT, period TEXT, "
+            "max_amount_micros INTEGER, max_tokens INTEGER, max_requests INTEGER, rpm INTEGER, "
+            "tpm INTEGER, concurrency INTEGER, limit_mode TEXT, overage_action TEXT, reason TEXT, "
+            "updated_by TEXT, updated_at TEXT, PRIMARY KEY (scope_kind, scope_id))"
+        )
+        conn.execute(
+            "INSERT INTO quota_policies VALUES ('key','k1','month',NULL,1000,10,NULL,NULL,NULL,'hard','reject','','','')"
+        )
+        conn.execute(
+            "INSERT INTO quota_policies VALUES ('org','org-a','month',NULL,NULL,50,NULL,NULL,NULL,'hard','reject','','','')"
+        )
+        conn.execute(
+            "INSERT INTO quota_policies VALUES ('key','k2','month',NULL,NULL,1,NULL,NULL,NULL,'hard','reject','','','')"
+        )
+        conn.commit()
+        conn.close()
+
+        captured = []
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured.append((str(request.url), json.loads(request.content.decode())))
+            return httpx.Response(
+                200,
+                json={
+                    "model": "deepseek-v4",
+                    "entry_format": "openai_chat",
+                    "selected_endpoint_id": "e1",
+                    "reason": "highest_priority",
+                    "visible": True,
+                    "candidates": [{"endpoint_id": "e1", "selected": True}],
+                },
+            )
+
+        def fake_client(timeout=10.0):
+            return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+        with mock.patch.object(main, "_gateway_client", side_effect=fake_client):
+            bad_hash = await self.client.post(
+                "/api/playground/preflight",
+                json={"key_hash": "not-a-hash", "model": "deepseek-v4"},
+            )
+            self.assertEqual(bad_hash.status_code, 422)
+            bad_model = await self.client.post("/api/playground/preflight", json={"model": " "})
+            self.assertEqual(bad_model.status_code, 422)
+            ok = await self.client.post(
+                "/api/playground/preflight",
+                json={"key_hash": secret_hash, "model": "deepseek-v4", "entry_format": "openai_chat"},
+            )
+            self.assertEqual(ok.status_code, 200, ok.text)
+            data = ok.json()
+            self.assertTrue(data["key"]["matched"])
+            self.assertEqual(data["key"]["id"], "k1")
+            self.assertEqual(data["route"]["selected_endpoint_id"], "e1")
+            self.assertIsNone(data["route_error"])
+            scopes = {(item["scope_kind"], item["scope_id"]) for item in data["quotas"]}
+            self.assertEqual(scopes, {("key", "k1"), ("org", "org-a")})
+            key_quota = next(item for item in data["quotas"] if item["scope_kind"] == "key")
+            self.assertEqual(key_quota["remaining"]["requests"], 7)
+            self.assertEqual(captured[0][0], "http://127.0.0.1:18080/admin/route-preview")
+            self.assertEqual(captured[0][1]["org_id"], "org-a")
+            self.assertEqual(captured[0][1]["model"], "deepseek-v4")
+            self.assertEqual(captured[0][1]["entry_format"], "openai_chat")
+
+            unknown = await self.client.post(
+                "/api/playground/preflight",
+                json={"key_hash": "0" * 64, "model": "deepseek-v4"},
+            )
+            self.assertEqual(unknown.status_code, 200, unknown.text)
+            self.assertFalse(unknown.json()["key"]["matched"])
+            self.assertEqual(unknown.json()["quotas"], [])
+            self.assertNotIn("org_id", captured[1][1])
+
+        with mock.patch.object(main, "GATEWAY_ADMIN_TOKEN", ""):
+            no_token = await self.client.post(
+                "/api/playground/preflight",
+                json={"key_hash": secret_hash, "model": "deepseek-v4"},
+            )
+            self.assertEqual(no_token.status_code, 200, no_token.text)
+            self.assertIsNone(no_token.json()["route"])
+            self.assertEqual(no_token.json()["route_error"], "admin_token_not_configured")

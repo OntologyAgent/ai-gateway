@@ -95,8 +95,8 @@ pub const DIAG_TOOL_CHOICE_UNSUPPORTED: &str = "tool_choice_unsupported";
 pub const DIAG_TOOL_CHOICE_REQUIRES_TOOLS: &str = "tool_choice_requires_tools";
 
 // —— 忽略并记诊断 ——
-/// `reasoning` 请求侧配置：映射成 `thinking` 会改采样语义，不做。
-pub const DIAG_REASONING_CONFIG_IGNORED: &str = "reasoning_config_ignored";
+/// `reasoning` 请求侧配置无法识别时忽略并记诊断（与 chat 入口共用）。
+pub use crate::wire::diagnostics::DIAG_REASONING_CONFIG_IGNORED;
 /// `parallel_tool_calls` 被丢弃。
 pub const DIAG_PARALLEL_TOOL_CALLS_DROPPED: &str = "parallel_tool_calls_dropped";
 /// `metadata` 被丢弃。

@@ -36,6 +36,7 @@ import { Changes } from "@/pages/Changes";
 import { Pending } from "@/pages/Pending";
 import { System } from "@/pages/System";
 import { UsageEvents } from "@/pages/UsageEvents";
+import { Playground } from "@/pages/Playground";
 import { Overview } from "@/pages/Overview";
 import { Health } from "@/pages/Health";
 import { getSession, type Session } from "@/lib/auth";
@@ -99,6 +100,7 @@ export default function App() {
         <Route path="governance" element={<RequireAction action="config.read"><Governance /></RequireAction>} />
         <Route path="alerts" element={<RequireAction action="config.read"><Alerts /></RequireAction>} />
         <Route path="denied-requests" element={<RequireAction action="audit.read"><DeniedRequests /></RequireAction>} />
+        <Route path="playground" element={<RequireAction action="key.read"><Playground /></RequireAction>} />
         <Route path="keys" element={<RequireAction action="key.read"><Keys /></RequireAction>} />
         <Route path="keys/:id" element={<RequireAction action="key.read"><KeyDetail /></RequireAction>} />
         <Route path="health" element={<RequireAction action="system.read"><Health /></RequireAction>} />

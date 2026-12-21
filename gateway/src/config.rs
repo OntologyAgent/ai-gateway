@@ -47,6 +47,8 @@ pub enum ConfigError {
     InvalidNumber(&'static str),
     /// 枚举类配置写了不支持的值。只报变量名与支持的值，不回显输入。
     InvalidChoice(&'static str),
+    /// 浏览器来源白名单里有非法来源（只报变量名，不回显值）。
+    InvalidOrigin(&'static str),
 }
 
 impl fmt::Display for ConfigError {
@@ -74,6 +76,10 @@ impl fmt::Display for ConfigError {
                 "{var} must be a non-negative integer (timeouts must be greater than 0)"
             ),
             Self::InvalidChoice(var) => write!(f, "{var} must be one of: sqlite, redis"),
+            Self::InvalidOrigin(var) => write!(
+                f,
+                "{var} must be a comma-separated list of http(s) origins (scheme://host[:port])"
+            ),
         }
     }
 }
@@ -177,6 +183,8 @@ pub struct Config {
     pub admin_token: Option<SecretString>,
     /// OpenAI Chat Completions 入口的配置。
     pub chat: ChatEntryConfig,
+    /// 浏览器直连网关的来源白名单（`GATEWAY_CORS_ORIGINS`）。空 = 不启用 CORS。
+    pub cors_origins: Vec<String>,
 }
 
 /// 主题1：身份存储配置，按存储类型分。将来加存储只加变体，语义层与入口都不动。
@@ -288,6 +296,13 @@ pub const ENV_ITEMS: &[EnvItem] = &[
     EnvItem {
         name: "GATEWAY_CIRCUIT_OPEN_COOLDOWN_MS",
         description: "熔断：打开后多久进入半开（毫秒）",
+        required: false,
+        secret: false,
+    },
+    EnvItem {
+        name: "GATEWAY_CORS_ORIGINS",
+        description:
+            "允许浏览器直连网关的来源白名单（逗号分隔的 scheme://host[:port]）；不设则关闭 CORS",
         required: false,
         secret: false,
     },
@@ -491,6 +506,7 @@ impl Config {
             registry_path: read_registry_path(get)?,
             admin_token,
             chat: read_chat_config(get)?,
+            cors_origins: read_cors_origins(get)?,
         })
     }
 }
@@ -688,6 +704,41 @@ fn read_admin_token(get: Lookup<'_>) -> Result<Option<SecretString>, ConfigError
         Err(env::VarError::NotPresent) => Ok(None),
         Err(env::VarError::NotUnicode(_)) => Err(ConfigError::Empty(KEY)),
     }
+}
+
+/// 浏览器来源白名单（`GATEWAY_CORS_ORIGINS`）：逗号分隔，空值表示不启用。
+/// 每项必须是 http(s) 的 origin（没有路径、查询、片段与用户信息）；规范化后去重。
+fn read_cors_origins(get: Lookup<'_>) -> Result<Vec<String>, ConfigError> {
+    const KEY: &str = "GATEWAY_CORS_ORIGINS";
+    let Some(raw) = read_optional(get, KEY, ConfigError::InvalidOrigin)? else {
+        return Ok(Vec::new());
+    };
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut origins = Vec::new();
+    for item in raw.split(',') {
+        let item = item.trim();
+        if item.is_empty() {
+            return Err(ConfigError::InvalidOrigin(KEY));
+        }
+        let parsed = Url::parse(item).map_err(|_| ConfigError::InvalidOrigin(KEY))?;
+        if !matches!(parsed.scheme(), "http" | "https")
+            || parsed.host_str().is_none()
+            || !matches!(parsed.path(), "" | "/")
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+        {
+            return Err(ConfigError::InvalidOrigin(KEY));
+        }
+        let origin = parsed.origin().ascii_serialization();
+        if !origins.contains(&origin) {
+            origins.push(origin);
+        }
+    }
+    Ok(origins)
 }
 
 /// 密钥变量：缺失 → `Missing`；空或非 Unicode → `Empty`。密钥**不** trim，允许任意非空字节。
@@ -1234,6 +1285,49 @@ mod tests {
         let dbg = format!("{c:?}");
         assert!(dbg.contains("sqlite"), "{dbg}");
         assert!(!dbg.contains("/secret-dir/keys.db"), "{dbg}");
+    }
+    // ─── Playground：CORS 来源白名单 ───
+
+    #[test]
+    fn cors_origins_default_off_when_unset_or_blank() {
+        assert!(cfg(VALID).unwrap().cors_origins.is_empty());
+        let blank = cfg(&with_valid(&[("GATEWAY_CORS_ORIGINS", "  ")])).unwrap();
+        assert!(blank.cors_origins.is_empty());
+    }
+
+    #[test]
+    fn cors_origins_parses_normalized_deduped_list() {
+        let c = cfg(&with_valid(&[(
+            "GATEWAY_CORS_ORIGINS",
+            " http://127.0.0.1:8788/ , https://admin.example.com ,http://127.0.0.1:8788 ",
+        )]))
+        .unwrap();
+        assert_eq!(
+            c.cors_origins,
+            vec!["http://127.0.0.1:8788", "https://admin.example.com"]
+        );
+    }
+
+    #[test]
+    fn cors_origins_rejects_bad_origins_by_name_only() {
+        for bad in [
+            "not-a-url",
+            "ftp://example.com",
+            "http://example.com/path",
+            "http://example.com?q=1",
+            "http://user:pass@example.com",
+            "http://example.com,",
+        ] {
+            let err = cfg(&with_valid(&[("GATEWAY_CORS_ORIGINS", bad)])).unwrap_err();
+            assert_eq!(
+                err,
+                ConfigError::InvalidOrigin("GATEWAY_CORS_ORIGINS"),
+                "{bad}"
+            );
+            let msg = err.to_string();
+            assert!(msg.contains("GATEWAY_CORS_ORIGINS"), "{msg}");
+            assert!(!msg.contains(bad), "{msg}");
+        }
     }
 }
 

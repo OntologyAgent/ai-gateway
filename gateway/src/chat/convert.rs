@@ -29,17 +29,17 @@ use serde_json::{json, Map, Value};
 
 use super::types::{ChatContent, ChatMessage, ChatRequest, StopSequences, ToolChoice};
 use crate::convert_common::{
-    check_sampling_ranges, complete_input_schema, content_block, parse_tool_input, push_message,
-    push_text_block, text_blocks_from_parts,
+    check_sampling_ranges, complete_input_schema, content_block, normalize_reasoning_effort,
+    parse_tool_input, push_message, push_text_block, reasoning_controls, text_blocks_from_parts,
 };
 use crate::wire::diagnostics::{
     Diagnostic, DiagnosticLevel, DIAG_BLANK_STOP_DROPPED, DIAG_MAX_TOKENS_ALIAS,
     DIAG_MESSAGE_NAME_DROPPED, DIAG_MESSAGE_TOOL_CALL_ID_DROPPED, DIAG_MODEL_SUFFIX_STRIPPED,
-    DIAG_NO_CONVERSATION, DIAG_ROLE_UNSUPPORTED, DIAG_STREAM_OPTIONS_NOT_FORWARDED,
-    DIAG_SYSTEM_MERGED, DIAG_TOOL_ARGUMENTS_INVALID, DIAG_TOOL_CALL_ID_MISSING,
-    DIAG_TOOL_CHOICE_NONE_KEPT, DIAG_TOOL_CHOICE_NONE_SUPPRESSED, DIAG_TOOL_CHOICE_REQUIRES_TOOLS,
-    DIAG_TOOL_CHOICE_UNSUPPORTED, DIAG_TOOL_CHOICE_WITHOUT_TOOLS, DIAG_TOOL_STRICT_DROPPED,
-    DIAG_USER_DROPPED,
+    DIAG_NO_CONVERSATION, DIAG_REASONING_CONFIG_IGNORED, DIAG_ROLE_UNSUPPORTED,
+    DIAG_STREAM_OPTIONS_NOT_FORWARDED, DIAG_SYSTEM_MERGED, DIAG_TOOL_ARGUMENTS_INVALID,
+    DIAG_TOOL_CALL_ID_MISSING, DIAG_TOOL_CHOICE_NONE_KEPT, DIAG_TOOL_CHOICE_NONE_SUPPRESSED,
+    DIAG_TOOL_CHOICE_REQUIRES_TOOLS, DIAG_TOOL_CHOICE_UNSUPPORTED, DIAG_TOOL_CHOICE_WITHOUT_TOOLS,
+    DIAG_TOOL_STRICT_DROPPED, DIAG_USER_DROPPED,
 };
 use crate::wire::error::GatewayError;
 
@@ -115,6 +115,7 @@ pub fn to_upstream_request(
     };
     let stop_sequences = convert_stop(request, &mut diagnostics);
     check_sampling_ranges(request.temperature, request.top_p, &mut diagnostics);
+    let (thinking, output_config) = convert_reasoning(request, &mut diagnostics);
 
     // user 只做归属，不进上游；stream_options 由响应侧消费，也不进上游请求体。
     if request.user.is_some() {
@@ -143,6 +144,8 @@ pub fn to_upstream_request(
         stream: request.stream,
         tools,
         tool_choice,
+        thinking,
+        output_config,
         unknown: Map::new(),
     };
     let mut body = serde_json::to_value(upstream).expect("MessagesRequest 一定序列化成 JSON");
@@ -151,6 +154,58 @@ pub fn to_upstream_request(
         body["tool_choice"] = json!({"type": "none"});
     }
     Ok(UpstreamRequest { body, diagnostics })
+}
+
+// ─── 思考控制 ────────────────────────────────────────────────────────────────
+
+/// OpenAI Chat 形态的思考开关与强度 → Anthropic 兼容的 `thinking` + `output_config`。
+///
+/// 认不出的开关/强度记 `reasoning_config_ignored` 诊断（不回显原值）。
+fn convert_reasoning(
+    request: &ChatRequest,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> (
+    Option<crate::wire::anthropic::ThinkingSetting>,
+    Option<crate::wire::anthropic::OutputConfig>,
+) {
+    let mut enabled = None;
+    if let Some(thinking) = &request.thinking {
+        match thinking
+            .as_object()
+            .and_then(|object| object.get("type"))
+            .and_then(Value::as_str)
+        {
+            Some("enabled") => enabled = Some(true),
+            Some("disabled") => enabled = Some(false),
+            _ => diagnostics.push(Diagnostic::new(
+                DIAG_REASONING_CONFIG_IGNORED,
+                "thinking",
+                DiagnosticLevel::Warn,
+            )),
+        }
+    }
+    let mut effort = None;
+    if let Some(value) = &request.reasoning_effort {
+        match value.as_str() {
+            Some(raw) if raw.eq_ignore_ascii_case("none") => {
+                enabled = Some(false);
+            }
+            Some(raw) => match normalize_reasoning_effort(raw) {
+                Some(level) => effort = Some(level),
+                None => diagnostics.push(Diagnostic::new(
+                    DIAG_REASONING_CONFIG_IGNORED,
+                    "reasoning_effort",
+                    DiagnosticLevel::Warn,
+                )),
+            },
+            None => diagnostics.push(Diagnostic::new(
+                DIAG_REASONING_CONFIG_IGNORED,
+                "reasoning_effort",
+                DiagnosticLevel::Warn,
+            )),
+        }
+    }
+    reasoning_controls(enabled, effort)
 }
 
 // ─── max_tokens ──────────────────────────────────────────────────────────────
@@ -1313,5 +1368,64 @@ mod tests {
             );
         }
         assert_eq!(result.body["stream"], true);
+    }
+
+    /// Chat 的 `thinking` 与 `reasoning_effort` 映射成 Anthropic 兼容的
+    /// `thinking` + `output_config`；认不出的值记诊断后忽略。
+    #[test]
+    fn thinking_and_reasoning_effort_map_to_upstream_controls() {
+        let result = convert(json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": "hi"}],
+            "thinking": {"type": "enabled"},
+            "reasoning_effort": "max"
+        }))
+        .unwrap();
+        assert_eq!(result.body["thinking"], json!({"type": "enabled"}));
+        assert_eq!(result.body["output_config"], json!({"effort": "max"}));
+        assert!(result.diagnostics.is_empty());
+
+        let off = convert(json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": "hi"}],
+            "thinking": {"type": "disabled"},
+            "reasoning_effort": "high"
+        }))
+        .unwrap();
+        assert_eq!(off.body["thinking"], json!({"type": "disabled"}));
+        assert!(off.body.get("output_config").is_none());
+
+        let invalid = convert(json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": "hi"}],
+            "thinking": {"type": "auto"},
+            "reasoning_effort": "turbo"
+        }))
+        .unwrap();
+        assert!(invalid.body.get("thinking").is_none());
+        assert!(invalid.body.get("output_config").is_none());
+        let codes = codes(&invalid);
+        assert!(codes.contains(&"reasoning_config_ignored"));
+    }
+
+    /// 强度别名按 DeepSeek 映射表归一化；参数缺省时不向上游发思考字段。
+    #[test]
+    fn reasoning_effort_aliases_are_normalized() {
+        let result = convert(json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": "hi"}],
+            "reasoning_effort": "minimal"
+        }))
+        .unwrap();
+        assert_eq!(result.body["thinking"], json!({"type": "enabled"}));
+        assert_eq!(result.body["output_config"], json!({"effort": "low"}));
+
+        let none = convert(json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": "hi"}]
+        }))
+        .unwrap();
+        assert!(none.body.get("thinking").is_none());
+        assert!(none.body.get("output_config").is_none());
     }
 }

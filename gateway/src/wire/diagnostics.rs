@@ -61,6 +61,8 @@ pub const DIAG_MODALITIES_DROPPED: &str = "modalities_dropped";
 pub const DIAG_AUDIO_DROPPED: &str = "audio_dropped";
 /// `prediction` 被丢弃。
 pub const DIAG_PREDICTION_DROPPED: &str = "prediction_dropped";
+/// 思考/推理配置无法识别，忽略并记诊断（chat/responses 共用）。
+pub const DIAG_REASONING_CONFIG_IGNORED: &str = "reasoning_config_ignored";
 /// `stream_options` 不进上游请求体（响应侧消费 `include_usage`）。
 pub const DIAG_STREAM_OPTIONS_NOT_FORWARDED: &str = "stream_options_not_forwarded";
 /// 模型名末尾的 `[1m]`（百万上下文）是客户端本地标记，转发前剥掉。

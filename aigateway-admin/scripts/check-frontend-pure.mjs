@@ -18,6 +18,8 @@ import "../tests/frontend/dateTimePicker.test.mjs";
 import "../tests/frontend/identity.test.mjs";
 import "../tests/frontend/quotaForm.test.mjs";
 import "../tests/frontend/batch.test.mjs";
+import "../tests/frontend/playgroundProtocols.test.mjs";
+import "./../tests/frontend/playgroundHandoff.test.mjs";
 
 test("编号与时间正则的边界", () => {
   assert.equal(ITEM_ID_RE.test("abc-123_x"), true);

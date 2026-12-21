@@ -4,6 +4,21 @@
 
 ## [Unreleased]
 
+### 管理面 Playground（P0）
+
+- 网关新增 `GATEWAY_CORS_ORIGINS`（逗号分隔的浏览器来源白名单，默认关闭）与最外层 CORS 中间件：允许来源的响应（含 401/404/413/429）带 `Access-Control-Allow-Origin`、`Vary: Origin`、`Access-Control-Expose-Headers: x-request-id`；预检 `OPTIONS` 返回 204 且不触达上游；非白名单来源不拦请求也不加 CORS 头。不新增依赖；`compose.prod.yaml` 默认放行 `http://127.0.0.1:8788`。
+- 管理面新增只读接口 `GET /api/usage/events/by-request/{request_id}`（权限 `usage.events.read`，沿用 `/api/usage/events` 的数据范围过滤，提取共用 `_events_scope_where`）：返回 `{sampled_at, event}`，事件异步落库查不到为 `null`，非法 `request_id` 返回 422 `invalid_request_id`。
+- 新增 `/playground` 页面（侧栏「凭据」组，权限 `key.read`）：浏览器用虚拟密钥直连网关 `/v1/models` 与三种协议入口（Anthropic Messages、OpenAI Chat Completions、OpenAI Responses），支持流式 / 非流式、取消、拉取可见模型；密钥只留在页面内存，不落存储与日志；回复复用 `MarkdownText`；按响应头 `x-request-id` 展示用量追踪卡并自动重试；附 curl / env 调用片段（密钥用 `$GATEWAY_KEY` 占位）。协议构造与 SSE 解析集中在 `src/lib/playgroundProtocols.ts` 注册表，新增协议只加一条记录。
+- 测试：网关 `config.rs` 单测与 `tests/cors.rs` 集成；后端 `by-request` 命中 / 不存在 / 非法 id / 数据范围单测；前端 `tests/frontend/playgroundProtocols.test.mjs` 纯函数单测与 `scripts/check-playground.mjs` 浏览器回归。
+- 排版按对话习惯重排：左侧固定「连接 / 模型与思考 / 生成参数」，中间对话流（用户提示词气泡 + 助手回复卡、思考过程可折叠、底部输入框支持 Ctrl/⌘+Enter 发送），右侧（宽屏）/ 下方「用量追踪 | 调用片段」页签，不再让长片段挤占回复区。
+- 新增「思考深度」下拉：读取接入点登记的 `effort_levels` / `effort_default`（未读到时回退 low / high / max），可选跟随模型默认、关闭思考或具体档位；按协议映射上游字段（OpenAI Chat：`thinking` + `reasoning_effort`；Anthropic Messages：`thinking` + `output_config.effort`；OpenAI Responses：`reasoning.effort`）。
+- 修复 OpenAI Chat / Responses 返回：默认最大输出令牌 1024 → 8192（思考与正文共用上限）；OpenAI Chat 流式请求带 `stream_options.include_usage`；Responses 兼容带/不带 `response.` 前缀的事件名，并在上游只在 `completed` 给完整 output 时兜底补文本；解析各协议停止原因，命中 `max_tokens` / `length` / `max_output_tokens` 时明确提示调大上限或降低思考深度，只有思考没有正文时不再只显示空文本。
+- 网关转换路径转发思考控制：OpenAI Chat 识别 `thinking.type` 与 `reasoning_effort`，OpenAI Responses 识别 `reasoning.effort`，按 DeepSeek 文档映射成上游 Anthropic 兼容的 `thinking` + `output_config.effort`（别名 minimal→low、medium/xhigh→high、ultra→max；`none` / `disabled` 关闭；认不出的值记 `reasoning_config_ignored` 诊断后忽略，不静默丢）。
+- 管理面新增 `GET /api/playground/models`（权限 `key.read`，聚合启用模型组的协议与思考档位）与 `POST /api/playground/preflight`（权限 `key.read`，按密钥 SHA-256 匹配配额余量与网关路由预判，密钥明文不进管理面）；Playground 思考档位不再依赖 `config.read`。
+- Playground P1：多轮对话上下文按通道保留并随下一次请求发送；对比模式同一提示词并排请求第二组模型/协议并各带用量追踪；左栏「发送前预检」展示路由命中、密钥匹配与配额余量；签发明文卡新增「带入 Playground」一次性内存交接（不落存储、不进 URL）。
+- 测试：`chat/convert.rs`、`responses/convert.rs`、`responses/request.rs` 与 `tests/responses.rs` 更新思考映射用例；后端 `test_api_read` / `test_permissions` 覆盖 playground 元数据与预检；前端纯函数与 `check-playground.mjs` 覆盖多轮、对比、预检、带入与零留存。
+- 设计口径见 `design/ai-gateway-管理面Playground设计.md`。
+
 ### 官方计价草案面板：模型页签与单价显示
 
 - 草案面板按模型分页签，一次只展示一个模型的草案；「未建模条款」固定为最后一个页签，按模型分组列出所有条款和条数，勾选状态变化在页签上标「未纳入」；校验失败自动切到出错字段所在页签。

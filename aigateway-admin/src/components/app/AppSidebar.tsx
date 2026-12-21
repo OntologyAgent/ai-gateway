@@ -11,6 +11,7 @@ import {
   Cloud,
   Coins,
   CreditCard,
+  FlaskConical,
   IdCard,
   KeyRound,
   LayoutDashboard,
@@ -65,6 +66,7 @@ const groups: { label: string; items: NavItem[] }[] = [
   {
     label: "凭据",
     items: [
+      { to: "/playground", label: "Playground", icon: FlaskConical, state: "done", action: "key.read" },
       { to: "/keys", label: "虚拟 Key", icon: KeyRound, state: "done", action: "key.read" },
       { to: "/organizations", label: "组织管理", icon: Users, state: "done", action: "identity.read" },
       { to: "/users", label: "用户管理", icon: IdCard, state: "done", action: "user.read" },

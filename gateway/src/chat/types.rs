@@ -72,6 +72,12 @@ pub struct ChatRequest {
     /// 终端用户标识（只做归属，不进上游）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// 思考模式开关（DeepSeek 兼容：`{"type":"enabled|disabled"}`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<Value>,
+    /// 思考强度（DeepSeek 兼容 `low` / `high` / `max` 及别名）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<Value>,
     /// 未建模的顶层字段，原样保留。
     #[serde(flatten)]
     pub unknown: UnknownFields,

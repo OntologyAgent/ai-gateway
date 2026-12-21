@@ -147,6 +147,7 @@ from server.system.change_routes import (
     change_plan,
 )
 from server.system import inventory_routes as inventory_routes
+from server.system import playground_routes as playground_routes
 from server.usage import routes as usage_routes
 from server.system.inventory_routes import (
     endpoints,
@@ -642,6 +643,7 @@ def _usage_ready() -> JSONResponse | None:
 app.include_router(inventory_routes.router)
 app.include_router(usage_routes.router)
 app.include_router(inventory_routes.providers_router)
+app.include_router(playground_routes.router)
 
 
 # ── 价格表 / 订阅 / 成本只读路由（APIRouter 注册；实现见 server/pricing_routes.py）──

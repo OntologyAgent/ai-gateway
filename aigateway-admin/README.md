@@ -43,7 +43,7 @@ aigateway-admin/
 │   ├── dev-api.sh       管理面前台启动（npm run api 走的就是它），口令只从环境变量读
 │   ├── test-backend.sh  后端 unittest（tests/backend，不依赖常驻服务）
 │   ├── coverage-backend.sh 后端 unittest + 行覆盖率门（COVERAGE_MIN 可调）
-│   ├── run-checks.sh    逐支跑回归并汇总（39 支，含 check-ui / check-unsaved-close；两支都需 5177 前端开发服务）；测试账号由 login-helper.mjs 自动初始化
+│   ├── run-checks.sh    逐支跑回归并汇总（40 支，含 check-ui / check-unsaved-close；两支都需 5177 前端开发服务）；测试账号由 login-helper.mjs 自动初始化
 │   ├── check-*.mjs      回归脚本（Playwright）
 │   └── seed-*.py、probe-upstream.py、m051-seed.py   造数与本机假上游
 ├── ../.githooks/        提交钩子：pre-commit（过程文件/密钥扫描、rustfmt、oxlint）、
@@ -115,6 +115,7 @@ Python 依赖见 `server/requirements.txt`（身份认证新增 `argon2-cffi>=23
 | `ADMIN_COOKIE_SECURE` | 置 1 时 cookie 带 Secure（走 https 时才开） |
 | `GATEWAY_BASE_URL` / `GATEWAY_ADMIN_TOKEN` | 网关地址与独立管理令牌，浏览器不持有 |
 | `GATEWAY_PUBLIC_URL` | 签发密钥后明文卡上给用户复制的网关地址（客户端 Base URL）；不配时退回 `GATEWAY_BASE_URL`。管理面在容器内常把 `GATEWAY_BASE_URL` 配成内网主机名，这时要单独配一个用户机器能访问的地址 |
+| 网关侧 `GATEWAY_CORS_ORIGINS` | Playground 由浏览器直连网关 `/v1/*`（不经管理面），网关必须把管理面来源加入白名单（如 `http://127.0.0.1:8788`），否则页面提示检查 CORS 配置 |
 | `GATEWAY_BIN` | `ai-gateway-passthrough` 路径；不配则 apply 直接 503 |
 | `GATEWAY_REGISTRY_SQLITE_PATH` | 登记库（只读查询 + 交给二进制写） |
 | `GATEWAY_KEYS_SQLITE_PATH` / `GATEWAY_USAGE_SQLITE_PATH` | 身份库（密钥库）、用量库，管理面都只读查询；改组织、主体与密钥的变更另把身份库交给二进制写入（`--keys`） |
@@ -409,7 +410,7 @@ V1.2 封版（2026-12-19）：配额与限流、模型可见性、路由与可�
 cd aigateway-admin
 export PATH="/opt/homebrew/bin:$PATH"      # 若 node/npm 不在 PATH（本机 /opt/homebrew/bin）
 
-bash scripts/run-checks.sh                 # 验收：默认清单 39 支逐支跑，全过输出「全部通过（39 支）」且退出码 0
+bash scripts/run-checks.sh                 # 验收：默认清单 40 支逐支跑，全过输出「全部通过（40 支）」且退出码 0
 bash scripts/run-checks.sh check-ui check-audit-trail   # 只复跑点名脚本（不带 .mjs）
 ```
 
@@ -447,7 +448,9 @@ bash scripts/run-checks.sh check-ui check-audit-trail   # 只复跑点名脚本�
 2026-12-15 起还覆盖轮换：预览两条改动、确认后新 key 可用、旧 key 宽限期内仍通且到期时间落库、明文只出现一次、轮换弹窗可打开且取消不落库。
 熔断页与概览页在 `check-health.mjs` / `check-overview.mjs`：前者经真实变更文档临时建接入点 + 密钥，打几次死端口把熔断器打开，断言 `/api/gateway/circuits` 字段、只读与 `/health` 页面；后者断言概览各块、快捷入口、侧栏无「未实现」，并把用量汇总接口拦成 503 验证分块降级。
 
-`check-ui` 原属原型期脚本，2026-12-17 已补齐登录步骤（`loginAdmin`）并按当前界面校准选择器（`Sheet` 关闭按钮以 `data-slot="sheet-close"`/可访问文本 `Close` 识别，输出新增 `heading`），现已加入 `run-checks.sh` 默认清单（默认清单共 39 支）；它对着 5177 前端开发服务（`/api` 代理到 8788）跑，运行前需先启动该服务。
+Playground 在 `check-playground.mjs`：起临时 uvicorn + 真实网关 + 本地假上游（按接入点协议分 Anthropic `/v1/messages`、OpenAI `/chat/completions`、OpenAI `/responses` 三条原生路径）+ 临时登记库 / 身份库 / 用量库，浏览器直连网关（`GATEWAY_CORS_ORIGINS` 指向临时管理面），覆盖系统配置带入网关地址、拉取 `/v1/models` 与思考档位元数据（`/api/playground/models`）、Anthropic 流式（思考深度 max）、OpenAI Chat 非流式（关闭思考）、OpenAI Responses 流式（思考深度 high）、上游请求体里的思考参数、用量追踪卡、上游 500 错误文案、取消流式、调用片段、多轮上下文、对比模式（双协议并排 + 各自追踪）、发送前路由/配额预检（`/api/playground/preflight`）、签发卡「带入 Playground」、存储 / URL / 日志 / 用量事件零明文密钥与提示词；纯函数断言在 `tests/frontend/playgroundProtocols.test.mjs` 与 `playgroundHandoff.test.mjs`。
+
+`check-ui` 原属原型期脚本，2026-12-17 已补齐登录步骤（`loginAdmin`）并按当前界面校准选择器（`Sheet` 关闭按钮以 `data-slot="sheet-close"`/可访问文本 `Close` 识别，输出新增 `heading`），现已加入 `run-checks.sh` 默认清单（默认清单共 40 支）；它对着 5177 前端开发服务（`/api` 代理到 8788）跑，运行前需先启动该服务。
 
 `check-unsaved-close` 覆盖表单未保存关闭确认（缺口 8）：改过字段后按 Esc / 点右上角 × / 点底部「取消」都先弹「放弃未保存的修改？」，点「继续编辑」留在表单且内容还在、点「放弃修改」才关，重新打开是干净表单；没改过时按 Esc 直接关。对着 5177 前端服务跑（1440 视口避免 Agent 抽屉挡交互），同样依赖 `scripts/run-checks.sh` 默认清单环境。
 

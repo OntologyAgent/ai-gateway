@@ -8,6 +8,7 @@ _select_columns / _now_iso / EVENT_COLUMNS / _STATUS_CLASSES）经 server.main �
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -684,6 +685,29 @@ async def usage_facets(request: Request) -> JSONResponse:
         return main._usage_summary_error(exc)
 
 
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+
+
+def _events_scope_where(scope) -> tuple[list[str], list]:
+    """用量事件的数据范围过滤：不受限看全部；受限按组织 + 可选项目集合。"""
+    where, args = ["1=1"], []
+    if not scope.get("unrestricted"):
+        org_ids = list(scope.get("org_ids") or ([scope["org_id"]] if scope.get("org_id") else []))
+        if scope.get("invalid") or not org_ids:
+            where.append("1 = 0")
+        else:
+            where.append("org_id IN (" + ",".join("?" for _ in org_ids) + ")")
+            args.extend(org_ids)
+            if scope.get("projects") is not None:
+                projects = list(scope["projects"])
+                if projects:
+                    where.append("project_id IN (" + ",".join("?" for _ in projects) + ")")
+                    args.extend(projects)
+                else:
+                    where.append("1 = 0")
+    return where, args
+
+
 @router.get("/api/usage/events")
 async def usage_events(
     request: Request,
@@ -712,21 +736,7 @@ async def usage_events(
         return resp
     scope = main.bindings_module.scope_for_ctx(main, ctx)
 
-    where, args = ["1=1"], []
-    if not scope.get("unrestricted"):
-        org_ids = list(scope.get("org_ids") or ([scope["org_id"]] if scope.get("org_id") else []))
-        if scope.get("invalid") or not org_ids:
-            where.append("1 = 0")
-        else:
-            where.append("org_id IN (" + ",".join("?" for _ in org_ids) + ")")
-            args.extend(org_ids)
-            if scope.get("projects") is not None:
-                projects = list(scope["projects"])
-                if projects:
-                    where.append("project_id IN (" + ",".join("?" for _ in projects) + ")")
-                    args.extend(projects)
-                else:
-                    where.append("1 = 0")
+    where, args = _events_scope_where(scope)
     if start or end:
         if start:
             where.append("ts >= ?")
@@ -784,6 +794,33 @@ async def usage_events(
         "offset": offset,
         "rows": rows,
     })
+
+
+
+
+@router.get("/api/usage/events/by-request/{request_id}")
+async def usage_event_by_request(request: Request, request_id: str) -> JSONResponse:
+    """按 request_id 查单条用量事件；事件异步落库，查不到返回 event=None 供页面重试。"""
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    if (resp := main._usage_ready()) is not None:
+        return resp
+    if not _REQUEST_ID_RE.match(request_id):
+        return JSONResponse({"error": "invalid_request_id", "detail": "request_id 形状不合法"}, status_code=422)
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    where, args = _events_scope_where(scope)
+    where.append("request_id = ?")
+    args.append(request_id)
+    try:
+        rows = main._usage_query(
+            f"SELECT {', '.join(main.EVENT_COLUMNS)} FROM usage_events WHERE {' AND '.join(where)} LIMIT 1",
+            args,
+        )
+    except sqlite3.Error as exc:
+        return JSONResponse({"error": "usage_db_unreadable", "detail": str(exc)}, status_code=503)
+    return JSONResponse({"sampled_at": main._now_iso(), "event": rows[0] if rows else None})
 
 
 # ─── keys v7 新身份模型：用户 / 团队 / 项目只读路由 ────────────────────────────

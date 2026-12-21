@@ -240,6 +240,9 @@ fn scan_nested_unknown(raw: &Value, diagnostics: &mut Vec<Diagnostic>) {
     if let Some(options) = raw.get("stream_options") {
         scan_object(options, &["include_usage"], "stream_options", diagnostics);
     }
+    if let Some(thinking) = raw.get("thinking") {
+        scan_object(thinking, &["type"], "thinking", diagnostics);
+    }
 }
 
 /// 扫一层对象：键不在已知清单里 → 一条 `unknown_parameter` 诊断。

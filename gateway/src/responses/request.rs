@@ -243,8 +243,18 @@ fn collect_ignored_fields(request: &ResponsesRequest, diagnostics: &mut Vec<Diag
             diagnostics.push(Diagnostic::new(code, path, DiagnosticLevel::Warn));
         }
     };
+    let reasoning_mapped = request
+        .reasoning
+        .as_ref()
+        .and_then(Value::as_object)
+        .and_then(|object| object.get("effort"))
+        .and_then(Value::as_str)
+        .is_some_and(|effort| {
+            effort.eq_ignore_ascii_case("none")
+                || crate::convert_common::normalize_reasoning_effort(effort).is_some()
+        });
     push(
-        request.reasoning.is_some(),
+        request.reasoning.is_some() && !reasoning_mapped,
         DIAG_REASONING_CONFIG_IGNORED,
         "reasoning",
     );
@@ -286,6 +296,17 @@ fn collect_ignored_fields(request: &ResponsesRequest, diagnostics: &mut Vec<Diag
         DIAG_TOP_LOGPROBS_DROPPED,
         "top_logprobs",
     );
+    if let Some(object) = request.reasoning.as_ref().and_then(Value::as_object) {
+        for key in object.keys() {
+            if key != "effort" {
+                diagnostics.push(Diagnostic::new(
+                    DIAG_REASONING_CONFIG_IGNORED,
+                    format!("reasoning.{key}"),
+                    DiagnosticLevel::Warn,
+                ));
+            }
+        }
+    }
 }
 
 /// `instructions` 必须是字符串（v1 不接受数组形态）。
@@ -711,7 +732,7 @@ mod tests {
         let parsed = parse_value(json!({
             "model": "m",
             "input": "hi",
-            "reasoning": {"effort": "high"},
+            "reasoning": {"effort": "turbo"},
             "parallel_tool_calls": true,
             "metadata": {"k": "v"},
             "store": false,
@@ -740,6 +761,30 @@ mod tests {
         ] {
             assert!(codes.contains(&expected), "缺少 {expected}: {codes:?}");
         }
+    }
+
+    /// `reasoning` 里只映射 `effort`；其它子字段（如 `summary`）记诊断，不静默丢。
+    #[test]
+    fn unsupported_reasoning_subfields_are_diagnosed() {
+        let parsed = parse_value(json!({
+            "model": "m",
+            "input": "hi",
+            "reasoning": {"effort": "high", "summary": "auto"}
+        }))
+        .unwrap();
+        let diagnostics = parsed.diagnostics;
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.code == DIAG_REASONING_CONFIG_IGNORED && d.path == "reasoning.summary"),
+            "{diagnostics:?}"
+        );
+        assert!(
+            !diagnostics
+                .iter()
+                .any(|d| d.code == DIAG_REASONING_CONFIG_IGNORED && d.path == "reasoning"),
+            "{diagnostics:?}"
+        );
     }
 
     /// 没建模的顶层字段进 `unknown` 并产 `unknown_parameter` 诊断（不静默丢）。

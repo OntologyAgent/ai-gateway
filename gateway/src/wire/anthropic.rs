@@ -40,9 +40,30 @@ pub struct MessagesRequest {
     /// 工具选择策略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_choice: Option<MessagesToolChoice>,
+    /// 思考模式开关（DeepSeek Anthropic 兼容格式：`{"type":"enabled|disabled"}`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ThinkingSetting>,
+    /// 思考强度（DeepSeek Anthropic 兼容格式：`{"effort":"low|high|max"}`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_config: Option<OutputConfig>,
     /// 未建模的字段，原样保留。
     #[serde(flatten)]
     pub unknown: UnknownFields,
+}
+
+/// Anthropic 兼容的思考模式开关。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThinkingSetting {
+    /// `enabled` / `disabled`。
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+/// Anthropic 兼容的思考强度配置。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutputConfig {
+    /// `low` / `high` / `max`（由调用方归一化后传入）。
+    pub effort: String,
 }
 
 /// Anthropic 的一条消息。
@@ -335,6 +356,8 @@ mod tests {
             stream: None,
             tools: None,
             tool_choice: None,
+            thinking: None,
+            output_config: None,
             unknown: Map::new(),
         };
         let v = serde_json::to_value(&req).unwrap();

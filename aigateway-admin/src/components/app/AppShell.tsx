@@ -26,6 +26,7 @@ const titles: Record<string, string> = {
   "/cost-allocation": "订阅分摊",
   "/permissions": "权限对照",
   "/security": "安全设置",
+  "/playground": "Playground",
   "/system": "系统信息",
 };
 

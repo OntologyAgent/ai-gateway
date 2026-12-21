@@ -702,7 +702,7 @@ async fn ignored_fields_each_produce_a_diagnostic() {
         "metadata":{"k":"v"},"store":true,"include":["reasoning.encrypted_content"],
         "truncation":"auto","user":"u-1","service_tier":"auto",
         "prompt_cache_key":"pc-1","safety_identifier":"s-1","top_logprobs":2,
-        "parallel_tool_calls":true,"reasoning":{"effort":"high"}}"#;
+        "parallel_tool_calls":true,"reasoning":{"effort":"turbo"}}"#;
     let (status, resp_body, _) = post_responses(&gw, KEY, body).await;
     assert_eq!(status, 200, "忽略字段不该拒绝请求：{resp_body}");
 

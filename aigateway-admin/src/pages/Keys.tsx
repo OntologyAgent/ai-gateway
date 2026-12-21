@@ -396,10 +396,10 @@ export function Keys() {
                         <span className="text-[length:var(--text-table)] text-faint">已吊销</span>
                       ) : !canWrite ? null : confirming === k.id ? (
                         <div className="flex items-center justify-end gap-0">
-                          <Button variant="ghost" className="h-7 px-0.5 text-[length:var(--text-table)] text-muted-foreground" onClick={() => setConfirming(null)}>
+                          <Button variant="ghost" className="h-7 px-0 text-[length:var(--text-table)] text-muted-foreground" onClick={() => setConfirming(null)}>
                             取消
                           </Button>
-                          <Button variant="ghost" className="h-7 px-0.5 text-[length:var(--text-table)] text-warn" onClick={() => revoke(k)}>
+                          <Button variant="ghost" className="h-7 px-0 text-[length:var(--text-table)] text-warn" onClick={() => revoke(k)}>
                             确认吊销
                           </Button>
                         </div>
@@ -408,7 +408,7 @@ export function Keys() {
                           {canQuotaWrite ? (
                             <Button
                               variant="ghost"
-                              className="h-7 px-0.5 text-[length:var(--text-table)] text-muted-foreground hover:text-primary"
+                              className="h-7 px-0 text-[length:var(--text-table)] text-muted-foreground hover:text-primary"
                               onClick={() => {
                                 setQuotaError(null);
                                 fetchQuotas()
@@ -422,7 +422,7 @@ export function Keys() {
                           {canModelWrite ? (
                             <Button
                               variant="ghost"
-                              className="h-7 px-0.5 text-[length:var(--text-table)] text-muted-foreground hover:text-primary"
+                              className="h-7 px-0 text-[length:var(--text-table)] text-muted-foreground hover:text-primary"
                               onClick={() => { setModelsFor(k); setModelsText((k.allowed_models ?? []).join(",")); }}
                             >
                               模型
@@ -431,7 +431,7 @@ export function Keys() {
                           {expirySupported === true && k.status === "active" ? (
                             <Button
                               variant="ghost"
-                              className="h-7 px-0.5 text-[length:var(--text-table)] text-muted-foreground hover:text-primary"
+                              className="h-7 px-0 text-[length:var(--text-table)] text-muted-foreground hover:text-primary"
                               onClick={() => setRotateFor(k)}
                             >
                               轮换
@@ -439,7 +439,7 @@ export function Keys() {
                           ) : null}
                           <Button
                             variant="ghost"
-                            className="h-7 px-0.5 text-[length:var(--text-table)] text-muted-foreground hover:text-warn"
+                            className="h-7 px-0 text-[length:var(--text-table)] text-muted-foreground hover:text-warn"
                             onClick={() => setConfirming(k.id)}
                           >
                             吊销

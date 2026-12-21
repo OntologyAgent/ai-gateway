@@ -15,12 +15,54 @@
 
 use serde_json::{json, Map, Value};
 
-use crate::wire::anthropic::{ContentBlock, MessagesMessage};
+use crate::wire::anthropic::{ContentBlock, MessagesMessage, OutputConfig, ThinkingSetting};
 use crate::wire::diagnostics::{
     Diagnostic, DiagnosticLevel, DIAG_EMPTY_MESSAGE_DROPPED, DIAG_EMPTY_TEXT_BLOCK_DROPPED,
     DIAG_MESSAGES_MERGED, DIAG_TEMPERATURE_OUT_OF_RANGE, DIAG_TOOL_SCHEMA_COMPLETED,
     DIAG_TOOL_SCHEMA_COMPOSITION, DIAG_TOP_P_OUT_OF_RANGE,
 };
+
+/// 把客户端思考强度归一化成 DeepSeek Anthropic 兼容档位（`low` / `high` / `max`）。
+///
+/// 映射表对齐 DeepSeek 文档：minimal→low、medium/xhigh→high、ultra→max；
+/// 不认识的返回 `None`（由调用方决定记诊断）。
+pub(crate) fn normalize_reasoning_effort(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "minimal" | "low" => Some("low"),
+        "medium" | "high" | "xhigh" => Some("high"),
+        "max" | "ultra" => Some("max"),
+        _ => None,
+    }
+}
+
+/// 组装上游 `thinking` 与 `output_config`：
+/// - `enabled` 为 `Some(false)`：关闭思考，不发强度；
+/// - `enabled` 为 `Some(true)` 或带合法强度：开启思考，带归一化强度；
+/// - 两者都没有：不发（沿用模型默认）。
+pub(crate) fn reasoning_controls(
+    enabled: Option<bool>,
+    effort: Option<&'static str>,
+) -> (Option<ThinkingSetting>, Option<OutputConfig>) {
+    if enabled == Some(false) {
+        return (
+            Some(ThinkingSetting {
+                kind: "disabled".to_string(),
+            }),
+            None,
+        );
+    }
+    if enabled == Some(true) || effort.is_some() {
+        return (
+            Some(ThinkingSetting {
+                kind: "enabled".to_string(),
+            }),
+            effort.map(|value| OutputConfig {
+                effort: value.to_string(),
+            }),
+        );
+    }
+    (None, None)
+}
 
 /// 追加一条上游消息；同角色的上一条还在就并进它的内容块。
 pub(crate) fn push_message(

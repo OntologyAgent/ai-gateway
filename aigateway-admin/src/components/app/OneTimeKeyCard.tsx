@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, FlaskConical } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { fetchSystemConfig } from "@/lib/changes";
+import { setPlaygroundHandoffKey } from "@/lib/playgroundHandoff";
 
 type CopyTarget = "secret" | "url";
 
@@ -14,6 +16,7 @@ export function OneTimeKeyCard({
   issued: { secret: string; label: string } | null;
   onClose: () => void;
 }) {
+  const navigate = useNavigate();
   const [copied, setCopied] = useState<CopyTarget | null>(null);
   const [gatewayUrl, setGatewayUrl] = useState<string | null>(null);
 
@@ -96,6 +99,19 @@ export function OneTimeKeyCard({
           <Button variant="outline" className="h-8.5" onClick={() => void copy("secret")}>
             {copied === "secret" ? <Check className="mr-1.5 size-3.5" /> : <Copy className="mr-1.5 size-3.5" />}
             {copied === "secret" ? "已复制" : "复制密钥"}
+          </Button>
+          <Button
+            variant="outline"
+            className="h-8.5"
+            data-testid="playground-handoff"
+            onClick={() => {
+              if (!issued) return;
+              setPlaygroundHandoffKey(issued.secret);
+              navigate("/playground");
+            }}
+          >
+            <FlaskConical className="mr-1.5 size-3.5" />
+            带入 Playground
           </Button>
           <Button
             className="h-8.5 bg-primary"

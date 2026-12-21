@@ -65,7 +65,7 @@ pub struct ResponsesRequest {
     /// 是否允许并行工具调用。上游支持情况未知，WP02 忽略并记诊断。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallel_tool_calls: Option<bool>,
-    /// 推理配置。**不映射**成 Anthropic `thinking`（会吞掉 `temperature` / `top_p` 改采样语义）。
+    /// 推理配置：`effort` 映射成 Anthropic 兼容的 `thinking` + `output_config`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<Value>,
     /// 开发者元数据。忽略并记诊断。

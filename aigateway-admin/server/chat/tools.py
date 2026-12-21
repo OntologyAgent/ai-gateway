@@ -18,6 +18,7 @@ import httpx
 from server.pricing import service as pricing_service
 from server.pricing import drafts as pricing_drafts_service
 from server.subscriptions import service as subscription_service
+from server.usage.health import normalize_gateway_health as _normalize_usage_health
 
 
 from server.core.db import (
@@ -1399,6 +1400,27 @@ def tool_usage_timezone_status(args: dict) -> dict:
         return {"ok": False, "error": "统计时区读不了（%s）" % type(exc).__name__}
 
 
+def tool_usage_health(args: dict) -> dict:
+    """用量通道健康与容量（M0.6 / M13.4）：队列容量/排队/丢弃、写库耗时、用量库大小与重建设置。"""
+    main = _admin()
+    body, err = _gateway_json("GET", "/admin/usage-health")
+    if err:
+        kind = "disabled" if "令牌" in err else "unreachable"
+        gateway = {"ok": False, "kind": kind, "detail": err}
+    else:
+        gateway = _normalize_usage_health(body)
+    try:
+        usage_db = main.usage_db_health(main.USAGE_DB)
+    except Exception as exc:
+        return {"ok": False, "error": "用量库信息读不了（%s）" % type(exc).__name__}
+    return {
+        "ok": True,
+        "gateway": gateway,
+        "usage_db": usage_db,
+        "note": "丢弃事件或缺失模型计数大于 0 代表账目缺口；队列为进程内瞬时值，重启清零",
+    }
+
+
 def tool_list_accounts(args: dict) -> dict:
     """账号清单：类型、角色、状态、是否须改密、最近登录；不含密码哈希与邀请令牌。"""
     main = _admin()
@@ -1930,6 +1952,13 @@ READ_TOOLS = [
         "properties": {},
         "required": [],
         "handler": tool_usage_timezone_status,
+    },
+    {
+        "name": "usage_health",
+        "summary": "用量事件通道健康与容量：队列容量 / 排队 / 丢弃与失败计数、SQLite 写库耗时、用量库大小与最近重建时间。问「有没有丢事件」「通道健康」「用量库多大」时用。",
+        "properties": {},
+        "required": [],
+        "handler": tool_usage_health,
     },
     {
         "name": "list_accounts",

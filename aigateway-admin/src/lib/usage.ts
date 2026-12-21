@@ -127,6 +127,40 @@ export type UsageTimezoneInfo = {
   rebuild_required: boolean;
 };
 
+export type UsageQueueHealth = {
+  capacity: number;
+  queued: number;
+  dropped: number;
+  dropped_closed: number;
+  missing_model: number;
+  attribution_discards: number;
+};
+
+export type UsageWriteHealth = {
+  count: number;
+  failed: number;
+  last_ms: number;
+  max_ms: number;
+};
+
+export type UsageGatewayHealth =
+  | { ok: true; sink: string | null; queue: UsageQueueHealth; write: UsageWriteHealth | null }
+  | { ok: false; kind: string; detail: string };
+
+export type UsageDbHealth = {
+  configured: boolean;
+  size_bytes: number | null;
+  last_rebuilt_at: string | null;
+  stored_offset_minutes: number | null;
+  stored_label: string;
+};
+
+export type UsageHealthInfo = {
+  sampled_at: string;
+  gateway: UsageGatewayHealth;
+  usage_db: UsageDbHealth;
+};
+
 const BASE = import.meta.env.VITE_ADMIN_API_BASE ?? "";
 
 async function get(path: string): Promise<unknown> {
@@ -285,6 +319,10 @@ export async function fetchUsageUnpriced(params: {
 
 export async function fetchUsageTimezone(): Promise<UsageTimezoneInfo> {
   return (await get("/api/system/usage-timezone")) as UsageTimezoneInfo;
+}
+
+export async function fetchUsageHealth(): Promise<UsageHealthInfo> {
+  return (await get("/api/system/usage-health")) as UsageHealthInfo;
 }
 
 export async function fetchUsageFacets(): Promise<UsageFacets> {

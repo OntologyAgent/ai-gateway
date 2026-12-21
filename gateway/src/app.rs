@@ -28,6 +28,8 @@ pub struct AppState {
     pub usage: crate::usage::sender::ObservationSender,
     /// 统计时区偏移（分钟）：网关启动时从登记快照取，重载时更新；用量写入与重载共用这一个原子值。
     pub usage_day_offset: Arc<AtomicI32>,
+    /// 主题2：SQLite 写库指标（M13.4）；日志模式没有写库，为 None。
+    pub usage_write: Option<Arc<crate::usage::sink::UsageWriteMetrics>>,
     /// 主题3：熔断器集合，按部署分键。单上游兜底路径用 `circuit::DEFAULT_KEY`。
     pub circuits: std::sync::Arc<crate::circuit::CircuitBreakers>,
     /// 登记快照。`None` = 未配置登记库，全部请求走单上游兜底。

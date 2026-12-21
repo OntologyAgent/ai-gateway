@@ -12,6 +12,7 @@ import json
 import subprocess
 from pathlib import Path
 
+import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
@@ -150,6 +151,46 @@ async def create_system_backup(request: Request) -> JSONResponse:
             "report": report,
         },
         status_code=status,
+    )
+
+
+@router.get("/api/system/usage-health")
+async def system_usage_health(request: Request) -> JSONResponse:
+    """用量通道健康与容量（M0.6 / M13.4）：网关队列/丢弃/写库指标 + 本地用量库大小与重建时间。
+
+    网关不可达或未配置令牌时仍返回 200，并把降级原因放在 `gateway` 里，方便页面同时展示本地库信息。
+    """
+    main = _main()
+    if main._session(request) is None:
+        return main._unauthorized()
+    gateway: dict = {"ok": False, "kind": "disabled", "detail": "管理面未配置网关管理令牌"}
+    if main.GATEWAY_ADMIN_TOKEN:
+        try:
+            async with main._gateway_client(5.0) as client:
+                upstream = await client.get(
+                    f"{main.GATEWAY_BASE_URL}/admin/usage-health",
+                    headers={
+                        "Authorization": f"Bearer {main.GATEWAY_ADMIN_TOKEN}",
+                        "Accept": "application/json",
+                    },
+                )
+            if upstream.status_code == 200:
+                try:
+                    gateway = main.normalize_gateway_health(upstream.json())
+                except ValueError:
+                    gateway = {"ok": False, "kind": "error", "detail": "网关返回的不是 JSON"}
+            elif upstream.status_code == 404:
+                gateway = {"ok": False, "kind": "disabled", "detail": "网关管理接口未开启（GATEWAY_ADMIN_TOKEN 未配置）"}
+            else:
+                gateway = {"ok": False, "kind": "error", "detail": f"网关返回 HTTP {upstream.status_code}"}
+        except httpx.HTTPError as exc:
+            gateway = {"ok": False, "kind": "unreachable", "detail": f"网关不可达（{type(exc).__name__}）"}
+    return JSONResponse(
+        {
+            "sampled_at": main._now_iso(),
+            "gateway": gateway,
+            "usage_db": main.usage_db_health(main.USAGE_DB),
+        }
     )
 
 

@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+### 运行观测：事件通道健康与容量性能（M0.6 / M13.4）
+
+- 网关新增只读接口 `GET /admin/usage-health`（守卫同其它 `/admin/*`）：返回 `sink`、`queue`（容量、排队、总丢弃、通道关闭丢弃、缺失模型计数、归属丢弃次数）与 `write`（SQLite 写库次数、失败次数、最近与最大耗时；日志模式为 `null`）。`ObservationSender` 补队列快照，`SqliteSink` 记录写库耗时与失败次数；不含库路径、密钥或事件内容。
+- 管理面新增 `GET /api/system/usage-health`（权限 `system.read`）：聚合网关指标与本地用量库大小、最近重建时间、已生成统计时区；网关未配置令牌、不可达或返回异常时仍返回 200，并把降级原因放在 `gateway` 字段。
+- 系统信息页新增「事件通道健康」「容量与性能」两张卡：丢弃 / 通道关闭丢弃 / 缺失模型 / 归属丢弃 / 写入失败大于 0 时高亮并说明账目缺口；沿用既有卡片与行样式，含加载 / 错误 / 网关降级态。
+- 对话新增只读工具 `usage_health`（权限 `system.read`，读工具 38 个）与 A2UI 表格；`check-permissions` 同步角色可见性。
+- 测试：网关 `usage/sender.rs` 队列快照与 `usage/sink.rs` 写库指标单测 + `tests/admin_usage_health.rs` 集成（鉴权、日志模式 `write=null`、SQLite 指标）；管理面 `test_api_read` 覆盖正常返回、字段白名单与网关降级；`test_chat_api` 覆盖工具与 A2UI；浏览器回归 `scripts/check-system-usage-health.mjs`。
+- 设计口径见 `design/ai-gateway-管理面运行观测设计.md`。
+
 ### 管理面 Playground（P0）
 
 - 网关新增 `GATEWAY_CORS_ORIGINS`（逗号分隔的浏览器来源白名单，默认关闭）与最外层 CORS 中间件：允许来源的响应（含 401/404/413/429）带 `Access-Control-Allow-Origin`、`Vary: Origin`、`Access-Control-Expose-Headers: x-request-id`；预检 `OPTIONS` 返回 204 且不触达上游；非白名单来源不拦请求也不加 CORS 头。不新增依赖；`compose.prod.yaml` 默认放行 `http://127.0.0.1:8788`。

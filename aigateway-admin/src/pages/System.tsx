@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { fetchSystemConfig, type SystemConfig } from "@/lib/changes";
-import { fetchUsageTimezone, type UsageTimezoneInfo } from "@/lib/usage";
+import { fetchUsageHealth, fetchUsageTimezone, type UsageHealthInfo, type UsageTimezoneInfo } from "@/lib/usage";
 import { createSystemBackup, fetchSystemBackups, type SystemBackups } from "@/lib/backups";
 import { useCan } from "@/lib/permissions";
 import {
@@ -330,6 +330,155 @@ function formatBytes(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1) + " MB";
 }
 
+function HealthCardShell({
+  title,
+  onRefresh,
+  children,
+}: {
+  title: string;
+  onRefresh: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <section className="glass rounded-card px-5 py-4">
+      <div className="mb-1 flex items-center">
+        <h2 className="text-[length:var(--text-page-desc)] font-medium">{title}</h2>
+        <Button
+          variant="ghost"
+          className="ml-auto h-6 px-1.5 text-[length:var(--text-table)] text-muted-foreground hover:text-primary"
+          onClick={onRefresh}
+        >
+          <RefreshCw className="mr-1 size-3" /> 刷新
+        </Button>
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function UsageChannelHealthCard({
+  info,
+  error,
+  onRefresh,
+}: {
+  info: UsageHealthInfo | null;
+  error: string | null;
+  onRefresh: () => void;
+}) {
+  const gateway = info?.gateway;
+  return (
+    <HealthCardShell title="事件通道健康" onRefresh={onRefresh}>
+      {error ? (
+        <Row label="状态" value={error} warn />
+      ) : !info || !gateway ? (
+        <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
+          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+        </div>
+      ) : !gateway.ok ? (
+        <Row
+          label="状态"
+          value={gateway.detail}
+          warn
+          hint={
+            gateway.kind === "disabled"
+              ? "管理面没有配置网关管理令牌，读不到网关侧计数。"
+              : "网关不可达时只能看到下方「容量与性能」里的本地用量库信息。"
+          }
+        />
+      ) : (
+        <>
+          <Row label="队列容量" value={String(gateway.queue.capacity)} hint="由 GATEWAY_USAGE_QUEUE_CAPACITY 决定；进程内瞬时值，重启清零。" />
+          <Row label="当前排队" value={String(gateway.queue.queued)} />
+          <Row
+            label="已丢弃"
+            value={String(gateway.queue.dropped)}
+            warn={gateway.queue.dropped > 0}
+            hint={
+              gateway.queue.dropped > 0
+                ? "队列满或通道已关闭导致事件丢失，直接等于账目缺口；调大队列容量或排查写入阻塞。"
+                : undefined
+            }
+          />
+          <Row
+            label="通道关闭丢弃"
+            value={String(gateway.queue.dropped_closed)}
+            warn={gateway.queue.dropped_closed > 0}
+            hint={gateway.queue.dropped_closed > 0 ? "消费者已退出（库打不开、任务异常等）；先看网关日志与用量库。" : undefined}
+          />
+          <Row
+            label="缺失模型计数"
+            value={String(gateway.queue.missing_model)}
+            warn={gateway.queue.missing_model > 0}
+            hint={gateway.queue.missing_model > 0 ? "请求收尾时没有模型名，无法构造用量事实。" : undefined}
+          />
+          <Row
+            label="归属丢弃"
+            value={String(gateway.queue.attribution_discards)}
+            warn={gateway.queue.attribution_discards > 0}
+            hint={gateway.queue.attribution_discards > 0 ? "非法非空归属值被丢弃后回退，不影响转发。" : undefined}
+          />
+        </>
+      )}
+    </HealthCardShell>
+  );
+}
+
+function CapacityHealthCard({
+  info,
+  error,
+  onRefresh,
+}: {
+  info: UsageHealthInfo | null;
+  error: string | null;
+  onRefresh: () => void;
+}) {
+  const gateway = info?.gateway;
+  const usageDb = info?.usage_db;
+  const write = gateway && gateway.ok ? gateway.write : null;
+  const sink = gateway && gateway.ok ? gateway.sink : null;
+  const sinkLabel = sink === "log" ? "日志模式（不写库）" : sink === "both" ? "日志 + SQLite" : sink === "sqlite" ? "SQLite" : "—";
+  return (
+    <HealthCardShell title="容量与性能" onRefresh={onRefresh}>
+      {error ? (
+        <Row label="状态" value={error} warn />
+      ) : !info || !usageDb || !gateway ? (
+        <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
+          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+        </div>
+      ) : (
+        <>
+          <Row
+            label="用量库大小"
+            value={usageDb.configured ? formatBytes(usageDb.size_bytes ?? 0) : "未配置"}
+            hint={usageDb.configured ? "只读探测本地用量库文件。" : "未配置用量库（GATEWAY_USAGE_SINK 为 log）。"}
+          />
+          <Row
+            label="最近重建"
+            value={usageDb.last_rebuilt_at ? startedLabel(usageDb.last_rebuilt_at) : "无记录"}
+            hint="admin rebuild-usage-daily 的最近一次时间。"
+          />
+          <Row label="统计时区（已生成）" value={usageDb.stored_label} />
+          <Row
+            label="写库模式"
+            value={gateway.ok ? sinkLabel : "—"}
+            warn={!gateway.ok}
+            hint={!gateway.ok ? gateway.detail : undefined}
+          />
+          <Row label="写入次数" value={write ? String(write.count) : "—"} />
+          <Row
+            label="写入失败"
+            value={write ? String(write.failed) : "—"}
+            warn={!!write && write.failed > 0}
+            hint={write && write.failed > 0 ? "写库失败只告警、不影响转发，但会带来账目缺口。" : undefined}
+          />
+          <Row label="最近写库耗时" value={write ? `${write.last_ms} ms` : "—"} />
+          <Row label="最大写库耗时" value={write ? `${write.max_ms} ms` : "—"} />
+        </>
+      )}
+    </HealthCardShell>
+  );
+}
+
 function BackupCard({
   state,
   error,
@@ -487,6 +636,8 @@ export function System() {
   const [runtimeConfig, setRuntimeConfig] = useState<GatewayConfigState | null>(null);
   const [usageTimezone, setUsageTimezone] = useState<UsageTimezoneInfo | null>(null);
   const [usageTimezoneError, setUsageTimezoneError] = useState<string | null>(null);
+  const [usageHealth, setUsageHealth] = useState<UsageHealthInfo | null>(null);
+  const [usageHealthError, setUsageHealthError] = useState<string | null>(null);
   const [backups, setBackups] = useState<SystemBackups | null>(null);
   const [backupsError, setBackupsError] = useState<string | null>(null);
 
@@ -497,6 +648,15 @@ export function System() {
         setBackupsError(null);
       })
       .catch((e: Error) => setBackupsError(e.message));
+  };
+
+  const loadUsageHealth = () => {
+    fetchUsageHealth()
+      .then((info) => {
+        setUsageHealth(info);
+        setUsageHealthError(null);
+      })
+      .catch((e: Error) => setUsageHealthError(e.message));
   };
 
   const loadUsageTimezone = () => {
@@ -510,6 +670,7 @@ export function System() {
 
   useEffect(() => {
     loadUsageTimezone();
+    loadUsageHealth();
     loadBackups();
   }, []);
 
@@ -562,6 +723,10 @@ export function System() {
         <DatabaseCard state={databases} onRefresh={() => void fetchGatewaySchema().then(setDatabases)} />
 
         <UsageTimezoneCard info={usageTimezone} error={usageTimezoneError} onRefresh={loadUsageTimezone} />
+
+        <UsageChannelHealthCard info={usageHealth} error={usageHealthError} onRefresh={loadUsageHealth} />
+
+        <CapacityHealthCard info={usageHealth} error={usageHealthError} onRefresh={loadUsageHealth} />
 
         <BackupCard state={backups} error={backupsError} onRefresh={loadBackups} />
 

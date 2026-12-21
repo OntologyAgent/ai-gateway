@@ -795,7 +795,7 @@ def _selftest() -> int:
             + ["propose_change"]
         ),
     )
-    check("读工具三十七个", len(chat_tools.DECLARATIONS) == 37)
+    check("读工具三十八个", len(chat_tools.DECLARATIONS) == 38)
     check("写操作六十二个", len(chat_write.WRITE_KINDS) == 62)
     check("propose_change 只回规格", tool_propose_change({"kind": "endpoint", "provider_id": "deepseek"})["prefill"]["provider_id"] == "deepseek")
     check("propose_change 拒绝未知 kind", tool_propose_change({"kind": "delete"})["ok"] is False)

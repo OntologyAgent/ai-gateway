@@ -1,6 +1,6 @@
 //! 管理面接口：`GET /admin/version`（规划 M0.1）、`GET /admin/snapshot` 与 `POST /admin/reload`（M0.2 / M0.3）、
 //! `GET /admin/schema`（M0.4）、`GET /admin/config`（M0.5）、`POST /admin/endpoints/{id}/probe`（M2.4）、`GET /admin/routes`（M3.1）、
-//! `GET /admin/circuits`（M1.4 / 7.4 熔断状态只读快照）。
+//! `GET /admin/circuits`（M1.4 / 7.4 熔断状态只读快照）、`GET /admin/usage-health`（M0.6 / M13.4 用量通道与写库指标）。
 //!
 //! 边界：只碰登记（registry）这一摊——snapshot 回答「网关现在用的是哪一版、库现在是哪一版」，
 //! reload 原子替换快照。不产生 `RequestObservation`——与 `/healthz` 同类，管理读写不进请求日志。
@@ -30,6 +30,41 @@ pub async fn version(State(state): State<AppState>, headers: HeaderMap) -> Respo
         "build_commit": version::BUILD_COMMIT,
         "started_at": version::started_at(),
         "uptime_seconds": version::uptime_seconds(),
+    }))
+}
+
+// ─── M0.6 / M13.4 用量通道健康与写库指标 ──────────────────────────────────────
+//
+// 只读进程内计数器与队列瞬时值；不含事件内容、归属值、密钥或库路径。
+// 日志模式没有 SQLite 写库，write 为 null。
+
+/// `GET /admin/usage-health`：用量事件队列容量 / 排队 / 丢弃计数与 SQLite 写库耗时。
+pub async fn usage_health(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(resp) = authorize(&state, &headers) {
+        return resp;
+    }
+    let (capacity, queued) = state.usage.queue_snapshot();
+    let (dropped, dropped_closed, missing_model, attribution_discards) = state.usage.counters();
+    let write = state.usage_write.as_ref().map(|metrics| {
+        let (count, failed, last_ms, max_ms) = metrics.snapshot();
+        json!({
+            "count": count,
+            "failed": failed,
+            "last_ms": last_ms,
+            "max_ms": max_ms,
+        })
+    });
+    ok_json(json!({
+        "sink": state.cfg.usage_sink.kind(),
+        "queue": {
+            "capacity": capacity,
+            "queued": queued,
+            "dropped": dropped,
+            "dropped_closed": dropped_closed,
+            "missing_model": missing_model,
+            "attribution_discards": attribution_discards,
+        },
+        "write": write,
     }))
 }
 

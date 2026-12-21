@@ -578,6 +578,78 @@ class SystemAndInventoryRoutesTests(ReadRoutesTestBase):
         self.assertEqual(zone["stored_offset_minutes"], 480)
         self.assertFalse(zone["rebuild_required"])
 
+    async def test_system_usage_health_and_degraded_modes(self):
+        conn = sqlite3.connect(self.usage)
+        conn.execute(
+            "INSERT OR REPLACE INTO usage_meta(key, value) VALUES ('rebuilt_at', '2026-12-21T10:00:00Z')"
+        )
+        conn.commit()
+        conn.close()
+
+        gateway_body = {
+            "sink": "sqlite",
+            "queue": {
+                "capacity": 1024,
+                "queued": 2,
+                "dropped": 3,
+                "dropped_closed": 1,
+                "missing_model": 4,
+                "attribution_discards": 5,
+                "secret": "should-be-dropped",
+            },
+            "write": {"count": 8, "failed": 1, "last_ms": 2, "max_ms": 9, "extra": "x"},
+        }
+
+        def ok_handler(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(str(request.url), "http://127.0.0.1:18080/admin/usage-health")
+            self.assertEqual(request.headers.get("authorization"), "Bearer gw-admin-token")
+            return httpx.Response(200, json=gateway_body)
+
+        with mock.patch.object(
+            main,
+            "_gateway_client",
+            side_effect=lambda timeout=5.0: httpx.AsyncClient(transport=httpx.MockTransport(ok_handler)),
+        ):
+            response = await self.client.get("/api/system/usage-health")
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertTrue(data["gateway"]["ok"])
+        self.assertEqual(data["gateway"]["sink"], "sqlite")
+        self.assertEqual(data["gateway"]["queue"]["capacity"], 1024)
+        self.assertEqual(data["gateway"]["queue"]["queued"], 2)
+        self.assertEqual(data["gateway"]["queue"]["dropped"], 3)
+        self.assertEqual(data["gateway"]["queue"]["dropped_closed"], 1)
+        self.assertEqual(data["gateway"]["queue"]["missing_model"], 4)
+        self.assertEqual(data["gateway"]["queue"]["attribution_discards"], 5)
+        self.assertNotIn("secret", data["gateway"]["queue"])
+        self.assertEqual(data["gateway"]["write"]["count"], 8)
+        self.assertEqual(data["gateway"]["write"]["failed"], 1)
+        self.assertEqual(data["gateway"]["write"]["max_ms"], 9)
+        self.assertNotIn("extra", data["gateway"]["write"])
+        usage = data["usage_db"]
+        self.assertTrue(usage["configured"])
+        self.assertGreater(usage["size_bytes"], 0)
+        self.assertEqual(usage["last_rebuilt_at"], "2026-12-21T10:00:00Z")
+        self.assertEqual(usage["stored_offset_minutes"], 480)
+        self.assertEqual(usage["stored_label"], "UTC+08:00")
+        self.assertNotIn("path", usage)
+
+        def boom(timeout=5.0):
+            raise httpx.ConnectError("connect failed")
+
+        with mock.patch.object(main, "_gateway_client", side_effect=boom):
+            degraded = await self.client.get("/api/system/usage-health")
+        self.assertEqual(degraded.status_code, 200, degraded.text)
+        self.assertFalse(degraded.json()["gateway"]["ok"])
+        self.assertEqual(degraded.json()["gateway"]["kind"], "unreachable")
+        self.assertTrue(degraded.json()["usage_db"]["configured"])
+
+        with mock.patch.object(main, "GATEWAY_ADMIN_TOKEN", ""):
+            disabled = await self.client.get("/api/system/usage-health")
+        self.assertEqual(disabled.status_code, 200, disabled.text)
+        self.assertFalse(disabled.json()["gateway"]["ok"])
+        self.assertEqual(disabled.json()["gateway"]["kind"], "disabled")
+
     async def test_inventory_gateway_and_provider_routes(self):
         endpoints = await self.client.get("/api/endpoints")
         self.assertEqual(endpoints.status_code, 200, endpoints.text)

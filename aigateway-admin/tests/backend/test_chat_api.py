@@ -178,7 +178,7 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
             ("list_prices", {}), ("list_price_rules", {}), ("list_changes", {}),
             ("list_accounts", {}), ("list_permission_matrix", {}),
             ("usage_summary", {"window_days": 1}), ("usage_events", {"limit": 5}),
-            ("usage_timezone_status", {}), ("list_model_groups", {}),
+            ("usage_timezone_status", {}), ("usage_health", {}), ("list_model_groups", {}),
         ]
         for name, args in cases:
             result = chat_tools.dispatch(name, args, role="platform_admin")
@@ -207,6 +207,18 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
             ]},
             "/admin/circuits": {"circuits": [{"endpoint_id": "e1", "state": "closed"}]},
             "/admin/backups": {"bundles": [{"bundle": "b1"}]},
+            "/admin/usage-health": {
+                "sink": "sqlite",
+                "queue": {
+                    "capacity": 1024,
+                    "queued": 2,
+                    "dropped": 3,
+                    "dropped_closed": 0,
+                    "missing_model": 1,
+                    "attribution_discards": 4,
+                },
+                "write": {"count": 9, "failed": 1, "last_ms": 2, "max_ms": 7},
+            },
         }
         def fake_gateway(method, path):
             if path.startswith("/admin/routes?model="):
@@ -226,6 +238,14 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(circuits["ok"])
             backups = chat_tools.tool_list_backups({})
             self.assertTrue(backups["ok"])
+            health = chat_tools.tool_usage_health({})
+            self.assertTrue(health["ok"])
+            self.assertTrue(health["gateway"]["ok"])
+            self.assertEqual(health["gateway"]["queue"]["capacity"], 1024)
+            self.assertEqual(health["gateway"]["queue"]["dropped"], 3)
+            self.assertEqual(health["gateway"]["write"]["count"], 9)
+            self.assertEqual(health["gateway"]["write"]["max_ms"], 7)
+            self.assertNotIn("数据库", str(health.get("usage_db", {})))
         with mock.patch.object(chat_tools, "_gateway_json", return_value=(None, "网关不可达")):
             failed = chat_tools.tool_gateway_status({})
             self.assertFalse(failed["ok"])

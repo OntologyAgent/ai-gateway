@@ -87,6 +87,13 @@ impl ObservationSender {
         self.attribution_discards.load(Ordering::Relaxed)
     }
 
+    /// 队列快照（容量、当前排队条数），供 `/admin/usage-health` 只读观察。
+    pub fn queue_snapshot(&self) -> (usize, usize) {
+        let capacity = self.sender.max_capacity();
+        let available = self.sender.capacity();
+        (capacity, capacity.saturating_sub(available))
+    }
+
     /// 计数快照（总丢弃、通道已关丢弃、缺模型、归属丢弃），供周期日志与停机摘要使用。
     pub fn counters(&self) -> (u64, u64, u64, u64) {
         (
@@ -287,6 +294,17 @@ mod tests {
         }
         assert_eq!(sender.dropped_events(), 5);
         assert_eq!(sender.missing_model_events(), 0);
+    }
+
+    #[tokio::test]
+    async fn queue_snapshot_reports_capacity_and_queued() {
+        let (sender, mut receiver) = ObservationSender::channel(3);
+        assert_eq!(sender.queue_snapshot(), (3, 0));
+        sender.emit(fact());
+        sender.emit(fact());
+        assert_eq!(sender.queue_snapshot(), (3, 2));
+        let _ = receiver.recv().await;
+        assert_eq!(sender.queue_snapshot(), (3, 1));
     }
 
     #[tokio::test]

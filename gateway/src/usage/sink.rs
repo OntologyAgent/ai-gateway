@@ -9,8 +9,9 @@
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::SqlitePool;
@@ -33,11 +34,43 @@ impl UsageSink for LogSink {
     }
 }
 
+/// SQLite 写库指标（M13.4 容量与性能）：只做计数，不含任何事件内容。
+#[derive(Default)]
+pub struct UsageWriteMetrics {
+    count: AtomicU64,
+    failed: AtomicU64,
+    last_ms: AtomicU64,
+    max_ms: AtomicU64,
+}
+
+impl UsageWriteMetrics {
+    pub fn observe(&self, elapsed_ms: u64, ok: bool) {
+        self.count.fetch_add(1, Ordering::Relaxed);
+        if !ok {
+            self.failed.fetch_add(1, Ordering::Relaxed);
+        }
+        self.last_ms.store(elapsed_ms, Ordering::Relaxed);
+        self.max_ms.fetch_max(elapsed_ms, Ordering::Relaxed);
+    }
+
+    /// （次数、失败次数、最近耗时 ms、最大耗时 ms）
+    pub fn snapshot(&self) -> (u64, u64, u64, u64) {
+        (
+            self.count.load(Ordering::Relaxed),
+            self.failed.load(Ordering::Relaxed),
+            self.last_ms.load(Ordering::Relaxed),
+            self.max_ms.load(Ordering::Relaxed),
+        )
+    }
+}
+
 /// SQLite：管理面查询层的存储。写入失败只计数与告警，不影响转发。
 pub struct SqliteSink {
     pool: SqlitePool,
     /// 统计时区偏移（分钟）。启动时来自登记库，重载时由 `/admin/reload` 更新；每条事件写入时读取。
     day_offset_minutes: Arc<AtomicI32>,
+    /// 写库次数与耗时指标，和 `/admin/usage-health` 共享。
+    metrics: Arc<UsageWriteMetrics>,
 }
 
 const DDL: &[&str] = &[
@@ -143,9 +176,24 @@ impl SqliteSink {
     }
 
     /// 带统计时区偏移打开；偏移通过共享原子值在重载时更新，不用重建 sink。
+    #[cfg(test)]
     pub async fn open_with_offset(
         path: &Path,
         day_offset_minutes: Arc<AtomicI32>,
+    ) -> Result<Self, sqlx::Error> {
+        Self::open_with_offset_metrics(
+            path,
+            day_offset_minutes,
+            Arc::new(UsageWriteMetrics::default()),
+        )
+        .await
+    }
+
+    /// 同 `open_with_offset`，并接入外部共享的写库指标（管理接口读取同一份）。
+    pub async fn open_with_offset_metrics(
+        path: &Path,
+        day_offset_minutes: Arc<AtomicI32>,
+        metrics: Arc<UsageWriteMetrics>,
     ) -> Result<Self, sqlx::Error> {
         let options = SqliteConnectOptions::new()
             .filename(path)
@@ -160,6 +208,7 @@ impl SqliteSink {
         let sink = Self {
             pool,
             day_offset_minutes,
+            metrics,
         };
         sink.seed_meta_if_safe().await?;
         Ok(sink)
@@ -198,118 +247,132 @@ impl SqliteSink {
     }
 }
 
+impl SqliteSink {
+    /// 写一条事件（明细 + 日汇总 + 配额计数）。返回是否成功；失败只告警，不影响转发。
+    async fn write_fact(&self, fact: &UsageFact) -> bool {
+        let mut tx = match self.pool.begin().await {
+            Ok(tx) => tx,
+            Err(e) => {
+                tracing::warn!(error = %e, "usage_sink_write_failed");
+                return false;
+            }
+        };
+        let inserted = match sqlx::query(INSERT)
+            .bind(&fact.request_id)
+            .bind(&fact.ts)
+            .bind(&fact.tenant_id)
+            .bind(&fact.virtual_key_id)
+            .bind(subject_kind(fact.subject_kind))
+            .bind(&fact.subject_id)
+            .bind(&fact.org_id)
+            .bind(org_kind(fact.org_kind))
+            .bind(fact.attributions.project.value.as_deref())
+            .bind(fact.attributions.project.source.map(|s| s.as_str()))
+            .bind(fact.attributions.application.value.as_deref())
+            .bind(fact.attributions.application.source.map(|s| s.as_str()))
+            .bind(fact.attributions.tool.value.as_deref())
+            .bind(fact.attributions.tool.source.map(|s| s.as_str()))
+            .bind(fact.provider.as_deref())
+            .bind(&fact.model)
+            .bind(fact.endpoint_id.as_deref())
+            .bind(fact.status_code as i64)
+            .bind(as_i64(fact.usage.tokens_in))
+            .bind(as_i64(fact.usage.tokens_out))
+            .bind(as_i64(fact.usage.cached_tokens))
+            .bind(fact.usage_state.as_str())
+            .bind(fact.latency_ms as i64)
+            .bind(as_i64(fact.ttft_ms))
+            .bind(fact.user_id.as_deref())
+            .bind(fact.team_id.as_deref())
+            .bind(fact.agent_id.as_deref())
+            .execute(&mut *tx)
+            .await
+        {
+            Ok(done) => done,
+            Err(e) => {
+                tracing::warn!(error = %e, "usage_sink_write_failed");
+                let _ = tx.rollback().await;
+                return false;
+            }
+        };
+        // 重复 request_id：明细没新增，日汇总也不能重复累加。
+        if inserted.rows_affected() == 0 {
+            if let Err(e) = tx.commit().await {
+                tracing::warn!(error = %e, "usage_sink_write_failed");
+                return false;
+            }
+            return true;
+        }
+        let day = crate::usage_time::reporting_day(
+            &fact.ts,
+            self.day_offset_minutes.load(Ordering::Relaxed),
+        );
+        let failed: i64 = i64::from(fact.status_code >= 500);
+        let rejected: i64 = i64::from(matches!(fact.status_code, 401 | 429));
+        let not_captured: i64 = i64::from(matches!(fact.usage_state, UsageState::NotCaptured));
+        let result = sqlx::query(UPSERT_DAILY)
+            .bind(&day)
+            .bind(&fact.org_id)
+            .bind(org_kind(fact.org_kind))
+            .bind(fact.attributions.project.value.as_deref().unwrap_or(""))
+            .bind(fact.attributions.application.value.as_deref().unwrap_or(""))
+            .bind(&fact.virtual_key_id)
+            .bind(&fact.model)
+            .bind(fact.provider.as_deref().unwrap_or(""))
+            .bind(fact.endpoint_id.as_deref().unwrap_or(""))
+            .bind(fact.status_code as i64)
+            .bind(failed)
+            .bind(rejected)
+            .bind(as_i64(fact.usage.tokens_in).unwrap_or(0))
+            .bind(as_i64(fact.usage.tokens_out).unwrap_or(0))
+            .bind(as_i64(fact.usage.cached_tokens).unwrap_or(0))
+            .bind(not_captured)
+            .bind(&fact.ts)
+            .bind(fact.user_id.as_deref().unwrap_or(""))
+            .bind(fact.team_id.as_deref().unwrap_or(""))
+            .bind(fact.agent_id.as_deref().unwrap_or(""))
+            .execute(&mut *tx)
+            .await;
+        if result.is_ok() {
+            let tokens = as_i64(fact.usage.tokens_in).unwrap_or(0)
+                + as_i64(fact.usage.tokens_out).unwrap_or(0);
+            let quota = sqlx::query(UPSERT_QUOTA)
+                .bind(day)
+                .bind(&fact.org_id)
+                .bind(fact.attributions.project.value.as_deref().unwrap_or(""))
+                .bind(&fact.virtual_key_id)
+                .bind(tokens)
+                .bind(&fact.ts)
+                .execute(&mut *tx)
+                .await;
+            if let Err(e) = quota {
+                tracing::warn!(error = %e, "quota_usage_write_failed");
+            }
+        }
+        match result {
+            Ok(_) => {
+                if let Err(e) = tx.commit().await {
+                    tracing::warn!(error = %e, "usage_sink_write_failed");
+                    return false;
+                }
+                true
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "usage_sink_write_failed");
+                let _ = tx.rollback().await;
+                false
+            }
+        }
+    }
+}
+
 impl UsageSink for SqliteSink {
     fn record<'a>(&'a self, fact: &'a UsageFact) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
-            let mut tx = match self.pool.begin().await {
-                Ok(tx) => tx,
-                Err(e) => {
-                    tracing::warn!(error = %e, "usage_sink_write_failed");
-                    return;
-                }
-            };
-            let inserted = match sqlx::query(INSERT)
-                .bind(&fact.request_id)
-                .bind(&fact.ts)
-                .bind(&fact.tenant_id)
-                .bind(&fact.virtual_key_id)
-                .bind(subject_kind(fact.subject_kind))
-                .bind(&fact.subject_id)
-                .bind(&fact.org_id)
-                .bind(org_kind(fact.org_kind))
-                .bind(fact.attributions.project.value.as_deref())
-                .bind(fact.attributions.project.source.map(|s| s.as_str()))
-                .bind(fact.attributions.application.value.as_deref())
-                .bind(fact.attributions.application.source.map(|s| s.as_str()))
-                .bind(fact.attributions.tool.value.as_deref())
-                .bind(fact.attributions.tool.source.map(|s| s.as_str()))
-                .bind(fact.provider.as_deref())
-                .bind(&fact.model)
-                .bind(fact.endpoint_id.as_deref())
-                .bind(fact.status_code as i64)
-                .bind(as_i64(fact.usage.tokens_in))
-                .bind(as_i64(fact.usage.tokens_out))
-                .bind(as_i64(fact.usage.cached_tokens))
-                .bind(fact.usage_state.as_str())
-                .bind(fact.latency_ms as i64)
-                .bind(as_i64(fact.ttft_ms))
-                .bind(fact.user_id.as_deref())
-                .bind(fact.team_id.as_deref())
-                .bind(fact.agent_id.as_deref())
-                .execute(&mut *tx)
-                .await
-            {
-                Ok(done) => done,
-                Err(e) => {
-                    tracing::warn!(error = %e, "usage_sink_write_failed");
-                    let _ = tx.rollback().await;
-                    return;
-                }
-            };
-            // 重复 request_id：明细没新增，日汇总也不能重复累加。
-            if inserted.rows_affected() == 0 {
-                if let Err(e) = tx.commit().await {
-                    tracing::warn!(error = %e, "usage_sink_write_failed");
-                }
-                return;
-            }
-            let day = crate::usage_time::reporting_day(
-                &fact.ts,
-                self.day_offset_minutes.load(Ordering::Relaxed),
-            );
-            let failed: i64 = i64::from(fact.status_code >= 500);
-            let rejected: i64 = i64::from(matches!(fact.status_code, 401 | 429));
-            let not_captured: i64 = i64::from(matches!(fact.usage_state, UsageState::NotCaptured));
-            let result = sqlx::query(UPSERT_DAILY)
-                .bind(&day)
-                .bind(&fact.org_id)
-                .bind(org_kind(fact.org_kind))
-                .bind(fact.attributions.project.value.as_deref().unwrap_or(""))
-                .bind(fact.attributions.application.value.as_deref().unwrap_or(""))
-                .bind(&fact.virtual_key_id)
-                .bind(&fact.model)
-                .bind(fact.provider.as_deref().unwrap_or(""))
-                .bind(fact.endpoint_id.as_deref().unwrap_or(""))
-                .bind(fact.status_code as i64)
-                .bind(failed)
-                .bind(rejected)
-                .bind(as_i64(fact.usage.tokens_in).unwrap_or(0))
-                .bind(as_i64(fact.usage.tokens_out).unwrap_or(0))
-                .bind(as_i64(fact.usage.cached_tokens).unwrap_or(0))
-                .bind(not_captured)
-                .bind(&fact.ts)
-                .bind(fact.user_id.as_deref().unwrap_or(""))
-                .bind(fact.team_id.as_deref().unwrap_or(""))
-                .bind(fact.agent_id.as_deref().unwrap_or(""))
-                .execute(&mut *tx)
-                .await;
-            if result.is_ok() {
-                let tokens = as_i64(fact.usage.tokens_in).unwrap_or(0)
-                    + as_i64(fact.usage.tokens_out).unwrap_or(0);
-                let quota = sqlx::query(UPSERT_QUOTA)
-                    .bind(day)
-                    .bind(&fact.org_id)
-                    .bind(fact.attributions.project.value.as_deref().unwrap_or(""))
-                    .bind(&fact.virtual_key_id)
-                    .bind(tokens)
-                    .bind(&fact.ts)
-                    .execute(&mut *tx)
-                    .await;
-                if let Err(e) = quota {
-                    tracing::warn!(error = %e, "quota_usage_write_failed");
-                }
-            }
-            match result {
-                Ok(_) => {
-                    if let Err(e) = tx.commit().await {
-                        tracing::warn!(error = %e, "usage_sink_write_failed");
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "usage_sink_write_failed");
-                    let _ = tx.rollback().await;
-                }
-            }
+            let started = Instant::now();
+            let ok = self.write_fact(fact).await;
+            self.metrics
+                .observe(started.elapsed().as_millis() as u64, ok);
         })
     }
 }
@@ -465,6 +528,42 @@ mod tests {
             .expect("读 usage_daily");
         pool.close().await;
         rows
+    }
+
+    #[test]
+    fn write_metrics_tracks_count_failures_and_max() {
+        let metrics = UsageWriteMetrics::default();
+        metrics.observe(5, true);
+        metrics.observe(12, false);
+        metrics.observe(3, true);
+        assert_eq!(metrics.snapshot(), (3, 1, 3, 12));
+    }
+
+    #[tokio::test]
+    async fn sink_records_write_metrics_for_each_event() {
+        let path = test_path();
+        let metrics = Arc::new(UsageWriteMetrics::default());
+        let sink = SqliteSink::open_with_offset_metrics(
+            &path,
+            Arc::new(AtomicI32::new(0)),
+            metrics.clone(),
+        )
+        .await
+        .expect("打开 sink");
+        sink.record(&fact(
+            "m1",
+            "2026-12-15T08:00:00Z",
+            "org-a",
+            "m-alpha",
+            200,
+            Some((1, 1)),
+            UsageState::Captured,
+        ))
+        .await;
+        let (count, failed, last_ms, max_ms) = metrics.snapshot();
+        assert_eq!(count, 1);
+        assert_eq!(failed, 0);
+        assert!(last_ms <= max_ms, "max 不应小于最近耗时");
     }
 
     #[tokio::test]

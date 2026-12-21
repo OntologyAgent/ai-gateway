@@ -139,11 +139,16 @@ pub async fn serve(
     let usage_day_offset = Arc::new(AtomicI32::new(0));
     let (usage, usage_receiver) =
         crate::usage::sender::ObservationSender::channel(cfg.usage_queue_capacity);
+    let write_metrics = Arc::new(crate::usage::sink::UsageWriteMetrics::default());
     let sink: std::sync::Arc<dyn crate::usage::sink::UsageSink> = match &cfg.usage_sink {
         crate::config::UsageSinkConfig::Log => std::sync::Arc::new(crate::usage::sink::LogSink),
         crate::config::UsageSinkConfig::Sqlite { path } => {
-            match crate::usage::sink::SqliteSink::open_with_offset(path, usage_day_offset.clone())
-                .await
+            match crate::usage::sink::SqliteSink::open_with_offset_metrics(
+                path,
+                usage_day_offset.clone(),
+                write_metrics.clone(),
+            )
+            .await
             {
                 Ok(s) => std::sync::Arc::new(s),
                 Err(e) => {
@@ -153,8 +158,12 @@ pub async fn serve(
             }
         }
         crate::config::UsageSinkConfig::Both { path } => {
-            match crate::usage::sink::SqliteSink::open_with_offset(path, usage_day_offset.clone())
-                .await
+            match crate::usage::sink::SqliteSink::open_with_offset_metrics(
+                path,
+                usage_day_offset.clone(),
+                write_metrics.clone(),
+            )
+            .await
             {
                 Ok(s) => std::sync::Arc::new(crate::usage::sink::TeeSink::new(
                     std::sync::Arc::new(crate::usage::sink::LogSink),
@@ -166,6 +175,10 @@ pub async fn serve(
                 }
             }
         }
+    };
+    let usage_write = match &cfg.usage_sink {
+        crate::config::UsageSinkConfig::Log => None,
+        _ => Some(write_metrics),
     };
     tokio::spawn(crate::usage::sender::consume_with_sink(
         usage_receiver,
@@ -261,6 +274,7 @@ pub async fn serve(
         key_columns,
         usage,
         usage_day_offset,
+        usage_write,
         quotas: std::sync::Arc::new(crate::governance::QuotaGovernor::new()),
         rejected,
         timing: std::sync::Arc::new(std::sync::RwLock::new(timing_initial)),
@@ -274,6 +288,7 @@ pub async fn serve(
         .route("/admin/presets", get(admin::presets))
         .route("/admin/routes", get(admin::routes))
         .route("/admin/circuits", get(admin::circuits))
+        .route("/admin/usage-health", get(admin::usage_health))
         .route("/admin/quota-usage", get(admin::quota_usage))
         .route("/admin/route-preview", post(admin::route_preview))
         .route("/admin/quota-spend", post(admin::quota_spend))

@@ -526,7 +526,7 @@ try {
   // ── 4. 对话工具按动作裁剪 ─────────────────────────────
   const infoRoot = await admin.req("GET", "/api/chat/info");
   assert(infoRoot.status === 200 && infoRoot.json.tools.includes("probe_endpoint") && infoRoot.json.tools.includes("propose_key_create") && infoRoot.json.tools.includes("propose_change"), "超管对话工具齐全");
-  assert(["list_circuits", "list_backups", "usage_timezone_status", "list_accounts", "list_permission_matrix", "list_auth_events", "list_dictionary"].every((name) => infoRoot.json.tools.includes(name)), "超管具备 M12.11 与 M1.4 新增只读工具");
+  assert(["list_circuits", "list_backups", "usage_timezone_status", "usage_health", "list_accounts", "list_permission_matrix", "list_auth_events", "list_dictionary"].every((name) => infoRoot.json.tools.includes(name)), "超管具备 M12.11 与 M1.4 新增只读工具");
   assert(["propose_key_rotate", "propose_reload", "propose_setting_upsert"].every((name) => infoRoot.json.tools.includes(name)), "超管具备 M12.12-A 新增写表单");
   const m12bForms = ["propose_account_create", "propose_account_disable", "propose_account_enable", "propose_account_role", "propose_account_invite", "propose_account_reset_password", "propose_backup"];
   assert(m12bForms.every((name) => infoRoot.json.tools.includes(name)), "超管具备 M12.12-B 账号与备份写表单");
@@ -543,7 +543,7 @@ try {
   const infoOps = await ops.req("GET", "/api/chat/info");
   const opsTools = infoOps.json.tools;
   assert(infoOps.status === 200 && opsTools.includes("probe_endpoint") && opsTools.includes("list_changes"), "运维有探测与审计读工具");
-  assert(opsTools.includes("list_circuits") && opsTools.includes("list_backups") && opsTools.includes("usage_timezone_status"), "运维有系统只读工具");
+  assert(opsTools.includes("list_circuits") && opsTools.includes("list_backups") && opsTools.includes("usage_timezone_status") && opsTools.includes("usage_health"), "运维有系统只读工具");
   assert(opsTools.includes("list_dictionary") && !opsTools.includes("propose_dictionary_upsert") && !opsTools.includes("propose_dictionary_disable"), "运维可读归属字典但无写表单");
   assert(opsTools.includes("list_prices") && !opsTools.includes("propose_price_publish"), "运维可读价格表但无写表单");
   assert(opsTools.includes("list_price_rules") && !opsTools.includes("propose_price_rule_publish"), "运维可读计价规则但无写表单");
@@ -580,7 +580,7 @@ try {
   const infoViewer = await viewer.req("GET", "/api/chat/info");
   const viewerTools = infoViewer.json.tools;
   assert(infoViewer.status === 200 && viewerTools.includes("usage_events") && viewerTools.includes("list_keys") && viewerTools.includes("list_changes"), "内部只读有读工具");
-  assert(viewerTools.includes("list_auth_events") && viewerTools.includes("list_circuits") && viewerTools.includes("list_backups") && viewerTools.includes("usage_timezone_status"), "内部只读有完整审计与系统只读工具");
+  assert(viewerTools.includes("list_auth_events") && viewerTools.includes("list_circuits") && viewerTools.includes("list_backups") && viewerTools.includes("usage_timezone_status") && viewerTools.includes("usage_health"), "内部只读有完整审计与系统只读工具");
   assert(!viewerTools.includes("list_accounts") && !viewerTools.includes("list_permission_matrix"), "内部只读无账号管理读工具");
   assert(!viewerTools.includes("probe_endpoint") && !viewerTools.includes("propose_change") && !viewerTools.includes("propose_provider_upsert") && !viewerTools.includes("propose_key_create") && !viewerTools.includes("propose_key_rotate") && !viewerTools.includes("propose_reload") && !viewerTools.includes("propose_setting_upsert"), "内部只读无探测与写表单");
   assert(m12bForms.every((name) => !viewerTools.includes(name)), "内部只读无账号与备份写表单");

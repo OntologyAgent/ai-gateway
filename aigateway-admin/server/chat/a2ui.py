@@ -281,6 +281,47 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             ]
         ]
         return [table_block(prefix + "-tz", "统计时区", ["当前偏移", "标签", "已生成偏移", "待重算"], rows)], []
+    if name == "usage_health":
+        gateway = result.get("gateway") if isinstance(result.get("gateway"), dict) else {}
+        queue = gateway.get("queue") if isinstance(gateway.get("queue"), dict) else {}
+        write = gateway.get("write") if isinstance(gateway.get("write"), dict) else None
+        usage_db = result.get("usage_db") if isinstance(result.get("usage_db"), dict) else {}
+        if gateway.get("ok"):
+            sink = str(gateway.get("sink") or "—")
+            queue_row = [
+                "事件队列",
+                "容量 %s · 排队 %s" % (queue.get("capacity", 0), queue.get("queued", 0)),
+                "写入端：%s" % sink,
+            ]
+            drop_row = [
+                "丢弃 / 缺失",
+                "丢弃 %s · 关闭丢弃 %s" % (queue.get("dropped", 0), queue.get("dropped_closed", 0)),
+                "缺失模型 %s · 归属丢弃 %s" % (queue.get("missing_model", 0), queue.get("attribution_discards", 0)),
+            ]
+            if write is not None:
+                write_row = [
+                    "写库",
+                    "%s 次 · 失败 %s" % (write.get("count", 0), write.get("failed", 0)),
+                    "最近 %s ms · 最大 %s ms" % (write.get("last_ms", 0), write.get("max_ms", 0)),
+                ]
+            else:
+                write_row = ["写库", "日志模式（不写库）", "—"]
+        else:
+            detail = str(gateway.get("detail") or "网关不可达")
+            queue_row = ["事件队列", "不可用", detail]
+            drop_row = ["丢弃 / 缺失", "不可用", detail]
+            write_row = ["写库", "不可用", detail]
+        size = usage_db.get("size_bytes")
+        size_text = "%s 字节" % size if isinstance(size, int) else "—"
+        rebuilt = str(usage_db.get("last_rebuilt_at") or "—")
+        offset_label = str(usage_db.get("stored_label") or "UTC")
+        rows = [
+            queue_row,
+            drop_row,
+            write_row,
+            ["用量库", size_text, "最近重建 %s · 统计时区 %s" % (rebuilt, offset_label)],
+        ]
+        return [table_block(prefix + "-usage-health", "用量通道健康与容量", ["指标", "当前值", "说明"], rows)], []
     if name == "list_accounts":
         from server.auth.permissions import ROLES_ZH
 

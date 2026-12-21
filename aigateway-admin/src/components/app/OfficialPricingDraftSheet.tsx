@@ -11,6 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { useCan } from "@/lib/permissions";
 import { formatPrice, nativeFormatLabel } from "@/lib/prices";
+import { currencySymbol, MAX_PRICE_MICROS, microsToPriceInput, priceInputToMicros } from "@/lib/money";
 import { pricingModelTypeLabel } from "@/lib/rules";
 import {
   draftKey,
@@ -45,7 +46,7 @@ type DraftFormState = {
   rule: RuleFormState | null;
 };
 
-const MAX_MICROS = 1_000_000_000;
+const UNMODELED_TAB = "__unmodeled__";
 
 function initForms(drafts: PricingDraft[]): Record<string, DraftFormState> {
   const next: Record<string, DraftFormState> = {};
@@ -56,10 +57,10 @@ function initForms(drafts: PricingDraft[]): Record<string, DraftFormState> {
       included: true,
       price: price
         ? {
-            input: String(price.fields.input_price_micros ?? ""),
-            output: String(price.fields.output_price_micros ?? ""),
-            cacheRead: String(price.fields.cache_read_price_micros ?? ""),
-            cacheWrite: price.fields.cache_write_price_micros === null ? "" : String(price.fields.cache_write_price_micros),
+            input: microsToPriceInput(price.fields.input_price_micros),
+            output: microsToPriceInput(price.fields.output_price_micros),
+            cacheRead: microsToPriceInput(price.fields.cache_read_price_micros),
+            cacheWrite: microsToPriceInput(price.fields.cache_write_price_micros),
             effectiveFrom: price.fields.effective_from ?? "",
             effectiveTo: price.fields.effective_to ?? "",
             note: price.fields.note ?? "",
@@ -92,19 +93,23 @@ class DraftFieldError extends Error {
 }
 
 function parseMicros(draftKey: string, field: DraftField, raw: string, label: string, required: boolean): number | null {
-  const text = raw.trim();
-  if (!text) {
+  const parsed = priceInputToMicros(raw);
+  if (parsed.ok) return parsed.value;
+  if (parsed.reason === "empty") {
     if (required) throw new DraftFieldError(draftKey, field, label + "必填");
     return null;
   }
-  if (!/^\d+$/.test(text)) {
-    throw new DraftFieldError(draftKey, field, label + " 要是非负整数（1e-6 原币 / 百万 token）");
+  if (parsed.reason === "format") {
+    throw new DraftFieldError(draftKey, field, label + " 要填非负数字（原币 / 百万 token，如 2 或 0.04）");
   }
-  const value = Number(text);
-  if (!Number.isSafeInteger(value) || value > MAX_MICROS) {
-    throw new DraftFieldError(draftKey, field, label + " 超出范围（0–" + MAX_MICROS + "）");
+  if (parsed.reason === "precision") {
+    throw new DraftFieldError(draftKey, field, label + " 最多 6 位小数（最小 1e-6 原币）");
   }
-  return value;
+  throw new DraftFieldError(
+    draftKey,
+    field,
+    label + " 超出范围（0–" + MAX_PRICE_MICROS / 1_000_000 + " 原币 / 百万 token）"
+  );
 }
 
 function parseTimes(draftKey: string, rawFrom: string, rawTo: string): { from: string; to: string } {
@@ -210,12 +215,26 @@ export function OfficialPricingDraftSheet({
   const [error, setError] = useState<string | null>(null);
   const [fieldError, setFieldError] = useState<{ key: string; field: DraftField; message: string } | null>(null);
   const [pending, setPending] = useState<{ title: string; ops: Record<string, unknown>[]; proposalId?: string } | null>(null);
+  const [activeTab, setActiveTab] = useState<string>("");
 
   const initialForms = useMemo(() => initForms(drafts), [drafts]);
+  const modelCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const draft of drafts) counts.set(draft.match.model, (counts.get(draft.match.model) ?? 0) + 1);
+    return counts;
+  }, [drafts]);
+  const totalUnmodeled = drafts.reduce((sum, draft) => sum + draft.unmodeled_terms.length, 0);
+
+  const draftTabLabel = (draft: PricingDraft): string => {
+    const model = draft.match.model;
+    if ((modelCounts.get(model) ?? 0) <= 1) return model;
+    return model + " · " + nativeFormatLabel(draft.match.native_format) + " · " + draft.match.currency;
+  };
 
   useEffect(() => {
     if (!open) return;
     setForms(initialForms);
+    setActiveTab(Object.keys(initialForms)[0] ?? UNMODELED_TAB);
     setError(null);
     setFieldError(null);
   }, [open, initialForms]);
@@ -259,7 +278,13 @@ export function OfficialPricingDraftSheet({
       onOpenChange(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : "草案校验未通过");
-      setFieldError(e instanceof DraftFieldError ? { key: e.draftKey, field: e.field, message: e.message } : null);
+      if (e instanceof DraftFieldError) {
+        setFieldError({ key: e.draftKey, field: e.field, message: e.message });
+        // 出错的草案可能不在当前页签，切过去让输入框和错误对上
+        setActiveTab(e.draftKey);
+      } else {
+        setFieldError(null);
+      }
     }
   };
 
@@ -274,6 +299,58 @@ export function OfficialPricingDraftSheet({
             </SheetDescription>
           </SheetHeader>
 
+          {drafts.length > 0 ? (
+            <div
+              role="tablist"
+              aria-label="官方计价草案"
+              className="flex flex-wrap items-center gap-2 border-b border-border px-5 py-3"
+            >
+              {drafts.map((draft) => {
+                const key = draftKey(draft);
+                const form = forms[key];
+                const active = activeTab === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-testid="draft-tab"
+                    data-draft-id={draft.draft_id}
+                    data-draft-key={key}
+                    onClick={() => setActiveTab(key)}
+                    className={
+                      "inline-flex items-center gap-1.5 rounded-ctl border px-3 py-1.5 font-mono text-[length:var(--text-section-title)] transition-colors " +
+                      (active
+                        ? "border-primary/40 bg-primary/10 text-primary"
+                        : "border-border bg-white/50 text-muted-foreground hover:bg-white/80")
+                    }
+                  >
+                    {draftTabLabel(draft)}
+                    {draft.needs_review ? <span className="font-sans text-[length:var(--text-caption)] text-warn">需核对</span> : null}
+                    {form && !form.included ? <span className="font-sans text-[length:var(--text-caption)] text-faint">未纳入</span> : null}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === UNMODELED_TAB}
+                data-testid="draft-tab-unmodeled"
+                onClick={() => setActiveTab(UNMODELED_TAB)}
+                className={
+                  "inline-flex items-center gap-1.5 rounded-ctl border px-3 py-1.5 text-[length:var(--text-section-title)] transition-colors " +
+                  (activeTab === UNMODELED_TAB
+                    ? "border-primary/40 bg-primary/10 text-primary"
+                    : "border-border bg-white/50 text-muted-foreground hover:bg-white/80")
+                }
+              >
+                未建模条款
+                <span className="font-mono text-[length:var(--text-caption)] tabular-nums">{totalUnmodeled}</span>
+              </button>
+            </div>
+          ) : null}
+
           <div data-testid="official-pricing-draft-sheet" className="flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
             {drafts.length === 0 ? (
               <p className="rounded-ctl border border-border bg-white/70 px-3 py-6 text-center text-[length:var(--text-section-title)] text-muted-foreground">
@@ -284,8 +361,10 @@ export function OfficialPricingDraftSheet({
               const key = draftKey(draft);
               const form = forms[key];
               if (!form) return null;
+              if (activeTab !== key) return null;
               const price = draft.base_price;
               const rule = draft.rule;
+              const priceSymbol = price ? currencySymbol(price.fields.currency) : "";
               // 字段级错误挂在对应输入框下方，文案去掉「模型：」前缀，避免卡片内重复
               const fieldErrorFor = (field: DraftField): string | undefined => {
                 if (!fieldError || fieldError.key !== key || fieldError.field !== field) return undefined;
@@ -382,21 +461,6 @@ export function OfficialPricingDraftSheet({
                     </div>
                   ) : null}
 
-                  {draft.unmodeled_terms.length > 0 ? (
-                    <details className="rounded-ctl border border-border/70 bg-white/60 px-2.5 py-1.5 text-[length:var(--text-caption)] leading-relaxed text-ink-2">
-                      <summary className="cursor-pointer select-none text-[length:var(--text-table)] text-muted-foreground">
-                        未建模条款（{draft.unmodeled_terms.length} 条）
-                      </summary>
-                      <ul className="mt-1 space-y-0.5 pl-3.5">
-                        {draft.unmodeled_terms.map((term, termIndex) => (
-                          <li key={termIndex} className="list-disc">
-                            {term}
-                          </li>
-                        ))}
-                      </ul>
-                    </details>
-                  ) : null}
-
                   {price && form.price ? (
                     <div className="space-y-2 rounded-ctl border border-border/70 bg-white/60 p-2.5">
                       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -410,48 +474,57 @@ export function OfficialPricingDraftSheet({
                       </div>
                       <p className="text-[length:var(--text-caption)] text-faint">
                         {price.fields.provider_id} / {price.fields.model} / {nativeFormatLabel(price.fields.native_format)} / {price.fields.currency}
-                        {"　"}输入 {formatPrice(price.fields.input_price_micros, price.fields.currency)} · 输出 {formatPrice(price.fields.output_price_micros, price.fields.currency)}
+                        {"　"}草案原值：输入 {formatPrice(price.fields.input_price_micros, price.fields.currency)} · 输出 {formatPrice(price.fields.output_price_micros, price.fields.currency)} · 缓存读{" "}
+                        {formatPrice(price.fields.cache_read_price_micros, price.fields.currency)}
+                        {price.fields.cache_write_price_micros !== null && price.fields.cache_write_price_micros !== undefined
+                          ? " · 缓存写 " + formatPrice(price.fields.cache_write_price_micros, price.fields.currency)
+                          : ""}
                       </p>
                       <div className="grid grid-cols-4 gap-2">
-                        <FormField id={"draft-price-input-" + index} label="输入单价" required error={fieldErrorFor("input")}>
+                        <FormField id={"draft-price-input-" + index} label={"输入单价（" + priceSymbol + "/1M）"} required error={fieldErrorFor("input")}>
                           <Input
                             id={"draft-price-input-" + index}
                             value={form.price.input}
                             onChange={(event) => patchPrice(key, { input: event.target.value })}
-                            inputMode="numeric"
+                            inputMode="decimal"
+                            placeholder="2"
                             className="h-8 rounded-ctl font-mono text-[length:var(--text-control)]"
                           />
                         </FormField>
-                        <FormField id={"draft-price-output-" + index} label="输出单价" required error={fieldErrorFor("output")}>
+                        <FormField id={"draft-price-output-" + index} label={"输出单价（" + priceSymbol + "/1M）"} required error={fieldErrorFor("output")}>
                           <Input
                             id={"draft-price-output-" + index}
                             value={form.price.output}
                             onChange={(event) => patchPrice(key, { output: event.target.value })}
-                            inputMode="numeric"
+                            inputMode="decimal"
+                            placeholder="8"
                             className="h-8 rounded-ctl font-mono text-[length:var(--text-control)]"
                           />
                         </FormField>
-                        <FormField id={"draft-price-cache-read-" + index} label="缓存读取" required error={fieldErrorFor("cacheRead")}>
+                        <FormField id={"draft-price-cache-read-" + index} label={"缓存读取（" + priceSymbol + "/1M）"} required error={fieldErrorFor("cacheRead")}>
                           <Input
                             id={"draft-price-cache-read-" + index}
                             value={form.price.cacheRead}
                             onChange={(event) => patchPrice(key, { cacheRead: event.target.value })}
-                            inputMode="numeric"
+                            inputMode="decimal"
+                            placeholder="0.04"
                             className="h-8 rounded-ctl font-mono text-[length:var(--text-control)]"
                           />
                         </FormField>
-                        <FormField id={"draft-price-cache-write-" + index} label="缓存写入（可空）" error={fieldErrorFor("cacheWrite")}>
+                        <FormField id={"draft-price-cache-write-" + index} label={"缓存写入（可空，" + priceSymbol + "/1M）"} error={fieldErrorFor("cacheWrite")}>
                           <Input
                             id={"draft-price-cache-write-" + index}
                             value={form.price.cacheWrite}
                             onChange={(event) => patchPrice(key, { cacheWrite: event.target.value })}
-                            inputMode="numeric"
+                            inputMode="decimal"
                             placeholder="留空 = 未单独定价"
                             className="h-8 rounded-ctl font-mono text-[length:var(--text-control)]"
                           />
                         </FormField>
                       </div>
-                      <p className="text-[length:var(--text-caption)] text-faint">单位：1e-6 原币 / 百万 token（$0.30/1M = 300000）。</p>
+                      <p className="text-[length:var(--text-caption)] text-faint">
+                        按 {priceSymbol}/百万 token 填写（最多 6 位小数），提交时换算成 1e-6 原币；例：{priceSymbol}2/1M = 2000000，{priceSymbol}0.04/1M = 40000。
+                      </p>
                       <div className="grid grid-cols-2 gap-2">
                         <FormField id={"draft-price-from-" + index} label="生效起（默认现在）" required error={fieldErrorFor("effectiveFrom")} help="官方按量定价未标生效日：默认按当前时刻立即生效，可调整。">
                           <DateTimePicker
@@ -541,6 +614,49 @@ export function OfficialPricingDraftSheet({
                 </section>
               );
             })}
+
+            {drafts.length > 0 && activeTab === UNMODELED_TAB ? (
+              <section data-testid="draft-unmodeled-panel" className="space-y-3">
+                {totalUnmodeled === 0 ? (
+                  <p className="rounded-ctl border border-border bg-white/70 px-3 py-6 text-center text-[length:var(--text-section-title)] text-muted-foreground">
+                    没有未建模条款。
+                  </p>
+                ) : (
+                  drafts
+                    .filter((draft) => draft.unmodeled_terms.length > 0)
+                    .map((draft) => {
+                      const form = forms[draftKey(draft)];
+                      return (
+                        <div
+                          key={draftKey(draft)}
+                          data-testid="draft-unmodeled-group"
+                          data-draft-id={draft.draft_id}
+                          className="rounded-ctl border border-border bg-white/70 p-3"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <b className="font-mono text-[length:var(--text-section-title)]">{draftTabLabel(draft)}</b>
+                            <span className="rounded-[5px] border border-border/70 bg-white px-1.5 py-px text-[length:var(--text-caption)] text-ink-2">
+                              {draft.unmodeled_terms.length} 条
+                            </span>
+                            {form && !form.included ? (
+                              <span className="rounded-[5px] border border-border/70 bg-white px-1.5 py-px text-[length:var(--text-caption)] text-faint">
+                                未纳入本次发布
+                              </span>
+                            ) : null}
+                          </div>
+                          <ul className="mt-2 space-y-1 pl-3.5 text-[length:var(--text-table)] leading-relaxed text-ink-2">
+                            {draft.unmodeled_terms.map((term, termIndex) => (
+                              <li key={termIndex} className="list-disc">
+                                {term}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      );
+                    })
+                )}
+              </section>
+            ) : null}
 
             {error ? (
               <p data-testid="draft-error" className="rounded-ctl border border-warn/30 bg-warn/8 px-3 py-2 text-[length:var(--text-section-title)] text-warn">

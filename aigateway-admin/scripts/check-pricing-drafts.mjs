@@ -217,9 +217,17 @@ try {
     noPriceOpsInConfigAudit: !registryOps.includes("price.publish") && !registryOps.includes("price_rule.publish"),
     pricingNotYet: Number(sql(ADMIN_DB, "SELECT COUNT(*) FROM model_prices;")) === 0 && Number(sql(ADMIN_DB, "SELECT COUNT(*) FROM price_rules;")) === 0 && Number(sql(ADMIN_DB, "SELECT COUNT(*) FROM pricing_changes;")) === 0,
   };
-  // ── 3. 草案 Sheet：编辑生效期 → 预览 → 二次认证错密码/正确落库 ──
+  // ── 3. 草案 Sheet：不同模型分页签、未建模条款放最后；单价按原币/百万 token 填写 ──
   const flashCard = page.locator('[data-testid=official-pricing-draft-card][data-draft-id="deepseek-deepseek-flash"]');
   const sheetText = await flashCard.innerText();
+  const draftTabs = page.locator("[data-testid=draft-tab]");
+  const unmodeledTab = page.locator("[data-testid=draft-tab-unmodeled]");
+  const tabTexts = await page.locator("[data-testid=draft-tab], [data-testid=draft-tab-unmodeled]").allInnerTexts();
+  await unmodeledTab.click();
+  await page.locator("[data-testid=draft-unmodeled-panel]").waitFor({ timeout: 10000 });
+  const unmodeledPanelText = await page.locator("[data-testid=draft-unmodeled-panel]").innerText();
+  await page.locator('[data-testid=draft-tab][data-draft-id="deepseek-deepseek-flash"]').click();
+  await flashCard.waitFor({ timeout: 10000 });
   const priceFrom = flashCard.locator("button[id^='draft-price-from-']").first();
   const ruleFrom = flashCard.locator("button[id^='draft-rule-from-']").first();
   const priceFromValue = await getDateTime(page, priceFrom);
@@ -232,12 +240,20 @@ try {
   out.sheet = {
     showsNewMode: sheetText.includes("新建条目"),
     showsSource: sheetText.includes("DeepSeek 官方定价页") && sheetText.includes("抓取于 2026-12-18"),
-    showsUnmodeled: sheetText.includes("未建模条款"),
+    showsUnmodeled: (await draftTabs.count()) === 1 && (await unmodeledTab.count()) === 1 && tabTexts.length === 2 && tabTexts[1].includes("未建模条款") && /5/.test(tabTexts[1]),
+    unmodeledPanelShowsTerms: unmodeledPanelText.includes("deepseek-flash") && unmodeledPanelText.includes("5 条") && unmodeledPanelText.includes("峰谷规则"),
     showsAutoNowHelp: sheetText.includes("官方按量定价未标生效日：默认按当前时刻立即生效"),
     ratesPrefilled:
-      (await flashCard.locator("input[id^='draft-price-input-']").inputValue()) === "2000000" &&
-      (await flashCard.locator("input[id^='draft-price-output-']").inputValue()) === "8000000" &&
+      (await flashCard.locator("input[id^='draft-price-input-']").inputValue()) === "2" &&
+      (await flashCard.locator("input[id^='draft-price-output-']").inputValue()) === "8" &&
+      (await flashCard.locator("input[id^='draft-price-cache-read-']").inputValue()) === "0.04" &&
+      (await flashCard.locator("input[id^='draft-price-cache-write-']").inputValue()) === "" &&
       (await flashCard.locator("textarea[id^='draft-rule-json-']").inputValue()).includes("off_peak_half"),
+    priceUnitLabelsShowCurrency:
+      sheetText.includes("输入单价（¥/1M）") &&
+      sheetText.includes("输出单价（¥/1M）") &&
+      sheetText.includes("缓存读取（¥/1M）"),
+    priceHintExplainsConversion: sheetText.includes("¥/百万 token") && sheetText.includes("¥2/1M = 2000000") && !sheetText.includes("$0.30"),
     prefillPriceEffectiveNow: prefilledNow(priceFromValue),
     prefillRuleEffectiveNow: prefilledNow(ruleFromValue),
     noManualRfcInput: (await flashCard.locator("input[id^='draft-price-from-'], input[id^='draft-rule-from-']").count()) === 0,
@@ -318,12 +334,20 @@ try {
   await detailButton.click();
   await page.locator("[data-testid=official-pricing-draft-sheet]").waitFor({ timeout: 20000 });
   const detailFlash = page.locator('[data-testid=official-pricing-draft-card][data-draft-id="deepseek-deepseek-flash"]');
-  const detailPro = page.locator('[data-testid=official-pricing-draft-card][data-draft-id="deepseek-deepseek-v4-pro"]');
+  const detailTabTexts = await page.locator("[data-testid=draft-tab], [data-testid=draft-tab-unmodeled]").allInnerTexts();
+  const detailTabs = page.locator("[data-testid=draft-tab]");
+  await page.locator('[data-testid=draft-tab][data-draft-id="deepseek-deepseek-flash"]').click();
+  await detailFlash.waitFor({ timeout: 10000 });
   const detailFlashText = await detailFlash.innerText();
+  await page.locator('[data-testid=draft-tab][data-draft-id="deepseek-deepseek-v4-pro"]').click();
+  const detailPro = page.locator('[data-testid=official-pricing-draft-card][data-draft-id="deepseek-deepseek-v4-pro"]');
+  await detailPro.waitFor({ timeout: 10000 });
   const detailProText = await detailPro.innerText();
   out.detail = {
     entryShown: true,
-    draftCount: await page.locator("[data-testid=official-pricing-draft-card]").count(),
+    draftCount: await detailTabs.count(),
+    unmodeledTabLast: detailTabTexts.length === 3 && detailTabTexts[2].includes("未建模条款"),
+    onlyActiveCardRendered: (await page.locator("[data-testid=official-pricing-draft-card]").count()) === 1,
     flashNextVersion: detailFlashText.includes("发布新版本（当前最新 v1）"),
     proNewMode: detailProText.includes("新建条目"),
   };
@@ -418,10 +442,12 @@ try {
   await page.goto(BASE + "/providers/" + PID, { waitUntil: "networkidle" });
   await page.locator("[data-testid=provider-pricing-drafts]").click();
   await page.locator("[data-testid=official-pricing-draft-sheet]").waitFor({ timeout: 20000 });
+  await page.locator('[data-testid=draft-tab][data-draft-id="deepseek-deepseek-v4-pro"]').click();
   const proCard = page.locator('[data-testid=official-pricing-draft-card][data-draft-id="deepseek-deepseek-v4-pro"]');
+  await proCard.waitFor({ timeout: 10000 });
   const proCardText = await proCard.innerText();
   out.proposalLink.ui = {
-    cardCount: await page.locator("[data-testid=official-pricing-draft-card]").count(),
+    cardCount: await page.locator("[data-testid=draft-tab]").count(),
     showsProposalBadge: proCardText.includes("上游跟踪提案"),
     showsProposalId: proCardText.includes(tpId),
     showsEvidence: proCardText.includes("deepseek-v4-pro 输入价 $0.90 -> $1.20"),
@@ -431,6 +457,7 @@ try {
   await page.locator("[data-testid=draft-preview]").click();
   const mixedError = await page.locator("[data-testid=draft-error]").innerText();
   out.proposalLink.ui.mixedRejected = mixedError.includes("含跟踪提案的草案需单独确认");
+  await page.locator('[data-testid=draft-tab][data-draft-id="deepseek-deepseek-flash"]').click();
   await page
     .locator('[data-testid=official-pricing-draft-card][data-draft-id="deepseek-deepseek-flash"] [data-testid=draft-include]')
     .uncheck();
@@ -481,21 +508,21 @@ try {
     out.wizard.noSheetBeforeDialogClose && out.wizard.sheetAfterApply.opened && out.wizard.sheetAfterApply.onlySelectedDraft && out.wizard.sheetAfterApply.unselectedHidden &&
     out.config.provider && out.config.endpointCount > 0 && out.config.hasProviderOp && out.config.hasSecretOp && out.config.hasEndpointOp &&
     out.config.noPriceOpsInConfigAudit && out.config.pricingNotYet &&
-    out.sheet.showsNewMode && out.sheet.showsSource && out.sheet.showsUnmodeled && out.sheet.showsAutoNowHelp && out.sheet.ratesPrefilled && out.sheet.prefillPriceEffectiveNow && out.sheet.prefillRuleEffectiveNow && out.sheet.noManualRfcInput && out.sheet.calendar.dayButtons === 42 && out.sheet.calendar.hourSelect === 1 && out.sheet.calendar.minuteSelect === 1 && /^\d{4}-\d{2}$/.test(out.sheet.calendar.month) && out.sheet.calendar.hasNow && out.sheet.calendar.hasClear === false && out.sheet.clearableTo.picked === "2027-06-01T00:00:00Z" && out.sheet.clearableTo.cleared === "" && out.sheet.effectiveSet &&
+    out.sheet.showsNewMode && out.sheet.showsSource && out.sheet.showsUnmodeled && out.sheet.unmodeledPanelShowsTerms && out.sheet.showsAutoNowHelp && out.sheet.ratesPrefilled && out.sheet.priceUnitLabelsShowCurrency && out.sheet.priceHintExplainsConversion && out.sheet.prefillPriceEffectiveNow && out.sheet.prefillRuleEffectiveNow && out.sheet.noManualRfcInput && out.sheet.calendar.dayButtons === 42 && out.sheet.calendar.hourSelect === 1 && out.sheet.calendar.minuteSelect === 1 && /^\d{4}-\d{2}$/.test(out.sheet.calendar.month) && out.sheet.calendar.hasNow && out.sheet.calendar.hasClear === false && out.sheet.clearableTo.picked === "2027-06-01T00:00:00Z" && out.sheet.clearableTo.cleared === "" && out.sheet.effectiveSet &&
     out.review.title && out.review.ruleImpact && out.review.showsPriceAndRule && out.review.disabledBefore && out.review.sheetClosed && out.review.wrongPasswordRejected &&
     out.applied.priceId === expectedPriceId && out.applied.priceVersion === 1 && out.applied.priceInput === 2000000 && out.applied.priceOutput === 8000000 &&
     out.applied.priceEffectiveFrom === "2026-12-31T16:00:00Z" && out.applied.ruleId === expectedRuleId && out.applied.ruleVersion === 1 &&
     out.applied.ruleBasePriceId === expectedPriceId && out.applied.ruleModelType === "rule_set" && out.applied.ruleEffectiveFrom === "2026-12-31T16:00:00Z" &&
     out.applied.ruleHasModifier && out.applied.noGatewayReloadNeeded && out.applied.auditFound && out.applied.pricingAuditHasNoConfigOps &&
     out.applied.pricingAuditCount === 1 && out.applied.configAuditUnchanged &&
-    out.detail.entryShown && out.detail.draftCount === 2 && out.detail.flashNextVersion && out.detail.proNewMode &&
+    out.detail.entryShown && out.detail.draftCount === 2 && out.detail.unmodeledTabLast && out.detail.onlyActiveCardRendered && out.detail.flashNextVersion && out.detail.proNewMode &&
     out.endpoint.sheetNotBeforeClose && out.endpoint.sheetAutoOpened && out.endpoint.cardShown && out.endpoint.hasPrefill && out.endpoint.noExtraPricing &&
     out.proposalLink.apiStatus === 200 && out.proposalLink.apiDraftCount === 1 && out.proposalLink.apiSourceKind === "tracking_proposal" &&
     out.proposalLink.apiProposalId === tpId && out.proposalLink.apiEvidenceExcerpt === "deepseek-v4-pro 输入价 $0.90 -> $1.20" &&
     out.proposalLink.apiInputOverridden === 12000000 && out.proposalLink.apiConflictReasons.includes("tracking_proposal_differs_from_template") &&
     out.proposalLink.apiNeedsReview && out.proposalLink.readOnly && out.proposalLink.mismatchRejected &&
     out.proposalLink.ui.cardCount === 2 && out.proposalLink.ui.showsProposalBadge && out.proposalLink.ui.showsProposalId &&
-    out.proposalLink.ui.showsEvidence && out.proposalLink.ui.showsConflictReason && out.proposalLink.ui.inputValue === "12000000" &&
+    out.proposalLink.ui.showsEvidence && out.proposalLink.ui.showsConflictReason && out.proposalLink.ui.inputValue === "12" &&
     out.proposalLink.ui.mixedRejected && out.proposalLink.applied.priceInput === 12000000 &&
     out.proposalLink.applied.priceEffectiveFrom === "2027-05-31T16:00:00Z" && out.proposalLink.applied.proposalState &&
     out.proposalLink.applied.appliedChangeId && out.proposalLink.applied.pricingChanges === 2 &&

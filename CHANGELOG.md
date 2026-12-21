@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### 官方计价草案面板：模型页签与单价显示
+
+- 草案面板按模型分页签，一次只展示一个模型的草案；「未建模条款」固定为最后一个页签，按模型分组列出所有条款和条数，勾选状态变化在页签上标「未纳入」；校验失败自动切到出错字段所在页签。
+- 单价输入改为按原币 / 百万 token 填写（最多 6 位小数，如 `2`、`0.04`），提交时换算成微单位（1e-6 原币）；标签和提示按草案币种显示 `¥`/`$`，不再出现固定美元示例；草案原值摘要补上缓存读取与缓存写入。
+- `money.ts` 新增 `microsToPriceInput` / `priceInputToMicros` 与纯函数单测；`check-pricing-drafts` 回归补页签顺序、未建模条款面板、单价换算与文案断言。
+
 ### 签发后显示可复制的网关地址
 
 - `GET /api/system/config` 增加 `gateway_public_url`（环境变量 `GATEWAY_PUBLIC_URL`，未配时退回 `GATEWAY_BASE_URL`），供客户端配置 Base URL 用；`compose.prod.yaml` 补 `GATEWAY_PUBLIC_URL=http://127.0.0.1:8080`。

@@ -15,7 +15,7 @@ const KEYS_DB = path.join(LOCAL, "db", "gw-keys.db");
 const ADMIN_DB = process.env.ADMIN_DB ?? path.join(LOCAL, "db", "gw-admin.db");
 const REGISTRY_DB = path.join(LOCAL, "db", "gw-reg.db");
 if (!fs.existsSync(ENV_FILE)) throw new Error("找不到 " + ENV_FILE + "：先跑 scripts/dev-init-env.sh");
-const BASE = "http://localhost:8788";
+const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
 const USER = "crud-user";
 const USER_NAME = "交互回归用户";
 const USER_EDITED = "交互回归用户改";

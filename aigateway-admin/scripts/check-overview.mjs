@@ -10,7 +10,7 @@ const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const envText = fs.existsSync(path.join(LOCAL, "env.sh")) ? fs.readFileSync(path.join(LOCAL, "env.sh"), "utf8") : "";
 const pick = (name) =>
   (new RegExp("^export " + name + "=(.*)$", "m").exec(envText)?.[1] ?? "").trim().replace(/^['"]|['"]$/g, "");
-const BASE = "http://localhost:8788";
+const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
 
 const browser = await chromium.launch({ channel: "chrome" });
 const out = { ok: false, checks: {} };

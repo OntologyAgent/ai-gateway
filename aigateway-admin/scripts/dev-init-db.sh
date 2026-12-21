@@ -10,23 +10,23 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DIR="$REPO/.local"
+DIR="${AGW_LOCAL_DIR:-$REPO/.local}"
 DB="$DIR/db"
 mkdir -p "$DB"
 GW="${AGW_GATEWAY_ROOT:-$(cd "$REPO/.." && pwd)}"
 SQL="$GW/gateway/registry-schema.sql"
 
-for port in 18080 8788; do
+[ -f "$SQL" ] || { echo "找不到登记表结构：$SQL" >&2; exit 1; }
+[ -f "$DIR/env.sh" ] || { echo "找不到 $DIR/env.sh" >&2; exit 1; }
+# 只为拿 AGW_LOCAL_VIRTUAL_KEY 与监听端口；里面的口令不会被打印
+# shellcheck source=env.sh
+source "$DIR/env.sh"
+for port in "${GATEWAY_LISTEN_ADDR##*:}" "${ADMIN_PORT:-8788}"; do
   if lsof -nP -iTCP:"$port" -sTCP:LISTEN -t >/dev/null 2>&1; then
     echo "端口 ${port} 还有服务在跑：先执行 stop.sh 再重建。" >&2
     exit 1
   fi
 done
-[ -f "$SQL" ] || { echo "找不到登记表结构：$SQL" >&2; exit 1; }
-[ -f "$DIR/env.sh" ] || { echo "找不到 $DIR/env.sh" >&2; exit 1; }
-# 只为拿 AGW_LOCAL_VIRTUAL_KEY；里面的口令不会被打印
-# shellcheck source=env.sh
-source "$DIR/env.sh"
 
 # ── 登记库 ──
 rm -f "$DB/gw-reg.db" "$DB/gw-reg.db-journal" "$DB/gw-reg.db-wal" "$DB/gw-reg.db-shm"

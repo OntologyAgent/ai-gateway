@@ -7,7 +7,7 @@ const panel = () => page.evaluate(() => {
   return f ? f.innerText.replace(/\n+/g, " | ") : null;
 });
 
-await page.goto("http://localhost:5177/upstreams", { waitUntil: "networkidle" });
+await page.goto((process.env.AGW_WEB_BASE ?? "http://localhost:5177") + "/upstreams", { waitUntil: "networkidle" });
 await page.waitForTimeout(600);
 const synced = await panel();
 await page.screenshot({ path: "/tmp/gw-synced.png" });

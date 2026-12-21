@@ -341,6 +341,7 @@ export function OfficialPricingDraftSheet({
             ) : null}
             {drafts.map((draft, index) => {
               const key = draftKey(draft);
+              if (key !== activeTab) return null;
               const form = forms[key];
               if (!form) return null;
               const price = draft.base_price;

@@ -16,7 +16,7 @@ const panel = () => page.evaluate(() => {
   return f ? f.innerText.replace(/\n+/g, " | ") : "（未登录）";
 });
 
-await page.goto("http://localhost:8788/upstreams", { waitUntil: "networkidle" });
+await page.goto((process.env.AGW_ADMIN_BASE ?? "http://localhost:8788") + "/upstreams", { waitUntil: "networkidle" });
 await loginAdmin(page, { waitMs: 1200 });
 // ds-cn-4 是这支脚本自己造的漂移样本。建库脚本种过一行一模一样的，库里已经有了，「直接插一行」就不算变化：
 // 先删掉它并让网关重新加载，回到「库里没有、网关也没加载」的干净状态。

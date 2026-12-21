@@ -4,7 +4,7 @@ const browser = await chromium.launch({ channel: "chrome" });
 const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 const page = await ctx.newPage();
 
-await page.goto("http://localhost:8788/upstreams", { waitUntil: "networkidle" });
+await page.goto((process.env.AGW_ADMIN_BASE ?? "http://localhost:8788") + "/upstreams", { waitUntil: "networkidle" });
 await page.waitForTimeout(500);
 const loginVisible = await page.evaluate(() => document.body.innerText.includes("登录名"));
 const legacyEntryVisible = await page.evaluate(() => document.body.innerText.includes("共享口令"));

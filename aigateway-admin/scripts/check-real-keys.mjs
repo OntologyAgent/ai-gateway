@@ -3,7 +3,7 @@ import { chromium } from "playwright";
 const browser = await chromium.launch({ channel: "chrome" });
 const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 const page = await ctx.newPage();
-await page.goto("http://localhost:8788/keys", { waitUntil: "networkidle" });
+await page.goto((process.env.AGW_ADMIN_BASE ?? "http://localhost:8788") + "/keys", { waitUntil: "networkidle" });
 await loginAdmin(page, { waitMs: 1500 });
 const rows = await page.evaluate(() => [...document.querySelectorAll("tbody tr")].map((tr) => tr.innerText.replace(/\n+/g, " | ")));
 await page.screenshot({ path: "/tmp/real-keys-v2.png" });

@@ -1,7 +1,7 @@
 import { chromium } from "playwright";
 import { loginAdmin } from "./login-helper.mjs";
 // M0.6 事件通道健康 + M13.4 容量与性能：系统信息页两张卡与接口一致、丢弃/失败高亮、降级与 1280 不溢出。
-const BASE = process.env.AGW_SYSTEM_BASE ?? "http://localhost:8788";
+const BASE = process.env.AGW_ADMIN_BASE ?? process.env.AGW_SYSTEM_BASE ?? "http://localhost:8788";
 const browser = await chromium.launch({ channel: "chrome" });
 const out = {};
 

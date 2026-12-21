@@ -1,7 +1,7 @@
 import { chromium } from "playwright";
 const browser = await chromium.launch({ channel: "chrome" });
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-await page.goto("http://localhost:5177/upstreams", { waitUntil: "networkidle" });
+await page.goto((process.env.AGW_WEB_BASE ?? "http://localhost:5177") + "/upstreams", { waitUntil: "networkidle" });
 await page.waitForTimeout(600);
 
 const read = () => page.evaluate(() => {

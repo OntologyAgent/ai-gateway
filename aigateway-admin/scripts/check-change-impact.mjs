@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
-const BASE = "http://localhost:8788";
+const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
 const children = [];
 const seed = (mode) => JSON.parse(execFileSync("/usr/bin/python3", [path.join(ROOT, "scripts", "seed-usage-impact.py"), mode], { env: { ...process.env, AGW_LOCAL_DIR: LOCAL } }).toString());
 const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);

@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const BASE = "http://localhost:8788";
+const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const DB = path.join(LOCAL, "db", "gw-reg.db");

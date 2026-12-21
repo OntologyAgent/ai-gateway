@@ -5,7 +5,7 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DIR="$REPO/.local"
+DIR="${AGW_LOCAL_DIR:-$REPO/.local}"
 RUN="$DIR/run"
 [ -f "$DIR/env.sh" ] || { echo "找不到 $DIR/env.sh：先执行 scripts/dev-init-env.sh" >&2; exit 1; }
 mkdir -p "$RUN"

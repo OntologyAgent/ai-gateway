@@ -21,7 +21,7 @@ const pick = (name) =>
   (new RegExp("^export " + name + "=(.*)$", "m").exec(envText)?.[1] ?? "").trim().replace(/^['"]|['"]$/g, "");
 const GW_ADDR = pick("GATEWAY_LISTEN_ADDR") || "127.0.0.1:18080";
 const GW = "http://" + GW_ADDR;
-const BASE = "http://localhost:8788";
+const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
 const TAG = crypto.randomBytes(3).toString("hex");
 const ORG = "check-health-org-" + TAG;
 const SUBJ = "check-health-subj-" + TAG;

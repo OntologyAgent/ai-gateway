@@ -27,7 +27,7 @@ const pick = (name) =>
 const GATEWAY_ADMIN = pick("GATEWAY_ADMIN_TOKEN");
 const BIN = pick("GATEWAY_BIN");
 
-const BASE = process.env.AGW_ADMIN_URL ?? "http://localhost:8788";
+const BASE = process.env.AGW_ADMIN_BASE ?? process.env.AGW_ADMIN_URL ?? "http://localhost:8788";
 const GW = "http://127.0.0.1:18080";
 const UP_PORT = 18190; // 本机假上游：对任何请求都回 200
 

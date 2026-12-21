@@ -3,7 +3,7 @@ import { loginAdmin } from "./login-helper.mjs";
 const browser = await chromium.launch({ channel: "chrome" });
 
 const p1 = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-await p1.goto("http://localhost:5177/upstreams", { waitUntil: "networkidle" });
+await p1.goto((process.env.AGW_WEB_BASE ?? "http://localhost:5177") + "/upstreams", { waitUntil: "networkidle" });
 await loginAdmin(p1, { waitMs: 1200 });
 await p1.waitForTimeout(500);
 const at1280 = await p1.evaluate(() => ({
@@ -19,7 +19,7 @@ const at1280 = await p1.evaluate(() => ({
 await p1.screenshot({ path: "/tmp/ui-1280.png" });
 
 const p2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-await p2.goto("http://localhost:5177/upstreams", { waitUntil: "networkidle" });
+await p2.goto((process.env.AGW_WEB_BASE ?? "http://localhost:5177") + "/upstreams", { waitUntil: "networkidle" });
 await loginAdmin(p2, { waitMs: 1200 });
 await p2.waitForTimeout(400);
 const before = await p2.evaluate(() => ({ main: Math.round(document.querySelector("main").getBoundingClientRect().width), aside: !!document.querySelector("aside") }));

@@ -4,6 +4,7 @@
 #   scripts/run-checks.sh check-login …   只跑点名的几支（不带 .mjs）
 # 前提：scripts/dev-gateway.sh 与 scripts/dev-admin.sh 已经把常驻环境起好；
 #       check-ui 还需要 5177 前端开发服务在线（npm run dev -- --port 5177 --strictPort，/api 代理到 8788）。
+#       端口被别的环境占用时，可用 AGW_ADMIN_BASE / AGW_WEB_BASE 把脚本指向另一套本机服务。
 # 单支超过 5 分钟按超时杀掉。退出码：全过 0，否则 1。各支的完整输出在 /tmp/regress-<脚本名>.out。
 set -uo pipefail
 
@@ -17,6 +18,11 @@ cd "$REPO" || exit 1
 # 只导出管理库路径与运行态目录，不把口令文件整个 source 进环境：有几支脚本靠「某个变量没设」制造场景。
 export ADMIN_DB="${ADMIN_DB:-$LOCAL/db/gw-admin.db}"
 export AGW_LOCAL_DIR="$LOCAL"
+AGW_ADMIN_BASE="${AGW_ADMIN_BASE:-http://localhost:8788}"
+export AGW_ADMIN_BASE
+export AGW_ADMIN_URL="${AGW_ADMIN_URL:-$AGW_ADMIN_BASE}"
+export AGW_SYSTEM_BASE="${AGW_SYSTEM_BASE:-$AGW_ADMIN_BASE}"
+export AGW_WEB_BASE="${AGW_WEB_BASE:-http://localhost:5177}"
 export NO_PROXY=127.0.0.1,localhost
 export no_proxy=127.0.0.1,localhost
 

@@ -20,7 +20,7 @@ const snap = () => page.evaluate(() => ({
   panel: document.querySelector('[data-slot="sidebar-footer"]')?.innerText.replace(/\n+/g, " | "),
 }));
 
-await page.goto("http://localhost:8788/upstreams", { waitUntil: "networkidle" });
+await page.goto((process.env.AGW_ADMIN_BASE ?? "http://localhost:8788") + "/upstreams", { waitUntil: "networkidle" });
 await loginAdmin(page, { waitMs: 1600 });
 const drifted = await snap();
 await page.screenshot({ path: "/tmp/real-endpoints-drifted.png" });

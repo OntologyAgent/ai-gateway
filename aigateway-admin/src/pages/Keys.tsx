@@ -246,10 +246,10 @@ export function Keys() {
           />
         ) : (
           <div className="overflow-x-auto">
-            <Table>
+            <Table className="table-fixed">
               <TableHeader>
                 <TableRow className="border-border hover:bg-transparent">
-                  <TableHead className="relative h-10 pr-3 pl-8">
+                  <TableHead className="relative h-10 w-[170px] pr-2 pl-8">
                     <input
                       type="checkbox"
                       aria-label="全选密钥"
@@ -259,17 +259,17 @@ export function Keys() {
                     />
                     Key
                   </TableHead>
-                  <TableHead>归属</TableHead>
+                  <TableHead className="w-[136px]">归属</TableHead>
                   <TableHead className="w-[76px]">状态</TableHead>
                   <TableHead className="w-[112px]">近况</TableHead>
                   {/* 右侧 Agent 面板打开时主区只有七百多像素：操作列固定在右边，窄的时候也看得见 */}
-                  <TableHead className="sticky right-0 w-[184px] border-l border-border/60 bg-white/95 px-4.5 text-right">操作</TableHead>
+                  <TableHead className="sticky right-0 w-[184px] border-l border-border/60 bg-white/95 px-2 text-right">操作</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {rows.map((k) => (
                   <TableRow key={k.id} className="border-border/60 hover:bg-white/60">
-                    <TableCell className="relative py-3 pr-3 pl-8 align-top">
+                    <TableCell className="relative py-3 pr-2 pl-8 align-top">
                       <input
                         type="checkbox"
                         aria-label={"选择密钥 " + k.id}
@@ -278,11 +278,11 @@ export function Keys() {
                         onChange={(e) => setSelected(toggleSelection(selected, k.id, e.target.checked))}
                       />
                       {k.key_alias ? <div className="truncate text-[length:var(--text-table)] text-ink-2">{k.key_alias}</div> : null}
-                      <Link to={`/keys/${encodeURIComponent(k.id)}`} className="block hover:text-primary hover:underline">
+                      <Link to={`/keys/${encodeURIComponent(k.id)}`} className="block truncate hover:text-primary hover:underline">
                         {k.key_prefix ? (
                           <>
-                            <div className="font-mono text-[length:var(--text-page-desc)]">{k.key_prefix}…</div>
-                            <div className="font-mono text-[length:var(--text-mono)] text-faint">{k.id}</div>
+                            <div className="truncate font-mono text-[length:var(--text-page-desc)]">{k.key_prefix}…</div>
+                            <div className="truncate font-mono text-[length:var(--text-mono)] text-faint">{k.id}</div>
                           </>
                         ) : (
                           <div className="font-mono text-[length:var(--text-page-desc)]">{k.id}</div>
@@ -302,7 +302,7 @@ export function Keys() {
                         </div>
                       ) : null}
                       {[k.default_project_id, k.default_application_id, k.default_tool_id].some(Boolean) || k.note || (k.allowed_models?.length ?? 0) > 0 ? (
-                        <div className="max-w-[180px] truncate text-[length:var(--text-table)]" title={[k.default_project_id, k.default_application_id, k.default_tool_id, k.note].filter(Boolean).join(" · ")}>
+                        <div className="max-w-full truncate text-[length:var(--text-table)]" title={[k.default_project_id, k.default_application_id, k.default_tool_id, k.note].filter(Boolean).join(" · ")}>
                           <span className="text-faint">
                             {[k.default_project_id, k.default_application_id, k.default_tool_id].filter(Boolean).join(" · ")}
                             {[k.default_project_id, k.default_application_id, k.default_tool_id].some(Boolean) && k.note ? " · " : ""}
@@ -315,28 +315,28 @@ export function Keys() {
                     <TableCell className="py-3 align-top text-[length:var(--text-page-desc)] text-ink-2">
                       <div className="mb-1 text-[length:var(--text-table)] text-faint">{keyTypeText(keyTypeOf(k))}</div>
                       {k.user_id !== undefined ? (
-                        <div className="space-y-0.5">
+                        <div className="min-w-0 space-y-0.5">
                           {k.user_id ? (
-                            <div>
+                            <div className="truncate">
                               <span className="text-faint">用户 </span>
-                              <Link to={`/users/${encodeURIComponent(k.user_id)}`} className="font-mono text-primary hover:underline">{k.user_id}</Link>
+                              <Link to={`/users/${encodeURIComponent(k.user_id)}`} className="font-mono text-primary hover:underline" title={k.user_id}>{k.user_id}</Link>
                             </div>
                           ) : null}
                           {k.team_id ? (
-                            <div>
+                            <div className="truncate">
                               <span className="text-faint">团队 </span>
                               <Link to={`/teams/${encodeURIComponent(k.team_id)}`} className="font-mono text-primary hover:underline">{k.team_id}</Link>
                             </div>
                           ) : null}
                           {k.project_id ? (
-                            <div>
+                            <div className="truncate">
                               <span className="text-faint">项目 </span>
                               <Link to={`/projects/${encodeURIComponent(k.project_id)}`} className="font-mono text-primary hover:underline">{k.project_id}</Link>
                             </div>
                           ) : null}
-                          {k.agent_id ? <div><span className="text-faint">Agent </span><span className="font-mono">{k.agent_id}</span></div> : null}
-                          {k.organization_id ? <div><span className="text-faint">组织 </span><span className="font-mono">{k.organization_id}</span></div> : null}
-                          {k.is_service_account ? <div className="text-[length:var(--text-table)] text-faint">服务账号密钥（无持有人）</div> : null}
+                          {k.agent_id ? <div className="truncate" title={k.agent_id}><span className="text-faint">Agent </span><span className="font-mono">{k.agent_id}</span></div> : null}
+                          {k.organization_id ? <div className="truncate" title={k.organization_id}><span className="text-faint">组织 </span><span className="font-mono">{k.organization_id}</span></div> : null}
+                          {k.is_service_account ? <div className="truncate text-[length:var(--text-table)] text-faint">服务账号密钥（无持有人）</div> : null}
                           {!k.user_id && !k.team_id && !k.agent_id ? <div className="text-warn">未绑定归属</div> : null}
                         </div>
                       ) : (
@@ -391,24 +391,24 @@ export function Keys() {
                         )}
                       </div>
                     </TableCell>
-                    <TableCell className="sticky right-0 border-l border-border/60 bg-white/95 px-4.5 py-3 text-right align-top">
+                    <TableCell className="sticky right-0 border-l border-border/60 bg-white/95 px-2 py-3 text-right align-top">
                       {k.status === "revoked" ? (
                         <span className="text-[length:var(--text-table)] text-faint">已吊销</span>
                       ) : !canWrite ? null : confirming === k.id ? (
-                        <div className="flex items-center justify-end gap-1">
-                          <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-muted-foreground" onClick={() => setConfirming(null)}>
+                        <div className="flex items-center justify-end gap-0.5">
+                          <Button variant="ghost" className="h-7 px-1.5 text-[length:var(--text-section-title)] text-muted-foreground" onClick={() => setConfirming(null)}>
                             取消
                           </Button>
-                          <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-warn" onClick={() => revoke(k)}>
+                          <Button variant="ghost" className="h-7 px-1.5 text-[length:var(--text-section-title)] text-warn" onClick={() => revoke(k)}>
                             确认吊销
                           </Button>
                         </div>
                       ) : (
-                        <div className="flex items-center justify-end gap-1">
+                        <div className="flex items-center justify-end gap-0.5">
                           {canQuotaWrite ? (
                             <Button
                               variant="ghost"
-                              className="h-7 px-2 text-[length:var(--text-section-title)] text-muted-foreground hover:text-primary"
+                              className="h-7 px-1.5 text-[length:var(--text-section-title)] text-muted-foreground hover:text-primary"
                               onClick={() => {
                                 setQuotaError(null);
                                 fetchQuotas()
@@ -422,7 +422,7 @@ export function Keys() {
                           {canModelWrite ? (
                             <Button
                               variant="ghost"
-                              className="h-7 px-2 text-[length:var(--text-section-title)] text-muted-foreground hover:text-primary"
+                              className="h-7 px-1.5 text-[length:var(--text-section-title)] text-muted-foreground hover:text-primary"
                               onClick={() => { setModelsFor(k); setModelsText((k.allowed_models ?? []).join(",")); }}
                             >
                               模型
@@ -431,7 +431,7 @@ export function Keys() {
                           {expirySupported === true && k.status === "active" ? (
                             <Button
                               variant="ghost"
-                              className="h-7 px-2 text-[length:var(--text-section-title)] text-muted-foreground hover:text-primary"
+                              className="h-7 px-1.5 text-[length:var(--text-section-title)] text-muted-foreground hover:text-primary"
                               onClick={() => setRotateFor(k)}
                             >
                               轮换
@@ -439,7 +439,7 @@ export function Keys() {
                           ) : null}
                           <Button
                             variant="ghost"
-                            className="h-7 px-2 text-[length:var(--text-section-title)] text-muted-foreground hover:text-warn"
+                            className="h-7 px-1.5 text-[length:var(--text-section-title)] text-muted-foreground hover:text-warn"
                             onClick={() => setConfirming(k.id)}
                           >
                             吊销

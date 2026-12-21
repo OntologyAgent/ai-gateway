@@ -13,7 +13,8 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
-const ENV_FILE = path.join(ROOT, ".local", "env.sh");
+const LOCAL = process.env.AGW_LOCAL_DIR ?? path.join(ROOT, ".local");
+const ENV_FILE = path.join(LOCAL, "env.sh");
 const env = fs.readFileSync(ENV_FILE, "utf8");
 const pick = (name) =>
   (new RegExp("^export " + name + "=(.*)$", "m").exec(env) || [])[1]?.trim().replace(/^['"]|['"]$/g, "") ?? "";
@@ -28,7 +29,7 @@ const KEYS_DB = path.join(WORK, "keys.db");
 const USAGE_DB = path.join(WORK, "usage.db");
 const REGISTRY_DB = pick("GATEWAY_REGISTRY_SQLITE_PATH");
 const ADMIN_LOG = path.join(WORK, "admin.log");
-const ADMIN_DB = process.env.ADMIN_DB || path.join(ROOT, ".local", "db", "gw-admin.db");
+const ADMIN_DB = process.env.ADMIN_DB || path.join(LOCAL, "db", "gw-admin.db");
 const BACKUP_DIR = path.join(WORK, "backups");
 const ACCOUNT_LOGIN = "chat-reg-" + crypto.randomBytes(4).toString("hex");
 const ACCOUNT_PASS = "ChatPass-" + crypto.randomBytes(6).toString("hex");

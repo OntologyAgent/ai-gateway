@@ -24,7 +24,7 @@ const pick = (name) =>
 const GATEWAY_ADMIN = pick("GATEWAY_ADMIN_TOKEN");
 const BIN = pick("GATEWAY_BIN");
 
-const BASE = "http://localhost:8788";
+const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
 const GW = "http://127.0.0.1:18080";
 const UP_PORT = 18190; // 本机假上游：对任何请求都回 200
 const PLANE_PORT = 8796; // 缺展示列的老库另起一个临时管理面

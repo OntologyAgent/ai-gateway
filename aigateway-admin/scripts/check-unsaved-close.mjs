@@ -3,7 +3,7 @@
 import { chromium } from "playwright";
 import { loginAdmin } from "./login-helper.mjs";
 
-const BASE = "http://localhost:5177";
+const BASE = process.env.AGW_WEB_BASE ?? "http://localhost:5177";
 const browser = await chromium.launch({ channel: "chrome" });
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 const out = {};

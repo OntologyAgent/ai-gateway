@@ -8,7 +8,7 @@ import path from "node:path";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(ROOT, "..", "gateway");
-const BASE = "http://localhost:8788";
+const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
 const DEAD_BASE = "http://localhost:8793";
 
 // 界面应当显示的提交号：与 build.rs 同一套规则

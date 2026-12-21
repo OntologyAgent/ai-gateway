@@ -13,7 +13,7 @@ const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const ENV_FILE = path.join(LOCAL, "env.sh");
 const KEYS_DB = path.join(LOCAL, "db", "gw-keys.db");
 if (!fs.existsSync(ENV_FILE)) throw new Error("找不到 " + ENV_FILE + "：先跑 scripts/dev-init-env.sh");
-const BASE = "http://localhost:8788";
+const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
 
 const ORG = "idm-org";
 const ORG_NAME = "身份模型回归组织";

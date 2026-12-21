@@ -5,7 +5,7 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DIR="$REPO/.local"
+DIR="${AGW_LOCAL_DIR:-$REPO/.local}"
 ENV_FILE="$DIR/env.sh"
 if [ -f "$ENV_FILE" ]; then
   echo "已经有一份了，不动它：${ENV_FILE}（要重建就先手工删掉，再跑本脚本和 scripts/dev-init-db.sh）"

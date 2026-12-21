@@ -1,6 +1,6 @@
 import { loginAdmin } from "./login-helper.mjs";
 import { chromium } from "playwright";
-const BASE = "http://localhost:8788";
+const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
 const browser = await chromium.launch({ channel: "chrome" });
 const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
 await page.goto(BASE + "/upstreams", { waitUntil: "networkidle" });

@@ -4,6 +4,18 @@
 
 ## [Unreleased]
 
+### 模型别名与接入点绑价（M3.4 / M2.7）
+
+- 管理库升到 v8：自动新增 `model_aliases`（`alias` 主键，三段映射 `alias → actual_model → price_model`，`enabled`、`note`、时间戳）与 `endpoint_price_bindings`（`endpoint_id` 主键指向登记库接入点，绑定 `price_id`、备注与时间戳）；迁移可重复执行，不改登记库 `endpoints`。
+- 统一判价入口 `server/pricing/lookup.py`：接入点绑价优先（按事件时间选绑定条目的生效版本，绑定价未生效时回退并记 `binding_miss`）→ 启用的模型别名一跳换算 → 标准匹配（服务商 + 模型 + 协议面 > 服务商 + 模型 > 协议面 + 模型 > 模型兜底，同分按生效起 / 版本 / 编号倒序，生效期左闭右开）→ 未计价；显式 `base_price_id` 绕过别名与绑价。试算、`estimate_usage_cost`、花费榜与未计价分项改为共用该入口，试算响应新增 `lookup` 轨迹；兼容旧版最小 `model_prices` 表。
+- 写入走变更文档：新增 `model_alias.upsert`（权限 `model_catalog.write`）、`endpoint_price_binding.upsert` / `endpoint_price_binding.remove`（权限 `price.write`），均为敏感操作需二次认证，审计落 `pricing_changes`；绑价校验接入点在登记库存在、价格条目在管理库存在（支持同文档 `price.publish` 待发布价格），别名与绑价支持删除前检查、停用不删除。
+- 新增只读接口 `GET /api/pricing/aliases` 与 `GET /api/pricing/endpoint-bindings`（权限 `config.read`；后者补全接入点信息、`stale`、价格摘要与 `registry_available`）。
+- `/prices` 页改用 shadcn Tabs：价格条目 / 模型别名 / 接入点绑价三个页签，新增别名表单（新建 / 编辑 / 启停）与接入点绑价表单（绑定 / 修改 / 解除），沿用预览确认与二次认证；确认卡覆盖两类新 op；字段标签与变更差异格式化补齐。
+- 对话新增只读工具 `list_model_aliases` / `list_endpoint_price_bindings`（A2UI 表格）与写表单 `model_alias_upsert` / `endpoint_price_binding_upsert` / `endpoint_price_binding_remove`（预填读管理库现状，权限按动作裁剪），读工具 40 个、写操作 65 个。
+- 测试：新增 `tests/backend/test_pricing_lookup.py`（v8 迁移、别名 / 绑价 / 匹配优先级 / 生效区间、校验与审计、试算与费用估算、对话工具与表单、只读路由与缺表降级）；现有迁移 / 权限 / 二次认证用例更新到 v8；前端 `modelNameError` 纯函数单测；`check-permissions` 补新动作 / 工具 / 路由断言；新增浏览器回归 `scripts/check-pricing-lookup.mjs`（加入 `run-checks.sh` 默认清单）。
+- 设计口径见 `design/ai-gateway-管理面模型别名与接入点绑价设计.md`。
+
+
 ### 运行观测：事件通道健康与容量性能（M0.6 / M13.4）
 
 - 网关新增只读接口 `GET /admin/usage-health`（守卫同其它 `/admin/*`）：返回 `sink`、`queue`（容量、排队、总丢弃、通道关闭丢弃、缺失模型计数、归属丢弃次数）与 `write`（SQLite 写库次数、失败次数、最近与最大耗时；日志模式为 `null`）。`ObservationSender` 补队列快照，`SqliteSink` 记录写库耗时与失败次数；不含库路径、密钥或事件内容。

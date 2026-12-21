@@ -19,12 +19,13 @@ from server.pricing import credit_packs as credit_packs
 from server.pricing import service as pricing
 from server.pricing import engine as engine
 from server.pricing import fees as fees
+from server.pricing.lookup import PriceLookup
 
 _MAX_METERS = 64
 _MAX_USAGE_VALUE = engine.MAX_USAGE_VALUE
 _METER_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _REQUEST_KEYS = {
-    "provider_id", "model", "native_format", "ts", "usage", "context",
+    "provider_id", "model", "native_format", "endpoint_id", "ts", "usage", "context",
     "rule", "rule_id", "rule_version", "base_price_id", "currency",
     "fee_id", "fee_version", "fee_basis_micros",
     "credits_needed", "wallet_id",
@@ -210,9 +211,10 @@ def _select_base_price(
     provider_id: str,
     model: str,
     native_format: str,
+    endpoint_id: str,
     ts_unix: int,
     base_price_id: str,
-) -> dict[str, Any] | None:
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     if base_price_id:
         rows = conn.execute(
             "SELECT id, version, provider_id, model, native_format, currency, input_price_micros,"
@@ -221,33 +223,25 @@ def _select_base_price(
             " FROM model_prices WHERE id = ? ORDER BY version DESC",
             (base_price_id,),
         ).fetchall()
+        match = {
+            "requested_model": model,
+            "actual_model": model,
+            "price_model": model,
+            "alias_applied": False,
+            "endpoint_id": endpoint_id,
+            "criterion": "explicit_base_price_id" if rows else "unpriced",
+            "bound_price_id": base_price_id,
+        }
         for row in rows:
             if _active_at(row["effective_from"], row["effective_to"], ts_unix):
-                return _load_model_price(conn, row)
-        return None
-    rows = conn.execute(
-        "SELECT id, version, provider_id, model, native_format, currency, input_price_micros,"
-        " output_price_micros, cache_read_price_micros, cache_write_price_micros,"
-        " effective_from, effective_to, note, created_at, change_id"
-        " FROM model_prices WHERE model = ? AND provider_id IN (?, '') AND native_format IN (?, '')",
-        (model, provider_id, native_format),
-    ).fetchall()
-    candidates: list[tuple[int, int, int, str, dict[str, Any]]] = []
-    for row in rows:
-        if not _active_at(row["effective_from"], row["effective_to"], ts_unix):
-            continue
-        row_dict = dict(row)
-        score = 0
-        if row_dict["provider_id"] == provider_id and provider_id:
-            score += 2
-        if row_dict["native_format"] == native_format and native_format:
-            score += 1
-        start = _unix_from_iso(row_dict["effective_from"]) or 0
-        candidates.append((score, start, int(row_dict["version"]), str(row_dict["id"]), row_dict))
-    if not candidates:
-        return None
-    candidates.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
-    return candidates[-1][4]
+                return _load_model_price(conn, row), match
+        return None, match
+    return PriceLookup(conn, ts_unix).resolve_with_trace(
+        model,
+        provider_id=provider_id,
+        native_format=native_format,
+        endpoint_id=endpoint_id,
+    )
 
 
 def _load_rule(
@@ -334,6 +328,14 @@ def simulate(
     if unknown:
         raise _bad_request("包含不认识的字段：" + "、".join(str(key) for key in unknown))
     provider_id, model, native_format = _validate_scope_fields(body)
+    endpoint_id = body.get("endpoint_id", "")
+    if endpoint_id is None:
+        endpoint_id = ""
+    if not isinstance(endpoint_id, str):
+        raise _bad_request("endpoint_id 必须是字符串")
+    endpoint_id = endpoint_id.strip()
+    if endpoint_id and not pricing._valid_id(endpoint_id):
+        raise _bad_request("endpoint_id 不合法")
     event_time = _normalize_ts(body, now)
     ts_unix = _unix_from_iso(event_time)
     if ts_unix is None:
@@ -495,9 +497,9 @@ def simulate(
             if stored_rule["native_format"] not in ("", native_format):
                 raise SimulateError("pricing_rule_scope_mismatch", 422, "规则适用范围与请求的协议面不一致")
         effective_base_price_id = base_price_id or (str(stored_rule.get("base_price_id") or "") if stored_rule else "")
-        base_row = _select_base_price(
+        base_row, lookup_match = _select_base_price(
             conn, provider_id=provider_id, model=model, native_format=native_format,
-            ts_unix=ts_unix, base_price_id=effective_base_price_id,
+            endpoint_id=endpoint_id, ts_unix=ts_unix, base_price_id=effective_base_price_id,
         )
     except sqlite3.Error as exc:
         raise SimulateError("pricing_store_unavailable", 503, "管理库读取失败：" + type(exc).__name__) from exc
@@ -781,6 +783,7 @@ def simulate(
         }
     result["ok"] = True
     result["base_price"] = base_summary
+    result["lookup"] = lookup_match
     result["rule"] = rule_summary
     result["rule_source"] = rule_source
     result["meters"] = usage

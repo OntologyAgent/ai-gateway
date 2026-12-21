@@ -48,18 +48,18 @@ class BaseFixture(unittest.TestCase):
 
 
 class SchemaV7Tests(BaseFixture):
-    def test_fresh_admin_db_is_v7_with_v12_tables(self) -> None:
+    def test_fresh_admin_db_is_v8_with_v12_tables(self) -> None:
         conn = sqlite3.connect(self.admin_db)
         try:
             self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
-            self.assertEqual(SCHEMA_VERSION, 7)
+            self.assertEqual(SCHEMA_VERSION, 8)
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             for table in v12_schema.V12_REQUIRED_TABLES:
                 self.assertIn(table, tables)
         finally:
             conn.close()
 
-    def test_v6_database_migrates_to_v7_idempotently(self) -> None:
+    def test_v6_database_migrates_to_v8_idempotently(self) -> None:
         path = str(self.dir / "v6.db")
         store = AuthStore(path)
         store.initialize()
@@ -75,7 +75,7 @@ class SchemaV7Tests(BaseFixture):
         AuthStore(path).initialize()
         conn = sqlite3.connect(path)
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 7)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 8)
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             for table in v12_schema.V12_REQUIRED_TABLES:
                 self.assertIn(table, tables)

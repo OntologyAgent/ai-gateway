@@ -28,7 +28,7 @@ from server.core.v12_schema import (
     V12_SCHEMA_SQL,
 )
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 # 与设计文档保持一致的 Argon2id 参数（单位：KiB / 次数 / 线程）
 ARGON2_TIME_COST = 2
@@ -248,6 +248,13 @@ REQUIRED_TABLES: dict[str, tuple[str, ...]] = {
         "id", "version", "provider_id", "model", "native_format", "currency",
         "effective_from", "effective_to", "base_price_id", "pricing_model_type",
         "rule_json", "note", "created_at", "change_id",
+    ),
+    "model_aliases": (
+        "alias", "actual_model", "price_model", "enabled", "note",
+        "created_at", "updated_at", "change_id",
+    ),
+    "endpoint_price_bindings": (
+        "endpoint_id", "price_id", "note", "created_at", "updated_at", "change_id",
     ),
     "billing_plans": (
         "id", "version", "provider_id", "product_line", "name", "tier", "currency",
@@ -510,6 +517,29 @@ CREATE TABLE IF NOT EXISTS cost_adjustments (
     change_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_cost_adjustments_period ON cost_adjustments(period);
+"""
+
+PRICING_LOOKUP_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS model_aliases (
+    alias         TEXT PRIMARY KEY,
+    actual_model  TEXT NOT NULL,
+    price_model   TEXT NOT NULL DEFAULT '',
+    enabled       INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+    note          TEXT,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    change_id     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_model_aliases_actual_model ON model_aliases(actual_model);
+CREATE TABLE IF NOT EXISTS endpoint_price_bindings (
+    endpoint_id   TEXT PRIMARY KEY,
+    price_id      TEXT NOT NULL,
+    note          TEXT,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    change_id     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_endpoint_price_bindings_price ON endpoint_price_bindings(price_id);
 """
 
 PRICING_SCHEMA_SQL = """
@@ -899,7 +929,7 @@ CREATE TABLE IF NOT EXISTS admin_account_roles (
     updated_by TEXT,
     updated_at TEXT NOT NULL
 );
-""" + CHAT_TURN_LOGS_SCHEMA + REAUTH_TOKENS_SCHEMA + PRICING_SCHEMA_SQL + TRACKING_SCHEMA_SQL + SUBSCRIPTION_COST_SCHEMA_SQL + V12_SCHEMA_SQL
+""" + CHAT_TURN_LOGS_SCHEMA + REAUTH_TOKENS_SCHEMA + PRICING_SCHEMA_SQL + PRICING_LOOKUP_SCHEMA_SQL + TRACKING_SCHEMA_SQL + SUBSCRIPTION_COST_SCHEMA_SQL + V12_SCHEMA_SQL
 
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
@@ -934,6 +964,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.executescript(CHAT_TURN_LOGS_SCHEMA)
         conn.executescript(REAUTH_TOKENS_SCHEMA)
         conn.executescript(PRICING_SCHEMA_SQL)
+        conn.executescript(PRICING_LOOKUP_SCHEMA_SQL)
         conn.executescript(TRACKING_SCHEMA_SQL)
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     elif version == 2:
@@ -941,17 +972,20 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.executescript(CHAT_TURN_LOGS_SCHEMA)
         conn.executescript(REAUTH_TOKENS_SCHEMA)
         conn.executescript(PRICING_SCHEMA_SQL)
+        conn.executescript(PRICING_LOOKUP_SCHEMA_SQL)
         conn.executescript(TRACKING_SCHEMA_SQL)
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     elif version == 3:
         # v3→v4：新增敏感操作再认证令牌表（M9.4）；幂等
         conn.executescript(REAUTH_TOKENS_SCHEMA)
         conn.executescript(PRICING_SCHEMA_SQL)
+        conn.executescript(PRICING_LOOKUP_SCHEMA_SQL)
         conn.executescript(TRACKING_SCHEMA_SQL)
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     elif version == 4:
         # v4→v5：统一计价目录 / 规则 / 套餐 / 积分包 / 平台费 / 持有与账本 + M15 跟踪表；幂等
         conn.executescript(PRICING_SCHEMA_SQL)
+        conn.executescript(PRICING_LOOKUP_SCHEMA_SQL)
         conn.executescript(TRACKING_SCHEMA_SQL)
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     if version < 6:
@@ -961,6 +995,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     if version < 7:
         # v6→v7：V1.2 账号绑定、告警与通知、找回密码令牌；幂等
         conn.executescript(V12_SCHEMA_SQL)
+        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+    if version < 8:
+        # v7→v8：模型别名与接入点价格绑定（V1.1 阶段 2）；幂等
+        conn.executescript(PRICING_LOOKUP_SCHEMA_SQL)
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     missing: list[str] = []
     for table, columns in REQUIRED_TABLES.items():

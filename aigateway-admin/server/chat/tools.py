@@ -606,6 +606,43 @@ def tool_list_prices(args: dict) -> dict:
     return {"ok": True, "prices": rows, "total": len(rows)}
 
 
+def tool_list_model_aliases(args: dict) -> dict:
+    """模型别名（M3.4）：别名 → 实际模型 → 计价模型的三段映射、启停与更新时间；可按 alias 精确过滤。"""
+    main = _admin()
+    wanted_alias = str(args.get("alias") or "").strip()
+    try:
+        rows = pricing_service.list_model_aliases(
+            main.ADMIN_DB, alias_filter=wanted_alias or None, limit=200,
+        )
+    except pricing_service.PricingNotReady as exc:
+        return {"ok": False, "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "管理库读不了（%s）" % type(exc).__name__}
+    return {"ok": True, "aliases": rows, "total": len(rows)}
+
+
+def tool_list_endpoint_price_bindings(args: dict) -> dict:
+    """接入点价格绑定（M2.7）：接入点编号、绑定的价格条目、登记库补全信息与绑定价摘要；可按 endpoint_id 过滤。"""
+    main = _admin()
+    wanted_endpoint = str(args.get("endpoint_id") or "").strip()
+    try:
+        rows = pricing_service.list_endpoint_bindings(
+            main.ADMIN_DB, main.REGISTRY_DB,
+            endpoint_filter=wanted_endpoint or None, limit=200,
+        )
+        registry_ok = pricing_service.binding_registry_available(main.REGISTRY_DB)
+    except pricing_service.PricingNotReady as exc:
+        return {"ok": False, "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "管理库读不了（%s）" % type(exc).__name__}
+    return {
+        "ok": True,
+        "bindings": rows,
+        "total": len(rows),
+        "registry_available": registry_ok,
+    }
+
+
 def tool_list_price_rules(args: dict) -> dict:
     """计价规则集（V1.2 WP1）：各规则条目的版本、模型、服务商、协议面、币种、定价模型类型、基础价格、生效期、状态与规则内容；可按 id / model / provider_id 过滤。"""
     main = _admin()
@@ -1710,6 +1747,24 @@ READ_TOOLS = [
         },
         "required": [],
         "handler": tool_list_prices,
+    },
+    {
+        "name": "list_model_aliases",
+        "summary": "模型别名（M3.4）：别名到实际模型与计价模型的三段映射、启停状态、备注与更新时间；可按别名精确过滤。",
+        "properties": {
+            "alias": {"type": "string", "description": "只看这个别名；不给就全列"},
+        },
+        "required": [],
+        "handler": tool_list_model_aliases,
+    },
+    {
+        "name": "list_endpoint_price_bindings",
+        "summary": "接入点价格绑定（M2.7）：接入点编号绑定的价格条目、登记库里的服务商 / 模型 / 协议面、绑定价格摘要与备注；可按接入点编号过滤。",
+        "properties": {
+            "endpoint_id": {"type": "string", "description": "只看这个接入点的绑定；不给就全列"},
+        },
+        "required": [],
+        "handler": tool_list_endpoint_price_bindings,
     },
     {
         "name": "list_price_rules",

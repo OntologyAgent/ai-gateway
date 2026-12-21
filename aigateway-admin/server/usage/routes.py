@@ -853,6 +853,8 @@ async def usage_event_by_request(request: Request, request_id: str) -> JSONRespo
             event.get("tokens_in"),
             event.get("tokens_out"),
             event.get("cached_tokens"),
+            endpoint_id=event.get("endpoint_id"),
+            ts=event.get("ts"),
         )
     # 被拒表没有组织列，只对不受数据范围限制的账号返回，避免跨组织泄露。
     rejected = _rejected_by_request(main, request_id) if scope.get("unrestricted") else None

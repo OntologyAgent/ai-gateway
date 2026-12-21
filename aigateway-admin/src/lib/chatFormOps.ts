@@ -269,6 +269,9 @@ const TITLE_BUILDERS: Record<string, (ctx: FormContext) => string> = {
   dictionary_upsert: (ctx) => "对话表单：新建 / 修改归属字典 " + (ctx.pick("kind") || "project") + "/" + ctx.pick("id"),
   dictionary_disable: (ctx) => "对话表单：停用归属字典 " + (ctx.pick("kind") || "project") + "/" + ctx.pick("id"),
   price_publish: (ctx) => "对话表单：发布价格版本 " + ctx.pick("id"),
+  model_alias_upsert: (ctx) => "对话表单：保存模型别名 " + ctx.pick("alias"),
+  endpoint_price_binding_upsert: (ctx) => "对话表单：绑定接入点 " + ctx.pick("endpoint_id") + " 价格",
+  endpoint_price_binding_remove: (ctx) => "对话表单：解除接入点绑价 " + ctx.pick("endpoint_id"),
   price_rule_publish: (ctx) => "对话表单：发布计价规则版本 " + ctx.pick("id"),
   provider_fee_publish: (ctx) => "对话表单：发布平台费 / BYOK 费版本 " + ctx.pick("id"),
   credit_pack_publish: (ctx) => "对话表单：发布积分包版本 " + ctx.pick("id"),
@@ -441,6 +444,54 @@ const pricePublish: OpsHandler = (ctx) => {
       ),
     ],
   };
+};
+
+const modelAliasUpsert: OpsHandler = (ctx) => {
+  const alias = ctx.pick("alias");
+  if (!alias) return { notice: "要给别名" };
+  const actualModel = ctx.pick("actual_model");
+  if (!actualModel) return { notice: "要给实际模型" };
+  return {
+    ops: [
+      ctx.optional(
+        {
+          op: "model_alias.upsert",
+          alias,
+          actual_model: actualModel,
+          enabled: ctx.flag("enabled"),
+        },
+        [
+          ["price_model", ctx.pick("price_model")],
+          ["note", ctx.pick("note")],
+        ]
+      ),
+    ],
+  };
+};
+
+const endpointPriceBindingUpsert: OpsHandler = (ctx) => {
+  const endpointId = ctx.pick("endpoint_id");
+  if (!endpointId) return { notice: "要给接入点编号" };
+  const priceId = ctx.pick("price_id");
+  if (!priceId) return { notice: "要给价格条目编号" };
+  return {
+    ops: [
+      ctx.optional(
+        {
+          op: "endpoint_price_binding.upsert",
+          endpoint_id: endpointId,
+          price_id: priceId,
+        },
+        [["note", ctx.pick("note")]]
+      ),
+    ],
+  };
+};
+
+const endpointPriceBindingRemove: OpsHandler = (ctx) => {
+  const endpointId = ctx.pick("endpoint_id");
+  if (!endpointId) return { notice: "要给接入点编号" };
+  return { ops: [{ op: "endpoint_price_binding.remove", endpoint_id: endpointId }] };
 };
 
 const priceRulePublish: OpsHandler = (ctx) => {
@@ -882,6 +933,9 @@ const OPS_HANDLERS: Record<string, OpsHandler> = {
   endpoint_upsert: endpointUpsert,
   endpoint_disable: (ctx) => ({ ops: [{ op: "endpoint.disable", id: ctx.pick("id") }] }),
   price_publish: pricePublish,
+  model_alias_upsert: modelAliasUpsert,
+  endpoint_price_binding_upsert: endpointPriceBindingUpsert,
+  endpoint_price_binding_remove: endpointPriceBindingRemove,
   price_rule_publish: priceRulePublish,
   provider_fee_publish: providerFeePublish,
   billing_plan_publish: billingPlanPublish,

@@ -18,6 +18,9 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from server.pricing.lookup import PriceLookup
+from server.core.timeutil import normalize_rfc3339_utc, unix_from_normalized_utc
+
 router = APIRouter()
 
 DEFAULT_ROUTING_POLICY = {"failover_enabled": True, "allow_cross_provider": True, "candidate_order": []}
@@ -193,33 +196,9 @@ def _period_bounds(period: str) -> tuple[str | None, str | None]:
     return None, None
 
 
-def _latest_prices(admin_db: str | None) -> dict[str, dict[str, int]]:
-    """按模型取最新版本的价格（近似成本估算用）。"""
-    prices: dict[str, dict[str, int]] = {}
-    conn = _ro(admin_db)
-    if conn is None:
-        return prices
-    try:
-        if not _table_exists(conn, "model_prices"):
-            return prices
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(model_prices)").fetchall()}
-        currency_expr = "currency" if "currency" in columns else "'USD'"
-        rows = conn.execute(
-            f"SELECT model, input_price_micros, output_price_micros, cache_read_price_micros, "
-            f"{currency_expr} AS currency, version FROM model_prices ORDER BY version ASC"
-        ).fetchall()
-        for row in rows:
-            prices[str(row["model"])] = {
-                "input": int(row["input_price_micros"]),
-                "output": int(row["output_price_micros"]),
-                "cache_read": int(row["cache_read_price_micros"]),
-                "currency": str(row["currency"] or "USD"),
-            }
-    except sqlite3.Error:
-        pass
-    finally:
-        conn.close()
-    return prices
+def _price_lookup(admin_db: str | None, ts_unix: int | None = None) -> PriceLookup:
+    """按当前时刻加载统一判价器（别名 / 接入点绑定 / 生效版本）。"""
+    return PriceLookup.load(admin_db, int(time.time()) if ts_unix is None else ts_unix)
 
 
 def _scope_usage(
@@ -263,13 +242,17 @@ def _scope_usage(
         if start and end:
             where += " AND day >= ? AND day <= ?"
             args.extend([start, end])
+        present = {info[1] for info in conn.execute("PRAGMA table_info(usage_daily)").fetchall()}
+        ep_expr = "endpoint_id" if "endpoint_id" in present else "''"
+        provider_expr = "provider" if "provider" in present else "''"
         rows = conn.execute(
-            "SELECT model, COALESCE(SUM(calls),0) AS calls, COALESCE(SUM(tokens_in),0) AS ti, "
+            f"SELECT model, {ep_expr} AS endpoint_id, {provider_expr} AS provider, "
+            "COALESCE(SUM(calls),0) AS calls, COALESCE(SUM(tokens_in),0) AS ti, "
             "COALESCE(SUM(tokens_out),0) AS to_, COALESCE(SUM(cached_tokens),0) AS cached "
-            f"FROM usage_daily WHERE {where} GROUP BY model",
+            f"FROM usage_daily WHERE {where} GROUP BY model, {ep_expr}, {provider_expr}",
             args,
         ).fetchall()
-        prices = _latest_prices(admin_db)
+        lookup = _price_lookup(admin_db)
         for row in rows:
             calls = int(row["calls"] or 0)
             ti = int(row["ti"] or 0)
@@ -277,7 +260,12 @@ def _scope_usage(
             cached = min(int(row["cached"] or 0), ti)
             out["requests"] += calls
             out["tokens"] += ti + to_
-            price = prices.get(str(row["model"]))
+            price = lookup.resolve(
+                str(row["model"] or ""),
+                endpoint_id=str(row["endpoint_id"] or ""),
+                provider_id=str(row["provider"] or "") or None,
+                native_format=None,
+            )
             if price is None:
                 out["unpriced_tokens"] += ti + to_
                 continue
@@ -353,13 +341,21 @@ _SPEND_GROUP_COLUMNS = {
 }
 
 
-def estimate_cost_micros(price: dict[str, int], tokens_in: int, tokens_out: int, cached: int) -> int:
+def estimate_cost_micros(price: dict[str, Any], tokens_in: int, tokens_out: int, cached: int) -> int:
     """按最新模型价格估算一次聚合行的花费（micros）；口径与配额用量估算一致。"""
+    def rate(short: str, long: str) -> int:
+        if short in price:
+            return int(price[short])
+        return int(price.get(long) or 0)
+
+    input_price = rate("input", "input_price_micros")
+    output_price = rate("output", "output_price_micros")
+    cache_read_price = rate("cache_read", "cache_read_price_micros")
     cached = min(max(cached, 0), max(tokens_in, 0))
     return (
-        (max(tokens_in, 0) - cached) * price["input"]
-        + cached * price["cache_read"]
-        + max(tokens_out, 0) * price["output"]
+        (max(tokens_in, 0) - cached) * input_price
+        + cached * cache_read_price
+        + max(tokens_out, 0) * output_price
     ) // 1_000_000
 
 
@@ -369,12 +365,29 @@ def estimate_usage_cost(
     tokens_in: Any,
     tokens_out: Any,
     cached_tokens: Any,
+    *,
+    endpoint_id: str | None = None,
+    provider_id: str | None = None,
+    native_format: str | None = None,
+    ts: str | None = None,
 ) -> dict[str, Any] | None:
-    """按模型最新价格估算单次调用的花费；没有价格返回 None（未计价）。"""
+    """按统一判价入口估算单次调用的花费；没有价格返回 None（未计价）。"""
     name = str(model or "")
     if not name:
         return None
-    price = _latest_prices(admin_db).get(name)
+    ts_unix = int(time.time())
+    if ts is not None:
+        normalized = normalize_rfc3339_utc(ts)
+        parsed = unix_from_normalized_utc(normalized) if normalized else None
+        if parsed is None:
+            return None
+        ts_unix = parsed
+    price = PriceLookup.load(admin_db, ts_unix).resolve(
+        name,
+        endpoint_id=str(endpoint_id or ""),
+        provider_id=provider_id,
+        native_format=native_format,
+    )
     if price is None:
         return None
     try:
@@ -453,11 +466,14 @@ def spend_breakdown(
         if dim != "org":
             clauses.append(f"{column} IS NOT NULL AND {column} != ''")
         where_sql = " AND ".join(clauses)
+        ep_expr = "endpoint_id" if "endpoint_id" in present else "''"
+        provider_expr = "provider" if "provider" in present else "''"
         rows = conn.execute(
-            f"SELECT {column} AS group_id, model, COALESCE(SUM(calls),0) AS calls, "
+            f"SELECT {column} AS group_id, model, {ep_expr} AS endpoint_id,"
+            f" {provider_expr} AS provider, COALESCE(SUM(calls),0) AS calls, "
             "COALESCE(SUM(tokens_in),0) AS ti, COALESCE(SUM(tokens_out),0) AS to_, "
             "COALESCE(SUM(cached_tokens),0) AS cached "
-            f"FROM usage_daily WHERE {where_sql} GROUP BY {column}, model",
+            f"FROM usage_daily WHERE {where_sql} GROUP BY {column}, model, {ep_expr}, {provider_expr}",
             args,
         ).fetchall()
     except sqlite3.Error as exc:
@@ -466,7 +482,7 @@ def spend_breakdown(
         raise
     finally:
         conn.close()
-    prices = _latest_prices(admin_db)
+    lookup = _price_lookup(admin_db)
     grouped: dict[str, dict[str, int]] = {}
     totals = {"calls": 0, "tokens": 0, "spent_micros": 0, "unpriced_tokens": 0}
     for row in rows:
@@ -483,7 +499,12 @@ def spend_breakdown(
         bucket["tokens"] += tokens
         totals["calls"] += calls
         totals["tokens"] += tokens
-        price = prices.get(str(row["model"] or ""))
+        price = lookup.resolve(
+            str(row["model"] or ""),
+            endpoint_id=str(row["endpoint_id"] or ""),
+            provider_id=str(row["provider"] or "") or None,
+            native_format=None,
+        )
         if price is None:
             bucket["unpriced_tokens"] += tokens
             totals["unpriced_tokens"] += tokens
@@ -585,6 +606,7 @@ def unpriced_breakdown(
         has_st = "status_code" in present
         ep_expr = "endpoint_id" if has_ep else "''"
         st_expr = "status_code" if has_st else "0"
+        provider_expr = "provider" if "provider" in present else "''"
         nc_expr = "COALESCE(SUM(not_captured),0)" if has_nc else "0"
         where, args = usage_summary._where(start, end, applied)
         clauses = [where]
@@ -592,11 +614,12 @@ def unpriced_breakdown(
             clauses.append(f"{column} IS NOT NULL AND {column} != ''")
         where_sql = " AND ".join(clauses)
         rows = conn.execute(
-            f"SELECT {column} AS group_id, model, {ep_expr} AS endpoint_id, {st_expr} AS status_code, "
+            f"SELECT {column} AS group_id, model, {ep_expr} AS endpoint_id,"
+            f" {provider_expr} AS provider, {st_expr} AS status_code, "
             f"COALESCE(SUM(calls),0) AS calls, COALESCE(SUM(tokens_in),0) AS ti, "
             f"COALESCE(SUM(tokens_out),0) AS to_, {nc_expr} AS nc "
             f"FROM usage_daily WHERE {where_sql} "
-            f"GROUP BY {column}, model, {ep_expr}, {st_expr}",
+            f"GROUP BY {column}, model, {ep_expr}, {provider_expr}, {st_expr}",
             args,
         ).fetchall()
     except sqlite3.Error as exc:
@@ -605,7 +628,7 @@ def unpriced_breakdown(
         raise
     finally:
         conn.close()
-    prices = _latest_prices(admin_db)
+    lookup = _price_lookup(admin_db)
     grouped: dict[str, dict[str, Any]] = {}
     by_reason_totals = {name: 0 for name in _UNPRICED_REASONS}
     for row in rows:
@@ -615,7 +638,13 @@ def unpriced_breakdown(
         not_captured = int(row["nc"] or 0)
         endpoint = str(row["endpoint_id"] or "")
         status = int(row["status_code"] or 0)
-        price_missing = prices.get(str(row["model"] or "")) is None
+        price = lookup.resolve(
+            str(row["model"] or ""),
+            endpoint_id=endpoint,
+            provider_id=str(row["provider"] or "") or None,
+            native_format=None,
+        )
+        price_missing = price is None
         missing_endpoint_calls = calls if (endpoint == "" and status >= 400) else 0
         reasons: list[str] = []
         row_unpriced_calls = 0

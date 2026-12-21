@@ -30,6 +30,11 @@ export const fieldLabels: Record<string, string> = {
   subject_id: "主体",
   // M5.4 价格表
   model: "模型",
+  alias: "别名",
+  actual_model: "实际模型",
+  price_model: "计价模型",
+  price_id: "价格条目",
+  endpoint_id: "接入点",
   version: "版本",
   currency: "币种",
   input_price_micros: "输入单价（原币 / 百万 token）",
@@ -161,6 +166,9 @@ export const opLabels: Record<string, { label: string; verb: string }> = {
   "key.delete": { label: "密钥", verb: "删除" },
   "setting.upsert": { label: "统计设置", verb: "" },
   "price.publish": { label: "价格表", verb: "发布版本" },
+  "model_alias.upsert": { label: "模型别名", verb: "保存" },
+  "endpoint_price_binding.upsert": { label: "接入点绑价", verb: "绑定" },
+  "endpoint_price_binding.remove": { label: "接入点绑价", verb: "解除绑定" },
   "price_rule.publish": { label: "计价规则", verb: "发布版本" },
   "provider_fee.publish": { label: "平台费", verb: "发布版本" },
   "credit_pack.publish": { label: "积分包", verb: "发布版本" },
@@ -187,7 +195,7 @@ const isDictionaryOp = (op?: string) => Boolean(op && op.startsWith("dictionary.
 
 /** 密钥类操作。密钥的启用标志由真变假就是「吊销」，没有恢复这个动作。 */
 const isKeyOp = (op?: string) => Boolean(op && op.startsWith("key."));
-const isPriceOp = (op?: string) => Boolean(op && (op.startsWith("price.") || op.startsWith("price_rule.") || op.startsWith("provider_fee.") || op.startsWith("credit_pack.") || op.startsWith("credit_ledger.") || op.startsWith("billing_plan.") || op.startsWith("billing_plan_holding.") || op.startsWith("subscription_cost.") || op.startsWith("cost_adjustment.") || op.startsWith("cost_period.")));
+const isPriceOp = (op?: string) => Boolean(op && (op.startsWith("price.") || op.startsWith("price_rule.") || op.startsWith("provider_fee.") || op.startsWith("credit_pack.") || op.startsWith("credit_ledger.") || op.startsWith("billing_plan.") || op.startsWith("billing_plan_holding.") || op.startsWith("subscription_cost.") || op.startsWith("cost_adjustment.") || op.startsWith("cost_period.") || op.startsWith("model_alias.") || op.startsWith("endpoint_price_binding.")));
 
 /** 字段的中文名。主体里的 kind 是主体类型（人 / Agent），name 是展示名。 */
 /** 操作的中文名（「改了什么」这行与差异卡标题共用）。认不出来的原样返回。 */

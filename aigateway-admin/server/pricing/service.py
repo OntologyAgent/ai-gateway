@@ -40,6 +40,8 @@ from server.pricing.common import (
     ALLOWED_FORMATS,
     BILLING_HOLDING_OPS,
     BILLING_PLAN_OPS,
+    ENDPOINT_BINDING_OPS,
+    MODEL_ALIAS_OPS,
     CREDIT_LEDGER_OPS,
     CREDIT_PACK_OPS,
     MAX_FEE_JSON_BYTES,
@@ -60,6 +62,8 @@ from server.pricing.common import (
     _needs_pack_catalog,
     _needs_plan_catalog,
     _needs_rule_catalog,
+    _needs_alias_catalog,
+    _needs_binding_catalog,
     _normalize_currency,
     _note_error,
     _provider_exists,
@@ -205,6 +209,21 @@ from server.pricing.plan import (
     eval_billing_plan_holding_upsert,
     eval_billing_plan_publish,
 )
+from server.pricing.aliases import (
+    _admin_alias_ready,
+    apply_model_alias_upsert,
+    eval_model_alias_upsert,
+    list_model_aliases,
+)
+from server.pricing.bindings import (
+    _admin_binding_ready,
+    apply_endpoint_price_binding_remove,
+    apply_endpoint_price_binding_upsert,
+    eval_endpoint_price_binding_remove,
+    eval_endpoint_price_binding_upsert,
+    list_endpoint_bindings,
+    registry_available as binding_registry_available,
+)
 
 
 
@@ -216,6 +235,9 @@ APPLY_HANDLERS = {
     "credit_ledger.append": apply_credit_ledger_append,
     "billing_plan.publish": apply_billing_plan_publish,
     "billing_plan_holding.upsert": apply_billing_plan_holding_upsert,
+    "model_alias.upsert": apply_model_alias_upsert,
+    "endpoint_price_binding.upsert": apply_endpoint_price_binding_upsert,
+    "endpoint_price_binding.remove": apply_endpoint_price_binding_remove,
 }
 
 
@@ -227,6 +249,7 @@ def plan_price_change(
         need_rules=_needs_rule_catalog(ops), need_fees=_needs_fee_catalog(ops),
         need_packs=_needs_pack_catalog(ops), need_ledger=_needs_ledger_catalog(ops),
         need_plans=_needs_plan_catalog(ops), need_holdings=_needs_holding_catalog(ops),
+        need_aliases=_needs_alias_catalog(ops), need_bindings=_needs_binding_catalog(ops),
     )
     if conn is None:
         if code == 2:
@@ -271,6 +294,10 @@ def apply_price_change(
             return 4, None, "管理库还没有订阅套餐表（billing_plans），请确认管理库已升级到 v5。"
         if _needs_holding_catalog(ops) and not _admin_holding_ready(conn):
             return 4, None, "管理库还没有套餐持有表（billing_plan_holdings），请确认管理库已升级到 v5。"
+        if _needs_alias_catalog(ops) and not _admin_alias_ready(conn):
+            return 4, None, "管理库还没有模型别名表（model_aliases），请确认管理库已升级到 v8。"
+        if _needs_binding_catalog(ops) and not _admin_binding_ready(conn):
+            return 4, None, "管理库还没有接入点价格绑定表（endpoint_price_bindings），请确认管理库已升级到 v8。"
         try:
             report, changes, ready = _eval_ops(conn, ops, change_id, registry_db, "apply")
         except PriceDocumentError as exc:

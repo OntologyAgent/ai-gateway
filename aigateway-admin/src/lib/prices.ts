@@ -78,3 +78,74 @@ export async function fetchPrices(): Promise<PricesPayload> {
   }
   return (await res.json()) as PricesPayload;
 }
+
+export type ModelAliasRow = {
+  alias: string;
+  actual_model: string;
+  price_model: string;
+  enabled: boolean;
+  note?: string | null;
+  created_at?: string;
+  updated_at?: string;
+  change_id?: string | null;
+};
+
+export type ModelAliasesPayload = { sampled_at: string; aliases: ModelAliasRow[] };
+
+export type EndpointBindingEndpoint = {
+  id: string;
+  provider_id: string;
+  provider_name?: string | null;
+  model_name: string;
+  native_format: string;
+  upstream_model: string;
+  enabled: boolean;
+};
+
+export type EndpointBindingPrice = {
+  id: string;
+  latest_version: number;
+  model: string;
+  provider_id: string;
+  native_format: string;
+  currency: string;
+};
+
+export type EndpointBindingRow = {
+  endpoint_id: string;
+  price_id: string;
+  note?: string | null;
+  created_at?: string;
+  updated_at?: string;
+  change_id?: string | null;
+  endpoint: EndpointBindingEndpoint | null;
+  stale: boolean;
+  price: EndpointBindingPrice | null;
+};
+
+export type EndpointBindingsPayload = {
+  sampled_at: string;
+  registry_available: boolean;
+  bindings: EndpointBindingRow[];
+};
+
+async function call<T>(path: string): Promise<T> {
+  const res = await fetch(BASE + path, { headers: { Accept: "application/json" } });
+  if (res.status === 401) {
+    window.dispatchEvent(new Event("agw:unauthorized"));
+    throw new Error("会话已失效");
+  }
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string; detail?: string };
+    throw new Error(body.detail || body.error || `HTTP ${res.status}`);
+  }
+  return (await res.json()) as T;
+}
+
+export function fetchModelAliases(): Promise<ModelAliasesPayload> {
+  return call<ModelAliasesPayload>("/api/pricing/aliases");
+}
+
+export function fetchEndpointPriceBindings(): Promise<EndpointBindingsPayload> {
+  return call<EndpointBindingsPayload>("/api/pricing/endpoint-bindings");
+}

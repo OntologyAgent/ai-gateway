@@ -67,6 +67,9 @@ WRITE_KIND_ORDER = (
     "key_block",
     "key_unblock",
     "key_delete",
+    "model_alias_upsert",
+    "endpoint_price_binding_upsert",
+    "endpoint_price_binding_remove",
 )
 
 _GROUPS = (config_forms, pricing_forms, account_forms, subscription_forms, v12_forms, identity_forms)

@@ -447,3 +447,75 @@ def prefill_billing_plan_publish(args: dict) -> tuple[dict | None, str | None]:
             for key, default_text in _PLAN_DEFAULTS.items():
                 values[key] = _fee_json_text(row.get(key), default_text)
     return values, None
+
+def prefill_model_alias_upsert(args: dict) -> tuple[dict | None, str | None]:
+    alias = _explicit_text(args, "alias")
+    values: dict = {
+        "alias": alias,
+        "actual_model": _explicit_text(args, "actual_model"),
+        "price_model": _explicit_text(args, "price_model"),
+        "enabled": True,
+        "note": _explicit_text(args, "note"),
+    }
+    if alias:
+        main = _admin()
+        try:
+            rows = pricing_service.list_model_aliases(main.ADMIN_DB, alias_filter=alias, limit=1)
+        except pricing_service.PricingNotReady as exc:
+            return None, str(exc)
+        except Exception as exc:  # noqa: BLE001
+            return None, "管理库读不了（%s）" % type(exc).__name__
+        if rows:
+            row = rows[0]
+            values["actual_model"] = values["actual_model"] or str(row.get("actual_model") or "")
+            values["price_model"] = values["price_model"] or str(row.get("price_model") or "")
+            values["note"] = values["note"] or str(row.get("note") or "")
+            if args.get("enabled") is None:
+                values["enabled"] = bool(row.get("enabled"))
+    if args.get("enabled") is not None:
+        raw = args.get("enabled")
+        values["enabled"] = raw if isinstance(raw, bool) else str(raw).strip().lower() not in ("0", "false", "no", "")
+    return values, None
+
+
+def prefill_endpoint_price_binding_upsert(args: dict) -> tuple[dict | None, str | None]:
+    endpoint_id = _explicit_text(args, "endpoint_id")
+    values: dict = {
+        "endpoint_id": endpoint_id,
+        "price_id": _explicit_text(args, "price_id"),
+        "note": _explicit_text(args, "note"),
+    }
+    if endpoint_id:
+        main = _admin()
+        try:
+            rows = pricing_service.list_endpoint_bindings(
+                main.ADMIN_DB, main.REGISTRY_DB, endpoint_filter=endpoint_id, limit=1
+            )
+        except pricing_service.PricingNotReady as exc:
+            return None, str(exc)
+        except Exception as exc:  # noqa: BLE001
+            return None, "管理库读不了（%s）" % type(exc).__name__
+        if rows:
+            row = rows[0]
+            values["price_id"] = values["price_id"] or str(row.get("price_id") or "")
+            values["note"] = values["note"] or str(row.get("note") or "")
+    return values, None
+
+
+def prefill_endpoint_price_binding_remove(args: dict) -> tuple[dict | None, str | None]:
+    endpoint_id = _explicit_text(args, "endpoint_id")
+    if not endpoint_id:
+        return None, "要给接入点编号"
+    main = _admin()
+    try:
+        rows = pricing_service.list_endpoint_bindings(
+            main.ADMIN_DB, main.REGISTRY_DB, endpoint_filter=endpoint_id, limit=1
+        )
+    except pricing_service.PricingNotReady as exc:
+        return None, str(exc)
+    except Exception as exc:  # noqa: BLE001
+        return None, "管理库读不了（%s）" % type(exc).__name__
+    if not rows:
+        return None, "没有这个接入点价格绑定：" + endpoint_id
+    return {"endpoint_id": endpoint_id}, None
+

@@ -251,7 +251,7 @@ class SchemaMigrationTests(unittest.TestCase):
         boot, alice, ext = self._make_v2_accounts()
         AuthStore(self.db).initialize()
         conn = sqlite3.connect(self.db)
-        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 7)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 8)
         roles = dict(conn.execute("SELECT account_id, role FROM admin_account_roles").fetchall())
         conn.close()
         self.assertEqual(roles.get(boot), "platform_admin")

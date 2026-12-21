@@ -432,6 +432,65 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 rows,
             )
         ], []
+    if name == "list_model_aliases":
+        rows = []
+        for item in result.get("aliases", []):
+            if not isinstance(item, dict):
+                continue
+            enabled = bool(item.get("enabled"))
+            rows.append([
+                str(item.get("alias") or "—"),
+                str(item.get("actual_model") or "—"),
+                str(item.get("price_model") or "同实际模型"),
+                "启用" if enabled else "停用",
+                str(item.get("note") or "—"),
+                str(item.get("updated_at") or "—"),
+            ])
+        return [
+            table_block(
+                prefix + "-model-aliases",
+                "模型别名（请求名 → 实际模型 → 计价模型）",
+                ["别名", "实际模型", "计价模型", "状态", "备注", "更新时间"],
+                rows,
+            )
+        ], []
+    if name == "list_endpoint_price_bindings":
+        format_labels = {
+            "": "不限",
+            "anthropic_messages": "Anthropic Messages",
+            "openai_chat": "OpenAI Chat",
+            "openai_responses": "OpenAI Responses",
+        }
+        rows = []
+        for item in result.get("bindings", []):
+            if not isinstance(item, dict):
+                continue
+            endpoint = item.get("endpoint") if isinstance(item.get("endpoint"), dict) else {}
+            price = item.get("price") if isinstance(item.get("price"), dict) else {}
+            endpoint_text = str(endpoint.get("id") or item.get("endpoint_id") or "—")
+            if item.get("stale"):
+                endpoint_text += "（接入点已不存在）"
+            elif not endpoint:
+                endpoint_text += "（登记库未补全）"
+            rows.append([
+                endpoint_text,
+                str(endpoint.get("provider_name") or endpoint.get("provider_id") or "—"),
+                str(endpoint.get("model_name") or "—"),
+                format_labels.get(str(endpoint.get("native_format") or ""), str(endpoint.get("native_format") or "不限")),
+                str(item.get("price_id") or "—"),
+                str(price.get("model") or "—"),
+                str(price.get("currency") or "—"),
+                "v" + str(price.get("latest_version")) if price.get("latest_version") else "—",
+                str(item.get("note") or "—"),
+            ])
+        return [
+            table_block(
+                prefix + "-endpoint-bindings",
+                "接入点价格绑定",
+                ["接入点", "服务商", "模型", "协议面", "价格条目", "价格模型", "币种", "最新版本", "备注"],
+                rows,
+            )
+        ], []
     if name == "list_price_rules":
         state_labels = {"active": "生效中", "scheduled": "待生效", "expired": "已过期"}
         format_labels = {

@@ -123,6 +123,9 @@ from server.chat.prefills.account_prefills import (
 )
 from server.chat.prefills.pricing_prefills import (
     _FEE_DEFAULT_CONDITION,
+    prefill_endpoint_price_binding_remove,
+    prefill_endpoint_price_binding_upsert,
+    prefill_model_alias_upsert,
     _FEE_DEFAULT_EFFECT,
     _PACK_DEFAULTS,
     _PLAN_DEFAULTS,
@@ -279,7 +282,7 @@ def _selftest() -> int:
         if not condition:
             failures.append(label)
 
-    check("写操作六十二个", len(WRITE_KINDS) == 62)
+    check("写操作六十五个", len(WRITE_KINDS) == 65)
     check("价格表单字段", [f["name"] for f in form_spec("price_publish", {})["fields"]] == ["id", "provider_id", "model", "native_format", "currency", "input_price_micros", "output_price_micros", "cache_read_price_micros", "cache_write_price_micros", "effective_from", "effective_to", "note"])
     check("价格表单校验", validate_values("price_publish", {"id": "p1", "model": "m", "currency": "USD", "input_price_micros": "-1", "output_price_micros": "abc", "cache_read_price_micros": "1", "effective_from": "2026-01-01T00:00:00Z"}) != [] and validate_values("price_publish", {"id": "p1", "model": "m", "currency": "EUR", "input_price_micros": "1", "output_price_micros": "1", "cache_read_price_micros": "1", "effective_from": "2026-01-01T00:00:00Z"}) != [])
     check("规则表单字段", [f["name"] for f in form_spec("price_rule_publish", {})["fields"]] == ["id", "provider_id", "model", "native_format", "currency", "effective_from", "effective_to", "base_price_id", "pricing_model_type", "rule_json", "note"])

@@ -26,7 +26,7 @@ ALL=(
   check-real-gateway check-routes-order check-sidebar-badge check-sidebar-status check-system-schema check-usage-events
   check-display-and-org check-keys check-migrations check-chat check-providers check-health check-overview
   check-authn check-permissions check-usage-summary check-backup check-reauth check-dictionary check-prices
-  check-pricing-drafts check-tracking check-playground check-ui check-unsaved-close check-frontend-pure check-identity-model check-identity-crud check-system-usage-health
+  check-pricing-drafts check-tracking check-playground check-ui check-unsaved-close check-frontend-pure check-identity-model check-identity-crud check-system-usage-health check-pricing-lookup
 )
 if [ "$#" -gt 0 ]; then PICK=("$@"); else PICK=("${ALL[@]}"); fi
 

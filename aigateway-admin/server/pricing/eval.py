@@ -25,6 +25,11 @@ from server.pricing.plan import (
     eval_billing_plan_holding_upsert,
     eval_billing_plan_publish,
 )
+from server.pricing.aliases import eval_model_alias_upsert
+from server.pricing.bindings import (
+    eval_endpoint_price_binding_remove,
+    eval_endpoint_price_binding_upsert,
+)
 
 
 EVAL_HANDLERS = {
@@ -35,6 +40,9 @@ EVAL_HANDLERS = {
     "credit_ledger.append": eval_credit_ledger_append,
     "billing_plan.publish": eval_billing_plan_publish,
     "billing_plan_holding.upsert": eval_billing_plan_holding_upsert,
+    "model_alias.upsert": eval_model_alias_upsert,
+    "endpoint_price_binding.upsert": eval_endpoint_price_binding_upsert,
+    "endpoint_price_binding.remove": eval_endpoint_price_binding_remove,
 }
 
 

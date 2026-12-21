@@ -58,9 +58,19 @@ BILLING_PLAN_OPS = frozenset({"billing_plan.publish"})
 BILLING_HOLDING_OPS = frozenset({"billing_plan_holding.upsert"})
 
 
+MODEL_ALIAS_OPS = frozenset({"model_alias.upsert"})
+
+
+ENDPOINT_BINDING_OPS = frozenset({
+    "endpoint_price_binding.upsert",
+    "endpoint_price_binding.remove",
+})
+
+
 PRICE_CLASS_OPS = (
     PRICE_OPS | PRICE_RULE_OPS | PROVIDER_FEE_OPS | CREDIT_PACK_OPS
     | CREDIT_LEDGER_OPS | BILLING_PLAN_OPS | BILLING_HOLDING_OPS
+    | MODEL_ALIAS_OPS | ENDPOINT_BINDING_OPS
 )
 
 
@@ -200,6 +210,24 @@ def _needs_holding_catalog(ops: list[Any]) -> bool:
     return False
 
 
+def _needs_alias_catalog(ops: list[Any]) -> bool:
+    for op in ops:
+        if isinstance(op, dict):
+            name = str(op.get("op") or "")
+            if name in MODEL_ALIAS_OPS or name.startswith("model_alias."):
+                return True
+    return False
+
+
+def _needs_binding_catalog(ops: list[Any]) -> bool:
+    for op in ops:
+        if isinstance(op, dict):
+            name = str(op.get("op") or "")
+            if name in ENDPOINT_BINDING_OPS or name.startswith("endpoint_price_binding."):
+                return True
+    return False
+
+
 def _ready_or_error(
     admin_db: str | None,
     registry_db: str | None,
@@ -210,6 +238,8 @@ def _ready_or_error(
     need_ledger: bool = False,
     need_plans: bool = False,
     need_holdings: bool = False,
+    need_aliases: bool = False,
+    need_bindings: bool = False,
 ) -> tuple[int, dict[str, Any] | None, str | None]:
     p = _pricing()
     try:
@@ -240,6 +270,12 @@ def _ready_or_error(
         if need_holdings and not p._admin_holding_ready(conn):
             conn.close()
             return 4, None, "管理库还没有套餐持有表（billing_plan_holdings），请确认管理库已升级到 v5。"
+        if need_aliases and not p._admin_alias_ready(conn):
+            conn.close()
+            return 4, None, "管理库还没有模型别名表（model_aliases），请确认管理库已升级到 v8。"
+        if need_bindings and not p._admin_binding_ready(conn):
+            conn.close()
+            return 4, None, "管理库还没有接入点价格绑定表（endpoint_price_bindings），请确认管理库已升级到 v8。"
         count = int(conn.execute("SELECT COUNT(*) FROM model_prices").fetchone()[0])
         if count == 0 and p._registry_unmigrated_prices(registry_db):
             return 2, None, (
@@ -253,7 +289,7 @@ def _ready_or_error(
 
 
 def _is_price_class_op_name(value: str) -> bool:
-    return value in PRICE_CLASS_OPS or value.startswith(("price.", "price_rule.", "provider_fee.", "credit_pack.", "credit_ledger.", "billing_plan.", "billing_plan_holding."))
+    return value in PRICE_CLASS_OPS or value.startswith(("price.", "price_rule.", "provider_fee.", "credit_pack.", "credit_ledger.", "billing_plan.", "billing_plan_holding.", "model_alias.", "endpoint_price_binding."))
 
 
 def has_price_ops(ops: list[Any]) -> bool:

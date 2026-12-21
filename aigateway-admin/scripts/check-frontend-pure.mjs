@@ -22,6 +22,7 @@ import "../tests/frontend/playgroundProtocols.test.mjs";
 import "./../tests/frontend/playgroundHandoff.test.mjs";
 import "./../tests/frontend/playgroundTrace.test.mjs";
 import "../tests/frontend/tabsUsage.test.mjs";
+import "../tests/frontend/pricingLookup.test.mjs";
 
 test("编号与时间正则的边界", () => {
   assert.equal(ITEM_ID_RE.test("abc-123_x"), true);

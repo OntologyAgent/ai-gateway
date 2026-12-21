@@ -140,6 +140,36 @@ def _validate_price_publish(values: dict, errors: list[str]) -> None:
         errors.append("变更说明 最长 256 个字（现在 %d 个）" % len(note_text))
 
 
+def _validate_model_alias_upsert(values: dict, errors: list[str]) -> None:
+    for key, label in (("alias", "别名"), ("actual_model", "实际模型"), ("price_model", "计价模型")):
+        text = str(values.get(key) or "").strip()
+        if key == "price_model" and not text:
+            continue
+        if len(text) > 128:
+            errors.append(label + " 最长 128 个字符（现在 %d 个）" % len(text))
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+            errors.append(label + " 不能有控制字符")
+    note_text = str(values.get("note") or "")
+    if len(note_text) > 256:
+        errors.append("备注 最长 256 个字（现在 %d 个）" % len(note_text))
+
+
+def _validate_endpoint_price_binding_upsert(values: dict, errors: list[str]) -> None:
+    for key, label in (("endpoint_id", "接入点编号"), ("price_id", "价格条目编号")):
+        text = str(values.get(key) or "").strip()
+        if text and not re.fullmatch(r"[a-z0-9_-]{1,64}", text):
+            errors.append(label + " 非法（只允许小写字母、数字、- _，1 到 64 字节）")
+    note_text = str(values.get("note") or "")
+    if len(note_text) > 256:
+        errors.append("备注 最长 256 个字（现在 %d 个）" % len(note_text))
+
+
+def _validate_endpoint_price_binding_remove(values: dict, errors: list[str]) -> None:
+    text = str(values.get("endpoint_id") or "").strip()
+    if text and not re.fullmatch(r"[a-z0-9_-]{1,64}", text):
+        errors.append("接入点编号 非法（只允许小写字母、数字、- _，1 到 64 字节）")
+
+
 def _validate_price_rule_publish(values: dict, errors: list[str]) -> None:
     rule_id = str(values.get("id") or "").strip()
     if rule_id and not re.fullmatch(r"[a-z0-9_-]{1,64}", rule_id):
@@ -535,6 +565,9 @@ KIND_VALIDATORS = {
     'key_rotate': _validate_key_rotate,
     'org_upsert': _validate_org_upsert,
     'price_publish': _validate_price_publish,
+    'model_alias_upsert': _validate_model_alias_upsert,
+    'endpoint_price_binding_upsert': _validate_endpoint_price_binding_upsert,
+    'endpoint_price_binding_remove': _validate_endpoint_price_binding_remove,
     'price_rule_publish': _validate_price_rule_publish,
     'provider_fee_publish': _validate_provider_fee_publish,
     'setting_upsert': _validate_setting_upsert,

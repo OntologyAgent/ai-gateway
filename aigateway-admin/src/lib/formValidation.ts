@@ -80,3 +80,17 @@ export function parseJsonObjectField(raw: string, label: string, maxBytes: numbe
   }
   return { ok: true, value: parsed as Record<string, unknown> };
 }
+
+/** 模型名 / 别名最长字符数。 */
+export const MODEL_NAME_MAX_CHARS = 128;
+
+/** 模型名、实际模型、计价模型、别名的统一校验：1–128 字符、不能有控制字符。 */
+export function modelNameError(raw: string, label: string): string | undefined {
+  const text = raw.trim();
+  if (!text) return label + "必填";
+  if (Array.from(text).length > MODEL_NAME_MAX_CHARS) return label + "最长 " + MODEL_NAME_MAX_CHARS + " 个字符";
+  if (Array.from(text).some((ch) => { const code = ch.charCodeAt(0); return code < 32 || code === 127; })) {
+    return label + "不能有控制字符";
+  }
+  return undefined;
+}

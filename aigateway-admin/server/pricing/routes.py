@@ -53,6 +53,51 @@ async def prices(request: Request) -> JSONResponse:
     return JSONResponse({"sampled_at": main._now_iso(), "prices": rows})
 
 
+@router.get("/api/pricing/aliases")
+async def pricing_aliases(request: Request, alias: str | None = None) -> JSONResponse:
+    """模型别名列表（V1.1 阶段 2）：只读管理库 v8 的 model_aliases，按 alias 排序。"""
+    main = _main()
+    if main._session(request) is None:
+        return main._unauthorized()
+    try:
+        rows = main.pricing_service.list_model_aliases(
+            main.ADMIN_DB, alias_filter=(alias or "").strip() or None, limit=500,
+        )
+    except main.pricing_service.PricingNotReady as exc:
+        return JSONResponse({"error": "model_aliases_not_ready", "detail": str(exc)}, status_code=503)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse(
+            {"error": "model_aliases_not_ready", "detail": "模型别名读取失败：" + type(exc).__name__},
+            status_code=503,
+        )
+    return JSONResponse({"sampled_at": main._now_iso(), "aliases": rows})
+
+
+@router.get("/api/pricing/endpoint-bindings")
+async def pricing_endpoint_bindings(request: Request, endpoint_id: str | None = None) -> JSONResponse:
+    """接入点价格绑定列表（V1.1 阶段 2）：只读管理库 v8，并从登记库补全接入点展示信息。"""
+    main = _main()
+    if main._session(request) is None:
+        return main._unauthorized()
+    try:
+        rows = main.pricing_service.list_endpoint_bindings(
+            main.ADMIN_DB, main.REGISTRY_DB,
+            endpoint_filter=(endpoint_id or "").strip() or None, limit=500,
+        )
+    except main.pricing_service.PricingNotReady as exc:
+        return JSONResponse({"error": "endpoint_bindings_not_ready", "detail": str(exc)}, status_code=503)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse(
+            {"error": "endpoint_bindings_not_ready", "detail": "接入点绑定读取失败：" + type(exc).__name__},
+            status_code=503,
+        )
+    return JSONResponse({
+        "sampled_at": main._now_iso(),
+        "registry_available": main.pricing_service.binding_registry_available(main.REGISTRY_DB),
+        "bindings": rows,
+    })
+
+
 @router.get("/api/pricing/official-drafts")
 async def pricing_official_drafts(
     request: Request,

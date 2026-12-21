@@ -258,8 +258,16 @@ try {
   assert(r.status === 200 && r.json.providers.length === 1, "运维可读接入方");
   r = await ops.req("GET", "/api/prices");
   assert(r.status === 200 && Array.isArray(r.json.prices), "运维可读价格表");
+  r = await ops.req("GET", "/api/pricing/aliases");
+  assert(r.status === 200 && Array.isArray(r.json.aliases), "运维可读模型别名");
+  r = await ops.req("GET", "/api/pricing/endpoint-bindings");
+  assert(r.status === 200 && Array.isArray(r.json.bindings), "运维可读接入点绑价");
   r = await ops.req("POST", "/api/change/plan", { ops: [{ op: "price.publish", id: "p1" }] });
   assert(r.status === 403 && r.json.action === "price.write", "运维写价格表被拒");
+  r = await ops.req("POST", "/api/change/plan", { ops: [{ op: "model_alias.upsert", alias: "ops-alias", actual_model: "ops-model" }] });
+  assert(r.status !== 403 && !/forbidden/.test(String(r.json?.error ?? "")), "运维写模型别名通过权限门");
+  r = await ops.req("POST", "/api/change/plan", { ops: [{ op: "endpoint_price_binding.upsert", endpoint_id: "ds-1", price_id: "p1" }] });
+  assert(r.status === 403 && r.json.action === "price.write", "运维写接入点绑价被拒");
   r = await ops.req("POST", "/api/change/plan", { ops: [{ op: "price_rule.publish", id: "r1", model: "m", pricing_model_type: "rule_set", rule_json: {} }] });
   assert(r.status === 403 && r.json.action === "price.write", "运维发布规则集被拒");
   r = await ops.req("GET", "/api/pricing/rules");
@@ -486,6 +494,10 @@ try {
   assert(r.status === 403 && r.json.action === "config.read", "外部账号读业务接口被拒");
   r = await ext.req("GET", "/api/prices");
   assert(r.status === 403 && r.json.action === "config.read", "外部账号读价格表被拒");
+  r = await ext.req("GET", "/api/pricing/aliases");
+  assert(r.status === 403 && r.json.action === "config.read", "外部账号读模型别名被拒");
+  r = await ext.req("GET", "/api/pricing/endpoint-bindings");
+  assert(r.status === 403 && r.json.action === "config.read", "外部账号读接入点绑价被拒");
   r = await ext.req("GET", "/api/pricing/official-drafts?provider_id=deepseek&model=deepseek-flash");
   assert(r.status === 403 && r.json.action === "config.read", "外部账号读官方计价草案被拒");
   r = await ext.req("GET", "/api/tracking/overview");
@@ -532,6 +544,7 @@ try {
   assert(m12bForms.every((name) => infoRoot.json.tools.includes(name)), "超管具备 M12.12-B 账号与备份写表单");
   assert(["propose_dictionary_upsert", "propose_dictionary_disable"].every((name) => infoRoot.json.tools.includes(name)), "超管具备 M1.4 归属字典写表单");
   assert(infoRoot.json.tools.includes("list_prices") && infoRoot.json.tools.includes("propose_price_publish"), "超管具备 M5.4 价格表读写工具");
+  assert(["list_model_aliases", "list_endpoint_price_bindings", "propose_model_alias_upsert", "propose_endpoint_price_binding_upsert", "propose_endpoint_price_binding_remove"].every((name) => infoRoot.json.tools.includes(name)), "超管具备模型别名与接入点绑价读写工具");
   assert(infoRoot.json.tools.includes("list_price_rules") && infoRoot.json.tools.includes("propose_price_rule_publish"), "超管具备 V1.2 WP1 计价规则读写工具");
   assert(infoRoot.json.tools.includes("list_official_price_drafts"), "超管具备 V1.2 WP5E-1 官方计价草案只读工具");
   assert(infoRoot.json.tools.includes("list_provider_fees") && infoRoot.json.tools.includes("propose_provider_fee_publish"), "超管具备 V1.2 WP2 平台费读写工具");
@@ -546,6 +559,7 @@ try {
   assert(opsTools.includes("list_circuits") && opsTools.includes("list_backups") && opsTools.includes("usage_timezone_status") && opsTools.includes("usage_health"), "运维有系统只读工具");
   assert(opsTools.includes("list_dictionary") && !opsTools.includes("propose_dictionary_upsert") && !opsTools.includes("propose_dictionary_disable"), "运维可读归属字典但无写表单");
   assert(opsTools.includes("list_prices") && !opsTools.includes("propose_price_publish"), "运维可读价格表但无写表单");
+  assert(opsTools.includes("list_model_aliases") && opsTools.includes("propose_model_alias_upsert") && opsTools.includes("list_endpoint_price_bindings") && !opsTools.includes("propose_endpoint_price_binding_upsert") && !opsTools.includes("propose_endpoint_price_binding_remove"), "运维可维护模型别名、只读接入点绑价");
   assert(opsTools.includes("list_price_rules") && !opsTools.includes("propose_price_rule_publish"), "运维可读计价规则但无写表单");
   assert(opsTools.includes("list_official_price_drafts") && !opsTools.includes("propose_price_publish"), "运维可读官方计价草案但无价格写表单");
   assert(opsTools.includes("list_provider_fees") && !opsTools.includes("propose_provider_fee_publish"), "运维可读平台费但无写表单");
@@ -567,6 +581,7 @@ try {
   assert(m12bForms.every((name) => !costTools.includes(name)), "成本管理员无账号与备份写表单");
   assert(costTools.includes("list_dictionary") && !costTools.includes("propose_dictionary_upsert") && !costTools.includes("propose_dictionary_disable"), "成本管理员可读归属字典但无写表单");
   assert(costTools.includes("list_prices") && costTools.includes("propose_price_publish"), "成本管理员具备价格表读写工具");
+  assert(costTools.includes("list_model_aliases") && !costTools.includes("propose_model_alias_upsert") && costTools.includes("list_endpoint_price_bindings") && costTools.includes("propose_endpoint_price_binding_upsert") && costTools.includes("propose_endpoint_price_binding_remove"), "成本管理员只读模型别名、可维护接入点绑价");
   assert(costTools.includes("list_price_rules") && costTools.includes("propose_price_rule_publish"), "成本管理员具备计价规则读写工具");
   assert(costTools.includes("list_official_price_drafts"), "成本管理员具备官方计价草案只读工具");
   assert(costTools.includes("list_provider_fees") && costTools.includes("propose_provider_fee_publish"), "成本管理员具备平台费读写工具");
@@ -586,6 +601,7 @@ try {
   assert(m12bForms.every((name) => !viewerTools.includes(name)), "内部只读无账号与备份写表单");
   assert(viewerTools.includes("list_dictionary") && !viewerTools.includes("propose_dictionary_upsert") && !viewerTools.includes("propose_dictionary_disable"), "内部只读可读归属字典但无写表单");
   assert(viewerTools.includes("list_prices") && !viewerTools.includes("propose_price_publish"), "内部只读可读价格表但无写表单");
+  assert(viewerTools.includes("list_model_aliases") && viewerTools.includes("list_endpoint_price_bindings") && !viewerTools.includes("propose_model_alias_upsert") && !viewerTools.includes("propose_endpoint_price_binding_upsert") && !viewerTools.includes("propose_endpoint_price_binding_remove"), "内部只读可读模型别名与接入点绑价但无写表单");
   assert(viewerTools.includes("list_price_rules") && !viewerTools.includes("propose_price_rule_publish"), "内部只读可读计价规则但无写表单");
   assert(viewerTools.includes("list_official_price_drafts") && !viewerTools.includes("propose_price_publish"), "内部只读可读官方计价草案但无价格写表单");
   assert(viewerTools.includes("list_provider_fees") && !viewerTools.includes("propose_provider_fee_publish"), "内部只读可读平台费但无写表单");

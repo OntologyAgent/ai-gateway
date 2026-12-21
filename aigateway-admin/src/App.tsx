@@ -35,6 +35,7 @@ import { Security } from "@/pages/Security";
 import { Changes } from "@/pages/Changes";
 import { Pending } from "@/pages/Pending";
 import { System } from "@/pages/System";
+import { UiGuide } from "@/pages/UiGuide";
 import { UsageEvents } from "@/pages/UsageEvents";
 import { Playground } from "@/pages/Playground";
 import { Overview } from "@/pages/Overview";
@@ -130,6 +131,7 @@ export default function App() {
         <Route path="permissions" element={<RequireAction action="account.read"><Permissions /></RequireAction>} />
         <Route path="security" element={<Security />} />
         <Route path="system" element={<RequireAction action="system.read"><System /></RequireAction>} />
+        <Route path="ui" element={<UiGuide />} />
       </Route>
     </Routes>
   );

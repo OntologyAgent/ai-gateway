@@ -16,6 +16,7 @@ import {
   KeyRound,
   LayoutDashboard,
   LockKeyhole,
+  Palette,
   Percent,
   Radar,
   Scale,
@@ -108,6 +109,7 @@ const groups: { label: string; items: NavItem[] }[] = [
       { to: "/usage-summary", label: "用量汇总", icon: BarChart3, state: "done", action: "usage.summary.read" },
       { to: "/usage", label: "用量事件", icon: BarChart3, state: "done", action: "usage.events.read" },
       { to: "/system", label: "系统信息", icon: Settings, state: "done", action: "system.read" },
+      { to: "/ui", label: "UI 手册", icon: Palette, state: "done" },
     ],
   },
 ];

@@ -28,6 +28,7 @@ const titles: Record<string, string> = {
   "/security": "安全设置",
   "/playground": "Playground",
   "/system": "系统信息",
+  "/ui": "UI 手册",
 };
 
 export function AppShell({ session }: { session: Session }) {

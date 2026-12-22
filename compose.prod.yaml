@@ -1,4 +1,4 @@
-# AiGateway V1.3 生产部署（本机容器）
+# AiGateway V1.4 生产部署（本机容器）
 # 启动：docker compose -f compose.prod.yaml up -d
 # 停止：docker compose -f compose.prod.yaml down
 # 数据：./aigateway-admin/.local/prod/data （先清空数据即删除该目录后重新初始化）
@@ -8,7 +8,7 @@ name: aigateway-prod
 
 services:
   gateway:
-    image: ai-gateway-passthrough:v1.3.0
+    image: ai-gateway-passthrough:v1.4.0
     container_name: aigw-prod
     restart: unless-stopped
     ports:
@@ -35,7 +35,7 @@ services:
         max-file: "3"
 
   admin:
-    image: aigateway-admin:v1.3.0
+    image: aigateway-admin:v1.4.0
     container_name: aigw-admin-prod
     restart: unless-stopped
     depends_on:

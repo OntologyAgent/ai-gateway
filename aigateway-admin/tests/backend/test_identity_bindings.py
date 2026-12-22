@@ -694,17 +694,28 @@ class ScopeGuardTests(unittest.TestCase):
         for phrase in ("V1.6", "state", "审计"):
             self.assertIn(phrase, doc)
 
-    def test_main_app_exposes_no_sso_login_or_callback_routes(self):
+    def test_main_app_exposes_v16_sso_routes_without_secret_paths(self):
+        """V1.5 已完成底座；V1.6 有意挂载 SSO 路由，但路径不得暴露 secret/token。"""
         import server.main as main
 
         paths = sorted(main.app.openapi().get("paths", {}))
-        forbidden = ("sso", "dingtalk", "feishu", "entra", "oidc", "saml")
+        expected = {
+            "/api/auth/sso/providers",
+            "/api/auth/sso/{provider}/start",
+            "/api/auth/sso/{provider}/callback",
+            "/api/auth/sso/identities",
+            "/api/auth/sso/bind/{provider}/start",
+            "/api/auth/sso/identities/{provider}",
+            "/api/auth/accounts/{account_id}/identities",
+            "/api/auth/accounts/{account_id}/identities/{provider}",
+        }
+        self.assertTrue(expected.issubset(set(paths)), sorted(expected - set(paths)))
         for path in paths:
             lowered = path.lower()
             with self.subTest(path=path):
-                for token in forbidden:
-                    self.assertNotIn(token, lowered)
-                self.assertNotIn("/identities", lowered)
+                self.assertNotIn("secret", lowered)
+                self.assertNotIn("token", lowered)
+                self.assertNotIn("authorization_code", lowered)
 
 
 if __name__ == "__main__":

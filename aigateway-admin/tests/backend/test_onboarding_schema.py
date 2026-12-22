@@ -1,4 +1,4 @@
-"""WP01：管理库 v11、账号邮箱与 OnboardingStore 仓储测试（标准库 unittest）。"""
+"""WP01：管理库 v12、账号邮箱与 OnboardingStore 仓储测试（标准库 unittest）。"""
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ ONBOARDING_TABLES = (
     "admin_onboarding_policy",
     "admin_onboarding_jobs",
     "admin_account_identities",
+    "admin_sso_transactions",
 )
 
 OLD_INVITATIONS_SQL = """
@@ -112,7 +113,7 @@ class OnboardingTestCase(unittest.TestCase):
         }
 
     def downgrade_schema_to_v10(self, *, version=10, duplicate_invitation_hash=False):
-        """把已初始化的 v11 库降级成 v10 形状，用于验证迁移路径。"""
+        """把已初始化的 v12 库降级成 v10 形状，用于验证迁移路径。"""
         conn = sqlite3.connect(self.db_path)
         try:
             conn.execute("PRAGMA foreign_keys=OFF")
@@ -141,15 +142,15 @@ class OnboardingTestCase(unittest.TestCase):
             conn.close()
 
 
-# ── T001：schema v11 迁移 ──────────────────────────────────────
+# ── T001：schema v12 迁移 ──────────────────────────────────────
 
 
 class SchemaV11Tests(OnboardingTestCase):
     def test_fresh_admin_db_is_v11_with_onboarding_tables(self):
-        self.assertEqual(SCHEMA_VERSION, 11)
+        self.assertEqual(SCHEMA_VERSION, 12)
         conn = self.raw_conn()
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 11)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             for table in ONBOARDING_TABLES:
                 self.assertIn(table, tables)
@@ -203,7 +204,7 @@ class SchemaV11Tests(OnboardingTestCase):
 
         conn = self.raw_conn()
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 11)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
             rows = {
                 row["id"]: dict(row)
                 for row in conn.execute("SELECT * FROM admin_invitations ORDER BY id").fetchall()
@@ -256,7 +257,7 @@ class SchemaV11Tests(OnboardingTestCase):
         AuthStore(self.db_path).initialize()
         conn = self.raw_conn()
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 11)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
             row = conn.execute("SELECT target_type, updated_at FROM admin_invitations WHERE id='inv-v9'").fetchone()
             self.assertEqual(row["target_type"], "account")
             self.assertEqual(row["updated_at"], "2026-01-01T00:00:00Z")
@@ -296,7 +297,7 @@ class SchemaV11Tests(OnboardingTestCase):
     def test_future_schema_version_still_rejected(self):
         conn = sqlite3.connect(self.db_path)
         try:
-            conn.execute("PRAGMA user_version=12")
+            conn.execute("PRAGMA user_version=13")
             conn.commit()
         finally:
             conn.close()

@@ -1,8 +1,15 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Loader2, LockKeyhole, UserRound } from "lucide-react";
+import { Loader2, LockKeyhole, ShieldCheck, UserRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { forgotPassword, getRegisterInfo, loginWithPassword } from "@/lib/auth";
+import {
+  consumeSsoCallbackNotice,
+  getSsoProviders,
+  identityProviderLabel,
+  startSsoLogin,
+  type SsoProvider,
+} from "@/lib/sso";
 
 export function Login({ onSuccess }: { onSuccess: () => void }) {
   const [username, setUsername] = useState("");
@@ -13,6 +20,32 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
   const [forgotLogin, setForgotLogin] = useState("");
   const [forgotMessage, setForgotMessage] = useState<string | null>(null);
   const [registerEnabled, setRegisterEnabled] = useState(false);
+  const [ssoProviders, setSsoProviders] = useState<SsoProvider[]>([]);
+  const [ssoError, setSsoError] = useState<string | null>(null);
+  const [ssoBusy, setSsoBusy] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    const notice = consumeSsoCallbackNotice(window.location.search, "login");
+    if (notice.message) setSsoError(notice.message);
+    if (notice.cleanSearch !== window.location.search) {
+      window.history.replaceState(
+        window.history.state,
+        "",
+        `${window.location.pathname}${notice.cleanSearch}${window.location.hash}`,
+      );
+    }
+    getSsoProviders()
+      .then((providers) => {
+        if (alive) setSsoProviders(providers);
+      })
+      .catch(() => {
+        if (alive) setSsoProviders([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -27,6 +60,19 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
       alive = false;
     };
   }, []);
+
+  async function startSso(providerId: string) {
+    if (ssoBusy) return;
+    setSsoBusy(providerId);
+    setSsoError(null);
+    try {
+      const result = await startSsoLogin(providerId);
+      window.location.assign(result.authorization_url);
+    } catch (e) {
+      setSsoError(e instanceof Error ? e.message : "发起 SSO 登录失败，请稍后重试");
+      setSsoBusy(null);
+    }
+  }
 
   async function submitForgot(e: React.FormEvent) {
     e.preventDefault();
@@ -63,6 +109,12 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
             <small className="text-[length:var(--text-caption)] tracking-[0.14em] text-faint uppercase">控制台</small>
           </div>
         </div>
+
+        {ssoError ? (
+          <div className="mb-3 rounded-ctl border border-[#c0392b]/30 bg-[#c0392b]/5 px-3 py-2 text-[length:var(--text-table)] text-[#c0392b]">
+            {ssoError}
+          </div>
+        ) : null}
 
         {forgot ? (
           <form onSubmit={submitForgot} className="glass rounded-card p-5">
@@ -119,6 +171,33 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
             {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}
             {busy ? "登录中…" : "登录"}
           </Button>
+
+          {ssoProviders.length > 0 ? (
+            <div className="mt-4 border-t border-border/70 pt-3">
+              <div className="mb-2 text-center text-[length:var(--text-caption)] text-faint">或使用企业单点登录</div>
+              <div className="space-y-2">
+                {ssoProviders.map((provider) => (
+                  <Button
+                    key={provider.provider_id}
+                    type="button"
+                    variant="outline"
+                    disabled={ssoBusy !== null || busy}
+                    onClick={() => void startSso(provider.provider_id)}
+                    className="h-9 w-full rounded-ctl text-[length:var(--text-page-desc)]"
+                  >
+                    {ssoBusy === provider.provider_id ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <ShieldCheck className="size-3.5" />
+                    )}
+                    {ssoBusy === provider.provider_id
+                      ? "跳转中…"
+                      : `使用${identityProviderLabel(provider.provider_id, ssoProviders)}登录`}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          ) : null}
         </form>
         )}
 

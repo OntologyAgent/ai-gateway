@@ -5,6 +5,19 @@ import { changePassword, getSession, logout, type Session } from "@/lib/auth";
 import { listSessions, revokeOtherSessions, revokeSession, type SessionRow } from "@/lib/accounts";
 import { usePermissions } from "@/lib/permissions";
 import { ROLE_LABELS } from "@/lib/permissions";
+import {
+  SsoApiError,
+  consumeSsoCallbackNotice,
+  getSsoIdentities,
+  getSsoProviders,
+  identityLastLoginText,
+  identityProviderLabel,
+  ssoBindMessage,
+  startSsoBind,
+  unbindSsoIdentity,
+  type ExternalIdentity,
+  type SsoProvider,
+} from "@/lib/sso";
 
 function fmtUnix(ts: number): string {
   const d = new Date(ts * 1000);
@@ -22,6 +35,68 @@ export function Security({ forceOnly = false, onPasswordChanged }: { forceOnly?:
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [sessionBusy, setSessionBusy] = useState(false);
+  const [identities, setIdentities] = useState<ExternalIdentity[]>([]);
+  const [ssoProviders, setSsoProviders] = useState<SsoProvider[]>([]);
+  const [ssoLoading, setSsoLoading] = useState(false);
+  const [ssoLoadError, setSsoLoadError] = useState<string | null>(null);
+  const [ssoError, setSsoError] = useState<string | null>(null);
+  const [ssoNotice, setSsoNotice] = useState<string | null>(null);
+  const [ssoBusy, setSsoBusy] = useState<string | null>(null);
+
+  async function refreshSso() {
+    setSsoLoading(true);
+    setSsoLoadError(null);
+    try {
+      setIdentities(await getSsoIdentities());
+    } catch (e) {
+      setIdentities([]);
+      setSsoLoadError(e instanceof Error ? e.message : "读取外部身份失败");
+    } finally {
+      setSsoLoading(false);
+    }
+  }
+
+  async function startBind(providerId: string) {
+    if (ssoBusy) return;
+    setSsoBusy(providerId);
+    setSsoError(null);
+    setSsoNotice(null);
+    try {
+      const result = await startSsoBind(providerId);
+      window.location.assign(result.authorization_url);
+    } catch (e) {
+      setSsoError(
+        e instanceof SsoApiError && e.code
+          ? ssoBindMessage(e.code)
+          : e instanceof Error
+            ? e.message
+            : "发起绑定失败，请稍后重试",
+      );
+      setSsoBusy(null);
+    }
+  }
+
+  async function unbind(providerId: string) {
+    if (ssoBusy) return;
+    setSsoBusy(providerId);
+    setSsoError(null);
+    setSsoNotice(null);
+    try {
+      await unbindSsoIdentity(providerId);
+      setSsoNotice("外部身份已解绑。");
+      await refreshSso();
+    } catch (e) {
+      setSsoError(
+        e instanceof SsoApiError && e.code
+          ? ssoBindMessage(e.code)
+          : e instanceof Error
+            ? e.message
+            : "解绑失败，请稍后重试",
+      );
+    } finally {
+      setSsoBusy(null);
+    }
+  }
 
   async function refresh() {
     try {
@@ -36,6 +111,26 @@ export function Security({ forceOnly = false, onPasswordChanged }: { forceOnly?:
   useEffect(() => {
     void refresh();
   }, []);
+
+  useEffect(() => {
+    if (forceOnly) return;
+    const notice = consumeSsoCallbackNotice(window.location.search, "security");
+    if (notice.message) {
+      if (notice.tone === "ok") setSsoNotice(notice.message);
+      else setSsoError(notice.message);
+    }
+    if (notice.cleanSearch !== window.location.search) {
+      window.history.replaceState(
+        window.history.state,
+        "",
+        `${window.location.pathname}${notice.cleanSearch}${window.location.hash}`,
+      );
+    }
+    void refreshSso();
+    getSsoProviders()
+      .then(setSsoProviders)
+      .catch(() => setSsoProviders([]));
+  }, [forceOnly]);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -240,6 +335,95 @@ export function Security({ forceOnly = false, onPasswordChanged }: { forceOnly?:
           </div>
         </div>
       </div>
+
+      {!forceOnly ? (
+        <div className="glass mt-5 overflow-hidden rounded-card">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+            <div>
+              <h2 className="text-[length:var(--text-body)] font-semibold">企业单点登录</h2>
+              <p className="mt-0.5 text-[length:var(--text-table)] text-muted-foreground">
+                查看和管理当前账号的外部身份绑定；账号必须至少保留一种登录方式，最后一个外部身份不能解绑。
+              </p>
+            </div>
+          </div>
+          <div className="space-y-3 px-4 py-4 text-[length:var(--text-table)]">
+            {ssoError ? <div className="rounded-ctl border border-[#c0392b]/30 bg-[#c0392b]/5 px-3 py-2 text-[#c0392b]">{ssoError}</div> : null}
+            {ssoNotice ? <div className="rounded-ctl border border-[#1e6b45]/30 bg-[#1e6b45]/5 px-3 py-2 text-[#1e6b45]">{ssoNotice}</div> : null}
+
+            {ssoLoading ? (
+              <div className="text-muted-foreground">正在读取外部身份…</div>
+            ) : ssoLoadError ? (
+              <div className="flex flex-wrap items-center gap-2 text-[#c0392b]">
+                <span>读取外部身份失败：{ssoLoadError}</span>
+                <Button type="button" size="sm" variant="outline" className="h-7" onClick={() => void refreshSso()}>重试</Button>
+              </div>
+            ) : identities.length === 0 ? (
+              <div className="text-muted-foreground">尚未绑定外部身份，可从下方选择已配置的登录方式绑定。</div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[680px] border-collapse text-left text-[length:var(--text-section-title)]">
+                  <thead className="bg-white/45 text-[length:var(--text-table)] text-muted-foreground">
+                    <tr>
+                      <th className="px-3 py-2 font-medium">提供商</th>
+                      <th className="px-3 py-2 font-medium">提供商邮箱</th>
+                      <th className="px-3 py-2 font-medium">绑定时间</th>
+                      <th className="px-3 py-2 font-medium">最近登录</th>
+                      <th className="px-3 py-2 font-medium">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {identities.map((identity) => (
+                      <tr key={`${identity.provider}:${identity.external_subject}`} className="border-t border-border/60">
+                        <td className="px-3 py-2.5">
+                          {identityProviderLabel(identity.provider, ssoProviders)}
+                        </td>
+                        <td className="px-3 py-2.5 text-muted-foreground">{identity.email_at_provider || "—"}</td>
+                        <td className="px-3 py-2.5 text-muted-foreground">{identity.created_at || "—"}</td>
+                        <td className="px-3 py-2.5 text-muted-foreground">{identityLastLoginText(identity)}</td>
+                        <td className="px-3 py-2.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={ssoBusy !== null}
+                            onClick={() => void unbind(identity.provider)}
+                            className="h-7 px-2 text-[length:var(--text-table)]"
+                          >
+                            {ssoBusy === identity.provider ? "处理中…" : "解绑"}
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {ssoProviders.filter((provider) => !identities.some((item) => item.provider === provider.provider_id)).length > 0 ? (
+              <div>
+                <div className="mb-1.5 font-medium">绑定其他登录方式</div>
+                <div className="flex flex-wrap gap-2">
+                  {ssoProviders
+                    .filter((provider) => !identities.some((item) => item.provider === provider.provider_id))
+                    .map((provider) => (
+                      <Button
+                        key={provider.provider_id}
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={ssoBusy !== null}
+                        onClick={() => void startBind(provider.provider_id)}
+                        className="h-8"
+                      >
+                        {ssoBusy === provider.provider_id ? "跳转中…" : `绑定${identityProviderLabel(provider.provider_id, ssoProviders)}`}
+                      </Button>
+                    ))}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

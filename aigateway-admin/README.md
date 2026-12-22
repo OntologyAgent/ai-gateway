@@ -14,7 +14,7 @@ aigateway-admin/
 ├── server/              后端服务。main.py 装配路由与接口；按领域分包：
 │   ├── core/            DB 连接/列探测、时间、结构常量等共享基础
 │   ├── auth/            身份认证、会话、权限矩阵、账号绑定与找回密码
-│   ├── onboarding/      系统邮件与模板、自助注册、统一邀请、默认开通任务、外部身份绑定底座
+│   ├── onboarding/      系统邮件与模板、自助注册、统一邀请、默认开通任务、外部身份绑定、V1.6 企业 SSO
 │   ├── pricing/         价格表、规则集、平台费、积分包、订阅套餐、试算与计价引擎
 │   ├── chat/            对话通道（表单、预填、校验、工具、A2UI、日志）
 │   ├── subscriptions/   订阅服务、成本分摊与模板
@@ -44,7 +44,7 @@ aigateway-admin/
 │   ├── dev-api.sh       管理面前台启动（npm run api 走的就是它），口令只从环境变量读
 │   ├── test-backend.sh  后端 unittest（tests/backend，不依赖常驻服务）
 │   ├── coverage-backend.sh 后端 unittest + 行覆盖率门（COVERAGE_MIN 可调）
-│   ├── run-checks.sh    逐支跑回归并汇总（44 支，含 check-ui / check-unsaved-close；两支都需 5177 前端开发服务）；测试账号由 login-helper.mjs 自动初始化
+│   ├── run-checks.sh    逐支跑回归并汇总（45 支，含 check-sso / check-ui / check-unsaved-close；其中 check-ui / check-unsaved-close 需 5177 前端开发服务）；测试账号由 login-helper.mjs 自动初始化
 │   ├── check-onboarding.mjs 账号入驻自包含回归：临时 uvicorn / Vite 预览 / 本机 SMTP / 临时数据库，不依赖常驻服务与外网
 │   ├── check-*.mjs      回归脚本（Playwright）
 │   └── seed-*.py、probe-upstream.py、m051-seed.py   造数与本机假上游
@@ -269,6 +269,71 @@ export ADMIN_MAIL_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_
 | 默认策略无法开启自助注册 | 检查默认组织 / 团队 / 项目是否启用且层级匹配、默认模型列表是否非空且存在于登记库、域名白名单格式是否合法；按接口返回的字段错误修正后重试。 |
 | 旧通知渠道邮件与系统邮件并存 | 找回密码优先用已就绪的系统邮件，告警仍走旧渠道；两者不会自动同步，需分别维护。 |
 
+## 企业单点登录（V1.6）
+
+### 功能范围与安全边界
+
+V1.6 交付：
+
+- **SSO 适配框架**：统一提供商注册表与适配器协议，内置钉钉（`dingtalk`）、飞书（`feishu`）、Microsoft Entra（`entra`），并支持通过 `SSO_OIDC_PROVIDERS` 配置通用 OIDC 提供商；SAML 保留扩展接口，本期不内置 SAML 提供商。
+- **一次性登录事务**：`state` / `nonce` / PKCE verifier 短期保存（默认 300 秒），数据库只存 `state` 的 SHA-256 哈希，不存明文 state；回调原子消费，重放、过期、错配全部失败关闭并写审计。
+- **首次登录准入**：按顺序判定「已绑定外部身份 → 有效未消费邀请 → 域名白名单默认开通 → 拒绝」。已有本地账号邮箱不会被自动合并，必须先用本地方式登录后在「安全设置」绑定；邀请与默认开通复用 V1.5 状态机、默认策略与 `admin: apply` 幂等任务。
+- **绑定与防锁死**：登录后在 `/security` 查看、绑定、解绑自己的外部身份；管理员在账号详情查看绑定（`account.read`）并按 `sso.write` 解绑。账号必须保留至少一种登录方式，解绑最后一个外部身份或唯一登录方式返回 409 `last_login_method`。
+- **本地密码兼容**：本地密码登录、忘记密码、邀请与注册流程保持可用；通过邀请或白名单开通的无本地密码 SSO 账号也能建立会话，但管理员重置密码前只能通过已绑定外部身份登录。
+- **零泄露**：提供商凭据只从环境变量读取；access token、refresh token、授权码、client secret、PKCE verifier 与原始响应不写入数据库、日志、审计、接口响应或前端存储。
+- **审计事件**：`identity_bind`、`identity_unbind`、`sso_login_success`、`sso_login_denied`、`sso_provider_error`，与既有审计同库同脱敏规则；detail 只含 provider、subject 摘要、account_id、path / reason / 稳定错误码。
+
+### 环境变量与回调地址
+
+所有凭据只走运行环境，不写入仓库、README、管理库或接口响应：
+
+| 变量 | 说明 |
+|---|---|
+| `SSO_PUBLIC_BASE_URL` | 管理面对外访问的 http/https 绝对地址（例如 `https://admin.example.com`），用于拼接回调地址；未配置时回退读取 V1.5 系统邮件设置里的 `public_base_url`；两者都缺失时返回稳定错误 `sso_public_url_missing`，不会用请求 Host 拼接 |
+| `SSO_DINGTALK_CLIENT_ID` / `SSO_DINGTALK_CLIENT_SECRET` | 钉钉应用凭据；可选覆盖 `SSO_DINGTALK_AUTHORIZE_URL`、`SSO_DINGTALK_TOKEN_URL`、`SSO_DINGTALK_USERINFO_URL` |
+| `SSO_FEISHU_APP_ID` / `SSO_FEISHU_APP_SECRET` | 飞书应用凭据；可选覆盖 `SSO_FEISHU_AUTHORIZE_URL`、`SSO_FEISHU_TOKEN_URL`、`SSO_FEISHU_USERINFO_URL` |
+| `SSO_ENTRA_TENANT_ID` / `SSO_ENTRA_CLIENT_ID` / `SSO_ENTRA_CLIENT_SECRET` | Microsoft Entra 租户与应用凭据；可选覆盖 `SSO_ENTRA_AUTHORIZE_URL`、`SSO_ENTRA_TOKEN_URL`、`SSO_ENTRA_JWKS_URI` |
+| `SSO_OIDC_PROVIDERS` | JSON 数组；每项含 `provider_id`、`display_name`、`issuer`、`authorization_endpoint`、`token_endpoint`、`jwks_uri`、`client_id`、`client_secret`，可选 `scopes`、`email_claim`、`email_verified_claim`、`userinfo_endpoint`、`icon` |
+
+各提供商控制台登记的回调地址固定为：
+
+```
+{SSO_PUBLIC_BASE_URL}/api/auth/sso/{provider_id}/callback
+```
+
+例如钉钉为 `https://admin.example.com/api/auth/sso/dingtalk/callback`，通用 OIDC 使用 `SSO_OIDC_PROVIDERS` 中配置的 `provider_id`。回调成功固定跳转：登录回 `/`，绑定回 `/security`；不接受客户端传入的任意 `return_to`。失败回跳只带稳定 `sso_error` 码，不回显提供商原始错误。
+
+### 路由与页面
+
+- 公开：`GET /api/auth/sso/providers`（只返回已配置提供商的 id / 显示名 / 图标）、`GET /api/auth/sso/{provider}/start`、`GET /api/auth/sso/{provider}/callback`。
+- 已登录自助：`GET /api/auth/sso/identities`、`POST /api/auth/sso/bind/{provider}/start`、`DELETE /api/auth/sso/identities/{provider}`。
+- 管理员：`GET /api/auth/accounts/{account_id}/identities`（`account.read`）、`DELETE /api/auth/accounts/{account_id}/identities/{provider}`（`sso.write`）。
+- 页面：登录页在已配置提供商时显示企业单点登录按钮，并展示回调 `sso_error` 中文文案后清理查询参数；「安全设置」页显示外部身份列表、绑定 / 解绑与防锁死提示；用户详情页按 `account.read` / `sso.write` 展示或解绑指定账号的外部身份。
+
+### 管理库 schema v12 迁移与回滚
+
+- `AuthStore.initialize()` 在 v11 基础上自动执行 v12 迁移（单事务、幂等）：新建 `admin_sso_transactions` 及过期时间索引；不修改既有账号、邀请、策略与身份绑定表。身份库 `KEYS_DB` 结构不变。
+- 迁移前同样备份 `ADMIN_DB`；回滚代码前停服务并恢复迁移前备份。v12 不提供自动降级脚本。
+- 过期事务可由 `cleanup_expired_sso_transactions()` 清理；清理失败不影响登录，事务过期后本身即拒绝消费。
+
+### 故障处理与错误码
+
+| 错误码 | 含义与处理 |
+|---|---|
+| `sso_provider_not_configured` | 提供商未配置或 `provider_id` 拼写错误；检查环境变量与 `SSO_OIDC_PROVIDERS` 后重启管理面 |
+| `sso_public_url_missing` | `SSO_PUBLIC_BASE_URL` 与邮件设置 `public_base_url` 均未配置或不是合法 http/https；补配置后重试 |
+| `sso_transaction_invalid` / `sso_transaction_expired` | state 已被消费、无效或超过 300 秒；重新发起登录即可，禁止复用旧回调链接 |
+| `sso_state_mismatch` / `sso_nonce_invalid` | 回调与发起事务不匹配或 ID Token nonce 不符；检查是否跨环境混用回调地址，重新发起登录 |
+| `sso_provider_error` / `sso_provider_unavailable` | 提供商返回校验失败、签名 / issuer / audience 不符或暂时不可达；查看 `sso_provider_error` 审计中的稳定码与 retryable，检查时钟、JWKS 与网络，不打印 token 或原始响应 |
+| `sso_login_denied` | 邮箱未验证、无有效邀请、域名不在白名单或策略未开启；请管理员发出邀请或调整 V1.5 入驻策略 |
+| `sso_account_exists_bind_required` | 该邮箱已有本地账号；先用本地密码登录后在「安全设置」绑定外部身份，不会自动合并 |
+| `sso_account_disabled` | 账号已停用；由平台超管启用后重试 |
+| `sso_bind_session_mismatch` | 绑定回调的当前登录账号与发起绑定的账号不一致；重新登录后重新发起绑定 |
+| `identity_already_bound` / `identity_account_conflict` / `identity_not_found` | 外部身份已绑定其他账号 / 当前账号已绑定该提供商 / 绑定不存在；按提示先解绑或改用对应账号 |
+| `last_login_method` | 解绑将导致账号没有任何可用登录方式；先设置本地密码或绑定其他外部身份 |
+
+本地检查脚本 `node scripts/check-sso.mjs` 在本地进程内使用假提供商与临时数据库，验证事务、签名校验、首次登录决策、路由、权限与前端纯函数；它不访问真实钉钉 / 飞书 / Entra / OIDC，也不宣称真实第三方登录已通过。
+
 ## 对话通道（M12.1）
 
 右侧 Agent 面板是真实通道：浏览器 → `POST /api/chat`（SSE）→ 管理面后端 → **DeepSeek flash**（服务端直连，
@@ -391,7 +456,7 @@ ALTER TABLE virtual_keys ADD COLUMN created_at TEXT;   -- 签发时刻
 ALTER TABLE virtual_keys ADD COLUMN note TEXT;         -- 备注
 ```
 
-身份库 keys 现为 v13：v5 建字典与成本中心，v6 加联系人与密钥可用模型，v7–v13（V1.2.1）改为用户 / 组织 / 团队 / 项目 / Agent 归属模型、删除旧 `subjects` 表与 `subject_id`、增加封禁、模型上限与密钥别名（同时删除客户表）。登记库现为 v11（v8–v11 新增模型组、可见性与配额作用域变化）；用量库现为 v6（v4–v6 被拒记录、配额用量与身份维度）。管理库结构 v11 在 v10（模型别名、接入点绑价、订阅绑定 / 账单 / 用量评级 / 账期分摊）基础上新增 V1.5 入驻能力：账号邮箱与外部身份绑定、统一 `admin_invitations`、注册请求、系统邮件配置 / 模板 / 投递、入驻策略与开通任务；v10→v11 迁移细节见「账号入驻与系统邮件（V1.5）」。成本重算、组织结算单与导出表已退场，新库不再创建，既有库保留历史表。旧价格数据先用 `python -m server.pricing_migration --registry <登记库> --admin-db <管理库>` 迁入管理库，再跑 `admin migrate --registry <path> --keys <path> --usage <path>` 升到最新版本；顺序不能反。管理库为空而登记库仍有价格数据时，价格表页面与 `price.publish` 返回 503 / 校验提示（需要运行迁移工具）。
+身份库 keys 现为 v13：v5 建字典与成本中心，v6 加联系人与密钥可用模型，v7–v13（V1.2.1）改为用户 / 组织 / 团队 / 项目 / Agent 归属模型、删除旧 `subjects` 表与 `subject_id`、增加封禁、模型上限与密钥别名（同时删除客户表）。登记库现为 v11（v8–v11 新增模型组、可见性与配额作用域变化）；用量库现为 v6（v4–v6 被拒记录、配额用量与身份维度）。管理库结构 v12 在 v10（模型别名、接入点绑价、订阅绑定 / 账单 / 用量评级 / 账期分摊）基础上新增 V1.5 入驻能力：账号邮箱与外部身份绑定、统一 `admin_invitations`、注册请求、系统邮件配置 / 模板 / 投递、入驻策略与开通任务；v10→v11 迁移细节见「账号入驻与系统邮件（V1.5）」。v12（V1.6）新增一次性 SSO 事务表 `admin_sso_transactions`（只存 state 哈希、nonce、PKCE verifier、过期与消费时间），迁移细节见「企业单点登录（V1.6）」。成本重算、组织结算单与导出表已退场，新库不再创建，既有库保留历史表。旧价格数据先用 `python -m server.pricing_migration --registry <登记库> --admin-db <管理库>` 迁入管理库，再跑 `admin migrate --registry <path> --keys <path> --usage <path>` 升到最新版本；顺序不能反。管理库为空而登记库仍有价格数据时，价格表页面与 `price.publish` 返回 503 / 校验提示（需要运行迁移工具）。
 加完（不论手抄还是 `admin migrate`）都要**重启网关**：网关启动时才探测这些列，重启之前它看不到 `expires_at`。那时的表现是「签发 Key」表单里到期时间置灰并写明原因，
 绕过界面直接提交带到期时间的签发也会在预览接口被拦下（422）。前缀、创建时间、备注三列缺了不影响签发，只是列表里对应的信息是空的。
 
@@ -480,7 +545,7 @@ V1.2 封版（2026-12-19）：配额与限流、模型可见性、路由与可�
 cd aigateway-admin
 export PATH="/opt/homebrew/bin:$PATH"      # 若 node/npm 不在 PATH（本机 /opt/homebrew/bin）
 
-bash scripts/run-checks.sh                 # 验收：默认清单 44 支逐支跑，全过输出「全部通过（44 支）」且退出码 0
+bash scripts/run-checks.sh                 # 验收：默认清单 45 支逐支跑，全过输出「全部通过（45 支）」且退出码 0
 bash scripts/run-checks.sh check-ui check-audit-trail   # 只复跑点名脚本（不带 .mjs）
 ```
 
@@ -535,7 +600,7 @@ scripts/run-checks.sh
 
 Playground 在 `check-playground.mjs`：起临时 uvicorn + 真实网关 + 本地假上游（按接入点协议分 Anthropic `/v1/messages`、OpenAI `/chat/completions`、OpenAI `/responses` 三条原生路径）+ 临时登记库 / 身份库 / 用量库，浏览器直连网关（`GATEWAY_CORS_ORIGINS` 指向临时管理面），覆盖系统配置带入网关地址、拉取 `/v1/models` 与思考档位元数据（`/api/playground/models`）、Anthropic 流式（思考深度 max）、OpenAI Chat 非流式（关闭思考）、OpenAI Responses 流式（思考深度 high）、上游请求体里的思考参数、用量追踪卡、上游 500 错误文案、取消流式、调用片段、多轮上下文、对比模式（双协议并排 + 各自追踪）、发送前路由/配额预检（`/api/playground/preflight`）、签发卡「带入 Playground」、被拒记录追踪（401 原因）、费用估算（按测试价格表）、存储 / URL / 日志 / 用量事件零明文密钥与提示词；纯函数断言在 `tests/frontend/playgroundProtocols.test.mjs`、`playgroundHandoff.test.mjs` 与 `playgroundTrace.test.mjs`。
 
-`check-ui` 原属原型期脚本，2026-12-17 已补齐登录步骤（`loginAdmin`）并按当前界面校准选择器（`Sheet` 关闭按钮以 `data-slot="sheet-close"`/可访问文本 `Close` 识别，输出新增 `heading`），现已加入 `run-checks.sh` 默认清单（默认清单共 44 支）；它对着 5177 前端开发服务（`/api` 代理到 8788）跑，运行前需先启动该服务。
+`check-ui` 原属原型期脚本，2026-12-17 已补齐登录步骤（`loginAdmin`）并按当前界面校准选择器（`Sheet` 关闭按钮以 `data-slot="sheet-close"`/可访问文本 `Close` 识别，输出新增 `heading`），现已加入 `run-checks.sh` 默认清单（默认清单共 45 支）；它对着 5177 前端开发服务（`/api` 代理到 8788）跑，运行前需先启动该服务。
 
 `check-pricing-lookup` 覆盖 M3.4 / M2.7：临时 uvicorn + 临时管理库 / 登记库，验证管理库 v8 与别名 / 绑价读接口、试算 `lookup` 轨迹（别名换算、接入点绑价优先、未计价）、页面三个页签的新建 / 停用 / 绑定 / 解绑表单与二次认证、1280 宽度三页签无横向溢出。
 

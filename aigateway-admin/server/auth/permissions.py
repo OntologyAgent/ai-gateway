@@ -364,6 +364,9 @@ _PUBLIC_ROUTES = (
     ("POST", r"^/api/auth/forgot-password$"),
     ("POST", r"^/api/auth/reset-password/info$"),
     ("POST", r"^/api/auth/reset-password/accept$"),
+    ("GET", r"^/api/auth/sso/providers$"),
+    ("GET", r"^/api/auth/sso/[^/]+/start$"),
+    ("GET", r"^/api/auth/sso/[^/]+/callback$"),
     ("GET", r"^/api/health$"),
 )
 _SELF_ROUTES = (
@@ -374,6 +377,9 @@ _SELF_ROUTES = (
     ("GET", r"^/api/auth/sessions$"),
     ("POST", r"^/api/auth/sessions/revoke-others$"),
     ("DELETE", r"^/api/auth/sessions/[^/]+$"),
+    ("GET", r"^/api/auth/sso/identities$"),
+    ("POST", r"^/api/auth/sso/bind/[^/]+/start$"),
+    ("DELETE", r"^/api/auth/sso/identities/[^/]+$"),
 )
 _DYNAMIC_ROUTES = (
     ("POST", r"^/api/change/plan$"),
@@ -392,6 +398,8 @@ _ACTION_ROUTES = (
     ("PUT", r"^/api/auth/accounts/[^/]+/email$", "account.write"),
     ("GET", r"^/api/auth/accounts/[^/]+/invitations$", "account.read"),
     ("POST", r"^/api/auth/accounts/[^/]+/invitations/[^/]+/revoke$", "account.write"),
+    ("GET", r"^/api/auth/accounts/[^/]+/identities$", "account.read"),
+    ("DELETE", r"^/api/auth/accounts/[^/]+/identities/[^/]+$", "sso.write"),
     ("GET", r"^/api/onboarding/mail$", "onboarding.write"),
     ("PUT", r"^/api/onboarding/mail$", "onboarding.write"),
     ("POST", r"^/api/onboarding/mail/test$", "onboarding.write"),

@@ -1,4 +1,4 @@
-"""管理库 v11 入驻仓储：邮件配置、模板、投递、策略、注册请求、邀请、任务与外部身份。
+"""管理库 v12 入驻仓储：邮件配置、模板、投递、策略、注册请求、邀请、任务与外部身份。
 
 与 `AuthStore` 共用 ADMIN_DB 连接、事务、busy_timeout 与时间注入；不保存任何明文令牌、
 密码或 SMTP 授权码，不执行业务编排。所有时间均通过注入的 `now_fn` 获取。
@@ -1437,3 +1437,127 @@ class OnboardingStore(AuthStore):
                 (provider_key, subject),
             )
             return cur.rowcount > 0
+
+    # ── SSO 一次性事务 ────────────────────────────────────
+    def create_sso_transaction(
+        self,
+        provider: str,
+        state_hash: str,
+        *,
+        redirect_uri: str,
+        kind: str,
+        expires_at: int,
+        nonce: str | None = None,
+        code_verifier: str | None = None,
+        account_id: str | None = None,
+    ) -> dict[str, Any]:
+        provider_key = _clean_identity_part(provider)
+        if not isinstance(state_hash, str) or not TOKEN_HASH_PATTERN.fullmatch(state_hash):
+            raise AuthError("invalid_sso_transaction", 400, "SSO 事务参数无效。")
+        if not isinstance(redirect_uri, str) or not redirect_uri.strip():
+            raise AuthError("invalid_sso_transaction", 400, "SSO 事务参数无效。")
+        if kind not in ("login", "bind"):
+            raise AuthError("invalid_sso_transaction", 400, "SSO 事务参数无效。")
+        expires = _require_int(expires_at, "invalid_sso_transaction", minimum=1)
+        for label, value in (("nonce", nonce), ("code_verifier", code_verifier)):
+            if value is not None and (
+                not isinstance(value, str) or not value or len(value) > 512
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+            ):
+                raise AuthError("invalid_sso_transaction", 400, "SSO 事务参数无效。")
+        if account_id is not None:
+            if not isinstance(account_id, str) or not account_id.strip():
+                raise AuthError("invalid_sso_transaction", 400, "SSO 事务参数无效。")
+            account_id = account_id.strip()
+        now_iso = utc_iso(self.now())
+        tx_id = _new_id("sso")
+        try:
+            with self._tx() as conn:
+                if account_id is not None:
+                    row = conn.execute("SELECT 1 FROM admin_accounts WHERE id=?", (account_id,)).fetchone()
+                    if row is None:
+                        raise AuthError("account_not_found", 404, "账号不存在。")
+                conn.execute(
+                    "INSERT INTO admin_sso_transactions(id, provider, state_hash, nonce, code_verifier, "
+                    "redirect_uri, kind, account_id, expires_at, consumed_at, created_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        tx_id, provider_key, state_hash, nonce, code_verifier,
+                        redirect_uri.strip(), kind, account_id, expires, None, now_iso,
+                    ),
+                )
+                row = conn.execute(
+                    "SELECT * FROM admin_sso_transactions WHERE id=?", (tx_id,),
+                ).fetchone()
+        except sqlite3.IntegrityError as exc:
+            raise AuthError("sso_transaction_conflict", 409, "SSO 事务冲突。") from exc
+        return dict(row)
+
+    def get_sso_transaction_by_state_hash(self, state_hash: str) -> dict[str, Any] | None:
+        if not isinstance(state_hash, str) or not TOKEN_HASH_PATTERN.fullmatch(state_hash):
+            return None
+        with self._ro() as conn:
+            row = conn.execute(
+                "SELECT * FROM admin_sso_transactions WHERE state_hash=?", (state_hash,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def consume_sso_transaction(self, state_hash: str) -> dict[str, Any]:
+        """原子消费 SSO 事务；不存在/过期/已消费返回稳定错误，不修改状态。"""
+        if not isinstance(state_hash, str) or not TOKEN_HASH_PATTERN.fullmatch(state_hash):
+            raise AuthError("sso_transaction_invalid", 400, "SSO 登录状态无效，请重新发起登录。")
+        now = int(self.now())
+        now_iso = utc_iso(now)
+        try:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT * FROM admin_sso_transactions WHERE state_hash=?", (state_hash,),
+                ).fetchone()
+                if row is None:
+                    raise AuthError("sso_transaction_invalid", 400, "SSO 登录状态无效，请重新发起登录。")
+                current = dict(row)
+                if current.get("consumed_at") is not None:
+                    raise AuthError("sso_transaction_invalid", 400, "SSO 登录状态已使用，请重新发起登录。")
+                if int(current["expires_at"]) <= now:
+                    raise AuthError("sso_transaction_expired", 400, "SSO 登录状态已过期，请重新发起登录。")
+                updated = conn.execute(
+                    "UPDATE admin_sso_transactions SET consumed_at=? "
+                    "WHERE id=? AND consumed_at IS NULL AND expires_at>?",
+                    (now, current["id"], now),
+                )
+                if updated.rowcount != 1:
+                    raise AuthError("sso_transaction_invalid", 400, "SSO 登录状态已使用，请重新发起登录。")
+                current["consumed_at"] = now
+                return current
+        except AuthError:
+            raise
+        except sqlite3.Error as exc:
+            raise AuthError("sso_transaction_unavailable", 503, "SSO 登录暂时不可用。") from exc
+
+    def cleanup_expired_sso_transactions(self) -> int:
+        now = int(self.now())
+        with self._tx() as conn:
+            cur = conn.execute(
+                "DELETE FROM admin_sso_transactions WHERE expires_at<=?", (now,),
+            )
+            return int(cur.rowcount)
+
+    def touch_account_identity_login(
+        self, provider: str, external_subject: str, login_at: str | None = None,
+    ) -> dict[str, Any]:
+        provider_key = _clean_identity_part(provider)
+        subject = _clean_identity_part(external_subject)
+        login_iso = _optional_str(login_at, "invalid_identity", "login_at") or utc_iso(self.now())
+        with self._tx() as conn:
+            updated = conn.execute(
+                "UPDATE admin_account_identities SET last_login_at=?, updated_at=? "
+                "WHERE provider=? AND external_subject=?",
+                (login_iso, login_iso, provider_key, subject),
+            )
+            if updated.rowcount != 1:
+                raise AuthError("identity_not_found", 404, "外部身份绑定不存在。")
+            row = conn.execute(
+                "SELECT * FROM admin_account_identities WHERE provider=? AND external_subject=?",
+                (provider_key, subject),
+            ).fetchone()
+        return dict(row)

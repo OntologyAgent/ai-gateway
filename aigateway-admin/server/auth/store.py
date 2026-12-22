@@ -28,7 +28,7 @@ from server.core.v12_schema import (
     V12_SCHEMA_SQL,
 )
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 # 与设计文档保持一致的 Argon2id 参数（单位：KiB / 次数 / 线程）
 ARGON2_TIME_COST = 2
@@ -414,6 +414,10 @@ ONBOARDING_REQUIRED_TABLES: dict[str, tuple[str, ...]] = {
     "admin_account_identities": (
         "provider", "external_subject", "account_id", "email_at_provider",
         "verified_at", "last_login_at", "created_at", "updated_at",
+    ),
+    "admin_sso_transactions": (
+        "id", "provider", "state_hash", "nonce", "code_verifier", "redirect_uri",
+        "kind", "account_id", "expires_at", "consumed_at", "created_at",
     ),
 }
 REQUIRED_TABLES.update(ONBOARDING_REQUIRED_TABLES)
@@ -1095,6 +1099,27 @@ ONBOARDING_SCHEMA_STATEMENTS: tuple[str, ...] = (
 )
 ONBOARDING_SCHEMA_SQL = "\n".join(ONBOARDING_SCHEMA_STATEMENTS)
 
+SSO_SCHEMA_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS admin_sso_transactions (
+        id TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        state_hash TEXT NOT NULL UNIQUE,
+        nonce TEXT,
+        code_verifier TEXT,
+        redirect_uri TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('login', 'bind')),
+        account_id TEXT REFERENCES admin_accounts(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        consumed_at INTEGER,
+        created_at TEXT NOT NULL
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_admin_sso_transactions_expires "
+    "ON admin_sso_transactions(expires_at);",
+)
+SSO_SCHEMA_SQL = "\n".join(SSO_SCHEMA_STATEMENTS)
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS admin_accounts (
     id TEXT PRIMARY KEY,
@@ -1144,7 +1169,7 @@ CREATE TABLE IF NOT EXISTS admin_account_roles (
     updated_by TEXT,
     updated_at TEXT NOT NULL
 );
-""" + CHAT_TURN_LOGS_SCHEMA + REAUTH_TOKENS_SCHEMA + PRICING_SCHEMA_SQL + PRICING_LOOKUP_SCHEMA_SQL + TRACKING_SCHEMA_SQL + SUBSCRIPTION_COST_SCHEMA_SQL + V12_SCHEMA_SQL + INVITATIONS_TABLE_SQL + INVITATIONS_INDEX_SQL + ONBOARDING_SCHEMA_SQL
+""" + CHAT_TURN_LOGS_SCHEMA + REAUTH_TOKENS_SCHEMA + PRICING_SCHEMA_SQL + PRICING_LOOKUP_SCHEMA_SQL + TRACKING_SCHEMA_SQL + SUBSCRIPTION_COST_SCHEMA_SQL + V12_SCHEMA_SQL + INVITATIONS_TABLE_SQL + INVITATIONS_INDEX_SQL + ONBOARDING_SCHEMA_SQL + SSO_SCHEMA_SQL
 
 
 def _quote_ident(name: str) -> str:
@@ -1216,6 +1241,22 @@ def _migrate_to_v11(conn: sqlite3.Connection) -> None:
                 conn.execute(statement)
 
         for statement in ONBOARDING_SCHEMA_STATEMENTS:
+            conn.execute(statement)
+        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        conn.execute("COMMIT")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise
+
+
+def _migrate_to_v12(conn: sqlite3.Connection) -> None:
+    """v11→v12：新增 SSO 一次性事务表；单事务幂等升级。"""
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        for statement in SSO_SCHEMA_STATEMENTS:
             conn.execute(statement)
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         conn.execute("COMMIT")
@@ -1309,6 +1350,9 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     if 0 < version < 11:
         # v10→v11：账号邮箱、统一邀请表重建与入驻底座表；单事务失败回滚。
         _migrate_to_v11(conn)
+    if 0 < version < 12:
+        # v11→v12：SSO 一次性事务表；幂等，失败回滚。
+        _migrate_to_v12(conn)
     missing: list[str] = []
     for table, columns in REQUIRED_TABLES.items():
         rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
@@ -1898,8 +1942,14 @@ class AuthStore:
         expires_at = now + max_value
         with self._tx() as conn:
             row = conn.execute("SELECT status, password_hash FROM admin_accounts WHERE id=?", (account_id,)).fetchone()
-            if row is None or row["status"] != "active" or not row["password_hash"]:
+            if row is None or row["status"] != "active":
                 raise AuthError("account_not_active", 403, "账号未激活或已停用。")
+            if not row["password_hash"]:
+                identity_count = conn.execute(
+                    "SELECT COUNT(*) FROM admin_account_identities WHERE account_id=?", (account_id,),
+                ).fetchone()[0]
+                if int(identity_count or 0) == 0:
+                    raise AuthError("account_not_active", 403, "账号未激活或已停用。")
             active = conn.execute(
                 "SELECT id, last_seen_at FROM admin_sessions WHERE account_id=? AND revoked_at IS NULL "
                 "AND expires_at>? AND last_seen_at>? ORDER BY last_seen_at ASC, created_at ASC",

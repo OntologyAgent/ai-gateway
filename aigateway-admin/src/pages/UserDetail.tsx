@@ -29,6 +29,15 @@ import {
 import { useCan } from "@/lib/permissions";
 import { disableAccount, enableAccount, type AccountRow } from "@/lib/accounts";
 import {
+  SsoApiError,
+  getAccountSsoIdentities,
+  identityLastLoginText,
+  identityProviderLabel,
+  ssoBindMessage,
+  unbindAccountSsoIdentity,
+  type ExternalIdentity,
+} from "@/lib/sso";
+import {
   accountEmailInfo,
   accountInviteBlockedReason,
   emailInputError,
@@ -214,6 +223,13 @@ export function UserDetail() {
         canRead={can("account.read")}
         canWrite={can("account.write")}
         onAccountChanged={() => { setAuthRefresh((n) => n + 1); load(); }}
+      />
+
+      <AccountIdentitiesCard
+        userId={user.id}
+        account={authAccount}
+        canRead={can("account.read")}
+        canWrite={can("sso.write")}
       />
 
       <EntityUsageTrend kind="user" id={user.id} />
@@ -499,6 +515,123 @@ function AccountEmailInvitationsCard({
           </Dialog>
         </>
       ) : null}
+    </div>
+  );
+}
+
+
+function AccountIdentitiesCard({
+  userId,
+  account,
+  canRead,
+  canWrite,
+}: {
+  userId: string;
+  account: AccountRow | null | undefined;
+  canRead: boolean;
+  canWrite: boolean;
+}) {
+  const hasAccount = account !== null && account !== undefined;
+  const [identities, setIdentities] = useState<ExternalIdentity[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    if (!canRead || !hasAccount) {
+      setIdentities([]);
+      setLoading(false);
+      setError(null);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    getAccountSsoIdentities(userId)
+      .then((rows) => { setIdentities(rows); })
+      .catch((e: unknown) => {
+        setIdentities([]);
+        setError(e instanceof Error ? e.message : "读取外部身份失败");
+      })
+      .finally(() => setLoading(false));
+  }, [canRead, hasAccount, userId]);
+
+  useEffect(() => { load(); }, [load]);
+
+  if (!canRead) return null;
+
+  const unbind = async (providerId: string) => {
+    if (busy) return;
+    setBusy(providerId);
+    setError(null);
+    setNotice(null);
+    try {
+      await unbindAccountSsoIdentity(userId, providerId);
+      setNotice("外部身份已解绑。");
+      load();
+    } catch (e) {
+      setError(
+        e instanceof SsoApiError && e.code
+          ? ssoBindMessage(e.code)
+          : e instanceof Error
+            ? e.message
+            : "解绑失败，请稍后重试",
+      );
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="glass mt-4 overflow-hidden rounded-card">
+      <div className="border-b border-border px-4.5 py-3">
+        <div className="text-[length:var(--text-section-title)] font-medium">外部身份绑定</div>
+        <div className="mt-0.5 text-[length:var(--text-table)] text-muted-foreground">
+          查看账号绑定的企业单点登录方式；解绑仍受至少保留一种登录方式约束。
+        </div>
+      </div>
+      <div className="space-y-2 px-4.5 py-4 text-[length:var(--text-table)]">
+        {account === undefined ? (
+          <div className="text-faint">正在读取账号信息…</div>
+        ) : account === null ? (
+          <div className="text-faint">该用户还没有登录账号，无法查看或解绑外部身份。</div>
+        ) : loading ? (
+          <div className="text-muted-foreground">正在读取外部身份…</div>
+        ) : error ? (
+          <div className="flex flex-wrap items-center gap-2 text-[#c0392b]">
+            <span>{error}</span>
+            <Button variant="ghost" size="sm" className="h-7 px-2" onClick={load}>重试</Button>
+          </div>
+        ) : identities.length === 0 ? (
+          <div className="text-faint">该账号尚未绑定外部身份。</div>
+        ) : (
+          <>
+            {notice ? <div className="text-[#1e6b45]">{notice}</div> : null}
+            {identities.map((identity) => (
+              <div key={`${identity.provider}:${identity.external_subject}`} className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-2 last:border-b-0 last:pb-0">
+                <div className="min-w-0">
+                  <span className="font-medium">{identityProviderLabel(identity.provider)}</span>
+                  <span className="ml-2 break-all font-mono text-muted-foreground">{identity.email_at_provider || "未返回邮箱"}</span>
+                  <div className="mt-0.5 text-[length:var(--text-caption)] text-faint">
+                    绑定时间：{identity.created_at || "—"} · 最近登录：{identityLastLoginText(identity)}
+                  </div>
+                </div>
+                {canWrite ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-[length:var(--text-caption)] text-warn"
+                    disabled={busy !== null}
+                    onClick={() => void unbind(identity.provider)}
+                  >
+                    {busy === identity.provider ? "处理中…" : "解绑"}
+                  </Button>
+                ) : null}
+              </div>
+            ))}
+          </>
+        )}
+      </div>
     </div>
   );
 }

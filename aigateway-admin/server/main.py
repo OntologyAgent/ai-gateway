@@ -89,6 +89,7 @@ from server.system.routes import (
 from server.auth import routes as auth_routes
 from server.onboarding import mail as onboarding_mail
 from server.onboarding import routes as onboarding_routes
+from server.onboarding import sso_routes
 from server.auth.context import (
     _LOGIN_LIMITER,
     _REAUTH_LIMITER,
@@ -279,6 +280,17 @@ GATEWAY_ADMIN_TOKEN = os.environ.get("GATEWAY_ADMIN_TOKEN", "")
 COOKIE_NAME = "agw_session"
 COOKIE_SECURE = os.environ.get("ADMIN_COOKIE_SECURE", "0") == "1"
 ADMIN_DB = admin_db_path_from_env()
+# V1.6 SSO 提供商注册表注入点（测试可替换；默认按环境变量构建，不打印 secret）。
+_SSO_REGISTRY = None
+
+
+def get_sso_registry():
+    if _SSO_REGISTRY is not None:
+        return _SSO_REGISTRY
+    override = getattr(sso_routes, "_REGISTRY_OVERRIDE", None)
+    if override is not None:
+        return override
+    return sso_routes.build_registry_from_env()
 DIST = Path(os.environ.get("ADMIN_DIST", Path(__file__).resolve().parent.parent / "dist"))
 REGISTRY_DB = os.environ.get("GATEWAY_REGISTRY_SQLITE_PATH", "")
 KEYS_DB = os.environ.get("GATEWAY_KEYS_SQLITE_PATH", "")
@@ -299,7 +311,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -331,6 +343,7 @@ _MUST_CHANGE_PUBLIC_PREFIXES = (
     "/api/auth/register",
     "/api/auth/invite/",
     "/api/auth/invite/accept",
+    "/api/auth/sso/",
     "/api/health",
 )
 _MUST_CHANGE_ALLOWED_PATHS = {"/api/auth/invite/accept"}
@@ -409,6 +422,7 @@ def _unauthorized() -> JSONResponse:
 # ── 认证 / 账号 / 会话 / 邀请 / 改密 / 权限事件路由（APIRouter：注册顺序与原路由块一致）──
 app.include_router(auth_routes.router)
 app.include_router(onboarding_routes.router)
+app.include_router(sso_routes.router)
 app.include_router(gateway_routes_module.router)
 
 # ── 网关代理（全部需要会话）──────────────────────────

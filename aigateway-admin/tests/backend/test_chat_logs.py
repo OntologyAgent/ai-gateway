@@ -115,7 +115,7 @@ class ChatLogsTests(unittest.TestCase):
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         conn.close()
-        self.assertEqual(version, 11)
+        self.assertEqual(version, 12)
         self.assertIn("chat_turn_logs", tables)
         # 表已恢复可用
         self.assertIsNotNone(

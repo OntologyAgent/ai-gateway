@@ -1536,3 +1536,218 @@ async def retry_invitation_job(
         retryable=retryable,
         invitation=updated_invitation,
     )
+
+
+async def accept_invitation_for_identity(
+    store: Any,
+    main: Any,
+    identity: Any,
+    *,
+    change_flow_module: Any = None,
+    runner: Any = None,
+    source_ip: Any = None,
+    user_agent: Any = None,
+) -> dict[str, Any] | None:
+    """SSO 首次登录按已验证邮箱匹配并接受有效邀请；无匹配返回 None。
+
+    与 token 邀请接受共享邀请状态机、幂等开通任务和双库边界；新账号无本地密码，
+    仅通过外部身份登录。调用方需先确认该外部身份尚未绑定。
+    """
+    from server.onboarding.identities import IdentityBindingService, eligible_email
+
+    email = eligible_email(identity)
+    if not email:
+        return None
+    try:
+        now = store.now()
+        with store._ro() as conn:
+            row = conn.execute(
+                "SELECT * FROM admin_invitations WHERE email=? COLLATE NOCASE "
+                "AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>? "
+                "ORDER BY created_at ASC, id ASC LIMIT 1",
+                (email, int(now)),
+            ).fetchone()
+    except Exception as exc:  # noqa: BLE001
+        raise _unavailable() from exc
+    if row is None:
+        return None
+    record = dict(row)
+    if record.get("target_type") == "account":
+        account_id = record.get("account_id")
+        if not isinstance(account_id, str) or not account_id:
+            raise InvitationError("invite_invalid", 400, "邀请链接无效。")
+        account = store.get_account(account_id)
+        if account.get("status") == "disabled":
+            raise InvitationError("invite_invalid", 400, "邀请链接无效。")
+        now_iso = utc_iso(now)
+        try:
+            with store._tx() as conn:
+                updated = conn.execute(
+                    "UPDATE admin_invitations SET consumed_at=?, updated_at=? "
+                    "WHERE id=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>?",
+                    (now, now_iso, record["id"], now),
+                )
+                if updated.rowcount != 1:
+                    raise InvitationError("invite_used", 400, "邀请链接已使用。")
+                conn.execute(
+                    "UPDATE admin_accounts SET status='active', email_verified_at=? WHERE id=?",
+                    (now_iso, account_id),
+                )
+                conn.execute(
+                    "UPDATE admin_invitations SET account_id=?, updated_at=? WHERE id=?",
+                    (account_id, now_iso, record["id"]),
+                )
+        except InvitationError:
+            raise
+        except sqlite3.Error as exc:
+            raise _unavailable() from exc
+        IdentityBindingService(store).bind(
+            identity.provider, identity.subject, account_id,
+            email_at_provider=email, verified_at=utc_iso(now),
+        )
+        _audit(
+            store, {"account_id": account_id}, "invitation_accepted", method="sso",
+            target_account_id=account_id, login_name=email,
+            detail={"invitation_id": record["id"], "target_type": "account", "created_account": False},
+            source_ip=source_ip, user_agent=user_agent,
+        )
+        return {
+            "account": store.get_account(account_id), "invitation_id": record["id"],
+            "created_account": False, "provisioning": "applied", "job_id": None,
+        }
+
+    target = _resolve_invitation_target(main, record)
+    if target is None:
+        raise InvitationError("invite_invalid", 400, "邀请链接无效。")
+    existing_account = _find_account_by_email(store, main, email)
+    if existing_account is not None and existing_account.get("status") == "disabled":
+        raise InvitationError("invite_invalid", 400, "邀请链接无效。")
+    created_account = existing_account is None
+    account_id = str(existing_account["id"]) if existing_account is not None else "u-" + secrets.token_hex(6)
+    display_name = getattr(identity, "display_name", "") or ""
+    try:
+        resolved_display = _resolve_display_name(display_name, email.split("@", 1)[0])
+    except ValueError as exc:
+        raise InvitationError("invalid_display_name", 400, "展示名无效。") from exc
+    service = IdentityBindingService(store)
+    if existing_account is not None:
+        for item in service.list_for_account(account_id):
+            if item.get("provider") == identity.provider:
+                raise InvitationError("identity_account_conflict", 409, "账号已绑定该提供商。")
+    ops = _build_accept_ops(store, main, record, target, account_id, existing_account)
+    organization = target["organization"]
+    team = target["team"]
+    invite_id = record["id"]
+    idempotency_key = f"invitation:{invite_id}"
+    job_id = "job_" + secrets.token_hex(8)
+    payload = {
+        "schema_version": provisioning.PAYLOAD_SCHEMA_VERSION,
+        "account_id": account_id,
+        "invitation_id": invite_id,
+        "target_type": record["target_type"],
+        "organization_id": organization["id"] if organization else None,
+        "team_id": team["id"] if team else None,
+        "role": record.get("role"),
+        "initial_team_ids": (
+            list(record.get("initial_team_ids") or [])
+            if record["target_type"] == "organization"
+            else []
+        ),
+        "ops": ops,
+    }
+    payload_text = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    now_iso = utc_iso(now)
+    creator = record.get("created_by") if isinstance(record.get("created_by"), str) and record.get("created_by") else None
+    try:
+        with store._tx() as conn:
+            current = conn.execute(
+                "SELECT * FROM admin_invitations WHERE id=?", (invite_id,),
+            ).fetchone()
+            if current is None:
+                raise InvitationError("invite_invalid", 400, "邀请链接无效。")
+            current = dict(current)
+            if current.get("consumed_at") is not None:
+                raise InvitationError("invite_used", 400, "邀请链接已使用。")
+            if current.get("revoked_at") is not None:
+                raise InvitationError("invite_invalid", 400, "邀请链接无效。")
+            if int(current["expires_at"]) <= now:
+                raise InvitationError("invite_expired", 400, "邀请链接已过期。")
+            updated = conn.execute(
+                "UPDATE admin_invitations SET consumed_at=?, updated_at=? "
+                "WHERE id=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>?",
+                (now, now_iso, invite_id, now),
+            )
+            if updated.rowcount != 1:
+                raise InvitationError("invite_used", 400, "邀请链接已使用。")
+            if created_account:
+                try:
+                    conn.execute(
+                        "INSERT INTO admin_accounts(id, kind, login_name, display_name, status, "
+                        "password_hash, must_change_password, created_by, created_at, email, "
+                        "email_verified_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            account_id, "external", email, resolved_display, "active",
+                            None, 0, creator, now_iso, email, now_iso,
+                        ),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise InvitationError("email_conflict", 409, "邮箱已被其他账号使用。") from exc
+            else:
+                conn.execute(
+                    "UPDATE admin_accounts SET email_verified_at=? WHERE id=?",
+                    (now_iso, account_id),
+                )
+            conn.execute(
+                "UPDATE admin_invitations SET account_id=?, updated_at=? WHERE id=?",
+                (account_id, now_iso, invite_id),
+            )
+            existing_job = conn.execute(
+                "SELECT id FROM admin_onboarding_jobs WHERE idempotency_key=?",
+                (idempotency_key,),
+            ).fetchone()
+            if existing_job is not None:
+                job_id = str(existing_job["id"])
+            else:
+                conn.execute(
+                    "INSERT INTO admin_onboarding_jobs(id, source_kind, source_id, idempotency_key, "
+                    "payload_json, status, attempts, last_error, available_at, lease_until, "
+                    "created_at, updated_at, applied_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        job_id, "invitation", invite_id, idempotency_key, payload_text,
+                        "pending", 0, None, now, None, now_iso, now_iso, None,
+                    ),
+                )
+    except InvitationError:
+        raise
+    except sqlite3.Error as exc:
+        raise _unavailable() from exc
+
+    service.bind(
+        identity.provider, identity.subject, account_id,
+        email_at_provider=email, verified_at=now_iso,
+    )
+    try:
+        provision_result = await provisioning.run_job(
+            store, change_flow_module, job_id, runner=runner, main=main,
+        )
+        state = _provisioning_state(provision_result)
+    except Exception:  # noqa: BLE001
+        state = "pending"
+    _audit(
+        store, {"account_id": account_id}, "invitation_accepted", method="sso",
+        target_account_id=account_id, login_name=email,
+        detail={
+            "invitation_id": invite_id, "target_type": record["target_type"],
+            "organization_id": organization["id"] if organization else None,
+            "team_id": team["id"] if team else None,
+            "created_account": created_account, "provisioning": state, "job_id": job_id,
+        },
+        source_ip=source_ip, user_agent=user_agent,
+    )
+    return {
+        "account": store.get_account(account_id),
+        "invitation_id": invite_id,
+        "created_account": created_account,
+        "provisioning": state,
+        "job_id": job_id,
+    }

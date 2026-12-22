@@ -61,12 +61,12 @@ def _usage(path: Path) -> None:
         """
     )
     rows = [
-        ("e1", "2026-11-15T02:00:00Z", "o1", "p1", "deepseek", "m-shared", "ep-anth", 200, 1000, 200, 500, "captured"),
-        ("e2", "2026-11-16T02:00:00Z", "o1", "p1", "deepseek", "m-shared", "ep-oai", 200, 1000, 200, 400, "captured"),
+        ("e1", "2026-11-15T02:00:00Z", "o1", "p1", "api.deepseek.com", "m-shared", "ep-anth", 200, 1000, 200, 500, "captured"),
+        ("e2", "2026-11-16T02:00:00Z", "o1", "p1", "api.deepseek.com", "m-shared", "ep-oai", 200, 1000, 200, 400, "captured"),
         ("e3", "2026-11-18T02:00:00Z", "o2", "p2", "deepseek", "m-unknown", "", 200, 100, 50, 0, "captured"),
         ("e4", "2026-11-19T02:00:00Z", "o1", "p1", "deepseek", "m-shared", "ep-anth", 200, None, None, None, "not_captured"),
-        ("e5", "2026-11-30T15:59:59Z", "o1", "p1", "deepseek", "m-shared", "ep-anth", 200, 100, 0, 0, "captured"),
-        ("e6", "2026-11-30T16:00:00Z", "o2", "p2", "deepseek", "m-shared", "ep-anth", 200, 999, 0, 0, "captured"),
+        ("e5", "2026-11-30T15:59:59Z", "o1", "p1", "api.deepseek.com", "m-shared", "ep-anth", 200, 100, 0, 0, "captured"),
+        ("e6", "2026-11-30T16:00:00Z", "o2", "p2", "api.deepseek.com", "m-shared", "ep-anth", 200, 999, 0, 0, "captured"),
     ]
     for rid, ts, org, project, provider, model, endpoint, status, ti, to, cached, state in rows:
         conn.execute(

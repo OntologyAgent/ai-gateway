@@ -20,7 +20,7 @@ from server.core.db import connect_admin as _connect_admin
 from server.core.db import table_columns as _table_columns
 from server.core.timeutil import utc_now_iso
 from server.pricing.common import PriceDocumentError, PricingNotReady, _note_error
-from server.pricing.lookup import PriceLookup
+from server.pricing.lookup import PriceLookup, load_registry_usage_context, resolve_usage_provider
 from server.subscriptions import cost as subscription_cost
 
 COST_RECOMPUTE_OPS = frozenset({"cost_recompute.run"})
@@ -113,36 +113,6 @@ def cost_numerator(
         cache_hit = min(cached, ti)
         uncached = ti - cache_hit
     return uncached * input_price + cache_hit * cache_read_price + to * output_price
-
-
-def _registry_endpoints(registry_db: str | None) -> dict[str, dict[str, str]]:
-    if not registry_db or not Path(registry_db).exists():
-        return {}
-    try:
-        conn = sqlite3.connect(f"file:{registry_db}?mode=ro", uri=True, timeout=5)
-        conn.row_factory = sqlite3.Row
-    except sqlite3.Error:
-        return {}
-    try:
-        cols = _table_columns(conn, "endpoints")
-        if not {"id"}.issubset(cols):
-            return {}
-        provider_expr = "provider_id" if "provider_id" in cols else "''"
-        format_expr = "native_format" if "native_format" in cols else "''"
-        rows = conn.execute(
-            f"SELECT id, {provider_expr} AS provider_id, {format_expr} AS native_format FROM endpoints"
-        ).fetchall()
-        return {
-            str(row["id"]): {
-                "provider_id": str(row["provider_id"] or ""),
-                "native_format": str(row["native_format"] or ""),
-            }
-            for row in rows
-        }
-    except sqlite3.Error:
-        return {}
-    finally:
-        conn.close()
 
 
 def _usage_ready(usage_db: str | None) -> str | None:
@@ -273,7 +243,7 @@ def compute_period_cost(
     error = _usage_ready(usage_db)
     if error:
         raise RuntimeError(error)
-    endpoints = _registry_endpoints(registry_db)
+    endpoints, provider_ids = load_registry_usage_context(registry_db)
     lookup = PriceLookup(admin_conn)
     lines: dict[tuple[str, ...], dict[str, Any]] = {}
     totals: dict[str, Any] = {
@@ -319,9 +289,11 @@ def compute_period_cost(
                 provider_raw = str(row["provider"] or "")
                 model = str(row["model"] or "")
                 endpoint_id = str(row["endpoint_id"] or "")
-                endpoint_meta = endpoints.get(endpoint_id, {})
-                provider = provider_raw or str(endpoint_meta.get("provider_id") or "")
-                native_format = str(endpoint_meta.get("native_format") or "")
+                lookup_provider, resolved_format = resolve_usage_provider(
+                    endpoints, provider_ids, endpoint_id, provider_raw
+                )
+                provider = lookup_provider or provider_raw
+                native_format = resolved_format or ""
                 state_text = row["usage_state"]
                 ti_raw = row["tokens_in"]
                 to_raw = row["tokens_out"]
@@ -364,8 +336,8 @@ def compute_period_cost(
                 price = lookup.resolve(
                     model,
                     endpoint_id=endpoint_id,
-                    provider_id=provider or None,
-                    native_format=native_format or None,
+                    provider_id=lookup_provider,
+                    native_format=resolved_format,
                 )
                 if price is None:
                     reason = "missing_price"

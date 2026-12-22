@@ -73,10 +73,10 @@ def _usage(path: Path) -> None:
         """
     )
     rows = [
-        ("e1", "2026-11-15T02:00:00Z", "o1", "p1", "deepseek", "m-shared", "ep-anth", 200, 1000, 200, 500, "captured"),
-        ("e2", "2026-11-16T02:00:00Z", "o1", "p1", "deepseek", "m-shared", "ep-oai", 200, 1000, 200, 400, "captured"),
+        ("e1", "2026-11-15T02:00:00Z", "o1", "p1", "api.deepseek.com", "m-shared", "ep-anth", 200, 1000, 200, 500, "captured"),
+        ("e2", "2026-11-16T02:00:00Z", "o1", "p1", "api.deepseek.com", "m-shared", "ep-oai", 200, 1000, 200, 400, "captured"),
         ("e3", "2026-11-18T02:00:00Z", "o2", "p2", "deepseek", "m-unknown", "", 200, 100, 50, 0, "captured"),
-        ("e4", "2026-11-19T02:00:00Z", "o1", "p1", "deepseek", "m-shared", "ep-anth", 200, 40, 60, None, "not_captured"),
+        ("e4", "2026-11-19T02:00:00Z", "o1", "p1", "api.deepseek.com", "m-shared", "ep-anth", 200, 40, 60, None, "not_captured"),
     ]
     for rid, ts, org, project, provider, model, endpoint, status, ti, to, cached, state in rows:
         conn.execute(
@@ -86,8 +86,8 @@ def _usage(path: Path) -> None:
             (rid, ts, "t1", org, "internal", project, provider, model, endpoint, status, ti, to, cached, state),
         )
     daily = [
-        ("2026-12-01", "o1", "p1", "m-shared", "deepseek", "ep-anth", 200, 2, 1000, 200, 500, 0),
-        ("2026-12-01", "o1", "p1", "m-shared", "deepseek", "ep-oai", 200, 1, 1000, 200, 400, 0),
+        ("2026-12-01", "o1", "p1", "m-shared", "api.deepseek.com", "ep-anth", 200, 2, 1000, 200, 500, 0),
+        ("2026-12-01", "o1", "p1", "m-shared", "api.deepseek.com", "ep-oai", 200, 1, 1000, 200, 400, 0),
         ("2026-12-02", "o2", "p2", "m-unknown", "deepseek", "", 200, 1, 100, 50, 0, 0),
     ]
     for day, org, project, model, provider, endpoint, status, calls, ti, to, cached, failed in daily:
@@ -228,7 +228,8 @@ class BillingReportTests(unittest.TestCase):
             group_by="model", offset_minutes=480,
         )
         spend = catalog_governance.spend_breakdown(
-            str(self.usage), str(self.admin), from_day="2026-12-01", to_day="2026-12-02",
+            str(self.usage), str(self.admin), registry_db=str(self.registry),
+            from_day="2026-12-01", to_day="2026-12-02",
             group_by="model", offset_minutes=480, limit=10,
         )
         self.assertEqual(report["totals"]["calls"], agg["totals"]["calls"])

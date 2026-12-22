@@ -18,7 +18,11 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from server.pricing.lookup import PriceLookup
+from server.pricing.lookup import (
+    PriceLookup,
+    load_registry_usage_context,
+    resolve_usage_provider,
+)
 from server.core.timeutil import normalize_rfc3339_utc, unix_from_normalized_utc
 
 router = APIRouter()
@@ -207,6 +211,8 @@ def _scope_usage(
     scope_kind: str,
     scope_id: str,
     period: str,
+    *,
+    registry_db: str | None = None,
 ) -> dict[str, int]:
     """用量库 usage_daily 里某 scope 在 period 内的请求数 / 令牌数 / 估算花费（micros）。"""
     out = {"requests": 0, "tokens": 0, "spent_micros": 0, "unpriced_tokens": 0}
@@ -253,6 +259,7 @@ def _scope_usage(
             args,
         ).fetchall()
         lookup = _price_lookup(admin_db)
+        endpoints, provider_ids = load_registry_usage_context(registry_db)
         for row in rows:
             calls = int(row["calls"] or 0)
             ti = int(row["ti"] or 0)
@@ -260,11 +267,15 @@ def _scope_usage(
             cached = min(int(row["cached"] or 0), ti)
             out["requests"] += calls
             out["tokens"] += ti + to_
+            endpoint_id = str(row["endpoint_id"] or "")
+            provider_id, native_format = resolve_usage_provider(
+                endpoints, provider_ids, endpoint_id, row["provider"]
+            )
             price = lookup.resolve(
                 str(row["model"] or ""),
-                endpoint_id=str(row["endpoint_id"] or ""),
-                provider_id=str(row["provider"] or "") or None,
-                native_format=None,
+                endpoint_id=endpoint_id,
+                provider_id=provider_id,
+                native_format=native_format,
             )
             if price is None:
                 out["unpriced_tokens"] += ti + to_
@@ -293,6 +304,7 @@ def read_quotas(registry_db: str | None, admin_db: str | None, usage_db: str | N
             usage = _scope_usage(
                 usage_db, admin_db, str(policy["scope_kind"]), str(policy["scope_id"]),
                 str(policy.get("period") or "month"),
+                registry_db=registry_db,
             )
             policy["usage"] = usage
             ratios = []
@@ -414,6 +426,7 @@ def spend_breakdown(
     filters: dict[str, Any] | None = None,
     limit: Any = 10,
     offset_minutes: int = 0,
+    registry_db: str | None = None,
 ) -> dict[str, Any]:
     """按单一维度汇总用量并估算花费（Top 榜），只读 usage_daily 与价格表。"""
     from server.usage import summary as usage_summary
@@ -483,6 +496,7 @@ def spend_breakdown(
     finally:
         conn.close()
     lookup = _price_lookup(admin_db)
+    endpoints, provider_ids = load_registry_usage_context(registry_db)
     grouped: dict[str, dict[str, int]] = {}
     totals = {"calls": 0, "tokens": 0, "spent_micros": 0, "unpriced_tokens": 0}
     for row in rows:
@@ -499,11 +513,15 @@ def spend_breakdown(
         bucket["tokens"] += tokens
         totals["calls"] += calls
         totals["tokens"] += tokens
+        endpoint_id = str(row["endpoint_id"] or "")
+        provider_id, native_format = resolve_usage_provider(
+            endpoints, provider_ids, endpoint_id, row["provider"]
+        )
         price = lookup.resolve(
             str(row["model"] or ""),
-            endpoint_id=str(row["endpoint_id"] or ""),
-            provider_id=str(row["provider"] or "") or None,
-            native_format=None,
+            endpoint_id=endpoint_id,
+            provider_id=provider_id,
+            native_format=native_format,
         )
         if price is None:
             bucket["unpriced_tokens"] += tokens
@@ -539,6 +557,7 @@ def unpriced_breakdown(
     filters: dict[str, Any] | None = None,
     limit: Any = 20,
     offset_minutes: int = 0,
+    registry_db: str | None = None,
 ) -> dict[str, Any]:
     """未计价跟踪（M5.9）：按单一维度统计缺价格 / 缺令牌数 / 无接入点的调用与未计价占比，只读。"""
     from server.usage import summary as usage_summary
@@ -629,6 +648,7 @@ def unpriced_breakdown(
     finally:
         conn.close()
     lookup = _price_lookup(admin_db)
+    endpoints, provider_ids = load_registry_usage_context(registry_db)
     grouped: dict[str, dict[str, Any]] = {}
     by_reason_totals = {name: 0 for name in _UNPRICED_REASONS}
     for row in rows:
@@ -638,11 +658,14 @@ def unpriced_breakdown(
         not_captured = int(row["nc"] or 0)
         endpoint = str(row["endpoint_id"] or "")
         status = int(row["status_code"] or 0)
+        provider_id, native_format = resolve_usage_provider(
+            endpoints, provider_ids, endpoint, row["provider"]
+        )
         price = lookup.resolve(
             str(row["model"] or ""),
             endpoint_id=endpoint,
-            provider_id=str(row["provider"] or "") or None,
-            native_format=None,
+            provider_id=provider_id,
+            native_format=native_format,
         )
         price_missing = price is None
         missing_endpoint_calls = calls if (endpoint == "" and status >= 400) else 0

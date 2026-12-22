@@ -621,6 +621,7 @@ async def usage_spend(
             filters=main.bindings_module.scope_filters(scope),
             limit=10 if limit in (None, "") else limit,
             offset_minutes=main._usage_offset_minutes(),
+            registry_db=main.REGISTRY_DB,
         )
     except main.UsageSummaryError as exc:
         return main._usage_summary_error(exc)
@@ -659,6 +660,7 @@ async def usage_unpriced(
             filters=main.bindings_module.scope_filters(scope),
             limit=20 if limit in (None, "") else limit,
             offset_minutes=main._usage_offset_minutes(),
+            registry_db=main.REGISTRY_DB,
         )
     except main.UsageSummaryError as exc:
         return main._usage_summary_error(exc)
@@ -1512,7 +1514,8 @@ async def agent_detail(request: Request, agent_id: str) -> JSONResponse:
     from server.system import catalog_governance as catalog_governance
 
     usage = catalog_governance._scope_usage(
-        main.USAGE_DB, main.ADMIN_DB, "agent", agent_id, "month"
+        main.USAGE_DB, main.ADMIN_DB, "agent", agent_id, "month",
+        registry_db=main.REGISTRY_DB,
     )
     return JSONResponse(
         {

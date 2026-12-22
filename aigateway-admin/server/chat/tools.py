@@ -1334,6 +1334,7 @@ def tool_usage_unpriced(args: dict) -> dict:
             reason=args.get("reason"),
             limit=args.get("limit") or 20,
             offset_minutes=main._usage_offset_minutes(),
+            registry_db=main.REGISTRY_DB,
             **kwargs,
         )
     except usage_summary_q.UsageSummaryError as exc:

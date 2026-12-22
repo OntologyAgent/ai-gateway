@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from pathlib import Path
 from typing import Any
 
 from server.core.db import connect_admin as _connect_admin
@@ -88,6 +89,60 @@ def _start_unix(row: dict[str, Any], has_effective: bool) -> int:
     if start_text is None:
         return 0
     return unix_from_normalized_utc(start_text) or 0
+
+
+def load_registry_usage_context(registry_db: str | None) -> tuple[dict[str, dict[str, str]], set[str]]:
+    """加载登记库接入点元数据：endpoint_id -> provider_id / native_format，以及已知 providers.id。"""
+    endpoints: dict[str, dict[str, str]] = {}
+    provider_ids: set[str] = set()
+    if not registry_db or not Path(registry_db).exists():
+        return endpoints, provider_ids
+    try:
+        conn = sqlite3.connect(f"file:{registry_db}?mode=ro", uri=True, timeout=5)
+        try:
+            if {"id"}.issubset(_table_columns(conn, "providers")):
+                provider_ids = {str(row[0]) for row in conn.execute("SELECT id FROM providers").fetchall() if row[0] is not None}
+            ep_cols = _table_columns(conn, "endpoints")
+            if {"id"}.issubset(ep_cols):
+                provider_expr = "provider_id" if "provider_id" in ep_cols else "''"
+                format_expr = "native_format" if "native_format" in ep_cols else "''"
+                rows = conn.execute(
+                    f"SELECT id, {provider_expr}, {format_expr} FROM endpoints"
+                ).fetchall()
+                for row in rows:
+                    endpoints[str(row[0])] = {
+                        "provider_id": str(row[1] or ""),
+                        "native_format": str(row[2] or ""),
+                    }
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return {}, set()
+    return endpoints, provider_ids
+
+
+def resolve_usage_provider(
+    endpoints: dict[str, dict[str, str]],
+    provider_ids: set[str],
+    endpoint_id: str | None,
+    provider_raw: Any,
+) -> tuple[str | None, str | None]:
+    """把用量事件里保留的上游主机名归回登记库 provider_id / 协议面。
+
+    网关用量事件的 provider 是实际上游主机名；价格表的 provider_id 是登记库服务商 ID。
+    有 endpoint_id 时优先用接入点映射；否则仅当原值本身就是已知 provider_id 才沿用，
+    上游主机名按服务商未知处理，让统一判价走模型兜底。
+    """
+    meta = endpoints.get(str(endpoint_id or ""))
+    if meta is not None:
+        pid = str(meta.get("provider_id") or "")
+        fmt = str(meta.get("native_format") or "") or None
+        if pid:
+            return pid, fmt
+    raw = str(provider_raw or "")
+    if raw and (not provider_ids or raw in provider_ids):
+        return raw, None
+    return None, None
 
 
 class PriceLookup:

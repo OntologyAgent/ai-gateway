@@ -19,7 +19,7 @@ from server.core.db import connect_admin as _connect_admin
 from server.core.db import readonly_connect as _ro
 from server.core.db import table_columns as _table_columns
 from server.core.timeutil import utc_now_iso
-from server.pricing.lookup import PriceLookup
+from server.pricing.lookup import PriceLookup, load_registry_usage_context, resolve_usage_provider
 from server.subscriptions import cost as subscription_cost
 from server.usage import summary as usage_summary
 
@@ -291,6 +291,7 @@ def _recompute_report(
 def _daily_report(
     admin_db: str | None,
     usage_db: str | None,
+    registry_db: str | None = None,
     *,
     period: str | None,
     period_start: str | None,
@@ -340,6 +341,7 @@ def _daily_report(
     from server.system.catalog_governance import estimate_cost_micros
 
     lookup = PriceLookup.load(admin_db, int(time.time()))
+    endpoints, provider_ids = load_registry_usage_context(registry_db)
     buckets: dict[str, dict[str, Any]] = {}
     model_buckets: dict[str, dict[str, Any]] = {}
     total = _empty_bucket()
@@ -349,11 +351,15 @@ def _daily_report(
         ti = int(row["ti"] or 0)
         to_ = int(row["to_"] or 0)
         cached = int(row["cached"] or 0)
+        endpoint_id = str(row["endpoint_id"] or "")
+        provider_id, native_format = resolve_usage_provider(
+            endpoints, provider_ids, endpoint_id, row["provider"]
+        )
         price = lookup.resolve(
             str(row["model"] or ""),
-            endpoint_id=str(row["endpoint_id"] or ""),
-            provider_id=str(row["provider"] or "") or None,
-            native_format=None,
+            endpoint_id=endpoint_id,
+            provider_id=provider_id,
+            native_format=native_format,
         )
         if price is None:
             currency, amount, unpriced_calls, unpriced_tokens = "", 0, calls, ti + to_
@@ -465,7 +471,7 @@ def cost_report(
         start_day, end_day = period_s + "-01", f"{period_s}-{last_day:02d}"
         period_start, period_end = subscription_cost.period_bounds_utc(period_s, offset)
         return _daily_report(
-            admin_db, usage_db,
+            admin_db, usage_db, registry_db,
             period=period_s, period_start=period_start, period_end=period_end,
             from_day=start_day, to_day=end_day, window_days=last_day,
             group_by=dim, applied=applied, limit=lim, offset_minutes=offset,
@@ -476,7 +482,7 @@ def cost_report(
         from_day=from_day, to_day=to_day, offset_minutes=offset,
     )
     return _daily_report(
-        admin_db, usage_db,
+        admin_db, usage_db, registry_db,
         period=None, period_start=None, period_end=None,
         from_day=start, to_day=end, window_days=days,
         group_by=dim, applied=applied, limit=lim, offset_minutes=offset,

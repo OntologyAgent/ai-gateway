@@ -1,0 +1,905 @@
+{
+  "template_version": "2026-12-17.2",
+  "entries": [
+    {
+      "template_id": "glm-coding-lite",
+      "preset_id": "zhipu-coding",
+      "provider_name": "智谱 Coding Plan",
+      "product_line": "glm_coding",
+      "plan_id": "glm-coding-lite",
+      "tier": "Lite",
+      "name": "GLM Coding Plan Lite",
+      "models": [
+        "glm-5.4",
+        "glm-5.3-flash"
+      ],
+      "currency": "CNY",
+      "terms": [
+        {
+          "term": "month",
+          "label": "连续包月",
+          "price_micros": 94400000,
+          "original_price_micros": 118000000
+        },
+        {
+          "term": "quarter",
+          "label": "连续包季",
+          "discount_label": "8折",
+          "price_micros": 225600000
+        },
+        {
+          "term": "year",
+          "label": "连续包年",
+          "discount_label": "7折",
+          "price_micros": 733000000
+        }
+      ],
+      "price_json": {
+        "cycle": "month",
+        "price_micros": 94400000,
+        "term_prices": {
+          "quarter": 225600000,
+          "year": 733000000
+        }
+      },
+      "quotas_json": {
+        "pools": [
+          {
+            "id": "5h",
+            "credits": 2000,
+            "window": "5h",
+            "reset": "rolling",
+            "shared": true
+          },
+          {
+            "id": "week",
+            "credits": 10000,
+            "window": "week",
+            "reset": "first_use",
+            "shared": true
+          }
+        ]
+      },
+      "credit_charge_json": {
+        "mode": "coefficient",
+        "coefficient": "1"
+      },
+      "rate_limits_json": {
+        "allowed_models": [
+          "glm-5.4",
+          "glm-5.3-flash"
+        ],
+        "seats": 1
+      },
+      "overage_json": {
+        "mode": "wait",
+        "wait_for": "5h"
+      },
+      "eligibility_json": {
+        "key_isolation": "shared"
+      },
+      "note": "GLM Coding Plan Lite（连续包月 ¥94.4，原价 ¥118；连续包季 8 折、连续包年 7 折）",
+      "unmodeled_terms": [
+        "订阅固定费按月结算后按消耗权重分摊，不按 API token 单价计算成本",
+        "官方积分抵扣系数随模型变化，当前模板以等权 token 系数 1 作为分摊权重，可在套餐版本中细化",
+        "团队档位需按官方实际报价核对后再入库"
+      ],
+      "source": {
+        "label": "智谱 GLM Coding Plan 官方页面与价格表设计调研",
+        "url": "https://www.bigmodel.cn/glm-coding",
+        "captured_at": "2026-12-15"
+      }
+    },
+    {
+      "template_id": "glm-coding-pro",
+      "preset_id": "zhipu-coding",
+      "provider_name": "智谱 Coding Plan",
+      "product_line": "glm_coding",
+      "plan_id": "glm-coding-pro",
+      "tier": "Pro",
+      "name": "GLM Coding Plan Pro",
+      "models": [
+        "glm-5.4",
+        "glm-5.3-flash"
+      ],
+      "currency": "CNY",
+      "terms": [
+        {
+          "term": "month",
+          "label": "连续包月",
+          "price_micros": 430400000,
+          "original_price_micros": 538000000
+        },
+        {
+          "term": "quarter",
+          "label": "连续包季",
+          "discount_label": "8折",
+          "price_micros": 1032960000
+        },
+        {
+          "term": "year",
+          "label": "连续包年",
+          "discount_label": "7折",
+          "price_micros": 3615360000
+        }
+      ],
+      "price_json": {
+        "cycle": "month",
+        "price_micros": 430400000,
+        "term_prices": {
+          "quarter": 1032960000,
+          "year": 3615360000
+        }
+      },
+      "quotas_json": {
+        "pools": [
+          {
+            "id": "5h",
+            "credits": 12000,
+            "window": "5h",
+            "reset": "rolling",
+            "shared": true
+          },
+          {
+            "id": "week",
+            "credits": 60000,
+            "window": "week",
+            "reset": "first_use",
+            "shared": true
+          }
+        ]
+      },
+      "credit_charge_json": {
+        "mode": "coefficient",
+        "coefficient": "1"
+      },
+      "rate_limits_json": {
+        "allowed_models": [
+          "glm-5.4",
+          "glm-5.3-flash"
+        ],
+        "seats": 1
+      },
+      "overage_json": {
+        "mode": "wait",
+        "wait_for": "5h"
+      },
+      "eligibility_json": {
+        "key_isolation": "shared"
+      },
+      "note": "GLM Coding Plan Pro（连续包月 ¥430.4，原价 ¥538；连续包季 8 折、连续包年 7 折）",
+      "unmodeled_terms": [
+        "订阅固定费按月结算后按消耗权重分摊，不按 API token 单价计算成本",
+        "官方积分抵扣系数随模型变化，当前模板以等权 token 系数 1 作为分摊权重，可在套餐版本中细化",
+        "团队档位需按官方实际报价核对后再入库"
+      ],
+      "source": {
+        "label": "智谱 GLM Coding Plan 官方页面与价格表设计调研",
+        "url": "https://www.bigmodel.cn/glm-coding",
+        "captured_at": "2026-12-15"
+      }
+    },
+    {
+      "template_id": "glm-coding-max",
+      "preset_id": "zhipu-coding",
+      "provider_name": "智谱 Coding Plan",
+      "product_line": "glm_coding",
+      "plan_id": "glm-coding-max",
+      "tier": "Max",
+      "name": "GLM Coding Plan Max",
+      "models": [
+        "glm-5.4",
+        "glm-5.3-flash"
+      ],
+      "currency": "CNY",
+      "terms": [
+        {
+          "term": "month",
+          "label": "连续包月",
+          "price_micros": 862400000,
+          "original_price_micros": 1078000000
+        },
+        {
+          "term": "quarter",
+          "label": "连续包季",
+          "discount_label": "8折",
+          "price_micros": 2069760000
+        },
+        {
+          "term": "year",
+          "label": "连续包年",
+          "discount_label": "7折",
+          "price_micros": 7244160000
+        }
+      ],
+      "price_json": {
+        "cycle": "month",
+        "price_micros": 862400000,
+        "term_prices": {
+          "quarter": 2069760000,
+          "year": 7244160000
+        }
+      },
+      "quotas_json": {
+        "pools": [
+          {
+            "id": "5h",
+            "credits": 28000,
+            "window": "5h",
+            "reset": "rolling",
+            "shared": true
+          },
+          {
+            "id": "week",
+            "credits": 140000,
+            "window": "week",
+            "reset": "first_use",
+            "shared": true
+          }
+        ]
+      },
+      "credit_charge_json": {
+        "mode": "coefficient",
+        "coefficient": "1"
+      },
+      "rate_limits_json": {
+        "allowed_models": [
+          "glm-5.4",
+          "glm-5.3-flash"
+        ],
+        "seats": 1
+      },
+      "overage_json": {
+        "mode": "wait",
+        "wait_for": "5h"
+      },
+      "eligibility_json": {
+        "key_isolation": "shared"
+      },
+      "note": "GLM Coding Plan Max（连续包月 ¥862.4，原价 ¥1078；连续包季 8 折、连续包年 7 折）",
+      "unmodeled_terms": [
+        "订阅固定费按月结算后按消耗权重分摊，不按 API token 单价计算成本",
+        "官方积分抵扣系数随模型变化，当前模板以等权 token 系数 1 作为分摊权重，可在套餐版本中细化",
+        "团队档位需按官方实际报价核对后再入库"
+      ],
+      "source": {
+        "label": "智谱 GLM Coding Plan 官方页面与价格表设计调研",
+        "url": "https://www.bigmodel.cn/glm-coding",
+        "captured_at": "2026-12-15"
+      }
+    },
+    {
+      "template_id": "kimi-code-plus",
+      "preset_id": "moonshot",
+      "provider_name": "Kimi Code（Kimi 会员）",
+      "product_line": "kimi_code",
+      "plan_id": "kimi-code-plus",
+      "tier": "Plus",
+      "name": "Kimi Code Plus",
+      "models": [
+        "kimi-k3.1-pro"
+      ],
+      "currency": "CNY",
+      "terms": [
+        {
+          "term": "month",
+          "label": "连续包月",
+          "price_micros": 99000000
+        },
+        {
+          "term": "year",
+          "label": "连续包年",
+          "price_micros": 948000000
+        }
+      ],
+      "price_json": {
+        "cycle": "month",
+        "price_micros": 99000000,
+        "term_prices": {
+          "year": 948000000
+        }
+      },
+      "quotas_json": {
+        "pools": [
+          {
+            "id": "monthly",
+            "credits": 20000,
+            "window": "month",
+            "reset": "billing_cycle",
+            "shared": true
+          }
+        ]
+      },
+      "credit_charge_json": {
+        "mode": "coefficient",
+        "coefficient": "1",
+        "unconfirmed": true
+      },
+      "rate_limits_json": {
+        "allowed_models": [
+          "kimi-k3.1-pro"
+        ]
+      },
+      "overage_json": {
+        "mode": "credit_pack",
+        "credit_packs_allowed": true
+      },
+      "eligibility_json": {
+        "key_isolation": "shared"
+      },
+      "note": "Kimi Code Plus（中国区会员：连续包月 ¥99，连续包年 ¥948；Plus 及以上含 Kimi Code）",
+      "unmodeled_terms": [
+        "订阅固定费按月结算后按消耗权重分摊，不按 API token 单价计算成本",
+        "Kimi 官方未公开统一积分换算系数，当前以等权 token 系数 1 作为分摊权重并标记待人工确认",
+        "当前为月付/年付两档，官方无连续包季档位"
+      ],
+      "source": {
+        "label": "Kimi 会员套餐介绍与价格详情（官方帮助页）",
+        "url": "https://www.kimi.ai/zh-hans/help/membership/membership-pricing",
+        "captured_at": "2026-12-17"
+      }
+    },
+    {
+      "template_id": "kimi-code-pro",
+      "preset_id": "moonshot",
+      "provider_name": "Kimi Code（Kimi 会员）",
+      "product_line": "kimi_code",
+      "plan_id": "kimi-code-pro",
+      "tier": "Pro",
+      "name": "Kimi Code Pro",
+      "models": [
+        "kimi-k3.1-pro"
+      ],
+      "currency": "CNY",
+      "terms": [
+        {
+          "term": "month",
+          "label": "连续包月",
+          "price_micros": 199000000
+        },
+        {
+          "term": "year",
+          "label": "连续包年",
+          "price_micros": 1908000000
+        }
+      ],
+      "price_json": {
+        "cycle": "month",
+        "price_micros": 199000000,
+        "term_prices": {
+          "year": 1908000000
+        }
+      },
+      "quotas_json": {
+        "pools": [
+          {
+            "id": "monthly",
+            "credits": 40000,
+            "window": "month",
+            "reset": "billing_cycle",
+            "shared": true
+          }
+        ]
+      },
+      "credit_charge_json": {
+        "mode": "coefficient",
+        "coefficient": "1",
+        "unconfirmed": true
+      },
+      "rate_limits_json": {
+        "allowed_models": [
+          "kimi-k3.1-pro"
+        ]
+      },
+      "overage_json": {
+        "mode": "credit_pack",
+        "credit_packs_allowed": true
+      },
+      "eligibility_json": {
+        "key_isolation": "shared"
+      },
+      "note": "Kimi Code Pro（中国区会员：连续包月 ¥199，连续包年 ¥1908；Plus 及以上含 Kimi Code）",
+      "unmodeled_terms": [
+        "订阅固定费按月结算后按消耗权重分摊，不按 API token 单价计算成本",
+        "Kimi 官方未公开统一积分换算系数，当前以等权 token 系数 1 作为分摊权重并标记待人工确认",
+        "当前为月付/年付两档，官方无连续包季档位"
+      ],
+      "source": {
+        "label": "Kimi 会员套餐介绍与价格详情（官方帮助页）",
+        "url": "https://www.kimi.ai/zh-hans/help/membership/membership-pricing",
+        "captured_at": "2026-12-17"
+      }
+    },
+    {
+      "template_id": "kimi-code-max",
+      "preset_id": "moonshot",
+      "provider_name": "Kimi Code（Kimi 会员）",
+      "product_line": "kimi_code",
+      "plan_id": "kimi-code-max",
+      "tier": "Max",
+      "name": "Kimi Code Max",
+      "models": [
+        "kimi-k3.1-pro"
+      ],
+      "currency": "CNY",
+      "terms": [
+        {
+          "term": "month",
+          "label": "连续包月",
+          "price_micros": 699000000
+        },
+        {
+          "term": "year",
+          "label": "连续包年",
+          "price_micros": 6708000000
+        }
+      ],
+      "price_json": {
+        "cycle": "month",
+        "price_micros": 699000000,
+        "term_prices": {
+          "year": 6708000000
+        }
+      },
+      "quotas_json": {
+        "pools": [
+          {
+            "id": "monthly",
+            "credits": 80000,
+            "window": "month",
+            "reset": "billing_cycle",
+            "shared": true
+          }
+        ]
+      },
+      "credit_charge_json": {
+        "mode": "coefficient",
+        "coefficient": "1",
+        "unconfirmed": true
+      },
+      "rate_limits_json": {
+        "allowed_models": [
+          "kimi-k3.1-pro"
+        ]
+      },
+      "overage_json": {
+        "mode": "credit_pack",
+        "credit_packs_allowed": true
+      },
+      "eligibility_json": {
+        "key_isolation": "shared"
+      },
+      "note": "Kimi Code Max（中国区会员：连续包月 ¥699，连续包年 ¥6708；Plus 及以上含 Kimi Code）",
+      "unmodeled_terms": [
+        "订阅固定费按月结算后按消耗权重分摊，不按 API token 单价计算成本",
+        "Kimi 官方未公开统一积分换算系数，当前以等权 token 系数 1 作为分摊权重并标记待人工确认",
+        "当前为月付/年付两档，官方无连续包季档位"
+      ],
+      "source": {
+        "label": "Kimi 会员套餐介绍与价格详情（官方帮助页）",
+        "url": "https://www.kimi.ai/zh-hans/help/membership/membership-pricing",
+        "captured_at": "2026-12-17"
+      }
+    },
+    {
+      "template_id": "kimi-code-ultra",
+      "preset_id": "moonshot",
+      "provider_name": "Kimi Code（Kimi 会员）",
+      "product_line": "kimi_code",
+      "plan_id": "kimi-code-ultra",
+      "tier": "Ultra",
+      "name": "Kimi Code Ultra",
+      "models": [
+        "kimi-k3.1-pro"
+      ],
+      "currency": "CNY",
+      "terms": [
+        {
+          "term": "month",
+          "label": "连续包月",
+          "price_micros": 1399000000
+        },
+        {
+          "term": "year",
+          "label": "连续包年",
+          "price_micros": 13428000000
+        }
+      ],
+      "price_json": {
+        "cycle": "month",
+        "price_micros": 1399000000,
+        "term_prices": {
+          "year": 13428000000
+        }
+      },
+      "quotas_json": {
+        "pools": [
+          {
+            "id": "monthly",
+            "credits": 160000,
+            "window": "month",
+            "reset": "billing_cycle",
+            "shared": true
+          }
+        ]
+      },
+      "credit_charge_json": {
+        "mode": "coefficient",
+        "coefficient": "1",
+        "unconfirmed": true
+      },
+      "rate_limits_json": {
+        "allowed_models": [
+          "kimi-k3.1-pro"
+        ]
+      },
+      "overage_json": {
+        "mode": "credit_pack",
+        "credit_packs_allowed": true
+      },
+      "eligibility_json": {
+        "key_isolation": "shared"
+      },
+      "note": "Kimi Code Ultra（中国区会员：连续包月 ¥1399，连续包年 ¥13428；Plus 及以上含 Kimi Code）",
+      "unmodeled_terms": [
+        "订阅固定费按月结算后按消耗权重分摊，不按 API token 单价计算成本",
+        "Kimi 官方未公开统一积分换算系数，当前以等权 token 系数 1 作为分摊权重并标记待人工确认",
+        "当前为月付/年付两档，官方无连续包季档位"
+      ],
+      "source": {
+        "label": "Kimi 会员套餐介绍与价格详情（官方帮助页）",
+        "url": "https://www.kimi.ai/zh-hans/help/membership/membership-pricing",
+        "captured_at": "2026-12-17"
+      }
+    },
+    {
+      "template_id": "minimax-m-plan-go",
+      "preset_id": "minimax",
+      "provider_name": "MiniMax M Plan",
+      "product_line": "minimax_m_plan",
+      "plan_id": "minimax-m-plan-go",
+      "tier": "Go",
+      "name": "MiniMax M Plan Go",
+      "models": [
+        "MiniMax-M4",
+        "MiniMax-M3.1-Flash"
+      ],
+      "currency": "USD",
+      "terms": [
+        {
+          "term": "month",
+          "label": "连续包月",
+          "price_micros": 22000000
+        },
+        {
+          "term": "year",
+          "label": "连续包年",
+          "discount_label": "送2个月",
+          "price_micros": 220000000
+        }
+      ],
+      "price_json": {
+        "cycle": "month",
+        "price_micros": 22000000,
+        "term_prices": {
+          "year": 220000000
+        }
+      },
+      "quotas_json": {
+        "pools": [
+          {
+            "id": "5h",
+            "credits": 1666,
+            "window": "5h",
+            "reset": "rolling"
+          },
+          {
+            "id": "week",
+            "credits": 5000,
+            "window": "week",
+            "reset": "first_use",
+            "carry_over": false,
+            "shared": true
+          }
+        ],
+        "model_groups": [
+          {
+            "id": "m-plan",
+            "models": [
+              "MiniMax-M4",
+              "MiniMax-M3.1-Flash"
+            ],
+            "pools": [
+              "5h",
+              "week"
+            ]
+          }
+        ]
+      },
+      "credit_charge_json": {
+        "mode": "api_price"
+      },
+      "rate_limits_json": {
+        "allowed_models": [
+          "MiniMax-M4",
+          "MiniMax-M3.1-Flash"
+        ]
+      },
+      "overage_json": {
+        "mode": "wait",
+        "wait_for": "week"
+      },
+      "eligibility_json": {
+        "key_isolation": "isolated"
+      },
+      "note": "MiniMax M Plan Go（连续包月 USD 22，连续包年 USD 220，年付买 10 送 2）",
+      "unmodeled_terms": [
+        "订阅固定费按月结算后按消耗权重分摊，不按 API token 单价计算成本",
+        "M Plan 用量以积分/额度计量，积分系数按 API 价折算；当前分摊权重回退 token 当量并标记 weight_basis=tokens",
+        "官方无连续包季档位；Scale 无 5 小时窗口仅周额度"
+      ],
+      "source": {
+        "label": "MiniMax M Plan 官方页面与公开定价整理",
+        "url": "https://platform.minimax.io/docs/pricing/overview",
+        "captured_at": "2026-12-17"
+      }
+    },
+    {
+      "template_id": "minimax-m-plan-explore",
+      "preset_id": "minimax",
+      "provider_name": "MiniMax M Plan",
+      "product_line": "minimax_m_plan",
+      "plan_id": "minimax-m-plan-explore",
+      "tier": "Explore",
+      "name": "MiniMax M Plan Explore",
+      "models": [
+        "MiniMax-M4",
+        "MiniMax-M3.1-Flash"
+      ],
+      "currency": "USD",
+      "terms": [
+        {
+          "term": "month",
+          "label": "连续包月",
+          "price_micros": 55000000
+        },
+        {
+          "term": "year",
+          "label": "连续包年",
+          "discount_label": "送2个月",
+          "price_micros": 550000000
+        }
+      ],
+      "price_json": {
+        "cycle": "month",
+        "price_micros": 55000000,
+        "term_prices": {
+          "year": 550000000
+        }
+      },
+      "quotas_json": {
+        "pools": [
+          {
+            "id": "5h",
+            "credits": 5000,
+            "window": "5h",
+            "reset": "rolling"
+          },
+          {
+            "id": "week",
+            "credits": 15000,
+            "window": "week",
+            "reset": "first_use",
+            "carry_over": false,
+            "shared": true
+          }
+        ],
+        "model_groups": [
+          {
+            "id": "m-plan",
+            "models": [
+              "MiniMax-M4",
+              "MiniMax-M3.1-Flash"
+            ],
+            "pools": [
+              "5h",
+              "week"
+            ]
+          }
+        ]
+      },
+      "credit_charge_json": {
+        "mode": "api_price"
+      },
+      "rate_limits_json": {
+        "allowed_models": [
+          "MiniMax-M4",
+          "MiniMax-M3.1-Flash"
+        ]
+      },
+      "overage_json": {
+        "mode": "wait",
+        "wait_for": "week"
+      },
+      "eligibility_json": {
+        "key_isolation": "isolated"
+      },
+      "note": "MiniMax M Plan Explore（连续包月 USD 55，连续包年 USD 550，年付买 10 送 2）",
+      "unmodeled_terms": [
+        "订阅固定费按月结算后按消耗权重分摊，不按 API token 单价计算成本",
+        "M Plan 用量以积分/额度计量，积分系数按 API 价折算；当前分摊权重回退 token 当量并标记 weight_basis=tokens",
+        "官方无连续包季档位；Scale 无 5 小时窗口仅周额度"
+      ],
+      "source": {
+        "label": "MiniMax M Plan 官方页面与公开定价整理",
+        "url": "https://platform.minimax.io/docs/pricing/overview",
+        "captured_at": "2026-12-17"
+      }
+    },
+    {
+      "template_id": "minimax-m-plan-build",
+      "preset_id": "minimax",
+      "provider_name": "MiniMax M Plan",
+      "product_line": "minimax_m_plan",
+      "plan_id": "minimax-m-plan-build",
+      "tier": "Build",
+      "name": "MiniMax M Plan Build",
+      "models": [
+        "MiniMax-M4",
+        "MiniMax-M3.1-Flash"
+      ],
+      "currency": "USD",
+      "terms": [
+        {
+          "term": "month",
+          "label": "连续包月",
+          "price_micros": 132000000
+        },
+        {
+          "term": "year",
+          "label": "连续包年",
+          "discount_label": "送2个月",
+          "price_micros": 1320000000
+        }
+      ],
+      "price_json": {
+        "cycle": "month",
+        "price_micros": 132000000,
+        "term_prices": {
+          "year": 1320000000
+        }
+      },
+      "quotas_json": {
+        "pools": [
+          {
+            "id": "5h",
+            "credits": 13333,
+            "window": "5h",
+            "reset": "rolling"
+          },
+          {
+            "id": "week",
+            "credits": 40000,
+            "window": "week",
+            "reset": "first_use",
+            "carry_over": false,
+            "shared": true
+          }
+        ],
+        "model_groups": [
+          {
+            "id": "m-plan",
+            "models": [
+              "MiniMax-M4",
+              "MiniMax-M3.1-Flash"
+            ],
+            "pools": [
+              "5h",
+              "week"
+            ]
+          }
+        ]
+      },
+      "credit_charge_json": {
+        "mode": "api_price"
+      },
+      "rate_limits_json": {
+        "allowed_models": [
+          "MiniMax-M4",
+          "MiniMax-M3.1-Flash"
+        ]
+      },
+      "overage_json": {
+        "mode": "wait",
+        "wait_for": "week"
+      },
+      "eligibility_json": {
+        "key_isolation": "isolated"
+      },
+      "note": "MiniMax M Plan Build（连续包月 USD 132，连续包年 USD 1320，年付买 10 送 2）",
+      "unmodeled_terms": [
+        "订阅固定费按月结算后按消耗权重分摊，不按 API token 单价计算成本",
+        "M Plan 用量以积分/额度计量，积分系数按 API 价折算；当前分摊权重回退 token 当量并标记 weight_basis=tokens",
+        "官方无连续包季档位；Scale 无 5 小时窗口仅周额度"
+      ],
+      "source": {
+        "label": "MiniMax M Plan 官方页面与公开定价整理",
+        "url": "https://platform.minimax.io/docs/pricing/overview",
+        "captured_at": "2026-12-17"
+      }
+    },
+    {
+      "template_id": "minimax-m-plan-scale",
+      "preset_id": "minimax",
+      "provider_name": "MiniMax M Plan",
+      "product_line": "minimax_m_plan",
+      "plan_id": "minimax-m-plan-scale",
+      "tier": "Scale",
+      "name": "MiniMax M Plan Scale",
+      "models": [
+        "MiniMax-M4",
+        "MiniMax-M3.1-Flash"
+      ],
+      "currency": "USD",
+      "terms": [
+        {
+          "term": "month",
+          "label": "连续包月",
+          "price_micros": 200000000
+        },
+        {
+          "term": "year",
+          "label": "连续包年",
+          "discount_label": "送2个月",
+          "price_micros": 2000000000
+        }
+      ],
+      "price_json": {
+        "cycle": "month",
+        "price_micros": 200000000,
+        "term_prices": {
+          "year": 2000000000
+        }
+      },
+      "quotas_json": {
+        "pools": [
+          {
+            "id": "week",
+            "credits": 100000,
+            "window": "week",
+            "reset": "first_use",
+            "carry_over": false,
+            "shared": true
+          }
+        ]
+      },
+      "credit_charge_json": {
+        "mode": "api_price"
+      },
+      "rate_limits_json": {
+        "allowed_models": [
+          "MiniMax-M4",
+          "MiniMax-M3.1-Flash"
+        ]
+      },
+      "overage_json": {
+        "mode": "wait",
+        "wait_for": "week"
+      },
+      "eligibility_json": {
+        "key_isolation": "isolated"
+      },
+      "note": "MiniMax M Plan Scale（连续包月 USD 200，连续包年 USD 2000，年付买 10 送 2）",
+      "unmodeled_terms": [
+        "订阅固定费按月结算后按消耗权重分摊，不按 API token 单价计算成本",
+        "M Plan 用量以积分/额度计量，积分系数按 API 价折算；当前分摊权重回退 token 当量并标记 weight_basis=tokens",
+        "官方无连续包季档位；Scale 无 5 小时窗口仅周额度"
+      ],
+      "source": {
+        "label": "MiniMax M Plan 官方页面与公开定价整理",
+        "url": "https://platform.minimax.io/docs/pricing/overview",
+        "captured_at": "2026-12-17"
+      }
+    }
+  ]
+}

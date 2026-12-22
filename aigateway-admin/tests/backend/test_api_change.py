@@ -236,3 +236,18 @@ class ChangeRoutesTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(applied.status_code, 200, applied.text)
             apply_price.assert_called_once()
+        with mock.patch.object(main.subscription_service, "has_subscription_ops", return_value=True), \
+             mock.patch.object(main.subscription_service, "is_subscription_only_ops", return_value=True), \
+             mock.patch.object(main.subscription_service, "plan_change", return_value=(0, {"ok": True, "changes": []}, None)), \
+             mock.patch.object(main.subscription_service, "apply_change", return_value=(0, {"ok": True, "reload_required": False}, None)) as apply_sub:
+            plan = await self.client.post("/api/change/plan", json={"ops": [{"op": "subscription_cost.record"}]})
+            self.assertEqual(plan.status_code, 200, plan.text)
+            token = plan.json()["change_token"]
+            proof = self.store.issue_reauth_token(
+                self.root_id, self.ctx["session_id"], main.REAUTH_SCOPE, main._change_context(token), main.REAUTH_TTL_SECONDS
+            )
+            applied = await self.client.post(
+                "/api/change/apply", json={"change_token": token}, headers={"X-Reauth-Token": proof["token"]}
+            )
+            self.assertEqual(applied.status_code, 200, applied.text)
+            apply_sub.assert_called_once()

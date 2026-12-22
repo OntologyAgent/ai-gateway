@@ -245,7 +245,7 @@ class TrackingProposalTestBase(unittest.IsolatedAsyncioTestCase):
         response = await self.request(
             "POST",
             "/api/change/plan",
-            {"ops": [price_op(op="model_alias.upsert")], "reason": "错配", "proposal_id": self.price_pid},
+            {"ops": [price_op(op="price_rule.publish")], "reason": "错配", "proposal_id": self.price_pid},
         )
         self.assertEqual(response.status_code, 422, response.text)
         self.assertEqual(response.json()["error"], "tracking_proposal_mismatch")

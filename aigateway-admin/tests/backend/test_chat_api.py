@@ -175,7 +175,7 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
         cases = [
             ("list_organizations", {}), ("list_dictionary", {}),
             ("list_providers", {}), ("list_endpoints", {}), ("list_keys", {}),
-            ("list_prices", {}), ("list_model_aliases", {}), ("list_changes", {}),
+            ("list_prices", {}), ("list_price_rules", {}), ("list_changes", {}),
             ("list_accounts", {}), ("list_permission_matrix", {}),
             ("usage_summary", {"window_days": 1}), ("usage_events", {"limit": 5}),
             ("usage_timezone_status", {}), ("usage_health", {}), ("list_model_groups", {}),

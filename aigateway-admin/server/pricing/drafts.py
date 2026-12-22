@@ -1,6 +1,10 @@
-"""官方计价草案解析（只读）：按模板键、模型、协议面与币种匹配官方基础价模板。
+"""官方计价草案解析（V1.2 WP5C-2）：只读接口的解析服务。
 
-- 只读：不写价格表、审计或跟踪表；
+按接入方模板键、模型、协议面与币种匹配官方计价模板，再结合管理库现有价格表与规则集
+推导「新建」或「发布新版本」的目标编号、版本号与生效期提示。
+
+边界：
+- 只读：不写价格表、规则表、审计或跟踪表，不调用网关写接口；
 - 草案不是可直接提交的变更文档，落库仍走既有价格类变更计划与二次认证；
 - 模板缺失/损坏失败关闭（503 pricing_drafts_not_ready）；
   管理库未升级 v5 或缺表失败关闭（503 pricing_not_ready）；
@@ -9,13 +13,15 @@
 
 from __future__ import annotations
 
+import copy
 import re
 import sqlite3
+import unicodedata
 from pathlib import Path
 from typing import Any
 
-from server.pricing import draft_proposals as proposal_service
 from server.pricing import service as pricing
+from server.pricing import draft_proposals as proposal_service
 from server.pricing import templates as templates_service
 from server.tracking import store as tracking_store
 
@@ -42,7 +48,7 @@ class PricingDraftError(Exception):
 
 
 def _has_control(value: str) -> bool:
-    return any(ord(ch) < 32 for ch in value)
+    return any(unicodedata.category(ch) == "Cc" for ch in value)
 
 
 def _invalid(field: str, detail: str) -> PricingDraftError:
@@ -128,7 +134,12 @@ def _provider_type(registry_db: str | None, provider_id: str) -> str | None:
 
 
 def _resolve_preset_id(registry_db: str | None, provider_id: str, explicit: str | None) -> str:
-    """解析用于匹配模板的接入方模板键。"""
+    """解析用于匹配模板的接入方模板键。
+
+    顺序：显式 preset_id（custom 视为未指定）→ 登记库 providers.type（非 custom）→ provider_id 兜底。
+    provider_id 兜底让没有网关模板键的接入方（如目前网关模板目录尚无的 minimax，
+    或 type=custom/缺列的库）仍可用同名的官方模板。
+    """
     if explicit and explicit not in CUSTOM_PRESET_KEYS:
         return explicit
     provider_type = _provider_type(registry_db, provider_id)
@@ -161,18 +172,23 @@ def _scope_matches(row: dict[str, Any], provider_id: str, model: str, native_for
     )
 
 
-def _find_price_target(
+def _find_target(
     latest_rows: dict[str, dict[str, Any]],
     *,
     provider_id: str,
     model: str,
     native_format: str,
     currency: str,
+    base_price_id: Any = ...,
 ) -> dict[str, Any] | None:
     candidates = [
         row
         for row in latest_rows.values()
         if _scope_matches(row, provider_id, model, native_format, currency)
+        and (
+            base_price_id is ...
+            or (row.get("base_price_id") or None) == base_price_id
+        )
     ]
     if not candidates:
         return None
@@ -211,7 +227,11 @@ def _effective_for(
     latest: dict[str, Any] | None,
     default_effective_from: str | None,
 ) -> tuple[str | None, str | None]:
-    """按模板提示与现有最新版本决定草案生效起；不合法时留空并给出原因。"""
+    """按模板提示与现有最新版本决定草案生效起；不合法时留空并给出原因。
+
+    官方价目页（按量/按请求计费的 API 价）通常不标生效时间：模板未给出 hint 时
+    按解析时刻立即生效（default_effective_from），不再要求人工手填。
+    """
     candidate = hint if hint is not None else default_effective_from
     if candidate is None:
         return None, "effective_from_missing"
@@ -229,7 +249,7 @@ def _effective_for(
 
 
 def _pending_price_proposals(admin_db: str | None, provider_id: str) -> list[dict[str, Any]]:
-    """读待处理的价格跟踪提案；跟踪表缺失或读取失败时跳过提案来源，退回内置模板。"""
+    """读待处理的价格 / 规则跟踪提案；跟踪表缺失或读取失败时跳过提案来源，退回内置模板。"""
     try:
         return tracking_store.pending_price_proposals(admin_db, provider_id)
     except tracking_store.TrackingNotReady:
@@ -253,6 +273,7 @@ def _proposal_effective(
 
 
 def _apply_effective(part: dict[str, Any] | None, effective: str | None, effective_to: str | None) -> None:
+    """同一草案的各部分生效期保持一致：带提案确认时 WP5B 要求所有 op 与提案生效期一致。"""
     if part is None:
         return
     part["suggested_effective_from"] = effective
@@ -268,14 +289,18 @@ def _build_standalone_draft(
     query: dict[str, Any],
     preset_id: str,
     latest_prices: dict[str, dict[str, Any]],
+    latest_rules: dict[str, dict[str, Any]],
     taken_price_ids: set[str],
+    taken_rule_ids: set[str],
     default_effective_from: str,
     template_version: str,
 ) -> dict[str, Any] | None:
-    """待处理提案没有命中模板条目时，按提案字段生成独立价格草案。"""
-    if proposal_service.proposal_kind(proposal) is None:
+    """待处理提案没有命中模板条目时，按提案字段生成独立草案（只含提案目标部分）。"""
+    kind = proposal_service.proposal_kind(proposal)
+    if kind is None:
         return None
-    scope = proposal_service.standalone_scope(proposal, query, list(latest_prices.values()))
+    latest_rows = list(latest_prices.values()) + list(latest_rules.values())
+    scope = proposal_service.standalone_scope(proposal, query, latest_rows)
     if scope is None:
         return None
     payload, fields = proposal_service.payload_fields(proposal)
@@ -294,7 +319,7 @@ def _build_standalone_draft(
 
     proposed_id = fields.get("id")
     proposed_id = proposed_id.strip() if isinstance(proposed_id, str) else ""
-    existing_price = _find_price_target(
+    existing_price = _find_target(
         latest_prices,
         provider_id=provider_id,
         model=model,
@@ -306,40 +331,121 @@ def _build_standalone_draft(
         if str(candidate.get("provider_id") or "") == provider_id and str(candidate.get("model") or "") == model:
             existing_price = candidate
 
-    price_fields: dict[str, Any] = {
-        "id": "",
-        "provider_id": provider_id,
-        "model": model,
-        "native_format": native_format,
-        "currency": currency,
-        "input_price_micros": None,
-        "output_price_micros": None,
-        "cache_read_price_micros": None,
-        "cache_write_price_micros": None,
-        "note": None,
-    }
-    if existing_price is not None:
-        for key in proposal_service.PRICE_RATE_KEYS:
-            price_fields[key] = existing_price.get(key)
-        price_fields["note"] = existing_price.get("note")
-        price_entry_id = str(existing_price["id"])
-        price_mode = "next_version"
-        price_latest_version: int | None = int(existing_price.get("version") or 0)
+    base_price_draft: dict[str, Any] | None = None
+    rule_draft: dict[str, Any] | None = None
+
+    if kind == "price":
+        price_fields: dict[str, Any] = {
+            "id": "",
+            "provider_id": provider_id,
+            "model": model,
+            "native_format": native_format,
+            "currency": currency,
+            "input_price_micros": None,
+            "output_price_micros": None,
+            "cache_read_price_micros": None,
+            "cache_write_price_micros": None,
+            "note": None,
+        }
+        if existing_price is not None:
+            for key in proposal_service.PRICE_RATE_KEYS:
+                price_fields[key] = existing_price.get(key)
+            price_fields["note"] = existing_price.get("note")
+            price_entry_id = str(existing_price["id"])
+            price_mode = "next_version"
+            price_latest_version: int | None = int(existing_price.get("version") or 0)
+        else:
+            base_id = proposed_id if proposed_id and _ID_RE.match(proposed_id) else _derive_price_id(provider_id, model, native_format)
+            price_entry_id = _unique_id(base_id, taken_price_ids)
+            taken_price_ids.add(price_entry_id)
+            price_mode = "new"
+            price_latest_version = None
+        price_fields["id"] = price_entry_id
+        price_fields = proposal_service.apply_price_fields(
+            price_fields, fields, add_reason, conflict_reason=None
+        )
+        effective, effective_to = _proposal_effective(
+            proposal, existing_price, default_effective_from, add_reason
+        )
+        price_fields["effective_from"] = effective
+        price_fields["effective_to"] = effective_to
+        base_price_draft = {
+            "mode": price_mode,
+            "entry_id": price_entry_id,
+            "latest_version": price_latest_version,
+            "suggested_effective_from": effective,
+            "fields": price_fields,
+        }
     else:
-        base_id = proposed_id if proposed_id and _ID_RE.match(proposed_id) else _derive_price_id(provider_id, model, native_format)
-        price_entry_id = _unique_id(base_id, taken_price_ids)
-        taken_price_ids.add(price_entry_id)
-        price_mode = "new"
-        price_latest_version = None
-    price_fields["id"] = price_entry_id
-    price_fields = proposal_service.apply_price_fields(
-        price_fields, fields, add_reason, conflict_reason=None
-    )
-    effective, effective_to = _proposal_effective(
-        proposal, existing_price, default_effective_from, add_reason
-    )
-    price_fields["effective_from"] = effective
-    price_fields["effective_to"] = effective_to
+        base_ref_filter: Any = fields.get("base_price_id")
+        if not isinstance(base_ref_filter, str) or not base_ref_filter.strip():
+            base_ref_filter = ...
+        existing_rule = _find_target(
+            latest_rules,
+            provider_id=provider_id,
+            model=model,
+            native_format=native_format,
+            currency=currency,
+            base_price_id=base_ref_filter,
+        )
+        if existing_rule is None and proposed_id and proposed_id in latest_rules:
+            candidate = latest_rules[proposed_id]
+            if str(candidate.get("provider_id") or "") == provider_id and str(candidate.get("model") or "") == model:
+                existing_rule = candidate
+        if existing_rule is not None:
+            rule_entry_id = str(existing_rule["id"])
+            rule_mode = "next_version"
+            rule_latest_version: int | None = int(existing_rule.get("version") or 0)
+        else:
+            base_id = proposed_id if proposed_id and _ID_RE.match(proposed_id) else (
+                _derive_price_id(provider_id, model, native_format) + "-rule"
+            )
+            rule_entry_id = _unique_id(base_id, taken_rule_ids)
+            taken_rule_ids.add(rule_entry_id)
+            rule_mode = "new"
+            rule_latest_version = None
+        existing_rule_json: dict[str, Any] | None = None
+        if existing_rule is not None:
+            raw_rule = existing_rule.get("rule_json")
+            existing_rule_json = raw_rule if isinstance(raw_rule, dict) else proposal_service.parse_rule_json(raw_rule)
+        base_price_ref = fields.get("base_price_id")
+        if not isinstance(base_price_ref, str) or not base_price_ref.strip():
+            base_price_ref = str(existing_rule.get("base_price_id") or "") if existing_rule is not None else ""
+        rule_fields: dict[str, Any] = {
+            "id": rule_entry_id,
+            "provider_id": provider_id,
+            "model": model,
+            "native_format": native_format,
+            "currency": currency,
+            "effective_from": None,
+            "effective_to": None,
+            "base_price_id": base_price_ref or None,
+            "pricing_model_type": (
+                str(existing_rule.get("pricing_model_type") or "rule_set")
+                if existing_rule is not None
+                else str(fields.get("pricing_model_type") or "rule_set")
+            ),
+            "rule_json": copy.deepcopy(existing_rule_json),
+            "note": existing_rule.get("note") if existing_rule is not None else None,
+        }
+        rule_fields = proposal_service.apply_rule_fields(
+            rule_fields, fields, add_reason, conflict_reason=None
+        )
+        if not isinstance(rule_fields.get("rule_json"), dict):
+            return None
+        effective, effective_to = _proposal_effective(
+            proposal, existing_rule, default_effective_from, add_reason
+        )
+        rule_fields["effective_from"] = effective
+        rule_fields["effective_to"] = effective_to
+        rule_draft = {
+            "mode": rule_mode,
+            "entry_id": rule_entry_id,
+            "latest_version": rule_latest_version,
+            "suggested_effective_from": effective,
+            "fields": rule_fields,
+        }
+
     source, evidence = proposal_service.source_and_evidence(proposal, template_version)
     return {
         "draft_id": str(proposal.get("id") or ""),
@@ -351,13 +457,8 @@ def _build_standalone_draft(
             "native_format": native_format,
             "currency": currency,
         },
-        "base_price": {
-            "mode": price_mode,
-            "entry_id": price_entry_id,
-            "latest_version": price_latest_version,
-            "suggested_effective_from": effective,
-            "fields": price_fields,
-        },
+        "base_price": base_price_draft,
+        "rule": rule_draft,
         "needs_review": bool(reasons),
         "review_reasons": reasons,
         "unmodeled_terms": [],
@@ -371,6 +472,7 @@ def _build_drafts(
     query: dict[str, Any],
     preset_id: str,
     prices: list[dict[str, Any]],
+    rules: list[dict[str, Any]],
     default_effective_from: str,
     proposals: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
@@ -382,11 +484,13 @@ def _build_drafts(
         currency=query["currency"],
     )
     latest_prices = _latest_by_id(prices)
+    latest_rules = _latest_by_id(rules)
     taken_price_ids = set(latest_prices)
+    taken_rule_ids = set(latest_rules)
     template_version = str(catalog.get("template_version") or "")
     provider_id = query["provider_id"]
     model = query["model"]
-    pending = [item for item in (proposals or []) if isinstance(item, dict) and proposal_service.proposal_kind(item)]
+    pending = [item for item in (proposals or []) if isinstance(item, dict)]
     used_proposal_ids: set[str] = set()
 
     drafts: list[dict[str, Any]] = []
@@ -400,7 +504,7 @@ def _build_drafts(
             if reason and reason not in reasons:
                 reasons.append(reason)
 
-        existing_price = _find_price_target(
+        existing_price = _find_target(
             latest_prices,
             provider_id=provider_id,
             model=model,
@@ -409,6 +513,8 @@ def _build_drafts(
         )
         price_entry_id: str | None = None
         price_draft: dict[str, Any] | None = None
+        rule_entry_id: str | None = None
+        existing_rule: dict[str, Any] | None = None
         if entry.get("base_price") is not None:
             if existing_price is not None:
                 price_entry_id = str(existing_price["id"])
@@ -439,6 +545,58 @@ def _build_drafts(
                     "note": entry.get("note"),
                 },
             }
+        else:
+            price_entry_id = str(existing_price["id"]) if existing_price is not None else None
+
+        rule_draft: dict[str, Any] | None = None
+        if entry.get("rule") is not None:
+            base_ref = price_entry_id
+            existing_rule = _find_target(
+                latest_rules,
+                provider_id=provider_id,
+                model=model,
+                native_format=native_format,
+                currency=currency,
+                base_price_id=base_ref,
+            )
+            if existing_rule is not None:
+                rule_entry_id = str(existing_rule["id"])
+                rule_mode = "next_version"
+                rule_latest_version: int | None = int(existing_rule.get("version") or 0)
+            else:
+                if entry.get("suggested_rule_id"):
+                    base_rule_id = entry["suggested_rule_id"]
+                elif price_entry_id:
+                    suffix = "-rule"
+                    base_rule_id = price_entry_id[: 64 - len(suffix)].rstrip("-") + suffix
+                else:
+                    base_rule_id = _derive_price_id(provider_id, model, native_format) + "-rule"
+                rule_entry_id = _unique_id(base_rule_id, taken_rule_ids)
+                taken_rule_ids.add(rule_entry_id)
+                rule_mode = "new"
+                rule_latest_version = None
+            effective, reason = _effective_for(hint, existing_rule, default_effective_from)
+            add_reason(reason)
+            rule_draft = {
+                "mode": rule_mode,
+                "entry_id": rule_entry_id,
+                "latest_version": rule_latest_version,
+                "suggested_effective_from": effective,
+                "fields": {
+                    "id": rule_entry_id,
+                    "provider_id": provider_id,
+                    "model": model,
+                    "native_format": native_format,
+                    "currency": currency,
+                    "effective_from": effective,
+                    "effective_to": None,
+                    "base_price_id": base_ref,
+                    "pricing_model_type": entry["rule"]["pricing_model_type"],
+                    "rule_json": copy.deepcopy(entry["rule"]["rule_json"]),
+                    "note": entry.get("note"),
+                },
+            }
+
         unmodeled_terms = list(entry.get("unmodeled_terms") or [])
         draft: dict[str, Any] = {
             "draft_id": entry["draft_id"],
@@ -457,19 +615,22 @@ def _build_drafts(
                 "currency": currency,
             },
             "base_price": price_draft,
+            "rule": rule_draft,
             "needs_review": bool(reasons) or bool(unmodeled_terms),
             "review_reasons": reasons,
             "unmodeled_terms": unmodeled_terms,
         }
-        keys = proposal_service.template_keys(query, entry, price_entry_id)
+        # WP5E-2：同一范围有待处理跟踪提案时，优先以提案为来源，不再出模板草案
+        keys = proposal_service.template_keys(query, entry, price_entry_id, rule_entry_id)
         matching = [item for item in pending if proposal_service.matches_template(item, query, entry, keys)]
         matching.sort(
             key=lambda item: str(item.get("updated_at") or item.get("last_seen_at") or ""),
             reverse=True,
         )
-        if matching and price_draft is not None:
+        if matching:
             primary = matching[0]
             payload, fields = proposal_service.payload_fields(primary)
+            kind = proposal_service.proposal_kind(primary)
             prop_reasons: list[str] = []
 
             def add_prop_reason(reason: str | None) -> None:
@@ -477,20 +638,30 @@ def _build_drafts(
                     prop_reasons.append(reason)
 
             effective, effective_to = _proposal_effective(
-                primary, existing_price, default_effective_from, add_prop_reason
+                primary,
+                existing_price if kind == "price" else existing_rule,
+                default_effective_from,
+                add_prop_reason,
             )
             _apply_effective(price_draft, effective, effective_to)
+            _apply_effective(rule_draft, effective, effective_to)
             if proposal_service.requires_review(payload):
                 add_prop_reason(proposal_service.REASON_PROPOSAL_REQUIRES_REVIEW)
-            price_draft["fields"] = proposal_service.apply_price_fields(
-                price_draft["fields"], fields, add_prop_reason
-            )
+            if kind == "price" and price_draft is not None:
+                price_draft["fields"] = proposal_service.apply_price_fields(
+                    price_draft["fields"], fields, add_prop_reason
+                )
+            elif kind == "rule" and rule_draft is not None:
+                rule_draft["fields"] = proposal_service.apply_rule_fields(
+                    rule_draft["fields"], fields, add_prop_reason
+                )
             source, evidence = proposal_service.source_and_evidence(primary, template_version)
             draft = {
                 "draft_id": entry["draft_id"],
                 "source": source,
                 "match": draft["match"],
                 "base_price": price_draft,
+                "rule": rule_draft,
                 "needs_review": bool(prop_reasons) or bool(unmodeled_terms),
                 "review_reasons": prop_reasons,
                 "unmodeled_terms": unmodeled_terms,
@@ -499,6 +670,7 @@ def _build_drafts(
             used_proposal_ids.add(str(primary.get("id") or ""))
         drafts.append(draft)
 
+    # 未命中模板条目的待处理提案，按查询的模型独立成草案
     for proposal in pending:
         proposal_id = str(proposal.get("id") or "")
         if not proposal_id or proposal_id in used_proposal_ids:
@@ -508,7 +680,9 @@ def _build_drafts(
             query=query,
             preset_id=preset_id,
             latest_prices=latest_prices,
+            latest_rules=latest_rules,
             taken_price_ids=taken_price_ids,
+            taken_rule_ids=taken_rule_ids,
             default_effective_from=default_effective_from,
             template_version=template_version,
         )
@@ -545,6 +719,7 @@ def resolve_drafts(
             raise PricingDraftError("pricing_drafts_not_ready", str(exc), 503) from exc
     try:
         prices = pricing.list_prices(admin_db, registry_db)
+        rules = pricing.list_price_rules(admin_db, registry_db)
     except pricing.PricingNotReady as exc:
         raise PricingDraftError("pricing_not_ready", str(exc), 503) from exc
     resolved_preset = _resolve_preset_id(registry_db, query["provider_id"], query["preset_id"])
@@ -555,6 +730,7 @@ def resolve_drafts(
         query=query,
         preset_id=resolved_preset,
         prices=prices,
+        rules=rules,
         default_effective_from=sampled_at,
         proposals=pending,
     )
@@ -577,7 +753,11 @@ def resolve_draft_by_id(
     now: float | None = None,
     catalog: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """按模板条目编号或待处理提案编号解析单条官方计价草案（只读）。"""
+    """按模板条目编号解析单条官方计价草案（只读）；未知编号返回 None。
+
+    provider_id / model / 协议面 / 币种未给时取模板条目自身的值；显式给出时按它定位
+    目标范围（例如真实接入方编号与模板键不同）。参数、模板或库不可用时抛 PricingDraftError。
+    """
     if not isinstance(draft_id, str) or not draft_id.strip():
         return None
     wanted = draft_id.strip()
@@ -632,14 +812,14 @@ def _resolve_proposal_draft_by_id(
     now: float | None = None,
     catalog: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """按待处理跟踪提案编号找到对应价格草案。"""
+    """按待处理跟踪提案编号找到对应草案（WP5E-2：提案独立成草案时 draft_id 即提案编号）。"""
     try:
         proposal = tracking_store.get_pending_price_proposal(admin_db, proposal_id)
     except tracking_store.TrackingNotReady:
         return None
     if proposal is None:
         return None
-    _payload, fields = proposal_service.payload_fields(proposal)
+    payload, fields = proposal_service.payload_fields(proposal)
     provider_text = str(provider_id or "").strip() or str(proposal.get("provider_id") or "")
     model_text = str(model or "").strip() or proposal_service.proposal_model(proposal)
     if not provider_text or not model_text:

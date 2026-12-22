@@ -177,7 +177,7 @@ export function OrganizationFormSheet({
           )}
 
           {canCostCenter ? (
-            <FormField id="org-cost-center" label="成本中心（可选）" error={fieldErrors.costCenter} help="财务打标，供后续结算单按成本中心汇总；留空保存即清空。">
+            <FormField id="org-cost-center" label="成本中心（可选）" error={fieldErrors.costCenter} help="财务打标；留空保存即清空。">
               <Input
                 id="org-cost-center"
                 value={costCenter}
@@ -192,10 +192,10 @@ export function OrganizationFormSheet({
 
           {canContact ? (
             <>
-              <FormField id="org-contact-name" label="联系人（可选）" help="组织对接人姓名，用于配额告警与结算单发送。">
+              <FormField id="org-contact-name" label="联系人（可选）" help="组织对接人姓名，用于配额告警。">
                 <Input id="org-contact-name" value={contactName} onChange={(e) => setContactName(e.target.value)} placeholder="例如 张三" className="h-9 rounded-ctl text-[length:var(--text-control)]" />
               </FormField>
-              <FormField id="org-contact-email" label="联系人邮箱（可选）" error={fieldErrors.contactEmail} help="配额告警与月度结算单会发到这个邮箱；留空保存即清空。">
+              <FormField id="org-contact-email" label="联系人邮箱（可选）" error={fieldErrors.contactEmail} help="配额告警会发到这个邮箱；留空保存即清空。">
                 <Input id="org-contact-email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} placeholder="owner@example.com" className="h-9 rounded-ctl text-[length:var(--text-control)]" />
               </FormField>
             </>

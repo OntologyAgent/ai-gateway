@@ -1,6 +1,6 @@
 """变更写入路由（change_plan / change_apply；从 main.py 迁出的 2 条 APIRouter 路由）。
 
-全部状态、配置、权限、定价服务与网关助手经 server.main 动态解析（保留 main._plans /
+全部状态、配置、权限、定价/订阅服务与网关助手经 server.main 动态解析（保留 main._plans /
 _sensitive_ops / pricing_service / _estimate_impact / ADMIN_DB 等 patch 点）。
 """
 
@@ -62,6 +62,15 @@ async def change_plan(request: Request) -> JSONResponse:
             },
             status_code=422,
         )
+    if main.subscription_service.has_subscription_ops(ops) and not main.subscription_service.is_subscription_only_ops(ops):
+        return JSONResponse(
+            {
+                "error": "change_document_rejected",
+                "detail": "订阅管理与订阅成本操作必须单独成文档，不能与配置/价格操作混在一起。",
+                "exit_code": 2,
+            },
+            status_code=422,
+        )
 
     proposal_id = body.get("proposal_id")
     proposal_detail = None
@@ -105,7 +114,9 @@ async def change_plan(request: Request) -> JSONResponse:
     }
     if proposal_id is not None:
         doc["proposal_id"] = proposal_id
-    if main.pricing_service.has_price_ops(ops):
+    if main.subscription_service.has_subscription_ops(ops):
+        code, report, detail = main.subscription_service.plan_change(ops, doc["change_id"], main.ADMIN_DB, main.REGISTRY_DB)
+    elif main.pricing_service.has_price_ops(ops):
         code, report, detail = main.pricing_service.plan_price_change(ops, doc["change_id"], main.ADMIN_DB, main.REGISTRY_DB, main.USAGE_DB)
     else:
         code, report, detail, _ = await main._run_admin(doc, plan_only=True)
@@ -292,7 +303,9 @@ async def change_apply(request: Request) -> JSONResponse:
 
     entry_ops = entry["doc"].get("ops")
     secret = None
-    if isinstance(entry_ops, list) and main.pricing_service.has_price_ops(entry_ops):
+    if isinstance(entry_ops, list) and main.subscription_service.has_subscription_ops(entry_ops):
+        code, report, detail = main.subscription_service.apply_change(entry["doc"], main.ADMIN_DB, main.REGISTRY_DB, main.USAGE_DB)
+    elif isinstance(entry_ops, list) and main.pricing_service.has_price_ops(entry_ops):
         code, report, detail = main.pricing_service.apply_price_change(entry["doc"], main.ADMIN_DB, main.REGISTRY_DB, main.USAGE_DB)
     else:
         code, report, detail, secret = await main._run_admin(entry["doc"], plan_only=False)

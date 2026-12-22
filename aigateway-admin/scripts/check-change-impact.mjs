@@ -74,8 +74,7 @@ try {
 
   // ── 页面层：用量库没接 → 算不出影响面 → 不给确认 ──
   const envFile = fs.readFileSync(path.join(LOCAL, "env.sh"), "utf8");
-  const gatewayAdminRaw = ((/export GATEWAY_ADMIN_TOKEN=(.*)/.exec(envFile) || [])[1] || "").trim();
-  const gatewayAdmin = gatewayAdminRaw.replace(/^(['"])(.*)\1$/, "$2");
+  const gatewayAdmin = (((/export GATEWAY_ADMIN_TOKEN=(.*)/.exec(envFile) || [])[1] || "").trim().replace(/^(['"])(.*)\1$/, "$2"));
   const bare = spawn(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", "8796"], {
     cwd: ROOT,
     stdio: "ignore",

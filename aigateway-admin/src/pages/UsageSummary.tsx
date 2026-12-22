@@ -370,7 +370,7 @@ export function UsageSummary() {
           </div>
         )}
         <div className="border-t border-border/60 px-4.5 py-2 text-[length:var(--text-table)] text-faint">
-          余量 = 上限 - 当前周期已用；余量为负显示超支。配额计数为网关进程内近似值，金额按最新价格估算，结算以用量事件为准。
+          余量 = 上限 - 当前周期已用；余量为负显示超支。配额计数为网关进程内近似值，金额按最新价格估算，用量以事件明细为准。
         </div>
       </div>
 

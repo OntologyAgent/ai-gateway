@@ -74,7 +74,7 @@ const TYPE_SCALE: { token: string; px: string; usage: string; sample: string; cl
   { token: "--text-page-title", px: "22px", usage: "页面主标题", sample: "UI 视觉手册", className: "text-[length:var(--text-page-title)] font-semibold leading-tight tracking-tight" },
   { token: "--text-sheet-title", px: "14.5px", usage: "抽屉 / 分区标题", sample: "官方计价草案", className: "text-[length:var(--text-sheet-title)] font-semibold" },
   { token: "--text-dialog-title", px: "15px", usage: "对话框标题", sample: "确认发布", className: "text-[length:var(--text-dialog-title)] font-medium" },
-  { token: "--text-body", px: "13px", usage: "正文", sample: "结算以用量事件为准。", className: "text-[length:var(--text-body)]" },
+  { token: "--text-body", px: "13px", usage: "正文", sample: "用量以事件明细为准。", className: "text-[length:var(--text-body)]" },
   { token: "--text-page-desc", px: "12.5px", usage: "页面说明", sample: "统一视觉与组件基准，避免各页各写一套。", className: "text-[length:var(--text-page-desc)] text-muted-foreground" },
   { token: "--text-control", px: "12.5px", usage: "控件文字（按钮、输入、页签）", sample: "保存渠道", className: "text-[length:var(--text-control)] font-medium" },
   { token: "--text-section-title", px: "12px", usage: "区块 / 卡片标题", sample: "分摊结果", className: "text-[length:var(--text-section-title)] font-medium" },
@@ -546,7 +546,7 @@ export function UiGuide() {
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           <MetricCard label="活跃虚拟 Key" value="128" hint="较上周 +12 · 含服务账号 4 个" />
           <MetricCard label="待重载接入点" value="3" hint="保存后需在待重载页确认生效" tone="warn" />
-          <MetricCard label="今日估算花费" value="$12.48" hint="按最新价格估算，结算以用量事件为准" />
+          <MetricCard label="今日估算花费" value="$12.48" hint="按最新价格估算，用量以事件明细为准" />
         </div>
       </Section>
 

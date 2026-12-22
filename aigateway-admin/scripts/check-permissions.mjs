@@ -237,7 +237,7 @@ try {
   const roleMap = Object.fromEntries(r.json.roles.map((x) => [x.id, x]));
   assert(roleMap.platform_admin.label === "平台超管" && roleMap.cost_admin.label === "成本管理员" && roleMap.machine.label === "机器账号", "角色中文名");
   const acts = Object.fromEntries(r.json.actions.map((a) => [a.id, a]));
-  assert(r.json.actions.length === 29, "权限矩阵 29 动作");
+  assert(r.json.actions.length === 29, "权限矩阵 29 动作（新增用户/团队/项目读写 6 项）");
   assert(acts["user.read"].rules.platform_admin === "允许" && acts["user.read"].rules.org_admin === "仅绑定范围", "矩阵 user.read 规则");
   assert(acts["team.write"].rules.org_member === "仅绑定范围" && acts["project.write"].rules.org_member === "仅绑定范围", "矩阵 team/project.write 规则");
   assert(acts["key.write"].rules.org_admin === "仅绑定范围" && acts["key.write"].rules.org_member === "仅绑定范围", "矩阵 key.write 组织范围委托");
@@ -262,12 +262,40 @@ try {
   assert(r.status === 200 && Array.isArray(r.json.aliases), "运维可读模型别名");
   r = await ops.req("GET", "/api/pricing/endpoint-bindings");
   assert(r.status === 200 && Array.isArray(r.json.bindings), "运维可读接入点绑价");
+  r = await ops.req("GET", "/api/costs/periods");
+  assert(r.status === 200 && Array.isArray(r.json.periods), "运维可读订阅账期列表");
+  r = await ops.req("GET", "/api/subscriptions");
+  assert(r.status === 200 && Array.isArray(r.json.subscriptions), "运维可读订阅列表");
   r = await ops.req("POST", "/api/change/plan", { ops: [{ op: "price.publish", id: "p1" }] });
   assert(r.status === 403 && r.json.action === "price.write", "运维写价格表被拒");
   r = await ops.req("POST", "/api/change/plan", { ops: [{ op: "model_alias.upsert", alias: "ops-alias", actual_model: "ops-model" }] });
   assert(r.status !== 403 && !/forbidden/.test(String(r.json?.error ?? "")), "运维写模型别名通过权限门");
   r = await ops.req("POST", "/api/change/plan", { ops: [{ op: "endpoint_price_binding.upsert", endpoint_id: "ds-1", price_id: "p1" }] });
   assert(r.status === 403 && r.json.action === "price.write", "运维写接入点绑价被拒");
+  r = await ops.req("POST", "/api/change/plan", { ops: [{ op: "price_rule.publish", id: "r1", model: "m", pricing_model_type: "rule_set", rule_json: {} }] });
+  assert(r.status === 403 && r.json.action === "price.write", "运维发布规则集被拒");
+  r = await ops.req("GET", "/api/pricing/rules");
+  assert(r.status === 200 && Array.isArray(r.json.rules), "运维可读规则集列表");
+  r = await ops.req("GET", "/api/pricing/fees");
+  assert(r.status === 200 && Array.isArray(r.json.fees), "运维可读平台费列表");
+  r = await ops.req("POST", "/api/change/plan", { ops: [{ op: "provider_fee.publish", id: "f1" }] });
+  assert(r.status === 403 && r.json.action === "price.write", "运维发布平台费被拒");
+  r = await ops.req("GET", "/api/pricing/credit-packs");
+  assert(r.status === 200 && Array.isArray(r.json.packs), "运维可读积分包目录");
+  r = await ops.req("GET", "/api/pricing/ledger");
+  assert(r.status === 200 && Array.isArray(r.json.entries) && Array.isArray(r.json.balances), "运维可读积分账本");
+  r = await ops.req("POST", "/api/change/plan", { ops: [{ op: "credit_pack.publish", id: "p1" }] });
+  assert(r.status === 403 && r.json.action === "price.write", "运维发布积分包被拒");
+  r = await ops.req("POST", "/api/change/plan", { ops: [{ op: "credit_ledger.append", id: "l1" }] });
+  assert(r.status === 403 && r.json.action === "price.write", "运维追加账本被拒");
+  r = await ops.req("GET", "/api/pricing/plans");
+  assert(r.status === 200 && Array.isArray(r.json.plans), "运维可读订阅套餐目录");
+  r = await ops.req("GET", "/api/pricing/holdings");
+  assert(r.status === 200 && Array.isArray(r.json.holdings), "运维可读套餐持有实例");
+  r = await ops.req("POST", "/api/change/plan", { ops: [{ op: "billing_plan.publish", id: "p1" }] });
+  assert(r.status === 403 && r.json.action === "price.write", "运维发布订阅套餐被拒");
+  r = await ops.req("POST", "/api/change/plan", { ops: [{ op: "billing_plan_holding.upsert", id: "h1" }] });
+  assert(r.status === 403 && r.json.action === "price.write", "运维登记套餐持有被拒");
   r = await ops.req("GET", "/api/tracking/overview");
   assert(r.status === 200 && typeof r.json.pending?.total === "number" && Array.isArray(r.json.latest_proposals), "运维可读跟踪概览");
   r = await ops.req("GET", "/api/tracking/providers");
@@ -288,6 +316,8 @@ try {
   assert(r.status === 200 && r.json.drafts?.[0]?.draft_id === "deepseek-deepseek-flash" && r.json.drafts?.[0]?.source?.kind === "official_template", "运维可读官方计价草案");
   r = await ops.req("GET", "/api/pricing/official-drafts?provider_id=deepseek");
   assert(r.status === 422 && r.json.error === "invalid_draft_query" && r.json.field === "model", "官方计价草案坏参数 422 并指出字段");
+  r = await ops.req("POST", "/api/pricing/simulate", { model: "deepseek-flash", usage: { input_tokens: 1000 } });
+  assert(r.status === 200 && r.json.ok === true && r.json.status === "unpriced", "运维可调用只读试算接口（无价格时未计价）");
   r = await ops.req("GET", "/api/auth/accounts");
   assert(r.status === 403 && r.json.error === "forbidden" && r.json.action === "account.read", "运维看账号被拒");
   r = await ops.req("POST", "/api/change/plan", { ops: [{ op: "org.upsert", id: "o1" }] });
@@ -303,10 +333,77 @@ try {
   assert(r.status === 200, "成本管理员可读接入方");
   r = await cost.req("GET", "/api/prices");
   assert(r.status === 200 && Array.isArray(r.json.prices), "成本管理员可读价格表");
+  r = await cost.req("GET", "/api/costs/periods");
+  assert(r.status === 200 && Array.isArray(r.json.periods), "成本管理员可读订阅账期列表");
+  r = await cost.req("GET", "/api/subscriptions");
+  assert(r.status === 200 && Array.isArray(r.json.subscriptions), "成本管理员可读订阅列表");
   r = await cost.req("GET", "/api/pricing/official-drafts?provider_id=minimax&model=MiniMax-M4");
   assert(r.status === 200 && r.json.drafts?.[0]?.draft_id === "minimax-minimax-m4" && r.json.drafts?.[0]?.match?.preset_id === "minimax", "成本管理员读官方计价草案（MiniMax 兜底）");
   r = await cost.req("POST", "/api/change/plan", { ops: [{ op: "price.publish", id: "p1" }] });
   assert(r.status === 422 && r.json.error === "change_document_rejected" && /price\.publish/.test(r.json.detail), "成本管理员价格写入通过权限门，交给管理面本地校验");
+  r = await cost.req("POST", "/api/change/plan", {
+    ops: [{
+      op: "price_rule.publish", id: "r-cost", provider_id: "deepseek", model: "deepseek-v4-pro",
+      native_format: "anthropic_messages", currency: "USD", effective_from: "2026-12-01T00:00:00Z",
+      pricing_model_type: "rule_set",
+      rule_json: { include_base_price: false, components: [{ meter: "input_tokens", primitive: "unit", params: { unit_size: 1000000, price_micros: 300000 } }] },
+    }],
+    reason: "权限回归：规则发布",
+  });
+  assert(r.status === 200 && r.json.report?.ok === true && r.json.reauth?.required === true && JSON.stringify(r.json.reauth?.ops) === JSON.stringify(["price_rule.publish"]), "成本管理员规则发布通过权限门并经本地校验");
+  r = await cost.req("GET", "/api/pricing/fees");
+  assert(r.status === 200 && Array.isArray(r.json.fees), "成本管理员可读平台费列表");
+  r = await cost.req("POST", "/api/change/plan", {
+    ops: [{
+      op: "provider_fee.publish", id: "f-cost", provider_id: "", name: "权限回归平台费",
+      fee_type: "platform_fee", basis: "topup_amount", currency: "USD", charge_to: "on_top",
+      condition_json: { payment_method: "card" },
+      effect_json: { percentage: "5.5", minimum_micros: 800000, period: "one_time" },
+      effective_from: "2031-01-01T00:00:00Z",
+    }],
+    reason: "权限回归：平台费发布",
+  });
+  assert(r.status === 200 && r.json.report?.ok === true && r.json.reauth?.required === true && JSON.stringify(r.json.reauth?.ops) === JSON.stringify(["provider_fee.publish"]), "成本管理员平台费发布通过权限门并经本地校验");
+  r = await cost.req("GET", "/api/pricing/credit-packs");
+  assert(r.status === 200 && Array.isArray(r.json.packs), "成本管理员可读积分包目录");
+  r = await cost.req("GET", "/api/pricing/ledger");
+  assert(r.status === 200 && Array.isArray(r.json.entries), "成本管理员可读积分账本");
+  r = await cost.req("POST", "/api/change/plan", {
+    ops: [{
+      op: "credit_pack.publish", id: "glm-cost-pack", provider_id: "", kind: "pack", name: "权限回归积分包",
+      currency: "CNY", credits_json: { mode: "fixed", credits: 10000 }, validity_json: { months: 2 },
+      effective_from: "2031-01-01T00:00:00Z",
+    }],
+    reason: "权限回归：积分包发布",
+  });
+  assert(r.status === 200 && r.json.report?.ok === true && r.json.reauth?.required === true && JSON.stringify(r.json.reauth?.ops) === JSON.stringify(["credit_pack.publish"]), "成本管理员积分包发布通过权限门并经本地校验");
+  r = await cost.req("POST", "/api/change/plan", {
+    ops: [{
+      op: "credit_ledger.append", provider_id: "deepseek", wallet_id: "", entry_type: "grant",
+      source_kind: "manual", credits: 100, currency: "USD", effective_from: "2031-01-01T00:00:00Z",
+    }],
+    reason: "权限回归：账本追加",
+  });
+  assert(r.status === 200 && r.json.report?.ok === true && r.json.reauth?.required === true && JSON.stringify(r.json.reauth?.ops) === JSON.stringify(["credit_ledger.append"]), "成本管理员账本追加通过权限门并经本地校验");
+  r = await cost.req("GET", "/api/pricing/plans");
+  assert(r.status === 200 && Array.isArray(r.json.plans), "成本管理员可读订阅套餐目录");
+  r = await cost.req("GET", "/api/pricing/holdings");
+  assert(r.status === 200 && Array.isArray(r.json.holdings), "成本管理员可读套餐持有实例");
+  r = await cost.req("POST", "/api/change/plan", {
+    ops: [{
+      op: "billing_plan.publish", id: "glm-cost-plan", provider_id: "", product_line: "glm_coding",
+      name: "权限回归订阅套餐", tier: "lite", currency: "CNY",
+      price_json: { cycle: "month", price_micros: 94000000 },
+      quotas_json: { pools: [{ id: "5h", credits: 2000, window: "5h" }] },
+      credit_charge_json: { mode: "api_price" },
+      rate_limits_json: {},
+      overage_json: { mode: "wait", wait_for: "5h" },
+      eligibility_json: { key_isolation: "shared" },
+      effective_from: "2031-01-01T00:00:00Z",
+    }],
+    reason: "权限回归：订阅套餐发布",
+  });
+  assert(r.status === 200 && r.json.report?.ok === true && r.json.reauth?.required === true && JSON.stringify(r.json.reauth?.ops) === JSON.stringify(["billing_plan.publish"]), "成本管理员订阅套餐发布通过权限门并经本地校验");
   r = await cost.req("GET", "/api/tracking/overview");
   assert(r.status === 200 && typeof r.json.pending?.total === "number", "成本管理员可读跟踪概览");
   r = await cost.req("GET", "/api/tracking/providers");
@@ -340,6 +437,54 @@ try {
   assert(r.status === 200 && Array.isArray(r.json.prices), "内部只读可读价格表");
   r = await viewer.req("POST", "/api/change/plan", { ops: [{ op: "price.publish", id: "p1" }] });
   assert(r.status === 403 && r.json.action === "price.write", "内部只读写价格表被拒");
+  r = await viewer.req("GET", "/api/costs/periods");
+  assert(r.status === 200 && Array.isArray(r.json.periods), "内部只读可读订阅账期列表");
+  r = await viewer.req("GET", "/api/subscriptions");
+  assert(r.status === 200 && Array.isArray(r.json.subscriptions), "内部只读可读订阅列表");
+  r = await viewer.req("GET", "/api/pricing/rules");
+  assert(r.status === 200 && Array.isArray(r.json.rules), "内部只读可读规则集列表");
+  r = await viewer.req("GET", "/api/pricing/fees");
+  assert(r.status === 200 && Array.isArray(r.json.fees), "内部只读可读平台费列表");
+  r = await viewer.req("POST", "/api/change/plan", { ops: [{ op: "provider_fee.publish", id: "f1" }] });
+  assert(r.status === 403 && r.json.action === "price.write", "内部只读发布平台费被拒");
+  r = await viewer.req("GET", "/api/pricing/credit-packs");
+  assert(r.status === 200 && Array.isArray(r.json.packs), "内部只读可读积分包目录");
+  r = await viewer.req("GET", "/api/pricing/ledger");
+  assert(r.status === 200 && Array.isArray(r.json.entries), "内部只读可读积分账本");
+  r = await viewer.req("POST", "/api/change/plan", { ops: [{ op: "credit_pack.publish", id: "p1" }] });
+  assert(r.status === 403 && r.json.action === "price.write", "内部只读发布积分包被拒");
+  r = await viewer.req("POST", "/api/change/plan", { ops: [{ op: "credit_ledger.append", id: "l1" }] });
+  assert(r.status === 403 && r.json.action === "price.write", "内部只读追加账本被拒");
+  r = await viewer.req("GET", "/api/pricing/plans");
+  assert(r.status === 200 && Array.isArray(r.json.plans), "内部只读可读订阅套餐目录");
+  r = await viewer.req("GET", "/api/pricing/holdings");
+  assert(r.status === 200 && Array.isArray(r.json.holdings), "内部只读可读套餐持有实例");
+  r = await viewer.req("POST", "/api/change/plan", { ops: [{ op: "billing_plan.publish", id: "p1" }] });
+  assert(r.status === 403 && r.json.action === "price.write", "内部只读发布订阅套餐被拒");
+  r = await viewer.req("POST", "/api/change/plan", { ops: [{ op: "billing_plan_holding.upsert", id: "h1" }] });
+  assert(r.status === 403 && r.json.action === "price.write", "内部只读登记套餐持有被拒");
+  r = await viewer.req("GET", "/api/tracking/overview");
+  assert(r.status === 200 && typeof r.json.pending?.total === "number", "内部只读可读跟踪概览");
+  r = await viewer.req("GET", "/api/tracking/providers");
+  assert(r.status === 200 && Array.isArray(r.json.providers), "内部只读可读跟踪接入方");
+  r = await viewer.req("GET", "/api/tracking/runs");
+  assert(r.status === 200 && Array.isArray(r.json.runs), "内部只读可读跟踪运行记录");
+  r = await viewer.req("GET", "/api/tracking/proposals");
+  assert(r.status === 200 && Array.isArray(r.json.proposals), "内部只读可读跟踪提案");
+  r = await viewer.req("PUT", "/api/tracking/providers/deepseek", { enabled: false });
+  assert(r.status === 403 && r.json.action === "config.write", "内部只读改跟踪开关被拒");
+  r = await viewer.req("PUT", "/api/tracking/providers/deepseek/sources/pricing", { enabled: false });
+  assert(r.status === 403 && r.json.action === "config.write", "内部只读覆盖跟踪来源被拒");
+  r = await viewer.req("POST", "/api/tracking/providers/deepseek/sources", { source_id: "x" });
+  assert(r.status === 403 && r.json.action === "config.write", "内部只读新增跟踪来源被拒");
+  r = await viewer.req("POST", "/api/tracking/run");
+  assert(r.status === 403 && r.json.action === "config.write", "内部只读手动触发跟踪被拒");
+  r = await viewer.req("GET", "/api/pricing/official-drafts?provider_id=deepseek&model=deepseek-flash");
+  assert(r.status === 200 && r.json.drafts?.[0]?.draft_id === "deepseek-deepseek-flash", "内部只读可读官方计价草案");
+  r = await viewer.req("POST", "/api/change/plan", { ops: [{ op: "price_rule.publish", id: "r1", model: "m", pricing_model_type: "rule_set", rule_json: {} }] });
+  assert(r.status === 403 && r.json.action === "price.write", "内部只读发布规则集被拒");
+  r = await viewer.req("POST", "/api/pricing/simulate", { model: "deepseek-flash", usage: { input_tokens: 1000 } });
+  assert(r.status === 200 && r.json.ok === true, "内部只读可调用只读试算接口");
   r = await viewer.req("GET", "/api/keys");
   assert(r.status !== 403, "内部只读可读密钥");
   r = await viewer.req("POST", "/api/gateway/reload");
@@ -350,6 +495,15 @@ try {
   assert(r.status === 403 && r.json.action === "probe.run", "内部只读不能同步上游模型清单");
   r = await viewer.req("POST", "/api/change/plan", { ops: [{ op: "provider.upsert", id: "p1" }] });
   assert(r.status === 403 && r.json.action === "config.write", "内部只读不能改配置");
+  r = await viewer.req("POST", "/api/subscriptions/verify-key", { template_id: "glm-coding-lite", api_key: "" });
+  assert(r.status === 403 && r.json.action === "price.write", "内部只读不能验证订阅 API-Key");
+  r = await ops.req("POST", "/api/subscriptions/verify-key", { template_id: "glm-coding-lite", api_key: "" });
+  assert(r.status === 403 && r.json.action === "price.write", "运维不能验证订阅 API-Key");
+  r = await cost.req("POST", "/api/subscriptions/verify-key", { template_id: "glm-coding-lite", api_key: "" });
+  assert(r.status === 422 && r.json.error === "api_key_required", "成本管理员可调用订阅 Key 验证（缺 Key 报 422）");
+  r = await admin.req("POST", "/api/subscriptions/verify-key", { template_id: "glm-coding-lite", api_key: "" });
+  assert(r.status === 422 && r.json.error === "api_key_required", "超管可调用订阅 Key 验证（缺 Key 报 422）");
+
   r = await ext.req("GET", "/api/providers");
   assert(r.status === 403 && r.json.action === "config.read", "外部账号读业务接口被拒");
   r = await ext.req("GET", "/api/prices");
@@ -406,7 +560,14 @@ try {
   assert(["propose_dictionary_upsert", "propose_dictionary_disable"].every((name) => infoRoot.json.tools.includes(name)), "超管具备 M1.4 归属字典写表单");
   assert(infoRoot.json.tools.includes("list_prices") && infoRoot.json.tools.includes("propose_price_publish"), "超管具备 M5.4 价格表读写工具");
   assert(["list_model_aliases", "list_endpoint_price_bindings", "propose_model_alias_upsert", "propose_endpoint_price_binding_upsert", "propose_endpoint_price_binding_remove"].every((name) => infoRoot.json.tools.includes(name)), "超管具备模型别名与接入点绑价读写工具");
+  assert(infoRoot.json.tools.includes("list_price_rules") && infoRoot.json.tools.includes("propose_price_rule_publish"), "超管具备 V1.2 WP1 计价规则读写工具");
   assert(infoRoot.json.tools.includes("list_official_price_drafts"), "超管具备 V1.2 WP5E-1 官方计价草案只读工具");
+  assert(infoRoot.json.tools.includes("list_provider_fees") && infoRoot.json.tools.includes("propose_provider_fee_publish"), "超管具备 V1.2 WP2 平台费读写工具");
+  assert(infoRoot.json.tools.includes("list_credit_packs") && infoRoot.json.tools.includes("propose_credit_pack_publish"), "超管具备 V1.2 WP3 积分包读写工具");
+  assert(infoRoot.json.tools.includes("list_billing_plans") && infoRoot.json.tools.includes("propose_billing_plan_publish"), "超管具备 V1.2 WP4 订阅套餐读写工具");
+  assert(["list_subscription_templates", "list_subscriptions", "list_subscription_costs"].every((name) => infoRoot.json.tools.includes(name)), "超管具备 M5.15–M5.18 订阅模板 / 订阅 / 成本分摊读工具");
+  assert(["propose_subscription_create", "propose_subscription_binding_upsert", "propose_subscription_binding_remove", "propose_subscription_cost_record"].every((name) => infoRoot.json.tools.includes(name)), "超管具备订阅与成本分摊写表单");
+  assert(["list_cost_recompute_runs", "list_settlement_statements", "list_export_runs", "cost_report", "propose_cost_adjustment_create", "propose_cost_period_lock", "propose_cost_recompute_run", "propose_settlement_generate"].every((name) => !infoRoot.json.tools.includes(name)), "成本重算 / 结算 / 导出 / 调整单 / 账期锁定工具已退场");
   assert(infoRoot.json.tools.includes("list_change_proposals") && infoRoot.json.tools.includes("propose_tracking_proposal_ignore") && infoRoot.json.tools.includes("propose_tracking_proposal_reject"), "超管具备 V1.2 WP5B 跟踪提案读写工具");
   const infoOps = await ops.req("GET", "/api/chat/info");
   const opsTools = infoOps.json.tools;
@@ -415,7 +576,14 @@ try {
   assert(opsTools.includes("list_dictionary") && !opsTools.includes("propose_dictionary_upsert") && !opsTools.includes("propose_dictionary_disable"), "运维可读归属字典但无写表单");
   assert(opsTools.includes("list_prices") && !opsTools.includes("propose_price_publish"), "运维可读价格表但无写表单");
   assert(opsTools.includes("list_model_aliases") && opsTools.includes("propose_model_alias_upsert") && opsTools.includes("list_endpoint_price_bindings") && !opsTools.includes("propose_endpoint_price_binding_upsert") && !opsTools.includes("propose_endpoint_price_binding_remove"), "运维可维护模型别名、只读接入点绑价");
+  assert(opsTools.includes("list_price_rules") && !opsTools.includes("propose_price_rule_publish"), "运维可读计价规则但无写表单");
   assert(opsTools.includes("list_official_price_drafts") && !opsTools.includes("propose_price_publish"), "运维可读官方计价草案但无价格写表单");
+  assert(opsTools.includes("list_provider_fees") && !opsTools.includes("propose_provider_fee_publish"), "运维可读平台费但无写表单");
+  assert(opsTools.includes("list_credit_packs") && !opsTools.includes("propose_credit_pack_publish"), "运维可读积分包但无写表单");
+  assert(opsTools.includes("list_billing_plans") && !opsTools.includes("propose_billing_plan_publish"), "运维可读订阅套餐但无写表单");
+  assert(["list_subscription_templates", "list_subscriptions", "list_subscription_costs"].every((name) => opsTools.includes(name)), "运维可读订阅模板 / 订阅 / 成本分摊");
+  assert(opsTools.includes("propose_subscription_binding_upsert") && opsTools.includes("propose_subscription_binding_remove"), "运维具备订阅绑定写表单");
+  assert(!opsTools.includes("propose_subscription_create") && !opsTools.includes("propose_subscription_cost_record"), "运维无订阅与账单写表单");
   assert(opsTools.includes("list_change_proposals") && opsTools.includes("propose_tracking_proposal_ignore") && opsTools.includes("propose_tracking_proposal_reject"), "运维具备跟踪提案读与忽略/驳回表单（按类型判权）");
   assert(!opsTools.includes("list_auth_events") && !opsTools.includes("list_accounts") && !opsTools.includes("list_permission_matrix"), "运维看不到完整账号审计与账号工具");
   assert(opsTools.includes("propose_provider_upsert") && opsTools.includes("propose_endpoint_upsert") && opsTools.includes("propose_change"), "运维有配置类写表单");
@@ -430,7 +598,14 @@ try {
   assert(costTools.includes("list_dictionary") && !costTools.includes("propose_dictionary_upsert") && !costTools.includes("propose_dictionary_disable"), "成本管理员可读归属字典但无写表单");
   assert(costTools.includes("list_prices") && costTools.includes("propose_price_publish"), "成本管理员具备价格表读写工具");
   assert(costTools.includes("list_model_aliases") && !costTools.includes("propose_model_alias_upsert") && costTools.includes("list_endpoint_price_bindings") && costTools.includes("propose_endpoint_price_binding_upsert") && costTools.includes("propose_endpoint_price_binding_remove"), "成本管理员只读模型别名、可维护接入点绑价");
+  assert(costTools.includes("list_price_rules") && costTools.includes("propose_price_rule_publish"), "成本管理员具备计价规则读写工具");
   assert(costTools.includes("list_official_price_drafts"), "成本管理员具备官方计价草案只读工具");
+  assert(costTools.includes("list_provider_fees") && costTools.includes("propose_provider_fee_publish"), "成本管理员具备平台费读写工具");
+  assert(costTools.includes("list_credit_packs") && costTools.includes("propose_credit_pack_publish"), "成本管理员具备积分包读写工具");
+  assert(costTools.includes("list_billing_plans") && costTools.includes("propose_billing_plan_publish"), "成本管理员具备订阅套餐读写工具");
+  assert(["list_subscription_templates", "list_subscriptions", "list_subscription_costs"].every((name) => costTools.includes(name)), "成本管理员具备订阅模板 / 订阅 / 成本分摊读工具");
+  assert(["propose_subscription_create", "propose_subscription_cost_record"].every((name) => costTools.includes(name)), "成本管理员具备订阅与账单写表单");
+  assert(!costTools.includes("propose_subscription_binding_upsert") && !costTools.includes("propose_subscription_binding_remove"), "成本管理员无订阅绑定写表单");
   assert(costTools.includes("list_change_proposals") && costTools.includes("propose_tracking_proposal_ignore") && costTools.includes("propose_tracking_proposal_reject"), "成本管理员具备跟踪提案读与忽略/驳回表单（按类型判权）");
   assert(!costTools.includes("list_auth_events") && !costTools.includes("list_accounts") && !costTools.includes("list_permission_matrix"), "成本管理员看不到完整账号审计与账号工具");
   const infoViewer = await viewer.req("GET", "/api/chat/info");
@@ -443,7 +618,13 @@ try {
   assert(viewerTools.includes("list_dictionary") && !viewerTools.includes("propose_dictionary_upsert") && !viewerTools.includes("propose_dictionary_disable"), "内部只读可读归属字典但无写表单");
   assert(viewerTools.includes("list_prices") && !viewerTools.includes("propose_price_publish"), "内部只读可读价格表但无写表单");
   assert(viewerTools.includes("list_model_aliases") && viewerTools.includes("list_endpoint_price_bindings") && !viewerTools.includes("propose_model_alias_upsert") && !viewerTools.includes("propose_endpoint_price_binding_upsert") && !viewerTools.includes("propose_endpoint_price_binding_remove"), "内部只读可读模型别名与接入点绑价但无写表单");
+  assert(viewerTools.includes("list_price_rules") && !viewerTools.includes("propose_price_rule_publish"), "内部只读可读计价规则但无写表单");
   assert(viewerTools.includes("list_official_price_drafts") && !viewerTools.includes("propose_price_publish"), "内部只读可读官方计价草案但无价格写表单");
+  assert(viewerTools.includes("list_provider_fees") && !viewerTools.includes("propose_provider_fee_publish"), "内部只读可读平台费但无写表单");
+  assert(viewerTools.includes("list_credit_packs") && !viewerTools.includes("propose_credit_pack_publish"), "内部只读可读积分包但无写表单");
+  assert(viewerTools.includes("list_billing_plans") && !viewerTools.includes("propose_billing_plan_publish"), "内部只读可读订阅套餐但无写表单");
+  assert(["list_subscription_templates", "list_subscriptions", "list_subscription_costs"].every((name) => viewerTools.includes(name)), "内部只读可读订阅模板 / 订阅 / 成本分摊");
+  assert(["propose_subscription_create", "propose_subscription_binding_upsert", "propose_subscription_binding_remove", "propose_subscription_cost_record"].every((name) => !viewerTools.includes(name)), "内部只读无订阅与成本分摊写表单");
   assert(viewerTools.includes("list_change_proposals") && !viewerTools.includes("propose_tracking_proposal_ignore") && !viewerTools.includes("propose_tracking_proposal_reject"), "内部只读可读跟踪提案但无忽略/驳回表单");
 
   // ── 5. 角色修改、会话撤销与审计 ───────────────────────

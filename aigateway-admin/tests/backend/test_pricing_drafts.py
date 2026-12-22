@@ -36,6 +36,7 @@ def custom_entry(**overrides):
             "cache_read_price_micros": 10000,
             "cache_write_price_micros": None,
         },
+        "rule": {"pricing_model_type": "rule_set", "rule_json": {"include_base_price": True}},
         "source": {
             "label": "测试官方定价页",
             "url": "https://example.test/pricing",
@@ -122,12 +123,39 @@ class DraftTestBase(unittest.TestCase):
         conn.commit()
         conn.close()
 
+    def insert_rule(self, **overrides):
+        row = {
+            "id": "deepseek-deepseek-flash-rule",
+            "version": 1,
+            "provider_id": "deepseek",
+            "model": "deepseek-flash",
+            "native_format": "",
+            "currency": "CNY",
+            "effective_from": "2026-01-01T00:00:00Z",
+            "effective_to": None,
+            "base_price_id": "deepseek-deepseek-flash",
+            "pricing_model_type": "rule_set",
+            "rule_json": json.dumps({"include_base_price": True}),
+            "note": None,
+            "created_at": "2026-01-01T00:00:00Z",
+            "change_id": "chg-rule",
+        }
+        row.update(overrides)
+        conn = sqlite3.connect(self.admin)
+        conn.execute(
+            f"INSERT INTO price_rules ({', '.join(pricing.RULE_COLUMNS)})"
+            f" VALUES ({', '.join('?' for _ in pricing.RULE_COLUMNS)})",
+            tuple(row.get(column) for column in pricing.RULE_COLUMNS),
+        )
+        conn.commit()
+        conn.close()
+
     def counts(self):
         conn = sqlite3.connect(self.admin)
         try:
             return {
                 table: int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
-                for table in ("model_prices", "pricing_changes")
+                for table in ("model_prices", "price_rules", "pricing_changes")
             }
         finally:
             conn.close()
@@ -241,6 +269,17 @@ class NewDraftTests(DraftTestBase):
         self.assertEqual(fields["effective_from"], "2026-12-16T05:46:40Z")
         self.assertIsNone(fields["effective_to"])
         self.assertIn("峰时", fields["note"])
+        rule = draft["rule"]
+        self.assertIsNotNone(rule)
+        self.assertEqual(rule["mode"], "new")
+        self.assertEqual(rule["entry_id"], "deepseek-deepseek-flash-rule")
+        self.assertIsNone(rule["latest_version"])
+        rule_fields = rule["fields"]
+        self.assertEqual(rule_fields["id"], "deepseek-deepseek-flash-rule")
+        self.assertEqual(rule_fields["base_price_id"], "deepseek-deepseek-flash")
+        self.assertEqual(rule_fields["pricing_model_type"], "rule_set")
+        self.assertIn("modifiers", rule_fields["rule_json"])
+        self.assertEqual(rule_fields["effective_from"], "2026-12-16T05:46:40Z")
         self.assertEqual(draft["review_reasons"], [])
         self.assertTrue(draft["needs_review"])
         self.assertTrue(draft["unmodeled_terms"])
@@ -254,6 +293,7 @@ class NewDraftTests(DraftTestBase):
         self.assertEqual(alias["match"]["model"], "deepseek-v4-flash")
         self.assertEqual(alias["base_price"]["entry_id"], "deepseek-deepseek-v4-flash")
         self.assertEqual(alias["base_price"]["fields"]["model"], "deepseek-v4-flash")
+        self.assertEqual(alias["rule"]["fields"]["base_price_id"], "deepseek-deepseek-v4-flash")
 
         protocol = self.resolve(model="deepseek-flash", native_format="anthropic_messages")["drafts"]
         self.assertEqual([item["draft_id"] for item in protocol], ["deepseek-deepseek-flash"])
@@ -279,8 +319,13 @@ class NewDraftTests(DraftTestBase):
 
 
 class NextVersionAndHintTests(DraftTestBase):
-    def test_existing_price_produces_next_version(self):
+    def test_existing_price_and_rule_produce_next_version(self):
         self.insert_price(id="ds-flash-custom")
+        self.insert_rule(id="ds-flash-custom-rule", base_price_id="ds-flash-custom", version=1)
+        self.insert_rule(
+            id="ds-flash-custom-rule", base_price_id="ds-flash-custom", version=2,
+            effective_from="2026-06-01T00:00:00Z", change_id="chg-rule-2",
+        )
         before = self.counts()
         draft = self.resolve()["drafts"][0]
         self.assertEqual(self.counts(), before)
@@ -288,15 +333,21 @@ class NextVersionAndHintTests(DraftTestBase):
         self.assertEqual(draft["base_price"]["entry_id"], "ds-flash-custom")
         self.assertEqual(draft["base_price"]["latest_version"], 1)
         self.assertEqual(draft["base_price"]["fields"]["id"], "ds-flash-custom")
+        self.assertEqual(draft["rule"]["mode"], "next_version")
+        self.assertEqual(draft["rule"]["entry_id"], "ds-flash-custom-rule")
+        self.assertEqual(draft["rule"]["latest_version"], 2)
+        self.assertEqual(draft["rule"]["fields"]["base_price_id"], "ds-flash-custom")
         self.assertEqual(draft["review_reasons"], [])
 
     def test_valid_hint_collisions_and_review_flags(self):
         # 同编号已被其它范围占用：建议编号追加后缀
         self.insert_price(id="custom-model", provider_id="deepseek", model="other-model")
+        self.insert_rule(id="custom-model-rule", provider_id="deepseek", model="other-model")
         catalog = custom_catalog(
             custom_entry(
                 effective_from_hint="2027-01-01T00:00:00+08:00",
                 suggested_price_id="custom-model",
+                suggested_rule_id="custom-model-rule",
                 unmodeled_terms=[],
             )
         )
@@ -305,8 +356,10 @@ class NextVersionAndHintTests(DraftTestBase):
         self.assertEqual(self.counts(), before)
         self.assertEqual(draft["base_price"]["mode"], "new")
         self.assertEqual(draft["base_price"]["entry_id"], "custom-model-2")
+        self.assertEqual(draft["rule"]["entry_id"], "custom-model-rule-2")
         self.assertEqual(draft["base_price"]["suggested_effective_from"], "2026-12-31T16:00:00Z")
         self.assertEqual(draft["base_price"]["fields"]["effective_from"], "2026-12-31T16:00:00Z")
+        self.assertEqual(draft["rule"]["fields"]["effective_from"], "2026-12-31T16:00:00Z")
         self.assertEqual(draft["review_reasons"], [])
         self.assertFalse(draft["needs_review"])
         self.assertEqual(draft["unmodeled_terms"], [])
@@ -361,6 +414,7 @@ class PresetFallbackTests(DraftTestBase):
         self.assertEqual(item["match"]["currency"], "CNY")
         self.assertEqual(item["base_price"]["fields"]["provider_id"], "minimax")
         self.assertEqual(item["base_price"]["fields"]["model"], "MiniMax-M4")
+        self.assertIsNone(item["rule"])
 
         explicit_custom = self.resolve(
             provider_id="minimax", model="MiniMax-M4", preset_id="custom"
@@ -405,6 +459,26 @@ class PresetFallbackTests(DraftTestBase):
 
 
 class ErrorMappingAndRouteTests(DraftTestBase):
+    def test_rule_only_template_links_existing_price_or_none(self):
+        catalog = custom_catalog(
+            custom_entry(
+                draft_id="rule-only", model="rule-only",
+                base_price=None,
+                rule={"pricing_model_type": "rule_set", "rule_json": {"include_base_price": True}},
+                unmodeled_terms=[],
+            )
+        )
+        draft = self.resolve(model="rule-only", catalog=catalog)["drafts"][0]
+        self.assertIsNone(draft["base_price"])
+        self.assertEqual(draft["rule"]["fields"]["base_price_id"], None)
+        self.assertEqual(draft["rule"]["entry_id"], "deepseek-rule-only-rule")
+        self.assertEqual(draft["review_reasons"], [])
+
+        self.insert_price(id="rule-only-price", model="rule-only")
+        linked = self.resolve(model="rule-only", catalog=catalog)["drafts"][0]
+        self.assertIsNone(linked["base_price"])
+        self.assertEqual(linked["rule"]["fields"]["base_price_id"], "rule-only-price")
+
     def test_db_and_template_readiness_errors(self):
         with self.assertRaises(pricing_drafts.PricingDraftError) as ctx:
             pricing_drafts.resolve_drafts(
@@ -463,6 +537,8 @@ class DraftLookupTests(DraftTestBase):
         )
         self.assertEqual(draft["base_price"]["mode"], "new")
         self.assertEqual(draft["base_price"]["entry_id"], "deepseek-deepseek-flash")
+        self.assertEqual(draft["rule"]["entry_id"], "deepseek-deepseek-flash-rule")
+        self.assertEqual(draft["rule"]["fields"]["base_price_id"], "deepseek-deepseek-flash")
 
         # 真实接入方编号与模板键不同：显式 provider_id 定位目标范围
         overridden = pricing_drafts.resolve_draft_by_id(
@@ -479,6 +555,7 @@ class DraftLookupTests(DraftTestBase):
         )
         self.assertEqual(minimax["match"]["preset_id"], "minimax")
         self.assertEqual(minimax["match"]["currency"], "CNY")
+        self.assertIsNone(minimax["rule"])
 
         self.assertIsNone(
             pricing_drafts.resolve_draft_by_id(str(self.admin), str(self.registry), "no-such-draft")
@@ -534,6 +611,12 @@ class DraftToolAndFormTests(DraftTestBase):
             self.assertEqual(draft["base_price"]["output_price_micros"], 8000000)
             self.assertEqual(draft["base_price"]["cache_read_price_micros"], 40000)
             self.assertIsNone(draft["base_price"]["cache_write_price_micros"])
+            self.assertEqual(draft["rule"]["entry_id"], "deepseek-deepseek-flash-rule")
+            self.assertEqual(draft["rule"]["pricing_model_type"], "rule_set")
+            self.assertIn("include_base_price", draft["rule"]["rule_keys"])
+            self.assertIn("modifiers", draft["rule"]["rule_keys"])
+            self.assertEqual(draft["rule"]["rule_modifier_count"], 1)
+            self.assertNotIn("rule_json", draft["rule"])
             self.assertNotIn("fields", draft["base_price"])
             self.assertTrue(draft["needs_review"])
             self.assertEqual(draft["review_reasons"], [])
@@ -570,6 +653,7 @@ class DraftToolAndFormTests(DraftTestBase):
                     {
                         "draft_id": "deepseek-deepseek-flash",
                         "base_price": {"mode": "new", "entry_id": "deepseek-deepseek-flash"},
+                        "rule": {"mode": "next_version", "entry_id": "deepseek-deepseek-flash-rule"},
                         "review_reasons": ["effective_from_missing"],
                         "unmodeled_terms": ["峰谷时段", "缓存写入"],
                         "source": {"label": "DeepSeek 官方定价页"},
@@ -583,9 +667,10 @@ class DraftToolAndFormTests(DraftTestBase):
         self.assertEqual(blocks[0]["component"], "Table")
         self.assertEqual(blocks[0]["rows"][0][0], "deepseek-deepseek-flash")
         self.assertEqual(blocks[0]["rows"][0][1], "新建 deepseek-deepseek-flash")
-        self.assertIn("effective_from_missing", blocks[0]["rows"][0][2])
-        self.assertIn("未建模条款 2 条", blocks[0]["rows"][0][2])
-        self.assertEqual(blocks[0]["rows"][0][3], "DeepSeek 官方定价页")
+        self.assertEqual(blocks[0]["rows"][0][2], "新版本 deepseek-deepseek-flash-rule")
+        self.assertIn("effective_from_missing", blocks[0]["rows"][0][3])
+        self.assertIn("未建模条款 2 条", blocks[0]["rows"][0][3])
+        self.assertEqual(blocks[0]["rows"][0][4], "DeepSeek 官方定价页")
 
     def test_propose_prefill_with_draft_id_and_explicit_override(self):
         with mock.patch.object(main, "ADMIN_DB", str(self.admin)), mock.patch.object(main, "REGISTRY_DB", str(self.registry)):
@@ -626,17 +711,70 @@ class DraftToolAndFormTests(DraftTestBase):
             self.assertEqual(overridden["prefill"]["id"], "ds-prod-deepseek-flash")
             self.assertEqual(chat_write.validate_values("price_publish", overridden["prefill"]), [])
 
+            rule = chat_write.propose("price_rule_publish", {"draft_id": "deepseek-deepseek-flash"})
+            self.assertTrue(rule["ok"], rule)
+            rule_fields = {field["name"]: field.get("value") for field in rule["form"]["fields"]}
+            self.assertEqual(rule_fields["id"], "deepseek-deepseek-flash-rule")
+            self.assertEqual(rule_fields["base_price_id"], "deepseek-deepseek-flash")
+            self.assertEqual(rule_fields["pricing_model_type"], "rule_set")
+            self.assertIn("include_base_price", rule_fields["rule_json"])
+            self.assertIn("modifiers", rule_fields["rule_json"])
+            self.assertTrue(any(f["name"] == "rule_json" and f.get("type") == "textarea" for f in rule["form"]["fields"]))
+            # 草案没带生效期提示：按当前时刻自动填入生效起，直接通过校验，无需人工补
+            self.assertRegex(rule["prefill"]["effective_from"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+            self.assertEqual(chat_write.validate_values("price_rule_publish", rule["prefill"]), [])
+            self.assertEqual(rule["form"]["action"], "plan_price_rule_publish")
+
             # 已有条目时：草案给出 next_version 目标编号与新费率，不被库里旧费率反向覆盖
             self.insert_price(input_price_micros=999999)
+            self.insert_rule()
             again = chat_write.propose("price_publish", {"draft_id": "deepseek-deepseek-flash"})
             self.assertTrue(again["ok"], again)
             self.assertEqual(again["prefill"]["id"], "deepseek-deepseek-flash")
             self.assertEqual(again["prefill"]["input_price_micros"], "2000000")
+            again_rule = chat_write.propose("price_rule_publish", {"draft_id": "deepseek-deepseek-flash"})
+            self.assertTrue(again_rule["ok"], again_rule)
+            self.assertEqual(again_rule["prefill"]["id"], "deepseek-deepseek-flash-rule")
 
             # 未知草案编号返回错误
             unknown = chat_write.propose("price_publish", {"draft_id": "no-such-draft"})
             self.assertFalse(unknown["ok"])
             self.assertIn("没有这个官方计价草案", unknown["error"])
+            unknown_rule = chat_write.propose("price_rule_publish", {"draft_id": "no-such-draft"})
+            self.assertFalse(unknown_rule["ok"])
+            self.assertIn("没有这个官方计价草案", unknown_rule["error"])
+
+            # 草案缺对应部分时拒绝并说明
+            rule_only = custom_catalog(
+                custom_entry(
+                    draft_id="rule-only-draft",
+                    model="rule-only-draft",
+                    base_price=None,
+                    unmodeled_terms=[],
+                )
+            )
+            with mock.patch.object(pricing_templates, "load_template_catalog", return_value=rule_only):
+                no_price = chat_write.propose("price_publish", {"draft_id": "rule-only-draft"})
+                self.assertFalse(no_price["ok"])
+                self.assertIn("没有基础价", no_price["error"])
+                rule_ok = chat_write.propose("price_rule_publish", {"draft_id": "rule-only-draft"})
+                self.assertTrue(rule_ok["ok"], rule_ok)
+                self.assertEqual(rule_ok["prefill"]["id"], "deepseek-rule-only-draft-rule")
+            price_only = custom_catalog(
+                custom_entry(
+                    draft_id="price-only-draft",
+                    model="price-only-draft",
+                    rule=None,
+                    unmodeled_terms=[],
+                )
+            )
+            with mock.patch.object(pricing_templates, "load_template_catalog", return_value=price_only):
+                no_rule = chat_write.propose("price_rule_publish", {"draft_id": "price-only-draft"})
+                self.assertFalse(no_rule["ok"])
+                self.assertIn("没有计价规则", no_rule["error"])
+                price_ok = chat_write.propose("price_publish", {"draft_id": "price-only-draft"})
+                self.assertTrue(price_ok["ok"], price_ok)
+                self.assertEqual(price_ok["prefill"]["id"], "deepseek-price-only-draft")
 
             # 不传 draft_id 行为不变：按 id 预填库里最新版本
             plain = chat_write.propose(
@@ -756,6 +894,7 @@ class TrackingProposalLinkTests(DraftTestBase):
         self.assertEqual(price_fields["output_price_micros"], 8000000)
         self.assertEqual(price_fields["cache_read_price_micros"], 40000)
         self.assertEqual(price_fields["effective_from"], "2026-12-31T16:00:00Z")
+        self.assertEqual(draft["rule"]["fields"]["effective_from"], "2026-12-31T16:00:00Z")
         self.assertIn("tracking_proposal_differs_from_template", draft["review_reasons"])
         self.assertTrue(draft["needs_review"])
         self.assertEqual(self._proposal_status("tp_price_1"), "pending", "解析不改提案状态")
@@ -797,9 +936,38 @@ class TrackingProposalLinkTests(DraftTestBase):
         self.assertEqual(pro["source"]["proposal_id"], "tp_review_pro")
         self.assertEqual(pro["base_price"]["fields"]["input_price_micros"], 9500000)
         self.assertIsNone(pro["base_price"]["fields"]["effective_from"])
+        self.assertIsNone(pro["rule"]["fields"]["effective_from"])
         self.assertIn("tracking_proposal_requires_review", pro["review_reasons"])
         self.assertIn("tracking_proposal_effective_from_missing", pro["review_reasons"])
         self.assertTrue(pro["needs_review"])
+
+    def test_rule_proposal_overlays_rule_and_aligns_effective_from(self):
+        self._insert_proposal(
+            proposal_id="tp_rule_1",
+            change_type="rule",
+            target_op="price_rule.publish",
+            title="DeepSeek 规则变化",
+            payload={
+                "summary": "规则不再包含基础价",
+                "proposed_fields": {
+                    "model": "deepseek-flash",
+                    "pricing_model_type": "rule_set",
+                    "rule_json": {"include_base_price": False},
+                },
+                "requires_review": False,
+                "logical_key_hint": "deepseek-flash",
+            },
+            evidence=[{"excerpt": "规则说明变化"}],
+        )
+        draft = self.resolve(now=1797400000.0)["drafts"][0]
+        self.assertEqual(len(self.resolve(now=1797400000.0)["drafts"]), 1)
+        self.assertEqual(draft["source"]["kind"], "tracking_proposal")
+        self.assertEqual(draft["source"]["proposal_id"], "tp_rule_1")
+        self.assertEqual(draft["rule"]["fields"]["rule_json"], {"include_base_price": False})
+        self.assertEqual(draft["base_price"]["fields"]["input_price_micros"], 2000000)
+        self.assertEqual(draft["base_price"]["fields"]["effective_from"], "2026-12-31T16:00:00Z")
+        self.assertEqual(draft["rule"]["fields"]["effective_from"], "2026-12-31T16:00:00Z")
+        self.assertIn("tracking_proposal_differs_from_template", draft["review_reasons"])
 
     def test_standalone_proposal_without_template_and_lookup_by_id(self):
         self._insert_proposal(
@@ -825,6 +993,7 @@ class TrackingProposalLinkTests(DraftTestBase):
         self.assertEqual(draft["base_price"]["fields"]["input_price_micros"], 250000)
         self.assertIsNone(draft["base_price"]["fields"]["output_price_micros"])
         self.assertEqual(draft["base_price"]["fields"]["effective_from"], "2027-02-01T00:00:00Z")
+        self.assertIsNone(draft["rule"])
         self.assertEqual(draft["evidence"][0]["excerpt"], "deepseek-v4 $0.25")
         looked_up = pricing_drafts.resolve_draft_by_id(
             str(self.admin), str(self.registry), "tp_v4_1", now=1797400000.0

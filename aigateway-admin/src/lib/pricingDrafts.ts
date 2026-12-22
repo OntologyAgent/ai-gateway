@@ -47,11 +47,34 @@ export type PriceDraft = {
   fields: PriceDraftFields;
 };
 
+export type RuleDraftFields = {
+  id: string;
+  provider_id: string;
+  model: string;
+  native_format: string;
+  currency: string;
+  effective_from: string | null;
+  effective_to: string | null;
+  base_price_id: string | null;
+  pricing_model_type: string;
+  rule_json: Record<string, unknown>;
+  note: string | null;
+};
+
+export type RuleDraft = {
+  mode: "new" | "next_version" | string;
+  entry_id: string;
+  latest_version: number | null;
+  suggested_effective_from: string | null;
+  fields: RuleDraftFields;
+};
+
 export type PricingDraft = {
   draft_id: string;
   source: DraftSource;
   match: DraftMatch;
   base_price: PriceDraft | null;
+  rule: RuleDraft | null;
   needs_review: boolean;
   review_reasons: string[];
   unmodeled_terms: string[];

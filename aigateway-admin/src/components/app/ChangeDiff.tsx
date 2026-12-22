@@ -135,18 +135,18 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
     impact &&
     impact.available &&
     changes.length > 0 &&
-    changes.every(
-      (change) => change.op.startsWith("price.") || change.op.startsWith("model_alias.") || change.op.startsWith("endpoint_price_binding.")
-    )
+    changes.every((change) => change.op.startsWith("price.") || change.op.startsWith("price_rule."))
   ) {
+    const onlyRules = changes.every((change) => change.op.startsWith("price_rule."));
+    const onlyPrices = changes.every((change) => change.op.startsWith("price."));
     return (
       <div className="space-y-1.5 rounded-ctl border border-border bg-white/60 px-3 py-2.5 text-[length:var(--text-table)] leading-relaxed text-ink-2">
         <div>
-          <span className="text-faint">价格表条目 </span>
+          <span className="text-faint">{onlyRules ? "规则集条目 " : onlyPrices ? "价格表条目 " : "价格 / 规则条目 "}</span>
           <b className="font-semibold tabular-nums">{changes.length}</b>
           <span className="text-faint"> 条改动：只影响成本计算，不涉及模型组与路由选路，不需要重载网关。</span>
         </div>
-        <p className="text-[length:var(--text-caption)] text-faint">改价即发布新版本，旧版本保留；生效期不重叠由管理面校验。</p>
+        <p className="text-[length:var(--text-caption)] text-faint">{onlyRules ? "改规则即发布新版本，旧版本保留；类型化原语、条件与 CEL 校验及生效期不重叠由管理面完成。" : "改价即发布新版本，旧版本保留；生效期不重叠由管理面校验。"}</p>
       </div>
     );
   }

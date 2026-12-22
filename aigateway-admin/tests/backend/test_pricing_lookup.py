@@ -18,6 +18,7 @@ from server.chat import tools as chat_tools
 from server.chat import write as chat_write
 from server.pricing import lookup as pricing_lookup
 from server.pricing import service as pricing
+from server.pricing import simulate as sim
 from server.system import catalog_governance as cg
 
 
@@ -462,7 +463,7 @@ class WriteOpsTests(LookupTestBase):
         self.assertEqual(main._estimate_impact({"changes": [{"op": "endpoint_price_binding.upsert", "id": "e"}]})["available"], True)
 
 
-class CostLookupTests(LookupTestBase):
+class SimulateAndCostTests(LookupTestBase):
     def setUp(self) -> None:
         super().setUp()
         self.insert_price(id="p-ds", provider_id="deepseek", model="deepseek-v4-pro",
@@ -478,6 +479,33 @@ class CostLookupTests(LookupTestBase):
             {"op": "endpoint_price_binding.upsert", "endpoint_id": "ep-ds", "price_id": "p-ds"},
         ], change_id="c-seed")
         self.assertEqual(code, 0, detail)
+
+    def test_simulate_uses_alias_binding_and_reports_lookup(self) -> None:
+        body = {
+            "provider_id": "deepseek", "model": "old-flash",
+            "native_format": "anthropic_messages", "ts": "2026-12-16T08:00:00Z",
+            "usage": {"input_tokens": 1000000, "output_tokens": 0, "cache_read_tokens": 0},
+        }
+        result = sim.simulate(str(self.admin), str(self.registry), body)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["base_price"]["id"], "p-flash")
+        self.assertEqual(result["lookup"]["criterion"], "provider_model_format")
+        self.assertTrue(result["lookup"]["alias_applied"])
+        self.assertEqual(result["lookup"]["price_model"], "deepseek-flash")
+        bound = sim.simulate(str(self.admin), str(self.registry), {**body, "endpoint_id": "ep-ds"})
+        self.assertEqual(bound["base_price"]["id"], "p-ds")
+        self.assertEqual(bound["lookup"]["criterion"], "endpoint_binding")
+        self.assertEqual(bound["lookup"]["bound_price_id"], "p-ds")
+        explicit = sim.simulate(str(self.admin), str(self.registry), {**body, "base_price_id": "p-or"})
+        self.assertEqual(explicit["base_price"]["id"], "p-or")
+        self.assertEqual(explicit["lookup"]["criterion"], "explicit_base_price_id")
+        self.assertEqual(explicit["lookup"]["alias_applied"], False)
+        with self.assertRaises(sim.SimulateError) as ctx:
+            sim.simulate(str(self.admin), str(self.registry), {**body, "endpoint_id": "Bad ID"})
+        self.assertEqual(ctx.exception.status, 422)
+        missing = sim.simulate(str(self.admin), str(self.registry), {**body, "model": "no-such"})
+        self.assertEqual(missing["status"], "unpriced")
+        self.assertEqual(missing["lookup"]["criterion"], "unpriced")
 
     def test_estimate_usage_cost_uses_endpoint_and_alias(self) -> None:
         bound = cg.estimate_usage_cost(

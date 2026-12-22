@@ -10,6 +10,10 @@ import { TrackingRunsPanel } from "@/components/app/tracking/TrackingRunsPanel";
 import { TrackingProposalsPanel } from "@/components/app/tracking/TrackingProposalsPanel";
 import { TrackingSourceFormSheet } from "@/components/app/TrackingSourceFormSheet";
 import { PriceFormSheet } from "@/components/app/PriceFormSheet";
+import { RuleFormSheet } from "@/components/app/RuleFormSheet";
+import { ProviderFeeFormSheet } from "@/components/app/ProviderFeeFormSheet";
+import { CreditPackFormSheet } from "@/components/app/CreditPackFormSheet";
+import { BillingPlanFormSheet } from "@/components/app/BillingPlanFormSheet";
 import { EndpointFormSheet } from "@/components/app/EndpointFormSheet";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { fetchProviders, type Provider } from "@/lib/changes";
@@ -193,6 +197,10 @@ export function Tracking() {
     const op = proposal.target_op || "";
     const kindByOp: Record<string, string> = {
       "price.publish": "price",
+      "price_rule.publish": "rule",
+      "billing_plan.publish": "plan",
+      "credit_pack.publish": "pack",
+      "provider_fee.publish": "fee",
       "endpoint.upsert": "endpoint",
     };
     const kind = kindByOp[op];
@@ -347,6 +355,54 @@ export function Tracking() {
 
       {targetForm?.kind === "price" ? (
         <PriceFormSheet
+          open
+          onOpenChange={(open) => {
+            if (!open) setTargetForm(null);
+          }}
+          entry={null}
+          initial={targetForm.entry}
+          effectiveTimes={{ from: targetForm.from, to: targetForm.to }}
+          onSubmit={submitTargetOps}
+        />
+      ) : null}
+      {targetForm?.kind === "rule" ? (
+        <RuleFormSheet
+          open
+          onOpenChange={(open) => {
+            if (!open) setTargetForm(null);
+          }}
+          entry={null}
+          initial={targetForm.entry}
+          effectiveTimes={{ from: targetForm.from, to: targetForm.to }}
+          onSubmit={submitTargetOps}
+        />
+      ) : null}
+      {targetForm?.kind === "fee" ? (
+        <ProviderFeeFormSheet
+          open
+          onOpenChange={(open) => {
+            if (!open) setTargetForm(null);
+          }}
+          entry={null}
+          initial={targetForm.entry}
+          effectiveTimes={{ from: targetForm.from, to: targetForm.to }}
+          onSubmit={submitTargetOps}
+        />
+      ) : null}
+      {targetForm?.kind === "pack" ? (
+        <CreditPackFormSheet
+          open
+          onOpenChange={(open) => {
+            if (!open) setTargetForm(null);
+          }}
+          entry={null}
+          initial={targetForm.entry}
+          effectiveTimes={{ from: targetForm.from, to: targetForm.to }}
+          onSubmit={submitTargetOps}
+        />
+      ) : null}
+      {targetForm?.kind === "plan" ? (
+        <BillingPlanFormSheet
           open
           onOpenChange={(open) => {
             if (!open) setTargetForm(null);

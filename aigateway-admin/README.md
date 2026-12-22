@@ -14,8 +14,9 @@ aigateway-admin/
 ├── server/              后端服务。main.py 装配路由与接口；按领域分包：
 │   ├── core/            DB 连接/列探测、时间、结构常量等共享基础
 │   ├── auth/            身份认证、会话、权限矩阵、账号绑定与找回密码
-│   ├── pricing/         价格表、模型别名、接入点绑价、官方计价草案
+│   ├── pricing/         价格表、规则集、平台费、积分包、订阅套餐、试算与计价引擎
 │   ├── chat/            对话通道（表单、预填、校验、工具、A2UI、日志）
+│   ├── subscriptions/   订阅服务、成本分摊与模板
 │   ├── tracking/        上游动态跟踪
 │   ├── usage/           用量汇总与查询
 │   ├── system/          网关代理、系统/变更路由、告警、备份与治理
@@ -188,6 +189,10 @@ docker run --rm -p 127.0.0.1:8788:8788 \
 `/api/prices`（价格表：读管理库 ADMIN_DB v5 的 `model_prices`，各价格条目的版本、服务商、模型、协议面、原币 USD/CNY、输入 / 输出 / 缓存读 / 缓存写单价（整数 1e-6 原币 / 百万 token）、生效期与状态；管理库缺表或旧登记库数据尚未迁入时 503 `prices_not_ready`；需 `config.read`）、
 `GET /api/pricing/aliases`（模型别名列表：`alias` / `actual_model` / `price_model` / `enabled` / `note` / `updated_at`，可按 `alias` 过滤、`limit` 1–500；缺表 503 `model_aliases_not_ready`；需 `config.read`）、
 `GET /api/pricing/endpoint-bindings`（接入点绑价列表：`endpoint_id` / `price_id` / `note` / `updated_at`，补全接入点（含 `providers.name`）、`stale` 与价格条目最新版本摘要，`registry_available` 标记登记库是否可读；可按 `endpoint_id` 过滤、`limit` 1–500；缺表 503 `endpoint_bindings_not_ready`；需 `config.read`）、
+`POST /api/pricing/simulate`（只读试算：按统一判价入口在事件时间选基础价与规则（先接入点绑价，再查启用的模型别名换算实际模型 / 计价模型，再按服务商 + 模型 + 协议面、服务商 + 模型、模型兜底的优先级匹配生效版本；`base_price_id` 显式指定时绕过别名与绑价），接受内联规则或 `rule_id`/`rule_version`；返回逐项费用 `lines`、积分明细 `credits`、命中标签 `price_tags`、解释记录 `trace` 与判价轨迹 `lookup`（`criterion` / `alias_applied` / `actual_model` / `price_model` / `bound_price_id` / `binding_miss`）；缺失价格返回 `status=unpriced` 且 `total_micros=null`，坏规则/坏 CEL 422 `pricing_config_invalid`；不写库不写审计；需 `config.read`）、
+`GET /api/pricing/rules`（规则集列表：管理库 `price_rules` 全部版本行，按 id 升序、version 倒序，带状态 active/scheduled/expired、`provider_name` 与解析后的 `rule_json`；可按 `id` / `model` / `provider_id` 过滤，`limit` 1–500；缺表或坏 JSON 503 `price_rules_not_ready`；需 `config.read`）、
+`GET /api/pricing/rules/{id}`（规则详情：缺省当前生效版本，没有生效版本回退最新版本；可带 `?version=N`；不存在 404 `price_rule_not_found`；`version<1` 422 `invalid_version`；需 `config.read`）、
+`GET /api/pricing/rules/{id}/versions`（规则版本历史：version 倒序带状态；不存在 404 `price_rule_not_found`；需 `config.read`）、
 `/api/changes`、`/api/system/config`
 
 对话：`POST /api/chat`（SSE：text.delta / a2ui / tool.call / tool.result / error / done；需 `chat.use`）、`GET /api/chat/info`（模型名、是否已配置、按当前角色裁剪后的工具清单；需 `chat.use`）、`GET /api/chat/conversation/{id}`（取回文字历史，内存没有时从对话日志还原并带 `from_log`；需 `chat.use`）、`GET /api/chat/logs`（每轮对话日志：`conversation_id` / `account_id` / `limit` 过滤，返回 `{turns, redacted: true}`；非平台超管只能查本人、越权 403；需 `chat.use`）
@@ -214,8 +219,10 @@ docker run --rm -p 127.0.0.1:8788:8788 \
   `aigw.chat`（`Column` / `Text` / `Table` / `BarChart` / `Form` / `TextField` / `Button`）；属性逐项白名单，
   越界组件整条丢弃并记诊断。双向函数调用与组件目录协商**没做**。
 - **工具清单由一份声明生成**（`server/chat_tools.py` 的 `DECLARATIONS`、`server/chat_write.py` 的 `WRITE_KINDS`）：
-  读工具三十四个——覆盖网关状态 / 配置 / 结构、组织 / 用户 / 团队 / 项目 / Agent / 归属字典、接入方 / 接入点 / 路由 / 模型清单差异、价格表 / 模型别名 / 接入点绑价 / 官方计价草案、上游跟踪提案、密钥、用量汇总 / 事件 / 未计价、变更 / 熔断 / 备份 / 统计时区 / 健康、账号 / 权限矩阵 / 认证事件、配额 / 模型组 / 告警，以及探测与跟踪提案相关读工具；
-  写表单五十五个——身份模型、密钥生命周期、配额与模型组、归属字典、价格表发布（`price_publish`，含 `draft_id` 预填）、模型别名、接入点绑价、接入方 / 接入点、密钥签发 / 吊销 / 轮换、更换上游密钥、重载、统计时区、账号与权限、立即备份、上游跟踪提案忽略 / 驳回（`propose_<kind>`，只出表单）。
+  读工具四十一个——`usage_health`（用量通道健康与容量：队列 / 丢弃 / 缺失 / 归属丢弃计数、写库耗时与失败、用量库大小与最近重建）、`usage_unpriced`（未计价跟踪：缺价格 / 缺令牌数 / 无接入点调用与占比）、`list_users`（内部用户：登录名 / 展示名 / 状态 / 组织与团队 / 密钥数）、`list_teams`（团队：所属组织 / 成员 / 项目 / 密钥 / 模型名单）、`list_projects`（项目：所属团队与组织 / 密钥 / 模型名单）、`list_agents`（Agent：启停 / 隔离 / 密钥数）、`gateway_status`（版本、提交号、运行时长、快照是否要重载）、`runtime_config`（只报已配置/未配置）、
+  `schema_status`、`list_organizations`（带成本中心）、`list_users`、`list_teams`、`list_projects`、`list_agents`、`list_dictionary`（M1.4 归属字典条目）、`list_prices`（M5.4 价格表版本与原币单价）、`list_model_aliases`（模型别名：别名 → 实际模型 → 计价模型、启停状态与备注）、`list_endpoint_price_bindings`（接入点绑价：接入点编号 / 价格条目 / 备注，补全接入点与价格摘要及登记库可用性）、`list_price_rules`（V1.2 WP1 计价规则集版本、定价模型类型、基础价与规则 JSON）、`list_official_price_drafts`（V1.2 WP5E-1 官方计价草案摘要：建议新建/新版本目标、费率与规则摘要、来源、待核对项与未建模条款，不回传整页原文）、`list_provider_fees`（V1.2 WP2 平台费与 BYOK 费条目：费用类型、基数、条件与效果 JSON、收费去向、周期、生效期与状态）、`list_credit_packs`（V1.2 WP3 积分包 / 充值余额 / 额外用量条目：面额或按接口价折算、有效期、购买限制、资格、应用与退款配置、生效期与状态）、`list_billing_plans`（V1.2 WP4 订阅套餐条目：产品线、档位、价格与周期 / 期限价 / 买赠、额度池与模型分组、抵扣规则、限速与席位、超限路径、密钥隔离、生效期与状态；`holdings: true` 时同返套餐持有实例）、`list_change_proposals`（V1.2 WP5B 上游跟踪提案摘要：状态、变化类型、接入方、摘要、生效期、合并次数、证据链接与决定理由；不返回整页原文）、`list_providers`、`list_endpoints`、`routes_for_model`、`provider_model_diff`（已有接入方的上游模型清单差异：已登记 / 可新增 / 仅本地，只读，应用走既有变更预览）、
+  `list_keys`、`usage_summary`、`usage_events`、`list_changes`（M9.10 起为登记库 + 权限审计合并读模型，支持 `category`、按角色裁剪）、`probe_endpoint`（发最小真实请求、报上游状态码，不写熔断），以及 M12.11 补齐的 `list_circuits`（熔断快照）、`list_backups`（备份目录与最近备份）、`usage_timezone_status`（统计时区与待重算）、`list_accounts`（脱敏账号清单）、`list_permission_matrix`（只读权限矩阵）、`list_auth_events`（认证与账号事件，只对完整审计角色开放）；
+  写表单六十三个——身份模型（`user_upsert` / `user_disable` / `user_enable` / `user_delete`、`org_delete`、`org_member_upsert` / `org_member_remove`、`team_upsert` / `team_disable` / `team_enable` / `team_delete`、`team_member_upsert` / `team_member_remove`、`project_upsert` / `project_disable` / `project_delete`、`agent_upsert` / `agent_disable` / `agent_enable`）与密钥生命周期（`key_set_note` / `key_set_alias` / `key_block` / `key_unblock` / `key_delete`）、配额（`quota_upsert` / `quota_remove`，`quota.write`）、模型组（`model_group_upsert`，`model_catalog.write`）、密钥可用模型（`key_set_allowed_models`，`model_catalog.write`）、组织（`org_upsert` 含成本中心、联系人与模型上限）、归属字典（`dictionary_upsert` / `dictionary_disable`）、价格表发布（`price_publish`，`price.publish`，含可选 `draft_id` 按官方计价草案预填，显式字段优先，敏感操作走二次验证）、模型别名维护（`model_alias_upsert`，`model_alias.upsert`，权限 `model_catalog.write`，敏感操作走二次验证）、接入点绑价（`endpoint_price_binding_upsert` / `endpoint_price_binding_remove`，`endpoint_price_binding.upsert` / `.remove`，权限 `price.write`，敏感操作走二次验证）、计价规则发布（`price_rule_publish`，`price_rule.publish`，含可选 `draft_id` 预填，规则 JSON 用文本域，敏感操作走二次验证）、平台费 / BYOK 费发布（`provider_fee_publish`，`provider_fee.publish`，条件与效果 JSON 用文本域，敏感操作走二次验证）、积分包发布（`credit_pack_publish`，`credit_pack.publish`，七个配置字段用 JSON 文本域，敏感操作走二次验证）、订阅套餐发布（`billing_plan_publish`，`billing_plan.publish`，六个配置字段用 JSON 文本域，敏感操作走二次验证）、订阅管理（`subscription_create` / `subscription_binding_upsert` / `subscription_binding_remove` / `subscription_cost_record`，对应订阅绑定与账单 op）、接入方、接入点的新建/修改与停用，密钥签发、吊销与轮换（`key_rotate`：`key.create` + `key.set_expiry`），更换上游密钥（`provider_set_secret`，密码框），重载网关（`reload`，表单后走独立确认框），统计时区设置（`setting_upsert`，`usage.day_offset`），账号与权限（`account_create` / `account_disable` / `account_enable` / `account_role` / `account_invite` / `account_reset_password`），立即备份（`backup`，表单后走独立确认框调 `POST /api/system/backups`）、上游跟踪提案忽略 / 驳回（`tracking_proposal_ignore` / `tracking_proposal_reject`，理由必填，按提案类型动态判权，表单后走独立确认框调跟踪接口）（`propose_<kind>`，只出表单）。
   工具结果由服务端整理成表格/图表，不交给模型拼 JSON；返回字段按白名单裁剪，密钥只有脱敏前缀。
 - **权限裁剪**：`/api/chat*` 先判 `chat.use`；工具清单按当前角色的动作过滤（读工具按目标动作、`propose_<kind>` 按对应写动作、`propose_change` 只在有 `config.write` 或 `key.write` 时出现），执行前再按同一份映射判一次；越权工具不出现，模型被诱导直接调用也会返回拒绝结果。
 - **写操作只到预览确认**：表单提交把字段拼成 ops（字段名与 `admin apply` 的 op 同名；内置租户参数由管理面服务端自动补上，不出现在表单、列表与对话工具里），
@@ -223,9 +230,11 @@ docker run --rm -p 127.0.0.1:8788:8788 \
   人点确认才落库，落库由网关二进制执行；签发成功的明文经回调回到面板，只显示这一次。服务端没有给 agent 用的写接口。
 - **M12.12-A 新增的三个写表单**：密钥轮换（预填旧密钥前缀/到期/宽限期默认 72 小时，提交拼 `key.create` + `key.set_expiry`，旧到期 = `min(原到期, 现在+宽限期)`；属敏感操作，确认框要求当前密码二次验证，成功后的新明文只在面板显示一次）；网关重载（表单提交打开独立 `ReloadConfirmDialog`，确认才调 `POST /api/gateway/reload` 并显示加载的接入点/模型组数，沿用重载审计与 `reload.run` 权限）；统计时区设置（预填当前偏移、标签与日汇总实况，提交 `setting.upsert usage.day_offset` 走既有确认卡与自动重载，提示改完需重跑日汇总）。
 - **M12.12-B 新增的七个写表单**：账号创建（登录名/类型/初始角色/展示名，确认框确认后调 `POST /api/auth/accounts`，成功后面板只显示一次邀请链接与「一次性邀请链接，只显示这一次」，关闭即清空，不进对话日志 / localStorage）；停用 / 启用 / 改角色 / 重发邀请（表单预填账号现状与状态，确认后调既有账号接口；改角色撤销会话、重发邀请旧链接失效，新链接同样一次性显示）；重置密码（表单只读展示目标账号，确认框内输入管理员当前密码 + 新临时密码 + 确认，管理员密码错误显示「管理员密码不正确。」并留在确认态，成功清空密码并提示须改密）；立即备份（表单 → `BackupConfirmDialog` → `POST /api/system/backups`，成功显示备份目录名 / 写入目录数 / 库数与字节数，失败显示原因可重试，不提供网页恢复）。账号六个表单权限 `account.write`、备份 `ops.run`，按矩阵仅平台超管可见。
-- **M5.4 价格表 / V1.2 WP0 迁移**：`/prices` 页（按条目分组、版本历史、发布新版本表单、原币 USD/CNY 单价折算展示；未迁移或管理库缺表时提示迁移且不显示写按钮）；`model_prices` 存放在管理库(ADMIN_DB) v5，`/api/prices` 与对话 `list_prices` 都读管理库；`price.publish` 由管理面 `server/pricing/price.py` 校验并落库（改价即新版本、生效期左闭右开不重叠、上一开放版本自动关闭、无删除入口；属敏感操作走 M9.4 再认证，审计写 `pricing_changes`，不要求重载、不调用网关二进制）；旧登记库价格数据用 `python -m server.pricing_migration --registry <登记库> --admin-db <管理库> [--plan]` 迁入，随后 `admin migrate --registry` 升 v7 移除登记库 `model_prices`。
-- **M3.4 模型别名 / M2.7 接入点绑价**：管理库升到 v8，自动新增 `model_aliases`（`alias` 主键、`actual_model`、`price_model` 可空、`enabled`、`note`、`created_at` / `updated_at`）与 `endpoint_price_bindings`（`endpoint_id` 主键、`price_id`、`note`、`created_at` / `updated_at`），不改登记库 `endpoints`；统一判价入口 `server/pricing/lookup.py` 供事件费用估算、花费与未计价分项共用：接入点绑定 → 启用别名换算（只查一跳，停用不命中）→ 标准匹配（服务商 + 模型 + 协议面 > 服务商 + 模型 > 协议面 + 模型 > 模型兜底，同分按生效起 / 版本 / 编号倒序，生效期左闭右开），绑定价在事件时间未生效时回退标准匹配并记 `binding_miss`；`/prices` 页改为「价格条目 / 模型别名 / 接入点绑价」三个 shadcn Tabs 页签，别名新建 / 编辑 / 停用与绑价绑定 / 解绑 / 解除都产出变更文档走预览确认与二次认证，确认卡说明「不涉及（这份变更维护的是模型别名或接入点绑价）」；对话补齐两个读工具与三个写表单（A2UI 表格与预填），权限分别为 `model_catalog.write`（别名）与 `price.write`（绑价）。
-- **已退场（2026-12-22）**：V1.1 财务关账链（M13.5 账期切分 / M5.5 成本重算 / M5.6 组织结算单 / M5.7 导出 / M12.3 自然语言查账）、V1.2 订阅与成本分摊链（M5.12–M5.18）、M5.11 计价规则引擎及规则类官方草案已整体移除，保留用量计量、价格表、模型别名、接入点绑价、配额 / 预算 / 告警与消费统计；既有旧库中的历史表不删除，新建库不再创建。
+- **M5.4 价格表 / V1.2 WP0 迁移**：`/prices` 页（按条目分组、版本历史、发布新版本表单、原币 USD/CNY 单价折算展示；未迁移或管理库缺表时提示迁移且不显示写按钮）；V1.2 WP0 起 `model_prices` 存放在管理面独占的管理库(ADMIN_DB) v5，`/api/prices` 与对话 `list_prices` 都读管理库；`price.publish` 由管理面 `server/pricing.py` 校验并落库（改价即新版本、生效期左闭右开不重叠、上一开放版本自动关闭、无删除入口；属敏感操作走 M9.4 再认证，审计写 `pricing_changes`，不要求重载、不调用网关二进制）；旧登记库价格数据用 `python -m server.pricing_migration --registry <登记库> --admin-db <管理库> [--plan]` 迁入（行数与 SHA-256 哈希一致性校验、重复幂等、管理库数据不一致拒绝覆盖），随后 `admin migrate --registry` 升 v7 移除登记库 `model_prices`；对话 `list_prices` / `list_price_rules`（读工具 22 个）与 `price_publish` / `price_rule_publish`（写表单 25 个）；官方价策分析覆盖七家，并区分 API 按量、Coding Plan 套餐与超限充值 / 积分包 / 平台费；第 34 支回归 `check-prices.mjs` 已改写覆盖迁移、v7 与试算接口；V1.2 WP0 计价底座新增 `server/pricing_cel.py`（固定依赖 `cel-python==0.5.0`，许可与供应链审查见 `../design/ai-gateway-管理面计价规则-CEL依赖许可审查.md`）、`server/pricing_engine.py`（全部定价原语 / 结构化条件 / 修饰叠放 / 积分 / `pricing_model_type` 插件注册表）、`server/pricing_simulate.py` 与上述只读试算接口，引擎与试算单测 46 条（`test_pricing_engine.py` 34 条、`test_pricing_simulate.py` 12 条）。
+- **M3.4 模型别名 / M2.7 接入点绑价**：管理库升到 v8，自动新增 `model_aliases`（`alias` 主键、`actual_model`、`price_model` 可空、`enabled`、`note`、`created_at` / `updated_at`）与 `endpoint_price_bindings`（`endpoint_id` 主键、`price_id`、`note`、`created_at` / `updated_at`），不改登记库 `endpoints`；统一判价入口 `server/pricing/lookup.py` 供试算、事件费用估算、花费与未计价分项共用：接入点绑定 → 启用别名换算（只查一跳，停用不命中）→ 标准匹配（服务商 + 模型 + 协议面 > 服务商 + 模型 > 协议面 + 模型 > 模型兜底，同分按生效起 / 版本 / 编号倒序，生效期左闭右开），绑定价在事件时间未生效时回退标准匹配并记 `binding_miss`；`/prices` 页改为「价格条目 / 模型别名 / 接入点绑价」三个 shadcn Tabs 页签，别名新建 / 编辑 / 停用与绑价绑定 / 解绑 / 解除都产出变更文档走预览确认与二次认证，确认卡说明「不涉及（这份变更维护的是模型别名或接入点绑价）」；对话补齐两个读工具与三个写表单（A2UI 表格与预填），权限分别为 `model_catalog.write`（别名）与 `price.write`（绑价）。
+- **M13.5 统计时区 / 账期切分**：用量事件按 UTC 落库，统计时区偏移 `usage.day_offset` 配置在登记库 `settings`，统计时区与日汇总口径由系统信息页配置；`GET /api/costs/periods` 按部署统计时区返回账期边界、时区与当前账期，供订阅月度分摊使用。
+- **M5.15–M5.18 订阅管理与月度分摊**：保留订阅方案模板（`GET /api/pricing/subscription-templates`）、订阅实例与绑定（`/api/subscriptions`、`/api/subscriptions/verify-key`、`subscription_create` / `subscription_binding.*` / `subscription_cost.record`）、订阅账单（`GET /api/costs/subscription-bills`）、用量评级与参考单位 token 单价、账期分摊草稿（`GET /api/costs/allocation`、`POST /api/costs/allocation/run`）和订阅成本查询（`list_subscription_costs`）；前端提供 `/subscriptions`「订阅管理」与 `/cost-allocation`「订阅分摊」页。订阅月度固定费分摊与账单保留，不含财务关账流程。
+- **已退场：财务关账流程**：M5.5 成本重算、账期锁定、成本调整单、M5.6 组织结算单、M5.7 用量与成本导出与 M12.3 自然语言查账（`cost_report`）均不再提供接口、页面、权限动作或对话工具；其管理库建表也不再由新库创建，既有库历史表保留不删。
 - **M1.4 / M1.5 归属字典与成本中心**：`/dictionary` 页维护项目 / 应用 / 工具三类条目（新建 / 改名 / 停用 / 启用走预览确认，不物理删除）；身份库 keys v5 新增 `dictionary_entries` 与 `organizations.cost_center`，新密钥默认项目 / 应用 / 工具必须引用对应种类存在且启用的字典条目（M4.6 起三类默认归属都接入签发与轮换；老库无字典表沿用旧行为）；用户侧不出现租户概念，写操作由服务端注入内置参数；组织管理页新增成本中心列与输入、对话 `org_upsert` 带成本中心字段（缺列隐藏/拒绝写入）；对话新增 `list_dictionary` 与 `dictionary_upsert` / `dictionary_disable`。
 - **正文渲染**：助手回答按 Markdown 渲染（标题、列表、表格、代码块、引用、粗体 / 行内代码 / 链接），
   全部走 React 元素，不用 `innerHTML`，也不引第三方 Markdown 依赖。
@@ -281,7 +290,7 @@ docker run --rm -p 127.0.0.1:8788:8788 \
 
 权限决定「能不能做」，二次验证确认「此刻是不是本人在做」。现有敏感写操作在应用前必须再核对一次当前账号密码：
 
-- **策略**（`server/main.py` 的 `SENSITIVE_CHANGE_OPS`）：密钥签发 / 吊销 / 到期 / 封禁 / 解封 / 删除、组织 / 用户 / 团队 / 项目删除、更换上游密钥、价格发布（M5.4）、模型别名与接入点绑价；2FA / 通行密钥随 M14.19–20。
+- **策略**（`server/main.py` 的 `SENSITIVE_CHANGE_OPS`）：`key.create`（成功会显示一次密钥明文）、`key.revoke`、`key.set_expiry`（轮换宽限期）、`provider.set_secret`（写入 / 更换上游密钥）、`price.publish`（改价 / 发布价格版本，M5.4 接入）。导出全量（M5.7）尚未实现，落地时接入同一套策略；2FA / 通行密钥随 M14.19–20。
 - **流程**：`/api/change/plan` 返回 `reauth.required=true` 与触发的 op → 用户在确认框输入当前密码 → `POST /api/auth/reauth` 核对密码并签发一次性凭证 → 带 `X-Reauth-Token` 调 `/api/change/apply` → 核销成功后才调网关落库。凭证绑定「账号 + 会话 + `sha256(change_token)`」、只存哈希、300 秒过期、一次有效；任何校验失败都不消耗原计划令牌（用户重输密码仍可应用同一份计划）。
 - **界面**：`PlanApplyDialog` 在预览区显示「当前密码（敏感操作二次验证）」密码框（`#reauth-password`），密码为空时「确认并应用」禁用；密码错误留在预览并提示，成功后清空密码状态，不进 localStorage / sessionStorage。非敏感计划完全不变。
 - **审计与零明文**：`reauth_success` / `reauth_failed` 落 `admin_auth_events`（`method=password`，`detail` 只含 scope 与失败原因），密码、变更计划令牌、再认证凭证都不进日志、审计与数据库明文（`admin_reauth_tokens` 只有 `token_hash`）；错误密码走独立限流器，不会把登录限流锁死。
@@ -319,7 +328,7 @@ ALTER TABLE virtual_keys ADD COLUMN created_at TEXT;   -- 签发时刻
 ALTER TABLE virtual_keys ADD COLUMN note TEXT;         -- 备注
 ```
 
-身份库 keys 现为 v13：v5 建字典与成本中心，v6 加联系人与密钥可用模型，v7–v13（V1.2.1）改为用户 / 组织 / 团队 / 项目 / Agent 归属模型、删除旧 `subjects` 表与 `subject_id`、增加封禁、模型上限与密钥别名（同时删除客户表）。登记库现为 v11（v8–v11 新增模型组、可见性与配额作用域变化）；用量库现为 v6（v4–v6 被拒记录、配额用量与身份维度）。管理库结构 v10（V1.1 阶段 2/3/4）在 v7（V1.2：账号绑定、告警与通知、找回密码令牌表）基础上新增模型别名、接入点绑价与跟踪提案 / 证据 / 事件等表；成本重算、结算导出等已退场功能不再建表，既有旧库多余表保留不删。旧价格数据先用 `python -m server.pricing_migration --registry <登记库> --admin-db <管理库>` 迁入管理库，再跑 `admin migrate --registry <path> --keys <path> --usage <path>` 升到最新版本；顺序不能反。管理库为空而登记库仍有价格数据时，价格表页面与 `price.publish` 返回 503 / 校验提示（需要运行迁移工具）。
+身份库 keys 现为 v13：v5 建字典与成本中心，v6 加联系人与密钥可用模型，v7–v13（V1.2.1）改为用户 / 组织 / 团队 / 项目 / Agent 归属模型、删除旧 `subjects` 表与 `subject_id`、增加封禁、模型上限与密钥别名（同时删除客户表）。登记库现为 v11（v8–v11 新增模型组、可见性与配额作用域变化）；用量库现为 v6（v4–v6 被拒记录、配额用量与身份维度）。管理库结构 v10 在 v7（V1.2：账号绑定、告警与通知、找回密码令牌表）基础上新增模型别名、接入点绑价，以及订阅绑定、订阅账单、订阅用量评级与账期分摊表；成本重算、组织结算单与导出表已退场，新库不再创建，既有库保留历史表。旧价格数据先用 `python -m server.pricing_migration --registry <登记库> --admin-db <管理库>` 迁入管理库，再跑 `admin migrate --registry <path> --keys <path> --usage <path>` 升到最新版本；顺序不能反。管理库为空而登记库仍有价格数据时，价格表页面与 `price.publish` 返回 503 / 校验提示（需要运行迁移工具）。
 加完（不论手抄还是 `admin migrate`）都要**重启网关**：网关启动时才探测这些列，重启之前它看不到 `expires_at`。那时的表现是「签发 Key」表单里到期时间置灰并写明原因，
 绕过界面直接提交带到期时间的签发也会在预览接口被拦下（422）。前缀、创建时间、备注三列缺了不影响签发，只是列表里对应的信息是空的。
 
@@ -341,8 +350,6 @@ ALTER TABLE virtual_keys ADD COLUMN note TEXT;         -- 备注
 管理面身份认证（2026-12-15）：账号（内部 / 外部）、一次性邀请与首次设密、账号密码登录与双维限流、服务端会话（默认空闲 30 分钟 + 最长 12 小时、单账号 1 个会话、新登录挤旧、可踢出与退出）、改密与强制首次改密、管理员再认证重置密码、认证审计、本机 `server.bootstrap_admin` 初始化首个管理员；共享口令登录已移除；页面有登录 / 邀请设密 / 账号管理 / 安全会话；数据在管理库（`ADMIN_DB`，默认 `.local/db/gw-admin.db`，管理面自建表）；密码存 Argon2id 哈希，邀请与会话令牌库中只存 SHA-256。机器令牌暂不做；数据范围绑定留 V1.2。
 
 用量汇总（2026-12-15）：新增 `usage_daily` 日汇总与 usage 迁移 v2（网关同事务增量累加 + 历史回填）；管理面 `server/usage_summary.py` 提供日窗口摘要、六维交叉聚合（单维 / 多维）、筛选项、密钥近况与变更影响面；新增 `/api/usage/aggregate` 与「用量汇总」页（`/usage-summary`，按 `usage.summary.read` 裁剪），概览 / 健康 / 密钥 / 影响面 / 对话摘要全部切到日汇总层；明细页 `/api/usage/events` 契约不变。
-
-> 以下为历史演进记录，保留当时的验收口径。其中成本重算 / 账期、结算导出、自然语言查账、计价规则引擎、平台费、积分包、订阅套餐与持有等功能已于 2026-12-22 整体退场，以当前代码与本文件前面的说明为准。
 
 价格表（2026-12-16）：V1.1-B 落地 M5.4，V1.2 WP0 完成迁移——`model_prices` 放进管理库(ADMIN_DB) v5（主键 id+version，适用范围 = 服务商 / 模型 / 协议面且允许通用兜底，原币 USD/CNY，整数最小货币单位 1e-6 × 每百万 token；输入 / 输出 / 缓存读取必填，缓存写入可选），登记库升 v7 移除该表；迁移工具 `server.pricing_migration` 做行数 + SHA-256 哈希一致性校验、`--plan` 只读预览、重复幂等、数据不一致拒绝覆盖；`price.publish` 由管理面校验落库（改价即新版本、生效期左闭右开不重叠、新版本必须晚于最近版本起点并自动关闭上一开放版本、无删除 / 原地改价；审计写 `pricing_changes`、不要求重载、不调用网关二进制）；`GET /api/prices` 与对话 `list_prices` 读管理库；`price.publish` 纳入 M9.4 二次验证；WP0 计价底座（`pricing_engine.py` / `pricing_cel.py` / `pricing_simulate.py`）支持全部定价原语、结构化条件与时段、修饰与积分、CEL 受限表达式与插件注册，并提供只读 `POST /api/pricing/simulate`；第 34 支回归 `check-prices.mjs` 覆盖迁移、v7 与试算，`check-chat` / `check-permissions` / `check-reauth` / `check-migrations` 适配；设计文档见 `../design/ai-gateway-管理面价格表设计.md` 与 `../design/ai-gateway-管理面计价规则与产品计费设计.md`。
 归属字典与成本中心（2026-12-16）：V1.1-A 落地 M1.4 / M1.5——身份库 keys 迁移 v5 新增 `dictionary_entries`（kind project/application/tool + id 主键、tenant_id、name、enabled）与 `organizations.cost_center`；`admin apply` 新增 `dictionary.upsert` / `dictionary.disable` 并扩展 `org.upsert.cost_center`（审计分类 permission、类型不可改、停用不删行；内置租户参数由管理面自动注入）；`key.create` 的 `project_id` 在有字典表时校验存在/启用，老库无表保持旧行为；新增 `GET /api/dictionary`；前端新增「归属字典」页 `/dictionary`、组织页成本中心列与表单；对话读工具 19→20（`list_dictionary`）、写表单 21→23（`dictionary_upsert` / `dictionary_disable`、`org_upsert` 增成本中心）；新增第 33 支回归 `check-dictionary.mjs`，`check-chat` / `check-permissions` / `check-keys` / `check-migrations` 适配；设计见 `../design/ai-gateway-管理面归属字典与成本中心设计.md`。
@@ -397,7 +404,7 @@ V1.2 封版（2026-12-19）：配额与限流、模型可见性、路由与可�
 
 统计时区第一期（2026-12-15）：登记库 `settings` 表 + `usage.day_offset`（UTC 或固定偏移 ±HH:MM），网关按偏移归日并在重载时同步；usage 迁移 v3 建 `usage_meta`；`admin rebuild-usage-daily` 支持 `--plan` 预览、备份与单事务重建；管理面接口统一返回 `timezone_offset_minutes` / `timezone_label`，口径不一致返回 503 `usage_summary_rebuild_required`；系统信息页新增「统计时区」配置卡（`setting.upsert`，`config.write`），用量汇总页新增统计时区标签与自定义日期，概览 / 健康 / 密钥 / 对话标题改动态时区标签；`check-usage-summary`、`check-migrations` 适配，单测与回归更新。
 
-管理面权限管理（2026-12-15）：在身份认证基础上落地 V1.0 权限管理。`server/permissions.py` 定义 7 角色 × 29 动作矩阵、默认拒绝判定、路由分类、写操作与对话工具动作映射（矩阵唯一数据源为 `design/AiGateway-管理面功能清单.xlsx`「角色权限矩阵」，单测逐格比对）；管理库新增 `admin_account_roles`（`ADMIN_DB` 的 `user_version` 1→2 自动加表，回填 bootstrap 账号→`platform_admin`、其他内部账号→`internal_readonly`、外部账号不建角色；读不到权限表失败关闭）。V1.0 可分配内部角色为平台超管 / 运维 / 成本管理员 / 内部只读；外部账号无角色，只保留本人安全操作。账号管理页显示角色、新建可选角色、可改角色（改角色撤销目标全部会话并记审计）；新增只读「权限对照」页；前端按会话权限裁剪侧栏、路由、写按钮与对话面板，无权限路由落到安全设置并显示提示，后端仍逐次强制校验；最后启用的平台超管不可停用或降级，`server.bootstrap_admin` 可作为本机恢复入口。组织 / 项目绑定与 `quota.request` 留 V1.2。
+管理面权限管理（2026-12-15）：在身份认证基础上落地 V1.0 权限管理。`server/permissions.py` 定义 7 角色 × 24 动作矩阵、默认拒绝判定、路由分类、写操作与对话工具动作映射（矩阵唯一数据源为 `design/AiGateway-管理面功能清单.xlsx`「角色权限矩阵」，单测逐格比对）；管理库新增 `admin_account_roles`（`ADMIN_DB` 的 `user_version` 1→2 自动加表，回填 bootstrap 账号→`platform_admin`、其他内部账号→`internal_readonly`、外部账号不建角色；读不到权限表失败关闭）。V1.0 可分配内部角色为平台超管 / 运维 / 成本管理员 / 内部只读；外部账号无角色，只保留本人安全操作。账号管理页显示角色、新建可选角色、可改角色（改角色撤销目标全部会话并记审计）；新增只读「权限对照」页；前端按会话权限裁剪侧栏、路由、写按钮与对话面板，无权限路由落到安全设置并显示提示，后端仍逐次强制校验；最后启用的平台超管不可停用或降级，`server.bootstrap_admin` 可作为本机恢复入口。组织 / 项目绑定与 `quota.request` 留 V1.2。
 没做：MCP 工具集（对话的工具表已是 JSON Schema，要暴露成 MCP server 时不用重写）；机器令牌、2FA / 通行密钥 / 单点登录、客户门户等按功能清单留 V2.0 / V2.1。
 
 ## 校验脚本
@@ -410,7 +417,7 @@ V1.2 封版（2026-12-19）：配额与限流、模型可见性、路由与可�
 cd aigateway-admin
 export PATH="/opt/homebrew/bin:$PATH"      # 若 node/npm 不在 PATH（本机 /opt/homebrew/bin）
 
-bash scripts/run-checks.sh                 # 验收：默认清单逐支跑，全过输出「全部通过」且退出码 0
+bash scripts/run-checks.sh                 # 验收：默认清单 43 支逐支跑，全过输出「全部通过（43 支）」且退出码 0
 bash scripts/run-checks.sh check-ui check-audit-trail   # 只复跑点名脚本（不带 .mjs）
 ```
 
@@ -425,17 +432,20 @@ bash scripts/run-checks.sh check-ui check-audit-trail   # 只复跑点名脚本�
 
 数据库备份在 `check-backup.mjs`：起临时管理面 / 临时四个库 / 两个临时备份目录，验证备份列表、`ops` 角色无 `ops.run`、平台超管触发备份、两个目录各一份含四个库的清单、恢复演练 `--plan` 不写目标、`admin restore` 恢复内容并自动留 pre-restore 备份、系统页备份卡片与日志零明文。
 
-权限管理在 `check-permissions.mjs`：起临时 uvicorn、临时 `ADMIN_DB` 与临时登记库，覆盖 bootstrap 平台超管、内部账号默认角色与外部账号无角色、权限矩阵接口 7×29、各角色代表接口与 403、变更文档 ops 动作映射（含未知 op 拒绝）、未登记 `/api/*` 路由默认拒绝、对话工具按角色裁剪（含 M12.12-B 7 个新表单仅平台超管可见）、改角色撤销旧会话与 `role_changed` 审计、最后平台超管停用 / 降级 409、变更审计与账号审计类别过滤（含 M9.10 权限类合并行、`category=permission` 过滤、未知分类 422、部分审计角色看不到权限类）、数据库 / 日志零明文，以及 Playwright 验证不同角色导航 / 写按钮 / 无权限提示 / 对话入口、只读权限对照页 29 行与变更记录页权限分类筛选 / 来源标签。
+权限管理在 `check-permissions.mjs`：起临时 uvicorn、临时 `ADMIN_DB` 与临时登记库，覆盖 bootstrap 平台超管、内部账号默认角色与外部账号无角色、权限矩阵接口 7×29、各角色代表接口与 403、变更文档 ops 动作映射（含未知 op 拒绝）、未登记 `/api/*` 路由默认拒绝、对话工具按角色裁剪（含 M12.12-B 7 个新表单仅平台超管可见、V1.2 WP1 规则读写工具按价格权限裁剪）、改角色撤销旧会话与 `role_changed` 审计、最后平台超管停用 / 降级 409、变更审计与账号审计类别过滤（含 M9.10 权限类合并行、`category=permission` 过滤、未知分类 422、部分审计角色看不到权限类）、数据库 / 日志零明文，以及 Playwright 验证不同角色导航 / 写按钮 / 无权限提示 / 对话入口、只读权限对照页 29 行与变更记录页权限分类筛选 / 来源标签。
 归属字典与成本中心在 `check-dictionary.mjs`（第 33 支）：临时管理面 / 身份库 / 登记库，覆盖老库兼容（无字典表 / 无 cost_center 时 503 与旧行为）→ `admin migrate --keys` 预览/升级 v5/重复空操作 → Playwright 在「归属字典」页新建项目 / 应用 / 工具、改名、停用 / 启用 → 写入校验 → `key.create` 项目引用校验（启用可签、停用 / 不存在拒绝、已签发不受停用影响）→ 组织成本中心设置 / 清空 / 启用保留 / 审计差异 → 变更记录页中文标签与零明文。
 新功能对应的脚本：接入方图标与品牌色、接入点的多模态与思考档位、组织的新建/改名/停用、缺展示列的老库，都在 `check-display-and-org.mjs`；
+主体的新建/改名/停用与恢复、建好后不可改、组织停用后已有主体照常维护、缺展示名列的老身份库，在 `check-subjects.mjs`；
 整条里程碑 A 的闭环仍是 `check-milestone-a.mjs`。
-`check-display-and-org.mjs` 会**直接往常驻的身份库和登记库里插、删自己的夹具行**（组织、密钥、测试接入点），跑完清掉。
+`check-subjects.mjs` 和 `check-display-and-org.mjs` 一样会**直接往常驻的身份库和登记库里插、删自己的夹具行**（组织、主体、密钥、测试接入点），跑完清掉；
+它的临时端口 8795 与 `check-sidebar-status` 相同，所以只能串行跑（总入口本来就是逐支串行）。
 虚拟密钥的签发（明文只出现一次）、列表、到期即 401、吊销立即 401、校验类拒绝、重放不重签、明文零留存、老库与「网关看不到到期列就拦」，
 对话面板在 `check-chat.mjs`：用 `scripts/fake-llm.py` 当假模型（按消息里的关键词选剧本：密钥 / 用量 / 表单 / 失败），起临时管理面（8785），断言流式文本、密钥表格（不含哈希）、用量图表与明细、表单提交打开预览确认（取消后无副作用）、模型 500 时错误可读、窄屏不溢出、页面与日志里都没有测试密钥；
-2026-12-13 起还逐个触发读工具与写表单（消息里写 `CALL <工具名> <JSON>`，假模型照着调；当前覆盖全部 34 个读工具与 55 类写表单），并断言确认卡三项齐全、取消后组织/密钥数量不变、签发密钥的卡片写明「不涉及模型组」；
+2026-12-13 起还逐个触发读工具与写表单（消息里写 `CALL <工具名> <JSON>`，假模型照着调；M12.11 后覆盖 19 个读工具与 11 类写表单，M1.4 后覆盖 `list_dictionary` 与 `dictionary_upsert` / `dictionary_disable`，读 20 / 写 23），并断言确认卡三项齐全、取消后组织/主体/密钥数量不变、停用主体的表单预填仍是「否」、签发密钥的卡片写明「不涉及模型组」；
 2026-12-16 起还覆盖 M12.12-A 三个新写表单：密钥轮换表单提交后生成 `key.create` + `key.set_expiry` 两条 ops、确认框出现再认证密码框、填当前密码真应用后新明文只在面板出现一次且关闭即消失、`/api/keys` 验证旧 key 到期与新 key 落库；重载表单提交打开确认框并真调重载接口显示「已重载」；统计时区表单填 `+09:00` 提交生成 `setting.upsert usage.day_offset` 并打开统计设置确认卡、取消不落库；
 2026-12-16 起还覆盖 P3 对话收尾：自然语言「帮我新建接入方」直接出空表单（不含凭证变量名字段、目录四列齐全、提交后自动带 `CHAT_NEW_PROVIDER_API_KEY`）、`propose_provider_set_secret` 密码框表单（计划请求带密钥但确认卡 / 响应 / 页面不回显、取消后清空）、`GET /api/chat/logs` 每轮日志（工具调用 / 错误 / 诊断齐全，提问里的模拟密钥脱敏，日志 / 管理库 / 管理面日志零明文）；
 2026-12-16 起还覆盖 V1.1-A：`list_dictionary` 读工具、`propose_dictionary_upsert` / `propose_dictionary_disable` 表单触发与取消、`propose_org_upsert` 成本中心字段（夹具身份库已含 `dictionary_entries` 与 `cost_center`）；
+2026-12-16 起还覆盖 V1.2 WP1：`list_price_rules` 读工具、`propose_price_rule_publish` 表单（规则 JSON 文本域，提交拼 `price_rule.publish`）触发与取消，断言读 22 / 写 25；
 2026-12-16 起还覆盖 M12.12-B：账号创建表单 → 确认框 → 一次性邀请链接（关闭即消失，重发邀请后旧链接失效）→ 接受邀请激活 → 改角色 → 停用 → 启用 → 重置密码（先错管理员密码留确认态，再正确成功后清空密码、账号强制改密、页面/存储/日志无明文）；立即备份表单 → 确认框 → 临时备份目录生成带 manifest 的包，取消不新增，备份目录只读时显示失败并可重试成功；收尾删除测试账号行；
 2026-12-14 起还模拟上游把工具调用写成 DSML 标记漏进正文（标记切碎跨块）：能解析的要代为执行并再出一张密钥表格，
 解析不出来的要提醒重发、重发后调通 `gateway_status`，两种情况面板上都不出现标记、也不出现「没能执行」。
@@ -447,9 +457,9 @@ bash scripts/run-checks.sh check-ui check-audit-trail   # 只复跑点名脚本�
 
 Playground 在 `check-playground.mjs`：起临时 uvicorn + 真实网关 + 本地假上游（按接入点协议分 Anthropic `/v1/messages`、OpenAI `/chat/completions`、OpenAI `/responses` 三条原生路径）+ 临时登记库 / 身份库 / 用量库，浏览器直连网关（`GATEWAY_CORS_ORIGINS` 指向临时管理面），覆盖系统配置带入网关地址、拉取 `/v1/models` 与思考档位元数据（`/api/playground/models`）、Anthropic 流式（思考深度 max）、OpenAI Chat 非流式（关闭思考）、OpenAI Responses 流式（思考深度 high）、上游请求体里的思考参数、用量追踪卡、上游 500 错误文案、取消流式、调用片段、多轮上下文、对比模式（双协议并排 + 各自追踪）、发送前路由/配额预检（`/api/playground/preflight`）、签发卡「带入 Playground」、被拒记录追踪（401 原因）、费用估算（按测试价格表）、存储 / URL / 日志 / 用量事件零明文密钥与提示词；纯函数断言在 `tests/frontend/playgroundProtocols.test.mjs`、`playgroundHandoff.test.mjs` 与 `playgroundTrace.test.mjs`。
 
-`check-ui` 原属原型期脚本，2026-12-17 已补齐登录步骤（`loginAdmin`）并按当前界面校准选择器（`Sheet` 关闭按钮以 `data-slot="sheet-close"`/可访问文本 `Close` 识别，输出新增 `heading`），现已加入 `run-checks.sh` 默认清单（默认清单共 46 支）；它对着 5177 前端开发服务（`/api` 代理到 8788）跑，运行前需先启动该服务。
+`check-ui` 原属原型期脚本，2026-12-17 已补齐登录步骤（`loginAdmin`）并按当前界面校准选择器（`Sheet` 关闭按钮以 `data-slot="sheet-close"`/可访问文本 `Close` 识别，输出新增 `heading`），现已加入 `run-checks.sh` 默认清单（默认清单共 43 支）；它对着 5177 前端开发服务（`/api` 代理到 8788）跑，运行前需先启动该服务。
 
-`check-pricing-lookup` 覆盖 M3.4 / M2.7：临时 uvicorn + 临时管理库 / 登记库，验证管理库 v8 与别名 / 绑价读接口、页面三个页签的新建 / 停用 / 绑定 / 解绑表单与二次认证、1280 宽度三页签无横向溢出。
+`check-pricing-lookup` 覆盖 M3.4 / M2.7：临时 uvicorn + 临时管理库 / 登记库，验证管理库 v8 与别名 / 绑价读接口、试算 `lookup` 轨迹（别名换算、接入点绑价优先、未计价）、页面三个页签的新建 / 停用 / 绑定 / 解绑表单与二次认证、1280 宽度三页签无横向溢出。
 
 
 

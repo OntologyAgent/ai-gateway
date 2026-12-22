@@ -17,6 +17,56 @@
         "cache_read_price_micros": 40000,
         "cache_write_price_micros": null
       },
+      "rule": {
+        "pricing_model_type": "rule_set",
+        "rule_json": {
+          "include_base_price": true,
+          "modifiers": [
+            {
+              "id": "off_peak_half",
+              "effect": "multiply",
+              "params": {
+                "numerator": 1,
+                "denominator": 2
+              },
+              "when": {
+                "not": {
+                  "any": [
+                    {
+                      "time_window": {
+                        "timezone": "Asia/Shanghai",
+                        "days": [
+                          "mon",
+                          "tue",
+                          "wed",
+                          "thu",
+                          "fri"
+                        ],
+                        "start": "09:00",
+                        "end": "12:00"
+                      }
+                    },
+                    {
+                      "time_window": {
+                        "timezone": "Asia/Shanghai",
+                        "days": [
+                          "mon",
+                          "tue",
+                          "wed",
+                          "thu",
+                          "fri"
+                        ],
+                        "start": "14:00",
+                        "end": "18:00"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      },
       "note": "DeepSeek Flash 高峰时段标准价（¥2 输入 / ¥8 输出 / ¥0.04 缓存命中 每百万 tokens）；空闲时段五折见规则草案",
       "unmodeled_terms": [
         "峰谷规则草案只建模工作日峰时时段（北京时间周一至周五 9:00-12:00、14:00-18:00），未内置中国法定节假日日历与调休安排；节假日全天错峰请在确认前按官方安排补充 holidays 核对",
@@ -42,6 +92,56 @@
         "output_price_micros": 27000000,
         "cache_read_price_micros": 300000,
         "cache_write_price_micros": null
+      },
+      "rule": {
+        "pricing_model_type": "rule_set",
+        "rule_json": {
+          "include_base_price": true,
+          "modifiers": [
+            {
+              "id": "off_peak_half",
+              "effect": "multiply",
+              "params": {
+                "numerator": 1,
+                "denominator": 2
+              },
+              "when": {
+                "not": {
+                  "any": [
+                    {
+                      "time_window": {
+                        "timezone": "Asia/Shanghai",
+                        "days": [
+                          "mon",
+                          "tue",
+                          "wed",
+                          "thu",
+                          "fri"
+                        ],
+                        "start": "09:00",
+                        "end": "12:00"
+                      }
+                    },
+                    {
+                      "time_window": {
+                        "timezone": "Asia/Shanghai",
+                        "days": [
+                          "mon",
+                          "tue",
+                          "wed",
+                          "thu",
+                          "fri"
+                        ],
+                        "start": "14:00",
+                        "end": "18:00"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
       },
       "note": "DeepSeek V4 Pro 高峰时段标准价（¥9 输入 / ¥27 输出 / ¥0.30 缓存命中 每百万 tokens）；空闲时段五折见规则草案",
       "unmodeled_terms": [

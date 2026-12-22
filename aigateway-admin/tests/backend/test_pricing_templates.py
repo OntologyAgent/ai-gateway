@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from server.pricing import engine as engine
 from server.pricing import templates as templates
 
 
@@ -55,7 +56,7 @@ class ShippedCatalogTests(unittest.TestCase):
         self.assertTrue(SEVEN_PRESETS.issubset(preset_ids), preset_ids)
         self.assertEqual(len(self.entries), len({entry["draft_id"] for entry in self.entries}))
         for entry in self.entries:
-            self.assertTrue(entry["base_price"] is not None, entry["draft_id"])
+            self.assertTrue(entry["base_price"] is not None or entry["rule"] is not None, entry["draft_id"])
             self.assertTrue(entry["unmodeled_terms"], entry["draft_id"])
             expected_date = "2026-12-18" if entry["preset_id"] == "deepseek" else "2026-12-15"
             self.assertEqual(entry["source"]["captured_at"], expected_date)
@@ -75,6 +76,40 @@ class ShippedCatalogTests(unittest.TestCase):
                     self.assertIsInstance(value, int, f"{entry['draft_id']}.{key}")
                     self.assertGreaterEqual(value, 0)
                     self.assertLessEqual(value, 1_000_000_000)
+
+    def test_rule_drafts_validate_and_evaluate(self):
+        rule_entries = [entry for entry in self.entries if entry["rule"] is not None]
+        self.assertTrue(rule_entries)
+        for entry in rule_entries:
+            rule = entry["rule"]
+            engine.validate_rule_document(rule["pricing_model_type"], rule["rule_json"])
+        # DeepSeek 峰谷：工作日 10:00 上海为峰时全价，20:00 与周六 10:00 为错峰半价
+        deepseek = templates.match_templates(self.catalog, preset_id="deepseek", model="deepseek-flash")[0]
+        base = {
+            "id": "deepseek-flash", "version": 1, "provider_id": "deepseek",
+            "model": "deepseek-flash", "native_format": "", "currency": "CNY",
+            **deepseek["base_price"],
+        }
+        rule_json = deepseek["rule"]["rule_json"]
+        peak = engine.evaluate_rule_document(
+            "rule_set", rule_json, meters={"input_tokens": 1000}, context={},
+            event_time="2026-12-16T02:00:00Z", base_price=base, currency="CNY",
+        )
+        off_peak = engine.evaluate_rule_document(
+            "rule_set", rule_json, meters={"input_tokens": 1000}, context={},
+            event_time="2026-12-16T12:00:00Z", base_price=base, currency="CNY",
+        )
+        weekend = engine.evaluate_rule_document(
+            "rule_set", rule_json, meters={"input_tokens": 1000}, context={},
+            event_time="2026-12-19T02:00:00Z", base_price=base, currency="CNY",
+        )
+        self.assertEqual(peak["status"], "priced")
+        self.assertEqual(peak["total_micros"], 2000)
+        self.assertNotIn("modifier:off_peak_half", peak["price_tags"])
+        self.assertEqual(off_peak["total_micros"], 1000)
+        self.assertIn("modifier:off_peak_half", off_peak["price_tags"])
+        self.assertEqual(weekend["total_micros"], 1000)
+        self.assertIn("modifier:off_peak_half", weekend["price_tags"])
 
     def test_matching_shipped_catalog(self):
         matched = templates.match_templates(
@@ -115,8 +150,10 @@ class ValidationTests(unittest.TestCase):
             model_aliases=["demo-alias"],
             effective_from_hint="2027-01-01T00:00:00+08:00",
             suggested_price_id="demo-price",
+            suggested_rule_id="demo-rule",
             note="官方标准价",
             unmodeled_terms=["峰谷时段未建模"],
+            rule={"pricing_model_type": "rule_set", "rule_json": {"include_base_price": True}},
         )
         catalog = templates.parse_template_catalog(document(entry))
         self.assertEqual(catalog["template_version"], "2026-12-16.test")
@@ -124,13 +161,16 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(out["model_aliases"], ["demo-alias"])
         self.assertEqual(out["effective_from_hint"], "2026-12-31T16:00:00Z")
         self.assertEqual(out["suggested_price_id"], "demo-price")
+        self.assertEqual(out["suggested_rule_id"], "demo-rule")
         self.assertEqual(out["unmodeled_terms"], ["峰谷时段未建模"])
+        self.assertEqual(out["rule"]["pricing_model_type"], "rule_set")
         self.assertIsNone(out["base_price"]["cache_write_price_micros"])
 
         minimal = templates.parse_template_catalog(document(base_entry()))["entries"][0]
         self.assertEqual(minimal["model_aliases"], [])
         self.assertIsNone(minimal["effective_from_hint"])
         self.assertIsNone(minimal["note"])
+        self.assertIsNone(minimal["rule"])
         self.assertEqual(minimal["unmodeled_terms"], [])
 
     def test_rejects_bad_top_level(self):
@@ -171,6 +211,7 @@ class ValidationTests(unittest.TestCase):
             ("currency", {"currency": "EUR"}),
             ("unknown-field", {"extra": 1}),
             ("suggested-price-id", {"suggested_price_id": "Bad Id"}),
+            ("suggested-rule-id", {"suggested_rule_id": "R1"}),
             ("note-too-long", {"note": long_text}),
             ("note-control", {"note": "a\nb"}),
             ("terms-not-list", {"unmodeled_terms": "x"}),
@@ -191,15 +232,21 @@ class ValidationTests(unittest.TestCase):
                 errors = templates.validate_template_document(document(base_entry(**override)))
                 self.assertTrue(errors, label)
 
-    def test_rejects_base_price_errors(self):
+    def test_rejects_base_price_and_rule_errors(self):
         cases = [
-            ("no-base", {"base_price": None}),
+            ("no-base-no-rule", {"base_price": None}),
             ("unknown-base-key", {"base_price": {"input_price_micros": 1, "output_price_micros": 1, "cache_read_price_micros": 1, "x": 1}}),
             ("missing-required-rate", {"base_price": {"input_price_micros": 1, "output_price_micros": 1}}),
             ("bool-rate", {"base_price": {"input_price_micros": True, "output_price_micros": 1, "cache_read_price_micros": 1}}),
             ("negative-rate", {"base_price": {"input_price_micros": -1, "output_price_micros": 1, "cache_read_price_micros": 1}}),
             ("huge-rate", {"base_price": {"input_price_micros": 1_000_000_001, "output_price_micros": 1, "cache_read_price_micros": 1}}),
             ("bad-cache-write", {"base_price": {"input_price_micros": 1, "output_price_micros": 1, "cache_read_price_micros": 1, "cache_write_price_micros": "10"}}),
+            ("rule-unknown-type", {"rule": {"pricing_model_type": "no_such_type", "rule_json": {}}}),
+            ("rule-non-object", {"rule": {"pricing_model_type": "rule_set", "rule_json": []}}),
+            ("rule-unknown-key", {"rule": {"pricing_model_type": "rule_set", "rule_json": {}, "extra": 1}}),
+            ("rule-invalid-doc", {"rule": {"pricing_model_type": "rule_set", "rule_json": {"include_base_price": "yes"}}}),
+            ("rule-bad-cel", {"rule": {"pricing_model_type": "rule_set", "rule_json": {"credits": [{"id": "bad", "primitive": "cel_expression", "params": {"expression": "1 +"}}]}}}),
+            ("rule-too-large", {"rule": {"pricing_model_type": "rule_set", "rule_json": {"include_base_price": True, "x": "a" * 70000}}}),
         ]
         for label, override in cases:
             with self.subTest(label=label):

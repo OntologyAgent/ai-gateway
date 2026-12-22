@@ -184,6 +184,10 @@ export const PROPOSAL_STATUS_LABEL: Record<string, string> = {
 };
 export const CHANGE_TYPE_LABEL: Record<string, string> = {
   price: "价格",
+  rule: "规则",
+  billing_plan: "订阅套餐",
+  credit_pack: "积分包",
+  provider_fee: "平台费",
   model: "模型",
   other: "提醒",
 };
@@ -344,6 +348,10 @@ export const TRACKING_EVENT_LABEL: Record<string, string> = {
 
 export const TARGET_OP_LABEL: Record<string, string> = {
   "price.publish": "发布基础价版本",
+  "price_rule.publish": "发布计价规则版本",
+  "billing_plan.publish": "发布订阅套餐版本",
+  "credit_pack.publish": "发布积分包版本",
+  "provider_fee.publish": "发布平台费版本",
   "endpoint.upsert": "预填接入点配置",
 };
 
@@ -362,7 +370,7 @@ export function targetOpLabel(value: string | null | undefined): string {
   return TARGET_OP_LABEL[value] ?? value;
 }
 
-const PRICE_PROPOSAL_TYPES = ["price"];
+const PRICE_PROPOSAL_TYPES = ["price", "rule", "billing_plan", "credit_pack", "provider_fee"];
 
 /** 价格类提案（影响计价目录）需要 price.write，其余变化（模型 / 提醒 / 接入点）需要 config.write。 */
 export function isPriceProposal(changeType: string): boolean {

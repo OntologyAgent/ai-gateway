@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from server.pricing import service as pricing
+from server.pricing import engine as pricing_engine_service
 
 DEFAULT_TEMPLATE_PATH = Path(__file__).with_name("official_price_templates.json")
 MAX_TEMPLATE_BYTES = 512 * 1024
@@ -38,13 +39,14 @@ _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _TOP_KEYS = {"template_version", "entries"}
 _ENTRY_KEYS = {
     "draft_id", "preset_id", "model", "model_aliases", "native_format", "currency",
-    "base_price", "effective_from_hint", "suggested_price_id",
-    "note", "unmodeled_terms", "source",
+    "base_price", "rule", "effective_from_hint", "suggested_price_id",
+    "suggested_rule_id", "note", "unmodeled_terms", "source",
 }
 _BASE_PRICE_KEYS = {
     "input_price_micros", "output_price_micros", "cache_read_price_micros",
     "cache_write_price_micros",
 }
+_RULE_KEYS = {"pricing_model_type", "rule_json"}
 _SOURCE_KEYS = {"label", "url", "captured_at"}
 
 
@@ -117,6 +119,46 @@ def _normalize_base_price(prefix: str, raw: Any, errors: list[str]) -> dict | No
         "cache_read_price_micros": raw["cache_read_price_micros"],
         "cache_write_price_micros": cache_write,
     }
+
+
+def _normalize_rule(prefix: str, raw: Any, errors: list[str]) -> dict | None:
+    if raw is None:
+        return None
+    if not _check_keys(prefix, raw, _RULE_KEYS, errors):
+        return None
+    ok = True
+    model_type = raw.get("pricing_model_type")
+    if not isinstance(model_type, str) or not model_type.strip():
+        errors.append(f"{prefix}.pricing_model_type：必须是文本")
+        ok = False
+        model_type = ""
+    elif model_type not in pricing_engine_service.PRICING_MODEL_TYPES:
+        errors.append(f"{prefix}.pricing_model_type：未知定价模型类型：{model_type}")
+        ok = False
+    rule_json = raw.get("rule_json")
+    if not isinstance(rule_json, dict):
+        errors.append(f"{prefix}.rule_json：必须是 JSON 对象")
+        return None
+    if ok:
+        try:
+            encoded = json.dumps(
+                rule_json, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+            ).encode("utf-8")
+        except (TypeError, ValueError):
+            errors.append(f"{prefix}.rule_json：必须是合法 JSON")
+            return None
+        if len(encoded) > pricing.MAX_RULE_JSON_BYTES:
+            errors.append(f"{prefix}.rule_json：超过上限 {pricing.MAX_RULE_JSON_BYTES} 字节")
+            ok = False
+        else:
+            try:
+                pricing_engine_service.validate_rule_document(model_type, rule_json)
+            except pricing_engine_service.PricingConfigError as exc:
+                errors.append(f"{prefix}.rule_json：校验未通过：{exc}")
+                ok = False
+    if not ok:
+        return None
+    return {"pricing_model_type": model_type, "rule_json": rule_json}
 
 
 def _normalize_source(prefix: str, raw: Any, errors: list[str]) -> dict | None:
@@ -205,8 +247,9 @@ def _normalize_entry(index: int, raw: Any, errors: list[str]) -> dict | None:
         ok = False
 
     base_price = _normalize_base_price(f"{prefix}.base_price", raw.get("base_price"), errors)
-    if raw.get("base_price") is None:
-        errors.append(f"{prefix}：base_price 必填")
+    rule = _normalize_rule(f"{prefix}.rule", raw.get("rule"), errors)
+    if raw.get("base_price") is None and raw.get("rule") is None:
+        errors.append(f"{prefix}：base_price 与 rule 至少提供一个")
         ok = False
 
     effective_raw = raw.get("effective_from_hint")
@@ -223,14 +266,17 @@ def _normalize_entry(index: int, raw: Any, errors: list[str]) -> dict | None:
             else:
                 effective_from_hint = normalized
 
-    suggested_price_id: str | None = None
-    value = raw.get("suggested_price_id")
-    if value is not None:
-        if not isinstance(value, str) or not _ENTRY_ID_RE.match(value):
-            errors.append(f"{prefix}.suggested_price_id：非法条目编号（只允许小写字母、数字、- _，1 到 64 字节）")
+    suggested: dict[str, str | None] = {}
+    for key in ("suggested_price_id", "suggested_rule_id"):
+        value = raw.get(key)
+        if value is None:
+            suggested[key] = None
+        elif not isinstance(value, str) or not _ENTRY_ID_RE.match(value):
+            errors.append(f"{prefix}.{key}：非法条目编号（只允许小写字母、数字、- _，1 到 64 字节）")
             ok = False
+            suggested[key] = None
         else:
-            suggested_price_id = value
+            suggested[key] = value
 
     note = raw.get("note")
     if note is not None:
@@ -256,7 +302,7 @@ def _normalize_entry(index: int, raw: Any, errors: list[str]) -> dict | None:
 
     source = _normalize_source(f"{prefix}.source", raw.get("source"), errors)
 
-    if not ok or base_price is None or source is None:
+    if not ok or base_price is None and rule is None or source is None:
         return None
     return {
         "draft_id": draft_id,
@@ -266,8 +312,10 @@ def _normalize_entry(index: int, raw: Any, errors: list[str]) -> dict | None:
         "native_format": native_format,
         "currency": currency,
         "base_price": base_price,
+        "rule": rule,
         "effective_from_hint": effective_from_hint,
-        "suggested_price_id": suggested_price_id,
+        "suggested_price_id": suggested["suggested_price_id"],
+        "suggested_rule_id": suggested["suggested_rule_id"],
         "note": note,
         "unmodeled_terms": unmodeled_terms,
         "source": source,

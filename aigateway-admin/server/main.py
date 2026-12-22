@@ -59,6 +59,9 @@ from server.system.backups import (
 )
 from server.pricing import service as pricing_service
 from server.pricing import drafts as pricing_drafts_service
+from server.pricing import simulate as pricing_simulate_service
+from server.subscriptions import access as subscription_access
+from server.subscriptions import service as subscription_service
 from server.system import gateway_routes as gateway_routes_module
 from server.system import routes as system_routes_module
 from server.system import catalog_governance as catalog_governance_module
@@ -184,8 +187,33 @@ from server.core.read_helpers import (
 from server.pricing import routes as pricing_routes
 from server.pricing.routes import (
     _price_state,
+    _subscription_error_response,
+    costs_allocation,
+    costs_allocation_run,
+    costs_periods,
+    costs_subscription_bills,
     prices,
+    pricing_billing_plan_detail,
+    pricing_billing_plan_holding_detail,
+    pricing_billing_plan_holdings,
+    pricing_billing_plan_versions,
+    pricing_billing_plans,
+    pricing_credit_ledger,
+    pricing_credit_pack_detail,
+    pricing_credit_pack_versions,
+    pricing_credit_packs,
+    pricing_fee_detail,
+    pricing_fee_versions,
+    pricing_fees,
     pricing_official_drafts,
+    pricing_rule_detail,
+    pricing_rule_versions,
+    pricing_rules,
+    pricing_simulate,
+    pricing_subscription_templates,
+    subscription_detail,
+    subscription_verify_key,
+    subscriptions_list,
 )
 from server.tracking import common as tracking_common
 from server.tracking import lifecycle as tracking_lifecycle
@@ -283,8 +311,11 @@ SENSITIVE_CHANGE_OPS = frozenset({
     "key.create", "key.revoke", "key.set_expiry", "key.block", "key.unblock", "key.delete",
     "org.delete", "user.delete", "team.delete", "project.delete",
     "provider.set_secret",
-    "price.publish",
+    "price.publish", "price_rule.publish", "provider_fee.publish",
+    "credit_pack.publish", "credit_ledger.append",
+    "billing_plan.publish", "billing_plan_holding.upsert",
     "model_alias.upsert", "endpoint_price_binding.upsert", "endpoint_price_binding.remove",
+    "subscription_cost.record",
 })
 _MUST_CHANGE_ALLOWED = {
     "/api/auth/session",

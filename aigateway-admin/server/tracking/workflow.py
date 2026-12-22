@@ -1,6 +1,6 @@
 """跟踪提案与变更文档的衔接校验（M15 / V1.2 WP5B）。
 
-- 提案按变化类型判权：价格走 price.write；模型与其它走 config.write。
+- 提案按变化类型判权：价格、规则、套餐、积分包与平台费走 price.write；模型与其它走 config.write。
 - 确认生效时校验变更文档与提案一致：目标操作、操作类别、接入方与生效开始时间。
 - 提案编辑、忽略、驳回与确认状态迁移在 store 中实现，这里只做纯校验与判权映射。
 """
@@ -12,9 +12,13 @@ from typing import Any
 from server.auth import permissions as permissions
 from server.pricing import service as pricing
 
-PRICE_CHANGE_TYPES = frozenset({"price"})
+PRICE_CHANGE_TYPES = frozenset({"price", "rule", "billing_plan", "credit_pack", "provider_fee"})
 PROPOSAL_TARGET_OPS: dict[str, str] = {
     "price": "price.publish",
+    "rule": "price_rule.publish",
+    "billing_plan": "billing_plan.publish",
+    "credit_pack": "credit_pack.publish",
+    "provider_fee": "provider_fee.publish",
     "model": "endpoint.upsert",
 }
 
@@ -51,7 +55,7 @@ def validate_plan_proposal(
             return (
                 422,
                 "tracking_proposal_mismatch",
-                "价格类提案的变更文档只能包含价格发布操作。",
+                "价格类提案的变更文档只能包含价格、规则、套餐、积分包或平台费发布操作。",
             )
         proposal_effective = proposal.get("effective_from")
         if not proposal_effective:

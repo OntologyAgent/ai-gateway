@@ -26,7 +26,7 @@ const cleanFixtures = () => {
   runSql(KEYS_DB, "DELETE FROM virtual_keys WHERE user_id='" + SUBJ + "'; DELETE FROM organization_memberships WHERE user_id='" + SUBJ + "'; DELETE FROM users WHERE id='" + SUBJ + "'; DELETE FROM organizations WHERE id='" + ORG + "';");
   try {
     if (fs.existsSync(ADMIN_DB)) {
-      runSql(ADMIN_DB, "DELETE FROM model_prices WHERE id LIKE 'reauth-price-%'; DELETE FROM pricing_changes WHERE ops_json LIKE '%reauth-price-%' ;");
+      runSql(ADMIN_DB, "DELETE FROM model_prices WHERE id LIKE 'reauth-price-%'; DELETE FROM price_rules WHERE id LIKE 'reauth-rule-%'; DELETE FROM pricing_changes WHERE ops_json LIKE '%reauth-price-%' OR ops_json LIKE '%reauth-rule-%';");
     }
   } catch {}
 };
@@ -164,6 +164,32 @@ try {
     version: priceApplied.body.report?.changes?.[0]?.after?.version,
   };
 
+  // V1.2 WP1：规则发布（price_rule.publish）同样是敏感操作，无凭证拒、正确凭证落库
+  const RULE_ID = "reauth-rule-" + TAG;
+  const rulePlan = await plan([
+    {
+      op: "price_rule.publish", id: RULE_ID, provider_id: "deepseek", model: "deepseek-flash",
+      native_format: "anthropic_messages", currency: "USD", effective_from: "2030-01-01T00:00:00Z",
+      pricing_model_type: "rule_set",
+      rule_json: { include_base_price: true, modifiers: [{ id: "half", effect: "multiply", params: { numerator: 1, denominator: 2 } }] },
+      note: "二次确认回归：规则发布",
+    },
+  ], "二次确认回归：规则发布");
+  const ruleNoProof = await apply(rulePlan.body.change_token);
+  const ruleReauth = await reauth(TEST_PASSWORD, rulePlan.body.change_token);
+  const ruleToken = String(ruleReauth.body.reauth_token ?? "");
+  if (ruleToken) tokens.push(ruleToken);
+  const ruleApplied = await apply(rulePlan.body.change_token, ruleToken);
+  await sleep(300);
+  out.rulePublish = {
+    planRequired: rulePlan.body.reauth?.required === true,
+    ops: rulePlan.body.reauth?.ops ?? [],
+    noProofStatus: ruleNoProof.status,
+    noProofError: ruleNoProof.body.error,
+    exit: ruleApplied.body.exit_code,
+    version: ruleApplied.body.report?.changes?.[0]?.after?.version,
+  };
+
   // UI：吊销 key1，确认框要输当前密码；错一次保持预览，再输对才落库
   await page.goto(BASE + "/keys", { waitUntil: "networkidle" });
   await page.locator("tr", { hasText: key1 }).first().waitFor({ timeout: 20000 });
@@ -239,6 +265,7 @@ const checks = {
   applyWithReauthIssuesKey: out.applyWithProof?.status === 200 && out.applyWithProof?.exit === 0 && out.applyWithProof?.secretLooksRight === true && typeof out.applyWithProof?.key1 === "string",
   secondKeyAndRevokeNeedReauth: out.applySecond?.exit === 0 && out.apiRevoke?.planRequired === true && out.apiRevoke?.noProofStatus === 403 && out.apiRevoke?.exit === 0 && out.apiRevoke?.revokedStatus === "revoked",
   pricePublishNeedsReauth: out.pricePublish?.planRequired === true && JSON.stringify(out.pricePublish?.ops) === JSON.stringify(["price.publish"]) && out.pricePublish?.noProofStatus === 403 && out.pricePublish?.noProofError === "reauth_required" && out.pricePublish?.exit === 0 && out.pricePublish?.version === 1,
+  priceRulePublishNeedsReauth: out.rulePublish?.planRequired === true && JSON.stringify(out.rulePublish?.ops) === JSON.stringify(["price_rule.publish"]) && out.rulePublish?.noProofStatus === 403 && out.rulePublish?.noProofError === "reauth_required" && out.rulePublish?.exit === 0 && out.rulePublish?.version === 1,
   uiAsksPasswordAndRejectsWrong: out.ui?.passwordFieldShown === true && out.ui?.disabledBefore === true && out.ui?.wrongStaysInReview === true,
   uiAppliesWithCorrectPassword: out.ui?.revokedAfterCorrect === true && out.ui?.passwordNotInPage === true,
   reauthAuditedWithoutSecrets: out.audit?.hasSuccess === true && out.audit?.hasFailed === true && out.audit?.noPassword === true && out.audit?.noToken === true,

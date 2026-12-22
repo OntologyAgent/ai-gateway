@@ -7,6 +7,7 @@ import { protocolLabel, type Endpoint } from "@/lib/endpoints";
 import { ITEM_ID_RE } from "@/lib/formValidation";
 import type { Preset, ProviderModel } from "@/lib/presets";
 import { deriveCredentialRef } from "@/lib/providers";
+import type { SubscriptionRow, SubscriptionTemplate } from "@/lib/subscriptions";
 
 /** 协议面写成接入点编号里的一段：anthropic / chat / responses。 */
 const SHORT_PROTOCOL: Record<string, string> = {
@@ -33,13 +34,16 @@ export type WizardSubmitInput = {
   sortOrder: string;
   models: ProviderModel[] | null;
   selectedModels: Set<string>;
+  subTemplates: SubscriptionTemplate[];
+  subs: SubscriptionRow[];
+  subscriptionId: string;
   providers: { id: string }[];
   endpoints: Endpoint[];
 };
 
 export type WizardSubmitOutcome =
   | { notice: string }
-  | { ops: Record<string, unknown>[]; title: string };
+  | { ops: Record<string, unknown>[]; title: string; postOps?: Record<string, unknown>[] };
 
 /** 校验并拼出新建接入方的变更文档；失败返回给用户看的 notice。 */
 export function buildProviderWizardSubmit(input: WizardSubmitInput): WizardSubmitOutcome {
@@ -126,8 +130,27 @@ export function buildProviderWizardSubmit(input: WizardSubmitInput): WizardSubmi
     }
   }
 
+  let postOps: Record<string, unknown>[] | undefined;
+  if (input.subTemplates.length > 0) {
+    if (!input.subscriptionId) {
+      return { notice: "先选择所属订阅；还没有订阅请先到「订阅管理」选择档位并填写订阅日期" };
+    }
+    const selectedSub = input.subs.find((item) => item.id === input.subscriptionId);
+    const allowed = selectedSub?.allowed_models ?? [];
+    if (allowed.length > 0 && !allowed.includes("*")) {
+      const outside = chosen
+        .map((item) => metaFor(item.id)?.client ?? item.id)
+        .filter((model) => !allowed.includes(model));
+      if (outside.length > 0) {
+        return { notice: "所选模型不在该订阅的可用模型白名单内：" + outside.join("、") };
+      }
+    }
+    postOps = [{ op: "subscription_binding.upsert", holding_id: input.subscriptionId, scope_kind: "provider_id", scope_value: providerId }];
+  }
+
   return {
     ops,
     title: "新建接入方 " + input.name.trim() + (lineIndex ? "（" + lineIndex + " 条线路）" : ""),
+    postOps,
   };
 }

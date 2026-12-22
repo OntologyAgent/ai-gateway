@@ -62,6 +62,8 @@ export function WizardPricingDraftsSection({
                       formatPrice(draft.base_price.fields.output_price_micros, draft.match.currency) +
                       " 输出"
                     : ""}
+                  {draft.base_price && draft.rule ? " · " : ""}
+                  {draft.rule ? "含规则草案" : ""}
                   {" · "}
                   {draft.source.label}（抓取于 {draft.source.captured_at}）
                 </span>
@@ -75,7 +77,7 @@ export function WizardPricingDraftsSection({
           );
         })}
       </div>
-      <p className="text-[length:var(--text-caption)] text-faint">草案可在配置落库后编辑并预览；价格走二次认证，不自动发布。</p>
+      <p className="text-[length:var(--text-caption)] text-faint">草案可在配置落库后编辑并预览；价格与规则会走二次认证，不自动发布。</p>
     </div>
   );
 }

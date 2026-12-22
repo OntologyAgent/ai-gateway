@@ -2,66 +2,47 @@
 
 本文件记录 AiGateway 对外发布的版本变化。数据面在 `gateway/`（Rust），管理面在 `aigateway-admin/`（Python + React）。
 
-## [Unreleased]
+## [1.3.0] - 2026-12-22
+
+V1.3.0「上游同步与成本链精简」：补齐已有接入方同步上游模型清单、Playground、模型别名与接入点绑价、成本观测与对话覆盖；同时按 2026-12-22 决策整体退场按月订阅与财务关账链，保留按量计价、用量汇总、预算、未计价跟踪与告警。
+
+### 退场：按月订阅与财务关账链（2026-12-22）
+
+- 删除 V1.1 财务关账链：M5.5 成本重算、M5.6 组织结算单、M5.7 用量 / 成本导出、M12.3 自然语言查账（`cost_report`）；同时删除对应管理库建表、接口、页面、权限动作（`export.run`）、对话读工具 / 写表单、测试与浏览器回归脚本。
+- 删除 V1.2 计价规则与订阅计费链：M5.11 计价规则集（含规则发布、CEL 校验、试算与规则类官方草案）、M5.12 订阅套餐、M5.13 积分包、M5.14 平台费与 BYOK 费、M5.15–M5.18 订阅模板 / 接入绑定 / 固定费分摊 / 账单查询；同步移除对应权限、页面、变更操作、对话表单 / 预填与上游跟踪提案类型。
+- 保留：价格表（M5.4）、模型别名（M3.4）、接入点绑价（M2.7）、官方基础价草案、用量事件与日汇总、统计时区（M13.5）、未计价跟踪（M5.9）、配额与预算（M5.10）、成本异常告警（M5.8）与上游模型同步（M2.5）。
+- 兼容性：管理库 `SCHEMA_VERSION` 仍为 10；新建库不再创建已退场功能的表，既有本地库历史表保留不删。数据面、身份库、登记库与用量库结构不变。
+
+### 统计时区与用量日汇总（M13.5）
+
+- 用量事件按 UTC 落库，统计时区偏移 `usage.day_offset` 配置在登记库 `settings`；日汇总与用量汇总按该偏移切分，`GET /api/system/usage-timezone` 返回当前配置与日汇总实况；原账期表 `billing_periods` 与账期重算提示随财务关账链退场。
 
 ### 已有接入方同步上游模型清单（M2.5）
 
 - 网关新增 `POST /admin/providers/{id}/models`（管理令牌守卫同族）：按接入方模板的 `models_url` / `models_auth` 与登记库里它自己的凭证（stored 密文或环境变量）拉取上游模型列表，凭证只在网关进程内解析；响应只返回 `provider_id`、模板与去重后的 `models`（`id` / `name`），不含地址、凭证或上游原始错误；未配置登记库 / 接入方不存在 / 模板无模型列表接口 / 凭证不可用 / 上游不可达或返回异常分别返回稳定错误码。
 - 管理面新增只读检测接口 `POST /api/providers/{id}/model-sync`（权限 `probe.run`）：对比上游清单与该接入方本地线路，返回已登记模型、可新增模型（按模板协议生成带元数据的 `endpoint.upsert` 候选，线路编号与优先级沿用新建向导口径；编号冲突或模板缺默认地址的模型整项标为不可新增并阻塞）与仅本地有的模型（只提示，不自动停用或删除）；应用仍复用既有 `/api/change/plan` + `apply` 预览确认链路，不新增写操作。
 - 接入方详情页新增「同步模型」按钮与对话框：自动检测、摘要计数、逐项勾选 / 全选可新增模型、冲突禁用原因、仅本地提示，点击「预览新增线路」后交给既有预览确认框落库；沿用 glass / shadcn Dialog / TableState / token，1280 无横向溢出。
-- 对话新增只读工具 `provider_model_diff`（权限 `probe.run`，读工具 44→45）：A2UI 输出差异摘要、新增模型表与仅本地表；成本管理员与内部只读不可见。
+- 对话新增只读工具 `provider_model_diff`（权限 `probe.run`）：A2UI 输出差异摘要、新增模型表与仅本地表；成本管理员与内部只读不可见。
 - 测试：网关 `admin.rs` 单元测试覆盖模型清单解析、bearer / anthropic / none 鉴权头与错误分类，`tests/admin_provider_models.rs` 覆盖真实进程守卫与本地错误路径且断言响应不含密文或地址；管理面 `tests/backend/test_model_sync.py` 覆盖差异分类、冲突阻塞、错误透传、路由与对话；前端 `providerModelSync` 纯函数单测；`scripts/check-providers.mjs` 扩展浏览器回归覆盖检测 → 勾选 → 预览确认 → 真实落库与 1280 检查。
 - 设计口径见 `design/ai-gateway-管理面上游模型清单同步设计.md`。
-
-### 自然语言查账（M12.3）
-
-- 新增共享只读查账服务 `server/billing_report.py` 与接口 `GET /api/costs/report`（`usage.summary.read`）：支持按账期 `period` 或时间段 `from_day` / `to_day` / `window_days` / `window_hours` 查询；按 `group_by` 取 `org` / `project` / `model` / `provider` 分组，支持 `org_id` / `project_id` / `model` / `provider_id` 过滤，`limit` 1–20；返回 `rows`、金额最高的 `top_models`（前 5）、`totals`、未计价占比与说明、各币种分别累计的 `by_currency`（不跨币种相加）；接口对非受限账号叠加组织 / 项目数据范围过滤。
-- 口径统一：指定账期且存在成本重算快照时直接读取最新 `cost_recompute_runs` 冻结行，与成本重算记录及结算单 API 明细同口径（`source=recompute`）；账期尚无重算快照或按时间段查询时读取 `usage_daily` 并用统一 `PriceLookup` 当前价与 `estimate_cost_micros` 估算，调用数 / 令牌与用量汇总同表、估算与花费榜同函数（`source=usage_daily_estimate`，响应标注 `estimated` 与 `basis` 提示仅参考、已结算以快照与结算单为准）。
-- 对话：新增只读工具 `cost_report`（权限 `usage.summary.read`，读工具 43→44），模型侧描述说明账期优先冻结快照与主要模型用途；A2UI 输出主表（分组 / 调用 / 输入输出令牌 / 按币种花费 / 未计价调用）、主要模型表与口径说明文本；系统提示词引导查花费与账单金额优先调用 `cost_report` / `list_settlement_statements` / `list_cost_recompute_runs`，以工具数字为准。
-- 测试：新增 `tests/backend/test_billing_report.py`（重算来源与重算记录 / 结算单一致、过滤与主要模型、估算来源与用量汇总 / 花费榜一致、无重算账期降级、参数校验、路由权限与工具 / A2UI）；`fake-llm.py` 新增「查账」剧本；新增浏览器回归 `scripts/check-billing-query.mjs`（加入 `run-checks.sh` 默认清单 46 支），真实对话调用 `cost_report` 并断言面板与回答数字等于报表接口、重算记录与结算单合计；`check-chat` / `check-permissions` 补工具断言。
-- 设计口径见 `design/ai-gateway-管理面自然语言查账设计.md`。
-
-### 组织结算单与用量 / 成本导出（M5.6 / M5.7）
-
-- 管理库升到 v10：新增 `settlement_statements`（不可变结算单快照：账期、组织、递增版本、来源重算 / 分摊快照、快照 JSON、SHA-256 与操作留痕）、`export_runs`（导出留痕：类型、格式、范围、行数、是否截断、字节数、SHA-256、HMAC 签名与操作人）与 `export_signing_keys`（每库惰性生成的 HMAC 密钥，仅存库内）；迁移自动执行且幂等。
-- 组织结算单 `server/settlement.py`：从账期最新 `cost_recompute_runs` 与锁定 `cost_allocation_runs` 派生，不扫描事件；快照包含按模型 / 接入点 API 量价明细与参考单价、未计价次数 / 令牌数 / 占比 / 原因说明、订阅分摊行 / 未分摊行 / 账单（含自动摊销推导）/ 未评级统计、按组织 / 项目 / 模型匹配的调整项与被排除的密钥调整计数，以及按币种分别合计 API / 订阅 / 调整 / 总额（不跨币种相加）。新增变更 op `settlement.generate`（`period`、`org_id`、`note` ≤256；权限 `price.write`、敏感操作二次认证、审计 category=price、无需重载）；要求账期已锁定且存在最新重算快照与锁定分摊快照，plan 预览版本与合计，apply 同事务写入递增版本。
-- 只读接口：`GET /api/costs/statements` 与 `GET /api/costs/statements/{id}`（`usage.summary.read`），非受限账号按组织范围过滤，跨组织或项目级范围返回 403 `scope_forbidden`。
-- 导出：`POST /api/exports`（`export.run`）支持 `usage_events`（账期内事件明细）、`cost_lines`（最新重算聚合行）的 CSV / Parquet 与 `settlement_statement` 的 CSV / PDF；受账号数据范围限制，单次最多 10000 行超出标截断，缺重算快照的成本导出返回 409 `recompute_run_missing`。`POST /api/auth/reauth-export`（当前密码 + 导出请求摘要换取一次性凭证，绑定账号 / 会话 / 请求，300 秒有效）为导出与结算单下载的必填 `X-Reauth-Token`；响应带 `X-Export-Id` / `X-Export-Sha256` / `X-Export-Signature` / `X-Export-Rows` / `X-Export-Truncated`，每次成功导出写入 `export_runs`；`GET /api/exports/runs` 返回留痕列表。Parquet 使用纯 Python 写入器（无新增依赖，已用 pyarrow 验证类型与内容）。
-- 前端：新增 `/settlements`「结算与导出」页（侧栏成本组，`usage.summary.read`），shadcn Tabs 分「结算单」「导出」：结算单页签支持切账期 / 按组织过滤、版本列表、详情（未计价说明、按币种合计、API 量价明细、订阅分摊 / 未分摊 / 账单、调整项）、`price.write` 生成结算单（表单 + 预览确认 + 二次认证）、`export.run` 下载 CSV / PDF；导出页签支持类型 / 格式 / 账期 / 组织 / 原因校验与导出、密码再认证对话框下载、导出留痕表。沿用 glass / token / TableState，1280 无横向溢出；`settlementExport` 纯函数与单测。
-- 对话：新增只读工具 `list_settlement_statements`（`usage.summary.read`，A2UI 表格）与 `list_export_runs`（`export.run`，A2UI 表格），写表单 `settlement_generate`（`price.write`，字段 `period` / `org_id` / `note`，从已锁定账期预填，读工具 41→43、写表单 66→67）。
-- 测试：新增 `tests/backend/test_settlement_export.py`（v10 迁移与惰性签名密钥、结算单版本 / 未计价 / 调整项、未锁定与缺重算拒绝、订阅分摊段、导出 / 再认证 / CSV / Parquet / PDF / 范围 / 截断与留痕、对话覆盖）；现有迁移 / 权限 / 二次认证用例更新到 v10；新增浏览器回归 `scripts/check-settlement-export.mjs`（加入 `run-checks.sh` 默认清单 45 支）；`check-permissions` 补路由、op 与对话工具断言。
-- 设计口径见 `design/ai-gateway-管理面结算单与导出设计.md`。
-
-### 账期切分与成本重算（M13.5 / M5.5）
-
-- 管理库升到 v9：新增 `cost_recompute_runs` 表（按账期递增 `version`，保存 `day_offset_minutes` / `period_start` / `period_end` / 事件覆盖、聚合行 `lines_json`、合计 `totals_json`、与上一版本差异 `diff_json` + `diff_lines_json` 及操作人 / 原因 / 变更号），快照只读；迁移自动执行且幂等。
-- 统一账期口径：事件与日汇总继续按 UTC 存储，账期按部署统计时区偏移（`usage.day_offset`，已固化账期优先取 `billing_periods.day_offset_minutes`）的自然月切分，边界 `[period_start, period_end)` 左闭右开；首次重算 apply 在同事务创建 `billing_periods` 行并固化偏移。
-- 成本重算 `server/costing.py`：逐事件按 `ts` 回放统一 `PriceLookup`（接入点绑价 → 启用模型别名 → 标准匹配），按接入点协议面计算费用（Anthropic 输入不含缓存读，OpenAI 输入含缓存读先扣缓存；缓存写入未采集不单独计价）；按组织 / 项目 / 模型 / 接入点 / 服务商 / 币种聚合，行内累加整数分子后整除 1e6；未计价区分 `missing_price` / `missing_tokens` 并单列占比，不记 0。
-- 写入链路：新增 `cost_recompute.run`（权限 `price.write`，敏感操作二次认证，审计写入 `pricing_changes` category=price，无需重载）；已锁定账期在 plan 报错、apply 拒绝且不新增快照；再次重算保存与上一版本的行级差异（新增 / 消失 / 变更行）。`plan_price_change` / `apply_price_change` 增加可选 `usage_db` 参数并由变更路由传入。
-- 只读接口：`GET /api/costs/periods` 增加 `current_period` 与每行 `period_start` / `period_end` / `timezone_offset_minutes` / `timezone_label` / `api_cost` 摘要；新增 `GET /api/costs/recompute-runs?period=&limit=`（`usage.summary.read`，`limit` 1–50，返回最新记录合计 / 差异明细与版本倒序历史）。
-- 前端：新增 `/cost-periods`「账期与重算」页（侧栏成本组，`usage.summary.read`），支持切换账期、展示状态 / 统计时区与 UTC 边界 / 按币种合计 / 未计价原因 / 重算历史 / 与上一版本差异行表；`price.write` 账号可「重算成本」与「锁定账期」，均走预览确认与二次认证，锁定后按钮禁用并提示只能开调整单；新增 `costPeriods` 纯函数与测试。
-- 对话：新增只读工具 `list_cost_recompute_runs`（`usage.summary.read`，A2UI 表格）与写表单 `cost_recompute_run`（`price.write`，字段 `period` / `note`，预填当月，读工具 40→41、写表单 65→66）。
-- 测试：新增 `tests/backend/test_cost_recompute.py`（协议面 token 语义、v9 迁移幂等、plan/apply 边界与审计、二次重算差异、锁定拒绝、参数校验、只读路由与对话覆盖）；现有迁移 / 权限 / 二次认证用例更新到 v9；新增浏览器回归 `scripts/check-cost-recompute.mjs`（加入 `run-checks.sh` 默认清单 44 支）；`check-permissions` 补路由、op 与对话工具断言。
-- 设计口径见 `design/ai-gateway-管理面账期与成本重算设计.md`。
 
 ### 模型别名与接入点绑价（M3.4 / M2.7）
 
 - 管理库升到 v8：自动新增 `model_aliases`（`alias` 主键，三段映射 `alias → actual_model → price_model`，`enabled`、`note`、时间戳）与 `endpoint_price_bindings`（`endpoint_id` 主键指向登记库接入点，绑定 `price_id`、备注与时间戳）；迁移可重复执行，不改登记库 `endpoints`。
-- 统一判价入口 `server/pricing/lookup.py`：接入点绑价优先（按事件时间选绑定条目的生效版本，绑定价未生效时回退并记 `binding_miss`）→ 启用的模型别名一跳换算 → 标准匹配（服务商 + 模型 + 协议面 > 服务商 + 模型 > 协议面 + 模型 > 模型兜底，同分按生效起 / 版本 / 编号倒序，生效期左闭右开）→ 未计价；显式 `base_price_id` 绕过别名与绑价。试算、`estimate_usage_cost`、花费榜与未计价分项改为共用该入口，试算响应新增 `lookup` 轨迹；兼容旧版最小 `model_prices` 表。
+- 统一判价入口 `server/pricing/lookup.py`：接入点绑价优先（按事件时间选绑定条目的生效版本，绑定价未生效时回退并记 `binding_miss`）→ 启用的模型别名一跳换算 → 标准匹配（服务商 + 模型 + 协议面 > 服务商 + 模型 > 协议面 + 模型 > 模型兜底，同分按生效起 / 版本 / 编号倒序，生效期左闭右开）→ 未计价；显式 `base_price_id` 绕过别名与绑价。`estimate_usage_cost`、花费榜与未计价分项共用该入口；兼容旧版最小 `model_prices` 表。
 - 写入走变更文档：新增 `model_alias.upsert`（权限 `model_catalog.write`）、`endpoint_price_binding.upsert` / `endpoint_price_binding.remove`（权限 `price.write`），均为敏感操作需二次认证，审计落 `pricing_changes`；绑价校验接入点在登记库存在、价格条目在管理库存在（支持同文档 `price.publish` 待发布价格），别名与绑价支持删除前检查、停用不删除。
 - 新增只读接口 `GET /api/pricing/aliases` 与 `GET /api/pricing/endpoint-bindings`（权限 `config.read`；后者补全接入点信息、`stale`、价格摘要与 `registry_available`）。
 - `/prices` 页改用 shadcn Tabs：价格条目 / 模型别名 / 接入点绑价三个页签，新增别名表单（新建 / 编辑 / 启停）与接入点绑价表单（绑定 / 修改 / 解除），沿用预览确认与二次认证；确认卡覆盖两类新 op；字段标签与变更差异格式化补齐。
-- 对话新增只读工具 `list_model_aliases` / `list_endpoint_price_bindings`（A2UI 表格）与写表单 `model_alias_upsert` / `endpoint_price_binding_upsert` / `endpoint_price_binding_remove`（预填读管理库现状，权限按动作裁剪），读工具 40 个、写操作 65 个。
-- 测试：新增 `tests/backend/test_pricing_lookup.py`（v8 迁移、别名 / 绑价 / 匹配优先级 / 生效区间、校验与审计、试算与费用估算、对话工具与表单、只读路由与缺表降级）；现有迁移 / 权限 / 二次认证用例更新到 v8；前端 `modelNameError` 纯函数单测；`check-permissions` 补新动作 / 工具 / 路由断言；新增浏览器回归 `scripts/check-pricing-lookup.mjs`（加入 `run-checks.sh` 默认清单）。
+- 对话新增只读工具 `list_model_aliases` / `list_endpoint_price_bindings`（A2UI 表格）与写表单 `model_alias_upsert` / `endpoint_price_binding_upsert` / `endpoint_price_binding_remove`（预填读管理库现状，权限按动作裁剪），读工具与写表单均接入对话。
+- 测试：新增 `tests/backend/test_pricing_lookup.py`（v8 迁移、别名 / 绑价 / 匹配优先级 / 生效区间、校验与审计、费用估算、对话工具与表单、只读路由与缺表降级）；现有迁移 / 权限 / 二次认证用例更新到 v8；前端 `modelNameError` 纯函数单测；`check-permissions` 补新动作 / 工具 / 路由断言；新增浏览器回归 `scripts/check-pricing-lookup.mjs`（加入 `run-checks.sh` 默认清单）。
 - 设计口径见 `design/ai-gateway-管理面模型别名与接入点绑价设计.md`。
-
 
 ### 运行观测：事件通道健康与容量性能（M0.6 / M13.4）
 
 - 网关新增只读接口 `GET /admin/usage-health`（守卫同其它 `/admin/*`）：返回 `sink`、`queue`（容量、排队、总丢弃、通道关闭丢弃、缺失模型计数、归属丢弃次数）与 `write`（SQLite 写库次数、失败次数、最近与最大耗时；日志模式为 `null`）。`ObservationSender` 补队列快照，`SqliteSink` 记录写库耗时与失败次数；不含库路径、密钥或事件内容。
 - 管理面新增 `GET /api/system/usage-health`（权限 `system.read`）：聚合网关指标与本地用量库大小、最近重建时间、已生成统计时区；网关未配置令牌、不可达或返回异常时仍返回 200，并把降级原因放在 `gateway` 字段。
 - 系统信息页新增「事件通道健康」「容量与性能」两张卡：丢弃 / 通道关闭丢弃 / 缺失模型 / 归属丢弃 / 写入失败大于 0 时高亮并说明账目缺口；沿用既有卡片与行样式，含加载 / 错误 / 网关降级态。
-- 对话新增只读工具 `usage_health`（权限 `system.read`，读工具 38 个）与 A2UI 表格；`check-permissions` 同步角色可见性。
+- 对话新增只读工具 `usage_health`（权限 `system.read`）与 A2UI 表格；`check-permissions` 同步角色可见性。
 - 测试：网关 `usage/sender.rs` 队列快照与 `usage/sink.rs` 写库指标单测 + `tests/admin_usage_health.rs` 集成（鉴权、日志模式 `write=null`、SQLite 指标）；管理面 `test_api_read` 覆盖正常返回、字段白名单与网关降级；`test_chat_api` 覆盖工具与 A2UI；浏览器回归 `scripts/check-system-usage-health.mjs`。
 - 设计口径见 `design/ai-gateway-管理面运行观测设计.md`。
 
@@ -84,11 +65,10 @@
 
 ### 管理面页签统一、UI 视觉手册与列表修正
 
-- 页签统一：内容切换与维度 / 模式切换全部改用 `src/components/ui/tabs.tsx`（shadcn Tabs default 变体），覆盖 Playground、官方计价草案、归属字典、告警与通知、上游跟踪、配额与模型、订阅分摊、用量汇总、订阅管理与接入方测法；`tabs.tsx` 字号与激活底色对齐项目 token（`--text-control`、`bg-card`）；新增 `tests/frontend/tabsUsage.test.mjs` 拦截手写 `role=tab` / `aria-selected`，`check-tracking.mjs` 改用 `tab` 角色定位；视觉规范 §3.6 补 Tabs 规范与参考写法。
+- 页签统一：内容切换与维度 / 模式切换全部改用 `src/components/ui/tabs.tsx`（shadcn Tabs default 变体），覆盖 Playground、官方计价草案、归属字典、告警与通知、上游跟踪、配额与模型、用量汇总与接入方等页面；`tabs.tsx` 字号与激活底色对齐项目 token（`--text-control`、`bg-card`）；新增 `tests/frontend/tabsUsage.test.mjs` 拦截手写 `role=tab` / `aria-selected`，`check-tracking.mjs` 改用 `tab` 角色定位；视觉规范 §3.6 补 Tabs 规范与参考写法。
 - 新增 `/ui`「UI 视觉手册」页（侧栏：观测与系统 → UI 手册，登录可见）：12 个分区展示设计原则、颜色与字阶 token、材质与圆角、按钮、页签、表单、状态徽标、指标卡、表格四态、弹层浮层与写法禁忌，参考代码块可复制。
 - 虚拟 Key 列表：首列复选框与文字留出间距、表头与行内对齐；操作列补「操作」表头、固定列宽与左侧分隔线，操作按钮改为 `px-2` 并留间距，避免挤压和遮挡「近况」列。
 - 测试：前端纯函数测试 50 条通过；1280 / 1440 宽度下浏览器实测列表与手册页无横向溢出、页签与弹层交互正常。
-
 
 ### 官方计价草案面板：模型页签与单价显示
 
@@ -110,15 +90,14 @@
 ### 未计价跟踪（M5.9）
 
 - 新增只读接口 `GET /api/usage/unpriced`（权限 `usage.summary.read`，沿用数据范围过滤）：按单一维度（org / team / project / user / agent / key / model）统计缺价格（模型无任何价格条目）、缺令牌数（`usage_daily.not_captured`）、无接入点（`endpoint_id` 为空且状态码 ≥ 400）三类未计价调用，返回未计价令牌数与占比、分原因调用计数与可下钻明细，支持 `reason` 过滤；旧用量库缺新维度列时返回空结果而不报错。
-- 用量汇总页新增「未计价跟踪」卡片：固定展示未计价占比与三类原因计数，支持维度与原因切换的明细表；对话新增只读工具 `usage_unpriced`（读工具 36→37）。
+- 用量汇总页新增「未计价跟踪」卡片：固定展示未计价占比与三类原因计数，支持维度与原因切换的明细表；对话新增只读工具 `usage_unpriced`。
 - 设计口径见 `design/ai-gateway-管理面用量汇总设计.md` 第 8 节。
-
 
 ### 对话工具补齐（M12.11 / M12.12）
 
 - 新增只读工具 4 个：`list_users`、`list_teams`、`list_projects`、`list_agents`（权限分别为 `user.read` / `team.read` / `project.read` / `identity.read`），可按组织、团队、状态或关键词过滤，带 A2UI 表格；缺身份模型表失败关闭。
-- 新增写表单 24 个（共 62 个）：用户（`user_upsert` / `user_disable` / `user_enable` / `user_delete`）、组织删除（`org_delete`）、组织成员（`org_member_upsert` / `org_member_remove`）、团队与成员（`team_upsert` / `team_disable` / `team_enable` / `team_delete` / `team_member_upsert` / `team_member_remove`）、项目（`project_upsert` / `project_disable` / `project_delete`）、Agent（`agent_upsert` / `agent_disable` / `agent_enable`）、密钥（`key_set_note` / `key_set_alias` / `key_block` / `key_unblock` / `key_delete`）。预填读身份库现状，缺表 / 缺列明确拒绝；权限动作按现有矩阵映射；前端 `chatFormOps` 产出与页面一致的变更文档，仍走预览确认与敏感操作二次认证。
-- 修正对话工具自检中的读写工具数量断言；`check-chat` 回归补 4 个新增读工具的调用（当时读工具 32→36，随后未计价跟踪新增到 37 个）。
+- 新增写表单 24 个（当前共 55 个写表单）：用户（`user_upsert` / `user_disable` / `user_enable` / `user_delete`）、组织删除（`org_delete`）、组织成员（`org_member_upsert` / `org_member_remove`）、团队与成员（`team_upsert` / `team_disable` / `team_enable` / `team_delete` / `team_member_upsert` / `team_member_remove`）、项目（`project_upsert` / `project_disable` / `project_delete`）、Agent（`agent_upsert` / `agent_disable` / `agent_enable`）、密钥（`key_set_note` / `key_set_alias` / `key_block` / `key_unblock` / `key_delete`）。预填读身份库现状，缺表 / 缺列明确拒绝；权限动作按现有矩阵映射；前端 `chatFormOps` 产出与页面一致的变更文档，仍走预览确认与敏感操作二次认证。
+- 修正对话工具自检中的读写工具数量断言；`check-chat` 回归补 4 个新增读工具的调用。
 
 ## [1.2.1] - 2026-12-20
 

@@ -114,12 +114,6 @@ class ValidateFindingsTests(unittest.TestCase):
                         evidence=[{"excerpt": "new model"}],
                     ),
                     finding(
-                        change_type="billing_plan", title="Kimi 套餐变化",
-                        proposed_fields={"id": "kimi-code-plus"},
-                        logical_key_hint=None,
-                        evidence=[{"excerpt": "plan", "url": SOURCE["url"], "source_id": "pricing"}],
-                    ),
-                    finding(
                         change_type="price", title="无编号价格", logical_key_hint=None,
                         proposed_fields={"model": "m", "native_format": "openai_chat", "currency": "CNY"},
                         effective_from=None,
@@ -131,7 +125,7 @@ class ValidateFindingsTests(unittest.TestCase):
             ensure_ascii=False,
         )
         findings = analyzer.validate_findings(raw, provider_id="deepseek", source=SOURCE)
-        self.assertEqual(len(findings), 5)
+        self.assertEqual(len(findings), 4)
         first = findings[0]
         self.assertEqual(first["target_op"], "price.publish")
         self.assertEqual(first["logical_key"], "price|deepseek|deepseek-v4")
@@ -142,12 +136,10 @@ class ValidateFindingsTests(unittest.TestCase):
         self.assertEqual(findings[1]["logical_key"], "model|deepseek|deepseek-v5")
         self.assertEqual(findings[1]["evidence"][0]["url"], SOURCE["url"])
         self.assertEqual(findings[1]["evidence"][0]["source_id"], "pricing")
-        self.assertEqual(findings[2]["target_op"], "billing_plan.publish")
-        self.assertEqual(findings[2]["logical_key"], "billing_plan|deepseek|kimi-code-plus")
-        self.assertEqual(findings[3]["logical_key"], "price|deepseek|m|openai_chat|CNY")
-        self.assertIsNone(findings[4]["target_op"])
-        self.assertTrue(findings[4]["logical_key"].startswith("other|deepseek|"))
-        self.assertEqual(len(findings[4]["logical_key"].split("|")[-1]), 16)
+        self.assertEqual(findings[2]["logical_key"], "price|deepseek|m|openai_chat|CNY")
+        self.assertIsNone(findings[3]["target_op"])
+        self.assertTrue(findings[3]["logical_key"].startswith("other|deepseek|"))
+        self.assertEqual(len(findings[3]["logical_key"].split("|")[-1]), 16)
         # 同输入逻辑键稳定
         again = analyzer.validate_findings(raw, provider_id="deepseek", source=SOURCE)
         self.assertEqual([item["logical_key"] for item in again], [item["logical_key"] for item in findings])
@@ -212,10 +204,6 @@ class ValidateFindingsTests(unittest.TestCase):
             "price|deepseek|p1",
         )
         self.assertEqual(
-            analyzer.build_logical_key({"change_type": "rule", "logical_key_hint": "r1", "title": "t"}, "deepseek"),
-            "rule|deepseek|r1",
-        )
-        self.assertEqual(
             analyzer.build_logical_key(
                 {"change_type": "price", "logical_key_hint": None, "title": "t", "proposed_fields": {"model": "m"}},
                 "deepseek",
@@ -226,12 +214,6 @@ class ValidateFindingsTests(unittest.TestCase):
             {"change_type": "price", "logical_key_hint": None, "title": "t", "proposed_fields": {}}, "deepseek"
         )
         self.assertTrue(hash_key.startswith("price|deepseek|title:"))
-        for change_type in ("credit_pack", "provider_fee"):
-            key = analyzer.build_logical_key(
-                {"change_type": change_type, "logical_key_hint": None, "title": "t", "proposed_fields": {"id": "obj-1"}},
-                "zhipu",
-            )
-            self.assertEqual(key, f"{change_type}|zhipu|obj-1")
         self.assertEqual(
             analyzer.build_logical_key({"change_type": "model", "logical_key_hint": None, "title": "t", "proposed_fields": {"model": "m2"}}, "zhipu"),
             "model|zhipu|m2",

@@ -36,20 +36,8 @@ from server.chat.forms.common import (
     NATIVE_FORMATS,
     ORG_KINDS,
     PRICE_NATIVE_OPTIONS,
-    RULE_MODEL_TYPE_LABELS,
     SUBJECT_KINDS,
-    _SUBSCRIPTION_SCOPE_KINDS,
-    _SUBSCRIPTION_SCOPE_OPTIONS,
-    _rule_model_type_options,
-    _subscription_template_options,
-    _template_catalog,
 )
-
-from server.pricing import billing_plans as billing_plans_service
-from server.pricing import credit_packs as credit_packs_service
-from server.pricing import engine as pricing_engine_service
-from server.pricing import fees as pricing_fees_service
-from server.subscriptions import cost as subscription_cost_service
 
 from server.chat.prefills.identity_prefills import (
     prefill_agent_disable,
@@ -82,6 +70,7 @@ from server.chat.prefills.v12_prefills import (
     prefill_model_group_upsert,
     prefill_quota_remove,
     prefill_quota_upsert,
+    prefill_tracking_proposal_decision,
 )
 from server.chat.prefills.config_prefills import (
     DICTIONARY_COLUMNS,
@@ -122,52 +111,10 @@ from server.chat.prefills.account_prefills import (
     prefill_backup,
 )
 from server.chat.prefills.pricing_prefills import (
-    _FEE_DEFAULT_CONDITION,
     prefill_endpoint_price_binding_remove,
     prefill_endpoint_price_binding_upsert,
     prefill_model_alias_upsert,
-    _FEE_DEFAULT_EFFECT,
-    _PACK_DEFAULTS,
-    _PLAN_DEFAULTS,
-    _draft_prefill,
-    _explicit_text,
-    _fee_json_text,
-    _fee_latest,
-    _pack_latest,
-    _parse_price_time,
-    _plan_latest,
-    _price_latest,
-    _price_values_from_draft,
-    _rule_default_json,
-    _rule_json_text,
-    _rule_latest,
-    _rule_values_from_draft,
-    prefill_billing_plan_publish,
-    prefill_credit_pack_publish,
     prefill_price_publish,
-    prefill_price_rule_publish,
-    prefill_provider_fee_publish,
-)
-from server.chat.prefills.subscription_prefills import (
-    _DECIMAL_RE,
-    _SUBSCRIPTION_ID_RE,
-    _current_period,
-    _decimal_to_micros,
-    _existing_holding_ids,
-    _generate_subscription_id,
-    _micros_to_decimal,
-    _subscription_row,
-    _tracking_proposal_row,
-    _valid_date,
-    prefill_cost_adjustment_create,
-    prefill_cost_period_lock,
-    prefill_cost_recompute_run,
-    prefill_settlement_generate,
-    prefill_subscription_binding_remove,
-    prefill_subscription_binding_upsert,
-    prefill_subscription_cost_record,
-    prefill_subscription_create,
-    prefill_tracking_proposal_decision,
 )
 from server.chat.validation import validate_values as _validate_values
 
@@ -284,39 +231,10 @@ def _selftest() -> int:
         if not condition:
             failures.append(label)
 
-    check("写操作六十七个", len(WRITE_KINDS) == 67)
+    check("写操作五十五个", len(WRITE_KINDS) == 55)
     check("价格表单字段", [f["name"] for f in form_spec("price_publish", {})["fields"]] == ["id", "provider_id", "model", "native_format", "currency", "input_price_micros", "output_price_micros", "cache_read_price_micros", "cache_write_price_micros", "effective_from", "effective_to", "note"])
     check("价格表单校验", validate_values("price_publish", {"id": "p1", "model": "m", "currency": "USD", "input_price_micros": "-1", "output_price_micros": "abc", "cache_read_price_micros": "1", "effective_from": "2026-01-01T00:00:00Z"}) != [] and validate_values("price_publish", {"id": "p1", "model": "m", "currency": "EUR", "input_price_micros": "1", "output_price_micros": "1", "cache_read_price_micros": "1", "effective_from": "2026-01-01T00:00:00Z"}) != [])
-    check("规则表单字段", [f["name"] for f in form_spec("price_rule_publish", {})["fields"]] == ["id", "provider_id", "model", "native_format", "currency", "effective_from", "effective_to", "base_price_id", "pricing_model_type", "rule_json", "note"])
-    check("规则表单文本域", any(f["name"] == "rule_json" and f.get("type") == "textarea" for f in form_spec("price_rule_publish", {})["fields"]))
-    check("规则表单校验坏 JSON 与非法类型", validate_values("price_rule_publish", {"id": "r1", "model": "m", "pricing_model_type": "rule_set", "rule_json": "{bad", "effective_from": "2026-01-01T00:00:00Z"}) != [] and validate_values("price_rule_publish", {"id": "r1", "model": "m", "pricing_model_type": "bogus", "rule_json": '{"include_base_price": true}', "effective_from": "2026-01-01T00:00:00Z"}) != [])
-    check("规则表单接受合法规则", validate_values("price_rule_publish", {"id": "r1", "model": "m", "currency": "USD", "pricing_model_type": "rule_set", "rule_json": '{"include_base_price": true}', "effective_from": "2026-01-01T00:00:00Z"}) == [])
-    check("价格与规则表单声明草案编号参数", "draft_id" in WRITE_KINDS["price_publish"]["properties"] and "draft_id" in WRITE_KINDS["price_rule_publish"]["properties"])
-    check("草案编号不进表单字段", all(f["name"] != "draft_id" for f in form_spec("price_publish", {})["fields"]) and all(f["name"] != "draft_id" for f in form_spec("price_rule_publish", {})["fields"]))
-    check("平台费表单字段", [f["name"] for f in form_spec("provider_fee_publish", {})["fields"]] == ["id", "provider_id", "name", "fee_type", "basis", "currency", "charge_to", "stack_group", "condition_json", "effect_json", "effective_from", "effective_to", "note"])
-    check("平台费表单文本域", any(f["name"] == "condition_json" and f.get("type") == "textarea" for f in form_spec("provider_fee_publish", {})["fields"]) and any(f["name"] == "effect_json" and f.get("type") == "textarea" for f in form_spec("provider_fee_publish", {})["fields"]))
-    fee_base = {"id": "or-card-fee", "provider_id": "openrouter", "name": "标准卡平台费", "fee_type": "platform_fee", "basis": "topup_amount", "currency": "USD", "charge_to": "on_top", "condition_json": '{"payment_method": "card"}', "effect_json": '{"percentage": "5.5", "minimum_micros": 800000, "period": "one_time"}', "effective_from": "2026-12-01T00:00:00Z"}
-    check("订阅套餐表单字段", [f["name"] for f in form_spec("billing_plan_publish", {})["fields"]] == ["id", "provider_id", "product_line", "name", "tier", "currency", "price_json", "quotas_json", "credit_charge_json", "rate_limits_json", "overage_json", "eligibility_json", "effective_from", "effective_to", "note"])
-    check("订阅套餐表单文本域", any(f["name"] == "quotas_json" and f.get("type") == "textarea" for f in form_spec("billing_plan_publish", {})["fields"]) and any(f["name"] == "credit_charge_json" and f.get("type") == "textarea" for f in form_spec("billing_plan_publish", {})["fields"]))
-    plan_base = {"id": "glm-coding-lite", "provider_id": "zhipu", "product_line": "glm_coding", "name": "GLM Coding Plan Lite", "tier": "lite", "currency": "CNY", "price_json": '{"cycle": "month", "price_micros": 94000000}', "quotas_json": '{"pools": [{"id": "5h", "credits": 2000, "window": "5h"}, {"id": "week", "credits": 10000, "window": "week"}]}', "credit_charge_json": '{"mode": "coefficient", "coefficient_cel": "1.0", "off_peak_percent": "50"}', "rate_limits_json": '{"allowed_models": ["glm-5"], "requests_per_5h": 100}', "overage_json": '{"mode": "wait", "wait_for": "5h"}', "eligibility_json": '{"key_isolation": "shared"}', "effective_from": "2026-12-01T00:00:00Z"}
-    check("订阅套餐表单接受合法配置", validate_values("billing_plan_publish", plan_base) == [])
-    check("订阅套餐表单校验坏 JSON 与非法配置", validate_values("billing_plan_publish", {**plan_base, "quotas_json": "{bad"}) != [] and validate_values("billing_plan_publish", {**plan_base, "quotas_json": '{"pools": []}'}) != [] and validate_values("billing_plan_publish", {**plan_base, "credit_charge_json": '{"mode": "per_call"}'}) != [] and validate_values("billing_plan_publish", {**plan_base, "overage_json": '{"mode": "bogus"}'}) != [] and validate_values("billing_plan_publish", {**plan_base, "product_line": ""}) != [])
-    check("积分包表单字段", [f["name"] for f in form_spec("credit_pack_publish", {})["fields"]] == ["id", "provider_id", "kind", "name", "currency", "price_json", "credits_json", "validity_json", "limits_json", "eligibility_json", "application_json", "refund_json", "effective_from", "effective_to", "note"])
-    check("积分包表单文本域", any(f["name"] == "credits_json" and f.get("type") == "textarea" for f in form_spec("credit_pack_publish", {})["fields"]) and any(f["name"] == "validity_json" and f.get("type") == "textarea" for f in form_spec("credit_pack_publish", {})["fields"]))
-    pack_base = {"id": "glm-booster-10000", "provider_id": "zhipu", "kind": "pack", "name": "GLM 加油包 10000", "currency": "CNY", "price_json": "{}", "credits_json": '{"mode": "fixed", "credits": 10000}', "validity_json": '{"months": 2}', "limits_json": '{"max_purchases_per_month": 3}', "eligibility_json": '{"usable_only_with_active_plan": true}', "application_json": '{"exempt_overage": true}', "refund_json": '{"refundable": true, "unused_only": true, "before_expiry_only": true}', "effective_from": "2026-12-01T00:00:00Z"}
-    check("积分包表单接受合法配置", validate_values("credit_pack_publish", pack_base) == [])
-    check("积分包表单校验坏 JSON 与非法面额", validate_values("credit_pack_publish", {**pack_base, "credits_json": "{bad"}) != [] and validate_values("credit_pack_publish", {**pack_base, "credits_json": '{"mode": "fixed"}'}) != [] and validate_values("credit_pack_publish", {**pack_base, "kind": "extra_usage", "credits_json": '{"mode": "fixed", "credits": 1}'}) != [] and validate_values("credit_pack_publish", {**pack_base, "validity_json": "{}"}) != [] and validate_values("credit_pack_publish", {**pack_base, "limits_json": '{"min_amount_micros": 5, "max_amount_micros": 1}'}) != [])
-    check("平台费表单接受合法配置", validate_values("provider_fee_publish", fee_base) == [])
-    check("平台费表单校验坏 JSON 与非法效果", validate_values("provider_fee_publish", {**fee_base, "condition_json": "{bad"}) != [] and validate_values("provider_fee_publish", {**fee_base, "effect_json": "{}"}) != [] and validate_values("provider_fee_publish", {**fee_base, "effect_json": '{"percentage": "120"}'}) != [] and validate_values("provider_fee_publish", {**fee_base, "fee_type": "bogus"}) != [])
-    sub_base = {"template_id": "glm-coding-lite", "term": "month", "subscription_id": "sub-check", "date": "2026-12-17", "account_ref": "", "note": ""}
-    check("新建订阅表单字段", [f["name"] for f in form_spec("subscription_create", {})["fields"]] == ["template_id", "term", "subscription_id", "date", "account_ref", "note"])
-    check("新建订阅表单校验", validate_values("subscription_create", sub_base) == [] and validate_values("subscription_create", {**sub_base, "template_id": "kimi-code-plus", "term": "quarter"}) != [] and validate_values("subscription_create", {**sub_base, "date": "2026-13-01"}) != [] and validate_values("subscription_create", {**sub_base, "subscription_id": "Bad ID"}) != [])
-    check("订阅绑定表单字段", [f["name"] for f in form_spec("subscription_binding_upsert", {})["fields"]] == ["holding_id", "scope_kind", "scope_value"] and [f["name"] for f in form_spec("subscription_binding_remove", {})["fields"]] == ["holding_id", "scope_kind", "scope_value"])
-    check("订阅账单表单校验金额", validate_values("subscription_cost_record", {"period": "2026-12", "holding_id": "sub-x", "amount": "12.5"}) == [] and validate_values("subscription_cost_record", {"period": "2026-12", "holding_id": "sub-x", "amount": "-1"}) != [] and validate_values("subscription_cost_record", {"period": "bad", "holding_id": "sub-x", "amount": "1"}) != [])
-    check("调整单表单校验目标与金额", validate_values("cost_adjustment_create", {"period": "2026-12", "org_id": "o1", "amount": "-1.5", "currency": "CNY", "reason": "补差"}) == [] and validate_values("cost_adjustment_create", {"period": "2026-12", "amount": "1", "currency": "CNY", "reason": "x"}) != [] and validate_values("cost_adjustment_create", {"period": "2026-12", "org_id": "o1", "amount": "0", "currency": "CNY", "reason": "x"}) != [])
-    check("账期锁定表单校验", validate_values("cost_period_lock", {"period": "2026-12"}) == [] and validate_values("cost_period_lock", {"period": "bad"}) != [])
-    check("成本重算表单校验", validate_values("cost_recompute_run", {"period": "2026-12", "note": "重算"}) == [] and validate_values("cost_recompute_run", {"period": "bad"}) != [])
-    check("结算单生成表单校验", validate_values("settlement_generate", {"period": "2026-12", "org_id": "o1"}) == [] and validate_values("settlement_generate", {"period": "bad", "org_id": "o1"}) != [])
+    check("草案编号不进表单字段", all(f["name"] != "draft_id" for f in form_spec("price_publish", {})["fields"]))
     check("声明与写操作一一对应", sorted(handlers()) == sorted("propose_" + kind for kind in WRITE_KINDS))
     check("账号创建表单校验必填", validate_values("account_create", {"login_name": "", "kind": "internal"}) != [])
     check("账号角色校验角色枚举", validate_values("account_role", {"id": "u-1", "role": "bogus"}) != [])

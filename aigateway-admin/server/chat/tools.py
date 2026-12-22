@@ -17,7 +17,6 @@ import httpx
 
 from server.pricing import service as pricing_service
 from server.pricing import drafts as pricing_drafts_service
-from server.subscriptions import service as subscription_service
 from server.usage.health import normalize_gateway_health as _normalize_usage_health
 
 
@@ -669,44 +668,15 @@ def tool_list_endpoint_price_bindings(args: dict) -> dict:
     }
 
 
-def tool_list_price_rules(args: dict) -> dict:
-    """计价规则集（V1.2 WP1）：各规则条目的版本、模型、服务商、协议面、币种、定价模型类型、基础价格、生效期、状态与规则内容；可按 id / model / provider_id 过滤。"""
-    main = _admin()
-    wanted_id = str(args.get("id") or "").strip()
-    wanted_model = str(args.get("model") or "").strip()
-    wanted_provider = str(args.get("provider_id") or "").strip()
-    try:
-        rows = pricing_service.list_price_rules(
-            main.ADMIN_DB,
-            main.REGISTRY_DB,
-            id_filter=wanted_id or None,
-            model_filter=wanted_model or None,
-            provider_id_filter=wanted_provider or None,
-            limit=200,
-        )
-    except pricing_service.PricingNotReady as exc:
-        return {"ok": False, "error": str(exc)}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "管理库读不了（%s）" % type(exc).__name__}
-    return {"ok": True, "rules": rows, "total": len(rows)}
-
-
 def _draft_summary(draft: dict) -> dict:
-    """草案摘要：只给能看懂的字段与核对项，不回传整页模板文本或完整 rule_json。"""
+    """草案摘要：只给能看懂的字段与核对项，不回传整页模板文本。"""
     price = draft.get("base_price") if isinstance(draft.get("base_price"), dict) else None
-    rule = draft.get("rule") if isinstance(draft.get("rule"), dict) else None
     price_fields = (price or {}).get("fields") or {}
-    rule_fields = (rule or {}).get("fields") or {}
-    rule_json = rule_fields.get("rule_json")
-    rule_obj = rule_json if isinstance(rule_json, dict) else {}
-    components = rule_obj.get("components")
-    modifiers = rule_obj.get("modifiers")
     summary = {
         "draft_id": draft.get("draft_id"),
         "source": draft.get("source"),
         "match": draft.get("match"),
         "base_price": None,
-        "rule": None,
         "needs_review": bool(draft.get("needs_review")),
         "review_reasons": list(draft.get("review_reasons") or []),
         "unmodeled_terms": list(draft.get("unmodeled_terms") or []),
@@ -728,23 +698,6 @@ def _draft_summary(draft: dict) -> dict:
             "cache_read_price_micros": price_fields.get("cache_read_price_micros"),
             "cache_write_price_micros": price_fields.get("cache_write_price_micros"),
             "note": price_fields.get("note"),
-        }
-    if rule is not None:
-        summary["rule"] = {
-            "mode": rule.get("mode"),
-            "entry_id": rule.get("entry_id"),
-            "latest_version": rule.get("latest_version"),
-            "suggested_effective_from": rule.get("suggested_effective_from"),
-            "provider_id": rule_fields.get("provider_id"),
-            "model": rule_fields.get("model"),
-            "native_format": rule_fields.get("native_format"),
-            "currency": rule_fields.get("currency"),
-            "base_price_id": rule_fields.get("base_price_id"),
-            "pricing_model_type": rule_fields.get("pricing_model_type"),
-            "rule_keys": sorted(str(key) for key in rule_obj.keys()),
-            "rule_component_count": len(components) if isinstance(components, list) else 0,
-            "rule_modifier_count": len(modifiers) if isinstance(modifiers, list) else 0,
-            "note": rule_fields.get("note"),
         }
     return summary
 
@@ -773,265 +726,9 @@ def tool_list_official_price_drafts(args: dict) -> dict:
         "sampled_at": result.get("sampled_at"),
         "drafts": drafts,
         "total": len(drafts),
-        "note": "草案只是参考，不写库；确认发布仍走 propose_price_publish / propose_price_rule_publish 表单与二次认证",
+        "note": "草案只是参考，不写库；确认发布仍走 propose_price_publish 表单与二次认证",
     }
 
-
-def tool_list_provider_fees(args: dict) -> dict:
-    """平台费与 BYOK 费（V1.2 WP2）：各费用条目的版本、名称、类型、基数、币种、条件与效果配置、收费去向、生效期与状态；可按 id / provider_id / fee_type 过滤。"""
-    main = _admin()
-    wanted_id = str(args.get("id") or "").strip()
-    wanted_provider = str(args.get("provider_id") or "").strip()
-    wanted_type = str(args.get("fee_type") or "").strip()
-    try:
-        rows = pricing_service.list_provider_fees(
-            main.ADMIN_DB,
-            main.REGISTRY_DB,
-            id_filter=wanted_id or None,
-            provider_id_filter=wanted_provider or None,
-            fee_type_filter=wanted_type or None,
-            limit=200,
-        )
-    except pricing_service.PricingNotReady as exc:
-        return {"ok": False, "error": str(exc)}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "管理库读不了（%s）" % type(exc).__name__}
-    return {"ok": True, "fees": rows, "total": len(rows)}
-
-
-def tool_list_credit_packs(args: dict) -> dict:
-    """积分包与充值目录（V1.2 WP3）：各条目版本、名称、类型（pack / balance_topup / extra_usage）、币种、价格 / 面额 / 有效期 / 限制 / 资格 / 应用 / 退款配置、生效期与状态；可按 id / provider_id / kind 过滤。"""
-    main = _admin()
-    wanted_id = str(args.get("id") or "").strip()
-    wanted_provider = str(args.get("provider_id") or "").strip()
-    wanted_kind = str(args.get("kind") or "").strip()
-    try:
-        rows = pricing_service.list_credit_packs(
-            main.ADMIN_DB,
-            main.REGISTRY_DB,
-            id_filter=wanted_id or None,
-            provider_id_filter=wanted_provider or None,
-            kind_filter=wanted_kind or None,
-            limit=200,
-        )
-    except pricing_service.PricingNotReady as exc:
-        return {"ok": False, "error": str(exc)}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "管理库读不了（%s）" % type(exc).__name__}
-    return {"ok": True, "packs": rows, "total": len(rows)}
-
-
-def tool_list_billing_plans(args: dict) -> dict:
-    """订阅套餐与持有（V1.2 WP4）：套餐条目的版本、产品线、档位、币种、价格 / 额度池 / 抵扣 / 限速 / 超限 / 资格配置、生效期与状态；传 holdings=true 时同时列出套餐持有实例（可再按 state 过滤）。"""
-    main = _admin()
-    wanted_id = str(args.get("id") or "").strip()
-    wanted_provider = str(args.get("provider_id") or "").strip()
-    wanted_line = str(args.get("product_line") or "").strip()
-    include_holdings = bool(args.get("holdings"))
-    wanted_state = str(args.get("state") or "").strip()
-    try:
-        rows = pricing_service.list_billing_plans(
-            main.ADMIN_DB,
-            main.REGISTRY_DB,
-            id_filter=wanted_id or None,
-            provider_id_filter=wanted_provider or None,
-            product_line_filter=wanted_line or None,
-            limit=200,
-        )
-        result: dict = {"ok": True, "plans": rows, "total": len(rows)}
-        if include_holdings:
-            holdings = pricing_service.list_billing_plan_holdings(
-                main.ADMIN_DB,
-                main.REGISTRY_DB,
-                provider_id_filter=wanted_provider or None,
-                plan_id_filter=wanted_id or None,
-                state_filter=wanted_state or None,
-                limit=200,
-            )
-            result["holdings"] = holdings
-            result["holdings_total"] = len(holdings)
-        return result
-    except pricing_service.PricingNotReady as exc:
-        return {"ok": False, "error": str(exc)}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "管理库读不了（%s）" % type(exc).__name__}
-
-
-
-def tool_list_subscription_templates(args: dict) -> dict:
-    """订阅方案模板目录（M5.15）：按厂商 → 周期 → 档位列出官方模板（价格周期、额度池、抵扣规则、模型白名单与未建模条款）；可按 preset_id 或 model 过滤。"""
-    preset_id = str(args.get("preset_id") or "").strip() or None
-    model = str(args.get("model") or "").strip() or None
-    try:
-        result = subscription_service.list_templates(preset_id=preset_id, model=model)
-    except subscription_service.SubscriptionError as exc:
-        return {"ok": False, "error": exc.detail}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "订阅模板读不了（%s）" % type(exc).__name__}
-    templates = result.get("templates") or []
-    return {
-        "ok": True,
-        "template_version": result.get("template_version"),
-        "templates": templates,
-        "total": len(templates),
-    }
-
-
-def tool_list_subscriptions(args: dict) -> dict:
-    """订阅实例列表（M5.15 / M5.16）：套餐、周期起止、支付金额、生效状态、接入绑定与模型白名单；传 id 查单个订阅。"""
-    main = _admin()
-    subscription_id = str(args.get("id") or "").strip()
-    state = str(args.get("state") or "").strip() or None
-    if state is not None and state not in ("active", "scheduled", "expired", "cancelled"):
-        return {"ok": False, "error": "state 只能是 active / scheduled / expired / cancelled"}
-    try:
-        if subscription_id:
-            row = subscription_service.get_subscription(main.ADMIN_DB, main.REGISTRY_DB, subscription_id)
-            if row is None:
-                return {"ok": False, "error": "找不到订阅：" + subscription_id}
-            return {"ok": True, "subscription": row}
-        rows = subscription_service.list_subscriptions(
-            main.ADMIN_DB,
-            main.REGISTRY_DB,
-            preset_id=str(args.get("preset_id") or "").strip() or None,
-            provider_id=str(args.get("provider_id") or "").strip() or None,
-            product_line=str(args.get("product_line") or "").strip() or None,
-            model=str(args.get("model") or "").strip() or None,
-            state=state,
-        )
-    except subscription_service.SubscriptionError as exc:
-        return {"ok": False, "error": exc.detail}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "订阅读不了（%s）" % type(exc).__name__}
-    return {"ok": True, "subscriptions": rows, "total": len(rows)}
-
-
-def tool_list_subscription_costs(args: dict) -> dict:
-    """订阅成本分摊（M5.17 / M5.18）：账期列表、订阅账单、用量评级与分摊明细、参考单价、未分摊 / 未评级汇总与调整单；可按 period、view、group_by 过滤。"""
-    from server.subscriptions import cost as subscription_cost_service
-
-    main = _admin()
-    period = str(args.get("period") or "").strip() or datetime.now(timezone.utc).strftime("%Y-%m")
-    if not subscription_cost_service.valid_period(period):
-        return {"ok": False, "error": "period 必须是 YYYY-MM"}
-    view = str(args.get("view") or "").strip() or "overview"
-    if view not in ("overview", "periods", "bills", "allocation", "adjustments"):
-        return {"ok": False, "error": "view 只能是 overview / periods / bills / allocation / adjustments"}
-    group_by = str(args.get("group_by") or "").strip() or None
-    if group_by is not None and group_by not in ("org", "project", "model", "key"):
-        return {"ok": False, "error": "group_by 只能是 org / project / model / key"}
-    try:
-        if view == "periods":
-            return {"ok": True, "periods": subscription_service.list_periods(main.ADMIN_DB, main.REGISTRY_DB)}
-        if view == "bills":
-            result = subscription_service.list_bills(main.ADMIN_DB, main.REGISTRY_DB, period)
-            return {"ok": True, **result}
-        if view == "adjustments":
-            return {
-                "ok": True,
-                "period": period,
-                "adjustments": subscription_service.list_adjustments(main.ADMIN_DB, period),
-            }
-        if view == "allocation":
-            allocation = subscription_service.read_allocation(
-                main.ADMIN_DB, main.USAGE_DB, main.REGISTRY_DB, period, group_by
-            )
-            allocation.pop("all_lines", None)
-            return {"ok": True, **allocation}
-        periods = subscription_service.list_periods(main.ADMIN_DB, main.REGISTRY_DB)
-        bills = subscription_service.list_bills(main.ADMIN_DB, main.REGISTRY_DB, period)
-        effective_group = group_by or "org"
-        allocation = subscription_service.read_allocation(
-            main.ADMIN_DB, main.USAGE_DB, main.REGISTRY_DB, period, effective_group
-        )
-        allocation.pop("all_lines", None)
-        adjustments = subscription_service.list_adjustments(main.ADMIN_DB, period)
-    except subscription_service.SubscriptionError as exc:
-        return {"ok": False, "error": exc.detail}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "订阅成本数据读不了（%s）" % type(exc).__name__}
-    return {
-        "ok": True,
-        "period": period,
-        "group_by": effective_group,
-        "periods": periods,
-        "bills": bills,
-        "allocation": allocation,
-        "adjustments": adjustments,
-    }
-
-
-
-def tool_list_cost_recompute_runs(args: dict) -> dict:
-    """账期 API 成本重算历史（V1.1 阶段 3）：版本、UTC 边界、时区、最新合计与差异、未计价原因。"""
-    from server import costing as costing_service
-
-    main = _admin()
-    period = str(args.get("period") or "").strip() or costing_service.current_period(main.REGISTRY_DB)
-    try:
-        limit = int(args.get("limit") or costing_service.DEFAULT_RUN_LIMIT)
-    except (TypeError, ValueError):
-        return {"ok": False, "error": "limit 必须是整数"}
-    if limit < 1 or limit > costing_service.MAX_RUN_LIMIT:
-        return {"ok": False, "error": "limit 必须在 1 到 %d 之间" % costing_service.MAX_RUN_LIMIT}
-    try:
-        result = costing_service.list_cost_recompute_runs(
-            main.ADMIN_DB, main.REGISTRY_DB, period, limit=limit
-        )
-    except ValueError:
-        return {"ok": False, "error": "period 必须是 YYYY-MM"}
-    except costing_service.PricingNotReady as exc:
-        return {"ok": False, "error": str(exc)}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "成本重算记录读不了（%s）" % type(exc).__name__}
-    return {"ok": True, **result}
-
-
-def tool_list_settlement_statements(args: dict) -> dict:
-    """组织结算单列表（V1.1 阶段 4）：按账期 / 组织倒序列出版本、按币种合计与生成信息；只读。"""
-    from server import costing as costing_service
-    from server import settlement as settlement_service
-
-    main = _admin()
-    period = str(args.get("period") or "").strip() or costing_service.current_period(main.REGISTRY_DB)
-    org_id = str(args.get("org_id") or "").strip() or None
-    try:
-        limit = int(args.get("limit") or 20)
-    except (TypeError, ValueError):
-        return {"ok": False, "error": "limit 必须是整数"}
-    if limit < 1 or limit > settlement_service.MAX_LIMIT:
-        return {"ok": False, "error": "limit 必须在 1 到 %d 之间" % settlement_service.MAX_LIMIT}
-    try:
-        result = settlement_service.list_statements(
-            main.ADMIN_DB, main.REGISTRY_DB, period, org_id, limit=limit
-        )
-    except ValueError:
-        return {"ok": False, "error": "period 必须是 YYYY-MM"}
-    except settlement_service.PricingNotReady as exc:
-        return {"ok": False, "error": str(exc)}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "结算单读不了（%s）" % type(exc).__name__}
-    return {"ok": True, **result}
-
-
-def tool_list_export_runs(args: dict) -> dict:
-    """导出留痕列表（V1.1 阶段 4）：类型、格式、范围、行数、截断、SHA-256 与签名摘要；只读。"""
-    from server import settlement as settlement_service
-
-    main = _admin()
-    try:
-        limit = int(args.get("limit") or 20)
-    except (TypeError, ValueError):
-        return {"ok": False, "error": "limit 必须是整数"}
-    if limit < 1 or limit > settlement_service.MAX_LIMIT:
-        return {"ok": False, "error": "limit 必须在 1 到 %d 之间" % settlement_service.MAX_LIMIT}
-    try:
-        result = settlement_service.list_export_runs(main.ADMIN_DB, limit=limit)
-    except settlement_service.PricingNotReady as exc:
-        return {"ok": False, "error": str(exc)}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "导出记录读不了（%s）" % type(exc).__name__}
-    return {"ok": True, **result}
 
 def tool_list_change_proposals(args: dict) -> dict:
     """上游动态跟踪提案摘要（V1.2 WP5B）：可按状态、变化类型与接入方过滤；返回摘要、状态、生效期、合并次数与证据链接，不返回整页原文与快照。"""
@@ -1043,7 +740,7 @@ def tool_list_change_proposals(args: dict) -> dict:
     if status is not None and status not in statuses:
         return {"ok": False, "error": "未知的提案状态：" + status}
     change_type = str(args.get("change_type") or "").strip() or None
-    types = ("price", "rule", "billing_plan", "credit_pack", "provider_fee", "model", "other")
+    types = ("price", "model", "other")
     if change_type is not None and change_type not in types:
         return {"ok": False, "error": "未知的变化类型：" + change_type}
     provider_id = str(args.get("provider_id") or "").strip() or None
@@ -1219,48 +916,6 @@ def tool_list_keys(args: dict) -> dict:
     if wanted_status:
         keys = [item for item in keys if item["status"] == wanted_status]
     return {"ok": True, "keys": keys[:50], "total": len(keys)}
-
-
-def tool_cost_report(args: dict) -> dict:
-    """自然语言查账（V1.1 阶段 5 / M12.3）：账期有重算快照用冻结行，否则用量日汇总当前价估算。"""
-    from server import billing_report
-    from server.usage import summary as usage_summary_q
-
-    main = _admin()
-    filters: dict = {}
-    for key in ("org_id", "project_id", "model", "provider_id"):
-        value = args.get(key)
-        if value not in (None, ""):
-            filters[key] = value
-    try:
-        out = billing_report.cost_report(
-            main.ADMIN_DB,
-            main.USAGE_DB,
-            main.REGISTRY_DB,
-            period=args.get("period") or None,
-            from_day=args.get("from_day"),
-            to_day=args.get("to_day"),
-            window_days=args.get("window_days"),
-            window_hours=args.get("window_hours"),
-            group_by=str(args.get("group_by") or "org"),
-            filters=filters,
-            limit=args.get("limit") if args.get("limit") not in (None, "") else billing_report.DEFAULT_LIMIT,
-            offset_minutes=main._usage_offset_minutes(),
-        )
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
-    except usage_summary_q.UsageSummaryError as exc:
-        messages = {
-            "usage_db_not_configured": "管理面没有接用量库",
-            "usage_summary_not_ready": "用量汇总表未建，请先运行 admin migrate --usage",
-            "usage_summary_rebuild_required": "统计时区已变更，请先重载网关并运行 admin rebuild-usage-daily 重算日汇总",
-            "usage_db_unreadable": "用量库读不了",
-            "invalid_parameters": "查询参数不合法",
-        }
-        return {"ok": False, "error": messages.get(exc.code, exc.detail or exc.code)}
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": "查账失败（%s）" % type(exc).__name__}
-    return {"ok": True, **out}
 
 
 def tool_usage_summary(args: dict) -> dict:
@@ -1908,19 +1563,8 @@ READ_TOOLS = [
         "handler": tool_list_endpoint_price_bindings,
     },
     {
-        "name": "list_price_rules",
-        "summary": "计价规则集：各规则条目的版本、模型、服务商、协议面、币种、定价模型类型（rule_set 或原语名）、基础价格条目、生效期、状态与规则 JSON；可按 id / 模型名 / 服务商过滤。",
-        "properties": {
-            "id": {"type": "string", "description": "只看这个规则条目编号；不给就全列"},
-            "model": {"type": "string", "description": "只看这个模型名的规则条目；不给就全列"},
-            "provider_id": {"type": "string", "description": "只看这个服务商编号；不给就全列"},
-        },
-        "required": [],
-        "handler": tool_list_price_rules,
-    },
-    {
         "name": "list_official_price_drafts",
-        "summary": "官方计价草案：按接入方、模型与可选协议面/币种匹配内置官方计价模板，返回建议新建或递增的价格与规则版本、费率摘要、来源、待核对项与未建模条款；只读，不写库。",
+        "summary": "官方计价草案：按接入方、模型与可选协议面/币种匹配内置官方计价模板，返回建议新建或递增的价格版本、费率摘要、来源、待核对项与未建模条款；只读，不写库。",
         "properties": {
             "provider_id": {"type": "string", "description": "接入方 / 服务商编号，例如 deepseek"},
             "model": {"type": "string", "description": "客户端模型名，例如 deepseek-flash"},
@@ -1936,119 +1580,11 @@ READ_TOOLS = [
         "handler": tool_list_official_price_drafts,
     },
     {
-        "name": "list_provider_fees",
-        "summary": "平台费与 BYOK 费：各费用条目的版本、名称、类型（platform_fee / byok_fee）、基数（充值金额 / 推理刊例成本 / BYOK 推理成本 / 月小计）、币种、条件 JSON、效果 JSON（百分比 / 固定费 / 最低额 / 上限 / 免额 / 周期）、收费去向、生效期与状态；可按 id / provider_id / fee_type 过滤。",
-        "properties": {
-            "id": {"type": "string", "description": "只看这个费用条目编号；不给就全列"},
-            "provider_id": {"type": "string", "description": "只看这个服务商编号；不给就全列"},
-            "fee_type": {
-                "type": "string",
-                "enum": ["platform_fee", "byok_fee"],
-                "description": "只看某一类：platform_fee 平台费 / byok_fee BYOK 费；不给就全列",
-            },
-        },
-        "required": [],
-        "handler": tool_list_provider_fees,
-    },
-    {
-        "name": "list_credit_packs",
-        "summary": "积分包与充值目录：各条目版本、名称、类型（pack 固定积分包 / balance_topup 充值余额 / extra_usage 额外用量）、币种、价格与面额、有效期、购买限制、资格、应用（优先级 / 超包豁免 / 自动扣款）与退款配置、生效期和状态；可按 id / provider_id / kind 过滤。",
-        "properties": {
-            "id": {"type": "string", "description": "只看这个积分包条目编号；不给就全列"},
-            "provider_id": {"type": "string", "description": "只看这个服务商编号；不给就全列"},
-            "kind": {
-                "type": "string",
-                "enum": ["pack", "balance_topup", "extra_usage"],
-                "description": "只看某一类；不给就全列",
-            },
-        },
-        "required": [],
-        "handler": tool_list_credit_packs,
-    },
-    {
-        "name": "list_billing_plans",
-        "summary": "订阅套餐与持有：套餐条目的版本、产品线、档位、币种、价格（周期 / 期限价 / 买赠）、额度池与模型分组、抵扣规则（按接口价 / 按次 / 系数与 CEL）、限速与席位、超限路径与密钥隔离、生效期和状态；可选择同时列出套餐持有实例并按生效状态过滤。",
-        "properties": {
-            "id": {"type": "string", "description": "只看这个套餐条目编号；不给就全列"},
-            "provider_id": {"type": "string", "description": "只看这个服务商编号；不给就全列"},
-            "product_line": {"type": "string", "description": "只看某个产品线，例如 kimi_code / glm_coding / minimax_m_plan"},
-            "holdings": {"type": "boolean", "description": "为 true 时同时列出套餐持有实例"},
-            "state": {"type": "string", "enum": ["active", "scheduled", "expired", "cancelled"], "description": "只看某种生效状态的持有实例（需配合 holdings=true）"},
-        },
-        "required": [],
-        "handler": tool_list_billing_plans,
-    },
-    {
-        "name": "list_subscription_templates",
-        "summary": "订阅方案模板目录：厂商（智谱 Coding Plan / Kimi Code / MiniMax M Plan）→ 周期（连续包月 / 包季 / 包年）→ 档位的官方模板，含价格与折扣、额度池、抵扣规则、限速与模型白名单，以及未建模条款；可按 preset_id 或 model 过滤。问「有哪些订阅档位 / 智谱多少钱」时用。",
-        "properties": {
-            "preset_id": {"type": "string", "description": "只看这个厂商模板键，例如 zhipu-coding / moonshot / minimax"},
-            "model": {"type": "string", "description": "只看覆盖这个模型的模板"},
-        },
-        "required": [],
-        "handler": tool_list_subscription_templates,
-    },
-    {
-        "name": "list_subscriptions",
-        "summary": "订阅实例清单：套餐与版本、周期起止、支付金额、生效状态（active / scheduled / expired / cancelled）、接入绑定与模型白名单；可传 id 查单个订阅，或按 preset_id / provider_id / product_line / model / state 过滤。",
-        "properties": {
-            "id": {"type": "string", "description": "只看这个订阅编号（不传就列全部）"},
-            "preset_id": {"type": "string", "description": "只看某个厂商模板键，例如 zhipu-coding / moonshot / minimax"},
-            "provider_id": {"type": "string", "description": "只看这个接入方编号"},
-            "product_line": {"type": "string", "description": "只看某个产品线，例如 glm_coding / kimi_code / minimax_m_plan"},
-            "model": {"type": "string", "description": "只看覆盖这个模型的订阅"},
-            "state": {"type": "string", "enum": ["active", "scheduled", "expired", "cancelled"], "description": "只看某种生效状态的订阅"},
-        },
-        "required": [],
-        "handler": tool_list_subscriptions,
-    },
-    {
-        "name": "list_subscription_costs",
-        "summary": "订阅成本分摊：账期列表、订阅账单（手工确认或自动摊销）、按组织 / 项目 / 模型 / 密钥的用量评级与分摊明细、未分摊与未评级汇总、参考单价与调整单。view 可选 overview（默认，汇总四类）/ periods / bills / allocation / adjustments；period 为 YYYY-MM（默认当月）。",
-        "properties": {
-            "period": {"type": "string", "description": "账期 YYYY-MM，不给就用当月"},
-            "view": {"type": "string", "enum": ["overview", "periods", "bills", "allocation", "adjustments"], "description": "看哪一块；默认 overview"},
-            "group_by": {"type": "string", "enum": ["org", "project", "model", "key"], "description": "分摊明细的分组维度，默认 org"},
-        },
-        "required": [],
-        "handler": tool_list_subscription_costs,
-    },
-    {
-        "name": "list_cost_recompute_runs",
-        "summary": "账期 API 用量成本重算历史：按版本倒序列出重算记录、UTC 边界与统计时区、最新合计（按币种与未计价原因）以及与上一版本的差异明细。period 为 YYYY-MM（默认当月）。",
-        "properties": {
-            "period": {"type": "string", "description": "账期 YYYY-MM，不给就用当月"},
-            "limit": {"type": "integer", "description": "最多返回几条，默认 20，最多 50"},
-        },
-        "required": [],
-        "handler": tool_list_cost_recompute_runs,
-    },
-    {
-        "name": "list_settlement_statements",
-        "summary": "组织结算单列表：按账期倒序列出各组织结算单版本、生成时间、操作人、按币种合计与快照指纹；可按 period（YYYY-MM，默认当月）、org_id 过滤。",
-        "properties": {
-            "period": {"type": "string", "description": "账期 YYYY-MM，不给就用当月"},
-            "org_id": {"type": "string", "description": "只看某个组织"},
-            "limit": {"type": "integer", "description": "最多返回几条，默认 20，最多 200"},
-        },
-        "required": [],
-        "handler": tool_list_settlement_statements,
-    },
-    {
-        "name": "list_export_runs",
-        "summary": "导出留痕：最近的用量事件 / 成本行 / 结算单导出记录，含类型、格式、账期、组织、行数、是否截断、SHA-256、签名与操作人。",
-        "properties": {
-            "limit": {"type": "integer", "description": "最多返回几条，默认 20，最多 200"},
-        },
-        "required": [],
-        "handler": tool_list_export_runs,
-    },
-    {
         "name": "list_change_proposals",
         "summary": "上游动态跟踪提案清单：状态（pending / applying / applied / rejected / ignored / stale）、变化类型、接入方、摘要、生效期、合并次数、证据链接与决定理由。只读，不返回整页原文。",
         "properties": {
             "status": {"type": "string", "enum": ["pending", "applying", "applied", "rejected", "ignored", "stale"], "description": "只看某种状态的提案"},
-            "change_type": {"type": "string", "enum": ["price", "rule", "billing_plan", "credit_pack", "provider_fee", "model", "other"], "description": "只看某种变化类型"},
+            "change_type": {"type": "string", "enum": ["price", "model", "other"], "description": "只看某种变化类型"},
             "provider_id": {"type": "string", "description": "只看这个接入方编号"},
             "limit": {"type": "integer", "description": "最多返回几条，默认 20，最多 100"},
         },
@@ -2101,25 +1637,6 @@ READ_TOOLS = [
         },
         "required": [],
         "handler": tool_list_keys,
-    },
-    {
-        "name": "cost_report",
-        "summary": "自然语言查账：按账期（period）或时间段（from_day/to_day/window_days/window_hours）统计调用数、令牌与花费，可按组织 / 项目 / 模型 / 服务商分组，并返回金额最高的主要模型。指定账期且已有成本重算快照时使用冻结快照（与结算单一致）；否则按用量日汇总与当前价格估算（与用量汇总 / 花费榜一致）。金额按币种分别列出，不跨币种相加。",
-        "properties": {
-            "period": {"type": "string", "description": "账期 YYYY-MM；与 from_day/to_day/window_days/window_hours 互斥"},
-            "from_day": {"type": "string", "description": "起始统计日 YYYY-MM-DD（与 to_day 同用）"},
-            "to_day": {"type": "string", "description": "结束统计日 YYYY-MM-DD（含当日）"},
-            "window_days": {"type": "integer", "description": "最近多少个统计日（含今日），默认 1，最多 366"},
-            "window_hours": {"type": "integer", "description": "兼容参数：按小时换算成天数（最多 720 小时）"},
-            "group_by": {"type": "string", "enum": ["org", "project", "model", "provider"], "description": "分组维度，默认 org"},
-            "org_id": {"type": "string", "description": "只查指定组织"},
-            "project_id": {"type": "string", "description": "只查指定项目"},
-            "model": {"type": "string", "description": "只查指定模型"},
-            "provider_id": {"type": "string", "description": "只查指定服务商"},
-            "limit": {"type": "integer", "description": "最多返回几行，默认 10，最多 20"},
-        },
-        "required": [],
-        "handler": tool_cost_report,
     },
     {
         "name": "usage_summary",

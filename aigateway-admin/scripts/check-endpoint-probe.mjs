@@ -105,7 +105,8 @@ try {
   const sentOf = (file) => read(file).filter((r) => r.body !== "ready"); // 探活那一次不算
   out.sent = { ok: sentOf(LOG_OK), auth: sentOf(LOG_AUTH), badreq: sentOf(LOG_BADREQ) };
   const env = fs.readFileSync(path.join(LOCAL, "env.sh"), "utf8");
-  out.expectedKey = (/export DEEPSEEK_API_KEY=(.*)/.exec(env) || [])[1];
+  const expectedRaw = ((/export DEEPSEEK_API_KEY=(.*)/.exec(env) || [])[1] || "").trim();
+  out.expectedKey = expectedRaw.replace(/^(['"])(.*)\1$/, "$2");
 
   // ── 4. 接口：不存在的接入点 → 404；非法 id → 422 ──
   out.api = await page.evaluate(async () => {

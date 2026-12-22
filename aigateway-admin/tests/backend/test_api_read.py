@@ -421,57 +421,15 @@ class UsageEventByRequestScopeTests(ReadRoutesTestBase):
 class PricingRoutesTests(ReadRoutesTestBase):
     async def test_pricing_catalog_routes_empty_catalog(self):
         for path in (
-            "/api/prices", "/api/pricing/rules", "/api/pricing/fees",
-            "/api/pricing/credit-packs", "/api/pricing/ledger", "/api/pricing/plans",
-            "/api/pricing/holdings", "/api/subscriptions", "/api/costs/periods",
+            "/api/prices", "/api/pricing/aliases", "/api/pricing/endpoint-bindings",
         ):
             response = await self.client.get(path)
             self.assertEqual(response.status_code, 200, f"{path}: {response.text}")
             self.assertIn("sampled_at", response.json())
 
-        self.assertEqual((await self.client.get("/api/pricing/rules?limit=0")).status_code, 422)
-        self.assertEqual((await self.client.get("/api/pricing/rules?limit=999")).status_code, 422)
-        self.assertEqual((await self.client.get("/api/pricing/rules/r1")).status_code, 404)
-        self.assertEqual((await self.client.get("/api/pricing/rules/r1/versions")).status_code, 404)
-        self.assertEqual((await self.client.get("/api/pricing/rules/r1?version=0")).status_code, 422)
-        self.assertEqual((await self.client.get("/api/pricing/fees/f1")).status_code, 404)
-        self.assertEqual((await self.client.get("/api/pricing/fees/f1/versions")).status_code, 404)
-        self.assertEqual((await self.client.get("/api/pricing/credit-packs/c1")).status_code, 404)
-        self.assertEqual((await self.client.get("/api/pricing/credit-packs/c1/versions")).status_code, 404)
-        self.assertEqual((await self.client.get("/api/pricing/plans/p1")).status_code, 404)
-        self.assertEqual((await self.client.get("/api/pricing/plans/p1/versions")).status_code, 404)
-        self.assertEqual((await self.client.get("/api/pricing/holdings/h1")).status_code, 404)
-        self.assertEqual((await self.client.get("/api/subscriptions/s1")).status_code, 404)
-        self.assertEqual((await self.client.get("/api/subscriptions?s=bad")).status_code, 200)
-
         drafts = await self.client.get("/api/pricing/official-drafts")
         self.assertEqual(drafts.status_code, 422, drafts.text)
         self.assertEqual(drafts.json()["error"], "invalid_draft_query")
-        templates = await self.client.get("/api/pricing/subscription-templates")
-        self.assertEqual(templates.status_code, 200, templates.text)
-
-    async def test_subscription_and_cost_routes_validation(self):
-        verify_bad = await self.client.post("/api/subscriptions/verify-key", content="not json")
-        self.assertEqual(verify_bad.status_code, 422)
-        verify_missing = await self.client.post("/api/subscriptions/verify-key", json={})
-        self.assertEqual(verify_missing.status_code, 422)
-        self.assertEqual(verify_missing.json()["error"], "template_id_required")
-
-        self.assertEqual((await self.client.get("/api/subscriptions?limit=0")).status_code, 422)
-        self.assertEqual((await self.client.get("/api/subscriptions?state=bad")).status_code, 422)
-
-        self.assertEqual((await self.client.get("/api/costs/subscription-bills")).status_code, 422)
-        self.assertEqual((await self.client.get("/api/costs/allocation")).status_code, 422)
-        self.assertEqual((await self.client.get("/api/costs/adjustments")).status_code, 422)
-        bad_group = await self.client.get("/api/costs/allocation?period=2026-12&group_by=region")
-        self.assertEqual(bad_group.status_code, 422)
-        bad_json = await self.client.post("/api/costs/allocation/run", content="not json")
-        self.assertEqual(bad_json.status_code, 422)
-
-        simulate_bad = await self.client.post("/api/pricing/simulate", content="not json")
-        self.assertEqual(simulate_bad.status_code, 422)
-        simulate_missing = await self.client.post("/api/pricing/simulate", json={})
-        self.assertGreaterEqual(simulate_missing.status_code, 400)
 
     async def test_prices_with_row_and_state(self):
         conn = sqlite3.connect(self.admin)

@@ -211,86 +211,7 @@ def _clean_ip(source_ip: Any) -> str | None:
 
 
 # 成本重算快照（V1.1 阶段 3，M13.5 / M5.5）：账期自然月切分与重算前后差异留档。
-COST_RECOMPUTE_SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS cost_recompute_runs (
-    id              TEXT PRIMARY KEY,
-    period          TEXT NOT NULL,
-    version         INTEGER NOT NULL,
-    change_id       TEXT NOT NULL,
-    actor           TEXT NOT NULL,
-    source_ip       TEXT NOT NULL DEFAULT '',
-    reason          TEXT NOT NULL DEFAULT '',
-    note            TEXT NOT NULL DEFAULT '',
-    created_at      TEXT NOT NULL,
-    day_offset_minutes INTEGER NOT NULL,
-    period_start    TEXT NOT NULL,
-    period_end      TEXT NOT NULL,
-    event_count     INTEGER NOT NULL,
-    priced_events   INTEGER NOT NULL,
-    unpriced_events INTEGER NOT NULL,
-    totals_json     TEXT NOT NULL,
-    before_run_id   TEXT,
-    before_json     TEXT,
-    diff_json       TEXT NOT NULL,
-    diff_lines_json TEXT NOT NULL,
-    lines_json      TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_cost_recompute_runs_period
-  ON cost_recompute_runs(period, version DESC);
-"""
 
-SETTLEMENT_SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS settlement_statements (
-    id              TEXT PRIMARY KEY,
-    period          TEXT NOT NULL,
-    org_id          TEXT NOT NULL,
-    version         INTEGER NOT NULL,
-    change_id       TEXT NOT NULL,
-    actor           TEXT NOT NULL,
-    source_ip       TEXT NOT NULL DEFAULT '',
-    reason          TEXT NOT NULL DEFAULT '',
-    note            TEXT NOT NULL DEFAULT '',
-    created_at      TEXT NOT NULL,
-    day_offset_minutes INTEGER NOT NULL,
-    period_start    TEXT NOT NULL,
-    period_end      TEXT NOT NULL,
-    source_recompute_run_id TEXT NOT NULL,
-    source_recompute_version INTEGER NOT NULL,
-    source_allocation_run_id TEXT,
-    totals_json     TEXT NOT NULL,
-    snapshot_json   TEXT NOT NULL,
-    sha256          TEXT NOT NULL,
-    UNIQUE(period, org_id, version)
-);
-CREATE INDEX IF NOT EXISTS idx_settlement_statements_period_org
-  ON settlement_statements(period, org_id, version DESC);
-CREATE TABLE IF NOT EXISTS export_runs (
-    id             TEXT PRIMARY KEY,
-    kind           TEXT NOT NULL,
-    format         TEXT NOT NULL,
-    period         TEXT,
-    org_id         TEXT,
-    statement_id   TEXT,
-    actor          TEXT NOT NULL,
-    source_ip      TEXT NOT NULL DEFAULT '',
-    reason         TEXT NOT NULL DEFAULT '',
-    rows           INTEGER NOT NULL,
-    max_rows       INTEGER NOT NULL,
-    truncated      INTEGER NOT NULL DEFAULT 0,
-    byte_size      INTEGER NOT NULL,
-    sha256         TEXT NOT NULL,
-    signature      TEXT NOT NULL,
-    reauth_used    INTEGER NOT NULL DEFAULT 1,
-    params_json    TEXT NOT NULL DEFAULT '{}',
-    created_at     TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_export_runs_created ON export_runs(created_at DESC);
-CREATE TABLE IF NOT EXISTS export_signing_keys (
-    id         INTEGER PRIMARY KEY CHECK (id = 1),
-    key        TEXT NOT NULL,
-    created_at TEXT NOT NULL
-);
-"""
 
 REQUIRED_TABLES: dict[str, tuple[str, ...]] = {
     "admin_accounts": (
@@ -319,17 +240,11 @@ REQUIRED_TABLES: dict[str, tuple[str, ...]] = {
         "id", "account_id", "session_id", "scope", "context", "token_hash",
         "created_at", "expires_at", "consumed_at",
     ),
-    "billing_meters": ("id", "name", "unit", "aggregation", "dimension_keys_json", "created_at", "updated_at"),
     "model_prices": (
         "id", "version", "provider_id", "model", "native_format", "currency",
         "input_price_micros", "output_price_micros", "cache_read_price_micros",
         "cache_write_price_micros", "effective_from", "effective_to", "note",
         "created_at", "change_id",
-    ),
-    "price_rules": (
-        "id", "version", "provider_id", "model", "native_format", "currency",
-        "effective_from", "effective_to", "base_price_id", "pricing_model_type",
-        "rule_json", "note", "created_at", "change_id",
     ),
     "model_aliases": (
         "alias", "actual_model", "price_model", "enabled", "note",
@@ -338,42 +253,9 @@ REQUIRED_TABLES: dict[str, tuple[str, ...]] = {
     "endpoint_price_bindings": (
         "endpoint_id", "price_id", "note", "created_at", "updated_at", "change_id",
     ),
-    "billing_plans": (
-        "id", "version", "provider_id", "product_line", "name", "tier", "currency",
-        "effective_from", "effective_to", "price_json", "quotas_json", "credit_charge_json",
-        "rate_limits_json", "overage_json", "eligibility_json", "note", "created_at", "change_id",
-    ),
-    "provider_credit_packs": (
-        "id", "version", "provider_id", "kind", "name", "currency", "effective_from",
-        "effective_to", "price_json", "credits_json", "validity_json", "limits_json",
-        "eligibility_json", "application_json", "refund_json", "note", "created_at", "change_id",
-    ),
-    "provider_fees": (
-        "id", "version", "provider_id", "name", "fee_type", "basis", "currency",
-        "effective_from", "effective_to", "condition_json", "effect_json", "charge_to",
-        "stack_group", "note", "created_at", "change_id",
-    ),
-    "billing_plan_holdings": (
-        "id", "provider_id", "plan_id", "plan_version", "provider_account_ref", "starts_at",
-        "ends_at", "paid_amount_micros", "currency", "auto_renew", "status", "note",
-        "created_at", "updated_at",
-    ),
-    "provider_credit_ledger": (
-        "id", "provider_id", "wallet_id", "block_id", "entry_type", "source_kind",
-        "source_id", "source_version", "amount_micros", "credits", "currency", "scope_json",
-        "effective_from", "expires_at", "priority", "cost_basis", "created_at", "created_by", "note",
-    ),
     "pricing_changes": (
         "change_id", "payload_sha256", "ts", "actor", "source_ip", "reason", "ops_json",
         "result", "category", "scope", "detail", "changes_json",
-    ),
-    "usage_ratings": (
-        "id", "usage_event_id", "aggregate_key", "ts", "catalog_versions_json", "total_micros",
-        "currency", "breakdown_json", "price_tag", "trace_json", "created_at",
-    ),
-    "rating_lines": (
-        "id", "rating_id", "meter", "quantity", "unit_price_micros", "amount_micros",
-        "price_tag", "trace_json",
     ),
     "tracking_providers": ("provider_id", "enabled", "updated_by", "updated_at"),
     "tracking_sources": (
@@ -408,55 +290,6 @@ REQUIRED_TABLES: dict[str, tuple[str, ...]] = {
         "effective_from", "effective_to", "snapshot_id",
     ),
     "tracking_events": ("id", "ts", "proposal_id", "event", "actor_id", "detail_json"),
-    "billing_periods": (
-        "period", "day_offset_minutes", "status", "locked_at", "locked_by", "note",
-        "created_at", "updated_at",
-    ),
-    "subscription_bindings": ("holding_id", "scope_kind", "scope_value", "created_at"),
-    "subscription_cost_bills": (
-        "id", "period", "holding_id", "provider_id", "provider_account_ref", "currency",
-        "amount_micros", "source", "invoice_ref", "note", "created_at", "created_by",
-        "change_id", "updated_at",
-    ),
-    "subscription_usage_daily": (
-        "period_day", "holding_id", "plan_id", "plan_version", "provider_id", "org_id",
-        "project_id", "application_id", "tool_id", "virtual_key_id", "model", "event_count",
-        "tokens_in", "tokens_out", "cached_tokens", "credits_consumed", "weight_value",
-        "weight_basis", "rating_status", "unrated_reason", "trace_json",
-    ),
-    "cost_allocation_runs": (
-        "id", "period", "status", "rule_version", "summary_json", "created_at",
-        "created_by", "locked_at",
-    ),
-    "cost_allocation_lines": (
-        "id", "run_id", "period", "bill_id", "holding_id", "provider_id", "currency",
-        "org_id", "project_id", "application_id", "tool_id", "virtual_key_id", "model",
-        "weight_value", "weight_basis", "credits_consumed", "tokens_in", "tokens_out",
-        "tokens_total", "event_count", "amount_micros", "reference_unit_price_micros",
-        "unallocated", "unallocated_reason", "trace_json",
-    ),
-    "cost_adjustments": (
-        "id", "period", "target_json", "amount_micros", "currency", "reason",
-        "created_at", "created_by", "change_id",
-    ),
-    "cost_recompute_runs": (
-        "id", "period", "version", "change_id", "actor", "source_ip", "reason", "note",
-        "created_at", "day_offset_minutes", "period_start", "period_end", "event_count",
-        "priced_events", "unpriced_events", "totals_json", "before_run_id", "before_json",
-        "diff_json", "diff_lines_json", "lines_json",
-    ),
-    "settlement_statements": (
-        "id", "period", "org_id", "version", "change_id", "actor", "source_ip", "reason",
-        "note", "created_at", "day_offset_minutes", "period_start", "period_end",
-        "source_recompute_run_id", "source_recompute_version", "source_allocation_run_id",
-        "totals_json", "snapshot_json", "sha256",
-    ),
-    "export_runs": (
-        "id", "kind", "format", "period", "org_id", "statement_id", "actor", "source_ip",
-        "reason", "rows", "max_rows", "truncated", "byte_size", "sha256", "signature",
-        "reauth_used", "params_json", "created_at",
-    ),
-    "export_signing_keys": ("id", "key", "created_at"),
 }
 REQUIRED_TABLES.update(V12_REQUIRED_TABLES)
 
@@ -497,127 +330,6 @@ CREATE TABLE IF NOT EXISTS chat_turn_logs (
 CREATE INDEX IF NOT EXISTS idx_chat_turn_logs_conversation ON chat_turn_logs(conversation_id, id);
 """
 
-# 计价目录、规则、套餐、积分包、平台费、持有与账本（V1.2 统一计价）：M5.11–M5.14。
-# 与 M5.4 迁入的 model_prices 一起放在管理库(ADMIN_DB) v5；网关不读取这些表。
-SUBSCRIPTION_COST_SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS billing_periods (
-    period TEXT PRIMARY KEY,
-    day_offset_minutes INTEGER NOT NULL DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'draft', 'locked')),
-    locked_at TEXT,
-    locked_by TEXT,
-    note TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS subscription_bindings (
-    holding_id TEXT NOT NULL,
-    scope_kind TEXT NOT NULL,
-    scope_value TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    PRIMARY KEY (holding_id, scope_kind, scope_value)
-);
-CREATE INDEX IF NOT EXISTS idx_subscription_bindings_scope
-  ON subscription_bindings(scope_kind, scope_value);
-CREATE TABLE IF NOT EXISTS subscription_cost_bills (
-    id TEXT PRIMARY KEY,
-    period TEXT NOT NULL,
-    holding_id TEXT NOT NULL,
-    provider_id TEXT NOT NULL,
-    provider_account_ref TEXT NOT NULL DEFAULT '',
-    currency TEXT NOT NULL DEFAULT 'CNY',
-    amount_micros INTEGER NOT NULL,
-    source TEXT NOT NULL DEFAULT 'manual',
-    invoice_ref TEXT NOT NULL DEFAULT '',
-    note TEXT,
-    created_at TEXT NOT NULL,
-    created_by TEXT,
-    change_id TEXT,
-    updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_subscription_cost_bills_period
-  ON subscription_cost_bills(period, holding_id);
-CREATE TABLE IF NOT EXISTS subscription_usage_daily (
-    period_day TEXT NOT NULL,
-    holding_id TEXT NOT NULL,
-    plan_id TEXT NOT NULL DEFAULT '',
-    plan_version INTEGER NOT NULL DEFAULT 1,
-    provider_id TEXT NOT NULL DEFAULT '',
-    org_id TEXT NOT NULL DEFAULT '',
-    project_id TEXT NOT NULL DEFAULT '',
-    application_id TEXT NOT NULL DEFAULT '',
-    tool_id TEXT NOT NULL DEFAULT '',
-    virtual_key_id TEXT NOT NULL DEFAULT '',
-    model TEXT NOT NULL DEFAULT '',
-    event_count INTEGER NOT NULL DEFAULT 0,
-    tokens_in INTEGER NOT NULL DEFAULT 0,
-    tokens_out INTEGER NOT NULL DEFAULT 0,
-    cached_tokens INTEGER NOT NULL DEFAULT 0,
-    credits_consumed INTEGER,
-    weight_value INTEGER NOT NULL DEFAULT 0,
-    weight_basis TEXT NOT NULL DEFAULT 'credits',
-    rating_status TEXT NOT NULL DEFAULT 'rated' CHECK(rating_status IN ('rated', 'unrated')),
-    unrated_reason TEXT,
-    trace_json TEXT NOT NULL DEFAULT '[]',
-    PRIMARY KEY (period_day, holding_id, plan_version, org_id, project_id, application_id,
-                 tool_id, virtual_key_id, model)
-);
-CREATE INDEX IF NOT EXISTS idx_subscription_usage_daily_holding
-  ON subscription_usage_daily(holding_id, period_day);
-CREATE TABLE IF NOT EXISTS cost_allocation_runs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    period TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft', 'locked')),
-    rule_version TEXT NOT NULL DEFAULT 'v1',
-    summary_json TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL,
-    created_by TEXT,
-    locked_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_cost_allocation_runs_period
-  ON cost_allocation_runs(period, status);
-CREATE TABLE IF NOT EXISTS cost_allocation_lines (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    run_id INTEGER NOT NULL,
-    period TEXT NOT NULL,
-    bill_id TEXT NOT NULL,
-    holding_id TEXT NOT NULL,
-    provider_id TEXT NOT NULL DEFAULT '',
-    currency TEXT NOT NULL DEFAULT 'CNY',
-    org_id TEXT NOT NULL DEFAULT '',
-    project_id TEXT NOT NULL DEFAULT '',
-    application_id TEXT NOT NULL DEFAULT '',
-    tool_id TEXT NOT NULL DEFAULT '',
-    virtual_key_id TEXT NOT NULL DEFAULT '',
-    model TEXT NOT NULL DEFAULT '',
-    weight_value INTEGER NOT NULL DEFAULT 0,
-    weight_basis TEXT NOT NULL DEFAULT 'credits',
-    credits_consumed INTEGER,
-    tokens_in INTEGER NOT NULL DEFAULT 0,
-    tokens_out INTEGER NOT NULL DEFAULT 0,
-    tokens_total INTEGER NOT NULL DEFAULT 0,
-    event_count INTEGER NOT NULL DEFAULT 0,
-    amount_micros INTEGER NOT NULL DEFAULT 0,
-    reference_unit_price_micros INTEGER,
-    unallocated INTEGER NOT NULL DEFAULT 0 CHECK(unallocated IN (0, 1)),
-    unallocated_reason TEXT,
-    trace_json TEXT NOT NULL DEFAULT '[]'
-);
-CREATE INDEX IF NOT EXISTS idx_cost_allocation_lines_run
-  ON cost_allocation_lines(run_id);
-CREATE TABLE IF NOT EXISTS cost_adjustments (
-    id TEXT PRIMARY KEY,
-    period TEXT NOT NULL,
-    target_json TEXT NOT NULL DEFAULT '{}',
-    amount_micros INTEGER NOT NULL,
-    currency TEXT NOT NULL DEFAULT 'CNY',
-    reason TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    created_by TEXT,
-    change_id TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_cost_adjustments_period ON cost_adjustments(period);
-"""
 
 PRICING_LOOKUP_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS model_aliases (
@@ -643,16 +355,6 @@ CREATE INDEX IF NOT EXISTS idx_endpoint_price_bindings_price ON endpoint_price_b
 """
 
 PRICING_SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS billing_meters (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    unit TEXT NOT NULL,
-    aggregation TEXT NOT NULL DEFAULT 'sum',
-    dimension_keys_json TEXT NOT NULL DEFAULT '[]',
-    note TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS model_prices (
     id TEXT NOT NULL,
     version INTEGER NOT NULL,
@@ -674,126 +376,6 @@ CREATE TABLE IF NOT EXISTS model_prices (
 CREATE INDEX IF NOT EXISTS idx_model_prices_scope
   ON model_prices(provider_id, model, native_format, effective_from);
 CREATE INDEX IF NOT EXISTS idx_model_prices_model ON model_prices(model);
-CREATE TABLE IF NOT EXISTS price_rules (
-    id TEXT NOT NULL,
-    version INTEGER NOT NULL,
-    provider_id TEXT NOT NULL DEFAULT '',
-    model TEXT NOT NULL,
-    native_format TEXT NOT NULL DEFAULT '',
-    currency TEXT NOT NULL DEFAULT 'USD',
-    effective_from TEXT NOT NULL,
-    effective_to TEXT,
-    base_price_id TEXT,
-    pricing_model_type TEXT NOT NULL,
-    rule_json TEXT NOT NULL,
-    note TEXT,
-    created_at TEXT NOT NULL,
-    change_id TEXT,
-    PRIMARY KEY (id, version)
-);
-CREATE INDEX IF NOT EXISTS idx_price_rules_scope
-  ON price_rules(provider_id, model, native_format, effective_from);
-CREATE INDEX IF NOT EXISTS idx_price_rules_model ON price_rules(model);
-CREATE TABLE IF NOT EXISTS billing_plans (
-    id TEXT NOT NULL,
-    version INTEGER NOT NULL,
-    provider_id TEXT NOT NULL,
-    product_line TEXT NOT NULL,
-    name TEXT NOT NULL,
-    tier TEXT,
-    currency TEXT NOT NULL DEFAULT 'USD',
-    effective_from TEXT NOT NULL,
-    effective_to TEXT,
-    price_json TEXT NOT NULL DEFAULT '{}',
-    quotas_json TEXT NOT NULL DEFAULT '{}',
-    credit_charge_json TEXT NOT NULL DEFAULT '{}',
-    rate_limits_json TEXT NOT NULL DEFAULT '{}',
-    overage_json TEXT NOT NULL DEFAULT '{}',
-    eligibility_json TEXT NOT NULL DEFAULT '{}',
-    note TEXT,
-    created_at TEXT NOT NULL,
-    change_id TEXT,
-    PRIMARY KEY (id, version)
-);
-CREATE TABLE IF NOT EXISTS provider_credit_packs (
-    id TEXT NOT NULL,
-    version INTEGER NOT NULL,
-    provider_id TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK(kind IN ('pack', 'balance_topup', 'extra_usage')),
-    name TEXT NOT NULL,
-    currency TEXT NOT NULL DEFAULT 'USD',
-    effective_from TEXT NOT NULL,
-    effective_to TEXT,
-    price_json TEXT NOT NULL DEFAULT '{}',
-    credits_json TEXT NOT NULL DEFAULT '{}',
-    validity_json TEXT NOT NULL DEFAULT '{}',
-    limits_json TEXT NOT NULL DEFAULT '{}',
-    eligibility_json TEXT NOT NULL DEFAULT '{}',
-    application_json TEXT NOT NULL DEFAULT '{}',
-    refund_json TEXT NOT NULL DEFAULT '{}',
-    note TEXT,
-    created_at TEXT NOT NULL,
-    change_id TEXT,
-    PRIMARY KEY (id, version)
-);
-CREATE TABLE IF NOT EXISTS provider_fees (
-    id TEXT NOT NULL,
-    version INTEGER NOT NULL,
-    provider_id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    fee_type TEXT NOT NULL,
-    basis TEXT NOT NULL,
-    currency TEXT NOT NULL DEFAULT 'USD',
-    effective_from TEXT NOT NULL,
-    effective_to TEXT,
-    condition_json TEXT NOT NULL DEFAULT '{}',
-    effect_json TEXT NOT NULL DEFAULT '{}',
-    charge_to TEXT,
-    stack_group TEXT,
-    note TEXT,
-    created_at TEXT NOT NULL,
-    change_id TEXT,
-    PRIMARY KEY (id, version)
-);
-CREATE TABLE IF NOT EXISTS billing_plan_holdings (
-    id TEXT PRIMARY KEY,
-    provider_id TEXT NOT NULL,
-    plan_id TEXT NOT NULL,
-    plan_version INTEGER NOT NULL,
-    provider_account_ref TEXT NOT NULL DEFAULT '',
-    starts_at TEXT NOT NULL,
-    ends_at TEXT,
-    paid_amount_micros INTEGER NOT NULL DEFAULT 0,
-    currency TEXT NOT NULL DEFAULT 'USD',
-    auto_renew INTEGER NOT NULL DEFAULT 0 CHECK(auto_renew IN (0, 1)),
-    status TEXT NOT NULL DEFAULT 'active',
-    note TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS provider_credit_ledger (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    provider_id TEXT NOT NULL,
-    wallet_id TEXT NOT NULL DEFAULT '',
-    block_id TEXT NOT NULL DEFAULT '',
-    entry_type TEXT NOT NULL CHECK(entry_type IN ('topup', 'grant', 'deduct', 'expire', 'refund', 'adjust')),
-    source_kind TEXT NOT NULL,
-    source_id TEXT,
-    source_version INTEGER,
-    amount_micros INTEGER,
-    credits INTEGER,
-    currency TEXT NOT NULL DEFAULT 'USD',
-    scope_json TEXT NOT NULL DEFAULT '{}',
-    effective_from TEXT,
-    expires_at TEXT,
-    priority INTEGER,
-    cost_basis TEXT,
-    created_at TEXT NOT NULL,
-    created_by TEXT,
-    note TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_provider_credit_ledger_provider
-  ON provider_credit_ledger(provider_id, created_at);
 CREATE TABLE IF NOT EXISTS pricing_changes (
     change_id TEXT PRIMARY KEY,
     payload_sha256 TEXT NOT NULL DEFAULT '',
@@ -809,31 +391,6 @@ CREATE TABLE IF NOT EXISTS pricing_changes (
     changes_json TEXT NOT NULL DEFAULT '[]'
 
 );
-CREATE TABLE IF NOT EXISTS usage_ratings (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    usage_event_id TEXT,
-    aggregate_key TEXT,
-    ts TEXT NOT NULL,
-    catalog_versions_json TEXT NOT NULL DEFAULT '{}',
-    total_micros INTEGER NOT NULL DEFAULT 0,
-    currency TEXT NOT NULL DEFAULT 'USD',
-    breakdown_json TEXT NOT NULL DEFAULT '[]',
-    price_tag TEXT,
-    trace_json TEXT NOT NULL DEFAULT '[]',
-    created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_usage_ratings_event ON usage_ratings(usage_event_id);
-CREATE TABLE IF NOT EXISTS rating_lines (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    rating_id INTEGER NOT NULL REFERENCES usage_ratings(id) ON DELETE CASCADE,
-    meter TEXT NOT NULL,
-    quantity INTEGER NOT NULL DEFAULT 0,
-    unit_price_micros INTEGER,
-    amount_micros INTEGER NOT NULL DEFAULT 0,
-    price_tag TEXT,
-    trace_json TEXT NOT NULL DEFAULT '[]'
-);
-CREATE INDEX IF NOT EXISTS idx_rating_lines_rating ON rating_lines(rating_id);
 """
 
 # 上游动态跟踪（M15）：与计价表同属管理库 v5，一次迁移建齐。
@@ -1029,7 +586,7 @@ CREATE TABLE IF NOT EXISTS admin_account_roles (
     updated_by TEXT,
     updated_at TEXT NOT NULL
 );
-""" + CHAT_TURN_LOGS_SCHEMA + REAUTH_TOKENS_SCHEMA + PRICING_SCHEMA_SQL + PRICING_LOOKUP_SCHEMA_SQL + TRACKING_SCHEMA_SQL + SUBSCRIPTION_COST_SCHEMA_SQL + COST_RECOMPUTE_SCHEMA_SQL + SETTLEMENT_SCHEMA_SQL + V12_SCHEMA_SQL
+""" + CHAT_TURN_LOGS_SCHEMA + REAUTH_TOKENS_SCHEMA + PRICING_SCHEMA_SQL + PRICING_LOOKUP_SCHEMA_SQL + TRACKING_SCHEMA_SQL + V12_SCHEMA_SQL
 
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
@@ -1037,10 +594,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version > SCHEMA_VERSION:
         raise SchemaError("管理库结构版本高于当前程序支持。")
-    if version == 0:
-        conn.executescript(SCHEMA_SQL)
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-    elif version == 1:
+    if version == 1:
         # v1→v2：新增权限角色表并回填已有内部账号角色；幂等、不修改账号表结构
         now = utc_iso()
         conn.executescript(
@@ -1061,52 +615,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
                 "SELECT id, 'internal_readonly', 'migration', ? FROM admin_accounts WHERE kind='internal'",
                 (now,),
             )
-        conn.executescript(CHAT_TURN_LOGS_SCHEMA)
-        conn.executescript(REAUTH_TOKENS_SCHEMA)
-        conn.executescript(PRICING_SCHEMA_SQL)
-        conn.executescript(PRICING_LOOKUP_SCHEMA_SQL)
-        conn.executescript(TRACKING_SCHEMA_SQL)
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-    elif version == 2:
-        # v2→v3：新增对话每轮日志表（M12.8）；幂等，不动已有账号 / 角色数据
-        conn.executescript(CHAT_TURN_LOGS_SCHEMA)
-        conn.executescript(REAUTH_TOKENS_SCHEMA)
-        conn.executescript(PRICING_SCHEMA_SQL)
-        conn.executescript(PRICING_LOOKUP_SCHEMA_SQL)
-        conn.executescript(TRACKING_SCHEMA_SQL)
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-    elif version == 3:
-        # v3→v4：新增敏感操作再认证令牌表（M9.4）；幂等
-        conn.executescript(REAUTH_TOKENS_SCHEMA)
-        conn.executescript(PRICING_SCHEMA_SQL)
-        conn.executescript(PRICING_LOOKUP_SCHEMA_SQL)
-        conn.executescript(TRACKING_SCHEMA_SQL)
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-    elif version == 4:
-        # v4→v5：统一计价目录 / 规则 / 套餐 / 积分包 / 平台费 / 持有与账本 + M15 跟踪表；幂等
-        conn.executescript(PRICING_SCHEMA_SQL)
-        conn.executescript(PRICING_LOOKUP_SCHEMA_SQL)
-        conn.executescript(TRACKING_SCHEMA_SQL)
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-    if version < 6:
-        # v5→v6：订阅绑定、订阅账单、订阅用量评级、账期分摊与调整单（M5.15–M5.18）；幂等
-        conn.executescript(SUBSCRIPTION_COST_SCHEMA_SQL)
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-    if version < 7:
-        # v6→v7：V1.2 账号绑定、告警与通知、找回密码令牌；幂等
-        conn.executescript(V12_SCHEMA_SQL)
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-    if version < 8:
-        # v7→v8：模型别名与接入点价格绑定（V1.1 阶段 2）；幂等
-        conn.executescript(PRICING_LOOKUP_SCHEMA_SQL)
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-    if version < 9:
-        # v8→v9：成本重算快照（V1.1 阶段 3）；幂等
-        conn.executescript(COST_RECOMPUTE_SCHEMA_SQL)
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-    if version < 10:
-        # v9→v10：结算单、导出留痕与导出签名密钥（V1.1 阶段 4）；幂等
-        conn.executescript(SETTLEMENT_SCHEMA_SQL)
+    if version < SCHEMA_VERSION:
+        conn.executescript(SCHEMA_SQL)
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
     missing: list[str] = []
     for table, columns in REQUIRED_TABLES.items():
@@ -1120,7 +630,6 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
                 missing.append(f"{table}.{col}")
     if missing:
         raise SchemaError("管理库缺少表或列：" + "、".join(missing))
-
 
 def _row_to_public_account(row: sqlite3.Row) -> dict[str, Any]:
     return {

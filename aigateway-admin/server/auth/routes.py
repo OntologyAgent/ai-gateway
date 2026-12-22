@@ -15,7 +15,6 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from server.auth import identity_sync
-from server import settlement
 
 router = APIRouter()
 
@@ -177,68 +176,6 @@ async def reauth(request: Request) -> JSONResponse:
             result="success", detail={"scope": main.REAUTH_SCOPE},
         )
     except Exception:
-        return main._admin_db_unavailable()
-    return JSONResponse({"ok": True, "reauth_token": issued["token"], "expires_in": issued["ttl"]})
-
-
-@router.post("/api/auth/reauth-export")
-async def reauth_export(request: Request) -> JSONResponse:
-    """导出再验证（V1.1 阶段 4）：核对当前密码，签发绑定账号 + 会话 + 导出请求摘要的一次性凭证。"""
-    main = _main()
-    ctx = main._session(request)
-    if ctx is None:
-        return main._unauthorized()
-    store = main._get_auth_store()
-    if store is None:
-        return main._admin_db_unavailable()
-    body = await main._json_body(request)
-    try:
-        normalized = settlement.normalize_export_request(body)
-    except ValueError as exc:
-        return JSONResponse({"error": "invalid_export_request", "detail": str(exc)}, status_code=422)
-    perms = main._permissions_for_account(ctx.get("account_id"))
-    if "export.run" not in (perms.get("actions") or []):
-        return main._forbidden("export.run")
-    client = main._client_ip(request)
-    ua = request.headers.get("user-agent")
-    login_name = str(ctx.get("login_name") or "")
-    wait = main._REAUTH_LIMITER.retry_after(client, login_name)
-    if wait is not None:
-        return JSONResponse(
-            {"error": "too_many_attempts", "retry_after": wait, "message": "尝试次数太多，请稍后再试。"},
-            status_code=429,
-            headers={"Retry-After": str(wait)},
-        )
-    password = body.get("password", "") if isinstance(body, dict) else ""
-    if not isinstance(password, str) or not password:
-        return JSONResponse({"error": "invalid_parameters", "message": "需要当前密码。"}, status_code=400)
-    try:
-        ok = store.verify_account_password(ctx.get("account_id"), password)
-    except Exception:  # noqa: BLE001
-        return main._admin_db_unavailable()
-    if not ok:
-        main._REAUTH_LIMITER.record_failure(client, login_name)
-        try:
-            store.record_auth_event(
-                "reauth_failed", actor_id=main._actor_id(ctx), target_account_id=main._actor_id(ctx),
-                login_name=login_name, source_ip=client, user_agent=ua, method="password",
-                result="failed", detail={"reason": "invalid_credentials", "scope": settlement.EXPORT_REAUTH_SCOPE},
-            )
-        except Exception:  # noqa: BLE001
-            pass
-        return JSONResponse({"error": "invalid_credentials", "message": "密码不正确。"}, status_code=401)
-    main._REAUTH_LIMITER.clear(client, login_name)
-    try:
-        issued = store.issue_reauth_token(
-            main._actor_id(ctx), str(ctx.get("session_id") or ""), settlement.EXPORT_REAUTH_SCOPE,
-            settlement.export_context(normalized), main.REAUTH_TTL_SECONDS,
-        )
-        store.record_auth_event(
-            "reauth_success", actor_id=main._actor_id(ctx), target_account_id=main._actor_id(ctx),
-            login_name=login_name, source_ip=client, user_agent=ua, method="password",
-            result="success", detail={"scope": settlement.EXPORT_REAUTH_SCOPE},
-        )
-    except Exception:  # noqa: BLE001
         return main._admin_db_unavailable()
     return JSONResponse({"ok": True, "reauth_token": issued["token"], "expires_in": issued["ttl"]})
 

@@ -10,7 +10,6 @@ import { FormField } from "@/components/app/FormField";
 import { ProviderLogo } from "@/components/app/ProviderLogo";
 import { WizardModelsSection } from "@/components/app/provider-wizard/WizardModelsSection";
 import { WizardPricingDraftsSection } from "@/components/app/provider-wizard/WizardPricingDraftsSection";
-import { WizardSubscriptionSection } from "@/components/app/provider-wizard/WizardSubscriptionSection";
 import { WizardTemplateStep } from "@/components/app/provider-wizard/WizardTemplateStep";
 import { protocolLabel, type Endpoint } from "@/lib/endpoints";
 import { buildProviderWizardSubmit } from "@/lib/providerWizardOps";
@@ -22,7 +21,6 @@ import {
   type PresetsState,
   type ProviderModel,
 } from "@/lib/presets";
-import { fetchSubscriptionTemplates, fetchSubscriptions, type SubscriptionRow, type SubscriptionTemplate } from "@/lib/subscriptions";
 
 /** 网关这版没有模板目录时的兜底：只留一个「自定义」，模型与地址都得建好后在详情页加。 */
 const CUSTOM: Preset = {
@@ -53,7 +51,7 @@ export function ProviderWizard({
   presetsState: PresetsState;
   providers: { id: string }[];
   endpoints: Endpoint[];
-  onSubmit: (ops: Record<string, unknown>[], title: string, pricingDrafts?: PricingDraft[], postOps?: Record<string, unknown>[]) => void;
+  onSubmit: (ops: Record<string, unknown>[], title: string, pricingDrafts?: PricingDraft[]) => void;
 }) {
   const [step, setStep] = useState<1 | 2>(1);
   const [template, setTemplate] = useState<Preset | null>(null);
@@ -73,10 +71,6 @@ export function ProviderWizard({
   const [pricingDrafts, setPricingDrafts] = useState<PricingDraft[]>([]);
   const [draftsLoading, setDraftsLoading] = useState(false);
   const [selectedDraftKeys, setSelectedDraftKeys] = useState<Set<string>>(new Set());
-  const [subTemplates, setSubTemplates] = useState<SubscriptionTemplate[]>([]);
-  const [subs, setSubs] = useState<SubscriptionRow[]>([]);
-  const [subscriptionId, setSubscriptionId] = useState("");
-  const [subLoading, setSubLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const presets = presetsState.kind === "ok" ? presetsState.presets : [CUSTOM];
@@ -95,55 +89,7 @@ export function ProviderWizard({
     setPricingDrafts([]);
     setDraftsLoading(false);
     setSelectedDraftKeys(new Set());
-    setSubTemplates([]);
-    setSubs([]);
-    setSubscriptionId("");
-    setSubLoading(false);
   }, [open]);
-
-  useEffect(() => {
-    if (!open || !template) {
-      setSubTemplates([]);
-      setSubs([]);
-      setSubscriptionId("");
-      return;
-    }
-    let cancelled = false;
-    setSubLoading(true);
-    const effectivePreset = template.preset_id === "custom" ? id.trim() : template.preset_id;
-    fetchSubscriptionTemplates()
-      .then((payload) => {
-        if (cancelled) return null;
-        const list = payload.templates.filter((item) => item.preset_id === effectivePreset);
-        setSubTemplates(list);
-        if (list.length === 0) {
-          setSubs([]);
-          setSubscriptionId("");
-          return null;
-        }
-        return fetchSubscriptions({ preset_id: effectivePreset }).then((subPayload) => {
-          if (cancelled) return;
-          const eligible = subPayload.subscriptions.filter(
-            (item) => (item.effective_state === "active" || item.effective_state === "scheduled")
-              && (list.some((tpl) => tpl.models.length === 0 || tpl.models.some((model) => item.allowed_models.length === 0 || item.allowed_models.includes("*") || item.allowed_models.includes(model)))),
-          );
-          setSubs(eligible);
-          setSubscriptionId(eligible.length === 1 ? eligible[0].id : "");
-        });
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setSubTemplates([]);
-        setSubs([]);
-        setSubscriptionId("");
-      })
-      .finally(() => {
-        if (!cancelled) setSubLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [open, template, template?.preset_id === "custom" ? id.trim() : ""]);
 
   const pick = (preset: Preset) => {
     setTemplate(preset);
@@ -274,9 +220,6 @@ export function ProviderWizard({
       sortOrder,
       models,
       selectedModels,
-      subTemplates,
-      subs,
-      subscriptionId,
       providers,
       endpoints,
     });
@@ -285,7 +228,7 @@ export function ProviderWizard({
       return;
     }
     const chosenDrafts = pricingDrafts.filter((draft) => selectedDraftKeys.has(draftKey(draft)));
-    onSubmit(outcome.ops, outcome.title, chosenDrafts.length ? chosenDrafts : undefined, outcome.postOps);
+    onSubmit(outcome.ops, outcome.title, chosenDrafts.length ? chosenDrafts : undefined);
   };
 
   const fieldError = {
@@ -440,16 +383,6 @@ export function ProviderWizard({
                 onToggleModel={toggleModel}
                 onChangeSelectedModels={setSelectedModels}
                 onLoadModels={loadModels}
-              />
-
-              <WizardSubscriptionSection
-                template={template}
-                subTemplates={subTemplates}
-                subs={subs}
-                subLoading={subLoading}
-                subscriptionId={subscriptionId}
-                onSubscriptionChange={setSubscriptionId}
-                onCloseSheet={() => onOpenChange(false)}
               />
 
               <WizardPricingDraftsSection

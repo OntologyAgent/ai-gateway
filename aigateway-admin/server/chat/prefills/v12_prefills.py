@@ -49,3 +49,39 @@ def prefill_key_set_allowed_models(args: dict) -> tuple[dict, str | None]:
     else:
         allowed = str(raw or "")
     return {"id": str(args.get("id") or ""), "allowed_models": allowed}, None
+
+
+def _tracking_proposal_row(proposal_id: str) -> tuple[dict | None, str | None]:
+    from server.chat.prefills.common import _admin
+    from server.tracking import store as tracking_store
+
+    main = _admin()
+    try:
+        detail = tracking_store.get_proposal(main.ADMIN_DB, proposal_id)
+    except tracking_store.TrackingNotReady as exc:
+        return None, str(exc)
+    except Exception as exc:  # noqa: BLE001
+        return None, "跟踪数据读不了（%s）" % type(exc).__name__
+    if detail is None:
+        return None, "找不到跟踪提案：" + proposal_id
+    return detail["proposal"], None
+
+
+def prefill_tracking_proposal_decision(args: dict) -> tuple[dict | None, str | None]:
+    proposal_id = str(args.get("proposal_id") or "").strip()
+    values = {
+        "proposal_id": proposal_id,
+        "title": "",
+        "status": "",
+        "reason": str(args.get("reason") or "").strip(),
+    }
+    if not proposal_id:
+        return values, None
+    row, err = _tracking_proposal_row(proposal_id)
+    if err:
+        return None, err
+    values["title"] = str(row.get("title") or "")
+    values["status"] = str(row.get("status") or "")
+    if values["status"] != "pending":
+        return None, "提案当前状态为 " + values["status"] + "，只有待处理提案可以忽略或驳回。"
+    return values, None

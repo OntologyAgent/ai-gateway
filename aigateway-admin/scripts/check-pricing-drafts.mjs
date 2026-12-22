@@ -155,7 +155,7 @@ try {
     showsSource: wizardText.includes("DeepSeek 官方定价页") && wizardText.includes("抓取于 2026-12-18"),
     showsReview: wizardText.includes("需核对") && !wizardText.includes("未给出建议生效起") && !wizardText.includes("需另行填写"),
     defaultsUncheckedForReview: wizardChecked === 0,
-    hasPriceAndRule: wizardText.includes("基础价") && wizardText.includes("含规则草案"),
+    hasPriceAndRule: wizardText.includes("基础价"),
   };
 
   await page.locator("button").filter({ hasText: "预览变更" }).last().click();
@@ -166,7 +166,7 @@ try {
   const firstPlanText = await planDialog.innerText();
   const sheetBeforeApply = await page.locator("[data-testid=official-pricing-draft-sheet]").count();
   out.wizard.firstSegment = {
-    onlyProvider: firstPlanText.includes("改了什么：1 条") && firstPlanText.includes("接入方") && !firstPlanText.includes("换密钥") && !firstPlanText.includes("计价规则"),
+    onlyProvider: firstPlanText.includes("改了什么：1 条") && firstPlanText.includes("接入方") && !firstPlanText.includes("换密钥") ,
     noPriceOps: !firstPlanText.includes("价格表") && !firstPlanText.includes("官方计价草案"),
     noSheetYet: sheetBeforeApply === 0,
   };
@@ -214,8 +214,8 @@ try {
     hasProviderOp: registryOps.includes("provider.upsert"),
     hasSecretOp: registryOps.includes("provider.set_secret"),
     hasEndpointOp: registryOps.includes("endpoint.upsert"),
-    noPriceOpsInConfigAudit: !registryOps.includes("price.publish") && !registryOps.includes("price_rule.publish"),
-    pricingNotYet: Number(sql(ADMIN_DB, "SELECT COUNT(*) FROM model_prices;")) === 0 && Number(sql(ADMIN_DB, "SELECT COUNT(*) FROM price_rules;")) === 0 && Number(sql(ADMIN_DB, "SELECT COUNT(*) FROM pricing_changes;")) === 0,
+    noPriceOpsInConfigAudit: !registryOps.includes("price.publish"),
+    pricingNotYet: Number(sql(ADMIN_DB, "SELECT COUNT(*) FROM model_prices;")) === 0 && Number(sql(ADMIN_DB, "SELECT COUNT(*) FROM pricing_changes;")) === 0,
   };
   // ── 3. 草案 Sheet：不同模型分页签、未建模条款放最后；单价按原币/百万 token 填写 ──
   const flashCard = page.locator('[data-testid=official-pricing-draft-card][data-draft-id="deepseek-deepseek-flash"]');
@@ -229,9 +229,7 @@ try {
   await page.locator('[data-testid=draft-tab][data-draft-id="deepseek-deepseek-flash"]').click();
   await flashCard.waitFor({ timeout: 10000 });
   const priceFrom = flashCard.locator("button[id^='draft-price-from-']").first();
-  const ruleFrom = flashCard.locator("button[id^='draft-rule-from-']").first();
   const priceFromValue = await getDateTime(page, priceFrom);
-  const ruleFromValue = await getDateTime(page, ruleFrom);
   const nowMs = Date.now();
   const prefilledNow = (value) => {
     const ms = Date.parse(value);
@@ -247,16 +245,14 @@ try {
       (await flashCard.locator("input[id^='draft-price-input-']").inputValue()) === "2" &&
       (await flashCard.locator("input[id^='draft-price-output-']").inputValue()) === "8" &&
       (await flashCard.locator("input[id^='draft-price-cache-read-']").inputValue()) === "0.04" &&
-      (await flashCard.locator("input[id^='draft-price-cache-write-']").inputValue()) === "" &&
-      (await flashCard.locator("textarea[id^='draft-rule-json-']").inputValue()).includes("off_peak_half"),
+      (await flashCard.locator("input[id^='draft-price-cache-write-']").inputValue()) === "",
     priceUnitLabelsShowCurrency:
       sheetText.includes("输入单价（¥/1M）") &&
       sheetText.includes("输出单价（¥/1M）") &&
       sheetText.includes("缓存读取（¥/1M）"),
     priceHintExplainsConversion: sheetText.includes("¥/百万 token") && sheetText.includes("¥2/1M = 2000000") && !sheetText.includes("$0.30"),
     prefillPriceEffectiveNow: prefilledNow(priceFromValue),
-    prefillRuleEffectiveNow: prefilledNow(ruleFromValue),
-    noManualRfcInput: (await flashCard.locator("input[id^='draft-price-from-'], input[id^='draft-rule-from-']").count()) === 0,
+    noManualRfcInput: (await flashCard.locator("input[id^='draft-price-from-']").count()) === 0,
   };
   out.sheet.calendar = await inspectDateTimePicker(page, priceFrom);
   const priceTo = flashCard.locator("button[id^='draft-price-to-']").first();
@@ -264,12 +260,8 @@ try {
     picked: await setDateTime(page, priceTo, "2027-06-01T00:00:00Z"),
     cleared: await clearDateTime(page, priceTo),
   };
-  for (const trigger of await flashCard.locator("button[id^='draft-price-from-'], button[id^='draft-rule-from-']").all()) {
-    await setDateTime(page, trigger, "2027-01-01T00:00:00+08:00");
-  }
-  out.sheet.effectiveSet =
-    (await getDateTime(page, priceFrom)) === "2026-12-31T16:00:00Z" &&
-    (await getDateTime(page, ruleFrom)) === "2026-12-31T16:00:00Z";
+  await setDateTime(page, priceFrom, "2027-01-01T00:00:00+08:00");
+  out.sheet.effectiveSet = (await getDateTime(page, priceFrom)) === "2026-12-31T16:00:00Z";
   await page.locator("[data-testid=draft-preview]").click();
   const draftDialog = page.locator('[role="dialog"][data-state="open"]').filter({ hasText: "官方计价草案" });
   await draftDialog.locator("#reauth-password").waitFor({ timeout: 20000 });
@@ -279,8 +271,8 @@ try {
   const confirmBtn = draftDialog.locator("button", { hasText: "确认并应用" });
   out.review = {
     title: reviewText.includes("官方计价草案（1 项）"),
-    ruleImpact: reviewText.includes("不涉及（这份变更维护的是价格表或规则集）") && reviewText.includes("不需要重载"),
-    showsPriceAndRule: reviewText.includes("价格表") && reviewText.includes("计价规则"),
+    ruleImpact: reviewText.includes("不涉及（这份变更维护的是价格表）") && reviewText.includes("不需要重载"),
+    showsPriceAndRule: reviewText.includes("价格表"),
     disabledBefore: await confirmBtn.isDisabled(),
     sheetClosed: !(await page.locator("[data-testid=official-pricing-draft-sheet]").isVisible().catch(() => false)),
   };
@@ -296,17 +288,14 @@ try {
   await page.waitForTimeout(500);
 
   const expectedPriceId = PID + "-deepseek-flash";
-  const expectedRuleId = PID + "-deepseek-flash-rule";
   const afterApply = await page.evaluate(async () => {
-    const [prices, rules, changes] = await Promise.all([
+    const [prices, changes] = await Promise.all([
       fetch("/api/prices").then((r) => r.json()),
-      fetch("/api/pricing/rules").then((r) => r.json()),
       fetch("/api/changes?category=price&limit=10").then((r) => r.json()),
     ]);
-    return { prices: prices.prices ?? [], rules: rules.rules ?? [], changes: changes.changes ?? [] };
+    return { prices: prices.prices ?? [], changes: changes.changes ?? [] };
   });
   const priceRow = afterApply.prices.find((row) => row.provider_id === PID && row.model === "deepseek-flash" && row.native_format === "");
-  const ruleRow = afterApply.rules.find((row) => row.id === expectedRuleId);
   const priceChange = afterApply.changes.find((change) => Array.isArray(change.ops) && change.ops.some((op) => op.provider_id === PID));
   out.applied = {
     priceId: priceRow?.id,
@@ -314,17 +303,11 @@ try {
     priceInput: priceRow?.input_price_micros,
     priceOutput: priceRow?.output_price_micros,
     priceEffectiveFrom: priceRow?.effective_from,
-    ruleId: ruleRow?.id,
-    ruleVersion: ruleRow?.version,
-    ruleBasePriceId: ruleRow?.base_price_id,
-    ruleModelType: ruleRow?.pricing_model_type,
-    ruleEffectiveFrom: ruleRow?.effective_from,
-    ruleHasModifier: Boolean(ruleRow?.rule_json?.modifiers?.length),
-    noGatewayReloadNeeded: priceChange ? priceChange.ops.every((op) => op.op === "price.publish" || op.op === "price_rule.publish") : false,
-    auditFound: Boolean(priceChange && priceChange.category === "price" && priceChange.ops.some((op) => op.op === "price.publish") && priceChange.ops.some((op) => op.op === "price_rule.publish")),
+    noGatewayReloadNeeded: priceChange ? priceChange.ops.every((op) => op.op === "price.publish") : false,
+    auditFound: Boolean(priceChange && priceChange.category === "price" && priceChange.ops.some((op) => op.op === "price.publish")),
     pricingAuditHasNoConfigOps: priceChange ? priceChange.ops.every((op) => !["provider.upsert", "provider.set_secret", "endpoint.upsert"].includes(op.op)) : false,
     pricingAuditCount: Number(sql(ADMIN_DB, "SELECT COUNT(*) FROM pricing_changes;")),
-    configAuditUnchanged: sql(REGISTRY_DB, "SELECT COUNT(*) FROM admin_changes WHERE ops_json LIKE '%price.publish%' OR ops_json LIKE '%price_rule.publish%';") === "0",
+    configAuditUnchanged: sql(REGISTRY_DB, "SELECT COUNT(*) FROM admin_changes WHERE ops_json LIKE '%price.publish%';") === "0",
   };
 
   // ── 4. 接入方详情入口：命中模板才显示；已有条目显示发布新版本 ──
@@ -379,7 +362,7 @@ try {
     sheetAutoOpened: true,
     cardShown: (await epCard.count()) === 1,
     hasPrefill: (await epCard.count()) === 1 && (await epCard.innerText()).includes("基础价草案"),
-    noExtraPricing: Number(sql(ADMIN_DB, "SELECT COUNT(*) FROM model_prices;")) === 1 && Number(sql(ADMIN_DB, "SELECT COUNT(*) FROM price_rules;")) === 1,
+    noExtraPricing: Number(sql(ADMIN_DB, "SELECT COUNT(*) FROM model_prices;")) === 1,
   };
   await page.locator("[data-testid=official-pricing-draft-sheet]").locator("xpath=ancestor::div[@data-slot='sheet-content']").locator("button", { hasText: /^取消$/ }).click();
   await page.waitForTimeout(300);
@@ -508,12 +491,10 @@ try {
     out.wizard.noSheetBeforeDialogClose && out.wizard.sheetAfterApply.opened && out.wizard.sheetAfterApply.onlySelectedDraft && out.wizard.sheetAfterApply.unselectedHidden &&
     out.config.provider && out.config.endpointCount > 0 && out.config.hasProviderOp && out.config.hasSecretOp && out.config.hasEndpointOp &&
     out.config.noPriceOpsInConfigAudit && out.config.pricingNotYet &&
-    out.sheet.showsNewMode && out.sheet.showsSource && out.sheet.showsUnmodeled && out.sheet.unmodeledPanelShowsTerms && out.sheet.showsAutoNowHelp && out.sheet.ratesPrefilled && out.sheet.priceUnitLabelsShowCurrency && out.sheet.priceHintExplainsConversion && out.sheet.prefillPriceEffectiveNow && out.sheet.prefillRuleEffectiveNow && out.sheet.noManualRfcInput && out.sheet.calendar.dayButtons === 42 && out.sheet.calendar.hourSelect === 1 && out.sheet.calendar.minuteSelect === 1 && /^\d{4}-\d{2}$/.test(out.sheet.calendar.month) && out.sheet.calendar.hasNow && out.sheet.calendar.hasClear === false && out.sheet.clearableTo.picked === "2027-06-01T00:00:00Z" && out.sheet.clearableTo.cleared === "" && out.sheet.effectiveSet &&
+    out.sheet.showsNewMode && out.sheet.showsSource && out.sheet.showsUnmodeled && out.sheet.unmodeledPanelShowsTerms && out.sheet.showsAutoNowHelp && out.sheet.ratesPrefilled && out.sheet.priceUnitLabelsShowCurrency && out.sheet.priceHintExplainsConversion && out.sheet.prefillPriceEffectiveNow && out.sheet.noManualRfcInput && out.sheet.calendar.dayButtons === 42 && out.sheet.calendar.hourSelect === 1 && out.sheet.calendar.minuteSelect === 1 && /^\d{4}-\d{2}$/.test(out.sheet.calendar.month) && out.sheet.calendar.hasNow && out.sheet.calendar.hasClear === false && out.sheet.clearableTo.picked === "2027-06-01T00:00:00Z" && out.sheet.clearableTo.cleared === "" && out.sheet.effectiveSet &&
     out.review.title && out.review.ruleImpact && out.review.showsPriceAndRule && out.review.disabledBefore && out.review.sheetClosed && out.review.wrongPasswordRejected &&
     out.applied.priceId === expectedPriceId && out.applied.priceVersion === 1 && out.applied.priceInput === 2000000 && out.applied.priceOutput === 8000000 &&
-    out.applied.priceEffectiveFrom === "2026-12-31T16:00:00Z" && out.applied.ruleId === expectedRuleId && out.applied.ruleVersion === 1 &&
-    out.applied.ruleBasePriceId === expectedPriceId && out.applied.ruleModelType === "rule_set" && out.applied.ruleEffectiveFrom === "2026-12-31T16:00:00Z" &&
-    out.applied.ruleHasModifier && out.applied.noGatewayReloadNeeded && out.applied.auditFound && out.applied.pricingAuditHasNoConfigOps &&
+    out.applied.priceEffectiveFrom === "2026-12-31T16:00:00Z" && out.applied.noGatewayReloadNeeded && out.applied.auditFound && out.applied.pricingAuditHasNoConfigOps &&
     out.applied.pricingAuditCount === 1 && out.applied.configAuditUnchanged &&
     out.detail.entryShown && out.detail.draftCount === 2 && out.detail.unmodeledTabLast && out.detail.onlyActiveCardRendered && out.detail.flashNextVersion && out.detail.proNewMode &&
     out.endpoint.sheetNotBeforeClose && out.endpoint.sheetAutoOpened && out.endpoint.cardShown && out.endpoint.hasPrefill && out.endpoint.noExtraPricing &&

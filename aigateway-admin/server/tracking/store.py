@@ -830,8 +830,8 @@ def pending_proposal_counts(admin_db: str | None) -> dict[str, int]:
         conn.close()
 
 
-_PRICE_PROPOSAL_TYPES = ("price", "rule")
-_PRICE_PROPOSAL_OPS = ("price.publish", "price_rule.publish")
+_PRICE_PROPOSAL_TYPES = ("price",)
+_PRICE_PROPOSAL_OPS = ("price.publish",)
 
 
 def _connect_readonly(admin_db: str | None) -> sqlite3.Connection:
@@ -873,16 +873,16 @@ def _proposal_with_evidence(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[
 
 
 def pending_price_proposals(admin_db: str | None, provider_id: str) -> list[dict[str, Any]]:
-    """只读列出某接入方待处理的价格 / 规则提案与最新证据（按更新时间倒序）。"""
+    """只读列出某接入方待处理的价格提案与最新证据（按更新时间倒序）。"""
     if not isinstance(provider_id, str) or not provider_id:
         return []
     conn = _connect_readonly(admin_db)
     try:
         rows = conn.execute(
             "SELECT * FROM tracking_proposals WHERE status = 'pending' AND provider_id = ?"
-            " AND (change_type IN (?, ?) OR target_op IN (?, ?))"
+            " AND (change_type = ? OR target_op = ?)"
             " ORDER BY updated_at DESC, id DESC LIMIT 100",
-            (provider_id, _PRICE_PROPOSAL_TYPES[0], _PRICE_PROPOSAL_TYPES[1], _PRICE_PROPOSAL_OPS[0], _PRICE_PROPOSAL_OPS[1]),
+            (provider_id, _PRICE_PROPOSAL_TYPES[0], _PRICE_PROPOSAL_OPS[0]),
         ).fetchall()
         return [_proposal_with_evidence(conn, row) for row in rows]
     except sqlite3.Error as exc:
@@ -892,15 +892,15 @@ def pending_price_proposals(admin_db: str | None, provider_id: str) -> list[dict
 
 
 def get_pending_price_proposal(admin_db: str | None, proposal_id: str) -> dict[str, Any] | None:
-    """只读取单条待处理价格 / 规则提案（含最新证据）；不存在返回 None。"""
+    """只读取单条待处理价格提案（含最新证据）；不存在返回 None。"""
     if not isinstance(proposal_id, str) or not proposal_id:
         return None
     conn = _connect_readonly(admin_db)
     try:
         row = conn.execute(
             "SELECT * FROM tracking_proposals WHERE id = ? AND status = 'pending'"
-            " AND (change_type IN (?, ?) OR target_op IN (?, ?))",
-            (proposal_id, _PRICE_PROPOSAL_TYPES[0], _PRICE_PROPOSAL_TYPES[1], _PRICE_PROPOSAL_OPS[0], _PRICE_PROPOSAL_OPS[1]),
+            " AND (change_type = ? OR target_op = ?)",
+            (proposal_id, _PRICE_PROPOSAL_TYPES[0], _PRICE_PROPOSAL_OPS[0]),
         ).fetchone()
         if row is None:
             return None

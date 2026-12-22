@@ -22,8 +22,6 @@ const titles: Record<string, string> = {
   "/pending": "待重载",
   "/usage": "用量事件",
   "/usage-summary": "用量汇总",
-  "/subscriptions": "订阅管理",
-  "/cost-allocation": "订阅分摊",
   "/permissions": "权限对照",
   "/security": "安全设置",
   "/playground": "Playground",

@@ -17,10 +17,10 @@ from server.chat import write as chat_write
 
 class MatrixTests(unittest.TestCase):
     def test_matrix_shape_and_action_coverage(self):
-        """矩阵结构不变量：30 个动作 × 7 个角色，动作集合与 ORDER 一致、每格都是已登记规则。"""
-        self.assertEqual(len(perm.ACTIONS), 30)
+        """矩阵结构不变量：29 个动作 × 7 个角色，动作集合与 ORDER 一致、每格都是已登记规则。"""
+        self.assertEqual(len(perm.ACTIONS), 29)
         self.assertEqual(len(perm.ROLES), 7)
-        self.assertEqual(list(perm.ACTIONS), [row[0] for row in perm.ACTION_ROWS[:30]])
+        self.assertEqual(list(perm.ACTIONS), [row[0] for row in perm.ACTION_ROWS[:29]])
         self.assertEqual(list(perm.MATRIX_ZH), list(perm.ACTIONS))
         allowed_rules = {"允许", "禁止", "永不授予", "仅绑定范围", "本组织相关", "配置类", "价格与配额类", "按令牌授权"}
         for action in perm.ACTIONS:
@@ -80,7 +80,6 @@ class MatrixTests(unittest.TestCase):
         self.assertNotIn("usage.events.read", cost)
         readonly = set(perm.allowed_actions("internal_readonly"))
         self.assertIn("key.read", readonly)
-        self.assertIn("export.run", readonly)
         self.assertNotIn("config.write", readonly)
         self.assertNotIn("account.read", readonly)
         self.assertNotIn("probe.run", readonly)

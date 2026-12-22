@@ -80,9 +80,7 @@ class AdminDbV5MigrationTests(unittest.TestCase):
             conn.close()
             self.assertEqual(version, 10)
             for table in (
-                "billing_meters", "model_prices", "price_rules", "billing_plans",
-                "provider_credit_packs", "provider_fees", "billing_plan_holdings",
-                "provider_credit_ledger", "pricing_changes", "usage_ratings", "rating_lines",
+                "model_prices", "pricing_changes", "model_aliases", "endpoint_price_bindings",
                 "tracking_providers", "tracking_sources", "tracking_snapshots", "tracking_runs",
                 "tracking_run_items", "tracking_proposals", "tracking_proposal_evidence",
                 "tracking_proposal_revisions", "tracking_events",

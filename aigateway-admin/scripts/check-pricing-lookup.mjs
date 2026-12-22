@@ -166,45 +166,13 @@ try {
   const aliasRow = (aliasesApi.body.aliases ?? []).find((row) => row.alias === aliasName);
   const bindingsApi = await getJson("/api/pricing/endpoint-bindings");
   const bindingRow = (bindingsApi.body.bindings ?? []).find((row) => row.endpoint_id === "ds-1");
-  const simAlias = await postJson("/api/pricing/simulate", {
-    provider_id: "deepseek",
-    model: aliasName,
-    native_format: "anthropic_messages",
-    ts: "2026-12-16T00:00:00Z",
-    usage: { input_tokens: 1000, output_tokens: 500 },
-  });
-  const simBound = await postJson("/api/pricing/simulate", {
-    provider_id: "deepseek",
-    model: aliasName,
-    native_format: "anthropic_messages",
-    endpoint_id: "ds-1",
-    ts: "2026-12-16T00:00:00Z",
-    usage: { input_tokens: 1000, output_tokens: 500 },
-  });
-  const simUnpriced = await postJson("/api/pricing/simulate", {
-    provider_id: "deepseek",
-    model: "no-such-alias",
-    native_format: "anthropic_messages",
-    ts: "2026-12-16T00:00:00Z",
-    usage: { input_tokens: 10 },
-  });
   assert(aliasesApi.status === 200 && aliasRow && aliasRow.enabled === true && aliasRow.price_model === "deepseek-flash", "别名读接口应返回新建别名");
   assert(
     bindingsApi.status === 200 && bindingsApi.body.registry_available === true && bindingRow &&
       bindingRow.endpoint?.model_name === "deepseek-flash" && bindingRow.price?.latest_version === 1 && bindingRow.stale === false,
     "绑价读接口应补全接入点与价格摘要"
   );
-  assert(
-    simAlias.status === 200 && simAlias.body.lookup?.criterion === "provider_model_format" &&
-      simAlias.body.lookup?.alias_applied === true && simAlias.body.lookup?.actual_model === "DeepSeek-V4.1-Flash" &&
-      simAlias.body.lookup?.price_model === "deepseek-flash" && simAlias.body.status === "priced",
-    "试算应经别名换算后按模型 / 服务商 / 协议面命中价格"
-  );
-  assert(
-    simBound.body.lookup?.criterion === "endpoint_binding" && simBound.body.lookup?.bound_price_id === priceId,
-    "带接入点时试算应优先命中接入点绑价"
-  );
-  assert(simUnpriced.status === 200 && simUnpriced.body.lookup?.criterion === "unpriced" && simUnpriced.body.status === "unpriced", "未命中模型应判未计价");
+
 
   // ── 3. 页面：三个页签、别名新建 / 停用、绑价新建 / 解绑、二次认证 ──
   await page.goto(BASE + "/prices", { waitUntil: "networkidle" });
@@ -253,15 +221,6 @@ try {
   assert(disabledAlias && disabledAlias.enabled === false, "界面停用别名应落库");
   const uiDisabledRowText = await page.locator("tr", { hasText: "ui-alias" }).first().innerText();
   assert(uiDisabledRowText.includes("停用") && uiDisabledRowText.includes("启用"), "停用后列表应显示停用状态与启用按钮");
-  const simDisabled = await postJson("/api/pricing/simulate", {
-    provider_id: "deepseek",
-    model: "ui-alias",
-    native_format: "anthropic_messages",
-    ts: "2026-12-16T00:00:00Z",
-    usage: { input_tokens: 10 },
-  });
-  assert(simDisabled.body.lookup?.criterion === "unpriced" && simDisabled.body.lookup?.alias_applied === false, "停用别名不应参与判价");
-
   await page.locator('[data-testid="prices-tab-bindings"]').click();
   await page.locator("tr", { hasText: "ds-1" }).first().waitFor({ timeout: 12000 });
   const bindingListText = await page.locator("main").innerText();
@@ -325,7 +284,7 @@ try {
 
   const bodyText = await page.evaluate(() => document.body.innerText);
   assert(!bodyText.includes(TEST_PASSWORD), "页面不应出现登录口令");
-  console.log(JSON.stringify({ ok: true, checks: ["schema_api", "lookup_trace", "alias_ui", "binding_ui", "overflow1280"], port: PORT }));
+  console.log(JSON.stringify({ ok: true, checks: ["schema_api", "alias_ui", "binding_ui", "overflow1280"], port: PORT }));
 } finally {
   if (browser) await browser.close().catch(() => {});
   for (const child of children) {

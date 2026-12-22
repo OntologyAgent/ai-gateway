@@ -41,36 +41,6 @@ export const fieldLabels: Record<string, string> = {
   output_price_micros: "输出单价（原币 / 百万 token）",
   cache_read_price_micros: "缓存读取单价（原币 / 百万 token）",
   cache_write_price_micros: "缓存写入单价（原币 / 百万 token）",
-  base_price_id: "基础价格条目",
-  pricing_model_type: "定价模型类型",
-  rule_json: "规则内容",
-  fee_type: "费用类型",
-  basis: "费用基数",
-  charge_to: "收费去向",
-  stack_group: "分组",
-  condition_json: "条件",
-  effect_json: "效果",
-  price_json: "价格配置",
-  credits_json: "面额配置",
-  validity_json: "有效期",
-  limits_json: "购买限制",
-  eligibility_json: "资格",
-  application_json: "应用",
-  refund_json: "退款",
-  wallet_id: "钱包",
-  block_id: "批次",
-  entry_type: "流水类型",
-  source_kind: "来源类型",
-  source_id: "来源编号",
-  source_version: "来源版本",
-  api_lines: "API 明细行数",
-  subscription_lines: "订阅分摊行数",
-  adjustments: "调整项数",
-  unpriced_ratio: "未计价占比",
-  credits: "积分",
-  amount_micros: "金额（1e-6 原币）",
-  scope_json: "适用范围",
-  cost_basis: "成本基础",
   created_by: "创建人",
   effective_from: "生效起",
   effective_to: "生效止",
@@ -173,19 +143,6 @@ export const opLabels: Record<string, { label: string; verb: string }> = {
   "model_alias.upsert": { label: "模型别名", verb: "保存" },
   "endpoint_price_binding.upsert": { label: "接入点绑价", verb: "绑定" },
   "endpoint_price_binding.remove": { label: "接入点绑价", verb: "解除绑定" },
-  "price_rule.publish": { label: "计价规则", verb: "发布版本" },
-  "provider_fee.publish": { label: "平台费", verb: "发布版本" },
-  "credit_pack.publish": { label: "积分包", verb: "发布版本" },
-  "credit_ledger.append": { label: "积分账本", verb: "追加流水" },
-  "billing_plan.publish": { label: "订阅套餐", verb: "发布版本" },
-  "billing_plan_holding.upsert": { label: "套餐持有", verb: "登记 / 更新" },
-  "subscription_binding.upsert": { label: "订阅绑定", verb: "绑定接入" },
-  "subscription_binding.remove": { label: "订阅绑定", verb: "解除绑定" },
-  "subscription_cost.record": { label: "订阅账单", verb: "录入" },
-  "cost_adjustment.create": { label: "成本调整单", verb: "新增" },
-  "cost_period.lock": { label: "成本账期", verb: "锁定" },
-  "cost_recompute.run": { label: "账期成本", verb: "重算" },
-  "settlement.generate": { label: "组织结算单", verb: "生成" },
   "account.role": { label: "账号", verb: "改角色" },
   "account.create": { label: "账号", verb: "新建" },
   "account.disable": { label: "账号", verb: "停用" },
@@ -201,7 +158,7 @@ const isDictionaryOp = (op?: string) => Boolean(op && op.startsWith("dictionary.
 
 /** 密钥类操作。密钥的启用标志由真变假就是「吊销」，没有恢复这个动作。 */
 const isKeyOp = (op?: string) => Boolean(op && op.startsWith("key."));
-const isPriceOp = (op?: string) => Boolean(op && (op.startsWith("price.") || op.startsWith("price_rule.") || op.startsWith("provider_fee.") || op.startsWith("credit_pack.") || op.startsWith("credit_ledger.") || op.startsWith("billing_plan.") || op.startsWith("billing_plan_holding.") || op.startsWith("subscription_cost.") || op.startsWith("cost_adjustment.") || op.startsWith("cost_period.") || op.startsWith("cost_recompute.") || op.startsWith("settlement.") || op.startsWith("model_alias.") || op.startsWith("endpoint_price_binding.")));
+const isPriceOp = (op?: string) => Boolean(op && (op.startsWith("price.") || op.startsWith("model_alias.") || op.startsWith("endpoint_price_binding.")));
 
 /** 字段的中文名。主体里的 kind 是主体类型（人 / Agent），name 是展示名。 */
 /** 操作的中文名（「改了什么」这行与差异卡标题共用）。认不出来的原样返回。 */
@@ -218,33 +175,11 @@ export function fieldLabel(field: string, op?: string): string {
   }
   if (op && op.startsWith("account.") && field === "kind") return "账号类型";
   if (isDictionaryOp(op) && field === "kind") return "字典类型";
-  if (op && op.startsWith("subscription_binding.")) {
-    if (field === "holding_id") return "订阅";
-    if (field === "scope_kind") return "绑定对象类型";
-    if (field === "scope_value") return "绑定对象";
-  }
   if (isPriceOp(op)) {
     if (field === "provider_id") return "服务商";
     if (field === "model") return "模型";
     if (field === "native_format") return "协议面";
     if (field === "note") return "变更说明";
-    if (field === "kind") return "积分包类型";
-    if (field === "product_line") return "产品线";
-    if (field === "tier") return "档位";
-    if (field === "price_json") return "价格配置";
-    if (field === "quotas_json") return "额度池";
-    if (field === "credit_charge_json") return "抵扣规则";
-    if (field === "rate_limits_json") return "限速配置";
-    if (field === "overage_json") return "超限配置";
-    if (field === "eligibility_json") return "资格配置";
-    if (field === "plan_id") return "套餐编号";
-    if (field === "plan_version") return "套餐版本";
-    if (field === "provider_account_ref") return "服务商账号";
-    if (field === "paid_amount_micros") return "支付金额（1e-6 原币）";
-    if (field === "auto_renew") return "自动续费";
-    if (field === "starts_at") return "开始时间";
-    if (field === "ends_at") return "结束时间";
-    if (op?.startsWith("billing_plan_holding.") && field === "status") return "持有状态";
   }
   return fieldLabels[field] ?? field;
 }
@@ -298,35 +233,6 @@ export function formatValue(field: string, value: unknown, op?: string): string 
   if (isPriceOp(op) && field === "closed_previous_version" && (typeof value === "number" || typeof value === "string")) {
     return "v" + value;
   }
-  if (isPriceOp(op) && field === "plan_version" && (typeof value === "number" || typeof value === "string")) {
-    return "v" + value;
-  }
-  if (op === "settlement.generate" && field === "totals" && value && typeof value === "object") {
-    const byCurrency = ((value as Record<string, unknown>).by_currency ?? {}) as Record<string, { total_micros?: number }>;
-    const parts = Object.keys(byCurrency)
-      .sort()
-      .map((currency) => currency + " " + (Number(byCurrency[currency]?.total_micros ?? 0) / 1_000_000));
-    return parts.length ? "按币种合计：" + parts.join("、") : "无金额";
-  }
-  if (op === "cost_recompute.run" && field === "totals" && value && typeof value === "object") {
-    const totals = value as Record<string, unknown>;
-    const byCurrency = (totals.by_currency ?? {}) as Record<string, { amount_micros?: number }>;
-    const money = Object.keys(byCurrency)
-      .sort()
-      .map((currency) => currency + " " + ((Number(byCurrency[currency]?.amount_micros ?? 0)) / 1_000_000) + " ")
-      .join("、");
-    const ratio = totals.unpriced_ratio;
-    const ratioText = typeof ratio === "number" ? " · 未计价占比 " + (ratio * 100).toFixed(1) + "%" : "";
-    return "事件 " + String(totals.event_count ?? 0) + "（已计价 " + String(totals.priced_events ?? 0) + " / 未计价 " + String(totals.unpriced_events ?? 0) + "）" + (money ? " · 金额 " + money.trim() : "") + ratioText;
-  }
-  if (op === "cost_recompute.run" && field === "diff" && value && typeof value === "object") {
-    const diff = value as Record<string, unknown>;
-    const baseline = diff.baseline === "none" ? "首次重算（无上一版本）" : "对比上一版本";
-    return baseline + " · 新增 " + String(diff.added_lines ?? 0) + " 行 / 消失 " + String(diff.removed_lines ?? 0) + " 行 / 变更 " + String(diff.changed_lines ?? 0) + " 行";
-  }
-  if (op === "cost_recompute.run" && (field === "before_run_id" || field === "lines") && (value === null || value === undefined)) {
-    return "无";
-  }
   if (field === "native_format" && typeof value === "string") return protocolLabel[value] ?? value;
   if (field === "kind" && typeof value === "string") {
     if (isSubjectOp(op)) return subjectKindLabel[value] ?? value;
@@ -334,7 +240,6 @@ export function formatValue(field: string, value: unknown, op?: string): string 
     return orgKindLabel[value] ?? value;
   }
   if (field === "logo" && typeof value === "string") return logoGlyphLabel(value);
-  if (field === "rule_json" && value !== null && typeof value === "object") return JSON.stringify(value);
   return show(field, value);
 }
 
@@ -352,25 +257,7 @@ const FIELD_ORDER = [
   "output_price_micros",
   "cache_read_price_micros",
   "cache_write_price_micros",
-  "base_price_id",
-  "pricing_model_type",
-  "rule_json",
-  "product_line",
-  "tier",
-  "price_json",
-  "quotas_json",
-  "credit_charge_json",
-  "rate_limits_json",
-  "overage_json",
-  "eligibility_json",
-  "plan_id",
-  "plan_version",
-  "provider_account_ref",
-  "paid_amount_micros",
-  "auto_renew",
   "status",
-  "starts_at",
-  "ends_at",
   "effective_from",
   "effective_to",
   "note",
@@ -394,24 +281,11 @@ const FIELD_ORDER = [
   "model_version",
 ];
 
-const COST_RECOMPUTE_FIELDS = new Set([
-  "period",
-  "day_offset_minutes",
-  "event_count",
-  "priced_events",
-  "unpriced_events",
-  "totals",
-  "diff",
-  "note",
-]);
-
 export function changedFields(before: Record<string, unknown> | null, after: Record<string, unknown> | null, op?: string): string[] {
   const keys = new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})]);
   const ignored = new Set(["id", "model_kind", "tenant_id", "change_id"]);
   return [...keys]
     .filter((k) => !ignored.has(k) && formatValue(k, before?.[k], op) !== formatValue(k, after?.[k], op))
-    .filter((k) => (op === "cost_recompute.run" ? COST_RECOMPUTE_FIELDS.has(k) : true))
-    .filter((k) => (op === "settlement.generate" ? ["period", "org_id", "version", "totals", "note"].includes(k) : true))
     .sort((a, b) => {
       const ai = FIELD_ORDER.indexOf(a);
       const bi = FIELD_ORDER.indexOf(b);

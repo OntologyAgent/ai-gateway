@@ -64,6 +64,45 @@ def build(prefills: dict) -> dict:
                 _field("visible_orgs", "可见组织（逗号分隔）"),
             ],
         },
+
+        "tracking_proposal_ignore": {
+            "title": "忽略跟踪提案",
+            "description": "忽略一条上游动态跟踪提案并记录理由；只改提案状态，不写入任何配置，不需要重载网关。",
+            "op": "tracking.proposal.ignore",
+            "prefill": prefills["prefill_tracking_proposal_decision"],
+            "summary": "忽略一条上游动态跟踪提案，必须填写理由；出表单，人确认后才写库。",
+            "properties": {
+                "proposal_id": {"type": "string", "description": "提案编号"},
+                "reason": {"type": "string", "description": "忽略理由（必填，最长 500 字）"},
+            },
+            "required": ["proposal_id", "reason"],
+            "submit_label": "下一步：确认忽略",
+            "fields": [
+                _field("proposal_id", "提案编号", required=True, placeholder="tp_…"),
+                _field("title", "提案标题（只读展示）", placeholder=""),
+                _field("status", "当前状态（只读展示）", placeholder=""),
+                _field("reason", "忽略理由（必填）", required=True, kind="textarea", placeholder="最长 500 字", help_text="记录在跟踪事件与提案上，便于审计"),
+            ],
+        },
+        "tracking_proposal_reject": {
+            "title": "驳回跟踪提案",
+            "description": "驳回一条上游动态跟踪提案并记录理由；驳回后不参与合并，不写入任何配置，不需要重载网关。",
+            "op": "tracking.proposal.reject",
+            "prefill": prefills["prefill_tracking_proposal_decision"],
+            "summary": "驳回一条上游动态跟踪提案，必须填写理由；出表单，人确认后才写库。",
+            "properties": {
+                "proposal_id": {"type": "string", "description": "提案编号"},
+                "reason": {"type": "string", "description": "驳回理由（必填，最长 500 字）"},
+            },
+            "required": ["proposal_id", "reason"],
+            "submit_label": "下一步：确认驳回",
+            "fields": [
+                _field("proposal_id", "提案编号", required=True, placeholder="tp_…"),
+                _field("title", "提案标题（只读展示）", placeholder=""),
+                _field("status", "当前状态（只读展示）", placeholder=""),
+                _field("reason", "驳回理由（必填）", required=True, kind="textarea", placeholder="最长 500 字", help_text="记录在跟踪事件与提案上，便于审计"),
+            ],
+        },
         "key_set_allowed_models": {
             "title": "限制密钥可用模型",
             "description": "逗号分隔的模型组名单；留空 = 不限制。立即生效，不需要重载。",

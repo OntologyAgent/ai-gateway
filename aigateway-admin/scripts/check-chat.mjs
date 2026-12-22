@@ -233,21 +233,13 @@ try {
     ["list_agents", {}],
     ["list_dictionary", {}],
     ["list_prices", {}],
-    ["list_price_rules", {}],
     ["list_official_price_drafts", { provider_id: "deepseek", model: "deepseek-flash" }],
-    ["list_provider_fees", { fee_type: "byok_fee" }],
-    ["list_credit_packs", { kind: "pack" }],
-    ["list_billing_plans", { product_line: "glm_coding", holdings: true }],
-    ["list_subscription_templates", { preset_id: "zhipu-coding" }],
-    ["list_subscriptions", {}],
-    ["list_subscription_costs", { period: "2026-12", view: "periods" }],
     ["list_change_proposals", { status: "pending" }],
     ["list_providers", {}],
     ["list_endpoints", {}],
     ["routes_for_model", {}],
     ["list_keys", {}],
     ["usage_summary", { window_hours: 24, group_by: "org" }],
-    ["cost_report", { window_hours: 24, group_by: "org" }],
     ["usage_events", { limit: 5 }],
     ["usage_unpriced", { group_by: "model" }],
     ["list_changes", { limit: 5 }],
@@ -287,10 +279,6 @@ try {
     ["propose_dictionary_upsert", { kind: "application", id: "payment-gateway" }],
     ["propose_dictionary_disable", { kind: "application", id: "payment-gateway" }],
     ["propose_price_publish", { id: "price-chat-demo", provider_id: "deepseek", model: "chat-pricing-demo-model", native_format: "anthropic_messages", currency: "USD", input_price_micros: "300000", output_price_micros: "1200000", cache_read_price_micros: "6000", effective_from: "2031-01-01T00:00:00+08:00" }],
-    ["propose_price_rule_publish", { id: "rule-chat-demo", provider_id: "deepseek", model: "chat-pricing-demo-model", native_format: "anthropic_messages", currency: "USD", pricing_model_type: "rule_set", rule_json: '{"include_base_price": true}', effective_from: "2031-01-01T00:00:00+08:00" }],
-    ["propose_provider_fee_publish", { id: "or-chat-fee", provider_id: "", name: "对话平台费", fee_type: "platform_fee", basis: "topup_amount", currency: "USD", charge_to: "on_top", condition_json: '{"payment_method": "card"}', effect_json: '{"percentage": "5.5", "minimum_micros": 800000, "period": "one_time"}', effective_from: "2031-01-01T00:00:00+08:00" }],
-    ["propose_credit_pack_publish", { id: "glm-chat-pack", provider_id: "", kind: "pack", name: "对话积分包", currency: "CNY", price_json: "{}", credits_json: '{"mode": "fixed", "credits": 10000}', validity_json: '{"months": 2}', limits_json: '{"max_purchases_per_month": 3}', eligibility_json: '{}', application_json: '{"exempt_overage": true}', refund_json: '{"refundable": true, "unused_only": true}', effective_from: "2031-01-01T00:00:00+08:00" }],
-    ["propose_billing_plan_publish", { id: "glm-chat-plan", provider_id: "", product_line: "glm_coding", name: "对话订阅套餐", tier: "lite", currency: "CNY", price_json: '{"cycle": "month", "price_micros": 94000000}', quotas_json: '{"pools": [{"id": "5h", "credits": 2000, "window": "5h"}]}', credit_charge_json: '{"mode": "coefficient", "coefficient_cel": "1.0"}', rate_limits_json: '{"allowed_models": ["glm-5"]}', overage_json: '{"mode": "wait", "wait_for": "5h"}', eligibility_json: '{"key_isolation": "shared"}', effective_from: "2031-01-01T00:00:02+08:00" }],
     ["propose_key_create", { user_id: "subj-chat", organization_id: "org-chat" }],
     ["propose_key_revoke", { id: "vk-chat" }],
     ["propose_user_upsert", { id: "user-chat" }],
@@ -377,12 +365,6 @@ try {
   }
   await draftPriceDialog.getByRole("button", { name: "取消" }).click();
   await page.waitForTimeout(200);
-  await sendCallAndWaitForm("propose_price_rule_publish", { draft_id: "deepseek-deepseek-flash" });
-  const draftRuleForm = page.locator("[data-testid=a2ui-form]").last();
-  out.officialDraftForm.ruleId = await draftRuleForm.locator("#a2ui-id").inputValue().catch(() => "");
-  out.officialDraftForm.ruleBasePrice = await draftRuleForm.locator("#a2ui-base_price_id").inputValue().catch(() => "");
-  out.officialDraftForm.ruleHasTextarea = (await draftRuleForm.locator("textarea#a2ui-rule_json").count()) === 1;
-  out.officialDraftForm.ruleJson = await draftRuleForm.locator("textarea#a2ui-rule_json").inputValue().catch(() => "");
 
   // 5b) M12.9 / M12.10：配置类请求（不带 CALL）先出表单；新建接入方 id 留空出空表单，
   //     credential_ref 不再手填，提交时按编号自动生成。
@@ -975,7 +957,7 @@ const checks = {
   narrowScreenNoOverflow: out.overflow1280 !== undefined && out.overflow1280.scrollW <= out.overflow1280.clientW + 1,
   readToolsAllCovered: Object.keys(out.readTools ?? {}).length >= 25 && Object.values(out.readTools).every((value) => value === true),
   officialDraftToolCovered: out.readTools?.list_official_price_drafts === true,
-  officialDraftFormPrefill: out.officialDraftForm?.priceId === "deepseek-deepseek-flash" && out.officialDraftForm?.priceModel === "deepseek-flash" && out.officialDraftForm?.priceInput === "2000000" && out.officialDraftForm?.priceEffectiveIsNow === true && out.officialDraftForm?.priceEffectivePicker === true && out.officialDraftForm?.pricePlanOp === "price.publish" && out.officialDraftForm?.ruleId === "deepseek-deepseek-flash-rule" && out.officialDraftForm?.ruleBasePrice === "deepseek-deepseek-flash" && out.officialDraftForm?.ruleHasTextarea === true && (out.officialDraftForm?.ruleJson ?? "").includes("include_base_price"),
+  officialDraftFormPrefill: out.officialDraftForm?.priceId === "deepseek-deepseek-flash" && out.officialDraftForm?.priceModel === "deepseek-flash" && out.officialDraftForm?.priceInput === "2000000" && out.officialDraftForm?.priceEffectiveIsNow === true && out.officialDraftForm?.priceEffectivePicker === true && out.officialDraftForm?.pricePlanOp === "price.publish",
   writeFormsAllCovered: Object.keys(out.writeForms ?? {}).length >= 9 && Object.values(out.writeForms).every((value) => value === true),
   confirmCardThreeItems: Object.values(out.confirmCards ?? {}).every(
     (card) => card.includes("改了什么：") && card.includes("影响哪些模型组：") && card.includes("是否需要重载：")

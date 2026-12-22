@@ -1,23 +1,19 @@
-"""官方计价草案与上游跟踪提案的衔接（V1.2 WP5E-2）。
+"""官方计价草案与上游跟踪提案的衔接（价格口径，纯函数）。
 
-职责（纯函数，不读写数据库）：
-- 解析跟踪提案的 payload / proposed_fields，判断其目标是基础价（price）还是规则（rule）；
-- 判断提案是否与某个模板条目或查询范围匹配（按模型、标识与协议面/币种窄匹配，不做模糊猜测）；
-- 生成来源（kind=tracking_proposal，带 proposal_id）与证据摘要；
-- 把提案字段叠加到模板草案字段上，并记录「与模板不一致」「提案要求人工核对」「字段不可读」等原因。
-
-读写仍集中在 pricing_drafts.py 与 tracking/store.py；本模块不依赖 pricing_drafts，避免循环导入。
+职责：
+- 识别目标为基础价（price）的待处理提案；
+- 判断提案是否与某个模板条目或查询范围匹配；
+- 生成来源与证据摘要；
+- 把提案字段叠加到模板草案字段上，并记录与模板不一致、需人工核对等原因。
 """
 
 from __future__ import annotations
 
 import copy
-import json
 import re
 from typing import Any, Callable
 
 from server.pricing import service as pricing
-from server.pricing import engine as pricing_engine
 
 TRACKING_SOURCE_KIND = "tracking_proposal"
 REASON_DIFFERS_FROM_TEMPLATE = "tracking_proposal_differs_from_template"
@@ -46,11 +42,9 @@ def payload_fields(proposal: dict[str, Any]) -> tuple[dict[str, Any], dict[str, 
 
 
 def proposal_kind(proposal: dict[str, Any]) -> str | None:
-    """提案目标是基础价（price）还是规则（rule）；其它类型返回 None。"""
+    """只接受目标为基础价（price）的提案；其它类型返回 None。"""
     change_type = str(proposal.get("change_type") or "")
     target_op = str(proposal.get("target_op") or "")
-    if target_op == "price_rule.publish" or change_type == "rule":
-        return "rule"
     if target_op == "price.publish" or change_type == "price":
         return "price"
     return None
@@ -120,8 +114,8 @@ def scope_fields(fields: dict[str, Any]) -> tuple[str, str]:
 def template_keys(
     query: dict[str, Any],
     entry: dict[str, Any],
-    price_entry_id: str | None,
-    rule_entry_id: str | None,
+    price_entry_id: str | None = None,
+    rule_entry_id: str | None = None,
 ) -> set[str]:
     """模板条目可被提案身份值命中的标识集合。"""
     keys: set[str] = set()
@@ -130,9 +124,7 @@ def template_keys(
         entry.get("model"),
         entry.get("draft_id"),
         entry.get("suggested_price_id"),
-        entry.get("suggested_rule_id"),
         price_entry_id,
-        rule_entry_id,
     ):
         if isinstance(value, str) and value.strip():
             keys.add(value.strip())
@@ -147,11 +139,7 @@ def matches_template(
 ) -> bool:
     """待处理提案是否命中某个模板条目（窄匹配：范围过滤 + 标识命中）。"""
     kind = proposal_kind(proposal)
-    if kind is None:
-        return False
-    if kind == "price" and entry.get("base_price") is None:
-        return False
-    if kind == "rule" and entry.get("rule") is None:
+    if kind is None or entry.get("base_price") is None:
         return False
     payload, fields = payload_fields(proposal)
     fmt, cur = scope_fields(fields)
@@ -182,8 +170,7 @@ def standalone_scope(
     latest_rows: list[dict[str, Any]],
 ) -> dict[str, str] | None:
     """没有命中模板时，判断提案能否按查询的模型独立成草案，并推导范围。"""
-    kind = proposal_kind(proposal)
-    if kind is None:
+    if proposal_kind(proposal) is None:
         return None
     payload, fields = payload_fields(proposal)
     fmt, cur = scope_fields(fields)
@@ -215,7 +202,7 @@ def standalone_scope(
     effective_format = fmt or str(anchor.get("native_format") or "") or q_format or ""
     effective_currency = cur or str(anchor.get("currency") or "") or q_currency or "USD"
     return {
-        "kind": kind,
+        "kind": "price",
         "provider_id": provider_id,
         "model": model,
         "native_format": effective_format,
@@ -276,7 +263,6 @@ def source_and_evidence(
     return source, evidence
 
 
-
 def proposal_times(proposal: dict[str, Any]) -> tuple[str | None, str | None]:
     """规范化提案生效起止（不合法或缺失按 None）。"""
     raw_from = proposal.get("effective_from")
@@ -320,60 +306,6 @@ def apply_price_fields(
         if conflict_reason and baseline is not None and baseline != parsed:
             add_reason(conflict_reason)
         result[key] = parsed
-    note = fields.get("note")
-    if isinstance(note, str) and note.strip():
-        result["note"] = note.strip()[:256]
-    return result
-
-
-def parse_rule_json(value: Any) -> dict[str, Any] | None:
-    if isinstance(value, dict):
-        return value
-    if isinstance(value, str):
-        try:
-            parsed = json.loads(value)
-        except ValueError:
-            return None
-        return parsed if isinstance(parsed, dict) else None
-    return None
-
-
-def apply_rule_fields(
-    base_fields: dict[str, Any],
-    fields: dict[str, Any],
-    add_reason: Callable[[str], None],
-    *,
-    conflict_reason: str | None = REASON_DIFFERS_FROM_TEMPLATE,
-) -> dict[str, Any]:
-    """把提案的规则字段叠加到模板/现有字段上；非法类型或非法规则不覆盖并记原因。"""
-    result = copy.deepcopy(base_fields)
-    model_type = fields.get("pricing_model_type")
-    if isinstance(model_type, str) and model_type.strip():
-        candidate_type = model_type.strip()
-        if candidate_type not in pricing_engine.PRICING_MODEL_TYPES:
-            add_reason(REASON_UNREADABLE_FIELDS)
-        else:
-            baseline_type = result.get("pricing_model_type")
-            if conflict_reason and baseline_type and baseline_type != candidate_type:
-                add_reason(conflict_reason)
-            result["pricing_model_type"] = candidate_type
-    raw_rule = fields.get("rule_json")
-    if raw_rule is not None and raw_rule != "":
-        parsed = parse_rule_json(raw_rule)
-        valid = False
-        if parsed is not None:
-            try:
-                pricing_engine.validate_rule_document(result.get("pricing_model_type"), parsed)
-                valid = True
-            except Exception:  # noqa: BLE001 - 校验失败的说明不需要泄漏给草案响应
-                valid = False
-        if not valid:
-            add_reason(REASON_UNREADABLE_FIELDS)
-        else:
-            baseline_rule = result.get("rule_json")
-            if conflict_reason and baseline_rule is not None and baseline_rule != parsed:
-                add_reason(conflict_reason)
-            result["rule_json"] = parsed
     note = fields.get("note")
     if isinstance(note, str) and note.strip():
         result["note"] = note.strip()[:256]

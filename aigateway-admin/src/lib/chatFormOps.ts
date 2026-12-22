@@ -4,21 +4,8 @@
  * AgentPanel 只负责执行副作用：显示提示、打开确认框/对话框、设置待确认计划。
  * 字段名与 admin apply 的 op 同名；表单文案、pending 标题与 ops 结构保持与拆分前逐字一致。
  */
-import { fetchBillingPlans } from "@/lib/billingPlans";
-import { parseJsonObjectField, RFC3339_SECONDS_RE } from "@/lib/formValidation";
+import { RFC3339_SECONDS_RE } from "@/lib/formValidation";
 import { deriveCredentialRef } from "@/lib/providers";
-import { buildSettlementOp } from "@/lib/settlementExport";
-import {
-  buildAdjustmentOp,
-  buildBillOp,
-  buildBindingOp,
-  buildLockOp,
-  buildRecomputeOp,
-  buildSubscriptionOps,
-  buildUnbindOp,
-  fetchSubscriptionTemplates,
-  parseMoneyToMicros,
-} from "@/lib/subscriptions";
 
 export type AccountAction =
   | { kind: "create"; loginName: string; accountKind: string; displayName: string; role?: string }
@@ -42,19 +29,11 @@ export type ChatFormOutcome =
 
 export type ChatFormValues = Record<string, string>;
 
-export type ChatFormDeps = {
-  fetchSubscriptionTemplates: typeof fetchSubscriptionTemplates;
-  fetchBillingPlans: typeof fetchBillingPlans;
-};
-
-const DEFAULT_DEPS: ChatFormDeps = { fetchSubscriptionTemplates, fetchBillingPlans };
-
 type FormContext = {
   name: string;
   kind: string;
   values: ChatFormValues;
   defaults: ChatFormValues;
-  deps: ChatFormDeps;
   pick: (key: string) => string;
   number: (key: string) => number;
   flag: (key: string) => boolean;
@@ -66,7 +45,7 @@ type OpsHandlerResult = { ops: Record<string, unknown>[]; title?: string } | { n
 type OpsHandler = (ctx: FormContext) => OpsHandlerResult;
 type OutcomeHandler = (ctx: FormContext) => ChatFormOutcome | Promise<ChatFormOutcome>;
 
-function makeContext(name: string, values: ChatFormValues, defaults: ChatFormValues, deps: ChatFormDeps): FormContext {
+function makeContext(name: string, values: ChatFormValues, defaults: ChatFormValues): FormContext {
   const pick = (key: string) => (values[key] ?? "").trim();
   const number = (key: string) => {
     const parsed = Number(pick(key));
@@ -82,17 +61,7 @@ function makeContext(name: string, values: ChatFormValues, defaults: ChatFormVal
     return target;
   };
   const kind = name.startsWith("plan_") ? name.slice(5) : "";
-  return { name, kind, values, defaults, deps, pick, number, flag, list, optional };
-}
-
-function parseSignedAmount(text: string): number | null {
-  const trimmed = text.trim();
-  if (!trimmed) return null;
-  const negative = trimmed.startsWith("-");
-  const body = negative ? trimmed.slice(1) : trimmed;
-  const value = parseMoneyToMicros(body);
-  if (value === null || value === 0) return null;
-  return negative ? -value : value;
+  return { name, kind, values, defaults, pick, number, flag, list, optional };
 }
 
 const unknownActionNotice = (name: string) => "这个动作我还不会处理：" + name;
@@ -154,110 +123,6 @@ const accountRole: OutcomeHandler = (ctx) => {
   return { type: "accountAction", action: { kind: "role", id: accountId, loginName: ctx.pick("login_name"), role } };
 };
 
-const subscriptionCreate: OutcomeHandler = async (ctx) => {
-  const templateId = ctx.pick("template_id");
-  const term = ctx.pick("term") || "month";
-  const subscriptionId = ctx.pick("subscription_id");
-  const date = ctx.pick("date");
-  if (!templateId) return { type: "notice", text: "要选择订阅模板" };
-  if (!subscriptionId) return { type: "notice", text: "要给订阅编号" };
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { type: "notice", text: "起始日期格式应为 YYYY-MM-DD" };
-  try {
-    const [templatePayload, planPayload] = await Promise.all([ctx.deps.fetchSubscriptionTemplates(), ctx.deps.fetchBillingPlans()]);
-    const template = templatePayload.templates.find((item) => item.template_id === templateId);
-    if (!template) return { type: "notice", text: "没有这个订阅模板：" + templateId };
-    if (!template.terms.some((item) => item.term === term)) {
-      return { type: "notice", text: "该订阅模板不支持这个周期，可选：" + template.terms.map((item) => item.label).join(" / ") };
-    }
-    const versions = planPayload.plans.filter((plan) => plan.id === template.plan_id).map((plan) => plan.version);
-    const existingVersion = versions.length > 0 ? Math.max(...versions) : null;
-    const ops = buildSubscriptionOps(template, {
-      subscriptionId,
-      accountRef: ctx.pick("account_ref"),
-      date,
-      term,
-      planVersion: existingVersion,
-      note: ctx.pick("note"),
-    });
-    const termLabel = template.terms.find((item) => item.term === term)?.label ?? term;
-    return { type: "pending", title: "对话表单：新建订阅 " + template.name + " · " + termLabel, ops };
-  } catch (error) {
-    return { type: "notice", text: error instanceof Error ? error.message : "订阅模板读取失败" };
-  }
-};
-
-const subscriptionBinding: OutcomeHandler = (ctx) => {
-  const holdingId = ctx.pick("holding_id");
-  const scopeKind = ctx.pick("scope_kind") || "provider_id";
-  const scopeValue = ctx.pick("scope_value");
-  if (!holdingId || !scopeValue) return { type: "notice", text: "要填订阅编号与范围取值" };
-  const isUpsert = ctx.kind === "subscription_binding_upsert";
-  const op = isUpsert ? buildBindingOp(holdingId, scopeKind, scopeValue) : buildUnbindOp(holdingId, scopeKind, scopeValue);
-  return {
-    type: "pending",
-    title: (isUpsert ? "对话表单：绑定接入到订阅 " : "对话表单：解除订阅绑定 ") + holdingId,
-    ops: [op],
-  };
-};
-
-const subscriptionCostRecord: OutcomeHandler = (ctx) => {
-  const period = ctx.pick("period");
-  const holdingId = ctx.pick("holding_id");
-  if (!/^\d{4}-\d{2}$/.test(period)) return { type: "notice", text: "账期格式应为 YYYY-MM" };
-  if (!holdingId) return { type: "notice", text: "要给订阅编号" };
-  const micros = parseMoneyToMicros(ctx.pick("amount"));
-  if (micros === null) return { type: "notice", text: "本期实际金额要是非负数字（最多 6 位小数）" };
-  return {
-    type: "pending",
-    title: "对话表单：录入订阅账单 " + period + " / " + holdingId,
-    ops: [buildBillOp(period, holdingId, micros, ctx.pick("invoice_ref"), ctx.pick("note"))],
-  };
-};
-
-const costAdjustmentCreate: OutcomeHandler = (ctx) => {
-  const period = ctx.pick("period");
-  if (!/^\d{4}-\d{2}$/.test(period)) return { type: "notice", text: "账期格式应为 YYYY-MM" };
-  const target: Record<string, unknown> = {};
-  if (ctx.pick("org_id")) target.org_id = ctx.pick("org_id");
-  if (ctx.pick("project_id")) target.project_id = ctx.pick("project_id");
-  if (ctx.pick("model")) target.model = ctx.pick("model");
-  if (ctx.pick("virtual_key_id")) target.virtual_key_id = ctx.pick("virtual_key_id");
-  if (Object.keys(target).length === 0) return { type: "notice", text: "至少填一个目标范围（组织 / 项目 / 模型 / 密钥编号）" };
-  const micros = parseSignedAmount(ctx.pick("amount"));
-  if (micros === null) return { type: "notice", text: "调整金额要是非零数字（可负数，最多 6 位小数）" };
-  const reason = ctx.pick("reason");
-  if (!reason) return { type: "notice", text: "调整理由必填" };
-  return {
-    type: "pending",
-    title: "对话表单：新增成本调整单 " + period,
-    ops: [buildAdjustmentOp(period, target, micros, ctx.pick("currency") || "CNY", reason)],
-  };
-};
-
-const costPeriodLock: OutcomeHandler = (ctx) => {
-  const period = ctx.pick("period");
-  if (!/^\d{4}-\d{2}$/.test(period)) return { type: "notice", text: "账期格式应为 YYYY-MM" };
-  return { type: "pending", title: "对话表单：锁定成本账期 " + period, ops: [buildLockOp(period)] };
-};
-
-const costRecomputeRun: OutcomeHandler = (ctx) => {
-  const period = ctx.pick("period");
-  if (!/^\d{4}-\d{2}$/.test(period)) return { type: "notice", text: "账期格式应为 YYYY-MM" };
-  const note = ctx.pick("note");
-  if (Array.from(note).length > 256) return { type: "notice", text: "备注最长 256 个字" };
-  return { type: "pending", title: "对话表单：重算账期成本 " + period, ops: [buildRecomputeOp(period, note)] };
-};
-
-const settlementGenerate: OutcomeHandler = (ctx) => {
-  const period = ctx.pick("period");
-  const orgId = ctx.pick("org_id");
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) return { type: "notice", text: "账期格式应为 YYYY-MM" };
-  if (!orgId) return { type: "notice", text: "要给组织编号" };
-  const note = ctx.pick("note");
-  if (Array.from(note).length > 256) return { type: "notice", text: "备注最长 256 个字" };
-  return { type: "pending", title: "对话表单：生成组织结算单 " + period + " / " + orgId, ops: [buildSettlementOp(period, orgId, note)] };
-};
-
 const DIRECT_HANDLERS: Record<string, OutcomeHandler> = {
   reload: () => ({ type: "reload" }),
   backup: () => ({ type: "backup" }),
@@ -269,14 +134,6 @@ const DIRECT_HANDLERS: Record<string, OutcomeHandler> = {
   account_invite: accountToggle,
   account_reset_password: accountToggle,
   account_role: accountRole,
-  subscription_create: subscriptionCreate,
-  subscription_binding_upsert: subscriptionBinding,
-  subscription_binding_remove: subscriptionBinding,
-  subscription_cost_record: subscriptionCostRecord,
-  cost_adjustment_create: costAdjustmentCreate,
-  cost_period_lock: costPeriodLock,
-  cost_recompute_run: costRecomputeRun,
-  settlement_generate: settlementGenerate,
 };
 
 /* ── ops 类表单分派（产出变更文档，标题由 TITLE_BUILDERS 拼接） ────────────── */
@@ -294,10 +151,6 @@ const TITLE_BUILDERS: Record<string, (ctx: FormContext) => string> = {
   model_alias_upsert: (ctx) => "对话表单：保存模型别名 " + ctx.pick("alias"),
   endpoint_price_binding_upsert: (ctx) => "对话表单：绑定接入点 " + ctx.pick("endpoint_id") + " 价格",
   endpoint_price_binding_remove: (ctx) => "对话表单：解除接入点绑价 " + ctx.pick("endpoint_id"),
-  price_rule_publish: (ctx) => "对话表单：发布计价规则版本 " + ctx.pick("id"),
-  provider_fee_publish: (ctx) => "对话表单：发布平台费 / BYOK 费版本 " + ctx.pick("id"),
-  credit_pack_publish: (ctx) => "对话表单：发布积分包版本 " + ctx.pick("id"),
-  billing_plan_publish: (ctx) => "对话表单：发布订阅套餐版本 " + ctx.pick("id"),
   provider_upsert: (ctx) => "对话表单：新建 / 修改接入方 " + ctx.pick("id"),
   provider_set_secret: (ctx) => "对话表单：更换接入方 " + ctx.pick("id") + " 的上游密钥",
   provider_disable: (ctx) => "对话表单：停用接入方 " + ctx.pick("id"),
@@ -514,183 +367,6 @@ const endpointPriceBindingRemove: OpsHandler = (ctx) => {
   const endpointId = ctx.pick("endpoint_id");
   if (!endpointId) return { notice: "要给接入点编号" };
   return { ops: [{ op: "endpoint_price_binding.remove", endpoint_id: endpointId }] };
-};
-
-const priceRulePublish: OpsHandler = (ctx) => {
-  const id = ctx.pick("id");
-  if (!id) return { notice: "要给规则条目编号" };
-  const modelName = ctx.pick("model");
-  if (!modelName) return { notice: "要给模型名" };
-  const modelType = ctx.pick("pricing_model_type") || "rule_set";
-  const ruleText = ctx.pick("rule_json");
-  if (!ruleText) return { notice: "要填规则 JSON" };
-  const parsedRule = parseJsonObjectField(ruleText, "规则 JSON");
-  if (!parsedRule.ok) return { notice: parsedRule.error };
-  const effectiveFrom = ctx.pick("effective_from");
-  if (!effectiveFrom) return { notice: "请选择生效起" };
-  const effectiveTo = ctx.pick("effective_to");
-  return {
-    ops: [
-      ctx.optional(
-        {
-          op: "price_rule.publish",
-          id,
-          provider_id: ctx.pick("provider_id"),
-          model: modelName,
-          native_format: ctx.pick("native_format"),
-          currency: ctx.pick("currency") || "USD",
-          pricing_model_type: modelType,
-          rule_json: parsedRule.value,
-          effective_from: effectiveFrom,
-        },
-        [
-          ["base_price_id", ctx.pick("base_price_id")],
-          ["effective_to", effectiveTo],
-          ["note", ctx.pick("note")],
-        ]
-      ),
-    ],
-  };
-};
-
-const providerFeePublish: OpsHandler = (ctx) => {
-  const id = ctx.pick("id");
-  if (!id) return { notice: "要给费用条目编号" };
-  const feeName = ctx.pick("name");
-  if (!feeName) return { notice: "要给费用名称" };
-  const parsedCondition = parseJsonObjectField(ctx.pick("condition_json") || "{}", "条件 JSON");
-  if (!parsedCondition.ok) return { notice: parsedCondition.error };
-  const effectText = ctx.pick("effect_json");
-  if (!effectText) return { notice: "要填效果 JSON" };
-  const parsedEffect = parseJsonObjectField(effectText, "效果 JSON");
-  if (!parsedEffect.ok) return { notice: parsedEffect.error };
-  const effectiveFrom = ctx.pick("effective_from");
-  if (!effectiveFrom) return { notice: "请选择生效起" };
-  const effectiveTo = ctx.pick("effective_to");
-  return {
-    ops: [
-      ctx.optional(
-        {
-          op: "provider_fee.publish",
-          id,
-          provider_id: ctx.pick("provider_id"),
-          name: feeName,
-          fee_type: ctx.pick("fee_type") || "platform_fee",
-          basis: ctx.pick("basis") || "topup_amount",
-          currency: ctx.pick("currency") || "USD",
-          charge_to: ctx.pick("charge_to") || "on_top",
-          condition_json: parsedCondition.value,
-          effect_json: parsedEffect.value,
-          effective_from: effectiveFrom,
-        },
-        [
-          ["stack_group", ctx.pick("stack_group")],
-          ["effective_to", effectiveTo],
-          ["note", ctx.pick("note")],
-        ]
-      ),
-    ],
-  };
-};
-
-const billingPlanPublish: OpsHandler = (ctx) => {
-  const id = ctx.pick("id");
-  if (!id) return { notice: "要给套餐条目编号" };
-  const productLine = ctx.pick("product_line");
-  if (!productLine) return { notice: "要填产品线" };
-  const planName = ctx.pick("name");
-  if (!planName) return { notice: "要给套餐名称" };
-  const priceJson = parseJsonObjectField(ctx.pick("price_json") || "{}", "价格 JSON");
-  if (!priceJson.ok) return { notice: priceJson.error };
-  const quotasJson = parseJsonObjectField(ctx.pick("quotas_json") || "{}", "额度池 JSON");
-  if (!quotasJson.ok) return { notice: quotasJson.error };
-  const creditChargeJson = parseJsonObjectField(ctx.pick("credit_charge_json") || "{}", "抵扣规则 JSON");
-  if (!creditChargeJson.ok) return { notice: creditChargeJson.error };
-  const rateLimitsJson = parseJsonObjectField(ctx.pick("rate_limits_json") || "{}", "限速配置 JSON");
-  if (!rateLimitsJson.ok) return { notice: rateLimitsJson.error };
-  const overageJson = parseJsonObjectField(ctx.pick("overage_json") || "{}", "超限配置 JSON");
-  if (!overageJson.ok) return { notice: overageJson.error };
-  const eligibilityJson = parseJsonObjectField(ctx.pick("eligibility_json") || "{}", "资格配置 JSON");
-  if (!eligibilityJson.ok) return { notice: eligibilityJson.error };
-  const effectiveFrom = ctx.pick("effective_from");
-  if (!effectiveFrom) return { notice: "请选择生效起" };
-  const effectiveTo = ctx.pick("effective_to");
-  return {
-    ops: [
-      ctx.optional(
-        {
-          op: "billing_plan.publish",
-          id,
-          provider_id: ctx.pick("provider_id"),
-          product_line: productLine,
-          name: planName,
-          tier: ctx.pick("tier"),
-          currency: ctx.pick("currency") || "USD",
-          price_json: priceJson.value,
-          quotas_json: quotasJson.value,
-          credit_charge_json: creditChargeJson.value,
-          rate_limits_json: rateLimitsJson.value,
-          overage_json: overageJson.value,
-          eligibility_json: eligibilityJson.value,
-          effective_from: effectiveFrom,
-        },
-        [
-          ["effective_to", effectiveTo],
-          ["note", ctx.pick("note")],
-        ]
-      ),
-    ],
-  };
-};
-
-const creditPackPublish: OpsHandler = (ctx) => {
-  const id = ctx.pick("id");
-  if (!id) return { notice: "要给积分包条目编号" };
-  const packName = ctx.pick("name");
-  if (!packName) return { notice: "要给积分包名称" };
-  const priceJson = parseJsonObjectField(ctx.pick("price_json") || "{}", "价格 JSON");
-  if (!priceJson.ok) return { notice: priceJson.error };
-  const creditsJson = parseJsonObjectField(ctx.pick("credits_json") || "{}", "面额 JSON");
-  if (!creditsJson.ok) return { notice: creditsJson.error };
-  const validityJson = parseJsonObjectField(ctx.pick("validity_json") || "{}", "有效期 JSON");
-  if (!validityJson.ok) return { notice: validityJson.error };
-  const limitsJson = parseJsonObjectField(ctx.pick("limits_json") || "{}", "购买限制 JSON");
-  if (!limitsJson.ok) return { notice: limitsJson.error };
-  const eligibilityJson = parseJsonObjectField(ctx.pick("eligibility_json") || "{}", "资格 JSON");
-  if (!eligibilityJson.ok) return { notice: eligibilityJson.error };
-  const applicationJson = parseJsonObjectField(ctx.pick("application_json") || "{}", "应用 JSON");
-  if (!applicationJson.ok) return { notice: applicationJson.error };
-  const refundJson = parseJsonObjectField(ctx.pick("refund_json") || "{}", "退款 JSON");
-  if (!refundJson.ok) return { notice: refundJson.error };
-  const effectiveFrom = ctx.pick("effective_from");
-  if (!effectiveFrom) return { notice: "请选择生效起" };
-  const effectiveTo = ctx.pick("effective_to");
-  return {
-    ops: [
-      ctx.optional(
-        {
-          op: "credit_pack.publish",
-          id,
-          provider_id: ctx.pick("provider_id"),
-          kind: ctx.pick("kind") || "pack",
-          name: packName,
-          currency: ctx.pick("currency") || "CNY",
-          price_json: priceJson.value,
-          credits_json: creditsJson.value,
-          validity_json: validityJson.value,
-          limits_json: limitsJson.value,
-          eligibility_json: eligibilityJson.value,
-          application_json: applicationJson.value,
-          refund_json: refundJson.value,
-          effective_from: effectiveFrom,
-        },
-        [
-          ["effective_to", effectiveTo],
-          ["note", ctx.pick("note")],
-        ]
-      ),
-    ],
-  };
 };
 
 const keyRotate: OpsHandler = (ctx) => {
@@ -958,10 +634,6 @@ const OPS_HANDLERS: Record<string, OpsHandler> = {
   model_alias_upsert: modelAliasUpsert,
   endpoint_price_binding_upsert: endpointPriceBindingUpsert,
   endpoint_price_binding_remove: endpointPriceBindingRemove,
-  price_rule_publish: priceRulePublish,
-  provider_fee_publish: providerFeePublish,
-  billing_plan_publish: billingPlanPublish,
-  credit_pack_publish: creditPackPublish,
   key_create: (ctx) => {
     const op: Record<string, unknown> = { op: "key.create" };
     for (const field of ["user_id", "team_id", "organization_id", "agent_id"]) {
@@ -1018,10 +690,9 @@ const OPS_HANDLERS: Record<string, OpsHandler> = {
 export async function buildChatFormOutcome(
   name: string,
   values: ChatFormValues,
-  defaults: ChatFormValues = {},
-  deps: ChatFormDeps = DEFAULT_DEPS
+  defaults: ChatFormValues = {}
 ): Promise<ChatFormOutcome> {
-  const ctx = makeContext(name, values, defaults, deps);
+  const ctx = makeContext(name, values, defaults);
   const direct = DIRECT_HANDLERS[ctx.kind];
   if (direct) return direct(ctx);
   const handler = OPS_HANDLERS[ctx.kind];

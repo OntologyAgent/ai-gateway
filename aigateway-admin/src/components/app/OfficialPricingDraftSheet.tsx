@@ -8,21 +8,18 @@ import { FormSheet, FormSheetCancel } from "@/components/app/FormSheet";
 import { isFormDirty } from "@/lib/unsavedChanges";
 import { FormField } from "@/components/app/FormField";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Textarea } from "@/components/ui/textarea";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { useCan } from "@/lib/permissions";
 import { formatPrice, nativeFormatLabel } from "@/lib/prices";
 import { currencySymbol, MAX_PRICE_MICROS, microsToPriceInput, priceInputToMicros } from "@/lib/money";
-import { pricingModelTypeLabel } from "@/lib/rules";
 import {
   draftKey,
   draftModeLabel,
   draftReasonLabel,
   type PriceDraft,
   type PricingDraft,
-  type RuleDraft,
 } from "@/lib/pricingDrafts";
-import { checkEffectiveRange, noteLengthError, parseJsonObjectField } from "@/lib/formValidation";
+import { checkEffectiveRange, noteLengthError } from "@/lib/formValidation";
 
 type PriceFormState = {
   input: string;
@@ -34,17 +31,9 @@ type PriceFormState = {
   note: string;
 };
 
-type RuleFormState = {
-  ruleJson: string;
-  effectiveFrom: string;
-  effectiveTo: string;
-  note: string;
-};
-
 type DraftFormState = {
   included: boolean;
   price: PriceFormState | null;
-  rule: RuleFormState | null;
 };
 
 const UNMODELED_TAB = "__unmodeled__";
@@ -53,7 +42,6 @@ function initForms(drafts: PricingDraft[]): Record<string, DraftFormState> {
   const next: Record<string, DraftFormState> = {};
   for (const draft of drafts) {
     const price = draft.base_price;
-    const rule = draft.rule;
     next[draftKey(draft)] = {
       included: true,
       price: price
@@ -67,20 +55,12 @@ function initForms(drafts: PricingDraft[]): Record<string, DraftFormState> {
             note: price.fields.note ?? "",
           }
         : null,
-      rule: rule
-        ? {
-            ruleJson: JSON.stringify(rule.fields.rule_json, null, 2),
-            effectiveFrom: rule.fields.effective_from ?? "",
-            effectiveTo: rule.fields.effective_to ?? "",
-            note: rule.fields.note ?? "",
-          }
-        : null,
     };
   }
   return next;
 }
 
-type DraftField = "input" | "output" | "cacheRead" | "cacheWrite" | "effectiveFrom" | "effectiveTo" | "note" | "ruleJson";
+type DraftField = "input" | "output" | "cacheRead" | "cacheWrite" | "effectiveFrom" | "effectiveTo" | "note";
 
 /** 带字段定位的校验错误：message 仍给底部错误条，字段位置把错误挂到对应输入框。 */
 class DraftFieldError extends Error {
@@ -152,32 +132,7 @@ function priceOps(price: PriceDraft, form: PriceFormState, prefix: string, key: 
   return [op];
 }
 
-function ruleOps(rule: RuleDraft, form: RuleFormState, prefix: string, key: string): Record<string, unknown>[] {
-  const text = form.ruleJson.trim();
-  if (!text) throw new DraftFieldError(key, "ruleJson", prefix + "规则 JSON 必填");
-  const parsedJson = parseJsonObjectField(text, prefix + "规则 JSON");
-  if (!parsedJson.ok) throw new DraftFieldError(key, "ruleJson", parsedJson.error);
-  const parsed = parsedJson.value;
-  const times = parseTimes(key, form.effectiveFrom, form.effectiveTo);
-  const note = parseNote(key, form.note);
-  const op: Record<string, unknown> = {
-    op: "price_rule.publish",
-    id: rule.fields.id,
-    provider_id: rule.fields.provider_id,
-    model: rule.fields.model,
-    native_format: rule.fields.native_format,
-    currency: rule.fields.currency,
-    effective_from: times.from,
-    pricing_model_type: rule.fields.pricing_model_type,
-    rule_json: parsed,
-  };
-  if (rule.fields.base_price_id) op.base_price_id = rule.fields.base_price_id;
-  if (times.to) op.effective_to = times.to;
-  if (note) op.note = note;
-  return [op];
-}
-
-/** 把所选草案拼成价格类变更文档：每个草案先基础价、后规则，确保同文档内可引用基础价。 */
+/** 把所选草案拼成价格类变更文档。 */
 export function buildDraftOps(drafts: PricingDraft[], forms: Record<string, DraftFormState>): { ops: Record<string, unknown>[]; count: number } {
   const ops: Record<string, unknown>[] = [];
   let count = 0;
@@ -189,9 +144,6 @@ export function buildDraftOps(drafts: PricingDraft[], forms: Record<string, Draf
     const prefix = draft.match.model + "：";
     if (draft.base_price && form.price) {
       ops.push(...priceOps(draft.base_price, form.price, prefix, key));
-    }
-    if (draft.rule && form.rule) {
-      ops.push(...ruleOps(draft.rule, form.rule, prefix, key));
     }
   }
   if (count === 0 || ops.length === 0) throw new Error("至少勾选一项官方计价草案");
@@ -250,14 +202,6 @@ export function OfficialPricingDraftSheet({
     });
   };
 
-  const patchRule = (key: string, patch: Partial<RuleFormState>) => {
-    setForms((prev) => {
-      const current = prev[key];
-      if (!current?.rule) return prev;
-      return { ...prev, [key]: { ...current, rule: { ...current.rule, ...patch } } };
-    });
-  };
-
   const submit = () => {
     if (!canWritePrice) return;
     try {
@@ -296,7 +240,7 @@ export function OfficialPricingDraftSheet({
           <SheetHeader className="border-b border-border px-5 py-4">
             <SheetTitle className="text-[length:var(--text-sheet-title)]">官方计价草案</SheetTitle>
             <SheetDescription className="text-[length:var(--text-table)] text-muted-foreground">
-              来自官方价目表的可编辑草案；不会自动发布。确认前可修改费率、生效期与规则 JSON，预览后仍需二次认证。
+              来自官方价目表的可编辑草案；不会自动发布。确认前可修改费率与生效期，预览后仍需二次认证。
             </SheetDescription>
           </SheetHeader>
 
@@ -345,7 +289,6 @@ export function OfficialPricingDraftSheet({
               const form = forms[key];
               if (!form) return null;
               const price = draft.base_price;
-              const rule = draft.rule;
               const priceSymbol = price ? currencySymbol(price.fields.currency) : "";
               // 字段级错误挂在对应输入框下方，文案去掉「模型：」前缀，避免卡片内重复
               const fieldErrorFor = (field: DraftField): string | undefined => {
@@ -539,61 +482,6 @@ export function OfficialPricingDraftSheet({
                     </div>
                   ) : null}
 
-                  {rule && form.rule ? (
-                    <div className="space-y-2 rounded-ctl border border-border/70 bg-white/60 p-2.5">
-                      <div className="flex flex-wrap items-baseline justify-between gap-2">
-                        <div className="text-[length:var(--text-section-title)] font-medium">
-                          规则集草案
-                          <span className="ml-1.5 rounded-[5px] border border-border/70 bg-white px-1.5 py-px font-mono text-[length:var(--text-caption)] text-ink-2">
-                            {draftModeLabel(rule)}
-                          </span>
-                        </div>
-                        <span className="font-mono text-[length:var(--text-caption)] text-faint">{rule.entry_id}</span>
-                      </div>
-                      <p className="text-[length:var(--text-caption)] text-faint">
-                        定价模型类型：{pricingModelTypeLabel(rule.fields.pricing_model_type)} · 基础价格：
-                        <span className="font-mono">{rule.fields.base_price_id || "—"}</span>
-                      </p>
-                      <FormField id={"draft-rule-json-" + index} label="规则 JSON（对象）" required error={fieldErrorFor("ruleJson")}>
-                        <Textarea
-                          id={"draft-rule-json-" + index}
-                          value={form.rule.ruleJson}
-                          onChange={(event) => patchRule(key, { ruleJson: event.target.value })}
-                          rows={9}
-                          spellCheck={false}
-                          className="rounded-ctl font-mono text-[length:var(--text-control)] leading-relaxed"
-                        />
-                      </FormField>
-                      <div className="grid grid-cols-2 gap-2">
-                        <FormField id={"draft-rule-from-" + index} label="生效起（默认现在）" required error={fieldErrorFor("effectiveFrom")} help="官方按量定价未标生效日：默认按当前时刻立即生效，可调整。">
-                          <DateTimePicker
-                            id={"draft-rule-from-" + index}
-                            value={form.rule.effectiveFrom}
-                            onChange={(value) => patchRule(key, { effectiveFrom: value })}
-                            placeholder="选择生效起"
-                          />
-                        </FormField>
-                        <FormField id={"draft-rule-to-" + index} label="生效止（可选）" error={fieldErrorFor("effectiveTo")}>
-                          <DateTimePicker
-                            id={"draft-rule-to-" + index}
-                            value={form.rule.effectiveTo}
-                            onChange={(value) => patchRule(key, { effectiveTo: value })}
-                            placeholder="留空 = 长期有效"
-                            clearable
-                          />
-                        </FormField>
-                      </div>
-                      <FormField id={"draft-rule-note-" + index} label="变更说明（可选）" error={fieldErrorFor("note")}>
-                        <Input
-                          id={"draft-rule-note-" + index}
-                          value={form.rule.note}
-                          onChange={(event) => patchRule(key, { note: event.target.value })}
-                          placeholder="规则依据 / 峰时或非峰时说明"
-                          className="h-8 rounded-ctl text-[length:var(--text-control)]"
-                        />
-                      </FormField>
-                    </div>
-                  ) : null}
                 </TabsContent>
               );
             })}

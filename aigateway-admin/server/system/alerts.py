@@ -365,8 +365,66 @@ def _send_email(config: dict[str, Any], recipients: list[str], event: dict[str, 
             smtp.send_message(msg)
 
 
-def deliver_once(channel: dict[str, Any], event: dict[str, Any]) -> str | None:
-    """发一次；成功返回 None，失败返回错误码（不含任何敏感值）。"""
+def _system_mail_store(admin_db: str | None) -> Any | None:
+    db = admin_db
+    if not db:
+        try:
+            db = _main().ADMIN_DB
+        except Exception:  # noqa: BLE001
+            db = None
+    if not db:
+        return None
+    try:
+        from server.onboarding import mail
+
+        return mail.onboarding_store_for(None, str(db))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _system_mail_recipients(config: dict[str, Any], extra: list[str]) -> list[str]:
+    targets: list[str] = []
+    seen: set[str] = set()
+    for item in list(config.get("to") or []) + list(extra):
+        if not isinstance(item, str):
+            continue
+        candidate = item.strip().lower()
+        if not EMAIL_RE.match(candidate) or candidate in seen:
+            continue
+        seen.add(candidate)
+        targets.append(candidate)
+    return targets
+
+
+def _deliver_email_via_system_mail(
+    store: Any, config: dict[str, Any], extra_recipients: list[str], event: dict[str, Any],
+) -> str | None:
+    from server.onboarding import mail
+
+    targets = _system_mail_recipients(config, extra_recipients)
+    if not targets:
+        return "no_recipients"
+    title = str(event.get("title") or "告警")
+    detail = event.get("detail") if isinstance(event.get("detail"), dict) else {}
+    safe_detail = {key: value for key, value in detail.items() if key != "recipients"}
+    related_id = str(event.get("id")) if event.get("id") is not None else None
+    try:
+        for recipient in targets:
+            mail.enqueue_alert(store, recipient, title, safe_detail, related_id=related_id)
+    except mail.MailServiceError as exc:
+        return exc.code
+    except Exception:  # noqa: BLE001 - 失败只回稳定错误码
+        return "mail_enqueue_failed"
+    return None
+
+
+def deliver_once(
+    channel: dict[str, Any], event: dict[str, Any], *, admin_db: str | None = None,
+) -> str | None:
+    """发一次；成功返回 None，失败返回错误码（不含任何敏感值）。
+
+    系统邮件启用且可用时，邮件渠道走统一系统邮件入队；未启用/密钥不可用回退旧渠道。
+    """
     kind = channel["kind"]
     config = channel.get("config") or {}
     extra_recipients = []
@@ -376,6 +434,12 @@ def deliver_once(channel: dict[str, Any], event: dict[str, Any]) -> str | None:
         extra_recipients = [item for item in raw_recipients if isinstance(item, str) and EMAIL_RE.match(item)]
     try:
         if kind == "email":
+            store = _system_mail_store(admin_db)
+            if store is not None:
+                from server.onboarding import mail
+
+                if mail.system_mail_ready(store):
+                    return _deliver_email_via_system_mail(store, config, extra_recipients, event)
             _send_email(config, extra_recipients, event)
         else:
             ref = str(config.get("url_ref") or "")
@@ -398,7 +462,7 @@ def _dispatch_event(admin_db: str, event_id: int, rule: dict[str, Any], channels
             error: str | None = None
             while attempts < 3:
                 attempts += 1
-                error = deliver_once(channel, event)
+                error = deliver_once(channel, event, admin_db=admin_db)
                 if error is None:
                     break
             target = ""

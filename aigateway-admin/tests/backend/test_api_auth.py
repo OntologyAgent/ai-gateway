@@ -128,6 +128,8 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(detail.status_code, 200, detail.text)
         self.assertEqual(detail.json()["account"]["login_name"], "linkuser")
         self.assertEqual(detail.json()["account"]["role"], "internal_readonly")
+        self.assertIn("email", detail.json()["account"])
+        self.assertIn("email_verified_at", detail.json()["account"])
         self.assertEqual(detail.json()["sessions"], [])
 
         self.store.accept_invite(created.json()["invite"]["token"], PASSWORD)
@@ -162,10 +164,15 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
         account = created.json()["account"]
         token = created.json()["invite"]["token"]
         self.assertEqual(account["role"], "ops")
+        self.assertIn("email", account)
+        self.assertIsNone(created.json()["delivery"])
 
         info = await self.client.post("/api/auth/invite/info", json={"token": token})
         self.assertEqual(info.status_code, 200, info.text)
         self.assertTrue(info.json()["valid"])
+        self.assertEqual(info.json()["target_type"], "account")
+        self.assertEqual(info.json()["login_name"], "ops.user")
+        self.assertTrue(info.json()["requires_password"])
         weak = await self.client.post("/api/auth/invite/accept", json={"token": token, "password": "short"})
         self.assertEqual(weak.status_code, 400)
         accepted = await self.client.post("/api/auth/invite/accept", json={"token": token, "password": PASSWORD})
@@ -205,6 +212,7 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
         reinvite = await self.client.post(f"/api/auth/accounts/{account['id']}/invite")
         self.assertEqual(reinvite.status_code, 200, reinvite.text)
         self.assertTrue(reinvite.json()["invite"]["token"])
+        self.assertIsNone(reinvite.json()["delivery"])
         enabled_again = await self.client.post(f"/api/auth/accounts/{account['id']}/enable")
         self.assertEqual(enabled_again.status_code, 200, enabled_again.text)
         self.assertEqual(enabled_again.json()["account"]["status"], "invited")

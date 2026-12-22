@@ -87,6 +87,8 @@ from server.system.routes import (
     system_usage_timezone,
 )
 from server.auth import routes as auth_routes
+from server.onboarding import mail as onboarding_mail
+from server.onboarding import routes as onboarding_routes
 from server.auth.context import (
     _LOGIN_LIMITER,
     _REAUTH_LIMITER,
@@ -325,6 +327,8 @@ _MUST_CHANGE_ALLOWED = {
 }
 _MUST_CHANGE_PUBLIC_PREFIXES = (
     "/api/auth/login",
+    "/api/auth/register/",
+    "/api/auth/register",
     "/api/auth/invite/",
     "/api/auth/invite/accept",
     "/api/health",
@@ -378,7 +382,7 @@ async def enforce_password_change(request: Request, call_next):
             if kind == "action" and action:
                 role = _role_of(ctx.get("account_id"))
                 bound = False
-                if role in ("org_admin", "org_member"):
+                if role in ("org_admin", "org_member", "internal_member"):
                     from server import main as main_module
                     from server.auth import bindings as bindings
 
@@ -404,6 +408,7 @@ def _unauthorized() -> JSONResponse:
 
 # ── 认证 / 账号 / 会话 / 邀请 / 改密 / 权限事件路由（APIRouter：注册顺序与原路由块一致）──
 app.include_router(auth_routes.router)
+app.include_router(onboarding_routes.router)
 app.include_router(gateway_routes_module.router)
 
 # ── 网关代理（全部需要会话）──────────────────────────
@@ -702,6 +707,36 @@ async def _on_startup_tracking_scheduler() -> None:
 @app.on_event("shutdown")
 async def _on_shutdown_tracking_scheduler() -> None:
     await stop_tracking_scheduler()
+
+
+def _mail_worker_disabled() -> bool:
+    """测试/禁用环境变量：ADMIN_MAIL_WORKER_DISABLED=1 时不启动后台投递线程。"""
+    raw = os.environ.get("ADMIN_MAIL_WORKER_DISABLED", "")
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _mail_worker_store():
+    """每次轮询按当前配置解析入驻仓储，保持测试对 ADMIN_DB/_get_auth_store 的 patch 生效。"""
+    raw = _get_auth_store()
+    return onboarding_mail.onboarding_store_for(raw, ADMIN_DB)
+
+
+@app.on_event("startup")
+async def _on_startup_mail_worker() -> None:
+    if _mail_worker_disabled():
+        return
+    try:
+        onboarding_mail.start_worker(store_provider=_mail_worker_store)
+    except Exception as exc:  # noqa: BLE001 - worker 启动失败不阻塞只读接口
+        logger.warning("mail worker start failed: %s", type(exc).__name__)
+
+
+@app.on_event("shutdown")
+async def _on_shutdown_mail_worker() -> None:
+    try:
+        onboarding_mail.stop_worker()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("mail worker stop failed: %s", type(exc).__name__)
 
 
 # ── 对话通道（M12.1）──────────────────────────────────

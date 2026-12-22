@@ -100,7 +100,7 @@ def _permissions_for_account(account_id: str | None) -> dict:
     try:
         role = _role_of(account_id)
         bound = False
-        if role in ("org_admin", "org_member"):
+        if role in ("org_admin", "org_member", "internal_member"):
             from server.auth import bindings as bindings
 
             bound = bindings.bound_ok(main, account_id)
@@ -166,7 +166,7 @@ def _account_public(ctx: dict) -> dict:
     account_id = ctx.get("account_id")
     role = main._role_of(account_id)
     binding = None
-    if role in ("org_admin", "org_member"):
+    if role in ("org_admin", "org_member", "internal_member"):
         from server.auth import bindings as bindings
 
         binding = bindings.effective_binding(main, account_id)
@@ -178,6 +178,8 @@ def _account_public(ctx: dict) -> dict:
         "role": role,
         "binding": binding,
         "must_change_password": bool(ctx.get("must_change_password")),
+        "email": ctx.get("email"),
+        "email_verified_at": ctx.get("email_verified_at"),
     }
 
 

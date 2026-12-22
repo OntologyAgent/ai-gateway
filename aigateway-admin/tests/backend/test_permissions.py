@@ -17,10 +17,10 @@ from server.chat import write as chat_write
 
 class MatrixTests(unittest.TestCase):
     def test_matrix_shape_and_action_coverage(self):
-        """矩阵结构不变量：29 个动作 × 7 个角色，动作集合与 ORDER 一致、每格都是已登记规则。"""
-        self.assertEqual(len(perm.ACTIONS), 29)
-        self.assertEqual(len(perm.ROLES), 7)
-        self.assertEqual(list(perm.ACTIONS), [row[0] for row in perm.ACTION_ROWS[:29]])
+        """矩阵结构不变量：33 个动作 × 8 个角色，动作集合与 ORDER 一致、每格都是已登记规则。"""
+        self.assertEqual(len(perm.ACTIONS), 33)
+        self.assertEqual(len(perm.ROLES), 8)
+        self.assertEqual(list(perm.ACTIONS), [row[0] for row in perm.ACTION_ROWS[:33]])
         self.assertEqual(list(perm.MATRIX_ZH), list(perm.ACTIONS))
         allowed_rules = {"允许", "禁止", "永不授予", "仅绑定范围", "本组织相关", "配置类", "价格与配额类", "按令牌授权"}
         for action in perm.ACTIONS:
@@ -87,6 +87,44 @@ class MatrixTests(unittest.TestCase):
             self.assertTrue(perm.evaluate("org_admin", action, bound=True).allowed, action)
             self.assertTrue(perm.evaluate("org_member", action, bound=True).allowed, action)
             self.assertFalse(perm.evaluate("org_member", action, bound=False).allowed, action)
+        # 新增最小权限角色：只有读取与 team.invite 的绑定范围权限，没有任何全租户动作
+        self.assertIn("internal_member", perm.ROLES)
+        self.assertEqual(perm.allowed_actions("internal_member"), [])
+        member_bound = {
+            action for action in perm.ACTIONS
+            if perm.evaluate("internal_member", action, bound=True).allowed
+        }
+        self.assertEqual(member_bound, {
+            "identity.read", "catalog.read", "key.read", "usage.summary.read",
+            "user.read", "team.read", "project.read", "team.invite",
+        })
+        for action in perm.ACTIONS:
+            if action not in member_bound:
+                self.assertFalse(perm.evaluate("internal_member", action, bound=True).allowed, action)
+
+    def test_new_onboarding_action_rules(self):
+        """入驻/邀请动作逐角色规则与 contracts/http.md 第 8 节一致。"""
+        expected = {
+            "onboarding.write": {"platform_admin"},
+            "sso.write": {"platform_admin"},
+            "org.invite": {"platform_admin", "org_admin"},
+            "team.invite": {"platform_admin", "org_admin", "org_member", "internal_member"},
+        }
+        for action, bound_roles in expected.items():
+            self.assertIn(action, perm.ACTIONS)
+            for role in perm.ROLES:
+                if role == "platform_admin":
+                    self.assertTrue(perm.evaluate(role, action, bound=True).allowed, (role, action))
+                    self.assertTrue(perm.evaluate(role, action, bound=False).allowed, (role, action))
+                elif role in bound_roles:
+                    self.assertFalse(perm.evaluate(role, action, bound=False).allowed, (role, action))
+                    self.assertEqual(perm.evaluate(role, action, bound=False).reason, "no_binding")
+                    self.assertTrue(perm.evaluate(role, action, bound=True).allowed, (role, action))
+                else:
+                    self.assertFalse(perm.evaluate(role, action, bound=True).allowed, (role, action))
+                    self.assertFalse(perm.evaluate(role, action, bound=False).allowed, (role, action))
+        for action in expected:
+            self.assertEqual(perm.MATRIX_ZH[action]["machine"], "永不授予", action)
 
 
 class MappingTests(unittest.TestCase):
@@ -222,6 +260,50 @@ class RouteCoverageTests(unittest.TestCase):
         self.assertEqual(perm.tool_action("list_prices"), "config.read")
         self.assertEqual(perm.tool_action("propose_price_publish"), "price.write")
         self.assertEqual(perm.classify_route("GET", "/api/unknown"), None)
+        # 新增公开注册路由
+        for method, path in (
+            ("GET", "/api/auth/register/info"),
+            ("POST", "/api/auth/register"),
+            ("POST", "/api/auth/register/verify/info"),
+            ("POST", "/api/auth/register/verify/accept"),
+        ):
+            self.assertEqual(perm.classify_route(method, path), ("public", None), path)
+        # 既有邀请公开路由保持不变
+        self.assertEqual(perm.classify_route("POST", "/api/auth/invite/info"), ("public", None))
+        self.assertEqual(perm.classify_route("POST", "/api/auth/invite/accept"), ("public", None))
+        # 入驻配置与邀请/账号邮箱路由
+        self.assertEqual(perm.classify_route("GET", "/api/onboarding/mail"), ("action", "onboarding.write"))
+        self.assertEqual(perm.classify_route("PUT", "/api/onboarding/mail"), ("action", "onboarding.write"))
+        self.assertEqual(perm.classify_route("POST", "/api/onboarding/mail/test"), ("action", "onboarding.write"))
+        self.assertEqual(perm.classify_route("GET", "/api/onboarding/mail/templates"), ("action", "onboarding.write"))
+        self.assertEqual(perm.classify_route("PUT", "/api/onboarding/mail/templates/account_invite"), ("action", "onboarding.write"))
+        self.assertEqual(perm.classify_route("POST", "/api/onboarding/mail/templates/account_invite/preview"), ("action", "onboarding.write"))
+        self.assertEqual(perm.classify_route("POST", "/api/onboarding/mail/templates/account_invite/reset"), ("action", "onboarding.write"))
+        self.assertEqual(perm.classify_route("POST", "/api/onboarding/mail/templates/account_invite/test"), ("action", "onboarding.write"))
+        self.assertEqual(perm.classify_route("GET", "/api/onboarding/policy"), ("action", "onboarding.write"))
+        self.assertEqual(perm.classify_route("PUT", "/api/onboarding/policy"), ("action", "onboarding.write"))
+        self.assertEqual(perm.classify_route("GET", "/api/onboarding/deliveries"), ("action", "onboarding.write"))
+        self.assertEqual(perm.classify_route("POST", "/api/onboarding/deliveries/d1/retry"), ("action", "onboarding.write"))
+        self.assertEqual(perm.classify_route("POST", "/api/onboarding/jobs/j1/retry"), ("action", "onboarding.write"))
+        self.assertEqual(perm.classify_route("GET", "/api/organizations/org-1/invitations"), ("action", "org.invite"))
+        self.assertEqual(perm.classify_route("POST", "/api/organizations/org-1/invitations"), ("action", "org.invite"))
+        self.assertEqual(perm.classify_route("POST", "/api/organizations/org-1/invitations/inv-1/resend"), ("action", "org.invite"))
+        self.assertEqual(perm.classify_route("POST", "/api/organizations/org-1/invitations/inv-1/revoke"), ("action", "org.invite"))
+        self.assertEqual(perm.classify_route("GET", "/api/teams/tm-1/invitations"), ("action", "team.invite"))
+        self.assertEqual(perm.classify_route("POST", "/api/teams/tm-1/invitations"), ("action", "team.invite"))
+        self.assertEqual(perm.classify_route("POST", "/api/teams/tm-1/invitations/inv-1/resend"), ("action", "team.invite"))
+        self.assertEqual(perm.classify_route("POST", "/api/teams/tm-1/invitations/inv-1/revoke"), ("action", "team.invite"))
+        self.assertEqual(perm.classify_route("PUT", "/api/auth/accounts/a1/email"), ("action", "account.write"))
+        self.assertEqual(perm.classify_route("GET", "/api/auth/accounts/a1/invitations"), ("action", "account.read"))
+        self.assertEqual(perm.classify_route("POST", "/api/auth/accounts/a1/invitations/i1/revoke"), ("action", "account.write"))
+        self.assertEqual(perm.classify_route("POST", "/api/auth/accounts/a1/invite"), ("action", "account.write"))
+        self.assertEqual(perm.classify_route("GET", "/api/organizations"), ("action", "identity.read"))
+        # 未登记或过宽模式不匹配
+        self.assertEqual(perm.classify_route("GET", "/api/onboarding/unknown"), None)
+        self.assertEqual(perm.classify_route("DELETE", "/api/onboarding/mail"), None)
+        self.assertEqual(perm.classify_route("GET", "/api/onboarding/mail/templates/account_invite"), None)
+        self.assertEqual(perm.classify_route("POST", "/api/onboarding/mail/"), None)
+        self.assertEqual(perm.classify_route("GET", "/api/organizations/org-1/invitations/inv-1"), None)
 
 
 class SchemaMigrationTests(unittest.TestCase):
@@ -252,7 +334,7 @@ class SchemaMigrationTests(unittest.TestCase):
         boot, alice, ext = self._make_v2_accounts()
         AuthStore(self.db).initialize()
         conn = sqlite3.connect(self.db)
-        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 10)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 11)
         roles = dict(conn.execute("SELECT account_id, role FROM admin_account_roles").fetchall())
         conn.close()
         self.assertEqual(roles.get(boot), "platform_admin")

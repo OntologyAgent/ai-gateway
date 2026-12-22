@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const PYTHON = process.env.PYTHON || path.join(ROOT, ".venv/bin/python");
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "agw-authn-"));
 const ADMIN_DB = path.join(TMP, "admin.db");
 const BAD_DB = path.join(TMP, "bad-admin-db"); // 目录，不能作为 SQLite 打开
@@ -30,7 +31,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const logFd = fs.openSync(LOG_FILE, "a");
 
 function startServer(port, extraEnv) {
-  const child = spawn(path.join(ROOT, ".venv/bin/python"), ["-m", "uvicorn", "server.main:app", "--port", String(port)], {
+  const child = spawn(PYTHON, ["-m", "uvicorn", "server.main:app", "--port", String(port)], {
     cwd: ROOT,
     stdio: ["ignore", logFd, logFd],
     env: {
@@ -68,7 +69,7 @@ function assert(cond, msg) {
 
 function bootstrap(args, input) {
   const res = spawnSync(
-    path.join(ROOT, ".venv/bin/python"),
+    PYTHON,
     ["-m", "server.bootstrap_admin", ...args],
     { cwd: ROOT, encoding: "utf8", input }
   );

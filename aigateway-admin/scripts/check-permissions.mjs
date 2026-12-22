@@ -1,5 +1,5 @@
 // 管理面权限管理端到端回归（V1.0）：真实 uvicorn 进程 + 临时 ADMIN_DB / 登记库 + 真实 HTTP + Playwright。
-// 覆盖角色创建与默认值、权限矩阵接口、各角色代表接口与写操作守卫、未登记路由默认拒绝、
+// 覆盖角色创建与默认值、权限矩阵 8 角色 × 33 动作接口、各角色代表接口与写操作守卫、未登记路由默认拒绝、
 // 对话工具按动作裁剪、改角色撤销会话与审计、最后平台超管保护、审计类别过滤、界面裁剪与权限对照页。
 // 不打印任何口令、会话 Cookie 或邀请令牌明文。用法：npm run build && node scripts/check-permissions.mjs
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -11,8 +11,10 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const PYTHON = process.env.PYTHON || path.join(ROOT, ".venv/bin/python");
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "agw-perms-"));
 const ADMIN_DB = path.join(TMP, "admin.db");
+const KEY_DB = path.join(TMP, "keys.db");
 const REGISTRY_DB = path.join(TMP, "reg.db");
 const LOG_FILE = path.join(TMP, "admin.log");
 const PORT = 9300 + Math.floor(Math.random() * 400);
@@ -31,7 +33,8 @@ const P_VIEWER = "viewer permissions password 3";
 const P_EXT = "external permissions password 4";
 const P_PROMOTE = "promote permissions password 5";
 const P_SECOND = "second permissions password 6";
-secrets.push(P_ROOT, P_OPS, P_COST, P_VIEWER, P_EXT, P_PROMOTE, P_SECOND);
+const P_MEMBER = "member permissions password 7";
+secrets.push(P_ROOT, P_OPS, P_COST, P_VIEWER, P_EXT, P_PROMOTE, P_SECOND, P_MEMBER);
 
 function setupRegistry() {
   const sql = [
@@ -48,8 +51,75 @@ function setupRegistry() {
   execFileSync("sqlite3", [REGISTRY_DB, sql]);
 }
 
+function setupKeysDb() {
+  const sql = `
+CREATE TABLE organizations (
+    id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT, enabled INTEGER NOT NULL, name TEXT,
+    cost_center TEXT, contact_name TEXT, contact_email TEXT
+);
+CREATE TABLE users (
+    id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT, login_name TEXT,
+    display_name TEXT, name TEXT, enabled INTEGER NOT NULL, status TEXT,
+    created_at TEXT, updated_at TEXT
+);
+CREATE TABLE organization_memberships (
+    user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL,
+    enabled INTEGER NOT NULL, updated_at TEXT, PRIMARY KEY (user_id, organization_id)
+);
+CREATE TABLE teams (
+    id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT,
+    team_alias TEXT, description TEXT, enabled INTEGER NOT NULL, models TEXT
+);
+CREATE TABLE team_memberships (
+    team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, enabled INTEGER NOT NULL,
+    PRIMARY KEY (team_id, user_id)
+);
+CREATE TABLE projects (
+    id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT,
+    name TEXT, description TEXT, enabled INTEGER NOT NULL, models TEXT
+);
+CREATE TABLE agents (
+    id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL,
+    kill_switch INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE virtual_keys (
+    id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE,
+    enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT,
+    default_tool_id TEXT, expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT,
+    allowed_models TEXT, blocked INTEGER NOT NULL DEFAULT 0, user_id TEXT,
+    organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT,
+    is_service_account INTEGER NOT NULL DEFAULT 0, metadata TEXT
+);
+INSERT INTO organizations VALUES ('org-a','t1','internal',1,'示例组织',NULL,NULL,NULL);
+INSERT INTO organizations VALUES ('org-b','t1','external',1,'外部组织',NULL,NULL,NULL);
+INSERT INTO teams (id, tenant_id, organization_id, name, team_alias, description, enabled, models)
+    VALUES ('tm-a','t1','org-a','团队 A',NULL,NULL,1,NULL);
+INSERT INTO teams (id, tenant_id, organization_id, name, team_alias, description, enabled, models)
+    VALUES ('tm-b','t1','org-b','团队 B',NULL,NULL,1,NULL);
+INSERT INTO projects (id, tenant_id, team_id, project_alias, name, description, enabled, models)
+    VALUES ('p-a','t1','tm-a',NULL,'项目 A',NULL,1,NULL);
+`;
+  execFileSync("sqlite3", [KEY_DB, sql]);
+}
+
+function sqlQuote(value) {
+  return "'" + String(value).replace(/'/g, "''") + "'";
+}
+
+function seedMemberBindings(accountId, loginName) {
+  const now = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+  const sql = [
+    `INSERT OR REPLACE INTO users (id, tenant_id, kind, login_name, display_name, name, enabled, status, created_at, updated_at) VALUES (${sqlQuote(accountId)},'t1','internal',${sqlQuote(loginName)},${sqlQuote(loginName)},${sqlQuote(loginName)},1,'active',${sqlQuote(now)},${sqlQuote(now)});`,
+    `DELETE FROM organization_memberships WHERE user_id=${sqlQuote(accountId)};`,
+    `INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled, updated_at) VALUES (${sqlQuote(accountId)},'org-a','org_member',1,${sqlQuote(now)});`,
+    `DELETE FROM team_memberships WHERE user_id=${sqlQuote(accountId)};`,
+    `INSERT INTO team_memberships (team_id, user_id, role, enabled) VALUES ('tm-a',${sqlQuote(accountId)},'admin',1);`,
+  ].join("\n");
+  execFileSync("sqlite3", [KEY_DB, sql]);
+}
+
 function startServer(port, extraEnv) {
-  const child = spawn(path.join(ROOT, ".venv/bin/python"), ["-m", "uvicorn", "server.main:app", "--port", String(port)], {
+  const child = spawn(PYTHON, ["-m", "uvicorn", "server.main:app", "--port", String(port)], {
     cwd: ROOT,
     stdio: ["ignore", logFd, logFd],
     env: {
@@ -62,7 +132,7 @@ function startServer(port, extraEnv) {
       GATEWAY_BASE_URL: "http://127.0.0.1:9",
       GATEWAY_BIN: "",
       GATEWAY_REGISTRY_SQLITE_PATH: REGISTRY_DB,
-      GATEWAY_KEYS_SQLITE_PATH: "",
+      GATEWAY_KEYS_SQLITE_PATH: KEY_DB,
       GATEWAY_USAGE_SQLITE_PATH: "",
       ...extraEnv,
     },
@@ -91,7 +161,7 @@ function assert(cond, msg) {
 
 function bootstrap(args, input) {
   const res = spawnSync(
-    path.join(ROOT, ".venv/bin/python"),
+    PYTHON,
     ["-m", "server.bootstrap_admin", ...args],
     { cwd: ROOT, encoding: "utf8", input }
   );
@@ -153,17 +223,19 @@ async function activate(token, password) {
 async function uiLogin(browser, username, password) {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
-  await page.goto(BASE + "/", { waitUntil: "networkidle" });
+  await page.goto(BASE + "/", { waitUntil: "domcontentloaded" });
+  await page.locator("#username").waitFor({ timeout: 15000 });
   await page.locator("#username").fill(username);
   await page.locator("#password").fill(password);
   await page.getByRole("button", { name: "登录", exact: true }).click();
-  await page.waitForTimeout(1300);
+  await page.locator("#username").waitFor({ state: "detached", timeout: 15000 });
   return { ctx, page };
 }
 
 let browser;
 try {
   setupRegistry();
+  setupKeysDb();
   startServer(PORT);
   const health = await waitHealth(PORT);
   assert(health.admin_db_ready === true, "管理库就绪");
@@ -177,6 +249,7 @@ try {
   assert(rootLogin.json.account.role === "platform_admin", "登录响应 account.role 为 platform_admin");
   assert(rootLogin.json.permissions && rootLogin.json.permissions.role === "platform_admin", "登录响应带权限");
   assert(rootLogin.json.permissions.actions.includes("account.write") && rootLogin.json.permissions.actions.includes("ops.run"), "平台超管动作齐全");
+  assert(["onboarding.write", "org.invite", "team.invite", "sso.write"].every((a) => rootLogin.json.permissions.actions.includes(a)), "平台超管具备入驻与邀请动作");
   let r = await admin.req("GET", "/api/auth/session");
   assert(r.status === 200 && r.json.account.role === "platform_admin" && Array.isArray(r.json.permissions.actions), "会话带角色与权限");
 
@@ -185,6 +258,7 @@ try {
   const viewerRec = await createAccount(admin, "perm-viewer", "internal");
   const extRec = await createAccount(admin, "perm-ext", "external", "ops");
   const promoteRec = await createAccount(admin, "perm-promote", "internal", "internal_readonly");
+  const memberRec = await createAccount(admin, "perm-member", "internal", "internal_readonly");
   assert(viewerRec.account.role === "internal_readonly", "内部账号不传角色默认 internal_readonly");
   assert(extRec.account.role === null, "外部账号忽略角色，创建返回 null");
 
@@ -193,6 +267,9 @@ try {
   await activate(viewerRec.token, P_VIEWER);
   await activate(extRec.token, P_EXT);
   await activate(promoteRec.token, P_PROMOTE);
+  await activate(memberRec.token, P_MEMBER);
+  execFileSync("sqlite3", [ADMIN_DB, "UPDATE admin_account_roles SET role='internal_member' WHERE account_id=" + sqlQuote(memberRec.account.id) + ";"]);
+  seedMemberBindings(memberRec.account.id, "perm-member");
 
   r = await admin.req("GET", "/api/auth/accounts");
   assert(r.status === 200, "账号列表");
@@ -200,6 +277,7 @@ try {
   assert(byName["root"].role === "platform_admin", "root 角色 platform_admin");
   assert(byName["perm-ops"].role === "ops" && byName["perm-cost"].role === "cost_admin", "内部角色落库");
   assert(byName["perm-viewer"].role === "internal_readonly", "默认角色落库");
+  assert(byName["perm-member"].role === "internal_member", "internal_member 角色落库");
   assert(byName["perm-ext"].role === null, "外部账号无角色");
   assert(!r.text.includes("password_hash"), "账号列表不含哈希");
 
@@ -208,11 +286,13 @@ try {
   const viewer = new Client();
   const ext = new Client();
   const promote = new Client();
+  const member = new Client();
   const opsLogin = await login(ops, "perm-ops", P_OPS);
   const costLogin = await login(cost, "perm-cost", P_COST);
   const viewerLogin = await login(viewer, "perm-viewer", P_VIEWER);
   const extLogin = await login(ext, "perm-ext", P_EXT);
   await login(promote, "perm-promote", P_PROMOTE);
+  const memberLogin = await login(member, "perm-member", P_MEMBER);
   const detailApi = await admin.req("GET", "/api/auth/accounts/" + encodeURIComponent(viewerRec.account.id));
   assert(detailApi.status === 200 && detailApi.json.account.login_name === "perm-viewer" && Array.isArray(detailApi.json.sessions), "账号详情接口包含账号与登录会话");
   const detailOps = await ops.req("GET", "/api/auth/accounts/" + encodeURIComponent(viewerRec.account.id));
@@ -223,21 +303,35 @@ try {
   const opsActions = opsLogin.json.permissions.actions;
   assert(opsActions.includes("config.write") && opsActions.includes("reload.run") && opsActions.includes("probe.run") && opsActions.includes("chat.use") && opsActions.includes("usage.events.read"), "ops 动作集");
   assert(!opsActions.includes("identity.write") && !opsActions.includes("key.write") && !opsActions.includes("account.read") && !opsActions.includes("price.write") && !opsActions.includes("ops.run"), "ops 无组织/密钥/账号/价格/运维动作");
+  assert(!opsActions.includes("onboarding.write") && !opsActions.includes("org.invite") && !opsActions.includes("team.invite") && !opsActions.includes("sso.write"), "ops 无入驻与邀请动作");
   const costActions = costLogin.json.permissions.actions;
   assert(costActions.includes("price.write") && costActions.includes("quota.write") && costActions.includes("usage.summary.read") && costActions.includes("chat.use") && costActions.includes("audit.read"), "成本管理员动作集");
   assert(!costActions.includes("usage.events.read") && !costActions.includes("config.write") && !costActions.includes("account.read") && !costActions.includes("probe.run"), "成本管理员无明细/配置/账号/探测动作");
+  assert(!costActions.includes("onboarding.write") && !costActions.includes("org.invite") && !costActions.includes("team.invite") && !costActions.includes("sso.write"), "成本管理员无入驻与邀请动作");
   const viewerActions = viewerLogin.json.permissions.actions;
   assert(viewerActions.includes("config.read") && viewerActions.includes("key.read") && viewerActions.includes("usage.events.read") && viewerActions.includes("audit.read") && viewerActions.includes("chat.use"), "内部只读动作集");
   assert(!viewerActions.includes("config.write") && !viewerActions.includes("probe.run") && !viewerActions.includes("account.read") && !viewerActions.includes("reload.run"), "内部只读无写/探测/账号/重载动作");
+  assert(!viewerActions.includes("onboarding.write") && !viewerActions.includes("org.invite") && !viewerActions.includes("team.invite") && !viewerActions.includes("sso.write"), "内部只读无入驻与邀请动作");
   assert(extLogin.json.account.role === null && extLogin.json.permissions.role === null && extLogin.json.permissions.actions.length === 0, "外部账号无角色无动作");
+
+  // internal_member：只拥有绑定范围读取动作与 team.invite，缺绑定关系时失败关闭
+  assert(memberLogin.json.account.role === "internal_member" && memberLogin.json.permissions.role === "internal_member", "internal_member 登录角色");
+  assert(memberLogin.json.permissions.scope === "org" && memberLogin.json.permissions.role_label === "内部成员", "internal_member 绑定范围与中文标签");
+  const memberActions = memberLogin.json.permissions.actions;
+  for (const action of ["identity.read", "catalog.read", "key.read", "usage.summary.read", "user.read", "team.read", "project.read", "team.invite"]) {
+    assert(memberActions.includes(action), "internal_member 应包含绑定范围动作：" + action);
+  }
+  for (const action of ["system.read", "config.read", "usage.events.read", "audit.read", "account.read", "config.write", "identity.write", "key.write", "reload.run", "probe.run", "price.write", "quota.write", "alert.write", "ops.run", "account.write", "machine_token.write", "chat.use", "user.write", "team.write", "project.write", "onboarding.write", "org.invite", "sso.write"]) {
+    assert(!memberActions.includes(action), "internal_member 不应包含动作：" + action);
+  }
 
   // ── 2. 权限矩阵接口 ───────────────────────────────────
   r = await admin.req("GET", "/api/auth/permissions");
-  assert(r.status === 200 && r.json.roles.length === 7 && r.json.actions.length >= 24, "权限矩阵 7 角色 × 至少 24 动作");
+  assert(r.status === 200 && r.json.roles.length === 8 && r.json.actions.length === 33, "权限矩阵 8 角色 × 33 动作");
   const roleMap = Object.fromEntries(r.json.roles.map((x) => [x.id, x]));
-  assert(roleMap.platform_admin.label === "平台超管" && roleMap.cost_admin.label === "成本管理员" && roleMap.machine.label === "机器账号", "角色中文名");
+  assert(roleMap.platform_admin.label === "平台超管" && roleMap.cost_admin.label === "成本管理员" && roleMap.machine.label === "机器账号" && roleMap.internal_member.label === "内部成员" && roleMap.org_admin.label === "组织管理员", "角色中文名");
   const acts = Object.fromEntries(r.json.actions.map((a) => [a.id, a]));
-  assert(r.json.actions.length === 29, "权限矩阵 29 动作（新增用户/团队/项目读写 6 项）");
+  assert(r.json.actions.length === 33, "权限矩阵 33 动作（新增入驻/组织邀请/团队邀请/SSO 4 项）");
   assert(acts["user.read"].rules.platform_admin === "允许" && acts["user.read"].rules.org_admin === "仅绑定范围", "矩阵 user.read 规则");
   assert(acts["team.write"].rules.org_member === "仅绑定范围" && acts["project.write"].rules.org_member === "仅绑定范围", "矩阵 team/project.write 规则");
   assert(acts["key.write"].rules.org_admin === "仅绑定范围" && acts["key.write"].rules.org_member === "仅绑定范围", "矩阵 key.write 组织范围委托");
@@ -248,7 +342,11 @@ try {
   assert(acts["account.read"].rules.internal_readonly === "禁止", "矩阵 account.read/内部只读");
   assert(acts["quota.request"].rules.org_admin === "仅绑定范围", "矩阵 quota.request/组织管理员");
   assert(acts["machine_token.write"].rules.machine === "永不授予", "矩阵 machine_token.write/机器账号");
-  for (const c of [ops, cost, viewer, ext]) {
+  assert(acts["onboarding.write"].rules.platform_admin === "允许" && acts["onboarding.write"].rules.org_admin === "禁止" && acts["onboarding.write"].rules.machine === "永不授予", "矩阵 onboarding.write 规则");
+  assert(acts["org.invite"].rules.org_admin === "仅绑定范围" && acts["org.invite"].rules.org_member === "禁止" && acts["org.invite"].rules.machine === "永不授予", "矩阵 org.invite 规则");
+  assert(acts["team.invite"].rules.internal_member === "仅绑定范围" && acts["team.invite"].rules.org_member === "仅绑定范围" && acts["team.invite"].rules.platform_admin === "允许", "矩阵 team.invite 规则");
+  assert(acts["sso.write"].rules.platform_admin === "允许" && acts["sso.write"].rules.org_admin === "禁止" && acts["sso.write"].rules.machine === "永不授予", "矩阵 sso.write 规则");
+  for (const c of [ops, cost, viewer, ext, member]) {
     r = await c.req("GET", "/api/auth/permissions");
     assert(r.status === 403 && r.json.error === "forbidden" && r.json.action === "account.read", "无 account.read 不能看权限矩阵");
   }
@@ -527,6 +625,57 @@ try {
   r = await ext.req("POST", "/api/chat", { message: "hi" });
   assert(r.status === 403 && r.json.action === "chat.use", "外部账号不能发对话消息");
 
+  // ── 3.1 internal_member 绑定范围与新动作路由守卫 ──────
+  r = await member.req("GET", "/api/teams/tm-a/invitations");
+  assert(r.status === 200 && Array.isArray(r.json.invitations), "internal_member 可读绑定团队邀请");
+  r = await member.req("POST", "/api/teams/tm-a/invitations", { email: "not-an-email", role: "user" });
+  assert(r.status === 400 || r.status === 422, "internal_member 在绑定团队通过 team.invite 权限与范围门（参数校验拒绝）status=" + r.status);
+  r = await member.req("GET", "/api/teams/tm-b/invitations");
+  assert(r.status === 403 && r.json.error === "out_of_scope", "internal_member 跨团队读邀请被拒");
+  r = await member.req("POST", "/api/teams/tm-b/invitations", { email: "x@example.com", role: "user" });
+  assert(r.status === 403 && r.json.error === "out_of_scope", "internal_member 跨团队创建邀请被拒");
+  r = await member.req("GET", "/api/organizations/org-a/invitations");
+  assert(r.status === 403 && r.json.action === "org.invite", "internal_member 无组织邀请权限");
+  r = await member.req("POST", "/api/organizations/org-a/invitations", { email: "x@example.com", role: "org_member" });
+  assert(r.status === 403 && r.json.action === "org.invite", "internal_member 不能创建组织邀请");
+  r = await member.req("GET", "/api/onboarding/mail");
+  assert(r.status === 403 && r.json.action === "onboarding.write", "internal_member 无入驻邮件配置权限");
+  r = await member.req("PUT", "/api/onboarding/policy", { self_registration_enabled: true });
+  assert(r.status === 403 && r.json.action === "onboarding.write", "internal_member 无入驻策略写权限");
+  r = await member.req("GET", "/api/onboarding/mail/templates");
+  assert(r.status === 403 && r.json.action === "onboarding.write", "internal_member 无模板读权限");
+  r = await member.req("POST", "/api/onboarding/mail/templates/account_invite/preview", { subject: "x", html_body: "x", text_body: "x" });
+  assert(r.status === 403 && r.json.action === "onboarding.write", "internal_member 无模板预览权限");
+  r = await member.req("GET", "/api/onboarding/deliveries");
+  assert(r.status === 403 && r.json.action === "onboarding.write", "internal_member 无投递记录权限");
+  r = await member.req("POST", "/api/onboarding/deliveries/d1/retry");
+  assert(r.status === 403 && r.json.action === "onboarding.write", "internal_member 无投递重试权限");
+  r = await member.req("POST", "/api/onboarding/jobs/j1/retry");
+  assert(r.status === 403 && r.json.action === "onboarding.write", "internal_member 无开通任务重试权限");
+  r = await member.req("GET", "/api/auth/accounts");
+  assert(r.status === 403 && r.json.action === "account.read", "internal_member 不能看账号列表");
+
+  for (const [client, label] of [[ops, "运维"], [cost, "成本管理员"], [viewer, "内部只读"], [ext, "外部账号"]]) {
+    r = await client.req("GET", "/api/onboarding/mail");
+    assert(r.status === 403 && r.json.action === "onboarding.write", label + "读入驻邮件配置被拒");
+    r = await client.req("PUT", "/api/onboarding/mail", { enabled: true });
+    assert(r.status === 403 && r.json.action === "onboarding.write", label + "写入驻邮件配置被拒");
+    r = await client.req("GET", "/api/onboarding/policy");
+    assert(r.status === 403 && r.json.action === "onboarding.write", label + "读入驻策略被拒");
+    r = await client.req("PUT", "/api/onboarding/policy", { self_registration_enabled: true });
+    assert(r.status === 403 && r.json.action === "onboarding.write", label + "写入驻策略被拒");
+    r = await client.req("GET", "/api/onboarding/mail/templates");
+    assert(r.status === 403 && r.json.action === "onboarding.write", label + "读模板被拒");
+    r = await client.req("GET", "/api/organizations/org-a/invitations");
+    assert(r.status === 403 && r.json.action === "org.invite", label + "读组织邀请被拒");
+    r = await client.req("POST", "/api/organizations/org-a/invitations", { email: "x@example.com", role: "org_member" });
+    assert(r.status === 403 && r.json.action === "org.invite", label + "创建组织邀请被拒");
+    r = await client.req("GET", "/api/teams/tm-a/invitations");
+    assert(r.status === 403 && r.json.action === "team.invite", label + "读团队邀请被拒");
+    r = await client.req("POST", "/api/teams/tm-a/invitations", { email: "x@example.com", role: "user" });
+    assert(r.status === 403 && r.json.action === "team.invite", label + "创建团队邀请被拒");
+  }
+
   r = await admin.req("GET", "/api/tracking/providers");
   assert(r.status === 200 && r.json.providers.some((p) => p.provider_id === "deepseek" && p.tracking_enabled === true), "超管可读跟踪接入方（deepseek 默认进入任务）");
   r = await admin.req("PUT", "/api/tracking/providers/deepseek", { enabled: false });
@@ -698,10 +847,11 @@ try {
   await rootUI.page.goto(BASE + "/permissions", { waitUntil: "networkidle" });
   await rootUI.page.getByText("chat.use", { exact: true }).waitFor({ timeout: 15000 });
   const permText = await rootUI.page.evaluate(() => document.body.innerText);
-  assert(permText.includes("权限对照") && permText.includes("平台超管") && permText.includes("成本管理员") && permText.includes("按令牌授权") && permText.includes("永不授予"), "权限对照页内容");
+  assert(permText.includes("权限对照") && permText.includes("平台超管") && permText.includes("成本管理员") && permText.includes("内部成员") && permText.includes("组织管理员") && permText.includes("按令牌授权") && permText.includes("永不授予"), "权限对照页内容");
   const rowCount = await rootUI.page.locator("table tbody tr").count();
-  assert(rowCount === 29, "权限矩阵渲染 29 行，实际 " + rowCount);
-  assert(permText.includes("user.read") && permText.includes("team.write") && permText.includes("project.read"), "权限对照页包含新身份模型动作");
+  assert(rowCount === 33, "权限矩阵渲染 33 行，实际 " + rowCount);
+  assert(permText.includes("user.read") && permText.includes("team.write") && permText.includes("project.read"), "权限对照页包含身份模型动作");
+  assert(permText.includes("onboarding.write") && permText.includes("org.invite") && permText.includes("team.invite") && permText.includes("sso.write"), "权限对照页包含入驻与邀请动作");
   assert(!permText.includes("账号管理") && !permText.includes("账号绑定"), "旧账号与绑定导航已退场");
   await rootUI.page.goto(BASE + "/changes", { waitUntil: "networkidle" });
   await rootUI.page.getByRole("button", { name: "权限", exact: true }).waitFor({ timeout: 15000 });
@@ -756,32 +906,59 @@ try {
   await viewerUI.page.waitForTimeout(500);
   assert(!viewerUI.page.url().endsWith("/security"), "内部只读可看用量明细");
   assert((await viewerUI.page.locator('button[aria-label="收起右侧面板"], button[aria-label="展开右侧面板"]').count()) > 0, "内部只读有对话面板入口");
+  await viewerUI.page.goto(BASE + "/onboarding", { waitUntil: "networkidle" });
+  await viewerUI.page.locator("h1", { hasText: "安全设置" }).waitFor({ timeout: 15000 });
+  assert(viewerUI.page.url().endsWith("/security"), "内部只读打开入驻页被转到安全页");
+  await viewerUI.page.goto(BASE + "/organizations/org-a", { waitUntil: "networkidle" });
+  await viewerUI.page.getByRole("heading", { name: "示例组织", exact: true }).waitFor({ timeout: 15000 });
+  assert((await viewerUI.page.getByRole("button", { name: "邀请成员", exact: true }).count()) === 0, "内部只读看不到组织邀请按钮");
+  assert(!(await viewerUI.page.evaluate(() => document.body.innerText)).includes("邀请记录"), "内部只读看不到邀请记录");
   await viewerUI.ctx.close();
+
+  const memberUI = await uiLogin(browser, "perm-member", P_MEMBER);
+  await memberUI.page.locator("h1", { hasText: "安全设置" }).waitFor({ timeout: 15000 });
+  assert(memberUI.page.url().endsWith("/security"), "内部成员登录后落到安全页");
+  const memberText = await memberUI.page.evaluate(() => document.body.innerText);
+  assert(memberText.includes("组织管理") && memberText.includes("团队管理"), "内部成员看到绑定范围导航");
+  assert(!memberText.includes("账号入驻") && !memberText.includes("权限对照"), "内部成员看不到入驻与权限对照导航");
+  await memberUI.page.goto(BASE + "/onboarding", { waitUntil: "networkidle" });
+  await memberUI.page.locator("h1", { hasText: "安全设置" }).waitFor({ timeout: 15000 });
+  assert(memberUI.page.url().endsWith("/security"), "内部成员打开入驻页被转到安全页");
+  await memberUI.page.goto(BASE + "/teams/tm-a", { waitUntil: "networkidle" });
+  await memberUI.page.getByRole("heading", { name: "团队 A", exact: true }).waitFor({ timeout: 15000 });
+  assert((await memberUI.page.getByRole("button", { name: "邀请成员", exact: true }).count()) > 0, "内部成员在绑定团队看到邀请入口");
+  await memberUI.page.goto(BASE + "/permissions", { waitUntil: "networkidle" });
+  await memberUI.page.locator("h1", { hasText: "安全设置" }).waitFor({ timeout: 15000 });
+  assert(memberUI.page.url().endsWith("/security"), "内部成员打开权限对照被转到安全页");
+  await memberUI.ctx.close();
 
   const extUI = await uiLogin(browser, "perm-ext", P_EXT);
   await extUI.page.waitForTimeout(600);
   assert(extUI.page.url().endsWith("/security"), "外部账号登录后落到安全页");
   const extText = await extUI.page.evaluate(() => document.body.innerText);
   assert(extText.includes("当前账号暂无管理功能权限"), "外部账号看到无权限提示");
-  assert(!extText.includes("账号管理") && !extText.includes("账号绑定") && !extText.includes("接入方"), "外部账号看不到业务导航");
+  assert(!extText.includes("账号管理") && !extText.includes("账号绑定") && !extText.includes("接入方") && !extText.includes("账号入驻") && !extText.includes("权限对照"), "外部账号看不到业务导航");
   assert((await extUI.page.locator('button[aria-label="收起右侧面板"], button[aria-label="展开右侧面板"]').count()) === 0, "外部账号看不到对话面板入口");
   await extUI.ctx.close();
 
   // ── 9. 零泄露 ─────────────────────────────────────────
   await sleep(300);
   const dbBytes = fs.readFileSync(ADMIN_DB);
+  const keyBytes = fs.readFileSync(KEY_DB);
   const logText = fs.readFileSync(LOG_FILE, "utf8");
   for (const secret of secrets) {
     assert(!dbBytes.includes(Buffer.from(secret)), "数据库出现明文敏感值");
+    assert(!keyBytes.includes(Buffer.from(secret)), "身份库出现明文敏感值");
     assert(!logText.includes(secret), "服务日志出现明文敏感值");
   }
   for (const s of sessionSecrets) {
     assert(!dbBytes.includes(Buffer.from(s)), "数据库出现明文会话凭据");
+    assert(!keyBytes.includes(Buffer.from(s)), "身份库出现明文会话凭据");
     assert(!logText.includes(s), "日志出现明文会话凭据");
   }
   assert(dbBytes.includes(Buffer.from("$argon2id$")), "管理库应有 Argon2id 哈希");
 
-  console.log(JSON.stringify({ ok: true, checks: ["roles", "matrix_api", "api_guard", "change_ops", "route_default_deny", "chat_tools", "role_change", "last_admin", "audit_filter", "ui_trimming", "permission_page"], port: PORT }));
+  console.log(JSON.stringify({ ok: true, checks: ["roles", "matrix_api", "internal_member", "api_guard", "new_route_denials", "change_ops", "route_default_deny", "chat_tools", "role_change", "last_admin", "audit_filter", "ui_trimming", "permission_page"], port: PORT }));
 } finally {
   if (browser) {
     try { await browser.close(); } catch {}

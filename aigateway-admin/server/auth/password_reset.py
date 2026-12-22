@@ -54,6 +54,49 @@ def _email_channel(admin_db: str | None) -> dict[str, Any] | None:
         conn.close()
 
 
+def _system_mail_store(main: Any) -> Any | None:
+    try:
+        from server.onboarding import mail
+
+        raw = main._get_auth_store()
+        return mail.onboarding_store_for(raw, getattr(main, "ADMIN_DB", None))
+    except Exception:  # noqa: BLE001 - 系统邮件不可用不影响旧路径
+        return None
+
+
+def _system_recipient(account: dict[str, Any]) -> str | None:
+    email = account.get("email")
+    if isinstance(email, str) and email.strip():
+        return email.strip()
+    login = account.get("login_name")
+    if isinstance(login, str) and "@" in login:
+        return login.strip()
+    return None
+
+
+def _enqueue_password_reset(
+    mail_store: Any, account: dict[str, Any], token: str, related_id: str | None = None,
+) -> dict[str, Any] | None:
+    from server.onboarding import mail
+
+    if mail_store is None or not mail.system_mail_ready(mail_store):
+        return None
+    recipient = _system_recipient(account)
+    if not recipient:
+        return None
+    try:
+        return mail.enqueue_password_reset(
+            mail_store,
+            recipient,
+            token,
+            login_name=account.get("login_name"),
+            expires_minutes=RESET_TTL_SECONDS // 60,
+            related_id=related_id,
+        )
+    except Exception:  # noqa: BLE001 - 失败关闭并保留旧渠道/人工回退
+        return None
+
+
 def _deliver_link(main: Any, channel: dict[str, Any], login_name: str, link: str) -> str | None:
     event = {
         "title": "AI Gateway 密码重置链接",
@@ -110,6 +153,30 @@ async def forgot_password(request: Request) -> JSONResponse:
         )
     except Exception:
         pass
+    mail_store = _system_mail_store(main)
+    enqueue_account = dict(account)
+    try:
+        full_account = store.get_account(account["id"])
+        if isinstance(full_account.get("email"), str):
+            enqueue_account["email"] = full_account["email"]
+    except Exception:  # noqa: BLE001 - 读取失败退回 login_name 判断
+        pass
+    queued = _enqueue_password_reset(mail_store, enqueue_account, issued["token"])
+    if queued is not None:
+        try:
+            store.record_auth_event(
+                "password_reset_email_queued",
+                target_account_id=account["id"],
+                login_name=account.get("login_name"),
+                source_ip=client,
+                user_agent=ua,
+                method="forgot",
+                result="success",
+                detail={"delivery_id": queued["id"], "status": queued.get("status")},
+            )
+        except Exception:
+            pass
+        return JSONResponse({"ok": True, "message": GENERIC_MESSAGE})
     channel = _email_channel(main.ADMIN_DB)
     if channel is not None:
         error = await _to_thread_deliver(main, channel, account.get("login_name") or login, link)
@@ -240,6 +307,20 @@ async def admin_reset_link(account_id: str, request: Request) -> JSONResponse:
         )
     except Exception:
         pass
+    mail_store = _system_mail_store(main)
+    queued = _enqueue_password_reset(mail_store, account, issued["token"])
+    if queued is not None:
+        return JSONResponse(
+            {
+                "ok": True,
+                "link": link,
+                "expires_at": issued["expires_at"],
+                "expires_in": RESET_TTL_SECONDS,
+                "delivered": True,
+                "email_channel_configured": True,
+                "delivery": {"id": queued["id"], "status": queued.get("status")},
+            }
+        )
     channel = _email_channel(main.ADMIN_DB)
     delivered = False
     delivery_error = None

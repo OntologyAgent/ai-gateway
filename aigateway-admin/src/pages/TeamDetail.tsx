@@ -11,9 +11,18 @@ import { TeamFormSheet } from "@/components/app/TeamFormSheet";
 import { MembershipFormSheet } from "@/components/app/MembershipFormSheet";
 import { ProjectFormSheet } from "@/components/app/ProjectFormSheet";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import { InvitationDialog } from "@/components/app/InvitationDialog";
+import { InvitationList } from "@/components/app/InvitationList";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { fetchTeamDetail, membershipRoleText, type TeamDetailPayload } from "@/lib/identity";
 import { useCan } from "@/lib/permissions";
+import {
+  fetchTeamInvitations,
+  invitationErrorTextFrom,
+  resendTeamInvitation,
+  revokeTeamInvitation,
+  type InvitationRow,
+} from "@/lib/invitations";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; deleting?: boolean };
 
@@ -23,6 +32,7 @@ export function TeamDetail() {
   const can = useCan();
   const canWriteTeam = can("team.write");
   const canWriteProject = can("project.write");
+  const canInvite = can("team.invite");
   const [data, setData] = useState<TeamDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -31,6 +41,10 @@ export function TeamDetail() {
   const [editingMember, setEditingMember] = useState<{ user_id: string; role: string; enabled?: boolean } | null>(null);
   const [projectFormOpen, setProjectFormOpen] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
+  const [invitations, setInvitations] = useState<InvitationRow[]>([]);
+  const [invLoading, setInvLoading] = useState(false);
+  const [invError, setInvError] = useState<string | null>(null);
+  const [inviteOpen, setInviteOpen] = useState(false);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -40,7 +54,24 @@ export function TeamDetail() {
       .finally(() => setLoading(false));
   }, [id]);
 
+  const teamEnabled = data?.team.id === id && data.team.enabled === true;
+
+  const loadInvitations = useCallback(() => {
+    if (!canInvite || !id || !teamEnabled) {
+      setInvitations([]);
+      setInvLoading(false);
+      setInvError(null);
+      return;
+    }
+    setInvLoading(true);
+    fetchTeamInvitations(id)
+      .then((rows) => { setInvitations(rows); setInvError(null); })
+      .catch((e: unknown) => { setInvitations([]); setInvError(invitationErrorTextFrom(e)); })
+      .finally(() => setInvLoading(false));
+  }, [canInvite, id, teamEnabled]);
+
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { loadInvitations(); }, [loadInvitations]);
 
   if (loading && !data) return <TableState kind="loading" title="读取团队详情…" />;
   if (error || !data) return <TableState kind="error" title="读取团队详情失败" description={error ?? ""} detail={error ?? ""} onRetry={load} />;
@@ -85,7 +116,20 @@ export function TeamDetail() {
         <div className="glass overflow-hidden rounded-card">
           <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
             <span className="text-[length:var(--text-section-title)] font-medium">成员</span>
-            {canWriteTeam ? <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-primary" onClick={() => { setEditingMember(null); setMemberFormOpen(true); }}>添加成员</Button> : null}
+            <div className="flex items-center gap-1">
+              {canWriteTeam ? <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-primary" onClick={() => { setEditingMember(null); setMemberFormOpen(true); }}>添加成员</Button> : null}
+              {canInvite ? (
+                <Button
+                  variant="ghost"
+                  className="h-7 px-2 text-[length:var(--text-section-title)] text-primary"
+                  onClick={() => setInviteOpen(true)}
+                  disabled={!team.enabled}
+                  title={!team.enabled ? "团队已停用，不能发送邀请" : undefined}
+                >
+                  邀请成员
+                </Button>
+              ) : null}
+            </div>
           </div>
           {data.members.length === 0 ? (
             <div className="px-4.5 py-5 text-[length:var(--text-table)] text-faint">暂无成员</div>
@@ -125,6 +169,31 @@ export function TeamDetail() {
           )}
         </div>
       </div>
+
+      {canInvite ? (
+        <div className="glass mt-4 overflow-hidden rounded-card">
+          <div className="border-b border-border px-4.5 py-3">
+            <div className="text-[length:var(--text-section-title)] font-medium">邀请记录</div>
+            <div className="mt-0.5 text-[length:var(--text-table)] text-muted-foreground">
+              邀请历史与投递状态独立于上方成员列表；一次性链接只在创建/重发响应中显示。
+            </div>
+          </div>
+          {team.enabled ? (
+            <InvitationList
+              mode="team"
+              invitations={invitations}
+              loading={invLoading}
+              error={invError}
+              onRefresh={loadInvitations}
+              onResend={(row) => resendTeamInvitation(team.id, row.id)}
+              onRevoke={(row) => revokeTeamInvitation(team.id, row.id)}
+              emptyHint="邀请成员加入团队后，这里会显示待接受、投递与过期状态。"
+            />
+          ) : (
+            <div className="px-4.5 py-5 text-[length:var(--text-table)] text-faint">团队已停用，无法查看或创建邀请记录。</div>
+          )}
+        </div>
+      ) : null}
 
       <div className="glass mt-4 overflow-hidden rounded-card">
         <div className="border-b border-border px-4.5 py-3 text-[length:var(--text-section-title)] font-medium">团队密钥</div>
@@ -166,6 +235,16 @@ export function TeamDetail() {
         <IdentityTimeline events={data.timeline} />
       </div>
 
+      {canInvite ? (
+        <InvitationDialog
+          open={inviteOpen && team.enabled}
+          onOpenChange={setInviteOpen}
+          mode="team"
+          targetId={team.id}
+          targetLabel={team.name || team.team_alias || team.id}
+          onCreated={() => loadInvitations()}
+        />
+      ) : null}
       <TeamFormSheet
         open={teamFormOpen}
         onOpenChange={setTeamFormOpen}

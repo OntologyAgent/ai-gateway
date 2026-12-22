@@ -280,6 +280,107 @@ class RateLimiterTests(unittest.TestCase):
         self.assertIsNone(self.limiter.retry_after("10.0.0.1", "alice"))
 
 
+class AccountEmailTests(AuthTestCase):
+    def test_email_is_null_by_default_and_not_backfilled_from_login_name(self):
+        account, invite = self.create_account("legacy@example.com", "external")
+        self.assertIsNone(account["email"])
+        self.assertIsNone(account["email_verified_at"])
+        self.assertIsNone(self.store.find_account_by_email("legacy@example.com"))
+        self.activate(invite, "long enough pass 21")
+        # 旧 login_name 登录逻辑不变
+        self.assertTrue(self.store.authenticate_password("legacy@example.com", "long enough pass 21"))
+        with self.assertRaises(AuthError) as cm:
+            self.store.get_account_email_status("missing-account")
+        self.assertEqual(cm.exception.code, "account_not_found")
+
+    def test_set_email_normalizes_and_conflicts_case_insensitively(self):
+        alice, _ = self.create_account("alice")
+        bob, _ = self.create_account("bob")
+        updated = self.store.set_account_email(alice["id"], "  Alice@Example.COM ")
+        self.assertEqual(updated["email"], "alice@example.com")
+        self.assertIsNone(updated["email_verified_at"])
+        verified = self.store.set_account_email(alice["id"], "alice@example.com", verified=True)
+        self.assertIsNotNone(verified["email_verified_at"])
+        status = self.store.get_account_email_status(alice["id"])
+        self.assertTrue(status["verified"])
+        self.assertEqual(self.store.find_account_by_email("ALICE@EXAMPLE.COM")["id"], alice["id"])
+        with self.assertRaises(AuthError) as cm:
+            self.store.set_account_email(bob["id"], "ALICE@example.com")
+        self.assertEqual(cm.exception.code, "email_conflict")
+        self.assertEqual(cm.exception.status, 409)
+        for bad in ("", "not-an-email"):
+            if bad == "":
+                cleared = self.store.set_account_email(alice["id"], "")
+                self.assertIsNone(cleared["email"])
+                self.assertIsNone(cleared["email_verified_at"])
+            else:
+                with self.assertRaises(AuthError) as cm2:
+                    self.store.set_account_email(alice["id"], bad)
+                self.assertEqual(cm2.exception.code, "invalid_email")
+
+    def test_account_public_includes_email_fields_and_old_keys_stay(self):
+        account, _ = self.create_account("public")
+        self.store.set_account_email(account["id"], "public@example.com", verified=True)
+        fetched = self.store.get_account(account["id"])
+        for key in (
+            "id", "kind", "login_name", "display_name", "status", "must_change_password",
+            "created_by", "created_at", "last_login_at", "disabled_at",
+        ):
+            self.assertIn(key, fetched)
+        self.assertEqual(fetched["email"], "public@example.com")
+        self.assertIsNotNone(fetched["email_verified_at"])
+        listed = [a for a in self.store.list_accounts() if a["id"] == account["id"]]
+        self.assertEqual(listed[0]["email"], "public@example.com")
+
+    def test_account_public_context_exposes_email_fields(self):
+        from server.auth import context as auth_context
+
+        account, invite = self.create_account("ctxmail")
+        self.activate(invite)
+        self.store.set_account_email(account["id"], "Ctx@Example.com", verified=True)
+        session = self.store.create_session(account["id"])
+        ctx = self.store.resolve_session(session["token"])
+        with mock.patch("server.main._role_of", return_value="platform_admin"):
+            public = auth_context._account_public(ctx)
+        for key in (
+            "id", "login_name", "display_name", "kind", "role", "binding", "must_change_password",
+        ):
+            self.assertIn(key, public)
+        self.assertEqual(public["id"], account["id"])
+        self.assertEqual(public["login_name"], "ctxmail")
+        self.assertEqual(public["email"], "ctx@example.com")
+        self.assertIsNotNone(public["email_verified_at"])
+
+        plain, plain_invite = self.create_account("ctxplain")
+        self.activate(plain_invite)
+        plain_session = self.store.create_session(plain["id"])
+        plain_ctx = self.store.resolve_session(plain_session["token"])
+        with mock.patch("server.main._role_of", return_value="platform_admin"):
+            plain_public = auth_context._account_public(plain_ctx)
+        self.assertIsNone(plain_public["email"])
+        self.assertIsNone(plain_public["email_verified_at"])
+
+    def test_reissued_account_invite_revokes_old_row_but_keeps_history(self):
+        account, old = self.create_account("reissue")
+        _, new = self.store.issue_invite(account["id"])
+        self.assertEqual(self.store.get_invite_info(old["token"])["reason"], "invalid")
+        self.assertTrue(self.store.get_invite_info(new["token"])["valid"])
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute(
+                "SELECT id, target_type, consumed_at, revoked_at FROM admin_invitations WHERE account_id=? ORDER BY created_at",
+                (account["id"],),
+            ).fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row["target_type"] == "account" for row in rows))
+        old_row = next(row for row in rows if row["id"] == old["id"])
+        self.assertIsNotNone(old_row["revoked_at"])
+        self.assertIsNone(old_row["consumed_at"])
+
+
 class SchemaAndAuditTests(AuthTestCase):
     def test_schema_version_and_missing_table_fail_closed(self):
         conn = sqlite3.connect(self.db_path)

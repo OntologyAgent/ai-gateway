@@ -28,7 +28,7 @@ from server.core.v12_schema import (
     V12_SCHEMA_SQL,
 )
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 # 与设计文档保持一致的 Argon2id 参数（单位：KiB / 次数 / 线程）
 ARGON2_TIME_COST = 2
@@ -43,6 +43,7 @@ PASSWORD_MAX = 128
 PASSWORD_MAX_CAP = 256
 DISPLAY_NAME_MAX = 64
 LOGIN_NAME_MAX = 128
+EMAIL_MAX_LENGTH = 254
 USER_AGENT_MAX = 512
 
 INVITE_TTL_SECONDS_DEFAULT = 7 * 24 * 3600
@@ -185,6 +186,27 @@ def _validate_login_name(login_name: Any) -> str:
     return name
 
 
+def normalize_email(value: Any) -> str:
+    """规范化权威邮箱：去除首尾空白并转小写；格式不合法时拒绝。"""
+    if not isinstance(value, str):
+        raise AuthError("invalid_email", 400, "邮箱格式无效。")
+    email = value.strip().lower()
+    if not email or len(email) > EMAIL_MAX_LENGTH:
+        raise AuthError("invalid_email", 400, "邮箱格式无效。")
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in email):
+        raise AuthError("invalid_email", 400, "邮箱格式无效。")
+    if email.count("@") != 1:
+        raise AuthError("invalid_email", 400, "邮箱格式无效。")
+    local, domain = email.split("@", 1)
+    if not local or len(local) > 64 or local.startswith(".") or local.endswith(".") or ".." in local:
+        raise AuthError("invalid_email", 400, "邮箱格式无效。")
+    if not domain or len(domain) > 253 or domain.startswith(".") or domain.endswith(".") or ".." in domain:
+        raise AuthError("invalid_email", 400, "邮箱格式无效。")
+    if "." not in domain or any(not label for label in domain.split(".")):
+        raise AuthError("invalid_email", 400, "邮箱格式无效。")
+    return email
+
+
 def _validate_display_name(display_name: Any, fallback: str) -> str:
     if display_name is None:
         return fallback
@@ -214,9 +236,12 @@ REQUIRED_TABLES: dict[str, tuple[str, ...]] = {
     "admin_accounts": (
         "id", "kind", "login_name", "display_name", "password_hash", "status",
         "must_change_password", "created_by", "created_at", "last_login_at", "disabled_at",
+        "email", "email_verified_at",
     ),
     "admin_invitations": (
-        "id", "account_id", "token_hash", "expires_at", "consumed_at", "created_by", "created_at",
+        "id", "target_type", "email", "account_id", "organization_id", "team_id", "role",
+        "initial_team_ids_json", "token_hash", "expires_at", "consumed_at", "revoked_at",
+        "created_by", "created_at", "updated_at",
     ),
     "admin_sessions": (
         "id", "account_id", "token_hash", "created_at", "expires_at", "last_seen_at",
@@ -355,6 +380,43 @@ REQUIRED_TABLES: dict[str, tuple[str, ...]] = {
     ),
 }
 REQUIRED_TABLES.update(V12_REQUIRED_TABLES)
+ONBOARDING_REQUIRED_TABLES: dict[str, tuple[str, ...]] = {
+    "admin_registration_requests": (
+        "id", "email", "token_hash", "expires_at", "consumed_at", "revoked_at",
+        "source_ip", "created_at", "updated_at",
+    ),
+    "admin_mail_settings": (
+        "id", "enabled", "host", "port", "security", "username", "password_ciphertext",
+        "password_set_at", "from_address", "from_name", "reply_to", "public_base_url",
+        "site_name", "support_email", "updated_by", "updated_at", "created_at",
+    ),
+    "admin_mail_templates": (
+        "template_key", "subject", "html_body", "text_body", "version", "updated_by", "updated_at",
+    ),
+    "admin_mail_template_versions": (
+        "template_key", "version", "subject", "html_body", "text_body", "created_by", "created_at",
+    ),
+    "admin_mail_deliveries": (
+        "id", "mail_type", "template_key", "template_version", "recipient_email",
+        "related_kind", "related_id", "status", "attempts", "next_attempt_at", "lease_until",
+        "last_error", "created_at", "updated_at", "sent_at",
+    ),
+    "admin_onboarding_policy": (
+        "id", "self_registration_enabled", "allowed_email_domains_json", "default_account_kind",
+        "default_role", "default_organization_id", "default_org_role", "default_team_id",
+        "default_team_role", "default_project_id", "default_models_json", "updated_by", "updated_at",
+    ),
+    "admin_onboarding_jobs": (
+        "id", "source_kind", "source_id", "idempotency_key", "payload_json", "status",
+        "attempts", "last_error", "available_at", "lease_until", "created_at", "updated_at",
+        "applied_at",
+    ),
+    "admin_account_identities": (
+        "provider", "external_subject", "account_id", "email_at_provider",
+        "verified_at", "last_login_at", "created_at", "updated_at",
+    ),
+}
+REQUIRED_TABLES.update(ONBOARDING_REQUIRED_TABLES)
 
 # 敏感操作二次验证（M9.4）：短时、一次性、绑定账号 + 会话 + 动作作用域 + 计划上下文。
 # 只存令牌的 SHA-256；写入与核销由 AuthStore 的 issue_reauth_token / consume_reauth_token 负责。
@@ -856,6 +918,183 @@ CREATE TABLE IF NOT EXISTS tracking_events (
 CREATE INDEX IF NOT EXISTS idx_tracking_events_ts ON tracking_events(ts);
 """
 
+# 管理系统邮件与账号入驻底座（v11）：统一邀请、注册请求、邮件配置、模板版本、投递、
+# 入驻策略、幂等任务与外部身份绑定。迁移与幂等检查都使用同一组语句。
+INVITATIONS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS admin_invitations (
+    id TEXT PRIMARY KEY,
+    target_type TEXT NOT NULL CHECK(target_type IN ('account', 'organization', 'team')),
+    email TEXT COLLATE NOCASE,
+    account_id TEXT REFERENCES admin_accounts(id) ON DELETE SET NULL,
+    organization_id TEXT,
+    team_id TEXT,
+    role TEXT,
+    initial_team_ids_json TEXT NOT NULL DEFAULT '[]',
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at INTEGER NOT NULL,
+    consumed_at INTEGER,
+    revoked_at INTEGER,
+    created_by TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"""
+INVITATIONS_INDEX_STATEMENTS: tuple[str, ...] = (
+    "CREATE INDEX IF NOT EXISTS idx_admin_invitations_account ON admin_invitations(account_id);",
+    "CREATE INDEX IF NOT EXISTS idx_admin_invitations_org ON admin_invitations(target_type, organization_id);",
+    "CREATE INDEX IF NOT EXISTS idx_admin_invitations_team ON admin_invitations(target_type, team_id);",
+    "CREATE INDEX IF NOT EXISTS idx_admin_invitations_email ON admin_invitations(email);",
+)
+INVITATIONS_INDEX_SQL = "\n".join(INVITATIONS_INDEX_STATEMENTS)
+
+ONBOARDING_SCHEMA_STATEMENTS: tuple[str, ...] = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_admin_accounts_email "
+    "ON admin_accounts(email) WHERE email IS NOT NULL;",
+    """
+    CREATE TABLE IF NOT EXISTS admin_registration_requests (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL COLLATE NOCASE,
+        token_hash TEXT NOT NULL UNIQUE,
+        expires_at INTEGER NOT NULL,
+        consumed_at INTEGER,
+        revoked_at INTEGER,
+        source_ip TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_admin_registration_requests_email "
+    "ON admin_registration_requests(email, created_at);",
+    """
+    CREATE TABLE IF NOT EXISTS admin_mail_settings (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0, 1)),
+        host TEXT NOT NULL DEFAULT '',
+        port INTEGER NOT NULL DEFAULT 0,
+        security TEXT NOT NULL DEFAULT 'starttls' CHECK(security IN ('ssl', 'starttls', 'none')),
+        username TEXT,
+        password_ciphertext TEXT,
+        password_set_at TEXT,
+        from_address TEXT NOT NULL DEFAULT '',
+        from_name TEXT NOT NULL DEFAULT '',
+        reply_to TEXT,
+        public_base_url TEXT NOT NULL DEFAULT '',
+        site_name TEXT NOT NULL DEFAULT '',
+        support_email TEXT,
+        updated_by TEXT,
+        updated_at TEXT,
+        created_at TEXT NOT NULL
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS admin_mail_templates (
+        template_key TEXT PRIMARY KEY
+            CHECK(template_key IN ('account_invite', 'organization_invite', 'team_invite')),
+        subject TEXT NOT NULL,
+        html_body TEXT NOT NULL,
+        text_body TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        updated_by TEXT,
+        updated_at TEXT
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS admin_mail_template_versions (
+        template_key TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        subject TEXT NOT NULL,
+        html_body TEXT NOT NULL,
+        text_body TEXT NOT NULL,
+        created_by TEXT,
+        created_at TEXT,
+        PRIMARY KEY (template_key, version)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS admin_mail_deliveries (
+        id TEXT PRIMARY KEY,
+        mail_type TEXT NOT NULL CHECK(mail_type IN (
+            'account_invite', 'organization_invite', 'team_invite',
+            'registration_verify', 'password_reset', 'alert', 'test'
+        )),
+        template_key TEXT,
+        template_version INTEGER,
+        recipient_email TEXT NOT NULL,
+        related_kind TEXT,
+        related_id TEXT,
+        status TEXT NOT NULL CHECK(status IN ('pending', 'sending', 'sent', 'failed')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at INTEGER NOT NULL,
+        lease_until INTEGER,
+        last_error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        sent_at TEXT
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_admin_mail_deliveries_status "
+    "ON admin_mail_deliveries(status, next_attempt_at);",
+    "CREATE INDEX IF NOT EXISTS idx_admin_mail_deliveries_related "
+    "ON admin_mail_deliveries(related_kind, related_id);",
+    "CREATE INDEX IF NOT EXISTS idx_admin_mail_deliveries_recipient "
+    "ON admin_mail_deliveries(recipient_email);",
+    """
+    CREATE TABLE IF NOT EXISTS admin_onboarding_policy (
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        self_registration_enabled INTEGER NOT NULL DEFAULT 0 CHECK(self_registration_enabled IN (0, 1)),
+        allowed_email_domains_json TEXT NOT NULL DEFAULT '[]',
+        default_account_kind TEXT NOT NULL DEFAULT 'internal' CHECK(default_account_kind = 'internal'),
+        default_role TEXT NOT NULL DEFAULT 'internal_member',
+        default_organization_id TEXT NOT NULL DEFAULT '',
+        default_org_role TEXT NOT NULL DEFAULT 'org_member',
+        default_team_id TEXT NOT NULL DEFAULT '',
+        default_team_role TEXT NOT NULL DEFAULT 'user',
+        default_project_id TEXT,
+        default_models_json TEXT NOT NULL DEFAULT '[]',
+        updated_by TEXT,
+        updated_at TEXT
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS admin_onboarding_jobs (
+        id TEXT PRIMARY KEY,
+        source_kind TEXT NOT NULL CHECK(source_kind IN ('registration', 'invitation')),
+        source_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        payload_json TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('pending', 'running', 'applied', 'failed')),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        available_at INTEGER NOT NULL DEFAULT 0,
+        lease_until INTEGER,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        applied_at TEXT
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_admin_onboarding_jobs_source "
+    "ON admin_onboarding_jobs(source_kind, source_id);",
+    "CREATE INDEX IF NOT EXISTS idx_admin_onboarding_jobs_status "
+    "ON admin_onboarding_jobs(status, available_at);",
+    """
+    CREATE TABLE IF NOT EXISTS admin_account_identities (
+        provider TEXT NOT NULL,
+        external_subject TEXT NOT NULL,
+        account_id TEXT NOT NULL REFERENCES admin_accounts(id) ON DELETE CASCADE,
+        email_at_provider TEXT,
+        verified_at TEXT,
+        last_login_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (provider, external_subject),
+        UNIQUE (account_id, provider)
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_admin_account_identities_account "
+    "ON admin_account_identities(account_id);",
+)
+ONBOARDING_SCHEMA_SQL = "\n".join(ONBOARDING_SCHEMA_STATEMENTS)
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS admin_accounts (
     id TEXT PRIMARY KEY,
@@ -868,18 +1107,10 @@ CREATE TABLE IF NOT EXISTS admin_accounts (
     created_by TEXT,
     created_at TEXT NOT NULL,
     last_login_at TEXT,
-    disabled_at TEXT
+    disabled_at TEXT,
+    email TEXT COLLATE NOCASE,
+    email_verified_at TEXT
 );
-CREATE TABLE IF NOT EXISTS admin_invitations (
-    id TEXT PRIMARY KEY,
-    account_id TEXT NOT NULL REFERENCES admin_accounts(id) ON DELETE CASCADE,
-    token_hash TEXT NOT NULL UNIQUE,
-    expires_at INTEGER NOT NULL,
-    consumed_at INTEGER,
-    created_by TEXT,
-    created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_admin_invitations_account ON admin_invitations(account_id);
 CREATE TABLE IF NOT EXISTS admin_sessions (
     id TEXT PRIMARY KEY,
     account_id TEXT NOT NULL REFERENCES admin_accounts(id) ON DELETE CASCADE,
@@ -913,7 +1144,87 @@ CREATE TABLE IF NOT EXISTS admin_account_roles (
     updated_by TEXT,
     updated_at TEXT NOT NULL
 );
-""" + CHAT_TURN_LOGS_SCHEMA + REAUTH_TOKENS_SCHEMA + PRICING_SCHEMA_SQL + PRICING_LOOKUP_SCHEMA_SQL + TRACKING_SCHEMA_SQL + SUBSCRIPTION_COST_SCHEMA_SQL + V12_SCHEMA_SQL
+""" + CHAT_TURN_LOGS_SCHEMA + REAUTH_TOKENS_SCHEMA + PRICING_SCHEMA_SQL + PRICING_LOOKUP_SCHEMA_SQL + TRACKING_SCHEMA_SQL + SUBSCRIPTION_COST_SCHEMA_SQL + V12_SCHEMA_SQL + INVITATIONS_TABLE_SQL + INVITATIONS_INDEX_SQL + ONBOARDING_SCHEMA_SQL
+
+
+def _quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _migrate_to_v11(conn: sqlite3.Connection) -> None:
+    """v10→v11：单事务内幂等升级账号邮箱、重建统一邀请表并创建入驻表。"""
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        account_cols = {row[1] for row in conn.execute("PRAGMA table_info(admin_accounts)").fetchall()}
+        if account_cols:
+            if "email" not in account_cols:
+                conn.execute("ALTER TABLE admin_accounts ADD COLUMN email TEXT COLLATE NOCASE")
+            if "email_verified_at" not in account_cols:
+                conn.execute("ALTER TABLE admin_accounts ADD COLUMN email_verified_at TEXT")
+
+        invitation_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='admin_invitations'"
+        ).fetchone() is not None
+        if not invitation_exists:
+            conn.execute(INVITATIONS_TABLE_SQL)
+            for statement in INVITATIONS_INDEX_STATEMENTS:
+                conn.execute(statement)
+        else:
+            invitation_cols = {
+                row[1] for row in conn.execute("PRAGMA table_info(admin_invitations)").fetchall()
+            }
+            if "target_type" not in invitation_cols:
+                if not {"id", "account_id", "token_hash", "expires_at", "created_at"}.issubset(invitation_cols):
+                    raise SchemaError("管理库旧邀请表结构无效。")
+                if conn.execute(
+                    "SELECT 1 FROM admin_invitations WHERE token_hash IS NULL LIMIT 1"
+                ).fetchone() is not None:
+                    raise SchemaError("管理库旧邀请令牌哈希为空。")
+                if conn.execute(
+                    "SELECT 1 FROM admin_invitations GROUP BY token_hash HAVING COUNT(*) > 1 LIMIT 1"
+                ).fetchone() is not None:
+                    raise SchemaError("管理库旧邀请令牌哈希不唯一。")
+                old_count, old_distinct = conn.execute(
+                    "SELECT COUNT(*), COUNT(DISTINCT token_hash) FROM admin_invitations"
+                ).fetchone()
+                for index_row in conn.execute("PRAGMA index_list(admin_invitations)").fetchall():
+                    # origin='c' 表示 CREATE INDEX 创建的显式索引；唯一约束自动索引随旧表删除
+                    if index_row[3] == "c":
+                        conn.execute(f"DROP INDEX IF EXISTS {_quote_ident(index_row[1])}")
+                conn.execute("DROP TABLE IF EXISTS admin_invitations_v10_legacy")
+                conn.execute("ALTER TABLE admin_invitations RENAME TO admin_invitations_v10_legacy")
+                conn.execute(INVITATIONS_TABLE_SQL)
+                try:
+                    conn.execute(
+                        "INSERT INTO admin_invitations("
+                        "id, target_type, email, account_id, organization_id, team_id, role, "
+                        "initial_team_ids_json, token_hash, expires_at, consumed_at, revoked_at, "
+                        "created_by, created_at, updated_at) "
+                        "SELECT id, 'account', NULL, account_id, NULL, NULL, NULL, '[]', "
+                        "token_hash, expires_at, consumed_at, NULL, created_by, created_at, created_at "
+                        "FROM admin_invitations_v10_legacy"
+                    )
+                except sqlite3.Error as exc:
+                    raise SchemaError("管理库旧邀请数据无法迁移。") from exc
+                new_count, new_distinct = conn.execute(
+                    "SELECT COUNT(*), COUNT(DISTINCT token_hash) FROM admin_invitations"
+                ).fetchone()
+                if (old_count, old_distinct) != (new_count, new_distinct):
+                    raise SchemaError("管理库旧邀请迁移行数或令牌不一致。")
+                conn.execute("DROP TABLE admin_invitations_v10_legacy")
+            for statement in INVITATIONS_INDEX_STATEMENTS:
+                conn.execute(statement)
+
+        for statement in ONBOARDING_SCHEMA_STATEMENTS:
+            conn.execute(statement)
+        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        conn.execute("COMMIT")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise
 
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
@@ -922,8 +1233,16 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     if version > SCHEMA_VERSION:
         raise SchemaError("管理库结构版本高于当前程序支持。")
     if version == 0:
-        conn.executescript(SCHEMA_SQL)
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        try:
+            conn.executescript(
+                "BEGIN IMMEDIATE;\n" + SCHEMA_SQL + f"\nPRAGMA user_version={SCHEMA_VERSION};\nCOMMIT;"
+            )
+        except sqlite3.Error:
+            try:
+                conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
     elif version == 1:
         # v1→v2：新增权限角色表并回填已有内部账号角色；幂等、不修改账号表结构
         now = utc_iso()
@@ -950,7 +1269,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.executescript(PRICING_SCHEMA_SQL)
         conn.executescript(PRICING_LOOKUP_SCHEMA_SQL)
         conn.executescript(TRACKING_SCHEMA_SQL)
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        conn.execute("PRAGMA user_version=10")
     elif version == 2:
         # v2→v3：新增对话每轮日志表（M12.8）；幂等，不动已有账号 / 角色数据
         conn.executescript(CHAT_TURN_LOGS_SCHEMA)
@@ -958,35 +1277,38 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.executescript(PRICING_SCHEMA_SQL)
         conn.executescript(PRICING_LOOKUP_SCHEMA_SQL)
         conn.executescript(TRACKING_SCHEMA_SQL)
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        conn.execute("PRAGMA user_version=10")
     elif version == 3:
         # v3→v4：新增敏感操作再认证令牌表（M9.4）；幂等
         conn.executescript(REAUTH_TOKENS_SCHEMA)
         conn.executescript(PRICING_SCHEMA_SQL)
         conn.executescript(PRICING_LOOKUP_SCHEMA_SQL)
         conn.executescript(TRACKING_SCHEMA_SQL)
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        conn.execute("PRAGMA user_version=10")
     elif version == 4:
         # v4→v5：统一计价目录 / 规则 / 套餐 / 积分包 / 平台费 / 持有与账本 + M15 跟踪表；幂等
         conn.executescript(PRICING_SCHEMA_SQL)
         conn.executescript(PRICING_LOOKUP_SCHEMA_SQL)
         conn.executescript(TRACKING_SCHEMA_SQL)
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-    if version < 6:
+        conn.execute("PRAGMA user_version=10")
+    if 0 < version < 6:
         # v5→v6：订阅绑定、订阅账单、订阅用量评级与账期分摊（M5.15–M5.18）；幂等
         conn.executescript(SUBSCRIPTION_COST_SCHEMA_SQL)
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-    if version < 7:
+        conn.execute("PRAGMA user_version=10")
+    if 0 < version < 7:
         # v6→v7：V1.2 账号绑定、告警与通知、找回密码令牌；幂等
         conn.executescript(V12_SCHEMA_SQL)
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-    if version < 8:
+        conn.execute("PRAGMA user_version=10")
+    if 0 < version < 8:
         # v7→v8：模型别名与接入点价格绑定（V1.1 阶段 2）；幂等
         conn.executescript(PRICING_LOOKUP_SCHEMA_SQL)
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-    if version < 10:
+        conn.execute("PRAGMA user_version=10")
+    if 0 < version < 10:
         # 成本重算 / 结算单 / 导出表已退场；保留结构版本号以兼容既有管理库。
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        conn.execute("PRAGMA user_version=10")
+    if 0 < version < 11:
+        # v10→v11：账号邮箱、统一邀请表重建与入驻底座表；单事务失败回滚。
+        _migrate_to_v11(conn)
     missing: list[str] = []
     for table, columns in REQUIRED_TABLES.items():
         rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
@@ -1013,6 +1335,8 @@ def _row_to_public_account(row: sqlite3.Row) -> dict[str, Any]:
         "created_at": row["created_at"],
         "last_login_at": row["last_login_at"],
         "disabled_at": row["disabled_at"],
+        "email": row["email"],
+        "email_verified_at": row["email_verified_at"],
     }
 
 
@@ -1075,13 +1399,25 @@ class AuthStore:
 
     # ── 账号 ──────────────────────────────────────────────
     def _insert_invite(self, conn: sqlite3.Connection, account_id: str, created_by: str | None, now: int) -> dict[str, Any]:
-        conn.execute("DELETE FROM admin_invitations WHERE account_id=? AND consumed_at IS NULL", (account_id,))
+        now_iso = utc_iso(now)
+        conn.execute(
+            "UPDATE admin_invitations SET revoked_at=?, updated_at=? "
+            "WHERE account_id=? AND target_type='account' AND consumed_at IS NULL AND revoked_at IS NULL",
+            (now, now_iso, account_id),
+        )
+        account_row = conn.execute("SELECT email FROM admin_accounts WHERE id=?", (account_id,)).fetchone()
+        account_email = account_row["email"] if account_row is not None else None
         token = secrets.token_urlsafe(32)
         invite_id = _new_id("inv_")
         expires_at = now + invite_ttl_seconds()
         conn.execute(
-            "INSERT INTO admin_invitations(id, account_id, token_hash, expires_at, created_by, created_at) VALUES(?,?,?,?,?,?)",
-            (invite_id, account_id, _sha256_hex(token), expires_at, created_by, utc_iso(now)),
+            "INSERT INTO admin_invitations("
+            "id, target_type, email, account_id, initial_team_ids_json, token_hash, expires_at, "
+            "created_by, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (
+                invite_id, "account", account_email, account_id, "[]", _sha256_hex(token),
+                expires_at, created_by, now_iso, now_iso,
+            ),
         )
         return {"id": invite_id, "token": token, "expires_at": expires_at}
 
@@ -1118,7 +1454,8 @@ class AuthStore:
         with self._ro() as conn:
             row = conn.execute(
                 "SELECT id, kind, login_name, display_name, password_hash, status, must_change_password, "
-                "created_by, created_at, last_login_at, disabled_at FROM admin_accounts WHERE id=?",
+                "created_by, created_at, last_login_at, disabled_at, email, email_verified_at "
+                "FROM admin_accounts WHERE id=?",
                 (account_id,),
             ).fetchone()
         if row is None:
@@ -1129,9 +1466,72 @@ class AuthStore:
         with self._ro() as conn:
             rows = conn.execute(
                 "SELECT id, kind, login_name, display_name, password_hash, status, must_change_password, "
-                "created_by, created_at, last_login_at, disabled_at FROM admin_accounts ORDER BY created_at DESC, login_name COLLATE NOCASE ASC"
+                "created_by, created_at, last_login_at, disabled_at, email, email_verified_at "
+                "FROM admin_accounts ORDER BY created_at DESC, login_name COLLATE NOCASE ASC"
             ).fetchall()
         return [_row_to_public_account(row) for row in rows]
+
+    def set_account_email(self, account_id: str, email: Any, *, verified: bool = False) -> dict[str, Any]:
+        """规范化设置权威邮箱；空值清除邮箱与验证状态；冲突返回 email_conflict。"""
+        now_iso = utc_iso(self.now())
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT id, email, email_verified_at FROM admin_accounts WHERE id=?", (account_id,),
+            ).fetchone()
+            if row is None:
+                raise AuthError("account_not_found", 404, "账号不存在。")
+            if email is None or (isinstance(email, str) and email.strip() == ""):
+                normalized: str | None = None
+            else:
+                normalized = normalize_email(email)
+            if normalized is None:
+                verified_at: str | None = None
+            elif verified:
+                verified_at = now_iso
+            elif isinstance(row["email"], str) and row["email"] == normalized:
+                verified_at = row["email_verified_at"]
+            else:
+                verified_at = None
+            try:
+                conn.execute(
+                    "UPDATE admin_accounts SET email=?, email_verified_at=? WHERE id=?",
+                    (normalized, verified_at, account_id),
+                )
+            except sqlite3.IntegrityError:
+                raise AuthError("email_conflict", 409, "邮箱已被其他账号使用。")
+        return self.get_account(account_id)
+
+    def find_account_by_email(self, email: Any) -> dict[str, Any] | None:
+        """按权威邮箱查找账号（只匹配 admin_accounts.email，不回退 login_name）。"""
+        if not isinstance(email, str) or not email.strip():
+            return None
+        try:
+            normalized = normalize_email(email)
+        except AuthError:
+            return None
+        with self._ro() as conn:
+            row = conn.execute(
+                "SELECT id, kind, login_name, display_name, password_hash, status, must_change_password, "
+                "created_by, created_at, last_login_at, disabled_at, email, email_verified_at "
+                "FROM admin_accounts WHERE email=? COLLATE NOCASE",
+                (normalized,),
+            ).fetchone()
+        if row is None:
+            return None
+        return _row_to_public_account(row)
+
+    def get_account_email_status(self, account_id: str) -> dict[str, Any]:
+        with self._ro() as conn:
+            row = conn.execute(
+                "SELECT email, email_verified_at FROM admin_accounts WHERE id=?", (account_id,),
+            ).fetchone()
+        if row is None:
+            raise AuthError("account_not_found", 404, "账号不存在。")
+        return {
+            "email": row["email"],
+            "email_verified_at": row["email_verified_at"],
+            "verified": bool(row["email"] and row["email_verified_at"]),
+        }
 
     def _account_row_by_login(self, conn: sqlite3.Connection, login_name: str) -> sqlite3.Row | None:
         return conn.execute(
@@ -1236,8 +1636,10 @@ class AuthStore:
         token_hash = _sha256_hex(token)
         with self._ro() as conn:
             row = conn.execute(
-                "SELECT i.id, i.account_id, i.expires_at, i.consumed_at, a.login_name, a.display_name, a.status "
-                "FROM admin_invitations i JOIN admin_accounts a ON a.id=i.account_id WHERE i.token_hash=?",
+                "SELECT i.id, i.account_id, i.expires_at, i.consumed_at, i.revoked_at, "
+                "a.login_name, a.display_name, a.status "
+                "FROM admin_invitations i JOIN admin_accounts a ON a.id=i.account_id "
+                "WHERE i.token_hash=? AND i.target_type='account'",
                 (token_hash,),
             ).fetchone()
         if row is None:
@@ -1245,6 +1647,8 @@ class AuthStore:
         now = self.now()
         if row["consumed_at"] is not None:
             return {"valid": False, "reason": "used"}
+        if row["revoked_at"] is not None:
+            return invalid
         if row["expires_at"] <= now:
             return {"valid": False, "reason": "expired"}
         if row["status"] not in ("invited", "disabled"):
@@ -1264,21 +1668,25 @@ class AuthStore:
         token_hash = _sha256_hex(token)
         with self._tx() as conn:
             row = conn.execute(
-                "SELECT i.id, i.account_id, i.expires_at, i.consumed_at, a.status "
-                "FROM admin_invitations i JOIN admin_accounts a ON a.id=i.account_id WHERE i.token_hash=?",
+                "SELECT i.id, i.account_id, i.expires_at, i.consumed_at, i.revoked_at, a.status "
+                "FROM admin_invitations i JOIN admin_accounts a ON a.id=i.account_id "
+                "WHERE i.token_hash=? AND i.target_type='account'",
                 (token_hash,),
             ).fetchone()
             if row is None:
                 raise AuthError("invite_invalid", 400, "邀请链接无效。")
             if row["consumed_at"] is not None:
                 raise AuthError("invite_used", 400, "邀请链接已使用。")
+            if row["revoked_at"] is not None:
+                raise AuthError("invite_invalid", 400, "邀请链接无效。")
             if row["expires_at"] <= now:
                 raise AuthError("invite_expired", 400, "邀请链接已过期。")
             if row["status"] not in ("invited", "disabled"):
                 raise AuthError("invite_invalid", 400, "邀请链接无效。")
             updated = conn.execute(
-                "UPDATE admin_invitations SET consumed_at=? WHERE id=? AND consumed_at IS NULL AND expires_at>?",
-                (now, row["id"], now),
+                "UPDATE admin_invitations SET consumed_at=?, updated_at=? "
+                "WHERE id=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>?",
+                (now, utc_iso(now), row["id"], now),
             )
             if updated.rowcount != 1:
                 raise AuthError("invite_used", 400, "邀请链接已使用。")
@@ -1520,7 +1928,8 @@ class AuthStore:
         idle_value = session_idle_ttl_seconds()
         with self._tx() as conn:
             row = conn.execute(
-                "SELECT s.*, a.kind, a.login_name, a.display_name, a.must_change_password, a.status AS account_status "
+                "SELECT s.*, a.kind, a.login_name, a.display_name, a.must_change_password, "
+                "a.status AS account_status, a.email, a.email_verified_at "
                 "FROM admin_sessions s JOIN admin_accounts a ON a.id=s.account_id WHERE s.token_hash=?",
                 (token_hash,),
             ).fetchone()
@@ -1554,6 +1963,8 @@ class AuthStore:
                 "idle_expires_at": min(row["expires_at"], now + idle_value),
                 "idle_ttl": idle_value,
                 "must_change_password": bool(row["must_change_password"]),
+                "email": row["email"],
+                "email_verified_at": row["email_verified_at"],
             }
 
     def list_sessions(self, account_id: str, current_session_id: str | None = None) -> list[dict[str, Any]]:

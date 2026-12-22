@@ -24,6 +24,9 @@ from urllib.parse import urlparse
 _plans: dict[str, dict] = {}
 _REDACT_KEYS = {"secret", "plaintext", "key_hash", "token", "authorization"}
 
+# 需要有效组织成员关系（bound=True）才能写入的全局角色。internal_member 与组织角色一样受绑定裁剪。
+BOUND_SCOPE_ROLES = ("org_admin", "org_member", "internal_member")
+
 
 def _main():
     from server import main
@@ -208,8 +211,9 @@ def _scope_problem(
     """组织/团队角色写入范围：
 
     - org_admin：绑定组织下的团队/团队成员/项目（项目绑定再收窄到项目）。
-    - org_member：只有在目标团队是启用中的团队管理员（team_memberships.role=admin）
-      时，才能维护该团队成员与本团队项目；不能新建/改/停用团队本身。
+    - org_member / internal_member：只有在目标团队是启用中的团队管理员
+      （team_memberships.role=admin 且团队/所属组织启用）时，才能维护该团队成员与
+      本团队项目；不能新建/改/停用团队本身，也不能维护组织成员关系。
     """
     from server.auth import bindings as bindings_module
 
@@ -230,16 +234,9 @@ def _scope_problem(
     def is_team_admin(team_id: str) -> JSONResponse | bool:
         if not account_id:
             return deny("缺少账号身份，不能维护团队。")
-        rows = _keys_rows(
-            main,
-            "SELECT role, enabled FROM team_memberships WHERE team_id = ? AND user_id = ?",
-            (team_id, account_id),
-        )
-        if rows is None:
-            return deny("身份库读不了，无法校验团队管理员身份。")
-        if not rows or rows[0]["role"] != "admin" or not bool(rows[0]["enabled"]):
-            return deny("只有启用中的团队管理员可以维护该团队成员与项目。")
-        return True
+        if bindings_module.is_team_admin(main, account_id, team_id):
+            return True
+        return deny("只有启用中的团队管理员可以维护该团队成员与项目。")
 
     def check_team(
         op: dict, is_upsert: bool, *, require_org_admin: bool = True
@@ -425,7 +422,7 @@ def _check_ops_permission(ctx: dict, ops: object) -> JSONResponse | None:
         return main._forbidden(None, "变更文档含有未登记动作的操作，默认拒绝。", reason="unknown_op")
     role = main._role_of(ctx.get("account_id"))
     bound = False
-    if role in ("org_admin", "org_member"):
+    if role in BOUND_SCOPE_ROLES:
         try:
             from server.auth import bindings as bindings_module
 
@@ -436,11 +433,383 @@ def _check_ops_permission(ctx: dict, ops: object) -> JSONResponse | None:
         decision = main.evaluate(role, action, bound=bound)
         if not decision.allowed:
             return main._forbidden(action, reason=decision.reason)
-    if role in ("org_admin", "org_member"):
+    if role in BOUND_SCOPE_ROLES:
         problem = _scope_problem(main, ctx, ops, role)
         if problem is not None:
             return problem
     return None
+
+
+# ── 受控开通身份写入口（供 WP04 provisioning / WP05 invitations 调用）──────────
+
+ONBOARDING_UNSUPPORTED_OP = "unsupported_provision_op"
+ONBOARDING_SCOPE_INVALID = "identity_scope_invalid"
+ONBOARDING_APPLY_FAILED = "identity_apply_failed"
+
+# 仅允许默认开通/邀请接受需要的幂等 upsert；删除、停用、改角色以外的一切操作一律拒绝。
+ONBOARDING_PROVISION_OPS = frozenset({
+    "org.member.upsert", "team.member.upsert", "team.upsert", "project.upsert",
+})
+_ORG_MEMBER_FIELDS = frozenset({"op", "user_id", "organization_id", "user_role", "enabled"})
+_TEAM_MEMBER_FIELDS = frozenset({"op", "team_id", "user_id", "role", "enabled"})
+_TEAM_MODELS_FIELDS = frozenset({
+    "op", "id", "tenant_id", "organization_id", "name", "team_alias", "description", "models", "enabled",
+})
+_PROJECT_MODELS_FIELDS = frozenset({
+    "op", "id", "tenant_id", "team_id", "project_alias", "name", "description", "models", "enabled",
+})
+_ORG_MEMBER_ROLES = frozenset({"org_admin", "org_member"})
+_TEAM_MEMBER_ROLES = frozenset({"user", "admin"})
+
+
+def _provision_result(
+    *, ok: bool, error: str | None, change_id: str | None, ops_count: int,
+    retryable: bool = False, replayed: bool = False,
+) -> dict:
+    return {
+        "ok": ok,
+        "status": "applied" if ok else "failed",
+        "error": error,
+        "retryable": retryable,
+        "change_id": change_id,
+        "ops_count": ops_count,
+        "replayed": replayed,
+    }
+
+
+def _keys_one(main, sql: str, params: tuple = ()):
+    """返回 (row | None, readable)。身份库不可读时 readable=False（调用方失败关闭）。"""
+    rows = _keys_rows(main, sql, params)
+    if rows is None:
+        return None, False
+    return (rows[0] if rows else None), True
+
+
+def _nonempty_str(value) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _models_ok(value) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) and item.strip() for item in value)
+
+
+def _validate_org_member_op(main, op: dict) -> tuple[dict | None, str | None]:
+    if not set(op) <= _ORG_MEMBER_FIELDS:
+        return None, ONBOARDING_UNSUPPORTED_OP
+    user_id = op.get("user_id")
+    organization_id = op.get("organization_id")
+    if not _nonempty_str(user_id) or not _nonempty_str(organization_id):
+        return None, ONBOARDING_SCOPE_INVALID
+    role = op.get("user_role", "org_member")
+    if not isinstance(role, str) or role not in _ORG_MEMBER_ROLES:
+        return None, ONBOARDING_SCOPE_INVALID
+    enabled = op.get("enabled", True)
+    if not isinstance(enabled, bool):
+        return None, ONBOARDING_UNSUPPORTED_OP
+    org_row, readable = _keys_one(
+        main, "SELECT id, tenant_id, enabled FROM organizations WHERE id = ?", (organization_id,)
+    )
+    if not readable or org_row is None or not bool(org_row["enabled"]):
+        return None, ONBOARDING_SCOPE_INVALID
+    user_row, readable = _keys_one(
+        main, "SELECT id, tenant_id FROM users WHERE id = ?", (user_id,)
+    )
+    if not readable or user_row is None:
+        return None, ONBOARDING_SCOPE_INVALID
+    if str(user_row["tenant_id"]) != str(org_row["tenant_id"]):
+        return None, ONBOARDING_SCOPE_INVALID
+    return {
+        "op": "org.member.upsert",
+        "user_id": user_id,
+        "organization_id": organization_id,
+        "user_role": role,
+        "enabled": enabled,
+    }, None
+
+
+def _validate_team_member_op(
+    main, op: dict, batch_org_members: set[tuple[str, str]]
+) -> tuple[dict | None, str | None]:
+    if not set(op) <= _TEAM_MEMBER_FIELDS:
+        return None, ONBOARDING_UNSUPPORTED_OP
+    team_id = op.get("team_id")
+    user_id = op.get("user_id")
+    if not _nonempty_str(team_id) or not _nonempty_str(user_id):
+        return None, ONBOARDING_SCOPE_INVALID
+    role = op.get("role", "user")
+    if not isinstance(role, str) or role not in _TEAM_MEMBER_ROLES:
+        return None, ONBOARDING_SCOPE_INVALID
+    enabled = op.get("enabled", True)
+    if not isinstance(enabled, bool):
+        return None, ONBOARDING_UNSUPPORTED_OP
+    team_row, readable = _keys_one(
+        main,
+        "SELECT id, tenant_id, organization_id, enabled FROM teams WHERE id = ?",
+        (team_id,),
+    )
+    if not readable or team_row is None or not bool(team_row["enabled"]):
+        return None, ONBOARDING_SCOPE_INVALID
+    user_row, readable = _keys_one(
+        main, "SELECT id, tenant_id FROM users WHERE id = ?", (user_id,)
+    )
+    if not readable or user_row is None:
+        return None, ONBOARDING_SCOPE_INVALID
+    if str(user_row["tenant_id"]) != str(team_row["tenant_id"]):
+        return None, ONBOARDING_SCOPE_INVALID
+    org_id = team_row["organization_id"]
+    if org_id:
+        org_row, readable = _keys_one(
+            main, "SELECT id, tenant_id, enabled FROM organizations WHERE id = ?", (org_id,)
+        )
+        if not readable or org_row is None or not bool(org_row["enabled"]):
+            return None, ONBOARDING_SCOPE_INVALID
+        if str(org_row["tenant_id"]) != str(team_row["tenant_id"]):
+            return None, ONBOARDING_SCOPE_INVALID
+        member_row, readable = _keys_one(
+            main,
+            "SELECT enabled FROM organization_memberships WHERE user_id = ? AND organization_id = ?",
+            (user_id, org_id),
+        )
+        if not readable:
+            return None, ONBOARDING_SCOPE_INVALID
+        has_membership = member_row is not None and bool(member_row["enabled"])
+        if not has_membership and (user_id, str(org_id)) not in batch_org_members:
+            return None, ONBOARDING_SCOPE_INVALID
+    return {
+        "op": "team.member.upsert",
+        "team_id": team_id,
+        "user_id": user_id,
+        "role": role,
+        "enabled": enabled,
+    }, None
+
+
+def _validate_team_models_op(main, op: dict) -> tuple[dict | None, str | None]:
+    """team.upsert 只允许修改 models；其余字段若提供必须与现状一致（不覆盖名称/归属/启用）。"""
+    if not set(op) <= _TEAM_MODELS_FIELDS:
+        return None, ONBOARDING_UNSUPPORTED_OP
+    team_id = op.get("id")
+    if not _nonempty_str(team_id) or not _models_ok(op.get("models")):
+        return None, ONBOARDING_UNSUPPORTED_OP
+    row, readable = _keys_one(
+        main,
+        "SELECT id, tenant_id, organization_id, name, team_alias, description, enabled "
+        "FROM teams WHERE id = ?",
+        (team_id,),
+    )
+    if not readable or row is None or not bool(row["enabled"]):
+        return None, ONBOARDING_SCOPE_INVALID
+    org_id = row["organization_id"]
+    if org_id:
+        org_row, readable = _keys_one(
+            main, "SELECT id, tenant_id, enabled FROM organizations WHERE id = ?", (org_id,)
+        )
+        if not readable or org_row is None or not bool(org_row["enabled"]):
+            return None, ONBOARDING_SCOPE_INVALID
+        if str(org_row["tenant_id"]) != str(row["tenant_id"]):
+            return None, ONBOARDING_SCOPE_INVALID
+    existing = {
+        "tenant_id": row["tenant_id"],
+        "organization_id": org_id,
+        "name": row["name"],
+        "team_alias": row["team_alias"],
+        "description": row["description"],
+        "enabled": bool(row["enabled"]),
+    }
+    for field, current in existing.items():
+        if field not in op:
+            continue
+        provided = op[field]
+        if field == "enabled":
+            if not isinstance(provided, bool) or provided is not current:
+                return None, ONBOARDING_UNSUPPORTED_OP
+        elif provided != current:
+            return None, ONBOARDING_UNSUPPORTED_OP
+    return {
+        "op": "team.upsert",
+        "id": team_id,
+        "tenant_id": row["tenant_id"],
+        "organization_id": org_id,
+        "name": row["name"],
+        "team_alias": row["team_alias"],
+        "description": row["description"],
+        "models": list(op["models"]),
+        "enabled": bool(row["enabled"]),
+    }, None
+
+
+def _validate_project_models_op(main, op: dict) -> tuple[dict | None, str | None]:
+    """project.upsert 只允许修改 models；其余字段若提供必须与现状一致。"""
+    if not set(op) <= _PROJECT_MODELS_FIELDS:
+        return None, ONBOARDING_UNSUPPORTED_OP
+    project_id = op.get("id")
+    if not _nonempty_str(project_id) or not _models_ok(op.get("models")):
+        return None, ONBOARDING_UNSUPPORTED_OP
+    row, readable = _keys_one(
+        main,
+        "SELECT id, tenant_id, team_id, project_alias, name, description, enabled "
+        "FROM projects WHERE id = ?",
+        (project_id,),
+    )
+    if not readable or row is None or not bool(row["enabled"]):
+        return None, ONBOARDING_SCOPE_INVALID
+    team_id = row["team_id"]
+    team_row, readable = _keys_one(
+        main,
+        "SELECT id, tenant_id, organization_id, enabled FROM teams WHERE id = ?",
+        (team_id,),
+    )
+    if not readable or team_row is None or not bool(team_row["enabled"]):
+        return None, ONBOARDING_SCOPE_INVALID
+    if str(team_row["tenant_id"]) != str(row["tenant_id"]):
+        return None, ONBOARDING_SCOPE_INVALID
+    if team_row["organization_id"]:
+        org_row, readable = _keys_one(
+            main, "SELECT id, tenant_id, enabled FROM organizations WHERE id = ?",
+            (team_row["organization_id"],),
+        )
+        if not readable or org_row is None or not bool(org_row["enabled"]):
+            return None, ONBOARDING_SCOPE_INVALID
+    existing = {
+        "tenant_id": row["tenant_id"],
+        "team_id": team_id,
+        "project_alias": row["project_alias"],
+        "name": row["name"],
+        "description": row["description"],
+        "enabled": bool(row["enabled"]),
+    }
+    for field, current in existing.items():
+        if field not in op:
+            continue
+        provided = op[field]
+        if field == "enabled":
+            if not isinstance(provided, bool) or provided is not current:
+                return None, ONBOARDING_UNSUPPORTED_OP
+        elif provided != current:
+            return None, ONBOARDING_UNSUPPORTED_OP
+    return {
+        "op": "project.upsert",
+        "id": project_id,
+        "tenant_id": row["tenant_id"],
+        "team_id": team_id,
+        "project_alias": row["project_alias"],
+        "name": row["name"],
+        "description": row["description"],
+        "models": list(op["models"]),
+        "enabled": bool(row["enabled"]),
+    }, None
+
+
+def _normalize_onboarding_ops(main, ops: object) -> tuple[list[dict] | None, str | None]:
+    if not isinstance(ops, list):
+        return None, ONBOARDING_UNSUPPORTED_OP
+    batch_org_members: set[tuple[str, str]] = set()
+    for item in ops:
+        if (
+            isinstance(item, dict)
+            and item.get("op") == "org.member.upsert"
+            and item.get("enabled", True) is not False
+            and _nonempty_str(item.get("user_id"))
+            and _nonempty_str(item.get("organization_id"))
+        ):
+            batch_org_members.add((str(item["user_id"]), str(item["organization_id"])))
+    normalized: list[dict] = []
+    for item in ops:
+        if not isinstance(item, dict):
+            return None, ONBOARDING_UNSUPPORTED_OP
+        name = item.get("op")
+        if not isinstance(name, str) or name not in ONBOARDING_PROVISION_OPS:
+            return None, ONBOARDING_UNSUPPORTED_OP
+        if name == "org.member.upsert":
+            op, error = _validate_org_member_op(main, item)
+        elif name == "team.member.upsert":
+            op, error = _validate_team_member_op(main, item, batch_org_members)
+        elif name == "team.upsert":
+            op, error = _validate_team_models_op(main, item)
+        else:
+            op, error = _validate_project_models_op(main, item)
+        if error is not None:
+            return None, error
+        normalized.append(op)
+    return normalized, None
+
+
+def _onboarding_change_id(normalized_ops: list[dict], idempotency_key: str | None,
+                         source_kind: str, source_id: str) -> str:
+    key = idempotency_key.strip() if isinstance(idempotency_key, str) else ""
+    seed = key or json.dumps(
+        {"ops": normalized_ops, "source": f"{source_kind}:{source_id}"},
+        ensure_ascii=False, sort_keys=True,
+    )
+    return "onb_" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:20]
+
+
+async def apply_onboarding_identity_ops(
+    ops: object,
+    *,
+    source_kind: str = "",
+    source_id: str = "",
+    operator: str = "onboarding-worker",
+    idempotency_key: str | None = None,
+    runner=None,
+) -> dict:
+    """受控内部身份写入口：仅供服务端开通任务调用，不暴露为 HTTP 路由。
+
+    返回稳定结果字典（永不抛出未处理异常、不泄露 SQL / 命令行原始输出）：
+      {
+        "ok": bool, "status": "applied" | "failed",
+        "error": None | "unsupported_provision_op" | "identity_scope_invalid" | "identity_apply_failed",
+        "retryable": bool, "change_id": str | None, "ops_count": int, "replayed": bool,
+      }
+
+    约定：
+    - 只接受 `org.member.upsert`、`team.member.upsert`、`team.upsert`、`project.upsert`；
+      team/project upsert 仅允许修改 `models`，其他字段若提供必须与现状一致，避免覆盖名称/归属。
+    - 执行前校验目标组织/团队/项目存在且启用、租户与层级匹配、用户存在；身份库不可读按失败关闭。
+    - 通过既有 `_run_admin` / `admin apply` 变更通道执行；相同 `idempotency_key` 生成确定性
+      change_id，重复调用由网关按幂等重放处理（upsert 不产生重复成员关系）；也可注入 runner 测试。
+    - 网关失败（非 0 退出码、报告不成功、执行器异常）统一映射为 identity_apply_failed 且
+      retryable=True，由调用方保留任务并重试；空 ops 列表作为无操作成功返回。
+    """
+    main = _main()
+    normalized, error = _normalize_onboarding_ops(main, ops)
+    if error is not None:
+        return _provision_result(
+            ok=False, error=error, change_id=None, ops_count=0, retryable=False
+        )
+    assert normalized is not None
+    change_id = _onboarding_change_id(normalized, idempotency_key, source_kind, source_id)
+    if not normalized:
+        return _provision_result(ok=True, error=None, change_id=change_id, ops_count=0)
+    reason = f"{source_kind}:{source_id}" if source_kind or source_id else "onboarding"
+    doc = {
+        "change_id": change_id,
+        "actor": str(operator or "onboarding-worker"),
+        "reason": reason[:500],
+        "source_ip": "internal",
+        "ops": normalized,
+    }
+    executor = runner or _run_admin
+    try:
+        code, report, _detail, _secret = await executor(doc, plan_only=False)
+    except Exception:
+        return _provision_result(
+            ok=False, error=ONBOARDING_APPLY_FAILED, change_id=change_id,
+            ops_count=len(normalized), retryable=True,
+        )
+    ok = code == 0 and isinstance(report, dict) and report.get("ok") is True
+    if not ok:
+        return _provision_result(
+            ok=False, error=ONBOARDING_APPLY_FAILED, change_id=change_id,
+            ops_count=len(normalized), retryable=True,
+        )
+    return _provision_result(
+        ok=True,
+        error=None,
+        change_id=change_id,
+        ops_count=len(normalized),
+        replayed=bool(report.get("replayed")),
+    )
 
 
 def _validate_change_proposal(

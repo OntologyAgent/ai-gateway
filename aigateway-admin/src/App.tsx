@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AppShell } from "@/components/app/AppShell";
 import { Upstreams } from "@/pages/Upstreams";
 import { Providers } from "@/pages/Providers";
@@ -26,8 +26,11 @@ import { Subscriptions } from "@/pages/Subscriptions";
 import { CostAllocation } from "@/pages/CostAllocation";
 import { Tracking } from "@/pages/Tracking";
 import { Login } from "@/pages/Login";
+import { Register } from "@/pages/Register";
+import { RegisterVerify } from "@/pages/RegisterVerify";
 import { AcceptInvite } from "@/pages/AcceptInvite";
 import { ResetPassword } from "@/pages/ResetPassword";
+import { Onboarding } from "@/pages/Onboarding";
 import { Governance } from "@/pages/Governance";
 import { Alerts } from "@/pages/Alerts";
 import { DeniedRequests } from "@/pages/DeniedRequests";
@@ -41,6 +44,7 @@ import { Playground } from "@/pages/Playground";
 import { Overview } from "@/pages/Overview";
 import { Health } from "@/pages/Health";
 import { getSession, type Session } from "@/lib/auth";
+import { publicAuthRoute } from "@/lib/onboarding";
 import { Permissions } from "@/pages/Permissions";
 import { UsageSummary } from "@/pages/UsageSummary";
 import { useCan } from "@/lib/permissions";
@@ -52,6 +56,7 @@ function RequireAction({ action, children }: { action: string; children: ReactNo
 }
 
 export default function App() {
+  const location = useLocation();
   const [session, setSession] = useState<Session | null | undefined>(undefined);
 
   const refresh = useCallback(async () => {
@@ -71,12 +76,21 @@ export default function App() {
     };
   }, [refresh]);
 
-  if (window.location.pathname.startsWith("/accept-invite")) {
+  const publicPage = publicAuthRoute(location.pathname);
+  if (publicPage === "accept-invite") {
     return <AcceptInvite />;
   }
 
-  if (window.location.pathname.startsWith("/reset-password")) {
+  if (publicPage === "reset-password") {
     return <ResetPassword />;
+  }
+
+  if (publicPage === "register-verify") {
+    return <RegisterVerify />;
+  }
+
+  if (publicPage === "register") {
+    return <Register />;
   }
 
   if (session === undefined) {
@@ -129,6 +143,7 @@ export default function App() {
         <Route path="usage" element={<RequireAction action="usage.events.read"><UsageEvents /></RequireAction>} />
         <Route path="usage-summary" element={<RequireAction action="usage.summary.read"><UsageSummary /></RequireAction>} />
         <Route path="permissions" element={<RequireAction action="account.read"><Permissions /></RequireAction>} />
+        <Route path="onboarding" element={<RequireAction action="onboarding.write"><Onboarding /></RequireAction>} />
         <Route path="security" element={<Security />} />
         <Route path="system" element={<RequireAction action="system.read"><System /></RequireAction>} />
         <Route path="ui" element={<UiGuide />} />

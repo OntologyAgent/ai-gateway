@@ -14,6 +14,7 @@ aigateway-admin/
 ├── server/              后端服务。main.py 装配路由与接口；按领域分包：
 │   ├── core/            DB 连接/列探测、时间、结构常量等共享基础
 │   ├── auth/            身份认证、会话、权限矩阵、账号绑定与找回密码
+│   ├── onboarding/      系统邮件与模板、自助注册、统一邀请、默认开通任务、外部身份绑定底座
 │   ├── pricing/         价格表、规则集、平台费、积分包、订阅套餐、试算与计价引擎
 │   ├── chat/            对话通道（表单、预填、校验、工具、A2UI、日志）
 │   ├── subscriptions/   订阅服务、成本分摊与模板
@@ -43,7 +44,8 @@ aigateway-admin/
 │   ├── dev-api.sh       管理面前台启动（npm run api 走的就是它），口令只从环境变量读
 │   ├── test-backend.sh  后端 unittest（tests/backend，不依赖常驻服务）
 │   ├── coverage-backend.sh 后端 unittest + 行覆盖率门（COVERAGE_MIN 可调）
-│   ├── run-checks.sh    逐支跑回归并汇总（46 支，含 check-ui / check-unsaved-close；两支都需 5177 前端开发服务）；测试账号由 login-helper.mjs 自动初始化
+│   ├── run-checks.sh    逐支跑回归并汇总（44 支，含 check-ui / check-unsaved-close；两支都需 5177 前端开发服务）；测试账号由 login-helper.mjs 自动初始化
+│   ├── check-onboarding.mjs 账号入驻自包含回归：临时 uvicorn / Vite 预览 / 本机 SMTP / 临时数据库，不依赖常驻服务与外网
 │   ├── check-*.mjs      回归脚本（Playwright）
 │   └── seed-*.py、probe-upstream.py、m051-seed.py   造数与本机假上游
 ├── ../.githooks/        提交钩子：pre-commit（过程文件/密钥扫描、rustfmt、oxlint）、
@@ -95,7 +97,7 @@ ADMIN_DB=/path/gw-admin.db ./.venv/bin/python -m server.bootstrap_admin --login-
 ```
 
 生产形态是一个进程同时服务 `dist/` 与 `/api`：先 `npm run build`，再按上面启动。
-Python 依赖见 `server/requirements.txt`（身份认证新增 `argon2-cffi>=23.1`，用于 Argon2id 密码哈希）。
+Python 依赖见 `server/requirements.txt`（身份认证使用 `argon2-cffi>=23.1` 做 Argon2id 密码哈希；系统邮件授权码加密使用固定版本 `cryptography==51.0.1`）。
 `server.bootstrap_admin` 也支持 `--password-stdin` 从标准输入读一行密码直接激活账号；不传则只输出邀请链接。账号已存在时只返回现状、不重置密码。
 
 前台起管理面也可以 `npm run api`（走 `scripts/dev-api.sh`）：它**只从环境变量读网关管理令牌**，缺 `GATEWAY_ADMIN_TOKEN`
@@ -113,6 +115,8 @@ Python 依赖见 `server/requirements.txt`（身份认证新增 `argon2-cffi>=23
 | `PASSWORD_MIN_LENGTH` / `PASSWORD_MAX_LENGTH` | 密码长度约束，默认 12 / 128 个字符（下限最低 8、上限最高 256）；不强制字符类别、不接外部泄露库 |
 | `LOGIN_FAIL_WINDOW_SECONDS` / `LOGIN_FAIL_LIMIT` / `LOGIN_LOCK_SECONDS` | 登录失败限流窗口 / 阈值 / 封禁时长，默认 60 秒 / 10 次 / 300 秒；按来源 IP 与「IP + 账号」双维度计数 |
 | `ADMIN_COOKIE_SECURE` | 置 1 时 cookie 带 Secure（走 https 时才开） |
+| `ADMIN_MAIL_SECRET_KEY` | V1.5 系统邮件 SMTP 授权码加密主密钥，至少 32 个字符；服务端用 HKDF-SHA256 派生 Fernet 密钥。只走环境变量，不落库、不进日志、不提交仓库；缺失/过短/变更时的表现见「账号入驻与系统邮件（V1.5）」 |
+| `ADMIN_MAIL_WORKER_DISABLED` | 置 `1` 时关闭后台邮件投递 worker（排障/测试用）；默认启动，单轮询 5 秒、单次 SMTP 超时 10 秒、失败最多重试 5 次，进程重启后无待发内容按稳定错误码失败关闭 |
 | `GATEWAY_BASE_URL` / `GATEWAY_ADMIN_TOKEN` | 网关地址与独立管理令牌，浏览器不持有 |
 | `GATEWAY_PUBLIC_URL` | 签发密钥后明文卡上给用户复制的网关地址（客户端 Base URL）；不配时退回 `GATEWAY_BASE_URL`。管理面在容器内常把 `GATEWAY_BASE_URL` 配成内网主机名，这时要单独配一个用户机器能访问的地址 |
 | 网关侧 `GATEWAY_CORS_ORIGINS` | Playground 由浏览器直连网关 `/v1/*`（不经管理面），网关必须把管理面来源加入白名单（如 `http://127.0.0.1:8788`），否则页面提示检查 CORS 配置 |
@@ -166,11 +170,11 @@ docker run --rm -p 127.0.0.1:8788:8788 \
 认证与会话：`POST /api/auth/login`（只接受 `{username,password}`；共享口令登录已移除）、`POST /api/auth/logout`、`GET /api/auth/session`、`POST /api/auth/reauth`（敏感操作二次验证：核对当前密码换一次性凭证，绑定账号 + 会话 + 变更计划，300 秒失效，独立限流；需登录，属于 self）；登录与会话响应带 `account.role` 与 `permissions`（`role / role_label / actions / scope / audit_filter`）；
 邀请：`POST /api/auth/invite/info`、`POST /api/auth/invite/accept`（邀请链接用 `#token=` 片段，令牌可经 POST 提交，不进访问日志）；
 账号管理：`GET/POST /api/auth/accounts`、`POST /api/auth/accounts/{id}/disable|enable|invite|reset-password|role`（重置必须提交管理员自己的当前密码再认证，重置后强制下次改密并撤销目标全部会话；内部账号创建时可带 `role`，不传默认 `internal_readonly`；`/role` 只接受 V1.0 四个可分配内部角色，改角色撤销目标全部会话并记 `role_changed` 审计；停用或降级最后启用的平台超管返回 409 `last_platform_admin`）；
-权限对照：`GET /api/auth/permissions`（只读 7 角色 × 29 动作矩阵，需 `account.read`）；
+权限对照：`GET /api/auth/permissions`（只读 8 角色 × 33 动作矩阵，需 `account.read`）；
 改密与会话：`POST /api/auth/password/change`、`GET /api/auth/sessions`、`DELETE /api/auth/sessions/{session_id}`、`POST /api/auth/sessions/revoke-others`；
 审计：`GET /api/auth/events`（仅完整审计权限角色可读，部分审计角色返回 403 `partial_audit`）；健康：`GET /api/health` 含 `admin_db_ready` / `session_idle_ttl_seconds` / `session_max_ttl_seconds` / `max_sessions_per_account`。
 
-权限守卫：所有 `/api/*` 在中间件按「角色权限矩阵」（7 角色 × 29 动作，唯一数据源 `AiGateway-管理面功能清单.xlsx`）做默认拒绝校验；未登记动作的 `/api/*` 路由一律 403 `unregistered_route`；`/api/change/plan` 与 `/api/change/apply` 把变更文档里的每个 op 逐条映射动作，混合文档只要有一项越权就整份拒绝，未知 op 返回 403 `unknown_op`；`/api/changes` 按 `audit.read` 的类别过滤（运维只看配置 / 重载，成本管理员只看价格 / 配额）；外部账号 V1.0 无角色，业务接口默认 403，只保留本人安全操作。
+权限守卫：所有 `/api/*` 在中间件按「角色权限矩阵」（8 角色 × 33 动作，唯一真值来源是 `server/auth/permissions.py` 的 `MATRIX_ZH` / `ACTION_ROWS`，单测逐格守住）做默认拒绝校验；未登记动作的 `/api/*` 路由一律 403 `unregistered_route`；`/api/change/plan` 与 `/api/change/apply` 把变更文档里的每个 op 逐条映射动作，混合文档只要有一项越权就整份拒绝，未知 op 返回 403 `unknown_op`；`/api/changes` 按 `audit.read` 的类别过滤（运维只看配置 / 重载，成本管理员只看价格 / 配额）；外部账号默认无全局角色，业务接口默认 403，只保留本人安全操作与基于组织成员关系的绑定范围动作。
 
 读：`GET /api/changes`（每条含分类 `category`、来源 `source`（`admin_changes` / `admin_auth_events`）、数据范围 `scope`（null = 未知）、关键字段改前改后 `changes`、结果摘要 `detail`；可选 `category=config|key|quota|price|permission|reload` 过滤，未知分类 422；完整审计角色看到登记库变更 + 管理库账号与权限审计合并行，运维 / 成本管理员仍只看到各自类别）、`GET /api/gateway/status`、`/api/gateway/version`（版本、构建提交号、启动时刻、运行时长）、
 `/api/gateway/schema`（两个库的结构是否齐全、缺什么、现在能不能写）、
@@ -205,6 +209,65 @@ docker run --rm -p 127.0.0.1:8788:8788 \
 
 退出码映射：0 → 200，2 校验失败 → 422，3 `change_id` 冲突 → 409，其他 → 500。
 重载失败不影响「已落库」的事实：响应里 `reload.ok = false`，前端显示「已落库、未重载」。
+
+## 账号入驻与系统邮件（V1.5）
+
+### 功能范围与 V1.5 / V1.6 边界
+
+V1.5 交付：
+
+- **系统邮件服务**：平台超管在 `/onboarding`「邮件服务」配置统一 SMTP（主机、端口、`ssl` / `starttls` / `none`、账号与授权码、发件人、回复地址、站点名称、`public_base_url`、支持邮箱），支持测试发送与投递记录；SMTP 授权码只在服务端加密保存，接口不回显，只会报「授权码已配置 / 未配置」。
+- **邀请模板**：账号 / 组织 / 团队三类邀请模板（主题、HTML / 纯文本正文），变量走白名单，支持预览、测试发送、保存新版本、恢复默认与版本记录。
+- **自助注册**：平台超管配置域名白名单与默认开通策略后，登录页出现「申请注册」；白名单邮箱提交后收到一次性验证邮件，打开 `/register/verify#token=...` 设置密码与显示名称；白名单外与已有账号返回统一受理提示、不泄露账号是否存在；关闭开关后入口隐藏且公开接口仍统一提示。
+- **默认开通**：新注册账号默认全局角色为 `internal_member`（最小权限、按组织 / 团队绑定范围裁剪）；默认开通任务把默认组织 / 组织角色、默认团队 / 团队角色、可选默认项目与默认模型列表通过既有网关 `admin apply` 写入身份库（`org.member.upsert`、`team.member.upsert`、`team.upsert`、`project.upsert`，身份库结构不变）；引用失效、默认模型为空或不存在时禁止开启注册。
+- **统一邀请与生命周期**：账号、组织、团队邀请共用 `admin_invitations` 与一次性令牌；支持创建、重发（旧链接立即失效）、撤销、单次消费、过期拒绝与幂等接受；已有账号接受只补成员关系、不重置密码或全局角色，新账号接受则建号并设密；接受成功同时处理管理库与身份库，开通失败时保留已接受状态并提供管理员重试。
+- **授权边界**：平台超管可管理全平台；`org_admin` 仅能在绑定组织内创建 / 重发 / 撤销组织邀请；`org_admin`、`org_member`、`internal_member` 的 `team.invite` 仅限绑定范围且要求目标团队管理员关系；团队管理员不能借团队邀请越权新增组织成员；跨组织 / 跨团队返回 `403 out_of_scope` 或界面明确拒绝。
+- **失败降级**：发信失败不影响账号与邀请创建，邀请列表与投递记录显示脱敏失败原因，页面保留一次性链接复制入口；恢复 SMTP 后可重试投递。开通任务失败保留账号 / 已接受邀请，管理员可重试，幂等 upsert 不会重复成员关系。
+- **审计与零明文**：注册、验证、默认开通、邀请创建 / 重发 / 撤销 / 接受、邮件配置 / 模板 / 策略变更、投递重试与开通重试均写审计；审计、日志、接口响应、列表与数据库中不出现明文密码、一次性令牌、SMTP 授权码或 `ADMIN_MAIL_SECRET_KEY`。
+
+**V1.5 不宣称单点登录已上线（V1.6 边界）**：V1.5 只交付账号独立邮箱与外部身份绑定表 `admin_account_identities` 的底座，以及权限矩阵里预留的 `sso.write` 动作；钉钉、飞书、Microsoft Entra、其他 OIDC / SAML 提供商、SSO 域名白名单与默认开通复用、绑定 / 解绑管理与 SSO 审计属于 V1.6。V1.6 复用同一套账号、组织 / 团队、默认开通策略与统一邀请规则，不另建账号体系；本地密码登录始终可用。邮件通道首期只做 SMTP，不含 Resend 等第三方通道。
+
+### `ADMIN_MAIL_SECRET_KEY` 与凭据保护
+
+```bash
+# 生成示例：输出只留在当前终端/密钥管理设施，不写入仓库、README 或数据库
+export ADMIN_MAIL_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
+```
+
+- 主密钥至少 32 个字符；服务端用 HKDF-SHA256（固定 salt / info）派生 Fernet 密钥，每次加密使用随机 IV；数据库只保存密文（`admin_mail_settings.password_ciphertext`）。
+- 缺失或过短时保存 / 启用 / 测试发送返回稳定错误码 `mail_secret_key_unavailable`（过短也按不可用失败关闭），不会回退明文、不会自动生成密钥。
+- 密钥变更导致旧授权码无法解密时返回 `mail_secret_unreadable`；换回正确密钥恢复，或在旧密钥仍可用时先清空 / 用新密钥重新保存授权码，再切换环境变量。V1.5 不实现多密钥自动轮换。
+- 密钥与授权码不进入数据库、日志、审计、API 响应或测试输出；测试只在临时进程环境里注入随机值并断言零命中。
+
+### 管理库 schema v11 迁移、备份与回滚
+
+- 启动时 `AuthStore.initialize()` 自动从 v10 升到 v11（单事务，幂等）：给 `admin_accounts` 补 `email` / `email_verified_at`；重建 `admin_invitations` 为统一邀请表（保留旧行，`account_id` 可空，旧邀请迁移为 `target_type='account'`，校验行数与 `token_hash` 唯一 / 非空）；新建 `admin_registration_requests`、`admin_mail_settings`、`admin_mail_templates`、`admin_mail_template_versions`、`admin_mail_deliveries`、`admin_onboarding_policy`、`admin_onboarding_jobs`、`admin_account_identities`。身份库 `KEYS_DB` 结构不变。
+- **迁移前必须备份 `ADMIN_DB`**（例如停掉管理面后用 `sqlite3 ... ".backup ..."` 或既有 `admin backup --admin` 流程），并确认有可恢复副本；迁移失败会回滚事务并阻止启动，不会留下半套表。
+- **回滚**：V1.5 不提供自动降级脚本，也不把新表数据回写成旧结构；回滚代码前停服务、恢复迁移前备份，再启动旧版本。迁移完成后新增的账号邮箱、邀请、投递与策略数据随备份一起回退，需自行评估。
+- 首次部署或升级后可用 `GET /api/health`（`admin_db_ready`）与系统 schema 接口确认管理库可读；邮件 worker 随应用启动，若用 `ADMIN_MAIL_WORKER_DISABLED=1` 关闭，投递会停在 `pending`，恢复前不要清理投递记录。
+
+**旧 `notification_channels` 兼容**：V1.5 不迁移、不删除旧告警通知渠道。找回密码仍按「系统邮件就绪则优先入队系统邮件 → 否则使用旧的启用邮件通知渠道 → 都没有则由管理员在账号页生成一次性重置链接人工转发」的顺序降级；告警投递继续走旧 `notification_channels` / `alert_deliveries`。旧渠道中的邮件配置不会被自动复制到系统邮件设置。
+
+### 新接口与页面
+
+- 公开：`GET /api/auth/register/info`、`POST /api/auth/register`、`POST /api/auth/register/verify/info`、`POST /api/auth/register/verify/accept`；统一邀请 `POST /api/auth/invite/info`、`POST /api/auth/invite/accept`。
+- 平台超管（`onboarding.write`）：`GET/PUT /api/onboarding/mail`、`POST /api/onboarding/mail/test`、`GET /api/onboarding/mail/templates`、`PUT /api/onboarding/mail/templates/{template_key}`、`POST /api/onboarding/mail/templates/{template_key}/preview|reset|test`、`GET/PUT /api/onboarding/policy`、`GET /api/onboarding/deliveries`、`POST /api/onboarding/deliveries/{delivery_id}/retry`、`POST /api/onboarding/jobs/{job_id}/retry`。
+- 邀请：`GET/POST /api/organizations/{org_id}/invitations`、`POST /api/organizations/{org_id}/invitations/{invitation_id}/resend|revoke`（`org.invite`）；`GET/POST /api/teams/{team_id}/invitations`、`POST /api/teams/{team_id}/invitations/{invitation_id}/resend|revoke`（`team.invite` + 团队管理员范围）；账号邀请沿用 `POST /api/auth/accounts` / `.../invite` 与 `GET /api/auth/accounts/{id}/invitations`。
+- 账号邮箱：`PUT /api/auth/accounts/{id}/email`（`account.write` + 二次验证动作 `account.email`）。
+- 页面：`/onboarding`（邮件服务 / 邀请模板 / 自助注册与默认开通 / 投递记录，需 `onboarding.write`）；登录页「申请注册」；`/register`、`/register/verify`、`/accept-invite`；组织详情「邀请成员」与「邀请记录」、团队详情「邀请成员」与邀请记录、用户详情账号邮箱与邀请入口。
+
+权限矩阵口径为 **8 角色 × 33 动作**：新增动作 `onboarding.write`、`org.invite`、`team.invite`、`sso.write`；角色为 `platform_admin`、`ops`、`cost_admin`、`internal_readonly`、`internal_member`、`org_admin`、`org_member`、`machine`。`internal_member` 是默认注册角色，只拿到绑定范围读取动作与 `team.invite`，不能看入驻配置、账号、审计、全量配置或使用对话；`org_admin` / `org_member` 的绑定范围由启用的组织成员关系（及团队关系）决定，关系缺失时失败关闭。
+
+### 故障处理
+
+| 现象 | 处理 |
+|---|---|
+| 保存 / 启用 / 测试发送返回 `mail_secret_key_unavailable` | 检查运行进程是否注入 `ADMIN_MAIL_SECRET_KEY` 且长度 ≥ 32；确认没有在日志里打印其值，重新保存 / 测试。 |
+| 返回 `mail_secret_unreadable` | 当前密钥与加密授权码时使用的密钥不一致；换回旧密钥，或在旧密钥仍可用时重新保存 SMTP 授权码再切新密钥。 |
+| 投递记录 `failed` / 页面显示「投递失败」 | 查看脱敏 `last_error`（如 `smtp_connect_failed`）与尝试次数；修复 SMTP 后点击「重试投递」或重发邀请；邀请仍有效，可复制一次性链接人工发送。 |
+| 开通任务 `failed` / 注册或邀请页面提示默认开通失败 | 检查身份库与网关 `GATEWAY_BIN admin apply`；修复后由平台超管调用 `POST /api/onboarding/jobs/{job_id}/retry`（当前界面不提供任务重试按钮）；幂等 upsert 不会产生重复成员关系。 |
+| 默认策略无法开启自助注册 | 检查默认组织 / 团队 / 项目是否启用且层级匹配、默认模型列表是否非空且存在于登记库、域名白名单格式是否合法；按接口返回的字段错误修正后重试。 |
+| 旧通知渠道邮件与系统邮件并存 | 找回密码优先用已就绪的系统邮件，告警仍走旧渠道；两者不会自动同步，需分别维护。 |
 
 ## 对话通道（M12.1）
 
@@ -328,7 +391,7 @@ ALTER TABLE virtual_keys ADD COLUMN created_at TEXT;   -- 签发时刻
 ALTER TABLE virtual_keys ADD COLUMN note TEXT;         -- 备注
 ```
 
-身份库 keys 现为 v13：v5 建字典与成本中心，v6 加联系人与密钥可用模型，v7–v13（V1.2.1）改为用户 / 组织 / 团队 / 项目 / Agent 归属模型、删除旧 `subjects` 表与 `subject_id`、增加封禁、模型上限与密钥别名（同时删除客户表）。登记库现为 v11（v8–v11 新增模型组、可见性与配额作用域变化）；用量库现为 v6（v4–v6 被拒记录、配额用量与身份维度）。管理库结构 v10 在 v7（V1.2：账号绑定、告警与通知、找回密码令牌表）基础上新增模型别名、接入点绑价，以及订阅绑定、订阅账单、订阅用量评级与账期分摊表；成本重算、组织结算单与导出表已退场，新库不再创建，既有库保留历史表。旧价格数据先用 `python -m server.pricing_migration --registry <登记库> --admin-db <管理库>` 迁入管理库，再跑 `admin migrate --registry <path> --keys <path> --usage <path>` 升到最新版本；顺序不能反。管理库为空而登记库仍有价格数据时，价格表页面与 `price.publish` 返回 503 / 校验提示（需要运行迁移工具）。
+身份库 keys 现为 v13：v5 建字典与成本中心，v6 加联系人与密钥可用模型，v7–v13（V1.2.1）改为用户 / 组织 / 团队 / 项目 / Agent 归属模型、删除旧 `subjects` 表与 `subject_id`、增加封禁、模型上限与密钥别名（同时删除客户表）。登记库现为 v11（v8–v11 新增模型组、可见性与配额作用域变化）；用量库现为 v6（v4–v6 被拒记录、配额用量与身份维度）。管理库结构 v11 在 v10（模型别名、接入点绑价、订阅绑定 / 账单 / 用量评级 / 账期分摊）基础上新增 V1.5 入驻能力：账号邮箱与外部身份绑定、统一 `admin_invitations`、注册请求、系统邮件配置 / 模板 / 投递、入驻策略与开通任务；v10→v11 迁移细节见「账号入驻与系统邮件（V1.5）」。成本重算、组织结算单与导出表已退场，新库不再创建，既有库保留历史表。旧价格数据先用 `python -m server.pricing_migration --registry <登记库> --admin-db <管理库>` 迁入管理库，再跑 `admin migrate --registry <path> --keys <path> --usage <path>` 升到最新版本；顺序不能反。管理库为空而登记库仍有价格数据时，价格表页面与 `price.publish` 返回 503 / 校验提示（需要运行迁移工具）。
 加完（不论手抄还是 `admin migrate`）都要**重启网关**：网关启动时才探测这些列，重启之前它看不到 `expires_at`。那时的表现是「签发 Key」表单里到期时间置灰并写明原因，
 绕过界面直接提交带到期时间的签发也会在预览接口被拦下（422）。前缀、创建时间、备注三列缺了不影响签发，只是列表里对应的信息是空的。
 
@@ -404,7 +467,7 @@ V1.2 封版（2026-12-19）：配额与限流、模型可见性、路由与可�
 
 统计时区第一期（2026-12-15）：登记库 `settings` 表 + `usage.day_offset`（UTC 或固定偏移 ±HH:MM），网关按偏移归日并在重载时同步；usage 迁移 v3 建 `usage_meta`；`admin rebuild-usage-daily` 支持 `--plan` 预览、备份与单事务重建；管理面接口统一返回 `timezone_offset_minutes` / `timezone_label`，口径不一致返回 503 `usage_summary_rebuild_required`；系统信息页新增「统计时区」配置卡（`setting.upsert`，`config.write`），用量汇总页新增统计时区标签与自定义日期，概览 / 健康 / 密钥 / 对话标题改动态时区标签；`check-usage-summary`、`check-migrations` 适配，单测与回归更新。
 
-管理面权限管理（2026-12-15）：在身份认证基础上落地 V1.0 权限管理。`server/permissions.py` 定义 7 角色 × 24 动作矩阵、默认拒绝判定、路由分类、写操作与对话工具动作映射（矩阵唯一数据源为 `design/AiGateway-管理面功能清单.xlsx`「角色权限矩阵」，单测逐格比对）；管理库新增 `admin_account_roles`（`ADMIN_DB` 的 `user_version` 1→2 自动加表，回填 bootstrap 账号→`platform_admin`、其他内部账号→`internal_readonly`、外部账号不建角色；读不到权限表失败关闭）。V1.0 可分配内部角色为平台超管 / 运维 / 成本管理员 / 内部只读；外部账号无角色，只保留本人安全操作。账号管理页显示角色、新建可选角色、可改角色（改角色撤销目标全部会话并记审计）；新增只读「权限对照」页；前端按会话权限裁剪侧栏、路由、写按钮与对话面板，无权限路由落到安全设置并显示提示，后端仍逐次强制校验；最后启用的平台超管不可停用或降级，`server.bootstrap_admin` 可作为本机恢复入口。组织 / 项目绑定与 `quota.request` 留 V1.2。
+管理面权限管理（2026-12-15）：在身份认证基础上落地 V1.0 权限管理。`server/permissions.py` 定义权限矩阵（V1.0 时为 7 角色 × 24 动作，现为 8 角色 × 33 动作）、默认拒绝判定、路由分类、写操作与对话工具动作映射（矩阵唯一数据源为 `design/AiGateway-管理面功能清单.xlsx`「角色权限矩阵」，单测逐格比对）；管理库新增 `admin_account_roles`（`ADMIN_DB` 的 `user_version` 1→2 自动加表，回填 bootstrap 账号→`platform_admin`、其他内部账号→`internal_readonly`、外部账号不建角色；读不到权限表失败关闭）。V1.0 可分配内部角色为平台超管 / 运维 / 成本管理员 / 内部只读；外部账号无角色，只保留本人安全操作。账号管理页显示角色、新建可选角色、可改角色（改角色撤销目标全部会话并记审计）；新增只读「权限对照」页；前端按会话权限裁剪侧栏、路由、写按钮与对话面板，无权限路由落到安全设置并显示提示，后端仍逐次强制校验；最后启用的平台超管不可停用或降级，`server.bootstrap_admin` 可作为本机恢复入口。组织 / 项目绑定与 `quota.request` 留 V1.2。
 没做：MCP 工具集（对话的工具表已是 JSON Schema，要暴露成 MCP server 时不用重写）；机器令牌、2FA / 通行密钥 / 单点登录、客户门户等按功能清单留 V2.0 / V2.1。
 
 ## 校验脚本
@@ -417,7 +480,7 @@ V1.2 封版（2026-12-19）：配额与限流、模型可见性、路由与可�
 cd aigateway-admin
 export PATH="/opt/homebrew/bin:$PATH"      # 若 node/npm 不在 PATH（本机 /opt/homebrew/bin）
 
-bash scripts/run-checks.sh                 # 验收：默认清单 43 支逐支跑，全过输出「全部通过（43 支）」且退出码 0
+bash scripts/run-checks.sh                 # 验收：默认清单 44 支逐支跑，全过输出「全部通过（44 支）」且退出码 0
 bash scripts/run-checks.sh check-ui check-audit-trail   # 只复跑点名脚本（不带 .mjs）
 ```
 
@@ -426,13 +489,28 @@ bash scripts/run-checks.sh check-ui check-audit-trail   # 只复跑点名脚本�
 
 身份认证在 `check-authn.mjs`：起临时 uvicorn 与临时 `ADMIN_DB`，覆盖首个管理员 CLI 初始化 / 账号创建 / 一次性邀请（过期、重放、并发只成功一次）/ 登录统一错误与旧共享口令被拒 / 双维限流 / 默认单会话新登录挤旧 / 多会话踢出退出 / 空闲 30 分钟与最长 12 小时过期 / 改密 / 管理员再认证重置 / 强制改密 / 停用启用 / 坏管理库 503 / 审计 / 数据库与日志零明文检索，以及 Playwright 登录页（无共享口令入口）与账号页；既有脚本统一经 `scripts/login-helper.mjs` 用测试账号登录（`regress-admin` 是 bootstrap 平台超管，既有 28 支保持全权）。外部账号改密后业务接口按默认拒绝 403，账号页 UI 校验由平台超管 root 执行。
 
+账号入驻在 `check-onboarding.mjs`：自包含启动临时 uvicorn、临时管理库 / 身份库 / 登记库 / 用量库、本机标准库 `scripts/fake-smtp.py` 接收端、Vite 预览与 Playwright，覆盖平台超管邮件配置 / 测试发送 / 模板预览 / 测试发送 / 保存新版本 / 恢复默认、自助注册策略与域名白名单、白名单外与已有账号防枚举、验证邮件到账号激活与默认开通（角色、组织、团队、项目、模型）、组织邀请创建 / 复制链接 / 邮件投递 / 重发旧链接失效 / 撤销 / 新账号与已有账号接受、组织管理员跨组织拒绝、团队管理员边界与团队邀请、SMTP 中断后的投递失败降级 / 复制链接 / 恢复后重试、注入网关失败后的注册与邀请开通任务失败 / 幂等重试、无权限角色界面裁剪与接口 403、关闭注册后入口隐藏，以及审计事件与数据库 / 身份库 / 日志 / 列表响应的零明文（不打印任何密码、令牌或密钥）。退出时清理全部子进程与临时目录，不依赖常驻服务，也不访问外部邮件服务。
+
+后端与前端验证命令（本机不依赖外网）：
+
+```bash
+PYTHON=/path/to/aigateway-admin/.venv/bin/python bash aigateway-admin/scripts/test-backend.sh
+PYTHON=/path/to/aigateway-admin/.venv/bin/python bash aigateway-admin/scripts/coverage-backend.sh   # 默认覆盖率门 ≥79%
+node aigateway-admin/scripts/check-frontend-pure.mjs                                             # 已纳入 onboarding / invitations 纯函数测试
+cd aigateway-admin && npm run lint && npm run build
+node scripts/check-onboarding.mjs
+node scripts/check-authn.mjs
+node scripts/check-permissions.mjs
+scripts/run-checks.sh
+```
+
 用量汇总在 `check-usage-summary.mjs`：临时管理库 + 临时用量库（只放 `usage_daily` 种子、没有 `usage_events` 表，证明汇总不扫明细），覆盖日窗口摘要与 `window_hours` 映射、单维 / 多维 / 过滤 / 截断与合计 / 显式日期聚合、422 参数校验、facets、缺 `usage_daily` 时 503 `usage_summary_not_ready`、成本管理员 / 内部只读可读与外部账号 403，以及 Playwright 验证用量汇总页的表格 / 时间与维度切换 / 侧栏裁剪 / 外部账号重定向；既有的 `check-overview`、`check-health`、`check-chat`、`check-migrations` 与用量种子脚本同步适配日汇总口径。
 
 敏感操作二次验证在 `check-reauth.mjs`：在常驻环境造临时组织 / 主体，验证非敏感计划不要求再认证且换凭证 422、`key.create` 计划标记 `reauth.required`、无凭证 apply 403 且计划不消耗、密码错误 401、凭证跨计划 403 `reauth_scope_mismatch`、正确凭证签发与吊销成功、界面吊销确认框空密码禁用 / 错密码留在预览 / 对密码落库并清空、`reauth_success` 与 `reauth_failed` 审计齐全且审计与日志里没有密码和令牌、管理库只存哈希；`check-keys`、`check-health` 与 `check-providers` 已适配：接口敏感 apply 先换再认证凭证，界面确认框填测试账号当前密码。
 
 数据库备份在 `check-backup.mjs`：起临时管理面 / 临时四个库 / 两个临时备份目录，验证备份列表、`ops` 角色无 `ops.run`、平台超管触发备份、两个目录各一份含四个库的清单、恢复演练 `--plan` 不写目标、`admin restore` 恢复内容并自动留 pre-restore 备份、系统页备份卡片与日志零明文。
 
-权限管理在 `check-permissions.mjs`：起临时 uvicorn、临时 `ADMIN_DB` 与临时登记库，覆盖 bootstrap 平台超管、内部账号默认角色与外部账号无角色、权限矩阵接口 7×29、各角色代表接口与 403、变更文档 ops 动作映射（含未知 op 拒绝）、未登记 `/api/*` 路由默认拒绝、对话工具按角色裁剪（含 M12.12-B 7 个新表单仅平台超管可见、V1.2 WP1 规则读写工具按价格权限裁剪）、改角色撤销旧会话与 `role_changed` 审计、最后平台超管停用 / 降级 409、变更审计与账号审计类别过滤（含 M9.10 权限类合并行、`category=permission` 过滤、未知分类 422、部分审计角色看不到权限类）、数据库 / 日志零明文，以及 Playwright 验证不同角色导航 / 写按钮 / 无权限提示 / 对话入口、只读权限对照页 29 行与变更记录页权限分类筛选 / 来源标签。
+权限管理在 `check-permissions.mjs`：起临时 uvicorn、临时 `ADMIN_DB` / 临时身份库与临时登记库，覆盖 bootstrap 平台超管、内部账号默认角色与外部账号无角色、权限矩阵接口 8 角色 × 33 动作、`internal_member` 代表账号（绑定范围动作与 `team.invite` 可见性、跨组织 / 跨团队拒绝、缺权限 403）、各角色代表接口与 403、新入驻 / 模板 / 策略 / 投递 / 开通任务与组织 / 团队邀请路由拒绝、变更文档 ops 动作映射（含未知 op 拒绝）、未登记 `/api/*` 路由默认拒绝、对话工具按角色裁剪（含 M12.12-B 7 个新表单仅平台超管可见、V1.2 WP1 规则读写工具按价格权限裁剪）、改角色撤销旧会话与 `role_changed` 审计、最后平台超管停用 / 降级 409、变更审计与账号审计类别过滤（含 M9.10 权限类合并行、`category=permission` 过滤、未知分类 422、部分审计角色看不到权限类）、数据库 / 身份库 / 日志零明文，以及 Playwright 验证不同角色导航 / 写按钮 / 无权限提示 / 对话入口、只读权限对照页 33 行与变更记录页权限分类筛选 / 来源标签。
 归属字典与成本中心在 `check-dictionary.mjs`（第 33 支）：临时管理面 / 身份库 / 登记库，覆盖老库兼容（无字典表 / 无 cost_center 时 503 与旧行为）→ `admin migrate --keys` 预览/升级 v5/重复空操作 → Playwright 在「归属字典」页新建项目 / 应用 / 工具、改名、停用 / 启用 → 写入校验 → `key.create` 项目引用校验（启用可签、停用 / 不存在拒绝、已签发不受停用影响）→ 组织成本中心设置 / 清空 / 启用保留 / 审计差异 → 变更记录页中文标签与零明文。
 新功能对应的脚本：接入方图标与品牌色、接入点的多模态与思考档位、组织的新建/改名/停用、缺展示列的老库，都在 `check-display-and-org.mjs`；
 主体的新建/改名/停用与恢复、建好后不可改、组织停用后已有主体照常维护、缺展示名列的老身份库，在 `check-subjects.mjs`；
@@ -457,7 +535,7 @@ bash scripts/run-checks.sh check-ui check-audit-trail   # 只复跑点名脚本�
 
 Playground 在 `check-playground.mjs`：起临时 uvicorn + 真实网关 + 本地假上游（按接入点协议分 Anthropic `/v1/messages`、OpenAI `/chat/completions`、OpenAI `/responses` 三条原生路径）+ 临时登记库 / 身份库 / 用量库，浏览器直连网关（`GATEWAY_CORS_ORIGINS` 指向临时管理面），覆盖系统配置带入网关地址、拉取 `/v1/models` 与思考档位元数据（`/api/playground/models`）、Anthropic 流式（思考深度 max）、OpenAI Chat 非流式（关闭思考）、OpenAI Responses 流式（思考深度 high）、上游请求体里的思考参数、用量追踪卡、上游 500 错误文案、取消流式、调用片段、多轮上下文、对比模式（双协议并排 + 各自追踪）、发送前路由/配额预检（`/api/playground/preflight`）、签发卡「带入 Playground」、被拒记录追踪（401 原因）、费用估算（按测试价格表）、存储 / URL / 日志 / 用量事件零明文密钥与提示词；纯函数断言在 `tests/frontend/playgroundProtocols.test.mjs`、`playgroundHandoff.test.mjs` 与 `playgroundTrace.test.mjs`。
 
-`check-ui` 原属原型期脚本，2026-12-17 已补齐登录步骤（`loginAdmin`）并按当前界面校准选择器（`Sheet` 关闭按钮以 `data-slot="sheet-close"`/可访问文本 `Close` 识别，输出新增 `heading`），现已加入 `run-checks.sh` 默认清单（默认清单共 43 支）；它对着 5177 前端开发服务（`/api` 代理到 8788）跑，运行前需先启动该服务。
+`check-ui` 原属原型期脚本，2026-12-17 已补齐登录步骤（`loginAdmin`）并按当前界面校准选择器（`Sheet` 关闭按钮以 `data-slot="sheet-close"`/可访问文本 `Close` 识别，输出新增 `heading`），现已加入 `run-checks.sh` 默认清单（默认清单共 44 支）；它对着 5177 前端开发服务（`/api` 代理到 8788）跑，运行前需先启动该服务。
 
 `check-pricing-lookup` 覆盖 M3.4 / M2.7：临时 uvicorn + 临时管理库 / 登记库，验证管理库 v8 与别名 / 绑价读接口、试算 `lookup` 轨迹（别名换算、接入点绑价优先、未计价）、页面三个页签的新建 / 停用 / 绑定 / 解绑表单与二次认证、1280 宽度三页签无横向溢出。
 

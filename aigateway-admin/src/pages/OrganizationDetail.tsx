@@ -9,10 +9,19 @@ import { TableState } from "@/components/app/TableState";
 import { OrganizationFormSheet } from "@/components/app/OrganizationFormSheet";
 import { MembershipFormSheet } from "@/components/app/MembershipFormSheet";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import { InvitationDialog } from "@/components/app/InvitationDialog";
+import { InvitationList } from "@/components/app/InvitationList";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { membershipRoleText } from "@/lib/identity";
 import { useCan } from "@/lib/permissions";
 import { fetchOrganizationDetail, orgKindText, type OrganizationDetailPayload } from "@/lib/organizations";
+import {
+  fetchOrgInvitations,
+  invitationErrorTextFrom,
+  resendOrgInvitation,
+  revokeOrgInvitation,
+  type InvitationRow,
+} from "@/lib/invitations";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; deleting?: boolean };
 
@@ -22,6 +31,7 @@ export function OrganizationDetail() {
   const can = useCan();
   const canWrite = can("identity.write");
   const canWriteMember = can("team.write");
+  const canInvite = can("org.invite");
   const [data, setData] = useState<OrganizationDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -29,6 +39,10 @@ export function OrganizationDetail() {
   const [memberFormOpen, setMemberFormOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<{ user_id: string; role: string; enabled?: boolean } | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
+  const [invitations, setInvitations] = useState<InvitationRow[]>([]);
+  const [invLoading, setInvLoading] = useState(false);
+  const [invError, setInvError] = useState<string | null>(null);
+  const [inviteOpen, setInviteOpen] = useState(false);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -38,11 +52,30 @@ export function OrganizationDetail() {
       .finally(() => setLoading(false));
   }, [id]);
 
+  const orgEnabled = data?.organization.id === id && data.organization.enabled === true;
+
+  const loadInvitations = useCallback(() => {
+    if (!canInvite || !id || !orgEnabled) {
+      setInvitations([]);
+      setInvLoading(false);
+      setInvError(null);
+      return;
+    }
+    setInvLoading(true);
+    fetchOrgInvitations(id)
+      .then((rows) => { setInvitations(rows); setInvError(null); })
+      .catch((e: unknown) => { setInvitations([]); setInvError(invitationErrorTextFrom(e)); })
+      .finally(() => setInvLoading(false));
+  }, [canInvite, id, orgEnabled]);
+
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { loadInvitations(); }, [loadInvitations]);
 
   if (loading && !data) return <TableState kind="loading" title="读取组织详情…" />;
   if (error || !data) return <TableState kind="error" title="读取组织详情失败" description={error ?? ""} detail={error ?? ""} onRetry={load} />;
   const { organization } = data;
+  const teamNameMap: Record<string, string> = {};
+  for (const team of data.teams) teamNameMap[team.id] = team.name || team.team_alias || team.id;
 
   const toggleOrg = () => {
     if (organization.enabled) {
@@ -93,7 +126,20 @@ export function OrganizationDetail() {
         <div className="glass overflow-hidden rounded-card">
           <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
             <span className="text-[length:var(--text-section-title)] font-medium">成员</span>
-            {canWriteMember ? <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-primary" onClick={() => { setEditingMember(null); setMemberFormOpen(true); }}>添加成员</Button> : null}
+            <div className="flex items-center gap-1">
+              {canWriteMember ? <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-primary" onClick={() => { setEditingMember(null); setMemberFormOpen(true); }}>添加成员</Button> : null}
+              {canInvite ? (
+                <Button
+                  variant="ghost"
+                  className="h-7 px-2 text-[length:var(--text-section-title)] text-primary"
+                  onClick={() => setInviteOpen(true)}
+                  disabled={!organization.enabled}
+                  title={!organization.enabled ? "组织已停用，不能发送邀请" : undefined}
+                >
+                  邀请成员
+                </Button>
+              ) : null}
+            </div>
           </div>
           {data.members.length === 0 ? (
             <div className="px-4.5 py-5 text-[length:var(--text-table)] text-faint">暂无成员</div>
@@ -133,6 +179,32 @@ export function OrganizationDetail() {
           )}
         </div>
       </div>
+
+      {canInvite ? (
+        <div className="glass mt-4 overflow-hidden rounded-card">
+          <div className="border-b border-border px-4.5 py-3">
+            <div className="text-[length:var(--text-section-title)] font-medium">邀请记录</div>
+            <div className="mt-0.5 text-[length:var(--text-table)] text-muted-foreground">
+              邀请历史与投递状态独立于上方成员列表；一次性链接只在创建/重发响应中显示。
+            </div>
+          </div>
+          {organization.enabled ? (
+            <InvitationList
+              mode="organization"
+              invitations={invitations}
+              loading={invLoading}
+              error={invError}
+              onRefresh={loadInvitations}
+              teamNames={teamNameMap}
+              onResend={(row) => resendOrgInvitation(organization.id, row.id)}
+              onRevoke={(row) => revokeOrgInvitation(organization.id, row.id)}
+              emptyHint="邀请成员加入组织后，这里会显示待接受、投递与过期状态。"
+            />
+          ) : (
+            <div className="px-4.5 py-5 text-[length:var(--text-table)] text-faint">组织已停用，无法查看或创建邀请记录。</div>
+          )}
+        </div>
+      ) : null}
 
       <div className="glass mt-4 overflow-hidden rounded-card">
         <div className="border-b border-border px-4.5 py-3 text-[length:var(--text-section-title)] font-medium">项目</div>
@@ -189,6 +261,19 @@ export function OrganizationDetail() {
         <IdentityTimeline events={data.timeline} />
       </div>
 
+      {canInvite ? (
+        <InvitationDialog
+          open={inviteOpen && organization.enabled}
+          onOpenChange={setInviteOpen}
+          mode="organization"
+          targetId={organization.id}
+          targetLabel={organization.name || organization.id}
+          teamOptions={data.teams
+            .filter((team) => team.enabled)
+            .map((team) => ({ id: team.id, name: team.name || team.team_alias || team.id }))}
+          onCreated={() => loadInvitations()}
+        />
+      ) : null}
       <OrganizationFormSheet
         open={orgFormOpen}
         onOpenChange={setOrgFormOpen}

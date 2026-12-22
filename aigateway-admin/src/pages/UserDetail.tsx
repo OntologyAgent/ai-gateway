@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { MetricCard } from "@/components/app/MetricCard";
 import { IdentityTimeline } from "@/components/app/IdentityTimeline";
 import { EntityUsageTrend } from "@/components/app/EntityUsageTrend";
@@ -11,6 +14,9 @@ import { UserFormSheet } from "@/components/app/UserFormSheet";
 import { MembershipFormSheet } from "@/components/app/MembershipFormSheet";
 import { UserAuthCard } from "@/components/app/UserAuthCard";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import { FormField } from "@/components/app/FormField";
+import { InvitationDialog } from "@/components/app/InvitationDialog";
+import { InvitationList } from "@/components/app/InvitationList";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
   fetchUserDetail,
@@ -22,9 +28,23 @@ import {
 } from "@/lib/identity";
 import { useCan } from "@/lib/permissions";
 import { disableAccount, enableAccount, type AccountRow } from "@/lib/accounts";
+import {
+  accountEmailInfo,
+  accountInviteBlockedReason,
+  emailInputError,
+  fetchAccountInvitations,
+  invitationErrorTextFrom,
+  normalizeEmailInput,
+  reauthForAccountEmail,
+  revokeAccountInvitation,
+  sendAccountInvite,
+  updateAccountEmail,
+  type InvitationRow,
+} from "@/lib/invitations";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; deleting?: boolean };
 type EditingMembership = { mode: "org" | "team"; user_id: string; role: string; enabled?: boolean; orgId?: string; teamId?: string } | null;
+type AccountWithEmail = AccountRow & { email?: string | null; email_verified_at?: string | null };
 
 export function UserDetail() {
   const { id = "" } = useParams<{ id: string }>();
@@ -188,6 +208,14 @@ export function UserDetail() {
         onAuthState={setAuthAccount}
       />
 
+      <AccountEmailInvitationsCard
+        userId={user.id}
+        account={authAccount}
+        canRead={can("account.read")}
+        canWrite={can("account.write")}
+        onAccountChanged={() => { setAuthRefresh((n) => n + 1); load(); }}
+      />
+
       <EntityUsageTrend kind="user" id={user.id} />
       <EntityQuotaCard
         scopes={[
@@ -234,5 +262,243 @@ export function UserDetail() {
         onApplied={pending?.deleting ? () => { setPending(null); navigate("/users"); } : () => { load(); setAuthRefresh((n) => n + 1); }}
       />
     </>
+  );
+}
+
+function AccountEmailInvitationsCard({
+  userId,
+  account,
+  canRead,
+  canWrite,
+  onAccountChanged,
+}: {
+  userId: string;
+  account: AccountRow | null | undefined;
+  canRead: boolean;
+  canWrite: boolean;
+  onAccountChanged: () => void;
+}) {
+  const hasAccount = account !== null && account !== undefined;
+  const info = accountEmailInfo(account as AccountWithEmail | null | undefined);
+  const [invitations, setInvitations] = useState<InvitationRow[]>([]);
+  const [invLoading, setInvLoading] = useState(false);
+  const [invError, setInvError] = useState<string | null>(null);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [emailOpen, setEmailOpen] = useState(false);
+  const [emailValue, setEmailValue] = useState("");
+  const [verified, setVerified] = useState(false);
+  const [password, setPassword] = useState("");
+  const [emailFieldError, setEmailFieldError] = useState<string | null>(null);
+  const [emailError, setEmailError] = useState<string | null>(null);
+  const [emailBusy, setEmailBusy] = useState(false);
+
+  const loadInvitations = useCallback(() => {
+    if (!canRead || !hasAccount) {
+      setInvitations([]);
+      setInvLoading(false);
+      setInvError(null);
+      return;
+    }
+    setInvLoading(true);
+    fetchAccountInvitations(userId)
+      .then((rows) => { setInvitations(rows); setInvError(null); })
+      .catch((e: unknown) => { setInvitations([]); setInvError(invitationErrorTextFrom(e)); })
+      .finally(() => setInvLoading(false));
+  }, [canRead, hasAccount, userId]);
+
+  useEffect(() => { loadInvitations(); }, [loadInvitations]);
+
+  const blockedReason = account
+    ? accountInviteBlockedReason({ hasAccount: true, email: info.email, status: account.status })
+    : null;
+
+  const openEmailDialog = () => {
+    setEmailValue(info.email ?? "");
+    setVerified(false);
+    setPassword("");
+    setEmailFieldError(null);
+    setEmailError(null);
+    setEmailOpen(true);
+  };
+
+  const closeEmailDialog = () => {
+    setEmailOpen(false);
+    setPassword("");
+    setEmailFieldError(null);
+    setEmailError(null);
+  };
+
+  const submitEmail = async () => {
+    if (emailBusy) return;
+    setEmailError(null);
+    const field = emailInputError(emailValue);
+    setEmailFieldError(field);
+    if (field) return;
+    if (!password) {
+      setEmailError("请输入当前登录密码以完成二次验证。");
+      return;
+    }
+    setEmailBusy(true);
+    try {
+      const token = await reauthForAccountEmail(userId, password);
+      await updateAccountEmail(userId, { email: normalizeEmailInput(emailValue), verified }, token);
+      setPassword("");
+      setEmailOpen(false);
+      onAccountChanged();
+    } catch (e) {
+      setEmailError(invitationErrorTextFrom(e));
+    } finally {
+      setEmailBusy(false);
+    }
+  };
+
+  return (
+    <div className="glass mt-4 overflow-hidden rounded-card">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4.5 py-3">
+        <div>
+          <div className="text-[length:var(--text-section-title)] font-medium">账号邮箱与邀请</div>
+          <div className="mt-0.5 text-[length:var(--text-table)] text-muted-foreground">
+            权威邮箱用于账号邀请；邀请记录与成员列表分开，一次性链接只在创建/重发时显示。
+          </div>
+        </div>
+        {hasAccount && canWrite ? (
+          <Button variant="outline" size="sm" className="h-7" onClick={openEmailDialog}>编辑邮箱</Button>
+        ) : null}
+      </div>
+      {!canRead ? (
+        <div className="px-4.5 py-4 text-[length:var(--text-table)] text-faint">当前角色没有 account.read，不能查看或维护账号邮箱与账号邀请。</div>
+      ) : account === undefined ? (
+        <div className="px-4.5 py-4 text-[length:var(--text-table)] text-faint">正在读取账号邮箱…</div>
+      ) : account === null ? (
+        <div className="px-4.5 py-4 text-[length:var(--text-table)] text-faint">该用户还没有登录账号，无法设置权威邮箱或发送账号邀请；请先在上方“登录账号”区开通登录账号。</div>
+      ) : (
+        <div className="space-y-4 px-4.5 py-4 text-[length:var(--text-table)]">
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+            <div>
+              <span className="text-muted-foreground">权威邮箱：</span>
+              {info.email ? <span className="break-all font-mono">{info.email}</span> : <span className="text-warn">未设置</span>}
+            </div>
+            <div>
+              <span className="text-muted-foreground">验证状态：</span>
+              {info.email ? (
+                info.verified ? (
+                  <span className="text-[#1e6b45]">已验证{info.verifiedAt ? `（${info.verifiedAt}）` : ""}</span>
+                ) : (
+                  <span className="text-warn">未验证</span>
+                )
+              ) : (
+                "—"
+              )}
+            </div>
+          </div>
+          {blockedReason ? <p className="text-muted-foreground">{blockedReason}</p> : null}
+          <div>
+            <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium">账号邀请记录</span>
+              {canWrite ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-[length:var(--text-section-title)] text-primary"
+                  onClick={() => setInviteOpen(true)}
+                  disabled={Boolean(blockedReason)}
+                  title={blockedReason ?? undefined}
+                >
+                  发送邀请
+                </Button>
+              ) : null}
+            </div>
+            <InvitationList
+              mode="account"
+              invitations={invitations}
+              loading={invLoading}
+              error={invError}
+              onRefresh={loadInvitations}
+              onResend={async () => {
+                const result = await sendAccountInvite(userId);
+                onAccountChanged();
+                return result;
+              }}
+              resendDisabledReason={blockedReason}
+              onRevoke={async (row) => {
+                await revokeAccountInvitation(userId, row.id);
+              }}
+              emptyHint="发送账号邀请后，这里会显示待接受/已接受/已撤销与投递状态；不会与成员列表混在一起。"
+            />
+          </div>
+        </div>
+      )}
+      {canRead && account ? (
+        <>
+          <InvitationDialog
+            open={inviteOpen}
+            onOpenChange={setInviteOpen}
+            mode="account"
+            targetId={userId}
+            targetLabel={account.login_name || userId}
+            accountEmail={info.email}
+            onCreated={() => { loadInvitations(); onAccountChanged(); }}
+          />
+          <Dialog open={emailOpen} onOpenChange={(next) => { if (!next) closeEmailDialog(); else setEmailOpen(true); }}>
+            <DialogContent className="max-w-lg">
+              <DialogHeader>
+                <DialogTitle>编辑权威邮箱</DialogTitle>
+                <DialogDescription>
+                  邮箱会去除首尾空格并转小写后保存为账号权威邮箱；保存前需要再次输入当前登录密码完成二次验证，密码不保存。
+                </DialogDescription>
+              </DialogHeader>
+              <div className="space-y-3 text-[length:var(--text-table)]">
+                <FormField
+                  id="account-email-input"
+                  label="权威邮箱"
+                  required
+                  help="保存后会刷新账号详情里的权威邮箱与验证状态。"
+                  error={emailFieldError}
+                >
+                  <Input
+                    id="account-email-input"
+                    type="email"
+                    value={emailValue}
+                    onChange={(event) => setEmailValue(event.target.value)}
+                    placeholder="name@example.com"
+                    autoComplete="off"
+                  />
+                </FormField>
+                <label className="flex items-center gap-2">
+                  <input
+                    id="account-email-verified"
+                    type="checkbox"
+                    className="size-4"
+                    checked={verified}
+                    onChange={(event) => setVerified(event.target.checked)}
+                  />
+                  同时标记邮箱已验证（写入验证时间）
+                </label>
+                <FormField id="account-email-password" label="当前登录密码" required help="仅用于本次二次验证，不保存。">
+                  <Input
+                    id="account-email-password"
+                    type="password"
+                    value={password}
+                    onChange={(event) => setPassword(event.target.value)}
+                    autoComplete="current-password"
+                  />
+                </FormField>
+                {emailError ? (
+                  <p role="alert" className="rounded-ctl border border-[#c0392b]/30 bg-[#c0392b]/5 px-3 py-2 text-[#c0392b]">
+                    {emailError}
+                  </p>
+                ) : null}
+              </div>
+              <DialogFooter>
+                <Button variant="outline" onClick={closeEmailDialog} disabled={emailBusy}>取消</Button>
+                <Button className="bg-primary" onClick={() => void submitEmail()} disabled={emailBusy}>
+                  {emailBusy ? <Loader2 className="mr-1 size-3 animate-spin" /> : null}保存邮箱
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        </>
+      ) : null}
+    </div>
   );
 }

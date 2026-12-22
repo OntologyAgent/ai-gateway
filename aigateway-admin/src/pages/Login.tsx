@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { Loader2, LockKeyhole, UserRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { forgotPassword, loginWithPassword } from "@/lib/auth";
+import { forgotPassword, getRegisterInfo, loginWithPassword } from "@/lib/auth";
 
 export function Login({ onSuccess }: { onSuccess: () => void }) {
   const [username, setUsername] = useState("");
@@ -11,6 +12,21 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
   const [forgot, setForgot] = useState(false);
   const [forgotLogin, setForgotLogin] = useState("");
   const [forgotMessage, setForgotMessage] = useState<string | null>(null);
+  const [registerEnabled, setRegisterEnabled] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    getRegisterInfo()
+      .then((info) => {
+        if (alive) setRegisterEnabled(Boolean(info.enabled));
+      })
+      .catch(() => {
+        if (alive) setRegisterEnabled(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   async function submitForgot(e: React.FormEvent) {
     e.preventDefault();
@@ -110,6 +126,12 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
           个人账号由平台超管邀请创建；
           <button type="button" className="underline" onClick={() => { setForgot(true); setError(null); setForgotMessage(null); setForgotLogin(username); }}>忘记密码？</button>
         </p>
+        {registerEnabled ? (
+          <p className="mt-2 text-center text-[length:var(--text-caption)] text-muted-foreground">
+            还没有账号？
+            <Link to="/register" className="ml-1 underline hover:text-primary">申请注册</Link>
+          </p>
+        ) : null}
       </div>
     </div>
   );

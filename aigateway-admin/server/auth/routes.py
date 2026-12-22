@@ -9,20 +9,174 @@ from __future__ import annotations
 import sqlite3
 import time
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from server.auth import identity_sync
+from server.auth.store import AuthError, normalize_email
 
 router = APIRouter()
+
+ONBOARDING_REAUTH_SCOPE = "onboarding"
+ONBOARDING_REAUTH_TTL_SECONDS = 300
+ACCOUNT_EMAIL_REAUTH_ACTION = "account.email"
+ONBOARDING_REAUTH_ACTIONS = frozenset({
+    "mail.settings",
+    "mail.template",
+    "mail.test",
+    "mail.delivery",
+    "onboarding.policy",
+    "account.email",
+})
 
 
 def _main():
     from server import main
 
     return main
+
+
+def _onboarding_store(main=None):
+    """返回带入驻表的仓储（AuthStore 为唯一下位；测试 patch 的 store 也能包装）。"""
+    from server.onboarding import mail
+
+    target = main if main is not None else _main()
+    try:
+        raw = target._get_auth_store()
+    except Exception:  # noqa: BLE001
+        raw = None
+    if raw is None:
+        return None
+    return mail.onboarding_store_for(raw, getattr(target, "ADMIN_DB", None))
+
+
+def consume_onboarding_reauth(
+    store, ctx: dict, request: Request, action: str, target: str | None = "",
+) -> JSONResponse | None:
+    """消费 onboarding 用途一次性二次验证令牌；成功返回 None，否则返回 403 错误响应。"""
+    main = _main()
+    proof = request.headers.get("x-reauth-token") or ""
+    if not proof:
+        return JSONResponse(
+            {"error": "reauth_required", "message": "敏感操作需要输入当前密码再次验证。"},
+            status_code=403,
+        )
+    context = f"{action}:{target or ''}"
+    try:
+        ok, reason = store.consume_reauth_token(
+            proof,
+            str(ctx.get("account_id") or ""),
+            str(ctx.get("session_id") or ""),
+            ONBOARDING_REAUTH_SCOPE,
+            context,
+        )
+    except Exception:  # noqa: BLE001
+        return main._admin_db_unavailable()
+    if ok:
+        return None
+    failures = {
+        "expired": ("reauth_expired", "二次验证已过期，请重新输入当前密码。"),
+        "scope_mismatch": ("reauth_scope_mismatch", "二次验证与当前操作不匹配，请重新验证。"),
+        "consumed": ("reauth_consumed", "这次二次验证已经用过，请重新输入当前密码。"),
+    }
+    code, message = failures.get(reason or "", ("reauth_invalid", "二次验证无效，请重新输入当前密码。"))
+    return JSONResponse({"error": code, "message": message}, status_code=403)
+
+
+def _audit_action(
+    store, ctx: dict, request: Request, event: str, *, method: str,
+    result: str = "success", detail: dict | None = None,
+    target_account_id: str | None = None, login_name: str | None = None,
+) -> None:
+    main = _main()
+    try:
+        store.record_auth_event(
+            event,
+            actor_id=main._actor_id(ctx),
+            target_account_id=target_account_id,
+            login_name=login_name if login_name is not None else ctx.get("login_name"),
+            source_ip=main._client_ip(request),
+            user_agent=request.headers.get("user-agent"),
+            method=method,
+            result=result,
+            detail=detail,
+        )
+    except Exception:  # noqa: BLE001 - 审计失败不影响主流程
+        pass
+
+
+def _format_expiry(expires_at: int) -> str:
+    try:
+        return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(int(expires_at)))
+    except (TypeError, ValueError, OverflowError):
+        return ""
+
+
+def _enqueue_account_invite(
+    actor_id: str | None, account: dict, token: str, expires_at: int, invitation_id: str,
+) -> dict | None:
+    """入队账号邀请邮件；邮件服务未启用或入队失败返回 None，不影响邀请本身。"""
+    from server.onboarding import mail
+
+    email = account.get("email")
+    if not isinstance(email, str) or not email.strip():
+        return None
+    onboarding = _onboarding_store()
+    if onboarding is None:
+        return None
+    try:
+        if not mail.system_mail_ready(onboarding):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    inviter_name = ""
+    if actor_id:
+        try:
+            actor = onboarding.get_account(actor_id)
+            inviter_name = str(actor.get("display_name") or "")
+        except Exception:  # noqa: BLE001
+            inviter_name = ""
+    context = {
+        "token": token,
+        "recipient_email": email.strip(),
+        "inviter_name": inviter_name,
+        "expires_at": _format_expiry(expires_at),
+        "organization_name": "",
+        "team_name": "",
+        "role_name": "",
+        "invitation_scope": "账号激活",
+    }
+    try:
+        delivery = mail.enqueue_system_mail(
+            onboarding,
+            "account_invite",
+            email.strip(),
+            "account_invite",
+            context,
+            related_kind="invitation",
+            related_id=invitation_id,
+        )
+    except Exception:  # noqa: BLE001 - 投递失败降级为人工链接
+        return None
+    return {"id": delivery.get("id"), "status": delivery.get("status")}
+
+
+def _invitation_error_response(exc) -> JSONResponse:
+    status = exc.status if isinstance(getattr(exc, "status", None), int) else 400
+    body: dict = {"error": getattr(exc, "code", "invalid_request")}
+    message = getattr(exc, "message", None)
+    if isinstance(message, str) and message:
+        body["message"] = message
+    fields = getattr(exc, "fields", None)
+    if isinstance(fields, dict) and fields:
+        body["fields"] = fields
+    extra = getattr(exc, "extra", None)
+    if isinstance(extra, dict):
+        body.update(extra)
+    return JSONResponse(body, status_code=status)
 
 
 @router.post("/api/auth/login")
@@ -141,6 +295,60 @@ async def reauth(request: Request) -> JSONResponse:
             headers={"Retry-After": str(wait)},
         )
     password = body.get("password", "")
+    purpose = body.get("purpose")
+    if purpose is not None:
+        if purpose != ONBOARDING_REAUTH_SCOPE:
+            return JSONResponse({"error": "invalid_parameters", "message": "二次验证用途无效。"}, status_code=400)
+        action = body.get("action")
+        if not isinstance(action, str) or action not in ONBOARDING_REAUTH_ACTIONS:
+            return JSONResponse({"error": "invalid_reauth_action", "message": "二次验证动作无效。"}, status_code=400)
+        raw_target = body.get("target")
+        if raw_target is None:
+            target_value = ""
+        elif isinstance(raw_target, str):
+            target_value = raw_target.strip()
+        else:
+            return JSONResponse({"error": "invalid_parameters", "message": "二次验证目标无效。"}, status_code=400)
+        if not isinstance(password, str) or not password:
+            return JSONResponse({"error": "invalid_parameters", "message": "需要当前密码。"}, status_code=400)
+        try:
+            ok = store.verify_account_password(ctx.get("account_id"), password)
+        except Exception:
+            return main._admin_db_unavailable()
+        if not ok:
+            main._REAUTH_LIMITER.record_failure(client, login_name)
+            try:
+                store.record_auth_event(
+                    "reauth_failed", actor_id=main._actor_id(ctx), target_account_id=main._actor_id(ctx),
+                    login_name=login_name, source_ip=client, user_agent=ua, method="password",
+                    result="failed",
+                    detail={
+                        "reason": "invalid_credentials",
+                        "scope": ONBOARDING_REAUTH_SCOPE,
+                        "action": action,
+                        "target": target_value,
+                    },
+                )
+            except Exception:
+                pass
+            return JSONResponse({"error": "invalid_credentials", "message": "密码不正确。"}, status_code=401)
+        main._REAUTH_LIMITER.clear(client, login_name)
+        context = f"{action}:{target_value}"
+        try:
+            issued = store.issue_reauth_token(
+                main._actor_id(ctx), str(ctx.get("session_id") or ""),
+                ONBOARDING_REAUTH_SCOPE, context, ONBOARDING_REAUTH_TTL_SECONDS,
+            )
+            store.record_auth_event(
+                "reauth_success", actor_id=main._actor_id(ctx), target_account_id=main._actor_id(ctx),
+                login_name=login_name, source_ip=client, user_agent=ua, method="password",
+                result="success",
+                detail={"scope": ONBOARDING_REAUTH_SCOPE, "action": action, "target": target_value},
+            )
+        except Exception:
+            return main._admin_db_unavailable()
+        return JSONResponse({"ok": True, "reauth_token": issued["token"], "expires_in": issued["ttl"]})
+
     change_token = body.get("change_token", "")
     if not isinstance(password, str) or not password or not isinstance(change_token, str) or not change_token:
         return JSONResponse({"error": "invalid_parameters", "message": "需要当前密码与变更计划编号。"}, status_code=400)
@@ -344,6 +552,22 @@ async def create_auth_account(request: Request) -> JSONResponse:
     display_name = body.get("display_name", "")
     account_id = None
     user_id = body.get("user_id")
+    email_value: str | None = None
+    raw_email = body.get("email")
+    if raw_email not in (None, ""):
+        try:
+            email_value = normalize_email(raw_email)
+        except AuthError as exc:
+            status = 422 if exc.code == "invalid_email" else exc.status
+            return JSONResponse({"error": exc.code, "message": exc.message}, status_code=status)
+        try:
+            existing_email_account = store.find_account_by_email(email_value)
+        except Exception:
+            return main._admin_db_unavailable()
+        if existing_email_account is not None:
+            return JSONResponse({"error": "email_conflict", "message": "邮箱已被其他账号使用。"}, status_code=409)
+        if not login_name and user_id is None:
+            login_name = email_value
     if user_id is not None:
         if not isinstance(user_id, str) or not user_id.strip():
             return JSONResponse({"error": "invalid_parameters", "detail": "user_id 非法"}, status_code=422)
@@ -374,10 +598,20 @@ async def create_auth_account(request: Request) -> JSONResponse:
     if kind == "internal" and perm is None:
         return main._admin_db_unavailable()
     try:
-        account, inv = store.create_account(
-            login_name, kind, display_name,
-            created_by=main._actor_id(ctx), invite=invite, account_id=account_id,
-        )
+        if email_value is not None:
+            account, inv = store.create_account(
+                login_name, kind, display_name,
+                created_by=main._actor_id(ctx), invite=False, account_id=account_id,
+            )
+            store.set_account_email(account["id"], email_value)
+            account = store.get_account(account["id"])
+            if invite:
+                account, inv = store.issue_invite(account["id"], created_by=main._actor_id(ctx))
+        else:
+            account, inv = store.create_account(
+                login_name, kind, display_name,
+                created_by=main._actor_id(ctx), invite=invite, account_id=account_id,
+            )
     except main.AuthError as exc:
         return main._auth_error(exc)
     except Exception:
@@ -392,6 +626,11 @@ async def create_auth_account(request: Request) -> JSONResponse:
         identity_sync.ensure_user(main.KEYS_DB, account)
     except Exception:
         pass
+    delivery = None
+    if inv is not None and email_value:
+        delivery = _enqueue_account_invite(
+            main._actor_id(ctx), account, inv["token"], inv["expires_at"], inv["id"],
+        )
     try:
         store.record_auth_event(
             "account_created", actor_id=main._actor_id(ctx), target_account_id=account["id"],
@@ -404,6 +643,11 @@ async def create_auth_account(request: Request) -> JSONResponse:
                 "invite_issued", actor_id=main._actor_id(ctx), target_account_id=account["id"],
                 login_name=account["login_name"], source_ip=main._client_ip(request),
                 user_agent=request.headers.get("user-agent"), method="invite", result="success",
+                detail={
+                    "target_type": "account",
+                    "invitation_id": inv.get("id"),
+                    "delivery_status": delivery.get("status") if delivery else None,
+                },
             )
     except Exception:
         pass
@@ -414,6 +658,7 @@ async def create_auth_account(request: Request) -> JSONResponse:
             "link": "/accept-invite#token=" + quote(inv["token"], safe=""),
             "expires_at": inv["expires_at"],
         }
+        result["delivery"] = delivery
     return JSONResponse(result)
 
 
@@ -533,11 +778,19 @@ async def invite_auth_account(account_id: str, request: Request) -> JSONResponse
         return main._auth_error(exc)
     except Exception:
         return main._admin_db_unavailable()
+    delivery = _enqueue_account_invite(
+        main._actor_id(ctx), account, inv["token"], inv["expires_at"], inv["id"],
+    )
     try:
         store.record_auth_event(
             "invite_issued", actor_id=main._actor_id(ctx), target_account_id=account["id"],
             login_name=account["login_name"], source_ip=main._client_ip(request),
             user_agent=request.headers.get("user-agent"), method="invite", result="success",
+            detail={
+                "target_type": "account",
+                "invitation_id": inv.get("id"),
+                "delivery_status": delivery.get("status") if delivery else None,
+            },
         )
     except Exception:
         pass
@@ -548,7 +801,136 @@ async def invite_auth_account(account_id: str, request: Request) -> JSONResponse
             "link": "/accept-invite#token=" + quote(inv["token"], safe=""),
             "expires_at": inv["expires_at"],
         },
+        "delivery": delivery,
     })
+
+
+@router.put("/api/auth/accounts/{account_id}/email")
+async def update_auth_account_email(account_id: str, request: Request) -> JSONResponse:
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    store = main._get_auth_store()
+    if store is None:
+        return main._admin_db_unavailable()
+    denied = consume_onboarding_reauth(
+        store, ctx, request, ACCOUNT_EMAIL_REAUTH_ACTION, account_id,
+    )
+    if denied is not None:
+        return denied
+    body = await main._json_body(request)
+    verified = body.get("verified") is True
+    try:
+        account = store.set_account_email(account_id, body.get("email"), verified=verified)
+    except main.AuthError as exc:
+        if exc.code == "invalid_email":
+            return JSONResponse({"error": "invalid_email", "message": exc.message}, status_code=422)
+        return main._auth_error(exc)
+    except Exception:
+        return main._admin_db_unavailable()
+    try:
+        role = main._role_of(account_id)
+    except Exception:
+        role = None
+    _audit_action(
+        store, ctx, request, "account_email_updated", method="account_email",
+        target_account_id=account_id, login_name=account.get("login_name"),
+        detail={
+            "email_present": bool(account.get("email")),
+            "email_verified": bool(account.get("email_verified_at")),
+        },
+    )
+    return JSONResponse({"account": {**account, "role": role}})
+
+
+def _account_invitation_public(onboarding: Any, record: dict) -> dict:
+    from server.onboarding import invitations
+
+    return invitations._public_invitation(
+        record,
+        invitations._latest_delivery(onboarding, record["id"]),
+        detailed_delivery=True,
+    )
+
+
+@router.get("/api/auth/accounts/{account_id}/invitations")
+async def list_account_invitations(
+    account_id: str, request: Request, status: str | None = None,
+) -> JSONResponse:
+    main = _main()
+    if main._session(request) is None:
+        return main._unauthorized()
+    store = main._get_auth_store()
+    onboarding = _onboarding_store(main)
+    if store is None or onboarding is None:
+        return main._admin_db_unavailable()
+    try:
+        store.get_account(account_id)
+    except main.AuthError as exc:
+        return main._auth_error(exc)
+    except Exception:
+        return main._admin_db_unavailable()
+    try:
+        records = onboarding.list_invitations(
+            target_type="account", account_id=account_id, status=status or None,
+        )
+    except main.AuthError as exc:
+        return main._auth_error(exc)
+    except Exception:
+        return main._admin_db_unavailable()
+    items = [_account_invitation_public(onboarding, record) for record in records]
+    return JSONResponse({"invitations": items})
+
+
+@router.post("/api/auth/accounts/{account_id}/invitations/{invitation_id}/revoke")
+async def revoke_account_invitation(
+    account_id: str, invitation_id: str, request: Request,
+) -> JSONResponse:
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    store = main._get_auth_store()
+    onboarding = _onboarding_store(main)
+    if store is None or onboarding is None:
+        return main._admin_db_unavailable()
+    try:
+        store.get_account(account_id)
+    except main.AuthError as exc:
+        return main._auth_error(exc)
+    except Exception:
+        return main._admin_db_unavailable()
+    try:
+        record = onboarding.get_invitation(invitation_id)
+    except Exception:
+        return main._admin_db_unavailable()
+    if (
+        record is None
+        or record.get("target_type") != "account"
+        or record.get("account_id") != account_id
+    ):
+        return JSONResponse({"error": "invite_not_found", "message": "邀请不存在。"}, status_code=404)
+    if record.get("consumed_at") is not None:
+        return JSONResponse(
+            {"error": "invite_state_conflict", "message": "邀请已使用，无法撤销。"}, status_code=409,
+        )
+    if record.get("revoked_at") is None:
+        try:
+            onboarding.revoke_invitation(record["id"])
+            record = onboarding.get_invitation(record["id"]) or record
+        except Exception:
+            return main._admin_db_unavailable()
+    _audit_action(
+        onboarding, ctx, request, "invitation_revoked", method="invitation",
+        target_account_id=account_id, login_name=record.get("email"),
+        detail={
+            "invitation_id": record.get("id"),
+            "target_type": "account",
+            "account_id": account_id,
+        },
+    )
+    return JSONResponse({"invitation": _account_invitation_public(onboarding, record)})
 
 
 @router.post("/api/auth/accounts/{account_id}/reset-password")
@@ -611,12 +993,14 @@ async def reset_auth_account_password(account_id: str, request: Request) -> JSON
 @router.post("/api/auth/invite/info")
 async def auth_invite_info(request: Request) -> JSONResponse:
     main = _main()
-    store = main._get_auth_store()
+    store = _onboarding_store(main)
     if store is None:
         return main._admin_db_unavailable()
     body = await main._json_body(request)
+    from server.onboarding import invitations
+
     try:
-        return JSONResponse(store.get_invite_info(body.get("token")))
+        return JSONResponse(invitations.get_invite_info_for_accept(store, main, body.get("token")))
     except Exception:
         return main._admin_db_unavailable()
 
@@ -624,29 +1008,61 @@ async def auth_invite_info(request: Request) -> JSONResponse:
 @router.post("/api/auth/invite/accept")
 async def auth_invite_accept(request: Request) -> JSONResponse:
     main = _main()
-    store = main._get_auth_store()
+    store = _onboarding_store(main)
     if store is None:
         return main._admin_db_unavailable()
     body = await main._json_body(request)
+    from server.onboarding import invitations
+
     try:
-        account = store.accept_invite(body.get("token"), body.get("password"))
+        result = await invitations.accept_invitation(
+            store,
+            main,
+            body.get("token"),
+            body.get("password"),
+            body.get("display_name"),
+            source_ip=main._client_ip(request),
+            user_agent=request.headers.get("user-agent"),
+        )
+    except invitations.InvitationError as exc:
+        return _invitation_error_response(exc)
     except main.AuthError as exc:
         return main._auth_error(exc)
     except Exception:
         return main._admin_db_unavailable()
-    try:
-        identity_sync.sync_account_status(main.KEYS_DB, account)
-    except Exception:
-        pass
-    try:
-        store.record_auth_event(
-            "invite_accepted", actor_id=account["id"], target_account_id=account["id"],
-            login_name=account["login_name"], source_ip=main._client_ip(request),
-            user_agent=request.headers.get("user-agent"), method="invite", result="success",
+    if result.get("activated"):
+        account = None
+        try:
+            account = store.find_account_by_login(result.get("login_name"))
+        except Exception:
+            account = None
+        if account is not None:
+            try:
+                identity_sync.sync_account_status(main.KEYS_DB, account)
+            except Exception:
+                pass
+            try:
+                store.record_auth_event(
+                    "invite_accepted", actor_id=account["id"], target_account_id=account["id"],
+                    login_name=account["login_name"], source_ip=main._client_ip(request),
+                    user_agent=request.headers.get("user-agent"), method="invite", result="success",
+                    detail={"target_type": "account"},
+                )
+            except Exception:
+                pass
+        return JSONResponse({"activated": True, "login_name": result.get("login_name")})
+    state = result.get("provisioning")
+    if state == "failed":
+        return JSONResponse(
+            {
+                "error": "provisioning_failed",
+                "accepted": True,
+                "message": "邀请已接受，但默认开通失败，请联系管理员重试。",
+            },
+            status_code=503,
         )
-    except Exception:
-        pass
-    return JSONResponse({"activated": True, "login_name": account["login_name"]})
+    status_code = 200 if state == "applied" else 202
+    return JSONResponse(result, status_code=status_code)
 
 
 @router.post("/api/auth/password/change")

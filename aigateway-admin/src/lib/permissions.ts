@@ -6,6 +6,7 @@ export const ROLE_LABELS: Record<string, string> = {
   ops: "运维",
   cost_admin: "成本管理员",
   internal_readonly: "内部只读",
+  internal_member: "内部成员",
   org_admin: "组织管理员",
   org_member: "组织成员",
   machine: "机器账号",

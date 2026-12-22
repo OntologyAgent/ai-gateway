@@ -1,9 +1,10 @@
 """数据范围（M14.5 绑定退场后改为组织成员关系 + 团队关系）。
 
 - 内部固定角色（platform_admin / ops / cost_admin / internal_readonly）看全量。
-- 组织角色不再读写旧的 admin_account_bindings：启用中的 organization_memberships
-  （且所属组织启用）决定可看的组织；org_admin 看整组织，org_member 若已加入团队则
-  收窄到所在团队的项目，否则看整组织。
+- 受绑定范围角色（org_admin / org_member / internal_member）不再读写旧的
+  admin_account_bindings：启用中的 organization_memberships（且所属组织启用）决定
+  可看的组织；org_admin 看整组织，org_member 与 internal_member 若已加入团队则收窄到
+  所在团队的项目，否则看整组织。internal_member 是最小权限角色，绝不能并入不受限集合。
 - 不再有独立绑定写接口；成员关系由 admin_apply 的 org.member.upsert/remove 维护。
 - 查不到成员关系、组织全部停用或身份库不可读都按无权限（失败关闭）。
 """
@@ -15,6 +16,8 @@ from pathlib import Path
 from typing import Any
 
 ORG_ROLES = ("org_admin", "org_member")
+# 受绑定范围约束的角色：写成全局角色但按组织/团队成员关系裁剪，缺关系失败关闭。
+BOUND_ROLES = ("org_admin", "org_member", "internal_member")
 INTERNAL_ROLES = ("platform_admin", "ops", "cost_admin", "internal_readonly")
 
 
@@ -63,8 +66,39 @@ def _read_memberships(main: Any, account_id: str | None) -> list[dict[str, str]]
         conn.close()
 
 
+def _stored_global_role(main: Any, account_id: str | None) -> str | None:
+    """读管理库保存的全局角色（只读、失败返回 None）；用于避免把 internal_member 改推成组织角色。"""
+    if not account_id:
+        return None
+    db = getattr(main, "ADMIN_DB", "") or ""
+    if not db or not Path(db).exists():
+        return None
+    try:
+        conn = sqlite3.connect("file:" + db + "?mode=ro", uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+    except sqlite3.Error:
+        return None
+    try:
+        if not _table_exists(conn, "admin_account_roles"):
+            return None
+        row = conn.execute(
+            "SELECT role FROM admin_account_roles WHERE account_id = ?", (account_id,)
+        ).fetchone()
+        return str(row["role"]) if row and row["role"] is not None else None
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
 def derived_org_role(main: Any, account_id: str | None) -> str | None:
-    """外部账号没有平台角色时，从启用中的组织成员关系推出 org_admin / org_member。"""
+    """外部账号没有平台角色时，从启用中的组织成员关系推出 org_admin / org_member。
+
+    已保存全局角色 internal_member 的账号不推出组织角色：它按绑定范围读取，但保持
+    internal_member 的最小权限语义（不能因为组织成员关系是 org_admin 而被提升）。
+    """
+    if _stored_global_role(main, account_id) == "internal_member":
+        return None
     rows = _read_memberships(main, account_id)
     if not rows:
         return None
@@ -136,6 +170,57 @@ def _admin_team_ids(main: Any, account_id: str | None, org_ids: list[str]) -> li
         conn.close()
 
 
+def is_team_admin(main: Any, account_id: str | None, team_id: str | None) -> bool:
+    """账号是否是给定启用团队的启用团队管理员（失败关闭）。
+
+    只承认 team_memberships.role='admin' 且 enabled=1、团队启用；团队挂组织时还要求
+    该账号在对应组织有启用的成员关系且组织启用。独立团队（organization_id 为空）不要求
+    组织关系。缺表、读库失败或任意字段不满足一律返回 False。
+    """
+    if not account_id or not team_id:
+        return False
+    try:
+        conn = _keys_conn(main.KEYS_DB)
+    except sqlite3.Error:
+        return False
+    if conn is None:
+        return False
+    try:
+        if not (_table_exists(conn, "team_memberships") and _table_exists(conn, "teams")):
+            return False
+        row = conn.execute(
+            "SELECT tm.role AS role, tm.enabled AS member_enabled, "
+            "t.enabled AS team_enabled, t.organization_id AS organization_id "
+            "FROM team_memberships tm JOIN teams t ON t.id = tm.team_id "
+            "WHERE tm.team_id = ? AND tm.user_id = ?",
+            (team_id, account_id),
+        ).fetchone()
+        if row is None:
+            return False
+        if str(row["role"]) != "admin" or not bool(row["member_enabled"]) or not bool(row["team_enabled"]):
+            return False
+        org_id = row["organization_id"]
+        if not org_id:
+            return True
+        if not (_table_exists(conn, "organization_memberships") and _table_exists(conn, "organizations")):
+            return False
+        org_row = conn.execute(
+            "SELECT m.enabled AS member_enabled, o.enabled AS org_enabled "
+            "FROM organization_memberships m JOIN organizations o ON o.id = m.organization_id "
+            "WHERE m.user_id = ? AND m.organization_id = ?",
+            (account_id, org_id),
+        ).fetchone()
+        return bool(
+            org_row is not None
+            and org_row["member_enabled"]
+            and org_row["org_enabled"]
+        )
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
+
+
 def scope_for_ctx(main: Any, ctx: dict | None) -> dict[str, Any]:
     """当前请求的数据范围。
 
@@ -151,15 +236,18 @@ def scope_for_ctx(main: Any, ctx: dict | None) -> dict[str, Any]:
         role = None
     if role in INTERNAL_ROLES:
         return {"unrestricted": True}
-    if role not in ORG_ROLES:
+    if role not in BOUND_ROLES:
         return {"invalid": True, "reason": "no_role"}
     rows = _read_memberships(main, account_id)
     if not rows:
         return {"invalid": True, "reason": "no_binding"}
     org_ids = sorted({row["organization_id"] for row in rows})
-    effective_role = "org_admin" if any(row["role"] == "org_admin" for row in rows) else "org_member"
+    if role == "internal_member":
+        effective_role = "internal_member"
+    else:
+        effective_role = "org_admin" if any(row["role"] == "org_admin" for row in rows) else "org_member"
     projects = None
-    if effective_role == "org_member":
+    if effective_role != "org_admin":
         projects = _team_scoped_projects(main, str(account_id), org_ids)
     return {
         "unrestricted": False,

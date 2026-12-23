@@ -1,10 +1,11 @@
 # 更新记录
 
-## [Unreleased]
+## [1.6.5] - 2026-12-23
 
 - 接入方页面余额摘要改为列出全部套餐额度窗口（按窗口顺序用 ` · ` 分隔，例如「套餐额度：5h 已用 2% · 周 已用 10%」），不再只显示已用最高的单个池；关注项仍按最高已用池判定。
 - 新增内置接入方模板 `kimi-coding`（Kimi Coding Plan）与 `minimax-coding`（MiniMax M Plan）：Kimi 使用官方 Coding 地址（`https://api.kimi.com/coding/`，客户端别名 `kimi-k3.1-pro` 映射官方上游模型 ID `k3.1-pro`）与额度适配器 `kimi_coding_quota`（`GET https://api.kimi.com/coding/v1/usages`，兼容旧计数字段与 `usages` 比例字段，输出 5 小时 / 周 / 月总额度 / 月编程额度池，界面标签区分月份窗口）；MiniMax M Plan 沿用 `minimax_coding_quota`。标准 API 模板 `minimax` 保留但余额查询改为 `unsupported` + `no_public_api`，订阅模板的 Kimi Code 与 MiniMax M Plan 改指新模板，Kimi 订阅模型名保持 `kimi-k3.1-pro` 不变。
 - 新建接入方向导模板选择按「官方 / 云厂商 / 聚合网关」分为三个页签，`custom` 与缺分类模板列在「其他模板」区域。
+- 版本号升至 1.6.5（`gateway/Cargo.toml`、`gateway/Cargo.lock`、`aigateway-admin/package.json`、`aigateway-admin/package-lock.json`、`compose.prod.yaml`）。
 
 本文件记录 AiGateway 对外发布的版本变化。数据面在 `gateway/`（Rust），管理面在 `aigateway-admin/`（Python + React）。
 

@@ -1,12 +1,16 @@
 # 更新记录
 
-## [Unreleased]
+## [1.6.6] - 2026-12-23
+
+V1.6.6 订阅生命周期、向导内联订阅与订阅型接入体验完善；管理库结构与权限动作不变。
 
 - 订阅模板与 Key 验证：Kimi Code 四档按官方权益补全模型白名单（Plus 5 个模型，Pro / Max / Ultra 7 个模型）；`POST /api/subscriptions/verify-key` 会把上游 `/models` 返回的模型 ID（如 `k3.1-pro`）按网关模板映射回客户端模型名（`kimi-k3.1-pro`），并返回全部匹配档位白名单的模型。
 - 新建接入方向导：智谱 Coding Plan、Kimi Code、MiniMax M Plan 等订阅型模板可以直接在第二步填写订阅档位、周期、订阅日期、订阅账号与自动续费，一次串联创建接入方、密钥与线路、订阅和绑定；已有权限与已有订阅选择保留，缺少 `price.write` 时提示去订阅管理创建。
 - 订阅管理「同时添加接入」：Key 验证通过后列出可开通模型并支持全选 / 全不选，只创建勾选的模型线路，不再固定只建模板里的单个默认模型。
 - 接入向导与日期选择：新建接入方向导的所属订阅、档位、周期下拉改用项目统一组件；日期选择器与日期时间选择器支持直接切换年份与月份，保留逐月切换。
 - 订阅生命周期：新增每日检查（`SUBSCRIPTION_LIFECYCLE_ENABLED`、`SUBSCRIPTION_LIFECYCLE_DAILY_AT`、`SUBSCRIPTION_RENEW_BEFORE_HOURS`）与手动触发 `POST /api/subscriptions/lifecycle/run`。上游仍返回有效套餐且订阅开启自动续费、结束日期临近或已过时，按原周期顺延 `ends_at` 并累加对应周期金额；上游明确返回 `no_active_plan` 时立即标记订阅 `invalid`，401/403 需连续 3 次确认后才失效，失效时停用绑定的接入方与线路并重载网关；网络、解析或未支持等不确定结果只跳过，不自动停用。手动触发需要 `price.write` + `config.write` + `reload.run` 并完成当前密码二次验证；订阅管理页「检查续费与失效」按钮同样先二次验证，订阅状态新增「已失效」。
+
+- 版本号升至 1.6.6（`gateway/Cargo.toml`、`gateway/Cargo.lock`、`aigateway-admin/package.json`、`aigateway-admin/package-lock.json`、`compose.prod.yaml`）。
 
 ## [1.6.5] - 2026-12-23
 

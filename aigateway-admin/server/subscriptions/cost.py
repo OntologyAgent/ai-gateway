@@ -88,7 +88,7 @@ def period_day_of_ts(ts: str, offset_minutes: int = 0) -> str | None:
 def holding_overlaps_period(
     holding: dict[str, Any], period: str, offset_minutes: int = 0
 ) -> bool:
-    if str(holding.get("status") or "active") == "cancelled":
+    if str(holding.get("status") or "active") in ("cancelled", "invalid"):
         return False
     starts = parse_iso_utc(holding.get("starts_at"))
     if starts is None:
@@ -106,7 +106,7 @@ def holding_overlaps_period(
 
 
 def holding_active_at(holding: dict[str, Any], ts: str) -> bool:
-    if str(holding.get("status") or "active") == "cancelled":
+    if str(holding.get("status") or "active") in ("cancelled", "invalid"):
         return False
     moment = parse_iso_utc(ts)
     starts = parse_iso_utc(holding.get("starts_at"))

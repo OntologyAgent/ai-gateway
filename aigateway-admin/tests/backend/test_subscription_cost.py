@@ -100,6 +100,9 @@ class TemplateAndPureFunctionTests(unittest.TestCase):
         self.assertIsNotNone(amount)
         self.assertEqual(amount["amount_micros"], 16000000)
         self.assertIsNone(subscription_cost.prorate_holding_amount(holding, "2026-11", 0))
+        invalid = {**holding, "status": "invalid"}
+        self.assertIsNone(subscription_cost.prorate_holding_amount(invalid, "2026-12", 0))
+        self.assertFalse(subscription_cost.holding_active_at(invalid, "2026-12-20T00:00:00Z"))
 
     def test_allocate_amount_conserves_total(self):
         shares = subscription_cost.allocate_amount(100, [("a", 1), ("b", 1), ("c", 1)])
@@ -650,6 +653,29 @@ class SubscriptionAccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(upstream.await_args.args[0]["base_urls"]["openai_chat"], "https://api.minimax.io/v1")
         self.assertNotIn(key, json.dumps(result, ensure_ascii=False))
         self.assertEqual(upstream.await_args.args[1], key, "传给上游的 Key 应去掉首尾空白")
+
+    async def test_verify_key_maps_upstream_model_ids_to_client_names(self):
+        key = "sk-test-secret-key-1234567890"
+        upstream_payload = {
+            "data": [
+                {"id": "k3.1-pro"}, {"id": "k3.2-flash"}, {"id": "k3.1-pro-highspeed"},
+                {"id": "k3"}, {"id": "k3-256k"}, {"id": "kimi-for-coding"},
+                {"id": "kimi-for-coding-highspeed"}, {"id": "other-model"},
+            ]
+        }
+        upstream = mock.AsyncMock(return_value=self._Resp(200, upstream_payload))
+        with mock.patch.object(subscription_access, "_fetch_models", upstream):
+            result = await subscription_access.verify_key("kimi-code-pro", key, presets=self.gateway_presets)
+        self.assertEqual(result["matched_models"], [
+            "kimi-k3.1-pro", "k3.2-flash", "kimi-k3.1-pro-highspeed", "k3",
+            "k3-256k", "kimi-for-coding", "kimi-for-coding-highspeed",
+        ])
+        self.assertEqual(result["model_count"], 8)
+        with mock.patch.object(subscription_access, "_fetch_models", upstream):
+            plus = await subscription_access.verify_key("kimi-code-plus", key, presets=self.gateway_presets)
+        self.assertEqual(plus["matched_models"], [
+            "kimi-k3.1-pro", "k3.2-flash", "k3", "k3-256k", "kimi-for-coding",
+        ], "Plus 档不应包含 Pro 档才有的 Highspeed 模型")
 
     async def test_verify_key_error_categories(self):
         key = "sk-good-shape-key-123456"

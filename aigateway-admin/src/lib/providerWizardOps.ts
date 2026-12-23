@@ -3,11 +3,12 @@
  * provider.set_secret + 每条线路的 endpoint.upsert，以及可选的订阅绑定 postOps。
  * 纯逻辑，不依赖 React/DOM、不写库；错误文案与提交标题保持与拆分前逐字一致。
  */
-import { protocolLabel, type Endpoint } from "@/lib/endpoints";
-import { ITEM_ID_RE } from "@/lib/formValidation";
-import type { Preset, ProviderModel } from "@/lib/presets";
-import { deriveCredentialRef } from "@/lib/providers";
-import type { SubscriptionRow, SubscriptionTemplate } from "@/lib/subscriptions";
+import { protocolLabel, type Endpoint } from "./endpoints.ts";
+import { ITEM_ID_RE } from "./formValidation.ts";
+import type { Preset, ProviderModel } from "./presets.ts";
+import { deriveCredentialRef } from "./providers.ts";
+import type { PlanRow } from "./billingPlans.ts";
+import { buildSubscriptionOps, nextSubscriptionId, templateTermOption, type SubscriptionRow, type SubscriptionTemplate } from "./subscriptions.ts";
 
 /** 协议面写成接入点编号里的一段：anthropic / chat / responses。 */
 const SHORT_PROTOCOL: Record<string, string> = {
@@ -24,6 +25,16 @@ function slug(text: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
+export type WizardNewSubscription = {
+  template: SubscriptionTemplate;
+  term: string;
+  startDate: string;
+  accountRef: string;
+  autoRenew: boolean;
+};
+
+export type WizardPostStep = { title: string; ops: Record<string, unknown>[] };
+
 export type WizardSubmitInput = {
   template: Preset;
   id: string;
@@ -37,13 +48,22 @@ export type WizardSubmitInput = {
   subTemplates: SubscriptionTemplate[];
   subs: SubscriptionRow[];
   subscriptionId: string;
+  /** 订阅型模板：existing=选择已有订阅，new=在向导里直接填订阅信息新建。 */
+  subscriptionMode?: "existing" | "new";
+  newSubscription?: WizardNewSubscription | null;
+  /** 已有订阅编号（用于新订阅编号查重）；不传时退回 subs。 */
+  subscriptionIds?: string[];
+  /** 已有套餐版本（用于决定是否发布套餐）；不传视为没有已发布套餐。 */
+  plans?: PlanRow[];
+  /** 读取套餐版本失败时，不允许向导内新建订阅，避免误用 v1。 */
+  plansLoadFailed?: boolean;
   providers: { id: string }[];
   endpoints: Endpoint[];
 };
 
 export type WizardSubmitOutcome =
   | { notice: string }
-  | { ops: Record<string, unknown>[]; title: string; postOps?: Record<string, unknown>[] };
+  | { ops: Record<string, unknown>[]; title: string; postSteps?: WizardPostStep[] };
 
 /** 校验并拼出新建接入方的变更文档；失败返回给用户看的 notice。 */
 export function buildProviderWizardSubmit(input: WizardSubmitInput): WizardSubmitOutcome {
@@ -130,27 +150,78 @@ export function buildProviderWizardSubmit(input: WizardSubmitInput): WizardSubmi
     }
   }
 
-  let postOps: Record<string, unknown>[] | undefined;
+  let postSteps: WizardPostStep[] | undefined;
   if (input.subTemplates.length > 0) {
-    if (!input.subscriptionId) {
-      return { notice: "先选择所属订阅；还没有订阅请先到「订阅管理」选择档位并填写订阅日期" };
-    }
-    const selectedSub = input.subs.find((item) => item.id === input.subscriptionId);
-    const allowed = selectedSub?.allowed_models ?? [];
-    if (allowed.length > 0 && !allowed.includes("*")) {
-      const outside = chosen
-        .map((item) => metaFor(item.id)?.client ?? item.id)
-        .filter((model) => !allowed.includes(model));
-      if (outside.length > 0) {
-        return { notice: "所选模型不在该订阅的可用模型白名单内：" + outside.join("、") };
+    const chosenModels = chosen.map((item) => metaFor(item.id)?.client ?? item.id);
+    if (input.subscriptionMode === "new") {
+      if (input.plansLoadFailed) {
+        return { notice: "读取套餐版本失败，请刷新页面后重试" };
       }
+      const newSub = input.newSubscription;
+      if (!newSub) {
+        return { notice: "请选择订阅档位、周期和订阅日期" };
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(newSub.startDate)) {
+        return { notice: "订阅日期格式应为 YYYY-MM-DD" };
+      }
+      if (!newSub.template.terms.some((item) => item.term === newSub.term)) {
+        return { notice: "所选订阅模板不支持这个周期" };
+      }
+      const termOption = templateTermOption(newSub.template, newSub.term);
+      const allowed = newSub.template.models;
+      if (allowed.length > 0 && !allowed.includes("*")) {
+        const outside = chosenModels.filter((model) => !allowed.includes(model));
+        if (outside.length > 0) {
+          return { notice: "所选模型不在该订阅档位的可用模型白名单内：" + outside.join("、") };
+        }
+      }
+      const subscriptionId = nextSubscriptionId(
+        newSub.template,
+        termOption.term,
+        newSub.startDate,
+        input.subscriptionIds ?? input.subs.map((item) => item.id),
+      );
+      const subscriptionOps = buildSubscriptionOps(newSub.template, {
+        subscriptionId,
+        providerId,
+        accountRef: newSub.accountRef,
+        date: newSub.startDate,
+        term: termOption.term,
+        plans: input.plans ?? [],
+        autoRenew: newSub.autoRenew,
+      });
+      postSteps = [
+        {
+          title: "新建订阅 " + newSub.template.name + " · " + termOption.label,
+          ops: subscriptionOps,
+        },
+        {
+          title: "绑定接入方到订阅 " + subscriptionId,
+          ops: [{ op: "subscription_binding.upsert", holding_id: subscriptionId, scope_kind: "provider_id", scope_value: providerId }],
+        },
+      ];
+    } else {
+      if (!input.subscriptionId) {
+        return { notice: "先选择所属订阅；还没有订阅请在向导里直接新建订阅，或先到「订阅管理」创建" };
+      }
+      const selectedSub = input.subs.find((item) => item.id === input.subscriptionId);
+      const allowed = selectedSub?.allowed_models ?? [];
+      if (allowed.length > 0 && !allowed.includes("*")) {
+        const outside = chosenModels.filter((model) => !allowed.includes(model));
+        if (outside.length > 0) {
+          return { notice: "所选模型不在该订阅的可用模型白名单内：" + outside.join("、") };
+        }
+      }
+      postSteps = [{
+        title: "绑定所属订阅",
+        ops: [{ op: "subscription_binding.upsert", holding_id: input.subscriptionId, scope_kind: "provider_id", scope_value: providerId }],
+      }];
     }
-    postOps = [{ op: "subscription_binding.upsert", holding_id: input.subscriptionId, scope_kind: "provider_id", scope_value: providerId }];
   }
 
   return {
     ops,
     title: "新建接入方 " + input.name.trim() + (lineIndex ? "（" + lineIndex + " 条线路）" : ""),
-    postOps,
+    postSteps,
   };
 }

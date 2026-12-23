@@ -1,5 +1,5 @@
 {
-  "template_version": "2026-12-23.1",
+  "template_version": "2026-12-23.2",
   "entries": [
     {
       "template_id": "glm-coding-lite",
@@ -277,7 +277,11 @@
       "tier": "Plus",
       "name": "Kimi Code Plus",
       "models": [
-        "kimi-k3.1-pro"
+        "kimi-k3.1-pro",
+        "k3.2-flash",
+        "k3",
+        "k3-256k",
+        "kimi-for-coding"
       ],
       "currency": "CNY",
       "terms": [
@@ -317,7 +321,11 @@
       },
       "rate_limits_json": {
         "allowed_models": [
-          "kimi-k3.1-pro"
+          "kimi-k3.1-pro",
+          "k3.2-flash",
+          "k3",
+          "k3-256k",
+          "kimi-for-coding"
         ]
       },
       "overage_json": {
@@ -348,7 +356,13 @@
       "tier": "Pro",
       "name": "Kimi Code Pro",
       "models": [
-        "kimi-k3.1-pro"
+        "kimi-k3.1-pro",
+        "k3.2-flash",
+        "kimi-k3.1-pro-highspeed",
+        "k3",
+        "k3-256k",
+        "kimi-for-coding",
+        "kimi-for-coding-highspeed"
       ],
       "currency": "CNY",
       "terms": [
@@ -388,7 +402,13 @@
       },
       "rate_limits_json": {
         "allowed_models": [
-          "kimi-k3.1-pro"
+          "kimi-k3.1-pro",
+          "k3.2-flash",
+          "kimi-k3.1-pro-highspeed",
+          "k3",
+          "k3-256k",
+          "kimi-for-coding",
+          "kimi-for-coding-highspeed"
         ]
       },
       "overage_json": {
@@ -419,7 +439,13 @@
       "tier": "Max",
       "name": "Kimi Code Max",
       "models": [
-        "kimi-k3.1-pro"
+        "kimi-k3.1-pro",
+        "k3.2-flash",
+        "kimi-k3.1-pro-highspeed",
+        "k3",
+        "k3-256k",
+        "kimi-for-coding",
+        "kimi-for-coding-highspeed"
       ],
       "currency": "CNY",
       "terms": [
@@ -459,7 +485,13 @@
       },
       "rate_limits_json": {
         "allowed_models": [
-          "kimi-k3.1-pro"
+          "kimi-k3.1-pro",
+          "k3.2-flash",
+          "kimi-k3.1-pro-highspeed",
+          "k3",
+          "k3-256k",
+          "kimi-for-coding",
+          "kimi-for-coding-highspeed"
         ]
       },
       "overage_json": {
@@ -490,7 +522,13 @@
       "tier": "Ultra",
       "name": "Kimi Code Ultra",
       "models": [
-        "kimi-k3.1-pro"
+        "kimi-k3.1-pro",
+        "k3.2-flash",
+        "kimi-k3.1-pro-highspeed",
+        "k3",
+        "k3-256k",
+        "kimi-for-coding",
+        "kimi-for-coding-highspeed"
       ],
       "currency": "CNY",
       "terms": [
@@ -530,7 +568,13 @@
       },
       "rate_limits_json": {
         "allowed_models": [
-          "kimi-k3.1-pro"
+          "kimi-k3.1-pro",
+          "k3.2-flash",
+          "kimi-k3.1-pro-highspeed",
+          "k3",
+          "k3-256k",
+          "kimi-for-coding",
+          "kimi-for-coding-highspeed"
         ]
       },
       "overage_json": {

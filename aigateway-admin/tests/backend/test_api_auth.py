@@ -341,3 +341,49 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(login.json()["account"]["role"])
         finally:
             await fresh.aclose()
+
+
+    async def test_lifecycle_manual_run_requires_reauth_and_full_permissions(self):
+        self.assertEqual((await self.login()).status_code, 200)
+        bad = await self.client.post(
+            "/api/auth/reauth", json={"password": "wrong", "purpose": "subscription_lifecycle"}
+        )
+        self.assertEqual(bad.status_code, 401)
+        issued = await self.client.post(
+            "/api/auth/reauth", json={"password": PASSWORD, "purpose": "subscription_lifecycle"}
+        )
+        self.assertEqual(issued.status_code, 200, issued.text)
+        token = issued.json()["reauth_token"]
+
+        missing = await self.client.post("/api/subscriptions/lifecycle/run")
+        self.assertEqual(missing.status_code, 403)
+        self.assertEqual(missing.json()["error"], "reauth_required")
+
+        calls: list[tuple] = []
+
+        async def run_once(*args, **kwargs):
+            calls.append((args, kwargs))
+            return {"ok": True, "status": "done", "checked": 0, "renewed": 0, "invalidated": 0}
+
+        with (
+            mock.patch.dict("os.environ", {"SUBSCRIPTION_RENEW_BEFORE_HOURS": "72"}),
+            mock.patch.object(main.subscription_lifecycle_service, "run_once", new=run_once),
+        ):
+            ok = await self.client.post(
+                "/api/subscriptions/lifecycle/run", headers={"x-reauth-token": token}
+            )
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.assertEqual(ok.json()["status"], "done")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1]["renew_before_hours"], 72)
+        self.assertEqual(calls[0][1]["actor"], self.root_id)
+        reused = await self.client.post(
+            "/api/subscriptions/lifecycle/run", headers={"x-reauth-token": token}
+        )
+        self.assertEqual(reused.status_code, 403)
+        self.assertEqual(reused.json()["error"], "reauth_consumed")
+
+        self.perm.set_role(self.root_id, "cost_admin", updated_by="test")
+        denied = await self.client.post("/api/subscriptions/lifecycle/run")
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(denied.json()["action"], "config.write")

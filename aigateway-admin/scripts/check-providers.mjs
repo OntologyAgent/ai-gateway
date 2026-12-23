@@ -174,6 +174,36 @@ out.wizardTabs = {
   customInExtras: extrasPresets.includes("custom") && !officialPresets.includes("custom"),
   officialCardVisible: (await page.locator('[data-testid="wizard-template-panel-official"] [data-preset-id="deepseek"]').count()) === 1,
 };
+// Code Plan 模板：新建接入方时可以直接填订阅档位、周期、日期与自动续费
+await page.locator('[data-testid="wizard-template-panel-official"] [data-preset-id="kimi-coding"]').click();
+await page.locator('[data-testid="wizard-new-subscription"]').waitFor({ timeout: 15000 });
+await page.locator("#nw-sub-plan").click();
+await page.getByRole("option").first().waitFor({ timeout: 5000 });
+const planOptionCount = await page.getByRole("option").count();
+await page.keyboard.press("Escape");
+await page.locator("#nw-sub-term").click();
+await page.getByRole("option").first().waitFor({ timeout: 5000 });
+const termOptionCount = await page.getByRole("option").count();
+await page.keyboard.press("Escape");
+await page.locator("#nw-sub-start").click();
+await page.locator('[role="combobox"][aria-label="年份"]').waitFor({ timeout: 5000 });
+const targetYear = new Date().getFullYear() + 1;
+await page.locator('[role="combobox"][aria-label="年份"]').click();
+await page.getByRole("option", { name: `${targetYear}年`, exact: true }).click();
+await page.locator('[role="combobox"][aria-label="月份"]').click();
+await page.getByRole("option", { name: "1月", exact: true }).click();
+const quickMonth = await page.locator("[data-month]").getAttribute("data-month");
+out.wizardInlineSubscription = {
+  hasPlan: planOptionCount >= 4,
+  hasTerm: termOptionCount >= 2,
+  hasStartDate: (await page.locator("#nw-sub-start").count()) === 1,
+  hasAccountRef: (await page.locator("#nw-sub-account").count()) === 1,
+  autoRenewDefaultOn: await page.locator("#nw-sub-auto-renew").isChecked(),
+  quickYearMonth: quickMonth === `${targetYear}-01`,
+};
+await page.keyboard.press("Escape");
+await page.getByRole("button", { name: "换个模板" }).click();
+await page.locator('[data-testid="wizard-template-panel-official"]').waitFor({ timeout: 5000 });
 await pickDeepSeek();
 await page.locator("#nw-id").fill(NEW_PID);
 await page.locator("#nw-name").fill("接入方回归用例");
@@ -394,8 +424,10 @@ await page.route("**/api/providers/" + NEW_PID + "/model-sync", (route) =>
 );
 await page.goto(BASE + "/providers/" + NEW_PID, { waitUntil: "networkidle" });
 await page.setViewportSize({ width: 1280, height: 800 });
-// 窄屏下右侧对话面板默认是打开的全屏抽屉，先关掉再操作详情页
+// 窄屏下右侧对话面板默认是打开的全屏抽屉，等它渲染出来后关掉再操作详情页
+await page.waitForTimeout(500);
 const sheetClose = page.locator('[data-slot="sheet-close"]');
+for (let i = 0; i < 20 && (await sheetClose.count()) === 0; i += 1) await page.waitForTimeout(100);
 if (await sheetClose.count()) {
   await sheetClose.first().click();
   await page.waitForTimeout(400);

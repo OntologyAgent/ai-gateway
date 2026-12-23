@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Loader2, Plus, Unplug } from "lucide-react";
+import { Loader2, Plus, RefreshCw, Unplug } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { DatePicker } from "@/components/ui/date-picker";
 import { SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { FormSheetContent } from "@/components/app/FormSheetContent";
@@ -14,7 +15,9 @@ import { FormField } from "@/components/app/FormField";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TableState } from "@/components/app/TableState";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import { reauthSubscriptionLifecycle } from "@/lib/auth";
 import { useCan } from "@/lib/permissions";
 import {
   canReadProviderBalance,
@@ -26,7 +29,7 @@ import {
 import { utcStamp } from "@/lib/time";
 import { fetchProviders, type Provider } from "@/lib/changes";
 import { fetchEndpoints, type Endpoint } from "@/lib/endpoints";
-import { fetchBillingPlans, formatPlanMoney, planPoolsSummary, type PlanRow } from "@/lib/billingPlans";
+import { fetchLatestBillingPlans, formatPlanMoney, planPoolsSummary, type PlanRow } from "@/lib/billingPlans";
 import {
   HOLDING_STATE_TEXT,
   SCOPE_KIND_TEXT,
@@ -39,6 +42,8 @@ import {
   fetchSubscriptions,
   formatMicros,
   nextProviderId,
+  runSubscriptionLifecycle,
+  nextSubscriptionId,
   templateTermOption,
   verifySubscriptionKey,
   type SubscriptionKeyCheck,
@@ -56,6 +61,7 @@ function today(): string {
 function stateTone(state: string): string {
   if (state === "active") return "bg-primary/10 text-primary";
   if (state === "scheduled") return "bg-warn/10 text-warn";
+  if (state === "invalid") return "bg-destructive/10 text-destructive";
   return "bg-foreground/6 text-faint";
 }
 
@@ -138,6 +144,8 @@ export function Subscriptions() {
   const can = useCan();
   const canPrice = can("price.write");
   const canBind = can("config.write");
+  const canReload = can("reload.run");
+  const canLifecycle = canPrice && canBind && canReload;
   const canAccess = canBind;
   const canReadBalance = canReadProviderBalance(can);
   const [templates, setTemplates] = useState<SubscriptionTemplate[]>([]);
@@ -145,6 +153,7 @@ export function Subscriptions() {
   const [providers, setProviders] = useState<Provider[]>([]);
   const [endpoints, setEndpoints] = useState<Endpoint[]>([]);
   const [plans, setPlans] = useState<PlanRow[]>([]);
+  const [plansFailed, setPlansFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [quotaState, setQuotaState] = useState<SubscriptionQuotaState>({ kind: "idle" });
@@ -175,22 +184,31 @@ export function Subscriptions() {
   const [keyChecking, setKeyChecking] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
   const [addAccess, setAddAccess] = useState(false);
+  const [accessModels, setAccessModels] = useState<Set<string>>(new Set());
+  const [lifecycleRunning, setLifecycleRunning] = useState(false);
+  const [lifecycleMessage, setLifecycleMessage] = useState<string | null>(null);
+  const [lifecycleReauthOpen, setLifecycleReauthOpen] = useState(false);
+  const [lifecyclePassword, setLifecyclePassword] = useState("");
+  const [lifecycleReauthError, setLifecycleReauthError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     setLoading(true);
-    Promise.all([
-      fetchSubscriptionTemplates(),
-      fetchSubscriptions(),
-      fetchProviders(),
-      fetchEndpoints(),
-      fetchBillingPlans().catch(() => ({ sampled_at: "", plans: [] as PlanRow[] })),
-    ])
-      .then(([tpl, subs, provs, ep, planPayload]) => {
+    fetchSubscriptionTemplates()
+      .then((tpl) =>
+        Promise.all([
+          fetchSubscriptions(),
+          fetchProviders(),
+          fetchEndpoints(),
+          fetchLatestBillingPlans(tpl.templates.map((item) => item.plan_id)),
+        ]).then(([subs, provs, ep, planPayload]) => ({ tpl, subs, provs, ep, planPayload })),
+      )
+      .then(({ tpl, subs, provs, ep, planPayload }) => {
         setTemplates(tpl.templates);
         setSubscriptions(subs.subscriptions);
         setProviders(provs);
         setEndpoints(ep.endpoints);
         setPlans(planPayload.plans);
+        setPlansFailed(planPayload.failedIds.length > 0);
         setError(null);
       })
       .catch((e: Error) => setError(e.message))
@@ -282,6 +300,7 @@ export function Subscriptions() {
     setKeyChecking(false);
     setKeyError(null);
     setAddAccess(false);
+    setAccessModels(new Set());
     setCreateBaseline({ providerPreset, term, templateId, startDate: start, accountRef: "", apiKey: "", addAccess: false });
     setCreateOpen(true);
   };
@@ -297,10 +316,52 @@ export function Subscriptions() {
   });
   const bindDirty = isFormDirty(bindTarget !== null, BIND_INITIAL, { scopeKind, scopeValue });
 
+  const checkLifecycle = async (password: string) => {
+    setLifecycleRunning(true);
+    setLifecycleMessage(null);
+    setLifecycleReauthError(null);
+    try {
+      const auth = await reauthSubscriptionLifecycle(password);
+      if (!auth.ok) {
+        setLifecycleReauthError(auth.error);
+        return;
+      }
+      setLifecycleReauthOpen(false);
+      setLifecyclePassword("");
+      const report = await runSubscriptionLifecycle(auth.token);
+      if (report.status === "busy") {
+        setLifecycleMessage("已有一轮订阅检查正在执行，请稍后再试。");
+      } else if (!report.ok) {
+        setLifecycleMessage("订阅检查失败：" + (report.detail || report.status || "未知错误"));
+      } else {
+        setLifecycleMessage(
+          "检查完成：检查 " + (report.checked ?? 0) + " 个订阅，续期 " + (report.renewed ?? 0)
+          + " 个，失效 " + (report.invalidated ?? 0) + " 个，跳过 " + (report.skipped ?? 0)
+          + " 个，失败 " + (report.failed ?? 0) + " 个。",
+        );
+        load();
+      }
+    } catch (e) {
+      setLifecycleMessage("订阅检查失败：" + (e instanceof Error ? e.message : "未知错误"));
+    } finally {
+      setLifecycleRunning(false);
+    }
+  };
+
   const invalidateKeyCheck = () => {
     setKeyCheck(null);
     setKeyError(null);
     setAddAccess(false);
+    setAccessModels(new Set());
+  };
+
+  const toggleAccessModel = (model: string) => {
+    setAccessModels((prev) => {
+      const next = new Set(prev);
+      if (next.has(model)) next.delete(model);
+      else next.add(model);
+      return next;
+    });
   };
 
   const checkSubscriptionKey = async () => {
@@ -318,18 +379,14 @@ export function Subscriptions() {
     try {
       const result = await verifySubscriptionKey(selectedTemplate.template_id, value);
       setKeyCheck(result);
+      const candidates = result.matched_models.length > 0 ? result.matched_models : selectedTemplate.models;
+      setAccessModels(new Set(candidates));
       setAddAccess(canAccess);
     } catch (e) {
       setKeyError(e instanceof Error ? e.message : "验证失败");
     } finally {
       setKeyChecking(false);
     }
-  };
-
-  const planVersionFor = (template: SubscriptionTemplate): number | null => {
-    const versions = plans.filter((plan) => plan.id === template.plan_id).map((plan) => plan.version);
-    if (versions.length === 0) return null;
-    return Math.max(...versions);
   };
 
   const submitCreate = () => {
@@ -342,16 +399,18 @@ export function Subscriptions() {
     }
     setCreateFieldErrors(next);
     if (Object.keys(next).length > 0 || !selectedTemplate) return;
+    if (plansFailed) {
+      setCreateError("读取套餐版本失败，请刷新页面后重试");
+      return;
+    }
     setCreateError(null);
     const termOption = templateTermOption(selectedTemplate, term);
-    const existingVersion = planVersionFor(selectedTemplate);
-    const baseId = ("sub-" + selectedTemplate.plan_id + "-" + term + "-" + startDate.replace(/-/g, "")).slice(0, 64);
-    const taken = new Set(subscriptions.map((item) => item.id));
-    let subscriptionId = baseId;
-    let suffix = 2;
-    while (taken.has(subscriptionId)) {
-      subscriptionId = (baseId + "-" + suffix++).slice(0, 64);
-    }
+    const subscriptionId = nextSubscriptionId(
+      selectedTemplate,
+      term,
+      startDate,
+      subscriptions.map((item) => item.id),
+    );
     const subscriptionStep: Pending = {
       title: "新建订阅 " + selectedTemplate.name + " · " + termOption.label,
       ops: buildSubscriptionOps(selectedTemplate, {
@@ -359,7 +418,7 @@ export function Subscriptions() {
         accountRef,
         date: startDate,
         term,
-        planVersion: existingVersion,
+        plans,
       }),
       after: "create",
     };
@@ -369,7 +428,12 @@ export function Subscriptions() {
         setCreateError("当前账号没有接入配置写权限（config.write），不能同时添加接入");
         return;
       }
-      const models = keyCheck.matched_models.length > 0 ? keyCheck.matched_models : selectedTemplate.models;
+      const candidates = keyCheck.matched_models.length > 0 ? keyCheck.matched_models : selectedTemplate.models;
+      const models = candidates.filter((model) => accessModels.has(model));
+      if (models.length === 0) {
+        setCreateError("同时添加接入至少要勾选 1 个模型");
+        return;
+      }
       const providerId = nextProviderId(selectedTemplate.preset_id, providers.map((item) => item.id));
       const providerName = selectedTemplate.provider_name + (selectedTemplate.tier ? " " + selectedTemplate.tier : "");
       try {
@@ -438,12 +502,23 @@ export function Subscriptions() {
         </div>
         {canPrice ? (
           <div className="ml-auto flex gap-2">
+            {canLifecycle ? (
+              <Button variant="outline" className="h-8.5" onClick={() => setLifecycleReauthOpen(true)} disabled={lifecycleRunning}>
+                {lifecycleRunning ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 size-3.5" />}
+                检查续费与失效
+              </Button>
+            ) : null}
             <Button className="h-8.5 bg-primary" onClick={openCreate} disabled={loading || templates.length === 0}>
               <Plus className="mr-1.5 size-3.5" /> 新建订阅
             </Button>
           </div>
         ) : null}
       </div>
+      {lifecycleMessage ? (
+        <p data-testid="subscription-lifecycle-message" className="mb-3 rounded-ctl border border-border bg-white/70 px-3 py-2 text-[length:var(--text-table)] text-ink-2">
+          {lifecycleMessage}
+        </p>
+      ) : null}
 
       <div className="mb-4 grid grid-cols-3 gap-3">
         <div className="glass rounded-card px-4 py-3">
@@ -687,6 +762,7 @@ export function Subscriptions() {
                       setKeyCheck(null);
                       setKeyError(null);
                       setAddAccess(false);
+                      setAccessModels(new Set());
                     }}
                     placeholder="粘贴已购订阅的 API Key（不填则只建订阅）"
                     aria-invalid={createFieldErrors.apiKey || keyError ? true : undefined}
@@ -713,17 +789,57 @@ export function Subscriptions() {
                         : "（未命中模板模型，将按模板模型创建接入）"}
                     </p>
                     {canAccess ? (
-                      <label className="flex items-start gap-2 text-[length:var(--text-table)] leading-relaxed text-ink-2">
-                        <input
-                          type="checkbox"
-                          checked={addAccess}
-                          onChange={(e) => setAddAccess(e.target.checked)}
-                          className="mt-0.5 size-3.5 shrink-0 accent-primary"
-                        />
-                        <span>
-                          同时添加接入：新建接入方 <b>{selectedTemplate?.provider_name}</b>，写入密钥并按模板模型与协议开通线路，最后绑定到本订阅（接下来按预览确认框依次确认订阅、接入方、密钥与线路、绑定）
-                        </span>
-                      </label>
+                      <>
+                        <label className="flex items-start gap-2 text-[length:var(--text-table)] leading-relaxed text-ink-2">
+                          <input
+                            type="checkbox"
+                            checked={addAccess}
+                            onChange={(e) => setAddAccess(e.target.checked)}
+                            className="mt-0.5 size-3.5 shrink-0 accent-primary"
+                          />
+                          <span>
+                            同时添加接入：新建接入方 <b>{selectedTemplate?.provider_name}</b>，写入密钥并按所选模型与协议开通线路，最后绑定到本订阅（接下来按预览确认框依次确认订阅、接入方、密钥与线路、绑定）
+                          </span>
+                        </label>
+                        {addAccess ? (
+                          <div data-testid="sub-access-models" className="rounded-ctl border border-border bg-white/70 px-2.5 py-2">
+                            <div className="mb-1.5 flex items-center justify-between gap-2">
+                              <span className="text-[length:var(--text-table)] text-ink-2">要开通的模型</span>
+                              <div className="flex gap-2 text-[length:var(--text-table)]">
+                                <button
+                                  type="button"
+                                  className="text-primary"
+                                  onClick={() =>
+                                    setAccessModels(new Set((keyCheck.matched_models.length > 0 ? keyCheck.matched_models : selectedTemplate?.models ?? [])))
+                                  }
+                                >
+                                  全选
+                                </button>
+                                <button type="button" className="text-primary" onClick={() => setAccessModels(new Set())}>
+                                  全不选
+                                </button>
+                              </div>
+                            </div>
+                            <div className="max-h-40 space-y-1 overflow-y-auto">
+                              {(keyCheck.matched_models.length > 0 ? keyCheck.matched_models : selectedTemplate?.models ?? []).map((model) => (
+                                <label key={model} className="flex items-center gap-2 font-mono text-[length:var(--text-mono)] text-ink-2">
+                                  <input
+                                    type="checkbox"
+                                    aria-label={model}
+                                    checked={accessModels.has(model)}
+                                    onChange={() => toggleAccessModel(model)}
+                                    className="size-3.5 accent-primary"
+                                  />
+                                  {model}
+                                </label>
+                              ))}
+                            </div>
+                            <p className="mt-1 text-[length:var(--text-caption)] text-faint">
+                              只列出上游模型列表里可用、且属于当前订阅档位白名单的模型；至少勾选 1 个。
+                            </p>
+                          </div>
+                        ) : null}
+                      </>
                     ) : (
                       <p className="text-[length:var(--text-table)] text-faint">当前账号没有接入配置写权限（config.write），只能验证 Key，不能添加接入。</p>
                     )}
@@ -822,6 +938,79 @@ export function Subscriptions() {
           load();
         }}
       />
+      <Dialog
+        open={lifecycleReauthOpen}
+        onOpenChange={(open) => {
+          if (!open && !lifecycleRunning) {
+            setLifecycleReauthOpen(false);
+            setLifecyclePassword("");
+            setLifecycleReauthError(null);
+          }
+        }}
+      >
+        <DialogContent className="glass max-w-[440px] rounded-card border-border sm:max-w-[440px]">
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!lifecyclePassword || lifecycleRunning) return;
+              void checkLifecycle(lifecyclePassword);
+            }}
+            className="space-y-4"
+          >
+            <DialogHeader>
+              <DialogTitle className="text-[length:var(--text-dialog-title)]">二次验证</DialogTitle>
+              <DialogDescription className="text-[length:var(--text-section-title)] text-muted-foreground">
+                检查续费与失效可能续期订阅、停用接入方与线路并重载网关，需要输入当前账号密码再次验证。
+              </DialogDescription>
+            </DialogHeader>
+            <div>
+              <Label htmlFor="lifecycle-reauth-password" className="mb-1.5 block text-[length:var(--text-table)] text-muted-foreground">
+                当前密码
+              </Label>
+              <Input
+                id="lifecycle-reauth-password"
+                type="password"
+                autoComplete="current-password"
+                autoFocus
+                value={lifecyclePassword}
+                onChange={(event) => {
+                  setLifecyclePassword(event.target.value);
+                  if (lifecycleReauthError) setLifecycleReauthError(null);
+                }}
+                placeholder="输入当前账号密码"
+                className="h-9 rounded-ctl text-[length:var(--text-control)]"
+              />
+              <p className="mt-1.5 text-[length:var(--text-caption)] text-faint">
+                验证凭证一次性使用，只对本次操作有效；页面不保存密码与凭证。
+              </p>
+            </div>
+            {lifecycleReauthError ? (
+              <div role="alert" className="rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2 text-[length:var(--text-table)] text-warn">
+                {lifecycleReauthError}
+              </div>
+            ) : null}
+            <DialogFooter className="gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="h-8.5"
+                onClick={() => {
+                  setLifecycleReauthOpen(false);
+                  setLifecyclePassword("");
+                  setLifecycleReauthError(null);
+                }}
+                disabled={lifecycleRunning}
+              >
+                取消
+              </Button>
+              <Button type="submit" className="h-8.5 bg-primary" disabled={lifecycleRunning || !lifecyclePassword}>
+                {lifecycleRunning ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                {lifecycleRunning ? "检查中…" : "确认检查"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

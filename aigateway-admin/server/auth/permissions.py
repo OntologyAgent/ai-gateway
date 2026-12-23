@@ -468,6 +468,7 @@ _ACTION_ROUTES = (
     ("POST", r"^/api/pricing/simulate$", "config.read"),
     ("GET", r"^/api/pricing/subscription-templates$", "config.read"),
     ("POST", r"^/api/subscriptions/verify-key$", "price.write"),
+    ("POST", r"^/api/subscriptions/lifecycle/run$", "price.write"),
     ("GET", r"^/api/subscriptions$", "config.read"),
     ("GET", r"^/api/subscriptions/[^/]+$", "config.read"),
     ("GET", r"^/api/costs/periods$", "usage.summary.read"),

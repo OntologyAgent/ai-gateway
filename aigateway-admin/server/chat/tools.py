@@ -882,8 +882,8 @@ def tool_list_subscriptions(args: dict) -> dict:
     main = _admin()
     subscription_id = str(args.get("id") or "").strip()
     state = str(args.get("state") or "").strip() or None
-    if state is not None and state not in ("active", "scheduled", "expired", "cancelled"):
-        return {"ok": False, "error": "state 只能是 active / scheduled / expired / cancelled"}
+    if state is not None and state not in ("active", "scheduled", "expired", "cancelled", "invalid"):
+        return {"ok": False, "error": "state 只能是 active / scheduled / expired / cancelled / invalid"}
     try:
         if subscription_id:
             row = subscription_service.get_subscription(main.ADMIN_DB, main.REGISTRY_DB, subscription_id)
@@ -1852,7 +1852,7 @@ READ_TOOLS = [
             "provider_id": {"type": "string", "description": "只看这个服务商编号；不给就全列"},
             "product_line": {"type": "string", "description": "只看某个产品线，例如 kimi_code / glm_coding / minimax_m_plan"},
             "holdings": {"type": "boolean", "description": "为 true 时同时列出套餐持有实例"},
-            "state": {"type": "string", "enum": ["active", "scheduled", "expired", "cancelled"], "description": "只看某种生效状态的持有实例（需配合 holdings=true）"},
+            "state": {"type": "string", "enum": ["active", "scheduled", "expired", "cancelled", "invalid"], "description": "只看某种生效状态的持有实例（需配合 holdings=true）"},
         },
         "required": [],
         "handler": tool_list_billing_plans,
@@ -1869,14 +1869,14 @@ READ_TOOLS = [
     },
     {
         "name": "list_subscriptions",
-        "summary": "订阅实例清单：套餐与版本、周期起止、支付金额、生效状态（active / scheduled / expired / cancelled）、接入绑定与模型白名单；可传 id 查单个订阅，或按 preset_id / provider_id / product_line / model / state 过滤。",
+        "summary": "订阅实例清单：套餐与版本、周期起止、支付金额、生效状态（active / scheduled / expired / cancelled / invalid）、接入绑定与模型白名单；可传 id 查单个订阅，或按 preset_id / provider_id / product_line / model / state 过滤。",
         "properties": {
             "id": {"type": "string", "description": "只看这个订阅编号（不传就列全部）"},
             "preset_id": {"type": "string", "description": "只看某个厂商模板键，例如 zhipu-coding / moonshot / minimax"},
             "provider_id": {"type": "string", "description": "只看这个接入方编号"},
             "product_line": {"type": "string", "description": "只看某个产品线，例如 glm_coding / kimi_code / minimax_m_plan"},
             "model": {"type": "string", "description": "只看覆盖这个模型的订阅"},
-            "state": {"type": "string", "enum": ["active", "scheduled", "expired", "cancelled"], "description": "只看某种生效状态的订阅"},
+            "state": {"type": "string", "enum": ["active", "scheduled", "expired", "cancelled", "invalid"], "description": "只看某种生效状态的订阅"},
         },
         "required": [],
         "handler": tool_list_subscriptions,

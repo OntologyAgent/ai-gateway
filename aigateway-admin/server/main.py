@@ -61,6 +61,7 @@ from server.pricing import service as pricing_service
 from server.pricing import drafts as pricing_drafts_service
 from server.pricing import simulate as pricing_simulate_service
 from server.subscriptions import access as subscription_access
+from server.subscriptions import lifecycle as subscription_lifecycle_service
 from server.subscriptions import service as subscription_service
 from server.system import gateway_routes as gateway_routes_module
 from server.system import routes as system_routes_module
@@ -721,6 +722,24 @@ async def _on_startup_tracking_scheduler() -> None:
 @app.on_event("shutdown")
 async def _on_shutdown_tracking_scheduler() -> None:
     await stop_tracking_scheduler()
+
+
+async def start_subscription_lifecycle_scheduler(*args, **kwargs):
+    return await subscription_lifecycle_service.start_subscription_lifecycle_scheduler(*args, **kwargs)
+
+
+async def stop_subscription_lifecycle_scheduler() -> None:
+    await subscription_lifecycle_service.stop_subscription_lifecycle_scheduler()
+
+
+@app.on_event("startup")
+async def _on_startup_subscription_lifecycle() -> None:
+    await start_subscription_lifecycle_scheduler()
+
+
+@app.on_event("shutdown")
+async def _on_shutdown_subscription_lifecycle() -> None:
+    await stop_subscription_lifecycle_scheduler()
 
 
 def _mail_worker_disabled() -> bool:

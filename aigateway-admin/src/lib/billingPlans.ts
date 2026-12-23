@@ -80,6 +80,7 @@ export const HOLDING_STATE_LABEL: Record<string, string> = {
   scheduled: "未开始",
   expired: "已过期",
   cancelled: "已取消",
+  invalid: "已失效",
 };
 export const KEY_ISOLATION_LABEL: Record<string, string> = {
   shared: "共享",
@@ -200,8 +201,32 @@ async function call<T>(url: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-export function fetchBillingPlans(): Promise<PlansPayload> {
-  return call<PlansPayload>("/api/pricing/plans?limit=200");
+export function fetchBillingPlans(id?: string): Promise<PlansPayload> {
+  const query = id ? `?id=${encodeURIComponent(id)}` : "?limit=200";
+  return call<PlansPayload>("/api/pricing/plans" + query);
+}
+
+/** 按套餐编号精确读取最新版本；不依赖列表分页，读取失败的编号单独上报。 */
+export async function fetchLatestBillingPlans(planIds: string[]): Promise<{ plans: PlanRow[]; failedIds: string[] }> {
+  const ids = [...new Set(planIds.map((id) => id.trim()).filter(Boolean))];
+  const results = await Promise.all(
+    ids.map(async (id) => {
+      try {
+        const payload = await fetchBillingPlans(id);
+        let latest: PlanRow | null = null;
+        for (const plan of payload.plans ?? []) {
+          if (plan.id === id && (latest === null || plan.version > latest.version)) latest = plan;
+        }
+        return { id, ok: true, latest };
+      } catch {
+        return { id, ok: false, latest: null };
+      }
+    }),
+  );
+  return {
+    plans: results.map((item) => item.latest).filter((item): item is PlanRow => item !== null),
+    failedIds: results.filter((item) => !item.ok).map((item) => item.id),
+  };
 }
 
 export function fetchBillingPlan(id: string, version?: number): Promise<PlanPayload> {

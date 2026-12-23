@@ -535,8 +535,8 @@ async def pricing_billing_plan_holdings(
         return main._unauthorized()
     if limit is not None and (limit < 1 or limit > 500):
         return JSONResponse({"error": "invalid_limit", "detail": "limit 必须在 1 到 500 之间"}, status_code=422)
-    if state is not None and state not in ("active", "scheduled", "expired", "cancelled"):
-        return JSONResponse({"error": "invalid_state", "detail": "state 只能是 active / scheduled / expired / cancelled"}, status_code=422)
+    if state is not None and state not in ("active", "scheduled", "expired", "cancelled", "invalid"):
+        return JSONResponse({"error": "invalid_state", "detail": "state 只能是 active / scheduled / expired / cancelled / invalid"}, status_code=422)
     try:
         rows = main.pricing_service.list_billing_plan_holdings(
             main.ADMIN_DB, main.REGISTRY_DB,
@@ -647,8 +647,8 @@ async def subscriptions_list(
         return main._unauthorized()
     if limit is not None and (limit < 1 or limit > 500):
         return JSONResponse({"error": "invalid_limit", "detail": "limit 必须在 1 到 500 之间"}, status_code=422)
-    if state is not None and state not in ("active", "scheduled", "expired", "cancelled"):
-        return JSONResponse({"error": "invalid_state", "detail": "state 只能是 active / scheduled / expired / cancelled"}, status_code=422)
+    if state is not None and state not in ("active", "scheduled", "expired", "cancelled", "invalid"):
+        return JSONResponse({"error": "invalid_state", "detail": "state 只能是 active / scheduled / expired / cancelled / invalid"}, status_code=422)
     try:
         rows = main.subscription_service.list_subscriptions(
             main.ADMIN_DB, main.REGISTRY_DB,
@@ -662,6 +662,60 @@ async def subscriptions_list(
     if limit is not None:
         rows = rows[:limit]
     return JSONResponse({"sampled_at": main._now_iso(), "subscriptions": rows})
+
+
+@router.post("/api/subscriptions/lifecycle/run")
+async def subscription_lifecycle_run(request: Request) -> JSONResponse:
+    """手动触发一轮订阅续费/失效检查：需要价格、接入配置与重载权限，并完成二次验证。"""
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    role = main._role_of(ctx.get("account_id"))
+    for action in ("price.write", "config.write", "reload.run"):
+        decision = main.evaluate(role, action)
+        if not decision.allowed:
+            return main._forbidden(action, reason=decision.reason)
+    store = main._get_auth_store()
+    if store is None:
+        return main._admin_db_unavailable()
+    lifecycle = main.subscription_lifecycle_service
+    proof = request.headers.get("x-reauth-token") or ""
+    ok, reason = store.consume_reauth_token(
+        proof,
+        main._actor_id(ctx),
+        str(ctx.get("session_id") or ""),
+        lifecycle.LIFECYCLE_REAUTH_SCOPE,
+        lifecycle.LIFECYCLE_REAUTH_CONTEXT,
+    )
+    if not ok:
+        failures = {
+            "missing": ("reauth_required", "敏感操作需要输入当前密码再次验证。"),
+            "expired": ("reauth_expired", "二次验证已过期，请重新输入当前密码。"),
+            "scope_mismatch": ("reauth_scope_mismatch", "二次验证与当前操作不匹配，请重新验证。"),
+            "consumed": ("reauth_consumed", "这次二次验证已经用过，请重新输入当前密码。"),
+        }
+        code, message = failures.get(reason or "", ("reauth_invalid", "二次验证无效，请重新输入当前密码。"))
+        return JSONResponse({"error": code, "message": message}, status_code=403)
+    try:
+        result = await lifecycle.run_once(
+            main.ADMIN_DB,
+            main.REGISTRY_DB,
+            gateway_base_url=main.GATEWAY_BASE_URL,
+            admin_token=main.GATEWAY_ADMIN_TOKEN,
+            renew_before_hours=lifecycle.renew_before_hours_from_env(),
+            actor=main._actor_id(ctx),
+            source_ip=main._client_ip(request),
+        )
+    except main.subscription_service.SubscriptionError as exc:
+        return main._subscription_error_response(exc)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse(
+            {"ok": False, "status": "failed", "error": "subscription_lifecycle_failed",
+             "detail": "订阅生命周期检查失败：" + type(exc).__name__},
+            status_code=503,
+        )
+    return JSONResponse(result)
 
 
 @router.get("/api/subscriptions/{subscription_id}")

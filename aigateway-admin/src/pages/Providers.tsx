@@ -354,13 +354,13 @@ export function Providers() {
         presetsState={presetsState}
         providers={providers}
         endpoints={endpoints}
-        onSubmit={(ops, title, pricingDrafts, postOps) => {
+        onSubmit={(ops, title, pricingDrafts, postSteps) => {
           setWizardOpen(false);
           setWizardDrafts(pricingDrafts ?? []);
           const [create, ...rest] = ops;
           const steps: Pending[] = [{ title, ops: [create] }];
           if (rest.length > 0) steps.push({ title: "给新建的接入方配密钥与线路（第 2 段）", ops: rest });
-          if (postOps && postOps.length > 0) steps.push({ title: "绑定所属订阅", ops: postOps });
+          for (const step of postSteps ?? []) steps.push(step);
           setQueue(steps);
         }}
       />

@@ -611,7 +611,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
         ], []
     if name == "list_billing_plans":
         state_labels = {"active": "生效中", "scheduled": "待生效", "expired": "已过期"}
-        holding_state_labels = {"active": "生效中", "scheduled": "未开始", "expired": "已过期", "cancelled": "已取消"}
+        holding_state_labels = {"active": "生效中", "scheduled": "未开始", "expired": "已过期", "cancelled": "已取消", "invalid": "已失效"}
         cycle_labels = {"month": "月", "quarter": "季", "year": "年", "one_time": "一次性"}
         window_labels = {"5h": "5 小时", "week": "周", "month": "月", "billing_cycle": "购买周期"}
         charge_labels = {"api_price": "按接口价", "per_call": "按次", "coefficient": "系数"}
@@ -752,7 +752,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             )
         ], []
     if name == "list_subscriptions":
-        state_labels = {"active": "生效中", "scheduled": "未开始", "expired": "已过期", "cancelled": "已取消"}
+        state_labels = {"active": "生效中", "scheduled": "未开始", "expired": "已过期", "cancelled": "已取消", "invalid": "已失效"}
 
         def _subscription_rows(items):
             out_rows = []

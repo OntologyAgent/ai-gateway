@@ -155,14 +155,12 @@ const subscriptionCreate: OutcomeHandler = async (ctx) => {
     if (!template.terms.some((item) => item.term === term)) {
       return { type: "notice", text: "该订阅模板不支持这个周期，可选：" + template.terms.map((item) => item.label).join(" / ") };
     }
-    const versions = planPayload.plans.filter((plan) => plan.id === template.plan_id).map((plan) => plan.version);
-    const existingVersion = versions.length > 0 ? Math.max(...versions) : null;
     const ops = buildSubscriptionOps(template, {
       subscriptionId,
       accountRef: ctx.pick("account_ref"),
       date,
       term,
-      planVersion: existingVersion,
+      plans: planPayload.plans,
       note: ctx.pick("note"),
     });
     const termLabel = template.terms.find((item) => item.term === term)?.label ?? term;

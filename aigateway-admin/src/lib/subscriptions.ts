@@ -1,6 +1,7 @@
 /** 订阅管理与订阅成本分摊（M5.15–M5.18）前端类型与接口封装。 */
 
-import { formatMicrosAmount } from "@/lib/money";
+import type { PlanRow } from "./billingPlans.ts";
+import { formatMicrosAmount } from "./money.ts";
 
 export type TemplateTerm = {
   term: "month" | "quarter" | "year";
@@ -146,7 +147,7 @@ export type CostAllocationPayload = {
   lines: AllocationLine[];
 };
 
-const BASE = import.meta.env.VITE_ADMIN_API_BASE ?? "";
+const BASE = (import.meta as { env?: Record<string, string> }).env?.VITE_ADMIN_API_BASE ?? "";
 
 async function call<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(BASE + url, {
@@ -178,6 +179,39 @@ export function fetchSubscriptions(params?: { preset_id?: string; provider_id?: 
   if (params?.state) search.set("state", params.state);
   const q = search.toString();
   return call("/api/subscriptions" + (q ? "?" + q : ""));
+}
+
+export type SubscriptionLifecycleAction = {
+  holding_id: string;
+  action: string;
+  reason?: string;
+  from?: string;
+  to?: string;
+  term_months?: number;
+  change_id?: string | null;
+  detail?: string | null;
+};
+
+export type SubscriptionLifecycleReport = {
+  ok: boolean;
+  status: string;
+  sampled_at?: string;
+  checked?: number;
+  renewed?: number;
+  invalidated?: number;
+  skipped?: number;
+  failed?: number;
+  actions?: SubscriptionLifecycleAction[];
+  detail?: string | null;
+};
+
+/** 手动触发一轮订阅续费 / 失效检查（需要 price.write + config.write + reload.run 与二次验证）。 */
+export function runSubscriptionLifecycle(reauthToken: string): Promise<SubscriptionLifecycleReport> {
+  return call("/api/subscriptions/lifecycle/run", {
+    method: "POST",
+    headers: { "X-Reauth-Token": reauthToken },
+    body: JSON.stringify({}),
+  });
 }
 
 export function fetchCostPeriods(): Promise<{ sampled_at: string; current_period?: string; timezone?: Record<string, unknown>; periods: CostPeriod[] }> {
@@ -222,6 +256,7 @@ export const HOLDING_STATE_TEXT: Record<string, string> = {
   scheduled: "未开始",
   expired: "已过期",
   cancelled: "已取消",
+  invalid: "已失效",
 };
 
 export const PERIOD_STATUS_TEXT: Record<string, string> = {
@@ -270,25 +305,108 @@ export function templateTermOption(template: SubscriptionTemplate, term: string)
   );
 }
 
+function isoSeconds(ms: number): string {
+  return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return "[" + value.map(canonicalJson).join(",") + "]";
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    return "{" + Object.keys(obj).sort().map((key) => JSON.stringify(key) + ":" + canonicalJson(obj[key])).join(",") + "}";
+  }
+  return JSON.stringify(value ?? null);
+}
+
+const PLAN_COMPARE_FIELDS = [
+  "product_line",
+  "name",
+  "tier",
+  "currency",
+  "price_json",
+  "quotas_json",
+  "credit_charge_json",
+  "rate_limits_json",
+  "overage_json",
+  "eligibility_json",
+] as const;
+
+function planNeedsRefresh(template: SubscriptionTemplate, latest: PlanRow): boolean {
+  const wanted = template as unknown as Record<string, unknown>;
+  const current = latest as unknown as Record<string, unknown>;
+  return PLAN_COMPARE_FIELDS.some((field) => canonicalJson(wanted[field] ?? null) !== canonicalJson(current[field] ?? null));
+}
+
+/** 向导订阅区实际生效的来源：无写权限时只能选已有订阅；有权限且无已有订阅时默认新建。 */
+export function effectiveSubscriptionMode(
+  hasExisting: boolean,
+  mode: "existing" | "new",
+  canPrice: boolean,
+): "existing" | "new" {
+  return hasExisting && (mode === "existing" || !canPrice) ? "existing" : canPrice ? "new" : "existing";
+}
+
+/** 新建订阅时决定复用哪个套餐版本，或需要发布新版本时给出生效时间。 */
+export function resolveSubscriptionPlan(
+  template: SubscriptionTemplate,
+  plans: PlanRow[],
+  startsAt: string,
+): { publish: boolean; planVersion: number; effectiveFrom: string } {
+  const versions = plans.filter((plan) => plan.id === template.plan_id).sort((a, b) => b.version - a.version);
+  const latest = versions[0];
+  if (!latest) return { publish: true, planVersion: 1, effectiveFrom: startsAt };
+  if (!planNeedsRefresh(template, latest)) {
+    return { publish: false, planVersion: latest.version, effectiveFrom: startsAt };
+  }
+  const startMs = new Date(startsAt).getTime();
+  const latestFromMs = new Date(latest.effective_from).getTime();
+  const latestToMs = latest.effective_to ? new Date(latest.effective_to).getTime() : Number.NEGATIVE_INFINITY;
+  const effectiveMs = Math.max(startMs, latestFromMs + 1000, Number.isFinite(latestToMs) ? latestToMs : Number.NEGATIVE_INFINITY);
+  return { publish: true, planVersion: latest.version + 1, effectiveFrom: isoSeconds(effectiveMs) };
+}
+
 /** 由订阅方案模板生成「新建订阅」价格类变更操作（billing_plan.publish + holding.upsert）。 */
 export function buildSubscriptionOps(
   template: SubscriptionTemplate,
-  options: { subscriptionId: string; accountRef?: string; date: string; term?: string; planVersion?: number | null; note?: string },
+  options: {
+    subscriptionId: string;
+    accountRef?: string;
+    date: string;
+    term?: string;
+    planVersion?: number | null;
+    plans?: PlanRow[];
+    providerId?: string;
+    note?: string;
+    autoRenew?: boolean;
+  },
 ): Record<string, unknown>[] {
   const termOption = templateTermOption(template, options.term ?? "month");
   const startsAt = localDateToUtcIso(options.date);
   const endsAt = localDateToUtcIso(addMonthsToDate(options.date, TERM_MONTHS[termOption.term] ?? 1));
+  let publish: boolean;
+  let planVersion: number;
+  let effectiveFrom = startsAt;
+  if (options.planVersion === undefined && options.plans !== undefined) {
+    const resolved = resolveSubscriptionPlan(template, options.plans, startsAt);
+    publish = resolved.publish;
+    planVersion = resolved.planVersion;
+    effectiveFrom = resolved.effectiveFrom;
+  } else {
+    publish = options.planVersion === null || options.planVersion === undefined;
+    planVersion = options.planVersion ?? 1;
+  }
+  const providerId = options.providerId?.trim() || template.preset_id;
   const ops: Record<string, unknown>[] = [];
-  if (options.planVersion === null || options.planVersion === undefined) {
+  if (publish) {
     ops.push({
       op: "billing_plan.publish",
       id: template.plan_id,
-      provider_id: template.preset_id,
+      provider_id: providerId,
       product_line: template.product_line,
       name: template.name,
       tier: template.tier,
       currency: template.currency,
-      effective_from: startsAt,
+      effective_from: effectiveFrom,
       price_json: template.price_json,
       quotas_json: template.quotas_json,
       credit_charge_json: template.credit_charge_json,
@@ -301,18 +419,36 @@ export function buildSubscriptionOps(
   ops.push({
     op: "billing_plan_holding.upsert",
     id: options.subscriptionId,
-    provider_id: template.preset_id,
+    provider_id: providerId,
     plan_id: template.plan_id,
-    plan_version: options.planVersion ?? 1,
+    plan_version: planVersion,
     provider_account_ref: options.accountRef?.trim() ?? "",
     starts_at: startsAt,
     ends_at: endsAt,
     paid_amount_micros: termOption.price_micros,
-    auto_renew: true,
+    auto_renew: options.autoRenew !== false,
     status: "active",
     note: options.note?.trim() || (termOption.label + (termOption.discount_label ? "（" + termOption.discount_label + "）" : "")),
   });
   return ops;
+}
+
+/** 按订阅模板、周期与起始日生成不冲突的订阅编号（最多 64 字符）。 */
+export function nextSubscriptionId(
+  template: Pick<SubscriptionTemplate, "plan_id">,
+  term: string,
+  date: string,
+  takenIds: Iterable<string>,
+): string {
+  const baseId = ("sub-" + template.plan_id + "-" + term + "-" + date.replace(/-/g, "")).slice(0, 64);
+  const taken = new Set(takenIds);
+  let subscriptionId = baseId;
+  let suffix = 2;
+  while (taken.has(subscriptionId)) {
+    const tag = "-" + suffix++;
+    subscriptionId = baseId.slice(0, 64 - tag.length) + tag;
+  }
+  return subscriptionId;
 }
 
 export function buildBindingOp(holdingId: string, scopeKind: string, scopeValue: string): Record<string, unknown> {

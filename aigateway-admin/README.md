@@ -130,6 +130,9 @@ Python 依赖见 `server/requirements.txt`（身份认证使用 `argon2-cffi>=23
 | `TRACKING_ENABLED` | 上游动态跟踪每日任务开关，默认关闭（`1` / `true` / `yes` / `on` 开启）；手动触发不受开关限制 |
 | `TRACKING_DAILY_AT` | 每日运行时刻（`HH:MM`，默认 `03:30`）；时区复用统计时区设置 `usage.day_offset`，未配置按东八区（+08:00） |
 | `TRACKING_ALLOW_LOOPBACK` | 置 1 时显式允许抓取回环地址（仅测试 / 本地假官网用），默认关闭 |
+| `SUBSCRIPTION_LIFECYCLE_ENABLED` | 订阅生命周期每日检查开关，默认关闭（`1` / `true` / `yes` / `on` 开启）；手动触发不受开关限制；生产编排已开启 |
+| `SUBSCRIPTION_LIFECYCLE_DAILY_AT` | 订阅每日检查时刻（`HH:MM`，默认 `04:15`）；时区复用统计时区设置 `usage.day_offset` |
+| `SUBSCRIPTION_RENEW_BEFORE_HOURS` | 自动续费提前检查窗口（小时，默认 `24`，允许 0–720）；结束日期进入窗口或已过期时检查上游套餐 |
 
 ### 容器镜像
 
@@ -412,6 +415,22 @@ V1.6 交付：
 - 前端：纯函数单测 `tests/frontend/providerBalance.test.mjs`；浏览器回归 `scripts/check-provider-balance.mjs`（已加入 `run-checks.sh` 默认清单），用固定 fixture 拦截管理面接口，覆盖成功 / 不支持 / 失败重试 / 刷新与缓存、历史 7 / 30 / 90 天切换、批量与部分失败、角色门控、现有面板与口径文案、1280 宽度无横向溢出、DOM 零泄露、打开页面自动刷新过期快照，以及无权限角色零 `latest` / 批量请求、零单查调用。
 - 设计口径见 `../design/ai-gateway-管理面上游余额与额度查询设计.md`。
 
+## 订阅生命周期（V1.6.6）
+
+### 自动续费与失效停用
+
+- 每日调度（或手动 `POST /api/subscriptions/lifecycle/run`）读取所有 `status=active` 且处于生效中 / 已过期状态的订阅，查询绑定接入方（或订阅所属服务商）的上游余额接口（`provider_balance.query_balances`，`refresh=true`）；只绑定组织 / 虚拟密钥或尚未绑定的订阅也按 `provider_id` 查询。
+- 上游仍有有效套餐、订阅 `auto_renew=true` 且结束日期临近或已过：按订阅起止时间推导周期（1 / 3 / 12 个月，已续过多次的按跨度与金额倍数识别），从原结束日期顺延到续费窗口之后；同时按该周期固定金额累加 `paid_amount_micros`（避免延长服务期后成本被稀释），通过 `pricing.apply_price_change` 写 `billing_plan_holding.upsert` 并记入 `pricing_changes` 审计；不修改备注或开始日期。
+- 上游明确没有有效套餐（`reason=no_active_plan`）立即处理；401/403 需连续 3 次检查确认，避免限流或权限抖动误停用。确认失效后先通过网关 `admin apply` 停用绑定接入方及其全部线路（仅绑定线路时只停对应线路）并重载，再把订阅状态改为 `invalid`（有效状态显示「已失效」）；停用 / 重载失败则保留 `active`，下一轮补重载并重试。登记库快照读取失败时整轮跳过，不做任何停用或状态修改。
+- 网络超时、上游 5xx、响应解析失败、模板不支持、空额度等不确定结果只记录为跳过，不自动改日期，也不自动停用线路。
+- 手动触发接口要求同时具备 `price.write`、`config.write`、`reload.run`，并核销当前密码换取的二次验证一次性凭证（`purpose=subscription_lifecycle`）；审计记录实际操作者与来源 IP。订阅管理页「检查续费与失效」按钮仅在具备这三项权限时显示，点击后先弹出密码确认。
+
+### 向导与订阅管理
+
+- 新建接入方向导对订阅型模板展示「所属订阅」：可选用已有订阅，或在向导内直接填写档位、周期、起始日期、订阅账号和自动续费（需要 `price.write`）；提交时依次确认接入方、密钥与线路、订阅、订阅绑定。
+- 订阅管理「同时添加接入」在 Key 验证后展示可开通模型（上游返回模型与档位白名单的交集），默认全选，可勾选 / 全不选；只创建选中的模型线路。
+- `POST /api/subscriptions/verify-key` 会用网关模板 `default_models` 的 `client -> upstream` 映射识别上游模型 ID，返回客户端模型名。
+
 ## 对话通道（M12.1）
 
 右侧 Agent 面板是真实通道：浏览器 → `POST /api/chat`（SSE）→ 管理面后端 → **DeepSeek flash**（服务端直连，
@@ -439,7 +458,7 @@ V1.6 交付：
 - **M5.4 价格表 / V1.2 WP0 迁移**：`/prices` 页（按条目分组、版本历史、发布新版本表单、原币 USD/CNY 单价折算展示；未迁移或管理库缺表时提示迁移且不显示写按钮）；V1.2 WP0 起 `model_prices` 存放在管理面独占的管理库(ADMIN_DB) v5，`/api/prices` 与对话 `list_prices` 都读管理库；`price.publish` 由管理面 `server/pricing.py` 校验并落库（改价即新版本、生效期左闭右开不重叠、上一开放版本自动关闭、无删除入口；属敏感操作走 M9.4 再认证，审计写 `pricing_changes`，不要求重载、不调用网关二进制）；旧登记库价格数据用 `python -m server.pricing_migration --registry <登记库> --admin-db <管理库> [--plan]` 迁入（行数与 SHA-256 哈希一致性校验、重复幂等、管理库数据不一致拒绝覆盖），随后 `admin migrate --registry` 升 v7 移除登记库 `model_prices`；对话 `list_prices` / `list_price_rules`（读工具 22 个）与 `price_publish` / `price_rule_publish`（写表单 25 个）；官方价策分析覆盖七家，并区分 API 按量、Coding Plan 套餐与超限充值 / 积分包 / 平台费；第 34 支回归 `check-prices.mjs` 已改写覆盖迁移、v7 与试算接口；V1.2 WP0 计价底座新增 `server/pricing_cel.py`（固定依赖 `cel-python==0.5.0`，许可与供应链审查见 `../design/ai-gateway-管理面计价规则-CEL依赖许可审查.md`）、`server/pricing_engine.py`（全部定价原语 / 结构化条件 / 修饰叠放 / 积分 / `pricing_model_type` 插件注册表）、`server/pricing_simulate.py` 与上述只读试算接口，引擎与试算单测 46 条（`test_pricing_engine.py` 34 条、`test_pricing_simulate.py` 12 条）。
 - **M3.4 模型别名 / M2.7 接入点绑价**：管理库升到 v8，自动新增 `model_aliases`（`alias` 主键、`actual_model`、`price_model` 可空、`enabled`、`note`、`created_at` / `updated_at`）与 `endpoint_price_bindings`（`endpoint_id` 主键、`price_id`、`note`、`created_at` / `updated_at`），不改登记库 `endpoints`；统一判价入口 `server/pricing/lookup.py` 供试算、事件费用估算、花费与未计价分项共用：接入点绑定 → 启用别名换算（只查一跳，停用不命中）→ 标准匹配（服务商 + 模型 + 协议面 > 服务商 + 模型 > 协议面 + 模型 > 模型兜底，同分按生效起 / 版本 / 编号倒序，生效期左闭右开），绑定价在事件时间未生效时回退标准匹配并记 `binding_miss`；`/prices` 页改为「价格条目 / 模型别名 / 接入点绑价」三个 shadcn Tabs 页签，别名新建 / 编辑 / 停用与绑价绑定 / 解绑 / 解除都产出变更文档走预览确认与二次认证，确认卡说明「不涉及（这份变更维护的是模型别名或接入点绑价）」；对话补齐两个读工具与三个写表单（A2UI 表格与预填），权限分别为 `model_catalog.write`（别名）与 `price.write`（绑价）。
 - **M13.5 统计时区 / 账期切分**：用量事件按 UTC 落库，统计时区偏移 `usage.day_offset` 配置在登记库 `settings`，统计时区与日汇总口径由系统信息页配置；`GET /api/costs/periods` 按部署统计时区返回账期边界、时区与当前账期，供订阅月度分摊使用。
-- **M5.15–M5.18 订阅管理与月度分摊**：保留订阅方案模板（`GET /api/pricing/subscription-templates`）、订阅实例与绑定（`/api/subscriptions`、`/api/subscriptions/verify-key`、`subscription_create` / `subscription_binding.*` / `subscription_cost.record`）、订阅账单（`GET /api/costs/subscription-bills`）、用量评级与参考单位 token 单价、账期分摊草稿（`GET /api/costs/allocation`、`POST /api/costs/allocation/run`）和订阅成本查询（`list_subscription_costs`）；前端提供 `/subscriptions`「订阅管理」与 `/cost-allocation`「订阅分摊」页。订阅月度固定费分摊与账单保留，不含财务关账流程。
+- **M5.15–M5.18 订阅管理与月度分摊**：保留订阅方案模板（`GET /api/pricing/subscription-templates`）、订阅实例与绑定（`/api/subscriptions`、`/api/subscriptions/verify-key`、`subscription_create` / `subscription_binding.*` / `subscription_cost.record`）、订阅账单（`GET /api/costs/subscription-bills`）、用量评级与参考单位 token 单价、账期分摊草稿（`GET /api/costs/allocation`、`POST /api/costs/allocation/run`）和订阅成本查询（`list_subscription_costs`）；前端提供 `/subscriptions`「订阅管理」与 `/cost-allocation`「订阅分摊」页。订阅月度固定费分摊与账单保留，不含财务关账流程。V1.6.6 起补充订阅生命周期检查（`POST /api/subscriptions/lifecycle/run`、每日调度与自动续费 / 失效停用），状态增加 `invalid`。
 - **已退场：财务关账流程**：M5.5 成本重算、账期锁定、成本调整单、M5.6 组织结算单、M5.7 用量与成本导出与 M12.3 自然语言查账（`cost_report`）均不再提供接口、页面、权限动作或对话工具；其管理库建表也不再由新库创建，既有库历史表保留不删。
 - **M1.4 / M1.5 归属字典与成本中心**：`/dictionary` 页维护项目 / 应用 / 工具三类条目（新建 / 改名 / 停用 / 启用走预览确认，不物理删除）；身份库 keys v5 新增 `dictionary_entries` 与 `organizations.cost_center`，新密钥默认项目 / 应用 / 工具必须引用对应种类存在且启用的字典条目（M4.6 起三类默认归属都接入签发与轮换；老库无字典表沿用旧行为）；用户侧不出现租户概念，写操作由服务端注入内置参数；组织管理页新增成本中心列与输入、对话 `org_upsert` 带成本中心字段（缺列隐藏/拒绝写入）；对话新增 `list_dictionary` 与 `dictionary_upsert` / `dictionary_disable`。
 - **正文渲染**：助手回答按 Markdown 渲染（标题、列表、表格、代码块、引用、粗体 / 行内代码 / 链接），

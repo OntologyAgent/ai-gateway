@@ -1,18 +1,16 @@
 import { useState } from "react";
-import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
+import { CalendarDays } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { CalendarHeader } from "@/components/ui/calendar-header";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   WEEKDAY_LABELS,
-  addMonths,
   buildMonthGrid,
   combineLocalDateTime,
   formatLocalDate,
   formatLocalDateTime,
   formatRfc3339Utc,
   formatTimeZoneLabel,
-  monthKey,
-  monthLabel,
   parseRfc3339,
 } from "@/lib/dateTimePicker";
 import { cn } from "@/lib/utils";
@@ -97,33 +95,8 @@ export function DateTimePicker({
           </span>
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-[292px] p-3">
-        <div className="flex items-center justify-between gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="上个月"
-            onClick={() => setView((prev) => addMonths(prev.year, prev.month, -1))}
-          >
-            <ChevronLeft />
-          </Button>
-          <div
-            data-month={monthKey(view.year, view.month)}
-            className="text-[length:var(--text-table)] font-medium text-ink-2"
-          >
-            {monthLabel(view.year, view.month)}
-          </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="下个月"
-            onClick={() => setView((prev) => addMonths(prev.year, prev.month, 1))}
-          >
-            <ChevronRight />
-          </Button>
-        </div>
+      <PopoverContent align="start" className="w-[300px] p-3">
+        <CalendarHeader year={view.year} month={view.month} onChange={setView} />
         <div className="mt-2 grid grid-cols-7 gap-0.5 text-center text-[length:var(--text-caption)] text-faint">
           {WEEKDAY_LABELS.map((label) => (
             <div key={label} className="py-1">

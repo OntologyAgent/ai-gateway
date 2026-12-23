@@ -13,7 +13,9 @@ import { WizardPricingDraftsSection } from "@/components/app/provider-wizard/Wiz
 import { WizardSubscriptionSection } from "@/components/app/provider-wizard/WizardSubscriptionSection";
 import { WizardTemplateStep } from "@/components/app/provider-wizard/WizardTemplateStep";
 import { protocolLabel, type Endpoint } from "@/lib/endpoints";
-import { buildProviderWizardSubmit } from "@/lib/providerWizardOps";
+import { fetchLatestBillingPlans, type PlanRow } from "@/lib/billingPlans";
+import { useCan } from "@/lib/permissions";
+import { buildProviderWizardSubmit, type WizardPostStep } from "@/lib/providerWizardOps";
 import { draftKey, fetchDraftsForWizard, type PricingDraft } from "@/lib/pricingDrafts";
 import {
   fetchProviderModels,
@@ -22,7 +24,12 @@ import {
   type PresetsState,
   type ProviderModel,
 } from "@/lib/presets";
-import { fetchSubscriptionTemplates, fetchSubscriptions, type SubscriptionRow, type SubscriptionTemplate } from "@/lib/subscriptions";
+import { effectiveSubscriptionMode, fetchSubscriptionTemplates, fetchSubscriptions, type SubscriptionRow, type SubscriptionTemplate } from "@/lib/subscriptions";
+
+function today(): string {
+  const now = new Date();
+  return now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-" + String(now.getDate()).padStart(2, "0");
+}
 
 /** 网关这版没有模板目录时的兜底：只留一个「自定义」，模型与地址都得建好后在详情页加。 */
 const CUSTOM: Preset = {
@@ -53,8 +60,9 @@ export function ProviderWizard({
   presetsState: PresetsState;
   providers: { id: string }[];
   endpoints: Endpoint[];
-  onSubmit: (ops: Record<string, unknown>[], title: string, pricingDrafts?: PricingDraft[], postOps?: Record<string, unknown>[]) => void;
+  onSubmit: (ops: Record<string, unknown>[], title: string, pricingDrafts?: PricingDraft[], postSteps?: WizardPostStep[]) => void;
 }) {
+  const canPrice = useCan()("price.write");
   const [step, setStep] = useState<1 | 2>(1);
   const [template, setTemplate] = useState<Preset | null>(null);
   const [id, setId] = useState("");
@@ -75,7 +83,16 @@ export function ProviderWizard({
   const [selectedDraftKeys, setSelectedDraftKeys] = useState<Set<string>>(new Set());
   const [subTemplates, setSubTemplates] = useState<SubscriptionTemplate[]>([]);
   const [subs, setSubs] = useState<SubscriptionRow[]>([]);
+  const [allSubIds, setAllSubIds] = useState<string[]>([]);
+  const [plans, setPlans] = useState<PlanRow[]>([]);
+  const [plansFailed, setPlansFailed] = useState(false);
   const [subscriptionId, setSubscriptionId] = useState("");
+  const [subMode, setSubMode] = useState<"existing" | "new">("existing");
+  const [newSubTemplateId, setNewSubTemplateId] = useState("");
+  const [newSubTerm, setNewSubTerm] = useState("month");
+  const [newSubStartDate, setNewSubStartDate] = useState(today());
+  const [newSubAccountRef, setNewSubAccountRef] = useState("");
+  const [newSubAutoRenew, setNewSubAutoRenew] = useState(true);
   const [subLoading, setSubLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -97,7 +114,16 @@ export function ProviderWizard({
     setSelectedDraftKeys(new Set());
     setSubTemplates([]);
     setSubs([]);
+    setAllSubIds([]);
+    setPlans([]);
+    setPlansFailed(false);
     setSubscriptionId("");
+    setSubMode("existing");
+    setNewSubTemplateId("");
+    setNewSubTerm("month");
+    setNewSubStartDate(today());
+    setNewSubAccountRef("");
+    setNewSubAutoRenew(true);
     setSubLoading(false);
   }, [open]);
 
@@ -105,6 +131,9 @@ export function ProviderWizard({
     if (!open || !template) {
       setSubTemplates([]);
       setSubs([]);
+      setAllSubIds([]);
+      setPlans([]);
+      setPlansFailed(false);
       setSubscriptionId("");
       return;
     }
@@ -118,23 +147,43 @@ export function ProviderWizard({
         setSubTemplates(list);
         if (list.length === 0) {
           setSubs([]);
+          setAllSubIds([]);
+          setPlans([]);
+          setPlansFailed(false);
           setSubscriptionId("");
           return null;
         }
-        return fetchSubscriptions({ preset_id: effectivePreset }).then((subPayload) => {
+        return Promise.all([
+          fetchSubscriptions({ preset_id: effectivePreset }).then((subPayload) => subPayload.subscriptions),
+          fetchLatestBillingPlans(list.map((item) => item.plan_id)),
+        ]).then(([allRows, planPayload]) => {
           if (cancelled) return;
-          const eligible = subPayload.subscriptions.filter(
+          const eligible = allRows.filter(
             (item) => (item.effective_state === "active" || item.effective_state === "scheduled")
               && (list.some((tpl) => tpl.models.length === 0 || tpl.models.some((model) => item.allowed_models.length === 0 || item.allowed_models.includes("*") || item.allowed_models.includes(model)))),
           );
           setSubs(eligible);
+          setAllSubIds(allRows.map((item) => item.id));
+          setPlans(planPayload.plans);
+          setPlansFailed(planPayload.failedIds.length > 0);
           setSubscriptionId(eligible.length === 1 ? eligible[0].id : "");
+          setSubMode(eligible.length > 0 ? "existing" : "new");
+          const firstTemplate = list[0];
+          setNewSubTemplateId(firstTemplate.template_id);
+          const firstTerms = firstTemplate.terms.map((item) => item.term);
+          setNewSubTerm(firstTerms.includes("month") ? "month" : firstTerms[0] ?? "month");
+          setNewSubStartDate(today());
+          setNewSubAccountRef("");
+          setNewSubAutoRenew(true);
         });
       })
       .catch(() => {
         if (cancelled) return;
         setSubTemplates([]);
         setSubs([]);
+        setAllSubIds([]);
+        setPlans([]);
+        setPlansFailed(false);
         setSubscriptionId("");
       })
       .finally(() => {
@@ -144,6 +193,14 @@ export function ProviderWizard({
       cancelled = true;
     };
   }, [open, template, template?.preset_id === "custom" ? id.trim() : ""]);
+
+  useEffect(() => {
+    const selected = subTemplates.find((item) => item.template_id === newSubTemplateId);
+    if (!selected) return;
+    if (!selected.terms.some((item) => item.term === newSubTerm)) {
+      setNewSubTerm(selected.terms.some((item) => item.term === "month") ? "month" : selected.terms[0]?.term ?? "month");
+    }
+  }, [newSubTemplateId, newSubTerm, subTemplates]);
 
   const pick = (preset: Preset) => {
     setTemplate(preset);
@@ -264,6 +321,8 @@ export function ProviderWizard({
 
   const submit = () => {
     if (!template) return;
+    const effectiveMode = effectiveSubscriptionMode(subs.length > 0, subMode, canPrice);
+    const selectedNewTemplate = subTemplates.find((item) => item.template_id === newSubTemplateId) ?? subTemplates[0] ?? null;
     const outcome = buildProviderWizardSubmit({
       template,
       id,
@@ -277,6 +336,19 @@ export function ProviderWizard({
       subTemplates,
       subs,
       subscriptionId,
+      subscriptionMode: effectiveMode,
+      newSubscription: effectiveMode === "new" && selectedNewTemplate
+        ? {
+            template: selectedNewTemplate,
+            term: newSubTerm,
+            startDate: newSubStartDate,
+            accountRef: newSubAccountRef,
+            autoRenew: newSubAutoRenew,
+          }
+        : null,
+      subscriptionIds: allSubIds,
+      plans,
+      plansLoadFailed: plansFailed,
       providers,
       endpoints,
     });
@@ -285,7 +357,7 @@ export function ProviderWizard({
       return;
     }
     const chosenDrafts = pricingDrafts.filter((draft) => selectedDraftKeys.has(draftKey(draft)));
-    onSubmit(outcome.ops, outcome.title, chosenDrafts.length ? chosenDrafts : undefined, outcome.postOps);
+    onSubmit(outcome.ops, outcome.title, chosenDrafts.length ? chosenDrafts : undefined, outcome.postSteps);
   };
 
   const fieldError = {
@@ -449,6 +521,19 @@ export function ProviderWizard({
                 subLoading={subLoading}
                 subscriptionId={subscriptionId}
                 onSubscriptionChange={setSubscriptionId}
+                mode={subMode}
+                onModeChange={setSubMode}
+                canPrice={canPrice}
+                newSubTemplateId={newSubTemplateId}
+                onNewSubTemplateChange={setNewSubTemplateId}
+                newSubTerm={newSubTerm}
+                onNewSubTermChange={setNewSubTerm}
+                newSubStartDate={newSubStartDate}
+                onNewSubStartDateChange={setNewSubStartDate}
+                newSubAccountRef={newSubAccountRef}
+                onNewSubAccountRefChange={setNewSubAccountRef}
+                newSubAutoRenew={newSubAutoRenew}
+                onNewSubAutoRenewChange={setNewSubAutoRenew}
                 onCloseSheet={() => onOpenChange(false)}
               />
 

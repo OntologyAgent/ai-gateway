@@ -22,7 +22,7 @@ QUOTA_RESETS = ("rolling", "calendar", "first_use", "billing_cycle")
 CHARGE_MODES = ("api_price", "per_call", "coefficient")
 OVERAGE_MODES = ("wait", "api_pricing", "credit_pack", "exempt")
 KEY_ISOLATIONS = ("shared", "isolated")
-HOLDING_STATUSES = ("active", "cancelled")
+HOLDING_STATUSES = ("active", "cancelled", "invalid")
 MAX_AMOUNT_MICROS = 10 ** 12
 MAX_CREDITS = 10 ** 15
 MAX_JSON_BYTES = 64 * 1024
@@ -346,6 +346,8 @@ def holding_effective_state(holding: dict[str, Any], at: str) -> str:
     status = str(holding.get("status") or "active")
     if status == "cancelled":
         return "cancelled"
+    if status == "invalid":
+        return "invalid"
     starts_at = str(holding.get("starts_at") or "")
     if starts_at and starts_at > at:
         return "scheduled"

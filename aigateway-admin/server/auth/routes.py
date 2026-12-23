@@ -22,6 +22,8 @@ router = APIRouter()
 
 ONBOARDING_REAUTH_SCOPE = "onboarding"
 ONBOARDING_REAUTH_TTL_SECONDS = 300
+LIFECYCLE_REAUTH_SCOPE = "subscription_lifecycle"
+LIFECYCLE_REAUTH_CONTEXT = "run"
 ACCOUNT_EMAIL_REAUTH_ACTION = "account.email"
 ONBOARDING_REAUTH_ACTIONS = frozenset({
     "mail.settings",
@@ -297,6 +299,39 @@ async def reauth(request: Request) -> JSONResponse:
     password = body.get("password", "")
     purpose = body.get("purpose")
     if purpose is not None:
+        if purpose == LIFECYCLE_REAUTH_SCOPE:
+            if not isinstance(password, str) or not password:
+                return JSONResponse({"error": "invalid_parameters", "message": "需要当前密码。"}, status_code=400)
+            try:
+                ok = store.verify_account_password(ctx.get("account_id"), password)
+            except Exception:
+                return main._admin_db_unavailable()
+            if not ok:
+                main._REAUTH_LIMITER.record_failure(client, login_name)
+                try:
+                    store.record_auth_event(
+                        "reauth_failed", actor_id=main._actor_id(ctx), target_account_id=main._actor_id(ctx),
+                        login_name=login_name, source_ip=client, user_agent=ua, method="password",
+                        result="failed",
+                        detail={"reason": "invalid_credentials", "scope": LIFECYCLE_REAUTH_SCOPE},
+                    )
+                except Exception:
+                    pass
+                return JSONResponse({"error": "invalid_credentials", "message": "密码不正确。"}, status_code=401)
+            main._REAUTH_LIMITER.clear(client, login_name)
+            try:
+                issued = store.issue_reauth_token(
+                    main._actor_id(ctx), str(ctx.get("session_id") or ""),
+                    LIFECYCLE_REAUTH_SCOPE, LIFECYCLE_REAUTH_CONTEXT, main.REAUTH_TTL_SECONDS,
+                )
+                store.record_auth_event(
+                    "reauth_success", actor_id=main._actor_id(ctx), target_account_id=main._actor_id(ctx),
+                    login_name=login_name, source_ip=client, user_agent=ua, method="password",
+                    result="success", detail={"scope": LIFECYCLE_REAUTH_SCOPE},
+                )
+            except Exception:
+                return main._admin_db_unavailable()
+            return JSONResponse({"ok": True, "reauth_token": issued["token"], "expires_in": issued["ttl"]})
         if purpose != ONBOARDING_REAUTH_SCOPE:
             return JSONResponse({"error": "invalid_parameters", "message": "二次验证用途无效。"}, status_code=400)
         action = body.get("action")

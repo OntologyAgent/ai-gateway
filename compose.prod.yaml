@@ -53,6 +53,10 @@ services:
       GATEWAY_USAGE_SQLITE_PATH: /data/db/gw-usage.db
       GATEWAY_BACKUP_DIRS: /data/backups
       ADMIN_COOKIE_SECURE: "0"
+      # 订阅生命周期：每日检查到期续费与订阅失效；上游明确无有效套餐时自动标记失效并停用绑定线路
+      SUBSCRIPTION_LIFECYCLE_ENABLED: "1"
+      SUBSCRIPTION_LIFECYCLE_DAILY_AT: "04:15"
+      SUBSCRIPTION_RENEW_BEFORE_HOURS: "24"
       # Docker Desktop 会把宿主代理注入容器（HTTP_PROXY/HTTPS_PROXY）；
       # 管理面访问同网络的 gateway 必须绕过代理，否则会拿到代理的非 JSON 响应（502 gateway_invalid_json）。
       NO_PROXY: localhost,127.0.0.1,gateway,aigw-prod,host.docker.internal

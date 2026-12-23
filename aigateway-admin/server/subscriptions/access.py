@@ -130,6 +130,39 @@ def validate_api_key_shape(api_key: object) -> str:
     return value
 
 
+def match_template_models(
+    template_models: list[str],
+    available_models: list[str],
+    default_models: list[dict],
+) -> list[str]:
+    """把上游 /models 返回的模型 ID 映射回订阅模板的客户端模型名。
+
+    上游返回的可能是客户端别名（如 kimi-k3.1-pro），也可能是上游真实 ID（如 k3.1-pro）；
+    网关预设的 default_models 记录了 client -> upstream 的映射，两种写法都要认。
+    """
+    available = {str(name).strip().lower() for name in available_models if isinstance(name, str) and name.strip()}
+    aliases: dict[str, set[str]] = {}
+    for item in default_models if isinstance(default_models, list) else []:
+        if not isinstance(item, dict):
+            continue
+        client = str(item.get("client") or "").strip()
+        upstream = str(item.get("upstream") or "").strip()
+        if not client:
+            continue
+        target = aliases.setdefault(client.lower(), {client.lower()})
+        if upstream:
+            target.add(upstream.lower())
+    matched: list[str] = []
+    for name in template_models:
+        candidate = str(name or "").strip()
+        if not candidate:
+            continue
+        names = aliases.get(candidate.lower(), {candidate.lower()})
+        if any(alias in available for alias in names):
+            matched.append(candidate)
+    return matched
+
+
 def parse_models_payload(payload: object) -> list[str]:
     items = payload.get("data") if isinstance(payload, dict) else None
     models: list[str] = []
@@ -183,9 +216,8 @@ async def verify_key(template_id: str, api_key: object, *, presets: list[dict] |
     except ValueError as exc:
         raise SubscriptionAccessError("models_invalid_json", 502, "模型列表接口返回的不是 JSON") from exc
     models = parse_models_payload(payload)
-    lowered = {name.lower() for name in models}
     template_models = [str(item) for item in template.get("models") or []]
-    matched = [name for name in template_models if name.lower() in lowered]
+    matched = match_template_models(template_models, models, access.get("default_models") or [])
     return {
         "ok": True,
         "template_id": str(template["template_id"]),

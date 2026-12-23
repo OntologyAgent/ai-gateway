@@ -25,7 +25,7 @@ export type EndpointsPayload = { sampled_at: string; endpoints: Endpoint[] };
 /** 侧栏徽标用：任何一次 fetchEndpoints 成功都会刷新它，页面和侧栏看的是同一份数据。 */
 export type EndpointCounts = { total: number; enabled: number; loaded: boolean };
 
-const BASE = import.meta.env.VITE_ADMIN_API_BASE ?? "";
+const BASE = (import.meta as { env?: Record<string, string> }).env?.VITE_ADMIN_API_BASE ?? "";
 
 let counts: EndpointCounts = { total: 0, enabled: 0, loaded: false };
 const listeners = new Set<() => void>();

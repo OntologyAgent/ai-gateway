@@ -469,6 +469,33 @@ export async function reauthOnboarding(
   return { ok: false, error: messageForBody(body, "二次验证失败", res.status) };
 }
 
+/** 订阅生命周期手动检查的二次验证：换取一次性凭证，服务端核销后执行。 */
+export async function reauthSubscriptionLifecycle(password: string): Promise<ReauthOnboardingResult> {
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}/api/auth/reauth`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ password, purpose: "subscription_lifecycle" }),
+    });
+  } catch {
+    return { ok: false, error: "管理面不可达，请稍后再试" };
+  }
+  const body = (await res.json().catch(() => ({}))) as ApiErrorBody & { reauth_token?: string };
+  if (res.ok) {
+    const token = typeof body.reauth_token === "string" ? body.reauth_token : "";
+    if (!token) return { ok: false, error: "二次验证没有返回凭证" };
+    return { ok: true, token };
+  }
+  if (res.status === 401 && body.error === "unauthenticated") {
+    window.dispatchEvent(new Event("agw:unauthorized"));
+  }
+  if (res.status === 401 && body.error === "invalid_credentials") {
+    return { ok: false, error: "密码不正确" };
+  }
+  return { ok: false, error: messageForBody(body, "二次验证失败", res.status) };
+}
+
 export type MailSettings = {
   enabled: boolean;
   host: string;

@@ -29,6 +29,7 @@ import "../tests/frontend/invitations.test.mjs";
 import "../tests/frontend/sso.test.mjs";
 import "../tests/frontend/providerBalance.test.mjs";
 import "../tests/frontend/presets.test.mjs";
+import "../tests/frontend/subscriptions.test.mjs";
 import "../tests/frontend/uiTypography.test.mjs";
 import "../tests/frontend/uiColorTokens.test.mjs";
 import "../tests/frontend/uiRadii.test.mjs";

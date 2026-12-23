@@ -1,14 +1,12 @@
 import { useState } from "react";
-import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
+import { CalendarDays } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { CalendarHeader } from "@/components/ui/calendar-header";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   WEEKDAY_LABELS,
-  addMonths,
   buildMonthGrid,
   formatLocalDate,
-  monthKey,
-  monthLabel,
   parseYmd,
 } from "@/lib/dateTimePicker";
 import { cn } from "@/lib/utils";
@@ -60,6 +58,8 @@ export function DatePicker({
   const todayYmd = formatLocalDate(new Date());
   const selectedYmd = parsed ? formatLocalDate(parsed) : "";
   const grid = buildMonthGrid(view.year, view.month);
+  const minYear = parseYmd(min)?.getFullYear();
+  const maxYear = parseYmd(max)?.getFullYear();
   const outOfRange = (ymd: string) => (min ? ymd < min : false) || (max ? ymd > max : false);
   const display = parsed ? selectedYmd : placeholder;
 
@@ -84,33 +84,14 @@ export function DatePicker({
           <CalendarDays className="size-3.5 shrink-0 text-faint" />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-[272px] p-3">
-        <div className="flex items-center justify-between gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="上个月"
-            onClick={() => setView((prev) => addMonths(prev.year, prev.month, -1))}
-          >
-            <ChevronLeft />
-          </Button>
-          <div
-            data-month={monthKey(view.year, view.month)}
-            className="text-[length:var(--text-table)] font-medium text-ink-2"
-          >
-            {monthLabel(view.year, view.month)}
-          </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="下个月"
-            onClick={() => setView((prev) => addMonths(prev.year, prev.month, 1))}
-          >
-            <ChevronRight />
-          </Button>
-        </div>
+      <PopoverContent align="start" className="w-[288px] p-3">
+        <CalendarHeader
+          year={view.year}
+          month={view.month}
+          onChange={setView}
+          minYear={minYear}
+          maxYear={maxYear}
+        />
         <div className="mt-2 grid grid-cols-7 gap-0.5 text-center text-[length:var(--text-caption)] text-faint">
           {WEEKDAY_LABELS.map((label) => (
             <div key={label} className="py-1">

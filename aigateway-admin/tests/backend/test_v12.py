@@ -52,7 +52,7 @@ class SchemaV7Tests(BaseFixture):
         conn = sqlite3.connect(self.admin_db)
         try:
             self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
-            self.assertEqual(SCHEMA_VERSION, 12)
+            self.assertEqual(SCHEMA_VERSION, 13)
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             for table in v12_schema.V12_REQUIRED_TABLES:
                 self.assertIn(table, tables)
@@ -75,7 +75,7 @@ class SchemaV7Tests(BaseFixture):
         AuthStore(path).initialize()
         conn = sqlite3.connect(path)
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             for table in v12_schema.V12_REQUIRED_TABLES:
                 self.assertIn(table, tables)

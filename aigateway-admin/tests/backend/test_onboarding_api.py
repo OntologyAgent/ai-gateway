@@ -316,7 +316,7 @@ class RouteWiringAndMiddlewareTests(OnboardingApiTestBase):
         matrix = await self.client.get("/api/auth/permissions")
         self.assertEqual(matrix.status_code, 200)
         self.assertEqual(len(matrix.json()["roles"]), 8)
-        self.assertEqual(len(matrix.json()["actions"]), 33)
+        self.assertEqual(len(matrix.json()["actions"]), 34)
 
         # 非平台超管无法读取入驻配置
         ops, inv = self.store.create_account("ops.user", "internal", "Ops", created_by=self.root_id)

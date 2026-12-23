@@ -42,10 +42,10 @@ class SsoSchemaTests(unittest.TestCase):
         return account
 
     def test_fresh_db_is_v12_with_sso_transaction_table(self):
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
         conn = sqlite3.connect(self.db)
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
             cols = {row[1] for row in conn.execute("PRAGMA table_info(admin_sso_transactions)")}
             self.assertTrue({
                 "id", "provider", "state_hash", "nonce", "code_verifier", "redirect_uri",
@@ -66,7 +66,7 @@ class SsoSchemaTests(unittest.TestCase):
         AuthStore(self.db).initialize()
         conn = sqlite3.connect(self.db)
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
             self.assertIsNotNone(conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='admin_sso_transactions'"
             ).fetchone())

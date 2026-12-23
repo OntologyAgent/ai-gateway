@@ -299,7 +299,8 @@ try {
   assert(text.includes("共 3 组") && text.includes("org-a") && text.includes("org-b") && text.includes("(未归属)"), "汇总页默认今日按组织");
   assert(text.includes("输入") && text.includes("输出") && text.includes("缓存令牌"), "汇总页令牌列");
   assert(text.includes("统计时区") && text.includes("UTC"), "汇总页显示统计时区标签");
-  assert(!text.includes("读取失败"), "汇总页不应报错");
+  // 上游余额摘要面板是独立的只读区块（该用例未接登记库时会单独显示读取失败），只断言用量汇总自身无错。
+  assert(!text.includes("读取失败："), "汇总页不应报错");
 
   const waitAgg = () => costUI.page.waitForResponse((res) => res.url().includes("/api/usage/aggregate") && res.request().method() === "GET");
   let wait = waitAgg();

@@ -8,6 +8,7 @@ _decode_json_lists / _ENDPOINT_DISPLAY_COLUMNS / _ENDPOINT_ID）经 server.main 
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 import time
 from pathlib import Path
@@ -23,6 +24,27 @@ def _main():
     from server import main
 
     return main
+
+
+def _no_store(response: JSONResponse) -> JSONResponse:
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _error(code: str, status: int = 422, *, ok: bool = False) -> JSONResponse:
+    payload = {"ok": ok, "error": code}
+    return _no_store(JSONResponse(payload, status_code=status))
+
+
+async def _json_object(request: Request) -> dict | None:
+    raw = await request.body()
+    if not raw or not raw.strip():
+        return {}
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
 
 
 @router.get("/api/endpoints")
@@ -90,6 +112,109 @@ async def provider_model_sync(request: Request, provider_id: str) -> JSONRespons
         admin_token=main.GATEWAY_ADMIN_TOKEN,
     )
     return JSONResponse(body, status_code=status)
+
+
+@router.post("/api/providers/{provider_id}/balance")
+async def provider_balance_query(request: Request, provider_id: str) -> JSONResponse:
+    """M2.6：查询单个接入方的上游余额 / 套餐额度（经网关出站，真实结果写快照）。"""
+    main = _main()
+    if main._session(request) is None:
+        return _no_store(main._unauthorized())
+    if not main._ENDPOINT_ID.fullmatch(provider_id):
+        return _error("invalid_provider_id")
+    body = await _json_object(request)
+    if body is None or ("refresh" in body and not isinstance(body.get("refresh"), bool)):
+        return _error("invalid_request")
+    from server.system import provider_balance
+
+    status, payload = await asyncio.to_thread(
+        provider_balance.query_provider_balance,
+        provider_id,
+        refresh=bool(body.get("refresh", False)),
+        registry_db=main.REGISTRY_DB,
+        admin_db=main.ADMIN_DB,
+        gateway_base_url=main.GATEWAY_BASE_URL,
+        admin_token=main.GATEWAY_ADMIN_TOKEN,
+    )
+    return _no_store(JSONResponse(payload, status_code=status))
+
+
+@router.post("/api/providers/balances/query")
+async def provider_balances_query(request: Request) -> JSONResponse:
+    """M2.6：批量查询余额；不支持的接入方不调用网关，整体始终 200。"""
+    main = _main()
+    if main._session(request) is None:
+        return _no_store(main._unauthorized())
+    body = await _json_object(request)
+    if body is None or ("refresh" in body and not isinstance(body.get("refresh"), bool)):
+        return _error("invalid_request")
+    if "provider_ids" in body and body.get("provider_ids") is None:
+        return _error("invalid_provider_ids")
+    from server.system import provider_balance
+
+    status, payload = await asyncio.to_thread(
+        provider_balance.query_balances,
+        body.get("provider_ids"),
+        bool(body.get("refresh", False)),
+        registry_db=main.REGISTRY_DB,
+        admin_db=main.ADMIN_DB,
+        gateway_base_url=main.GATEWAY_BASE_URL,
+        admin_token=main.GATEWAY_ADMIN_TOKEN,
+    )
+    return _no_store(JSONResponse(payload, status_code=status))
+
+
+@router.get("/api/providers/{provider_id}/balance/history")
+async def provider_balance_history(request: Request, provider_id: str) -> JSONResponse:
+    """M2.6：按范围查询接入方余额快照历史与趋势（只读管理库）。"""
+    main = _main()
+    if main._session(request) is None:
+        return _no_store(main._unauthorized())
+    if not main._ENDPOINT_ID.fullmatch(provider_id):
+        return _error("invalid_provider_id")
+    range_key = request.query_params.get("range") if "range" in request.query_params else None
+    limit_raw = request.query_params.get("limit") if "limit" in request.query_params else None
+    limit: int | None = None
+    if limit_raw is not None:
+        try:
+            limit = int(limit_raw)
+        except (TypeError, ValueError):
+            return _error("invalid_history_query")
+    from server.system import provider_balance
+
+    status, payload = await asyncio.to_thread(
+        provider_balance.history,
+        provider_id,
+        range_key,
+        limit,
+        registry_db=main.REGISTRY_DB,
+        admin_db=main.ADMIN_DB,
+    )
+    return _no_store(JSONResponse(payload, status_code=status))
+
+
+@router.get("/api/providers/balances/latest")
+async def provider_balances_latest(request: Request) -> JSONResponse:
+    """M2.6：最新快照摘要（只读管理库与模板目录，不调用余额接口、不写快照）。"""
+    main = _main()
+    if main._session(request) is None:
+        return _no_store(main._unauthorized())
+    provider_ids = (
+        request.query_params.get("provider_ids")
+        if "provider_ids" in request.query_params
+        else None
+    )
+    from server.system import provider_balance
+
+    status, payload = await asyncio.to_thread(
+        provider_balance.latest_balances,
+        provider_ids,
+        registry_db=main.REGISTRY_DB,
+        admin_db=main.ADMIN_DB,
+        gateway_base_url=main.GATEWAY_BASE_URL,
+        admin_token=main.GATEWAY_ADMIN_TOKEN,
+    )
+    return _no_store(JSONResponse(payload, status_code=status))
 
 
 @router.post("/api/provider-models")

@@ -19,6 +19,44 @@ pub const ALLOWED_CATEGORIES: [&str; 3] = ["official", "cloud", "aggregator"];
 /// 拉模型列表时怎么带密钥：Bearer（多数）、Anthropic 头（x-api-key + anthropic-version）、不用密钥。
 pub const ALLOWED_MODELS_AUTH: [&str; 3] = ["bearer", "anthropic", "none"];
 
+/// 余额 / 额度查询能力（M2.6）：状态、适配器闭集、鉴权方式与不支持原因。
+pub const ALLOWED_BALANCE_STATUSES: [&str; 2] = ["supported", "unsupported"];
+pub const ALLOWED_BALANCE_ADAPTERS: [&str; 7] = [
+    "deepseek_balance",
+    "openrouter_credits",
+    "moonshot_balance",
+    "siliconflow_balance",
+    "zhipu_balance",
+    "zhipu_coding_quota",
+    "minimax_coding_quota",
+];
+pub const ALLOWED_BALANCE_AUTH: [&str; 4] = ["bearer", "raw_authorization", "x_api_key", "none"];
+pub const ALLOWED_BALANCE_REASONS: [&str; 5] = [
+    "requires_admin_key",
+    "requires_cloud_credentials",
+    "no_public_api",
+    "inference_key_not_accepted",
+    "custom_required",
+];
+/// 余额请求可以带的固定头白名单；其余（尤其是凭证 / 转发头）一律拒绝。
+pub const ALLOWED_BALANCE_HEADERS: [&str; 5] = [
+    "accept",
+    "content-type",
+    "accept-language",
+    "user-agent",
+    "anthropic-version",
+];
+pub const BALANCE_URL_MAX_CHARS: usize = 2048;
+pub const BALANCE_HEADERS_MAX: usize = 5;
+pub const BALANCE_HEADER_VALUE_MAX_CHARS: usize = 256;
+pub const BALANCE_TIMEOUT_MIN_MS: u64 = 1000;
+pub const BALANCE_TIMEOUT_MAX_MS: u64 = 15000;
+pub const BALANCE_TIMEOUT_DEFAULT_MS: u64 = 5000;
+pub const BALANCE_MAX_RESPONSE_MIN_BYTES: usize = 1024;
+pub const BALANCE_MAX_RESPONSE_MAX_BYTES: usize = 262144;
+pub const BALANCE_MAX_RESPONSE_DEFAULT_BYTES: usize = 65536;
+pub const BALANCE_PARSER_VERSION: u32 = 1;
+
 /// 推荐模型最多带多少个思考档位：与 admin apply 对 endpoint 的上限一致。
 const MAX_EFFORT_LEVELS: usize = 16;
 
@@ -66,6 +104,48 @@ pub struct PresetModel {
     pub effort_default: Option<String>,
 }
 
+/// 模板里的余额 / 额度查询能力声明（M2.6）：固定 URL + 鉴权枚举 + 编译期适配器。
+///
+/// 支持时必填 `status` / `adapter` / `parser_version` / `url` / `auth`；不支持时只写
+/// `status` / `reason`，不得带支持字段。字段约束见设计 §5.1 与 [`validate`]。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PresetBalance {
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parser_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_response_bytes: Option<usize>,
+    #[serde(default)]
+    pub experimental: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency_hint: Option<String>,
+}
+
+impl PresetBalance {
+    /// 查询总超时（毫秒）；模板省略时用 5000。
+    pub fn timeout_ms(&self) -> u64 {
+        self.timeout_ms.unwrap_or(BALANCE_TIMEOUT_DEFAULT_MS)
+    }
+
+    /// 响应体读取上限（字节）；模板省略时用 65536。
+    pub fn max_response_bytes(&self) -> usize {
+        self.max_response_bytes
+            .unwrap_or(BALANCE_MAX_RESPONSE_DEFAULT_BYTES)
+    }
+}
+
 /// 一个接入方模板。字段含义见 provider-presets.json 顶部的 `_schema`。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Preset {
@@ -96,6 +176,9 @@ pub struct Preset {
     /// 上游动态跟踪来源（M15.1）；老模板没有这个字段时按空列表处理。
     #[serde(default)]
     pub data_sources: Vec<PresetDataSource>,
+    /// 余额 / 额度查询能力（M2.6）；老模板没有这个字段时解析为 None（按不支持处理）。
+    #[serde(default)]
+    pub balance: Option<PresetBalance>,
 }
 
 #[derive(Deserialize)]
@@ -282,8 +365,197 @@ pub fn validate(presets: &[Preset]) -> Vec<String> {
                 }
             }
         }
+        if let Some(balance) = &preset.balance {
+            validate_balance(id, balance, &mut problems);
+        }
     }
     problems
+}
+
+/// 校验模板的 `balance` 块（设计 §5.1）。
+fn validate_balance(id: &str, balance: &PresetBalance, problems: &mut Vec<String>) {
+    match balance.status.as_str() {
+        "supported" => validate_supported_balance(id, balance, problems),
+        "unsupported" => validate_unsupported_balance(id, balance, problems),
+        other => problems.push(format!(
+            "{id} 的 balance.status 只能是 {}：{other}",
+            ALLOWED_BALANCE_STATUSES.join(" / ")
+        )),
+    }
+}
+
+fn validate_supported_balance(id: &str, balance: &PresetBalance, problems: &mut Vec<String>) {
+    match &balance.adapter {
+        None => problems.push(format!("{id} 的 balance 缺 adapter")),
+        Some(adapter) if !ALLOWED_BALANCE_ADAPTERS.contains(&adapter.as_str()) => {
+            problems.push(format!(
+                "{id} 的 balance.adapter 不认识：{adapter}（只能是 {}）",
+                ALLOWED_BALANCE_ADAPTERS.join(" / ")
+            ))
+        }
+        Some(_) => {}
+    }
+    match balance.parser_version {
+        None => problems.push(format!("{id} 的 balance 缺 parser_version")),
+        Some(version) if version != BALANCE_PARSER_VERSION => problems.push(format!(
+            "{id} 的 balance.parser_version 只接受 {BALANCE_PARSER_VERSION}：{version}"
+        )),
+        Some(_) => {}
+    }
+    match &balance.url {
+        None => problems.push(format!("{id} 的 balance 缺 url")),
+        Some(url) => validate_balance_url(id, url, problems),
+    }
+    match &balance.auth {
+        None => problems.push(format!("{id} 的 balance 缺 auth")),
+        Some(auth) if !ALLOWED_BALANCE_AUTH.contains(&auth.as_str()) => problems.push(format!(
+            "{id} 的 balance.auth 只能是 {}：{auth}",
+            ALLOWED_BALANCE_AUTH.join(" / ")
+        )),
+        Some(_) => {}
+    }
+    if let Some(headers) = &balance.headers {
+        validate_balance_headers(id, headers, problems);
+    }
+    if let Some(timeout_ms) = balance.timeout_ms {
+        if !(BALANCE_TIMEOUT_MIN_MS..=BALANCE_TIMEOUT_MAX_MS).contains(&timeout_ms) {
+            problems.push(format!(
+                "{id} 的 balance.timeout_ms 必须在 {BALANCE_TIMEOUT_MIN_MS}–{BALANCE_TIMEOUT_MAX_MS} 之间：{timeout_ms}"
+            ));
+        }
+    }
+    if let Some(max_response_bytes) = balance.max_response_bytes {
+        if !(BALANCE_MAX_RESPONSE_MIN_BYTES..=BALANCE_MAX_RESPONSE_MAX_BYTES)
+            .contains(&max_response_bytes)
+        {
+            problems.push(format!(
+                "{id} 的 balance.max_response_bytes 必须在 {BALANCE_MAX_RESPONSE_MIN_BYTES}–{BALANCE_MAX_RESPONSE_MAX_BYTES} 之间：{max_response_bytes}"
+            ));
+        }
+    }
+    if let Some(currency_hint) = &balance.currency_hint {
+        if !valid_currency_hint(currency_hint) {
+            problems.push(format!(
+                "{id} 的 balance.currency_hint 要是 3 位大写币种：{currency_hint}"
+            ));
+        }
+    }
+}
+
+fn validate_unsupported_balance(id: &str, balance: &PresetBalance, problems: &mut Vec<String>) {
+    match &balance.reason {
+        None => problems.push(format!("{id} 的 balance 是 unsupported，缺 reason")),
+        Some(reason) if !ALLOWED_BALANCE_REASONS.contains(&reason.as_str()) => {
+            problems.push(format!(
+                "{id} 的 balance.reason 不认识：{reason}（只能是 {}）",
+                ALLOWED_BALANCE_REASONS.join(" / ")
+            ))
+        }
+        Some(_) => {}
+    }
+    let fields = [
+        ("adapter", balance.adapter.is_some()),
+        ("parser_version", balance.parser_version.is_some()),
+        ("url", balance.url.is_some()),
+        ("auth", balance.auth.is_some()),
+        ("headers", balance.headers.is_some()),
+        ("currency_hint", balance.currency_hint.is_some()),
+        ("timeout_ms", balance.timeout_ms.is_some()),
+        ("max_response_bytes", balance.max_response_bytes.is_some()),
+    ];
+    for (field, present) in fields {
+        if present {
+            problems.push(format!(
+                "{id} 的 balance 是 unsupported，不能同时写 {field}"
+            ));
+        }
+    }
+}
+
+fn validate_balance_url(id: &str, url: &str, problems: &mut Vec<String>) {
+    if url.chars().count() > BALANCE_URL_MAX_CHARS {
+        problems.push(format!(
+            "{id} 的 balance.url 最长 {BALANCE_URL_MAX_CHARS} 字"
+        ));
+    }
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        problems.push(format!("{id} 的 balance.url 不能含空白或控制字符"));
+    }
+    if url.contains('{') || url.contains('}') {
+        problems.push(format!("{id} 的 balance.url 不能含占位符：{url}"));
+    }
+    if !url.starts_with("https://") {
+        problems.push(format!("{id} 的 balance.url 必须是 https：{url}"));
+        return;
+    }
+    let Ok(parsed) = url::Url::parse(url) else {
+        problems.push(format!("{id} 的 balance.url 不是合法网址：{url}"));
+        return;
+    };
+    if parsed.scheme() != "https" {
+        problems.push(format!("{id} 的 balance.url 必须是 https：{url}"));
+        return;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        problems.push(format!("{id} 的 balance.url 不能内嵌用户名或密码"));
+    }
+    match parsed.host() {
+        None => problems.push(format!("{id} 的 balance.url 缺主机：{url}")),
+        Some(url::Host::Ipv4(_)) | Some(url::Host::Ipv6(_)) => {
+            problems.push(format!("{id} 的 balance.url 主机不能是 IP 字面量：{url}"))
+        }
+        Some(url::Host::Domain(domain)) => {
+            let host = domain.trim_end_matches('.').to_ascii_lowercase();
+            if host == "localhost" || host.ends_with(".localhost") {
+                problems.push(format!("{id} 的 balance.url 主机不能是 localhost：{url}"));
+            } else if host == "local" || host.ends_with(".local") {
+                problems.push(format!("{id} 的 balance.url 主机不能是 *.local：{url}"));
+            } else if host == "internal" || host.ends_with(".internal") {
+                problems.push(format!("{id} 的 balance.url 主机不能是 *.internal：{url}"));
+            } else if host.parse::<std::net::Ipv4Addr>().is_ok() {
+                problems.push(format!("{id} 的 balance.url 主机不能是 IP 字面量：{url}"));
+            }
+        }
+    }
+}
+
+fn validate_balance_headers(
+    id: &str,
+    headers: &BTreeMap<String, String>,
+    problems: &mut Vec<String>,
+) {
+    if headers.len() > BALANCE_HEADERS_MAX {
+        problems.push(format!(
+            "{id} 的 balance.headers 最多 {BALANCE_HEADERS_MAX} 项"
+        ));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, value) in headers {
+        let lower = name.to_ascii_lowercase();
+        if !ALLOWED_BALANCE_HEADERS.contains(&lower.as_str()) {
+            problems.push(format!(
+                "{id} 的 balance.headers 不允许 {name}（只允许 {}）",
+                ALLOWED_BALANCE_HEADERS.join(" / ")
+            ));
+        } else if !seen.insert(lower) {
+            problems.push(format!("{id} 的 balance.headers 名称重复：{name}"));
+        }
+        if value.contains('\r') || value.contains('\n') {
+            problems.push(format!(
+                "{id} 的 balance.headers 中 {name} 的值不能含 CR/LF"
+            ));
+        }
+        if value.chars().count() > BALANCE_HEADER_VALUE_MAX_CHARS {
+            problems.push(format!(
+                "{id} 的 balance.headers 中 {name} 的值最长 {BALANCE_HEADER_VALUE_MAX_CHARS} 字"
+            ));
+        }
+    }
+}
+
+/// 3 位大写币种。
+pub fn valid_currency_hint(raw: &str) -> bool {
+    raw.len() == 3 && raw.chars().all(|c| c.is_ascii_uppercase())
 }
 
 /// 与 admin apply 对 endpoint.effort_levels 的规则一致：小写字母开头，小写字母/数字/-/_，最长 32。
@@ -711,5 +983,372 @@ mod tests {
             many.join(",")
         );
         assert!(parse(&raw).unwrap_err().contains("最多 32"));
+    }
+
+    // ─── 余额 / 额度能力声明（M2.6） ────────────────────────────────────────────
+
+    use serde_json::{json, Value};
+
+    fn preset_json(balance: Option<Value>) -> String {
+        let mut preset = json!({
+            "preset_id": "ok",
+            "name": "n",
+            "protocols": ["anthropic_messages"],
+            "base_urls": {"anthropic_messages": "https://x"},
+            "icon_key": "k",
+            "brand_color": "#112233"
+        });
+        if let Some(balance) = balance {
+            preset["balance"] = balance;
+        }
+        json!({"presets": [preset]}).to_string()
+    }
+
+    fn ok_balance() -> Value {
+        json!({
+            "status": "supported",
+            "adapter": "deepseek_balance",
+            "parser_version": 1,
+            "url": "https://api.example.com/balance",
+            "auth": "bearer"
+        })
+    }
+
+    fn parse_balance(balance: Value) -> Result<Vec<Preset>, String> {
+        parse(&preset_json(Some(balance)))
+    }
+
+    #[test]
+    fn shipped_catalog_declares_balance_for_every_preset() {
+        let presets = all().expect("目录有效");
+        assert_eq!(presets.len(), 12, "内置模板应为 12 个");
+        for preset in presets {
+            let balance = preset
+                .balance
+                .as_ref()
+                .unwrap_or_else(|| panic!("{} 缺 balance 声明", preset.preset_id));
+            if balance.status == "supported" {
+                assert!(balance.adapter.is_some(), "{} 缺 adapter", preset.preset_id);
+                assert!(balance.url.is_some(), "{} 缺 url", preset.preset_id);
+                assert!(balance.auth.is_some(), "{} 缺 auth", preset.preset_id);
+                assert_eq!(
+                    balance.parser_version,
+                    Some(1),
+                    "{} 的 parser_version",
+                    preset.preset_id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn missing_balance_means_unsupported() {
+        let parsed = parse(&preset_json(None)).expect("旧模板缺 balance 也要能解析");
+        assert!(parsed[0].balance.is_none(), "旧模板 balance 解析为 None");
+    }
+
+    #[test]
+    fn balance_supported_requires_adapter_url_auth_parser_version() {
+        for field in ["adapter", "parser_version", "url", "auth"] {
+            let mut balance = ok_balance();
+            balance.as_object_mut().unwrap().remove(field);
+            let error = parse_balance(balance).expect_err(field);
+            assert!(
+                error.contains(field),
+                "缺 {field} 的错误应点名字段：{error}"
+            );
+        }
+        // 字段存在但为空字符串 / null 也要报错。
+        for field in ["adapter", "url", "auth"] {
+            let mut balance = ok_balance();
+            balance[field] = Value::Null;
+            let error = parse_balance(balance).expect_err(field);
+            assert!(error.contains(field), "{field} 为 null：{error}");
+        }
+    }
+
+    #[test]
+    fn balance_url_rejects_http_ip_literal_localhost_userinfo() {
+        let cases = [
+            ("http://api.example.com/balance", "https"),
+            ("https://127.0.0.1/balance", "IP"),
+            ("https://[::1]/balance", "IP"),
+            ("https://localhost/balance", "localhost"),
+            ("https://api.local/balance", "*.local"),
+            ("https://api.internal/balance", "*.internal"),
+            ("https://user:pass@api.example.com/balance", "用户名或密码"),
+            ("https://api.exa mple.com/balance", "空白"),
+            ("https://api.example.com/{base_url}", "占位符"),
+        ];
+        for (url, fragment) in cases {
+            let mut balance = ok_balance();
+            balance["url"] = json!(url);
+            let error = parse_balance(balance).expect_err(url);
+            assert!(
+                error.contains(fragment),
+                "{url} 应报含「{fragment}」的错误：{error}"
+            );
+        }
+        let long_url = format!("https://api.example.com/{}", "a".repeat(2048));
+        let mut balance = ok_balance();
+        balance["url"] = json!(long_url);
+        let error = parse_balance(balance).expect_err("过长 URL");
+        assert!(error.contains("2048"), "{error}");
+        // 合法 URL 不应误伤。
+        let mut balance = ok_balance();
+        balance["url"] = json!("https://openrouter.ai/api/v1/credits?x=1");
+        assert!(parse_balance(balance).is_ok());
+    }
+
+    #[test]
+    fn balance_headers_whitelist() {
+        for name in [
+            "authorization",
+            "cookie",
+            "host",
+            "x-forwarded-for",
+            "x-custom",
+        ] {
+            let mut balance = ok_balance();
+            balance["headers"] = json!({ name: "value" });
+            let error = parse_balance(balance).expect_err(name);
+            assert!(error.contains("headers"), "{name} 应被拒：{error}");
+        }
+        let mut balance = ok_balance();
+        balance["headers"] = json!({"accept": "application/json"});
+        assert!(parse_balance(balance).is_ok());
+
+        let mut balance = ok_balance();
+        balance["headers"] = json!({"accept": "a\r\nb"});
+        let error = parse_balance(balance).expect_err("CR/LF");
+        assert!(error.contains("CR/LF"), "{error}");
+
+        let mut balance = ok_balance();
+        balance["headers"] = json!({"accept": "a".repeat(257)});
+        let error = parse_balance(balance).expect_err("过长值");
+        assert!(error.contains("256"), "{error}");
+
+        let mut balance = ok_balance();
+        balance["headers"] = json!({
+            "accept": "a",
+            "content-type": "b",
+            "accept-language": "c",
+            "user-agent": "d",
+            "anthropic-version": "e",
+            "host2": "f"
+        });
+        let error = parse_balance(balance).expect_err("超过 5 项");
+        assert!(error.contains("最多 5"), "{error}");
+    }
+
+    #[test]
+    fn balance_defaults_and_ranges() {
+        let base = ok_balance();
+        assert_eq!(
+            parse_balance(base.clone()).unwrap()[0]
+                .balance
+                .as_ref()
+                .unwrap()
+                .timeout_ms(),
+            5000
+        );
+        assert_eq!(
+            parse_balance(base).unwrap()[0]
+                .balance
+                .as_ref()
+                .unwrap()
+                .max_response_bytes(),
+            65536
+        );
+        for (field, value, ok) in [
+            ("timeout_ms", json!(999), false),
+            ("timeout_ms", json!(1000), true),
+            ("timeout_ms", json!(15000), true),
+            ("timeout_ms", json!(15001), false),
+            ("max_response_bytes", json!(1023), false),
+            ("max_response_bytes", json!(1024), true),
+            ("max_response_bytes", json!(262144), true),
+            ("max_response_bytes", json!(262145), false),
+        ] {
+            let mut balance = ok_balance();
+            balance[field] = value.clone();
+            let result = parse_balance(balance);
+            assert_eq!(result.is_ok(), ok, "{field}={value}: {result:?}");
+            if !ok {
+                assert!(result.unwrap_err().contains(field));
+            }
+        }
+        // currency_hint 形状
+        for value in ["cny", "CN", "CNYY", ""] {
+            let mut balance = ok_balance();
+            balance["currency_hint"] = json!(value);
+            let error = parse_balance(balance).expect_err(value);
+            assert!(error.contains("currency_hint"), "{value}: {error}");
+        }
+        let mut balance = ok_balance();
+        balance["currency_hint"] = json!("USD");
+        assert!(parse_balance(balance).is_ok());
+    }
+
+    #[test]
+    fn balance_unsupported_rejects_adapter_fields() {
+        let valid = json!({"status": "unsupported", "reason": "requires_admin_key"});
+        let parsed = parse_balance(valid).expect("合法 unsupported");
+        let balance = parsed[0].balance.as_ref().unwrap();
+        assert_eq!(balance.status, "unsupported");
+        assert_eq!(balance.reason.as_deref(), Some("requires_admin_key"));
+
+        let error = parse_balance(json!({"status": "unsupported"})).expect_err("缺 reason");
+        assert!(error.contains("reason"), "{error}");
+
+        let error = parse_balance(json!({"status": "unsupported", "reason": "because"}))
+            .expect_err("非法 reason");
+        assert!(error.contains("reason"), "{error}");
+
+        for (field, value) in [
+            ("adapter", json!("deepseek_balance")),
+            ("parser_version", json!(1)),
+            ("url", json!("https://api.example.com/balance")),
+            ("auth", json!("bearer")),
+            ("headers", json!({})),
+            ("currency_hint", json!("CNY")),
+            ("timeout_ms", json!(5000)),
+            ("max_response_bytes", json!(65536)),
+        ] {
+            let mut balance = json!({"status": "unsupported", "reason": "requires_admin_key"});
+            balance[field] = value;
+            let error = parse_balance(balance).expect_err(field);
+            assert!(
+                error.contains(field),
+                "unsupported 带 {field} 应被拒：{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn balance_closed_enums() {
+        let mut balance = ok_balance();
+        balance["adapter"] = json!("no_such_adapter");
+        assert!(parse_balance(balance).unwrap_err().contains("adapter"));
+
+        let mut balance = ok_balance();
+        balance["auth"] = json!("basic");
+        assert!(parse_balance(balance).unwrap_err().contains("auth"));
+
+        let mut balance = ok_balance();
+        balance["parser_version"] = json!(2);
+        assert!(parse_balance(balance)
+            .unwrap_err()
+            .contains("parser_version"));
+
+        let mut balance = ok_balance();
+        balance["status"] = json!("maybe");
+        assert!(parse_balance(balance).unwrap_err().contains("status"));
+    }
+
+    #[test]
+    fn shipped_balance_declarations_snapshot() {
+        let presets = all().expect("目录有效");
+        let supported = [
+            (
+                "deepseek",
+                "deepseek_balance",
+                "https://api.deepseek.com/user/balance",
+                "bearer",
+                false,
+            ),
+            (
+                "openrouter",
+                "openrouter_credits",
+                "https://openrouter.ai/api/v1/credits",
+                "bearer",
+                false,
+            ),
+            (
+                "moonshot",
+                "moonshot_balance",
+                "https://api.moonshot.cn/v1/users/me/balance",
+                "bearer",
+                true,
+            ),
+            (
+                "siliconflow",
+                "siliconflow_balance",
+                "https://api.siliconflow.cn/v1/user/info",
+                "bearer",
+                true,
+            ),
+            (
+                "zhipu",
+                "zhipu_balance",
+                "https://open.bigmodel.cn/api/biz/account/query-customer-account-report",
+                "raw_authorization",
+                true,
+            ),
+            (
+                "zhipu-coding",
+                "zhipu_coding_quota",
+                "https://open.bigmodel.cn/api/monitor/usage/quota/limit",
+                "raw_authorization",
+                true,
+            ),
+            (
+                "minimax",
+                "minimax_coding_quota",
+                "https://api.minimax.io/v1/api/openplatform/coding_plan/remains",
+                "bearer",
+                true,
+            ),
+        ];
+        for (id, adapter, url, auth, experimental) in supported {
+            let preset = presets
+                .iter()
+                .find(|preset| preset.preset_id == id)
+                .unwrap_or_else(|| panic!("缺 {id}"));
+            let balance = preset.balance.as_ref().expect("有 balance");
+            assert_eq!(balance.status, "supported", "{id}");
+            assert_eq!(balance.adapter.as_deref(), Some(adapter), "{id}");
+            assert_eq!(balance.url.as_deref(), Some(url), "{id}");
+            assert_eq!(balance.auth.as_deref(), Some(auth), "{id}");
+            assert_eq!(balance.parser_version, Some(1), "{id}");
+            assert_eq!(balance.experimental, experimental, "{id}");
+        }
+        let unsupported = [
+            ("openai", "requires_admin_key"),
+            ("anthropic", "inference_key_not_accepted"),
+            ("dashscope", "requires_cloud_credentials"),
+            ("volcengine", "requires_cloud_credentials"),
+            ("custom", "custom_required"),
+        ];
+        for (id, reason) in unsupported {
+            let preset = presets
+                .iter()
+                .find(|preset| preset.preset_id == id)
+                .unwrap_or_else(|| panic!("缺 {id}"));
+            let balance = preset.balance.as_ref().expect("有 balance");
+            assert_eq!(balance.status, "unsupported", "{id}");
+            assert_eq!(balance.reason.as_deref(), Some(reason), "{id}");
+            assert!(balance.adapter.is_none(), "{id}");
+            assert!(balance.url.is_none(), "{id}");
+        }
+        let coding = presets
+            .iter()
+            .find(|preset| preset.preset_id == "zhipu-coding")
+            .unwrap();
+        let headers = coding
+            .balance
+            .as_ref()
+            .unwrap()
+            .headers
+            .as_ref()
+            .expect("智谱 Coding 带固定头");
+        assert_eq!(
+            headers.get("content-type").map(String::as_str),
+            Some("application/json")
+        );
+        assert_eq!(
+            headers.get("accept-language").map(String::as_str),
+            Some("en-US,en")
+        );
     }
 }

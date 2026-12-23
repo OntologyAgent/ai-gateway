@@ -11,6 +11,7 @@ mod anthropic_chat;
 mod app;
 mod auth;
 mod backup;
+mod balance;
 mod body_limit;
 mod chat;
 mod circuit;
@@ -266,6 +267,17 @@ pub async fn serve(
         }
         crate::config::UsageSinkConfig::Log => None,
     };
+    let balance_client = match upstream::build_client(
+        crate::config::ClientProfile::NoRedirect,
+        cfg.upstream.connect_timeout,
+    ) {
+        Ok(client) => client,
+        Err(_) => {
+            // 余额查询出站永远不跟随重定向；不打印底层错误（可能含代理 URL）。
+            eprintln!("failed to build balance client");
+            std::process::exit(2);
+        }
+    };
     let state = AppState {
         circuits: std::sync::Arc::new(crate::circuit::CircuitBreakers::new(circuit_initial)),
         registry: std::sync::Arc::new(std::sync::RwLock::new(registry)),
@@ -279,6 +291,7 @@ pub async fn serve(
         quotas: std::sync::Arc::new(crate::governance::QuotaGovernor::new()),
         rejected,
         timing: std::sync::Arc::new(std::sync::RwLock::new(timing_initial)),
+        balance: std::sync::Arc::new(crate::balance::BalanceService::new(balance_client)),
     };
     let usage_counters = state.usage.clone();
     let app = Router::new()
@@ -295,6 +308,10 @@ pub async fn serve(
         .route("/admin/quota-spend", post(admin::quota_spend))
         .route("/admin/endpoints/{id}/probe", post(admin::probe))
         .route("/admin/providers/{id}/models", post(admin::provider_models))
+        .route(
+            "/admin/providers/{id}/balance",
+            post(admin::provider_balance),
+        )
         .route("/admin/snapshot", get(admin::snapshot))
         .route("/admin/reload", post(admin::reload))
         .route("/v1/models", get(models::handle_models))

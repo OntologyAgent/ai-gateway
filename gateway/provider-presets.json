@@ -5,7 +5,10 @@
     "base_urls": "按协议面各给一个默认地址",
     "default_models": "建议模型与能力元数据（上下文、输出上限、输入模态、思考档位），新建接入点时预填，仍可改",
     "category": "official | cloud | aggregator：官方 / 云厂商 / 聚合网关，新建向导的小标签用它",
-    "data_sources": "上游动态跟踪来源（M15.1）：source_id 模板内唯一；kind = price | model | product | changelog；url 只允许 https；label 用于页面显示；extract_hint 给分析器与人工查看；enabled_by_default 可被接入方覆盖"
+    "data_sources": "上游动态跟踪来源（M15.1）：source_id 模板内唯一；kind = price | model | product | changelog；url 只允许 https；label 用于页面显示；extract_hint 给分析器与人工查看；enabled_by_default 可被接入方覆盖",
+    "models_url": "拉取上游模型列表的 GET 地址（https）；与 models_auth 成对出现",
+    "models_auth": "bearer | anthropic | none：拉模型列表时怎样带密钥",
+    "balance": "上游余额 / 额度查询能力（M2.6）：status = supported | unsupported；supported 必填 adapter（闭集）、parser_version、url（仅 https、固定域名）、auth（bearer | raw_authorization | x_api_key | none），可选 headers（白名单、最多 5 项）、timeout_ms（1000–15000，默认 5000）、max_response_bytes（1024–262144，默认 65536）、experimental（默认 false）、currency_hint（3 位大写币种）；unsupported 必填 reason（requires_admin_key | requires_cloud_credentials | no_public_api | inference_key_not_accepted | custom_required），且不得带支持字段；省略表示不支持（no_adapter）"
   },
   "presets": [
     {
@@ -79,7 +82,17 @@
           ],
           "effort_default": "high"
         }
-      ]
+      ],
+      "balance": {
+        "status": "supported",
+        "adapter": "deepseek_balance",
+        "parser_version": 1,
+        "url": "https://api.deepseek.com/user/balance",
+        "auth": "bearer",
+        "timeout_ms": 5000,
+        "max_response_bytes": 65536,
+        "experimental": false
+      }
     },
     {
       "preset_id": "dashscope",
@@ -115,7 +128,11 @@
           ],
           "effort_default": "high"
         }
-      ]
+      ],
+      "balance": {
+        "status": "unsupported",
+        "reason": "requires_cloud_credentials"
+      }
     },
     {
       "preset_id": "volcengine",
@@ -151,7 +168,11 @@
             "high"
           ]
         }
-      ]
+      ],
+      "balance": {
+        "status": "unsupported",
+        "reason": "requires_cloud_credentials"
+      }
     },
     {
       "preset_id": "siliconflow",
@@ -180,7 +201,18 @@
             "image"
           ]
         }
-      ]
+      ],
+      "balance": {
+        "status": "supported",
+        "adapter": "siliconflow_balance",
+        "parser_version": 1,
+        "url": "https://api.siliconflow.cn/v1/user/info",
+        "auth": "bearer",
+        "timeout_ms": 5000,
+        "max_response_bytes": 65536,
+        "experimental": true,
+        "currency_hint": "CNY"
+      }
     },
     {
       "preset_id": "openrouter",
@@ -236,7 +268,17 @@
             "image"
           ]
         }
-      ]
+      ],
+      "balance": {
+        "status": "supported",
+        "adapter": "openrouter_credits",
+        "parser_version": 1,
+        "url": "https://openrouter.ai/api/v1/credits",
+        "auth": "bearer",
+        "timeout_ms": 5000,
+        "max_response_bytes": 65536,
+        "experimental": false
+      }
     },
     {
       "preset_id": "openai",
@@ -288,7 +330,11 @@
             "file"
           ]
         }
-      ]
+      ],
+      "balance": {
+        "status": "unsupported",
+        "reason": "requires_admin_key"
+      }
     },
     {
       "preset_id": "anthropic",
@@ -336,7 +382,11 @@
             "image"
           ]
         }
-      ]
+      ],
+      "balance": {
+        "status": "unsupported",
+        "reason": "inference_key_not_accepted"
+      }
     },
     {
       "preset_id": "zhipu",
@@ -404,7 +454,18 @@
           ],
           "effort_default": "max"
         }
-      ]
+      ],
+      "balance": {
+        "status": "supported",
+        "adapter": "zhipu_balance",
+        "parser_version": 1,
+        "url": "https://open.bigmodel.cn/api/biz/account/query-customer-account-report",
+        "auth": "raw_authorization",
+        "timeout_ms": 5000,
+        "max_response_bytes": 65536,
+        "experimental": true,
+        "currency_hint": "CNY"
+      }
     },
     {
       "preset_id": "zhipu-coding",
@@ -482,7 +543,21 @@
             "image"
           ]
         }
-      ]
+      ],
+      "balance": {
+        "status": "supported",
+        "adapter": "zhipu_coding_quota",
+        "parser_version": 1,
+        "url": "https://open.bigmodel.cn/api/monitor/usage/quota/limit",
+        "auth": "raw_authorization",
+        "headers": {
+          "content-type": "application/json",
+          "accept-language": "en-US,en"
+        },
+        "timeout_ms": 5000,
+        "max_response_bytes": 65536,
+        "experimental": true
+      }
     },
     {
       "preset_id": "moonshot",
@@ -539,7 +614,18 @@
             "image"
           ]
         }
-      ]
+      ],
+      "balance": {
+        "status": "supported",
+        "adapter": "moonshot_balance",
+        "parser_version": 1,
+        "url": "https://api.moonshot.cn/v1/users/me/balance",
+        "auth": "bearer",
+        "timeout_ms": 5000,
+        "max_response_bytes": 65536,
+        "experimental": true,
+        "currency_hint": "CNY"
+      }
     },
     {
       "preset_id": "minimax",
@@ -589,7 +675,17 @@
             "image"
           ]
         }
-      ]
+      ],
+      "balance": {
+        "status": "supported",
+        "adapter": "minimax_coding_quota",
+        "parser_version": 1,
+        "url": "https://api.minimax.io/v1/api/openplatform/coding_plan/remains",
+        "auth": "bearer",
+        "timeout_ms": 5000,
+        "max_response_bytes": 65536,
+        "experimental": true
+      }
     },
     {
       "preset_id": "custom",
@@ -609,7 +705,11 @@
       "brand_color": "#8A8F98",
       "website": null,
       "api_key_url": null,
-      "default_models": []
+      "default_models": [],
+      "balance": {
+        "status": "unsupported",
+        "reason": "custom_required"
+      }
     }
   ]
 }

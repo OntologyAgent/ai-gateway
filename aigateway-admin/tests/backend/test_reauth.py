@@ -85,7 +85,7 @@ class ReauthStoreTests(unittest.TestCase):
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         conn.close()
-        self.assertEqual(version, 12)
+        self.assertEqual(version, 13)
         self.assertIn("admin_reauth_tokens", tables)
         issued = self.store.issue_reauth_token(self.account_id, "sess_1", "change.apply", "ctx-m", 300)
         ok, _ = self.store.consume_reauth_token(issued["token"], self.account_id, "sess_1", "change.apply", "ctx-m")

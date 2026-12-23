@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Loader2, MoreHorizontal, Plus } from "lucide-react";
+import { Loader2, MoreHorizontal, Plus, Wallet } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useCan } from "@/lib/permissions";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -10,12 +10,19 @@ import { OfficialPricingDraftSheet } from "@/components/app/OfficialPricingDraft
 import { ProviderEditSheet } from "@/components/app/ProviderEditSheet";
 import { ProviderSecretSheet } from "@/components/app/ProviderSecretSheet";
 import { ProviderProbeDialog } from "@/components/app/ProviderProbeDialog";
+import { ProviderBalanceBatchDialog } from "@/components/app/ProviderBalanceBatchDialog";
+import { ProviderBalanceLine } from "@/components/app/ProviderBalanceSummaryPanel";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { fetchProviders, type Provider } from "@/lib/changes";
 import { fetchEndpoints, type Endpoint } from "@/lib/endpoints";
 import { fetchGatewayConfig } from "@/lib/gateway";
 import { fetchPresets, presetName, type PresetsState } from "@/lib/presets";
 import type { PricingDraft } from "@/lib/pricingDrafts";
+import {
+  canReadProviderBalance,
+  fetchProviderBalanceLatest,
+  type ProviderBalanceLatestEntry,
+} from "@/lib/providerBalance";
 import {
   CREDENTIAL_TEXT,
   credentialDetail,
@@ -28,6 +35,12 @@ import { useGatewayStatus } from "@/hooks/use-gateway-status";
 import { cn } from "@/lib/utils";
 
 type Pending = { title: string; ops: Record<string, unknown>[] };
+
+type BalanceListState =
+  | { kind: "idle" }
+  | { kind: "loading" }
+  | { kind: "ok"; entries: ProviderBalanceLatestEntry[] }
+  | { kind: "error"; detail: string };
 
 /** 启用是整行替换：漏带的字段会被清空，所以库里现有的值要一个不落地带回去。 */
 function enableOp(provider: Provider): Record<string, unknown> {
@@ -52,6 +65,7 @@ export function Providers() {
   const can = useCan();
   const canWrite = can("config.write");
   const canProbe = can("probe.run");
+  const canReadBalance = canReadProviderBalance(can);
   const [providers, setProviders] = useState<Provider[]>([]);
   const [endpoints, setEndpoints] = useState<Endpoint[]>([]);
   const [presetsState, setPresetsState] = useState<PresetsState>({ kind: "unavailable", detail: "读取中…" });
@@ -63,6 +77,9 @@ export function Providers() {
   const [editing, setEditing] = useState<Provider | null>(null);
   const [secretFor, setSecretFor] = useState<Provider | null>(null);
   const [probeFor, setProbeFor] = useState<Provider | null>(null);
+  const [balanceOpen, setBalanceOpen] = useState(false);
+  const [balanceRefreshKey, setBalanceRefreshKey] = useState(0);
+  const [balanceLatest, setBalanceLatest] = useState<BalanceListState>({ kind: "idle" });
   // 新建接入方要两次确认：网关按「改动前状态」校验同一份文档里的每一条，
   // 所以「建接入方」与「给它配密钥、开线路」不能放同一份文档里（实测会被判「接入方不存在」）。
   const [queue, setQueue] = useState<Pending[]>([]);
@@ -101,6 +118,24 @@ export function Providers() {
     load();
   }, [load]);
 
+  // 列表页只发一次 latest 摘要请求（只读，不触发上游）；无权限时不请求。
+  useEffect(() => {
+    if (!canReadBalance) {
+      setBalanceLatest({ kind: "idle" });
+      return;
+    }
+    let alive = true;
+    setBalanceLatest({ kind: "loading" });
+    fetchProviderBalanceLatest().then((res) => {
+      if (!alive) return;
+      if (res.kind === "error") setBalanceLatest({ kind: "error", detail: res.detail });
+      else setBalanceLatest({ kind: "ok", entries: res.data.providers });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [canReadBalance, balanceRefreshKey]);
+
   const presets = presetsState.kind === "ok" ? presetsState.presets : [];
   const skipped = useMemo(() => skippedEndpointIds(snapshot?.diagnostics, endpoints), [snapshot?.diagnostics, endpoints]);
   const byProvider = useMemo(() => {
@@ -125,10 +160,18 @@ export function Providers() {
 
   const missing = rows.filter((row) => row.credential === "missing").length;
 
+  const balanceById = useMemo(() => {
+    const map = new Map<string, ProviderBalanceLatestEntry>();
+    if (balanceLatest.kind === "ok") {
+      for (const entry of balanceLatest.entries) map.set(entry.provider_id, entry);
+    }
+    return map;
+  }, [balanceLatest]);
+
   return (
     <>
       <div className="mb-5.5 flex items-start gap-4">
-        <div>
+        <div className="min-w-0">
           <h1 className="mb-1.5 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">接入方</h1>
           <p className="text-[length:var(--text-page-desc)] text-muted-foreground">
             谁提供 API：这家是官方还是云厂商、手里有没有密钥、开了几条线路。
@@ -136,14 +179,42 @@ export function Providers() {
           </p>
         </div>
         {/* 一条都没有时，空态里已经有主按钮，这里不再重复一个 */}
-        {rows.length > 0 && canWrite ? (
-          <div className="ml-auto flex gap-2">
-            <Button className="h-8.5 bg-primary" onClick={() => setWizardOpen(true)}>
-              <Plus className="mr-1.5 size-3.5" /> 新增接入方
-            </Button>
+        {rows.length > 0 && (canWrite || canReadBalance) ? (
+          <div className="ml-auto flex flex-wrap justify-end gap-2">
+            {canReadBalance ? (
+              <Button
+                variant="outline"
+                className="h-8.5"
+                data-testid="provider-balance-batch"
+                onClick={() => setBalanceOpen(true)}
+              >
+                <Wallet className="mr-1.5 size-3.5" /> 查询全部余额
+              </Button>
+            ) : null}
+            {canWrite ? (
+              <Button className="h-8.5 bg-primary" onClick={() => setWizardOpen(true)}>
+                <Plus className="mr-1.5 size-3.5" /> 新增接入方
+              </Button>
+            ) : null}
           </div>
         ) : null}
       </div>
+
+      {canReadBalance && balanceLatest.kind === "error" ? (
+        <div
+          data-testid="provider-balance-list-error"
+          className="mb-3 flex flex-wrap items-center gap-2 rounded-ctl border border-warn/35 bg-warn/6 px-3 py-2 text-[length:var(--text-table)] text-warn"
+        >
+          <span>上游余额摘要读取失败：{balanceLatest.detail}</span>
+          <button
+            type="button"
+            className="text-primary underline underline-offset-2"
+            onClick={() => setBalanceRefreshKey((value) => value + 1)}
+          >
+            重试
+          </button>
+        </div>
+      ) : null}
 
       {loading && providers.length === 0 ? (
         <div className="glass flex items-center justify-center gap-2 rounded-card py-16 text-[length:var(--text-page-desc)] text-muted-foreground">
@@ -229,6 +300,16 @@ export function Providers() {
                       )}
                       <span className="text-faint">{credentialDetail(provider, credential)}</span>
                     </div>
+                    {canReadBalance && balanceLatest.kind === "ok" ? (
+                      <ProviderBalanceLine
+                        entry={
+                          balanceById.get(provider.id) ?? {
+                            provider_id: provider.id,
+                            provider_name: provider.name,
+                          }
+                        }
+                      />
+                    ) : null}
                   </div>
                   {(canWrite || canProbe) ? <DropdownMenu>
                     <DropdownMenuTrigger asChild>
@@ -320,6 +401,14 @@ export function Providers() {
         title={"测试 " + (probeFor?.name ?? "") + " 的全部线路"}
         endpoints={probeFor ? (byProvider.get(probeFor.id) ?? []) : []}
       />
+
+      {canReadBalance ? (
+        <ProviderBalanceBatchDialog
+          open={balanceOpen}
+          onOpenChange={setBalanceOpen}
+          onCompleted={() => setBalanceRefreshKey((value) => value + 1)}
+        />
+      ) : null}
 
       <PlanApplyDialog
         open={pending !== null}

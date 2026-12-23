@@ -577,14 +577,17 @@ fn credential_for(
     }
 }
 
-/// 拉模型列表时按接入方读出的材料：模板键与可用凭证。
+/// 管理面使用接入方自己的凭证访问上游（拉模型列表、查余额）前读出的材料：
+/// 模板键、可用凭证与明文指纹（仅用于缓存键，不是密钥材料）。
 /// 不返回库路径或失败细节；拿不到凭证时 credential 为 None，由调用方决定是否必须。
 pub(crate) struct ProviderModelsCredential {
     pub provider_type: Option<String>,
     pub credential: Option<SecretString>,
+    /// 老登记库没有 `credential_fingerprint` 列时为 None；缓存按固定占位处理。
+    pub credential_fingerprint: Option<String>,
 }
 
-/// 对已有接入方拉上游模型列表前，从登记库读它的模板键与凭证（不解密返回给管理面）。
+/// 对已有接入方读它的模板键、凭证与指纹（不解密返回给管理面）。
 pub(crate) async fn provider_models_credential(
     path: &Path,
     provider_id: &str,
@@ -609,8 +612,13 @@ pub(crate) async fn provider_models_credential(
     } else {
         "NULL"
     };
+    let fingerprint_expr = if has("credential_fingerprint") {
+        "credential_fingerprint"
+    } else {
+        "NULL"
+    };
     let sql = format!(
-        "SELECT {type_expr} AS p_type, credential_ref AS p_ref, {mode_expr} AS p_mode, {cipher_expr} AS p_cipher FROM providers WHERE id = ?1"
+        "SELECT {type_expr} AS p_type, credential_ref AS p_ref, {mode_expr} AS p_mode, {cipher_expr} AS p_cipher, {fingerprint_expr} AS p_fingerprint FROM providers WHERE id = ?1"
     );
     let row = sqlx::query(&sql)
         .bind(provider_id)
@@ -629,6 +637,12 @@ pub(crate) async fn provider_models_credential(
     let credential_ref = row.try_get::<String, _>("p_ref").unwrap_or_default();
     let credential_mode = row.try_get::<Option<String>, _>("p_mode").ok().flatten();
     let credential_ciphertext = row.try_get::<Option<String>, _>("p_cipher").ok().flatten();
+    let credential_fingerprint = row
+        .try_get::<Option<String>, _>("p_fingerprint")
+        .ok()
+        .flatten()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
     let mut keys = None;
     let credential = resolve_credential(
         credential_mode.as_deref(),
@@ -640,6 +654,7 @@ pub(crate) async fn provider_models_credential(
     Ok(Some(ProviderModelsCredential {
         provider_type,
         credential,
+        credential_fingerprint,
     }))
 }
 

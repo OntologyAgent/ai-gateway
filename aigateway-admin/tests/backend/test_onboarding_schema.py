@@ -147,10 +147,10 @@ class OnboardingTestCase(unittest.TestCase):
 
 class SchemaV11Tests(OnboardingTestCase):
     def test_fresh_admin_db_is_v11_with_onboarding_tables(self):
-        self.assertEqual(SCHEMA_VERSION, 12)
+        self.assertEqual(SCHEMA_VERSION, 13)
         conn = self.raw_conn()
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             for table in ONBOARDING_TABLES:
                 self.assertIn(table, tables)
@@ -204,7 +204,7 @@ class SchemaV11Tests(OnboardingTestCase):
 
         conn = self.raw_conn()
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
             rows = {
                 row["id"]: dict(row)
                 for row in conn.execute("SELECT * FROM admin_invitations ORDER BY id").fetchall()
@@ -257,7 +257,7 @@ class SchemaV11Tests(OnboardingTestCase):
         AuthStore(self.db_path).initialize()
         conn = self.raw_conn()
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
             row = conn.execute("SELECT target_type, updated_at FROM admin_invitations WHERE id='inv-v9'").fetchone()
             self.assertEqual(row["target_type"], "account")
             self.assertEqual(row["updated_at"], "2026-01-01T00:00:00Z")
@@ -297,7 +297,7 @@ class SchemaV11Tests(OnboardingTestCase):
     def test_future_schema_version_still_rejected(self):
         conn = sqlite3.connect(self.db_path)
         try:
-            conn.execute("PRAGMA user_version=13")
+            conn.execute("PRAGMA user_version=14")
             conn.commit()
         finally:
             conn.close()

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { ChevronDown, ChevronRight, Loader2, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useCan } from "@/lib/permissions";
+import { canReadProviderBalance } from "@/lib/providerBalance";
 import { utcStamp } from "@/lib/time";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { TableState } from "@/components/app/TableState";
@@ -46,6 +48,7 @@ function StatePill({ state }: { state: string }) {
 export function CreditPacks() {
   const can = useCan();
   const canWrite = can("price.write");
+  const canReadBalance = canReadProviderBalance(can);
   const [rows, setRows] = useState<PackRow[]>([]);
   const [entries, setEntries] = useState<LedgerEntry[]>([]);
   const [balances, setBalances] = useState<BalanceRow[]>([]);
@@ -207,9 +210,23 @@ export function CreditPacks() {
 
       <div className="mb-4 grid gap-4 lg:grid-cols-2">
         <div className="glass overflow-hidden rounded-card">
-          <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
-            <span className="text-[length:var(--text-section-title)] font-medium">余额快照</span>
-            <span className="text-[length:var(--text-table)] text-faint">由账本流水重算 · 已过期额度不计入可用</span>
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border px-4.5 py-3">
+            <div className="min-w-0">
+              <span className="text-[length:var(--text-section-title)] font-medium">平台积分余额快照</span>
+              <span className="ml-2 text-[length:var(--text-table)] text-faint">本地积分账本口径，不是上游账户余额</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="text-[length:var(--text-caption)] text-faint">由账本流水重算 · 已过期额度不计入可用</span>
+              {canReadBalance ? (
+                <Link
+                  to="/providers"
+                  data-testid="credit-packs-upstream-balance-link"
+                  className="text-[length:var(--text-table)] text-primary hover:underline"
+                >
+                  查看上游余额 →
+                </Link>
+              ) : null}
+            </div>
           </div>
           {ledgerError ? (
             <TableState kind="error" title={`账本读取失败：${ledgerError}`} compact />

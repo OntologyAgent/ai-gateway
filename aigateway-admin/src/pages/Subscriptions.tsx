@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { Loader2, Plus, Unplug } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,6 +16,13 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TableState } from "@/components/app/TableState";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { useCan } from "@/lib/permissions";
+import {
+  canReadProviderBalance,
+  fetchProviderBalanceLatest,
+  formatPercent,
+  subscriptionQuotaSummary,
+  type ProviderBalanceLatestEntry,
+} from "@/lib/providerBalance";
 import { utcStamp } from "@/lib/time";
 import { fetchProviders, type Provider } from "@/lib/changes";
 import { fetchEndpoints, type Endpoint } from "@/lib/endpoints";
@@ -53,11 +61,85 @@ function stateTone(state: string): string {
 
 const TERM_ORDER = ["month", "quarter", "year"];
 
+type SubscriptionQuotaState =
+  | { kind: "idle" }
+  | { kind: "loading" }
+  | { kind: "ok"; entries: ProviderBalanceLatestEntry[] }
+  | { kind: "error"; detail: string };
+
+/** 订阅行「上游套餐额度」列：只读 latest 摘要，不触发上游查询；无权限时整列不渲染。 */
+function SubscriptionQuotaCell({ providerIds, state }: { providerIds: string[]; state: SubscriptionQuotaState }) {
+  if (state.kind === "idle" || state.kind === "loading") {
+    return (
+      <span data-testid="subscription-quota-loading" className="text-[length:var(--text-table)] text-faint">
+        读取中…
+      </span>
+    );
+  }
+  if (state.kind === "error") {
+    return (
+      <span data-testid="subscription-quota-error" title={state.detail} className="text-[length:var(--text-table)] text-warn">
+        余额摘要读取失败
+      </span>
+    );
+  }
+  const summary = subscriptionQuotaSummary(providerIds, state.entries);
+  if (summary.empty) {
+    return (
+      <span data-testid="subscription-quota-empty" className="text-[length:var(--text-table)] text-faint">
+        未绑定接入方
+      </span>
+    );
+  }
+  return (
+    <div data-testid="subscription-quota-cell" className="min-w-0 space-y-1.5">
+      {summary.items.map((item) => (
+        <div key={item.providerId} data-testid="subscription-quota-item" data-provider-id={item.providerId} className="min-w-0">
+          <Link
+            to={item.href}
+            data-testid="subscription-quota-provider-link"
+            className="font-mono text-[length:var(--text-table)] text-primary hover:underline"
+          >
+            {item.providerId}
+          </Link>
+          {item.kind === "ok" && item.pools.length > 0 ? (
+            <ul className="mt-0.5 space-y-0.5">
+              {item.pools.map((pool, index) => (
+                <li
+                  key={(pool.poolId || pool.window) + ":" + index}
+                  data-testid="subscription-quota-pool"
+                  className="break-words text-[length:var(--text-caption)] text-ink-2"
+                >
+                  {pool.window} · 已用 {formatPercent(pool.usedPercent)} · 剩余 {formatPercent(pool.remainingPercent)}
+                  {pool.resetText ? " · " + pool.resetText : " · 重置时间未知"}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <span
+              data-testid="subscription-quota-state"
+              className="mt-0.5 block break-words text-[length:var(--text-caption)] text-muted-foreground"
+            >
+              {item.text}
+            </span>
+          )}
+        </div>
+      ))}
+      {summary.more > 0 ? (
+        <span data-testid="subscription-quota-more" className="block text-[length:var(--text-caption)] text-faint">
+          {summary.moreText}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 export function Subscriptions() {
   const can = useCan();
   const canPrice = can("price.write");
   const canBind = can("config.write");
   const canAccess = canBind;
+  const canReadBalance = canReadProviderBalance(can);
   const [templates, setTemplates] = useState<SubscriptionTemplate[]>([]);
   const [subscriptions, setSubscriptions] = useState<SubscriptionRow[]>([]);
   const [providers, setProviders] = useState<Provider[]>([]);
@@ -65,6 +147,7 @@ export function Subscriptions() {
   const [plans, setPlans] = useState<PlanRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [quotaState, setQuotaState] = useState<SubscriptionQuotaState>({ kind: "idle" });
   const [createOpen, setCreateOpen] = useState(false);
   const [providerPreset, setProviderPreset] = useState("");
   const [term, setTerm] = useState("month");
@@ -117,6 +200,24 @@ export function Subscriptions() {
   useEffect(() => {
     load();
   }, [load]);
+
+  // 只读最新余额摘要（不触发上游）；无 provider_balance.read 时不请求。
+  useEffect(() => {
+    if (!canReadBalance) {
+      setQuotaState({ kind: "idle" });
+      return;
+    }
+    let alive = true;
+    setQuotaState({ kind: "loading" });
+    fetchProviderBalanceLatest().then((res) => {
+      if (!alive) return;
+      if (res.kind === "error") setQuotaState({ kind: "error", detail: res.detail });
+      else setQuotaState({ kind: "ok", entries: res.data.providers });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [canReadBalance]);
 
   const providerGroups = useMemo(() => {
     const map = new Map<string, string>();
@@ -379,6 +480,7 @@ export function Subscriptions() {
                 <TableHead>订阅日期</TableHead>
                 <TableHead>状态</TableHead>
                 <TableHead>已绑定接入</TableHead>
+                {canReadBalance ? <TableHead>上游套餐额度</TableHead> : null}
                 <TableHead className="text-right">操作</TableHead>
               </TableRow>
             </TableHeader>
@@ -427,6 +529,16 @@ export function Subscriptions() {
                       </div>
                     )}
                   </TableCell>
+                  {canReadBalance ? (
+                    <TableCell className="align-top">
+                      <SubscriptionQuotaCell
+                        providerIds={sub.bindings
+                          .filter((binding) => binding.scope_kind === "provider_id")
+                          .map((binding) => binding.scope_value)}
+                        state={quotaState}
+                      />
+                    </TableCell>
+                  ) : null}
                   <TableCell className="align-top text-right">
                     {canBind ? (
                       <Button

@@ -1,0 +1,1035 @@
+"""管理面上游余额 / 额度查询（V1.6.2 M2.6）：单查、批量、历史与最新摘要。
+
+管理面不持有、不解密接入方密钥：上游请求交给网关（`POST /admin/providers/{id}/balance`），
+这里负责参数校验、只读登记库确认接入方、模板能力判定、受控批量并发、调用网关与历史快照
+读写。响应与日志不带上游地址、原始正文或密钥。
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import json
+import logging
+import re
+import sqlite3
+import threading
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+
+from server.system import balance_history, gateway_presets
+
+PROVIDER_ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
+_ERROR_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+GATEWAY_TIMEOUT = 20.0
+BATCH_CONCURRENCY = 4
+BATCH_MAX_ITEMS = 100
+BATCH_ITEM_TIMEOUT = 20.0
+
+ENVELOPE_FIELDS = (
+    "provider_id", "preset_id", "ok", "status", "adapter", "parser_version",
+    "experimental", "fetched_at", "cached", "balance", "quota", "reason",
+    "error", "upstream_status",
+)
+
+ERROR_TEXT = {
+    "invalid_provider_id": "接入方编号只能用 1-64 位小写字母、数字、- 和 _",
+    "invalid_provider_ids": "接入方编号列表不合法：需为 1-100 个合法编号",
+    "invalid_history_query": "历史查询参数不合法：range 仅支持 7d / 30d / 90d，limit 为 1-500",
+    "invalid_request": "请求体不是合法 JSON 对象或 refresh 不是布尔值",
+    "registry_not_configured": "管理面没有接登记库",
+    "registry_unreadable": "登记库读不了",
+    "provider_not_found": "没有这个接入方",
+    "admin_token_not_configured": "管理面没配置网关令牌",
+    "admin_surface_disabled": "网关管理面未启用",
+    "gateway_auth_failed": "网关拒绝了管理面令牌",
+    "gateway_unreachable": "网关不可达",
+    "gateway_invalid_json": "网关返回格式不对",
+    "gateway_http_error": "网关返回错误",
+    "balance_history_not_ready": "历史快照表还没准备好",
+    "credential_unavailable": "凭证不可用：确认密钥已入库，且网关总钥匙配置正确",
+    "balance_unreachable": "上游余额接口连不上",
+    "balance_timeout": "上游余额接口超时",
+    "balance_http_error": "上游余额接口返回错误",
+    "balance_response_too_large": "上游余额响应过大",
+    "balance_invalid_json": "上游余额接口返回的不是 JSON",
+    "balance_parse_failed": "上游余额响应解析失败",
+    "balance_config_invalid": "余额查询模板配置不合法",
+    "balance_error": "上游余额查询失败",
+    "gateway_endpoint_missing": "网关版本较旧，还没有余额查询接口",
+    "presets_unavailable": "暂时读不到网关模板目录",
+    "no_adapter": "这个模板没有声明余额能力",
+    "unknown_preset": "接入方模板不存在",
+    "no_active_plan": "当前没有有效套餐",
+    "requires_admin_key": "需要管理员密钥才能查询",
+    "requires_cloud_credentials": "需要云账号凭证才能查询",
+    "no_public_api": "上游没有公开余额接口",
+    "inference_key_not_accepted": "推理密钥不能查询余额",
+    "custom_required": "自定义接入方需要自行实现余额查询",
+    "unsupported": "模板声明不支持余额查询",
+}
+
+# 这些错误来自管理面到网关的链路或登记配置，不是上游余额结果，不写入历史快照
+NON_RECORDABLE_ERRORS = frozenset({
+    "gateway_unreachable",
+    "gateway_invalid_json",
+    "gateway_http_error",
+    "gateway_auth_failed",
+    "admin_token_not_configured",
+    "admin_surface_disabled",
+    "gateway_endpoint_missing",
+    "provider_not_found",
+    "registry_not_configured",
+    "registry_unreadable",
+})
+
+_LOGGER = logging.getLogger("aigateway.admin")
+
+
+def _now_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _log_warning(event: str, exc: BaseException | None = None) -> None:
+    if exc is None:
+        _LOGGER.warning("provider_balance_%s", event)
+    else:
+        _LOGGER.warning("provider_balance_%s error=%s", event, type(exc).__name__)
+
+
+def load_gateway_presets(**kwargs: Any) -> list[dict[str, Any]]:
+    """包一层便于测试替换；实际读取走 `gateway_presets.load_gateway_presets`。"""
+    return gateway_presets.load_gateway_presets(**kwargs)
+
+
+def _load_presets(base_url: str | None, token: str | None) -> list[dict[str, Any]] | None:
+    try:
+        presets = load_gateway_presets(base_url=base_url, token=token)
+    except Exception as exc:  # 模板目录失败按能力未知降级，不把 502 抛给前端
+        _log_warning("presets_unavailable", exc)
+        return None
+    if not isinstance(presets, list):
+        return None
+    return [item for item in presets if isinstance(item, dict)]
+
+
+def _preset_map(presets: list[dict[str, Any]] | None) -> dict[str, dict[str, Any]]:
+    if not presets:
+        return {}
+    return {
+        item["preset_id"]: item
+        for item in presets
+        if isinstance(item.get("preset_id"), str) and item["preset_id"]
+    }
+
+
+def _capability(
+    preset_id: str | None,
+    presets_map: dict[str, dict[str, Any]],
+    presets_available: bool,
+) -> dict[str, Any]:
+    """按模板声明判定余额能力；不支持的模板不调用网关。"""
+    if not presets_available:
+        return {"supported": False, "reason": "presets_unavailable", "balance": None, "experimental": False, "adapter": None}
+    if not preset_id or preset_id not in presets_map:
+        return {"supported": False, "reason": "unknown_preset", "balance": None, "experimental": False, "adapter": None}
+    balance = presets_map[preset_id].get("balance")
+    if not isinstance(balance, dict) or not balance:
+        return {"supported": False, "reason": "no_adapter", "balance": None, "experimental": False, "adapter": None}
+    status = balance.get("status")
+    if status == "unsupported":
+        reason = balance.get("reason")
+        if not isinstance(reason, str) or not reason:
+            reason = "no_adapter"
+        return {"supported": False, "reason": reason, "balance": balance, "experimental": False, "adapter": None}
+    if status != "supported":
+        return {"supported": False, "reason": "no_adapter", "balance": None, "experimental": False, "adapter": None}
+    adapter = balance.get("adapter")
+    return {
+        "supported": True,
+        "reason": None,
+        "balance": balance,
+        "experimental": bool(balance.get("experimental")),
+        "adapter": adapter if isinstance(adapter, str) and adapter else None,
+    }
+
+
+def _support_info(
+    preset_id: str | None,
+    presets_map: dict[str, dict[str, Any]],
+    presets_available: bool,
+) -> tuple[str, str | None]:
+    if not presets_available:
+        return "unknown", None
+    cap = _capability(preset_id, presets_map, True)
+    if not cap["supported"]:
+        return "unsupported", cap["reason"]
+    return ("experimental" if cap["experimental"] else "supported"), None
+
+
+def _open_registry(registry_db: Any) -> tuple[sqlite3.Connection | None, bool, tuple[int, str] | None]:
+    if isinstance(registry_db, sqlite3.Connection):
+        return registry_db, False, None
+    if not registry_db:
+        return None, False, (503, "registry_not_configured")
+    path = Path(registry_db)
+    if not path.exists():
+        return None, False, (503, "registry_not_configured")
+    try:
+        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+    except sqlite3.Error:
+        return None, False, (503, "registry_unreadable")
+    return conn, True, None
+
+
+def _provider_select(conn: sqlite3.Connection) -> str:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(providers)").fetchall()}
+    name = "name" if "name" in columns else "NULL"
+    enabled = "enabled" if "enabled" in columns else "1"
+    ptype = '"type"' if "type" in columns else "NULL"
+    return f"SELECT id, {name} AS name, {enabled} AS enabled, {ptype} AS type FROM providers"
+
+
+def _row_to_provider(row: Any) -> dict[str, Any]:
+    name = row["name"]
+    ptype = row["type"]
+    return {
+        "id": row["id"],
+        "name": name if isinstance(name, str) else "",
+        "enabled": bool(row["enabled"]),
+        "type": ptype if isinstance(ptype, str) and ptype else None,
+    }
+
+
+def _load_provider(registry_db: Any, provider_id: str) -> tuple[dict[str, Any] | None, tuple[int, str] | None]:
+    conn, owned, error = _open_registry(registry_db)
+    if error is not None:
+        return None, error
+    assert conn is not None
+    try:
+        select = _provider_select(conn)
+        row = conn.execute(select + " WHERE id = ?", (provider_id,)).fetchone()
+    except sqlite3.Error:
+        return None, (503, "registry_unreadable")
+    finally:
+        if owned:
+            conn.close()
+    if row is None:
+        return None, (404, "provider_not_found")
+    provider = _row_to_provider(row)
+    if not isinstance(provider["id"], str) or not provider["id"]:
+        return None, (404, "provider_not_found")
+    return provider, None
+
+
+def _load_providers(registry_db: Any) -> tuple[list[dict[str, Any]] | None, tuple[int, str] | None]:
+    conn, owned, error = _open_registry(registry_db)
+    if error is not None:
+        return None, error
+    assert conn is not None
+    try:
+        select = _provider_select(conn)
+        rows = conn.execute(select + " ORDER BY id").fetchall()
+    except sqlite3.Error:
+        return None, (503, "registry_unreadable")
+    finally:
+        if owned:
+            conn.close()
+    providers: list[dict[str, Any]] = []
+    for row in rows:
+        provider = _row_to_provider(row)
+        if isinstance(provider["id"], str) and provider["id"]:
+            providers.append(provider)
+    providers.sort(key=lambda item: item["id"])
+    return providers, None
+
+
+def _open_admin_read(admin_db: Any) -> tuple[sqlite3.Connection | None, bool]:
+    if isinstance(admin_db, sqlite3.Connection):
+        return admin_db, False
+    if not admin_db:
+        return None, False
+    path = Path(admin_db)
+    if not path.exists():
+        return None, False
+    try:
+        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.Error:
+        return None, False
+    return conn, True
+
+
+def _safe_code(value: Any) -> str | None:
+    if isinstance(value, str) and _ERROR_CODE_RE.fullmatch(value):
+        return value
+    return None
+
+
+def _safe_int(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
+
+
+def _project_balance(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {"items": []}
+    items_raw = raw.get("items")
+    items: list[dict[str, Any]] = []
+    for item in items_raw if isinstance(items_raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        cleaned = {
+            field: item[field]
+            for field in balance_history.BALANCE_ITEM_FIELDS
+            if field in item
+        }
+        if "components" in cleaned:
+            components_raw = cleaned["components"]
+            if isinstance(components_raw, list):
+                cleaned["components"] = [
+                    {key: comp[key] for key in ("name", "amount") if key in comp}
+                    for comp in components_raw
+                    if isinstance(comp, dict)
+                ]
+            else:
+                cleaned.pop("components", None)
+        items.append(cleaned)
+    return {"items": items}
+
+
+def _project_quota(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {"pools": []}
+    pools_raw = raw.get("pools")
+    pools: list[dict[str, Any]] = []
+    for pool in pools_raw if isinstance(pools_raw, list) else []:
+        if not isinstance(pool, dict):
+            continue
+        pools.append({
+            field: pool[field]
+            for field in balance_history.QUOTA_POOL_FIELDS
+            if field in pool
+        })
+    return {"pools": pools}
+
+
+def _unsupported_envelope(
+    provider_id: str,
+    preset_id: str | None,
+    reason: str,
+    *,
+    experimental: bool = False,
+) -> dict[str, Any]:
+    return {
+        "provider_id": provider_id,
+        "preset_id": preset_id,
+        "ok": True,
+        "status": "unsupported",
+        "adapter": None,
+        "parser_version": None,
+        "experimental": bool(experimental),
+        "fetched_at": None,
+        "cached": False,
+        "balance": {"items": []},
+        "quota": {"pools": []},
+        "reason": reason,
+        "error": None,
+        "upstream_status": None,
+    }
+
+
+def _sanitize_envelope(
+    body: dict[str, Any],
+    provider_id: str,
+    preset_id: str | None,
+) -> dict[str, Any]:
+    """把网关信封裁剪为白名单字段，丢弃任何额外字段（上游地址、密钥、原始正文）。"""
+    status = body.get("status")
+    ok_value = body.get("ok")
+    if not isinstance(ok_value, bool):
+        ok_value = status in ("ok", "unsupported")
+    parser_version = _safe_int(body.get("parser_version"))
+    return {
+        "provider_id": body.get("provider_id") if isinstance(body.get("provider_id"), str) else provider_id,
+        "preset_id": body.get("preset_id") if "preset_id" in body else preset_id,
+        "ok": ok_value,
+        "status": status,
+        "adapter": body.get("adapter") if isinstance(body.get("adapter"), str) else None,
+        "parser_version": parser_version,
+        "experimental": bool(body.get("experimental", False)),
+        "fetched_at": body.get("fetched_at") if isinstance(body.get("fetched_at"), str) else None,
+        "cached": bool(body.get("cached", False)),
+        "balance": _project_balance(body.get("balance")),
+        "quota": _project_quota(body.get("quota")),
+        "reason": _safe_code(body.get("reason")),
+        "error": _safe_code(body.get("error")),
+        "upstream_status": _safe_int(body.get("upstream_status")),
+    }
+
+
+def _gateway_call(
+    provider_id: str,
+    *,
+    gateway_base_url: str,
+    admin_token: str,
+    refresh: bool = False,
+    timeout: float | None = None,
+    client: httpx.Client | None = None,
+) -> tuple[dict[str, Any], int | None]:
+    """调用网关余额接口；返回 (响应体, None) 或 (错误体, HTTP 状态码)。"""
+    if not admin_token:
+        return {"error": "admin_token_not_configured"}, 503
+    effective_timeout = GATEWAY_TIMEOUT if timeout is None else timeout
+    base = (gateway_base_url or "").rstrip("/")
+    host = (urlparse(base).hostname or "").lower()
+    trust_env = not (host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost"))
+    owned = client is None
+    http = client or httpx.Client(timeout=effective_timeout, trust_env=trust_env)
+    headers = {
+        "Authorization": "Bearer " + admin_token,
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    try:
+        response = http.post(
+            base + "/admin/providers/" + provider_id + "/balance",
+            headers=headers,
+            content=json.dumps({"refresh": bool(refresh)}).encode("utf-8"),
+        )
+    except httpx.HTTPError as exc:
+        _log_warning("gateway_unreachable", exc)
+        return {"error": "gateway_unreachable"}, 502
+    finally:
+        if owned:
+            http.close()
+    if response.status_code == 401:
+        # 网关鉴权失败属于管理面配置问题，不能把 401 透传给浏览器触发登出
+        return {"error": "gateway_auth_failed"}, 503
+    if response.status_code == 404:
+        # 旧网关可能根本没有余额路由（404 空体或纯文本），统一交给调用方降级为 unsupported
+        try:
+            parsed = response.json()
+        except ValueError:
+            parsed = None
+        body_404 = parsed if isinstance(parsed, dict) else {}
+        result: dict[str, Any] = {"error": _safe_code(body_404.get("error")) or "gateway_endpoint_missing"}
+        upstream = _safe_int(body_404.get("status"))
+        if upstream is not None:
+            result["status"] = upstream
+        return result, 404
+    try:
+        body = response.json()
+    except ValueError:
+        return {"error": "gateway_invalid_json", "status": response.status_code}, 502
+    if not isinstance(body, dict):
+        return {"error": "gateway_invalid_json", "status": response.status_code}, 502
+    if response.status_code >= 400:
+        error = body.get("error")
+        safe_error = _safe_code(error)
+        result: dict[str, Any] = {"error": safe_error or "gateway_http_error"}
+        upstream = _safe_int(body.get("status"))
+        if upstream is not None:
+            result["status"] = upstream
+        elif safe_error is None:
+            result["gateway_status"] = response.status_code
+        return result, response.status_code
+    return body, None
+
+
+def _record(
+    admin_db: Any,
+    provider_id: str,
+    preset_id: str | None,
+    adapter: str | None,
+    response: dict[str, Any],
+) -> bool:
+    try:
+        return bool(balance_history.record_snapshot(admin_db, provider_id, preset_id, adapter, response))
+    except Exception as exc:  # 单条写失败不影响本次查询响应
+        _log_warning("snapshot_write_failed", exc)
+        return False
+
+
+def _error_snapshot(error_code: str, fetched_at: str | None = None) -> dict[str, Any]:
+    return {
+        "status": "error",
+        "error": error_code,
+        "fetched_at": fetched_at or _now_iso(),
+        "cached": False,
+    }
+
+
+def _error_code_from_envelope(body: dict[str, Any]) -> str:
+    for key in ("error", "error_code", "reason"):
+        value = _safe_code(body.get(key))
+        if value:
+            return value
+    return "balance_error"
+
+
+def _run_query(
+    provider: dict[str, Any],
+    capability: dict[str, Any],
+    *,
+    refresh: bool,
+    admin_db: Any,
+    gateway_base_url: str,
+    admin_token: str,
+    timeout: float | None,
+    client: httpx.Client | None,
+) -> tuple[int, dict[str, Any]]:
+    provider_id = provider["id"]
+    preset_id = provider["type"]
+    base_fields = {"provider_name": provider["name"], "enabled": provider["enabled"]}
+
+    if not capability["supported"]:
+        envelope = _unsupported_envelope(provider_id, preset_id, capability["reason"])
+        envelope.update(base_fields)
+        envelope["history_recorded"] = False
+        return 200, envelope
+
+    if not admin_token:
+        payload = {"ok": False, "provider_id": provider_id, **base_fields, "error": "admin_token_not_configured"}
+        payload["history_recorded"] = False
+        return 503, payload
+
+    adapter = capability.get("adapter")
+    body, gateway_status = _gateway_call(
+        provider_id,
+        gateway_base_url=gateway_base_url,
+        admin_token=admin_token,
+        refresh=refresh,
+        timeout=timeout,
+        client=client,
+    )
+
+    if gateway_status == 404 and _safe_code(body.get("error")) in (None, "gateway_endpoint_missing"):
+        envelope = _unsupported_envelope(
+            provider_id,
+            preset_id,
+            "gateway_endpoint_missing",
+            experimental=bool(capability.get("experimental")),
+        )
+        envelope.update(base_fields)
+        envelope["history_recorded"] = False
+        return 200, envelope
+
+    if gateway_status is not None:
+        error_code = _safe_code(body.get("error")) or "gateway_http_error"
+        recorded = False
+        if error_code not in NON_RECORDABLE_ERRORS:
+            recorded = _record(admin_db, provider_id, preset_id, adapter, _error_snapshot(error_code))
+        payload: dict[str, Any] = {
+            "ok": False,
+            "provider_id": provider_id,
+            **base_fields,
+            "error": error_code,
+        }
+        upstream = _safe_int(body.get("status"))
+        if upstream is not None:
+            payload["status"] = upstream
+        gateway_extra = _safe_int(body.get("gateway_status"))
+        if gateway_extra is not None:
+            payload["gateway_status"] = gateway_extra
+        payload["history_recorded"] = recorded
+        return gateway_status, payload
+
+    status = body.get("status")
+    if status == "unsupported":
+        envelope = _sanitize_envelope(body, provider_id, preset_id)
+        envelope.update(base_fields)
+        envelope["history_recorded"] = False
+        return 200, envelope
+
+    if status == "error":
+        error_code = _error_code_from_envelope(body)
+        fetched_at = body.get("fetched_at") if isinstance(body.get("fetched_at"), str) else None
+        recorded = _record(
+            admin_db, provider_id, preset_id, body.get("adapter") or adapter,
+            _error_snapshot(error_code, fetched_at),
+        )
+        payload = {
+            "ok": False,
+            "provider_id": provider_id,
+            **base_fields,
+            "error": error_code,
+            "history_recorded": recorded,
+        }
+        upstream = _safe_int(body.get("upstream_status"))
+        if upstream is not None:
+            payload["status"] = upstream
+        return 502, payload
+
+    if status != "ok":
+        payload = {
+            "ok": False,
+            "provider_id": provider_id,
+            **base_fields,
+            "error": "gateway_invalid_json",
+            "history_recorded": False,
+        }
+        return 502, payload
+
+    envelope = _sanitize_envelope(body, provider_id, preset_id)
+    recorded = _record(
+        admin_db, provider_id, preset_id, envelope.get("adapter") or adapter, body
+    )
+    envelope.update(base_fields)
+    envelope["history_recorded"] = recorded
+    return 200, envelope
+
+
+def query_provider_balance(
+    provider_id: str,
+    *,
+    refresh: bool = False,
+    registry_db: Any = None,
+    admin_db: Any = None,
+    gateway_base_url: str = "",
+    admin_token: str = "",
+    timeout: float | None = None,
+    client: httpx.Client | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """单接入方余额 / 额度查询；返回 (HTTP 状态码, 响应体)。"""
+    if not isinstance(provider_id, str) or not PROVIDER_ID_RE.fullmatch(provider_id):
+        return 422, {"ok": False, "error": "invalid_provider_id"}
+    provider, error = _load_provider(registry_db, provider_id)
+    if error is not None:
+        return error[0], {"ok": False, "error": error[1]}
+    assert provider is not None
+    if not admin_token:
+        return 503, {
+            "ok": False,
+            "provider_id": provider["id"],
+            "provider_name": provider["name"],
+            "enabled": provider["enabled"],
+            "error": "admin_token_not_configured",
+            "history_recorded": False,
+        }
+    presets = _load_presets(gateway_base_url, admin_token)
+    capability = _capability(provider["type"], _preset_map(presets), presets is not None)
+    return _run_query(
+        provider,
+        capability,
+        refresh=bool(refresh),
+        admin_db=admin_db,
+        gateway_base_url=gateway_base_url,
+        admin_token=admin_token,
+        timeout=timeout,
+        client=client,
+    )
+
+
+def _validate_batch_ids(provider_ids: Any) -> list[str] | None:
+    if provider_ids is None:
+        return None
+    if not isinstance(provider_ids, list) or not provider_ids:
+        raise ValueError("invalid_provider_ids")
+    if len(provider_ids) > BATCH_MAX_ITEMS:
+        raise ValueError("invalid_provider_ids")
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for item in provider_ids:
+        if not isinstance(item, str) or not PROVIDER_ID_RE.fullmatch(item):
+            raise ValueError("invalid_provider_ids")
+        if item not in seen:
+            seen.add(item)
+            ordered.append(item)
+    return ordered
+
+
+def _to_batch_item(provider: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+    status = payload.get("status")
+    if status in ("ok", "unsupported"):
+        item = dict(payload)
+        item.setdefault("provider_id", provider["id"])
+        item["provider_name"] = provider["name"]
+        item["enabled"] = provider["enabled"]
+        return item
+    item = {
+        "provider_id": provider["id"],
+        "provider_name": provider["name"],
+        "enabled": provider["enabled"],
+        "ok": False,
+        "status": "error",
+        "error": _safe_code(payload.get("error")) or "gateway_http_error",
+    }
+    upstream = _safe_int(payload.get("status"))
+    if upstream is not None:
+        item["upstream_status"] = upstream
+    gateway_extra = _safe_int(payload.get("gateway_status"))
+    if gateway_extra is not None:
+        item["gateway_status"] = gateway_extra
+    item["history_recorded"] = bool(payload.get("history_recorded", False))
+    return item
+
+
+def _batch_worker(
+    provider: dict[str, Any],
+    capability: dict[str, Any],
+    *,
+    refresh: bool,
+    admin_db: Any,
+    gateway_base_url: str,
+    admin_token: str,
+    timeout: float | None,
+    client: httpx.Client | None,
+) -> tuple[int, dict[str, Any]]:
+    return _run_query(
+        provider,
+        capability,
+        refresh=refresh,
+        admin_db=admin_db,
+        gateway_base_url=gateway_base_url,
+        admin_token=admin_token,
+        timeout=timeout,
+        client=client,
+    )
+
+
+def query_balances(
+    provider_ids: Any = None,
+    refresh: bool = False,
+    *,
+    registry_db: Any = None,
+    admin_db: Any = None,
+    gateway_base_url: str = "",
+    admin_token: str = "",
+    timeout: float | None = None,
+    client: httpx.Client | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """批量查询余额；不支持的接入方直接生成项，支持的最多 4 个并发调用网关。"""
+    try:
+        selected = _validate_batch_ids(provider_ids)
+    except ValueError:
+        return 422, {"ok": False, "error": "invalid_provider_ids"}
+
+    if not admin_token:
+        return 503, {"ok": False, "error": "admin_token_not_configured"}
+
+    providers, error = _load_providers(registry_db)
+    if error is not None:
+        return error[0], {"ok": False, "error": error[1]}
+    assert providers is not None
+    if selected is None and len(providers) > BATCH_MAX_ITEMS:
+        return 422, {"ok": False, "error": "invalid_provider_ids"}
+    by_id = {provider["id"]: provider for provider in providers}
+    ordered_ids = selected if selected is not None else sorted(by_id)
+
+    presets = _load_presets(gateway_base_url, admin_token)
+    presets_map = _preset_map(presets)
+    presets_available = presets is not None
+    results: list[dict[str, Any] | None] = [None] * len(ordered_ids)
+    work: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+
+    for index, provider_id in enumerate(ordered_ids):
+        provider = by_id.get(provider_id)
+        if provider is None:
+            results[index] = {
+                "provider_id": provider_id,
+                "ok": False,
+                "status": "error",
+                "error": "provider_not_found",
+            }
+            continue
+        capability = _capability(provider["type"], presets_map, presets_available)
+        if not capability["supported"]:
+            envelope = _unsupported_envelope(provider_id, provider["type"], capability["reason"])
+            envelope.update({"provider_name": provider["name"], "enabled": provider["enabled"]})
+            envelope["history_recorded"] = False
+            results[index] = envelope
+            continue
+        work.append((index, provider, capability))
+
+    if work:
+        item_timeout = BATCH_ITEM_TIMEOUT if timeout is None else timeout
+        max_workers = max(1, min(BATCH_CONCURRENCY, len(work)))
+        started_at: dict[int, float] = {}
+        started_lock = threading.Lock()
+
+        def run_item(index: int, provider: dict[str, Any], capability: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+            with started_lock:
+                started_at[index] = time.monotonic()
+            return _batch_worker(
+                provider,
+                capability,
+                refresh=bool(refresh),
+                admin_db=admin_db,
+                gateway_base_url=gateway_base_url,
+                admin_token=admin_token,
+                timeout=item_timeout,
+                client=client,
+            )
+
+        def timeout_result(provider: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "provider_id": provider["id"],
+                "provider_name": provider["name"],
+                "enabled": provider["enabled"],
+                "ok": False,
+                "status": "error",
+                "error": "gateway_unreachable",
+                "history_recorded": False,
+            }
+
+        pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=max_workers, thread_name_prefix="provider-balance"
+        )
+        futures = {
+            pool.submit(run_item, index, provider, capability): index
+            for index, provider, capability in work
+        }
+        pending = set(futures)
+        try:
+            while pending:
+                done, _ = concurrent.futures.wait(
+                    pending, timeout=0.02, return_when=concurrent.futures.FIRST_COMPLETED
+                )
+                for future in done:
+                    pending.discard(future)
+                    index = futures[future]
+                    provider = by_id[ordered_ids[index]]
+                    try:
+                        _status, payload = future.result()
+                        results[index] = _to_batch_item(provider, payload)
+                    except Exception as exc:
+                        _log_warning("batch_item_failed", exc)
+                        results[index] = timeout_result(provider)
+                if not pending:
+                    break
+                now = time.monotonic()
+                for future in list(pending):
+                    index = futures[future]
+                    with started_lock:
+                        started = started_at.get(index)
+                    if started is not None and now - started >= item_timeout:
+                        pending.discard(future)
+                        provider = by_id[ordered_ids[index]]
+                        _log_warning("batch_item_timeout")
+                        results[index] = timeout_result(provider)
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    final_results = [item if isinstance(item, dict) else {
+        "provider_id": ordered_ids[index],
+        "ok": False,
+        "status": "error",
+        "error": "gateway_unreachable",
+    } for index, item in enumerate(results)]
+
+    summary = {"total": len(final_results), "ok": 0, "unsupported": 0, "error": 0}
+    for item in final_results:
+        status = item.get("status")
+        if status == "ok":
+            summary["ok"] += 1
+        elif status == "unsupported":
+            summary["unsupported"] += 1
+        else:
+            summary["error"] += 1
+    return 200, {
+        "ok": True,
+        "queried_at": _now_iso(),
+        "summary": summary,
+        "results": final_results,
+    }
+
+
+def history(
+    provider_id: str,
+    range: str | None = None,
+    limit: int | None = None,
+    *,
+    range_key: str | None = None,
+    registry_db: Any = None,
+    admin_db: Any = None,
+) -> tuple[int, dict[str, Any]]:
+    """历史快照与趋势；参数非法 422，缺表 503，接入方不存在 404。"""
+    if not isinstance(provider_id, str) or not PROVIDER_ID_RE.fullmatch(provider_id):
+        return 422, {"ok": False, "error": "invalid_provider_id"}
+    if range is None:
+        range = range_key
+    selected_range = balance_history.DEFAULT_RANGE if range is None else range
+    if not isinstance(selected_range, str) or selected_range not in balance_history.RANGE_DAYS:
+        return 422, {"ok": False, "error": "invalid_history_query"}
+    selected_limit = balance_history.DEFAULT_LIMIT if limit is None else limit
+    if (
+        isinstance(selected_limit, bool)
+        or not isinstance(selected_limit, int)
+        or not (balance_history.MIN_LIMIT <= selected_limit <= balance_history.MAX_LIMIT)
+    ):
+        return 422, {"ok": False, "error": "invalid_history_query"}
+
+    _provider, error = _load_provider(registry_db, provider_id)
+    if error is not None:
+        return error[0], {"ok": False, "error": error[1]}
+
+    try:
+        result = balance_history.query_history(admin_db, provider_id, selected_range, selected_limit)
+    except balance_history.BalanceHistoryValidationError:
+        return 422, {"ok": False, "error": "invalid_history_query"}
+    except balance_history.BalanceHistoryNotReady:
+        return 503, {"ok": False, "error": "balance_history_not_ready"}
+    except sqlite3.Error:
+        return 503, {"ok": False, "error": "balance_history_not_ready"}
+
+    return 200, {
+        "sampled_at": _now_iso(),
+        "provider_id": provider_id,
+        "range": selected_range,
+        "from": result.get("from"),
+        "to": result.get("to"),
+        "retention": {
+            "days": balance_history.RETENTION_DAYS,
+            "max_per_provider": balance_history.MAX_PER_PROVIDER,
+        },
+        "snapshots": result.get("snapshots", []),
+        "trend": result.get("trend", {"balance_series": [], "quota_series": []}),
+        "truncated": bool(result.get("truncated", False)),
+    }
+
+
+def _parse_latest_ids(raw: Any) -> list[str] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        tokens = [part.strip() for part in raw.split(",")]
+    elif isinstance(raw, (list, tuple)):
+        tokens = list(raw)
+    else:
+        raise ValueError("invalid_provider_ids")
+    if not tokens or len(tokens) > BATCH_MAX_ITEMS:
+        raise ValueError("invalid_provider_ids")
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for token in tokens:
+        if not isinstance(token, str) or not PROVIDER_ID_RE.fullmatch(token):
+            raise ValueError("invalid_provider_ids")
+        if token not in seen:
+            seen.add(token)
+            ordered.append(token)
+    return ordered
+
+
+def _parse_payload_json(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _load_latest_snapshots(
+    admin_db: Any,
+    provider_ids: list[str],
+) -> dict[str, tuple[dict[str, Any] | None, str | None]]:
+    result: dict[str, tuple[dict[str, Any] | None, str | None]] = {
+        provider_id: (None, None) for provider_id in provider_ids
+    }
+    if not provider_ids:
+        return result
+    conn, owned = _open_admin_read(admin_db)
+    if conn is None:
+        return result
+    try:
+        for provider_id in provider_ids:
+            try:
+                row = conn.execute(
+                    "SELECT status, fetched_at, error_code, payload_json FROM provider_balance_snapshots"
+                    " WHERE provider_id = ? ORDER BY fetched_at DESC, id DESC LIMIT 1",
+                    (provider_id,),
+                ).fetchone()
+                if row is not None:
+                    status = row[0]
+                    fetched_at = row[1] if isinstance(row[1], str) else None
+                    error_code = _safe_code(row[2])
+                    payload_json = row[3]
+                else:
+                    status, fetched_at, error_code, payload_json = None, None, None, None
+                success_row = conn.execute(
+                    "SELECT MAX(fetched_at) FROM provider_balance_snapshots"
+                    " WHERE provider_id = ? AND status = 'ok'",
+                    (provider_id,),
+                ).fetchone()
+                last_success = success_row[0] if success_row and isinstance(success_row[0], str) else None
+            except sqlite3.Error:
+                # 旧管理库可能没有快照表：空摘要降级，不抛 500
+                break
+            latest: dict[str, Any] | None = None
+            if row is not None and status in ("ok", "error") and fetched_at is not None:
+                balance = {"items": []}
+                quota = {"pools": []}
+                if status == "ok":
+                    payload = _parse_payload_json(payload_json)
+                    if payload is not None:
+                        balance = _project_balance(payload.get("balance"))
+                        quota = _project_quota(payload.get("quota"))
+                latest = {
+                    "status": status,
+                    "fetched_at": fetched_at,
+                    "error_code": error_code,
+                    "balance": balance,
+                    "quota": quota,
+                }
+            result[provider_id] = (latest, last_success)
+    finally:
+        if owned:
+            conn.close()
+    return result
+
+
+def latest_balances(
+    provider_ids: Any = None,
+    *,
+    registry_db: Any = None,
+    admin_db: Any = None,
+    gateway_base_url: str = "",
+    admin_token: str = "",
+) -> tuple[int, dict[str, Any]]:
+    """最新快照摘要：只读登记库、模板目录与管理库，不写快照、不查询上游。"""
+    try:
+        selected_ids = _parse_latest_ids(provider_ids)
+    except ValueError:
+        return 422, {"ok": False, "error": "invalid_provider_ids"}
+
+    providers, error = _load_providers(registry_db)
+    if error is not None:
+        return error[0], {"ok": False, "error": error[1]}
+    assert providers is not None
+    if selected_ids is not None:
+        by_id = {provider["id"]: provider for provider in providers}
+        providers = [by_id[provider_id] for provider_id in selected_ids if provider_id in by_id]
+    else:
+        providers.sort(key=lambda item: item["id"])
+
+    presets = _load_presets(gateway_base_url, admin_token)
+    presets_map = _preset_map(presets)
+    presets_available = presets is not None
+    snapshots = _load_latest_snapshots(admin_db, [provider["id"] for provider in providers])
+
+    rows: list[dict[str, Any]] = []
+    for provider in providers:
+        support, unsupported_reason = _support_info(
+            provider["type"], presets_map, presets_available
+        )
+        latest, last_success_at = snapshots.get(provider["id"], (None, None))
+        rows.append({
+            "provider_id": provider["id"],
+            "provider_name": provider["name"],
+            "preset_id": provider["type"],
+            "enabled": provider["enabled"],
+            "support": support,
+            "unsupported_reason": unsupported_reason,
+            "latest": latest,
+            "last_success_at": last_success_at,
+        })
+    return 200, {"sampled_at": _now_iso(), "providers": rows}

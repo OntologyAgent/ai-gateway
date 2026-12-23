@@ -6,6 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TableState } from "@/components/app/TableState";
+import { ProviderBalanceSummaryPanel } from "@/components/app/ProviderBalanceSummaryPanel";
 import {
   fetchUsageAggregate,
   fetchUsageSpend,
@@ -347,7 +348,7 @@ export function UsageSummary() {
       <div className="glass mt-4 overflow-hidden rounded-card">
         <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
           <span className="text-[length:var(--text-section-title)] font-medium">预算执行情况</span>
-          <span className="text-[length:var(--text-table)] text-faint">设置了上限的配额策略，按已用比例从高到低；软限只提醒不拦截</span>
+          <span className="text-[length:var(--text-table)] text-faint">网关本地配额与估算花费（不是上游账户余额），按已用比例从高到低；软限只提醒不拦截</span>
         </div>
         {budgetRows.length === 0 ? (
           <div className="px-4.5 py-4 text-[length:var(--text-table)] text-faint">还没有设置任何配额上限。</div>
@@ -370,9 +371,11 @@ export function UsageSummary() {
           </div>
         )}
         <div className="border-t border-border/60 px-4.5 py-2 text-[length:var(--text-table)] text-faint">
-          余量 = 上限 - 当前周期已用；余量为负显示超支。配额计数为网关进程内近似值，金额按最新价格估算，用量以事件明细为准。
+          余量 = 上限 - 当前周期已用；余量为负显示超支。以上均为网关本地配额与估算花费，不是上游账户余额；配额计数为网关进程内近似值，金额按最新价格估算，用量以事件明细为准。上游账户余额与套餐额度见下方或接入方详情。
         </div>
       </div>
+
+      <ProviderBalanceSummaryPanel variant="compact" title="上游余额与套餐额度" className="mt-4" />
 
       <div className="glass mt-4 overflow-hidden rounded-card">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4.5 py-3">

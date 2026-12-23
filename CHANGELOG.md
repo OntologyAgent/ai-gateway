@@ -2,6 +2,44 @@
 
 本文件记录 AiGateway 对外发布的版本变化。数据面在 `gateway/`（Rust），管理面在 `aigateway-admin/`（Python + React）。
 
+## [1.6.2] - 2026-12-23
+
+V1.6.2「上游余额与额度查询」（M2.6）：为 12 个内置接入方模板提供统一的真实上游账户余额与订阅套餐额度查询，含批量查询、历史趋势、成本管理员可见与现有页面口径调整。管理库结构 v12 → v13，权限动作 33 → 34，无新增运行时依赖。
+
+### 模板余额能力声明
+
+- `gateway/provider-presets.json` 每个内置模板新增 `balance` 声明：支持项声明适配器、解析器版本、固定 HTTPS 地址、鉴权方式、固定请求头白名单、超时、响应上限、实验性标记与可选币种提示；不支持项声明稳定原因。`presets.rs` 校验仅允许 https、拒绝回环 / 私网 / IP 字面量 / 内嵌凭据 / 占位符、头白名单、超时 1–15 秒与响应上限 1–256 KiB；`GET /admin/presets` 只读暴露。
+- 12 个内置模板覆盖：DeepSeek、OpenRouter（非实验性）；Moonshot、SiliconFlow、智谱余额、智谱 Coding Plan、MiniMax Coding Plan（实验性）；OpenAI `requires_admin_key`、Anthropic `inference_key_not_accepted`、DashScope / 火山引擎 `requires_cloud_credentials`、custom `custom_required`（不支持）。长尾供应商可编辑脚本不做，留后续单独立项。
+
+### 数据面：网关余额查询接口与 7 个适配器
+
+- 新增 `POST /admin/providers/{id}/balance`（管理令牌守卫同族）：可选 `{"refresh": false}` 请求体，忽略未知字段；只按模板固定 URL 与接入方自有凭证出站，凭证只在网关进程内解密与使用；独立 `NoRedirect` 客户端不跟随 3xx，总超时默认 5 秒（1–15 秒可配），流式读取响应到默认 64 KiB（1–256 KiB 可配）即中止；响应带 `Cache-Control: no-store`。
+- 统一信封区分货币余额项（按币种分别列出、不换算，金额用十进制字符串）与订阅额度池（百分比窗口、已用 / 剩余与重置时间）；`unsupported` 是正常语义并附原因。稳定错误码：`credential_unavailable`（409）、`balance_unreachable` / `balance_http_error` / `balance_response_too_large` / `balance_invalid_json` / `balance_parse_failed`（502）、`balance_timeout`（504）；错误体与日志不含上游主机、URL、原始正文或密钥。
+- 7 个编译期适配器：`deepseek_balance`、`openrouter_credits`、`moonshot_balance`、`siliconflow_balance`、`zhipu_balance`、`zhipu_coding_quota`、`minimax_coding_quota`；实验性适配器带标记，套餐接口确认无有效套餐返回 `unsupported` + `no_active_plan`。
+- 进程内 TTL 缓存 30 秒（最多 256 条，只缓存成功结果，缓存键含接入方 / 模板 / 适配器 / 解析器版本 / URL / 凭证指纹），`refresh=true` 绕过缓存，失败不写缓存、不覆盖上次成功；同接入方并发串行化，全局出站并发上限 8。
+- 失败开放：余额查询不写用量事件、不碰熔断器、不改选路 / 配额 / 接入方启停，不自动停用零余额接入方。
+
+### 管理面：接口、权限与历史趋势
+
+- 新增四条管理面路由（均需登录并归类新只读动作 `provider_balance.read`，响应带 `Cache-Control: no-store`）：`POST /api/providers/{provider_id}/balance`（单查）、`POST /api/providers/balances/query`（批量：最多 100 项、并发 4、去重保序、逐项结果与部分失败整体 200、不支持的接入方不调用网关；省略 `provider_ids` 时接入方超过 100 个或显式传 `null` 返回 422）、`GET /api/providers/{provider_id}/balance/history`（7 / 30 / 90 天快照与按币种余额 / 按额度池使用率趋势）、`GET /api/providers/balances/latest`（只读最新快照摘要，不调用网关、不请求上游、不写快照）。
+- 权限矩阵 33 → 34 动作：新增只读 `provider_balance.read`，授予平台超管、运维、成本管理员、内部只读；其余角色禁止，机器账号按令牌授权。成本管理员仍无 `probe.run` 与写权限。四条路由归类、权限页、单测与 `check-permissions.mjs` 同步。
+- 管理库结构 v12 → v13：自动幂等迁移新增 `provider_balance_snapshots` 表与索引；真实上游查询成功 / 上游与凭证类失败各写一条快照（`status=ok` / `error`，`payload_json` 只存白名单字段或 `{}`），网关链路 / 鉴权 / 登记配置类错误、`unsupported`、缓存命中与参数错误不写；保留 90 天、每接入方最多 2000 条，写入后清理；写库失败只记日志，不影响响应。
+- 兼容降级：旧网关无余额路由（404 且无结构化错误码）→ 200 `unsupported` / `gateway_endpoint_missing`，结构化 404 原样透传，网关 401 映射为 503 `gateway_auth_failed`（不向浏览器透传 401）；旧管理库 v12 历史 503 `balance_history_not_ready`、单查仍可用、最新摘要返回空摘要仍 200；旧登记库缺模板键 / 凭证指纹列按未知模板 / 占位指纹兼容。
+
+### 管理后台界面与现有页面面板
+
+- 接入方详情新增「查询余额」按钮与结果对话框（余额卡、额度池进度条与重置时间、实验性提示、缓存标记、刷新、失败重试、不支持原因按非错误态展示）以及「上游余额与额度」面板和 7 / 30 / 90 天历史趋势组件。
+- 接入方列表新增「查询全部余额」批量对话框（逐项状态、汇总计数、部分失败提示），卡片凭证状态行下新增余额 / 套餐额度摘要行。
+- 概览新增「上游余额与额度」面板（已查询 / 余额不足 / 额度已用 ≥ 80% / 失败计数、需关注项最多 5 条、空态与跳转）；订阅管理新增「上游套餐额度」列（多绑定最多列 3 个，未查询 / 不支持 / 失败有明确文案）；用量与花费「预算执行情况」明确标注为网关本地配额与估算花费并新增上游余额只读区块；积分包「余额快照」改为「平台积分余额快照」并注明本地积分账本口径；模型治理「配额与限流」补充本地口径说明与上游余额入口。
+- 所有新增入口与摘要按 `provider_balance.read` 门控，无权限不渲染也不请求最新摘要接口。现有页面只读最新快照，打开页面不自动查询上游；1280 宽度无横向溢出，页面 DOM 不出现密钥、上游地址或原始响应。
+
+### 测试与文档
+
+- 网关：模板校验、7 个适配器解析、出站 / 缓存 / 并发单测与 `tests/admin_provider_balance.rs` 集成测试（守卫、错误码、零泄露、`Cache-Control: no-store`、失败开放）。
+- 管理面：新增 `test_provider_balance.py` 与 `test_balance_history.py`；迁移 / schema / 权限测试与 `check-permissions.mjs` 同步到 v13 与 34 动作；新增浏览器回归 `scripts/check-provider-balance.mjs` 并加入 `run-checks.sh` 默认清单。
+- 文档：新增 `design/ai-gateway-管理面上游余额与额度查询设计.md`；更新 `gateway/README.md`、`aigateway-admin/README.md`、`design/ai-gateway-服务商与接入设计.md` §2.7 与管理面功能清单 M2.6 状态；`gateway/Cargo.toml`、`gateway/Cargo.lock`、`aigateway-admin/package.json`、`compose.prod.yaml` 版本升至 1.6.2。
+- 无新增 Rust / Python / Node 运行时依赖。
+
 ## [1.6.1] - 2026-12-23
 
 V1.6.1「OpenAI Chat 上游适配」：在 V1.6.0（账号入驻与企业 SSO）基础上，补充 OpenAI Chat 上游转换与登录页密码显隐。

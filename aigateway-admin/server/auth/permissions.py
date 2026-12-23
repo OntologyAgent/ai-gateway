@@ -34,7 +34,7 @@ INTERNAL_ROLES: tuple[str, ...] = (
     "platform_admin", "ops", "cost_admin", "internal_readonly",
 )
 
-# (动作编号, 类别, 动作说明)；前 33 个是动作，之后是说明条目（不入矩阵）
+# (动作编号, 类别, 动作说明)；前 34 个是动作，之后是说明条目（不入矩阵）
 ACTION_ROWS: list[tuple[str, str, str]] = [
     ("system.read", "只读", "看健康、版本、配置项、库结构、快照 / 待重载、路由表、熔断、接入方模板、迁移状态、事件通道健康、容量与性能"),
     ("identity.read", "只读", "看组织、用户、团队、项目、Agent、归属字典、成本中心、组织联系人"),
@@ -69,6 +69,7 @@ ACTION_ROWS: list[tuple[str, str, str]] = [
     ("org.invite", "写", "创建、重发与撤销组织邀请"),
     ("team.invite", "写", "创建、重发与撤销团队邀请（同时要求团队管理员范围）"),
     ("sso.write", "写", "V1.6 外部身份（SSO）配置预留"),
+    ("provider_balance.read", "只读", "查询上游接入方余额、套餐额度与历史趋势"),
 ]
 ACTIONS: tuple[str, ...] = tuple(row[0] for row in ACTION_ROWS)
 ACTION_META: dict[str, dict[str, str]] = {
@@ -109,6 +110,7 @@ MATRIX_ZH: dict[str, dict[str, str]] = {
     "org.invite": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "internal_member": "禁止", "org_admin": "仅绑定范围", "org_member": "禁止", "machine": "永不授予"},
     "team.invite": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "internal_member": "仅绑定范围", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "永不授予"},
     "sso.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "internal_member": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "永不授予"},
+    "provider_balance.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "internal_member": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "按令牌授权"},
 }
 
 # 中文规则与内部判定含义
@@ -439,6 +441,10 @@ _ACTION_ROUTES = (
     ("POST", r"^/api/endpoints/[^/]+/probe$", "probe.run"),
     ("POST", r"^/api/provider-models$", "probe.run"),
     ("POST", r"^/api/providers/[^/]+/model-sync$", "probe.run"),
+    ("POST", r"^/api/providers/[^/]+/balance$", "provider_balance.read"),
+    ("POST", r"^/api/providers/balances/query$", "provider_balance.read"),
+    ("GET", r"^/api/providers/[^/]+/balance/history$", "provider_balance.read"),
+    ("GET", r"^/api/providers/balances/latest$", "provider_balance.read"),
     ("GET", r"^/api/providers$", "config.read"),
     ("GET", r"^/api/prices$", "config.read"),
     ("GET", r"^/api/pricing/aliases$", "config.read"),

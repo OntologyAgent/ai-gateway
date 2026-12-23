@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, Loader2, RefreshCw, Wifi } from "lucide-react";
+import { ArrowLeft, Loader2, RefreshCw, Wallet, Wifi } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { TableState } from "@/components/app/TableState";
@@ -9,6 +9,8 @@ import { ProviderEditSheet } from "@/components/app/ProviderEditSheet";
 import { ProviderSecretSheet } from "@/components/app/ProviderSecretSheet";
 import { ProviderProbeDialog } from "@/components/app/ProviderProbeDialog";
 import { ProviderModelSyncDialog } from "@/components/app/ProviderModelSyncDialog";
+import { ProviderBalanceDialog } from "@/components/app/ProviderBalanceDialog";
+import { ProviderBalancePanel } from "@/components/app/ProviderBalanceSummaryPanel";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { StatusBadge } from "@/components/app/StatusBadge";
 import { EndpointFormSheet } from "@/components/app/EndpointFormSheet";
@@ -20,6 +22,7 @@ import { fetchProviders, type Provider } from "@/lib/changes";
 import { fetchGatewayConfig } from "@/lib/gateway";
 import { fetchPresets, presetName, type PresetsState } from "@/lib/presets";
 import { CREDENTIAL_TEXT, credentialDetail, credentialStateOf, skippedEndpointIds, type CredentialState } from "@/lib/providers";
+import { canReadProviderBalance } from "@/lib/providerBalance";
 import { useGatewayStatus } from "@/hooks/use-gateway-status";
 import { cn } from "@/lib/utils";
 
@@ -60,11 +63,14 @@ export function ProviderDetail() {
   const [secretOpen, setSecretOpen] = useState(false);
   const [probeOpen, setProbeOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
+  const [balanceOpen, setBalanceOpen] = useState(false);
+  const [balanceRefreshKey, setBalanceRefreshKey] = useState(0);
   const [pending, setPending] = useState<Pending | null>(null);
   const [probes, setProbes] = useState<Record<string, ProbeState>>({});
   const can = useCan();
   const canReadPricing = can("config.read");
   const canProbe = can("probe.run");
+  const canReadBalance = canReadProviderBalance(can);
   const [pricingDrafts, setPricingDrafts] = useState<PricingDraft[]>([]);
   const [draftSheetOpen, setDraftSheetOpen] = useState(false);
   const [draftSheetDrafts, setDraftSheetDrafts] = useState<PricingDraft[]>([]);
@@ -218,6 +224,16 @@ export function ProviderDetail() {
             </div>
           </div>
           <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+            {canReadBalance ? (
+              <Button
+                variant="outline"
+                className="h-8"
+                data-testid="provider-balance-query"
+                onClick={() => setBalanceOpen(true)}
+              >
+                <Wallet className="mr-1 size-3.5" /> 查询余额
+              </Button>
+            ) : null}
             {canReadPricing && pricingDrafts.length > 0 ? (
               <Button
                 variant="outline"
@@ -348,6 +364,15 @@ export function ProviderDetail() {
         )}
       </div>
 
+      {canReadBalance ? (
+        <ProviderBalancePanel
+          providerId={provider.id}
+          providerName={provider.name}
+          refreshKey={balanceRefreshKey}
+          onQuery={() => setBalanceOpen(true)}
+        />
+      ) : null}
+
       <ProviderEditSheet
         open={editOpen}
         onOpenChange={setEditOpen}
@@ -411,6 +436,16 @@ export function ProviderDetail() {
           setPending({ title, ops });
         }}
       />
+
+      {canReadBalance ? (
+        <ProviderBalanceDialog
+          open={balanceOpen}
+          onOpenChange={setBalanceOpen}
+          providerId={provider.id}
+          providerName={provider.name}
+          onQueried={() => setBalanceRefreshKey((value) => value + 1)}
+        />
+      ) : null}
 
       <PlanApplyDialog
         open={pending !== null}

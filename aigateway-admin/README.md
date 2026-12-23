@@ -44,7 +44,7 @@ aigateway-admin/
 │   ├── dev-api.sh       管理面前台启动（npm run api 走的就是它），口令只从环境变量读
 │   ├── test-backend.sh  后端 unittest（tests/backend，不依赖常驻服务）
 │   ├── coverage-backend.sh 后端 unittest + 行覆盖率门（COVERAGE_MIN 可调）
-│   ├── run-checks.sh    逐支跑回归并汇总（45 支，含 check-sso / check-ui / check-unsaved-close；其中 check-ui / check-unsaved-close 需 5177 前端开发服务）；测试账号由 login-helper.mjs 自动初始化
+│   ├── run-checks.sh    逐支跑回归并汇总（46 支，含 check-sso / check-ui / check-unsaved-close / check-provider-balance；其中 check-ui / check-unsaved-close 需 5177 前端开发服务）；测试账号由 login-helper.mjs 自动初始化
 │   ├── check-onboarding.mjs 账号入驻自包含回归：临时 uvicorn / Vite 预览 / 本机 SMTP / 临时数据库，不依赖常驻服务与外网
 │   ├── check-*.mjs      回归脚本（Playwright）
 │   └── seed-*.py、probe-upstream.py、m051-seed.py   造数与本机假上游
@@ -170,11 +170,11 @@ docker run --rm -p 127.0.0.1:8788:8788 \
 认证与会话：`POST /api/auth/login`（只接受 `{username,password}`；共享口令登录已移除）、`POST /api/auth/logout`、`GET /api/auth/session`、`POST /api/auth/reauth`（敏感操作二次验证：核对当前密码换一次性凭证，绑定账号 + 会话 + 变更计划，300 秒失效，独立限流；需登录，属于 self）；登录与会话响应带 `account.role` 与 `permissions`（`role / role_label / actions / scope / audit_filter`）；
 邀请：`POST /api/auth/invite/info`、`POST /api/auth/invite/accept`（邀请链接用 `#token=` 片段，令牌可经 POST 提交，不进访问日志）；
 账号管理：`GET/POST /api/auth/accounts`、`POST /api/auth/accounts/{id}/disable|enable|invite|reset-password|role`（重置必须提交管理员自己的当前密码再认证，重置后强制下次改密并撤销目标全部会话；内部账号创建时可带 `role`，不传默认 `internal_readonly`；`/role` 只接受 V1.0 四个可分配内部角色，改角色撤销目标全部会话并记 `role_changed` 审计；停用或降级最后启用的平台超管返回 409 `last_platform_admin`）；
-权限对照：`GET /api/auth/permissions`（只读 8 角色 × 33 动作矩阵，需 `account.read`）；
+权限对照：`GET /api/auth/permissions`（只读 8 角色 × 34 动作矩阵，需 `account.read`）；
 改密与会话：`POST /api/auth/password/change`、`GET /api/auth/sessions`、`DELETE /api/auth/sessions/{session_id}`、`POST /api/auth/sessions/revoke-others`；
 审计：`GET /api/auth/events`（仅完整审计权限角色可读，部分审计角色返回 403 `partial_audit`）；健康：`GET /api/health` 含 `admin_db_ready` / `session_idle_ttl_seconds` / `session_max_ttl_seconds` / `max_sessions_per_account`。
 
-权限守卫：所有 `/api/*` 在中间件按「角色权限矩阵」（8 角色 × 33 动作，唯一真值来源是 `server/auth/permissions.py` 的 `MATRIX_ZH` / `ACTION_ROWS`，单测逐格守住）做默认拒绝校验；未登记动作的 `/api/*` 路由一律 403 `unregistered_route`；`/api/change/plan` 与 `/api/change/apply` 把变更文档里的每个 op 逐条映射动作，混合文档只要有一项越权就整份拒绝，未知 op 返回 403 `unknown_op`；`/api/changes` 按 `audit.read` 的类别过滤（运维只看配置 / 重载，成本管理员只看价格 / 配额）；外部账号默认无全局角色，业务接口默认 403，只保留本人安全操作与基于组织成员关系的绑定范围动作。
+权限守卫：所有 `/api/*` 在中间件按「角色权限矩阵」（8 角色 × 34 动作，唯一真值来源是 `server/auth/permissions.py` 的 `MATRIX_ZH` / `ACTION_ROWS`，单测逐格守住）做默认拒绝校验；未登记动作的 `/api/*` 路由一律 403 `unregistered_route`；`/api/change/plan` 与 `/api/change/apply` 把变更文档里的每个 op 逐条映射动作，混合文档只要有一项越权就整份拒绝，未知 op 返回 403 `unknown_op`；`/api/changes` 按 `audit.read` 的类别过滤（运维只看配置 / 重载，成本管理员只看价格 / 配额）；外部账号默认无全局角色，业务接口默认 403，只保留本人安全操作与基于组织成员关系的绑定范围动作。
 
 读：`GET /api/changes`（每条含分类 `category`、来源 `source`（`admin_changes` / `admin_auth_events`）、数据范围 `scope`（null = 未知）、关键字段改前改后 `changes`、结果摘要 `detail`；可选 `category=config|key|quota|price|permission|reload` 过滤，未知分类 422；完整审计角色看到登记库变更 + 管理库账号与权限审计合并行，运维 / 成本管理员仍只看到各自类别）、`GET /api/gateway/status`、`/api/gateway/version`（版本、构建提交号、启动时刻、运行时长）、
 `/api/gateway/schema`（两个库的结构是否齐全、缺什么、现在能不能写）、
@@ -198,6 +198,8 @@ docker run --rm -p 127.0.0.1:8788:8788 \
 `GET /api/pricing/rules/{id}`（规则详情：缺省当前生效版本，没有生效版本回退最新版本；可带 `?version=N`；不存在 404 `price_rule_not_found`；`version<1` 422 `invalid_version`；需 `config.read`）、
 `GET /api/pricing/rules/{id}/versions`（规则版本历史：version 倒序带状态；不存在 404 `price_rule_not_found`；需 `config.read`）、
 `/api/changes`、`/api/system/config`
+
+上游余额与额度（V1.6.2，均需 `provider_balance.read`，响应 `Cache-Control: no-store`）：`POST /api/providers/{provider_id}/balance`（单查，可选 `{"refresh": false}`；真实上游成功 / 失败写快照并返回 `history_recorded`）、`POST /api/providers/balances/query`（批量：省略 `provider_ids` 查全部，最多 100 项、重复去重保序、并发 4，逐项结果与 `summary` 计数，部分失败整体 200）、`GET /api/providers/{provider_id}/balance/history`（`range=7d|30d|90d` 默认 `30d`，`limit` 1–500 默认 200；倒序快照与按币种余额 / 按额度池使用率趋势）、`GET /api/providers/balances/latest`（最新快照摘要，只读管理库与模板目录，不调用网关、不请求上游、不写快照）。详见「上游余额与额度查询（V1.6.2）」。
 
 对话：`POST /api/chat`（SSE：text.delta / a2ui / tool.call / tool.result / error / done；需 `chat.use`）、`GET /api/chat/info`（模型名、是否已配置、按当前角色裁剪后的工具清单；需 `chat.use`）、`GET /api/chat/conversation/{id}`（取回文字历史，内存没有时从对话日志还原并带 `from_log`；需 `chat.use`）、`GET /api/chat/logs`（每轮对话日志：`conversation_id` / `account_id` / `limit` 过滤，返回 `{turns, redacted: true}`；非平台超管只能查本人、越权 403；需 `chat.use`）
 
@@ -256,7 +258,7 @@ export ADMIN_MAIL_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_
 - 账号邮箱：`PUT /api/auth/accounts/{id}/email`（`account.write` + 二次验证动作 `account.email`）。
 - 页面：`/onboarding`（邮件服务 / 邀请模板 / 自助注册与默认开通 / 投递记录，需 `onboarding.write`）；登录页「申请注册」；`/register`、`/register/verify`、`/accept-invite`；组织详情「邀请成员」与「邀请记录」、团队详情「邀请成员」与邀请记录、用户详情账号邮箱与邀请入口。
 
-权限矩阵口径为 **8 角色 × 33 动作**：新增动作 `onboarding.write`、`org.invite`、`team.invite`、`sso.write`；角色为 `platform_admin`、`ops`、`cost_admin`、`internal_readonly`、`internal_member`、`org_admin`、`org_member`、`machine`。`internal_member` 是默认注册角色，只拿到绑定范围读取动作与 `team.invite`，不能看入驻配置、账号、审计、全量配置或使用对话；`org_admin` / `org_member` 的绑定范围由启用的组织成员关系（及团队关系）决定，关系缺失时失败关闭。
+权限矩阵口径为 **8 角色 × 34 动作**：新增动作 `onboarding.write`、`org.invite`、`team.invite`、`sso.write`、`provider_balance.read`；角色为 `platform_admin`、`ops`、`cost_admin`、`internal_readonly`、`internal_member`、`org_admin`、`org_member`、`machine`。`internal_member` 是默认注册角色，只拿到绑定范围读取动作与 `team.invite`，不能看入驻配置、账号、审计、全量配置或使用对话；`org_admin` / `org_member` 的绑定范围由启用的组织成员关系（及团队关系）决定，关系缺失时失败关闭。
 
 ### 故障处理
 
@@ -333,6 +335,82 @@ V1.6 交付：
 | `last_login_method` | 解绑将导致账号没有任何可用登录方式；先设置本地密码或绑定其他外部身份 |
 
 本地检查脚本 `node scripts/check-sso.mjs` 在本地进程内使用假提供商与临时数据库，验证事务、签名校验、首次登录决策、路由、权限与前端纯函数；它不访问真实钉钉 / 飞书 / Entra / OIDC，也不宣称真实第三方登录已通过。
+
+## 上游余额与额度查询（V1.6.2 / M2.6）
+
+### 功能范围与口径
+
+- 为 12 个内置接入方模板提供统一的上游账户余额与订阅套餐额度查询。上游请求由网关使用接入方自有凭证访问模板固定地址完成；管理面负责参数校验、权限、受控代理、历史快照与展示，不读 `credential_ciphertext`、不解密凭据。
+- 货币余额（按币种分别列出，不换算）与订阅套餐额度窗口（百分比，含重置时间）分开建模。结果只作展示，不用于结算、对账、扣费，也不自动停用余额为 0 的接入方。
+- 失败开放：查询失败或超时只影响本次展示，不写用量事件、不触发熔断、不改选路 / 配额 / 接入方启停。
+- **只读最新快照、不自动查上游**：现有页面上的余额 / 额度摘要只读管理库中已落库的最新快照；打开页面不调用单查 / 批量接口，也不请求上游。只有显式点击「查询余额」「查询全部余额」或刷新才经网关出站。
+- 零泄露：接口响应、错误体、页面与日志不出现上游明文密钥、密文、KEK、上游地址或原始错误正文。
+
+### 四个管理面路由
+
+四条路由都先校验登录会话，再由权限中间件按 `provider_balance.read` 鉴权；未登录 401、无权限 403。实现位于 `server/system/provider_balance.py` 与 `server/system/balance_history.py`，路由登记在 `server/system/inventory_routes.py`。响应统一 `Cache-Control: no-store`。
+
+| 方法 / 路径 | 用途 | 关键行为 |
+|---|---|---|
+| `POST /api/providers/{provider_id}/balance` | 单接入方查询 | 接入方编号须匹配 `^[a-z0-9_-]{1,64}$`（非法 422 `invalid_provider_id`）；请求体可选 `{"refresh": false}`（非法 422 `invalid_request`）。只读登记库确认接入方存在（缺登记库 503 `registry_not_configured`、不可读 503 `registry_unreadable`、不存在 404 `provider_not_found`）；未配置网关令牌直接 503 `admin_token_not_configured`，再按网关模板能力判定：模板未声明 / 不支持 / 目录不可用时直接 200 `unsupported`（原因 `no_adapter` / `unknown_preset` / 模板原因 / `presets_unavailable`），不调用网关余额接口。支持时调用网关；网关 404 且无结构化错误码（旧网关无该路由）降级为 200 `unsupported` + `gateway_endpoint_missing`，结构化 404 原样透传；网关 401 映射为 503 `gateway_auth_failed`（不向浏览器透传 401）；其他网关错误按稳定错误码返回。返回统一信封 + `provider_name`、`enabled`、`history_recorded`。 |
+| `POST /api/providers/balances/query` | 批量查询 | 请求体 `{"provider_ids": [...], "refresh": false}`；`provider_ids` 省略表示登记库全部（接入方超过 100 个同样 422 `invalid_provider_ids`），显式 `null` 不视为省略；须为 1–100 个合法编号，空数组 / 非数组 / 超限 / 非法编号 422 `invalid_provider_ids`，重复编号去重保序；未配置网关令牌返回 503 `admin_token_not_configured`。不支持的接入方直接生成项、不调用网关；其余最多 4 个并发，单项超时 20 秒。不存在项以逐项 `status=error` + `provider_not_found` 标出；整体始终 200，返回 `queried_at`、`summary {total, ok, unsupported, error}` 与 `results`。每个真实上游成功 / 失败各写一条快照。 |
+| `GET /api/providers/{provider_id}/balance/history` | 历史快照与趋势 | `range` 仅 `7d` / `30d` / `90d`（默认 `30d`），`limit` 1–500（默认 200），非法值 422 `invalid_history_query`；接入方不存在 404 `provider_not_found`。快照按 `fetched_at` 倒序返回，失败快照只含 `status=error`、`error_code`、`fetched_at`，不含余额与上游信息；趋势只含成功快照，按时间正序生成 `trend.balance_series`（按币种 + 类型）与 `trend.quota_series`（按 `pool_id`）。响应带 `from` / `to`、`retention {days: 90, max_per_provider: 2000}` 与 `truncated`。 |
+| `GET /api/providers/balances/latest` | 最新快照摘要 | 可选 `provider_ids` 逗号分隔（1–100 个，非法 422 `invalid_provider_ids`）；省略返回登记库全部接入方，按 `provider_id` 升序；指定 `provider_ids` 时按给定顺序返回（去重，不存在的编号忽略）。只读管理库与模板目录，不调用网关、不请求上游、不写快照。每项返回 `provider_id` / `provider_name` / `preset_id` / `enabled` / `support`（`supported` / `experimental` / `unsupported` / `unknown`）/ `unsupported_reason` / `latest`（`status` / `fetched_at` / `error_code` / 白名单 `balance` / `quota`）/ `last_success_at`；`latest=null` 表示从未查询。不返回 `payload_json` 原文、密钥或上游地址。 |
+
+- 稳定错误码：`invalid_provider_id` / `invalid_provider_ids` / `invalid_history_query` / `invalid_request`（422）；`provider_not_found`（404）；`credential_unavailable`（409，凭证缺失或密文不可解）；`admin_token_not_configured`（503，管理面未配置网关令牌）；`gateway_unreachable` / `gateway_invalid_json`（502）/ `gateway_http_error`（网关返回其他错误）/ `gateway_auth_failed`（503，网关拒绝管理面令牌）；上游错误 `balance_unreachable` / `balance_http_error`（附 `upstream_status`）/ `balance_response_too_large` / `balance_invalid_json` / `balance_parse_failed`（502）与 `balance_timeout`（504）原样透传稳定码；`balance_history_not_ready`（503，缺快照表或读库失败）。
+- 不支持原因：模板原因 `requires_admin_key`、`requires_cloud_credentials`、`no_public_api`、`inference_key_not_accepted`、`custom_required`；运行时原因 `no_adapter`、`unknown_preset`、`no_active_plan`、`gateway_endpoint_missing`、`presets_unavailable`。
+
+### 权限
+
+- 新增只读动作 `provider_balance.read`（上游余额查询，「查询上游接入方余额、套餐额度与历史趋势」），权限矩阵由 **8 角色 × 33 动作** 变为 **8 角色 × 34 动作**；四条路由统一归类该动作。
+- 允许：`platform_admin`、`ops`、`cost_admin`、`internal_readonly`；`internal_member`、`org_admin`、`org_member` 禁止；`machine` 按令牌授权。
+- 成本管理员只获得这一个只读动作，仍没有 `probe.run` 与任何写权限：不能探测接入点、同步模型清单或修改配置。
+
+### 历史存储（管理库 v13）
+
+- `ADMIN_DB` 结构版本 12 → 13：`server/core/v13_schema.py` 定义快照表结构，`server/auth/store.py` 在 `AuthStore.initialize()` 自动执行 v12 → v13 单事务幂等迁移，新增 `provider_balance_snapshots` 表（`id`、`provider_id`、`preset_id`、`adapter`、`status`、`fetched_at`、`recorded_at`、`cached`、`error_code`、`payload_json`）、唯一索引 `(provider_id, fetched_at)` 与查询索引 `(provider_id, fetched_at DESC)`。表由管理面独占，网关不读；不改登记库结构。
+- 快照规则：只有真实上游查询结果落库。`status=ok` 且 `cached=false` 写成功快照（`payload_json` 只存白名单 `balance` / `quota` 字段）；网关返回的上游 / 凭证类错误写 `status=error` 快照（只存错误码与抓取时间，`payload_json='{}'`）；网关链路 / 鉴权 / 登记配置类错误（`gateway_unreachable`、`gateway_invalid_json`、`gateway_http_error`、`gateway_auth_failed`、`admin_token_not_configured`、`admin_surface_disabled`、`gateway_endpoint_missing`、`provider_not_found`、`registry_*`）不写。`unsupported`、缓存命中、管理面参数错误也不写；同一接入方同一 `fetched_at` 幂等不重复（`INSERT OR IGNORE`）。
+- 保留与清理：每次写入后删除 90 天前快照，并把单接入方记录裁剪到最新 2000 条；清理失败不影响写入与查询。写库失败只记 `provider_balance_snapshot_write_failed` 日志并返回 `history_recorded=false`，不改变本次响应。
+- 迁移前备份 `ADMIN_DB`；回滚代码前停服务并恢复迁移前备份；v13 不提供自动降级脚本。
+
+### 兼容与降级
+
+| 场景 | 行为 |
+|---|---|
+| 旧网关没有余额接口（404 无结构化错误码） | 管理面返回 200 `unsupported` + `gateway_endpoint_missing`，不当作 502 或页面崩溃 |
+| 旧网关模板缺 `balance` 声明 | 按 `no_adapter` 返回 200 `unsupported`，不调用网关 |
+| 旧管理库 v12（无快照表） | 历史接口 503 `balance_history_not_ready`；单查仍可返回结果，`history_recorded=false`；最新摘要返回 `latest=null`、`last_success_at=null`，整体 200 |
+| 旧登记库缺 `type` 列 | 模板键为空按未知模板返回 200 `unsupported` + `unknown_preset` |
+| 旧登记库缺 `credential_fingerprint` 列 | 网关缓存键用占位 `-` 参与，不崩溃 |
+| 网关模板目录不可用 | 单查 / 批量返回 `unsupported` + `presets_unavailable`；最新摘要 `support=unknown`，整体 200 |
+
+### 页面与现有面板调整
+
+新增入口（均按 `can("provider_balance.read")` 门控，无权限不渲染对应按钮 / 面板 / 列）：
+
+- **接入方详情 `ProviderDetail.tsx`**：新增「查询余额」按钮与 `ProviderBalanceDialog.tsx`（成功展示多币种余额卡、额度窗口进度条与重置时间、实验性提示、抓取时间、缓存标记与刷新；不支持展示原因而非错误态；失败展示可读错误与重试；不显示上游地址、密钥或原始响应）。线路面板下方新增「上游余额与额度」面板：最新快照摘要、实验性 / 不支持 / 失败 / 未查询态，并嵌入 `ProviderBalanceHistory.tsx` 的 7 / 30 / 90 天历史趋势。
+- **接入方列表 `Providers.tsx`**：新增「查询全部余额」按钮与 `ProviderBalanceBatchDialog.tsx`（逐项状态、汇总计数、部分失败提示）。每张接入方卡片在凭证状态行下增加「上游余额 / 套餐额度」摘要行：成功显示主币种可用余额（多币种附「等 N 种」）或已用最高的额度池与抓取时间；不支持显示原因；失败显示「查询失败」与上次成功时间；无快照显示「未查询」。
+
+现有面板调整：
+
+| 页面 / 现有面板 | 调整后显示 | 数据来源 | 权限 |
+|---|---|---|---|
+| 概览 `Overview.tsx` | 新增「上游余额与额度」面板（`ProviderBalanceSummaryPanel.tsx`）：已查询 / 余额不足 / 额度已用 ≥ 80% / 失败计数、需关注项（余额 ≤ 0、额度池已用 ≥ 80%、最近查询失败，最多 5 条）、空态与「查看接入方 →」；读取失败只影响本面板 | `GET /api/providers/balances/latest` | `provider_balance.read` 才渲染并请求 |
+| 接入方列表 `Providers.tsx` 卡片 | 摘要行：未查询 / 不支持原因 / 余额或最高已用额度池 + 抓取时间 / 查询失败 + 上次成功 | 同上 | 同上 |
+| 接入方详情 `ProviderDetail.tsx` | 最新快照摘要 + 实验性提示 + 7 / 30 / 90 天历史趋势 + 查询余额入口 | 最新摘要 + 历史接口 | 同上 |
+| 订阅管理 `Subscriptions.tsx` | 新增「上游套餐额度」列：按绑定接入方展示最新额度池（窗口、已用 / 剩余百分比、重置时间）；多绑定最多 3 个，其余折叠；未查询 / 不支持 / 失败有明确文案；链接跳接入方详情；不在本页触发上游查询 | `GET /api/providers/balances/latest` | 无权限整列不渲染不请求 |
+| 用量与花费 `UsageSummary.tsx` | 「预算执行情况」标题旁与底部说明明确「网关本地配额与估算花费，不是上游账户余额」；面板下方新增「上游余额与套餐额度」只读区块（按接入方一行摘要 + 详情链接）；本地配额字段与请求不变 | 现有本地配额接口 + latest | 本地部分所有可见角色；上游区块仅权限角色 |
+| 积分包 `CreditPacks.tsx` | 「余额快照」标题改为「平台积分余额快照」，加说明「本地积分账本口径，不是上游账户余额」；有权限时显示「查看上游余额 →」链接到接入方列表；账本数据不变 | 现有账本 | 说明所有可见角色；链接仅权限角色 |
+| 模型治理 `Governance.tsx` | 「配额与限流」面板说明补充「这里配置的是网关本地配额与限流；上游账户余额与套餐额度见接入方详情」；有权限时附接入方列表链接；表结构与数据不变 | 无（文案 / 链接） | 链接仅权限角色 |
+
+- 本地口径与上游口径不混用：网关本地配额、平台积分账本与上游账户余额分开展示并各自标注口径；摘要缺字段时按未查询 / 不支持 / 失败兜底，不显示假 0、`NaN` 或 `undefined`。
+- 打开任何现有页面都不触发单查 / 批量接口或上游调用；无权限角色不渲染上游摘要，也不发出 `latest` 请求。
+
+### 测试与回归
+
+- 后端：`tests/backend/test_provider_balance.py`（单查 / 批量 / 历史 / 最新摘要、参数校验、错误码、权限 401 / 403、旧网关与旧库降级、零泄露与 `Cache-Control: no-store`）、`tests/backend/test_balance_history.py`（v12→v13 迁移与幂等、快照规则、90 天 / 2000 条保留清理、趋势聚合）；`test_permissions.py`、schema 断言测试与 `scripts/check-permissions.mjs` 同步到 34 动作与 v13。
+- 前端：纯函数单测 `tests/frontend/providerBalance.test.mjs`；浏览器回归 `scripts/check-provider-balance.mjs`（已加入 `run-checks.sh` 默认清单），用固定 fixture 拦截管理面接口，覆盖成功 / 不支持 / 失败重试 / 刷新与缓存、历史 7 / 30 / 90 天切换、批量与部分失败、角色门控、现有面板与口径文案、1280 宽度无横向溢出、DOM 零泄露，以及无权限角色零 `latest` 请求、打开页面零单查 / 批量调用。
+- 设计口径见 `../design/ai-gateway-管理面上游余额与额度查询设计.md`。
 
 ## 对话通道（M12.1）
 
@@ -456,7 +534,7 @@ ALTER TABLE virtual_keys ADD COLUMN created_at TEXT;   -- 签发时刻
 ALTER TABLE virtual_keys ADD COLUMN note TEXT;         -- 备注
 ```
 
-身份库 keys 现为 v13：v5 建字典与成本中心，v6 加联系人与密钥可用模型，v7–v13（V1.2.1）改为用户 / 组织 / 团队 / 项目 / Agent 归属模型、删除旧 `subjects` 表与 `subject_id`、增加封禁、模型上限与密钥别名（同时删除客户表）。登记库现为 v11（v8–v11 新增模型组、可见性与配额作用域变化）；用量库现为 v6（v4–v6 被拒记录、配额用量与身份维度）。管理库结构 v12 在 v10（模型别名、接入点绑价、订阅绑定 / 账单 / 用量评级 / 账期分摊）基础上新增 V1.5 入驻能力：账号邮箱与外部身份绑定、统一 `admin_invitations`、注册请求、系统邮件配置 / 模板 / 投递、入驻策略与开通任务；v10→v11 迁移细节见「账号入驻与系统邮件（V1.5）」。v12（V1.6）新增一次性 SSO 事务表 `admin_sso_transactions`（只存 state 哈希、nonce、PKCE verifier、过期与消费时间），迁移细节见「企业单点登录（V1.6）」。成本重算、组织结算单与导出表已退场，新库不再创建，既有库保留历史表。旧价格数据先用 `python -m server.pricing_migration --registry <登记库> --admin-db <管理库>` 迁入管理库，再跑 `admin migrate --registry <path> --keys <path> --usage <path>` 升到最新版本；顺序不能反。管理库为空而登记库仍有价格数据时，价格表页面与 `price.publish` 返回 503 / 校验提示（需要运行迁移工具）。
+身份库 keys 现为 v13：v5 建字典与成本中心，v6 加联系人与密钥可用模型，v7–v13（V1.2.1）改为用户 / 组织 / 团队 / 项目 / Agent 归属模型、删除旧 `subjects` 表与 `subject_id`、增加封禁、模型上限与密钥别名（同时删除客户表）。登记库现为 v11（v8–v11 新增模型组、可见性与配额作用域变化）；用量库现为 v6（v4–v6 被拒记录、配额用量与身份维度）。管理库结构 v12 在 v10（模型别名、接入点绑价、订阅绑定 / 账单 / 用量评级 / 账期分摊）基础上新增 V1.5 入驻能力：账号邮箱与外部身份绑定、统一 `admin_invitations`、注册请求、系统邮件配置 / 模板 / 投递、入驻策略与开通任务；v10→v11 迁移细节见「账号入驻与系统邮件（V1.5）」。v12（V1.6）新增一次性 SSO 事务表 `admin_sso_transactions`（只存 state 哈希、nonce、PKCE verifier、过期与消费时间），迁移细节见「企业单点登录（V1.6）」。v13（V1.6.2）新增上游余额快照表 `provider_balance_snapshots` 与索引，迁移细节见「上游余额与额度查询（V1.6.2）」。成本重算、组织结算单与导出表已退场，新库不再创建，既有库保留历史表。旧价格数据先用 `python -m server.pricing_migration --registry <登记库> --admin-db <管理库>` 迁入管理库，再跑 `admin migrate --registry <path> --keys <path> --usage <path>` 升到最新版本；顺序不能反。管理库为空而登记库仍有价格数据时，价格表页面与 `price.publish` 返回 503 / 校验提示（需要运行迁移工具）。
 加完（不论手抄还是 `admin migrate`）都要**重启网关**：网关启动时才探测这些列，重启之前它看不到 `expires_at`。那时的表现是「签发 Key」表单里到期时间置灰并写明原因，
 绕过界面直接提交带到期时间的签发也会在预览接口被拦下（422）。前缀、创建时间、备注三列缺了不影响签发，只是列表里对应的信息是空的。
 
@@ -532,7 +610,7 @@ V1.2 封版（2026-12-19）：配额与限流、模型可见性、路由与可�
 
 统计时区第一期（2026-12-15）：登记库 `settings` 表 + `usage.day_offset`（UTC 或固定偏移 ±HH:MM），网关按偏移归日并在重载时同步；usage 迁移 v3 建 `usage_meta`；`admin rebuild-usage-daily` 支持 `--plan` 预览、备份与单事务重建；管理面接口统一返回 `timezone_offset_minutes` / `timezone_label`，口径不一致返回 503 `usage_summary_rebuild_required`；系统信息页新增「统计时区」配置卡（`setting.upsert`，`config.write`），用量汇总页新增统计时区标签与自定义日期，概览 / 健康 / 密钥 / 对话标题改动态时区标签；`check-usage-summary`、`check-migrations` 适配，单测与回归更新。
 
-管理面权限管理（2026-12-15）：在身份认证基础上落地 V1.0 权限管理。`server/permissions.py` 定义权限矩阵（V1.0 时为 7 角色 × 24 动作，现为 8 角色 × 33 动作）、默认拒绝判定、路由分类、写操作与对话工具动作映射（矩阵唯一数据源为 `design/AiGateway-管理面功能清单.xlsx`「角色权限矩阵」，单测逐格比对）；管理库新增 `admin_account_roles`（`ADMIN_DB` 的 `user_version` 1→2 自动加表，回填 bootstrap 账号→`platform_admin`、其他内部账号→`internal_readonly`、外部账号不建角色；读不到权限表失败关闭）。V1.0 可分配内部角色为平台超管 / 运维 / 成本管理员 / 内部只读；外部账号无角色，只保留本人安全操作。账号管理页显示角色、新建可选角色、可改角色（改角色撤销目标全部会话并记审计）；新增只读「权限对照」页；前端按会话权限裁剪侧栏、路由、写按钮与对话面板，无权限路由落到安全设置并显示提示，后端仍逐次强制校验；最后启用的平台超管不可停用或降级，`server.bootstrap_admin` 可作为本机恢复入口。组织 / 项目绑定与 `quota.request` 留 V1.2。
+管理面权限管理（2026-12-15）：在身份认证基础上落地 V1.0 权限管理。`server/permissions.py` 定义权限矩阵（V1.0 时为 7 角色 × 24 动作，现为 8 角色 × 34 动作）、默认拒绝判定、路由分类、写操作与对话工具动作映射（矩阵唯一数据源为 `design/AiGateway-管理面功能清单.xlsx`「角色权限矩阵」，单测逐格比对）；管理库新增 `admin_account_roles`（`ADMIN_DB` 的 `user_version` 1→2 自动加表，回填 bootstrap 账号→`platform_admin`、其他内部账号→`internal_readonly`、外部账号不建角色；读不到权限表失败关闭）。V1.0 可分配内部角色为平台超管 / 运维 / 成本管理员 / 内部只读；外部账号无角色，只保留本人安全操作。账号管理页显示角色、新建可选角色、可改角色（改角色撤销目标全部会话并记审计）；新增只读「权限对照」页；前端按会话权限裁剪侧栏、路由、写按钮与对话面板，无权限路由落到安全设置并显示提示，后端仍逐次强制校验；最后启用的平台超管不可停用或降级，`server.bootstrap_admin` 可作为本机恢复入口。组织 / 项目绑定与 `quota.request` 留 V1.2。
 没做：MCP 工具集（对话的工具表已是 JSON Schema，要暴露成 MCP server 时不用重写）；机器令牌、2FA / 通行密钥 / 单点登录、客户门户等按功能清单留 V2.0 / V2.1。
 
 ## 校验脚本
@@ -545,7 +623,7 @@ V1.2 封版（2026-12-19）：配额与限流、模型可见性、路由与可�
 cd aigateway-admin
 export PATH="/opt/homebrew/bin:$PATH"      # 若 node/npm 不在 PATH（本机 /opt/homebrew/bin）
 
-bash scripts/run-checks.sh                 # 验收：默认清单 45 支逐支跑，全过输出「全部通过（45 支）」且退出码 0
+bash scripts/run-checks.sh                 # 验收：默认清单 46 支逐支跑，全过输出「全部通过（46 支）」且退出码 0
 bash scripts/run-checks.sh check-ui check-audit-trail   # 只复跑点名脚本（不带 .mjs）
 ```
 
@@ -575,7 +653,7 @@ scripts/run-checks.sh
 
 数据库备份在 `check-backup.mjs`：起临时管理面 / 临时四个库 / 两个临时备份目录，验证备份列表、`ops` 角色无 `ops.run`、平台超管触发备份、两个目录各一份含四个库的清单、恢复演练 `--plan` 不写目标、`admin restore` 恢复内容并自动留 pre-restore 备份、系统页备份卡片与日志零明文。
 
-权限管理在 `check-permissions.mjs`：起临时 uvicorn、临时 `ADMIN_DB` / 临时身份库与临时登记库，覆盖 bootstrap 平台超管、内部账号默认角色与外部账号无角色、权限矩阵接口 8 角色 × 33 动作、`internal_member` 代表账号（绑定范围动作与 `team.invite` 可见性、跨组织 / 跨团队拒绝、缺权限 403）、各角色代表接口与 403、新入驻 / 模板 / 策略 / 投递 / 开通任务与组织 / 团队邀请路由拒绝、变更文档 ops 动作映射（含未知 op 拒绝）、未登记 `/api/*` 路由默认拒绝、对话工具按角色裁剪（含 M12.12-B 7 个新表单仅平台超管可见、V1.2 WP1 规则读写工具按价格权限裁剪）、改角色撤销旧会话与 `role_changed` 审计、最后平台超管停用 / 降级 409、变更审计与账号审计类别过滤（含 M9.10 权限类合并行、`category=permission` 过滤、未知分类 422、部分审计角色看不到权限类）、数据库 / 身份库 / 日志零明文，以及 Playwright 验证不同角色导航 / 写按钮 / 无权限提示 / 对话入口、只读权限对照页 33 行与变更记录页权限分类筛选 / 来源标签。
+权限管理在 `check-permissions.mjs`：起临时 uvicorn、临时 `ADMIN_DB` / 临时身份库与临时登记库，覆盖 bootstrap 平台超管、内部账号默认角色与外部账号无角色、权限矩阵接口 8 角色 × 34 动作、`internal_member` 代表账号（绑定范围动作与 `team.invite` 可见性、跨组织 / 跨团队拒绝、缺权限 403）、各角色代表接口与 403、新入驻 / 模板 / 策略 / 投递 / 开通任务与组织 / 团队邀请路由拒绝、变更文档 ops 动作映射（含未知 op 拒绝）、未登记 `/api/*` 路由默认拒绝、对话工具按角色裁剪（含 M12.12-B 7 个新表单仅平台超管可见、V1.2 WP1 规则读写工具按价格权限裁剪）、改角色撤销旧会话与 `role_changed` 审计、最后平台超管停用 / 降级 409、变更审计与账号审计类别过滤（含 M9.10 权限类合并行、`category=permission` 过滤、未知分类 422、部分审计角色看不到权限类）、数据库 / 身份库 / 日志零明文，以及 Playwright 验证不同角色导航 / 写按钮 / 无权限提示 / 对话入口、只读权限对照页 34 行与变更记录页权限分类筛选 / 来源标签；上游余额与额度查询见 `check-provider-balance.mjs`（四条路由按 `provider_balance.read` 鉴权、成本管理员与内部只读可见、成本管理员仍无 `probe.run`、其余角色 403、无权限角色不请求最新摘要、现有面板摘要与口径文案）。
 归属字典与成本中心在 `check-dictionary.mjs`（第 33 支）：临时管理面 / 身份库 / 登记库，覆盖老库兼容（无字典表 / 无 cost_center 时 503 与旧行为）→ `admin migrate --keys` 预览/升级 v5/重复空操作 → Playwright 在「归属字典」页新建项目 / 应用 / 工具、改名、停用 / 启用 → 写入校验 → `key.create` 项目引用校验（启用可签、停用 / 不存在拒绝、已签发不受停用影响）→ 组织成本中心设置 / 清空 / 启用保留 / 审计差异 → 变更记录页中文标签与零明文。
 新功能对应的脚本：接入方图标与品牌色、接入点的多模态与思考档位、组织的新建/改名/停用、缺展示列的老库，都在 `check-display-and-org.mjs`；
 主体的新建/改名/停用与恢复、建好后不可改、组织停用后已有主体照常维护、缺展示名列的老身份库，在 `check-subjects.mjs`；
@@ -600,7 +678,7 @@ scripts/run-checks.sh
 
 Playground 在 `check-playground.mjs`：起临时 uvicorn + 真实网关 + 本地假上游（按接入点协议分 Anthropic `/v1/messages`、OpenAI `/chat/completions`、OpenAI `/responses` 三条原生路径）+ 临时登记库 / 身份库 / 用量库，浏览器直连网关（`GATEWAY_CORS_ORIGINS` 指向临时管理面），覆盖系统配置带入网关地址、拉取 `/v1/models` 与思考档位元数据（`/api/playground/models`）、Anthropic 流式（思考深度 max）、OpenAI Chat 非流式（关闭思考）、OpenAI Responses 流式（思考深度 high）、上游请求体里的思考参数、用量追踪卡、上游 500 错误文案、取消流式、调用片段、多轮上下文、对比模式（双协议并排 + 各自追踪）、发送前路由/配额预检（`/api/playground/preflight`）、签发卡「带入 Playground」、被拒记录追踪（401 原因）、费用估算（按测试价格表）、存储 / URL / 日志 / 用量事件零明文密钥与提示词；纯函数断言在 `tests/frontend/playgroundProtocols.test.mjs`、`playgroundHandoff.test.mjs` 与 `playgroundTrace.test.mjs`。
 
-`check-ui` 原属原型期脚本，2026-12-17 已补齐登录步骤（`loginAdmin`）并按当前界面校准选择器（`Sheet` 关闭按钮以 `data-slot="sheet-close"`/可访问文本 `Close` 识别，输出新增 `heading`），现已加入 `run-checks.sh` 默认清单（默认清单共 45 支）；它对着 5177 前端开发服务（`/api` 代理到 8788）跑，运行前需先启动该服务。
+`check-ui` 原属原型期脚本，2026-12-17 已补齐登录步骤（`loginAdmin`）并按当前界面校准选择器（`Sheet` 关闭按钮以 `data-slot="sheet-close"`/可访问文本 `Close` 识别，输出新增 `heading`），现已加入 `run-checks.sh` 默认清单（默认清单共 46 支）；它对着 5177 前端开发服务（`/api` 代理到 8788）跑，运行前需先启动该服务。
 
 `check-pricing-lookup` 覆盖 M3.4 / M2.7：临时 uvicorn + 临时管理库 / 登记库，验证管理库 v8 与别名 / 绑价读接口、试算 `lookup` 轨迹（别名换算、接入点绑价优先、未计价）、页面三个页签的新建 / 停用 / 绑定 / 解绑表单与二次认证、1280 宽度三页签无横向溢出。
 

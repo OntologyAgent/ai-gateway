@@ -27,8 +27,13 @@ from server.core.v12_schema import (
     V12_REQUIRED_TABLES,
     V12_SCHEMA_SQL,
 )
+from server.core.v13_schema import (
+    BALANCE_HISTORY_REQUIRED_TABLES,
+    BALANCE_HISTORY_SCHEMA_SQL,
+    BALANCE_HISTORY_SCHEMA_STATEMENTS,
+)
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 # 与设计文档保持一致的 Argon2id 参数（单位：KiB / 次数 / 线程）
 ARGON2_TIME_COST = 2
@@ -380,6 +385,7 @@ REQUIRED_TABLES: dict[str, tuple[str, ...]] = {
     ),
 }
 REQUIRED_TABLES.update(V12_REQUIRED_TABLES)
+REQUIRED_TABLES.update(BALANCE_HISTORY_REQUIRED_TABLES)
 ONBOARDING_REQUIRED_TABLES: dict[str, tuple[str, ...]] = {
     "admin_registration_requests": (
         "id", "email", "token_hash", "expires_at", "consumed_at", "revoked_at",
@@ -1169,7 +1175,7 @@ CREATE TABLE IF NOT EXISTS admin_account_roles (
     updated_by TEXT,
     updated_at TEXT NOT NULL
 );
-""" + CHAT_TURN_LOGS_SCHEMA + REAUTH_TOKENS_SCHEMA + PRICING_SCHEMA_SQL + PRICING_LOOKUP_SCHEMA_SQL + TRACKING_SCHEMA_SQL + SUBSCRIPTION_COST_SCHEMA_SQL + V12_SCHEMA_SQL + INVITATIONS_TABLE_SQL + INVITATIONS_INDEX_SQL + ONBOARDING_SCHEMA_SQL + SSO_SCHEMA_SQL
+""" + CHAT_TURN_LOGS_SCHEMA + REAUTH_TOKENS_SCHEMA + PRICING_SCHEMA_SQL + PRICING_LOOKUP_SCHEMA_SQL + TRACKING_SCHEMA_SQL + SUBSCRIPTION_COST_SCHEMA_SQL + V12_SCHEMA_SQL + INVITATIONS_TABLE_SQL + INVITATIONS_INDEX_SQL + ONBOARDING_SCHEMA_SQL + SSO_SCHEMA_SQL + BALANCE_HISTORY_SCHEMA_SQL
 
 
 def _quote_ident(name: str) -> str:
@@ -1242,7 +1248,7 @@ def _migrate_to_v11(conn: sqlite3.Connection) -> None:
 
         for statement in ONBOARDING_SCHEMA_STATEMENTS:
             conn.execute(statement)
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        conn.execute("PRAGMA user_version=11")
         conn.execute("COMMIT")
     except Exception:
         try:
@@ -1257,6 +1263,22 @@ def _migrate_to_v12(conn: sqlite3.Connection) -> None:
     try:
         conn.execute("BEGIN IMMEDIATE")
         for statement in SSO_SCHEMA_STATEMENTS:
+            conn.execute(statement)
+        conn.execute("PRAGMA user_version=12")
+        conn.execute("COMMIT")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise
+
+
+def _migrate_to_v13(conn: sqlite3.Connection) -> None:
+    """v12→v13：新增上游余额 / 额度快照表与索引；单事务幂等升级。"""
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        for statement in BALANCE_HISTORY_SCHEMA_STATEMENTS:
             conn.execute(statement)
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         conn.execute("COMMIT")
@@ -1353,6 +1375,9 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     if 0 < version < 12:
         # v11→v12：SSO 一次性事务表；幂等，失败回滚。
         _migrate_to_v12(conn)
+    if 0 < version < 13:
+        # v12→v13：上游余额 / 额度快照表；幂等，失败回滚。
+        _migrate_to_v13(conn)
     missing: list[str] = []
     for table, columns in REQUIRED_TABLES.items():
         rows = conn.execute(f"PRAGMA table_info({table})").fetchall()

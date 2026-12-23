@@ -14,6 +14,18 @@ export type PresetModel = {
   effort_default?: string | null;
 };
 
+/** 模板的余额查询能力声明（M2.6）：老网关没有这个字段，按不支持处理。 */
+export type PresetBalance = {
+  status?: "supported" | "unsupported" | string | null;
+  /** status=unsupported 时的原因码：requires_admin_key / requires_cloud_credentials 等。 */
+  reason?: string | null;
+  /** status=supported 时的适配器名；前端只做展示，不据此发请求。 */
+  adapter?: string | null;
+  parser_version?: number | null;
+  experimental?: boolean | null;
+  currency_hint?: string | null;
+};
+
 export type Preset = {
   preset_id: string;
   name: string;
@@ -34,6 +46,8 @@ export type Preset = {
   models_url?: string | null;
   /** 拉模型列表怎么带密钥：bearer / anthropic / none。 */
   models_auth?: string | null;
+  /** 余额查询能力声明（M2.6）；旧模板 / 旧网关没有这个字段，保持可选。 */
+  balance?: PresetBalance | null;
   default_models: PresetModel[];
 };
 

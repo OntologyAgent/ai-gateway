@@ -1,5 +1,5 @@
 // 管理面权限管理端到端回归（V1.0）：真实 uvicorn 进程 + 临时 ADMIN_DB / 登记库 + 真实 HTTP + Playwright。
-// 覆盖角色创建与默认值、权限矩阵 8 角色 × 33 动作接口、各角色代表接口与写操作守卫、未登记路由默认拒绝、
+// 覆盖角色创建与默认值、权限矩阵 8 角色 × 34 动作接口、各角色代表接口与写操作守卫、未登记路由默认拒绝、
 // 对话工具按动作裁剪、改角色撤销会话与审计、最后平台超管保护、审计类别过滤、界面裁剪与权限对照页。
 // 不打印任何口令、会话 Cookie 或邀请令牌明文。用法：npm run build && node scripts/check-permissions.mjs
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -232,6 +232,30 @@ async function uiLogin(browser, username, password) {
   return { ctx, page };
 }
 
+async function assertProviderBalanceAccess(client, label) {
+  let r = await client.req("GET", "/api/providers/balances/latest");
+  assert(r.status === 200 && r.headers.get("cache-control") === "no-store" && Array.isArray(r.json.providers), label + "可读最新余额摘要");
+  r = await client.req("GET", "/api/providers/deepseek/balance/history?range=7d&limit=10");
+  assert(r.status === 200 && r.headers.get("cache-control") === "no-store" && Array.isArray(r.json.snapshots), label + "可读余额历史");
+  r = await client.req("POST", "/api/providers/deepseek/balance", { refresh: false });
+  assert(r.status === 200 && r.headers.get("cache-control") === "no-store" && r.json.status === "unsupported" && r.json.reason === "presets_unavailable", label + "可调用单查（模板目录不可用时降级）");
+  r = await client.req("POST", "/api/providers/balances/query", { provider_ids: ["deepseek"], refresh: false });
+  assert(r.status === 200 && r.headers.get("cache-control") === "no-store" && r.json.summary?.total === 1 && r.json.results?.[0]?.reason === "presets_unavailable", label + "可调用批量查询");
+}
+
+async function assertProviderBalanceDenied(client, label) {
+  const cases = [
+    ["GET", "/api/providers/balances/latest", undefined],
+    ["GET", "/api/providers/deepseek/balance/history", undefined],
+    ["POST", "/api/providers/deepseek/balance", {}],
+    ["POST", "/api/providers/balances/query", {}],
+  ];
+  for (const [method, pathname, body] of cases) {
+    const r = await client.req(method, pathname, body);
+    assert(r.status === 403 && r.json.action === "provider_balance.read", label + "访问上游余额接口被拒：" + method + " " + pathname);
+  }
+}
+
 let browser;
 try {
   setupRegistry();
@@ -249,9 +273,10 @@ try {
   assert(rootLogin.json.account.role === "platform_admin", "登录响应 account.role 为 platform_admin");
   assert(rootLogin.json.permissions && rootLogin.json.permissions.role === "platform_admin", "登录响应带权限");
   assert(rootLogin.json.permissions.actions.includes("account.write") && rootLogin.json.permissions.actions.includes("ops.run"), "平台超管动作齐全");
-  assert(["onboarding.write", "org.invite", "team.invite", "sso.write"].every((a) => rootLogin.json.permissions.actions.includes(a)), "平台超管具备入驻与邀请动作");
+  assert(["onboarding.write", "org.invite", "team.invite", "sso.write", "provider_balance.read"].every((a) => rootLogin.json.permissions.actions.includes(a)), "平台超管具备入驻、邀请与上游余额查询动作");
   let r = await admin.req("GET", "/api/auth/session");
   assert(r.status === 200 && r.json.account.role === "platform_admin" && Array.isArray(r.json.permissions.actions), "会话带角色与权限");
+  await assertProviderBalanceAccess(admin, "平台超管");
 
   const opsRec = await createAccount(admin, "perm-ops", "internal", "ops");
   const costRec = await createAccount(admin, "perm-cost", "internal", "cost_admin");
@@ -305,11 +330,11 @@ try {
   assert(!opsActions.includes("identity.write") && !opsActions.includes("key.write") && !opsActions.includes("account.read") && !opsActions.includes("price.write") && !opsActions.includes("ops.run"), "ops 无组织/密钥/账号/价格/运维动作");
   assert(!opsActions.includes("onboarding.write") && !opsActions.includes("org.invite") && !opsActions.includes("team.invite") && !opsActions.includes("sso.write"), "ops 无入驻与邀请动作");
   const costActions = costLogin.json.permissions.actions;
-  assert(costActions.includes("price.write") && costActions.includes("quota.write") && costActions.includes("usage.summary.read") && costActions.includes("chat.use") && costActions.includes("audit.read"), "成本管理员动作集");
+  assert(costActions.includes("price.write") && costActions.includes("quota.write") && costActions.includes("usage.summary.read") && costActions.includes("chat.use") && costActions.includes("audit.read") && costActions.includes("provider_balance.read"), "成本管理员动作集");
   assert(!costActions.includes("usage.events.read") && !costActions.includes("config.write") && !costActions.includes("account.read") && !costActions.includes("probe.run"), "成本管理员无明细/配置/账号/探测动作");
   assert(!costActions.includes("onboarding.write") && !costActions.includes("org.invite") && !costActions.includes("team.invite") && !costActions.includes("sso.write"), "成本管理员无入驻与邀请动作");
   const viewerActions = viewerLogin.json.permissions.actions;
-  assert(viewerActions.includes("config.read") && viewerActions.includes("key.read") && viewerActions.includes("usage.events.read") && viewerActions.includes("audit.read") && viewerActions.includes("chat.use"), "内部只读动作集");
+  assert(viewerActions.includes("config.read") && viewerActions.includes("key.read") && viewerActions.includes("usage.events.read") && viewerActions.includes("audit.read") && viewerActions.includes("chat.use") && viewerActions.includes("provider_balance.read"), "内部只读动作集");
   assert(!viewerActions.includes("config.write") && !viewerActions.includes("probe.run") && !viewerActions.includes("account.read") && !viewerActions.includes("reload.run"), "内部只读无写/探测/账号/重载动作");
   assert(!viewerActions.includes("onboarding.write") && !viewerActions.includes("org.invite") && !viewerActions.includes("team.invite") && !viewerActions.includes("sso.write"), "内部只读无入驻与邀请动作");
   assert(extLogin.json.account.role === null && extLogin.json.permissions.role === null && extLogin.json.permissions.actions.length === 0, "外部账号无角色无动作");
@@ -321,17 +346,17 @@ try {
   for (const action of ["identity.read", "catalog.read", "key.read", "usage.summary.read", "user.read", "team.read", "project.read", "team.invite"]) {
     assert(memberActions.includes(action), "internal_member 应包含绑定范围动作：" + action);
   }
-  for (const action of ["system.read", "config.read", "usage.events.read", "audit.read", "account.read", "config.write", "identity.write", "key.write", "reload.run", "probe.run", "price.write", "quota.write", "alert.write", "ops.run", "account.write", "machine_token.write", "chat.use", "user.write", "team.write", "project.write", "onboarding.write", "org.invite", "sso.write"]) {
+  for (const action of ["system.read", "config.read", "usage.events.read", "audit.read", "account.read", "config.write", "identity.write", "key.write", "reload.run", "probe.run", "price.write", "quota.write", "alert.write", "ops.run", "account.write", "machine_token.write", "chat.use", "user.write", "team.write", "project.write", "onboarding.write", "org.invite", "sso.write", "provider_balance.read"]) {
     assert(!memberActions.includes(action), "internal_member 不应包含动作：" + action);
   }
 
   // ── 2. 权限矩阵接口 ───────────────────────────────────
   r = await admin.req("GET", "/api/auth/permissions");
-  assert(r.status === 200 && r.json.roles.length === 8 && r.json.actions.length === 33, "权限矩阵 8 角色 × 33 动作");
+  assert(r.status === 200 && r.json.roles.length === 8 && r.json.actions.length === 34, "权限矩阵 8 角色 × 34 动作");
   const roleMap = Object.fromEntries(r.json.roles.map((x) => [x.id, x]));
   assert(roleMap.platform_admin.label === "平台超管" && roleMap.cost_admin.label === "成本管理员" && roleMap.machine.label === "机器账号" && roleMap.internal_member.label === "内部成员" && roleMap.org_admin.label === "组织管理员", "角色中文名");
   const acts = Object.fromEntries(r.json.actions.map((a) => [a.id, a]));
-  assert(r.json.actions.length === 33, "权限矩阵 33 动作（新增入驻/组织邀请/团队邀请/SSO 4 项）");
+  assert(r.json.actions.length === 34, "权限矩阵 34 动作（含上游余额查询）");
   assert(acts["user.read"].rules.platform_admin === "允许" && acts["user.read"].rules.org_admin === "仅绑定范围", "矩阵 user.read 规则");
   assert(acts["team.write"].rules.org_member === "仅绑定范围" && acts["project.write"].rules.org_member === "仅绑定范围", "矩阵 team/project.write 规则");
   assert(acts["key.write"].rules.org_admin === "仅绑定范围" && acts["key.write"].rules.org_member === "仅绑定范围", "矩阵 key.write 组织范围委托");
@@ -346,6 +371,7 @@ try {
   assert(acts["org.invite"].rules.org_admin === "仅绑定范围" && acts["org.invite"].rules.org_member === "禁止" && acts["org.invite"].rules.machine === "永不授予", "矩阵 org.invite 规则");
   assert(acts["team.invite"].rules.internal_member === "仅绑定范围" && acts["team.invite"].rules.org_member === "仅绑定范围" && acts["team.invite"].rules.platform_admin === "允许", "矩阵 team.invite 规则");
   assert(acts["sso.write"].rules.platform_admin === "允许" && acts["sso.write"].rules.org_admin === "禁止" && acts["sso.write"].rules.machine === "永不授予", "矩阵 sso.write 规则");
+  assert(acts["provider_balance.read"].rules.platform_admin === "允许" && acts["provider_balance.read"].rules.cost_admin === "允许" && acts["provider_balance.read"].rules.internal_readonly === "允许" && acts["provider_balance.read"].rules.org_admin === "禁止" && acts["provider_balance.read"].rules.internal_member === "禁止" && acts["provider_balance.read"].rules.machine === "按令牌授权", "矩阵 provider_balance.read 规则");
   for (const c of [ops, cost, viewer, ext, member]) {
     r = await c.req("GET", "/api/auth/permissions");
     assert(r.status === 403 && r.json.error === "forbidden" && r.json.action === "account.read", "无 account.read 不能看权限矩阵");
@@ -354,6 +380,7 @@ try {
   // ── 3. 接口守卫与写操作动作映射 ────────────────────────
   r = await ops.req("GET", "/api/providers");
   assert(r.status === 200 && r.json.providers.length === 1, "运维可读接入方");
+  await assertProviderBalanceAccess(ops, "运维");
   r = await ops.req("GET", "/api/prices");
   assert(r.status === 200 && Array.isArray(r.json.prices), "运维可读价格表");
   r = await ops.req("GET", "/api/pricing/aliases");
@@ -429,6 +456,11 @@ try {
 
   r = await cost.req("GET", "/api/providers");
   assert(r.status === 200, "成本管理员可读接入方");
+  await assertProviderBalanceAccess(cost, "成本管理员");
+  r = await cost.req("POST", "/api/endpoints/e1/probe");
+  assert(r.status === 403 && r.json.action === "probe.run", "成本管理员不能探测");
+  r = await cost.req("POST", "/api/providers/deepseek/model-sync");
+  assert(r.status === 403 && r.json.action === "probe.run", "成本管理员不能同步上游模型清单");
   r = await cost.req("GET", "/api/prices");
   assert(r.status === 200 && Array.isArray(r.json.prices), "成本管理员可读价格表");
   r = await cost.req("GET", "/api/costs/periods");
@@ -531,6 +563,7 @@ try {
 
   r = await viewer.req("GET", "/api/providers");
   assert(r.status === 200, "内部只读可读接入方");
+  await assertProviderBalanceAccess(viewer, "内部只读");
   r = await viewer.req("GET", "/api/prices");
   assert(r.status === 200 && Array.isArray(r.json.prices), "内部只读可读价格表");
   r = await viewer.req("POST", "/api/change/plan", { ops: [{ op: "price.publish", id: "p1" }] });
@@ -620,6 +653,7 @@ try {
   assert(r.status === 200 && r.json.account.login_name === "perm-ext", "外部账号本人会话可用");
   r = await ext.req("GET", "/api/auth/sessions");
   assert(r.status === 200, "外部账号本人安全操作可用");
+  await assertProviderBalanceDenied(ext, "外部账号");
   r = await ext.req("GET", "/api/chat/info");
   assert(r.status === 403 && r.json.action === "chat.use", "外部账号不能用对话");
   r = await ext.req("POST", "/api/chat", { message: "hi" });
@@ -634,6 +668,17 @@ try {
   assert(r.status === 403 && r.json.error === "out_of_scope", "internal_member 跨团队读邀请被拒");
   r = await member.req("POST", "/api/teams/tm-b/invitations", { email: "x@example.com", role: "user" });
   assert(r.status === 403 && r.json.error === "out_of_scope", "internal_member 跨团队创建邀请被拒");
+  await assertProviderBalanceDenied(member, "internal_member");
+  execFileSync("sqlite3", [ADMIN_DB, "UPDATE admin_account_roles SET role='org_admin' WHERE account_id=" + sqlQuote(memberRec.account.id) + ";"]);
+  const orgAdmin = new Client();
+  await login(orgAdmin, "perm-member", P_MEMBER);
+  await assertProviderBalanceDenied(orgAdmin, "组织管理员");
+  execFileSync("sqlite3", [ADMIN_DB, "UPDATE admin_account_roles SET role='org_member' WHERE account_id=" + sqlQuote(memberRec.account.id) + ";"]);
+  const orgMember = new Client();
+  await login(orgMember, "perm-member", P_MEMBER);
+  await assertProviderBalanceDenied(orgMember, "组织成员");
+  execFileSync("sqlite3", [ADMIN_DB, "UPDATE admin_account_roles SET role='internal_member' WHERE account_id=" + sqlQuote(memberRec.account.id) + ";"]);
+  await login(member, "perm-member", P_MEMBER);
   r = await member.req("GET", "/api/organizations/org-a/invitations");
   assert(r.status === 403 && r.json.action === "org.invite", "internal_member 无组织邀请权限");
   r = await member.req("POST", "/api/organizations/org-a/invitations", { email: "x@example.com", role: "org_member" });
@@ -849,9 +894,9 @@ try {
   const permText = await rootUI.page.evaluate(() => document.body.innerText);
   assert(permText.includes("权限对照") && permText.includes("平台超管") && permText.includes("成本管理员") && permText.includes("内部成员") && permText.includes("组织管理员") && permText.includes("按令牌授权") && permText.includes("永不授予"), "权限对照页内容");
   const rowCount = await rootUI.page.locator("table tbody tr").count();
-  assert(rowCount === 33, "权限矩阵渲染 33 行，实际 " + rowCount);
+  assert(rowCount === 34, "权限矩阵渲染 34 行，实际 " + rowCount);
   assert(permText.includes("user.read") && permText.includes("team.write") && permText.includes("project.read"), "权限对照页包含身份模型动作");
-  assert(permText.includes("onboarding.write") && permText.includes("org.invite") && permText.includes("team.invite") && permText.includes("sso.write"), "权限对照页包含入驻与邀请动作");
+  assert(permText.includes("onboarding.write") && permText.includes("org.invite") && permText.includes("team.invite") && permText.includes("sso.write") && permText.includes("provider_balance.read"), "权限对照页包含入驻、邀请与上游余额动作");
   assert(!permText.includes("账号管理") && !permText.includes("账号绑定"), "旧账号与绑定导航已退场");
   await rootUI.page.goto(BASE + "/changes", { waitUntil: "networkidle" });
   await rootUI.page.getByRole("button", { name: "权限", exact: true }).waitFor({ timeout: 15000 });

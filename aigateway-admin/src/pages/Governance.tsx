@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -10,6 +11,7 @@ import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TableState } from "@/components/app/TableState";
 import { useCan } from "@/lib/permissions";
+import { canReadProviderBalance } from "@/lib/providerBalance";
 import {
   fetchModelGroups,
   fetchQuotas,
@@ -57,6 +59,7 @@ export function Governance() {
   const canModelWrite = can("model_catalog.write");
   const canQuotaWrite = can("quota.write");
   const canConfigWrite = can("config.write");
+  const canReadBalance = canReadProviderBalance(can);
   const [tab, setTab] = useState<"models" | "quotas" | "routing">("models");
   const [models, setModels] = useState<ModelGroupsPayload | null>(null);
   const [quotas, setQuotas] = useState<QuotasPayload | null>(null);
@@ -298,6 +301,18 @@ export function Governance() {
 
       <TabsContent value="quotas">
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[length:var(--text-caption)] text-faint">
+            <span>这里配置的是网关本地配额与限流；上游账户余额与套餐额度见接入方详情</span>
+            {canReadBalance ? (
+              <Link
+                to="/providers"
+                data-testid="governance-upstream-balance-link"
+                className="text-[length:var(--text-table)] text-primary hover:underline"
+              >
+                接入方余额 →
+              </Link>
+            ) : null}
+          </div>
           <div className="flex justify-between">
             <p className="text-[length:var(--text-caption)] text-faint">{quotas?.note ?? ""}</p>
             <div className="flex gap-2">

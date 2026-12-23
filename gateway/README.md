@@ -63,6 +63,23 @@
 - 选路预演 `POST /admin/route-preview`：输入模型名与归属返回命中接入点与理由，不发真实请求
 - 未支持降级到便宜模型（`overage_action=downgrade` 仅预留字段）
 
+### 上游余额与额度查询（V1.6.2 / M2.6）
+
+- 管理接口 `POST /admin/providers/{id}/balance`：守卫同其它 `/admin/*`（`GATEWAY_ADMIN_TOKEN`；未配置管理令牌 404 `admin_surface_disabled`，错令牌 401）；未配置登记库 404 `registry_not_configured`，登记库读不了 503 `registry_unreadable`，接入方不存在 404 `provider_not_found`。请求体可选 `{"refresh": false}`，空体等价 `false`；非法 JSON / 非对象 / `refresh` 不是布尔返回 422 `invalid_request`；未知字段忽略，不接受调用方指定 URL、header 或凭证。所有响应带 `Cache-Control: no-store`。
+- 模板 `balance` 声明（`gateway/provider-presets.json`，随二进制发布，`GET /admin/presets` 只读暴露）：`status=supported` 必填 `adapter`、`parser_version`（只接受 1）、`url`、`auth`（`bearer` / `raw_authorization` / `x_api_key` / `none`），可选固定 `headers`（白名单 `accept` / `content-type` / `accept-language` / `user-agent` / `anthropic-version`，最多 5 项）、`timeout_ms`（1000–15000，默认 5000）、`max_response_bytes`（1024–262144，默认 65536）、`experimental`、`currency_hint`。`status=unsupported` 只带 `reason`（`requires_admin_key` / `requires_cloud_credentials` / `no_public_api` / `inference_key_not_accepted` / `custom_required`），不得同时声明支持字段；模板省略 `balance` 按不支持（`no_adapter`）处理。
+- 固定模板地址：出站 URL 只取模板声明的 `https://` 地址，拒绝 http、回环 / 私网、IP 字面量、内嵌用户名密码与 `{base_url}` 占位符；请求不接受调用方指定地址。
+- 凭证边界：网关从登记库读接入方自己的凭证（`stored` 密文在网关进程内用 `AGW_KEK` 解密，或环境变量引用），只在出站请求里组成 `Authorization` / `x-api-key` 头。凭证不离开网关，不写入响应、日志或缓存；缓存键只用接入方、模板、适配器、解析器版本、URL 与凭证指纹。管理面不解密凭据。
+- 出站安全：复用独立的 `NoRedirect` 客户端，不跟随 3xx（3xx 按上游 HTTP 错误处理）；总超时包住连接、响应头与读体；响应体流式读取到 `max_response_bytes` 即中止；只解析白名单字段，不保留原始响应。
+- 统一信封：`{provider_id, preset_id, ok, status, adapter, parser_version, experimental, fetched_at, cached, balance:{items}, quota:{pools}, reason, error, upstream_status}`。`status=ok` 返回货币余额项（按币种分别列出，不换算）与订阅套餐额度池（百分比窗口、已用 / 剩余与重置时间）；`status=unsupported` 是正常语义（`ok=true`、`fetched_at=null`、两个列表为空、`adapter=null`），不请求上游。
+- 稳定错误码：`credential_unavailable`（409，凭证缺失或密文不可解）、`balance_unreachable`（502，DNS / 连接失败）、`balance_timeout`（504）、`balance_http_error`（502 + 上游 `status`，非 2xx / 3xx）、`balance_response_too_large`（502）、`balance_invalid_json`（502）、`balance_parse_failed`（502，字段缺失 / 非法数值 / 业务码失败；套餐接口确认无有效套餐时返回 `status=unsupported` + `reason=no_active_plan`）；模板配置在运行时非法返回 500 `balance_config_invalid` / `presets_invalid`。错误体只含稳定码与可选 `status`，不含上游 URL、原始正文或密钥。
+- 缓存与并发：进程内 TTL 缓存 30 秒（最多 256 条，只缓存 `status=ok`），命中返回 `cached=true` 且 `fetched_at` 为首次抓取时间；`refresh=true` 绕过缓存，成功后覆盖；失败不写缓存、不覆盖上次成功结果。同一接入方并发查询串行化，全局同时出站上限 8。
+- 失败开放：余额查询是只读旁路，不写用量事件、不碰熔断器、不改选路 / 配额 / 接入方启停，也不因余额为 0 自动停用接入方；失败只影响本次响应。
+- 零泄露：响应、错误与日志不出现上游主机名、URL、密钥、密文或原始响应正文。
+- 7 个编译期适配器：`deepseek_balance`、`openrouter_credits`（两者非实验性）；`moonshot_balance`、`siliconflow_balance`、`zhipu_balance`、`zhipu_coding_quota`、`minimax_coding_quota`（实验性）。实验性适配器的上游端点与字段来自参考实现，尚未逐家真钥验收；需要下线时把模板改成 `unsupported`，不需要改代码。
+- 12 个内置模板覆盖：支持 7 个——DeepSeek、OpenRouter、Moonshot、SiliconFlow、智谱余额、智谱 Coding Plan、MiniMax Coding Plan；不支持 5 个并带原因——OpenAI `requires_admin_key`、Anthropic `inference_key_not_accepted`、DashScope / 火山引擎 `requires_cloud_credentials`、custom `custom_required`。
+- 测试：`gateway/src/presets.rs` 模板校验单测、`gateway/src/balance/parsers.rs` 适配器解析单测、`gateway/src/balance/mod.rs` 出站 / 缓存 / 并发单测，`gateway/tests/admin_provider_balance.rs` 集成测试（守卫、错误码、统一信封、零泄露、`Cache-Control: no-store`、失败不影响熔断 / 用量 / 启停）。
+- 设计口径见 `design/ai-gateway-管理面上游余额与额度查询设计.md`。
+
 ### 响应与用量
 
 - 透传原生面响应（非流式与 SSE 逐帧）
@@ -80,7 +97,7 @@
 - 启动校验配置，失败退出码 2 且只报变量名
 - 密钥类型化脱敏，`Debug` 不泄露
 - 被拒请求记录（M9.3）：401 / 413 / 415 / 429 写入用量库 `rejected_requests`（来源地址、UA 摘要、脱敏前缀与原因，不落请求体与明文）
-- 管理接口：`GET /admin/quota-usage`、`POST /admin/quota-spend`、`POST /admin/route-preview`、`GET /admin/routes`、`GET /admin/circuits`
+- 管理接口：`GET /admin/quota-usage`、`POST /admin/quota-spend`、`POST /admin/route-preview`、`POST /admin/providers/{id}/models`、`POST /admin/providers/{id}/balance`、`GET /admin/routes`、`GET /admin/circuits`
 
 ## 明确不做
 

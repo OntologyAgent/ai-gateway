@@ -44,6 +44,10 @@ pub struct AppState {
     pub rejected: Option<std::sync::Arc<crate::usage::sink::RejectedSink>>,
     /// V1.2 运行时上游时序与重试（来自登记库 settings，重载时更新）。
     pub timing: std::sync::Arc<std::sync::RwLock<crate::config::UpstreamTiming>>,
+    /// M2.6 上游余额 / 额度查询：进程内缓存、同接入方并发合并与全局并发上限。
+    /// 由 WP02 的 `POST /admin/providers/{id}/balance` 读取。
+    #[allow(dead_code)]
+    pub balance: Arc<crate::balance::BalanceService>,
 }
 
 impl AppState {

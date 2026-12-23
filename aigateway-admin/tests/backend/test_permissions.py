@@ -4,6 +4,9 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+import httpx
 
 from server.auth.store import (
     AuthError,
@@ -17,10 +20,10 @@ from server.chat import write as chat_write
 
 class MatrixTests(unittest.TestCase):
     def test_matrix_shape_and_action_coverage(self):
-        """矩阵结构不变量：33 个动作 × 8 个角色，动作集合与 ORDER 一致、每格都是已登记规则。"""
-        self.assertEqual(len(perm.ACTIONS), 33)
+        """矩阵结构不变量：34 个动作 × 8 个角色，动作集合与 ORDER 一致、每格都是已登记规则。"""
+        self.assertEqual(len(perm.ACTIONS), 34)
         self.assertEqual(len(perm.ROLES), 8)
-        self.assertEqual(list(perm.ACTIONS), [row[0] for row in perm.ACTION_ROWS[:33]])
+        self.assertEqual(list(perm.ACTIONS), [row[0] for row in perm.ACTION_ROWS[:34]])
         self.assertEqual(list(perm.MATRIX_ZH), list(perm.ACTIONS))
         allowed_rules = {"允许", "禁止", "永不授予", "仅绑定范围", "本组织相关", "配置类", "价格与配额类", "按令牌授权"}
         for action in perm.ACTIONS:
@@ -77,9 +80,12 @@ class MatrixTests(unittest.TestCase):
         cost = set(perm.allowed_actions("cost_admin"))
         self.assertIn("price.write", cost)
         self.assertIn("quota.write", cost)
+        self.assertIn("provider_balance.read", cost)
         self.assertNotIn("usage.events.read", cost)
+        self.assertNotIn("probe.run", cost)
         readonly = set(perm.allowed_actions("internal_readonly"))
         self.assertIn("key.read", readonly)
+        self.assertIn("provider_balance.read", readonly)
         self.assertNotIn("config.write", readonly)
         self.assertNotIn("account.read", readonly)
         self.assertNotIn("probe.run", readonly)
@@ -125,6 +131,23 @@ class MatrixTests(unittest.TestCase):
                     self.assertFalse(perm.evaluate(role, action, bound=False).allowed, (role, action))
         for action in expected:
             self.assertEqual(perm.MATRIX_ZH[action]["machine"], "永不授予", action)
+
+
+    def test_provider_balance_action_matrix(self):
+        """新增只读动作：四内部角色允许，成员 / 组织角色禁止，机器账号按令牌授权。"""
+        self.assertIn("provider_balance.read", perm.ACTIONS)
+        expected_allowed = {"platform_admin", "ops", "cost_admin", "internal_readonly"}
+        for role in expected_allowed:
+            decision = perm.evaluate(role, "provider_balance.read")
+            self.assertTrue(decision.allowed, role)
+            self.assertEqual(perm.MATRIX_ZH["provider_balance.read"][role], "允许", role)
+        for role in ("internal_member", "org_admin", "org_member"):
+            self.assertFalse(perm.evaluate(role, "provider_balance.read", bound=True).allowed, role)
+            self.assertEqual(perm.MATRIX_ZH["provider_balance.read"][role], "禁止", role)
+        self.assertEqual(perm.MATRIX_ZH["provider_balance.read"]["machine"], "按令牌授权")
+        # 不改 probe.run：成本管理员仍不能探测 / 同步模型 / 写配置
+        self.assertFalse(perm.evaluate("cost_admin", "probe.run").allowed)
+        self.assertEqual(perm.MATRIX_ZH["probe.run"]["cost_admin"], "禁止")
 
 
 class MappingTests(unittest.TestCase):
@@ -253,6 +276,12 @@ class RouteCoverageTests(unittest.TestCase):
         self.assertEqual(perm.classify_route("POST", "/api/endpoints/x/probe"), ("action", "probe.run"))
         self.assertEqual(perm.classify_route("POST", "/api/providers/deepseek/model-sync"), ("action", "probe.run"))
         self.assertEqual(perm.classify_route("POST", "/api/providers/deepseek/model-sync-extra"), None)
+        self.assertEqual(perm.classify_route("POST", "/api/providers/deepseek/balance"), ("action", "provider_balance.read"))
+        self.assertEqual(perm.classify_route("POST", "/api/providers/balances/query"), ("action", "provider_balance.read"))
+        self.assertEqual(perm.classify_route("GET", "/api/providers/deepseek/balance/history"), ("action", "provider_balance.read"))
+        self.assertEqual(perm.classify_route("GET", "/api/providers/balances/latest"), ("action", "provider_balance.read"))
+        self.assertIsNone(perm.classify_route("DELETE", "/api/providers/deepseek/balance"))
+        self.assertIsNone(perm.classify_route("POST", "/api/providers/deepseek/balance/history"))
         self.assertEqual(perm.classify_route("POST", "/api/auth/reauth"), ("self", None))
         self.assertEqual(perm.classify_route("GET", "/api/chat/info"), ("action", "chat.use"))
         self.assertEqual(perm.classify_route("GET", "/api/chat/logs"), ("action", "chat.use"))
@@ -306,6 +335,61 @@ class RouteCoverageTests(unittest.TestCase):
         self.assertEqual(perm.classify_route("GET", "/api/organizations/org-1/invitations/inv-1"), None)
 
 
+class ProviderBalanceRoutePermissionTests(unittest.IsolatedAsyncioTestCase):
+    """四条上游余额路由按 provider_balance.read 校验；成本管理员仍无 probe.run。"""
+
+    async def asyncSetUp(self):
+        from server import main
+
+        self.main = main
+        self.ctx = {"account_id": "acc-1", "login_name": "cost", "kind": "internal", "session_id": "s1"}
+        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test")
+
+    async def asyncTearDown(self):
+        await self.client.aclose()
+
+    def _as(self, role):
+        return (
+            mock.patch.object(self.main, "_session", return_value=self.ctx),
+            mock.patch.object(self.main, "_role_of", return_value=role),
+        )
+
+    async def test_allowed_roles_pass_action_gate(self):
+        for role in ("platform_admin", "ops", "cost_admin", "internal_readonly"):
+            session_patch, role_patch = self._as(role)
+            with session_patch, role_patch, mock.patch.object(self.main, "REGISTRY_DB", ""):
+                response = await self.client.get("/api/providers/balances/latest")
+            self.assertNotEqual(response.status_code, 403, role)
+
+    async def test_forbidden_roles_403_with_action_name(self):
+        routes = [
+            ("POST", "/api/providers/deepseek/balance"),
+            ("POST", "/api/providers/balances/query"),
+            ("GET", "/api/providers/deepseek/balance/history"),
+            ("GET", "/api/providers/balances/latest"),
+        ]
+        with mock.patch("server.auth.bindings.bound_ok", return_value=False):
+            for role in ("internal_member", "org_admin", "org_member"):
+                session_patch, role_patch = self._as(role)
+                with session_patch, role_patch:
+                    for method, path in routes:
+                        response = await self.client.request(
+                            method, path, json={} if method == "POST" else None
+                        )
+                        self.assertEqual(response.status_code, 403, (role, path))
+                        self.assertEqual(response.json()["action"], "provider_balance.read")
+                        self.assertEqual(response.json()["error"], "forbidden")
+
+    async def test_cost_admin_still_denied_probe_run(self):
+        session_patch, role_patch = self._as("cost_admin")
+        with session_patch, role_patch:
+            probe = await self.client.post("/api/endpoints/e1/probe")
+            sync = await self.client.post("/api/providers/deepseek/model-sync")
+        for response in (probe, sync):
+            self.assertEqual(response.status_code, 403)
+            self.assertEqual(response.json()["action"], "probe.run")
+
+
 class SchemaMigrationTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -334,7 +418,7 @@ class SchemaMigrationTests(unittest.TestCase):
         boot, alice, ext = self._make_v2_accounts()
         AuthStore(self.db).initialize()
         conn = sqlite3.connect(self.db)
-        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
         roles = dict(conn.execute("SELECT account_id, role FROM admin_account_roles").fetchall())
         conn.close()
         self.assertEqual(roles.get(boot), "platform_admin")

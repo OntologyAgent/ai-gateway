@@ -623,6 +623,140 @@ pub async fn provider_models(
     }))
 }
 
+// ─── M2.6 上游余额 / 额度查询 ─────────────────────────────────────────────────
+//
+// 设计 §3.2 / §3.3 / §6：接入方模板决定有没有余额能力；不支持的模板在网关就地返回
+// 200 unsupported 信封，不出站。支持的模板由 balance 模块按编译期固定地址与接入方自己的
+// 凭证查询；响应只含统一信封或稳定错误码，不含上游地址、原始正文或密钥。
+
+/// 请求体：可选 `{"refresh": bool}`；未知字段忽略；空体等价于 `refresh=false`。
+/// 非法 JSON、非对象或 `refresh` 不是布尔都返回 422 `invalid_request`。
+fn parse_balance_refresh(body: &[u8]) -> Result<bool, ()> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(false);
+    }
+    let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| ())?;
+    let Some(object) = value.as_object() else {
+        return Err(());
+    };
+    match object.get("refresh") {
+        None => Ok(false),
+        Some(value) => value.as_bool().ok_or(()),
+    }
+}
+
+/// 集成测试夹具：模板余额地址固定为公网 https，集成测试无法让本地假上游接住请求。
+/// 只有网关按既有测试口径启动时（监听 loopback + `GATEWAY_UPSTREAM_ALLOW_HTTP=1`，
+/// 数据面上游基址本身是 loopback http）才把已声明支持的模板地址改写到该 loopback
+/// 基址；只替换 scheme / host / port，路径保持模板原样。生产配置（https 或非
+/// loopback）永不触发，模板固定 host 的约束不变。
+fn loopback_test_balance_template(state: &AppState, preset_id: &str) -> Option<PresetBalance> {
+    if !state.cfg.listen_addr.ip().is_loopback() {
+        return None;
+    }
+    if std::env::var("GATEWAY_UPSTREAM_ALLOW_HTTP").ok().as_deref() != Some("1") {
+        return None;
+    }
+    let base = &state.cfg.upstream_base_url;
+    if base.scheme() != "http" {
+        return None;
+    }
+    let is_loopback = match base.host()? {
+        url::Host::Domain(domain) => domain.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+    };
+    if !is_loopback {
+        return None;
+    }
+    let presets = crate::presets::all().ok()?;
+    let preset = presets.iter().find(|item| item.preset_id == preset_id)?;
+    let balance = preset.balance.as_ref()?;
+    if balance.status != "supported" {
+        return None;
+    }
+    let mut rewritten = url::Url::parse(balance.url.as_deref()?).ok()?;
+    rewritten.set_scheme("http").ok()?;
+    rewritten.set_host(Some(base.host_str()?)).ok()?;
+    rewritten
+        .set_port(Some(base.port_or_known_default()?))
+        .ok()?;
+    let mut patched = balance.clone();
+    patched.url = Some(rewritten.to_string());
+    Some(patched)
+}
+
+async fn query_provider_balance_for(
+    state: &AppState,
+    provider_id: &str,
+    source: &ProviderModelsCredential,
+    refresh: bool,
+) -> Result<BalanceEnvelope, BalanceError> {
+    if let Some(preset_id) = source.provider_type.as_deref() {
+        if let Some(template) = loopback_test_balance_template(state, preset_id) {
+            return state
+                .balance
+                .query_resolved(
+                    provider_id,
+                    preset_id,
+                    &template,
+                    source.credential.as_ref(),
+                    source.credential_fingerprint.as_deref(),
+                    refresh,
+                )
+                .await;
+        }
+    }
+    query_provider_balance(
+        &state.balance,
+        ProviderBalanceQuery {
+            provider_id,
+            preset_id: source.provider_type.as_deref(),
+            credential: source.credential.as_ref(),
+            credential_fingerprint: source.credential_fingerprint.as_deref(),
+            refresh,
+        },
+    )
+    .await
+}
+
+fn balance_error_response(error: &BalanceError) -> Response {
+    let status = StatusCode::from_u16(error.http_status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let body = serde_json::to_value(error).unwrap_or_else(|_| json!({ "error": error.code }));
+    (status, admin_headers(), body.to_string()).into_response()
+}
+
+/// `POST /admin/providers/{id}/balance`：按接入方模板与自有凭证查询上游余额 / 额度。
+///
+/// 只读查询：不改登记库、不进熔断、不产生用量事件。模板不支持是正常语义（200
+/// `status=unsupported`），且不出站。
+pub async fn provider_balance(
+    State(state): State<AppState>,
+    Path(provider_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(resp) = authorize(&state, &headers) {
+        return resp;
+    }
+    let refresh = match parse_balance_refresh(&body) {
+        Ok(refresh) => refresh,
+        Err(()) => return admin_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_request"),
+    };
+    let Some(path) = state.cfg.registry_path.as_ref() else {
+        return admin_error(StatusCode::NOT_FOUND, "registry_not_configured");
+    };
+    let source = match provider_models_credential(FsPath::new(path), &provider_id).await {
+        Ok(Some(source)) => source,
+        Ok(None) => return admin_error(StatusCode::NOT_FOUND, "provider_not_found"),
+        Err(_) => return admin_error(StatusCode::SERVICE_UNAVAILABLE, "registry_unreadable"),
+    };
+    match query_provider_balance_for(&state, &provider_id, &source, refresh).await {
+        Ok(envelope) => ok_json(serde_json::to_value(envelope).unwrap_or_else(|_| json!({}))),
+        Err(error) => balance_error_response(&error),
+    }
+}
+
 // ─── M0.2/M0.3 闭环 ──────────────────────────────────────────────────────────
 //
 // snapshot 同时给出「已加载快照」（endpoint_count / content_hash / loaded_at）与「库侧
@@ -635,6 +769,7 @@ pub async fn provider_models(
 // 欠的账自动清零。「哪次变更待重载」的归因由 admin apply 落审计记录时承担。
 
 use axum::{
+    body::Bytes,
     extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
@@ -647,8 +782,13 @@ use serde_json::json;
 
 use crate::app::AppState;
 use crate::auth::verify_static_token;
+use crate::balance::{query_provider_balance, BalanceEnvelope, BalanceError, ProviderBalanceQuery};
 use crate::config::{Config, KeysStoreConfig};
-use crate::registry::{probe_db, provider_models_credential, DbProbe, Registry, RegistryError};
+use crate::presets::PresetBalance;
+use crate::registry::{
+    probe_db, provider_models_credential, DbProbe, ProviderModelsCredential, Registry,
+    RegistryError,
+};
 use crate::schema::{inspect, StoreSchema};
 use crate::secret::SecretString;
 use crate::version;
@@ -856,6 +996,35 @@ mod tests {
     use super::*;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn parse_balance_refresh_accepts_optional_bool_and_ignores_unknown_fields() {
+        assert_eq!(parse_balance_refresh(b""), Ok(false));
+        assert_eq!(parse_balance_refresh(b" \n\t"), Ok(false));
+        assert_eq!(parse_balance_refresh(b"{}"), Ok(false));
+        assert_eq!(parse_balance_refresh(br#"{"refresh":true}"#), Ok(true));
+        assert_eq!(parse_balance_refresh(br#"{"refresh":false}"#), Ok(false));
+        assert_eq!(
+            parse_balance_refresh(br#"{"refresh":true,"url":"http://evil","credential":"sk-x"}"#),
+            Ok(true)
+        );
+        for bad in [
+            &b"not json"[..],
+            br#"{"refresh":"true"}"#,
+            br#"{"refresh":null}"#,
+            br#"{"refresh":1}"#,
+            b"[]",
+            b"null",
+            b"true",
+        ] {
+            assert_eq!(
+                parse_balance_refresh(bad),
+                Err(()),
+                "body={}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+    }
 
     #[test]
     fn parse_provider_models_accepts_object_and_string_items() {

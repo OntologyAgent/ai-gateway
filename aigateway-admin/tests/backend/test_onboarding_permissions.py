@@ -1,4 +1,4 @@
-"""WP03 入驻权限边界测试：33×8 矩阵、internal_member 绑定范围、路由分类与受控开通入口。"""
+"""WP03 入驻权限边界测试：34×8 矩阵、internal_member 绑定范围、路由分类与受控开通入口。"""
 
 from __future__ import annotations
 
@@ -85,11 +85,11 @@ def _make_keys_db(path: Path) -> None:
 
 
 class MatrixBoundaryTests(unittest.TestCase):
-    def test_matrix_payload_has_eight_roles_and_thirty_three_actions(self):
+    def test_matrix_payload_has_eight_roles_and_thirty_four_actions(self):
         payload = perm.matrix_payload()
         self.assertEqual([r["id"] for r in payload["roles"]], list(perm.ROLES))
         self.assertEqual(len(payload["roles"]), 8)
-        self.assertEqual(len(payload["actions"]), 33)
+        self.assertEqual(len(payload["actions"]), 34)
         self.assertEqual([a["id"] for a in payload["actions"]], list(perm.ACTIONS))
         for action in payload["actions"]:
             self.assertEqual(set(action["rules"]), set(perm.ROLES), action["id"])

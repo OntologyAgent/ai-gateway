@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { MetricCard } from "@/components/app/MetricCard";
+import { ProviderBalanceSummaryPanel } from "@/components/app/ProviderBalanceSummaryPanel";
 import { operationLabel } from "@/components/app/changeFormat";
 import { fetchChanges, fetchProviders, type ChangeRecord, type Provider } from "@/lib/changes";
 import { fetchEndpoints, type EndpointsPayload } from "@/lib/endpoints";
@@ -369,6 +370,8 @@ export function Overview() {
           )}
         </section>
       </div>
+
+      <ProviderBalanceSummaryPanel variant="overview" className="mb-4" />
 
       <section className="glass rounded-card px-5 py-4">
         <h2 className="mb-2.5 text-[length:var(--text-page-desc)] font-medium">快捷入口</h2>

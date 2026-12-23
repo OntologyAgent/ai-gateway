@@ -628,6 +628,163 @@
       }
     },
     {
+      "preset_id": "kimi-coding",
+      "name": "Kimi Coding Plan",
+      "family": "Moonshot",
+      "category": "official",
+      "protocols": [
+        "anthropic_messages",
+        "openai_chat",
+        "openai_responses"
+      ],
+      "base_urls": {
+        "anthropic_messages": "https://api.kimi.com/coding",
+        "openai_chat": "https://api.kimi.com/coding/v1",
+        "openai_responses": "https://api.kimi.com/coding/v1"
+      },
+      "icon_key": "moonshot",
+      "brand_color": "#1F1F1F",
+      "website": "https://www.kimi.com/code/",
+      "api_key_url": "https://www.kimi.com/code/console",
+      "models_url": "https://api.kimi.com/coding/v1/models",
+      "models_auth": "bearer",
+      "data_sources": [
+        {
+          "source_id": "membership-docs",
+          "kind": "product",
+          "url": "https://www.kimi.com/code/docs/en/kimi-code/membership.html",
+          "label": "Kimi Code 会员权益与额度",
+          "extract_hint": "提取 Kimi Code 套餐档位、额度窗口、Extra Usage 与超限规则",
+          "enabled_by_default": true
+        },
+        {
+          "source_id": "models-docs",
+          "kind": "model",
+          "url": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "label": "Kimi Code 模型与协议地址",
+          "extract_hint": "提取 Kimi Code 模型 ID、上下文、思考档位与协议地址",
+          "enabled_by_default": true
+        }
+      ],
+      "default_models": [
+        {
+          "client": "kimi-k3.1-pro",
+          "upstream": "k3.1-pro",
+          "context_window": 1048576,
+          "input_modalities": [
+            "text",
+            "image",
+            "video"
+          ],
+          "effort_levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "effort_default": "high"
+        },
+        {
+          "client": "k3.2-flash",
+          "upstream": "k3.2-flash",
+          "context_window": 1048576,
+          "input_modalities": [
+            "text",
+            "image",
+            "video"
+          ],
+          "effort_levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "effort_default": "high"
+        },
+        {
+          "client": "kimi-k3.1-pro-highspeed",
+          "upstream": "k3.1-pro-highspeed",
+          "context_window": 1048576,
+          "input_modalities": [
+            "text",
+            "image",
+            "video"
+          ],
+          "effort_levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "effort_default": "high"
+        },
+        {
+          "client": "k3",
+          "upstream": "k3",
+          "context_window": 1048576,
+          "input_modalities": [
+            "text",
+            "image",
+            "video"
+          ],
+          "effort_levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "effort_default": "high"
+        },
+        {
+          "client": "k3-256k",
+          "upstream": "k3-256k",
+          "context_window": 262144,
+          "input_modalities": [
+            "text",
+            "image"
+          ],
+          "effort_levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "effort_default": "high"
+        },
+        {
+          "client": "kimi-for-coding",
+          "upstream": "kimi-for-coding",
+          "context_window": 1048576,
+          "input_modalities": [
+            "text",
+            "image",
+            "video"
+          ],
+          "effort_levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "effort_default": "max"
+        },
+        {
+          "client": "kimi-for-coding-highspeed",
+          "upstream": "kimi-for-coding-highspeed",
+          "context_window": 262144,
+          "input_modalities": [
+            "text",
+            "image",
+            "video"
+          ]
+        }
+      ],
+      "balance": {
+        "status": "supported",
+        "adapter": "kimi_coding_quota",
+        "parser_version": 1,
+        "url": "https://api.kimi.com/coding/v1/usages",
+        "auth": "bearer",
+        "timeout_ms": 5000,
+        "max_response_bytes": 65536,
+        "experimental": true
+      }
+    },
+    {
       "preset_id": "minimax",
       "name": "MiniMax",
       "family": "MiniMax",
@@ -646,6 +803,78 @@
       "api_key_url": "https://platform.minimax.io",
       "models_url": "https://api.minimax.io/v1/models",
       "models_auth": "bearer",
+      "default_models": [
+        {
+          "client": "MiniMax-M4",
+          "upstream": "MiniMax-M4",
+          "context_window": 1000000,
+          "max_output_tokens": 131072,
+          "input_modalities": [
+            "text",
+            "image"
+          ],
+          "effort_levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "effort_default": "max"
+        },
+        {
+          "client": "MiniMax-M3.1-Flash",
+          "upstream": "MiniMax-M3.1-Flash",
+          "context_window": 1000000,
+          "max_output_tokens": 131072,
+          "input_modalities": [
+            "text",
+            "image"
+          ]
+        }
+      ],
+      "balance": {
+        "status": "unsupported",
+        "reason": "no_public_api"
+      }
+    },
+    {
+      "preset_id": "minimax-coding",
+      "name": "MiniMax M Plan",
+      "family": "MiniMax",
+      "category": "official",
+      "protocols": [
+        "anthropic_messages",
+        "openai_chat"
+      ],
+      "base_urls": {
+        "anthropic_messages": "https://api.minimax.io/anthropic",
+        "openai_chat": "https://api.minimax.io/v1"
+      },
+      "icon_key": "minimax",
+      "brand_color": "#FF4D2A",
+      "website": "https://www.minimax.io/m-plan",
+      "api_key_url": "https://platform.minimax.io/subscribe/coding-plan",
+      "models_url": "https://api.minimax.io/v1/models",
+      "models_auth": "bearer",
+      "data_sources": [
+        {
+          "source_id": "m-plan-faq",
+          "kind": "product",
+          "url": "https://platform.minimax.io/docs/m-plan/faq.md",
+          "label": "MiniMax M Plan 常见问题",
+          "extract_hint": "提取 M Plan 档位、额度窗口、Credits 与密钥隔离规则",
+          "enabled_by_default": true
+        },
+        {
+          "source_id": "m-plan",
+          "kind": "price",
+          "url": "https://www.minimax.io/m-plan",
+          "label": "MiniMax M Plan 套餐页",
+          "extract_hint": "提取 M Plan 档位价格与模型额度分组",
+          "enabled_by_default": true
+        }
+      ],
       "default_models": [
         {
           "client": "MiniMax-M4",

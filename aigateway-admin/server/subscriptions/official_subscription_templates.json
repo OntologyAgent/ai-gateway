@@ -1,5 +1,5 @@
 {
-  "template_version": "2026-12-17.2",
+  "template_version": "2026-12-23.1",
   "entries": [
     {
       "template_id": "glm-coding-lite",
@@ -270,7 +270,7 @@
     },
     {
       "template_id": "kimi-code-plus",
-      "preset_id": "moonshot",
+      "preset_id": "kimi-coding",
       "provider_name": "Kimi Code（Kimi 会员）",
       "product_line": "kimi_code",
       "plan_id": "kimi-code-plus",
@@ -341,7 +341,7 @@
     },
     {
       "template_id": "kimi-code-pro",
-      "preset_id": "moonshot",
+      "preset_id": "kimi-coding",
       "provider_name": "Kimi Code（Kimi 会员）",
       "product_line": "kimi_code",
       "plan_id": "kimi-code-pro",
@@ -412,7 +412,7 @@
     },
     {
       "template_id": "kimi-code-max",
-      "preset_id": "moonshot",
+      "preset_id": "kimi-coding",
       "provider_name": "Kimi Code（Kimi 会员）",
       "product_line": "kimi_code",
       "plan_id": "kimi-code-max",
@@ -483,7 +483,7 @@
     },
     {
       "template_id": "kimi-code-ultra",
-      "preset_id": "moonshot",
+      "preset_id": "kimi-coding",
       "provider_name": "Kimi Code（Kimi 会员）",
       "product_line": "kimi_code",
       "plan_id": "kimi-code-ultra",
@@ -554,7 +554,7 @@
     },
     {
       "template_id": "minimax-m-plan-go",
-      "preset_id": "minimax",
+      "preset_id": "minimax-coding",
       "provider_name": "MiniMax M Plan",
       "product_line": "minimax_m_plan",
       "plan_id": "minimax-m-plan-go",
@@ -646,7 +646,7 @@
     },
     {
       "template_id": "minimax-m-plan-explore",
-      "preset_id": "minimax",
+      "preset_id": "minimax-coding",
       "provider_name": "MiniMax M Plan",
       "product_line": "minimax_m_plan",
       "plan_id": "minimax-m-plan-explore",
@@ -738,7 +738,7 @@
     },
     {
       "template_id": "minimax-m-plan-build",
-      "preset_id": "minimax",
+      "preset_id": "minimax-coding",
       "provider_name": "MiniMax M Plan",
       "product_line": "minimax_m_plan",
       "plan_id": "minimax-m-plan-build",
@@ -830,7 +830,7 @@
     },
     {
       "template_id": "minimax-m-plan-scale",
-      "preset_id": "minimax",
+      "preset_id": "minimax-coding",
       "provider_name": "MiniMax M Plan",
       "product_line": "minimax_m_plan",
       "plan_id": "minimax-m-plan-scale",

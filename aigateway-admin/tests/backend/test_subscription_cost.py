@@ -80,11 +80,11 @@ class TemplateAndPureFunctionTests(unittest.TestCase):
             self.assertEqual(entry["terms"][0]["price_micros"], entry["price_json"]["price_micros"])
             self.assertEqual(entry["terms"][1]["price_micros"], entry["price_json"]["term_prices"]["quarter"])
             self.assertEqual(entry["terms"][2]["price_micros"], entry["price_json"]["term_prices"]["year"])
-        kimi = subscription_templates.match_templates(catalog, preset_id="moonshot", model="kimi-k3.1-pro")
+        kimi = subscription_templates.match_templates(catalog, preset_id="kimi-coding", model="kimi-k3.1-pro")
         self.assertEqual([entry["tier"] for entry in kimi], ["Plus", "Pro", "Max", "Ultra"])
         self.assertEqual([item["term"] for item in kimi[0]["terms"]], ["month", "year"])
         self.assertEqual(kimi[0]["terms"][0]["price_micros"], 99000000)
-        minimax = subscription_templates.match_templates(catalog, preset_id="minimax", model="MiniMax-M4")
+        minimax = subscription_templates.match_templates(catalog, preset_id="minimax-coding", model="MiniMax-M4")
         self.assertEqual([entry["tier"] for entry in minimax], ["Go", "Explore", "Build", "Scale"])
         self.assertEqual([item["term"] for item in minimax[0]["terms"]], ["month", "year"])
         self.assertEqual(minimax[0]["currency"], "USD")
@@ -398,7 +398,7 @@ class SubscriptionChatToolTests(unittest.TestCase):
         templates = chat_tools.dispatch("list_subscription_templates", {})
         self.assertTrue(templates["ok"], templates)
         self.assertEqual(templates["total"], 11)
-        self.assertEqual(chat_tools.dispatch("list_subscription_templates", {"preset_id": "moonshot"})["total"], 4)
+        self.assertEqual(chat_tools.dispatch("list_subscription_templates", {"preset_id": "kimi-coding"})["total"], 4)
         self.assertEqual(chat_tools.dispatch("list_subscription_templates", {"model": "glm-5.4"})["total"], 3)
         blocks, diagnostics = chat_a2ui.blocks_for_tool("list_subscription_templates", templates, "tpl")
         self.assertEqual(diagnostics, [])
@@ -451,7 +451,7 @@ class SubscriptionChatToolTests(unittest.TestCase):
     def test_write_forms_prefill_and_validation(self):
         # 新建订阅：模板匹配、周期、日期与编号校验
         proposed = chat_write.propose("subscription_create", {
-            "preset_id": "moonshot", "term": "year", "date": "2026-12-17", "subscription_id": "sub-kimi-plus-chat",
+            "preset_id": "kimi-coding", "term": "year", "date": "2026-12-17", "subscription_id": "sub-kimi-plus-chat",
         })
         self.assertTrue(proposed["ok"], proposed)
         values = {field["name"]: field.get("value") for field in proposed["form"]["fields"]}
@@ -612,7 +612,7 @@ class SubscriptionAccessTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("gateway_unreachable:ConnectError", ctx.exception.detail)
 
     async def test_verify_key_rejects_missing_or_invalid_gateway_preset(self):
-        without_minimax = [item for item in self.gateway_presets if item.get("preset_id") != "minimax"]
+        without_minimax = [item for item in self.gateway_presets if item.get("preset_id") != "minimax-coding"]
         with self.assertRaises(subscription_access.SubscriptionAccessError) as ctx:
             await subscription_access.verify_key("minimax-m-plan-go", "sk-test-secret-key-1234567890", presets=without_minimax)
         self.assertEqual((ctx.exception.code, ctx.exception.status), ("access_preset_missing", 422))
@@ -640,12 +640,12 @@ class SubscriptionAccessTests(unittest.IsolatedAsyncioTestCase):
             result = await subscription_access.verify_key("minimax-m-plan-go", "  " + key + "  ", presets=self.gateway_presets)
         self.assertTrue(result["ok"])
         self.assertEqual(result["template_id"], "minimax-m-plan-go")
-        self.assertEqual(result["preset_id"], "minimax")
+        self.assertEqual(result["preset_id"], "minimax-coding")
         self.assertEqual(result["provider_name"], "MiniMax M Plan")
         self.assertEqual(result["model_count"], 3)
         self.assertEqual(result["matched_models"], ["MiniMax-M4", "MiniMax-M3.1-Flash"])
-        self.assertEqual(result["access"]["preset_id"], "minimax")
-        self.assertEqual(result["access"]["provider_name"], "MiniMax")
+        self.assertEqual(result["access"]["preset_id"], "minimax-coding")
+        self.assertEqual(result["access"]["provider_name"], "MiniMax M Plan")
         self.assertEqual(result["access"]["base_urls"]["openai_chat"], "https://api.minimax.io/v1")
         self.assertEqual(upstream.await_args.args[0]["base_urls"]["openai_chat"], "https://api.minimax.io/v1")
         self.assertNotIn(key, json.dumps(result, ensure_ascii=False))

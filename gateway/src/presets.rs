@@ -21,7 +21,7 @@ pub const ALLOWED_MODELS_AUTH: [&str; 3] = ["bearer", "anthropic", "none"];
 
 /// 余额 / 额度查询能力（M2.6）：状态、适配器闭集、鉴权方式与不支持原因。
 pub const ALLOWED_BALANCE_STATUSES: [&str; 2] = ["supported", "unsupported"];
-pub const ALLOWED_BALANCE_ADAPTERS: [&str; 7] = [
+pub const ALLOWED_BALANCE_ADAPTERS: [&str; 8] = [
     "deepseek_balance",
     "openrouter_credits",
     "moonshot_balance",
@@ -29,6 +29,7 @@ pub const ALLOWED_BALANCE_ADAPTERS: [&str; 7] = [
     "zhipu_balance",
     "zhipu_coding_quota",
     "minimax_coding_quota",
+    "kimi_coding_quota",
 ];
 pub const ALLOWED_BALANCE_AUTH: [&str; 4] = ["bearer", "raw_authorization", "x_api_key", "none"];
 pub const ALLOWED_BALANCE_REASONS: [&str; 5] = [
@@ -871,6 +872,8 @@ mod tests {
             "zhipu",
             "zhipu-coding",
             "moonshot",
+            "kimi-coding",
+            "minimax-coding",
         ] {
             let preset = presets
                 .iter()
@@ -1021,7 +1024,7 @@ mod tests {
     #[test]
     fn shipped_catalog_declares_balance_for_every_preset() {
         let presets = all().expect("目录有效");
-        assert_eq!(presets.len(), 12, "内置模板应为 12 个");
+        assert_eq!(presets.len(), 14, "内置模板应为 14 个");
         for preset in presets {
             let balance = preset
                 .balance
@@ -1293,9 +1296,16 @@ mod tests {
                 true,
             ),
             (
-                "minimax",
+                "minimax-coding",
                 "minimax_coding_quota",
                 "https://api.minimax.io/v1/api/openplatform/coding_plan/remains",
+                "bearer",
+                true,
+            ),
+            (
+                "kimi-coding",
+                "kimi_coding_quota",
+                "https://api.kimi.com/coding/v1/usages",
                 "bearer",
                 true,
             ),
@@ -1318,6 +1328,7 @@ mod tests {
             ("anthropic", "inference_key_not_accepted"),
             ("dashscope", "requires_cloud_credentials"),
             ("volcengine", "requires_cloud_credentials"),
+            ("minimax", "no_public_api"),
             ("custom", "custom_required"),
         ];
         for (id, reason) in unsupported {

@@ -59,7 +59,7 @@ const PROVIDER_META = [
   { id: "deepseek-main", name: "DeepSeek 主号", type: "deepseek" },
   { id: "deepseek-zero", name: "DeepSeek 备用", type: "deepseek" },
   { id: "deepseek-zero2", name: "DeepSeek 零余额 2", type: "deepseek" },
-  { id: "minmax-never", name: "MiniMax M Plan", type: "minimax" },
+  { id: "minmax-never", name: "MiniMax M Plan", type: "minimax-coding" },
   { id: "moonshot-fail", name: "Moonshot 失败样本", type: "moonshot" },
   { id: "moonshot-fail2", name: "Moonshot 失败样本 2", type: "moonshot" },
   { id: "openai-main", name: "OpenAI 主号", type: "openai" },
@@ -90,10 +90,11 @@ const PRESET_NAMES = {
   "zhipu-coding": "智谱 Coding Plan",
   openai: "OpenAI",
   minimax: "MiniMax",
+  "minimax-coding": "MiniMax M Plan",
   moonshot: "Moonshot",
 };
 const PRESETS_API = Object.entries(PRESET_NAMES).map(([presetId, name]) => {
-  const supported = ["deepseek", "zhipu-coding", "minimax", "moonshot"].includes(presetId);
+  const supported = ["deepseek", "zhipu-coding", "minimax-coding", "moonshot"].includes(presetId);
   return {
     preset_id: presetId,
     name,
@@ -558,7 +559,7 @@ function balanceEntriesFixture() {
     {
       provider_id: "minmax-never",
       provider_name: "MiniMax M Plan",
-      preset_id: "minimax",
+      preset_id: "minimax-coding",
       enabled: true,
       support: "supported",
       unsupported_reason: null,
@@ -1558,7 +1559,11 @@ try {
     cardFor("moonshot-fail").includes("最近查询失败：上游余额接口超时") &&
       cardFor("moonshot-fail").includes("上次成功"),
   );
-  ok("UT-E2E-16", "列表卡片套餐额度摘要", cardFor("zhipu-plan").includes("套餐额度：5h 已用 85%"));
+  ok(
+    "UT-E2E-16",
+    "列表卡片套餐额度摘要",
+    cardFor("zhipu-plan").includes("套餐额度：5h 已用 85% · 周 已用 60%"),
+  );
   await waitUntil(() => onlyNeverAutoBatch(state), 10000);
   ok(
     "UT-E2E-22",

@@ -485,6 +485,8 @@ export function poolWindowLabel(window?: string | null): string {
   if (key === "weekly" || key === "week" || key === "7d") return "周";
   if (key === "daily" || key === "day" || key === "24h") return "日";
   if (key === "monthly" || key === "month") return "月";
+  if (key === "month_total" || key === "monthly_total") return "月总额度";
+  if (key === "month_code" || key === "monthly_code") return "月编程额度";
   if (key === "hourly" || key === "1h") return "小时";
   return raw;
 }
@@ -589,7 +591,7 @@ function windowRank(window?: string | null): number {
   if (key === "5h" || key === "5_hour" || key === "5_hours" || key === "hourly" || key === "1h") return 0;
   if (key === "daily" || key === "day" || key === "24h") return 1;
   if (key === "weekly" || key === "week" || key === "7d") return 2;
-  if (key === "monthly" || key === "month") return 3;
+  if (key === "monthly" || key === "month" || key === "month_total" || key === "monthly_total" || key === "month_code" || key === "monthly_code") return 3;
   if (!key) return 5;
   return 4;
 }
@@ -1039,7 +1041,7 @@ export function providerBalanceSummary(
   }
 
   if (highestPool) {
-    const valueText = highestPool.text;
+    const valueText = quotaPools.map((pool) => poolUsageText(pool)).join(" · ");
     const tone = highestPool.usedPercent !== null && highestPool.usedPercent >= 80 ? "warn" : "ok";
     return {
       ...base,

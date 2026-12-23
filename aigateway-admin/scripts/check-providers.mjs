@@ -152,7 +152,28 @@ await page.route("**/api/provider-models", (route) =>
 );
 await page.goto(BASE + "/providers", { waitUntil: "networkidle" });
 await openWizard();
-const templateCards = await page.locator("div.grid.grid-cols-2 > button").count();
+const templateCards = await page.locator('[data-testid="wizard-template-panel-official"] [data-preset-id]').count();
+const tabLabels = (await page.locator('[data-testid="wizard-template-tabs"] [role="tab"]').allInnerTexts()).map((text) => text.replace(/\s+/g, " ").trim());
+const presetIdsIn = (panel) =>
+  page.locator('[data-testid="wizard-template-panel-' + panel + '"] [data-preset-id]').evaluateAll((els) => els.map((el) => el.getAttribute("data-preset-id")));
+const officialPresets = await presetIdsIn("official");
+await page.locator('[data-testid="wizard-template-tab-cloud"]').click();
+await page.locator('[data-testid="wizard-template-panel-cloud"]').waitFor({ timeout: 5000 });
+const cloudPresets = await presetIdsIn("cloud");
+await page.locator('[data-testid="wizard-template-tab-aggregator"]').click();
+await page.locator('[data-testid="wizard-template-panel-aggregator"]').waitFor({ timeout: 5000 });
+const aggregatorPresets = await presetIdsIn("aggregator");
+const extrasPresets = await page.locator('[data-testid="wizard-template-extras"] [data-preset-id]').evaluateAll((els) => els.map((el) => el.getAttribute("data-preset-id")));
+await page.locator('[data-testid="wizard-template-tab-official"]').click();
+await page.locator('[data-testid="wizard-template-panel-official"]').waitFor({ timeout: 5000 });
+out.wizardTabs = {
+  threeTabs: tabLabels.length === 3 && tabLabels[0].startsWith("官方") && tabLabels[1].startsWith("云厂商") && tabLabels[2].startsWith("聚合网关"),
+  official: officialPresets.includes("deepseek") && officialPresets.includes("zhipu-coding") && officialPresets.includes("kimi-coding") && officialPresets.includes("minimax-coding"),
+  cloud: same(cloudPresets, ["dashscope", "volcengine"]),
+  aggregator: same(aggregatorPresets, ["siliconflow", "openrouter"]),
+  customInExtras: extrasPresets.includes("custom") && !officialPresets.includes("custom"),
+  officialCardVisible: (await page.locator('[data-testid="wizard-template-panel-official"] [data-preset-id="deepseek"]').count()) === 1,
+};
 await pickDeepSeek();
 await page.locator("#nw-id").fill(NEW_PID);
 await page.locator("#nw-name").fill("接入方回归用例");

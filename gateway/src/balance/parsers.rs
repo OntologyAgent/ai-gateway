@@ -1,4 +1,4 @@
-//! 7 个编译期适配器的白名单解析（设计 §6.3）。
+//! 8 个编译期适配器的白名单解析（设计 §6.3）。
 //!
 //! 只取白名单字段、不保留原始 JSON；金额用十进制字符串、百分比 clamp 到 0–100、
 //! 重置时间毫秒转 RFC3339 UTC（<=0 或缺省为 null）。
@@ -84,6 +84,7 @@ pub fn parse_balance(
         "zhipu_balance" => zhipu_balance(payload, currency_hint).map(balance_output),
         "zhipu_coding_quota" => zhipu_coding_quota(payload),
         "minimax_coding_quota" => minimax_coding_quota(payload),
+        "kimi_coding_quota" => kimi_coding_quota(payload),
         _ => Err(ParseError),
     }
 }
@@ -560,6 +561,144 @@ fn minimax_coding_quota(payload: &Value) -> Result<ParseOutput, ParseError> {
         items: Vec::new(),
         pools,
     }))
+}
+
+// ─── 8. Kimi Coding Plan 额度 ────────────────────────────────────────────────
+
+/// Kimi Code `/coding/v1/usages`：兼容旧计数字段（limits[].detail / usage）与
+/// 新套餐比例字段（usages.limit_5h / limit_7d / limit_month_total / limit_month_code）。
+fn kimi_coding_quota(payload: &Value) -> Result<ParseOutput, ParseError> {
+    let object = payload.as_object().ok_or(ParseError)?;
+    let has_limits = object.get("limits").and_then(Value::as_array).is_some();
+    let has_usage = object.get("usage").and_then(Value::as_object).is_some();
+    let has_usages = object.get("usages").and_then(Value::as_object).is_some();
+    if !has_limits && !has_usage && !has_usages {
+        return Err(ParseError);
+    }
+    let mut pools = Vec::new();
+    if let Some(limits) = object.get("limits").and_then(Value::as_array) {
+        for item in limits {
+            let Some(detail) = item.get("detail").and_then(Value::as_object) else {
+                continue;
+            };
+            if let Some(pool) = kimi_legacy_pool(detail, "tokens_5h", "5h") {
+                pools.push(pool);
+                break;
+            }
+        }
+    }
+    if !pools.iter().any(|pool| pool.id == "tokens_week") {
+        if let Some(usage) = object.get("usage").and_then(Value::as_object) {
+            if let Some(pool) = kimi_legacy_pool(usage, "tokens_week", "week") {
+                pools.push(pool);
+            }
+        }
+    }
+    if let Some(usages) = object.get("usages").and_then(Value::as_object) {
+        for (field, id, window) in [
+            ("limit_5h", "tokens_5h", "5h"),
+            ("limit_7d", "tokens_week", "week"),
+            ("limit_month_total", "tokens_month_total", "month_total"),
+            ("limit_month_code", "tokens_month_code", "month_code"),
+        ] {
+            if pools.iter().any(|pool| pool.id == id) {
+                continue;
+            }
+            let Some(entry) = usages.get(field).and_then(Value::as_object) else {
+                continue;
+            };
+            let Some(ratio) = entry.get("used_ratio").and_then(number_f64) else {
+                continue;
+            };
+            if !ratio.is_finite() || ratio < 0.0 {
+                continue;
+            }
+            let reset = entry
+                .get("reset_time")
+                .or_else(|| entry.get("resetTime"))
+                .and_then(kimi_reset_millis);
+            pools.push(used_percent_pool(id, window, ratio * 100.0, reset));
+        }
+    }
+    Ok(ParseOutput::Balance(NormalizedBalance {
+        items: Vec::new(),
+        pools,
+    }))
+}
+
+fn kimi_legacy_pool(object: &Map<String, Value>, id: &str, window: &str) -> Option<QuotaPool> {
+    let limit = object.get("limit").and_then(number_f64)?;
+    let remaining = object.get("remaining").and_then(number_f64)?;
+    if limit <= 0.0 {
+        return None;
+    }
+    let used = ((limit - remaining) / limit) * 100.0;
+    let reset = object
+        .get("resetTime")
+        .or_else(|| object.get("reset_time"))
+        .and_then(kimi_reset_millis);
+    Some(used_percent_pool(id, window, used, reset))
+}
+
+fn kimi_reset_millis(value: &Value) -> Option<i64> {
+    match value {
+        Value::String(text) => kimi_iso_seconds(text)
+            .filter(|secs| *secs > 0)
+            .map(|secs| secs.saturating_mul(1000)),
+        Value::Number(_) => {
+            let raw = number_f64(value)?;
+            if !raw.is_finite() || raw <= 0.0 {
+                return None;
+            }
+            let millis = if raw < 1_000_000_000_000.0 {
+                (raw * 1000.0).round() as i64
+            } else {
+                raw as i64
+            };
+            (millis > 0).then_some(millis)
+        }
+        _ => None,
+    }
+}
+
+/// 接受秒级 RFC 3339（可带小数秒）；统一换算成 Unix 秒。
+fn kimi_iso_seconds(text: &str) -> Option<i64> {
+    let trimmed = text.trim();
+    if let Some(secs) = crate::time::unix_from_rfc3339(trimmed) {
+        return Some(secs);
+    }
+    let (head, tail) = trimmed.split_once('.')?;
+    let digits = tail
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(tail.len());
+    if digits == 0 {
+        return None;
+    }
+    let rest = &tail[digits..];
+    if !(rest.starts_with('Z')
+        || rest.starts_with('z')
+        || rest.starts_with('+')
+        || rest.starts_with('-'))
+    {
+        return None;
+    }
+    crate::time::unix_from_rfc3339(&format!("{head}{rest}"))
+}
+
+fn used_percent_pool(id: &str, window: &str, used: f64, reset_millis: Option<i64>) -> QuotaPool {
+    let used = used.clamp(0.0, 100.0);
+    let remaining = (100.0 - used).clamp(0.0, 100.0);
+    QuotaPool {
+        id: id.to_string(),
+        window: window.to_string(),
+        unit: "%".to_string(),
+        limit: 100,
+        used,
+        remaining,
+        reset_at: reset_millis.and_then(millis_to_rfc3339),
+        unlimited: false,
+        state: state_for(remaining).to_string(),
+    }
 }
 
 fn percent_pool(id: &str, window: &str, remaining: f64, reset_millis: Option<i64>) -> QuotaPool {
@@ -1508,6 +1647,140 @@ mod tests {
             });
             let out = balance("minimax_coding_quota", payload, None);
             assert!(out.pools[0].reset_at.is_none(), "end_time={value}");
+        }
+    }
+
+    #[test]
+    fn kimi_coding_parses_legacy_limits_and_usage() {
+        let out = balance(
+            "kimi_coding_quota",
+            json!({
+                "limits": [{"detail": {"limit": "100", "remaining": "77", "resetTime": "2030-01-01T05:00:00Z"}}],
+                "usage": {"limit": 100, "remaining": 40, "resetTime": "2030-01-08T00:00:00Z"}
+            }),
+            None,
+        );
+        assert!(out.items.is_empty());
+        assert_eq!(out.pools.len(), 2);
+        let five = &out.pools[0];
+        assert_eq!(five.id, "tokens_5h");
+        assert_eq!(five.window, "5h");
+        assert!((five.used - 23.0).abs() < 1e-9);
+        assert!((five.remaining - 77.0).abs() < 1e-9);
+        assert_eq!(five.reset_at.as_deref(), Some("2030-01-01T05:00:00Z"));
+        let week = &out.pools[1];
+        assert_eq!(week.id, "tokens_week");
+        assert_eq!(week.window, "week");
+        assert!((week.used - 60.0).abs() < 1e-9);
+        assert_eq!(week.reset_at.as_deref(), Some("2030-01-08T00:00:00Z"));
+    }
+
+    #[test]
+    fn kimi_coding_parses_ratio_fields_without_inventing_weekly() {
+        let out = balance(
+            "kimi_coding_quota",
+            json!({"usages": {
+                "limit_5h": {"used_ratio": 0.23, "reset_time": "2030-01-01T05:00:00Z"},
+                "limit_month_total": {"used_ratio": 0.4, "reset_time": "2030-02-01T00:00:00Z"},
+                "limit_month_code": {"used_ratio": 0.35, "reset_time": "2030-02-01T00:00:00Z"}
+            }}),
+            None,
+        );
+        assert_eq!(out.pools.len(), 3);
+        assert_eq!(out.pools[0].id, "tokens_5h");
+        assert_eq!(out.pools[0].window, "5h");
+        assert!((out.pools[0].used - 23.0).abs() < 1e-9);
+        assert_eq!(out.pools[1].id, "tokens_month_total");
+        assert_eq!(out.pools[1].window, "month_total");
+        assert!((out.pools[1].used - 40.0).abs() < 1e-9);
+        assert_eq!(out.pools[2].id, "tokens_month_code");
+        assert_eq!(out.pools[2].window, "month_code");
+        assert!((out.pools[2].used - 35.0).abs() < 1e-9);
+
+        let out = balance(
+            "kimi_coding_quota",
+            json!({"usages": {
+                "limit_5h": {"used_ratio": 0, "reset_time": "2030-01-01T05:00:00Z"},
+                "limit_7d": {"used_ratio": "0.6", "reset_time": "2030-01-08T00:00:00Z"}
+            }}),
+            None,
+        );
+        assert_eq!(out.pools.len(), 2);
+        assert_eq!(out.pools[0].used, 0.0);
+        assert_eq!(out.pools[1].id, "tokens_week");
+        assert!((out.pools[1].used - 60.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn kimi_coding_legacy_takes_precedence_and_invalid_ratio_skipped() {
+        let out = balance(
+            "kimi_coding_quota",
+            json!({
+                "limits": [{"detail": {"limit": "100", "remaining": "75"}}],
+                "usage": {"limit": "100", "remaining": "40"},
+                "usages": {
+                    "limit_5h": {"used_ratio": 0},
+                    "limit_7d": {"used_ratio": 0}
+                }
+            }),
+            None,
+        );
+        assert_eq!(out.pools.len(), 2);
+        assert!((out.pools[0].used - 25.0).abs() < 1e-9);
+        assert!((out.pools[1].used - 60.0).abs() < 1e-9);
+
+        let out = balance(
+            "kimi_coding_quota",
+            json!({"usages": {
+                "limit_5h": null,
+                "limit_7d": {"reset_time": "2030-01-08T00:00:00Z"},
+                "limit_month_total": {"used_ratio": "NaN"},
+                "limit_month_code": {"used_ratio": -0.1}
+            }}),
+            None,
+        );
+        assert!(out.pools.is_empty());
+
+        let out = balance(
+            "kimi_coding_quota",
+            json!({"usages": {
+                "limit_5h": {"used_ratio": 2.5},
+                "limit_7d": {"used_ratio": 0.0000001}
+            }}),
+            None,
+        );
+        assert_eq!(out.pools[0].used, 100.0);
+        assert_eq!(out.pools[0].remaining, 0.0);
+        assert_eq!(out.pools[0].state, "exhausted");
+        assert!(out.pools[1].used > 0.0);
+
+        for invalid in [json!({}), json!({"limits": "x"}), json!([])] {
+            assert!(parse("kimi_coding_quota", invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn kimi_coding_reset_time_formats() {
+        let epoch = crate::time::rfc3339_from_unix(1_766_500_000);
+        for (value, expected) in [
+            (json!("2026-12-23T07:00:00Z"), Some("2026-12-23T07:00:00Z")),
+            (
+                json!("2026-12-23T07:00:00.500Z"),
+                Some("2026-12-23T07:00:00Z"),
+            ),
+            (json!(1_766_500_000_000i64), Some(epoch.as_str())),
+            (json!(1_766_500_000i64), Some(epoch.as_str())),
+            (json!(0), None),
+            (json!(-5), None),
+            (json!(null), None),
+            (json!("not-a-date"), None),
+        ] {
+            let out = balance(
+                "kimi_coding_quota",
+                json!({"usages": {"limit_5h": {"used_ratio": 0.1, "reset_time": value}}}),
+                None,
+            );
+            assert_eq!(out.pools[0].reset_at.as_deref(), expected, "{value}");
         }
     }
 

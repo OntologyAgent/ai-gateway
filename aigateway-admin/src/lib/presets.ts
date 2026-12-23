@@ -98,7 +98,7 @@ export async function fetchProviderModels(presetId: string, apiKey: string): Pro
 
 export type PresetsState = { kind: "ok"; presets: Preset[] } | { kind: "unavailable"; detail: string };
 
-const BASE = import.meta.env.VITE_ADMIN_API_BASE ?? "";
+const BASE = (import.meta as { env?: Record<string, string> }).env?.VITE_ADMIN_API_BASE ?? "";
 
 export async function fetchPresets(): Promise<PresetsState> {
   let res: Response;
@@ -149,4 +149,42 @@ export function slugFromName(name: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
   return ascii.slice(0, 48);
+}
+
+/** 新建接入方向导的模板分类：官方 / 云厂商 / 聚合网关；自定义与缺分类的模板放 extras。 */
+export type PresetTabKey = "official" | "cloud" | "aggregator";
+
+export type PresetTab = {
+  key: PresetTabKey;
+  label: string;
+  presets: Preset[];
+};
+
+export type WizardPresetGroups = {
+  tabs: PresetTab[];
+  extras: Preset[];
+};
+
+const PRESET_TAB_KEYS: PresetTabKey[] = ["official", "cloud", "aggregator"];
+
+export function groupPresetsForWizard(presets: ReadonlyArray<Preset | null | undefined> | null | undefined): WizardPresetGroups {
+  const list = Array.isArray(presets) ? presets.filter((preset): preset is Preset => Boolean(preset && typeof preset === "object")) : [];
+  const buckets: Record<PresetTabKey, Preset[]> = { official: [], cloud: [], aggregator: [] };
+  const extras: Preset[] = [];
+  for (const preset of list) {
+    if (preset.preset_id === "custom") {
+      extras.push(preset);
+      continue;
+    }
+    const key = (preset.category ?? "").trim().toLowerCase();
+    if (key === "official" || key === "cloud" || key === "aggregator") {
+      buckets[key].push(preset);
+    } else {
+      extras.push(preset);
+    }
+  }
+  return {
+    tabs: PRESET_TAB_KEYS.map((key) => ({ key, label: PRESET_CATEGORY_LABEL[key], presets: buckets[key] })),
+    extras,
+  };
 }

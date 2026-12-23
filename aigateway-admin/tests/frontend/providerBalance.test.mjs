@@ -553,7 +553,16 @@ test("UT-PANEL-01 最新摘要格式化：单币种、多币种、无限、不�
       }),
     }),
   );
-  assert.equal(poolsOnly.text, "套餐额度：5h 已用 82%");
+  assert.equal(poolsOnly.text, "套餐额度：5h 已用 82% · 周 已用 40%");
+  const poolsSingleWindow = providerBalanceSummary(
+    entry({
+      latest: okLatest({
+        balance: { items: [] },
+        quota: { pools: [percentPool({ id: "tokens_week", window: "weekly", used: 10, remaining: 90 })] },
+      }),
+    }),
+  );
+  assert.equal(poolsSingleWindow.text, "套餐额度：周 已用 10%");
   assert.equal(poolsOnly.highestPool.usedPercent, 82);
   assert.equal(poolsOnly.empty, "balance");
   assert.equal(poolsOnly.tone, "warn");
@@ -876,6 +885,9 @@ test("UT-PANEL-08 时间与多币种：相对/绝对抓取时间，摘要与详�
   assert.equal(poolWindowLabel("5h"), "5h");
   assert.equal(poolWindowLabel("weekly"), "周");
   assert.equal(poolWindowLabel("daily"), "日");
+  assert.equal(poolWindowLabel("month"), "月");
+  assert.equal(poolWindowLabel("month_total"), "月总额度");
+  assert.equal(poolWindowLabel("month_code"), "月编程额度");
   assert.equal(poolWindowLabel(""), "额度");
 
   const pool = percentPool({ used: 82, remaining: 18, reset_at: "2026-12-23T07:00:00Z" });

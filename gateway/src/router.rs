@@ -121,14 +121,31 @@ pub async fn send(
     }
 }
 
+/// 这个接入点能不能服务该入口协议。
+///
+/// 第一版矩阵：
+/// - 协议一致 → 直通；
+/// - 任何入口 → `anthropic_messages`：既有转换（chat/ 与 responses/）；
+/// - `anthropic_messages` / `openai_responses` → `openai_chat`：本版新增；
+/// - `openai_chat` → `openai_responses` 暂不支持。
+pub(crate) fn can_serve(entry: NativeFormat, upstream: NativeFormat) -> bool {
+    if upstream == entry || upstream == NativeFormat::AnthropicMessages {
+        return true;
+    }
+    upstream == NativeFormat::OpenAiChat
+        && matches!(
+            entry,
+            NativeFormat::AnthropicMessages | NativeFormat::OpenAiResponses
+        )
+}
+
 /// 过滤 + 排序：谁能服务这个入口协议。
 ///
-/// 协议一致 → 直通（整条链路零转换）；否则只有 anthropic_messages 能靠转换兜底。
 /// 排序原生面优先，同档内保持 priority 顺序（稳定排序）。
 fn usable<'a>(list: &'a [Endpoint], entry: NativeFormat, strategy: &str) -> Vec<&'a Endpoint> {
     let mut out: Vec<&Endpoint> = list
         .iter()
-        .filter(|e| e.native_format == entry || e.native_format == NativeFormat::AnthropicMessages)
+        .filter(|e| can_serve(entry, e.native_format))
         .collect();
     match strategy {
         "alphabetical" => out.sort_by(|a, b| {
@@ -413,5 +430,24 @@ mod tests {
             ),
             "https://api.deepseek.com/anthropic/v1/messages"
         );
+    }
+
+    #[test]
+    fn protocol_matrix_covers_the_openai_chat_upstream() {
+        use NativeFormat::{AnthropicMessages, OpenAiChat, OpenAiResponses};
+        // 直通
+        assert!(can_serve(AnthropicMessages, AnthropicMessages));
+        assert!(can_serve(OpenAiChat, OpenAiChat));
+        assert!(can_serve(OpenAiResponses, OpenAiResponses));
+        // 现有转换：任意入口 → Anthropic
+        assert!(can_serve(OpenAiChat, AnthropicMessages));
+        assert!(can_serve(OpenAiResponses, AnthropicMessages));
+        // 新增：Anthropic / Responses → OpenAI Chat 上游
+        assert!(can_serve(AnthropicMessages, OpenAiChat));
+        assert!(can_serve(OpenAiResponses, OpenAiChat));
+        // 不支持：Chat → Responses 上游
+        assert!(!can_serve(OpenAiChat, OpenAiResponses));
+        // Anthropic 入口只会用 Anthropic 或 OpenAI Chat 上游（Responses 上游不在第一版）
+        assert!(!can_serve(AnthropicMessages, OpenAiResponses));
     }
 }

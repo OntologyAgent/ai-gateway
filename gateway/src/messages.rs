@@ -18,6 +18,7 @@ use crate::{
     body_limit::{self, decode_body},
     observe, request_ctx,
     upstream::{build_upstream_headers, upstream_url},
+    wire::headers::build_openai_headers,
 };
 
 /// 契约「熔断打开」响应体（独立类别，区别于上游不可达）。
@@ -163,6 +164,26 @@ pub async fn handle_messages(State(state): State<AppState>, req: Request) -> Res
     //       不为了一个罕见后缀把整条直通链路改成「解析-重发」。
     let decoded = crate::model_name::strip_model_suffix_from_body(decoded);
 
+    // 3b-3. 给 OpenAI Chat 上游准备的请求体：只有选到 openai_chat 接入点才会用到，
+    //       原生 Anthropic 接入点仍走逐字节直通。转换失败只留诊断，不拒绝直通面。
+    let chat_body: Option<Bytes> = serde_json::from_slice::<serde_json::Value>(&decoded)
+        .ok()
+        .and_then(
+            |value| match crate::anthropic_chat::to_chat_request(&value) {
+                Ok(converted) => {
+                    crate::wire::diagnostics::emit_all(&converted.diagnostics);
+                    Some(Bytes::from(
+                        serde_json::to_vec(&converted.body)
+                            .expect("OpenAI Chat 上游请求体一定序列化成 JSON"),
+                    ))
+                }
+                Err(error) => {
+                    crate::wire::diagnostics::emit_all(&error.diagnostics);
+                    None
+                }
+            },
+        );
+
     // 3c. 选路 + 熔断 + 发送。三条入口共用 router::send：
     //     熔断按部署分键，失败按全局默认顺序换下一家。
     let group = requested_model(&decoded);
@@ -252,15 +273,25 @@ pub async fn handle_messages(State(state): State<AppState>, req: Request) -> Res
         &request_id,
         group.as_deref(),
         crate::registry::NativeFormat::AnthropicMessages,
-        &|base, key, format| {
-            (
+        &|base, key, format| match format {
+            crate::registry::NativeFormat::AnthropicMessages => (
                 upstream_url(
                     &crate::router::endpoint_of(base, format),
                     parts.uri.query().unwrap_or(""),
                 ),
                 build_upstream_headers(&parts.headers, key, was_decoded),
                 decoded.clone(),
-            )
+            ),
+            crate::registry::NativeFormat::OpenAiChat => (
+                crate::router::endpoint_of(base, format),
+                build_openai_headers(key),
+                chat_body.clone().unwrap_or_else(|| decoded.clone()),
+            ),
+            _ => (
+                crate::router::endpoint_of(base, format),
+                build_openai_headers(key),
+                decoded.clone(),
+            ),
         },
     )
     .await;
@@ -294,13 +325,30 @@ pub async fn handle_messages(State(state): State<AppState>, req: Request) -> Res
         }
         crate::router::Outcome::Failed(error) => Err(error),
         crate::router::Outcome::Served {
-            permit, response, ..
-        } => Ok((response, permit)),
+            format,
+            permit,
+            response,
+        } => Ok((response, permit, format)),
     };
     match outcome {
-        Ok((resp, permit)) => {
+        Ok((resp, permit, format)) => {
             // upstream_ms = 发出请求 → 收到上游响应头。
             let upstream_ms = send_started.elapsed().as_millis() as u64;
+            if format == crate::registry::NativeFormat::OpenAiChat {
+                return respond_openai_chat_upstream(
+                    resp,
+                    OpenAiChatResponseSide {
+                        request_id,
+                        path,
+                        started,
+                        upstream_ms,
+                        request_model: group,
+                        usage,
+                        permit,
+                    },
+                )
+                .await;
+            }
             crate::forward::relay(
                 resp,
                 request_id,
@@ -328,6 +376,130 @@ pub async fn handle_messages(State(state): State<AppState>, req: Request) -> Res
             e.into_response_with_id(&request_id)
         }
     }
+}
+
+struct OpenAiChatResponseSide {
+    request_id: String,
+    path: String,
+    started: std::time::Instant,
+    upstream_ms: u64,
+    request_model: Option<String>,
+    usage: Option<crate::app::UsageContext>,
+    permit: crate::circuit::Permit,
+}
+
+async fn respond_openai_chat_upstream(
+    resp: reqwest::Response,
+    side: OpenAiChatResponseSide,
+) -> Response {
+    let OpenAiChatResponseSide {
+        request_id,
+        path,
+        started,
+        upstream_ms,
+        request_model,
+        mut usage,
+        permit,
+    } = side;
+    let request_model = request_model.as_deref();
+    let status = resp.status().as_u16();
+    let is_sse = crate::forward::is_sse(resp.headers());
+    if is_sse && (200..300).contains(&status) {
+        let converter = crate::anthropic_chat::AnthropicStreamConverter::new(request_model);
+        let body = crate::pipeline::stream::StreamBody::new(
+            resp.bytes_stream(),
+            converter,
+            crate::pipeline::stream::StreamSide {
+                request_id: request_id.clone(),
+                path,
+                started,
+                upstream_ms,
+                usage: usage.take(),
+                permit: Some(permit),
+            },
+            status,
+        );
+        let resp = Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/event-stream")
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(axum::body::Body::from_stream(body))
+            .expect("valid status and headers");
+        return with_request_id(resp, &request_id);
+    }
+
+    let bytes = match resp.bytes().await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            crate::pipeline::settle(
+                &request_id,
+                &path,
+                started,
+                502,
+                Some(upstream_ms),
+                observe::Outcome::UpstreamError,
+                usage,
+            );
+            drop(permit);
+            return anthropic_json_response(
+                502,
+                &crate::anthropic_chat::response::error_body(
+                    "api_error",
+                    "upstream response body could not be read",
+                ),
+                &request_id,
+            );
+        }
+    };
+    if let Some(u) = usage.as_mut() {
+        let extracted = crate::usage::extract::extract_openai_chat(&bytes);
+        u.record.served_model = extracted.model;
+        u.record.usage = extracted.usage;
+    }
+    match crate::anthropic_chat::convert_non_stream(status, &bytes, request_model) {
+        crate::anthropic_chat::ConvertedAnthropic::Message { body, diagnostics } => {
+            crate::wire::diagnostics::emit_all(&diagnostics);
+            crate::pipeline::settle(
+                &request_id,
+                &path,
+                started,
+                200,
+                Some(upstream_ms),
+                observe::Outcome::Completed,
+                usage,
+            );
+            drop(permit);
+            anthropic_json_response(200, &body, &request_id)
+        }
+        crate::anthropic_chat::ConvertedAnthropic::Error {
+            status,
+            body,
+            diagnostics,
+        } => {
+            crate::wire::diagnostics::emit_all(&diagnostics);
+            crate::pipeline::settle(
+                &request_id,
+                &path,
+                started,
+                status,
+                Some(upstream_ms),
+                observe::Outcome::Completed,
+                usage,
+            );
+            drop(permit);
+            anthropic_json_response(status, &body, &request_id)
+        }
+    }
+}
+
+fn anthropic_json_response(status: u16, body: &[u8], request_id: &str) -> Response {
+    let resp = (
+        StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+        [(header::CONTENT_TYPE, "application/json")],
+        body.to_vec(),
+    )
+        .into_response();
+    with_request_id(resp, request_id)
 }
 
 fn requested_model(body: &Bytes) -> Option<String> {

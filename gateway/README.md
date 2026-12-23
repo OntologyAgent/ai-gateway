@@ -30,20 +30,22 @@
 
 - 声明每个接入点的原生协议：`anthropic_messages` / `openai_chat` / `openai_responses`
 - 原生面整条链路直通：请求体与响应体（含 SSE）原样转发
-- 转换面把 Chat / Responses 双向映射到 Anthropic Messages
+- 转换面把 Chat / Responses 双向映射到 Anthropic Messages；Anthropic Messages 与 OpenAI Responses 入口还可转换到 `openai_chat` 上游（Responses 经 Anthropic 轴两跳）
+- OpenAI Chat 上游双向转换：请求（system / 图片 / 工具与 `tool_choice` / 思考字段丢弃留痕）与响应（非流式与 SSE，含用量换算与错误信封），转换链保留上游原始事件供用量提取
 - 支持工具调用双向映射、`stop` → `stop_sequences`
 - 思考控制转换：Chat `thinking.type` + `reasoning_effort`、Responses `reasoning.effort` → Anthropic 兼容 `thinking` + `output_config.effort`（别名归一化；`none` / `disabled` 关闭；认不出记 `reasoning_config_ignored`）
 - Chat 入口缺省补 `max_tokens` —— 默认 4096（`GATEWAY_CHAT_DEFAULT_MAX_TOKENS`）
 - 剥离模型名末尾的 `[1m]` 客户端标记
 - 内容安全拒答映射为 `content_filter` / `incomplete`
-- 未支持跨协议兜底（Chat 入口只能靠 Anthropic 面兜住）
+- 未支持 Chat 入口转 `openai_responses` 上游
+
 
 ### 登记与选路
 
 - 管理接入方、模型名、接入点三者的登记（`GATEWAY_REGISTRY_SQLITE_PATH`，默认不加载）
 - 支持接入点声明协议与地址前缀
 - 按 `priority` 做全局默认顺序（固定规则：降序，同值按 id）
-- 按「模型名 + 入口协议」过滤，原生优先、可转换兜底
+- 按「模型名 + 入口协议」过滤，原生优先、可转换兜底（同协议 → 任意入口到 Anthropic Messages → Anthropic Messages / Responses 到 OpenAI Chat）
 - 支持接入点级故障转移：失败换下一家；故障转移开关、是否允许跨服务商与候选顺序由登记库 `settings.routing.policy` 配置（重载生效，未配置沿用默认）
 - 超时与重试集中在登记库 `settings.upstream.timing`（连接 / 等待响应头超时、最大重试次数），熔断阈值与冷却集中在 `settings.circuit.policy`（重载生效；环境变量仍作兜底）
 - 熔断按接入点分键 —— 默认阈值 5、冷却 30000 ms、半开成功 2、半开名额 1（`GATEWAY_CIRCUIT_*`，可被 `circuit.policy` 覆盖）

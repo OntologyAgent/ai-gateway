@@ -365,6 +365,7 @@ pub async fn handle_chat_completions(State(state): State<AppState>, req: Request
                         upstream_ms,
                         usage,
                         permit,
+                        upstream_format: crate::registry::NativeFormat::AnthropicMessages,
                     },
                     request_model,
                     include_usage: parsed

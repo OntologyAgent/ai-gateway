@@ -34,6 +34,8 @@ pub(crate) struct ResponseSide {
     pub(crate) upstream_ms: u64,
     pub(crate) usage: Option<UsageContext>,
     pub(crate) permit: Permit,
+    /// 上游接入点的协议面：决定在原始响应字节上用哪套字段名提取用量。
+    pub(crate) upstream_format: crate::registry::NativeFormat,
 }
 
 /// 非流式转换的协议中立结果：成功响应体已序列化；错误给状态码与错误信封。
@@ -65,6 +67,7 @@ impl ResponseSide {
             upstream_ms,
             mut usage,
             permit,
+            upstream_format,
         } = self;
 
         let bytes = match resp.bytes().await {
@@ -94,7 +97,15 @@ impl ResponseSide {
 
         // 用量：在**上游原始字节**上提取（不是在重编码后的响应上）。
         if let Some(u) = usage.as_mut() {
-            let extracted = extract::extract_non_stream(&bytes);
+            let extracted = match upstream_format {
+                crate::registry::NativeFormat::AnthropicMessages => {
+                    extract::extract_non_stream(&bytes)
+                }
+                crate::registry::NativeFormat::OpenAiChat => extract::extract_openai_chat(&bytes),
+                crate::registry::NativeFormat::OpenAiResponses => {
+                    extract::extract_openai_responses(&bytes)
+                }
+            };
             u.record.served_model = extracted.model;
             u.record.usage = extracted.usage;
         }
@@ -152,6 +163,7 @@ impl ResponseSide {
             upstream_ms,
             usage,
             permit,
+            ..
         } = self;
         let status = resp.status().as_u16();
         let body = StreamBody::new(

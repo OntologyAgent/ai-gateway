@@ -7,6 +7,7 @@
 
 mod admin;
 mod admin_apply;
+mod anthropic_chat;
 mod app;
 mod auth;
 mod backup;

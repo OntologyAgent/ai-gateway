@@ -283,6 +283,24 @@ pub async fn handle_responses(State(state): State<AppState>, req: Request) -> Re
         };
     diagnostics::emit_all(&upstream_request.diagnostics);
 
+    // 5a. 给 OpenAI Chat 上游准备的请求体：以已转好的 Anthropic 请求为轴再过一道
+    //     转换（`responses → anthropic → openai_chat`）。只有选到 openai_chat 接入点
+    //     才用；失败只留诊断，不拒绝另两个协议面。
+    let chat_body: Option<Bytes> =
+        match crate::anthropic_chat::to_chat_request(&upstream_request.body) {
+            Ok(converted) => {
+                diagnostics::emit_all(&converted.diagnostics);
+                Some(Bytes::from(
+                    serde_json::to_vec(&converted.body)
+                        .expect("OpenAI Chat 上游请求体一定序列化成 JSON"),
+                ))
+            }
+            Err(error) => {
+                diagnostics::emit_all(&error.diagnostics);
+                None
+            }
+        };
+
     // 5b. 回显快照：请求已定型，一次取好，响应侧只读这份快照（不重复解析请求体）。
     let echo = RequestEcho::from_request(&parsed.request);
 
@@ -307,6 +325,11 @@ pub async fn handle_responses(State(state): State<AppState>, req: Request) -> Re
                 crate::router::endpoint_of(base, format),
                 build_outbound_headers(key),
                 converted.clone(),
+            ),
+            crate::registry::NativeFormat::OpenAiChat => (
+                crate::router::endpoint_of(base, format),
+                crate::wire::headers::build_openai_headers(key),
+                chat_body.clone().unwrap_or_else(|| converted.clone()),
             ),
             _ => (
                 crate::router::endpoint_of(base, format),
@@ -357,7 +380,9 @@ pub async fn handle_responses(State(state): State<AppState>, req: Request) -> Re
             // upstream_ms = 发出请求 → 收到上游响应头。
             let upstream_ms = send_started.elapsed().as_millis() as u64;
             // 入口协议与接入点一致：响应原样透传，不走转换。
-            if format == Some(crate::registry::NativeFormat::OpenAiResponses) {
+            let upstream_format =
+                format.unwrap_or(crate::registry::NativeFormat::AnthropicMessages);
+            if upstream_format == crate::registry::NativeFormat::OpenAiResponses {
                 return crate::forward::relay(
                     resp,
                     request_id,
@@ -369,21 +394,22 @@ pub async fn handle_responses(State(state): State<AppState>, req: Request) -> Re
                 )
                 .await;
             }
-            respond(
-                resp,
-                ResponseSide {
-                    common: pipeline::respond::ResponseSide {
-                        request_id,
-                        path,
-                        started,
-                        upstream_ms,
-                        usage,
-                        permit,
-                    },
-                    echo,
+            let side = ResponseSide {
+                common: pipeline::respond::ResponseSide {
+                    request_id,
+                    path,
+                    started,
+                    upstream_ms,
+                    usage,
+                    permit,
+                    upstream_format,
                 },
-            )
-            .await
+                echo,
+            };
+            if upstream_format == crate::registry::NativeFormat::OpenAiChat {
+                return respond_from_chat(resp, side).await;
+            }
+            respond(resp, side).await
         }
         Err(_) => {
             // 没拿到响应头 → 客户端收到网关 502。
@@ -457,6 +483,202 @@ async fn respond_stream(resp: reqwest::Response, side: ResponseSide) -> Response
     let ResponseSide { common, echo } = side;
     let converter = ResponsesStreamConverter::new(echo);
     common.stream(resp, converter)
+}
+
+// ─── OpenAI Chat 上游响应侧 ──────────────────────────────────────────────────
+
+/// OpenAiChat 上游响应 → Responses：
+/// - 非流式：OpenAI Chat JSON → Anthropic JSON → Responses；
+/// - 流式：OpenAI Chat SSE → Anthropic SSE → Responses SSE（链式状态机）。
+async fn respond_from_chat(resp: reqwest::Response, side: ResponseSide) -> Response {
+    let status = resp.status().as_u16();
+    let is_sse = forward::is_sse(resp.headers());
+    if is_sse && (200..300).contains(&status) {
+        return respond_chat_stream(resp, side).await;
+    }
+    let ResponseSide { common, echo } = side;
+    let request_model = echo.model.clone();
+    common
+        .non_stream(resp, status, move |status, bytes| {
+            let (status, body) = match crate::anthropic_chat::convert_non_stream(
+                status,
+                bytes,
+                request_model.as_deref(),
+            ) {
+                crate::anthropic_chat::ConvertedAnthropic::Message { body, diagnostics } => {
+                    diagnostics::emit_all(&diagnostics);
+                    (200, body)
+                }
+                crate::anthropic_chat::ConvertedAnthropic::Error {
+                    status,
+                    body,
+                    diagnostics,
+                } => {
+                    diagnostics::emit_all(&diagnostics);
+                    (status, body)
+                }
+            };
+            match convert_non_stream(status, &body, &echo) {
+                ConvertedResponse::Response(result) => {
+                    diagnostics::emit_all(&result.diagnostics);
+                    let body = serde_json::to_vec(&result.response)
+                        .expect("response 对象一定序列化成 JSON");
+                    pipeline::respond::ConvertedBody::Success { body }
+                }
+                ConvertedResponse::Error {
+                    status,
+                    envelope,
+                    diagnostics: conversion_diagnostics,
+                } => {
+                    diagnostics::emit_all(&conversion_diagnostics);
+                    pipeline::respond::ConvertedBody::Error { status, envelope }
+                }
+            }
+        })
+        .await
+}
+
+async fn respond_chat_stream(resp: reqwest::Response, side: ResponseSide) -> Response {
+    let ResponseSide { common, echo } = side;
+    let chat = crate::anthropic_chat::AnthropicStreamConverter::new(echo.model.as_deref());
+    let responses = ResponsesStreamConverter::new(echo);
+    common.stream(resp, ResponsesFromChatConverter { chat, responses })
+}
+
+/// 链式流式驱动：OpenAI Chat SSE → Anthropic SSE → Responses SSE。
+///
+/// 观测侧 `StreamEvent.raw` 保留**上游 OpenAI 原始事件**（用量累加器按 OpenAI 形状读）；
+/// 中间 Anthropic 帧只喂给 Responses 状态机，不单独暴露。
+struct ResponsesFromChatConverter {
+    chat: crate::anthropic_chat::AnthropicStreamConverter,
+    responses: ResponsesStreamConverter,
+}
+
+impl ResponsesFromChatConverter {
+    fn route(&mut self, chat_out: pipeline::stream::FeedOutcome) -> pipeline::stream::FeedOutcome {
+        let mut upstream_raw = String::new();
+        let mut anthropic_bytes = String::new();
+        for event in &chat_out.events {
+            if !event.raw.is_empty() {
+                if !upstream_raw.is_empty() {
+                    upstream_raw.push_str("\n\n");
+                }
+                upstream_raw.push_str(&event.raw);
+            }
+            for frame in &event.frames {
+                anthropic_bytes.push_str(frame);
+            }
+        }
+        let mut out = pipeline::stream::FeedOutcome {
+            events: Vec::new(),
+            failure_frame: None,
+        };
+        if !anthropic_bytes.is_empty() {
+            let feed =
+                ResponsesStreamConverter::feed(&mut self.responses, anthropic_bytes.as_bytes());
+            out = map_feed_with_raw(feed, &upstream_raw);
+        }
+        if let Some(frame) = chat_out.failure_frame {
+            let feed = ResponsesStreamConverter::feed(&mut self.responses, frame.as_bytes());
+            let mapped = map_feed_with_raw(feed, &upstream_raw);
+            out.events.extend(mapped.events);
+            if mapped.failure_frame.is_some() {
+                out.failure_frame = mapped.failure_frame;
+            }
+        }
+        out
+    }
+
+    fn finish_responses_if_running(&mut self, out: &mut pipeline::stream::FeedOutcome) {
+        if self.responses.outcome() == StreamOutcome::Running {
+            let mapped =
+                map_feed_with_raw(ResponsesStreamConverter::finish(&mut self.responses), "");
+            out.events.extend(mapped.events);
+            if mapped.failure_frame.is_some() {
+                out.failure_frame = mapped.failure_frame;
+            }
+        }
+    }
+}
+
+impl pipeline::stream::ConverterDrive for ResponsesFromChatConverter {
+    fn feed(&mut self, bytes: &[u8]) -> pipeline::stream::FeedOutcome {
+        let chat_out = self.chat.feed(bytes);
+        self.route(chat_out)
+    }
+
+    fn finish(&mut self) -> pipeline::stream::FeedOutcome {
+        let chat_out = self.chat.finish();
+        let mut out = self.route(chat_out);
+        self.finish_responses_if_running(&mut out);
+        out
+    }
+
+    fn on_transport_error(&mut self) -> pipeline::stream::FeedOutcome {
+        let chat_out = self.chat.on_transport_error();
+        let mut out = self.route(chat_out);
+        self.finish_responses_if_running(&mut out);
+        out
+    }
+
+    fn outcome(&self) -> StreamOutcome {
+        if self.responses.outcome() != StreamOutcome::Running {
+            self.responses.outcome()
+        } else {
+            self.chat.outcome()
+        }
+    }
+
+    fn is_finished(&self) -> bool {
+        self.responses.is_finished()
+    }
+
+    fn is_failed(&self) -> bool {
+        self.responses.is_failed() || self.chat.is_failed()
+    }
+
+    fn take_diagnostics(&mut self) -> Vec<Diagnostic> {
+        let mut diagnostics = self.chat.take_diagnostics();
+        diagnostics.extend(self.responses.take_diagnostics());
+        diagnostics
+    }
+}
+
+fn map_feed_with_raw(
+    feed: ResponsesStreamFeed,
+    upstream_raw: &str,
+) -> pipeline::stream::FeedOutcome {
+    let (events, failure_frame) = match feed {
+        ResponsesStreamFeed::Events(events) => (events, None),
+        ResponsesStreamFeed::Failed {
+            events,
+            failure_frame,
+            ..
+        } => (events, Some(failure_frame)),
+    };
+    let mut raw_pending = !upstream_raw.is_empty();
+    let mut mapped: Vec<crate::wire::framing::StreamEvent> = events
+        .into_iter()
+        .map(|mut event| {
+            if raw_pending {
+                event.raw = upstream_raw.to_string();
+                raw_pending = false;
+            } else {
+                event.raw.clear();
+            }
+            event
+        })
+        .collect();
+    if raw_pending {
+        mapped.push(crate::wire::framing::StreamEvent {
+            raw: upstream_raw.to_string(),
+            frames: Vec::new(),
+        });
+    }
+    pipeline::stream::FeedOutcome {
+        events: mapped,
+        failure_frame,
+    }
 }
 
 // ─── 流式转换器驱动 ──────────────────────────────────────────────────────────

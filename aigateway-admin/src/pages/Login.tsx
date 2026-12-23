@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Loader2, LockKeyhole, ShieldCheck, UserRound } from "lucide-react";
+import { Eye, EyeOff, Loader2, LockKeyhole, ShieldCheck, UserRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { forgotPassword, getRegisterInfo, loginWithPassword } from "@/lib/auth";
 import {
@@ -14,6 +14,7 @@ import {
 export function Login({ onSuccess }: { onSuccess: () => void }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [forgot, setForgot] = useState(false);
@@ -153,16 +154,27 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
             密码
           </label>
           <div className="flex items-center gap-2 rounded-ctl border border-border bg-white/80 px-3 focus-within:ring-2 focus-within:ring-primary/20">
-            <LockKeyhole className="size-3.5 text-faint" />
+            <LockKeyhole className="size-3.5 shrink-0 text-faint" />
             <input
               id="password"
-              type="password"
+              type={showPassword ? "text" : "password"}
               autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="h-9 flex-1 bg-transparent text-[length:var(--text-control)] outline-none placeholder:text-faint"
               placeholder="至少 12 个字符"
             />
+            <button
+              type="button"
+              aria-label={showPassword ? "隐藏密码" : "显示密码"}
+              aria-pressed={showPassword}
+              aria-controls="password"
+              title={showPassword ? "隐藏密码" : "显示密码"}
+              onClick={() => setShowPassword((visible) => !visible)}
+              className="grid size-7 shrink-0 place-items-center rounded-md text-faint transition-colors hover:bg-foreground/5 hover:text-ink-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+            >
+              {showPassword ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+            </button>
           </div>
 
           {error ? <div className="mt-2 text-[length:var(--text-table)] text-[#c0392b]">{error}</div> : null}
@@ -203,7 +215,7 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
 
         <p className="mt-4 text-center text-[length:var(--text-caption)] text-faint">
           个人账号由平台超管邀请创建；
-          <button type="button" className="underline" onClick={() => { setForgot(true); setError(null); setForgotMessage(null); setForgotLogin(username); }}>忘记密码？</button>
+          <button type="button" className="underline" onClick={() => { setForgot(true); setShowPassword(false); setError(null); setForgotMessage(null); setForgotLogin(username); }}>忘记密码？</button>
         </p>
         {registerEnabled ? (
           <p className="mt-2 text-center text-[length:var(--text-caption)] text-muted-foreground">

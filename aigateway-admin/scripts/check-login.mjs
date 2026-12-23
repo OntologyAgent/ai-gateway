@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { loginAdmin } from "./login-helper.mjs";
 const browser = await chromium.launch({ channel: "chrome" });
@@ -10,6 +11,16 @@ const loginVisible = await page.evaluate(() => document.body.innerText.includes(
 const legacyEntryVisible = await page.evaluate(() => document.body.innerText.includes("共享口令"));
 const cookies = await ctx.cookies();
 await page.screenshot({ path: "/tmp/login-1440.png" });
+
+const passwordInput = page.locator("#password");
+await passwordInput.fill("toggle-check-password");
+assert.equal(await passwordInput.getAttribute("type"), "password", "密码默认应隐藏");
+await page.getByRole("button", { name: "显示密码", exact: true }).click();
+assert.equal(await passwordInput.getAttribute("type"), "text", "点击后应显示明文密码");
+assert.equal(await passwordInput.inputValue(), "toggle-check-password", "切换明文时不应清空密码");
+await page.getByRole("button", { name: "隐藏密码", exact: true }).click();
+assert.equal(await passwordInput.getAttribute("type"), "password", "再次点击应隐藏密码");
+await passwordInput.fill("");
 
 await loginAdmin(page, { waitMs: 1200 });
 const afterLogin = await page.evaluate(() => ({

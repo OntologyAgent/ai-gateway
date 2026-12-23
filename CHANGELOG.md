@@ -2,6 +2,21 @@
 
 本文件记录 AiGateway 对外发布的版本变化。数据面在 `gateway/`（Rust），管理面在 `aigateway-admin/`（Python + React）。
 
+## [1.6.1] - 2026-12-23
+
+V1.6.1「OpenAI Chat 上游适配」：在 V1.6.0（账号入驻与企业 SSO）基础上，补充 OpenAI Chat 上游转换与登录页密码显隐。
+
+### 数据面：OpenAI Chat 上游适配
+
+- 登记选路协议矩阵新增 `openai_chat` 上游：`anthropic_messages` 与 `openai_responses` 入口可选到 `openai_chat` 接入点；同协议直通与任意入口到 `anthropic_messages` 不变，Chat 入口到 `openai_responses` 仍不支持。
+- 新增 `anthropic_chat` 转换模块：Anthropic Messages 请求 → OpenAI Chat 请求（system / 图片 / tool_use / tool_result / tools / tool_choice / 采样参数，流式补 `stream_options.include_usage`；thinking 等 Anthropic 专有字段丢弃并记诊断），OpenAI Chat 响应与非流式 / SSE 流式转回 Anthropic Messages（工具调用、finish_reason → stop_reason、usage 缓存换算、错误信封与 URL 遮蔽、截断与上游 error 只写一帧失败事件）。
+- OpenAI Responses 入口到 `openai_chat` 上游经既有 Responses↔Anthropic 转换两跳：请求复用 Anthropic 轴；响应非流式与流式在共用响应壳内链式转换，流式观测保留上游 OpenAI 原始事件，用量按 OpenAI 形状提取。
+- 集成测试 `tests/openai_chat_upstream.rs` 覆盖 Anthropic Messages / OpenAI Responses 两条入口的非流式与流式转换、上游路径与 Bearer 鉴权、请求体转换与 SSE 事件序列。
+
+### 管理面：登录页密码显隐
+
+- 登录页密码框新增「显示密码 / 隐藏密码」按钮：默认隐藏，切换明文不清空输入，带 `aria-label`、`aria-pressed` 与 `aria-controls`，切到「忘记密码」时自动恢复隐藏；`scripts/check-login.mjs` 同步覆盖默认隐藏、切换明文、保留输入与恢复隐藏。
+
 ## [1.4.0] - 2026-12-22
 
 V1.4.0「计价订阅恢复」：恢复 V1.2 计价与订阅全链，只退场成本重算、账期锁定、调整单、组织结算单与导出；保留固定费月度分摊、参考单价与订阅账单查询。

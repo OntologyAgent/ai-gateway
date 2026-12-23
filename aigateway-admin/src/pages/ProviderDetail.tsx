@@ -186,18 +186,18 @@ export function ProviderDetail() {
             logo={provider.logo}
             name={provider.name}
             logoColor={provider.logo_color}
-            className="size-12 rounded-[14px] text-[18px]"
+            className="size-12 rounded-xl text-[18px]"
           />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-baseline gap-2">
               <h1 className="text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">{provider.name}</h1>
-              <span className="rounded-[5px] border border-border/70 px-1 text-[length:var(--text-caption)] leading-4 text-faint">
+              <span className="rounded-chip border border-border/70 px-1 text-[length:var(--text-caption)] leading-4 text-faint">
                 {presetName(presets, provider.type)}
               </span>
               {provider.enabled ? null : (
-                <span className="rounded-[5px] border border-border/70 px-1 text-[length:var(--text-caption)] leading-4 text-faint">已停用</span>
+                <span className="rounded-chip border border-border/70 px-1 text-[length:var(--text-caption)] leading-4 text-faint">已停用</span>
               )}
-              <code className="rounded-[5px] bg-foreground/5 px-1.5 py-0.5 font-mono text-[length:var(--text-mono)] text-muted-foreground">{provider.id}</code>
+              <code className="rounded-chip bg-foreground/5 px-1.5 py-0.5 font-mono text-[length:var(--text-mono)] text-muted-foreground">{provider.id}</code>
             </div>
             <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[length:var(--text-table)] text-muted-foreground">
               <span>{own.length} 条线路，启用 {own.filter((endpoint) => endpoint.enabled).length} 条</span>
@@ -217,7 +217,7 @@ export function ProviderDetail() {
               <span className={red ? "text-warn" : "text-ink-2"}>{CREDENTIAL_TEXT[credential]}</span>
               <span className="text-faint">{credentialDetail(provider, credential)}</span>
               {provider.credential_fingerprint ? (
-                <code className="rounded-[5px] bg-foreground/5 px-1 font-mono text-[length:var(--text-caption)] text-muted-foreground">
+                <code className="rounded-chip bg-foreground/5 px-1 font-mono text-[length:var(--text-caption)] text-muted-foreground">
                   {provider.credential_fingerprint}
                 </code>
               ) : null}
@@ -325,7 +325,7 @@ export function ProviderDetail() {
                         </div>
                         <small className="mt-0.5 block text-[length:var(--text-caption)] text-faint">
                           {endpoint.model_name} · {endpoint.base_url.replace(/^https?:\/\//, "")}
-                          <span className="ml-2 inline-flex items-center rounded-[5px] border border-border/70 px-1 py-px font-sans text-[length:var(--text-caption)] text-ink-2">
+                          <span className="ml-2 inline-flex items-center rounded-chip border border-border/70 px-1 py-px font-sans text-[length:var(--text-caption)] text-ink-2">
                             {capabilitySummary(endpoint)}
                           </span>
                         </small>
@@ -333,15 +333,15 @@ export function ProviderDetail() {
                           <small
                             className={cn(
                               "mt-1 block text-[length:var(--text-caption)]",
-                              probe.state === "loading" ? "text-muted-foreground" : probe.state === "failed" ? "text-[#c0392b]" : verdict?.tone === "ok" ? "text-ok" : verdict?.tone === "warn" ? "text-warn" : "text-[#c0392b]",
+                              probe.state === "loading" ? "text-muted-foreground" : probe.state === "failed" ? "text-destructive" : verdict?.tone === "ok" ? "text-ok" : verdict?.tone === "warn" ? "text-warn" : "text-destructive",
                             )}
                           >
                             {probe.state === "loading" ? "测试中…" : probe.state === "failed" ? probe.detail : verdict?.text}
                           </small>
                         ) : null}
                       </TableCell>
-                      <TableCell className="text-[length:var(--text-page-desc)] text-ink-2">{protocolLabel[endpoint.native_format] ?? endpoint.native_format}</TableCell>
-                      <TableCell className="pr-6.5 text-right font-mono text-[length:var(--text-page-desc)] tabular-nums">{endpoint.priority}</TableCell>
+                      <TableCell className="text-[length:var(--text-table)] text-ink-2">{protocolLabel[endpoint.native_format] ?? endpoint.native_format}</TableCell>
+                      <TableCell className="pr-6.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums">{endpoint.priority}</TableCell>
                       <TableCell>
                         <StatusBadge tone={endpoint.enabled ? "ok" : "off"} />
                       </TableCell>

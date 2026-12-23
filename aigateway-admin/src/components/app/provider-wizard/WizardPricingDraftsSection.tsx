@@ -51,7 +51,7 @@ export function WizardPricingDraftsSection({
                 <span className="flex flex-wrap items-center gap-1.5">
                   <b className="truncate font-mono text-[length:var(--text-mono)] font-medium">{draft.match.model}</b>
                   {draft.needs_review ? (
-                    <span className="rounded-[4px] border border-warn/40 bg-warn/8 px-1.5 py-px text-[length:var(--text-caption)] leading-4 text-warn">需核对</span>
+                    <span className="rounded-mark border border-warn/40 bg-warn/8 px-1.5 py-px text-[length:var(--text-caption)] leading-4 text-warn">需核对</span>
                   ) : null}
                 </span>
                 <span className="mt-0.5 block text-[length:var(--text-caption)] leading-relaxed text-faint">

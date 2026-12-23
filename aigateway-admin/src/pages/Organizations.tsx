@@ -154,13 +154,13 @@ export function Organizations() {
               <TableBody>
                 {rows.map((org) => (
                   <TableRow key={org.id} className="border-border/60 hover:bg-white/60">
-                    <TableCell className="px-4.5 py-3 font-mono text-[length:var(--text-page-desc)]">
+                    <TableCell className="px-4.5 py-3 font-mono text-[length:var(--text-mono)]">
                       <Link to={`/organizations/${encodeURIComponent(org.id)}`} className="text-primary hover:underline">{org.id}</Link>
                     </TableCell>
-                    <TableCell className="text-[length:var(--text-page-desc)] text-ink-2">
+                    <TableCell className="text-[length:var(--text-table)] text-ink-2">
                       <Link to={`/organizations/${encodeURIComponent(org.id)}`} className="hover:text-primary hover:underline">{org.name || "—"}</Link>
                     </TableCell>
-                    <TableCell className="font-mono text-[length:var(--text-section-title)] text-muted-foreground">{org.cost_center || "—"}</TableCell>
+                    <TableCell className="font-mono text-[length:var(--text-mono)] text-muted-foreground">{org.cost_center || "—"}</TableCell>
                     <TableCell className="text-[length:var(--text-table)] text-ink-2">
                       {org.contact_name || org.contact_email ? (
                         <div className="max-w-[180px] truncate" title={[org.contact_name, org.contact_email].filter(Boolean).join(" · ")}>
@@ -168,9 +168,9 @@ export function Organizations() {
                         </div>
                       ) : hasContactColumn ? "—" : <span className="text-faint">未迁移</span>}
                     </TableCell>
-                    <TableCell className="text-[length:var(--text-page-desc)] text-ink-2">{orgKindText(org.kind)}</TableCell>
-                    <TableCell className="text-right font-mono text-[length:var(--text-page-desc)] tabular-nums">{org.subject_count}</TableCell>
-                    <TableCell className="pr-4.5 text-right font-mono text-[length:var(--text-page-desc)] tabular-nums">
+                    <TableCell className="text-[length:var(--text-table)] text-ink-2">{orgKindText(org.kind)}</TableCell>
+                    <TableCell className="text-right font-mono text-[length:var(--text-mono)] tabular-nums">{org.subject_count}</TableCell>
+                    <TableCell className="pr-4.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums">
                       <span className="text-ok">{org.enabled_key_count}</span>
                       <span className="text-faint"> / {org.key_count}</span>
                     </TableCell>

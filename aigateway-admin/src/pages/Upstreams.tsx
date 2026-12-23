@@ -68,7 +68,7 @@ function RouteOrder({ model }: { model: string }) {
       {group.endpoints.map((entry, index) => (
         <span key={entry.id} className="inline-flex items-baseline gap-1.5">
           {index > 0 ? <span className="text-faint/70">→</span> : null}
-          <span data-slot="route-chip" className="rounded-[5px] border border-border/70 px-1 font-mono text-[length:var(--text-caption)] text-ink-2">
+          <span data-slot="route-chip" className="rounded-chip border border-border/70 px-1 font-mono text-[length:var(--text-caption)] text-ink-2">
             <span className="text-faint">{index + 1}</span> {entry.id}
           </span>
         </span>
@@ -110,7 +110,7 @@ function ProbeLine({ probe }: { probe: ProbeState | undefined }) {
   const { result } = probe;
   if (!result.reachable) {
     return (
-      <div className="mt-1 text-[length:var(--text-caption)] text-[#c0392b]">
+      <div className="mt-1 text-[length:var(--text-caption)] text-destructive">
         不可达 · {PROBE_ERROR_LABEL[result.error ?? ""] ?? "未知错误"} · {result.elapsed_ms} ms
       </div>
     );
@@ -126,7 +126,7 @@ function ProbeLine({ probe }: { probe: ProbeState | undefined }) {
           ? ["可达，但请求被拒（模型名或参数可能不对）", "text-warn"]
           : status === 404
             ? ["可达，但地址可能不对", "text-warn"]
-            : ["可达，但上游报错", "text-[#c0392b]"];
+            : ["可达，但上游报错", "text-destructive"];
   return (
     <div className={"mt-1 text-[length:var(--text-caption)] " + tone}>
       {lead} · HTTP {result.status} · {probeTimingText(result)}
@@ -340,7 +340,7 @@ export function Upstreams() {
                     </TableRow>
                     {expanded.has(model) && list.map((ep, index) => (
                       <TableRow key={ep.id} className="border-border/60 hover:bg-white/60">
-                        <TableCell className="px-4.5 py-3 align-top font-mono text-[length:var(--text-section-title)] tabular-nums text-faint">{index + 1}</TableCell>
+                        <TableCell className="px-4.5 py-3 align-top font-mono text-[length:var(--text-mono)] tabular-nums text-faint">{index + 1}</TableCell>
                         <TableCell className="py-3">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className={ep.enabled ? "size-1.5 rounded-full bg-ok" : "size-1.5 rounded-full bg-off"} />
@@ -348,13 +348,13 @@ export function Upstreams() {
                             <code data-slot="endpoint-id" className="rounded-md bg-foreground/5 px-1.5 py-0.5 font-mono text-[length:var(--text-caption)] text-muted-foreground">
                               {ep.id}
                             </code>
-                            <span className="inline-flex items-center rounded-[5px] border border-border/70 px-1 py-px text-[length:var(--text-caption)] text-ink-2">
+                            <span className="inline-flex items-center rounded-chip border border-border/70 px-1 py-px text-[length:var(--text-caption)] text-ink-2">
                               {protocolLabel[ep.native_format] ?? ep.native_format}
                             </span>
                           </div>
                           <ProbeLine probe={probes[ep.id]} />
                         </TableCell>
-                        <TableCell className="pr-6.5 text-right font-mono text-[length:var(--text-page-desc)] tabular-nums">{ep.priority}</TableCell>
+                        <TableCell className="pr-6.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums">{ep.priority}</TableCell>
                         <TableCell>
                           <StatusBadge tone={ep.enabled ? "ok" : "off"} />
                         </TableCell>

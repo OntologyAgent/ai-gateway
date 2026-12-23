@@ -51,7 +51,7 @@ export function ResetPassword() {
 
         {done ? (
           <div className="space-y-3">
-            <div className="flex items-center gap-2 text-[length:var(--text-body)] text-[#1e6b45]">
+            <div className="flex items-center gap-2 text-[length:var(--text-body)] text-ok">
               <CheckCircle2 className="size-4" /> 密码已重置，旧会话已全部退出
             </div>
             <p className="text-[length:var(--text-section-title)] text-muted-foreground">现在可以使用新密码登录管理面。</p>
@@ -61,7 +61,7 @@ export function ResetPassword() {
           <p className="text-[length:var(--text-section-title)] text-muted-foreground">正在校验重置链接…</p>
         ) : !info.valid ? (
           <div className="space-y-2">
-            <p className="text-[length:var(--text-body)] text-[#c0392b]">{info.reason === "expired" ? "重置链接已过期。" : info.reason === "used" ? "重置链接已使用。" : "重置链接无效。"}</p>
+            <p className="text-[length:var(--text-body)] text-destructive">{info.reason === "expired" ? "重置链接已过期。" : info.reason === "used" ? "重置链接已使用。" : "重置链接无效。"}</p>
             <p className="text-[length:var(--text-section-title)] text-muted-foreground">请回到登录页重新提交找回密码，或联系管理员。</p>
             <Button type="button" onClick={() => window.location.assign("/")} className="h-9 w-full rounded-ctl bg-primary text-[length:var(--text-page-desc)]">返回登录</Button>
           </div>
@@ -79,7 +79,7 @@ export function ResetPassword() {
               <label className="mb-1.5 block text-[length:var(--text-table)] text-muted-foreground" htmlFor="reset-confirm">确认新密码</label>
               <input id="reset-confirm" type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} className="h-9 w-full rounded-ctl border border-border bg-white/80 px-3 text-[length:var(--text-control)] outline-none focus:ring-2 focus:ring-primary/20" placeholder="再输入一次" />
             </div>
-            {error ? <div className="text-[length:var(--text-table)] text-[#c0392b]">{error}</div> : null}
+            {error ? <div className="text-[length:var(--text-table)] text-destructive">{error}</div> : null}
             <Button type="submit" disabled={busy || !password || !confirm} className="h-9 w-full rounded-ctl bg-primary text-[length:var(--text-page-desc)]">
               {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}
               {busy ? "设置中…" : "重置密码"}

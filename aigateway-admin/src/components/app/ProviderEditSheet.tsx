@@ -152,7 +152,7 @@ export function ProviderEditSheet({
                 aria-label="自动"
                 aria-pressed={logo === ""}
                 onClick={() => setLogo("")}
-                className={cn("grid size-8 place-items-center rounded-[9px] border transition", logo === "" ? "border-primary bg-primary/8" : "border-border bg-white/70 hover:bg-white")}
+                className={cn("grid size-8 place-items-center rounded-md border transition", logo === "" ? "border-primary bg-primary/8" : "border-border bg-white/70 hover:bg-white")}
               >
                 <ProviderLogo logo={null} name={name || "A"} logoColor={validColor} />
               </button>
@@ -165,7 +165,7 @@ export function ProviderEditSheet({
                   aria-pressed={logo === glyph.name}
                   onClick={() => setLogo(glyph.name)}
                   className={cn(
-                    "grid size-8 place-items-center rounded-[9px] border transition",
+                    "grid size-8 place-items-center rounded-md border transition",
                     logo === glyph.name ? "border-primary bg-primary/8" : "border-border bg-white/70 hover:bg-white",
                   )}
                 >

@@ -66,12 +66,12 @@ function StatePill({ state }: { state: string }) {
       : state === "scheduled"
         ? "bg-warn/10 text-warn"
         : "bg-foreground/6 text-faint";
-  return <span className={"rounded-[7px] px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + tone}>{PRICE_STATE_LABEL[state] ?? state}</span>;
+  return <span className={"rounded-tag px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + tone}>{PRICE_STATE_LABEL[state] ?? state}</span>;
 }
 
 function EnabledPill({ enabled }: { enabled: boolean }) {
   const tone = enabled ? "bg-primary/10 text-primary" : "bg-foreground/6 text-faint";
-  return <span className={"rounded-[7px] px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + tone}>{enabled ? "启用" : "停用"}</span>;
+  return <span className={"rounded-tag px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + tone}>{enabled ? "启用" : "停用"}</span>;
 }
 
 /** 价格表（M5.4）+ 模型别名（M3.4）+ 接入点绑价（M2.7）：写入都走变更文档的预览确认链路。 */
@@ -347,9 +347,9 @@ export function Prices() {
                   <TableBody>
                     {aliases.map((item) => (
                       <TableRow key={item.alias} className="border-border/60 hover:bg-white/60">
-                        <TableCell className="px-4.5 py-3 font-mono text-[length:var(--text-page-desc)]">{item.alias}</TableCell>
-                        <TableCell className="font-mono text-[length:var(--text-page-desc)] text-ink-2">{item.actual_model}</TableCell>
-                        <TableCell className="font-mono text-[length:var(--text-page-desc)]">
+                        <TableCell className="px-4.5 py-3 font-mono text-[length:var(--text-mono)]">{item.alias}</TableCell>
+                        <TableCell className="font-mono text-[length:var(--text-mono)] text-ink-2">{item.actual_model}</TableCell>
+                        <TableCell className="font-mono text-[length:var(--text-mono)]">
                           {item.price_model ? item.price_model : <span className="text-faint">同实际模型</span>}
                         </TableCell>
                         <TableCell><EnabledPill enabled={item.enabled} /></TableCell>
@@ -589,8 +589,8 @@ function FragmentRow({
           </div>
           <div className="mt-0.5 text-[length:var(--text-caption)] text-faint">{versions.length} 个版本</div>
         </TableCell>
-        <TableCell className="text-right font-mono text-[length:var(--text-section-title)] tabular-nums">{formatPrice(current.input_price_micros, current.currency)}</TableCell>
-        <TableCell className="text-right font-mono text-[length:var(--text-section-title)] tabular-nums">{formatPrice(current.output_price_micros, current.currency)}</TableCell>
+        <TableCell className="text-right font-mono text-[length:var(--text-mono)] tabular-nums">{formatPrice(current.input_price_micros, current.currency)}</TableCell>
+        <TableCell className="text-right font-mono text-[length:var(--text-mono)] tabular-nums">{formatPrice(current.output_price_micros, current.currency)}</TableCell>
         <TableCell className="text-right font-mono text-[length:var(--text-mono)] tabular-nums">
           {formatPrice(current.cache_read_price_micros, current.currency)}
           <div className="text-faint">{current.cache_write_price_micros === null || current.cache_write_price_micros === undefined ? "写：—" : "写：" + formatPrice(current.cache_write_price_micros, current.currency)}</div>

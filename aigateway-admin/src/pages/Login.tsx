@@ -112,7 +112,7 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
         </div>
 
         {ssoError ? (
-          <div className="mb-3 rounded-ctl border border-[#c0392b]/30 bg-[#c0392b]/5 px-3 py-2 text-[length:var(--text-table)] text-[#c0392b]">
+          <div className="mb-3 rounded-ctl border border-destructive/30 bg-destructive/5 px-3 py-2 text-[length:var(--text-table)] text-destructive">
             {ssoError}
           </div>
         ) : null}
@@ -123,8 +123,8 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
             <p className="mt-1 mb-4 text-[length:var(--text-section-title)] text-muted-foreground">输入外部账号的登录名（邮箱）。若账号在册，系统会向账号邮箱发送一次性重置链接；内部账号请联系管理员重置。</p>
             <label className="mb-1.5 block text-[length:var(--text-table)] text-muted-foreground" htmlFor="forgot-login">登录名 / 邮箱</label>
             <input id="forgot-login" type="text" autoFocus autoComplete="username" value={forgotLogin} onChange={(e) => setForgotLogin(e.target.value)} className="mb-3 h-9 w-full rounded-ctl border border-border bg-white/80 px-3 text-[length:var(--text-control)] outline-none focus:ring-2 focus:ring-primary/20" placeholder="例如 user@example.com" />
-            {forgotMessage ? <div className="mb-2 text-[length:var(--text-table)] text-[#1e6b45]">{forgotMessage}</div> : null}
-            {error ? <div className="mb-2 text-[length:var(--text-table)] text-[#c0392b]">{error}</div> : null}
+            {forgotMessage ? <div className="mb-2 text-[length:var(--text-table)] text-ok">{forgotMessage}</div> : null}
+            {error ? <div className="mb-2 text-[length:var(--text-table)] text-destructive">{error}</div> : null}
             <Button type="submit" disabled={busy || !forgotLogin.trim()} className="h-9 w-full rounded-ctl bg-primary text-[length:var(--text-page-desc)]">{busy ? "提交中…" : "发送重置链接"}</Button>
             <button type="button" className="mt-3 w-full text-center text-[length:var(--text-table)] text-muted-foreground underline" onClick={() => { setForgot(false); setError(null); }}>返回登录</button>
           </form>
@@ -177,7 +177,7 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
             </button>
           </div>
 
-          {error ? <div className="mt-2 text-[length:var(--text-table)] text-[#c0392b]">{error}</div> : null}
+          {error ? <div className="mt-2 text-[length:var(--text-table)] text-destructive">{error}</div> : null}
 
           <Button type="submit" disabled={busy || !username || !password} className="mt-4 h-9 w-full rounded-ctl bg-primary text-[length:var(--text-page-desc)]">
             {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}

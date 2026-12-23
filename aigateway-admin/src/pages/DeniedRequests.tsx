@@ -38,7 +38,7 @@ export function DeniedRequests() {
           <Button variant="outline" className="h-8.5" onClick={load}>刷新</Button>
         </div>
       </div>
-      {error ? <p className="mb-2 text-[#c0392b]">{error}</p> : null}
+      {error ? <p className="mb-2 text-destructive">{error}</p> : null}
       <div className="rounded-card border border-border bg-white/70">
         <Table>
           <TableHeader>

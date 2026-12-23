@@ -114,7 +114,7 @@ export function ProviderProbeDialog({
                         <b className="font-mono text-[length:var(--text-mono)] font-medium">{row.endpoint.id}</b>
                         <small className="block text-[length:var(--text-caption)] text-faint">{row.endpoint.model_name}</small>
                       </td>
-                      <td className={cn("py-1.5 align-top", verdict?.tone === "ok" ? "text-ok" : verdict?.tone === "warn" ? "text-warn" : verdict?.tone === "bad" ? "text-[#c0392b]" : "text-muted-foreground")}>
+                      <td className={cn("py-1.5 align-top", verdict?.tone === "ok" ? "text-ok" : verdict?.tone === "warn" ? "text-warn" : verdict?.tone === "bad" ? "text-destructive" : "text-muted-foreground")}>
                         {row.state === "wait" ? "等着" : null}
                         {row.state === "running" ? (
                           <span className="flex items-center gap-1.5">

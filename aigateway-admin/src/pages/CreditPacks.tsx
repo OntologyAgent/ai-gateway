@@ -41,7 +41,7 @@ function StatePill({ state }: { state: string }) {
       : state === "scheduled"
         ? "bg-warn/10 text-warn"
         : "bg-foreground/6 text-faint";
-  return <span className={"rounded-[7px] px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + tone}>{PRICE_STATE_LABEL[state] ?? state}</span>;
+  return <span className={"rounded-tag px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + tone}>{PRICE_STATE_LABEL[state] ?? state}</span>;
 }
 
 /** 积分包与积分账本（V1.2 WP3）：目录分组与版本历史走 credit_pack.publish；账本只追加、余额由流水重算。 */
@@ -245,10 +245,10 @@ export function CreditPacks() {
               <TableBody>
                 {balances.map((item) => (
                   <TableRow key={item.provider_id + "|" + item.wallet_id} className="border-border/60">
-                    <TableCell className="px-4.5 py-2.5 font-mono text-[length:var(--text-section-title)]">{item.provider_id || "通用"}</TableCell>
+                    <TableCell className="px-4.5 py-2.5 font-mono text-[length:var(--text-mono)]">{item.provider_id || "通用"}</TableCell>
                     <TableCell className="font-mono text-[length:var(--text-mono)]">{item.wallet_id || "默认"}</TableCell>
-                    <TableCell className="font-mono text-[length:var(--text-section-title)]">{item.available_credits}</TableCell>
-                    <TableCell className="font-mono text-[length:var(--text-section-title)] text-faint">{item.expired_credits}</TableCell>
+                    <TableCell className="font-mono text-[length:var(--text-mono)]">{item.available_credits}</TableCell>
+                    <TableCell className="font-mono text-[length:var(--text-mono)] text-faint">{item.expired_credits}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>

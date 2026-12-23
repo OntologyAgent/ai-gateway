@@ -47,7 +47,7 @@ export type ProviderBalanceDialogProps = {
 const POOL_TONE: Record<string, { text: string; bar: string }> = {
   ok: { text: "text-ok", bar: "bg-ok" },
   high: { text: "text-warn", bar: "bg-warn" },
-  exhausted: { text: "text-[#c0392b]", bar: "bg-[#c0392b]" },
+  exhausted: { text: "text-destructive", bar: "bg-destructive" },
   unlimited: { text: "text-muted-foreground", bar: "bg-primary/60" },
   unknown: { text: "text-faint", bar: "bg-off" },
 };
@@ -92,17 +92,17 @@ function BalanceCard({ item }: { item: ProviderBalanceItem }) {
         </span>
         <span className="text-[length:var(--text-caption)] text-muted-foreground">{balanceTypeLabel(item.type)}</span>
         {unlimited ? (
-          <span className="rounded-[5px] border border-border/70 px-1 text-[length:var(--text-caption)] leading-4 text-muted-foreground">
+          <span className="rounded-chip border border-border/70 px-1 text-[length:var(--text-caption)] leading-4 text-muted-foreground">
             无限
           </span>
         ) : null}
         {unavailable ? (
-          <span className="rounded-[5px] border border-warn/40 px-1 text-[length:var(--text-caption)] leading-4 text-warn">
+          <span className="rounded-chip border border-warn/40 px-1 text-[length:var(--text-caption)] leading-4 text-warn">
             不可用
           </span>
         ) : null}
         {depleted ? (
-          <span className="rounded-[5px] border border-warn/40 px-1 text-[length:var(--text-caption)] leading-4 text-warn">
+          <span className="rounded-chip border border-warn/40 px-1 text-[length:var(--text-caption)] leading-4 text-warn">
             余额不足
           </span>
         ) : null}
@@ -256,7 +256,7 @@ export function ProviderBalanceDialog({
 
           {state.kind === "error" ? (
             <div data-testid="provider-balance-error" className="px-6 py-8 text-center">
-              <div className="flex items-center justify-center gap-1.5 text-[length:var(--text-body)] font-medium text-[#c0392b]">
+              <div className="flex items-center justify-center gap-1.5 text-[length:var(--text-body)] font-medium text-destructive">
                 <AlertTriangle className="size-4" /> 查询失败
               </div>
               <p className="mt-1.5 text-[length:var(--text-section-title)] text-muted-foreground">{state.detail}</p>
@@ -302,7 +302,7 @@ export function ProviderBalanceDialog({
                   data-testid="provider-balance-cached"
                   data-cached={data.cached === true ? "true" : "false"}
                   className={cn(
-                    "rounded-[5px] border px-1.5 py-px text-[length:var(--text-caption)]",
+                    "rounded-chip border px-1.5 py-px text-[length:var(--text-caption)]",
                     data.cached ? "border-warn/40 text-warn" : "border-ok/35 text-ok",
                   )}
                 >

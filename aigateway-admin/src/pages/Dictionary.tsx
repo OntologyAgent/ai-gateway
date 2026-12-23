@@ -174,9 +174,9 @@ export function Dictionary() {
               <TableBody>
                 {visible.map((entry) => (
                   <TableRow key={entry.kind + "/" + entry.id} className="border-border/60 hover:bg-white/60">
-                    <TableCell className="px-4.5 py-3 font-mono text-[length:var(--text-page-desc)]">{entry.id}</TableCell>
-                    <TableCell className="text-[length:var(--text-page-desc)] text-ink-2">{entry.name || "—"}</TableCell>
-                    <TableCell className="text-right font-mono text-[length:var(--text-page-desc)] tabular-nums">{entry.default_key_count}</TableCell>
+                    <TableCell className="px-4.5 py-3 font-mono text-[length:var(--text-mono)]">{entry.id}</TableCell>
+                    <TableCell className="text-[length:var(--text-table)] text-ink-2">{entry.name || "—"}</TableCell>
+                    <TableCell className="text-right font-mono text-[length:var(--text-mono)] tabular-nums">{entry.default_key_count}</TableCell>
                     <TableCell>
                       <StatusBadge tone={entry.enabled ? "ok" : "off"} />
                     </TableCell>

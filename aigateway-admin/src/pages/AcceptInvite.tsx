@@ -89,7 +89,7 @@ export function AcceptInvite() {
             <div
               className={
                 "flex items-start gap-2 text-[length:var(--text-body)] " +
-                (done.outcome.tone === "ok" ? "text-[#1e6b45]" : "text-warn")
+                (done.outcome.tone === "ok" ? "text-ok" : "text-warn")
               }
             >
               <CheckCircle2 className="mt-0.5 size-4 shrink-0" />
@@ -111,7 +111,7 @@ export function AcceptInvite() {
           <p className="text-[length:var(--text-section-title)] text-muted-foreground">正在校验邀请链接…</p>
         ) : !info.valid ? (
           <div className="space-y-2">
-            <p className="text-[length:var(--text-body)] text-[#c0392b]">邀请链接无效、已过期或已使用。</p>
+            <p className="text-[length:var(--text-body)] text-destructive">邀请链接无效、已过期或已使用。</p>
             <p className="text-[length:var(--text-section-title)] text-muted-foreground">请联系平台超管重新发送邀请链接。</p>
           </div>
         ) : (
@@ -190,7 +190,7 @@ export function AcceptInvite() {
               </>
             ) : null}
 
-            {error ? <div role="alert" className="text-[length:var(--text-table)] text-[#c0392b]">{error}</div> : null}
+            {error ? <div role="alert" className="text-[length:var(--text-table)] text-destructive">{error}</div> : null}
             <Button
               type="submit"
               disabled={busy || (requiresPassword && (!password || !confirm))}

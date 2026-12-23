@@ -365,16 +365,16 @@ export function OfficialPricingDraftSheet({
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <b className="font-mono text-[length:var(--text-section-title)]">{draft.match.model}</b>
-                        <span className="rounded-[5px] border border-border/70 bg-white px-1.5 py-px text-[length:var(--text-caption)] text-ink-2">
+                        <span className="rounded-chip border border-border/70 bg-white px-1.5 py-px text-[length:var(--text-caption)] text-ink-2">
                           {nativeFormatLabel(draft.match.native_format)} · {draft.match.currency}
                         </span>
                         {draft.needs_review ? (
-                          <span className="rounded-[5px] border border-warn/40 bg-warn/8 px-1.5 py-px text-[length:var(--text-caption)] text-warn">需核对</span>
+                          <span className="rounded-chip border border-warn/40 bg-warn/8 px-1.5 py-px text-[length:var(--text-caption)] text-warn">需核对</span>
                         ) : null}
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[length:var(--text-caption)] text-faint">
                         {draft.source.kind === "tracking_proposal" ? (
-                          <span className="rounded-[4px] border border-primary/30 bg-primary/8 px-1.5 py-px text-primary">
+                          <span className="rounded-mark border border-primary/30 bg-primary/8 px-1.5 py-px text-primary">
                             上游跟踪提案
                           </span>
                         ) : null}
@@ -449,7 +449,7 @@ export function OfficialPricingDraftSheet({
                       <div className="flex flex-wrap items-baseline justify-between gap-2">
                         <div className="text-[length:var(--text-section-title)] font-medium">
                           基础价草案
-                          <span className="ml-1.5 rounded-[5px] border border-border/70 bg-white px-1.5 py-px font-mono text-[length:var(--text-caption)] text-ink-2">
+                          <span className="ml-1.5 rounded-chip border border-border/70 bg-white px-1.5 py-px font-mono text-[length:var(--text-caption)] text-ink-2">
                             {draftModeLabel(price)}
                           </span>
                         </div>
@@ -544,7 +544,7 @@ export function OfficialPricingDraftSheet({
                       <div className="flex flex-wrap items-baseline justify-between gap-2">
                         <div className="text-[length:var(--text-section-title)] font-medium">
                           规则集草案
-                          <span className="ml-1.5 rounded-[5px] border border-border/70 bg-white px-1.5 py-px font-mono text-[length:var(--text-caption)] text-ink-2">
+                          <span className="ml-1.5 rounded-chip border border-border/70 bg-white px-1.5 py-px font-mono text-[length:var(--text-caption)] text-ink-2">
                             {draftModeLabel(rule)}
                           </span>
                         </div>
@@ -618,11 +618,11 @@ export function OfficialPricingDraftSheet({
                         >
                           <div className="flex flex-wrap items-center gap-1.5">
                             <b className="font-mono text-[length:var(--text-section-title)]">{draftTabLabel(draft)}</b>
-                            <span className="rounded-[5px] border border-border/70 bg-white px-1.5 py-px text-[length:var(--text-caption)] text-ink-2">
+                            <span className="rounded-chip border border-border/70 bg-white px-1.5 py-px text-[length:var(--text-caption)] text-ink-2">
                               {draft.unmodeled_terms.length} 条
                             </span>
                             {form && !form.included ? (
-                              <span className="rounded-[5px] border border-border/70 bg-white px-1.5 py-px text-[length:var(--text-caption)] text-faint">
+                              <span className="rounded-chip border border-border/70 bg-white px-1.5 py-px text-[length:var(--text-caption)] text-faint">
                                 未纳入本次发布
                               </span>
                             ) : null}

@@ -501,7 +501,7 @@ export function Subscriptions() {
                     <div className="text-[length:var(--text-caption)] text-faint">{sub.product_line || "—"} / {sub.plan_tier || "—"} · v{sub.plan_version}</div>
                     <div className="mt-0.5 text-[length:var(--text-caption)] text-faint">模型：{sub.allowed_models.length ? sub.allowed_models.join("、") : "不限"}</div>
                   </TableCell>
-                  <TableCell className="align-top text-[length:var(--text-section-title)]">
+                  <TableCell className="align-top text-[length:var(--text-table)]">
                     <div>{formatMicros(sub.paid_amount_micros, sub.currency)}</div>
                     <div className="text-[length:var(--text-caption)] text-faint">{planPoolsSummary({ quotas_json: sub.quotas_json })}</div>
                     {sub.note ? <div className="text-[length:var(--text-caption)] text-faint">{sub.note}</div> : null}
@@ -511,7 +511,7 @@ export function Subscriptions() {
                     <div className="text-[length:var(--text-caption)] text-faint">至 {sub.ends_at ? utcStamp(sub.ends_at) : "持续订阅"}</div>
                   </TableCell>
                   <TableCell className="align-top">
-                    <span className={"rounded-[7px] px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + stateTone(sub.effective_state)}>
+                    <span className={"rounded-tag px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + stateTone(sub.effective_state)}>
                       {HOLDING_STATE_TEXT[sub.effective_state] ?? sub.effective_state}
                     </span>
                   </TableCell>
@@ -521,10 +521,10 @@ export function Subscriptions() {
                     ) : (
                       <div className="flex flex-wrap gap-1">
                         {sub.bindings.map((b) => (
-                          <span key={b.scope_kind + ":" + b.scope_value} className="inline-flex items-center gap-1 rounded-[4px] border border-border/70 bg-white px-1.5 py-px font-mono text-[length:var(--text-caption)]">
+                          <span key={b.scope_kind + ":" + b.scope_value} className="inline-flex items-center gap-1 rounded-mark border border-border/70 bg-white px-1.5 py-px font-mono text-[length:var(--text-caption)]">
                             {SCOPE_KIND_TEXT[b.scope_kind] ?? b.scope_kind}:{b.scope_value}
                             {canBind ? (
-                              <button type="button" className="text-faint hover:text-[#c0392b]" aria-label="解除绑定" onClick={() => removeBinding(sub, b)}>
+                              <button type="button" className="text-faint hover:text-destructive" aria-label="解除绑定" onClick={() => removeBinding(sub, b)}>
                                 ×
                               </button>
                             ) : null}
@@ -631,7 +631,7 @@ export function Subscriptions() {
                         <div className="text-[length:var(--text-caption)] text-faint">{tpl.name}</div>
                       </div>
                       {termOption.discount_label ? (
-                        <span className="rounded-[4px] border border-primary/30 bg-primary/8 px-1.5 py-px text-[length:var(--text-caption)] text-primary">{termOption.discount_label}</span>
+                        <span className="rounded-mark border border-primary/30 bg-primary/8 px-1.5 py-px text-[length:var(--text-caption)] text-primary">{termOption.discount_label}</span>
                       ) : null}
                     </div>
                     <div className="mt-2 flex items-baseline gap-1.5">

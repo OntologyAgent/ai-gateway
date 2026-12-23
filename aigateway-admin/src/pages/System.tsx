@@ -144,7 +144,7 @@ function EnvRow({ item }: { item: EnvItem }) {
       <span className="flex min-w-0 items-baseline gap-1.5">
         <code className="truncate font-mono text-[length:var(--text-mono)] text-ink-2">{item.name}</code>
         {item.required ? (
-          <span className="shrink-0 rounded-[5px] border border-border/70 px-1 text-[length:var(--text-caption)] leading-4 text-faint">必需</span>
+          <span className="shrink-0 rounded-chip border border-border/70 px-1 text-[length:var(--text-caption)] leading-4 text-faint">必需</span>
         ) : null}
       </span>
       <span className="truncate text-[length:var(--text-table)] text-faint">{item.description}</span>

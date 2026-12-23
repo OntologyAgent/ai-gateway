@@ -73,7 +73,7 @@ export function TableState({
   }
   return (
     <div className={cn("px-6 text-center", compact ? "py-6" : "py-16", className)}>
-      <div className="flex items-center justify-center gap-1.5 text-[length:var(--text-body)] font-medium text-[#c0392b]">
+      <div className="flex items-center justify-center gap-1.5 text-[length:var(--text-body)] font-medium text-destructive">
         <AlertTriangle className="size-4" /> {title ?? "读取失败"}
       </div>
       {description ? (

@@ -218,8 +218,8 @@ export function Security({ forceOnly = false, onPasswordChanged }: { forceOnly?:
           className="h-9 w-full rounded-ctl border border-border bg-white/80 px-3 text-[length:var(--text-control)] outline-none focus:ring-2 focus:ring-primary/20"
         />
       </div>
-      {error ? <div className="text-[length:var(--text-table)] text-[#c0392b]">{error}</div> : null}
-      {notice ? <div className="text-[length:var(--text-table)] text-[#1e6b45]">{notice}</div> : null}
+      {error ? <div className="text-[length:var(--text-table)] text-destructive">{error}</div> : null}
+      {notice ? <div className="text-[length:var(--text-table)] text-ok">{notice}</div> : null}
       <Button type="submit" disabled={busy || !current || !next || !confirm} className="h-9 w-full rounded-ctl bg-primary text-[length:var(--text-page-desc)]">
         {busy ? "保存中…" : "修改密码"}
       </Button>
@@ -265,11 +265,11 @@ export function Security({ forceOnly = false, onPasswordChanged }: { forceOnly?:
             {session.account.display_name && session.account.display_name !== session.account.login_name ? (
               <span className="text-muted-foreground">{session.account.login_name}</span>
             ) : null}
-            <span className="rounded-[5px] border border-border/70 px-1.5 text-[length:var(--text-caption)] text-muted-foreground">
+            <span className="rounded-chip border border-border/70 px-1.5 text-[length:var(--text-caption)] text-muted-foreground">
               {session.account.kind === "external" ? "外部账号" : "内部账号"}
             </span>
             {permissions.role ? (
-              <span className="rounded-[5px] border border-border/70 px-1.5 text-[length:var(--text-caption)] text-muted-foreground">
+              <span className="rounded-chip border border-border/70 px-1.5 text-[length:var(--text-caption)] text-muted-foreground">
                 {ROLE_LABELS[permissions.role] ?? permissions.role}
               </span>
             ) : null}
@@ -318,7 +318,7 @@ export function Security({ forceOnly = false, onPasswordChanged }: { forceOnly?:
                       <td className="px-3 py-2.5 text-muted-foreground">{fmtUnix(s.expires_at)}</td>
                       <td className="px-3 py-2.5">
                         {s.is_current ? (
-                          <span className="text-[length:var(--text-table)] text-[#1e6b45]">当前会话</span>
+                          <span className="text-[length:var(--text-table)] text-ok">当前会话</span>
                         ) : (
                           <Button type="button" size="sm" variant="ghost" disabled={sessionBusy} onClick={() => void revokeOne(s)} className="h-7 px-2 text-[length:var(--text-table)]">
                             踢出
@@ -347,13 +347,13 @@ export function Security({ forceOnly = false, onPasswordChanged }: { forceOnly?:
             </div>
           </div>
           <div className="space-y-3 px-4 py-4 text-[length:var(--text-table)]">
-            {ssoError ? <div className="rounded-ctl border border-[#c0392b]/30 bg-[#c0392b]/5 px-3 py-2 text-[#c0392b]">{ssoError}</div> : null}
-            {ssoNotice ? <div className="rounded-ctl border border-[#1e6b45]/30 bg-[#1e6b45]/5 px-3 py-2 text-[#1e6b45]">{ssoNotice}</div> : null}
+            {ssoError ? <div className="rounded-ctl border border-destructive/30 bg-destructive/5 px-3 py-2 text-destructive">{ssoError}</div> : null}
+            {ssoNotice ? <div className="rounded-ctl border border-ok/30 bg-ok/5 px-3 py-2 text-ok">{ssoNotice}</div> : null}
 
             {ssoLoading ? (
               <div className="text-muted-foreground">正在读取外部身份…</div>
             ) : ssoLoadError ? (
-              <div className="flex flex-wrap items-center gap-2 text-[#c0392b]">
+              <div className="flex flex-wrap items-center gap-2 text-destructive">
                 <span>读取外部身份失败：{ssoLoadError}</span>
                 <Button type="button" size="sm" variant="outline" className="h-7" onClick={() => void refreshSso()}>重试</Button>
               </div>

@@ -12,7 +12,7 @@ function ScopePill({ status }: { status: string }) {
       : status === "provider_disabled" || status === "no_enabled_endpoints"
         ? "bg-foreground/6 text-faint"
         : "bg-warn/10 text-warn";
-  return <span className={"rounded-[7px] px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + tone}>{scopeStatusLabel(status)}</span>;
+  return <span className={"rounded-tag px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + tone}>{scopeStatusLabel(status)}</span>;
 }
 
 /** 上游跟踪页「接入方与数据源」标签面板：接入方跟踪范围表 + 选中接入方的数据源表。 */
@@ -156,7 +156,7 @@ export function TrackingProvidersPanel({
                       {source.origin === "custom" ? "自定义" : source.template_overridden ? "模板（用户已覆盖）" : "模板"}
                     </TableCell>
                     <TableCell className="align-top">
-                      <span className={"rounded-[7px] px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + (source.enabled ? "bg-primary/10 text-primary" : "bg-foreground/6 text-faint")}>
+                      <span className={"rounded-tag px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + (source.enabled ? "bg-primary/10 text-primary" : "bg-foreground/6 text-faint")}>
                         {source.enabled ? "启用" : "停用"}
                       </span>
                     </TableCell>

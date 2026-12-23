@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "ai-gateway-passthrough"
-version = "1.6.3"
+version = "1.6.4"
 dependencies = [
  "axum",
  "bytes",

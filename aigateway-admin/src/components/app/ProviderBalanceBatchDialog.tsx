@@ -34,7 +34,7 @@ function BatchRow({ item }: { item: ProviderBalanceBatchItem }) {
   const summary = batchItemSummary(item);
   const statusText = item.status === "ok" ? "成功" : item.status === "unsupported" ? "不支持" : "失败";
   const statusClass =
-    item.status === "ok" ? "text-ok" : item.status === "unsupported" ? "text-muted-foreground" : "text-[#c0392b]";
+    item.status === "ok" ? "text-ok" : item.status === "unsupported" ? "text-muted-foreground" : "text-destructive";
   const detail =
     item.status === "ok"
       ? [
@@ -64,7 +64,7 @@ function BatchRow({ item }: { item: ProviderBalanceBatchItem }) {
           <b className="text-[length:var(--text-table)] font-medium text-ink-2">
             {item.provider_name || item.provider_id}
           </b>
-          <code className="rounded-[5px] bg-foreground/5 px-1 font-mono text-[length:var(--text-caption)] text-muted-foreground">
+          <code className="rounded-chip bg-foreground/5 px-1 font-mono text-[length:var(--text-caption)] text-muted-foreground">
             {item.provider_id}
           </code>
           <span className={cn("ml-auto text-[length:var(--text-caption)]", statusClass)}>{statusText}</span>
@@ -72,7 +72,7 @@ function BatchRow({ item }: { item: ProviderBalanceBatchItem }) {
         <div
           className={cn(
             "mt-0.5 min-w-0 break-words text-[length:var(--text-table)]",
-            item.status === "error" ? "text-[#c0392b]" : "text-ink-2",
+            item.status === "error" ? "text-destructive" : "text-ink-2",
           )}
         >
           {summary.text}

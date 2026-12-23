@@ -32,7 +32,7 @@ function clock(iso: string): string {
 
 function StatusCell({ code }: { code: number | null }) {
   if (code === null) return <span className="text-faint">—</span>;
-  const tone = code >= 500 ? "text-[#c0392b]" : code >= 400 ? "text-warn" : "text-ok";
+  const tone = code >= 500 ? "text-destructive" : code >= 400 ? "text-warn" : "text-ok";
   return <span className={cn("font-mono text-[length:var(--text-section-title)] font-medium tabular-nums", tone)}>{code}</span>;
 }
 
@@ -202,13 +202,13 @@ export function UsageEvents() {
 
       <div className="mb-3 flex items-center gap-4 text-[length:var(--text-section-title)] text-muted-foreground">
         {error ? (
-          <span className="text-[#c0392b]">读取失败：{error}</span>
+          <span className="text-destructive">读取失败：{error}</span>
         ) : (
           <>
             <span>
               共 <b className="font-mono tabular-nums text-foreground">{total}</b> 条
             </span>
-            <span className="text-[#c0392b]">5xx {page?.failed ?? "—"}</span>
+            <span className="text-destructive">5xx {page?.failed ?? "—"}</span>
             <span className="text-warn">4xx {page?.rejected ?? "—"}</span>
             <span>
               输入 <b className="font-mono tabular-nums text-foreground">{page?.tokens_in ?? "—"}</b> / 输出{" "}

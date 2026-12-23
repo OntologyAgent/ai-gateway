@@ -254,7 +254,7 @@ export function Governance() {
         </TabsList>
       </div>
 
-      {error ? <p className="mb-3 text-[length:var(--text-table)] text-[#c0392b]">{error}</p> : null}
+      {error ? <p className="mb-3 text-[length:var(--text-table)] text-destructive">{error}</p> : null}
 
       <TabsContent value="models">
         <div className="space-y-4">
@@ -279,7 +279,7 @@ export function Governance() {
               <TableBody>
                 {(models?.model_groups ?? []).map((row) => (
                   <TableRow key={row.id}>
-                    <TableCell className="px-4.5 py-3 font-mono text-[length:var(--text-page-desc)]">{row.id}</TableCell>
+                    <TableCell className="px-4.5 py-3 font-mono text-[length:var(--text-mono)]">{row.id}</TableCell>
                     <TableCell>{row.display_name || "—"}</TableCell>
                     <TableCell>{row.published ? "已发布" : "未发布"}</TableCell>
                     <TableCell>{row.visibility_mode === "selected" ? "仅 " + row.visible_orgs.join("、") : "所有组织"}</TableCell>
@@ -416,7 +416,7 @@ export function Governance() {
               </Select>
             </div>
             <Button className="mt-3 h-8.5 bg-primary" onClick={runPreview} disabled={!previewForm.model}>预演</Button>
-            {previewError ? <p className="mt-2 text-[#c0392b]">{previewError}</p> : null}
+            {previewError ? <p className="mt-2 text-destructive">{previewError}</p> : null}
             {preview ? (
               <div className="mt-3 space-y-2 text-[length:var(--text-table)]">
                 <p>命中：<b className="font-mono">{preview.selected_endpoint_id || "无"}</b>（原因：{preview.reason}）</p>
@@ -445,14 +445,14 @@ export function Governance() {
         <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
           <DialogHeader><DialogTitle>{groupEditing ? "编辑模型组 " + groupEditing : "新建模型组属性"}</DialogTitle><DialogDescription>模型组属性与对外发布矩阵；保存需要重载网关生效。</DialogDescription></DialogHeader>
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="space-y-1 text-[length:var(--text-table)]">模型组名<input id="model-group-id" className="h-9 w-full rounded-ctl border border-border px-2 font-mono" value={groupForm.id} disabled={groupEditing !== null} onChange={(e) => setGroupForm({ ...groupForm, id: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">展示名<input id="model-group-name" className="h-9 w-full rounded-ctl border border-border px-2" value={groupForm.display_name} onChange={(e) => setGroupForm({ ...groupForm, display_name: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">默认上下文<input id="model-group-ctx" type="number" className="h-9 w-full rounded-ctl border border-border px-2" value={groupForm.default_context_window} onChange={(e) => setGroupForm({ ...groupForm, default_context_window: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">默认输出上限<input id="model-group-out" type="number" className="h-9 w-full rounded-ctl border border-border px-2" value={groupForm.default_max_output_tokens} onChange={(e) => setGroupForm({ ...groupForm, default_max_output_tokens: e.target.value })} /></label>
+            <label className="space-y-1 text-[length:var(--text-table)]">模型组名<input id="model-group-id" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={groupForm.id} disabled={groupEditing !== null} onChange={(e) => setGroupForm({ ...groupForm, id: e.target.value })} /></label>
+            <label className="space-y-1 text-[length:var(--text-table)]">展示名<input id="model-group-name" className="h-9 w-full rounded-ctl border border-border px-2 text-[length:var(--text-control)]" value={groupForm.display_name} onChange={(e) => setGroupForm({ ...groupForm, display_name: e.target.value })} /></label>
+            <label className="space-y-1 text-[length:var(--text-table)]">默认上下文<input id="model-group-ctx" type="number" className="h-9 w-full rounded-ctl border border-border px-2 text-[length:var(--text-control)]" value={groupForm.default_context_window} onChange={(e) => setGroupForm({ ...groupForm, default_context_window: e.target.value })} /></label>
+            <label className="space-y-1 text-[length:var(--text-table)]">默认输出上限<input id="model-group-out" type="number" className="h-9 w-full rounded-ctl border border-border px-2 text-[length:var(--text-control)]" value={groupForm.default_max_output_tokens} onChange={(e) => setGroupForm({ ...groupForm, default_max_output_tokens: e.target.value })} /></label>
             <label className="space-y-1 text-[length:var(--text-table)]">对外发布<Select value={groupForm.published} onValueChange={(v) => setGroupForm({ ...groupForm, published: v })}><SelectTrigger id="model-group-published"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="1">已发布</SelectItem><SelectItem value="0">未发布（所有组织不可见）</SelectItem></SelectContent></Select></label>
             <label className="space-y-1 text-[length:var(--text-table)]">排序策略<Select value={groupForm.sort_strategy} onValueChange={(v) => setGroupForm({ ...groupForm, sort_strategy: v })}><SelectTrigger id="model-group-sort"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="priority">优先级降序</SelectItem><SelectItem value="alphabetical">按编号升序</SelectItem></SelectContent></Select></label>
             <label className="space-y-1 text-[length:var(--text-table)]">可见性<Select value={groupForm.visibility_mode} onValueChange={(v) => setGroupForm({ ...groupForm, visibility_mode: v })}><SelectTrigger id="model-group-visibility"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">所有组织可见</SelectItem><SelectItem value="selected">仅选定组织可见</SelectItem></SelectContent></Select></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">排序权重<input id="model-group-order" type="number" className="h-9 w-full rounded-ctl border border-border px-2" value={groupForm.sort_order} onChange={(e) => setGroupForm({ ...groupForm, sort_order: e.target.value })} /></label>
+            <label className="space-y-1 text-[length:var(--text-table)]">排序权重<input id="model-group-order" type="number" className="h-9 w-full rounded-ctl border border-border px-2 text-[length:var(--text-control)]" value={groupForm.sort_order} onChange={(e) => setGroupForm({ ...groupForm, sort_order: e.target.value })} /></label>
           </div>
           {groupForm.visibility_mode === "selected" ? (
             <label className="mt-3 block space-y-1 text-[length:var(--text-table)]">可见组织编号（逗号分隔；从已有组织里选）
@@ -469,17 +469,17 @@ export function Governance() {
           <DialogHeader><DialogTitle>{quotaEditing ? "编辑配额策略" : "新建配额策略"}</DialogTitle><DialogDescription>留空 = 继承上级，0 = 禁止使用，-1 = 不限。硬限且超额行为为「拒绝」时网关返回 429。</DialogDescription></DialogHeader>
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="space-y-1 text-[length:var(--text-table)]">范围类型<Select value={quotaForm.scope_kind} onValueChange={(v) => setQuotaForm({ ...quotaForm, scope_kind: v })}><SelectTrigger id="quota-scope-kind"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="org">组织</SelectItem><SelectItem value="project">项目</SelectItem><SelectItem value="key">密钥</SelectItem></SelectContent></Select></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">范围对象编号<input id="quota-scope-id" className="h-9 w-full rounded-ctl border border-border px-2 font-mono" value={quotaForm.scope_id} onChange={(e) => setQuotaForm({ ...quotaForm, scope_id: e.target.value })} /></label>
+            <label className="space-y-1 text-[length:var(--text-table)]">范围对象编号<input id="quota-scope-id" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={quotaForm.scope_id} onChange={(e) => setQuotaForm({ ...quotaForm, scope_id: e.target.value })} /></label>
             <label className="space-y-1 text-[length:var(--text-table)]">周期<Select value={quotaForm.period} onValueChange={(v) => setQuotaForm({ ...quotaForm, period: v })}><SelectTrigger id="quota-period"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="day">按日</SelectItem><SelectItem value="month">按月</SelectItem><SelectItem value="total">按总量</SelectItem></SelectContent></Select></label>
             <label className="space-y-1 text-[length:var(--text-table)]">软限 / 硬限<Select value={quotaForm.limit_mode} onValueChange={(v) => setQuotaForm({ ...quotaForm, limit_mode: v })}><SelectTrigger id="quota-mode"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="soft">软限（只告警）</SelectItem><SelectItem value="hard">硬限（拒绝请求）</SelectItem></SelectContent></Select></label>
             <label className="space-y-1 text-[length:var(--text-table)]">超额行为<Select value={quotaForm.overage_action} onValueChange={(v) => setQuotaForm({ ...quotaForm, overage_action: v })}><SelectTrigger id="quota-overage"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="alert">只告警</SelectItem><SelectItem value="reject">拒绝</SelectItem><SelectItem value="downgrade">降级（预留）</SelectItem></SelectContent></Select></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">请求上限<input id="quota-requests" className="h-9 w-full rounded-ctl border border-border px-2 font-mono" value={quotaForm.max_requests} onChange={(e) => setQuotaForm({ ...quotaForm, max_requests: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">令牌上限<input id="quota-tokens" className="h-9 w-full rounded-ctl border border-border px-2 font-mono" value={quotaForm.max_tokens} onChange={(e) => setQuotaForm({ ...quotaForm, max_tokens: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">金额上限（1e-6）<input id="quota-amount" className="h-9 w-full rounded-ctl border border-border px-2 font-mono" value={quotaForm.max_amount_micros} onChange={(e) => setQuotaForm({ ...quotaForm, max_amount_micros: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">每分钟请求数<input id="quota-rpm" className="h-9 w-full rounded-ctl border border-border px-2 font-mono" value={quotaForm.rpm} onChange={(e) => setQuotaForm({ ...quotaForm, rpm: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">每分钟令牌数<input id="quota-tpm" className="h-9 w-full rounded-ctl border border-border px-2 font-mono" value={quotaForm.tpm} onChange={(e) => setQuotaForm({ ...quotaForm, tpm: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">并发上限<input id="quota-concurrency" className="h-9 w-full rounded-ctl border border-border px-2 font-mono" value={quotaForm.concurrency} onChange={(e) => setQuotaForm({ ...quotaForm, concurrency: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">理由<input id="quota-reason" className="h-9 w-full rounded-ctl border border-border px-2" value={quotaForm.reason} onChange={(e) => setQuotaForm({ ...quotaForm, reason: e.target.value })} /></label>
+            <label className="space-y-1 text-[length:var(--text-table)]">请求上限<input id="quota-requests" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={quotaForm.max_requests} onChange={(e) => setQuotaForm({ ...quotaForm, max_requests: e.target.value })} /></label>
+            <label className="space-y-1 text-[length:var(--text-table)]">令牌上限<input id="quota-tokens" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={quotaForm.max_tokens} onChange={(e) => setQuotaForm({ ...quotaForm, max_tokens: e.target.value })} /></label>
+            <label className="space-y-1 text-[length:var(--text-table)]">金额上限（1e-6）<input id="quota-amount" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={quotaForm.max_amount_micros} onChange={(e) => setQuotaForm({ ...quotaForm, max_amount_micros: e.target.value })} /></label>
+            <label className="space-y-1 text-[length:var(--text-table)]">每分钟请求数<input id="quota-rpm" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={quotaForm.rpm} onChange={(e) => setQuotaForm({ ...quotaForm, rpm: e.target.value })} /></label>
+            <label className="space-y-1 text-[length:var(--text-table)]">每分钟令牌数<input id="quota-tpm" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={quotaForm.tpm} onChange={(e) => setQuotaForm({ ...quotaForm, tpm: e.target.value })} /></label>
+            <label className="space-y-1 text-[length:var(--text-table)]">并发上限<input id="quota-concurrency" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={quotaForm.concurrency} onChange={(e) => setQuotaForm({ ...quotaForm, concurrency: e.target.value })} /></label>
+            <label className="space-y-1 text-[length:var(--text-table)]">理由<input id="quota-reason" className="h-9 w-full rounded-ctl border border-border px-2 text-[length:var(--text-control)]" value={quotaForm.reason} onChange={(e) => setQuotaForm({ ...quotaForm, reason: e.target.value })} /></label>
           </div>
           <DialogFooter><Button variant="outline" onClick={() => setQuotaOpen(false)}>取消</Button><Button className="bg-primary" onClick={submitQuota} disabled={!quotaForm.scope_id.trim()}>预览变更</Button></DialogFooter>
         </DialogContent>

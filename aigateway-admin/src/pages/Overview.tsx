@@ -287,7 +287,7 @@ export function Overview() {
                     to={"/tracking?tab=proposals&proposal=" + encodeURIComponent(item.id)}
                     className="flex items-baseline gap-2 py-1.5 text-[length:var(--text-table)] hover:text-primary"
                   >
-                    <span className="rounded-[7px] border border-border px-1.5 py-0.5 text-[length:var(--text-caption)] text-faint">{changeTypeLabel(item.change_type)}</span>
+                    <span className="rounded-tag border border-border px-1.5 py-0.5 text-[length:var(--text-caption)] text-faint">{changeTypeLabel(item.change_type)}</span>
                     <span className="min-w-0 flex-1 truncate text-ink-2">{item.title}</span>
                     <span className="shrink-0 font-mono text-[length:var(--text-caption)] text-faint">{item.provider_id}</span>
                     <span className="shrink-0 text-[length:var(--text-caption)] text-faint">×{item.merge_count}</span>
@@ -319,7 +319,7 @@ export function Overview() {
             <div className="space-y-1.5">
               {statusEntries.map(([code, count]) => {
                 const numeric = Number(code);
-                const tone = numeric >= 500 ? "bg-[#c0392b]" : numeric >= 400 ? "bg-warn" : "bg-primary";
+                const tone = numeric >= 500 ? "bg-destructive" : numeric >= 400 ? "bg-warn" : "bg-primary";
                 return (
                   <div key={code} className="flex items-center gap-2 text-[length:var(--text-table)]">
                     <span className="w-[42px] shrink-0 font-mono tabular-nums text-ink-2">{code}</span>

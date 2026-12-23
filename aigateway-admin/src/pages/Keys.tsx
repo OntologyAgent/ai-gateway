@@ -158,7 +158,7 @@ export function Keys() {
 
       <div className="mb-3 flex flex-wrap items-center gap-2.5">
         <select
-          className="h-8 rounded-md border border-border bg-transparent px-2 text-[length:var(--text-table)]"
+          className="h-8 rounded-md border border-border bg-transparent px-2 text-[length:var(--text-control)]"
           value={filterType}
           onChange={(event) => setFilterType(event.target.value)}
           aria-label="密钥类型"
@@ -175,7 +175,7 @@ export function Keys() {
         <Input className="h-8 w-[120px] font-mono" placeholder="组织 id" value={filterOrg} onChange={(event) => setFilterOrg(event.target.value)} />
         <Input className="h-8 w-[120px] font-mono" placeholder="项目 id" value={filterProject} onChange={(event) => setFilterProject(event.target.value)} />
         <select
-          className="h-8 rounded-md border border-border bg-transparent px-2 text-[length:var(--text-table)]"
+          className="h-8 rounded-md border border-border bg-transparent px-2 text-[length:var(--text-control)]"
           value={filterServiceAccount}
           onChange={(event) => setFilterServiceAccount(event.target.value)}
           aria-label="服务账号"
@@ -312,7 +312,7 @@ export function Keys() {
                         </div>
                       ) : null}
                     </TableCell>
-                    <TableCell className="py-3 align-top text-[length:var(--text-page-desc)] text-ink-2">
+                    <TableCell className="py-3 align-top text-[length:var(--text-table)] text-ink-2">
                       <div className="mb-1 text-[length:var(--text-table)] text-faint">{keyTypeText(keyTypeOf(k))}</div>
                       {k.user_id !== undefined ? (
                         <div className="min-w-0 space-y-0.5">
@@ -369,7 +369,7 @@ export function Keys() {
                     <TableCell className="py-3 align-top">
                       <StatusBadge tone={keyStatusTone[k.status] ?? "off"}>{keyStatusText(k.status)}</StatusBadge>
                     </TableCell>
-                    <TableCell className="py-3 align-top text-[length:var(--text-section-title)] text-ink-2">
+                    <TableCell className="py-3 align-top text-[length:var(--text-table)] text-ink-2">
                       <div className="whitespace-nowrap">
                         <span className="text-faint">最后 </span>
                         {!usage?.available ? (

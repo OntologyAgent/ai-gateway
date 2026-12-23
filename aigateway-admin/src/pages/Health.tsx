@@ -24,7 +24,7 @@ function stateText(state: string): string {
 }
 
 function stateTone(state: string): { text: string; dot: string } {
-  if (state === "open") return { text: "text-[#c0392b]", dot: "bg-[#c0392b]" };
+  if (state === "open") return { text: "text-destructive", dot: "bg-destructive" };
   if (state === "half_open") return { text: "text-warn", dot: "bg-warn" };
   return { text: "text-ok", dot: "bg-ok" };
 }
@@ -116,7 +116,7 @@ export function Health() {
       <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="glass rounded-card px-4 py-3.5">
           <span className="block text-[length:var(--text-table)] text-muted-foreground">熔断（打开中）</span>
-          <b className={cn("mt-1.5 block text-[24px] leading-none font-semibold tabular-nums", openCount > 0 ? "text-[#c0392b]" : "text-foreground")}>{info ? openCount : "—"}</b>
+          <b className={cn("mt-1.5 block text-[24px] leading-none font-semibold tabular-nums", openCount > 0 ? "text-destructive" : "text-foreground")}>{info ? openCount : "—"}</b>
         </div>
         <div className="glass rounded-card px-4 py-3.5">
           <span className="block text-[length:var(--text-table)] text-muted-foreground">半开探测</span>
@@ -184,11 +184,11 @@ export function Health() {
                     <TableCell className="py-3 align-top">
                       <StateBadge state={item.state} />
                     </TableCell>
-                    <TableCell className="py-3 align-top font-mono text-[length:var(--text-section-title)] tabular-nums">
+                    <TableCell className="py-3 align-top font-mono text-[length:var(--text-mono)] tabular-nums">
                       {item.consecutive_failures}
                       {item.state === "half_open" ? <span className="ml-1 text-[length:var(--text-table)] text-faint">成功 {item.consecutive_successes} · 探测中 {item.half_open_in_flight}</span> : null}
                     </TableCell>
-                    <TableCell className="py-3 align-top text-[length:var(--text-section-title)] text-ink-2">
+                    <TableCell className="py-3 align-top text-[length:var(--text-table)] text-ink-2">
                       {item.opened_at ? (
                         <div>
                           <span className="text-faint">打开 </span>
@@ -203,7 +203,7 @@ export function Health() {
                         <div className="text-[length:var(--text-table)] text-faint">冷却已过，等待探测</div>
                       ) : null}
                     </TableCell>
-                    <TableCell className="py-3 align-top text-[length:var(--text-section-title)] text-ink-2">
+                    <TableCell className="py-3 align-top text-[length:var(--text-table)] text-ink-2">
                       {item.last_failure_at ? fmtTimeShort(item.last_failure_at) : <span className="text-faint">—</span>}
                     </TableCell>
                   </TableRow>
@@ -226,7 +226,7 @@ export function Health() {
         {summary && statusEntries.length > 0 ? (
           <div className="flex flex-wrap gap-2 border-b border-border/60 px-4.5 py-2.5 text-[length:var(--text-table)] text-ink-2">
             {statusEntries.map(([code, count]) => (
-              <span key={code} className="rounded-[5px] border border-border/70 px-1.5 py-0.5 font-mono tabular-nums">
+              <span key={code} className="rounded-chip border border-border/70 px-1.5 py-0.5 font-mono tabular-nums">
                 {code} × {count}
               </span>
             ))}
@@ -255,7 +255,7 @@ export function Health() {
                   <TableRow key={row.request_id} className="border-border/60 hover:bg-white/60">
                     <TableCell className="px-4.5 py-2.5 font-mono text-[length:var(--text-mono)] text-ink-2">{fmtTimeShort(row.ts)}</TableCell>
                     <TableCell className="py-2.5 font-mono text-[length:var(--text-mono)]">{row.model ?? "—"}</TableCell>
-                    <TableCell className="py-2.5 font-mono text-[length:var(--text-section-title)] font-medium text-[#c0392b] tabular-nums">{row.status_code ?? "—"}</TableCell>
+                    <TableCell className="py-2.5 font-mono text-[length:var(--text-mono)] font-medium text-destructive tabular-nums">{row.status_code ?? "—"}</TableCell>
                     <TableCell className="py-2.5 font-mono text-[length:var(--text-mono)] text-faint">{[row.org_id, row.virtual_key_id].filter(Boolean).join(" / ") || "—"}</TableCell>
                     <TableCell className="py-2.5 font-mono text-[length:var(--text-mono)] text-faint">{row.endpoint_id ?? "—"}</TableCell>
                   </TableRow>

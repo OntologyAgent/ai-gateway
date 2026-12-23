@@ -267,7 +267,7 @@ export function UsageSummary() {
             </SelectContent>
           </Select>
         </div>
-        <span className="rounded-[7px] border border-border/70 px-2 py-1 text-[length:var(--text-table)] text-muted-foreground">
+        <span className="rounded-tag border border-border/70 px-2 py-1 text-[length:var(--text-table)] text-muted-foreground">
           统计时区 <b className="font-mono text-ink-2">{tzLabel}</b>
         </span>
         {data ? (
@@ -279,14 +279,14 @@ export function UsageSummary() {
 
       <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[length:var(--text-section-title)] text-muted-foreground">
         {error ? (
-          <span className="text-[#c0392b]">读取失败：{error}</span>
+          <span className="text-destructive">读取失败：{error}</span>
         ) : range === "custom" && !customReady ? (
           <span>请选择开始日期与结束日期（最多 366 天）。</span>
         ) : data ? (
           <>
             <span>共 <b className="font-mono tabular-nums text-foreground">{data.total_groups}</b> 组</span>
             <span>调用 <b className="font-mono tabular-nums text-foreground">{data.totals.calls}</b></span>
-            <span className="text-[#c0392b]">5xx {data.totals.failed}</span>
+            <span className="text-destructive">5xx {data.totals.failed}</span>
             <span className="text-warn">4xx {data.totals.rejected}</span>
             <span>
               输入 <b className="font-mono tabular-nums text-foreground">{data.totals.tokens_in}</b> / 输出{" "}
@@ -331,7 +331,7 @@ export function UsageSummary() {
                     <span className={row.label.includes("(未归属)") ? "text-faint" : ""}>{row.label}</span>
                   </TableCell>
                   <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">{row.calls}</TableCell>
-                  <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-[#c0392b]">{row.failed}</TableCell>
+                  <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-destructive">{row.failed}</TableCell>
                   <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-warn">{row.rejected}</TableCell>
                   <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">{row.tokens_in}</TableCell>
                   <TableCell className="py-2.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">{row.tokens_out}</TableCell>
@@ -359,7 +359,7 @@ export function UsageSummary() {
                 <span className="font-medium text-ink-2">
                   {(SCOPE_LABEL[policy.scope_kind] ?? policy.scope_kind)} · <span className="font-mono">{policy.scope_id}</span>
                 </span>
-                <span className={"font-mono tabular-nums " + ((policy.used_percent ?? 0) >= 100 ? "text-[#c0392b]" : (policy.used_percent ?? 0) >= 80 ? "text-warn" : "text-ink-2")}>
+                <span className={"font-mono tabular-nums " + ((policy.used_percent ?? 0) >= 100 ? "text-destructive" : (policy.used_percent ?? 0) >= 80 ? "text-warn" : "text-ink-2")}>
                   {policy.used_percent === null ? "—" : "已用 " + policy.used_percent + "%"}
                 </span>
                 <span className="text-muted-foreground">请求 {policy.usage.requests} / {policy.max_requests === null ? "继承" : policy.max_requests}（{remainingText(policy.max_requests, policy.remaining?.requests)}）</span>
@@ -391,7 +391,7 @@ export function UsageSummary() {
           </Tabs>
         </div>
         {spendError ? (
-          <div className="px-4.5 py-5 text-[length:var(--text-table)] text-[#c0392b]">花费估算读取失败：{spendError}</div>
+          <div className="px-4.5 py-5 text-[length:var(--text-table)] text-destructive">花费估算读取失败：{spendError}</div>
         ) : spendLoading && !spend ? (
           <TableState kind="loading" title="读取花费估算…" />
         ) : !spend || spend.rows.length === 0 ? (
@@ -456,7 +456,7 @@ export function UsageSummary() {
           </div>
         </div>
         {unpricedError ? (
-          <div className="px-4.5 py-5 text-[length:var(--text-table)] text-[#c0392b]">未计价跟踪读取失败：{unpricedError}</div>
+          <div className="px-4.5 py-5 text-[length:var(--text-table)] text-destructive">未计价跟踪读取失败：{unpricedError}</div>
         ) : unpricedLoading && !unpriced ? (
           <TableState kind="loading" title="读取未计价跟踪…" />
         ) : !unpriced ? (

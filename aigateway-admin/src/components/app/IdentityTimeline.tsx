@@ -9,7 +9,7 @@ export function IdentityTimeline({ events }: { events: TimelineEvent[] }) {
     <ul className="divide-y divide-border/60">
       {events.map((event, index) => (
         <li key={(event.change_id ?? event.request_id ?? event.event ?? "event") + index} className="flex items-start gap-3 px-4.5 py-2.5">
-          <span className="mt-0.5 w-[52px] shrink-0 rounded-[5px] border border-border/70 px-1.5 text-center text-[length:var(--text-caption)] text-muted-foreground">
+          <span className="mt-0.5 w-[52px] shrink-0 rounded-chip border border-border/70 px-1.5 text-center text-[length:var(--text-caption)] text-muted-foreground">
             {timelineSourceText(event.source)}
           </span>
           <div className="min-w-0 flex-1">

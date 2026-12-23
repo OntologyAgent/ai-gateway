@@ -51,7 +51,7 @@ export function ProviderLogo({
     <span
       title={logo && Icon ? logoGlyphLabel(logo) : undefined}
       className={cn(
-        "inline-grid size-5 shrink-0 place-items-center overflow-hidden rounded-[6px] text-[length:var(--text-caption)] leading-none font-semibold text-white",
+        "inline-grid size-5 shrink-0 place-items-center overflow-hidden rounded-sm text-[length:var(--text-caption)] leading-none font-semibold text-white",
         !color && (Icon ? "bg-primary/85" : "bg-foreground/10 text-foreground"),
         className,
       )}

@@ -11,20 +11,20 @@ type Tone = "ok" | "warn" | "bad" | "idle";
 const DOT: Record<Tone, string> = {
   ok: "bg-ok shadow-[0_0_0_3px_rgba(44,122,90,.14)]",
   warn: "bg-warn shadow-[0_0_0_3px_rgba(169,118,42,.16)]",
-  bad: "bg-[#c0392b]",
+  bad: "bg-destructive",
   idle: "bg-off animate-pulse",
 };
 
 const LABEL: Record<Tone, string> = {
   ok: "text-foreground",
   warn: "text-warn",
-  bad: "text-[#c0392b]",
+  bad: "text-destructive",
   idle: "text-muted-foreground",
 };
 
 const BUTTON: Record<"warn" | "bad", string> = {
   warn: "text-warn hover:bg-warn/15 hover:text-warn",
-  bad: "text-[#c0392b] hover:bg-[#c0392b]/10 hover:text-[#c0392b]",
+  bad: "text-destructive hover:bg-destructive/10 hover:text-destructive",
 };
 
 const BAD_LABEL: Record<Exclude<GatewayState["kind"], "ok">, string> = {

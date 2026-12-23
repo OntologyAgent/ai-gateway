@@ -227,7 +227,7 @@ export function Providers() {
         </div>
       ) : error ? (
         <div className="glass rounded-card px-6 py-16 text-center">
-          <div className="text-[length:var(--text-body)] font-medium text-[#c0392b]">读取失败：{error}</div>
+          <div className="text-[length:var(--text-body)] font-medium text-destructive">读取失败：{error}</div>
           <p className="mt-1.5 text-[length:var(--text-section-title)] text-muted-foreground">检查管理面的 GATEWAY_REGISTRY_SQLITE_PATH 是否指向登记库。</p>
         </div>
       ) : rows.length === 0 ? (
@@ -259,22 +259,22 @@ export function Providers() {
                     logo={provider.logo}
                     name={provider.name}
                     logoColor={provider.logo_color}
-                    className="size-9 rounded-[11px] text-[length:var(--text-sheet-title)]"
+                    className="size-9 rounded-lg text-[length:var(--text-sheet-title)]"
                   />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline gap-2">
                       <Link to={"/providers/" + provider.id} className="truncate text-[length:var(--text-sheet-title)] font-semibold hover:text-primary">
                         {provider.name}
                       </Link>
-                      <span className="rounded-[5px] border border-border/70 px-1 text-[length:var(--text-caption)] leading-4 text-faint">
+                      <span className="rounded-chip border border-border/70 px-1 text-[length:var(--text-caption)] leading-4 text-faint">
                         {presetName(presets, provider.type)}
                       </span>
                       {provider.enabled ? null : (
-                        <span className="rounded-[5px] border border-border/70 px-1 text-[length:var(--text-caption)] leading-4 text-faint">已停用</span>
+                        <span className="rounded-chip border border-border/70 px-1 text-[length:var(--text-caption)] leading-4 text-faint">已停用</span>
                       )}
                     </div>
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[length:var(--text-caption)] text-faint">
-                      <code className="rounded-[5px] bg-foreground/5 px-1 py-px font-mono text-[length:var(--text-caption)] text-muted-foreground">{provider.id}</code>
+                      <code className="rounded-chip bg-foreground/5 px-1 py-px font-mono text-[length:var(--text-caption)] text-muted-foreground">{provider.id}</code>
                       <span>{own.length} 条线路</span>
                       <span>启用 {enabledLines} 条</span>
                       {provider.website ? (

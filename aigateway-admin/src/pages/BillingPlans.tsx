@@ -42,7 +42,7 @@ function StatePill({ state }: { state: string }) {
       : state === "scheduled"
         ? "bg-warn/10 text-warn"
         : "bg-foreground/6 text-faint";
-  return <span className={"rounded-[7px] px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + tone}>{PRICE_STATE_LABEL[state] ?? state}</span>;
+  return <span className={"rounded-tag px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + tone}>{PRICE_STATE_LABEL[state] ?? state}</span>;
 }
 
 function HoldingPill({ state }: { state: string }) {
@@ -52,7 +52,7 @@ function HoldingPill({ state }: { state: string }) {
       : state === "scheduled"
         ? "bg-warn/10 text-warn"
         : "bg-foreground/6 text-faint";
-  return <span className={"rounded-[7px] px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + tone}>{HOLDING_STATE_LABEL[state] ?? state}</span>;
+  return <span className={"rounded-tag px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + tone}>{HOLDING_STATE_LABEL[state] ?? state}</span>;
 }
 
 /** 订阅套餐与持有（V1.2 WP4）：目录分组与版本历史走 billing_plan.publish；持有实例引用目录版本，按时点推导生效状态。 */

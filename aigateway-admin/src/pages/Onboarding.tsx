@@ -137,12 +137,12 @@ function policyToDraft(policy: OnboardingPolicy): PolicyDraft {
 
 function FieldError({ message }: { message?: string | null }) {
   if (!message) return null;
-  return <p className="mt-1 text-[length:var(--text-caption)] text-[#c0392b]">{message}</p>;
+  return <p className="mt-1 text-[length:var(--text-caption)] text-destructive">{message}</p>;
 }
 
 function TonePill({ tone, children }: { tone: StatusTone; children: ReactNode }) {
-  const text = tone === "ok" ? "text-ok" : tone === "warn" ? "text-[#c0392b]" : tone === "pending" ? "text-warn" : "text-faint";
-  const dot = tone === "ok" ? "bg-ok" : tone === "warn" ? "bg-[#c0392b]" : tone === "pending" ? "bg-warn" : "bg-off";
+  const text = tone === "ok" ? "text-ok" : tone === "warn" ? "text-destructive" : tone === "pending" ? "text-warn" : "text-faint";
+  const dot = tone === "ok" ? "bg-ok" : tone === "warn" ? "bg-destructive" : tone === "pending" ? "bg-warn" : "bg-off";
   return (
     <span className={cn("inline-flex items-center gap-1.5 text-[length:var(--text-table)] whitespace-nowrap", text)}>
       <span className={cn("size-1.5 shrink-0 rounded-full", dot)} />
@@ -847,14 +847,14 @@ function OnboardingContent() {
                 <div className="mb-3 flex flex-wrap items-center gap-3">
                   <h2 className="text-[length:var(--text-page-desc)] font-medium">邮件服务配置</h2>
                   {mail.password_configured ? (
-                    <span className="rounded-[5px] border border-ok/40 px-1.5 text-[length:var(--text-caption)] text-ok">授权码已配置</span>
+                    <span className="rounded-chip border border-ok/40 px-1.5 text-[length:var(--text-caption)] text-ok">授权码已配置</span>
                   ) : (
-                    <span className="rounded-[5px] border border-border/70 px-1.5 text-[length:var(--text-caption)] text-faint">授权码未配置</span>
+                    <span className="rounded-chip border border-border/70 px-1.5 text-[length:var(--text-caption)] text-faint">授权码未配置</span>
                   )}
                   {mail.secret_key_available ? (
-                    <span className="rounded-[5px] border border-ok/40 px-1.5 text-[length:var(--text-caption)] text-ok">密钥可用</span>
+                    <span className="rounded-chip border border-ok/40 px-1.5 text-[length:var(--text-caption)] text-ok">密钥可用</span>
                   ) : (
-                    <span className="rounded-[5px] border border-warn/40 px-1.5 text-[length:var(--text-caption)] text-warn">密钥未配置</span>
+                    <span className="rounded-chip border border-warn/40 px-1.5 text-[length:var(--text-caption)] text-warn">密钥未配置</span>
                   )}
                   {mail.updated_at ? (
                     <span className="ml-auto text-[length:var(--text-caption)] text-faint">最近更新：{formatTime(mail.updated_at)}</span>
@@ -872,7 +872,7 @@ function OnboardingContent() {
                   <div role="alert" className="mb-3 rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2 text-[length:var(--text-table)] text-warn">{mailError}</div>
                 ) : null}
                 {unknownMailErrors.map(([field, message]) => (
-                  <div key={field} className="mb-2 text-[length:var(--text-table)] text-[#c0392b]">{field}：{message}</div>
+                  <div key={field} className="mb-2 text-[length:var(--text-table)] text-destructive">{field}：{message}</div>
                 ))}
                 <form
                   className="space-y-3"
@@ -1109,7 +1109,7 @@ function OnboardingContent() {
                     placeholder="you@example.com"
                     className="h-9 rounded-ctl text-[length:var(--text-control)]"
                   />
-                  {testError ? <div role="alert" className="mt-1.5 text-[length:var(--text-table)] text-[#c0392b]">{testError}</div> : null}
+                  {testError ? <div role="alert" className="mt-1.5 text-[length:var(--text-table)] text-destructive">{testError}</div> : null}
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     <Button type="button" className="h-8.5 bg-primary" onClick={sendMailTest} disabled={!testTo.trim()}>
                       发送测试邮件
@@ -1398,7 +1398,7 @@ function OnboardingContent() {
                       <p className="mt-1 text-[length:var(--text-caption)] text-faint">{DOMAIN_POLICY_HINT} 每行或逗号分隔一个域名。</p>
                       <FieldError message={policyFieldErrors.allowed_email_domains} />
                       {domainInputErrors.length > 0 ? (
-                        <ul className="mt-1 list-disc pl-5 text-[length:var(--text-caption)] text-[#c0392b]">
+                        <ul className="mt-1 list-disc pl-5 text-[length:var(--text-caption)] text-destructive">
                           {domainInputErrors.map((message) => <li key={message}>{message}</li>)}
                         </ul>
                       ) : null}
@@ -1606,7 +1606,7 @@ function OnboardingContent() {
                         </TableCell>
                         <TableCell className="text-[length:var(--text-table)] text-muted-foreground">
                           <span>第 {delivery.attempts} 次</span>
-                          {delivery.last_error ? <span className="ml-1.5 font-mono text-[length:var(--text-caption)] text-[#c0392b] break-all">{delivery.last_error}</span> : null}
+                          {delivery.last_error ? <span className="ml-1.5 font-mono text-[length:var(--text-caption)] text-destructive break-all">{delivery.last_error}</span> : null}
                         </TableCell>
                         <TableCell className="pr-4.5 text-right">
                           {delivery.status === "failed" ? (

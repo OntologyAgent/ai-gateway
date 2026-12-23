@@ -33,12 +33,12 @@ export function WizardTemplateStep({
                 active ? "border-primary bg-primary/8" : "border-border bg-white/70 hover:bg-white",
               )}
             >
-              <ProviderLogo logo={preset.icon_key} name={preset.name} logoColor={preset.brand_color} className="size-7 rounded-[8px] text-[length:var(--text-section-title)]" />
+              <ProviderLogo logo={preset.icon_key} name={preset.name} logoColor={preset.brand_color} className="size-7 rounded-md text-[length:var(--text-section-title)]" />
               <span className="min-w-0">
                 <b className="block truncate text-[length:var(--text-page-desc)] font-medium">{preset.name}</b>
                 <small className="mt-0.5 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[length:var(--text-caption)] text-faint">
                   {presetCategoryLabel(preset) ? (
-                    <span className="rounded-[4px] border border-border/70 px-1 leading-4">{presetCategoryLabel(preset)}</span>
+                    <span className="rounded-mark border border-border/70 px-1 leading-4">{presetCategoryLabel(preset)}</span>
                   ) : null}
                   <span>{preset.protocols.map((protocol) => protocolLabel[protocol] ?? protocol).join(" / ") || "三种协议面都自己填"}</span>
                 </small>

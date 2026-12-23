@@ -48,7 +48,7 @@ const MAX_TREND_ROWS = 20;
 
 function snapshotStatus(snapshot: ProviderBalanceSnapshot): { text: string; className: string } {
   if (snapshot.status === "ok") return { text: "成功", className: "text-ok" };
-  if (snapshot.status === "error") return { text: "失败", className: "text-[#c0392b]" };
+  if (snapshot.status === "error") return { text: "失败", className: "text-destructive" };
   return { text: "未知", className: "text-faint" };
 }
 
@@ -343,7 +343,7 @@ export function ProviderBalanceHistory({
                                   <span
                                     className={cn(
                                       "block h-full rounded-full",
-                                      width >= 100 ? "bg-[#c0392b]" : width >= 80 ? "bg-warn" : "bg-ok",
+                                      width >= 100 ? "bg-destructive" : width >= 80 ? "bg-warn" : "bg-ok",
                                     )}
                                     style={{ width: Math.min(100, Math.max(0, width)) + "%" }}
                                   />

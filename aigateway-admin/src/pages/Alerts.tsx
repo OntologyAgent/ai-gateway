@@ -126,7 +126,7 @@ export function Alerts() {
           {canWrite ? <Button className="h-8.5 bg-primary" onClick={() => { setTab("events"); openRule(); }}>新建规则</Button> : null}
         </div>
       </div>
-      {error ? <p className="mb-2 text-[length:var(--text-table)] text-[#c0392b]">{error}</p> : null}
+      {error ? <p className="mb-2 text-[length:var(--text-table)] text-destructive">{error}</p> : null}
       {message ? <p className="mb-2 text-[length:var(--text-table)] text-muted-foreground">{message}</p> : null}
       <Tabs value={tab} onValueChange={(value) => setTab(value as Tab)} className="gap-0">
         <TabsList aria-label="告警与通知" className="mb-4">
@@ -253,22 +253,22 @@ export function Alerts() {
         <DialogContent className="max-h-[85vh] max-w-xl overflow-y-auto">
           <DialogHeader><DialogTitle>通知渠道</DialogTitle><DialogDescription>凭据只走环境变量：这里填的是环境变量名（URL / SMTP 口令），不保存明文。</DialogDescription></DialogHeader>
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="space-y-1 text-[length:var(--text-table)]">编号<input id="channel-id" className="h-9 w-full rounded-ctl border border-border px-2 font-mono" value={channelForm.id} onChange={(e) => setChannelForm({ ...channelForm, id: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">名称<input id="channel-name" className="h-9 w-full rounded-ctl border border-border px-2" value={channelForm.name} onChange={(e) => setChannelForm({ ...channelForm, name: e.target.value })} /></label>
+            <label className="space-y-1 text-[length:var(--text-table)]">编号<input id="channel-id" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={channelForm.id} onChange={(e) => setChannelForm({ ...channelForm, id: e.target.value })} /></label>
+            <label className="space-y-1 text-[length:var(--text-table)]">名称<input id="channel-name" className="h-9 w-full rounded-ctl border border-border px-2 text-[length:var(--text-control)]" value={channelForm.name} onChange={(e) => setChannelForm({ ...channelForm, name: e.target.value })} /></label>
             <label className="space-y-1 text-[length:var(--text-table)]">类型<Select value={channelForm.kind} onValueChange={(v) => setChannelForm({ ...channelForm, kind: v })}><SelectTrigger id="channel-kind"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="webhook">Webhook</SelectItem><SelectItem value="feishu">飞书</SelectItem><SelectItem value="wecom">企业微信</SelectItem><SelectItem value="email">邮件</SelectItem></SelectContent></Select></label>
             <label className="space-y-1 text-[length:var(--text-table)]">状态<Select value={channelForm.enabled} onValueChange={(v) => setChannelForm({ ...channelForm, enabled: v })}><SelectTrigger id="channel-enabled"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="1">启用</SelectItem><SelectItem value="0">停用</SelectItem></SelectContent></Select></label>
             {channelForm.kind === "email" ? (
               <>
-                <label className="space-y-1 text-[length:var(--text-table)]">SMTP 主机<input id="channel-host" className="h-9 w-full rounded-ctl border border-border px-2" value={channelForm.host} onChange={(e) => setChannelForm({ ...channelForm, host: e.target.value })} /></label>
-                <label className="space-y-1 text-[length:var(--text-table)]">端口<input id="channel-port" className="h-9 w-full rounded-ctl border border-border px-2" value={channelForm.port} onChange={(e) => setChannelForm({ ...channelForm, port: e.target.value })} /></label>
-                <label className="space-y-1 text-[length:var(--text-table)]">用户名<input id="channel-username" className="h-9 w-full rounded-ctl border border-border px-2" value={channelForm.username} onChange={(e) => setChannelForm({ ...channelForm, username: e.target.value })} /></label>
-                <label className="space-y-1 text-[length:var(--text-table)]">口令环境变量名<input id="channel-password-ref" className="h-9 w-full rounded-ctl border border-border px-2 font-mono" value={channelForm.password_ref} onChange={(e) => setChannelForm({ ...channelForm, password_ref: e.target.value })} placeholder="AGW_NOTIFY_SMTP_PASSWORD" /></label>
-                <label className="space-y-1 text-[length:var(--text-table)]">发件人<input id="channel-from" className="h-9 w-full rounded-ctl border border-border px-2" value={channelForm.from} onChange={(e) => setChannelForm({ ...channelForm, from: e.target.value })} /></label>
-                <label className="space-y-1 text-[length:var(--text-table)]">收件人（逗号分隔）<input id="channel-to" className="h-9 w-full rounded-ctl border border-border px-2" value={channelForm.to} onChange={(e) => setChannelForm({ ...channelForm, to: e.target.value })} /></label>
+                <label className="space-y-1 text-[length:var(--text-table)]">SMTP 主机<input id="channel-host" className="h-9 w-full rounded-ctl border border-border px-2 text-[length:var(--text-control)]" value={channelForm.host} onChange={(e) => setChannelForm({ ...channelForm, host: e.target.value })} /></label>
+                <label className="space-y-1 text-[length:var(--text-table)]">端口<input id="channel-port" className="h-9 w-full rounded-ctl border border-border px-2 text-[length:var(--text-control)]" value={channelForm.port} onChange={(e) => setChannelForm({ ...channelForm, port: e.target.value })} /></label>
+                <label className="space-y-1 text-[length:var(--text-table)]">用户名<input id="channel-username" className="h-9 w-full rounded-ctl border border-border px-2 text-[length:var(--text-control)]" value={channelForm.username} onChange={(e) => setChannelForm({ ...channelForm, username: e.target.value })} /></label>
+                <label className="space-y-1 text-[length:var(--text-table)]">口令环境变量名<input id="channel-password-ref" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={channelForm.password_ref} onChange={(e) => setChannelForm({ ...channelForm, password_ref: e.target.value })} placeholder="AGW_NOTIFY_SMTP_PASSWORD" /></label>
+                <label className="space-y-1 text-[length:var(--text-table)]">发件人<input id="channel-from" className="h-9 w-full rounded-ctl border border-border px-2 text-[length:var(--text-control)]" value={channelForm.from} onChange={(e) => setChannelForm({ ...channelForm, from: e.target.value })} /></label>
+                <label className="space-y-1 text-[length:var(--text-table)]">收件人（逗号分隔）<input id="channel-to" className="h-9 w-full rounded-ctl border border-border px-2 text-[length:var(--text-control)]" value={channelForm.to} onChange={(e) => setChannelForm({ ...channelForm, to: e.target.value })} /></label>
                 <label className="space-y-1 text-[length:var(--text-table)]">传输加密<Select value={channelForm.tls} onValueChange={(v) => setChannelForm({ ...channelForm, tls: v })}><SelectTrigger id="channel-tls"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ssl">SSL</SelectItem><SelectItem value="starttls">STARTTLS</SelectItem><SelectItem value="none">不加密</SelectItem></SelectContent></Select></label>
               </>
             ) : (
-              <label className="space-y-1 text-[length:var(--text-table)] sm:col-span-2">回调地址环境变量名<input id="channel-url-ref" className="h-9 w-full rounded-ctl border border-border px-2 font-mono" value={channelForm.url_ref} onChange={(e) => setChannelForm({ ...channelForm, url_ref: e.target.value })} placeholder="AGW_NOTIFY_WEBHOOK_URL" /></label>
+              <label className="space-y-1 text-[length:var(--text-table)] sm:col-span-2">回调地址环境变量名<input id="channel-url-ref" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={channelForm.url_ref} onChange={(e) => setChannelForm({ ...channelForm, url_ref: e.target.value })} placeholder="AGW_NOTIFY_WEBHOOK_URL" /></label>
             )}
           </div>
           <DialogFooter><Button variant="outline" onClick={() => setChannelOpen(false)}>取消</Button><Button className="bg-primary" onClick={submitChannel} disabled={!channelForm.id.trim() || !channelForm.name.trim()}>保存渠道</Button></DialogFooter>
@@ -279,8 +279,8 @@ export function Alerts() {
         <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
           <DialogHeader><DialogTitle>告警规则</DialogTitle><DialogDescription>配置各类告警阈值、通知渠道、收件人与订阅角色。</DialogDescription></DialogHeader>
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="space-y-1 text-[length:var(--text-table)]">规则编号<input id="rule-id" className="h-9 w-full rounded-ctl border border-border px-2 font-mono" value={ruleForm.id} onChange={(e) => setRuleForm({ ...ruleForm, id: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">名称<input id="rule-name" className="h-9 w-full rounded-ctl border border-border px-2" value={ruleForm.name} onChange={(e) => setRuleForm({ ...ruleForm, name: e.target.value })} /></label>
+            <label className="space-y-1 text-[length:var(--text-table)]">规则编号<input id="rule-id" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={ruleForm.id} onChange={(e) => setRuleForm({ ...ruleForm, id: e.target.value })} /></label>
+            <label className="space-y-1 text-[length:var(--text-table)]">名称<input id="rule-name" className="h-9 w-full rounded-ctl border border-border px-2 text-[length:var(--text-control)]" value={ruleForm.name} onChange={(e) => setRuleForm({ ...ruleForm, name: e.target.value })} /></label>
             <label className="space-y-1 text-[length:var(--text-table)]">类型<Select value={ruleForm.kind} onValueChange={(v) => setRuleForm({ ...ruleForm, kind: v })}><SelectTrigger id="rule-kind"><SelectValue /></SelectTrigger><SelectContent>{Object.entries(RULE_KIND_LABEL).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}</SelectContent></Select></label>
             <label className="space-y-1 text-[length:var(--text-table)]">状态<Select value={ruleForm.enabled} onValueChange={(v) => setRuleForm({ ...ruleForm, enabled: v })}><SelectTrigger id="rule-enabled"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="1">启用</SelectItem><SelectItem value="0">停用</SelectItem></SelectContent></Select></label>
             <label className="space-y-1 text-[length:var(--text-table)]">通知渠道（逗号分隔，留空 = 全部启用渠道）<Input id="rule-channels" value={ruleForm.channel_ids} onChange={(e) => setRuleForm({ ...ruleForm, channel_ids: e.target.value })} /></label>
@@ -297,7 +297,7 @@ export function Alerts() {
           <DialogHeader><DialogTitle>新建静默窗口</DialogTitle><DialogDescription>窗口内命中类型的告警仍记录事件，但不发送通知。</DialogDescription></DialogHeader>
           <div className="space-y-3">
             <label className="block space-y-1 text-[length:var(--text-table)]">理由<Input id="silence-reason" value={silenceReason} onChange={(e) => setSilenceReason(e.target.value)} /></label>
-            <label className="block space-y-1 text-[length:var(--text-table)]">持续小时<input id="silence-hours" className="h-9 w-full rounded-ctl border border-border px-2" value={silenceHours} onChange={(e) => setSilenceHours(e.target.value)} /></label>
+            <label className="block space-y-1 text-[length:var(--text-table)]">持续小时<input id="silence-hours" className="h-9 w-full rounded-ctl border border-border px-2 text-[length:var(--text-control)]" value={silenceHours} onChange={(e) => setSilenceHours(e.target.value)} /></label>
             <label className="block space-y-1 text-[length:var(--text-table)]">静默类型（逗号分隔，留空 = 全部）<Input id="silence-kinds" value={silenceKinds} onChange={(e) => setSilenceKinds(e.target.value)} placeholder="quota_threshold,cost_anomaly" /></label>
           </div>
           <DialogFooter><Button variant="outline" onClick={() => setSilenceOpen(false)}>取消</Button><Button className="bg-primary" onClick={submitSilence}>创建静默</Button></DialogFooter>

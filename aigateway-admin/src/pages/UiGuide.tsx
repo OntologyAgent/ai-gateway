@@ -336,7 +336,10 @@ export function UiGuide() {
                 ["rounded-card", "20px", "页面卡片 / 面板"],
                 ["rounded-ctl", "11px", "按钮 / 输入 / 内嵌容器"],
                 ["rounded-lg", "11px", "shadcn 组件默认"],
-                ["rounded-4xl", "34px", "Badge / 筛选胶囊"],
+                ["rounded-tag", "7px", "标签"],
+                ["rounded-chip", "5px", "行内 chip / 代码片"],
+                ["rounded-mark", "4px", "复选框等小标记"],
+                ["rounded-4xl", "28.6px", "Badge / 筛选胶囊"],
               ].map(([cls, px, usage]) => (
                 <div key={cls} className="flex items-center gap-3">
                   <div className={cn("size-11 shrink-0 border border-primary/30 bg-primary/10", cls)} aria-hidden="true" />
@@ -550,7 +553,7 @@ export function UiGuide() {
         </div>
       </Section>
 
-      <Section id="tables" index="10" title="表格与四态" description="表头由 TableHead 统一承载（字号、字距、大写、颜色不覆写）；数字右对齐 tabular-nums，ID 用 font-mono，空值写「—」。">
+      <Section id="tables" index="10" title="表格与四态" description="表头由 TableHead 统一承载，正文由 Table 默认消费 --text-table（11.5px），页面不覆写字号；数字右对齐 tabular-nums，ID 用 font-mono，空值写「—」。">
         <div className="space-y-3">
           <div className="overflow-hidden rounded-card border border-border bg-white/70">
             <Table>
@@ -568,7 +571,7 @@ export function UiGuide() {
                 {TABLE_ROWS.map((row) => (
                   <TableRow key={row.id} className="border-border/60 hover:bg-white/60">
                     <TableCell className="px-4.5 py-2.5 font-mono text-[length:var(--text-mono)] text-ink-2">{row.id}</TableCell>
-                    <TableCell className="text-[length:var(--text-table)]">{row.model}</TableCell>
+                    <TableCell>{row.model}</TableCell>
                     <TableCell className="text-right font-mono text-[length:var(--text-mono)] tabular-nums">{row.calls.toLocaleString()}</TableCell>
                     <TableCell className="text-right font-mono text-[length:var(--text-mono)] tabular-nums">{row.cost}</TableCell>
                     <TableCell><StatusBadge tone={row.state}>{row.label}</StatusBadge></TableCell>

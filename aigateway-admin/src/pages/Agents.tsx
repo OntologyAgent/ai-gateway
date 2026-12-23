@@ -149,7 +149,7 @@ export function Agents() {
                     <TableCell>
                       <StatusBadge tone={agent.kill_switch ? "pending" : "ok"}>{agent.kill_switch ? "已隔离" : "正常"}</StatusBadge>
                     </TableCell>
-                    <TableCell className="pr-4.5 text-right font-mono text-[length:var(--text-page-desc)] tabular-nums">
+                    <TableCell className="pr-4.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums">
                       <span className="text-ok">{agent.enabled_key_count}</span>
                       <span className="text-faint"> / {agent.key_count}</span>
                     </TableCell>

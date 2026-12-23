@@ -413,7 +413,7 @@ export function InvitationDialog({
             {error ? (
               <p
                 role="alert"
-                className="rounded-ctl border border-[#c0392b]/30 bg-[#c0392b]/5 px-3 py-2 text-[#c0392b]"
+                className="rounded-ctl border border-destructive/30 bg-destructive/5 px-3 py-2 text-destructive"
               >
                 {error}
               </p>

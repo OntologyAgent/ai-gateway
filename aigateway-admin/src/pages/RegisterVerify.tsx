@@ -76,7 +76,7 @@ export function RegisterVerify() {
 
         {done ? (
           <div className="space-y-3" data-testid="register-verify-done">
-            <div className="flex items-start gap-2 text-[length:var(--text-body)] text-[#1e6b45]">
+            <div className="flex items-start gap-2 text-[length:var(--text-body)] text-ok">
               <CheckCircle2 className="mt-0.5 size-4 shrink-0" />
               <span>{title}</span>
             </div>
@@ -95,7 +95,7 @@ export function RegisterVerify() {
           <p className="text-[length:var(--text-section-title)] text-muted-foreground">正在校验验证链接…</p>
         ) : !info.valid ? (
           <div className="space-y-3">
-            <p className="text-[length:var(--text-body)] text-[#c0392b]">{registerInvalidReasonText(info.reason)}</p>
+            <p className="text-[length:var(--text-body)] text-destructive">{registerInvalidReasonText(info.reason)}</p>
             {info.reason === "unavailable" ? (
               <Button
                 type="button"
@@ -170,7 +170,7 @@ export function RegisterVerify() {
                 placeholder="留空则使用邮箱前缀"
               />
             </div>
-            {error ? <div role="alert" className="text-[length:var(--text-table)] text-[#c0392b]">{error}</div> : null}
+            {error ? <div role="alert" className="text-[length:var(--text-table)] text-destructive">{error}</div> : null}
             <Button
               type="submit"
               disabled={busy || !password || !confirm}

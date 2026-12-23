@@ -32,7 +32,7 @@ function StatePill({ state }: { state: string }) {
       : state === "scheduled"
         ? "bg-warn/10 text-warn"
         : "bg-foreground/6 text-faint";
-  return <span className={"rounded-[7px] px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + tone}>{PRICE_STATE_LABEL[state] ?? state}</span>;
+  return <span className={"rounded-tag px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + tone}>{PRICE_STATE_LABEL[state] ?? state}</span>;
 }
 
 /** 计价规则集（V1.2 WP1）：按编号分组展示版本历史与状态；写入走 price_rule.publish（改规则即新版本、不可删）。 */

@@ -14,13 +14,13 @@ function ItemPill({ status }: { status: string }) {
         : status === "baseline"
           ? "bg-ok/10 text-ok"
           : "bg-foreground/6 text-faint";
-  return <span className={"rounded-[7px] px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + tone}>{runItemStatusLabel(status)}</span>;
+  return <span className={"rounded-tag px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + tone}>{runItemStatusLabel(status)}</span>;
 }
 
 function RunPill({ status }: { status: string }) {
   const tone =
     status === "completed" ? "bg-ok/10 text-ok" : status === "failed" ? "bg-warn/12 text-warn" : "bg-primary/10 text-primary";
-  return <span className={"rounded-[7px] px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + tone}>{runStatusLabel(status)}</span>;
+  return <span className={"rounded-tag px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium " + tone}>{runStatusLabel(status)}</span>;
 }
 
 /** 上游跟踪页「运行记录」标签面板：手动触发入口、运行卡片与单源结果表。 */

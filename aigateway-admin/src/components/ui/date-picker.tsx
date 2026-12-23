@@ -134,7 +134,7 @@ export function DatePicker({
                 disabled={disabledDay}
                 onClick={() => onChange(ymd)}
                 className={cn(
-                  "grid h-7 place-items-center rounded-[6px] text-[length:var(--text-table)] tabular-nums transition",
+                  "grid h-7 place-items-center rounded-sm text-[length:var(--text-table)] tabular-nums transition",
                   disabledDay
                     ? "cursor-not-allowed text-faint/40"
                     : inMonth

@@ -411,7 +411,7 @@ export function TrackingProposalDetailSheet({
                       <div className="flex items-center gap-2 text-[length:var(--text-caption)] text-faint">
                         <span className="font-mono">{item.source_id || "—"}</span>
                         <span>{formatTime(item.observed_at)}</span>
-                        {item.is_latest ? <span className="rounded-[7px] bg-primary/10 px-1.5 py-0.5 text-primary">最新</span> : null}
+                        {item.is_latest ? <span className="rounded-tag bg-primary/10 px-1.5 py-0.5 text-primary">最新</span> : null}
                         {item.snapshot_id ? <span>快照 #{item.snapshot_id}</span> : null}
                       </div>
                       <div className="mt-1 whitespace-pre-wrap text-ink-2">{item.excerpt}</div>

@@ -14,7 +14,7 @@ const RULE_TEXT: Record<string, string> = {
 };
 
 function ruleClass(rule: string): string {
-  if (rule === "允许") return "text-[#1e6b45] font-medium";
+  if (rule === "允许") return "text-ok font-medium";
   if (rule === "禁止" || rule === "永不授予") return "text-faint";
   if (rule === "按令牌授权") return "text-muted-foreground";
   return "text-warn";
@@ -39,7 +39,7 @@ export function Permissions() {
         <p className="mt-1 text-[length:var(--text-section-title)] text-muted-foreground">只读展示角色 × 动作矩阵，唯一数据源为功能清单 Excel「角色权限矩阵」；页面不能编辑。</p>
       </div>
       {error ? (
-        <div className="glass rounded-card px-4 py-8 text-center text-[length:var(--text-page-desc)] text-[#c0392b]">读取失败：{error}</div>
+        <div className="glass rounded-card px-4 py-8 text-center text-[length:var(--text-page-desc)] text-destructive">读取失败：{error}</div>
       ) : !matrix ? (
         <div className="glass flex items-center justify-center gap-2 rounded-card py-12 text-[length:var(--text-page-desc)] text-muted-foreground">
           <Loader2 className="size-4 animate-spin" /> 读取权限矩阵…

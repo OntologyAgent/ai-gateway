@@ -143,7 +143,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
   return (
     <div className="flex h-full w-full flex-col bg-white/50 backdrop-blur-[22px]">
       <div className={`flex h-15 shrink-0 items-center gap-2.5 border-b border-border px-4.5 ${insetForClose ? "pr-12" : ""}`}>
-        <div className="size-4.5 rounded-md bg-gradient-to-br from-primary to-[#2d6fbb]" />
+        <div className="size-4.5 rounded-md bg-gradient-to-br from-primary to-primary/80" />
         <b className="text-[length:var(--text-page-desc)]">Agent</b>
         {info ? (
           <Badge variant="outline" className="ml-auto h-6.5 rounded-full border-border bg-white/70 px-2.5 text-[length:var(--text-table)] font-normal text-ink-2">

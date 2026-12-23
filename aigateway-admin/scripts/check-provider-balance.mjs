@@ -149,7 +149,7 @@ const GATEWAY_STATUS = {
   diagnostics: [],
 };
 const GATEWAY_VERSION = {
-  version: "1.6.3",
+  version: "1.6.4",
   build_commit: "abcdef1234567",
   started_at: NOW,
   uptime_seconds: 3600,

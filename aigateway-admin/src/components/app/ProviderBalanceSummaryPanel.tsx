@@ -46,7 +46,7 @@ export type ProviderBalanceSummaryPanelProps = {
 const POOL_TONE: Record<string, { text: string; bar: string }> = {
   ok: { text: "text-ok", bar: "bg-ok" },
   high: { text: "text-warn", bar: "bg-warn" },
-  exhausted: { text: "text-[#c0392b]", bar: "bg-[#c0392b]" },
+  exhausted: { text: "text-destructive", bar: "bg-destructive" },
   unlimited: { text: "text-muted-foreground", bar: "bg-primary/60" },
   unknown: { text: "text-faint", bar: "bg-off" },
 };
@@ -72,7 +72,7 @@ export function ProviderBalanceLine({
   const detail = summaryDetail(summary, now);
   const textClass =
     summary.kind === "error"
-      ? "text-[#c0392b]"
+      ? "text-destructive"
       : summary.kind === "ok"
         ? summary.tone === "warn"
           ? "text-warn"
@@ -178,7 +178,7 @@ function OverviewBody({
                       <span
                         className={cn(
                           "min-w-0 break-words text-[length:var(--text-table)]",
-                          tone === "bad" ? "text-[#c0392b]" : "text-warn",
+                          tone === "bad" ? "text-destructive" : "text-warn",
                         )}
                       >
                         {item.text}
@@ -247,7 +247,7 @@ function CompactBody({ entries }: { entries: ProviderBalanceLatestEntry[] }) {
                 </Link>
                 <span
                   className={cn(
-                    "rounded-[5px] border border-border/70 px-1 text-[length:var(--text-caption)] leading-4",
+                    "rounded-chip border border-border/70 px-1 text-[length:var(--text-caption)] leading-4",
                     BALANCE_TONE_TEXT[summary.tone],
                   )}
                 >
@@ -423,7 +423,7 @@ function PanelLatest({
         data-testid="provider-balance-panel-error-state"
         className="rounded-ctl border border-warn/35 bg-warn/6 px-3.5 py-3"
       >
-        <div className="flex items-center gap-1.5 text-[length:var(--text-body)] font-medium text-[#c0392b]">
+        <div className="flex items-center gap-1.5 text-[length:var(--text-body)] font-medium text-destructive">
           <AlertTriangle className="size-4" /> {summary.text}
         </div>
         <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[length:var(--text-table)] text-muted-foreground">

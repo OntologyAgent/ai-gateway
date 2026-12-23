@@ -2,6 +2,17 @@
 
 本文件记录 AiGateway 对外发布的版本变化。数据面在 `gateway/`（Rust），管理面在 `aigateway-admin/`（Python + React）。
 
+## [1.6.4] - 2026-12-23
+
+V1.6.4 管理面 UI 视觉规范统一校正：基础组件默认字号回退到字阶 token，状态色与圆角收口到 token，并补齐自动化守卫。数据面行为、管理库结构与权限动作不变。
+
+- 基础组件默认字号消费 token：Table 正文 11.5px（`leading-5` 保持 44px 行高）、TableHead 10.5px；DropdownMenu 菜单项 12.5px；Dialog / Sheet 正文 13px、标题 15px / 14.5px、说明 11.5px；Label 11.5px + `text-ink-2`；Card 正文 13px / 说明 11.5px；Breadcrumb 12px；SelectLabel 10.5px。
+- 表格单元格字号统一为 `--text-table` / `--text-mono`（均 11.5px）与 `--text-caption`（10.5px），清理 35 处 12 / 12.5px 页面级覆写；裸 input 与筛选下拉补齐 `--text-control` 12.5px。
+- 状态色全部改用 token：清理 121 处 `#c0392b` / `#1e6b45` / `#a9762a` 等十六进制色值类，统一消费 `destructive` / `ok` / `warn`；AgentPanel 渐变终点改用 `primary/80`。
+- 圆角新增 `--radius-tag: 7px`、`--radius-chip: 5px`、`--radius-mark: 4px`，迁移 76 处任意 `rounded-[Npx]` 到 token 或既有 shadcn 圆角。
+- 前端纯函数单测新增字阶 / 颜色 / 圆角静态守卫（121 项）；`scripts/check-ui.mjs` 增加 1280/1440 布局溢出、表头截断、表格与下拉字号断言。
+- 版本号升至 1.6.4（`gateway/Cargo.toml`、`gateway/Cargo.lock`、`aigateway-admin/package.json`、`aigateway-admin/package-lock.json`、`compose.prod.yaml`）。
+
 ## [1.6.3] - 2026-12-23
 
 V1.6.3 补充「上游余额与额度查询」页面自动刷新：不再需要手动点击查询，打开页面即可看到过期快照更新。管理库结构、权限动作与运行时依赖均不变。

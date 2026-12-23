@@ -88,7 +88,7 @@ export function TrackingProposalsPanel({
                     </TableCell>
                     <TableCell className="text-[length:var(--text-table)] text-ink-2">
                       {item.title}
-                      {item.payload.requires_review ? <span className="ml-1.5 rounded-[7px] bg-warn/10 px-1.5 py-0.5 text-[length:var(--text-caption)] text-warn">需人工核对</span> : null}
+                      {item.payload.requires_review ? <span className="ml-1.5 rounded-tag bg-warn/10 px-1.5 py-0.5 text-[length:var(--text-caption)] text-warn">需人工核对</span> : null}
                     </TableCell>
                     <TableCell className="text-[length:var(--text-table)] text-faint" title={item.target_op || undefined}>{targetOpLabel(item.target_op)}</TableCell>
                     <TableCell className="text-[length:var(--text-table)] text-faint">

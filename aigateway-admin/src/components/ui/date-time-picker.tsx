@@ -145,7 +145,7 @@ export function DateTimePicker({
                 aria-pressed={selected || undefined}
                 onClick={() => selectDay(date)}
                 className={cn(
-                  "grid h-7 place-items-center rounded-[6px] text-[length:var(--text-table)] tabular-nums transition",
+                  "grid h-7 place-items-center rounded-sm text-[length:var(--text-table)] tabular-nums transition",
                   inMonth ? "text-ink-2 hover:bg-primary/10" : "text-faint/60 hover:bg-muted",
                   today && !selected && "ring-1 ring-primary/40",
                   selected && "bg-primary text-primary-foreground hover:bg-primary/90",

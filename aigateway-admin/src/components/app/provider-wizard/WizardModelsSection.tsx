@@ -4,7 +4,7 @@ import type { Preset, ProviderModel } from "@/lib/presets";
 import { cn } from "@/lib/utils";
 
 /** 能力标签的统一样式：模态、思考档位、上下文、输出上限都用它。 */
-const TAG = "rounded-[4px] border border-border/70 bg-white px-1.5 py-px text-[length:var(--text-caption)] leading-4 text-ink-2";
+const TAG = "rounded-mark border border-border/70 bg-white px-1.5 py-px text-[length:var(--text-caption)] leading-4 text-ink-2";
 
 /** 新建接入方向导第二步：要开通的模型（含全选/重新获取与能力标签）。 */
 export function WizardModelsSection({

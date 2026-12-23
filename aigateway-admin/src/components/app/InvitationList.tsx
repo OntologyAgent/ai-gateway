@@ -134,7 +134,7 @@ export function InvitationList({
       {error ? (
         <div
           role="alert"
-          className="mx-4.5 mb-2 rounded-ctl border border-[#c0392b]/30 bg-[#c0392b]/5 px-3 py-2 text-[length:var(--text-table)] text-[#c0392b]"
+          className="mx-4.5 mb-2 rounded-ctl border border-destructive/30 bg-destructive/5 px-3 py-2 text-[length:var(--text-table)] text-destructive"
         >
           {error}
         </div>
@@ -160,7 +160,7 @@ export function InvitationList({
       {actionError ? (
         <div
           role="alert"
-          className="mx-4.5 mb-2 rounded-ctl border border-[#c0392b]/30 bg-[#c0392b]/5 px-3 py-2 text-[length:var(--text-table)] text-[#c0392b]"
+          className="mx-4.5 mb-2 rounded-ctl border border-destructive/30 bg-destructive/5 px-3 py-2 text-[length:var(--text-table)] text-destructive"
         >
           {actionError}
         </div>
@@ -221,7 +221,7 @@ export function InvitationList({
                         {invitationStatusText(row.status)}
                       </StatusBadge>
                       {row.status === "failed" && row.error ? (
-                        <div className="mt-0.5 break-words text-[length:var(--text-caption)] text-[#c0392b]">
+                        <div className="mt-0.5 break-words text-[length:var(--text-caption)] text-destructive">
                           失败原因：{deliveryErrorText(row.error)}
                         </div>
                       ) : null}

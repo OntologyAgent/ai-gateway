@@ -148,6 +148,9 @@
   --color-faint: var(--faint);
   --radius-card: 20px;
   --radius-ctl: 11px;
+  --radius-tag: 7px;
+  --radius-chip: 5px;
+  --radius-mark: 4px;
   --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
 }

@@ -790,7 +790,7 @@ export const BALANCE_TONE_TEXT: Record<ProviderBalanceSummaryTone, string> = {
   neutral: "text-muted-foreground",
   ok: "text-ok",
   warn: "text-warn",
-  bad: "text-[#c0392b]",
+  bad: "text-destructive",
   muted: "text-faint",
 };
 
@@ -798,7 +798,7 @@ export const BALANCE_TONE_DOT: Record<ProviderBalanceSummaryTone, string> = {
   neutral: "bg-off",
   ok: "bg-ok",
   warn: "bg-warn",
-  bad: "bg-[#c0392b]",
+  bad: "bg-destructive",
   muted: "bg-off",
 };
 

@@ -31,7 +31,7 @@ const readStatus = (page) =>
       const probe = document.createElement("span");
       document.body.appendChild(probe);
       const tones = {};
-      for (const [name, cls] of [["ok", "bg-ok"], ["warn", "bg-warn"], ["bad", "bg-[#c0392b]"]]) {
+      for (const [name, cls] of [["ok", "bg-ok"], ["warn", "bg-warn"], ["bad", "bg-destructive"]]) {
         probe.className = cls + " inline-block size-1";
         tones[name] = getComputedStyle(probe).backgroundColor;
       }

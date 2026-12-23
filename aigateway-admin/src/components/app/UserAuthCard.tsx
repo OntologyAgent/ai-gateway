@@ -291,7 +291,7 @@ export function UserAuthCard({
         </div>
       </div>
 
-      {error ? <div className="mx-4.5 mt-3 rounded-ctl border border-[#c0392b]/30 bg-[#c0392b]/5 px-3 py-2 text-[length:var(--text-table)] text-[#c0392b]">{error}</div> : null}
+      {error ? <div className="mx-4.5 mt-3 rounded-ctl border border-destructive/30 bg-destructive/5 px-3 py-2 text-[length:var(--text-table)] text-destructive">{error}</div> : null}
       {inviteBox ? (
         <div className="mx-4.5 mt-3 rounded-ctl border border-primary/25 bg-primary/5 p-3 text-[length:var(--text-table)]">
           <div className="flex items-start justify-between gap-2">
@@ -339,7 +339,7 @@ export function UserAuthCard({
             <div><span className="text-muted-foreground">类型：</span>{KIND_LABEL[account.kind] ?? account.kind}</div>
             <div>
               <span className="text-muted-foreground">状态：</span>
-              <span className={account.status === "active" ? "text-[#1e6b45]" : account.status === "disabled" ? "text-[#c0392b]" : "text-[#a9762a]"}>
+              <span className={account.status === "active" ? "text-ok" : account.status === "disabled" ? "text-destructive" : "text-warn"}>
                 {STATUS_LABEL[account.status] ?? account.status}
               </span>
             </div>
@@ -484,7 +484,7 @@ export function UserAuthCard({
             >
               {INTERNAL_ROLE_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
             </select>
-            {roleError ? <div className="pt-2 text-[#c0392b]">{roleError}</div> : null}
+            {roleError ? <div className="pt-2 text-destructive">{roleError}</div> : null}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setRoleOpen(false)}>取消</Button>
@@ -512,7 +512,7 @@ export function UserAuthCard({
               确认临时新密码
               <Input id="auth-reset-confirm" type="password" value={resetConfirm} onChange={(e) => setResetConfirm(e.target.value)} />
             </label>
-            {resetError ? <div className="text-[#c0392b]">{resetError}</div> : null}
+            {resetError ? <div className="text-destructive">{resetError}</div> : null}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setResetOpen(false)}>取消</Button>

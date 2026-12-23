@@ -216,7 +216,7 @@ function ReplyCard({
 
       {error ? (
         <p
-          className="rounded-lg border border-[#c0392b]/30 bg-[#c0392b]/5 px-3 py-2 text-[length:var(--text-section-title)] text-[#c0392b]"
+          className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-[length:var(--text-section-title)] text-destructive"
           data-testid={attr("error")}
         >
           {error}
@@ -695,7 +695,7 @@ export function Playground() {
                   ))}
                 </datalist>
                 {modelsError ? (
-                  <p className="text-[length:var(--text-caption)] text-[#c0392b]" data-testid="playground-models-error">
+                  <p className="text-[length:var(--text-caption)] text-destructive" data-testid="playground-models-error">
                     {modelsError}
                   </p>
                 ) : models.length > 0 ? (
@@ -869,7 +869,7 @@ export function Playground() {
               {preflightSpecs.length === 0 ? (
                 <p className="text-[length:var(--text-caption)] text-faint">填好模型后自动预检路由与配额。</p>
               ) : preflightError ? (
-                <p className="text-[length:var(--text-caption)] text-[#c0392b]" data-testid="playground-preflight-error">
+                <p className="text-[length:var(--text-caption)] text-destructive" data-testid="playground-preflight-error">
                   预检失败：{preflightError}
                 </p>
               ) : preflightLoading && Object.keys(preflightLanes).length === 0 ? (
@@ -961,24 +961,24 @@ export function Playground() {
             <section className="glass flex min-h-[560px] flex-col rounded-card">
               <div className="flex flex-wrap items-center gap-2 border-b border-border/50 px-4 py-3">
                 <h2 className="text-[length:var(--text-section-title)] font-semibold">对话</h2>
-                <span className="rounded-[7px] bg-foreground/5 px-1.5 py-0.5 font-mono text-[length:var(--text-caption)] text-muted-foreground">
+                <span className="rounded-tag bg-foreground/5 px-1.5 py-0.5 font-mono text-[length:var(--text-caption)] text-muted-foreground">
                   {protocol.label}
                 </span>
                 {model.trim() ? (
-                  <span className="rounded-[7px] bg-primary/10 px-1.5 py-0.5 font-mono text-[length:var(--text-caption)] text-primary">
+                  <span className="rounded-tag bg-primary/10 px-1.5 py-0.5 font-mono text-[length:var(--text-caption)] text-primary">
                     {model.trim()}
                   </span>
                 ) : null}
                 {compareEnabled ? (
                   <span
-                    className="rounded-[7px] bg-primary/10 px-1.5 py-0.5 font-mono text-[length:var(--text-caption)] text-primary"
+                    className="rounded-tag bg-primary/10 px-1.5 py-0.5 font-mono text-[length:var(--text-caption)] text-primary"
                     data-testid="playground-compare-badge"
                   >
                     vs {compareModel.trim() || "未填模型"}
                   </span>
                 ) : null}
                 {effectiveThinking !== "default" ? (
-                  <span className="rounded-[7px] bg-warn/10 px-1.5 py-0.5 text-[length:var(--text-caption)] text-warn">
+                  <span className="rounded-tag bg-warn/10 px-1.5 py-0.5 text-[length:var(--text-caption)] text-warn">
                     {effectiveThinking === "off"
                       ? "思考关闭"
                       : "思考 " + (EFFORT_LABELS[effectiveThinking] ?? effectiveThinking)}
@@ -1049,7 +1049,7 @@ export function Playground() {
 
                 {formError ? (
                   <p
-                    className="rounded-lg border border-[#c0392b]/30 bg-[#c0392b]/5 px-3 py-2 text-[length:var(--text-section-title)] text-[#c0392b]"
+                    className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-[length:var(--text-section-title)] text-destructive"
                     data-testid="playground-error"
                   >
                     {formError}

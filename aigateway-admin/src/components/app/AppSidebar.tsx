@@ -153,13 +153,13 @@ export function AppSidebar({ account }: { account: Account | null }) {
                   const active = item.to === "/" ? pathname === "/" : pathname === item.to || pathname.startsWith(item.to + "/");
                   return (
                     <SidebarMenuItem key={item.to}>
-                      <SidebarMenuButton asChild isActive={active} tooltip={item.label} className="h-[39px] rounded-[11px]">
+                      <SidebarMenuButton asChild isActive={active} tooltip={item.label} className="h-[39px] rounded-lg">
                         <Link to={item.to} className="flex items-center gap-2">
                           {active ? <span className="h-3 w-0.5 shrink-0 rounded-full bg-primary" /> : null}
                           <item.icon className="size-3.5 opacity-70" strokeWidth={1.75} />
                           <span className="text-[length:var(--text-page-desc)]">{item.label}</span>
                           {item.state === "todo" ? (
-                            <span className="ml-1 rounded-[5px] border border-border/70 px-1 text-[length:var(--text-caption)] leading-4 text-faint">未实现</span>
+                            <span className="ml-1 rounded-chip border border-border/70 px-1 text-[length:var(--text-caption)] leading-4 text-faint">未实现</span>
                           ) : null}
                         </Link>
                       </SidebarMenuButton>

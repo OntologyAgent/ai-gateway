@@ -339,7 +339,7 @@ export function ChangeDiff({ changes }: { changes: ChangeRow[] }) {
             <div className="mb-2 flex items-center gap-2">
               <span
                 className={cn(
-                  "rounded-[7px] px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium",
+                  "rounded-tag px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium",
                   kind === "停用" || kind === "吊销" ? "bg-warn/12 text-warn" : created ? "bg-primary/10 text-primary" : "bg-foreground/6 text-ink-2",
                 )}
               >

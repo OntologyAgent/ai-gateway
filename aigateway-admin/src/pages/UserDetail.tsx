@@ -127,7 +127,7 @@ export function UserDetail() {
           </div>
         ) : null}
       </div>
-      {authError ? <p className="mb-3 rounded-ctl border border-[#c0392b]/30 bg-[#c0392b]/5 px-3 py-2 text-[length:var(--text-table)] text-[#c0392b]">{authError}</p> : null}
+      {authError ? <p className="mb-3 rounded-ctl border border-destructive/30 bg-destructive/5 px-3 py-2 text-[length:var(--text-table)] text-destructive">{authError}</p> : null}
 
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <MetricCard label="密钥总数" value={String(user.key_count)} hint="user_id 归属本用户的密钥" />
@@ -398,7 +398,7 @@ function AccountEmailInvitationsCard({
               <span className="text-muted-foreground">验证状态：</span>
               {info.email ? (
                 info.verified ? (
-                  <span className="text-[#1e6b45]">已验证{info.verifiedAt ? `（${info.verifiedAt}）` : ""}</span>
+                  <span className="text-ok">已验证{info.verifiedAt ? `（${info.verifiedAt}）` : ""}</span>
                 ) : (
                   <span className="text-warn">未验证</span>
                 )
@@ -500,7 +500,7 @@ function AccountEmailInvitationsCard({
                   />
                 </FormField>
                 {emailError ? (
-                  <p role="alert" className="rounded-ctl border border-[#c0392b]/30 bg-[#c0392b]/5 px-3 py-2 text-[#c0392b]">
+                  <p role="alert" className="rounded-ctl border border-destructive/30 bg-destructive/5 px-3 py-2 text-destructive">
                     {emailError}
                   </p>
                 ) : null}
@@ -598,7 +598,7 @@ function AccountIdentitiesCard({
         ) : loading ? (
           <div className="text-muted-foreground">正在读取外部身份…</div>
         ) : error ? (
-          <div className="flex flex-wrap items-center gap-2 text-[#c0392b]">
+          <div className="flex flex-wrap items-center gap-2 text-destructive">
             <span>{error}</span>
             <Button variant="ghost" size="sm" className="h-7 px-2" onClick={load}>重试</Button>
           </div>
@@ -606,7 +606,7 @@ function AccountIdentitiesCard({
           <div className="text-faint">该账号尚未绑定外部身份。</div>
         ) : (
           <>
-            {notice ? <div className="text-[#1e6b45]">{notice}</div> : null}
+            {notice ? <div className="text-ok">{notice}</div> : null}
             {identities.map((identity) => (
               <div key={`${identity.provider}:${identity.external_subject}`} className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 pb-2 last:border-b-0 last:pb-0">
                 <div className="min-w-0">

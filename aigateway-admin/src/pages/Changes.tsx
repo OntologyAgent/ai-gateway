@@ -35,7 +35,7 @@ function SourceTag({ source }: { source: string | undefined }) {
   return (
     <span
       className={cn(
-        "inline-flex rounded-[5px] border px-1.5 py-0.5 text-[length:var(--text-caption)] whitespace-nowrap",
+        "inline-flex rounded-chip border px-1.5 py-0.5 text-[length:var(--text-caption)] whitespace-nowrap",
         permission
           ? "border-primary/25 bg-primary/8 text-primary"
           : pricing
@@ -65,7 +65,7 @@ function CategoryTag({ category }: { category: string | undefined }) {
   return (
     <span
       className={cn(
-        "inline-flex rounded-[5px] border px-1.5 py-0.5 text-[length:var(--text-caption)] whitespace-nowrap",
+        "inline-flex rounded-chip border px-1.5 py-0.5 text-[length:var(--text-caption)] whitespace-nowrap",
         reload ? "border-primary/25 bg-primary/8 text-primary" : "border-border/70 bg-white/70 text-ink-2",
       )}
     >
@@ -87,8 +87,8 @@ function ResultLabel({ row }: { row: ChangeRecord }) {
   }
   if (row.result === "failed") {
     return (
-      <span className="inline-flex items-center gap-1.5 text-[length:var(--text-table)] whitespace-nowrap text-[#c0392b]">
-        <span className="size-1.5 rounded-full bg-[#c0392b]" />
+      <span className="inline-flex items-center gap-1.5 text-[length:var(--text-table)] whitespace-nowrap text-destructive">
+        <span className="size-1.5 rounded-full bg-destructive" />
         {row.category === "reload" ? "重载失败" : "失败"}
       </span>
     );
@@ -301,7 +301,7 @@ export function Changes() {
                               {row.ops.map((op, index) => (
                                 <code
                                   key={index}
-                                  className="rounded-[7px] bg-foreground/5 px-1.5 py-0.5 font-mono text-[length:var(--text-caption)] text-ink-2"
+                                  className="rounded-tag bg-foreground/5 px-1.5 py-0.5 font-mono text-[length:var(--text-caption)] text-ink-2"
                                 >
                                   {opChip(op)}
                                 </code>
@@ -310,7 +310,7 @@ export function Changes() {
                                 <button
                                   type="button"
                                   onClick={() => toggle(row.change_id)}
-                                  className="inline-flex items-center gap-1 rounded-[7px] px-1.5 py-0.5 text-[length:var(--text-caption)] text-primary transition hover:bg-primary/8"
+                                  className="inline-flex items-center gap-1 rounded-tag px-1.5 py-0.5 text-[length:var(--text-caption)] text-primary transition hover:bg-primary/8"
                                 >
                                   {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
                                   改前 → 改后
@@ -328,7 +328,7 @@ export function Changes() {
                         )}
                         <small className="mt-0.5 block font-mono text-[length:var(--text-caption)] text-faint">{row.change_id}</small>
                       </TableCell>
-                      <TableCell className="w-[180px] py-3 text-[length:var(--text-section-title)] whitespace-normal break-all text-ink-2">{row.reason || "—"}</TableCell>
+                      <TableCell className="w-[180px] py-3 text-[length:var(--text-table)] whitespace-normal break-all text-ink-2">{row.reason || "—"}</TableCell>
                       <TableCell className="py-3 pr-4.5 text-right text-[length:var(--text-table)] text-muted-foreground">
                         {row.actor || "—"}
                         <small className="mt-0.5 block font-mono text-[length:var(--text-caption)] text-faint">{row.source_ip || "—"}</small>

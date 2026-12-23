@@ -193,7 +193,7 @@ export function CostAllocation() {
       {error ? <div className="mb-4 rounded-ctl border border-warn/30 bg-warn/8 px-4 py-2.5 text-[length:var(--text-section-title)] text-warn">{error}</div> : null}
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <span className={"rounded-[7px] px-2 py-0.5 text-[length:var(--text-table)] font-medium " + periodStatusTone}>
+        <span className={"rounded-tag px-2 py-0.5 text-[length:var(--text-table)] font-medium " + periodStatusTone}>
           {period} · {PERIOD_STATUS_TEXT[status] ?? status}
         </span>
         <span className="text-[length:var(--text-table)] text-faint">
@@ -281,7 +281,7 @@ export function CostAllocation() {
                         {bill.source === "manual" ? "手工录入（实际账单）" : "自动摊销（模板金额 × 服务期）"}
                         <div className="text-[length:var(--text-caption)] text-faint">{bill.confirmed ? "已确认" : "自动推导，可按实际对账单更正"}</div>
                       </TableCell>
-                      <TableCell className="align-top text-right text-[length:var(--text-section-title)] font-medium tabular-nums">{formatMicros(bill.amount_micros, bill.currency)}</TableCell>
+                      <TableCell className="align-top text-right text-[length:var(--text-table)] font-medium tabular-nums">{formatMicros(bill.amount_micros, bill.currency)}</TableCell>
                       <TableCell className="align-top text-[length:var(--text-table)] text-faint">{bill.invoice_ref || bill.note || "—"}</TableCell>
                     </TableRow>
                   ))}
@@ -328,7 +328,7 @@ export function CostAllocation() {
                         ) : null}
                       </TableCell>
                       <TableCell className="align-top text-[length:var(--text-table)]">{line.currency}</TableCell>
-                      <TableCell className="align-top text-right text-[length:var(--text-section-title)] font-medium tabular-nums">{formatMicros(line.amount_micros, line.currency)}</TableCell>
+                      <TableCell className="align-top text-right text-[length:var(--text-table)] font-medium tabular-nums">{formatMicros(line.amount_micros, line.currency)}</TableCell>
                       <TableCell className="align-top text-right text-[length:var(--text-table)] tabular-nums">
                         <div>{line.tokens_total.toLocaleString()} tokens</div>
                         <div className="text-[length:var(--text-caption)] text-faint">权重 {line.weight_value.toLocaleString()}</div>

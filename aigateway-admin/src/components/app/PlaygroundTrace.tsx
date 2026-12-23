@@ -101,7 +101,7 @@ export function PlaygroundTrace({
       <div className="mb-3 flex items-center gap-2">
         <h2 className="text-[length:var(--text-section-title)] font-semibold">请求追踪</h2>
         {requestId ? (
-          <code className="truncate rounded-[7px] bg-foreground/5 px-1.5 py-0.5 font-mono text-[length:var(--text-caption)]" data-testid={`${testIdPrefix}-request-id`}>
+          <code className="truncate rounded-tag bg-foreground/5 px-1.5 py-0.5 font-mono text-[length:var(--text-caption)]" data-testid={`${testIdPrefix}-request-id`}>
             {requestId}
           </code>
         ) : (
@@ -125,7 +125,7 @@ export function PlaygroundTrace({
           每次发送都会生成 x-request-id，这里按它查用量事件（归属、模型、令牌、耗时）。
         </p>
       ) : error ? (
-        <p className="text-[length:var(--text-section-title)] text-[#c0392b]" data-testid={`${testIdPrefix}-trace-error`}>
+        <p className="text-[length:var(--text-section-title)] text-destructive" data-testid={`${testIdPrefix}-trace-error`}>
           查询失败：{error}
         </p>
       ) : rejected || event ? (

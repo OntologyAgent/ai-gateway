@@ -28,6 +28,9 @@ import "../tests/frontend/onboarding.test.mjs";
 import "../tests/frontend/invitations.test.mjs";
 import "../tests/frontend/sso.test.mjs";
 import "../tests/frontend/providerBalance.test.mjs";
+import "../tests/frontend/uiTypography.test.mjs";
+import "../tests/frontend/uiColorTokens.test.mjs";
+import "../tests/frontend/uiRadii.test.mjs";
 
 test("编号与时间正则的边界", () => {
   assert.equal(ITEM_ID_RE.test("abc-123_x"), true);

@@ -244,7 +244,7 @@ function A2uiForm({
                 className="flex h-8 items-center gap-2 rounded-ctl border border-border bg-white px-2.5 text-[length:var(--text-section-title)]"
               >
                 <span
-                  className={"size-3.5 rounded-[4px] border " + (value === "true" ? "border-primary bg-primary" : "border-border bg-white")}
+                  className={"size-3.5 rounded-mark border " + (value === "true" ? "border-primary bg-primary" : "border-border bg-white")}
                 />
                 {value === "true" ? "是" : "否"}
               </button>

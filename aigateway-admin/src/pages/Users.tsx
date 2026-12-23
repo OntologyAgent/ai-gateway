@@ -72,7 +72,7 @@ export function Users() {
 
       <div className="mb-4 flex flex-wrap items-center gap-2.5">
         <Input className="h-8 w-[240px]" placeholder="搜索编号 / 登录名 / 展示名" value={q} onChange={(event) => setQ(event.target.value)} />
-        <select className="h-8 rounded-md border border-border bg-transparent px-2 text-[length:var(--text-table)]" value={status} onChange={(event) => setStatus(event.target.value)}>
+        <select className="h-8 rounded-md border border-border bg-transparent px-2 text-[length:var(--text-control)]" value={status} onChange={(event) => setStatus(event.target.value)}>
           <option value="">全部状态</option>
           <option value="active">启用中</option>
           <option value="invited">待激活</option>
@@ -152,10 +152,10 @@ export function Users() {
                       <Link to={`/users/${encodeURIComponent(user.id)}`} className="text-[length:var(--text-page-desc)] font-medium text-primary hover:underline">{userDisplayName(user)}</Link>
                       <div className="font-mono text-[length:var(--text-mono)] text-faint">{user.id}</div>
                     </TableCell>
-                    <TableCell className="text-[length:var(--text-page-desc)] text-ink-2">{user.kind === "external" ? "外部" : "内部"}</TableCell>
+                    <TableCell className="text-[length:var(--text-table)] text-ink-2">{user.kind === "external" ? "外部" : "内部"}</TableCell>
                     <TableCell className="text-[length:var(--text-table)] text-muted-foreground">{user.org_ids.length > 0 ? user.org_ids.join("、") : "—"}</TableCell>
                     <TableCell className="text-[length:var(--text-table)] text-muted-foreground">{user.team_ids.length > 0 ? user.team_ids.join("、") : "—"}</TableCell>
-                    <TableCell className="pr-4.5 text-right font-mono text-[length:var(--text-page-desc)] tabular-nums">
+                    <TableCell className="pr-4.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums">
                       <span className="text-ok">{user.enabled_key_count}</span>
                       <span className="text-faint"> / {user.key_count}</span>
                     </TableCell>

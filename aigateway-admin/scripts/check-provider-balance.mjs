@@ -1,4 +1,4 @@
-// M2.6 WP05B 浏览器回归：上游余额与额度查询 + 现有页面面板联动（UT-E2E-01..21）。
+// M2.6 WP05B 浏览器回归：上游余额与额度查询 + 现有页面面板联动（UT-E2E-01..22）。
 // 自包含：临时 ADMIN_DB / 临时登记库 + 真实 uvicorn + Playwright route 拦截管理面数据接口
 // 返回固定 fixture（不访问真实上游，网关地址指向不可用端口）；退出时清理进程与临时目录。
 // 不打印口令、会话 Cookie 或邀请令牌明文。用法：npm run build && node scripts/check-provider-balance.mjs
@@ -23,6 +23,14 @@ const children = [];
 const secrets = [];
 const sessionSecrets = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitUntil(predicate, timeout = 10000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await sleep(50);
+  }
+  throw new Error("waitUntil timeout");
+}
 const logFd = fs.openSync(LOG_FILE, "a");
 
 const P_ROOT = "root provider balance uat 0";
@@ -34,7 +42,7 @@ secrets.push(P_ROOT, P_COST, P_VIEWER, P_EXT);
 const iso = (msAgo) => new Date(Date.now() - msAgo).toISOString().replace(/\.\d+Z$/, "Z");
 const NOW = iso(0);
 const TODAY = new Date().toISOString().slice(0, 10);
-const FETCHED_AT = iso(5 * 60e3);
+const FETCHED_AT = iso(0);
 const FETCHED_LATER = iso(60e3);
 const LAST_OK = iso(2 * 86400e3);
 const RESET_5H = iso(-2 * 3600e3);
@@ -141,7 +149,7 @@ const GATEWAY_STATUS = {
   diagnostics: [],
 };
 const GATEWAY_VERSION = {
-  version: "1.6.2",
+  version: "1.6.3",
   build_commit: "abcdef1234567",
   started_at: NOW,
   uptime_seconds: 3600,
@@ -668,6 +676,33 @@ function balanceEntriesFixture() {
 }
 const ALL_LATEST = balanceEntriesFixture();
 const NEVER_LATEST = ALL_LATEST.filter((item) => item.provider_id === "minmax-never" || item.provider_id === "openai-main");
+const STALE_FETCHED_AT = iso(10 * 60e3);
+const STALE_LATEST = ALL_LATEST.map((item) =>
+  item.latest ? { ...item, latest: { ...item.latest, fetched_at: STALE_FETCHED_AT } } : item,
+);
+const AUTO_REFRESHED_LATEST = ALL_LATEST.map((item) =>
+  item.provider_id === "deepseek-main"
+    ? {
+        ...item,
+        latest: {
+          ...item.latest,
+          fetched_at: FETCHED_AT,
+          balance: {
+            items: [{ type: "wallet", currency: "CNY", remaining: "88.88", total: "100.00" }],
+          },
+        },
+        last_success_at: FETCHED_AT,
+      }
+    : item,
+);
+
+// 每次响应时重新生成时间戳，避免回归脚本运行较久后“新鲜快照”跨过 5 分钟阈值。
+function freshLatestEntries(entries = ALL_LATEST) {
+  const fetched = iso(0);
+  return entries.map((item) =>
+    item.latest ? { ...item, latest: { ...item.latest, fetched_at: fetched } } : item,
+  );
+}
 
 function balanceOk(providerId, options = {}) {
   return {
@@ -1010,12 +1045,14 @@ function createApiState() {
     requests: [],
     unknown: [],
     latest: { mode: "fixture" },
+    staleRefreshed: false,
     singleCounts: {},
     batchCount: 0,
   };
   state.reset = () => {
     state.requests.length = 0;
     state.unknown.length = 0;
+    state.staleRefreshed = false;
     state.singleCounts = {};
     state.batchCount = 0;
   };
@@ -1034,6 +1071,17 @@ const upstreamTriggers = (state) =>
     if (r.method === "GET" && /^\/api\/providers\/[^/]+\/balance\/history$/.test(r.path)) return false;
     return r.path.includes("/balance") || r.path.includes("/admin/");
   });
+const onlyNeverAutoBatch = (state) => {
+  const reqs = batchRequests(state);
+  if (reqs.length !== 1) return false;
+  const body = JSON.parse(reqs[0].postData || "{}");
+  return (
+    body.refresh === false &&
+    JSON.stringify(body.provider_ids) === JSON.stringify(["minmax-never"]) &&
+    singleRequests(state).length === 0 &&
+    latestCount(state) >= 2
+  );
+};
 
 async function installRoutes(page, state, options = {}) {
   const fulfillJson = (route, status, body) =>
@@ -1070,6 +1118,15 @@ async function installRoutes(page, state, options = {}) {
     if (pathname === "/api/gateway/config") return fulfillJson(route, 200, GATEWAY_CONFIG);
 
     if (pathname === "/api/providers/balances/latest" && method === "GET") {
+      const selectedIds = (url.searchParams.get("provider_ids") || "")
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean);
+      const filterProviders = (entries) => {
+        if (selectedIds.length === 0) return entries;
+        const wanted = new Set(selectedIds);
+        return entries.filter((item) => wanted.has(item.provider_id));
+      };
       if (state.latest.mode === "error") {
         return fulfillJson(route, 500, { ok: false, error: "balance_history_not_ready" });
       }
@@ -1077,13 +1134,20 @@ async function installRoutes(page, state, options = {}) {
         return fulfillJson(route, 200, { sampled_at: NOW, providers: [] });
       }
       if (state.latest.mode === "never") {
-        return fulfillJson(route, 200, { sampled_at: NOW, providers: NEVER_LATEST });
+        return fulfillJson(route, 200, { sampled_at: NOW, providers: filterProviders(NEVER_LATEST) });
       }
-      return fulfillJson(route, 200, { sampled_at: NOW, providers: ALL_LATEST });
+      if (state.latest.mode === "stale") {
+        return fulfillJson(route, 200, {
+          sampled_at: NOW,
+          providers: filterProviders(state.staleRefreshed ? freshLatestEntries(AUTO_REFRESHED_LATEST) : STALE_LATEST),
+        });
+      }
+      return fulfillJson(route, 200, { sampled_at: NOW, providers: filterProviders(freshLatestEntries()) });
     }
 
     if (pathname === "/api/providers/balances/query" && method === "POST") {
       state.batchCount += 1;
+      if (state.latest.mode === "stale") state.staleRefreshed = true;
       return fulfillJson(route, 200, BATCH_PAYLOAD);
     }
 
@@ -1378,10 +1442,11 @@ try {
     (await page.locator('[data-testid="provider-balance-overview-link"]').getAttribute("href")) === "/providers",
   );
   ok("UT-E2E-15", "概览其他区块照常渲染", text.includes("今日状态码分布（UTC）") && text.includes("最近变更") && text.includes("快捷入口"));
+  await waitUntil(() => onlyNeverAutoBatch(state), 10000);
   ok(
-    "UT-E2E-21",
-    "打开概览只读 latest，不触发单查/批量/上游",
-    upstreamTriggers(state).length === 0 && latestCount(state) === 1,
+    "UT-E2E-22",
+    "概览只对缺失快照的支持类接入方自动刷新，不手动触发单查",
+    onlyNeverAutoBatch(state),
   );
   await overflowCheck(page, "UT-E2E-14", "概览");
   await leakCheck(page, "UT-E2E-14", "概览");
@@ -1414,6 +1479,57 @@ try {
   );
   state.latest.mode = "fixture";
 
+  // A1b. 打开页面自动刷新超过 5 分钟的过期快照
+  state.latest.mode = "stale";
+  state.reset();
+  await page.goto(BASE + "/", { waitUntil: "domcontentloaded" });
+  await page.getByRole("heading", { name: "概览" }).waitFor({ timeout: 15000 });
+  await waitUntil(() => state.batchCount === 1 && latestCount(state) >= 2, 10000);
+  const autoBatch = batchRequests(state);
+  const autoBody = autoBatch.length === 1 ? JSON.parse(autoBatch[0].postData || "{}") : {};
+  const autoIds = Array.isArray(autoBody.provider_ids) ? autoBody.provider_ids : [];
+  const expectedStaleIds = [
+    "deepseek-main",
+    "deepseek-zero",
+    "deepseek-zero2",
+    "minmax-never",
+    "moonshot-fail",
+    "moonshot-fail2",
+    "zhipu-plan",
+    "zhipu-plan2",
+  ];
+  ok(
+    "UT-E2E-22",
+    "打开概览自动刷新过期支持类接入方并跳不支持模板",
+    autoBatch.length === 1 &&
+      autoBody.refresh === false &&
+      autoIds.length === expectedStaleIds.length &&
+      expectedStaleIds.every((id) => autoIds.includes(id)) &&
+      !autoIds.includes("openai-main") &&
+      singleRequests(state).length === 0 &&
+      latestCount(state) >= 2,
+  );
+
+  state.latest.mode = "stale";
+  state.reset();
+  await page.goto(BASE + "/providers/deepseek-main", { waitUntil: "domcontentloaded" });
+  await page.getByRole("heading", { name: "DeepSeek 主号", exact: true }).waitFor({ timeout: 15000 });
+  await page.waitForFunction(() => document.body.innerText.includes("¥88.88"), null, { timeout: 15000 });
+  const detailAutoBatch = batchRequests(state);
+  const detailAutoBody = detailAutoBatch.length === 1 ? JSON.parse(detailAutoBatch[0].postData || "{}") : {};
+  ok(
+    "UT-E2E-22",
+    "打开详情自动刷新当前接入方并更新展示",
+    detailAutoBatch.length === 1 &&
+      JSON.stringify(detailAutoBody.provider_ids) === JSON.stringify(["deepseek-main"]) &&
+      detailAutoBody.refresh === false &&
+      singleRequests(state).length === 0 &&
+      latestCount(state) >= 2 &&
+      (await page.locator('[data-testid="provider-balance-panel"]').innerText()).includes("上游余额：¥88.88"),
+  );
+  state.latest.mode = "fixture";
+  state.reset();
+
   // A2. 接入方列表卡片 + 批量查询
   state.reset();
   await page.goto(BASE + "/providers", { waitUntil: "domcontentloaded" });
@@ -1443,10 +1559,11 @@ try {
       cardFor("moonshot-fail").includes("上次成功"),
   );
   ok("UT-E2E-16", "列表卡片套餐额度摘要", cardFor("zhipu-plan").includes("套餐额度：5h 已用 85%"));
+  await waitUntil(() => onlyNeverAutoBatch(state), 10000);
   ok(
-    "UT-E2E-21",
-    "打开接入方列表不触发单查/批量/上游",
-    upstreamTriggers(state).length === 0 && latestCount(state) === 1,
+    "UT-E2E-22",
+    "接入方列表只对缺失快照的支持类接入方自动刷新",
+    onlyNeverAutoBatch(state),
   );
   await overflowCheck(page, "UT-E2E-14", "接入方列表");
   await leakCheck(page, "UT-E2E-14", "接入方列表");
@@ -1499,11 +1616,14 @@ try {
           row.text.includes("上游余额接口超时"),
       ),
   );
-  const batchReqs = batchRequests(state);
+  const manualBatchReqs = batchRequests(state).filter((item) => {
+    const body = JSON.parse(item.postData || "{}");
+    return !("provider_ids" in body);
+  });
   ok(
     "UT-E2E-09",
     "批量请求默认 refresh=false",
-    batchReqs.length === 1 && JSON.parse(batchReqs[0].postData || "{}").refresh === false,
+    manualBatchReqs.length === 1 && JSON.parse(manualBatchReqs[0].postData || "{}").refresh === false,
   );
   await dialog.locator('[data-testid="provider-balance-batch-close"]').click();
   await dialog.waitFor({ state: "hidden", timeout: 10000 });
@@ -1536,7 +1656,7 @@ try {
   );
   ok(
     "UT-E2E-21",
-    "打开详情页不触发单查/批量/上游",
+    "打开详情页快照未过期时不触发单查/批量/上游",
     upstreamTriggers(state).length === 0 &&
       state.requests.some(
         (item) => item.method === "GET" && item.path === "/api/providers/deepseek-main/balance/history" && item.search.includes("range=30d"),
@@ -1785,10 +1905,11 @@ try {
       quotaLinks.includes("/providers/deepseek-main") &&
       quotaLinks.includes("/providers/moonshot-fail"),
   );
+  await waitUntil(() => onlyNeverAutoBatch(state), 10000);
   ok(
-    "UT-E2E-21",
-    "打开订阅页只读 latest，不触发单查/批量/上游",
-    upstreamTriggers(state).length === 0 && latestCount(state) === 1,
+    "UT-E2E-22",
+    "订阅页只对缺失快照的支持类接入方自动刷新",
+    onlyNeverAutoBatch(state),
   );
   await overflowCheck(page, "UT-E2E-14", "订阅管理");
   await leakCheck(page, "UT-E2E-14", "订阅管理");
@@ -1823,10 +1944,11 @@ try {
       text.includes("上游余额：¥12.34") &&
       (await page.locator('[data-testid="provider-balance-provider-link"]').count()) === 9,
   );
+  await waitUntil(() => onlyNeverAutoBatch(state), 10000);
   ok(
-    "UT-E2E-21",
-    "打开用量与花费只读 latest，不触发单查/批量/上游",
-    upstreamTriggers(state).length === 0 && latestCount(state) === 1,
+    "UT-E2E-22",
+    "用量与花费页只对缺失快照的支持类接入方自动刷新",
+    onlyNeverAutoBatch(state),
   );
   await overflowCheck(page, "UT-E2E-14", "用量汇总");
   await leakCheck(page, "UT-E2E-14", "用量汇总");
@@ -1922,7 +2044,11 @@ try {
   await extUI.page.goto(BASE + "/providers", { waitUntil: "domcontentloaded" });
   await extUI.page.waitForTimeout(600);
   ok("UT-E2E-13", "外部账号直接访问接入方页转安全页", extUI.page.url().endsWith("/security"));
-  ok("UT-E2E-13", "外部账号打开页面不请求 latest 摘要", latestCount(extUI.state) === 0);
+  ok(
+    "UT-E2E-13",
+    "外部账号打开页面不请求 latest 摘要与自动刷新",
+    latestCount(extUI.state) === 0 && batchRequests(extUI.state).length === 0,
+  );
   await extUI.ctx.close();
 
   // ── D. 无 provider_balance.read 权限：不渲染摘要、不请求 latest ──
@@ -1937,6 +2063,7 @@ try {
     "无权限概览不渲染摘要且 latest 零请求",
     (await np.locator('[data-testid="provider-balance-summary-panel"]').count()) === 0 &&
       latestCount(ns) === 0 &&
+      batchRequests(ns).length === 0 &&
       text.includes("快捷入口"),
   );
 
@@ -1962,6 +2089,7 @@ try {
     (await np.locator('[data-testid="provider-balance-query"]').count()) === 0 &&
       (await np.locator('[data-testid="provider-balance-panel"]').count()) === 0 &&
       latestCount(ns) === 0 &&
+      batchRequests(ns).length === 0 &&
       upstreamTriggers(ns).length === 0,
   );
 

@@ -20,7 +20,7 @@ import { fetchPresets, presetName, type PresetsState } from "@/lib/presets";
 import type { PricingDraft } from "@/lib/pricingDrafts";
 import {
   canReadProviderBalance,
-  fetchProviderBalanceLatest,
+  fetchProviderBalanceLatestWithAutoRefresh,
   type ProviderBalanceLatestEntry,
 } from "@/lib/providerBalance";
 import {
@@ -118,7 +118,7 @@ export function Providers() {
     load();
   }, [load]);
 
-  // 列表页只发一次 latest 摘要请求（只读，不触发上游）；无权限时不请求。
+  // 打开页面读取 latest 摘要，并对缺失 / 超过 5 分钟的支持类接入方自动批量刷新；无权限时不请求。
   useEffect(() => {
     if (!canReadBalance) {
       setBalanceLatest({ kind: "idle" });
@@ -126,7 +126,11 @@ export function Providers() {
     }
     let alive = true;
     setBalanceLatest({ kind: "loading" });
-    fetchProviderBalanceLatest().then((res) => {
+    fetchProviderBalanceLatestWithAutoRefresh(undefined, {
+      onUpdate: (data) => {
+        if (alive) setBalanceLatest({ kind: "ok", entries: data.providers });
+      },
+    }).then((res) => {
       if (!alive) return;
       if (res.kind === "error") setBalanceLatest({ kind: "error", detail: res.detail });
       else setBalanceLatest({ kind: "ok", entries: res.data.providers });
@@ -186,6 +190,7 @@ export function Providers() {
                 variant="outline"
                 className="h-8.5"
                 data-testid="provider-balance-batch"
+                title="立即强制刷新全部接入方余额；打开页面已自动刷新过期快照"
                 onClick={() => setBalanceOpen(true)}
               >
                 <Wallet className="mr-1.5 size-3.5" /> 查询全部余额

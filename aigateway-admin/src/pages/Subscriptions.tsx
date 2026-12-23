@@ -18,7 +18,7 @@ import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { useCan } from "@/lib/permissions";
 import {
   canReadProviderBalance,
-  fetchProviderBalanceLatest,
+  fetchProviderBalanceLatestWithAutoRefresh,
   formatPercent,
   subscriptionQuotaSummary,
   type ProviderBalanceLatestEntry,
@@ -67,7 +67,7 @@ type SubscriptionQuotaState =
   | { kind: "ok"; entries: ProviderBalanceLatestEntry[] }
   | { kind: "error"; detail: string };
 
-/** 订阅行「上游套餐额度」列：只读 latest 摘要，不触发上游查询；无权限时整列不渲染。 */
+/** 订阅行「上游套餐额度」列：读取 latest 摘要（打开页面自动刷新过期快照）；无权限时整列不渲染。 */
 function SubscriptionQuotaCell({ providerIds, state }: { providerIds: string[]; state: SubscriptionQuotaState }) {
   if (state.kind === "idle" || state.kind === "loading") {
     return (
@@ -201,7 +201,7 @@ export function Subscriptions() {
     load();
   }, [load]);
 
-  // 只读最新余额摘要（不触发上游）；无 provider_balance.read 时不请求。
+  // 打开页面读取 latest 摘要并对过期快照自动批量刷新；无 provider_balance.read 时不请求。
   useEffect(() => {
     if (!canReadBalance) {
       setQuotaState({ kind: "idle" });
@@ -209,7 +209,11 @@ export function Subscriptions() {
     }
     let alive = true;
     setQuotaState({ kind: "loading" });
-    fetchProviderBalanceLatest().then((res) => {
+    fetchProviderBalanceLatestWithAutoRefresh(undefined, {
+      onUpdate: (data) => {
+        if (alive) setQuotaState({ kind: "ok", entries: data.providers });
+      },
+    }).then((res) => {
       if (!alive) return;
       if (res.kind === "error") setQuotaState({ kind: "error", detail: res.detail });
       else setQuotaState({ kind: "ok", entries: res.data.providers });

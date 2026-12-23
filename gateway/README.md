@@ -63,7 +63,7 @@
 - 选路预演 `POST /admin/route-preview`：输入模型名与归属返回命中接入点与理由，不发真实请求
 - 未支持降级到便宜模型（`overage_action=downgrade` 仅预留字段）
 
-### 上游余额与额度查询（V1.6.2 / M2.6）
+### 上游余额与额度查询（V1.6.2 / V1.6.3 / M2.6）
 
 - 管理接口 `POST /admin/providers/{id}/balance`：守卫同其它 `/admin/*`（`GATEWAY_ADMIN_TOKEN`；未配置管理令牌 404 `admin_surface_disabled`，错令牌 401）；未配置登记库 404 `registry_not_configured`，登记库读不了 503 `registry_unreadable`，接入方不存在 404 `provider_not_found`。请求体可选 `{"refresh": false}`，空体等价 `false`；非法 JSON / 非对象 / `refresh` 不是布尔返回 422 `invalid_request`；未知字段忽略，不接受调用方指定 URL、header 或凭证。所有响应带 `Cache-Control: no-store`。
 - 模板 `balance` 声明（`gateway/provider-presets.json`，随二进制发布，`GET /admin/presets` 只读暴露）：`status=supported` 必填 `adapter`、`parser_version`（只接受 1）、`url`、`auth`（`bearer` / `raw_authorization` / `x_api_key` / `none`），可选固定 `headers`（白名单 `accept` / `content-type` / `accept-language` / `user-agent` / `anthropic-version`，最多 5 项）、`timeout_ms`（1000–15000，默认 5000）、`max_response_bytes`（1024–262144，默认 65536）、`experimental`、`currency_hint`。`status=unsupported` 只带 `reason`（`requires_admin_key` / `requires_cloud_credentials` / `no_public_api` / `inference_key_not_accepted` / `custom_required`），不得同时声明支持字段；模板省略 `balance` 按不支持（`no_adapter`）处理。

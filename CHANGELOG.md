@@ -2,6 +2,15 @@
 
 本文件记录 AiGateway 对外发布的版本变化。数据面在 `gateway/`（Rust），管理面在 `aigateway-admin/`（Python + React）。
 
+## [1.6.3] - 2026-12-23
+
+V1.6.3 补充「上游余额与额度查询」页面自动刷新：不再需要手动点击查询，打开页面即可看到过期快照更新。管理库结构、权限动作与运行时依赖均不变。
+
+- 打开概览、接入方列表 / 详情、订阅管理、用量与花费等页面时，先读取并展示管理库最新快照；对模板声明支持余额（`support=supported` / `experimental`）但快照缺失或距今 ≥ 5 分钟的接入方，自动调用批量查询接口（`refresh=false`，按 100 个分块）后重读最新摘要并更新展示；`unsupported` / `unknown` 模板跳过，不自动调用单查接口。自动刷新失败保留已有快照，不阻塞页面；手动「查询余额」「查询全部余额」/ 刷新保留作强制刷新。
+- 无 `provider_balance.read` 时仍不渲染上游摘要，也不发出 `latest` 或批量请求。
+- 前端纯函数单测补自动刷新判定 / 分块 / 请求顺序（108 项）；浏览器回归 `scripts/check-provider-balance.mjs` 增加 UT-E2E-22 并覆盖新鲜快照不重复查询（112 项检查）。
+- 版本号升至 1.6.3（`gateway/Cargo.toml`、`gateway/Cargo.lock`、`aigateway-admin/package.json`、`aigateway-admin/package-lock.json`、`compose.prod.yaml`）。
+
 ## [1.6.2] - 2026-12-23
 
 V1.6.2「上游余额与额度查询」（M2.6）：为 12 个内置接入方模板提供统一的真实上游账户余额与订阅套餐额度查询，含批量查询、历史趋势、成本管理员可见与现有页面口径调整。管理库结构 v12 → v13，权限动作 33 → 34，无新增运行时依赖。

@@ -12,7 +12,7 @@ import {
   balanceItemPrimaryText,
   canReadProviderBalance,
   experimentalLabel,
-  fetchProviderBalanceLatest,
+  fetchProviderBalanceLatestWithAutoRefresh,
   formatAmount,
   formatFetchedAt,
   formatPercent,
@@ -95,7 +95,13 @@ export function ProviderBalanceLine({
   );
 }
 
-function OverviewBody({ entries }: { entries: ProviderBalanceLatestEntry[] }) {
+function OverviewBody({
+  entries,
+  refreshing,
+}: {
+  entries: ProviderBalanceLatestEntry[];
+  refreshing: boolean;
+}) {
   const overview = useMemo(() => overviewBalanceSummary(entries), [entries]);
   if (entries.length === 0) {
     return (
@@ -103,13 +109,20 @@ function OverviewBody({ entries }: { entries: ProviderBalanceLatestEntry[] }) {
         <TableState
           kind="empty"
           title="还没有接入方"
-          description="先到接入方页登记；余额摘要只读最新快照，不会自动访问上游。"
+          description="先到接入方页登记；打开页面会自动刷新支持余额且超过 5 分钟的快照。"
           compact
         />
       </div>
     );
   }
   if (overview.noQueries) {
+    if (refreshing) {
+      return (
+        <div data-testid="provider-balance-overview-refreshing">
+          <TableState kind="loading" title="正在自动查询上游余额…" compact />
+        </div>
+      );
+    }
     return (
       <div
         data-testid="provider-balance-overview-empty"
@@ -117,7 +130,7 @@ function OverviewBody({ entries }: { entries: ProviderBalanceLatestEntry[] }) {
       >
         <div className="text-[length:var(--text-body)] font-medium text-ink-2">还没有查询过上游余额</div>
         <p className="mt-1 text-[length:var(--text-section-title)] text-muted-foreground">
-          到接入方详情页点「查询余额」；概览只读最新快照，不会自动访问上游。
+          页面打开会自动查询支持余额的接入方；也可到接入方详情页点「查询余额」立即刷新。
         </p>
       </div>
     );
@@ -254,8 +267,9 @@ function CompactBody({ entries }: { entries: ProviderBalanceLatestEntry[] }) {
 }
 
 /**
- * 上游余额摘要面板（概览版 / 紧凑版）：只读 `GET /api/providers/balances/latest`，
- * 无 `provider_balance.read` 时整块不渲染也不请求；读取失败只影响本面板。
+ * 上游余额摘要面板（概览版 / 紧凑版）：读取 `GET /api/providers/balances/latest`，
+ * 打开页面时对缺失或超过 5 分钟的支持类接入方自动批量刷新；无 `provider_balance.read`
+ * 时整块不渲染也不请求；读取失败只影响本面板。
  */
 export function ProviderBalanceSummaryPanel({
   variant = "overview",
@@ -267,6 +281,7 @@ export function ProviderBalanceSummaryPanel({
   const can = useCan();
   const allowed = canReadProviderBalance(can);
   const [state, setState] = useState<PanelState>({ kind: "loading" });
+  const [refreshing, setRefreshing] = useState(false);
   const [tick, setTick] = useState(0);
   const idsKey = Array.isArray(providerIds) ? providerIds.join(",") : "";
   const ids = useMemo(() => (idsKey ? idsKey.split(",") : undefined), [idsKey]);
@@ -275,7 +290,15 @@ export function ProviderBalanceSummaryPanel({
     if (!allowed) return;
     let alive = true;
     setState({ kind: "loading" });
-    fetchProviderBalanceLatest(ids).then((res) => {
+    setRefreshing(false);
+    fetchProviderBalanceLatestWithAutoRefresh(ids, {
+      onUpdate: (data) => {
+        if (alive) setState({ kind: "ready", entries: data.providers });
+      },
+      onRefreshingChange: (value) => {
+        if (alive) setRefreshing(value);
+      },
+    }).then((res) => {
       if (!alive) return;
       if (res.kind === "error") setState({ kind: "error", detail: res.detail });
       else setState({ kind: "ready", entries: res.data.providers });
@@ -297,6 +320,11 @@ export function ProviderBalanceSummaryPanel({
     >
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-[length:var(--text-sheet-title)] font-semibold text-foreground">{heading}</h2>
+        {refreshing ? (
+          <span data-testid="provider-balance-summary-refreshing" className="text-[length:var(--text-caption)] text-faint">
+            正在自动刷新过期余额…
+          </span>
+        ) : null}
         {variant === "overview" ? (
           <Link
             to="/providers"
@@ -326,7 +354,7 @@ export function ProviderBalanceSummaryPanel({
         ) : variant === "compact" ? (
           <CompactBody entries={state.entries} />
         ) : (
-          <OverviewBody entries={state.entries} />
+          <OverviewBody entries={state.entries} refreshing={refreshing} />
         )}
       </div>
     </section>
@@ -341,7 +369,17 @@ export type ProviderBalancePanelProps = {
   className?: string;
 };
 
-function PanelLatest({ entry, providerId, providerName }: { entry: ProviderBalanceLatestEntry | null; providerId: string; providerName?: string | null }) {
+function PanelLatest({
+  entry,
+  providerId,
+  providerName,
+  refreshing,
+}: {
+  entry: ProviderBalanceLatestEntry | null;
+  providerId: string;
+  providerName?: string | null;
+  refreshing: boolean;
+}) {
   const summary = providerBalanceSummary(entry ?? { provider_id: providerId, provider_name: providerName ?? providerId });
 
   if (summary.kind === "unsupported") {
@@ -359,6 +397,13 @@ function PanelLatest({ entry, providerId, providerName }: { entry: ProviderBalan
   }
 
   if (summary.kind === "never") {
+    if (refreshing) {
+      return (
+        <div data-testid="provider-balance-panel-refreshing">
+          <TableState kind="loading" title="正在自动查询上游余额…" compact />
+        </div>
+      );
+    }
     return (
       <div
         data-testid="provider-balance-panel-never"
@@ -366,7 +411,7 @@ function PanelLatest({ entry, providerId, providerName }: { entry: ProviderBalan
       >
         <div className="text-[length:var(--text-body)] font-medium text-ink-2">还没有查询过上游余额</div>
         <p className="mt-1 text-[length:var(--text-section-title)] text-muted-foreground">
-          点「查询余额」经网关向接入方上游查询；本面板只读最新快照，不会自动访问上游。
+          页面打开会自动查询；也可点「查询余额」经网关立即刷新。
         </p>
       </div>
     );
@@ -504,8 +549,8 @@ function PanelLatest({ entry, providerId, providerName }: { entry: ProviderBalan
 }
 
 /**
- * 接入方详情页「上游余额与额度」面板：只读该接入方最新快照 + 嵌入历史趋势。
- * 无权限时不渲染也不请求；最新摘要读取失败只影响本面板，不影响详情页其他区块。
+ * 接入方详情页「上游余额与额度」面板：读取该接入方最新快照（打开页面自动刷新过期快照）
+ * + 嵌入历史趋势。无权限时不渲染也不请求；最新摘要读取失败只影响本面板，不影响详情页其他区块。
  */
 export function ProviderBalancePanel({
   providerId,
@@ -517,13 +562,22 @@ export function ProviderBalancePanel({
   const can = useCan();
   const allowed = canReadProviderBalance(can);
   const [state, setState] = useState<PanelState>({ kind: "loading" });
+  const [refreshing, setRefreshing] = useState(false);
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
     if (!allowed) return;
     let alive = true;
     setState({ kind: "loading" });
-    fetchProviderBalanceLatest([providerId]).then((res) => {
+    setRefreshing(false);
+    fetchProviderBalanceLatestWithAutoRefresh([providerId], {
+      onUpdate: (data) => {
+        if (alive) setState({ kind: "ready", entries: data.providers });
+      },
+      onRefreshingChange: (value) => {
+        if (alive) setRefreshing(value);
+      },
+    }).then((res) => {
       if (!alive) return;
       if (res.kind === "error") setState({ kind: "error", detail: res.detail });
       else setState({ kind: "ready", entries: res.data.providers });
@@ -547,7 +601,14 @@ export function ProviderBalancePanel({
     >
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-4.5 py-3">
         <span className="text-[length:var(--text-section-title)] font-medium">上游余额与额度</span>
-        <span className="text-[length:var(--text-caption)] text-faint">只读最新快照；打开页面不会自动访问上游</span>
+        <span className="text-[length:var(--text-caption)] text-faint">
+          打开页面自动刷新超过 5 分钟的余额；按钮可立即强制刷新
+        </span>
+        {refreshing ? (
+          <span data-testid="provider-balance-panel-auto-refreshing" className="text-[length:var(--text-caption)] text-faint">
+            正在自动刷新…
+          </span>
+        ) : null}
         <Button
           variant="outline"
           className="ml-auto h-7.5"
@@ -573,7 +634,12 @@ export function ProviderBalancePanel({
             />
           </div>
         ) : (
-          <PanelLatest entry={entry} providerId={providerId} providerName={providerName} />
+          <PanelLatest
+            entry={entry}
+            providerId={providerId}
+            providerName={providerName}
+            refreshing={refreshing}
+          />
         )}
 
         <div className="mt-4 border-t border-border pt-3.5">

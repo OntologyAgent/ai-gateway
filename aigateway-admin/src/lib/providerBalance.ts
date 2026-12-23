@@ -198,6 +198,70 @@ export type ProviderBalanceLatestResponse = {
 
 export type ProviderBalanceSupport = "supported" | "experimental" | "unsupported" | "unknown";
 
+// 打开页面自动刷新：只刷新支持 / 实验性模板中缺失或超过 5 分钟的快照。
+export const AUTO_REFRESH_STALE_MS = 5 * 60 * 1000;
+export const AUTO_REFRESH_CHUNK_SIZE = 100;
+
+export function isBalanceEntryStale(
+  entry: ProviderBalanceLatestEntry | null | undefined,
+  now: number = Date.now(),
+  staleMs: number = AUTO_REFRESH_STALE_MS,
+): boolean {
+  if (!entry || typeof entry !== "object") return false;
+  const support = typeof entry.support === "string" ? entry.support : "";
+  if (support !== "supported" && support !== "experimental") return false;
+  const latest = entry.latest && typeof entry.latest === "object" ? entry.latest : null;
+  const fetchedAt = typeof latest?.fetched_at === "string" ? latest.fetched_at.trim() : "";
+  if (!fetchedAt) return true;
+  const time = Date.parse(fetchedAt);
+  if (Number.isNaN(time)) return true;
+  return now - time >= staleMs;
+}
+
+export function staleBalanceProviderIds(
+  entries: ReadonlyArray<ProviderBalanceLatestEntry | null | undefined> | null | undefined,
+  now: number = Date.now(),
+  staleMs: number = AUTO_REFRESH_STALE_MS,
+): string[] {
+  if (!Array.isArray(entries)) return [];
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    const id = typeof entry.provider_id === "string" ? entry.provider_id.trim() : "";
+    if (!id || seen.has(id)) continue;
+    if (!isBalanceEntryStale(entry, now, staleMs)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids;
+}
+
+export function chunkProviderIds(ids: ReadonlyArray<string> | null | undefined, size: number = AUTO_REFRESH_CHUNK_SIZE): string[][] {
+  if (!Array.isArray(ids) || ids.length === 0) return [];
+  const limit = Number.isFinite(size) && size >= 1 ? Math.floor(size) : AUTO_REFRESH_CHUNK_SIZE;
+  const cleaned: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of ids) {
+    const id = typeof raw === "string" ? raw.trim() : "";
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    cleaned.push(id);
+  }
+  const chunks: string[][] = [];
+  for (let index = 0; index < cleaned.length; index += limit) {
+    chunks.push(cleaned.slice(index, index + limit));
+  }
+  return chunks;
+}
+
+export type ProviderBalanceLatestAutoOptions = {
+  staleMs?: number;
+  now?: number;
+  onUpdate?: (data: ProviderBalanceLatestResponse) => void;
+  onRefreshingChange?: (refreshing: boolean) => void;
+};
+
 // ── 错误码与原因文案 ──────────────────────────────────────────────────────
 
 export const ERROR_TEXT: Record<string, string> = {
@@ -1657,4 +1721,53 @@ export async function fetchProviderBalanceLatest(
       providers,
     },
   };
+}
+
+
+const autoRefreshInFlight = new Map<string, Promise<ProviderBalanceFetch<ProviderBalanceBatchResponse>>>();
+
+async function autoRefreshProviderIds(ids: string[]): Promise<boolean> {
+  let ok = true;
+  for (const chunk of chunkProviderIds(ids)) {
+    const key = chunk.join(",");
+    let pending = autoRefreshInFlight.get(key);
+    if (!pending) {
+      pending = fetchProviderBalances({ providerIds: chunk, refresh: false }).finally(() => {
+        autoRefreshInFlight.delete(key);
+      });
+      autoRefreshInFlight.set(key, pending);
+    }
+    const result = await pending;
+    if (result.kind === "error") {
+      ok = false;
+      if (result.status === 401) break;
+    }
+  }
+  return ok;
+}
+
+/**
+ * 读取最新摘要，并在存在缺失 / 超过 5 分钟的支持类接入方时自动调用批量查询（refresh=false）后重读摘要。
+ * 最新摘要读取失败按原错误返回；自动刷新失败不覆盖已有展示，按已有摘要返回。
+ */
+export async function fetchProviderBalanceLatestWithAutoRefresh(
+  providerIds?: string[],
+  options: ProviderBalanceLatestAutoOptions = {},
+): Promise<ProviderBalanceFetch<ProviderBalanceLatestResponse>> {
+  const first = await fetchProviderBalanceLatest(providerIds);
+  if (first.kind !== "ok") return first;
+  options.onUpdate?.(first.data);
+  const staleIds = staleBalanceProviderIds(first.data.providers, options.now ?? Date.now(), options.staleMs);
+  if (staleIds.length === 0) return first;
+  options.onRefreshingChange?.(true);
+  try {
+    const refreshed = await autoRefreshProviderIds(staleIds);
+    if (!refreshed) return first;
+    const second = await fetchProviderBalanceLatest(providerIds);
+    if (second.kind === "error") return first;
+    options.onUpdate?.(second.data);
+    return second;
+  } finally {
+    options.onRefreshingChange?.(false);
+  }
 }

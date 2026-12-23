@@ -199,7 +199,7 @@ docker run --rm -p 127.0.0.1:8788:8788 \
 `GET /api/pricing/rules/{id}/versions`（规则版本历史：version 倒序带状态；不存在 404 `price_rule_not_found`；需 `config.read`）、
 `/api/changes`、`/api/system/config`
 
-上游余额与额度（V1.6.2，均需 `provider_balance.read`，响应 `Cache-Control: no-store`）：`POST /api/providers/{provider_id}/balance`（单查，可选 `{"refresh": false}`；真实上游成功 / 失败写快照并返回 `history_recorded`）、`POST /api/providers/balances/query`（批量：省略 `provider_ids` 查全部，最多 100 项、重复去重保序、并发 4，逐项结果与 `summary` 计数，部分失败整体 200）、`GET /api/providers/{provider_id}/balance/history`（`range=7d|30d|90d` 默认 `30d`，`limit` 1–500 默认 200；倒序快照与按币种余额 / 按额度池使用率趋势）、`GET /api/providers/balances/latest`（最新快照摘要，只读管理库与模板目录，不调用网关、不请求上游、不写快照）。详见「上游余额与额度查询（V1.6.2）」。
+上游余额与额度（V1.6.2 / V1.6.3，均需 `provider_balance.read`，响应 `Cache-Control: no-store`）：`POST /api/providers/{provider_id}/balance`（单查，可选 `{"refresh": false}`；真实上游成功 / 失败写快照并返回 `history_recorded`）、`POST /api/providers/balances/query`（批量：省略 `provider_ids` 查全部，最多 100 项、重复去重保序、并发 4，逐项结果与 `summary` 计数，部分失败整体 200）、`GET /api/providers/{provider_id}/balance/history`（`range=7d|30d|90d` 默认 `30d`，`limit` 1–500 默认 200；倒序快照与按币种余额 / 按额度池使用率趋势）、`GET /api/providers/balances/latest`（最新快照摘要，只读管理库与模板目录，不调用网关、不请求上游、不写快照）。详见「上游余额与额度查询（V1.6.2）」。
 
 对话：`POST /api/chat`（SSE：text.delta / a2ui / tool.call / tool.result / error / done；需 `chat.use`）、`GET /api/chat/info`（模型名、是否已配置、按当前角色裁剪后的工具清单；需 `chat.use`）、`GET /api/chat/conversation/{id}`（取回文字历史，内存没有时从对话日志还原并带 `from_log`；需 `chat.use`）、`GET /api/chat/logs`（每轮对话日志：`conversation_id` / `account_id` / `limit` 过滤，返回 `{turns, redacted: true}`；非平台超管只能查本人、越权 403；需 `chat.use`）
 
@@ -336,14 +336,14 @@ V1.6 交付：
 
 本地检查脚本 `node scripts/check-sso.mjs` 在本地进程内使用假提供商与临时数据库，验证事务、签名校验、首次登录决策、路由、权限与前端纯函数；它不访问真实钉钉 / 飞书 / Entra / OIDC，也不宣称真实第三方登录已通过。
 
-## 上游余额与额度查询（V1.6.2 / M2.6）
+## 上游余额与额度查询（V1.6.2 / V1.6.3 / M2.6）
 
 ### 功能范围与口径
 
 - 为 12 个内置接入方模板提供统一的上游账户余额与订阅套餐额度查询。上游请求由网关使用接入方自有凭证访问模板固定地址完成；管理面负责参数校验、权限、受控代理、历史快照与展示，不读 `credential_ciphertext`、不解密凭据。
 - 货币余额（按币种分别列出，不换算）与订阅套餐额度窗口（百分比，含重置时间）分开建模。结果只作展示，不用于结算、对账、扣费，也不自动停用余额为 0 的接入方。
 - 失败开放：查询失败或超时只影响本次展示，不写用量事件、不触发熔断、不改选路 / 配额 / 接入方启停。
-- **只读最新快照、不自动查上游**：现有页面上的余额 / 额度摘要只读管理库中已落库的最新快照；打开页面不调用单查 / 批量接口，也不请求上游。只有显式点击「查询余额」「查询全部余额」或刷新才经网关出站。
+- **打开页面自动刷新过期快照（V1.6.3）**：现有页面先读取管理库中最新快照并立即展示；对模板声明支持余额（`support=supported` / `experimental`）但缺失快照或快照超过 5 分钟的接入方，页面自动调用批量查询（`refresh=false`，按 100 个分块）后重新读取最新摘要；`unsupported` / `unknown` 模板不自动查询。网关 30 秒缓存防抖；手动「查询余额」「查询全部余额」或刷新按钮保留作强制刷新。
 - 零泄露：接口响应、错误体、页面与日志不出现上游明文密钥、密文、KEK、上游地址或原始错误正文。
 
 ### 四个管理面路由
@@ -395,21 +395,21 @@ V1.6 交付：
 
 | 页面 / 现有面板 | 调整后显示 | 数据来源 | 权限 |
 |---|---|---|---|
-| 概览 `Overview.tsx` | 新增「上游余额与额度」面板（`ProviderBalanceSummaryPanel.tsx`）：已查询 / 余额不足 / 额度已用 ≥ 80% / 失败计数、需关注项（余额 ≤ 0、额度池已用 ≥ 80%、最近查询失败，最多 5 条）、空态与「查看接入方 →」；读取失败只影响本面板 | `GET /api/providers/balances/latest` | `provider_balance.read` 才渲染并请求 |
+| 概览 `Overview.tsx` | 新增「上游余额与额度」面板（`ProviderBalanceSummaryPanel.tsx`）：已查询 / 余额不足 / 额度已用 ≥ 80% / 失败计数、需关注项（余额 ≤ 0、额度池已用 ≥ 80%、最近查询失败，最多 5 条）、空态与「查看接入方 →」；打开页面先展示最新摘要，并自动刷新过期快照；读取失败只影响本面板 | `GET /api/providers/balances/latest` + 过期时自动 `POST /api/providers/balances/query` | `provider_balance.read` 才渲染并请求 |
 | 接入方列表 `Providers.tsx` 卡片 | 摘要行：未查询 / 不支持原因 / 余额或最高已用额度池 + 抓取时间 / 查询失败 + 上次成功 | 同上 | 同上 |
-| 接入方详情 `ProviderDetail.tsx` | 最新快照摘要 + 实验性提示 + 7 / 30 / 90 天历史趋势 + 查询余额入口 | 最新摘要 + 历史接口 | 同上 |
-| 订阅管理 `Subscriptions.tsx` | 新增「上游套餐额度」列：按绑定接入方展示最新额度池（窗口、已用 / 剩余百分比、重置时间）；多绑定最多 3 个，其余折叠；未查询 / 不支持 / 失败有明确文案；链接跳接入方详情；不在本页触发上游查询 | `GET /api/providers/balances/latest` | 无权限整列不渲染不请求 |
+| 接入方详情 `ProviderDetail.tsx` | 最新快照摘要 + 实验性提示 + 7 / 30 / 90 天历史趋势 + 查询余额入口；打开页面自动刷新该接入方的过期快照 | 最新摘要 + 历史接口 + 过期时自动批量接口 | 同上 |
+| 订阅管理 `Subscriptions.tsx` | 新增「上游套餐额度」列：按绑定接入方展示最新额度池（窗口、已用 / 剩余百分比、重置时间）；多绑定最多 3 个，其余折叠；未查询 / 不支持 / 失败有明确文案；链接跳接入方详情；打开页面自动刷新过期快照 | `GET /api/providers/balances/latest` + 过期时自动批量接口 | 无权限整列不渲染不请求 |
 | 用量与花费 `UsageSummary.tsx` | 「预算执行情况」标题旁与底部说明明确「网关本地配额与估算花费，不是上游账户余额」；面板下方新增「上游余额与套餐额度」只读区块（按接入方一行摘要 + 详情链接）；本地配额字段与请求不变 | 现有本地配额接口 + latest | 本地部分所有可见角色；上游区块仅权限角色 |
 | 积分包 `CreditPacks.tsx` | 「余额快照」标题改为「平台积分余额快照」，加说明「本地积分账本口径，不是上游账户余额」；有权限时显示「查看上游余额 →」链接到接入方列表；账本数据不变 | 现有账本 | 说明所有可见角色；链接仅权限角色 |
 | 模型治理 `Governance.tsx` | 「配额与限流」面板说明补充「这里配置的是网关本地配额与限流；上游账户余额与套餐额度见接入方详情」；有权限时附接入方列表链接；表结构与数据不变 | 无（文案 / 链接） | 链接仅权限角色 |
 
 - 本地口径与上游口径不混用：网关本地配额、平台积分账本与上游账户余额分开展示并各自标注口径；摘要缺字段时按未查询 / 不支持 / 失败兜底，不显示假 0、`NaN` 或 `undefined`。
-- 打开任何现有页面都不触发单查 / 批量接口或上游调用；无权限角色不渲染上游摘要，也不发出 `latest` 请求。
+- 打开任何现有页面都不会调用单查接口；只对缺失或超过 5 分钟的支持类接入方自动调用批量接口（`refresh=false`）并重读摘要。无权限角色不渲染上游摘要，也不发出 `latest` / 批量请求。
 
 ### 测试与回归
 
 - 后端：`tests/backend/test_provider_balance.py`（单查 / 批量 / 历史 / 最新摘要、参数校验、错误码、权限 401 / 403、旧网关与旧库降级、零泄露与 `Cache-Control: no-store`）、`tests/backend/test_balance_history.py`（v12→v13 迁移与幂等、快照规则、90 天 / 2000 条保留清理、趋势聚合）；`test_permissions.py`、schema 断言测试与 `scripts/check-permissions.mjs` 同步到 34 动作与 v13。
-- 前端：纯函数单测 `tests/frontend/providerBalance.test.mjs`；浏览器回归 `scripts/check-provider-balance.mjs`（已加入 `run-checks.sh` 默认清单），用固定 fixture 拦截管理面接口，覆盖成功 / 不支持 / 失败重试 / 刷新与缓存、历史 7 / 30 / 90 天切换、批量与部分失败、角色门控、现有面板与口径文案、1280 宽度无横向溢出、DOM 零泄露，以及无权限角色零 `latest` 请求、打开页面零单查 / 批量调用。
+- 前端：纯函数单测 `tests/frontend/providerBalance.test.mjs`；浏览器回归 `scripts/check-provider-balance.mjs`（已加入 `run-checks.sh` 默认清单），用固定 fixture 拦截管理面接口，覆盖成功 / 不支持 / 失败重试 / 刷新与缓存、历史 7 / 30 / 90 天切换、批量与部分失败、角色门控、现有面板与口径文案、1280 宽度无横向溢出、DOM 零泄露、打开页面自动刷新过期快照，以及无权限角色零 `latest` / 批量请求、零单查调用。
 - 设计口径见 `../design/ai-gateway-管理面上游余额与额度查询设计.md`。
 
 ## 对话通道（M12.1）

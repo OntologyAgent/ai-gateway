@@ -58,6 +58,12 @@ import {
   historyRangeParams,
   canReadProviderBalance,
   summaryPanelShouldRender,
+  AUTO_REFRESH_STALE_MS,
+  AUTO_REFRESH_CHUNK_SIZE,
+  isBalanceEntryStale,
+  staleBalanceProviderIds,
+  chunkProviderIds,
+  fetchProviderBalanceLatestWithAutoRefresh,
 } from "../../src/lib/providerBalance.ts";
 
 function localStamp(iso) {
@@ -890,6 +896,128 @@ test("UT-PANEL-08 时间与多币种：相对/绝对抓取时间，摘要与详�
   assert.equal(historySnapshotQuotaText(snap), "5h 已用 82%");
   assert.equal(historySnapshotBalanceText({ status: "error", balance: { items: [] } }), "—");
   assert.equal(historySnapshotQuotaText({ status: "error" }), "—");
+});
+
+
+test("UT-PANEL-09 自动刷新判定：仅支持类且缺失或超过 5 分钟的快照进入刷新", () => {
+  const now = Date.parse("2026-12-23T10:00:00Z");
+  const at = (minutesAgo) => new Date(now - minutesAgo * 60e3).toISOString();
+  const fresh = entry({ provider_id: "fresh", latest: okLatest({ fetched_at: at(4) }) });
+  const old = entry({ provider_id: "old", latest: okLatest({ fetched_at: at(5) }) });
+  const never = entry({ provider_id: "never", latest: null });
+  const badTime = entry({ provider_id: "bad-time", latest: okLatest({ fetched_at: "not-a-time" }) });
+  const errorOld = entry({
+    provider_id: "error-old",
+    support: "experimental",
+    latest: okLatest({ status: "error", error_code: "balance_timeout", fetched_at: at(6) }),
+  });
+  const errorFresh = entry({
+    provider_id: "error-fresh",
+    latest: okLatest({ status: "error", error_code: "balance_timeout", fetched_at: at(1) }),
+  });
+  const unsupported = entry({ provider_id: "unsupported", support: "unsupported", latest: null });
+  const unknown = entry({ provider_id: "unknown", support: "unknown", latest: null });
+
+  assert.equal(AUTO_REFRESH_STALE_MS, 5 * 60 * 1000);
+  assert.equal(AUTO_REFRESH_CHUNK_SIZE, 100);
+  assert.equal(isBalanceEntryStale(fresh, now), false);
+  assert.equal(isBalanceEntryStale(old, now), true);
+  assert.equal(isBalanceEntryStale(never, now), true);
+  assert.equal(isBalanceEntryStale(badTime, now), true);
+  assert.equal(isBalanceEntryStale(errorOld, now), true);
+  assert.equal(isBalanceEntryStale(errorFresh, now), false);
+  assert.equal(isBalanceEntryStale(unsupported, now), false);
+  assert.equal(isBalanceEntryStale(unknown, now), false);
+  assert.equal(isBalanceEntryStale(null, now), false);
+  assert.deepEqual(
+    staleBalanceProviderIds([fresh, old, never, old, unsupported, unknown, errorOld, errorFresh], now),
+    ["old", "never", "error-old"],
+  );
+  assert.deepEqual(staleBalanceProviderIds(null, now), []);
+
+  assert.deepEqual(chunkProviderIds(["a", "a", "", "b", "c"], 2), [["a", "b"], ["c"]]);
+  assert.deepEqual(chunkProviderIds(Array.from({ length: 205 }, (_, i) => "p" + i)).map((chunk) => chunk.length), [100, 100, 5]);
+  assert.deepEqual(chunkProviderIds(null), []);
+});
+
+test("UT-PANEL-10 打开页面自动刷新：过期时批量查询后重读，新鲜时不查询", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    const makeLatest = (fresh) => ({
+      providers: [
+        {
+          provider_id: "p1",
+          provider_name: "P1",
+          support: "supported",
+          latest: fresh
+            ? { status: "ok", fetched_at: new Date().toISOString(), error_code: null, balance: { items: [] }, quota: { pools: [] } }
+            : null,
+        },
+      ],
+    });
+    const calls = [];
+    let latestCount = 0;
+    globalThis.fetch = async (input, init = {}) => {
+      const url = typeof input === "string" ? input : input.url;
+      calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : null });
+      if (url.includes("/api/providers/balances/latest")) {
+        latestCount += 1;
+        return new Response(JSON.stringify(makeLatest(latestCount > 1)), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/providers/balances/query")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            queried_at: new Date().toISOString(),
+            summary: { total: 1, ok: 1, unsupported: 0, error: 0 },
+            results: [{ provider_id: "p1", ok: true, status: "ok", fetched_at: new Date().toISOString() }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error("unexpected request: " + url);
+    };
+    const updates = [];
+    const refreshing = [];
+    const result = await fetchProviderBalanceLatestWithAutoRefresh(undefined, {
+      onUpdate: (data) => updates.push(data),
+      onRefreshingChange: (value) => refreshing.push(value),
+    });
+    assert.equal(result.kind, "ok");
+    assert.equal(updates.length, 2);
+    assert.deepEqual(refreshing, [true, false]);
+    assert.equal(calls.filter((item) => item.url.includes("/balances/latest")).length, 2);
+    const batch = calls.filter((item) => item.url.endsWith("/api/providers/balances/query"));
+    assert.equal(batch.length, 1);
+    assert.equal(batch[0].method, "POST");
+    assert.deepEqual(batch[0].body, { refresh: false, provider_ids: ["p1"] });
+
+    calls.length = 0;
+    latestCount = 1;
+    globalThis.fetch = async (input, init = {}) => {
+      const url = typeof input === "string" ? input : input.url;
+      calls.push({ url, method: init.method ?? "GET" });
+      if (url.includes("/api/providers/balances/latest")) {
+        return new Response(JSON.stringify(makeLatest(true)), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      throw new Error("unexpected request: " + url);
+    };
+    const freshUpdates = [];
+    const freshResult = await fetchProviderBalanceLatestWithAutoRefresh(undefined, {
+      onUpdate: (data) => freshUpdates.push(data),
+    });
+    assert.equal(freshResult.kind, "ok");
+    assert.equal(freshUpdates.length, 1);
+    assert.equal(calls.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("错误文案解析：从响应体提取 error / status / gateway_status", () => {

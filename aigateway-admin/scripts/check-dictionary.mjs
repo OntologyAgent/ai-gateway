@@ -72,9 +72,6 @@ async function waitHealth() {
   }
   throw new Error("管理面没有起来");
 }
-function assert(cond, msg) {
-  if (!cond) throw new Error("断言失败：" + msg);
-}
 function migrateCli(args) {
   const res = spawnSync(BIN, ["admin", "migrate", ...args], { encoding: "utf8" });
   let report = null;

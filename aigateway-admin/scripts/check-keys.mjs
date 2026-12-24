@@ -24,7 +24,6 @@ const env = fs.readFileSync(ENV_FILE, "utf8");
 // 口令只从环境文件里取，不写进脚本，也不打印
 const pick = (name) =>
   (new RegExp("^export " + name + "=(.*)$", "m").exec(env) || [])[1]?.trim().replace(/^['"]|['"]$/g, "") ?? "";
-const GATEWAY_ADMIN = pick("GATEWAY_ADMIN_TOKEN");
 const BIN = pick("GATEWAY_BIN");
 
 const BASE = process.env.AGW_ADMIN_BASE ?? process.env.AGW_ADMIN_URL ?? "http://localhost:8788";
@@ -50,13 +49,6 @@ const start = (cmd, args, extra) => {
   const child = spawn(cmd, args, { cwd: ROOT, stdio: "ignore", env: { ...process.env, ...extra } });
   children.push(child);
   return child;
-};
-const waitApi = async (port) => {
-  for (let i = 0; i < 40; i++) {
-    if (await fetch("http://localhost:" + port + "/api/health").then((r) => r.ok).catch(() => false)) return true;
-    await sleep(300);
-  }
-  return false;
 };
 const runSql = (db, statement) => execFileSync("sqlite3", [db, statement]).toString();
 const quoted = (ids) => ids.map((id) => "'" + id + "'").join(",");
@@ -150,10 +142,6 @@ try {
   };
 
   const login = async (page, base) => {
-    await page.goto(base + "/", { waitUntil: "networkidle" });
-    await loginAdmin(page, { waitMs: 1200 });
-  };
-  const loginWith = async (page, base) => {
     await page.goto(base + "/", { waitUntil: "networkidle" });
     await loginAdmin(page, { waitMs: 1200 });
   };

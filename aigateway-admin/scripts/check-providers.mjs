@@ -40,7 +40,6 @@ const secrets = [SECRET, SECRET2];
 
 const sql = (statement) => execFileSync("sqlite3", [REGISTRY, statement]).toString().trim();
 const quoted = (ids) => ids.map((id) => "'" + id + "'").join(",");
-const count = (text, needle) => (needle ? text.split(needle).length - 1 : -1);
 const sizeOf = (file) => (fs.existsSync(file) ? fs.statSync(file).size : 0);
 const since = (file, start) => (fs.existsSync(file) ? fs.readFileSync(file).subarray(start).toString("utf8") : "");
 const hashOf = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");

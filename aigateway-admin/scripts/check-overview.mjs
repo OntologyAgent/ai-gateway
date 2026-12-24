@@ -1,15 +1,7 @@
 import { loginAdmin } from "./login-helper.mjs";
 // 首页概览（/）回归：各块有数、分块降级（用量接口 503 只影响用量块）、快捷入口与侧栏。
 import { chromium } from "playwright";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
-const envText = fs.existsSync(path.join(LOCAL, "env.sh")) ? fs.readFileSync(path.join(LOCAL, "env.sh"), "utf8") : "";
-const pick = (name) =>
-  (new RegExp("^export " + name + "=(.*)$", "m").exec(envText)?.[1] ?? "").trim().replace(/^['"]|['"]$/g, "");
 const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
 
 const browser = await chromium.launch({ channel: "chrome" });

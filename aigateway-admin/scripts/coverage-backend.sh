@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# 跑管理面后端 unittest 并检查行覆盖率门（默认 79%，可用 COVERAGE_MIN 覆盖）。
-# 用法：scripts/coverage-backend.sh [80]   或用环境变量 COVERAGE_MIN=80 scripts/coverage-backend.sh
+# 跑管理面后端 unittest，再把行覆盖率和基线比（scripts/quality-gate.conf 的 BACKEND_COVERAGE_MIN）。
+# 门槛只在那个文件里：这里不接受参数或环境变量覆盖，否则 CI 和本机可以对不上。
+# 用法：scripts/coverage-backend.sh   （PYTHON=/path/to/python 可指定解释器）
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
 PY="${PYTHON:-$REPO/.venv/bin/python}"
 [ -x "$PY" ] || PY=python3
-THRESHOLD="${1:-${COVERAGE_MIN:-79}}"
 COV_FILE="$REPO/.coverage"
 cleanup() { rm -f "$COV_FILE"; }
 trap cleanup EXIT
@@ -18,4 +18,5 @@ if ! "$PY" -c "import coverage" >/dev/null 2>&1; then
 fi
 
 "$PY" -m coverage run --source=server -m unittest discover -s tests/backend -p 'test_*.py'
-"$PY" -m coverage report --fail-under="$THRESHOLD"
+"$PY" -m coverage report
+python3 "$REPO/../scripts/quality_gate.py" check BACKEND_COVERAGE_MIN "$("$PY" -m coverage report --format=total)"

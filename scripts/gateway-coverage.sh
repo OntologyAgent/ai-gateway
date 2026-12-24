@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # 数据面 Rust 单元测试覆盖率门：用 -C instrument-coverage 只重编本包测试目标，
-# 跑 622 条单元测试并用 llvm-cov 统计 gateway/src 行覆盖率（默认阈值 80%）。
-# 用法：scripts/gateway-coverage.sh [阈值]   或 RUST_COVERAGE_MIN=80 scripts/gateway-coverage.sh
+# 跑单元测试并用 llvm-cov 统计 gateway/src 行覆盖率，再和 scripts/quality-gate.conf 的 GATEWAY_COVERAGE_MIN 比。
+# 用法：scripts/gateway-coverage.sh   （门槛只在那一个文件里，这里不接受参数或环境变量覆盖）
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO/gateway"
-THRESHOLD="${1:-${RUST_COVERAGE_MIN:-80}}"
 TMP="$(mktemp -d)"
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT
@@ -83,11 +82,4 @@ if [ -z "$COVER" ]; then
   echo "无法解析覆盖率输出" >&2
   exit 1
 fi
-python3 - "$COVER" "$THRESHOLD" <<'PY'
-import sys
-cover, threshold = float(sys.argv[1]), float(sys.argv[2])
-print(f"[gateway-coverage] 行覆盖率 {cover:.2f}%（门限 {threshold:.0f}%）")
-if cover < threshold:
-    print(f"[gateway-coverage] 未达门限：{cover:.2f}% < {threshold:.0f}%", file=sys.stderr)
-    sys.exit(1)
-PY
+python3 "$REPO/scripts/quality_gate.py" check GATEWAY_COVERAGE_MIN "$COVER"

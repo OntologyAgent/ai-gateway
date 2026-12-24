@@ -97,7 +97,8 @@ try {
   // ── B. 网关跑着的时候，登记库被改坏一列 ──
   execFileSync("rm", ["-f", TMP_DB]);
   execFileSync("sqlite3", [DB, ".backup " + TMP_DB]);
-  const gateway = start(BIN, [], {
+  // 启起来的网关进程在本脚本里不用引用，退出时由 children 统一收掉
+  start(BIN, [], {
     GATEWAY_LISTEN_ADDR: "127.0.0.1:" + GW_PORT,
     GATEWAY_TOKEN: "m04-client-placeholder",
     GATEWAY_ADMIN_TOKEN: ADMIN,

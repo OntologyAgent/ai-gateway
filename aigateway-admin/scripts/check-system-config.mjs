@@ -2,7 +2,6 @@ import { loginAdmin } from "./login-helper.mjs";
 // M0.5：系统信息页的「运行配置项」卡——只显示是否已配置，永不显示值。
 // 断言页面每一行与接口一致、状态只有两种；接口原文里不得出现本机网关的任何配置值。
 import { chromium } from "playwright";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

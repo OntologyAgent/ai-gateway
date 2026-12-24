@@ -12,7 +12,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.join(ROOT, ".local");
 const ENV_FILE = path.join(LOCAL, "env.sh");
 const env = fs.readFileSync(ENV_FILE, "utf8");
@@ -850,7 +849,6 @@ try {
     const runForm = page.locator("[data-testid=a2ui-form]").last();
     await runForm.waitFor({ timeout: 20000 });
     const runScope = await runForm.locator("#a2ui-scope").inputValue().catch(() => "");
-    const runFormText = await runForm.innerText();
     const beforeRun = directRequests.length;
     await runForm.getByRole("button", { name: "下一步：确认运行", exact: true }).click();
     const runNotice = await waitNotice(/^(运行完成|跟踪运行失败|已有一个跟踪运行)/, 30000);
@@ -860,7 +858,6 @@ try {
     const retryForm = page.locator("[data-testid=a2ui-form]").last();
     await retryForm.waitFor({ timeout: 20000 });
     const retryScope = await retryForm.locator("#a2ui-scope").inputValue().catch(() => "");
-    const retryFormText = await retryForm.innerText();
     const beforeRetry = directRequests.length;
     await retryForm.getByRole("button", { name: "下一步：确认运行", exact: true }).click();
     const retryNotice = await waitNotice(/^(重试完成|跟踪运行失败|已有一个跟踪运行)/, 30000);
@@ -887,7 +884,6 @@ try {
     await sendCallAndWaitForm("propose_key_set_expiry", { id: "vk-chat" });
     const expiryForm = page.locator("[data-testid=a2ui-form]").last();
     await expiryForm.waitFor({ timeout: 20000 });
-    const expiryFormText = await expiryForm.innerText();
     const expiresValue = await setDateTime(page, expiryForm.locator("#a2ui-expires_at"), "2031-01-01T00:00:00Z");
     const beforeExpiryPlan = planRequests.length;
     await expiryForm.getByRole("button", { name: "下一步：预览到期修改", exact: true }).click();
@@ -982,7 +978,6 @@ try {
     await sendCallAndWaitForm("propose_alert_evaluate", {});
     const evalForm = page.locator("[data-testid=a2ui-form]").last();
     await evalForm.waitFor({ timeout: 20000 });
-    const evalFormText = await evalForm.innerText();
     await evalForm.getByRole("button", { name: "下一步：确认评估", exact: true }).click();
     const evalNotice = await waitNotice(/^评估完成，新建 \d+ 条告警事件$/, 30000);
 
@@ -1015,7 +1010,6 @@ try {
     await sendCallAndWaitForm("propose_cost_allocation_run", { period: "2026-12" });
     const allocationForm = page.locator("[data-testid=a2ui-form]").last();
     await allocationForm.waitFor({ timeout: 20000 });
-    const allocationText = await allocationForm.innerText();
     const beforeAllocation = directRequests.length;
     await allocationForm.getByRole("button", { name: "下一步：确认重算", exact: true }).click();
     const allocationNotice = await waitNotice(/^(分摊草稿已重算|操作失败：)/, 30000);
@@ -1037,7 +1031,6 @@ try {
     await sendCallAndWaitForm("propose_subscription_lifecycle_run", {});
     const lifecycleForm = page.locator("[data-testid=a2ui-form]").last();
     await lifecycleForm.waitFor({ timeout: 20000 });
-    const lifecycleText = await lifecycleForm.innerText();
     await lifecycleForm.getByRole("button", { name: "下一步：确认检查", exact: true }).click();
     const lifecycleDialog = page.locator("[role=dialog]").filter({ hasText: "二次验证" }).last();
     await lifecycleDialog.waitFor({ timeout: 20000 });
@@ -1075,7 +1068,6 @@ try {
     await sendCallAndWaitForm("propose_model_sync", { provider_id: providerId });
     const syncForm = page.locator("[data-testid=a2ui-form]").last();
     await syncForm.waitFor({ timeout: 20000 });
-    const syncText = await syncForm.innerText();
     const beforeSync = directRequests.length;
     await syncForm.getByRole("button", { name: "下一步：检测上游模型", exact: true }).click();
     const syncDialog = page.locator("[data-testid=provider-model-sync-dialog]").last();

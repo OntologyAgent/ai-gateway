@@ -58,3 +58,6 @@ keys/
 # 覆盖率/插桩产物
 *.profraw
 *.profdata
+
+# Python 字节码缓存（跑 scripts/ 下的脚本和它们的测试时自动生成）
+__pycache__/

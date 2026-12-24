@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 推送前检查：管理面后端单测 + 覆盖率质量门、前端纯函数单测；动了 gateway/ 再跑 Rust 三门。
+# 推送前检查：管理面后端单测 + 覆盖率质量门、前端纯函数单测 + lint 门；动了 gateway/ 再跑 Rust 三门。
+# 这里只求快速反馈，真正拦人的是 CI；两边读的是同一份门槛（scripts/quality-gate.conf）。
 set -uo pipefail
 REPO="$(git rev-parse --show-toplevel)"
 cd "$REPO" || exit 1
@@ -33,15 +34,21 @@ has_change() {
   return 1
 }
 
+# 门槛文件和执行它的脚本一改，两边的门都要重跑
+QUALITY_CHANGED=0
+if has_change 'scripts/quality-gate.conf' || has_change 'scripts/quality_gate.py'; then
+  QUALITY_CHANGED=1
+fi
+
 failed=0
 
-# 管理面后端：单测 + 覆盖率门（默认 79%，COVERAGE_MIN 可调）
+# 管理面后端：单测 + 覆盖率门
 if has_change 'aigateway-admin/server/' || has_change 'aigateway-admin/tests/backend/' \
    || has_change 'aigateway-admin/scripts/test-backend.sh' \
    || has_change 'aigateway-admin/scripts/coverage-backend.sh' \
    || has_change 'aigateway-admin/pyproject.toml' || has_change 'aigateway-admin/uv.lock' \
-   || has_change 'aigateway-admin/.python-version'; then
-  echo "[pre-push] 管理面后端单测 + 覆盖率门（COVERAGE_MIN=${COVERAGE_MIN:-79}）…"
+   || has_change 'aigateway-admin/.python-version' || [ "$QUALITY_CHANGED" -eq 1 ]; then
+  echo "[pre-push] 管理面后端单测 + 覆盖率门…"
   if ! bash "$REPO/aigateway-admin/scripts/coverage-backend.sh"; then
     echo "[pre-push] 后端单测/覆盖率门未通过" >&2
     failed=1
@@ -58,8 +65,17 @@ if has_change 'aigateway-admin/src/' || has_change 'aigateway-admin/scripts/chec
   fi
 fi
 
+# 管理面前端：lint 门（存量告警只许减少，半秒钟）
+if has_change 'aigateway-admin/' || [ "$QUALITY_CHANGED" -eq 1 ]; then
+  echo "[pre-push] 管理面前端 lint 门…"
+  if ! (cd "$REPO/aigateway-admin" && npm run lint:gate --silent); then
+    echo "[pre-push] 前端 lint 门未通过" >&2
+    failed=1
+  fi
+fi
+
 # 数据面：动了 gateway/ 才跑
-if has_change 'gateway/'; then
+if has_change 'gateway/' || has_change 'scripts/gateway-coverage.sh' || [ "$QUALITY_CHANGED" -eq 1 ]; then
   echo "[pre-push] 数据面 Rust：fmt / clippy / test…"
   if ! (cd "$REPO/gateway" && cargo fmt --check); then
     echo "[pre-push] cargo fmt --check 未通过" >&2
@@ -72,11 +88,21 @@ if has_change 'gateway/'; then
     fi
   fi
   if [ "$failed" -eq 0 ]; then
-    echo "[pre-push] 数据面单元测试 + 覆盖率门（RUST_COVERAGE_MIN=${RUST_COVERAGE_MIN:-80}）…"
+    echo "[pre-push] 数据面单元测试 + 覆盖率门…"
     if ! bash "$REPO/scripts/gateway-coverage.sh"; then
       echo "[pre-push] 数据面单元测试/覆盖率门未通过" >&2
       failed=1
     fi
+  fi
+fi
+
+# 门槛基线只许向好：先和本机的 origin/main 比，推之前就知道；CI 会和真正的 main 再比一次
+if has_change 'scripts/quality-gate.conf' && git rev-parse -q --verify origin/main >/dev/null 2>&1; then
+  echo "[pre-push] 门槛基线只许向好（和 origin/main 比）…"
+  if ! python3 "$REPO/scripts/quality_gate.py" compare \
+       <(git show origin/main:scripts/quality-gate.conf 2>/dev/null || true) "$REPO/scripts/quality-gate.conf"; then
+    echo "[pre-push] 门槛被调低了，CI 也会拒绝" >&2
+    failed=1
   fi
 fi
 

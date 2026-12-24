@@ -3,7 +3,7 @@ import { loginAdmin } from "./login-helper.mjs";
 // 不碰真实 DeepSeek：三个本地假上游（回 200 / 回 400 / 回 401）经真实的「预览 → 应用 → 重载」加进登记库再测；
 // 连不上的样例用库里指向死端口的 e2e-dead。探测不落用量事件——探测前后用量汇总必须不变。
 import { chromium } from "playwright";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

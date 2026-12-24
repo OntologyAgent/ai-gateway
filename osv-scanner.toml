@@ -1,0 +1,8 @@
+# OSV-Scanner 的忽略清单。默认任何已知漏洞都会让 CI 失败。
+# 只有确认可以暂时带着的漏洞才写进来，而且要写明理由和复查日期：effectiveUntil 一到，它会重新被报出来。
+# 格式说明见 https://google.github.io/osv-scanner/usage/output/#ignore-vulnerabilities
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0459"
+effectiveUntil = 2027-03-24
+reason = "libsqlite3-sys 0.30.1 自带的 SQLite 有 CVE-2026-119375：攻击者要先能在本机替换数据库文件才能利用。网关跑在容器里，库文件不在不可信的人手上，实际风险低。修复版本 0.39.0 需要 sqlx 从 0.8 升到 0.9，是一次有破坏性变更的升级，单独安排；到期前没升完，要么升级要么在这里续期并写明原因。"

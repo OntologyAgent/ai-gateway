@@ -7,7 +7,7 @@ dynamic = ["version"]
 requires-python = ">=3.14"
 dependencies = [
     "fastapi>=0.115",
-    "uvicorn[standard]>=0.30",
+    "uvicorn[standard]>=0.56.0",
     "httpx>=0.27",
     "argon2-cffi>=23.1",
     # 计价规则表达式用 CEL；选型时的许可审查记录在归档仓库 AI-Gateway-archive/design/ 里

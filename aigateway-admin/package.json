@@ -9,6 +9,7 @@
     "api": "./scripts/dev-api.sh",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
+    "lint:gate": "oxlint -f json . | python3 ../scripts/quality_gate.py lint",
     "test:pure": "node --test scripts/check-frontend-pure.mjs",
     "preview": "vite preview",
     "test:backend": "bash scripts/test-backend.sh",

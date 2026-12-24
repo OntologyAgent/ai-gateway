@@ -25,8 +25,8 @@ aigateway-admin/
 │   ├── bootstrap_admin.py   首个管理员 CLI
 │   └── pricing_migration.py 价格表迁移 CLI
 ├── tests/backend/       后端 unittest（scripts/test-backend.sh / npm run test:backend；
-│                      scripts/coverage-backend.sh / npm run test:coverage 带覆盖率门，默认 79%；
-│                      网关 Rust 单元测试覆盖率门见 ../scripts/gateway-coverage.sh，默认 80%）
+│                      scripts/coverage-backend.sh / npm run test:coverage 带覆盖率门，下限在 ../scripts/quality-gate.conf；
+│                      网关 Rust 单元测试覆盖率门见 ../scripts/gateway-coverage.sh，同一份下限文件）
 ├── pyproject.toml       Python 依赖声明（版本区间）；dev 组是开发/校验依赖（coverage），不进运行镜像
 ├── uv.lock              依赖锁文件：精确版本，本机 / CI / 镜像都按它安装
 ├── .python-version      Python 版本（3.14.4），uv 按它准备解释器
@@ -45,7 +45,7 @@ aigateway-admin/
 │   ├── dev-stop.sh      两个都停
 │   ├── dev-api.sh       管理面前台启动（npm run api 走的就是它），口令只从环境变量读
 │   ├── test-backend.sh  后端 unittest（tests/backend，不依赖常驻服务）
-│   ├── coverage-backend.sh 后端 unittest + 行覆盖率门（COVERAGE_MIN 可调）
+│   ├── coverage-backend.sh 后端 unittest + 行覆盖率门（下限在 ../scripts/quality-gate.conf，不接受参数覆盖）
 │   ├── run-checks.sh    逐支跑回归并汇总（47 支，含 check-sso / check-sso-email / check-ui / check-unsaved-close / check-provider-balance；其中 check-ui / check-unsaved-close 需 5177 前端开发服务）；测试账号由 login-helper.mjs 自动初始化
 │   ├── check-onboarding.mjs / check-sso-email.mjs 账号入驻与 SSO 邮箱补录自包含回归：临时 uvicorn / Vite 预览 / 本机 SMTP 或假 OIDC / 临时数据库，不依赖常驻服务与外网
 │   ├── check-*.mjs      回归脚本（Playwright）
@@ -665,9 +665,9 @@ bash scripts/run-checks.sh check-ui check-audit-trail   # 只复跑点名脚本�
 
 ```bash
 PYTHON=/path/to/aigateway-admin/.venv/bin/python bash aigateway-admin/scripts/test-backend.sh
-PYTHON=/path/to/aigateway-admin/.venv/bin/python bash aigateway-admin/scripts/coverage-backend.sh   # 默认覆盖率门 ≥79%
+PYTHON=/path/to/aigateway-admin/.venv/bin/python bash aigateway-admin/scripts/coverage-backend.sh   # 覆盖率门，下限见 scripts/quality-gate.conf
 node aigateway-admin/scripts/check-frontend-pure.mjs                                             # 已纳入 onboarding / invitations 纯函数测试
-cd aigateway-admin && npm run lint && npm run build
+cd aigateway-admin && npm run lint:gate && npm run build                                         # lint 门：存量告警只许减少
 node scripts/check-onboarding.mjs
 node scripts/check-authn.mjs
 node scripts/check-permissions.mjs

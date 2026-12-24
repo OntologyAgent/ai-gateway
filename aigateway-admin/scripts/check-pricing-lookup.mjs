@@ -2,7 +2,7 @@ import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
 // V1.1 阶段 2：模型别名与接入点绑价端到端回归（真实 uvicorn + 临时管理库 / 登记库 + Playwright）。
 // 覆盖：管理库 v8 读写接口与权限 → 别名三段映射 / 停用不参与判价 → 接入点绑价优先与回退 → 试算返回 lookup 轨迹
 // → 价格表页三个页签（价格条目 / 模型别名 / 接入点绑价）、新建 / 停用 / 绑定 / 解绑表单与二次认证 → 1280 宽度无横向溢出。
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";

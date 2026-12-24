@@ -19,7 +19,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const seed = (mode) => JSON.parse(execFileSync("/usr/bin/python3", [path.join(ROOT, "scripts", "seed-usage-impact.py"), mode], { env: { ...process.env, AGW_LOCAL_DIR: LOCAL } }).toString());
 const env = fs.readFileSync(path.join(LOCAL, "env.sh"), "utf8");
 const gatewayAdmin = (/export GATEWAY_ADMIN_TOKEN=(.*)/.exec(env) || [])[1];
-const gatewayToken = (/export GATEWAY_TOKEN=(.*)/.exec(env) || [])[1];
 
 const start = (cmd, args, extra) => {
   const child = spawn(cmd, args, { cwd: ROOT, stdio: "ignore", env: { ...process.env, ...extra } });

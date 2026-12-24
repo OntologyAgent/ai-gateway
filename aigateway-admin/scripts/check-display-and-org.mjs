@@ -159,15 +159,6 @@ try {
       await page.waitForTimeout(400);
     }
   };
-  const findRow = (page, id) =>
-    page.evaluate((id) => {
-      const row = [...document.querySelectorAll("tr")].find(
-        (tr) => tr.innerText.includes(id) && tr.querySelectorAll("button").length > 0
-      );
-      if (!row) return false;
-      row.scrollIntoView({ block: "center" });
-      return true;
-    }, id);
   // 用 Playwright 的真实点击：页面里的 element.click() 在 React 里偶发不触发抽屉
   const rowAction = async (page, id, label) => {
     await expandRows(page);
@@ -178,16 +169,6 @@ try {
       .first();
     if ((await row.count()) === 0) throw new Error("页面上找不到这一行：" + id);
     await row.getByRole("button", { name: label }).click();
-  };
-  const rowText = async (page, id) => {
-    await expandRows(page);
-    if (!(await findRow(page, id))) return "";
-    return page.evaluate((id) => {
-      const row = [...document.querySelectorAll("tr")].find(
-        (tr) => tr.innerText.includes(id) && tr.querySelectorAll("button").length > 0
-      );
-      return row?.innerText ?? "";
-    }, id);
   };
 
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();

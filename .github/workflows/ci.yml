@@ -3,6 +3,8 @@
 #   uv     → aigateway-admin/pyproject.toml 里的 required-version
 #   Rust   → 下面 gateway 这个 job 里的 toolchain 一行
 # 本机升级了哪个，就改对应的地方。
+#
+# 质量门槛（覆盖率下限、lint 存量告警上限）都在 scripts/quality-gate.conf，这里不写数字。
 name: CI
 
 on:
@@ -28,6 +30,18 @@ jobs:
         working-directory: aigateway-admin
     steps:
       - uses: actions/checkout@v7
+
+      # 门槛只升不降在这里生效：拿 PR 里的 scripts/quality-gate.conf 和 main 上的版本比。
+      # main 只能通过这样的 PR 修改，所以 main 上那份不会被悄悄改坏
+      - name: 门槛基线只许向好
+        if: github.event_name == 'pull_request'
+        working-directory: .
+        env:
+          BASE: ${{ github.event.pull_request.base.ref }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE"
+          { git show "FETCH_HEAD:scripts/quality-gate.conf" 2>/dev/null || true; } > /tmp/quality-gate-main.conf
+          python3 scripts/quality_gate.py compare /tmp/quality-gate-main.conf scripts/quality-gate.conf
 
       # 这个组件只有精确版本的标签，没有 v10 这样的浮动标签；要升级时写完整的版本号
       - uses: astral-sh/setup-uv@v10.4.2
@@ -58,15 +72,14 @@ jobs:
       - name: 前端纯函数单测
         run: node --test scripts/check-frontend-pure.mjs
 
-      - name: 前端 lint（oxlint）
-        run: npm run lint
+      # 存量告警记在 scripts/quality-gate.conf，只许减少：多一条、冒出基线里没有的规则、修掉了却没把数字改小，都不过
+      - name: 前端 lint（存量告警只许减少）
+        run: npm run lint:gate
 
       - name: 前端构建
         run: npm run build
 
-      - name: 后端单测 + 覆盖率门（79%）
-        env:
-          COVERAGE_MIN: "79"
+      - name: 后端单测 + 覆盖率门
         run: bash scripts/coverage-backend.sh
 
   gateway:
@@ -101,8 +114,6 @@ jobs:
         run: cargo test --locked
 
       # 覆盖率脚本在仓库根的 scripts/ 下（它自己会 cd 进 gateway），所以这一步要回仓库根
-      - name: 单元测试 + 行覆盖率门（80%）
+      - name: 单元测试 + 覆盖率门
         working-directory: .
-        env:
-          RUST_COVERAGE_MIN: "80"
         run: bash scripts/gateway-coverage.sh

@@ -1,0 +1,57 @@
+# 依赖的版本更新：每月检查一次，每个生态合成一个 PR（最多 4 个），PR 要过 CI 才能合并。
+# 只提次要版本和补丁版本；大版本（Rust 里 0.x 的 x 变了也算）留给人工评估，不自动提。
+# cooldown：发布不满 14 天的版本不提，沿用这个项目「依赖要成熟」的口径。
+# 安全漏洞不靠这个文件发现：Dependabot 告警是实时的，CI 里另有 OSV-Scanner 扫描（见 ci.yml 的 deps）。
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: gateway
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+    groups:
+      cargo:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: aigateway-admin
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      npm:
+        patterns: ["*"]
+
+  - package-ecosystem: uv
+    directory: aigateway-admin
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      uv:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      github-actions:
+        patterns: ["*"]

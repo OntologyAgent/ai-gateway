@@ -45,6 +45,9 @@
           },
           {
             "context": "数据面（fmt / clippy / 全量测试 / 单元测试覆盖率门）"
+          },
+          {
+            "context": "依赖漏洞扫描（OSV-Scanner）"
           }
         ]
       }

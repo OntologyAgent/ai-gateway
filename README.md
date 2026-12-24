@@ -60,4 +60,17 @@ npm run lint:gate && npm run build            # lint 门（存量告警只许减
 
 网关里 `unsafe` 由 `gateway/Cargo.toml` 的 `[lints.rust] unsafe_code = "forbid"` 一律禁止，源码、测试、构建脚本都算。
 
-`main` 的保护规则（必须走 PR、两项 CI 都过、只许压缩合并）在 GitHub 仓库设置里生效，`.github/rulesets/main.json` 是它的留档；在网页上改了规则，要同步这份文件。
+`main` 的保护规则（必须走 PR、三项 CI 都过、只许压缩合并）在 GitHub 仓库设置里生效，`.github/rulesets/main.json` 是它的留档；在网页上改了规则，要同步这份文件。
+
+### 依赖漏洞
+
+CI 在每个 PR 和每月 1 号用 OSV-Scanner 扫 `gateway/Cargo.lock`、`aigateway-admin/package-lock.json`、`aigateway-admin/uv.lock`，有已知漏洞就不过。确认可以暂时带着的写进 `osv-scanner.toml`，要写明理由和复查日期，到期会重新报出来。
+
+Dependabot 的告警是实时的，这三份锁文件都在它的依赖图里。例行更新走 `.github/dependabot.yml`：每月一次，只提次要和补丁版本，发布不满 14 天的不提。
+
+手动扫一次（在仓库根目录）：
+
+```bash
+docker run --rm -v "$PWD:/src:ro" ghcr.io/google/osv-scanner:v2.8.1 scan source --config /src/osv-scanner.toml \
+  -L /src/gateway/Cargo.lock -L /src/aigateway-admin/package-lock.json -L /src/aigateway-admin/uv.lock
+```

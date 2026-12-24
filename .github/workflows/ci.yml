@@ -5,12 +5,16 @@
 # 本机升级了哪个，就改对应的地方。
 #
 # 质量门槛（覆盖率下限、lint 存量告警上限）都在 scripts/quality-gate.conf，这里不写数字。
+# 依赖漏洞扫描在下面 deps 这个 job；暂时忽略的漏洞写在 osv-scanner.toml。
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+  # 每月 1 号把整套门再跑一遍：期间新公布的依赖漏洞会在这里被扫出来，失败了 GitHub 会发邮件
+  schedule:
+    - cron: "0 3 1 * *"
 
 # 同一分支上新的运行开始后，取消还没跑完的旧运行
 concurrency:
@@ -123,3 +127,22 @@ jobs:
       - name: 单元测试 + 覆盖率门
         working-directory: .
         run: bash scripts/gateway-coverage.sh
+
+  deps:
+    name: 依赖漏洞扫描（OSV-Scanner）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      # 三份锁文件逐个点名，不用递归扫：目录里还有 node_modules 这类不该扫的。
+      # 发现已知漏洞就失败。确认可以暂时带着的写进 osv-scanner.toml，要写明理由和复查日期。
+      # 扫描器的版本写死，升级时改这一行；扫描要联网查 osv.dev
+      - name: 扫描 Cargo.lock / package-lock.json / uv.lock
+        run: |
+          docker pull -q ghcr.io/google/osv-scanner:v2.8.1
+          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" ghcr.io/google/osv-scanner:v2.8.1 scan source \
+            --config /src/osv-scanner.toml \
+            -L /src/gateway/Cargo.lock \
+            -L /src/aigateway-admin/package-lock.json \
+            -L /src/aigateway-admin/uv.lock

@@ -1,0 +1,34 @@
+# 管理面后端的 Python 依赖。这里写的是版本区间，精确版本在 uv.lock 里；
+# 本机、CI、镜像都按 uv.lock 安装。本机建环境只要一句：uv sync
+[project]
+name = "aigateway-admin"
+# 产品版本号在 package.json 里维护，发版时统一升；这里不打包，所以不重复写
+dynamic = ["version"]
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "httpx>=0.27",
+    "argon2-cffi>=23.1",
+    # 计价规则表达式用 CEL；选型时的许可审查记录在归档仓库 AI-Gateway-archive/design/ 里
+    "cel-python==0.5.0",
+    # 系统邮件授权码加密依赖固定版本
+    "cryptography==51.0.1",
+]
+
+[dependency-groups]
+# 开发 / 校验依赖，不进运行镜像（镜像里导出清单时加 --no-dev）
+dev = ["coverage>=7.6"]
+
+[tool.uv]
+# 只用 uv 管依赖，不把 server/ 打成包：代码原样拷进镜像，仍以 uvicorn server.main:app 启动
+package = false
+# uv 自身的版本。本机、CI（读这一行）、镜像（Dockerfile 的 UV_VERSION）三处要一致
+required-version = "0.14.0"
+
+# 固定用官方源：锁文件里只记官方地址，不受本机 ~/.config/uv/uv.toml 里镜像源的影响。
+# 镜像里要换内网源时，走 Dockerfile 的 UV_INDEX_URL 参数。
+[[tool.uv.index]]
+name = "pypi"
+url = "https://pypi.org/simple"
+default = true

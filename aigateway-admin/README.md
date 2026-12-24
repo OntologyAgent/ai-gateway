@@ -27,7 +27,9 @@ aigateway-admin/
 ├── tests/backend/       后端 unittest（scripts/test-backend.sh / npm run test:backend；
 │                      scripts/coverage-backend.sh / npm run test:coverage 带覆盖率门，默认 79%；
 │                      网关 Rust 单元测试覆盖率门见 ../scripts/gateway-coverage.sh，默认 80%）
-├── server/requirements-dev.txt  开发/校验依赖（coverage；不进运行镜像）
+├── pyproject.toml       Python 依赖声明（版本区间）；dev 组是开发/校验依赖（coverage），不进运行镜像
+├── uv.lock              依赖锁文件：精确版本，本机 / CI / 镜像都按它安装
+├── .python-version      Python 版本（3.14.4），uv 按它准备解释器
 ├── src/                 前端（React + shadcn/ui）
 │   ├── pages/           页面：一个路由一个文件，文件名就是页面名（组织管理 → Organizations.tsx）
 │   ├── components/app/  业务组件：表单、确认框、状态条这类带业务含义的
@@ -56,7 +58,7 @@ aigateway-admin/
 │   ├── db/              登记库、身份库、用量库、管理库（gw-admin.db：账号 / 邀请 / 会话 / 角色权限 / 认证审计 / 对话日志）
 │   └── run/             日志与进程号
 ├── dist/                前端构建产物
-└── .venv/               Python 虚拟环境
+└── .venv/               Python 虚拟环境（在本目录执行 uv sync 生成）
 ```
 
 ## 跑起来
@@ -97,7 +99,7 @@ ADMIN_DB=/path/gw-admin.db ./.venv/bin/python -m server.bootstrap_admin --login-
 ```
 
 生产形态是一个进程同时服务 `dist/` 与 `/api`：先 `npm run build`，再按上面启动。
-Python 依赖见 `server/requirements.txt`（身份认证使用 `argon2-cffi>=23.1` 做 Argon2id 密码哈希；系统邮件授权码加密使用固定版本 `cryptography==51.0.1`）。
+Python 依赖声明在 `pyproject.toml`，精确版本锁在 `uv.lock`：本机、CI、镜像都按锁文件安装，装出来的版本一致。身份认证使用 `argon2-cffi>=23.1` 做 Argon2id 密码哈希；系统邮件授权码加密使用固定版本 `cryptography==51.0.1`。
 `server.bootstrap_admin` 也支持 `--password-stdin` 从标准输入读一行密码直接激活账号；不传则只输出邀请链接。账号已存在时只返回现状、不重置密码。
 
 前台起管理面也可以 `npm run api`（走 `scripts/dev-api.sh`）：它**只从环境变量读网关管理令牌**，缺 `GATEWAY_ADMIN_TOKEN`

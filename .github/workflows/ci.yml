@@ -29,7 +29,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v10
+      # 这个组件只有精确版本的标签，没有 v10 这样的浮动标签；要升级时写完整的版本号
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           version-file: aigateway-admin/pyproject.toml
           enable-cache: true

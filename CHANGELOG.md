@@ -4,6 +4,7 @@
 
 - 管理面 Python 依赖改用 uv 锁定（`aigateway-admin/pyproject.toml` + `uv.lock`），本机、CI、镜像装出的版本一致。管理面镜像的运行环境由 Python 3.12 升至 3.14.4，前端构建由 Node 22 升至 26.5.0：合入后不影响线上，下次打镜像发版时生效，先发测试环境验证，再上生产。
 - 质量门槛改为只升不降：覆盖率下限和前端 lint 存量告警上限统一记在 `scripts/quality-gate.conf`，由 `scripts/quality_gate.py` 执行，CI 拒绝调低门槛的 PR。后端覆盖率下限由 79% 提到 82%，网关由 80% 提到 82%；前端 lint 由只报不拦变成门槛，清掉 21 处没用到的变量和导入，其余 117 条存量告警按规则记为上限、只许减少。`main` 的保护规则留档在 `.github/rulesets/main.json`。
+- 网关 Rust 加两道保险：`unsafe` 由 `gateway/Cargo.toml` 一律禁止（源码、测试、构建脚本都算）；非测试代码里 `unwrap()` / `expect()` 的数量进门槛（`scripts/gateway-clippy.sh`），`unwrap()` 现在是 0、新写一个就不过，`expect()` 存量 30 个只许减少。同时补上基线比对的一个口子：main 上取不到 `scripts/quality-gate.conf` 时 CI 直接失败，不再放行。
 
 ## [1.6.7] - 2026-12-24
 

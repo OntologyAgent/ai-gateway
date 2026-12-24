@@ -136,6 +136,68 @@ class LintReportTests(unittest.TestCase):
                     gate.lint_report(text, {})
 
 
+def cargo_message(level: str, code: str) -> str:
+    """模拟 cargo --message-format=json 里的一条 compiler-message。"""
+    return json.dumps(
+        {
+            "reason": "compiler-message",
+            "message": {"level": level, "code": {"code": code}, "rendered": f"{level}: {code} 的位置"},
+        }
+    )
+
+
+def cargo_finished(success: bool = True) -> str:
+    return json.dumps({"reason": "build-finished", "success": success})
+
+
+CARGO_NOISE = json.dumps({"reason": "compiler-artifact", "target": {"name": "ai-gateway-passthrough"}})
+
+
+class ClippyReportTests(unittest.TestCase):
+    def test_clippy_key_strips_namespace(self) -> None:
+        self.assertEqual(gate.clippy_key("clippy::unwrap_used"), "CLIPPY_UNWRAP_USED_MAX")
+        self.assertEqual(gate.clippy_key("clippy::expect_used"), "CLIPPY_EXPECT_USED_MAX")
+        self.assertEqual(gate.clippy_key("unused_variables"), "CLIPPY_UNUSED_VARIABLES_MAX")
+
+    def test_counts_by_lint_and_unknown_lints_start_at_zero(self) -> None:
+        stream = "\n".join(
+            [
+                CARGO_NOISE,
+                cargo_message("warning", "clippy::unwrap_used"),
+                cargo_message("warning", "clippy::unwrap_used"),
+                cargo_message("warning", "clippy::expect_used"),
+                cargo_message("warning", "unused_variables"),
+                cargo_finished(),
+            ]
+        )
+        baseline = {"CLIPPY_UNWRAP_USED_MAX": 2, "CLIPPY_EXPECT_USED_MAX": 1}
+
+        problems, total = gate.clippy_report(stream, baseline)
+
+        self.assertEqual(total, 4)
+        self.assertEqual(len(problems), 1)  # 没列进基线的 lint：一条都不许有
+        self.assertIn("CLIPPY_UNUSED_VARIABLES_MAX", problems[0])
+
+    def test_compiler_error_fails_and_shows_location(self) -> None:
+        stream = "\n".join([cargo_message("error", "clippy::needless_borrow"), cargo_finished(success=False)])
+
+        problems, _ = gate.clippy_report(stream, {})
+
+        self.assertEqual(len(problems), 2)  # 编译错误 + 构建失败
+        self.assertIn("needless_borrow 的位置", problems[0])
+
+    def test_missing_build_finished_is_input_error(self) -> None:
+        """cargo 中途退出时不能当成「零条告警」放过去。"""
+        for text in ["", CARGO_NOISE, cargo_message("warning", "clippy::unwrap_used")]:
+            with self.subTest(text=text[:40]):
+                with self.assertRaises(gate.InputError):
+                    gate.clippy_report(text, {})
+
+    def test_unreadable_line_is_input_error(self) -> None:
+        with self.assertRaises(gate.InputError):
+            gate.clippy_report("\n".join(["不是 JSON", cargo_finished()]), {})
+
+
 class CliTests(unittest.TestCase):
     def run_gate(self, *args: str, stdin: str = "", baseline: Path | None = None):
         command = [sys.executable, str(GATE_SCRIPT)]
@@ -181,6 +243,31 @@ class CliTests(unittest.TestCase):
 
         self.assertEqual(self.run_gate("lint", stdin="不是 JSON", baseline=baseline).returncode, 2)
 
+    def test_compare_rejects_empty_old_baseline(self) -> None:
+        """取错了 main 上的基线文件（空的、只有注释）不能当成「没有旧门槛」放过去。"""
+        for text in ["", "# 只有注释\n"]:
+            with self.subTest(text=text):
+                empty = write_temp_file(self, "old.conf", text)
+                new = write_temp_file(self, "new.conf", "A_MIN=1\n")
+
+                result = self.run_gate("compare", str(empty), str(new))
+
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("一个门槛都没有", result.stderr)
+
+    def test_clippy_reads_stdin(self) -> None:
+        baseline = write_temp_file(self, "quality-gate.conf", "CLIPPY_UNWRAP_USED_MAX=2\n")
+        at_baseline = "\n".join([cargo_message("warning", "clippy::unwrap_used")] * 2 + [cargo_finished()])
+        over_baseline = "\n".join([cargo_message("warning", "clippy::unwrap_used")] * 3 + [cargo_finished()])
+
+        self.assertEqual(self.run_gate("clippy", stdin=at_baseline, baseline=baseline).returncode, 0)
+
+        result = self.run_gate("clippy", stdin=over_baseline, baseline=baseline)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("CLIPPY_UNWRAP_USED_MAX", result.stderr)
+
+        self.assertEqual(self.run_gate("clippy", stdin="", baseline=baseline).returncode, 2)
+
 
 class RepoBaselineTests(unittest.TestCase):
     def test_repo_baseline_loads_and_gates_both_sides(self) -> None:
@@ -189,6 +276,8 @@ class RepoBaselineTests(unittest.TestCase):
         self.assertGreaterEqual(baseline["BACKEND_COVERAGE_MIN"], 82)
         self.assertGreaterEqual(baseline["GATEWAY_COVERAGE_MIN"], 82)
         self.assertTrue(any(key.startswith("LINT_") for key in baseline))
+        self.assertEqual(baseline["CLIPPY_UNWRAP_USED_MAX"], 0)  # 网关非测试代码里不许出现 unwrap()
+        self.assertLessEqual(baseline["CLIPPY_EXPECT_USED_MAX"], 30)
 
 
 if __name__ == "__main__":

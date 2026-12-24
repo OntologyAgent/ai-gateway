@@ -38,6 +38,7 @@ cd gateway
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+bash ../scripts/gateway-clippy.sh             # 非测试代码里 unwrap() / expect() 的数量门
 bash ../scripts/gateway-coverage.sh          # 单元测试行覆盖率门
 
 # 管理面
@@ -49,12 +50,14 @@ npm run lint:gate && npm run build            # lint 门（存量告警只许减
 ./scripts/run-checks.sh                       # 浏览器端到端回归（先起本地服务）
 ```
 
-提交钩子用 `scripts/install-hooks.sh` 安装：pre-commit 做过程文件/密钥扫描、rustfmt、oxlint；pre-push 按改动跑管理面后端单测 + 覆盖率门、前端纯函数单测 + lint 门，动了 `gateway/` 或门槛文件再跑 fmt/clippy 与 Rust 单元测试 + 覆盖率门。CI 在 push main / PR 上跑同一套门禁和完整 Rust 集成测试。发版前跑完整 `run-checks.sh`。
+提交钩子用 `scripts/install-hooks.sh` 安装：pre-commit 做过程文件/密钥扫描、rustfmt、oxlint；pre-push 按改动跑管理面后端单测 + 覆盖率门、前端纯函数单测 + lint 门，动了 `gateway/` 或门槛文件再跑 fmt/clippy、unwrap/expect 数量门与 Rust 单元测试 + 覆盖率门。CI 在 push main / PR 上跑同一套门禁和完整 Rust 集成测试。发版前跑完整 `run-checks.sh`。
 
 ### 门槛只升不降
 
-门槛的数字只在 `scripts/quality-gate.conf` 一处：覆盖率下限（`_MIN`），和前端 lint 存量告警按规则的上限（`_MAX`）。`scripts/quality_gate.py` 拿实测值和它比，CI 另外拿这个文件和 main 上的版本比——下限调低、上限放宽、删掉某一项，PR 都合并不进去。
+门槛的数字只在 `scripts/quality-gate.conf` 一处：覆盖率下限（`_MIN`），以及前端 lint 存量告警、网关非测试代码里 `unwrap()` / `expect()` 数量的上限（`_MAX`）。`scripts/quality_gate.py` 拿实测值和它比，CI 另外拿这个文件和 main 上的版本比——下限调低、上限放宽、删掉某一项，PR 都合并不进去。main 上取不到这个文件时 CI 直接失败，不会当成「没有旧门槛」放行。
 
 修掉几条存量告警后，CI 会要求把对应的数字一起改小。这是有意的：不收紧，下次又可以加回来。想提门槛，直接改这个文件提 PR。
+
+网关里 `unsafe` 由 `gateway/Cargo.toml` 的 `[lints.rust] unsafe_code = "forbid"` 一律禁止，源码、测试、构建脚本都算。
 
 `main` 的保护规则（必须走 PR、两项 CI 都过、只许压缩合并）在 GitHub 仓库设置里生效，`.github/rulesets/main.json` 是它的留档；在网页上改了规则，要同步这份文件。

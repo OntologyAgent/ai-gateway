@@ -46,3 +46,9 @@ chacha20poly1305 = "=0.10.1"
 [dev-dependencies]
 wiremock = "=0.6.5"
 reqwest = { version = "=0.13.5", default-features = false, features = ["json"] }
+
+# unsafe 一律禁止，源码、测试、构建脚本都算。forbid 级别不能在代码里用 allow 局部放开，要放开只能改这里、走 PR。
+# unwrap() / expect() 不在这里设级别：测试代码里用它们是正常的，设了会把 cargo clippy --all-targets -D warnings 淹没。
+# 非测试代码里的数量由 scripts/gateway-clippy.sh 统计，记在 scripts/quality-gate.conf 里只减不增。
+[lints.rust]
+unsafe_code = "forbid"

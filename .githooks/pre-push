@@ -8,17 +8,26 @@ cd "$REPO" || exit 1
 remote="${1:-origin}"
 ZERO="0000000000000000000000000000000000000000"
 changed=()
+got_refs=0
 while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
   [ -n "${local_sha:-}" ] || continue
+  got_refs=1
   [ "$local_sha" = "$ZERO" ] && continue
   if [ "$remote_sha" = "$ZERO" ]; then
-    while IFS= read -r f; do [ -n "$f" ] && changed+=("$f"); done < <(git ls-tree -r --name-only "$local_sha")
+    # 新分支：和它从 main 分出来的那一点比。按整个仓库算的话，每道门都会白跑一遍，一等十来分钟。
+    base="$(git merge-base "$remote/main" "$local_sha" 2>/dev/null || true)"
+    if [ -n "$base" ]; then
+      while IFS= read -r f; do [ -n "$f" ] && changed+=("$f"); done < <(git diff --name-only "$base" "$local_sha")
+    else
+      echo "[pre-push] 本机找不到 $remote/main，新分支的改动只能按整个仓库算"
+      while IFS= read -r f; do [ -n "$f" ] && changed+=("$f"); done < <(git ls-tree -r --name-only "$local_sha")
+    fi
   else
     while IFS= read -r f; do [ -n "$f" ] && changed+=("$f"); done < <(git diff --name-only "$remote_sha" "$local_sha")
   fi
 done
-if [ "${#changed[@]}" -eq 0 ]; then
-  # 手工执行且没喂 ref 行时，退回比较上游
+# 只有手工执行、没喂 ref 行时才退回比较上游。真推送没有改动文件，就是没有
+if [ "$got_refs" -eq 0 ]; then
   if git rev-parse --abbrev-ref '@{upstream}' >/dev/null 2>&1; then
     while IFS= read -r f; do [ -n "$f" ] && changed+=("$f"); done < <(git diff --name-only '@{upstream}..HEAD')
   else
@@ -28,6 +37,8 @@ fi
 
 has_change() {
   local prefix="$1"
+  # macOS 自带的 bash 3.2 开着 set -u 时，展开空数组会报「未定义变量」。删除远端分支的推送就是空数组。
+  [ "${#changed[@]}" -eq 0 ] && return 1
   for f in "${changed[@]}"; do
     case "$f" in "$prefix"*) return 0 ;; esac
   done

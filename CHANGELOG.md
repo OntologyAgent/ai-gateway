@@ -7,6 +7,7 @@
 - 网关 Rust 加两道保险：`unsafe` 由 `gateway/Cargo.toml` 一律禁止（源码、测试、构建脚本都算）；非测试代码里 `unwrap()` / `expect()` 的数量进门槛（`scripts/gateway-clippy.sh`），`unwrap()` 现在是 0、新写一个就不过，`expect()` 存量 30 个只许减少。同时补上基线比对的一个口子：main 上取不到 `scripts/quality-gate.conf` 时 CI 直接失败，不再放行。
 - 依赖漏洞扫描：CI 新增 OSV-Scanner（每个 PR 和每月 1 号扫三份锁文件），有已知漏洞的 PR 合并不进去，这一项是 `main` 的第三项必需检查；暂时忽略的写在 `osv-scanner.toml`。首次扫描发现网关的 `serde_json` 1.0.154 有三个安全公告（RUSTSEC-2026-0649 / 0650 / 0659，其中 0650 是解析不受信任的输入可致栈溢出），升到 1.0.157；`libsqlite3-sys` 的 RUSTSEC-2026-0459 暂时忽略，等 sqlx 升到 0.9 时一并解决。依赖版本更新改为每月一次（`.github/dependabot.yml`），只提次要和补丁版本。
 - 修掉 Dependabot 更新 Python 依赖时报的 `tool_version_not_supported`：`aigateway-admin/pyproject.toml` 里 uv 的 `required-version` 从精确的 `0.14.0` 改成区间 `>=0.13.7, <0.15`。Dependabot 自带的 uv 是 0.13.7，读到精确版本要求会拒绝运行，每月的 Python 依赖更新因此一直是断的。已实测 0.13.7 和 0.14.0 写出的 `uv.lock` 互相认；本机和镜像仍固定用 0.14.0，CI 取区间里最高的版本。Dependabot 只在 main 上运行，合进后要到它的页面确认一次。
+- 推送前的本地检查修了两处：新分支第一次推送只检查和 `main` 不同的文件（之前把整个仓库都算成改动，每道门都白跑一遍，一等十来分钟）；删除远端分支的推送不再让检查自己崩溃（macOS 自带的 bash 3.2 遇到空数组会误报未定义变量）。检查哪些、留哪些，没有变。
 
 ## [1.6.7] - 2026-12-24
 

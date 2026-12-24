@@ -8,6 +8,12 @@ from datetime import datetime, timezone
 from typing import Any
 
 _WHITESPACE_RE = re.compile(r"\s+")
+_EMAIL_TEXT_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_SENSITIVE_TEXT_RE = re.compile(
+    r"(?i)((?:[A-Za-z0-9]+[_-])*(?:password|passwd|pwd|token|secret|api[_-]?key|apikey|authorization|cookie|session|credential)"
+    r"[\"\'\s:=-]+)([A-Za-z0-9._~+/=-]{2,})"
+)
+_BEARER_TEXT_RE = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{2,}")
 
 
 def utc_now_iso(now: float | None = None) -> str:
@@ -61,3 +67,15 @@ def bounded_json_bytes(value: Any, limit: int) -> tuple[bool, str | None]:
     if len(text.encode("utf-8")) > limit:
         return False, f"超过 {limit} 字节上限"
     return True, None
+
+
+def redact_text(raw: Any, limit: int = 240) -> str:
+    """脱敏文本：遮蔽邮箱、令牌与口令等敏感值，并按字符上限截断。"""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    text = _EMAIL_TEXT_RE.sub("[已脱敏邮箱]", text)
+    text = _BEARER_TEXT_RE.sub(lambda m: m.group(1) + "[已脱敏]", text)
+    text = _SENSITIVE_TEXT_RE.sub(lambda m: m.group(1) + "[已脱敏]", text)
+    result, _ = truncate_text(text, max(1, int(limit)))
+    return result

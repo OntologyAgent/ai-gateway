@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { fetchQuotas, type QuotaPolicyRow } from "@/lib/v12";
 import { quotasForScopes, quotaLimitText, type QuotaScopeRef } from "@/lib/identity";
+import { quotaExhaustText } from "@/lib/quotaDisplay";
 import { formatMicrosAmount } from "@/lib/money";
 import { QuotaFormSheet } from "@/components/app/QuotaFormSheet";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
@@ -114,6 +115,9 @@ export function EntityQuotaCard({
                   花费 {formatMicrosAmount(policy.usage.spent_micros, "USD")} /{" "}
                   {policy.max_amount_micros === null ? "继承" : quotaLimitText(policy.max_amount_micros)}
                 </span>
+              </div>
+              <div className="mt-1 text-[length:var(--text-caption)] text-faint" data-testid="entity-quota-expected-exhaust">
+                预计耗尽 {quotaExhaustText(policy.expected_exhaust_at, policy.expected_exhaust_dimension)}
               </div>
               {policy.reason ? <div className="mt-1 text-[length:var(--text-caption)] text-faint">理由：{policy.reason}</div> : null}
               {policy.used_percent !== null ? (

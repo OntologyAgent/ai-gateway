@@ -5,6 +5,7 @@ import {
   consumeSsoCallbackNotice,
   identityLastLoginText,
   identityProviderLabel,
+  parseSsoEmailInfo,
   parseSsoIdentities,
   parseSsoProviders,
   safeAuthorizationUrl,
@@ -66,6 +67,14 @@ test("sso：登录错误码文案覆盖关键稳定码", () => {
   assert.match(ssoErrorMessage("sso_login_denied"), /不满足登录条件/);
   assert.match(ssoErrorMessage("sso_account_disabled"), /停用/);
   assert.match(ssoErrorMessage("sso_account_exists_bind_required"), /绑定/);
+  assert.match(ssoErrorMessage("sso_account_link_conflict"), /自动合并/);
+  assert.match(ssoErrorMessage("sso_email_ticket_invalid"), /验证请求无效/);
+  assert.match(ssoErrorMessage("sso_email_ticket_expired"), /过期/);
+  assert.match(ssoErrorMessage("sso_email_ticket_used"), /已使用/);
+  assert.match(ssoErrorMessage("sso_email_invalid"), /链接无效/);
+  assert.match(ssoErrorMessage("sso_email_expired"), /链接已过期/);
+  assert.match(ssoErrorMessage("sso_email_used"), /已使用/);
+  assert.match(ssoErrorMessage("sso_email_delivery_unavailable"), /暂时无法发送/);
   assert.match(ssoErrorMessage("sso_bind_session_mismatch"), /会话/);
   assert.match(ssoErrorMessage("sso_provider_error"), /提供商/);
   assert.match(ssoErrorMessage("sso_provider_unavailable"), /暂时不可用/);
@@ -128,4 +137,37 @@ test("sso：回调查询参数提示一次性消费并清理", () => {
   assert.equal(none.message, null);
   assert.equal(none.tone, null);
   assert.equal(none.cleanSearch, "?foo=bar");
+});
+
+test("sso：邮箱补录状态解析只保留白名单字段", () => {
+  assert.deepEqual(
+    parseSsoEmailInfo({
+      valid: true,
+      provider: "dingtalk",
+      expires_at: 1800000600,
+      site_name: "AI Gateway",
+      subject: "sub-secret",
+      ticket: "ticket-secret",
+      token: "token-secret",
+    }),
+    {
+      valid: true,
+      provider: "dingtalk",
+      expires_at: 1800000600,
+      site_name: "AI Gateway",
+      reason: undefined,
+    },
+  );
+  assert.deepEqual(
+    parseSsoEmailInfo({ valid: false, reason: "expired", provider: "dingtalk", expires_at: 1 }),
+    { valid: false, provider: undefined, expires_at: undefined, site_name: undefined, reason: "expired" },
+  );
+  assert.deepEqual(parseSsoEmailInfo(null), {
+    valid: false, provider: undefined, expires_at: undefined, site_name: undefined, reason: undefined,
+  });
+  assert.deepEqual(parseSsoEmailInfo({ valid: true, provider: "", expires_at: "soon", site_name: "  " }), {
+    valid: true, provider: undefined, expires_at: undefined, site_name: undefined, reason: undefined,
+  });
+  const rendered = JSON.stringify(parseSsoEmailInfo({ valid: true, subject: "s", ticket: "t", token: "x" }));
+  assert.equal(rendered.includes("secret"), false);
 });

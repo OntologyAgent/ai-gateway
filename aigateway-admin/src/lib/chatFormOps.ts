@@ -6,6 +6,7 @@
  */
 import { fetchBillingPlans } from "@/lib/billingPlans";
 import { parseJsonObjectField, RFC3339_SECONDS_RE } from "@/lib/formValidation";
+import { buildTrackingRunOutcome, type TrackingRunOutcome } from "@/lib/trackingChat";
 import { deriveCredentialRef } from "@/lib/providers";
 import {
   buildBillOp,
@@ -28,13 +29,26 @@ export type TrackingDecisionDraft = {
   reason: string;
 };
 
+export type ChatApiAction =
+  | { kind: "alert_channel_upsert"; id: string; body: Record<string, unknown> }
+  | { kind: "alert_rule_upsert"; id: string; body: Record<string, unknown> }
+  | { kind: "alert_silence_add"; reason: string; hours: number; kinds: string[] }
+  | { kind: "alert_silence_end"; id: string }
+  | { kind: "alert_event_ack"; id: number }
+  | { kind: "alert_evaluate" }
+  | { kind: "cost_allocation_run"; period: string }
+  | { kind: "subscription_lifecycle_run" };
+
 export type ChatFormOutcome =
   | { type: "notice"; text: string }
   | { type: "pending"; title: string; ops: Record<string, unknown>[]; proposalId?: string }
   | { type: "reload" }
   | { type: "backup" }
   | { type: "trackingDecision"; decision: TrackingDecisionDraft }
-  | { type: "accountAction"; action: AccountAction };
+  | { type: "accountAction"; action: AccountAction }
+  | { type: "apiAction"; action: ChatApiAction }
+  | { type: "modelSync"; providerId: string; providerName: string }
+  | TrackingRunOutcome;
 
 export type ChatFormValues = Record<string, string>;
 
@@ -99,6 +113,15 @@ const trackDecision: OutcomeHandler = (ctx) => {
       reason,
     },
   };
+};
+
+const trackingRun: OutcomeHandler = (ctx) => {
+  const checked = buildTrackingRunOutcome({
+    provider_id: ctx.pick("provider_id"),
+    source_id: ctx.pick("source_id"),
+  });
+  if (!checked.ok) return { type: "notice", text: checked.notice };
+  return checked.outcome;
 };
 
 const accountCreate: OutcomeHandler = (ctx) => {
@@ -198,11 +221,148 @@ const subscriptionCostRecord: OutcomeHandler = (ctx) => {
   };
 };
 
+const splitCsv = (text: string): string[] =>
+  text.split(/[,，]/).map((item) => item.trim()).filter(Boolean);
+
+const alertChannelUpsert: OutcomeHandler = (ctx) => {
+  const id = ctx.pick("id");
+  const name = ctx.pick("name");
+  const kind = ctx.pick("kind") || "webhook";
+  if (!id) return { type: "notice", text: "要给渠道编号" };
+  if (!/^[a-z0-9_-]{1,64}$/.test(id)) return { type: "notice", text: "渠道编号只能用小写字母、数字、- 与 _（1–64 位）" };
+  if (!name) return { type: "notice", text: "要给渠道名称" };
+  let config: Record<string, unknown>;
+  if (kind === "email") {
+    const portText = ctx.pick("port") || "465";
+    const port = Number(portText);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return { type: "notice", text: "SMTP 端口要是 1–65535 的整数" };
+    }
+    const host = ctx.pick("host");
+    const passwordRef = ctx.pick("password_ref");
+    const from = ctx.pick("from");
+    if (!host || /\s/.test(host)) return { type: "notice", text: "SMTP 主机必填且不能含空白" };
+    if (!/^[A-Z][A-Z0-9_]{0,63}$/.test(passwordRef)) return { type: "notice", text: "SMTP 口令环境变量名要填环境变量名（大写字母开头）" };
+    const to = splitCsv(ctx.pick("to"));
+    if (to.some((item) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item))) {
+      return { type: "notice", text: "收件人邮箱格式不正确" };
+    }
+    const username = ctx.pick("username");
+    config = {
+      host,
+      port,
+      password_ref: passwordRef,
+      from,
+      to,
+      tls: ctx.pick("tls") || "ssl",
+    };
+    if (username) config.username = username;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(from)) return { type: "notice", text: "发件人邮箱格式不正确" };
+    if (!["ssl", "starttls", "none"].includes(String(config.tls))) return { type: "notice", text: "传输加密只能是 ssl / starttls / none" };
+  } else if (["webhook", "feishu", "wecom"].includes(kind)) {
+    const urlRef = ctx.pick("url_ref");
+    if (!/^[A-Z][A-Z0-9_]{0,63}$/.test(urlRef)) return { type: "notice", text: "回调地址环境变量名要填环境变量名（大写字母开头）" };
+    config = { url_ref: urlRef };
+  } else {
+    return { type: "notice", text: "渠道类型只能是 webhook / feishu / wecom / email" };
+  }
+  return {
+    type: "apiAction",
+    action: {
+      kind: "alert_channel_upsert",
+      id,
+      body: { id, kind, name, enabled: ctx.flag("enabled"), config },
+    },
+  };
+};
+
+const alertRuleUpsert: OutcomeHandler = (ctx) => {
+  const id = ctx.pick("id");
+  const name = ctx.pick("name");
+  const kind = ctx.pick("kind") || "quota_threshold";
+  if (!id) return { type: "notice", text: "要给规则编号" };
+  if (!/^[a-z0-9_-]{1,64}$/.test(id)) return { type: "notice", text: "规则编号只能用小写字母、数字、- 与 _（1–64 位）" };
+  if (!name) return { type: "notice", text: "要给规则名称" };
+  const parsed = parseJsonObjectField(ctx.pick("config_json") || "{}", "规则配置 JSON");
+  if (!parsed.ok) return { type: "notice", text: parsed.error };
+  const recipients = splitCsv(ctx.pick("recipients"));
+  if (recipients.some((item) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item))) {
+    return { type: "notice", text: "收件人邮箱格式不正确" };
+  }
+  const roles = splitCsv(ctx.pick("subscriber_roles"));
+  if (roles.some((role) => !["platform_admin", "ops", "cost_admin", "internal_readonly"].includes(role))) {
+    return { type: "notice", text: "订阅角色只能是 platform_admin / ops / cost_admin / internal_readonly" };
+  }
+  return {
+    type: "apiAction",
+    action: {
+      kind: "alert_rule_upsert",
+      id,
+      body: {
+        id,
+        kind,
+        name,
+        enabled: ctx.flag("enabled"),
+        config: parsed.value,
+        channel_ids: splitCsv(ctx.pick("channel_ids")),
+        recipients,
+        subscriber_roles: roles,
+      },
+    },
+  };
+};
+
+const alertSilenceAdd: OutcomeHandler = (ctx) => {
+  const reason = ctx.pick("reason");
+  if (!reason) return { type: "notice", text: "要填静默理由" };
+  const hours = Number(ctx.pick("hours") || "1");
+  if (!Number.isFinite(hours) || hours <= 0 || hours > 8760) {
+    return { type: "notice", text: "持续小时数要在 0 到 8760 之间" };
+  }
+  return {
+    type: "apiAction",
+    action: { kind: "alert_silence_add", reason, hours, kinds: splitCsv(ctx.pick("kinds")) },
+  };
+};
+
+const alertSilenceEnd: OutcomeHandler = (ctx) => {
+  const id = ctx.pick("silence_id");
+  if (!id) return { type: "notice", text: "要给静默窗口编号" };
+  return { type: "apiAction", action: { kind: "alert_silence_end", id } };
+};
+
+const alertEventAck: OutcomeHandler = (ctx) => {
+  const raw = ctx.pick("event_id");
+  if (!/^[1-9][0-9]{0,11}$/.test(raw)) return { type: "notice", text: "告警事件编号必须是正整数" };
+  return { type: "apiAction", action: { kind: "alert_event_ack", id: Number(raw) } };
+};
+
+const alertEvaluate: OutcomeHandler = () => ({ type: "apiAction", action: { kind: "alert_evaluate" } });
+
+const costAllocationRun: OutcomeHandler = (ctx) => {
+  const period = ctx.pick("period");
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) return { type: "notice", text: "账期格式应为 YYYY-MM" };
+  return { type: "apiAction", action: { kind: "cost_allocation_run", period } };
+};
+
+const lifecycleRun: OutcomeHandler = () => ({
+  type: "apiAction",
+  action: { kind: "subscription_lifecycle_run" },
+});
+
+const modelSync: OutcomeHandler = (ctx) => {
+  const providerId = ctx.pick("provider_id");
+  if (!providerId) return { type: "notice", text: "要给接入方编号" };
+  if (!/^[a-z0-9_-]{1,64}$/.test(providerId)) return { type: "notice", text: "接入方编号只能用小写字母、数字、- 与 _" };
+  return { type: "modelSync", providerId, providerName: ctx.pick("provider_name") || providerId };
+};
+
 const DIRECT_HANDLERS: Record<string, OutcomeHandler> = {
   reload: () => ({ type: "reload" }),
   backup: () => ({ type: "backup" }),
   tracking_proposal_ignore: trackDecision,
   tracking_proposal_reject: trackDecision,
+  tracking_run: trackingRun,
   account_create: accountCreate,
   account_disable: accountToggle,
   account_enable: accountToggle,
@@ -213,6 +373,15 @@ const DIRECT_HANDLERS: Record<string, OutcomeHandler> = {
   subscription_binding_upsert: subscriptionBinding,
   subscription_binding_remove: subscriptionBinding,
   subscription_cost_record: subscriptionCostRecord,
+  alert_channel_upsert: alertChannelUpsert,
+  alert_rule_upsert: alertRuleUpsert,
+  alert_silence_add: alertSilenceAdd,
+  alert_silence_end: alertSilenceEnd,
+  alert_event_ack: alertEventAck,
+  alert_evaluate: alertEvaluate,
+  cost_allocation_run: costAllocationRun,
+  subscription_lifecycle_run: lifecycleRun,
+  model_sync: modelSync,
 };
 
 /* ── ops 类表单分派（产出变更文档，标题由 TITLE_BUILDERS 拼接） ────────────── */
@@ -267,6 +436,7 @@ const TITLE_BUILDERS: Record<string, (ctx: FormContext) => string> = {
   key_block: (ctx) => "对话表单：封禁密钥 " + ctx.pick("id"),
   key_unblock: (ctx) => "对话表单：解封密钥 " + ctx.pick("id"),
   key_delete: (ctx) => "对话表单：删除密钥 " + ctx.pick("id"),
+  key_set_expiry: (ctx) => "对话表单：修改密钥到期时间 " + ctx.pick("id"),
 };
 
 const orgUpsert: OpsHandler = (ctx) => {
@@ -727,6 +897,16 @@ const modelGroupUpsert: OpsHandler = (ctx) => {
   };
   if (ctx.pick("display_name")) op.display_name = ctx.pick("display_name");
   if (ctx.pick("description")) op.description = ctx.pick("description");
+  for (const [field, label] of [
+    ["sort_order", "排序值"],
+    ["default_context_window", "默认上下文窗口"],
+    ["default_max_output_tokens", "默认输出上限"],
+  ] as [string, string][]) {
+    const raw = ctx.pick(field);
+    if (!raw) continue;
+    if (!/^\d+$/.test(raw)) return { notice: label + "要填非负整数" };
+    op[field] = Number(raw);
+  }
   return { ops: [op] };
 };
 
@@ -864,6 +1044,22 @@ const agentUpsert: OpsHandler = (ctx) => {
   };
 };
 
+const keySetExpiry: OpsHandler = (ctx) => {
+  const id = ctx.pick("id");
+  if (!id) return { notice: "要给密钥编号" };
+  const expiresAt = ctx.pick("expires_at");
+  if (expiresAt) {
+    if (!RFC3339_SECONDS_RE.test(expiresAt)) {
+      return { notice: "到期时间要填带时区的秒级 RFC 3339，例如 2030-01-01T00:00:00Z；留空表示永不过期" };
+    }
+    const parsed = Date.parse(expiresAt);
+    if (!Number.isFinite(parsed) || parsed <= Date.now()) {
+      return { notice: "到期时间必须晚于当前时刻；留空表示永不过期" };
+    }
+  }
+  return { ops: [{ op: "key.set_expiry", id, expires_at: expiresAt || null }] };
+};
+
 const keySetNote: OpsHandler = (ctx) => {
   const id = ctx.pick("id");
   if (!id) return { notice: "要给密钥编号" };
@@ -942,6 +1138,7 @@ const OPS_HANDLERS: Record<string, OpsHandler> = {
   agent_enable: identityIdOnly("agent.enable"),
   key_set_note: keySetNote,
   key_set_alias: keySetAlias,
+  key_set_expiry: keySetExpiry,
   key_block: identityIdOnly("key.block"),
   key_unblock: identityIdOnly("key.unblock"),
   key_delete: identityIdOnly("key.delete"),

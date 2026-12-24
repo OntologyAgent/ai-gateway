@@ -970,19 +970,20 @@ class UnifiedInviteApiTests(OnboardingApiTestBase):
             self.assertEqual(missing_password.status_code, 400)
             self.assertEqual(missing_password.json()["error"], "password_policy")
 
-            results = await asyncio.gather(
-                client.post(
+            results = [
+                await client.post(
                     "/api/auth/invite/accept",
                     json={"token": token, "password": TEST_PASSWORD, "display_name": "New Join"},
                 ),
-                client.post(
+                await client.post(
                     "/api/auth/invite/accept",
                     json={"token": token, "password": TEST_PASSWORD, "display_name": "New Join"},
                 ),
-            )
-            codes = sorted(response.status_code for response in results)
-            self.assertEqual(codes, [200, 400], [r.text for r in results])
-            ok = next(r for r in results if r.status_code == 200).json()
+            ]
+            # 首接受已完成后重开同一链接：applied 幂等返回同一成功结果
+            self.assertEqual([r.status_code for r in results], [200, 200], [r.text for r in results])
+            ok = results[0].json()
+            self.assertEqual(results[1].json(), ok)
             self.assertEqual(
                 ok,
                 {
@@ -992,6 +993,7 @@ class UnifiedInviteApiTests(OnboardingApiTestBase):
                     "provisioning": "applied",
                 },
             )
+            self.assertIn("agw_session=", results[0].headers.get("set-cookie", ""))
             used = await client.post("/api/auth/invite/info", json={"token": token})
             self.assertEqual(used.json(), {"valid": False, "reason": "used"})
         finally:
@@ -1068,9 +1070,20 @@ class UnifiedInviteApiTests(OnboardingApiTestBase):
             self.assertEqual(body["error"], "provisioning_failed")
             self.assertTrue(body["accepted"])
             self.assertNotIn(token, failed.text)
-            consumed = await client.post("/api/auth/invite/accept", json={"token": token})
-            self.assertEqual(consumed.status_code, 400)
-            self.assertEqual(consumed.json()["error"], "invite_used")
+            still_failed = await client.post(
+                "/api/auth/invite/accept",
+                json={"token": token, "password": TEST_PASSWORD, "display_name": "Fail"},
+            )
+            self.assertEqual(still_failed.status_code, 503, still_failed.text)
+            self.assertEqual(still_failed.json()["error"], "provisioning_failed")
+            self.runner.fail = False
+            recovered = await client.post(
+                "/api/auth/invite/accept",
+                json={"token": token, "password": TEST_PASSWORD, "display_name": "Fail"},
+            )
+            self.assertEqual(recovered.status_code, 200, recovered.text)
+            self.assertEqual(recovered.json()["provisioning"], "applied")
+            self.assertTrue(recovered.json()["created_account"])
         finally:
             await client.aclose()
         self.assertIsNotNone(self.store.find_account_by_email("fail@example.com"))
@@ -1219,7 +1232,11 @@ class MailWorkerLifecycleTests(unittest.TestCase):
             async with main.app.router.lifespan_context(main.app):
                 pass
 
-        with mock.patch.dict(os.environ, {"ADMIN_MAIL_WORKER_DISABLED": "1"}, clear=False):
+        with mock.patch.dict(
+            os.environ,
+            {"ADMIN_MAIL_WORKER_DISABLED": "1", "ONBOARDING_RETRY_WORKER_DISABLED": "1"},
+            clear=False,
+        ):
             with mock.patch.object(main.onboarding_mail, "start_worker") as start, \
                     mock.patch.object(main.onboarding_mail, "stop_worker") as stop:
                 asyncio.run(run())
@@ -1231,7 +1248,7 @@ class MailWorkerLifecycleTests(unittest.TestCase):
             async with main.app.router.lifespan_context(main.app):
                 pass
 
-        env = {"ADMIN_MAIL_WORKER_DISABLED": "0"}
+        env = {"ADMIN_MAIL_WORKER_DISABLED": "0", "ONBOARDING_RETRY_WORKER_DISABLED": "1"}
         with mock.patch.dict(os.environ, env, clear=False):
             with mock.patch.object(main.onboarding_mail, "start_worker", return_value=True) as start, \
                     mock.patch.object(main.onboarding_mail, "stop_worker") as stop:

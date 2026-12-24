@@ -604,6 +604,21 @@ def _issue_invitation(
     user_agent: Any = None,
 ) -> dict[str, Any]:
     token = secrets.token_urlsafe(32)
+    audit_detail: dict[str, Any] = {
+        "role": role,
+        "delivery_status": None,
+    }
+    if previous_invitation_id:
+        audit_detail["previous_invitation_id"] = previous_invitation_id
+    audit = {
+        "event": event,
+        "actor_id": _ctx_account_id(ctx),
+        "source_ip": source_ip,
+        "user_agent": user_agent,
+        "method": "invitation",
+        "result": "success",
+        "detail": audit_detail,
+    }
     try:
         record = store.create_invitation(
             target_type,
@@ -614,6 +629,7 @@ def _issue_invitation(
             role=role,
             initial_team_ids=initial_team_ids,
             created_by=created_by,
+            audit=audit,
         )
     except AuthError as exc:
         status = exc.status if 400 <= exc.status < 500 else 503
@@ -634,19 +650,6 @@ def _issue_invitation(
         related_id=record["id"],
     )
     link = INVITE_LINK_PREFIX + quote(token, safe="")
-    detail: dict[str, Any] = {
-        "invitation_id": record["id"],
-        "target_type": target_type,
-        "organization_id": organization_id,
-        "team_id": team_id,
-        "role": role,
-        "delivery_status": delivery.get("status") if delivery else None,
-    }
-    if previous_invitation_id:
-        detail["previous_invitation_id"] = previous_invitation_id
-    _audit(
-        store, ctx, event, detail=detail, source_ip=source_ip, user_agent=user_agent,
-    )
     return {
         "invitation": _public_invitation(record, delivery),
         "invite": {
@@ -861,28 +864,36 @@ def revoke_invitation(
         raise InvitationError("invalid_invitation_target", 400, "邀请目标类型无效。")
     if record.get("consumed_at") is not None:
         raise InvitationError("invite_state_conflict", 409, "邀请已使用，无法撤销。")
+    detail = {
+        "invitation_id": record["id"],
+        "target_type": record["target_type"],
+        "organization_id": record.get("organization_id"),
+        "team_id": record.get("team_id"),
+    }
     if record.get("revoked_at") is None:
+        audit = {
+            "event": "invitation_revoked",
+            "actor_id": _ctx_account_id(ctx),
+            "source_ip": source_ip,
+            "user_agent": user_agent,
+            "method": "invitation",
+            "result": "success",
+            "detail": detail,
+        }
         try:
-            store.revoke_invitation(record["id"])
+            store.revoke_invitation(record["id"], audit=audit)
             updated = store.get_invitation(record["id"])
         except Exception as exc:  # noqa: BLE001
             raise _unavailable() from exc
         if updated is not None:
             record = updated
+    else:
+        # 重复撤销无数据变更，保持幂等并尽力记一条审计。
+        _audit(
+            store, ctx, "invitation_revoked", detail=detail,
+            source_ip=source_ip, user_agent=user_agent,
+        )
     delivery = _latest_delivery(store, record["id"])
-    _audit(
-        store,
-        ctx,
-        "invitation_revoked",
-        detail={
-            "invitation_id": record["id"],
-            "target_type": record["target_type"],
-            "organization_id": record.get("organization_id"),
-            "team_id": record.get("team_id"),
-        },
-        source_ip=source_ip,
-        user_agent=user_agent,
-    )
     return {"invitation": _public_invitation(record, delivery, detailed_delivery=True)}
 
 
@@ -1134,6 +1145,87 @@ def _provisioning_state(result: Any) -> str:
     return "pending"
 
 
+async def _recover_consumed_invitation(
+    store: Any,
+    main: Any,
+    record: Mapping[str, Any],
+    *,
+    change_flow_module: Any = None,
+    runner: Any = None,
+    source_ip: Any = None,
+    user_agent: Any = None,
+) -> dict[str, Any] | None:
+    """已消费邀请重开：仅 failed 任务重跑、applied 幂等返回；其他状态仍视为已使用。"""
+    invite_id = record.get("id")
+    if not isinstance(invite_id, str) or not invite_id:
+        return None
+    idempotency_key = f"invitation:{invite_id}"
+    try:
+        job = store.get_onboarding_job_by_idempotency_key(idempotency_key)
+    except AuthError:
+        return None
+    except Exception as exc:  # noqa: BLE001
+        raise _unavailable() from exc
+    if not isinstance(job, Mapping):
+        return None
+    if job.get("source_kind") != "invitation" or str(job.get("source_id") or "") != invite_id:
+        return None
+    status = str(job.get("status") or "")
+    if status not in ("failed", "applied"):
+        return None
+    payload = job.get("payload") if isinstance(job.get("payload"), Mapping) else {}
+    account_id = payload.get("account_id") if isinstance(payload, Mapping) else None
+    account: Any = None
+    if isinstance(account_id, str) and account_id:
+        try:
+            account = store.get_account(account_id)
+        except Exception:  # noqa: BLE001
+            account = None
+    created_account = payload.get("created_account") if isinstance(payload, Mapping) else None
+    if not isinstance(created_account, bool):
+        created_account = account is not None
+    login_name = ""
+    if isinstance(account, Mapping):
+        login_name = str(account.get("login_name") or "")
+    if not login_name:
+        login_name = str(record.get("email") or "")
+    state = "applied"
+    if status == "failed":
+        try:
+            result = await provisioning.retry_job(
+                store, str(job.get("id") or ""), change_flow_module, runner=runner, main=main,
+            )
+            state = _provisioning_state(result)
+        except Exception:  # noqa: BLE001
+            state = "failed"
+    detail = {
+        "invitation_id": invite_id,
+        "target_type": record.get("target_type"),
+        "organization_id": record.get("organization_id"),
+        "team_id": record.get("team_id"),
+        "created_account": created_account,
+        "provisioning": state,
+        "job_id": job.get("id"),
+        "recovered": True,
+    }
+    _audit(
+        store,
+        {"account_id": account_id} if isinstance(account_id, str) else None,
+        "invitation_accepted",
+        target_account_id=account_id if isinstance(account_id, str) else None,
+        login_name=login_name or None,
+        detail=detail,
+        source_ip=source_ip,
+        user_agent=user_agent,
+    )
+    return {
+        "accepted": True,
+        "created_account": created_account,
+        "login_name": login_name,
+        "provisioning": state,
+    }
+
+
 async def accept_invitation(
     store: Any,
     main: Any,
@@ -1166,12 +1258,19 @@ async def accept_invitation(
             raise _unavailable() from exc
         return {"activated": True, "login_name": account["login_name"]}
 
+    if record.get("consumed_at") is not None:
+        recovered = await _recover_consumed_invitation(
+            store, main, record,
+            change_flow_module=change_flow_module, runner=runner,
+            source_ip=source_ip, user_agent=user_agent,
+        )
+        if recovered is not None:
+            return recovered
+        raise InvitationError("invite_used", 400, "邀请链接已使用。")
     try:
         now = store.now()
     except Exception as exc:  # noqa: BLE001
         raise _unavailable() from exc
-    if record.get("consumed_at") is not None:
-        raise InvitationError("invite_used", 400, "邀请链接已使用。")
     if record.get("revoked_at") is not None:
         raise InvitationError("invite_invalid", 400, "邀请链接无效。")
     if int(record["expires_at"]) <= int(now):
@@ -1225,6 +1324,7 @@ async def accept_invitation(
             if record["target_type"] == "organization"
             else []
         ),
+        "created_account": created_account,
         "ops": ops,
     }
     payload_text = json.dumps(payload, ensure_ascii=False, sort_keys=True)
@@ -1653,6 +1753,7 @@ async def accept_invitation_for_identity(
             if record["target_type"] == "organization"
             else []
         ),
+        "created_account": created_account,
         "ops": ops,
     }
     payload_text = json.dumps(payload, ensure_ascii=False, sort_keys=True)

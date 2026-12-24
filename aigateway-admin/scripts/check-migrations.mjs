@@ -213,7 +213,9 @@ try {
     out.schema = {
       status: resp.status,
       registryMigrationAt: body.registry?.last_migration_at ?? null,
+      registryMigrationVersion: body.registry?.migration_version ?? null,
       keysMigrationAt: body.keys?.last_migration_at ?? null,
+      keysMigrationVersion: body.keys?.migration_version ?? null,
       keysCompatible: body.keys?.compatible,
       keysSeesExpiry: body.keys?.gateway_sees?.expires_at ?? null,
       writeAllowed: body.write_allowed,
@@ -243,10 +245,10 @@ const checks = {
   threeStoresCompletedInOneRun:
     out.apply?.code === 0 &&
     out.apply?.ok === true &&
-    // 登记库 11 步，身份库 13 步（含组织模型上限与密钥别名），用量库 6 步
+    // 登记库 11 步，身份库 13 步（含组织模型上限与密钥别名），用量库 7 步（新增 rejected_requests.organization_id）
     out.apply?.registry?.before === 0 && out.apply?.registry?.after === 11 && out.apply?.registry?.applied === 11 &&
     out.apply?.keys?.before === 0 && out.apply?.keys?.after === 13 && out.apply?.keys?.applied === 13 &&
-    out.apply?.usage?.before === 0 && out.apply?.usage?.after === 6 && out.apply?.usage?.applied === 6 &&
+    out.apply?.usage?.before === 0 && out.apply?.usage?.after === 7 && out.apply?.usage?.applied === 7 &&
     out.apply?.backupsExist === true,
   bothPathsProduceTheSameShape: out.shapes?.keysEqual === true && out.shapes?.registryEqual === true && out.shapes?.usageHasEvents === true && out.shapes?.usageHasDaily === true && out.shapes?.usageHasMeta === true,
   rerunIsANoop: out.rerun?.code === 0 && out.rerun?.ok === true && out.rerun?.allNoop === true && out.rerun?.noNewBackups === true,
@@ -254,6 +256,8 @@ const checks = {
     out.gatewayUp === true &&
     out.schema?.status === 200 &&
     looksLikeTime(out.schema?.keysMigrationAt) &&
+    out.schema?.registryMigrationVersion === 11 &&
+    out.schema?.keysMigrationVersion === 13 &&
     out.schema?.keysCompatible === true &&
     out.schema?.writeAllowed === true,
 };

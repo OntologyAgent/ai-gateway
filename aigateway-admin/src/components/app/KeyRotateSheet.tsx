@@ -106,7 +106,7 @@ export function KeyRotateSheet({
         organization_id: keyRow.organization_id ?? undefined,
         agent_id: keyRow.agent_id ?? undefined,
         service_account: keyRow.is_service_account === true,
-        project_id: keyRow.project_id ?? undefined,
+        project_id: keyRow.project_id ?? keyRow.default_project_id ?? undefined,
         application_id: keyRow.default_application_id ?? undefined,
         tool_id: keyRow.default_tool_id ?? undefined,
         expires_at: newExpiresIso,

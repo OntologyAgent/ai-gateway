@@ -219,7 +219,7 @@ export function Health() {
           <span className="shrink-0 whitespace-nowrap text-[length:var(--text-section-title)] font-medium">近 24 小时失败请求（5xx）</span>
           <span className="min-w-0 pl-4 text-right text-[length:var(--text-table)] text-faint">
             {summary
-              ? "共 " + summary.total + " 次请求，失败 " + summary.failed + "，被拒 4xx " + summary.rejected
+              ? "共 " + summary.total + " 次请求，失败 " + summary.failed + "，被拒 401/429 " + summary.rejected
               : "用量读不了：走下面的原因"}
           </span>
         </div>

@@ -143,6 +143,8 @@ export type TrackingOverview = {
     title: string;
     target_op?: string | null;
     effective_from?: string | null;
+    source_id?: string | null;
+    source_url?: string | null;
     confidence?: number | null;
     merge_count: number;
     updated_at?: string;
@@ -305,8 +307,21 @@ export function fetchTrackingRuns(limit = 50): Promise<{ sampled_at: string; run
   return call<{ sampled_at: string; runs: TrackingRun[] }>(`/api/tracking/runs?limit=${limit}`);
 }
 
-export function triggerTrackingRun(): Promise<Record<string, unknown>> {
-  return call<Record<string, unknown>>("/api/tracking/run", "POST", {});
+export type TrackingRunFilter = { provider_id?: string; source_id?: string };
+
+export function triggerTrackingRun(filter?: TrackingRunFilter): Promise<Record<string, unknown>> {
+  const body: Record<string, string> = {};
+  if (filter?.provider_id) body.provider_id = filter.provider_id;
+  if (filter?.source_id) body.source_id = filter.source_id;
+  return call<Record<string, unknown>>("/api/tracking/run", "POST", body);
+}
+
+/** M15.10 手动重试单个数据源：只抓该来源。 */
+export function retryTrackingSource(providerId: string, sourceId: string): Promise<Record<string, unknown>> {
+  return call<Record<string, unknown>>(
+    `/api/tracking/providers/${encodeURIComponent(providerId)}/sources/${encodeURIComponent(sourceId)}/retry`,
+    "POST"
+  );
 }
 
 export function fetchTrackingProposals(params: {

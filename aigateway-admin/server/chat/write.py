@@ -1,6 +1,6 @@
 """写操作的表单规格、预填与校验（M12.2 WP02 / M12.12-A / M12.12-B）。
 
-三十六个写操作各一张表单：字段名与 gateway admin apply 的 op 字段同名，前端照着名字拼 ops。
+每类写操作各一张表单：字段名与 gateway admin apply 的 op 字段同名，前端照着名字拼 ops。
 这里只产出「表单规格 + 预填值」，不写库、不预览——落库仍由人点确认后交 Rust 执行。
 
 预填取库现状：upsert 是整行替换（不带 enabled 默认 true 会把停用的对象重新启用），
@@ -58,6 +58,7 @@ from server.chat.prefills.identity_prefills import (
     prefill_key_block,
     prefill_key_delete,
     prefill_key_set_alias,
+    prefill_key_set_expiry,
     prefill_key_set_note,
     prefill_key_unblock,
     prefill_org_delete,
@@ -108,6 +109,7 @@ from server.chat.prefills.config_prefills import (
     prefill_provider_upsert,
     prefill_reload,
     prefill_setting_upsert,
+    prefill_tracking_run,
 )
 from server.chat.prefills.account_prefills import (
     _account_display,
@@ -147,6 +149,17 @@ from server.chat.prefills.pricing_prefills import (
     prefill_price_publish,
     prefill_price_rule_publish,
     prefill_provider_fee_publish,
+)
+from server.chat.prefills.ops_prefills import (
+    prefill_alert_channel_upsert,
+    prefill_alert_evaluate,
+    prefill_alert_event_ack,
+    prefill_alert_rule_upsert,
+    prefill_alert_silence_add,
+    prefill_alert_silence_end,
+    prefill_cost_allocation_run,
+    prefill_model_sync,
+    prefill_subscription_lifecycle_run,
 )
 from server.chat.prefills.subscription_prefills import (
     _DECIMAL_RE,
@@ -218,6 +231,9 @@ def propose(kind: str, args: dict) -> dict:
     values, err = meta["prefill"](args or {})
     if err:
         return {"ok": False, "error": err}
+    errors = _validate_values(kind, values or {}, WRITE_KINDS, partial=True)
+    if errors:
+        return {"ok": False, "error": "；".join(errors), "errors": errors}
     form = form_spec(kind, values or {})
     # 不显示在表单里、但 ops 必须带上的字段（轮换还要带旧密钥编号 / 主体 / 原到期）
     shown = {field["name"] for field in form["fields"]}
@@ -280,7 +296,7 @@ def _selftest() -> int:
         if not condition:
             failures.append(label)
 
-    check("写操作六十七个", len(WRITE_KINDS) == 67)
+    check("写操作无重名", len(WRITE_KINDS) == len(set(WRITE_KINDS)) and len(WRITE_KINDS) > 0)
     check("价格表单字段", [f["name"] for f in form_spec("price_publish", {})["fields"]] == ["id", "provider_id", "model", "native_format", "currency", "input_price_micros", "output_price_micros", "cache_read_price_micros", "cache_write_price_micros", "effective_from", "effective_to", "note"])
     check("价格表单校验", validate_values("price_publish", {"id": "p1", "model": "m", "currency": "USD", "input_price_micros": "-1", "output_price_micros": "abc", "cache_read_price_micros": "1", "effective_from": "2026-01-01T00:00:00Z"}) != [] and validate_values("price_publish", {"id": "p1", "model": "m", "currency": "EUR", "input_price_micros": "1", "output_price_micros": "1", "cache_read_price_micros": "1", "effective_from": "2026-01-01T00:00:00Z"}) != [])
     check("规则表单字段", [f["name"] for f in form_spec("price_rule_publish", {})["fields"]] == ["id", "provider_id", "model", "native_format", "currency", "effective_from", "effective_to", "base_price_id", "pricing_model_type", "rule_json", "note"])
@@ -321,6 +337,11 @@ def _selftest() -> int:
     check("统计时区校验偏移", validate_values("setting_upsert", {"key": "usage.day_offset", "value": "+99:00"}) != [] and validate_values("setting_upsert", {"key": "usage.day_offset", "value": "+08:00"}) == [])
     check("轮换隐藏字段进 defaults", propose("key_rotate", {"id": "missing"}).get("ok") is False)
     check("表单动作带 kind", form_spec("org_upsert", {})["action"] == "plan_org_upsert")
+    check("跟踪运行表单字段", [f["name"] for f in form_spec("tracking_run", {})["fields"]] == ["provider_id", "source_id", "scope"])
+    check("跟踪运行表单允许留空全量", form_spec("tracking_run", prefill_tracking_run({})[0])["submitLabel"] == "下一步：确认运行")
+    check("跟踪运行校验编号", validate_values("tracking_run", {"provider_id": "deepseek", "source_id": "pricing"}) == [] and validate_values("tracking_run", {"provider_id": "Bad ID"}) != [] and validate_values("tracking_run", {"source_id": "pricing"}) != [])
+    check("跟踪运行 propose 返回运行表单", propose("tracking_run", {"provider_id": "deepseek", "source_id": "pricing"}).get("ok") is True)
+    check("表单校验拦截非法预填值", propose("tracking_run", {"provider_id": "Bad ID"}).get("ok") is False)
     check("必填校验", any("必填" in item for item in validate_values("org_upsert", {"id": "", "tenant_id": "", "kind": "internal"})))
     check("枚举校验", validate_values("org_upsert", {"id": "o", "tenant_id": "t", "kind": "banana"}) != [])
     check("数字校验", validate_values("endpoint_upsert", {

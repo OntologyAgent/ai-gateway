@@ -467,10 +467,12 @@ try {
   await page.getByText("我的定价源").first().waitFor({ timeout: 20000 });
   const providerTabText = await page.evaluate(() => document.body.innerText);
   assert(providerTabText.includes("接入方与数据源") && providerTabText.includes("我的定价源") && providerTabText.includes("自定义"), "页面展示接入方与数据源覆盖/自定义");
+  assert(providerTabText.includes("重试"), "启用来源提供单源重试按钮");
   await page.getByRole("tab", { name: /运行记录/ }).click();
   await page.getByText("失败原因 / 错误").first().waitFor({ timeout: 20000 });
   const runsTabText = await page.evaluate(() => document.body.innerText);
   assert(runsTabText.includes("http_error") && runsTabText.includes("unsupported_content") && runsTabText.includes("失败"), "页面展示运行记录、单源结果与失败原因");
+  assert(runsTabText.includes("重试"), "失败运行明细提供重试按钮");
   await page.getByRole("tab", { name: /待处理提案/ }).click();
   await page.getByText("DeepSeek 输入价格变化").first().waitFor({ timeout: 20000 });
   const proposalsTabText = await page.evaluate(() => document.body.innerText);

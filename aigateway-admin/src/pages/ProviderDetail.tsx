@@ -120,6 +120,8 @@ export function ProviderDetail() {
   const credential: CredentialState = provider ? credentialStateOf(provider, skipped, own, refConfigured) : "unknown";
   const modelNames = useMemo(() => [...new Set(own.map((endpoint) => endpoint.model_name))], [own]);
   const modelsKey = modelNames.join("|");
+  // 登记库有没有展示列：与 Upstreams 页同一口径（本页没有线路时先当它在，真不在由预览阶段指名缺列）。
+  const endpointDisplayColumns = own.length === 0 || own.some((row) => row.input_modalities !== undefined);
 
   // 接入方详情页入口（WP5D-1）：按名下线路的模型查询匹配到的官方计价草案；没有匹配时不显示入口
   useEffect(() => {
@@ -404,6 +406,7 @@ export function ProviderDetail() {
         onOpenChange={setLineOpen}
         endpoint={null}
         providers={providers}
+        displayColumns={endpointDisplayColumns}
         defaultProviderId={provider.id}
         onSubmit={(ops) => {
           setLineOpen(false);

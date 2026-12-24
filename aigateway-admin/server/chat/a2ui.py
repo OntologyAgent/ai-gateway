@@ -609,6 +609,76 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 rows,
             )
         ], []
+    if name == "tracking_status":
+        type_labels = {
+            "price": "价格", "rule": "规则", "billing_plan": "订阅套餐",
+            "credit_pack": "积分包", "provider_fee": "平台费", "model": "模型", "other": "其它",
+        }
+        run_status_labels = {"completed": "已完成", "failed": "失败", "running": "运行中"}
+        pending = result.get("pending") if isinstance(result.get("pending"), dict) else {}
+        last_run = result.get("last_run") if isinstance(result.get("last_run"), dict) else None
+        summary = "待处理提案 %s 条" % pending.get("total", 0)
+        if last_run:
+            summary += "；最近一次运行 %s（%s），变化 %s、失败 %s" % (
+                run_status_labels.get(str(last_run.get("status") or ""), str(last_run.get("status") or "—")),
+                last_run.get("run_id") or "—",
+                last_run.get("changed_count") or 0,
+                last_run.get("failed_count") or 0,
+            )
+        else:
+            summary += "；还没有运行记录"
+        proposal_rows = [
+            [
+                str(item.get("id") or "—"),
+                str(item.get("provider_id") or "—"),
+                type_labels.get(str(item.get("change_type") or ""), str(item.get("change_type") or "—")),
+                str(item.get("title") or "—"),
+                str(item.get("effective_from") or "未设定"),
+                str(item.get("source_url") or item.get("source_id") or "—"),
+            ]
+            for item in result.get("latest_proposals", [])
+            if isinstance(item, dict)
+        ]
+        blocks = [
+            text_block(prefix + "-tracking-summary", summary, "normal"),
+            table_block(
+                prefix + "-tracking-proposals",
+                "待处理跟踪提案",
+                ["编号", "接入方", "类型", "标题", "生效期", "来源"],
+                proposal_rows,
+            ),
+        ]
+        failed_rows = [
+            [
+                str(item.get("provider_id") or "—"),
+                str(item.get("source_id") or "—"),
+                str(item.get("last_error") or item.get("error") or "—"),
+                str(item.get("last_checked_at") or item.get("started_at") or "—"),
+            ]
+            for item in result.get("failed_sources", [])
+            if isinstance(item, dict)
+        ]
+        if not failed_rows:
+            failed_rows = [
+                [
+                    str(item.get("provider_id") or "—"),
+                    str(item.get("source_id") or "—"),
+                    str(item.get("error") or "—"),
+                    str(item.get("started_at") or "—"),
+                ]
+                for item in result.get("recent_failures", [])
+                if isinstance(item, dict)
+            ]
+        if failed_rows:
+            blocks.append(
+                table_block(
+                    prefix + "-tracking-failures",
+                    "最近失败来源",
+                    ["接入方", "数据源", "错误", "时间"],
+                    failed_rows,
+                )
+            )
+        return blocks, []
     if name == "list_billing_plans":
         state_labels = {"active": "生效中", "scheduled": "待生效", "expired": "已过期"}
         holding_state_labels = {"active": "生效中", "scheduled": "未开始", "expired": "已过期", "cancelled": "已取消", "invalid": "已失效"}
@@ -1175,6 +1245,230 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             if isinstance(item, dict)
         ]
         return [table_block(prefix + "-dictionary", "归属字典", ["类型", "编号", "名称", "状态", "默认密钥数"], rows)], []
+    if name == "list_quotas":
+        def _limit(value):
+            return "继承" if value is None else str(value)
+
+        rows = [
+            [
+                str(item.get("scope_kind") or "—"),
+                str(item.get("scope_id") or "—"),
+                str(item.get("period") or "month"),
+                _limit(item.get("max_requests")),
+                _limit(item.get("max_tokens")),
+                _limit(item.get("max_amount_micros")),
+                "—" if item.get("used_percent") is None else "%s%%" % item.get("used_percent"),
+                ("硬限" if item.get("limit_mode") == "hard" else "软限")
+                + " · "
+                + str(item.get("overage_action") or "—"),
+            ]
+            for item in result.get("policies", [])
+            if isinstance(item, dict)
+        ]
+        return [
+            table_block(
+                prefix + "-quotas",
+                "配额策略",
+                ["范围", "编号", "周期", "请求上限", "令牌上限", "金额上限", "已用", "模式"],
+                rows,
+            )
+        ], []
+    if name == "list_alerts":
+        kind_labels = {
+            "quota_threshold": "配额阈值", "cost_anomaly": "成本异常",
+            "upstream_failure": "上游故障", "credential_expiry": "凭证到期",
+            "security": "安全通知", "onboarding_failure": "入驻任务失败",
+            "tracking_failure": "上游跟踪失败",
+        }
+        rules = [
+            [
+                str(rule.get("id") or "—"),
+                kind_labels.get(str(rule.get("kind") or ""), str(rule.get("kind") or "—")),
+                str(rule.get("name") or "—"),
+                "启用" if rule.get("enabled") else "停用",
+                str(len(rule.get("channel_ids") or [])),
+            ]
+            for rule in result.get("rules", [])
+            if isinstance(rule, dict)
+        ]
+        events = [
+            [
+                str(event.get("ts") or "—"),
+                kind_labels.get(str(event.get("kind") or ""), str(event.get("kind") or "—")),
+                str(event.get("severity") or "—"),
+                str(event.get("title") or "—"),
+                str(event.get("status") or "—"),
+            ]
+            for event in result.get("events", [])
+            if isinstance(event, dict)
+        ]
+        blocks = [
+            table_block(prefix + "-alert-rules", "告警规则", ["规则", "类型", "名称", "状态", "渠道数"], rules),
+            table_block(prefix + "-alert-events", "最近告警事件", ["时间", "类型", "级别", "标题", "状态"], events),
+        ]
+        channels = [
+            [
+                str(channel.get("id") or "—"),
+                str(channel.get("kind") or "—"),
+                str(channel.get("name") or "—"),
+                "启用" if channel.get("enabled") else "停用",
+            ]
+            for channel in result.get("channels", [])
+            if isinstance(channel, dict)
+        ]
+        if channels:
+            blocks.append(
+                table_block(prefix + "-alert-channels", "通知渠道", ["渠道", "类型", "名称", "状态"], channels)
+            )
+        silences = [
+            [
+                str(silence.get("id") or "—"),
+                str(silence.get("reason") or "—"),
+                str(silence.get("starts_at") or "—"),
+                str(silence.get("ends_at") or "—"),
+                "、".join(
+                    kind_labels.get(str(kind), str(kind)) for kind in (silence.get("kinds") or [])
+                ) or "全部",
+            ]
+            for silence in result.get("silences", [])
+            if isinstance(silence, dict)
+        ]
+        if silences:
+            blocks.append(
+                table_block(
+                    prefix + "-alert-silences",
+                    "静默窗口",
+                    ["编号", "理由", "开始", "结束", "类型"],
+                    silences,
+                )
+            )
+        return blocks, []
+    if name == "list_tracking_sources":
+        rows = [
+            [
+                str(item.get("provider_id") or "—"),
+                str(item.get("source_id") or "—"),
+                str(item.get("kind") or "—"),
+                "启用" if item.get("enabled") else "停用",
+                str(item.get("last_checked_at") or "—"),
+                "—" if item.get("last_http_status") is None else str(item.get("last_http_status")),
+                str(item.get("last_error") or "—"),
+            ]
+            for item in result.get("sources", [])
+            if isinstance(item, dict)
+        ]
+        return [
+            table_block(
+                prefix + "-tracking-sources",
+                "跟踪来源",
+                ["接入方", "来源", "类型", "状态", "最近检查", "HTTP", "最近错误"],
+                rows,
+            )
+        ], []
+    if name == "list_tracking_runs":
+        rows = [
+            [
+                str(item.get("run_id") or "—"),
+                str(item.get("started_at") or "—"),
+                str(item.get("trigger") or "—"),
+                str(item.get("status") or "—"),
+                str(item.get("source_count") or 0),
+                str(item.get("failed_count") or 0),
+                str(item.get("error_summary") or "—"),
+            ]
+            for item in result.get("runs", [])
+            if isinstance(item, dict)
+        ]
+        return [
+            table_block(
+                prefix + "-tracking-runs",
+                "跟踪运行",
+                ["运行", "开始", "触发", "状态", "来源数", "失败", "错误摘要"],
+                rows,
+            )
+        ], []
+    if name == "list_provider_balances":
+        def balance_text(items):
+            parts = []
+            for item in items if isinstance(items, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                currency = str(item.get("currency") or "")
+                if item.get("unlimited"):
+                    parts.append("不限 " + currency)
+                    continue
+                remaining = item.get("remaining")
+                total = item.get("total")
+                if remaining is None and total is None:
+                    continue
+                if total is None:
+                    parts.append(str(remaining) + " " + currency)
+                else:
+                    parts.append(str(remaining if remaining is not None else "—") + "/" + str(total) + " " + currency)
+            return "；".join(parts) or "—"
+
+        def quota_text(pools):
+            parts = []
+            for pool in pools if isinstance(pools, list) else []:
+                if not isinstance(pool, dict):
+                    continue
+                label = str(pool.get("id") or pool.get("window") or "额度")
+                if pool.get("unlimited"):
+                    parts.append(label + " 不限")
+                    continue
+                remaining = pool.get("remaining")
+                limit = pool.get("limit")
+                if remaining is None and limit is None:
+                    continue
+                parts.append(label + " " + str(remaining if remaining is not None else "—") + "/" + str(limit if limit is not None else "—"))
+            return "；".join(parts) or "—"
+
+        rows = [
+            [
+                str(item.get("provider_name") or item.get("provider_id") or "—"),
+                str(item.get("support") or "—"),
+                str(item.get("latest_status") or "—"),
+                balance_text(item.get("balances")),
+                quota_text(item.get("quota_pools")),
+                str(item.get("fetched_at") or "—"),
+            ]
+            for item in result.get("providers", [])
+            if isinstance(item, dict)
+        ]
+        return [
+            table_block(
+                prefix + "-provider-balances",
+                "上游余额与额度",
+                ["接入方", "支持", "快照状态", "余额", "套餐额度", "查询时间"],
+                rows,
+            )
+        ], []
+    if name == "list_model_groups":
+        rows = []
+        for item in result.get("model_groups", []):
+            if not isinstance(item, dict):
+                continue
+            visible = "全部" if item.get("visibility_mode") != "selected" else (
+                "指定组织：" + "、".join(str(org) for org in (item.get("visible_orgs") or [])) or "指定组织：—"
+            )
+            rows.append(
+                [
+                    str(item.get("id") or "—"),
+                    str(item.get("display_name") or "—"),
+                    "已发布" if item.get("published") else "未发布",
+                    visible,
+                    str(item.get("sort_strategy") or "priority"),
+                    str(item.get("endpoint_count") or 0),
+                ]
+            )
+        return [
+            table_block(
+                prefix + "-model-groups",
+                "模型组",
+                ["模型组", "展示名", "发布", "可见范围", "排序策略", "接入点数"],
+                rows,
+            )
+        ], []
     if name.startswith("propose_") and isinstance(result.get("form"), dict):
         return [form_block_from_spec(result, prefix + "-form")], []
     if name == "propose_change":
@@ -1318,6 +1612,52 @@ def _selftest() -> int:
         and blocks[0]["rows"][0][0] == "deepseek-deepseek-flash"
         and "effective_from_missing" in blocks[0]["rows"][0][3]
         and "未建模条款 2 条" in blocks[0]["rows"][0][3],
+    )
+
+    blocks, diag = blocks_for_tool(
+        "list_quotas",
+        {"ok": True, "policies": [{"scope_kind": "org", "scope_id": "org-a", "period": "month", "max_requests": 100, "limit_mode": "hard", "overage_action": "reject", "used_percent": 25}]},
+        "p",
+    )
+    check("配额工具给策略表", len(blocks) == 1 and blocks[0]["title"] == "配额策略" and blocks[0]["rows"][0][1] == "org-a" and not diag)
+    blocks, diag = blocks_for_tool(
+        "list_alerts",
+        {"ok": True, "rules": [{"id": "r1", "kind": "quota", "name": "配额", "enabled": True, "channel_ids": ["c1"]}], "events": [{"ts": "2026-12-24T00:00:00Z", "kind": "quota", "severity": "warn", "title": "接近上限", "status": "open"}]},
+        "p",
+    )
+    check("告警工具给规则与事件表", len(blocks) == 2 and blocks[0]["title"] == "告警规则" and blocks[1]["rows"][0][3] == "接近上限" and not diag)
+    blocks, diag = blocks_for_tool(
+        "list_model_groups",
+        {"ok": True, "model_groups": [{"id": "m-alpha", "display_name": "Alpha", "published": True, "visibility_mode": "selected", "visible_orgs": ["org-a"], "sort_strategy": "priority", "endpoint_count": 2}]},
+        "p",
+    )
+    check("模型组工具给发布矩阵表", len(blocks) == 1 and blocks[0]["title"] == "模型组" and "org-a" in blocks[0]["rows"][0][3] and blocks[0]["rows"][0][5] == "2" and not diag)
+    blocks, diag = blocks_for_tool(
+        "tracking_status",
+        {
+            "ok": True,
+            "pending": {"total": 2, "by_type": {"price": 2}},
+            "latest_proposals": [
+                {
+                    "id": "tp_1", "provider_id": "deepseek", "change_type": "price",
+                    "title": "DeepSeek 调价", "effective_from": "2027-01-01T00:00:00+08:00",
+                    "source_url": "https://docs.example.com/pricing",
+                }
+            ],
+            "last_run": {"run_id": "tr_1", "status": "completed", "changed_count": 1, "failed_count": 0},
+            "failed_sources": [
+                {"provider_id": "deepseek", "source_id": "pricing", "last_error": "timeout", "last_checked_at": "2026-12-20T00:00:00Z"}
+            ],
+        },
+        "p",
+    )
+    check(
+        "跟踪状态工具给摘要、待处理表与失败来源表",
+        [item["component"] for item in blocks] == ["Text", "Table", "Table"]
+        and "待处理提案 2 条" in blocks[0]["text"]
+        and blocks[1]["rows"][0][0] == "tp_1"
+        and blocks[2]["rows"][0][1] == "pricing"
+        and not diag,
     )
 
     envelope = create_surface("s1", [{"id": "root", "component": "Column", "children": []}])

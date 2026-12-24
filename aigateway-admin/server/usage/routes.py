@@ -151,9 +151,9 @@ async def keys(
             return False
         if team and r.get("team_id") != team:
             return False
-        if org and r.get("organization_id") != org:
+        if org and (r.get("organization_id") or r.get("org_id")) != org:
             return False
-        if project and r.get("project_id") != project:
+        if project and (r.get("project_id") or r.get("default_project_id")) != project:
             return False
         if agent and r.get("agent_id") != agent:
             return False
@@ -562,7 +562,7 @@ async def usage_aggregate(
     status: str | None = None,
     limit: str | None = None,
 ) -> JSONResponse:
-    """按组织 / 项目 / 应用 / 密钥 / 用户 / 团队 / Agent / 客户 / 模型 / 服务商多维交叉汇总；只读 usage_daily。"""
+    """按日期 / 组织 / 项目 / 应用 / 密钥 / 用户 / 团队 / Agent / 模型 / 服务商多维交叉汇总；只读 usage_daily。"""
     main = _main()
     ctx = main._session(request)
     if ctx is None:

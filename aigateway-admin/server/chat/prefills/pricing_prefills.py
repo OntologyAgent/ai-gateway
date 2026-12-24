@@ -136,7 +136,7 @@ def prefill_price_publish(args: dict) -> tuple[dict | None, str | None]:
         if not draft_price:
             return None, "官方计价草案 " + draft_id + " 没有基础价，请改用 propose_price_rule_publish 或手动填写"
         values = _price_values_from_draft(draft_price, args)
-        proposal_id = _draft_proposal_id(draft)
+        proposal_id = str(args.get("proposal_id") or "").strip() or _draft_proposal_id(draft)
         if proposal_id:
             values["proposal_id"] = proposal_id
         return values, None
@@ -155,6 +155,9 @@ def prefill_price_publish(args: dict) -> tuple[dict | None, str | None]:
         "effective_to": str(args.get("effective_to") or "").strip(),
         "note": str(args.get("note") or "").strip(),
     }
+    proposal_id = str(args.get("proposal_id") or "").strip()
+    if proposal_id:
+        values["proposal_id"] = proposal_id
     if item_id:
         row, err = _price_latest(item_id)
         if err:
@@ -215,7 +218,7 @@ def prefill_price_rule_publish(args: dict) -> tuple[dict | None, str | None]:
         if not draft_rule:
             return None, "官方计价草案 " + draft_id + " 没有计价规则，请改用 propose_price_publish 或手动填写"
         values = _rule_values_from_draft(draft_rule, args)
-        proposal_id = _draft_proposal_id(draft)
+        proposal_id = str(args.get("proposal_id") or "").strip() or _draft_proposal_id(draft)
         if proposal_id:
             values["proposal_id"] = proposal_id
         return values, None
@@ -234,6 +237,9 @@ def prefill_price_rule_publish(args: dict) -> tuple[dict | None, str | None]:
         "rule_json": _rule_json_text(args.get("rule_json")),
         "note": str(args.get("note") or "").strip(),
     }
+    proposal_id = str(args.get("proposal_id") or "").strip()
+    if proposal_id:
+        values["proposal_id"] = proposal_id
     if rule_id:
         row, err = _rule_latest(rule_id)
         if err:
@@ -312,6 +318,9 @@ def prefill_provider_fee_publish(args: dict) -> tuple[dict | None, str | None]:
         "effective_to": str(args.get("effective_to") or "").strip(),
         "note": str(args.get("note") or "").strip(),
     }
+    proposal_id = str(args.get("proposal_id") or "").strip()
+    if proposal_id:
+        values["proposal_id"] = proposal_id
     if fee_id:
         row, err = _fee_latest(fee_id)
         if err:
@@ -372,6 +381,9 @@ def prefill_credit_pack_publish(args: dict) -> tuple[dict | None, str | None]:
     }
     for key, default_text in _PACK_DEFAULTS.items():
         values[key] = _fee_json_text(args.get(key), default_text)
+    proposal_id = str(args.get("proposal_id") or "").strip()
+    if proposal_id:
+        values["proposal_id"] = proposal_id
     if pack_id:
         row, err = _pack_latest(pack_id)
         if err:
@@ -429,6 +441,9 @@ def prefill_billing_plan_publish(args: dict) -> tuple[dict | None, str | None]:
     }
     for key, default_text in _PLAN_DEFAULTS.items():
         values[key] = _fee_json_text(args.get(key), default_text)
+    proposal_id = str(args.get("proposal_id") or "").strip()
+    if proposal_id:
+        values["proposal_id"] = proposal_id
     if plan_id:
         row, err = _plan_latest(plan_id)
         if err:

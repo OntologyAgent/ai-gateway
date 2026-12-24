@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timezone
 
 from server.core.catalog_schema import PRICE_CURRENCIES
+from server.system.alerts import CHANNEL_KINDS, EMAIL_RE, ENV_REF_RE, RULE_KINDS
 from server.chat.forms.common import _template_catalog
 from server.chat.prefills.pricing_prefills import _parse_price_time
 from server.chat.prefills.subscription_prefills import (
@@ -21,14 +23,15 @@ from server.pricing import fees as pricing_fees_service
 from server.subscriptions import cost as subscription_cost_service
 
 
-def _field_errors(meta: dict, values: dict) -> list[str]:
+def _field_errors(meta: dict, values: dict, *, partial: bool = False) -> list[str]:
     errors: list[str] = []
     for field in meta.get("fields") or []:
         name = field["name"]
         raw = values.get(name)
         text = "" if raw is None else str(raw).strip()
         if field.get("required") and not text:
-            errors.append(field["label"] + " 必填")
+            if not partial:
+                errors.append(field["label"] + " 必填")
             continue
         enum = field.get("enum")
         if enum and text and text not in enum:
@@ -44,6 +47,17 @@ def _field_errors(meta: dict, values: dict) -> list[str]:
     return errors
 
 
+def _validate_tracking_run(values: dict, errors: list[str]) -> None:
+    provider_id = str(values.get("provider_id") or "").strip()
+    source_id = str(values.get("source_id") or "").strip()
+    if provider_id and not re.fullmatch(r"[a-z0-9_-]{1,64}", provider_id):
+        errors.append("接入方编号 非法（1 到 64 字节，只含小写字母、数字和 - _）")
+    if source_id and not re.fullmatch(r"[a-z0-9_-]{1,64}", source_id):
+        errors.append("数据源编号 非法（1 到 64 字节，只含小写字母、数字和 - _）")
+    if source_id and not provider_id:
+        errors.append("填数据源编号时必须同时填接入方编号")
+
+
 def _validate_tracking_proposal(values: dict, errors: list[str]) -> None:
     pid = str(values.get("proposal_id") or "").strip()
     if pid and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", pid):
@@ -55,15 +69,16 @@ def _validate_tracking_proposal(values: dict, errors: list[str]) -> None:
         errors.append("理由 不能包含控制字符")
 
 
-def _validate_key_rotate(values: dict, errors: list[str]) -> None:
+def _validate_key_rotate(values: dict, errors: list[str], *, partial: bool = False) -> None:
     grace_text = str(values.get("grace_hours") or "").strip()
-    try:
-        hours = float(grace_text)
-    except (TypeError, ValueError):
-        errors.append("旧密钥宽限期（小时） 要是数字")
-    else:
-        if not (0 < hours <= 8760):
-            errors.append("旧密钥宽限期（小时） 要在 0 到 8760 之间")
+    if not (partial and not grace_text):
+        try:
+            hours = float(grace_text)
+        except (TypeError, ValueError):
+            errors.append("旧密钥宽限期（小时） 要是数字")
+        else:
+            if not (0 < hours <= 8760):
+                errors.append("旧密钥宽限期（小时） 要在 0 到 8760 之间")
     note_text = str(values.get("note") or "")
     if len(note_text) > 256:
         errors.append("新密钥备注 最长 256 个字（现在 %d 个）" % len(note_text))
@@ -283,7 +298,7 @@ def _validate_provider_fee_publish(values: dict, errors: list[str]) -> None:
         errors.append("变更说明 最长 256 个字（现在 %d 个）" % len(note_text))
 
 
-def _validate_billing_plan_publish(values: dict, errors: list[str]) -> None:
+def _validate_billing_plan_publish(values: dict, errors: list[str], *, partial: bool = False) -> None:
     item_id = str(values.get("id") or "").strip()
     if item_id and not re.fullmatch(r"[a-z0-9_-]{1,64}", item_id):
         errors.append("套餐编号非法（只允许小写字母、数字、- _，1 到 64 字节）")
@@ -292,7 +307,8 @@ def _validate_billing_plan_publish(values: dict, errors: list[str]) -> None:
         errors.append("服务商编号非法（留空表示通用，否则只允许小写字母、数字、- _）")
     product_line = str(values.get("product_line") or "").strip()
     if not product_line:
-        errors.append("产品线 必填")
+        if not partial:
+            errors.append("产品线 必填")
     elif not re.fullmatch(r"[a-z0-9_-]{1,64}", product_line):
         errors.append("产品线非法（只允许小写字母、数字、- _，1 到 64 字节）")
     name_text = str(values.get("name") or "").strip()
@@ -315,6 +331,8 @@ def _validate_billing_plan_publish(values: dict, errors: list[str]) -> None:
     )
     for key, label, validator in json_fields:
         text = str(values.get(key) or "").strip()
+        if not text and partial:
+            continue
         obj = {}
         if text:
             try:
@@ -343,7 +361,7 @@ def _validate_billing_plan_publish(values: dict, errors: list[str]) -> None:
         errors.append("变更说明 最长 256 个字（现在 %d 个）" % len(note_text))
 
 
-def _validate_credit_pack_publish(values: dict, errors: list[str]) -> None:
+def _validate_credit_pack_publish(values: dict, errors: list[str], *, partial: bool = False) -> None:
     item_id = str(values.get("id") or "").strip()
     if item_id and not re.fullmatch(r"[a-z0-9_-]{1,64}", item_id):
         errors.append("积分包编号非法（只允许小写字母、数字、- _，1 到 64 字节）")
@@ -367,6 +385,8 @@ def _validate_credit_pack_publish(values: dict, errors: list[str]) -> None:
     )
     for key, label, validator in json_fields:
         text = str(values.get(key) or "").strip()
+        if not text and partial:
+            continue
         obj = {}
         if text:
             try:
@@ -450,8 +470,8 @@ def _validate_subscription_cost_record(values: dict, errors: list[str]) -> None:
         errors.append("备注 最长 256 个字（现在 %d 个）" % len(note_text))
 
 
-def _validate_key_create(values: dict, errors: list[str]) -> None:
-    if not any(str(values.get(name) or "").strip() for name in ("user_id", "team_id", "agent_id")):
+def _validate_key_create(values: dict, errors: list[str], *, partial: bool = False) -> None:
+    if not partial and not any(str(values.get(name) or "").strip() for name in ("user_id", "team_id", "agent_id")):
         errors.append("密钥必须至少给用户编号 / 团队编号 / Agent 编号之一（组织不是所有者）")
     for key, label in (
         ("project_id", "项目编号"),
@@ -509,6 +529,143 @@ def _validate_model_group_upsert(values: dict, errors: list[str]) -> None:
     description = str(values.get("description") or "")
     if len(description) > 512:
         errors.append("简介 最长 512 个字")
+    for key, label in (
+        ("sort_order", "排序值"),
+        ("default_context_window", "默认上下文窗口"),
+        ("default_max_output_tokens", "默认输出上限"),
+    ):
+        text = str(values.get(key) or "").strip()
+        if not text:
+            continue
+        try:
+            number = int(text)
+        except ValueError:
+            errors.append(label + " 要是整数")
+            continue
+        if number < 0:
+            errors.append(label + " 不能是负数")
+
+
+def _validate_key_set_expiry(values: dict, errors: list[str]) -> None:
+    raw = str(values.get("expires_at") or "").strip()
+    if not raw:
+        return
+    parsed = _parse_price_time(raw)
+    if parsed is None:
+        errors.append("到期时间 要是带时区的秒级 RFC 3339（留空表示永不过期）")
+        return
+    if parsed <= datetime.now(timezone.utc):
+        errors.append("到期时间 必须晚于当前时刻；留空表示永不过期")
+
+
+def _validate_alert_channel(values: dict, errors: list[str], *, partial: bool = False) -> None:
+    item_id = str(values.get("id") or "").strip()
+    if item_id and not re.fullmatch(r"[a-z0-9_-]{1,64}", item_id):
+        errors.append("渠道编号 非法（小写字母、数字、-、_，1–64）")
+    kind = str(values.get("kind") or "").strip()
+    if kind and kind not in CHANNEL_KINDS:
+        errors.append("渠道类型 只能是 " + " / ".join(CHANNEL_KINDS))
+    name = str(values.get("name") or "").strip()
+    if len(name) > 64:
+        errors.append("渠道名称 最长 64 字")
+    if kind == "email":
+        host = str(values.get("host") or "").strip()
+        if (not partial or host) and (not host or any(ch.isspace() for ch in host)):
+            errors.append("SMTP 主机 必填且不能含空白")
+        port_text = str(values.get("port") or "465").strip()
+        try:
+            port = int(port_text)
+        except ValueError:
+            errors.append("SMTP 端口 要是 1–65535 的整数")
+        else:
+            if not (1 <= port <= 65535):
+                errors.append("SMTP 端口 要是 1–65535 的整数")
+        sender = str(values.get("from") or "").strip()
+        if (not partial or sender) and not EMAIL_RE.match(sender):
+            errors.append("发件人邮箱 格式不正确")
+        ref = str(values.get("password_ref") or "").strip()
+        if (not partial or ref) and not ENV_REF_RE.match(ref):
+            errors.append("SMTP 口令环境变量名 必须是大写字母开头的环境变量名")
+        for recipient in [item.strip() for item in str(values.get("to") or "").split(",") if item.strip()]:
+            if not EMAIL_RE.match(recipient):
+                errors.append("收件人邮箱 格式不正确：" + recipient)
+        tls = str(values.get("tls") or "ssl").strip()
+        if tls not in ("ssl", "starttls", "none"):
+            errors.append("传输加密 只能是 ssl / starttls / none")
+    elif kind in ("webhook", "feishu", "wecom"):
+        ref = str(values.get("url_ref") or "").strip()
+        if (not partial or ref) and not ENV_REF_RE.match(ref):
+            errors.append("回调地址环境变量名 必须是大写字母开头的环境变量名")
+
+
+def _validate_alert_rule(values: dict, errors: list[str]) -> None:
+    item_id = str(values.get("id") or "").strip()
+    if item_id and not re.fullmatch(r"[a-z0-9_-]{1,64}", item_id):
+        errors.append("规则编号 非法（小写字母、数字、-、_，1–64）")
+    kind = str(values.get("kind") or "").strip()
+    if kind and kind not in RULE_KINDS:
+        errors.append("规则类型 只能是 " + " / ".join(RULE_KINDS))
+    name = str(values.get("name") or "").strip()
+    if len(name) > 64:
+        errors.append("规则名称 最长 64 字")
+    config_text = str(values.get("config_json") or "").strip()
+    if config_text:
+        try:
+            config = json.loads(config_text)
+        except ValueError:
+            errors.append("规则配置 JSON 不是合法 JSON")
+        else:
+            if not isinstance(config, dict):
+                errors.append("规则配置 JSON 必须是对象")
+    for recipient in [item.strip() for item in str(values.get("recipients") or "").split(",") if item.strip()]:
+        if not EMAIL_RE.match(recipient):
+            errors.append("收件人邮箱 格式不正确：" + recipient)
+    valid_roles = {"platform_admin", "ops", "cost_admin", "internal_readonly"}
+    for role in [item.strip() for item in str(values.get("subscriber_roles") or "").split(",") if item.strip()]:
+        if role not in valid_roles:
+            errors.append("订阅角色非法：" + role)
+
+
+def _validate_alert_silence_add(values: dict, errors: list[str]) -> None:
+    reason = str(values.get("reason") or "").strip()
+    if len(reason) > 500:
+        errors.append("静默理由 最长 500 字")
+    hours_text = str(values.get("hours") or "").strip()
+    if hours_text:
+        try:
+            hours = float(hours_text)
+        except ValueError:
+            errors.append("持续小时数 要是数字")
+        else:
+            if hours <= 0 or hours > 8760:
+                errors.append("持续小时数 要在 0 到 8760 之间")
+    for kind in [item.strip() for item in str(values.get("kinds") or "").split(",") if item.strip()]:
+        if kind not in RULE_KINDS:
+            errors.append("静默类型非法：" + kind)
+
+
+def _validate_alert_silence_end(values: dict, errors: list[str]) -> None:
+    silence_id = str(values.get("silence_id") or "").strip()
+    if silence_id and not re.fullmatch(r"[a-z0-9_-]{1,64}", silence_id):
+        errors.append("静默窗口编号 非法")
+
+
+def _validate_alert_event_ack(values: dict, errors: list[str]) -> None:
+    event_id = str(values.get("event_id") or "").strip()
+    if event_id and not re.fullmatch(r"[1-9][0-9]{0,11}", event_id):
+        errors.append("告警事件编号 必须是正整数")
+
+
+def _validate_cost_allocation_run(values: dict, errors: list[str]) -> None:
+    period = str(values.get("period") or "").strip()
+    if period and not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", period):
+        errors.append("账期 格式应为 YYYY-MM（例如 2026-12）")
+
+
+def _validate_model_sync(values: dict, errors: list[str]) -> None:
+    provider_id = str(values.get("provider_id") or "").strip()
+    if provider_id and not re.fullmatch(r"[a-z0-9_-]{1,64}", provider_id):
+        errors.append("接入方编号 非法")
 
 
 def _validate_key_set_allowed_models(values: dict, errors: list[str]) -> None:
@@ -546,15 +703,30 @@ KIND_VALIDATORS = {
     'subscription_create': _validate_subscription_create,
     'tracking_proposal_ignore': _validate_tracking_proposal,
     'tracking_proposal_reject': _validate_tracking_proposal,
+    'tracking_run': _validate_tracking_run,
+    'key_set_expiry': _validate_key_set_expiry,
+    'alert_channel_upsert': _validate_alert_channel,
+    'alert_rule_upsert': _validate_alert_rule,
+    'alert_silence_add': _validate_alert_silence_add,
+    'alert_silence_end': _validate_alert_silence_end,
+    'alert_event_ack': _validate_alert_event_ack,
+    'cost_allocation_run': _validate_cost_allocation_run,
+    'model_sync': _validate_model_sync,
 }
 
+_PARTIAL_HANDLERS = frozenset({"key_rotate", "billing_plan_publish", "credit_pack_publish", "key_create", "alert_channel_upsert"})
 
-def validate_values(kind: str, values: dict, write_kinds: dict) -> list[str]:
+
+def validate_values(kind: str, values: dict, write_kinds: dict, *, partial: bool = False) -> list[str]:
+    """按表单规格校验值。partial=True 用于 propose 出表单阶段：跳过必填，只校验已填值的格式与语义。"""
     meta = write_kinds.get(kind)
     if meta is None:
         return ["没有这种写操作：" + str(kind)]
-    errors = _field_errors(meta, values)
+    errors = _field_errors(meta, values, partial=partial)
     handler = KIND_VALIDATORS.get(kind)
     if handler is not None:
-        handler(values, errors)
+        if partial and kind in _PARTIAL_HANDLERS:
+            handler(values, errors, partial=True)
+        else:
+            handler(values, errors)
     return errors

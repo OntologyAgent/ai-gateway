@@ -30,14 +30,18 @@ export function TrackingRunsPanel({
   loading,
   canWrite,
   running,
+  retryingKey,
   onTriggerRun,
+  onRetryItem,
 }: {
   runs: TrackingRun[];
   runsError: string | null;
   loading: boolean;
   canWrite: boolean;
   running: boolean;
+  retryingKey?: string | null;
   onTriggerRun: () => void;
+  onRetryItem: (providerId: string, sourceId: string) => void;
 }) {
   return (
     <div className="space-y-4">
@@ -93,6 +97,7 @@ export function TrackingRunsPanel({
                     <TableHead className="h-8">HTTP</TableHead>
                     <TableHead className="h-8">快照</TableHead>
                     <TableHead className="h-8">失败原因 / 错误</TableHead>
+                    <TableHead className="h-8 pr-4.5 text-right">操作</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -103,6 +108,23 @@ export function TrackingRunsPanel({
                       <TableCell className="font-mono text-[length:var(--text-mono)] text-faint">{item.http_status ?? "—"}</TableCell>
                       <TableCell className="font-mono text-[length:var(--text-mono)] text-faint">{item.snapshot_id ? "#" + item.snapshot_id : "—"}</TableCell>
                       <TableCell className="text-[length:var(--text-table)] text-warn">{item.error || "—"}</TableCell>
+                      <TableCell className="pr-4.5 text-right">
+                        {canWrite && item.status === "failed" ? (
+                          <Button
+                            variant="ghost"
+                            className="h-7 px-2 text-[length:var(--text-table)] text-muted-foreground hover:text-primary"
+                            disabled={retryingKey === item.provider_id + "/" + item.source_id}
+                            onClick={() => onRetryItem(item.provider_id, item.source_id)}
+                          >
+                            {retryingKey === item.provider_id + "/" + item.source_id ? (
+                              <Loader2 className="mr-1 size-3 animate-spin" />
+                            ) : null}
+                            重试
+                          </Button>
+                        ) : (
+                          <span className="text-[length:var(--text-table)] text-faint">—</span>
+                        )}
+                      </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

@@ -1,6 +1,7 @@
 """上游跟踪来源与范围（M15.1 / M15.2 / WP5A）。
 
-- 模板数据源解析：`data_sources` 字段可选，老模板缺字段按空列表处理。
+- 模板数据源解析：`data_sources` 字段可选，老模板缺字段按空列表处理；
+  每条来源可带 `priority`（0–10000，默认 0），列表按 priority 大的在前、同值按 source_id 排序。
 - 模板同步计划：模板有、库里无则插入；用户覆盖 / 自定义不覆盖；模板删除不物理删，
   将未覆盖的来源置为停用。
 - 跟踪范围：接入方启用 + 至少一个启用接入点 + 未被显式关闭。
@@ -15,13 +16,18 @@ from server.tracking import common
 from server.tracking.fetcher import FetchError, validate_url
 
 SOURCE_KINDS = ("price", "model", "product", "changelog")
+SOURCE_PRIORITY_MIN = 0
+SOURCE_PRIORITY_MAX = 10000
+SOURCE_PRIORITY_DEFAULT = 0
 MAX_SOURCES_PER_PROVIDER = 32
 MAX_SOURCE_ID_CHARS = 64
 MAX_URL_CHARS = 2048
 MAX_LABEL_CHARS = 128
 MAX_HINT_CHARS = 500
 _SOURCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
-_ALLOWED_FIELDS = frozenset({"source_id", "kind", "url", "label", "extract_hint", "enabled_by_default"})
+_ALLOWED_FIELDS = frozenset(
+    {"source_id", "kind", "url", "label", "extract_hint", "enabled_by_default", "priority"}
+)
 
 
 class SourceValidationError(Exception):
@@ -61,7 +67,33 @@ def validate_source_fields(source: Any, *, allow_loopback: bool = False) -> list
     enabled = source.get("enabled_by_default")
     if enabled is not None and not isinstance(enabled, bool):
         errors.append("enabled_by_default 必须是布尔值")
+    priority = source.get("priority")
+    if priority is not None:
+        if (
+            isinstance(priority, bool)
+            or not isinstance(priority, int)
+            or not SOURCE_PRIORITY_MIN <= priority <= SOURCE_PRIORITY_MAX
+        ):
+            errors.append(
+                f"priority 必须是 {SOURCE_PRIORITY_MIN}–{SOURCE_PRIORITY_MAX} 的整数"
+            )
     return errors
+
+
+def _priority_of(source: dict[str, Any]) -> int:
+    """取来源的 priority；缺省或非法（调用方已校验）按默认 0。"""
+    value = source.get("priority")
+    if isinstance(value, bool) or not isinstance(value, int):
+        return SOURCE_PRIORITY_DEFAULT
+    return value
+
+
+def sort_sources(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """来源列表排序（M15.1）：priority 大的在前，同值按 source_id 升序。"""
+    return sorted(
+        sources,
+        key=lambda item: (-_priority_of(item), str(item.get("source_id") or "")),
+    )
 
 
 def normalize_source(source: dict[str, Any], *, allow_loopback: bool = False) -> dict[str, Any]:
@@ -76,6 +108,7 @@ def normalize_source(source: dict[str, Any], *, allow_loopback: bool = False) ->
         "label": str(source.get("label") or "").strip(),
         "extract_hint": str(source.get("extract_hint") or "").strip(),
         "enabled_by_default": True if source.get("enabled_by_default") is None else bool(source.get("enabled_by_default")),
+        "priority": _priority_of(source),
     }
 
 
@@ -106,7 +139,7 @@ def parse_template_sources(preset: Any, *, allow_loopback: bool = False) -> list
         normalized.append(normalize_source(item, allow_loopback=allow_loopback))
     if problems:
         raise SourceValidationError("；".join(problems))
-    return normalized
+    return sort_sources(normalized)
 
 
 def validate_template_sources(preset: Any, *, allow_loopback: bool = False) -> list[str]:
@@ -136,7 +169,7 @@ def plan_source_sync(
         source_id = str(source["source_id"])
         row = existing.get(source_id)
         if row is None:
-            actions["insert"].append(dict(source))
+            actions["insert"].append({**source, "priority": _priority_of(source)})
             continue
         origin = str(row.get("origin") or "template")
         overridden = bool(row.get("template_overridden"))
@@ -146,6 +179,10 @@ def plan_source_sync(
             str(row.get(field) or "") != str(source.get(field) or "")
             for field in ("kind", "url", "label", "extract_hint")
         )
+        # 管理库 tracking_sources 目前没有 priority 列：只有现有行本身带这个字段时才比较，
+        # 否则无列的老库每次同步都会把非零优先级的模板来源误报成「已变更」。
+        if "priority" in row and _priority_of(row) != _priority_of(source):
+            changed = True
         if changed:
             actions["update"].append(
                 {
@@ -154,6 +191,7 @@ def plan_source_sync(
                     "url": source["url"],
                     "label": source["label"],
                     "extract_hint": source["extract_hint"],
+                    "priority": _priority_of(source),
                 }
             )
     for source_id, row in existing.items():

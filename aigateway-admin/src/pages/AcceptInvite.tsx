@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { CheckCircle2, Loader2, LockKeyhole } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { acceptInvite, getInviteInfo, type InviteInfo } from "@/lib/auth";
+import { acceptInvite, getInviteInfo, getSession, type InviteInfo } from "@/lib/auth";
 import {
+  inviteAcceptEntersAdmin,
   inviteAcceptOutcome,
   inviteAcceptPayload,
   inviteRequiresPassword,
@@ -12,7 +13,7 @@ import {
   type InviteAcceptOutcome,
 } from "@/lib/onboarding";
 
-type DoneState = { outcome: InviteAcceptOutcome; lines: string[] };
+type DoneState = { outcome: InviteAcceptOutcome; lines: string[]; enterAdmin: boolean };
 
 export function AcceptInvite() {
   const token = tokenFromHash(window.location.hash);
@@ -61,15 +62,25 @@ export function AcceptInvite() {
       password: payload.password,
       display_name: payload.display_name,
     });
-    setBusy(false);
     if (!result.ok) {
+      setBusy(false);
       setError(result.error);
       return;
     }
     const outcome = inviteAcceptOutcome({ result, info });
+    const enterAdmin = inviteAcceptEntersAdmin({ result, info });
+    if (enterAdmin) {
+      const session = await getSession().catch(() => null);
+      if (session?.authenticated) {
+        window.location.assign("/");
+        return;
+      }
+    }
+    setBusy(false);
     setDone({
       outcome: result.message ? { ...outcome, detail: result.message } : outcome,
       lines: summary?.lines ?? [],
+      enterAdmin,
     });
   }
 
@@ -104,7 +115,7 @@ export function AcceptInvite() {
             ) : null}
             <p className="text-[length:var(--text-section-title)] text-muted-foreground">{done.outcome.detail}</p>
             <Button asChild type="button" className="h-9 w-full rounded-ctl bg-primary text-[length:var(--text-page-desc)]">
-              <Link to="/">去登录</Link>
+              <Link to="/">{done.enterAdmin ? "进入管理面" : "去登录"}</Link>
             </Button>
           </div>
         ) : info === null ? (

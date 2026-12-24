@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -115,7 +116,7 @@ class ChatLogsTests(unittest.TestCase):
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         conn.close()
-        self.assertEqual(version, 13)
+        self.assertEqual(version, 15)
         self.assertIn("chat_turn_logs", tables)
         # 表已恢复可用
         self.assertIsNotNone(
@@ -151,6 +152,94 @@ class ChatLogsTests(unittest.TestCase):
         finally:
             chat._admin_db = original
             chat._conversations.clear()
+
+    def test_in_memory_conversation_is_bound_to_owner_account(self):
+        from server.chat import routes as chat
+
+        chat._conversations.clear()
+        try:
+            cid, item, fresh = chat._conversation(None, "acct-1")
+            self.assertFalse(fresh)
+            item["messages"].append({"role": "user", "content": "私密内容"})
+
+            same_cid, same_item, same_fresh = chat._conversation(cid, "acct-1")
+            self.assertEqual(same_cid, cid)
+            self.assertFalse(same_fresh)
+            self.assertIs(same_item, item)
+
+            other_cid, other_item, other_fresh = chat._conversation(cid, "acct-2")
+            self.assertNotEqual(other_cid, cid)
+            self.assertTrue(other_fresh)
+            self.assertEqual(other_item["messages"], [])
+
+            admin_cid, admin_item, admin_fresh = chat._conversation(cid, None)
+            self.assertEqual(admin_cid, cid)
+            self.assertFalse(admin_fresh)
+            self.assertEqual(admin_item["messages"], item["messages"])
+        finally:
+            chat._conversations.clear()
+
+    def test_conversation_api_binds_memory_owner(self):
+        import asyncio
+        import json
+        from server.chat import routes as chat
+
+        chat._conversations.clear()
+        cid, item, _fresh = chat._conversation(None, "acct-1")
+        item["messages"].append({"role": "user", "content": "私密内容"})
+        originals = (chat._session, chat._role_of, chat._allowed, chat._admin_db)
+        try:
+            chat._session = lambda _request: {"account_id": "acct-1"}
+            chat._role_of = lambda _ctx: "internal_readonly"
+            chat._allowed = lambda role, action: action == "chat.use"
+            chat._admin_db = lambda: str(self.db)
+            own = asyncio.run(chat.chat_conversation(None, cid))
+            self.assertEqual(own.status_code, 200)
+            self.assertEqual(json.loads(own.body)["messages"][0]["content"], "私密内容")
+
+            chat._session = lambda _request: {"account_id": "acct-2"}
+            other = asyncio.run(chat.chat_conversation(None, cid))
+            self.assertEqual(other.status_code, 404)
+            self.assertEqual(json.loads(other.body)["error"], "conversation_not_found")
+
+            chat._role_of = lambda _ctx: "platform_admin"
+            admin = asyncio.run(chat.chat_conversation(None, cid))
+            self.assertEqual(admin.status_code, 200)
+            self.assertEqual(json.loads(admin.body)["messages"][0]["content"], "私密内容")
+        finally:
+            chat._session, chat._role_of, chat._allowed, chat._admin_db = originals
+            chat._conversations.clear()
+
+    def test_oversized_tool_calls_and_diagnostics_stay_valid_json(self):
+        huge_tool_calls = [
+            {"name": "usage_events", "args": {}, "ok": True, "result": {"rows": ["x" * 12000]}},
+            {"name": "list_keys", "args": {}, "ok": True, "result": {"keys": []}},
+        ]
+        huge_diagnostics = ["诊断 %d %s" % (i, "y" * 400) for i in range(40)]
+        log_id = chat_logs.record_turn(
+            self.db, conversation_id="conv_big", account_id="acct-1", role="platform_admin",
+            user_message="大结果", answer="答", tool_calls=huge_tool_calls,
+            diagnostics=huge_diagnostics, model="m", status="ok",
+        )
+        self.assertIsInstance(log_id, int)
+        conn = sqlite3.connect(self.db)
+        raw_tools, raw_diag = conn.execute(
+            "SELECT tool_calls_json, diagnostics_json FROM chat_turn_logs WHERE id=?", (log_id,)
+        ).fetchone()
+        conn.close()
+        self.assertLessEqual(len(raw_tools), chat_logs.MAX_FIELD_CHARS)
+        self.assertLessEqual(len(raw_diag), chat_logs.MAX_FIELD_CHARS)
+        parsed_tools = json.loads(raw_tools)
+        self.assertIsInstance(parsed_tools, list)
+        self.assertEqual(parsed_tools[0]["name"], "usage_events")
+        self.assertTrue(parsed_tools[0]["result"]["truncated"])
+        self.assertEqual(parsed_tools[-1]["name"], "__truncated__")
+        parsed_diag = json.loads(raw_diag)
+        self.assertTrue(any("已截断" in item for item in parsed_diag))
+
+        turns = chat_logs.list_turns(self.db, conversation_id="conv_big")
+        self.assertEqual(turns[0]["tool_calls"][0]["name"], "usage_events")
+        self.assertTrue(turns[0]["diagnostics"])
 
     def test_logs_api_scopes_non_admin_to_own_account(self):
         import asyncio

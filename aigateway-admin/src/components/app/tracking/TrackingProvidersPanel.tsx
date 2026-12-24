@@ -1,4 +1,4 @@
-import { Plus } from "lucide-react";
+import { Loader2, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { TableState } from "@/components/app/TableState";
@@ -23,9 +23,11 @@ export function TrackingProvidersPanel({
   error,
   notReady,
   canWrite,
+  retryingKey,
   onSelectProvider,
   onToggleProvider,
   onToggleSource,
+  onRetrySource,
   onCreateSource,
   onEditSource,
 }: {
@@ -35,9 +37,11 @@ export function TrackingProvidersPanel({
   error: string | null;
   notReady: boolean;
   canWrite: boolean;
+  retryingKey?: string | null;
   onSelectProvider: (providerId: string) => void;
   onToggleProvider: (provider: TrackingProvider) => void;
   onToggleSource: (source: TrackingSource) => void;
+  onRetrySource: (source: TrackingSource) => void;
   onCreateSource: () => void;
   onEditSource: (source: TrackingSource) => void;
 }) {
@@ -139,7 +143,7 @@ export function TrackingProvidersPanel({
                   <TableHead>来源</TableHead>
                   <TableHead>启停</TableHead>
                   <TableHead>最近检查 / 结果</TableHead>
-                  <TableHead className="w-[150px]" />
+                  <TableHead className="w-[200px]" />
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -167,6 +171,19 @@ export function TrackingProvidersPanel({
                     <TableCell className="pr-4.5 text-right align-top">
                       {canWrite ? (
                         <>
+                          {source.enabled ? (
+                            <Button
+                              variant="ghost"
+                              className="h-7 px-2 text-[length:var(--text-table)] text-muted-foreground hover:text-primary"
+                              disabled={retryingKey === selectedProvider.provider_id + "/" + source.source_id}
+                              onClick={() => onRetrySource(source)}
+                            >
+                              {retryingKey === selectedProvider.provider_id + "/" + source.source_id ? (
+                                <Loader2 className="mr-1 size-3 animate-spin" />
+                              ) : null}
+                              重试
+                            </Button>
+                          ) : null}
                           <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-table)] text-muted-foreground" onClick={() => onToggleSource(source)}>
                             {source.enabled ? "停用" : "启用"}
                           </Button>

@@ -53,6 +53,7 @@ class TrackingRunner:
         now_fn: Callable[[], str] | None = None,
         notifier: Callable[[str, dict[str, Any]], None] | None = None,
         config_summary_provider: Callable[[str], dict[str, Any] | None] | None = None,
+        on_run_finished: Callable[[dict[str, Any]], None] | None = None,
         prune_snapshots: bool = True,
         keep_days: int = 180,
     ) -> None:
@@ -72,6 +73,7 @@ class TrackingRunner:
         self.now_fn = now_fn or (lambda: common.utc_now_iso())
         self.notifier = notifier
         self.config_summary_provider = config_summary_provider
+        self.on_run_finished = on_run_finished
         self.prune_snapshots_enabled = prune_snapshots
         self.keep_days = keep_days
 
@@ -292,6 +294,31 @@ class TrackingRunner:
             allowed_urls=allowed_urls, config_summary=config_summary,
             call_model=self.model_call,
         )
+        analysis_mode = str(analysis.get("analysis_mode") or "rule")
+        if analysis_mode == "rule":
+            # 分析不可用（模型未配置/失败/输出非法）回落规则：写事件供 tracking_failure 规则连续计数。
+            self._notify(
+                "analysis_unavailable",
+                {
+                    "provider_id": provider_id,
+                    "source_id": source_id,
+                    "run_id": run_id,
+                    "analysis_mode": analysis_mode,
+                    "fallback_reason": str(analysis.get("fallback_reason") or "")[:120],
+                },
+                now_iso=now_iso,
+            )
+        else:
+            self._notify(
+                "analysis_llm",
+                {
+                    "provider_id": provider_id,
+                    "source_id": source_id,
+                    "run_id": run_id,
+                    "analysis_mode": analysis_mode,
+                },
+                now_iso=now_iso,
+            )
         created = 0
         merged = 0
         for finding in analysis.get("findings") or []:
@@ -314,7 +341,23 @@ class TrackingRunner:
             "proposals_merged": merged,
         }
 
-    def run_once(self, *, trigger: str = "manual", triggered_by: str | None = None) -> dict[str, Any]:
+    def _run_finished(self, result: dict[str, Any]) -> dict[str, Any]:
+        if self.on_run_finished is not None:
+            try:
+                self.on_run_finished(result)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("tracking post-run hook failed error=%s", type(exc).__name__)
+        return result
+
+    def run_once(
+        self,
+        *,
+        trigger: str = "manual",
+        triggered_by: str | None = None,
+        provider_id: str | None = None,
+        source_id: str | None = None,
+    ) -> dict[str, Any]:
+        """运行一次跟踪。可按 provider_id / source_id 限定范围（单源重试），仍受单飞锁保护。"""
         if not _RUN_LOCK.acquire(blocking=False):
             return {"ok": False, "status": "busy", "error": "run_in_progress", "trigger": trigger}
         try:
@@ -330,6 +373,8 @@ class TrackingRunner:
                     message=message[:300],
                 )
             active = sources_service.select_active_providers(registry_rows, explicit_flags)
+            if provider_id:
+                active = [item for item in active if str(item.get("provider_id")) == provider_id]
             if not active:
                 store.create_run(
                     self.admin_db, run_id, trigger=trigger, triggered_by=triggered_by,
@@ -339,12 +384,12 @@ class TrackingRunner:
                     self.admin_db, run_id, status="completed", changed_count=0, failed_count=0,
                     analysis_mode=None, error_summary=None, now_iso=now_iso,
                 )
-                return {
+                return self._run_finished({
                     "ok": True, "run_id": run_id, "status": "completed", "trigger": trigger,
                     "provider_count": 0, "source_count": 0, "changed_count": 0, "failed_count": 0,
                     "baseline_count": 0, "unchanged_count": 0, "analysis_mode": None,
                     "proposals_created": 0, "proposals_merged": 0, "error_summary": None,
-                }
+                })
             presets, presets_error = self._load_presets()
             template_errors: list[str] = []
             if presets is not None:
@@ -368,10 +413,13 @@ class TrackingRunner:
                         template_errors.append(f"{provider_id}: {exc}"[:300])
             sources_by_provider: dict[str, list[dict[str, Any]]] = {}
             for provider in active:
-                provider_id = str(provider["provider_id"])
-                sources_by_provider[provider_id] = store.load_tracking_sources(
-                    self.admin_db, provider_id=provider_id, enabled_only=True
+                pid = str(provider["provider_id"])
+                items = store.load_tracking_sources(
+                    self.admin_db, provider_id=pid, enabled_only=True
                 )
+                if source_id is not None:
+                    items = [item for item in items if str(item.get("source_id")) == source_id]
+                sources_by_provider[pid] = items
             total_sources = sum(len(items) for items in sources_by_provider.values())
             if presets is None and total_sources == 0:
                 return self._fail_run(
@@ -440,7 +488,7 @@ class TrackingRunner:
                     store.prune_snapshots(self.admin_db, now_iso=self._now(), keep_days=self.keep_days)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("tracking snapshot prune failed error=%s", type(exc).__name__)
-            return {
+            return self._run_finished({
                 "ok": True,
                 "run_id": run_id,
                 "status": "completed",
@@ -455,6 +503,6 @@ class TrackingRunner:
                 "proposals_created": proposals_created,
                 "proposals_merged": proposals_merged,
                 "error_summary": error_summary,
-            }
+            })
         finally:
             _RUN_LOCK.release()

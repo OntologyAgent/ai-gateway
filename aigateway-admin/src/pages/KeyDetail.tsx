@@ -12,6 +12,7 @@ import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import {
   fetchKeyDetail,
   fmtTimeShort,
+  keyStatusHint,
   keyStatusText,
   keyStatusTone,
   keyTypeOf,
@@ -90,7 +91,7 @@ export function KeyDetail() {
       </div>
 
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <MetricCard label="状态" value={keyStatusText(key.status)} hint={key.enabled ? "密钥启用中" : "密钥已吊销"} />
+        <MetricCard label="状态" value={keyStatusText(key.status)} hint={keyStatusHint(key.status)} />
         <MetricCard label="本月调用" value={data.usage?.available ? String(key.month_calls ?? 0) : "—"} hint={usageWhy ?? "按统计月聚合"} />
         <MetricCard label="本月令牌" value={data.usage?.available ? String((key.month_tokens_in ?? 0) + (key.month_tokens_out ?? 0)) : "—"} hint="输入 + 输出" />
         <MetricCard label="最后使用" value={key.last_used_at ? fmtTimeShort(key.last_used_at) : "—"} hint={usageWhy ?? "最近一次调用时间"} />

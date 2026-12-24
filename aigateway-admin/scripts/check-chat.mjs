@@ -1,4 +1,4 @@
-import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
+import { ensureTestAccount, loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
 import { getDateTime, setDateTime } from "./date-time-helper.mjs";
 // M12.1 的回归：右侧面板真通道——流式文本、表格、图表、表单到预览确认、错误如实、密钥零暴露、
 // 上游把工具调用写成 DSML 标记时要么代为执行、要么要求重发（标记不进面板）。
@@ -29,7 +29,8 @@ const KEYS_DB = path.join(WORK, "keys.db");
 const USAGE_DB = path.join(WORK, "usage.db");
 const REGISTRY_DB = pick("GATEWAY_REGISTRY_SQLITE_PATH");
 const ADMIN_LOG = path.join(WORK, "admin.log");
-const ADMIN_DB = process.env.ADMIN_DB || path.join(LOCAL, "db", "gw-admin.db");
+const ADMIN_DB = path.join(WORK, "admin.db");
+process.env.ADMIN_DB = ADMIN_DB;
 const BACKUP_DIR = path.join(WORK, "backups");
 const ACCOUNT_LOGIN = "chat-reg-" + crypto.randomBytes(4).toString("hex");
 const ACCOUNT_PASS = "ChatPass-" + crypto.randomBytes(6).toString("hex");
@@ -39,6 +40,7 @@ const inviteTokens = [];
 let createdAccountId = "";
 const planRequests = [];
 const planResponses = [];
+const directRequests = [];
 let secretValue = "";
 
 const sql = (file, statement) => execFileSync("sqlite3", [file, statement]).toString();
@@ -98,14 +100,18 @@ try {
   const chatToday = new Date(Date.now() + tzOffsetMinutes * 60000).toISOString().slice(0, 10);
   const chatLast = new Date(Date.now() - 3600e3).toISOString().slice(0, 19) + "Z";
   sql(USAGE_DB,
-    "CREATE TABLE usage_events (request_id TEXT PRIMARY KEY, ts TEXT NOT NULL, tenant_id TEXT NOT NULL, virtual_key_id TEXT, org_id TEXT, org_kind TEXT, model TEXT, tokens_in INTEGER, tokens_out INTEGER);" +
-    "INSERT INTO usage_events VALUES ('r1','" + new Date(Date.now() - 3600e3).toISOString().slice(0, 19) + "Z','t1','vk-chat','org-chat','internal','deepseek-flash',10,5);" +
-    "INSERT INTO usage_events VALUES ('r2','" + new Date(Date.now() - 7200e3).toISOString().slice(0, 19) + "Z','t1','vk-chat','org-chat','internal','deepseek-flash',7,3);" +
+    "CREATE TABLE usage_events (request_id TEXT PRIMARY KEY, ts TEXT NOT NULL, tenant_id TEXT NOT NULL, virtual_key_id TEXT, org_id TEXT, org_kind TEXT, model TEXT, tokens_in INTEGER, tokens_out INTEGER, provider TEXT, project_id TEXT, application_id TEXT, tool_id TEXT, subject_id TEXT, status_code INTEGER, cached_tokens INTEGER DEFAULT 0, usage_state TEXT, endpoint_id TEXT);" +
+    "INSERT INTO usage_events (request_id, ts, tenant_id, virtual_key_id, org_id, org_kind, model, tokens_in, tokens_out) VALUES ('r1','" + new Date(Date.now() - 3600e3).toISOString().slice(0, 19) + "Z','t1','vk-chat','org-chat','internal','deepseek-flash',10,5);" +
+    "INSERT INTO usage_events (request_id, ts, tenant_id, virtual_key_id, org_id, org_kind, model, tokens_in, tokens_out) VALUES ('r2','" + new Date(Date.now() - 7200e3).toISOString().slice(0, 19) + "Z','t1','vk-chat','org-chat','internal','deepseek-flash',7,3);" +
     "CREATE TABLE usage_daily (day TEXT NOT NULL, org_id TEXT NOT NULL, org_kind TEXT NOT NULL, project_id TEXT NOT NULL, application_id TEXT NOT NULL, virtual_key_id TEXT NOT NULL, model TEXT NOT NULL, provider TEXT NOT NULL, endpoint_id TEXT NOT NULL, status_code INTEGER NOT NULL, calls INTEGER NOT NULL, failed INTEGER NOT NULL, rejected INTEGER NOT NULL, tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL, cached_tokens INTEGER NOT NULL, not_captured INTEGER NOT NULL, last_ts TEXT NOT NULL, PRIMARY KEY (day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code));" +
     "CREATE TABLE usage_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);" +
     "INSERT INTO usage_meta VALUES ('day_offset_minutes','" + tzOffsetMinutes + "');" +
     "INSERT INTO usage_daily VALUES ('" + chatToday + "','org-chat','internal','','','vk-chat','deepseek-flash','','',200,2,0,0,17,8,0,0,'" + chatLast + "');");
 
+  ensureTestAccount();
+  sql(ADMIN_DB,
+    "INSERT OR REPLACE INTO tracking_providers (provider_id, enabled, updated_by, updated_at) VALUES ('deepseek',0,'regress','2026-12-01T00:00:00Z');" +
+    "INSERT INTO alert_events (ts, rule_id, kind, severity, title, status) VALUES ('2026-12-17T00:00:00Z','quota-default','quota_threshold','warning','对话回归告警','open');");
   children.push(spawn(path.join(ROOT, ".venv", "bin", "python"), [path.join(ROOT, "scripts", "fake-llm.py"), String(FAKE_PORT)], {
     stdio: "ignore",
     env: { ...process.env, NO_PROXY: "127.0.0.1,localhost" },
@@ -116,6 +122,9 @@ try {
     stdio: ["ignore", log, log],
     env: {
       ...process.env,
+      ADMIN_DB,
+      ADMIN_MAIL_WORKER_DISABLED: "1",
+      ONBOARDING_RETRY_WORKER_DISABLED: "1",
       GATEWAY_BASE_URL: "http://127.0.0.1:18080",
       GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
       GATEWAY_BIN: BIN,
@@ -137,7 +146,13 @@ try {
 
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
   page.on("request", (request) => {
-    if (request.method() === "POST" && request.url().includes("/api/change/plan")) planRequests.push(request.postData() || "");
+    if (request.method() !== "POST") return;
+    if (request.url().includes("/api/change/plan")) planRequests.push(request.postData() || "");
+    try {
+      directRequests.push(new URL(request.url()).pathname);
+    } catch {
+      // 非标准 URL 忽略
+    }
   });
   page.on("response", async (response) => {
     if (response.request().method() === "POST" && response.url().includes("/api/change/plan")) {
@@ -164,6 +179,19 @@ try {
     await input.fill(text);
     await page.getByRole("button", { name: "发送" }).click();
     await waitFor();
+  };
+
+  const closeAnyDialog = async () => {
+    try {
+      const dialog = page.locator("[role=dialog]").last();
+      if (!(await dialog.count())) return;
+      const dismiss = dialog.getByRole("button", { name: /^(取消|关闭)$/ }).last();
+      if (await dismiss.count()) await dismiss.click({ timeout: 3000 }).catch(() => undefined);
+      else await page.keyboard.press("Escape");
+      await page.waitForTimeout(150);
+    } catch {
+      // 清理弹窗失败不覆盖原始错误
+    }
   };
 
   // 1) 密钥表格
@@ -242,6 +270,16 @@ try {
     ["list_subscriptions", {}],
     ["list_subscription_costs", { period: "2026-12", view: "periods" }],
     ["list_change_proposals", { status: "pending" }],
+    ["tracking_status", { latest: 2 }],
+    ["list_tracking_sources", {}],
+    ["list_tracking_runs", { limit: 5 }],
+    ["list_provider_balances", {}],
+    ["list_quotas", {}],
+    ["list_model_groups", {}],
+    ["list_alerts", { limit: 10 }],
+    ["list_model_aliases", {}],
+    ["list_endpoint_price_bindings", {}],
+    ["usage_health", {}],
     ["list_providers", {}],
     ["list_endpoints", {}],
     ["routes_for_model", {}],
@@ -259,6 +297,7 @@ try {
     ["probe_endpoint", { endpoint_id: "no-such-endpoint" }],
     ["provider_model_diff", { provider_id: "deepseek" }],
   ];
+  out.readExpected = readCases.map(([name]) => name);
   out.readTools = {};
   for (const [name, args] of readCases) {
     try {
@@ -314,6 +353,7 @@ try {
       };
     });
 
+  out.writeExpected = writeCases.map(([name]) => name);
   const before = await counts();
   out.writeForms = {};
   out.confirmCards = {};
@@ -501,8 +541,11 @@ try {
     const keysAfterRotate = await page.evaluate(() => fetch("/api/keys").then((r) => r.json()));
     out.keyRotateForm.oldExpiresSet = Boolean((keysAfterRotate.keys ?? []).find((k) => k.id === "vk-chat")?.expires_at);
     out.keyRotateForm.newKeyCreated = (keysAfterRotate.keys ?? []).some((k) => k.note === "轮换自 vk-chat");
-  } catch {
-    out.keyRotateForm = { shown: false };
+  } catch (err) {
+    const dialogText = await page.locator("[role=dialog]").last().innerText().catch(() => "");
+    const lastPlan = planResponses[planResponses.length - 1] ?? "";
+    await closeAnyDialog().catch(() => undefined);
+    out.keyRotateForm = { shown: false, error: String(err).slice(0, 300), dialogText: dialogText.slice(0, 400), lastPlan: lastPlan.slice(0, 400) };
   }
 
   // 5e) M12.12-A：重载网关表单 → 独立确认框 → 真调重载接口（网关可达时）并如实显示结果
@@ -623,7 +666,7 @@ try {
     await page.getByRole("button", { name: "我已保存", exact: true }).click();
     await page.waitForTimeout(250);
     const accepted = await page.evaluate(async ({ token, password }) => {
-      const res = await fetch("/api/auth/invite/accept", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, password }) });
+      const res = await fetch("/api/auth/invite/accept", { method: "POST", credentials: "omit", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, password }) });
       return { status: res.status, body: await res.json().catch(() => ({})) };
     }, { token: secondInviteToken, password: ACCOUNT_PASS });
     out.accountFlow.activated = accepted.status === 200 && accepted.body.activated === true;
@@ -794,6 +837,265 @@ try {
     out.backupFlow = { shown: false, error: String(err).slice(0, 200) };
   }
 
+  const waitNotice = async (pattern, timeout = 20000) => {
+    const notice = page.getByText(pattern).last();
+    await notice.waitFor({ timeout });
+    return (await notice.innerText()).trim();
+  };
+
+  // 5i) M12.12：tracking_run 表单确认后直接调运行 / 重试接口（不走变更计划）
+  out.trackingRunForm = { shown: false };
+  try {
+    await sendCallAndWaitForm("propose_tracking_run", { provider_id: "deepseek" });
+    const runForm = page.locator("[data-testid=a2ui-form]").last();
+    await runForm.waitFor({ timeout: 20000 });
+    const runScope = await runForm.locator("#a2ui-scope").inputValue().catch(() => "");
+    const runFormText = await runForm.innerText();
+    const beforeRun = directRequests.length;
+    await runForm.getByRole("button", { name: "下一步：确认运行", exact: true }).click();
+    const runNotice = await waitNotice(/^(运行完成|跟踪运行失败|已有一个跟踪运行)/, 30000);
+    const runPath = directRequests.slice(beforeRun).find((item) => item === "/api/tracking/run") ?? "";
+
+    await sendCallAndWaitForm("propose_tracking_run", { provider_id: "deepseek", source_id: "pricing" });
+    const retryForm = page.locator("[data-testid=a2ui-form]").last();
+    await retryForm.waitFor({ timeout: 20000 });
+    const retryScope = await retryForm.locator("#a2ui-scope").inputValue().catch(() => "");
+    const retryFormText = await retryForm.innerText();
+    const beforeRetry = directRequests.length;
+    await retryForm.getByRole("button", { name: "下一步：确认运行", exact: true }).click();
+    const retryNotice = await waitNotice(/^(重试完成|跟踪运行失败|已有一个跟踪运行)/, 30000);
+    const retryPath = directRequests.slice(beforeRetry).find((item) => item.includes("/api/tracking/providers/deepseek/sources/pricing/retry")) ?? "";
+    out.trackingRunForm = {
+      shown: true,
+      formHasScope: runScope.includes("仅运行接入方 deepseek"),
+      runScope,
+      runPath,
+      runNotice,
+      retryFormHasScope: retryScope.includes("仅重试接入方 deepseek 的数据源 pricing"),
+      retryScope,
+      retryPath,
+      retryNotice,
+    };
+  } catch (err) {
+    await closeAnyDialog();
+    out.trackingRunForm = { shown: false, error: String(err).slice(0, 200) };
+  }
+
+  // 5j) M12.12：key_set_expiry 表单 → 预览变更计划（含日期时间选择器，取消不落库）
+  out.keyExpiryForm = { shown: false };
+  try {
+    await sendCallAndWaitForm("propose_key_set_expiry", { id: "vk-chat" });
+    const expiryForm = page.locator("[data-testid=a2ui-form]").last();
+    await expiryForm.waitFor({ timeout: 20000 });
+    const expiryFormText = await expiryForm.innerText();
+    const expiresValue = await setDateTime(page, expiryForm.locator("#a2ui-expires_at"), "2031-01-01T00:00:00Z");
+    const beforeExpiryPlan = planRequests.length;
+    await expiryForm.getByRole("button", { name: "下一步：预览到期修改", exact: true }).click();
+    const expiryDialog = page.locator("[role=dialog]").filter({ hasText: "对话表单" }).last();
+    await expiryDialog.getByText("改了什么：").waitFor({ timeout: 20000 });
+    let expiryOps = [];
+    try {
+      expiryOps = JSON.parse(planRequests[beforeExpiryPlan] || "{}").ops ?? [];
+    } catch {
+      expiryOps = [];
+    }
+    const currentExpires = await expiryForm.locator("#a2ui-current_expires_at").inputValue().catch(() => "");
+    out.keyExpiryForm = {
+      shown: true,
+      formHasCurrent: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(currentExpires),
+      currentExpires,
+      expiresValue,
+      op: expiryOps[0] ?? null,
+    };
+    await expiryDialog.getByRole("button", { name: "取消" }).click();
+    await page.waitForTimeout(200);
+  } catch (err) {
+    const dialogText = await page.locator("[role=dialog]").last().innerText().catch(() => "");
+    const lastPlan = planResponses[planResponses.length - 1] ?? "";
+    await closeAnyDialog();
+    out.keyExpiryForm = { shown: false, error: String(err).slice(0, 200), dialogText: dialogText.slice(0, 400), lastPlan: lastPlan.slice(0, 400) };
+  }
+
+  // 5k) M12.12：告警写表单直连告警接口（渠道 / 规则 / 静默 / 结束静默 / 确认事件 / 立即评估）
+  out.alertsFlow = { shown: false };
+  let alertStage = "init";
+  try {
+    const initial = await page.evaluate(() => fetch("/api/alerts?limit=200").then((r) => r.json()));
+    const seeded = (initial.events ?? []).find((item) => item.title === "对话回归告警");
+    const eventId = seeded?.id ?? null;
+
+    alertStage = "channel";
+    await sendCallAndWaitForm("propose_alert_channel_upsert", {
+      id: "chat-reg-hook",
+      kind: "webhook",
+      name: "对话回归渠道",
+    });
+    const channelForm = page.locator("[data-testid=a2ui-form]").last();
+    await channelForm.waitFor({ timeout: 20000 });
+    await channelForm.locator("#a2ui-url_ref").fill("CHAT_REG_WEBHOOK");
+    await channelForm.getByRole("button", { name: "下一步：确认保存渠道", exact: true }).click();
+    const channelNotice = await waitNotice("通知渠道已保存：chat-reg-hook");
+
+    alertStage = "rule";
+    await sendCallAndWaitForm("propose_alert_rule_upsert", {
+      id: "chat-reg-rule",
+      kind: "quota_threshold",
+      name: "对话回归规则",
+    });
+    const ruleForm = page.locator("[data-testid=a2ui-form]").last();
+    await ruleForm.waitFor({ timeout: 20000 });
+    await ruleForm.locator("#a2ui-channel_ids").fill("chat-reg-hook");
+    await ruleForm.locator("#a2ui-config_json").fill('{"thresholds": [50]}');
+    await ruleForm.getByRole("button", { name: "下一步：确认保存规则", exact: true }).click();
+    const ruleNotice = await waitNotice("告警规则已保存：chat-reg-rule");
+
+    alertStage = "silence_add";
+    await sendCallAndWaitForm("propose_alert_silence_add", {
+      reason: "对话回归静默",
+      hours: "1",
+      kinds: "quota_threshold",
+    });
+    const silenceForm = page.locator("[data-testid=a2ui-form]").last();
+    await silenceForm.waitFor({ timeout: 20000 });
+    await silenceForm.getByRole("button", { name: "下一步：确认创建静默", exact: true }).click();
+    const silenceNotice = await waitNotice("静默窗口已创建，持续 1 小时");
+    const afterSilence = await page.evaluate(() => fetch("/api/alerts?limit=200").then((r) => r.json()));
+    const silence = (afterSilence.silences ?? []).find((item) => item.reason === "对话回归静默");
+    if (!silence) throw new Error("未找到新建的静默窗口");
+
+    alertStage = "silence_end";
+    await sendCallAndWaitForm("propose_alert_silence_end", { silence_id: silence.id });
+    const endForm = page.locator("[data-testid=a2ui-form]").last();
+    await endForm.waitFor({ timeout: 20000 });
+    await endForm.getByRole("button", { name: "下一步：确认结束静默", exact: true }).click();
+    const endNotice = await waitNotice("已结束静默窗口：" + silence.id);
+
+    alertStage = "event_ack";
+    await sendCallAndWaitForm("propose_alert_event_ack", { event_id: String(eventId) });
+    const ackForm = page.locator("[data-testid=a2ui-form]").last();
+    await ackForm.waitFor({ timeout: 20000 });
+    const ackFormText = await ackForm.innerText();
+    await ackForm.getByRole("button", { name: "下一步：确认告警事件", exact: true }).click();
+    const ackNotice = await waitNotice("已确认告警事件：" + eventId);
+
+    alertStage = "evaluate";
+    await sendCallAndWaitForm("propose_alert_evaluate", {});
+    const evalForm = page.locator("[data-testid=a2ui-form]").last();
+    await evalForm.waitFor({ timeout: 20000 });
+    const evalFormText = await evalForm.innerText();
+    await evalForm.getByRole("button", { name: "下一步：确认评估", exact: true }).click();
+    const evalNotice = await waitNotice(/^评估完成，新建 \d+ 条告警事件$/, 30000);
+
+    const overview = await page.evaluate(() => fetch("/api/alerts?limit=200").then((r) => r.json()));
+    const channel = (overview.channels ?? []).find((item) => item.id === "chat-reg-hook");
+    const rule = (overview.rules ?? []).find((item) => item.id === "chat-reg-rule");
+    const silenceAfter = (overview.silences ?? []).find((item) => item.id === silence.id);
+    const eventAfter = (overview.events ?? []).find((item) => item.id === eventId);
+    out.alertsFlow = {
+      shown: true,
+      channelNotice,
+      ruleNotice,
+      channelSaved: channel?.id === "chat-reg-hook" && channel?.config?.url_ref === "CHAT_REG_WEBHOOK",
+      ruleSaved: rule?.id === "chat-reg-rule" && (rule?.channel_ids ?? []).includes("chat-reg-hook") && (rule?.config?.thresholds ?? []).length === 1,
+      silenceSaved: Boolean(silence) && silenceNotice.includes("静默窗口已创建"),
+      silenceEnded: Boolean(silenceAfter) && silenceAfter.ends_at !== silence.ends_at && endNotice.includes(silence.id),
+      eventAckPrefill: ackFormText.includes("未确认"),
+      eventAcked: Boolean(eventId) && Boolean(eventAfter) && eventAfter.status !== "open" && ackNotice.includes(String(eventId)),
+      evaluateNotice: evalNotice,
+      evaluateFormHasScope: (await evalForm.locator("#a2ui-scope").inputValue().catch(() => "")).includes("不改规则"),
+    };
+  } catch (err) {
+    await closeAnyDialog();
+    out.alertsFlow = { shown: false, stage: alertStage, error: String(err).slice(0, 200) };
+  }
+
+  // 5l) M12.12：重算账期分摊草稿表单 → 直接调分摊接口
+  out.costAllocationForm = { shown: false };
+  try {
+    await sendCallAndWaitForm("propose_cost_allocation_run", { period: "2026-12" });
+    const allocationForm = page.locator("[data-testid=a2ui-form]").last();
+    await allocationForm.waitFor({ timeout: 20000 });
+    const allocationText = await allocationForm.innerText();
+    const beforeAllocation = directRequests.length;
+    await allocationForm.getByRole("button", { name: "下一步：确认重算", exact: true }).click();
+    const allocationNotice = await waitNotice(/^(分摊草稿已重算|操作失败：)/, 30000);
+    const allocationPath = directRequests.slice(beforeAllocation).find((item) => item === "/api/costs/allocation/run") ?? "";
+    out.costAllocationForm = {
+      shown: true,
+      formHasScope: (await allocationForm.locator("#a2ui-scope").inputValue().catch(() => "")).includes("仅重算账期 2026-12"),
+      path: allocationPath,
+      notice: allocationNotice,
+    };
+  } catch (err) {
+    await closeAnyDialog();
+    out.costAllocationForm = { shown: false, error: String(err).slice(0, 200) };
+  }
+
+  // 5m) M12.12：订阅生命周期检查表单 → 二次验证对话框（错密码拒绝，正确密码执行）
+  out.lifecycleDialog = { shown: false };
+  try {
+    await sendCallAndWaitForm("propose_subscription_lifecycle_run", {});
+    const lifecycleForm = page.locator("[data-testid=a2ui-form]").last();
+    await lifecycleForm.waitFor({ timeout: 20000 });
+    const lifecycleText = await lifecycleForm.innerText();
+    await lifecycleForm.getByRole("button", { name: "下一步：确认检查", exact: true }).click();
+    const lifecycleDialog = page.locator("[role=dialog]").filter({ hasText: "二次验证" }).last();
+    await lifecycleDialog.waitFor({ timeout: 20000 });
+    const passwordInput = lifecycleDialog.locator("#chat-lifecycle-password");
+    await passwordInput.fill(TEST_PASSWORD + "-wrong");
+    await lifecycleDialog.getByRole("button", { name: "确认检查", exact: true }).click();
+    await lifecycleDialog.getByText("密码不正确", { exact: false }).waitFor({ timeout: 20000 });
+    const wrongRejected = (await lifecycleDialog.innerText()).includes("密码不正确");
+    await passwordInput.fill(TEST_PASSWORD);
+    await lifecycleDialog.getByRole("button", { name: "确认检查", exact: true }).click();
+    await page.waitForFunction(
+      () => /检查完成：|已有一轮订阅检查|订阅检查失败：/.test(document.body.innerText),
+      null,
+      { timeout: 30000 }
+    );
+    const lifecycleNotice = await page
+      .getByText(/^(检查完成：|已有一轮订阅检查|订阅检查失败：)/)
+      .last()
+      .innerText();
+    out.lifecycleDialog = {
+      shown: true,
+      formHasScope: (await lifecycleForm.locator("#a2ui-scope").inputValue().catch(() => "")).includes("二次验证"),
+      wrongRejected,
+      notice: lifecycleNotice.trim(),
+    };
+  } catch (err) {
+    await closeAnyDialog();
+    out.lifecycleDialog = { shown: false, error: String(err).slice(0, 200) };
+  }
+
+  // 5n) M12.12：同步上游模型清单表单 → 打开同步对话框并触发检测接口
+  out.modelSyncForm = { shown: false };
+  try {
+    const providerId = ids.provider ?? "deepseek";
+    await sendCallAndWaitForm("propose_model_sync", { provider_id: providerId });
+    const syncForm = page.locator("[data-testid=a2ui-form]").last();
+    await syncForm.waitFor({ timeout: 20000 });
+    const syncText = await syncForm.innerText();
+    const beforeSync = directRequests.length;
+    await syncForm.getByRole("button", { name: "下一步：检测上游模型", exact: true }).click();
+    const syncDialog = page.locator("[data-testid=provider-model-sync-dialog]").last();
+    await syncDialog.waitFor({ timeout: 20000 });
+    const dialogText = await syncDialog.innerText();
+    const syncPath = directRequests.slice(beforeSync).find((item) => item.includes("/api/providers/" + providerId + "/model-sync")) ?? "";
+    await syncDialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await page.waitForTimeout(200);
+    out.modelSyncForm = {
+      shown: true,
+      formHasScope: (await syncForm.locator("#a2ui-scope").inputValue().catch(() => "")).includes("只生成待确认的新增线路"),
+      dialogTitle: dialogText.split("\n")[0] ?? "",
+      path: syncPath,
+      requestSeen: Boolean(syncPath),
+    };
+  } catch (err) {
+    await closeAnyDialog();
+    out.modelSyncForm = { shown: false, error: String(err).slice(0, 200) };
+  }
+
   // 6) 上游把工具调用写成了 DSML 标记（DeepSeek V4 流式 + 自动选工具时会漏）：标记不得原样进面板。
   //    能解析的代为执行：「查了」多一行 list_keys、密钥表格多一张；解析不出来的要求重发，重发后调通 gateway_status。
   const countText = (source) => page.evaluate((src) => (document.body.innerText.match(new RegExp(src, "g")) ?? []).length, source);
@@ -930,6 +1232,8 @@ try {
     inPage: sensitiveInPage,
     inLog: sensitiveInLog,
   };
+} catch (err) {
+  out.crash = String(err?.stack ?? err).slice(0, 2000);
 } finally {
   await browser.close();
   for (const child of children) child.kill("SIGTERM");
@@ -963,6 +1267,7 @@ try {
 }
 
 const checks = {
+  noUncaughtCrash: !out.crash,
   indexHtmlRevalidates: out.indexHead?.status === 200 && out.indexHead?.cache === "no-cache",
   panelIsReal: out.panel?.agent >= 1 && out.panel?.model === true && out.panel?.noPrototypeBadge === true,
   keysTableRenders: out.keysTable?.prefix === true && out.keysTable?.status === true && out.keysTable?.noHash === true,
@@ -972,10 +1277,19 @@ const checks = {
   errorIsReadable: out.error === true,
   noKeyLeak: out.leak?.inPage === false && out.leak?.inLog === false,
   narrowScreenNoOverflow: out.overflow1280 !== undefined && out.overflow1280.scrollW <= out.overflow1280.clientW + 1,
-  readToolsAllCovered: Object.keys(out.readTools ?? {}).length >= 25 && Object.values(out.readTools).every((value) => value === true),
+  readToolsAllCovered:
+    Array.isArray(out.readExpected) &&
+    out.readExpected.length === 45 &&
+    Object.keys(out.readTools ?? {}).length === 45 &&
+    out.readExpected.every((name) => out.readTools?.[name] === true),
+  noMissingToolDiagnostics: out.readToolErrors === false,
   officialDraftToolCovered: out.readTools?.list_official_price_drafts === true,
   officialDraftFormPrefill: out.officialDraftForm?.priceId === "deepseek-deepseek-flash" && out.officialDraftForm?.priceModel === "deepseek-flash" && out.officialDraftForm?.priceInput === "2000000" && out.officialDraftForm?.priceEffectiveIsNow === true && out.officialDraftForm?.priceEffectivePicker === true && out.officialDraftForm?.pricePlanOp === "price.publish" && out.officialDraftForm?.ruleId === "deepseek-deepseek-flash-rule" && out.officialDraftForm?.ruleBasePrice === "deepseek-deepseek-flash" && out.officialDraftForm?.ruleHasTextarea === true && (out.officialDraftForm?.ruleJson ?? "").includes("include_base_price"),
-  writeFormsAllCovered: Object.keys(out.writeForms ?? {}).length >= 9 && Object.values(out.writeForms).every((value) => value === true),
+  writeFormsAllCovered:
+    Array.isArray(out.writeExpected) &&
+    out.writeExpected.length >= 14 &&
+    Object.keys(out.writeForms ?? {}).length === out.writeExpected.length &&
+    out.writeExpected.every((name) => out.writeForms?.[name] === true),
   confirmCardThreeItems: Object.values(out.confirmCards ?? {}).every(
     (card) => card.includes("改了什么：") && card.includes("影响哪些模型组：") && card.includes("是否需要重载：")
   ),
@@ -985,7 +1299,7 @@ const checks = {
   providerFormHasCatalogFields: JSON.stringify(out.providerFormFields ?? []) === JSON.stringify(["接入方类型", "官网", "去取密钥的地址", "排序"]),
   dsmlLeakParsedAndExecuted: out.dsmlLeak !== undefined && Object.values(out.dsmlLeak).every((value) => value === true),
   dsmlLeakUnparseableRetried: out.dsmlLeakBad !== undefined && Object.values(out.dsmlLeakBad).every((value) => value === true),
-  routesTablePerModelGroup: out.routesTable === null || Object.values(out.routesTable).every((value) => value === true),
+  routesTablePerModelGroup: out.routesTable == null || Object.values(out.routesTable).every((value) => value === true),
   emptyAnswerRetried: out.emptyAnswerRetried?.conclusion === true,
   // P3：配置类请求先出表单（空 id 也出空表单）；credential_ref 自动生成不再手填
   providerNewFormFromRequest: out.providerNewForm?.autoForm === true && out.providerNewForm?.noCredentialRefField === true && out.providerNewForm?.hasCatalog === true,
@@ -998,6 +1312,47 @@ const checks = {
   // M12.12-B：账号与权限写表单 + 立即备份
   accountFlow: out.accountFlow?.shown === true && out.accountFlow?.formFields === true && out.accountFlow?.dialogShown === true && out.accountFlow?.createdRole === "internal_readonly" && out.accountFlow?.accountIdLooksRight === true && out.accountFlow?.firstInviteShown === true && out.accountFlow?.inviteGoneAfterClose === true && out.accountFlow?.reinviteNewLink === true && out.accountFlow?.activated === true && out.accountFlow?.roleChanged === true && out.accountFlow?.disabled === true && out.accountFlow?.enabled === true && out.accountFlow?.resetPassword?.wrongRejected === true && out.accountFlow?.resetPassword?.doneShown === true && out.accountFlow?.resetPassword?.noPasswordInPage === true && out.accountFlow?.audit?.ops === true && out.accountFlow?.audit?.noSecret === true,
   backupFlow: out.backupFlow?.shown === true && out.backupFlow?.formHasScope === true && out.backupFlow?.resultShown === true && out.backupFlow?.bundleCreated === true && out.backupFlow?.cancelNoNewBundle === true && out.backupFlow?.failureShown === true && out.backupFlow?.retrySucceeded === true,
+  // M12.11 / M12.12 业务补充：新增只读工具、跟踪运行、密钥到期、告警、成本分摊、生命周期、模型同步
+  trackingRunDirectForm:
+    out.trackingRunForm?.shown === true &&
+    out.trackingRunForm?.formHasScope === true &&
+    out.trackingRunForm?.runPath === "/api/tracking/run" &&
+    /^运行完成/.test(out.trackingRunForm?.runNotice ?? "") &&
+    out.trackingRunForm?.retryFormHasScope === true &&
+    Boolean(out.trackingRunForm?.retryPath) &&
+    /^(重试完成|跟踪运行失败)/.test(out.trackingRunForm?.retryNotice ?? ""),
+  keyExpiryPlanForm:
+    out.keyExpiryForm?.shown === true &&
+    out.keyExpiryForm?.formHasCurrent === true &&
+    out.keyExpiryForm?.op?.op === "key.set_expiry" &&
+    out.keyExpiryForm?.op?.id === "vk-chat" &&
+    out.keyExpiryForm?.op?.expires_at === out.keyExpiryForm?.expiresValue,
+  alertsFormsDirect:
+    out.alertsFlow?.shown === true &&
+    out.alertsFlow?.channelSaved === true &&
+    out.alertsFlow?.ruleSaved === true &&
+    out.alertsFlow?.silenceSaved === true &&
+    out.alertsFlow?.silenceEnded === true &&
+    out.alertsFlow?.eventAckPrefill === true &&
+    out.alertsFlow?.eventAcked === true &&
+    out.alertsFlow?.evaluateFormHasScope === true &&
+    /^评估完成，新建 \d+ 条告警事件$/.test(out.alertsFlow?.evaluateNotice ?? ""),
+  costAllocationDirectForm:
+    out.costAllocationForm?.shown === true &&
+    out.costAllocationForm?.formHasScope === true &&
+    out.costAllocationForm?.path === "/api/costs/allocation/run" &&
+    /^分摊草稿已重算：2026-12/.test(out.costAllocationForm?.notice ?? ""),
+  lifecycleReauthDialog:
+    out.lifecycleDialog?.shown === true &&
+    out.lifecycleDialog?.formHasScope === true &&
+    out.lifecycleDialog?.wrongRejected === true &&
+    /^检查完成：/.test(out.lifecycleDialog?.notice ?? ""),
+  modelSyncDialogFromForm:
+    out.modelSyncForm?.shown === true &&
+    out.modelSyncForm?.formHasScope === true &&
+    out.modelSyncForm?.requestSeen === true &&
+    (out.modelSyncForm?.dialogTitle ?? "").startsWith("同步 ") &&
+    (out.modelSyncForm?.dialogTitle ?? "").includes("的上游模型清单"),
   chatLogsPersistedAndRedacted: out.logs?.status === 200 && out.logs?.conversationId === true && out.logs?.redactedFlag === true && out.logs?.turns >= 10 && out.logs?.toolCallsRecorded === true && out.logs?.errorRecorded === true && out.logs?.diagnosticRecorded === true && out.logs?.userMessageRedacted === true && out.logs?.noRawKeyInLogs === true && out.logs?.noSecretInLogs === true && out.logs?.noTestKeyInDb === true && out.logs?.noAccountSecretsInLogs === true,
   accountTestCleanedUp: out.accountCleanup === true,
 };

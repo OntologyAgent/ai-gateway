@@ -424,6 +424,9 @@ def summary(
             f"SELECT COALESCE(SUM(calls), 0) AS n FROM usage_daily WHERE {stored_where}",
             stored_args,
         ).fetchone()
+        total = totals["calls"]
+        availability_rate = round((total - totals["failed"]) / total, 4) if total else None
+        error_rate = round((totals["failed"] + totals["rejected"]) / total, 4) if total else None
         return {
             "window_hours": days * 24,
             "window_days": days,
@@ -431,9 +434,12 @@ def summary(
             "to_day": to_day,
             "sampled_at": _now_iso(),
             "last_event_at": last["last_ts"] if last is not None else None,
-            "total": totals["calls"],
+            "total": total,
             "failed": totals["failed"],
             "rejected": totals["rejected"],
+            # 可用率 = 非 5xx / 总调用；错误率 = (5xx + 被拒 401/429) / 总调用；无调用时为 None。
+            "availability_rate": availability_rate,
+            "error_rate": error_rate,
             "tokens_in": totals["tokens_in"],
             "tokens_out": totals["tokens_out"],
             "cached_tokens": totals["cached_tokens"],

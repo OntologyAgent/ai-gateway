@@ -56,6 +56,7 @@ try {
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
   await page.goto(BASE + "/changes", { waitUntil: "networkidle" });
   await loginAdmin(page, { waitMs: 1200 });
+  out.actorAccountId = await page.evaluate(() => fetch("/api/auth/session").then((r) => r.json()).then((b) => b.account?.id ?? ""));
   const apply = (ops, reason) =>
     page.evaluate(async (payload) => {
       const plan = await fetch("/api/change/plan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }).then((r) => r.json());
@@ -191,7 +192,7 @@ const checks = {
   configRowHasCategory: out.configRow?.category === "config" && out.configRow?.result === "applied",
   configRowHasScope: same(out.configRow?.scope, ["org-ext", "org-int"]),
   configRowHasKeyChangesOnly: same(diffOf(out.configRow), { priority: [45, 46] }),
-  configRowHasReasonAndSource: /改优先级/.test(out.configRow?.reason ?? "") && out.configRow?.source_ip === "127.0.0.1" && out.configRow?.actor === "admin",
+  configRowHasReasonAndSource: /改优先级/.test(out.configRow?.reason ?? "") && out.configRow?.source_ip === "127.0.0.1" && Boolean(out.actorAccountId) && out.configRow?.actor === out.actorAccountId,
   autoReloadIsAudited: out.autoReload?.category === "reload" && out.autoReload?.result === "applied" && /已加载 \d+ 个接入点/.test(out.autoReload?.detail ?? ""),
   manualReloadIsAudited: out.manualReload?.category === "reload" && /已加载/.test(out.manualReload?.detail ?? ""),
   unreachableReloadRecordedAsFailed: out.deadReload?.status === 502 && out.failedReload?.result === "failed" && out.failedReload?.category === "reload" && out.rowsAfterFailed === 1,

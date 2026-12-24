@@ -1,6 +1,6 @@
 """V1.2 告警与通知（M5.8 / M11.1–M11.7 / M14.21）。
 
-- 规则：配额阈值、成本异常、上游故障、凭证到期、安全通知；每类有默认配置。
+- 规则：配额阈值、成本异常、上游故障、凭证到期、安全通知、入驻任务失败、上游跟踪失败；每类有默认配置。
 - 通知渠道：webhook / 飞书 / 企业微信 / 邮件。凭据只走环境变量：渠道配置里保存的是变量名（*_ref），
   不是 URL 或口令本身；日志与响应都不出现值。
 - 订阅与静默：规则的 channel_ids / recipients / subscriber_roles 控制谁能收到哪类；silences 在窗口内静默。
@@ -30,7 +30,15 @@ from server.system import catalog_governance as catalog_governance
 
 router = APIRouter()
 
-RULE_KINDS = ("quota_threshold", "cost_anomaly", "upstream_failure", "credential_expiry", "security")
+RULE_KINDS = (
+    "quota_threshold",
+    "cost_anomaly",
+    "upstream_failure",
+    "credential_expiry",
+    "security",
+    "onboarding_failure",
+    "tracking_failure",
+)
 CHANNEL_KINDS = ("webhook", "feishu", "wecom", "email")
 ENV_REF_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
@@ -48,6 +56,13 @@ DEFAULT_CONFIGS: dict[str, dict[str, Any]] = {
     },
     "credential_expiry": {"key_expiry_days": 7, "upstream_rotation_days": 90},
     "security": {},
+    "onboarding_failure": {"enabled": True, "thresholds": {"attempts": 1}},
+    "tracking_failure": {
+        "enabled": True,
+        "consecutive_failures": 3,
+        "parse_failures": 1,
+        "analysis_unavailable": 3,
+    },
 }
 DEFAULT_RULES = [
     ("quota-default", "quota_threshold", "配额阈值告警"),
@@ -55,6 +70,8 @@ DEFAULT_RULES = [
     ("upstream-default", "upstream_failure", "上游故障告警"),
     ("credential-default", "credential_expiry", "凭证到期提醒"),
     ("security-default", "security", "安全通知"),
+    ("onboarding-default", "onboarding_failure", "入驻任务失败告警"),
+    ("tracking-default", "tracking_failure", "上游跟踪失败告警"),
 ]
 
 
@@ -249,6 +266,31 @@ def validate_rule_payload(body: dict[str, Any], channel_ids: set[str]) -> str | 
         for item in thresholds:
             if not isinstance(item, (int, float)) or not (1 <= item <= 1000):
                 return "thresholds 每项必须在 1–1000 之间"
+    if "enabled" in config and not isinstance(config["enabled"], bool) and kind in (
+        "onboarding_failure",
+        "tracking_failure",
+    ):
+        return "config.enabled 必须是布尔值"
+    if kind == "onboarding_failure":
+        thresholds = config.get("thresholds", {"attempts": 1})
+        if isinstance(thresholds, dict):
+            attempts = thresholds.get("attempts", 1)
+            if not isinstance(attempts, int) or isinstance(attempts, bool) or attempts < 1:
+                return "config.thresholds.attempts 必须是正整数"
+        elif isinstance(thresholds, list):
+            if not thresholds:
+                return "thresholds 必须是非空数组"
+            for item in thresholds:
+                if not isinstance(item, int) or isinstance(item, bool) or not (1 <= item <= 1000):
+                    return "thresholds 每项必须是 1–1000 的整数"
+        else:
+            return "config.thresholds 必须是对象或数组"
+    if kind == "tracking_failure":
+        for field in ("consecutive_failures", "parse_failures", "analysis_unavailable"):
+            if field in config:
+                value = config[field]
+                if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                    return f"config.{field} 必须是正整数"
     for field in (
         "day_over_day_percent",
         "key_spike_percent",
@@ -267,7 +309,49 @@ def validate_rule_payload(body: dict[str, Any], channel_ids: set[str]) -> str | 
     return None
 
 
+def _ensure_rule_kind_schema(conn: sqlite3.Connection) -> None:
+    """老库 alert_rules 的 kind CHECK 只含 5 类；按需原地重建表放开新规则类型，保留已有规则。"""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='alert_rules'"
+    ).fetchone()
+    if row is None:
+        return
+    existing_sql = str(row[0] or "")
+    if all("'" + kind + "'" in existing_sql for kind in RULE_KINDS):
+        return
+    kinds_sql = ", ".join("'" + kind + "'" for kind in RULE_KINDS)
+    columns = (
+        "id, kind, name, enabled, config_json, channel_ids_json, recipients_json, "
+        "subscriber_roles_json, updated_by, updated_at"
+    )
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute(
+            "CREATE TABLE alert_rules_migrated ("
+            " id TEXT PRIMARY KEY,"
+            f" kind TEXT NOT NULL CHECK(kind IN ({kinds_sql})),"
+            " name TEXT NOT NULL,"
+            " enabled INTEGER NOT NULL DEFAULT 1,"
+            " config_json TEXT NOT NULL DEFAULT '{}',"
+            " channel_ids_json TEXT NOT NULL DEFAULT '[]',"
+            " recipients_json TEXT NOT NULL DEFAULT '[]',"
+            " subscriber_roles_json TEXT NOT NULL DEFAULT '[]',"
+            " updated_by TEXT,"
+            " updated_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            f"INSERT INTO alert_rules_migrated ({columns}) SELECT {columns} FROM alert_rules"
+        )
+        conn.execute("DROP TABLE alert_rules")
+        conn.execute("ALTER TABLE alert_rules_migrated RENAME TO alert_rules")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+
+
 def _ensure_default_rules(conn: sqlite3.Connection) -> None:
+    _ensure_rule_kind_schema(conn)
     now = _iso()
     for rid, kind, name in DEFAULT_RULES:
         existing = conn.execute("SELECT 1 FROM alert_rules WHERE id=?", (rid,)).fetchone()
@@ -553,9 +637,39 @@ def _org_contact_emails(main: Any, policy: dict[str, Any]) -> list[str]:
             return []
         kind = policy.get("scope_kind")
         scope_id = policy.get("scope_id")
+        tables = {
+            str(item[0])
+            for item in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
         if kind == "org":
             row = conn.execute(
                 "SELECT contact_email FROM organizations WHERE id=?", (scope_id,)
+            ).fetchone()
+        elif kind == "team" and "teams" in tables:
+            row = conn.execute(
+                "SELECT o.contact_email FROM teams t JOIN organizations o ON o.id = t.organization_id WHERE t.id = ?",
+                (scope_id,),
+            ).fetchone()
+        elif kind == "project" and "projects" in tables and "teams" in tables:
+            row = conn.execute(
+                "SELECT o.contact_email FROM projects p JOIN teams t ON t.id = p.team_id "
+                "JOIN organizations o ON o.id = t.organization_id WHERE p.id = ?",
+                (scope_id,),
+            ).fetchone()
+        elif kind == "user" and "organization_memberships" in tables:
+            row = conn.execute(
+                "SELECT o.contact_email FROM organization_memberships m "
+                "JOIN organizations o ON o.id = m.organization_id "
+                "WHERE m.user_id = ? AND m.enabled = 1 AND o.enabled = 1 ORDER BY m.organization_id LIMIT 1",
+                (scope_id,),
+            ).fetchone()
+        elif kind == "agent" and "virtual_keys" in tables:
+            row = conn.execute(
+                "SELECT o.contact_email FROM virtual_keys k "
+                "LEFT JOIN teams t ON t.id = k.team_id "
+                "JOIN organizations o ON o.id = COALESCE(k.organization_id, t.organization_id) "
+                "WHERE k.agent_id = ? LIMIT 1",
+                (scope_id,),
             ).fetchone()
         elif kind == "key":
             row = conn.execute(
@@ -603,12 +717,235 @@ def _event_recipients(conn: sqlite3.Connection, rule: dict[str, Any] | None, ext
     return seen
 
 
-def evaluate_all(main: Any) -> dict[str, Any]:
+_EMAIL_TEXT_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_SENSITIVE_TEXT_RE = re.compile(
+    r"(?i)((?:[A-Za-z0-9]+[_-])*(?:password|passwd|pwd|token|secret|api[_-]?key|apikey|authorization|cookie|session|credential)"
+    r"[\"\'\s:=-]+)([A-Za-z0-9._~+/=-]{2,})"
+)
+_BEARER_TEXT_RE = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{2,}")
+
+
+def _redact_text(raw: Any, limit: int = 240) -> str:
+    """告警明细脱敏：去掉邮箱、令牌/口令等敏感值，并截断过长文本。"""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    text = _EMAIL_TEXT_RE.sub("[已脱敏邮箱]", text)
+    text = _BEARER_TEXT_RE.sub(lambda m: m.group(1) + "[已脱敏]", text)
+    text = _SENSITIVE_TEXT_RE.sub(lambda m: m.group(1) + "[已脱敏]", text)
+    if len(text) > limit:
+        text = text[: max(1, limit - 1)] + "…"
+    return text
+
+
+def _table_names(conn: sqlite3.Connection) -> set[str]:
+    try:
+        return {str(row[0]) for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    except sqlite3.Error:
+        return set()
+
+
+def _onboarding_thresholds(config: dict[str, Any]) -> list[int]:
+    raw = config.get("thresholds", {"attempts": 1})
+    if isinstance(raw, dict):
+        raw = [raw.get("attempts", 1)]
+    if not isinstance(raw, list):
+        raw = [1]
+    thresholds: list[int] = []
+    for item in raw:
+        if isinstance(item, int) and not isinstance(item, bool) and item >= 1 and item not in thresholds:
+            thresholds.append(item)
+    return sorted(thresholds) or [1]
+
+
+def _evaluate_onboarding_failure(main: Any, config: dict[str, Any], emit: Any, now: datetime, conn: sqlite3.Connection) -> None:
+    """M17.14 入驻任务失败：扫描 admin_onboarding_jobs，按 job + attempts/updated_at 去重。"""
+    if not config.get("enabled", True):
+        return
+    if "admin_onboarding_jobs" not in _table_names(conn):
+        return
+    thresholds = _onboarding_thresholds(config)
+    try:
+        rows = conn.execute(
+            "SELECT id, source_kind, source_id, attempts, last_error, updated_at "
+            "FROM admin_onboarding_jobs WHERE status='failed' ORDER BY updated_at DESC, id DESC LIMIT 200"
+        ).fetchall()
+    except sqlite3.Error:
+        return
+    for row in rows:
+        attempts = int(row["attempts"] or 0)
+        updated_at = str(row["updated_at"] or "")
+        job_id = str(row["id"])
+        source_kind = str(row["source_kind"] or "")
+        for threshold in thresholds:
+            if attempts < threshold:
+                continue
+            dedupe = f"onboarding:{job_id}:{attempts}:{updated_at}:{threshold}"
+            detail = {
+                "metric": "onboarding_job_failed",
+                "job_id": job_id,
+                "source_kind": source_kind,
+                "source_id": _redact_text(row["source_id"], 80),
+                "attempts": attempts,
+                "threshold": threshold,
+                "updated_at": updated_at,
+                "last_error": _redact_text(row["last_error"], 200),
+            }
+            emit(
+                "onboarding_failure",
+                "critical" if attempts >= 3 else "warning",
+                f"入驻任务失败：{source_kind or '未知来源'} {job_id}（已尝试 {attempts} 次）",
+                detail,
+                dedupe,
+            )
+
+
+def _tracking_error_is_parse(error: str | None) -> bool:
+    text = str(error or "").strip().lower()
+    return any(
+        text.startswith(prefix)
+        for prefix in ("parse_error", "parse_failed", "unsupported_content", "empty_content", "extract_")
+    )
+
+
+def _evaluate_tracking_failure(main: Any, config: dict[str, Any], emit: Any, now: datetime, conn: sqlite3.Connection) -> None:
+    """M15.10 上游跟踪失败：来源连续抓取失败、解析失败、分析不可用连续达阈值时告警。"""
+    if not config.get("enabled", True):
+        return
+    tables = _table_names(conn)
+    if not {"tracking_runs", "tracking_run_items"} <= tables:
+        return
+    fail_threshold = int(config.get("consecutive_failures") or 3)
+    parse_threshold = int(config.get("parse_failures") or 1)
+    analysis_threshold = int(config.get("analysis_unavailable") or 3)
+
+    try:
+        rows = conn.execute(
+            "SELECT ri.provider_id, ri.source_id, ri.status, ri.error, ri.run_id, "
+            "r.started_at, r.trigger FROM tracking_run_items ri "
+            "JOIN tracking_runs r ON r.run_id = ri.run_id "
+            "ORDER BY r.started_at DESC, r.rowid DESC, ri.rowid DESC LIMIT 2000"
+        ).fetchall()
+    except sqlite3.Error:
+        rows = []
+    streaks: dict[tuple[str, str], dict[str, Any]] = {}
+    parse_state: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in rows:
+        key = (str(row["provider_id"]), str(row["source_id"]))
+        failed = str(row["status"]) == "failed"
+        state = streaks.setdefault(
+            key,
+            {"done": False, "count": 0, "start_run": None, "error": None, "trigger": ""},
+        )
+        if not state["done"]:
+            if failed:
+                state["count"] += 1
+                state["start_run"] = str(row["run_id"])
+                state["error"] = row["error"]
+                state["trigger"] = str(row["trigger"] or "")
+            else:
+                state["done"] = True
+        parse = parse_state.setdefault(key, {"done": False, "count": 0, "start_run": None, "error": None})
+        if not parse["done"]:
+            if failed and _tracking_error_is_parse(row["error"]):
+                parse["count"] += 1
+                parse["start_run"] = str(row["run_id"])
+                parse["error"] = row["error"]
+            else:
+                parse["done"] = True
+
+    for (provider_id, source_id), state in sorted(parse_state.items()):
+        if state["count"] < parse_threshold:
+            continue
+        emit(
+            "tracking_failure",
+            "warning",
+            f"上游跟踪解析失败：{provider_id}/{source_id} 连续 {state['count']} 次",
+            {
+                "metric": "parse_failure",
+                "provider_id": provider_id,
+                "source_id": source_id,
+                "parse_failures": state["count"],
+                "threshold": parse_threshold,
+                "run_id": state["start_run"],
+                "error": _redact_text(state["error"], 200),
+            },
+            f"tracking:parse:{provider_id}:{source_id}:{state['start_run']}",
+        )
+    for (provider_id, source_id), state in sorted(streaks.items()):
+        if state["count"] < fail_threshold:
+            continue
+        emit(
+            "tracking_failure",
+            "critical",
+            f"上游跟踪连续失败：{provider_id}/{source_id} 连续 {state['count']} 次",
+            {
+                "metric": "consecutive_failures",
+                "provider_id": provider_id,
+                "source_id": source_id,
+                "consecutive_failures": state["count"],
+                "threshold": fail_threshold,
+                "run_id": state["start_run"],
+                "trigger": state["trigger"],
+                "error": _redact_text(state["error"], 200),
+            },
+            f"tracking:fail:{provider_id}:{source_id}:{state['start_run']}",
+        )
+
+    if "tracking_events" not in tables:
+        return
+    try:
+        events = conn.execute(
+            "SELECT id, event, detail_json FROM tracking_events "
+            "WHERE event IN ('analysis_unavailable', 'analysis_llm') ORDER BY id DESC LIMIT 2000"
+        ).fetchall()
+    except sqlite3.Error:
+        events = []
+    analysis: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in events:
+        detail = _json_col(row["detail_json"], {})
+        provider_id = str(detail.get("provider_id") or "")
+        source_id = str(detail.get("source_id") or "")
+        if not provider_id or not source_id:
+            continue
+        key = (provider_id, source_id)
+        state = analysis.setdefault(key, {"done": False, "count": 0, "start_id": None, "run_id": None, "reason": None})
+        if state["done"]:
+            continue
+        if str(row["event"]) == "analysis_llm":
+            state["done"] = True
+            continue
+        state["count"] += 1
+        state["start_id"] = int(row["id"])
+        state["run_id"] = detail.get("run_id")
+        state["reason"] = detail.get("fallback_reason")
+    for (provider_id, source_id), state in sorted(analysis.items()):
+        if state["count"] < analysis_threshold:
+            continue
+        emit(
+            "tracking_failure",
+            "warning",
+            f"上游跟踪分析不可用：{provider_id}/{source_id} 连续 {state['count']} 次",
+            {
+                "metric": "analysis_unavailable",
+                "provider_id": provider_id,
+                "source_id": source_id,
+                "analysis_unavailable": state["count"],
+                "threshold": analysis_threshold,
+                "run_id": state["run_id"],
+                "fallback_reason": _redact_text(state["reason"], 200),
+            },
+            f"tracking:analysis:{provider_id}:{source_id}:{state['start_id']}",
+        )
+
+
+def evaluate_all(main: Any, *, only_kinds: tuple[str, ...] | list[str] | None = None) -> dict[str, Any]:
     admin_db = main.ADMIN_DB
     conn = _admin_conn(admin_db, write=True)
     if conn is None:
         return {"created": [], "evaluated": 0}
     created: list[dict[str, Any]] = []
+    allowed_kinds = set(only_kinds) if only_kinds is not None else None
     try:
         _ensure_default_rules(conn)
         rules = _load_rules(conn)
@@ -616,8 +953,11 @@ def evaluate_all(main: Any) -> dict[str, Any]:
         enabled_channels = [item for item in channels.values() if item["enabled"]]
         by_kind: dict[str, list[dict[str, Any]]] = {}
         for rule in rules:
-            if rule["enabled"]:
-                by_kind.setdefault(rule["kind"], []).append(rule)
+            if not rule["enabled"]:
+                continue
+            if allowed_kinds is not None and rule["kind"] not in allowed_kinds:
+                continue
+            by_kind.setdefault(rule["kind"], []).append(rule)
         now = _now()
 
         def emit(kind: str, severity: str, title: str, detail: dict[str, Any], dedupe: str | None, extra_recipients: list[str] | None = None) -> None:
@@ -661,7 +1001,7 @@ def evaluate_all(main: Any) -> dict[str, Any]:
                 continue
             for rule in by_kind.get("quota_threshold", []):
                 thresholds = (rule.get("config") or {}).get("thresholds") or [50, 80, 100]
-                for threshold in sorted(thresholds):
+                for threshold in sorted(thresholds, reverse=True):
                     if percent < threshold:
                         continue
                     period = policy.get("period") or "month"
@@ -697,6 +1037,14 @@ def evaluate_all(main: Any) -> dict[str, Any]:
         for rule in by_kind.get("credential_expiry", []):
             config = {**DEFAULT_CONFIGS["credential_expiry"], **(rule.get("config") or {})}
             _evaluate_credential_expiry(main, config, emit, now)
+        # 5) 入驻任务失败（M17.14）
+        for rule in by_kind.get("onboarding_failure", []):
+            config = {**DEFAULT_CONFIGS["onboarding_failure"], **(rule.get("config") or {})}
+            _evaluate_onboarding_failure(main, config, emit, now, conn)
+        # 6) 上游跟踪失败 / 分析不可用（M15.10）
+        for rule in by_kind.get("tracking_failure", []):
+            config = {**DEFAULT_CONFIGS["tracking_failure"], **(rule.get("config") or {})}
+            _evaluate_tracking_failure(main, config, emit, now, conn)
     except sqlite3.Error as exc:
         return {"created": created, "error": type(exc).__name__}
     finally:
@@ -829,19 +1177,25 @@ def _evaluate_upstream_failure(main: Any, config: dict[str, Any], emit: Any, now
         since_hour = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         since_baseline = (now - timedelta(hours=25)).strftime("%Y-%m-%dT%H:%M:%SZ")
         threshold = int(config.get("consecutive_5xx") or 5)
+        # 只看每个接入方最近 threshold 条调用是否全部 5xx：中间夹着一次成功就不算「连续」。
         rows = usage.execute(
-            "SELECT COALESCE(provider,'unknown') AS provider, COUNT(*) AS n FROM usage_events "
-            "WHERE ts >= ? AND status_code >= 500 GROUP BY provider",
-            (since_hour,),
+            "SELECT provider, status_code FROM ("
+            "  SELECT COALESCE(provider,'unknown') AS provider, status_code, ROW_NUMBER() OVER ("
+            "    PARTITION BY COALESCE(provider,'unknown') ORDER BY ts DESC, request_id DESC"
+            "  ) AS rn FROM usage_events WHERE ts >= ?"
+            ") WHERE rn <= ?",
+            (since_hour, threshold),
         ).fetchall()
+        by_provider: dict[str, list[int]] = {}
         for row in rows:
-            if int(row["n"] or 0) >= threshold:
-                provider = str(row["provider"])
+            by_provider.setdefault(str(row["provider"]), []).append(int(row["status_code"] or 0))
+        for provider, codes in sorted(by_provider.items()):
+            if len(codes) >= threshold and all(code >= 500 for code in codes[:threshold]):
                 emit(
                     "upstream_failure",
                     "critical",
-                    f"上游 {provider} 最近一小时 5xx 达 {row['n']} 次",
-                    {"metric": "consecutive_5xx", "provider": provider, "count": int(row["n"])},
+                    f"上游 {provider} 最近一小时连续 5xx {len(codes)} 次",
+                    {"metric": "consecutive_5xx", "provider": provider, "count": len(codes), "threshold": threshold},
                     f"upstream:5xx:{provider}:{now.strftime('%Y-%m-%dT%H')}",
                 )
         pct = float(config.get("ttft_degradation_percent") or 100)
@@ -959,6 +1313,7 @@ async def notify_security_event(admin_db: str, title: str, detail: dict[str, Any
         if conn is None:
             return
         try:
+            _ensure_default_rules(conn)
             rows = conn.execute(
                 "SELECT * FROM alert_rules WHERE kind='security' AND enabled=1"
             ).fetchall()
@@ -967,13 +1322,33 @@ async def notify_security_event(admin_db: str, title: str, detail: dict[str, Any
             rules = [_rule_public(row) for row in rows]
             channels = {item["id"]: item for item in _load_channels(conn)}
             now = _now()
+            account_emails: list[str] = []
+            if account_login:
+                if EMAIL_RE.match(account_login):
+                    account_emails.append(account_login)
+                try:
+                    cols = {str(row[1]) for row in conn.execute("PRAGMA table_info(admin_accounts)").fetchall()}
+                    if "email" in cols and "login_name" in cols:
+                        email_row = conn.execute(
+                            "SELECT email FROM admin_accounts WHERE login_name=? LIMIT 1", (account_login,)
+                        ).fetchone()
+                        email = str(email_row["email"] or "") if email_row is not None else ""
+                        if EMAIL_RE.match(email) and email not in account_emails:
+                            account_emails.append(email)
+                except sqlite3.Error:
+                    pass
+            silenced = _active_silence(conn, "security", now)
             for rule in rules:
                 detail_with = dict(detail)
                 recipients = _event_recipients(conn, rule, [])
-                if account_login and EMAIL_RE.match(account_login) and account_login not in recipients:
-                    recipients.append(account_login)
+                for email in account_emails:
+                    if email not in recipients:
+                        recipients.append(email)
                 if recipients:
                     detail_with["recipients"] = recipients
+                if silenced is not None:
+                    detail_with["silenced"] = True
+                    detail_with["silence_reason"] = silenced["reason"]
                 event = _create_event(
                     conn,
                     rule_id=rule["id"],
@@ -989,7 +1364,7 @@ async def notify_security_event(admin_db: str, title: str, detail: dict[str, Any
                 target_channels = [channels[cid] for cid in rule.get("channel_ids") or [] if cid in channels and channels[cid]["enabled"]]
                 if not rule.get("channel_ids"):
                     target_channels = [item for item in channels.values() if item["enabled"]]
-                if target_channels:
+                if target_channels and silenced is None:
                     await asyncio.to_thread(_dispatch_event, admin_db, event["id"], rule, target_channels, event)
         finally:
             conn.close()
@@ -1127,6 +1502,7 @@ async def upsert_rule(request: Request) -> JSONResponse:
         problem = validate_rule_payload(body, channel_ids)
         if problem:
             return JSONResponse({"error": "invalid_parameters", "detail": problem}, status_code=422)
+        _ensure_rule_kind_schema(conn)
         existing = conn.execute("SELECT * FROM alert_rules WHERE id=?", (body["id"],)).fetchone()
         conn.execute(
             "INSERT INTO alert_rules (id, kind, name, enabled, config_json, channel_ids_json, recipients_json, "

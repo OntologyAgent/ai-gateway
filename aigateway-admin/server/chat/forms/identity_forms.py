@@ -382,6 +382,25 @@ def build(prefills: dict) -> dict:
                 _field("key_alias", "密钥别名（可选）", placeholder="客服机器人生产"),
             ],
         },
+        "key_set_expiry": {
+            "title": "修改密钥到期时间",
+            "description": "只改到期时间，不动归属与可用模型；留空就是永不过期。到期时间改动属于敏感操作，预览确认时需要二次验证；已过期的密钥改到将来会重新可用。",
+            "op": "key.set_expiry",
+            "prefill": prefills["prefill_key_set_expiry"],
+            "summary": "修改一把密钥的到期时间（留空 = 永不过期）；出表单，预览确认后才落库。",
+            "properties": {
+                "id": _id_prop("密钥编号"),
+                "expires_at": {"type": "string", "description": "到期时间（带时区秒级 RFC 3339）；留空表示永不过期"},
+            },
+            "required": ["id"],
+            "submit_label": "下一步：预览到期修改",
+            "fields": [
+                _field("id", "密钥编号", required=True, placeholder="k-1"),
+                _field("key_prefix", "脱敏前缀（只读展示）"),
+                _field("current_expires_at", "当前到期时间（只读展示，空 = 永不过期）"),
+                _field("expires_at", "新的到期时间（可选，留空 = 永不过期）", kind="datetime", placeholder="2030-01-01T00:00:00Z", help_text="按本地时区选择；必须晚于当前时刻，留空即永不过期"),
+            ],
+        },
         "key_block": {
             "title": "封禁密钥",
             "description": "临时封禁：认证失败但保留密钥行，可解封；区别于不可逆的吊销。",

@@ -1,4 +1,4 @@
-"""变更记录读取：登记库 admin_changes 与管理库权限/计价审计合并投影。
+"""变更记录读取：登记库 admin_changes 与管理库权限/计价/跟踪生命周期审计合并投影。
 
 从 main.py 迁出；配置与审计源经 server.main 动态解析，保持 main.ADMIN_DB / REGISTRY_DB 与 pricing_service patch 点。
 """
@@ -100,5 +100,20 @@ def _load_changes(limit: int, category: str | None, audit_filter: str | None) ->
         rows.extend(main.permission_changes(main.ADMIN_DB, limit=limit))
     if wanted in (None, "price") and audit_filter in (None, "price_quota"):
         rows.extend(main.pricing_service.pricing_changes(main.ADMIN_DB, limit=limit))
+    # M15.11：跟踪提案生命周期（发现/合并/编辑/忽略/驳回/确认中/已生效/失败）投影进变更记录
+    if audit_filter is not False:
+        try:
+            from server.tracking import store as tracking_store
+
+            tracking_rows = tracking_store.tracking_changes(main.ADMIN_DB, limit=limit)
+        except Exception:  # noqa: BLE001
+            tracking_rows = []
+        if audit_filter == "config":
+            tracking_rows = [r for r in tracking_rows if r.get("category") in ("config", "reload")]
+        elif audit_filter == "price_quota":
+            tracking_rows = [r for r in tracking_rows if r.get("category") in ("price", "quota")]
+        if wanted is not None:
+            tracking_rows = [r for r in tracking_rows if r.get("category") == wanted]
+        rows.extend(tracking_rows)
     rows.sort(key=lambda r: str(r.get("ts") or ""), reverse=True)
     return rows[:limit]

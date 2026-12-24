@@ -13,6 +13,7 @@ from typing import Any
 from server.auth.store import AuthError, DISPLAY_NAME_MAX, utc_iso
 from server.onboarding import policy as policy_mod
 from server.onboarding import provisioning
+from server.onboarding import sso_email
 from server.onboarding.identities import (
     IdentityBindingService,
     IdentityProviderRegistry,
@@ -26,12 +27,47 @@ from server.onboarding.oidc import subject_digest
 SSO_TRANSACTION_TTL_SECONDS = 300
 SSO_STATE_MIN_BYTES = 32
 
+_AUDIT_DETAIL_WHITELIST = frozenset({
+    "provider",
+    "subject_digest",
+    "account_id",
+    "session_id",
+    "path",
+    "provisioning",
+    "reason",
+    "code",
+    "retryable",
+    "invitation_id",
+    "target_type",
+    "created_account",
+    "job_id",
+    "email_source",
+    "merge_method",
+    "request_id",
+})
+
 _PUBLIC_PROVIDER_ERRORS = {
     "oidc_nonce_invalid": ("sso_nonce_invalid", 401, "SSO 回调校验失败，请重新发起登录。"),
     "provider_timeout": ("sso_provider_unavailable", 503, "身份提供商暂时不可用，请稍后再试。"),
     "provider_unreachable": ("sso_provider_unavailable", 503, "身份提供商暂时不可用，请稍后再试。"),
     "provider_unavailable": ("sso_provider_unavailable", 503, "身份提供商暂时不可用，请稍后再试。"),
 }
+
+
+def _safe_audit_detail(detail: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """审计 detail 只保留白名单键与标量值，绝不落令牌、授权码或 state。"""
+    if not isinstance(detail, Mapping):
+        return None
+    filtered: dict[str, Any] = {}
+    for key in detail:
+        if not isinstance(key, str) or key not in _AUDIT_DETAIL_WHITELIST:
+            continue
+        value = detail.get(key)
+        if value is None or isinstance(value, bool) or isinstance(value, int):
+            filtered[key] = value
+        elif isinstance(value, str):
+            filtered[key] = value[:200]
+    return filtered or None
 
 
 def _audit(
@@ -56,7 +92,7 @@ def _audit(
             user_agent=user_agent,
             method="sso",
             result=result,
-            detail=dict(detail) if detail is not None else None,
+            detail=_safe_audit_detail(detail),
         )
     except Exception:  # noqa: BLE001 - 审计失败不破坏主流程
         pass
@@ -64,6 +100,11 @@ def _audit(
 
 def _state_hash(state: str) -> str:
     return hashlib.sha256(state.encode("utf-8")).hexdigest()
+
+
+def _csrf_binding(state: str) -> str:
+    """由 state 派生的 CSRF 绑定摘要；写入 HttpOnly Cookie，不暴露 state 原文。"""
+    return hashlib.sha256(("sso-csrf:" + state).encode("utf-8")).hexdigest()
 
 
 def _code_challenge(verifier: str) -> str:
@@ -120,6 +161,10 @@ def start_sso_flow(
         )
     except ProviderError as exc:
         raise _map_provider_error(exc) from exc
+    try:
+        store.cleanup_expired_sso_transactions()
+    except Exception:  # noqa: BLE001 - 清理失败不阻塞发起登录
+        pass
     expires_at = int(store.now()) + ttl
     transaction = store.create_sso_transaction(
         provider_id,
@@ -135,6 +180,7 @@ def start_sso_flow(
         "authorization_url": authorization_url,
         "expires_at": expires_at,
         "transaction_id": transaction["id"],
+        "csrf_binding": _csrf_binding(state),
     }
 
 
@@ -206,17 +252,21 @@ def _session_for_account(
     provider: str,
     subject: str,
     provisioning_state: str | None = None,
+    extra_detail: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    session = store.create_session(account["id"], source_ip, user_agent)
+    session = store.create_session(account["id"], source_ip, user_agent, via="sso")
     store.mark_login_success(account["id"])
     detail: dict[str, Any] = {
         "provider": provider,
         "subject_digest": subject_digest(subject),
         "account_id": account["id"],
+        "session_id": session["id"],
         "path": path,
     }
     if provisioning_state is not None:
         detail["provisioning"] = provisioning_state
+    if isinstance(extra_detail, Mapping):
+        detail.update(extra_detail)
     _audit(
         store, "sso_login_success", actor_id=account["id"], target_account_id=account["id"],
         login_name=account.get("login_name"), source_ip=source_ip, user_agent=user_agent,
@@ -327,6 +377,107 @@ async def _create_provisioning_account(
     }
 
 
+def _bound_login(
+    store: Any,
+    identity: ProviderIdentity,
+    *,
+    source_ip: Any = None,
+    user_agent: Any = None,
+) -> dict[str, Any] | None:
+    service = IdentityBindingService(store)
+    binding = service.get(identity.provider, identity.subject)
+    if binding is None:
+        return None
+    try:
+        account = store.get_account(binding["account_id"])
+    except AuthError as exc:
+        raise AuthError("sso_account_disabled", 403, "账号不存在或已停用。") from exc
+    if account.get("status") != "active":
+        _audit(
+            store, "sso_login_denied", target_account_id=account.get("id"),
+            login_name=account.get("login_name"), source_ip=source_ip, user_agent=user_agent,
+            result="denied", detail={"provider": identity.provider, "reason": "account_disabled"},
+        )
+        raise AuthError("sso_account_disabled", 403, "账号已停用。")
+    store.touch_account_identity_login(identity.provider, identity.subject, utc_iso(store.now()))
+    return _session_for_account(
+        store, account, source_ip=source_ip, user_agent=user_agent,
+        path="bound", provider=identity.provider, subject=identity.subject,
+    )
+
+
+def _link_existing_account_by_email(
+    store: Any,
+    identity: ProviderIdentity,
+    account: Mapping[str, Any],
+    email: str,
+    *,
+    email_source: str,
+    source_ip: Any = None,
+    user_agent: Any = None,
+) -> dict[str, Any]:
+    """按已验证邮箱把外部身份关联到已有账号；冲突或停用失败关闭，不合并两个已绑定身份。"""
+    account_id = str(account.get("id"))
+    if account.get("status") != "active":
+        _audit(
+            store, "sso_login_denied", target_account_id=account_id,
+            login_name=account.get("login_name"), source_ip=source_ip, user_agent=user_agent,
+            result="denied", detail={"provider": identity.provider, "reason": "account_disabled"},
+        )
+        raise AuthError("sso_account_disabled", 403, "账号已停用。")
+    service = IdentityBindingService(store)
+    for item in service.list_for_account(account_id):
+        if item.get("provider") == identity.provider:
+            _audit(
+                store, "sso_login_denied", target_account_id=account_id,
+                login_name=account.get("login_name"), source_ip=source_ip, user_agent=user_agent,
+                result="denied",
+                detail={
+                    "provider": identity.provider,
+                    "subject_digest": subject_digest(identity.subject),
+                    "reason": "identity_account_conflict",
+                },
+            )
+            raise AuthError(
+                "sso_account_link_conflict", 409,
+                "该账号已绑定其他同提供商身份，无法自动合并，请联系管理员处理。",
+            )
+    try:
+        service.bind_identity(identity, account_id)
+    except AuthError as exc:
+        _audit(
+            store, "sso_login_denied", target_account_id=account_id,
+            login_name=account.get("login_name"), source_ip=source_ip, user_agent=user_agent,
+            result="denied",
+            detail={
+                "provider": identity.provider,
+                "subject_digest": subject_digest(identity.subject),
+                "reason": exc.code or "identity_conflict",
+            },
+        )
+        if exc.code in ("identity_already_bound", "identity_account_conflict"):
+            raise AuthError(
+                "sso_account_link_conflict", 409,
+                "该外部身份或账号已绑定其他身份，无法自动合并，请联系管理员处理。",
+            ) from exc
+        raise
+    _audit(
+        store, "identity_bind", actor_id=account_id, target_account_id=account_id,
+        login_name=account.get("login_name"), source_ip=source_ip, user_agent=user_agent,
+        detail={
+            "provider": identity.provider,
+            "subject_digest": subject_digest(identity.subject),
+            "merge_method": "email",
+            "email_source": email_source,
+        },
+    )
+    return _session_for_account(
+        store, account, source_ip=source_ip, user_agent=user_agent,
+        path="merge", provider=identity.provider, subject=identity.subject,
+        extra_detail={"merge_method": "email", "email_source": email_source},
+    )
+
+
 async def complete_sso_login(
     store: Any,
     main: Any,
@@ -337,46 +488,90 @@ async def complete_sso_login(
     change_flow_module: Any = None,
     runner: Any = None,
 ) -> dict[str, Any]:
-    """统一首次登录决策：已绑定 -> 有效邀请 -> 白名单默认开通 -> 拒绝。"""
+    """统一首次登录决策：已绑定 -> 邮箱补录/校验 -> 邀请 -> 邮箱合并 -> 白名单开通 -> 拒绝。
+
+    提供商未返回已验证邮箱时不直接拒绝，而是返回短时重定向票据，由补录页要求
+    用户填写邮箱并完成邮箱验证后再继续（M17.22）。
+    """
     if not isinstance(identity, ProviderIdentity):
         raise AuthError("sso_login_denied", 403, "SSO 身份无效。")
-    service = IdentityBindingService(store)
-    binding = service.get(identity.provider, identity.subject)
-    if binding is not None:
-        try:
-            account = store.get_account(binding["account_id"])
-        except AuthError as exc:
-            raise AuthError("sso_account_disabled", 403, "账号不存在或已停用。") from exc
-        if account.get("status") != "active":
-            _audit(
-                store, "sso_login_denied", target_account_id=account.get("id"),
-                login_name=account.get("login_name"), source_ip=source_ip, user_agent=user_agent,
-                result="denied", detail={"provider": identity.provider, "reason": "account_disabled"},
-            )
-            raise AuthError("sso_account_disabled", 403, "账号已停用。")
-        store.touch_account_identity_login(identity.provider, identity.subject, utc_iso(store.now()))
-        return _session_for_account(
-            store, account, source_ip=source_ip, user_agent=user_agent,
-            path="bound", provider=identity.provider, subject=identity.subject,
-        )
-
+    bound = _bound_login(store, identity, source_ip=source_ip, user_agent=user_agent)
+    if bound is not None:
+        return bound
     email = eligible_email(identity)
     if not email:
-        _audit(
-            store, "sso_login_denied", login_name=None, source_ip=source_ip, user_agent=user_agent,
-            result="denied", detail={"provider": identity.provider, "reason": "email_not_verified"},
+        pending = sso_email.create_pending_request(
+            store, identity, source_ip=source_ip, user_agent=user_agent,
         )
-        raise AuthError("sso_login_denied", 403, "身份提供商未返回已验证邮箱，请联系管理员邀请。")
+        reason = "email_unverified" if identity.email else "email_missing"
+        _audit(
+            store, "sso_email_required", login_name=None, source_ip=source_ip, user_agent=user_agent,
+            result="pending",
+            detail={
+                "provider": identity.provider,
+                "subject_digest": subject_digest(identity.subject),
+                "reason": reason,
+                "request_id": pending["request_id"],
+            },
+        )
+        return {
+            "path": "email_verify",
+            "email_required": True,
+            "ticket": pending["ticket"],
+            "expires_at": pending["expires_at"],
+        }
+    return await complete_sso_login_with_email(
+        store, main, identity, email,
+        email_source="provider",
+        source_ip=source_ip, user_agent=user_agent,
+        change_flow_module=change_flow_module, runner=runner,
+    )
+
+
+async def complete_sso_login_with_email(
+    store: Any,
+    main: Any,
+    identity: ProviderIdentity,
+    email: str,
+    *,
+    email_source: str = "provider",
+    source_ip: Any = None,
+    user_agent: Any = None,
+    change_flow_module: Any = None,
+    runner: Any = None,
+) -> dict[str, Any]:
+    """在已验证邮箱前提下完成登录：邀请匹配 -> 邮箱合并 -> 白名单开通 -> 拒绝。"""
+    if not isinstance(identity, ProviderIdentity):
+        raise AuthError("sso_login_denied", 403, "SSO 身份无效。")
+    bound = _bound_login(store, identity, source_ip=source_ip, user_agent=user_agent)
+    if bound is not None:
+        return bound
+    try:
+        normalized = email.strip().lower()
+    except AttributeError as exc:
+        raise AuthError("sso_login_denied", 403, "SSO 邮箱无效。") from exc
+    if not normalized:
+        raise AuthError("sso_login_denied", 403, "SSO 邮箱无效。")
+    effective_identity = identity
+    if eligible_email(identity) != normalized:
+        effective_identity = ProviderIdentity(
+            provider=identity.provider,
+            subject=identity.subject,
+            email=normalized,
+            email_verified=True,
+            display_name=getattr(identity, "display_name", ""),
+            issuer=getattr(identity, "issuer", None),
+        )
 
     try:
         invite_result = await accept_invitation_for_identity(
-            store, main, identity, change_flow_module=change_flow_module,
+            store, main, effective_identity, change_flow_module=change_flow_module,
             runner=runner, source_ip=source_ip, user_agent=user_agent,
         )
     except Exception as exc:
         code = getattr(exc, "code", "sso_login_denied")
         _audit(
-            store, "sso_login_denied", login_name=email, source_ip=source_ip, user_agent=user_agent,
+            store, "sso_login_denied", login_name=normalized, source_ip=source_ip, user_agent=user_agent,
             result="denied", detail={"provider": identity.provider, "reason": code},
         )
         if isinstance(exc, AuthError):
@@ -385,26 +580,34 @@ async def complete_sso_login(
     if invite_result is not None:
         account = invite_result["account"]
         if account.get("status") != "active":
+            _audit(
+                store, "sso_login_denied", target_account_id=account.get("id"),
+                login_name=account.get("login_name"), source_ip=source_ip, user_agent=user_agent,
+                result="denied", detail={"provider": identity.provider, "reason": "account_disabled"},
+            )
             raise AuthError("sso_account_disabled", 403, "账号已停用。")
         _audit(
             store, "identity_bind", actor_id=account["id"], target_account_id=account["id"],
-            login_name=email, source_ip=source_ip, user_agent=user_agent,
-            detail={"provider": identity.provider, "subject_digest": subject_digest(identity.subject)},
+            login_name=normalized, source_ip=source_ip, user_agent=user_agent,
+            detail={
+                "provider": identity.provider,
+                "subject_digest": subject_digest(identity.subject),
+                "email_source": email_source,
+            },
         )
         return _session_for_account(
             store, account, source_ip=source_ip, user_agent=user_agent,
             path="invite", provider=identity.provider, subject=identity.subject,
             provisioning_state=invite_result.get("provisioning"),
+            extra_detail={"email_source": email_source},
         )
 
-    existing = store.find_account_by_email(email)
+    existing = store.find_account_by_email(normalized)
     if existing is not None:
-        _audit(
-            store, "sso_login_denied", target_account_id=existing.get("id"),
-            login_name=email, source_ip=source_ip, user_agent=user_agent,
-            result="denied", detail={"provider": identity.provider, "reason": "account_exists_bind_required"},
+        return _link_existing_account_by_email(
+            store, effective_identity, existing, normalized,
+            email_source=email_source, source_ip=source_ip, user_agent=user_agent,
         )
-        raise AuthError("sso_account_exists_bind_required", 409, "该邮箱已有账号，请先登录后绑定身份。")
 
     try:
         policy = store.get_onboarding_policy()
@@ -412,34 +615,34 @@ async def complete_sso_login(
         raise AuthError("sso_unavailable", 503, "SSO 登录暂时不可用。") from exc
     if not isinstance(policy, Mapping) or not policy.get("self_registration_enabled"):
         _audit(
-            store, "sso_login_denied", login_name=email, source_ip=source_ip, user_agent=user_agent,
+            store, "sso_login_denied", login_name=normalized, source_ip=source_ip, user_agent=user_agent,
             result="denied", detail={"provider": identity.provider, "reason": "policy_disabled"},
         )
         raise AuthError("sso_login_denied", 403, "当前未开启域名自助开通，请联系管理员邀请。")
     policy_errors = policy_mod.validate_policy_for_enable(policy, main=main)
     if policy_errors:
         _audit(
-            store, "sso_login_denied", login_name=email, source_ip=source_ip, user_agent=user_agent,
+            store, "sso_login_denied", login_name=normalized, source_ip=source_ip, user_agent=user_agent,
             result="denied", detail={"provider": identity.provider, "reason": "policy_invalid"},
         )
         raise AuthError("sso_login_denied", 403, "自助注册配置不可用，请联系管理员。")
-    if not policy_mod.domain_allowed(email, policy.get("allowed_email_domains", [])):
+    if not policy_mod.domain_allowed(normalized, policy.get("allowed_email_domains", [])):
         _audit(
-            store, "sso_login_denied", login_name=email, source_ip=source_ip, user_agent=user_agent,
+            store, "sso_login_denied", login_name=normalized, source_ip=source_ip, user_agent=user_agent,
             result="denied", detail={"provider": identity.provider, "reason": "domain_not_allowed"},
         )
         raise AuthError("sso_login_denied", 403, "邮箱域名不在白名单内，请联系管理员邀请。")
 
     provisioned = await _create_provisioning_account(
-        store, main, identity, email, policy,
+        store, main, effective_identity, normalized, policy,
         change_flow_module=change_flow_module, runner=runner,
     )
     return _session_for_account(
         store, provisioned["account"], source_ip=source_ip, user_agent=user_agent,
         path="provision", provider=identity.provider, subject=identity.subject,
         provisioning_state=provisioned.get("provisioning"),
+        extra_detail={"email_source": email_source},
     )
-
 
 def complete_sso_bind(
     store: Any,
@@ -455,15 +658,45 @@ def complete_sso_bind(
         raise AuthError("invalid_identity", 400, "外部身份无效。")
     account = store.get_account(account_id)
     if account.get("status") != "active":
+        _audit(
+            store, "sso_login_denied", actor_id=actor_id or account_id,
+            target_account_id=account_id, login_name=account.get("login_name"),
+            source_ip=source_ip, user_agent=user_agent, result="denied",
+            detail={
+                "provider": identity.provider,
+                "subject_digest": subject_digest(identity.subject),
+                "reason": "account_disabled",
+            },
+        )
         raise AuthError("sso_account_disabled", 403, "账号已停用。")
     service = IdentityBindingService(store)
     existing = service.get(identity.provider, identity.subject)
     if existing is not None:
         if existing["account_id"] == account_id:
             return existing
+        _audit(
+            store, "sso_login_denied", actor_id=actor_id or account_id,
+            target_account_id=account_id, login_name=account.get("login_name"),
+            source_ip=source_ip, user_agent=user_agent, result="denied",
+            detail={
+                "provider": identity.provider,
+                "subject_digest": subject_digest(identity.subject),
+                "reason": "identity_already_bound",
+            },
+        )
         raise AuthError("identity_already_bound", 409, "外部身份已绑定其他账号。")
     for item in service.list_for_account(account_id):
         if item.get("provider") == identity.provider:
+            _audit(
+                store, "sso_login_denied", actor_id=actor_id or account_id,
+                target_account_id=account_id, login_name=account.get("login_name"),
+                source_ip=source_ip, user_agent=user_agent, result="denied",
+                detail={
+                    "provider": identity.provider,
+                    "subject_digest": subject_digest(identity.subject),
+                    "reason": "identity_account_conflict",
+                },
+            )
             raise AuthError("identity_account_conflict", 409, "账号已绑定该提供商。")
     binding = service.bind_identity(identity, account_id)
     _audit(
@@ -489,7 +722,21 @@ def unbind_sso_identity(
     target = next((item for item in bindings if item.get("provider") == provider), None)
     if target is None:
         raise AuthError("identity_not_found", 404, "外部身份绑定不存在。")
-    service.unbind(provider, target["external_subject"])
+    try:
+        service.unbind(provider, target["external_subject"])
+    except AuthError as exc:
+        if exc.code == "last_login_method":
+            _audit(
+                store, "identity_unbind", actor_id=actor_id or account_id,
+                target_account_id=account_id, source_ip=source_ip, user_agent=user_agent,
+                result="failed",
+                detail={
+                    "provider": provider,
+                    "subject_digest": subject_digest(target["external_subject"]),
+                    "reason": "last_login_method",
+                },
+            )
+        raise
     account = store.get_account(account_id)
     _audit(
         store, "identity_unbind", actor_id=actor_id or account_id, target_account_id=account_id,

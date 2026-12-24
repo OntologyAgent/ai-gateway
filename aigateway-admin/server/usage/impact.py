@@ -77,8 +77,23 @@ def _changed_ids(report: dict, prefix: str) -> list[str]:
 
 
 def _org_ids(report: dict) -> list[str]:
-    """这份变更动到哪些组织。没有组织操作就是空列表。"""
-    return _changed_ids(report, "org.")
+    """这份变更动到哪些组织。org.member.* 的 id 是 user_id@organization_id，取 @ 后的组织编号。"""
+    ids: set[str] = set()
+    for change in report.get("changes", []):
+        op = str(change.get("op", ""))
+        if not op.startswith("org."):
+            continue
+        if op.startswith("org.member."):
+            row = change.get("before") or change.get("after") or {}
+            org_id = row.get("organization_id")
+            if not org_id:
+                raw = str(change.get("id") or "")
+                org_id = raw.rsplit("@", 1)[1] if "@" in raw else ""
+            if org_id:
+                ids.add(str(org_id))
+        elif change.get("id"):
+            ids.add(str(change["id"]))
+    return sorted(ids)
 
 
 def _org_recent_calls(org_ids: list[str]) -> int | None:
@@ -219,10 +234,10 @@ def _key_impact(report: dict, impact: dict) -> dict:
 
 def _estimate_impact(report: dict) -> dict:
 
-    """这份变更会影响哪些模型组、哪些组织或主体、几把密钥。
+    """这份变更会影响哪些模型组、哪些组织、几把密钥。
 
-    动的是主体（身份库）时走 _subject_impact，动的是组织（身份库）时走 _org_impact：
-    都不涉及模型组，数量从身份库里数。
+    动的是组织（含组织成员）时走 _org_impact：不涉及模型组，数量从身份库里数。
+    动的是用户 / 团队 / 项目 / Agent 时只改身份库，不涉及模型组、组织与密钥，直接可确认。
     其余走模型这条线，三种状态：
     - 用量库没接或读不了：available=False。算不出谁会受影响，按规矩不给确认（M8.2）。
     - 接了但没有匹配：available=True，组织 0、密钥 0，允许确认，界面上写明「近 N 天没有调用记录」。
@@ -242,7 +257,7 @@ def _estimate_impact(report: dict) -> dict:
     }
     # 改设置（如统计时区）不针对任何模型、组织或密钥：一律算得出来
     ops = [str(change.get("op") or "") for change in report.get("changes", [])]
-    if ops and all(op.startswith(("setting.", "dictionary.", "price.", "price_rule.", "provider_fee.", "credit_pack.", "credit_ledger.", "billing_plan.", "billing_plan_holding.", "subscription_binding.", "subscription_cost.", "quota.", "model_group.", "model_alias.", "endpoint_price_binding.")) for op in ops):
+    if ops and all(op.startswith(("setting.", "dictionary.", "price.", "price_rule.", "provider_fee.", "credit_pack.", "credit_ledger.", "billing_plan.", "billing_plan_holding.", "subscription_binding.", "subscription_cost.", "quota.", "model_group.", "model_alias.", "endpoint_price_binding.", "user.", "team.", "project.", "agent.")) for op in ops):
         impact["available"] = True
         return impact
     # 动的是密钥（身份库）：要动的是哪一把已经确定，一律算得出来

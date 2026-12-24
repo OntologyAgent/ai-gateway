@@ -52,7 +52,7 @@ class SchemaV7Tests(BaseFixture):
         conn = sqlite3.connect(self.admin_db)
         try:
             self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
-            self.assertEqual(SCHEMA_VERSION, 13)
+            self.assertEqual(SCHEMA_VERSION, 15)
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             for table in v12_schema.V12_REQUIRED_TABLES:
                 self.assertIn(table, tables)
@@ -75,7 +75,7 @@ class SchemaV7Tests(BaseFixture):
         AuthStore(path).initialize()
         conn = sqlite3.connect(path)
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 15)
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             for table in v12_schema.V12_REQUIRED_TABLES:
                 self.assertIn(table, tables)
@@ -202,6 +202,7 @@ class AlertTests(BaseFixture):
             detail = json.loads(event["detail_json"])
             self.assertIn("owner@example.com", detail.get("recipients") or [])
             self.assertEqual(detail.get("used_percent"), 90.0)
+            self.assertEqual(detail.get("threshold"), 80, "90% 应命中已到达的最高阈值 80，而非最低阈值 50")
             deliveries = conn.execute("SELECT ok, attempts FROM alert_deliveries WHERE event_id=?", (event["id"],)).fetchall()
             self.assertTrue(deliveries and all(row["ok"] == 1 for row in deliveries))
             # 去重：再评估不重复建事件
@@ -265,6 +266,73 @@ class AlertTests(BaseFixture):
         self.assertTrue(any("单价异常" in title for title in titles), titles)
         self.assertTrue(any("密钥将在" in title for title in titles), titles)
         self.assertTrue(any("上游凭证需要轮换" in title for title in titles), titles)
+
+    def test_upstream_failure_5xx_requires_consecutive_failures(self) -> None:
+        usage = str(self.dir / "usage-5xx.db")
+        conn = sqlite3.connect(usage)
+        conn.execute(
+            "CREATE TABLE usage_events (request_id TEXT, ts TEXT, provider TEXT, status_code INTEGER, ttft_ms INTEGER)"
+        )
+        # deepseek：最近 5 条全 5xx → 应触发；other：中间夹着 200 → 不算连续
+        for i in range(5):
+            conn.execute(
+                "INSERT INTO usage_events VALUES (?, ?, 'deepseek', 500, NULL)",
+                (f"d-{i}", _iso(-60 + i)),
+            )
+        mixed = [500, 500, 200, 500, 500]
+        for i, code in enumerate(mixed):
+            conn.execute(
+                "INSERT INTO usage_events VALUES (?, ?, 'other', ?, NULL)",
+                (f"o-{i}", _iso(-60 + i), code),
+            )
+        conn.commit()
+        conn.close()
+        main = self._fake_main(usage=usage)
+        with unittest.mock.patch.object(alerts, "_main", return_value=main):
+            result = alerts.evaluate_all(main)
+        events = [
+            ev for ev in result["created"]
+            if ev["kind"] == "upstream_failure" and (ev.get("detail") or {}).get("metric") == "consecutive_5xx"
+        ]
+        self.assertEqual([ev["detail"]["provider"] for ev in events], ["deepseek"])
+        self.assertEqual(events[0]["detail"]["count"], 5)
+
+    def test_security_notification_uses_account_email_and_respects_silence(self) -> None:
+        conn = sqlite3.connect(self.admin_db, isolation_level=None)
+        conn.execute(
+            "INSERT INTO notification_channels (id, kind, name, config_json, enabled, created_by, created_at, updated_at) "
+            "VALUES ('hook','webhook','hook',?,1,'t',?,?)",
+            (json.dumps({"url_ref": "AGW_NOTIFY_TEST_URL"}), _iso(), _iso()),
+        )
+        conn.execute(
+            "INSERT INTO admin_accounts (id, kind, login_name, display_name, status, created_at, email) "
+            "VALUES ('u-sec','internal','u-sec','U','active',?,?)",
+            (_iso(), "u-sec@example.com"),
+        )
+        conn.close()
+        with unittest.mock.patch.object(alerts, "_dispatch_event") as dispatch:
+            asyncio.run(alerts.notify_security_event(self.admin_db, "你的密码已修改", {"login_name": "u-sec"}, account_login="u-sec"))
+        self.assertTrue(dispatch.called, "新建默认安全规则后应按启用渠道投递")
+        conn = sqlite3.connect(self.admin_db)
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM alert_events WHERE kind='security' ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertIsNotNone(row)
+        detail = json.loads(row["detail_json"])
+        self.assertIn("u-sec@example.com", detail.get("recipients") or [], "应把账号邮箱加入安全通知收件人")
+        conn.execute(
+            "INSERT INTO alert_silences (id, reason, starts_at, ends_at, kinds_json, created_by, created_at) "
+            "VALUES ('sil_sec','维护窗口',?,?,?,?,?)",
+            (_iso(-60), _iso(3600), json.dumps(["security"]), "t", _iso()),
+        )
+        conn.commit(); conn.close()
+        with unittest.mock.patch.object(alerts, "_dispatch_event") as dispatch2:
+            asyncio.run(alerts.notify_security_event(self.admin_db, "你的密码已修改", {"login_name": "u-sec"}, account_login="u-sec"))
+        self.assertFalse(dispatch2.called, "安全事件命中静默窗口时不应投递")
+        conn = sqlite3.connect(self.admin_db)
+        conn.row_factory = sqlite3.Row
+        row2 = conn.execute("SELECT * FROM alert_events WHERE kind='security' ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertTrue(json.loads(row2["detail_json"]).get("silenced"))
+        conn.close()
 
     def test_security_notification_event(self) -> None:
         conn = sqlite3.connect(self.admin_db, isolation_level=None)

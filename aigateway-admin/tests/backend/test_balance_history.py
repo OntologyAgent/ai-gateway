@@ -142,10 +142,10 @@ class BalanceHistoryTestCase(unittest.TestCase):
 
 class V13SchemaTests(BalanceHistoryTestCase):
     def test_fresh_admin_db_is_v13_with_snapshot_table(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 15)
         conn = self.conn()
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 15)
             columns = [row["name"] for row in conn.execute("PRAGMA table_info(provider_balance_snapshots)")]
             self.assertEqual(columns, SNAPSHOT_COLUMNS)
             indexes = {
@@ -178,7 +178,7 @@ class V13SchemaTests(BalanceHistoryTestCase):
 
         conn = self.conn()
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 15)
             columns = [row["name"] for row in conn.execute("PRAGMA table_info(provider_balance_snapshots)")]
             self.assertEqual(columns, SNAPSHOT_COLUMNS)
             account_cols_after = [row["name"] for row in conn.execute("PRAGMA table_info(admin_accounts)")]

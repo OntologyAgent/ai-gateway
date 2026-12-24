@@ -186,7 +186,7 @@ export function prettyPlanJson(value: Record<string, unknown> | null | undefined
   return JSON.stringify(value ?? {}, null, 2);
 }
 
-const BASE = import.meta.env.VITE_ADMIN_API_BASE ?? "";
+const BASE = import.meta.env?.VITE_ADMIN_API_BASE ?? "";
 
 async function call<T>(url: string): Promise<T> {
   const res = await fetch(BASE + url, { headers: { Accept: "application/json" } });

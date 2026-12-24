@@ -5,12 +5,14 @@ import {
   DEFAULT_ALLOWED_TEMPLATE_VARIABLES,
   DOMAIN_POLICY_HINT,
   POLICY_IMPACT_WARNING,
+  REGISTER_NEUTRAL_HINT,
   TEMPLATE_LIMITS,
   TEMPLATE_PREVIEW_HINT,
   buildMailSettingsPayload,
   deliveryStatusText,
   deliveryStatusTone,
   formatPublicDomainWarnings,
+  inviteAcceptEntersAdmin,
   inviteAcceptOutcome,
   inviteAcceptPayload,
   inviteRequiresPassword,
@@ -29,6 +31,7 @@ import {
   provisioningText,
   publicAuthRoute,
   registerInvalidReasonText,
+  registerManualVerifyLink,
   roleScopeText,
   roleText,
   templateKeyText,
@@ -270,7 +273,8 @@ test("onboarding：邀请目标摘要与接受结果文案", () => {
 
   const legacy = inviteAcceptOutcome({ result: { activated: true, login_name: "alice" }, info: { valid: true, target_type: "account" } });
   assert.equal(legacy.tone, "ok");
-  assert.equal(legacy.title, "密码已设置，账号已激活");
+  assert.equal(legacy.title, "密码已设置，正在进入管理面");
+  assert.match(legacy.detail, /正在打开管理面/);
 
   const applied = inviteAcceptOutcome({
     result: { accepted: true, created_account: true, provisioning: "applied" },
@@ -279,6 +283,7 @@ test("onboarding：邀请目标摘要与接受结果文案", () => {
   assert.equal(applied.tone, "ok");
   assert.equal(applied.title, "邀请已接受");
   assert.match(applied.detail, /账号已创建/);
+  assert.match(applied.detail, /正在进入管理面/);
 
   const existing = inviteAcceptOutcome({
     result: { accepted: true, created_account: false, provisioning: "applied" },
@@ -302,12 +307,86 @@ test("onboarding：邀请目标摘要与接受结果文案", () => {
   assert.match(failed.detail, /管理员/);
 });
 
+
+test("onboarding：邀请接受后自动进入管理面的判定不越过处理中/失败门禁", () => {
+  const orgInfo = { valid: true, target_type: "organization", requires_password: true };
+  assert.equal(inviteAcceptEntersAdmin({ result: { activated: true }, info: orgInfo }), true);
+  assert.equal(
+    inviteAcceptEntersAdmin({
+      result: { accepted: true, created_account: true, provisioning: "applied" },
+      info: orgInfo,
+    }),
+    true,
+  );
+  assert.equal(
+    inviteAcceptEntersAdmin({
+      result: { accepted: true, created_account: false, provisioning: "applied" },
+      info: orgInfo,
+    }),
+    false,
+  );
+  assert.equal(
+    inviteAcceptEntersAdmin({
+      result: { accepted: true, created_account: true, provisioning: "pending" },
+      info: orgInfo,
+    }),
+    false,
+  );
+  assert.equal(
+    inviteAcceptEntersAdmin({
+      result: { accepted: true, created_account: true, provisioning: "failed" },
+      info: orgInfo,
+    }),
+    false,
+  );
+  assert.equal(
+    inviteAcceptEntersAdmin({
+      result: { accepted: true, created_account: true },
+      info: orgInfo,
+    }),
+    false,
+  );
+  assert.equal(inviteAcceptEntersAdmin({ result: {}, info: orgInfo }), false);
+});
+
+test("onboarding：注册中性提示与手工验证链接", () => {
+  assert.match(REGISTER_NEUTRAL_HINT, /请联系外部组织管理员邀请加入/);
+  assert.equal(
+    registerManualVerifyLink("/register/verify#token=abc%2Bdef"),
+    "/register/verify#token=abc%2Bdef",
+  );
+  assert.equal(
+    registerManualVerifyLink(" /register/verify#token=abc ", "https://admin.example.com/"),
+    "https://admin.example.com/register/verify#token=abc",
+  );
+  assert.equal(
+    registerManualVerifyLink("/register/verify#token=abc", "https://admin.example.com"),
+    "https://admin.example.com/register/verify#token=abc",
+  );
+  for (const bad of [
+    null,
+    undefined,
+    "",
+    "   ",
+    "/register/verify#token=",
+    "https://evil.example/register/verify#token=abc",
+    "javascript:alert(1)",
+    "/accept-invite#token=abc",
+  ]) {
+    assert.equal(registerManualVerifyLink(bad), null, "应拒绝非法链接：" + String(bad));
+  }
+});
+
 test("onboarding：公开认证页路由分类", () => {
   assert.equal(publicAuthRoute("/register"), "register");
   assert.equal(publicAuthRoute("/register/"), "register");
   assert.equal(publicAuthRoute("/register/verify"), "register-verify");
   assert.equal(publicAuthRoute("/accept-invite"), "accept-invite");
   assert.equal(publicAuthRoute("/reset-password"), "reset-password");
+  assert.equal(publicAuthRoute("/sso/email"), "sso-email");
+  assert.equal(publicAuthRoute("/sso/email/"), "sso-email");
+  assert.equal(publicAuthRoute("/sso/email/extra"), null);
+  assert.equal(publicAuthRoute("/sso/other"), null);
   assert.equal(publicAuthRoute("/"), null);
   assert.equal(publicAuthRoute("/registerx"), null);
   assert.equal(publicAuthRoute("/onboarding"), null);

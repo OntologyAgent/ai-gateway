@@ -80,6 +80,9 @@ from server.auth.permissions import classify_route
 assert classify_route("GET", "/api/auth/sso/providers") == ("public", None)
 assert classify_route("GET", "/api/auth/sso/dingtalk/start") == ("public", None)
 assert classify_route("GET", "/api/auth/sso/dingtalk/callback") == ("public", None)
+assert classify_route("POST", "/api/auth/sso/email/info") == ("public", None)
+assert classify_route("POST", "/api/auth/sso/email/start") == ("public", None)
+assert classify_route("POST", "/api/auth/sso/email/verify") == ("public", None)
 assert classify_route("GET", "/api/auth/sso/identities") == ("self", None)
 assert classify_route("POST", "/api/auth/sso/bind/dingtalk/start") == ("self", None)
 assert classify_route("DELETE", "/api/auth/sso/identities/dingtalk") == ("self", None)
@@ -105,14 +108,60 @@ try {
   if (/query_params\.get\(\s*["']return_to["']/.test(routes)) fail("回调路由不应接受 return_to 参数");
   if (/request\.url\.hostname|headers\.get\(["']host["']/i.test(routes)) fail("公开地址不应使用请求 Host 拼接");
   if (!routes.includes("SSO_PUBLIC_BASE_URL")) fail("sso_routes.py 未读取 SSO_PUBLIC_BASE_URL");
-  ok("SSO 路由固定重定向与公开地址来源");
+  for (const token of [
+    "SSO_CSRF_COOKIE",
+    "_login_csrf_error",
+    "_clear_sso_csrf_cookie",
+    "_enforce_start_rate_limit",
+    "_SSO_START_LIMITER",
+  ]) {
+    if (!routes.includes(token)) fail(`sso_routes.py 缺少 CSRF/限流实现：${token}`);
+  }
+  if (!routes.includes("httponly=True") || !routes.includes('samesite="lax"') || !routes.includes("path=SSO_CSRF_PATH")) {
+    fail("SSO 登录 start 未按 HttpOnly + SameSite=Lax + 窄 Path 写入 CSRF Cookie");
+  }
+  if (!routes.includes("Retry-After") || !routes.includes("too_many_attempts")) {
+    fail("SSO start 缺少来源 IP 限流 429 响应");
+  }
+  if (!routes.includes("_clear_sso_csrf_cookie")) fail("SSO 回调未清理 CSRF Cookie");
+  for (const token of ["SSO_EMAIL_COOKIE", "SSO_EMAIL_COOKIE_PATH", "/api/auth/sso/email/info", "/api/auth/sso/email/start", "/api/auth/sso/email/verify", "_SSO_EMAIL_LIMITER", "/sso/email"]) {
+    if (!routes.includes(token)) fail(`sso_routes.py 缺少 M17.22 邮箱补录实现：${token}`);
+  }
+  ok("SSO 路由固定重定向、公开地址来源、CSRF Cookie 与限流");
+
+  const ssoEmail = read("server/onboarding/sso_email.py");
+  for (const token of ["create_pending_request", "request_verification", "consume_verification", "sso_email_verify", "sso_email_delivery_unavailable"]) {
+    if (!ssoEmail.includes(token)) fail(`sso_email.py 缺少 M17.22 编排能力：${token}`);
+  }
+  if (/token_hash.*=.*token[^_]|ticket_hash.*=.*ticket[^_]/.test(ssoEmail)) {
+    fail("sso_email.py 不应把明文票据或令牌写入存储字段");
+  }
+  const emailPage = read("src/pages/SsoEmail.tsx");
+  for (const token of ["sso-email-form", "sso-email-address", "sso-email-submit", "sso-email-error", "verifySsoEmail", "startSsoEmailVerification"]) {
+    if (!emailPage.includes(token)) fail(`SsoEmail 页面缺少补录交互：${token}`);
+  }
+  if (/localStorage|sessionStorage|console\.(log|debug|info)/.test(emailPage)) {
+    fail("SsoEmail 页面不应把票据或令牌写入浏览器存储或打印日志");
+  }
+  ok("SSO 邮箱补录编排、页面与零存储契约");
 
   const sso = read("server/onboarding/sso.py");
   for (const event of ["identity_bind", "identity_unbind", "sso_login_success", "sso_login_denied", "sso_provider_error"]) {
     if (!sso.includes(`"${event}"`)) fail(`sso.py 缺少契约审计事件 ${event}`);
   }
   if (/"state"\s*:/.test(sso)) fail("sso.py 不应保存或返回 state 明文");
-  ok("SSO 审计事件常量");
+  for (const token of [
+    "_AUDIT_DETAIL_WHITELIST",
+    "_safe_audit_detail",
+    "_csrf_binding",
+    "cleanup_expired_sso_transactions",
+  ]) {
+    if (!sso.includes(token)) fail(`sso.py 缺少审计白名单/状态清理实现：${token}`);
+  }
+  if (!sso.includes("sso_account_disabled") || !sso.includes("identity_account_conflict") || !sso.includes("last_login_method")) {
+    fail("sso.py 缺少拒绝分支审计原因");
+  }
+  ok("SSO 审计事件常量、detail 白名单与事务清理");
 
   const front = read("src/lib/sso.ts");
   if (/localStorage|sessionStorage|console\.(log|debug|info)/.test(front)) {

@@ -84,7 +84,7 @@ export type AcceptInviteResult =
   | { ok: false; error: string };
 
 export type RegisterSubmitResult =
-  | { ok: true; message: string }
+  | { ok: true; message: string; verificationLink?: string; verificationExpiresAt?: number }
   | { ok: false; error: string; retryAfter?: number };
 
 export type ApiErrorBody = {
@@ -256,13 +256,24 @@ export async function submitRegistration(email: string): Promise<RegisterSubmitR
   } catch {
     return { ok: false, error: "管理面不可达，请稍后再试" };
   }
-  const body = (await res.json().catch(() => ({}))) as ApiErrorBody & { message?: string };
+  const body = (await res.json().catch(() => ({}))) as ApiErrorBody & {
+    message?: string;
+    verification_link?: string;
+    verification_expires_at?: number;
+  };
   if (res.ok) {
+    const link = typeof body.verification_link === "string" && body.verification_link
+      ? body.verification_link
+      : undefined;
     return {
       ok: true,
       message: typeof body.message === "string" && body.message
         ? body.message
-        : "如果该邮箱符合条件，验证邮件已发送，请查收。",
+        : "如果该邮箱符合条件，验证邮件已发送，请查收；否则请联系外部组织管理员邀请加入。",
+      ...(link ? { verificationLink: link } : {}),
+      ...(link && typeof body.verification_expires_at === "number"
+        ? { verificationExpiresAt: body.verification_expires_at }
+        : {}),
     };
   }
   if (res.status === 429) {

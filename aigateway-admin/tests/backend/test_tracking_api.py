@@ -146,6 +146,8 @@ class TrackingApiTestBase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(overview["pending"], {"total": 1, "by_type": {"price": 1}})
         self.assertEqual(overview["latest_proposals"][0]["id"], self.proposal_id)
         self.assertEqual(overview["latest_proposals"][0]["change_type"], "price")
+        self.assertEqual(overview["latest_proposals"][0]["source_id"], "pricing")
+        self.assertEqual(overview["latest_proposals"][0]["source_url"], PRICE_URL)
         self.assertEqual(overview["last_run"]["run_id"], "tr_test")
         self.assertEqual(overview["last_run"]["changed_count"], 1)
         self.assertEqual(overview["last_run"]["status"], "completed")
@@ -332,6 +334,85 @@ class TrackingApiTestBase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(error.status_code, 503)
         self.assertEqual(error.json()["error"], "tracking_not_ready")
 
+    async def test_retry_source_endpoint(self):
+        self.fake_runner.calls.clear()
+        response = await self.request(
+            "POST", "/api/tracking/providers/deepseek/sources/pricing/retry"
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["run_id"], "tr_fake")
+        self.assertEqual(body["provider_id"], "deepseek")
+        self.assertEqual(body["source_id"], "pricing")
+        self.assertEqual(
+            self.fake_runner.calls,
+            [{"trigger": "manual", "triggered_by": "acc-1", "provider_id": "deepseek", "source_id": "pricing"}],
+        )
+
+        # 停用来源不允许重试
+        disabled = await self.request(
+            "POST", "/api/tracking/providers/deepseek/sources/models/retry"
+        )
+        self.assertEqual(disabled.status_code, 422, disabled.text)
+        self.assertEqual(disabled.json()["error"], "invalid_tracking_request")
+        self.assertEqual(disabled.json()["field"], "source_id")
+
+        bad_id = await self.request(
+            "POST", "/api/tracking/providers/deepseek/sources/Bad%20Id/retry"
+        )
+        self.assertEqual(bad_id.status_code, 422)
+        missing_provider = await self.request(
+            "POST", "/api/tracking/providers/no-such/sources/pricing/retry"
+        )
+        self.assertEqual(missing_provider.status_code, 404)
+        self.assertEqual(missing_provider.json()["error"], "tracking_provider_not_found")
+        missing_source = await self.request(
+            "POST", "/api/tracking/providers/deepseek/sources/no-such/retry"
+        )
+        self.assertEqual(missing_source.status_code, 404)
+        self.assertEqual(missing_source.json()["error"], "tracking_source_not_found")
+
+        self.fake_runner.result = {"ok": False, "status": "busy", "error": "run_in_progress"}
+        busy = await self.request(
+            "POST", "/api/tracking/providers/deepseek/sources/pricing/retry"
+        )
+        self.assertEqual(busy.status_code, 409)
+        self.assertEqual(busy.json()["error"], "tracking_run_in_progress")
+        self.fake_runner.result = {"ok": False, "status": "failed", "error_summary": "模板不可用"}
+        failed = await self.request(
+            "POST", "/api/tracking/providers/deepseek/sources/pricing/retry"
+        )
+        self.assertEqual(failed.status_code, 502)
+        self.assertEqual(failed.json()["error"], "tracking_run_failed")
+
+    async def test_run_endpoint_optional_filter(self):
+        self.fake_runner.calls.clear()
+        response = await self.request(
+            "POST", "/api/tracking/run", {"provider_id": "deepseek"}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            self.fake_runner.calls,
+            [{"trigger": "manual", "triggered_by": "acc-1", "provider_id": "deepseek"}],
+        )
+        response = await self.request(
+            "POST", "/api/tracking/run", {"provider_id": "deepseek", "source_id": "pricing"}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            self.fake_runner.calls[-1],
+            {"trigger": "manual", "triggered_by": "acc-1", "provider_id": "deepseek", "source_id": "pricing"},
+        )
+        for body, status in (
+            ({"source_id": "pricing"}, 422),
+            ({"provider_id": "deepseek", "source_id": "Bad Id"}, 422),
+            ({"provider_id": "no-such"}, 404),
+            ({"provider_id": "deepseek", "source_id": "no-such"}, 404),
+            ({"provider_id": "deepseek", "extra": 1}, 422),
+        ):
+            bad = await self.request("POST", "/api/tracking/run", body)
+            self.assertEqual(bad.status_code, status, body)
+
     async def test_auth_and_permission_guard(self):
         self.role = "internal_readonly"
         self.assertEqual((await self.request("GET", "/api/tracking/overview")).status_code, 200)
@@ -343,6 +424,7 @@ class TrackingApiTestBase(unittest.IsolatedAsyncioTestCase):
             ("PUT", "/api/tracking/providers/deepseek/sources/pricing", {"enabled": False}),
             ("POST", "/api/tracking/providers/deepseek/sources", {"source_id": "x"}),
             ("POST", "/api/tracking/run", None),
+            ("POST", "/api/tracking/providers/deepseek/sources/pricing/retry", None),
         ):
             denied = await self.request(method, path, body)
             self.assertEqual(denied.status_code, 403, (method, path))
@@ -382,6 +464,10 @@ class TrackingApiTestBase(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(perm.classify_route("GET", "/api/tracking/runs"), ("action", "config.read"))
         self.assertEqual(perm.classify_route("POST", "/api/tracking/run"), ("action", "config.write"))
+        self.assertEqual(
+            perm.classify_route("POST", "/api/tracking/providers/deepseek/sources/pricing/retry"),
+            ("action", "config.write"),
+        )
         self.assertEqual(perm.classify_route("GET", "/api/tracking/proposals"), ("action", "config.read"))
         self.assertEqual(
             perm.classify_route("GET", "/api/tracking/proposals/tp_1"), ("action", "config.read")

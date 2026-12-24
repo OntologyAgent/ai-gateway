@@ -254,6 +254,24 @@ def build(prefills: dict) -> dict:
                 _field("scope", "将执行（只读展示）", placeholder=""),
             ],
         },
+        "tracking_run": {
+            "title": "运行上游跟踪",
+            "description": "手动触发上游动态跟踪：留空则全量运行所有跟踪中的接入方与已启用数据源；填接入方只跑该接入方；同时填接入方与数据源则只重试该来源。提交后立即运行，不改配置、不需要重载网关。",
+            "op": "tracking.run",
+            "prefill": prefills["prefill_tracking_run"],
+            "summary": "手动触发上游动态跟踪或重试单个数据源（配置项可选）；出表单，确认后立即运行。",
+            "properties": {
+                "provider_id": {"type": "string", "description": "可选：接入方编号（小写字母、数字、-、_，1–64）；留空运行全部跟踪中的接入方"},
+                "source_id": {"type": "string", "description": "可选：数据源编号（须同时提供 provider_id）；留空运行该接入方全部启用来源"},
+            },
+            "required": [],
+            "submit_label": "下一步：确认运行",
+            "fields": [
+                _field("provider_id", "接入方编号（可选，留空跑全部）", placeholder="deepseek"),
+                _field("source_id", "数据源编号（可选，需同时填接入方）", placeholder="pricing"),
+                _field("scope", "将执行（只读展示）", placeholder=""),
+            ],
+        },
         "setting_upsert": {
             "title": "修改统计时区",
             "description": "设置用量日汇总按哪个时区切日（UTC 或固定偏移 ±HH:MM）；保存后需重载网关，并按提示重跑日汇总。",
@@ -269,6 +287,21 @@ def build(prefills: dict) -> dict:
                 _field("current", "当前统计时区（只读展示）", placeholder=""),
                 _field("stored", "日汇总实况（只读展示）", placeholder=""),
                 _field("value", "新的统计时区", required=True, placeholder="UTC 或 +08:00", help_text="UTC 或 ±HH:MM（范围 -12:00～+14:00，固定偏移不含夏令时）；保存后重载网关，并按提示重跑日汇总"),
+            ],
+        },
+        "model_sync": {
+            "title": "同步上游模型清单",
+            "description": "用接入方已保存的密钥拉取模板的模型列表，与本地线路对比；只检测并生成可新增线路，应用仍走变更预览与人工确认，不会自动停用或删除本地模型。",
+            "op": "provider.model_sync",
+            "prefill": prefills["prefill_model_sync"],
+            "summary": "检测一个接入方上游模型清单差异，并打开同步对话框选择要新增的线路；出表单，确认后才检测。",
+            "properties": {"provider_id": {"type": "string", "description": "接入方编号"}},
+            "required": ["provider_id"],
+            "submit_label": "下一步：检测上游模型",
+            "fields": [
+                _field("provider_id", "接入方编号", required=True, placeholder="deepseek"),
+                _field("provider_name", "接入方名称（只读展示）"),
+                _field("scope", "将执行（只读展示）"),
             ],
         },
     }

@@ -44,6 +44,7 @@ export function Projects() {
       setPending({ title: "停用项目 " + project.id, ops: [{ op: "project.disable", id: project.id }] });
       return;
     }
+    if (!project.team_id) return;
     setPending({
       title: "启用项目 " + project.id,
       ops: [{
@@ -162,7 +163,15 @@ export function Projects() {
                       {canWrite ? (
                         <>
                           <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-muted-foreground hover:text-primary" onClick={() => { setEditing(project); setFormOpen(true); }}>编辑</Button>
-                          <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-muted-foreground hover:text-warn" onClick={() => toggle(project)}>{project.enabled ? "停用" : "启用"}</Button>
+                          <Button
+                            variant="ghost"
+                            className="h-7 px-2 text-[length:var(--text-section-title)] text-muted-foreground hover:text-warn disabled:cursor-not-allowed disabled:opacity-45"
+                            disabled={!project.enabled && !project.team_id}
+                            title={!project.enabled && !project.team_id ? "未归属团队：先编辑补选所属团队再启用" : undefined}
+                            onClick={() => toggle(project)}
+                          >
+                            {project.enabled ? "停用" : "启用"}
+                          </Button>
                         </>
                       ) : null}
                     </TableCell>

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 from server.chat.prefills.common import _admin, _ro
@@ -497,6 +498,29 @@ def _key_toggle_target(args: dict) -> tuple[dict | None, str | None]:
         "key_alias": row.get("key_alias") or "",
         "blocked": bool(row.get("blocked")),
         "enabled": bool(row.get("enabled")),
+    }, None
+
+
+def prefill_key_set_expiry(args: dict) -> tuple[dict | None, str | None]:
+    row, err = _key_target(args, ("key_prefix", "expires_at"))
+    if err:
+        return None, err
+    if "expires_at" not in row:
+        return None, "身份库还没有密钥到期列，先运行 admin migrate --keys <path> 补齐"
+    expires_at = str(row.get("expires_at") or "")
+    suggested = str(args.get("expires_at") if args.get("expires_at") is not None else expires_at)
+    if suggested and args.get("expires_at") is None:
+        try:
+            parsed = datetime.fromisoformat(suggested.replace("Z", "+00:00"))
+        except ValueError:
+            parsed = None
+        if parsed is not None and parsed.tzinfo is not None and parsed <= datetime.now(timezone.utc):
+            suggested = ""
+    return {
+        "id": str(args.get("id") or "").strip(),
+        "key_prefix": row.get("key_prefix") or "",
+        "current_expires_at": expires_at or "永不过期",
+        "expires_at": suggested,
     }, None
 
 

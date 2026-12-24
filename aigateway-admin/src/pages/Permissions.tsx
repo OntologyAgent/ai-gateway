@@ -36,7 +36,7 @@ export function Permissions() {
     <div className="space-y-5">
       <div>
         <h1 className="text-[length:var(--text-page-title)] font-semibold">权限对照</h1>
-        <p className="mt-1 text-[length:var(--text-section-title)] text-muted-foreground">只读展示角色 × 动作矩阵，唯一数据源为功能清单 Excel「角色权限矩阵」；页面不能编辑。</p>
+        <p className="mt-1 text-[length:var(--text-section-title)] text-muted-foreground">只读展示角色 × 动作矩阵，数据来自服务端 server/auth/permissions.py；页面不能编辑。</p>
       </div>
       {error ? (
         <div className="glass rounded-card px-4 py-8 text-center text-[length:var(--text-page-desc)] text-destructive">读取失败：{error}</div>

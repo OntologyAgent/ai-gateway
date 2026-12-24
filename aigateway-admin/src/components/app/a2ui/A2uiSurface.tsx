@@ -4,42 +4,23 @@ import { Input } from "@/components/ui/input";
 import { DateTimePicker } from "@/components/ui/date-time-picker";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import {
+  applyA2ui,
+  buildA2uiTree,
+  emptySurface,
+  type A2uiComponent,
+  type A2uiState,
+  type A2uiTreeNode,
+} from "@/lib/a2ui";
+
+export { applyA2ui, emptySurface };
+export type { A2uiComponent, A2uiState };
 
 /** A2UI 1.0 的一小份渲染器：只认目录 aigw.chat 里的七个组件，别的什么都不画。 */
-export type A2uiComponent = { id: string; component: string; [key: string]: unknown };
-
-export type A2uiState = {
-  surfaceId: string | null;
-  components: Record<string, A2uiComponent>;
-  data: Record<string, unknown>;
-};
-
-export const emptySurface: A2uiState = { surfaceId: null, components: {}, data: {} };
-
-/** 把一条 A2UI 信封并进本地状态。认不出的消息原样忽略（协议允许扩展）。 */
-export function applyA2ui(state: A2uiState, message: Record<string, unknown>): A2uiState {
-  const create = message.createSurface as { surfaceId?: string; components?: A2uiComponent[] } | undefined;
-  if (create?.surfaceId) {
-    const components: Record<string, A2uiComponent> = {};
-    for (const item of create.components ?? []) components[item.id] = item;
-    return { surfaceId: create.surfaceId, components, data: {} };
-  }
-  const update = message.updateComponents as { components?: A2uiComponent[] } | undefined;
-  if (update?.components) {
-    const components = { ...state.components };
-    for (const item of update.components) components[item.id] = item;
-    return { ...state, components };
-  }
-  const data = message.updateDataModel as { value?: Record<string, unknown> } | undefined;
-  if (data?.value) {
-    return { ...state, data: { ...state.data, ...data.value } };
-  }
-  return state;
-}
 
 type FormField = { name: string; label: string; placeholder?: string; required?: boolean; value?: string; type?: string; options?: { value: string; label: string }[]; help?: string };
 
-/** 渲染一块面。root 是 Column，children 是组件 id 列表。 */
+/** 渲染一块面。root 是 Column，children 是组件 id 列表；嵌套 Column 逐层展开（有深度与环保护）。 */
 export function A2uiSurface({
   state,
   onAction,
@@ -47,26 +28,25 @@ export function A2uiSurface({
   state: A2uiState;
   onAction: (name: string, values: Record<string, string>, defaults: Record<string, string>) => void;
 }) {
-  const root = state.components["root"];
-  if (!root) return null;
-  const children = (root.children as string[] | undefined) ?? [];
+  const tree = buildA2uiTree(state);
+  if (!tree || tree.item.component !== "Column") return null;
   return (
     <div className="space-y-2.5">
-      {children.map((id) => {
-        const item = state.components[id];
-        return item ? <A2uiNode key={id} item={item} onAction={onAction} /> : null;
-      })}
+      {tree.children.map((node) => (
+        <A2uiNode key={node.id} node={node} onAction={onAction} />
+      ))}
     </div>
   );
 }
 
 function A2uiNode({
-  item,
+  node,
   onAction,
 }: {
-  item: A2uiComponent;
+  node: A2uiTreeNode;
   onAction: (name: string, values: Record<string, string>, defaults: Record<string, string>) => void;
 }) {
+  const item = node.item;
   switch (item.component) {
     case "Text":
       return (
@@ -80,6 +60,8 @@ function A2uiNode({
       return <A2uiBarChart item={item} />;
     case "Form":
       return <A2uiForm item={item} onAction={onAction} />;
+    case "TextField":
+      return <A2uiTextField item={item} />;
     case "Button":
       return (
         <Button
@@ -91,11 +73,37 @@ function A2uiNode({
         </Button>
       );
     case "Column":
-      // 嵌套的 Column 这一版不展开：根 Column 的 children 由 A2uiSurface 渲染。
-      return null;
+      return (
+        <div className="space-y-2">
+          {node.children.map((child) => (
+            <A2uiNode key={child.id} node={child} onAction={onAction} />
+          ))}
+        </div>
+      );
     default:
       return null;
   }
+}
+
+function A2uiTextField({ item }: { item: A2uiComponent }) {
+  const [value, setValue] = useState(() => String(item.value ?? ""));
+  const label = String(item.label ?? "");
+  return (
+    <label className="block space-y-1">
+      {label ? (
+        <span className="text-[length:var(--text-table)] text-ink-2">
+          {label}
+          {item.required ? " *" : ""}
+        </span>
+      ) : null}
+      <Input
+        value={value}
+        placeholder={typeof item.placeholder === "string" ? item.placeholder : undefined}
+        onChange={(event) => setValue(event.target.value)}
+        className="h-8 rounded-ctl text-[length:var(--text-control)]"
+      />
+    </label>
+  );
 }
 
 function A2uiTable({ item }: { item: A2uiComponent }) {

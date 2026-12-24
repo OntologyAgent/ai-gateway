@@ -32,6 +32,7 @@ const CATEGORY_TABS: Array<[string, string]> = [
 function SourceTag({ source }: { source: string | undefined }) {
   const permission = source === "admin_auth_events";
   const pricing = source === "pricing_changes";
+  const tracking = source === "tracking_changes";
   return (
     <span
       className={cn(
@@ -40,12 +41,33 @@ function SourceTag({ source }: { source: string | undefined }) {
           ? "border-primary/25 bg-primary/8 text-primary"
           : pricing
             ? "border-warn/25 bg-warn/10 text-warn"
-            : "border-border/60 bg-white/60 text-faint",
+            : tracking
+              ? "border-ok/25 bg-ok/10 text-ok"
+              : "border-border/60 bg-white/60 text-faint",
       )}
     >
-      {permission ? "账号与权限审计" : pricing ? "管理库计价审计" : "登记库变更审计"}
+      {permission ? "账号与权限审计" : pricing ? "管理库计价审计" : tracking ? "上游跟踪审计" : "登记库变更审计"}
     </span>
   );
+}
+
+/** M15.11：上游跟踪生命周期事件的结果标签；未知事件回落通用结果。 */
+const TRACKING_RESULT: Record<string, { label: string; tone: string; dot: string }> = {
+  discovered: { label: "已发现", tone: "text-primary", dot: "bg-primary" },
+  merged: { label: "已合并", tone: "text-primary", dot: "bg-primary" },
+  edited: { label: "已编辑", tone: "text-primary", dot: "bg-primary" },
+  applying: { label: "确认中", tone: "text-warn", dot: "bg-warn" },
+  applied: { label: "已生效", tone: "text-ok", dot: "bg-ok" },
+  apply_failed: { label: "生效失败", tone: "text-destructive", dot: "bg-destructive" },
+  ignored: { label: "已忽略", tone: "text-faint", dot: "bg-foreground/40" },
+  rejected: { label: "已驳回", tone: "text-warn", dot: "bg-warn" },
+};
+
+function trackingEventOf(row: ChangeRecord): string {
+  if (row.event) return row.event;
+  const firstOp = row.ops?.[0]?.op;
+  if (typeof firstOp === "string" && firstOp.startsWith("tracking.")) return firstOp.slice("tracking.".length);
+  return "";
 }
 
 function when(ts: string): string {
@@ -77,6 +99,17 @@ function CategoryTag({ category }: { category: string | undefined }) {
 /** applied / failed / rejected / pending 四种结果分清：重载失败不是「被拒绝」；
  * pending 是改身份库时占了位、还没写完（进程中途挂了），用同一份内容重新提交会接着写完。 */
 function ResultLabel({ row }: { row: ChangeRecord }) {
+  if (row.source === "tracking_changes") {
+    const meta = TRACKING_RESULT[trackingEventOf(row)];
+    if (meta) {
+      return (
+        <span className={cn("inline-flex items-center gap-1.5 text-[length:var(--text-table)] whitespace-nowrap", meta.tone)}>
+          <span className={cn("size-1.5 rounded-full", meta.dot)} />
+          {meta.label}
+        </span>
+      );
+    }
+  }
   if (row.result === "applied") {
     return (
       <span className="inline-flex items-center gap-1.5 text-[length:var(--text-table)] whitespace-nowrap text-ok">
@@ -114,7 +147,7 @@ function ResultLabel({ row }: { row: ChangeRecord }) {
 
 /** 数据范围（这次变更影响哪些组织）：未知和「没有人用」是两回事。 */
 function ScopeLine({ row }: { row: ChangeRecord }) {
-  if (row.category === "reload" || row.category === "permission") return null;
+  if (row.category === "reload" || row.category === "permission" || row.source === "tracking_changes") return null;
   let text: string;
   if (row.scope === undefined || row.scope === null) text = "影响范围未知（没接用量库，估不出来）";
   else if (row.scope.length === 0) text = "近 " + IMPACT_WINDOW_DAYS + " 天没有这些模型的调用记录";

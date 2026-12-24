@@ -591,7 +591,8 @@ function windowRank(window?: string | null): number {
   if (key === "5h" || key === "5_hour" || key === "5_hours" || key === "hourly" || key === "1h") return 0;
   if (key === "daily" || key === "day" || key === "24h") return 1;
   if (key === "weekly" || key === "week" || key === "7d") return 2;
-  if (key === "monthly" || key === "month" || key === "month_total" || key === "monthly_total" || key === "month_code" || key === "monthly_code") return 3;
+  if (key === "monthly" || key === "month" || key === "month_total" || key === "monthly_total") return 3;
+  if (key === "month_code" || key === "monthly_code") return 4;
   if (!key) return 5;
   return 4;
 }

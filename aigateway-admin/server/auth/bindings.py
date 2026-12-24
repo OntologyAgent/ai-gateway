@@ -278,6 +278,38 @@ def effective_binding(main: Any, account_id: str | None) -> dict[str, Any] | Non
     }
 
 
+def org_member_ids(main: Any, org_ids: list[str]) -> list[str]:
+    """启用组织内启用中的成员账号 ID；缺表/读库失败返回空列表（失败关闭）。
+
+    用于给 admin_auth_events 这类没有组织列的表做组织范围过滤：只有组织成员账号作为
+    操作人或目标的事件才算「本组织相关」。
+    """
+    if not org_ids:
+        return []
+    try:
+        conn = _keys_conn(main.KEYS_DB)
+    except sqlite3.Error:
+        return []
+    if conn is None:
+        return []
+    try:
+        if not (_table_exists(conn, "organization_memberships") and _table_exists(conn, "organizations")):
+            return []
+        placeholders = ",".join("?" for _ in org_ids)
+        rows = conn.execute(
+            "SELECT DISTINCT m.user_id FROM organization_memberships m "
+            "JOIN organizations o ON o.id = m.organization_id "
+            f"WHERE m.enabled = 1 AND o.enabled = 1 AND m.organization_id IN ({placeholders}) "
+            "ORDER BY m.user_id",
+            tuple(org_ids),
+        ).fetchall()
+        return [str(row["user_id"]) for row in rows]
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+
 def bound_ok(main: Any, account_id: str | None) -> bool:
     if not account_id:
         return False

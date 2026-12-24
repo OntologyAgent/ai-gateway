@@ -962,14 +962,74 @@ class InviteAcceptTests(InvitationFixture):
         self.assertNotIn(created["invite"]["token"], json.dumps(job["payload"]))
         del delivered
 
-    def test_accept_new_account_then_second_accept_returns_invite_used(self):
+    def test_accept_new_account_then_replay_is_idempotent(self):
         created = self.create_org_invite(email="twice@example.com")
-        self.accept(created["invite"]["token"], TEST_PASSWORD, "Twice")
-        with self.assert_error("invite_used", status=400):
-            self.accept(created["invite"]["token"], TEST_PASSWORD, "Twice")
+        first = self.accept(created["invite"]["token"], TEST_PASSWORD, "Twice")
+        self.assertTrue(first["accepted"])
+        self.assertEqual(first["provisioning"], "applied")
+        calls_before = len(self.runner.calls)
+        replay = self.accept(created["invite"]["token"], TEST_PASSWORD, "Twice")
+        self.assertEqual(replay, first)
+        self.assertEqual(len(self.runner.calls), calls_before)
         self.assertEqual(len(self.raw_rows("SELECT id FROM admin_accounts WHERE login_name='twice@example.com'")), 1)
         jobs = self.raw_rows("SELECT id FROM admin_onboarding_jobs")
         self.assertEqual(len(jobs), 1)
+
+    def test_concurrent_accept_while_job_running_returns_invite_used(self):
+        created = self.create_org_invite(email="busy@example.com")
+
+        async def scenario():
+            started = asyncio.Event()
+            release = asyncio.Event()
+            blocking = BlockingChangeFlow(started, release)
+            task = asyncio.create_task(invitations.accept_invitation(
+                self.store, self.main, created["invite"]["token"], TEST_PASSWORD, "Busy",
+                change_flow_module=blocking,
+            ))
+            await started.wait()
+            with self.assertRaises(invitations.InvitationError) as ctx:
+                await invitations.accept_invitation(
+                    self.store, self.main, created["invite"]["token"], TEST_PASSWORD, "Busy",
+                    change_flow_module=blocking,
+                )
+            release.set()
+            first = await task
+            return first, ctx.exception
+
+        first, error = asyncio.run(scenario())
+        self.assertEqual(first["provisioning"], "applied")
+        self.assertEqual(error.code, "invite_used")
+        self.assertEqual(error.status, 400)
+
+    def test_consumed_invitation_without_job_still_invite_used(self):
+        created = self.create_org_invite(email="nojob@example.com")
+        invite_id = created["invitation"]["id"]
+        self.raw_exec(
+            "UPDATE admin_invitations SET consumed_at=?, updated_at=? WHERE id=?",
+            (self.clock.now(), utc_iso(self.clock.now()), invite_id),
+        )
+        with self.assert_error("invite_used", status=400):
+            self.accept(created["invite"]["token"], TEST_PASSWORD, "No Job")
+
+    def test_recovery_rejects_unrelated_token_and_mismatched_job_source(self):
+        created = self.create_org_invite(email="source-check@example.com")
+        token = created["invite"]["token"]
+        failing = FakeRunner(self.keys_db, fail=True)
+        failed = self.accept(token, TEST_PASSWORD, "Source Check", runner=failing)
+        self.assertEqual(failed["provisioning"], "failed")
+        invite_id = created["invitation"]["id"]
+        job = self.store.get_onboarding_job_by_source("invitation", invite_id)
+        self.assertIsNotNone(job)
+        # 无关 token 仍按无效邀请拒绝，不会触达任务恢复。
+        with self.assert_error("invite_invalid", status=400):
+            self.accept("unrelated-token-value", TEST_PASSWORD, "Unrelated")
+        # 幂等键匹配但 source 不匹配：不恢复任务，仍视为已使用。
+        self.raw_exec(
+            "UPDATE admin_onboarding_jobs SET source_id=? WHERE id=?", ("other-invite", job["id"])
+        )
+        with self.assert_error("invite_used", status=400):
+            self.accept(token, TEST_PASSWORD, "Source Check")
+        self.assertEqual(self.store.get_onboarding_job(job["id"])["status"], "failed")
 
     def test_accept_existing_account_keeps_password_and_global_role(self):
         self.raw_exec(
@@ -1452,20 +1512,35 @@ class InviteAcceptTests(InvitationFixture):
         self.assertEqual(invitation["status"], "failed")
         self.assertEqual(invitation["job_last_error"], "provisioning_apply_failed")
         self.assertIsNotNone(self.store.find_account_by_email("provision-fail@example.com"))
-        with self.assert_error("invite_used", status=400):
-            self.accept(token, TEST_PASSWORD, "Provision Fail")
+        # 仍失败时重开链接：重跑同一任务但仍失败，不重复建号
+        still_failed = self.accept(token, TEST_PASSWORD, "Provision Fail", runner=failing)
+        self.assertTrue(still_failed["accepted"])
+        self.assertEqual(still_failed["provisioning"], "failed")
         self.assertEqual(
             len(self.raw_rows("SELECT id FROM admin_accounts WHERE login_name='provision-fail@example.com'")), 1
         )
+        # 恢复可用后重开链接：自动恢复并成功
+        recovered = self.accept(token, TEST_PASSWORD, "Provision Fail")
+        self.assertTrue(recovered["accepted"])
+        self.assertTrue(recovered["created_account"])
+        self.assertEqual(recovered["provisioning"], "applied")
+        self.assertEqual(recovered["login_name"], "provision-fail@example.com")
+        self.assertEqual(self.store.get_invitation(inv_id)["status"], "accepted")
+        self.assertEqual(
+            len(self.raw_rows("SELECT id FROM admin_accounts WHERE login_name='provision-fail@example.com'")), 1
+        )
+        jobs = self.raw_rows(
+            "SELECT id, status, attempts FROM admin_onboarding_jobs WHERE source_id=?", (inv_id,),
+        )
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0]["status"], "applied")
         listed = invitations.list_invitations(
             self.store, self.main, self.ctx(self.platform_admin),
             target_type="organization", organization_id="org-a",
         )
-        failed_item = next(item for item in listed if item["id"] == inv_id)
-        self.assertEqual(failed_item["status"], "failed")
-        self.assertEqual(failed_item["error"], "provisioning_apply_failed")
-        self.assertNotIn("SQL", json.dumps(failed_item))
-        self.assertNotIn("secret", json.dumps(failed_item))
+        accepted_item = next(item for item in listed if item["id"] == inv_id)
+        self.assertEqual(accepted_item["status"], "accepted")
+        self.assertIsNone(accepted_item["error"])
 
 
 class AccountAuthHelper:
@@ -1613,6 +1688,78 @@ class InvitationRetryTests(InvitationFixture):
         self.assertEqual(result["provisioning"], "applied")
         self.assertEqual(result["job_id"], job["id"])
         self.assertEqual(result["invitation_id"], created["invitation"]["id"])
+
+    def test_invitation_audit_failure_rolls_back_create_resend_and_revoke(self):
+        ctx = self.ctx(self.platform_admin)
+        with mock.patch.object(
+            self.store, "record_auth_event", side_effect=sqlite3.OperationalError("audit down"),
+        ):
+            with self.assertRaises(invitations.InvitationError) as create_ctx:
+                invitations.create_invitation(
+                    self.store, self.main, ctx, target_type="organization",
+                    email="atomic-create@example.com", organization_id="org-a", role="org_member",
+                )
+        self.assertEqual(create_ctx.exception.code, "invitation_unavailable")
+        self.assertEqual(create_ctx.exception.status, 503)
+        self.assertEqual(
+            len(self.raw_rows("SELECT id FROM admin_invitations WHERE email='atomic-create@example.com'")), 0,
+        )
+
+        created = self.create_org_invite(email="atomic-resend@example.com")
+        old_id = created["invitation"]["id"]
+        with mock.patch.object(
+            self.store, "record_auth_event", side_effect=sqlite3.OperationalError("audit down"),
+        ):
+            with self.assertRaises(invitations.InvitationError) as resend_ctx:
+                invitations.resend_invitation(
+                    self.store, self.main, ctx, old_id,
+                    target_type="organization", organization_id="org-a",
+                )
+        self.assertEqual(resend_ctx.exception.code, "invitation_unavailable")
+        rows = self.raw_rows(
+            "SELECT id, revoked_at, consumed_at FROM admin_invitations WHERE email='atomic-resend@example.com'",
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["id"], old_id)
+        self.assertIsNone(rows[0]["revoked_at"])
+        self.assertIsNone(rows[0]["consumed_at"])
+
+        with mock.patch.object(
+            self.store, "record_auth_event", side_effect=sqlite3.OperationalError("audit down"),
+        ):
+            with self.assertRaises(invitations.InvitationError) as revoke_ctx:
+                invitations.revoke_invitation(
+                    self.store, self.main, ctx, old_id,
+                    target_type="organization", organization_id="org-a",
+                )
+        self.assertEqual(revoke_ctx.exception.code, "invitation_unavailable")
+        self.assertIsNone(self.store.get_invitation(old_id)["revoked_at"])
+
+    def test_all_invitation_audit_details_exclude_tokens_and_passwords(self):
+        created = self.create_org_invite(email="audit-all@example.com")
+        token = created["invite"]["token"]
+        self.accept(token, TEST_PASSWORD, "Audit All")
+        second = self.create_org_invite(email="audit-revoke@example.com")
+        self.accept(second["invite"]["token"], TEST_PASSWORD, "Audit Revoke")
+        # 已消费的邀请不可撤销：另建一个未消费邀请验证撤销审计
+        third = self.create_org_invite(email="audit-revoke2@example.com")
+        invitations.revoke_invitation(
+            self.store, self.main, self.ctx(self.platform_admin), third["invitation"]["id"],
+            target_type="organization", organization_id="org-a",
+        )
+        rows = self.raw_rows("SELECT * FROM admin_auth_events ORDER BY id")
+        blob = json.dumps([dict(row) for row in rows], ensure_ascii=False, default=str)
+        for secret in (
+            token, second["invite"]["token"], third["invite"]["token"], TEST_PASSWORD,
+        ):
+            self.assertNotIn(secret, blob)
+        for inv_row in self.raw_rows("SELECT token_hash FROM admin_invitations"):
+            self.assertNotIn(inv_row["token_hash"], blob)
+        self.assertNotIn("$argon2id$", blob)
+        events = {row["event"] for row in rows}
+        self.assertIn("invitation_created", events)
+        self.assertIn("invitation_revoked", events)
+        self.assertIn("invitation_accepted", events)
 
 
 # ── T030：组织/团队邀请接口与全生命周期 ─────────────────────────────

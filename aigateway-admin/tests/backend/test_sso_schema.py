@@ -1,4 +1,4 @@
-"""WP01：管理库 schema v12 与 SSO 事务仓储测试（标准库 unittest）。"""
+"""WP01/M17.22：管理库 schema v15、SSO 事务与邮箱补录仓储测试（标准库 unittest）。"""
 
 from __future__ import annotations
 
@@ -41,16 +41,28 @@ class SsoSchemaTests(unittest.TestCase):
         account, _ = self.auth.create_account(login, "internal", "Alice", created_by="bootstrap")
         return account
 
-    def test_fresh_db_is_v12_with_sso_transaction_table(self):
-        self.assertEqual(SCHEMA_VERSION, 13)
+    def test_fresh_db_is_v15_with_sso_transaction_and_email_tables(self):
+        self.assertEqual(SCHEMA_VERSION, 15)
         conn = sqlite3.connect(self.db)
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 15)
             cols = {row[1] for row in conn.execute("PRAGMA table_info(admin_sso_transactions)")}
             self.assertTrue({
                 "id", "provider", "state_hash", "nonce", "code_verifier", "redirect_uri",
                 "kind", "account_id", "expires_at", "consumed_at", "created_at",
             }.issubset(cols))
+            email_cols = {row[1] for row in conn.execute("PRAGMA table_info(admin_sso_email_requests)")}
+            self.assertTrue({
+                "id", "ticket_hash", "provider", "external_subject", "display_name", "email",
+                "token_hash", "expires_at", "consumed_at", "revoked_at", "send_count",
+                "attempts", "source_ip", "user_agent", "created_at", "updated_at",
+            }.issubset(email_cols))
+            indexes = {row[1] for row in conn.execute(
+                "SELECT type, name FROM sqlite_master WHERE type='index' "
+                "AND tbl_name='admin_sso_email_requests'"
+            )}
+            self.assertIn("idx_admin_sso_email_requests_expires", indexes)
+            self.assertIn("idx_admin_sso_email_requests_email", indexes)
         finally:
             conn.close()
 
@@ -66,12 +78,100 @@ class SsoSchemaTests(unittest.TestCase):
         AuthStore(self.db).initialize()
         conn = sqlite3.connect(self.db)
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 15)
             self.assertIsNotNone(conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='admin_sso_transactions'"
             ).fetchone())
         finally:
             conn.close()
+
+    def test_v14_migration_adds_sso_email_table_idempotently(self):
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute("DROP TABLE admin_sso_email_requests")
+            conn.execute("PRAGMA user_version=14")
+            conn.commit()
+        finally:
+            conn.close()
+        auth_store_module = __import__("server.auth.store", fromlist=["_migrate_to_v15"])
+        conn = sqlite3.connect(self.db)
+        try:
+            auth_store_module._migrate_to_v15(conn)
+            auth_store_module._migrate_to_v15(conn)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 15)
+            self.assertIsNotNone(conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='admin_sso_email_requests'"
+            ).fetchone())
+        finally:
+            conn.close()
+        AuthStore(self.db).initialize()
+        AuthStore(self.db).initialize()
+        conn = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 15)
+            self.assertIsNotNone(conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='admin_sso_email_requests'"
+            ).fetchone())
+        finally:
+            conn.close()
+
+    def test_sso_email_request_and_token_store_only_hashes(self):
+        ticket_hash = state_hash("ticket-1")
+        row = self.store.create_sso_email_request(
+            "dingtalk", "sub-1", "Alice", ticket_hash,
+            expires_at=int(self.clock()) + 300, source_ip="203.0.113.9", user_agent="ua-test",
+        )
+        self.assertTrue(row["id"].startswith("sso_em_"))
+        self.assertEqual(row["ticket_hash"], ticket_hash)
+        self.assertIsNone(row["email"])
+        self.assertIsNone(row["token_hash"])
+        fetched = self.store.get_sso_email_request_by_ticket_hash(ticket_hash)
+        self.assertEqual(fetched["id"], row["id"])
+        token_hash = state_hash("token-1")
+        updated = self.store.issue_sso_email_token(
+            row["id"], "Alice@Example.com", token_hash, int(self.clock()) + 300,
+        )
+        self.assertEqual(updated["email"], "alice@example.com")
+        self.assertEqual(updated["token_hash"], token_hash)
+        self.assertEqual(updated["send_count"], 1)
+        self.assertEqual(
+            self.store.get_sso_email_request_by_token_hash(token_hash)["id"], row["id"],
+        )
+        consumed = self.store.consume_sso_email_token(token_hash)
+        self.assertEqual(consumed["email"], "alice@example.com")
+        self.assertEqual(consumed["attempts"], 1)
+        with self.assertRaises(AuthError) as ctx:
+            self.store.consume_sso_email_token(token_hash)
+        self.assertEqual(ctx.exception.code, "sso_email_used")
+
+    def test_concurrent_sso_email_token_consume_only_one_succeeds(self):
+        row = self.store.create_sso_email_request(
+            "dingtalk", "sub-race-email", "Race", state_hash("ticket-race"),
+            expires_at=int(self.clock()) + 300,
+        )
+        token_hash = state_hash("token-race")
+        self.store.issue_sso_email_token(row["id"], "race@example.com", token_hash, int(self.clock()) + 300)
+        barrier = threading.Barrier(4)
+        results: list[str] = []
+        lock = threading.Lock()
+
+        def worker():
+            barrier.wait()
+            try:
+                self.store.consume_sso_email_token(token_hash)
+                result = "ok"
+            except AuthError as exc:
+                result = exc.code
+            with lock:
+                results.append(result)
+
+        threads = [threading.Thread(target=worker) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(results.count("ok"), 1)
+        self.assertTrue(all(code in ("ok", "sso_email_used") for code in results))
 
     def test_create_get_and_consume_transaction(self):
         account = self._account()

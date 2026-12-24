@@ -129,30 +129,29 @@ async def forgot_password(request: Request) -> JSONResponse:
     store = main._get_auth_store()
     if store is None:
         return main._admin_db_unavailable()
+    # 无论账号是否存在、是否符合自助条件都按同一个口径计数，避免通过 429 差异枚举账号。
+    _FORGOT_LIMITER.record_failure(client, login)
     account = store.find_account_by_login(login) if login else None
     eligible = bool(account and account.get("kind") == "external" and account.get("status") == "active")
     if not eligible:
-        _FORGOT_LIMITER.record_failure(client, login)
         return JSONResponse({"ok": True, "message": GENERIC_MESSAGE})
     try:
-        issued = store.issue_password_reset(account["id"], RESET_TTL_SECONDS)
+        issued = store.issue_password_reset(
+            account["id"], RESET_TTL_SECONDS,
+            audit={
+                "event": "password_reset_requested",
+                "login_name": account.get("login_name"),
+                "source_ip": client,
+                "user_agent": ua,
+                "method": "forgot",
+                "result": "success",
+            },
+        )
     except main.AuthError:
         return JSONResponse({"ok": True, "message": GENERIC_MESSAGE})
     except Exception:
         return JSONResponse({"ok": True, "message": GENERIC_MESSAGE})
     link = "/reset-password#token=" + quote(issued["token"], safe="")
-    try:
-        store.record_auth_event(
-            "password_reset_requested",
-            target_account_id=account["id"],
-            login_name=account.get("login_name"),
-            source_ip=client,
-            user_agent=ua,
-            method="forgot",
-            result="success",
-        )
-    except Exception:
-        pass
     mail_store = _system_mail_store(main)
     enqueue_account = dict(account)
     try:
@@ -237,28 +236,22 @@ async def reset_password_accept(request: Request) -> JSONResponse:
         return JSONResponse({"error": "password_policy", "message": "密码不能为空。"}, status_code=400)
     if confirm is not None and confirm != password:
         return JSONResponse({"error": "password_mismatch", "message": "两次输入的密码不一致。"}, status_code=400)
+    client = main._client_ip(request)
+    ua = request.headers.get("user-agent")
+    audit = {
+        "event": "password_reset_completed",
+        "source_ip": client,
+        "user_agent": ua,
+        "method": "forgot",
+        "result": "success",
+        "detail": {"revoked_sessions": True},
+    }
     try:
-        account = store.consume_password_reset(token, password)
+        account = store.consume_password_reset(token, password, audit=audit)
     except main.AuthError as exc:
         return main._auth_error(exc)
     except Exception:
         return main._admin_db_unavailable()
-    client = main._client_ip(request)
-    ua = request.headers.get("user-agent")
-    try:
-        store.record_auth_event(
-            "password_reset_completed",
-            actor_id=account["id"],
-            target_account_id=account["id"],
-            login_name=account.get("login_name"),
-            source_ip=client,
-            user_agent=ua,
-            method="forgot",
-            result="success",
-            detail={"revoked_sessions": True},
-        )
-    except Exception:
-        pass
     try:
         await alerts.notify_security_event(
             main.ADMIN_DB,
@@ -288,25 +281,24 @@ async def admin_reset_link(account_id: str, request: Request) -> JSONResponse:
     except Exception:
         return main._admin_db_unavailable()
     try:
-        issued = store.issue_password_reset(account_id, RESET_TTL_SECONDS)
+        issued = store.issue_password_reset(
+            account_id, RESET_TTL_SECONDS,
+            audit={
+                "event": "password_reset_link_issued",
+                "actor_id": main._actor_id(ctx),
+                "target_account_id": account_id,
+                "login_name": account.get("login_name"),
+                "source_ip": main._client_ip(request),
+                "user_agent": request.headers.get("user-agent"),
+                "method": "admin_reset_link",
+                "result": "success",
+            },
+        )
     except main.AuthError as exc:
         return main._auth_error(exc)
     except Exception:
         return main._admin_db_unavailable()
     link = "/reset-password#token=" + quote(issued["token"], safe="")
-    try:
-        store.record_auth_event(
-            "password_reset_link_issued",
-            actor_id=main._actor_id(ctx),
-            target_account_id=account_id,
-            login_name=account.get("login_name"),
-            source_ip=main._client_ip(request),
-            user_agent=request.headers.get("user-agent"),
-            method="admin_reset_link",
-            result="success",
-        )
-    except Exception:
-        pass
     mail_store = _system_mail_store(main)
     queued = _enqueue_password_reset(mail_store, account, issued["token"])
     if queued is not None:

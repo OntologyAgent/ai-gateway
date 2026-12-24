@@ -82,6 +82,15 @@ class EventToChangeTests(unittest.TestCase):
         )
         self.assertEqual(invite["ops"], [{"op": "account.invite", "id": "bob"}])
         self.assertIn("重发邀请 bob", invite["reason"])
+        created_invite = permission_audit.event_to_change(
+            {
+                "id": 8, "ts": "2026-12-16T01:00:08Z", "event": "invite_issued",
+                "actor_login": "root", "target_login": "bob", "result": "success",
+                "detail": json.dumps({"created_account": True}),
+            }
+        )
+        self.assertIn("发出邀请 bob", created_invite["reason"])
+        self.assertNotIn("重发", created_invite["reason"])
 
         reset = permission_audit.event_to_change(
             {

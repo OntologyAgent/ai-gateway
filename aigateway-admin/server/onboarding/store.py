@@ -353,6 +353,9 @@ def _row_to_job(row: sqlite3.Row | Mapping[str, Any]) -> dict[str, Any]:
         "created_at": record["created_at"],
         "updated_at": record["updated_at"],
         "applied_at": record["applied_at"],
+        "retryable": (
+            None if record.get("retryable") is None else bool(record.get("retryable"))
+        ),
     }
 
 
@@ -743,7 +746,7 @@ class OnboardingStore(AuthStore):
         with self._tx() as conn:
             cur = conn.execute(
                 "UPDATE admin_mail_deliveries SET status='pending', lease_until=NULL, "
-                "last_error=NULL, next_attempt_at=?, updated_at=? WHERE id=? AND status='failed'",
+                "last_error=NULL, attempts=0, next_attempt_at=?, updated_at=? WHERE id=? AND status='failed'",
                 (next_at, utc_iso(now), delivery_id),
             )
             return cur.rowcount > 0
@@ -979,6 +982,7 @@ class OnboardingStore(AuthStore):
         initial_team_ids: Iterable[str] | None = None,
         ttl_seconds: int | None = None,
         created_by: str | None = None,
+        audit: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if target_type not in INVITATION_TARGETS:
             raise AuthError("invalid_invitation_target", 400, "邀请目标类型无效。")
@@ -1062,6 +1066,15 @@ class OnboardingStore(AuthStore):
                         now + ttl, created_by, now_iso, now_iso,
                     ),
                 )
+                self._record_required_audit(
+                    conn, audit,
+                    detail_extra={
+                        "invitation_id": invite_id,
+                        "target_type": target_type,
+                        "organization_id": organization_id if target_type in ("organization", "team") else None,
+                        "team_id": team_id if target_type == "team" else None,
+                    },
+                )
         except sqlite3.IntegrityError:
             raise AuthError("invite_conflict", 409, "邀请令牌冲突。")
         record = self.get_invitation(invite_id)
@@ -1132,7 +1145,9 @@ class OnboardingStore(AuthStore):
             records = [record for record in records if record["status"] == status]
         return records[: _clamp_limit(limit)]
 
-    def revoke_invitation(self, invitation_id: str) -> bool:
+    def revoke_invitation(
+        self, invitation_id: str, *, audit: dict[str, Any] | None = None,
+    ) -> bool:
         now = self.now()
         with self._tx() as conn:
             cur = conn.execute(
@@ -1140,6 +1155,10 @@ class OnboardingStore(AuthStore):
                 "WHERE id=? AND consumed_at IS NULL AND revoked_at IS NULL",
                 (now, utc_iso(now), invitation_id),
             )
+            if cur.rowcount > 0:
+                self._record_required_audit(
+                    conn, audit, detail_extra={"invitation_id": invitation_id},
+                )
             return cur.rowcount > 0
 
     def update_invitation_account_id(self, invitation_id: str, account_id: str | None) -> bool:
@@ -1285,24 +1304,41 @@ class OnboardingStore(AuthStore):
 
     def mark_onboarding_job_failed(
         self, job_id: str, error_code: str, *, available_at: int | None = None,
+        retryable: bool | None = None,
     ) -> bool:
         code = _clean_error_code(error_code)
         now_iso = utc_iso(self.now())
         if available_at is not None:
             available_at = _require_int(available_at, "invalid_onboarding_job", minimum=0)
+        retry_value = None if retryable is None else (1 if retryable else 0)
         with self._tx() as conn:
             if available_at is None:
-                cur = conn.execute(
-                    "UPDATE admin_onboarding_jobs SET status='failed', last_error=?, "
-                    "lease_until=NULL, updated_at=? WHERE id=? AND status='running'",
-                    (code, now_iso, job_id),
-                )
+                if retry_value is None:
+                    cur = conn.execute(
+                        "UPDATE admin_onboarding_jobs SET status='failed', last_error=?, "
+                        "lease_until=NULL, updated_at=? WHERE id=? AND status='running'",
+                        (code, now_iso, job_id),
+                    )
+                else:
+                    cur = conn.execute(
+                        "UPDATE admin_onboarding_jobs SET status='failed', last_error=?, "
+                        "lease_until=NULL, retryable=?, updated_at=? WHERE id=? AND status='running'",
+                        (code, retry_value, now_iso, job_id),
+                    )
             else:
-                cur = conn.execute(
-                    "UPDATE admin_onboarding_jobs SET status='failed', last_error=?, "
-                    "lease_until=NULL, available_at=?, updated_at=? WHERE id=? AND status='running'",
-                    (code, available_at, now_iso, job_id),
-                )
+                if retry_value is None:
+                    cur = conn.execute(
+                        "UPDATE admin_onboarding_jobs SET status='failed', last_error=?, "
+                        "lease_until=NULL, available_at=?, updated_at=? WHERE id=? AND status='running'",
+                        (code, available_at, now_iso, job_id),
+                    )
+                else:
+                    cur = conn.execute(
+                        "UPDATE admin_onboarding_jobs SET status='failed', last_error=?, "
+                        "lease_until=NULL, available_at=?, retryable=?, updated_at=? "
+                        "WHERE id=? AND status='running'",
+                        (code, available_at, retry_value, now_iso, job_id),
+                    )
             return cur.rowcount > 0
 
     def reset_failed_onboarding_job(self, job_id: str) -> bool:
@@ -1310,10 +1346,24 @@ class OnboardingStore(AuthStore):
         with self._tx() as conn:
             cur = conn.execute(
                 "UPDATE admin_onboarding_jobs SET status='pending', lease_until=NULL, "
-                "last_error=NULL, available_at=?, updated_at=? WHERE id=? AND status='failed'",
+                "last_error=NULL, retryable=NULL, available_at=?, updated_at=? "
+                "WHERE id=? AND status='failed'",
                 (now, utc_iso(now), job_id),
             )
             return cur.rowcount > 0
+
+    def list_due_failed_onboarding_jobs(
+        self, now: int, *, max_attempts: int, limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        """可重试、未超上限且已到点的 failed 任务（供自动重跑 worker 使用）。"""
+        with self._ro() as conn:
+            rows = conn.execute(
+                "SELECT * FROM admin_onboarding_jobs WHERE status='failed' "
+                "AND retryable=1 AND attempts<? AND available_at<=? "
+                "ORDER BY available_at ASC, id ASC LIMIT ?",
+                (int(max_attempts), int(now), _clamp_limit(limit)),
+            ).fetchall()
+        return [_row_to_job(row) for row in rows]
 
     def list_onboarding_jobs(
         self,
@@ -1528,6 +1578,7 @@ class OnboardingStore(AuthStore):
                 if updated.rowcount != 1:
                     raise AuthError("sso_transaction_invalid", 400, "SSO 登录状态已使用，请重新发起登录。")
                 current["consumed_at"] = now
+                current["attempts"] = int(current.get("attempts") or 0) + 1
                 return current
         except AuthError:
             raise
@@ -1541,6 +1592,168 @@ class OnboardingStore(AuthStore):
                 "DELETE FROM admin_sso_transactions WHERE expires_at<=?", (now,),
             )
             return int(cur.rowcount)
+
+    # ── SSO 邮箱补录与验证（M17.22）────────────────────────
+    def cleanup_expired_sso_email_requests(self) -> int:
+        now = int(self.now())
+        with self._tx() as conn:
+            cur = conn.execute(
+                "DELETE FROM admin_sso_email_requests WHERE expires_at<=?", (now,),
+            )
+            return int(cur.rowcount)
+
+    def create_sso_email_request(
+        self,
+        provider: str,
+        external_subject: str,
+        display_name: str | None,
+        ticket_hash: str,
+        *,
+        expires_at: int,
+        source_ip: Any = None,
+        user_agent: Any = None,
+    ) -> dict[str, Any]:
+        provider_key = _clean_identity_part(provider)
+        subject = _clean_identity_part(external_subject)
+        ticket = _validate_token_hash(ticket_hash)
+        expires = _require_int(expires_at, "invalid_sso_email_request", minimum=1)
+        name = display_name if isinstance(display_name, str) else ""
+        name = "".join(ch for ch in name if ord(ch) >= 32 and ord(ch) != 127).strip()[:64]
+        now_iso = utc_iso(self.now())
+        request_id = _new_id("sso_em_")
+        ua = user_agent if isinstance(user_agent, str) and user_agent else None
+        if ua is not None:
+            ua = ua[:512]
+        try:
+            with self._tx() as conn:
+                conn.execute(
+                    "INSERT INTO admin_sso_email_requests("
+                    "id, ticket_hash, provider, external_subject, display_name, email, token_hash, "
+                    "expires_at, consumed_at, revoked_at, send_count, attempts, source_ip, user_agent, "
+                    "created_at, updated_at) VALUES(?,?,?,?,?,NULL,NULL,?,NULL,NULL,0,0,?,?,?,?)",
+                    (
+                        request_id, ticket, provider_key, subject, name, expires,
+                        _clean_ip(source_ip), ua, now_iso, now_iso,
+                    ),
+                )
+                row = conn.execute(
+                    "SELECT * FROM admin_sso_email_requests WHERE id=?", (request_id,),
+                ).fetchone()
+        except sqlite3.IntegrityError as exc:
+            raise AuthError("sso_email_request_conflict", 409, "邮箱验证请求冲突。") from exc
+        except sqlite3.Error as exc:
+            raise AuthError("sso_email_unavailable", 503, "SSO 登录暂时不可用。") from exc
+        return dict(row)
+
+    def get_sso_email_request_by_ticket_hash(self, ticket_hash: Any) -> dict[str, Any] | None:
+        try:
+            ticket = _validate_token_hash(ticket_hash)
+        except AuthError:
+            return None
+        with self._ro() as conn:
+            row = conn.execute(
+                "SELECT * FROM admin_sso_email_requests WHERE ticket_hash=?", (ticket,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def get_sso_email_request_by_token_hash(self, token_hash: Any) -> dict[str, Any] | None:
+        try:
+            token = _validate_token_hash(token_hash)
+        except AuthError:
+            return None
+        with self._ro() as conn:
+            row = conn.execute(
+                "SELECT * FROM admin_sso_email_requests WHERE token_hash=?", (token,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def issue_sso_email_token(
+        self,
+        request_id: str,
+        email: str,
+        token_hash: str,
+        expires_at: int,
+        *,
+        max_sends: int = 5,
+    ) -> dict[str, Any]:
+        """为待验证请求绑定邮箱并签发新验证令牌；旧令牌随之失效。"""
+        token = _validate_token_hash(token_hash)
+        normalized = normalize_email(email)
+        expires = _require_int(expires_at, "invalid_sso_email_request", minimum=1)
+        limit = _require_int(max_sends, "invalid_sso_email_request", minimum=1)
+        now = int(self.now())
+        now_iso = utc_iso(now)
+        try:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT * FROM admin_sso_email_requests WHERE id=?", (request_id,),
+                ).fetchone()
+                if row is None:
+                    raise AuthError("sso_email_ticket_invalid", 400, "邮箱验证请求无效，请重新登录。")
+                current = dict(row)
+                if current.get("revoked_at") is not None:
+                    raise AuthError("sso_email_ticket_invalid", 400, "邮箱验证请求无效，请重新登录。")
+                if current.get("consumed_at") is not None:
+                    raise AuthError("sso_email_ticket_used", 400, "邮箱验证请求已使用，请重新登录。")
+                if int(current["expires_at"]) <= now:
+                    raise AuthError("sso_email_ticket_expired", 400, "邮箱验证请求已过期，请重新登录。")
+                if int(current.get("send_count") or 0) >= limit:
+                    raise AuthError("too_many_attempts", 429, "请求过于频繁，请稍后再试。")
+                updated = conn.execute(
+                    "UPDATE admin_sso_email_requests SET email=?, token_hash=?, expires_at=?, "
+                    "send_count=send_count+1, updated_at=? "
+                    "WHERE id=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>?",
+                    (normalized, token, expires, now_iso, request_id, now),
+                )
+                if updated.rowcount != 1:
+                    raise AuthError("sso_email_ticket_invalid", 400, "邮箱验证请求无效，请重新登录。")
+                row = conn.execute(
+                    "SELECT * FROM admin_sso_email_requests WHERE id=?", (request_id,),
+                ).fetchone()
+                return dict(row)
+        except AuthError:
+            raise
+        except sqlite3.Error as exc:
+            raise AuthError("sso_email_unavailable", 503, "SSO 登录暂时不可用。") from exc
+
+    def consume_sso_email_token(self, token_hash: Any) -> dict[str, Any]:
+        """原子消费邮箱验证令牌；不存在/过期/已使用返回稳定错误。"""
+        try:
+            token = _validate_token_hash(token_hash)
+        except AuthError as exc:
+            raise AuthError("sso_email_invalid", 400, "邮箱验证链接无效。") from exc
+        now = int(self.now())
+        now_iso = utc_iso(now)
+        try:
+            with self._tx() as conn:
+                row = conn.execute(
+                    "SELECT * FROM admin_sso_email_requests WHERE token_hash=?", (token,),
+                ).fetchone()
+                if row is None:
+                    raise AuthError("sso_email_invalid", 400, "邮箱验证链接无效。")
+                current = dict(row)
+                if current.get("revoked_at") is not None:
+                    raise AuthError("sso_email_invalid", 400, "邮箱验证链接无效。")
+                if current.get("consumed_at") is not None:
+                    raise AuthError("sso_email_used", 400, "邮箱验证链接已使用，请重新登录。")
+                if int(current["expires_at"]) <= now:
+                    raise AuthError("sso_email_expired", 400, "邮箱验证链接已过期，请重新发送或重新登录。")
+                if not current.get("email"):
+                    raise AuthError("sso_email_invalid", 400, "邮箱验证链接无效。")
+                updated = conn.execute(
+                    "UPDATE admin_sso_email_requests SET consumed_at=?, attempts=attempts+1, updated_at=? "
+                    "WHERE id=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>?",
+                    (now, now_iso, current["id"], now),
+                )
+                if updated.rowcount != 1:
+                    raise AuthError("sso_email_used", 400, "邮箱验证链接已使用，请重新登录。")
+                current["consumed_at"] = now
+                current["attempts"] = int(current.get("attempts") or 0) + 1
+                return current
+        except AuthError:
+            raise
+        except sqlite3.Error as exc:
+            raise AuthError("sso_email_unavailable", 503, "SSO 登录暂时不可用。") from exc
 
     def touch_account_identity_login(
         self, provider: str, external_subject: str, login_at: str | None = None,

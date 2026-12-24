@@ -168,13 +168,16 @@ try {
   const P_NEW_ALICE = "alice newer password 4";
   const P_NEW_BOB = "bob newer password 5";
   secrets.push(P_ALICE, P_BOB, P_TEMP, P_NEW_ALICE, P_NEW_BOB);
-  r = await admin.req("POST", "/api/auth/invite/accept", { token: aliceInvite.token, password: "short" });
+  r = await new Client().req("POST", "/api/auth/invite/accept", { token: aliceInvite.token, password: "short" });
   assert(r.status === 400 && r.json.error === "password_policy", "短密码被拒");
-  r = await admin.req("POST", "/api/auth/invite/accept", { token: aliceInvite.token, password: P_ALICE });
+  const aliceActivate = new Client();
+  r = await aliceActivate.req("POST", "/api/auth/invite/accept", { token: aliceInvite.token, password: P_ALICE });
   assert(r.status === 200 && r.json.activated === true, "alice 激活");
-  r = await admin.req("POST", "/api/auth/invite/accept", { token: aliceInvite.token, password: "another long password 9" });
+  r = await aliceActivate.req("GET", "/api/auth/session");
+  assert(r.status === 200 && r.json.account.login_name === "alice" && r.json.via === "password", "邀请接受后自动签发会话");
+  r = await new Client().req("POST", "/api/auth/invite/accept", { token: aliceInvite.token, password: "another long password 9" });
   assert(r.status === 400 && r.json.error === "invite_used", "邀请单次使用");
-  r = await admin.req("POST", "/api/auth/invite/accept", { token: bobInvite.token, password: P_BOB });
+  r = await new Client().req("POST", "/api/auth/invite/accept", { token: bobInvite.token, password: P_BOB });
   assert(r.status === 200, "bob 激活");
 
   // 过期邀请 + 重发使旧邀请失效
@@ -185,7 +188,7 @@ try {
   execFileSync("sqlite3", [ADMIN_DB, "UPDATE admin_invitations SET expires_at=1 WHERE account_id='" + carolAcc.id + "';"]);
   r = await admin.req("POST", "/api/auth/invite/info", { token: carolInv.token });
   assert(r.status === 200 && r.json.valid === false && r.json.reason === "expired", "过期邀请标记");
-  r = await admin.req("POST", "/api/auth/invite/accept", { token: carolInv.token, password: "carol long password 6" });
+  r = await new Client().req("POST", "/api/auth/invite/accept", { token: carolInv.token, password: "carol long password 6" });
   assert(r.status === 400 && r.json.error === "invite_expired", "过期邀请拒绝");
   const re = await admin.req("POST", "/api/auth/accounts/" + carolAcc.id + "/invite");
   assert(re.status === 200 && re.json.invite.token, "重发邀请");
@@ -198,8 +201,8 @@ try {
   const daveInv = createDave.json.invite;
   secrets.push(daveInv.token);
   const [d1, d2] = await Promise.all([
-    admin.req("POST", "/api/auth/invite/accept", { token: daveInv.token, password: "dave long password 7" }).catch(() => null),
-    admin.req("POST", "/api/auth/invite/accept", { token: daveInv.token, password: "dave long password 8" }).catch(() => null),
+    new Client().req("POST", "/api/auth/invite/accept", { token: daveInv.token, password: "dave long password 7" }).catch(() => null),
+    new Client().req("POST", "/api/auth/invite/accept", { token: daveInv.token, password: "dave long password 8" }).catch(() => null),
   ]);
   const codes = [d1.status, d2.status].sort();
   assert(codes[0] === 200 && codes[1] === 400, "并发邀请只成功一次: " + codes.join(","));

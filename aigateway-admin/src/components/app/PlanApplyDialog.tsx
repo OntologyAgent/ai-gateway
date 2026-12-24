@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ChangeDiff, ChangeImpact } from "@/components/app/ChangeDiff";
 import { operationLabel } from "@/components/app/changeFormat";
+import { confirmCardReady, describeModelImpact } from "@/lib/impact";
 import { useGatewayStatus } from "@/hooks/use-gateway-status";
 import { applyChange, planChange, reauthForChange, type ApplyResult, type ChangeImpactInfo, type PlanReport } from "@/lib/changes";
 
@@ -161,55 +162,13 @@ export function PlanApplyDialog({
 
   // M12.4：确认卡三项必填——改了什么、影响哪些模型组、是否需要重载。缺一项不给确认。
   const changes = report?.changes ?? [];
-  const identityChange =
-    impact?.key_ops !== undefined || impact?.subject_keys !== undefined || impact?.subjects !== undefined;
-  const settingChange = changes.length > 0 && changes.every((change) => change.op.startsWith("setting."));
-  const dictionaryChange = changes.length > 0 && changes.every((change) => change.op.startsWith("dictionary."));
-  const priceChange = changes.length > 0 && changes.every((change) => change.op.startsWith("price."));
-  const ruleChange = changes.length > 0 && changes.every((change) => change.op.startsWith("price_rule."));
-  const feeChange = changes.length > 0 && changes.every((change) => change.op.startsWith("provider_fee."));
-  const packChange = changes.length > 0 && changes.every((change) => change.op.startsWith("credit_pack."));
-  const ledgerChange = changes.length > 0 && changes.every((change) => change.op.startsWith("credit_ledger."));
-  const billingPlanChange = changes.length > 0 && changes.every((change) => change.op.startsWith("billing_plan."));
-  const planHoldingChange = changes.length > 0 && changes.every((change) => change.op.startsWith("billing_plan_holding."));
-  const pricingChange = changes.length > 0 && changes.every((change) => change.op.startsWith("price.") || change.op.startsWith("price_rule.") || change.op.startsWith("provider_fee.") || change.op.startsWith("credit_pack.") || change.op.startsWith("credit_ledger.") || change.op.startsWith("billing_plan.") || change.op.startsWith("billing_plan_holding."));
-  const lookupChange = changes.length > 0 && changes.every((change) => change.op.startsWith("model_alias.") || change.op.startsWith("endpoint_price_binding."));
   const whatLine =
     changes.length === 0
       ? ""
       : changes.length + " 条——" + changes.map((change) => operationLabel(change.op) + " " + change.id).join("；");
-  const modelLine =
-    !impact || impact.available !== true
-      ? ""
-      : identityChange
-        ? "不涉及（这份变更动的是身份库：组织 / 主体 / 密钥）"
-        : settingChange
-          ? "不涉及（这份变更改的是统计设置）"
-          : dictionaryChange
-            ? "不涉及（这份变更维护的是归属字典）"
-            : ruleChange
-              ? "不涉及（这份变更维护的是规则集）"
-              : priceChange
-                ? "不涉及（这份变更维护的是价格表）"
-                : feeChange
-                  ? "不涉及（这份变更维护的是平台费与 BYOK 费）"
-                  : packChange
-                    ? "不涉及（这份变更维护的是积分包目录）"
-                    : ledgerChange
-                      ? "不涉及（这份变更改的是积分账本）"
-                      : billingPlanChange
-                        ? "不涉及（这份变更维护的是订阅套餐目录）"
-                        : planHoldingChange
-                          ? "不涉及（这份变更登记的是套餐持有实例）"
-                          : lookupChange
-                            ? "不涉及（这份变更维护的是模型别名或接入点绑价）"
-                            : pricingChange
-                              ? "不涉及（这份变更维护的是价格表或规则集）"
-            : impact.model_groups.length > 0
-          ? impact.model_groups.join("、")
-          : "没有匹配的模型组（这份变更还不涉及客户端模型）";
+  const modelLine = describeModelImpact(impact, changes);
   const reloadLine = report ? (report.reload_required ? "需要，应用后会自动重载" : "不需要重载") : "";
-  const threeReady = Boolean(whatLine) && Boolean(modelLine) && Boolean(reloadLine);
+  const threeReady = confirmCardReady(whatLine, modelLine, reloadLine);
 
   const applied = result?.exit_code === 0;
   const reloadOk = result?.reload?.ok === true;

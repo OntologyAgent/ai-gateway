@@ -891,13 +891,20 @@ export function Playground() {
                       route && typeof route.selected_endpoint_id === "string" ? route.selected_endpoint_id : null;
                     const reason = route && typeof route.reason === "string" ? route.reason : "";
                     const visible = route ? route.visible !== false : true;
+                    const sanitized = route && typeof route.available === "boolean" && !("selected_endpoint_id" in route);
                     const routeText = result.route_error
                       ? "路由预判失败：" + result.route_error
                       : !route
                         ? "无路由结果"
-                        : selected
-                          ? "命中接入点 " + selected + (reason ? " · " + reason : "")
-                          : (visible ? "未命中接入点" : "模型不可见") + (reason ? " · " + reason : "");
+                        : sanitized
+                          ? route.available === true
+                            ? "模型可用（门户不显示接入点与路由细节）"
+                            : visible
+                              ? "暂无可用接入点"
+                              : "模型不可见或密钥不可用"
+                          : selected
+                            ? "命中接入点 " + selected + (reason ? " · " + reason : "")
+                            : (visible ? "未命中接入点" : "模型不可见") + (reason ? " · " + reason : "");
                     return (
                       <div key={spec.id} className="space-y-1 text-[length:var(--text-caption)]">
                         {preflightSpecs.length > 1 ? (

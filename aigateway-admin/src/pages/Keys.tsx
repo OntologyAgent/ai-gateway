@@ -33,7 +33,7 @@ import { fetchGatewaySchema } from "@/lib/gateway";
 import { fetchQuotas, type QuotaPolicyRow } from "@/lib/v12";
 import { orgKindText } from "@/lib/organizations";
 import { cn } from "@/lib/utils";
-import { selectedRows, toggleAllSelection, toggleSelection } from "@/lib/batch";
+import { MAX_BATCH_OPS, revocableRows, toggleAllSelection, toggleSelection } from "@/lib/batch";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; issuing: boolean; label: string };
 
@@ -50,9 +50,7 @@ const STORE_ERRORS: Record<string, [string, string]> = {
 export function Keys() {
   const can = useCan();
   const canWrite = can("key.write");
-  const canModelWrite = can("model_catalog.write");
   const canQuotaWrite = can("quota.write");
-  const canChat = can("chat.use");
   const [rows, setRows] = useState<VirtualKey[]>([]);
   const [usage, setUsage] = useState<KeyUsageInfo | null>(null);
   const [loading, setLoading] = useState(true);
@@ -142,7 +140,6 @@ export function Keys() {
           <p className="text-[length:var(--text-page-desc)] text-muted-foreground">库里只有 SHA-256 哈希。明文仅在签发时显示一次，关闭即无法找回。</p>
         </div>
         <div className="ml-auto flex gap-2">
-          {canChat && canWrite ? <Button variant="outline" className="h-8.5">用对话签发</Button> : null}
           {canWrite ? (
             <>
               <Button variant="outline" className="h-8.5" onClick={() => { setFormGrant("service_account"); setFormOpen(true); }} disabled={loading || error !== null}>
@@ -196,25 +193,34 @@ export function Keys() {
         <span className="text-faint">已吊销 {loading ? "—" : revoked}</span>
       </div>
 
-      <BatchActionBar
-        count={selected.size}
-        onClear={() => setSelected(new Set())}
-        actions={[
-          {
-            label: "批量吊销",
-            tone: "warn" as const,
-            onClick: () => {
-              const picked = selectedRows(rows, selected).filter((row) => row.enabled);
-              if (picked.length) setPending({
-                title: "批量吊销 " + picked.length + " 把密钥",
-                ops: picked.map((row) => ({ op: "key.revoke", id: row.id })),
-                issuing: false,
-                label: "",
-              });
-            },
-          },
-        ].filter(() => selectedRows(rows, selected).some((row) => row.enabled))}
-      />
+      {(() => {
+        const picked = revocableRows(rows, selected);
+        const tooMany = picked.length > MAX_BATCH_OPS;
+        return (
+          <BatchActionBar
+            count={selected.size}
+            note={tooMany ? `启用中已选 ${picked.length} 把，一份变更最多吊销 ${MAX_BATCH_OPS} 把，请分批操作。` : undefined}
+            onClear={() => setSelected(new Set())}
+            actions={[
+              {
+                label: tooMany ? `批量吊销（最多 ${MAX_BATCH_OPS} 把）` : "批量吊销",
+                tone: "warn" as const,
+                disabled: tooMany,
+                title: tooMany ? `一份变更最多 ${MAX_BATCH_OPS} 条操作，请减少选择后分批吊销` : undefined,
+                onClick: () => {
+                  if (!picked.length || tooMany) return;
+                  setPending({
+                    title: "批量吊销 " + picked.length + " 把密钥",
+                    ops: picked.map((row) => ({ op: "key.revoke", id: row.id })),
+                    issuing: false,
+                    label: "",
+                  });
+                },
+              },
+            ].filter(() => picked.length > 0)}
+          />
+        );
+      })()}
 
       <div className="glass overflow-hidden rounded-card">
         <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
@@ -419,15 +425,13 @@ export function Keys() {
                               配额
                             </Button>
                           ) : null}
-                          {canModelWrite ? (
-                            <Button
-                              variant="ghost"
-                              className="h-7 px-1.5 text-[length:var(--text-section-title)] text-muted-foreground hover:text-primary"
-                              onClick={() => { setModelsFor(k); setModelsText((k.allowed_models ?? []).join(",")); }}
-                            >
-                              模型
-                            </Button>
-                          ) : null}
+                          <Button
+                            variant="ghost"
+                            className="h-7 px-1.5 text-[length:var(--text-section-title)] text-muted-foreground hover:text-primary"
+                            onClick={() => { setModelsFor(k); setModelsText((k.allowed_models ?? []).join(",")); }}
+                          >
+                            模型
+                          </Button>
                           {expirySupported === true && k.status === "active" ? (
                             <Button
                               variant="ghost"

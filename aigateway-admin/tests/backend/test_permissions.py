@@ -192,6 +192,12 @@ class MappingTests(unittest.TestCase):
             else:
                 self.assertEqual(perm.tool_action(name), action)
         self.assertIsNone(perm.tool_action("no_such_tool"))
+        self.assertEqual(perm.WRITE_KIND_EXTRA_ACTIONS, {"subscription_lifecycle_run": ("config.write", "reload.run")})
+        for kind, actions in perm.WRITE_KIND_EXTRA_ACTIONS.items():
+            self.assertIn(kind, perm.WRITE_KIND_ACTIONS)
+            for action in actions:
+                self.assertIn(action, perm.ACTIONS)
+                self.assertNotEqual(perm.WRITE_KIND_ACTIONS[kind], action)
         # M12.12-B：账号与备份写表单走真实执行前守卫，非平台超管直接调用也被拒
         from server.chat import routes as chat
 
@@ -217,6 +223,54 @@ class MappingTests(unittest.TestCase):
             result = chat.run_tool("propose_price_publish", {}, role=role)
             self.assertFalse(result.get("ok"), role)
             self.assertIn("没有该工具权限", result.get("error", ""))
+
+
+    def test_new_read_and_write_tool_role_guards(self):
+        from server.chat import routes as chat
+
+        for name in (
+            "list_provider_balances",
+            "list_tracking_sources",
+            "list_tracking_runs",
+            "list_alerts",
+            "list_quotas",
+            "list_model_groups",
+        ):
+            for role in perm.INTERNAL_ROLES:
+                self.assertTrue(chat._tool_allowed(role, name, {}), (role, name))
+            self.assertFalse(chat._tool_allowed("internal_member", name, {}), name)
+            denied = chat.run_tool(name, {}, role="internal_member")
+            self.assertFalse(denied.get("ok"), name)
+            self.assertIn("没有该工具权限", denied.get("error", ""), name)
+
+        write_expectations = {
+            "propose_key_set_expiry": {"platform_admin"},
+            "propose_tracking_run": {"platform_admin", "ops"},
+            "propose_alert_channel_upsert": {"platform_admin", "ops", "cost_admin"},
+            "propose_alert_rule_upsert": {"platform_admin", "ops", "cost_admin"},
+            "propose_alert_silence_add": {"platform_admin", "ops", "cost_admin"},
+            "propose_alert_silence_end": {"platform_admin", "ops", "cost_admin"},
+            "propose_alert_event_ack": {"platform_admin", "ops", "cost_admin"},
+            "propose_alert_evaluate": {"platform_admin", "ops", "cost_admin"},
+            "propose_subscription_lifecycle_run": {"platform_admin"},
+            "propose_cost_allocation_run": {"platform_admin", "cost_admin"},
+            "propose_model_sync": {"platform_admin", "ops"},
+        }
+        for name, allowed_roles in write_expectations.items():
+            for role in perm.INTERNAL_ROLES:
+                allowed = chat._tool_allowed(role, name, {})
+                self.assertEqual(allowed, role in allowed_roles, (role, name))
+                if role not in allowed_roles:
+                    denied = chat.run_tool(name, {}, role=role)
+                    self.assertFalse(denied.get("ok"), (role, name))
+                    self.assertIn("没有该工具权限", denied.get("error", ""), (role, name))
+
+        # 生命周期写表单同时需要 price.write + config.write + reload.run
+        for role in ("ops", "cost_admin", "internal_readonly"):
+            self.assertFalse(chat._tool_allowed(role, "propose_subscription_lifecycle_run", {}), role)
+        self.assertEqual(perm.WRITE_KIND_ACTIONS["subscription_lifecycle_run"], "price.write")
+        self.assertEqual(perm.WRITE_KIND_ACTIONS["tracking_run"], "config.write")
+        self.assertEqual(perm.WRITE_KIND_ACTIONS["model_sync"], "probe.run")
 
 
 class RouteCoverageTests(unittest.TestCase):
@@ -418,7 +472,7 @@ class SchemaMigrationTests(unittest.TestCase):
         boot, alice, ext = self._make_v2_accounts()
         AuthStore(self.db).initialize()
         conn = sqlite3.connect(self.db)
-        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 15)
         roles = dict(conn.execute("SELECT account_id, role FROM admin_account_roles").fetchall())
         conn.close()
         self.assertEqual(roles.get(boot), "platform_admin")

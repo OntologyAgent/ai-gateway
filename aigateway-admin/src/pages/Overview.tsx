@@ -238,7 +238,18 @@ export function Overview() {
         <MetricCard
           label={"今日（" + tzLabel + "）请求"}
           value={usage ? String(usage.total) : "—"}
-          hint={usage ? "失败 5xx " + usage.failed + " · 被拒 4xx " + usage.rejected : usageIssue ?? "用量事件"}
+          hint={
+            usage
+              ? "可用率 " +
+                (usage.availability_rate === null ? "—" : Math.round(usage.availability_rate * 1000) / 10 + "%") +
+                " · 错误率（5xx + 被拒） " +
+                (usage.error_rate === null ? "—" : Math.round(usage.error_rate * 1000) / 10 + "%") +
+                " · 失败 5xx " +
+                usage.failed +
+                " · 被拒 401/429 " +
+                usage.rejected
+              : usageIssue ?? "用量事件"
+          }
           tone={usageIssue ? "warn" : "neutral"}
         />
         <MetricCard
@@ -289,6 +300,14 @@ export function Overview() {
                   >
                     <span className="rounded-tag border border-border px-1.5 py-0.5 text-[length:var(--text-caption)] text-faint">{changeTypeLabel(item.change_type)}</span>
                     <span className="min-w-0 flex-1 truncate text-ink-2">{item.title}</span>
+                    {item.effective_from ? (
+                      <span className="shrink-0 text-[length:var(--text-caption)] text-faint">生效 {String(item.effective_from).slice(0, 10)}</span>
+                    ) : null}
+                    {item.source_id || item.source_url ? (
+                      <span className="shrink-0 max-w-[160px] truncate text-[length:var(--text-caption)] text-faint" title={item.source_url ?? item.source_id ?? ""}>
+                        来源 {item.source_id || item.source_url}
+                      </span>
+                    ) : null}
                     <span className="shrink-0 font-mono text-[length:var(--text-caption)] text-faint">{item.provider_id}</span>
                     <span className="shrink-0 text-[length:var(--text-caption)] text-faint">×{item.merge_count}</span>
                   </Link>
@@ -333,7 +352,7 @@ export function Overview() {
             </div>
           )}
           {usage && usage.by_status && statusEntries.length > 0 ? (
-            <p className="mt-2 text-[length:var(--text-caption)] text-faint">2xx 正常 · 4xx 被拒 · 5xx 失败（状态码按用量事件汇总，不含未落库的拒绝）。</p>
+            <p className="mt-2 text-[length:var(--text-caption)] text-faint">2xx 正常 · 5xx 失败 · 401/429 被拒（状态码按用量汇总，不含未落库的拒绝）。</p>
           ) : null}
         </section>
 

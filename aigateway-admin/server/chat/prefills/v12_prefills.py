@@ -29,15 +29,67 @@ def prefill_quota_remove(args: dict) -> tuple[dict, str | None]:
     return values, None
 
 
-def prefill_model_group_upsert(args: dict) -> tuple[dict, str | None]:
+def _existing_model_group(group_id: str) -> tuple[dict | None, str | None]:
+    """读登记库 model_groups 现状；表缺失/没接登记库返回空（不阻止出表单），读取出错显式报错。"""
+    if not group_id:
+        return None, None
+    try:
+        from server.system import catalog_governance
+        from server.core.db import admin_handle as _admin
+
+        main = _admin()
+        groups = catalog_governance.read_model_groups(main.REGISTRY_DB)
+    except Exception as exc:  # noqa: BLE001
+        return None, "模型组读不了（%s）" % type(exc).__name__
+    for group in groups:
+        if isinstance(group, dict) and str(group.get("id") or "") == group_id:
+            return group, None
+    return None, None
+
+
+def prefill_model_group_upsert(args: dict) -> tuple[dict | None, str | None]:
+    """模型组是全量 upsert：没传的字段保留登记库现状，避免对话改一个属性时把其余字段清空。"""
+    group_id = str(args.get("id") or "").strip()
+    existing, err = _existing_model_group(group_id)
+    if err:
+        return None, err
+    current = existing or {}
+
+    def pick_text(key: str, fallback: str = "") -> str:
+        if key in args and args.get(key) is not None:
+            return str(args.get(key))
+        value = current.get(key)
+        return str(value) if value is not None else fallback
+
+    def pick_number(key: str) -> str:
+        if key in args and args.get(key) is not None:
+            return str(args.get(key))
+        value = current.get(key)
+        return "" if value is None else str(value)
+
+    if "published" in args and args.get("published") is not None:
+        published = "1" if args.get("published") not in (False, "0", "false", 0) else "0"
+    elif existing is not None:
+        published = "1" if current.get("published", True) else "0"
+    else:
+        published = "1"
+    visible_raw = args.get("visible_orgs") if "visible_orgs" in args and args.get("visible_orgs") is not None else current.get("visible_orgs")
+    visible_orgs = (
+        ", ".join(str(item) for item in visible_raw)
+        if isinstance(visible_raw, (list, tuple))
+        else str(visible_raw or "")
+    )
     values = {
-        "id": str(args.get("id") or ""),
-        "display_name": str(args.get("display_name") or ""),
-        "description": str(args.get("description") or ""),
-        "published": "1" if args.get("published", True) not in (False, "0", "false", 0) else "0",
-        "sort_strategy": str(args.get("sort_strategy") or "priority"),
-        "visibility_mode": str(args.get("visibility_mode") or "all"),
-        "visible_orgs": ", ".join(args.get("visible_orgs") or []) if isinstance(args.get("visible_orgs"), (list, tuple)) else str(args.get("visible_orgs") or ""),
+        "id": group_id,
+        "display_name": pick_text("display_name", ""),
+        "description": pick_text("description", ""),
+        "published": published,
+        "sort_strategy": pick_text("sort_strategy", "priority") or "priority",
+        "sort_order": pick_number("sort_order"),
+        "default_context_window": pick_number("default_context_window"),
+        "default_max_output_tokens": pick_number("default_max_output_tokens"),
+        "visibility_mode": pick_text("visibility_mode", "all") or "all",
+        "visible_orgs": visible_orgs,
     }
     return values, None
 

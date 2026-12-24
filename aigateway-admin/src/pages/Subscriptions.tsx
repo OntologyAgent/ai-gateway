@@ -835,7 +835,7 @@ export function Subscriptions() {
                               ))}
                             </div>
                             <p className="mt-1 text-[length:var(--text-caption)] text-faint">
-                              只列出上游模型列表里可用、且属于当前订阅档位白名单的模型；至少勾选 1 个。
+                              优先列出上游模型列表里命中当前订阅档位模板的模型；未命中时按模板模型兜底列出。至少勾选 1 个。
                             </p>
                           </div>
                         ) : null}

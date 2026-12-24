@@ -6,10 +6,23 @@ import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { ReloadConfirmDialog } from "@/components/app/ReloadConfirmDialog";
 import { AccountActionDialog } from "@/components/app/AccountActionDialog";
 import { BackupConfirmDialog } from "@/components/app/BackupConfirmDialog";
+import { ChatLifecycleDialog } from "@/components/app/ChatLifecycleDialog";
+import { ProviderModelSyncDialog } from "@/components/app/ProviderModelSyncDialog";
 import { TrackingDecisionDialog, type TrackingDecision } from "@/components/app/TrackingDecisionDialog";
 import { MarkdownText } from "@/components/app/MarkdownText";
 import { fetchChatInfo, fetchConversation, postChat, type ChatInfo, type ChatMessage } from "@/lib/chat";
-import { buildChatFormOutcome, type AccountAction } from "@/lib/chatFormOps";
+import { buildChatFormOutcome, type AccountAction, type ChatApiAction } from "@/lib/chatFormOps";
+import { retryTrackingSource, triggerTrackingRun } from "@/lib/tracking";
+import { formatTrackingRunNotice } from "@/lib/trackingChat";
+import {
+  ackAlert,
+  createAlertSilence,
+  endAlertSilence,
+  evaluateAlerts,
+  saveAlertChannel,
+  saveAlertRule,
+} from "@/lib/v12";
+import { runCostAllocation } from "@/lib/subscriptions";
 
 type Turn = {
   role: "user" | "assistant";
@@ -34,6 +47,8 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
   const [accountAction, setAccountAction] = useState<AccountAction | null>(null);
   const [backupOpen, setBackupOpen] = useState(false);
   const [trackingDecision, setTrackingDecision] = useState<TrackingDecision | null>(null);
+  const [lifecycleOpen, setLifecycleOpen] = useState(false);
+  const [modelSync, setModelSync] = useState<{ providerId: string; providerName: string } | null>(null);
   const [invite, setInvite] = useState<{ loginName: string; url: string } | null>(null);
   const [secret, setSecret] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -120,6 +135,47 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
     abortRef.current?.abort();
   };
 
+  const handleApiAction = async (action: ChatApiAction) => {
+    if (action.kind === "subscription_lifecycle_run") {
+      setLifecycleOpen(true);
+      return;
+    }
+    setNotice(null);
+    try {
+      if (action.kind === "alert_channel_upsert") {
+        await saveAlertChannel(action.body);
+        setNotice("通知渠道已保存：" + action.id);
+      } else if (action.kind === "alert_rule_upsert") {
+        await saveAlertRule(action.body);
+        setNotice("告警规则已保存：" + action.id);
+      } else if (action.kind === "alert_silence_add") {
+        const start = new Date();
+        const end = new Date(start.getTime() + action.hours * 3_600_000);
+        await createAlertSilence({
+          reason: action.reason,
+          starts_at: start.toISOString(),
+          ends_at: end.toISOString(),
+          kinds: action.kinds,
+        });
+        setNotice("静默窗口已创建，持续 " + action.hours + " 小时");
+      } else if (action.kind === "alert_silence_end") {
+        await endAlertSilence(action.id);
+        setNotice("已结束静默窗口：" + action.id);
+      } else if (action.kind === "alert_event_ack") {
+        await ackAlert(action.id);
+        setNotice("已确认告警事件：" + action.id);
+      } else if (action.kind === "alert_evaluate") {
+        const result = await evaluateAlerts();
+        setNotice("评估完成，新建 " + result.created.length + " 条告警事件");
+      } else if (action.kind === "cost_allocation_run") {
+        const result = await runCostAllocation(action.period);
+        setNotice("分摊草稿已重算：" + action.period + " · 状态 " + result.status + " · 行 " + (result.lines?.length ?? 0));
+      }
+    } catch (error) {
+      setNotice("操作失败：" + (error instanceof Error ? error.message : "未知错误"));
+    }
+  };
+
   /** 表单提交：校验、拼 ops 与结果路由在 chatFormOps（纯函数，可注入依赖）；这里只执行副作用，不写库。 */
   const onAction = async (name: string, values: Record<string, string>, defaults: Record<string, string>) => {
     const outcome = await buildChatFormOutcome(name, values, defaults);
@@ -135,6 +191,20 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
       setTrackingDecision(outcome.decision);
     } else if (outcome.type === "accountAction") {
       setAccountAction(outcome.action);
+    } else if (outcome.type === "trackingRun") {
+      setNotice(null);
+      try {
+        const result = outcome.providerId && outcome.sourceId
+          ? await retryTrackingSource(outcome.providerId, outcome.sourceId)
+          : await triggerTrackingRun(outcome.providerId ? { provider_id: outcome.providerId } : undefined);
+        setNotice(formatTrackingRunNotice(result, { providerId: outcome.providerId, sourceId: outcome.sourceId }));
+      } catch (error) {
+        setNotice(error instanceof Error ? "跟踪运行失败：" + error.message : "跟踪运行失败");
+      }
+    } else if (outcome.type === "apiAction") {
+      await handleApiAction(outcome.action);
+    } else if (outcome.type === "modelSync") {
+      setModelSync({ providerId: outcome.providerId, providerName: outcome.providerName });
     }
   };
 
@@ -314,6 +384,21 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         decision={trackingDecision}
         onDone={() => setNotice("已处理跟踪提案")}
       />
+      <ChatLifecycleDialog open={lifecycleOpen} onOpenChange={setLifecycleOpen} onDone={setNotice} />
+      {modelSync ? (
+        <ProviderModelSyncDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setModelSync(null);
+          }}
+          providerId={modelSync.providerId}
+          providerName={modelSync.providerName}
+          onPropose={(title, ops) => {
+            setModelSync(null);
+            setPending({ title, ops });
+          }}
+        />
+      ) : null}
     </div>
   );
 }

@@ -136,4 +136,31 @@ def build(prefills: dict) -> dict:
                 _field("reason", "驳回理由（必填）", required=True, kind="textarea", placeholder="最长 500 字", help_text="记录在跟踪事件与提案上，便于审计"),
             ],
         },
+        "subscription_lifecycle_run": {
+            "title": "检查订阅续费与失效",
+            "description": "按上游套餐状态检查订阅：符合条件时顺延 ends_at，明确无套餐时立即失效，401/403 连续 3 次后失效并停用绑定接入方与线路、重载网关；需要二次验证。",
+            "op": "billing_plan.lifecycle.run",
+            "prefill": prefills["prefill_subscription_lifecycle_run"],
+            "summary": "手动触发一轮订阅续费 / 失效检查（需二次验证）；出确认表单，验证通过后执行。",
+            "properties": {},
+            "required": [],
+            "submit_label": "下一步：确认检查",
+            "fields": [
+                _field("scope", "将执行（只读展示）", placeholder=""),
+            ],
+        },
+        "cost_allocation_run": {
+            "title": "重算账期分摊草稿",
+            "description": "按指定账期重新计算订阅固定费分摊草稿（组织 / 项目 / 模型 / 密钥）；不覆盖已确认账单，结果少于账期确认与调整。",
+            "op": "subscription_cost.allocation_run",
+            "prefill": prefills["prefill_cost_allocation_run"],
+            "summary": "重算一个账期的订阅成本分摊草稿；出表单，人确认后才执行。",
+            "properties": {"period": {"type": "string", "description": "账期 YYYY-MM"}},
+            "required": ["period"],
+            "submit_label": "下一步：确认重算",
+            "fields": [
+                _field("period", "账期（YYYY-MM）", required=True, placeholder="2026-12", help_text="按统计账期填写；留空默认当月"),
+                _field("scope", "将执行（只读展示）"),
+            ],
+        },
     }

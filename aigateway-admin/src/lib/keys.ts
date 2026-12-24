@@ -217,6 +217,16 @@ export function keyStatusText(status: string): string {
   return keyStatusLabel[status] ?? status;
 }
 
+/** 状态卡片的说明文字：按有效状态解释，不再只看 enabled 标志。 */
+export function keyStatusHint(status: string): string {
+  if (status === "active") return "密钥启用中";
+  if (status === "revoked") return "密钥已吊销";
+  if (status === "blocked") return "已临时封禁，解封后恢复";
+  if (status === "expired") return "已过到期时间";
+  if (status === "expiry_invalid") return "到期时间写法无效，按失败关闭";
+  return "当前不可用：" + keyStatusText(status);
+}
+
 /** 近况算不出来的原因。 */
 export const usageUnavailableWhy: Record<string, string> = {
   usage_db_not_configured: "管理面没有接用量库",

@@ -104,6 +104,63 @@ class TemplateAndPureFunctionTests(unittest.TestCase):
         self.assertIsNone(subscription_cost.prorate_holding_amount(invalid, "2026-12", 0))
         self.assertFalse(subscription_cost.holding_active_at(invalid, "2026-12-20T00:00:00Z"))
 
+    def test_proration_fixed_end_conserves_total(self):
+        holding = {
+            "id": "h-fixed", "status": "active",
+            "starts_at": "2026-12-27T00:00:00Z", "ends_at": "2027-01-06T00:00:00Z",
+            "paid_amount_micros": 1,
+        }
+        dec = subscription_cost.prorate_holding_amount(holding, "2026-12")
+        jan = subscription_cost.prorate_holding_amount(holding, "2027-01")
+        self.assertIsNotNone(dec)
+        self.assertIsNotNone(jan)
+        self.assertEqual(dec["amount_micros"] + jan["amount_micros"], 1)
+        self.assertIsNone(subscription_cost.prorate_holding_amount(holding, "2026-11"))
+        # 跨三个账期的奇数金额：合计严格等于实付
+        holding3 = {
+            "id": "h-fixed3", "status": "active",
+            "starts_at": "2026-11-15T00:00:00Z", "ends_at": "2027-02-10T00:00:00Z",
+            "paid_amount_micros": 1000007,
+        }
+        shares = [
+            subscription_cost.prorate_holding_amount(holding3, period)["amount_micros"]
+            for period in ("2026-11", "2026-12", "2027-01", "2027-02")
+        ]
+        self.assertEqual(sum(shares), 1000007)
+        self.assertEqual(subscription_cost.prorate_holding_periods(holding3), dict(zip(("2026-11", "2026-12", "2027-01", "2027-02"), shares)))
+
+    def test_cost_allocation_filter_is_scoped_to_bound_org(self):
+        from server.pricing import routes as pricing_routes
+
+        result = {
+            "period": "2026-12",
+            "status": "open",
+            "summary": {"rule_version": "v1", "currency_totals": [{"currency": "CNY", "allocated_micros": 150, "unallocated_micros": 0, "tokens_total": 15, "event_count": 2}], "unrated": []},
+            "lines": [
+                {"org_id": "org1", "project_id": "p1", "currency": "CNY", "amount_micros": 100, "tokens_total": 10, "event_count": 1, "unallocated": 0, "holding_id": "h1"},
+                {"org_id": "org2", "project_id": "p2", "currency": "CNY", "amount_micros": 50, "tokens_total": 5, "event_count": 1, "unallocated": 0, "holding_id": "h2"},
+            ],
+            "all_lines": None,
+        }
+        scope = {"unrestricted": False, "invalid": False, "org_ids": ["org1"], "projects": None}
+        filtered, holdings = pricing_routes.filter_allocation_result(scope, result)
+        self.assertEqual([line["org_id"] for line in filtered["lines"]], ["org1"])
+        self.assertEqual(holdings, {"h1"})
+        totals = filtered["summary"]["currency_totals"]
+        self.assertEqual((totals[0]["allocated_micros"], totals[0]["tokens_total"]), (100, 10))
+        self.assertEqual(totals[0]["reference_unit_price_micros"], 10000000)
+        empty, no_holdings = pricing_routes.filter_allocation_result({"unrestricted": False, "invalid": True}, result)
+        self.assertEqual(empty["lines"], [])
+        self.assertEqual(no_holdings, set())
+        same, unrestricted = pricing_routes.filter_allocation_result(None, result)
+        self.assertIs(same, result)
+        self.assertIsNone(unrestricted)
+        # 项目受限的 org_member 只能看到本团队项目
+        scoped_project = {"unrestricted": False, "invalid": False, "org_ids": ["org1"], "projects": ["other"]}
+        filtered_p, holdings_p = pricing_routes.filter_allocation_result(scoped_project, result)
+        self.assertEqual(filtered_p["lines"], [])
+        self.assertEqual(holdings_p, set())
+
     def test_allocate_amount_conserves_total(self):
         shares = subscription_cost.allocate_amount(100, [("a", 1), ("b", 1), ("c", 1)])
         self.assertEqual(sum(shares.values()), 100)
@@ -252,6 +309,15 @@ class SubscriptionServiceTests(unittest.TestCase):
         self.assertEqual(sum(line["amount_micros"] for line in alloc["lines"]), 90000000)
         draft2 = subscription_service.run_allocation_draft(self.admin, self.usage, self.registry, "2026-12", "admin")
         self.assertEqual(sum(line["amount_micros"] for line in draft2["lines"]), 90000000)
+
+    def test_record_bill_rejects_period_outside_service_window(self):
+        code, report, _ = subscription_service.plan_change(
+            [{"op": "subscription_cost.record", "period": "2026-06", "holding_id": "sub-glm-lite",
+              "amount_micros": 100, "source": "manual"}],
+            "c-bill-outside", self.admin, self.registry,
+        )
+        self.assertEqual(code, 2, report)
+        self.assertTrue(any("不在订阅服务期内" in err for err in report["errors"]), report)
 
     def test_same_document_plan_publish_and_holding(self):
         tpl = next(

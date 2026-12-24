@@ -848,6 +848,14 @@ class CreditToolTests(CreditTestBase):
             self.assertIn('"mode": "fixed"', prefills["credits_json"])
             self.assertIn("never_expires", prefills["validity_json"])
             self.assertEqual(proposed["form"]["action"], "plan_credit_pack_publish")
+            with_proposal = chat_write.propose("credit_pack_publish", {
+                "id": "new-pack", "provider_id": "zhipu", "kind": "pack", "name": "新积分包",
+                "currency": "CNY", "effective_from": "2027-01-01T00:00:00+08:00",
+                "proposal_id": "tp_pack_1",
+            })
+            self.assertTrue(with_proposal["ok"], with_proposal)
+            self.assertEqual(with_proposal["defaults"].get("proposal_id"), "tp_pack_1")
+            self.assertNotIn("proposal_id", [f["name"] for f in with_proposal["form"]["fields"]])
 
             existing = chat_write.propose("credit_pack_publish", {"id": "glm-booster-10000", "effective_from": "2027-01-01T00:00:00Z"})
             self.assertTrue(existing["ok"], existing)

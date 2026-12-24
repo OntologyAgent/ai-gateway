@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -179,7 +179,9 @@ def read_model_groups(registry_db: str | None) -> list[dict[str, Any]]:
                     },
                 )
                 group["endpoint_count"] = int(row["n"])
-        groups_list = sorted(groups.values(), key=lambda g: g["id"])
+        # 排序口径（M3.2）：sort_order 升序（null 最后），同值按模型组名 / id 升序；
+        # 该字段只决定模型组列表顺序（GET /api/model-groups 与网关 /v1/models），不参与选路候选排序。
+        groups_list = sorted(groups.values(), key=_model_group_sort_key)
         for group in groups_list:
             group.setdefault("endpoint_count", 0)
         return groups_list
@@ -189,8 +191,25 @@ def read_model_groups(registry_db: str | None) -> list[dict[str, Any]]:
         conn.close()
 
 
-def _period_bounds(period: str) -> tuple[str | None, str | None]:
-    now = datetime.now(timezone.utc)
+def _model_group_sort_key(group: dict[str, Any]) -> tuple[int, float, str]:
+    """sort_order 升序、null 最后、再按 id 升序。非数值按未设置处理。"""
+    raw = group.get("sort_order")
+    order: float | None = None
+    if isinstance(raw, bool):
+        order = None
+    elif isinstance(raw, (int, float)):
+        order = float(raw)
+    elif isinstance(raw, str):
+        try:
+            order = float(raw.strip())
+        except ValueError:
+            order = None
+    return (1, 0.0, str(group.get("id") or "")) if order is None else (0, order, str(group.get("id") or ""))
+
+
+def _period_bounds(period: str, offset_minutes: int = 0) -> tuple[str | None, str | None]:
+    """当前统计时区（usage.day_offset）下的周期日界：day=当天、month=当月，total 无界。"""
+    now = datetime.now(timezone.utc) + timedelta(minutes=offset_minutes)
     if period == "day":
         day = now.strftime("%Y-%m-%d")
         return day, day
@@ -198,6 +217,94 @@ def _period_bounds(period: str) -> tuple[str | None, str | None]:
         prefix = now.strftime("%Y-%m")
         return prefix + "-01", prefix + "-31"
     return None, None
+
+
+def _period_window(
+    period: str, offset_minutes: int, now: datetime | None = None
+) -> tuple[datetime, datetime] | None:
+    """统计时区自然日 / 自然月的 [起点, 终点)（UTC）；total 或未知周期返回 None。"""
+    tz = timezone(timedelta(minutes=offset_minutes))
+    current = now if now is not None else datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    local_now = current.astimezone(tz)
+    if period == "day":
+        start_local = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+        end_local = start_local + timedelta(days=1)
+    elif period == "month":
+        start_local = local_now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        if start_local.month == 12:
+            end_local = start_local.replace(year=start_local.year + 1, month=1)
+        else:
+            end_local = start_local.replace(month=start_local.month + 1)
+    else:
+        return None
+    return start_local.astimezone(timezone.utc), end_local.astimezone(timezone.utc)
+
+
+_EXHAUST_DIMENSIONS = (
+    ("max_requests", "requests"),
+    ("max_tokens", "tokens"),
+    ("max_amount_micros", "spent_micros"),
+)
+
+
+def expected_exhaustion(
+    policy: dict[str, Any],
+    usage: dict[str, Any],
+    *,
+    now: datetime | None = None,
+    offset_minutes: int = 0,
+    period: str | None = None,
+) -> tuple[str | None, str | None]:
+    """按当前周期已用速率估算配额预计耗尽时间（返回 (ISO UTC 时间, 维度名)）。
+
+    口径（唯一实现，前端不自行外推）：
+    - 周期窗口按统计时区 (usage.day_offset) 的自然日 / 自然月；period=total 没有时间起点，不估算。
+    - 估算 = 当前时刻 + 剩余额度 / 当前周期平均速率；
+      平均速率 = 当前周期已用量 / 周期已过秒数（用 usage_daily 当前周期聚合值）。
+    - 只看有正上限的维度（max_requests / max_tokens / max_amount_micros）：
+      None（继承）与 <=0（-1 不限、0 禁止）不参与；没有可估维度返回 null。
+    - 当前周期已用 <= 0（无用量数据）不估算，避免把零速率外推；周期已过时间为 0 也不估算。
+    - 按当前速度预计耗尽时间 >= 周期结束时间时，说明本周期内不会用完，返回 null。
+    - 已用 >= 上限（remaining <= 0）视为已经耗尽，返回当前时刻。
+    - 多个有上限维度同时存在时取最早耗尽的维度；limit_mode(soft/hard) 与 overage_action
+      只影响拦截或提醒方式，不改变已用速率，不参与估算。
+    """
+    window = _period_window(str(period or policy.get("period") or "month"), offset_minutes, now)
+    if window is None:
+        return None, None
+    start, end = window
+    current = now if now is not None else datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    current = current.astimezone(timezone.utc)
+    elapsed = (current - start).total_seconds()
+    period_remaining = (end - current).total_seconds()
+    if elapsed <= 0 or period_remaining <= 0:
+        return None, None
+    best: tuple[float, str] | None = None
+    for limit_key, usage_key in _EXHAUST_DIMENSIONS:
+        limit = policy.get(limit_key)
+        if isinstance(limit, bool) or not isinstance(limit, (int, float)) or limit <= 0:
+            continue
+        used = usage.get(usage_key)
+        if isinstance(used, bool) or not isinstance(used, (int, float)) or used <= 0:
+            continue
+        remaining = limit - used
+        if remaining <= 0:
+            candidate = 0.0
+        else:
+            candidate = elapsed * remaining / used
+            if candidate >= period_remaining:
+                continue
+        if best is None or candidate < best[0]:
+            best = (candidate, usage_key)
+    if best is None:
+        return None, None
+    seconds, dimension = best
+    at = current + timedelta(seconds=seconds)
+    return at.strftime("%Y-%m-%dT%H:%M:%SZ"), dimension
 
 
 def _price_lookup(admin_db: str | None, ts_unix: int | None = None) -> PriceLookup:
@@ -213,6 +320,7 @@ def _scope_usage(
     period: str,
     *,
     registry_db: str | None = None,
+    offset_minutes: int = 0,
 ) -> dict[str, int]:
     """用量库 usage_daily 里某 scope 在 period 内的请求数 / 令牌数 / 估算花费（micros）。"""
     out = {"requests": 0, "tokens": 0, "spent_micros": 0, "unpriced_tokens": 0}
@@ -238,7 +346,7 @@ def _scope_usage(
     try:
         if not _table_exists(conn, "usage_daily"):
             return out
-        start, end = _period_bounds(period)
+        start, end = _period_bounds(period, offset_minutes)
         if team_member is not None:
             where = "team_id = ? AND user_id = ?"
             args: list[Any] = [team_member[0], team_member[1]]
@@ -288,11 +396,26 @@ def _scope_usage(
     return out
 
 
-def read_quotas(registry_db: str | None, admin_db: str | None, usage_db: str | None) -> list[dict[str, Any]]:
-    """配额策略 + 当前周期用量（配额用量表按用量日汇总回填）。"""
+def read_quotas(
+    registry_db: str | None,
+    admin_db: str | None,
+    usage_db: str | None,
+    *,
+    now: datetime | None = None,
+    offset_minutes: int | None = None,
+) -> list[dict[str, Any]]:
+    """配额策略 + 当前周期用量（配额用量表按用量日汇总回填）。
+
+    每个策略追加 expected_exhaust_at / expected_exhaust_dimension：按当前周期已用速率估算的
+    预计耗尽时间（ISO UTC 或 null）。口径见 expected_exhaustion 的注释；无上限、零用量、
+    无用量数据、period=total 或本周期内不会耗尽时均为 null。
+    """
     conn = _ro(registry_db)
     if conn is None:
         return []
+    from server.usage.summary import reporting_offset_minutes
+
+    offset = reporting_offset_minutes(registry_db) if offset_minutes is None else int(offset_minutes)
     rows: list[dict[str, Any]] = []
     try:
         if not _table_exists(conn, "quota_policies"):
@@ -301,10 +424,12 @@ def read_quotas(registry_db: str | None, admin_db: str | None, usage_db: str | N
             "SELECT * FROM quota_policies ORDER BY scope_kind, scope_id"
         ).fetchall():
             policy = dict(row)
+            period = str(policy.get("period") or "month")
             usage = _scope_usage(
                 usage_db, admin_db, str(policy["scope_kind"]), str(policy["scope_id"]),
-                str(policy.get("period") or "month"),
+                period,
                 registry_db=registry_db,
+                offset_minutes=offset,
             )
             policy["usage"] = usage
             ratios = []
@@ -334,6 +459,9 @@ def read_quotas(registry_db: str | None, admin_db: str | None, usage_db: str | N
                     over_by[name] = 0
             policy["remaining"] = remaining
             policy["over_by"] = over_by
+            policy["expected_exhaust_at"], policy["expected_exhaust_dimension"] = expected_exhaustion(
+                policy, usage, now=now, offset_minutes=offset, period=period
+            )
             rows.append(policy)
     except sqlite3.Error:
         return []
@@ -887,13 +1015,27 @@ def _check_quota_hierarchy(
             if problem:
                 return problem
 
-    # 2) 改上层时，检查已有直属下层策略
-    if kind == "org" and "organization_id" in _quota_columns(keys_conn, "teams"):
-        teams = keys_conn.execute(
-            "SELECT id FROM teams WHERE organization_id=?", (scope_id,)
-        ).fetchall()
-        for (team_id,) in teams:
-            child = policy_of("team", str(team_id))
+    # 2) 改上层时，检查已有下层策略（含跨过无策略中间层的孙级策略）
+    if kind == "org":
+        team_ids: set[str] = set()
+        if "organization_id" in _quota_columns(keys_conn, "teams"):
+            team_ids = {
+                str(row[0])
+                for row in keys_conn.execute(
+                    "SELECT id FROM teams WHERE organization_id=?", (scope_id,)
+                ).fetchall()
+            }
+        project_ids: set[str] = set()
+        if "team_id" in _quota_columns(keys_conn, "projects"):
+            for team_id in sorted(team_ids):
+                project_ids |= {
+                    str(row[0])
+                    for row in keys_conn.execute(
+                        "SELECT id FROM projects WHERE team_id=?", (team_id,)
+                    ).fetchall()
+                }
+        for team_id in sorted(team_ids):
+            child = policy_of("team", team_id)
             if child is None:
                 continue
             problem = _quota_violation(
@@ -901,20 +1043,77 @@ def _check_quota_hierarchy(
             )
             if problem:
                 return problem
+        for project_id in sorted(project_ids):
+            child = policy_of("project", project_id)
+            if child is None:
+                continue
+            problem = _quota_violation(
+                f"project {project_id}", child, f"org {scope_id}", candidate
+            )
+            if problem:
+                return problem
+        for (child_kind, child_id), child in existing.items():
+            if child_kind != "team_member":
+                continue
+            if not any(child_id.startswith(team_id + ":") for team_id in team_ids):
+                continue
+            problem = _quota_violation(
+                f"team_member {child_id}", child, f"org {scope_id}", candidate
+            )
+            if problem:
+                return problem
+        key_columns = _quota_columns(keys_conn, "virtual_keys")
+        key_ids: set[str] = set()
+        if "organization_id" in key_columns:
+            key_ids |= {
+                str(row[0])
+                for row in keys_conn.execute(
+                    "SELECT id FROM virtual_keys WHERE organization_id=?", (scope_id,)
+                ).fetchall()
+            }
+        if "team_id" in key_columns:
+            for team_id in sorted(team_ids):
+                key_ids |= {
+                    str(row[0])
+                    for row in keys_conn.execute(
+                        "SELECT id FROM virtual_keys WHERE team_id=?", (team_id,)
+                    ).fetchall()
+                }
+        if "project_id" in key_columns:
+            for project_id in sorted(project_ids):
+                key_ids |= {
+                    str(row[0])
+                    for row in keys_conn.execute(
+                        "SELECT id FROM virtual_keys WHERE project_id=?", (project_id,)
+                    ).fetchall()
+                }
+        for key_id in sorted(key_ids):
+            child = policy_of("key", key_id)
+            if child is None:
+                continue
+            problem = _quota_violation(
+                f"key {key_id}", child, f"org {scope_id}", candidate
+            )
+            if problem:
+                return problem
     elif kind == "team":
+        project_ids: set[str] = set()
         if "team_id" in _quota_columns(keys_conn, "projects"):
-            projects = keys_conn.execute(
-                "SELECT id FROM projects WHERE team_id=?", (scope_id,)
-            ).fetchall()
-            for (project_id,) in projects:
-                child = policy_of("project", str(project_id))
-                if child is None:
-                    continue
-                problem = _quota_violation(
-                    f"project {project_id}", child, f"team {scope_id}", candidate
-                )
-                if problem:
-                    return problem
+            project_ids = {
+                str(row[0])
+                for row in keys_conn.execute(
+                    "SELECT id FROM projects WHERE team_id=?", (scope_id,)
+                ).fetchall()
+            }
+        for project_id in sorted(project_ids):
+            child = policy_of("project", project_id)
+            if child is None:
+                continue
+            problem = _quota_violation(
+                f"project {project_id}", child, f"team {scope_id}", candidate
+            )
+            if problem:
+                return problem
         prefix = scope_id + ":"
         for (child_kind, child_id), child in existing.items():
             if child_kind == "team_member" and child_id.startswith(prefix):
@@ -923,19 +1122,32 @@ def _check_quota_hierarchy(
                 )
                 if problem:
                     return problem
-        if "team_id" in _quota_columns(keys_conn, "virtual_keys"):
-            keys = keys_conn.execute(
-                "SELECT id FROM virtual_keys WHERE team_id=?", (scope_id,)
-            ).fetchall()
-            for (key_id,) in keys:
-                child = policy_of("key", str(key_id))
-                if child is None:
-                    continue
-                problem = _quota_violation(
-                    f"key {key_id}", child, f"team {scope_id}", candidate
-                )
-                if problem:
-                    return problem
+        key_columns = _quota_columns(keys_conn, "virtual_keys")
+        key_ids: set[str] = set()
+        if "team_id" in key_columns:
+            key_ids |= {
+                str(row[0])
+                for row in keys_conn.execute(
+                    "SELECT id FROM virtual_keys WHERE team_id=?", (scope_id,)
+                ).fetchall()
+            }
+        if "project_id" in key_columns:
+            for project_id in sorted(project_ids):
+                key_ids |= {
+                    str(row[0])
+                    for row in keys_conn.execute(
+                        "SELECT id FROM virtual_keys WHERE project_id=?", (project_id,)
+                    ).fetchall()
+                }
+        for key_id in sorted(key_ids):
+            child = policy_of("key", key_id)
+            if child is None:
+                continue
+            problem = _quota_violation(
+                f"key {key_id}", child, f"team {scope_id}", candidate
+            )
+            if problem:
+                return problem
     elif kind == "project" and "project_id" in _quota_columns(keys_conn, "virtual_keys"):
         keys = keys_conn.execute(
             "SELECT id FROM virtual_keys WHERE project_id=?", (scope_id,)
@@ -1192,17 +1404,299 @@ async def list_model_groups(request: Request) -> JSONResponse:
     return JSONResponse({"sampled_at": _now_iso(), "model_groups": groups, "organizations": orgs})
 
 
+_CATALOG_PRICE_NOTE = (
+    "当前未定义对外公开价格口径，不暴露成本价、价格表与加价规则；"
+    "public_price 恒为 null，对外单价口径确定后再补充。"
+)
+
+
+def _online_models(registry_db: str | None) -> set[str]:
+    """至少有一个启用且服务商启用的 chat 接入点的模型组视为上线；库不可读按无上线模型（失败关闭）。"""
+    conn = _ro(registry_db)
+    if conn is None:
+        return set()
+    try:
+        if not _table_exists(conn, "endpoints"):
+            return set()
+        cols = {str(row[1]) for row in conn.execute("PRAGMA table_info(endpoints)").fetchall()}
+        if "model_name" not in cols:
+            return set()
+        clauses: list[str] = []
+        if "enabled" in cols:
+            clauses.append("COALESCE(d.enabled, 0) = 1")
+        if "model_kind" in cols:
+            clauses.append("COALESCE(d.model_kind, 'chat') = 'chat'")
+        join = ""
+        if "provider_id" in cols and _table_exists(conn, "providers"):
+            pcols = {str(row[1]) for row in conn.execute("PRAGMA table_info(providers)").fetchall()}
+            if "id" in pcols:
+                join = " LEFT JOIN providers p ON p.id = d.provider_id"
+                if "enabled" in pcols:
+                    clauses.append("COALESCE(p.enabled, 1) = 1")
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        return {
+            str(row[0])
+            for row in conn.execute(
+                f"SELECT DISTINCT d.model_name FROM endpoints d{join}{where}"
+            ).fetchall()
+            if row[0]
+        }
+    except sqlite3.Error:
+        return set()
+    finally:
+        conn.close()
+
+
+def _catalog_visible_group(group: dict[str, Any], scope: dict[str, Any]) -> bool:
+    """门户模型目录可见性：必须已发布；不受限内部角色看全部已发布；受限角色按组织绑定裁剪。"""
+    if not group.get("published"):
+        return False
+    if scope.get("unrestricted"):
+        return True
+    if scope.get("invalid"):
+        return False
+    if group.get("visibility_mode") == "selected":
+        org_ids = [str(item) for item in (scope.get("org_ids") or ([scope.get("org_id")] if scope.get("org_id") else [])) if item]
+        visible = {str(org) for org in (group.get("visible_orgs") or [])}
+        return any(org in visible for org in org_ids)
+    return True
+
+
+def catalog_model_payload(group: dict[str, Any], online_models: set[str]) -> dict[str, Any]:
+    """门户模型目录对外字段白名单：不返回成本价、价格表、加价规则、接入点/路由/凭证信息。"""
+    model_id = str(group.get("id") or "")
+    online = model_id in online_models
+    context_window = group.get("default_context_window")
+    max_output_tokens = group.get("default_max_output_tokens")
+    return {
+        "id": model_id,
+        "display_name": group.get("display_name") or model_id,
+        "description": group.get("description") or "",
+        "default_context_window": context_window,
+        "default_max_output_tokens": max_output_tokens,
+        "status": "online" if online else "offline",
+        # 现阶段不做加价引擎，也没有对外公开价格口径；不拿成本价冒充对外单价。
+        "public_price": None,
+        "metadata": {
+            "online": online,
+            "published": True,
+            "context_window": context_window,
+            "max_output_tokens": max_output_tokens,
+        },
+    }
+
+
+def _catalog_scope_or_error(main: Any, ctx: dict[str, Any]) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+    from server.auth import bindings
+
+    role = main._role_of(ctx.get("account_id"))
+    bound = False
+    if role in bindings.BOUND_ROLES:
+        try:
+            bound = bindings.bound_ok(main, ctx.get("account_id"))
+        except Exception:
+            bound = False
+    decision = main.evaluate(role, "catalog.read", bound=bound)
+    if not decision.allowed:
+        return None, main._forbidden("catalog.read", reason=decision.reason, message="当前账号无权查看模型目录。")
+    scope = bindings.scope_for_ctx(main, ctx)
+    if not scope.get("unrestricted") and scope.get("invalid"):
+        return None, main._forbidden("catalog.read", reason="no_binding", message="当前账号没有有效的组织绑定，无权查看模型目录。")
+    return scope, None
+
+
+def _catalog_registry_or_error(main: Any) -> JSONResponse | None:
+    if not main.REGISTRY_DB or not Path(main.REGISTRY_DB).exists():
+        return JSONResponse({"error": "registry_not_configured"}, status_code=503)
+    conn = None
+    try:
+        conn = _ro(main.REGISTRY_DB)
+        if conn is None:
+            return JSONResponse({"error": "registry_not_configured"}, status_code=503)
+        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+    except sqlite3.Error:
+        return JSONResponse({"error": "registry_unreadable"}, status_code=503)
+    finally:
+        if conn is not None:
+            conn.close()
+    return None
+
+
+@router.get("/api/catalog/models")
+async def catalog_models(request: Request) -> JSONResponse:
+    """门户只读模型目录（M10.5）：仅已发布且对调用者可见的模型，不含成本价/路由/凭证。
+
+    权限动作 catalog.read：不受限内部角色看全部已发布模型；绑定组织角色只看
+    visibility_mode=all 或 model_group_visibility 含绑定组织的模型组；无绑定 403。
+    """
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    scope, error = _catalog_scope_or_error(main, ctx)
+    if error is not None:
+        return error
+    error = _catalog_registry_or_error(main)
+    if error is not None:
+        return error
+    groups = read_model_groups(main.REGISTRY_DB)
+    online = _online_models(main.REGISTRY_DB)
+    models = [
+        catalog_model_payload(group, online)
+        for group in groups
+        if _catalog_visible_group(group, scope or {})
+    ]
+    return JSONResponse(
+        {
+            "sampled_at": _now_iso(),
+            "pricing_note": _CATALOG_PRICE_NOTE,
+            "models": models,
+        }
+    )
+
+
+@router.get("/api/catalog/models/{model_id}")
+async def catalog_model_detail(request: Request, model_id: str) -> JSONResponse:
+    """门户只读单个模型（M10.5）：未发布、跨组织或不存在一律 404，不泄露存在性。"""
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    scope, error = _catalog_scope_or_error(main, ctx)
+    if error is not None:
+        return error
+    error = _catalog_registry_or_error(main)
+    if error is not None:
+        return error
+    for group in read_model_groups(main.REGISTRY_DB):
+        if str(group.get("id") or "") != model_id:
+            continue
+        if not _catalog_visible_group(group, scope or {}):
+            break
+        return JSONResponse(
+            {
+                "sampled_at": _now_iso(),
+                "pricing_note": _CATALOG_PRICE_NOTE,
+                "model": catalog_model_payload(group, _online_models(main.REGISTRY_DB)),
+            }
+        )
+    return JSONResponse({"error": "catalog_model_not_found", "detail": "找不到这个模型。"}, status_code=404)
+
+
+def filter_quotas_for_scope(main: Any, ctx: dict[str, Any], policies: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按当前会话的数据范围裁剪配额策略；无法证明归属的作用域一律隐藏（失败关闭）。"""
+    try:
+        scope = main.bindings_module.scope_for_ctx(main, ctx)
+    except Exception:
+        return []
+    if scope.get("unrestricted"):
+        return policies
+    if scope.get("invalid"):
+        return []
+    org_ids = [str(item) for item in (scope.get("org_ids") or ([scope.get("org_id")] if scope.get("org_id") else [])) if item]
+    if not org_ids:
+        return []
+    projects = scope.get("projects")
+    allowed_projects = None if projects is None else {str(item) for item in projects}
+    try:
+        conn = _ro(main.KEYS_DB)
+    except Exception:
+        conn = None
+    if conn is None:
+        return []
+
+    def has_tables(*names: str) -> bool:
+        return all(_table_exists(conn, name) for name in names)
+
+    def table_columns(name: str) -> set[str]:
+        return {str(row[1]) for row in conn.execute(f"PRAGMA table_info({name})").fetchall()}
+
+    try:
+        visible: list[dict[str, Any]] = []
+        for policy in policies:
+            kind = str(policy.get("scope_kind") or "")
+            sid = str(policy.get("scope_id") or "")
+            ok = False
+            try:
+                if kind == "org":
+                    ok = sid in org_ids
+                elif kind == "team":
+                    if has_tables("teams"):
+                        row = conn.execute("SELECT organization_id FROM teams WHERE id=?", (sid,)).fetchone()
+                        ok = bool(row and str(row[0]) in org_ids)
+                elif kind == "team_member":
+                    team_id = sid.split(":", 1)[0] if ":" in sid else ""
+                    if team_id and has_tables("teams"):
+                        row = conn.execute("SELECT organization_id FROM teams WHERE id=?", (team_id,)).fetchone()
+                        ok = bool(row and str(row[0]) in org_ids)
+                elif kind == "project":
+                    if allowed_projects is not None and sid not in allowed_projects:
+                        ok = False
+                    elif has_tables("projects", "teams"):
+                        row = conn.execute(
+                            "SELECT t.organization_id FROM projects p JOIN teams t ON t.id = p.team_id WHERE p.id=?",
+                            (sid,),
+                        ).fetchone()
+                        ok = bool(row and str(row[0]) in org_ids)
+                elif kind == "user":
+                    if has_tables("organization_memberships"):
+                        placeholders = ",".join("?" for _ in org_ids)
+                        row = conn.execute(
+                            f"SELECT 1 FROM organization_memberships WHERE user_id=? AND enabled=1 AND organization_id IN ({placeholders}) LIMIT 1",
+                            (sid, *org_ids),
+                        ).fetchone()
+                        ok = row is not None
+                elif kind == "key":
+                    if has_tables("virtual_keys"):
+                        cols = table_columns("virtual_keys")
+                        join = ""
+                        org_expr = "NULL"
+                        if "organization_id" in cols:
+                            org_expr = "v.organization_id"
+                        if "team_id" in cols and has_tables("teams"):
+                            join = " LEFT JOIN teams t ON t.id = v.team_id"
+                            org_expr = "COALESCE(v.organization_id, t.organization_id)" if "organization_id" in cols else "t.organization_id"
+                        row = conn.execute(f"SELECT {org_expr} FROM virtual_keys v{join} WHERE v.id=?", (sid,)).fetchone()
+                        ok = bool(row and row[0] is not None and str(row[0]) in org_ids)
+                elif kind == "agent":
+                    if has_tables("virtual_keys") and "agent_id" in table_columns("virtual_keys"):
+                        cols = table_columns("virtual_keys")
+                        join = ""
+                        org_expr = "NULL"
+                        if "organization_id" in cols:
+                            org_expr = "v.organization_id"
+                        if "team_id" in cols and has_tables("teams"):
+                            join = " LEFT JOIN teams t ON t.id = v.team_id"
+                            org_expr = "COALESCE(v.organization_id, t.organization_id)" if "organization_id" in cols else "t.organization_id"
+                        row = conn.execute(
+                            f"SELECT 1 FROM virtual_keys v{join} WHERE v.agent_id=? AND {org_expr} IN ({','.join('?' for _ in org_ids)}) LIMIT 1",
+                            (sid, *org_ids),
+                        ).fetchone()
+                        ok = row is not None
+            except sqlite3.Error:
+                ok = False
+            if ok:
+                visible.append(policy)
+        return visible
+    finally:
+        conn.close()
+
+
 @router.get("/api/quotas")
 async def list_quotas(request: Request) -> JSONResponse:
     main = _main()
-    if main._session(request) is None:
+    ctx = main._session(request)
+    if ctx is None:
         return main._unauthorized()
-    policies = read_quotas(main.REGISTRY_DB, main.ADMIN_DB, main.USAGE_DB)
+    policies = filter_quotas_for_scope(
+        main, ctx, read_quotas(main.REGISTRY_DB, main.ADMIN_DB, main.USAGE_DB)
+    )
     return JSONResponse(
         {
             "sampled_at": _now_iso(),
             "policies": policies,
-            "note": "配额计数为进程内近似值，结算以用量事件为准；金额消耗按管理库最新价格近似估算。",
+            "note": "配额计数为进程内近似值，结算以用量事件为准；金额消耗按管理库最新价格近似估算；"
+                    "预计耗尽时间按当前周期已用速率与剩余额度估算（无上限 / 零用量 / period=total 时为 null）。",
         }
     )
 
@@ -1349,16 +1843,54 @@ async def route_preview(request: Request) -> JSONResponse:
 
 @router.get("/api/denied-requests")
 async def denied_requests(request: Request, status_code: int | None = None, reason: str | None = None, limit: int = 100):
+    """被拒请求（M9.3）：逐角色按 permissions.evaluate(role, "audit.read", bound) 鉴权。
+
+    - platform_admin / ops / internal_readonly（不受限）看全部行：ops 按 US-SEC-03 场景 4
+      保留查看全部，audit.read 的「配置类」过滤只用于变更记录，不在此处收窄。
+    - cost_admin（价格与配额类）：只看 quota_exceeded / rate_limited，且在 SQL 里先过滤再 LIMIT。
+    - 绑定组织角色（矩阵给出「本组织相关」）：rejected_requests 有 organization_id 列时只返回
+      绑定组织且非空的记录；旧库没有该列时无法证明归属，返回空列表（失败关闭，不泄露全部行）。
+    - 其余角色（org_member / internal_member / machine / 无角色）按矩阵 403。
+    """
     main = _main()
     ctx = main._session(request)
     if ctx is None:
         return main._unauthorized()
+    from server.auth import bindings
+
     role = main._role_of(ctx.get("account_id"))
-    if role not in ("platform_admin", "ops", "internal_readonly", "cost_admin"):
-        return main._forbidden("audit.read", message="当前账号无权查看被拒请求。")
+    bound = False
+    if role in bindings.BOUND_ROLES:
+        try:
+            bound = bindings.bound_ok(main, ctx.get("account_id"))
+        except Exception:
+            bound = False
+    decision = main.evaluate(role, "audit.read", bound=bound)
+    if not decision.allowed:
+        return main._forbidden("audit.read", reason=decision.reason, message="当前账号无权查看被拒请求。")
     if not isinstance(limit, int) or limit <= 0 or limit > 500:
         return JSONResponse({"error": "invalid_parameters", "detail": "limit 必须在 1–500"}, status_code=422)
-    conn = _ro(main.USAGE_DB)
+    if status_code is not None and status_code not in (401, 413, 415, 429):
+        return JSONResponse({"error": "invalid_parameters", "detail": "status_code 只能是 401/413/415/429"}, status_code=422)
+
+    restricted = decision.scope == "org"
+    org_ids: list[str] = []
+    if restricted:
+        scope = bindings.scope_for_ctx(main, ctx)
+        if scope.get("unrestricted"):
+            restricted = False
+        elif scope.get("invalid"):
+            return main._forbidden("audit.read", reason="no_binding", message="当前账号没有有效的组织绑定，无权查看被拒请求。")
+        else:
+            org_ids = [
+                str(item)
+                for item in (scope.get("org_ids") or ([scope.get("org_id")] if scope.get("org_id") else []))
+                if item
+            ]
+    try:
+        conn = _ro(main.USAGE_DB)
+    except sqlite3.Error:
+        return JSONResponse({"error": "denied_requests_unreadable"}, status_code=503)
     if conn is None:
         return JSONResponse({"error": "usage_store_not_configured"}, status_code=503)
     try:
@@ -1370,22 +1902,39 @@ async def denied_requests(request: Request, status_code: int | None = None, reas
                 },
                 status_code=503,
             )
+        table_columns = {
+            str(row[1]) for row in conn.execute("PRAGMA table_info(rejected_requests)").fetchall()
+        }
+        has_org_column = "organization_id" in table_columns
+        if restricted and not has_org_column:
+            # 旧库没有 organization_id 列：无法证明哪条属于绑定组织，失败关闭返回空列表
+            return JSONResponse({"sampled_at": _now_iso(), "rejected": []})
+        if restricted and not org_ids:
+            return JSONResponse({"sampled_at": _now_iso(), "rejected": []})
+        columns = "id, ts, request_id, path, status_code, reason, key_prefix, source_ip, client_id, detail"
+        columns += ", organization_id" if has_org_column else ", NULL AS organization_id"
         clauses = []
         args: list[Any] = []
         if status_code is not None:
-            if status_code not in (401, 413, 415, 429):
-                return JSONResponse({"error": "invalid_parameters", "detail": "status_code 只能是 401/413/415/429"}, status_code=422)
             clauses.append("status_code = ?")
             args.append(int(status_code))
         if reason:
             clauses.append("reason = ?")
             args.append(str(reason)[:64])
+        if decision.audit_filter == "price_quota":
+            # 成本管理员（价格与配额类）只看配额/限流相关被拒原因；在 LIMIT 之前过滤
+            clauses.append("reason IN ('quota_exceeded', 'rate_limited')")
+        if restricted:
+            placeholders = ",".join("?" for _ in org_ids)
+            clauses.append(
+                f"organization_id IS NOT NULL AND organization_id != '' AND organization_id IN ({placeholders})"
+            )
+            args.extend(org_ids)
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         rows = [
             dict(row)
             for row in conn.execute(
-                f"SELECT id, ts, request_id, path, status_code, reason, key_prefix, source_ip, client_id, detail "
-                f"FROM rejected_requests{where} ORDER BY id DESC LIMIT ?",
+                f"SELECT {columns} FROM rejected_requests{where} ORDER BY id DESC LIMIT ?",
                 (*args, int(limit)),
             ).fetchall()
         ]
@@ -1393,6 +1942,4 @@ async def denied_requests(request: Request, status_code: int | None = None, reas
         return JSONResponse({"error": "denied_requests_unreadable"}, status_code=503)
     finally:
         conn.close()
-    if role == "cost_admin":
-        rows = [row for row in rows if row.get("reason") in ("quota_exceeded", "rate_limited")]
     return JSONResponse({"sampled_at": _now_iso(), "rejected": rows})

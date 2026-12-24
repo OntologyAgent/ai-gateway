@@ -60,7 +60,7 @@ export function UserDetail() {
   const navigate = useNavigate();
   const can = useCan();
   const canWriteUser = can("user.write");
-  const canWriteOrgMember = can("identity.write");
+  const canWriteOrgMember = can("team.write");
   const canWriteTeamMember = can("team.write");
   const [data, setData] = useState<UserDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);

@@ -130,7 +130,10 @@ def event_to_change(event: dict[str, Any]) -> dict[str, Any] | None:
             after = "是" if (True if after_raw is None else bool(after_raw)) else "否"
             diff["must_change_password"] = [before, after]
     elif name == "invite_issued":
-        reason = "重发邀请 " + target
+        if detail.get("created_account"):
+            reason = "发出邀请 " + target
+        else:
+            reason = "重发邀请 " + target
     elif name in ("binding_set", "binding_removed"):
         def summarize(value: Any) -> str | None:
             if not isinstance(value, dict) or not value.get("org_id"):

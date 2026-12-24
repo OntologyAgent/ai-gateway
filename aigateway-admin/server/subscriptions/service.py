@@ -892,6 +892,7 @@ def _validate_ops(
     mode: str,
     change_id: str,
     now_iso: str,
+    offset_minutes: int = 0,
 ) -> tuple[list[dict[str, Any]], list[tuple[str, dict[str, Any]]], list[str]]:
     errors: list[str] = []
     changes: list[dict[str, Any]] = []
@@ -975,6 +976,10 @@ def _validate_ops(
             holding = holdings_by_id.get(str(holding_id))
             if holding is None:
                 local.append(f"订阅不存在：{holding_id}")
+            elif subscription_cost.valid_period(period) and not subscription_cost.holding_overlaps_period(
+                holding, str(period), offset_minutes
+            ):
+                local.append(f"账期 {period} 不在订阅服务期内：{holding_id}")
             if isinstance(amount, bool) or not isinstance(amount, int) or amount < 0 or amount > 10 ** 12:
                 local.append("amount_micros 必须是 0–1000000000000 的整数")
             if source not in BILL_SOURCES:
@@ -1023,7 +1028,11 @@ def plan_change(ops: list[Any], change_id: str, admin_db: str | None, registry_d
         except SubscriptionError as exc:
             return 4, None, exc.detail
         try:
-            changes, _ready, errors = _validate_ops(conn, ops, mode="plan", change_id=change_id, now_iso=_utc_now())
+            offset = usage_summary.reporting_offset_minutes(registry_db)
+        except Exception:
+            offset = 0
+        try:
+            changes, _ready, errors = _validate_ops(conn, ops, mode="plan", change_id=change_id, now_iso=_utc_now(), offset_minutes=offset)
         except SubscriptionError as exc:
             return 4, None, exc.detail
         except sqlite3.Error:
@@ -1049,7 +1058,11 @@ def apply_change(doc: dict[str, Any], admin_db: str | None, registry_db: str | N
         try:
             conn.execute("BEGIN IMMEDIATE")
             now_iso = _utc_now()
-            changes, ready, errors = _validate_ops(conn, ops, mode="apply", change_id=change_id, now_iso=now_iso)
+            try:
+                offset = usage_summary.reporting_offset_minutes(registry_db)
+            except Exception:
+                offset = 0
+            changes, ready, errors = _validate_ops(conn, ops, mode="apply", change_id=change_id, now_iso=now_iso, offset_minutes=offset)
             if errors:
                 conn.execute("ROLLBACK")
                 return 2, _report("apply", change_id, changes, errors), None

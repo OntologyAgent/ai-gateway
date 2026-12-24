@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   keyCreateOp,
+  keyStatusHint,
   keyStatusText,
   keyStatusTone,
   keyTypeOf,
@@ -32,6 +33,12 @@ test("keys：新模型状态文案与颜色分档", () => {
   assert.equal(keyStatusTone.user_missing, "pending");
   assert.equal(keyStatusTone.team_disabled, "off");
   assert.equal(keyStatusTone.project_team_mismatch, "pending");
+  assert.equal(keyStatusHint("active"), "密钥启用中");
+  assert.equal(keyStatusHint("revoked"), "密钥已吊销");
+  assert.match(keyStatusHint("blocked"), /临时封禁/);
+  assert.match(keyStatusHint("expired"), /到期/);
+  assert.match(keyStatusHint("expiry_invalid"), /失败关闭/);
+  assert.equal(keyStatusHint("user_disabled"), "当前不可用：用户已停用");
 });
 
 test("keys：归属类型判定与查询串组装", () => {

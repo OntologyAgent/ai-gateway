@@ -473,6 +473,13 @@ def _render_builtin(
             expires = context.get("expires_minutes")
             expiry_line = f"链接有效期：{expires} 分钟。" if expires is not None else "链接有效期较短，请尽快使用。"
             footer = "如果不是你本人请求，请忽略本邮件；链接只能使用一次。"
+        elif context.get("purpose") == "sso_email_verify":
+            path = "/sso/email"
+            subject = _one_line(f"[{site}] 验证邮箱以继续单点登录", limit=200)
+            intro = "你正在通过企业单点登录登录管理面。请打开以下链接验证邮箱并继续："
+            expires = context.get("expires_minutes")
+            expiry_line = f"链接有效期：{expires} 分钟。" if expires is not None else "链接有效期较短，请尽快使用。"
+            footer = "如果不是你本人操作，请忽略本邮件；链接只能使用一次。"
         else:
             path = "/register/verify"
             subject = _one_line(f"[{site}] 验证你的邮箱", limit=200)

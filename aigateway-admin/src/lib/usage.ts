@@ -10,6 +10,10 @@ export type UsageSummary = {
   total: number;
   failed: number;
   rejected: number;
+  /** 可用率 = 非 5xx / 总调用；无调用时为 null。 */
+  availability_rate: number | null;
+  /** 错误率 = (5xx + 被拒 401/429) / 总调用；无调用时为 null。 */
+  error_rate: number | null;
   tokens_in: number;
   tokens_out: number;
   cached_tokens: number;

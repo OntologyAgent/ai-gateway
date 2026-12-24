@@ -45,6 +45,16 @@ export type ChangeRecord = {
   changes?: ChangeDiffEntry[];
   /** 审计来源：admin_changes（登记库变更审计）或 admin_auth_events（账号与权限审计，M9.10）。 */
   source?: string;
+  /** M15.11：上游跟踪提案生命周期事件（discovered/merged/edited/applying/applied/apply_failed/ignored/rejected）。 */
+  event?: string;
+  target?: string;
+  proposal_id?: string;
+  applied_change_id?: string | null;
+  provider_id?: string | null;
+  title?: string;
+  summary?: string;
+  source_url?: string | null;
+  evidence_excerpt?: string | null;
 };
 
 export type Provider = {
@@ -71,12 +81,10 @@ export type Provider = {
 export type ReloadInfo = { called: boolean; ok: boolean | null; detail: string | null; endpoint_count?: number };
 
 /** M2.8 / M8.2：这份变更会影响谁。密钥和模型在配置上没有绑定，组织与密钥只能从近 N 天的用量里得出。 */
-/** 按模型估时四个字段都有；组织改动（下面的 subjects 有值）或主体改动（subject_keys 有值）时只有 org_id，
+/** 按模型估时四个字段都有；组织改动（下面的 subjects 有值）时只有 org_id，
  *  数量看顶层的 subjects / keys / enabled_keys。 */
 export type ImpactOrganization = { org_id: string; org_kind: string | null; keys: number; calls: number };
 
-/** 主体改动：一个主体名下的密钥数。 */
-export type SubjectKeyCount = { subject_id: string; keys: number; enabled_keys: number };
 
 /** 密钥改动：动到的那一把（签发时还没有前缀）。 */
 export type KeyOpImpact = {
@@ -98,12 +106,10 @@ export type ChangeImpactInfo = {
   keys: number;
   /** 组织改动才有：这是数出来的，不是估的。有这个键就按「影响组织」来显示。 */
   subjects?: number;
-  /** 组织、主体改动才有：其中启用中的密钥数。 */
+  /** 组织改动才有：其中启用中的密钥数。 */
   enabled_keys?: number;
   /** 密钥改动才有：动到的每一把（签发、吊销）。有这个键就按「影响密钥」来显示。 */
   key_ops?: KeyOpImpact[];
-  /** 主体改动才有：动到的每个主体名下的密钥数，也是数出来的。有这个键就按「影响主体」来显示。 */
-  subject_keys?: SubjectKeyCount[];
   /** 组织改动时用量库没接或读不了就是 null，只少一个参考数，不影响能不能确认。 */
   calls: number | null;
 };

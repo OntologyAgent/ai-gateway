@@ -872,6 +872,166 @@ def _proposal_with_evidence(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[
     return item
 
 
+TRACKING_LIFECYCLE_EVENTS = (
+    "discovered", "merged", "edited", "applying", "applied", "apply_failed", "ignored", "rejected",
+)
+TRACKING_PRICE_TARGET_OPS = frozenset({
+    "price.publish", "price_rule.publish", "billing_plan.publish", "credit_pack.publish", "provider_fee.publish",
+})
+_TRACKING_RESULT = {
+    "applied": "applied",
+    "apply_failed": "failed",
+    "ignored": "rejected",
+    "rejected": "rejected",
+}
+
+
+def _tracking_change_reason(event: str, detail: dict[str, Any], merge_count: Any, change_id: str | None) -> str:
+    raw_reason = common.redact_text(detail.get("reason"), 200)
+    if event == "ignored":
+        return "忽略提案" + ("：" + raw_reason if raw_reason else "")
+    if event == "rejected":
+        return "驳回提案" + ("：" + raw_reason if raw_reason else "")
+    if event == "merged":
+        count = int(merge_count or 0)
+        return "与待处理提案合并" + (f"（第 {count} 次）" if count else "")
+    if event == "applied":
+        return "确认生效" + (f"：{change_id}" if change_id else "")
+    if event == "apply_failed":
+        error = common.redact_text(detail.get("error"), 200)
+        return "生效失败" + ("：" + error if error else "")
+    if event == "edited":
+        return "编辑提案"
+    if event == "applying":
+        return "确认生效中"
+    return "上游页面发现变化"
+
+
+def tracking_changes(admin_db: str | None, *, limit: int = 200) -> list[dict[str, Any]]:
+    """M15.11：把跟踪提案的发现/合并/忽略/驳回/生效/失败生命周期投影成 /api/changes 行。
+
+    只输出脱敏后的摘要、来源 URL 与证据片段；不返回 payload 原始字段、快照正文或用量明细。
+    跟踪表不存在时返回空列表，让既有变更记录继续可读。
+    """
+    safe_limit = max(1, min(int(limit), 200))
+    try:
+        conn = _connect_readonly(admin_db)
+    except TrackingNotReady:
+        return []
+    try:
+        rows = conn.execute(
+            "SELECT e.id AS event_id, e.ts AS event_ts, e.proposal_id AS event_proposal_id,"
+            " e.event AS event_name, e.actor_id AS event_actor, e.detail_json AS event_detail_json,"
+            " p.provider_id AS provider_id, p.change_type AS change_type, p.title AS proposal_title,"
+            " p.target_op AS target_op, p.payload_json AS payload_json, p.applied_change_id AS applied_change_id,"
+            " p.merge_count AS merge_count, p.effective_from AS effective_from"
+            " FROM tracking_events e LEFT JOIN tracking_proposals p ON p.id = e.proposal_id"
+            " WHERE e.proposal_id IS NOT NULL AND e.proposal_id != ''"
+            f" AND e.event IN ({','.join('?' for _ in TRACKING_LIFECYCLE_EVENTS)})"
+            " ORDER BY e.ts DESC, e.id DESC LIMIT ?",
+            (*TRACKING_LIFECYCLE_EVENTS, safe_limit),
+        ).fetchall()
+        proposal_ids = sorted({str(row["event_proposal_id"]) for row in rows})
+        evidence: dict[str, dict[str, Any]] = {}
+        if proposal_ids:
+            placeholders = ",".join("?" for _ in proposal_ids)
+            for ev_row in conn.execute(
+                f"SELECT proposal_id, source_id, url, excerpt FROM tracking_proposal_evidence"
+                f" WHERE proposal_id IN ({placeholders})"
+                " ORDER BY is_latest DESC, observed_at DESC, id DESC",
+                tuple(proposal_ids),
+            ).fetchall():
+                key = str(ev_row["proposal_id"])
+                if key not in evidence:
+                    evidence[key] = {
+                        "source_id": ev_row["source_id"],
+                        "url": ev_row["url"],
+                        "excerpt": ev_row["excerpt"],
+                    }
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        event = str(row["event_name"] or "")
+        proposal_id = str(row["event_proposal_id"] or "")
+        detail = _parse_json_object(row["event_detail_json"])
+        payload = _parse_json_object(row["payload_json"])
+        title = common.redact_text(row["proposal_title"] or "", 200) or f"跟踪提案 {proposal_id}"
+        summary = common.redact_text(payload.get("summary") or payload.get("title") or title, 300)
+        target_op = str(row["target_op"] or "").strip() or None
+        category = "price" if target_op in TRACKING_PRICE_TARGET_OPS else "config"
+        found = evidence.get(proposal_id, {})
+        source_url = common.redact_text(found.get("url"), 500)
+        excerpt = common.redact_text(found.get("excerpt"), 200)
+        change_id = str(row["applied_change_id"] or detail.get("change_id") or "").strip() or None
+        merge_count = row["merge_count"]
+        reason = _tracking_change_reason(event, detail, merge_count, change_id)
+        detail_parts = [summary] if summary else []
+        if source_url:
+            detail_parts.append("来源：" + source_url)
+        if excerpt:
+            detail_parts.append("证据：" + excerpt)
+        op_name = f"tracking.{event}"
+        out.append(
+            {
+                "change_id": f"tracking-{row['event_id']}",
+                "ts": str(row["event_ts"] or ""),
+                "actor": str(row["event_actor"] or "system"),
+                "source_ip": None,
+                "reason": reason,
+                "result": _TRACKING_RESULT.get(event, "pending"),
+                "ops": [{"op": op_name, "id": proposal_id, "provider_id": row["provider_id"]}],
+                "category": category,
+                "scope": None,
+                "detail": "；".join(detail_parts)[:600],
+                "changes": [],
+                "source": "tracking_changes",
+                "event": event,
+                "target": op_name,
+                "proposal_id": proposal_id,
+                "applied_change_id": change_id,
+                "provider_id": row["provider_id"],
+                "title": title,
+                "summary": summary,
+                "source_url": source_url or None,
+                "evidence_excerpt": excerpt or None,
+                "effective_from": row["effective_from"],
+            }
+        )
+    return out
+
+
+def latest_evidence_by_proposal(admin_db: str | None, proposal_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """批量取各提案最新一条证据的 source_id / url（overview 卡片展示来源用）。"""
+    ids = [str(item) for item in proposal_ids if item]
+    if not ids:
+        return {}
+    conn = _connect_readonly(admin_db)
+    try:
+        placeholders = ",".join("?" for _ in ids)
+        rows = conn.execute(
+            f"SELECT proposal_id, source_id, url, observed_at FROM tracking_proposal_evidence"
+            f" WHERE proposal_id IN ({placeholders})"
+            " ORDER BY is_latest DESC, observed_at DESC, id DESC",
+            tuple(ids),
+        ).fetchall()
+        out: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            key = str(row["proposal_id"])
+            if key not in out:
+                out[key] = {
+                    "source_id": row["source_id"],
+                    "url": row["url"],
+                    "observed_at": row["observed_at"],
+                }
+        return out
+    finally:
+        conn.close()
+
+
 def pending_price_proposals(admin_db: str | None, provider_id: str) -> list[dict[str, Any]]:
     """只读列出某接入方待处理的价格 / 规则提案与最新证据（按更新时间倒序）。"""
     if not isinstance(provider_id, str) or not provider_id:

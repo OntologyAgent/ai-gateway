@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import unittest
 from pathlib import Path
@@ -193,6 +194,15 @@ class PrefillsTests(unittest.TestCase):
         self.assertIn("最长 256", cp.prefill_key_rotate({"id": "k1", "note": "x" * 257})[1])
         self.assertIsNotNone(cp.prefill_key_rotate({})[1])
 
+    def test_key_rotate_rejects_blocked_key(self):
+        conn = sqlite3.connect(self.keys)
+        conn.execute("ALTER TABLE virtual_keys ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
+        conn.execute("UPDATE virtual_keys SET blocked = 1 WHERE id = 'k1'")
+        conn.commit(); conn.close()
+        values, err = cp.prefill_key_rotate({"id": "k1"})
+        self.assertIsNone(values)
+        self.assertIn("临时封禁", err)
+
     def test_reload_setting_and_time_helpers(self):
         values, err = cp.prefill_reload({})
         self.assertIsNone(err)
@@ -208,6 +218,137 @@ class PrefillsTests(unittest.TestCase):
         self.assertTrue(cp._past_iso("2020-01-01T00:00:00Z"))
         self.assertFalse(cp._past_iso("not a date"))
         self.assertFalse(cp._past_iso("2020-01-01T00:00:00"))
+
+    def test_ops_alert_and_tracking_prefills(self):
+        from server.chat.prefills import account_prefills as ap
+        from server.chat.prefills import identity_prefills as ip
+        from server.chat.prefills import ops_prefills as op
+
+        conn = sqlite3.connect(self.admin)
+        conn.executescript(
+            """
+            DELETE FROM notification_channels;
+            DELETE FROM alert_rules;
+            DELETE FROM alert_silences;
+            DELETE FROM alert_events;
+            INSERT INTO notification_channels (id, kind, name, config_json, enabled, created_by, created_at, updated_at)
+                VALUES ('ops-hook','webhook','运维群','{"url_ref":"AGW_NOTIFY_WEBHOOK_URL"}',1,'root','2026-12-01T00:00:00Z','2026-12-01T00:00:00Z');
+            INSERT INTO notification_channels (id, kind, name, config_json, enabled, created_by, created_at, updated_at)
+                VALUES ('mail-ops','email','邮件','{"host":"smtp.example.com","port":587,"username":"u","password_ref":"SMTP_PASS","from":"a@example.com","to":["b@example.com","c@example.com"],"tls":"starttls"}',0,'root','2026-12-01T00:00:00Z','2026-12-01T00:00:00Z');
+            INSERT INTO notification_channels (id, kind, name, config_json, enabled, created_by, created_at, updated_at)
+                VALUES ('bad-cfg','webhook','坏配置','{bad',0,'root','2026-12-01T00:00:00Z','2026-12-01T00:00:00Z');
+            INSERT INTO alert_rules (id, kind, name, enabled, config_json, channel_ids_json, recipients_json, subscriber_roles_json, updated_by, updated_at)
+                VALUES ('quota-default','quota_threshold','配额阈值告警',1,'{"thresholds":[50,80]}','["ops-hook"]','["ops@example.com"]','["ops"]','root','2026-12-01T00:00:00Z');
+            INSERT INTO alert_rules (id, kind, name, enabled, config_json, channel_ids_json, recipients_json, subscriber_roles_json, updated_by, updated_at)
+                VALUES ('bad-rule','security','坏配置',0,'{bad','{bad','{bad','{bad','root','2026-12-01T00:00:00Z');
+            INSERT INTO alert_silences (id, reason, starts_at, ends_at, kinds_json, created_by, created_at)
+                VALUES ('sil_1','维护窗口','2026-12-01T00:00:00Z','2030-01-01T00:00:00Z','["quota_threshold"]','root','2026-12-01T00:00:00Z');
+            INSERT INTO alert_events (id, ts, rule_id, kind, severity, title, detail_json, status)
+                VALUES (1,'2026-12-02T00:00:00Z','quota-default','quota_threshold','warning','配额接近上限','{}','open');
+            INSERT INTO alert_events (id, ts, rule_id, kind, severity, title, detail_json, status)
+                VALUES (2,'2026-12-03T00:00:00Z','quota-default','quota_threshold','warning','已处理','{}','acked');
+            """
+        )
+        conn.commit(); conn.close()
+
+        base, err = op.prefill_alert_channel_upsert({})
+        self.assertIsNone(err)
+        self.assertEqual((base["kind"], base["port"], base["tls"], base["enabled"]), ("webhook", "465", "ssl", True))
+        webhook, err = op.prefill_alert_channel_upsert({"id": "ops-hook"})
+        self.assertIsNone(err)
+        self.assertEqual((webhook["url_ref"], webhook["name"]), ("AGW_NOTIFY_WEBHOOK_URL", "运维群"))
+        email, err = op.prefill_alert_channel_upsert({"id": "mail-ops"})
+        self.assertIsNone(err)
+        self.assertEqual((email["to"], email["port"], email["tls"], email["enabled"]), ("b@example.com, c@example.com", "587", "starttls", False))
+        bad_cfg, err = op.prefill_alert_channel_upsert({"id": "bad-cfg"})
+        self.assertIsNone(err)
+        self.assertEqual(bad_cfg["url_ref"], "")
+        new_channel, err = op.prefill_alert_channel_upsert({"id": "new-channel", "kind": "feishu"})
+        self.assertIsNone(err)
+        self.assertEqual((new_channel["id"], new_channel["kind"]), ("new-channel", "feishu"))
+        with mock.patch.object(main, "ADMIN_DB", str(Path(self.tmp.name) / "missing.db")):
+            self.assertIn("管理库未配置", op.prefill_alert_channel_upsert({"id": "x"})[1])
+
+        rule, err = op.prefill_alert_rule_upsert({"id": "quota-default"})
+        self.assertIsNone(err)
+        self.assertEqual((rule["channel_ids"], rule["recipients"], rule["subscriber_roles"]), ("ops-hook", "ops@example.com", "ops"))
+        self.assertEqual(json.loads(rule["config_json"]), {"thresholds": [50, 80]})
+        bad_rule, err = op.prefill_alert_rule_upsert({"id": "bad-rule"})
+        self.assertIsNone(err)
+        self.assertEqual((bad_rule["config_json"], bad_rule["channel_ids"], bad_rule["recipients"], bad_rule["subscriber_roles"]), ("{}", "", "", ""))
+        new_rule, err = op.prefill_alert_rule_upsert({})
+        self.assertIsNone(err)
+        self.assertEqual((new_rule["kind"], new_rule["config_json"], new_rule["enabled"]), ("quota_threshold", "{}", True))
+
+        self.assertIn("最长 500", op.prefill_alert_silence_add({"reason": "x" * 501})[1])
+        default_silence, err = op.prefill_alert_silence_add({})
+        self.assertIsNone(err)
+        self.assertEqual((default_silence["hours"], default_silence["kinds"]), ("1", ""))
+        silence, err = op.prefill_alert_silence_add({"reason": " 维护 ", "hours": 2, "kinds": ["quota_threshold", "cost_anomaly"]})
+        self.assertIsNone(err)
+        self.assertEqual((silence["reason"], silence["hours"], silence["kinds"]), ("维护", "2", "quota_threshold, cost_anomaly"))
+        self.assertEqual(op.prefill_alert_silence_add({"kinds": "quota_threshold"})[0]["kinds"], "quota_threshold")
+
+        self.assertEqual(op.prefill_alert_silence_end({})[1], "要给静默窗口编号")
+        self.assertIn("非法", op.prefill_alert_silence_end({"silence_id": "Bad ID"})[1])
+        self.assertIn("没有这个静默窗口", op.prefill_alert_silence_end({"silence_id": "missing"})[1])
+        end, err = op.prefill_alert_silence_end({"silence_id": "sil_1"})
+        self.assertIsNone(err)
+        self.assertEqual((end["reason_text"], end["ends_at"]), ("维护窗口", "2030-01-01T00:00:00Z"))
+
+        self.assertEqual(op.prefill_alert_event_ack({})[1], "要给告警事件编号")
+        self.assertEqual(op.prefill_alert_event_ack({"event_id": "abc"})[1], "告警事件编号必须是正整数")
+        self.assertIn("没有这条告警事件", op.prefill_alert_event_ack({"event_id": "99"})[1])
+        ack_open, err = op.prefill_alert_event_ack({"event_id": "1"})
+        self.assertIsNone(err)
+        self.assertEqual((ack_open["title_text"], ack_open["kind_text"], ack_open["status_text"]), ("配额接近上限", "quota_threshold", "未确认"))
+        ack_done, err = op.prefill_alert_event_ack({"id": "2"})
+        self.assertIsNone(err)
+        self.assertEqual(ack_done["status_text"], "已确认")
+        self.assertIn("不改规则", op.prefill_alert_evaluate({})[0]["scope"])
+
+        self.assertIn("二次验证", op.prefill_subscription_lifecycle_run({})[0]["scope"])
+        period, err = op.prefill_cost_allocation_run({"period": " 2026-12 "})
+        self.assertIsNone(err)
+        self.assertEqual(period["period"], "2026-12")
+        default_period, err = op.prefill_cost_allocation_run({})
+        self.assertIsNone(err)
+        self.assertRegex(default_period["period"], r"^\d{4}-(0[1-9]|1[0-2])$")
+        self.assertIn("账期格式应为 YYYY-MM", op.prefill_cost_allocation_run({"period": "2026-13"})[1])
+        self.assertEqual(op.prefill_model_sync({})[1], "要给接入方编号")
+        self.assertIn("非法", op.prefill_model_sync({"provider_id": "Bad ID"})[1])
+        self.assertIn("没有这个接入方", op.prefill_model_sync({"provider_id": "missing"})[1])
+        sync, err = op.prefill_model_sync({"provider_id": "deepseek"})
+        self.assertIsNone(err)
+        self.assertEqual(sync["provider_name"], "DeepSeek")
+        self.assertIn("只生成待确认的新增线路", sync["scope"])
+
+        tracking, err = cp.prefill_tracking_run({"provider_id": " deepseek ", "source_id": " pricing "})
+        self.assertIsNone(err)
+        self.assertEqual((tracking["provider_id"], tracking["source_id"]), ("deepseek", "pricing"))
+        self.assertIn("仅重试", tracking["scope"])
+        self.assertIn("全量运行", cp.prefill_tracking_run({})[0]["scope"])
+        self.assertIn("仅运行接入方", cp.prefill_tracking_run({"provider_id": "deepseek"})[0]["scope"])
+        self.assertIn("需要同时填写接入方编号", cp.prefill_tracking_run({"source_id": "pricing"})[0]["scope"])
+
+        conn = sqlite3.connect(self.keys)
+        conn.execute("INSERT INTO virtual_keys (id, enabled, key_prefix, expires_at) VALUES ('k-past',1,'agw-past','2020-01-01T00:00:00Z')")
+        conn.commit(); conn.close()
+        expiry, err = ip.prefill_key_set_expiry({"id": "k1"})
+        self.assertIsNone(err)
+        self.assertEqual((expiry["key_prefix"], expiry["current_expires_at"], expiry["expires_at"]), ("agw-abc", "2027-01-01T00:00:00Z", "2027-01-01T00:00:00Z"))
+        past, err = ip.prefill_key_set_expiry({"id": "k-past"})
+        self.assertIsNone(err)
+        self.assertEqual((past["current_expires_at"], past["expires_at"]), ("2020-01-01T00:00:00Z", ""))
+        explicit, err = ip.prefill_key_set_expiry({"id": "k1", "expires_at": "2031-01-01T00:00:00Z"})
+        self.assertIsNone(err)
+        self.assertEqual(explicit["expires_at"], "2031-01-01T00:00:00Z")
+        self.assertIn("没有这把密钥", ip.prefill_key_set_expiry({"id": "missing"})[1])
+        self.assertIn("要给密钥编号", ip.prefill_key_set_expiry({})[1])
+
+        backup, err = ap.prefill_backup({})
+        self.assertIsNone(err)
+        self.assertIn("admin restore", backup["scope"])
 
     def test_v12_prefills_and_chat_write_propose(self):
         values, err = v12.prefill_quota_upsert({"scope_kind": "key", "scope_id": "k1", "max_requests": 5})

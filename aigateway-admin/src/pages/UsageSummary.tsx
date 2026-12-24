@@ -18,6 +18,7 @@ import {
 } from "@/lib/usage";
 import { formatMicrosAmount } from "@/lib/money";
 import { fetchQuotas, type QuotaPolicyRow } from "@/lib/v12";
+import { quotaExhaustText } from "@/lib/quotaDisplay";
 
 type RangeValue = "1" | "7" | "30" | "custom";
 
@@ -61,6 +62,8 @@ const REASON_LABEL: Record<string, string> = {
   missing_tokens: "缺令牌数",
   missing_endpoint: "无接入点",
 };
+const rateText = (part: number, total: number): string =>
+  total > 0 ? Math.round((part / total) * 1000) / 10 + "%" : "—";
 const ratioText = (value: number | null): string => {
   if (value === null || value === undefined) return "—";
   const percent = Math.round(value * 1000) / 10;
@@ -207,7 +210,7 @@ export function UsageSummary() {
         <div>
           <h1 className="mb-1.5 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">用量汇总</h1>
           <p className="text-[length:var(--text-page-desc)] text-muted-foreground">
-            按 {tzLabel} 自然日汇总，数据来自用量日汇总表；支持按组织、项目、应用、密钥、模型、服务商六个维度查看，不扫用量明细。
+            按 {tzLabel} 自然日汇总，数据来自用量日汇总表；支持按组织、项目、应用、密钥、用户、团队、Agent、模型、服务商九个维度查看，不扫用量明细。
           </p>
         </div>
         <div className="ml-auto flex gap-2">
@@ -287,7 +290,9 @@ export function UsageSummary() {
             <span>共 <b className="font-mono tabular-nums text-foreground">{data.total_groups}</b> 组</span>
             <span>调用 <b className="font-mono tabular-nums text-foreground">{data.totals.calls}</b></span>
             <span className="text-destructive">5xx {data.totals.failed}</span>
-            <span className="text-warn">4xx {data.totals.rejected}</span>
+            <span className="text-warn">被拒 401/429 {data.totals.rejected}</span>
+            <span>可用率 <b className="font-mono tabular-nums text-foreground">{rateText(data.totals.calls - data.totals.failed, data.totals.calls)}</b></span>
+            <span title="错误率 = (5xx + 被拒 401/429) / 总调用">错误率（5xx + 被拒） <b className="font-mono tabular-nums text-foreground">{rateText(data.totals.failed + data.totals.rejected, data.totals.calls)}</b></span>
             <span>
               输入 <b className="font-mono tabular-nums text-foreground">{data.totals.tokens_in}</b> / 输出{" "}
               <b className="font-mono tabular-nums text-foreground">{data.totals.tokens_out}</b> / 缓存{" "}
@@ -316,7 +321,7 @@ export function UsageSummary() {
                 </TableHead>
                 <TableHead className="w-[96px] text-right">调用次数</TableHead>
                 <TableHead className="w-[80px] text-right">失败 5xx</TableHead>
-                <TableHead className="w-[80px] text-right">被拒 4xx</TableHead>
+                <TableHead className="w-[100px] text-right">被拒 401/429</TableHead>
                 <TableHead className="w-[110px] text-right">输入令牌</TableHead>
                 <TableHead className="w-[110px] text-right">输出令牌</TableHead>
                 <TableHead className="w-[100px] text-right">缓存令牌</TableHead>
@@ -348,7 +353,7 @@ export function UsageSummary() {
       <div className="glass mt-4 overflow-hidden rounded-card">
         <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
           <span className="text-[length:var(--text-section-title)] font-medium">预算执行情况</span>
-          <span className="text-[length:var(--text-table)] text-faint">网关本地配额与估算花费（不是上游账户余额），按已用比例从高到低；软限只提醒不拦截</span>
+          <span className="text-[length:var(--text-table)] text-faint">网关本地配额与估算花费（不是上游账户余额），按已用比例从高到低；软限只提醒不拦截；预计耗尽时间按当前周期已用速率估算</span>
         </div>
         {budgetRows.length === 0 ? (
           <div className="px-4.5 py-4 text-[length:var(--text-table)] text-faint">还没有设置任何配额上限。</div>
@@ -365,13 +370,16 @@ export function UsageSummary() {
                 <span className="text-muted-foreground">请求 {policy.usage.requests} / {policy.max_requests === null ? "继承" : policy.max_requests}（{remainingText(policy.max_requests, policy.remaining?.requests)}）</span>
                 <span className="text-muted-foreground">令牌 {policy.usage.tokens} / {policy.max_tokens === null ? "继承" : policy.max_tokens}（{remainingText(policy.max_tokens, policy.remaining?.tokens)}）</span>
                 <span className="text-muted-foreground">花费 {formatMicrosAmount(policy.usage.spent_micros, "USD")} / {policy.max_amount_micros === null ? "继承" : formatMicrosAmount(policy.max_amount_micros, "USD")}（{remainingText(policy.max_amount_micros, policy.remaining?.spent_micros)}）</span>
+                <span className="text-faint" data-testid="quota-expected-exhaust">
+                  预计耗尽 {quotaExhaustText(policy.expected_exhaust_at, policy.expected_exhaust_dimension)}
+                </span>
                 <span className="text-faint">{policy.period === "day" ? "日" : policy.period === "total" ? "总量" : "月"} · {policy.limit_mode === "hard" ? "硬限" : "软限（只提醒）"} · {policy.overage_action}</span>
               </div>
             ))}
           </div>
         )}
         <div className="border-t border-border/60 px-4.5 py-2 text-[length:var(--text-table)] text-faint">
-          余量 = 上限 - 当前周期已用；余量为负显示超支。以上均为网关本地配额与估算花费，不是上游账户余额；配额计数为网关进程内近似值，金额按最新价格估算，用量以事件明细为准。上游账户余额与套餐额度见下方或接入方详情。
+          余量 = 上限 - 当前周期已用；余量为负显示超支。预计耗尽时间由服务端按当前周期已用速率与剩余额度估算（无上限、零用量、周期为总量或本周期内不会用完时显示「—」），前端不自行外推。以上均为网关本地配额与估算花费，不是上游账户余额；配额计数为网关进程内近似值，金额按最新价格估算，用量以事件明细为准。上游账户余额与套餐额度见下方或接入方详情。
         </div>
       </div>
 

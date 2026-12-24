@@ -13,15 +13,19 @@ from server.auth.store import (
     ARGON2_MEMORY_COST,
     ARGON2_PARALLELISM,
     ARGON2_TIME_COST,
+    INVITE_TTL_SECONDS_DEFAULT,
+    SCHEMA_VERSION,
     AuthError,
     AuthStore,
     LoginRateLimiter,
     SchemaError,
     hash_password,
     password_needs_rehash,
+    utc_iso,
     validate_password_policy,
     verify_password,
 )
+import server.auth.store as auth_store_module
 
 
 class FakeClock:
@@ -417,6 +421,313 @@ class SchemaAndAuditTests(AuthTestCase):
         self.assertEqual(len(filtered), 1)
         by_account = self.store.list_auth_events(account_id=account["id"])
         self.assertEqual(len(by_account), 2)
+
+
+class SchemaV14Tests(AuthTestCase):
+    def test_fresh_schema_is_v15_with_via_and_retryable(self):
+        self.assertEqual(SCHEMA_VERSION, 15)
+        conn = sqlite3.connect(self.db_path)
+        try:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 15)
+            session_cols = {row[1] for row in conn.execute("PRAGMA table_info(admin_sessions)")}
+            self.assertIn("via", session_cols)
+            job_cols = {row[1] for row in conn.execute("PRAGMA table_info(admin_onboarding_jobs)")}
+            self.assertIn("retryable", job_cols)
+        finally:
+            conn.close()
+
+    def test_v13_migrates_to_v14_idempotently_and_backfills_password(self):
+        account, invite = self.create_account("legacy-schema")
+        self.activate(invite, "long enough pass 30")
+        session = self.store.create_session(account["id"], "10.0.0.9", "ua")
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute("ALTER TABLE admin_sessions DROP COLUMN via")
+            conn.execute("ALTER TABLE admin_onboarding_jobs DROP COLUMN retryable")
+            conn.execute("PRAGMA user_version=13")
+            conn.commit()
+        finally:
+            conn.close()
+        AuthStore(self.db_path).initialize()
+        AuthStore(self.db_path).initialize()
+        conn = sqlite3.connect(self.db_path)
+        try:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 15)
+            session_cols = {row[1] for row in conn.execute("PRAGMA table_info(admin_sessions)")}
+            self.assertIn("via", session_cols)
+            row = conn.execute("SELECT via FROM admin_sessions WHERE id=?", (session["id"],)).fetchone()
+            self.assertEqual(row[0], "password")
+            job_cols = {row[1] for row in conn.execute("PRAGMA table_info(admin_onboarding_jobs)")}
+            self.assertIn("retryable", job_cols)
+        finally:
+            conn.close()
+        resolved = self.store.resolve_session(session["token"])
+        self.assertEqual(resolved["via"], "password")
+
+    def test_migrate_to_v13_sets_13_and_v14_is_idempotent(self):
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute("PRAGMA user_version=12")
+            conn.commit()
+            auth_store_module._migrate_to_v13(conn)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
+            auth_store_module._migrate_to_v14(conn)
+            auth_store_module._migrate_to_v14(conn)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 14)
+            auth_store_module._migrate_to_v15(conn)
+            auth_store_module._migrate_to_v15(conn)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 15)
+        finally:
+            conn.close()
+
+
+class SessionViaTests(AuthTestCase):
+    def test_create_resolve_and_list_preserve_via(self):
+        account, invite = self.create_account("via-user")
+        self.activate(invite, "long enough pass 31")
+        with mock.patch.dict(os.environ, {"MAX_SESSIONS_PER_ACCOUNT": "5"}):
+            pwd_session = self.store.create_session(account["id"], "10.0.0.1", "ua1")
+            sso_session = self.store.create_session(account["id"], "10.0.0.2", "ua2", via="sso")
+        self.assertEqual(pwd_session["via"], "password")
+        self.assertEqual(sso_session["via"], "sso")
+        self.assertEqual(self.store.resolve_session(pwd_session["token"])["via"], "password")
+        self.assertEqual(self.store.resolve_session(sso_session["token"])["via"], "sso")
+        listed = {item["id"]: item["via"] for item in self.store.list_sessions(account["id"])}
+        self.assertEqual(listed[pwd_session["id"]], "password")
+        self.assertEqual(listed[sso_session["id"]], "sso")
+        with self.assertRaises(AuthError) as cm:
+            self.store.create_session(account["id"], via="token")
+        self.assertEqual(cm.exception.code, "invalid_session_via")
+
+    def test_sso_session_cannot_change_password(self):
+        account, invite = self.create_account("sso-no-change")
+        self.activate(invite, "long enough pass 32")
+        sso = self.store.create_session(account["id"], via="sso")
+        with self.assertRaises(AuthError) as cm:
+            self.store.change_password(
+                account["id"], "long enough pass 32", "a newer long pass 33",
+                sso["id"], via="sso",
+            )
+        self.assertEqual(cm.exception.code, "password_change_requires_password")
+        self.assertEqual(cm.exception.status, 403)
+        self.assertTrue(self.store.authenticate_password("sso-no-change", "long enough pass 32"))
+        self.assertFalse(self.store.authenticate_password("sso-no-change", "a newer long pass 33"))
+
+    def test_change_password_validation_error_codes(self):
+        account, invite = self.create_account("change-codes")
+        self.activate(invite, "long enough pass 34")
+        session = self.store.create_session(account["id"])
+        cases = [
+            (123, "valid new password 44", "current_password_invalid"),
+            (None, "valid new password 44", "current_password_invalid"),
+            ("long enough pass 34", 123, "password_policy"),
+            ("long enough pass 34", None, "password_policy"),
+            ("long enough pass 34", "x" * 129, "password_policy"),
+            ("long enough pass 34", "too short", "password_policy"),
+        ]
+        for current, new, code in cases:
+            with self.subTest(current=current, new=new):
+                with self.assertRaises(AuthError) as cm:
+                    self.store.change_password(account["id"], current, new, session["id"])
+                self.assertEqual(cm.exception.code, code)
+        self.assertTrue(self.store.authenticate_password("change-codes", "long enough pass 34"))
+
+
+class AccountValidationTests(AuthTestCase):
+    def test_login_name_validation(self):
+        for bad in ("   ", "a" * 129, "bad\nname", "bad\x00name"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(AuthError) as cm:
+                    self.store.create_account(bad, "internal", "Bad")
+                self.assertEqual(cm.exception.code, "invalid_login_name")
+        account, _ = self.store.create_account("a" * 128, "internal", "Long Login")
+        self.assertEqual(len(account["login_name"]), 128)
+
+    def test_display_name_validation(self):
+        for bad in ("x" * 65, "bad\nname", "bad\x00name"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(AuthError) as cm:
+                    self.store.create_account("display-bad", "internal", bad)
+                self.assertEqual(cm.exception.code, "invalid_display_name")
+        account, _ = self.store.create_account("display-ok", "internal", "x" * 64)
+        self.assertEqual(len(account["display_name"]), 64)
+
+    def test_invite_default_ttl_and_exact_expiry_boundary(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("INVITE_TTL_SECONDS", None)
+            account, invite = self.create_account("ttl-invite")
+            self.assertEqual(invite["expires_at"], int(self.clock.t) + INVITE_TTL_SECONDS_DEFAULT)
+            self.assertTrue(self.store.get_invite_info(invite["token"])["valid"])
+            self.clock.t = invite["expires_at"] - 1
+            self.assertTrue(self.store.get_invite_info(invite["token"])["valid"])
+            self.clock.t = invite["expires_at"]
+            self.assertEqual(self.store.get_invite_info(invite["token"])["reason"], "expired")
+            with self.assertRaises(AuthError) as cm:
+                self.activate(invite, "long enough pass 35")
+            self.assertEqual(cm.exception.code, "invite_expired")
+        del account
+
+
+class AtomicAuditTests(AuthTestCase):
+    def _audit(self, event="account_created"):
+        return {
+            "event": event,
+            "actor_id": None,
+            "source_ip": "10.0.0.1",
+            "user_agent": "ua",
+            "method": "test",
+            "result": "success",
+        }
+
+    def _count(self, sql, params=()):
+        conn = sqlite3.connect(self.db_path)
+        try:
+            return conn.execute(sql, params).fetchone()[0]
+        finally:
+            conn.close()
+
+    def test_create_account_and_invite_audit_failure_rolls_back(self):
+        with mock.patch.object(
+            self.store, "record_auth_event", side_effect=sqlite3.OperationalError("audit down"),
+        ):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.store.create_account(
+                    "atomic-create", "internal", "Atomic", audit=self._audit(),
+                    invite_audit=self._audit("invite_issued"),
+                )
+        self.assertEqual(self.store.list_accounts(), [])
+        self.assertEqual(self._count("SELECT COUNT(*) FROM admin_invitations"), 0)
+
+    def test_email_and_invite_issue_audit_failure_rolls_back(self):
+        account, _ = self.store.create_account("atomic-email", "internal", "Atomic", invite=False)
+        with mock.patch.object(
+            self.store, "record_auth_event", side_effect=sqlite3.OperationalError("audit down"),
+        ):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.store.set_account_email(
+                    account["id"], "atomic@example.com", audit=self._audit("account_email_updated"),
+                )
+        self.assertIsNone(self.store.get_account(account["id"])["email"])
+        with mock.patch.object(
+            self.store, "record_auth_event", side_effect=sqlite3.OperationalError("audit down"),
+        ):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.store.issue_invite(account["id"], created_by="test", audit=self._audit("invite_issued"))
+        self.assertEqual(self._count("SELECT COUNT(*) FROM admin_invitations"), 0)
+
+    def test_change_password_and_reset_audit_failure_rolls_back(self):
+        account, invite = self.create_account("atomic-password")
+        self.activate(invite, "long enough pass 40")
+        with mock.patch.dict(os.environ, {"MAX_SESSIONS_PER_ACCOUNT": "5"}):
+            current = self.store.create_session(account["id"])
+            other = self.store.create_session(account["id"])
+        with mock.patch.object(
+            self.store, "record_auth_event", side_effect=sqlite3.OperationalError("audit down"),
+        ):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.store.change_password(
+                    account["id"], "long enough pass 40", "a newer long pass 41",
+                    current["id"], audit=self._audit("password_changed"),
+                )
+        self.assertTrue(self.store.authenticate_password("atomic-password", "long enough pass 40"))
+        self.assertFalse(self.store.authenticate_password("atomic-password", "a newer long pass 41"))
+        self.assertIsNotNone(self.store.resolve_session(other["token"]))
+
+        ext, ext_invite = self.create_account("atomic-reset")
+        self.store.set_account_email(ext["id"], "atomic-reset@example.com")
+        self.activate(ext_invite, "long enough pass 42")
+        # 改为 external 以允许自助重置
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute("UPDATE admin_accounts SET kind='external' WHERE id=?", (ext["id"],))
+            conn.commit()
+        finally:
+            conn.close()
+        with mock.patch.object(
+            self.store, "record_auth_event", side_effect=sqlite3.OperationalError("audit down"),
+        ):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.store.issue_password_reset(ext["id"], audit=self._audit("password_reset_requested"))
+        self.assertEqual(self._count("SELECT COUNT(*) FROM password_reset_tokens WHERE account_id=?", (ext["id"],)), 0)
+        issued = self.store.issue_password_reset(ext["id"])
+        with mock.patch.object(
+            self.store, "record_auth_event", side_effect=sqlite3.OperationalError("audit down"),
+        ):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.store.consume_password_reset(
+                    issued["token"], "a newer long pass 43", audit=self._audit("password_reset_completed"),
+                )
+        self.assertEqual(self.store.get_password_reset_info(issued["token"])["valid"], True)
+        self.assertTrue(self.store.authenticate_password("atomic-reset", "long enough pass 42"))
+
+    def test_session_revoke_audit_failure_rolls_back(self):
+        account, invite = self.create_account("atomic-session")
+        self.activate(invite, "long enough pass 44")
+        with mock.patch.dict(os.environ, {"MAX_SESSIONS_PER_ACCOUNT": "5"}):
+            first = self.store.create_session(account["id"])
+            second = self.store.create_session(account["id"])
+        with mock.patch.object(
+            self.store, "record_auth_event", side_effect=sqlite3.OperationalError("audit down"),
+        ):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.store.revoke_session(first["id"], account["id"], audit=self._audit("session_revoked"))
+            with self.assertRaises(sqlite3.OperationalError):
+                self.store.revoke_other_sessions(
+                    account["id"], first["id"], audit=self._audit("session_revoked"),
+                )
+            with self.assertRaises(sqlite3.OperationalError):
+                self.store.revoke_all_sessions(account["id"], "test", audit=self._audit("session_revoked"))
+        self.assertIsNotNone(self.store.resolve_session(first["token"]))
+        self.assertIsNotNone(self.store.resolve_session(second["token"]))
+
+
+class PasswordResetTokenTests(AuthTestCase):
+    def _external_account(self, login="reset-ext"):
+        account, invite = self.create_account(login)
+        self.activate(invite, "long enough pass 50")
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute("UPDATE admin_accounts SET kind='external' WHERE id=?", (account["id"],))
+            conn.commit()
+        finally:
+            conn.close()
+        return account
+
+    def test_reset_token_ttl_10_minutes_boundary(self):
+        account = self._external_account("reset-ttl")
+        now = int(self.clock.t)
+        issued = self.store.issue_password_reset(account["id"])
+        self.assertEqual(issued["ttl_seconds"], 600)
+        self.assertEqual(issued["expires_at"], utc_iso(now + 600))
+        self.clock.t = now + 599
+        self.assertTrue(self.store.get_password_reset_info(issued["token"])["valid"])
+        self.clock.t = now + 600
+        self.assertEqual(self.store.get_password_reset_info(issued["token"])["reason"], "expired")
+        with self.assertRaises(AuthError) as cm:
+            self.store.consume_password_reset(issued["token"], "long enough reset pass 1")
+        self.assertEqual(cm.exception.code, "reset_expired")
+
+    def test_reset_token_concurrent_consume_only_one_succeeds(self):
+        account = self._external_account("reset-race")
+        issued = self.store.issue_password_reset(account["id"])
+        barrier = threading.Barrier(4)
+        results = []
+
+        def worker(i):
+            barrier.wait()
+            try:
+                self.store.consume_password_reset(issued["token"], f"long enough reset pass {i}")
+                results.append("ok")
+            except AuthError as exc:
+                results.append(exc.code)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(results.count("ok"), 1, results)
+        self.assertTrue(all(code in ("ok", "reset_used", "reset_invalid") for code in results))
 
 
 if __name__ == "__main__":

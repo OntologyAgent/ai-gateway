@@ -184,7 +184,8 @@ const checks = {
   // 联调库可能已经跑过迁移：最近迁移可以是「无记录」，也可以是具体时间
   infoShownWithoutMigration:
     /指纹 .{16}/.test(ok["登记库"]?.hint ?? "") &&
-    /未声明/.test(ok["登记库"]?.hint ?? "") &&
+    /迁移版本 (v\d+|无记录)/.test(ok["登记库"]?.hint ?? "") &&
+    !/未声明/.test(ok["登记库"]?.hint ?? "") &&
     /最近迁移：(无记录|\d{4})/.test(ok["登记库"]?.hint ?? ""),
   noOverflow: out.overflow?.scrollW === out.overflow?.clientW && out.overflow?.body <= 1280,
   drawerClosedAt1280: out.drawerClosed === true,

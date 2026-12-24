@@ -260,6 +260,7 @@ try {
     const token = decodeURIComponent(String(inv.invite?.link || "").split("#token=")[1] || "");
     const res = await fetch("/api/auth/invite/accept", {
       method: "POST",
+      credentials: "omit",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ token, password: "crud login password 1" }),
     });

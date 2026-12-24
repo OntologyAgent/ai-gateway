@@ -74,7 +74,9 @@ function StoreRow({ label, store, writable }: { label: string; store: StoreSchem
       />
     );
   }
-  const declared = store.user_version === 0 ? "未声明" : String(store.user_version);
+  const migration = store.migration_version != null ? "v" + store.migration_version : "无记录";
+  // user_version 只在老库显式声明时才展示；迁移引擎只写 schema_migrations，恒为 0 时不再显示「未声明」干扰版本判断
+  const declared = store.user_version && store.user_version > 0 ? " · 声明版本 " + store.user_version : "";
   return (
     <Row
       label={label}
@@ -82,7 +84,8 @@ function StoreRow({ label, store, writable }: { label: string; store: StoreSchem
       hint={
         "指纹 " +
         (store.fingerprint ?? "—") +
-        " · 声明版本 " +
+        " · 迁移版本 " +
+        migration +
         declared +
         " · 最近迁移：" +
         (store.last_migration_at ? startedLabel(store.last_migration_at) : "无记录")
@@ -713,7 +716,7 @@ export function System() {
         <h1 className="mb-1.5 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">系统信息</h1>
         <p className="text-[length:var(--text-page-desc)] text-muted-foreground">
           网关跑的是哪一版、起来多久了，两个库的结构齐不齐，读了哪些配置，以及管理面自己的配置。
-          令牌与配置项只显示「已配置/未配置」，任何一个值都不会显示。
+          网关令牌与环境配置项只显示「已配置/未配置」，不会显示具体值；管理面卡片展示网关地址与各库文件路径。
         </p>
       </div>
 

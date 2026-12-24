@@ -36,6 +36,16 @@ def tracking_timezone_offset_minutes() -> int:
     return parsed if parsed is not None else 480
 
 
+def _evaluate_tracking_alerts(main) -> None:
+    """告警评估是 best-effort：任何异常都不能阻塞抓取与运行记录。"""
+    try:
+        from server.system import alerts as alerts_service
+
+        alerts_service.evaluate_all(main, only_kinds=("tracking_failure",))
+    except Exception as exc:  # noqa: BLE001
+        main.logger.warning("tracking alert evaluation failed error=%s", type(exc).__name__)
+
+
 def _tracking_notify(event: str, detail: dict) -> None:
     main = _main()
     main.logger.warning(
@@ -46,6 +56,13 @@ def _tracking_notify(event: str, detail: dict) -> None:
         detail.get("code"),
         detail.get("failure_streak"),
     )
+    if event in ("source_failure_alert", "source_parse_failed", "analysis_unavailable"):
+        _evaluate_tracking_alerts(main)
+
+
+def _tracking_run_finished(main, result: dict) -> None:
+    if result.get("failed_count") or result.get("changed_count"):
+        _evaluate_tracking_alerts(main)
 
 
 def _build_tracking_runner() -> main.tracking_runner_service.TrackingRunner:
@@ -55,6 +72,7 @@ def _build_tracking_runner() -> main.tracking_runner_service.TrackingRunner:
         main.REGISTRY_DB,
         allow_loopback=main._tracking_allow_loopback(),
         notifier=main._tracking_notify,
+        on_run_finished=lambda result: _tracking_run_finished(main, result),
     )
 
 

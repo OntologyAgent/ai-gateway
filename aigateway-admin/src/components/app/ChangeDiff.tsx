@@ -1,6 +1,6 @@
 import { cn } from "@/lib/utils";
 import { utcStamp } from "@/lib/time";
-import { changedFields, fieldLabel, formatValue, opLabels } from "@/components/app/changeFormat";
+import { changedFields, fieldLabel, formatValue, opLabels, operationLabel } from "@/components/app/changeFormat";
 import type { ChangeImpactInfo, ChangeRow } from "@/lib/changes";
 
 /** M2.8 / M8.2 的影响面：模型组、组织、密钥数量。
@@ -151,33 +151,21 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
     );
   }
 
-  // 动的是主体（身份库）：名下密钥是实打实挂着的，数量是数出来的，不按模型从用量里估
-  if (impact && impact.available && impact.subject_keys !== undefined) {
-    const disabling = changes.some((change) => change.op === "subject.disable");
-    // 恢复：主体原本是停用的，这次把它启用回来。只改展示名的编辑不算——改前改后都是停用
-    const restoring = changes.some(
-      (change) => change.op === "subject.upsert" && change.before?.enabled === false && change.after?.enabled === true
-    );
+  // 维护用户 / 团队 / 项目 / Agent 等身份库对象：不涉及模型组与密钥
+  if (
+    impact &&
+    impact.available &&
+    changes.length > 0 &&
+    changes.every((change) => /^(user|team|project|agent)\./.test(change.op))
+  ) {
     return (
       <div className="space-y-1.5 rounded-ctl border border-border bg-white/60 px-3 py-2.5 text-[length:var(--text-table)] leading-relaxed text-ink-2">
-        {impact.subject_keys.map((item) => (
-          <div key={item.subject_id}>
-            <span className="text-faint">主体 </span>
-            <b className="font-mono font-medium">{item.subject_id}</b>
-            <span className="text-faint"> 名下 </span>
-            <b className="font-semibold tabular-nums">{item.keys}</b>
-            <span className="text-faint"> 把密钥（</span>
-            <b className="font-semibold tabular-nums">{item.enabled_keys}</b>
-            <span className="text-faint"> 把启用中）</span>
-          </div>
-        ))}
-        <p className="text-[length:var(--text-caption)] text-faint">
-          {disabling
-            ? "停用后这些密钥立即认证失败，不需要重载。"
-            : restoring
-              ? "恢复后其中启用中的密钥立即恢复认证，不需要重载。"
-              : "主体的改动不需要重载。"}
-        </p>
+        <div>
+          <span className="text-faint">身份库条目 </span>
+          <b className="font-semibold tabular-nums">{changes.length}</b>
+          <span className="text-faint"> 条改动：不涉及模型组与密钥，不需要重载网关。</span>
+        </div>
+        <p className="text-[length:var(--text-caption)] text-faint">用户、团队、项目与 Agent 的改动只影响身份库的归属与可见性。</p>
       </div>
     );
   }
@@ -329,10 +317,11 @@ export function ChangeDiff({ changes }: { changes: ChangeRow[] }) {
   return (
     <div className="space-y-2.5">
       {changes.map((change) => {
-        const meta = opLabels[change.op] ?? { label: change.op, verb: "" };
+        const meta = opLabels[change.op];
         const created = change.before === null && change.after !== null;
         const removed = change.after === null;
-        const kind = removed ? "停用" : created ? "新增" : meta.verb || "修改";
+        const kind = removed ? "停用" : created ? "新增" : meta?.verb || "修改";
+        const label = operationLabel(change.op);
         const fields = changedFields(change.before, change.after, change.op);
         return (
           <div key={change.op + change.id} className="rounded-ctl border border-border bg-white/70 px-3.5 py-3">
@@ -345,7 +334,7 @@ export function ChangeDiff({ changes }: { changes: ChangeRow[] }) {
               >
                 {kind}
               </span>
-              <span className="text-[length:var(--text-table)] text-faint">{meta.label}</span>
+              <span className="text-[length:var(--text-table)] text-faint">{label}</span>
               <b className="font-mono text-[length:var(--text-section-title)] font-semibold">{change.id}</b>
             </div>
             {removed ? (

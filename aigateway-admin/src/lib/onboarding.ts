@@ -448,8 +448,8 @@ export function inviteAcceptOutcome(input: {
   if (result.activated && (info.target_type === "account" || !result.accepted)) {
     return {
       tone: "ok",
-      title: "密码已设置，账号已激活",
-      detail: "现在可以关闭此页，使用登录名和刚才设置的密码登录管理面。",
+      title: "密码已设置，正在进入管理面",
+      detail: "账号已激活，正在打开管理面。",
     };
   }
   const provisioning = result.provisioning ?? "pending";
@@ -458,7 +458,7 @@ export function inviteAcceptOutcome(input: {
       tone: "ok",
       title: "邀请已接受",
       detail: result.created_account
-        ? "账号已创建，可以使用登录名和刚才设置的密码登录管理面。"
+        ? "账号已创建并开通，正在进入管理面。"
         : "已加入目标组织或团队，请使用原账号登录管理面。",
     };
   }
@@ -472,18 +472,33 @@ export function inviteAcceptOutcome(input: {
   return {
     tone: "pending",
     title: "邀请已接受，开通处理中",
-    detail: "成员关系正在处理，请稍后登录或联系管理员。",
+    detail: "成员关系正在处理，处理完成后可返回登录页进入管理面。",
   };
 }
 
+/** 接受邀请后是否可直接进入管理面：仅激活成功或新账号已开通，处理中/失败/原账号不自动进入。 */
+export function inviteAcceptEntersAdmin(input: {
+  result: InviteAcceptResultLike;
+  info: InviteInfoLike;
+}): boolean {
+  const { result } = input;
+  if (result.activated) return true;
+  return Boolean(
+    result.accepted &&
+    result.created_account &&
+    (result.provisioning ?? "") === "applied",
+  );
+}
+
 /** 公开认证页面的路径分类；由 App 在路由订阅后使用，避免页面外读取 window.location。 */
-export type PublicAuthRoute = "register" | "register-verify" | "accept-invite" | "reset-password";
+export type PublicAuthRoute = "register" | "register-verify" | "accept-invite" | "reset-password" | "sso-email";
 
 export function publicAuthRoute(pathname: string): PublicAuthRoute | null {
   if (pathname.startsWith("/accept-invite")) return "accept-invite";
   if (pathname.startsWith("/reset-password")) return "reset-password";
   if (pathname.startsWith("/register/verify")) return "register-verify";
   if (pathname === "/register" || pathname === "/register/") return "register";
+  if (pathname === "/sso/email" || pathname === "/sso/email/") return "sso-email";
   return null;
 }
 
@@ -493,6 +508,18 @@ export function registerInvalidReasonText(reason: string | null | undefined): st
   if (reason === "used") return "验证链接已使用，请重新提交注册申请或直接登录。";
   if (reason === "unavailable") return "注册服务暂时不可用，请稍后重试。";
   return "验证链接无效，请检查链接是否完整或重新提交注册申请。";
+}
+
+/** 注册成功/中性受理的统一引导：不区分邮箱是否在白名单内。 */
+export const REGISTER_NEUTRAL_HINT = "如果长时间未收到验证邮件，或无法自助注册，请联系外部组织管理员邀请加入。";
+
+/** 发信入队失败时后端返回的一次性验证链接，转换为可复制地址；非法链接返回 null。 */
+export function registerManualVerifyLink(link: string | null | undefined, origin = ""): string | null {
+  const value = typeof link === "string" ? link.trim() : "";
+  if (!value.startsWith("/register/verify#token=")) return null;
+  if (value.length <= "/register/verify#token=".length) return null;
+  const base = String(origin ?? "").trim().replace(/\/+$/, "");
+  return base ? base + value : value;
 }
 
 // ── 系统邮件配置表单 ────────────────────────────────────────

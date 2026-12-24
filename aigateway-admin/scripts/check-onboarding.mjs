@@ -63,7 +63,7 @@ const P_FAILREG = "fail registration password 8";
 const P_INVFAIL = "invite fail password 9";
 secrets.push(P_ROOT, P_ORGADMIN, P_TEAMADMIN, P_VIEWER, P_EXT, P_ALICE, P_BOB, P_DAVE, P_FAILREG, P_INVFAIL);
 
-const GENERIC_REGISTER_MESSAGE = "如果该邮箱符合条件，验证邮件已发送，请查收。";
+const GENERIC_REGISTER_MESSAGE = "如果该邮箱符合条件，验证邮件已发送，请查收；否则请联系外部组织管理员邀请加入。";
 const children = [];
 const logFds = [];
 let browser;
@@ -84,7 +84,7 @@ function sqlQuote(value) {
 }
 
 function query(db, sql) {
-  const out = execFileSync("sqlite3", ["-json", db, sql], { encoding: "utf8" }).trim();
+  const out = execFileSync("sqlite3", ["-cmd", ".timeout 5000", "-json", db, sql], { encoding: "utf8" }).trim();
   return out ? JSON.parse(out) : [];
 }
 
@@ -93,7 +93,7 @@ function queryOne(db, sql) {
 }
 
 function execute(db, sql) {
-  execFileSync("sqlite3", [db, sql], { encoding: "utf8" });
+  execFileSync("sqlite3", ["-cmd", ".timeout 5000", db, sql], { encoding: "utf8" });
 }
 
 async function waitUntil(fn, label, { timeoutMs = 15000, intervalMs = 100 } = {}) {
@@ -630,7 +630,7 @@ async function copyLinkFromDialog(page, scope) {
   return link;
 }
 
-async function acceptNewInvite(page, link, password, displayName, expectedLines) {
+async function acceptNewInvite(page, link, password, displayName, expectedLines, options = {}) {
   await gotoLink(page, link);
   await page.getByText("接受邀请", { exact: true }).first().waitFor({ timeout: 15000 });
   await page.locator("#invite-password").waitFor({ timeout: 15000 });
@@ -641,8 +641,16 @@ async function acceptNewInvite(page, link, password, displayName, expectedLines)
   await page.locator("#invite-confirm").fill(password);
   if (displayName) await page.locator("#invite-display-name").fill(displayName);
   await page.getByRole("button", { name: "设置密码并接受邀请", exact: true }).click();
-  await page.locator('[data-testid="invite-done"]').waitFor({ timeout: 20000 });
-  return page.locator('[data-testid="invite-done"]').innerText();
+  if (options.expectEnterAdmin === false) {
+    await page.locator('[data-testid="invite-done"]').waitFor({ timeout: 20000 });
+    return page.locator('[data-testid="invite-done"]').innerText();
+  }
+  // M14.11：邀请接受签发会话后直接整页刷新进入管理面（无全局权限的外部账号落到安全设置）。
+  await page.waitForURL((url) => !url.pathname.startsWith("/accept-invite"), { timeout: 20000 });
+  await page.locator("h1", { hasText: "安全设置" }).waitFor({ timeout: 15000 });
+  await page.locator("#current-password").waitFor({ timeout: 15000 });
+  assert((await page.locator("#username").count()) === 0, "自动进入管理面后不应停留在登录页");
+  return page.evaluate(() => document.body.innerText);
 }
 
 async function acceptExistingInvite(page, link) {
@@ -903,6 +911,7 @@ async function main() {
 
   const outsiderSuccess = await submitRegistration(publicPage, "outsider@gmail.com");
   assert(outsiderSuccess.includes(GENERIC_REGISTER_MESSAGE), "白名单外邮箱返回统一成功提示");
+  assert(outsiderSuccess.includes("请联系外部组织管理员邀请加入"), "白名单外邮箱显示中性引导");
   assert(
     queryOne(ADMIN_DB, "SELECT COUNT(*) AS n FROM admin_registration_requests WHERE email='outsider@gmail.com'").n === 0,
     "白名单外邮箱不创建注册请求",
@@ -911,6 +920,7 @@ async function main() {
 
   const aliceSuccess = await submitRegistration(publicPage, "alice@example.com");
   assert(aliceSuccess.includes(GENERIC_REGISTER_MESSAGE), "白名单邮箱返回统一成功提示");
+  assert(aliceSuccess.includes("请联系外部组织管理员邀请加入"), "白名单邮箱与白名单外显示同一中性引导");
   const aliceMail = await waitForMail(
     (m) => (m.rcpt_to || []).includes("alice@example.com") && mailLinkFor(m, "/register/verify"),
     "注册验证邮件到达本机 SMTP",
@@ -1091,7 +1101,7 @@ async function main() {
     "初始团队：团队 A",
     "邮箱：bob@partner.example",
   ]);
-  assert(bobDone.includes("邀请已接受") && bobDone.includes("账号已创建，可以使用登录名和刚才设置的密码登录管理面。"), "新账号接受邀请成功页");
+  assert(bobPage.url().endsWith("/security") && bobDone.includes("安全设置"), "新账号接受邀请后自动进入管理面");
   await bobCtx.close();
   const bobAccount = queryOne(ADMIN_DB, "SELECT * FROM admin_accounts WHERE login_name='bob@partner.example'");
   assert(bobAccount && bobAccount.kind === "external" && bobAccount.status === "active" && bobAccount.email_verified_at, "邀请创建外部账号");
@@ -1270,7 +1280,7 @@ async function main() {
     "团队：团队 A",
     "邮箱：dave@partner.example",
   ]);
-  assert(daveDone.includes("邀请已接受") && daveDone.includes("账号已创建"), "团队邀请新账号接受成功");
+  assert(davePage.url().endsWith("/security") && daveDone.includes("安全设置"), "团队邀请新账号接受后自动进入管理面");
   await daveCtx.close();
   const daveAccount = queryOne(ADMIN_DB, "SELECT * FROM admin_accounts WHERE login_name='dave@partner.example'");
   assert(daveAccount && daveAccount.kind === "external" && daveAccount.email_verified_at, "团队邀请创建外部账号");
@@ -1435,7 +1445,7 @@ async function main() {
     const page = await ctx.newPage();
     const done = await acceptNewInvite(page, invFailLink, P_INVFAIL, "邀请失败", [
       "组织：示例组织",
-    ]);
+    ], { expectEnterAdmin: false });
     assert(done.includes("邀请已接受，但默认开通失败") && done.includes("请联系管理员重试"), "邀请接受页显示默认开通失败");
     await ctx.close();
   }

@@ -164,15 +164,19 @@ export function QuotaFormSheet({
                 <option value="total">按总量</option>
               </select>
             </FormField>
-            <FormField id="quota-limit-mode" label="软限 / 硬限" required help="硬限超额默认拒绝（网关返回 429）；软限只告警。">
+            <FormField id="quota-limit-mode" label="软限 / 硬限" required help="只有「硬限」且「超额行为：拒绝」才会拦截请求（网关返回 429）；其它组合只计数与告警。切到硬限会自动把超额行为设为拒绝。">
               <select
                 id="quota-limit-mode"
                 value={draft.limitMode}
-                onChange={(e) => update("limitMode", e.target.value)}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  setDraft((prev) => ({ ...prev, limitMode: value, overageAction: value === "hard" ? "reject" : prev.overageAction }));
+                  if ("limitMode" in fieldErrors) setFieldErrors((prev) => ({ ...prev, limitMode: undefined }));
+                }}
                 className="h-9 w-full rounded-ctl border border-border bg-transparent px-2 text-[length:var(--text-control)]"
               >
-                <option value="soft">软限（只告警）</option>
-                <option value="hard">硬限（拒绝）</option>
+                <option value="soft">软限（只计数 / 告警）</option>
+                <option value="hard">硬限（配合超额拒绝才拦截）</option>
               </select>
             </FormField>
           </div>

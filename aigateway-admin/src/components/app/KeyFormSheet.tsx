@@ -449,7 +449,7 @@ export function KeyFormSheet({
               ) : null}
 
               {grantType === "team_member" || grantType === "service_account" ? (
-                <FormField id="key-project" label="所属项目（可选）" error={fieldErrors.project} help="项目必须属于已选团队；可以留空，之后再调整。">
+                <FormField id="key-project" label="所属项目（可选）" error={fieldErrors.project} help="项目必须属于已选团队；归属签发后不可原地修改，要换归属需轮换重签。">
                   <select
                     id="key-project"
                     className={selectClass}

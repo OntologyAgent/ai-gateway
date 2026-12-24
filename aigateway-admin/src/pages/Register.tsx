@@ -1,9 +1,14 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { CheckCircle2, Loader2, Mail } from "lucide-react";
+import { Check, CheckCircle2, Copy, Loader2, Mail } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { getRegisterInfo, submitRegistration } from "@/lib/auth";
-import { isValidEmail, normalizeEmailInput } from "@/lib/onboarding";
+import {
+  REGISTER_NEUTRAL_HINT,
+  isValidEmail,
+  normalizeEmailInput,
+  registerManualVerifyLink,
+} from "@/lib/onboarding";
 
 type LoadState = "loading" | "enabled" | "disabled" | "error";
 
@@ -14,6 +19,8 @@ export function Register() {
   const [email, setEmail] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [manualLink, setManualLink] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [cooldown, setCooldown] = useState(0);
   const [reloadKey, setReloadKey] = useState(0);
@@ -56,11 +63,23 @@ export function Register() {
     const result = await submitRegistration(normalized);
     setBusy(false);
     if (result.ok) {
-      setMessage(result.message);
+      setMessage(result.message || REGISTER_NEUTRAL_HINT);
+      setManualLink(registerManualVerifyLink(result.verificationLink, window.location.origin));
       return;
     }
     setError(result.error);
     if (result.retryAfter && result.retryAfter > 0) setCooldown(result.retryAfter);
+  }
+
+  async function copyManualLink() {
+    if (!manualLink) return;
+    try {
+      await navigator.clipboard.writeText(manualLink);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
   }
 
   return (
@@ -110,9 +129,29 @@ export function Register() {
               <CheckCircle2 className="mt-0.5 size-4 shrink-0" />
               <span>{message}</span>
             </div>
-            <p className="text-[length:var(--text-section-title)] text-muted-foreground">
-              请打开验证邮件中的链接完成账号设置。如果长时间未收到，请检查垃圾邮件或稍后重新提交。
-            </p>
+            {manualLink ? (
+              <div className="space-y-2" data-testid="register-manual-link">
+                <p className="text-[length:var(--text-section-title)] text-muted-foreground">
+                  验证邮件暂时无法发送，请复制以下一次性验证链接完成账号设置。
+                </p>
+                <div className="flex items-center gap-2 rounded-ctl border border-border bg-white/80 px-3 py-2">
+                  <span className="min-w-0 flex-1 break-all text-[length:var(--text-caption)] text-ink-2">{manualLink}</span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="h-7 shrink-0 rounded-ctl px-2 text-[length:var(--text-caption)]"
+                    onClick={() => void copyManualLink()}
+                  >
+                    {copied ? <Check className="mr-1 size-3" /> : <Copy className="mr-1 size-3" />}
+                    {copied ? "已复制" : "复制"}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <p className="text-[length:var(--text-section-title)] text-muted-foreground">
+                {REGISTER_NEUTRAL_HINT}
+              </p>
+            )}
             <Button asChild type="button" className="h-9 w-full rounded-ctl bg-primary text-[length:var(--text-page-desc)]">
               <Link to="/">返回登录</Link>
             </Button>

@@ -89,6 +89,7 @@ from server.system.routes import (
 )
 from server.auth import routes as auth_routes
 from server.onboarding import mail as onboarding_mail
+from server.onboarding import retry_worker as onboarding_retry
 from server.onboarding import routes as onboarding_routes
 from server.onboarding import sso_routes
 from server.auth.context import (
@@ -468,7 +469,7 @@ _MODEL_NAME = re.compile(r"^[A-Za-z0-9._:\-\[\]]{1,128}$")
 
 
 
-async def _record_reload(ip: str, reload_info: dict, follow_up: str | None) -> None:
+async def _record_reload(ip: str, reload_info: dict, follow_up: str | None, actor: str = "admin") -> None:
     """把一次重载记进审计（M9.1 的「重载」分类）。
 
     只记审计、不改数据，仍然由网关二进制来写——审计表只有它一个写入方。
@@ -488,7 +489,7 @@ async def _record_reload(ip: str, reload_info: dict, follow_up: str | None) -> N
         detail = _reload_failure_text(reload_info.get("detail"))[:300]
     doc = {
         "change_id": "r_" + uuid.uuid4().hex[:20],
-        "actor": "admin",
+        "actor": str(actor or "admin"),
         "reason": reason,
         "source_ip": ip,
         "ops": [],
@@ -770,6 +771,44 @@ async def _on_shutdown_mail_worker() -> None:
         onboarding_mail.stop_worker()
     except Exception as exc:  # noqa: BLE001
         logger.warning("mail worker stop failed: %s", type(exc).__name__)
+
+
+def _onboarding_retry_worker_disabled() -> bool:
+    """测试/禁用环境变量：ONBOARDING_RETRY_WORKER_DISABLED=1 时不启动自动重跑线程。"""
+    raw = os.environ.get("ONBOARDING_RETRY_WORKER_DISABLED", "")
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _onboarding_retry_worker_store():
+    raw = _get_auth_store()
+    return onboarding_mail.onboarding_store_for(raw, ADMIN_DB)
+
+
+def _onboarding_retry_worker_main():
+    import sys
+
+    return sys.modules[__name__]
+
+
+@app.on_event("startup")
+async def _on_startup_onboarding_retry_worker() -> None:
+    if _onboarding_retry_worker_disabled():
+        return
+    try:
+        onboarding_retry.start_worker(
+            store_provider=_onboarding_retry_worker_store,
+            main_provider=_onboarding_retry_worker_main,
+        )
+    except Exception as exc:  # noqa: BLE001 - worker 启动失败不阻塞接口
+        logger.warning("onboarding retry worker start failed: %s", type(exc).__name__)
+
+
+@app.on_event("shutdown")
+async def _on_shutdown_onboarding_retry_worker() -> None:
+    try:
+        onboarding_retry.stop_worker()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("onboarding retry worker stop failed: %s", type(exc).__name__)
 
 
 # ── 对话通道（M12.1）──────────────────────────────────

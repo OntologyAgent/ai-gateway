@@ -32,7 +32,7 @@ TEST_SECRET_KEY = "test-mail-secret-key-0123456789abcdef"  # test-only
 TEST_PASSWORD = "StrongPassw0rd!2026"
 TEST_EMAIL = "alice@example.com"
 TEST_EMAIL_2 = "bob@example.com"
-GENERIC = {"ok": True, "message": "如果该邮箱符合条件，验证邮件已发送，请查收。"}
+GENERIC = {"ok": True, "message": registration.GENERIC_MESSAGE}
 
 KEYS_SCHEMA = """
 CREATE TABLE organizations (
@@ -974,23 +974,38 @@ class RegistrationSubmitTests(OnboardingFixture, unittest.TestCase):
                 self.assertEqual(ctx.exception.status, 422)
         self.assertEqual(len(self.raw_rows("SELECT * FROM admin_registration_requests")), 0)
 
-    def test_mail_enqueue_failure_keeps_unified_response_and_revokes_request(self):
+    def test_mail_enqueue_failure_keeps_request_and_returns_manual_link(self):
         self.save_policy()
         self.configure_mail()
         with mock.patch.object(
             mail, "enqueue_system_mail", side_effect=mail.MailServiceError("mail_not_configured")
         ):
             result = self.submit(TEST_EMAIL)
-        self.assertEqual(result, GENERIC)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["message"], registration.GENERIC_MESSAGE)
+        self.assertIn("联系外部组织管理员邀请加入", result["message"])
+        link = result["verification_link"]
+        self.assertTrue(link.startswith("/register/verify#token="))
+        self.assertEqual(result["verification_expires_at"], int(self.clock.now()) + 1800)
+        token = urllib.parse.unquote(link.split("#token=", 1)[1])
         requests = self.raw_rows("SELECT * FROM admin_registration_requests")
         self.assertEqual(len(requests), 1)
-        self.assertIsNotNone(requests[0]["revoked_at"])
-        self.assertIsNone(self.pending_request(TEST_EMAIL))
+        self.assertIsNone(requests[0]["revoked_at"])
+        self.assertIsNotNone(self.pending_request(TEST_EMAIL))
+        self.assertTrue(registration.get_verification_info(self.store, token)["valid"])
         self.assertEqual(len(self.raw_rows("SELECT * FROM admin_mail_deliveries")), 0)
         failed = self.store.list_auth_events(event="registration_mail_enqueue_failed")
         self.assertEqual(len(failed), 1)
         self.assertEqual(failed[0]["result"], "failed")
         self.assertEqual(failed[0]["detail"].get("reason"), "mail_not_configured")
+        self.assertNotIn(token, json.dumps([dict(row) for row in failed], ensure_ascii=False, default=str))
+        self.assertNotIn(link, json.dumps([dict(row) for row in failed], ensure_ascii=False, default=str))
+
+    def test_ineligible_response_uses_neutral_invite_hint(self):
+        self.save_policy()
+        response = self.submit("outsider@other.example")
+        self.assertEqual(response, GENERIC)
+        self.assertIn("联系外部组织管理员邀请加入", response["message"])
 
     def test_audit_failure_does_not_break_unified_response(self):
         self.save_policy()
@@ -1501,6 +1516,42 @@ class RegistrationRouteTests(OnboardingFixture, unittest.IsolatedAsyncioTestCase
         rendered = json.dumps(body, ensure_ascii=False)
         self.assertNotIn(TEST_EMAIL, rendered)
         self.assertNotIn("exist", rendered.lower())
+
+    async def test_mail_enqueue_failure_returns_manual_link_and_verifies(self):
+        self.save_policy()
+        self.configure_mail()
+        with mock.patch.object(
+            mail, "enqueue_system_mail", side_effect=mail.MailServiceError("mail_not_configured")
+        ):
+            response = await self.client.post("/api/auth/register", json={"email": TEST_EMAIL})
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["message"], registration.GENERIC_MESSAGE)
+        self.assertIn("联系外部组织管理员邀请加入", body["message"])
+        link = body["verification_link"]
+        self.assertTrue(link.startswith("/register/verify#token="))
+        self.assertIsInstance(body["verification_expires_at"], int)
+        self.assertNotIn("set-cookie", {k.lower() for k in response.headers})
+        self.assertNotIn("token_hash", response.text)
+        token = urllib.parse.unquote(link.split("#token=", 1)[1])
+        info = await self.client.post("/api/auth/register/verify/info", json={"token": token})
+        self.assertEqual(info.status_code, 200)
+        self.assertTrue(info.json()["valid"])
+        accepted = await self.client.post(
+            "/api/auth/register/verify/accept",
+            json={"token": token, "password": TEST_PASSWORD, "display_name": "Alice"},
+        )
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertEqual(
+            accepted.json(),
+            {"activated": True, "login_name": TEST_EMAIL, "provisioning": "applied"},
+        )
+        events_text = json.dumps(
+            self.store.list_auth_events(limit=200), ensure_ascii=False, default=str
+        )
+        self.assertNotIn(token, events_text)
+        self.assertNotIn(link, events_text)
+        self.assertNotIn(TEST_PASSWORD, events_text)
 
     async def test_verify_info_and_accept_end_to_end(self):
         self.save_policy()

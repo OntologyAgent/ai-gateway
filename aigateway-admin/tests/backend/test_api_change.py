@@ -153,6 +153,7 @@ class ChangeRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(token)
         self.assertEqual(token, body["change_token"])
         self.assertEqual(self.run_admin_calls[-1][1], True)
+        self.assertEqual(self.run_admin_calls[-1][0]["actor"], self.root_id)
         self.assertIn(token, main._plans)
         applied = await self.client.post("/api/change/apply", json={"change_token": token})
         self.assertEqual(applied.status_code, 200, applied.text)
@@ -160,6 +161,7 @@ class ChangeRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(applied.json()["reload"]["ok"])
         self.assertNotIn(token, main._plans)
         main._record_reload.assert_awaited()
+        self.assertEqual(main._record_reload.await_args.kwargs["actor"], self.root_id)
         replay = await self.client.post("/api/change/apply", json={"change_token": token})
         self.assertEqual(replay.status_code, 422)
 

@@ -103,10 +103,8 @@ def record_turn(
     ts = now_iso or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     safe_user = redact_text(user_message)
     safe_answer = redact_text(answer or "")
-    safe_tools = json.dumps(redact_value(tool_calls or []), ensure_ascii=False, sort_keys=True)
-    if len(safe_tools) > MAX_FIELD_CHARS:
-        safe_tools = safe_tools[:MAX_FIELD_CHARS] + "…（已截断）"
-    safe_diagnostics = json.dumps(redact_value(diagnostics or []), ensure_ascii=False, sort_keys=True)
+    safe_tools = _bounded_tool_calls(redact_value(tool_calls or []), MAX_FIELD_CHARS)
+    safe_diagnostics = _bounded_diagnostics(redact_value(diagnostics or []), MAX_FIELD_CHARS)
     safe_error = redact_text(error) if error else None
     own = conn is None
     try:
@@ -140,6 +138,67 @@ def record_turn(
     finally:
         if own and conn is not None:
             conn.close()
+
+
+def _bounded_tool_calls(tool_calls: Any, limit: int) -> str:
+    """把工具调用编成不超过 limit 的合法 JSON 数组；放不下的结果换成截断标记。"""
+    items = tool_calls if isinstance(tool_calls, list) else []
+    marker_reserve = 160
+    budget = max(64, limit - marker_reserve)
+    kept: list[Any] = []
+    truncated = False
+    for item in items:
+        raw = json.dumps(item, ensure_ascii=False, sort_keys=True)
+        if len(raw) > budget:
+            truncated = True
+            if isinstance(item, dict):
+                compact = dict(item)
+                preview = raw[: max(0, budget - 200)]
+                compact["result"] = {"truncated": True, "preview": preview}
+                item = compact
+            else:
+                item = {"truncated": True, "preview": raw[: max(0, budget - 80)]}
+        candidate = json.dumps(kept + [item], ensure_ascii=False, sort_keys=True)
+        if len(candidate) <= budget:
+            kept.append(item)
+        else:
+            truncated = True
+            break
+    else:
+        if len(json.dumps(kept, ensure_ascii=False, sort_keys=True)) > budget:
+            truncated = True
+            kept = kept[:-1]
+    if truncated or len(kept) < len(items):
+        kept.append({"name": "__truncated__", "truncated": True, "kept": len(kept), "total": len(items)})
+    text = json.dumps(kept, ensure_ascii=False, sort_keys=True)
+    if len(text) > limit:
+        # 极端情况下（例如单条本身仍超限）退化为只剩截断标记，保证 JSON 合法且不超限
+        text = json.dumps(
+            [{"name": "__truncated__", "truncated": True, "kept": 0, "total": len(items)}],
+            ensure_ascii=False, sort_keys=True,
+        )
+    return text
+
+
+def _bounded_diagnostics(diagnostics: Any, limit: int) -> str:
+    """把诊断信息编成不超过 limit 的合法 JSON 字符串数组；超限时保留前几条并加截断提示。"""
+    items = diagnostics if isinstance(diagnostics, list) else []
+    budget = max(64, limit - 120)
+    kept: list[str] = []
+    used = 2
+    for item in items:
+        text = str(item)
+        encoded = json.dumps(text, ensure_ascii=False, sort_keys=True)
+        if used + len(encoded) + 1 > budget:
+            break
+        kept.append(text)
+        used += len(encoded) + 1
+    if len(kept) < len(items):
+        kept.append("…（已截断，共 %d 条）" % len(items))
+    text = json.dumps(kept, ensure_ascii=False, sort_keys=True)
+    if len(text) > limit:
+        text = json.dumps(["…（已截断，共 %d 条）" % len(items)], ensure_ascii=False, sort_keys=True)
+    return text
 
 
 def _row_to_turn(row: sqlite3.Row) -> dict[str, Any]:

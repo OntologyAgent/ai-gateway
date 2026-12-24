@@ -388,6 +388,25 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get("/api/keys?service_account=maybe")).status_code, 422)
         self.assertEqual((await self.client.get("/api/keys?type=robot")).status_code, 422)
 
+    async def test_keys_filters_fall_back_to_team_org_and_default_project(self):
+        await self._update_db(
+            "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, team_id, organization_id, project_id, default_project_id, is_service_account) "
+            "VALUES ('k7','t1','h7',1,'tm1',NULL,NULL,'p1',0)"
+        )
+        by_org = await self.client.get("/api/keys?org=o1")
+        self.assertEqual(by_org.status_code, 200, by_org.text)
+        by_org_rows = {row["id"]: row for row in by_org.json()["keys"]}
+        self.assertIn("k7", by_org_rows)
+        self.assertEqual(by_org_rows["k7"]["org_id"], "o1")
+        by_project = await self.client.get("/api/keys?project=p1")
+        self.assertEqual(by_project.status_code, 200, by_project.text)
+        self.assertIn("k7", {row["id"] for row in by_project.json()["keys"]})
+        other_project = await self.client.get("/api/keys?project=p2")
+        self.assertNotIn("k7", {row["id"] for row in other_project.json()["keys"]})
+        detail = await self.client.get("/api/keys/k7")
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(detail.json()["key"]["org_id"], "o1")
+
     async def _update_db(self, sql: str, params: tuple = ()) -> None:
         conn = sqlite3.connect(self.keys)
         conn.execute(sql, params)

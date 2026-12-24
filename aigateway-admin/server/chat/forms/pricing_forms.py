@@ -19,11 +19,11 @@ def build(prefills: dict) -> dict:
             "summary": "发布一个模型价格版本（同一 id 自动递增版本；生效期不能重叠）。出表单，不写库。",
             "properties": {
                 "draft_id": {"type": "string", "description": "官方计价草案编号（list_official_price_drafts 返回）；给出时用草案预填，其它显式字段优先"},
+                "proposal_id": {"type": "string", "description": "跟踪提案编号（可选）：由跟踪提案确认时带上，应用后自动回写提案状态"},
                 "id": {"type": "string", "description": "价格条目编号；已有条目会在当前版本上预填范围与费率"},
                 "provider_id": {"type": "string", "description": "服务商编号，留空表示通用兜底"},
                 "model": {"type": "string", "description": "模型名"},
                 "currency": {"type": "string", "enum": ["USD", "CNY"]},
-                "model": {"type": "string", "description": "模型名"},
                 "native_format": {"type": "string", "description": "协议面，可空表示不限"},
                 "input_price_micros": {"type": "string", "description": "输入单价（1e-6 原币 / 百万 token）"},
                 "output_price_micros": {"type": "string", "description": "输出单价（1e-6 原币 / 百万 token）"},
@@ -111,6 +111,7 @@ def build(prefills: dict) -> dict:
             "summary": "发布一个计价规则版本（同一 id 自动递增版本；rule_json 为 JSON 对象；生效期不能重叠）。出表单，不写库。",
             "properties": {
                 "draft_id": {"type": "string", "description": "官方计价草案编号（list_official_price_drafts 返回）；给出时用草案预填，其它显式字段优先"},
+                "proposal_id": {"type": "string", "description": "跟踪提案编号（可选）：由跟踪提案确认时带上，应用后自动回写提案状态"},
                 "id": {"type": "string", "description": "规则条目编号；已有条目会在最新版本上预填范围与规则内容"},
                 "provider_id": {"type": "string", "description": "服务商编号，留空表示通用兜底"},
                 "model": {"type": "string", "description": "模型名"},
@@ -146,6 +147,7 @@ def build(prefills: dict) -> dict:
             "prefill": prefills["prefill_provider_fee_publish"],
             "summary": "发布一个平台费 / BYOK 费版本（同一 id 自动递增版本；condition_json 与 effect_json 为 JSON 对象；生效期不能重叠）。出表单，不写库。",
             "properties": {
+                "proposal_id": {"type": "string", "description": "跟踪提案编号（可选）：由跟踪提案确认时带上，应用后自动回写提案状态"},
                 "id": {"type": "string", "description": "费用条目编号；已有条目会在最新版本上预填范围与配置"},
                 "provider_id": {"type": "string", "description": "服务商编号，留空表示通用兜底"},
                 "name": {"type": "string", "description": "费用名称"},
@@ -161,6 +163,7 @@ def build(prefills: dict) -> dict:
                 "note": {"type": "string", "description": "变更说明，可空"},
             },
             "required": ["id", "name", "fee_type", "basis", "charge_to", "effect_json", "effective_from"],
+            "hidden": ("proposal_id",),
             "fields": [
                 _field("id", "费用条目编号", required=True, placeholder="or-card-fee"),
                 _field("provider_id", "服务商编号（留空 = 通用）", placeholder="openrouter"),
@@ -184,6 +187,7 @@ def build(prefills: dict) -> dict:
             "prefill": prefills["prefill_billing_plan_publish"],
             "summary": "发布一个订阅套餐版本（同一 id 自动递增版本；六个配置字段均为 JSON 对象；生效期不能重叠）。出表单，不写库。",
             "properties": {
+                "proposal_id": {"type": "string", "description": "跟踪提案编号（可选）：由跟踪提案确认时带上，应用后自动回写提案状态"},
                 "id": {"type": "string", "description": "套餐条目编号；已有条目会在最新版本上预填范围与配置"},
                 "provider_id": {"type": "string", "description": "服务商编号，留空表示通用兜底"},
                 "product_line": {"type": "string", "description": "产品线，例如 kimi_code / glm_coding / minimax_m_plan"},
@@ -201,6 +205,7 @@ def build(prefills: dict) -> dict:
                 "note": {"type": "string", "description": "变更说明，可空"},
             },
             "required": ["id", "product_line", "name", "quotas_json", "effective_from"],
+            "hidden": ("proposal_id",),
             "fields": [
                 _field("id", "套餐条目编号", required=True, placeholder="glm-coding-lite"),
                 _field("provider_id", "服务商编号（留空 = 通用）", placeholder="zhipu"),
@@ -226,6 +231,7 @@ def build(prefills: dict) -> dict:
             "prefill": prefills["prefill_credit_pack_publish"],
             "summary": "发布一个积分包版本（同一 id 自动递增版本；七个配置字段均为 JSON 对象；生效期不能重叠）。出表单，不写库。",
             "properties": {
+                "proposal_id": {"type": "string", "description": "跟踪提案编号（可选）：由跟踪提案确认时带上，应用后自动回写提案状态"},
                 "id": {"type": "string", "description": "积分包条目编号；已有条目会在最新版本上预填范围与配置"},
                 "provider_id": {"type": "string", "description": "服务商编号，留空表示通用兜底"},
                 "kind": {"type": "string", "enum": ["pack", "balance_topup", "extra_usage"], "description": "类型：pack 固定积分包 / balance_topup 充值余额 / extra_usage 额外用量"},
@@ -243,6 +249,7 @@ def build(prefills: dict) -> dict:
                 "note": {"type": "string", "description": "变更说明，可空"},
             },
             "required": ["id", "kind", "name", "credits_json", "validity_json", "effective_from"],
+            "hidden": ("proposal_id",),
             "fields": [
                 _field("id", "积分包条目编号", required=True, placeholder="glm-booster-10000"),
                 _field("provider_id", "服务商编号（留空 = 通用）", placeholder="zhipu"),

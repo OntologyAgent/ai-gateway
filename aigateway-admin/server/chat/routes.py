@@ -148,6 +148,22 @@ def _proposal_tool_action(args: dict | None) -> str:
     return tracking_workflow.proposal_action(detail["proposal"])
 
 
+def _tool_actions_for(name: str, args: dict | None = None) -> list[str]:
+    from server.auth.permissions import WRITE_KIND_EXTRA_ACTIONS, tool_action
+
+    if name.startswith("propose_"):
+        kind = name[len("propose_"):]
+        extra = WRITE_KIND_EXTRA_ACTIONS.get(kind) or ()
+    else:
+        extra = ()
+    primary = _tool_action_for(name, args)
+    actions = [primary] if primary else []
+    for action in extra:
+        if action not in actions:
+            actions.append(action)
+    return actions
+
+
 def _tool_action_for(name: str, args: dict | None = None) -> str | None:
     from server.auth.permissions import tool_action
 
@@ -160,8 +176,8 @@ def _tool_action_for(name: str, args: dict | None = None) -> str | None:
 
 
 def _tool_allowed(role: str | None, name: str, args: dict | None = None) -> bool:
-    action = _tool_action_for(name, args)
-    return bool(action) and _allowed(role, action)
+    actions = _tool_actions_for(name, args)
+    return bool(actions) and all(_allowed(role, action) for action in actions)
 
 
 def _forbid(action: str) -> JSONResponse:
@@ -191,20 +207,26 @@ def _prune() -> None:
 
 
 def _conversation(cid: str | None, account_id: str | None = None) -> tuple[str, dict, bool]:
-    """取会话；内存没有时尝试从对话日志还原（重启后续聊）。没有就新建。"""
+    """取会话；内存没有时尝试从对话日志还原（重启后续聊）。没有就新建。
+
+    account_id 为会话归属账号；None 表示不限制归属（平台超管查看 / 续聊）。
+    内存会话与日志还原都校验归属，别的账号拿到会话编号也只能得到新会话。
+    """
     _prune()
     if cid and cid in _conversations:
-        return cid, _conversations[cid], False
+        item = _conversations[cid]
+        if account_id is None or item.get("account_id") == account_id:
+            return cid, item, False
     if cid:
         persisted = chat_logs.conversation_messages(
             _admin_db(), cid, max_messages=MAX_HISTORY, account_id=account_id
         )
         if persisted:
-            item = {"messages": persisted, "updated_at": time.time()}
+            item = {"messages": persisted, "updated_at": time.time(), "account_id": account_id}
             _conversations[cid] = item
             return cid, item, False
     new_id = "conv_" + uuid.uuid4().hex[:16]
-    item = {"messages": [], "updated_at": time.time()}
+    item = {"messages": [], "updated_at": time.time(), "account_id": account_id}
     _conversations[new_id] = item
     return new_id, item, bool(cid)
 
@@ -269,7 +291,10 @@ def _tool_schemas(role: str | None = None) -> list:
             continue
         action = WRITE_KIND_ACTIONS.get(kind)
         if action and _allowed(role, action):
-            write_schemas.append(item)
+            from server.auth.permissions import WRITE_KIND_EXTRA_ACTIONS
+
+            if all(_allowed(role, extra) for extra in WRITE_KIND_EXTRA_ACTIONS.get(kind, ())):
+                write_schemas.append(item)
     propose_change = {
         "type": "function",
         "function": {
@@ -647,10 +672,13 @@ async def chat_conversation(request: Request, conversation_id: str) -> JSONRespo
     if not _allowed(_role_of(ctx), "chat.use"):
         return _forbid("chat.use")
     _prune()
+    role = _role_of(ctx)
     item = _conversations.get(conversation_id)
     if item is not None:
-        return JSONResponse({"conversation_id": conversation_id, "messages": item["messages"]})
-    role = _role_of(ctx)
+        owner_ok = _is_platform_admin(role) or item.get("account_id") == ctx.get("account_id")
+        if owner_ok:
+            return JSONResponse({"conversation_id": conversation_id, "messages": item["messages"]})
+        return JSONResponse({"error": "conversation_not_found"}, status_code=404)
     persisted = chat_logs.conversation_messages(
         _admin_db(),
         conversation_id,
@@ -707,7 +735,8 @@ async def chat(request: Request):
     if len(message) > 4000:
         return JSONResponse({"error": "message_too_long"}, status_code=422)
 
-    cid, conversation, fresh = _conversation((body or {}).get("conversation_id"), ctx.get("account_id"))
+    owner_id = None if _is_platform_admin(role) else ctx.get("account_id")
+    cid, conversation, fresh = _conversation((body or {}).get("conversation_id"), owner_id)
     if cid in _inflight:
         return JSONResponse({"error": "conversation_busy"}, status_code=409)
     _inflight.add(cid)
@@ -797,8 +826,8 @@ def _selftest() -> int:
             + ["propose_change"]
         ),
     )
-    check("读工具四十五个", len(chat_tools.DECLARATIONS) == 45)
-    check("写操作六十七个", len(chat_write.WRITE_KINDS) == 67)
+    check("读工具无重名", len(chat_tools.DECLARATIONS) > 0 and len({d["name"] for d in chat_tools.DECLARATIONS}) == len(chat_tools.DECLARATIONS))
+    check("写操作无重名", len(chat_write.WRITE_KINDS) > 0 and len(chat_write.WRITE_KINDS) == len(set(chat_write.WRITE_KINDS)))
     check("propose_change 只回规格", tool_propose_change({"kind": "endpoint", "provider_id": "deepseek"})["prefill"]["provider_id"] == "deepseek")
     check("propose_change 拒绝未知 kind", tool_propose_change({"kind": "delete"})["ok"] is False)
 

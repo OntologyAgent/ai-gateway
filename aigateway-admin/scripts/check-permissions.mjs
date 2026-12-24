@@ -750,6 +750,10 @@ try {
   assert(infoRoot.json.tools.includes("provider_model_diff"), "超管具备上游模型清单差异读工具");
   assert(["propose_key_rotate", "propose_reload", "propose_setting_upsert"].every((name) => infoRoot.json.tools.includes(name)), "超管具备 M12.12-A 新增写表单");
   const m12bForms = ["propose_account_create", "propose_account_disable", "propose_account_enable", "propose_account_role", "propose_account_invite", "propose_account_reset_password", "propose_backup"];
+  const opsReadTools = ["list_provider_balances", "list_tracking_sources", "list_tracking_runs", "list_alerts", "list_quotas", "list_model_groups"];
+  const opsWriteForms = ["propose_tracking_run", "propose_key_set_expiry", "propose_alert_channel_upsert", "propose_alert_rule_upsert", "propose_alert_silence_add", "propose_alert_silence_end", "propose_alert_event_ack", "propose_alert_evaluate", "propose_subscription_lifecycle_run", "propose_cost_allocation_run", "propose_model_sync"];
+  assert(opsReadTools.every((name) => infoRoot.json.tools.includes(name)), "超管具备 M12.11 / M12.12 新增只读工具");
+  assert(opsWriteForms.every((name) => infoRoot.json.tools.includes(name)), "超管具备 M12.12 业务补充写表单");
   assert(m12bForms.every((name) => infoRoot.json.tools.includes(name)), "超管具备 M12.12-B 账号与备份写表单");
   assert(["propose_dictionary_upsert", "propose_dictionary_disable"].every((name) => infoRoot.json.tools.includes(name)), "超管具备 M1.4 归属字典写表单");
   assert(infoRoot.json.tools.includes("list_prices") && infoRoot.json.tools.includes("propose_price_publish"), "超管具备 M5.4 价格表读写工具");
@@ -782,6 +786,9 @@ try {
   assert(!opsTools.includes("list_auth_events") && !opsTools.includes("list_accounts") && !opsTools.includes("list_permission_matrix"), "运维看不到完整账号审计与账号工具");
   assert(opsTools.includes("propose_provider_upsert") && opsTools.includes("propose_endpoint_upsert") && opsTools.includes("propose_change"), "运维有配置类写表单");
   assert(opsTools.includes("propose_reload") && opsTools.includes("propose_setting_upsert"), "运维有重载与统计时区写表单");
+  assert(opsReadTools.every((name) => opsTools.includes(name)), "运维具备 M12.11 / M12.12 新增只读工具");
+  assert(["propose_tracking_run", "propose_alert_channel_upsert", "propose_alert_rule_upsert", "propose_alert_silence_add", "propose_alert_silence_end", "propose_alert_event_ack", "propose_alert_evaluate", "propose_model_sync"].every((name) => opsTools.includes(name)), "运维具备跟踪运行 / 告警 / 模型同步写表单");
+  assert(["propose_key_set_expiry", "propose_subscription_lifecycle_run", "propose_cost_allocation_run"].every((name) => !opsTools.includes(name)), "运维无密钥到期 / 订阅生命周期 / 成本分摊写表单");
   assert(!opsTools.includes("propose_key_create") && !opsTools.includes("propose_key_rotate") && !opsTools.includes("propose_org_upsert") && !opsTools.includes("propose_key_revoke"), "运维无密钥/组织写表单");
   assert(m12bForms.every((name) => !opsTools.includes(name)), "运维无账号与备份写表单");
   const infoCost = await cost.req("GET", "/api/chat/info");
@@ -797,6 +804,9 @@ try {
   assert(costTools.includes("list_provider_fees") && costTools.includes("propose_provider_fee_publish"), "成本管理员具备平台费读写工具");
   assert(costTools.includes("list_credit_packs") && costTools.includes("propose_credit_pack_publish"), "成本管理员具备积分包读写工具");
   assert(costTools.includes("list_billing_plans") && costTools.includes("propose_billing_plan_publish"), "成本管理员具备订阅套餐读写工具");
+  assert(opsReadTools.every((name) => costTools.includes(name)), "成本管理员具备 M12.11 / M12.12 新增只读工具");
+  assert(["propose_alert_channel_upsert", "propose_alert_rule_upsert", "propose_alert_silence_add", "propose_alert_silence_end", "propose_alert_event_ack", "propose_alert_evaluate", "propose_cost_allocation_run"].every((name) => costTools.includes(name)), "成本管理员具备告警 / 成本分摊写表单");
+  assert(["propose_tracking_run", "propose_key_set_expiry", "propose_model_sync", "propose_subscription_lifecycle_run"].every((name) => !costTools.includes(name)), "成本管理员无跟踪运行 / 密钥到期 / 模型同步 / 生命周期写表单");
   assert(["list_subscription_templates", "list_subscriptions", "list_subscription_costs"].every((name) => costTools.includes(name)), "成本管理员具备订阅模板 / 订阅 / 成本分摊读工具");
   assert(["propose_subscription_create", "propose_subscription_cost_record"].every((name) => costTools.includes(name)), "成本管理员具备订阅与账单写表单");
   assert(!costTools.includes("propose_subscription_binding_upsert") && !costTools.includes("propose_subscription_binding_remove"), "成本管理员无订阅绑定写表单");
@@ -817,6 +827,8 @@ try {
   assert(viewerTools.includes("list_provider_fees") && !viewerTools.includes("propose_provider_fee_publish"), "内部只读可读平台费但无写表单");
   assert(viewerTools.includes("list_credit_packs") && !viewerTools.includes("propose_credit_pack_publish"), "内部只读可读积分包但无写表单");
   assert(viewerTools.includes("list_billing_plans") && !viewerTools.includes("propose_billing_plan_publish"), "内部只读可读订阅套餐但无写表单");
+  assert(opsReadTools.every((name) => viewerTools.includes(name)), "内部只读可读 M12.11 / M12.12 新增只读工具");
+  assert(opsWriteForms.every((name) => !viewerTools.includes(name)), "内部只读无 M12.12 业务补充写表单");
   assert(["list_subscription_templates", "list_subscriptions", "list_subscription_costs"].every((name) => viewerTools.includes(name)), "内部只读可读订阅模板 / 订阅 / 成本分摊");
   assert(["propose_subscription_create", "propose_subscription_binding_upsert", "propose_subscription_binding_remove", "propose_subscription_cost_record"].every((name) => !viewerTools.includes(name)), "内部只读无订阅与成本分摊写表单");
   assert(viewerTools.includes("list_change_proposals") && !viewerTools.includes("propose_tracking_proposal_ignore") && !viewerTools.includes("propose_tracking_proposal_reject"), "内部只读可读跟踪提案但无忽略/驳回表单");
@@ -848,7 +860,7 @@ try {
   const secondRec = await createAccount(admin, "perm-second", "internal", "platform_admin");
   await activate(secondRec.token, P_SECOND);
   r = await admin.req("POST", "/api/auth/accounts/" + secondRec.account.id + "/role", { role: "internal_readonly" });
-  assert(r.status === 200 && r.json.before === "platform_admin" && r.json.account.role === "internal_readonly" && r.json.revoked_sessions === 0, "有多个平台超管时可降级其中一个");
+  assert(r.status === 200 && r.json.before === "platform_admin" && r.json.account.role === "internal_readonly" && r.json.revoked_sessions >= 1, "有多个平台超管时可降级其中一个并撤销其会话");
   r = await admin.req("POST", "/api/auth/accounts/" + rootRec.id + "/role", { role: "ops" });
   assert(r.status === 409 && r.json.error === "last_platform_admin", "降级一个后仍保护最后平台超管");
 

@@ -35,6 +35,7 @@ ONBOARDING_TABLES = (
     "admin_onboarding_jobs",
     "admin_account_identities",
     "admin_sso_transactions",
+    "admin_sso_email_requests",
 )
 
 OLD_INVITATIONS_SQL = """
@@ -147,10 +148,10 @@ class OnboardingTestCase(unittest.TestCase):
 
 class SchemaV11Tests(OnboardingTestCase):
     def test_fresh_admin_db_is_v11_with_onboarding_tables(self):
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 15)
         conn = self.raw_conn()
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 15)
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             for table in ONBOARDING_TABLES:
                 self.assertIn(table, tables)
@@ -204,7 +205,7 @@ class SchemaV11Tests(OnboardingTestCase):
 
         conn = self.raw_conn()
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 15)
             rows = {
                 row["id"]: dict(row)
                 for row in conn.execute("SELECT * FROM admin_invitations ORDER BY id").fetchall()
@@ -257,7 +258,7 @@ class SchemaV11Tests(OnboardingTestCase):
         AuthStore(self.db_path).initialize()
         conn = self.raw_conn()
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 15)
             row = conn.execute("SELECT target_type, updated_at FROM admin_invitations WHERE id='inv-v9'").fetchone()
             self.assertEqual(row["target_type"], "account")
             self.assertEqual(row["updated_at"], "2026-01-01T00:00:00Z")
@@ -297,7 +298,7 @@ class SchemaV11Tests(OnboardingTestCase):
     def test_future_schema_version_still_rejected(self):
         conn = sqlite3.connect(self.db_path)
         try:
-            conn.execute("PRAGMA user_version=14")
+            conn.execute("PRAGMA user_version=16")
             conn.commit()
         finally:
             conn.close()
@@ -669,10 +670,14 @@ class MailDeliveryStoreTests(OnboardingTestCase):
         self.assertEqual(ctx.exception.code, "invalid_error_code")
 
         self.clock.advance(5)
+        # 模拟已重试到上限的记录（attempts=5），手动重试必须清零才能再获得完整重试次数
+        with self.store._tx() as conn:
+            conn.execute("UPDATE admin_mail_deliveries SET attempts=5 WHERE id=?", (failed_delivery["id"],))
         self.assertTrue(self.store.requeue_failed_mail_delivery(failed_delivery["id"]))
         requeued = self.store.get_mail_delivery(failed_delivery["id"])
         self.assertEqual(requeued["status"], "pending")
         self.assertIsNone(requeued["last_error"])
+        self.assertEqual(requeued["attempts"], 0)
         self.assertEqual(requeued["next_attempt_at"], self.clock.now())
         self.assertFalse(self.store.requeue_failed_mail_delivery(failed_delivery["id"]))
 

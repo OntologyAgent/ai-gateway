@@ -53,6 +53,10 @@ export type QuotaPolicyRow = {
   used_percent: number | null;
   remaining?: { requests: number | null; tokens: number | null; spent_micros: number | null };
   over_by?: { requests: number; tokens: number; spent_micros: number };
+  /** 按当前周期已用速率估算的预计耗尽时间（ISO UTC）；无上限 / 零用量 / 不会耗尽时为 null。 */
+  expected_exhaust_at?: string | null;
+  /** 触发预计耗尽的主要维度：requests / tokens / spent_micros；无估算时为 null。 */
+  expected_exhaust_dimension?: string | null;
 };
 export type QuotasPayload = { sampled_at: string; policies: QuotaPolicyRow[]; note?: string };
 export type RoutingPayload = {
@@ -209,6 +213,8 @@ export const RULE_KIND_LABEL: Record<string, string> = {
   upstream_failure: "上游故障",
   credential_expiry: "凭证到期",
   security: "安全通知",
+  onboarding_failure: "入驻任务失败",
+  tracking_failure: "上游跟踪失败",
 };
 export const CHANNEL_KIND_LABEL: Record<string, string> = {
   webhook: "Webhook",

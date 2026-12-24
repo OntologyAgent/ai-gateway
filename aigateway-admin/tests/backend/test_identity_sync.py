@@ -355,9 +355,12 @@ class IdentitySyncRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["status"], "invited")
         conn.close()
 
-        accepted = await self.client.post(
-            "/api/auth/invite/accept", json={"token": token, "password": "ExtStrongPass1!"}
-        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main.app), base_url="http://test"
+        ) as invitee:
+            accepted = await invitee.post(
+                "/api/auth/invite/accept", json={"token": token, "password": "ExtStrongPass1!"}
+            )
         self.assertEqual(accepted.status_code, 200, accepted.text)
         conn = sqlite3.connect(self.keys)
         self.assertEqual(

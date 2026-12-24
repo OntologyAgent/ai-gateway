@@ -56,6 +56,7 @@ const groups: { label: string; items: NavItem[] }[] = [
     label: "运行",
     items: [
       { to: "/", label: "概览", icon: LayoutDashboard, state: "done", action: "system.read" },
+      { to: "/catalog", label: "模型目录", icon: BookOpen, state: "done", action: "catalog.read" },
       { to: "/providers", label: "接入方", icon: Cloud, state: "done", action: "config.read" },
       { to: "/upstreams", label: "模型与路由", icon: Server, state: "done", action: "config.read" },
       { to: "/governance", label: "配额与模型", icon: Gauge, state: "done", action: "config.read" },
@@ -183,9 +184,11 @@ export function AppSidebar({ account }: { account: Account | null }) {
 
       <SidebarFooter className="border-t border-border p-2">
         <GatewayStatusPanel account={account} />
-        <div className="hidden items-center justify-center group-data-[collapsible=icon]:flex">
-          <GatewayStatusDot />
-        </div>
+        {can("system.read") ? (
+          <div className="hidden items-center justify-center group-data-[collapsible=icon]:flex">
+            <GatewayStatusDot />
+          </div>
+        ) : null}
       </SidebarFooter>
       <SidebarRail />
     </Sidebar>

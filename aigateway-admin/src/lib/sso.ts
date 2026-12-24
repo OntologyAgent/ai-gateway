@@ -110,11 +110,19 @@ const LOGIN_ERROR_TEXT: Record<string, string> = {
   sso_login_denied: "当前账号不满足登录条件，请联系管理员邀请或配置域名白名单。",
   sso_account_disabled: "账号已停用，请联系管理员。",
   sso_account_exists_bind_required: "该邮箱已有本地账号，请先用密码登录后绑定此登录方式。",
+  sso_account_link_conflict: "该账号已绑定其他同提供商身份，无法自动合并，请联系管理员处理。",
+  sso_email_ticket_invalid: "邮箱验证请求无效，请重新发起单点登录。",
+  sso_email_ticket_expired: "邮箱验证请求已过期，请重新发起单点登录。",
+  sso_email_ticket_used: "邮箱验证请求已使用，请重新发起单点登录。",
+  sso_email_invalid: "邮箱验证链接无效，请重新发送验证邮件。",
+  sso_email_expired: "邮箱验证链接已过期，请重新发送验证邮件。",
+  sso_email_used: "邮箱验证链接已使用，请重新发起单点登录。",
+  sso_email_delivery_unavailable: "验证邮件暂时无法发送，请稍后重试或联系管理员。",
+  sso_unavailable: "SSO 登录暂时不可用，请稍后再试。",
   sso_bind_session_mismatch: "当前登录会话与绑定请求不一致，请重新登录后再绑定。",
   sso_provider_error: "身份提供商校验失败，请重新发起登录。",
   sso_provider_unavailable: "身份提供商暂时不可用，请稍后再试。",
   sso_public_url_missing: "管理面公开访问地址未配置，请联系管理员。",
-  sso_unavailable: "SSO 登录暂时不可用，请稍后再试。",
 };
 
 /** 登录/回调失败文案；未知错误码不直接回显，统一给安全兜底。 */
@@ -213,6 +221,34 @@ export function consumeSsoCallbackNotice(
   return { message: null, tone: null, cleanSearch };
 }
 
+export type SsoEmailInfo = {
+  valid: boolean;
+  provider?: string;
+  expires_at?: number;
+  site_name?: string;
+  reason?: string;
+};
+
+export type SsoEmailStartResult = {
+  ok: true;
+  message: string;
+};
+
+/** 解析补录请求状态：只保留白名单字段，不把 subject/ticket/token 等带回页面状态。 */
+export function parseSsoEmailInfo(raw: unknown): SsoEmailInfo {
+  const data = raw && typeof raw === "object" && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {};
+  const valid = data.valid === true;
+  return {
+    valid,
+    provider: valid ? textOrNull(data.provider) ?? undefined : undefined,
+    expires_at: valid && typeof data.expires_at === "number" ? data.expires_at : undefined,
+    site_name: valid ? textOrNull(data.site_name) ?? undefined : undefined,
+    reason: valid ? undefined : textOrNull(data.reason) ?? undefined,
+  };
+}
+
 // ── API 客户端 ───────────────────────────────────────────────────
 
 export class SsoApiError extends Error {
@@ -300,4 +336,30 @@ export async function unbindAccountSsoIdentity(accountId: string, providerId: st
     `/api/auth/accounts/${encodeURIComponent(accountId)}/identities/${encodeURIComponent(providerId)}`,
     { method: "DELETE" },
   );
+}
+
+export async function getSsoEmailInfo(): Promise<SsoEmailInfo> {
+  return parseSsoEmailInfo(
+    await request<Record<string, unknown>>("/api/auth/sso/email/info", {
+      method: "POST",
+      body: "{}",
+    }),
+  );
+}
+
+export async function startSsoEmailVerification(email: string): Promise<SsoEmailStartResult> {
+  const data = await request<Record<string, unknown>>("/api/auth/sso/email/start", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
+  const message = textOrNull(data.message) ?? "如果该邮箱可用于登录，验证邮件已发送，请查收。";
+  return { ok: true, message };
+}
+
+export async function verifySsoEmail(token: string): Promise<{ ok: true; path?: string }> {
+  const data = await request<Record<string, unknown>>("/api/auth/sso/email/verify", {
+    method: "POST",
+    body: JSON.stringify({ token }),
+  });
+  return { ok: true, path: textOrNull(data.path) ?? undefined };
 }

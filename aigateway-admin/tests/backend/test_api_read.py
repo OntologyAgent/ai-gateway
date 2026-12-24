@@ -209,8 +209,8 @@ class ReadRoutesTestBase(unittest.IsolatedAsyncioTestCase):
             self.forward_calls.append((method, path))
             return JSONResponse({"ok": True, "path": path, "method": method})
         self.reloads = []
-        async def fake_record_reload(ip, outcome, change_id):
-            self.reloads.append((ip, outcome, change_id))
+        async def fake_record_reload(ip, outcome, change_id, actor="admin"):
+            self.reloads.append((ip, outcome, change_id, actor))
         self.patches = [
             mock.patch.object(main, "ADMIN_DB", str(self.admin)),
             mock.patch.object(main, "REGISTRY_DB", str(self.registry)),
@@ -687,6 +687,7 @@ class SystemAndInventoryRoutesTests(ReadRoutesTestBase):
         reloaded = await self.client.post("/api/gateway/reload")
         self.assertEqual(reloaded.status_code, 200, reloaded.text)
         self.assertTrue(self.reloads)
+        self.assertEqual(self.reloads[-1][3], self.ctx["account_id"])
 
         with mock.patch.object(main, "GATEWAY_ADMIN_TOKEN", ""):
             no_token = await self.client.post("/api/provider-models", json={"preset_id": "deepseek"})
@@ -786,3 +787,39 @@ class SystemAndInventoryRoutesTests(ReadRoutesTestBase):
             self.assertEqual(no_token.status_code, 200, no_token.text)
             self.assertIsNone(no_token.json()["route"])
             self.assertEqual(no_token.json()["route_error"], "admin_token_not_configured")
+
+    async def test_playground_models_respects_publish_and_org_visibility(self):
+        conn = sqlite3.connect(self.registry)
+        conn.executescript(
+            """
+            CREATE TABLE model_groups (
+                id TEXT PRIMARY KEY, display_name TEXT, description TEXT, published INTEGER,
+                default_context_window INTEGER, default_max_output_tokens INTEGER,
+                sort_strategy TEXT, sort_order INTEGER
+            );
+            CREATE TABLE model_group_visibility (model_group_id TEXT, org_id TEXT);
+            INSERT INTO model_groups VALUES ('deepseek-v4','DeepSeek V4','',0,64000,8192,'priority',1);
+            """
+        )
+        conn.commit(); conn.close()
+        self.ctx["account_id"] = "sub-a"
+        with mock.patch.object(main, "_role_of", return_value="org_admin"):
+            unpublished = await self.client.get("/api/playground/models")
+            self.assertEqual(unpublished.status_code, 200, unpublished.text)
+            self.assertEqual(unpublished.json()["models"], [])
+
+            conn = sqlite3.connect(self.registry)
+            conn.execute("UPDATE model_groups SET published=1 WHERE id='deepseek-v4'")
+            conn.execute("INSERT INTO model_group_visibility VALUES ('deepseek-v4','org-b')")
+            conn.commit(); conn.close()
+            other_org = await self.client.get("/api/playground/models")
+            self.assertEqual(other_org.status_code, 200, other_org.text)
+            self.assertEqual(other_org.json()["models"], [])
+
+            conn = sqlite3.connect(self.registry)
+            conn.execute("DELETE FROM model_group_visibility")
+            conn.execute("INSERT INTO model_group_visibility VALUES ('deepseek-v4','org-a')")
+            conn.commit(); conn.close()
+            own_org = await self.client.get("/api/playground/models")
+            self.assertEqual(own_org.status_code, 200, own_org.text)
+            self.assertEqual([m["model_name"] for m in own_org.json()["models"]], ["deepseek-v4"])

@@ -44,8 +44,8 @@ aigateway-admin/
 │   ├── dev-api.sh       管理面前台启动（npm run api 走的就是它），口令只从环境变量读
 │   ├── test-backend.sh  后端 unittest（tests/backend，不依赖常驻服务）
 │   ├── coverage-backend.sh 后端 unittest + 行覆盖率门（COVERAGE_MIN 可调）
-│   ├── run-checks.sh    逐支跑回归并汇总（46 支，含 check-sso / check-ui / check-unsaved-close / check-provider-balance；其中 check-ui / check-unsaved-close 需 5177 前端开发服务）；测试账号由 login-helper.mjs 自动初始化
-│   ├── check-onboarding.mjs 账号入驻自包含回归：临时 uvicorn / Vite 预览 / 本机 SMTP / 临时数据库，不依赖常驻服务与外网
+│   ├── run-checks.sh    逐支跑回归并汇总（47 支，含 check-sso / check-sso-email / check-ui / check-unsaved-close / check-provider-balance；其中 check-ui / check-unsaved-close 需 5177 前端开发服务）；测试账号由 login-helper.mjs 自动初始化
+│   ├── check-onboarding.mjs / check-sso-email.mjs 账号入驻与 SSO 邮箱补录自包含回归：临时 uvicorn / Vite 预览 / 本机 SMTP 或假 OIDC / 临时数据库，不依赖常驻服务与外网
 │   ├── check-*.mjs      回归脚本（Playwright）
 │   └── seed-*.py、probe-upstream.py、m051-seed.py   造数与本机假上游
 ├── ../.githooks/        提交钩子：pre-commit（过程文件/密钥扫描、rustfmt、oxlint）、
@@ -282,7 +282,8 @@ V1.6 交付：
 
 - **SSO 适配框架**：统一提供商注册表与适配器协议，内置钉钉（`dingtalk`）、飞书（`feishu`）、Microsoft Entra（`entra`），并支持通过 `SSO_OIDC_PROVIDERS` 配置通用 OIDC 提供商；SAML 保留扩展接口，本期不内置 SAML 提供商。
 - **一次性登录事务**：`state` / `nonce` / PKCE verifier 短期保存（默认 300 秒），数据库只存 `state` 的 SHA-256 哈希，不存明文 state；回调原子消费，重放、过期、错配全部失败关闭并写审计。
-- **首次登录准入**：按顺序判定「已绑定外部身份 → 有效未消费邀请 → 域名白名单默认开通 → 拒绝」。已有本地账号邮箱不会被自动合并，必须先用本地方式登录后在「安全设置」绑定；邀请与默认开通复用 V1.5 状态机、默认策略与 `admin: apply` 幂等任务。
+- **首次登录准入**：按顺序判定「已绑定外部身份 → 有效未消费邀请 → 已有本地账号按已验证邮箱合并（`path=merge`）→ 域名白名单默认开通 → 拒绝」。提供商返回已验证邮箱且命中已有本地账号时自动合并（`merge_method=email`、`email_source=provider`，保留本地密码与成员关系）；已有账号停用返回 403 `sso_account_disabled`，同提供商已绑定或并发冲突返回 409 `sso_account_link_conflict`，均失败关闭。邀请与默认开通复用 V1.5 状态机、默认策略与 `admin: apply` 幂等任务。
+- **未验证邮箱补录（M17.22）**：未绑定身份且提供商未返回已验证邮箱时不拒绝也不开户，返回 `path=email_verify` 并在 HttpOnly、SameSite=Lax、`Path=/api/auth/sso/email` 的 `agw_sso_email` Cookie 写入不透明 ticket，回调重定向到 `/sso/email`；用户在页面提交邮箱后发送一次性验证邮件（内置 `registration_verify` 模板、`purpose=sso_email_verify`，链接 `/sso/email#token=`），验证成功后以 `email_source=user_verified` 继续邀请 / 合并 / 域名白名单开通。ticket 与 token 只存哈希（schema v15 表 `admin_sso_email_requests`），各 600 秒有效、单次消费，每请求最多 5 次发送（重发使旧链接失效），邮箱维度 10 次 / 600 秒限流；发信失败返回 503 `sso_email_delivery_unavailable` 且不返回链接或令牌。已绑定身份即使提供商未返回邮箱仍直接登录。
 - **绑定与防锁死**：登录后在 `/security` 查看、绑定、解绑自己的外部身份；管理员在账号详情查看绑定（`account.read`）并按 `sso.write` 解绑。账号必须保留至少一种登录方式，解绑最后一个外部身份或唯一登录方式返回 409 `last_login_method`。
 - **本地密码兼容**：本地密码登录、忘记密码、邀请与注册流程保持可用；通过邀请或白名单开通的无本地密码 SSO 账号也能建立会话，但管理员重置密码前只能通过已绑定外部身份登录。
 - **零泄露**：提供商凭据只从环境变量读取；access token、refresh token、授权码、client secret、PKCE verifier 与原始响应不写入数据库、日志、审计、接口响应或前端存储。
@@ -298,7 +299,7 @@ V1.6 交付：
 | `SSO_DINGTALK_CLIENT_ID` / `SSO_DINGTALK_CLIENT_SECRET` | 钉钉应用凭据；可选覆盖 `SSO_DINGTALK_AUTHORIZE_URL`、`SSO_DINGTALK_TOKEN_URL`、`SSO_DINGTALK_USERINFO_URL` |
 | `SSO_FEISHU_APP_ID` / `SSO_FEISHU_APP_SECRET` | 飞书应用凭据；可选覆盖 `SSO_FEISHU_AUTHORIZE_URL`、`SSO_FEISHU_TOKEN_URL`、`SSO_FEISHU_USERINFO_URL` |
 | `SSO_ENTRA_TENANT_ID` / `SSO_ENTRA_CLIENT_ID` / `SSO_ENTRA_CLIENT_SECRET` | Microsoft Entra 租户与应用凭据；可选覆盖 `SSO_ENTRA_AUTHORIZE_URL`、`SSO_ENTRA_TOKEN_URL`、`SSO_ENTRA_JWKS_URI` |
-| `SSO_OIDC_PROVIDERS` | JSON 数组；每项含 `provider_id`、`display_name`、`issuer`、`authorization_endpoint`、`token_endpoint`、`jwks_uri`、`client_id`、`client_secret`，可选 `scopes`、`email_claim`、`email_verified_claim`、`userinfo_endpoint`、`icon` |
+| `SSO_OIDC_PROVIDERS` | JSON 数组；每项含 `provider_id`、`display_name`、`issuer`、`authorization_endpoint`、`token_endpoint`、`jwks_uri`、`client_id`、`client_secret`，可选 `scopes`、`email_claim`、`email_verified_claim`、`icon`（仅从 ID Token 读取邮箱，不调用 userinfo 端点） |
 
 各提供商控制台登记的回调地址固定为：
 
@@ -310,16 +311,16 @@ V1.6 交付：
 
 ### 路由与页面
 
-- 公开：`GET /api/auth/sso/providers`（只返回已配置提供商的 id / 显示名 / 图标）、`GET /api/auth/sso/{provider}/start`、`GET /api/auth/sso/{provider}/callback`。
+- 公开：`GET /api/auth/sso/providers`（只返回已配置提供商的 id / 显示名 / 图标）、`GET /api/auth/sso/{provider}/start`、`GET /api/auth/sso/{provider}/callback`、`POST /api/auth/sso/email/info`、`POST /api/auth/sso/email/start`、`POST /api/auth/sso/email/verify`（均只凭 HttpOnly `agw_sso_email` Cookie 关联待验证请求）。
 - 已登录自助：`GET /api/auth/sso/identities`、`POST /api/auth/sso/bind/{provider}/start`、`DELETE /api/auth/sso/identities/{provider}`。
 - 管理员：`GET /api/auth/accounts/{account_id}/identities`（`account.read`）、`DELETE /api/auth/accounts/{account_id}/identities/{provider}`（`sso.write`）。
-- 页面：登录页在已配置提供商时显示企业单点登录按钮，并展示回调 `sso_error` 中文文案后清理查询参数；「安全设置」页显示外部身份列表、绑定 / 解绑与防锁死提示；用户详情页按 `account.read` / `sso.write` 展示或解绑指定账号的外部身份。
+- 页面：登录页在已配置提供商时显示企业单点登录按钮，并展示回调 `sso_error` 中文文案后清理查询参数；「安全设置」页显示外部身份列表、绑定 / 解绑与防锁死提示；`/sso/email` 页面处理未验证邮箱补录与一次性验证链接；用户详情页按 `account.read` / `sso.write` 展示或解绑指定账号的外部身份。
 
-### 管理库 schema v12 迁移与回滚
+### 管理库 schema v12–v15 迁移与回滚
 
-- `AuthStore.initialize()` 在 v11 基础上自动执行 v12 迁移（单事务、幂等）：新建 `admin_sso_transactions` 及过期时间索引；不修改既有账号、邀请、策略与身份绑定表。身份库 `KEYS_DB` 结构不变。
-- 迁移前同样备份 `ADMIN_DB`；回滚代码前停服务并恢复迁移前备份。v12 不提供自动降级脚本。
-- 过期事务可由 `cleanup_expired_sso_transactions()` 清理；清理失败不影响登录，事务过期后本身即拒绝消费。
+- `AuthStore.initialize()` 在 v11 基础上自动执行 v12–v15 迁移（逐版单事务、幂等）：v12 新建 `admin_sso_transactions` 及过期时间索引；v13 新建上游余额 / 额度快照表；v14 给 `admin_sessions` 补 `via` 列、给 `admin_onboarding_jobs` 补 `retryable` 列；v15 新建 `admin_sso_email_requests`（只存 ticket / token 哈希）。当前 `SCHEMA_VERSION = 15`。身份库 `KEYS_DB` 结构不变。
+- 迁移前同样备份 `ADMIN_DB`；回滚代码前停服务并恢复迁移前备份。不提供自动降级脚本。
+- 过期 SSO 事务可由 `cleanup_expired_sso_transactions()` 清理（创建新事务前会先清理）；清理失败不影响登录，事务过期后本身即拒绝消费。过期邮箱补录请求与令牌在创建 / 发信前清理。
 
 ### 故障处理与错误码
 
@@ -330,14 +331,19 @@ V1.6 交付：
 | `sso_transaction_invalid` / `sso_transaction_expired` | state 已被消费、无效或超过 300 秒；重新发起登录即可，禁止复用旧回调链接 |
 | `sso_state_mismatch` / `sso_nonce_invalid` | 回调与发起事务不匹配或 ID Token nonce 不符；检查是否跨环境混用回调地址，重新发起登录 |
 | `sso_provider_error` / `sso_provider_unavailable` | 提供商返回校验失败、签名 / issuer / audience 不符或暂时不可达；查看 `sso_provider_error` 审计中的稳定码与 retryable，检查时钟、JWKS 与网络，不打印 token 或原始响应 |
-| `sso_login_denied` | 邮箱未验证、无有效邀请、域名不在白名单或策略未开启；请管理员发出邀请或调整 V1.5 入驻策略 |
-| `sso_account_exists_bind_required` | 该邮箱已有本地账号；先用本地密码登录后在「安全设置」绑定外部身份，不会自动合并 |
+| `sso_login_denied` | 无有效邀请、域名不在白名单或策略未开启；请管理员发出邀请或调整 V1.5 入驻策略 |
 | `sso_account_disabled` | 账号已停用；由平台超管启用后重试 |
+| `sso_account_link_conflict` | 已有本地账号已绑定同提供商，或按邮箱合并时并发绑定冲突；先核对并解绑冲突身份，不会覆盖现有绑定 |
+| `sso_email_ticket_invalid` / `sso_email_ticket_expired` / `sso_email_ticket_used` | 补邮箱 ticket 无效、超过 600 秒或已使用；回到登录页重新发起 SSO |
+| `invalid_email` | 补录邮箱格式无效；填写合法邮箱（仍受域名白名单约束） |
+| `sso_email_invalid` / `sso_email_token_expired` / `sso_email_token_used` | 邮箱验证链接无效、过期（600 秒）或已消费；在补邮箱页面重新发送 |
+| `sso_email_delivery_unavailable` | 验证邮件暂时无法发送（发信失败或模板无效）；稍后重试或联系管理员，接口不返回验证链接 |
+| `too_many_attempts` | 邮箱补录发送或 SSO 发起过于频繁（429，附 `Retry-After`）；等待后重试 |
 | `sso_bind_session_mismatch` | 绑定回调的当前登录账号与发起绑定的账号不一致；重新登录后重新发起绑定 |
 | `identity_already_bound` / `identity_account_conflict` / `identity_not_found` | 外部身份已绑定其他账号 / 当前账号已绑定该提供商 / 绑定不存在；按提示先解绑或改用对应账号 |
 | `last_login_method` | 解绑将导致账号没有任何可用登录方式；先设置本地密码或绑定其他外部身份 |
 
-本地检查脚本 `node scripts/check-sso.mjs` 在本地进程内使用假提供商与临时数据库，验证事务、签名校验、首次登录决策、路由、权限与前端纯函数；它不访问真实钉钉 / 飞书 / Entra / OIDC，也不宣称真实第三方登录已通过。
+本地检查脚本 `node scripts/check-sso.mjs` 在本地进程内使用假提供商与临时数据库，验证事务、签名校验、首次登录决策、路由、权限与前端纯函数；`node scripts/check-sso-email.mjs` 自起临时 uvicorn / Vite 预览 / 假 SMTP / 假 OIDC，用真实浏览器验证未验证邮箱补录、一次性邮件验证、邮箱合并与审计零明文；两者都不访问真实钉钉 / 飞书 / Entra / OIDC，也不宣称真实第三方登录已通过。
 
 ## 上游余额与额度查询（V1.6.2 / V1.6.3 / M2.6）
 
@@ -444,10 +450,10 @@ V1.6 交付：
   `aigw.chat`（`Column` / `Text` / `Table` / `BarChart` / `Form` / `TextField` / `Button`）；属性逐项白名单，
   越界组件整条丢弃并记诊断。双向函数调用与组件目录协商**没做**。
 - **工具清单由一份声明生成**（`server/chat_tools.py` 的 `DECLARATIONS`、`server/chat_write.py` 的 `WRITE_KINDS`）：
-  读工具四十一个——`usage_health`（用量通道健康与容量：队列 / 丢弃 / 缺失 / 归属丢弃计数、写库耗时与失败、用量库大小与最近重建）、`usage_unpriced`（未计价跟踪：缺价格 / 缺令牌数 / 无接入点调用与占比）、`list_users`（内部用户：登录名 / 展示名 / 状态 / 组织与团队 / 密钥数）、`list_teams`（团队：所属组织 / 成员 / 项目 / 密钥 / 模型名单）、`list_projects`（项目：所属团队与组织 / 密钥 / 模型名单）、`list_agents`（Agent：启停 / 隔离 / 密钥数）、`gateway_status`（版本、提交号、运行时长、快照是否要重载）、`runtime_config`（只报已配置/未配置）、
-  `schema_status`、`list_organizations`（带成本中心）、`list_users`、`list_teams`、`list_projects`、`list_agents`、`list_dictionary`（M1.4 归属字典条目）、`list_prices`（M5.4 价格表版本与原币单价）、`list_model_aliases`（模型别名：别名 → 实际模型 → 计价模型、启停状态与备注）、`list_endpoint_price_bindings`（接入点绑价：接入点编号 / 价格条目 / 备注，补全接入点与价格摘要及登记库可用性）、`list_price_rules`（V1.2 WP1 计价规则集版本、定价模型类型、基础价与规则 JSON）、`list_official_price_drafts`（V1.2 WP5E-1 官方计价草案摘要：建议新建/新版本目标、费率与规则摘要、来源、待核对项与未建模条款，不回传整页原文）、`list_provider_fees`（V1.2 WP2 平台费与 BYOK 费条目：费用类型、基数、条件与效果 JSON、收费去向、周期、生效期与状态）、`list_credit_packs`（V1.2 WP3 积分包 / 充值余额 / 额外用量条目：面额或按接口价折算、有效期、购买限制、资格、应用与退款配置、生效期与状态）、`list_billing_plans`（V1.2 WP4 订阅套餐条目：产品线、档位、价格与周期 / 期限价 / 买赠、额度池与模型分组、抵扣规则、限速与席位、超限路径、密钥隔离、生效期与状态；`holdings: true` 时同返套餐持有实例）、`list_change_proposals`（V1.2 WP5B 上游跟踪提案摘要：状态、变化类型、接入方、摘要、生效期、合并次数、证据链接与决定理由；不返回整页原文）、`list_providers`、`list_endpoints`、`routes_for_model`、`provider_model_diff`（已有接入方的上游模型清单差异：已登记 / 可新增 / 仅本地，只读，应用走既有变更预览）、
+  读工具四十五个——`usage_health`（用量通道健康与容量：队列 / 丢弃 / 缺失 / 归属丢弃计数、写库耗时与失败、用量库大小与最近重建）、`usage_unpriced`（未计价跟踪：缺价格 / 缺令牌数 / 无接入点调用与占比）、`list_users`（内部用户：登录名 / 展示名 / 状态 / 组织与团队 / 密钥数）、`list_teams`（团队：所属组织 / 成员 / 项目 / 密钥 / 模型名单）、`list_projects`（项目：所属团队与组织 / 密钥 / 模型名单）、`list_agents`（Agent：启停 / 隔离 / 密钥数）、`gateway_status`（版本、提交号、运行时长、快照是否要重载）、`runtime_config`（只报已配置/未配置）、
+  `schema_status`、`list_organizations`（带成本中心）、`list_users`、`list_teams`、`list_projects`、`list_agents`、`list_dictionary`（M1.4 归属字典条目）、`list_prices`（M5.4 价格表版本与原币单价）、`list_model_aliases`（模型别名：别名 → 实际模型 → 计价模型、启停状态与备注）、`list_endpoint_price_bindings`（接入点绑价：接入点编号 / 价格条目 / 备注，补全接入点与价格摘要及登记库可用性）、`list_price_rules`（V1.2 WP1 计价规则集版本、定价模型类型、基础价与规则 JSON）、`list_official_price_drafts`（V1.2 WP5E-1 官方计价草案摘要：建议新建/新版本目标、费率与规则摘要、来源、待核对项与未建模条款，不回传整页原文）、`list_provider_fees`（V1.2 WP2 平台费与 BYOK 费条目：费用类型、基数、条件与效果 JSON、收费去向、周期、生效期与状态）、`list_credit_packs`（V1.2 WP3 积分包 / 充值余额 / 额外用量条目：面额或按接口价折算、有效期、购买限制、资格、应用与退款配置、生效期与状态）、`list_billing_plans`（V1.2 WP4 订阅套餐条目：产品线、档位、价格与周期 / 期限价 / 买赠、额度池与模型分组、抵扣规则、限速与席位、超限路径、密钥隔离、生效期与状态；`holdings: true` 时同返套餐持有实例）、`list_change_proposals`（V1.2 WP5B 上游跟踪提案摘要：状态、变化类型、接入方、摘要、生效期、合并次数、证据链接与决定理由；不返回整页原文）、`tracking_status`（上游跟踪只读摘要：待处理统计、最新提案含来源与官方生效期、最近运行、启用来源与失败源摘要；不返回原文快照、整页与拟改字段）、`list_tracking_sources`（上游跟踪来源清单：启停、来源、最近检查与失败摘要）、`list_tracking_runs`（最近运行记录：状态、计数、失败摘要与失败项）、`list_provider_balances`（上游余额与套餐额度最新快照，只读不刷新）、`list_providers`、`list_endpoints`、`routes_for_model`、`provider_model_diff`（已有接入方的上游模型清单差异：已登记 / 可新增 / 仅本地，只读，应用走既有变更预览）、
   `list_keys`、`usage_summary`、`usage_events`、`list_changes`（M9.10 起为登记库 + 权限审计合并读模型，支持 `category`、按角色裁剪）、`probe_endpoint`（发最小真实请求、报上游状态码，不写熔断），以及 M12.11 补齐的 `list_circuits`（熔断快照）、`list_backups`（备份目录与最近备份）、`usage_timezone_status`（统计时区与待重算）、`list_accounts`（脱敏账号清单）、`list_permission_matrix`（只读权限矩阵）、`list_auth_events`（认证与账号事件，只对完整审计角色开放）；
-  写表单六十三个——身份模型（`user_upsert` / `user_disable` / `user_enable` / `user_delete`、`org_delete`、`org_member_upsert` / `org_member_remove`、`team_upsert` / `team_disable` / `team_enable` / `team_delete`、`team_member_upsert` / `team_member_remove`、`project_upsert` / `project_disable` / `project_delete`、`agent_upsert` / `agent_disable` / `agent_enable`）与密钥生命周期（`key_set_note` / `key_set_alias` / `key_block` / `key_unblock` / `key_delete`）、配额（`quota_upsert` / `quota_remove`，`quota.write`）、模型组（`model_group_upsert`，`model_catalog.write`）、密钥可用模型（`key_set_allowed_models`，`model_catalog.write`）、组织（`org_upsert` 含成本中心、联系人与模型上限）、归属字典（`dictionary_upsert` / `dictionary_disable`）、价格表发布（`price_publish`，`price.publish`，含可选 `draft_id` 按官方计价草案预填，显式字段优先，敏感操作走二次验证）、模型别名维护（`model_alias_upsert`，`model_alias.upsert`，权限 `model_catalog.write`，敏感操作走二次验证）、接入点绑价（`endpoint_price_binding_upsert` / `endpoint_price_binding_remove`，`endpoint_price_binding.upsert` / `.remove`，权限 `price.write`，敏感操作走二次验证）、计价规则发布（`price_rule_publish`，`price_rule.publish`，含可选 `draft_id` 预填，规则 JSON 用文本域，敏感操作走二次验证）、平台费 / BYOK 费发布（`provider_fee_publish`，`provider_fee.publish`，条件与效果 JSON 用文本域，敏感操作走二次验证）、积分包发布（`credit_pack_publish`，`credit_pack.publish`，七个配置字段用 JSON 文本域，敏感操作走二次验证）、订阅套餐发布（`billing_plan_publish`，`billing_plan.publish`，六个配置字段用 JSON 文本域，敏感操作走二次验证）、订阅管理（`subscription_create` / `subscription_binding_upsert` / `subscription_binding_remove` / `subscription_cost_record`，对应订阅绑定与账单 op）、接入方、接入点的新建/修改与停用，密钥签发、吊销与轮换（`key_rotate`：`key.create` + `key.set_expiry`），更换上游密钥（`provider_set_secret`，密码框），重载网关（`reload`，表单后走独立确认框），统计时区设置（`setting_upsert`，`usage.day_offset`），账号与权限（`account_create` / `account_disable` / `account_enable` / `account_role` / `account_invite` / `account_reset_password`），立即备份（`backup`，表单后走独立确认框调 `POST /api/system/backups`）、上游跟踪提案忽略 / 驳回（`tracking_proposal_ignore` / `tracking_proposal_reject`，理由必填，按提案类型动态判权，表单后走独立确认框调跟踪接口）（`propose_<kind>`，只出表单）。
+  写表单七十四个——身份模型（`user_upsert` / `user_disable` / `user_enable` / `user_delete`、`org_delete`、`org_member_upsert` / `org_member_remove`、`team_upsert` / `team_disable` / `team_enable` / `team_delete`、`team_member_upsert` / `team_member_remove`、`project_upsert` / `project_disable` / `project_delete`、`agent_upsert` / `agent_disable` / `agent_enable`）与密钥生命周期（`key_set_note` / `key_set_alias` / `key_block` / `key_unblock` / `key_delete`）、配额（`quota_upsert` / `quota_remove`，`quota.write`）、模型组（`model_group_upsert`，`model_catalog.write`）、密钥可用模型（`key_set_allowed_models`，`key.write`）、组织（`org_upsert` 含成本中心、联系人与模型上限）、归属字典（`dictionary_upsert` / `dictionary_disable`）、价格表发布（`price_publish`，`price.publish`，含可选 `draft_id` 按官方计价草案预填，显式字段优先，敏感操作走二次验证）、模型别名维护（`model_alias_upsert`，`model_alias.upsert`，权限 `model_catalog.write`，敏感操作走二次验证）、接入点绑价（`endpoint_price_binding_upsert` / `endpoint_price_binding_remove`，`endpoint_price_binding.upsert` / `.remove`，权限 `price.write`，敏感操作走二次验证）、计价规则发布（`price_rule_publish`，`price_rule.publish`，含可选 `draft_id` 预填，规则 JSON 用文本域，敏感操作走二次验证）、平台费 / BYOK 费发布（`provider_fee_publish`，`provider_fee.publish`，条件与效果 JSON 用文本域，敏感操作走二次验证）、积分包发布（`credit_pack_publish`，`credit_pack.publish`，七个配置字段用 JSON 文本域，敏感操作走二次验证）、订阅套餐发布（`billing_plan_publish`，`billing_plan.publish`，六个配置字段用 JSON 文本域，敏感操作走二次验证）、订阅管理（`subscription_create` / `subscription_binding_upsert` / `subscription_binding_remove` / `subscription_cost_record`，对应订阅绑定与账单 op）、接入方、接入点的新建/修改与停用，密钥签发、吊销与轮换（`key_rotate`：`key.create` + `key.set_expiry`），更换上游密钥（`provider_set_secret`，密码框），重载网关（`reload`，表单后走独立确认框），统计时区设置（`setting_upsert`，`usage.day_offset`），账号与权限（`account_create` / `account_disable` / `account_enable` / `account_role` / `account_invite` / `account_reset_password`），立即备份（`backup`，表单后走独立确认框调 `POST /api/system/backups`）、上游跟踪提案忽略 / 驳回（`tracking_proposal_ignore` / `tracking_proposal_reject`，理由必填，按提案类型动态判权，表单后走独立确认框调跟踪接口）、触发上游跟踪（`tracking_run`，接入方与数据源可选：都留空跑全量，只填接入方跑该接入方，两者都填走单源重试，表单后直接调跟踪接口并提示结果）、密钥单独改到期（`key_set_expiry`，留空永不过期，走预览确认与再认证）、模型同步检测（`model_sync`，检测后打开现有模型同步对话框）、订阅生命周期检查（`subscription_lifecycle_run`，二次验证后执行）、成本分摊重算（`cost_allocation_run`，按账期重算草稿）、告警配置（`alert_channel_upsert` / `alert_rule_upsert` / `alert_silence_add` / `alert_silence_end` / `alert_event_ack` / `alert_evaluate`，表单确认后直接调告警接口）（`propose_<kind>`，只出表单）。
   工具结果由服务端整理成表格/图表，不交给模型拼 JSON；返回字段按白名单裁剪，密钥只有脱敏前缀。
 - **权限裁剪**：`/api/chat*` 先判 `chat.use`；工具清单按当前角色的动作过滤（读工具按目标动作、`propose_<kind>` 按对应写动作、`propose_change` 只在有 `config.write` 或 `key.write` 时出现），执行前再按同一份映射判一次；越权工具不出现，模型被诱导直接调用也会返回拒绝结果。
 - **写操作只到预览确认**：表单提交把字段拼成 ops（字段名与 `admin apply` 的 op 同名；内置租户参数由管理面服务端自动补上，不出现在表单、列表与对话工具里），

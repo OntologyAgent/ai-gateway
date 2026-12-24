@@ -52,31 +52,34 @@ function summarize(state: GatewayState | null, reloadError: string | null): View
 export function GatewayStatusPanel({ account }: { account?: Account | null }) {
   const { state, reloading, reloadError, reload, refresh } = useGatewayStatus();
   const can = useCan();
+  const canStatus = can("system.read");
   const canReload = can("reload.run");
   const view = summarize(state, reloadError);
   const label = reloading ? "重载中…" : view.label;
 
   return (
     <div className="group-data-[collapsible=icon]:hidden">
-      <div className="flex h-8 items-center gap-2 px-1" title={view.detail}>
-        <span className={cn("size-2 shrink-0 rounded-full", DOT[view.tone])} />
-        <b className={cn("min-w-0 truncate text-[length:var(--text-table)] leading-none", LABEL[view.tone])}>{label}</b>
-        {view.action && (view.action === "重连" || canReload) ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={reloading}
-            onClick={view.action === "重载" ? () => void reload() : () => void refresh()}
-            className={cn(
-              "ml-auto h-6 rounded-md px-1.5 text-[length:var(--text-caption)] font-medium",
-              view.tone === "bad" ? BUTTON.bad : BUTTON.warn,
-            )}
-          >
-            {view.action}
-          </Button>
-        ) : null}
-      </div>
-      <div className="flex h-7 items-center gap-1.5 border-t border-border/60 px-1">
+      {canStatus ? (
+        <div className="flex h-8 items-center gap-2 px-1" title={view.detail}>
+          <span className={cn("size-2 shrink-0 rounded-full", DOT[view.tone])} />
+          <b className={cn("min-w-0 truncate text-[length:var(--text-table)] leading-none", LABEL[view.tone])}>{label}</b>
+          {view.action && (view.action === "重连" || canReload) ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={reloading}
+              onClick={view.action === "重载" ? () => void reload() : () => void refresh()}
+              className={cn(
+                "ml-auto h-6 rounded-md px-1.5 text-[length:var(--text-caption)] font-medium",
+                view.tone === "bad" ? BUTTON.bad : BUTTON.warn,
+              )}
+            >
+              {view.action}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      <div className={cn("flex h-7 items-center gap-1.5 px-1", canStatus && "border-t border-border/60")}>
         <UserRound className="size-3 shrink-0 text-faint" />
         <span
           className="min-w-0 flex-1 truncate text-[length:var(--text-table)] text-muted-foreground"

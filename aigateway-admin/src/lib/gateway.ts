@@ -89,6 +89,8 @@ export type StoreSchema = {
   required: { name: string; columns: string[] }[];
   tables: { name: string; columns: string[] }[];
   missing: string[];
+  /** schema_migrations 里 version 最大的一行；老库或没有迁移记录时为 null。 */
+  migration_version?: number | null;
   last_migration_at: string | null;
   /** 网关启动时看到的可选列（只有密钥库那一份有）。键是列名，值是在不在。 */
   gateway_sees?: Record<string, boolean>;

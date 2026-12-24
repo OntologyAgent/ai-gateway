@@ -13,11 +13,13 @@ from unittest import mock
 import httpx
 
 import server.main as main
+from server.auth import context as auth_context
 from server.auth.store import AuthStore
 from server.chat import dsml
 from server.chat import logs as chat_logs
 from server.chat import routes as chat_routes
 from server.chat import tools as chat_tools
+from server.chat import write as chat_write
 
 TODAY = datetime.now(timezone.utc).date().isoformat()
 
@@ -68,6 +70,10 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
         self.registry = root / "reg.db"
         self.keys = root / "keys.db"
         self.usage = root / "usage.db"
+        auth_context._AUTH_STORE = None
+        auth_context._AUTH_STORE_CHECKED = False
+        auth_context._AUTH_STORE_ERROR = False
+        auth_context._PERMISSION_STORE = None
         AuthStore(self.admin).initialize()
         conn = sqlite3.connect(self.registry)
         conn.executescript(
@@ -130,6 +136,10 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
         await self.client.aclose()
         for p in reversed(self.patches):
             p.stop()
+        auth_context._AUTH_STORE = None
+        auth_context._AUTH_STORE_CHECKED = False
+        auth_context._AUTH_STORE_ERROR = False
+        auth_context._PERMISSION_STORE = None
         self.tmp.cleanup()
 
     async def test_chat_routes_info_logs_and_validation(self):
@@ -137,8 +147,29 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(info.status_code, 200, info.text)
         body = info.json()
         self.assertFalse(body["configured"])
-        self.assertIn("list_organizations", body["tools"])
-        self.assertIn("list_models", " ".join(body["tools"]) + " list_models")
+        self.assertEqual(len(body["tools"]), 120)
+        for name in (
+            "list_organizations",
+            "list_provider_balances",
+            "list_tracking_sources",
+            "list_tracking_runs",
+            "list_alerts",
+            "list_quotas",
+            "list_model_groups",
+            "propose_tracking_run",
+            "propose_key_set_expiry",
+            "propose_alert_channel_upsert",
+            "propose_alert_rule_upsert",
+            "propose_alert_silence_add",
+            "propose_alert_silence_end",
+            "propose_alert_event_ack",
+            "propose_alert_evaluate",
+            "propose_subscription_lifecycle_run",
+            "propose_cost_allocation_run",
+            "propose_model_sync",
+            "propose_change",
+        ):
+            self.assertIn(name, body["tools"])
 
         unknown = await self.client.get("/api/chat/conversation/missing")
         self.assertEqual(unknown.status_code, 404)
@@ -164,25 +195,85 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(too_long.status_code, 422)
 
         self.role = "internal_readonly"
+        readonly_info = await self.client.get("/api/chat/info")
+        self.assertEqual(readonly_info.status_code, 200, readonly_info.text)
+        readonly_tools = readonly_info.json()["tools"]
+        self.assertEqual(len(readonly_tools), 41)
+        self.assertFalse(any(name.startswith("propose_") for name in readonly_tools))
+        for name in ("list_alerts", "list_quotas", "list_provider_balances", "list_tracking_sources", "list_tracking_runs"):
+            self.assertIn(name, readonly_tools)
         forbidden_log = await self.client.get("/api/chat/logs?account_id=someone-else")
         self.assertEqual(forbidden_log.status_code, 403)
         self.role = "machine"
         forbidden_info = await self.client.get("/api/chat/info")
         self.assertEqual(forbidden_info.status_code, 403)
 
+    async def test_chat_selftests_pass(self):
+        self.assertEqual(chat_routes._selftest(), 0)
+        self.assertEqual(chat_write._selftest(), 0)
+
+    async def test_tool_usage_events_filters_status_code_and_keeps_not_captured(self):
+        conn = sqlite3.connect(self.usage)
+        try:
+            now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            conn.execute(
+                "INSERT INTO usage_events (request_id, ts, org_id, virtual_key_id, model, status_code, tokens_in, tokens_out, usage_state, latency_ms, endpoint_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                ("req-200", now, "org-a", "k1", "m-alpha", 200, 10, 5, "captured", 12, "e1"),
+            )
+            conn.execute(
+                "INSERT INTO usage_events (request_id, ts, org_id, virtual_key_id, model, status_code, tokens_in, tokens_out, usage_state, latency_ms, endpoint_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                ("req-500", now, "org-a", "k1", "m-alpha", 500, None, None, "not_captured", 20, "e1"),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        filtered = chat_tools.tool_usage_events({"window_hours": 24, "status": "500"})
+        self.assertEqual(filtered.get("ok"), True, filtered)
+        self.assertEqual([row["request_id"] for row in filtered["events"]], ["req-500"])
+        self.assertEqual(filtered["events"][0]["status_code"], 500)
+        self.assertEqual(filtered["events"][0]["usage_state"], "not_captured")
+        self.assertIsNone(filtered["events"][0]["tokens_in"])
+        self.assertIsNone(filtered["events"][0]["tokens_out"])
+        all_rows = chat_tools.tool_usage_events({"window_hours": 24, "limit": 10})
+        self.assertEqual(all_rows.get("ok"), True, all_rows)
+        self.assertEqual({row["request_id"] for row in all_rows["events"]}, {"req-200", "req-500"})
+        self.assertEqual({row["status_code"] for row in all_rows["events"]}, {200, 500})
+        self.assertIn("usage_state", all_rows["events"][0])
+
     async def test_tool_dispatch_read_tools(self):
         self.ctx = {"account_id": "acc-1", "login_name": "root", "display_name": "Root", "kind": "internal", "session_id": "s1"}
         cases = [
             ("list_organizations", {}), ("list_dictionary", {}),
-            ("list_providers", {}), ("list_endpoints", {}), ("list_keys", {}),
+            ("list_users", {}), ("list_teams", {}), ("list_projects", {}), ("list_agents", {}),
+            ("list_providers", {}), ("list_keys", {}),
             ("list_prices", {}), ("list_price_rules", {}), ("list_changes", {}),
-            ("list_accounts", {}), ("list_permission_matrix", {}),
+            ("list_model_aliases", {}), ("list_endpoint_price_bindings", {}),
+            ("list_provider_fees", {}), ("list_credit_packs", {}), ("list_billing_plans", {}),
+            ("list_subscription_templates", {}), ("list_subscriptions", {}),
+            ("list_change_proposals", {}), ("tracking_status", {}),
+            ("list_tracking_sources", {}), ("list_tracking_runs", {}), ("list_provider_balances", {}),
+            ("list_accounts", {}), ("list_permission_matrix", {}), ("list_auth_events", {}),
+            ("list_alerts", {}), ("list_quotas", {}), ("list_model_groups", {}),
+            ("list_backups", {}),
             ("usage_summary", {"window_days": 1}), ("usage_events", {"limit": 5}),
-            ("usage_timezone_status", {}), ("usage_health", {}), ("list_model_groups", {}),
+            ("usage_unpriced", {}), ("usage_timezone_status", {}), ("usage_health", {}),
         ]
         for name, args in cases:
             result = chat_tools.dispatch(name, args, role="platform_admin")
-            self.assertIn("ok", result, name)
+            self.assertTrue(result.get("ok"), (name, result))
+        # 声明表里的每个只读工具都能被分发器找到（缺 handler 会返回“没有这个工具”）
+        self.assertEqual(len(chat_tools.DECLARATIONS), 45)
+        for item in chat_tools.DECLARATIONS:
+            result = chat_tools.dispatch(item["name"], {}, role="platform_admin")
+            self.assertIsInstance(result, dict, item["name"])
+            self.assertNotIn("没有这个工具", str(result.get("error") or ""), item["name"])
+        users = chat_tools.dispatch("list_users", {})
+        self.assertEqual(users["users"][0]["id"], "sub-1")
+        alerts = chat_tools.dispatch("list_alerts", {})
+        self.assertIn("rules", alerts)
+        self.assertIn("events", alerts)
+        self.assertIn("channels", alerts)
+        self.assertIn("silences", alerts)
         orgs = chat_tools.dispatch("list_organizations", {})
         self.assertEqual(orgs["ok"], True)
         self.assertTrue(orgs.get("organizations"))

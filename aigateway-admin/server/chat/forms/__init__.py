@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from . import account_forms, config_forms, identity_forms, pricing_forms, subscription_forms, v12_forms
+from . import account_forms, alert_forms, config_forms, identity_forms, pricing_forms, subscription_forms, v12_forms
 
 WRITE_KIND_ORDER = (
     "org_upsert",
@@ -37,6 +37,7 @@ WRITE_KIND_ORDER = (
     "credit_pack_publish",
     "tracking_proposal_ignore",
     "tracking_proposal_reject",
+    "tracking_run",
     "quota_upsert",
     "quota_remove",
     "model_group_upsert",
@@ -68,9 +69,19 @@ WRITE_KIND_ORDER = (
     "model_alias_upsert",
     "endpoint_price_binding_upsert",
     "endpoint_price_binding_remove",
+    "key_set_expiry",
+    "subscription_lifecycle_run",
+    "cost_allocation_run",
+    "model_sync",
+    "alert_channel_upsert",
+    "alert_rule_upsert",
+    "alert_silence_add",
+    "alert_silence_end",
+    "alert_event_ack",
+    "alert_evaluate",
 )
 
-_GROUPS = (config_forms, pricing_forms, account_forms, subscription_forms, v12_forms, identity_forms)
+_GROUPS = (config_forms, pricing_forms, account_forms, subscription_forms, v12_forms, identity_forms, alert_forms)
 
 
 def build_chat_forms(prefills: dict) -> dict:

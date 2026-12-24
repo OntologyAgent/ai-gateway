@@ -15,6 +15,7 @@ import secrets
 import sqlite3
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import quote
 
 from server.auth.store import (
     DISPLAY_NAME_MAX,
@@ -28,7 +29,7 @@ from server.auth.store import (
 from server.onboarding import mail, policy as policy_mod, provisioning
 from server.onboarding.store import derive_registration_request_status
 
-GENERIC_MESSAGE = "如果该邮箱符合条件，验证邮件已发送，请查收。"
+GENERIC_MESSAGE = "如果该邮箱符合条件，验证邮件已发送，请查收；否则请联系外部组织管理员邀请加入。"
 
 _REGISTRATION_LIMITER = LoginRateLimiter(window_seconds=900, limit=10, lock_seconds=900)
 _SAFE_CODE_RE = re.compile(r"^[a-z0-9_]{1,64}$")
@@ -198,17 +199,19 @@ def submit_registration(
             related_kind="registration_request",
             related_id=request["id"],
         )
-    except Exception as exc:  # noqa: BLE001 - 投递失败按统一响应处理并撤销请求
-        try:
-            store.revoke_registration_request(request["id"])
-        except Exception:  # noqa: BLE001
-            pass
+    except Exception as exc:  # noqa: BLE001 - 投递失败保留待验证请求并返回一次性链接供人工复制
+        link = "/register/verify#token=" + quote(token, safe="")
         _audit(
             store, "registration_mail_enqueue_failed", login_name=normalized,
             source_ip=source_ip, user_agent=user_agent, result="failed",
             detail={"reason": _safe_error_code(exc), "request_id": request["id"]},
         )
-        return _generic_success()
+        return {
+            "ok": True,
+            "message": GENERIC_MESSAGE,
+            "verification_link": link,
+            "verification_expires_at": request["expires_at"],
+        }
 
     _audit(
         store, "registration_requested", login_name=normalized, source_ip=source_ip,

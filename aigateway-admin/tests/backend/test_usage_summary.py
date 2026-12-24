@@ -81,6 +81,15 @@ class SummaryTests(unittest.TestCase):
         self.assertIn({"endpoint_id": None, "total": 1, "failed": 0}, out["by_endpoint"])
         self.assertEqual(out["stored_events"], 18)
 
+    def test_summary_availability_and_error_rates(self):
+        out = us.summary(self.db, window_days=1, today=TODAY)
+        self.assertEqual(out["availability_rate"], round(6 / 7, 4))
+        self.assertEqual(out["error_rate"], round(3 / 7, 4))
+        empty = us.summary(self.db, window_days=1, today=date(2026, 12, 20))
+        self.assertEqual(empty["total"], 0)
+        self.assertIsNone(empty["availability_rate"])
+        self.assertIsNone(empty["error_rate"])
+
     def test_summary_window_hours_maps_to_days(self):
         out = us.summary(self.db, window_hours=168, today=TODAY)
         self.assertEqual(out["window_days"], 7)

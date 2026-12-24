@@ -31,3 +31,14 @@ export function selectedRows<T extends { id: string }>(
 ): T[] {
   return rows.filter((row) => selected.has(row.id));
 }
+
+/** 一份变更文档最多 50 条操作（服务端 /api/change/plan 同口径）。 */
+export const MAX_BATCH_OPS = 50;
+
+/** 批量吊销只挑仍启用的行；已吊销行不再发 key.revoke。 */
+export function revocableRows<T extends { id: string; enabled: boolean }>(
+  rows: readonly T[],
+  selected: ReadonlySet<string>,
+): T[] {
+  return selectedRows(rows, selected).filter((row) => row.enabled);
+}

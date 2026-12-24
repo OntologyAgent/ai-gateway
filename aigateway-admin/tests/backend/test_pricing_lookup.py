@@ -105,9 +105,9 @@ class LookupTestBase(unittest.TestCase):
 
 class SchemaAndLookupTests(LookupTestBase):
     def test_schema_v8_tables_and_idempotent_migration(self) -> None:
-        self.assertEqual(SCHEMA_VERSION, 13)
+        self.assertEqual(SCHEMA_VERSION, 15)
         conn = sqlite3.connect(self.admin)
-        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 15)
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertIn("model_aliases", tables)
         self.assertIn("endpoint_price_bindings", tables)
@@ -120,7 +120,7 @@ class SchemaAndLookupTests(LookupTestBase):
         AuthStore(self.admin).initialize()
         conn = sqlite3.connect(self.admin)
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 13)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 15)
             tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             self.assertIn("model_aliases", tables)
             self.assertIn("endpoint_price_bindings", tables)

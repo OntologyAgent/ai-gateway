@@ -306,6 +306,33 @@ class LifecycleRunTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual((confirmed["invalidated"], len(disabled)), (1, 1), confirmed)
 
+    async def test_upstream_401_and_403_interleaved_count_as_one_streak(self):
+        now = _dt("2026-12-23T00:00:00Z")
+        disabled: list[dict] = []
+
+        async def disable_lines(holding, **kwargs):
+            disabled.append(holding)
+            return {"ok": True, "ops_count": 3, "reload_ok": True}
+
+        responses = [
+            self._balance({"status": "error", "error": "balance_http_error", "upstream_status": 401}),
+            self._balance({"status": "error", "error": "balance_http_error", "upstream_status": 403}),
+            self._balance({"status": "error", "error": "balance_http_error", "upstream_status": 401}),
+        ]
+        lifecycle.reset_inactive_streaks()
+        for attempt, payload in enumerate(responses, start=1):
+            result = await lifecycle.run_once(
+                self.admin, self.registry, now=now,
+                query_balances=lambda ids, payload=payload: payload,
+                disable_lines=disable_lines,
+            )
+            self.assertEqual(result["checked"], 1)
+            if attempt < 3:
+                self.assertEqual((result["invalidated"], result["skipped"], len(disabled)), (0, 1, 0), result)
+                self.assertIn(f"confirm_{attempt}/3", result["actions"][0]["reason"])
+            else:
+                self.assertEqual((result["invalidated"], len(disabled)), (1, 1), result)
+
     async def test_disable_failure_keeps_status_active_for_retry(self):
         now = _dt("2026-12-23T00:00:00Z")
 
@@ -342,8 +369,8 @@ class LifecycleRunTests(unittest.IsolatedAsyncioTestCase):
             ok = reloads >= 2
             return {"called": True, "ok": ok, "detail": None if ok else "gateway_unreachable"}
 
-        async def record_reload(ip, info, follow_up):
-            records.append((ip, info, follow_up))
+        async def record_reload(ip, info, follow_up, actor="admin"):
+            records.append((ip, info, follow_up, actor))
 
         holding = subscription_service.get_subscription(
             self.admin, self.registry, "sub-glm-life", now=_dt("2026-12-23T00:00:00Z").timestamp()
@@ -363,6 +390,7 @@ class LifecycleRunTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((second["ops_count"], second["reload_ok"]), (0, True))
         self.assertEqual(reloads, 2)
         self.assertEqual(len(records), 2)
+        self.assertEqual([item[3] for item in records], ["system:subscription-lifecycle"] * 2)
 
     async def test_registry_unavailable_skips_cycle_without_changes(self):
         now = _dt("2026-12-23T00:00:00Z")

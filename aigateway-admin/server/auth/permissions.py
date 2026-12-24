@@ -34,7 +34,7 @@ INTERNAL_ROLES: tuple[str, ...] = (
     "platform_admin", "ops", "cost_admin", "internal_readonly",
 )
 
-# (动作编号, 类别, 动作说明)；前 34 个是动作，之后是说明条目（不入矩阵）
+# (动作编号, 类别, 动作说明)；全部 34 条均为动作（不入矩阵的说明条目在下方单独维护）
 ACTION_ROWS: list[tuple[str, str, str]] = [
     ("system.read", "只读", "看健康、版本、配置项、库结构、快照 / 待重载、路由表、熔断、接入方模板、迁移状态、事件通道健康、容量与性能"),
     ("identity.read", "只读", "看组织、用户、团队、项目、Agent、归属字典、成本中心、组织联系人"),
@@ -48,9 +48,9 @@ ACTION_ROWS: list[tuple[str, str, str]] = [
     ("config.write", "写", "维护接入方、接入点、上游密钥、模型组排序与优先级、启停、导入导出接入配置、门户公告、对话技能库"),
     ("identity.write", "写", "维护组织、Agent、归属字典、成本中心、组织联系人、归属推断规则、停用与导入"),
     ("key.write", "写", "签发、吊销、轮换虚拟密钥、绑定默认归属、限制来源地址"),
-    ("model_catalog.write", "写", "维护模型组属性、对外发布矩阵、模型别名、模型上下线与弃用、限制密钥可用模型"),
+    ("model_catalog.write", "写", "维护模型组属性、对外发布矩阵、模型别名、模型上下线与弃用"),
     ("reload.run", "写", "执行重载"),
-    ("probe.run", "写", "连通性测试、拉取上游模型清单、查询上游余额、执行系统自检"),
+    ("probe.run", "写", "连通性测试、拉取上游模型清单与同步、执行系统自检"),
     ("price.write", "写", "维护价格表、规则集、平台费、积分包、订阅套餐与账单、接入点绑价、时区与账期切分"),
     ("quota.write", "写", "配置配额与限流、软硬限、速率限制、设置密钥额度、记录配额变更"),
     ("quota.request", "写", "提交额度申请（审批与落地仍走 quota.write）"),
@@ -68,7 +68,7 @@ ACTION_ROWS: list[tuple[str, str, str]] = [
     ("onboarding.write", "写", "维护平台入驻邮件配置、模板、自助注册与默认开通策略"),
     ("org.invite", "写", "创建、重发与撤销组织邀请"),
     ("team.invite", "写", "创建、重发与撤销团队邀请（同时要求团队管理员范围）"),
-    ("sso.write", "写", "V1.6 外部身份（SSO）配置预留"),
+    ("sso.write", "写", "配置企业单点登录提供商、域名白名单与默认开通复用"),
     ("provider_balance.read", "只读", "查询上游接入方余额、套餐额度与历史趋势"),
 ]
 ACTIONS: tuple[str, ...] = tuple(row[0] for row in ACTION_ROWS)
@@ -195,7 +195,7 @@ OP_PREFIX_ACTIONS: tuple[tuple[str, str], ...] = (
     ("alert.", "alert.write"),
 )
 
-# 个别操作不按前缀归动作（M4.7：限制密钥可用模型属于模型目录写）
+# 个别操作不按前缀归动作（M4.7：限制密钥可用模型按 key.write 管理，与密钥签发同权）
 OP_EXACT_ACTIONS: dict[str, str] = {
     "key.set_allowed_models": "key.write",
     # 组织成员关系由组织管理员（绑定范围）维护；对应 team.write 的「仅绑定范围」。
@@ -252,6 +252,10 @@ READ_TOOL_ACTIONS: dict[str, str] = {
     "list_subscriptions": "config.read",
     "list_subscription_costs": "usage.summary.read",
     "list_change_proposals": "config.read",
+    "tracking_status": "config.read",
+    "list_tracking_sources": "config.read",
+    "list_tracking_runs": "config.read",
+    "list_provider_balances": "provider_balance.read",
     "list_quotas": "usage.summary.read",
     "list_model_groups": "config.read",
     "list_alerts": "config.read",
@@ -309,6 +313,7 @@ WRITE_KIND_ACTIONS: dict[str, str] = {
     "backup": "ops.run",
     "tracking_proposal_ignore": "config.write",
     "tracking_proposal_reject": "config.write",
+    "tracking_run": "config.write",
     "quota_upsert": "quota.write",
     "quota_remove": "quota.write",
     "model_group_upsert": "model_catalog.write",
@@ -337,6 +342,21 @@ WRITE_KIND_ACTIONS: dict[str, str] = {
     "key_block": "key.write",
     "key_unblock": "key.write",
     "key_delete": "key.write",
+    "key_set_expiry": "key.write",
+    "subscription_lifecycle_run": "price.write",
+    "cost_allocation_run": "price.write",
+    "model_sync": "probe.run",
+    "alert_channel_upsert": "alert.write",
+    "alert_rule_upsert": "alert.write",
+    "alert_silence_add": "alert.write",
+    "alert_silence_end": "alert.write",
+    "alert_event_ack": "alert.write",
+    "alert_evaluate": "alert.write",
+}
+
+# 个别写表单需要同时具备多个动作（按全部满足才开放工具与执行）：
+WRITE_KIND_EXTRA_ACTIONS: dict[str, tuple[str, ...]] = {
+    "subscription_lifecycle_run": ("config.write", "reload.run"),
 }
 
 
@@ -369,6 +389,9 @@ _PUBLIC_ROUTES = (
     ("GET", r"^/api/auth/sso/providers$"),
     ("GET", r"^/api/auth/sso/[^/]+/start$"),
     ("GET", r"^/api/auth/sso/[^/]+/callback$"),
+    ("POST", r"^/api/auth/sso/email/info$"),
+    ("POST", r"^/api/auth/sso/email/start$"),
+    ("POST", r"^/api/auth/sso/email/verify$"),
     ("GET", r"^/api/health$"),
 )
 _SELF_ROUTES = (
@@ -393,7 +416,6 @@ _ACTION_ROUTES = (
     ("GET", r"^/api/auth/accounts$", "account.read"),
     ("POST", r"^/api/auth/accounts$", "account.write"),
     ("GET", r"^/api/auth/accounts/[^/]+$", "account.read"),
-    ("GET", r"^/api/auth/accounts/[^/]+/sessions$", "account.read"),
     ("POST", r"^/api/auth/accounts/[^/]+/sessions/revoke-all$", "account.write"),
     ("DELETE", r"^/api/auth/accounts/[^/]+/sessions/[^/]+$", "account.write"),
     ("POST", r"^/api/auth/accounts/[^/]+/(disable|enable|invite|reset-password|role|reset-link)$", "account.write"),
@@ -414,6 +436,8 @@ _ACTION_ROUTES = (
     ("POST", r"^/api/onboarding/deliveries/[^/]+/retry$", "onboarding.write"),
     ("POST", r"^/api/onboarding/jobs/[^/]+/retry$", "onboarding.write"),
     ("GET", r"^/api/model-groups$", "config.read"),
+    ("GET", r"^/api/catalog/models$", "catalog.read"),
+    ("GET", r"^/api/catalog/models/[^/]+$", "catalog.read"),
     ("GET", r"^/api/quotas$", "usage.summary.read"),
     ("POST", r"^/api/quotas/sync-spend$", "quota.write"),
     ("GET", r"^/api/routing-policy$", "config.read"),
@@ -482,6 +506,7 @@ _ACTION_ROUTES = (
     ("PUT", r"^/api/tracking/providers/[^/]+$", "config.write"),
     ("GET", r"^/api/tracking/runs$", "config.read"),
     ("POST", r"^/api/tracking/run$", "config.write"),
+    ("POST", r"^/api/tracking/providers/[^/]+/sources/[^/]+/retry$", "config.write"),
     ("GET", r"^/api/tracking/proposals/[^/]+$", "config.read"),
     ("GET", r"^/api/tracking/proposals$", "config.read"),
     ("GET", r"^/api/keys$", "key.read"),

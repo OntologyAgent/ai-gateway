@@ -312,6 +312,54 @@ class BindingsTests(GovernanceTestBase):
         self.assertIn(legacy.status_code, (403, 404))
 
 
+class AuthEventsScopeTests(GovernanceTestBase):
+    async def test_org_admin_only_sees_events_of_org_members(self):
+        self.store.record_auth_event(
+            "login_success", actor_id=self.ext_id, target_account_id=self.ext_id, login_name="ext",
+            source_ip="127.0.0.1", method="password", result="success", detail={"session_id": "s-ext"},
+        )
+        self.store.record_auth_event(
+            "login_success", actor_id=self.root_id, target_account_id=self.root_id, login_name="root",
+            source_ip="127.0.0.1", method="password", result="success", detail={"session_id": "s-root"},
+        )
+        self.store.record_auth_event(
+            "account_created", actor_id=self.root_id, target_account_id="sub-1", login_name="alice",
+            source_ip="127.0.0.1", method="account_create", result="success", detail={"kind": "internal"},
+        )
+        conn = sqlite3.connect(self.keys)
+        conn.execute(
+            "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES (?, 'org-a', 'org_admin', 1)",
+            (self.ext_id,),
+        )
+        conn.commit(); conn.close()
+        self.ctx = {"account_id": self.ext_id, "login_name": "ext", "display_name": "外部",
+                    "kind": "external", "session_id": "s-ext"}
+        self.assertEqual(main._role_of(self.ext_id), "org_admin")
+
+        response = await self.client.get("/api/auth/events")
+        self.assertEqual(response.status_code, 200, response.text)
+        rows = response.json()["events"]
+        seen = {(row["event"], row["login_name"]) for row in rows}
+        self.assertIn(("login_success", "ext"), seen)
+        self.assertIn(("account_created", "alice"), seen)
+        self.assertNotIn(("login_success", "root"), seen)
+
+        foreign = await self.client.get(f"/api/auth/events?event=login_success&account_id={self.root_id}")
+        self.assertEqual(foreign.status_code, 200, foreign.text)
+        self.assertEqual(foreign.json()["events"], [])
+
+        conn = sqlite3.connect(self.keys)
+        conn.execute(
+            "UPDATE organization_memberships SET enabled=0 WHERE user_id=? AND organization_id='org-a'",
+            (self.ext_id,),
+        )
+        conn.commit(); conn.close()
+        denied = await self.client.get("/api/auth/events")
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(denied.json()["action"], "audit.read")
+        self.assertIn(denied.json()["reason"], ("no_binding", "no_role"))
+
+
 class GovernanceRoutesTests(GovernanceTestBase):
     async def test_read_governance_routes(self):
         groups = await self.client.get("/api/model-groups")
@@ -354,6 +402,41 @@ class GovernanceRoutesTests(GovernanceTestBase):
             no_usage = await self.client.get("/api/denied-requests")
             self.assertEqual(no_usage.status_code, 503)
             self.assertEqual(no_usage.json()["error"], "usage_store_not_configured")
+
+    async def test_quotas_filtered_by_bound_org_scope(self):
+        conn = sqlite3.connect(self.registry)
+        conn.execute(
+            "INSERT INTO quota_policies VALUES ('q2','org','org-b','month',200,200000,NULL,NULL,NULL,NULL)"
+        )
+        conn.commit(); conn.close()
+        conn = sqlite3.connect(self.keys)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS organization_memberships (user_id TEXT, organization_id TEXT, user_role TEXT, enabled INTEGER, PRIMARY KEY (user_id, organization_id))"
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO organization_memberships VALUES (?,'org-a','org_admin',1)",
+            (self.ext_id,),
+        )
+        conn.commit(); conn.close()
+        self.ctx = {"account_id": self.ext_id, "login_name": "ext", "display_name": "外部", "kind": "external"}
+        scoped = await self.client.get("/api/quotas")
+        self.assertEqual(scoped.status_code, 200, scoped.text)
+        self.assertEqual([p["id"] for p in scoped.json()["policies"]], ["q1"])
+        conn = sqlite3.connect(self.keys)
+        conn.execute(
+            "UPDATE organization_memberships SET organization_id='org-b' WHERE user_id=?",
+            (self.ext_id,),
+        )
+        conn.commit(); conn.close()
+        scoped_b = await self.client.get("/api/quotas")
+        self.assertEqual(scoped_b.status_code, 200, scoped_b.text)
+        self.assertEqual([p["id"] for p in scoped_b.json()["policies"]], ["q2"])
+        conn = sqlite3.connect(self.keys)
+        conn.execute("UPDATE organization_memberships SET enabled=0 WHERE user_id=?", (self.ext_id,))
+        conn.commit(); conn.close()
+        self.assertEqual(governance.filter_quotas_for_scope(main, self.ctx, [
+            {"id": "q1", "scope_kind": "org", "scope_id": "org-a"}
+        ]), [])
 
     async def test_sync_spend_and_route_preview(self):
         with mock.patch.object(main, "GATEWAY_ADMIN_TOKEN", ""):
@@ -837,6 +920,54 @@ class QuotaIdentityScopeTests(GovernanceTestBase):
             ) or "",
         )
         # 降低团队上限：已有项目策略 60 超过新的 team 上限 50 → 拒绝
+        self.assertIn(
+            "超过了上级 team tm-a",
+            governance.validate_v12_ops(
+                [{"op": "quota.upsert", "scope_kind": "team", "scope_id": "tm-a", "max_requests": 45}],
+                **base_kw,
+            ) or "",
+        )
+        # 降低组织上限：中间团队没有策略时，下级项目策略仍受组织上限约束
+        reg = sqlite3.connect(self.registry)
+        reg.execute("DELETE FROM quota_policies WHERE scope_kind='team' AND scope_id='tm-a'")
+        reg.commit(); reg.close()
+        self.assertIn(
+            "超过了上级 org org-a",
+            governance.validate_v12_ops(
+                [{"op": "quota.upsert", "scope_kind": "org", "scope_id": "org-a", "max_requests": 40}],
+                **base_kw,
+            ) or "",
+        )
+        # 去掉项目策略后，组织直属 key 策略同样受组织上限约束
+        reg = sqlite3.connect(self.registry)
+        reg.execute("DELETE FROM quota_policies WHERE scope_kind='project' AND scope_id='p-a'")
+        reg.execute(
+            "INSERT INTO quota_policies (id, scope_kind, scope_id, period, max_requests, max_tokens, "
+            "max_amount_micros, max_concurrency, rpm, tpm) VALUES "
+            "('q-key','key','k1','month',70,NULL,NULL,NULL,NULL,NULL)"
+        )
+        reg.commit(); reg.close()
+        self.assertIn(
+            "超过了上级 org org-a",
+            governance.validate_v12_ops(
+                [{"op": "quota.upsert", "scope_kind": "org", "scope_id": "org-a", "max_requests": 40}],
+                **base_kw,
+            ) or "",
+        )
+        # 降低团队上限：项目下 key 只有 project_id（team_id 为空）也要检查
+        keys_conn = sqlite3.connect(self.keys)
+        keys_conn.execute(
+            "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, project_id) "
+            "VALUES ('k-proj','t1','h-proj',1,'p-a')"
+        )
+        keys_conn.commit(); keys_conn.close()
+        reg = sqlite3.connect(self.registry)
+        reg.execute(
+            "INSERT INTO quota_policies (id, scope_kind, scope_id, period, max_requests, max_tokens, "
+            "max_amount_micros, max_concurrency, rpm, tpm) VALUES "
+            "('q-key-proj','key','k-proj','month',55,NULL,NULL,NULL,NULL,NULL)"
+        )
+        reg.commit(); reg.close()
         self.assertIn(
             "超过了上级 team tm-a",
             governance.validate_v12_ops(

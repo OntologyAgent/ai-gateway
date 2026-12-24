@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections import defaultdict
 from typing import Any
@@ -32,6 +33,7 @@ SOURCE_UPDATE_FIELDS = frozenset({"enabled", "url", "label", "extract_hint", "ki
 CUSTOM_SOURCE_FIELDS = frozenset({"source_id", "kind", "url", "label", "extract_hint", "enabled_by_default"})
 PROPOSAL_EDIT_FIELDS = frozenset({"title", "summary", "proposed_fields", "requires_review", "effective_from", "effective_to"})
 PROPOSAL_DECISION_FIELDS = frozenset({"reason"})
+RUN_FILTER_FIELDS = frozenset({"provider_id", "source_id"})
 
 
 class ApiError(Exception):
@@ -148,15 +150,22 @@ def _run_summary(row: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
-def overview_data(admin_db: str | None, registry_db: str | None, *, now_iso: str | None = None) -> dict[str, Any]:
+def overview_data(
+    admin_db: str | None,
+    registry_db: str | None,
+    *,
+    now_iso: str | None = None,
+    latest_limit: int = 5,
+) -> dict[str, Any]:
     now = now_iso or _now_iso()
     counts = store.pending_proposal_counts(admin_db)
-    latest = store.list_proposals(admin_db, status="pending", limit=5)
+    latest = store.list_proposals(admin_db, status="pending", limit=latest_limit)
+    evidence = store.latest_evidence_by_proposal(admin_db, [str(row.get("id") or "") for row in latest])
     runs = store.list_runs(admin_db, limit=1)
-    return {
-        "sampled_at": now,
-        "pending": {"total": sum(counts.values()), "by_type": counts},
-        "latest_proposals": [
+    items = []
+    for row in latest:
+        found = evidence.get(str(row.get("id") or ""), {})
+        items.append(
             {
                 "id": row.get("id"),
                 "provider_id": row.get("provider_id"),
@@ -165,12 +174,17 @@ def overview_data(admin_db: str | None, registry_db: str | None, *, now_iso: str
                 "title": row.get("title"),
                 "target_op": row.get("target_op"),
                 "effective_from": row.get("effective_from"),
+                "source_id": found.get("source_id"),
+                "source_url": found.get("url"),
                 "confidence": row.get("confidence"),
                 "merge_count": row.get("merge_count"),
                 "updated_at": row.get("updated_at"),
             }
-            for row in latest
-        ],
+        )
+    return {
+        "sampled_at": now,
+        "pending": {"total": sum(counts.values()), "by_type": counts},
+        "latest_proposals": items,
         "last_run": _run_summary(runs[0] if runs else None),
     }
 
@@ -285,6 +299,47 @@ def _require_provider(admin_main, provider_id: str) -> None:
     rows = store.read_registry_providers(admin_main.REGISTRY_DB)
     if not any(row.get("provider_id") == provider_id for row in rows):
         raise ApiError(404, "tracking_provider_not_found", f"找不到接入方：{provider_id}")
+
+
+def _run_filter(admin_main, provider_id: Any, source_id: Any) -> tuple[str | None, str | None]:
+    """校验运行/重试过滤参数：只接受已知接入方与已启用数据源。"""
+    if provider_id is not None:
+        if not isinstance(provider_id, str) or not _ID_RE.match(provider_id):
+            raise ApiError(422, "invalid_tracking_request", "接入方编号非法", field="provider_id")
+    if source_id is not None:
+        if not isinstance(source_id, str) or not _ID_RE.match(source_id):
+            raise ApiError(422, "invalid_tracking_request", "数据源编号非法", field="source_id")
+    if source_id is not None and provider_id is None:
+        raise ApiError(422, "invalid_tracking_request", "指定 source_id 时必须同时提供 provider_id", field="provider_id")
+    if provider_id is None:
+        return None, None
+    _require_provider(admin_main, provider_id)
+    if source_id is not None:
+        rows = store.load_tracking_sources(admin_main.ADMIN_DB, provider_id=provider_id)
+        found = next((row for row in rows if str(row.get("source_id") or "") == source_id), None)
+        if found is None:
+            raise ApiError(404, "tracking_source_not_found", f"找不到数据源：{provider_id}/{source_id}")
+        if not found.get("enabled"):
+            raise ApiError(422, "invalid_tracking_request", "数据源未启用，不能运行", field="source_id")
+    return provider_id, source_id
+
+
+def _run_error_response(result: dict[str, Any]) -> JSONResponse | None:
+    if result.get("ok"):
+        return None
+    if result.get("status") == "busy":
+        return JSONResponse(
+            {"error": "tracking_run_in_progress", "detail": "已有一个跟踪运行在进行中。", "result": result},
+            status_code=409,
+        )
+    return JSONResponse(
+        {
+            "error": "tracking_run_failed",
+            "detail": result.get("error_summary") or "跟踪运行失败",
+            "result": result,
+        },
+        status_code=502,
+    )
 
 
 def _bad_control(text: str, *, allow_newlines: bool = False) -> bool:
@@ -509,27 +564,62 @@ async def tracking_run(request: Request) -> JSONResponse:
     if ctx is None:
         return admin_main._unauthorized()
     try:
-        runner = admin_main._build_tracking_runner()
-        result = await asyncio.to_thread(
-            runner.run_once, trigger="manual", triggered_by=admin_main._actor_id(ctx)
+        raw = await request.body()
+        body: dict[str, Any] = {}
+        if raw and raw.strip():
+            try:
+                parsed = json.loads(raw)
+            except ValueError as exc:
+                raise ApiError(422, "invalid_tracking_request", "请求体必须是合法 JSON 对象") from exc
+            if not isinstance(parsed, dict):
+                raise ApiError(422, "invalid_tracking_request", "请求体必须是 JSON 对象")
+            body = parsed
+        _check_fields(body, RUN_FILTER_FIELDS)
+        provider_id, source_id = _run_filter(
+            admin_main, body.get("provider_id"), body.get("source_id")
         )
+        kwargs: dict[str, Any] = {"trigger": "manual", "triggered_by": admin_main._actor_id(ctx)}
+        if provider_id is not None:
+            kwargs["provider_id"] = provider_id
+        if source_id is not None:
+            kwargs["source_id"] = source_id
+        runner = admin_main._build_tracking_runner()
+        result = await asyncio.to_thread(runner.run_once, **kwargs)
+    except ApiError as exc:
+        return _json_error(exc)
     except Exception as exc:  # noqa: BLE001
         return _exc_response(exc)
-    if not result.get("ok"):
-        if result.get("status") == "busy":
-            return JSONResponse(
-                {"error": "tracking_run_in_progress", "detail": "已有一个跟踪运行在进行中。", "result": result},
-                status_code=409,
-            )
-        return JSONResponse(
-            {
-                "error": "tracking_run_failed",
-                "detail": result.get("error_summary") or "跟踪运行失败",
-                "result": result,
-            },
-            status_code=502,
-        )
+    error_response = _run_error_response(result)
+    if error_response is not None:
+        return error_response
     return JSONResponse(result)
+
+
+@router.post("/api/tracking/providers/{provider_id}/sources/{source_id}/retry")
+async def tracking_retry_source(request: Request, provider_id: str, source_id: str) -> JSONResponse:
+    """M15.10 手动重试单个数据源：只跑路径指定的来源，其他来源不抓取。"""
+    admin_main = _main()
+    ctx = admin_main._session(request)
+    if ctx is None:
+        return admin_main._unauthorized()
+    try:
+        checked_provider, checked_source = _run_filter(admin_main, provider_id, source_id)
+        runner = admin_main._build_tracking_runner()
+        result = await asyncio.to_thread(
+            runner.run_once,
+            trigger="manual",
+            triggered_by=admin_main._actor_id(ctx),
+            provider_id=checked_provider,
+            source_id=checked_source,
+        )
+    except ApiError as exc:
+        return _json_error(exc)
+    except Exception as exc:  # noqa: BLE001
+        return _exc_response(exc)
+    error_response = _run_error_response(result)
+    if error_response is not None:
+        return error_response
+    return JSONResponse({**result, "provider_id": checked_provider, "source_id": checked_source})
 
 
 @router.get("/api/tracking/proposals")

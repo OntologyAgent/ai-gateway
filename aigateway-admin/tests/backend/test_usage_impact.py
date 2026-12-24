@@ -155,6 +155,38 @@ class ImpactTests(unittest.TestCase):
             out = impact._estimate_impact({"changes": [{"op": "org.disable", "id": "org-a"}]})
         self.assertEqual(out["reason"], "keys_store_not_configured")
 
+    def test_identity_ops_are_model_neutral_without_usage_db(self):
+        with mock.patch.object(main, "USAGE_DB", ""):
+            for op, id_ in (
+                ("user.upsert", "sub-2"),
+                ("team.upsert", "t1"),
+                ("project.upsert", "p1"),
+                ("agent.upsert", "a1"),
+                ("team.member.upsert", "t1"),
+            ):
+                with self.subTest(op=op):
+                    out = impact._estimate_impact({"changes": [{"op": op, "id": id_}]})
+                    self.assertTrue(out["available"])
+                    self.assertEqual(out["model_groups"], [])
+                    self.assertEqual(out["organizations"], [])
+                    self.assertIsNone(out["reason"])
+
+    def test_org_member_impact_parses_organization_id(self):
+        for op, change in (
+            ("org.member.upsert", {
+                "op": "org.member.upsert", "id": "sub-1@org-a",
+                "after": {"user_id": "sub-1", "organization_id": "org-a"},
+            }),
+            ("org.member.remove", {"op": "org.member.remove", "id": "sub-2@org-a"}),
+        ):
+            with self.subTest(op=op):
+                out = impact._estimate_impact({"changes": [change]})
+                self.assertTrue(out["available"])
+                self.assertEqual(out["model_groups"], [])
+                self.assertEqual(out["organizations"], [{"org_id": "org-a"}])
+                self.assertEqual(out["subjects"], 2)
+                self.assertEqual(out["keys"], 3)
+
     def test_key_impact_orgs_and_calls(self):
         report = {"changes": [{
             "op": "key.create", "id": "k1", "after": {"organization_id": "org-a", "enabled": True, "key_prefix": "agw-one"},

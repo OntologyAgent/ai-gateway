@@ -734,14 +734,110 @@ async def subscription_detail(request: Request, subscription_id: str) -> JSONRes
     return JSONResponse({"sampled_at": main._now_iso(), "subscription": row})
 
 
+def _cost_scope(main, ctx):
+    """返回当前会话的数据范围；None 表示不受限，invalid 范围返回 {"invalid": True}。"""
+    try:
+        scope = main.bindings_module.scope_for_ctx(main, ctx)
+    except Exception:
+        return {"invalid": True}
+    if scope.get("unrestricted"):
+        return None
+    return scope
+
+
+def filter_allocation_result(scope, result: dict, group_by: str | None = None) -> tuple[dict, set[str] | None]:
+    """按数据范围裁剪分摊结果（行与汇总），返回 (裁剪后结果, 可见 holding 集合)。"""
+    if scope is None:
+        return result, None
+    if scope.get("invalid"):
+        empty = dict(result)
+        empty["lines"] = []
+        empty["all_lines"] = [] if result.get("all_lines") is not None else None
+        empty["summary"] = {**result.get("summary", {}), "currency_totals": [], "unrated": []}
+        return empty, set()
+    bindings = _bindings_module()
+    raw = result.get("all_lines") if isinstance(result.get("all_lines"), list) else result.get("lines") or []
+    visible: list[dict] = []
+    for line in raw:
+        if not isinstance(line, dict):
+            continue
+        org_id = str(line.get("org_id") or "")
+        project_id = str(line.get("project_id") or "")
+        if not bindings.can_see_org(scope, org_id):
+            continue
+        if not bindings.can_see_project(scope, project_id):
+            continue
+        visible.append(line)
+    totals: dict[str, dict] = {}
+    unrated: dict[str, dict] = {}
+    for line in visible:
+        currency = str(line.get("currency") or "")
+        item = totals.setdefault(currency, {
+            "currency": currency, "bill_micros": 0, "allocated_micros": 0,
+            "unallocated_micros": 0, "tokens_total": 0, "event_count": 0,
+        })
+        amount = int(line.get("amount_micros") or 0)
+        if int(line.get("unallocated") or 0):
+            item["unallocated_micros"] += amount
+            reason = str(line.get("unallocated_reason") or "unrated")
+            entry = unrated.setdefault(reason, {"reason": reason, "event_count": 0, "tokens_in": 0, "tokens_out": 0})
+            entry["event_count"] += int(line.get("event_count") or 0)
+            entry["tokens_in"] += int(line.get("tokens_in") or 0)
+            entry["tokens_out"] += int(line.get("tokens_out") or 0)
+        else:
+            item["allocated_micros"] += amount
+        item["tokens_total"] += int(line.get("tokens_total") or 0)
+        item["event_count"] += int(line.get("event_count") or 0)
+    for item in totals.values():
+        item["bill_micros"] = item["allocated_micros"] + item["unallocated_micros"]
+        item["reference_unit_price_micros"] = subscription_cost.reference_unit_price(
+            item["allocated_micros"], item["tokens_total"]
+        )
+    filtered = dict(result)
+    if isinstance(result.get("all_lines"), list):
+        filtered["all_lines"] = visible
+        if group_by:
+            try:
+                from server.subscriptions import service as subscription_service
+
+                filtered["lines"] = subscription_service._group_lines(visible, group_by)
+            except Exception:
+                filtered["lines"] = visible
+        else:
+            filtered["lines"] = visible
+    else:
+        filtered["lines"] = visible
+    filtered["summary"] = {
+        **result.get("summary", {}),
+        "currency_totals": list(totals.values()),
+        "unrated": list(unrated.values()),
+    }
+    holding_ids = {str(line.get("holding_id")) for line in visible if line.get("holding_id")}
+    return filtered, holding_ids
+
+
+def _bindings_module():
+    return main_module().bindings_module
+
+
+def main_module():
+    import server.main as main
+
+    return main
+
+
 @router.get("/api/costs/periods")
 async def costs_periods(request: Request) -> JSONResponse:
     main = _main()
-    if main._session(request) is None:
+    ctx = main._session(request)
+    if ctx is None:
         return main._unauthorized()
+    scope = _cost_scope(main, ctx)
     try:
         rows = main.subscription_service.list_periods(main.ADMIN_DB, main.REGISTRY_DB)
         rows = _attach_period_summaries(main.REGISTRY_DB, rows)
+        if scope is not None:
+            rows = [{**row, "summary": {}, "explicit_bills": 0} for row in rows]
     except main.subscription_service.SubscriptionError as exc:
         return main._subscription_error_response(exc)
     except Exception as exc:  # noqa: BLE001
@@ -757,12 +853,23 @@ async def costs_periods(request: Request) -> JSONResponse:
 @router.get("/api/costs/subscription-bills")
 async def costs_subscription_bills(request: Request, period: str | None = None) -> JSONResponse:
     main = _main()
-    if main._session(request) is None:
+    ctx = main._session(request)
+    if ctx is None:
         return main._unauthorized()
     if not period:
         return JSONResponse({"error": "invalid_period", "detail": "period 必填（YYYY-MM）"}, status_code=422)
+    scope = _cost_scope(main, ctx)
     try:
         result = main.subscription_service.list_bills(main.ADMIN_DB, main.REGISTRY_DB, period)
+        if scope is not None:
+            allocation = main.subscription_service.read_allocation(
+                main.ADMIN_DB, main.USAGE_DB, main.REGISTRY_DB, period, None
+            )
+            _filtered, visible_holdings = filter_allocation_result(scope, allocation)
+            result = {**result, "bills": [
+                bill for bill in result.get("bills", [])
+                if visible_holdings and str(bill.get("holding_id")) in visible_holdings
+            ]}
     except main.subscription_service.SubscriptionError as exc:
         return main._subscription_error_response(exc)
     except Exception as exc:  # noqa: BLE001
@@ -773,14 +880,18 @@ async def costs_subscription_bills(request: Request, period: str | None = None) 
 @router.get("/api/costs/allocation")
 async def costs_allocation(request: Request, period: str | None = None, group_by: str | None = None) -> JSONResponse:
     main = _main()
-    if main._session(request) is None:
+    ctx = main._session(request)
+    if ctx is None:
         return main._unauthorized()
     if not period:
         return JSONResponse({"error": "invalid_period", "detail": "period 必填（YYYY-MM）"}, status_code=422)
     if group_by is not None and group_by not in ("org", "project", "model", "key"):
         return JSONResponse({"error": "invalid_group_by", "detail": "group_by 只能是 org / project / model / key"}, status_code=422)
+    scope = _cost_scope(main, ctx)
     try:
         result = main.subscription_service.read_allocation(main.ADMIN_DB, main.USAGE_DB, main.REGISTRY_DB, period, group_by)
+        if scope is not None:
+            result, _visible = filter_allocation_result(scope, result, group_by)
     except main.subscription_service.SubscriptionError as exc:
         return main._subscription_error_response(exc)
     except Exception as exc:  # noqa: BLE001

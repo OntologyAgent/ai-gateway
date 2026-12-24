@@ -293,6 +293,72 @@ class RunnerFlowTests(RunnerTestBase):
         db_bytes = self.admin.read_bytes()
         for marker in (b"sk-", b"DEEPSEEK_API_KEY"):
             self.assertNotIn(marker, db_bytes)
+        # 分析不可用信号落 tracking_events（proposal_id 为空），供 tracking_failure 规则连续计数
+        signals = sqlite3.connect(self.admin).execute(
+            "SELECT event, detail_json FROM tracking_events WHERE proposal_id IS NULL ORDER BY id"
+        ).fetchall()
+        self.assertEqual([row[0] for row in signals], ["analysis_unavailable"])
+        signal = json.loads(signals[0][1])
+        self.assertEqual(signal["provider_id"], "deepseek")
+        self.assertEqual(signal["source_id"], "pricing")
+        self.assertEqual(signal["analysis_mode"], "rule")
+        self.assertEqual(signal["run_id"], second["run_id"])
+        self.assertIn("fallback_reason", signal)
+
+    def test_analysis_llm_signal_recorded(self):
+        self.fetch.pages[PRICE_URL] = "<html><body><p>$0.30</p></body></html>"
+        runner = self.make_runner(prune_snapshots=False)
+        first = runner.run_once()
+        self.assertEqual(first["baseline_count"], 1)
+        self.fetch.pages[PRICE_URL] = "<html><body><p>$0.25</p></body></html>"
+        self.clock = "2026-12-17T03:00:00Z"
+        second = runner.run_once()
+        self.assertEqual(second["analysis_mode"], "llm")
+        signals = sqlite3.connect(self.admin).execute(
+            "SELECT event, detail_json FROM tracking_events WHERE proposal_id IS NULL ORDER BY id"
+        ).fetchall()
+        self.assertEqual([row[0] for row in signals], ["analysis_llm"])
+        self.assertEqual(json.loads(signals[0][1])["analysis_mode"], "llm")
+
+    def test_single_source_run_only_fetches_target(self):
+        self.fetch.pages[PRICE_URL] = "<html><body><p>$0.30</p></body></html>"
+        runner = self.make_runner(prune_snapshots=False)
+        first = runner.run_once()
+        self.assertEqual(first["baseline_count"], 1)
+        self.assertEqual([url for url, _ in self.fetch.calls], [PRICE_URL])
+        store.override_source(
+            str(self.admin), "deepseek", "models", enabled=True, now_iso=self.clock,
+        )
+        self.fetch.calls.clear()
+        self.fetch.pages[PRICE_URL] = "<html><body><p>$0.10 已变价</p></body></html>"
+        self.fetch.pages[MODELS_URL] = "<html><body><p>deepseek-v4 models</p></body></html>"
+        self.clock = "2026-12-17T03:00:00Z"
+        retry = runner.run_once(trigger="manual", triggered_by="acc-1", provider_id="deepseek", source_id="models")
+        self.assertTrue(retry["ok"], retry)
+        self.assertEqual(retry["provider_count"], 1)
+        self.assertEqual(retry["source_count"], 1)
+        self.assertEqual(retry["baseline_count"], 1)
+        self.assertEqual([url for url, _ in self.fetch.calls], [MODELS_URL])
+        run_row = store.get_run(str(self.admin), retry["run_id"])
+        self.assertEqual([(item["provider_id"], item["source_id"], item["status"]) for item in run_row["items"]],
+                         [("deepseek", "models", "baseline")])
+        # pricing 未被本次重试抓取：仍无新快照变化
+        pricing_source = next(
+            row for row in store.load_tracking_sources(str(self.admin), provider_id="deepseek")
+            if row["source_id"] == "pricing"
+        )
+        self.assertEqual(pricing_source["last_snapshot_id"], store.latest_snapshot(str(self.admin), "deepseek", "pricing")["id"])
+
+    def test_single_source_run_respects_single_flight_lock(self):
+        runner = self.make_runner(prune_snapshots=False)
+        self.assertTrue(runner_module._RUN_LOCK.acquire(blocking=False))
+        try:
+            result = runner.run_once(provider_id="deepseek", source_id="pricing")
+        finally:
+            runner_module._RUN_LOCK.release()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["status"], "busy")
+        self.assertEqual(self.fetch.calls, [])
 
 
 class RunnerFailureTests(RunnerTestBase):

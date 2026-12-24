@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import inspect
+import os
 import sqlite3
 from collections.abc import Mapping
 from typing import Any
@@ -28,6 +29,8 @@ ERROR_APPLY_FAILED = "provisioning_apply_failed"
 
 RETRY_BASE_SECONDS = 60
 RETRY_MAX_SECONDS = 3600
+MAX_JOB_ATTEMPTS_DEFAULT = 5
+MAX_JOB_ATTEMPTS_ENV = "ONBOARDING_JOB_MAX_ATTEMPTS"
 
 OPERATOR = "onboarding-worker"
 PAYLOAD_SCHEMA_VERSION = 1
@@ -61,6 +64,16 @@ _ERROR_CODE_MAP = {
 
 def _clean_id(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
+
+
+def max_job_attempts() -> int:
+    """开通任务最大尝试次数：默认 5，可用环境变量在 1..50 内调整。"""
+    raw = os.environ.get(MAX_JOB_ATTEMPTS_ENV, "")
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return MAX_JOB_ATTEMPTS_DEFAULT
+    return max(1, min(value, 50))
 
 
 def _nonempty_str(value: Any) -> bool:
@@ -256,7 +269,7 @@ def _result_from_record(job: Mapping[str, Any]) -> dict[str, Any]:
     if status == "failed":
         return _job_result(
             job["id"], "failed", ok=False, error=job.get("last_error"),
-            attempts=attempts, available_at=available_at,
+            retryable=bool(job.get("retryable")), attempts=attempts, available_at=available_at,
         )
     return _job_result(job["id"], status or "pending", ok=False, attempts=attempts, available_at=available_at)
 
@@ -280,13 +293,25 @@ def _raw_job_state(store: Any, job_id: str) -> dict[str, Any] | None:
     }
 
 
+def _evaluate_alerts(main: Any) -> None:
+    """失败后尽力触发一次告警评估；任何异常都不能影响任务状态或接口。"""
+    if main is None:
+        return
+    try:
+        from server.system import alerts as alerts_module
+
+        alerts_module.evaluate_all(main)
+    except Exception:  # noqa: BLE001 - 告警表未建或评估失败时静默
+        pass
+
+
 def _mark_corrupt_job_failed(store: Any, job_id: str) -> bool:
     now = store.now()
     try:
         with store._tx() as conn:
             cur = conn.execute(
                 "UPDATE admin_onboarding_jobs SET status='failed', attempts=attempts+1, "
-                "last_error=?, lease_until=NULL, updated_at=? "
+                "last_error=?, lease_until=NULL, retryable=0, updated_at=? "
                 "WHERE id=? AND status IN ('pending','running')",
                 (ERROR_PAYLOAD_INVALID, utc_iso(now), job_id),
             )
@@ -297,17 +322,20 @@ def _mark_corrupt_job_failed(store: Any, job_id: str) -> bool:
 
 def _mark_failed(
     store: Any, job_id: str, claimed: Mapping[str, Any], error_code: str, retryable: bool,
-    *, account_id: Any,
+    *, account_id: Any, main: Any = None,
 ) -> dict[str, Any]:
     attempts = int(claimed.get("attempts") or 1)
     now = store.now()
-    if retryable:
+    effective_retryable = bool(retryable) and attempts < max_job_attempts()
+    if effective_retryable:
         delay = min(RETRY_BASE_SECONDS * (2 ** max(0, attempts - 1)), RETRY_MAX_SECONDS)
         available_at = now + delay
     else:
         available_at = now
     try:
-        marked = store.mark_onboarding_job_failed(job_id, error_code, available_at=available_at)
+        marked = store.mark_onboarding_job_failed(
+            job_id, error_code, available_at=available_at, retryable=effective_retryable,
+        )
     except Exception:  # noqa: BLE001
         marked = False
     _audit(
@@ -318,8 +346,10 @@ def _mark_failed(
             "source_id": claimed.get("source_id"),
             "error": error_code,
             "attempts": attempts,
+            "retryable": effective_retryable,
         },
     )
+    _evaluate_alerts(main)
     if not marked:
         try:
             latest = store.get_onboarding_job(job_id)
@@ -328,7 +358,7 @@ def _mark_failed(
         if latest is not None:
             return _result_from_record(latest)
     return _job_result(
-        job_id, "failed", ok=False, error=error_code, retryable=retryable,
+        job_id, "failed", ok=False, error=error_code, retryable=effective_retryable,
         attempts=attempts, available_at=available_at,
     )
 
@@ -399,6 +429,7 @@ async def run_job(
                 store, "onboarding_job_failed", result="failed",
                 detail={"job_id": target_id, "error": ERROR_PAYLOAD_INVALID},
             )
+            _evaluate_alerts(resolved_main)
         state = _raw_job_state(store, target_id)
         status = "failed" if failed or state is None else str(state["status"])
         return _job_result(
@@ -417,7 +448,9 @@ async def run_job(
     try:
         claimed = store.claim_onboarding_job(target_id, lease_seconds=lease_seconds)
     except AuthError:
-        _mark_corrupt_job_failed(store, target_id)
+        marked = _mark_corrupt_job_failed(store, target_id)
+        if marked:
+            _evaluate_alerts(resolved_main)
         return _job_result(
             target_id, "failed", ok=False, error=ERROR_PAYLOAD_INVALID,
             attempts=int(current.get("attempts") or 0),
@@ -440,7 +473,9 @@ async def run_job(
     except ValueError:
         now = store.now()
         try:
-            store.mark_onboarding_job_failed(target_id, ERROR_PAYLOAD_INVALID, available_at=now)
+            store.mark_onboarding_job_failed(
+                target_id, ERROR_PAYLOAD_INVALID, available_at=now, retryable=False,
+            )
         except Exception:  # noqa: BLE001
             pass
         _audit(
@@ -451,8 +486,10 @@ async def run_job(
                 "source_id": claimed.get("source_id"),
                 "error": ERROR_PAYLOAD_INVALID,
                 "attempts": int(claimed.get("attempts") or 1),
+                "retryable": False,
             },
         )
+        _evaluate_alerts(resolved_main)
         return _job_result(
             target_id, "failed", ok=False, error=ERROR_PAYLOAD_INVALID,
             attempts=int(claimed.get("attempts") or 1), available_at=now,
@@ -463,7 +500,8 @@ async def run_job(
     apply_fn = getattr(cf_module, "apply_onboarding_identity_ops", None)
     if not callable(apply_fn):
         return _mark_failed(
-            store, target_id, claimed, ERROR_APPLY_FAILED, True, account_id=account_id
+            store, target_id, claimed, ERROR_APPLY_FAILED, True,
+            account_id=account_id, main=resolved_main,
         )
     kwargs: dict[str, Any] = {
         "source_kind": claimed.get("source_kind") or "",
@@ -510,7 +548,8 @@ async def run_job(
     error_code = _map_error(raw.get("error") if isinstance(raw, Mapping) else None)
     retryable = True if not isinstance(raw, Mapping) else bool(raw.get("retryable", True))
     return _mark_failed(
-        store, target_id, claimed, error_code, retryable, account_id=account_id
+        store, target_id, claimed, error_code, retryable,
+        account_id=account_id, main=resolved_main,
     )
 
 

@@ -4,6 +4,8 @@ export type BatchAction = {
   label: string;
   onClick: () => void;
   tone?: "default" | "warn";
+  disabled?: boolean;
+  title?: string;
 };
 
 /** 列表批量选择后出现的操作条：显示已选数量、批量动作与取消选择。 */
@@ -11,10 +13,12 @@ export function BatchActionBar({
   count,
   actions,
   onClear,
+  note,
 }: {
   count: number;
   actions: BatchAction[];
   onClear: () => void;
+  note?: string;
 }) {
   if (count <= 0) return null;
   return (
@@ -26,10 +30,13 @@ export function BatchActionBar({
           variant="ghost"
           className={action.tone === "warn" ? "h-7 px-2 text-warn" : "h-7 px-2 text-primary"}
           onClick={action.onClick}
+          disabled={action.disabled}
+          title={action.title}
         >
           {action.label}
         </Button>
       ))}
+      {note ? <span className="text-[length:var(--text-caption)] text-warn">{note}</span> : null}
       <Button variant="ghost" className="ml-auto h-7 px-2 text-muted-foreground" onClick={onClear}>
         取消选择
       </Button>

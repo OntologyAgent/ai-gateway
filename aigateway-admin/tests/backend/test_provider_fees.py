@@ -725,6 +725,15 @@ class FeeToolTests(FeeTestBase):
             self.assertEqual(prefills["condition_json"], "{}")
             self.assertIn("percentage", prefills["effect_json"])
             self.assertEqual(proposed["form"]["action"], "plan_provider_fee_publish")
+            with_proposal = chat_write.propose("provider_fee_publish", {
+                "id": "new-fee", "name": "新平台费", "fee_type": "platform_fee",
+                "basis": "topup_amount", "charge_to": "on_top",
+                "effective_from": "2027-01-01T00:00:00+08:00",
+                "proposal_id": "tp_fee_1",
+            })
+            self.assertTrue(with_proposal["ok"], with_proposal)
+            self.assertEqual(with_proposal["defaults"].get("proposal_id"), "tp_fee_1")
+            self.assertNotIn("proposal_id", [f["name"] for f in with_proposal["form"]["fields"]])
 
             existing = chat_write.propose("provider_fee_publish", {"id": "or-card-fee", "effective_from": "2027-01-01T00:00:00Z"})
             self.assertTrue(existing["ok"], existing)

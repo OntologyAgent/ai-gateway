@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sqlite3
 import time
 from datetime import datetime, timezone
@@ -954,6 +955,311 @@ def tool_list_subscription_costs(args: dict) -> dict:
 
 
 
+def tool_tracking_status(args: dict) -> dict:
+    """上游动态跟踪状态只读摘要（M15.12）：待处理提案统计与最新几条、最近一次运行、启用来源与最近失败来源。
+    边界：只给摘要，不返回原文快照、整页内容或提案原始拟改字段；不会触发抓取或写入。
+    """
+    from server.tracking import api as tracking_api
+    from server.tracking import common as tracking_common
+
+    main = _admin()
+    raw = args.get("latest", 5)
+    if isinstance(raw, bool):
+        return {"ok": False, "error": "latest 必须是 1 到 20 的整数"}
+    try:
+        latest = int(raw if raw is not None and raw != "" else 5)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "latest 必须是 1 到 20 的整数"}
+    if latest < 1 or latest > 20:
+        return {"ok": False, "error": "latest 必须是 1 到 20 的整数"}
+    try:
+        overview = tracking_api.overview_data(main.ADMIN_DB, main.REGISTRY_DB, latest_limit=latest)
+        providers_payload = tracking_api.providers_data(main.ADMIN_DB, main.REGISTRY_DB)
+        runs_payload = tracking_api.runs_data(main.ADMIN_DB, limit=5)
+    except tracking_api.store.TrackingNotReady as exc:
+        return {"ok": False, "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "跟踪状态读不了（%s）" % type(exc).__name__}
+
+    proposals = []
+    for item in overview.get("latest_proposals") or []:
+        if not isinstance(item, dict):
+            continue
+        proposals.append(
+            {
+                "id": item.get("id"),
+                "provider_id": item.get("provider_id"),
+                "change_type": item.get("change_type"),
+                "change_level": item.get("change_level"),
+                "title": item.get("title"),
+                "target_op": item.get("target_op"),
+                "effective_from": item.get("effective_from"),
+                "source_id": item.get("source_id"),
+                "source_url": tracking_common.redact_text(item.get("source_url"), 500) or None,
+                "confidence": item.get("confidence"),
+                "merge_count": item.get("merge_count"),
+                "updated_at": item.get("updated_at"),
+            }
+        )
+    last_run = overview.get("last_run")
+    if isinstance(last_run, dict):
+        last_run = {
+            key: last_run.get(key)
+            for key in (
+                "run_id", "started_at", "finished_at", "trigger", "status", "provider_count",
+                "source_count", "changed_count", "failed_count", "analysis_mode", "triggered_by",
+            )
+        } | {"error_summary": tracking_common.redact_text(last_run.get("error_summary"), 300) or None}
+
+    enabled_sources: list[dict] = []
+    failed_sources: list[dict] = []
+    for provider in providers_payload.get("providers") or []:
+        if not isinstance(provider, dict):
+            continue
+        provider_id = str(provider.get("provider_id") or "")
+        for source in provider.get("sources") or []:
+            if not isinstance(source, dict):
+                continue
+            entry = {
+                "provider_id": provider_id,
+                "source_id": source.get("source_id"),
+                "kind": source.get("kind"),
+                "label": source.get("label") or "",
+                "url": tracking_common.redact_text(source.get("url"), 500) or None,
+                "last_checked_at": source.get("last_checked_at"),
+                "last_changed_at": source.get("last_changed_at"),
+                "last_http_status": source.get("last_http_status"),
+            }
+            if source.get("enabled"):
+                enabled_sources.append(entry)
+            if str(source.get("last_error") or "").strip():
+                failed_sources.append(
+                    entry
+                    | {
+                        "last_error": tracking_common.redact_text(source.get("last_error"), 200),
+                        "last_checked_at": source.get("last_checked_at"),
+                    }
+                )
+    failed_sources.sort(key=lambda item: str(item.get("last_checked_at") or ""), reverse=True)
+
+    recent_failures: list[dict] = []
+    for run in runs_payload.get("runs") or []:
+        if not isinstance(run, dict):
+            continue
+        for item in run.get("items") or []:
+            if not isinstance(item, dict) or item.get("status") != "failed":
+                continue
+            recent_failures.append(
+                {
+                    "run_id": run.get("run_id"),
+                    "started_at": run.get("started_at"),
+                    "provider_id": item.get("provider_id"),
+                    "source_id": item.get("source_id"),
+                    "http_status": item.get("http_status"),
+                    "error": tracking_common.redact_text(item.get("error"), 200) or None,
+                }
+            )
+    return {
+        "ok": True,
+        "sampled_at": overview.get("sampled_at"),
+        "pending": overview.get("pending") or {"total": 0, "by_type": {}},
+        "latest_proposals": proposals,
+        "last_run": last_run,
+        "enabled_sources": enabled_sources,
+        "failed_sources": failed_sources[:10],
+        "recent_failures": recent_failures[:10],
+        "note": "只读摘要：不返回原文快照、整页内容与提案原始拟改字段；触发抓取请用 tracking_run 表单。",
+    }
+
+
+def tool_list_tracking_sources(args: dict) -> dict:
+    """上游动态跟踪来源清单：按接入方列出模板来源 / 覆盖来源、启停与最近检查结果；只读，不触发抓取。"""
+    from server.tracking import api as tracking_api
+    from server.tracking import common as tracking_common
+
+    main = _admin()
+    provider_id = str(args.get("provider_id") or "").strip() or None
+    if provider_id is not None and not re.fullmatch(r"[a-z0-9_-]{1,64}", provider_id):
+        return {"ok": False, "error": "provider_id 只能是 1 到 64 位小写字母、数字、- 和 _" }
+    try:
+        payload = tracking_api.providers_data(main.ADMIN_DB, main.REGISTRY_DB)
+    except tracking_api.store.TrackingNotReady as exc:
+        return {"ok": False, "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "跟踪来源读不了（%s）" % type(exc).__name__}
+    rows: list[dict] = []
+    for provider in payload.get("providers") or []:
+        if not isinstance(provider, dict):
+            continue
+        pid = str(provider.get("provider_id") or "")
+        if provider_id is not None and pid != provider_id:
+            continue
+        for source in provider.get("sources") or []:
+            if not isinstance(source, dict):
+                continue
+            rows.append(
+                {
+                    "provider_id": pid,
+                    "provider_name": provider.get("name"),
+                    "provider_enabled": bool(provider.get("enabled")),
+                    "tracking_enabled": bool(provider.get("tracking_enabled")),
+                    "scope_status": provider.get("scope_status"),
+                    "source_id": source.get("source_id"),
+                    "kind": source.get("kind"),
+                    "label": source.get("label") or "",
+                    "url": tracking_common.redact_text(source.get("url"), 500) or None,
+                    "enabled": bool(source.get("enabled")),
+                    "origin": source.get("origin") or "template",
+                    "template_overridden": bool(source.get("template_overridden")),
+                    "last_checked_at": source.get("last_checked_at"),
+                    "last_changed_at": source.get("last_changed_at"),
+                    "last_http_status": source.get("last_http_status"),
+                    "last_error": tracking_common.redact_text(source.get("last_error"), 200) or None,
+                }
+            )
+    return {
+        "ok": True,
+        "sampled_at": payload.get("sampled_at"),
+        "sources": rows,
+        "returned": len(rows),
+        "note": "只读：只给来源配置与最近检查摘要，不返回原文快照、页面正文或抓取内容。",
+    }
+
+
+def tool_list_tracking_runs(args: dict) -> dict:
+    """上游动态跟踪运行记录：最近若干次运行的触发、状态、计数与失败明细摘要；只读。"""
+    from server.tracking import api as tracking_api
+    from server.tracking import common as tracking_common
+
+    main = _admin()
+    raw = args.get("limit", 10)
+    if isinstance(raw, bool):
+        return {"ok": False, "error": "limit 必须是 1 到 20 的整数"}
+    try:
+        limit = int(raw if raw not in (None, "") else 10)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "limit 必须是 1 到 20 的整数"}
+    if limit < 1 or limit > 20:
+        return {"ok": False, "error": "limit 必须是 1 到 20 的整数"}
+    try:
+        payload = tracking_api.runs_data(main.ADMIN_DB, limit=limit)
+    except tracking_api.store.TrackingNotReady as exc:
+        return {"ok": False, "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "跟踪运行读不了（%s）" % type(exc).__name__}
+    runs: list[dict] = []
+    for run in payload.get("runs") or []:
+        if not isinstance(run, dict):
+            continue
+        items = []
+        for item in run.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            items.append(
+                {
+                    "provider_id": item.get("provider_id"),
+                    "source_id": item.get("source_id"),
+                    "status": item.get("status"),
+                    "http_status": item.get("http_status"),
+                    "error": tracking_common.redact_text(item.get("error"), 200) or None,
+                }
+            )
+        runs.append(
+            {
+                "run_id": run.get("run_id"),
+                "started_at": run.get("started_at"),
+                "finished_at": run.get("finished_at"),
+                "trigger": run.get("trigger"),
+                "triggered_by": run.get("triggered_by"),
+                "status": run.get("status"),
+                "provider_count": run.get("provider_count"),
+                "source_count": run.get("source_count"),
+                "changed_count": run.get("changed_count"),
+                "failed_count": run.get("failed_count"),
+                "analysis_mode": run.get("analysis_mode"),
+                "error_summary": tracking_common.redact_text(run.get("error_summary"), 300) or None,
+                "items": items[:20],
+            }
+        )
+    return {
+        "ok": True,
+        "sampled_at": payload.get("sampled_at"),
+        "runs": runs,
+        "returned": len(runs),
+        "note": "只读：只给运行摘要与失败项，不返回原文快照或页面正文。",
+    }
+
+
+def tool_list_provider_balances(args: dict) -> dict:
+    """上游余额 / 套餐额度最新快照：只读管理库与模板目录，不调用上游余额接口、不写快照。"""
+    from server.system import provider_balance
+
+    main = _admin()
+    raw = args.get("provider_ids")
+    if raw in (None, ""):
+        provider_ids = None
+    elif isinstance(raw, str):
+        provider_ids = raw
+    elif isinstance(raw, list) and all(isinstance(item, str) for item in raw):
+        provider_ids = raw
+    else:
+        return {"ok": False, "error": "provider_ids 必须是接入方编号数组或逗号分隔文本"}
+    try:
+        status, payload = provider_balance.latest_balances(
+            provider_ids,
+            registry_db=main.REGISTRY_DB,
+            admin_db=main.ADMIN_DB,
+            gateway_base_url=main.GATEWAY_BASE_URL,
+            admin_token=main.GATEWAY_ADMIN_TOKEN,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "上游余额读不了（%s）" % type(exc).__name__}
+    if status != 200:
+        code = str((payload or {}).get("error") or "provider_balance_unavailable")
+        return {"ok": False, "error": provider_balance.ERROR_TEXT.get(code, code)}
+    balance_fields = ("type", "currency", "remaining", "total", "used", "unlimited")
+    pool_fields = ("id", "window", "unit", "limit", "used", "remaining", "reset_at", "unlimited", "state")
+    rows = []
+    for item in (payload or {}).get("providers") or []:
+        if not isinstance(item, dict):
+            continue
+        latest = item.get("latest") if isinstance(item.get("latest"), dict) else {}
+        raw_balance = latest.get("balance") if isinstance(latest.get("balance"), dict) else {}
+        raw_quota = latest.get("quota") if isinstance(latest.get("quota"), dict) else {}
+        balances = [
+            {key: entry.get(key) for key in balance_fields if key in entry}
+            for entry in (raw_balance.get("items") or [])[:5]
+            if isinstance(entry, dict)
+        ]
+        quota_pools = [
+            {key: entry.get(key) for key in pool_fields if key in entry}
+            for entry in (raw_quota.get("pools") or [])[:5]
+            if isinstance(entry, dict)
+        ]
+        rows.append(
+            {
+                "provider_id": item.get("provider_id"),
+                "provider_name": item.get("provider_name"),
+                "enabled": bool(item.get("enabled")),
+                "support": item.get("support"),
+                "unsupported_reason": item.get("unsupported_reason"),
+                "latest_status": latest.get("status"),
+                "fetched_at": latest.get("fetched_at"),
+                "error_code": latest.get("error_code"),
+                "last_success_at": item.get("last_success_at"),
+                "balances": balances,
+                "quota_pools": quota_pools,
+            }
+        )
+    return {
+        "ok": True,
+        "sampled_at": (payload or {}).get("sampled_at"),
+        "providers": rows,
+        "returned": len(rows),
+        "note": "只读最新快照，不触发上游刷新；需要刷新时到接入方页面手动查询。",
+    }
+
+
 def tool_list_change_proposals(args: dict) -> dict:
     """上游动态跟踪提案摘要（V1.2 WP5B）：可按状态、变化类型与接入方过滤；返回摘要、状态、生效期、合并次数与证据链接，不返回整页原文与快照。"""
     from server.tracking import store as tracking_store
@@ -1143,7 +1449,7 @@ def tool_list_keys(args: dict) -> dict:
 
 
 def tool_usage_summary(args: dict) -> dict:
-    """按 UTC 日汇总的调用数与令牌，按六维度之一分组（M5.2 日汇总）。"""
+    """按统计时区自然日汇总调用数与令牌，按十个维度之一分组（M5.2 日汇总）。"""
     from server.usage import summary as usage_summary_q
 
     main = _admin()
@@ -1254,9 +1560,9 @@ def tool_usage_events(args: dict) -> dict:
             params.append(value)
     status = str(args.get("status") or "").strip()
     if status:
-        where.append("status = ?")
+        where.append("status_code = ?")
         params.append(status)
-    wanted = ("status", "latency_ms", "endpoint_id")
+    wanted = ("status_code", "latency_ms", "endpoint_id", "usage_state")
     try:
         conn = _ro(path)
         try:
@@ -1272,9 +1578,6 @@ def tool_usage_events(args: dict) -> dict:
             conn.close()
     except sqlite3.Error as exc:
         return {"ok": False, "error": "用量库读不了（%s）" % type(exc).__name__}
-    for row in rows:
-        row["tokens_in"] = row.get("tokens_in") or 0
-        row["tokens_out"] = row.get("tokens_out") or 0
     return {"ok": True, "window_hours": hours, "events": rows, "returned": len(rows)}
 
 
@@ -1515,7 +1818,7 @@ def tool_list_accounts(args: dict) -> dict:
 
 
 def tool_list_permission_matrix(args: dict) -> dict:
-    """只读权限矩阵：7 个角色 × 24 个动作的规则（M14.2）。"""
+    """只读权限矩阵：按 permissions.py 的 ACTIONS × 当前角色规则（M14.2）。"""
     main = _admin()
     try:
         payload = main.matrix_payload()
@@ -1617,6 +1920,8 @@ def tool_list_alerts(args: dict) -> dict:
         limit = 20
     if not main.ADMIN_DB or not Path(main.ADMIN_DB).exists():
         return {"ok": True, "rules": [], "events": [], "note": "管理库未配置"}
+    channels: list[dict] = []
+    silences: list[dict] = []
     try:
         conn = _ro(main.ADMIN_DB)
         try:
@@ -1644,11 +1949,51 @@ def tool_list_alerts(args: dict) -> dict:
                     (limit,),
                 ).fetchall()
             ]
+            try:
+                channel_rows = conn.execute("SELECT * FROM notification_channels ORDER BY id").fetchall()
+            except sqlite3.Error:
+                channel_rows = []
+            for row in channel_rows:
+                try:
+                    raw_config = json.loads(row["config_json"] or "{}")
+                except (TypeError, ValueError):
+                    raw_config = {}
+                if not isinstance(raw_config, dict):
+                    raw_config = {}
+                channels.append(
+                    {
+                        "id": row["id"],
+                        "kind": row["kind"],
+                        "name": row["name"],
+                        "enabled": bool(row["enabled"]),
+                        "config": raw_config,
+                    }
+                )
+            try:
+                silence_rows = conn.execute("SELECT * FROM alert_silences ORDER BY starts_at DESC").fetchall()
+            except sqlite3.Error:
+                silence_rows = []
+            for row in silence_rows:
+                try:
+                    kinds = json.loads(row["kinds_json"] or "[]")
+                except (TypeError, ValueError):
+                    kinds = []
+                silences.append(
+                    {
+                        "id": row["id"],
+                        "reason": row["reason"],
+                        "starts_at": row["starts_at"],
+                        "ends_at": row["ends_at"],
+                        "kinds": kinds if isinstance(kinds, list) else [],
+                        "created_by": row["created_by"],
+                        "created_at": row["created_at"],
+                    }
+                )
         finally:
             conn.close()
     except (sqlite3.Error, ValueError):
-        return {"ok": True, "rules": [], "events": [], "note": "告警表尚未就绪"}
-    return {"ok": True, "rules": rules, "events": events}
+        return {"ok": True, "rules": [], "events": [], "channels": [], "silences": [], "note": "告警表尚未就绪"}
+    return {"ok": True, "rules": rules, "events": events, "channels": channels, "silences": silences}
 
 
 def tool_list_model_groups(args: dict) -> dict:
@@ -1904,6 +2249,45 @@ READ_TOOLS = [
         "required": [],
         "handler": tool_list_change_proposals,
     },
+    {
+        "name": "tracking_status",
+        "summary": "上游动态跟踪状态只读摘要：待处理提案统计与最新几条（含来源链接与生效期）、最近一次运行、启用来源与最近失败来源摘要。只读，不返回原文快照、整页内容或原始拟改字段，也不触发抓取。",
+        "properties": {
+            "latest": {"type": "integer", "description": "最新待处理提案返回几条，默认 5，最多 20"},
+        },
+        "required": [],
+        "handler": tool_tracking_status,
+    },
+    {
+        "name": "list_tracking_sources",
+        "summary": "上游动态跟踪来源清单：各接入方已登记来源的类型、启停、来源（模板或管理面覆盖）、最近检查时间、HTTP 状态与失败摘要。只读，不触发抓取，不返回页面原文。",
+        "properties": {
+            "provider_id": {"type": "string", "description": "只看这个接入方的来源"},
+        },
+        "required": [],
+        "handler": tool_list_tracking_sources,
+    },
+    {
+        "name": "list_tracking_runs",
+        "summary": "上游动态跟踪最近运行记录：触发方式、状态、接入方 / 来源 / 变化 / 失败计数、错误摘要与失败项。只读，不返回原文快照。",
+        "properties": {
+            "limit": {"type": "integer", "description": "最多返回几条运行，默认 10，最多 20"},
+        },
+        "required": [],
+        "handler": tool_list_tracking_runs,
+    },
+    {
+        "name": "list_provider_balances",
+        "summary": "上游余额与套餐额度最新快照：各接入方的模板支持状态、最近成功查询时间、余额项（剩余 / 已用 / 总额 / 币种）与套餐额度池。只读，不调用上游余额接口、不写快照。",
+        "properties": {
+            "provider_ids": {
+                "type": "string",
+                "description": "可选：接入方编号，多个用英文逗号分隔",
+            },
+        },
+        "required": [],
+        "handler": tool_list_provider_balances,
+    },
 
 
     {
@@ -1953,11 +2337,11 @@ READ_TOOLS = [
     },
     {
         "name": "usage_summary",
-        "summary": "按 UTC 日汇总的调用数与令牌，可按组织 / 项目 / 应用 / 密钥 / 模型 / 服务商分组。",
+        "summary": "按统计时区自然日汇总调用数与令牌，可按日期 / 组织 / 项目 / 应用 / 密钥 / 用户 / 团队 / Agent / 模型 / 服务商分组。",
         "properties": {
-            "window_days": {"type": "integer", "description": "最近多少个 UTC 日（含今日），默认 1，最多 366"},
+            "window_days": {"type": "integer", "description": "最近多少个自然日（含今日，按统计时区），默认 1，最多 366"},
             "window_hours": {"type": "integer", "description": "兼容旧参数：按小时换算成天数（最多 720 小时）"},
-            "group_by": {"type": "string", "enum": ["org", "project", "application", "key", "model", "provider"], "description": "分组维度，默认 org"},
+            "group_by": {"type": "string", "enum": ["day", "org", "project", "application", "key", "user", "team", "agent", "model", "provider"], "description": "分组维度，默认 org"},
         },
         "required": [],
         "handler": tool_usage_summary,
@@ -2044,7 +2428,7 @@ READ_TOOLS = [
     },
     {
         "name": "list_permission_matrix",
-        "summary": "只读权限矩阵：7 个角色 × 24 个动作的规则（按角色 × 动作列出允许 / 禁止 / 仅绑定范围 / 按令牌授权）。",
+        "summary": "只读权限矩阵：按当前权限矩阵的角色 × 动作规则（按角色 × 动作列出允许 / 禁止 / 仅绑定范围 / 按令牌授权）。",
         "properties": {},
         "required": [],
         "handler": tool_list_permission_matrix,
@@ -2076,7 +2460,7 @@ READ_TOOLS = [
     },
     {
         "name": "list_alerts",
-        "summary": "V1.2 告警规则与最近告警事件（配额阈值 / 成本异常 / 上游故障 / 凭证到期 / 安全通知）；只读，不触发评估与通知发送。",
+        "summary": "V1.2 告警规则与最近告警事件（配额阈值 / 成本异常 / 上游故障 / 凭证到期 / 安全通知 / 入驻任务失败 / 上游跟踪失败）；只读，不触发评估与通知发送。",
         "properties": {"limit": {"type": "integer", "description": "最近事件条数，默认 20，最多 50"}},
         "required": [],
         "handler": tool_list_alerts,

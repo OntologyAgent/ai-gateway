@@ -33,7 +33,7 @@ from server.core.v13_schema import (
     BALANCE_HISTORY_SCHEMA_STATEMENTS,
 )
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 15
 
 # 与设计文档保持一致的 Argon2id 参数（单位：KiB / 次数 / 线程）
 ARGON2_TIME_COST = 2
@@ -250,7 +250,7 @@ REQUIRED_TABLES: dict[str, tuple[str, ...]] = {
     ),
     "admin_sessions": (
         "id", "account_id", "token_hash", "created_at", "expires_at", "last_seen_at",
-        "source_ip", "user_agent", "revoked_at", "revoke_reason",
+        "source_ip", "user_agent", "revoked_at", "revoke_reason", "via",
     ),
     "admin_auth_events": (
         "id", "ts", "event", "actor_id", "target_account_id", "login_name",
@@ -415,7 +415,7 @@ ONBOARDING_REQUIRED_TABLES: dict[str, tuple[str, ...]] = {
     "admin_onboarding_jobs": (
         "id", "source_kind", "source_id", "idempotency_key", "payload_json", "status",
         "attempts", "last_error", "available_at", "lease_until", "created_at", "updated_at",
-        "applied_at",
+        "applied_at", "retryable",
     ),
     "admin_account_identities": (
         "provider", "external_subject", "account_id", "email_at_provider",
@@ -424,6 +424,11 @@ ONBOARDING_REQUIRED_TABLES: dict[str, tuple[str, ...]] = {
     "admin_sso_transactions": (
         "id", "provider", "state_hash", "nonce", "code_verifier", "redirect_uri",
         "kind", "account_id", "expires_at", "consumed_at", "created_at",
+    ),
+    "admin_sso_email_requests": (
+        "id", "ticket_hash", "provider", "external_subject", "display_name", "email",
+        "token_hash", "expires_at", "consumed_at", "revoked_at", "send_count", "attempts",
+        "source_ip", "user_agent", "created_at", "updated_at",
     ),
 }
 REQUIRED_TABLES.update(ONBOARDING_REQUIRED_TABLES)
@@ -1079,7 +1084,8 @@ ONBOARDING_SCHEMA_STATEMENTS: tuple[str, ...] = (
         lease_until INTEGER,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        applied_at TEXT
+        applied_at TEXT,
+        retryable INTEGER
     );
     """,
     "CREATE INDEX IF NOT EXISTS idx_admin_onboarding_jobs_source "
@@ -1126,6 +1132,36 @@ SSO_SCHEMA_STATEMENTS: tuple[str, ...] = (
 )
 SSO_SCHEMA_SQL = "\n".join(SSO_SCHEMA_STATEMENTS)
 
+# V1.6 M17.22：SSO 未提供已验证邮箱时，先要求补录邮箱并验证；只存待登录票据与
+# 验证令牌的 SHA-256，不存明文票据、令牌或 provider 令牌。
+SSO_EMAIL_SCHEMA_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS admin_sso_email_requests (
+        id TEXT PRIMARY KEY,
+        ticket_hash TEXT NOT NULL UNIQUE,
+        provider TEXT NOT NULL,
+        external_subject TEXT NOT NULL,
+        display_name TEXT NOT NULL DEFAULT '',
+        email TEXT COLLATE NOCASE,
+        token_hash TEXT UNIQUE,
+        expires_at INTEGER NOT NULL,
+        consumed_at INTEGER,
+        revoked_at INTEGER,
+        send_count INTEGER NOT NULL DEFAULT 0,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        source_ip TEXT,
+        user_agent TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_admin_sso_email_requests_expires "
+    "ON admin_sso_email_requests(expires_at);",
+    "CREATE INDEX IF NOT EXISTS idx_admin_sso_email_requests_email "
+    "ON admin_sso_email_requests(email);",
+)
+SSO_EMAIL_SCHEMA_SQL = "\n".join(SSO_EMAIL_SCHEMA_STATEMENTS)
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS admin_accounts (
     id TEXT PRIMARY KEY,
@@ -1152,7 +1188,8 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
     source_ip TEXT,
     user_agent TEXT,
     revoked_at INTEGER,
-    revoke_reason TEXT
+    revoke_reason TEXT,
+    via TEXT NOT NULL DEFAULT 'password'
 );
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_account ON admin_sessions(account_id);
 CREATE TABLE IF NOT EXISTS admin_auth_events (
@@ -1175,7 +1212,7 @@ CREATE TABLE IF NOT EXISTS admin_account_roles (
     updated_by TEXT,
     updated_at TEXT NOT NULL
 );
-""" + CHAT_TURN_LOGS_SCHEMA + REAUTH_TOKENS_SCHEMA + PRICING_SCHEMA_SQL + PRICING_LOOKUP_SCHEMA_SQL + TRACKING_SCHEMA_SQL + SUBSCRIPTION_COST_SCHEMA_SQL + V12_SCHEMA_SQL + INVITATIONS_TABLE_SQL + INVITATIONS_INDEX_SQL + ONBOARDING_SCHEMA_SQL + SSO_SCHEMA_SQL + BALANCE_HISTORY_SCHEMA_SQL
+""" + CHAT_TURN_LOGS_SCHEMA + REAUTH_TOKENS_SCHEMA + PRICING_SCHEMA_SQL + PRICING_LOOKUP_SCHEMA_SQL + TRACKING_SCHEMA_SQL + SUBSCRIPTION_COST_SCHEMA_SQL + V12_SCHEMA_SQL + INVITATIONS_TABLE_SQL + INVITATIONS_INDEX_SQL + ONBOARDING_SCHEMA_SQL + SSO_SCHEMA_SQL + SSO_EMAIL_SCHEMA_SQL + BALANCE_HISTORY_SCHEMA_SQL
 
 
 def _quote_ident(name: str) -> str:
@@ -1280,7 +1317,49 @@ def _migrate_to_v13(conn: sqlite3.Connection) -> None:
         conn.execute("BEGIN IMMEDIATE")
         for statement in BALANCE_HISTORY_SCHEMA_STATEMENTS:
             conn.execute(statement)
-        conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        conn.execute("PRAGMA user_version=13")
+        conn.execute("COMMIT")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise
+
+
+def _migrate_to_v14(conn: sqlite3.Connection) -> None:
+    """v13→v14：会话登录方式列与开通任务可重试标记；单事务幂等升级。"""
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        session_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(admin_sessions)").fetchall()
+        }
+        if session_cols and "via" not in session_cols:
+            conn.execute(
+                "ALTER TABLE admin_sessions ADD COLUMN via TEXT NOT NULL DEFAULT 'password'"
+            )
+        job_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(admin_onboarding_jobs)").fetchall()
+        }
+        if job_cols and "retryable" not in job_cols:
+            conn.execute("ALTER TABLE admin_onboarding_jobs ADD COLUMN retryable INTEGER")
+        conn.execute("PRAGMA user_version=14")
+        conn.execute("COMMIT")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise
+
+
+def _migrate_to_v15(conn: sqlite3.Connection) -> None:
+    """v14→v15：新增 SSO 邮箱补录与验证表；单事务幂等升级。"""
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        for statement in SSO_EMAIL_SCHEMA_STATEMENTS:
+            conn.execute(statement)
+        conn.execute("PRAGMA user_version=15")
         conn.execute("COMMIT")
     except Exception:
         try:
@@ -1378,6 +1457,12 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     if 0 < version < 13:
         # v12→v13：上游余额 / 额度快照表；幂等，失败回滚。
         _migrate_to_v13(conn)
+    if 0 < version < 14:
+        # v13→v14：会话登录方式与开通任务可重试标记；幂等，失败回滚。
+        _migrate_to_v14(conn)
+    if 0 < version < 15:
+        # v14→v15：SSO 邮箱补录与验证表；幂等，失败回滚。
+        _migrate_to_v15(conn)
     missing: list[str] = []
     for table, columns in REQUIRED_TABLES.items():
         rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
@@ -1490,14 +1575,37 @@ class AuthStore:
         )
         return {"id": invite_id, "token": token, "expires_at": expires_at}
 
+    def _record_required_audit(
+        self, conn: sqlite3.Connection, audit: dict[str, Any] | None,
+        *, defaults: dict[str, Any] | None = None, detail_extra: dict[str, Any] | None = None,
+    ) -> None:
+        """在调用方事务内写必需审计；写不进审计就抛错让整笔事务回滚。"""
+        if not audit:
+            return
+        payload = dict(audit)
+        for key, value in (defaults or {}).items():
+            if payload.get(key) is None:
+                payload[key] = value
+        detail = payload.get("detail")
+        if detail_extra:
+            merged = dict(detail) if isinstance(detail, dict) else {}
+            merged.update(detail_extra)
+            payload["detail"] = merged
+        self.record_auth_event(conn=conn, required=True, **payload)
+
     def create_account(
         self, login_name: Any, kind: Any = "internal", display_name: Any = "",
         created_by: str | None = None, invite: bool = True, account_id: str | None = None,
+        *, email: Any = None, audit: dict[str, Any] | None = None,
+        invite_audit: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         if kind not in ACCOUNT_KINDS:
             raise AuthError("invalid_kind", 400, "账号类型只能是 internal 或 external。")
         name = _validate_login_name(login_name)
         shown = _validate_display_name(display_name, name)
+        email_value: str | None = None
+        if email is not None and not (isinstance(email, str) and email.strip() == ""):
+            email_value = normalize_email(email)
         now = self.now()
         if account_id is not None:
             if not isinstance(account_id, str) or not account_id or len(account_id) > 64:
@@ -1509,14 +1617,28 @@ class AuthStore:
         with self._tx() as conn:
             try:
                 conn.execute(
-                    "INSERT INTO admin_accounts(id, kind, login_name, display_name, status, must_change_password, created_by, created_at) "
-                    "VALUES(?,?,?,?,?,?,?,?)",
-                    (account_id, kind, name, shown, "invited", 0, created_by, utc_iso(now)),
+                    "INSERT INTO admin_accounts(id, kind, login_name, display_name, status, must_change_password, "
+                    "created_by, created_at, email) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (account_id, kind, name, shown, "invited", 0, created_by, utc_iso(now), email_value),
                 )
-            except sqlite3.IntegrityError:
-                raise AuthError("login_name_conflict", 409, "登录名已存在。")
+            except sqlite3.IntegrityError as exc:
+                if "email" in str(exc).lower():
+                    raise AuthError("email_conflict", 409, "邮箱已被其他账号使用。") from exc
+                raise AuthError("login_name_conflict", 409, "登录名已存在。") from exc
             if invite:
                 invite_info = self._insert_invite(conn, account_id, created_by, now)
+            defaults = {"target_account_id": account_id, "login_name": name}
+            self._record_required_audit(conn, audit, defaults=defaults)
+            if invite_info is not None:
+                self._record_required_audit(
+                    conn, invite_audit, defaults=defaults,
+                    detail_extra={
+                        "target_type": "account",
+                        "invitation_id": invite_info["id"],
+                        "created_account": True,
+                        "delivery_status": None,
+                    },
+                )
         return self.get_account(account_id), invite_info
 
     def get_account(self, account_id: str) -> dict[str, Any]:
@@ -1540,7 +1662,10 @@ class AuthStore:
             ).fetchall()
         return [_row_to_public_account(row) for row in rows]
 
-    def set_account_email(self, account_id: str, email: Any, *, verified: bool = False) -> dict[str, Any]:
+    def set_account_email(
+        self, account_id: str, email: Any, *, verified: bool = False,
+        audit: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """规范化设置权威邮箱；空值清除邮箱与验证状态；冲突返回 email_conflict。"""
         now_iso = utc_iso(self.now())
         with self._tx() as conn:
@@ -1568,6 +1693,13 @@ class AuthStore:
                 )
             except sqlite3.IntegrityError:
                 raise AuthError("email_conflict", 409, "邮箱已被其他账号使用。")
+            self._record_required_audit(
+                conn, audit, defaults={"target_account_id": account_id},
+                detail_extra={
+                    "email_present": bool(normalized),
+                    "email_verified": bool(verified_at),
+                },
+            )
         return self.get_account(account_id)
 
     def find_account_by_email(self, email: Any) -> dict[str, Any] | None:
@@ -1683,7 +1815,10 @@ class AuthStore:
         with self._tx() as conn:
             conn.execute("UPDATE admin_accounts SET last_login_at=? WHERE id=?", (utc_iso(self.now()), account_id))
 
-    def issue_invite(self, account_id: str, created_by: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    def issue_invite(
+        self, account_id: str, created_by: str | None = None, *,
+        audit: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
         now = self.now()
         with self._tx() as conn:
             row = conn.execute("SELECT * FROM admin_accounts WHERE id=?", (account_id,)).fetchone()
@@ -1696,6 +1831,18 @@ class AuthStore:
                 (account_id,),
             )
             info = self._insert_invite(conn, account_id, created_by, now)
+            self._record_required_audit(
+                conn, audit,
+                defaults={
+                    "target_account_id": account_id,
+                    "login_name": row["login_name"],
+                },
+                detail_extra={
+                    "target_type": "account",
+                    "invitation_id": info["id"],
+                    "created_account": False,
+                },
+            )
         return self.get_account(account_id), info
 
     def get_invite_info(self, token: Any) -> dict[str, Any]:
@@ -1770,7 +1917,10 @@ class AuthStore:
             account_id = row["account_id"]
         return self.get_account(account_id)
 
-    def set_account_status(self, account_id: str, enabled: bool) -> dict[str, Any]:
+    def set_account_status(
+        self, account_id: str, enabled: bool, *, audit: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """停用 / 启用账号；给了 audit 就与状态变更同事务写审计，写不进审计整笔回滚。"""
         now = self.now()
         with self._tx() as conn:
             row = conn.execute("SELECT * FROM admin_accounts WHERE id=?", (account_id,)).fetchone()
@@ -1788,9 +1938,14 @@ class AuthStore:
                     "UPDATE admin_sessions SET revoked_at=?, revoke_reason='account_disabled' WHERE account_id=? AND revoked_at IS NULL",
                     (now, account_id),
                 )
+            if audit:
+                self.record_auth_event(conn=conn, required=True, **audit)
         return self.get_account(account_id)
 
-    def admin_reset_password(self, account_id: str, new_password: Any) -> dict[str, Any]:
+    def admin_reset_password(
+        self, account_id: str, new_password: Any, *, audit: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """管理员重置密码并强制下次改密；给了 audit 就与重置同事务写审计，写不进整笔回滚。"""
         validate_password_policy(new_password)
         new_hash = hash_password(new_password)
         now = self.now()
@@ -1808,11 +1963,20 @@ class AuthStore:
                 "UPDATE admin_sessions SET revoked_at=?, revoke_reason='password_reset' WHERE account_id=? AND revoked_at IS NULL",
                 (now, account_id),
             )
+            if audit:
+                self.record_auth_event(conn=conn, required=True, **audit)
         return self.get_account(account_id)
 
     def change_password(
-        self, account_id: str, current_password: Any, new_password: Any, current_session_id: str | None = None,
+        self, account_id: str, current_password: Any, new_password: Any,
+        current_session_id: str | None = None, *, via: str = "password",
+        audit: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if via != "password":
+            raise AuthError(
+                "password_change_requires_password", 403,
+                "单点登录会话不能修改本地密码，请通过身份提供商管理登录方式。",
+            )
         if not isinstance(current_password, str) or not current_password:
             raise AuthError("current_password_invalid", 400, "当前密码不正确。")
         validate_password_policy(new_password)
@@ -1835,16 +1999,21 @@ class AuthStore:
                 (new_hash, account_id),
             )
             if current_session_id:
-                conn.execute(
+                revoked = conn.execute(
                     "UPDATE admin_sessions SET revoked_at=?, revoke_reason='password_changed' "
                     "WHERE account_id=? AND id<>? AND revoked_at IS NULL",
                     (now, account_id, current_session_id),
                 )
             else:
-                conn.execute(
+                revoked = conn.execute(
                     "UPDATE admin_sessions SET revoked_at=?, revoke_reason='password_changed' WHERE account_id=? AND revoked_at IS NULL",
                     (now, account_id),
                 )
+            self._record_required_audit(
+                conn, audit,
+                defaults={"actor_id": account_id, "target_account_id": account_id},
+                detail_extra={"revoked_other_sessions": int(revoked.rowcount or 0)},
+            )
         return self.get_account(account_id)
 
     # ── 找回密码令牌（M14.13）────────────────────────────────
@@ -1857,7 +2026,10 @@ class AuthStore:
             return None
         return {"id": row["id"], "kind": row["kind"], "status": row["status"], "login_name": row["login_name"]}
 
-    def issue_password_reset(self, account_id: str, ttl_seconds: int = 600) -> dict[str, Any]:
+    def issue_password_reset(
+        self, account_id: str, ttl_seconds: int = 600, *,
+        audit: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """签发一次性重置令牌（只存 SHA-256，10 分钟有效）；内部账号不走自助找回。"""
         now = self.now()
         token = secrets.token_urlsafe(32)
@@ -1866,7 +2038,7 @@ class AuthStore:
         expires_at = utc_iso(now + int(ttl_seconds))
         token_id = _new_id("prt_", 12)
         with self._tx() as conn:
-            row = conn.execute("SELECT id, kind, status FROM admin_accounts WHERE id=?", (account_id,)).fetchone()
+            row = conn.execute("SELECT id, kind, status, login_name FROM admin_accounts WHERE id=?", (account_id,)).fetchone()
             if row is None:
                 raise AuthError("account_not_found", 404, "账号不存在。")
             if row["kind"] != "external":
@@ -1881,6 +2053,13 @@ class AuthStore:
                 "INSERT INTO password_reset_tokens (id, account_id, token_hash, expires_at, consumed_at, created_at) "
                 "VALUES (?,?,?,?,NULL,?)",
                 (token_id, account_id, token_hash, expires_at, now_iso),
+            )
+            self._record_required_audit(
+                conn, audit,
+                defaults={
+                    "target_account_id": account_id,
+                    "login_name": row["login_name"],
+                },
             )
         return {"token": token, "expires_at": expires_at, "ttl_seconds": int(ttl_seconds)}
 
@@ -1912,7 +2091,9 @@ class AuthStore:
             "expires_at": row["expires_at"],
         }
 
-    def consume_password_reset(self, token: Any, new_password: Any) -> dict[str, Any]:
+    def consume_password_reset(
+        self, token: Any, new_password: Any, *, audit: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """核销重置令牌并设置新密码：撤销全部会话、写审计；令牌只能成功消费一次。"""
         if not isinstance(token, str) or not token:
             raise AuthError("reset_invalid", 400, "重置链接无效。")
@@ -1922,7 +2103,7 @@ class AuthStore:
         now_iso = utc_iso(now)
         with self._tx() as conn:
             row = conn.execute(
-                "SELECT t.id, t.account_id, t.expires_at, t.consumed_at, a.status, a.kind "
+                "SELECT t.id, t.account_id, t.expires_at, t.consumed_at, a.status, a.kind, a.login_name "
                 "FROM password_reset_tokens t JOIN admin_accounts a ON a.id=t.account_id WHERE t.token_hash=?",
                 (_sha256_hex(token),),
             ).fetchone()
@@ -1944,19 +2125,30 @@ class AuthStore:
                 "UPDATE admin_accounts SET password_hash=?, must_change_password=0, status='active', disabled_at=NULL WHERE id=?",
                 (new_hash, row["account_id"]),
             )
-            conn.execute(
+            revoked = conn.execute(
                 "UPDATE admin_sessions SET revoked_at=?, revoke_reason='password_reset' "
                 "WHERE account_id=? AND revoked_at IS NULL",
                 (now, row["account_id"]),
             )
             account_id = row["account_id"]
+            self._record_required_audit(
+                conn, audit,
+                defaults={
+                    "actor_id": account_id,
+                    "target_account_id": account_id,
+                    "login_name": row["login_name"],
+                },
+                detail_extra={"revoked_sessions": int(revoked.rowcount or 0)},
+            )
         return self.get_account(account_id)
 
     # ── 会话 ──────────────────────────────────────────────
     def create_session(
         self, account_id: str, source_ip: Any = None, user_agent: Any = None,
-        idle_ttl: int | None = None, max_ttl: int | None = None,
+        idle_ttl: int | None = None, max_ttl: int | None = None, *, via: str = "password",
     ) -> dict[str, Any]:
+        if via not in ("password", "sso"):
+            raise AuthError("invalid_session_via", 400, "会话登录方式无效。")
         now = self.now()
         idle_value = int(idle_ttl) if idle_ttl is not None else session_idle_ttl_seconds()
         max_value = int(max_ttl) if max_ttl is not None else session_max_ttl_seconds()
@@ -1989,11 +2181,14 @@ class AuthStore:
                         (now, old["id"]),
                     )
             conn.execute(
-                "INSERT INTO admin_sessions(id, account_id, token_hash, created_at, expires_at, last_seen_at, source_ip, user_agent) "
-                "VALUES(?,?,?,?,?,?,?,?)",
-                (session_id, account_id, _sha256_hex(token), now, expires_at, now, _clean_ip(source_ip), _clean_ua(user_agent)),
+                "INSERT INTO admin_sessions(id, account_id, token_hash, created_at, expires_at, last_seen_at, source_ip, user_agent, via) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                (session_id, account_id, _sha256_hex(token), now, expires_at, now, _clean_ip(source_ip), _clean_ua(user_agent), via),
             )
-        return {"id": session_id, "token": token, "expires_at": expires_at, "ttl": max_value, "idle_ttl": idle_value}
+        return {
+            "id": session_id, "token": token, "expires_at": expires_at,
+            "ttl": max_value, "idle_ttl": idle_value, "via": via,
+        }
 
     def resolve_session(self, token: Any) -> dict[str, Any] | None:
         if not isinstance(token, str) or not token:
@@ -2033,7 +2228,7 @@ class AuthStore:
                 "login_name": row["login_name"],
                 "display_name": row["display_name"],
                 "session_id": row["id"],
-                "via": "password",
+                "via": row["via"] or "password",
                 "expires_at": row["expires_at"],
                 "idle_expires_at": min(row["expires_at"], now + idle_value),
                 "idle_ttl": idle_value,
@@ -2047,7 +2242,7 @@ class AuthStore:
         idle_value = session_idle_ttl_seconds()
         with self._ro() as conn:
             rows = conn.execute(
-                "SELECT id, created_at, expires_at, last_seen_at, source_ip, user_agent "
+                "SELECT id, created_at, expires_at, last_seen_at, source_ip, user_agent, via "
                 "FROM admin_sessions WHERE account_id=? AND revoked_at IS NULL AND expires_at>? AND last_seen_at>? "
                 "ORDER BY last_seen_at DESC, created_at DESC",
                 (account_id, now, now - idle_value),
@@ -2061,16 +2256,22 @@ class AuthStore:
                 "last_seen_at": row["last_seen_at"],
                 "source_ip": row["source_ip"],
                 "user_agent": row["user_agent"],
+                "via": row["via"] or "password",
                 "is_current": bool(current_session_id and row["id"] == current_session_id),
             })
         return result
 
-    def revoke_session(self, session_id: str, account_id: str, reason: str = "kicked") -> bool:
+    def revoke_session(
+        self, session_id: str, account_id: str, reason: str = "kicked", *,
+        audit: dict[str, Any] | None = None,
+    ) -> bool:
         with self._tx() as conn:
             cur = conn.execute(
                 "UPDATE admin_sessions SET revoked_at=?, revoke_reason=? WHERE id=? AND account_id=? AND revoked_at IS NULL",
                 (self.now(), reason, session_id, account_id),
             )
+            if cur.rowcount > 0:
+                self._record_required_audit(conn, audit)
             return cur.rowcount > 0
 
     def revoke_session_by_token(self, token: Any, reason: str = "logout") -> str | None:
@@ -2089,21 +2290,34 @@ class AuthStore:
             )
             return row["account_id"]
 
-    def revoke_other_sessions(self, account_id: str, keep_session_id: str, reason: str = "revoke_others") -> int:
+    def revoke_other_sessions(
+        self, account_id: str, keep_session_id: str, reason: str = "revoke_others", *,
+        audit: dict[str, Any] | None = None,
+    ) -> int:
         with self._tx() as conn:
             cur = conn.execute(
                 "UPDATE admin_sessions SET revoked_at=?, revoke_reason=? WHERE account_id=? AND id<>? AND revoked_at IS NULL",
                 (self.now(), reason, account_id, keep_session_id),
             )
-            return cur.rowcount
+            count = int(cur.rowcount or 0)
+            self._record_required_audit(
+                conn, audit, detail_extra={"revoked_others": count},
+            )
+            return count
 
-    def revoke_all_sessions(self, account_id: str, reason: str) -> int:
+    def revoke_all_sessions(
+        self, account_id: str, reason: str, *, audit: dict[str, Any] | None = None,
+    ) -> int:
         with self._tx() as conn:
             cur = conn.execute(
                 "UPDATE admin_sessions SET revoked_at=?, revoke_reason=? WHERE account_id=? AND revoked_at IS NULL",
                 (self.now(), reason, account_id),
             )
-            return cur.rowcount
+            count = int(cur.rowcount or 0)
+            self._record_required_audit(
+                conn, audit, detail_extra={"revoked_all": count},
+            )
+            return count
 
     # ── 审计 ──────────────────────────────────────────────
     def record_auth_event(

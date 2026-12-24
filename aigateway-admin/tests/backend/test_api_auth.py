@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 import unittest
@@ -61,6 +62,15 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
 
     async def login(self, name: str = "root", password: str = PASSWORD):
         return await self.client.post("/api/auth/login", json={"username": name, "password": password})
+
+    async def accept_invite(self, token: str, password: str) -> httpx.Response:
+        """用独立匿名客户端接受邀请，避免签发的新会话覆盖已登录管理员 Cookie。"""
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main.app), base_url="http://test",
+        ) as client:
+            return await client.post(
+                "/api/auth/invite/accept", json={"token": token, "password": password}
+            )
 
     async def test_login_session_and_logout(self):
         response = await self.client.get("/api/auth/session")
@@ -173,12 +183,13 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(info.json()["target_type"], "account")
         self.assertEqual(info.json()["login_name"], "ops.user")
         self.assertTrue(info.json()["requires_password"])
-        weak = await self.client.post("/api/auth/invite/accept", json={"token": token, "password": "short"})
+        weak = await self.accept_invite(token, "short")
         self.assertEqual(weak.status_code, 400)
-        accepted = await self.client.post("/api/auth/invite/accept", json={"token": token, "password": PASSWORD})
+        accepted = await self.accept_invite(token, PASSWORD)
         self.assertEqual(accepted.status_code, 200, accepted.text)
         self.assertTrue(accepted.json()["activated"])
-        reused = await self.client.post("/api/auth/invite/accept", json={"token": token, "password": PASSWORD})
+        self.assertIn(main.COOKIE_NAME, accepted.headers.get("set-cookie", ""))
+        reused = await self.accept_invite(token, PASSWORD)
         self.assertEqual(reused.status_code, 400)
 
         bad_role = await self.client.post(f"/api/auth/accounts/{account['id']}/role", json={"role": "nope"})
@@ -282,6 +293,297 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(changed.json()["must_change_password"])
         self.assertEqual((await self.client.get("/api/auth/session")).status_code, 200)
 
+    async def test_login_audit_records_session_id(self):
+        ok = await self.login()
+        self.assertEqual(ok.status_code, 200, ok.text)
+        sessions = await self.client.get("/api/auth/sessions")
+        self.assertEqual(sessions.status_code, 200, sessions.text)
+        current = next(s for s in sessions.json()["sessions"] if s["is_current"])
+        events = await self.client.get("/api/auth/events?event=login_success")
+        self.assertEqual(events.status_code, 200, events.text)
+        rows = events.json()["events"]
+        self.assertTrue(rows)
+        self.assertEqual(rows[0]["detail"]["session_id"], current["id"])
+
+    async def test_forgot_password_limiter_is_uniform_for_known_and_unknown(self):
+        self.assertEqual((await self.login()).status_code, 200)
+        created = await self.client.post(
+            "/api/auth/accounts",
+            json={"login_name": "ext.user", "display_name": "外部用户", "kind": "external", "invite": True},
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        token = created.json()["invite"]["token"]
+        self.assertEqual(
+            (await self.accept_invite(token, PASSWORD)).status_code,
+            200,
+        )
+
+        async def check(login_name: str) -> None:
+            limiter = LoginRateLimiter(window_seconds=900, limit=3, lock_seconds=900)
+            with mock.patch.object(password_reset_routes, "_FORGOT_LIMITER", limiter):
+                for _ in range(3):
+                    response = await self.client.post("/api/auth/forgot-password", json={"login_name": login_name})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(response.json(), {"ok": True, "message": password_reset_routes.GENERIC_MESSAGE})
+                blocked = await self.client.post("/api/auth/forgot-password", json={"login_name": login_name})
+                self.assertEqual(blocked.status_code, 429)
+                self.assertIn("Retry-After", blocked.headers)
+
+        await check("nobody")
+        await check("ext.user")
+
+    async def test_reset_link_internal_account_and_non_admin_forbidden(self):
+        self.assertEqual((await self.login()).status_code, 200)
+        internal = await self.client.post(f"/api/auth/accounts/{self.root_id}/reset-link")
+        self.assertEqual(internal.status_code, 400, internal.text)
+        self.assertEqual(internal.json()["error"], "reset_not_applicable")
+
+        member, invite = self.store.create_account(
+            "reset.member", "internal", "Reset Member", created_by=self.root_id,
+        )
+        self.store.accept_invite(invite["token"], PASSWORD)
+        self.perm.set_role(member["id"], "internal_member", updated_by="test")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main.app), base_url="http://test",
+        ) as client:
+            login = await client.post(
+                "/api/auth/login", json={"username": "reset.member", "password": PASSWORD},
+            )
+            self.assertEqual(login.status_code, 200, login.text)
+            denied = await client.post(f"/api/auth/accounts/{self.root_id}/reset-link")
+            self.assertEqual(denied.status_code, 403, denied.text)
+            self.assertEqual(denied.json().get("action"), "account.write")
+
+    async def test_non_platform_admin_account_write_routes_forbidden(self):
+        member, invite = self.store.create_account(
+            "member.ui", "internal", "Member UI", created_by=self.root_id,
+        )
+        self.store.accept_invite(invite["token"], PASSWORD)
+        self.perm.set_role(member["id"], "internal_member", updated_by="test")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main.app), base_url="http://test",
+        ) as client:
+            login = await client.post(
+                "/api/auth/login", json={"username": "member.ui", "password": PASSWORD},
+            )
+            self.assertEqual(login.status_code, 200, login.text)
+            attempts = [
+                await client.post("/api/auth/accounts", json={"login_name": "forbidden.create"}),
+                await client.post(f"/api/auth/accounts/{self.root_id}/invite"),
+                await client.post(
+                    f"/api/auth/accounts/{self.root_id}/invitations/inv_missing/revoke"
+                ),
+            ]
+            for response in attempts:
+                self.assertEqual(response.status_code, 403, response.text)
+                self.assertEqual(response.json().get("action"), "account.write")
+            self.assertIsNone(self.store.find_account_by_login("forbidden.create"))
+
+    async def test_sso_session_reports_via_and_rejects_password_change(self):
+        self.assertEqual((await self.login()).status_code, 200)
+        sso = self.store.create_session(self.root_id, "127.0.0.1", "ua", via="sso")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main.app),
+            base_url="http://test",
+            cookies={main.COOKIE_NAME: sso["token"]},
+        ) as client:
+            session = await client.get("/api/auth/session")
+            self.assertEqual(session.status_code, 200, session.text)
+            self.assertEqual(session.json()["via"], "sso")
+            sessions = await client.get("/api/auth/sessions")
+            self.assertEqual(sessions.status_code, 200, sessions.text)
+            current = next(row for row in sessions.json()["sessions"] if row["is_current"])
+            self.assertEqual(current["via"], "sso")
+            with mock.patch(
+                "server.system.alerts.notify_security_event", new=mock.AsyncMock(),
+            ) as notify:
+                denied = await client.post(
+                    "/api/auth/password/change",
+                    json={"current_password": PASSWORD, "new_password": "NewStrongPassw0rd!"},
+                )
+            self.assertEqual(denied.status_code, 403, denied.text)
+            self.assertEqual(denied.json()["error"], "password_change_requires_password")
+            notify.assert_not_awaited()
+        self.assertTrue(self.store.authenticate_password("root", PASSWORD))
+        self.assertEqual(self.store.list_auth_events(event="password_changed"), [])
+
+    async def test_password_change_keeps_current_revokes_others_and_notifies_once(self):
+        self.assertEqual((await self.login()).status_code, 200)
+        with mock.patch.dict("os.environ", {"MAX_SESSIONS_PER_ACCOUNT": "5"}):
+            other = self.store.create_session(self.root_id, "10.0.0.2", "other")
+        with mock.patch(
+            "server.system.alerts.notify_security_event", new=mock.AsyncMock(),
+        ) as notify:
+            changed = await self.client.post(
+                "/api/auth/password/change",
+                json={"current_password": PASSWORD, "new_password": "NewStrongPassw0rd!"},
+            )
+            self.assertEqual(changed.status_code, 200, changed.text)
+            notify.assert_awaited_once()
+        self.assertTrue(self.store.authenticate_password("root", "NewStrongPassw0rd!"))
+        self.assertFalse(self.store.authenticate_password("root", PASSWORD))
+        self.assertIsNone(self.store.resolve_session(other["token"]))
+        self.assertEqual((await self.client.get("/api/auth/session")).status_code, 200)
+        events = self.store.list_auth_events(event="password_changed")
+        self.assertEqual(len(events), 1)
+        blob = json.dumps(events, ensure_ascii=False, default=str)
+        self.assertNotIn(PASSWORD, blob)
+        self.assertNotIn("NewStrongPassw0rd!", blob)
+        self.assertNotIn("$argon2id$", blob)
+        self.assertEqual(events[0]["detail"].get("revoked_other_sessions"), 1)
+        for body, code in (
+            ({"current_password": 123, "new_password": "AnotherStrongPassw0rd!"}, "current_password_invalid"),
+            ({"current_password": "NewStrongPassw0rd!", "new_password": 123}, "password_policy"),
+            ({"current_password": "NewStrongPassw0rd!", "new_password": "x" * 129}, "password_policy"),
+        ):
+            with self.subTest(code=code):
+                response = await self.client.post("/api/auth/password/change", json=body)
+                self.assertEqual(response.status_code, 400, response.text)
+                self.assertEqual(response.json()["error"], code)
+
+    async def test_invite_accept_cookie_yields_valid_password_session(self):
+        self.assertEqual((await self.login()).status_code, 200)
+        created = await self.client.post(
+            "/api/auth/accounts",
+            json={"login_name": "cookie.user", "display_name": "Cookie", "kind": "internal", "role": "ops", "invite": True},
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        token = created.json()["invite"]["token"]
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=main.app), base_url="http://test",
+        ) as invitee:
+            accepted = await invitee.post(
+                "/api/auth/invite/accept", json={"token": token, "password": PASSWORD},
+            )
+            self.assertEqual(accepted.status_code, 200, accepted.text)
+            self.assertEqual(accepted.json(), {"activated": True, "login_name": "cookie.user"})
+            self.assertIn(main.COOKIE_NAME, invitee.cookies)
+            session = await invitee.get("/api/auth/session")
+            self.assertEqual(session.status_code, 200, session.text)
+            self.assertEqual(session.json()["via"], "password")
+            self.assertEqual(session.json()["account"]["login_name"], "cookie.user")
+            # 管理员会话未被覆盖
+            self.assertEqual((await self.client.get("/api/auth/session")).json()["account"]["login_name"], "root")
+
+    async def test_admin_reset_password_rate_limited_and_audits_failures(self):
+        self.assertEqual((await self.login()).status_code, 200)
+        created = await self.client.post(
+            "/api/auth/accounts",
+            json={"login_name": "ops.reset", "display_name": "运维", "kind": "internal", "role": "ops", "invite": True},
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        target = created.json()["account"]
+        token = created.json()["invite"]["token"]
+        self.assertEqual(
+            (await self.accept_invite(token, PASSWORD)).status_code,
+            200,
+        )
+
+        limiter = LoginRateLimiter(limit=2, lock_seconds=900)
+        with mock.patch.object(main, "_REAUTH_LIMITER", limiter):
+            for _ in range(2):
+                bad = await self.client.post(
+                    f"/api/auth/accounts/{target['id']}/reset-password",
+                    json={"admin_password": "wrong-password", "new_password": "NewStrongPassw0rd!"},
+                )
+                self.assertEqual(bad.status_code, 403)
+            blocked = await self.client.post(
+                f"/api/auth/accounts/{target['id']}/reset-password",
+                json={"admin_password": PASSWORD, "new_password": "NewStrongPassw0rd!"},
+            )
+            self.assertEqual(blocked.status_code, 429)
+            self.assertIn("Retry-After", blocked.headers)
+        failures = self.store.list_auth_events(limit=20, event="reauth_failed")
+        self.assertEqual(len(failures), 2)
+        self.assertEqual(failures[0]["detail"]["scope"], "account.reset_password")
+        self.assertEqual(failures[0]["actor_id"], self.root_id)
+
+        with mock.patch.object(main, "_REAUTH_LIMITER", LoginRateLimiter(limit=2, lock_seconds=900)):
+            ok = await self.client.post(
+                f"/api/auth/accounts/{target['id']}/reset-password",
+                json={"admin_password": PASSWORD, "new_password": "NewStrongPassw0rd!"},
+            )
+        self.assertEqual(ok.status_code, 200, ok.text)
+        self.assertTrue(self.store.get_account(target["id"])["must_change_password"])
+
+    async def test_account_security_writes_fail_closed_when_audit_fails(self):
+        self.assertEqual((await self.login()).status_code, 200)
+        created = await self.client.post(
+            "/api/auth/accounts",
+            json={"login_name": "audit.target", "display_name": "目标", "kind": "internal", "role": "ops", "invite": True},
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        target = created.json()["account"]
+        token = created.json()["invite"]["token"]
+        self.assertEqual(
+            (await self.accept_invite(token, PASSWORD)).status_code,
+            200,
+        )
+
+        with mock.patch.object(self.store, "record_auth_event", side_effect=sqlite3.OperationalError("audit down")):
+            reset = await self.client.post(
+                f"/api/auth/accounts/{target['id']}/reset-password",
+                json={"admin_password": PASSWORD, "new_password": "NewStrongPassw0rd!"},
+            )
+        self.assertEqual(reset.status_code, 503)
+        self.assertFalse(self.store.get_account(target["id"])["must_change_password"])
+        self.assertTrue(self.store.verify_account_password(target["id"], PASSWORD))
+
+        with mock.patch.object(main, "_REAUTH_LIMITER", LoginRateLimiter()):
+            with mock.patch.object(self.store, "record_auth_event", side_effect=sqlite3.OperationalError("audit down")):
+                disabled = await self.client.post(f"/api/auth/accounts/{target['id']}/disable")
+        self.assertEqual(disabled.status_code, 503)
+        self.assertEqual(self.store.get_account(target["id"])["status"], "active")
+
+        # 账号创建与邀请：审计失败整笔回滚
+        with mock.patch.object(self.store, "record_auth_event", side_effect=sqlite3.OperationalError("audit down")):
+            create_failed = await self.client.post(
+                "/api/auth/accounts",
+                json={"login_name": "rollback.create", "display_name": "回滚", "kind": "internal", "role": "ops", "invite": True},
+            )
+        self.assertEqual(create_failed.status_code, 503)
+        self.assertIsNone(self.store.find_account_by_login("rollback.create"))
+
+        pending, pending_invite = self.store.create_account(
+            "rollback.invite", "internal", "待重发", created_by=self.root_id,
+        )
+
+        def invitation_count(account_id: str) -> int:
+            conn = sqlite3.connect(self.admin)
+            try:
+                return conn.execute(
+                    "SELECT COUNT(*) FROM admin_invitations WHERE target_type='account' AND account_id=?",
+                    (account_id,),
+                ).fetchone()[0]
+            finally:
+                conn.close()
+
+        before_invitations = invitation_count(pending["id"])
+        with mock.patch.object(self.store, "record_auth_event", side_effect=sqlite3.OperationalError("audit down")):
+            invite_failed = await self.client.post(f"/api/auth/accounts/{pending['id']}/invite")
+        self.assertEqual(invite_failed.status_code, 503)
+        self.assertEqual(invitation_count(pending["id"]), before_invitations)
+        self.assertTrue(self.store.get_invite_info(pending_invite["token"])["valid"])
+
+        # 会话撤销：审计失败不撤销会话
+        target_session = self.store.create_session(target["id"], "10.0.0.8", "ua")
+        with mock.patch.object(self.store, "record_auth_event", side_effect=sqlite3.OperationalError("audit down")):
+            revoke_failed = await self.client.delete(
+                f"/api/auth/accounts/{target['id']}/sessions/{target_session['id']}"
+            )
+        self.assertEqual(revoke_failed.status_code, 503)
+        self.assertIsNotNone(self.store.resolve_session(target_session["token"]))
+
+        # 自行改密：审计失败不修改密码、不撤销其他会话
+        with mock.patch.object(self.store, "record_auth_event", side_effect=sqlite3.OperationalError("audit down")):
+            change_failed = await self.client.post(
+                "/api/auth/password/change",
+                json={"current_password": PASSWORD, "new_password": "NewStrongPassw0rd!"},
+            )
+        self.assertEqual(change_failed.status_code, 503)
+        self.assertTrue(self.store.authenticate_password("root", PASSWORD))
+        self.assertFalse(self.store.authenticate_password("root", "NewStrongPassw0rd!"))
+
     async def test_forgot_and_reset_password_flow(self):
         self.assertEqual((await self.login()).status_code, 200)
         created = await self.client.post(
@@ -291,7 +593,7 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(created.status_code, 200, created.text)
         ext = created.json()["account"]
         token = created.json()["invite"]["token"]
-        accepted = await self.client.post("/api/auth/invite/accept", json={"token": token, "password": PASSWORD})
+        accepted = await self.accept_invite(token, PASSWORD)
         self.assertEqual(accepted.status_code, 200, accepted.text)
 
         unknown = await self.client.post("/api/auth/forgot-password", json={"login_name": "nobody"})

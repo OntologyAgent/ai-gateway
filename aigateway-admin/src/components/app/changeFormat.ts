@@ -149,8 +149,6 @@ export const opLabels: Record<string, { label: string; verb: string }> = {
   "team.member.remove": { label: "团队成员", verb: "移除" },
   "org.upsert": { label: "组织", verb: "" },
   "org.disable": { label: "组织", verb: "停用" },
-  "subject.upsert": { label: "主体", verb: "" },
-  "subject.disable": { label: "主体", verb: "停用" },
   "dictionary.upsert": { label: "归属字典", verb: "" },
   "dictionary.disable": { label: "归属字典", verb: "停用" },
   "key.create": { label: "密钥", verb: "" },
@@ -186,6 +184,15 @@ export const opLabels: Record<string, { label: string; verb: string }> = {
   "account.reset_password": { label: "账号", verb: "重置密码" },
   "account.invite": { label: "账号", verb: "重发邀请" },
   "session.revoke": { label: "会话", verb: "撤销" },
+  // M15.11：上游跟踪提案生命周期
+  "tracking.discovered": { label: "上游跟踪", verb: "发现变化" },
+  "tracking.merged": { label: "上游跟踪", verb: "合并提案" },
+  "tracking.edited": { label: "上游跟踪", verb: "编辑提案" },
+  "tracking.applying": { label: "上游跟踪", verb: "确认生效中" },
+  "tracking.applied": { label: "上游跟踪", verb: "已生效" },
+  "tracking.apply_failed": { label: "上游跟踪", verb: "生效失败" },
+  "tracking.ignored": { label: "上游跟踪", verb: "忽略提案" },
+  "tracking.rejected": { label: "上游跟踪", verb: "驳回提案" },
 };
 
 /** 主体类操作。kind、name 这两个字段名组织和主体都有，含义不同，要按操作分开翻译。 */
@@ -200,7 +207,10 @@ const isPriceOp = (op?: string) => Boolean(op && (op.startsWith("price.") || op.
 /** 操作的中文名（「改了什么」这行与差异卡标题共用）。认不出来的原样返回。 */
 export function operationLabel(op: string): string {
   const meta = opLabels[op];
-  if (!meta) return op;
+  if (!meta) {
+    if (op.startsWith("tracking.")) return "上游跟踪 " + op.slice("tracking.".length);
+    return op;
+  }
   return meta.verb ? meta.label + " " + meta.verb : meta.label;
 }
 

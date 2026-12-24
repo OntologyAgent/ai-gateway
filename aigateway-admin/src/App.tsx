@@ -30,8 +30,10 @@ import { Register } from "@/pages/Register";
 import { RegisterVerify } from "@/pages/RegisterVerify";
 import { AcceptInvite } from "@/pages/AcceptInvite";
 import { ResetPassword } from "@/pages/ResetPassword";
+import { SsoEmail } from "@/pages/SsoEmail";
 import { Onboarding } from "@/pages/Onboarding";
 import { Governance } from "@/pages/Governance";
+import { ModelCatalog } from "@/pages/ModelCatalog";
 import { Alerts } from "@/pages/Alerts";
 import { DeniedRequests } from "@/pages/DeniedRequests";
 import { Security } from "@/pages/Security";
@@ -89,6 +91,10 @@ export default function App() {
     return <RegisterVerify />;
   }
 
+  if (publicPage === "sso-email") {
+    return <SsoEmail />;
+  }
+
   if (publicPage === "register") {
     return <Register />;
   }
@@ -113,6 +119,7 @@ export default function App() {
         <Route path="providers/:id" element={<RequireAction action="config.read"><ProviderDetail /></RequireAction>} />
         <Route path="upstreams" element={<RequireAction action="config.read"><Upstreams /></RequireAction>} />
         <Route path="governance" element={<RequireAction action="config.read"><Governance /></RequireAction>} />
+        <Route path="catalog" element={<RequireAction action="catalog.read"><ModelCatalog /></RequireAction>} />
         <Route path="alerts" element={<RequireAction action="config.read"><Alerts /></RequireAction>} />
         <Route path="denied-requests" element={<RequireAction action="audit.read"><DeniedRequests /></RequireAction>} />
         <Route path="playground" element={<RequireAction action="key.read"><Playground /></RequireAction>} />

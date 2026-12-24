@@ -15,7 +15,7 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from server.system.catalog_governance import read_quotas
+from server.system.catalog_governance import read_model_groups, read_quotas
 
 router = APIRouter()
 
@@ -40,15 +40,43 @@ def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+def _model_visible_to_scope(name: str, groups: dict[str, dict], scope: dict) -> bool:
+    """Playground 模型清单按发布状态与组织可见性裁剪：绑定组织账号只能看到发布且对其可见的模型组。
+
+    不受限内部角色保留管理面原有口径（含未发布模型，供内部调试）；受限角色失败关闭，
+    未配置属性行或库读不到时一律不可见，不绕过 M3.3 发布矩阵。
+    """
+    if scope.get("unrestricted"):
+        return True
+    if scope.get("invalid"):
+        return False
+    group = groups.get(name)
+    if group is None:
+        return False
+    if not group.get("published", False):
+        return False
+    if group.get("visibility_mode") == "selected":
+        org_ids = list(scope.get("org_ids") or ([scope["org_id"]] if scope.get("org_id") else []))
+        visible = {str(org) for org in (group.get("visible_orgs") or [])}
+        return any(str(org) in visible for org in org_ids)
+    return True
+
+
 @router.get("/api/playground/models")
 async def playground_models(request: Request) -> JSONResponse:
     """Playground 轻量模型能力元数据（只需 key.read，不需要 config.read）。
 
     按启用中的 chat 接入点聚合每个模型组的协议与思考档位；不返回任何凭证/上游地址。
+    非不受限角色只看到已发布且对其可见的模型组。
     """
     main = _main()
-    if main._session(request) is None:
+    ctx = main._session(request)
+    if ctx is None:
         return main._unauthorized()
+    from server.auth import bindings
+
+    scope = bindings.scope_for_ctx(main, ctx)
+    groups = {str(group["id"]): group for group in read_model_groups(main.REGISTRY_DB)}
     if not main.REGISTRY_DB or not Path(main.REGISTRY_DB).exists():
         return JSONResponse({"error": "registry_not_configured"}, status_code=503)
 
@@ -110,10 +138,14 @@ async def playground_models(request: Request) -> JSONResponse:
             if item[key] is None and isinstance(row.get(key), int):
                 item[key] = row[key]
 
+    visible = [
+        item for item in grouped.values()
+        if _model_visible_to_scope(str(item["model_name"]), groups, scope)
+    ]
     return JSONResponse(
         {
             "sampled_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "models": list(grouped.values()),
+            "models": visible,
         }
     )
 
@@ -123,13 +155,13 @@ def _lookup_key(main, key_hash: str) -> dict | None:
     """按 key_hash 找虚拟密钥的归属字段；找不到/库不可读返回 None（不报错）。"""
     if not main.KEYS_DB or not Path(main.KEYS_DB).exists():
         return None
-    wanted = ("id", "allowed_models") + tuple(column for _, column in _SCOPE_COLUMNS)
+    wanted = ("id", "allowed_models", "default_project_id") + tuple(column for _, column in _SCOPE_COLUMNS)
     try:
         conn = sqlite3.connect(f"file:{main.KEYS_DB}?mode=ro", uri=True, timeout=5)
         conn.row_factory = sqlite3.Row
         try:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(virtual_keys)").fetchall()}
-            selected = [column for column in wanted if column in columns]
+            selected = [column for column in dict.fromkeys(wanted) if column in columns]
             if "id" not in selected:
                 return None
             row = conn.execute(
@@ -139,7 +171,9 @@ def _lookup_key(main, key_hash: str) -> dict | None:
             if row is None:
                 return None
             info = {column: row[column] for column in selected}
-            # organization_id 缺失时按团队回推
+            if not info.get("project_id") and info.get("default_project_id"):
+                info["project_id"] = info["default_project_id"]
+            # organization_id 缺失时按团队 / 唯一组织成员关系回推
             if not info.get("organization_id") and info.get("team_id"):
                 try:
                     team = conn.execute(
@@ -150,11 +184,52 @@ def _lookup_key(main, key_hash: str) -> dict | None:
                         info["organization_id"] = team[0]
                 except sqlite3.Error:
                     pass
+            if not info.get("organization_id") and info.get("user_id"):
+                try:
+                    found = conn.execute(
+                        "SELECT DISTINCT m.organization_id FROM organization_memberships m "
+                        "JOIN organizations o ON o.id = m.organization_id "
+                        "WHERE m.user_id = ? AND m.enabled = 1 AND o.enabled = 1",
+                        (info["user_id"],),
+                    ).fetchall()
+                    orgs = {str(item[0]) for item in found if item[0]}
+                    if len(orgs) == 1:
+                        info["organization_id"] = next(iter(orgs))
+                except sqlite3.Error:
+                    pass
             return info
         finally:
             conn.close()
     except sqlite3.Error:
         return None
+
+
+def _key_in_scope(scope: dict, key_info: dict | None) -> bool:
+    """受限调用者只能按自己绑定范围内的密钥预检（跨组织 / 跨项目一律视为未匹配）。"""
+    if key_info is None:
+        return False
+    if scope.get("unrestricted"):
+        return True
+    if scope.get("invalid"):
+        return False
+    from server.auth import bindings
+
+    if not bindings.can_see_org(scope, key_info.get("organization_id")):
+        return False
+    project = key_info.get("project_id") or key_info.get("default_project_id")
+    return bindings.can_see_project(scope, project)
+
+
+def _sanitize_route(data: dict, model: str) -> dict:
+    """受限调用者的脱敏路由预判：只保留可用性布尔，绝不透传接入点 / 候选 / 路由原因。"""
+    visible = data.get("visible") is not False
+    selected = data.get("selected_endpoint_id")
+    available = bool(visible and isinstance(selected, str) and selected)
+    return {
+        "model": str(data.get("model") or model),
+        "visible": visible,
+        "available": available,
+    }
 
 
 def _matching_quotas(main, key_info: dict | None) -> list[dict]:
@@ -192,10 +267,20 @@ async def playground_preflight(request: Request) -> JSONResponse:
     """发送前预检：按模型预览路由（含密钥可见性/模型白名单）并返回该密钥相关配额余量。
 
     密钥只以 SHA-256 哈希参与查找；网关预判失败时返回 200 与 route_error，不阻塞发送。
+    绑定/受限调用者必须提供本组织绑定范围内的 key_hash（缺失 422），只返回脱敏后的路由
+    可用性布尔（不含 selected_endpoint_id / candidates / reason / 接入点 / 上游信息）；
+    未匹配或范围外密钥按未匹配处理，不调用网关也不泄露其配额。
     """
     main = _main()
-    if main._session(request) is None:
+    ctx = main._session(request)
+    if ctx is None:
         return main._unauthorized()
+    from server.auth import bindings
+
+    scope = bindings.scope_for_ctx(main, ctx)
+    restricted = not scope.get("unrestricted")
+    if restricted and scope.get("invalid"):
+        return main._forbidden("key.read", reason="no_binding", message="当前账号没有有效的组织绑定。")
     try:
         body = await request.json()
     except ValueError:
@@ -209,15 +294,23 @@ async def playground_preflight(request: Request) -> JSONResponse:
     if entry_format not in _ENTRY_FORMATS:
         return JSONResponse({"error": "invalid_entry_format"}, status_code=422)
     key_hash = body.get("key_hash")
+    if restricted and (key_hash is None or key_hash == ""):
+        return JSONResponse({"error": "invalid_parameters", "detail": "key_hash 必填"}, status_code=422)
     if key_hash not in (None, ""):
         if not isinstance(key_hash, str) or not _KEY_HASH_RE.fullmatch(key_hash):
             return JSONResponse({"error": "invalid_key_hash"}, status_code=422)
 
     key_info = _lookup_key(main, key_hash) if isinstance(key_hash, str) and key_hash else None
+    if restricted and key_info is not None and not _key_in_scope(scope, key_info):
+        key_info = None
     quotas = _matching_quotas(main, key_info)
     route = None
     route_error = None
-    if not main.GATEWAY_ADMIN_TOKEN:
+    can_preview = (not restricted) or key_info is not None
+    if not can_preview:
+        # 受限角色没有匹配到本范围密钥：直接返回未匹配，不调用网关（避免查询全局路由）
+        pass
+    elif not main.GATEWAY_ADMIN_TOKEN:
         route_error = "admin_token_not_configured"
     else:
         payload: dict = {"model": model.strip(), "entry_format": entry_format}
@@ -244,7 +337,7 @@ async def playground_preflight(request: Request) -> JSONResponse:
             if res.status_code >= 400 or not isinstance(data, dict):
                 route_error = "gateway_rejected"
             else:
-                route = data
+                route = _sanitize_route(data, model.strip()) if restricted else data
         except httpx.HTTPError:
             route_error = "gateway_unreachable"
 

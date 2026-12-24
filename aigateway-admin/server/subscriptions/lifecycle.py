@@ -220,6 +220,13 @@ def classify_balance_result(item: Mapping[str, Any] | None) -> tuple[str, str]:
     return "unknown", "unknown"
 
 
+def _streak_bucket(reason: str) -> str:
+    """把失效原因归并为连续计数键：401 与 403 视为同一「上游认证拒绝」桶。"""
+    parts = sorted({part.strip() for part in str(reason or "").split(";") if part.strip()})
+    mapped = ["upstream_auth" if part in ("upstream_401", "upstream_403") else part for part in parts]
+    return ";".join(sorted(set(mapped))) or "unknown"
+
+
 def reset_inactive_streaks() -> None:
     """清空进程内连续失效计数（测试隔离与手动重置用）。"""
     _INACTIVE_STREAKS.clear()
@@ -418,7 +425,7 @@ async def _default_disable_lines(
         reload_info = await main._gateway_reload()
         reload_ok = bool(reload_info.get("ok"))
         try:
-            await main._record_reload(source_ip, reload_info, None)
+            await main._record_reload(source_ip, reload_info, None, actor=actor)
         except Exception:  # noqa: BLE001
             pass
         return {
@@ -451,7 +458,7 @@ async def _default_disable_lines(
         reload_ok = bool(reload_info.get("ok"))
         reload_detail = reload_info.get("detail")
         try:
-            await main._record_reload(source_ip, reload_info, change_id)
+            await main._record_reload(source_ip, reload_info, change_id, actor=actor)
         except Exception:  # noqa: BLE001
             pass
     return {
@@ -617,10 +624,11 @@ async def _run_once_unlocked(
             verdict, reason = "unknown", ";".join(sorted({why for _, why in verdicts}))
 
         if verdict == "inactive":
-            required = 1 if reason == "no_active_plan" else AUTH_INACTIVE_CONFIRMATIONS
+            bucket = _streak_bucket(reason)
+            required = 1 if "no_active_plan" in bucket else AUTH_INACTIVE_CONFIRMATIONS
             previous_reason, previous_count = _INACTIVE_STREAKS.get(holding_id, ("", 0))
-            count = previous_count + 1 if previous_reason == reason else 1
-            _INACTIVE_STREAKS[holding_id] = (reason, count)
+            count = previous_count + 1 if previous_reason == bucket else 1
+            _INACTIVE_STREAKS[holding_id] = (bucket, count)
             if count < required:
                 skipped += 1
                 actions.append({

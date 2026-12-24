@@ -914,6 +914,14 @@ class PlanToolTests(PlanTestBase):
             self.assertIn('"mode": "api_price"', prefills["credit_charge_json"])
             self.assertIn('"wait_for": "5h"', prefills["overage_json"])
             self.assertEqual(proposed["form"]["action"], "plan_billing_plan_publish")
+            with_proposal = chat_write.propose("billing_plan_publish", {
+                "id": "new-plan", "provider_id": "zhipu", "product_line": "glm_coding",
+                "name": "新套餐", "currency": "CNY", "effective_from": "2027-01-01T00:00:00+08:00",
+                "proposal_id": "tp_plan_1",
+            })
+            self.assertTrue(with_proposal["ok"], with_proposal)
+            self.assertEqual(with_proposal["defaults"].get("proposal_id"), "tp_plan_1")
+            self.assertNotIn("proposal_id", [f["name"] for f in with_proposal["form"]["fields"]])
 
             existing = chat_write.propose("billing_plan_publish", {"id": "glm-coding-lite", "effective_from": "2027-01-01T00:00:00Z"})
             self.assertTrue(existing["ok"], existing)

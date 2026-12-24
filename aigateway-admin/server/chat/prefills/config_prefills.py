@@ -77,6 +77,7 @@ def _key_rotate_row(key_id: str) -> tuple[dict | None, str | None]:
                     "agent_id",
                     "is_service_account",
                     "project_id",
+                    "blocked",
                 ),
             )
             extra = "".join(", " + column for column in cols)
@@ -406,6 +407,8 @@ def prefill_key_rotate(args: dict) -> tuple[dict | None, str | None]:
         return None, "没有这把密钥：" + key_id
     if not row.get("enabled"):
         return None, "这把密钥已停用或吊销，不能轮换"
+    if row.get("blocked"):
+        return None, "这把密钥已被临时封禁，解封后才能轮换"
     expires_at = str(row.get("expires_at") or "")
     if expires_at and _past_iso(expires_at):
         return None, "这把密钥已经过期（" + expires_at + "），不能轮换"
@@ -449,6 +452,25 @@ def prefill_key_rotate(args: dict) -> tuple[dict | None, str | None]:
         "agent_id": str(row.get("agent_id") or ""),
         "service_account": "1" if row.get("is_service_account") else "0",
         "old_expires_at": expires_at,
+    }, None
+
+
+def prefill_tracking_run(args: dict) -> tuple[dict | None, str | None]:
+    """手动运行上层动态跟踪：provider_id / source_id 均可不填，留空即全量运行。"""
+    provider_id = str(args.get("provider_id") or "").strip()
+    source_id = str(args.get("source_id") or "").strip()
+    if not provider_id and not source_id:
+        scope_text = "全量运行所有跟踪中的接入方与已启用数据源"
+    elif provider_id and not source_id:
+        scope_text = "仅运行接入方 " + provider_id + " 的已启用数据源"
+    elif provider_id and source_id:
+        scope_text = "仅重试接入方 " + provider_id + " 的数据源 " + source_id
+    else:
+        scope_text = "需要同时填写接入方编号才能重试单个数据源"
+    return {
+        "provider_id": provider_id,
+        "source_id": source_id,
+        "scope": scope_text,
     }, None
 
 

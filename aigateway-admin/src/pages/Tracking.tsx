@@ -24,6 +24,7 @@ import {
   fetchTrackingProviders,
   fetchTrackingRuns,
   proposalPrefill,
+  retryTrackingSource,
   runStatusLabel,
   setTrackingProvider,
   syntheticEndpoint,
@@ -36,6 +37,7 @@ import {
   type TrackingRun,
   type TrackingSource,
 } from "@/lib/tracking";
+import { formatTrackingRunNotice } from "@/lib/trackingChat";
 
 type Tab = "providers" | "runs" | "proposals";
 type Notice = { tone: "ok" | "warn"; text: string };
@@ -59,6 +61,7 @@ export function Tracking() {
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [running, setRunning] = useState(false);
+  const [retryingKey, setRetryingKey] = useState<string | null>(null);
   const [sourceSheet, setSourceSheet] = useState<SourceSheetState | null>(null);
   const [proposalFilter, setProposalFilter] = useState("pending");
   const [detailProposalId, setDetailProposalId] = useState<string | null>(null);
@@ -137,6 +140,23 @@ export function Tracking() {
       load();
     } finally {
       setRunning(false);
+    }
+  };
+
+  const retrySource = async (providerId: string, sourceId: string) => {
+    if (!canWrite) return;
+    const key = providerId + "/" + sourceId;
+    setRetryingKey(key);
+    setNotice(null);
+    try {
+      const result = await retryTrackingSource(providerId, sourceId);
+      setNotice({ tone: "ok", text: formatTrackingRunNotice(result, { providerId, sourceId }) });
+      load();
+    } catch (e) {
+      setNotice({ tone: "warn", text: e instanceof Error ? e.message : "重试数据源失败" });
+      load();
+    } finally {
+      setRetryingKey(null);
     }
   };
 
@@ -298,9 +318,13 @@ export function Tracking() {
           error={error}
           notReady={notReady}
           canWrite={canWrite}
+          retryingKey={retryingKey}
           onSelectProvider={setSelectedProviderId}
           onToggleProvider={toggleProvider}
           onToggleSource={toggleSource}
+          onRetrySource={(source) => {
+            if (selectedProvider) void retrySource(selectedProvider.provider_id, source.source_id);
+          }}
           onCreateSource={() => setSourceSheet({ mode: "create", source: null })}
           onEditSource={(source) => setSourceSheet({ mode: "override", source })}
         />
@@ -313,7 +337,9 @@ export function Tracking() {
           loading={loading}
           canWrite={canWrite}
           running={running}
+          retryingKey={retryingKey}
           onTriggerRun={triggerRun}
+          onRetryItem={(providerId, sourceId) => void retrySource(providerId, sourceId)}
         />
         </TabsContent>
 

@@ -130,12 +130,60 @@ def holding_covers_model(plan_config: dict[str, Any], model: str) -> bool:
     return model in allowed
 
 
+def _next_period(period: str) -> str:
+    year = int(period[:4])
+    month = int(period[5:])
+    if month == 12:
+        return f"{year + 1:04d}-01"
+    return f"{year:04d}-{month + 1:02d}"
+
+
+def prorate_holding_periods(holding: dict[str, Any], offset_minutes: int = 0) -> dict[str, int]:
+    """有固定结束时间的订阅：把实付固定费按各账期重叠秒数用最大余数法分摊。
+
+    返回 {period: amount_micros}，所有账期合计严格等于实付金额（设计 §6.2）。
+    无结束时间或服务期非法的持有返回空字典（由单账期函数按当月天数摊销）。
+    """
+    starts = parse_iso_utc(holding.get("starts_at"))
+    ends = parse_iso_utc(holding.get("ends_at")) if holding.get("ends_at") else None
+    if starts is None or ends is None or ends <= starts:
+        return {}
+    paid = int(holding.get("paid_amount_micros") or 0)
+    if paid <= 0:
+        return {}
+    local_start = starts + timedelta(minutes=int(offset_minutes))
+    period = f"{local_start.year:04d}-{local_start.month:02d}"
+    weights: list[tuple[str, int]] = []
+    guard = 0
+    while guard < 2400:
+        guard += 1
+        try:
+            period_start, period_end = period_bounds_utc(period, offset_minutes)
+        except ValueError:
+            break
+        p_start = parse_iso_utc(period_start)
+        p_end = parse_iso_utc(period_end)
+        assert p_start is not None and p_end is not None
+        if p_start >= ends:
+            break
+        overlap_start = max(starts, p_start)
+        overlap_end = min(ends, p_end)
+        if overlap_end > overlap_start:
+            seconds = int((overlap_end - overlap_start).total_seconds())
+            if seconds > 0:
+                weights.append((period, seconds))
+        period = _next_period(period)
+    if not weights:
+        return {}
+    return allocate_amount(paid, weights)
+
+
 def prorate_holding_amount(
     holding: dict[str, Any], period: str, offset_minutes: int = 0
 ) -> dict[str, Any] | None:
     """把持有实付固定费按服务期摊到指定账期；不重叠返回 None。
 
-    - 有明确结束时间：按服务期总秒数直线摊销，本期取重叠部分。
+    - 有明确结束时间：按服务期总秒数直线摊销，各账期用最大余数法分摊，合计严格等于实付金额。
     - 无结束时间（持续订阅）：按本期统计月天数摊销，本期取重叠天数。
     - 金额为整数 micros，四舍五入到 1 micro。
     """
@@ -153,11 +201,10 @@ def prorate_holding_amount(
         return None
     paid = int(holding.get("paid_amount_micros") or 0)
     if ends is not None:
-        service_seconds = (ends - starts).total_seconds()
-        if service_seconds <= 0:
+        shares = prorate_holding_periods(holding, offset_minutes)
+        if period not in shares:
             return None
-        overlap_seconds = (overlap_end - overlap_start).total_seconds()
-        amount = round_half_up(int(paid * overlap_seconds * 1_000_000), int(service_seconds * 1_000_000)) if paid else 0
+        amount = shares[period]
     else:
         total_seconds = (p_end - p_start).total_seconds()
         overlap_seconds = (overlap_end - overlap_start).total_seconds()

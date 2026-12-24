@@ -16,6 +16,7 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "agw-usage-summary-"));
 const ADMIN_DB = path.join(TMP, "admin.db");
 const GOOD_DB = path.join(TMP, "usage-good.db");
 const OLD_DB = path.join(TMP, "usage-old.db");
+const KEYS_DB = path.join(TMP, "keys.db");
 const LOG_FILE = path.join(TMP, "admin.log");
 const PORT = 9700 + Math.floor(Math.random() * 150);
 const OLD_PORT = PORT + 1;
@@ -32,7 +33,8 @@ const P_ROOT = "root usage summary uat 0";
 const P_COST = "cost usage summary uat 1";
 const P_VIEWER = "viewer usage summary uat 2";
 const P_EXT = "ext usage summary uat 3";
-secrets.push(P_ROOT, P_COST, P_VIEWER, P_EXT);
+const P_ORG = "org usage summary uat 4";
+secrets.push(P_ROOT, P_COST, P_VIEWER, P_EXT, P_ORG);
 
 function day(offset) {
   return new Date(Date.now() - offset * 86400e3).toISOString().slice(0, 10);
@@ -61,6 +63,16 @@ function setupUsage() {
   execFileSync("sqlite3", [OLD_DB, "CREATE TABLE usage_events (request_id TEXT PRIMARY KEY, ts TEXT NOT NULL, tenant_id TEXT NOT NULL, virtual_key_id TEXT, org_id TEXT, model TEXT, status_code INTEGER, tokens_in INTEGER, tokens_out INTEGER); INSERT INTO usage_events VALUES ('e1','" + TODAY + "T01:00:00Z','t1','k1','org-a','m-alpha',200,10,5);"]);
 }
 
+function setupKeys() {
+  // 身份库最小表：只用于组织成员关系推导 org_admin 绑定范围（M10.2 / M10.9）。
+  execFileSync("sqlite3", [
+    KEYS_DB,
+    "CREATE TABLE organizations (id TEXT PRIMARY KEY, enabled INTEGER NOT NULL);" +
+      "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id));" +
+      "INSERT INTO organizations VALUES ('org-a', 1); INSERT INTO organizations VALUES ('org-b', 1);",
+  ]);
+}
+
 function startServer(port, usageDb) {
   const child = spawn(path.join(ROOT, ".venv/bin/python"), ["-m", "uvicorn", "server.main:app", "--port", String(port)], {
     cwd: ROOT,
@@ -75,7 +87,7 @@ function startServer(port, usageDb) {
       GATEWAY_BASE_URL: "http://127.0.0.1:9",
       GATEWAY_BIN: "",
       GATEWAY_REGISTRY_SQLITE_PATH: "",
-      GATEWAY_KEYS_SQLITE_PATH: "",
+      GATEWAY_KEYS_SQLITE_PATH: KEYS_DB,
       GATEWAY_USAGE_SQLITE_PATH: usageDb,
     },
   });
@@ -170,6 +182,7 @@ async function uiLogin(browser, username, password) {
 let browser;
 try {
   setupUsage();
+  setupKeys();
   startServer(PORT, GOOD_DB);
   startServer(OLD_PORT, OLD_DB);
   await waitHealth(BASE);
@@ -183,15 +196,24 @@ try {
   const costRec = await createAccount(admin, "usage-cost", "internal", "cost_admin");
   const viewerRec = await createAccount(admin, "usage-viewer", "internal", "internal_readonly");
   const extRec = await createAccount(admin, "usage-ext", "external");
+  const orgRec = await createAccount(admin, "usage-org", "external");
   await activate(BASE, costRec.token, P_COST);
   await activate(BASE, viewerRec.token, P_VIEWER);
   await activate(BASE, extRec.token, P_EXT);
+  await activate(BASE, orgRec.token, P_ORG);
+  execFileSync("sqlite3", [
+    KEYS_DB,
+    "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES ('" +
+      orgRec.account.id + "','org-a','org_admin',1);",
+  ]);
   const cost = new Client();
   const viewer = new Client();
   const ext = new Client();
+  const org = new Client();
   await login(cost, "usage-cost", P_COST);
   await login(viewer, "usage-viewer", P_VIEWER);
   await login(ext, "usage-ext", P_EXT);
+  await login(org, "usage-org", P_ORG);
 
   // ── 1. 摘要：只有 usage_daily 的库上返回正确结果 ──
   let r = await admin.req("GET", "/api/usage/summary?window_days=1");
@@ -213,6 +235,19 @@ try {
   r = await admin.req("GET", "/api/usage/summary?window_hours=168");
   assert(r.status === 200 && r.json.window_days === 7 && r.json.from_day === day(6), "window_hours=168 映射 7 个 UTC 日");
   assert(r.json.total === 11 && r.json.tokens_in === 83 && r.json.tokens_out === 39, "7 日汇总数值");
+  assert(s1.availability_rate === 0.8571 && s1.error_rate === 0.4286, "summary 可用率（非 5xx）/ 错误率（5xx + 被拒）");
+
+  // 绑定 org-a 的 org_admin：只统计本组织近 7 天，不含 org-b；可用率/错误率随字段返回
+  r = await org.req("GET", "/api/usage/summary?window_days=7");
+  assert(r.status === 200, "org_admin 读本组织汇总应 200");
+  const os = r.json;
+  assert(os.window_days === 7 && os.from_day === day(6) && os.to_day === TODAY, "org_admin 7 天窗口");
+  assert(os.total === 8 && os.failed === 1 && os.rejected === 0, "org_admin 只统计 org-a（今日 4 + 2 天前 4，不含 org-b）");
+  assert(os.tokens_in === 75 && os.tokens_out === 35, "org_admin 令牌只含 org-a");
+  assert(os.by_status["200"] === 7 && os.by_status["500"] === 1, "org_admin by_status 只含 org-a");
+  assert(os.by_endpoint.length === 1 && os.by_endpoint[0].endpoint_id === "ep1" && os.by_endpoint[0].total === 8, "org_admin by_endpoint 只含本组织");
+  assert(os.availability_rate === 0.875 && os.error_rate === 0.125, "org_admin 可用率/错误率");
+  assert(!r.text.includes("org-b"), "org_admin 响应不含其他组织编号");
 
   // ── 2. 聚合：单维 / 多维 / 过滤 / 截断 / 显式日期 ──
   r = await admin.req("GET", "/api/usage/aggregate?window_days=1&group_by=org");
@@ -299,6 +334,9 @@ try {
   assert(text.includes("共 3 组") && text.includes("org-a") && text.includes("org-b") && text.includes("(未归属)"), "汇总页默认今日按组织");
   assert(text.includes("输入") && text.includes("输出") && text.includes("缓存令牌"), "汇总页令牌列");
   assert(text.includes("统计时区") && text.includes("UTC"), "汇总页显示统计时区标签");
+  assert(text.includes("错误率（5xx + 被拒）"), "汇总页错误率标注（5xx + 被拒）口径");
+  assert(text.includes("预算执行情况") && text.includes("还没有设置任何配额上限"), "汇总页预算执行情况空态");
+  assert(text.includes("预计耗尽时间由服务端按当前周期已用速率与剩余额度估算"), "汇总页预计耗尽时间口径说明");
   // 上游余额摘要面板是独立的只读区块（该用例未接登记库时会单独显示读取失败），只断言用量汇总自身无错。
   assert(!text.includes("读取失败："), "汇总页不应报错");
 
@@ -361,6 +399,16 @@ try {
     "用量汇总页侧栏应只高亮用量汇总，实际：" + JSON.stringify(activeNav),
   );
   await viewerUI.ctx.close();
+
+  const orgUI = await uiLogin(browser, "usage-org", P_ORG);
+  await orgUI.page.goto(BASE + "/usage-summary", { waitUntil: "networkidle" });
+  await orgUI.page.getByRole("heading", { name: "用量汇总", exact: true }).waitFor({ timeout: 15000 });
+  await orgUI.page.getByText("org-a").first().waitFor({ timeout: 15000 });
+  text = await orgUI.page.evaluate(() => document.body.innerText);
+  assert(text.includes("org-a") && !text.includes("org-b"), "org_admin 汇总页只显示本组织，不泄露其他组织");
+  assert(text.includes("错误率（5xx + 被拒）"), "org_admin 汇总页显示错误率口径");
+  assert(text.includes("模型目录"), "org_admin 侧栏可见模型目录（catalog.read 绑定范围）");
+  await orgUI.ctx.close();
 
   const extUI = await uiLogin(browser, "usage-ext", P_EXT);
   await extUI.page.waitForTimeout(500);

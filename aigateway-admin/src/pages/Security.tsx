@@ -285,7 +285,13 @@ export function Security({ forceOnly = false, onPasswordChanged }: { forceOnly?:
       <div className="grid gap-5 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
         <div className="glass rounded-card p-4">
           <h2 className="mb-3 text-[length:var(--text-body)] font-semibold">修改密码</h2>
-          {form}
+          {session?.via === "sso" ? (
+            <p className="text-[length:var(--text-section-title)] text-muted-foreground" data-testid="sso-password-note">
+              当前会话由单点登录（SSO）创建，密码由身份提供商管理；如需修改密码，请前往身份提供商处操作。
+            </p>
+          ) : (
+            form
+          )}
         </div>
 
         <div className="glass overflow-hidden rounded-card">

@@ -94,5 +94,7 @@ async def gateway_reload(request: Request) -> JSONResponse:
     # 会话没通过时 _forward 已经回了 401，那不是一次重载，不记
     if response.status_code != 401:
         ip = request.client.host if request.client else "unknown"
-        await main._record_reload(ip, main._reload_outcome(response), None)
+        ctx = main._session(request)
+        actor = (main._actor_id(ctx) if ctx else "") or "admin"
+        await main._record_reload(ip, main._reload_outcome(response), None, actor=actor)
     return response

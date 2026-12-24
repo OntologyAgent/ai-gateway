@@ -107,7 +107,7 @@ async def change_plan(request: Request) -> JSONResponse:
     doc = {
         "change_id": "c_" + uuid.uuid4().hex[:20],
 
-        "actor": "admin",
+        "actor": main._actor_id(ctx) or "admin",
         "reason": str(body.get("reason", ""))[:500],
         "source_ip": ip,
         "ops": ops,
@@ -302,6 +302,8 @@ async def change_apply(request: Request) -> JSONResponse:
             )
 
     entry_ops = entry["doc"].get("ops")
+    # 审计的操作人记真正应用这份计划的已认证账号，而不是预览时的人或固定值。
+    entry["doc"]["actor"] = main._actor_id(ctx) or entry["doc"].get("actor") or "admin"
     secret = None
     if isinstance(entry_ops, list) and main.subscription_service.has_subscription_ops(entry_ops):
         code, report, detail = main.subscription_service.apply_change(entry["doc"], main.ADMIN_DB, main.REGISTRY_DB, main.USAGE_DB)
@@ -323,6 +325,7 @@ async def change_apply(request: Request) -> JSONResponse:
             ip,
             reload_info if reload_info.get("called") else {"ok": False, "detail": "没有调用重载：" + str(reload_info.get("detail"))},
             entry["doc"]["change_id"],
+            actor=entry["doc"]["actor"],
         )
 
     ip = request.client.host if request.client else "unknown"

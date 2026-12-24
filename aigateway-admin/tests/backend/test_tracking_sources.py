@@ -40,13 +40,53 @@ class SourceParsingTests(unittest.TestCase):
             ],
         }
         parsed = sources.parse_template_sources(preset)
-        self.assertEqual([item["source_id"] for item in parsed], ["pricing", "models", "product", "changelog"])
-        self.assertEqual(parsed[1]["enabled_by_default"], False)
-        self.assertEqual(parsed[2]["enabled_by_default"], True)
-        self.assertEqual(parsed[3]["extract_hint"], "")
+        # 同优先级（默认 0）按 source_id 升序排序。
+        self.assertEqual([item["source_id"] for item in parsed], ["changelog", "models", "pricing", "product"])
+        by_id = {item["source_id"]: item for item in parsed}
+        self.assertEqual(by_id["models"]["enabled_by_default"], False)
+        self.assertEqual(by_id["product"]["enabled_by_default"], True)
+        self.assertEqual(by_id["changelog"]["extract_hint"], "")
+        self.assertTrue(all(item["priority"] == 0 for item in parsed))
         # 未知字段忽略，不阻断解析
         parsed_unknown = sources.parse_template_sources({"data_sources": [source(extra_field="ignored")]})
         self.assertEqual(parsed_unknown[0]["source_id"], "pricing")
+        self.assertEqual(parsed_unknown[0]["priority"], 0)
+
+    def test_template_sources_priority_default_validation_and_sort(self):
+        # 老模板缺 priority 按默认 0。
+        parsed_default = sources.parse_template_sources({"data_sources": [source()]})
+        self.assertEqual(parsed_default[0]["priority"], 0)
+        # 显式优先级：大的在前，同值按 source_id 升序。
+        preset = {
+            "data_sources": [
+                source(source_id="zeta", priority=10, url="https://example.com/z"),
+                source(source_id="alpha", priority=50, url="https://example.com/a"),
+                source(source_id="beta", priority=50, url="https://example.com/b"),
+                source(source_id="gamma", priority=0, url="https://example.com/g"),
+            ]
+        }
+        parsed = sources.parse_template_sources(preset)
+        self.assertEqual([item["source_id"] for item in parsed], ["alpha", "beta", "zeta", "gamma"])
+        self.assertEqual([item["priority"] for item in parsed], [50, 50, 10, 0])
+        # 边界值合法。
+        self.assertEqual(sources.validate_template_sources({"data_sources": [source(priority=0)]}), [])
+        self.assertEqual(sources.validate_template_sources({"data_sources": [source(priority=10000)]}), [])
+        # 越界或非整数拒绝。
+        for bad in (-1, 10001, "10", 1.5, True, False):
+            with self.subTest(bad=bad):
+                errors = sources.validate_template_sources({"data_sources": [source(priority=bad)]})
+                self.assertTrue(any("priority" in item for item in errors), errors)
+        self.assertEqual(
+            sources.validate_template_sources({"data_sources": [source(priority="high")]}),
+            ["data_sources[0]：priority 必须是 0–10000 的整数"],
+        )
+        # sort_sources 缺省 priority 按 0。
+        rows = [
+            {"source_id": "b", "priority": 1},
+            {"source_id": "a", "priority": 1},
+            {"source_id": "c"},
+        ]
+        self.assertEqual([item["source_id"] for item in sources.sort_sources(rows)], ["a", "b", "c"])
 
     def test_template_sources_validation_errors(self):
         self.assertTrue(sources.validate_template_sources("not-dict"))
@@ -101,6 +141,29 @@ class SourceParsingTests(unittest.TestCase):
         self.assertNotIn("overridden", ids)
         self.assertNotIn("custom", ids)
         self.assertNotIn("gone-disabled", ids)
+        # 同步变更检测含 priority（仅当现有行带 priority 字段时比较）。
+        base_row = {
+            "source_id": "pricing",
+            "kind": "price",
+            "url": "https://api-docs.deepseek.com/quick_start/pricing/",
+            "label": "DeepSeek 定价",
+            "extract_hint": "提取模型输入输出单价",
+            "enabled": True,
+            "origin": "template",
+            "template_overridden": False,
+        }
+        unchanged = sources.plan_source_sync([{**base_row, "priority": 20}], [source(priority=20)])
+        self.assertEqual(unchanged["update"], [])
+        moved = sources.plan_source_sync([{**base_row, "priority": 20}], [source(priority=40)])
+        self.assertEqual([item["source_id"] for item in moved["update"]], ["pricing"])
+        self.assertEqual(moved["update"][0]["priority"], 40)
+        # 管理库旧表没有 priority 列时（行里不带该字段），模板带非零优先级不误报变更。
+        legacy = sources.plan_source_sync([base_row], [source(priority=40)])
+        self.assertEqual(legacy["update"], [])
+        # 新插入的来源动作带上 priority（缺省 0）。
+        inserted = sources.plan_source_sync([], [source(source_id="new-source", priority=30)])
+        self.assertEqual(inserted["insert"][0]["priority"], 30)
+        self.assertEqual(sources.plan_source_sync([], [source(source_id="new-source")])["insert"][0]["priority"], 0)
 
     def test_scope_rules_and_labels(self):
         provider = {"provider_id": "deepseek", "enabled": True}

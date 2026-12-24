@@ -298,6 +298,16 @@ test("UT-FE-05 多币种排序稳定：CNY 在前，其余按字母序，原顺�
     sortQuotaPools(pools).map((pool) => pool.id),
     ["tokens_5h_a", "tokens_5h_b", "daily", "weekly"],
   );
+  const kimiPools = [
+    percentPool({ id: "tokens_month_code", window: "month_code", used: 10 }),
+    percentPool({ id: "tokens_month_total", window: "month_total", used: 20 }),
+    percentPool({ id: "tokens_week", window: "week", used: 30 }),
+    percentPool({ id: "tokens_5h", window: "5h", used: 40 }),
+  ];
+  assert.deepEqual(
+    sortQuotaPools(kimiPools).map((pool) => pool.id),
+    ["tokens_5h", "tokens_week", "tokens_month_total", "tokens_month_code"],
+  );
   assert.deepEqual(sortQuotaPools(undefined), []);
 });
 

@@ -5,7 +5,7 @@
     "base_urls": "按协议面各给一个默认地址",
     "default_models": "建议模型与能力元数据（上下文、输出上限、输入模态、思考档位），新建接入点时预填，仍可改",
     "category": "official | cloud | aggregator：官方 / 云厂商 / 聚合网关，新建向导的小标签用它",
-    "data_sources": "上游动态跟踪来源（M15.1）：source_id 模板内唯一；kind = price | model | product | changelog；url 只允许 https；label 用于页面显示；extract_hint 给分析器与人工查看；enabled_by_default 可被接入方覆盖",
+    "data_sources": "上游动态跟踪来源（M15.1）：source_id 模板内唯一；kind = price | model | product | changelog；url 只允许 https；label 用于页面显示；extract_hint 给分析器与人工查看；enabled_by_default 可被接入方覆盖；priority 为 0–10000 整数（默认 0，大者先，同值按 source_id 升序）",
     "models_url": "拉取上游模型列表的 GET 地址（https）；与 models_auth 成对出现",
     "models_auth": "bearer | anthropic | none：拉模型列表时怎样带密钥",
     "balance": "上游余额 / 额度查询能力（M2.6）：status = supported | unsupported；supported 必填 adapter（闭集）、parser_version、url（仅 https、固定域名）、auth（bearer | raw_authorization | x_api_key | none），可选 headers（白名单、最多 5 项）、timeout_ms（1000–15000，默认 5000）、max_response_bytes（1024–262144，默认 65536）、experimental（默认 false）、currency_hint（3 位大写币种）；unsupported 必填 reason（requires_admin_key | requires_cloud_credentials | no_public_api | inference_key_not_accepted | custom_required），且不得带支持字段；省略表示不支持（no_adapter）"
@@ -39,7 +39,8 @@
           "url": "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
           "label": "DeepSeek 定价",
           "extract_hint": "提取模型输入、输出与缓存读取单价及生效时间",
-          "enabled_by_default": true
+          "enabled_by_default": true,
+          "priority": 100
         },
         {
           "source_id": "changelog",
@@ -47,7 +48,8 @@
           "url": "https://api-docs.deepseek.com/zh-cn/news/",
           "label": "DeepSeek 更新日志",
           "extract_hint": "提取新模型、价格调整与接口变更公告",
-          "enabled_by_default": false
+          "enabled_by_default": false,
+          "priority": 40
         }
       ],
       "default_models": [
@@ -111,6 +113,26 @@
       "api_key_url": "https://bailian.console.aliyun.com/",
       "models_url": "https://dashscope.aliyuncs.com/compatible-mode/v1/models",
       "models_auth": "bearer",
+      "data_sources": [
+        {
+          "source_id": "price",
+          "kind": "price",
+          "url": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "label": "阿里百炼模型价格",
+          "extract_hint": "提取千问及三方模型的输入、输出与缓存单价及生效时间",
+          "enabled_by_default": true,
+          "priority": 100
+        },
+        {
+          "source_id": "models",
+          "kind": "model",
+          "url": "https://help.aliyun.com/zh/model-studio/models",
+          "label": "阿里百炼模型规格与计费",
+          "extract_hint": "提取模型列表、上下文、输出上限与计费方式",
+          "enabled_by_default": false,
+          "priority": 60
+        }
+      ],
       "default_models": [
         {
           "client": "qwen4-max",
@@ -151,6 +173,26 @@
       "api_key_url": "https://console.volcengine.com/ark",
       "models_url": "https://ark.cn-beijing.volces.com/api/v3/models",
       "models_auth": "bearer",
+      "data_sources": [
+        {
+          "source_id": "price",
+          "kind": "price",
+          "url": "https://docs.volcengine.com/docs/ark/model-pricing",
+          "label": "火山方舟模型价格",
+          "extract_hint": "提取豆包等模型的输入、输出与缓存单价及生效时间",
+          "enabled_by_default": true,
+          "priority": 100
+        },
+        {
+          "source_id": "models",
+          "kind": "model",
+          "url": "https://docs.volcengine.com/docs/ark/model-list",
+          "label": "火山方舟模型列表",
+          "extract_hint": "提取模型列表、上下文与输出上限",
+          "enabled_by_default": false,
+          "priority": 60
+        }
+      ],
       "default_models": [
         {
           "client": "doubao-seed-evolving",
@@ -191,6 +233,26 @@
       "api_key_url": "https://cloud.siliconflow.cn/account/ak",
       "models_url": "https://api.siliconflow.cn/v1/models",
       "models_auth": "bearer",
+      "data_sources": [
+        {
+          "source_id": "price",
+          "kind": "price",
+          "url": "https://www.siliconflow.cn/pricing",
+          "label": "硅基流动模型价格",
+          "extract_hint": "提取模型单价、缓存价格与计费规则",
+          "enabled_by_default": true,
+          "priority": 100
+        },
+        {
+          "source_id": "models",
+          "kind": "model",
+          "url": "https://www.siliconflow.cn/models",
+          "label": "硅基流动模型中心",
+          "extract_hint": "提取模型列表、上下文与输出上限",
+          "enabled_by_default": false,
+          "priority": 60
+        }
+      ],
       "default_models": [
         {
           "client": "deepseek-v4.1-flash",
@@ -238,7 +300,8 @@
           "url": "https://openrouter.ai/pricing",
           "label": "OpenRouter 平台费与定价",
           "extract_hint": "提取平台费、BYOK 费与模型价格规则",
-          "enabled_by_default": true
+          "enabled_by_default": true,
+          "priority": 100
         },
         {
           "source_id": "product",
@@ -246,7 +309,8 @@
           "url": "https://openrouter.ai/docs/faq.md",
           "label": "OpenRouter 计费说明",
           "extract_hint": "提取充值、余额与产品计费说明",
-          "enabled_by_default": true
+          "enabled_by_default": true,
+          "priority": 80
         },
         {
           "source_id": "models",
@@ -254,7 +318,8 @@
           "url": "https://openrouter.ai/models",
           "label": "OpenRouter 模型列表",
           "extract_hint": "提取新增与下架模型",
-          "enabled_by_default": false
+          "enabled_by_default": false,
+          "priority": 60
         }
       ],
       "default_models": [
@@ -306,7 +371,8 @@
           "url": "https://openai.com/api/pricing/",
           "label": "OpenAI API 定价",
           "extract_hint": "提取模型单价、缓存与批处理价格",
-          "enabled_by_default": true
+          "enabled_by_default": true,
+          "priority": 100
         },
         {
           "source_id": "models",
@@ -314,7 +380,8 @@
           "url": "https://platform.openai.com/docs/models",
           "label": "OpenAI 模型文档",
           "extract_hint": "提取模型列表、上下文与输出上限",
-          "enabled_by_default": false
+          "enabled_by_default": false,
+          "priority": 60
         }
       ],
       "default_models": [
@@ -360,7 +427,8 @@
           "url": "https://www.anthropic.com/pricing",
           "label": "Anthropic 定价",
           "extract_hint": "提取模型单价、缓存写入与读取价格",
-          "enabled_by_default": true
+          "enabled_by_default": true,
+          "priority": 100
         },
         {
           "source_id": "models",
@@ -368,7 +436,8 @@
           "url": "https://docs.anthropic.com/en/docs/about-claude/models/overview",
           "label": "Anthropic 模型文档",
           "extract_hint": "提取模型列表、上下文与输出上限",
-          "enabled_by_default": false
+          "enabled_by_default": false,
+          "priority": 60
         }
       ],
       "default_models": [
@@ -416,7 +485,8 @@
           "url": "https://open.bigmodel.cn/pricing",
           "label": "智谱定价",
           "extract_hint": "提取 GLM 模型单价与计费规则",
-          "enabled_by_default": true
+          "enabled_by_default": true,
+          "priority": 100
         },
         {
           "source_id": "pricing-docs",
@@ -424,7 +494,8 @@
           "url": "https://docs.bigmodel.cn/cn/guide/start/pricing.md",
           "label": "智谱模型与价格文档",
           "extract_hint": "提取模型清单、上下文与价格表",
-          "enabled_by_default": true
+          "enabled_by_default": true,
+          "priority": 80
         },
         {
           "source_id": "coding-plan",
@@ -432,7 +503,8 @@
           "url": "https://docs.bigmodel.cn/cn/coding-plan/overview.md",
           "label": "智谱 Coding Plan 产品说明",
           "extract_hint": "提取套餐权益、额度窗口与超限规则",
-          "enabled_by_default": false
+          "enabled_by_default": false,
+          "priority": 60
         }
       ],
       "default_models": [
@@ -495,7 +567,8 @@
           "url": "https://docs.bigmodel.cn/cn/guide/start/pricing.md",
           "label": "智谱模型价格文档",
           "extract_hint": "提取模型单价与用量系数",
-          "enabled_by_default": true
+          "enabled_by_default": true,
+          "priority": 100
         },
         {
           "source_id": "credits-pack",
@@ -503,7 +576,8 @@
           "url": "https://docs.bigmodel.cn/cn/coding-plan/credits-pack",
           "label": "智谱 Coding Plan 积分包",
           "extract_hint": "提取加油包档位、有效期、购买限制与豁免规则",
-          "enabled_by_default": true
+          "enabled_by_default": true,
+          "priority": 80
         },
         {
           "source_id": "team",
@@ -511,7 +585,8 @@
           "url": "https://docs.bigmodel.cn/cn/coding-plan/team.md",
           "label": "智谱 Coding Plan 团队版",
           "extract_hint": "提取团队档位、成员上限与超限折扣",
-          "enabled_by_default": false
+          "enabled_by_default": false,
+          "priority": 60
         }
       ],
       "default_models": [
@@ -585,7 +660,8 @@
           "url": "https://platform.kimi.com/docs/pricing/chat",
           "label": "Kimi 模型定价",
           "extract_hint": "提取 Kimi 模型输入输出与缓存价格",
-          "enabled_by_default": true
+          "enabled_by_default": true,
+          "priority": 100
         },
         {
           "source_id": "product-plans",
@@ -593,7 +669,8 @@
           "url": "https://platform.kimi.com/docs/guide/product-plans",
           "label": "Kimi 产品与套餐说明",
           "extract_hint": "提取 Kimi Code 套餐、额度与超限规则",
-          "enabled_by_default": true
+          "enabled_by_default": true,
+          "priority": 80
         },
         {
           "source_id": "kimi-code",
@@ -601,7 +678,8 @@
           "url": "https://www.kimi.ai/zh-hans/help/kimi-code/benefits",
           "label": "Kimi Code 权益说明",
           "extract_hint": "提取订阅权益与积分说明",
-          "enabled_by_default": false
+          "enabled_by_default": false,
+          "priority": 60
         }
       ],
       "default_models": [
@@ -655,7 +733,8 @@
           "url": "https://www.kimi.com/code/docs/en/kimi-code/membership.html",
           "label": "Kimi Code 会员权益与额度",
           "extract_hint": "提取 Kimi Code 套餐档位、额度窗口、Extra Usage 与超限规则",
-          "enabled_by_default": true
+          "enabled_by_default": true,
+          "priority": 90
         },
         {
           "source_id": "models-docs",
@@ -663,7 +742,8 @@
           "url": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
           "label": "Kimi Code 模型与协议地址",
           "extract_hint": "提取 Kimi Code 模型 ID、上下文、思考档位与协议地址",
-          "enabled_by_default": true
+          "enabled_by_default": true,
+          "priority": 80
         }
       ],
       "default_models": [
@@ -803,6 +883,26 @@
       "api_key_url": "https://platform.minimax.io",
       "models_url": "https://api.minimax.io/v1/models",
       "models_auth": "bearer",
+      "data_sources": [
+        {
+          "source_id": "price",
+          "kind": "price",
+          "url": "https://platform.minimax.io/docs/pricing/overview",
+          "label": "MiniMax 模型定价",
+          "extract_hint": "提取 MiniMax 模型输入、输出与缓存价格",
+          "enabled_by_default": true,
+          "priority": 100
+        },
+        {
+          "source_id": "models",
+          "kind": "model",
+          "url": "https://platform.minimax.io/docs/guides/models-intro",
+          "label": "MiniMax 模型文档",
+          "extract_hint": "提取模型列表、上下文与输出上限",
+          "enabled_by_default": false,
+          "priority": 60
+        }
+      ],
       "default_models": [
         {
           "client": "MiniMax-M4",
@@ -864,7 +964,8 @@
           "url": "https://platform.minimax.io/docs/m-plan/faq.md",
           "label": "MiniMax M Plan 常见问题",
           "extract_hint": "提取 M Plan 档位、额度窗口、Credits 与密钥隔离规则",
-          "enabled_by_default": true
+          "enabled_by_default": true,
+          "priority": 90
         },
         {
           "source_id": "m-plan",
@@ -872,7 +973,8 @@
           "url": "https://www.minimax.io/m-plan",
           "label": "MiniMax M Plan 套餐页",
           "extract_hint": "提取 M Plan 档位价格与模型额度分组",
-          "enabled_by_default": true
+          "enabled_by_default": true,
+          "priority": 100
         }
       ],
       "default_models": [

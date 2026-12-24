@@ -70,8 +70,9 @@ pub async fn usage_health(State(state): State<AppState>, headers: HeaderMap) -> 
 
 // ─── M0.4 表结构 ─────────────────────────────────────────────────────────────
 //
-// 两个库各自「本二进制要读、要写的表和列在不在」。没有迁移工具，所以不发明版本号：
-// 兼容与否只看所需形状齐不齐；user_version 与结构指纹只是信息；迁移时间没有来源，如实为空。
+// 两个库各自「本二进制要读、要写的表和列在不在」。迁移由 `gateway admin migrate` 写入 schema_migrations：
+// 兼容与否只看所需形状齐不齐；user_version 与结构指纹只是信息；迁移版本与最近迁移时间取自
+// schema_migrations 中 version 最大的一行（老库没有该表时为空）。
 // 与 /admin/snapshot 的区别：不要求配置任何一个库——没配就写 configured: false，照样 200。
 
 /// `GET /admin/schema`：登记库与密钥库各自的结构报告，以及「现在能不能写」。

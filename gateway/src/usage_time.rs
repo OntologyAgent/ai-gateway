@@ -20,7 +20,11 @@ pub fn parse_offset_minutes(raw: &str) -> Option<i32> {
     if text.eq_ignore_ascii_case("utc") || text.eq_ignore_ascii_case("z") {
         return Some(0);
     }
-    let rest = if text.len() > 3 && text[..3].eq_ignore_ascii_case("utc") {
+    let rest = if text.len() > 3
+        && text
+            .get(..3)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("utc"))
+    {
         &text[3..]
     } else {
         text
@@ -29,8 +33,8 @@ pub fn parse_offset_minutes(raw: &str) -> Option<i32> {
     if bytes.len() != 6 || (bytes[0] != b'+' && bytes[0] != b'-') || bytes[3] != b':' {
         return None;
     }
-    let hours: i32 = rest[1..3].parse().ok()?;
-    let minutes: i32 = rest[4..6].parse().ok()?;
+    let hours: i32 = rest.get(1..3)?.parse().ok()?;
+    let minutes: i32 = rest.get(4..6)?.parse().ok()?;
     if minutes >= 60 {
         return None;
     }
@@ -179,6 +183,13 @@ mod tests {
         assert_eq!(parse_offset_minutes("-12:01"), None);
         assert_eq!(parse_offset_minutes("+08:60"), None);
         assert_eq!(parse_offset_minutes("Asia/Shanghai"), None);
+        assert_eq!(
+            parse_offset_minutes("a中"),
+            None,
+            "非 ASCII 前缀不能按字节切崩"
+        );
+        assert_eq!(parse_offset_minutes("＋08:00"), None);
+        assert_eq!(parse_offset_minutes("UTC中"), None);
         assert_eq!(normalize_offset(480).as_deref(), Some("+08:00"));
         assert_eq!(normalize_offset(0).as_deref(), Some("UTC"));
         assert_eq!(offset_label(480), "UTC+08:00");

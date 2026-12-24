@@ -822,4 +822,13 @@ pub(crate) const USAGE: &[Migration] = &[
             Step::Sql("ALTER TABLE usage_daily_v6 RENAME TO usage_daily"),
         ],
     },
+    Migration {
+        version: 7,
+        name: "rejected requests organization attribution",
+        steps: &[Step::AddColumn {
+            table: "rejected_requests",
+            column: "organization_id",
+            ddl: "ALTER TABLE rejected_requests ADD COLUMN organization_id TEXT",
+        }],
+    },
 ];

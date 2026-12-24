@@ -57,7 +57,7 @@ pub(super) fn category_of(doc: &ChangeDoc) -> Result<String, String> {
     let only_key_ops = !doc.ops.is_empty() && doc.ops.iter().all(is_key_op);
     let only_principal_ops = !doc.ops.is_empty() && doc.ops.iter().all(is_principal_op);
     let only_quota_ops = !doc.ops.is_empty() && doc.ops.iter().all(is_quota_op);
-    if only_quota_ops && doc.ops.iter().any(|op| !is_quota_op(op)) {
+    if doc.ops.iter().any(is_quota_op) && !only_quota_ops {
         return Err(
             "配额类变更不能和非配额类变更写在同一份文档里（审计分类不同），请拆成两份再提交".into(),
         );

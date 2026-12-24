@@ -625,9 +625,7 @@ pub(super) fn validate_dictionary(op: &Op) -> Vec<String> {
             ..
         } => {
             if !DICTIONARY_KINDS.contains(&kind.as_str()) {
-                errors.push(format!(
-                    "字典类型非法：{kind}（只能是 project / application / tool）"
-                ));
+                errors.push(format!("字典类型非法：{kind}（只能是 application / tool）"));
             }
             if crate::usage::valid_value(id).is_none() {
                 errors.push(format!(
@@ -645,9 +643,7 @@ pub(super) fn validate_dictionary(op: &Op) -> Vec<String> {
         }
         Op::DictionaryDisable { kind, id } => {
             if !DICTIONARY_KINDS.contains(&kind.as_str()) {
-                errors.push(format!(
-                    "字典类型非法：{kind}（只能是 project / application / tool）"
-                ));
+                errors.push(format!("字典类型非法：{kind}（只能是 application / tool）"));
             }
             if crate::usage::valid_value(id).is_none() {
                 errors.push(format!(
@@ -1459,7 +1455,7 @@ pub(super) struct DisplayColumns {
 /// 密钥表上签发用得到的可选列，逐列探测、逐列判断——缺哪列就不写哪列，签发照常；
 /// 只有两列例外，填了值就必须有地方存（见 `missing_key_columns`）。
 ///
-/// 都不进 `identity::store_sqlite::REQUIRED_TABLES`：没有迁移工具，老库缺列不算不兼容。
+/// 都不进 `identity::store_sqlite::REQUIRED_TABLES`：迁移由 `admin migrate` 补列，老库缺列不算不兼容。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct KeyColumns {
     /// `default_project_id`：既有的三个默认归属列之一，签发时填的 `project_id` 落在这里。

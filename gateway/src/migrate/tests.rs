@@ -269,7 +269,7 @@ async fn fresh_keys_and_usage_match_the_expected_columns() {
     let (_usage_dir, usage) = temp_store("fresh-usage");
     let usage_report = run_store(&store("usage", &usage, USAGE), false, None).await;
     assert!(usage_report.ok, "{usage_report:?}");
-    assert_eq!(usage_report.after_version, 6);
+    assert_eq!(usage_report.after_version, 7);
     assert_eq!(
         columns_of(&usage, "usage_events").await,
         [
@@ -329,6 +329,23 @@ async fn fresh_keys_and_usage_match_the_expected_columns() {
         ]
     );
     assert_eq!(columns_of(&usage, "usage_meta").await, ["key", "value"]);
+    assert_eq!(
+        columns_of(&usage, "rejected_requests").await,
+        [
+            "id",
+            "ts",
+            "request_id",
+            "path",
+            "status_code",
+            "reason",
+            "key_prefix",
+            "source_ip",
+            "client_id",
+            "detail",
+            "organization_id",
+        ],
+        "用量库 v7 给 rejected_requests 补组织归属列"
+    );
 }
 
 /// 用量库 v1（已有 usage_events）升到 v2：建 usage_daily 并从明细回填；重复迁移空操作。
@@ -369,7 +386,7 @@ async fn usage_v2_backfills_daily_from_existing_events() {
         .await;
     let report = run_store(&store("usage", &path, USAGE), false, None).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 6);
+    assert_eq!(report.after_version, 7);
     let pool = open(&path, true).await.expect("只读打开");
     let rows = sqlx::query("SELECT * FROM usage_daily ORDER BY status_code")
         .fetch_all(&pool)
@@ -389,7 +406,7 @@ async fn usage_v2_backfills_daily_from_existing_events() {
     assert!(again.ok, "{again:?}");
     assert!(again.pending.is_empty());
     assert!(again.applied.is_empty());
-    assert_eq!(again.after_version, 6);
+    assert_eq!(again.after_version, 7);
 }
 
 /// 用量迁移配合统计时区偏移：回填按偏移归日，meta 记录偏移；再迁一次不重算。
@@ -412,7 +429,7 @@ async fn usage_daily_backfill_uses_the_configured_day_offset() {
         .await;
     let report = run_store_with(&store("usage", &path, USAGE), false, None, Some(480)).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 6);
+    assert_eq!(report.after_version, 7);
     let pool = open(&path, true).await.expect("只读打开");
     let days: Vec<(String, i64)> = sqlx::query("SELECT day, calls FROM usage_daily ORDER BY day")
         .fetch_all(&pool)
@@ -867,7 +884,7 @@ async fn usage_v5_backfills_user_and_agent_dimensions() {
         .await;
     let report = run_store(&store("usage", &path, USAGE), false, None).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 6);
+    assert_eq!(report.after_version, 7);
 
     let pool = open(&path, true).await.expect("只读打开");
     let events = sqlx::query(
@@ -911,7 +928,7 @@ async fn usage_v5_backfills_user_and_agent_dimensions() {
     let again = run_store(&store("usage", &path, USAGE), false, None).await;
     assert!(again.ok, "{again:?}");
     assert!(again.pending.is_empty());
-    assert_eq!(again.after_version, 6);
+    assert_eq!(again.after_version, 7);
 }
 
 /// 登记库 v9：quota_policies 作用域扩到身份模型六类，已有策略原样保留，新 scope 可写入。

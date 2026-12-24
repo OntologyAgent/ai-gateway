@@ -1,8 +1,9 @@
 //! M0.4 数据库迁移状态：`GET /admin/schema` 报告登记库与密钥库各自的结构是否齐、缺什么；
 //! `admin apply` 在结构不齐时拒绝写入。
 //!
-//! 这个项目没有迁移工具，所以「版本」不发明编号：兼容与否只看本二进制要读、要写的表和列在不在；
-//! `user_version` 与结构指纹只是信息；最近一次迁移时间没有来源，如实报 null。
+//! 迁移由 `admin migrate` 写入 schema_migrations；兼容与否只看本二进制要读、要写的表和列在不在；
+//! `user_version` 与结构指纹只是信息；迁移版本与最近迁移时间取 schema_migrations 里 version 最大的一行，
+//! 老库没有迁移记录时如实报 null。
 //!
 //! 契约要点：
 //! - 不要求配置任何一个库：没配写 `configured: false`，照样 200（与 `/admin/snapshot` 的 404 不同）；
@@ -107,6 +108,14 @@ async fn schema_reports_both_stores_when_compatible() {
     // 信息项
     assert_eq!(reg["user_version"], 0, "没人声明过就是 0");
     assert_eq!(reg["fingerprint"].as_str().map(str::len), Some(16));
+    assert!(
+        reg.get("migration_version").is_some(),
+        "报告要带迁移版本字段（没有记录时为空）：{reg}"
+    );
+    assert!(
+        reg["migration_version"].is_null(),
+        "没有迁移记录时版本号也为空"
+    );
     assert!(reg["last_migration_at"].is_null(), "没有迁移记录就如实为空");
     // 实际结构
     let names: Vec<&str> = reg["tables"]
@@ -128,6 +137,44 @@ async fn schema_reports_both_stores_when_compatible() {
     assert!(
         !raw.contains(&registry_path) && !raw.contains(&keys_path),
         "报告不得带库路径"
+    );
+}
+
+/// 有迁移记录的库：返回最高 version 与同一行的 applied_at（时钟回拨也不按时间取）。
+#[tokio::test]
+async fn schema_reports_the_highest_migration_version_and_its_time() {
+    let (_up, base) = mock_upstream().await;
+    let registry = build_registry_db(&[RegistrySeed::chat("d1", "m1", 10)]).await;
+    let registry_path = registry.path.to_string_lossy().into_owned();
+    exec_db(
+        &registry.path,
+        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+         INSERT INTO schema_migrations VALUES
+           (1, 'one', '2026-12-20T00:00:00Z'),
+           (2, 'two', '2026-12-10T00:00:00Z'),
+           (3, 'three', '2026-12-15T00:00:00Z');",
+    )
+    .await;
+    let admin = random_token();
+    let gw = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_REGISTRY_SQLITE_PATH", registry_path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+        ],
+    )
+    .await;
+
+    let (status, body, _) = get_schema(&gw, Some(&admin)).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["registry"]["migration_version"], 3);
+    assert_eq!(
+        body["registry"]["last_migration_at"], "2026-12-15T00:00:00Z",
+        "取 version 最大那一行的时间，不按时间倒序"
+    );
+    assert!(
+        body["keys"]["migration_version"].is_null(),
+        "没配密钥库时为空"
     );
 }
 

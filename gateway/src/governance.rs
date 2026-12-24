@@ -410,6 +410,7 @@ pub async fn record_rejection(
     source_ip: Option<&str>,
     client_id: Option<&str>,
     key_prefix: Option<&str>,
+    organization_id: Option<&str>,
     detail: Option<&str>,
 ) {
     let ts = crate::time::rfc3339_now();
@@ -424,6 +425,7 @@ pub async fn record_rejection(
             source_ip,
             client_id,
             detail,
+            organization_id,
         })
         .await;
     }

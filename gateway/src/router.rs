@@ -213,18 +213,12 @@ pub fn preview_route(
         .collect();
     let mut chosen: Option<&Endpoint> = None;
     let mut shown = Vec::new();
-    for endpoint in &ordered {
+    for (index, endpoint) in ordered.iter().enumerate() {
         let state_name = circuit_states
             .get(&endpoint.id)
             .cloned()
             .unwrap_or_else(|| "closed".into());
-        let blocked = if state_name == "open" {
-            Some("circuit_open")
-        } else if chosen.is_some() && !policy.failover_enabled {
-            Some("failover_disabled")
-        } else {
-            None
-        };
+        let blocked = preview_block_reason(index, &state_name, policy.failover_enabled);
         if blocked.is_none() && chosen.is_none() {
             chosen = Some(endpoint);
         }
@@ -242,6 +236,7 @@ pub fn preview_route(
     let reason = match chosen {
         Some(_) => "selected",
         None if ordered.is_empty() => "no_compatible_endpoint",
+        None if !policy.failover_enabled => "failover_disabled",
         None => "all_circuits_open",
     };
     serde_json::json!({
@@ -254,6 +249,22 @@ pub fn preview_route(
         "allow_cross_provider": policy.allow_cross_provider,
         "candidates": shown,
     })
+}
+
+/// 预览里单个候选为什么不能选：熔断打开一律挡住；关闭故障转移时只有第一个接入点会被真正尝试，
+/// 后面的候选都标成 failover_disabled（即使第一个被熔断跳过，真实请求也不会落到次选上）。
+fn preview_block_reason(
+    index: usize,
+    circuit_state: &str,
+    failover_enabled: bool,
+) -> Option<&'static str> {
+    if circuit_state == "open" {
+        Some("circuit_open")
+    } else if !failover_enabled && index > 0 {
+        Some("failover_disabled")
+    } else {
+        None
+    }
 }
 
 /// 单上游兜底：与接线前的行为等价。
@@ -430,6 +441,80 @@ mod tests {
             ),
             "https://api.deepseek.com/anthropic/v1/messages"
         );
+    }
+
+    #[test]
+    fn preview_blocks_secondary_candidates_when_failover_is_disabled() {
+        assert_eq!(preview_block_reason(0, "closed", false), None);
+        assert_eq!(
+            preview_block_reason(1, "closed", false),
+            Some("failover_disabled")
+        );
+        assert_eq!(preview_block_reason(0, "open", false), Some("circuit_open"));
+        // 首选熔断、次选健康：关故障转移时次选也不能标成可选
+        assert_eq!(
+            preview_block_reason(1, "closed", false),
+            Some("failover_disabled")
+        );
+        assert_eq!(preview_block_reason(1, "closed", true), None);
+        assert_eq!(preview_block_reason(1, "open", true), Some("circuit_open"));
+    }
+
+    fn endpoint(id: &str, format: NativeFormat, priority: i64) -> Endpoint {
+        Endpoint {
+            id: id.into(),
+            provider: "p".into(),
+            native_format: format,
+            upstream_model: "m".into(),
+            base_url: "https://a.example".into(),
+            api_key: SecretString::from_str_for_test("sk-test"),
+            priority,
+            model_version: None,
+            context_window: None,
+            max_output_tokens: None,
+        }
+    }
+
+    /// priority 策略：保留 registry 已排好的顺序（priority 降序、同优先级 id 升序），
+    /// 只把与入口协议一致的候选提到前面，原生面内部保持 priority 顺序。
+    #[test]
+    fn usable_priority_keeps_priority_order_with_native_first() {
+        let list = vec![
+            endpoint("b-chat", NativeFormat::OpenAiChat, 30),
+            endpoint("c-anth", NativeFormat::AnthropicMessages, 20),
+            endpoint("a-anth", NativeFormat::AnthropicMessages, 20),
+            endpoint("z-anth", NativeFormat::AnthropicMessages, 10),
+        ];
+        let ordered = usable(&list, NativeFormat::AnthropicMessages, "priority");
+        let ids: Vec<&str> = ordered.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["c-anth", "a-anth", "z-anth", "b-chat"],
+            "原生面优先，同档内保持 priority 降序 / id 升序"
+        );
+    }
+
+    /// alphabetical 策略：不看 priority，原生面优先，同档内按接入点 id 升序。
+    #[test]
+    fn usable_alphabetical_sorts_by_id_with_native_first() {
+        let list = vec![
+            endpoint("z-anth", NativeFormat::AnthropicMessages, 30),
+            endpoint("a-anth", NativeFormat::AnthropicMessages, 10),
+            endpoint("m-chat", NativeFormat::OpenAiChat, 99),
+            endpoint("b-chat", NativeFormat::OpenAiChat, 1),
+            endpoint("n-responses", NativeFormat::OpenAiResponses, 50),
+        ];
+        let ordered = usable(&list, NativeFormat::AnthropicMessages, "alphabetical");
+        let ids: Vec<&str> = ordered.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["a-anth", "z-anth", "b-chat", "m-chat"],
+            "能服务入口的 Anthropic 排前；同档按 id 升序；Responses 上游不支持"
+        );
+        // 从 chat 入口看：Chat 原生在前，Anthropic 转换候选在后，各自按 id 升序。
+        let from_chat = usable(&list, NativeFormat::OpenAiChat, "alphabetical");
+        let chat_ids: Vec<&str> = from_chat.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(chat_ids, ["b-chat", "m-chat", "a-anth", "z-anth"]);
     }
 
     #[test]

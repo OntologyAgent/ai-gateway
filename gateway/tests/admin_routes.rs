@@ -238,3 +238,49 @@ async fn routes_require_admin_token() {
     assert_eq!(status, 401);
     assert_eq!(body["error"]["message"], "invalid admin token");
 }
+
+/// M15.1：`/admin/presets` 带出每条 data_sources 的 priority；非空壳模板都要登记来源。
+#[tokio::test]
+async fn presets_expose_data_sources_with_priority() {
+    let (_up, base) = mock_upstream().await;
+    let admin = random_token();
+    let gw = spawn_gateway(&base, &[("GATEWAY_ADMIN_TOKEN", admin.as_str())]).await;
+    let (status, body, _) = get(&gw, Some(&admin), "/admin/presets").await;
+    assert_eq!(status, 200);
+    let presets = body["presets"].as_array().expect("presets 数组");
+    let mut prices = 0;
+    for preset in presets {
+        let id = preset["preset_id"].as_str().expect("preset_id");
+        let sources = preset["data_sources"]
+            .as_array()
+            .expect("data_sources 数组");
+        if id == "custom" {
+            continue;
+        }
+        assert!(!sources.is_empty(), "{id} 未登记 data_sources");
+        for source in sources {
+            let priority = source["priority"]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{id}/{} 缺 priority：{source}", source["source_id"]));
+            assert!(
+                (0..=10000).contains(&priority),
+                "{id}/{} priority 越界：{priority}",
+                source["source_id"]
+            );
+            if source["kind"] == "price" {
+                prices += 1;
+            }
+        }
+    }
+    assert!(prices >= 12, "应有多个官方价格来源：{prices}");
+    let dashscope = presets
+        .iter()
+        .find(|preset| preset["preset_id"] == "dashscope")
+        .expect("dashscope 模板");
+    let sources = dashscope["data_sources"].as_array().unwrap();
+    assert_eq!(
+        sources[0]["url"],
+        "https://help.aliyun.com/zh/model-studio/model-pricing"
+    );
+    assert_eq!(sources[0]["kind"], "price");
+}

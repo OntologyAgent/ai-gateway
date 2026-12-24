@@ -138,7 +138,7 @@ async fn legacy_stores_are_completed_in_one_run() {
     assert_eq!(version_of("registry")["before_version"], json!(0));
     assert_eq!(version_of("registry")["after_version"], json!(11));
     assert_eq!(version_of("keys")["after_version"], json!(13));
-    assert_eq!(version_of("usage")["after_version"], json!(6));
+    assert_eq!(version_of("usage")["after_version"], json!(7));
     for store in stores {
         assert_eq!(store["ok"], json!(true), "{store}");
         assert!(!store["applied"].as_array().expect("applied").is_empty());
@@ -184,6 +184,14 @@ async fn legacy_stores_are_completed_in_one_run() {
             "缺列 {column}：{key_columns:?}"
         );
     }
+    // 用量库 v7：被拒请求带组织归属列。
+    let rejected_columns = columns(&usage, "rejected_requests").await;
+    assert!(
+        rejected_columns
+            .iter()
+            .any(|name| name == "organization_id"),
+        "用量库缺少 rejected_requests.organization_id：{rejected_columns:?}"
+    );
     // 老数据一行没动。
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
@@ -328,6 +336,10 @@ async fn a_migrated_store_reports_its_migration_and_can_issue_keys() {
     let body: Value = resp.json().await.expect("schema 是 JSON");
     let last = body["keys"]["last_migration_at"].as_str();
     assert!(last.is_some(), "迁移后应当有迁移时间：{body}");
+    assert!(
+        body["keys"]["migration_version"].as_u64().is_some(),
+        "迁移后应当报出实际迁移版本：{body}"
+    );
     assert!(body["keys"]["compatible"] == json!(true), "{body}");
 
     // 签发一把带到期时间的密钥：缺列的话这里会以退出码 2 被拒。

@@ -63,6 +63,9 @@ const MAX_EFFORT_LEVELS: usize = 16;
 
 /// 上游动态跟踪（M15）：模板可登记的价格 / 模型 / 产品 / 更新日志来源类型。
 pub const ALLOWED_SOURCE_KINDS: [&str; 4] = ["price", "model", "product", "changelog"];
+/// 数据源优先级范围（M15.1）：数值大的先跟踪，同值按 source_id；缺省 0。
+pub const SOURCE_PRIORITY_MIN: i64 = 0;
+pub const SOURCE_PRIORITY_MAX: i64 = 10_000;
 const MAX_DATA_SOURCES: usize = 32;
 const MAX_SOURCE_ID_CHARS: usize = 64;
 const MAX_SOURCE_URL_CHARS: usize = 2048;
@@ -85,6 +88,9 @@ pub struct PresetDataSource {
     pub extract_hint: String,
     #[serde(default = "default_source_enabled")]
     pub enabled_by_default: bool,
+    /// 优先级（M15.1）：0–10000，缺省 0；数值大的先跟踪，同值按 source_id 升序。
+    #[serde(default)]
+    pub priority: i64,
 }
 
 /// 模板里的一个推荐模型：只是建议，新建接入点时预填，人还可以改。
@@ -328,6 +334,12 @@ pub fn validate(presets: &[Preset]) -> Vec<String> {
                 ));
             } else if source.extract_hint.chars().any(|c| c.is_control()) {
                 problems.push(format!("{id} 的数据源 {source_id} 抽取提示不能有控制字符"));
+            }
+            if !(SOURCE_PRIORITY_MIN..=SOURCE_PRIORITY_MAX).contains(&source.priority) {
+                problems.push(format!(
+                    "{id} 的数据源 {source_id} 优先级必须在 {SOURCE_PRIORITY_MIN}–{SOURCE_PRIORITY_MAX}：{}",
+                    source.priority
+                ));
             }
         }
         for model in &preset.default_models {
@@ -866,23 +878,32 @@ mod tests {
     fn shipped_catalog_registers_tracking_sources() {
         let presets = all().expect("目录有效");
         let mut kinds = std::collections::BTreeSet::new();
-        for id in [
-            "deepseek",
-            "openrouter",
-            "zhipu",
-            "zhipu-coding",
-            "moonshot",
-            "kimi-coding",
-            "minimax-coding",
-        ] {
-            let preset = presets
-                .iter()
-                .find(|preset| preset.preset_id == id)
-                .unwrap_or_else(|| panic!("内置要包含 {id}"));
-            assert!(!preset.data_sources.is_empty(), "{id} 应登记跟踪来源");
+        for preset in presets {
+            // custom 是空壳模板，允许不登记来源；其余内置模板都要有可跟踪来源。
+            if preset.preset_id == "custom" {
+                continue;
+            }
+            assert!(
+                !preset.data_sources.is_empty(),
+                "{} 应登记跟踪来源",
+                preset.preset_id
+            );
             for source in &preset.data_sources {
-                assert!(ALLOWED_SOURCE_KINDS.contains(&source.kind.as_str()));
+                assert!(
+                    ALLOWED_SOURCE_KINDS.contains(&source.kind.as_str()),
+                    "{} 的数据源 {} 类型不合法：{}",
+                    preset.preset_id,
+                    source.source_id,
+                    source.kind
+                );
                 assert!(source.url.starts_with("https://"));
+                assert!(
+                    (SOURCE_PRIORITY_MIN..=SOURCE_PRIORITY_MAX).contains(&source.priority),
+                    "{} 的数据源 {} 优先级越界：{}",
+                    preset.preset_id,
+                    source.source_id,
+                    source.priority
+                );
                 kinds.insert(source.kind.clone());
             }
         }
@@ -900,6 +921,7 @@ mod tests {
             .expect("DeepSeek 应有价格来源");
         assert!(price.enabled_by_default);
         assert!(price.url.contains("api-docs.deepseek.com"));
+        assert!(price.priority > 0, "价格来源应排在前面");
     }
 
     #[test]
@@ -915,6 +937,17 @@ mod tests {
         assert_eq!(parsed[0].data_sources.len(), 1);
         assert!(parsed[0].data_sources[0].enabled_by_default);
         assert_eq!(parsed[0].data_sources[0].extract_hint, "");
+        assert_eq!(
+            parsed[0].data_sources[0].priority, 0,
+            "老模板缺 priority 按默认 0"
+        );
+        let json = serde_json::to_value(&parsed[0].data_sources[0]).expect("序列化");
+        assert_eq!(
+            json["priority"],
+            serde_json::json!(0),
+            "接口要带出 priority：{json}"
+        );
+        assert_eq!(json["source_id"], serde_json::json!("price"));
     }
 
     #[test]
@@ -947,6 +980,14 @@ mod tests {
             (
                 r##"[{"source_id": "price", "kind": "price", "url": "https://x/p", "label": "x", "extract_hint": "bad\u0001"}]"##,
                 "抽取提示",
+            ),
+            (
+                r##"[{"source_id": "price", "kind": "price", "url": "https://x/p", "label": "x", "priority": -1}]"##,
+                "优先级",
+            ),
+            (
+                r##"[{"source_id": "price", "kind": "price", "url": "https://x/p", "label": "x", "priority": 10001}]"##,
+                "优先级",
             ),
         ];
         for (sources, fragment) in cases {

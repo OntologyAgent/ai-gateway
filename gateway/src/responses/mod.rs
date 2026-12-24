@@ -86,6 +86,7 @@ pub async fn handle_responses(State(state): State<AppState>, req: Request) -> Re
                 source_ip.as_deref(),
                 client.as_deref(),
                 key_prefix.as_deref(),
+                None,
                 Some("authentication failed"),
             )
             .await;
@@ -113,6 +114,10 @@ pub async fn handle_responses(State(state): State<AppState>, req: Request) -> Re
             let status = e.status().as_u16();
             if matches!(status, 413 | 415) {
                 let (reason, detail) = crate::governance::body_error_reason(&e);
+                let organization_id = entry
+                    .usage
+                    .as_ref()
+                    .map(|u| u.record.resolved.organization.id.clone());
                 crate::governance::record_rejection(
                     &state,
                     &entry.request_id,
@@ -122,6 +127,7 @@ pub async fn handle_responses(State(state): State<AppState>, req: Request) -> Re
                     source_ip.as_deref(),
                     client.as_deref(),
                     key_prefix.as_deref(),
+                    organization_id.as_deref(),
                     Some(&detail),
                 )
                 .await;
@@ -153,6 +159,10 @@ pub async fn handle_responses(State(state): State<AppState>, req: Request) -> Re
                 let status = e.status().as_u16();
                 if matches!(status, 413 | 415) {
                     let (reason, detail) = crate::governance::body_error_reason(&e);
+                    let organization_id = entry
+                        .usage
+                        .as_ref()
+                        .map(|u| u.record.resolved.organization.id.clone());
                     crate::governance::record_rejection(
                         &state,
                         &entry.request_id,
@@ -162,6 +172,7 @@ pub async fn handle_responses(State(state): State<AppState>, req: Request) -> Re
                         source_ip.as_deref(),
                         client.as_deref(),
                         key_prefix.as_deref(),
+                        organization_id.as_deref(),
                         Some(&detail),
                     )
                     .await;
@@ -248,6 +259,7 @@ pub async fn handle_responses(State(state): State<AppState>, req: Request) -> Re
                         source_ip.as_deref(),
                         client.as_deref(),
                         key_prefix.as_deref(),
+                        Some(org_id.as_str()),
                         Some(reject.message()),
                     )
                     .await;

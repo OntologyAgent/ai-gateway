@@ -78,7 +78,7 @@ struct ListedModel {
     max_tokens: Option<i64>,
 }
 
-/// 取调用方可见的模型组，按快照里 `routes()` 的名字顺序（稳定排序）。
+/// 取调用方可见的模型组，按模型组 `sort_order` 升序、空值最后、同值按组名（M3.2）。
 ///
 /// 没有登记快照（单上游模式）→ 空列表：网关不知道上游有哪些模型，不编造。
 /// 有身份（虚拟密钥）→ `governance::model_visible` 同时检验组织发布矩阵与密钥 allowed_models；
@@ -88,7 +88,7 @@ fn visible_models(state: &AppState, usage: Option<&UsageContext>) -> Vec<ListedM
         return Vec::new();
     };
     registry
-        .routes()
+        .model_list()
         .into_iter()
         .filter(|(group, _)| governance::model_visible(state, usage, group))
         .map(|(group, _)| {
@@ -185,6 +185,7 @@ pub async fn handle_models(State(state): State<AppState>, req: Request) -> Respo
                 source_ip.as_deref(),
                 client.as_deref(),
                 key_prefix.as_deref(),
+                None,
                 Some("authentication failed"),
             )
             .await;

@@ -64,6 +64,7 @@ pub async fn handle_messages(State(state): State<AppState>, req: Request) -> Res
                 source_ip.as_deref(),
                 client.as_deref(),
                 key_prefix.as_deref(),
+                None,
                 Some("authentication failed"),
             )
             .await;
@@ -91,6 +92,9 @@ pub async fn handle_messages(State(state): State<AppState>, req: Request) -> Res
             let status = e.status().as_u16();
             if matches!(status, 413 | 415) {
                 let (reason, detail) = crate::governance::body_error_reason(&e);
+                let organization_id = usage
+                    .as_ref()
+                    .map(|u| u.record.resolved.organization.id.clone());
                 crate::governance::record_rejection(
                     &state,
                     &request_id,
@@ -100,6 +104,7 @@ pub async fn handle_messages(State(state): State<AppState>, req: Request) -> Res
                     source_ip.as_deref(),
                     client.as_deref(),
                     key_prefix.as_deref(),
+                    organization_id.as_deref(),
                     Some(&detail),
                 )
                 .await;
@@ -127,6 +132,9 @@ pub async fn handle_messages(State(state): State<AppState>, req: Request) -> Res
             let status = e.status().as_u16();
             if matches!(status, 413 | 415) {
                 let (reason, detail) = crate::governance::body_error_reason(&e);
+                let organization_id = usage
+                    .as_ref()
+                    .map(|u| u.record.resolved.organization.id.clone());
                 crate::governance::record_rejection(
                     &state,
                     &request_id,
@@ -136,6 +144,7 @@ pub async fn handle_messages(State(state): State<AppState>, req: Request) -> Res
                     source_ip.as_deref(),
                     client.as_deref(),
                     key_prefix.as_deref(),
+                    organization_id.as_deref(),
                     Some(&detail),
                 )
                 .await;
@@ -244,6 +253,7 @@ pub async fn handle_messages(State(state): State<AppState>, req: Request) -> Res
                         source_ip.as_deref(),
                         client.as_deref(),
                         key_prefix.as_deref(),
+                        Some(org_id.as_str()),
                         Some(reject.message()),
                     )
                     .await;

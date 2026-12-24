@@ -1,11 +1,11 @@
 //! 表结构报告（规划 M0.4）：两个库各自「本二进制要读、要写的表和列在不在」。
 //!
-//! 这个项目没有迁移工具，也没有任何地方记录迁移时间，所以这里不发明版本号：
+//! 表结构迁移由 \`gateway admin migrate\` 写入 \`schema_migrations\`，这里不另发明版本号：
 //! - 兼容与否只看一件事——所需表和列齐不齐。所需形状由各存储模块自己声明
 //!   （\`registry::REQUIRED_TABLES\`、\`identity::store_sqlite::REQUIRED_TABLES\`），这里不另抄一份；
 //! - \`PRAGMA user_version\` 与结构指纹只是信息，给人对比两个环境用，**不参与放行判断**
-//!   （现有库的 user_version 都是 0，按它卡会把能用的库全拦住）；
-//! - 最近一次迁移时间没有来源，如实报 \`None\`。
+//!   （已迁移库的 user_version 可能仍是 0，按它卡会把能用的库全拦住）；
+//! - 最近一次迁移时间取 \`schema_migrations\` 表里版本号最大的一行；表不在（老库）如实报 \`None\`。
 //!
 //! 只读：一律只读连接打开，不建文件、不写库。
 
@@ -73,7 +73,9 @@ pub struct StoreSchema {
     pub tables: Vec<TableColumns>,
     /// 缺的表或列，形如 \`endpoints.max_output_tokens\`；整张表缺就只有表名。
     pub missing: Vec<String>,
-    /// 最近一次迁移时间。没有迁移工具、没有记录表，恒为 \`None\`。
+    /// 最近一次迁移的版本号：取 \`schema_migrations\` 表里 version 最大的一行；没有记录表或表为空时为 \`None\`。
+    pub migration_version: Option<u32>,
+    /// 最近一次迁移时间：取 \`schema_migrations\` 表里版本号最大的一行的 \`applied_at\`；没有记录表时为 \`None\`。
     pub last_migration_at: Option<String>,
     /// 网关**启动时**在密钥库上看到的可选列（[`OptionalColumns`]）。
     ///
@@ -95,6 +97,7 @@ impl StoreSchema {
             required: Vec::new(),
             tables: Vec::new(),
             missing: Vec::new(),
+            migration_version: None,
             last_migration_at: None,
             gateway_sees: None,
         }
@@ -133,6 +136,7 @@ pub async fn inspect(path: &Path, required: &[RequiredTable]) -> StoreSchema {
                 required: shape(required),
                 tables: Vec::new(),
                 missing: Vec::new(),
+                migration_version: None,
                 last_migration_at: None,
                 gateway_sees: None,
             }
@@ -193,14 +197,22 @@ pub async fn inspect_pool(pool: &SqlitePool, required: &[RequiredTable]) -> Stor
     let digest = Sha256::digest(material.as_bytes());
     let fingerprint: String = digest.iter().map(|b| format!("{b:02x}")).collect();
 
-    // 迁移时间只有一个来源：库里的 `schema_migrations` 表的最后一行。表不在就是没有迁移记录（老库），
-    // 如实报 None——它不进 `missing`，也不是必填形状的一部分。
-    let last_migration_at = match sqlx::query("SELECT MAX(applied_at) AS at FROM schema_migrations")
-        .fetch_one(pool)
-        .await
+    // 迁移版本与时间只有一个来源：库里的 `schema_migrations` 表按 version 取最后一行。
+    // 不能按 MAX(applied_at) 取——系统时钟回拨时 applied_at 可能乱序，会报成旧版本的时间。
+    // 表不在就是没有迁移记录（老库），如实报 None——它不进 `missing`，也不是必填形状的一部分。
+    let (migration_version, last_migration_at) = match sqlx::query(
+        "SELECT version, applied_at AS at FROM schema_migrations ORDER BY version DESC LIMIT 1",
+    )
+    .fetch_one(pool)
+    .await
     {
-        Ok(row) => row.try_get::<Option<String>, _>("at").ok().flatten(),
-        Err(_) => None,
+        Ok(row) => (
+            row.try_get::<i64, _>("version")
+                .ok()
+                .map(|v| v.max(0) as u32),
+            row.try_get::<Option<String>, _>("at").ok().flatten(),
+        ),
+        Err(_) => (None, None),
     };
 
     StoreSchema {
@@ -212,6 +224,7 @@ pub async fn inspect_pool(pool: &SqlitePool, required: &[RequiredTable]) -> Stor
         required: shape(required),
         tables,
         missing,
+        migration_version,
         last_migration_at,
         gateway_sees: None,
     }
@@ -268,6 +281,60 @@ mod tests {
         pool.close().await;
     }
 
+    #[tokio::test]
+    async fn last_migration_time_comes_from_highest_version_not_latest_clock() {
+        let pool = pool(&[
+            "CREATE TABLE t (id TEXT, a TEXT, b TEXT)",
+            "CREATE TABLE u (id TEXT)",
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT, applied_at TEXT)",
+            "INSERT INTO schema_migrations VALUES (1, 'one', '2026-12-20T00:00:00Z'), (2, 'two', '2026-12-10T00:00:00Z')",
+        ])
+        .await;
+        let report = inspect_pool(&pool, &NEED).await;
+        assert_eq!(report.migration_version, Some(2));
+        assert_eq!(
+            report.last_migration_at.as_deref(),
+            Some("2026-12-10T00:00:00Z"),
+            "按 version 取最后一行，时钟回拨不乱序"
+        );
+        pool.close().await;
+    }
+
+    /// 迁移记录表在但一行都没有：没有版本也没有时间，不报错。
+    #[tokio::test]
+    async fn empty_migration_table_reports_no_version() {
+        let pool = pool(&[
+            "CREATE TABLE t (id TEXT, a TEXT, b TEXT)",
+            "CREATE TABLE u (id TEXT)",
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT, applied_at TEXT)",
+        ])
+        .await;
+        let report = inspect_pool(&pool, &NEED).await;
+        assert!(report.migration_version.is_none());
+        assert!(report.last_migration_at.is_none());
+        assert_eq!(report.compatible, Some(true));
+        pool.close().await;
+    }
+
+    /// 多版本多行时按 version 取最大的一行，而不是按插入顺序或时间。
+    #[tokio::test]
+    async fn multiple_migration_rows_report_the_highest_version() {
+        let pool = pool(&[
+            "CREATE TABLE t (id TEXT, a TEXT, b TEXT)",
+            "CREATE TABLE u (id TEXT)",
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT, applied_at TEXT)",
+            "INSERT INTO schema_migrations VALUES (10, 'ten', '2026-12-01T00:00:00Z'), (2, 'two', '2026-12-30T00:00:00Z'), (7, 'seven', '2026-12-15T00:00:00Z')",
+        ])
+        .await;
+        let report = inspect_pool(&pool, &NEED).await;
+        assert_eq!(report.migration_version, Some(10));
+        assert_eq!(
+            report.last_migration_at.as_deref(),
+            Some("2026-12-01T00:00:00Z")
+        );
+        pool.close().await;
+    }
+
     /// 现有库比所需形状多出不少展示用列，多列不算不兼容。
     #[tokio::test]
     async fn extra_columns_do_not_break_compatibility() {
@@ -300,6 +367,7 @@ mod tests {
         assert_eq!(first.fingerprint, second.fingerprint, "无关的表不影响指纹");
         assert_eq!(first.fingerprint.as_deref().map(str::len), Some(16));
         assert_eq!(first.user_version, Some(0), "没人声明过就是 0");
+        assert!(first.migration_version.is_none());
         assert!(first.last_migration_at.is_none());
 
         sqlx::query("ALTER TABLE t ADD COLUMN c TEXT")
@@ -382,6 +450,7 @@ mod tests {
         // 既有字段原样。
         assert_eq!(filled["compatible"], true);
         assert_eq!(filled["missing"], serde_json::json!([]));
+        assert_eq!(filled["migration_version"], serde_json::Value::Null);
         assert_eq!(filled["last_migration_at"], serde_json::Value::Null);
         pool.close().await;
     }

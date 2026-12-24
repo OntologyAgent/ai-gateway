@@ -360,6 +360,41 @@ async fn anthropic_version_header_switches_to_anthropic_shape() {
 }
 
 #[tokio::test]
+async fn model_list_follows_sort_order_then_id_with_nulls_last() {
+    let (_up, base) = mock_upstream().await;
+    let registry = build_registry(&base).await;
+    let pool = open(&registry.path).await;
+    // o1 可见的组：alpha / beta / delta。delta 设 5、beta 设 10、alpha 留空：
+    // 期望 delta、beta 在前（小值优先），空值 alpha 排最后。
+    sqlx::query(
+        "INSERT INTO model_groups (id, display_name, published, sort_strategy, sort_order) VALUES ('delta', 'Delta', 1, 'priority', 5)",
+    )
+    .execute(&pool)
+    .await
+    .expect("delta sort_order");
+    sqlx::query("UPDATE model_groups SET sort_order = 10 WHERE id = 'beta'")
+        .execute(&pool)
+        .await
+        .expect("beta sort_order");
+    pool.close().await;
+    let keys = build_keys().await;
+    let gw = spawn_models(&base, &registry, &keys).await;
+
+    let (status, body, _, _) = get_models(&gw, Some(KEY_MAIN), false, false).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        ids(&body),
+        ["delta", "beta", "alpha"],
+        "sort_order 小的在前，空值排最后"
+    );
+    let (status, body, _, _) = get_models(&gw, Some(KEY_MAIN), true, true).await;
+    assert_eq!(status, 200);
+    assert_eq!(ids(&body), ["delta", "beta", "alpha"]);
+    assert_eq!(body["first_id"], "delta");
+    assert_eq!(body["last_id"], "alpha");
+}
+
+#[tokio::test]
 async fn unauthorized_error_envelope_follows_the_same_header() {
     let (_up, base) = mock_upstream().await;
     let gw = spawn_gateway(&base, &[]).await;

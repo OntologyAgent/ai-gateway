@@ -104,6 +104,32 @@ fn category_comes_from_kind_or_defaults_to_config() {
 }
 
 #[test]
+fn quota_ops_cannot_mix_with_non_quota_ops() {
+    let quota = Op::QuotaUpsert {
+        scope_kind: "org".into(),
+        scope_id: "org-a".into(),
+        period: "month".into(),
+        max_amount_micros: None,
+        max_tokens: None,
+        max_requests: Some(10),
+        rpm: None,
+        tpm: None,
+        concurrency: None,
+        limit_mode: "hard".into(),
+        overage_action: "reject".into(),
+        reason: None,
+    };
+    let pure = doc("c_quota", vec![quota.clone()]);
+    assert_eq!(category_of(&pure).unwrap(), "quota");
+    let mixed = doc("c_mixed", vec![quota, upsert("x", 1, None)]);
+    let err = category_of(&mixed).unwrap_err();
+    assert!(
+        err.contains("配额类变更不能和非配额类变更写在同一份文档里"),
+        "{err}"
+    );
+}
+
+#[test]
 fn outcome_only_accepts_ok_or_failed() {
     let mut d = doc("c", vec![]);
     assert_eq!(result_of(&d).unwrap(), "applied", "没给按成功");

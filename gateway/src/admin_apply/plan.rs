@@ -1043,7 +1043,11 @@ pub(super) async fn plan_with(
                 visibility_mode,
                 visible_orgs,
             } => {
-                let before = existing_model_group(pool, id).await?;
+                let before = if display.model_catalog {
+                    existing_model_group(pool, id).await?
+                } else {
+                    None
+                };
                 let mut visible = visible_orgs.clone();
                 visible.sort();
                 visible.dedup();
@@ -1084,7 +1088,11 @@ pub(super) async fn plan_with(
                 overage_action,
                 reason,
             } => {
-                let before = existing_quota(pool, scope_kind, scope_id).await?;
+                let before = if display.quota_policies {
+                    existing_quota(pool, scope_kind, scope_id).await?
+                } else {
+                    None
+                };
                 report.changes.push(Change {
                     op: "quota.upsert".into(),
                     id: format!("{scope_kind}/{scope_id}"),
@@ -1110,7 +1118,11 @@ pub(super) async fn plan_with(
                 scope_kind,
                 scope_id,
             } => {
-                let before = existing_quota(pool, scope_kind, scope_id).await?;
+                let before = if display.quota_policies {
+                    existing_quota(pool, scope_kind, scope_id).await?
+                } else {
+                    None
+                };
                 if before.is_none() {
                     report
                         .errors
@@ -1266,27 +1278,22 @@ pub(super) async fn plan_with(
 /// 网关加载快照时，这一行在它眼里的样子：只留 REQUIRED_TABLES 声明的列（网关要读的、或写入必需的），
 /// 停用的行整个儿不算——加载查询只取启用的。
 ///
-/// 展示用列不在 REQUIRED_TABLES 里，所以只改图标、品牌色、输入模态、思考档位时前后两个样子相同，
-/// 快照没有过期，不用重载。
+/// 只有 `provider.*` 与 `endpoint.*` 的行在网关快照里；其它表（模型组、配额、系统设置等）一律返回 None，
+/// 因而改动它们都要求重载，不会落进「只动展示列」的免重载判断。
+///
+/// 展示用列不在 REQUIRED_TABLES 里，所以只改图标、品牌色、输入模态、思考档位、接入方目录列时
+/// 前后两个样子相同，快照没有过期，不用重载。
 pub(super) fn snapshot_view(
     op: &str,
     row: Option<&serde_json::Value>,
 ) -> Option<serde_json::Value> {
     let row = row?;
-    if op.starts_with("setting.")
-        || op.starts_with("org.")
-        || op.starts_with("user.")
-        || op.starts_with("team.")
-        || op.starts_with("project.")
-        || op.starts_with("dictionary.")
-        || op.starts_with("key.")
-    {
-        return None;
-    }
     let table = if op.starts_with("provider.") {
         "providers"
-    } else {
+    } else if op.starts_with("endpoint.") {
         "endpoints"
+    } else {
+        return None;
     };
     let declared = crate::registry::REQUIRED_TABLES
         .iter()
@@ -1305,10 +1312,14 @@ pub(super) fn snapshot_view(
     Some(serde_json::Value::Object(view))
 }
 
-/// 展示用列在变更报告里的键名。
-pub(super) const DISPLAY_KEYS: [&str; 5] = [
+/// 展示用列与接入方目录列（数据面不读）在变更报告里的键名。
+pub(super) const DISPLAY_KEYS: [&str; 9] = [
     "logo",
     "logo_color",
+    "type",
+    "website",
+    "api_key_url",
+    "sort_order",
     "input_modalities",
     "effort_levels",
     "effort_default",

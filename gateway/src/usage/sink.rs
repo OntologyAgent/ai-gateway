@@ -131,7 +131,7 @@ const DDL: &[&str] = &[
         PRIMARY KEY (day, org_id, org_kind, project_id, application_id, virtual_key_id, user_id, team_id, agent_id, model, provider, endpoint_id, status_code)
     )",
     "CREATE TABLE IF NOT EXISTS usage_meta (\n        key   TEXT PRIMARY KEY,\n        value TEXT NOT NULL\n    )",
-    "CREATE TABLE IF NOT EXISTS rejected_requests (\n        id             INTEGER PRIMARY KEY AUTOINCREMENT,\n        ts             TEXT NOT NULL,\n        request_id     TEXT NOT NULL,\n        path           TEXT NOT NULL,\n        status_code    INTEGER NOT NULL,\n        reason         TEXT NOT NULL,\n        key_prefix     TEXT,\n        source_ip      TEXT,\n        client_id      TEXT,\n        detail         TEXT\n    )",
+    "CREATE TABLE IF NOT EXISTS rejected_requests (\n        id             INTEGER PRIMARY KEY AUTOINCREMENT,\n        ts             TEXT NOT NULL,\n        request_id     TEXT NOT NULL,\n        path           TEXT NOT NULL,\n        status_code    INTEGER NOT NULL,\n        reason         TEXT NOT NULL,\n        key_prefix     TEXT,\n        source_ip      TEXT,\n        client_id      TEXT,\n        detail         TEXT,\n        organization_id TEXT\n    )",
     "CREATE INDEX IF NOT EXISTS idx_rejected_ts ON rejected_requests(ts)",
     "CREATE INDEX IF NOT EXISTS idx_rejected_status ON rejected_requests(status_code)",
     "CREATE TABLE IF NOT EXISTS quota_usage (\n        day            TEXT NOT NULL,\n        org_id         TEXT NOT NULL,\n        project_id     TEXT NOT NULL,\n        virtual_key_id TEXT NOT NULL,\n        requests       INTEGER NOT NULL DEFAULT 0,\n        tokens         INTEGER NOT NULL DEFAULT 0,\n        updated_at     TEXT NOT NULL,\n        PRIMARY KEY (day, org_id, project_id, virtual_key_id)\n    )",
@@ -420,13 +420,21 @@ impl RejectedSink {
         {
             sqlx::query(stmt).execute(&pool).await?;
         }
+        // 旧表兼容：建表语句是 IF NOT EXISTS，老库已有表不会自动长出组织归属列。
+        // 缺列就补上（与 migrate 用量库 v7 同一形状），保证 INSERT 不会因缺列失败。
+        let columns = crate::schema::table_columns(&pool, "rejected_requests").await;
+        if !columns.iter().any(|name| name == "organization_id") {
+            sqlx::query("ALTER TABLE rejected_requests ADD COLUMN organization_id TEXT")
+                .execute(&pool)
+                .await?;
+        }
         Ok(Self { pool })
     }
 
     /// 写一条被拒记录；失败只告警，不影响拒绝响应本身。
     pub async fn record(&self, entry: &RejectedEntry<'_>) {
         let result = sqlx::query(
-            "INSERT INTO rejected_requests (ts, request_id, path, status_code, reason, key_prefix, source_ip, client_id, detail) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            "INSERT INTO rejected_requests (ts, request_id, path, status_code, reason, key_prefix, source_ip, client_id, detail, organization_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
         )
         .bind(entry.ts)
         .bind(entry.request_id)
@@ -437,6 +445,7 @@ impl RejectedSink {
         .bind(entry.source_ip)
         .bind(entry.client_id)
         .bind(entry.detail)
+        .bind(entry.organization_id)
         .execute(&self.pool)
         .await;
         if let Err(e) = result {
@@ -456,6 +465,8 @@ pub struct RejectedEntry<'a> {
     pub source_ip: Option<&'a str>,
     pub client_id: Option<&'a str>,
     pub detail: Option<&'a str>,
+    /// 已解析出身份时的组织归属；401 无身份为 None。
+    pub organization_id: Option<&'a str>,
 }
 
 #[cfg(test)]
@@ -829,6 +840,121 @@ mod tests {
             .find(|row| row.get::<String, _>("agent_id") == "a1")
             .expect("a1 桶");
         assert_eq!(agent_row.get::<String, _>("user_id"), "");
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(path.parent().expect("临时目录"));
+    }
+
+    #[tokio::test]
+    async fn rejected_sink_records_organization_id_when_present_and_null_when_absent() {
+        let path = test_path();
+        let sink = RejectedSink::open(&path).await.expect("打开被拒 sink");
+        for (request_id, organization_id) in [("rej-1", Some("org-a")), ("rej-2", None)] {
+            sink.record(&RejectedEntry {
+                ts: "2026-12-24T00:00:00Z",
+                request_id,
+                path: "/v1/messages",
+                status_code: 429,
+                reason: "quota_exceeded",
+                key_prefix: Some("agw-t1-1234…"),
+                source_ip: Some("127.0.0.1"),
+                client_id: Some("test-client"),
+                detail: Some("quota exceeded"),
+                organization_id,
+            })
+            .await;
+        }
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(&path))
+            .await
+            .expect("打开查看");
+        let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT request_id, organization_id FROM rejected_requests ORDER BY request_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("读被拒记录");
+        assert_eq!(
+            rows,
+            vec![
+                ("rej-1".to_string(), Some("org-a".to_string())),
+                ("rej-2".to_string(), None),
+            ]
+        );
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(path.parent().expect("临时目录"));
+    }
+
+    #[tokio::test]
+    async fn rejected_sink_upgrades_an_old_table_without_organization_id() {
+        let path = test_path();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(true),
+            )
+            .await
+            .expect("建旧库");
+        sqlx::query(
+            "CREATE TABLE rejected_requests (
+                id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts             TEXT NOT NULL,
+                request_id     TEXT NOT NULL,
+                path           TEXT NOT NULL,
+                status_code    INTEGER NOT NULL,
+                reason         TEXT NOT NULL,
+                key_prefix     TEXT,
+                source_ip      TEXT,
+                client_id      TEXT,
+                detail         TEXT
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("旧表 DDL");
+        sqlx::query(
+            "INSERT INTO rejected_requests (ts, request_id, path, status_code, reason, detail) VALUES ('2026-12-01T00:00:00Z', 'old', '/v1/messages', 401, 'unknown_key', NULL)",
+        )
+        .execute(&pool)
+        .await
+        .expect("旧行");
+        pool.close().await;
+
+        let sink = RejectedSink::open(&path).await.expect("旧表应能补列打开");
+        sink.record(&RejectedEntry {
+            ts: "2026-12-24T00:00:00Z",
+            request_id: "new",
+            path: "/v1/messages",
+            status_code: 429,
+            reason: "quota_exceeded",
+            key_prefix: None,
+            source_ip: None,
+            client_id: None,
+            detail: None,
+            organization_id: Some("org-b"),
+        })
+        .await;
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(&path))
+            .await
+            .expect("打开查看");
+        let rows: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT request_id, organization_id FROM rejected_requests ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .expect("读被拒记录");
+        assert_eq!(
+            rows,
+            vec![
+                ("old".to_string(), None),
+                ("new".to_string(), Some("org-b".to_string())),
+            ],
+            "旧表自动补列，旧行保持空，新行写入组织"
+        );
         pool.close().await;
         let _ = std::fs::remove_dir_all(path.parent().expect("临时目录"));
     }

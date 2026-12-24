@@ -203,6 +203,87 @@ async fn unpublished_model_is_404_and_key_allowed_models_limits_visibility() {
 }
 
 #[tokio::test]
+async fn chat_responses_and_models_rejections_carry_organization_id() {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&up)
+        .await;
+    let registry = build_registry(&base, false).await;
+    // 密钥 k1 硬限 0：已鉴权的请求会走到配额拒绝。
+    insert_quota(&registry, "key", "k1", 0).await;
+    let keys = build_keys(None).await;
+    let usage = TempFile::new("agw-gov-usage-orgs");
+    let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+
+    // /v1/chat/completions：已解析身份的 429 带组织归属。
+    let resp = client()
+        .post(format!("{}/v1/chat/completions", gw.base))
+        .header("authorization", format!("Bearer {KEY}"))
+        .json(&serde_json::json!({"model": "g2", "messages": [{"role": "user", "content": "hi"}]}))
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(resp.status(), 429);
+    // /v1/chat/completions：未鉴权 401 无组织归属。
+    let resp = client()
+        .post(format!("{}/v1/chat/completions", gw.base))
+        .body("{}")
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(resp.status(), 401);
+    // /v1/responses：已鉴权的 415 带组织归属（解码在鉴权之后）。
+    let resp = client()
+        .post(format!("{}/v1/responses", gw.base))
+        .header("authorization", format!("Bearer {KEY}"))
+        .header("content-encoding", "br")
+        .body("{}")
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(resp.status(), 415);
+    // /v1/models：未鉴权 401 无组织归属。
+    let resp = client()
+        .get(format!("{}/v1/models", gw.base))
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(resp.status(), 401);
+
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(SqliteConnectOptions::new().filename(&usage.path))
+        .await
+        .expect("open usage");
+    let rows: Vec<(String, i64, Option<String>)> = sqlx::query_as(
+        "SELECT path, status_code, organization_id FROM rejected_requests ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("read rejected");
+    pool.close().await;
+    assert!(
+        rows.contains(&("/v1/chat/completions".into(), 429, Some("o1".to_string()))),
+        "chat 429 带组织：{rows:?}"
+    );
+    assert!(
+        rows.contains(&("/v1/chat/completions".into(), 401, None)),
+        "chat 401 无组织：{rows:?}"
+    );
+    assert!(
+        rows.contains(&("/v1/responses".into(), 415, Some("o1".to_string()))),
+        "responses 415 带组织：{rows:?}"
+    );
+    assert!(
+        rows.contains(&("/v1/models".into(), 401, None)),
+        "models 401 无组织：{rows:?}"
+    );
+    drop(up);
+}
+
+#[tokio::test]
 async fn agent_quota_layer_rejects_second_request() {
     let (up, base) = mock_upstream().await;
     Mock::given(method("POST"))
@@ -251,8 +332,8 @@ async fn hard_quota_rejects_second_request_429_and_records_rejection() {
         .connect_with(SqliteConnectOptions::new().filename(&usage.path))
         .await
         .expect("open usage");
-    let rows: Vec<(i64, String, String)> = sqlx::query_as(
-        "SELECT status_code, reason, path FROM rejected_requests WHERE status_code = 429",
+    let rows: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT status_code, reason, path, organization_id FROM rejected_requests WHERE status_code = 429",
     )
     .fetch_all(&pool)
     .await
@@ -260,6 +341,11 @@ async fn hard_quota_rejects_second_request_429_and_records_rejection() {
     assert!(!rows.is_empty(), "429 应写入 rejected_requests");
     assert_eq!(rows[0].1, "quota_exceeded");
     assert_eq!(rows[0].2, "/v1/messages");
+    assert_eq!(
+        rows[0].3.as_deref(),
+        Some("o1"),
+        "已解析身份的配额拒绝要带组织归属"
+    );
     pool.close().await;
     drop(up);
 }
@@ -311,29 +397,44 @@ async fn denied_requests_record_401_413_415_and_route_preview_works() {
         .connect_with(SqliteConnectOptions::new().filename(&usage.path))
         .await
         .expect("open usage");
-    let rows: Vec<(i64, String)> =
-        sqlx::query_as("SELECT status_code, reason FROM rejected_requests ORDER BY id")
-            .fetch_all(&pool)
-            .await
-            .expect("read rejected");
-    for (status, reason) in &rows {
+    let rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(
+        "SELECT status_code, reason, organization_id FROM rejected_requests ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("read rejected");
+    for (status, reason, _) in &rows {
         assert!(
             matches!(status, 401 | 413 | 415 | 429),
             "unexpected status {status}/{reason}"
         );
     }
     assert!(
-        rows.iter().any(|(s, r)| *s == 401 && r == "unknown_key"),
-        "{rows:?}"
-    );
-    assert!(
-        rows.iter().any(|(s, r)| *s == 413 && r == "body_too_large"),
+        rows.iter().any(|(s, r, _)| *s == 401 && r == "unknown_key"),
         "{rows:?}"
     );
     assert!(
         rows.iter()
-            .any(|(s, r)| *s == 415 && r == "unsupported_encoding"),
+            .any(|(s, r, _)| *s == 413 && r == "body_too_large"),
         "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|(s, r, _)| *s == 415 && r == "unsupported_encoding"),
+        "{rows:?}"
+    );
+    // 无身份的 401 没有组织归属；已鉴权的 413 / 415 带解析出的组织。
+    assert!(
+        rows.iter()
+            .filter(|(s, _, _)| *s == 401)
+            .all(|(_, _, org)| org.is_none()),
+        "401 无身份不应有组织归属：{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .filter(|(s, _, _)| *s != 401)
+            .all(|(_, _, org)| org.as_deref() == Some("o1")),
+        "已解析身份的拒绝要写组织归属：{rows:?}"
     );
     pool.close().await;
 

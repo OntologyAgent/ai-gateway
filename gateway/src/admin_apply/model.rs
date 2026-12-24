@@ -184,7 +184,7 @@ pub(super) const DICTIONARY_DISABLE_SQL: &str =
     "UPDATE dictionary_entries SET enabled = 0 WHERE kind = ?1 AND id = ?2";
 
 /// 密钥表上签发用得到的可选列（M4.1）：建库脚本建全，老库可以缺。四列都不进
-/// `identity::store_sqlite::REQUIRED_TABLES`——没有迁移工具，缺列不算不兼容，按「有列才写」处理。
+/// `identity::store_sqlite::REQUIRED_TABLES`——迁移由 `admin migrate` 补列，老库缺列不算不兼容，按「有列才写」处理。
 /// 到期列是四列里唯一数据面要读的；填了到期时间而库里没有这一列，签发被拒并指名这一列。
 pub(super) const KEY_EXPIRES_AT_COLUMN: &str = "expires_at";
 /// 脱敏前缀：明文的开头一小段，只在列表上认钥匙用。

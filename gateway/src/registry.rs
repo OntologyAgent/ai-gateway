@@ -962,6 +962,36 @@ impl Registry {
         self.by_group.get(model).map(Vec::as_slice)
     }
 
+    /// 对外模型列表（`/v1/models`）的模型组顺序（M3.2）：按模型组 `sort_order` 升序，
+    /// 空值排最后，同值（或都为空）按组名升序。
+    ///
+    /// 只影响对外列表展示；选路候选的 `sort_strategy` 与 `routes()`（`/admin/routes` 按组名）
+    /// 都不受它影响。
+    pub fn model_list(&self) -> Vec<(&str, &[Endpoint])> {
+        let mut groups: Vec<(&str, &[Endpoint])> = self
+            .by_group
+            .iter()
+            .map(|(model, list)| (model.as_str(), list.as_slice()))
+            .collect();
+        // 显式把「空值」排在最后：Option 自身的序是 None 在前，不能直接比较。
+        groups.sort_by(|a, b| {
+            let a_order = self
+                .model_groups
+                .get(a.0)
+                .and_then(|group| group.sort_order);
+            let b_order = self
+                .model_groups
+                .get(b.0)
+                .and_then(|group| group.sort_order);
+            (a_order.is_none(), a_order.unwrap_or(0), a.0).cmp(&(
+                b_order.is_none(),
+                b_order.unwrap_or(0),
+                b.0,
+            ))
+        });
+        groups
+    }
+
     /// 选路表的只读导出（规划 M3.1）：每个模型组的候选接入点，按**已加载的顺序**，组按名字排序。
     ///
     /// 顺序就是选路时逐个尝试的顺序（priority 降序、同优先级 id 升序）。这里**不再排序**，
@@ -1125,6 +1155,42 @@ mod tests {
             .map(|d| d.id.as_str())
             .collect();
         assert_eq!(ids, vec!["c", "a", "b", "d"]);
+    }
+
+    /// 对外模型列表顺序（M3.2）：sort_order 升序、空值最后、同值按组名升序；
+    /// 不改变选路表 routes() 的按名排序。
+    #[test]
+    fn model_list_orders_by_sort_order_then_id_with_nulls_last() {
+        let mut r = registry_of(vec![
+            value("e1", "alpha", 1),
+            value("e2", "beta", 1),
+            value("e3", "delta", 1),
+            value("e4", "gamma", 1),
+        ]);
+        for (id, sort_order) in [
+            ("alpha", None),
+            ("beta", Some(10)),
+            ("delta", Some(10)),
+            ("gamma", None),
+        ] {
+            r.model_groups.insert(
+                id.to_string(),
+                ModelGroupInfo {
+                    id: id.to_string(),
+                    sort_order,
+                    ..ModelGroupInfo::default()
+                },
+            );
+        }
+        let names: Vec<&str> = r.model_list().iter().map(|(model, _)| *model).collect();
+        assert_eq!(
+            names,
+            ["beta", "delta", "alpha", "gamma"],
+            "小值在前，同值按组名，空值最后也按组名"
+        );
+        // 选路表契约不变：组仍按名字排序。
+        let routes: Vec<&str> = r.routes().iter().map(|(model, _)| *model).collect();
+        assert_eq!(routes, ["alpha", "beta", "delta", "gamma"]);
     }
 
     /// 未登记的组返回 None（-> 退回单上游），不是空切片。

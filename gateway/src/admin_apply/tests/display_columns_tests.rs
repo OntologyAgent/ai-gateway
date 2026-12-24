@@ -624,5 +624,27 @@ fn only_display_only_changes_spare_the_reload() {
     // 只把展示字段清空，也算只动了展示字段
     let mut cleared = provider_before.clone();
     cleared["logo"] = serde_json::Value::Null;
-    assert!(!provider_needs(Some(provider_before), Some(cleared)));
+    assert!(!provider_needs(
+        Some(provider_before.clone()),
+        Some(cleared)
+    ));
+    // 接入方目录列（类型 / 官网 / 取 key 链接 / 排序）数据面不读，只改它们也免重载
+    let mut catalog = provider_before.clone();
+    catalog["website"] = json!("https://platform.deepseek.com");
+    catalog["sort_order"] = json!(3);
+    assert!(!provider_needs(
+        Some(provider_before.clone()),
+        Some(catalog)
+    ));
+    assert!(touches_only_display_columns(&Change {
+        op: "provider.upsert".into(),
+        id: "deepseek".into(),
+        secret: None,
+        before: Some(provider_before.clone()),
+        after: Some({
+            let mut moved = provider_before.clone();
+            moved["type"] = json!("custom");
+            moved
+        }),
+    }));
 }

@@ -39,7 +39,6 @@ QUALITY_CHANGED=0
 if has_change 'scripts/quality-gate.conf' || has_change 'scripts/quality_gate.py'; then
   QUALITY_CHANGED=1
 fi
-
 failed=0
 
 # 管理面后端：单测 + 覆盖率门
@@ -75,7 +74,8 @@ if has_change 'aigateway-admin/' || [ "$QUALITY_CHANGED" -eq 1 ]; then
 fi
 
 # 数据面：动了 gateway/ 才跑
-if has_change 'gateway/' || has_change 'scripts/gateway-coverage.sh' || [ "$QUALITY_CHANGED" -eq 1 ]; then
+if has_change 'gateway/' || has_change 'scripts/gateway-coverage.sh' || has_change 'scripts/gateway-clippy.sh' \
+   || [ "$QUALITY_CHANGED" -eq 1 ]; then
   echo "[pre-push] 数据面 Rust：fmt / clippy / test…"
   if ! (cd "$REPO/gateway" && cargo fmt --check); then
     echo "[pre-push] cargo fmt --check 未通过" >&2
@@ -88,6 +88,13 @@ if has_change 'gateway/' || has_change 'scripts/gateway-coverage.sh' || [ "$QUAL
     fi
   fi
   if [ "$failed" -eq 0 ]; then
+    echo "[pre-push] 数据面 unwrap / expect 只许减少…"
+    if ! bash "$REPO/scripts/gateway-clippy.sh"; then
+      echo "[pre-push] 非测试代码里的 unwrap()/expect() 数量没过门" >&2
+      failed=1
+    fi
+  fi
+  if [ "$failed" -eq 0 ]; then
     echo "[pre-push] 数据面单元测试 + 覆盖率门…"
     if ! bash "$REPO/scripts/gateway-coverage.sh"; then
       echo "[pre-push] 数据面单元测试/覆盖率门未通过" >&2
@@ -96,14 +103,20 @@ if has_change 'gateway/' || has_change 'scripts/gateway-coverage.sh' || [ "$QUAL
   fi
 fi
 
-# 门槛基线只许向好：先和本机的 origin/main 比，推之前就知道；CI 会和真正的 main 再比一次
+# 门槛基线只许向好：先和本机的 origin/main 比，推之前就知道；CI 会和真正的 main 再比一次。
+# 取不到 main 上的基线文件时明说跳过，不悄悄当成「没有旧门槛」
 if has_change 'scripts/quality-gate.conf' && git rev-parse -q --verify origin/main >/dev/null 2>&1; then
-  echo "[pre-push] 门槛基线只许向好（和 origin/main 比）…"
-  if ! python3 "$REPO/scripts/quality_gate.py" compare \
-       <(git show origin/main:scripts/quality-gate.conf 2>/dev/null || true) "$REPO/scripts/quality-gate.conf"; then
-    echo "[pre-push] 门槛被调低了，CI 也会拒绝" >&2
-    failed=1
+  base_file="$(mktemp)"
+  if git show origin/main:scripts/quality-gate.conf > "$base_file" 2>/dev/null; then
+    echo "[pre-push] 门槛基线只许向好（和 origin/main 比）…"
+    if ! python3 "$REPO/scripts/quality_gate.py" compare "$base_file" "$REPO/scripts/quality-gate.conf"; then
+      echo "[pre-push] 门槛被调低了，CI 也会拒绝" >&2
+      failed=1
+    fi
+  else
+    echo "[pre-push] 本机的 origin/main 上没有基线文件（本机的 main 可能太旧），跳过这一项；CI 会和真正的 main 比"
   fi
+  rm -f "$base_file"
 fi
 
 if [ "$failed" -ne 0 ]; then

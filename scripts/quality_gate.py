@@ -7,14 +7,16 @@
   quality_gate.py compare OLD NEW      基线文件本身只许向好：_MIN 不许调低、_MAX 不许调高、已有的键不许删
   quality_gate.py check KEY VALUE ...  实测值和基线比，一次可以比多组
   quality_gate.py lint [FILE]          读 oxlint -f json 的输出（不给文件就读标准输入），按规则逐项比
+  quality_gate.py clippy [FILE]        读 cargo clippy --message-format=json 的输出，按 lint 名逐项比
 
-check 和 lint 的规则：下限低了不过；上限高了不过；上限比基线还低也不过——要把 quality-gate.conf 里的数字
-一起改小，这次改善才算数，不然下次又可以加回来。lint 里没列进基线的规则按 0 条算。
+check、lint、clippy 的规则：下限低了不过；上限高了不过；上限比基线还低也不过——要把 quality-gate.conf 里的
+数字一起改小，这次改善才算数，不然下次又可以加回来。lint / clippy 里没列进基线的规则按 0 条算。
 
 compare 由 CI 拿 PR 里的文件和 main 上的比。main 只能通过这样的 PR 修改，所以这里就是「只升不降」
-真正生效的地方；文件本身放在仓库里是拦不住人的。
+真正生效的地方；文件本身放在仓库里是拦不住人的。OLD 里一个门槛都没有时算输入有问题：取错了文件、
+取空了，都不能当成「没有旧门槛」放过去。
 
-退出码：0 通过，1 没过门，2 输入有问题（文件格式不对、oxlint 输出读不懂）。
+退出码：0 通过，1 没过门，2 输入有问题（文件格式不对、工具输出读不懂）。
 """
 
 from __future__ import annotations
@@ -116,6 +118,53 @@ def lint_report(text: str, baseline: dict):
     return problems, len(items)
 
 
+def clippy_key(code: str) -> str:
+    """cargo 输出里的 lint 名变成本文件里的键名：clippy::unwrap_used → CLIPPY_UNWRAP_USED_MAX。"""
+    return "CLIPPY_" + re.sub(r"[^A-Za-z0-9]+", "_", code.removeprefix("clippy::")).strip("_").upper() + "_MAX"
+
+
+def clippy_report(text: str, baseline: dict):
+    """cargo clippy --message-format=json 的输出（一行一个 JSON）→ (不过的原因, 告警总数)。
+
+    只看 compiler-message：error 一条都不能有；warning 按 lint 名和基线比。必须读到 build-finished，
+    否则算输入有问题——cargo 中途退出、管道断了，都不能当成「零条告警」放过去。
+    """
+    warnings = Counter()
+    errors = []
+    build_failed = False
+    finished = False
+    for lineno, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            message = json.loads(line)
+            reason = message["reason"]
+        except (ValueError, KeyError, TypeError):
+            raise InputError(f"cargo 的输出第 {lineno} 行读不懂：确认命令带 --message-format=json") from None
+        if reason == "build-finished":
+            finished = True
+            build_failed = not message.get("success")
+        elif reason == "compiler-message":
+            detail = message["message"]
+            if detail["level"] == "error":
+                errors.append(detail.get("rendered") or f"{detail.get('message')}（{(detail.get('code') or {}).get('code')}）")
+            elif detail["level"] == "warning":
+                warnings[((detail.get("code") or {}).get("code") or "unknown")] += 1
+    if not finished:
+        raise InputError("没读到 cargo 的 build-finished：cargo 可能中途退出了，不能当成零条告警")
+
+    problems = []
+    if errors:
+        problems.append(f"有 {len(errors)} 条编译错误，前几条：\n" + "\n".join(errors[:10]))
+    if build_failed:
+        problems.append("cargo 没有跑成功（build-finished 里 success=false）")
+    for code, count in sorted(warnings.items()):
+        key = clippy_key(code)
+        problems.extend(judge(key, baseline.get(key, 0), count, label=f"{key}（{code}）"))
+    return problems, sum(warnings.values())
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="质量门槛的只升不降检查，基线在 scripts/quality-gate.conf")
     parser.add_argument("--baseline", default=str(DEFAULT_BASELINE), help="基线文件，默认是脚本旁边的 quality-gate.conf")
@@ -127,12 +176,17 @@ def main(argv=None) -> int:
     check_parser.add_argument("pairs", nargs="+", metavar="KEY VALUE")
     lint_parser = sub.add_parser("lint", help="oxlint 的 JSON 输出和基线比")
     lint_parser.add_argument("file", nargs="?", help="不给就读标准输入")
+    clippy_parser = sub.add_parser("clippy", help="cargo clippy --message-format=json 的输出和基线比")
+    clippy_parser.add_argument("file", nargs="?", help="不给就读标准输入")
     args = parser.parse_args(argv)
 
     problems = []
     try:
         if args.command == "compare":
-            problems = compare(load_baseline(args.old), load_baseline(args.new))
+            old = load_baseline(args.old)
+            if not old:
+                raise InputError(f"{args.old} 里一个门槛都没有：main 上的基线文件取错了或取空了，不能放行")
+            problems = compare(old, load_baseline(args.new))
             headline = "基线比原来变坏了，门槛只升不降："
         elif args.command == "check":
             if len(args.pairs) % 2:
@@ -154,10 +208,17 @@ def main(argv=None) -> int:
         else:
             baseline = load_baseline(args.baseline)
             text = Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read()
-            problems, total = lint_report(text, baseline)
+            if args.command == "lint":
+                problems, total = lint_report(text, baseline)
+                summary = f"前端 lint：{total} 条存量告警"
+                hint = "具体在哪一行：npm run lint"
+            else:
+                problems, total = clippy_report(text, baseline)
+                summary = f"Rust clippy：{total} 条存量告警"
+                hint = "具体在哪一行：cargo clippy --locked -- -W clippy::unwrap_used -W clippy::expect_used"
             headline = "没过门："
             if not problems:
-                print(f"{TAG} 前端 lint：{total} 条存量告警，都没超过基线")
+                print(f"{TAG} {summary}，都没超过基线")
     except InputError as exc:
         print(f"{TAG} 输入有问题：{exc}", file=sys.stderr)
         return 2
@@ -169,8 +230,8 @@ def main(argv=None) -> int:
         print(f"{TAG} {headline}", file=sys.stderr)
         for problem in problems:
             print(f"  - {problem}", file=sys.stderr)
-        if args.command == "lint":
-            print("  具体在哪一行：npm run lint", file=sys.stderr)
+        if args.command in ("lint", "clippy"):
+            print(f"  {hint}", file=sys.stderr)
         return 1
     if args.command == "compare":
         print(f"{TAG} 基线没有变坏")

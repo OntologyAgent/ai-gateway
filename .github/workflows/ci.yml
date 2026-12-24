@@ -32,7 +32,8 @@ jobs:
       - uses: actions/checkout@v7
 
       # 门槛只升不降在这里生效：拿 PR 里的 scripts/quality-gate.conf 和 main 上的版本比。
-      # main 只能通过这样的 PR 修改，所以 main 上那份不会被悄悄改坏
+      # main 只能通过这样的 PR 修改，所以 main 上那份不会被悄悄改坏。
+      # main 上取不到这个文件时这一步直接失败，不放行
       - name: 门槛基线只许向好
         if: github.event_name == 'pull_request'
         working-directory: .
@@ -40,7 +41,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.ref }}
         run: |
           git fetch --no-tags --depth=1 origin "$BASE"
-          { git show "FETCH_HEAD:scripts/quality-gate.conf" 2>/dev/null || true; } > /tmp/quality-gate-main.conf
+          git show "FETCH_HEAD:scripts/quality-gate.conf" > /tmp/quality-gate-main.conf
           python3 scripts/quality_gate.py compare /tmp/quality-gate-main.conf scripts/quality-gate.conf
 
       # 这个组件只有精确版本的标签，没有 v10 这样的浮动标签；要升级时写完整的版本号
@@ -109,6 +110,11 @@ jobs:
 
       - name: Clippy（零告警）
         run: cargo clippy --locked --all-targets -- -D warnings
+
+      # 非测试代码里的 unwrap() / expect() 数量只许减少，基线在 scripts/quality-gate.conf
+      - name: unwrap / expect 只许减少
+        working-directory: .
+        run: bash scripts/gateway-clippy.sh
 
       - name: 全量测试
         run: cargo test --locked

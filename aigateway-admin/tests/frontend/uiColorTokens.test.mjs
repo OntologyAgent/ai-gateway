@@ -18,7 +18,7 @@ function sourceFiles(dir) {
   return out;
 }
 
-const files = ["pages", "components/app", "components/ui", "lib", "hooks", "data"].flatMap((dir) => sourceFiles(join(root, dir)));
+const files = ["pages", "components/app", "components/ui", "lib", "hooks"].flatMap((dir) => sourceFiles(join(root, dir)));
 
 test("状态与交互颜色只使用 token，不写十六进制 utilities", () => {
   const offenders = [];

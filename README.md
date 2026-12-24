@@ -23,7 +23,7 @@ cd gateway && cargo build --locked
 # 管理面
 cd aigateway-admin
 npm ci && npm run build
-python -m pip install -r server/requirements.txt -r server/requirements-dev.txt
+uv sync                                            # 按 .python-version 准备 Python，按 uv.lock 装依赖
 scripts/dev-init-env.sh && scripts/dev-init-db.sh
 scripts/dev-gateway.sh && scripts/dev-admin.sh      # 网关 18080 / 管理面 8788
 ```

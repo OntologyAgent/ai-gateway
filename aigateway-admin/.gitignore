@@ -16,9 +16,10 @@ dist-ssr
 .venv/
 __pycache__/
 *.py[cod]
+*.egg-info/
 
-# 本地运行时数据（sqlite 等，不进库）
-data/
+# 本地运行时数据（sqlite 等，不进库）。只挡根目录下的 data/：不锚定的话会把 src/data 这类源码目录也挡在库外
+/data/
 
 # 本机联调运行态：口令占位值（env.sh）、三个库（db/）、日志与进程号（run/）。上面的 *.local 已经盖住它，这里写明用途
 /.local/

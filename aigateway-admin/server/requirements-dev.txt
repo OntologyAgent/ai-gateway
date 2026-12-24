@@ -1,3 +1,0 @@
-# 开发/校验依赖（不进运行镜像）：
-#   ./.venv/bin/pip install -r server/requirements-dev.txt
-coverage>=7.6

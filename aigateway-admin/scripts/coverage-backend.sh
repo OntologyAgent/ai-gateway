@@ -13,7 +13,7 @@ cleanup() { rm -f "$COV_FILE"; }
 trap cleanup EXIT
 
 if ! "$PY" -c "import coverage" >/dev/null 2>&1; then
-  echo "缺少 coverage 模块：先执行 ./.venv/bin/pip install -r server/requirements-dev.txt" >&2
+  echo "缺少 coverage 模块：先在 aigateway-admin 目录下执行 uv sync" >&2
   exit 1
 fi
 

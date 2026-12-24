@@ -23,8 +23,13 @@ dev = ["coverage>=7.6"]
 [tool.uv]
 # 只用 uv 管依赖，不把 server/ 打成包：代码原样拷进镜像，仍以 uvicorn server.main:app 启动
 package = false
-# uv 自身的版本。本机、CI（读这一行）、镜像（Dockerfile 的 UV_VERSION）三处要一致
-required-version = "0.14.0"
+# uv 自身的版本，要求一个区间，不精确到补丁号：
+#   下限 0.13.7 是 Dependabot 自带的 uv。它读到精确的 0.14.0 会直接拒绝运行，每月的 Python 依赖更新就断了。
+#   上限卡在 0.15 之前：跨小版本，uv.lock 的格式可能变。将来 Dependabot 换上更新的 uv，宁可它自己报错，
+#   也不要它写出一份本机和镜像读不了的锁文件。
+# 0.13.7 和 0.14.0 写出的 uv.lock 互相认（实测过）。本机和镜像固定用 0.14.0（Dockerfile 的 UV_VERSION），
+# CI 读这一行，取区间里最高的版本。
+required-version = ">=0.13.7, <0.15"
 
 # 固定用官方源：锁文件里只记官方地址，不受本机 ~/.config/uv/uv.toml 里镜像源的影响。
 # 镜像里要换内网源时，走 Dockerfile 的 UV_INDEX_URL 参数。

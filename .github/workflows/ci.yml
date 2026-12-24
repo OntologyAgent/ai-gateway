@@ -1,6 +1,6 @@
 # 工具版本以本机为准，四处对齐：
 #   Python → aigateway-admin/.python-version      Node → aigateway-admin/.nvmrc
-#   uv     → aigateway-admin/pyproject.toml 里的 required-version
+#   uv     → aigateway-admin/pyproject.toml 里的 required-version（一个区间，CI 取其中最高的版本）
 #   Rust   → 下面 gateway 这个 job 里的 toolchain 一行
 # 本机升级了哪个，就改对应的地方。
 #

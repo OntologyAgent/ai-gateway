@@ -16,7 +16,7 @@
 #   三个库和网关二进制都在镜像外：库按上面的路径挂进来（只读），网关是另一个容器。
 #
 # 版本对齐：两个基础镜像分别和 aigateway-admin/.nvmrc、.python-version 一致，
-# uv 的版本和 pyproject.toml 的 required-version 一致；升级时一起改。
+# uv 的版本要落在 pyproject.toml 的 required-version 区间里；升级时一起改。
 ARG UV_VERSION=0.14.0
 
 # ── 前端 ──────────────────────────────────────────────────────────────────────

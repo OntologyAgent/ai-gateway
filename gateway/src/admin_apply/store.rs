@@ -151,7 +151,10 @@ pub(super) async fn existing_org(
         sql.push_str(", models");
     }
     sql.push_str(" FROM organizations WHERE id = ?1");
-    let row = sqlx::query(&sql).bind(id).fetch_optional(pool).await?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
     Ok(row.map(|r| {
         let mut out = OrgRow {
             id: r.get("id"),
@@ -602,6 +605,9 @@ pub(super) async fn count_refs(
     value: &str,
 ) -> Result<i64, sqlx::Error> {
     let sql = format!("SELECT COUNT(*) AS n FROM {table} WHERE {column} = ?1");
-    let row = sqlx::query(&sql).bind(value).fetch_one(conn).await?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(value)
+        .fetch_one(conn)
+        .await?;
     Ok(row.get::<i64, _>("n"))
 }

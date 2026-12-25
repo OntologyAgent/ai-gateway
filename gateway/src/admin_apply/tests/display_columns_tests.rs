@@ -116,7 +116,10 @@ fn change(change_id: &str, ops: Vec<Op>) -> ChangeDoc {
 }
 
 async fn text(pool: &SqlitePool, sql: &str, column: &str) -> Option<String> {
-    let row = sqlx::query(sql).fetch_one(pool).await.unwrap();
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .fetch_one(pool)
+        .await
+        .unwrap();
     row.try_get::<Option<String>, _>(column).ok().flatten()
 }
 

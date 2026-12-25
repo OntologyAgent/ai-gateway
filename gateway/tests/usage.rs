@@ -633,11 +633,14 @@ async fn provider_uses_routed_endpoint_base_url_host() {
         for stmt in schema.split(';') {
             let stmt = stmt.trim();
             if !stmt.is_empty() {
-                sqlx::query(stmt).execute(&pool).await.expect("建表语句");
+                sqlx::query(sqlx::AssertSqlSafe(stmt))
+                    .execute(&pool)
+                    .await
+                    .expect("建表语句");
             }
         }
         for table in ["endpoints", "providers"] {
-            sqlx::query(&format!("DELETE FROM {table}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
                 .execute(&pool)
                 .await
                 .expect("清空示例数据");

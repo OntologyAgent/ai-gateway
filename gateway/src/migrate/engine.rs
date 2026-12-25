@@ -216,7 +216,7 @@ async fn apply_migration(pool: &SqlitePool, migration: &Migration) -> Result<Str
     for (index, step) in migration.steps.iter().enumerate() {
         match step {
             Step::Sql(sql) => {
-                sqlx::query(sql).execute(&mut *tx).await.map_err(|error| {
+                sqlx::query(*sql).execute(&mut *tx).await.map_err(|error| {
                     format!(
                         "第 {} 版「{}」第 {} 条语句失败：{error}",
                         migration.version,
@@ -234,7 +234,7 @@ async fn apply_migration(pool: &SqlitePool, migration: &Migration) -> Result<Str
                     ));
                 }
                 if !columns.iter().any(|name| name == column) {
-                    sqlx::query(ddl).execute(&mut *tx).await.map_err(|error| {
+                    sqlx::query(*ddl).execute(&mut *tx).await.map_err(|error| {
                         format!(
                             "第 {} 版「{}」加列 {table}.{column} 失败：{error}",
                             migration.version, migration.name

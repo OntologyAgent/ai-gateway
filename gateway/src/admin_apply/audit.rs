@@ -215,7 +215,7 @@ impl Audit {
                 category, scope, detail, changes_json)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)"
         );
-        let done = sqlx::query(&sql)
+        let done = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(&self.change_id)
             .bind(&self.hash)
             .bind(&self.ts)

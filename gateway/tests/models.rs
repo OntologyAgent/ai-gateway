@@ -87,7 +87,7 @@ async fn build_registry(base_url: &str) -> TempFile {
         let sql = format!(
             "INSERT INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled) VALUES ('{id}', 'p1', '{group}', 'anthropic_messages', '{group}', '{base_url}', 'chat', {priority}, {enabled})"
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql))
             .execute(&pool)
             .await
             .expect("seed endpoint");

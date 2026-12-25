@@ -49,7 +49,10 @@ async fn exec_db(path: &Path, sql: &str) {
         .connect_with(SqliteConnectOptions::new().filename(path))
         .await
         .expect("open db");
-    sqlx::query(sql).execute(&pool).await.expect("run sql");
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&pool)
+        .await
+        .expect("run sql");
     pool.close().await;
 }
 
@@ -59,7 +62,7 @@ async fn count(path: &Path, sql: &str) -> i64 {
         .connect_with(SqliteConnectOptions::new().filename(path))
         .await
         .expect("open db");
-    let n = sqlx::query_scalar::<_, i64>(sql)
+    let n = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
         .fetch_one(&pool)
         .await
         .expect("count");
@@ -481,7 +484,7 @@ async fn text(path: &Path, sql: &str) -> String {
         .connect_with(SqliteConnectOptions::new().filename(path))
         .await
         .expect("open db");
-    let value = sqlx::query_scalar::<_, String>(sql)
+    let value = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
         .fetch_one(&pool)
         .await
         .expect("text");

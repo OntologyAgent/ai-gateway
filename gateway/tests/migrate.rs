@@ -31,7 +31,7 @@ async fn exec(path: &Path, sql: &str) {
         if statement.is_empty() {
             continue;
         }
-        sqlx::query(statement)
+        sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(&pool)
             .await
             .expect("执行 SQL");
@@ -45,10 +45,12 @@ async fn columns(path: &Path, table: &str) -> Vec<String> {
         .connect_with(SqliteConnectOptions::new().filename(path).read_only(true))
         .await
         .expect("只读打开");
-    let rows = sqlx::query(&format!("PRAGMA table_info(\"{table}\")"))
-        .fetch_all(&pool)
-        .await
-        .expect("读列");
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA table_info(\"{table}\")"
+    )))
+    .fetch_all(&pool)
+    .await
+    .expect("读列");
     let names = rows
         .iter()
         .map(|row| sqlx::Row::get::<String, _>(row, "name"))

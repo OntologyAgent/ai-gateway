@@ -76,7 +76,7 @@ pub(crate) async fn column_names(
     table: &str,
 ) -> Result<Vec<String>, String> {
     let quoted = format!("\"{}\"", table.replace('"', "\"\""));
-    let rows = sqlx::query(&format!("PRAGMA table_info({quoted})"))
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA table_info({quoted})")))
         .fetch_all(&mut *conn)
         .await
         .map_err(|error| format!("读不到 {table} 的列：{error}"))?;

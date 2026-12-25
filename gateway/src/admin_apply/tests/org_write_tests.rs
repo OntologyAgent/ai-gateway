@@ -92,7 +92,7 @@ async fn org_row_core(pool: &SqlitePool, id: &str) -> Option<(bool, String)> {
 
 pub(super) async fn audit_column(pool: &SqlitePool, change_id: &str, column: &str) -> String {
     let sql = format!("SELECT {column} FROM admin_changes WHERE change_id = ?1");
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(change_id)
         .fetch_one(pool)
         .await

@@ -38,9 +38,9 @@ async fn keys_pool(columns: &[&str]) -> SqlitePool {
         sqlx::query(ddl).execute(&pool).await.unwrap();
     }
     for column in columns {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "ALTER TABLE virtual_keys ADD COLUMN {column} TEXT"
-        ))
+        )))
         .execute(&pool)
         .await
         .unwrap();
@@ -139,7 +139,7 @@ async fn key_row_core(pool: &SqlitePool, id: &str) -> Option<(String, String, St
 /// 密钥行某个文本列的值。只在建了这一列的库里用——没有这一列时 SQLite 会报错。
 async fn key_text(pool: &SqlitePool, id: &str, column: &str) -> Option<String> {
     let sql = format!("SELECT {column} FROM virtual_keys WHERE id = ?1");
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(id)
         .fetch_optional(pool)
         .await

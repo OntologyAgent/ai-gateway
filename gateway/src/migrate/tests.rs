@@ -77,7 +77,10 @@ async fn tables_of(path: &Path) -> Vec<String> {
 
 async fn exec(path: &Path, sql: &str) {
     let pool = open(path, false).await.expect("打开");
-    sqlx::query(sql).execute(&pool).await.expect("执行");
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&pool)
+        .await
+        .expect("执行");
     pool.close().await;
 }
 

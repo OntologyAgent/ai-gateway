@@ -202,7 +202,7 @@ impl SqliteSink {
             .max_connections(4)
             .connect_with(options)
             .await?;
-        for stmt in DDL {
+        for stmt in DDL.iter().copied() {
             sqlx::query(stmt).execute(&pool).await?;
         }
         let sink = Self {
@@ -416,6 +416,7 @@ impl RejectedSink {
             .await?;
         for stmt in DDL
             .iter()
+            .copied()
             .filter(|stmt| stmt.contains("rejected_requests") || stmt.contains("idx_rejected"))
         {
             sqlx::query(stmt).execute(&pool).await?;

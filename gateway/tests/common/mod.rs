@@ -290,9 +290,9 @@ pub async fn build_key_db(
         sqlx::query(ddl).execute(&pool).await.expect("create table");
     }
     for column in columns {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "ALTER TABLE virtual_keys ADD COLUMN {column} TEXT"
-        ))
+        )))
         .execute(&pool)
         .await
         .expect("add optional column");
@@ -318,9 +318,9 @@ pub async fn build_key_db(
             ("default_tool_id", tool),
         ] {
             if columns.contains(&column) {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "UPDATE virtual_keys SET {column}=?1 WHERE id='k1'"
-                ))
+                )))
                 .bind(value)
                 .execute(&pool)
                 .await

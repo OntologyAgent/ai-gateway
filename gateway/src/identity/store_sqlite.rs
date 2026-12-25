@@ -203,10 +203,12 @@ impl SqliteKeyStore {
             &mut columns.blocked,
         ];
         for (slot, (column, _)) in slots.into_iter().zip(OPTIONAL_KEY_COLUMNS.iter()) {
-            let exists = sqlx::query(&format!("SELECT {column} FROM virtual_keys LIMIT 0"))
-                .fetch_optional(&self.pool)
-                .await
-                .is_ok();
+            let exists = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT {column} FROM virtual_keys LIMIT 0"
+            )))
+            .fetch_optional(&self.pool)
+            .await
+            .is_ok();
             *slot = exists;
         }
         columns.team_models = sqlx::query("SELECT models FROM teams LIMIT 0")
@@ -441,7 +443,7 @@ async fn load_lite_rows(
 impl KeyStore for SqliteKeyStore {
     fn load<'a>(&'a self, key_hash: &'a str) -> StoreFuture<'a, IdentityRows> {
         Box::pin(async move {
-            let Some(row) = sqlx::query(&load_sql(self.optional_columns))
+            let Some(row) = sqlx::query(sqlx::AssertSqlSafe(load_sql(self.optional_columns)))
                 .bind(key_hash)
                 .fetch_optional(&self.pool)
                 .await
@@ -556,9 +558,9 @@ mod tests {
             sqlx::query(sql).execute(&pool).await.expect("create table");
         }
         for column in columns {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "ALTER TABLE virtual_keys ADD COLUMN {column} TEXT"
-            ))
+            )))
             .execute(&pool)
             .await
             .expect("add optional column");
@@ -586,9 +588,9 @@ mod tests {
                 ("default_tool_id", tool),
             ] {
                 if columns.contains(&column) {
-                    sqlx::query(&format!(
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
                         "UPDATE virtual_keys SET {column}=?1 WHERE id='k1'"
-                    ))
+                    )))
                     .bind(value)
                     .execute(&pool)
                     .await

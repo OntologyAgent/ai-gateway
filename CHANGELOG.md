@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - 网关依赖 `sqlx` 由 0.8.6 升到 0.9.1，`libsqlite3-sys` 由 0.30.1 升到 0.40.0（自带 SQLite 已包含 CVE-2026-119375 的修复），`osv-scanner.toml` 里 RUSTSEC-2026-0459 的忽略项随之删除，依赖漏洞扫描不再需要忽略这条。sqlx 0.9 的 `query*()` 只接受 `&'static str` 或 `AssertSqlSafe`：运行时拼接 SQL 的调用点逐个核对后包上 `AssertSqlSafe`，拼入的表名、列名、选项都来自代码常量、硬编码白名单或已转义的标识符，不来自外部输入；migrate 引擎里是静态 SQL 常量，改为解引用 `*sql` / `*ddl` 即可。Rust 工具链同步升到 1.94.0（`gateway/Cargo.toml` 的 `rust-version = "1.94"`、CI 的 `toolchain`、本机一致，满足 sqlx 0.9.1 的最低版本要求）。
+- 开发流程与项目配置入库：`docs/workflow.md` 写清从立项到发布的七个步骤、九个状态、三层门禁和对齐评审；`AGENTS.md` 给智能体看，写不能破的规矩和要停下来问的情况；`orca.yaml` 让用 Orca 新建的工作树自动装依赖、带上第一条指令。`.gitignore` 清掉 Spec Kitty 的残留规则，不再忽略 `AGENTS.md` 和项目级的 `.claude/`。
 - 管理面 Python 依赖改用 uv 锁定（`aigateway-admin/pyproject.toml` + `uv.lock`），本机、CI、镜像装出的版本一致。管理面镜像的运行环境由 Python 3.12 升至 3.14.4，前端构建由 Node 22 升至 26.5.0：合入后不影响线上，下次打镜像发版时生效，先发测试环境验证，再上生产。
 - 质量门槛改为只升不降：覆盖率下限和前端 lint 存量告警上限统一记在 `scripts/quality-gate.conf`，由 `scripts/quality_gate.py` 执行，CI 拒绝调低门槛的 PR。后端覆盖率下限由 79% 提到 82%，网关由 80% 提到 82%；前端 lint 由只报不拦变成门槛，清掉 21 处没用到的变量和导入，其余 117 条存量告警按规则记为上限、只许减少。`main` 的保护规则留档在 `.github/rulesets/main.json`。
 - 网关 Rust 加两道保险：`unsafe` 由 `gateway/Cargo.toml` 一律禁止（源码、测试、构建脚本都算）；非测试代码里 `unwrap()` / `expect()` 的数量进门槛（`scripts/gateway-clippy.sh`），`unwrap()` 现在是 0、新写一个就不过，`expect()` 存量 30 个只许减少。同时补上基线比对的一个口子：main 上取不到 `scripts/quality-gate.conf` 时 CI 直接失败，不再放行。

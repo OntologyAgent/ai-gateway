@@ -1,5 +1,4 @@
-# Added by Spec Kitty CLI (auto-managed)
-.claude/
+# 智能体工具在本机生成的状态不入库。项目级配置（AGENTS.md、.claude/、.agents/）入库，只忽略各人自己的私有文件
 .codex/
 .vibe/
 .pi/
@@ -17,33 +16,18 @@
 .kiro/
 .agent/
 .github/copilot/
-.agents/skills/
-.kittify/.dashboard
-.kittify/charter/context-state.json
-.kittify/derived/
-.kittify/dossiers/
-.kittify/encoding-provenance/
-.kittify/events/
-.kittify/lint-report.json
-.kittify/logs/
-.kittify/merge-state.json
-.kittify/migrations/
-.kittify/missions/__pycache__/
-.kittify/runtime/
-.kittify/skills-manifest.json
-.kittify/sync-state.json
-.kittify/workspaces/
+.claude/settings.local.json
 .worktrees/
-kitty-ops/ops-index.jsonl
 
-# 第三方参考实现（浅克隆，不进仓库；AGENTS.md 记录了来源与许可）
+# 第三方参考实现（浅克隆，不进仓库；许可规则见 AGENTS.md）
 reference/
 
 # 本地虚拟 key 库（只存哈希；不进仓库）
 keys/
 
-# 本地工具状态（画布截图等，8M 量级，不进仓库）
+# 本地工具状态（画布截图、Orca 的本地议题指令等，不进仓库）
 .mavis/
+.orca
 .DS_Store
 
 # 研发过程性内容，不入库、不推送
@@ -51,7 +35,6 @@ keys/
 /kitty-specs/
 /kitty-ops/
 /.kittify/
-/AGENTS.md
 /.claudeignore
 /gateway/ACCEPTANCE.md
 

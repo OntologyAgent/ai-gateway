@@ -18,7 +18,7 @@ fi
 blocked=""
 for f in "${staged[@]}"; do
   case "$f" in
-    AGENTS.md|.claudeignore|.coverage|*.profraw|*.profdata|design/*|kitty-specs/*|kitty-ops/*|.kittify/*|keys/*|*/.local/*|.local/*|\
+    .claudeignore|.coverage|*.profraw|*.profdata|design/*|kitty-specs/*|kitty-ops/*|.kittify/*|keys/*|*/.local/*|.local/*|\
     *.db|*.sqlite|*.pem|*.key|*/.env|*/.env.*|*.env|.env.*)
       blocked="$blocked $f" ;;
   esac

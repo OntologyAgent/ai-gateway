@@ -68,7 +68,7 @@ pub(super) async fn existing_key<'a, E>(
 where
     E: sqlx::Executor<'a, Database = sqlx::Sqlite>,
 {
-    let row = sqlx::query(&key_select_sql(key))
+    let row = sqlx::query(sqlx::AssertSqlSafe(key_select_sql(key)))
         .bind(id)
         .fetch_optional(executor)
         .await?;
@@ -516,7 +516,7 @@ pub(super) async fn insert_key(
 ) -> Result<bool, sqlx::Error> {
     let optional = draft.optional_columns(key);
     let sql = key_insert_sql(&optional);
-    let mut query = sqlx::query(&sql)
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(&draft.id)
         .bind(&sealed.tenant_id)
         .bind(&sealed.key_hash)

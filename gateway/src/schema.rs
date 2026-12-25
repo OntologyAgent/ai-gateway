@@ -233,7 +233,7 @@ pub async fn inspect_pool(pool: &SqlitePool, required: &[RequiredTable]) -> Stor
 /// 一张表的列（按建表顺序）。表名来自 \`sqlite_master\`，加了引号防注入。
 pub(crate) async fn table_columns(pool: &SqlitePool, table: &str) -> Vec<String> {
     let quoted = format!("\"{}\"", table.replace('"', "\"\""));
-    let Ok(rows) = sqlx::query(&format!("PRAGMA table_info({quoted})"))
+    let Ok(rows) = sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA table_info({quoted})")))
         .fetch_all(pool)
         .await
     else {
@@ -266,7 +266,10 @@ mod tests {
             .await
             .expect("memory sqlite");
         for stmt in ddl {
-            sqlx::query(stmt).execute(&pool).await.expect("ddl");
+            sqlx::query(sqlx::AssertSqlSafe(*stmt))
+                .execute(&pool)
+                .await
+                .expect("ddl");
         }
         pool
     }

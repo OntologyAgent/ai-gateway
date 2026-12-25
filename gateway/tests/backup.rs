@@ -25,17 +25,19 @@ async fn seed(path: &Path, table: &str, value: &str) {
         .connect_with(options)
         .await
         .expect("建库");
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE TABLE {table} (id TEXT PRIMARY KEY, value TEXT NOT NULL)"
-    ))
+    )))
     .execute(&pool)
     .await
     .expect("建表");
-    sqlx::query(&format!("INSERT INTO {table} VALUES ('row-1', ?1)"))
-        .bind(value)
-        .execute(&pool)
-        .await
-        .expect("插行");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO {table} VALUES ('row-1', ?1)"
+    )))
+    .bind(value)
+    .execute(&pool)
+    .await
+    .expect("插行");
     pool.close().await;
 }
 
@@ -45,11 +47,12 @@ async fn read_value(path: &Path, table: &str) -> String {
         .connect_with(SqliteConnectOptions::new().filename(path).read_only(true))
         .await
         .expect("打开读");
-    let value =
-        sqlx::query_scalar::<_, String>(&format!("SELECT value FROM {table} WHERE id = 'row-1'"))
-            .fetch_one(&pool)
-            .await
-            .expect("读值");
+    let value = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+        "SELECT value FROM {table} WHERE id = 'row-1'"
+    )))
+    .fetch_one(&pool)
+    .await
+    .expect("读值");
     pool.close().await;
     value
 }

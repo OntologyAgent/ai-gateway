@@ -2,11 +2,12 @@
 
 ## [Unreleased]
 
+- 网关依赖 `sqlx` 由 0.8.6 升到 0.9.1，`libsqlite3-sys` 由 0.30.1 升到 0.40.0（自带 SQLite 已包含 CVE-2026-119375 的修复），`osv-scanner.toml` 里 RUSTSEC-2026-0459 的忽略项随之删除，依赖漏洞扫描不再需要忽略这条。sqlx 0.9 的 `query*()` 只接受 `&'static str` 或 `AssertSqlSafe`：运行时拼接 SQL 的调用点逐个核对后包上 `AssertSqlSafe`，拼入的表名、列名、选项都来自代码常量、硬编码白名单或已转义的标识符，不来自外部输入；migrate 引擎里是静态 SQL 常量，改为解引用 `*sql` / `*ddl` 即可。Rust 工具链同步升到 1.94.0（`gateway/Cargo.toml` 的 `rust-version = "1.94"`、CI 的 `toolchain`、本机一致，满足 sqlx 0.9.1 的最低版本要求）。
 - 开发流程与项目配置入库：`docs/workflow.md` 写清从立项到发布的七个步骤、九个状态、三层门禁和对齐评审；`AGENTS.md` 给智能体看，写不能破的规矩和要停下来问的情况；`orca.yaml` 让用 Orca 新建的工作树自动装依赖、带上第一条指令。`.gitignore` 清掉 Spec Kitty 的残留规则，不再忽略 `AGENTS.md` 和项目级的 `.claude/`。
 - 管理面 Python 依赖改用 uv 锁定（`aigateway-admin/pyproject.toml` + `uv.lock`），本机、CI、镜像装出的版本一致。管理面镜像的运行环境由 Python 3.12 升至 3.14.4，前端构建由 Node 22 升至 26.5.0：合入后不影响线上，下次打镜像发版时生效，先发测试环境验证，再上生产。
 - 质量门槛改为只升不降：覆盖率下限和前端 lint 存量告警上限统一记在 `scripts/quality-gate.conf`，由 `scripts/quality_gate.py` 执行，CI 拒绝调低门槛的 PR。后端覆盖率下限由 79% 提到 82%，网关由 80% 提到 82%；前端 lint 由只报不拦变成门槛，清掉 21 处没用到的变量和导入，其余 117 条存量告警按规则记为上限、只许减少。`main` 的保护规则留档在 `.github/rulesets/main.json`。
 - 网关 Rust 加两道保险：`unsafe` 由 `gateway/Cargo.toml` 一律禁止（源码、测试、构建脚本都算）；非测试代码里 `unwrap()` / `expect()` 的数量进门槛（`scripts/gateway-clippy.sh`），`unwrap()` 现在是 0、新写一个就不过，`expect()` 存量 30 个只许减少。同时补上基线比对的一个口子：main 上取不到 `scripts/quality-gate.conf` 时 CI 直接失败，不再放行。
-- 依赖漏洞扫描：CI 新增 OSV-Scanner（每个 PR 和每月 1 号扫三份锁文件），有已知漏洞的 PR 合并不进去，这一项是 `main` 的第三项必需检查；暂时忽略的写在 `osv-scanner.toml`。首次扫描发现网关的 `serde_json` 1.0.154 有三个安全公告（RUSTSEC-2026-0649 / 0650 / 0659，其中 0650 是解析不受信任的输入可致栈溢出），升到 1.0.157；`libsqlite3-sys` 的 RUSTSEC-2026-0459 暂时忽略，等 sqlx 升到 0.9 时一并解决。依赖版本更新改为每月一次（`.github/dependabot.yml`），只提次要和补丁版本。
+- 依赖漏洞扫描：CI 新增 OSV-Scanner（每个 PR 和每月 1 号扫三份锁文件），有已知漏洞的 PR 合并不进去，这一项是 `main` 的第三项必需检查；暂时忽略的写在 `osv-scanner.toml`。首次扫描发现网关的 `serde_json` 1.0.154 有三个安全公告（RUSTSEC-2026-0649 / 0650 / 0659，其中 0650 是解析不受信任的输入可致栈溢出），升到 1.0.157；`libsqlite3-sys` 的 RUSTSEC-2026-0459 当时暂时忽略，现已随 sqlx 升到 0.9.1 解决。依赖版本更新改为每月一次（`.github/dependabot.yml`），只提次要和补丁版本。
 - 修掉 Dependabot 更新 Python 依赖时报的 `tool_version_not_supported`：`aigateway-admin/pyproject.toml` 里 uv 的 `required-version` 从精确的 `0.14.0` 改成区间 `>=0.13.7, <0.15`。Dependabot 自带的 uv 是 0.13.7，读到精确版本要求会拒绝运行，每月的 Python 依赖更新因此一直是断的。已实测 0.13.7 和 0.14.0 写出的 `uv.lock` 互相认；本机和镜像仍固定用 0.14.0，CI 取区间里最高的版本。Dependabot 只在 main 上运行，合进后要到它的页面确认一次。
 - 推送前的本地检查修了两处：新分支第一次推送只检查和 `main` 不同的文件（之前把整个仓库都算成改动，每道门都白跑一遍，一等十来分钟）；删除远端分支的推送不再让检查自己崩溃（macOS 自带的 bash 3.2 遇到空数组会误报未定义变量）。检查哪些、留哪些，没有变。
 

@@ -67,7 +67,10 @@ async fn exec_db(path: &Path, sql: &str) {
         .connect_with(SqliteConnectOptions::new().filename(path))
         .await
         .expect("open db");
-    sqlx::query(sql).execute(&pool).await.expect("run sql");
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&pool)
+        .await
+        .expect("run sql");
     pool.close().await;
 }
 

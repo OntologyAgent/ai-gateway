@@ -2,7 +2,7 @@
 name = "ai-gateway-passthrough"
 version = "1.6.7"
 edition = "2021"
-rust-version = "1.93"
+rust-version = "1.94"
 publish = false
 description = "AiGateway Anthropic Messages 原样直通验证器（protocol-conversion-spike）"
 
@@ -30,7 +30,7 @@ url = "=2.5.9"
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 
 # 主题1 身份解析：只读 SQLite key 库。关闭默认特性，不引入 macros / migrate（编译期不需要连库）。
-sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-tokio", "sqlite"] }
+sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite"] }
 # key 哈希：SHA-256。库里只存哈希，不存明文。
 sha2 = "=0.11.3"
 # 由 dev-dependencies 提升为生产依赖。1.0.157 修复了三个安全公告（RUSTSEC-2026-0649 / 0650 / 0659，

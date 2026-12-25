@@ -179,13 +179,16 @@ async fn post_with(gw: &TestGateway, key: &str) -> (u16, String) {
 
 async fn exec_db(path: &Path, sql: &str) {
     let pool = open_db(path).await;
-    sqlx::query(sql).execute(&pool).await.expect("run sql");
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&pool)
+        .await
+        .expect("run sql");
     pool.close().await;
 }
 
 async fn exec_db_with(path: &Path, sql: &str, value: &str) {
     let pool = open_db(path).await;
-    sqlx::query(sql)
+    sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(value)
         .execute(&pool)
         .await
@@ -195,7 +198,7 @@ async fn exec_db_with(path: &Path, sql: &str, value: &str) {
 
 async fn count(path: &Path, sql: &str) -> i64 {
     let pool = open_db(path).await;
-    let n = sqlx::query_scalar::<_, i64>(sql)
+    let n = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
         .fetch_one(&pool)
         .await
         .expect("count");

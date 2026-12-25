@@ -92,7 +92,7 @@ async fn build_lite_db(seed_sql: &str, keys: &[LiteKey]) -> TempDb {
         if statement.is_empty() {
             continue;
         }
-        sqlx::query(statement)
+        sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(&pool)
             .await
             .expect("seed lite db");

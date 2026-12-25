@@ -192,7 +192,7 @@ async fn exec_db(path: &std::path::Path, sql: &str) {
     )
     .await
     .expect("open fixture db for write");
-    sqlx::query(sql)
+    sqlx::query(sqlx::AssertSqlSafe(sql))
         .execute(&pool)
         .await
         .expect("execute fixture sql");

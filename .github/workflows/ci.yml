@@ -99,7 +99,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.93.1"
+          toolchain: "1.94.0"
           components: rustfmt, clippy, llvm-tools-preview
 
       - name: 版本自检

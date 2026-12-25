@@ -620,7 +620,7 @@ pub(crate) async fn provider_models_credential(
     let sql = format!(
         "SELECT {type_expr} AS p_type, credential_ref AS p_ref, {mode_expr} AS p_mode, {cipher_expr} AS p_cipher, {fingerprint_expr} AS p_fingerprint FROM providers WHERE id = ?1"
     );
-    let row = sqlx::query(&sql)
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(provider_id)
         .fetch_optional(&pool)
         .await

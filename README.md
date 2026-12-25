@@ -10,10 +10,13 @@
 | `aigateway-admin/` | 管理面：`server/`（Python 后端按领域分包）、`src/`（React 前端）、`tests/backend/`（后端单测）、`scripts/`（回归与开发脚本） |
 | `.github/workflows/ci.yml` | GitHub Actions：管理面单测/覆盖率/前端构建与数据面 fmt/clippy/测试/覆盖率 |
 | `.githooks/` + `scripts/` | 提交钩子（pre-commit / pre-push）、覆盖率门与开发辅助脚本 |
-| `compose.yaml` / `compose.prod.yaml` | 本机联调与生产容器编排（含 Dockerfile） |
+| `compose.yaml` / `compose.prod.yaml` / `compose.test.yaml` | 本机联调、生产与测试环境的容器编排 |
+| `AGENTS.md` | 给智能体看的工作约定：不能破的规矩、什么时候停下来问、常用命令 |
+| `docs/workflow.md` | 开发流程：七个步骤、九个状态、三层门禁、对齐评审；`docs/design/` 放设计文档 |
+| `orca.yaml` | 用 Orca 新建工作树时的默认行为：装依赖、下发第一条指令、归档时停掉联调进程 |
 | `CHANGELOG.md` | 版本变化记录 |
 
-更细的说明看 `gateway/README.md`、`aigateway-admin/README.md` 和 `CHANGELOG.md`；规划表、领域设计、框架与 UI 规范在本地 `design/` 维护（不入版本库），开发与协作约定见本地 `AGENTS.md`。
+更细的说明看 `gateway/README.md`、`aigateway-admin/README.md` 和 `CHANGELOG.md`。怎么从一条需求走到发布看 [docs/workflow.md](docs/workflow.md)。
 
 ## 快速开始
 

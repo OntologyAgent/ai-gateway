@@ -32,18 +32,26 @@ pub fn record_start() {
 }
 
 /// 启动时刻，RFC 3339 UTC（秒级）；\`record_start\` 没被调用过则是 \`None\`。
-pub fn started_at() -> Option<String> {
-    START
-        .get()?
+fn started_at_from(start: Option<&ProcessStart>) -> Option<String> {
+    let start = start?;
+    start
         .at
         .duration_since(SystemTime::UNIX_EPOCH)
         .ok()
         .map(|d| crate::time::rfc3339_from_unix(d.as_secs()))
 }
 
+fn uptime_seconds_from(start: Option<&ProcessStart>) -> Option<u64> {
+    Some(start?.instant.elapsed().as_secs())
+}
+
+pub fn started_at() -> Option<String> {
+    started_at_from(START.get())
+}
+
 /// 已运行秒数（单调时钟）；\`record_start\` 没被调用过则是 \`None\`。
 pub fn uptime_seconds() -> Option<u64> {
-    START.get().map(|s| s.instant.elapsed().as_secs())
+    uptime_seconds_from(START.get())
 }
 
 #[cfg(test)]
@@ -69,5 +77,11 @@ mod tests {
         assert!(started.ends_with('Z'), "必须是 UTC: {started}");
         let first = uptime_seconds().expect("record_start 之后能取到运行时长");
         assert!(uptime_seconds().unwrap() >= first, "运行时长不能倒退");
+    }
+
+    #[test]
+    fn before_record_start_values_are_none() {
+        assert!(started_at_from(None).is_none());
+        assert!(uptime_seconds_from(None).is_none());
     }
 }

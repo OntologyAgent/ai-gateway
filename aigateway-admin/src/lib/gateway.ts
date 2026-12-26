@@ -1,4 +1,6 @@
 /** 管理面 API（server/main.py）转发的网关管理接口。浏览器不持有网关令牌。 */
+import { gatewayVersionError } from "./gatewayVersion";
+
 export type Snapshot = {
   registry_loaded: boolean;
   endpoint_count: number;
@@ -68,14 +70,11 @@ export async function fetchGatewayVersion(): Promise<GatewayVersionState> {
     return { kind: "unreachable", detail: e instanceof Error ? e.message : "network" };
   }
   const body = await res.json().catch(() => ({}));
-  if (res.status === 401) {
-    window.dispatchEvent(new Event("agw:unauthorized"));
-    return { kind: "unauthorized", detail: "会话已失效，请重新登录" };
+  const error = gatewayVersionError(res.status, body);
+  if (error) {
+    if (error.kind === "unauthorized") window.dispatchEvent(new Event("agw:unauthorized"));
+    return error;
   }
-  if (res.status === 404) return { kind: "disabled", detail: "网关管理接口未开启（GATEWAY_ADMIN_TOKEN 未配置）" };
-  if (res.status === 503) return { kind: "disabled", detail: "管理面未配置网关令牌" };
-  if (res.status === 502) return { kind: "unreachable", detail: `网关不可达（${body.detail ?? "connect failed"}）` };
-  if (!res.ok) return { kind: "unreachable", detail: `HTTP ${res.status}` };
   return { kind: "ok", info: body as GatewayVersion };
 }
 

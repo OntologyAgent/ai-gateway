@@ -18,7 +18,7 @@ import {
   type GatewayVersionState,
   type StoreSchema,
 } from "@/lib/gateway";
-import { commitNote } from "@/lib/gatewayVersion";
+import { commitNote, startVersionPolling } from "@/lib/gatewayVersion";
 import { cn } from "@/lib/utils";
 
 function Row({
@@ -698,10 +698,10 @@ export function System() {
     let alive = true;
     const load = () => void fetchGatewayVersion().then((s) => alive && setVersion(s));
     load();
-    const timer = window.setInterval(load, 30000);
+    const stop = startVersionPolling(load);
     return () => {
       alive = false;
-      window.clearInterval(timer);
+      stop();
     };
   }, []);
 

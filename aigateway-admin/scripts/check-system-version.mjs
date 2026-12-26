@@ -116,6 +116,7 @@ const checks = {
   commitMatches: out.first["构建提交"] === expected,
   versionMatchesCargo: out.first["版本"] === cargoVersion,
   startedShown: !!out.first["启动时间"] && out.first["启动时间"] !== "—",
+  utcHintShown: /^UTC /.test(out.hint ?? ""),
   // 只有显示到秒时才要求两次读到的字符串不同；分/小时粒度下几秒内本来就不会变
   uptimeTicks: /秒/.test(out.first["已运行"] ?? "") ? out.first["已运行"] !== out.second["已运行"] : true,
   uptimeMatchesApi: Math.abs(parseUptime(out.first["已运行"]) - Number(out.uptimeApi?.uptime_seconds ?? -1)) <= 90,

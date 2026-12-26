@@ -987,6 +987,9 @@ try {
   await memberUI.page.goto(BASE + "/permissions", { waitUntil: "networkidle" });
   await memberUI.page.locator("h1", { hasText: "安全设置" }).waitFor({ timeout: 15000 });
   assert(memberUI.page.url().endsWith("/security"), "内部成员打开权限对照被转到安全页");
+  await memberUI.page.goto(BASE + "/system", { waitUntil: "networkidle" });
+  await memberUI.page.locator("h1", { hasText: "安全设置" }).waitFor({ timeout: 15000 });
+  assert(memberUI.page.url().endsWith("/security"), "内部成员打开系统信息页被转到安全页");
   await memberUI.ctx.close();
 
   const extUI = await uiLogin(browser, "perm-ext", P_EXT);

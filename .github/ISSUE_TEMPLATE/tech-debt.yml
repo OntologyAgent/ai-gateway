@@ -1,0 +1,59 @@
+name: 技术债
+description: 重构、清理、依赖升级、质量门调整等不直接改变用户行为的工作。
+title: "[技术债] "
+labels: ["技术债", "规划中"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        技术债也走同一条流程，一项技术债一个 issue。写清为什么现在做、做完怎么判断做好了，不借机扩大改动。
+  - type: textarea
+    id: story
+    attributes:
+      label: 用户故事（技术债）
+      description: 写成“<受影响的人或系统> 受 <现状> 影响，改完后 <可观察的收益>”。
+      placeholder: 维护者受旧依赖漏洞告警影响，升级后依赖漏洞扫描不再需要忽略条目。
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: 为什么现在做 / 优先级理由
+      description: 现状的痛点、风险或约束，为什么是 P1 / P2 / P3。
+      placeholder: 风险……；所以建议 P2。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收条件（可测试）
+      description: 逐条列出，推荐 Given / When / Then；每条注明用哪个测试或检查来验。
+      placeholder: |
+        1. Given ……，When ……，Then ……（由 `测试名` 或 CI 检查验证）
+        2. CI 全绿，质量门槛不调低
+    validations:
+      required: true
+  - type: textarea
+    id: independent_test
+    attributes:
+      label: 独立验收
+      description: 只靠这条技术债的测试或检查，怎么证明它完成且没破坏现有行为。
+      placeholder: 跑……检查；……测试通过。
+    validations:
+      required: true
+  - type: textarea
+    id: out_of_scope
+    attributes:
+      label: 不做什么
+      description: 明确排除的范围，避免借机扩大改动。
+      placeholder: 不顺便重构……
+    validations:
+      required: false
+  - type: textarea
+    id: risks
+    attributes:
+      label: 依赖与风险
+      description: 会动到钱、权限、数据结构、对外协议的，在这里点出来；升级类写清顺带要改的版本和工具链。
+      placeholder: 影响……；依赖 #N。
+    validations:
+      required: false

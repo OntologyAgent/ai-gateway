@@ -4,6 +4,8 @@
 
 单一 Rust crate，无 Python 依赖，请求路径上不跑脚本。
 
+改动前先读 [docs/engineering/rust.md](../docs/engineering/rust.md) 与 [docs/engineering/clean-code.md](../docs/engineering/clean-code.md)。
+
 ## 能力清单
 
 括号内是配置项与默认值；标「固定」的是代码常量，没有配置入口。

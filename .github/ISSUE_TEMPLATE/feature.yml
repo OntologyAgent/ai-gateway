@@ -1,0 +1,59 @@
+name: 需求
+description: 新功能或行为变化。先开议题，故事和验收条件确认后再动手。
+title: "[需求] "
+labels: ["需求", "规划中"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        一个用户故事一个 issue，必须过 INVEST（独立、可协商、有价值、可估算、小、可测试）。太大就拆成多个 issue，用 `blocked by #N` 写依赖。故事确认前不写实现。
+  - type: textarea
+    id: story
+    attributes:
+      label: 用户故事（INVEST）
+      description: 写成“作为 <角色>，我想 <做什么>，以便 <得到什么结果>”。确认独立、有价值、可估算、小。
+      placeholder: 作为团队管理员，我想在新建接入方时保存模板，以便下次不用重复填写。
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: 为什么现在做 / 优先级理由
+      description: 这条故事的价值是什么，为什么是 P1 / P2 / P3。
+      placeholder: 价值……；不做的代价……；所以建议 P2。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收条件（可测试）
+      description: 逐条列出，推荐 Given（条件）/ When（操作）/ Then（结果）；每条注明由哪个测试或人工验收步骤验证。
+      placeholder: |
+        1. Given ……，When ……，Then ……（由 `测试名` 验证）
+        2. ……
+    validations:
+      required: true
+  - type: textarea
+    id: independent_test
+    attributes:
+      label: 独立验收
+      description: 不看其他故事，只靠这条故事的测试或验收步骤，怎么证明它单独成立。
+      placeholder: 跑……测试，或按以下步骤操作……，能看到……
+    validations:
+      required: true
+  - type: textarea
+    id: out_of_scope
+    attributes:
+      label: 不做什么
+      description: 明确排除的范围，防止实现时越界。
+      placeholder: 这次不做……
+    validations:
+      required: false
+  - type: textarea
+    id: risks
+    attributes:
+      label: 依赖与风险
+      description: 会动到钱、权限、数据结构、对外协议的，在这里点出来；有前置依赖写 blocked by #N。
+      placeholder: 影响计价 / 权限 / 库表 / 接口形状 / 环境变量 / 日志字段；依赖 #N。
+    validations:
+      required: false

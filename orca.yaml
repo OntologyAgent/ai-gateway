@@ -1,6 +1,9 @@
 # Orca 在这个仓库里新建工作树时的默认行为。改动走 PR，合进 main 之后，新建的工作树才读得到。
 scripts:
   setup: |
+    # 本地 git 钩子（.githooks）：新工作树也装上，提交/推送前检查才生效
+    bash "$ORCA_WORKTREE_PATH/scripts/install-hooks.sh"
+
     # 管理面：Node + Python 依赖，生成本工作树自己的 .local/env.sh
     cd "$ORCA_WORKTREE_PATH/aigateway-admin"
     npm ci --no-audit --no-fund
@@ -28,7 +31,7 @@ issueCommand: |
   这条工作树对应议题 {{artifact_url}}。
   先读议题里的验收条件，再读 AGENTS.md 和 docs/workflow.md，按流程走：
   1. 议题里还没有故事（服务谁、验收条件、不做什么）：先把它写进议题正文，发给用户确认，然后停下等回复。
-  2. 验收条件已经确认：改动涉及钱、权限、数据结构或对外协议时，先写设计给用户确认，然后停下等回复；小的改动跳过设计。
-  3. 设计确认后：先写会失败的测试，再实现到全部通过。提交前的钩子必须通过，不要用 --no-verify 跳过。
-  4. 做完推送并开 PR，正文写清做了什么、怎么验证的，并写 Closes #{{issue}}。
+  2. 验收条件已经确认：先读 docs/engineering/README.md 与改动面对应规范。改动涉及钱、权限、数据结构或对外协议时，先写设计给用户确认，然后停下等回复；小的改动跳过设计。
+  3. 设计确认后：按对应工程规范先写会失败的测试，再实现到全部通过；完成后对照规范验收清单自检。提交前的钩子必须通过，不要用 --no-verify 跳过。
+  4. 做完推送并开 PR，正文写清做了什么、怎么验证的，并写 Closes #{{issue}}；Orca 机器人「对齐审核」会自动在 PR 评论对齐评审表和 VERDICT，VERDICT PASS 后再继续。
   验收条件的含义有拿不准的地方，先停下来问我，不要自己猜。

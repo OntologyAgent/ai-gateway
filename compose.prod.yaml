@@ -1,14 +1,16 @@
-# AiGateway V1.6 生产部署（本机容器）
+# AiGateway 生产部署（本机容器）
+# 构建镜像：scripts/build-images.sh v<版本>（在仓库根目录，镜像标签必须和下面两处一致）
 # 启动：docker compose -f compose.prod.yaml up -d
 # 停止：docker compose -f compose.prod.yaml down
 # 数据：./aigateway-admin/.local/prod/data （先清空数据即删除该目录后重新初始化）
 # 环境变量（含密钥）来自 ./aigateway-admin/.local/prod.env（已在 .gitignore 内，权限 600）。
+# 发布、备份与回滚步骤见 docs/release.md。
 
 name: aigateway-prod
 
 services:
   gateway:
-    image: ai-gateway-passthrough:v1.6.7
+    image: ai-gateway-passthrough:v0.1.0
     container_name: aigw-prod
     restart: unless-stopped
     ports:
@@ -35,7 +37,7 @@ services:
         max-file: "3"
 
   admin:
-    image: aigateway-admin:v1.6.7
+    image: aigateway-admin:v0.1.0
     container_name: aigw-admin-prod
     restart: unless-stopped
     depends_on:

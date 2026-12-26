@@ -1,0 +1,59 @@
+name: 缺陷
+description: 现有的东西和预期不一致。写清谁在什么操作下遇到了什么问题。
+title: "[缺陷] "
+labels: ["缺陷", "规划中"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        缺陷也走同一条流程，一个缺陷一个 issue。故事确认前不写修复；和这个缺陷无关的问题另开 issue。
+  - type: textarea
+    id: story
+    attributes:
+      label: 用户故事（缺陷）
+      description: 写成“<角色> 在 <什么操作> 下遇到 <什么问题>，期望 <什么结果>，以便 <恢复什么价值>”。有截图或日志时贴脱敏后的内容，不要贴口令。
+      placeholder: 团队管理员在导出用量时遇到页面空白，期望能下载 CSV，以便完成月度结算。
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: 为什么现在修 / 优先级理由
+      description: 影响谁、影响多大，为什么是 P1 / P2 / P3。
+      placeholder: 受影响范围……；所以建议 P1。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收条件（可测试）
+      description: 逐条列出，推荐 Given（复现条件）/ When（操作）/ Then（预期结果）；每条注明由哪个测试或人工验收步骤验证。
+      placeholder: |
+        1. Given ……，When ……，Then ……（由 `测试名` 验证）
+        2. ……
+    validations:
+      required: true
+  - type: textarea
+    id: independent_test
+    attributes:
+      label: 独立验收
+      description: 修复前能失败的测试或复现步骤，修复后能通过的验证方式。
+      placeholder: 修复前跑……会失败；修复后……通过；界面按以下步骤……
+    validations:
+      required: true
+  - type: textarea
+    id: out_of_scope
+    attributes:
+      label: 不做什么
+      description: 明确排除的范围；和这个缺陷无关的问题另开 issue。
+      placeholder: 这次只修……，不顺手改……
+    validations:
+      required: false
+  - type: textarea
+    id: risks
+    attributes:
+      label: 依赖与风险
+      description: 会动到钱、权限、数据结构、对外协议的，在这里点出来；有前置依赖写 blocked by #N。
+      placeholder: 影响……
+    validations:
+      required: false

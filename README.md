@@ -12,8 +12,10 @@
 | `.githooks/` + `scripts/` | 提交钩子（pre-commit / pre-push）、覆盖率门与开发辅助脚本 |
 | `compose.yaml` / `compose.prod.yaml` / `compose.test.yaml` | 本机联调、生产与测试环境的容器编排 |
 | `docs/workflow.md` / `docs/environments.md` / `docs/release.md` | 开发流程（七步、九状态、三层门禁、对齐评审）；三套环境的端口/数据/变量；发布与回滚 |
-| `docs/design/` | 动到钱、权限、数据结构、对外协议的设计文档（`<议题号>-<短名>.md`） |
-| `docs/engineering/` | 工程规范：通用原则、Rust 数据面、管理面后端、前端与 UI；入口见 [docs/engineering/README.md](docs/engineering/README.md) |
+| `docs/architecture.md` | 整体架构：分层、模块、依赖方向、设计原则映射与关键决策(ADR) |
+| `docs/requirements.md` | 需求原则：一个故事一个角色一种价值、INVEST、只写用户可见结果 |
+| `docs/design/` | 动到钱、权限、数据结构、对外协议的设计文档（`<议题号>-<短名>.md`）；设计原则见 `docs/design.md` |
+| `docs/conventions/` | 工程规范：通用原则、Rust 数据面、管理面后端、前端与 UI；入口见 [docs/conventions/README.md](docs/conventions/README.md) |
 | `.github/ISSUE_TEMPLATE/`、`.github/pull_request_template.md` | 需求/缺陷/技术债议题模板；PR 的对齐评审表 |
 | `.claude/` | 项目级智能体配置：本地守卫钩子，以及 `story`、`review`、`release` 三个 Skill |
 | `scripts/release.py`、`scripts/build-images.sh` | 同步版本号与更新记录；构建测试/生产镜像 |
@@ -21,7 +23,7 @@
 | `orca.yaml` | 用 Orca 新建工作树时的默认行为：装依赖、下发第一条指令、归档时停掉联调进程 |
 | `CHANGELOG.md` | 版本变化记录 |
 
-更细的说明看 `gateway/README.md`、`aigateway-admin/README.md` 和 `CHANGELOG.md`。怎么从一条需求走到发布看 [docs/workflow.md](docs/workflow.md)，环境看 [docs/environments.md](docs/environments.md)，发布看 [docs/release.md](docs/release.md)。
+更细的说明看 `gateway/README.md`、`aigateway-admin/README.md` 和 `CHANGELOG.md`。整体架构看 [docs/architecture.md](docs/architecture.md)，需求写法看 [docs/requirements.md](docs/requirements.md)，怎么从一条需求走到发布看 [docs/workflow.md](docs/workflow.md)，环境看 [docs/environments.md](docs/environments.md)，发布看 [docs/release.md](docs/release.md)。
 
 ## 快速开始
 

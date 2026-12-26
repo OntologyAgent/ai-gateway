@@ -4,7 +4,7 @@
 
 单一 Rust crate，无 Python 依赖，请求路径上不跑脚本。
 
-改动前先读 [docs/engineering/rust.md](../docs/engineering/rust.md) 与 [docs/engineering/clean-code.md](../docs/engineering/clean-code.md)。
+改动前先读 [docs/conventions/rust.md](../docs/conventions/rust.md) 与 [docs/conventions/clean-code.md](../docs/conventions/clean-code.md)。
 
 ## 能力清单
 

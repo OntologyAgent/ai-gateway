@@ -6,7 +6,15 @@ body:
   - type: markdown
     attributes:
       value: |
-        缺陷也走同一条流程，一个缺陷一个 issue。故事确认前不写修复；和这个缺陷无关的问题另开 issue。
+        缺陷也走同一条流程，一个缺陷一个 issue。故事确认前不写修复；和这个缺陷无关的问题另开 issue。需求写法见 [docs/requirements.md](../docs/requirements.md)。
+  - type: textarea
+    id: source
+    attributes:
+      label: 来源
+      description: 归档功能编号（仅用于追溯）。没有可留空。
+      placeholder: M0.1
+    validations:
+      required: false
   - type: textarea
     id: story
     attributes:
@@ -27,18 +35,18 @@ body:
     id: acceptance
     attributes:
       label: 验收条件（可测试）
-      description: 逐条列出，推荐 Given（复现条件）/ When（操作）/ Then（预期结果）；每条注明由哪个测试或人工验收步骤验证。
+      description: 只写用户能看到的结果，不写接口路径、错误码、字段名、权限动作名、测试文件名。每条包含角色、前提、操作、期望，带固定编号。
       placeholder: |
-        1. Given ……，When ……，Then ……（由 `测试名` 验证）
-        2. ……
+        AC-1：团队管理员在导出用量页面点击导出后，能下载包含当月数据的 CSV 文件。
+        AC-2：……
     validations:
       required: true
   - type: textarea
     id: independent_test
     attributes:
       label: 独立验收
-      description: 修复前能失败的测试或复现步骤，修复后能通过的验证方式。
-      placeholder: 修复前跑……会失败；修复后……通过；界面按以下步骤……
+      description: 修复前能复现的场景，修复后能通过的验证方式。
+      placeholder: 修复前按 AC-1 操作会失败；修复后……
     validations:
       required: true
   - type: textarea
@@ -55,5 +63,13 @@ body:
       label: 依赖与风险
       description: 会动到钱、权限、数据结构、对外协议的，在这里点出来；有前置依赖写 blocked by #N。
       placeholder: 影响……
+    validations:
+      required: false
+  - type: textarea
+    id: design
+    attributes:
+      label: 设计文档链接
+      description: 设计阶段补充。只放链接，不写设计内容。
+      placeholder: docs/design/<议题号>-<短名>.md
     validations:
       required: false

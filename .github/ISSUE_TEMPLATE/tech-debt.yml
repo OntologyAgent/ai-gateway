@@ -6,7 +6,15 @@ body:
   - type: markdown
     attributes:
       value: |
-        技术债也走同一条流程，一项技术债一个 issue。写清为什么现在做、做完怎么判断做好了，不借机扩大改动。
+        技术债也走同一条流程，一项技术债一个 issue。写清为什么现在做、做完怎么判断做好了，不借机扩大改动。需求写法见 [docs/requirements.md](../docs/requirements.md)。
+  - type: textarea
+    id: source
+    attributes:
+      label: 来源
+      description: 归档功能编号（仅用于追溯）。没有可留空。
+      placeholder: M0.1
+    validations:
+      required: false
   - type: textarea
     id: story
     attributes:
@@ -27,10 +35,10 @@ body:
     id: acceptance
     attributes:
       label: 验收条件（可测试）
-      description: 逐条列出，推荐 Given / When / Then；每条注明用哪个测试或检查来验。
+      description: 只写可观察的结果，不写实现细节。每条包含前提、操作、期望，带固定编号。
       placeholder: |
-        1. Given ……，When ……，Then ……（由 `测试名` 或 CI 检查验证）
-        2. CI 全绿，质量门槛不调低
+        AC-1：升级后依赖漏洞扫描不再需要忽略条目。
+        AC-2：CI 全绿，质量门槛不调低。
     validations:
       required: true
   - type: textarea
@@ -55,5 +63,13 @@ body:
       label: 依赖与风险
       description: 会动到钱、权限、数据结构、对外协议的，在这里点出来；升级类写清顺带要改的版本和工具链。
       placeholder: 影响……；依赖 #N。
+    validations:
+      required: false
+  - type: textarea
+    id: design
+    attributes:
+      label: 设计文档链接
+      description: 设计阶段补充。只放链接，不写设计内容。
+      placeholder: docs/design/<议题号>-<短名>.md
     validations:
       required: false

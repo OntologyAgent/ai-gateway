@@ -56,6 +56,7 @@ failed=0
 if has_change 'aigateway-admin/server/' || has_change 'aigateway-admin/tests/backend/' \
    || has_change 'aigateway-admin/scripts/test-backend.sh' \
    || has_change 'aigateway-admin/scripts/coverage-backend.sh' \
+   || has_change 'scripts/release.py' || has_change 'scripts/sync_project_status.py' || has_change '.claude/hooks/' \
    || has_change 'aigateway-admin/pyproject.toml' || has_change 'aigateway-admin/uv.lock' \
    || has_change 'aigateway-admin/.python-version' || [ "$QUALITY_CHANGED" -eq 1 ]; then
   echo "[pre-push] 管理面后端单测 + 覆盖率门…"

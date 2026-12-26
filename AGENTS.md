@@ -1,6 +1,12 @@
 # AGENTS.md
 
-开发流程见 [docs/workflow.md](docs/workflow.md)。这里只写从代码里看不出来的东西。
+交流符合中文语言习惯，不用长从句，表达准确简明。不许单独使用英文术语，统一格式：中文(英文)
+
+开发流程见 [docs/workflow.md](docs/workflow.md)（含 Issue 管理、Projects 看板、INVEST 与九状态标准）
+
+环境见 [docs/environments.md](docs/environments.md)，发布见 [docs/release.md](docs/release.md)。这里只写从代码里看不出来的东西。
+
+工程规范见 [docs/engineering/README.md](docs/engineering/README.md)。动手前按改动面先读对应文档：数据面 `rust.md`、管理面后端 `admin-python.md`、前端 `frontend.md`、通用 `clean-code.md`；设计与评审按规范验收清单执行。
 
 # Commands
 
@@ -14,12 +20,17 @@ node --test scripts/check-frontend-pure.mjs        # 前端纯函数单测
 cd ../gateway && cargo test --locked               # 数据面测试
 cargo test --locked --test streaming               # 只跑一个集成测试文件
 cargo test --locked -- --exact 模块::用例名         # 只跑一个用例
+python3 scripts/release.py X.Y.Z                    # 升版本号并开 CHANGELOG 新版本段（发版，见 docs/release.md）
+scripts/build-images.sh test                       # 构建测试镜像（生产传 v<版本号>）
 ```
 
 # Conventions
 
-- 合并和发生产由用户来做。智能体开 PR，改到检查全绿为止。
-- 凭证只走环境变量，不写进文件、提交或聊天。
+- 合并、打 tag、发生产由用户来做。智能体开 PR，改到检查全绿为止；发版准备按 [docs/release.md](docs/release.md)。
+- 流程的两次停点：故事和设计写完都要停下等用户确认，没确认不写测试、不写实现。
+- 需求跟踪只走 GitHub issue 与 Projects 看板：一个用户故事一个 issue，按 `docs/workflow.md` 的 INVEST、标签与九状态标准维护，不在文档里另建需求清单。
+- 拉取请求开出后，Orca 机器人 `对齐审核` 会自动评论对齐评审表与 `VERDICT`；机器人只读，不改代码。`VERDICT: PASS` 且检查全绿后才能改 `待测试`。
+- 凭证只走环境变量，不写进文件、提交或聊天；不读、不复制、不打印 `.local/` 和 `keys/`。
 - 不要用 `--no-verify` 跳过钩子，除非用户要求，并在 PR 里写明理由。
 - 身份模型里团队是第一位的。代码里的 `tenant`、`Subject` 是旧模型留下的内部实现（租户参数由管理面自动补上，不对外），不要当成产品概念。新功能按用户、团队、项目、Agent、组织来设计。
 - 设计按主题切分，主题之间只通过写明的接口交互。跨主题共享的定义只定义一次。

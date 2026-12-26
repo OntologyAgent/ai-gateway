@@ -18,6 +18,7 @@ import {
   type GatewayVersionState,
   type StoreSchema,
 } from "@/lib/gateway";
+import { commitNote } from "@/lib/gatewayVersion";
 import { cn } from "@/lib/utils";
 
 function Row({
@@ -586,12 +587,6 @@ function BackupCard({
       )}
     </section>
   );
-}
-
-function commitNote(commit: string): { warn: boolean; hint?: string } {
-  if (commit === "unknown") return { warn: true, hint: "构建时没有拿到提交号：容器构建要传 GATEWAY_BUILD_COMMIT。" };
-  if (commit.endsWith("-dirty")) return { warn: true, hint: "带未提交的改动构建，这个提交号不完全代表跑着的代码。" };
-  return { warn: false };
 }
 
 function GatewayCard({ state, onRefresh }: { state: GatewayVersionState | null; onRefresh: () => void }) {

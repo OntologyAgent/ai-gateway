@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -51,6 +54,9 @@ class ReadGuardTests(unittest.TestCase):
             str(REPO_ROOT / "aigateway-admin/.local/env.sh"),
             str(REPO_ROOT / "aigateway-admin/.local/prod.env"),
             str(REPO_ROOT / "keys/gw.db"),
+            "aigateway-admin/.local/env.sh",
+            ".local/run/admin.log",
+            "keys/gw.db",
         ):
             with self.subTest(path):
                 self.assertIsNotNone(guard.read_denial(path))
@@ -61,10 +67,56 @@ class ReadGuardTests(unittest.TestCase):
             str(REPO_ROOT / "gateway/src/main.rs"),
             "/tmp/outside.txt",
             "relative/path.txt",
+            "aigateway-admin/src/pages/keys.tsx",
         )
         for path in paths:
             with self.subTest(path):
                 self.assertIsNone(guard.read_denial(path))
+
+
+class HookEntryTests(unittest.TestCase):
+    def run_hook(self, payload: dict) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(GUARD_SCRIPT)],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+        )
+
+    def test_main_emits_deny_json_for_blocked_bash_and_reads(self) -> None:
+        blocked = (
+            {"tool_name": "Bash", "tool_input": {"command": "git commit --no-verify -m x"}},
+            {"tool_name": "Read", "tool_input": {"file_path": str(REPO_ROOT / "aigateway-admin/.local/env.sh")}},
+            {"tool_name": "Grep", "tool_input": {"pattern": "TOKEN", "path": "aigateway-admin/.local"}},
+            {"tool_name": "Glob", "tool_input": {"pattern": "**/*.db", "path": "keys"}},
+        )
+        for payload in blocked:
+            with self.subTest(payload):
+                result = self.run_hook(payload)
+                self.assertEqual(result.returncode, 0)
+                decision = json.loads(result.stdout)["hookSpecificOutput"]
+                self.assertEqual(decision["permissionDecision"], "deny")
+
+    def test_main_allows_safe_calls(self) -> None:
+        allowed = (
+            {"tool_name": "Bash", "tool_input": {"command": "git status"}},
+            {"tool_name": "Read", "tool_input": {"file_path": str(REPO_ROOT / "gateway/src/main.rs")}},
+            {"tool_name": "Grep", "tool_input": {"pattern": "fn main", "path": "gateway/src"}},
+            {"tool_name": "Glob", "tool_input": {"pattern": "**/*.rs", "path": "gateway/src"}},
+        )
+        for payload in allowed:
+            with self.subTest(payload):
+                result = self.run_hook(payload)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+
+    def test_settings_wires_guard_for_all_hook_tools(self) -> None:
+        settings = json.loads((REPO_ROOT / ".claude/settings.json").read_text(encoding="utf-8"))
+        entries = settings["hooks"]["PreToolUse"]
+        tools = {tool for entry in entries for tool in entry["matcher"].split("|")}
+        self.assertTrue({"Bash", "Read", "Grep", "Glob"}.issubset(tools))
+        commands = [hook["command"] for entry in entries for hook in entry["hooks"]]
+        self.assertTrue(any(".claude/hooks/guard.py" in command for command in commands))
 
 
 if __name__ == "__main__":

@@ -65,11 +65,11 @@ def deny(reason: str) -> int:
 
 
 def secret_path(raw: str) -> bool:
-    """读的是 .local/ 下文件，或仓库根 keys/ 下的文件。"""
+    """读的是 .local/ 下文件，或仓库根 keys/ 下的文件；相对路径按仓库根解析。"""
     try:
         path = Path(raw)
         if not path.is_absolute():
-            return False
+            path = REPO_ROOT / path
         rel = path.resolve().relative_to(REPO_ROOT)
     except (OSError, ValueError):
         return False
@@ -96,6 +96,9 @@ def main() -> int:
         reason = bash_denial(str(tool_input.get("command") or ""))
     elif tool == "Read":
         reason = read_denial(str(tool_input.get("file_path") or ""))
+    elif tool in ("Grep", "Glob"):
+        raw_path = str(tool_input.get("path") or "")
+        reason = read_denial(raw_path) if raw_path else None
     return deny(reason) if reason else 0
 
 

@@ -94,13 +94,14 @@ test("失败提示：只对失败当时库里的指纹有效，库内容变了�
 
 test("失败提示：库探测失败、管理接口未开启、网关不可达排在前面", () => {
   const probeFailed = snapshot({
-    db_content_hash: null,
+    db_content_hash: "bbb",
     db_endpoint_count: null,
     in_sync: false,
     db_error: "GATEWAY_REGISTRY_SQLITE_PATH is missing a required table or column in endpoints",
     db_error_text: "登记库缺少表或列：endpoints",
   });
-  const outcome = outcomeFromReload({ ok: false, detail: FAILURE_REASON }, probeFailed);
+  const outcome = outcomeFromReload({ ok: false, detail: FAILURE_REASON }, ok(probeFailed));
+  assert.deepEqual(outcome, { kind: "failure", reason: FAILURE_REASON, dbHash: "bbb" });
 
   assert.equal(activeReloadFailure(ok(probeFailed), outcome), null);
   assert.equal(pendingNotice(ok(probeFailed), outcome).tone, "warn");

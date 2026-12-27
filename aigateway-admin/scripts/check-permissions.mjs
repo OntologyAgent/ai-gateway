@@ -938,7 +938,7 @@ try {
   await opsUI.page.getByText("内容哈希", { exact: true }).waitFor({ timeout: 15000 });
   assert((await opsUI.page.getByRole("button", { name: "立即重载" }).count()) > 0, "运维在待重载页能看到立即重载按钮");
   const opsPendingText = await opsUI.page.evaluate(() => document.body.innerText);
-  assert(opsPendingText.includes("网关已加载") && opsPendingText.includes("数据库当前登记"), "运维看到待重载对比表");
+  assert(opsPendingText.includes("网关已加载") && opsPendingText.includes("数据库当前登记") && opsPendingText.includes("参与选路的行数") && opsPendingText.includes("内容哈希"), "运维看到待重载对比表");
   await opsUI.ctx.close();
 
   const costUI = await uiLogin(browser, "perm-cost", P_COST);
@@ -956,7 +956,7 @@ try {
   await costUI.page.getByText("内容哈希", { exact: true }).waitFor({ timeout: 15000 });
   assert((await costUI.page.getByRole("button", { name: "立即重载" }).count()) === 0, "成本管理员在待重载页看不到立即重载按钮");
   const costPendingText = await costUI.page.evaluate(() => document.body.innerText);
-  assert(costPendingText.includes("网关已加载") && costPendingText.includes("数据库当前登记"), "成本管理员看到待重载对比表");
+  assert(costPendingText.includes("网关已加载") && costPendingText.includes("数据库当前登记") && costPendingText.includes("参与选路的行数") && costPendingText.includes("内容哈希"), "成本管理员看到待重载对比表");
   await costUI.page.goto(BASE + "/usage", { waitUntil: "networkidle" });
   await costUI.page.waitForTimeout(500);
   assert(costUI.page.url().endsWith("/security"), "成本管理员打开用量明细被转到安全页");
@@ -970,7 +970,7 @@ try {
   await viewerUI.page.getByText("内容哈希", { exact: true }).waitFor({ timeout: 15000 });
   assert((await viewerUI.page.getByRole("button", { name: "立即重载" }).count()) === 0, "内部只读在待重载页看不到立即重载按钮");
   const viewerPendingText = await viewerUI.page.evaluate(() => document.body.innerText);
-  assert(viewerPendingText.includes("网关已加载") && viewerPendingText.includes("数据库当前登记"), "内部只读看到待重载对比表");
+  assert(viewerPendingText.includes("网关已加载") && viewerPendingText.includes("数据库当前登记") && viewerPendingText.includes("参与选路的行数") && viewerPendingText.includes("内容哈希"), "内部只读看到待重载对比表");
   await viewerUI.page.goto(BASE + "/organizations", { waitUntil: "networkidle" });
   await viewerUI.page.waitForTimeout(500);
   assert((await viewerUI.page.getByRole("button", { name: /新建组织/ }).count()) === 0, "内部只读看不到新建组织按钮");

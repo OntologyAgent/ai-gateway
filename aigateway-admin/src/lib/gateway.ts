@@ -1,5 +1,5 @@
 /** 管理面 API（server/main.py）转发的网关管理接口。浏览器不持有网关令牌。 */
-import { gatewayVersionError } from "./gatewayVersion";
+import { gatewayProxyError, gatewayReloadErrorText, type GatewayProxyError } from "./gatewayErrors.ts";
 
 export type Snapshot = {
   registry_loaded: boolean;
@@ -18,11 +18,13 @@ export type Snapshot = {
 
 export type GatewayState =
   | { kind: "ok"; snapshot: Snapshot }
-  | { kind: "unreachable"; detail: string }
-  | { kind: "disabled"; detail: string }
-  | { kind: "unauthorized"; detail: string };
+  | { kind: "unreachable" | "disabled" | "unauthorized" | "gateway_auth_failed"; detail: string };
 
 const BASE = import.meta.env.VITE_ADMIN_API_BASE ?? "";
+
+function notifyUnauthorized(error: GatewayProxyError | null): void {
+  if (error?.kind === "unauthorized") window.dispatchEvent(new Event("agw:unauthorized"));
+}
 
 async function call(path: string, init?: RequestInit): Promise<Response> {
   return fetch(`${BASE}${path}`, {
@@ -39,14 +41,11 @@ export async function fetchSnapshot(): Promise<GatewayState> {
     return { kind: "unreachable", detail: e instanceof Error ? e.message : "network" };
   }
   const body = await res.json().catch(() => ({}));
-  if (res.status === 401) {
-    window.dispatchEvent(new Event("agw:unauthorized"));
-    return { kind: "unauthorized", detail: "会话已失效，请重新登录" };
+  const error = gatewayProxyError(res.status, body, "网关管理接口未开启（GATEWAY_ADMIN_TOKEN 或登记库未配置）");
+  if (error) {
+    notifyUnauthorized(error);
+    return error;
   }
-  if (res.status === 404) return { kind: "disabled", detail: "网关管理接口未开启（GATEWAY_ADMIN_TOKEN 或登记库未配置）" };
-  if (res.status === 503) return { kind: "disabled", detail: "管理面未配置网关令牌" };
-  if (res.status === 502) return { kind: "unreachable", detail: `网关不可达（${body.detail ?? "connect failed"}）` };
-  if (!res.ok) return { kind: "unreachable", detail: `HTTP ${res.status}` };
   return { kind: "ok", snapshot: body as Snapshot };
 }
 
@@ -60,7 +59,7 @@ export type GatewayVersion = {
 
 export type GatewayVersionState =
   | { kind: "ok"; info: GatewayVersion }
-  | { kind: "unreachable" | "disabled" | "unauthorized"; detail: string };
+  | { kind: "unreachable" | "disabled" | "unauthorized" | "gateway_auth_failed"; detail: string };
 
 export async function fetchGatewayVersion(): Promise<GatewayVersionState> {
   let res: Response;
@@ -70,9 +69,9 @@ export async function fetchGatewayVersion(): Promise<GatewayVersionState> {
     return { kind: "unreachable", detail: e instanceof Error ? e.message : "network" };
   }
   const body = await res.json().catch(() => ({}));
-  const error = gatewayVersionError(res.status, body);
+  const error = gatewayProxyError(res.status, body);
   if (error) {
-    if (error.kind === "unauthorized") window.dispatchEvent(new Event("agw:unauthorized"));
+    notifyUnauthorized(error);
     return error;
   }
   return { kind: "ok", info: body as GatewayVersion };
@@ -99,7 +98,7 @@ export type GatewaySchema = { registry: StoreSchema; keys: StoreSchema; write_al
 
 export type GatewaySchemaState =
   | { kind: "ok"; info: GatewaySchema }
-  | { kind: "unreachable" | "disabled" | "unauthorized"; detail: string };
+  | { kind: "unreachable" | "disabled" | "unauthorized" | "gateway_auth_failed"; detail: string };
 
 export async function fetchGatewaySchema(): Promise<GatewaySchemaState> {
   let res: Response;
@@ -109,14 +108,11 @@ export async function fetchGatewaySchema(): Promise<GatewaySchemaState> {
     return { kind: "unreachable", detail: e instanceof Error ? e.message : "network" };
   }
   const body = await res.json().catch(() => ({}));
-  if (res.status === 401) {
-    window.dispatchEvent(new Event("agw:unauthorized"));
-    return { kind: "unauthorized", detail: "会话已失效，请重新登录" };
+  const error = gatewayProxyError(res.status, body);
+  if (error) {
+    notifyUnauthorized(error);
+    return error;
   }
-  if (res.status === 404) return { kind: "disabled", detail: "网关管理接口未开启（GATEWAY_ADMIN_TOKEN 未配置）" };
-  if (res.status === 503) return { kind: "disabled", detail: "管理面未配置网关令牌" };
-  if (res.status === 502) return { kind: "unreachable", detail: `网关不可达（${body.detail ?? "connect failed"}）` };
-  if (!res.ok) return { kind: "unreachable", detail: `HTTP ${res.status}` };
   return { kind: "ok", info: body as GatewaySchema };
 }
 
@@ -137,7 +133,7 @@ export type GatewayConfig = {
 
 export type GatewayConfigState =
   | { kind: "ok"; info: GatewayConfig }
-  | { kind: "unreachable" | "disabled" | "unauthorized"; detail: string };
+  | { kind: "unreachable" | "disabled" | "unauthorized" | "gateway_auth_failed"; detail: string };
 
 export async function fetchGatewayConfig(): Promise<GatewayConfigState> {
   let res: Response;
@@ -147,14 +143,11 @@ export async function fetchGatewayConfig(): Promise<GatewayConfigState> {
     return { kind: "unreachable", detail: e instanceof Error ? e.message : "network" };
   }
   const body = await res.json().catch(() => ({}));
-  if (res.status === 401) {
-    window.dispatchEvent(new Event("agw:unauthorized"));
-    return { kind: "unauthorized", detail: "会话已失效，请重新登录" };
+  const error = gatewayProxyError(res.status, body);
+  if (error) {
+    notifyUnauthorized(error);
+    return error;
   }
-  if (res.status === 404) return { kind: "disabled", detail: "网关管理接口未开启（GATEWAY_ADMIN_TOKEN 未配置）" };
-  if (res.status === 503) return { kind: "disabled", detail: "管理面未配置网关令牌" };
-  if (res.status === 502) return { kind: "unreachable", detail: `网关不可达（${body.detail ?? "connect failed"}）` };
-  if (!res.ok) return { kind: "unreachable", detail: `HTTP ${res.status}` };
   return { kind: "ok", info: body as GatewayConfig };
 }
 
@@ -178,7 +171,7 @@ export type GatewayRoutes = {
 
 export type GatewayRoutesState =
   | { kind: "ok"; info: GatewayRoutes }
-  | { kind: "unreachable" | "disabled" | "unauthorized"; detail: string };
+  | { kind: "unreachable" | "disabled" | "unauthorized" | "gateway_auth_failed"; detail: string };
 
 export async function fetchGatewayRoutes(): Promise<GatewayRoutesState> {
   let res: Response;
@@ -188,14 +181,11 @@ export async function fetchGatewayRoutes(): Promise<GatewayRoutesState> {
     return { kind: "unreachable", detail: e instanceof Error ? e.message : "network" };
   }
   const body = await res.json().catch(() => ({}));
-  if (res.status === 401) {
-    window.dispatchEvent(new Event("agw:unauthorized"));
-    return { kind: "unauthorized", detail: "会话已失效，请重新登录" };
+  const error = gatewayProxyError(res.status, body);
+  if (error) {
+    notifyUnauthorized(error);
+    return error;
   }
-  if (res.status === 404) return { kind: "disabled", detail: "网关管理接口未开启（GATEWAY_ADMIN_TOKEN 未配置）" };
-  if (res.status === 503) return { kind: "disabled", detail: "管理面未配置网关令牌" };
-  if (res.status === 502) return { kind: "unreachable", detail: `网关不可达（${body.detail ?? "connect failed"}）` };
-  if (!res.ok) return { kind: "unreachable", detail: `HTTP ${res.status}` };
   return { kind: "ok", info: body as GatewayRoutes };
 }
 
@@ -234,7 +224,7 @@ export type GatewayCircuits = {
 
 export type GatewayCircuitsState =
   | { kind: "ok"; info: GatewayCircuits }
-  | { kind: "unreachable" | "disabled" | "unauthorized"; detail: string };
+  | { kind: "unreachable" | "disabled" | "unauthorized" | "gateway_auth_failed"; detail: string };
 
 export async function fetchGatewayCircuits(): Promise<GatewayCircuitsState> {
   let res: Response;
@@ -244,14 +234,15 @@ export async function fetchGatewayCircuits(): Promise<GatewayCircuitsState> {
     return { kind: "unreachable", detail: e instanceof Error ? e.message : "network" };
   }
   const body = await res.json().catch(() => ({}));
-  if (res.status === 401) {
-    window.dispatchEvent(new Event("agw:unauthorized"));
-    return { kind: "unauthorized", detail: "会话已失效，请重新登录" };
+  const error = gatewayProxyError(
+    res.status,
+    body,
+    "网关管理接口未开启（GATEWAY_ADMIN_TOKEN 未配置，或网关版本还不支持 /admin/circuits）",
+  );
+  if (error) {
+    notifyUnauthorized(error);
+    return error;
   }
-  if (res.status === 404) return { kind: "disabled", detail: "网关管理接口未开启（GATEWAY_ADMIN_TOKEN 未配置，或网关版本还不支持 /admin/circuits）" };
-  if (res.status === 503) return { kind: "disabled", detail: "管理面未配置网关令牌" };
-  if (res.status === 502) return { kind: "unreachable", detail: "网关不可达（" + String((body as { detail?: unknown }).detail ?? "connect failed") + "）" };
-  if (!res.ok) return { kind: "unreachable", detail: "HTTP " + res.status };
   return { kind: "ok", info: body as GatewayCircuits };
 }
 
@@ -269,19 +260,13 @@ export async function reloadRegistryDetailed(): Promise<ReloadDetailedResult> {
     return { ok: false, detail: "管理面不可达：" + (e instanceof Error ? e.message : "network") };
   }
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (res.status === 401) {
-    window.dispatchEvent(new Event("agw:unauthorized"));
+  const error = gatewayProxyError(res.status, body);
+  if (error?.kind === "unauthorized") {
+    notifyUnauthorized(error);
     return { ok: false, detail: "会话已失效" };
   }
   if (!res.ok) {
-    const reason =
-      typeof body.reason === "string"
-        ? body.reason
-        : typeof body.error === "string"
-          ? body.error
-          : typeof body.detail === "string"
-            ? body.detail
-            : `HTTP ${res.status}`;
+    const reason = gatewayReloadErrorText(res.status, body);
     const kept = typeof body.kept_endpoint_count === "number" ? "，仍在使用 " + body.kept_endpoint_count + " 个接入点的旧快照" : "";
     return { ok: false, detail: reason + kept };
   }
@@ -300,8 +285,13 @@ export async function reloadRegistry(): Promise<{ ok: true } | { ok: false; deta
     return { ok: false, detail: e instanceof Error ? e.message : "network" };
   }
   const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  const error = gatewayProxyError(res.status, body);
+  if (error?.kind === "unauthorized") {
+    notifyUnauthorized(error);
+    return { ok: false, detail: "会话已失效" };
+  }
   if (!res.ok) {
-    const reason = typeof body.reason === "string" ? body.reason : typeof body.error === "string" ? body.error : `HTTP ${res.status}`;
+    const reason = gatewayReloadErrorText(res.status, body);
     const kept = typeof body.kept_endpoint_count === "number" ? `，仍在使用 ${body.kept_endpoint_count} 个接入点的旧快照` : "";
     return { ok: false, detail: reason + kept };
   }

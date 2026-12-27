@@ -443,6 +443,9 @@ async def _forward(request: Request, path: str, method: str, body: bytes | None 
     except httpx.HTTPError as exc:
         return JSONResponse({"error": "gateway_unreachable", "detail": type(exc).__name__}, status_code=502)
 
+    if upstream.status_code == 401:
+        # 网关拒绝管理面令牌属于配置问题，不能把 401 透传给浏览器触发登出
+        return JSONResponse({"error": "gateway_auth_failed"}, status_code=503)
     try:
         body = upstream.json()
     except ValueError:
@@ -515,6 +518,12 @@ def _reload_failure_text(detail: object) -> str:
         return "网关不可达（" + text.split(":", 1)[1].strip() + "）"
     if text == "admin_token_not_configured":
         return "管理面没有配置网关管理令牌"
+    if text == "gateway_auth_failed":
+        return "网关管理令牌错误（管理面与网关不一致）"
+    if text == "admin_surface_disabled":
+        return "网关管理接口未开启"
+    if text == "registry_not_configured":
+        return "网关未配置登记库"
     return text
 
 

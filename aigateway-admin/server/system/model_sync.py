@@ -241,6 +241,8 @@ def _gateway_call(
     finally:
         if owned:
             http.close()
+    if response.status_code == 401:
+        return {"error": "gateway_auth_failed"}, 503
     try:
         body = response.json()
     except ValueError:

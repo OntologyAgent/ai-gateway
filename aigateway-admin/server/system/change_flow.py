@@ -161,6 +161,8 @@ async def _gateway_reload() -> dict:
             upstream = await client.post(f"{main.GATEWAY_BASE_URL}/admin/reload", headers=headers)
     except httpx.HTTPError as exc:
         return {"called": True, "ok": False, "detail": f"gateway_unreachable: {type(exc).__name__}"}
+    if upstream.status_code == 401:
+        return {"called": True, "ok": False, "detail": "gateway_auth_failed"}
     try:
         body = upstream.json()
     except ValueError:

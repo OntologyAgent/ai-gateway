@@ -147,7 +147,7 @@ export function Health() {
           <TableState
             kind="error"
             title={
-              circuits.kind === "disabled" || circuits.kind === "unreachable" || circuits.kind === "unauthorized"
+              circuits.kind === "disabled" || circuits.kind === "unreachable" || circuits.kind === "unauthorized" || circuits.kind === "gateway_auth_failed"
                 ? circuits.detail
                 : "熔断状态读不了"
             }

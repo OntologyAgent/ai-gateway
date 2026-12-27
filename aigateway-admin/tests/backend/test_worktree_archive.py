@@ -17,8 +17,7 @@ ADMIN_SCRIPTS = REPO_ROOT / "aigateway-admin" / "scripts"
 ORCA_YAML = REPO_ROOT / "orca.yaml"
 DOCS_ENV = REPO_ROOT / "docs" / "environments.md"
 
-FAKE_DOCKER = """#!{python}
-import json
+FAKE_DOCKER = """import json
 import os
 import sys
 from pathlib import Path
@@ -69,9 +68,16 @@ def main():
         return 0
     if cmd == "inspect":
         cid = container_id(args)
+        template = ""
+        for index, arg in enumerate(args):
+            if arg in ("--format", "-f") and index + 1 < len(args):
+                template = args[index + 1]
         for c in state["containers"]:
             if c["id"] == cid:
-                sys.stdout.write(c.get("working_dir", "") + "\\n")
+                if '"com.docker.compose.project.working_dir"' in template:
+                    sys.stdout.write(c.get("working_dir", "") + "\\n")
+                else:
+                    sys.stdout.write("\\n")
                 return 0
         sys.stderr.write("No such container\\n")
         return 1
@@ -86,11 +92,14 @@ def main():
         return 1
     if cmd == "rm":
         cid = container_id(args)
-        kept = [c for c in state["containers"] if c["id"] != cid]
-        if len(kept) == len(state["containers"]):
+        target = next((c for c in state["containers"] if c["id"] == cid), None)
+        if target is None:
             sys.stderr.write("No such container\\n")
             return 1
-        state["containers"] = kept
+        if target["status"] == "running" and "-f" not in args and "--force" not in args:
+            sys.stderr.write("You cannot remove a running container\\n")
+            return 1
+        state["containers"] = [c for c in state["containers"] if c["id"] != cid]
         save(state)
         return 0
     sys.stderr.write("unsupported docker command: " + " ".join(args) + "\\n")
@@ -129,7 +138,13 @@ class WorktreeArchiveTests(unittest.TestCase):
         self.docker_state = self.root / "docker-state.json"
         self.docker_state.write_text(json.dumps({"containers": []}), encoding="utf-8")
         fake = self.bin / "docker"
-        fake.write_text(FAKE_DOCKER.format(python=sys.executable), encoding="utf-8")
+        # 解释器路径可能带空格（比如主检出的 .venv 在 /Volumes/AI ToolsChain 下），不能直接写进 shebang
+        fake_impl = self.root / "fake_docker.py"
+        fake_impl.write_text(FAKE_DOCKER, encoding="utf-8")
+        fake.write_text(
+            '#!/usr/bin/env bash\nexec "$FAKE_DOCKER_PYTHON" "$FAKE_DOCKER_IMPL" "$@"\n',
+            encoding="utf-8",
+        )
         fake.chmod(0o755)
         self.env = dict(os.environ)
         self.env.update(
@@ -137,6 +152,8 @@ class WorktreeArchiveTests(unittest.TestCase):
                 "PATH": f"{self.bin}:{os.environ.get('PATH', '')}",
                 "FAKE_DOCKER_LOG": str(self.docker_log),
                 "FAKE_DOCKER_STATE": str(self.docker_state),
+                "FAKE_DOCKER_PYTHON": sys.executable,
+                "FAKE_DOCKER_IMPL": str(fake_impl),
             }
         )
 
@@ -319,6 +336,20 @@ class WorktreeArchiveTests(unittest.TestCase):
         self.assertEqual(other_data.read_text(encoding="utf-8"), "other-worktree-data")
         calls = self.docker_calls()
         self.assertFalse(any(call[:1] in (["stop"], ["rm"]) for call in calls), calls)
+
+    def test_archive_matches_worktree_through_symlink_path(self) -> None:
+        wt = self.prepare_worktree("worktree-a")
+        link = self.root / "worktree-link"
+        link.symlink_to(wt)
+        self.add_container(
+            "test-gw-a", project="aigateway-test", working_dir=str(wt), ports=("18081",)
+        )
+
+        result = self.archive(link)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.container_ids(project="aigateway-test"), set())
+        self.assertNotIn("18081", self.running_ports())
 
     def test_docs_describe_archive_test_cleanup(self) -> None:
         docs = DOCS_ENV.read_text(encoding="utf-8")

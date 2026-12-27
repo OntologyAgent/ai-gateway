@@ -42,6 +42,8 @@ aigateway-admin/
 │   ├── install-hooks.sh 根目录 ../scripts/install-hooks.sh：设置 core.hooksPath=.githooks
 │   ├── dev-init-env.sh  第一次用：生成本机口令文件 .local/env.sh（只生成，不覆盖已有的）
 │   ├── dev-init-db.sh   重建联调用的三个库（登记库、身份库、用量库），可重复执行
+│   ├── test-init-env.sh 生成测试环境配置 .local/test.env（只生成，不覆盖已有的；工作树初始化自动跑）
+│   ├── test-init-db.sh  初始化测试环境数据与验收账号（可重复执行，不覆盖已有配置与数据）
 │   ├── dev-gateway.sh   起 / 重启网关（127.0.0.1:18080），等 /healthz 通过才返回
 │   ├── dev-admin.sh     起 / 重启管理面（127.0.0.1:8788）
 │   ├── dev-stop.sh      两个都停

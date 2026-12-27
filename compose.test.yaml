@@ -1,4 +1,5 @@
 # AiGateway 测试环境（本机容器）
+# 初始化数据与验收账号：aigateway-admin/scripts/test-init-db.sh（配置缺失时也会补齐）
 # 构建镜像：scripts/build-images.sh test（在仓库根目录）
 # 启动：docker compose -f compose.test.yaml up -d
 # 停止：docker compose -f compose.test.yaml down

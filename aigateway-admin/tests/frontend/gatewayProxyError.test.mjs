@@ -59,6 +59,15 @@ test("重载失败文案覆盖网关管理令牌错误、管理接口未开启�
   assert.equal(gatewayReloadErrorText(400, { reason: "重载被拒绝" }), "重载被拒绝");
 });
 
+test("重载失败文案优先用中文 reason_text，旧版网关回退英文 reason", () => {
+  const reason = "GATEWAY_REGISTRY_SQLITE_PATH has an endpoint d1 whose base_url must be https";
+  const reasonText = "接入点 d1 的地址必须是 https（只有本机回环地址允许 http）";
+  assert.equal(gatewayReloadErrorText(500, { reason, reason_text: reasonText }), reasonText);
+  assert.equal(gatewayReloadErrorText(500, { error: "registry_reload_failed", reason_text: reasonText }), reasonText);
+  assert.equal(gatewayReloadErrorText(500, { reason }), reason);
+  assert.equal(gatewayReloadErrorText(500, { reason: "" , reason_text: reasonText }), reasonText);
+});
+
 test("网关代理请求只在 unauthorized 分类时触发登出", () => {
   const gateway = readFileSync(join(sourceRoot, "lib/gateway.ts"), "utf8");
   assert.match(gateway, /gatewayProxyError/);

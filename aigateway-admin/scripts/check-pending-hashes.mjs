@@ -1,7 +1,9 @@
 import { loginAdmin } from "./login-helper.mjs";
 // M0.2：待重载页并排显示两份内容哈希——网关内存快照 vs 数据库当前登记。
-// 覆盖：同步、行数不变的真实漂移（只有哈希行标黄）、重载后回到一致、
-//       1280 关掉 Agent 抽屉后的并排布局、库探测失败、网关不可达。
+// 覆盖：同步、行数不变的真实漂移（只有哈希行标黄）、新增启用接入点后条数行与指纹行都标黄、
+//       加停用行仍是已同步、重载完成提示与加载时间更新、重载中按钮禁用、
+//       重载失败保留旧快照并给出中文原因、失败提示随库内容变化消失、
+//       1280 关掉 Agent 抽屉后的并排布局、库探测失败（中文原因）、网关不可达、管理接口未开启。
 import { chromium } from "playwright";
 import { execFileSync, spawn } from "node:child_process";
 import path from "node:path";
@@ -32,7 +34,8 @@ const readTable = (page) =>
         };
       });
     const [count, hash, time] = rows.map(cells);
-    return { count, hash, time, status: document.querySelector("main .glass b")?.innerText ?? null, banner: document.querySelector("main .glass")?.innerText ?? "" };
+    const glasses = [...document.querySelectorAll("main .glass")];
+    return { count, hash, time, status: document.querySelector("main .glass b")?.innerText ?? null, banner: glasses[0]?.innerText ?? "", notice: glasses[glasses.length - 1]?.innerText ?? "" };
   });
 
 const api = (page) => page.evaluate(() => fetch("/api/gateway/status").then((r) => r.json()));
@@ -102,13 +105,40 @@ try {
   await openPending(page);
   out.drift = await readTable(page);
   const snapDrift = await api(page);
-  out.driftApi = { loaded: snapDrift.content_hash, stored: snapDrift.db_content_hash, in_sync: snapDrift.in_sync };
+  out.driftApi = { loaded: snapDrift.content_hash, stored: snapDrift.db_content_hash, in_sync: snapDrift.in_sync, loadedAt: snapDrift.loaded_at };
   await page.screenshot({ path: "/tmp/m02-pending-drift-1440.png" });
 
+  // AC-10：延迟重载接口的响应，期间按钮禁用、文字为「重载中…」；AC-4：loaded_at 是秒级，先等到下一秒。
+  await sleep(1100);
+  await page.route("**/api/gateway/reload", async (route) => {
+    await sleep(900);
+    await route.continue();
+  });
   await page.getByRole("button", { name: "立即重载" }).click();
+  await page.getByRole("button", { name: "重载中…" }).waitFor({ timeout: 3000 });
+  out.inFlight = {
+    disabled: await page.getByRole("button", { name: "重载中…" }).isDisabled(),
+    text: (await page.getByRole("button", { name: "重载中…" }).innerText()).trim(),
+  };
   await page.getByText("已同步", { exact: true }).waitFor({ timeout: 20000 });
-  await page.waitForTimeout(800);
+  await page.getByText(/重载完成，网关已加载 \d+ 个接入点/).waitFor({ timeout: 10000 });
+  await page.unroute("**/api/gateway/reload");
+  await page.waitForTimeout(600);
   out.afterReload = await readTable(page);
+  const snapAfterReload = await api(page);
+  out.afterReloadApi = { loadedAt: snapAfterReload.loaded_at };
+
+  // ── 2b. AC-2：新增一条启用接入点 → 条数行与指纹行都标黄 ──
+  execFileSync("sqlite3", [DB, "INSERT OR REPLACE INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, model_version, context_window, max_output_tokens) VALUES ('m02-count-extra','deepseek','deepseek-v4-pro','anthropic_messages','deepseek-v4-pro','https://api.deepseek.com','chat',49,1,NULL,NULL,NULL);"]);
+  await openPending(page);
+  out.enabledAdded = await readTable(page);
+  execFileSync("sqlite3", [DB, "DELETE FROM endpoints WHERE id='m02-count-extra';"]);
+  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  // ── AC-3：加一条停用行后仍是已同步 ──
+  execFileSync("sqlite3", [DB, "INSERT OR REPLACE INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, model_version, context_window, max_output_tokens) VALUES ('m02-disabled-row','deepseek','deepseek-v4-pro','anthropic_messages','deepseek-v4-pro','https://api.deepseek.com','chat',48,0,NULL,NULL,NULL);"]);
+  await openPending(page);
+  out.disabledAdded = await readTable(page);
+  execFileSync("sqlite3", [DB, "DELETE FROM endpoints WHERE id='m02-disabled-row';"]);
 
   // ── 3. 1280，关掉 Agent 抽屉：漂移与同步各看一次 ──
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -128,6 +158,40 @@ try {
   await page.screenshot({ path: "/tmp/m02-pending-drift-1280.png" });
   await page.getByRole("button", { name: "立即重载" }).click();
   await page.getByText("已同步", { exact: true }).waitFor({ timeout: 20000 });
+
+  // ── 3b. AC-5 / AC-9：重载失败显示中文原因并保留旧快照；库内容变了失败提示消失 ──
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openPending(page);
+  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  const origPriority = execFileSync("sqlite3", [DB, "SELECT priority FROM endpoints WHERE id='ds-cn-7';"]).toString().trim();
+  const origBase = execFileSync("sqlite3", [DB, "SELECT base_url FROM endpoints WHERE id='ds-cn-7';"]).toString().trim();
+  execFileSync("sqlite3", [DB, "UPDATE endpoints SET base_url='http://example.com/v1' WHERE id='ds-cn-7';"]);
+  await openPending(page);
+  const failedBefore = await readTable(page);
+  const failedBeforeApi = await api(page);
+  await page.getByRole("button", { name: "立即重载" }).click();
+  await page.getByText(/重载失败：.*接入点 ds-cn-7.*https/).waitFor({ timeout: 15000 });
+  await page.waitForTimeout(600);
+  out.failedReload = await readTable(page);
+  const failedAfterApi = await api(page);
+  out.failedReloadApi = {
+    beforeLoaded: failedBeforeApi.content_hash,
+    afterLoaded: failedAfterApi.content_hash,
+    afterDb: failedAfterApi.db_content_hash,
+  };
+  out.failedReload.hashBefore = failedBefore.hash[0].text;
+  // 库里又改了一处（仍在待重载）：旧的失败提示不再出现
+  execFileSync("sqlite3", [DB, "UPDATE endpoints SET priority=" + (Number(origPriority) + 1) + " WHERE id='ds-cn-7';"]);
+  await page.getByRole("button", { name: "重新采样" }).click();
+  await page.waitForTimeout(900);
+  out.failedNoticeCleared = await readTable(page);
+  // 变更记录最新一行显示重载失败与这句中文原因
+  await page.goto(BASE + "/changes", { waitUntil: "networkidle" });
+  await page.waitForTimeout(800);
+  out.failedChangesLatest = await page.locator("tbody tr").first().innerText().catch(() => "");
+  // 恢复样本行并重载，回到一致
+  execFileSync("sqlite3", [DB, "UPDATE endpoints SET base_url='" + origBase + "', priority=" + origPriority + " WHERE id='ds-cn-7';"]);
+  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
 
   // ── 4. 库探测失败：临时网关指向登记库副本，再把表弄坏 ──
   const TMP_DB = "/tmp/m02-reg.db";
@@ -168,7 +232,29 @@ try {
   await page5.getByText("状态不可用", { exact: true }).waitFor({ timeout: 15000 });
   await page5.waitForTimeout(500);
   out.unreachable = await readTable(page5);
+  out.unreachableUrl = page5.url();
   await page5.screenshot({ path: "/tmp/m02-pending-unreachable.png" });
+
+  // ── 5b. 管理接口未开启：网关没配管理令牌 ──
+  start(BIN, [], {
+    GATEWAY_LISTEN_ADDR: "127.0.0.1:18182",
+    GATEWAY_TOKEN: "m02-client-placeholder",
+    GATEWAY_REGISTRY_SQLITE_PATH: DB,
+    GATEWAY_UPSTREAM_BASE_URL: "https://api.deepseek.com",
+    DEEPSEEK_API_KEY: "placeholder",
+  });
+  out.disabledGatewayUp = await waitHealthy("http://127.0.0.1:18182");
+  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", "8792"], {
+    GATEWAY_BASE_URL: "http://127.0.0.1:18182",
+    GATEWAY_ADMIN_TOKEN: ADMIN,
+  });
+  for (let i = 0; i < 30 && !(await fetch("http://localhost:8792/api/health").then((r) => r.ok).catch(() => false)); i++) await sleep(300);
+  const page5b = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
+  await login(page5b, "http://localhost:8792", "/pending");
+  await page5b.getByText("状态不可用", { exact: true }).waitFor({ timeout: 15000 });
+  await page5b.waitForTimeout(500);
+  out.disabled = await readTable(page5b);
+  out.disabledUrl = page5b.url();
 } finally {
   await browser.close();
   for (const child of children) child.kill("SIGTERM");
@@ -184,6 +270,8 @@ const cellsOf = (t) => [...t.count, ...t.hash, ...t.time].map((c) => c.text);
 const checks = {
   syncedShowsBothHashes: s.hash[0].text === s.hash[1].text && HEX64.test(s.hash[0].text),
   syncedNotHighlighted: !s.hash[0].warn && !s.count[0].warn,
+  syncedCountEqual: s.count[0].text === s.count[1].text && s.count[0].text !== "" && s.count[0].text !== "—",
+  syncedTimesPresent: /^加载于 /.test(s.time[0].text) && /^采样于 /.test(s.time[1].text) && !/—$/.test(s.time[0].text),
   pageMatchesApi: s.hash[0].text === out.syncedApi.loaded && s.hash[1].text === out.syncedApi.stored,
   driftHashesDiffer: d.hash[0].text !== d.hash[1].text && out.driftApi.in_sync === false,
   driftHighlightsHashRowOnly: d.hash[0].warn && d.hash[1].warn && !d.count[0].warn && !d.count[1].warn && !d.time[0].warn,
@@ -191,7 +279,17 @@ const checks = {
   driftLoadedUnchanged: d.hash[0].text === s.hash[0].text,
   driftStoredMatchesApi: d.hash[1].text === out.driftApi.stored,
   driftStatus: d.status === "待重载" && s.status === "已同步",
+  enabledAddedHighlightsCountAndHash: out.enabledAdded.status === "待重载" && out.enabledAdded.count[0].warn && out.enabledAdded.count[1].warn && out.enabledAdded.hash[0].warn && out.enabledAdded.hash[1].warn,
+  enabledAddedCountDiffers: out.enabledAdded.count[0].text !== out.enabledAdded.count[1].text,
+  disabledAddedStaysSynced: out.disabledAdded.status === "已同步" && !out.disabledAdded.hash[0].warn,
+  reloadButtonDisabledInFlight: out.inFlight.disabled === true && /重载中/.test(out.inFlight.text),
   reloadResyncs: a.hash[0].text === a.hash[1].text && a.hash[1].text === d.hash[1].text,
+  reloadDoneNotice: /重载完成，网关已加载 \d+ 个接入点/.test(a.notice) && a.status === "已同步",
+  reloadLoadedAtUpdated: !!out.afterReloadApi.loadedAt && out.afterReloadApi.loadedAt !== out.driftApi.loadedAt && /^加载于 /.test(a.time[0].text) && a.time[0].text !== d.time[0].text,
+  failedReloadShowsReason: /重载失败：.*接入点 ds-cn-7.*https/.test(out.failedReload.notice) && /网关仍在用旧快照/.test(out.failedReload.notice),
+  failedReloadKeepsOldSnapshot: out.failedReload.hash[0].text === out.failedReload.hashBefore && out.failedReloadApi.afterLoaded === out.failedReloadApi.beforeLoaded && out.failedReload.status === "待重载",
+  failedReloadChangesRow: /重载失败/.test(out.failedChangesLatest) && /接入点 ds-cn-7/.test(out.failedChangesLatest) && /https/.test(out.failedChangesLatest),
+  failedNoticeClearedWhenDbChanges: !/重载失败：/.test(out.failedNoticeCleared.notice) && out.failedNoticeCleared.status === "待重载",
   drawerClosedAt1280: out.drawerClosed === true && out.drawerClosedAgain === true,
   sideBySideFitsAt1280: [s13, d13].every((t) => [...t.hash, ...t.count].every((c) => c.fits)),
   driftAt1280HighlightsHashOnly: d13.hash[0].warn && d13.hash[1].warn && !d13.count[0].warn && d13.status === "待重载",
@@ -199,10 +297,15 @@ const checks = {
   noOverflowAt1280: out.overflow1280.scrollW === out.overflow1280.clientW && out.overflow1280.body <= 1280,
   probeFailedReached: out.tempGatewayUp === true && out.probeFailed.status === "库探测失败",
   probeFailedCells: out.probeFailed.count[1].text === "探测失败" && out.probeFailed.hash[1].text === "探测失败",
-  probeFailedHasReason: !!out.probeFailed.hash[1].title && /no such table|endpoint/i.test(out.probeFailed.hash[1].title),
+  probeFailedHasReason: !!out.probeFailed.hash[1].title && /登记库/.test(out.probeFailed.hash[1].title) && /endpoints|表|列/.test(out.probeFailed.hash[1].title) && !/GATEWAY_REGISTRY_SQLITE_PATH/.test(out.probeFailed.hash[1].title),
+  probeFailedStatusReasonChinese: /登记库/.test(out.probeFailed.banner) && !/GATEWAY_REGISTRY_SQLITE_PATH/.test(out.probeFailed.banner),
   probeFailedReloadDisabled: out.probeFailedReloadDisabled === true,
   unreachableHonest: out.unreachable.status === "状态不可用" && /网关不可达/.test(out.unreachable.banner),
   unreachableCellsAreDashes: cellsOf(out.unreachable).every((t) => t === "—"),
+  unreachableStaysOnPending: out.unreachableUrl.endsWith("/pending"),
+  disabledHonest: out.disabledGatewayUp === true && out.disabled.status === "状态不可用" && /管理接口未开启|管理接口没开/.test(out.disabled.banner + out.disabled.notice),
+  disabledCellsAreDashes: cellsOf(out.disabled).every((t) => t === "—"),
+  disabledStaysOnPending: out.disabledUrl.endsWith("/pending"),
 };
 console.log(JSON.stringify({ ...out, checks }, null, 2));
 const failed = Object.entries(checks).filter(([, v]) => v !== true).map(([k]) => k);

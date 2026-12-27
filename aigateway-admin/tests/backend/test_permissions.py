@@ -108,6 +108,13 @@ class MatrixTests(unittest.TestCase):
             if action not in member_bound:
                 self.assertFalse(perm.evaluate("internal_member", action, bound=True).allowed, action)
 
+    def test_reload_run_allowed_for_platform_admin_and_ops(self):
+        """AC-7：只有平台超管与运维能重载；只读、成本与绑定角色不能。"""
+        for role in ("platform_admin", "ops"):
+            self.assertTrue(perm.evaluate(role, "reload.run").allowed, role)
+        for role in ("cost_admin", "internal_readonly", "internal_member", "org_admin", "org_member"):
+            self.assertFalse(perm.evaluate(role, "reload.run").allowed, role)
+
     def test_new_onboarding_action_rules(self):
         """入驻/邀请动作逐角色规则与 contracts/http.md 第 8 节一致。"""
         expected = {

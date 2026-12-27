@@ -1434,6 +1434,51 @@ mod tests {
             assert!(!msg.contains("sk-"), "{msg}");
         }
     }
+
+    /// 给运维看的中文原因：五种失败各有一句，带接入点编号或表名，不含路径、环境变量名和凭证值。
+    #[test]
+    fn reason_text_is_chinese_and_hides_paths_env_and_secrets() {
+        let cases: Vec<(RegistryError, &[&str])> = vec![
+            (RegistryError::Open, &["登记库", "打不开"]),
+            (RegistryError::Unreadable, &["登记库", "读不出来"]),
+            (
+                RegistryError::Schema("endpoints"),
+                &["登记库", "缺", "endpoints"],
+            ),
+            (
+                RegistryError::BaseUrl("d1".to_string()),
+                &["接入点 d1", "https", "回环"],
+            ),
+            (
+                RegistryError::Format("e9".to_string()),
+                &["接入点 e9", "格式"],
+            ),
+        ];
+        for (err, expected) in cases {
+            let text = err.reason_text();
+            assert!(
+                text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+                "必须是中文原因: {text}"
+            );
+            for part in expected {
+                assert!(text.contains(part), "缺少「{part}」: {text}");
+            }
+            for forbidden in [
+                "GATEWAY_REGISTRY_SQLITE_PATH",
+                "DEEPSEEK_API_KEY",
+                "sk-",
+                "/tmp",
+                "/nonexistent",
+            ] {
+                assert!(!text.contains(forbidden), "不得泄露 {forbidden}: {text}");
+            }
+            assert_ne!(text, err.to_string(), "中文原因不能照抄英文原因");
+        }
+        assert_eq!(
+            RegistryError::BaseUrl("d1".to_string()).reason_text(),
+            "接入点 d1 的地址必须是 https（只有本机回环地址允许 http）"
+        );
+    }
 }
 
 #[cfg(test)]

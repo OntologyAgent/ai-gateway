@@ -67,7 +67,7 @@ test("失败提示：只对失败当时库里的指纹有效，库内容变了�
     db_endpoint_count: 3,
     in_sync: false,
   });
-  const outcome = outcomeFromReload({ ok: false, detail: FAILURE_REASON }, pendingSnap);
+  const outcome = outcomeFromReload({ ok: false, detail: FAILURE_REASON }, ok(pendingSnap));
   assert.deepEqual(outcome, { kind: "failure", reason: FAILURE_REASON, dbHash: "bbb" });
 
   assert.equal(activeReloadFailure(ok(pendingSnap), outcome), FAILURE_REASON);

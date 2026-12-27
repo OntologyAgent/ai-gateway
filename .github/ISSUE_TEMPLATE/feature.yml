@@ -6,12 +6,20 @@ body:
   - type: markdown
     attributes:
       value: |
-        一个用户故事一个 issue，必须过 INVEST（独立、可协商、有价值、可估算、小、可测试）。太大就拆成多个 issue，用 `blocked by #N` 写依赖。故事确认前不写实现。
+        一个用户故事一个 issue，必须过 INVEST（独立、可协商、有价值、可估算、小、可测试）。太大就拆成多个 issue，用 `blocked by #N` 写依赖。故事确认前不写实现。需求写法见 [docs/requirements.md](../docs/requirements.md)。
+  - type: textarea
+    id: source
+    attributes:
+      label: 来源
+      description: 归档《AiGateway-管理面功能清单》的 M 编号（仅用于追溯，不是需求编号，也不是优先级）。没有可留空。
+      placeholder: M0.1
+    validations:
+      required: false
   - type: textarea
     id: story
     attributes:
       label: 用户故事（INVEST）
-      description: 写成“作为 <角色>，我想 <做什么>，以便 <得到什么结果>”。确认独立、有价值、可估算、小。
+      description: 写成“作为 <角色>，我想 <做什么>，以便 <得到什么结果>”。一个角色一种价值。
       placeholder: 作为团队管理员，我想在新建接入方时保存模板，以便下次不用重复填写。
     validations:
       required: true
@@ -27,18 +35,18 @@ body:
     id: acceptance
     attributes:
       label: 验收条件（可测试）
-      description: 逐条列出，推荐 Given（条件）/ When（操作）/ Then（结果）；每条注明由哪个测试或人工验收步骤验证。
+      description: 只写用户能看到的结果，不写接口路径、错误码、字段名、权限动作名、测试文件名。每条包含角色、前提、操作、期望，带固定编号 AC-1、AC-2。
       placeholder: |
-        1. Given ……，When ……，Then ……（由 `测试名` 验证）
-        2. ……
+        AC-1：作为团队管理员，在新建接入方页面，填写模板并保存后，下次打开能看到已保存的模板。
+        AC-2：……
     validations:
       required: true
   - type: textarea
     id: independent_test
     attributes:
       label: 独立验收
-      description: 不看其他故事，只靠这条故事的测试或验收步骤，怎么证明它单独成立。
-      placeholder: 跑……测试，或按以下步骤操作……，能看到……
+      description: 不看其他故事，只靠这条故事的场景，怎么证明它单独成立。
+      placeholder: 按 AC-1 操作后，能看到……
     validations:
       required: true
   - type: textarea
@@ -55,5 +63,13 @@ body:
       label: 依赖与风险
       description: 会动到钱、权限、数据结构、对外协议的，在这里点出来；有前置依赖写 blocked by #N。
       placeholder: 影响计价 / 权限 / 库表 / 接口形状 / 环境变量 / 日志字段；依赖 #N。
+    validations:
+      required: false
+  - type: textarea
+    id: design
+    attributes:
+      label: 设计文档链接
+      description: 设计阶段补充。只放链接，不写设计内容。
+      placeholder: docs/design/<议题号>-<短名>.md
     validations:
       required: false

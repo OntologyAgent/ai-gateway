@@ -2,11 +2,11 @@
 
 交流符合中文语言习惯，不用长从句，表达准确简明。不许单独使用英文术语，统一格式：中文(英文)
 
-开发流程见 [docs/workflow.md](docs/workflow.md)（含 Issue 管理、Projects 看板、INVEST 与九状态标准）
+开发流程见 [docs/workflow.md](docs/workflow.md)（含 Issue 管理、Projects 看板、INVEST 与九状态标准），需求写法见 [docs/requirements.md](docs/requirements.md)，整体架构见 [docs/architecture.md](docs/architecture.md)
 
 环境见 [docs/environments.md](docs/environments.md)，发布见 [docs/release.md](docs/release.md)。这里只写从代码里看不出来的东西。
 
-工程规范见 [docs/engineering/README.md](docs/engineering/README.md)。动手前按改动面先读对应文档：数据面 `rust.md`、管理面后端 `admin-python.md`、前端 `frontend.md`、通用 `clean-code.md`；设计与评审按规范验收清单执行。
+工程规范见 [docs/conventions/README.md](docs/conventions/README.md)。动手前按改动面先读对应文档：数据面 `rust.md`、管理面后端 `admin-python.md`、前端 `frontend.md`、通用 `clean-code.md`；设计与评审按规范验收清单执行。
 
 # Commands
 
@@ -27,8 +27,8 @@ scripts/build-images.sh test                       # 构建测试镜像（生产
 # Conventions
 
 - 合并、停机发生产、回滚由用户决定，智能体开 PR 改到检查全绿为止。发版半自动：发版机器人按 `release-run` 技能执行，在合并前、停机前、部署验活后各停一次等人确认，见 [docs/release.md](docs/release.md)。
-- 流程的两次停点：故事和设计写完都要停下等用户确认，没确认不写测试、不写实现。
-- 需求跟踪只走 GitHub issue 与 Projects 看板：一个用户故事一个 issue，按 `docs/workflow.md` 的 INVEST、标签与九状态标准维护，不在文档里另建需求清单。
+- 流程的两次停点：故事和设计写完先做独立审核（`story-review` / `design-review`），审核通过再停下等用户确认，没确认不写测试、不写实现。
+- 需求跟踪只走 GitHub issue 与 Projects 看板：一个用户故事一个 issue，按 `docs/requirements.md` 的 INVEST、标签与九状态标准维护，不在文档里另建需求清单。
 - 拉取请求开出后，Orca 机器人 `对齐审核` 会自动评论对齐评审表与 `VERDICT`；机器人只读，不改代码。`VERDICT: PASS` 且检查全绿后才能改 `待测试`。
 - 凭证只走环境变量，不写进文件、提交或聊天；不读、不复制、不打印 `.local/` 和 `keys/`。
 - 不要用 `--no-verify` 跳过钩子，除非用户要求，并在 PR 里写明理由。

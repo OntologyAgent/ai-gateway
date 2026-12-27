@@ -4,11 +4,12 @@ scripts:
     # 本地 git 钩子（.githooks）：新工作树也装上，提交/推送前检查才生效
     bash "$ORCA_WORKTREE_PATH/scripts/install-hooks.sh"
 
-    # 管理面：Node + Python 依赖，生成本工作树自己的 .local/env.sh
+    # 管理面：Node + Python 依赖，生成本工作树自己的 .local/env.sh 与测试环境配置（只生成配置，不建测试数据）
     cd "$ORCA_WORKTREE_PATH/aigateway-admin"
     npm ci --no-audit --no-fund
     uv sync --locked
     bash scripts/dev-init-env.sh
+    bash scripts/test-init-env.sh
 
     # 数据面：沿用主检出的本机 cargo 配置，预取依赖，补 gateway/target 软链
     cd "$ORCA_WORKTREE_PATH/gateway"

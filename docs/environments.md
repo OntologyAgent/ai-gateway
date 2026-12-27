@@ -9,7 +9,7 @@
 | 环境 | 用途 | 怎么起 | 网关 | 管理面 | 镜像 | 数据目录 | 变量文件 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 本机联调 | 开发、单测、回归 | `dev-gateway.sh`、`dev-admin.sh`（进程） | `127.0.0.1:18080` | `127.0.0.1:8788` | 本机编译的 debug 二进制 | `.local/db/`、`.local/run/` | `.local/env.sh` |
-| 测试 | UAT 验收 | `docker compose -f compose.test.yaml up -d` | `127.0.0.1:18081` | `127.0.0.1:8790` | `ai-gateway-passthrough:test`、`aigateway-admin:test` | `.local/test/data/` | `.local/test.env` |
+| 测试 | UAT 验收 | `aigateway-admin/scripts/test-init-db.sh` 后 `docker compose -f compose.test.yaml up -d` | `127.0.0.1:18081` | `127.0.0.1:8790` | `ai-gateway-passthrough:test`、`aigateway-admin:test` | `.local/test/data/` | `.local/test.env` |
 | 生产 | 真实流量 | `docker compose -f compose.prod.yaml up -d` | `127.0.0.1:8080` | `127.0.0.1:8788` | `ai-gateway-passthrough:v<版本>`、`aigateway-admin:v<版本>` | `.local/prod/data/` | `.local/prod.env` |
 | 单容器试跑 | 只验网关容器 | `docker compose up -d --build`（`compose.yaml`） | `127.0.0.1:8080` | 无 | `ai-gateway-passthrough:local` | 仓库根 `keys/`（可选） | 进程环境变量 |
 
@@ -30,22 +30,27 @@ scripts/dev-stop.sh                                 # 只停本工作树起的�
 - 管理库 `.local/db/gw-admin.db` 不重建：首个管理员用 `server.bootstrap_admin` 初始化；回归脚本会自己建测试账号。
 - 一次改动一个工作树，各工作树的 `.local/` 各自独立；端口是写死的（网关 18080、管理面 8788），同一时间只起一套联调。
 - 浏览器端到端回归 `scripts/run-checks.sh` 需要上面两个服务在线，`check-ui` 还要前端开发服务（5177，`/api` 代理到 8788）。
-- `orca.yaml` 的 `setup` 会为新建工作树装依赖、生成 `.local/env.sh`；`archive` 会调 `dev-stop.sh`。
+- `orca.yaml` 的 `setup` 会为新建工作树装依赖、生成 `.local/env.sh` 与测试环境配置 `.local/test.env`，`archive` 会调 `dev-stop.sh`。
 
 ## 测试环境
 
 编排在 `compose.test.yaml`，Compose 项目名 `aigateway-test`，容器 `aigw-test`、`aigw-admin-test`。端口、项目名、容器名、镜像、数据目录都与生产分开，互不影响。以下命令在仓库根目录执行：
 
 ```bash
+aigateway-admin/scripts/test-init-db.sh                     # 初始化：补配置、空库建结构、建验收账号，可重复执行
 scripts/build-images.sh test                                # 在仓库根目录构建两个 :test 镜像
 docker compose -f compose.test.yaml up -d                   # 起测试环境
 docker compose -f compose.test.yaml ps                      # 看状态
 docker compose -f compose.test.yaml down                    # 停测试环境
 ```
 
-- `compose.test.yaml` 只固定编排相关变量，令牌、上游密钥等来自 `.local/test.env`（权限 600）；变量清单见 `compose.test.yaml` 和 [aigateway-admin/README.md](../aigateway-admin/README.md)。文件不存在时 compose 直接报错。
-- 测试数据在 `.local/test/data/`，目录挂成容器里的 `/data`。要从空库重新验收：先 `down`，删掉这个目录（破坏性操作，先确认），再 `up -d` 让管理面重新迁移建库。
+- 新工作树初始化（`orca.yaml` 的 `setup`）会自动运行 `aigateway-admin/scripts/test-init-env.sh` 生成 `.local/test.env`（权限 600），只生成配置，不建数据、不构建镜像、不启动容器；已存在就不覆盖。
+- 初始化命令可重复执行：已有配置、已有库里的数据和已有验收账号都保持原样；配置缺失会补齐，空库会建成网关与管理面能启动的结构并建好验收账号。
+- `compose.test.yaml` 只固定编排相关变量，令牌、上游密钥等来自 `.local/test.env`（权限 600）；变量清单见 `compose.test.yaml` 和 [aigateway-admin/README.md](../aigateway-admin/README.md)。文件不存在时 compose 直接报错，先跑初始化或 `aigateway-admin/scripts/test-init-env.sh` 补齐。
+- 测试数据在 `.local/test/data/`，目录挂成容器里的 `/data`。要从空库重新验收：先 `down`，删掉这个目录（破坏性操作，先确认），再跑 `aigateway-admin/scripts/test-init-db.sh` 和 `up -d`。
+- 验收账号：登录名与口令在 `aigateway-admin/.local/test.env` 里（`UAT_ADMIN_LOGIN`、`UAT_ADMIN_PASSWORD`，默认登录名 `uat-admin`），在终端查看，不贴进聊天或提交；文档不展示口令本身。
 - 验收网址是 `http://127.0.0.1:8790`；网关对外地址由 `GATEWAY_PUBLIC_URL=http://127.0.0.1:18081` 给出，CORS 只放行 `http://127.0.0.1:8790`。
+- 起好后验活：`curl -fsS http://127.0.0.1:18081/healthz` 与 `curl -fsS http://127.0.0.1:8790/api/health` 都应返回 200，且后者 `admin_db_ready` 为 `true`。
 - 构建哪个分支，就 checkout 哪个分支再跑 `scripts/build-images.sh test`。镜像里嵌的是当前 `HEAD` 的提交号；工作树有未提交改动时脚本会提示。
 
 ## 生产环境
@@ -65,7 +70,7 @@ docker compose -f compose.test.yaml down                    # 停测试环境
 | 文件 | 对应环境 | 谁生成 | 进版本库 |
 | --- | --- | --- | --- |
 | `aigateway-admin/.local/env.sh` | 本机联调 | `scripts/dev-init-env.sh` | 否 |
-| `aigateway-admin/.local/test.env` | 测试环境 | 手工维护 | 否 |
+| `aigateway-admin/.local/test.env` | 测试环境 | `scripts/test-init-env.sh`（工作树初始化自动生成，不覆盖已有；口令含验收账号） | 否 |
 | `aigateway-admin/.local/prod.env` | 生产环境 | 手工维护 | 否 |
 
 - 三个文件都在 `.local/` 下，已被忽略，权限 600。内容不复制、不打印、不进提交、不进聊天。

@@ -534,7 +534,7 @@ def _reload_outcome(response: JSONResponse) -> dict:
         body = {}
     if response.status_code < 400 and body.get("reloaded"):
         return {"ok": True, "endpoint_count": body.get("endpoint_count")}
-    return {"ok": False, "detail": body.get("reason") or body.get("error") or f"HTTP {response.status_code}"}
+    return {"ok": False, "detail": body.get("reason_text") or body.get("reason") or body.get("error") or f"HTTP {response.status_code}"}
 
 
 

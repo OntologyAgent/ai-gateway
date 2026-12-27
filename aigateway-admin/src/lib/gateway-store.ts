@@ -1,9 +1,10 @@
 import { fetchSnapshot, reloadRegistry, type GatewayState } from "@/lib/gateway";
+import { outcomeFromReload, type ReloadOutcome } from "@/lib/pendingNotice";
 import { refreshGatewayRoutes } from "@/lib/gateway-routes";
 
-type Snapshot = { state: GatewayState | null; reloading: boolean; reloadError: string | null };
+type Snapshot = { state: GatewayState | null; reloading: boolean; reloadOutcome: ReloadOutcome | null };
 
-let current: Snapshot = { state: null, reloading: false, reloadError: null };
+let current: Snapshot = { state: null, reloading: false, reloadOutcome: null };
 const listeners = new Set<() => void>();
 let timer: number | undefined;
 
@@ -23,10 +24,11 @@ export async function refreshGateway(): Promise<void> {
 }
 
 export async function reloadGatewayState(): Promise<void> {
-  set({ reloading: true, reloadError: null });
+  set({ reloading: true, reloadOutcome: null });
   const result = await reloadRegistry();
-  if (!result.ok) set({ reloadError: result.detail });
   await refreshGateway();
+  // 失败提示绑定「重载返回后第一次刷新到的库侧指纹」；成功提示绑定重载返回的加载时间。
+  set({ reloadOutcome: outcomeFromReload(result, current.state) });
   // 快照换了，选路表也跟着换了：一起刷新，界面上的「实际尝试顺序」才不会停在重载前
   await refreshGatewayRoutes();
   set({ reloading: false });

@@ -232,6 +232,7 @@ async fn fresh_start_is_in_sync_and_hashes_match() {
     assert_eq!(body["content_hash"], body["db_content_hash"]);
     assert_eq!(body["db_endpoint_count"], 2);
     assert!(body["db_error"].is_null());
+    assert!(body["db_error_text"].is_null());
 }
 
 /// 改库（新增启用行）→ in_sync 变 false 且 db 侧条数更新 → reload 成功 → in_sync 回 true。
@@ -321,12 +322,36 @@ async fn reload_failure_keeps_old_snapshot_and_reports_reason() {
         "原因必须指向配置变量名: {reason}"
     );
     assert!(!reason.contains(&admin), "失败原因不得回显令牌: {reason}");
+    let reason_text = body["reason_text"]
+        .as_str()
+        .expect("失败体必须带中文 reason_text");
+    assert!(reason_text.contains("endpoints"), "{reason_text}");
+    assert!(
+        !reason_text.contains("GATEWAY_REGISTRY_SQLITE_PATH"),
+        "中文原因不含环境变量名: {reason_text}"
+    );
     // 旧快照保留：kept_* 与 loaded 侧一致（仍是起网关时那两行）。
     assert_eq!(body["kept_endpoint_count"], 2);
     let (_, snap) = get_snapshot(&gw, Some(&admin)).await;
     assert_eq!(snap["endpoint_count"], 2);
     assert_eq!(snap["in_sync"], false);
     assert!(snap["db_error"].is_string(), "表坏了必须如实上报: {}", snap);
+    assert!(
+        snap["db_error"]
+            .as_str()
+            .expect("db_error string")
+            .contains("GATEWAY_REGISTRY_SQLITE_PATH"),
+        "原英文字段保留: {}",
+        snap["db_error"]
+    );
+    let db_error_text = snap["db_error_text"]
+        .as_str()
+        .expect("库探测失败必须带中文 db_error_text");
+    assert!(db_error_text.contains("endpoints"), "{db_error_text}");
+    assert!(
+        !db_error_text.contains("GATEWAY_REGISTRY_SQLITE_PATH"),
+        "中文原因不含环境变量名: {db_error_text}"
+    );
     assert!(snap["db_content_hash"].is_null());
 
     // 报错说「网关还在用旧快照」，那就要证明旧快照真的还能服务。
@@ -424,6 +449,167 @@ async fn disabled_row_change_does_not_flag_pending() {
     let (_, body) = get_snapshot(&gw, Some(&admin)).await;
     assert_eq!(body["in_sync"], true);
     assert_eq!(body["db_endpoint_count"], 2);
+
+    // 再修改这条停用行的其他字段，仍不得影响两侧哈希与条数。
+    exec_db(
+        &db.path,
+        "UPDATE endpoints SET priority = 99, base_url = 'https://example.net/v1' WHERE id = 'd4'",
+    )
+    .await;
+    let (_, modified) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(modified["in_sync"], true);
+    assert_eq!(modified["db_endpoint_count"], 2);
+}
+
+/// AC-4：重载成功后已加载时间更新为刚才重载的时刻（秒级，先等跨到下一秒）。
+#[tokio::test]
+async fn reload_refreshes_loaded_at() {
+    let (_up, base) = mock_upstream().await;
+    let db = build_registry_db(&seed_two()).await;
+    let path = db.path.to_string_lossy().into_owned();
+    let admin = random_token();
+    let gw = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_REGISTRY_SQLITE_PATH", path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+        ],
+    )
+    .await;
+
+    let (_, before) = get_snapshot(&gw, Some(&admin)).await;
+    let loaded_at = before["loaded_at"].as_str().expect("loaded_at").to_string();
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+
+    let (status, reloaded) = post_reload(&gw, &admin).await;
+    assert_eq!(status, 200, "{reloaded}");
+    let new_loaded_at = reloaded["loaded_at"]
+        .as_str()
+        .expect("reload loaded_at string");
+    assert_ne!(new_loaded_at, loaded_at, "重载后加载时间必须更新");
+
+    let (_, after) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(after["loaded_at"], reloaded["loaded_at"]);
+    assert_eq!(after["in_sync"], true);
+}
+
+/// AC-5 / AC-8：库读得出来但内容不合法（启用接入点地址非 https）→ 重载失败，失败体带中文原因
+/// 与接入点编号；旧快照原样保留，已有虚拟密钥照常可用，新签密钥不用重载就能用。
+#[tokio::test]
+async fn reload_rejects_invalid_row_keeps_old_snapshot_and_virtual_keys_keep_working() {
+    let (up, base) = mock_upstream().await;
+    mount_reply(&up, "still-serving").await;
+    let live: &'static str = Box::leak(base.clone().into_boxed_str());
+    let seeds: Vec<RegistrySeed> = seed_two()
+        .into_iter()
+        .map(|mut seed| {
+            seed.base = live;
+            seed
+        })
+        .collect();
+    let registry = build_registry_db(&seeds).await;
+    let registry_path = registry.path.to_string_lossy().into_owned();
+    let keys = build_key_db(CHAT_KEY, &[], None).await;
+    let keys_path = keys.path.to_string_lossy().into_owned();
+    let admin = random_token();
+    let gw = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_REGISTRY_SQLITE_PATH", registry_path.as_str()),
+            ("GATEWAY_KEYS_STORE", "sqlite"),
+            ("GATEWAY_KEYS_SQLITE_PATH", keys_path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+        ],
+    )
+    .await;
+
+    async fn assert_served(gw: &TestGateway, key: &str, why: &str) {
+        let resp = chat_client()
+            .post(format!("{}/v1/messages", gw.base))
+            .header("authorization", format!("Bearer {key}"))
+            .header("content-type", "application/json")
+            .body(
+                serde_json::json!({
+                    "model": "deepseek-flash",
+                    "max_tokens": 8,
+                    "messages": [{"role": "user", "content": "hi"}]
+                })
+                .to_string(),
+            )
+            .send()
+            .await
+            .expect("send messages request");
+        let status = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        assert_eq!(status, 200, "{why}: {body}");
+        assert!(body.contains("still-serving"), "{why}: {body}");
+    }
+
+    let (_, before) = get_snapshot(&gw, Some(&admin)).await;
+    let loaded_hash = before["content_hash"].as_str().expect("hash").to_string();
+    let loaded_at = before["loaded_at"].clone();
+    assert_eq!(before["in_sync"], true);
+    assert_served(&gw, CHAT_KEY, "重载前已有密钥可用").await;
+
+    // 库读得出来、但内容不合法：启用接入点 d1 的地址改成非 https 的外网地址。
+    exec_db(
+        &registry.path,
+        "UPDATE endpoints SET base_url = 'http://example.com/v1' WHERE id = 'd1'",
+    )
+    .await;
+
+    let (status, body) = post_reload(&gw, &admin).await;
+    assert_eq!(status, 500, "{body}");
+    assert_eq!(body["error"], "registry_reload_failed");
+    let reason_text = body["reason_text"].as_str().expect("reason_text string");
+    assert!(
+        reason_text.contains("接入点 d1"),
+        "中文原因要带接入点编号: {reason_text}"
+    );
+    assert!(
+        reason_text.contains("https"),
+        "中文原因要说明 https 要求: {reason_text}"
+    );
+    assert!(
+        !reason_text.contains("GATEWAY_REGISTRY_SQLITE_PATH"),
+        "中文原因不含环境变量名: {reason_text}"
+    );
+    let reason = body["reason"].as_str().expect("reason string");
+    assert!(
+        reason.contains("GATEWAY_REGISTRY_SQLITE_PATH"),
+        "英文原字段保留: {reason}"
+    );
+    assert!(!reason.contains(&admin));
+    assert_eq!(body["kept_endpoint_count"], 2);
+    assert_eq!(
+        body["kept_content_hash"].as_str(),
+        Some(loaded_hash.as_str())
+    );
+
+    // 旧快照原样保留
+    let (_, after) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(after["endpoint_count"], 2);
+    assert_eq!(after["content_hash"].as_str(), Some(loaded_hash.as_str()));
+    assert_eq!(after["loaded_at"], loaded_at);
+    assert_eq!(after["in_sync"], false);
+    assert!(after["db_error"].is_null());
+    assert!(after["db_error_text"].is_null());
+
+    // AC-8：失败后已有密钥照常可用；新签密钥不用重载就能用。
+    assert_served(&gw, CHAT_KEY, "重载失败后旧密钥仍可用").await;
+    let late_key = "late-failure-key-0123456789ab";
+    let hash = Sha256::digest(late_key.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    exec_db(
+        &keys.path,
+        &format!(
+            "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id) VALUES ('k3', 't1', '{hash}', 1, 'u1', 'o1')"
+        ),
+    )
+    .await;
+    assert_served(&gw, late_key, "新密钥不用重载就能用").await;
 }
 
 /// 两台假上游回同一形状、不同正文的 Anthropic 响应，用来分辨请求到底打到了哪一台。

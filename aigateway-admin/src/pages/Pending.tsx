@@ -3,6 +3,7 @@ import { Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useCan } from "@/lib/permissions";
 import { useGatewayStatus } from "@/hooks/use-gateway-status";
+import { dbErrorText, pendingNotice } from "@/lib/pendingNotice";
 import { cn } from "@/lib/utils";
 
 function localTime(iso: string | null | undefined): string {
@@ -42,10 +43,11 @@ function CompareRow({
 export function Pending() {
   const can = useCan();
   const canReload = can("reload.run");
-  const { state, reload, reloading, reloadError, refresh } = useGatewayStatus();
+  const { state, reload, reloading, reloadOutcome, refresh } = useGatewayStatus();
   const snapshot = state?.kind === "ok" ? state.snapshot : null;
   const outOfSync = !!snapshot && snapshot.registry_loaded && !snapshot.in_sync;
   const probeFailed = !!snapshot?.db_error;
+  const dbError = dbErrorText(snapshot);
 
   const status = !snapshot
     ? {
@@ -55,9 +57,11 @@ export function Pending() {
       }
     : outOfSync
       ? probeFailed
-        ? { text: "库探测失败", warn: true, hint: snapshot.db_error ?? "" }
+        ? { text: "库探测失败", warn: true, hint: dbError }
         : { text: "待重载", warn: true, hint: "两边内容哈希不同，网关还在用启动或上次重载时读进来的快照" }
       : { text: "已同步", warn: false, hint: "两边内容哈希一致，库里存的和网关加载的是同一份" };
+
+  const notice = pendingNotice(state, reloadOutcome);
 
   // 探测失败时库侧三格统一写「探测失败」，原因放在悬停提示里
   const stored = (value: string | number | null | undefined): string =>
@@ -108,7 +112,7 @@ export function Pending() {
           label="内容哈希"
           loaded={snapshot?.content_hash ?? "—"}
           stored={stored(snapshot?.db_content_hash)}
-          title={snapshot?.db_error ?? undefined}
+          title={dbError || undefined}
         />
         <CompareRow
           label="时间"
@@ -122,19 +126,9 @@ export function Pending() {
       </div>
 
       <div className="glass mt-4 rounded-card px-5 py-4 text-[length:var(--text-page-desc)] text-ink-2">
-        {state?.kind === "disabled" ? (
-          <p className="text-warn">网关管理接口没开：需要 GATEWAY_ADMIN_TOKEN 与登记库都配置好。</p>
-        ) : state?.kind === "unreachable" ? (
-          <p className="text-warn">{state.detail}</p>
-        ) : reloadError ? (
-          <p className="text-warn">重载失败：{reloadError}。网关仍在用旧快照。</p>
-        ) : probeFailed ? (
-          <p className="text-warn">先修好库（看上面「内容哈希」一行的悬停提示），再重载。重载失败会保留旧快照，不会半途而废。</p>
-        ) : outOfSync ? (
-          <p>点「立即重载」让网关换新快照。重载失败会保留旧快照并报错，不会半途而废。</p>
-        ) : (
-          <p className="text-muted-foreground">没有待重载的配置。改完配置后这一页会变成「待重载」。</p>
-        )}
+        <p className={cn(notice.tone === "ok" && "text-ok", notice.tone === "warn" && "text-warn", notice.tone === "muted" && "text-muted-foreground")}>
+          {notice.text}
+        </p>
         <p className="mt-2 text-[length:var(--text-table)] text-faint">
           谁改的、改了什么，看 <Link to="/changes" className="text-primary underline-offset-2 hover:underline">变更记录</Link>。
         </p>

@@ -11,6 +11,8 @@ export type Snapshot = {
   db_content_hash: string | null;
   in_sync: boolean;
   db_error: string | null;
+  /** 库探测失败的中文原因（新版网关给）；旧网关没有这个键，回退 db_error。探测成功为 null。 */
+  db_error_text?: string | null;
   /** M2.1：启动时被跳过的接入点（缺密钥、缺总钥匙、解不开密文），每条是一句人话，
    *  形如「接入点 xxx 的凭证环境变量 KEY 没设或为空：已跳过」。旧网关没有这个键。 */
   diagnostics?: string[];
@@ -277,7 +279,7 @@ export async function reloadRegistryDetailed(): Promise<ReloadDetailedResult> {
   };
 }
 
-export async function reloadRegistry(): Promise<{ ok: true } | { ok: false; detail: string }> {
+export async function reloadRegistry(): Promise<{ ok: true; loadedAt?: string | null } | { ok: false; detail: string }> {
   let res: Response;
   try {
     res = await call("/api/gateway/reload", { method: "POST" });
@@ -291,9 +293,7 @@ export async function reloadRegistry(): Promise<{ ok: true } | { ok: false; deta
     return { ok: false, detail: "会话已失效" };
   }
   if (!res.ok) {
-    const reason = gatewayReloadErrorText(res.status, body);
-    const kept = typeof body.kept_endpoint_count === "number" ? `，仍在使用 ${body.kept_endpoint_count} 个接入点的旧快照` : "";
-    return { ok: false, detail: reason + kept };
+    return { ok: false, detail: gatewayReloadErrorText(res.status, body) };
   }
-  return { ok: true };
+  return { ok: true, loadedAt: typeof body.loaded_at === "string" ? body.loaded_at : null };
 }

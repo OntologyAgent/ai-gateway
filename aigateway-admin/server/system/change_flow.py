@@ -168,7 +168,7 @@ async def _gateway_reload() -> dict:
     except ValueError:
         body = {}
     if upstream.status_code >= 400:
-        reason = body.get("reason") or body.get("error") or f"HTTP {upstream.status_code}"
+        reason = body.get("reason_text") or body.get("reason") or body.get("error") or f"HTTP {upstream.status_code}"
         return {"called": True, "ok": False, "detail": str(reason)[:300]}
     return {"called": True, "ok": True, "detail": None, "endpoint_count": body.get("endpoint_count")}
 

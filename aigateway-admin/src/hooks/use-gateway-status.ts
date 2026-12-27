@@ -13,7 +13,7 @@ export function useGatewayStatus(enabled = true) {
   return {
     state: snapshot.state,
     reloading: snapshot.reloading,
-    reloadError: snapshot.reloadError,
+    reloadOutcome: snapshot.reloadOutcome,
     reload: reloadGatewayState,
     refresh: refreshGateway,
   };

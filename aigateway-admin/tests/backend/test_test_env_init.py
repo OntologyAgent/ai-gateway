@@ -292,66 +292,100 @@ class TestEnvInitTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(values.get("UAT_ADMIN_PASSWORD"))
         await self.assert_admin_login(values["UAT_ADMIN_LOGIN"], values["UAT_ADMIN_PASSWORD"])
 
+    def seed_existing_data(self) -> dict[str, object]:
+        reg = sqlite3.connect(self.db / "gw-reg.db")
+        try:
+            reg.execute("INSERT INTO settings(key, value) VALUES('uat.keep', 'keep-me')")
+            reg.commit()
+        finally:
+            reg.close()
+        keys = sqlite3.connect(self.db / "gw-keys.db")
+        try:
+            keys.execute(
+                "INSERT INTO organizations (id, tenant_id, kind, enabled, name) "
+                "VALUES('org-keep', 't1', 'internal', 1, '保留组织')"
+            )
+            keys.execute(
+                "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled) "
+                "VALUES('key-keep', 't1', 'hash-keep', 1)"
+            )
+            keys.commit()
+        finally:
+            keys.close()
+        usage = sqlite3.connect(self.db / "gw-usage.db")
+        try:
+            usage.execute("CREATE TABLE usage_marker (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            usage.execute("INSERT INTO usage_marker(key, value) VALUES('uat.keep', 'usage-me')")
+            usage.commit()
+        finally:
+            usage.close()
+        return self.snapshot_existing_data()
+
+    def snapshot_existing_data(self) -> dict[str, object]:
+        reg = sqlite3.connect(self.db / "gw-reg.db")
+        try:
+            reg_settings = reg.execute(
+                "SELECT value FROM settings WHERE key='uat.keep'"
+            ).fetchone()
+            endpoints = reg.execute("SELECT count(*) FROM endpoints").fetchone()[0]
+        finally:
+            reg.close()
+        keys = sqlite3.connect(self.db / "gw-keys.db")
+        try:
+            org = keys.execute(
+                "SELECT name FROM organizations WHERE id='org-keep'"
+            ).fetchone()
+            key_rows = keys.execute(
+                "SELECT id, tenant_id, key_hash, enabled FROM virtual_keys ORDER BY id"
+            ).fetchall()
+        finally:
+            keys.close()
+        usage = sqlite3.connect(self.db / "gw-usage.db")
+        try:
+            usage_marker = usage.execute(
+                "SELECT value FROM usage_marker WHERE key='uat.keep'"
+            ).fetchone()
+        finally:
+            usage.close()
+        conn = sqlite3.connect(self.db / "gw-admin.db")
+        try:
+            account = conn.execute(
+                "SELECT id, login_name, password_hash, status FROM admin_accounts "
+                "WHERE login_name='uat-admin'"
+            ).fetchone()
+        finally:
+            conn.close()
+        role = PermissionStore(str(self.db / "gw-admin.db")).get_role(account[0]) if account else None
+        return {
+            "reg_settings": reg_settings,
+            "endpoints": endpoints,
+            "key_org": org,
+            "key_rows": key_rows,
+            "usage_marker": usage_marker,
+            "account": account,
+            "role": role,
+        }
+
     # AC-4：重复初始化不改配置、不动账号、不丢数据
     async def test_ac4_repeated_init_preserves_config_account_and_data(self) -> None:
         self.assertEqual(self.init_env().returncode, 0)
         self.assertEqual(self.init_data().returncode, 0)
         env_before = (self.local / "test.env").read_bytes()
         values = parse_env(self.local / "test.env")
-        conn = sqlite3.connect(self.db / "gw-admin.db")
-        try:
-            count_before = conn.execute("SELECT count(*) FROM admin_accounts").fetchone()[0]
-        finally:
-            conn.close()
-        reg = sqlite3.connect(self.db / "gw-reg.db")
-        try:
-            reg.execute("INSERT INTO settings(key, value) VALUES('uat.keep', 'keep-me')")
-            reg.commit()
-            endpoints_before = reg.execute("SELECT count(*) FROM endpoints").fetchone()[0]
-        finally:
-            reg.close()
+        before = self.seed_existing_data()
 
         result = self.init_data()
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.local / "test.env").read_bytes(), env_before)
-        reg = sqlite3.connect(self.db / "gw-reg.db")
-        try:
-            self.assertEqual(
-                reg.execute("SELECT value FROM settings WHERE key='uat.keep'").fetchone()[0],
-                "keep-me",
-            )
-            self.assertEqual(
-                reg.execute("SELECT count(*) FROM endpoints").fetchone()[0], endpoints_before
-            )
-        finally:
-            reg.close()
-        conn = sqlite3.connect(self.db / "gw-admin.db")
-        try:
-            self.assertEqual(
-                conn.execute("SELECT count(*) FROM admin_accounts").fetchone()[0], count_before
-            )
-        finally:
-            conn.close()
+        self.assertEqual(self.snapshot_existing_data(), before)
         await self.assert_admin_login(values["UAT_ADMIN_LOGIN"], values["UAT_ADMIN_PASSWORD"])
 
     # AC-5：配置缺失时补齐配置，已有数据保持原样
     async def test_ac5_missing_config_is_restored_without_touching_existing_data(self) -> None:
         self.assertEqual(self.init_env().returncode, 0)
         self.assertEqual(self.init_data().returncode, 0)
-        reg = sqlite3.connect(self.db / "gw-reg.db")
-        try:
-            reg.execute("INSERT INTO settings(key, value) VALUES('uat.keep', 'still-here')")
-            reg.commit()
-        finally:
-            reg.close()
-        conn = sqlite3.connect(self.db / "gw-admin.db")
-        try:
-            account_before = conn.execute(
-                "SELECT id, password_hash FROM admin_accounts WHERE login_name='uat-admin'"
-            ).fetchone()
-        finally:
-            conn.close()
+        before = self.seed_existing_data()
         (self.local / "test.env").unlink()
 
         result = self.init_data()
@@ -363,22 +397,7 @@ class TestEnvInitTests(unittest.IsolatedAsyncioTestCase):
         values = parse_env(env_file)
         for key in SECRET_KEYS:
             self.assertTrue(values.get(key), f"补齐的配置缺少 {key}")
-        reg = sqlite3.connect(self.db / "gw-reg.db")
-        try:
-            self.assertEqual(
-                reg.execute("SELECT value FROM settings WHERE key='uat.keep'").fetchone()[0],
-                "still-here",
-            )
-        finally:
-            reg.close()
-        conn = sqlite3.connect(self.db / "gw-admin.db")
-        try:
-            account_after = conn.execute(
-                "SELECT id, password_hash FROM admin_accounts WHERE login_name='uat-admin'"
-            ).fetchone()
-        finally:
-            conn.close()
-        self.assertEqual(account_after, account_before)
+        self.assertEqual(self.snapshot_existing_data(), before)
 
     # AC-6：仓库与文档里没有测试口令明文；口令每次现生成
     def test_ac6_no_test_password_plaintext_in_repo_or_docs(self) -> None:
@@ -396,19 +415,30 @@ class TestEnvInitTests(unittest.IsolatedAsyncioTestCase):
         password = first_values["UAT_ADMIN_PASSWORD"]
         self.assertGreaterEqual(len(password), 12)
 
-        scanned = [*sorted((REPO_ROOT / "docs").rglob("*.md")), DOCS_ENV, ORCA_YAML]
-        scanned += [p for p in ADMIN_SCRIPTS.iterdir() if p.is_file()]
-        scanned += [REPO_ROOT / "README.md", REPO_ROOT / "compose.test.yaml"]
-        for path in scanned:
-            text = path.read_text(encoding="utf-8")
+        listed = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "ls-files", "-z"],
+            capture_output=True,
+            check=True,
+        ).stdout.split(b"\0")
+        patterns = (
+            r"(?i)UAT_ADMIN_PASSWORD\s*[=:]\s*['\"]?[A-Za-z0-9_-]{8,}",
+            r"(?i)(?:验收账号|测试口令|uat-admin)[^\n]{0,40}(?:口令|密码|password)"
+            r"[^\n]{0,10}[:：=]\s*[`'\" ]?[A-Za-z0-9][A-Za-z0-9_-]{7,}",
+        )
+        self_path = Path(__file__).resolve()
+        for raw in listed:
+            if not raw:
+                continue
+            path = REPO_ROOT / raw.decode("utf-8")
+            if path.resolve() == self_path or not path.is_file():
+                continue
+            data = path.read_bytes()
+            if b"\0" in data[:4096] or len(data) > 2_000_000:
+                continue
+            text = data.decode("utf-8", errors="ignore")
             self.assertNotIn(password, text, f"测试口令出现在 {path}")
-            self.assertIsNone(
-                re.search(
-                    r"(?i)UAT_ADMIN_PASSWORD\s*[=:]\s*['\"]?[A-Za-z0-9_-]{8,}",
-                    text,
-                ),
-                f"{path} 里像写了固定测试口令",
-            )
+            for pattern in patterns:
+                self.assertIsNone(re.search(pattern, text), f"{path} 里像写了固定测试口令")
 
 
 if __name__ == "__main__":

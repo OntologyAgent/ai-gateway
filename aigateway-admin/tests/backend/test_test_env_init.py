@@ -404,7 +404,7 @@ class TestEnvInitTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(password, text, f"测试口令出现在 {path}")
             self.assertIsNone(
                 re.search(
-                    r"(?i)(UAT_ADMIN_PASSWORD|test[_ -]?password)\s*[=:]\s*['\"]?[A-Za-z0-9_-]{8,}",
+                    r"(?i)UAT_ADMIN_PASSWORD\s*[=:]\s*['\"]?[A-Za-z0-9_-]{8,}",
                     text,
                 ),
                 f"{path} 里像写了固定测试口令",

@@ -3,7 +3,7 @@
 企业内网单实例控制台。前端 React（Vite + shadcn/ui），后端 Python（FastAPI）。
 **Python 不进请求路径**：数据面是 Rust 网关，管理面只做「谁在改、改什么、要不要确认」。
 
-改动前先读 [docs/engineering/admin-python.md](../docs/engineering/admin-python.md)、[docs/engineering/frontend.md](../docs/engineering/frontend.md)（前端）与 [docs/engineering/clean-code.md](../docs/engineering/clean-code.md)。
+改动前先读 [docs/conventions/admin-python.md](../docs/conventions/admin-python.md)、[docs/conventions/frontend.md](../docs/conventions/frontend.md)（前端）与 [docs/conventions/clean-code.md](../docs/conventions/clean-code.md)。
 
 写入只有一条路：前端 → 管理面 `/api/change/*` → 子进程调网关二进制的 `admin apply`
 （stdin 变更文档 / stdout 报告 / 退出码）。管理面从不直接写登记库，校验与落库都在 Rust 里，

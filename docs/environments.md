@@ -30,7 +30,7 @@ scripts/dev-stop.sh                                 # 只停本工作树起的�
 - 管理库 `.local/db/gw-admin.db` 不重建：首个管理员用 `server.bootstrap_admin` 初始化；回归脚本会自己建测试账号。
 - 一次改动一个工作树，各工作树的 `.local/` 各自独立；端口是写死的（网关 18080、管理面 8788），同一时间只起一套联调。
 - 浏览器端到端回归 `scripts/run-checks.sh` 需要上面两个服务在线，`check-ui` 还要前端开发服务（5177，`/api` 代理到 8788）。
-- `orca.yaml` 的 `setup` 会为新建工作树装依赖、生成 `.local/env.sh` 与测试环境配置 `.local/test.env`，`archive` 会调 `dev-stop.sh`。
+- `orca.yaml` 的 `setup` 会为新建工作树装依赖、生成 `.local/env.sh` 与测试环境配置 `.local/test.env`，`archive` 会调 `dev-stop.sh` 停本工作树的联调进程、调 `test-stop.sh` 停掉并删除本工作树启动的测试容器。
 
 ## 测试环境
 
@@ -45,6 +45,7 @@ docker compose -f compose.test.yaml down                    # 停测试环境
 ```
 
 - 新工作树初始化（`orca.yaml` 的 `setup`）会自动运行 `aigateway-admin/scripts/test-init-env.sh` 生成 `.local/test.env`（权限 600），只生成配置，不建数据、不构建镜像、不启动容器；已存在就不覆盖。
+- 归档工作树时 `orca.yaml` 的 `archive` 会自动运行 `aigateway-admin/scripts/test-stop.sh`，按 compose 标签只停掉并删除本工作树启动的测试容器、释放测试端口；本机联调、生产容器和其他工作树的测试环境不受影响。手动停测试环境仍可用上面的 `docker compose -f compose.test.yaml down`。
 - 初始化命令可重复执行：已有配置、已有库里的数据和已有验收账号都保持原样；配置缺失会补齐，空库会建成网关与管理面能启动的结构并建好验收账号。
 - `compose.test.yaml` 只固定编排相关变量，令牌、上游密钥等来自 `.local/test.env`（权限 600）；变量清单见 `compose.test.yaml` 和 [aigateway-admin/README.md](../aigateway-admin/README.md)。文件不存在时 compose 直接报错，先跑初始化或 `aigateway-admin/scripts/test-init-env.sh` 补齐。
 - 测试数据在 `.local/test/data/`，目录挂成容器里的 `/data`。要从空库重新验收：先 `down`，删掉这个目录（破坏性操作，先确认），再跑 `aigateway-admin/scripts/test-init-db.sh` 和 `up -d`。

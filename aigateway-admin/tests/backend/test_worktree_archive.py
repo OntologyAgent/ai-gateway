@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 ADMIN_SCRIPTS = REPO_ROOT / "aigateway-admin" / "scripts"
@@ -170,7 +171,7 @@ class WorktreeArchiveTests(unittest.TestCase):
         )
         self.docker_state.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
 
-    def containers(self) -> list[dict[str, object]]:
+    def containers(self) -> list[dict[str, Any]]:
         return json.loads(self.docker_state.read_text(encoding="utf-8"))["containers"]
 
     def container_ids(self, *, project: str | None = None) -> set[str]:

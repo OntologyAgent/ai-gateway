@@ -27,6 +27,8 @@ scripts:
   archive: |
     # 只停这个工作树自己起的联调进程（按 .local/run 里的 pid 文件），不动别的检出
     bash "$ORCA_WORKTREE_PATH/aigateway-admin/scripts/dev-stop.sh" || true
+    # 只停并删除这个工作树自己起的测试容器（按 compose 标签里的工作目录），不动本机联调、生产和其他工作树
+    bash "$ORCA_WORKTREE_PATH/aigateway-admin/scripts/test-stop.sh" || true
 setupAgentStartupPolicy: wait-for-setup
 issueCommand: |
   这条工作树对应议题 {{artifact_url}}。

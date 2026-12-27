@@ -29,7 +29,8 @@ const BUTTON: Record<"warn" | "bad", string> = {
 
 const BAD_LABEL: Record<Exclude<GatewayState["kind"], "ok">, string> = {
   unreachable: "不可达",
-  unauthorized: "令牌错误",
+  unauthorized: "会话失效",
+  gateway_auth_failed: "令牌错误",
   disabled: "管理接口未开启",
 };
 

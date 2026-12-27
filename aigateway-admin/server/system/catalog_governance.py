@@ -1729,6 +1729,8 @@ async def sync_quota_spend(request: Request) -> JSONResponse:
         return JSONResponse(
             {"error": "gateway_unreachable", "detail": type(exc).__name__}, status_code=502
         )
+    if res.status_code == 401:
+        return JSONResponse({"error": "gateway_auth_failed"}, status_code=503)
     if res.status_code >= 400:
         return JSONResponse({"error": "gateway_rejected", "status": res.status_code}, status_code=502)
     return JSONResponse({"synced": len(entries), "policies": policies})
@@ -1829,6 +1831,8 @@ async def route_preview(request: Request) -> JSONResponse:
         return JSONResponse(
             {"error": "gateway_unreachable", "detail": type(exc).__name__}, status_code=502
         )
+    if res.status_code == 401:
+        return JSONResponse({"error": "gateway_auth_failed"}, status_code=503)
     try:
         data = res.json()
     except ValueError:

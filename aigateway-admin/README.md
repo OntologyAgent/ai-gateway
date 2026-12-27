@@ -188,6 +188,7 @@ docker run --rm -p 127.0.0.1:8788:8788 \
 `/api/gateway/config`（网关读取的环境变量，只报是否已配置，永不带值）、
 `/api/gateway/routes`（网关已加载的选路表，可按 model 只取一组）、
 `/api/gateway/circuits`（网关内存里的熔断器只读快照：状态、计数、打开 / 冷却时间、最近失败时刻；只读，不创建也不改熔断器）、
+网关管理令牌错误统一映射为 503 `gateway_auth_failed`（不向浏览器透传网关 401）；管理面会话失效仍为 401 `unauthenticated`。
 `/api/usage/events`（按时间/组织/项目/密钥/模型/状态码筛选用量事件，有界分页）、`/api/usage/facets`（筛选项，读日汇总）、
 `/api/usage/summary`（统计时区日窗口摘要：total / failed / rejected / 令牌 / by_status / by_endpoint / `timezone_offset_minutes` / `timezone_label`；`window_days` 或兼容 `window_hours`）、
 `/api/usage/aggregate`（多维交叉聚合：`group_by` 可逗号分隔 `org` / `team` / `project` / `application` / `user` / `agent` / `key` / `model` / `provider` / `day`，支持 `from_day`/`to_day`/`window_days`、过滤、`limit`、`total_groups`/`truncated`、时区字段）、`/api/usage/spend`（按单一维度估算花费 Top 榜，返回未计价令牌数）、
@@ -214,7 +215,7 @@ docker run --rm -p 127.0.0.1:8788:8788 \
 `POST /api/change/apply`（凭 token 落库，成功即触发网关重载并如实上报结果；`setting.upsert` 改统计时区 `usage.day_offset`，权限 `config.write`，需要重载后重算；签发成功时响应顶层带一次 `secret`，放在 `report` 外面，前端不经确认框的状态直接交给明文卡；含敏感操作的计划必须带请求头 `X-Reauth-Token`，缺失 403 `reauth_required`，凭证无效 / 过期 / 不匹配 / 已用分别 403 `reauth_invalid` / `reauth_expired` / `reauth_scope_mismatch` / `reauth_consumed`）、
 `POST /api/endpoints/{id}/probe`（连通性测试：网关侧发一个最小请求，只回答能不能到达，不写熔断状态）、
 `POST /api/system/backups`（立即备份：调网关二进制 `admin backup`，权限 `ops.run`，按平台超管授权；恢复走停机窗口 CLI，不在网页热恢复）、
-`POST /api/gateway/reload`（成功或失败都会记一行「重载」审计；拿令牌直接调网关的重载不会留痕）
+`POST /api/gateway/reload`（成功或失败都会记一行「重载」审计，失败原因写入 `detail`；网关管理令牌错误记为「网关管理令牌错误（管理面与网关不一致）」；拿令牌直接调网关的重载不会留痕）
 
 退出码映射：0 → 200，2 校验失败 → 422，3 `change_id` 冲突 → 409，其他 → 500。
 重载失败不影响「已落库」的事实：响应里 `reload.ok = false`，前端显示「已落库、未重载」。
@@ -618,7 +619,7 @@ DeepSeek 官方计价模板修正（2026-12-18）：按官方定价页（https:/
 V1.2 封版（2026-12-19）：配额与限流、模型可见性、路由与可靠性集中配置、被拒请求记录、告警与通知、账号组织 / 项目绑定、找回密码与安全通知、对话覆盖同步落地。
 
 - **管理库 v7**（`server/v12_schema.py`）：新增 `admin_account_bindings`、`notification_channels`、`alert_rules`、`alert_silences`、`alert_events`、`alert_deliveries`、`password_reset_tokens`；`auth.py` 自动从旧版本迁到 v7。
-- **模型组与配额**（`server/catalog_governance.py`）：`GET/POST /api/model-groups`（显示名、简介、是否发布、默认上下文 / 输出上限、排序策略、发布范围 all / selected）；`GET /api/quotas`（策略带当前周期用量、已用百分比与预算执行余量 `remaining` / `over_by`，用量汇总页「预算执行情况」卡片展示余量与超支）、`POST /api/quotas` / `POST /api/quotas/sync-spend`（组织 / 团队 / 团队成员 / 项目 / 用户 / 密钥 / Agent 作用域、日 / 月 / 总量、金额 / 令牌 / 请求 / rpm / tpm / 并发、soft / hard、overage_action）；`GET/POST /api/routing-policy`、`POST /api/routes/preview`、`GET /api/denied-requests`；`GET /api/organizations` 带联系人姓名与邮箱；跨库校验（组织 / 项目 / 密钥 / 模型组存在且启用）接进变更预览；前端新增「配额与模型」「被拒请求」页面与密钥可用模型展示 / 弹窗。
+- **模型组与配额**（`server/catalog_governance.py`）：`GET/POST /api/model-groups`（显示名、简介、是否发布、默认上下文 / 输出上限、排序策略、发布范围 all / selected）；`GET /api/quotas`（策略带当前周期用量、已用百分比与预算执行余量 `remaining` / `over_by`，用量汇总页「预算执行情况」卡片展示余量与超支）、`POST /api/quotas` / `POST /api/quotas/sync-spend`（网关管理令牌错误映射 503 `gateway_auth_failed`；组织 / 团队 / 团队成员 / 项目 / 用户 / 密钥 / Agent 作用域、日 / 月 / 总量、金额 / 令牌 / 请求 / rpm / tpm / 并发、soft / hard、overage_action）；`GET/POST /api/routing-policy`、`POST /api/routes/preview`（网关管理令牌错误映射 503 `gateway_auth_failed`）、`GET /api/denied-requests`；`GET /api/organizations` 带联系人姓名与邮箱；跨库校验（组织 / 项目 / 密钥 / 模型组存在且启用）接进变更预览；前端新增「配额与模型」「被拒请求」页面与密钥可用模型展示 / 弹窗。
 - **告警与通知**（`server/alerts.py`）：通知渠道支持 webhook / 飞书 / 企业微信 / 邮件（配置只保存环境变量名引用 `url_ref` / `password_ref`，不存明文 URL 与口令）；默认规则覆盖配额阈值 50% / 80% / 100%、成本异常（日环比、单 key 突增、单价变化）、上游故障（熔断、5xx、首字节恶化）、凭证到期与上游密钥轮换；支持静默窗口、接收角色 / 邮箱、事件去重、投递记录与失败重试（不阻塞写入）；`POST /api/alerts/evaluate` 手工评估；前端新增「告警与通知」页面。
 - **账号绑定与数据范围**（`server/bindings.py`）：`GET /api/auth/bindings`、`POST /api/auth/accounts/{id}/binding` / `binding/remove`；外部账号可绑定一个组织或若干项目（`org_admin` / `org_member`），绑定只收窄读取范围、不授予写；权限矩阵 `bound` 数据范围与每次请求跨库校验组织 / 项目启用，失效即按零行 / 无权限失败关闭；用量列表、密钥、组织、主体、字典与变更审计读取按范围过滤；绑定变更写权限审计并投影进变更记录；前端新增「账号绑定」页面。
 - **找回密码**（`server/password_reset.py`）：`POST /api/auth/forgot-password`（统一响应防枚举）、`GET /api/auth/reset-password/info`、`POST /api/auth/reset-password/accept`（10 分钟单次令牌、库中只存 SHA-256、重置成功撤销全部会话并写审计）；管理员可通过 `POST /api/auth/accounts/{id}/reset-link` 生成一次性重置链接；改密与管理员重置后发安全通知（走 M11 渠道，失败只告警不回滚）；前端登录页增加「忘记密码」入口与 `/reset-password` 页面。

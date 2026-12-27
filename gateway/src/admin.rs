@@ -877,22 +877,25 @@ pub async fn snapshot(State(state): State<AppState>, headers: HeaderMap) -> Resp
         None => None,
     };
     let in_sync = matches!(&probe, Some(Ok(p)) if p.content_hash == meta.content_hash);
-    let (db_count, db_hash, db_error) = match probe {
+    let (db_count, db_hash, db_error, db_error_text) = match probe {
         Some(Ok(p)) => (
             serde_json::Value::from(p.endpoint_count),
             serde_json::Value::from(p.content_hash),
+            serde_json::Value::Null,
             serde_json::Value::Null,
         ),
         Some(Err(e)) => (
             serde_json::Value::Null,
             serde_json::Value::Null,
             serde_json::Value::from(e.to_string()),
+            serde_json::Value::from(e.reason_text()),
         ),
         // registry 存在而路径缺失在装配上不可能；防御性处理，不 panic。
         None => (
             serde_json::Value::Null,
             serde_json::Value::Null,
             serde_json::Value::from("registry path not configured"),
+            serde_json::Value::from("登记库路径未配置"),
         ),
     };
 
@@ -906,6 +909,7 @@ pub async fn snapshot(State(state): State<AppState>, headers: HeaderMap) -> Resp
         "db_content_hash": db_hash,
         "in_sync": in_sync,
         "db_error": db_error,
+        "db_error_text": db_error_text,
         // M2.1：启动时被跳过的接入点（缺密钥、缺总钥匙、解不开密文）。
         // 只含接入点 id 与变量名，不含密钥材料；空数组表示没有跳过任何行。
         "diagnostics": registry.diagnostics(),
@@ -982,6 +986,7 @@ pub async fn reload(State(state): State<AppState>, headers: HeaderMap) -> Respon
                 json!({
                     "error": "registry_reload_failed",
                     "reason": e.to_string(),
+                    "reason_text": e.reason_text(),
                     "kept_endpoint_count": kept.as_ref().map(|r| r.meta().endpoint_count),
                     "kept_content_hash": kept.as_ref().map(|r| r.meta().content_hash.clone()),
                 })

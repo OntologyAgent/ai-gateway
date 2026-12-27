@@ -394,6 +394,25 @@ impl fmt::Display for RegistryError {
     }
 }
 
+impl RegistryError {
+    /// 给运维看的中文原因。只含接入点编号、表名等本模块自己的信息，不含路径、环境变量名和凭证值。
+    pub fn reason_text(&self) -> String {
+        match self {
+            Self::Open => "登记库打不开：文件不存在、不是有效的数据库或没有读取权限".to_string(),
+            Self::Unreadable => {
+                "登记库读不出来：只读连接查询失败（文件损坏或没有读取权限）".to_string()
+            }
+            Self::Schema(table) => format!("登记库缺少表或列：{table}"),
+            Self::BaseUrl(id) => {
+                format!("接入点 {id} 的地址必须是 https（只有本机回环地址允许 http）")
+            }
+            Self::Format(id) => format!(
+                "接入点 {id} 的格式不受支持（只支持 anthropic_messages、openai_chat、openai_responses）"
+            ),
+        }
+    }
+}
+
 /// 启动探测：三张主表各做一次零行查询。缺表或缺列 -> RegistryError::Schema。
 const REQUIRED_PROBES: [(&str, &str); 2] = [
     (

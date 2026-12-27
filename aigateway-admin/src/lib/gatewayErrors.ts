@@ -47,6 +47,7 @@ export function gatewayProxyError(status: number, body: unknown, disabledDetail 
 
 export function gatewayReloadErrorText(status: number, body: unknown): string {
   const data = bodyObject(body);
+  const reasonText = typeof data.reason_text === "string" ? data.reason_text : "";
   const reason = typeof data.reason === "string" ? data.reason : "";
   const code = typeof data.error === "string" ? data.error : "";
   const detail = typeof data.detail === "string" ? data.detail : "";
@@ -60,6 +61,7 @@ export function gatewayReloadErrorText(status: number, body: unknown): string {
     return value;
   };
 
+  if (reasonText) return reasonText;
   if (reason) return reason;
   if (code) {
     if (code === "gateway_unreachable") return detail ? `网关不可达（${detail}）` : "网关不可达";

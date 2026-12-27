@@ -19,6 +19,7 @@ import {
 } from "@/lib/gateway";
 import { cn } from "@/lib/utils";
 import { useCan } from "@/lib/permissions";
+import { dbErrorText } from "@/lib/pendingNotice";
 import { changeTypeLabel, fetchTrackingOverview, type TrackingOverview } from "@/lib/tracking";
 
 type Loaded<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -200,7 +201,7 @@ export function Overview() {
                 <span className="text-[length:var(--text-page-desc)] text-ok">登记快照已同步（已加载 {snapshot.endpoint_count} 条线路）</span>
               ) : (
                 <span className="text-[length:var(--text-page-desc)] text-warn">
-                  {snapshot.db_error ? "库探测失败：" + snapshot.db_error : "待重载：库里改了，网关还在用旧快照"}{" "}
+                  {snapshot.db_error ? "库探测失败：" + dbErrorText(snapshot) : "待重载：库里改了，网关还在用旧快照"}{" "}
                   <Link to="/pending" className="underline underline-offset-2">
                     去待重载页
                   </Link>

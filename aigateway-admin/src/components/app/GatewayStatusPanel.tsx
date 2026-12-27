@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 import { useGatewayStatus } from "@/hooks/use-gateway-status";
 import { logout, type Account } from "@/lib/auth";
 import { useCan } from "@/lib/permissions";
+import { activeReloadFailure, dbErrorText, type ReloadOutcome } from "@/lib/pendingNotice";
 import type { GatewayState } from "@/lib/gateway";
 
 type Tone = "ok" | "warn" | "bad" | "idle";
@@ -37,25 +38,26 @@ const BAD_LABEL: Record<Exclude<GatewayState["kind"], "ok">, string> = {
 type View = { tone: Tone; label: string; action?: "重载" | "重连"; detail?: string };
 
 /** 侧栏底部只回答两件事：网关现在怎么样，要不要我动手。细节留给「待重载」页。 */
-function summarize(state: GatewayState | null, reloadError: string | null): View {
+function summarize(state: GatewayState | null, reloadOutcome: ReloadOutcome | null): View {
   if (!state) return { tone: "idle", label: "连接中" };
   if (state.kind !== "ok") return { tone: "bad", label: BAD_LABEL[state.kind], action: "重连", detail: state.detail };
   const snapshot = state.snapshot;
-  if (snapshot.db_error) return { tone: "warn", label: "库异常", detail: snapshot.db_error };
+  if (snapshot.db_error) return { tone: "warn", label: "库异常", detail: dbErrorText(snapshot) };
   if (snapshot.registry_loaded && !snapshot.in_sync) {
-    return reloadError
-      ? { tone: "warn", label: "重载失败", action: "重载", detail: reloadError + "（网关仍在用旧快照）" }
+    const failure = activeReloadFailure(state, reloadOutcome);
+    return failure
+      ? { tone: "warn", label: "重载失败", action: "重载", detail: failure + "（网关仍在用旧快照）" }
       : { tone: "warn", label: "待重载", action: "重载", detail: "库里的登记变了，网关还在用旧快照" };
   }
   return { tone: "ok", label: "在线" };
 }
 
 export function GatewayStatusPanel({ account }: { account?: Account | null }) {
-  const { state, reloading, reloadError, reload, refresh } = useGatewayStatus();
+  const { state, reloading, reloadOutcome, reload, refresh } = useGatewayStatus();
   const can = useCan();
   const canStatus = can("system.read");
   const canReload = can("reload.run");
-  const view = summarize(state, reloadError);
+  const view = summarize(state, reloadOutcome);
   const label = reloading ? "重载中…" : view.label;
 
   return (
@@ -116,8 +118,8 @@ export function GatewayStatusPanel({ account }: { account?: Account | null }) {
 
 /** 侧栏折叠成图标时只放得下一个点：它必须反映真实状态，不能是个写死的绿点。 */
 export function GatewayStatusDot() {
-  const { state, reloading, reloadError } = useGatewayStatus();
-  const view = summarize(state, reloadError);
+  const { state, reloading, reloadOutcome } = useGatewayStatus();
+  const view = summarize(state, reloadOutcome);
   return (
     <span
       className={cn("size-2 rounded-full", DOT[view.tone])}

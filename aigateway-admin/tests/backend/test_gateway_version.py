@@ -80,17 +80,21 @@ class GatewayVersionForwardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 502, response.text)
         self.assertEqual(response.json(), {"error": "gateway_unreachable", "detail": "ConnectError"})
 
-    async def test_passes_through_gateway_404_and_401(self) -> None:
-        bodies = {
-            404: {"error": "admin_surface_disabled"},
-            401: {"type": "error", "error": {"type": "authentication_error", "message": "invalid admin token"}},
-        }
-        for status, body in bodies.items():
-            with self.subTest(status=status):
-                with self.gateway_client(lambda request, s=status, b=body: httpx.Response(s, json=b)):
-                    response = await self.client.get("/api/gateway/version")
-                self.assertEqual(response.status_code, status, response.text)
-                self.assertEqual(response.json(), body)
+    async def test_passes_through_gateway_404_and_translates_401(self) -> None:
+        with self.gateway_client(lambda request: httpx.Response(404, json={"error": "admin_surface_disabled"})):
+            response = await self.client.get("/api/gateway/version")
+        self.assertEqual(response.status_code, 404, response.text)
+        self.assertEqual(response.json(), {"error": "admin_surface_disabled"})
+
+        with self.gateway_client(
+            lambda request: httpx.Response(
+                401,
+                json={"type": "error", "error": {"type": "authentication_error", "message": "invalid admin token"}},
+            )
+        ):
+            response = await self.client.get("/api/gateway/version")
+        self.assertEqual(response.status_code, 503, response.text)
+        self.assertEqual(response.json(), {"error": "gateway_auth_failed"})
 
     async def test_internal_member_without_system_read_gets_403(self) -> None:
         with mock.patch.object(main, "_role_of", side_effect=lambda account_id=None: "internal_member"):

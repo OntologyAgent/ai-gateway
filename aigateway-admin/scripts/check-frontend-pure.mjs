@@ -40,6 +40,7 @@ import "../tests/frontend/a2ui.test.mjs";
 import "../tests/frontend/trackingChat.test.mjs";
 import "../tests/frontend/chatFormOps.test.mjs";
 import "../tests/frontend/gatewayVersion.test.mjs";
+import "../tests/frontend/gatewayProxyError.test.mjs";
 
 test("编号与时间正则的边界", () => {
   assert.equal(ITEM_ID_RE.test("abc-123_x"), true);

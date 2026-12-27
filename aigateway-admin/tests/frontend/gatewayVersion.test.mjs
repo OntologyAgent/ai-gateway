@@ -23,7 +23,7 @@ test("网关版本错误映射覆盖 401、404、503、502 与其它状态", () 
     kind: "disabled",
     detail: "网关管理接口未开启（GATEWAY_ADMIN_TOKEN 未配置）",
   });
-  assert.deepEqual(gatewayVersionError(503, {}), { kind: "disabled", detail: "管理面未配置网关令牌" });
+  assert.deepEqual(gatewayVersionError(503, { error: "admin_token_not_configured" }), { kind: "disabled", detail: "管理面未配置网关令牌" });
   assert.deepEqual(gatewayVersionError(502, { detail: "ConnectError" }), {
     kind: "unreachable",
     detail: "网关不可达（ConnectError）",

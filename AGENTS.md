@@ -26,7 +26,7 @@ scripts/build-images.sh test                       # 构建测试镜像（生产
 
 # Conventions
 
-- 合并、打 tag、发生产由用户来做。智能体开 PR，改到检查全绿为止；发版准备按 [docs/release.md](docs/release.md)。
+- 合并、停机发生产、回滚由用户决定，智能体开 PR 改到检查全绿为止。发版半自动：发版机器人按 `release-run` 技能执行，在合并前、停机前、部署验活后各停一次等人确认，见 [docs/release.md](docs/release.md)。
 - 流程的两次停点：故事和设计写完都要停下等用户确认，没确认不写测试、不写实现。
 - 需求跟踪只走 GitHub issue 与 Projects 看板：一个用户故事一个 issue，按 `docs/workflow.md` 的 INVEST、标签与九状态标准维护，不在文档里另建需求清单。
 - 拉取请求开出后，Orca 机器人 `对齐审核` 会自动评论对齐评审表与 `VERDICT`；机器人只读，不改代码。`VERDICT: PASS` 且检查全绿后才能改 `待测试`。

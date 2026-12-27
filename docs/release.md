@@ -2,7 +2,7 @@
 
 一个里程碑里的故事都合并后发一个版本。版本号写成 `x.y.z`，里程碑、git tag、镜像标签用同一个号（tag 带 `v` 前缀，如 `v0.1.0`）。
 
-合并、打 tag、发生产由用户做；智能体可以准备发布分支、升版本、构建镜像，检查全绿后交用户。
+发版半自动：发版机器人按 `release-run` 技能执行，在合并发版 PR 前、停生产前、部署验活后各停一次，等人确认。合并、停机、回滚的决定永远由人做。
 
 ## 版本号怎么定
 
@@ -27,7 +27,7 @@
 - 里程碑里的故事都已合并、状态是“待发布”；`main` 的 CI 全绿。
 - 在本机联调环境跑完整回归：先起网关、管理面和 5177 前端服务，再执行 `aigateway-admin/scripts/run-checks.sh`。
 - 核对 `CHANGELOG.md` 的“未发布”段：只留用户看得懂的变化，缺的补上。
-- `0.1.0` 的版本号与 CHANGELOG 已预置；全部验证通过后直接从第 3 步打 tag 开始，不再重复升版本。以后每个版本从第 2 步开始。
+- `0.1.0` 的版本号与 CHANGELOG 已预置；全部验证通过后直接从第 3 步构建镜像开始，不再重复升版本。以后每个版本从第 2 步开始。
 
 ### 2 升版本并合并（智能体可做，用户合并）
 
@@ -45,26 +45,28 @@ git push -u origin chore/release-v0.1.0
 - PR 标题与提交一致：`chore(release): 发布 V0.1.0`；正文写清版本号、里程碑里的故事列表、测试结果。
 - 等三项必需检查全绿，由用户合并。合并后 `main` 上就是这一版的最终提交。
 
-### 3 打 tag、构建生产镜像（用户做）
+### 3 构建并验证生产镜像（发版机器人做）
 
 ```bash
 git checkout main && git pull --ff-only
-git tag -a v0.1.0 -m "V0.1.0"
-git push origin v0.1.0
-git checkout v0.1.0                         # 从 tag 构建，避免 main 后来的提交混进这个版本
 scripts/build-images.sh v0.1.0              # 产出 ai-gateway-passthrough:v0.1.0、aigateway-admin:v0.1.0
 ```
 
-- 先确认当前 `HEAD` 就是刚合并的发布提交，再打 tag。
-- 镜像从当前检出的代码构建；工作树要干净，避免把未提交改动打进生产镜像。
+- 镜像从刚合并的 `main` 提交构建；工作树要干净，避免把未提交改动打进生产镜像。
+- 验证用一次性容器，不碰生产端口和数据：网关 `/admin/version` 报的版本和提交号要等于目标版本和 `main` 提交，管理面 `/api/health` 返回 `ok: true`。验证令牌用随机临时值，用完即删。
+- 任何一项不符就停下，不带病部署。
 - 旧版本镜像保留不删，回滚时直接用。
 
-### 4 备份并部署生产（用户做）
+tag 留到部署验活通过之后再打（第 5 步），避免部署失败却留下一个指向坏版本的正式标签。
+
+### 4 备份并部署生产（发版机器人做，停机前停下等人确认）
+
+停机后服务不可用，约一到两分钟。机器人先把要执行的命令和当前生产版本列出来，等人说可以再继续。
 
 ```bash
-# 1) 停服务后整目录备份生产数据（含三个库和 backups/）
+# 1) 停服务后备份生产数据。备份名由脚本输出，形如 backup-v<旧版本>-<时间>，记下来
 docker compose -f compose.prod.yaml down
-cp -a aigateway-admin/.local/prod/data "aigateway-admin/.local/prod/backup-v<旧版本或 pre-0.1.0>-$(date +%Y%m%d-%H%M%S)"
+scripts/prod-data.sh backup v<当前生产版本>
 
 # 2) 用新版本编排起服务；库迁移随启动自动执行
 docker compose -f compose.prod.yaml up -d
@@ -76,24 +78,28 @@ curl -fsS http://127.0.0.1:8788/api/health
 docker compose -f compose.prod.yaml logs --tail=50
 ```
 
-- 健康检查通过、日志里没有迁移或启动错误，才算发布完成。
-- 发完在每个相关议题里写上版本号，状态改成“已发布”；关闭里程碑。
+- 备份和恢复只走 `scripts/prod-data.sh`，不要在命令行里直接写生产数据目录的路径。生产容器还在运行时脚本会拒绝执行。
+- 健康检查通过、日志里没有迁移或启动错误、管理员账号还能登录，才算部署成功。机器人把结果逐项报告，等人确认。
 
-### 5 回滚（用户做）
+### 5 打 tag 并收尾（发版机器人做，用户确认部署成功后）
+
+```bash
+git tag -a v0.1.0 -m "V0.1.0"
+git push origin v0.1.0
+```
+
+发完在每个相关议题里写上版本号，状态改成“已发布”；关闭里程碑。
+
+### 6 回滚（用户下令，发版机器人执行）
 
 数据库迁移在新版本启动时已经跑过，只换回旧镜像不行，数据要一起回滚：
 
 ```bash
 docker compose -f compose.prod.yaml down
-rm -rf aigateway-admin/.local/prod/data                      # 破坏性：确认备份存在且完整后再执行
-cp -a aigateway-admin/.local/prod/backup-v<旧版本或 pre-0.1.0>-<时间> aigateway-admin/.local/prod/data
-git checkout main && git checkout v<旧版本>                  # 或在 compose.prod.yaml 里改回旧镜像标签
-scripts/build-images.sh v<旧版本>                            # 旧镜像还在时这步可跳过
-docker compose -f compose.prod.yaml up -d
-curl -fsS http://127.0.0.1:8080/healthz && curl -fsS http://127.0.0.1:8788/api/health
+scripts/prod-data.sh restore <备份名>            # 回滚前的数据会留档为 failed-<时间>，不要删
 ```
 
-回滚后在相关议题里记录原因和回滚到的版本，另开缺陷议题跟进。
+把 `compose.prod.yaml` 的镜像标签改回旧版本再起服务；旧镜像还在时不用重新构建。回滚后在相关议题里记录原因和回滚到的版本，另开缺陷议题跟进。
 
 ## 环境与变量的位置
 

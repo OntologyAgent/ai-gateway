@@ -1,11 +1,11 @@
 ---
 name: design-review
-description: Use when the independent requirements-design QA reviews an AI-Gateway design document before tests and implementation start, checking requirement coverage, contracts, impacts, rollback, and verification mapping, or checks document consistency for process-document issues.
+description: Use when the independent requirements-design QA reviews an AI-Gateway design document before tests and implementation start, checking requirement coverage, contracts, impacts, rollback, and verification mapping.
 ---
 
 # 设计审核
 
-规则以 `docs/design.md` 为准。由独立的需求设计QA 执行，只读核对，只审不改、不合并 PR。流程与文档类议题默认不需要设计，由开题人在正文写不需设计理由；不走设计审核。流程与文档类议题开题后、COO 派单前，需求设计QA 核对类别判定与开题人写的不需设计理由并给出前审结论，COO 贴到议题评论并带正文内容哈希（议题正文的 SHA-256 前 10 位十六进制字符），议题正文任一字段变化都须重做前审并重算哈希；前审 PASS 后由 COO 将状态改为 `已设计` 再派单；PR 开出后由 COO 派单做文档一致性审核。
+规则以 `docs/design.md` 为准。由独立的需求设计QA 执行，只读核对，只审不改、不合并 PR。需求/设计类审核由责任角色直接 handoff 需求设计QA 并抄送 COO，结论交 COO 留痕；COO 只按证据更新状态。流程与文档类议题默认不需要设计，由开题人在正文写不需设计理由；流程与文档类议题不走本技能的需求设计QA 审核或文档一致性审核，由 COO 确认并交 owner 确认后实施与合并，见 `docs/workflow.md` 的“流程与文档类议题”。
 
 1. 读议题的验收条件（以议题当前内容为准）和设计文档，记录被审设计分支的提交号或内容哈希。
 2. 检查需求覆盖：每条验收条件（AC-1 等）是否都有设计落点。缺覆盖就判 FAIL。
@@ -20,14 +20,8 @@ description: Use when the independent requirements-design QA reviews an AI-Gatew
    - 逐条问题：哪个验收条件/段落、什么问题、怎么改
    - 通过时也列出可改进建议（不阻塞）
 
-结论交 COO 留痕。PASS 后由 COO 按证据推进 `已设计`，常规设计不要求 owner 逐条确认；FAIL 退回开发工程师。设计经审核后变更必须重新审核，旧 PASS 无效。不需要设计的，核对议题里的理由并审核通过后交 COO 推进，测试工程师从最新 `main` 创建 Issue 分支。同一问题两轮未解决，由 COO 升级给产品总监，必要时经 COO 找 owner 确认。需求设计QA 与测试代码QA 使用同一套真实高风险口径：高风险只限不可逆数据迁移、破坏性对外协议变更、重大钱/权限风险等真正高风险，由产品总监在任务单中按实际影响标记或审核者提出，常规设计即使涉及数据结构也不自动升档；升 xhigh 由 owner 决定并留痕，但不阻塞 high 审核和 COO 推进，除非产品总监明确要求等升档；升 xhigh 复审 FAIL 时，COO 回退 `已设计` 并通知开发工程师修改设计、重新审核，测试暂停。产品方向或重大范围变更由 owner 最终确认。需求设计QA 只审故事和设计，不审核测试代码，不合并 PR。
+审核结论交 COO 留痕。PASS 后需求设计QA 直接 handoff 开发工程师并抄送 COO，由 COO 按证据推进 `已设计`，常规设计不要求 owner 逐条确认；FAIL 退回开发工程师。设计经审核后变更必须重新审核，旧 PASS 无效。不需要设计的，核对议题里的理由并审核通过后交 COO 推进，测试工程师从最新 `main` 创建 Issue 分支。同一问题两轮未解决，由 COO 升级给产品总监，必要时经 COO 找 owner 确认。需求设计QA 与测试代码QA 使用同一套真实高风险口径：高风险只限不可逆数据迁移、破坏性对外协议变更、重大钱/权限风险等真正高风险，由产品总监在任务单中按实际影响标记或审核者提出，常规设计即使涉及数据结构也不自动升档；升 xhigh 由 owner 决定并留痕，但不阻塞 high 审核和 COO 推进，除非产品总监明确要求等升档；升 xhigh 复审 FAIL 时，COO 回退 `已设计` 并通知开发工程师修改设计、重新审核，测试暂停。产品方向或重大范围变更由 owner 最终确认。需求设计QA 只审故事和设计，不审核测试代码，不合并 PR。
 
-## 文档一致性审核（流程与文档类议题）
+## 流程与文档类议题
 
-流程与文档类议题不走上面的设计审核；开题后先按第 1 步核对类别判定与不需设计理由，前审结论由需求设计QA 给出，COO 贴到议题评论并带正文内容哈希，议题正文任一字段变化都须重做前审并重算哈希；前审 PASS 后由 COO 将状态改为 `已设计` 再派单。PR 开出后由 COO 派单审核文档一致性，按 `docs/workflow.md` 的“流程与文档类议题”执行：
-
-1. 读议题正文、验收点和对应规则位置，核对类别判定与开题人写的不需设计理由；补关联议题不是流程与文档类时，先核对类别，不属流程与文档类的按原议题类型走完整流程，不做文档一致性验收。
-2. 在 `main` 上找出同一规则重复出现的全部位置并逐一列出，不能只看议题点到的一处。
-3. 在 PR 分支逐条核对验收点与规则改动，确认同一规则的重复位置都已一并改到，且与 `main` 上其他规则不冲突；只审不改。
-4. 输出 `VERDICT: PASS` 或 `VERDICT: FAIL`、被审版本（PR 完整 head SHA）、逐条问题；结论发 PR 评论并交 COO 留痕，FAIL 退回修改 Worker；双 QA PASS 绑定当前完整 head SHA，head 变更须重审。
-5. 合并前以 PR 分支上的逐条核对结论为准；合并后以 `main` 上的内容为准，发现遗漏或冲突交 COO 退回处理。
+流程与文档类议题不走本技能的需求设计QA 审核或文档一致性审核，由 COO 确认并交 owner 确认后实施与合并，规则见 `docs/workflow.md` 的“流程与文档类议题”。

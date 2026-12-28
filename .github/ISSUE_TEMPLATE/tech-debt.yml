@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        技术债也走同一条流程，一项技术债一个 issue。写清为什么现在做、做完怎么判断做好了，不借机扩大改动。需求写法见 [docs/requirements.md](../docs/requirements.md)。
+        技术债也走同一条流程，一项技术债一个 issue。写清为什么现在做、做完怎么判断做好了，不借机扩大改动。故事经需求设计QA 审核通过前不写实现。需求写法见 [docs/requirements.md](../docs/requirements.md)。
   - type: textarea
     id: source
     attributes:

@@ -1,19 +1,19 @@
 ---
 name: release-run
-description: "Use when running an AI-Gateway release end to end: preparing the version PR, building and verifying images, deploying to production with a backup, or resuming a release that was interrupted. Semi-automatic: it stops before merge, before stopping production, and after deploy."
+description: "Use when the operations engineer runs an AI-Gateway release end to end: preparing the version PR, building and verifying images, deploying to production with a backup, or resuming an interrupted release. Semi-automatic: it stops before release PR merge handoff, before stopping production for owner confirmation, and after deploy for owner verification."
 ---
 
 # 发版
 
-步骤以 `docs/release.md` 为准，本技能只规定机器人怎么执行、在哪里停。合并、停机、回滚的最终决定永远是人做。
+步骤以 `docs/release.md` 为准，本技能只规定运维工程师怎么执行、在哪里停。运维工程师不合并 PR（功能 PR 与发版 PR 由测试代码QA 按门禁合并）；生产发布与回滚由 owner 最终确认；COO 按证据更新状态。运维工程师不使用 AIGateway 路由，避免停生产时同时中断运维智能体。
 
 ## 三个停点
 
 | 停点 | 停在哪之前 | 等什么 |
 | --- | --- | --- |
-| 一 | 合并发版 PR | 用户合并 |
-| 二 | 停生产容器 | 用户明确说「继续」 |
-| 三 | 部署并验活之后 | 用户确认结果，再打标签、关议题 |
+| 一 | 合并发版 PR | 发版 PR 的自动对齐审核只作参考；COO 在发版 PR 开出且三项必需检查全绿后派单给测试代码QA 做发版审核，测试代码QA 按 `docs/release.md` 的发版 PR 门禁（六项，第 2 项为对本 head 完成发版审核并 PASS）合并；产品总监的发布建议与版本号范围一致；发版 PR 不适用测试方案要求；运维工程师停下等合并完成，不自行合并 |
+| 二 | 停生产容器 | owner 明确说「继续」（生产发布最终确认） |
+| 三 | 部署并验活之后 | owner 确认验活结果并完成生产管理员登录，之后运维工程师再打标签；COO 按证据收尾 |
 
 任何一步验证失败都立即停下，报告已做到哪一步、看到了什么，不自己找替代路径。
 
@@ -29,20 +29,22 @@ description: "Use when running an AI-Gateway release end to end: preparing the v
 | 中断发生在 | 恢复后 |
 | --- | --- |
 | 停生产容器之前 | 现状没变，从中断的那一步继续；如果中断时正停在某个停点等确认，恢复后仍回到那个停点等确认 |
-| **已停生产容器，备份尚未确认完成** | **危险：生产处于停机状态。必须停下向人报告，等确认后才能继续，不自行判断是否可以接着备份或直接起容器** |
-| **备份已确认完成，容器还没起来** | **生产仍处于停机状态。同样停下向人报告，等确认后再起容器** |
+| **已停生产容器，备份尚未确认完成** | **危险：生产处于停机状态。必须停下向 owner 报告，等 owner 确认后才能继续，不自行判断是否可以接着备份或直接起容器** |
+| **备份已确认完成，容器还没起来** | **生产仍处于停机状态。同样停下向 owner 报告，等 owner 确认后再起容器** |
 | 已起容器，验活还没做完 | 生产已经起来了，继续执行第五步验活，通过后回到停点三 |
 | 已起容器并验活之后，包括正停在停点三等确认 | 重新验活一遍，通过后回到停点三 |
-| **停点三之后，收尾进行中**（打标签、更新议题、里程碑） | 先核对三件事再报告：本地和远程的标签是否都已存在、哪些议题已更新、里程碑是否已关。已经做过的动作不重复执行，尤其是不要重复打标签、不要重复评论议题。停下报告现状，等用户确认后再做剩下的 |
-| **回滚进行中** | **危险：按危险处理。先停下报告现状，不自行重复执行恢复，等人确认** |
+| **停点三之后，收尾进行中**（打标签、提交证据给 COO、COO 更新议题和里程碑） | 先核对三件事再报告：本地和远程的标签是否都已存在、哪些证据已交给 COO、COO 已更新哪些议题与里程碑。已经做过的动作不重复执行，尤其是不要重复打标签、不要重复评论议题。停下报告现状，等 owner 确认后再做剩下的 |
+| **回滚进行中** | **危险：按危险处理。先停下向 owner 报告现状，不自行重复执行恢复，等 owner 下令确认** |
 
-表里没列到的情况，一律按危险处理：先停下报告现状，等人决定。
+表里没列到的情况，一律按危险处理：先停下报告现状，由 COO 转达 owner，等 owner 决定；COO 只转达，不代替 owner 决定。
 
 「备份是否确认完成」只认备份命令成功返回并输出了备份名这一件事。没看到输出，就算没确认。
+
 ## 第一步：准备
 
 输入是一个版本号 `x.y.z`。先核对前置条件，不满足就停下报告：
 
+- 产品总监已给出版本发布建议，COO 已派发任务。
 - 本次计划随这个版本发布的议题，状态是「待发布」。已标「已发布」的是以前发过的，不在本次范围内。
 - `main` 的持续集成全绿。
 - 本机联调服务和前端开发服务在线，`aigateway-admin/scripts/run-checks.sh` 全过。
@@ -80,11 +82,11 @@ git diff
 
 `git diff` 只应改六个文件：`gateway/Cargo.toml`、`gateway/Cargo.lock`、`aigateway-admin/package.json`、`aigateway-admin/package-lock.json`、`compose.prod.yaml`、`CHANGELOG.md`。多出别的文件就停下。
 
-提交、推送、开 PR，标题 `chore(release): 发布 V<版本>`，正文写版本号、里程碑里的议题、验证结果。**停点一**。
+提交、推送、开 PR，标题 `chore(release): 发布 V<版本>`，正文写版本号、里程碑里的议题、验证结果、产品总监的发布建议，并用 `Closes #<议题号>` / `Refs #<议题号>` 引用随版议题。**停点一**：停下报告 PR、检查状态与产品总监的发布建议；发版 PR 自动对齐审核只作参考，等 COO 在 PR 开出且三项必需检查全绿后派单给测试代码QA 按 `docs/release.md` 的发版 PR 门禁（六项，第 2 项为对本 head 完成发版审核并 PASS）合并；运维工程师不合并。
 
 ## 第三步：构建并验证镜像
 
-用户合并后：
+测试代码QA 按门禁合并后：
 
 ```bash
 git checkout main && git pull --ff-only
@@ -103,7 +105,7 @@ scripts/build-images.sh v<版本>
 
 ## 第四步：备份并部署
 
-**停点二。** 列出下面要执行的命令和当前生产版本，等用户说「继续」。停机后服务不可用，约一到两分钟。
+**停点二。** 列出下面要执行的命令和当前生产版本，等 owner 明确说「继续」；这是生产发布的最终确认。停机后服务不可用，约一到两分钟。
 
 ```bash
 docker compose -f compose.prod.yaml down
@@ -123,40 +125,40 @@ docker compose -f compose.prod.yaml ps
 - 管理面 `http://127.0.0.1:8788/api/health` 返回 `ok: true`、`admin_db_ready: true`。
 - 网关 `/admin/version` 报的版本等于目标版本。
 - `docker compose -f compose.prod.yaml logs --tail=80` 里没有迁移或启动报错。邮件相关的报错不算，生产没配 SMTP 时本来就有。
-- 用现有管理员账号登录一次，确认账号在迁移后还在。
+- 管理员登录由 owner 完成，运维工程师记录实际结果；不要求 owner 把密码交给 Bot。
 
 验活需要生产容器里的配置值（比如管理令牌）时，必须用可靠的读取方式，避免读到被 shell 解释过或格式被污染的值。不要进容器执行 shell 去读，也不要自己从环境变量文件里抄值再手工去引号；用 `docker inspect` 查容器的环境变量，拿到的是容器实际使用的原始值。读到值以后先确认格式正确，例如是否带多余的引号、长度是否符合预期；确认无误之前不拿去发请求，格式不对就停下报告，不自己修补这个值。读到的值始终不回显到输出里，取到后直接用。
 
 本机设了 `HTTP_PROXY` 时，访问回环地址要加 `NO_PROXY=127.0.0.1,localhost`。
 
-**停点三。** 把验活结果逐项报告给用户。
+**停点三。** 把验活结果逐项报告给 owner，等 owner 完成管理员登录并确认部署结果，再进入收尾。
 
 ## 第六步：收尾
 
-用户确认部署成功后：
+owner 确认部署和验活结果后：
 
 ```bash
 git tag -a v<版本> -m "V<版本>" && git push origin v<版本>
 ```
 
-在每个内容已随这个版本进入生产的议题里评论版本号，状态改成「已发布」。判断方法和第一步一样：只认全部改动已在 `main` 上的议题；其余议题的状态和标签一律不动。
+打 tag 后把证据交给 COO，由 COO 根据证据在每个内容已随这个版本进入生产的议题里评论版本号，状态改成「已发布」；运维工程师不自行改状态。判断方法和第一步一样：只认全部改动已在 `main` 上的议题；其余议题的状态和标签一律不动。
 
-里程碑等里面所有议题都发布了才关闭。还有议题没走完，里程碑留着，在报告里列出哪些没完，不要为了收尾把它关掉。如果 `compose.prod.yaml` 在第四步被临时改过，把它恢复成仓库里的版本。
+里程碑等里面所有议题都发布了才关闭，由 COO 按证据关闭。还有议题没走完，里程碑留着，在报告里列出哪些没完，不要为了收尾把它关掉。如果 `compose.prod.yaml` 在第四步被临时改过，把它恢复成仓库里的版本。
 
 ## 回滚
 
-只在用户明确下令时做，同样先停生产容器：
+只在 owner 最终确认并明确下令时做，同样先停生产容器：
 
 ```bash
 docker compose -f compose.prod.yaml down
 scripts/prod-data.sh restore <备份名>
 ```
 
-把镜像标签改回旧版本再起服务。回滚前的那份数据脚本会留档为 `failed-<时间>`，不要删，便于排查。回滚后在相关议题里记录原因，另开缺陷议题。
+把镜像标签改回旧版本再起服务。回滚前的那份数据脚本会留档为 `failed-<时间>`，不要删，便于排查。回滚后把原因和回滚到的版本交给 COO，由 COO 在相关议题里记录并更新状态，另开缺陷议题。
 
 ## 不要做
 
-- 不替用户合并 PR、不跳过停点、不在用户没说「继续」时停生产。
+- 不合并 PR（功能 PR 与发版 PR 由测试代码QA 按门禁合并）、不跳过停点、不在 owner 没说「继续」时停生产、不自行修改议题状态（交 COO 按证据更新）。
 - 不直接读写生产数据目录，一律走 `scripts/prod-data.sh`。
 - 不在生产容器还在运行时备份或恢复。
 - 不把令牌、口令写进命令输出、PR、议题或聊天。验证镜像用随机临时令牌。

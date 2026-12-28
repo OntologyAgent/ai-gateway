@@ -1,22 +1,23 @@
 ---
 name: design-review
-description: Use when reviewing an AI-Gateway design document before tests and implementation start, checking requirement coverage, contracts, impacts, rollback, and test mapping.
+description: Use when the independent requirements-design QA reviews an AI-Gateway design document before tests and implementation start, checking requirement coverage, contracts, impacts, rollback, and verification mapping.
 ---
 
-# 设计与测试方案审核
+# 设计审核
 
-规则以 `docs/design.md` 为准。只读核对，不改设计文档。
+规则以 `docs/design.md` 为准。由独立的需求设计QA 执行，只读核对，不改设计文档、不写设计、不合并 PR。
 
-1. 读议题的验收条件（以议题当前内容为准）和设计文档。
+1. 读议题的验收条件（以议题当前内容为准）和设计文档，记录被审设计分支的提交号或内容哈希。
 2. 检查需求覆盖：每条验收条件（AC-1 等）是否都有设计落点。缺覆盖就判 FAIL。
 3. 检查是否复述需求：设计文档是否大段抄写议题场景。发现就判 FAIL，要求改为按验收编号引用。
 4. 检查契约与影响：接口形状、错误码、权限、数据结构、对外协议是否写清；是否说明对钱、权限、数据结构、对外协议各自的影响。缺项就判 FAIL。
 5. 检查取舍与回滚：是否写了放弃了什么、为什么、怎么回滚。缺项就判 FAIL。
-6. 检查测试映射：每条验收条件是否有测试名或明确的人工验收步骤；是否有"测不到"的场景。发现测不到就判 FAIL。
+6. 检查验证映射：每条验收条件是否有验证方式或明确的人工验收步骤；验证方式和测试名只能由测试工程师在 `docs/test/<议题号>-<短名>.md` 测试方案中确定，测试代码QA 审核覆盖，本审核不要求测试名。发现测不到的场景就判 FAIL。审核时可以在反馈里给验证映射参考，但不写测试方案、不写测试名。
 7. 检查是否写过程：是否混入进度、当前状态、"待确认""已确认"。发现就判 FAIL，要求移到议题评论。
 8. 输出：
    - 结论：`VERDICT: PASS` 或 `VERDICT: FAIL`
+   - 被审版本：设计提交号或内容哈希
    - 逐条问题：哪个验收条件/段落、什么问题、怎么改
    - 通过时也列出可改进建议（不阻塞）
 
-用户确认仍是最终关口；审核通过只表示可以交给用户确认，不代表可以开始写测试。
+结论交 COO 留痕。PASS 后由 COO 按证据推进 `已设计`，常规设计不要求 owner 逐条确认；FAIL 退回开发工程师。设计经审核后变更必须重新审核，旧 PASS 无效。不需要设计的，核对议题里的理由并审核通过后交 COO 推进，测试工程师从最新 `main` 创建 Issue 分支。同一问题两轮未解决，由 COO 升级给产品总监，必要时经 COO 找 owner 确认。需求设计QA 与测试代码QA 使用同一套真实高风险口径：高风险只限不可逆数据迁移、破坏性对外协议变更、重大钱/权限风险等真正高风险，由产品总监在任务单中按实际影响标记或审核者提出，常规设计即使涉及数据结构也不自动升档；升 xhigh 由 owner 决定并留痕，但不阻塞 high 审核和 COO 推进，除非产品总监明确要求等升档；升 xhigh 复审 FAIL 时，COO 回退 `已设计` 并通知开发工程师修改设计、重新审核，测试暂停。产品方向或重大范围变更由 owner 最终确认。需求设计QA 只审故事和设计，不审核测试代码，不合并 PR。

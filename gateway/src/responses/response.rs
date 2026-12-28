@@ -1055,9 +1055,9 @@ mod tests {
         assert!(codes(&diagnostics).contains(&DIAG_UPSTREAM_NOT_ANTHROPIC));
     }
 
-    /// 上游 3xx：不透传，502 + 诊断。
+    /// 上游 3xx 不再由纯转换函数改写成 502；转换入口在进入转换前按直通规则透传。
     #[test]
-    fn redirect_is_not_passed_through() {
+    fn redirect_is_not_converted_to_502() {
         let converted = convert_non_stream(302, b"", &no_echo());
         let ConvertedResponse::Error {
             status,
@@ -1067,8 +1067,13 @@ mod tests {
         else {
             panic!("3xx 不能变成成功响应");
         };
-        assert_eq!(status, 502);
-        assert!(codes(&diagnostics).contains(&DIAG_UPSTREAM_REDIRECT));
+        assert_eq!(status, 302, "3xx 不应被纯转换函数改写成 502");
+        assert!(
+            !codes(&diagnostics)
+                .iter()
+                .any(|code| *code == "upstream_redirect_not_followed"),
+            "3xx 转 502 分支与诊断应已移除: {diagnostics:?}"
+        );
     }
 
     /// 上游错误：状态码、message 原文、code 都保留，只换 type 与信封形状。

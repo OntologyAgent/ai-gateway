@@ -34,7 +34,7 @@ scripts/build-images.sh test                       # 构建测试镜像（生产
 - 常规故事和设计不设 owner 逐条确认停点：产品经理写故事、开发写设计，交独立的需求设计QA 审核（`story-review` / `design-review`），PASS 后由 COO 按证据推进；产品方向或重大范围变更由 owner 最终确认。故事审核用内容哈希作版本键（只勾选 AC 不算内容变更），设计审核绑定提交号或内容哈希，审后内容变更必须重新审核；需求设计QA 与测试代码QA 使用同一套真实高风险口径：只限不可逆数据迁移、破坏性对外协议变更、重大钱/权限风险等真正高风险，由产品总监在任务单标记或审核者提出，常规设计涉及数据结构不自动升档；升 xhigh 由 owner 决定并留痕，但不阻塞 high 审核和 COO 推进，除非产品总监明确要求等升档；owner 已定审核档位的议题，派审核任务单时直接用该档位，不先按 high 审一遍；升 xhigh 复审 FAIL 时按问题归属处理：设计问题回 `已设计` 并通知开发修改设计、测试暂停；代码或测试问题回 `开发中` 由对应角色修复。
 - 需求跟踪只走 GitHub issue 与 Projects 看板：一个用户故事一个 issue，按 `docs/requirements.md` 的 INVEST、标签与九状态标准维护，不在文档里另建需求清单。
 - 拉取请求开出后，独立的测试代码QA 会自动评论对齐评审表与 `VERDICT`，只审不合并。功能 PR 缺 `docs/test/<议题号>-<短名>.md` 测试方案判测试对齐不通过；测试方案和失败测试随实现一起推送；只有发版 PR 和前审 PASS 的流程与文档类 PR 不适用测试方案要求，其他关联需求、缺陷或技术债议题的 PR 保留。测试覆盖审核、最新 head 对齐审核、产品经理功能验收结论（含完整 head SHA，环境构建提交 = 当前 PR head = 运维 Issue 评论交付的完整提交，AC 已由产品经理打勾）和检查全绿都满足后，由测试代码QA 使用最新完整 head SHA 与 `--match-head-commit` 合并 PR；作者不评审自己的产出。
-- 凭证只走环境变量，不写进文件、提交或聊天；不读、不复制、不打印 `.local/` 和 `keys/`。唯一例外：测试工程师、产品经理验收时在仓库根目录运行 `grep -E '^UAT_ADMIN_(LOGIN|PASSWORD)=' aigateway-admin/.local/test.env`，只读取 `UAT_ADMIN_LOGIN`、`UAT_ADMIN_PASSWORD` 登录测试环境管理员账号，见 [docs/environments.md](docs/environments.md)「验收账号」；口令不贴聊天、不进提交，生产 `.local/prod.env`、本机联调 `.local/env.sh`、`.local/prod/data/`、`.local/db/` 和 `keys/` 仍不读、不复制、不打印。
+- 凭证只走环境变量，不写进文件、提交或聊天；不读、不复制、不打印 `.local/` 和 `keys/`。唯一例外：测试工程师、产品经理验收时在启动测试环境的同一检出（工作树）的仓库根目录运行 `grep -E '^UAT_ADMIN_(LOGIN|PASSWORD)=' aigateway-admin/.local/test.env`，只读取 `UAT_ADMIN_LOGIN`、`UAT_ADMIN_PASSWORD` 登录测试环境管理员账号，见 [docs/environments.md](docs/environments.md)「验收账号」；口令不贴聊天、不进提交，生产 `.local/prod.env`、本机联调 `.local/env.sh`、`.local/prod/data/`、`.local/db/` 和 `keys/` 仍不读、不复制、不打印。
 - 参考实现按 [docs/references/README.md](docs/references/README.md) 读取：LiteLLM、cc-switch 引用注明提交和 `文件:行`；LiteLLM `LICENSE:1-4` 说明 `litellm/enterprise/` 为商业许可，禁止复制、移植，MIT 示例限 MIT 目录；移植 MIT 代码除注明出处外，必须保留原版权声明和 MIT 许可全文，放建议路径 `THIRD_PARTY_NOTICES.md` 或对应源文件头；new-api 是 AGPL 只当规格读，不复制代码、注释或长段文案；不读 `reference/litellm-runtime/.env`。检索证据按 `docs/workflow.md` 的“参考实现与检索证据”记录；本机无克隆或许可不明的写“未核对”，不编造、不复制。工具用 `rg`、`gh`、`orca search`、Context7，Serena 激活后只读导航；firecrawl 和 episodic-memory 暂不启用。
 - 不要用 `--no-verify` 跳过钩子，除非经 COO 找 owner 确认并获准，并在 PR 里写明理由。
 - 身份模型里团队是第一位的。代码里的 `tenant`、`Subject` 是旧模型留下的内部实现（租户参数由管理面自动补上，不对外），不要当成产品概念。新功能按用户、团队、项目、Agent、组织来设计。
@@ -43,7 +43,7 @@ scripts/build-images.sh test                       # 构建测试镜像（生产
 
 # Gotchas
 
-- `aigateway-admin/.local/` 是本机口令和本机库，已被忽略：不复制、不打印；测试环境验收账号只按第 36 行的明示命令读取。
+- `aigateway-admin/.local/` 是本机口令和本机库，已被忽略：不复制、不打印；测试环境验收账号只按第 37 行的明示命令读取。
 - `reference/litellm-runtime` 是本机运行 LiteLLM 的容器编排，不是参考代码案例；禁止读取其 `.env`。
 - Rust 构建产物在仓库外的共用目录，所有工作树共用。不要跑 `cargo clean`，那会把别的工作树的产物一起清掉。
 - 本机联调端口是写死的（网关 18080、管理面 8788），多个检出同时起会冲突。

@@ -7,15 +7,25 @@
 import type { GatewayState, Snapshot } from "./gateway";
 
 export type ReloadOutcome =
-  | { kind: "success"; loadedAt: string | null }
+  | { kind: "success"; loadedAt: string | null; endpointsCleared?: boolean }
   | { kind: "failure"; reason: string; dbHash: string | null };
 
-export type ReloadResult = { ok: true; loadedAt?: string | null } | { ok: false; detail: string };
+export type ReloadResult =
+  | { ok: true; loadedAt?: string | null; endpointsCleared?: boolean }
+  | { ok: false; detail: string; errorBody?: Record<string, unknown> };
 
 export type BottomNotice = { tone: "ok" | "warn" | "plain" | "muted"; text: string };
 
+export type EmptyEndpointsConfirm = { keptCount: number; text: string };
+
 export function outcomeFromReload(result: ReloadResult, snapshotAfter: GatewayState | null): ReloadOutcome {
-  if (result.ok) return { kind: "success", loadedAt: result.loadedAt ?? null };
+  if (result.ok) {
+    return {
+      kind: "success",
+      loadedAt: result.loadedAt ?? null,
+      ...(result.endpointsCleared === true ? { endpointsCleared: true } : {}),
+    };
+  }
   const dbHash = snapshotAfter?.kind === "ok" ? snapshotAfter.snapshot.db_content_hash : null;
   return { kind: "failure", reason: result.detail, dbHash };
 }
@@ -26,7 +36,36 @@ export function reloadDoneText(state: GatewayState | null, outcome: ReloadOutcom
   const snapshot = state.snapshot;
   if (!snapshot.registry_loaded || !snapshot.in_sync || snapshot.db_error) return null;
   if (snapshot.loaded_at !== outcome.loadedAt) return null;
+  if (outcome.endpointsCleared) {
+    return "重载完成，网关已加载 0 个启用接入点；后续模型请求会退到单上游兜底。";
+  }
   return `重载完成，网关已加载 ${snapshot.endpoint_count} 个接入点`;
+}
+
+const emptyEndpointsConfirmText = (keptCount: number): string =>
+  `库里的启用接入点已是 0 个，当前加载 ${keptCount} 个；继续会加载 0 个启用接入点，之后所有模型请求会退到单上游兜底，登记里的选路、协议和凭证配置不再生效；取消则保持当前快照和线路`;
+
+/** #188：点「立即重载」前或网关返回 409 时，判断是否需要弹出清空启用接入点的确认框。 */
+export function emptyEndpointsConfirm(
+  state: GatewayState | null,
+  gatewayError?: unknown,
+): EmptyEndpointsConfirm | null {
+  if (gatewayError && typeof gatewayError === "object") {
+    const error = gatewayError as Record<string, unknown>;
+    if (error.error !== "empty_endpoints_confirmation_required") return null;
+    const kept = error.kept_endpoint_count;
+    if (typeof kept === "number" && Number.isFinite(kept) && kept > 0) {
+      return { keptCount: kept, text: emptyEndpointsConfirmText(kept) };
+    }
+    return null;
+  }
+  if (!state || state.kind !== "ok") return null;
+  const snapshot = state.snapshot;
+  if (!snapshot.registry_loaded || snapshot.db_error) return null;
+  if (snapshot.endpoint_count > 0 && snapshot.db_endpoint_count === 0) {
+    return { keptCount: snapshot.endpoint_count, text: emptyEndpointsConfirmText(snapshot.endpoint_count) };
+  }
+  return null;
 }
 
 export function activeReloadFailure(state: GatewayState | null, outcome: ReloadOutcome | null): string | null {

@@ -113,5 +113,53 @@ class GatewayReloadAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(doc["detail"], "旧版网关只有英文原因")
 
 
+    async def test_reload_success_passes_through_skipped_endpoints_fields(self) -> None:
+        """#190：管理面代理代码不改，网关新增字段原样透传，旧字段与审计口径不变。"""
+        gateway_body = {
+            "reloaded": True,
+            "endpoint_count": 4,
+            "content_hash": "abc",
+            "loaded_at": "2026-12-27T10:00:00Z",
+            "group_count": 2,
+            "loaded_endpoint_count": 3,
+            "skipped_endpoints": [
+                {
+                    "endpoint_id": "d2",
+                    "reason": "credential_env_missing",
+                    "reason_text": "接入点 d2 的凭证环境变量 KEY_D2 没设或为空：已跳过",
+                }
+            ],
+        }
+        with self.gateway_client(lambda request: httpx.Response(200, json=gateway_body)):
+            response = await self.client.post("/api/gateway/reload")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), gateway_body, "新字段随响应体原样透传，旧字段不动")
+        self.run_admin.assert_awaited_once()
+        doc = self.run_admin.await_args.args[0]
+        self.assertEqual(doc["kind"], "reload")
+        self.assertEqual(doc["outcome"], "ok")
+        self.assertEqual(doc["detail"], "已加载 4 个接入点", "审计仍按 endpoint_count 记加载条数")
+        self.assertNotIn("sk-", response.text)
+
+    async def test_reload_success_from_old_gateway_without_skipped_fields_passes_through(self) -> None:
+        """#190：旧网关响应缺两个字段时不伪造，原样透传，按无跳过处理。"""
+        gateway_body = {
+            "reloaded": True,
+            "endpoint_count": 2,
+            "content_hash": "abc",
+            "loaded_at": "2026-12-27T10:00:00Z",
+            "group_count": 1,
+        }
+        with self.gateway_client(lambda request: httpx.Response(200, json=gateway_body)):
+            response = await self.client.post("/api/gateway/reload")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), gateway_body)
+        self.assertNotIn("loaded_endpoint_count", response.json())
+        self.assertNotIn("skipped_endpoints", response.json())
+        doc = self.run_admin.await_args.args[0]
+        self.assertEqual(doc["outcome"], "ok")
+        self.assertEqual(doc["detail"], "已加载 2 个接入点")
+
+
 if __name__ == "__main__":
     unittest.main()

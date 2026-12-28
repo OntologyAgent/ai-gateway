@@ -138,3 +138,167 @@ test("Pending.tsx 与侧栏接线到纯函数，不内联旧的重载失败判�
   assert.match(panel, /dbErrorText\(/);
   assert.doesNotMatch(panel, /reloadError/);
 });
+
+// ─── #190 重载跳过接入点的结果说明 ───────────────────────────────────────────
+
+const SKIP_SENTENCE_D2 = "接入点 d2 的凭证环境变量 KEY_D2 没设或为空：已跳过";
+const SKIP_SENTENCE_D1_KEK = "接入点 d1 的密钥存在库里，但没配总钥匙（AGW_KEK / AGW_KEK_FILE）：已跳过";
+const SKIP_SENTENCE_D3 = "接入点 d3 的密文解不开（总钥匙不对或密文被改过）：已跳过";
+const skipOf = (endpointId, reasonText, reason = "credential_env_missing") => ({
+  endpointId,
+  reason,
+  reasonText,
+});
+
+test("#190 跳过提示：主句用 loaded_endpoint_count 与跳过条数，逐条列出原因不合并", () => {
+  const loadedAt = "2026-12-27T10:00:02Z";
+  const skippedEndpoints = [
+    skipOf("d1", SKIP_SENTENCE_D1_KEK, "credential_missing_kek"),
+    skipOf("d2", SKIP_SENTENCE_D2),
+    skipOf("d3", SKIP_SENTENCE_D3, "credential_decrypt_failed"),
+    // 同一原因的两条也各自成行，不按原因合并；附带字段不得渲染到页面。
+    { ...skipOf("d4", SKIP_SENTENCE_D2), credential: "sk-should-not-render", ciphertext: "deadbeef", kek: "kekshouldnotrender" },
+  ];
+  const outcome = outcomeFromReload(
+    { ok: true, loadedAt, loadedEndpointCount: 2, skippedEndpoints, endpointsCleared: false },
+    null,
+  );
+  const state = ok(snapshot({ endpoint_count: 6, loaded_at: loadedAt }));
+  const notice = pendingNotice(state, outcome);
+
+  assert.equal(notice.tone, "warn");
+  assert.equal(notice.text, "重载完成，网关已加载 2 个接入点；4 个启用接入点未加载（被跳过）：");
+  assert.deepEqual(notice.details, [SKIP_SENTENCE_D1_KEK, SKIP_SENTENCE_D2, SKIP_SENTENCE_D3, SKIP_SENTENCE_D2]);
+
+  const rendered = JSON.stringify(notice);
+  for (const forbidden of ["sk-should-not-render", "deadbeef", "kekshouldnotrender"]) {
+    assert.equal(rendered.includes(forbidden), false, `页面不得渲染凭证值、密文或总钥匙：${rendered}`);
+  }
+});
+
+test("#190 全部跳过提示：加载 0 个且全部未加载，不当作清空或全部生效", () => {
+  const loadedAt = "2026-12-27T10:00:03Z";
+  const skippedEndpoints = [
+    skipOf("d1", SKIP_SENTENCE_D1_KEK, "credential_missing_kek"),
+    skipOf("d2", SKIP_SENTENCE_D2),
+  ];
+  const outcome = outcomeFromReload(
+    { ok: true, loadedAt, loadedEndpointCount: 0, skippedEndpoints },
+    null,
+  );
+  // endpoint_count 仍为 2（含被跳过行），页面不能用它冒充加载成功数。
+  const state = ok(snapshot({ endpoint_count: 2, loaded_at: loadedAt }));
+  const notice = pendingNotice(state, outcome);
+
+  assert.equal(notice.tone, "warn");
+  assert.equal(
+    notice.text,
+    "重载完成，网关已加载 0 个接入点；全部 2 个启用接入点未加载（被跳过），本次没有启用接入点生效：",
+  );
+  assert.deepEqual(notice.details, [SKIP_SENTENCE_D1_KEK, SKIP_SENTENCE_D2]);
+  assert.doesNotMatch(notice.text, /网关已加载 2 个接入点/, "不得显示成全部生效");
+  assert.equal(notice.details?.length, 2, "逐条列出、不遗漏");
+});
+
+test("#190 无跳过与旧网关缺字段：仍用原来的完成文案，不出跳过提示", () => {
+  const loadedAt = "2026-12-27T10:00:04Z";
+  const state = ok(snapshot({ endpoint_count: 2, loaded_at: loadedAt }));
+
+  const noSkip = outcomeFromReload(
+    { ok: true, loadedAt, loadedEndpointCount: 2, skippedEndpoints: [] },
+    null,
+  );
+  assert.deepEqual(pendingNotice(state, noSkip), {
+    tone: "ok",
+    text: "重载完成，网关已加载 2 个接入点",
+  });
+
+  // 旧版网关响应没有 loaded_endpoint_count 与 skipped_endpoints：按无跳过处理。
+  const oldGateway = outcomeFromReload({ ok: true, loadedAt }, null);
+  const oldNotice = pendingNotice(state, oldGateway);
+  assert.deepEqual(oldNotice, {
+    tone: "ok",
+    text: "重载完成，网关已加载 2 个接入点",
+  });
+  assert.equal("details" in oldNotice, false, "旧网关不出现空行或空警告");
+
+  // 只有新计数、没有跳过数组也按无跳过处理。
+  const partial = outcomeFromReload({ ok: true, loadedAt, loadedEndpointCount: 2 }, null);
+  assert.deepEqual(pendingNotice(state, partial), {
+    tone: "ok",
+    text: "重载完成，网关已加载 2 个接入点",
+  });
+});
+
+test("#190 与 #188 互斥：清空提示优先，跳过提示不与清空并排出现", () => {
+  const loadedAt = "2026-12-27T10:00:05Z";
+  const skipped = skipOf("d1", SKIP_SENTENCE_D1_KEK, "credential_missing_kek");
+
+  // 有跳过时 endpoint_count 大于 0，不是清空：显示跳过提示。
+  const allSkipped = outcomeFromReload(
+    { ok: true, loadedAt, loadedEndpointCount: 0, skippedEndpoints: [skipped], endpointsCleared: false },
+    null,
+  );
+  const allSkippedNotice = pendingNotice(ok(snapshot({ endpoint_count: 1, loaded_at: loadedAt })), allSkipped);
+  assert.equal(allSkippedNotice.tone, "warn");
+  assert.match(allSkippedNotice.text, /被跳过/);
+  assert.deepEqual(allSkippedNotice.details, [SKIP_SENTENCE_D1_KEK]);
+
+  const state = ok(snapshot({ endpoint_count: 0, loaded_at: loadedAt }));
+
+  // #188 清空响应（endpoints_cleared=true，skipped_endpoints 为空）不出现跳过提示。
+  const cleared = outcomeFromReload(
+    { ok: true, loadedAt, loadedEndpointCount: 0, skippedEndpoints: [], endpointsCleared: true },
+    null,
+  );
+  const clearedNotice = pendingNotice(state, cleared);
+  assert.doesNotMatch(clearedNotice.text, /被跳过/);
+  assert.equal("details" in clearedNotice, false);
+
+  // 即使数据异常地同时带了清空标记与跳过清单，也只按清空优先，不并排显示跳过条目。
+  const contradictory = outcomeFromReload(
+    {
+      ok: true,
+      loadedAt,
+      loadedEndpointCount: 0,
+      skippedEndpoints: [skipped],
+      endpointsCleared: true,
+    },
+    null,
+  );
+  const contradictoryNotice = pendingNotice(state, contradictory);
+  assert.doesNotMatch(contradictoryNotice.text, /被跳过/);
+  assert.equal("details" in contradictoryNotice, false);
+});
+
+test("#190 跳过提示只对本次重载的快照有效，快照换过或库又变了就消失", () => {
+  const loadedAt = "2026-12-27T10:00:06Z";
+  const skippedEndpoints = [skipOf("d2", SKIP_SENTENCE_D2)];
+  const outcome = outcomeFromReload(
+    { ok: true, loadedAt, loadedEndpointCount: 1, skippedEndpoints },
+    null,
+  );
+  const current = ok(snapshot({ endpoint_count: 2, loaded_at: loadedAt }));
+  assert.equal(pendingNotice(current, outcome).details?.length, 1);
+
+  const laterReload = ok(snapshot({ endpoint_count: 2, loaded_at: "2026-12-27T10:00:09Z" }));
+  const afterLater = pendingNotice(laterReload, outcome);
+  assert.equal("details" in afterLater, false);
+  assert.doesNotMatch(afterLater.text, /被跳过/);
+
+  const drifted = ok(
+    snapshot({ endpoint_count: 2, loaded_at: loadedAt, db_content_hash: "bbb", in_sync: false }),
+  );
+  const afterDrift = pendingNotice(drifted, outcome);
+  assert.equal("details" in afterDrift, false);
+  assert.doesNotMatch(afterDrift.text, /被跳过/);
+});
+
+test("#190 待重载页与网关字段接线：解析 snake_case 新字段并逐条渲染原因", () => {
+  const gateway = readFileSync(join(sourceRoot, "lib/gateway.ts"), "utf8");
+  for (const field of ["loaded_endpoint_count", "skipped_endpoints", "endpoint_id", "reason_text"]) {
+    assert.ok(gateway.includes(field), `gateway.ts 必须解析网关字段 ${field}`);
+  }
+  const pending = readFileSync(join(sourceRoot, "pages/Pending.tsx"), "utf8");
+  assert.match(pending, /\bdetails\b/, "Pending.tsx 必须渲染结果提示卡里的逐条原因");
+});

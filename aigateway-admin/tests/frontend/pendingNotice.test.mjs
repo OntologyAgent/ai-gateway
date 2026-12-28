@@ -150,7 +150,7 @@ const skipOf = (endpointId, reasonText, reason = "credential_env_missing") => ({
   reasonText,
 });
 
-test("#190 跳过提示：主句用 loaded_endpoint_count 与跳过条数，逐条列出原因不合并", () => {
+test("#190 跳过提示：主句用 loadedEndpointCount 与跳过条数，逐条列出原因不合并", () => {
   const loadedAt = "2026-12-27T10:00:02Z";
   const skippedEndpoints = [
     skipOf("d1", SKIP_SENTENCE_D1_KEK, "credential_missing_kek"),
@@ -168,6 +168,11 @@ test("#190 跳过提示：主句用 loaded_endpoint_count 与跳过条数，逐�
 
   assert.equal(notice.tone, "warn");
   assert.equal(notice.text, "重载完成，网关已加载 2 个接入点；4 个启用接入点未加载（被跳过）：");
+  assert.ok(Array.isArray(notice.details), "details 必须是逐条原因数组");
+  assert.ok(
+    notice.details.every((line) => typeof line === "string"),
+    "details 每项是一行原因文本",
+  );
   assert.deepEqual(notice.details, [SKIP_SENTENCE_D1_KEK, SKIP_SENTENCE_D2, SKIP_SENTENCE_D3, SKIP_SENTENCE_D2]);
 
   const rendered = JSON.stringify(notice);
@@ -213,7 +218,7 @@ test("#190 无跳过与旧网关缺字段：仍用原来的完成文案，不出
     text: "重载完成，网关已加载 2 个接入点",
   });
 
-  // 旧版网关响应没有 loaded_endpoint_count 与 skipped_endpoints：按无跳过处理。
+  // 旧版网关响应缺少两个新字段（gateway.ts 映射后对应字段为 undefined）：按无跳过处理。
   const oldGateway = outcomeFromReload({ ok: true, loadedAt }, null);
   const oldNotice = pendingNotice(state, oldGateway);
   assert.deepEqual(oldNotice, {
@@ -294,11 +299,47 @@ test("#190 跳过提示只对本次重载的快照有效，快照换过或库又
   assert.doesNotMatch(afterDrift.text, /被跳过/);
 });
 
-test("#190 待重载页与网关字段接线：解析 snake_case 新字段并逐条渲染原因", () => {
+test("#190 待重载页与网关字段接线：gateway.ts 把网关蛇形 JSON 映射为 camelCase，Pending 逐条渲染原因", () => {
   const gateway = readFileSync(join(sourceRoot, "lib/gateway.ts"), "utf8");
-  for (const field of ["loaded_endpoint_count", "skipped_endpoints", "endpoint_id", "reason_text"]) {
+  // 外部契约（网关 JSON）是 snake_case，gateway.ts 负责解析。
+  for (const field of [
+    "loaded_endpoint_count",
+    "skipped_endpoints",
+    "endpoint_id",
+    "reason_text",
+    "endpoints_cleared",
+  ]) {
     assert.ok(gateway.includes(field), `gateway.ts 必须解析网关字段 ${field}`);
   }
+  // 内部契约（ReloadResult / SkippedEndpoint）统一 camelCase，与现有 loadedAt 一致。
+  for (const field of [
+    "loadedEndpointCount",
+    "skippedEndpoints",
+    "endpointId",
+    "reasonText",
+    "endpointsCleared",
+  ]) {
+    assert.ok(gateway.includes(field), `gateway.ts 必须产出 camelCase 字段 ${field}`);
+  }
+  // pendingNotice 只消费 camelCase 内部字段，不把网关蛇形字段透传进来。
+  const noticeSource = readFileSync(join(sourceRoot, "lib/pendingNotice.ts"), "utf8");
+  for (const field of [
+    "loaded_endpoint_count",
+    "skipped_endpoints",
+    "endpoint_id",
+    "reason_text",
+    "endpoints_cleared",
+  ]) {
+    assert.equal(
+      noticeSource.includes(field),
+      false,
+      `pendingNotice.ts 不得直接引用网关蛇形字段 ${field}`,
+    );
+  }
   const pending = readFileSync(join(sourceRoot, "pages/Pending.tsx"), "utf8");
-  assert.match(pending, /\bdetails\b/, "Pending.tsx 必须渲染结果提示卡里的逐条原因");
+  assert.match(
+    pending,
+    /(?:notice\.details|\{[^}]*\bdetails\b[^}]*\}\s*=\s*notice)/,
+    "Pending.tsx 必须渲染结果提示卡里的逐条原因 details",
+  );
 });

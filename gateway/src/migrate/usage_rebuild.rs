@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 
 use super::spec::{EXIT_FAILED, EXIT_INVALID, EXIT_OK};
 use super::store::{backup_db, open, restore_backup};
@@ -14,8 +14,13 @@ fn rebuild_usage() -> &'static str {
 
 /// 读 usage_meta 里记录过的偏移；表或键不存在返回 None。
 pub(crate) async fn stored_usage_offset(pool: &SqlitePool) -> Option<i32> {
+    let mut conn = pool.acquire().await.ok()?;
+    stored_usage_offset_in(&mut conn).await
+}
+
+pub(crate) async fn stored_usage_offset_in(conn: &mut SqliteConnection) -> Option<i32> {
     let row = sqlx::query("SELECT value FROM usage_meta WHERE key = 'day_offset_minutes'")
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await
         .ok()
         .flatten()?;
@@ -23,11 +28,7 @@ pub(crate) async fn stored_usage_offset(pool: &SqlitePool) -> Option<i32> {
     raw.trim().parse::<i32>().ok()
 }
 
-async fn write_usage_meta(pool: &SqlitePool, offset: i32) -> Result<(), String> {
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|error| format!("写 usage_meta 开不了事务：{error}"))?;
+async fn write_usage_meta_in(conn: &mut SqliteConnection, offset: i32) -> Result<(), String> {
     for (key, value) in [
         ("day_offset_minutes", offset.to_string()),
         ("rebuilt_at", crate::time::rfc3339_now()),
@@ -35,24 +36,18 @@ async fn write_usage_meta(pool: &SqlitePool, offset: i32) -> Result<(), String> 
         sqlx::query("INSERT OR REPLACE INTO usage_meta (key, value) VALUES (?1, ?2)")
             .bind(key)
             .bind(value)
-            .execute(&mut *tx)
+            .execute(&mut *conn)
             .await
             .map_err(|error| format!("写 usage_meta 失败：{error}"))?;
     }
-    tx.commit()
-        .await
-        .map_err(|error| format!("写 usage_meta 提交失败：{error}"))
+    Ok(())
 }
 
-/// 按指定偏移从 usage_events 全量重建 usage_daily，并在同一事务里写 usage_meta。
-/// 返回重建后的日汇总 calls 合计；明细数对不上会回滚。
-pub(crate) async fn rebuild_usage_daily(pool: &SqlitePool, offset: i32) -> Result<i64, String> {
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|error| format!("重建日汇总开不了事务：{error}"))?;
+/// 按指定偏移从 usage_events 全量重建 usage_daily 并写 usage_meta，用调用方给的事务连接。
+/// 返回重建后的日汇总 calls 合计；明细数对不上时返回错误，由调用方回滚事务。
+async fn rebuild_usage_daily_in(conn: &mut SqliteConnection, offset: i32) -> Result<i64, String> {
     sqlx::query("DELETE FROM usage_daily")
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await
         .map_err(|error| format!("清空 usage_daily 失败：{error}"))?;
     sqlx::query(
@@ -87,15 +82,15 @@ pub(crate) async fn rebuild_usage_daily(pool: &SqlitePool, offset: i32) -> Resul
     GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13"#,
     )
     .bind(offset)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await
     .map_err(|error| format!("重建 usage_daily 失败：{error}"))?;
     let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM usage_events")
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *conn)
         .await
         .map_err(|error| format!("数明细失败：{error}"))?;
     let daily: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(calls), 0) FROM usage_daily")
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *conn)
         .await
         .map_err(|error| format!("数日汇总失败：{error}"))?;
     if events != daily {
@@ -103,17 +98,17 @@ pub(crate) async fn rebuild_usage_daily(pool: &SqlitePool, offset: i32) -> Resul
             "重建后明细 {events} 条与日汇总 {daily} 条对不上，事务已回滚"
         ));
     }
-    for (key, value) in [
-        ("day_offset_minutes", offset.to_string()),
-        ("rebuilt_at", crate::time::rfc3339_now()),
-    ] {
-        sqlx::query("INSERT OR REPLACE INTO usage_meta (key, value) VALUES (?1, ?2)")
-            .bind(key)
-            .bind(value)
-            .execute(&mut *tx)
-            .await
-            .map_err(|error| format!("写 usage_meta 失败：{error}"))?;
-    }
+    write_usage_meta_in(conn, offset).await?;
+    Ok(daily)
+}
+
+/// 按指定偏移从 usage_events 全量重建 usage_daily，并在同一事务里写 usage_meta。
+pub(crate) async fn rebuild_usage_daily(pool: &SqlitePool, offset: i32) -> Result<i64, String> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| format!("重建日汇总开不了事务：{error}"))?;
+    let daily = rebuild_usage_daily_in(&mut tx, offset).await?;
     tx.commit()
         .await
         .map_err(|error| format!("重建事务提交失败：{error}"))?;
@@ -121,19 +116,20 @@ pub(crate) async fn rebuild_usage_daily(pool: &SqlitePool, offset: i32) -> Resul
 }
 
 /// 迁移收尾对齐：meta 已一致就不动；缺 meta 且目标为 UTC 只补记录；其余按目标偏移重建。
-pub(crate) async fn ensure_usage_daily_offset(
-    pool: &SqlitePool,
+/// 写在调用方的事务连接里，与同版本的结构变更和版本记录一起提交或回滚。
+pub(crate) async fn ensure_usage_daily_offset_in(
+    conn: &mut SqliteConnection,
     offset: i32,
 ) -> Result<bool, String> {
-    let stored = stored_usage_offset(pool).await;
+    let stored = stored_usage_offset_in(conn).await;
     if stored == Some(offset) {
         return Ok(false);
     }
     if stored.is_none() && offset == 0 {
-        write_usage_meta(pool, 0).await?;
+        write_usage_meta_in(conn, 0).await?;
         return Ok(false);
     }
-    rebuild_usage_daily(pool, offset).await?;
+    rebuild_usage_daily_in(conn, offset).await?;
     Ok(true)
 }
 

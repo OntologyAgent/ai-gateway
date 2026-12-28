@@ -1,17 +1,18 @@
 //! `admin migrate` 命令入口、单库执行引擎与报告。
 //!
-//! 写入顺序固定：有待执行步骤才备份 → 每个版本一个事务（结构变更与版本记录同一事务）→ 按备份还原。
+//! 命令分三段：先只读预检全部库（不通过就整体失败、谁都不动）→ 对全部待迁移库探占用并生成备份
+//! → 逐库执行迁移；每版本一个事务（结构变更与版本记录同一事务），执行失败按备份还原。
 //! 本模块不碰启动路径与请求路径；命令入口经 `migrate::maybe_run` 转出。
 
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use sqlx::{Row, SqlitePool};
+use sqlx::SqlitePool;
 
 use super::spec::{
     Migration, Step, EXIT_FAILED, EXIT_INVALID, EXIT_OK, KEYS, MIGRATIONS_DDL, REGISTRY, USAGE,
 };
-use super::store::{backup_db, column_names, open, restore_backup};
+use super::store::{backup_db, column_names, occupied_error, open, probe_writable, restore_backup};
 use super::usage_rebuild::{ensure_usage_daily_offset, run_rebuild_daily, stored_usage_offset};
 
 // ─── 报告 ────────────────────────────────────────────────────────────────────
@@ -129,9 +130,28 @@ async fn run(args: &[String]) -> i32 {
         return EXIT_INVALID;
     }
 
+    // 一、只读预检全部库：任何一库有问题都整体拒绝，不备份、不执行。
+    let mut reports = Vec::with_capacity(stores.len());
+    let mut pending_lists = Vec::with_capacity(stores.len());
+    for store in &stores {
+        let (report, pending) = preflight_store(store).await;
+        reports.push(report);
+        pending_lists.push(pending);
+    }
+    let preflight_ok = reports.iter().all(|report| report.error.is_none());
+    if !preflight_ok || plan_only {
+        if preflight_ok {
+            // 预览只报目标版本与待执行步骤，不动任何库。
+            for report in &mut reports {
+                report.ok = true;
+            }
+        }
+        return finish(reports, plan_only);
+    }
+
     // 用量库的统计时区偏移从同一次命令里的登记库读取；没给登记库就沿用库里已有偏移或 UTC。
     let registry_offset = match stores.iter().find(|store| store.name == "registry") {
-        Some(store) if store.path.exists() => match open(&store.path, true).await {
+        Some(store) => match open(&store.path, true).await {
             Ok(pool) => {
                 let offset = crate::usage_time::read_day_offset(&pool).await;
                 pool.close().await;
@@ -139,17 +159,57 @@ async fn run(args: &[String]) -> i32 {
             }
             Err(_) => None,
         },
-        _ => None,
+        None => None,
     };
-    let mut reports = Vec::with_capacity(stores.len());
-    for store in &stores {
-        let offset = if store.name == "usage" {
+    let pending_indices: Vec<usize> = pending_lists
+        .iter()
+        .enumerate()
+        .filter(|(_, pending)| !pending.is_empty())
+        .map(|(index, _)| index)
+        .collect();
+
+    // 二、先对全部待执行库探占用，全部通过后才逐库生成备份。
+    for &index in &pending_indices {
+        if let Err(error) = probe_writable(&stores[index].path).await {
+            reports[index].error = Some(error);
+            return finish(reports, plan_only);
+        }
+    }
+    let mut backups: Vec<PathBuf> = Vec::with_capacity(pending_indices.len());
+    for &index in &pending_indices {
+        match backup_store(&stores[index], backup_dir.as_deref()).await {
+            Ok((backup, bytes)) => {
+                reports[index].backup = Some(backup.display().to_string());
+                reports[index].backup_bytes = bytes;
+                backups.push(backup);
+            }
+            Err(error) => {
+                reports[index].error = Some(error);
+                return finish(reports, plan_only);
+            }
+        }
+    }
+
+    // 三、逐库执行待执行步骤；执行阶段失败后的还原与跨库报告保持现状。
+    for (position, &index) in pending_indices.iter().enumerate() {
+        let offset = if stores[index].name == "usage" {
             registry_offset
         } else {
             None
         };
-        reports.push(run_store_with(store, plan_only, backup_dir.as_deref(), offset).await);
+        execute_store(
+            &stores[index],
+            &pending_lists[index],
+            &mut reports[index],
+            offset,
+            &backups[position],
+        )
+        .await;
     }
+    finish(reports, plan_only)
+}
+
+fn finish(reports: Vec<StoreReport>, plan_only: bool) -> i32 {
     let ok = reports.iter().all(|report| report.ok);
     let report = Report {
         mode: if plan_only { "plan" } else { "apply" },
@@ -188,19 +248,119 @@ fn duplicate_target(stores: &[Store]) -> Option<(String, String)> {
     None
 }
 
-/// 这个库已经应用过的版本（表不存在 = 空）。
-async fn applied_versions(pool: &SqlitePool) -> Vec<i32> {
-    match sqlx::query("SELECT version FROM schema_migrations ORDER BY version")
-        .fetch_all(pool)
-        .await
-    {
-        Ok(rows) => rows
-            .iter()
-            .filter_map(|row| row.try_get::<i64, _>("version").ok())
-            .map(|version| version as i32)
-            .collect(),
-        Err(_) => Vec::new(),
+// ─── 预检 ────────────────────────────────────────────────────────────────────
+
+fn open_error(error: &sqlx::Error) -> String {
+    match occupied_error(error) {
+        Some(message) => message,
+        None => format!("打不开库：{error}"),
     }
+}
+
+/// 这个库的最大已应用版本；表不存在算 0，读取失败必须报错而不是当成 0。
+async fn max_applied_version(pool: &SqlitePool) -> Result<i32, sqlx::Error> {
+    let has_table: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_table == 0 {
+        return Ok(0);
+    }
+    let max: Option<i64> = sqlx::query_scalar("SELECT MAX(version) FROM schema_migrations")
+        .fetch_one(pool)
+        .await?;
+    Ok(max.unwrap_or(0) as i32)
+}
+
+/// 只读预检一个库：算出当前版本、待执行步骤与目标版本，不改任何文件。
+async fn preflight_store(store: &Store) -> (StoreReport, Vec<&'static Migration>) {
+    let mut report = StoreReport {
+        store: store.name,
+        path: store.path.display().to_string(),
+        before_version: 0,
+        after_version: 0,
+        pending: Vec::new(),
+        applied: Vec::new(),
+        backup: None,
+        backup_bytes: None,
+        ok: false,
+        error: None,
+    };
+    if !store.path.exists() {
+        report.error = Some("库文件不存在（迁移不替人建库：先建空文件或跑建库脚本，再迁）".into());
+        return (report, Vec::new());
+    }
+    let pool = match open(&store.path, true).await {
+        Ok(pool) => pool,
+        Err(error) => {
+            report.error = Some(open_error(&error));
+            return (report, Vec::new());
+        }
+    };
+    let before = match max_applied_version(&pool).await {
+        Ok(version) => version,
+        Err(error) => {
+            report.error = Some(match occupied_error(&error) {
+                Some(message) => message,
+                None => format!("读不到迁移版本：{error}"),
+            });
+            pool.close().await;
+            return (report, Vec::new());
+        }
+    };
+    pool.close().await;
+
+    let newest_known = store
+        .migrations
+        .last()
+        .map(|item| item.version)
+        .unwrap_or(0);
+    report.before_version = before;
+    report.after_version = before;
+    if before > newest_known {
+        report.error = Some(format!(
+            "这个库比本二进制新（库第 {before} 版，本二进制最高第 {newest_known} 版）：换新版本二进制，不降级"
+        ));
+        return (report, Vec::new());
+    }
+
+    let pending: Vec<&'static Migration> = store
+        .migrations
+        .iter()
+        .filter(|item| item.version > before)
+        .collect();
+    report.pending = pending
+        .iter()
+        .map(|item| Pending {
+            version: item.version,
+            name: item.name,
+        })
+        .collect();
+    // 预览与正式执行共用同一个目标版本：待执行步骤里的最大版本，空操作时等于当前版本。
+    if let Some(target) = pending.last() {
+        report.after_version = target.version;
+    }
+    if pending.is_empty() {
+        report.ok = true;
+    }
+    (report, pending)
+}
+
+// ─── 备份与执行 ──────────────────────────────────────────────────────────────
+
+async fn backup_store(
+    store: &Store,
+    backup_dir: Option<&Path>,
+) -> Result<(PathBuf, Option<u64>), String> {
+    let pool = open(&store.path, false)
+        .await
+        .map_err(|error| open_error(&error))?;
+    let backup = backup_db(&pool, &store.path, backup_dir).await;
+    pool.close().await;
+    let backup = backup?;
+    let bytes = std::fs::metadata(&backup).ok().map(|meta| meta.len());
+    Ok((backup, bytes))
 }
 
 /// 一个版本：结构变更与版本记录在同一个事务里，任一条失败整步回滚。
@@ -258,97 +418,20 @@ async fn apply_migration(pool: &SqlitePool, migration: &Migration) -> Result<Str
     Ok(applied_at)
 }
 
-#[cfg(test)]
-pub(crate) async fn run_store(
+async fn execute_store(
     store: &Store,
-    plan_only: bool,
-    backup_dir: Option<&Path>,
-) -> StoreReport {
-    run_store_with(store, plan_only, backup_dir, None).await
-}
-
-pub(crate) async fn run_store_with(
-    store: &Store,
-    plan_only: bool,
-    backup_dir: Option<&Path>,
+    pending: &[&'static Migration],
+    report: &mut StoreReport,
     usage_offset: Option<i32>,
-) -> StoreReport {
-    let mut report = StoreReport {
-        store: store.name,
-        path: store.path.display().to_string(),
-        before_version: 0,
-        after_version: 0,
-        pending: Vec::new(),
-        applied: Vec::new(),
-        backup: None,
-        backup_bytes: None,
-        ok: false,
-        error: None,
-    };
-    if !store.path.exists() {
-        report.error = Some("库文件不存在（迁移不替人建库：先建空文件或跑建库脚本，再迁）".into());
-        return report;
-    }
-    let pool = match open(&store.path, plan_only).await {
+    backup: &Path,
+) {
+    let pool = match open(&store.path, false).await {
         Ok(pool) => pool,
         Err(error) => {
-            report.error = Some(format!("打不开库：{error}"));
-            return report;
+            report.error = Some(open_error(&error));
+            return;
         }
     };
-
-    let versions = applied_versions(&pool).await;
-    let before = versions.last().copied().unwrap_or(0);
-    let newest_known = store
-        .migrations
-        .last()
-        .map(|item| item.version)
-        .unwrap_or(0);
-    report.before_version = before;
-    report.after_version = before;
-    if before > newest_known {
-        report.error = Some(format!(
-            "这个库比本二进制新（库第 {before} 版，本二进制最高第 {newest_known} 版）：换新版本二进制，不降级"
-        ));
-        pool.close().await;
-        return report;
-    }
-
-    let pending: Vec<&Migration> = store
-        .migrations
-        .iter()
-        .filter(|item| item.version > before)
-        .collect();
-    report.pending = pending
-        .iter()
-        .map(|item| Pending {
-            version: item.version,
-            name: item.name,
-        })
-        .collect();
-    if pending.is_empty() {
-        report.ok = true;
-        pool.close().await;
-        return report;
-    }
-    if plan_only {
-        report.ok = true;
-        pool.close().await;
-        return report;
-    }
-
-    // 有待执行步骤才备份；取不到快照就不动手。
-    let backup = match backup_db(&pool, &store.path, backup_dir).await {
-        Ok(path) => path,
-        Err(error) => {
-            report.error = Some(error);
-            pool.close().await;
-            return report;
-        }
-    };
-    report.backup_bytes = std::fs::metadata(&backup).ok().map(|meta| meta.len());
-    report.backup = Some(backup.display().to_string());
-
     for migration in pending {
         match apply_migration(&pool, migration).await {
             Ok(applied_at) => {
@@ -361,10 +444,10 @@ pub(crate) async fn run_store_with(
             }
             Err(error) => {
                 pool.close().await;
-                let restored = restore_backup(&backup, &store.path);
+                let restored = restore_backup(backup, &store.path);
                 let after = match open(&store.path, true).await {
                     Ok(pool) => {
-                        let version = applied_versions(&pool).await.last().copied().unwrap_or(0);
+                        let version = max_applied_version(&pool).await.unwrap_or(0);
                         pool.close().await;
                         version
                     }
@@ -382,7 +465,7 @@ pub(crate) async fn run_store_with(
                         backup.display()
                     ),
                 });
-                return report;
+                return;
             }
         }
     }
@@ -394,8 +477,8 @@ pub(crate) async fn run_store_with(
         };
         if let Err(error) = ensure_usage_daily_offset(&pool, desired).await {
             pool.close().await;
-            let restored = restore_backup(&backup, &store.path);
-            report.after_version = before;
+            let restored = restore_backup(backup, &store.path);
+            report.after_version = report.before_version;
             report.error = Some(match restored {
                 Ok(()) => format!("{error}；已按备份还原，备份在 {}", backup.display()),
                 Err(restore_error) => format!(
@@ -403,10 +486,51 @@ pub(crate) async fn run_store_with(
                     backup.display()
                 ),
             });
-            return report;
+            return;
         }
     }
     report.ok = true;
     pool.close().await;
+}
+
+#[cfg(test)]
+pub(crate) async fn run_store(
+    store: &Store,
+    plan_only: bool,
+    backup_dir: Option<&Path>,
+) -> StoreReport {
+    run_store_with(store, plan_only, backup_dir, None).await
+}
+
+/// 单库跑完三段：预检 → 探占用并备份 → 执行（供单测直接验证单库行为）。
+#[cfg(test)]
+pub(crate) async fn run_store_with(
+    store: &Store,
+    plan_only: bool,
+    backup_dir: Option<&Path>,
+    usage_offset: Option<i32>,
+) -> StoreReport {
+    let (mut report, pending) = preflight_store(store).await;
+    if report.error.is_some() {
+        return report;
+    }
+    if pending.is_empty() || plan_only {
+        report.ok = true;
+        return report;
+    }
+    if let Err(error) = probe_writable(&store.path).await {
+        report.error = Some(error);
+        return report;
+    }
+    let (backup, backup_bytes) = match backup_store(store, backup_dir).await {
+        Ok((backup, bytes)) => (backup, bytes),
+        Err(error) => {
+            report.error = Some(error);
+            return report;
+        }
+    };
+    report.backup_bytes = backup_bytes;
+    report.backup = Some(backup.display().to_string());
+    execute_store(store, &pending, &mut report, usage_offset, &backup).await;
     report
 }

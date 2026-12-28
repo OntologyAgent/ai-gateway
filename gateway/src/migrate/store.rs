@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-use sqlx::{Row, SqlitePool};
+use sqlx::{Connection, Row, SqlitePool};
+
+/// 其他进程持有写锁或独占锁时，报告与标准错误共用的原因说明。
+pub(crate) const OCCUPIED_MESSAGE: &str = "库正被其他进程锁定或占用，无法取得一致备份";
 
 fn open_options(path: &Path, read_only: bool) -> SqliteConnectOptions {
     let options = SqliteConnectOptions::new()
@@ -23,6 +26,43 @@ pub(crate) async fn open(path: &Path, read_only: bool) -> Result<SqlitePool, sql
         .max_connections(1)
         .connect_with(open_options(path, read_only))
         .await
+}
+
+/// 识别 SQLite 的 BUSY/LOCKED（含扩展错误码）：别的进程持有写锁或独占锁，或等待超时。
+fn is_busy_lock(error: &sqlx::Error) -> bool {
+    let sqlx::Error::Database(database) = error else {
+        return false;
+    };
+    if let Some(code) = database.code().and_then(|code| code.parse::<i32>().ok()) {
+        // 主错误码在低 8 位：5 = SQLITE_BUSY，6 = SQLITE_LOCKED。
+        if matches!(code & 0xff, 5 | 6) {
+            return true;
+        }
+    }
+    let message = database.message().to_ascii_lowercase();
+    message.contains("database is locked")
+        || message.contains("database table is locked")
+        || message.contains("database is busy")
+}
+
+/// 锁定/占用错误按统一原因返回；别的错误返回 None，由调用方给出各自上下文。
+pub(crate) fn occupied_error(error: &sqlx::Error) -> Option<String> {
+    is_busy_lock(error).then(|| format!("{OCCUPIED_MESSAGE}：{error}"))
+}
+
+/// 用即时写事务试锁再立即回滚，确认没有别的进程持有写锁或独占锁。
+pub(crate) async fn probe_writable(path: &Path) -> Result<(), String> {
+    let mut conn = sqlx::SqliteConnection::connect_with(&open_options(path, false))
+        .await
+        .map_err(|error| format!("{OCCUPIED_MESSAGE}：{error}"))?;
+    let result = async {
+        sqlx::query("BEGIN IMMEDIATE").execute(&mut conn).await?;
+        sqlx::query("ROLLBACK").execute(&mut conn).await?;
+        Ok::<(), sqlx::Error>(())
+    }
+    .await;
+    let _ = conn.close().await;
+    result.map_err(|error| format!("{OCCUPIED_MESSAGE}：{error}"))
 }
 
 fn backup_stamp() -> String {
@@ -57,7 +97,13 @@ pub(crate) async fn backup_db(
         .bind(target.to_string_lossy().to_string())
         .execute(pool)
         .await
-        .map_err(|error| format!("备份失败（{}）：{error}", target.display()))?;
+        .map_err(|error| {
+            if let Some(message) = occupied_error(&error) {
+                format!("{message}（{}）", target.display())
+            } else {
+                format!("备份失败（{}）：{error}", target.display())
+            }
+        })?;
     Ok(target)
 }
 

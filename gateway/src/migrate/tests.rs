@@ -115,7 +115,7 @@ async fn fresh_keys_and_usage_match_the_expected_columns() {
     let (_dir, keys) = temp_store("fresh-keys");
     let keys_report = run_store(&store("keys", &keys, KEYS), false, None).await;
     assert!(keys_report.ok, "{keys_report:?}");
-    assert_eq!(keys_report.after_version, 13);
+    assert_eq!(keys_report.after_version, 14);
     assert_eq!(
         columns_of(&keys, "organizations").await,
         [
@@ -515,9 +515,9 @@ async fn legacy_store_is_completed_without_touching_rows() {
     let report = run_store(&store("keys", &path, KEYS), false, None).await;
     assert!(report.ok, "{report:?}");
     assert_eq!(report.before_version, 0);
-    assert_eq!(report.after_version, 13);
-    assert_eq!(report.pending.len(), 13);
-    assert_eq!(report.applied.len(), 13);
+    assert_eq!(report.after_version, 14);
+    assert_eq!(report.pending.len(), 14);
+    assert_eq!(report.applied.len(), 14);
     // 老库的版本要全部补上：缺的列都到位。
     let keys_columns = columns_of(&path, "virtual_keys").await;
     for column in [
@@ -556,7 +556,7 @@ async fn legacy_store_is_completed_without_touching_rows() {
     assert!(again.pending.is_empty());
     assert!(again.applied.is_empty());
     assert!(again.backup.is_none());
-    assert_eq!(again.after_version, 13);
+    assert_eq!(again.after_version, 14);
 }
 
 /// 预览：一个字节都不写（连迁移记录表都不建）。
@@ -567,7 +567,7 @@ async fn plan_mode_writes_nothing() {
     let before = std::fs::read(&path).expect("读文件");
     let report = run_store(&store("keys", &path, KEYS), true, None).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.pending.len(), 13);
+    assert_eq!(report.pending.len(), 14);
     assert!(report.applied.is_empty());
     assert!(report.backup.is_none());
     assert_eq!(
@@ -713,7 +713,7 @@ async fn a_store_with_some_columns_already_added_is_completed() {
         .await;
     let report = run_store(&store("keys", &path, KEYS), false, None).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 13);
+    assert_eq!(report.after_version, 14);
     let columns = columns_of(&path, "virtual_keys").await;
     for column in [
         "default_project_id",
@@ -761,7 +761,7 @@ async fn keys_v7_backfills_identity_from_legacy_tables() {
         .await;
     let report = run_store(&store("keys", &path, KEYS), false, None).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 13);
+    assert_eq!(report.after_version, 14);
 
     let pool = open(&path, true).await.expect("只读打开");
     // subjects 里的人 → users；agent → agents；旧 subjects 一行不动。
@@ -845,7 +845,7 @@ async fn keys_v7_backfills_identity_from_legacy_tables() {
     let again = run_store(&store("keys", &path, KEYS), false, None).await;
     assert!(again.ok, "{again:?}");
     assert!(again.pending.is_empty());
-    assert_eq!(again.after_version, 13);
+    assert_eq!(again.after_version, 14);
 }
 
 /// 用量库升到 v6：旧明细回填 user_id / agent_id，日汇总重建为新维度（team 留空），客户维度已删。
@@ -1151,7 +1151,7 @@ async fn prepare_store_267(dir: PathBuf, kind: &'static str) -> PreparedStore267
     std::fs::create_dir_all(&dir).expect("建样本目录");
     let (name, migrations, before_version, latest_version) = match kind {
         "registry" => ("registry", REGISTRY, 7, 11),
-        "keys" => ("keys", KEYS, 9, 13),
+        "keys" => ("keys", KEYS, 9, 14),
         "usage" => ("usage", USAGE, 6, 7),
         "usage_v5" => ("usage", USAGE, 5, 7),
         other => panic!("未知样本类型：{other}"),
@@ -2143,8 +2143,8 @@ async fn interrupt_during_restore_before_rename_leaves_consistent_state_and_reru
             assert_eq!(report.after_version, case.latest_version, "{label}");
             assert_eq!(
                 applied_versions_267(&report),
-                vec![fail_version],
-                "{label} 重跑只应补失败的那一步"
+                (fail_version..=case.latest_version).collect::<Vec<_>>(),
+                "{label} 重跑应从失败步骤补齐到最新"
             );
             assert_eq!(files_in_267(&child_backups), old_backups);
             assert_eq!(

@@ -2,6 +2,10 @@
 
 产品经理写故事、需求设计QA 审核需求都按这一份。设计原则见 [design.md](design.md)，工程规范见 [conventions/README.md](conventions/README.md)。这些规则的措辞只在这里改，其它文档引用本文件。
 
+流程与文档类议题不按本文件的用户故事和 INVEST 写，正文格式见 `.github/ISSUE_TEMPLATE/process-doc.yml` 和 [workflow.md](workflow.md) 的“流程与文档类议题”。
+
+写故事前按 [workflow.md](workflow.md) 的“参考实现与检索证据”查重、查来源和依赖，把检索证据写进“来源”或“依赖与风险”；背景可查 [references/README.md](references/README.md) 的参考实现与归档资料，但不把参考实现当验收依据。查不到写“无来源记录”或“需要核实”，不编造。
+
 ## 一个故事一个角色、一种价值
 
 一个故事只服务一个角色、一种价值。出现第二个角色或第二种价值就拆。一个用户故事单独一个议题；大需求拆成多个议题，用 `blocked by #N` 写依赖，不把多个故事塞进一个议题。

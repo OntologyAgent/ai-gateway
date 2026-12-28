@@ -42,6 +42,26 @@ export function dbErrorText(snapshot: Pick<Snapshot, "db_error" | "db_error_text
   return snapshot?.db_error_text ?? snapshot?.db_error ?? "";
 }
 
+const CATEGORY_NAMES: ReadonlyArray<readonly [string, string]> = [
+  ["endpoints", "接入点或接入方（含凭证来源）"],
+  ["model_groups", "模型组"],
+  ["quotas", "配额策略"],
+  ["routing", "选路策略"],
+  ["timing", "超时重试"],
+  ["circuit", "熔断阈值"],
+  ["usage_timezone", "统计时区"],
+];
+
+const PENDING_REASON_TAIL = "有改动，网关还在用启动或上次重载时读进来的快照";
+
+/** #186：由 changed_categories 生成待重载原因句；不认识或缺失的类别退回通用原因句，不回显未知内容。 */
+export function pendingReason(changed_categories: readonly string[] | null | undefined): string {
+  const present = new Set(Array.isArray(changed_categories) ? changed_categories : []);
+  const names = CATEGORY_NAMES.filter(([key]) => present.has(key)).map(([, name]) => name);
+  if (names.length === 0) return `库里的配置${PENDING_REASON_TAIL}`;
+  return `库里的「${names.join("、")}」${PENDING_REASON_TAIL}`;
+}
+
 export function pendingNotice(state: GatewayState | null, outcome: ReloadOutcome | null): BottomNotice {
   if (state?.kind === "disabled") {
     return { tone: "warn", text: "网关管理接口没开：需要 GATEWAY_ADMIN_TOKEN 与登记库都配置好。" };

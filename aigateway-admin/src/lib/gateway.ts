@@ -10,6 +10,8 @@ export type Snapshot = {
   db_endpoint_count: number | null;
   db_content_hash: string | null;
   in_sync: boolean;
+  /** #186：本次库侧与原快照不一致的配置类别，按固定顺序；已同步或探测失败为空数组，旧网关没有这个键。 */
+  changed_categories?: string[];
   db_error: string | null;
   /** 库探测失败的中文原因（新版网关给）；旧网关没有这个键，回退 db_error。探测成功为 null。 */
   db_error_text?: string | null;

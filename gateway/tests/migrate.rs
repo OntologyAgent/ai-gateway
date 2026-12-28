@@ -1675,3 +1675,495 @@ async fn duplicate_store_with_two_spellings_is_refused_before_touching_others() 
         backup_names(&backups)
     );
 }
+
+// ─── #267 迁移失败还原与中断恢复 ─────────────────────────────────────────────
+
+async fn exec_one(path: &Path, sql: &str) {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(SqliteConnectOptions::new().filename(path))
+        .await
+        .expect("打开库");
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&pool)
+        .await
+        .unwrap_or_else(|error| panic!("执行 SQL 失败：{error}\n{sql}"));
+    pool.close().await;
+}
+
+/// 在版本记录插入时强制失败，用来在真实迁移步骤上稳定触发单库失败与还原路径。
+async fn fail_version_on_record_insert(path: &Path, version: i32, label: &str) {
+    exec_one(
+        path,
+        &format!(
+            "CREATE TRIGGER fail_schema_migrations_{label}_{version} \
+             BEFORE INSERT ON schema_migrations \
+             WHEN NEW.version = {version} \
+             BEGIN SELECT RAISE(ABORT, 'forced {label} migration failure'); END"
+        ),
+    )
+    .await;
+}
+
+async fn assert_integrity(path: &Path) {
+    let pool = read_pool(path).await;
+    let result: String = sqlx::query_scalar("PRAGMA integrity_check")
+        .fetch_one(&pool)
+        .await
+        .expect("完整性检查");
+    pool.close().await;
+    assert_eq!(result, "ok", "库损坏：{}", path.display());
+}
+
+fn applied_versions_of(store: &Value) -> Vec<i64> {
+    store["applied"]
+        .as_array()
+        .expect("applied")
+        .iter()
+        .map(|item| item["version"].as_i64().expect("版本"))
+        .collect()
+}
+
+fn assert_failed_report(
+    store: &Value,
+    before: i64,
+    applied: &[i64],
+    failed_version: i32,
+    step_name: &str,
+    restored_to: i64,
+    must_mention_undo: bool,
+) {
+    assert_eq!(store["ok"], json!(false), "{store}");
+    assert_eq!(store["before_version"], json!(before), "{store}");
+    assert_eq!(store["after_version"], json!(restored_to), "{store}");
+    assert_eq!(applied_versions_of(store), applied, "{store}");
+    let backup = store["backup"].as_str().expect("失败库报告缺备份路径");
+    let error = store["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains(&failed_version.to_string()),
+        "失败报告应写明失败步骤版本号 {failed_version}：{error}"
+    );
+    assert!(
+        error.contains(step_name),
+        "失败报告应写明失败步骤名称「{step_name}」：{error}"
+    );
+    assert!(
+        error.contains(&format!("第 {restored_to} 版")),
+        "失败报告应写明已还原到第 {restored_to} 版：{error}"
+    );
+    assert!(
+        error.contains(backup),
+        "失败报告应写明所用的备份路径 {backup}：{error}"
+    );
+    assert!(error.contains("还原"), "失败报告应说明已还原：{error}");
+    if must_mention_undo {
+        assert!(
+            error.contains("撤销"),
+            "失败报告应写明已提交步骤随整库还原撤销：{error}"
+        );
+    }
+}
+
+async fn assert_backup_matches(path: &Path, expected_dump: &str) {
+    assert_integrity(path).await;
+    assert_eq!(
+        &dump_db(path).await,
+        expected_dump,
+        "备份内容应保持动手前快照不变：{}",
+        path.display()
+    );
+}
+
+/// AC-1：登记库某版本步骤失败，整库还原到动手前，报告写清库、失败步骤、还原版本与备份路径。
+#[tokio::test]
+async fn registry_step_failure_restores_store_and_reports_step_and_backup() {
+    let dir = temp_dir("267-ac1-registry");
+    let stores = derive_structure_only_stores(&dir).await;
+    insert_sample_rows(&stores).await;
+    let backups = dir.join("backups");
+    let pre_dump = dump_db(&stores.registry).await;
+    let pre_schema = structure_signature(&stores.registry).await;
+    let pre_version = max_migration_version(&stores.registry).await;
+    fail_version_on_record_insert(&stores.registry, 11, "registry").await;
+
+    let (code, report, stderr) = migrate(&[
+        "--registry".into(),
+        stores.registry.display().to_string(),
+        "--backup-dir".into(),
+        backups.display().to_string(),
+    ])
+    .await;
+    assert_eq!(code, 4, "{report} {stderr}");
+    assert_eq!(report["ok"], json!(false), "{report}");
+    let store = report_store(&report, "registry");
+    assert_failed_report(
+        store,
+        7,
+        &[8, 9, 10],
+        11,
+        "remove customer quota scope",
+        7,
+        true,
+    );
+    assert!(
+        stderr.lines().any(|line| line.starts_with("registry:")),
+        "标准错误应逐行输出失败库与原因：{stderr}"
+    );
+    let backup = store["backup"].as_str().expect("备份路径");
+    assert_backup_matches(Path::new(backup), &pre_dump).await;
+    assert_eq!(max_migration_version(&stores.registry).await, pre_version);
+    assert_eq!(
+        dump_db(&stores.registry).await,
+        pre_dump,
+        "失败库内容、结构与版本记录应与动手前一致"
+    );
+    assert_eq!(structure_signature(&stores.registry).await, pre_schema);
+    assert_integrity(&stores.registry).await;
+}
+
+/// AC-1：身份库某版本步骤失败，整库还原到动手前，报告写清库、失败步骤、还原版本与备份路径。
+#[tokio::test]
+async fn keys_step_failure_restores_store_and_reports_step_and_backup() {
+    let dir = temp_dir("267-ac1-keys");
+    let stores = derive_structure_only_stores(&dir).await;
+    insert_sample_rows(&stores).await;
+    let backups = dir.join("backups");
+    let pre_dump = dump_db(&stores.keys).await;
+    let pre_schema = structure_signature(&stores.keys).await;
+    let pre_version = max_migration_version(&stores.keys).await;
+    fail_version_on_record_insert(&stores.keys, 13, "keys").await;
+
+    let (code, report, stderr) = migrate(&[
+        "--keys".into(),
+        stores.keys.display().to_string(),
+        "--backup-dir".into(),
+        backups.display().to_string(),
+    ])
+    .await;
+    assert_eq!(code, 4, "{report} {stderr}");
+    assert_eq!(report["ok"], json!(false), "{report}");
+    let store = report_store(&report, "keys");
+    assert_failed_report(store, 9, &[10, 11, 12], 13, "virtual key alias", 9, true);
+    assert!(
+        stderr.lines().any(|line| line.starts_with("keys:")),
+        "标准错误应逐行输出失败库与原因：{stderr}"
+    );
+    let backup = store["backup"].as_str().expect("备份路径");
+    assert_backup_matches(Path::new(backup), &pre_dump).await;
+    assert_eq!(max_migration_version(&stores.keys).await, pre_version);
+    assert_eq!(
+        dump_db(&stores.keys).await,
+        pre_dump,
+        "失败库内容、结构与版本记录应与动手前一致"
+    );
+    assert_eq!(structure_signature(&stores.keys).await, pre_schema);
+    assert_integrity(&stores.keys).await;
+}
+
+/// AC-1：用量库迁移版本步骤失败，整库还原到动手前，报告写清库、失败步骤、还原版本与备份路径。
+#[tokio::test]
+async fn usage_step_failure_restores_store_and_reports_step_and_backup() {
+    let dir = temp_dir("267-ac1-usage");
+    let stores = derive_structure_only_stores(&dir).await;
+    insert_sample_rows(&stores).await;
+    let backups = dir.join("backups");
+    let pre_dump = dump_db(&stores.usage).await;
+    let pre_schema = structure_signature(&stores.usage).await;
+    let pre_version = max_migration_version(&stores.usage).await;
+    fail_version_on_record_insert(&stores.usage, 7, "usage").await;
+
+    let (code, report, stderr) = migrate(&[
+        "--usage".into(),
+        stores.usage.display().to_string(),
+        "--backup-dir".into(),
+        backups.display().to_string(),
+    ])
+    .await;
+    assert_eq!(code, 4, "{report} {stderr}");
+    assert_eq!(report["ok"], json!(false), "{report}");
+    let store = report_store(&report, "usage");
+    assert_failed_report(
+        store,
+        6,
+        &[],
+        7,
+        "rejected requests organization attribution",
+        6,
+        false,
+    );
+    assert!(
+        stderr.lines().any(|line| line.starts_with("usage:")),
+        "标准错误应逐行输出失败库与原因：{stderr}"
+    );
+    let backup = store["backup"].as_str().expect("备份路径");
+    assert_backup_matches(Path::new(backup), &pre_dump).await;
+    assert_eq!(max_migration_version(&stores.usage).await, pre_version);
+    assert_eq!(
+        dump_db(&stores.usage).await,
+        pre_dump,
+        "失败库内容、结构与版本记录应与动手前一致"
+    );
+    assert_eq!(structure_signature(&stores.usage).await, pre_schema);
+    assert_integrity(&stores.usage).await;
+}
+
+/// AC-1：用量库最后收尾步骤失败，整库还原到动手前，报告写明收尾步骤、还原版本与备份路径。
+#[tokio::test]
+async fn usage_finalize_failure_restores_store_and_reports_finalize_step() {
+    let dir = temp_dir("267-ac1-usage-finalize");
+    let stores = derive_structure_only_stores(&dir).await;
+    insert_sample_rows(&stores).await;
+    let backups = dir.join("backups");
+    // 去掉已记录的偏移，让收尾必须写 usage_meta；再让每次写 usage_meta 都失败。
+    exec(
+        &stores.usage,
+        "DELETE FROM usage_meta WHERE key = 'day_offset_minutes';",
+    )
+    .await;
+    exec_one(
+        &stores.usage,
+        "CREATE TRIGGER fail_usage_meta BEFORE INSERT ON usage_meta \
+         BEGIN SELECT RAISE(ABORT, 'forced finalize failure'); END",
+    )
+    .await;
+    let pre_dump = dump_db(&stores.usage).await;
+    let pre_schema = structure_signature(&stores.usage).await;
+    let pre_version = max_migration_version(&stores.usage).await;
+
+    let (code, report, stderr) = migrate(&[
+        "--usage".into(),
+        stores.usage.display().to_string(),
+        "--backup-dir".into(),
+        backups.display().to_string(),
+    ])
+    .await;
+    assert_eq!(code, 4, "{report} {stderr}");
+    assert_eq!(report["ok"], json!(false), "{report}");
+    let store = report_store(&report, "usage");
+    assert_eq!(store["ok"], json!(false), "{store}");
+    assert_eq!(store["before_version"], json!(6), "{store}");
+    assert_eq!(store["after_version"], json!(6), "{store}");
+    assert_eq!(
+        applied_versions_of(store),
+        Vec::<i64>::new(),
+        "收尾与最后版本同事务，失败后版本记录不应保留已提交步骤：{store}"
+    );
+    let backup = store["backup"].as_str().expect("失败库报告缺备份路径");
+    let error = store["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("收尾"),
+        "失败报告应写明失败在收尾步骤：{error}"
+    );
+    assert!(
+        error.contains("第 6 版"),
+        "失败报告应写明已还原到第 6 版：{error}"
+    );
+    assert!(
+        error.contains(backup),
+        "失败报告应写明备份路径 {backup}：{error}"
+    );
+    assert!(error.contains("还原"), "失败报告应说明已还原：{error}");
+    assert!(
+        stderr.lines().any(|line| line.starts_with("usage:")),
+        "标准错误应逐行输出失败库与原因：{stderr}"
+    );
+    assert_backup_matches(Path::new(backup), &pre_dump).await;
+    assert_eq!(max_migration_version(&stores.usage).await, pre_version);
+    assert_eq!(
+        dump_db(&stores.usage).await,
+        pre_dump,
+        "收尾失败后库内容、结构与版本记录应与动手前一致"
+    );
+    assert_eq!(structure_signature(&stores.usage).await, pre_schema);
+    assert_integrity(&stores.usage).await;
+}
+
+/// AC-2：一条命令指定两个库，前一个成功、后一个步骤失败，报告逐库分开且成功库不回滚、备份不变。
+#[tokio::test]
+async fn two_store_migration_failure_reports_each_store_separately() {
+    let dir = temp_dir("267-ac2");
+    let stores = derive_structure_only_stores(&dir).await;
+    insert_sample_rows(&stores).await;
+    let backups = dir.join("backups");
+    let pre_registry_dump = dump_db(&stores.registry).await;
+    let pre_keys_dump = dump_db(&stores.keys).await;
+    let pre_keys_schema = structure_signature(&stores.keys).await;
+    fail_version_on_record_insert(&stores.keys, 13, "keys_ac2").await;
+
+    let (code, report, stderr) = migrate(&[
+        "--registry".into(),
+        stores.registry.display().to_string(),
+        "--keys".into(),
+        stores.keys.display().to_string(),
+        "--backup-dir".into(),
+        backups.display().to_string(),
+    ])
+    .await;
+    assert_eq!(code, 4, "{report} {stderr}");
+    assert_eq!(report["ok"], json!(false), "{report}");
+    assert_eq!(report["exit_code"], json!(4), "{report}");
+    let entries = report["stores"].as_array().expect("stores 是数组");
+    assert_eq!(entries.len(), 2, "{report}");
+    assert_eq!(entries[0]["store"], json!("registry"), "{report}");
+    assert_eq!(entries[1]["store"], json!("keys"), "{report}");
+
+    let registry = report_store(&report, "registry");
+    assert_eq!(registry["ok"], json!(true), "{registry}");
+    assert_eq!(registry["before_version"], json!(7), "{registry}");
+    assert_eq!(registry["after_version"], json!(11), "{registry}");
+    assert_eq!(
+        applied_versions_of(registry),
+        vec![8, 9, 10, 11],
+        "{registry}"
+    );
+    let registry_backup = registry["backup"].as_str().expect("成功库备份路径");
+    let registry_backup_bytes = registry["backup_bytes"].as_u64().expect("备份大小");
+    assert_eq!(
+        std::fs::metadata(registry_backup)
+            .expect("成功库备份存在")
+            .len(),
+        registry_backup_bytes
+    );
+    assert_backup_matches(Path::new(registry_backup), &pre_registry_dump).await;
+    let reference_registry = dir.join("_reference/registry.db");
+    assert_eq!(
+        structure_signature(&stores.registry).await,
+        structure_signature(&reference_registry).await,
+        "成功库应保持迁移后的最新结构"
+    );
+    assert_eq!(max_migration_version(&stores.registry).await, 11);
+
+    let keys = report_store(&report, "keys");
+    assert_failed_report(keys, 9, &[10, 11, 12], 13, "virtual key alias", 9, true);
+    let keys_backup = keys["backup"].as_str().expect("失败库备份路径");
+    let keys_backup_bytes = keys["backup_bytes"].as_u64().expect("备份大小");
+    assert_eq!(
+        std::fs::metadata(keys_backup)
+            .expect("失败库备份存在")
+            .len(),
+        keys_backup_bytes
+    );
+    assert_backup_matches(Path::new(keys_backup), &pre_keys_dump).await;
+    assert!(
+        stderr.lines().any(|line| line.starts_with("keys:")),
+        "标准错误应输出失败库及其原因：{stderr}"
+    );
+    assert!(
+        !stderr.lines().any(|line| line.starts_with("registry:")),
+        "成功库不应出现在标准错误失败行中：{stderr}"
+    );
+    assert_eq!(max_migration_version(&stores.keys).await, 9);
+    assert_eq!(
+        dump_db(&stores.keys).await,
+        pre_keys_dump,
+        "失败库应整库还原到动手前"
+    );
+    assert_eq!(structure_signature(&stores.keys).await, pre_keys_schema);
+    assert_integrity(&stores.keys).await;
+}
+
+/// AC-2：中间库失败并还原后继续处理后面的库，其余库各自成功且备份分开写明。
+#[tokio::test]
+async fn failed_store_does_not_stop_later_stores_in_same_command() {
+    let dir = temp_dir("267-ac2-continue");
+    let stores = derive_structure_only_stores(&dir).await;
+    insert_sample_rows(&stores).await;
+    let backups = dir.join("backups");
+    let pre_registry_dump = dump_db(&stores.registry).await;
+    let pre_keys_dump = dump_db(&stores.keys).await;
+    let pre_usage_dump = dump_db(&stores.usage).await;
+    fail_version_on_record_insert(&stores.keys, 13, "keys_continue").await;
+
+    let (code, report, stderr) = migrate(&args_for_three(&stores, Some(&backups))).await;
+    assert_eq!(code, 4, "{report} {stderr}");
+    assert_eq!(report["ok"], json!(false), "{report}");
+    let entries = report["stores"].as_array().expect("stores 是数组");
+    assert_eq!(entries.len(), 3, "{report}");
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry["store"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!("registry"), json!("keys"), json!("usage")],
+        "报告应保留每个库的独立条目：{report}"
+    );
+
+    let registry = report_store(&report, "registry");
+    assert_eq!(registry["ok"], json!(true), "{registry}");
+    assert_eq!(registry["before_version"], json!(7), "{registry}");
+    assert_eq!(registry["after_version"], json!(11), "{registry}");
+    assert_eq!(applied_versions_of(registry), vec![8, 9, 10, 11]);
+    assert_backup_matches(
+        Path::new(registry["backup"].as_str().expect("registry 备份")),
+        &pre_registry_dump,
+    )
+    .await;
+
+    let keys = report_store(&report, "keys");
+    assert_failed_report(keys, 9, &[10, 11, 12], 13, "virtual key alias", 9, true);
+    assert_backup_matches(
+        Path::new(keys["backup"].as_str().expect("keys 备份")),
+        &pre_keys_dump,
+    )
+    .await;
+    assert_eq!(dump_db(&stores.keys).await, pre_keys_dump);
+
+    let usage = report_store(&report, "usage");
+    assert_eq!(usage["ok"], json!(true), "{usage}");
+    assert_eq!(usage["before_version"], json!(6), "{usage}");
+    assert_eq!(usage["after_version"], json!(7), "{usage}");
+    assert_eq!(applied_versions_of(usage), vec![7], "{usage}");
+    assert_backup_matches(
+        Path::new(usage["backup"].as_str().expect("usage 备份")),
+        &pre_usage_dump,
+    )
+    .await;
+    assert_eq!(
+        structure_signature(&stores.usage).await,
+        structure_signature(&dir.join("_reference/usage.db")).await,
+        "失败库后面的库仍应完成迁移"
+    );
+    assert_eq!(max_migration_version(&stores.usage).await, 7);
+    assert!(
+        stderr.lines().any(|line| line.starts_with("keys:")),
+        "标准错误应输出失败库及其原因：{stderr}"
+    );
+    assert!(
+        !stderr
+            .lines()
+            .any(|line| line.starts_with("registry:") || line.starts_with("usage:")),
+        "成功库不应出现在标准错误失败行中：{stderr}"
+    );
+}
+
+/// #267 约束：正常构建的二进制不读测试中断开关、不带中断点，不受测试中断环境变量影响。
+#[tokio::test]
+async fn built_binary_has_no_test_interrupt_hook() {
+    let dir = temp_dir("267-no-hook");
+    let stores = derive_structure_only_stores(&dir).await;
+    let backups = dir.join("backups");
+    let ready = dir.join("hook-ready");
+    let mut command = tokio::process::Command::new(gateway_bin());
+    command
+        .arg("admin")
+        .arg("migrate")
+        .args(args_for_three(&stores, Some(&backups)))
+        .env("AIGATEWAY_MIGRATE_TEST_HOOK", "after_backup")
+        .env("AIGATEWAY_MIGRATE_TEST_READY", &ready)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let out = tokio::time::timeout(std::time::Duration::from_secs(15), command.output())
+        .await
+        .expect("构建产物不应被测试中断钩子挡住：中断点只能编进测试构建")
+        .expect("跑 admin migrate");
+    let code = out.status.code().unwrap_or(-1);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(code, 0, "{report} {stderr}");
+    assert_eq!(report["ok"], json!(true), "{report}");
+    assert!(
+        !ready.exists(),
+        "构建产物读取了测试中断环境变量并停在中断点"
+    );
+}

@@ -3288,6 +3288,223 @@ async fn legacy_three_stores_migrate_with_registry_offset_and_preserved_totals()
     pool.close().await;
 }
 
+/// AC-3 补强：用量库停在 v5 且 usage_meta 偏移等于登记库偏移时，收尾对齐不会重建日汇总，
+/// 只能靠 v6 从明细重建；旧日汇总故意写入与明细冲突的错数，搬运旧汇总会被逐行断言抓住。
+#[tokio::test]
+async fn usage_v6_rebuilds_daily_from_events_when_meta_matches_registry_offset() {
+    let dir = temp_dir("268-ac3-v6-offset");
+    let registry = dir.join("registry.db");
+    create_registry_v10(&registry, "+08:00", "").await;
+    let usage = create_usage_v5(&dir, "ac3-v6").await;
+    assert_eq!(max_migration_version(&usage).await, 5);
+    exec(
+        &usage,
+        r#"
+        INSERT OR REPLACE INTO usage_meta (key, value) VALUES ('day_offset_minutes', '480');
+        DELETE FROM usage_meta WHERE key = 'rebuilt_at';
+        INSERT INTO usage_events (
+          request_id, ts, tenant_id, virtual_key_id, subject_kind, subject_id, org_id, org_kind,
+          project_id, application_id, provider, model, endpoint_id, status_code, tokens_in, tokens_out,
+          cached_tokens, usage_state, user_id, team_id, agent_id, customer_id
+        ) VALUES
+          ('e1', '2026-12-14T16:30:00Z', 't1', 'vk-1', 'person', 'u1', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 10, 5, 1, 'captured', 'u1', NULL, NULL, 'c1'),
+          ('e2', '2026-12-15T01:00:00Z', 't1', 'vk-1', 'person', 'u1', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 500, 6, 3, 0, 'not_captured', 'u1', NULL, NULL, 'c2'),
+          ('e3', '2026-12-15T16:30:00Z', 't1', 'vk-1', 'person', 'u1', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 4, 2, 1, 'captured', 'u1', NULL, NULL, 'c1'),
+          ('e3b', '2026-12-15T16:45:00Z', 't1', 'vk-1', 'person', 'u1', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 1, 1, 0, 'captured', 'u1', NULL, NULL, 'c2'),
+          ('e4', '2026-12-14T16:30:00Z', 't1', 'vk-1', 'agent', 'a1', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 401, 0, 0, 0, 'captured', NULL, NULL, 'a1', 'c2'),
+          ('e5', '2026-12-15T01:00:00Z', 't1', 'vk-1', 'agent', 'a1', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 429, 2, 1, 0, 'captured', NULL, NULL, 'a1', 'c1');
+        INSERT INTO usage_daily (
+          day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id,
+          status_code, calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts,
+          user_id, team_id, agent_id, customer_id
+        ) VALUES
+          ('2026-12-15', 'o1', 'internal', 'p1', 'a1', 'vk-1', 'm1', 'ds', 'ep1', 200, 77, 0, 0, 777, 777, 0, 0, '2026-12-15T01:00:00Z', 'u1', '', '', 'c1'),
+          ('2026-12-14', 'o1', 'internal', 'p1', 'a1', 'vk-1', 'm-stale', 'ds', 'ep1', 201, 99, 0, 0, 999, 999, 0, 0, '2026-12-14T00:00:00Z', 'u1', '', '', 'c2'),
+          ('2026-12-16', 'o1', 'internal', 'p1', 'a1', 'vk-1', 'm1', 'ds', 'ep1', 200, 88, 0, 0, 888, 888, 0, 0, '2026-12-16T00:00:00Z', 'u1', '', '', 'c1'),
+          ('2026-12-15', 'o1', 'internal', 'p1', 'a1', 'vk-1', 'm1', 'ds', 'ep1', 200, 55, 0, 0, 555, 555, 0, 0, '2026-12-15T00:00:00Z', 'u-stale', '', 'a-stale', 'c1');
+        "#,
+    )
+    .await;
+    let pool = read_pool(&usage).await;
+    let stored_before: String =
+        sqlx::query_scalar("SELECT value FROM usage_meta WHERE key = 'day_offset_minutes'")
+            .fetch_one(&pool)
+            .await
+            .expect("读迁移前 usage_meta 偏移");
+    pool.close().await;
+    assert_eq!(stored_before, "480", "样本偏移应与登记库一致");
+
+    let backups = dir.join("backups");
+    let (code, report, stderr) = migrate(&[
+        "--registry".into(),
+        registry.display().to_string(),
+        "--usage".into(),
+        usage.display().to_string(),
+        "--backup-dir".into(),
+        backups.display().to_string(),
+    ])
+    .await;
+    assert_eq!(code, 0, "{report} {stderr}");
+    assert_eq!(report["ok"], json!(true), "{report}");
+    assert_eq!(
+        report_store(&report, "registry")["after_version"],
+        json!(11)
+    );
+    assert_eq!(report_store(&report, "usage")["after_version"], json!(7));
+
+    let pool = read_pool(&usage).await;
+    let meta: Vec<(String, String)> =
+        sqlx::query_as("SELECT key, value FROM usage_meta ORDER BY key")
+            .fetch_all(&pool)
+            .await
+            .expect("读迁移后 usage_meta");
+    assert_eq!(
+        meta,
+        vec![("day_offset_minutes".into(), "480".into())],
+        "偏移一致时收尾不应重建日汇总（不写 rebuilt_at）"
+    );
+    assert!(
+        !columns(&usage, "usage_daily")
+            .await
+            .iter()
+            .any(|name| name == "customer_id"),
+        "usage_daily 应去掉客户列"
+    );
+    type RebuiltDailyRow = (
+        String,
+        String,
+        String,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        i64,
+        String,
+    );
+    let daily: Vec<RebuiltDailyRow> = sqlx::query_as(
+        "SELECT day, user_id, agent_id, status_code, calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts FROM usage_daily ORDER BY day, user_id, agent_id, status_code",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("读日汇总");
+    assert_eq!(
+        daily,
+        vec![
+            (
+                "2026-12-15".into(),
+                "".into(),
+                "a1".into(),
+                401,
+                1,
+                0,
+                1,
+                0,
+                0,
+                0,
+                0,
+                "2026-12-14T16:30:00Z".into()
+            ),
+            (
+                "2026-12-15".into(),
+                "".into(),
+                "a1".into(),
+                429,
+                1,
+                0,
+                1,
+                2,
+                1,
+                0,
+                0,
+                "2026-12-15T01:00:00Z".into()
+            ),
+            (
+                "2026-12-15".into(),
+                "u1".into(),
+                "".into(),
+                200,
+                1,
+                0,
+                0,
+                10,
+                5,
+                1,
+                0,
+                "2026-12-14T16:30:00Z".into()
+            ),
+            (
+                "2026-12-15".into(),
+                "u1".into(),
+                "".into(),
+                500,
+                1,
+                1,
+                0,
+                6,
+                3,
+                0,
+                1,
+                "2026-12-15T01:00:00Z".into()
+            ),
+            (
+                "2026-12-16".into(),
+                "u1".into(),
+                "".into(),
+                200,
+                2,
+                0,
+                0,
+                5,
+                3,
+                1,
+                0,
+                "2026-12-15T16:45:00Z".into()
+            ),
+        ],
+        "日汇总应完全由明细按 +08:00 归日重建，不含旧汇总错数、旧日期或旧主体"
+    );
+    let events_totals: (i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_out), 0), COALESCE(SUM(cached_tokens), 0), COALESCE(SUM(status_code >= 500), 0), COALESCE(SUM(status_code IN (401, 429)), 0), COALESCE(SUM(usage_state = 'not_captured'), 0) FROM usage_events",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("统计明细");
+    let daily_totals: (i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT COALESCE(SUM(calls), 0), COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_out), 0), COALESCE(SUM(cached_tokens), 0), COALESCE(SUM(failed), 0), COALESCE(SUM(rejected), 0), COALESCE(SUM(not_captured), 0) FROM usage_daily",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("统计日汇总");
+    assert_eq!(events_totals, (6, 23, 12, 2, 1, 2, 1));
+    assert_eq!(daily_totals, events_totals, "日汇总合计应等于明细合计");
+    let days: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT day, SUM(calls), SUM(tokens_in) FROM usage_daily GROUP BY day ORDER BY day",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("按日汇总");
+    assert_eq!(
+        days,
+        vec![("2026-12-15".into(), 4, 18), ("2026-12-16".into(), 2, 5),],
+        "跨统计日事件应按 +08:00 归日且逐日合计正确"
+    );
+    let subjects: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT user_id || '|' || agent_id, SUM(calls), SUM(tokens_in) FROM usage_daily GROUP BY user_id, agent_id ORDER BY user_id, agent_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("按主体汇总");
+    assert_eq!(
+        subjects,
+        vec![("|a1".into(), 2, 2), ("u1|".into(), 4, 21)],
+        "按用户与智能体分别合计应等于明细"
+    );
+    pool.close().await;
+}
+
 /// AC-4：迁移后的三库结构可被升级后的网关启动与身份探测使用，老密钥经新模型链识别并落入新用量维度。
 #[tokio::test]
 async fn migrated_stores_boot_gateway_and_old_keys_record_new_usage_dimensions() {
@@ -3787,6 +4004,130 @@ async fn same_id_conflicts_preserve_new_records_and_skip_conflicting_backfill() 
     ] {
         assert_eq!(post_messages_status(&gw, key).await, expected, "{what}");
     }
+}
+
+/// 边界 1 补强：同标识异租户用户没有任何组织成员关系时，v7 / v8 的「同租户才回填」条件单独兜住——
+/// 不补原组织成员关系，也不把已有旧主体归属的老密钥错归给该用户；同租户无成员关系的已有用户正常补齐。
+#[tokio::test]
+async fn same_id_cross_tenant_user_without_memberships_is_not_backfilled_or_attributed() {
+    let dir = temp_dir("268-boundary1-cross-tenant-no-membership");
+    let keys = dir.join("keys.db");
+    create_legacy_keys_v6(&keys).await;
+    exec(&keys, NEW_MODEL_TABLES_V7).await;
+    let cross_hash = sha256_hex("b1-cross-tenant-no-membership");
+    let same_hash = sha256_hex("b1-same-tenant-no-membership");
+    exec(
+        &keys,
+        &format!(
+            r#"
+            INSERT INTO organizations (id, tenant_id, kind, enabled, name) VALUES
+              ('o1', 't1', 'internal', 1, '组织一'),
+              ('o3', 't2', 'internal', 1, '外部组织');
+            INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status, name) VALUES
+              ('u-cross-tenant', 't2', 'internal', 'u-cross-tenant', '外部同名展示', 1, 'active', '外部同名用户'),
+              ('u-same-tenant', 't1', 'internal', 'u-same-tenant', '同租户展示', 1, 'active', '同租户用户');
+            INSERT INTO subjects (id, tenant_id, kind, org_id, enabled, name) VALUES
+              ('u-cross-tenant', 't1', 'person', 'o1', 1, '旧跨租户主体'),
+              ('u-same-tenant', 't1', 'person', 'o1', 1, '旧同租户主体');
+            INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled) VALUES
+              ('k-cross-tenant', 't1', 'u-cross-tenant', '{cross_hash}', 1),
+              ('k-same-tenant', 't1', 'u-same-tenant', '{same_hash}', 1);
+            "#
+        ),
+    )
+    .await;
+    let memberships_before = snapshot_table(
+        &keys,
+        "organization_memberships",
+        &["user_id", "organization_id"],
+    )
+    .await;
+    assert!(memberships_before.is_empty(), "样本应无任何组织成员关系");
+
+    let backups = dir.join("backups");
+    let (code, report, stderr) = migrate(&[
+        "--keys".into(),
+        keys.display().to_string(),
+        "--backup-dir".into(),
+        backups.display().to_string(),
+    ])
+    .await;
+    assert_eq!(code, 0, "{report} {stderr}");
+    let store = report_store(&report, "keys");
+    assert_eq!(store["ok"], json!(true), "{store}");
+    assert_eq!(store["before_version"], json!(6), "{store}");
+    assert_eq!(store["after_version"], json!(14), "{store}");
+    assert_report_has_no_conflict_payload(
+        &report,
+        &["u-cross-tenant", "u-same-tenant", "k-cross-tenant"],
+    );
+
+    let pool = read_pool(&keys).await;
+    for (id, tenant, name, display) in [
+        ("u-cross-tenant", "t2", "外部同名用户", "外部同名展示"),
+        ("u-same-tenant", "t1", "同租户用户", "同租户展示"),
+    ] {
+        let row: (String, String, Option<String>, Option<String>, i64, String) = sqlx::query_as(
+            "SELECT tenant_id, kind, name, display_name, enabled, status FROM users WHERE id = ?1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap_or_else(|error| panic!("已有用户 {id} 丢失：{error}"));
+        assert_eq!(row.0, tenant, "{id} 租户不应被旧主体覆盖");
+        assert_eq!(row.1, "internal", "{id}");
+        assert_eq!(row.2.as_deref(), Some(name), "{id} 名称不应被旧主体覆盖");
+        assert_eq!(
+            row.3.as_deref(),
+            Some(display),
+            "{id} 展示名不应被旧主体覆盖"
+        );
+        assert_eq!(row.4, 1, "{id}");
+        assert_eq!(row.5, "active", "{id}");
+    }
+    let memberships_after: Vec<(String, String, String, i64)> = sqlx::query_as(
+        "SELECT user_id, organization_id, user_role, enabled FROM organization_memberships ORDER BY user_id, organization_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("读成员关系");
+    assert_eq!(
+        memberships_after,
+        vec![("u-same-tenant".into(), "o1".into(), "org_member".into(), 1)],
+        "异租户用户不补原组织成员关系，同租户无其他成员关系的用户应正常补齐"
+    );
+    let attribution: Vec<IdentityAttributionRow> = sqlx::query_as(
+        "SELECT id, user_id, agent_id, organization_id FROM virtual_keys ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("读老密钥归属");
+    pool.close().await;
+    assert_eq!(
+        attribution,
+        vec![
+            ("k-cross-tenant".into(), None, None, None),
+            (
+                "k-same-tenant".into(),
+                Some("u-same-tenant".into()),
+                None,
+                Some("o1".into())
+            ),
+        ],
+        "异租户同标识用户的老密钥不回填归属，同租户老密钥正常归属已有用户与原组织"
+    );
+
+    let (_upstream, gw) = spawn_gateway_with_keys(&keys).await;
+    assert_eq!(
+        post_messages_status(&gw, "b1-cross-tenant-no-membership").await,
+        401,
+        "异租户同标识用户的老密钥应因缺少归属被拒绝"
+    );
+    assert_eq!(
+        post_messages_status(&gw, "b1-same-tenant-no-membership").await,
+        200,
+        "同租户补齐成员关系与归属的老密钥应放行"
+    );
 }
 
 /// 边界 2：老密钥指向的旧主体缺失或类型不明——密钥保留全部原有属性，不存在时三列归属全空，

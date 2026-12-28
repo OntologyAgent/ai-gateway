@@ -17,6 +17,8 @@ use flate2::{
     Compression,
 };
 use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use wiremock::matchers::{any, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -41,6 +43,52 @@ fn assert_header_eq(headers: &reqwest::header::HeaderMap, name: &str, want: &str
 
 fn assert_header_absent(headers: &reqwest::header::HeaderMap, name: &str, ctx: &str) {
     assert!(headers.get(name).is_none(), "{ctx}: header {name} 不应出现");
+}
+
+/// 起一个只接一次连接的原始 TCP 上游，完整读完请求后写回给定原始响应字节并关闭。
+async fn spawn_raw_upstream(response: Vec<u8>) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind raw upstream");
+    let addr = listener.local_addr().expect("raw upstream addr");
+    let handle = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.expect("accept");
+        read_http_request(&mut sock).await;
+        let _ = sock.write_all(&response).await;
+        let _ = sock.shutdown().await;
+    });
+    (format!("http://{addr}"), handle)
+}
+
+async fn read_http_request(sock: &mut TcpStream) {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let head_end = loop {
+        let n = match sock.read(&mut tmp).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => n,
+        };
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]);
+    let content_length = head
+        .lines()
+        .find_map(|line| {
+            line.to_ascii_lowercase()
+                .strip_prefix("content-length:")
+                .and_then(|value| value.trim().parse::<usize>().ok())
+        })
+        .unwrap_or(0);
+    let mut got = buf.len() - head_end;
+    while got < content_length {
+        match sock.read(&mut tmp).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => got += n,
+        }
+    }
 }
 
 fn headers_contain_value(headers: &reqwest::header::HeaderMap, needle: &str) -> bool {
@@ -82,10 +130,10 @@ fn assert_anthropic_error(body: &[u8]) -> Value {
 
 async fn mount_anthropic_200(up: &MockServer) {
     Mock::given(method("POST"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_raw(UPSTREAM_MESSAGE.as_bytes().to_vec(), "application/json"),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            UPSTREAM_MESSAGE.as_bytes().to_vec(),
+            "application/x-upstream-json",
+        ))
         .mount(up)
         .await;
 }
@@ -598,7 +646,10 @@ async fn conversion_2xx_non_stream_forwards_whitelisted_headers() {
                 .insert_header("set-cookie", "session=secret")
                 .insert_header("keep-alive", "timeout=5")
                 .insert_header("proxy-authenticate", "Basic")
-                .set_body_raw(UPSTREAM_MESSAGE.as_bytes().to_vec(), "application/json"),
+                .set_body_raw(
+                    UPSTREAM_MESSAGE.as_bytes().to_vec(),
+                    "application/x-upstream-json",
+                ),
         )
         .mount(&up)
         .await;
@@ -689,7 +740,7 @@ async fn conversion_2xx_stream_forwards_whitelisted_headers_and_keeps_no_store()
                 .insert_header("request-id", "upstream-req-stream")
                 .insert_header("x-upstream-only", "leak-me")
                 .insert_header("set-cookie", "session=secret")
-                .set_body_raw(sse, "text/event-stream"),
+                .set_body_raw(sse, "text/event-stream; charset=utf-8"),
         )
         .mount(&up)
         .await;
@@ -747,7 +798,10 @@ async fn conversion_429_forwards_retry_and_provider_hint_headers() {
                 .insert_header("request-id", "upstream-429")
                 .insert_header("x-upstream-only", "leak-me")
                 .insert_header("set-cookie", "session=secret")
-                .set_body_raw(UPSTREAM_ERROR_BODY.as_bytes().to_vec(), "application/json"),
+                .set_body_raw(
+                    UPSTREAM_ERROR_BODY.as_bytes().to_vec(),
+                    "application/x-upstream-error",
+                ),
         )
         .mount(&up)
         .await;
@@ -758,7 +812,12 @@ async fn conversion_429_forwards_retry_and_provider_hint_headers() {
         post_body(&gw, "/v1/messages", ANTHROPIC_BODY.as_bytes().to_vec(), &[]).await;
     assert_eq!(status, 429, "messages: {}", String::from_utf8_lossy(&body));
     assert_eq!(body, UPSTREAM_ERROR_BODY.as_bytes(), "messages: 错误体原样");
-    assert_header_eq(&headers, "content-type", "application/json", "/v1/messages");
+    assert_header_eq(
+        &headers,
+        "content-type",
+        "application/x-upstream-error",
+        "/v1/messages",
+    );
     assert_header_eq(&headers, "content-encoding", "gzip", "/v1/messages");
     assert_header_eq(&headers, "cache-control", "max-age=30", "/v1/messages");
     assert_header_eq(&headers, "retry-after", "30", "/v1/messages");
@@ -843,55 +902,62 @@ async fn conversion_307_passes_through_verbatim_without_following() {
         .await;
 
     let gw = spawn_gateway(&a_base, &[]).await;
-    for (route, body) in [
-        ("/v1/chat/completions", CHAT_BODY),
-        ("/v1/responses", RESPONSES_BODY),
+    for (route, body, label) in [
+        ("/v1/chat/completions", CHAT_BODY, "non-stream"),
+        ("/v1/responses", RESPONSES_BODY, "non-stream"),
+        (
+            "/v1/chat/completions",
+            r#"{"model":"chat-test","stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
+            "stream",
+        ),
+        (
+            "/v1/responses",
+            r#"{"model":"responses-test","input":"hi","stream":true}"#,
+            "stream",
+        ),
     ] {
+        let ctx = format!("{route} ({label})");
         let (status, headers, resp_body) =
             post_body(&gw, route, body.as_bytes().to_vec(), &[]).await;
         assert_eq!(
             status,
             307,
-            "{route}: 3xx 不应再改成 502: {}",
+            "{ctx}: 3xx 不应再改成 502: {}",
             String::from_utf8_lossy(&resp_body)
         );
-        assert_eq!(
-            resp_body.as_slice(),
-            raw_body.as_ref(),
-            "{route}: 原始响应体"
-        );
-        assert_header_eq(&headers, "location", &location, route);
+        assert_eq!(resp_body.as_slice(), raw_body.as_ref(), "{ctx}: 原始响应体");
+        assert_header_eq(&headers, "location", &location, &ctx);
         assert_header_eq(
             &headers,
             "content-type",
             "application/x-redirect-test",
-            route,
+            &ctx,
         );
-        assert_header_eq(&headers, "content-encoding", "gzip", route);
-        assert_header_eq(&headers, "cache-control", "max-age=60", route);
-        assert_header_eq(&headers, "retry-after", "5", route);
-        assert_header_eq(&headers, "x-should-retry", "false", route);
+        assert_header_eq(&headers, "content-encoding", "gzip", &ctx);
+        assert_header_eq(&headers, "cache-control", "max-age=60", &ctx);
+        assert_header_eq(&headers, "retry-after", "5", &ctx);
+        assert_header_eq(&headers, "x-should-retry", "false", &ctx);
         assert_header_eq(
             &headers,
             "anthropic-ratelimit-unified-reset",
             "2026-02-01T00:00:00Z",
-            route,
+            &ctx,
         );
-        assert_header_eq(&headers, "request-id", "upstream-redirect-id", route);
+        assert_header_eq(&headers, "request-id", "upstream-redirect-id", &ctx);
         for banned in ["x-upstream-only", "set-cookie"] {
-            assert_header_absent(&headers, banned, route);
+            assert_header_absent(&headers, banned, &ctx);
         }
         assert!(
             header(&headers, "x-request-id").is_some(),
-            "{route}: 3xx 透传也要带网关 x-request-id"
+            "{ctx}: 3xx 透传也要带网关 x-request-id"
         );
         assert!(
             !headers_contain_value(&headers, &gw.upstream_key),
-            "{route}: 上游密钥不得出现在响应头"
+            "{ctx}: 上游密钥不得出现在响应头"
         );
         assert!(
             !String::from_utf8_lossy(&resp_body).contains(&gw.upstream_key),
-            "{route}: 上游密钥不得出现在响应体"
+            "{ctx}: 上游密钥不得出现在响应体"
         );
     }
 
@@ -901,7 +967,11 @@ async fn conversion_307_passes_through_verbatim_without_following() {
         "网关不得跟随重定向，第二个 host 应零请求"
     );
     let a_received = a.received_requests().await.expect("first host recorded");
-    assert_eq!(a_received.len(), 2, "两个转换入口各请求上游一次");
+    assert_eq!(
+        a_received.len(),
+        4,
+        "两个转换入口的非流式与流式各请求上游一次"
+    );
     for r in &a_received {
         assert_eq!(
             r.headers.get("x-api-key").and_then(|v| v.to_str().ok()),
@@ -921,7 +991,7 @@ async fn conversion_307_passes_through_verbatim_without_following() {
         "转换入口不再输出旧的 3xx 转 502 诊断"
     );
     let obs = observations(&log);
-    assert_eq!(obs.len(), 2, "两次请求各一条观测行: {log}");
+    assert_eq!(obs.len(), 4, "四次请求各一条观测行: {log}");
     for row in obs {
         assert_eq!(row["fields"]["status"], json!(307), "观测记录上游状态码");
     }
@@ -1094,32 +1164,39 @@ async fn out_of_scope_openai_chat_307_stays_502_with_redirect_diagnostic() {
 // ─── AC-7：直通响应头白名单 ──────────────────────────────────────────────────
 
 /// 直通入口只转发白名单响应头、丢弃逐跳与连接级头、追加网关 x-request-id 并保持长度一致。
+///
+/// 上游原始响应故意带与实际响应体不一致的 `content-length: 999`（另有 chunked 分帧），
+/// 客户端不得看到该错误长度，实际长度必须等于网关回传的响应体长度。
 #[tokio::test]
 async fn passthrough_response_headers_are_whitelisted_and_request_id_added() {
     let upstream_body = br#"{"ok":true}"#;
-    let (up, base) = mock_upstream().await;
-    Mock::given(method("POST"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("retry-after", "30")
-                .insert_header("x-should-retry", "true")
-                .insert_header("anthropic-ratelimit-unified-reset", "2026-01-01T00:00:00Z")
-                .insert_header("anthropic-ratelimit-unified-status", "allowed")
-                .insert_header("cache-control", "max-age=60")
-                .insert_header("request-id", "upstream-req-7")
-                .insert_header("set-cookie", "session=secret")
-                .insert_header("x-upstream-only", "leak-me")
-                .insert_header("keep-alive", "timeout=5")
-                .insert_header("proxy-authenticate", "Basic")
-                .set_body_raw(upstream_body.to_vec(), "application/json"),
-        )
-        .mount(&up)
-        .await;
+    let raw_response = format!(
+        "HTTP/1.1 200 OK\r\n\
+         content-type: application/json\r\n\
+         content-length: 999\r\n\
+         transfer-encoding: chunked\r\n\
+         retry-after: 30\r\n\
+         x-should-retry: true\r\n\
+         anthropic-ratelimit-unified-reset: 2026-01-01T00:00:00Z\r\n\
+         anthropic-ratelimit-unified-status: allowed\r\n\
+         cache-control: max-age=60\r\n\
+         request-id: upstream-req-7\r\n\
+         set-cookie: session=secret\r\n\
+         x-upstream-only: leak-me\r\n\
+         keep-alive: timeout=5\r\n\
+         proxy-authenticate: Basic\r\n\
+         \r\n\
+         {:x}\r\n{}\r\n0\r\n\r\n",
+        upstream_body.len(),
+        String::from_utf8_lossy(upstream_body)
+    )
+    .into_bytes();
+    let (base, _raw_handle) = spawn_raw_upstream(raw_response).await;
     let gw = spawn_gateway(&base, &[]).await;
 
     let (status, headers, body) =
         post_body(&gw, "/v1/messages", ANTHROPIC_BODY.as_bytes().to_vec(), &[]).await;
-    assert_eq!(status, 200);
+    assert_eq!(status, 200, "body={}", String::from_utf8_lossy(&body));
     assert_eq!(body.as_slice(), upstream_body.as_ref(), "直通响应体原样");
     assert_header_eq(&headers, "content-type", "application/json", "/v1/messages");
     assert_header_eq(&headers, "retry-after", "30", "/v1/messages");
@@ -1150,6 +1227,10 @@ async fn passthrough_response_headers_are_whitelisted_and_request_id_added() {
     assert_ne!(request_id, "upstream-req-7");
     let content_length =
         header(&headers, "content-length").expect("非流式直通响应应带重算后的 content-length");
+    assert_ne!(
+        content_length, "999",
+        "客户端不得看到上游错误的 content-length"
+    );
     assert_eq!(
         content_length
             .parse::<usize>()

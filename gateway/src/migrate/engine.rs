@@ -12,8 +12,11 @@ use sqlx::SqlitePool;
 use super::spec::{
     Migration, Step, EXIT_FAILED, EXIT_INVALID, EXIT_OK, KEYS, MIGRATIONS_DDL, REGISTRY, USAGE,
 };
-use super::store::{backup_db, column_names, occupied_error, open, probe_writable, restore_backup};
-use super::usage_rebuild::{ensure_usage_daily_offset, run_rebuild_daily, stored_usage_offset};
+use super::store::{
+    backup_db, column_names, has_dirty_sidecars, occupied_error, open, probe_writable,
+    recover_dirty_store, restore_backup,
+};
+use super::usage_rebuild::{ensure_usage_daily_offset_in, run_rebuild_daily, stored_usage_offset};
 
 // ─── 报告 ────────────────────────────────────────────────────────────────────
 
@@ -190,7 +193,11 @@ async fn run(args: &[String]) -> i32 {
         }
     }
 
-    // 三、逐库执行待执行步骤；执行阶段失败后的还原与跨库报告保持现状。
+    // 三、逐库执行待执行步骤；单库失败还原后继续处理其余库，按库分别报告。
+    #[cfg(test)]
+    {
+        super::store::test_interrupt("after_backup");
+    }
     for (position, &index) in pending_indices.iter().enumerate() {
         let offset = if stores[index].name == "usage" {
             registry_offset
@@ -291,6 +298,12 @@ async fn preflight_store(store: &Store) -> (StoreReport, Vec<&'static Migration>
         report.error = Some("库文件不存在（迁移不替人建库：先建空文件或跑建库脚本，再迁）".into());
         return (report, Vec::new());
     }
+    if has_dirty_sidecars(&store.path) {
+        if let Err(error) = recover_dirty_store(&store.path).await {
+            report.error = Some(open_error(&error));
+            return (report, Vec::new());
+        }
+    }
     let pool = match open(&store.path, true).await {
         Ok(pool) => pool,
         Err(error) => {
@@ -363,16 +376,21 @@ async fn backup_store(
     Ok((backup, bytes))
 }
 
-/// 一个版本：结构变更与版本记录在同一个事务里，任一条失败整步回滚。
-async fn apply_migration(pool: &SqlitePool, migration: &Migration) -> Result<String, String> {
+/// 一个版本：结构变更、版本记录与（用量库最后一步的）收尾对齐在同一个事务里，任一条失败整步回滚。
+async fn apply_migration(
+    pool: &SqlitePool,
+    migration: &Migration,
+    usage_offset: Option<i32>,
+) -> Result<String, String> {
+    let context = format!("第 {} 版「{}」", migration.version, migration.name);
     let mut tx = pool
         .begin()
         .await
-        .map_err(|error| format!("开不了事务：{error}"))?;
+        .map_err(|error| format!("{context}：开不了事务：{error}"))?;
     sqlx::query(MIGRATIONS_DDL)
         .execute(&mut *tx)
         .await
-        .map_err(|error| format!("建不了迁移记录表：{error}"))?;
+        .map_err(|error| format!("{context}：建不了迁移记录表：{error}"))?;
     for (index, step) in migration.steps.iter().enumerate() {
         match step {
             Step::Sql(sql) => {
@@ -389,8 +407,7 @@ async fn apply_migration(pool: &SqlitePool, migration: &Migration) -> Result<Str
                 let columns = column_names(&mut tx, table).await?;
                 if columns.is_empty() {
                     return Err(format!(
-                        "第 {} 版「{}」：表 {table} 不存在（这个库不是这个库，或第一版没跑成功）",
-                        migration.version, migration.name
+                        "{context}：表 {table} 不存在（这个库不是这个库，或第一版没跑成功）"
                     ));
                 }
                 if !columns.iter().any(|name| name == column) {
@@ -411,11 +428,96 @@ async fn apply_migration(pool: &SqlitePool, migration: &Migration) -> Result<Str
         .bind(&applied_at)
         .execute(&mut *tx)
         .await
-        .map_err(|error| format!("记不下版本 {}：{error}", migration.version))?;
+        .map_err(|error| format!("{context}：记不下版本记录：{error}"))?;
+    if let Some(offset) = usage_offset {
+        // 用量库收尾对齐并入最后一个版本事务：收尾成功随版本记录一起提交，失败一起回滚。
+        ensure_usage_daily_offset_in(&mut tx, offset)
+            .await
+            .map_err(|error| format!("{context}收尾步骤失败：{error}"))?;
+        #[cfg(test)]
+        super::store::test_interrupt("before_finalize_commit");
+    }
+    #[cfg(test)]
+    super::store::test_interrupt(&format!("before_version_commit:{}", migration.version));
     tx.commit()
         .await
-        .map_err(|error| format!("第 {} 版提交失败：{error}", migration.version))?;
+        .map_err(|error| format!("{context}提交失败：{error}"))?;
+    #[cfg(test)]
+    {
+        super::store::test_interrupt(&format!("after_version:{}", migration.version));
+        if usage_offset.is_some() {
+            super::store::test_interrupt("after_finalize_commit");
+        }
+    }
     Ok(applied_at)
+}
+
+async fn verify_restored_version(path: &Path) -> Result<i32, String> {
+    let pool = open(path, true)
+        .await
+        .map_err(|error| format!("打不开库：{error}"))?;
+    let version = max_applied_version(&pool).await;
+    pool.close().await;
+    version.map_err(|error| format!("读不到迁移版本：{error}"))
+}
+
+fn restored_error(
+    error: &str,
+    restored_version: i32,
+    applied: &[Applied],
+    backup: &Path,
+) -> String {
+    let mut message = format!("{error}；已还原到第 {restored_version} 版");
+    if !applied.is_empty() {
+        let versions = applied
+            .iter()
+            .map(|item| item.version.to_string())
+            .collect::<Vec<_>>()
+            .join("、");
+        message.push_str(&format!("；失败前已提交的第 {versions} 版已随整库还原撤销"));
+    }
+    message.push_str(&format!("，备份在 {}", backup.display()));
+    message
+}
+
+/// 某版本（含收尾）失败：连接已关掉，用本库动手前的备份整库还原并核对版本，再写失败报告。
+async fn record_failure_restore(
+    store: &Store,
+    report: &mut StoreReport,
+    backup: &Path,
+    error: String,
+) {
+    match restore_backup(backup, &store.path) {
+        Ok(()) => match verify_restored_version(&store.path).await {
+            Ok(version) if version == report.before_version => {
+                report.after_version = version;
+                report.error = Some(restored_error(&error, version, &report.applied, backup));
+            }
+            Ok(version) => {
+                report.after_version = version;
+                report.error = Some(format!(
+                    "{error}；已按备份还原但版本核对失败：期望第 {} 版，实际第 {version} 版（备份在 {}，请手工恢复）",
+                    report.before_version,
+                    backup.display()
+                ));
+            }
+            Err(detail) => {
+                report.error = Some(format!(
+                    "{error}；已按备份还原但版本核对失败：{detail}（备份在 {}，请手工恢复）",
+                    backup.display()
+                ));
+            }
+        },
+        Err(restore_error) => {
+            if let Ok(version) = verify_restored_version(&store.path).await {
+                report.after_version = version;
+            }
+            report.error = Some(format!(
+                "{error}；还原失败：{restore_error}（备份在 {}，请手工恢复）",
+                backup.display()
+            ));
+        }
+    }
 }
 
 async fn execute_store(
@@ -432,8 +534,21 @@ async fn execute_store(
             return;
         }
     };
-    for migration in pending {
-        match apply_migration(&pool, migration).await {
+    let finalize_offset = if store.name == "usage" {
+        Some(match usage_offset {
+            Some(offset) => offset,
+            None => stored_usage_offset(&pool).await.unwrap_or(0),
+        })
+    } else {
+        None
+    };
+    for (position, migration) in pending.iter().enumerate() {
+        let finalize = if position + 1 == pending.len() {
+            finalize_offset
+        } else {
+            None
+        };
+        match apply_migration(&pool, migration, finalize).await {
             Ok(applied_at) => {
                 report.applied.push(Applied {
                     version: migration.version,
@@ -444,49 +559,9 @@ async fn execute_store(
             }
             Err(error) => {
                 pool.close().await;
-                let restored = restore_backup(backup, &store.path);
-                let after = match open(&store.path, true).await {
-                    Ok(pool) => {
-                        let version = max_applied_version(&pool).await.unwrap_or(0);
-                        pool.close().await;
-                        version
-                    }
-                    Err(_) => -1,
-                };
-                report.after_version = after.max(0);
-                report.error = Some(match restored {
-                    Ok(()) => format!(
-                        "{error}；已按备份还原（回到第 {} 版），备份在 {}",
-                        report.after_version,
-                        backup.display()
-                    ),
-                    Err(restore_error) => format!(
-                        "{error}；还原失败：{restore_error}（备份在 {}，请手工恢复）",
-                        backup.display()
-                    ),
-                });
+                record_failure_restore(store, report, backup, error).await;
                 return;
             }
-        }
-    }
-    // 用量库迁移完成后对齐 usage_meta 与统计时区配置：缺表/偏移不一致时按目标偏移重建日汇总。
-    if store.name == "usage" {
-        let desired = match usage_offset {
-            Some(offset) => offset,
-            None => stored_usage_offset(&pool).await.unwrap_or(0),
-        };
-        if let Err(error) = ensure_usage_daily_offset(&pool, desired).await {
-            pool.close().await;
-            let restored = restore_backup(backup, &store.path);
-            report.after_version = report.before_version;
-            report.error = Some(match restored {
-                Ok(()) => format!("{error}；已按备份还原，备份在 {}", backup.display()),
-                Err(restore_error) => format!(
-                    "{error}；还原失败：{restore_error}（备份在 {}，请手工恢复）",
-                    backup.display()
-                ),
-            });
-            return;
         }
     }
     report.ok = true;
@@ -531,6 +606,7 @@ pub(crate) async fn run_store_with(
     };
     report.backup_bytes = backup_bytes;
     report.backup = Some(backup.display().to_string());
+    super::store::test_interrupt("after_backup");
     execute_store(store, &pending, &mut report, usage_offset, &backup).await;
     report
 }

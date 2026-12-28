@@ -1,12 +1,12 @@
 name: 需求
-description: 新功能或行为变化。先开议题，故事和验收条件确认后再动手。
+description: 新功能或行为变化。先开议题，故事和验收条件经需求设计QA 审核通过后再动手。
 title: "[需求] "
 labels: ["需求", "规划中"]
 body:
   - type: markdown
     attributes:
       value: |
-        一个用户故事一个 issue，必须过 INVEST（独立、可协商、有价值、可估算、小、可测试）。太大就拆成多个 issue，用 `blocked by #N` 写依赖。故事确认前不写实现。需求写法见 [docs/requirements.md](../docs/requirements.md)。
+        一个用户故事一个 issue，必须过 INVEST（独立、可协商、有价值、可估算、小、可测试）。太大就拆成多个 issue，用 `blocked by #N` 写依赖。故事经需求设计QA 审核通过前不写实现。需求写法见 [docs/requirements.md](../docs/requirements.md)。
   - type: textarea
     id: source
     attributes:

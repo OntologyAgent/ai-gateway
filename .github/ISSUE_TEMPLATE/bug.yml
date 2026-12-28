@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        缺陷也走同一条流程，一个缺陷一个 issue。故事确认前不写修复；和这个缺陷无关的问题另开 issue。需求写法见 [docs/requirements.md](../docs/requirements.md)。
+        缺陷也走同一条流程，一个缺陷一个 issue。故事经需求设计QA 审核通过前不写修复；和这个缺陷无关的问题另开 issue。需求写法见 [docs/requirements.md](../docs/requirements.md)。
   - type: textarea
     id: source
     attributes:

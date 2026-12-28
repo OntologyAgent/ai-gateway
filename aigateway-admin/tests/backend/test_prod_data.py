@@ -1,4 +1,4 @@
-"""`scripts/prod-data.sh`：生产数据的备份与恢复（发版机器人调用的唯一入口）。"""
+"""`scripts/prod-data.sh`：生产数据的备份与恢复（运维工程师调用的唯一入口）。"""
 
 from __future__ import annotations
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """升产品版本号：一次改齐代码、锁文件、生产编排，并给 CHANGELOG.md 开新版本段。
 
-版本号只有一个形状：X.Y.Z（不带 v 前缀）。发版在分支上跑本脚本，改动走 PR；合并后由用户打 tag、发生产。
+版本号只有一个形状：X.Y.Z（不带 v 前缀）。发版在分支上跑本脚本，改动走 PR；发版 PR 由测试代码QA 按发版 PR 门禁合并，合并后由运维工程师按 release-run 执行部署，owner 确认停生产与验活后由运维工程师打 tag。
 细节见 docs/release.md。只用标准库，系统自带的 python3 就能跑。
 
 用法：
@@ -148,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{TAG} 版本号升到 {args.version}（{date}），改了这些文件：")
     for rel in changed:
         print(f"  {rel}")
-    print(f"{TAG} 下一步：按 docs/release.md 核对 CHANGELOG、提 PR、构建镜像。")
+    print(f"{TAG} 下一步：按 docs/release.md 核对 CHANGELOG、提 PR，由测试代码QA 按发版 PR 门禁合并后再构建镜像。")
     return 0
 
 

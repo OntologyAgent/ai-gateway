@@ -1,16 +1,16 @@
 ---
 name: story
-description: Use when a requirement, defect, or tech-debt item needs an AI-Gateway GitHub issue story, acceptance criteria, or design decision before implementation starts.
+description: Use when an AI-Gateway product manager writes an issue story and acceptance criteria before design starts; product managers only, design is written by developers.
 ---
 
-# 写故事与设计
+# 写故事
 
-规则以 `docs/workflow.md` 第 3、4 步为准。这里只列动作顺序。
+规则以 `docs/workflow.md` 第 3 步和 `docs/requirements.md` 为准。本技能由产品经理使用，只写故事和验收条件，不写设计、测试或代码。
 
 1. 读议题正文和标签。确认类型标签是 `需求`、`缺陷`、`技术债` 之一。状态标签一次只留一个，换状态时替换旧标签。
 2. 把故事写进议题正文，按 `docs/requirements.md` 的结构和规则写：用户故事（一个角色一种价值）、为什么现在做、验收条件（只写用户可见结果，带固定编号 AC-1 等）、不做什么、依赖与风险、来源。不写接口路径、错误码、字段名、权限动作名、测试文件名。
-3. 检查是否动到钱、权限、数据结构、对外协议。动到就按 `docs/design.md` 写 `docs/design/<议题号>-<短名>.md`（只回答怎么做和为什么这样做，需求用验收编号引用，每条验收条件有落点，写决策不写过程）；没动到就在议题里写“不需要设计”和理由。写设计前先读 `docs/conventions/README.md` 与改动面对应规范，设计里写明适用规范与预期偏离。
-4. 故事写完把状态改成 `已写故事`；设计经用户确认或判定不需要设计后改成 `已设计`，再停下。
-5. 等用户确认。确认前不写测试、不写实现。在 Orca 工作树里等用户时，更新卡片：`orca worktree set --worktree active --comment '<做了什么，在等什么>' --unread`。
+3. 不写由哪个测试验证；验证方式和测试名只能由测试工程师在 `docs/test/<议题号>-<短名>.md` 测试方案中确定，测试代码QA 审核。涉及钱、权限、数据结构、对外协议时，在依赖与风险里点出来，触发开发工程师写设计。
+4. 写完停下，交独立的需求设计QA 做 `story-review`；不得自审，不自己改状态标签。需求设计QA PASS 后由 COO 按证据推进状态，常规故事不要求 owner 逐条确认；产品方向或重大范围变更由 owner 最终确认。审核结论绑定被审故事的内容哈希；只勾选验收条件（AC 复选框）不算内容变更，审后正文或 AC 内容变更必须重新审核。
+5. 等需求设计QA 或 COO 回复时，在 Orca 工作树里更新卡片：`orca worktree set --worktree active --comment '<做了什么，在等什么>' --unread`。
 
-验收条件有歧义或用户改了口径时，回来重写故事并重新确认。
+设计不在本技能范围：需要设计的，开发工程师从最新 `main` 创建该 Issue 的分支，按 `docs/design.md` 写 `docs/design/<议题号>-<短名>.md` 并先提交设计文档，写完交独立的需求设计QA 做 `design-review`，不得自审；测试工程师从该分支继续。不需要设计的，由测试工程师从最新 `main` 创建该 Issue 分支和工作树。需求设计QA PASS 后由 COO 按证据推进状态，常规设计不要求 owner 逐条确认；审核结论绑定设计提交号或内容哈希，审后变更必须重新审核。

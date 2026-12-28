@@ -41,6 +41,7 @@ import "../tests/frontend/trackingChat.test.mjs";
 import "../tests/frontend/chatFormOps.test.mjs";
 import "../tests/frontend/gatewayVersion.test.mjs";
 import "../tests/frontend/gatewayProxyError.test.mjs";
+import "../tests/frontend/systemInfo.test.mjs";
 import "../tests/frontend/pendingNotice.test.mjs";
 
 test("编号与时间正则的边界", () => {

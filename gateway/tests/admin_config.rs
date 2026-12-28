@@ -204,3 +204,121 @@ async fn config_requires_admin_token() {
         "401 不回显令牌"
     );
 }
+
+/// AC-3：接口列出的就是网关读取的全部运行配置项，与 config.rs 的 `ENV_ITEMS` 一致，一项不漏。
+#[tokio::test]
+async fn config_api_lists_every_declared_runtime_item() {
+    let (_up, base) = mock_upstream().await;
+    let admin = random_token();
+    let gw = spawn_gateway(&base, &[("GATEWAY_ADMIN_TOKEN", admin.as_str())]).await;
+    let (status, body, _, _) = get_config(&gw, Some(&admin)).await;
+    assert_eq!(status, 200);
+
+    for entry in body["items"].as_array().expect("items list") {
+        let object = entry.as_object().expect("item is an object");
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["configured", "description", "name", "required", "secret"],
+            "条目只能有这五个字段，多一个放值的字段都不行: {entry}"
+        );
+    }
+    let names: Vec<&str> = body["items"]
+        .as_array()
+        .expect("items list")
+        .iter()
+        .map(|entry| entry["name"].as_str().expect("name"))
+        .collect();
+    let expected = [
+        "AGW_KEK",
+        "AGW_KEK_FILE",
+        "DEEPSEEK_API_KEY",
+        "GATEWAY_ADMIN_TOKEN",
+        "GATEWAY_CHAT_DEFAULT_MAX_TOKENS",
+        "GATEWAY_CIRCUIT_FAILURE_THRESHOLD",
+        "GATEWAY_CIRCUIT_HALF_OPEN_PERMITS",
+        "GATEWAY_CIRCUIT_HALF_OPEN_SUCCESSES",
+        "GATEWAY_CIRCUIT_OPEN_COOLDOWN_MS",
+        "GATEWAY_CORS_ORIGINS",
+        "GATEWAY_KEYS_SQLITE_PATH",
+        "GATEWAY_KEYS_STORE",
+        "GATEWAY_LISTEN_ADDR",
+        "GATEWAY_REGISTRY_SQLITE_PATH",
+        "GATEWAY_TOKEN",
+        "GATEWAY_UPSTREAM_ALLOW_HTTP",
+        "GATEWAY_UPSTREAM_BASE_URL",
+        "GATEWAY_UPSTREAM_CONNECT_TIMEOUT_MS",
+        "GATEWAY_UPSTREAM_HEADERS_TIMEOUT_MS",
+        "GATEWAY_UPSTREAM_MAX_RETRIES",
+        "GATEWAY_USAGE_QUEUE_CAPACITY",
+        "GATEWAY_USAGE_SINK",
+        "GATEWAY_USAGE_SQLITE_PATH",
+        "RUST_LOG",
+    ];
+    assert_eq!(names, expected, "运行配置项清单必须一项不漏且顺序稳定");
+}
+
+/// AC-3：更换配置值并重启网关后，对应项的状态随配置变化；前后响应都不出现配置值。
+#[tokio::test]
+async fn restart_reflects_config_change_without_exposing_value() {
+    let (_up, base) = mock_upstream().await;
+
+    let admin_a = random_token();
+    let first = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_ADMIN_TOKEN", admin_a.as_str()),
+            ("GATEWAY_CORS_ORIGINS", ""),
+        ],
+    )
+    .await;
+    let (status, body_a, _, raw_a) = get_config(&first, Some(&admin_a)).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        item(&body_a, "GATEWAY_CORS_ORIGINS")["configured"],
+        false,
+        "未设置配置项必须是未配置"
+    );
+    drop(first);
+
+    let origin = "https://config-value-SENTINEL-5c2d.example.test";
+    let admin_b = random_token();
+    let second = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_ADMIN_TOKEN", admin_b.as_str()),
+            ("GATEWAY_CORS_ORIGINS", origin),
+        ],
+    )
+    .await;
+    let (status, body_b, _, raw_b) = get_config(&second, Some(&admin_b)).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        item(&body_b, "GATEWAY_CORS_ORIGINS")["configured"],
+        true,
+        "重启后已设置的配置项必须变为已配置"
+    );
+    assert!(
+        !raw_a.contains(origin) && !raw_b.contains(origin),
+        "重启前后响应都不能出现配置值"
+    );
+    assert!(
+        !raw_a.contains(admin_a.as_str()) && !raw_b.contains(admin_b.as_str()),
+        "重启前后响应都不能出现管理令牌"
+    );
+
+    let items_a = body_a["items"].as_array().expect("items A");
+    let items_b = body_b["items"].as_array().expect("items B");
+    assert_eq!(items_a.len(), items_b.len());
+    for (left, right) in items_a.iter().zip(items_b.iter()) {
+        let name = left["name"].as_str().expect("name");
+        assert_eq!(name, right["name"].as_str().expect("name"));
+        if name != "GATEWAY_CORS_ORIGINS" {
+            assert_eq!(
+                left["configured"], right["configured"],
+                "{name} 的已配置状态不应随重启改变"
+            );
+        }
+    }
+}

@@ -4023,6 +4023,102 @@ async fn same_id_conflicts_preserve_new_records_and_skip_conflicting_backfill() 
     }
 }
 
+/// 边界 1 补强：旧密钥新归属列已有值优先，仅补空列，已有列不改；混合归属按旧主体类型独立补齐——
+/// person 已有 organization_id 只补 user_id 不动 organization_id，agent 旧主体已有 agent_id 保留且 organization_id 照补。
+#[tokio::test]
+async fn prefilled_key_attribution_columns_are_kept_and_only_empty_columns_are_filled() {
+    let dir = temp_dir("268-boundary1-prefilled-attribution");
+    let keys = dir.join("keys.db");
+    create_legacy_keys_v6(&keys).await;
+    exec(&keys, NEW_MODEL_TABLES_V7).await;
+    exec(&keys, ADD_V7_KEY_COLUMNS).await;
+    let hash = |name: &str| sha256_hex(name);
+    exec(
+        &keys,
+        &format!(
+            r#"
+            INSERT INTO organizations (id, tenant_id, kind, enabled, name) VALUES
+              ('o1', 't1', 'internal', 1, '组织一'),
+              ('o2', 't1', 'internal', 1, '组织二');
+            INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status, name)
+            VALUES ('u-owner', 't1', 'internal', 'u-owner', '已有归属用户', 1, 'active', '已有归属用户');
+            INSERT INTO agents (id, tenant_id, name, enabled, kill_switch)
+            VALUES ('a-owner', 't1', '已有归属助手', 1, 0);
+            INSERT INTO subjects (id, tenant_id, kind, org_id, enabled, name) VALUES
+              ('u-prefill-user', 't1', 'person', 'o1', 1, '旧用户一'),
+              ('u-prefill-org', 't1', 'person', 'o1', 1, '旧用户二'),
+              ('u-prefill-agent-person', 't1', 'person', 'o1', 1, '旧用户三'),
+              ('a-prefill-agent', 't1', 'agent', 'o1', 1, '旧助手四');
+            INSERT INTO virtual_keys (
+              id, tenant_id, subject_id, key_hash, enabled, user_id, organization_id, agent_id
+            ) VALUES
+              ('k-prefilled-user', 't1', 'u-prefill-user', '{}', 1, 'u-owner', NULL, NULL),
+              ('k-prefilled-org', 't1', 'u-prefill-org', '{}', 1, NULL, 'o2', NULL),
+              ('k-prefilled-agent-person', 't1', 'u-prefill-agent-person', '{}', 1, NULL, NULL, 'a-owner'),
+              ('k-prefilled-agent', 't1', 'a-prefill-agent', '{}', 1, NULL, NULL, 'a-owner');
+            "#,
+            hash("b1-prefilled-user"),
+            hash("b1-prefilled-org"),
+            hash("b1-prefilled-agent-person"),
+            hash("b1-prefilled-agent"),
+        ),
+    )
+    .await;
+
+    let backups = dir.join("backups");
+    let (code, report, stderr) = migrate(&[
+        "--keys".into(),
+        keys.display().to_string(),
+        "--backup-dir".into(),
+        backups.display().to_string(),
+    ])
+    .await;
+    assert_eq!(code, 0, "{report} {stderr}");
+    let store = report_store(&report, "keys");
+    assert_eq!(store["ok"], json!(true), "{store}");
+    assert_eq!(store["before_version"], json!(6), "{store}");
+    assert_eq!(store["after_version"], json!(14), "{store}");
+
+    let pool = read_pool(&keys).await;
+    let attribution: Vec<IdentityAttributionRow> = sqlx::query_as(
+        "SELECT id, user_id, agent_id, organization_id FROM virtual_keys ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("读老密钥归属");
+    pool.close().await;
+    assert_eq!(
+        attribution,
+        vec![
+            (
+                "k-prefilled-agent".into(),
+                None,
+                Some("a-owner".into()),
+                Some("o1".into())
+            ),
+            (
+                "k-prefilled-agent-person".into(),
+                Some("u-prefill-agent-person".into()),
+                Some("a-owner".into()),
+                Some("o1".into())
+            ),
+            (
+                "k-prefilled-org".into(),
+                Some("u-prefill-org".into()),
+                None,
+                Some("o2".into())
+            ),
+            (
+                "k-prefilled-user".into(),
+                Some("u-owner".into()),
+                None,
+                Some("o1".into())
+            ),
+        ],
+        "已有归属列应原值保留，仅补空列：person 补 user_id 与空 organization_id、已有 organization_id 不动；agent 旧主体保留已有 agent_id 且补 organization_id；person 密钥已有 agent_id 不动"
+    );
+}
+
 /// 边界 1 补强：同标识异租户用户没有任何组织成员关系时，v7 / v8 的「同租户才回填」条件单独兜住——
 /// 不补原组织成员关系，也不把已有旧主体归属的老密钥错归给该用户；同租户无成员关系的已有用户正常补齐。
 #[tokio::test]
@@ -4238,25 +4334,36 @@ async fn missing_or_unknown_subject_keys_keep_attributes_and_fail_checks() {
     );
 }
 
-/// 边界 3：旧用量明细缺少可识别人员或智能体主体时不归户、不按密钥回查，明细不删，
-/// 仍计入日汇总空归属桶，调用数与 token 总量与明细一致。
+/// 边界 3：用量库停在 v4，明细按原形状（不含 user_id / team_id / agent_id）写入，确保真正执行 v5 回填；
+/// 只按明细自带的 subject_kind / subject_id 归户，不按 virtual_key_id 回查身份库；
+/// 已有新维度值不覆盖，缺少可识别主体的明细不归户、一条不删，仍计入日汇总空归属桶。
 #[tokio::test]
 async fn usage_events_without_recognizable_subject_stay_unattributed() {
     let dir = temp_dir("268-boundary3");
-    let usage = create_usage_v5(&dir, "boundary3").await;
+    let usage = create_usage_v4_with_customer_column(&dir, "boundary3").await;
+    assert_eq!(max_migration_version(&usage).await, 4);
+    let before_columns = columns(&usage, "usage_events").await;
+    for column in ["user_id", "team_id", "agent_id"] {
+        assert!(
+            !before_columns.iter().any(|name| name == column),
+            "v4 样本不应有 {column} 列，才能验证 v5 回填执行：{before_columns:?}"
+        );
+    }
     exec(
         &usage,
         r#"
         INSERT INTO usage_events (
           request_id, ts, tenant_id, virtual_key_id, subject_kind, subject_id, org_id, org_kind,
           project_id, application_id, provider, model, endpoint_id, status_code, tokens_in, tokens_out,
-          cached_tokens, usage_state, user_id, team_id, agent_id, customer_id
+          cached_tokens, usage_state, customer_id
         ) VALUES
-          ('e-null-kind', '2026-12-15T04:00:00Z', 't1', 'vk-1', NULL, 'u1', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 1, 1, 0, 'captured', NULL, NULL, NULL, 'c1'),
-          ('e-empty-id', '2026-12-15T04:00:00Z', 't1', 'vk-1', 'person', '', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 1, 1, 0, 'captured', NULL, NULL, NULL, 'c2'),
-          ('e-null-id', '2026-12-15T04:00:00Z', 't1', 'vk-1', 'person', NULL, 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 1, 1, 0, 'captured', NULL, NULL, NULL, 'c1'),
-          ('e-empty-agent-id', '2026-12-15T04:00:00Z', 't1', 'vk-1', 'agent', '', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 1, 1, 0, 'captured', NULL, NULL, NULL, 'c2'),
-          ('e-unknown-kind', '2026-12-15T04:00:00Z', 't1', 'vk-1', 'service', 's1', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 1, 1, 0, 'captured', NULL, NULL, NULL, 'c1');
+          ('e-null-kind', '2026-12-15T04:00:00Z', 't1', 'vk-1', NULL, 'u1', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 1, 1, 0, 'captured', 'c1'),
+          ('e-empty-id', '2026-12-15T04:00:00Z', 't1', 'vk-1', 'person', '', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 1, 1, 0, 'captured', 'c2'),
+          ('e-null-id', '2026-12-15T04:00:00Z', 't1', 'vk-1', 'person', NULL, 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 1, 1, 0, 'captured', 'c1'),
+          ('e-empty-agent-id', '2026-12-15T04:00:00Z', 't1', 'vk-1', 'agent', '', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 1, 1, 0, 'captured', 'c2'),
+          ('e-unknown-kind', '2026-12-15T04:00:00Z', 't1', 'vk-1', 'service', 's1', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 1, 1, 0, 'captured', 'c1'),
+          ('e-person', '2026-12-15T04:00:00Z', 't1', 'vk-1', 'person', 'u-person', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 2, 1, 0, 'captured', 'c1'),
+          ('e-agent', '2026-12-15T04:00:00Z', 't1', 'vk-1', 'agent', 'a-agent', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 3, 2, 0, 'captured', 'c2');
         INSERT INTO usage_daily (
           day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id,
           status_code, calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts,
@@ -4267,6 +4374,36 @@ async fn usage_events_without_recognizable_subject_stay_unattributed() {
         "#,
     )
     .await;
+    // 遗留库手工先补出 user_id 列，用来覆盖「已有新维度值不覆盖」；其余明细仍按 v4 原形状插入。
+    exec(&usage, "ALTER TABLE usage_events ADD COLUMN user_id TEXT;").await;
+    exec(
+        &usage,
+        r#"
+        INSERT INTO usage_events (
+          request_id, ts, tenant_id, virtual_key_id, subject_kind, subject_id, org_id, org_kind,
+          project_id, application_id, provider, model, endpoint_id, status_code, tokens_in, tokens_out,
+          cached_tokens, usage_state, customer_id, user_id
+        ) VALUES
+          ('e-existing-user', '2026-12-15T04:00:00Z', 't1', 'vk-1', 'person', 'u-other', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 4, 3, 0, 'captured', 'c1', 'u-existing');
+        "#,
+    )
+    .await;
+    let pool = read_pool(&usage).await;
+    let preexisting_user: Option<String> =
+        sqlx::query_scalar("SELECT user_id FROM usage_events WHERE request_id = 'e-existing-user'")
+            .fetch_one(&pool)
+            .await
+            .expect("读迁移前已有 user_id");
+    let null_user_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM usage_events WHERE request_id <> 'e-existing-user' AND user_id IS NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("数迁移前空 user_id 明细");
+    pool.close().await;
+    assert_eq!(preexisting_user.as_deref(), Some("u-existing"));
+    assert_eq!(null_user_rows, 7, "其余明细应还没有 user_id，留待 v5 回填");
+
     let registry = latest_registry_with_offset(&dir, "boundary3", "+08:00").await;
     let backups = dir.join("backups");
     let (code, report, stderr) = migrate(&[
@@ -4281,12 +4418,32 @@ async fn usage_events_without_recognizable_subject_stay_unattributed() {
     assert_eq!(code, 0, "{report} {stderr}");
     let store = report_store(&report, "usage");
     assert_eq!(store["ok"], json!(true), "{store}");
+    assert_eq!(store["before_version"], json!(4), "{store}");
     assert_eq!(store["after_version"], json!(7), "{store}");
+    assert_eq!(
+        applied_versions_of(store),
+        vec![5, 6, 7],
+        "v5 回填与 v6 重建应实际执行：{store}"
+    );
 
     let pool = read_pool(&usage).await;
     let columns_now = columns(&usage, "usage_events").await;
-    assert!(columns_now.iter().any(|name| name == "subject_kind"));
-    assert!(columns_now.iter().any(|name| name == "subject_id"));
+    for column in [
+        "subject_kind",
+        "subject_id",
+        "user_id",
+        "team_id",
+        "agent_id",
+    ] {
+        assert!(
+            columns_now.iter().any(|name| name == column),
+            "迁移后应有 {column} 列：{columns_now:?}"
+        );
+    }
+    assert!(
+        !columns_now.iter().any(|name| name == "customer_id"),
+        "v6 应去掉明细 customer_id 列：{columns_now:?}"
+    );
     let events_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM usage_events")
         .fetch_one(&pool)
         .await
@@ -4297,40 +4454,99 @@ async fn usage_events_without_recognizable_subject_stay_unattributed() {
     .fetch_one(&pool)
     .await
     .expect("统计明细 token");
-    assert_eq!(events_count, 5, "空主体明细一条不删");
-    assert_eq!(totals, (5, 5));
-    let unattributed: Vec<(String, String, String, String)> = sqlx::query_as(
-        "SELECT request_id, COALESCE(user_id, ''), COALESCE(agent_id, ''), COALESCE(team_id, '') FROM usage_events ORDER BY request_id",
-    )
-    .fetch_all(&pool)
-    .await
-    .expect("读归属列");
-    for (request_id, user, agent, team) in &unattributed {
-        assert!(
-            user.is_empty() && agent.is_empty() && team.is_empty(),
-            "{request_id} 不应被归户：user={user:?} agent={agent:?} team={team:?}"
-        );
-    }
+    assert_eq!(
+        events_count, 8,
+        "明细一条不删（5 条缺主体 + person + agent + 已有 user_id）"
+    );
+    assert_eq!(totals, (14, 11));
+    let vk_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM usage_events WHERE virtual_key_id = 'vk-1'")
+            .fetch_one(&pool)
+            .await
+            .expect("数带 virtual_key_id 的明细");
+    assert_eq!(vk_rows, 8, "样本明细都带 virtual_key_id='vk-1'");
+    let attribution: Vec<(String, Option<String>, Option<String>, Option<String>)> =
+        sqlx::query_as(
+            "SELECT request_id, user_id, agent_id, team_id FROM usage_events ORDER BY request_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("读归属列");
+    assert_eq!(
+        attribution,
+        vec![
+            ("e-agent".into(), None, Some("a-agent".into()), None),
+            ("e-empty-agent-id".into(), None, Some("".into()), None),
+            ("e-empty-id".into(), Some("".into()), None, None),
+            (
+                "e-existing-user".into(),
+                Some("u-existing".into()),
+                None,
+                None
+            ),
+            ("e-null-id".into(), None, None, None),
+            ("e-null-kind".into(), None, None, None),
+            ("e-person".into(), Some("u-person".into()), None, None),
+            ("e-unknown-kind".into(), None, None, None),
+        ],
+        "v5 只按 subject_kind / subject_id 回填对应用户或智能体；已有 user_id 不覆盖；空主体不按 virtual_key_id 回查"
+    );
     let daily: Vec<(String, i64, i64, i64, String, String, String)> = sqlx::query_as(
-        "SELECT day, calls, tokens_in, tokens_out, user_id, team_id, agent_id FROM usage_daily ORDER BY day, org_id",
+        "SELECT day, calls, tokens_in, tokens_out, user_id, team_id, agent_id FROM usage_daily ORDER BY day, user_id, agent_id",
     )
     .fetch_all(&pool)
     .await
     .expect("读日汇总");
+    let daily_totals: (i64, i64, i64) = sqlx::query_as(
+        "SELECT COALESCE(SUM(calls), 0), COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_out), 0) FROM usage_daily",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("统计日汇总");
     pool.close().await;
     assert_eq!(
-        daily.len(),
-        1,
-        "空归属明细应合并到日汇总的空归属桶：{daily:?}"
+        daily,
+        vec![
+            (
+                "2026-12-15".into(),
+                5,
+                5,
+                5,
+                "".into(),
+                "".into(),
+                "".into()
+            ),
+            (
+                "2026-12-15".into(),
+                1,
+                3,
+                2,
+                "".into(),
+                "".into(),
+                "a-agent".into()
+            ),
+            (
+                "2026-12-15".into(),
+                1,
+                4,
+                3,
+                "u-existing".into(),
+                "".into(),
+                "".into()
+            ),
+            (
+                "2026-12-15".into(),
+                1,
+                2,
+                1,
+                "u-person".into(),
+                "".into(),
+                "".into()
+            ),
+        ],
+        "空归属明细仍合并到空归属桶，已有 user_id 保留，日汇总按明细重建且不沿用旧日汇总的 99/199"
     );
-    let (day, calls, tokens_in, tokens_out, user, team, agent) = &daily[0];
-    assert_eq!(day, "2026-12-15");
-    assert_eq!(
-        *calls, 5,
-        "日汇总调用数应等于明细条数（不沿用旧日汇总的 99/199）"
-    );
-    assert_eq!((*tokens_in, *tokens_out), (5, 5));
-    assert_eq!((user.as_str(), team.as_str(), agent.as_str()), ("", "", ""));
+    assert_eq!(daily_totals, (8, 14, 11), "日汇总合计应等于明细合计");
 }
 
 /// 边界 4：客户作用域配额策略、客户资料与客户维度明细/旧日汇总一起清退——策略删除且不转换，

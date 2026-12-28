@@ -514,6 +514,10 @@ async fn dump_db(path: &Path) -> String {
 }
 
 async fn structure_signature(path: &Path) -> String {
+    structure_signature_skipping(path, &[]).await
+}
+
+async fn structure_signature_skipping(path: &Path, skip_columns: &[&str]) -> String {
     let pool = read_pool(path).await;
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
@@ -531,6 +535,9 @@ async fn structure_signature(path: &Path) -> String {
         out.push_str(&format!("table {table}\n"));
         for row in info {
             let name: String = row.get("name");
+            if skip_columns.contains(&name.as_str()) {
+                continue;
+            }
             let ty: String = row.get("type");
             let notnull: i64 = row.get("notnull");
             let pk: i64 = row.get("pk");
@@ -2272,7 +2279,8 @@ async fn create_keys_v8_with_manual_columns(path: &Path) {
                (8, 'backfill org memberships for migrated subjects', '2026-01-01T00:00:00Z');
              {ADD_V7_KEY_COLUMNS}
              ALTER TABLE virtual_keys ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0;
-             ALTER TABLE virtual_keys ADD COLUMN key_alias TEXT;"
+             ALTER TABLE virtual_keys ADD COLUMN key_alias TEXT;
+             ALTER TABLE virtual_keys ADD COLUMN manual_note TEXT;"
         ),
     )
     .await;
@@ -2453,7 +2461,16 @@ fn assert_rows_keep_columns(
     }
 }
 
+/// 归属列“为空”统一按 None 比对：设计允许空主体明细留 NULL 或空串，断言不应写死其中一种。
+fn normalize_empty_text(value: Option<String>) -> Option<String> {
+    value.filter(|text| !text.is_empty())
+}
+
 async fn constraint_signature(path: &Path) -> String {
+    constraint_signature_skipping(path, &[]).await
+}
+
+async fn constraint_signature_skipping(path: &Path, skip_columns: &[&str]) -> String {
     let pool = read_pool(path).await;
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
@@ -2470,6 +2487,10 @@ async fn constraint_signature(path: &Path) -> String {
             .expect("读列约束");
         let mut columns: Vec<String> = info
             .iter()
+            .filter(|row| {
+                let name: String = row.get("name");
+                !skip_columns.contains(&name.as_str())
+            })
             .map(|row| {
                 format!(
                     "{} type={} nn={} pk={}",
@@ -3053,16 +3074,182 @@ async fn legacy_virtual_keys_keep_all_attributes_and_new_model_chain_checks() {
         ],
         "混合归属只补空列，已有 agent_id 不改"
     );
-    let (_upstream, mixed_gw) = spawn_gateway_with_keys(&mixed).await;
+    let mixed_usage = dir.join("mixed-usage.db");
+    std::fs::File::create(&mixed_usage).expect("建混合归属用量库");
+    let (code, report, stderr) =
+        migrate(&["--usage".into(), mixed_usage.display().to_string()]).await;
+    assert_eq!(code, 0, "造用量参考库失败：{report} {stderr}");
+    let (mixed_upstream, mixed_base) = mock_upstream().await;
+    let mixed_keys_path = mixed.to_string_lossy().into_owned();
+    let mixed_usage_path = mixed_usage.to_string_lossy().into_owned();
+    let mixed_gw = spawn_gateway(
+        &mixed_base,
+        &[
+            ("GATEWAY_KEYS_STORE", "sqlite"),
+            ("GATEWAY_KEYS_SQLITE_PATH", mixed_keys_path.as_str()),
+            ("GATEWAY_USAGE_SINK", "sqlite"),
+            ("GATEWAY_USAGE_SQLITE_PATH", mixed_usage_path.as_str()),
+        ],
+    )
+    .await;
+    mount_ok_upstream(&mixed_upstream).await;
     assert_eq!(
         post_messages_status(&mixed_gw, "mixed-ok-key").await,
         200,
         "用户与既有 Agent 均有效时混合归属密钥应放行"
     );
+    let mixed_usage_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mixed_usage_rows: Vec<(String, String, Option<String>, Option<String>)> = loop {
+        let pool = read_pool(&mixed_usage).await;
+        let rows = sqlx::query_as(
+            "SELECT subject_kind, subject_id, user_id, agent_id FROM usage_events WHERE virtual_key_id = 'k-mixed-ok'",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("读混合归属新用量");
+        pool.close().await;
+        if !rows.is_empty() || tokio::time::Instant::now() >= mixed_usage_deadline {
+            break rows;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
+    assert_eq!(
+        mixed_usage_rows,
+        vec![(
+            "person".into(),
+            "u1".into(),
+            Some("u1".into()),
+            Some("a-mix".into())
+        )],
+        "混合归属按用户优先：主体与用量用户维度落在 user_id 上，已有关联 Agent 仍保留"
+    );
     assert_eq!(
         post_messages_status(&mixed_gw, "mixed-missing-key").await,
         401,
         "被引用 Agent 缺失时即使用户优先也应拒绝"
+    );
+
+    // keys 13 样本：已被旧二进制迁到 13 的库，字典表仍是含 project 的旧约束并带一条残留
+    // project 行，用户 name 有值而 display_name 为空；v14 应删除残留 project 行、保留
+    // application / tool 行、把约束收窄到 application / tool 并回填 display_name。
+    let keys13 = dir.join("keys13.db");
+    std::fs::File::create(&keys13).expect("建 keys 13 样本文件");
+    let (code, report, stderr) = migrate(&["--keys".into(), keys13.display().to_string()]).await;
+    assert_eq!(code, 0, "造 keys 14 底库失败：{report} {stderr}");
+    exec(
+        &keys13,
+        r#"
+        DELETE FROM schema_migrations WHERE version = 14;
+        DROP TABLE dictionary_entries;
+        CREATE TABLE dictionary_entries (
+          kind TEXT NOT NULL CHECK(kind IN ('project','application','tool')),
+          id TEXT NOT NULL,
+          tenant_id TEXT NOT NULL,
+          name TEXT,
+          enabled INTEGER NOT NULL,
+          PRIMARY KEY (kind, id)
+        );
+        INSERT INTO dictionary_entries (kind, id, tenant_id, name, enabled) VALUES
+          ('project', 'p-residual', 't1', '残留旧项目', 1),
+          ('application', 'app-1', 't1', '应用一', 1),
+          ('tool', 'tool-1', 't1', '工具一', 1);
+        INSERT INTO organizations (id, tenant_id, kind, enabled, name)
+        VALUES ('o1', 't1', 'internal', 1, '组织一');
+        INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status, name)
+        VALUES ('u13', 't1', 'internal', 'u13', NULL, 1, 'active', '旧展示名');
+        "#,
+    )
+    .await;
+    assert_eq!(max_migration_version(&keys13).await, 13);
+    let pool = read_pool(&keys13).await;
+    let pre_project_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM dictionary_entries WHERE kind = 'project'")
+            .fetch_one(&pool)
+            .await
+            .expect("数 keys 13 残留 project 行");
+    let pre_display_name: Option<String> =
+        sqlx::query_scalar("SELECT display_name FROM users WHERE id = 'u13'")
+            .fetch_one(&pool)
+            .await
+            .expect("读 keys 13 用户展示名");
+    pool.close().await;
+    assert_eq!(pre_project_rows, 1, "keys 13 样本应带一条残留 project 行");
+    assert_eq!(
+        pre_display_name, None,
+        "keys 13 样本用户 display_name 应为空"
+    );
+
+    let (code, report, stderr) = migrate(&[
+        "--keys".into(),
+        keys13.display().to_string(),
+        "--backup-dir".into(),
+        dir.join("keys13-backups").display().to_string(),
+    ])
+    .await;
+    assert_eq!(code, 0, "{report} {stderr}");
+    let store = report_store(&report, "keys");
+    assert_eq!(store["ok"], json!(true), "{store}");
+    assert_eq!(store["before_version"], json!(13), "{store}");
+    assert_eq!(store["after_version"], json!(14), "{store}");
+    assert_eq!(
+        applied_versions_of(store),
+        vec![14],
+        "keys 13 库只应执行第 14 版：{store}"
+    );
+    let pool = read_pool(&keys13).await;
+    let post_project_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM dictionary_entries WHERE kind = 'project'")
+            .fetch_one(&pool)
+            .await
+            .expect("数 keys 13 迁移后 project 行");
+    let kept: Vec<(String, String, Option<String>, i64)> =
+        sqlx::query_as("SELECT kind, id, name, enabled FROM dictionary_entries ORDER BY kind, id")
+            .fetch_all(&pool)
+            .await
+            .expect("读 keys 13 迁移后字典行");
+    let post_display_name: Option<String> =
+        sqlx::query_scalar("SELECT display_name FROM users WHERE id = 'u13'")
+            .fetch_one(&pool)
+            .await
+            .expect("读 keys 13 迁移后展示名");
+    pool.close().await;
+    assert_eq!(post_project_rows, 0, "v14 应删除残留 project 行");
+    assert_eq!(
+        kept,
+        vec![
+            (
+                "application".into(),
+                "app-1".into(),
+                Some("应用一".into()),
+                1
+            ),
+            ("tool".into(), "tool-1".into(), Some("工具一".into()), 1),
+        ],
+        "v14 应保留 application / tool 行"
+    );
+    assert_eq!(
+        post_display_name.as_deref(),
+        Some("旧展示名"),
+        "v14 应把用户 name 回填到 display_name"
+    );
+    assert!(
+        statement_fails(
+            &keys13,
+            "INSERT INTO dictionary_entries (kind, id, tenant_id, name, enabled) VALUES ('project', 'p-new', 't1', '新项目', 1)",
+            "keys 13 升级后字典约束应只允许 application / tool"
+        )
+        .await
+    );
+    let reference = fresh_keys_reference(&dir).await;
+    assert_eq!(
+        structure_signature(&keys13).await,
+        structure_signature(&reference).await,
+        "keys 13 库升级到 14 后的列与索引应与全新迁移一致"
+    );
+    assert_eq!(
+        constraint_signature(&keys13).await,
+        constraint_signature(&reference).await,
+        "keys 13 库升级到 14 后的约束应与全新迁移一致"
     );
 }
 
@@ -4252,14 +4439,16 @@ async fn missing_or_unknown_subject_keys_keep_attributes_and_fail_checks() {
     create_legacy_keys_v6(&keys).await;
     let missing_hash = sha256_hex("b2-missing-key");
     let badkind_hash = sha256_hex("b2-badkind-key");
+    let valid_hash = sha256_hex("b2-valid-key");
     exec(
         &keys,
         &format!(
             r#"
             INSERT INTO organizations (id, tenant_id, kind, enabled, name)
             VALUES ('o1', 't1', 'internal', 1, '组织一');
-            INSERT INTO subjects (id, tenant_id, kind, org_id, enabled, name)
-            VALUES ('bad-subject', 't1', 'team', 'o-bad', 1, '类型不明主体');
+            INSERT INTO subjects (id, tenant_id, kind, org_id, enabled, name) VALUES
+              ('bad-subject', 't1', 'team', 'o-bad', 1, '类型不明主体'),
+              ('u-valid', 't1', 'person', 'o1', 1, '正常用户');
             INSERT INTO virtual_keys (
               id, tenant_id, subject_id, key_hash, enabled, default_project_id, default_application_id,
               default_tool_id, expires_at, key_prefix, created_at, note, allowed_models
@@ -4267,7 +4456,9 @@ async fn missing_or_unknown_subject_keys_keep_attributes_and_fail_checks() {
               ('k-missing', 't1', 'ghost-subject', '{missing_hash}', 1, 'dp-m', 'da-m', 'dt-m',
                '2999-12-31T23:59:59Z', 'sk-missing', '2026-02-01T00:00:00Z', '缺主体', 'claude-x'),
               ('k-badkind', 't1', 'bad-subject', '{badkind_hash}', 1, 'dp-b', 'da-b', 'dt-b',
-               '2999-12-31T23:59:59Z', 'sk-badkind', '2026-02-02T00:00:00Z', '类型不明', 'claude-x');
+               '2999-12-31T23:59:59Z', 'sk-badkind', '2026-02-02T00:00:00Z', '类型不明', 'claude-x'),
+              ('k-valid', 't1', 'u-valid', '{valid_hash}', 1, 'dp-v', 'da-v', 'dt-v',
+               '2999-12-31T23:59:59Z', 'sk-valid', '2026-02-03T00:00:00Z', '正常密钥', 'claude-x');
             "#
         ),
     )
@@ -4307,8 +4498,15 @@ async fn missing_or_unknown_subject_keys_keep_attributes_and_fail_checks() {
         vec![
             ("k-badkind".into(), None, None, Some("o-bad".into()), None),
             ("k-missing".into(), None, None, None, None),
+            (
+                "k-valid".into(),
+                Some("u-valid".into()),
+                None,
+                Some("o1".into()),
+                None
+            ),
         ],
-        "主体不存在时三列全空；类型不明时只保留旧主体 org_id"
+        "主体不存在时三列全空；类型不明时只保留旧主体 org_id；正常主体照常归属"
     );
     let total: i64 = {
         let pool = read_pool(&keys).await;
@@ -4319,7 +4517,7 @@ async fn missing_or_unknown_subject_keys_keep_attributes_and_fail_checks() {
         pool.close().await;
         count
     };
-    assert_eq!(total, 2, "缺主体密钥不得被删除");
+    assert_eq!(total, 3, "缺主体密钥不得被删除");
 
     let (_upstream, gw) = spawn_gateway_with_keys(&keys).await;
     assert_eq!(
@@ -4332,11 +4530,17 @@ async fn missing_or_unknown_subject_keys_keep_attributes_and_fail_checks() {
         401,
         "主体类型不明的老密钥应按缺少归属拒绝"
     );
+    assert_eq!(
+        post_messages_status(&gw, "b2-valid-key").await,
+        200,
+        "同一身份库里正常主体的老密钥应放行，作为 401 的对照"
+    );
 }
 
 /// 边界 3：用量库停在 v4，明细按原形状（不含 user_id / team_id / agent_id）写入，确保真正执行 v5 回填；
-/// 只按明细自带的 subject_kind / subject_id 归户，不按 virtual_key_id 回查身份库；
-/// 已有新维度值不覆盖，缺少可识别主体的明细不归户、一条不删，仍计入日汇总空归属桶。
+/// 同一条命令同时传身份库且 vk-1 在身份库指向真实用户，验证只按明细自带的 subject_kind / subject_id
+/// 归户、不按 virtual_key_id 回查身份库；已有 user_id 与 agent_id 不覆盖，缺少可识别主体的明细
+/// 归属为空（NULL 或空串）、一条不删，仍计入日汇总空归属桶。
 #[tokio::test]
 async fn usage_events_without_recognizable_subject_stay_unattributed() {
     let dir = temp_dir("268-boundary3");
@@ -4388,12 +4592,32 @@ async fn usage_events_without_recognizable_subject_stay_unattributed() {
         "#,
     )
     .await;
+    // 同法手工补出 agent_id 列并插入一条已有 agent_id 的 agent 明细，覆盖「已有 agent_id 不覆盖」。
+    exec(&usage, "ALTER TABLE usage_events ADD COLUMN agent_id TEXT;").await;
+    exec(
+        &usage,
+        r#"
+        INSERT INTO usage_events (
+          request_id, ts, tenant_id, virtual_key_id, subject_kind, subject_id, org_id, org_kind,
+          project_id, application_id, provider, model, endpoint_id, status_code, tokens_in, tokens_out,
+          cached_tokens, usage_state, customer_id, user_id, agent_id
+        ) VALUES
+          ('e-existing-agent', '2026-12-15T04:00:00Z', 't1', 'vk-1', 'agent', 'a-other', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 5, 4, 0, 'captured', 'c2', NULL, 'a-existing');
+        "#,
+    )
+    .await;
     let pool = read_pool(&usage).await;
     let preexisting_user: Option<String> =
         sqlx::query_scalar("SELECT user_id FROM usage_events WHERE request_id = 'e-existing-user'")
             .fetch_one(&pool)
             .await
             .expect("读迁移前已有 user_id");
+    let preexisting_agent: Option<String> = sqlx::query_scalar(
+        "SELECT agent_id FROM usage_events WHERE request_id = 'e-existing-agent'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("读迁移前已有 agent_id");
     let null_user_rows: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM usage_events WHERE request_id <> 'e-existing-user' AND user_id IS NULL",
     )
@@ -4402,13 +4626,33 @@ async fn usage_events_without_recognizable_subject_stay_unattributed() {
     .expect("数迁移前空 user_id 明细");
     pool.close().await;
     assert_eq!(preexisting_user.as_deref(), Some("u-existing"));
-    assert_eq!(null_user_rows, 7, "其余明细应还没有 user_id，留待 v5 回填");
+    assert_eq!(preexisting_agent.as_deref(), Some("a-existing"));
+    assert_eq!(null_user_rows, 8, "其余明细应还没有 user_id，留待 v5 回填");
 
+    // 同一条命令带身份库：vk-1 在身份库里已有归属真实用户 u-key-owner，
+    // 用来证伪「按 virtual_key_id 回查身份库给缺主体明细补归属」。
+    let keys = dir.join("keys.db");
+    std::fs::File::create(&keys).expect("建身份库");
+    let (code, report, stderr) = migrate(&["--keys".into(), keys.display().to_string()]).await;
+    assert_eq!(code, 0, "造身份参考库失败：{report} {stderr}");
+    exec(
+        &keys,
+        r#"
+        INSERT INTO organizations (id, tenant_id, kind, enabled, name)
+        VALUES ('o1', 't1', 'internal', 1, '组织一');
+        INSERT INTO users (id, tenant_id, kind, enabled) VALUES ('u-key-owner', 't1', 'internal', 1);
+        INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id)
+        VALUES ('vk-1', 't1', 'hash-vk1', 1, 'u-key-owner', 'o1');
+        "#,
+    )
+    .await;
     let registry = latest_registry_with_offset(&dir, "boundary3", "+08:00").await;
     let backups = dir.join("backups");
     let (code, report, stderr) = migrate(&[
         "--registry".into(),
         registry.display().to_string(),
+        "--keys".into(),
+        keys.display().to_string(),
         "--usage".into(),
         usage.display().to_string(),
         "--backup-dir".into(),
@@ -4425,6 +4669,9 @@ async fn usage_events_without_recognizable_subject_stay_unattributed() {
         vec![5, 6, 7],
         "v5 回填与 v6 重建应实际执行：{store}"
     );
+    let keys_store = report_store(&report, "keys");
+    assert_eq!(keys_store["ok"], json!(true), "{keys_store}");
+    assert_eq!(keys_store["after_version"], json!(14), "{keys_store}");
 
     let pool = read_pool(&usage).await;
     let columns_now = columns(&usage, "usage_events").await;
@@ -4455,28 +4702,40 @@ async fn usage_events_without_recognizable_subject_stay_unattributed() {
     .await
     .expect("统计明细 token");
     assert_eq!(
-        events_count, 8,
-        "明细一条不删（5 条缺主体 + person + agent + 已有 user_id）"
+        events_count, 9,
+        "明细一条不删（5 条缺主体 + person + agent + 已有 user_id + 已有 agent_id）"
     );
-    assert_eq!(totals, (14, 11));
+    assert_eq!(totals, (19, 15));
     let vk_rows: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM usage_events WHERE virtual_key_id = 'vk-1'")
             .fetch_one(&pool)
             .await
             .expect("数带 virtual_key_id 的明细");
-    assert_eq!(vk_rows, 8, "样本明细都带 virtual_key_id='vk-1'");
+    assert_eq!(vk_rows, 9, "样本明细都带 virtual_key_id='vk-1'");
     let attribution: Vec<IdentityAttributionRow> = sqlx::query_as(
         "SELECT request_id, user_id, agent_id, team_id FROM usage_events ORDER BY request_id",
     )
     .fetch_all(&pool)
     .await
     .expect("读归属列");
+    let attribution: Vec<IdentityAttributionRow> = attribution
+        .into_iter()
+        .map(|(id, user_id, agent_id, team_id)| {
+            (
+                id,
+                normalize_empty_text(user_id),
+                normalize_empty_text(agent_id),
+                normalize_empty_text(team_id),
+            )
+        })
+        .collect();
     assert_eq!(
         attribution,
         vec![
             ("e-agent".into(), None, Some("a-agent".into()), None),
-            ("e-empty-agent-id".into(), None, Some("".into()), None),
-            ("e-empty-id".into(), Some("".into()), None, None),
+            ("e-empty-agent-id".into(), None, None, None),
+            ("e-empty-id".into(), None, None, None),
+            ("e-existing-agent".into(), None, Some("a-existing".into()), None),
             (
                 "e-existing-user".into(),
                 Some("u-existing".into()),
@@ -4488,7 +4747,7 @@ async fn usage_events_without_recognizable_subject_stay_unattributed() {
             ("e-person".into(), Some("u-person".into()), None, None),
             ("e-unknown-kind".into(), None, None, None),
         ],
-        "v5 只按 subject_kind / subject_id 回填对应用户或智能体；已有 user_id 不覆盖；空主体不按 virtual_key_id 回查"
+        "v5 只按 subject_kind / subject_id 回填对应用户或智能体；已有 user_id 与 agent_id 不覆盖；空主体（NULL 或空串）不归户，不按 virtual_key_id 回查身份库"
     );
     let daily: Vec<(String, i64, i64, i64, String, String, String)> = sqlx::query_as(
         "SELECT day, calls, tokens_in, tokens_out, user_id, team_id, agent_id FROM usage_daily ORDER BY day, user_id, agent_id",
@@ -4527,6 +4786,15 @@ async fn usage_events_without_recognizable_subject_stay_unattributed() {
             (
                 "2026-12-15".into(),
                 1,
+                5,
+                4,
+                "".into(),
+                "".into(),
+                "a-existing".into()
+            ),
+            (
+                "2026-12-15".into(),
+                1,
                 4,
                 3,
                 "u-existing".into(),
@@ -4545,7 +4813,7 @@ async fn usage_events_without_recognizable_subject_stay_unattributed() {
         ],
         "空归属明细仍合并到空归属桶，已有 user_id 保留，日汇总按明细重建且不沿用旧日汇总的 99/199"
     );
-    assert_eq!(daily_totals, (8, 14, 11), "日汇总合计应等于明细合计");
+    assert_eq!(daily_totals, (9, 19, 15), "日汇总合计应等于明细合计");
 }
 
 /// 边界 4：客户作用域配额策略、客户资料与客户维度明细/旧日汇总一起清退——策略删除且不转换，
@@ -4914,8 +5182,9 @@ async fn migration_does_not_backfill_teams_and_keeps_existing_usage_team() {
     );
 }
 
-/// 手工补列旧库（v9）：版本低于 9 且旧表带 subject_id、手工补了 blocked=1 与 key_alias 非空值，
-/// 迁移只删 subject_id，封禁、别名与其余列和值全部保留，密钥仍封禁。
+/// 手工补列旧库（v9）：版本低于 9 且旧表带 subject_id、手工补了 blocked=1、key_alias 非空值与
+/// 非标准手工列 manual_note，迁移只删 subject_id，封禁、别名、manual_note 与其余列和值全部保留，
+/// 密钥仍封禁；与全新迁移比对结构与约束时排除 manual_note 这一列。
 #[tokio::test]
 async fn manual_blocked_and_alias_columns_survive_v9_column_drop() {
     let dir = temp_dir("268-manual-v9");
@@ -4940,14 +5209,15 @@ async fn manual_blocked_and_alias_columns_survive_v9_column_drop() {
             INSERT INTO virtual_keys (
               id, tenant_id, subject_id, key_hash, enabled, default_project_id, default_application_id,
               default_tool_id, expires_at, key_prefix, created_at, note, allowed_models, user_id,
-              organization_id, team_id, project_id, agent_id, is_service_account, metadata, blocked, key_alias
+              organization_id, team_id, project_id, agent_id, is_service_account, metadata, blocked, key_alias,
+              manual_note
             ) VALUES
               ('k-blocked', 't1', 'u1', '{blocked_hash}', 1, 'dp-b', 'da-b', 'dt-b',
                '2999-12-31T23:59:59Z', 'sk-blocked', '2026-03-01T00:00:00Z', '封禁密钥', 'claude-x', 'u1',
-               'o1', NULL, NULL, NULL, 0, NULL, 1, 'legacy-alias'),
+               'o1', NULL, NULL, NULL, 0, NULL, 1, 'legacy-alias', '运维手工备注-封禁'),
               ('k-plain', 't1', 'u1', '{plain_hash}', 1, 'dp-p', NULL, NULL,
                '2999-12-31T23:59:59Z', 'sk-plain', '2026-03-02T00:00:00Z', '普通密钥', 'claude-x', 'u1',
-               'o1', NULL, NULL, NULL, 0, NULL, 0, 'plain-alias');
+               'o1', NULL, NULL, NULL, 0, NULL, 0, 'plain-alias', '运维手工备注-普通');
             "#
         ),
     )
@@ -4975,38 +5245,52 @@ async fn manual_blocked_and_alias_columns_survive_v9_column_drop() {
         !after_columns.iter().any(|name| name == "subject_id"),
         "v9 应删掉 subject_id 列：{after_columns:?}"
     );
+    assert!(
+        after_columns.iter().any(|name| name == "manual_note"),
+        "非标准手工列 manual_note 应保留：{after_columns:?}"
+    );
     let after_rows = snapshot_table(&keys, "virtual_keys", &["id"]).await;
     assert_rows_keep_columns(
         &before_rows,
         &after_rows,
         &["subject_id"],
-        "手工补列旧库密钥属性（含 blocked / key_alias）",
+        "手工补列旧库密钥属性（含 blocked / key_alias / manual_note）",
     );
     let pool = read_pool(&keys).await;
-    let preserved: Vec<(String, i64, Option<String>)> =
-        sqlx::query_as("SELECT id, blocked, key_alias FROM virtual_keys ORDER BY id")
+    let preserved: Vec<(String, i64, Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT id, blocked, key_alias, manual_note FROM virtual_keys ORDER BY id")
             .fetch_all(&pool)
             .await
-            .expect("读封禁与别名");
+            .expect("读封禁、别名与手工列");
     pool.close().await;
     assert_eq!(
         preserved,
         vec![
-            ("k-blocked".into(), 1, Some("legacy-alias".into())),
-            ("k-plain".into(), 0, Some("plain-alias".into())),
+            (
+                "k-blocked".into(),
+                1,
+                Some("legacy-alias".into()),
+                Some("运维手工备注-封禁".into())
+            ),
+            (
+                "k-plain".into(),
+                0,
+                Some("plain-alias".into()),
+                Some("运维手工备注-普通".into())
+            ),
         ],
-        "blocked=1 与 key_alias 原值应保留，封禁密钥仍封禁"
+        "blocked=1、key_alias 与 manual_note 原值应保留，封禁密钥仍封禁"
     );
     let reference = fresh_keys_reference(&dir).await;
     assert_eq!(
-        structure_signature(&keys).await,
+        structure_signature_skipping(&keys, &["manual_note"]).await,
         structure_signature(&reference).await,
-        "手工补列旧库迁移后的列与索引应与旧 v9 重建结果/全新迁移一致"
+        "手工补列旧库迁移后的列与索引应与全新迁移一致（排除非标准手工列 manual_note）"
     );
     assert_eq!(
-        constraint_signature(&keys).await,
+        constraint_signature_skipping(&keys, &["manual_note"]).await,
         constraint_signature(&reference).await,
-        "手工补列旧库迁移后的约束应与旧 v9 重建结果/全新迁移一致"
+        "手工补列旧库迁移后的约束应与全新迁移一致（排除非标准手工列 manual_note）"
     );
     let tables = table_names(&keys).await;
     assert!(!tables.contains(&"subjects".to_string()), "{tables:?}");
@@ -5194,6 +5478,8 @@ async fn version_zero_store_completes_chain_and_schema_script_starts_at_latest()
     );
     let tables = table_names(&keys).await;
     assert!(!tables.contains(&"subjects".to_string()), "{tables:?}");
+    // 说明：SQLite 的 ADD COLUMN 本身会拒绝重复列名，这里的“无重复列”断言在当前实现下不可达，
+    // 属于恒真断言；保留作为防御性检查，无害，不作为覆盖证据。
     for table in [
         "virtual_keys",
         "users",

@@ -192,6 +192,35 @@ class ChangeRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(failed_apply.json()["exit_code"], 2)
         self.assertIn(token3, main._plans)
 
+    async def test_apply_reload_failure_keeps_reload_shape_and_reports_reason(self):
+        reason = (
+            "这次重载会把启用接入点从 2 个变成 0 个，所有模型请求会退到单上游兜底。"
+            "需在请求里带 confirm_empty_endpoints=true 确认，网关仍在用旧快照。"
+        )
+
+        async def blocked_reload():
+            return {"called": True, "ok": False, "detail": reason}
+
+        self.plan_result = (0, {"ok": True, "changes": [{"op": "setting.upsert"}], "reload_required": True}, None, None)
+        self.apply_result = (0, {"ok": True, "changes": [], "reload_required": True}, None, None)
+        with mock.patch.object(main, "_gateway_reload", side_effect=blocked_reload):
+            plan = await self.client.post(
+                "/api/change/plan", json={"ops": [{"op": "setting.upsert"}], "reason": "清空启用接入点"}
+            )
+            self.assertEqual(plan.status_code, 200, plan.text)
+            token = plan.json()["change_token"]
+            applied = await self.client.post("/api/change/apply", json={"change_token": token})
+        self.assertEqual(applied.status_code, 200, applied.text)
+        body = applied.json()
+        self.assertEqual(body["exit_code"], 0)
+        self.assertEqual(body["reload"], {"called": True, "ok": False, "detail": reason})
+        main._record_reload.assert_awaited()
+        self.assertEqual(
+            main._record_reload.await_args.args[1],
+            {"called": True, "ok": False, "detail": reason},
+        )
+        self.assertEqual(main._record_reload.await_args.kwargs["actor"], self.root_id)
+
     async def test_sensitive_apply_requires_reauth(self):
         main._plans["t-key"] = {
             "doc": {"change_id": "c-key", "ops": [{"op": "key.create", "subject_id": "sub-1"}]},

@@ -49,7 +49,7 @@ docker compose -f compose.test.yaml down                    # 停测试环境
 - 初始化命令可重复执行：已有配置、已有库里的数据和已有验收账号都保持原样；配置缺失会补齐，空库会建成网关与管理面能启动的结构并建好验收账号。
 - `compose.test.yaml` 只固定编排相关变量，令牌、上游密钥等来自 `.local/test.env`（权限 600）；变量清单见 `compose.test.yaml` 和 [aigateway-admin/README.md](../aigateway-admin/README.md)。文件不存在时 compose 直接报错，先跑初始化或 `aigateway-admin/scripts/test-init-env.sh` 补齐。
 - 测试数据在 `.local/test/data/`，目录挂成容器里的 `/data`。要从空库重新验收：先 `down`，经 COO 找 owner 确认后再删掉这个目录（破坏性操作），再跑 `aigateway-admin/scripts/test-init-db.sh` 和 `up -d`。
-- 验收账号：登录名与口令在 `aigateway-admin/.local/test.env` 里（`UAT_ADMIN_LOGIN`、`UAT_ADMIN_PASSWORD`，默认登录名 `uat-admin`），在终端查看，不贴进聊天或提交；文档不展示口令本身。管理员登录由 owner 完成，口令不交给 Bot。
+- 验收账号：登录名与口令在 `aigateway-admin/.local/test.env` 里（`UAT_ADMIN_LOGIN`、`UAT_ADMIN_PASSWORD`，默认登录名 `uat-admin`）；口令只在 `aigateway-admin/.local/test.env` 查看，不贴聊天或提交，文档不展示口令本身。测试环境的管理员登录由测试工程师或产品经理完成；生产管理员登录由 owner 完成。
 - 当前只有一套测试环境，COO 协调使用时段；议题已离开 UAT 中（已到待发布或已发布）即视为无人验收，由 COO 确认测试环境可替换，不再要求产品经理与测试工程师逐次确认。替换正在验收的环境或清空测试数据必须经 COO 找 owner 确认。
 - 测试环境交付给验收时由运维工程师固定发在 Issue 评论，包含 PR、分支、完整提交、镜像、健康检查和访问信息；完整提交必须等于 PR 当前 head；口令只指出安全位置，不贴聊天。
 - 验收网址是 `http://127.0.0.1:8790`；网关对外地址由 `GATEWAY_PUBLIC_URL=http://127.0.0.1:18081` 给出，CORS 只放行 `http://127.0.0.1:8790`。

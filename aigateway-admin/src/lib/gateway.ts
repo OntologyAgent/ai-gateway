@@ -281,8 +281,34 @@ export async function reloadRegistryDetailed(): Promise<ReloadDetailedResult> {
   };
 }
 
+/** #190：被跳过接入点的内部字段（网关 JSON 为 snake_case，这里统一 camelCase）。 */
+export type SkippedEndpoint = { endpointId: string; reason: string; reasonText: string };
+
+function parseSkippedEndpoints(value: unknown): SkippedEndpoint[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.flatMap((item) => {
+    if (typeof item !== "object" || item === null) return [];
+    const row = item as Record<string, unknown>;
+    if (typeof row.endpoint_id !== "string" || row.endpoint_id === "") return [];
+    if (typeof row.reason_text !== "string" || row.reason_text === "") return [];
+    return [
+      {
+        endpointId: row.endpoint_id,
+        reason: typeof row.reason === "string" ? row.reason : "",
+        reasonText: row.reason_text,
+      },
+    ];
+  });
+}
+
 export type ReloadRegistryResult =
-  | { ok: true; loadedAt: string | null; endpointsCleared: boolean }
+  | {
+      ok: true;
+      loadedAt: string | null;
+      endpointsCleared: boolean;
+      loadedEndpointCount?: number;
+      skippedEndpoints?: SkippedEndpoint[];
+    }
   | { ok: false; detail: string; errorBody?: Record<string, unknown> };
 
 /** #188：确认清空启用接入点时带 `confirm_empty_endpoints: true`；其余情况不带请求体。 */
@@ -313,5 +339,11 @@ export async function reloadRegistry(
     ok: true,
     loadedAt: typeof body.loaded_at === "string" ? body.loaded_at : null,
     endpointsCleared: body.endpoints_cleared === true,
+    ...(typeof body.loaded_endpoint_count === "number"
+      ? { loadedEndpointCount: body.loaded_endpoint_count }
+      : {}),
+    ...(typeof body.skipped_endpoints !== "undefined"
+      ? { skippedEndpoints: parseSkippedEndpoints(body.skipped_endpoints) }
+      : {}),
   };
 }

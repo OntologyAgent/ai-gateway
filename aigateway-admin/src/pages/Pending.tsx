@@ -169,6 +169,13 @@ export function Pending() {
         <p className={cn(notice.tone === "ok" && "text-ok", notice.tone === "warn" && "text-warn", notice.tone === "muted" && "text-muted-foreground")}>
           {notice.text}
         </p>
+        {notice.details && notice.details.length > 0 ? (
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-[length:var(--text-table)] text-warn">
+            {notice.details.map((line, index) => (
+              <li key={`${index}-${line}`}>{line}</li>
+            ))}
+          </ul>
+        ) : null}
         <p className="mt-2 text-[length:var(--text-table)] text-faint">
           谁改的、改了什么，看 <Link to="/changes" className="text-primary underline-offset-2 hover:underline">变更记录</Link>。
         </p>

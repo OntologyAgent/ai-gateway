@@ -4,30 +4,72 @@
  * - 成功：当前快照已同步且加载时间等于重载返回的 loaded_at；
  * - 失败：仍然待重载、库探测没失败、且库侧指纹仍是重载返回后第一次刷新到的那个。
  */
-import type { GatewayState, Snapshot } from "./gateway";
+import type { GatewayState, SkippedEndpoint, Snapshot } from "./gateway";
 
 export type ReloadOutcome =
-  | { kind: "success"; loadedAt: string | null; endpointsCleared?: boolean }
+  | {
+      kind: "success";
+      loadedAt: string | null;
+      endpointsCleared?: boolean;
+      loadedEndpointCount?: number;
+      skippedEndpoints?: SkippedEndpoint[];
+    }
   | { kind: "failure"; reason: string; dbHash: string | null };
 
 export type ReloadResult =
-  | { ok: true; loadedAt?: string | null; endpointsCleared?: boolean }
+  | {
+      ok: true;
+      loadedAt?: string | null;
+      endpointsCleared?: boolean;
+      loadedEndpointCount?: number;
+      skippedEndpoints?: SkippedEndpoint[];
+    }
   | { ok: false; detail: string; errorBody?: Record<string, unknown> };
 
-export type BottomNotice = { tone: "ok" | "warn" | "plain" | "muted"; text: string };
+export type BottomNotice = { tone: "ok" | "warn" | "plain" | "muted"; text: string; details?: string[] };
 
 export type EmptyEndpointsConfirm = { keptCount: number; text: string };
 
 export function outcomeFromReload(result: ReloadResult, snapshotAfter: GatewayState | null): ReloadOutcome {
   if (result.ok) {
+    const skippedEndpoints = Array.isArray(result.skippedEndpoints)
+      ? result.skippedEndpoints.map((item) => ({
+          endpointId: item.endpointId,
+          reason: item.reason,
+          reasonText: item.reasonText,
+        }))
+      : undefined;
     return {
       kind: "success",
       loadedAt: result.loadedAt ?? null,
       ...(result.endpointsCleared === true ? { endpointsCleared: true } : {}),
+      ...(typeof result.loadedEndpointCount === "number"
+        ? { loadedEndpointCount: result.loadedEndpointCount }
+        : {}),
+      ...(skippedEndpoints !== undefined ? { skippedEndpoints } : {}),
     };
   }
   const dbHash = snapshotAfter?.kind === "ok" ? snapshotAfter.snapshot.db_content_hash : null;
   return { kind: "failure", reason: result.detail, dbHash };
+}
+
+const skippedEndpointsOf = (outcome: ReloadOutcome | null): SkippedEndpoint[] =>
+  outcome?.kind === "success" && Array.isArray(outcome.skippedEndpoints)
+    ? outcome.skippedEndpoints
+    : [];
+
+/** #190：有跳过时的主句；X 取 loadedEndpointCount，不拿 endpoint_count 充当加载成功数。 */
+function skippedDoneText(
+  snapshot: Snapshot,
+  outcome: Extract<ReloadOutcome, { kind: "success" }>,
+  skipped: SkippedEndpoint[],
+): string {
+  const loaded =
+    outcome.loadedEndpointCount ?? Math.max(snapshot.endpoint_count - skipped.length, 0);
+  if (loaded === 0) {
+    return `重载完成，网关已加载 0 个接入点；全部 ${skipped.length} 个启用接入点未加载（被跳过），本次没有启用接入点生效：`;
+  }
+  return `重载完成，网关已加载 ${loaded} 个接入点；${skipped.length} 个启用接入点未加载（被跳过）：`;
 }
 
 export function reloadDoneText(state: GatewayState | null, outcome: ReloadOutcome | null): string | null {
@@ -39,6 +81,8 @@ export function reloadDoneText(state: GatewayState | null, outcome: ReloadOutcom
   if (outcome.endpointsCleared) {
     return "重载完成，网关已加载 0 个启用接入点；后续模型请求会退到单上游兜底。";
   }
+  const skipped = skippedEndpointsOf(outcome);
+  if (skipped.length > 0) return skippedDoneText(snapshot, outcome, skipped);
   return `重载完成，网关已加载 ${snapshot.endpoint_count} 个接入点`;
 }
 
@@ -120,7 +164,13 @@ export function pendingNotice(state: GatewayState | null, outcome: ReloadOutcome
     return { tone: "warn", text: `重载失败：${failure}。网关仍在用旧快照。` };
   }
   const done = reloadDoneText(state, outcome);
-  if (done) return { tone: "ok", text: done };
+  if (done) {
+    const skipped = skippedEndpointsOf(outcome);
+    if (outcome?.kind === "success" && !outcome.endpointsCleared && skipped.length > 0) {
+      return { tone: "warn", text: done, details: skipped.map((item) => item.reasonText) };
+    }
+    return { tone: "ok", text: done };
+  }
   if (snapshot && snapshot.registry_loaded && !snapshot.in_sync) {
     return { tone: "plain", text: "点「立即重载」让网关换新快照。重载失败会保留旧快照并报错，不会半途而废。" };
   }

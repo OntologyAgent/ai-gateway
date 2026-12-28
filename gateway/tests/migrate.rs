@@ -2172,6 +2172,16 @@ async fn built_binary_has_no_test_interrupt_hook() {
 
 // ─── #268 旧身份数据迁移与清退 ───────────────────────────────────────────────
 
+type IdentityAttributionRow = (String, Option<String>, Option<String>, Option<String>);
+type MissingSubjectKeyRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+type DailySummaryRow = (String, String, String, i64, i64, i64, i64, i64, i64, i64);
+
 const LEGACY_KEYS_V6: &str = r#"
 CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
 INSERT INTO schema_migrations VALUES
@@ -2876,13 +2886,12 @@ async fn legacy_virtual_keys_keep_all_attributes_and_new_model_chain_checks() {
         "正常旧库迁移后封禁数应与迁移前（列不存在记为不存在）一致为 0"
     );
     assert_eq!(alias_count, 0, "正常旧库迁移后别名数应与迁移前一致为 0");
-    let attribution: Vec<(String, Option<String>, Option<String>, Option<String>)> =
-        sqlx::query_as(
-            "SELECT id, user_id, agent_id, organization_id FROM virtual_keys ORDER BY id",
-        )
-        .fetch_all(&pool)
-        .await
-        .expect("读归属");
+    let attribution: Vec<IdentityAttributionRow> = sqlx::query_as(
+        "SELECT id, user_id, agent_id, organization_id FROM virtual_keys ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("读归属");
     assert_eq!(
         attribution,
         vec![
@@ -3002,7 +3011,7 @@ async fn legacy_virtual_keys_keep_all_attributes_and_new_model_chain_checks() {
     assert_eq!(store["ok"], json!(true), "{store}");
     assert_eq!(store["after_version"], json!(14), "{store}");
     let pool = read_pool(&mixed).await;
-    let mixed_rows: Vec<(String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+    let mixed_rows: Vec<IdentityAttributionRow> = sqlx::query_as(
         "SELECT id, user_id, organization_id, agent_id FROM virtual_keys ORDER BY id",
     )
     .fetch_all(&pool)
@@ -3426,9 +3435,9 @@ async fn migrated_stores_boot_gateway_and_old_keys_record_new_usage_dimensions()
     );
 
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    let events: Vec<(String, Option<String>, Option<String>, Option<String>)> = loop {
+    let events: Vec<IdentityAttributionRow> = loop {
         let pool = read_pool(&usage).await;
-        let rows: Vec<(String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        let rows: Vec<IdentityAttributionRow> = sqlx::query_as(
             "SELECT virtual_key_id, user_id, agent_id, org_id FROM usage_events WHERE virtual_key_id IN ('k-person', 'k-agent') ORDER BY virtual_key_id",
         )
         .fetch_all(&pool)
@@ -3699,7 +3708,7 @@ async fn same_id_conflicts_preserve_new_records_and_skip_conflicting_backfill() 
     assert_eq!(team_count, 1, "迁移不应新建团队（仅保留已有 tm-existing）");
     assert_eq!(team_member_count, 0);
 
-    let key_rows: Vec<(String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+    let key_rows: Vec<IdentityAttributionRow> = sqlx::query_as(
         "SELECT id, user_id, agent_id, organization_id FROM virtual_keys ORDER BY id",
     )
     .fetch_all(&pool)
@@ -3832,13 +3841,7 @@ async fn missing_or_unknown_subject_keys_keep_attributes_and_fail_checks() {
         "缺主体老密钥属性",
     );
     let pool = read_pool(&keys).await;
-    let rows: Vec<(
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    )> = sqlx::query_as(
+    let rows: Vec<MissingSubjectKeyRow> = sqlx::query_as(
         "SELECT id, user_id, agent_id, organization_id, team_id FROM virtual_keys ORDER BY id",
     )
     .fetch_all(&pool)
@@ -4142,7 +4145,7 @@ async fn customer_dimension_and_customer_policies_are_removed_without_data_loss(
     .await
     .expect("统计明细");
     assert_eq!(events_totals, (5, 18, 8, 1, 1, 1), "历史明细应全部保留");
-    let daily_after: Vec<(String, String, String, i64, i64, i64, i64, i64, i64, i64)> =
+    let daily_after: Vec<DailySummaryRow> =
         sqlx::query_as(
             "SELECT day, user_id, agent_id, status_code, calls, tokens_in, tokens_out, cached_tokens, failed, rejected              FROM usage_daily ORDER BY user_id, agent_id, status_code",
         )

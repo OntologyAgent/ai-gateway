@@ -1,4 +1,7 @@
--- 身份库建表脚本（keys v13）。本机联调与测试环境的空库都用这一份，改结构时与 gateway/src/migrate/spec.rs 同步。
+-- 身份库建表脚本（keys v14）。本机联调与测试环境的空库都用这一份，改结构时与 gateway/src/migrate/spec.rs 同步。
+-- 空库建好即到当前最高版本：schema_migrations 写入 v14，避免空库再被当成版本 0 走完整条迁移链。
+CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+INSERT INTO schema_migrations (version, name, applied_at) VALUES (14, 'display names and dictionary cleanup', '2026-12-28T00:00:00Z');
 CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL, name TEXT, cost_center TEXT, contact_name TEXT, contact_email TEXT, models TEXT);
 CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT, expires_at TEXT, key_prefix TEXT, created_at TEXT, note TEXT, allowed_models TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0, metadata TEXT, blocked INTEGER NOT NULL DEFAULT 0, key_alias TEXT);
 CREATE TABLE dictionary_entries (kind TEXT NOT NULL CHECK(kind IN ('application','tool')), id TEXT NOT NULL, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL, PRIMARY KEY (kind, id));

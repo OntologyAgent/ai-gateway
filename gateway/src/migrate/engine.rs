@@ -419,6 +419,19 @@ async fn apply_migration(
                     })?;
                 }
             }
+            Step::SqlIfColumn { table, column, sql } => {
+                let columns = column_names(&mut tx, table).await?;
+                if columns.iter().any(|name| name == column) {
+                    sqlx::query(*sql).execute(&mut *tx).await.map_err(|error| {
+                        format!(
+                            "第 {} 版「{}」第 {} 条语句失败：{error}",
+                            migration.version,
+                            migration.name,
+                            index + 1
+                        )
+                    })?;
+                }
+            }
         }
     }
     let applied_at = crate::time::rfc3339_now();

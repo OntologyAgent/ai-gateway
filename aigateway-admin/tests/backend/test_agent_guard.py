@@ -81,6 +81,15 @@ class BashGuardTests(unittest.TestCase):
             with self.subTest(command):
                 self.assertIsNotNone(guard.bash_denial(command))
 
+    def test_denies_other_grep_quotes_and_extra_options(self) -> None:
+        commands = (
+            'grep -E ".*" aigateway-admin/.local/test.env',
+            "grep -E -B 20 '^UAT_ADMIN_(LOGIN|PASSWORD)=' aigateway-admin/.local/test.env",
+        )
+        for command in commands:
+            with self.subTest(command):
+                self.assertIsNotNone(guard.bash_denial(command))
+
 
 class ReadGuardTests(unittest.TestCase):
     def test_denies_local_and_keys_paths(self) -> None:

@@ -877,6 +877,14 @@ pub async fn snapshot(State(state): State<AppState>, headers: HeaderMap) -> Resp
         None => None,
     };
     let in_sync = matches!(&probe, Some(Ok(p)) if p.content_hash == meta.content_hash);
+    // #186：只有库探测成功且两侧不同时才列出不一致的类别，按固定顺序；
+    // 已同步或探测失败时为空数组，且只暴露固定类别键、不带任何配置值或凭证。
+    let changed_categories: Vec<&'static str> = match &probe {
+        Some(Ok(p)) if p.content_hash != meta.content_hash => {
+            meta.categories().differing(&p.categories)
+        }
+        _ => Vec::new(),
+    };
     let (db_count, db_hash, db_error, db_error_text) = match probe {
         Some(Ok(p)) => (
             serde_json::Value::from(p.endpoint_count),
@@ -908,6 +916,7 @@ pub async fn snapshot(State(state): State<AppState>, headers: HeaderMap) -> Resp
         "db_endpoint_count": db_count,
         "db_content_hash": db_hash,
         "in_sync": in_sync,
+        "changed_categories": changed_categories,
         "db_error": db_error,
         "db_error_text": db_error_text,
         // M2.1：启动时被跳过的接入点（缺密钥、缺总钥匙、解不开密文）。

@@ -3,7 +3,7 @@ import { Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useCan } from "@/lib/permissions";
 import { useGatewayStatus } from "@/hooks/use-gateway-status";
-import { dbErrorText, pendingNotice } from "@/lib/pendingNotice";
+import { dbErrorText, pendingNotice, pendingReason } from "@/lib/pendingNotice";
 import { cn } from "@/lib/utils";
 
 function localTime(iso: string | null | undefined): string {
@@ -58,7 +58,7 @@ export function Pending() {
     : outOfSync
       ? probeFailed
         ? { text: "库探测失败", warn: true, hint: dbError }
-        : { text: "待重载", warn: true, hint: "两边内容哈希不同，网关还在用启动或上次重载时读进来的快照" }
+        : { text: "待重载", warn: true, hint: pendingReason(snapshot.changed_categories) }
       : { text: "已同步", warn: false, hint: "两边内容哈希一致，库里存的和网关加载的是同一份" };
 
   const notice = pendingNotice(state, reloadOutcome);
@@ -121,7 +121,7 @@ export function Pending() {
           stored={snapshot?.db_sampled_at ? "采样于 " + localTime(snapshot.db_sampled_at) : "—"}
         />
         <p className="border-t border-border/60 px-4.5 py-2.5 text-[length:var(--text-table)] text-faint">
-          哈希只覆盖真正参与选路的行（接入点与接入方均启用、模型类型为对话），所以改一条停用的配置不会误报。
+          指纹覆盖启用的接入点与接入方（含凭证来源）、模型组属性与可见性、配额策略、选路策略、超时重试设置、熔断阈值和统计时区；停用的接入点、非对话模型和不影响网关生效结果的展示字段不计入。
         </p>
       </div>
 

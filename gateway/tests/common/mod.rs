@@ -661,3 +661,61 @@ pub async fn build_registry_db(seeds: &[RegistrySeed]) -> TempDb {
     pool.close().await;
     TempDb { path }
 }
+
+/// 完整登记库夹具（#186）：在 `build_registry_db` 的最小表之外补齐
+/// 模型组与可见性、配额策略、设置表，以及接入方与接入点的可选列。
+/// 老库兼容路径仍由 `build_registry_db` 的最小表覆盖。
+pub async fn build_full_registry_db(seeds: &[RegistrySeed]) -> TempDb {
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    let path = std::env::temp_dir().join(format!(
+        "aigateway-registry-full-{}.db",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true),
+        )
+        .await
+        .expect("open full fixture registry db");
+    for ddl in [
+        "CREATE TABLE providers (id TEXT PRIMARY KEY, name TEXT NOT NULL, credential_ref TEXT NOT NULL, enabled INTEGER NOT NULL, logo TEXT, logo_color TEXT, type TEXT DEFAULT 'custom', website TEXT, api_key_url TEXT, sort_order INTEGER, credential_mode TEXT, credential_ciphertext TEXT, credential_fingerprint TEXT, credential_hint TEXT)",
+        "CREATE TABLE endpoints (id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, model_name TEXT NOT NULL, native_format TEXT NOT NULL, upstream_model TEXT NOT NULL, base_url TEXT NOT NULL, model_kind TEXT NOT NULL, priority INTEGER NOT NULL, enabled INTEGER NOT NULL, model_version TEXT, context_window INTEGER, max_output_tokens INTEGER, input_modalities TEXT, effort_levels TEXT, effort_default TEXT, system_prompt_update TEXT, tool_update TEXT)",
+        "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        "CREATE TABLE model_groups (id TEXT PRIMARY KEY, display_name TEXT, description TEXT, published INTEGER NOT NULL DEFAULT 1, default_context_window INTEGER, default_max_output_tokens INTEGER, sort_strategy TEXT NOT NULL DEFAULT 'priority', sort_order INTEGER)",
+        "CREATE TABLE model_group_visibility (model_group_id TEXT NOT NULL, org_id TEXT NOT NULL, PRIMARY KEY (model_group_id, org_id))",
+        "CREATE TABLE quota_policies (scope_kind TEXT NOT NULL, scope_id TEXT NOT NULL, period TEXT NOT NULL DEFAULT 'month', max_amount_micros INTEGER, max_tokens INTEGER, max_requests INTEGER, rpm INTEGER, tpm INTEGER, concurrency INTEGER, limit_mode TEXT NOT NULL DEFAULT 'soft', overage_action TEXT NOT NULL DEFAULT 'alert', reason TEXT NOT NULL DEFAULT '', updated_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY (scope_kind, scope_id))",
+    ] {
+        sqlx::query(ddl)
+            .execute(&pool)
+            .await
+            .expect("create full fixture table");
+    }
+    for (pid, name) in [("p1", "Provider One"), ("p2", "Provider Two")] {
+        sqlx::query("INSERT INTO providers (id, name, credential_ref, enabled) VALUES (?1, ?2, 'DEEPSEEK_API_KEY', 1)")
+            .bind(pid)
+            .bind(name)
+            .execute(&pool)
+            .await
+            .expect("seed full fixture provider");
+    }
+    for seed in seeds {
+        sqlx::query("INSERT INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'chat', ?7, ?8)")
+            .bind(seed.id)
+            .bind(seed.provider)
+            .bind(seed.group)
+            .bind(seed.format)
+            .bind(seed.model)
+            .bind(seed.base)
+            .bind(seed.priority)
+            .bind(seed.enabled as i64)
+            .execute(&pool)
+            .await
+            .expect("seed full fixture endpoint");
+    }
+    pool.close().await;
+    TempDb { path }
+}

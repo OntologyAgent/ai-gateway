@@ -4465,13 +4465,12 @@ async fn usage_events_without_recognizable_subject_stay_unattributed() {
             .await
             .expect("数带 virtual_key_id 的明细");
     assert_eq!(vk_rows, 8, "样本明细都带 virtual_key_id='vk-1'");
-    let attribution: Vec<(String, Option<String>, Option<String>, Option<String>)> =
-        sqlx::query_as(
-            "SELECT request_id, user_id, agent_id, team_id FROM usage_events ORDER BY request_id",
-        )
-        .fetch_all(&pool)
-        .await
-        .expect("读归属列");
+    let attribution: Vec<IdentityAttributionRow> = sqlx::query_as(
+        "SELECT request_id, user_id, agent_id, team_id FROM usage_events ORDER BY request_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("读归属列");
     assert_eq!(
         attribution,
         vec![

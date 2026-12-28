@@ -1291,6 +1291,34 @@ async fn insert_usage_rows_267(path: &Path) {
     .await;
 }
 
+/// 足够触发 SQLite 落盘的热回滚日志样本：默认缓存 2 MiB，事务里写进库文件的新页面超过缓存，
+/// 未提交页面才会提前落盘、回滚日志头才写成有效魔数（首字节 0xD9）。每行用不同 model，
+/// 收尾重建 `usage_daily` 时每行事件各成一行汇总，写放大最大，确保超过缓存。
+const HOT_JOURNAL_USAGE_ROWS_267: usize = 50_000;
+
+async fn prepare_usage_hot_journal_store_267(dir: PathBuf) -> PreparedStore267 {
+    let case = prepare_store_267(dir, "usage").await;
+    let rows = HOT_JOURNAL_USAGE_ROWS_267;
+    exec_raw_267(
+        &case.path,
+        &format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {rows})
+             INSERT INTO usage_events (
+               request_id, ts, tenant_id, virtual_key_id, subject_kind, subject_id,
+               org_id, org_kind, project_id, application_id, provider, model, endpoint_id,
+               status_code, tokens_in, tokens_out, cached_tokens, usage_state,
+               user_id, team_id, agent_id
+             )
+             SELECT 'bulk-' || i, '2026-12-15T01:00:00Z', 't1', 'k1', 'person', 'u1',
+                    'o1', 'internal', 'p1', 'app1', 'ds', 'm-' || i, 'ep1',
+                    200, 10, 5, 1, 'captured', 'u1', '', ''
+             FROM n"
+        ),
+    )
+    .await;
+    case
+}
+
 async fn logical_dump_267(path: &Path) -> String {
     let pool = open(path, true).await.expect("只读打开");
     let tables: Vec<String> = sqlx::query_scalar(
@@ -1423,6 +1451,10 @@ async fn recover_copy_267(db: &Path, probe_dir: &Path) -> PathBuf {
         }
     }
     let pool = open(&copy, false).await.expect("打开检查副本触发恢复");
+    sqlx::query_scalar::<_, i64>("PRAGMA schema_version")
+        .fetch_one(&pool)
+        .await
+        .expect("检查副本恢复未提交事务");
     pool.close().await;
     copy
 }
@@ -1884,6 +1916,128 @@ async fn interrupt_mid_step_rolls_back_uncommitted_version_and_rerun_redoes_it()
             assert_eq!(calls, 1, "重跑收尾应重建日汇总");
         }
     }
+}
+
+/// AC-3 终止时机三（热回滚日志样本）：大用量库在收尾事务中途被杀，未提交页面已写进库文件并留下
+/// 有效回滚日志头；完整实现重跑必须先完成崩溃恢复再预检，成功后清理全部旁路文件。
+/// 小样本写不满缓存，杀后库文件没变、日志头为 0，删掉恢复代码仍会通过，不能替代本样本。
+#[tokio::test]
+async fn interrupt_mid_step_with_hot_journal_rerun_recovers_and_cleans_sidecars() {
+    let case = prepare_usage_hot_journal_store_267(case_dir_267("hot-journal")).await;
+    let expected_events = HOT_JOURNAL_USAGE_ROWS_267 as i64 + 1;
+    let pre_dump = logical_dump_267(&case.path).await;
+    let pre_len = std::fs::metadata(&case.path).expect("读样本库大小").len();
+    let child_backups = case.dir.join("child-backups");
+    let spawned = spawn_hook_child_267(
+        &case.dir,
+        case.name,
+        &case.path,
+        &child_backups,
+        Some(480),
+        "before_finalize_commit",
+    )
+    .await;
+    kill_at_hook_267(spawned, "usage 热回滚日志样本").await;
+
+    let journal = PathBuf::from(format!("{}-journal", case.path.display()));
+    let journal_len = std::fs::metadata(&journal)
+        .expect("强杀后应留下回滚日志文件")
+        .len();
+    assert!(
+        journal_len > 512,
+        "强杀后的回滚日志应有页面记录，实际只有 {journal_len} 字节"
+    );
+    let journal_header = std::fs::read(&journal).expect("读回滚日志");
+    assert_eq!(
+        &journal_header[..8],
+        &[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7],
+        "回滚日志头应为 SQLite 热日志魔数，否则样本没有形成热回滚日志"
+    );
+    let post_len = std::fs::metadata(&case.path).expect("读库大小").len();
+    assert!(
+        post_len > pre_len,
+        "强杀时未提交的新页面应已写进库文件（{pre_len} → {post_len} 字节）"
+    );
+
+    let probe = recover_copy_267(&case.path, &case.dir.join("probe")).await;
+    assert_eq!(
+        integrity_check_267(&probe).await,
+        "ok",
+        "热回滚日志样本被杀后库应可完整打开"
+    );
+    assert_eq!(
+        migration_version_267(&probe).await,
+        case.before_version,
+        "未提交步骤应随热回滚日志撤销，版本停在动手前"
+    );
+    assert_eq!(
+        logical_dump_267(&probe).await,
+        pre_dump,
+        "未提交步骤不应留下任何改动"
+    );
+    assert_uncommitted_step_rolled_back_267("usage", &probe).await;
+    assert_sample_rows_267(case.name, &probe).await;
+    let old_backups = files_in_267(&child_backups);
+
+    let report = run_store_with(
+        &Store {
+            name: case.name,
+            path: case.path.clone(),
+            migrations: case.migrations,
+        },
+        false,
+        Some(&case.dir.join("rerun-backups")),
+        Some(480),
+    )
+    .await;
+    assert!(report.ok, "热回滚日志样本重跑应成功：{report:?}");
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let sidecar = PathBuf::from(format!("{}{suffix}", case.path.display()));
+        assert!(
+            !sidecar.exists(),
+            "重跑成功后不应残留旁路文件 {}",
+            sidecar.display()
+        );
+    }
+    assert_eq!(report.before_version, case.before_version);
+    assert_eq!(report.after_version, case.latest_version);
+    assert_eq!(
+        applied_versions_267(&report),
+        (case.before_version + 1..=case.latest_version).collect::<Vec<_>>(),
+        "重跑应把被撤销的步骤重做一遍"
+    );
+    assert_eq!(files_in_267(&child_backups), old_backups);
+    assert_eq!(
+        schema_signature_267(&case.path).await,
+        schema_signature_267(&case.reference).await,
+        "重跑后结构应到最新"
+    );
+    assert_eq!(migration_version_267(&case.path).await, case.latest_version);
+    assert_eq!(integrity_check_267(&case.path).await, "ok");
+    assert_sample_rows_267(case.name, &case.path).await;
+    let pool = open(&case.path, true).await.expect("只读打开");
+    let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM usage_events")
+        .fetch_one(&pool)
+        .await
+        .expect("数用量明细");
+    let daily_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM usage_daily")
+        .fetch_one(&pool)
+        .await
+        .expect("数日汇总行");
+    let calls: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(calls), 0) FROM usage_daily")
+        .fetch_one(&pool)
+        .await
+        .expect("数日汇总调用");
+    let meta: String =
+        sqlx::query_scalar("SELECT value FROM usage_meta WHERE key = 'day_offset_minutes'")
+            .fetch_one(&pool)
+            .await
+            .expect("读 usage_meta");
+    pool.close().await;
+    assert_eq!(events, expected_events, "重跑后明细应完整保留");
+    assert_eq!(daily_rows, expected_events, "收尾应按偏移重建全部日汇总行");
+    assert_eq!(calls, expected_events, "收尾应重建日汇总调用数");
+    assert_eq!(meta, "480", "重跑应补齐收尾偏移");
 }
 
 async fn restore_case_267(kind: &'static str) -> (PreparedStore267, i32, &'static str) {

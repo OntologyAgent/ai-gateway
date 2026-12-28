@@ -175,4 +175,5 @@
 - 单个改动设计：[design.md](design.md)
 - 各层编码规范：[conventions/README.md](conventions/README.md)
 - 流程步骤：[workflow.md](workflow.md)
+- 参考实现与历史资料：[references/README.md](references/README.md)（参考实现只作对照，不是架构或正确性依据；代码是事实来源）
 - 环境与发布：[environments.md](environments.md)、[release.md](release.md)

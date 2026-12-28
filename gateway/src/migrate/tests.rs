@@ -997,3 +997,1321 @@ async fn registry_v9_extends_quota_scope_kinds_and_preserves_policies() {
     );
     pool.close().await;
 }
+
+// ─── #267 迁移失败还原与中断恢复 ─────────────────────────────────────────────
+
+const HOOK_ENV_267: &str = "AIGATEWAY_MIGRATE_TEST_HOOK";
+const READY_ENV_267: &str = "AIGATEWAY_MIGRATE_TEST_READY";
+const CHILD_STORE_ENV_267: &str = "AIGATEWAY_MIGRATE_TEST_CHILD_STORE";
+const CHILD_PATH_ENV_267: &str = "AIGATEWAY_MIGRATE_TEST_CHILD_PATH";
+const CHILD_BACKUPS_ENV_267: &str = "AIGATEWAY_MIGRATE_TEST_CHILD_BACKUPS";
+const CHILD_OFFSET_ENV_267: &str = "AIGATEWAY_MIGRATE_TEST_CHILD_OFFSET";
+
+/// 子进程入口：只在测试构建的测试二进制里编译；钩子命中时停住等父进程强杀。
+#[tokio::test]
+#[ignore]
+async fn migrate_interrupt_child() {
+    let store_name = std::env::var(CHILD_STORE_ENV_267).expect("缺子进程库类型");
+    let path = PathBuf::from(std::env::var(CHILD_PATH_ENV_267).expect("缺子进程库路径"));
+    let backups = PathBuf::from(std::env::var(CHILD_BACKUPS_ENV_267).expect("缺子进程备份目录"));
+    let offset = std::env::var(CHILD_OFFSET_ENV_267)
+        .ok()
+        .and_then(|value| value.parse::<i32>().ok());
+    let (name, migrations): (&'static str, &'static [Migration]) = match store_name.as_str() {
+        "registry" => ("registry", REGISTRY),
+        "keys" => ("keys", KEYS),
+        "usage" => ("usage", USAGE),
+        other => panic!("未知子进程库类型：{other}"),
+    };
+    let report = run_store_with(
+        &Store {
+            name,
+            path,
+            migrations,
+        },
+        false,
+        Some(&backups),
+        offset,
+    )
+    .await;
+    // 没命中中断点才会走到这里；父进程以“没有 ready 标记且提前退出”判失败。
+    eprintln!(
+        "MIGRATE_TEST_CHILD_FINISHED ok={} error={:?}",
+        report.ok, report.error
+    );
+}
+
+struct HookChild267 {
+    child: std::process::Child,
+    ready: PathBuf,
+    log: PathBuf,
+    hook: String,
+}
+
+async fn spawn_hook_child_267(
+    case_dir: &Path,
+    name: &'static str,
+    path: &Path,
+    backups: &Path,
+    offset: Option<i32>,
+    hook: &str,
+) -> HookChild267 {
+    let ready = case_dir.join(format!("ready-{}", uuid::Uuid::new_v4().simple()));
+    let log = case_dir.join(format!("child-{}.log", uuid::Uuid::new_v4().simple()));
+    let log_file = std::fs::File::create(&log).expect("建子进程日志");
+    let exe = std::env::current_exe().expect("取当前测试二进制");
+    let mut command = std::process::Command::new(exe);
+    command
+        .args(["--ignored", "--nocapture", "migrate_interrupt_child"])
+        .env(CHILD_STORE_ENV_267, name)
+        .env(CHILD_PATH_ENV_267, path)
+        .env(CHILD_BACKUPS_ENV_267, backups)
+        .env(HOOK_ENV_267, hook)
+        .env(READY_ENV_267, &ready)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(
+            log_file.try_clone().expect("clone 日志句柄"),
+        ))
+        .stderr(std::process::Stdio::from(log_file));
+    if let Some(offset) = offset {
+        command.env(CHILD_OFFSET_ENV_267, offset.to_string());
+    }
+    let child = command.spawn().expect("启动迁移中断子进程");
+    HookChild267 {
+        child,
+        ready,
+        log,
+        hook: hook.to_string(),
+    }
+}
+
+async fn kill_at_hook_267(mut spawned: HookChild267, what: &str) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        if let Ok(content) = std::fs::read_to_string(&spawned.ready) {
+            if content.trim() == spawned.hook {
+                spawned.child.kill().expect("强杀中断子进程");
+                let status = spawned.child.wait().expect("等待中断子进程");
+                assert!(
+                    status.code().is_none(),
+                    "{what}：中断子进程应被强杀，实际退出状态 {status}"
+                );
+                return;
+            }
+        }
+        if let Some(status) = spawned.child.try_wait().expect("查中断子进程状态") {
+            let log = std::fs::read_to_string(&spawned.log).unwrap_or_default();
+            panic!(
+                "{what}：预期在中断点 {} 停住，子进程却提前退出（{status}）；子进程日志：\n{log}",
+                spawned.hook
+            );
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let _ = spawned.child.kill();
+            let _ = spawned.child.wait();
+            let log = std::fs::read_to_string(&spawned.log).unwrap_or_default();
+            panic!(
+                "{what}：等待中断点 {} 超时；子进程日志：\n{log}",
+                spawned.hook
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+fn case_dir_267(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "m13-migrate-267-{tag}-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&dir).expect("建用例目录");
+    dir
+}
+
+struct PreparedStore267 {
+    dir: PathBuf,
+    name: &'static str,
+    path: PathBuf,
+    reference: PathBuf,
+    before_version: i32,
+    latest_version: i32,
+    migrations: &'static [Migration],
+}
+
+async fn exec_raw_267(path: &Path, sql: &str) {
+    let pool = open(path, false).await.expect("打开库执行单条 SQL");
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&pool)
+        .await
+        .unwrap_or_else(|error| panic!("执行 SQL 失败：{error}\n{sql}"));
+    pool.close().await;
+}
+
+async fn prepare_store_267(dir: PathBuf, kind: &'static str) -> PreparedStore267 {
+    std::fs::create_dir_all(&dir).expect("建样本目录");
+    let (name, migrations, before_version, latest_version) = match kind {
+        "registry" => ("registry", REGISTRY, 7, 11),
+        "keys" => ("keys", KEYS, 9, 13),
+        "usage" => ("usage", USAGE, 6, 7),
+        "usage_v5" => ("usage", USAGE, 5, 7),
+        other => panic!("未知样本类型：{other}"),
+    };
+    let reference = dir.join("reference.db");
+    std::fs::File::create(&reference).expect("建参考库");
+    let reference_report = run_store_with(
+        &Store {
+            name,
+            path: reference.clone(),
+            migrations,
+        },
+        false,
+        Some(&dir.join("reference-backups")),
+        None,
+    )
+    .await;
+    assert!(
+        reference_report.ok,
+        "{kind} 参考库迁移失败：{reference_report:?}"
+    );
+    let path = dir.join("store.db");
+    std::fs::copy(&reference, &path).expect("复制样本库");
+    match kind {
+        "registry" => {
+            exec(
+                &path,
+                "DELETE FROM schema_migrations WHERE version > 7;
+                 DROP TABLE model_groups;
+                 DROP TABLE model_group_visibility;
+                 DROP TABLE quota_policies;",
+            )
+            .await;
+            exec(
+                &path,
+                "INSERT INTO providers (id, name, credential_ref, enabled)
+                 VALUES ('p1', 'Provider One', 'DEEPSEEK_API_KEY', 1);",
+            )
+            .await;
+        }
+        "keys" => {
+            exec(
+                &path,
+                "DELETE FROM schema_migrations WHERE version > 9;
+                 ALTER TABLE virtual_keys DROP COLUMN blocked;
+                 ALTER TABLE virtual_keys DROP COLUMN key_alias;
+                 ALTER TABLE organizations DROP COLUMN models;",
+            )
+            .await;
+            exec(
+                &path,
+                "INSERT INTO organizations (id, tenant_id, kind, enabled)
+                 VALUES ('o1', 't1', 'internal', 1);
+                 INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled)
+                 VALUES ('k1', 't1', 'hash-1', 1);",
+            )
+            .await;
+        }
+        "usage" => {
+            exec(
+                &path,
+                "DELETE FROM schema_migrations WHERE version > 6;
+                 ALTER TABLE rejected_requests DROP COLUMN organization_id;",
+            )
+            .await;
+            insert_usage_rows_267(&path).await;
+        }
+        "usage_v5" => {
+            exec(
+                &path,
+                "DELETE FROM schema_migrations WHERE version > 5;
+                 ALTER TABLE rejected_requests DROP COLUMN organization_id;
+                 ALTER TABLE usage_events ADD COLUMN customer_id TEXT;
+                 DROP TABLE usage_daily;
+                 CREATE TABLE usage_daily (
+                   day TEXT NOT NULL,
+                   org_id TEXT NOT NULL,
+                   org_kind TEXT NOT NULL,
+                   project_id TEXT NOT NULL,
+                   application_id TEXT NOT NULL,
+                   virtual_key_id TEXT NOT NULL,
+                   model TEXT NOT NULL,
+                   provider TEXT NOT NULL,
+                   endpoint_id TEXT NOT NULL,
+                   status_code INTEGER NOT NULL,
+                   calls INTEGER NOT NULL,
+                   failed INTEGER NOT NULL,
+                   rejected INTEGER NOT NULL,
+                   tokens_in INTEGER NOT NULL,
+                   tokens_out INTEGER NOT NULL,
+                   cached_tokens INTEGER NOT NULL,
+                   not_captured INTEGER NOT NULL,
+                   last_ts TEXT NOT NULL,
+                   user_id TEXT NOT NULL DEFAULT '',
+                   team_id TEXT NOT NULL DEFAULT '',
+                   agent_id TEXT NOT NULL DEFAULT '',
+                   customer_id TEXT NOT NULL DEFAULT '',
+                   PRIMARY KEY (day, org_id, org_kind, project_id, application_id, virtual_key_id, user_id, team_id, agent_id, customer_id, model, provider, endpoint_id, status_code)
+                 );",
+            )
+            .await;
+            insert_usage_rows_267(&path).await;
+        }
+        _ => unreachable!(),
+    }
+    PreparedStore267 {
+        dir,
+        name,
+        path,
+        reference,
+        before_version,
+        latest_version,
+        migrations,
+    }
+}
+
+async fn insert_usage_rows_267(path: &Path) {
+    exec(
+        path,
+        "INSERT INTO usage_events (
+           request_id, ts, tenant_id, virtual_key_id, subject_kind, subject_id,
+           org_id, org_kind, project_id, application_id, provider, model, endpoint_id,
+           status_code, tokens_in, tokens_out, cached_tokens, usage_state,
+           user_id, team_id, agent_id
+         ) VALUES (
+           'e1', '2026-12-15T01:00:00Z', 't1', 'k1', 'person', 'u1',
+           'o1', 'internal', 'p1', 'app1', 'ds', 'm1', 'ep1',
+           200, 10, 5, 1, 'captured', 'u1', '', ''
+         );",
+    )
+    .await;
+    exec(
+        path,
+        "INSERT INTO rejected_requests (ts, request_id, path, status_code, reason)
+         VALUES ('2026-12-01T00:00:00Z', 'r1', '/v1/messages', 401, 'bad key');",
+    )
+    .await;
+}
+
+/// 足够触发 SQLite 落盘的热回滚日志样本：默认缓存 2 MiB，事务里写进库文件的新页面超过缓存，
+/// 未提交页面才会提前落盘、回滚日志头才写成有效魔数（首字节 0xD9）。每行用不同 model，
+/// 收尾重建 `usage_daily` 时每行事件各成一行汇总，写放大最大，确保超过缓存。
+const HOT_JOURNAL_USAGE_ROWS_267: usize = 50_000;
+
+async fn prepare_usage_hot_journal_store_267(dir: PathBuf) -> PreparedStore267 {
+    let case = prepare_store_267(dir, "usage").await;
+    let rows = HOT_JOURNAL_USAGE_ROWS_267;
+    exec_raw_267(
+        &case.path,
+        &format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {rows})
+             INSERT INTO usage_events (
+               request_id, ts, tenant_id, virtual_key_id, subject_kind, subject_id,
+               org_id, org_kind, project_id, application_id, provider, model, endpoint_id,
+               status_code, tokens_in, tokens_out, cached_tokens, usage_state,
+               user_id, team_id, agent_id
+             )
+             SELECT 'bulk-' || i, '2026-12-15T01:00:00Z', 't1', 'k1', 'person', 'u1',
+                    'o1', 'internal', 'p1', 'app1', 'ds', 'm-' || i, 'ep1',
+                    200, 10, 5, 1, 'captured', 'u1', '', ''
+             FROM n"
+        ),
+    )
+    .await;
+    case
+}
+
+async fn logical_dump_267(path: &Path) -> String {
+    let pool = open(path, true).await.expect("只读打开");
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("列出表");
+    let mut out = String::new();
+    for table in tables {
+        let quoted = format!("\"{}\"", table.replace('"', "\"\""));
+        let info = sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA table_info({quoted})")))
+            .fetch_all(&pool)
+            .await
+            .expect("读列信息");
+        let cols: Vec<String> = info.iter().map(|row| row.get("name")).collect();
+        let selected = cols
+            .iter()
+            .map(|col| format!("quote(\"{}\")", col.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {selected} FROM {quoted}"
+        )))
+        .fetch_all(&pool)
+        .await
+        .expect("读表内容");
+        let mut lines: Vec<String> = rows
+            .iter()
+            .map(|row| {
+                (0..cols.len())
+                    .map(|index| row.get::<String, _>(index))
+                    .collect::<Vec<_>>()
+                    .join("\u{1f}")
+            })
+            .collect();
+        lines.sort();
+        out.push_str(&format!("[{table}:{cols:?}]\n"));
+        for line in lines {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    pool.close().await;
+    out
+}
+
+async fn schema_signature_267(path: &Path) -> String {
+    let pool = open(path, true).await.expect("只读打开");
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("列出表");
+    let mut out = String::new();
+    for table in tables {
+        let quoted = format!("\"{}\"", table.replace('"', "\"\""));
+        let info = sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA table_info({quoted})")))
+            .fetch_all(&pool)
+            .await
+            .expect("读列信息");
+        out.push_str(&format!("table {table}\n"));
+        for row in info {
+            let name: String = row.get("name");
+            let ty: String = row.get("type");
+            let notnull: i64 = row.get("notnull");
+            let pk: i64 = row.get("pk");
+            out.push_str(&format!("  {name} {ty} nn={notnull} pk={pk}\n"));
+        }
+    }
+    let indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("列索引");
+    for index in indexes {
+        out.push_str(&format!("index {index}\n"));
+    }
+    pool.close().await;
+    out
+}
+
+async fn migration_version_267(path: &Path) -> i32 {
+    let pool = open(path, true).await.expect("只读打开");
+    let exists: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("查迁移记录表");
+    let version = if exists == 0 {
+        0
+    } else {
+        sqlx::query_scalar::<_, i64>("SELECT COALESCE(MAX(version), 0) FROM schema_migrations")
+            .fetch_one(&pool)
+            .await
+            .expect("读最大版本") as i32
+    };
+    pool.close().await;
+    version
+}
+
+async fn integrity_check_267(path: &Path) -> String {
+    let pool = open(path, true).await.expect("只读打开");
+    let result: String = sqlx::query_scalar("PRAGMA integrity_check")
+        .fetch_one(&pool)
+        .await
+        .expect("完整性检查");
+    pool.close().await;
+    result
+}
+
+/// 把库与旁路文件一起复制后恢复副本再检查，保留原目录里的脏状态给重跑用。
+async fn recover_copy_267(db: &Path, probe_dir: &Path) -> PathBuf {
+    std::fs::create_dir_all(probe_dir).expect("建检查副本目录");
+    let file_name = db
+        .file_name()
+        .expect("库文件名")
+        .to_string_lossy()
+        .to_string();
+    let copy = probe_dir.join(format!("{}-{file_name}", uuid::Uuid::new_v4().simple()));
+    std::fs::copy(db, &copy).expect("复制库做检查");
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let side = PathBuf::from(format!("{}{suffix}", db.display()));
+        if side.exists() {
+            std::fs::copy(&side, format!("{}{suffix}", copy.display()))
+                .expect("复制旁路文件做检查");
+        }
+    }
+    let pool = open(&copy, false).await.expect("打开检查副本触发恢复");
+    sqlx::query_scalar::<_, i64>("PRAGMA schema_version")
+        .fetch_one(&pool)
+        .await
+        .expect("检查副本恢复未提交事务");
+    pool.close().await;
+    copy
+}
+
+async fn applied_at_267(path: &Path, version: i32) -> String {
+    let pool = open(path, true).await.expect("只读打开");
+    let applied_at: String =
+        sqlx::query_scalar("SELECT applied_at FROM schema_migrations WHERE version = ?1")
+            .bind(version)
+            .fetch_one(&pool)
+            .await
+            .expect("读迁移时间");
+    pool.close().await;
+    applied_at
+}
+
+async fn assert_sample_rows_267(name: &str, path: &Path) {
+    match name {
+        "registry" => {
+            let pool = open(path, true).await.expect("只读打开");
+            let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM providers WHERE id = 'p1'")
+                .fetch_one(&pool)
+                .await
+                .expect("数登记库样本行");
+            pool.close().await;
+            assert_eq!(count, 1, "登记库原有数据行丢失");
+        }
+        "keys" => {
+            let pool = open(path, true).await.expect("只读打开");
+            let org: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM organizations WHERE id = 'o1' AND tenant_id = 't1'",
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("数身份库组织行");
+            let key: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM virtual_keys WHERE id = 'k1' AND key_hash = 'hash-1'",
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("数身份库密钥行");
+            pool.close().await;
+            assert_eq!(org, 1, "身份库原有组织行丢失");
+            assert_eq!(key, 1, "身份库原有密钥行丢失");
+        }
+        "usage" => {
+            let pool = open(path, true).await.expect("只读打开");
+            let events: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM usage_events WHERE request_id = 'e1'")
+                    .fetch_one(&pool)
+                    .await
+                    .expect("数用量事件行");
+            let rejected: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM rejected_requests WHERE request_id = 'r1'",
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("数被拒请求行");
+            pool.close().await;
+            assert_eq!(events, 1, "用量库原有明细行丢失");
+            assert_eq!(rejected, 1, "用量库原有被拒请求行丢失");
+        }
+        other => panic!("未知库类型：{other}"),
+    }
+}
+
+fn applied_versions_267(report: &StoreReport) -> Vec<i32> {
+    report.applied.iter().map(|item| item.version).collect()
+}
+
+fn files_in_267(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .filter(|entry| entry.path().is_file())
+                .map(|entry| {
+                    (
+                        entry.file_name().to_string_lossy().to_string(),
+                        std::fs::read(entry.path()).expect("读目录内文件"),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    files
+}
+
+fn only_file_in_267(dir: &Path) -> PathBuf {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("读目录 {}：{error}", dir.display()))
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file())
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 1, "备份目录应只有一份备份：{files:?}");
+    files.remove(0)
+}
+
+fn dir_empty_267(dir: &Path) -> bool {
+    match std::fs::read_dir(dir) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(_) => true,
+    }
+}
+
+async fn assert_between_step_state_267(kind: &str, path: &Path) {
+    match kind {
+        "registry" => {
+            let tables = tables_of(path).await;
+            assert!(
+                tables.contains(&"model_groups".to_string()),
+                "第 8 版已提交，应存在 model_groups：{tables:?}"
+            );
+            assert!(
+                tables.contains(&"quota_policies".to_string()),
+                "第 8 版已提交，应存在 quota_policies：{tables:?}"
+            );
+            assert!(
+                !tables.contains(&"quota_policies_v9".to_string()),
+                "第 9 版尚未开始，不应存在 quota_policies_v9：{tables:?}"
+            );
+        }
+        "keys" => {
+            let columns = columns_of(path, "virtual_keys").await;
+            assert!(
+                columns.contains(&"blocked".to_string()),
+                "第 10 版已提交，virtual_keys 应有 blocked 列：{columns:?}"
+            );
+            assert!(
+                !columns.contains(&"key_alias".to_string()),
+                "第 13 版尚未开始，virtual_keys 不应有 key_alias 列：{columns:?}"
+            );
+        }
+        "usage_v5" => {
+            let events = columns_of(path, "usage_events").await;
+            assert!(
+                !events.contains(&"customer_id".to_string()),
+                "第 6 版已提交，usage_events 应已去掉 customer_id：{events:?}"
+            );
+            let rejected = columns_of(path, "rejected_requests").await;
+            assert!(
+                !rejected.contains(&"organization_id".to_string()),
+                "第 7 版尚未开始，rejected_requests 不应有 organization_id：{rejected:?}"
+            );
+        }
+        other => panic!("未知类型：{other}"),
+    }
+}
+
+async fn assert_uncommitted_step_rolled_back_267(kind: &str, path: &Path) {
+    match kind {
+        "registry" => {
+            let tables = tables_of(path).await;
+            assert!(
+                !tables.contains(&"model_groups".to_string()),
+                "第 8 版未提交，不应留下 model_groups：{tables:?}"
+            );
+            assert!(
+                !tables.contains(&"quota_policies".to_string()),
+                "第 8 版未提交，不应留下 quota_policies：{tables:?}"
+            );
+        }
+        "keys" => {
+            let columns = columns_of(path, "virtual_keys").await;
+            assert!(
+                !columns.contains(&"blocked".to_string()),
+                "第 10 版未提交，不应留下 blocked 列：{columns:?}"
+            );
+        }
+        "usage" => {
+            let rejected = columns_of(path, "rejected_requests").await;
+            assert!(
+                !rejected.contains(&"organization_id".to_string()),
+                "第 7 版未提交，不应留下 organization_id 列：{rejected:?}"
+            );
+            let pool = open(path, true).await.expect("只读打开");
+            let offset: Option<String> =
+                sqlx::query_scalar("SELECT value FROM usage_meta WHERE key = 'day_offset_minutes'")
+                    .fetch_optional(&pool)
+                    .await
+                    .expect("读 usage_meta");
+            pool.close().await;
+            assert_ne!(
+                offset.as_deref(),
+                Some("480"),
+                "收尾未提交，usage_meta 不应留下新偏移"
+            );
+        }
+        other => panic!("未知类型：{other}"),
+    }
+}
+
+async fn assert_failed_version_not_applied_267(kind: &str, fail_version: i32, path: &Path) {
+    match (kind, fail_version) {
+        ("registry", 11) => {
+            let tables = tables_of(path).await;
+            assert!(
+                !tables.contains(&"quota_policies_v11".to_string()),
+                "失败的第 11 版不应留下 quota_policies_v11：{tables:?}"
+            );
+        }
+        ("keys", 13) => {
+            let columns = columns_of(path, "virtual_keys").await;
+            assert!(
+                !columns.contains(&"key_alias".to_string()),
+                "失败的第 13 版不应留下 key_alias 列：{columns:?}"
+            );
+        }
+        ("usage_v5", 7) | ("usage", 7) => {
+            let rejected = columns_of(path, "rejected_requests").await;
+            assert!(
+                !rejected.contains(&"organization_id".to_string()),
+                "失败的第 7 版不应留下 organization_id 列：{rejected:?}"
+            );
+        }
+        other => panic!("未知失败步骤：{other:?}"),
+    }
+}
+
+/// AC-3 终止时机一：备份完成后、开始改库前被杀，库保持动手前原样，重跑补齐。
+#[tokio::test]
+async fn interrupt_after_backup_leaves_store_untouched_and_rerun_completes() {
+    for kind in ["registry", "keys", "usage"] {
+        let case = prepare_store_267(case_dir_267(&format!("after-backup-{kind}")), kind).await;
+        let pre_dump = logical_dump_267(&case.path).await;
+        let pre_schema = schema_signature_267(&case.path).await;
+        let child_backups = case.dir.join("child-backups");
+        let spawned = spawn_hook_child_267(
+            &case.dir,
+            case.name,
+            &case.path,
+            &child_backups,
+            None,
+            "after_backup",
+        )
+        .await;
+        kill_at_hook_267(spawned, kind).await;
+
+        let probe = recover_copy_267(&case.path, &case.dir.join("probe")).await;
+        assert_eq!(
+            integrity_check_267(&probe).await,
+            "ok",
+            "{kind} 被杀后库应可完整打开"
+        );
+        assert_eq!(
+            migration_version_267(&probe).await,
+            case.before_version,
+            "{kind} 备份后改库前被杀，版本应保持动手前"
+        );
+        assert_eq!(
+            logical_dump_267(&probe).await,
+            pre_dump,
+            "{kind} 备份后改库前被杀，库内容应与动手前一致"
+        );
+        assert_eq!(schema_signature_267(&probe).await, pre_schema);
+        let old_backups = files_in_267(&child_backups);
+        assert_eq!(old_backups.len(), 1, "{kind} 备份后被杀应已有一份备份");
+        let backup = only_file_in_267(&child_backups);
+        assert_eq!(
+            logical_dump_267(&backup).await,
+            pre_dump,
+            "{kind} 备份应是动手前快照"
+        );
+
+        let rerun_backups = case.dir.join("rerun-backups");
+        let report = run_store_with(
+            &Store {
+                name: case.name,
+                path: case.path.clone(),
+                migrations: case.migrations,
+            },
+            false,
+            Some(&rerun_backups),
+            None,
+        )
+        .await;
+        assert!(report.ok, "{kind} 重跑应成功：{report:?}");
+        assert_eq!(report.before_version, case.before_version, "{kind}");
+        assert_eq!(report.after_version, case.latest_version, "{kind}");
+        assert_eq!(
+            applied_versions_267(&report),
+            (case.before_version + 1..=case.latest_version).collect::<Vec<_>>(),
+            "{kind} 重跑应执行全部待执行步骤"
+        );
+        assert_eq!(
+            files_in_267(&child_backups),
+            old_backups,
+            "{kind} 重跑不应改动旧备份"
+        );
+        assert_eq!(
+            schema_signature_267(&case.path).await,
+            schema_signature_267(&case.reference).await,
+            "{kind} 重跑后结构应到最新"
+        );
+        assert_eq!(migration_version_267(&case.path).await, case.latest_version);
+        assert_eq!(integrity_check_267(&case.path).await, "ok");
+        assert_sample_rows_267(case.name, &case.path).await;
+    }
+}
+
+/// AC-3 终止时机二：两个步骤之间被杀，已提交步骤完整保留，重跑不重复执行已完成步骤。
+#[tokio::test]
+async fn interrupt_between_steps_keeps_committed_version_and_rerun_skips_it() {
+    let cases = [
+        ("registry", "registry", "after_version:8", 8),
+        ("keys", "keys", "after_version:10", 10),
+        ("usage_v5", "usage", "after_version:6", 6),
+    ];
+    for (kind, name, hook, committed_version) in cases {
+        let case = prepare_store_267(case_dir_267(&format!("between-{kind}")), kind).await;
+        let child_backups = case.dir.join("child-backups");
+        let spawned =
+            spawn_hook_child_267(&case.dir, case.name, &case.path, &child_backups, None, hook)
+                .await;
+        kill_at_hook_267(spawned, kind).await;
+
+        let probe = recover_copy_267(&case.path, &case.dir.join("probe")).await;
+        assert_eq!(
+            integrity_check_267(&probe).await,
+            "ok",
+            "{kind} 被杀后库应可完整打开"
+        );
+        assert_eq!(
+            migration_version_267(&probe).await,
+            committed_version,
+            "{kind} 应停在已提交的第 {committed_version} 版"
+        );
+        assert_between_step_state_267(kind, &probe).await;
+        assert_sample_rows_267(name, &probe).await;
+        let committed_at = applied_at_267(&probe, committed_version).await;
+        let old_backups = files_in_267(&child_backups);
+
+        let report = run_store_with(
+            &Store {
+                name: case.name,
+                path: case.path.clone(),
+                migrations: case.migrations,
+            },
+            false,
+            Some(&case.dir.join("rerun-backups")),
+            None,
+        )
+        .await;
+        assert!(report.ok, "{kind} 重跑应成功：{report:?}");
+        assert_eq!(
+            report.before_version, committed_version,
+            "{kind} 重跑应从已提交版本继续"
+        );
+        assert_eq!(report.after_version, case.latest_version, "{kind}");
+        assert_eq!(
+            applied_versions_267(&report),
+            (committed_version + 1..=case.latest_version).collect::<Vec<_>>(),
+            "{kind} 已完成的步骤不应被重复执行"
+        );
+        assert_eq!(
+            applied_at_267(&case.path, committed_version).await,
+            committed_at,
+            "{kind} 已完成步骤的迁移时间不应被改写"
+        );
+        assert_eq!(files_in_267(&child_backups), old_backups);
+        assert_eq!(
+            schema_signature_267(&case.path).await,
+            schema_signature_267(&case.reference).await,
+            "{kind} 重跑后结构应到最新"
+        );
+        assert_eq!(migration_version_267(&case.path).await, case.latest_version);
+        assert_eq!(integrity_check_267(&case.path).await, "ok");
+        assert_sample_rows_267(name, &case.path).await;
+    }
+}
+
+/// AC-3 终止时机三：步骤执行中途被杀，未提交事务全部撤销，重跑重做该版本（含收尾）。
+#[tokio::test]
+async fn interrupt_mid_step_rolls_back_uncommitted_version_and_rerun_redoes_it() {
+    let cases = [
+        ("registry", "registry", "before_version_commit:8", None),
+        ("keys", "keys", "before_version_commit:10", None),
+        ("usage", "usage", "before_finalize_commit", Some(480)),
+    ];
+    for (kind, name, hook, offset) in cases {
+        let case = prepare_store_267(case_dir_267(&format!("mid-step-{kind}")), kind).await;
+        let pre_dump = logical_dump_267(&case.path).await;
+        let child_backups = case.dir.join("child-backups");
+        let spawned = spawn_hook_child_267(
+            &case.dir,
+            case.name,
+            &case.path,
+            &child_backups,
+            offset,
+            hook,
+        )
+        .await;
+        kill_at_hook_267(spawned, kind).await;
+
+        let probe = recover_copy_267(&case.path, &case.dir.join("probe")).await;
+        assert_eq!(
+            integrity_check_267(&probe).await,
+            "ok",
+            "{kind} 被杀后库应可完整打开"
+        );
+        assert_eq!(
+            migration_version_267(&probe).await,
+            case.before_version,
+            "{kind} 未提交步骤应随事务撤销，版本停在动手前"
+        );
+        assert_eq!(
+            logical_dump_267(&probe).await,
+            pre_dump,
+            "{kind} 未提交步骤不应留下任何改动"
+        );
+        assert_uncommitted_step_rolled_back_267(kind, &probe).await;
+        assert_sample_rows_267(name, &probe).await;
+        let old_backups = files_in_267(&child_backups);
+
+        let report = run_store_with(
+            &Store {
+                name: case.name,
+                path: case.path.clone(),
+                migrations: case.migrations,
+            },
+            false,
+            Some(&case.dir.join("rerun-backups")),
+            offset,
+        )
+        .await;
+        assert!(report.ok, "{kind} 重跑应成功：{report:?}");
+        assert_eq!(report.before_version, case.before_version, "{kind}");
+        assert_eq!(report.after_version, case.latest_version, "{kind}");
+        assert_eq!(
+            applied_versions_267(&report),
+            (case.before_version + 1..=case.latest_version).collect::<Vec<_>>(),
+            "{kind} 重跑应把被撤销的步骤重做一遍"
+        );
+        assert_eq!(files_in_267(&child_backups), old_backups);
+        assert_eq!(
+            schema_signature_267(&case.path).await,
+            schema_signature_267(&case.reference).await,
+            "{kind} 重跑后结构应到最新"
+        );
+        assert_eq!(migration_version_267(&case.path).await, case.latest_version);
+        assert_eq!(integrity_check_267(&case.path).await, "ok");
+        assert_sample_rows_267(name, &case.path).await;
+        if let Some(offset) = offset {
+            let pool = open(&case.path, true).await.expect("只读打开");
+            let meta: String =
+                sqlx::query_scalar("SELECT value FROM usage_meta WHERE key = 'day_offset_minutes'")
+                    .fetch_one(&pool)
+                    .await
+                    .expect("读 usage_meta");
+            let calls: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(calls), 0) FROM usage_daily")
+                .fetch_one(&pool)
+                .await
+                .expect("数日汇总");
+            pool.close().await;
+            assert_eq!(meta, offset.to_string(), "重跑应补齐收尾偏移");
+            assert_eq!(calls, 1, "重跑收尾应重建日汇总");
+        }
+    }
+}
+
+/// AC-3 终止时机三（热回滚日志样本）：大用量库在收尾事务中途被杀，未提交页面已写进库文件并留下
+/// 有效回滚日志头；完整实现重跑必须先完成崩溃恢复再预检，成功后清理全部旁路文件。
+/// 小样本写不满缓存，杀后库文件没变、日志头为 0，删掉恢复代码仍会通过，不能替代本样本。
+#[tokio::test]
+async fn interrupt_mid_step_with_hot_journal_rerun_recovers_and_cleans_sidecars() {
+    let case = prepare_usage_hot_journal_store_267(case_dir_267("hot-journal")).await;
+    let expected_events = HOT_JOURNAL_USAGE_ROWS_267 as i64 + 1;
+    let pre_dump = logical_dump_267(&case.path).await;
+    let pre_len = std::fs::metadata(&case.path).expect("读样本库大小").len();
+    let child_backups = case.dir.join("child-backups");
+    let spawned = spawn_hook_child_267(
+        &case.dir,
+        case.name,
+        &case.path,
+        &child_backups,
+        Some(480),
+        "before_finalize_commit",
+    )
+    .await;
+    kill_at_hook_267(spawned, "usage 热回滚日志样本").await;
+
+    let journal = PathBuf::from(format!("{}-journal", case.path.display()));
+    let journal_len = std::fs::metadata(&journal)
+        .expect("强杀后应留下回滚日志文件")
+        .len();
+    assert!(
+        journal_len > 512,
+        "强杀后的回滚日志应有页面记录，实际只有 {journal_len} 字节"
+    );
+    let journal_header = std::fs::read(&journal).expect("读回滚日志");
+    assert_eq!(
+        &journal_header[..8],
+        &[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7],
+        "回滚日志头应为 SQLite 热日志魔数，否则样本没有形成热回滚日志"
+    );
+    let post_len = std::fs::metadata(&case.path).expect("读库大小").len();
+    assert!(
+        post_len > pre_len,
+        "强杀时未提交的新页面应已写进库文件（{pre_len} → {post_len} 字节）"
+    );
+
+    let probe = recover_copy_267(&case.path, &case.dir.join("probe")).await;
+    assert_eq!(
+        integrity_check_267(&probe).await,
+        "ok",
+        "热回滚日志样本被杀后库应可完整打开"
+    );
+    assert_eq!(
+        migration_version_267(&probe).await,
+        case.before_version,
+        "未提交步骤应随热回滚日志撤销，版本停在动手前"
+    );
+    assert_eq!(
+        logical_dump_267(&probe).await,
+        pre_dump,
+        "未提交步骤不应留下任何改动"
+    );
+    assert_uncommitted_step_rolled_back_267("usage", &probe).await;
+    assert_sample_rows_267(case.name, &probe).await;
+    let old_backups = files_in_267(&child_backups);
+
+    let report = run_store_with(
+        &Store {
+            name: case.name,
+            path: case.path.clone(),
+            migrations: case.migrations,
+        },
+        false,
+        Some(&case.dir.join("rerun-backups")),
+        Some(480),
+    )
+    .await;
+    assert!(report.ok, "热回滚日志样本重跑应成功：{report:?}");
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let sidecar = PathBuf::from(format!("{}{suffix}", case.path.display()));
+        assert!(
+            !sidecar.exists(),
+            "重跑成功后不应残留旁路文件 {}",
+            sidecar.display()
+        );
+    }
+    assert_eq!(report.before_version, case.before_version);
+    assert_eq!(report.after_version, case.latest_version);
+    assert_eq!(
+        applied_versions_267(&report),
+        (case.before_version + 1..=case.latest_version).collect::<Vec<_>>(),
+        "重跑应把被撤销的步骤重做一遍"
+    );
+    assert_eq!(files_in_267(&child_backups), old_backups);
+    assert_eq!(
+        schema_signature_267(&case.path).await,
+        schema_signature_267(&case.reference).await,
+        "重跑后结构应到最新"
+    );
+    assert_eq!(migration_version_267(&case.path).await, case.latest_version);
+    assert_eq!(integrity_check_267(&case.path).await, "ok");
+    assert_sample_rows_267(case.name, &case.path).await;
+    let pool = open(&case.path, true).await.expect("只读打开");
+    let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM usage_events")
+        .fetch_one(&pool)
+        .await
+        .expect("数用量明细");
+    let daily_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM usage_daily")
+        .fetch_one(&pool)
+        .await
+        .expect("数日汇总行");
+    let calls: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(calls), 0) FROM usage_daily")
+        .fetch_one(&pool)
+        .await
+        .expect("数日汇总调用");
+    let meta: String =
+        sqlx::query_scalar("SELECT value FROM usage_meta WHERE key = 'day_offset_minutes'")
+            .fetch_one(&pool)
+            .await
+            .expect("读 usage_meta");
+    pool.close().await;
+    assert_eq!(events, expected_events, "重跑后明细应完整保留");
+    assert_eq!(daily_rows, expected_events, "收尾应按偏移重建全部日汇总行");
+    assert_eq!(calls, expected_events, "收尾应重建日汇总调用数");
+    assert_eq!(meta, "480", "重跑应补齐收尾偏移");
+}
+
+async fn restore_case_267(kind: &'static str) -> (PreparedStore267, i32, &'static str) {
+    match kind {
+        "registry" => (
+            prepare_store_267(case_dir_267("restore-registry"), "registry").await,
+            11,
+            "remove customer quota scope",
+        ),
+        "keys" => (
+            prepare_store_267(case_dir_267("restore-keys"), "keys").await,
+            13,
+            "virtual key alias",
+        ),
+        "usage" => (
+            prepare_store_267(case_dir_267("restore-usage"), "usage_v5").await,
+            7,
+            "rejected requests organization attribution",
+        ),
+        other => panic!("未知还原类型：{other}"),
+    }
+}
+
+/// AC-3 终止时机四（改名前）：失败还原途中在暂存完成、旁路清理后或原子改名前被杀，库保持还原前的一致状态，重跑补齐。
+#[tokio::test]
+async fn interrupt_during_restore_before_rename_leaves_consistent_state_and_rerun_completes() {
+    for stage in [
+        "restore_staged",
+        "restore_after_sidecar_cleanup",
+        "restore_before_rename",
+    ] {
+        for kind in ["registry", "keys", "usage"] {
+            let label = format!("{kind}/{stage}");
+            let (case, fail_version, _) = restore_case_267(kind).await;
+            let pre_dump = logical_dump_267(&case.path).await;
+            let trigger = format!("fail_migration_{fail_version}");
+            exec_raw_267(
+                &case.path,
+                &format!(
+                    "CREATE TRIGGER {trigger} BEFORE INSERT ON schema_migrations \
+                     WHEN NEW.version = {fail_version} \
+                     BEGIN SELECT RAISE(ABORT, 'forced {kind} failure'); END"
+                ),
+            )
+            .await;
+            let expected_before_rename = match kind {
+                "registry" => 10,
+                "keys" => 12,
+                "usage" => 6,
+                _ => unreachable!(),
+            };
+            let child_backups = case.dir.join("child-backups");
+            let spawned = spawn_hook_child_267(
+                &case.dir,
+                case.name,
+                &case.path,
+                &child_backups,
+                None,
+                stage,
+            )
+            .await;
+            kill_at_hook_267(spawned, &label).await;
+
+            let probe = recover_copy_267(&case.path, &case.dir.join("probe")).await;
+            assert_eq!(
+                integrity_check_267(&probe).await,
+                "ok",
+                "{label} 还原改名前被杀后库应可完整打开"
+            );
+            assert_eq!(
+                migration_version_267(&probe).await,
+                expected_before_rename,
+                "{label} 改名前目标应保持失败步骤已回滚、已完成版本完整的状态"
+            );
+            assert_failed_version_not_applied_267(kind, fail_version, &probe).await;
+            assert_sample_rows_267(case.name, &probe).await;
+            assert!(
+                logical_dump_267(&probe).await != pre_dump,
+                "{label} 改名前应保留已提交的先前版本"
+            );
+            let old_backups = files_in_267(&child_backups);
+            let backup = only_file_in_267(&child_backups);
+            assert_eq!(
+                logical_dump_267(&backup).await,
+                pre_dump,
+                "{label} 还原源备份应保持动手前快照"
+            );
+
+            exec_raw_267(&case.path, &format!("DROP TRIGGER IF EXISTS {trigger}")).await;
+            let report = run_store_with(
+                &Store {
+                    name: case.name,
+                    path: case.path.clone(),
+                    migrations: case.migrations,
+                },
+                false,
+                Some(&case.dir.join("rerun-backups")),
+                None,
+            )
+            .await;
+            assert!(report.ok, "{label} 重跑应成功：{report:?}");
+            assert_eq!(report.before_version, expected_before_rename, "{label}");
+            assert_eq!(report.after_version, case.latest_version, "{label}");
+            assert_eq!(
+                applied_versions_267(&report),
+                vec![fail_version],
+                "{label} 重跑只应补失败的那一步"
+            );
+            assert_eq!(files_in_267(&child_backups), old_backups);
+            assert_eq!(
+                schema_signature_267(&case.path).await,
+                schema_signature_267(&case.reference).await,
+                "{label} 重跑后结构应到最新"
+            );
+            assert_eq!(migration_version_267(&case.path).await, case.latest_version);
+            assert_eq!(integrity_check_267(&case.path).await, "ok");
+            assert_sample_rows_267(case.name, &case.path).await;
+        }
+    }
+}
+
+/// AC-3 终止时机四（改名后）：失败还原途中在原子改名之后被杀，库是完整动手前备份快照，重跑补齐。
+#[tokio::test]
+async fn interrupt_during_restore_after_rename_leaves_backup_snapshot_and_rerun_completes() {
+    for kind in ["registry", "keys", "usage"] {
+        let (case, fail_version, _) = restore_case_267(kind).await;
+        let pre_dump = logical_dump_267(&case.path).await;
+        let trigger = format!("fail_migration_{fail_version}");
+        exec_raw_267(
+            &case.path,
+            &format!(
+                "CREATE TRIGGER {trigger} BEFORE INSERT ON schema_migrations \
+                 WHEN NEW.version = {fail_version} \
+                 BEGIN SELECT RAISE(ABORT, 'forced {kind} failure'); END"
+            ),
+        )
+        .await;
+        let child_backups = case.dir.join("child-backups");
+        let spawned = spawn_hook_child_267(
+            &case.dir,
+            case.name,
+            &case.path,
+            &child_backups,
+            None,
+            "restore_after_rename",
+        )
+        .await;
+        kill_at_hook_267(spawned, kind).await;
+
+        let probe = recover_copy_267(&case.path, &case.dir.join("probe")).await;
+        assert_eq!(
+            integrity_check_267(&probe).await,
+            "ok",
+            "{kind} 还原改名后被杀后库应可完整打开"
+        );
+        assert_eq!(
+            migration_version_267(&probe).await,
+            case.before_version,
+            "{kind} 改名后库应是完整的动手前备份快照"
+        );
+        assert_eq!(
+            logical_dump_267(&probe).await,
+            pre_dump,
+            "{kind} 改名后库内容应与动手前备份一致"
+        );
+        assert_failed_version_not_applied_267(kind, fail_version, &probe).await;
+        assert_sample_rows_267(case.name, &probe).await;
+        let old_backups = files_in_267(&child_backups);
+        let backup = only_file_in_267(&child_backups);
+        assert_eq!(
+            logical_dump_267(&backup).await,
+            pre_dump,
+            "{kind} 还原源备份不应被改动"
+        );
+
+        exec_raw_267(&case.path, &format!("DROP TRIGGER IF EXISTS {trigger}")).await;
+        let report = run_store_with(
+            &Store {
+                name: case.name,
+                path: case.path.clone(),
+                migrations: case.migrations,
+            },
+            false,
+            Some(&case.dir.join("rerun-backups")),
+            None,
+        )
+        .await;
+        assert!(report.ok, "{kind} 重跑应成功：{report:?}");
+        assert_eq!(report.before_version, case.before_version, "{kind}");
+        assert_eq!(report.after_version, case.latest_version, "{kind}");
+        assert_eq!(
+            applied_versions_267(&report),
+            (case.before_version + 1..=case.latest_version).collect::<Vec<_>>(),
+            "{kind} 重跑应从动手前备份补齐全部步骤"
+        );
+        assert_eq!(files_in_267(&child_backups), old_backups);
+        assert_eq!(
+            schema_signature_267(&case.path).await,
+            schema_signature_267(&case.reference).await,
+            "{kind} 重跑后结构应到最新"
+        );
+        assert_eq!(migration_version_267(&case.path).await, case.latest_version);
+        assert_eq!(integrity_check_267(&case.path).await, "ok");
+        assert_sample_rows_267(case.name, &case.path).await;
+    }
+}
+
+/// AC-3 收尾提交后被杀：收尾已随最后版本提交，库完整到最新，重跑为空操作。
+#[tokio::test]
+async fn interrupt_after_finalize_commit_leaves_complete_store_and_rerun_is_noop() {
+    let case = prepare_store_267(case_dir_267("after-finalize"), "usage").await;
+    let pre_dump = logical_dump_267(&case.path).await;
+    let child_backups = case.dir.join("child-backups");
+    let spawned = spawn_hook_child_267(
+        &case.dir,
+        case.name,
+        &case.path,
+        &child_backups,
+        Some(480),
+        "after_finalize_commit",
+    )
+    .await;
+    kill_at_hook_267(spawned, "usage").await;
+
+    let probe = recover_copy_267(&case.path, &case.dir.join("probe")).await;
+    assert_eq!(integrity_check_267(&probe).await, "ok");
+    assert_eq!(migration_version_267(&probe).await, 7);
+    let rejected = columns_of(&probe, "rejected_requests").await;
+    assert!(
+        rejected.contains(&"organization_id".to_string()),
+        "收尾提交后第 7 版应已生效：{rejected:?}"
+    );
+    let pool = open(&probe, true).await.expect("只读打开");
+    let meta: String =
+        sqlx::query_scalar("SELECT value FROM usage_meta WHERE key = 'day_offset_minutes'")
+            .fetch_one(&pool)
+            .await
+            .expect("读 usage_meta");
+    let calls: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(calls), 0) FROM usage_daily")
+        .fetch_one(&pool)
+        .await
+        .expect("数日汇总");
+    pool.close().await;
+    assert_eq!(meta, "480", "收尾应已随最后版本提交");
+    assert_eq!(calls, 1);
+    assert_sample_rows_267(case.name, &probe).await;
+    assert_ne!(logical_dump_267(&probe).await, pre_dump);
+    let old_backups = files_in_267(&child_backups);
+    let before_bytes = std::fs::read(&case.path).expect("读库");
+
+    let rerun_backups = case.dir.join("rerun-backups");
+    let report = run_store_with(
+        &Store {
+            name: case.name,
+            path: case.path.clone(),
+            migrations: case.migrations,
+        },
+        false,
+        Some(&rerun_backups),
+        Some(480),
+    )
+    .await;
+    assert!(report.ok, "重跑应成功：{report:?}");
+    assert_eq!(report.before_version, 7);
+    assert_eq!(report.after_version, 7);
+    assert!(report.pending.is_empty(), "{report:?}");
+    assert!(report.applied.is_empty(), "{report:?}");
+    assert!(report.backup.is_none(), "空操作不应再生成备份：{report:?}");
+    assert!(dir_empty_267(&rerun_backups), "空操作不应写入备份目录");
+    assert_eq!(std::fs::read(&case.path).expect("读库"), before_bytes);
+    assert_eq!(files_in_267(&child_backups), old_backups);
+    assert_eq!(
+        schema_signature_267(&case.path).await,
+        schema_signature_267(&case.reference).await
+    );
+    assert_eq!(integrity_check_267(&case.path).await, "ok");
+}

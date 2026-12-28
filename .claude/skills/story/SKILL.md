@@ -5,7 +5,7 @@ description: Use when an AI-Gateway product manager writes an issue story and ac
 
 # 写故事
 
-规则以 `docs/workflow.md` 第 3 步和 `docs/requirements.md` 为准。本技能由产品经理使用，只写故事和验收条件，不写设计、测试或代码。
+规则以 `docs/workflow.md` 第 3 步和 `docs/requirements.md` 为准。本技能由产品经理使用，只写故事和验收条件，不写设计、测试或代码。流程与文档类议题不按本技能写故事，正文按 `.github/ISSUE_TEMPLATE/process-doc.yml` 和 `docs/workflow.md` 的“流程与文档类议题”格式写，也不做 `story-review`。
 
 1. 读议题正文和标签。确认类型标签是 `需求`、`缺陷`、`技术债` 之一。状态标签一次只留一个，换状态时替换旧标签。
 2. 把故事写进议题正文，按 `docs/requirements.md` 的结构和规则写：用户故事（一个角色一种价值）、为什么现在做、验收条件（只写用户可见结果，带固定编号 AC-1 等）、不做什么、依赖与风险、来源。不写接口路径、错误码、字段名、权限动作名、测试文件名。

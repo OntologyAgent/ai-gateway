@@ -19,7 +19,7 @@
 .claude/settings.local.json
 .worktrees/
 
-# 第三方参考实现（浅克隆，不进仓库；许可规则见 AGENTS.md）
+# 第三方参考实现（浅克隆，不进仓库；许可、路径与引用规则见 docs/references/README.md）
 reference/
 
 # 本地虚拟 key 库（只存哈希；不进仓库）

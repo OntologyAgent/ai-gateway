@@ -17,7 +17,7 @@
 | `docs/design/` | 动到钱、权限、数据结构、对外协议的设计文档（`<议题号>-<短名>.md`）；设计原则见 `docs/design.md` |
 | `docs/test/` | 测试方案（`<议题号>-<短名>.md`）；结构与维护规则见 [docs/test/README.md](docs/test/README.md) |
 | `docs/conventions/` | 工程规范：通用原则、Rust 数据面、管理面后端、前端与 UI；入口见 [docs/conventions/README.md](docs/conventions/README.md) |
-| `.github/ISSUE_TEMPLATE/`、`.github/pull_request_template.md` | 需求/缺陷/技术债议题模板；PR 的对齐评审表 |
+| `.github/ISSUE_TEMPLATE/`、`.github/pull_request_template.md` | 需求/缺陷/技术债/流程与文档议题模板；PR 的对齐评审表 |
 | `.claude/` | 项目级智能体配置：本地守卫钩子，以及 `story`、`story-review`、`design-review`、`review`、`release`、`release-run` 六个 Skill |
 | `scripts/release.py`、`scripts/build-images.sh` | 同步版本号与更新记录；构建测试/生产镜像 |
 | `AGENTS.md` | 给智能体看的工作约定：不能破的规矩、什么时候停下来问、常用命令 |

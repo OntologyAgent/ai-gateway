@@ -81,7 +81,7 @@ scripts/dev-stop.sh         # 不用了就停
 前提：网关二进制已经编好（默认取相对管理面目录的 `../gateway/target/debug/ai-gateway-passthrough`（即仓库根下的 gateway/），位置不同用 `AGW_GATEWAY_ROOT` 指 AI-Gateway 仓库根）。
 登录管理面：只有账号密码登录（不再有共享口令）。首次用本机命令初始化首个管理员：
 `ADMIN_DB=.local/db/gw-admin.db ./.venv/bin/python -m server.bootstrap_admin --login-name admin`，把输出的一次性邀请链接交给本人设密；之后管理员在「账号管理」创建账号并复制一次性邀请链接。
-网关管理令牌、客户端连网关用的虚拟密钥在 `.local/env.sh` 里（`GATEWAY_ADMIN_TOKEN`、`AGW_LOCAL_VIRTUAL_KEY`）；要看就在终端 `source .local/env.sh` 之后 `echo`，别贴进聊天或提交。开发机带 `HTTP_PROXY` 时这几个脚本会自己设 `NO_PROXY=127.0.0.1,localhost`。
+网关管理令牌、客户端连网关用的虚拟密钥在 `.local/env.sh` 里（`GATEWAY_ADMIN_TOKEN`、`AGW_LOCAL_VIRTUAL_KEY`）；要查看由人在自己的终端 `source .local/env.sh` 之后 `echo`，别贴进聊天或提交，智能体按 AGENTS.md 与守卫不读 `.local/`。开发机带 `HTTP_PROXY` 时这几个脚本会自己设 `NO_PROXY=127.0.0.1,localhost`。
 
 ### 手工启动 / 正式部署
 

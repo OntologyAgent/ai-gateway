@@ -4,7 +4,7 @@
 
 发版半自动：运维工程师（现有 `发版大神`）按 `release-run` 技能执行，在合并发版 PR 前、停生产前、部署验活后各停一次。运维工程师不走 AIGateway 路由，避免停生产时同时中断运维智能体。产品总监给出版本发布建议，测试代码QA 按发版 PR 门禁合并发版 PR；停生产前由 owner 最终确认，部署并验活后由 owner 确认结果，运维工程师再打 tag。生产发布与回滚由 owner 最终确认，COO 根据证据更新状态。
 
-发版相关改动（`.claude/skills/release`、`.claude/skills/release-run` 和 `docs/release.md`）按行为判定：版本号怎么定（版本号规则）、命名、统计口径、说明性文字的改动属流程与文档类但 `docs/release.md` 整份列入严格审核范围；只有改变升版本操作、门禁、合并角色、停点、备份部署回滚、发布范围和统计行为的改动不属流程与文档类，按技术债故事走完整流程。
+发版相关改动（`.claude/skills/release`、`.claude/skills/release-run` 和 `docs/release.md`）按行为判定：版本号怎么定（版本号规则）、命名、统计口径、说明性文字的改动属流程与文档类但 `docs/release.md` 整份列入严格核对范围；只有改变升版本操作、门禁、合并角色、停点、备份部署回滚、发布范围和统计行为的改动不属流程与文档类，按技术债故事走完整流程。
 
 发版中途断线后恢复，运维工程师先核对生产现状并报告做到哪一步，核对前不改变现状，不从停机那步从头重做。断在「已停生产、备份尚未确认完成」是危险情况，恢复后必须停下等 owner 确认。
 
@@ -12,7 +12,7 @@
 
 - 版本号取里程碑名去掉 `v`，例如里程碑 `v0.1.0` 对应版本 `0.1.0`。
 - 从 `0.1.0` 重新起算：`0.x.y` 阶段，次版本位 `y` 用于开启新主题（成组的新功能、新流程或行为变化），同一主题内成组的新功能、修复和依赖更新用补丁位 `z`（与 owner 已确认的路线图一致，如 `v0.2.1`–`v0.2.6` 承接原 `v0.2.0` 主题下的新功能）。
-- 只有关联 `[流程与文档]` 议题且经 COO 确认并交 owner 确认的流程与文档类 PR 按 [workflow.md](workflow.md) 的“流程与文档类议题”处理，合并即生效，不进版本范围、不写版本号、不列入发版报告、不计入版本发布统计；流程与文档类议题不走需求设计QA 审核、文档一致性审核或测试代码QA 脚本/模板审核；涉及本文件整份、`.claude/skills/release`、`.claude/skills/release-run`、`scripts/release.py`、`scripts/build-images.sh`、`scripts/prod-data.sh`、`orca.yaml`、发版或生产数据相关脚本、钩子、工作流、规则集和 settings 的改动列入严格审核范围，由 COO 逐项核对并交 owner 确认，见该节；流程与文档类 PR 不得删除或跳过必需检查，工作流、规则集、settings、`orca.yaml` 与 `main` 的对比需覆盖 CI 检查和合并权限（含 `.github/workflows/ci.yml`）；全部流程与文档类 PR 由 owner 合并。
+- 只有关联 `[流程与文档]` 议题且经 COO 确认并交 owner 确认的流程与文档类 PR 按 [workflow.md](workflow.md) 的“流程与文档类议题”处理，合并即生效，不进版本范围、不写版本号、不列入发版报告、不计入版本发布统计；流程与文档类议题不走需求设计QA 审核、文档一致性审核或测试代码QA 脚本/模板审核；涉及本文件整份、`.claude/skills/release`、`.claude/skills/release-run`、`scripts/release.py`、`scripts/build-images.sh`、`scripts/prod-data.sh`、`orca.yaml`、发版或生产数据相关脚本、钩子、工作流、规则集和 settings 的改动列入严格核对范围，由 COO 逐项核对确认并交 owner 确认，不出 QA 审核结论，见该节；流程与文档类 PR 不得删除或跳过必需检查，工作流、规则集、settings、`orca.yaml` 与 `main` 的对比需覆盖 CI 检查和合并权限（含 `.github/workflows/ci.yml`）；全部流程与文档类 PR 由 owner 合并。
 - 旧版本 `1.x` 的更新记录归档在主检出仓库同级的 `../AI-Gateway-archive/CHANGELOG-1.6.7.md`（以主检出为基准，工作树中回主检出读取），旧 tag 已作废，不再引用。
 - 版本号只出现在下面六个文件里，用 `scripts/release.py` 一次改齐，不手工逐个改：
 

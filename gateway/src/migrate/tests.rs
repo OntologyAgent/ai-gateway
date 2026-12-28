@@ -674,7 +674,7 @@ async fn a_newer_store_is_refused_without_touching_it() {
     exec(
             &path,
             "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);\
-             INSERT INTO schema_migrations VALUES (14, 'from the future', '2030-01-01T00:00:00Z');",
+             INSERT INTO schema_migrations VALUES (15, 'from the future', '2030-01-01T00:00:00Z');",
         )
         .await;
     let before = std::fs::read(&path).expect("读文件");

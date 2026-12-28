@@ -3498,6 +3498,7 @@ async fn same_id_conflicts_preserve_new_records_and_skip_conflicting_backfill() 
               ('o3', 't2', 'internal', 1, '外部组织');
             INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status, name) VALUES
               ('u-same-org', 't1', 'internal', 'u-same-org', '新展示A', 1, 'active', '新名字A'),
+              ('u-disabled', 't1', 'internal', 'u-disabled', '停用展示', 0, 'disabled', '停用用户'),
               ('u-other-org', 't1', 'internal', 'u-other-org', '新展示B', 1, 'active', '新名字B'),
               ('u-other-tenant', 't2', 'internal', 'u-other-tenant', '新展示C', 1, 'active', '新名字C');
             INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES
@@ -3513,6 +3514,7 @@ async fn same_id_conflicts_preserve_new_records_and_skip_conflicting_backfill() 
               ('a-other-tenant', 't2', '外部助手', 1, 0);
             INSERT INTO subjects (id, tenant_id, kind, org_id, enabled, name) VALUES
               ('u-same-org', 't1', 'person', 'o1', 1, '旧展示A'),
+              ('u-disabled', 't1', 'person', 'o1', 1, '旧停用用户'),
               ('u-other-org', 't1', 'person', 'o1', 1, '旧展示B'),
               ('u-other-tenant', 't1', 'person', 'o1', 1, '旧展示C'),
               ('u-fresh', 't1', 'person', 'o1', 1, '全新用户'),
@@ -3525,6 +3527,7 @@ async fn same_id_conflicts_preserve_new_records_and_skip_conflicting_backfill() 
               ('application', 'app-1', 't1', '应用一', 1);
             INSERT INTO virtual_keys (id, tenant_id, subject_id, key_hash, enabled) VALUES
               ('k-same-org', 't1', 'u-same-org', '{}', 1),
+              ('k-disabled-user', 't1', 'u-disabled', '{}', 1),
               ('k-other-org', 't1', 'u-other-org', '{}', 1),
               ('k-other-tenant', 't1', 'u-other-tenant', '{}', 1),
               ('k-agent-same', 't1', 'a-existing', '{}', 1),
@@ -3532,6 +3535,7 @@ async fn same_id_conflicts_preserve_new_records_and_skip_conflicting_backfill() 
               ('k-fresh', 't1', 'u-fresh', '{}', 1);
             "#,
             hash("b1-same-org"),
+            hash("b1-disabled-user"),
             hash("b1-other-org"),
             hash("b1-other-tenant"),
             hash("b1-agent-same"),
@@ -3584,6 +3588,7 @@ async fn same_id_conflicts_preserve_new_records_and_skip_conflicting_backfill() 
     let pool = read_pool(&keys).await;
     for (id, tenant, name, display, enabled, status) in [
         ("u-same-org", "t1", "新名字A", "新展示A", 1_i64, "active"),
+        ("u-disabled", "t1", "停用用户", "停用展示", 0, "disabled"),
         ("u-other-org", "t1", "新名字B", "新展示B", 1, "active"),
         ("u-other-tenant", "t2", "新名字C", "新展示C", 1, "active"),
     ] {
@@ -3675,6 +3680,7 @@ async fn same_id_conflicts_preserve_new_records_and_skip_conflicting_backfill() 
     assert_eq!(
         memberships,
         vec![
+            ("u-disabled".into(), "o1".into(), "org_member".into(), 1),
             ("u-fresh".into(), "o1".into(), "org_member".into(), 1),
             ("u-other-org".into(), "o2".into(), "org_member".into(), 1),
             ("u-other-tenant".into(), "o3".into(), "org_member".into(), 1),
@@ -3707,6 +3713,12 @@ async fn same_id_conflicts_preserve_new_records_and_skip_conflicting_backfill() 
                 "k-agent-same".into(),
                 None,
                 Some("a-existing".into()),
+                Some("o1".into())
+            ),
+            (
+                "k-disabled-user".into(),
+                Some("u-disabled".into()),
+                None,
                 Some("o1".into())
             ),
             (
@@ -3757,6 +3769,7 @@ async fn same_id_conflicts_preserve_new_records_and_skip_conflicting_backfill() 
     let (_upstream, gw) = spawn_gateway_with_keys(&keys).await;
     for (key, expected, what) in [
         ("b1-same-org", 200, "同租户同组织且成员关系有效的老密钥"),
+        ("b1-disabled-user", 401, "归属已停用已有用户的老密钥"),
         ("b1-fresh", 200, "无冲突的全新旧用户密钥"),
         ("b1-other-org", 401, "跨组织冲突老密钥"),
         ("b1-other-tenant", 401, "跨租户冲突老密钥"),
@@ -4015,7 +4028,9 @@ async fn customer_dimension_and_customer_policies_are_removed_without_data_loss(
         ) VALUES
           ('e1', '2026-12-15T04:00:00Z', 't1', 'vk-1', 'person', 'u1', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 8, 4, 1, 'captured', 'c1'),
           ('e2', '2026-12-15T04:00:00Z', 't1', 'vk-1', 'person', 'u1', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 2, 1, 0, 'captured', 'c2'),
-          ('e3', '2026-12-15T04:00:00Z', 't1', 'vk-1', 'agent', 'a1', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 3, 1, 0, 'captured', 'c1');
+          ('e3', '2026-12-15T04:00:00Z', 't1', 'vk-1', 'agent', 'a1', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 200, 3, 1, 0, 'captured', 'c1'),
+          ('e4', '2026-12-15T04:00:00Z', 't1', 'vk-1', 'person', 'u1', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 500, 5, 2, 0, 'captured', 'c1'),
+          ('e5', '2026-12-15T04:00:00Z', 't1', 'vk-1', 'person', 'u1', 'o1', 'internal', 'p1', 'a1', 'ds', 'm1', 'ep1', 401, 0, 0, 0, 'captured', 'c2');
         INSERT INTO usage_daily (
           day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id,
           status_code, calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts,
@@ -4120,21 +4135,22 @@ async fn customer_dimension_and_customer_policies_are_removed_without_data_loss(
             .any(|name| name == "customer_id"),
         "usage_daily 应去掉客户列"
     );
-    let events_totals: (i64, i64, i64, i64) = sqlx::query_as(
-        "SELECT COUNT(*), SUM(tokens_in), SUM(tokens_out), SUM(cached_tokens) FROM usage_events",
+    let events_totals: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), SUM(tokens_in), SUM(tokens_out), SUM(cached_tokens),          SUM(CASE WHEN status_code >= 500 THEN 1 ELSE 0 END),          SUM(CASE WHEN status_code IN (401, 429) THEN 1 ELSE 0 END) FROM usage_events",
     )
     .fetch_one(&pool)
     .await
     .expect("统计明细");
-    assert_eq!(events_totals, (3, 13, 6, 1), "历史明细应全部保留");
-    let daily_after: Vec<(String, String, String, i64, i64, i64, i64)> = sqlx::query_as(
-        "SELECT day, user_id, agent_id, calls, tokens_in, tokens_out, cached_tokens FROM usage_daily ORDER BY user_id, agent_id",
-    )
-    .fetch_all(&pool)
-    .await
-    .expect("读日汇总");
-    let daily_totals: (i64, i64, i64, i64) = sqlx::query_as(
-        "SELECT COALESCE(SUM(calls), 0), COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_out), 0), COALESCE(SUM(cached_tokens), 0) FROM usage_daily",
+    assert_eq!(events_totals, (5, 18, 8, 1, 1, 1), "历史明细应全部保留");
+    let daily_after: Vec<(String, String, String, i64, i64, i64, i64, i64, i64, i64)> =
+        sqlx::query_as(
+            "SELECT day, user_id, agent_id, status_code, calls, tokens_in, tokens_out, cached_tokens, failed, rejected              FROM usage_daily ORDER BY user_id, agent_id, status_code",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("读日汇总");
+    let daily_totals: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT COALESCE(SUM(calls), 0), COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_out), 0),          COALESCE(SUM(cached_tokens), 0), COALESCE(SUM(failed), 0), COALESCE(SUM(rejected), 0) FROM usage_daily",
     )
     .fetch_one(&pool)
     .await
@@ -4143,14 +4159,60 @@ async fn customer_dimension_and_customer_policies_are_removed_without_data_loss(
     assert_eq!(
         daily_after,
         vec![
-            ("2026-12-15".into(), "".into(), "a1".into(), 1, 3, 1, 0),
-            ("2026-12-15".into(), "u1".into(), "".into(), 2, 10, 5, 1),
+            (
+                "2026-12-15".into(),
+                "".into(),
+                "a1".into(),
+                200,
+                1,
+                3,
+                1,
+                0,
+                0,
+                0
+            ),
+            (
+                "2026-12-15".into(),
+                "u1".into(),
+                "".into(),
+                200,
+                2,
+                10,
+                5,
+                1,
+                0,
+                0
+            ),
+            (
+                "2026-12-15".into(),
+                "u1".into(),
+                "".into(),
+                401,
+                1,
+                0,
+                0,
+                0,
+                0,
+                1
+            ),
+            (
+                "2026-12-15".into(),
+                "u1".into(),
+                "".into(),
+                500,
+                1,
+                5,
+                2,
+                0,
+                1,
+                0
+            ),
         ],
         "日汇总应由明细按剩余维度合并重建（不沿用旧汇总 50/60）"
     );
     assert_eq!(
         daily_totals,
-        (3, 13, 6, 1),
+        (5, 18, 8, 1, 1, 1),
         "日汇总调用、失败、拒绝与 token 合计应与明细一致，总量不变"
     );
 }

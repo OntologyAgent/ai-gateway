@@ -449,6 +449,23 @@ async fn max_migration_version(path: &Path) -> i64 {
     version
 }
 
+async fn migration_record(path: &Path) -> (i64, String, String) {
+    let pool = read_pool(path).await;
+    let row = sqlx::query(
+        "SELECT version, name, applied_at FROM schema_migrations ORDER BY version DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("读迁移记录");
+    let record = (
+        row.get::<i64, _>("version"),
+        row.get::<String, _>("name"),
+        row.get::<String, _>("applied_at"),
+    );
+    pool.close().await;
+    record
+}
+
 async fn dump_db(path: &Path) -> String {
     let pool = read_pool(path).await;
     let tables: Vec<String> = sqlx::query_scalar(
@@ -4793,6 +4810,18 @@ async fn manual_blocked_and_alias_columns_survive_v9_column_drop() {
 }
 
 const IDENTITY_SCHEMA: &str = include_str!("../../aigateway-admin/scripts/identity-schema.sql");
+const INITIAL_SCHEMA_MARKER: &str = "__schema_init__";
+
+async fn keys_schema(gw: &TestGateway, admin: &str) -> Value {
+    let resp = chat_client()
+        .get(format!("{}/admin/schema", gw.base))
+        .header("authorization", format!("Bearer {admin}"))
+        .send()
+        .await
+        .expect("请求 schema");
+    assert_eq!(resp.status().as_u16(), 200);
+    resp.json().await.expect("schema 是 JSON")
+}
 
 async fn execute_identity_script(path: &Path, script: &str, skip_schema_migrations: bool) {
     let cleaned: String = script
@@ -4902,6 +4931,16 @@ async fn version_zero_store_completes_chain_and_schema_script_starts_at_latest()
     assert_eq!(store["before_version"], json!(0), "{store}");
     assert_eq!(store["after_version"], json!(14), "{store}");
     assert_eq!(max_migration_version(&keys).await, 14);
+    let migrated_record = migration_record(&keys).await;
+    assert_eq!(migrated_record.0, 14);
+    assert_ne!(
+        migrated_record.1, INITIAL_SCHEMA_MARKER,
+        "真实迁移链应写入真实迁移记录：{migrated_record:?}"
+    );
+    assert!(
+        !migrated_record.2.is_empty(),
+        "真实迁移记录应有迁移时间：{migrated_record:?}"
+    );
 
     let snapshots_after = (
         snapshot_table(&keys, "virtual_keys", &["id"]).await,
@@ -4998,6 +5037,41 @@ async fn version_zero_store_completes_chain_and_schema_script_starts_at_latest()
         14,
         "初始化脚本应写入 schema_migrations 最高版本 14"
     );
+    let fresh_record = migration_record(&fresh).await;
+    assert_eq!(fresh_record.0, 14);
+    assert_eq!(
+        fresh_record.1, INITIAL_SCHEMA_MARKER,
+        "初始化脚本应写入可区分的初始化标记：{fresh_record:?}"
+    );
+    assert!(
+        fresh_record.2.is_empty(),
+        "初始化记录不应写假迁移时间：{fresh_record:?}"
+    );
+
+    let (_upstream, base) = mock_upstream().await;
+    let admin = random_token();
+    let fresh_path = fresh.to_string_lossy().into_owned();
+    let gw = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_KEYS_STORE", "sqlite"),
+            ("GATEWAY_KEYS_SQLITE_PATH", fresh_path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+        ],
+    )
+    .await;
+    let body = keys_schema(&gw, &admin).await;
+    assert_eq!(
+        body["keys"]["migration_version"],
+        json!(14),
+        "初始化脚本新建库仍报最高版本 14：{body}"
+    );
+    assert!(
+        body["keys"]["last_migration_at"].is_null(),
+        "初始化脚本新建库应显示无迁移记录：{body}"
+    );
+    assert_eq!(body["keys"]["compatible"], json!(true), "{body}");
+
     let before_bytes = std::fs::read(&fresh).expect("读初始化脚本新库");
     let (code, report, stderr) = migrate(&[
         "--keys".into(),
@@ -5024,5 +5098,16 @@ async fn version_zero_store_completes_chain_and_schema_script_starts_at_latest()
         std::fs::read(&fresh).expect("读重复迁移后的库"),
         before_bytes,
         "初始化脚本新建的库重复迁移应是空操作"
+    );
+    assert_eq!(
+        migration_record(&fresh).await,
+        fresh_record,
+        "重复迁移不得把初始化记录改成真实迁移"
+    );
+    let body = keys_schema(&gw, &admin).await;
+    assert_eq!(body["keys"]["migration_version"], json!(14), "{body}");
+    assert!(
+        body["keys"]["last_migration_at"].is_null(),
+        "重复迁移后仍应显示无迁移记录：{body}"
     );
 }

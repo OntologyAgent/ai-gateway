@@ -1273,14 +1273,68 @@ mod tests {
     }
     // 凭证值不进哈希由类型保证：`RowValues` 没有 api_key 字段，凭证值在哈希计算之后才出现。
 
-    /// 空快照的哈希是 SHA-256 对空串的摘要；管理面复算零行时必须得到同一个值。
+    /// #186：空快照的哈希不再等于 SHA-256 空串——七类配置分段后固定值变了；
+    /// 零行快照两次计算稳定，管理面复算零行时必须得到同一个值。
     #[test]
-    fn empty_snapshot_hash_is_sha256_of_nothing() {
+    fn empty_snapshot_hash_is_not_sha256_of_nothing_and_is_stable() {
         let r = registry_of(Vec::new());
+        let again = registry_of(Vec::new());
         assert_eq!(r.meta.endpoint_count, 0);
+        assert_eq!(r.meta.content_hash, again.meta.content_hash);
+        assert_eq!(r.meta.content_hash.len(), 64);
+        assert!(r
+            .meta
+            .content_hash
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert_ne!(
+            r.meta.content_hash, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "七类配置分段后空快照哈希不再是空串摘要"
+        );
+    }
+
+    /// #186：凭证来源参与 endpoints 指纹——stored 大小写不敏感、其余归一化为空、
+    /// 密文只取摘要；元数据文本不出现密文原文。
+    #[test]
+    fn meta_hash_tracks_credential_source_without_reading_plaintext() {
+        let env_row = value("a", "g", 1);
+        let mut stored = env_row.clone();
+        stored.credential_mode = Some("stored".to_string());
+        stored.credential_ciphertext = Some("ciphertext-one".to_string());
+        let mut stored_upper = stored.clone();
+        stored_upper.credential_mode = Some("StOrEd".to_string());
+        let mut non_stored = env_row.clone();
+        non_stored.credential_mode = Some("env".to_string());
+        non_stored.credential_ciphertext = Some("ignored-ciphertext".to_string());
+        let mut other_cipher = stored.clone();
+        other_cipher.credential_ciphertext = Some("ciphertext-two".to_string());
+
+        let base = registry_of(vec![env_row]);
+        let r_non_stored = registry_of(vec![non_stored]);
+        let r_stored = registry_of(vec![stored]);
+        let r_stored_upper = registry_of(vec![stored_upper]);
+        let r_other_cipher = registry_of(vec![other_cipher]);
+
         assert_eq!(
-            r.meta.content_hash,
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            base.meta.content_hash, r_non_stored.meta.content_hash,
+            "非 stored 的 mode 与密文归一化为空"
+        );
+        assert_eq!(
+            r_stored.meta.content_hash, r_stored_upper.meta.content_hash,
+            "stored 大小写不敏感"
+        );
+        assert_ne!(
+            base.meta.content_hash, r_stored.meta.content_hash,
+            "环境变量改 stored 必须改变哈希"
+        );
+        assert_ne!(
+            r_stored.meta.content_hash, r_other_cipher.meta.content_hash,
+            "密文摘要变化必须改变哈希"
+        );
+        let meta_text = format!("{:?}", r_stored.meta);
+        assert!(
+            !meta_text.contains("ciphertext-one"),
+            "指纹元数据不得出现密文原文: {meta_text}"
         );
     }
 
@@ -1563,6 +1617,26 @@ mod schema_drift_tests {
         for column in ["model_version", "context_window", "max_output_tokens"] {
             assert!(declared("endpoints").contains(&column));
         }
+    }
+
+    /// #186：凭证来源两列与模型组、配额、设置表都是可选结构，老库缺它们仍要能加载；
+    /// 不能把它们写进必需清单，否则旧库启动会被判缺列。
+    #[test]
+    fn credential_columns_and_config_tables_stay_optional() {
+        for column in ["credential_mode", "credential_ciphertext"] {
+            assert!(
+                !declared("providers").contains(&column),
+                "providers.{column} 是可选列，不能进 REQUIRED_TABLES"
+            );
+        }
+        assert_eq!(
+            REQUIRED_TABLES
+                .iter()
+                .map(|table| table.name)
+                .collect::<Vec<_>>(),
+            vec!["providers", "endpoints"],
+            "模型组、配额、settings 是可选表，不进必需表清单"
+        );
     }
 }
 

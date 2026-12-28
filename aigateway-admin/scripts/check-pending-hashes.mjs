@@ -35,7 +35,7 @@ const readTable = (page) =>
       });
     const [count, hash, time] = rows.map(cells);
     const glasses = [...document.querySelectorAll("main .glass")];
-    return { count, hash, time, status: document.querySelector("main .glass b")?.innerText ?? null, banner: glasses[0]?.innerText ?? "", notice: glasses[glasses.length - 1]?.innerText ?? "" };
+    return { count, hash, time, status: document.querySelector("main .glass b")?.innerText ?? null, banner: glasses[0]?.innerText ?? "", notice: glasses[glasses.length - 1]?.innerText ?? "", fingerprintNote: card.querySelector("p")?.innerText.trim() ?? "" };
   });
 
 const api = (page) => page.evaluate(() => fetch("/api/gateway/status").then((r) => r.json()));
@@ -90,7 +90,7 @@ try {
   await openPending(page);
   out.synced = await readTable(page);
   const snapSynced = await api(page);
-  out.syncedApi = { loaded: snapSynced.content_hash, stored: snapSynced.db_content_hash };
+  out.syncedApi = { loaded: snapSynced.content_hash, stored: snapSynced.db_content_hash, changedCategories: snapSynced.changed_categories ?? null };
 
   // ── 2. 行数不变的真实漂移：只改一个已启用接入点的优先级 ──
   const togglePriority = () => {
@@ -105,7 +105,7 @@ try {
   await openPending(page);
   out.drift = await readTable(page);
   const snapDrift = await api(page);
-  out.driftApi = { loaded: snapDrift.content_hash, stored: snapDrift.db_content_hash, in_sync: snapDrift.in_sync, loadedAt: snapDrift.loaded_at };
+  out.driftApi = { loaded: snapDrift.content_hash, stored: snapDrift.db_content_hash, in_sync: snapDrift.in_sync, loadedAt: snapDrift.loaded_at, changedCategories: snapDrift.changed_categories ?? null };
   await page.screenshot({ path: "/tmp/m02-pending-drift-1440.png" });
 
   // AC-10：延迟重载接口的响应，期间按钮禁用、文字为「重载中…」；AC-4：loaded_at 是秒级，先等到下一秒。
@@ -126,7 +126,7 @@ try {
   await page.waitForTimeout(600);
   out.afterReload = await readTable(page);
   const snapAfterReload = await api(page);
-  out.afterReloadApi = { loadedAt: snapAfterReload.loaded_at };
+  out.afterReloadApi = { loadedAt: snapAfterReload.loaded_at, changedCategories: snapAfterReload.changed_categories ?? null };
 
   // ── 2b. AC-2：新增一条启用接入点 → 条数行与指纹行都标黄 ──
   execFileSync("sqlite3", [DB, "INSERT OR REPLACE INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, model_version, context_window, max_output_tokens) VALUES ('m02-count-extra','deepseek','deepseek-v4-pro','anthropic_messages','deepseek-v4-pro','https://api.deepseek.com','chat',49,1,NULL,NULL,NULL);"]);
@@ -138,6 +138,7 @@ try {
   execFileSync("sqlite3", [DB, "INSERT OR REPLACE INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, model_version, context_window, max_output_tokens) VALUES ('m02-disabled-row','deepseek','deepseek-v4-pro','anthropic_messages','deepseek-v4-pro','https://api.deepseek.com','chat',48,0,NULL,NULL,NULL);"]);
   await openPending(page);
   out.disabledAdded = await readTable(page);
+  out.disabledAddedApi = { changedCategories: (await api(page)).changed_categories ?? null };
   execFileSync("sqlite3", [DB, "DELETE FROM endpoints WHERE id='m02-disabled-row';"]);
 
   // ── 3. 1280，关掉 Agent 抽屉：漂移与同步各看一次 ──
@@ -273,17 +274,22 @@ const checks = {
   syncedCountEqual: s.count[0].text === s.count[1].text && s.count[0].text !== "" && s.count[0].text !== "—",
   syncedTimesPresent: /^加载于 /.test(s.time[0].text) && /^采样于 /.test(s.time[1].text) && !/—$/.test(s.time[0].text),
   pageMatchesApi: s.hash[0].text === out.syncedApi.loaded && s.hash[1].text === out.syncedApi.stored,
+  syncedCategoriesEmpty: Array.isArray(out.syncedApi.changedCategories) && out.syncedApi.changedCategories.length === 0,
+  fingerprintDescriptionUpdated: /指纹覆盖启用的接入点与接入方（含凭证来源）、模型组属性与可见性、配额策略、选路策略、超时重试设置、熔断阈值和统计时区；停用的接入点、非对话模型和不影响网关生效结果的展示字段不计入。/.test(s.fingerprintNote) && !/只覆盖真正参与选路的行/.test(s.fingerprintNote),
   driftHashesDiffer: d.hash[0].text !== d.hash[1].text && out.driftApi.in_sync === false,
   driftHighlightsHashRowOnly: d.hash[0].warn && d.hash[1].warn && !d.count[0].warn && !d.count[1].warn && !d.time[0].warn,
   driftCountUnchanged: d.count[0].text === d.count[1].text,
   driftLoadedUnchanged: d.hash[0].text === s.hash[0].text,
   driftStoredMatchesApi: d.hash[1].text === out.driftApi.stored,
   driftStatus: d.status === "待重载" && s.status === "已同步",
+  driftCategoriesEndpoints: Array.isArray(out.driftApi.changedCategories) && out.driftApi.changedCategories.join(",") === "endpoints",
+  driftReasonSentence: /库里的「接入点或接入方（含凭证来源）」有改动，网关还在用启动或上次重载时读进来的快照/.test(d.banner + "\n" + d.notice),
   enabledAddedHighlightsCountAndHash: out.enabledAdded.status === "待重载" && out.enabledAdded.count[0].warn && out.enabledAdded.count[1].warn && out.enabledAdded.hash[0].warn && out.enabledAdded.hash[1].warn,
   enabledAddedCountDiffers: out.enabledAdded.count[0].text !== out.enabledAdded.count[1].text,
-  disabledAddedStaysSynced: out.disabledAdded.status === "已同步" && !out.disabledAdded.hash[0].warn,
+  disabledAddedStaysSynced: out.disabledAdded.status === "已同步" && !out.disabledAdded.hash[0].warn && Array.isArray(out.disabledAddedApi.changedCategories) && out.disabledAddedApi.changedCategories.length === 0,
   reloadButtonDisabledInFlight: out.inFlight.disabled === true && /重载中/.test(out.inFlight.text),
   reloadResyncs: a.hash[0].text === a.hash[1].text && a.hash[1].text === d.hash[1].text,
+  reloadCategoriesEmpty: Array.isArray(out.afterReloadApi.changedCategories) && out.afterReloadApi.changedCategories.length === 0,
   reloadDoneNotice: /重载完成，网关已加载 \d+ 个接入点/.test(a.notice) && a.status === "已同步",
   reloadLoadedAtUpdated: !!out.afterReloadApi.loadedAt && out.afterReloadApi.loadedAt !== out.driftApi.loadedAt && /^加载于 /.test(a.time[0].text) && a.time[0].text !== d.time[0].text,
   failedReloadShowsReason: /重载失败：.*接入点 ds-cn-7.*https/.test(out.failedReload.notice) && /网关仍在用旧快照/.test(out.failedReload.notice),

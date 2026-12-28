@@ -417,7 +417,8 @@ struct ResponseSide {
 
 /// 上游响应 → 客户端响应。
 ///
-/// **分流只看上游 `Content-Type`**（与直通链路同一口径）：
+/// **上游 3xx 原样透传**：不进入转换，按直通规则返回上游状态码、`Location`、原始响应体与
+/// 白名单响应头。其余分流只看上游 `Content-Type`（与直通链路同一口径）：
 /// - SSE → 走 WP04 的流式状态机；
 /// - 非 SSE（含流式请求但上游回了 JSON）→ 收集后走 WP03 的 `convert_non_stream`。
 ///
@@ -425,6 +426,9 @@ struct ResponseSide {
 /// 客户端拿到的是保留上游状态码的 OpenAI 错误信封，**不开始 chunk 流**。
 async fn respond(resp: reqwest::Response, side: ResponseSide) -> Response {
     let status = resp.status().as_u16();
+    if (300..400).contains(&status) {
+        return side.common.redirect(resp).await;
+    }
     let is_sse = forward::is_sse(resp.headers());
     if is_sse && (200..300).contains(&status) {
         return respond_stream(resp, side).await;
@@ -440,8 +444,11 @@ async fn respond_non_stream(resp: reqwest::Response, side: ResponseSide, status:
         ..
     } = side;
     common
-        .non_stream(resp, status, |status, bytes| {
-            match convert_non_stream(status, bytes, request_model.as_deref()) {
+        .non_stream(
+            resp,
+            status,
+            pipeline::respond::ResponseHeaders::UpstreamWhitelist,
+            |status, bytes| match convert_non_stream(status, bytes, request_model.as_deref()) {
                 ConvertedResponse::Completion(result) => {
                     diagnostics::emit_all(&result.diagnostics);
                     let body = serde_json::to_vec(&result.completion)
@@ -456,8 +463,8 @@ async fn respond_non_stream(resp: reqwest::Response, side: ResponseSide, status:
                     diagnostics::emit_all(&conversion_diagnostics);
                     pipeline::respond::ConvertedBody::Error { status, envelope }
                 }
-            }
-        })
+            },
+        )
         .await
 }
 
@@ -471,7 +478,11 @@ async fn respond_stream(resp: reqwest::Response, side: ResponseSide) -> Response
         include_usage,
     } = side;
     let converter = ChatStreamConverter::new(request_model.as_deref(), include_usage);
-    common.stream(resp, converter)
+    common.stream(
+        resp,
+        converter,
+        pipeline::respond::ResponseHeaders::UpstreamWhitelist,
+    )
 }
 
 // ─── 流式转换器驱动 ──────────────────────────────────────────────────────────

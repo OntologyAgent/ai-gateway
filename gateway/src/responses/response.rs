@@ -4,7 +4,7 @@
 //!
 //! 两个入口：
 //! - `convert_non_stream`：吃上游的**原始字节 + 状态码**（WP05 接线用这个；它自己判断
-//!   3xx / 非 2xx / 2xx，2xx 时反序列化上游响应，失败 → 502 + 诊断）；
+//!   非 2xx / 2xx，2xx 时反序列化上游响应，失败 → 502 + 诊断）；3xx 由入口先按直通规则原样透传；
 //! - `to_responses_response`：吃**已解析的上游响应**，纯映射（已经解过一遍的不再解一遍）。
 //!
 //! 口径（每条都有用例）：
@@ -20,7 +20,7 @@
 //! - `usage` 按 **OpenAI 语义**（`input_tokens` 含缓存）；算不出来的字段写 `null`，不写 0。
 //! - 回显请求字段：能回显就回显，缺失写 `null`；`previous_response_id` 恒 `null`、`store` 恒 `false`。
 //! - 上游错误：**保留状态码与 `message` 原文**，只换信封形状与 `error.type`；`message` 里的 URL 被遮蔽。
-//! - 上游 3xx：**不透传** → 502 + 诊断（避免客户端跟随到 Anthropic 端点）。
+//! - 上游 3xx：由转换入口在进入转换前按直通规则透传，本函数不单独改写。
 //! - 上游 2xx 但响应体不是合法 Anthropic JSON → 502 + 诊断，**不编造** `response` 对象。
 //!
 //! **错误信封复用 `chat::error`**（Responses 与 Chat Completions 用同一个 OpenAI 错误信封），
@@ -41,7 +41,7 @@ use crate::wire::util::{mask_upstream_urls, unix_now};
 
 use super::diagnostics::{
     DIAG_REDACTED_THINKING_DROPPED, DIAG_TOOL_INPUT_MISSING, DIAG_UNKNOWN_CONTENT_BLOCK,
-    DIAG_UPSTREAM_INCOMPLETE, DIAG_UPSTREAM_NOT_ANTHROPIC, DIAG_UPSTREAM_REDIRECT,
+    DIAG_UPSTREAM_INCOMPLETE, DIAG_UPSTREAM_NOT_ANTHROPIC,
 };
 use super::mapping::{self, ResponseStatus};
 use super::types::{
@@ -172,27 +172,12 @@ pub enum ConvertedResponse {
 /// 上游非流式响应（原始字节 + 状态码）→ Responses 响应。
 ///
 /// 分支：
-/// - **3xx** → **不透传** → 502 + 诊断；
 /// - **其它非 2xx** → OpenAI 错误信封，**保留上游状态码与 `message` 原文**（URL 遮蔽）；
 /// - **2xx** → 解析上游响应再映射；解析失败或必填字段缺失 → 502 + 诊断，
 ///   **不编造** `response` 对象。
 ///
 /// `echo` 是请求侧快照：上游响应没给 `model` 时用它的模型兜底，并提供回显字段。
 pub fn convert_non_stream(status: u16, body: &[u8], echo: &RequestEcho) -> ConvertedResponse {
-    if (300..400).contains(&status) {
-        return ConvertedResponse::Error {
-            status: 502,
-            envelope: GatewayError::UpstreamUnavailable(
-                "upstream returned a redirect response".to_string(),
-            )
-            .envelope(),
-            diagnostics: vec![Diagnostic::new(
-                DIAG_UPSTREAM_REDIRECT,
-                "status",
-                DiagnosticLevel::Error,
-            )],
-        };
-    }
     if !(200..300).contains(&status) {
         let (status, envelope, diagnostics) = convert_upstream_error(status, body);
         return ConvertedResponse::Error {
@@ -1069,9 +1054,7 @@ mod tests {
         };
         assert_eq!(status, 302, "3xx 不应被纯转换函数改写成 502");
         assert!(
-            !codes(&diagnostics)
-                .iter()
-                .any(|code| *code == "upstream_redirect_not_followed"),
+            !codes(&diagnostics).contains(&"upstream_redirect_not_followed"),
             "3xx 转 502 分支与诊断应已移除: {diagnostics:?}"
         );
     }

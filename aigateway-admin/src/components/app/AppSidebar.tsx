@@ -27,7 +27,7 @@ import {
   ShieldCheck,
   UserPlus,
   Users,
-} from "lucide-react";
+} from "pulsoicon-react";
 import {
   Sidebar,
   SidebarContent,

@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { Loader2, RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { useCan } from "@/lib/permissions";
 import { useGatewayStatus } from "@/hooks/use-gateway-status";

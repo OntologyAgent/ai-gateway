@@ -819,6 +819,37 @@ async fn post_reload_with_body(gw: &TestGateway, token: &str, body: &str) -> (u1
     (status, body)
 }
 
+async fn get_admin_json(gw: &TestGateway, token: &str, path: &str) -> (u16, Value) {
+    let resp = chat_client()
+        .get(format!("{}{path}", gw.base))
+        .header("authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .expect("send admin get");
+    let status = resp.status().as_u16();
+    let body: Value = resp.json().await.expect("admin body is json");
+    (status, body)
+}
+
+async fn mount_delayed_reply(server: &wiremock::MockServer, text: &str, delay_ms: u64) {
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(std::time::Duration::from_millis(delay_ms))
+                .set_body_json(serde_json::json!({
+                    "id": "msg_1",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "m",
+                    "content": [{"type": "text", "text": text}],
+                    "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 1, "output_tokens": 1}
+                })),
+        )
+        .mount(server)
+        .await;
+}
+
 async fn ask_registry_model(gw: &TestGateway, model: &str) -> (u16, String) {
     let resp = chat_client()
         .post(format!("{}/v1/messages", gw.base))
@@ -1179,4 +1210,78 @@ async fn normal_reload_reports_endpoints_cleared_false_and_keeps_existing_fields
         body["endpoints_cleared"], false,
         "未清空时确认字段不得误报 cleared"
     );
+}
+
+/// AC-2 / 设计约束：409 分支在更新统计时区、超时重试、熔断配置和快照指针之前返回。
+/// 用 `GET /admin/circuits` 的熔断配置与慢上游下的超时行为证明未应用新设置；确认后才应用。
+#[tokio::test]
+async fn blocked_reload_does_not_apply_circuit_or_timing_policy_before_confirmation() {
+    let (up, base) = mock_upstream().await;
+    mount_delayed_reply(&up, "still-serving", 150).await;
+    let seeds = live_seeds(&base).await;
+    let db = build_registry_db(&seeds).await;
+    let admin = random_token();
+    let path = db.path.to_string_lossy().into_owned();
+    let gw = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_REGISTRY_SQLITE_PATH", path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+            ("GATEWAY_CIRCUIT_FAILURE_THRESHOLD", "7"),
+            ("GATEWAY_CIRCUIT_OPEN_COOLDOWN_MS", "45000"),
+            ("GATEWAY_CIRCUIT_HALF_OPEN_SUCCESSES", "4"),
+            ("GATEWAY_CIRCUIT_HALF_OPEN_PERMITS", "3"),
+            ("GATEWAY_UPSTREAM_HEADERS_TIMEOUT_MS", "60000"),
+            ("GATEWAY_UPSTREAM_MAX_RETRIES", "0"),
+        ],
+    )
+    .await;
+
+    // 启动后写入新设置并清空启用接入点：库里有新策略，但本次重载应被 409 拦下。
+    exec_db(
+        &db.path,
+        "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)",
+    )
+    .await;
+    exec_db(
+        &db.path,
+        "INSERT INTO settings (key, value) VALUES ('circuit.policy', '{\"failure_threshold\":99,\"open_cooldown_ms\":1234,\"half_open_successes\":9,\"half_open_permits\":8}')",
+    )
+    .await;
+    exec_db(
+        &db.path,
+        "INSERT INTO settings (key, value) VALUES ('upstream.timing', '{\"connect_timeout_ms\":5000,\"headers_timeout_ms\":5,\"max_retries\":0}')",
+    )
+    .await;
+    exec_db(&db.path, "DELETE FROM endpoints").await;
+
+    let (status, body) = post_reload(&gw, &admin).await;
+    assert_eq!(status, 409, "{body}");
+
+    let (status, circuits) = get_admin_json(&gw, &admin, "/admin/circuits").await;
+    assert_eq!(status, 200, "{circuits}");
+    assert_eq!(
+        circuits["config"]["failure_threshold"], 7,
+        "409 后熔断阈值不得变成新设置: {circuits}"
+    );
+    assert_eq!(circuits["config"]["open_cooldown_ms"], 45_000);
+    assert_eq!(circuits["config"]["half_open_successes"], 4);
+    assert_eq!(circuits["config"]["half_open_permits"], 3);
+
+    // 旧时序仍为 60 秒响应头超时：150ms 慢上游应成功；若误用新设置 5ms 会 502。
+    let (status, served) = ask_registry_model(&gw, "deepseek-flash").await;
+    assert_eq!(status, 200, "{served}");
+    assert!(served.contains("still-serving"), "{served}");
+
+    // 确认清空后新策略才随快照生效，证明上面的未变断言不是空转。
+    let (status, body) =
+        post_reload_with_body(&gw, &admin, r#"{"confirm_empty_endpoints":true}"#).await;
+    assert_eq!(status, 200, "{body}");
+    let (_, circuits) = get_admin_json(&gw, &admin, "/admin/circuits").await;
+    assert_eq!(circuits["config"]["failure_threshold"], 99);
+    assert_eq!(circuits["config"]["open_cooldown_ms"], 1234);
+    assert_eq!(circuits["config"]["half_open_successes"], 9);
+    assert_eq!(circuits["config"]["half_open_permits"], 8);
+    let (status, served) = ask_registry_model(&gw, "deepseek-flash").await;
+    assert_eq!(status, 502, "确认重载后 5ms 超时生效: {served}");
 }

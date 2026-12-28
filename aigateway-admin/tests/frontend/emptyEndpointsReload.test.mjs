@@ -36,7 +36,37 @@ function readSources(dir) {
   return out;
 }
 
-test("清空确认成功提示：endpoints_cleared 为 true 显示单上游兜底文案，缺省或 false 保持旧文案", () => {
+/** 从入口文件沿本地 import 收集待重载页实际用到的源码，避免把全仓库里的「取消」「确认」当成接线证据。 */
+function pageImportClosure(entry, byName) {
+  const seen = new Set();
+  const queue = [entry];
+  const texts = [];
+  while (queue.length > 0) {
+    const file = queue.shift();
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const text = byName.get(file);
+    if (!text) continue;
+    texts.push(text);
+    for (const match of text.matchAll(/from\s+["']([^"']+)["']/g)) {
+      const spec = match[1];
+      let base;
+      if (spec.startsWith("@/")) base = join(sourceRoot, spec.slice(2));
+      else if (spec.startsWith(".")) base = join(dirname(file), spec);
+      else continue;
+      for (const suffix of ["", ".ts", ".tsx", "/index.ts", "/index.tsx"]) {
+        const candidate = base + suffix;
+        if (byName.has(candidate)) {
+          queue.push(candidate);
+          break;
+        }
+      }
+    }
+  }
+  return texts.join("\n");
+}
+
+test("清空确认成功提示：endpointsCleared 为 true 显示单上游兜底文案，缺省或 false 保持旧文案", () => {
   const loadedAt = "2026-12-29T10:00:01Z";
   const zeroSnap = snapshot({
     endpoint_count: 0,
@@ -46,21 +76,21 @@ test("清空确认成功提示：endpoints_cleared 为 true 显示单上游兜�
     loaded_at: loadedAt,
     in_sync: true,
   });
-  const clearedOutcome = outcomeFromReload({ ok: true, loadedAt, endpoints_cleared: true }, null);
+  const clearedOutcome = outcomeFromReload({ ok: true, loadedAt, endpointsCleared: true }, null);
   const clearedText = "重载完成，网关已加载 0 个启用接入点；后续模型请求会退到单上游兜底。";
   assert.equal(reloadDoneText(ok(zeroSnap), clearedOutcome), clearedText);
   assert.deepEqual(pendingNotice(ok(zeroSnap), clearedOutcome), { tone: "ok", text: clearedText });
 
-  // 旧网关没有 endpoints_cleared 时按 false 处理，沿用旧成功文案。
+  // 旧网关响应没有 endpoints_cleared 时，gateway.ts 解析后的 endpointsCleared 按 false 处理，沿用旧成功文案。
   const legacyOutcome = outcomeFromReload({ ok: true, loadedAt }, null);
   assert.equal(reloadDoneText(ok(zeroSnap), legacyOutcome), "重载完成，网关已加载 0 个接入点");
-  const falseOutcome = outcomeFromReload({ ok: true, loadedAt, endpoints_cleared: false }, null);
+  const falseOutcome = outcomeFromReload({ ok: true, loadedAt, endpointsCleared: false }, null);
   assert.equal(reloadDoneText(ok(zeroSnap), falseOutcome), "重载完成，网关已加载 0 个接入点");
 
   // 其余成功文案不变；快照换过之后旧提示消失。
   const twoSnap = snapshot({ endpoint_count: 2, loaded_at: loadedAt, db_endpoint_count: 2, in_sync: true });
   assert.equal(
-    reloadDoneText(ok(twoSnap), outcomeFromReload({ ok: true, loadedAt, endpoints_cleared: false }, null)),
+    reloadDoneText(ok(twoSnap), outcomeFromReload({ ok: true, loadedAt, endpointsCleared: false }, null)),
     "重载完成，网关已加载 2 个接入点",
   );
   const laterSnap = snapshot({
@@ -151,18 +181,21 @@ test("清空确认条件：已加载大于 0 且库侧为 0 或网关 409 才提
 
 test("待重载页与网关接线：确认框、取消/确认、确认字段与 409 兜底字段", () => {
   const sources = readSources(sourceRoot);
-  const all = sources.map(([, text]) => text).join("\n");
   const byName = new Map(sources.map(([full, text]) => [full, text]));
-  const pending = byName.get(join(sourceRoot, "pages", "Pending.tsx")) ?? "";
+  const pendingFile = join(sourceRoot, "pages", "Pending.tsx");
+  const pending = byName.get(pendingFile) ?? "";
   const gateway = byName.get(join(sourceRoot, "lib", "gateway.ts")) ?? "";
   const pendingNoticeSource = byName.get(join(sourceRoot, "lib", "pendingNotice.ts")) ?? "";
+  const pageClosure = pageImportClosure(pendingFile, byName);
+  const reloadFlow = [gateway, pendingNoticeSource, pending].join("\n");
 
   assert.match(pendingNoticeSource, /export function emptyEndpointsConfirm\(/);
-  assert.match(all, /emptyEndpointsConfirm\(/, "页面须在点立即重载时调用确认判断");
-  assert.match(pending, /emptyEndpointsConfirm\(/, "待重载页须接入确认判断");
-  assert.match(all, /取消/, "确认框须有取消入口");
-  assert.match(all, /确认|继续/, "确认框须有确认入口");
+  assert.match(pending, /emptyEndpointsConfirm\(/, "待重载页须调用确认判断");
+  assert.match(pageClosure, /<Dialog|DialogContent|DialogFooter/, "确认框须用 Dialog 呈现");
+  assert.match(pageClosure, /取消/, "待重载页确认框须有取消入口");
+  assert.match(pageClosure, /确认|继续/, "待重载页确认框须有确认入口");
   assert.match(gateway, /confirm_empty_endpoints/, "前端重载请求须能带 confirm_empty_endpoints");
-  assert.match(gateway, /endpoints_cleared/, "前端重载结果须读取 endpoints_cleared");
-  assert.match(all, /kept_endpoint_count/, "409 兜底确认须读响应里的 kept_endpoint_count");
+  assert.match(gateway, /endpoints_cleared/, "gateway.ts 须解析网关蛇形字段 endpoints_cleared");
+  assert.match(gateway, /endpointsCleared/, "gateway.ts 解析后须产出 camelCase 内部字段 endpointsCleared");
+  assert.match(reloadFlow, /kept_endpoint_count/, "409 兜底确认须读网关响应里的 kept_endpoint_count");
 });

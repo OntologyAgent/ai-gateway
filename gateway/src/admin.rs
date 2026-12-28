@@ -990,6 +990,8 @@ pub async fn reload(State(state): State<AppState>, headers: HeaderMap, body: Byt
         Ok(loaded) => {
             let meta = loaded.meta().clone();
             let groups = loaded.group_count();
+            let loaded_endpoint_count = loaded.loaded_endpoint_count();
+            let skipped_endpoints = loaded.skipped_endpoints().to_vec();
             let kept = state.registry_snapshot();
             let kept_count = kept
                 .as_ref()
@@ -1040,6 +1042,8 @@ pub async fn reload(State(state): State<AppState>, headers: HeaderMap, body: Byt
             ok_json(json!({
                 "reloaded": true,
                 "endpoint_count": meta.endpoint_count,
+                "loaded_endpoint_count": loaded_endpoint_count,
+                "skipped_endpoints": skipped_endpoints,
                 "content_hash": meta.content_hash,
                 "loaded_at": meta.loaded_at,
                 "group_count": groups,

@@ -71,6 +71,75 @@ pub struct Endpoint {
     pub max_output_tokens: Option<i64>,
 }
 
+/// 类别键与固定顺序（#186）：`changed_categories` 按此顺序输出。
+const CATEGORY_KEYS: [&str; 7] = [
+    "endpoints",
+    "model_groups",
+    "quotas",
+    "routing",
+    "timing",
+    "circuit",
+    "usage_timezone",
+];
+
+/// 七类配置的类别指纹。加载快照与库侧探测各存一份，用来得出 `changed_categories`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CategoryFingerprints {
+    pub endpoints: String,
+    pub model_groups: String,
+    pub quotas: String,
+    pub routing: String,
+    pub timing: String,
+    pub circuit: String,
+    pub usage_timezone: String,
+}
+
+impl CategoryFingerprints {
+    fn compute(endpoint_lines: &[String], config: &ConfigSnapshot) -> Self {
+        Self {
+            endpoints: hash_lines(endpoint_lines),
+            model_groups: hash_lines(&model_group_lines(&config.model_groups)),
+            quotas: hash_lines(&quota_lines(&config.quotas)),
+            routing: hash_lines(&[routing_line(&config.routing_policy)]),
+            timing: hash_lines(&[timing_line(config.timing_policy)]),
+            circuit: hash_lines(&[circuit_line(config.circuit_policy)]),
+            usage_timezone: hash_lines(&[format!("{}\n", config.day_offset_minutes)]),
+        }
+    }
+
+    fn ordered(&self) -> [(&'static str, &str); 7] {
+        [
+            (CATEGORY_KEYS[0], self.endpoints.as_str()),
+            (CATEGORY_KEYS[1], self.model_groups.as_str()),
+            (CATEGORY_KEYS[2], self.quotas.as_str()),
+            (CATEGORY_KEYS[3], self.routing.as_str()),
+            (CATEGORY_KEYS[4], self.timing.as_str()),
+            (CATEGORY_KEYS[5], self.circuit.as_str()),
+            (CATEGORY_KEYS[6], self.usage_timezone.as_str()),
+        ]
+    }
+
+    /// 两个指纹之间不一致的类别键，按固定顺序排列。
+    pub(crate) fn differing(&self, other: &Self) -> Vec<&'static str> {
+        self.ordered()
+            .into_iter()
+            .zip(other.ordered())
+            .filter_map(|((key, left), (_, right))| (left != right).then_some(key))
+            .collect()
+    }
+}
+
+fn total_hash(categories: &CategoryFingerprints) -> String {
+    let mut hasher = Sha256::new();
+    for (key, fingerprint) in categories.ordered() {
+        hasher.update(key.as_bytes());
+        hasher.update(b"\x1F");
+        hasher.update(fingerprint.as_bytes());
+        hasher.update(b"\n");
+    }
+    hex_digest(hasher.finalize().as_slice())
+}
+
 /// 已加载快照的元数据：加载时一次算好，随快照存亡。
 ///
 /// 这是 M0.2「对比配置快照版本」的网关侧一半：管理面用**同一套算法**对库复算，
@@ -82,40 +151,60 @@ pub struct SnapshotMeta {
     /// 快照内容哈希，SHA-256 的小写十六进制（64 字符）。
     ///
     /// 规范序列化算法（管理面按此复算，字段顺序就是契约）：
-    /// 1. 输入是加载查询的全部结果行，过滤条件与加载查询一致：
-    ///    `endpoints.enabled = 1 AND providers.enabled = 1 AND model_kind = 'chat'`，
-    ///    并 JOIN `providers`。停用的行不进哈希——改它们不该亮「待重载」。
-    /// 2. 全部行按 `id` 升序（字节序）排序。
-    /// 3. 每行序列化为 11 个字段，顺序固定：`id, model_name, native_format, provider_name,`
-    ///    `upstream_model, base_url, priority, model_version, context_window,`
-    ///    `max_output_tokens, credential_ref`。可空字段（model_version / context_window /
-    ///    max_output_tokens）为 NULL 时序列化为空串；数值字段用十进制。
-    /// 4. 字段间以 0x1F 连接，每行以换行符结尾。
-    /// 5. 对全部字节取 SHA-256，小写十六进制。
+    /// 1. 七个类别按固定顺序 `endpoints, model_groups, quotas, routing, timing,`
+    ///    `circuit, usage_timezone` 各算一个类别指纹（SHA-256，小写十六进制）：
+    ///    - `endpoints`：加载查询的全部结果行，过滤条件与加载查询一致
+    ///      `endpoints.enabled = 1 AND providers.enabled = 1 AND model_kind = 'chat'` 并 JOIN
+    ///      `providers`。按 `id` 升序，每行 13 个字段：`id, model_name, native_format,`
+    ///      `provider_name, upstream_model, base_url, priority, model_version,`
+    ///      `context_window, max_output_tokens, credential_ref, credential_mode,`
+    ///      `credential_ciphertext_digest`。`credential_mode` 只在 `stored`（大小写不敏感）
+    ///      时写 `stored`，否则为空；密文去掉首尾空白后非空时写其 SHA-256 摘要，否则为空。
+    ///    - `model_groups`：模型组按 `id` 升序，字段 `id, display_name, description,`
+    ///      `published, default_context_window, default_max_output_tokens, sort_strategy,`
+    ///      `sort_order` 与该组可见组织集合（`org_id` 排序去重）；空 id 行与无对应组的可见行忽略。
+    ///    - `quotas`：按 `(scope_kind, scope_id)` 升序，字段 `scope_kind, scope_id, period,`
+    ///      `max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode,`
+    ///      `overage_action`；空 scope 行忽略，`reason` 与审计列不计入。
+    ///    - `routing`：加载器解析后的 `failover_enabled, allow_cross_provider, candidate_order`。
+    ///    - `timing` / `circuit`：加载器返回有效设置（`Some`）时编码标记与归一化后的字段；
+    ///      无有效设置（`None`：缺键、读不到值、非法 JSON）时只编码无有效设置。
+    ///    - `usage_timezone`：解析后的 UTC 偏移分钟数（缺省或不可解析按 0）。
+    /// 2. 每类记录的字符串字段用长度前缀编码 `<UTF-8 字节数>:<原字节>`（空串 `0:`），
+    ///    列表带元素个数并逐项编码；布尔写 1/0，数值写十进制；字段间以 0x1F 连接，每行以换行结尾。
+    /// 3. 再把固定 7 个类别键与类别指纹按固定顺序拼接取 SHA-256，小写十六进制。
     ///
-    /// 凭证**值**不参与——它来自环境变量，不属于库内容；库里能改的只有凭证变量名。
+    /// 凭证**值**不参与——它来自环境变量或库内密文，密文只以摘要参与，原文不进指纹文本与响应。
     pub content_hash: String,
     /// 加载完成时刻，RFC 3339 UTC（秒级）。
     pub loaded_at: String,
+    categories: CategoryFingerprints,
 }
 
 impl SnapshotMeta {
     fn from_lines(lines: &[String]) -> Self {
+        let categories = CategoryFingerprints::compute(lines, &ConfigSnapshot::default());
+        Self::from_categories(lines.len(), categories)
+    }
+
+    fn from_categories(endpoint_count: usize, categories: CategoryFingerprints) -> Self {
+        let content_hash = total_hash(&categories);
         Self {
-            endpoint_count: lines.len(),
-            content_hash: hash_lines(lines),
+            endpoint_count,
+            content_hash,
             loaded_at: crate::time::rfc3339_now(),
+            categories,
         }
+    }
+
+    pub(crate) fn categories(&self) -> &CategoryFingerprints {
+        &self.categories
     }
 }
 
 impl Default for SnapshotMeta {
     fn default() -> Self {
-        Self {
-            endpoint_count: 0,
-            content_hash: hash_lines(&[]),
-            loaded_at: crate::time::rfc3339_now(),
-        }
+        Self::from_lines(&[])
     }
 }
 
@@ -247,8 +336,8 @@ struct RowValues {
     context_window: Option<i64>,
     max_output_tokens: Option<i64>,
     credential_ref: String,
-    /// 凭证模式与密文（M2.1）。老库没有这两列时为 None；**不进哈希**，
-    /// 哈希口径只认 canonical_line 里那些列，与库侧探测保持一致。
+    /// 凭证模式与密文（M2.1）。老库没有这两列时为 None。
+    /// 两列按归一化后的凭证来源与密文摘要进 endpoints 指纹，明文与密文原文都不进。
     credential_mode: Option<String>,
     credential_ciphertext: Option<String>,
 }
@@ -271,23 +360,76 @@ fn read_row_values(row: &SqliteRow) -> Result<RowValues, sqlx::Error> {
     })
 }
 
+/// 字符串字段的长度前缀编码：`<UTF-8 字节数>:<原字节>`，空串为 `0:`。
+fn encode_text(value: &str) -> String {
+    format!("{}:{value}", value.len())
+}
+
+fn encode_opt_text(value: Option<&str>) -> String {
+    encode_text(value.unwrap_or(""))
+}
+
+fn encode_opt_i64(value: Option<i64>) -> String {
+    value.map(|n| n.to_string()).unwrap_or_default()
+}
+
+/// 列表带元素个数并逐项用长度前缀编码，元素间以 0x1F 分隔。
+fn encode_list(items: &[String]) -> String {
+    let mut out = items.len().to_string();
+    for item in items {
+        out.push('\u{1F}');
+        out.push_str(&encode_text(item));
+    }
+    out
+}
+
+fn encode_bool(value: bool) -> &'static str {
+    if value {
+        "1"
+    } else {
+        "0"
+    }
+}
+
+/// 凭证来源两字段的规范化值：非 `stored` 归一化为空；`stored` 时密文去首尾空白后取摘要。
+fn credential_source_fields(v: &RowValues) -> (String, String) {
+    let stored = v
+        .credential_mode
+        .as_deref()
+        .is_some_and(|mode| mode.eq_ignore_ascii_case("stored"));
+    if !stored {
+        return (String::new(), String::new());
+    }
+    let digest = v
+        .credential_ciphertext
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(hash_text)
+        .unwrap_or_default();
+    ("stored".to_string(), digest)
+}
+
 /// 规范序列化的一行。字段顺序与 `SnapshotMeta::content_hash` 的文档一一对应。
-#[allow(clippy::uninlined_format_args)] // 字段表达式不能内联，占位符与实参一一对应更可读
 fn canonical_line(v: &RowValues) -> String {
-    format!(
-        "{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\n",
-        v.id,
-        v.group,
-        v.format_raw,
-        v.provider,
-        v.upstream_model,
-        v.base_url,
-        v.priority,
-        v.model_version.as_deref().unwrap_or(""),
-        v.context_window.map_or(String::new(), |x| x.to_string()),
-        v.max_output_tokens.map_or(String::new(), |x| x.to_string()),
-        v.credential_ref,
-    )
+    let (credential_mode, ciphertext_digest) = credential_source_fields(v);
+    [
+        encode_text(&v.id),
+        encode_text(&v.group),
+        encode_text(&v.format_raw),
+        encode_text(&v.provider),
+        encode_text(&v.upstream_model),
+        encode_text(&v.base_url),
+        v.priority.to_string(),
+        encode_opt_text(v.model_version.as_deref()),
+        encode_opt_i64(v.context_window),
+        encode_opt_i64(v.max_output_tokens),
+        encode_text(&v.credential_ref),
+        encode_text(&credential_mode),
+        encode_text(&ciphertext_digest),
+    ]
+    .join("\u{1F}")
+        + "\n"
 }
 
 /// 按 id 升序排序并序列化。加载与库侧探测共用这一个排序口径。
@@ -296,16 +438,103 @@ fn sorted_canonical_lines(mut values: Vec<RowValues>) -> Vec<String> {
     values.iter().map(canonical_line).collect()
 }
 
+fn hex_digest(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hash_text(text: &str) -> String {
+    hex_digest(Sha256::digest(text.as_bytes()).as_slice())
+}
+
 fn hash_lines(lines: &[String]) -> String {
     let mut hasher = Sha256::new();
     for line in lines {
         hasher.update(line.as_bytes());
     }
-    hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hex_digest(hasher.finalize().as_slice())
+}
+
+fn model_group_line(group: &ModelGroupInfo) -> String {
+    let mut orgs = group.visible_orgs.clone();
+    orgs.sort();
+    orgs.dedup();
+    [
+        encode_text(&group.id),
+        encode_opt_text(group.display_name.as_deref()),
+        encode_opt_text(group.description.as_deref()),
+        encode_bool(group.published).to_string(),
+        encode_opt_i64(group.default_context_window),
+        encode_opt_i64(group.default_max_output_tokens),
+        encode_text(&group.sort_strategy),
+        encode_opt_i64(group.sort_order),
+        encode_list(&orgs),
+    ]
+    .join("\u{1F}")
+        + "\n"
+}
+
+fn model_group_lines(groups: &HashMap<String, ModelGroupInfo>) -> Vec<String> {
+    let mut list: Vec<&ModelGroupInfo> = groups.values().collect();
+    list.sort_by(|a, b| a.id.cmp(&b.id));
+    list.into_iter().map(model_group_line).collect()
+}
+
+fn quota_line(policy: &QuotaPolicy) -> String {
+    [
+        encode_text(&policy.scope_kind),
+        encode_text(&policy.scope_id),
+        encode_text(&policy.period),
+        encode_opt_i64(policy.max_amount_micros),
+        encode_opt_i64(policy.max_tokens),
+        encode_opt_i64(policy.max_requests),
+        encode_opt_i64(policy.rpm),
+        encode_opt_i64(policy.tpm),
+        encode_opt_i64(policy.concurrency),
+        encode_text(&policy.limit_mode),
+        encode_text(&policy.overage_action),
+    ]
+    .join("\u{1F}")
+        + "\n"
+}
+
+fn quota_lines(quotas: &HashMap<(String, String), QuotaPolicy>) -> Vec<String> {
+    let mut list: Vec<&QuotaPolicy> = quotas.values().collect();
+    list.sort_by(|a, b| {
+        a.scope_kind
+            .cmp(&b.scope_kind)
+            .then_with(|| a.scope_id.cmp(&b.scope_id))
+    });
+    list.into_iter().map(quota_line).collect()
+}
+
+fn routing_line(policy: &RoutingPolicy) -> String {
+    [
+        encode_bool(policy.failover_enabled).to_string(),
+        encode_bool(policy.allow_cross_provider).to_string(),
+        encode_list(&policy.candidate_order),
+    ]
+    .join("\u{1F}")
+        + "\n"
+}
+
+fn timing_line(policy: Option<TimingPolicy>) -> String {
+    match policy {
+        None => "none\n".to_string(),
+        Some(p) => format!(
+            "some\u{1F}{}\u{1F}{}\u{1F}{}\n",
+            p.connect_timeout_ms, p.headers_timeout_ms, p.max_retries
+        ),
+    }
+}
+
+fn circuit_line(policy: Option<CircuitPolicy>) -> String {
+    match policy {
+        None => "none\n".to_string(),
+        Some(p) => format!(
+            "some\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\n",
+            p.failure_threshold, p.open_cooldown_ms, p.half_open_successes, p.half_open_permits
+        ),
+    }
 }
 
 /// 库侧探测结果：登记库**当前内容**的行数与哈希（不含凭证解析）。
@@ -313,6 +542,7 @@ fn hash_lines(lines: &[String]) -> String {
 pub struct DbProbe {
     pub endpoint_count: usize,
     pub content_hash: String,
+    pub(crate) categories: CategoryFingerprints,
 }
 
 /// 库侧快照探测（M0.2/M0.3 闭环的「库」一半）：只读打开登记库，按与加载查询
@@ -338,6 +568,7 @@ pub async fn probe_db(path: &Path) -> Result<DbProbe, RegistryError> {
             return Err(RegistryError::Unreadable);
         }
     };
+    let config = load_config_snapshot(&pool).await;
     pool.close().await;
     let values: Vec<RowValues> = rows
         .iter()
@@ -345,9 +576,12 @@ pub async fn probe_db(path: &Path) -> Result<DbProbe, RegistryError> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| RegistryError::Unreadable)?;
     let lines = sorted_canonical_lines(values);
+    let categories = CategoryFingerprints::compute(&lines, &config);
+    let content_hash = total_hash(&categories);
     Ok(DbProbe {
         endpoint_count: lines.len(),
-        content_hash: hash_lines(&lines),
+        content_hash,
+        categories,
     })
 }
 
@@ -860,6 +1094,29 @@ async fn load_circuit_policy(pool: &sqlx::SqlitePool) -> Option<CircuitPolicy> {
     Some(policy)
 }
 
+/// 六类非接入点配置的统一读取结果（#186）：加载与库侧探测共用同一入口，
+/// 过滤条件、默认值、解析器与规范序列化因此只有一份。
+#[derive(Default)]
+struct ConfigSnapshot {
+    model_groups: HashMap<String, ModelGroupInfo>,
+    quotas: HashMap<(String, String), QuotaPolicy>,
+    routing_policy: RoutingPolicy,
+    timing_policy: Option<TimingPolicy>,
+    circuit_policy: Option<CircuitPolicy>,
+    day_offset_minutes: i32,
+}
+
+async fn load_config_snapshot(pool: &sqlx::SqlitePool) -> ConfigSnapshot {
+    ConfigSnapshot {
+        model_groups: load_model_groups(pool).await,
+        quotas: load_quotas(pool).await,
+        routing_policy: load_routing_policy(pool).await,
+        timing_policy: load_timing_policy(pool).await,
+        circuit_policy: load_circuit_policy(pool).await,
+        day_offset_minutes: crate::usage_time::read_day_offset(pool).await,
+    }
+}
+
 impl Registry {
     /// 打开只读库并加载全部部署。失败一律返回错误，不静默降级到单上游——
     /// 运维配了登记却读不出来，静默退回单上游会让「为什么只有一家在跑」无从追查。
@@ -881,13 +1138,9 @@ impl Registry {
                 return Err(RegistryError::Unreadable);
             }
         };
-        // 统计时区配置：settings 表或键缺失按 UTC 处理（老库没有这张表也能起）。
-        let day_offset_minutes = crate::usage_time::read_day_offset(&pool).await;
-        let model_groups = load_model_groups(&pool).await;
-        let quotas = load_quotas(&pool).await;
-        let routing_policy = load_routing_policy(&pool).await;
-        let timing_policy = load_timing_policy(&pool).await;
-        let circuit_policy = load_circuit_policy(&pool).await;
+        // 统计时区、模型组、配额、设置与接入点行共用同一套读取入口，
+        // settings 表或键缺失按默认值处理（老库没有这张表也能起）。
+        let config = load_config_snapshot(&pool).await;
         pool.close().await;
 
         let values: Vec<RowValues> = rows
@@ -896,10 +1149,12 @@ impl Registry {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| RegistryError::Unreadable)?;
 
-        // 快照哈希按**全部**参与选路的行算，与库侧探测同一口径（见 SnapshotMeta::content_hash）：
-        // 凭证缺失不影响它，否则「少一把钥匙」会被误判成「库改过、待重载」。
+        // 快照哈希按**全部**参与选路的行与六类配置算，与库侧探测同一口径
+        // （见 SnapshotMeta::content_hash）：凭证是否解析成功不影响它，
+        // 否则「少一把钥匙」会被误判成「库改过、待重载」。
         let lines = sorted_canonical_lines(values.clone());
-        let meta = SnapshotMeta::from_lines(&lines);
+        let categories = CategoryFingerprints::compute(&lines, &config);
+        let meta = SnapshotMeta::from_categories(lines.len(), categories);
 
         // 逐行准备可用部署。凭证拿不到就跳过这一行并记诊断（M1.1），不再拦整个启动。
         let mut diagnostics: Vec<String> = Vec::new();
@@ -948,6 +1203,15 @@ impl Registry {
             // 全局默认顺序：priority 降序，同优先级按 id 升序（确定性）。
             list.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.id.cmp(&b.id)));
         }
+
+        let ConfigSnapshot {
+            model_groups,
+            quotas,
+            routing_policy,
+            timing_policy,
+            circuit_policy,
+            day_offset_minutes,
+        } = config;
 
         Ok(Self {
             by_group,

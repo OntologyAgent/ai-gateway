@@ -23,6 +23,18 @@ pub use request::to_chat_request;
 pub use response::{convert_non_stream, ConvertedAnthropic};
 pub use stream::AnthropicStreamConverter;
 
+use crate::wire::diagnostics::{self, Diagnostic};
+
+/// 入口侧格式名：Anthropic Messages。
+pub const SOURCE_FORMAT: &str = "anthropic.messages";
+/// 上游侧格式名：OpenAI Chat Completions。
+pub const TARGET_FORMAT: &str = "openai.chat_completions";
+
+/// 按本方向的两端格式名落盘一批诊断。
+pub fn emit_all(diagnostics: &[Diagnostic]) {
+    diagnostics::emit_all_with_formats(diagnostics, SOURCE_FORMAT, TARGET_FORMAT);
+}
+
 impl crate::pipeline::stream::ConverterDrive for AnthropicStreamConverter {
     fn feed(&mut self, bytes: &[u8]) -> crate::pipeline::stream::FeedOutcome {
         AnthropicStreamConverter::feed(self, bytes)
@@ -42,7 +54,16 @@ impl crate::pipeline::stream::ConverterDrive for AnthropicStreamConverter {
     fn is_failed(&self) -> bool {
         AnthropicStreamConverter::is_failed(self)
     }
-    fn take_diagnostics(&mut self) -> Vec<crate::wire::diagnostics::Diagnostic> {
-        AnthropicStreamConverter::take_diagnostics(self)
+    fn take_diagnostics(&mut self) -> Vec<diagnostics::DiagnosticBatch> {
+        let diagnostics = AnthropicStreamConverter::take_diagnostics(self);
+        if diagnostics.is_empty() {
+            Vec::new()
+        } else {
+            vec![diagnostics::DiagnosticBatch {
+                source_format: SOURCE_FORMAT,
+                target_format: TARGET_FORMAT,
+                diagnostics,
+            }]
+        }
     }
 }

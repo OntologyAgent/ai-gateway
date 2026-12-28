@@ -47,7 +47,7 @@ use crate::{
     },
     wire::framing::StreamOutcome,
     wire::{
-        diagnostics::{Diagnostic, DiagnosticLevel},
+        diagnostics::{Diagnostic, DiagnosticBatch, DiagnosticLevel},
         error::{ChatError, ChatErrorEnvelope, GatewayError},
         mapping::OpenAiErrorType,
     },
@@ -301,14 +301,14 @@ pub async fn handle_responses(State(state): State<AppState>, req: Request) -> Re
     let chat_body: Option<Bytes> =
         match crate::anthropic_chat::to_chat_request(&upstream_request.body) {
             Ok(converted) => {
-                diagnostics::emit_all(&converted.diagnostics);
+                crate::anthropic_chat::emit_all(&converted.diagnostics);
                 Some(Bytes::from(
                     serde_json::to_vec(&converted.body)
                         .expect("OpenAI Chat 上游请求体一定序列化成 JSON"),
                 ))
             }
             Err(error) => {
-                diagnostics::emit_all(&error.diagnostics);
+                crate::anthropic_chat::emit_all(&error.diagnostics);
                 None
             }
         };
@@ -518,7 +518,7 @@ async fn respond_from_chat(resp: reqwest::Response, side: ResponseSide) -> Respo
                 request_model.as_deref(),
             ) {
                 crate::anthropic_chat::ConvertedAnthropic::Message { body, diagnostics } => {
-                    diagnostics::emit_all(&diagnostics);
+                    crate::anthropic_chat::emit_all(&diagnostics);
                     (200, body)
                 }
                 crate::anthropic_chat::ConvertedAnthropic::Error {
@@ -526,7 +526,7 @@ async fn respond_from_chat(resp: reqwest::Response, side: ResponseSide) -> Respo
                     body,
                     diagnostics,
                 } => {
-                    diagnostics::emit_all(&diagnostics);
+                    crate::anthropic_chat::emit_all(&diagnostics);
                     (status, body)
                 }
             };
@@ -649,10 +649,25 @@ impl pipeline::stream::ConverterDrive for ResponsesFromChatConverter {
         self.responses.is_failed() || self.chat.is_failed()
     }
 
-    fn take_diagnostics(&mut self) -> Vec<Diagnostic> {
-        let mut diagnostics = self.chat.take_diagnostics();
-        diagnostics.extend(self.responses.take_diagnostics());
-        diagnostics
+    fn take_diagnostics(&mut self) -> Vec<DiagnosticBatch> {
+        let mut batches = Vec::new();
+        let chat = self.chat.take_diagnostics();
+        if !chat.is_empty() {
+            batches.push(DiagnosticBatch {
+                source_format: crate::anthropic_chat::SOURCE_FORMAT,
+                target_format: crate::anthropic_chat::TARGET_FORMAT,
+                diagnostics: chat,
+            });
+        }
+        let responses = self.responses.take_diagnostics();
+        if !responses.is_empty() {
+            batches.push(DiagnosticBatch {
+                source_format: diagnostics::SOURCE_FORMAT,
+                target_format: diagnostics::TARGET_FORMAT,
+                diagnostics: responses,
+            });
+        }
+        batches
     }
 }
 
@@ -735,8 +750,17 @@ impl pipeline::stream::ConverterDrive for ResponsesStreamConverter {
     fn is_failed(&self) -> bool {
         ResponsesStreamConverter::is_failed(self)
     }
-    fn take_diagnostics(&mut self) -> Vec<Diagnostic> {
-        ResponsesStreamConverter::take_diagnostics(self)
+    fn take_diagnostics(&mut self) -> Vec<DiagnosticBatch> {
+        let diagnostics = ResponsesStreamConverter::take_diagnostics(self);
+        if diagnostics.is_empty() {
+            Vec::new()
+        } else {
+            vec![DiagnosticBatch {
+                source_format: diagnostics::SOURCE_FORMAT,
+                target_format: diagnostics::TARGET_FORMAT,
+                diagnostics,
+            }]
+        }
     }
 }
 

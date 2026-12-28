@@ -180,14 +180,14 @@ pub async fn handle_messages(State(state): State<AppState>, req: Request) -> Res
         .and_then(
             |value| match crate::anthropic_chat::to_chat_request(&value) {
                 Ok(converted) => {
-                    crate::wire::diagnostics::emit_all(&converted.diagnostics);
+                    crate::anthropic_chat::emit_all(&converted.diagnostics);
                     Some(Bytes::from(
                         serde_json::to_vec(&converted.body)
                             .expect("OpenAI Chat 上游请求体一定序列化成 JSON"),
                     ))
                 }
                 Err(error) => {
-                    crate::wire::diagnostics::emit_all(&error.diagnostics);
+                    crate::anthropic_chat::emit_all(&error.diagnostics);
                     None
                 }
             },
@@ -468,7 +468,7 @@ async fn respond_openai_chat_upstream(
     }
     match crate::anthropic_chat::convert_non_stream(status, &bytes, request_model) {
         crate::anthropic_chat::ConvertedAnthropic::Message { body, diagnostics } => {
-            crate::wire::diagnostics::emit_all(&diagnostics);
+            crate::anthropic_chat::emit_all(&diagnostics);
             crate::pipeline::settle(
                 &request_id,
                 &path,
@@ -486,7 +486,7 @@ async fn respond_openai_chat_upstream(
             body,
             diagnostics,
         } => {
-            crate::wire::diagnostics::emit_all(&diagnostics);
+            crate::anthropic_chat::emit_all(&diagnostics);
             crate::pipeline::settle(
                 &request_id,
                 &path,

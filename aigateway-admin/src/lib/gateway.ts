@@ -281,10 +281,22 @@ export async function reloadRegistryDetailed(): Promise<ReloadDetailedResult> {
   };
 }
 
-export async function reloadRegistry(): Promise<{ ok: true; loadedAt?: string | null } | { ok: false; detail: string }> {
+export type ReloadRegistryResult =
+  | { ok: true; loadedAt: string | null; endpointsCleared: boolean }
+  | { ok: false; detail: string; errorBody?: Record<string, unknown> };
+
+/** #188：确认清空启用接入点时带 `confirm_empty_endpoints: true`；其余情况不带请求体。 */
+export async function reloadRegistry(
+  options: { confirmEmptyEndpoints?: boolean } = {},
+): Promise<ReloadRegistryResult> {
   let res: Response;
   try {
-    res = await call("/api/gateway/reload", { method: "POST" });
+    const init: RequestInit = { method: "POST" };
+    if (options.confirmEmptyEndpoints) {
+      init.headers = { "Content-Type": "application/json" };
+      init.body = JSON.stringify({ confirm_empty_endpoints: true });
+    }
+    res = await call("/api/gateway/reload", init);
   } catch (e) {
     return { ok: false, detail: e instanceof Error ? e.message : "network" };
   }
@@ -295,7 +307,11 @@ export async function reloadRegistry(): Promise<{ ok: true; loadedAt?: string | 
     return { ok: false, detail: "会话已失效" };
   }
   if (!res.ok) {
-    return { ok: false, detail: gatewayReloadErrorText(res.status, body) };
+    return { ok: false, detail: gatewayReloadErrorText(res.status, body), errorBody: body };
   }
-  return { ok: true, loadedAt: typeof body.loaded_at === "string" ? body.loaded_at : null };
+  return {
+    ok: true,
+    loadedAt: typeof body.loaded_at === "string" ? body.loaded_at : null,
+    endpointsCleared: body.endpoints_cleared === true,
+  };
 }

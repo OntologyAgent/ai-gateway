@@ -43,6 +43,23 @@ async fn post_reload(gw: &TestGateway, token: &str) -> (u16, Value) {
     (status, body)
 }
 
+/// 清空全部启用接入点/接入方后确认重载：与 #188 约定，确认请求体带
+/// `confirm_empty_endpoints: true`。当前分支网关忽略请求体仍返回 200；
+/// #188 合并后不带确认会返回 409，带确认才按成功返回 200。
+async fn post_reload_confirm_empty(gw: &TestGateway, token: &str) -> (u16, Value) {
+    let resp = chat_client()
+        .post(format!("{}/admin/reload", gw.base))
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(r#"{"confirm_empty_endpoints":true}"#)
+        .send()
+        .await
+        .expect("send confirmed reload request");
+    let status = resp.status().as_u16();
+    let body: Value = resp.json().await.expect("reload body is json");
+    (status, body)
+}
+
 async fn exec_db(path: &Path, sql: &str) {
     use sqlx::sqlite::SqliteConnectOptions;
     let pool = sqlx::SqlitePool::connect_with(
@@ -335,6 +352,36 @@ async fn routing_policy_flags_routing_and_ignores_json_spelling() {
         } else {
             assert_still_synced_after(&gw, &admin).await;
         }
+    }
+}
+
+/// candidate_order 元素里的 0x1F、换行与空串走长度前缀编码，字段拆分不碰撞。
+#[tokio::test]
+async fn routing_candidate_order_uses_length_prefix_for_free_text() {
+    let db = build_full_registry_db(&[RegistrySeed::chat("d1", "g", 10)]).await;
+    let admin = random_token();
+    let gw = spawn_with(&db, &admin, &[]).await;
+    assert_still_synced_after(&gw, &admin).await;
+
+    async fn set_order(db: &TempDb, order: &[&str]) {
+        let raw = serde_json::json!({ "candidate_order": order }).to_string();
+        set_setting(db, "routing.policy", &raw).await;
+    }
+
+    for order in [
+        &["a\u{1f}b", "c"][..],
+        &["a", "b\u{1f}c"][..],
+        &["row1\nrow2", "tail"][..],
+        &["row1", "row2\ntail"][..],
+        &[][..],
+        &[""][..],
+    ] {
+        set_order(&db, order).await;
+        let (_, body) = get_snapshot(&gw, &admin).await;
+        assert_pending(&body, &["routing"]);
+        let (status, reloaded) = post_reload(&gw, &admin).await;
+        assert_eq!(status, 200, "{reloaded}");
+        assert_still_synced_after(&gw, &admin).await;
     }
 }
 
@@ -663,6 +710,77 @@ async fn stored_credential_source_changes_flag_endpoints_without_leaking_secrets
     assert_still_synced_after(&gw, &admin).await;
 }
 
+/// stored 密文按去掉首尾空白后的值取摘要：包裹空白与原文同值不误报，
+/// 全空白、空串与 NULL 都归一化为空摘要。
+#[tokio::test]
+async fn stored_credential_ciphertext_trims_whitespace_in_fingerprint() {
+    const SECRET: &str = "sk-186-whitespace-0123456789abcdef";
+    let (key, kek) = top_kek();
+    let sealed = seal_for_test(&key, [5_u8; 24], SECRET);
+    let db = build_full_registry_db(&[RegistrySeed::chat("d1", "g", 10)]).await;
+    exec_db(
+        &db.path,
+        &format!(
+            "UPDATE providers SET credential_mode = 'stored', credential_ciphertext = {} WHERE id = 'p1'",
+            sql_quote(&sealed)
+        ),
+    )
+    .await;
+    let admin = random_token();
+    let gw = spawn_with(&db, &admin, &[("AGW_KEK", kek.as_str())]).await;
+    assert_still_synced_after(&gw, &admin).await;
+
+    // 首尾空白包裹同一密文：按去空白后的密文取摘要，不误报。
+    exec_db(
+        &db.path,
+        &format!(
+            "UPDATE providers SET credential_ciphertext = {} WHERE id = 'p1'",
+            sql_quote(&format!(" \n{sealed}\t "))
+        ),
+    )
+    .await;
+    assert_still_synced_after(&gw, &admin).await;
+
+    // 全是空白：去掉首尾空白后为空，按无密文摘要处理并触发 endpoints。
+    exec_db(
+        &db.path,
+        "UPDATE providers SET credential_ciphertext = '  \n\t ' WHERE id = 'p1'",
+    )
+    .await;
+    let (_, body) = get_snapshot(&gw, &admin).await;
+    assert_pending(&body, &["endpoints"]);
+    let raw = body.to_string();
+    assert!(!raw.contains(&sealed), "响应不得含密文原文: {raw}");
+    assert!(!raw.contains(SECRET), "响应不得含明文密钥: {raw}");
+    let (status, reloaded) = post_reload(&gw, &admin).await;
+    assert_eq!(status, 200, "{reloaded}");
+    assert_still_synced_after(&gw, &admin).await;
+
+    // 空白、空串与 NULL 都归一化为空摘要：互改不误报。
+    for sql in [
+        "UPDATE providers SET credential_ciphertext = '' WHERE id = 'p1'",
+        "UPDATE providers SET credential_ciphertext = NULL WHERE id = 'p1'",
+    ] {
+        exec_db(&db.path, sql).await;
+        assert_still_synced_after(&gw, &admin).await;
+    }
+
+    // 重新写入有效密文：触发 endpoints，重载后恢复已同步。
+    exec_db(
+        &db.path,
+        &format!(
+            "UPDATE providers SET credential_ciphertext = {} WHERE id = 'p1'",
+            sql_quote(&sealed)
+        ),
+    )
+    .await;
+    let (_, body) = get_snapshot(&gw, &admin).await;
+    assert_pending(&body, &["endpoints"]);
+    let (status, reloaded) = post_reload(&gw, &admin).await;
+    assert_eq!(status, 200, "{reloaded}");
+    assert_still_synced_after(&gw, &admin).await;
+}
+
 /// 管理面换密钥后自动重载失败：库已改但重载失败保留旧快照，仍待重载且只报类别，不泄露凭证。
 #[tokio::test]
 async fn failed_reload_after_credential_change_stays_pending_and_hides_secrets() {
@@ -831,7 +949,7 @@ async fn routing_participating_fields_flag_endpoints_without_regression() {
     assert_pending(&body, &["endpoints"]);
     assert_eq!(body["endpoint_count"], 1);
     assert_eq!(body["db_endpoint_count"], 0);
-    let (status, reloaded) = post_reload(&gw, &admin).await;
+    let (status, reloaded) = post_reload_confirm_empty(&gw, &admin).await;
     assert_eq!(status, 200, "{reloaded}");
     let (_, synced) = get_snapshot(&gw, &admin).await;
     assert_synced(&synced);
@@ -844,7 +962,7 @@ async fn routing_participating_fields_flag_endpoints_without_regression() {
     let (_, body) = get_snapshot(&gw, &admin).await;
     assert_pending(&body, &["endpoints"]);
     assert_eq!(body["db_endpoint_count"], 0);
-    let (status, reloaded) = post_reload(&gw, &admin).await;
+    let (status, reloaded) = post_reload_confirm_empty(&gw, &admin).await;
     assert_eq!(status, 200, "{reloaded}");
     assert_still_synced_after(&gw, &admin).await;
 }

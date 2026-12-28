@@ -354,5 +354,5 @@ PR 开出后，测试代码QA 的自动审核会按改动面读对应工程规�
 ## 本地钩子与智能体配置
 
 - 本地钩子在 `.githooks/`，新克隆跑一次 `scripts/install-hooks.sh`；`orca.yaml` 新建工作树时也会装。
-- 项目级 Claude 配置在 `.claude/`：`settings.json` 的 PreToolUse 守卫拦住 `--no-verify`、`cargo clean`、强制推送、`git reset --hard`，以及读取 `.local/`、`keys/` 里的本机口令。`skills/story`（产品经理）、`skills/story-review` 与 `skills/design-review`（需求设计QA）、`skills/review`（测试代码QA）、`skills/release`（运维路由）与 `skills/release-run`（运维执行）分别对应本文第 3–4 步、需求设计审核、测试代码审核与合并、发布段。
+- 项目级 Claude 配置在 `.claude/`：`settings.json` 的 PreToolUse 守卫拦住 `--no-verify`、`cargo clean`、强制推送、`git reset --hard`，以及读取 `.local/`、`keys/` 里的本机口令；唯一放行的是 [environments.md](environments.md)「验收账号」条的只读命令 `grep -E '^UAT_ADMIN_(LOGIN|PASSWORD)=' aigateway-admin/.local/test.env`，生产口令、本机联调口令和 `keys/` 仍拦截。`skills/story`（产品经理）、`skills/story-review` 与 `skills/design-review`（需求设计QA）、`skills/review`（测试代码QA）、`skills/release`（运维路由）与 `skills/release-run`（运维执行）分别对应本文第 3–4 步、需求设计审核、测试代码审核与合并、发布段。
 - 通用技能按需用：写代码先写测试（TDD），交付前跑验证，评审交给需求设计QA、测试代码QA 或只读智能体。Spec Kitty 已从本项目移除，不要再用。

@@ -5,7 +5,7 @@ description: Use when the independent requirements-design QA reviews an AI-Gatew
 
 # 故事审核
 
-规则以 `docs/requirements.md` 为准。由独立的需求设计QA 执行，只读核对，不改议题、不写故事、不合并 PR。故事审核由责任角色直接送需求设计QA 并抄送 COO。流程与文档类议题不做故事审核，也不走需求设计QA 文档一致性审核，由 COO 确认并交 owner 确认，规则见 `docs/workflow.md` 的“流程与文档类议题”。
+规则以 `docs/requirements.md` 为准。由独立的需求设计QA 执行，只读核对，不改议题、不写故事、不合并 PR。故事审核由责任角色直接送需求设计QA 并抄送 COO。流程与文档类议题不做故事审核，也不走需求设计QA 文档一致性审核，由 owner 直接确认，规则见 `docs/workflow.md` 的“流程与文档类议题”。
 
 1. 读议题正文（以议题当前内容为准）。
 2. 检查单一用户、单一价值：出现第二个角色或第二种价值就判 FAIL，建议拆分。

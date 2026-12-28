@@ -5,7 +5,7 @@ description: Use when the independent requirements-design QA reviews an AI-Gatew
 
 # 设计审核
 
-规则以 `docs/design.md` 为准。由独立的需求设计QA 执行，只读核对，只审不改、不合并 PR。需求/设计类审核由责任角色直接 handoff 需求设计QA 并抄送 COO，结论交 COO 留痕；COO 只按证据更新状态。流程与文档类议题默认不需要设计，由开题人在正文写不需设计理由；流程与文档类议题不走本技能的需求设计QA 审核或文档一致性审核，由 COO 确认并交 owner 确认后实施与合并，见 `docs/workflow.md` 的“流程与文档类议题”。
+规则以 `docs/design.md` 为准。由独立的需求设计QA 执行，只读核对，只审不改、不合并 PR。需求/设计类审核由责任角色直接 handoff 需求设计QA 并抄送 COO，结论交 COO 留痕；COO 只按证据更新状态。流程与文档类议题默认不需要设计，由开题人在正文写不需设计理由；流程与文档类议题不走本技能的需求设计QA 审核或文档一致性审核，由 owner 直接确认后实施与合并，见 `docs/workflow.md` 的“流程与文档类议题”。
 
 1. 读议题的验收条件（以议题当前内容为准）和设计文档，记录被审设计分支的提交号或内容哈希。
 2. 检查需求覆盖：每条验收条件（AC-1 等）是否都有设计落点。缺覆盖就判 FAIL。
@@ -24,4 +24,4 @@ description: Use when the independent requirements-design QA reviews an AI-Gatew
 
 ## 流程与文档类议题
 
-流程与文档类议题不走本技能的需求设计QA 审核或文档一致性审核，由 COO 确认并交 owner 确认后实施与合并，规则见 `docs/workflow.md` 的“流程与文档类议题”。
+流程与文档类议题不走本技能的需求设计QA 审核或文档一致性审核，由 owner 直接确认后实施与合并，规则见 `docs/workflow.md` 的“流程与文档类议题”。

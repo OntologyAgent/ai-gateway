@@ -1634,7 +1634,7 @@ async fn assert_failed_version_not_applied_267(kind: &str, fail_version: i32, pa
                 "失败的第 13 版不应留下 key_alias 列：{columns:?}"
             );
         }
-        ("usage_v5", 7) => {
+        ("usage_v5", 7) | ("usage", 7) => {
             let rejected = columns_of(path, "rejected_requests").await;
             assert!(
                 !rejected.contains(&"organization_id".to_string()),

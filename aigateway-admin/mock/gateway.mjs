@@ -6,6 +6,7 @@ let dbHash = "sha256:9f2c";
 let endpointCount = 7;
 let dbEndpointCount = 7;
 let loadedAt = new Date(Date.now() - 3600e3).toISOString();
+let changedCategories = [];
 
 const snapshot = () => ({
   registry_loaded: true,
@@ -16,6 +17,7 @@ const snapshot = () => ({
   db_endpoint_count: dbEndpointCount,
   db_content_hash: dbHash,
   in_sync: loadedHash === dbHash,
+  changed_categories: loadedHash === dbHash ? [] : changedCategories,
   db_error: null,
 });
 
@@ -35,6 +37,7 @@ createServer((req, res) => {
   if (req.url === "/admin/reload" && req.method === "POST") {
     loadedHash = dbHash;
     endpointCount = dbEndpointCount;
+    changedCategories = [];
     loadedAt = new Date().toISOString();
     return send(res, 200, snapshot());
   }
@@ -42,6 +45,7 @@ createServer((req, res) => {
   if (req.url === "/mock/add-endpoint" && req.method === "POST") {
     dbEndpointCount += 1;
     dbHash = "sha256:" + Math.random().toString(16).slice(2, 6);
+    changedCategories = ["endpoints"];
     return send(res, 200, snapshot());
   }
   return send(res, 404, { error: "not_found" });

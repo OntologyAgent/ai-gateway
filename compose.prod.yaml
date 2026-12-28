@@ -10,7 +10,7 @@ name: aigateway-prod
 
 services:
   gateway:
-    image: ai-gateway-passthrough:v0.2.0
+    image: ai-gateway-passthrough:v0.2.1
     container_name: aigw-prod
     restart: unless-stopped
     ports:
@@ -37,7 +37,7 @@ services:
         max-file: "3"
 
   admin:
-    image: aigateway-admin:v0.2.0
+    image: aigateway-admin:v0.2.1
     container_name: aigw-admin-prod
     restart: unless-stopped
     depends_on:

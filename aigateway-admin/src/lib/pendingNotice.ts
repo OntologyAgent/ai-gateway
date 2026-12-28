@@ -7,15 +7,25 @@
 import type { GatewayState, Snapshot } from "./gateway";
 
 export type ReloadOutcome =
-  | { kind: "success"; loadedAt: string | null }
+  | { kind: "success"; loadedAt: string | null; endpointsCleared?: boolean }
   | { kind: "failure"; reason: string; dbHash: string | null };
 
-export type ReloadResult = { ok: true; loadedAt?: string | null } | { ok: false; detail: string };
+export type ReloadResult =
+  | { ok: true; loadedAt?: string | null; endpointsCleared?: boolean }
+  | { ok: false; detail: string; errorBody?: Record<string, unknown> };
 
 export type BottomNotice = { tone: "ok" | "warn" | "plain" | "muted"; text: string };
 
+export type EmptyEndpointsConfirm = { keptCount: number; text: string };
+
 export function outcomeFromReload(result: ReloadResult, snapshotAfter: GatewayState | null): ReloadOutcome {
-  if (result.ok) return { kind: "success", loadedAt: result.loadedAt ?? null };
+  if (result.ok) {
+    return {
+      kind: "success",
+      loadedAt: result.loadedAt ?? null,
+      ...(result.endpointsCleared === true ? { endpointsCleared: true } : {}),
+    };
+  }
   const dbHash = snapshotAfter?.kind === "ok" ? snapshotAfter.snapshot.db_content_hash : null;
   return { kind: "failure", reason: result.detail, dbHash };
 }
@@ -26,7 +36,36 @@ export function reloadDoneText(state: GatewayState | null, outcome: ReloadOutcom
   const snapshot = state.snapshot;
   if (!snapshot.registry_loaded || !snapshot.in_sync || snapshot.db_error) return null;
   if (snapshot.loaded_at !== outcome.loadedAt) return null;
+  if (outcome.endpointsCleared) {
+    return "重载完成，网关已加载 0 个启用接入点；后续模型请求会退到单上游兜底。";
+  }
   return `重载完成，网关已加载 ${snapshot.endpoint_count} 个接入点`;
+}
+
+const emptyEndpointsConfirmText = (keptCount: number): string =>
+  `库里的启用接入点已是 0 个，当前加载 ${keptCount} 个；继续会加载 0 个启用接入点，之后所有模型请求会退到单上游兜底，登记里的选路、协议和凭证配置不再生效；取消则保持当前快照和线路`;
+
+/** #188：点「立即重载」前或网关返回 409 时，判断是否需要弹出清空启用接入点的确认框。 */
+export function emptyEndpointsConfirm(
+  state: GatewayState | null,
+  gatewayError?: unknown,
+): EmptyEndpointsConfirm | null {
+  if (gatewayError && typeof gatewayError === "object") {
+    const error = gatewayError as Record<string, unknown>;
+    if (error.error !== "empty_endpoints_confirmation_required") return null;
+    const kept = error.kept_endpoint_count;
+    if (typeof kept === "number" && Number.isFinite(kept) && kept > 0) {
+      return { keptCount: kept, text: emptyEndpointsConfirmText(kept) };
+    }
+    return null;
+  }
+  if (!state || state.kind !== "ok") return null;
+  const snapshot = state.snapshot;
+  if (!snapshot.registry_loaded || snapshot.db_error) return null;
+  if (snapshot.endpoint_count > 0 && snapshot.db_endpoint_count === 0) {
+    return { keptCount: snapshot.endpoint_count, text: emptyEndpointsConfirmText(snapshot.endpoint_count) };
+  }
+  return null;
 }
 
 export function activeReloadFailure(state: GatewayState | null, outcome: ReloadOutcome | null): string | null {
@@ -40,6 +79,26 @@ export function activeReloadFailure(state: GatewayState | null, outcome: ReloadO
 
 export function dbErrorText(snapshot: Pick<Snapshot, "db_error" | "db_error_text"> | null | undefined): string {
   return snapshot?.db_error_text ?? snapshot?.db_error ?? "";
+}
+
+const CATEGORY_NAMES: ReadonlyArray<readonly [string, string]> = [
+  ["endpoints", "接入点或接入方（含凭证来源）"],
+  ["model_groups", "模型组"],
+  ["quotas", "配额策略"],
+  ["routing", "选路策略"],
+  ["timing", "超时重试"],
+  ["circuit", "熔断阈值"],
+  ["usage_timezone", "统计时区"],
+];
+
+const PENDING_REASON_TAIL = "有改动，网关还在用启动或上次重载时读进来的快照";
+
+/** #186：由 changed_categories 生成待重载原因句；不认识或缺失的类别退回通用原因句，不回显未知内容。 */
+export function pendingReason(changed_categories: readonly string[] | null | undefined): string {
+  const present = new Set(Array.isArray(changed_categories) ? changed_categories : []);
+  const names = CATEGORY_NAMES.filter(([key]) => present.has(key)).map(([, name]) => name);
+  if (names.length === 0) return `库里的配置${PENDING_REASON_TAIL}`;
+  return `库里的「${names.join("、")}」${PENDING_REASON_TAIL}`;
 }
 
 export function pendingNotice(state: GatewayState | null, outcome: ReloadOutcome | null): BottomNotice {

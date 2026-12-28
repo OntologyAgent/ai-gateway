@@ -68,6 +68,21 @@ test("重载失败文案优先用中文 reason_text，旧版网关回退英文 r
   assert.equal(gatewayReloadErrorText(500, { reason: "" , reason_text: reasonText }), reasonText);
 });
 
+test("旧前端收到清空确认 409 时显示中文原因，不静默清空", () => {
+  const reasonText =
+    "这次重载会把启用接入点从 2 个变成 0 个，所有模型请求会退到单上游兜底。需在请求里带 confirm_empty_endpoints=true 确认，网关仍在用旧快照。";
+  const body = {
+    error: "empty_endpoints_confirmation_required",
+    reason: "endpoints_would_be_empty",
+    reason_text: reasonText,
+    kept_endpoint_count: 2,
+    kept_content_hash: "abc",
+    next_endpoint_count: 0,
+  };
+  assert.equal(gatewayReloadErrorText(409, body), reasonText);
+  assert.equal(gatewayReloadErrorText(409, { ...body, reason_text: "" }), "endpoints_would_be_empty");
+});
+
 test("网关代理请求只在 unauthorized 分类时触发登出", () => {
   const gateway = readFileSync(join(sourceRoot, "lib/gateway.ts"), "utf8");
   assert.match(gateway, /gatewayProxyError/);

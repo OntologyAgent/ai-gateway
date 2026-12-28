@@ -388,7 +388,7 @@ const checks = {
     out.migrate?.planUnchanged === true &&
     out.migrate?.actualCode === 0 &&
     out.migrate?.actualOk === true &&
-    out.migrate?.afterVersion === 13 &&
+    out.migrate?.afterVersion === 14 &&
     out.migrate?.appliedIncludesV5 === true &&
     out.migrate?.hasDictionaryTable === true &&
     out.migrate?.orgHasCostCenterColumn === true &&

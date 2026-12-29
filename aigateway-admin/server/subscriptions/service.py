@@ -236,8 +236,8 @@ def list_subscriptions(
         plan = plans.get((str(holding["plan_id"]), int(holding["plan_version"] or 0))) or {}
         provider = providers.get(str(holding["provider_id"]), {})
         provider_type = provider.get("type") or str(holding["provider_id"])
-        product_line = plan.get("product_line")
-        is_kimi_item = subscription_templates.is_kimi_subscription(provider_type, product_line)
+        entry_product_line = plan.get("product_line")
+        is_kimi_item = subscription_templates.is_kimi_subscription(provider_type, entry_product_line)
         rate = plan.get("rate_limits_json") if isinstance(plan.get("rate_limits_json"), dict) else {}
         snapshot_allowed = rate.get("allowed_models") if isinstance(rate.get("allowed_models"), list) else []
         template_preset = provider.get("type") or (
@@ -247,13 +247,13 @@ def list_subscriptions(
             plan_id=str(holding["plan_id"]),
             snapshot_allowed=snapshot_allowed,
             preset_id=template_preset,
-            product_line=product_line,
+            product_line=entry_product_line,
         )
         item = dict(holding)
         item.update({
             "plan_name": plan.get("name"),
             "plan_tier": plan.get("tier"),
-            "product_line": product_line,
+            "product_line": entry_product_line,
             "plan_currency": plan.get("currency"),
             "price_json": plan.get("price_json") or {},
             "quotas_json": plan.get("quotas_json") or {},

@@ -5,7 +5,7 @@ description: Use when the independent requirements-design QA reviews an AI-Gatew
 
 # 故事审核
 
-规则以 `docs/requirements.md` 为准。由独立的需求设计QA 执行，只读核对，不改议题、不写故事、不合并 PR。故事审核由责任角色直接送需求设计QA 并抄送 COO。流程与文档类议题不做故事审核，也不走需求设计QA 文档一致性审核，由 owner 直接确认，规则见 `docs/workflow.md` 的“流程与文档类议题”。
+规则以 `docs/requirements.md` 为准。由独立的需求设计QA 执行，只读核对仓库与议题正文，不写故事、不合并 PR；审核结论与状态变更评论可写在 Issue 评论，PASS 后由需求设计QA 直接更新 Issue 状态标签。故事审核由责任角色直接送需求设计QA 并抄送 COO。流程与文档类议题不做故事审核，也不走需求设计QA 文档一致性审核，由 owner 直接确认，规则见 `docs/workflow.md` 的“流程与文档类议题”。
 
 1. 读议题正文（以议题当前内容为准）。
 2. 检查单一用户、单一价值：出现第二个角色或第二种价值就判 FAIL，建议拆分。
@@ -19,4 +19,4 @@ description: Use when the independent requirements-design QA reviews an AI-Gatew
    - 逐条问题：哪个验收条件/段落、什么问题、怎么改
    - 通过时也列出可改进建议（不阻塞）
 
-审核结论交 COO 留痕。PASS 后需求设计QA 直接 handoff 产品经理并抄送 COO，由 COO 按证据推进 `已写故事`，常规故事不要求 owner 逐条确认；FAIL 退回产品经理。审核后故事正文或验收条件内容变更必须重新审核，只勾选验收条件（AC 复选框）不算内容变更；旧 PASS 无效。同一问题两轮未解决，由 COO 升级给产品总监，必要时经 COO 找 owner 确认。产品方向或重大范围变更由 owner 最终确认。需求设计QA 只审故事和设计，不审核测试代码，不合并 PR。
+审核结论抄送 COO 留痕。PASS 后需求设计QA 直接更新状态标签为 `已写故事` 并写状态变更评论，再 handoff 产品经理并抄送 COO；常规故事不要求 owner 逐条确认；FAIL 退回产品经理修订、不推进状态。审核后故事正文或验收条件内容变更必须重新审核，只勾选验收条件（AC 复选框）不算内容变更；旧 PASS 无效。同一问题两轮未解决，由 COO 升级给产品总监，必要时由产品总监找 owner 确认。产品方向或重大范围变更由 owner 最终确认。需求设计QA 只审故事和设计，不审核测试代码，不合并 PR。

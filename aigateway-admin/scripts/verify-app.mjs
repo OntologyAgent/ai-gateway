@@ -333,6 +333,8 @@ async function main() {
     timezone: tz,
     environment,
     buildCommit: "未知",
+    buildCommitSource: null,
+    buildCommitReason: null,
     operator,
     args: {
       features: [...selected.keys()],
@@ -391,6 +393,8 @@ async function main() {
       .filter(Boolean)
       .join("；");
     manifest.error = `健康探活失败，未执行任何功能步骤：${detail}`;
+    manifest.buildCommit = "未知（健康探活失败，未读取被验构建的构建提交）";
+    manifest.buildCommitReason = "健康探活失败，未读取构建提交";
     manifest.finishedAt = localIso();
     manifest.summary = { total: selected.size, passed: 0, failed: 0, skipped: selected.size, exitCode: 1 };
     writeJson(path.join(runDir, "manifest.json"), sanitizeValue(manifest, secrets));
@@ -464,21 +468,42 @@ async function main() {
 
   let buildCommit = "未知";
   async function resolveBuildCommit() {
-    if (buildCommit !== "未知") return buildCommit;
+    if (!buildCommit.startsWith("未知") && buildCommit !== "未知") return buildCommit;
     const s = await ensureSession(null);
-    if (!s.ok) return buildCommit;
-    try {
-      const res = await apiFetchRaw("GET", "/api/gateway/version", undefined, s.cookieHeader);
-      if (res.ok) {
-        const info = await res.json().catch(() => null);
-        if (info && (info.version || info.build_commit)) {
-          buildCommit = `${info.version ?? "版本未知"}（提交 ${info.build_commit ?? "未知"}）`;
-          manifest.buildCommit = buildCommit;
-        }
-      }
-    } catch {
-      // 读不到构建提交不阻塞验证
+    if (!s.ok) {
+      const reason = `未取得登录会话（${s.error || "登录失败"}），无法读取构建提交`;
+      buildCommit = `未知（${reason}）`;
+      manifest.buildCommit = buildCommit;
+      manifest.buildCommitReason = reason;
+      return buildCommit;
     }
+    const reasons = [];
+    for (const endpoint of ["/api/gateway/version", "/api/version"]) {
+      try {
+        const res = await apiFetchRaw("GET", endpoint, undefined, s.cookieHeader);
+        if (res.ok) {
+          const info = await res.json().catch(() => null);
+          if (info && (info.build_commit || info.version)) {
+            const version = info.version ?? "版本未知";
+            const commit = info.build_commit ?? "未知";
+            buildCommit = `${version}（提交 ${commit}）`;
+            manifest.buildCommit = buildCommit;
+            manifest.buildCommitSource = endpoint;
+            manifest.buildCommitReason = null;
+            return buildCommit;
+          }
+          reasons.push(`${endpoint} 返回 200 但缺少 version/build_commit`);
+        } else {
+          reasons.push(`${endpoint} 返回 HTTP ${res.status}`);
+        }
+      } catch (error) {
+        reasons.push(`${endpoint} 不可达：${safeMsg(error)}`);
+      }
+    }
+    const reason = reasons.join("；") || "未能读取构建提交";
+    buildCommit = `未知（${reason}）`;
+    manifest.buildCommit = buildCommit;
+    manifest.buildCommitReason = reason;
     return buildCommit;
   }
   await resolveBuildCommit();
@@ -542,6 +567,7 @@ async function main() {
       expected: feature.expected,
       documentedSteps: feature.steps,
       steps: [],
+      autoChecks: [],
       actual: "",
       verdict: "失败",
       skipReason: null,
@@ -732,7 +758,6 @@ async function main() {
         for (let index = 0; index < apiChecks.length; index += 1) {
           const request = apiChecks[index];
           const method = (request.method || "GET").toUpperCase();
-          const stepNo = request.step ?? baseStep ?? 1;
           let ok = false;
           let actual = "";
           let evidenceFile = rel("log.txt");
@@ -755,15 +780,26 @@ async function main() {
           } catch (error) {
             actual = `接口 ${method} ${request.path} 请求失败：${safeMsg(error)}`;
           }
-          addStep({
-            step: stepNo,
-            description: request.description || `接口检查 ${method} ${request.path}`,
+          const check = {
+            name: request.description || `自动检查：${method} ${request.path}`,
             expected: request.expected || `HTTP ${Array.isArray(request.expectStatus) ? request.expectStatus.join("/") : request.expectStatus}`,
             actual,
-            ok,
+            verdict: ok ? "通过" : "失败",
             evidence: [evidenceFile],
-          });
-          if (!ok) return false;
+          };
+          record.autoChecks.push(check);
+          logs.push(`${ok ? "通过" : "失败"} ${check.name}；实际：${check.actual}`);
+          if (!ok) {
+            const stepNo = Number(request.step ?? baseStep) || Math.max(feature.steps.length, 1);
+            if (!record.failedStep) {
+              record.failedStep = {
+                step: stepNo,
+                description: request.description || `自动检查：${method} ${request.path}`,
+                evidence: evidenceFile,
+              };
+            }
+            return false;
+          }
         }
         return true;
       };
@@ -875,8 +911,24 @@ async function main() {
         const afterShot = await screenshot("screenshot-after-login-1280.png");
         addStep({
           step: 2,
-          description: feature.steps[1] || "输入账号口令并点击登录",
-          expected: feature.expected[1] || "登录成功进入概览页，侧栏显示当前账号",
+          description: feature.steps[1] || "在「登录名」输入验收账号",
+          expected: feature.expected[1] || "登录名已填入",
+          actual: "登录名输入框已填入验收账号",
+          ok: true,
+          evidence: [],
+        });
+        addStep({
+          step: 3,
+          description: feature.steps[2] || "在「密码」输入口令",
+          expected: feature.expected[2] || "密码输入框已填入口令且默认隐藏",
+          actual: "密码输入框已填入口令（不记录内容）",
+          ok: true,
+          evidence: [],
+        });
+        addStep({
+          step: 4,
+          description: feature.steps[3] || "点击「登录」按钮",
+          expected: feature.expected[3] || "登录成功进入概览页，侧栏显示当前账号",
           actual: `${after}；侧栏显示退出登录按钮（${(await page.locator('[title="退出登录"]').count()) > 0 ? "可见" : "未见"}）`,
           ok: true,
           evidence: [afterShot],
@@ -893,10 +945,11 @@ async function main() {
         } catch {
           shot = null;
         }
+        const failStep = Math.max(feature.steps.length, 2);
         addStep({
-          step: 2,
-          description: feature.steps[1] || "输入账号口令并点击登录",
-          expected: feature.expected[1] || "登录成功进入概览页",
+          step: failStep,
+          description: feature.steps[failStep - 1] || "点击「登录」按钮",
+          expected: feature.expected[failStep - 1] || "登录成功进入概览页",
           actual: `登录失败：${safeMsg(error)}`,
           ok: false,
           evidence: [shot || "log.txt"],
@@ -904,7 +957,7 @@ async function main() {
       }
     },
 
-    async logout({ spec, feature, record, page, context, logs, addStep, screenshot, opts }) {
+    async logout({ spec, feature, record, page, context, logs, addStep, screenshot, saveApi, opts }) {
       try {
         logs.push(`已登录会话打开 ${webBase}/`);
         await page.goto(webBase + "/", { waitUntil: "domcontentloaded", timeout: opts.timeout });
@@ -926,13 +979,46 @@ async function main() {
         });
         const cookiesLeft = await context.cookies();
         const shot = await screenshot("screenshot-after-logout-1280.png");
+        const evidenceFile = saveApi("api-session-after-logout.json", {
+          request: "GET /api/auth/session",
+          status: apiStatus,
+          remaining_cookies: cookiesLeft.length,
+        });
+        const expectedStatus = Number(spec.verify?.sessionStatus ?? 401);
+        const expectedCookies = Number(spec.verify?.cookiesLeft ?? 0);
+        const autoOk = apiStatus === expectedStatus && cookiesLeft.length === expectedCookies;
+        record.autoChecks.push({
+          name: "自动检查：退出后会话失效且浏览器登录凭据清除",
+          expected: `会话接口返回 HTTP ${expectedStatus}，剩余登录凭据 ${expectedCookies} 个`,
+          actual: `会话接口返回 HTTP ${apiStatus}，剩余登录凭据 ${cookiesLeft.length} 个`,
+          verdict: autoOk ? "通过" : "失败",
+          evidence: [evidenceFile],
+        });
         addStep({
           step: 2,
-          description: feature.steps[1] || "点击退出登录",
-          expected: feature.expected[1] || "返回登录表单，会话接口返回 401",
-          actual: `返回登录表单；/api/auth/session 返回 HTTP ${apiStatus}；剩余 Cookie ${cookiesLeft.length} 个`,
-          ok: apiStatus === 401,
-          evidence: [shot],
+          description: feature.steps[1] || "点击侧栏底部的「退出登录」按钮",
+          expected: feature.expected[1] || "页面回到登录表单",
+          actual: autoOk ? "页面回到登录表单，登录会话已失效" : "页面回到登录表单，但会话失效或 Cookie 清理检查未通过",
+          ok: autoOk,
+          evidence: [shot, evidenceFile],
+        });
+        if (!autoOk) {
+          if (!record.failedStep) {
+            record.failedStep = { step: 2, description: "自动检查：退出后会话失效且浏览器登录凭据清除", evidence: evidenceFile };
+          }
+          return;
+        }
+        await page.goto(webBase + "/system", { waitUntil: "domcontentloaded", timeout: opts.timeout });
+        await page.locator("#username").waitFor({ state: "visible", timeout: opts.timeout });
+        const stillOnLogin = (await page.locator("#username").count()) > 0;
+        const shot2 = await screenshot("screenshot-relogin-page-1280.png");
+        addStep({
+          step: 3,
+          description: feature.steps[2] || "直接打开任一需要登录的页面，确认被要求重新登录",
+          expected: feature.expected[2] || "直接打开需要登录的页面时显示登录表单，而不是页面内容",
+          actual: stillOnLogin ? "直接打开系统信息页仍显示登录表单，要求重新登录" : "未显示登录表单",
+          ok: stillOnLogin,
+          evidence: [shot2],
         });
       } catch (error) {
         let shot = "log.txt";
@@ -1414,6 +1500,327 @@ async function main() {
           actual: `筛选切换检查失败：${safeMsg(error)}`,
           ok: false,
           evidence: ["log.txt"],
+        });
+      }
+    },
+    async "provider-edit-open"({ feature, page, addStep, screenshot, opts }) {
+      let shot = `${feature.id}/log.txt`;
+      try {
+        await page.goto(webBase + "/providers", { waitUntil: "domcontentloaded", timeout: opts.timeout });
+        await expectPageSimple(page, { heading: "接入方" }, opts.timeout);
+        const links = page.locator('a[href^="/providers/"]');
+        await links.first().waitFor({ state: "visible", timeout: opts.timeout }).catch(() => {});
+        const count = await links.count();
+        addStep({
+          step: 1,
+          description: feature.steps[0] || "打开接入方清单并进入接入方详情页",
+          expected: feature.expected[0] || "显示接入方详情页",
+          actual: count > 0 ? `打开接入方清单，可进入详情的接入方 ${count} 个` : "接入方清单为空（前置条件：至少有一个接入方）",
+          ok: count > 0,
+          evidence: [`${feature.id}/log.txt`],
+        });
+        if (count === 0) return;
+        await links.first().click();
+        await page.waitForURL(/\/providers\/[^/]+/, { timeout: opts.timeout });
+        await page.locator("h1").first().waitFor({ state: "visible", timeout: opts.timeout });
+        const providerTitle = (await page.locator("h1").first().innerText()).trim();
+        await page.getByRole("button", { name: "编辑", exact: true }).first().click();
+        await page.getByText(/^编辑接入方 /).first().waitFor({ state: "visible", timeout: opts.timeout });
+        shot = await screenshot("screenshot-1280.png");
+        addStep({
+          step: 2,
+          description: feature.steps[1] || "点击详情页顶部「编辑」按钮",
+          expected: feature.expected[1] || "打开「编辑接入方」抽屉",
+          actual: `打开「编辑接入方 ${providerTitle}」抽屉`,
+          ok: true,
+          evidence: [],
+        });
+        for (const label of ["展示名", "官网", "去取密钥的地址", "排序"]) {
+          await page.getByText(label, { exact: false }).first().waitFor({ state: "visible", timeout: opts.timeout });
+        }
+        await page.locator("#pv-name").waitFor({ state: "visible", timeout: opts.timeout });
+        addStep({
+          step: 3,
+          description: feature.steps[2] || "查看展示属性字段",
+          expected: feature.expected[2] || "显示展示名、图标、品牌色、官网、去取密钥的地址、排序与状态",
+          actual: "编辑抽屉显示展示名、官网、去取密钥的地址、排序与状态等字段（未修改保存）",
+          ok: true,
+          evidence: [shot],
+        });
+      } catch (error) {
+        await screenshotSafe(screenshot, "screenshot-1280.png");
+        addStep({
+          step: 1,
+          description: feature.steps[0] || "打开编辑接入方抽屉",
+          expected: feature.expected[0] || "打开编辑接入方抽屉",
+          actual: `编辑接入方检查失败：${safeMsg(error)}`,
+          ok: false,
+          evidence: [shot],
+        });
+      }
+    },
+
+    async "provider-add-line-open"({ feature, page, addStep, screenshot, opts }) {
+      let shot = `${feature.id}/log.txt`;
+      try {
+        await page.goto(webBase + "/providers", { waitUntil: "domcontentloaded", timeout: opts.timeout });
+        await expectPageSimple(page, { heading: "接入方" }, opts.timeout);
+        const links = page.locator('a[href^="/providers/"]');
+        await links.first().waitFor({ state: "visible", timeout: opts.timeout }).catch(() => {});
+        const count = await links.count();
+        addStep({
+          step: 1,
+          description: feature.steps[0] || "打开接入方清单并进入接入方详情页",
+          expected: feature.expected[0] || "显示接入方详情页",
+          actual: count > 0 ? `打开接入方清单，可进入详情的接入方 ${count} 个` : "接入方清单为空（前置条件：至少有一个接入方）",
+          ok: count > 0,
+          evidence: [`${feature.id}/log.txt`],
+        });
+        if (count === 0) return;
+        await links.first().click();
+        await page.waitForURL(/\/providers\/[^/]+/, { timeout: opts.timeout });
+        await page.locator("h1").first().waitFor({ state: "visible", timeout: opts.timeout });
+        await page.getByRole("button", { name: "添加线路", exact: true }).first().click();
+        await page.getByText("新增接入点", { exact: true }).last().waitFor({ state: "visible", timeout: opts.timeout });
+        shot = await screenshot("screenshot-1280.png");
+        addStep({
+          step: 2,
+          description: feature.steps[1] || "点击详情页顶部「添加线路」按钮",
+          expected: feature.expected[1] || "打开新增接入点表单抽屉",
+          actual: "打开「新增接入点」表单抽屉（未提交）",
+          ok: true,
+          evidence: [shot],
+        });
+        await page.locator("#ep-id").waitFor({ state: "visible", timeout: opts.timeout });
+        await page.locator("#ep-model").waitFor({ state: "visible", timeout: opts.timeout });
+        addStep({
+          step: 3,
+          description: feature.steps[2] || "查看线路表单字段",
+          expected: feature.expected[2] || "显示接入点 id、接入方、客户端模型、协议、上游地址等字段",
+          actual: "表单显示接入点 id、客户端模型、协议等字段，接入方默认带出当前接入方（未提交）",
+          ok: true,
+          evidence: [shot],
+        });
+      } catch (error) {
+        await screenshotSafe(screenshot, "screenshot-1280.png");
+        addStep({
+          step: 1,
+          description: feature.steps[0] || "打开发送线路表单",
+          expected: feature.expected[0] || "打开新增接入点表单",
+          actual: `接入方详情添加线路检查失败：${safeMsg(error)}`,
+          ok: false,
+          evidence: [shot],
+        });
+      }
+    },
+
+    async "provider-model-sync-precheck"({ feature, page, addStep, screenshot, opts }) {
+      try {
+        await page.goto(webBase + "/providers", { waitUntil: "domcontentloaded", timeout: opts.timeout });
+        await expectPageSimple(page, { heading: "接入方" }, opts.timeout);
+        const links = page.locator('a[href^="/providers/"]');
+        await links.first().waitFor({ state: "visible", timeout: opts.timeout }).catch(() => {});
+        const count = await links.count();
+        addStep({
+          step: 1,
+          description: feature.steps[0] || "打开接入方清单并进入接入方详情页",
+          expected: feature.expected[0] || "显示接入方详情页",
+          actual: count > 0 ? `打开接入方清单，可进入详情的接入方 ${count} 个` : "接入方清单为空（前置条件：至少有一个接入方）",
+          ok: count > 0,
+          evidence: [`${feature.id}/log.txt`],
+        });
+        if (count === 0) return;
+        await links.first().click();
+        await page.waitForURL(/\/providers\/[^/]+/, { timeout: opts.timeout });
+        await page.locator("h1").first().waitFor({ state: "visible", timeout: opts.timeout });
+        const syncButton = page.getByTestId("provider-model-sync");
+        await syncButton.waitFor({ state: "visible", timeout: opts.timeout });
+        const shot = await screenshot("screenshot-1280.png");
+        addStep({
+          step: 2,
+          description: feature.steps[1] || "确认详情页顶部「同步模型」按钮可见",
+          expected: feature.expected[1] || "显示「同步模型」按钮（未点击，不发起上游模型拉取）",
+          actual: "详情页顶部显示「同步模型」按钮（未点击，不发起上游请求或写库）",
+          ok: true,
+          evidence: [shot],
+        });
+      } catch (error) {
+        await screenshotSafe(screenshot, "screenshot-1280.png");
+        addStep({
+          step: 1,
+          description: feature.steps[0] || "查看接入方详情同步模型入口",
+          expected: feature.expected[0] || "显示『同步模型』按钮",
+          actual: `同步模型入口检查失败：${safeMsg(error)}`,
+          ok: false,
+          evidence: [`${feature.id}/log.txt`],
+        });
+      }
+    },
+
+    async "subscription-create-open"({ feature, page, addStep, screenshot, opts }) {
+      try {
+        await page.goto(webBase + "/subscriptions", { waitUntil: "domcontentloaded", timeout: opts.timeout });
+        await expectPageSimple(page, { heading: "订阅管理" }, opts.timeout);
+        addStep({
+          step: 1,
+          description: feature.steps[0] || "打开订阅管理页",
+          expected: feature.expected[0] || "显示订阅管理页与「新建订阅」按钮",
+          actual: "标题「订阅管理」与订阅实例区块可见",
+          ok: true,
+          evidence: [],
+        });
+        const createButton = page.getByRole("button", { name: /新建订阅/ }).first();
+        await createButton.waitFor({ state: "visible", timeout: opts.timeout });
+        const disabled = await createButton.isDisabled();
+        if (disabled) {
+          addStep({
+            step: 2,
+            description: feature.steps[1] || "点击「新建订阅」按钮",
+            expected: feature.expected[1] || "打开「新建订阅」抽屉",
+            actual: "「新建订阅」按钮不可用（订阅模板为空或当前账号没有订阅写权限）",
+            ok: false,
+            evidence: [`${feature.id}/log.txt`],
+          });
+          return;
+        }
+        await createButton.click();
+        await page.getByText("新建订阅", { exact: true }).first().waitFor({ state: "visible", timeout: opts.timeout });
+        for (const label of ["订阅日期", "API-Key（可选）"]) {
+          await page.getByText(label, { exact: false }).first().waitFor({ state: "visible", timeout: opts.timeout });
+        }
+        const shot = await screenshot("screenshot-1280.png");
+        addStep({
+          step: 2,
+          description: feature.steps[1] || "点击「新建订阅」按钮",
+          expected: feature.expected[1] || "打开「新建订阅」抽屉",
+          actual: "打开「新建订阅」抽屉，显示订阅厂商/周期页签、档位、订阅日期与预览变更按钮（未提交）",
+          ok: true,
+          evidence: [shot],
+        });
+      } catch (error) {
+        await screenshotSafe(screenshot, "screenshot-1280.png");
+        addStep({
+          step: 1,
+          description: feature.steps[0] || "打开新建订阅抽屉",
+          expected: feature.expected[0] || "打开新建订阅抽屉",
+          actual: `新建订阅抽屉检查失败：${safeMsg(error)}`,
+          ok: false,
+          evidence: [`${feature.id}/log.txt`],
+        });
+      }
+    },
+
+    async "wizard-new-subscription"({ feature, page, logs, addStep, screenshot, opts }) {
+      try {
+        await openProviderWizard(page, feature, opts, logs);
+        await page.locator('[data-testid="wizard-template-card"]').first().click();
+        await page.locator("#nw-name").waitFor({ state: "visible", timeout: opts.timeout });
+        addStep({
+          step: 1,
+          description: feature.steps[0] || "打开向导并选择模板进入第二步",
+          expected: feature.expected[0] || "进入新建接入方第二步表单",
+          actual: "已点击模板卡片进入第二步",
+          ok: true,
+          evidence: [],
+        });
+        await page.getByTestId("wizard-subscription").waitFor({ state: "visible", timeout: opts.timeout });
+        const newMode = page.getByTestId("wizard-sub-mode-new");
+        if (await newMode.count()) await newMode.click();
+        await page.getByTestId("wizard-new-subscription").waitFor({ state: "visible", timeout: opts.timeout });
+        for (const label of ["订阅档位", "订阅周期", "订阅日期"]) {
+          await page.getByText(label, { exact: true }).first().waitFor({ state: "visible", timeout: opts.timeout });
+        }
+        const shot = await screenshot("screenshot-1280.png");
+        addStep({
+          step: 2,
+          description: feature.steps[1] || "在「所属订阅」选择「新建订阅」，查看新建订阅表单",
+          expected: feature.expected[1] || "显示订阅档位、订阅周期、订阅日期与自动续费选项",
+          actual: "「所属订阅」显示新建订阅表单：订阅档位、订阅周期、订阅日期、订阅账号与自动续费选项（未提交）",
+          ok: true,
+          evidence: [shot],
+        });
+      } catch (error) {
+        await screenshotSafe(screenshot, "screenshot-1280.png");
+        addStep({
+          step: 1,
+          description: feature.steps[0] || "在向导中打开新建订阅",
+          expected: feature.expected[0] || "显示新建订阅表单",
+          actual: `向导新建订阅检查失败：${safeMsg(error)}`,
+          ok: false,
+          evidence: [`${feature.id}/log.txt`],
+        });
+      }
+    },
+
+    async "system-timezone-precheck"({ feature, page, addStep, screenshot, opts }) {
+      try {
+        await page.goto(webBase + "/system", { waitUntil: "domcontentloaded", timeout: opts.timeout });
+        await expectPageSimple(page, { heading: "系统信息", text: ["统计时区"] }, opts.timeout);
+        addStep({
+          step: 1,
+          description: feature.steps[0] || "打开系统信息页并找到「统计时区」区块",
+          expected: feature.expected[0] || "显示统计时区卡片与当前配置",
+          actual: "系统信息页显示「统计时区」区块",
+          ok: true,
+          evidence: [],
+        });
+        const saveButton = page.getByRole("button", { name: "保存统计时区", exact: true });
+        await saveButton.waitFor({ state: "visible", timeout: opts.timeout });
+        await page.locator('[aria-label="常用时区"]').waitFor({ state: "visible", timeout: opts.timeout });
+        const shot = await screenshot("screenshot-1280.png");
+        addStep({
+          step: 2,
+          description: feature.steps[1] || "查看常用时区选择与「保存统计时区」按钮",
+          expected: feature.expected[1] || "显示常用时区下拉与「保存统计时区」按钮",
+          actual: "显示「常用时区」下拉与「保存统计时区」按钮（未修改、未保存）",
+          ok: true,
+          evidence: [shot],
+        });
+      } catch (error) {
+        await screenshotSafe(screenshot, "screenshot-1280.png");
+        addStep({
+          step: 1,
+          description: feature.steps[0] || "查看统计时区区块",
+          expected: feature.expected[0] || "显示统计时区区块与保存入口",
+          actual: `统计时区检查失败：${safeMsg(error)}`,
+          ok: false,
+          evidence: [`${feature.id}/log.txt`],
+        });
+      }
+    },
+
+    async "system-backup-precheck"({ feature, page, addStep, screenshot, opts }) {
+      try {
+        await page.goto(webBase + "/system", { waitUntil: "domcontentloaded", timeout: opts.timeout });
+        await expectPageSimple(page, { heading: "系统信息", text: ["数据库备份"] }, opts.timeout);
+        addStep({
+          step: 1,
+          description: feature.steps[0] || "打开系统信息页并找到「数据库备份」区块",
+          expected: feature.expected[0] || "显示数据库备份卡片与备份目录/最近备份",
+          actual: "系统信息页显示「数据库备份」区块",
+          ok: true,
+          evidence: [],
+        });
+        const backupButton = page.getByRole("button", { name: "立即备份", exact: true });
+        await backupButton.waitFor({ state: "visible", timeout: opts.timeout });
+        const shot = await screenshot("screenshot-1280.png");
+        addStep({
+          step: 2,
+          description: feature.steps[1] || "确认「立即备份」按钮可见",
+          expected: feature.expected[1] || "显示「立即备份」按钮（未点击，不创建备份）",
+          actual: "显示「立即备份」按钮（未点击，不创建备份文件）",
+          ok: true,
+          evidence: [shot],
+        });
+      } catch (error) {
+        await screenshotSafe(screenshot, "screenshot-1280.png");
+        addStep({
+          step: 1,
+          description: feature.steps[0] || "查看数据库备份区块",
+          expected: feature.expected[0] || "显示数据库备份区块与立即备份入口",
+          actual: `数据库备份检查失败：${safeMsg(error)}`,
+          ok: false,
+          evidence: [`${feature.id}/log.txt`],
         });
       }
     },

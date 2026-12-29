@@ -260,6 +260,29 @@ class VerifyAppTests(unittest.TestCase):
         self.assertIn("FM-01", listed.stdout)
         self.assertIn("登录管理面", listed.stdout)
         self.assertIn("FM-54", listed.stdout)
+        self.assertIn("FM-55", listed.stdout)
+        self.assertIn("FM-61", listed.stdout)
+
+    def test_actual_feature_map_product_fields_are_user_readable(self) -> None:
+        map_text = (REPO_ROOT / "docs" / "feature-map.md").read_text(encoding="utf-8")
+        self.assertIn("FM-55 编辑接入方展示属性", map_text)
+        self.assertIn("FM-56 接入方详情添加线路", map_text)
+        self.assertIn("FM-57 接入方详情同步上游模型", map_text)
+        self.assertIn("FM-58 新建订阅", map_text)
+        self.assertIn("FM-59 在新建接入方向导中使用新建订阅并应用变更", map_text)
+        self.assertIn("FM-60 保存统计时区", map_text)
+        self.assertIn("FM-61 立即备份", map_text)
+        self.assertNotIn("打开发视觉手册", map_text)
+        current = None
+        forbidden = ["/api/", "GATEWAY_", "HTTP", "Cookie", "Authorization", "JSON"]
+        for line in map_text.splitlines():
+            if line.startswith("- 前置条件：") or line.startswith("- 操作步骤：") or line.startswith("- 期望结果："):
+                current = line.split("：", 1)[0]
+            elif not (current and (line.startswith("  ") or line.strip() == "")):
+                if line.startswith("- "):
+                    current = None
+            if current and any(token in line for token in forbidden):
+                self.fail(f"产品验收字段出现内部技术表述：{line}")
 
     def test_help_documents_usage_and_env(self) -> None:
         result = self.run_cli(["--help"])
@@ -459,6 +482,7 @@ class VerifyAppTests(unittest.TestCase):
         manifest = self.read_manifest(run_dir)
         self.assertFalse(manifest["health"]["admin"]["ok"])
         self.assertIn("健康探活失败", manifest["error"])
+        self.assertIn("未知（健康探活失败", manifest["buildCommit"])
         self.assertEqual(manifest["features"], [])
         self.assertEqual(manifest["summary"]["exitCode"], 1)
         self.assertTrue((run_dir / "summary.md").is_file())

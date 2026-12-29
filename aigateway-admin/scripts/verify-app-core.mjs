@@ -16,6 +16,13 @@ export const KNOWN_FLOWS = [
   "keys-issue",
   "entity-detail",
   "select-option",
+  "provider-edit-open",
+  "provider-add-line-open",
+  "provider-model-sync-precheck",
+  "subscription-create-open",
+  "wizard-new-subscription",
+  "system-timezone-precheck",
+  "system-backup-precheck",
 ];
 
 export const REQUIRED_FIELDS = [
@@ -287,6 +294,21 @@ export function validateFeatureMap(features, { routes }) {
       errors.push(`${feature.id}: 自动化程度必须以「自动」「部分自动」或「人工」开头`);
     }
 
+    const productText = [
+      ["前置条件", feature.fields["前置条件"] || ""],
+      ["操作步骤", feature.steps.join("\n")],
+      ["期望结果", feature.expected.join("\n")],
+    ];
+    for (const [fieldName, text] of productText) {
+      const forbidden = [/\/api\//, /\bGATEWAY_[A-Z_]+\b/, /\bHTTP\b/i, /\bCookie\b/i, /\bJSON\b/, /\bAuthorization\b/i];
+      for (const pattern of forbidden) {
+        if (pattern.test(text)) {
+          errors.push(`${feature.id}: ${fieldName} 不应包含接口路径、环境变量、状态码或内部字段（匹配 ${pattern}）`);
+          break;
+        }
+      }
+    }
+
     const route = routeFromEntry(feature.route);
     if (!route) {
       errors.push(`${feature.id}: 页面入口路径里找不到以 / 开头的路由`);
@@ -473,14 +495,25 @@ export function normalizeBase(raw, fallback) {
   return value.replace(/\/+$/, "");
 }
 
-/** 生成可直接粘贴的表格行。 */
+export function environmentSummary(env = {}) {
+  const parts = [];
+  if (env.adminBase) parts.push(`管理面 ${env.adminBase}`);
+  if (env.webBase && env.webBase !== env.adminBase) parts.push(`页面 ${env.webBase}`);
+  if (env.gatewayBase) parts.push(`网关 ${env.gatewayBase}`);
+  return parts.join("；") || "—";
+}
+
+/** 生成可直接粘贴的功能验收表格行（含时间、环境、构建提交、执行者、期望与实际摘要）。 */
 export function buildTableRow(record) {
   const ac = record.ac && record.ac.length > 0 ? record.ac.join(", ") : "—";
   const verdict = record.verdict === "通过" && record.manualPending ? "通过（仅自动部分）" : record.verdict;
   const evidence = record.evidence?.dir ? record.evidence.dir : "—";
   const failed = record.failedStep ? `步骤 ${record.failedStep.step}：${record.failedStep.description}` : "—";
+  const expected = (record.expected || []).join(" ");
+  const actual = record.actual || (record.verdict === "跳过" ? "未执行" : "");
+  const executor = record.executor?.name || "—";
   const cell = (value) => String(value ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ");
-  return `| ${cell(record.fm)} | ${cell(record.name)} | ${cell(ac)} | ${cell(verdict)} | ${cell(record.automation)} | ${cell(record.manualPending ? "有，见功能地图" : "无")} | ${cell(evidence)} | ${cell(failed)} |`;
+  return `| ${cell(record.fm)} | ${cell(record.name)} | ${cell(ac)} | ${cell(record.runAt)} | ${cell(environmentSummary(record.environment))} | ${cell(record.buildCommit || "未知")} | ${cell(executor)} | ${cell(expected)} | ${cell(actual)} | ${cell(verdict)} | ${cell(record.automation)} | ${cell(record.manualPending ? "有，见功能地图" : "无")} | ${cell(evidence)} | ${cell(failed)} |`;
 }
 
 /** 生成 summary.md。 */
@@ -515,8 +548,8 @@ export function renderSummaryMarkdown(manifest) {
   }
   lines.push("## 摘要表");
   lines.push("");
-  lines.push("| FM | 功能名称 | 关联 AC | 判定 | 自动化程度 | 手工步骤 | 证据目录 | 失败步骤 |");
-  lines.push("| --- | --- | --- | --- | --- | --- | --- | --- |");
+  lines.push("| FM | 功能名称 | 关联 AC | 运行时间 | 环境地址 | 被测构建提交 | 执行者/操作者 | 期望摘要 | 实际摘要 | 判定 | 自动化程度 | 手工步骤 | 证据目录 | 失败步骤 |");
+  lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
   for (const record of manifest.features) lines.push(buildTableRow(record));
   lines.push("");
   lines.push("## 可直接粘贴的表格行");
@@ -531,7 +564,7 @@ export function renderSummaryMarkdown(manifest) {
     lines.push(`- 关联 AC：${record.ac.length ? record.ac.join(", ") : "—"}`);
     lines.push(`- 判定：${record.verdict}${record.skipReason ? `（跳过原因：${record.skipReason}）` : ""}`);
     lines.push(`- 自动化程度：${record.automation}${record.manualPending ? "（含人工/写操作步骤，未自动执行）" : ""}`);
-    lines.push(`- 执行者/方式：${record.executor.name} / ${record.executor.mode}`);
+    lines.push(`- 执行者/操作者：${record.executor.name}；执行方式：${record.executor.mode}`);
     lines.push(`- 运行时间：${record.runAt}（${record.timezone}）`);
     lines.push(`- 环境地址：管理面 ${record.environment.adminBase}；网关 ${record.environment.gatewayBase ?? "未指定"}；页面 ${record.environment.webBase}`);
     lines.push(`- 被测构建提交：${record.buildCommit || "未知"}`);
@@ -542,6 +575,21 @@ export function renderSummaryMarkdown(manifest) {
     lines.push(`- 证据文件：${record.evidence.files.length ? record.evidence.files.join("、") : "无"}`);
     if (record.failedStep) {
       lines.push(`- 失败步骤：步骤 ${record.failedStep.step} ${record.failedStep.description}；证据：${record.failedStep.evidence}`);
+    }
+    if (record.documentedSteps && record.documentedSteps.length > 0) {
+      lines.push("");
+      lines.push("功能地图操作步骤：");
+      record.documentedSteps.forEach((step, index) => lines.push(`${index + 1}. ${step}`));
+      if (record.manualPending) lines.push("（含人工/写操作步骤，verify-app 默认只读，未自动执行）");
+    }
+    if (record.autoChecks && record.autoChecks.length > 0) {
+      lines.push("");
+      lines.push("| 自动检查（接口/会话） | 期望 | 实际 | 结论 | 证据 |");
+      lines.push("| --- | --- | --- | --- | --- |");
+      const esc = (value) => String(value ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ");
+      for (const check of record.autoChecks) {
+        lines.push(`| ${esc(check.name)} | ${esc(check.expected)} | ${esc(check.actual)} | ${esc(check.verdict)} | ${esc((check.evidence ?? []).join("、") || "—")} |`);
+      }
     }
     if (record.steps.length > 0) {
       lines.push("");

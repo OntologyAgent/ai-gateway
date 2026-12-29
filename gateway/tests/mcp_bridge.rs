@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use mcp_bridge_support::*;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 const MODEL: &str = "mcp-group";
 const SERVER: &str = "srv";
@@ -61,6 +62,23 @@ fn local_calc_tool() -> Value {
 
 fn image_block() -> Value {
     json!({"type": "image", "data": IMAGE_SENTINEL, "mimeType": "image/png"})
+}
+
+fn sha8(server: &str, tool: &str) -> String {
+    let mut input = Vec::new();
+    input.extend_from_slice(server.as_bytes());
+    input.push(0);
+    input.extend_from_slice(tool.as_bytes());
+    Sha256::digest(&input)[..4]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// 设计口径：映射名超过 64 字符或撞名时，截断到 55 字符并追加 `_` + SHA-256(server + "\0" + tool) 前 8 位（上限 64）。
+fn hashed_tool_name(base: &str, server: &str, tool: &str) -> String {
+    let truncated: String = base.chars().take(55).collect();
+    format!("{truncated}_{}", sha8(server, tool))
 }
 
 fn only_request(up: &FakeUpstream) -> UpstreamRequestRecord {
@@ -308,6 +326,10 @@ async fn ac1_bridge_disabled_and_missing_column_degrade_without_mcp_connection()
 }
 
 /// AC-1：显式开启桥接的 OpenAI Chat 接入点由网关执行 MCP 桥接（发现+映射+最终回答）。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
 #[tokio::test]
 async fn ac1_bridge_enabled_routes_mcp_request_to_bridge() {
     let mcp = FakeMcp::start(FakeMcpConfig::with_tools(vec![weather_tool()])).await;
@@ -341,6 +363,10 @@ async fn ac1_bridge_enabled_routes_mcp_request_to_bridge() {
 }
 
 /// AC-1：切换开关并重载后，下一次请求立即按新模式处理，无残留桥接行为。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
 #[tokio::test]
 async fn ac1_toggling_bridge_switch_via_reload_takes_effect_next_request() {
     let mcp = FakeMcp::start(FakeMcpConfig::with_tools(vec![weather_tool()])).await;
@@ -416,6 +442,10 @@ async fn ac1_toggling_bridge_switch_via_reload_takes_effect_next_request() {
 }
 
 /// AC-1：故障转移开启时，桥接分支首候选失败只在同分支候选内换家，不跨到降级候选。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
 #[tokio::test]
 async fn ac1_mixed_candidates_bridge_failover_stays_in_bridge_branch() {
     let mcp = FakeMcp::start(FakeMcpConfig::with_tools(vec![weather_tool()])).await;
@@ -490,6 +520,10 @@ async fn ac1_degraded_first_candidate_failure_does_not_fall_back_to_bridge() {
 
 /// AC-2：连接声明的 MCP 服务器、完成握手与工具列表、只映射启用范围内的工具，
 /// 保留描述与参数；普通工具照常转换；授权令牌只发给对应 MCP 服务器。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
 #[tokio::test]
 async fn ac2_tool_discovery_maps_only_enabled_tools_to_chat_functions() {
     let mcp = FakeMcp::start(FakeMcpConfig::with_tools(vec![
@@ -552,11 +586,6 @@ async fn ac2_tool_discovery_maps_only_enabled_tools_to_chat_functions() {
     );
     for request in &mcp_requests {
         assert_eq!(
-            request.header("mcp-protocol-version"),
-            Some("2025-06-18"),
-            "每个 MCP 请求都应带 MCP-Protocol-Version"
-        );
-        assert_eq!(
             request.header("authorization"),
             Some("Bearer SENTINEL-MCP-TOKEN-349"),
             "应只向对应服务器发送 Bearer 授权令牌"
@@ -567,11 +596,24 @@ async fn ac2_tool_discovery_maps_only_enabled_tools_to_chat_functions() {
             "Accept 应同时接受 JSON 与 SSE: {accept}"
         );
     }
+    if let Some(value) = mcp_requests[0].header("mcp-protocol-version") {
+        assert_eq!(
+            value, "2025-06-18",
+            "initialize 若携带 MCP-Protocol-Version 应是协商版本"
+        );
+    }
+    // 设计只写“带 Mcp-Session-Id 与 MCP-Protocol-Version 头”；按 MCP Streamable HTTP 规范，
+    // 协议版本头在握手后的后续请求上是必需的，initialize 本身不强制携带。
     for request in mcp_requests.iter().skip(1) {
         assert_eq!(
             request.header("mcp-session-id"),
             Some("fake-session-1"),
             "握手后的 MCP 请求应携带服务端会话编号"
+        );
+        assert_eq!(
+            request.header("mcp-protocol-version"),
+            Some("2025-06-18"),
+            "握手后的 MCP 请求应携带 MCP-Protocol-Version"
         );
     }
 
@@ -609,6 +651,10 @@ async fn ac2_tool_discovery_maps_only_enabled_tools_to_chat_functions() {
 }
 
 /// AC-2：`nextCursor` 翻页取全工具，并能解析 SSE 形式的 `tools/list` 响应。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
 #[tokio::test]
 async fn ac2_discovery_paginates_and_accepts_sse_responses() {
     let mut cfg = FakeMcpConfig::with_tools(vec![weather_tool(), search_tool(), clock_tool()]);
@@ -664,6 +710,10 @@ async fn ac2_discovery_paginates_and_accepts_sse_responses() {
 }
 
 /// AC-2/AC-6：上游调用未启用（不在本次桥接映射表）的工具名返回统一“工具不存在”错误，不执行工具。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
 #[tokio::test]
 async fn ac2_unknown_or_disabled_tool_call_returns_tool_not_found() {
     let mcp = FakeMcp::start(FakeMcpConfig::with_tools(vec![
@@ -772,6 +822,10 @@ async fn ac2_normal_tools_and_non_mcp_request_unchanged() {
 // ─── AC-3：工具调用循环 ──────────────────────────────────────────────────────
 
 /// AC-3：单个 MCP 工具调用按原名与参数执行一次，文本结果回传上游，图片丢弃并记诊断。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
 #[tokio::test]
 async fn ac3_single_tool_call_executes_mcp_once_and_sends_text_result() {
     let cfg = FakeMcpConfig::with_tools(vec![weather_tool()]).tool_reply(
@@ -866,6 +920,10 @@ async fn ac3_single_tool_call_executes_mcp_once_and_sends_text_result() {
 
 /// AC-3：一轮多调用与连续多轮循环；空结果回传空串；每个调用恰执行一次；
 /// 最终回答后不再请求上游或工具。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
 #[tokio::test]
 async fn ac3_multi_round_multiple_calls_no_repeat_and_empty_result() {
     let cfg = FakeMcpConfig::with_tools(vec![weather_tool(), search_tool(), clock_tool()])
@@ -976,6 +1034,10 @@ async fn ac3_multi_round_multiple_calls_no_repeat_and_empty_result() {
 
 /// AC-4/AC-3：一轮混有普通工具调用时，MCP 调用仍执行一次，但整轮按响应形状返回
 /// （mcp_tool_use → mcp_tool_result → 普通 tool_use），stop_reason=tool_use，不进入下一轮。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
 #[tokio::test]
 async fn ac4_mixed_ordinary_tool_returns_tool_use_without_next_round() {
     let cfg = FakeMcpConfig::with_tools(vec![weather_tool()]).tool_reply(
@@ -1034,6 +1096,10 @@ async fn ac4_mixed_ordinary_tool_returns_tool_use_without_next_round() {
 
 /// AC-4：非流式响应按 Anthropic 形状返回全部调用再对应结果，最后是最终回答；
 /// 图片结果丢弃并记诊断；usage 各轮累加。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
 #[tokio::test]
 async fn ac4_response_contains_ordered_mcp_blocks_and_accumulated_usage() {
     let cfg = FakeMcpConfig::with_tools(vec![weather_tool(), clock_tool()])
@@ -1162,6 +1228,10 @@ async fn ac4_response_contains_ordered_mcp_blocks_and_accumulated_usage() {
 
 /// AC-4（blocked by #350）：把上一轮响应内容原样作为下一轮历史经桥接回放，
 /// 应以同消息主口径配对并映射为上游函数名，继续得到回答。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
 #[tokio::test]
 async fn ac4_history_replay_same_assistant_message_roundtrip() {
     let cfg = FakeMcpConfig::with_tools(vec![weather_tool()]).tool_reply(
@@ -1277,6 +1347,10 @@ async fn ac4_history_replay_same_assistant_message_roundtrip() {
 
 /// AC-4（blocked by #350）：兼容口径（结果在紧邻下一条 user 消息）回放，且未启用工具的调用
 /// 与配对结果一起丢弃并记诊断，不生成悬空调用或 tool 消息。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
 #[tokio::test]
 async fn ac4_history_replay_compat_user_result_and_unmapped_drop() {
     let mcp = FakeMcp::start(FakeMcpConfig::with_tools(vec![
@@ -1502,6 +1576,10 @@ fn normalized_results(results: &[Value]) -> Vec<Value> {
 
 /// AC-5：同一场景流式与非流式语义等价；事件顺序、块序号、无缺失/重复/提前结束；
 /// 非文本结果丢弃并记诊断。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
 #[tokio::test]
 async fn ac5_stream_events_match_non_stream_semantics() {
     let plain = run_equiv_scenario(false).await;
@@ -1620,6 +1698,10 @@ async fn ac5_stream_events_match_non_stream_semantics() {
 }
 
 /// AC-5/AC-6：流式循环中 MCP 工具执行失败只发一帧 `event: error` 后关流，不补 message_stop。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
 #[tokio::test]
 async fn ac5_stream_mid_loop_mcp_failure_emits_single_error_frame() {
     let cfg = FakeMcpConfig::with_tools(vec![weather_tool()]).tool_reply(
@@ -1744,6 +1826,10 @@ async fn ac6_connection_failure_classified_without_leaks_and_isolated() {
 }
 
 /// AC-6：授权失败（401/403）与工具发现失败（HTTP 500 / JSON-RPC 错误）分类明确且零泄露。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
 #[tokio::test]
 async fn ac6_auth_and_discovery_failures_classified_without_leaks() {
     let cases: Vec<(&str, FakeMcpConfig, u16, &str, &str)> = vec![
@@ -1839,6 +1925,10 @@ struct ToolErrorCase {
 
 /// AC-6：工具不存在（MCP -32602 / 未提供工具名）与工具执行失败（isError / HTTP 5xx）
 /// 分类明确，不泄露原始错误、参数或结果内容；同一调用不重复。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
 #[tokio::test]
 async fn ac6_tool_failures_and_unknown_tool_classified_without_leaks() {
     let tool_call = [("call_1", "mcp__srv__weather", r#"{"city":"SENTINEL-ARGS"}"#)];
@@ -1922,6 +2012,10 @@ async fn ac6_tool_failures_and_unknown_tool_classified_without_leaks() {
 }
 
 /// AC-6：循环内上游错误沿用既有映射（3xx 转 502 并遮蔽上游 URL），失败后其他请求不受影响。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
 #[tokio::test]
 async fn ac6_upstream_error_in_loop_and_isolation() {
     let mcp = FakeMcp::start(FakeMcpConfig::with_tools(vec![weather_tool()])).await;
@@ -2082,6 +2176,10 @@ async fn ac7_plaintext_http_urls_rejected_before_connection() {
 }
 
 /// AC-7：HTTPS 地址可进入桥接连接与工具发现流程（含协议大小写不敏感），上游收到映射工具。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
 #[tokio::test]
 async fn ac7_https_url_enters_discovery_and_tools_reach_upstream() {
     let mcp = FakeMcp::start(FakeMcpConfig::with_tools(vec![weather_tool()])).await;
@@ -2217,4 +2315,1164 @@ async fn ac7_invalid_mcp_declaration_rejected_before_connection() {
     }
     assert_eq!(mcp.connections(), 0, "声明校验失败不得连接 MCP 服务器");
     assert_eq!(upstream.request_count(), 0, "声明校验失败不得请求上游");
+}
+
+// ─── 覆盖审核补齐：AC-1 故障转移策略与待重载指纹 ───────────────────────────────
+
+/// AC-1：`failover_enabled=false` 只试排序第一候选；首候选失败不换家，
+/// 熔断打开直接 503 且不跳过首候选换次选、不连接 MCP。
+#[tokio::test]
+async fn ac1_failover_disabled_only_first_candidate_and_circuit_open_returns_503() {
+    let mcp = FakeMcp::start(FakeMcpConfig::with_tools(vec![weather_tool()])).await;
+    let live = FakeUpstream::start(vec![UpstreamReply::chat_text("不应被调用")]).await;
+    let harness = spawn_harness(
+        &[
+            EndpointSeed::chat("e_dead", MODEL, "http://127.0.0.1:1".to_string()).priority(30),
+            EndpointSeed::chat("e_next_bridge", MODEL, live.base())
+                .bridge()
+                .priority(20),
+        ],
+        BridgeSchema::Present,
+    )
+    .await;
+    set_setting(
+        &harness.db_path,
+        "routing.policy",
+        r#"{"failover_enabled":false}"#,
+    )
+    .await;
+    set_setting(
+        &harness.db_path,
+        "circuit.policy",
+        r#"{"failure_threshold":1,"open_cooldown_ms":60000,"half_open_successes":1,"half_open_permits":1}"#,
+    )
+    .await;
+    reload_gateway(&harness.gw, &harness.admin_token).await;
+
+    let body = mcp_request(MODEL, SERVER, &mcp.url(), json!({}), None);
+    let (status, _headers, bytes) = post_messages(&harness.gw, &body).await;
+    let raw = String::from_utf8_lossy(&bytes).to_string();
+    assert_eq!(
+        status, 502,
+        "failover_enabled=false 首候选失败不得换家: {raw}"
+    );
+    assert!(raw.contains("upstream unreachable"), "{raw}");
+    assert_eq!(live.request_count(), 0, "不得尝试后续候选");
+    assert_eq!(mcp.connections(), 0, "降级分支不得连接 MCP 服务器");
+
+    let (status, _headers, bytes) = post_messages(&harness.gw, &body).await;
+    let raw = String::from_utf8_lossy(&bytes).to_string();
+    assert_eq!(status, 503, "首候选熔断打开应直接 503: {raw}");
+    let value = json_of(&bytes);
+    assert_eq!(value["type"], "error", "{value}");
+    assert_eq!(value["error"]["type"], "circuit_open", "{value}");
+    assert_eq!(
+        value["error"]["message"], "upstream circuit is open",
+        "{value}"
+    );
+    assert_eq!(live.request_count(), 0, "熔断打开不得跳过首候选换次选");
+    assert_eq!(mcp.connections(), 0);
+}
+
+/// AC-1：`failover_enabled=true` 时首候选熔断打开，由下一未熔断候选决定分支（降级），
+/// 不连接 MCP、不请求桥接候选。
+#[tokio::test]
+async fn ac1_failover_enabled_circuit_open_next_candidate_decides_branch() {
+    let mcp = FakeMcp::start(FakeMcpConfig::with_tools(vec![weather_tool()])).await;
+    let native_drop = DroppingServer::start().await;
+    let live = FakeUpstream::start(vec![
+        UpstreamReply::chat_text("第一次换家"),
+        UpstreamReply::chat_text("第二次降级分支"),
+    ])
+    .await;
+    let bridge_live = FakeUpstream::start(Vec::new()).await;
+    let harness = spawn_harness(
+        &[
+            EndpointSeed::native("e_native_dead", MODEL, native_drop.http_base()).priority(30),
+            EndpointSeed::chat("e_chat_degraded", MODEL, live.base()).priority(20),
+            EndpointSeed::chat("e_chat_bridge", MODEL, bridge_live.base())
+                .bridge()
+                .priority(10),
+        ],
+        BridgeSchema::Present,
+    )
+    .await;
+    set_setting(
+        &harness.db_path,
+        "routing.policy",
+        r#"{"failover_enabled":true}"#,
+    )
+    .await;
+    set_setting(
+        &harness.db_path,
+        "circuit.policy",
+        r#"{"failure_threshold":1,"open_cooldown_ms":60000,"half_open_successes":1,"half_open_permits":1}"#,
+    )
+    .await;
+    set_setting(
+        &harness.db_path,
+        "upstream.timing",
+        r#"{"connect_timeout_ms":500,"headers_timeout_ms":5000,"max_retries":0}"#,
+    )
+    .await;
+    reload_gateway(&harness.gw, &harness.admin_token).await;
+
+    let warmup = json!({
+        "model": MODEL,
+        "max_tokens": 16,
+        "messages": [{"role": "user", "content": "预热"}]
+    });
+    let (status, _headers, bytes) = post_messages(&harness.gw, &warmup).await;
+    assert_eq!(
+        status,
+        200,
+        "首次请求应换家成功: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(response_text(&json_of(&bytes)), "第一次换家");
+
+    let second = mcp_request(MODEL, SERVER, &mcp.url(), json!({}), None);
+    let (status, _headers, bytes) = post_messages(&harness.gw, &second).await;
+    assert_eq!(
+        status,
+        200,
+        "首候选熔断后应由下一未熔断候选接住: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(response_text(&json_of(&bytes)), "第二次降级分支");
+    let requests = live.requests();
+    assert_eq!(requests.len(), 2, "两个请求都应由降级候选接住");
+    assert_upstream_has_no_mcp_fields(&requests[0].body_json());
+    assert_upstream_has_no_mcp_fields(&requests[1].body_json());
+    assert!(
+        upstream_tools_by_name(&requests[1].body_json()).is_empty(),
+        "下一候选决定降级分支，不得映射 MCP 工具"
+    );
+    assert_eq!(bridge_live.request_count(), 0, "不得换到桥接候选");
+    assert_eq!(mcp.connections(), 0, "下一候选定降级分支，不得连接 MCP");
+    assert_eq!(
+        native_drop.connections(),
+        1,
+        "首候选熔断打开后第二次请求不得再尝试它（连接次数应保持 1）"
+    );
+}
+
+/// AC-1：修改 `mcp_bridge_enabled` 后 `/admin/snapshot` 指纹变化并显示待重载，
+/// 重载后恢复同步。
+#[tokio::test]
+async fn ac1_bridge_switch_change_marks_pending_reload() {
+    let harness = spawn_harness(
+        &[EndpointSeed::chat(
+            "e_chat",
+            MODEL,
+            "https://api.example.com".to_string(),
+        )],
+        BridgeSchema::Present,
+    )
+    .await;
+    let before = get_snapshot(&harness.gw, &harness.admin_token).await;
+    assert_eq!(before["in_sync"], true, "{before}");
+    assert_eq!(before["changed_categories"], json!([]), "{before}");
+
+    set_bridge_enabled(&harness.db_path, "e_chat", true).await;
+    let pending = get_snapshot(&harness.gw, &harness.admin_token).await;
+    assert_eq!(pending["in_sync"], false, "改开关后应显示待重载: {pending}");
+    assert_ne!(
+        pending["content_hash"], pending["db_content_hash"],
+        "{pending}"
+    );
+    assert_eq!(
+        pending["changed_categories"],
+        json!(["endpoints"]),
+        "{pending}"
+    );
+
+    reload_gateway(&harness.gw, &harness.admin_token).await;
+    let after = get_snapshot(&harness.gw, &harness.admin_token).await;
+    assert_eq!(after["in_sync"], true, "{after}");
+    assert_eq!(after["content_hash"], after["db_content_hash"], "{after}");
+}
+
+// ─── 覆盖审核补齐：AC-2 多服务器、令牌隔离、超长与撞名映射 ───────────────────
+
+fn assert_mcp_only_uses_token(mcp: &FakeMcp, expected: &str, forbidden: &str, label: &str) {
+    let requests = mcp.requests();
+    assert!(!requests.is_empty(), "{label}: 应实际连接过该 MCP 服务器");
+    let expected_auth = format!("Bearer {expected}");
+    for request in &requests {
+        assert_eq!(
+            request.header("authorization"),
+            Some(expected_auth.as_str()),
+            "{label}: 授权头应只带本服务器令牌"
+        );
+        let headers_text = request
+            .headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !headers_text.contains(forbidden),
+            "{label}: 请求头不得出现其他服务器令牌: {headers_text}"
+        );
+        assert!(
+            !request.body.contains(forbidden),
+            "{label}: 请求体不得出现其他服务器令牌"
+        );
+    }
+}
+
+/// AC-2：多 MCP 服务器按声明顺序发现；每个服务器只收到自己的 `authorization_token`；
+/// 工具映射互不串、未启用工具不提供且不执行；上游调用按映射路由到对应服务器。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
+#[tokio::test]
+async fn ac2_multi_server_discovery_order_tokens_and_call_routing() {
+    let s1 = FakeMcp::start(FakeMcpConfig::with_tools(vec![weather_tool()])).await;
+    let s2 = FakeMcp::start(FakeMcpConfig::with_tools(vec![search_tool(), clock_tool()])).await;
+    let upstream = FakeUpstream::start(vec![
+        UpstreamReply::chat_tool_calls(&[
+            ("call_a", "mcp__s1__weather", r#"{"city":"北京"}"#),
+            ("call_b", "mcp__s2__search", r#"{"q":"天气"}"#),
+        ]),
+        UpstreamReply::chat_text("多服务器完成"),
+    ])
+    .await;
+    let harness = spawn_harness(
+        &[EndpointSeed::chat("e_chat", MODEL, upstream.base()).bridge()],
+        BridgeSchema::Present,
+    )
+    .await;
+    let body = json!({
+        "model": MODEL,
+        "max_tokens": 64,
+        "messages": [{"role": "user", "content": "多服务器"}],
+        "mcp_servers": [
+            {"type": "url", "name": "s1", "url": s1.url(), "authorization_token": "TOKEN-A-349"},
+            {"type": "url", "name": "s2", "url": s2.url(), "authorization_token": "TOKEN-B-349"}
+        ],
+        "tools": [
+            {"type": "mcp_toolset", "mcp_server_name": "s1"},
+            {
+                "type": "mcp_toolset",
+                "mcp_server_name": "s2",
+                "default_config": {"enabled": false},
+                "configs": {"search": {"enabled": true}, "clock": {"enabled": false}}
+            }
+        ]
+    });
+    let (status, _headers, bytes) = post_messages(&harness.gw, &body).await;
+    assert_eq!(
+        status,
+        200,
+        "多服务器桥接应成功: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(response_text(&json_of(&bytes)), "多服务器完成");
+
+    let s1_requests = s1.requests();
+    let s2_requests = s2.requests();
+    assert_eq!(
+        s1.methods(),
+        vec!["initialize", "notifications/initialized", "tools/list"]
+    );
+    assert_eq!(
+        s2.methods(),
+        vec!["initialize", "notifications/initialized", "tools/list"]
+    );
+    assert!(
+        s1_requests[0].received_at <= s2_requests[0].received_at,
+        "服务器应按声明顺序发现（s1 先于 s2）"
+    );
+    assert_mcp_only_uses_token(&s1, "TOKEN-A-349", "TOKEN-B-349", "s1");
+    assert_mcp_only_uses_token(&s2, "TOKEN-B-349", "TOKEN-A-349", "s2");
+
+    let upstream_request = only_request(&upstream);
+    let sent = upstream_request.body_json();
+    let tools = upstream_tools_by_name(&sent);
+    assert_eq!(
+        tools.keys().cloned().collect::<Vec<_>>(),
+        vec![
+            "mcp__s1__weather".to_string(),
+            "mcp__s2__search".to_string()
+        ],
+        "只应映射各服务器启用工具，未启用的 clock 不上送: {sent}"
+    );
+    let calls_s1 = s1.tool_calls();
+    let calls_s2 = s2.tool_calls();
+    assert_eq!(calls_s1.len(), 1, "s1 只应执行 weather 一次");
+    assert_eq!(calls_s1[0].tool_name(), Some("weather"));
+    assert_eq!(calls_s1[0].arguments(), Some(&json!({"city": "北京"})));
+    assert_eq!(calls_s2.len(), 1, "s2 只应执行 search 一次");
+    assert_eq!(calls_s2[0].tool_name(), Some("search"));
+    assert_eq!(calls_s2[0].arguments(), Some(&json!({"q": "天气"})));
+
+    let response = json_of(&bytes);
+    let blocks = response["content"].as_array().expect("content");
+    let server_names: Vec<&str> = blocks
+        .iter()
+        .filter(|block| block["type"] == "mcp_tool_use")
+        .filter_map(|block| block["server_name"].as_str())
+        .collect();
+    assert_eq!(server_names, vec!["s1", "s2"], "响应块应标明各自服务器");
+
+    let (log, _diags) = log_and_diagnostics(&harness.gw).await;
+    for token in ["TOKEN-A-349", "TOKEN-B-349"] {
+        assert_no_sentinels(&upstream_request.raw_text(), &[token], "上游请求");
+        assert_no_sentinels(&String::from_utf8_lossy(&bytes), &[token], "客户端响应");
+        assert_no_sentinels(&log, &[token], "网关日志");
+    }
+}
+
+/// AC-2/AC-6：多服务器中某服务器失败时按统一类别返回错误，各服务器令牌不串；
+/// 不影响已正常发现的其他服务器令牌隔离（请求整体失败、不上游）。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
+#[tokio::test]
+async fn ac2_multi_server_failure_classified_and_tokens_isolated() {
+    let cases = vec![
+        (
+            "第二服务器授权失败",
+            FakeMcpConfig {
+                auth_status: Some(403),
+                ..FakeMcpConfig::with_tools(vec![search_tool()])
+            },
+            401u16,
+            "authentication_error",
+            "MCP server authorization failed",
+        ),
+        (
+            "第二服务器发现失败",
+            FakeMcpConfig {
+                tools_list_rpc_error: Some((-32603, "SENTINEL-MCP-DISCOVERY-RPC".to_string())),
+                ..FakeMcpConfig::with_tools(vec![search_tool()])
+            },
+            502u16,
+            "api_error",
+            "MCP tool discovery failed",
+        ),
+    ];
+    for (label, s2_cfg, expected_status, expected_type, expected_message) in cases {
+        let s1 = FakeMcp::start(FakeMcpConfig::with_tools(vec![weather_tool()])).await;
+        let s2 = FakeMcp::start(s2_cfg).await;
+        let upstream = FakeUpstream::start(Vec::new()).await;
+        let harness = spawn_harness(
+            &[EndpointSeed::chat("e_chat", MODEL, upstream.base()).bridge()],
+            BridgeSchema::Present,
+        )
+        .await;
+        let body = json!({
+            "model": MODEL,
+            "max_tokens": 64,
+            "messages": [{"role": "user", "content": label}],
+            "mcp_servers": [
+                {"type": "url", "name": "s1", "url": s1.url(), "authorization_token": "TOKEN-A-349"},
+                {"type": "url", "name": "s2", "url": s2.url(), "authorization_token": "TOKEN-B-349"}
+            ],
+            "tools": [
+                {"type": "mcp_toolset", "mcp_server_name": "s1"},
+                {"type": "mcp_toolset", "mcp_server_name": "s2"}
+            ]
+        });
+        let (status, _headers, bytes) = post_messages(&harness.gw, &body).await;
+        let raw = assert_error_envelope(
+            status,
+            &bytes,
+            expected_status,
+            expected_type,
+            expected_message,
+        );
+        assert_eq!(upstream.request_count(), 0, "{label}: 发现失败不得请求上游");
+        assert_mcp_only_uses_token(&s1, "TOKEN-A-349", "TOKEN-B-349", label);
+        assert_mcp_only_uses_token(&s2, "TOKEN-B-349", "TOKEN-A-349", label);
+        assert_no_sentinels(
+            &raw,
+            &["TOKEN-A-349", "TOKEN-B-349", "SENTINEL-MCP-DISCOVERY-RPC"],
+            label,
+        );
+        let (log, _diags) = log_and_diagnostics(&harness.gw).await;
+        assert_no_sentinels(
+            &log,
+            &["TOKEN-A-349", "TOKEN-B-349", "SENTINEL-MCP-DISCOVERY-RPC"],
+            label,
+        );
+    }
+}
+
+/// AC-2：非法字符替换为 `_`；超过 64 字符或与普通工具/本次其它启用桥接工具撞名时，
+/// 截断到 55 字符并追加 `_` + SHA-256(`server_name + "\0" + tool`) 前 8 位，上限 64 字符。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
+#[tokio::test]
+async fn ac2_tool_name_mapping_truncates_long_names_and_resolves_collisions() {
+    let long_tool = "x".repeat(70);
+    let srv = FakeMcp::start(FakeMcpConfig::with_tools(vec![
+        FakeTool::new(
+            "plain-tool",
+            "普通桥接工具",
+            json!({"type": "object", "properties": {}}),
+        ),
+        FakeTool::new(
+            "get-weather.v2",
+            "撞名工具",
+            json!({"type": "object", "properties": {"city": {"type": "string"}}}),
+        ),
+        FakeTool::new(
+            long_tool.clone(),
+            "超长工具",
+            json!({"type": "object", "properties": {}}),
+        ),
+    ]))
+    .await;
+    let server_a = FakeMcp::start(FakeMcpConfig::with_tools(vec![FakeTool::new(
+        "b__c",
+        "桥接撞名一",
+        json!({"type": "object"}),
+    )]))
+    .await;
+    let server_a_b = FakeMcp::start(FakeMcpConfig::with_tools(vec![FakeTool::new(
+        "c",
+        "桥接撞名二",
+        json!({"type": "object"}),
+    )]))
+    .await;
+    let upstream = FakeUpstream::start(vec![UpstreamReply::chat_text("映射完成")]).await;
+    let harness = spawn_harness(
+        &[EndpointSeed::chat("e_chat", MODEL, upstream.base()).bridge()],
+        BridgeSchema::Present,
+    )
+    .await;
+    let ordinary_name = "mcp__srv__get_weather_v2";
+    let body = json!({
+        "model": MODEL,
+        "max_tokens": 64,
+        "messages": [{"role": "user", "content": "映射"}],
+        "mcp_servers": [
+            {"type": "url", "name": "srv", "url": srv.url()},
+            {"type": "url", "name": "a", "url": server_a.url()},
+            {"type": "url", "name": "a__b", "url": server_a_b.url()}
+        ],
+        "tools": [
+            {"type": "mcp_toolset", "mcp_server_name": "srv"},
+            {"type": "mcp_toolset", "mcp_server_name": "a"},
+            {"type": "mcp_toolset", "mcp_server_name": "a__b"},
+            {
+                "name": ordinary_name,
+                "description": "普通同名工具",
+                "input_schema": {"type": "object", "properties": {"expr": {"type": "string"}}}
+            }
+        ]
+    });
+    let (status, _headers, bytes) = post_messages(&harness.gw, &body).await;
+    assert_eq!(
+        status,
+        200,
+        "映射请求应成功: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let request = only_request(&upstream);
+    let sent = request.body_json();
+    let tools = upstream_tools_by_name(&sent);
+    let long_base = format!("mcp__srv__{long_tool}");
+    let expected_collided = hashed_tool_name(ordinary_name, "srv", "get-weather.v2");
+    let expected_long = hashed_tool_name(&long_base, "srv", &long_tool);
+    // 两个桥接工具基础名相同即互相撞名：按设计两者都截断并追加各自哈希。
+    let expected_bridge_collision_a = hashed_tool_name("mcp__a__b__c", "a", "b__c");
+    let expected_bridge_collision_ab = hashed_tool_name("mcp__a__b__c", "a__b", "c");
+    let expected = [
+        ordinary_name.to_string(),
+        "mcp__srv__plain_tool".to_string(),
+        expected_collided.clone(),
+        expected_long.clone(),
+        expected_bridge_collision_a.clone(),
+        expected_bridge_collision_ab.clone(),
+    ];
+    for name in &expected {
+        assert!(tools.contains_key(name), "映射结果缺少 {name}: {sent}");
+    }
+    assert_eq!(tools.len(), expected.len(), "不应多出未预期工具名: {sent}");
+    for name in tools.keys() {
+        assert!(
+            name.chars().count() <= 64,
+            "函数名不得超过 64 字符: {name} ({})",
+            name.chars().count()
+        );
+    }
+    assert_eq!(
+        expected_long.chars().count(),
+        64,
+        "超长名称截断后应恰为 64 字符: {expected_long}"
+    );
+    assert_eq!(
+        tools[ordinary_name]["function"]["description"], "普通同名工具",
+        "普通工具名称不得被改写"
+    );
+    assert_eq!(
+        tools[&expected_collided]["function"]["description"],
+        "撞名工具"
+    );
+    assert_eq!(tools[&expected_long]["function"]["description"], "超长工具");
+    assert_eq!(
+        tools[&expected_bridge_collision_a]["function"]["description"],
+        "桥接撞名一"
+    );
+    assert_eq!(
+        tools[&expected_bridge_collision_ab]["function"]["description"],
+        "桥接撞名二"
+    );
+    assert_eq!(
+        tools["mcp__srv__plain_tool"]["function"]["description"],
+        "普通桥接工具"
+    );
+    assert!(srv.tool_calls().is_empty());
+}
+
+// ─── 覆盖审核补齐：AC-3 非法工具参数 ─────────────────────────────────────────
+
+/// AC-3：上游工具调用参数不是合法 JSON 时按 `{}` 调用 MCP 并记诊断，不因此失败。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
+#[tokio::test]
+async fn ac3_invalid_tool_arguments_use_empty_object_and_diagnostic() {
+    let cfg = FakeMcpConfig::with_tools(vec![weather_tool()]).tool_reply(
+        "weather",
+        ToolCallReply::Content(vec![json!({"type": "text", "text": "已调用"})]),
+    );
+    let mcp = FakeMcp::start(cfg).await;
+    let upstream = FakeUpstream::start(vec![
+        UpstreamReply::chat_tool_calls(&[(
+            "call_1",
+            "mcp__srv__weather",
+            r#"{"city": "SENTINEL-INVALID-ARGS""#,
+        )]),
+        UpstreamReply::chat_text("完成"),
+    ])
+    .await;
+    let harness = spawn_harness(
+        &[EndpointSeed::chat("e_chat", MODEL, upstream.base()).bridge()],
+        BridgeSchema::Present,
+    )
+    .await;
+    let body = mcp_request(MODEL, SERVER, &mcp.url(), json!({}), None);
+    let (status, _headers, bytes) = post_messages(&harness.gw, &body).await;
+    assert_eq!(
+        status,
+        200,
+        "非法参数不应使请求失败: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(response_text(&json_of(&bytes)), "完成");
+    let calls = mcp.tool_calls();
+    assert_eq!(calls.len(), 1, "应按调用执行一次");
+    assert_eq!(calls[0].tool_name(), Some("weather"));
+    assert_eq!(
+        calls[0].arguments(),
+        Some(&json!({})),
+        "非法 JSON 参数应按空对象 {{}} 调用"
+    );
+    let requests = upstream.requests();
+    assert_eq!(requests.len(), 2);
+    let messages = requests[1].body_json()["messages"]
+        .as_array()
+        .expect("messages")
+        .clone();
+    let tool_message = messages
+        .iter()
+        .find(|message| message["role"] == "tool" && message["tool_call_id"] == "call_1")
+        .expect("应回传工具结果");
+    assert_eq!(tool_message["content"], "已调用");
+
+    let (log, diags) = log_and_diagnostics(&harness.gw).await;
+    assert!(
+        diags.iter().any(|entry| {
+            entry.code.contains("argument")
+                || entry.path.contains("argument")
+                || entry.path.contains("tool_calls")
+        }),
+        "非法参数应记诊断: {diags:?}"
+    );
+    assert_no_sentinels(&log, &["SENTINEL-INVALID-ARGS"], "网关日志");
+    assert_no_sentinels(
+        &String::from_utf8_lossy(&bytes),
+        &["SENTINEL-INVALID-ARGS"],
+        "客户端响应",
+    );
+}
+
+// ─── 覆盖审核补齐：AC-4 历史回放重复、残缺、混合块顺序与无声明降级 ───────────
+
+/// AC-4（blocked by #350）：重复 `mcp_tool_use.id` 与同一调用多条结果只保留历史顺序第一条有效项，
+/// 后续重复调用/结果丢弃并记诊断。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
+#[tokio::test]
+async fn ac4_history_replay_duplicate_ids_and_results_keep_first_with_diagnostic() {
+    let mcp = FakeMcp::start(FakeMcpConfig::with_tools(vec![weather_tool()])).await;
+    let upstream = FakeUpstream::start(vec![UpstreamReply::chat_text("重复处理完成")]).await;
+    let harness = spawn_harness(
+        &[EndpointSeed::chat("e_chat", MODEL, upstream.base()).bridge()],
+        BridgeSchema::Present,
+    )
+    .await;
+    let body = json!({
+        "model": MODEL,
+        "max_tokens": 64,
+        "messages": [
+            {"role": "user", "content": "查天气"},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "mcp_tool_use", "id": "dup_1", "name": "weather", "server_name": SERVER, "input": {"city": "北京"}},
+                    {"type": "mcp_tool_use", "id": "dup_1", "name": "weather", "server_name": SERVER, "input": {"city": "SENTINEL-SECOND-INPUT"}},
+                    {"type": "mcp_tool_result", "tool_use_id": "dup_1", "is_error": false, "content": [{"type": "text", "text": "第一条"}]},
+                    {"type": "mcp_tool_result", "tool_use_id": "dup_1", "is_error": false, "content": [{"type": "text", "text": "SENTINEL-DUP-SECOND-RESULT"}]}
+                ]
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "mcp_tool_result", "tool_use_id": "dup_1", "is_error": false, "content": [{"type": "text", "text": "SENTINEL-DUP-THIRD-RESULT"}]},
+                    {"type": "text", "text": "继续"}
+                ]
+            }
+        ],
+        "mcp_servers": [{"type": "url", "name": SERVER, "url": mcp.url()}],
+        "tools": [{"type": "mcp_toolset", "mcp_server_name": SERVER}]
+    });
+    let (status, _headers, bytes) = post_messages(&harness.gw, &body).await;
+    assert_eq!(
+        status,
+        200,
+        "重复历史回放应成功: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(response_text(&json_of(&bytes)), "重复处理完成");
+    let request = only_request(&upstream);
+    let sent = request.body_json();
+    let raw = request.raw_text();
+    let messages = sent["messages"].as_array().expect("messages");
+    let assistant_index = messages
+        .iter()
+        .position(|message| message.get("tool_calls").is_some())
+        .expect("应生成 assistant tool_calls");
+    let calls = messages[assistant_index]["tool_calls"]
+        .as_array()
+        .expect("tool_calls");
+    assert_eq!(calls.len(), 1, "重复 id 只保留第一条调用: {sent}");
+    assert_eq!(calls[0]["id"], "dup_1");
+    assert_eq!(calls[0]["function"]["name"], "mcp__srv__weather");
+    let arguments: Value = serde_json::from_str(
+        calls[0]["function"]["arguments"]
+            .as_str()
+            .expect("arguments"),
+    )
+    .expect("arguments 可解析");
+    assert_eq!(
+        arguments,
+        json!({"city": "北京"}),
+        "应保留第一条有效调用的参数"
+    );
+    let tool_messages: Vec<&Value> = messages
+        .iter()
+        .filter(|message| message["role"] == "tool" && message["tool_call_id"] == "dup_1")
+        .collect();
+    assert_eq!(tool_messages.len(), 1, "同一调用只保留第一条结果: {sent}");
+    assert_eq!(tool_messages[0]["content"], "第一条");
+    assert!(
+        messages
+            .iter()
+            .any(|message| message["role"] == "user" && message["content"] == "继续"),
+        "后续用户文本应保留: {sent}"
+    );
+    for sentinel in [
+        "SENTINEL-SECOND-INPUT",
+        "SENTINEL-DUP-SECOND-RESULT",
+        "SENTINEL-DUP-THIRD-RESULT",
+    ] {
+        assert!(
+            !raw.contains(sentinel),
+            "重复项内容不得泄露到上游: {sentinel}"
+        );
+    }
+    let (log, diags) = log_and_diagnostics(&harness.gw).await;
+    assert_no_sentinels(
+        &format!("{raw}\n{}", String::from_utf8_lossy(&bytes)),
+        &[
+            "SENTINEL-SECOND-INPUT",
+            "SENTINEL-DUP-SECOND-RESULT",
+            "SENTINEL-DUP-THIRD-RESULT",
+        ],
+        "上游请求与客户端响应",
+    );
+    assert_no_sentinels(
+        &log,
+        &[
+            "SENTINEL-SECOND-INPUT",
+            "SENTINEL-DUP-SECOND-RESULT",
+            "SENTINEL-DUP-THIRD-RESULT",
+        ],
+        "网关日志",
+    );
+    let duplicate_diags = diags
+        .iter()
+        .filter(|entry| {
+            entry.path.starts_with("messages[1].content")
+                || entry.path.starts_with("messages[2].content")
+        })
+        .count();
+    assert!(
+        duplicate_diags >= 2,
+        "重复调用与重复结果丢弃应记诊断: {diags:?}"
+    );
+    assert!(mcp.tool_calls().is_empty());
+}
+
+/// AC-4（blocked by #350）：缺 `server_name`、服务器未声明、工具未启用（或不在本次 tools/list）
+/// 的调用与配对结果成对丢弃并记诊断，其余有效调用保留。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
+#[tokio::test]
+async fn ac4_history_replay_drops_missing_server_undeclared_and_disabled_pair_with_diagnostics() {
+    let mcp = FakeMcp::start(FakeMcpConfig::with_tools(vec![
+        weather_tool(),
+        search_tool(),
+    ]))
+    .await;
+    let upstream = FakeUpstream::start(vec![UpstreamReply::chat_text("完成")]).await;
+    let harness = spawn_harness(
+        &[EndpointSeed::chat("e_chat", MODEL, upstream.base()).bridge()],
+        BridgeSchema::Present,
+    )
+    .await;
+    let body = json!({
+        "model": MODEL,
+        "max_tokens": 64,
+        "messages": [
+            {"role": "user", "content": "查天气"},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "mcp_tool_use", "id": "ok", "name": "weather", "server_name": SERVER, "input": {"city": "北京"}},
+                    {"type": "mcp_tool_use", "id": "no_server", "name": "weather", "input": {"city": "SENTINEL-NO-SERVER"}},
+                    {"type": "mcp_tool_use", "id": "undeclared", "name": "weather", "server_name": "ghost", "input": {"city": "SENTINEL-UNDECLARED"}},
+                    {"type": "mcp_tool_use", "id": "disabled", "name": "search", "server_name": SERVER, "input": {"q": "SENTINEL-DISABLED"}},
+                    {"type": "mcp_tool_result", "tool_use_id": "ok", "is_error": false, "content": [{"type": "text", "text": "保留结果"}]},
+                    {"type": "mcp_tool_result", "tool_use_id": "no_server", "is_error": false, "content": [{"type": "text", "text": "SENTINEL-NO-SERVER-RESULT"}]},
+                    {"type": "mcp_tool_result", "tool_use_id": "undeclared", "is_error": false, "content": [{"type": "text", "text": "SENTINEL-UNDECLARED-RESULT"}]},
+                    {"type": "mcp_tool_result", "tool_use_id": "disabled", "is_error": false, "content": [{"type": "text", "text": "SENTINEL-DISABLED-RESULT"}]}
+                ]
+            },
+            {"role": "user", "content": "继续"}
+        ],
+        "mcp_servers": [{"type": "url", "name": SERVER, "url": mcp.url()}],
+        "tools": [{
+            "type": "mcp_toolset",
+            "mcp_server_name": SERVER,
+            "default_config": {"enabled": false},
+            "configs": {"weather": {"enabled": true}, "search": {"enabled": false}}
+        }]
+    });
+    let (status, _headers, bytes) = post_messages(&harness.gw, &body).await;
+    assert_eq!(
+        status,
+        200,
+        "残缺历史回放应成功: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(response_text(&json_of(&bytes)), "完成");
+    let request = only_request(&upstream);
+    let sent = request.body_json();
+    let raw = request.raw_text();
+    let messages = sent["messages"].as_array().expect("messages");
+    let assistant_index = messages
+        .iter()
+        .position(|message| message.get("tool_calls").is_some())
+        .expect("应生成 assistant tool_calls");
+    let calls = messages[assistant_index]["tool_calls"]
+        .as_array()
+        .expect("tool_calls");
+    assert_eq!(calls.len(), 1, "只应保留有效 weather 调用: {sent}");
+    assert_eq!(calls[0]["id"], "ok");
+    assert_eq!(calls[0]["function"]["name"], "mcp__srv__weather");
+    let tool_message = messages
+        .iter()
+        .find(|message| message["role"] == "tool" && message["tool_call_id"] == "ok")
+        .expect("有效结果应保留");
+    assert_eq!(tool_message["content"], "保留结果");
+    for dropped in ["no_server", "undeclared", "disabled"] {
+        assert!(!raw.contains(dropped), "被丢弃调用 id 不得上送: {dropped}");
+    }
+    let sentinels = [
+        "SENTINEL-NO-SERVER",
+        "SENTINEL-NO-SERVER-RESULT",
+        "SENTINEL-UNDECLARED",
+        "SENTINEL-UNDECLARED-RESULT",
+        "SENTINEL-DISABLED",
+        "SENTINEL-DISABLED-RESULT",
+    ];
+    assert_no_sentinels(&raw, &sentinels, "上游请求");
+    assert_no_sentinels(&String::from_utf8_lossy(&bytes), &sentinels, "客户端响应");
+    let (log, diags) = log_and_diagnostics(&harness.gw).await;
+    assert_no_sentinels(&log, &sentinels, "网关日志");
+    for pair in [([1usize, 5usize]), ([2, 6]), ([3, 7])] {
+        let found = diags.iter().any(|entry| {
+            pair.iter().any(|index| {
+                entry
+                    .path
+                    .starts_with(&format!("messages[1].content[{index}]"))
+            })
+        });
+        assert!(
+            found,
+            "丢弃调用/结果应记诊断 paths indices={pair:?}: {diags:?}"
+        );
+    }
+    assert!(mcp.tool_calls().is_empty());
+}
+
+/// AC-4（blocked by #350）：混合普通 `tool_use` 与 `mcp_tool_use`/`mcp_tool_result` 历史按原块相对顺序
+/// 合并进同一 `tool_calls`，MCP 结果成 `role:tool`，结果后的文本不提前。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
+#[tokio::test]
+async fn ac4_history_replay_mixed_ordinary_and_mcp_block_order() {
+    let mcp = FakeMcp::start(FakeMcpConfig::with_tools(vec![weather_tool()])).await;
+    let upstream = FakeUpstream::start(vec![UpstreamReply::chat_text("继续回答")]).await;
+    let harness = spawn_harness(
+        &[EndpointSeed::chat("e_chat", MODEL, upstream.base()).bridge()],
+        BridgeSchema::Present,
+    )
+    .await;
+    let body = json!({
+        "model": MODEL,
+        "max_tokens": 64,
+        "messages": [
+            {"role": "user", "content": "混合历史"},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "说明"},
+                    {"type": "mcp_tool_use", "id": "m_1", "name": "weather", "server_name": SERVER, "input": {"city": "北京"}},
+                    {"type": "tool_use", "id": "t_1", "name": "local_calc", "input": {"expr": "1+1"}},
+                    {"type": "mcp_tool_result", "tool_use_id": "m_1", "is_error": false, "content": [{"type": "text", "text": "结果一"}]},
+                    {"type": "text", "text": "最终说明"}
+                ]
+            },
+            {"role": "user", "content": "继续"}
+        ],
+        "mcp_servers": [{"type": "url", "name": SERVER, "url": mcp.url()}],
+        "tools": [
+            {"type": "mcp_toolset", "mcp_server_name": SERVER},
+            local_calc_tool()
+        ]
+    });
+    let (status, _headers, bytes) = post_messages(&harness.gw, &body).await;
+    assert_eq!(
+        status,
+        200,
+        "混合历史回放应成功: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(response_text(&json_of(&bytes)), "继续回答");
+    let request = only_request(&upstream);
+    let sent = request.body_json();
+    let messages = sent["messages"].as_array().expect("messages");
+    let assistant_index = messages
+        .iter()
+        .position(|message| message.get("tool_calls").is_some())
+        .expect("应生成 assistant tool_calls");
+    assert_eq!(
+        messages[assistant_index]["content"], "说明",
+        "调用前的文本应与 tool_calls 同一条 assistant 消息: {sent}"
+    );
+    let calls = messages[assistant_index]["tool_calls"]
+        .as_array()
+        .expect("tool_calls");
+    assert_eq!(calls.len(), 2, "普通调用与 MCP 调用应合并: {sent}");
+    assert_eq!(calls[0]["id"], "m_1");
+    assert_eq!(calls[0]["function"]["name"], "mcp__srv__weather");
+    assert_eq!(calls[1]["id"], "t_1");
+    assert_eq!(calls[1]["function"]["name"], "local_calc");
+    let tool_index = messages
+        .iter()
+        .position(|message| message["role"] == "tool" && message["tool_call_id"] == "m_1")
+        .expect("MCP 结果应输出为 role:tool");
+    assert_eq!(messages[tool_index]["content"], "结果一");
+    assert!(tool_index > assistant_index);
+    let final_text_index = messages
+        .iter()
+        .position(|message| message["role"] == "assistant" && message["content"] == "最终说明")
+        .expect("结果后的文本应作为后续 assistant 消息");
+    assert!(
+        final_text_index > tool_index,
+        "结果后的文本不得提前到工具消息之前: {sent}"
+    );
+    let followup_index = messages
+        .iter()
+        .position(|message| message["role"] == "user" && message["content"] == "继续")
+        .expect("后续用户消息应保留");
+    assert!(followup_index > final_text_index);
+    assert!(mcp.tool_calls().is_empty());
+    assert!(mcp.methods().contains(&"tools/list".to_string()));
+}
+
+/// AC-4（blocked by #350）：回放请求不带 MCP 声明时走既有历史降级路径改写，
+/// 不进入桥接、不连接 MCP 服务器。
+#[tokio::test]
+async fn ac4_replay_without_mcp_declaration_uses_degraded_path_without_mcp_connection() {
+    let mcp = FakeMcp::start(FakeMcpConfig::with_tools(vec![weather_tool()])).await;
+    let upstream = FakeUpstream::start(vec![UpstreamReply::chat_text("降级完成")]).await;
+    let harness = spawn_harness(
+        &[EndpointSeed::chat("e_chat", MODEL, upstream.base()).bridge()],
+        BridgeSchema::Present,
+    )
+    .await;
+    let body = json!({
+        "model": MODEL,
+        "max_tokens": 64,
+        "messages": [
+            {"role": "user", "content": "查天气"},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "mcp_tool_use", "id": "h_1", "name": "weather", "server_name": SERVER, "input": {"city": "上海"}},
+                    {"type": "mcp_tool_result", "tool_use_id": "h_1", "is_error": false, "content": [{"type": "text", "text": "上海 小雨"}]}
+                ]
+            },
+            {"role": "user", "content": "继续"}
+        ]
+    });
+    let (status, _headers, bytes) = post_messages(&harness.gw, &body).await;
+    assert_eq!(
+        status,
+        200,
+        "无 MCP 声明回放应走既有历史路径: {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(response_text(&json_of(&bytes)), "降级完成");
+    assert_eq!(mcp.connections(), 0, "无 MCP 声明不得连接 MCP 服务器");
+    let request = only_request(&upstream);
+    let sent = request.body_json();
+    assert!(
+        !request.raw_text().contains("\"type\":\"mcp_tool_use\"")
+            && !request.raw_text().contains("\"type\":\"mcp_tool_result\""),
+        "降级路径应改写掉 MCP 原始内容块: {sent}"
+    );
+    let messages = sent["messages"].as_array().expect("messages");
+    let assistant_index = messages
+        .iter()
+        .position(|message| message.get("tool_calls").is_some())
+        .expect("既有历史降级应改写为 assistant tool_calls: {sent}");
+    let calls = messages[assistant_index]["tool_calls"]
+        .as_array()
+        .expect("tool_calls");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["id"], "h_1");
+    assert_eq!(
+        calls[0]["function"]["name"], "weather",
+        "非桥接降级不应用服务器映射名"
+    );
+    let tool_message = messages
+        .iter()
+        .find(|message| message["role"] == "tool" && message["tool_call_id"] == "h_1")
+        .expect("应生成 role:tool 结果");
+    assert_eq!(tool_message["content"], "上海 小雨");
+}
+
+// ─── 覆盖审核补齐：AC-5 流式混普通工具调用 ──────────────────────────────────
+
+fn normalized_tool_uses(uses: &[Value]) -> Vec<Value> {
+    uses.iter()
+        .map(|block| {
+            json!({
+                "id": block["id"],
+                "name": block["name"],
+                "input": block["input"]
+            })
+        })
+        .collect()
+}
+
+async fn run_mixed_ordinary_scenario(
+    stream: bool,
+) -> (ContentSummary, Vec<SseEvent>, usize, usize) {
+    let cfg = FakeMcpConfig::with_tools(vec![weather_tool()]).tool_reply(
+        "weather",
+        ToolCallReply::Content(vec![json!({"type": "text", "text": "晴"})]),
+    );
+    let mcp = FakeMcp::start(cfg).await;
+    let calls = [
+        ("call_m", "mcp__srv__weather", r#"{"city":"上海"}"#),
+        ("call_n", "local_calc", r#"{"expr":"1+1"}"#),
+    ];
+    let replies = if stream {
+        vec![UpstreamReply::sse(sse_chat_tool_calls(&calls))]
+    } else {
+        vec![UpstreamReply::chat_tool_calls(&calls)]
+    };
+    let upstream = FakeUpstream::start(replies).await;
+    let harness = spawn_harness(
+        &[EndpointSeed::chat("e_chat", MODEL, upstream.base()).bridge()],
+        BridgeSchema::Present,
+    )
+    .await;
+    let mut body = mcp_request(MODEL, SERVER, &mcp.url(), json!({}), None);
+    body["tools"]
+        .as_array_mut()
+        .expect("tools")
+        .push(local_calc_tool());
+    if stream {
+        body["stream"] = json!(true);
+    }
+    let (status, _headers, bytes) = post_messages(&harness.gw, &body).await;
+    assert_eq!(
+        status,
+        200,
+        "混合普通工具场景应成功 (stream={stream}): {}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let raw = String::from_utf8_lossy(&bytes).to_string();
+    let events = if stream {
+        parse_anthropic_sse(&raw)
+    } else {
+        Vec::new()
+    };
+    let summary = if stream {
+        summarize_stream(&events)
+    } else {
+        summarize_non_stream(&json_of(&bytes))
+    };
+    (
+        summary,
+        events,
+        mcp.tool_calls().len(),
+        upstream.request_count(),
+    )
+}
+
+/// AC-5：流式混普通工具调用时普通 `tool_use` 块位于 MCP 结果块之后发出，
+/// 顺序与语义同非流式等价，不进入下一轮。
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "HTTPS 自签假 MCP 依赖 Linux rustls-native-certs 读取 SSL_CERT_FILE，由 Linux CI 覆盖"
+)]
+#[tokio::test]
+async fn ac5_stream_mixed_ordinary_tool_places_tool_use_after_mcp_result() {
+    let (plain, _plain_events, plain_mcp_calls, plain_upstream) =
+        run_mixed_ordinary_scenario(false).await;
+    let (streamed, events, stream_mcp_calls, stream_upstream) =
+        run_mixed_ordinary_scenario(true).await;
+    assert_eq!(
+        plain.kinds,
+        vec!["mcp_tool_use", "mcp_tool_result", "tool_use"],
+        "非流式顺序应为桥接调用、结果、普通工具调用"
+    );
+    assert_eq!(plain.stop_reason.as_deref(), Some("tool_use"));
+    assert_eq!(streamed.kinds, plain.kinds, "流式块顺序应与非流式等价");
+    assert_eq!(streamed.stop_reason, plain.stop_reason);
+    assert_eq!(
+        normalized_uses(&streamed.mcp_uses),
+        normalized_uses(&plain.mcp_uses)
+    );
+    assert_eq!(
+        normalized_results(&streamed.mcp_results),
+        normalized_results(&plain.mcp_results)
+    );
+    assert_eq!(
+        normalized_tool_uses(&streamed.tool_uses),
+        normalized_tool_uses(&plain.tool_uses),
+        "流式普通 tool_use 的 id/name/input 应同非流式"
+    );
+    assert_eq!(plain_mcp_calls, 1);
+    assert_eq!(stream_mcp_calls, 1);
+    assert_eq!(plain_upstream, 1, "混普通调用不得进入下一轮");
+    assert_eq!(stream_upstream, 1, "流式混普通调用不得进入下一轮");
+
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.event == "message_start")
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.event == "message_stop")
+            .count(),
+        1,
+        "message_stop 应恰好一次"
+    );
+    assert_eq!(
+        events.last().map(|event| event.event.as_str()),
+        Some("message_stop")
+    );
+    let starts: Vec<(u64, String)> = events
+        .iter()
+        .filter(|event| event.event == "content_block_start")
+        .map(|event| {
+            (
+                event.data["index"].as_u64().expect("index"),
+                event.data["content_block"]["type"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        starts,
+        vec![
+            (0, "mcp_tool_use".to_string()),
+            (1, "mcp_tool_result".to_string()),
+            (2, "tool_use".to_string())
+        ],
+        "普通 tool_use 必须位于 mcp_tool_result 块之后且块序号递增: {starts:?}"
+    );
+    let stops: Vec<u64> = events
+        .iter()
+        .filter(|event| event.event == "content_block_stop")
+        .map(|event| event.data["index"].as_u64().expect("index"))
+        .collect();
+    assert_eq!(stops, vec![0, 1, 2], "每个内容块应有对应 stop: {stops:?}");
+    assert!(events.iter().any(|event| {
+        event.event == "content_block_delta"
+            && event.data["index"] == 0
+            && event.data["delta"]["type"] == "input_json_delta"
+    }));
+    let result_start_pos = events
+        .iter()
+        .position(|event| {
+            event.event == "content_block_start"
+                && event.data["index"] == 1
+                && event.data["content_block"]["type"] == "mcp_tool_result"
+        })
+        .expect("应发出 mcp_tool_result 块");
+    let tool_start_pos = events
+        .iter()
+        .position(|event| {
+            event.event == "content_block_start"
+                && event.data["index"] == 2
+                && event.data["content_block"]["type"] == "tool_use"
+        })
+        .expect("应发出普通 tool_use 块");
+    assert!(
+        tool_start_pos > result_start_pos,
+        "普通 tool_use 块应在 mcp_tool_result 之后发出"
+    );
+    assert!(!events.iter().any(|event| event.event == "error"));
 }

@@ -13,7 +13,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::common::{chat_client, random_token, read_log, spawn_gateway, TestGateway};
@@ -152,6 +152,10 @@ pub async fn build_registry_db(path: &Path, seeds: &[EndpointSeed], schema: Brid
         .execute(&pool)
         .await
         .expect("建 endpoints 表");
+    sqlx::query("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        .execute(&pool)
+        .await
+        .expect("建 settings 表");
     sqlx::query(
         "INSERT INTO providers (id, name, credential_ref, enabled) VALUES ('p1', 'Provider One', 'DEEPSEEK_API_KEY', 1)",
     )
@@ -249,6 +253,37 @@ pub async fn set_bridge_enabled(db_path: &Path, endpoint_id: &str, enabled: bool
         .await
         .expect("更新 mcp_bridge_enabled");
     pool.close().await;
+}
+
+pub async fn set_setting(db_path: &Path, key: &str, value: &str) {
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(SqliteConnectOptions::new().filename(db_path))
+        .await
+        .expect("打开登记库写 settings");
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )
+    .bind(key)
+    .bind(value)
+    .execute(&pool)
+    .await
+    .expect("写 settings");
+    pool.close().await;
+}
+
+pub async fn get_snapshot(gw: &TestGateway, admin_token: &str) -> Value {
+    let resp = chat_client()
+        .get(format!("{}/admin/snapshot", gw.base))
+        .header("authorization", format!("Bearer {admin_token}"))
+        .send()
+        .await
+        .expect("发送 snapshot 请求");
+    let status = resp.status().as_u16();
+    let body: Value = resp.json().await.expect("snapshot 响应是 JSON");
+    assert_eq!(status, 200, "snapshot 应成功: {body}");
+    body
 }
 
 pub async fn reload_gateway(gw: &TestGateway, admin_token: &str) -> Value {
@@ -690,16 +725,20 @@ async fn upstream_handler(State(state): State<Arc<UpstreamState>>, req: Request)
 
 #[derive(Clone, Debug)]
 pub struct FakeTool {
-    pub name: &'static str,
-    pub description: &'static str,
+    pub name: String,
+    pub description: String,
     pub input_schema: Value,
 }
 
 impl FakeTool {
-    pub fn new(name: &'static str, description: &'static str, input_schema: Value) -> Self {
+    pub fn new(
+        name: impl Into<String>,
+        description: impl Into<String>,
+        input_schema: Value,
+    ) -> Self {
         Self {
-            name,
-            description,
+            name: name.into(),
+            description: description.into(),
             input_schema,
         }
     }
@@ -725,7 +764,7 @@ pub struct FakeMcpConfig {
     pub initialize_status: Option<u16>,
     pub tools_list_status: Option<u16>,
     pub tools_list_rpc_error: Option<(i64, String)>,
-    pub tool_replies: HashMap<&'static str, ToolCallReply>,
+    pub tool_replies: HashMap<String, ToolCallReply>,
     pub session_id: String,
 }
 
@@ -753,8 +792,8 @@ impl FakeMcpConfig {
         }
     }
 
-    pub fn tool_reply(mut self, tool: &'static str, reply: ToolCallReply) -> Self {
-        self.tool_replies.insert(tool, reply);
+    pub fn tool_reply(mut self, tool: &str, reply: ToolCallReply) -> Self {
+        self.tool_replies.insert(tool.to_string(), reply);
         self
     }
 }
@@ -767,6 +806,8 @@ pub struct McpRecordedRequest {
     pub headers: HashMap<String, String>,
     pub path: String,
     pub body: String,
+    /// 请求到达相对时间，用于核对多服务器的声明顺序发现。
+    pub received_at: Instant,
 }
 
 impl McpRecordedRequest {
@@ -1001,6 +1042,7 @@ async fn serve_mcp_http<S: AsyncReadExt + AsyncWriteExt + Unpin>(
             headers: parsed.headers.clone(),
             path: parsed.path.clone(),
             body: body_text,
+            received_at: Instant::now(),
         });
 
     if let Some(status) = state.cfg.auth_status {
@@ -1116,9 +1158,9 @@ async fn serve_mcp_http<S: AsyncReadExt + AsyncWriteExt + Unpin>(
                 .iter()
                 .map(|tool| {
                     json!({
-                        "name": tool.name,
-                        "description": tool.description,
-                        "inputSchema": tool.input_schema
+                        "name": tool.name.clone(),
+                        "description": tool.description.clone(),
+                        "inputSchema": tool.input_schema.clone()
                     })
                 })
                 .collect();
@@ -1241,6 +1283,53 @@ impl PlainHttpRecorder {
 
     pub fn bytes(&self) -> Vec<u8> {
         self.bytes.lock().expect("明文记录锁").clone()
+    }
+}
+
+// ─── 接受即断开的 TCP 假服务器（用于制造确定性连接失败并记录尝试次数） ─────────
+
+pub struct DroppingServer {
+    pub addr: SocketAddr,
+    connections: Arc<AtomicUsize>,
+    handle: JoinHandle<()>,
+}
+
+impl Drop for DroppingServer {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+impl DroppingServer {
+    pub async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("绑定立即断开的 TCP 假服务器");
+        let addr = listener.local_addr().expect("地址");
+        let connections = Arc::new(AtomicUsize::new(0));
+        let accept_connections = connections.clone();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((tcp, _)) = listener.accept().await else {
+                    break;
+                };
+                accept_connections.fetch_add(1, Ordering::SeqCst);
+                drop(tcp);
+            }
+        });
+        Self {
+            addr,
+            connections,
+            handle,
+        }
+    }
+
+    pub fn http_base(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    pub fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
     }
 }
 

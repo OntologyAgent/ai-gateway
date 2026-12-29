@@ -128,6 +128,7 @@ pub(super) fn validate_endpoint(op: &Op) -> Vec<String> {
         input_modalities,
         effort_levels,
         effort_default,
+        mcp_bridge_enabled,
         ..
     } = op
     else {
@@ -152,6 +153,9 @@ pub(super) fn validate_endpoint(op: &Op) -> Vec<String> {
     }
     if model_kind != "chat" {
         errors.push(format!("model_kind 目前只支持 chat：{model_kind}"));
+    }
+    if *mcp_bridge_enabled == Some(true) && native_format != "openai_chat" {
+        errors.push("只有 openai_chat 接入点可以开启 MCP 桥接（mcp_bridge_enabled）".into());
     }
     if !(0..=10_000).contains(priority) {
         errors.push(format!("priority 超出范围 0..=10000：{priority}"));
@@ -1298,6 +1302,18 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
             "{store}的展示用列不全（这组要有：{names}），存不了{what}。{advice}；其它字段照常可改。"
         ));
     }
+    if matches!(
+        op,
+        Op::EndpointUpsert {
+            mcp_bridge_enabled: Some(_),
+            ..
+        }
+    ) && !display.endpoint_bridge
+    {
+        errors.push(format!(
+            "登记库的 endpoints 表没有 {ENDPOINT_BRIDGE_COLUMN} 列，存不了 MCP 桥接开关（endpoints.{ENDPOINT_BRIDGE_COLUMN}）。先运行 admin migrate --registry <path> 补齐"
+        ));
+    }
     errors
 }
 
@@ -1415,6 +1431,8 @@ pub(super) struct DisplayColumns {
     /// providers 上存密文的那几列（凭证）齐不齐。
     pub(super) provider_credentials: bool,
     pub(super) endpoint: bool,
+    /// 登记库 endpoints 有没有 mcp_bridge_enabled 列（#349，迁移版本 12 补列）。
+    pub(super) endpoint_bridge: bool,
     /// 身份库的 organizations 有没有展示名列。
     pub(super) org_name: bool,
     /// 身份库的 organizations 有没有成本中心列（M1.5）。
@@ -1507,6 +1525,7 @@ impl DisplayColumns {
             provider_catalog: Self::has_all(pool, "providers", &PROVIDER_CATALOG_COLUMNS).await,
             provider_credentials: Self::has_all(pool, "providers", &PROVIDER_SECRET_COLUMNS).await,
             endpoint: Self::has_all(pool, "endpoints", &ENDPOINT_DISPLAY_COLUMNS).await,
+            endpoint_bridge: Self::has(pool, "endpoints", ENDPOINT_BRIDGE_COLUMN).await,
             settings: !schema::table_columns(pool, "settings").await.is_empty(),
             model_catalog: !schema::table_columns(pool, "model_groups").await.is_empty()
                 && !schema::table_columns(pool, "model_group_visibility")

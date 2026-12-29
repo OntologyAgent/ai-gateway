@@ -66,8 +66,31 @@ fn note(diagnostics: &mut Vec<Diagnostic>, code: &'static str, path: impl Into<S
     diagnostics.push(Diagnostic::new(code, path, DiagnosticLevel::Warn));
 }
 
+/// #349：桥接分支的请求转换上下文。已发现并映射好的 MCP 工具作为普通函数工具追加给上游；
+/// 历史 MCP 块的名称映射复用 #350 的配对与改写规则，上下文只在此处携带权威映射。
+#[derive(Debug, Clone, Default)]
+pub struct BridgeContext {
+    pub tools: Vec<BridgeTool>,
+}
+
+/// 一个已启用并完成确定性命名映射的 MCP 工具。
+#[derive(Debug, Clone)]
+pub struct BridgeTool {
+    pub upstream_name: String,
+    pub description: Option<String>,
+    pub parameters: Value,
+}
+
 /// Anthropic Messages 请求体 → OpenAI Chat Completions 请求体。
 pub fn to_chat_request(input: &Value) -> Result<UpstreamRequest, ConversionError> {
+    to_chat_request_with_bridge(input, None)
+}
+
+/// 带桥接上下文的转换入口：普通非 MCP 工具按原顺序转换，桥接工具追加在后。
+pub fn to_chat_request_with_bridge(
+    input: &Value,
+    bridge: Option<&BridgeContext>,
+) -> Result<UpstreamRequest, ConversionError> {
     let Some(object) = input.as_object() else {
         return Err(ConversionError::new("request body must be a JSON object"));
     };
@@ -158,7 +181,7 @@ pub fn to_chat_request(input: &Value) -> Result<UpstreamRequest, ConversionError
         }
     }
 
-    convert_tools(object, &mut out, &mut diagnostics);
+    convert_tools(object, &mut out, &mut diagnostics, bridge);
     convert_tool_choice(object, &mut out, &mut diagnostics);
 
     const HANDLED: &[&str] = &[
@@ -457,6 +480,7 @@ fn convert_tools(
     object: &Map<String, Value>,
     out: &mut Map<String, Value>,
     diagnostics: &mut Vec<Diagnostic>,
+    bridge: Option<&BridgeContext>,
 ) {
     let Some(tools) = object.get("tools").and_then(Value::as_array) else {
         return;
@@ -482,6 +506,17 @@ fn convert_tools(
             .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
         function.insert("parameters".to_string(), parameters);
         converted.push(json!({"type": "function", "function": Value::Object(function)}));
+    }
+    if let Some(bridge) = bridge {
+        for tool in &bridge.tools {
+            let mut function = Map::new();
+            function.insert("name".to_string(), json!(tool.upstream_name));
+            if let Some(description) = &tool.description {
+                function.insert("description".to_string(), json!(description));
+            }
+            function.insert("parameters".to_string(), tool.parameters.clone());
+            converted.push(json!({"type": "function", "function": Value::Object(function)}));
+        }
     }
     if !converted.is_empty() {
         out.insert("tools".to_string(), Value::Array(converted));

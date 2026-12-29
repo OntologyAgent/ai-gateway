@@ -173,25 +173,17 @@ pub async fn handle_messages(State(state): State<AppState>, req: Request) -> Res
     //       不为了一个罕见后缀把整条直通链路改成「解析-重发」。
     let decoded = crate::model_name::strip_model_suffix_from_body(decoded);
 
-    // 3b-3. 给 OpenAI Chat 上游准备的请求体：只有选到 openai_chat 接入点才会用到，
-    //       原生 Anthropic 接入点仍走逐字节直通。转换失败只留诊断，不拒绝直通面。
-    let chat_body: Option<Bytes> = serde_json::from_slice::<serde_json::Value>(&decoded)
-        .ok()
-        .and_then(
-            |value| match crate::anthropic_chat::to_chat_request(&value) {
-                Ok(converted) => {
-                    crate::wire::diagnostics::emit_all(&converted.diagnostics);
-                    Some(Bytes::from(
-                        serde_json::to_vec(&converted.body)
-                            .expect("OpenAI Chat 上游请求体一定序列化成 JSON"),
-                    ))
-                }
-                Err(error) => {
-                    crate::wire::diagnostics::emit_all(&error.diagnostics);
-                    None
-                }
-            },
-        );
+    // 3b-3. #349：解析一次请求体，既给 OpenAI Chat 转换准备，也检测是否带 MCP 声明。
+    let parsed = serde_json::from_slice::<serde_json::Value>(&decoded).ok();
+    let mcp_declared = parsed
+        .as_ref()
+        .is_some_and(crate::mcp_bridge::has_mcp_declaration);
+    // 不带 MCP 声明时按原链路预转换（保持既有诊断时机与行为）；带声明时由分支决定怎么转。
+    let chat_body: Option<Bytes> = if mcp_declared {
+        None
+    } else {
+        parsed.as_ref().and_then(converted_chat_body)
+    };
 
     // 3c. 选路 + 熔断 + 发送。三条入口共用 router::send：
     //     熔断按部署分键，失败按全局默认顺序换下一家。
@@ -278,33 +270,136 @@ pub async fn handle_messages(State(state): State<AppState>, req: Request) -> Res
         }
     }
     let send_started = std::time::Instant::now();
-    let routed = crate::router::send(
-        &state,
-        &request_id,
-        group.as_deref(),
-        crate::registry::NativeFormat::AnthropicMessages,
-        &|base, key, format| match format {
-            crate::registry::NativeFormat::AnthropicMessages => (
-                upstream_url(
-                    &crate::router::endpoint_of(base, format),
-                    parts.uri.query().unwrap_or(""),
+    let branch_of = |endpoint: &crate::registry::Endpoint| match endpoint.native_format {
+        crate::registry::NativeFormat::AnthropicMessages => crate::router::BranchKind::Native,
+        crate::registry::NativeFormat::OpenAiChat if endpoint.mcp_bridge_enabled => {
+            crate::router::BranchKind::Bridge
+        }
+        crate::registry::NativeFormat::OpenAiChat => crate::router::BranchKind::Degrade,
+        crate::registry::NativeFormat::OpenAiResponses => crate::router::BranchKind::Native,
+    };
+    let registry = state.registry_snapshot();
+    let selection = if mcp_declared {
+        match (registry.as_deref(), group.as_deref()) {
+            (Some(registry), Some(model)) => Some(crate::router::select_branch(
+                &state,
+                registry,
+                model,
+                crate::registry::NativeFormat::AnthropicMessages,
+                &branch_of,
+            )),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let build =
+        |base: &str, key: &crate::secret::SecretString, format: crate::registry::NativeFormat| {
+            match format {
+                crate::registry::NativeFormat::AnthropicMessages => (
+                    upstream_url(
+                        &crate::router::endpoint_of(base, format),
+                        parts.uri.query().unwrap_or(""),
+                    ),
+                    build_upstream_headers(&parts.headers, key, was_decoded),
+                    decoded.clone(),
                 ),
-                build_upstream_headers(&parts.headers, key, was_decoded),
-                decoded.clone(),
-            ),
-            crate::registry::NativeFormat::OpenAiChat => (
-                crate::router::endpoint_of(base, format),
-                build_openai_headers(key),
-                chat_body.clone().unwrap_or_else(|| decoded.clone()),
-            ),
-            _ => (
-                crate::router::endpoint_of(base, format),
-                build_openai_headers(key),
-                decoded.clone(),
-            ),
-        },
-    )
-    .await;
+                crate::registry::NativeFormat::OpenAiChat => (
+                    crate::router::endpoint_of(base, format),
+                    build_openai_headers(key),
+                    chat_body.clone().unwrap_or_else(|| decoded.clone()),
+                ),
+                _ => (
+                    crate::router::endpoint_of(base, format),
+                    build_openai_headers(key),
+                    decoded.clone(),
+                ),
+            }
+        };
+    let routed = match selection {
+        None | Some(crate::router::BranchSelection::SingleUpstream) => {
+            crate::router::send(
+                &state,
+                &request_id,
+                group.as_deref(),
+                crate::registry::NativeFormat::AnthropicMessages,
+                &build,
+            )
+            .await
+        }
+        Some(crate::router::BranchSelection::Unavailable) => {
+            observe::emit(&observe::gateway_rejection(
+                &request_id,
+                &path,
+                503,
+                observe::Outcome::Completed,
+                started.elapsed().as_millis() as u64,
+            ));
+            if let Some(u) = usage {
+                u.finish(started, None, 503);
+            }
+            return circuit_open_response(&request_id);
+        }
+        Some(crate::router::BranchSelection::Selected {
+            kind: crate::router::BranchKind::Bridge,
+            candidates,
+        }) => {
+            let candidates = candidates.into_iter().cloned().collect();
+            let request = parsed.clone().unwrap_or(serde_json::Value::Null);
+            let request_model = group.clone().or_else(|| {
+                request
+                    .get("model")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            });
+            return crate::mcp_bridge::handle_bridge(crate::mcp_bridge::BridgeInput {
+                state: state.clone(),
+                request_id: request_id.clone(),
+                path: path.clone(),
+                started,
+                send_started,
+                request_model,
+                request,
+                candidates,
+                usage,
+            })
+            .await;
+        }
+        Some(crate::router::BranchSelection::Selected { kind, candidates }) => {
+            let branch_chat_body = match kind {
+                crate::router::BranchKind::Degrade => chat_body
+                    .clone()
+                    .or_else(|| parsed.as_ref().and_then(converted_chat_body)),
+                _ => chat_body.clone(),
+            };
+            let branch_build =
+                |base: &str,
+                 key: &crate::secret::SecretString,
+                 format: crate::registry::NativeFormat| {
+                    match format {
+                        crate::registry::NativeFormat::AnthropicMessages => (
+                            upstream_url(
+                                &crate::router::endpoint_of(base, format),
+                                parts.uri.query().unwrap_or(""),
+                            ),
+                            build_upstream_headers(&parts.headers, key, was_decoded),
+                            decoded.clone(),
+                        ),
+                        crate::registry::NativeFormat::OpenAiChat => (
+                            crate::router::endpoint_of(base, format),
+                            build_openai_headers(key),
+                            branch_chat_body.clone().unwrap_or_else(|| decoded.clone()),
+                        ),
+                        _ => (
+                            crate::router::endpoint_of(base, format),
+                            build_openai_headers(key),
+                            decoded.clone(),
+                        ),
+                    }
+                };
+            crate::router::send_selected(&state, &request_id, &candidates, &branch_build).await
+        }
+    };
     let crate::router::Routed {
         outcome,
         attempts,
@@ -510,6 +605,22 @@ fn anthropic_json_response(status: u16, body: &[u8], request_id: &str) -> Respon
     )
         .into_response();
     with_request_id(resp, request_id)
+}
+
+fn converted_chat_body(value: &serde_json::Value) -> Option<Bytes> {
+    match crate::anthropic_chat::to_chat_request(value) {
+        Ok(converted) => {
+            crate::wire::diagnostics::emit_all(&converted.diagnostics);
+            Some(Bytes::from(
+                serde_json::to_vec(&converted.body)
+                    .expect("OpenAI Chat 上游请求体一定序列化成 JSON"),
+            ))
+        }
+        Err(error) => {
+            crate::wire::diagnostics::emit_all(&error.diagnostics);
+            None
+        }
+    }
 }
 
 fn requested_model(body: &Bytes) -> Option<String> {

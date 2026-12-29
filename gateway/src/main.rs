@@ -23,6 +23,7 @@ mod forward;
 mod governance;
 mod identity;
 mod import_credentials;
+mod mcp_bridge;
 mod messages;
 mod migrate;
 mod model_name;

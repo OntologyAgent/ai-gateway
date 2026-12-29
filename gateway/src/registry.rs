@@ -48,7 +48,7 @@ impl NativeFormat {
 
 /// 一个可路由单元：凭证 + 模型 + 协议 + 接入点。只携带选路与转发要读的字段——
 /// 组名在 `Registry::by_group` 的键上，凭证变量名只进快照哈希（`RowValues`），都不随它流转。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Endpoint {
     /// 稳定标识，来自登记表主键。熔断器按它分键。
     pub id: String,
@@ -70,6 +70,8 @@ pub struct Endpoint {
     pub context_window: Option<i64>,
     /// 单次响应输出上限，含思考 token。
     pub max_output_tokens: Option<i64>,
+    /// #349：是否对 OpenAI Chat 上游启用 MCP 桥接；默认关闭，非 openai_chat 一律按关闭。
+    pub mcp_bridge_enabled: bool,
 }
 
 /// 类别键与固定顺序（#186）：`changed_categories` 按此顺序输出。
@@ -156,10 +158,11 @@ pub struct SnapshotMeta {
     ///    `circuit, usage_timezone` 各算一个类别指纹（SHA-256，小写十六进制）：
     ///    - `endpoints`：加载查询的全部结果行，过滤条件与加载查询一致
     ///      `endpoints.enabled = 1 AND providers.enabled = 1 AND model_kind = 'chat'` 并 JOIN
-    ///      `providers`。按 `id` 升序，每行 13 个字段：`id, model_name, native_format,`
+    ///      `providers`。按 `id` 升序，每行 14 个字段：`id, model_name, native_format,`
     ///      `provider_name, upstream_model, base_url, priority, model_version,`
     ///      `context_window, max_output_tokens, credential_ref, credential_mode,`
-    ///      `credential_ciphertext_digest`。`credential_mode` 只在 `stored`（大小写不敏感）
+    ///      `credential_ciphertext_digest, mcp_bridge_enabled`。`mcp_bridge_enabled` 缺列按 0（关闭）。
+    ///      `credential_mode` 只在 `stored`（大小写不敏感）
     ///      时写 `stored`，否则为空；密文去掉首尾空白后非空时写其 SHA-256 摘要，否则为空。
     ///    - `model_groups`：模型组按 `id` 升序，字段 `id, display_name, description,`
     ///      `published, default_context_window, default_max_output_tokens, sort_strategy,`
@@ -355,6 +358,8 @@ struct RowValues {
     /// 两列按归一化后的凭证来源与密文摘要进 endpoints 指纹，明文与密文原文都不进。
     credential_mode: Option<String>,
     credential_ciphertext: Option<String>,
+    /// #349：老库没有 mcp_bridge_enabled 列时按 0（关闭）参与指纹。
+    mcp_bridge_enabled: bool,
 }
 
 fn read_row_values(row: &SqliteRow) -> Result<RowValues, sqlx::Error> {
@@ -372,6 +377,7 @@ fn read_row_values(row: &SqliteRow) -> Result<RowValues, sqlx::Error> {
         credential_ref: row.try_get("p_credential")?,
         credential_mode: row.try_get::<Option<String>, _>("p_mode").ok().flatten(),
         credential_ciphertext: row.try_get::<Option<String>, _>("p_cipher").ok().flatten(),
+        mcp_bridge_enabled: row.try_get::<i64, _>("d_bridge").unwrap_or(0) != 0,
     })
 }
 
@@ -442,6 +448,7 @@ fn canonical_line(v: &RowValues) -> String {
         encode_text(&v.credential_ref),
         encode_text(&credential_mode),
         encode_text(&ciphertext_digest),
+        encode_bool(v.mcp_bridge_enabled).to_string(),
     ]
     .join("\u{1F}")
         + "\n"
@@ -706,14 +713,20 @@ pub const REQUIRED_TABLES: [crate::schema::RequiredTable; 2] = [
 ];
 
 /// v1 只服务对话类模型。embedding / rerank 等即使登记了也不进候选池。
-const LOAD_SQL_BASE: &str = "SELECT d.id AS d_id, d.model_name AS d_group, d.native_format AS d_format, d.upstream_model AS d_model, d.base_url AS d_base, d.priority AS d_priority, d.model_version AS d_version, d.context_window AS d_ctx, d.max_output_tokens AS d_max_out, p.name AS p_name, p.credential_ref AS p_credential FROM endpoints d JOIN providers p ON p.id = d.provider_id WHERE d.enabled = 1 AND p.enabled = 1 AND d.model_kind = 'chat'";
+const LOAD_SQL_BASE: &str = "SELECT d.id AS d_id, d.model_name AS d_group, d.native_format AS d_format, d.upstream_model AS d_model, d.base_url AS d_base, d.priority AS d_priority, d.model_version AS d_version, d.context_window AS d_ctx, d.max_output_tokens AS d_max_out, p.name AS p_name, p.credential_ref AS p_credential, 0 AS d_bridge FROM endpoints d JOIN providers p ON p.id = d.provider_id WHERE d.enabled = 1 AND p.enabled = 1 AND d.model_kind = 'chat'";
 
 /// 带密文两列的版本（M2.1）。老库没有这两列时仍用上面那条——读路径不能因为
 /// 少了可选列就起不来。加载与库侧探测必须选同一条，否则两边的哈希会不一致。
-const LOAD_SQL_SECRET: &str = "SELECT d.id AS d_id, d.model_name AS d_group, d.native_format AS d_format, d.upstream_model AS d_model, d.base_url AS d_base, d.priority AS d_priority, d.model_version AS d_version, d.context_window AS d_ctx, d.max_output_tokens AS d_max_out, p.name AS p_name, p.credential_ref AS p_credential, p.credential_mode AS p_mode, p.credential_ciphertext AS p_cipher FROM endpoints d JOIN providers p ON p.id = d.provider_id WHERE d.enabled = 1 AND p.enabled = 1 AND d.model_kind = 'chat'";
+const LOAD_SQL_SECRET: &str = "SELECT d.id AS d_id, d.model_name AS d_group, d.native_format AS d_format, d.upstream_model AS d_model, d.base_url AS d_base, d.priority AS d_priority, d.model_version AS d_version, d.context_window AS d_ctx, d.max_output_tokens AS d_max_out, p.name AS p_name, p.credential_ref AS p_credential, p.credential_mode AS p_mode, p.credential_ciphertext AS p_cipher, 0 AS d_bridge FROM endpoints d JOIN providers p ON p.id = d.provider_id WHERE d.enabled = 1 AND p.enabled = 1 AND d.model_kind = 'chat'";
 
-async fn load_sql(pool: &sqlx::SqlitePool) -> &'static str {
-    let columns = sqlx::query("SELECT name FROM pragma_table_info('providers')")
+/// 带可选 `mcp_bridge_enabled` 列的版本（#349）：老库缺列时用 `0 AS d_bridge`，两边指纹一致。
+const LOAD_SQL_BASE_BRIDGE: &str = "SELECT d.id AS d_id, d.model_name AS d_group, d.native_format AS d_format, d.upstream_model AS d_model, d.base_url AS d_base, d.priority AS d_priority, d.model_version AS d_version, d.context_window AS d_ctx, d.max_output_tokens AS d_max_out, p.name AS p_name, p.credential_ref AS p_credential, d.mcp_bridge_enabled AS d_bridge FROM endpoints d JOIN providers p ON p.id = d.provider_id WHERE d.enabled = 1 AND p.enabled = 1 AND d.model_kind = 'chat'";
+
+const LOAD_SQL_SECRET_BRIDGE: &str = "SELECT d.id AS d_id, d.model_name AS d_group, d.native_format AS d_format, d.upstream_model AS d_model, d.base_url AS d_base, d.priority AS d_priority, d.model_version AS d_version, d.context_window AS d_ctx, d.max_output_tokens AS d_max_out, p.name AS p_name, p.credential_ref AS p_credential, p.credential_mode AS p_mode, p.credential_ciphertext AS p_cipher, d.mcp_bridge_enabled AS d_bridge FROM endpoints d JOIN providers p ON p.id = d.provider_id WHERE d.enabled = 1 AND p.enabled = 1 AND d.model_kind = 'chat'";
+
+async fn table_columns(pool: &sqlx::SqlitePool, table: &str) -> Vec<String> {
+    let sql = format!("SELECT name FROM pragma_table_info('{table}')");
+    sqlx::query(sqlx::AssertSqlSafe(sql))
         .fetch_all(pool)
         .await
         .map(|rows| {
@@ -721,12 +734,22 @@ async fn load_sql(pool: &sqlx::SqlitePool) -> &'static str {
                 .map(|row| row.get::<String, _>("name"))
                 .collect::<Vec<_>>()
         })
-        .unwrap_or_default();
-    let has = |name: &str| columns.iter().any(|column| column == name);
-    if has("credential_mode") && has("credential_ciphertext") {
-        LOAD_SQL_SECRET
-    } else {
-        LOAD_SQL_BASE
+        .unwrap_or_default()
+}
+
+async fn load_sql(pool: &sqlx::SqlitePool) -> &'static str {
+    let providers = table_columns(pool, "providers").await;
+    let endpoints = table_columns(pool, "endpoints").await;
+    let has_provider = |name: &str| providers.iter().any(|column| column == name);
+    let has_bridge = endpoints
+        .iter()
+        .any(|column| column == "mcp_bridge_enabled");
+    let has_secret = has_provider("credential_mode") && has_provider("credential_ciphertext");
+    match (has_secret, has_bridge) {
+        (true, true) => LOAD_SQL_SECRET_BRIDGE,
+        (true, false) => LOAD_SQL_SECRET,
+        (false, true) => LOAD_SQL_BASE_BRIDGE,
+        (false, false) => LOAD_SQL_BASE,
     }
 }
 
@@ -1221,6 +1244,8 @@ impl Registry {
         credential_refs.dedup();
 
         for (v, native_format, api_key) in prepared {
+            let mcp_bridge_enabled =
+                native_format == NativeFormat::OpenAiChat && v.mcp_bridge_enabled;
             by_group.entry(v.group.clone()).or_default().push(Endpoint {
                 id: v.id,
                 native_format,
@@ -1232,6 +1257,7 @@ impl Registry {
                 model_version: v.model_version,
                 context_window: v.context_window,
                 max_output_tokens: v.max_output_tokens,
+                mcp_bridge_enabled,
             });
         }
 
@@ -1435,6 +1461,7 @@ mod tests {
             credential_ref: "DEEPSEEK_API_KEY".to_string(),
             credential_mode: None,
             credential_ciphertext: None,
+            mcp_bridge_enabled: false,
         }
     }
 
@@ -1455,6 +1482,8 @@ mod tests {
                 model_version: v.model_version,
                 context_window: v.context_window,
                 max_output_tokens: v.max_output_tokens,
+                mcp_bridge_enabled: v.mcp_bridge_enabled
+                    && NativeFormat::parse(&v.format_raw) == Some(NativeFormat::OpenAiChat),
             });
         }
         for group in by_group.values_mut() {
@@ -1973,6 +2002,7 @@ mod routes_export_tests {
             model_version: None,
             context_window: None,
             max_output_tokens: None,
+            mcp_bridge_enabled: false,
         }
     }
 

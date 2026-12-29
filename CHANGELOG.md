@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- 网关支持把 Anthropic MCP 工具请求桥接到 OpenAI Chat 上游：管理员可在 `openai_chat` 接入点开启「MCP 桥接」（默认关闭，旧登记库按关闭处理，需运行 `admin migrate --registry` 补齐开关列；非 `openai_chat` 接入点开启会被拒绝）；带 `mcp_servers` 或 `mcp_toolset` 声明的请求在开启桥接时由网关校验仅允许 `https://`、连接 MCP 服务器发现并按启用范围映射工具、代执行工具调用并在多轮上游请求间循环，以 Anthropic `mcp_tool_use` / `mcp_tool_result` 块形状（含流式）返回并累加各轮用量；关闭开关仍按原规则降级且不连接 MCP，原生接入点原样直通；仅 HTTPS、声明校验、连接/授权/发现/工具不存在/工具执行失败按固定 Anthropic 错误信封返回且不泄露地址、令牌与原始错误。
 - `/v1/chat/completions` 与 `/v1/responses` 发往 Anthropic 上游时，转换后的响应会带上上游的限流与重试提示（如 `retry-after`、`x-should-retry`、`anthropic-*` 限流头、`cache-control` 和上游请求编号），响应内容类型仍是入口自己的格式，流式响应继续固定不缓存；上游返回 3xx 重定向时改为原样返回状态码、`Location`、原始响应体和白名单响应头，不再改写成 502，网关自身仍不跟随重定向，也不会把上游密钥或非白名单响应头带给客户端。选到 `openai_chat` 上游的 `/v1/messages` 与 `/v1/responses` 组合保持原行为。
 - 重载结果说明被跳过的启用接入点：网关 `POST /admin/reload` 成功体在原有字段不变的基础上新增 `loaded_endpoint_count`（真正加载进入选路表的接入点数）与 `skipped_endpoints`（被跳过接入点按编号升序列出 `endpoint_id`、`reason`、`reason_text`，原因句与快照诊断同源同句，覆盖缺密文、缺总钥匙、密文解不开、凭证环境变量未设四类）；没有跳过时 `skipped_endpoints` 为空数组；「待重载」页结果提示卡在存在跳过时以警示色显示加载成功数与未加载数并逐条列出原因，全部跳过时明确写加载 0 个与本次没有启用接入点生效，与 #188 的清空确认互斥，不泄露凭证值、密文或总钥匙；跳过判定与选路行为不变。
 

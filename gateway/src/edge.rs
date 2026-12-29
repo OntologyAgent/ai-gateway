@@ -155,11 +155,65 @@ pub fn response_headers_to_client(upstream: &HeaderMap, request_id: &str) -> Hea
             out.append(name, value.clone());
         }
     }
+    insert_request_id(&mut out, request_id);
+    out
+}
+
+/// 转换响应的非流式响应头：入口协议 `content-type: application/json`。
+///
+/// 响应体由网关重新编码，上游 `content-type` / `content-encoding` 不透传；其余白名单头
+/// 按上游原值转发（上游没有 `cache-control` 就不写），并追加网关 `x-request-id`。
+pub fn conversion_json_response_headers(upstream: &HeaderMap, request_id: &str) -> HeaderMap {
+    conversion_response_headers(upstream, request_id, false)
+}
+
+/// 转换响应的流式响应头：入口协议 `content-type: text/event-stream`，`cache-control: no-store`
+/// 固定不被上游覆盖；其余白名单头按上游原值转发，并追加网关 `x-request-id`。
+pub fn conversion_stream_response_headers(upstream: &HeaderMap, request_id: &str) -> HeaderMap {
+    conversion_response_headers(upstream, request_id, true)
+}
+
+fn conversion_response_headers(upstream: &HeaderMap, request_id: &str, stream: bool) -> HeaderMap {
+    // 白名单、逐跳与 `content-length` 过滤复用直通规则；转换响应体重编码后只改写
+    // `content-type` / `content-encoding`，流式再固定 `cache-control: no-store`。
+    let mut out = response_headers_to_client(upstream, request_id);
+    out.remove(axum::http::header::CONTENT_ENCODING);
+    if stream {
+        out.remove(axum::http::header::CACHE_CONTROL);
+        out.insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        );
+    }
+    out.insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static(if stream {
+            "text/event-stream"
+        } else {
+            "application/json"
+        }),
+    );
+    out
+}
+
+/// 3xx 原样透传响应头：白名单规则 + 逐值复制上游 `Location` + 追加网关 `x-request-id`。
+///
+/// 与直通入口 `forward::relay` 共用同一份构造；网关自身不跟随重定向。
+pub fn redirect_response_headers_to_client(upstream: &HeaderMap, request_id: &str) -> HeaderMap {
+    let mut out = response_headers_to_client(upstream, request_id);
+    for value in upstream.get_all(axum::http::header::LOCATION) {
+        if let Ok(value) = axum::http::HeaderValue::from_bytes(value.as_bytes()) {
+            out.append(axum::http::header::LOCATION, value);
+        }
+    }
+    out
+}
+
+fn insert_request_id(out: &mut HeaderMap, request_id: &str) {
     out.insert(
         axum::http::header::HeaderName::from_static("x-request-id"),
         axum::http::HeaderValue::from_str(request_id).expect("request_id is a valid header value"),
     );
-    out
 }
 
 #[cfg(test)]
@@ -402,5 +456,88 @@ mod tests {
             "proxy-custom"
         )));
         assert!(!is_hop_by_hop_or_proxy(&HeaderName::from_static("proxy")));
+    }
+
+    #[test]
+    fn conversion_json_headers_forward_whitelist_and_rewrite_content_headers() {
+        let mut upstream = HeaderMap::new();
+        upstream.insert(h("content-type"), HeaderValue::from_static("text/plain"));
+        upstream.insert(h("content-encoding"), HeaderValue::from_static("gzip"));
+        upstream.insert(h("cache-control"), HeaderValue::from_static("max-age=60"));
+        upstream.insert(h("retry-after"), HeaderValue::from_static("30"));
+        upstream.insert(h("x-should-retry"), HeaderValue::from_static("true"));
+        upstream.insert(
+            h("anthropic-ratelimit-unified-status"),
+            HeaderValue::from_static("allowed"),
+        );
+        upstream.insert(h("request-id"), HeaderValue::from_static("upstream-1"));
+        upstream.insert(h("x-upstream-only"), HeaderValue::from_static("leak-me"));
+        upstream.insert(h("set-cookie"), HeaderValue::from_static("session=secret"));
+        upstream.insert(h("content-length"), HeaderValue::from_static("999"));
+
+        let out = conversion_json_response_headers(&upstream, "req-1");
+        assert_eq!(out.get("content-type").unwrap(), "application/json");
+        assert_eq!(out.get("cache-control").unwrap(), "max-age=60");
+        assert_eq!(out.get("retry-after").unwrap(), "30");
+        assert_eq!(out.get("x-should-retry").unwrap(), "true");
+        assert_eq!(
+            out.get("anthropic-ratelimit-unified-status").unwrap(),
+            "allowed"
+        );
+        assert_eq!(out.get("request-id").unwrap(), "upstream-1");
+        assert_eq!(out.get("x-request-id").unwrap(), "req-1");
+        assert!(out.get("content-encoding").is_none());
+        assert!(out.get("x-upstream-only").is_none());
+        assert!(out.get("set-cookie").is_none());
+        assert!(out.get("content-length").is_none());
+    }
+
+    #[test]
+    fn conversion_json_headers_do_not_invent_cache_control() {
+        let out = conversion_json_response_headers(&HeaderMap::new(), "req-1");
+        assert_eq!(out.get("content-type").unwrap(), "application/json");
+        assert!(out.get("cache-control").is_none());
+        assert_eq!(out.get("x-request-id").unwrap(), "req-1");
+    }
+
+    #[test]
+    fn conversion_stream_headers_force_no_store_and_event_stream() {
+        let mut upstream = HeaderMap::new();
+        upstream.insert(
+            h("content-type"),
+            HeaderValue::from_static("text/event-stream; charset=utf-8"),
+        );
+        upstream.insert(h("content-encoding"), HeaderValue::from_static("gzip"));
+        upstream.insert(h("cache-control"), HeaderValue::from_static("max-age=60"));
+        upstream.insert(h("retry-after"), HeaderValue::from_static("30"));
+        upstream.insert(h("x-upstream-only"), HeaderValue::from_static("leak-me"));
+
+        let out = conversion_stream_response_headers(&upstream, "req-1");
+        assert_eq!(out.get("content-type").unwrap(), "text/event-stream");
+        assert_eq!(out.get("cache-control").unwrap(), "no-store");
+        assert_eq!(out.get("retry-after").unwrap(), "30");
+        assert_eq!(out.get("x-request-id").unwrap(), "req-1");
+        assert!(out.get("content-encoding").is_none());
+        assert!(out.get("x-upstream-only").is_none());
+    }
+
+    #[test]
+    fn redirect_headers_forward_whitelist_and_copy_all_locations() {
+        let mut upstream = HeaderMap::new();
+        upstream.append(h("location"), HeaderValue::from_static("http://a/one"));
+        upstream.append(h("location"), HeaderValue::from_static("http://a/two"));
+        upstream.insert(h("content-type"), HeaderValue::from_static("text/plain"));
+        upstream.insert(h("content-encoding"), HeaderValue::from_static("gzip"));
+        upstream.insert(h("retry-after"), HeaderValue::from_static("5"));
+        upstream.insert(h("x-upstream-only"), HeaderValue::from_static("leak-me"));
+
+        let out = redirect_response_headers_to_client(&upstream, "req-1");
+        let locations: Vec<_> = out.get_all("location").iter().collect();
+        assert_eq!(locations, vec!["http://a/one", "http://a/two"]);
+        assert_eq!(out.get("content-type").unwrap(), "text/plain");
+        assert_eq!(out.get("content-encoding").unwrap(), "gzip");
+        assert_eq!(out.get("retry-after").unwrap(), "5");
+        assert_eq!(out.get("x-request-id").unwrap(), "req-1");
+        assert!(out.get("x-upstream-only").is_none());
     }
 }

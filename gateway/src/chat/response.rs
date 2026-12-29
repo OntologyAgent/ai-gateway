@@ -4,7 +4,8 @@
 //!
 //! 两个入口：
 //! - `convert_non_stream`：吃上游的**原始字节 + 状态码**（WP05 接线用这个；它自己判断
-//!   3xx / 非 2xx / 2xx，2xx 时用 WP01 的 `MessagesResponse` 反序列化，反序列化失败 → 502 + 诊断）；
+//!   非 2xx / 2xx，2xx 时用 WP01 的 `MessagesResponse` 反序列化，反序列化失败 → 502 + 诊断）；
+//!   3xx 由入口先按直通规则原样透传；
 //! - `to_chat_completion`：吃**已解析的上游响应**，纯映射（已经解过一遍的不再解一遍）。
 //!
 //! 口径（每条都有用例）：
@@ -27,7 +28,7 @@
 //!   是有意的，不要当成 bug。
 //! - 上游错误：**保留状态码与 `message` 原文**，只换信封形状与 `error.type`；`message` 里的
 //!   **URL 被遮蔽**（NFR-005 零泄露）。
-//! - 上游 3xx：**不透传** → 502 + 诊断（避免客户端跟随到 Anthropic 端点）。
+//! - 上游 3xx：由转换入口在进入转换前按直通规则透传，本函数不单独改写。
 //! - 上游 2xx 但响应体不是合法 Anthropic JSON → 502 + 诊断，**不编造** `chat.completion`。
 //!
 //! **用量提取不在这里**：WP05 在**上游原始字节**上做，本模块只把已解析的用量映射成给客户端看的
@@ -65,8 +66,6 @@ pub const DIAG_MISSING_CONTENT: &str = "missing_content";
 pub const DIAG_UPSTREAM_RESPONSE_INCOMPLETE: &str = "upstream_response_incomplete";
 /// 上游 2xx 但响应体不是合法 Anthropic JSON：502（不编造成功响应）。
 pub const DIAG_UPSTREAM_RESPONSE_INVALID: &str = "upstream_response_invalid";
-/// 上游 3xx：不透传，502。
-pub const DIAG_UPSTREAM_REDIRECT: &str = "upstream_redirect_not_followed";
 /// 上游非 2xx 但响应体不是合法 Anthropic 错误信封：保留状态码，消息用固定文案。
 pub const DIAG_UPSTREAM_ERROR_UNPARSABLE: &str = "upstream_error_unparsable";
 /// 上游错误消息里的 URL 被遮蔽（零泄露）。
@@ -201,7 +200,6 @@ pub enum ConvertedResponse {
 /// `status` 是上游状态码，`body` 是上游的**原始响应字节**。
 ///
 /// 分支：
-/// - **3xx** → **不透传**（spec 自定口径第 6 条：避免客户端跟随到 Anthropic 端点）→ 502 + 诊断；
 /// - **其它非 2xx** → OpenAI 错误信封，**保留上游状态码与 `message` 原文**（URL 遮蔽）；
 /// - **2xx** → 解析上游响应再映射；解析失败或必填字段缺失 → 502 + 诊断，
 ///   **不编造** `chat.completion`。
@@ -212,21 +210,6 @@ pub fn convert_non_stream(
     body: &[u8],
     request_model: Option<&str>,
 ) -> ConvertedResponse {
-    if (300..400).contains(&status) {
-        let diagnostics = vec![Diagnostic::new(
-            DIAG_UPSTREAM_REDIRECT,
-            "status",
-            DiagnosticLevel::Error,
-        )];
-        return ConvertedResponse::Error {
-            status: 502,
-            envelope: GatewayError::UpstreamUnavailable(
-                "upstream returned a redirect response".to_string(),
-            )
-            .envelope(),
-            diagnostics,
-        };
-    }
     if !(200..300).contains(&status) {
         let (status, envelope, diagnostics) = convert_upstream_error(status, body);
         return ConvertedResponse::Error {
@@ -962,9 +945,9 @@ mod tests {
         assert!(codes(&diagnostics).contains(&DIAG_UPSTREAM_ERROR_UNPARSABLE));
     }
 
-    /// 上游 3xx：不透传，502 + 诊断。
+    /// 上游 3xx 不再由纯转换函数改写成 502；转换入口在进入转换前按直通规则透传。
     #[test]
-    fn redirect_is_not_passed_through() {
+    fn redirect_is_not_converted_to_502() {
         let converted = convert_non_stream(302, b"", None);
         let ConvertedResponse::Error {
             status,
@@ -974,8 +957,11 @@ mod tests {
         else {
             panic!("3xx 不能变成成功响应");
         };
-        assert_eq!(status, 502);
-        assert!(codes(&diagnostics).contains(&DIAG_UPSTREAM_REDIRECT));
+        assert_eq!(status, 302, "3xx 不应被纯转换函数改写成 502");
+        assert!(
+            !codes(&diagnostics).contains(&"upstream_redirect_not_followed"),
+            "3xx 转 502 分支与诊断应已移除: {diagnostics:?}"
+        );
     }
 
     /// 上游 200 但响应体不是合法 Anthropic JSON：502，不编造 chat.completion。

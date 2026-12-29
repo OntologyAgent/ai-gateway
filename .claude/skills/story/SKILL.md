@@ -5,6 +5,7 @@ description: Use when an AI-Gateway product manager writes an issue story and ac
 
 # 写故事
 
+需求规则以 `docs/requirements.md` 为准。写故事时 AC 每条写明「怎么证明」；涉及外部协议或外部平台/套餐行为时必须附官方一手文档链接、核对日期与关键报文/行为依据（供 story-review 核对）。
 规则以 `docs/workflow.md` 第 3 步和 `docs/requirements.md` 为准。本技能由产品经理使用，只写故事和验收条件，不写设计、测试或代码。流程与文档类议题不按本技能写故事，正文按 `.github/ISSUE_TEMPLATE/process-doc.yml` 和 `docs/workflow.md` 的“流程与文档类议题”格式写，也不做 `story-review`。
 
 1. 读议题正文和标签。确认类型标签是 `需求`、`缺陷`、`技术债` 之一。状态标签一次只留一个，换状态时替换旧标签。

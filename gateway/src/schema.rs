@@ -6,6 +6,7 @@
 //! - \`PRAGMA user_version\` 与结构指纹只是信息，给人对比两个环境用，**不参与放行判断**
 //!   （已迁移库的 user_version 可能仍是 0，按它卡会把能用的库全拦住）；
 //! - 最近一次迁移时间取 \`schema_migrations\` 表里版本号最大的一行；表不在（老库）如实报 \`None\`。
+//!   建库脚本写入的初始化标记不是真实迁移，报 \`None\`。
 //!
 //! 只读：一律只读连接打开，不建文件、不写库。
 
@@ -16,6 +17,10 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
+
+/// 建库脚本写入的初始化标记名（与 `aigateway-admin/scripts/identity-schema.sql` 同步）：
+/// 这条记录只声明库从当前最高版本起步，不算真实迁移，`last_migration_at` 对它报 `None`。
+pub(crate) const INITIAL_SCHEMA_MARKER: &str = "__schema_init__";
 
 /// 本二进制对某个库的结构要求：这张表必须存在，且这些列一列不能少。
 pub struct RequiredTable {
@@ -76,6 +81,7 @@ pub struct StoreSchema {
     /// 最近一次迁移的版本号：取 \`schema_migrations\` 表里 version 最大的一行；没有记录表或表为空时为 \`None\`。
     pub migration_version: Option<u32>,
     /// 最近一次迁移时间：取 \`schema_migrations\` 表里版本号最大的一行的 \`applied_at\`；没有记录表时为 \`None\`。
+    /// 最近一行是建库初始化标记（`INITIAL_SCHEMA_MARKER`）或时间为空时为 \`None\`。
     pub last_migration_at: Option<String>,
     /// 网关**启动时**在密钥库上看到的可选列（[`OptionalColumns`]）。
     ///
@@ -200,18 +206,24 @@ pub async fn inspect_pool(pool: &SqlitePool, required: &[RequiredTable]) -> Stor
     // 迁移版本与时间只有一个来源：库里的 `schema_migrations` 表按 version 取最后一行。
     // 不能按 MAX(applied_at) 取——系统时钟回拨时 applied_at 可能乱序，会报成旧版本的时间。
     // 表不在就是没有迁移记录（老库），如实报 None——它不进 `missing`，也不是必填形状的一部分。
+    // 建库脚本的初始化标记不算真实迁移：版本照报，迁移时间报 None。
     let (migration_version, last_migration_at) = match sqlx::query(
-        "SELECT version, applied_at AS at FROM schema_migrations ORDER BY version DESC LIMIT 1",
+        "SELECT version, name, applied_at AS at FROM schema_migrations ORDER BY version DESC LIMIT 1",
     )
     .fetch_one(pool)
     .await
     {
-        Ok(row) => (
-            row.try_get::<i64, _>("version")
+        Ok(row) => {
+            let version = row
+                .try_get::<i64, _>("version")
                 .ok()
-                .map(|v| v.max(0) as u32),
-            row.try_get::<Option<String>, _>("at").ok().flatten(),
-        ),
+                .map(|v| v.max(0) as u32);
+            let name: Option<String> = row.try_get("name").ok();
+            let applied_at: Option<String> = row.try_get::<Option<String>, _>("at").ok().flatten();
+            let is_initialization = name.as_deref() == Some(INITIAL_SCHEMA_MARKER)
+                || applied_at.as_deref().is_none_or(str::is_empty);
+            (version, if is_initialization { None } else { applied_at })
+        }
         Err(_) => (None, None),
     };
 
@@ -455,6 +467,79 @@ mod tests {
         assert_eq!(filled["missing"], serde_json::json!([]));
         assert_eq!(filled["migration_version"], serde_json::Value::Null);
         assert_eq!(filled["last_migration_at"], serde_json::Value::Null);
+        pool.close().await;
+    }
+
+    const IDENTITY_SCHEMA: &str = include_str!("../../aigateway-admin/scripts/identity-schema.sql");
+
+    async fn pool_from_identity_schema() -> SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("memory sqlite");
+        let cleaned: String = IDENTITY_SCHEMA
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("--"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for statement in cleaned.split(';') {
+            let statement = statement.trim();
+            if statement.is_empty() {
+                continue;
+            }
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|error| panic!("初始化脚本语句执行失败：{statement}：{error}"));
+        }
+        pool
+    }
+
+    /// 建库脚本写入的 v14 记录是初始化标记：版本照报，但不是真实迁移，不报迁移时间。
+    #[tokio::test]
+    async fn identity_schema_script_initialization_is_not_a_real_migration() {
+        let pool = pool_from_identity_schema().await;
+        let report = inspect_pool(&pool, &[]).await;
+        assert_eq!(report.migration_version, Some(14));
+        assert!(
+            report.last_migration_at.is_none(),
+            "初始化脚本不能留下假迁移时间：{:?}",
+            report.last_migration_at
+        );
+        let (name, applied_at): (String, String) =
+            sqlx::query_as("SELECT name, applied_at FROM schema_migrations WHERE version = 14")
+                .fetch_one(&pool)
+                .await
+                .expect("初始化标记行");
+        assert_eq!(
+            name, INITIAL_SCHEMA_MARKER,
+            "标记名要与 gateway 识别的常量一致"
+        );
+        assert!(
+            applied_at.is_empty(),
+            "初始化记录不能写迁移时间：{applied_at:?}"
+        );
+        pool.close().await;
+    }
+
+    /// 真实迁移写入的 v14 记录仍按原样报出迁移时间，不被初始化标记误伤。
+    #[tokio::test]
+    async fn real_migration_record_keeps_its_time_next_to_the_init_marker() {
+        let pool = pool(&[
+            "CREATE TABLE t (id TEXT, a TEXT, b TEXT)",
+            "CREATE TABLE u (id TEXT)",
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)",
+            "INSERT INTO schema_migrations VALUES (14, 'display names and dictionary cleanup', '2026-12-28T12:34:56Z')",
+        ])
+        .await;
+        let report = inspect_pool(&pool, &NEED).await;
+        assert_eq!(report.migration_version, Some(14));
+        assert_eq!(
+            report.last_migration_at.as_deref(),
+            Some("2026-12-28T12:34:56Z"),
+            "真实迁移记录照常报出时间"
+        );
         pool.close().await;
     }
 }

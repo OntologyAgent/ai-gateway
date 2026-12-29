@@ -281,10 +281,48 @@ export async function reloadRegistryDetailed(): Promise<ReloadDetailedResult> {
   };
 }
 
-export async function reloadRegistry(): Promise<{ ok: true; loadedAt?: string | null } | { ok: false; detail: string }> {
+/** #190：被跳过接入点的内部字段（网关 JSON 为 snake_case，这里统一 camelCase）。 */
+export type SkippedEndpoint = { endpointId: string; reason: string; reasonText: string };
+
+function parseSkippedEndpoints(value: unknown): SkippedEndpoint[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.flatMap((item) => {
+    if (typeof item !== "object" || item === null) return [];
+    const row = item as Record<string, unknown>;
+    if (typeof row.endpoint_id !== "string" || row.endpoint_id === "") return [];
+    if (typeof row.reason_text !== "string" || row.reason_text === "") return [];
+    return [
+      {
+        endpointId: row.endpoint_id,
+        reason: typeof row.reason === "string" ? row.reason : "",
+        reasonText: row.reason_text,
+      },
+    ];
+  });
+}
+
+export type ReloadRegistryResult =
+  | {
+      ok: true;
+      loadedAt: string | null;
+      endpointsCleared: boolean;
+      loadedEndpointCount?: number;
+      skippedEndpoints?: SkippedEndpoint[];
+    }
+  | { ok: false; detail: string; errorBody?: Record<string, unknown> };
+
+/** #188：确认清空启用接入点时带 `confirm_empty_endpoints: true`；其余情况不带请求体。 */
+export async function reloadRegistry(
+  options: { confirmEmptyEndpoints?: boolean } = {},
+): Promise<ReloadRegistryResult> {
   let res: Response;
   try {
-    res = await call("/api/gateway/reload", { method: "POST" });
+    const init: RequestInit = { method: "POST" };
+    if (options.confirmEmptyEndpoints) {
+      init.headers = { "Content-Type": "application/json" };
+      init.body = JSON.stringify({ confirm_empty_endpoints: true });
+    }
+    res = await call("/api/gateway/reload", init);
   } catch (e) {
     return { ok: false, detail: e instanceof Error ? e.message : "network" };
   }
@@ -295,7 +333,17 @@ export async function reloadRegistry(): Promise<{ ok: true; loadedAt?: string | 
     return { ok: false, detail: "会话已失效" };
   }
   if (!res.ok) {
-    return { ok: false, detail: gatewayReloadErrorText(res.status, body) };
+    return { ok: false, detail: gatewayReloadErrorText(res.status, body), errorBody: body };
   }
-  return { ok: true, loadedAt: typeof body.loaded_at === "string" ? body.loaded_at : null };
+  return {
+    ok: true,
+    loadedAt: typeof body.loaded_at === "string" ? body.loaded_at : null,
+    endpointsCleared: body.endpoints_cleared === true,
+    ...(typeof body.loaded_endpoint_count === "number"
+      ? { loadedEndpointCount: body.loaded_endpoint_count }
+      : {}),
+    ...(typeof body.skipped_endpoints !== "undefined"
+      ? { skippedEndpoints: parseSkippedEndpoints(body.skipped_endpoints) }
+      : {}),
+  };
 }

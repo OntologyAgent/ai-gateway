@@ -81,7 +81,7 @@ scripts/dev-stop.sh         # 不用了就停
 前提：网关二进制已经编好（默认取相对管理面目录的 `../gateway/target/debug/ai-gateway-passthrough`（即仓库根下的 gateway/），位置不同用 `AGW_GATEWAY_ROOT` 指 AI-Gateway 仓库根）。
 登录管理面：只有账号密码登录（不再有共享口令）。首次用本机命令初始化首个管理员：
 `ADMIN_DB=.local/db/gw-admin.db ./.venv/bin/python -m server.bootstrap_admin --login-name admin`，把输出的一次性邀请链接交给本人设密；之后管理员在「账号管理」创建账号并复制一次性邀请链接。
-网关管理令牌、客户端连网关用的虚拟密钥在 `.local/env.sh` 里（`GATEWAY_ADMIN_TOKEN`、`AGW_LOCAL_VIRTUAL_KEY`）；要看就在终端 `source .local/env.sh` 之后 `echo`，别贴进聊天或提交。开发机带 `HTTP_PROXY` 时这几个脚本会自己设 `NO_PROXY=127.0.0.1,localhost`。
+网关管理令牌、客户端连网关用的虚拟密钥在 `.local/env.sh` 里（`GATEWAY_ADMIN_TOKEN`、`AGW_LOCAL_VIRTUAL_KEY`）；要查看由人在自己的终端 `source .local/env.sh` 之后 `echo`，别贴进聊天或提交，智能体按 AGENTS.md 与守卫不读 `.local/`。开发机带 `HTTP_PROXY` 时这几个脚本会自己设 `NO_PROXY=127.0.0.1,localhost`。
 
 ### 手工启动 / 正式部署
 
@@ -566,7 +566,7 @@ ALTER TABLE virtual_keys ADD COLUMN created_at TEXT;   -- 签发时刻
 ALTER TABLE virtual_keys ADD COLUMN note TEXT;         -- 备注
 ```
 
-身份库 keys 现为 v13：v5 建字典与成本中心，v6 加联系人与密钥可用模型，v7–v13（V1.2.1）改为用户 / 组织 / 团队 / 项目 / Agent 归属模型、删除旧 `subjects` 表与 `subject_id`、增加封禁、模型上限与密钥别名（同时删除客户表）。登记库现为 v11（v8–v11 新增模型组、可见性与配额作用域变化）；用量库现为 v6（v4–v6 被拒记录、配额用量与身份维度）。管理库结构 v12 在 v10（模型别名、接入点绑价、订阅绑定 / 账单 / 用量评级 / 账期分摊）基础上新增 V1.5 入驻能力：账号邮箱与外部身份绑定、统一 `admin_invitations`、注册请求、系统邮件配置 / 模板 / 投递、入驻策略与开通任务；v10→v11 迁移细节见「账号入驻与系统邮件（V1.5）」。v12（V1.6）新增一次性 SSO 事务表 `admin_sso_transactions`（只存 state 哈希、nonce、PKCE verifier、过期与消费时间），迁移细节见「企业单点登录（V1.6）」。v13（V1.6.2）新增上游余额快照表 `provider_balance_snapshots` 与索引，迁移细节见「上游余额与额度查询（V1.6.2）」。成本重算、组织结算单与导出表已退场，新库不再创建，既有库保留历史表。旧价格数据先用 `python -m server.pricing_migration --registry <登记库> --admin-db <管理库>` 迁入管理库，再跑 `admin migrate --registry <path> --keys <path> --usage <path>` 升到最新版本；顺序不能反。管理库为空而登记库仍有价格数据时，价格表页面与 `price.publish` 返回 503 / 校验提示（需要运行迁移工具）。
+身份库 keys 现为 v14：v5 建字典与成本中心，v6 加联系人与密钥可用模型，v7–v14（V1.2.1）改为用户 / 组织 / 团队 / 项目 / Agent 归属模型、删除旧 `subjects` 表与 `subject_id`、增加封禁、模型上限与密钥别名、从旧展示名回填 `display_name` 并收窄归属字典约束（同时删除客户表）。登记库现为 v11（v8–v11 新增模型组、可见性与配额作用域变化）；用量库现为 v6（v4–v6 被拒记录、配额用量与身份维度）。管理库结构 v12 在 v10（模型别名、接入点绑价、订阅绑定 / 账单 / 用量评级 / 账期分摊）基础上新增 V1.5 入驻能力：账号邮箱与外部身份绑定、统一 `admin_invitations`、注册请求、系统邮件配置 / 模板 / 投递、入驻策略与开通任务；v10→v11 迁移细节见「账号入驻与系统邮件（V1.5）」。v12（V1.6）新增一次性 SSO 事务表 `admin_sso_transactions`（只存 state 哈希、nonce、PKCE verifier、过期与消费时间），迁移细节见「企业单点登录（V1.6）」。v13（V1.6.2）新增上游余额快照表 `provider_balance_snapshots` 与索引，迁移细节见「上游余额与额度查询（V1.6.2）」。成本重算、组织结算单与导出表已退场，新库不再创建，既有库保留历史表。旧价格数据先用 `python -m server.pricing_migration --registry <登记库> --admin-db <管理库>` 迁入管理库，再跑 `admin migrate --registry <path> --keys <path> --usage <path>` 升到最新版本；顺序不能反。管理库为空而登记库仍有价格数据时，价格表页面与 `price.publish` 返回 503 / 校验提示（需要运行迁移工具）。
 加完（不论手抄还是 `admin migrate`）都要**重启网关**：网关启动时才探测这些列，重启之前它看不到 `expires_at`。那时的表现是「签发 Key」表单里到期时间置灰并写明原因，
 绕过界面直接提交带到期时间的签发也会在预览接口被拦下（422）。前缀、创建时间、备注三列缺了不影响签发，只是列表里对应的信息是空的。
 

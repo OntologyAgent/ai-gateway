@@ -925,9 +925,49 @@ pub async fn snapshot(State(state): State<AppState>, headers: HeaderMap) -> Resp
     }))
 }
 
+/// `POST /admin/reload` 的请求体：可选 `{"confirm_empty_endpoints": bool}`；
+/// 未知字段忽略；空体等价于 `false`。非法 JSON、非对象或字段不是布尔都返回 422
+/// `invalid_request`（与 `parse_balance_refresh` 同一口径）。
+fn parse_confirm_empty_endpoints(body: &[u8]) -> Result<bool, ()> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(false);
+    }
+    let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| ())?;
+    let Some(object) = value.as_object() else {
+        return Err(());
+    };
+    match object.get("confirm_empty_endpoints") {
+        None => Ok(false),
+        Some(value) => value.as_bool().ok_or(()),
+    }
+}
+
+/// 清空启用接入点确认的 409 拒绝体。不含任何凭证值或路径。
+fn empty_endpoints_conflict(kept_count: usize, kept_content_hash: Option<String>) -> Response {
+    let reason_text = format!(
+        "这次重载会把启用接入点从 {kept_count} 个变成 0 个，所有模型请求会退到单上游兜底。需在请求里带 confirm_empty_endpoints=true 确认，网关仍在用旧快照。"
+    );
+    (
+        StatusCode::CONFLICT,
+        admin_headers(),
+        json!({
+            "error": "empty_endpoints_confirmation_required",
+            "reason": "endpoints_would_be_empty",
+            "reason_text": reason_text,
+            "kept_endpoint_count": kept_count,
+            "kept_content_hash": kept_content_hash,
+            "next_endpoint_count": 0,
+        })
+        .to_string(),
+    )
+        .into_response()
+}
+
 /// `POST /admin/reload`：重新加载登记库并原子替换快照（M0.3）。
 ///
-/// - 成功 → 200，新快照的元数据；
+/// - 成功 → 200，新快照的元数据与 `endpoints_cleared`；
+/// - 已加载有启用接入点、本次加载为 0 且未确认 → 409，旧快照与全部共享状态原样保留；
+/// - 请求体非法 → 422 `invalid_request`，不加载也不换快照；
 /// - 失败 → 500 + 失败原因（`RegistryError` 文案，不含路径与凭证值），
 ///   **旧快照原样保留**，绝不报成功——「配置改坏了」必须显式摆在台面上，
 ///   响应里的 kept_* 字段让运维看到还在用哪一版；
@@ -935,10 +975,14 @@ pub async fn snapshot(State(state): State<AppState>, headers: HeaderMap) -> Resp
 ///
 /// 加载在写锁外完成，锁内只有指针替换（见 `AppState::registry` 的注释），
 /// 转发中的请求拿着旧 Arc 跑完，互不干扰。
-pub async fn reload(State(state): State<AppState>, headers: HeaderMap) -> Response {
+pub async fn reload(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     if let Err(resp) = authorize(&state, &headers) {
         return resp;
     }
+    let confirm_empty_endpoints = match parse_confirm_empty_endpoints(&body) {
+        Ok(confirm) => confirm,
+        Err(()) => return admin_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_request"),
+    };
     let Some(path) = state.cfg.registry_path.clone() else {
         return admin_error(StatusCode::NOT_FOUND, "registry_not_configured");
     };
@@ -946,6 +990,22 @@ pub async fn reload(State(state): State<AppState>, headers: HeaderMap) -> Respon
         Ok(loaded) => {
             let meta = loaded.meta().clone();
             let groups = loaded.group_count();
+            let loaded_endpoint_count = loaded.loaded_endpoint_count();
+            let skipped_endpoints = loaded.skipped_endpoints().to_vec();
+            let kept = state.registry_snapshot();
+            let kept_count = kept
+                .as_ref()
+                .map(|registry| registry.meta().endpoint_count)
+                .unwrap_or(0);
+            // 只有「已加载有启用接入点、本次加载为 0」才需确认；判断与共享状态更新
+            // 之间不得插入任何写入，409 分支不碰统计时区、时序、熔断与快照指针。
+            if kept_count > 0 && meta.endpoint_count == 0 && !confirm_empty_endpoints {
+                let kept_hash = kept
+                    .as_ref()
+                    .map(|registry| registry.meta().content_hash.clone());
+                return empty_endpoints_conflict(kept_count, kept_hash);
+            }
+            let endpoints_cleared = kept_count > 0 && meta.endpoint_count == 0;
             // 统计时区配置随登记快照一起生效；失败时旧快照与旧偏移都保留。
             state.usage_day_offset.store(
                 loaded.day_offset_minutes(),
@@ -982,9 +1042,12 @@ pub async fn reload(State(state): State<AppState>, headers: HeaderMap) -> Respon
             ok_json(json!({
                 "reloaded": true,
                 "endpoint_count": meta.endpoint_count,
+                "loaded_endpoint_count": loaded_endpoint_count,
+                "skipped_endpoints": skipped_endpoints,
                 "content_hash": meta.content_hash,
                 "loaded_at": meta.loaded_at,
                 "group_count": groups,
+                "endpoints_cleared": endpoints_cleared,
             }))
         }
         Err(e) => {
@@ -1034,6 +1097,37 @@ mod tests {
         ] {
             assert_eq!(
                 parse_balance_refresh(bad),
+                Err(()),
+                "body={}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+    }
+
+    #[test]
+    fn parse_confirm_empty_endpoints_accepts_optional_bool() {
+        assert_eq!(parse_confirm_empty_endpoints(b""), Ok(false));
+        assert_eq!(parse_confirm_empty_endpoints(b" \n\t"), Ok(false));
+        assert_eq!(parse_confirm_empty_endpoints(b"{}"), Ok(false));
+        assert_eq!(
+            parse_confirm_empty_endpoints(br#"{"confirm_empty_endpoints":true}"#),
+            Ok(true)
+        );
+        assert_eq!(
+            parse_confirm_empty_endpoints(br#"{"confirm_empty_endpoints":false}"#),
+            Ok(false)
+        );
+        for bad in [
+            &b"not json"[..],
+            br#"{"confirm_empty_endpoints":"true"}"#,
+            br#"{"confirm_empty_endpoints":null}"#,
+            br#"{"confirm_empty_endpoints":1}"#,
+            b"[]",
+            b"null",
+            b"true",
+        ] {
+            assert_eq!(
+                parse_confirm_empty_endpoints(bad),
                 Err(()),
                 "body={}",
                 String::from_utf8_lossy(bad)

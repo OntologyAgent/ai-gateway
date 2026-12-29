@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteRow};
 use sqlx::Row;
@@ -315,8 +316,22 @@ pub struct Registry {
     /// 启动时被跳过的接入点及原因（M2.1）：缺密钥、缺总钥匙、解不开密文。
     /// 只含接入点 id 与变量名，不含任何密钥材料；`/admin/snapshot` 原样报出。
     diagnostics: Vec<String>,
+    /// #190：被跳过接入点的结构化条目，按 `endpoint_id` 升序；与 `diagnostics` 同源同数，
+    /// 由 `POST /admin/reload` 成功体带出。
+    skipped_endpoints: Vec<SkippedEndpoint>,
     /// 统计时区偏移（分钟，M5.2/M5.3）：来自登记库 settings 的 usage.day_offset，缺省 0（UTC）。
     day_offset_minutes: i32,
+}
+
+/// 一条被跳过接入点的结构化说明（#190）。
+///
+/// `reason_text` 与快照 `diagnostics` 里的句子由同一模板函数生成，保证一字不差；
+/// 只含接入点编号、固定原因模板与模板里的配置变量名，不含凭证值、密文或总钥匙。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkippedEndpoint {
+    pub endpoint_id: String,
+    pub reason: &'static str,
+    pub reason_text: String,
 }
 
 /// 从加载查询的一行结果读出的字段值。
@@ -785,12 +800,52 @@ fn resolve_credential(
     }
 }
 
+/// 由跳过原因生成结构化条目：原因码与诊断句模板集中在这一处，二者必须同源。
+fn skipped_endpoint_for(row: &RowValues, failure: &CredentialFailure) -> SkippedEndpoint {
+    let (reason, reason_text) = match failure {
+        CredentialFailure::MissingCiphertext => (
+            "credential_missing_ciphertext",
+            format!(
+                "接入点 {} 标成存密文，但库里没有密文（先跑 admin import-credentials 或在界面上录入）：已跳过",
+                row.id
+            ),
+        ),
+        CredentialFailure::MissingKek => (
+            "credential_missing_kek",
+            format!(
+                "接入点 {} 的密钥存在库里，但没配总钥匙（AGW_KEK / AGW_KEK_FILE）：已跳过",
+                row.id
+            ),
+        ),
+        CredentialFailure::DecryptFailed => (
+            "credential_decrypt_failed",
+            format!(
+                "接入点 {} 的密文解不开（总钥匙不对或密文被改过）：已跳过",
+                row.id
+            ),
+        ),
+        CredentialFailure::MissingEnv => (
+            "credential_env_missing",
+            format!(
+                "接入点 {} 的凭证环境变量 {} 没设或为空：已跳过",
+                row.id, row.credential_ref
+            ),
+        ),
+    };
+    SkippedEndpoint {
+        endpoint_id: row.id.clone(),
+        reason,
+        reason_text,
+    }
+}
+
 /// 取一条部署的密钥：优先用库里的密文（M2.1），老行仍按环境变量取。
 /// 拿不到只跳过这一行——诊断里只出现接入点 id 与变量名，永远不带密钥材料。
 fn credential_for(
     row: &RowValues,
     keys: &mut Option<Option<SecretBox>>,
     diagnostics: &mut Vec<String>,
+    skipped: &mut Vec<SkippedEndpoint>,
 ) -> Option<SecretString> {
     match resolve_credential(
         row.credential_mode.as_deref(),
@@ -799,32 +854,10 @@ fn credential_for(
         keys,
     ) {
         Ok(secret) => Some(secret),
-        Err(CredentialFailure::MissingCiphertext) => {
-            diagnostics.push(format!(
-                "接入点 {} 标成存密文，但库里没有密文（先跑 admin import-credentials 或在界面上录入）：已跳过",
-                row.id
-            ));
-            None
-        }
-        Err(CredentialFailure::MissingKek) => {
-            diagnostics.push(format!(
-                "接入点 {} 的密钥存在库里，但没配总钥匙（AGW_KEK / AGW_KEK_FILE）：已跳过",
-                row.id
-            ));
-            None
-        }
-        Err(CredentialFailure::DecryptFailed) => {
-            diagnostics.push(format!(
-                "接入点 {} 的密文解不开（总钥匙不对或密文被改过）：已跳过",
-                row.id
-            ));
-            None
-        }
-        Err(CredentialFailure::MissingEnv) => {
-            diagnostics.push(format!(
-                "接入点 {} 的凭证环境变量 {} 没设或为空：已跳过",
-                row.id, row.credential_ref
-            ));
+        Err(failure) => {
+            let entry = skipped_endpoint_for(row, &failure);
+            diagnostics.push(entry.reason_text.clone());
+            skipped.push(entry);
             None
         }
     }
@@ -1158,13 +1191,16 @@ impl Registry {
 
         // 逐行准备可用部署。凭证拿不到就跳过这一行并记诊断（M1.1），不再拦整个启动。
         let mut diagnostics: Vec<String> = Vec::new();
+        let mut skipped_endpoints: Vec<SkippedEndpoint> = Vec::new();
         let mut keys: Option<Option<SecretBox>> = None;
         let mut prepared: Vec<(RowValues, NativeFormat, SecretString)> =
             Vec::with_capacity(values.len());
         let mut by_group: HashMap<String, Vec<Endpoint>> = HashMap::new();
         for v in values {
             let group = v.group.clone();
-            let Some(api_key) = credential_for(&v, &mut keys, &mut diagnostics) else {
+            let Some(api_key) =
+                credential_for(&v, &mut keys, &mut diagnostics, &mut skipped_endpoints)
+            else {
                 // 组本身仍然存在，只是这次没有可用部署：选路会按「无可用上游」处理，
                 // 而不是当成「这个组没登记」退回单上游。
                 by_group.entry(group).or_default();
@@ -1213,6 +1249,9 @@ impl Registry {
             day_offset_minutes,
         } = config;
 
+        // #190：结构化条目按 endpoint_id 升序；诊断仍按原有顺序返回。
+        skipped_endpoints.sort_by(|a, b| a.endpoint_id.cmp(&b.endpoint_id));
+
         Ok(Self {
             by_group,
             meta,
@@ -1223,6 +1262,7 @@ impl Registry {
             circuit_policy,
             credential_refs,
             diagnostics,
+            skipped_endpoints,
             day_offset_minutes,
         })
     }
@@ -1234,6 +1274,18 @@ impl Registry {
     /// 启动时被跳过的接入点及原因（M2.1）。只给管理接口看，不含任何密钥材料。
     pub fn diagnostics(&self) -> &[String] {
         &self.diagnostics
+    }
+
+    /// #190：被跳过接入点的结构化条目，按 `endpoint_id` 升序；与 `diagnostics` 同源同数。
+    pub fn skipped_endpoints(&self) -> &[SkippedEndpoint] {
+        &self.skipped_endpoints
+    }
+
+    /// #190：真正加载进入选路表的接入点数 = `endpoint_count` 减被跳过行数。
+    pub fn loaded_endpoint_count(&self) -> usize {
+        self.meta
+            .endpoint_count
+            .saturating_sub(self.skipped_endpoints.len())
     }
 
     /// 统计时区偏移（分钟）。
@@ -1418,6 +1470,7 @@ mod tests {
             circuit_policy: None,
             credential_refs: Vec::new(),
             diagnostics: Vec::new(),
+            skipped_endpoints: Vec::new(),
             day_offset_minutes: 0,
         }
     }
@@ -1942,6 +1995,7 @@ mod routes_export_tests {
             circuit_policy: None,
             credential_refs: Vec::new(),
             diagnostics: Vec::new(),
+            skipped_endpoints: Vec::new(),
             day_offset_minutes: 0,
         };
 

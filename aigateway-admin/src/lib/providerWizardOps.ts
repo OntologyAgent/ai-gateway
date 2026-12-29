@@ -3,27 +3,13 @@
  * provider.set_secret + 每条线路的 endpoint.upsert，以及可选的订阅绑定 postOps。
  * 纯逻辑，不依赖 React/DOM、不写库；错误文案与提交标题保持与拆分前逐字一致。
  */
-import { protocolLabel, type Endpoint } from "./endpoints.ts";
+import { type Endpoint } from "./endpoints.ts";
+import { buildEndpointLines } from "./providerModelOps.ts";
 import { ITEM_ID_RE } from "./formValidation.ts";
 import type { Preset, ProviderModel } from "./presets.ts";
 import { deriveCredentialRef } from "./providers.ts";
 import type { PlanRow } from "./billingPlans.ts";
 import { buildSubscriptionOps, nextSubscriptionId, templateTermOption, type SubscriptionRow, type SubscriptionTemplate } from "./subscriptions.ts";
-
-/** 协议面写成接入点编号里的一段：anthropic / chat / responses。 */
-const SHORT_PROTOCOL: Record<string, string> = {
-  anthropic_messages: "anthropic",
-  openai_chat: "chat",
-  openai_responses: "responses",
-};
-
-/** 编号只许小写字母、数字、- 和 _，最长 64；模型名里的点换成横线。 */
-function slug(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
 
 export type WizardNewSubscription = {
   template: SubscriptionTemplate;
@@ -113,39 +99,23 @@ export function buildProviderWizardSubmit(input: WizardSubmitInput): WizardSubmi
   const takenEndpoints = new Set(input.endpoints.map((endpoint) => endpoint.id));
   let lineIndex = 0;
   for (const item of chosen) {
-    const meta = metaFor(item.id);
-    const client = meta?.client ?? item.id;
-    const upstream = meta?.upstream ?? item.id;
-    for (const protocol of template.protocols) {
-      const base = (template.base_urls[protocol] ?? "").trim();
-      if (!base || base === "https://") {
+    const lines = buildEndpointLines({
+      providerId,
+      template,
+      modelId: item.id,
+      firstPriority: 100 - lineIndex,
+    });
+    for (const line of lines) {
+      if (line.baseUrlMissing) {
         return {
-          notice: "模板里 " + (protocolLabel[protocol] ?? protocol) + " 没有默认地址，先在模板里补上再来一键开通",
+          notice: "模板里 " + line.protocolLabel + " 没有默认地址，先在模板里补上再来一键开通",
         };
       }
-      const endpointId = (providerId + "-" + slug(client) + "-" + (SHORT_PROTOCOL[protocol] ?? "line")).slice(0, 64);
-      if (takenEndpoints.has(endpointId)) {
-        return { notice: "接入点编号 " + endpointId + " 已经有了，换个名称或先删掉旧的" };
+      if (takenEndpoints.has(line.endpointId)) {
+        return { notice: "接入点编号 " + line.endpointId + " 已经有了，换个名称或先删掉旧的" };
       }
-      takenEndpoints.add(endpointId);
-      const op: Record<string, unknown> = {
-        op: "endpoint.upsert",
-        id: endpointId,
-        provider_id: providerId,
-        model_name: client,
-        native_format: protocol,
-        upstream_model: upstream,
-        base_url: base,
-        model_kind: "chat",
-        priority: 100 - lineIndex,
-        enabled: true,
-      };
-      if (meta?.context_window) op.context_window = meta.context_window;
-      if (meta?.max_output_tokens) op.max_output_tokens = meta.max_output_tokens;
-      if (meta?.input_modalities?.length) op.input_modalities = meta.input_modalities;
-      if (meta?.effort_levels?.length) op.effort_levels = meta.effort_levels;
-      if (meta?.effort_default) op.effort_default = meta.effort_default;
-      ops.push(op);
+      takenEndpoints.add(line.endpointId);
+      ops.push(line.op);
       lineIndex += 1;
     }
   }

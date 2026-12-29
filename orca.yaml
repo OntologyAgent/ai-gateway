@@ -4,40 +4,56 @@ scripts:
     # 本地 git 钩子（.githooks）：新工作树也装上，提交/推送前检查才生效
     bash "$ORCA_WORKTREE_PATH/scripts/install-hooks.sh"
 
-    # 管理面：Node + Python 依赖，生成本工作树自己的 .local/env.sh 与测试环境配置（只生成配置，不建测试数据）
+    # 管理面：Node + Python 依赖，生成本工作树自己的 .local/env.sh 与测试环境配置（只生成配置，不建测试数据、不起容器）
     cd "$ORCA_WORKTREE_PATH/aigateway-admin"
     npm ci --no-audit --no-fund
     uv sync --locked
     bash scripts/dev-init-env.sh
     bash scripts/test-init-env.sh
 
-    # 数据面：沿用主检出的本机 cargo 配置，预取依赖，补 gateway/target 软链
+    # 数据面：Cargo target 按工作树隔离在内置盘 $HOME/aigateway-target/<工作树名>，避免多工作树互相覆盖二进制
     cd "$ORCA_WORKTREE_PATH/gateway"
+    mkdir -p .cargo
     if [ -f "$ORCA_ROOT_PATH/gateway/.cargo/config.toml" ]; then
-      mkdir -p .cargo
-      [ -f .cargo/config.toml ] || cp "$ORCA_ROOT_PATH/gateway/.cargo/config.toml" .cargo/config.toml
+      cp "$ORCA_ROOT_PATH/gateway/.cargo/config.toml" .cargo/config.toml
     fi
+    isolated_target="${AGW_CARGO_TARGET_ROOT:-$HOME/aigateway-target}/$ORCA_WORKSPACE_NAME"
+    mkdir -p "$isolated_target"
+    awk -v t="target-dir = \"$isolated_target\"" '
+      /^\[build\][[:space:]]*$/ { print "[build]"; print t; done=1; next }
+      /^target-dir[[:space:]]*=/ { if (!done) print t; done=1; next }
+      { print }
+      END { if (!done) { print ""; print "[build]"; print t } }
+    ' .cargo/config.toml > .cargo/config.toml.new && mv .cargo/config.toml.new .cargo/config.toml
     cargo fetch --locked || echo "cargo fetch 没成功（多半是网络问题），不影响后面的步骤"
-    target_dir="${CARGO_TARGET_DIR:-$(sed -n 's/^target-dir[[:space:]]*=[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' .cargo/config.toml 2>/dev/null || true)}"
-    if [ -n "$target_dir" ] && [ ! -e target ] && [ ! -L target ]; then
-      ln -s "$target_dir" target
+    if [ ! -e target ] || [ -L target ]; then
+      ln -sfn "$isolated_target" target
     fi
 
-    echo "AI-Gateway setup done: $ORCA_WORKSPACE_NAME"
+    echo "AI-Gateway setup done: $ORCA_WORKSPACE_NAME (cargo target: $isolated_target)"
   archive: |
     # 只停这个工作树自己起的联调进程（按 .local/run 里的 pid 文件），不动别的检出
     bash "$ORCA_WORKTREE_PATH/aigateway-admin/scripts/dev-stop.sh" || true
-    # 只停并删除这个工作树自己起的测试容器（按 compose 标签里的工作目录），不动本机联调、生产和其他工作树
+    # 只停并删除这个工作树自己起的测试容器（按 compose 标签里的工作目录），不动本机联调、生产、正式 UAT 环境和其他工作树
     bash "$ORCA_WORKTREE_PATH/aigateway-admin/scripts/test-stop.sh" || true
+    # 只删本工作树独立的 Cargo target 子目录（严格限定在 $HOME/aigateway-target/ 下），不动共享根目录或其他工作树的 target
+    if [ -L "$ORCA_WORKTREE_PATH/gateway/target" ]; then
+      link_target="$(readlink "$ORCA_WORKTREE_PATH/gateway/target" || true)"
+      target_root="${AGW_CARGO_TARGET_ROOT:-$HOME/aigateway-target}"
+      case "$link_target" in
+        "$target_root"/*)
+          case "$link_target" in
+            *..*) echo "跳过可疑 target 路径：$link_target" >&2 ;;
+            *) rm -rf -- "$link_target" || true ;;
+          esac
+          ;;
+      esac
+      rm -f "$ORCA_WORKTREE_PATH/gateway/target" || true
+    fi
 setupAgentStartupPolicy: wait-for-setup
 issueCommand: |
-  这条工作树对应议题 {{artifact_url}}。
-  先读议题里的验收条件，再读 AGENTS.md 和 docs/workflow.md，按流程走。角色按上游产物自行接单、自行启动/续派/停止本角色 Worker、直接 handoff，只做当前角色职责内的事，不得自审；任务单没有写明角色时，先停下问 owner，不要自己猜：
-  流程与文档类议题不按下面的写故事、设计、测试步骤，只有关联 [流程与文档] 议题且经 owner 确认的 PR 才走简化路径；其他关联需求、缺陷或技术债议题的 PR 一律按功能 PR 门禁，不能用“即使关联议题也按文档工具类”绕过。正文按 .github/ISSUE_TEMPLATE/process-doc.yml 的格式写六项，另有可选的回退（来源、目标、验收点、对应规则位置、脚本验证（如有）、不需设计理由）；发版相关改动（.claude/skills/release、.claude/skills/release-run 和 docs/release.md）按行为判定：版本号怎么定（版本号规则）、命名、统计口径、说明性文字的改动属流程与文档类但 docs/release.md 整份列入严格核对范围；只有改变升版本操作、门禁、合并角色、停点、备份部署回滚、发布范围和统计行为的改动不属流程与文档类，按技术债故事走完整流程；只有发版 PR 和流程与文档类 PR 不要求功能测试方案，其他关联议题 PR 保留，不做 UAT、不占测试环境；议题由 owner、产品总监或 COO 开，开题人可写正文，流程与文档类议题无需 QA 审核，不走需求设计QA 审核、文档一致性审核或测试代码QA 脚本/模板审核，由 owner 直接确认后实施或修改；开题人写不需设计理由，类别判定与不需设计理由由 owner 直接确认，议题正文任一字段变化都须重新经 owner 确认；经 owner 确认后由开题人或实施该议题的责任角色直接更新状态标签为 `已设计` 并写状态变更评论；PR 开出后由实施该议题的责任角色直接更新 `开发中` 并写状态变更评论；owner 合并后由 owner 按合并证据关闭议题并标 `已发布`、写状态变更评论；流程与文档类 PR 不得删除或跳过必需检查；产品代码指 gateway/ 和 aigateway-admin/ 下服务端与前端，不含工具脚本；改脚本必须有对应单元测试，单测放 aigateway-admin/tests/backend/ 或显式加入 CI，并随所属议题一起提交、随 CI 通过；无单测改动允许在 PR 正文写清原因和实际验证命令与结果（YAML/JSON 解析、actionlint 或等价检查、与 main 对比必需检查和规则上下文、hook/setup 演练）；docs/release.md 整份、.claude/skills/release、.claude/skills/release-run、scripts/release.py、scripts/build-images.sh、scripts/prod-data.sh、门禁、发版和生产数据相关脚本、钩子、orca.yaml（setup/archive 会执行 shell，按钩子同类处理）、工作流、规则集和 settings 由 owner 逐行核对、按对象实跑并直接确认，不出 QA 审核结论，工作流、规则集、settings、orca.yaml 兜底也适用，门槛只升不降需与 main 的 .github/workflows/ci.yml、.github/rulesets/main.json、settings、orca.yaml 逐项对比，覆盖 CI 检查和合并权限；PR 由 owner 直接确认合并（合并前在 PR 分支逐条核对，逐条验收点指到 main 上的规则位置，同一规则在 main 重复出现的全部位置一并改到，合并后以 main 为准），不送 QA 审核；COO 只做事后状态巡检/留痕、依赖跟踪、超时告警与风险升级，不承接状态改签，不暂存、不转交、不代找 owner，不确认流程与文档类议题/PR，不合并任何 PR；需要 owner 确认的关闭直接交产品总监判断，产品总监判断不了再由产品总监找 owner；全部流程与文档类 PR 由 owner 合并，合并即生效、不进版本范围。
-  只改流程文档、模板、技能、工具脚本、工作流、规则集、settings、orca.yaml，以及 .gitignore 等仓库配置里的注释（不改配置值）；除下一条无议题小修正外，任何规则文档、.claude/skills、scripts/、.githooks/、.github/workflows/、.github/rulesets/、settings 或 orca.yaml 改动都必须开流程与文档类议题；无议题 PR 例外只限不改变规则含义的纯文字、链接、错别字小修正，且不得落入规则文档、技能、脚本、工作流、规则集、settings、`orca.yaml`，只允许 README 或说明性文档的文字和链接，由需求设计QA 核对并在 PR 评论留当前 head 结论；补关联议题不是流程与文档类时，由 owner 确认类别，按原议题完整流程处理；改产品代码且不关联议题仍退回补关联，不得借文档和工具类逃避功能门禁；全部流程与文档类 PR 由 owner 合并。
-  1. 产品经理写故事：议题里还没有故事时，按 docs/requirements.md 的结构和规则写进议题正文（一个角色一种价值、只写用户可见结果、验收条件带固定编号）。写完后停下，直接交独立的需求设计QA 做 story-review 并抄送 COO；不得自己审核，不写设计、测试或代码。需求设计QA PASS 后直接更新状态标签为 `已写故事` 并写状态变更评论，直接 handoff 产品经理并抄送 COO，常规故事不逐条等 owner 确认；FAIL 退回产品经理修订、不推进状态；产品方向或重大范围变更由 owner 最终确认。审核结论绑定被审故事的内容哈希，只勾选验收条件（AC 复选框）不算内容变更，审后正文或 AC 内容变更必须重新审核。
-  2. 开发工程师写设计：验收条件已审核且改动涉及钱、权限、数据结构或对外协议时，先读 docs/conventions/README.md 与改动面对应规范，从最新 main 创建该 Issue 的分支，按 docs/design.md 写设计并先提交设计文档（末尾“检索证据”小节每条一行，放不下贴议题评论并链接），直接交独立的需求设计QA 做 design-review 并抄送 COO；不得自审。需求设计QA PASS 后直接更新状态标签为 `已设计` 并写状态变更评论，直接 handoff 开发工程师并抄送 COO，常规设计不逐条等 owner 确认；FAIL 退回开发工程师修订、不推进状态；小的改动在议题里写“不需要设计”和理由，由需求设计QA 审核通过后直接更新状态标签为 `已设计` 并写状态变更评论，并由测试工程师从最新 main 创建该 Issue 分支和工作树。流程与文档类议题不走设计审核，按 docs/design.md 和 docs/workflow.md 的“流程与文档类议题”处理。审核结论绑定设计提交号或内容哈希，审后变更必须重新审核。
-  3. 测试工程师写测试：需要设计的从开发已提交设计的 Issue 分支继续；不需要设计的从最新 main 创建该 Issue 分支和工作树继续。按验收条件写测试方案 docs/test/<议题号>-<短名>.md 和失败测试，在同一 Issue 分支本地提交，验证方式和测试名只能由测试工程师确定，测试代码QA 审核测试覆盖。未推送前在交接/送审记录写清工作树路径和提交范围供测试代码QA 只读访问，COO 留痕；实现完成后随实现一起推送。
-  4. 开发工程师实现：按测试实现到全部通过，对照工程规范验收清单自检；提交前的钩子必须通过，不要用 --no-verify 跳过。测试方案和失败测试随实现一起推送，推送并开 PR，正文写清做了什么、怎么验证的，并写 Closes #{{issue}}；功能 PR 缺测试方案判测试对齐不通过，只有发版 PR 和流程与文档类 PR 不适用测试方案，其他关联议题 PR 保留。测试代码QA 负责对齐审核、测试代码审核与合并，自动评审只审不合并；开发工程师直接送测试代码QA 审核对齐与测试代码并抄送 COO。
-  5. 独立审核由责任角色直接送审：故事和设计直接交独立需求设计QA，测试方案、测试代码和实现直接交独立测试代码QA，审核结论同时抄送 COO 或发 PR/Issue 评论留痕；作者不评审自己的产出，各角色自行启动/续派/停止本角色 Worker、直接 handoff，不经过 COO 转发或催派。需求设计QA 与测试代码QA 的 PASS 结论、合并证据和功能验收结论抄送 COO 留痕；状态标签与六字段状态评论由审核方或下游责任角色按门禁/交接证据直接更新，FAIL 退回发起方修订、不推进状态；COO 只做事后状态巡检/留痕、依赖跟踪、超时告警与风险升级，不承接状态改签、不代角色决策。只在本角色审核或交接门禁 PASS 后按流程更新状态标签并写状态变更评论，不越权修改其他状态；允许按流程发布验收条件变更说明（写清谁、改了什么、为什么）和产品经理的功能验收结论。
-  验收条件的含义有拿不准的地方，先停下问产品经理或产品总监，不要自己猜；同一问题两轮未解决，由 COO 升级给产品总监，必要时由产品总监找 owner 确认。
+  这条工作树对应议题 {{artifact_url}}（Issue #{{issue}}）。先读 AGENTS.md 和 main 上的 docs/workflow.md（特别是“工作树的创建、合并与清理”“分支与提交”），按上游交接消息或产品总监版本任务单确定你的角色与当前阶段，只做本角色职责内的事，不得自审。
+  工作树纪律：一个 Issue 只用一个工作树和一条分支（约定分支名 OntologyAgent/issue-{{issue}}，本工作树当前分支若是该 Issue 唯一工作分支则沿用）。下游角色在已有 Issue 工作树/分支上继续，不另建 -2、-design、-tests 分支或新工作树；需要新角色接手时在已有工作树里启动本角色 Worker。写故事只改 Issue 正文，不建工作树。
+  阶段推进：功能需求/缺陷/技术债按 docs/workflow.md 七步与状态表走——设计提交推送本分支后交需求设计QA；测试方案与失败测试在同一分支提交后直接交开发工程师实现（开发只改实现不改测试断言）；实现合入最新 main、PR 开出且三项必需 CI 全绿无冲突后更新 `待测试` 并交运维交付测试环境；测试集成验证与产品功能验收串行通过后交测试代码QA 做一次合并前代码风险审查与门禁核对并合并。流程与文档类议题不走 QA 审核，PR 由 owner 直接确认合并。
+  状态与留痕：状态标签与状态变更评论由审核方或下游责任角色按证据直接更新，FAIL 打回发起方，不经过 COO 改签；需要 owner 确认的关闭（含被并入议题）直接交产品总监判断，产品总监判断不了再由产品总监找 owner。暂停或归档工作树前，必须把全部本地提交 push 到远程分支保存。
+  环境纪律：正式测试环境（compose 项目 aigateway-test、端口 18081/8790）由运维工程师独占交付，不在没有议题处于 `UAT 中` 时替换；不在本工作树裸跑 `docker compose -f compose.test.yaml down`。验收条件拿不准先问产品经理或产品总监，不自己猜。

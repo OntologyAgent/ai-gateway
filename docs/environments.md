@@ -51,7 +51,7 @@ docker compose -f compose.test.yaml down                    # 停测试环境
 - 测试数据在 `.local/test/data/`，目录挂成容器里的 `/data`。要从空库重新验收：先 `down`，交产品总监判断，产品总监判断不了再由产品总监找 owner 确认后再删掉这个目录（破坏性操作），再跑 `aigateway-admin/scripts/test-init-db.sh` 和 `up -d`。
 - 验收账号：登录名与口令在 `aigateway-admin/.local/test.env` 里（`UAT_ADMIN_LOGIN`、`UAT_ADMIN_PASSWORD`，默认登录名 `uat-admin`）。测试工程师、产品经理登录测试环境管理员账号时，必须在启动测试环境的同一检出（工作树）的仓库根目录运行 `grep -E '^UAT_ADMIN_(LOGIN|PASSWORD)=' aigateway-admin/.local/test.env`，命令只把这两个变量打印到当前终端，用它们登录 `http://127.0.0.1:8790`；各工作树的 `aigateway-admin/.local/test.env` 在初始化时各自生成、内容不同，不能跨检出读取；口令不贴聊天或提交，文档不展示口令本身。`.claude/hooks/guard.py` 只放行这条命令读取 `.local/test.env`，`cat`、`cp`、`source`、其他 `grep` 和 `Read`/`Grep`/`Glob` 读 `.local/` 与 `keys/` 仍被拦截。测试环境的管理员登录由测试工程师或产品经理完成；生产管理员登录由 owner 完成。
 - 当前只有一套测试环境，按产品总监最新版本任务单顺序交付；只有当前没有议题处于 `UAT 中` 时才可替换（已到 `待发布` 或 `已发布` 的议题视为无人验收）。替换正在验收的环境或清空测试数据必须交产品总监判断，产品总监判断不了再由产品总监找 owner 确认。
-- 测试环境交付给验收时由运维工程师固定发在 Issue 评论，包含 PR、分支、完整提交、镜像、健康检查和访问信息；完整提交必须等于 PR 当前 head；口令只指出安全位置，不贴聊天。
+- 测试环境交付给验收时由运维工程师固定发在 Issue 评论，包含 PR、分支、完整提交、镜像、健康检查、访问信息和上游依赖凭证是否有效；完整提交必须等于 PR 当前 head；口令只指出安全位置，不贴聊天。测试环境上游凭证为占位或不可用时，交付评论必须给出可控假上游的接入方式、请求日志位置和验收后恢复步骤。未注明上游凭证有效性，或凭证为占位、不可用时未给出可控假上游的接入方式、请求日志位置和验收后恢复步骤，不算交付信息齐全，不得推进 `UAT 中`。
 - 验收网址是 `http://127.0.0.1:8790`；网关对外地址由 `GATEWAY_PUBLIC_URL=http://127.0.0.1:18081` 给出，CORS 只放行 `http://127.0.0.1:8790`。
 - 起好后验活：`curl -fsS http://127.0.0.1:18081/healthz` 与 `curl -fsS http://127.0.0.1:8790/api/health` 都应返回 200，且后者 `admin_db_ready` 为 `true`。
 - 构建哪个分支，就 checkout 哪个分支再跑 `scripts/build-images.sh test`。镜像里嵌的是当前 `HEAD` 的提交号；工作树有未提交改动时脚本会提示。

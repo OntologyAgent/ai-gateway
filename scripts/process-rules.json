@@ -1,0 +1,141 @@
+{
+  "scan_files": [
+    "docs/workflow.md",
+    "docs/requirements.md",
+    "docs/design.md",
+    "docs/release.md",
+    "docs/environments.md",
+    "docs/test/README.md",
+    "AGENTS.md",
+    "orca.yaml",
+    ".github/pull_request_template.md"
+  ],
+  "scan_globs": [
+    ".github/ISSUE_TEMPLATE/*.yml",
+    ".claude/skills/*/SKILL.md"
+  ],
+  "forbidden_phrases": [
+    "COO 派单",
+    "COO 派 Worker",
+    "COO 启动 Worker",
+    "COO 推进",
+    "COO 协调",
+    "COO 转达",
+    "COO 暂存",
+    "COO 续派",
+    "COO 催办",
+    "COO 确认",
+    "前审 PASS"
+  ],
+  "required_sections": {
+    "docs/workflow.md": [
+      "## 角色与职责",
+      "## 九个状态与标准",
+      "## 流程与文档类议题",
+      "## 评审路由与模型绑定",
+      "## 在 Orca 里走这个流程"
+    ],
+    "docs/requirements.md": [
+      "## 一个故事一个角色、一种价值",
+      "## INVEST",
+      "## 验收条件",
+      "## 审核"
+    ],
+    "docs/design.md": [
+      "## 只回答怎么做、为什么这样做",
+      "## 每条验收条件都有落点",
+      "## 审核与变更"
+    ],
+    "docs/release.md": [
+      "## 版本号怎么定",
+      "## 发布流程",
+      "## 环境与变量的位置",
+      "## 与开发流程的衔接"
+    ],
+    "docs/environments.md": [
+      "## 测试环境",
+      "## 生产环境",
+      "## 变量和凭证放在哪"
+    ],
+    "docs/test/README.md": [
+      "## 结构",
+      "### 逐条 AC 覆盖",
+      "### 失败证据",
+      "### 人工验收步骤",
+      "## 维护规则"
+    ],
+    "AGENTS.md": [
+      "# AGENTS.md",
+      "# Conventions",
+      "# Gotchas"
+    ]
+  },
+  "issue_template_sections": {
+    "bug.yml": [
+      "source",
+      "story",
+      "why",
+      "acceptance",
+      "independent_test",
+      "out_of_scope",
+      "risks",
+      "design"
+    ],
+    "feature.yml": [
+      "source",
+      "story",
+      "why",
+      "acceptance",
+      "independent_test",
+      "out_of_scope",
+      "risks",
+      "design"
+    ],
+    "tech-debt.yml": [
+      "source",
+      "story",
+      "why",
+      "acceptance",
+      "independent_test",
+      "out_of_scope",
+      "risks",
+      "design"
+    ],
+    "process-doc.yml": [
+      "source",
+      "goal",
+      "acceptance",
+      "rule_location",
+      "script_verification",
+      "rollback",
+      "design_reason"
+    ]
+  },
+  "pull_request_template_sections": [
+    "## 做了什么",
+    "## 怎么验证的",
+    "## 对齐评审"
+  ],
+  "expected_statuses": [
+    "规划中",
+    "已写故事",
+    "已设计",
+    "已写测试",
+    "开发中",
+    "待测试",
+    "UAT 中",
+    "待发布",
+    "已发布"
+  ],
+  "expected_roles": [
+    "产品总监",
+    "产品经理",
+    "需求设计QA",
+    "测试代码QA",
+    "开发工程师",
+    "测试工程师",
+    "运维工程师",
+    "COO",
+    "owner"
+  ]
+}

@@ -54,7 +54,7 @@ failed=0
 
 # 流程规则自检：规则文档、模板、技能或 orca.yaml 变动时跑
 if has_change 'docs/' || has_change 'AGENTS.md' || has_change 'orca.yaml' \
-   || has_change '.claude/skills/' || has_change '.github/' \
+   || has_change '.claude/skills/' || has_change '.github/' || has_change '.githooks/' \
    || has_change 'scripts/check-process-rules.py' || has_change 'scripts/process-rules.json' \
    || has_change 'scripts/test_check_process_rules.py'; then
   if [ -f "$REPO/scripts/check-process-rules.py" ]; then

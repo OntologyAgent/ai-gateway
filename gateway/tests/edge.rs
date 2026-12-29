@@ -135,9 +135,23 @@ async fn redirect_307_is_passed_through_and_key_never_reaches_second_host() {
     let (a, a_base) = mock_upstream().await;
     let (b, _b_base) = mock_upstream().await;
     let stolen = format!("{}/stolen", b.uri());
+    let redirect_body = b"raw redirect body, not json".to_vec();
 
     Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(307).insert_header("location", stolen.clone()))
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("location", stolen.clone())
+                .insert_header("cache-control", "max-age=60")
+                .insert_header("retry-after", "5")
+                .insert_header("x-should-retry", "false")
+                .insert_header("anthropic-ratelimit-unified-reset", "2026-01-01T00:00:00Z")
+                .insert_header("request-id", "upstream-redirect-id")
+                .insert_header("keep-alive", "timeout=5")
+                .insert_header("proxy-authenticate", "Basic")
+                .insert_header("set-cookie", "session=secret")
+                .insert_header("x-upstream-only", "leak-me")
+                .set_body_raw(redirect_body.clone(), "text/plain"),
+        )
         .mount(&a)
         .await;
     // B 挂一个兜底 mock，只为让 received_requests 能录制。
@@ -159,8 +173,66 @@ async fn redirect_307_is_passed_through_and_key_never_reaches_second_host() {
         Some(stolen.as_str())
     );
 
+    // 非空响应体与白名单响应头按直通规则原样保留。
+    let resp_headers = resp.headers().clone();
+    let text = |name: &str| resp_headers.get(name).and_then(|value| value.to_str().ok());
+    assert_eq!(text("content-type"), Some("text/plain"));
+    assert_eq!(text("cache-control"), Some("max-age=60"));
+    assert_eq!(text("retry-after"), Some("5"));
+    assert_eq!(text("x-should-retry"), Some("false"));
+    assert_eq!(
+        text("anthropic-ratelimit-unified-reset"),
+        Some("2026-01-01T00:00:00Z")
+    );
+    assert_eq!(text("request-id"), Some("upstream-redirect-id"));
+    for banned in [
+        "keep-alive",
+        "proxy-authenticate",
+        "set-cookie",
+        "x-upstream-only",
+    ] {
+        assert!(
+            resp_headers.get(banned).is_none(),
+            "直通 307 不得转发 {banned}"
+        );
+    }
+    let request_id = text("x-request-id").expect("3xx 透传响应必须带网关 x-request-id");
+    assert_ne!(request_id, "upstream-redirect-id");
+    let got_body = resp.bytes().await.unwrap();
+    assert_eq!(
+        got_body.as_ref(),
+        redirect_body.as_slice(),
+        "3xx 响应体原样"
+    );
+
+    // 响应头与响应体都不含上游密钥。
+    for (_, value) in &resp_headers {
+        let value = value.to_str().unwrap_or("");
+        assert!(
+            !value.contains(&gw.upstream_key),
+            "3xx 响应头不得泄露上游密钥"
+        );
+    }
+    assert!(
+        !String::from_utf8_lossy(&got_body).contains(&gw.upstream_key),
+        "3xx 响应体不得泄露上游密钥"
+    );
+
     let b_received = b.received_requests().await.unwrap();
     assert!(b_received.is_empty(), "第二个 host 不应收到任何请求");
+    for r in &b_received {
+        for (_, value) in &r.headers {
+            let value = value.to_str().unwrap_or("");
+            assert!(
+                !value.contains(&gw.upstream_key),
+                "第二个 host 请求记录不得含上游密钥"
+            );
+        }
+        assert!(
+            !String::from_utf8_lossy(&r.body).contains(&gw.upstream_key),
+            "第二个 host 请求体不得含上游密钥"
+        );
+    }
 
     let a_received = a.received_requests().await.unwrap();
     assert_eq!(a_received.len(), 1);

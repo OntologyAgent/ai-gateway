@@ -220,10 +220,10 @@ def check_statuses_and_roles(root: Path, files: list[Path], config: dict) -> lis
     expected_statuses = config.get("expected_statuses", [])
     expected_roles = config.get("expected_roles", [])
 
-    actual_statuses = first_table_column(text, "## 九个状态与标准")
+    actual_statuses = first_table_column(text, "## 八个状态与标准")
     if expected_statuses and actual_statuses != expected_statuses:
         errors.append(
-            "docs/workflow.md: 九个状态表与预期不一致 "
+            "docs/workflow.md: 八个状态表与预期不一致 "
             f"（实际：{actual_statuses}；预期：{expected_statuses}）"
         )
 

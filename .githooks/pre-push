@@ -56,7 +56,7 @@ failed=0
 if has_change 'docs/' || has_change 'AGENTS.md' || has_change 'orca.yaml' \
    || has_change '.claude/skills/' || has_change '.github/' || has_change '.githooks/' \
    || has_change 'scripts/check-process-rules.py' || has_change 'scripts/process-rules.json' \
-   || has_change 'scripts/test_check_process_rules.py'; then
+   || has_change 'scripts/test_check_process_rules.py' || has_change 'scripts/check-ac-coverage.py' || has_change 'scripts/test_check_ac_coverage.py'; then
   if [ -f "$REPO/scripts/check-process-rules.py" ]; then
     echo "[pre-push] 流程规则自检 + 自测…"
     if ! python3 "$REPO/scripts/check-process-rules.py"; then
@@ -65,6 +65,10 @@ if has_change 'docs/' || has_change 'AGENTS.md' || has_change 'orca.yaml' \
     fi
     if [ "$failed" -eq 0 ] && ! python3 "$REPO/scripts/test_check_process_rules.py"; then
       echo "[pre-push] 流程规则自检脚本自测未通过" >&2
+      failed=1
+    fi
+    if [ "$failed" -eq 0 ] && [ -f "$REPO/scripts/test_check_ac_coverage.py" ] && ! python3 "$REPO/scripts/test_check_ac_coverage.py"; then
+      echo "[pre-push] AC 覆盖映射脚本自测未通过" >&2
       failed=1
     fi
   else

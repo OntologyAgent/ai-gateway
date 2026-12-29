@@ -11,7 +11,7 @@ description: "Use when the operations engineer runs an AI-Gateway release end to
 
 | 停点 | 停在哪之前 | 等什么 |
 | --- | --- | --- |
-| 一 | 合并发版 PR | 发版 PR 的自动对齐审核只作参考；运维工程师在发版 PR 开出且三项必需检查全绿后直接送测试代码QA 做发版审核并抄送 COO，测试代码QA 按 `docs/release.md` 的发版 PR 门禁（六项，第 2 项为对本 head 完成发版审核并 PASS）合并；产品总监的发布建议与版本号范围一致；发版 PR 不适用测试方案要求；运维工程师停下等合并完成，不自行合并 |
+| 一 | 合并发版 PR | 发版审核以测试代码QA 按发版门禁执行的审核为准（自动对齐审核已停用）；运维工程师在发版 PR 开出且三项必需检查全绿后直接送测试代码QA 做发版审核并抄送 COO，测试代码QA 按 `docs/release.md` 的发版 PR 门禁（六项，第 2 项为对本 head 完成发版审核并 PASS）合并；产品总监的发布建议与版本号范围一致；发版 PR 不适用测试方案要求；运维工程师停下等合并完成，不自行合并 |
 | 二 | 停生产容器 | owner 明确说「继续」（生产发布最终确认） |
 | 三 | 部署并验活之后 | owner 确认验活结果并完成生产管理员登录，之后运维工程师再打标签并按发布证据更新议题状态；COO 做事后巡检/留痕 |
 
@@ -84,7 +84,7 @@ git diff
 
 `git diff` 只应改六个文件：`gateway/Cargo.toml`、`gateway/Cargo.lock`、`aigateway-admin/package.json`、`aigateway-admin/package-lock.json`、`compose.prod.yaml`、`CHANGELOG.md`。多出别的文件就停下。
 
-提交、推送、开 PR，标题 `chore(release): 发布 V<版本>`，正文写版本号、里程碑里的议题、验证结果、产品总监的发布建议，并用 `Closes #<议题号>` / `Refs #<议题号>` 引用随版议题。**停点一**：停下向 owner 报告 PR、检查状态与产品总监的发布建议并抄送 COO；发版 PR 自动对齐审核只作参考，运维工程师在 PR 开出且三项必需检查全绿后直接送测试代码QA 做发版审核，等测试代码QA 按 `docs/release.md` 的发版 PR 门禁（六项，第 2 项为对本 head 完成发版审核并 PASS）合并；运维工程师不合并。
+提交、推送、开 PR，标题 `chore(release): 发布 V<版本>`，正文写版本号、里程碑里的议题、验证结果、产品总监的发布建议，并用 `Closes #<议题号>` / `Refs #<议题号>` 引用随版议题。**停点一**：停下向 owner 报告 PR、检查状态与产品总监的发布建议并抄送 COO；发版审核以测试代码QA 发版审核为准（自动对齐审核已停用），运维工程师在 PR 开出且三项必需检查全绿后直接送测试代码QA 做发版审核，等测试代码QA 按 `docs/release.md` 的发版 PR 门禁（六项，第 2 项为对本 head 完成发版审核并 PASS）合并；运维工程师不合并。
 
 ## 第三步：构建并验证镜像
 

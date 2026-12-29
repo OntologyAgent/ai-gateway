@@ -462,23 +462,44 @@ async fn upstream_invalid_json_returns_502() {
     assert_eq!(facts[0]["status_code"], json!(502));
 }
 
-// ─── 502：上游 3xx 不透传 ────────────────────────────────────────────────────
+// ─── 3xx：原样透传（不再改成 502）────────────────────────────────────────────
 
 #[tokio::test]
-async fn upstream_redirect_returns_502() {
+async fn upstream_redirect_is_passed_through() {
     let (up, base) = mock_upstream().await;
+    let location = "http://example.invalid/x";
     Mock::given(method("POST"))
         .respond_with(
-            ResponseTemplate::new(302).insert_header("location", "http://example.invalid/x"),
+            ResponseTemplate::new(302)
+                .insert_header("location", location)
+                .set_body_raw(b"redirect-body".to_vec(), "text/plain"),
         )
         .mount(&up)
         .await;
     let (_db, gw) = spawn_with_key(&base, &[]).await;
 
-    let (status, body, _request_id) = post_chat(&gw, KEY, CHAT_BODY).await;
-    assert_eq!(status, 502, "3xx 不得透传给 OpenAI 客户端: body={body}");
-    let v = assert_openai_error(&body);
-    assert_eq!(v["error"]["type"], json!("api_error"));
+    let resp = common::chat_client()
+        .post(format!("{}/v1/chat/completions", gw.base))
+        .header("authorization", format!("Bearer {KEY}"))
+        .header("content-type", "application/json")
+        .body(CHAT_BODY)
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(resp.status().as_u16(), 302, "3xx 应原样透传");
+    assert_eq!(
+        resp.headers().get("location").and_then(|v| v.to_str().ok()),
+        Some(location)
+    );
+    assert_eq!(
+        resp.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("text/plain"),
+        "3xx 按直通规则透传 content-type"
+    );
+    assert!(resp.headers().get("x-request-id").is_some());
+    assert_eq!(resp.text().await.unwrap(), "redirect-body");
 }
 
 // ─── 502：拿不到上游响应头 ─────────────────────────────────────────────────────

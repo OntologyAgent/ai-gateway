@@ -2574,12 +2574,19 @@ async fn ac2_multi_server_discovery_order_tokens_and_call_routing() {
 
     let s1_requests = s1.requests();
     let s2_requests = s2.requests();
+    // methods() 含全部请求方法（后续工具调用会再追加 tools/call），这里只核对发现阶段方法顺序。
+    let discovery_methods = |methods: Vec<String>| -> Vec<String> {
+        methods
+            .into_iter()
+            .filter(|method| method != "tools/call")
+            .collect()
+    };
     assert_eq!(
-        s1.methods(),
+        discovery_methods(s1.methods()),
         vec!["initialize", "notifications/initialized", "tools/list"]
     );
     assert_eq!(
-        s2.methods(),
+        discovery_methods(s2.methods()),
         vec!["initialize", "notifications/initialized", "tools/list"]
     );
     assert!(

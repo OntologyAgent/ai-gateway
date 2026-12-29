@@ -61,6 +61,11 @@ class AcCoverageTests(unittest.TestCase):
         errors = MOD.check_coverage(body, plan)
         self.assertTrue(any("AC-1" in e for e in errors), errors)
 
+    def test_touches_product_code(self) -> None:
+        self.assertTrue(MOD.touches_product_code(["docs/workflow.md", "gateway/src/main.rs"]))
+        self.assertTrue(MOD.touches_product_code(["aigateway-admin/server/main.py"]))
+        self.assertFalse(MOD.touches_product_code(["docs/workflow.md", "scripts/check-ac-coverage.py", "orca.yaml"]))
+
     def test_no_ac_in_issue_fails(self) -> None:
         errors = MOD.check_coverage("只有描述没有编号", GOOD_PLAN)
         self.assertEqual(len(errors), 1)

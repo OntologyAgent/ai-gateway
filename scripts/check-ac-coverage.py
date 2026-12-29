@@ -18,6 +18,21 @@ import sys
 from pathlib import Path
 
 
+PRODUCT_CODE_PREFIXES = (
+    "gateway/src/",
+    "gateway/tests/",
+    "aigateway-admin/server/",
+    "aigateway-admin/src/",
+)
+
+
+def touches_product_code(files: list[str]) -> bool:
+    for f in files:
+        if f.startswith(PRODUCT_CODE_PREFIXES) or f in ("gateway/Cargo.toml", "gateway/Cargo.lock"):
+            return True
+    return False
+
+
 def run_gh(args: list[str]) -> str:
     result = subprocess.run(["gh"] + args, capture_output=True, text=True, timeout=60)
     if result.returncode != 0:
@@ -140,16 +155,19 @@ def main(argv: list[str]) -> int:
         print("[ac-coverage] 请提供 --pr（在线模式）或 --issue-body-file + --test-plan（离线模式）", file=sys.stderr)
         return 2
 
-    pr = json.loads(run_gh(["pr", "view", str(args.pr), "-R", args.repo, "--json", "body,state,labels"]))
+    pr = json.loads(run_gh(["pr", "view", str(args.pr), "-R", args.repo, "--json", "body,state,files"]))
     if pr.get("state") != "OPEN":
         print(f"[ac-coverage] PR #{args.pr} 非 OPEN（{pr.get('state')}），跳过")
         return 0
 
     issue_numbers = extract_issue_numbers(pr.get("body") or "")
     if not issue_numbers:
-        # 检查是否分支名含 issue-数字（兜底提示，仍要求 PR 正文写 Closes）
-        print(f"[ac-coverage] PR #{args.pr} 正文未找到 Closes/Fixes/Refs #编号，请补充关联 Issue", file=sys.stderr)
-        return 1
+        pr_files = [f.get("path", "") for f in pr.get("files", [])]
+        if touches_product_code(pr_files):
+            print(f"[ac-coverage] PR #{args.pr} 修改了产品代码，但正文未用 Closes/Fixes/Refs #编号 关联 Issue", file=sys.stderr)
+            return 1
+        print(f"[ac-coverage] PR #{args.pr} 未改产品代码且未关联功能 Issue（流程/工具类改动），跳过")
+        return 0
 
     errors: list[str] = []
     checked_any = False

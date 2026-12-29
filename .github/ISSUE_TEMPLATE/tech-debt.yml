@@ -8,7 +8,7 @@ body:
       value: |
         技术债也走同一条流程，一项技术债一个 issue。写清为什么现在做、做完怎么判断做好了，不借机扩大改动。故事经需求设计QA 审核通过前不写实现。需求写法见 [docs/requirements.md](../docs/requirements.md)。
 
-        只改流程文档、模板、技能、工具脚本、工作流、规则集、settings、`orca.yaml`，以及 `.gitignore` 等仓库配置里的注释（不改配置值）且不改变产品运行时行为，且关联 `[流程与文档]` 议题、需求设计QA 前审 PASS 的 PR 才走流程与文档类简化路径，用单独的“流程与文档”模板；关联技术债议题的 PR 一律按功能 PR 门禁，不能用“即使关联议题也按文档工具类”绕过。判定、正文格式和验收见 [docs/workflow.md](../docs/workflow.md) 的“流程与文档类议题”。
+        只改流程文档、模板、技能、工具脚本、工作流、规则集、settings、`orca.yaml`，以及 `.gitignore` 等仓库配置里的注释（不改配置值）且不改变产品运行时行为，且关联 `[流程与文档]` 议题、经 owner 确认的 PR 才走流程与文档类简化路径，用单独的“流程与文档”模板；关联技术债议题的 PR 一律按功能 PR 门禁，不能用“即使关联议题也按文档工具类”绕过。判定、正文格式和验收见 [docs/workflow.md](../docs/workflow.md) 的“流程与文档类议题”。
   - type: textarea
     id: source
     attributes:
@@ -37,9 +37,10 @@ body:
     id: acceptance
     attributes:
       label: 验收条件（可测试）
-      description: 只写可观察的结果，不写实现细节。每条包含前提、操作、期望，带固定编号。
+      description: 只写可观察的结果，不写实现细节。每条包含前提、操作、期望，并写明「怎么证明」（证据形式：自动测试结果、接口返回、页面截图、日志等，和可复现的观察点；不写测试文件名或实现细节），带固定编号。
       placeholder: |
         AC-1：升级后依赖漏洞扫描不再需要忽略条目。
+        怎么证明：在 CI 中运行依赖漏洞扫描，结果不再出现需要忽略的条目；以扫描日志作为证据。
         AC-2：CI 全绿，质量门槛不调低。
     validations:
       required: true

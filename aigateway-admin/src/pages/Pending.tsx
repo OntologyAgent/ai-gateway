@@ -1,9 +1,24 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { useCan } from "@/lib/permissions";
 import { useGatewayStatus } from "@/hooks/use-gateway-status";
-import { dbErrorText, pendingNotice, pendingReason } from "@/lib/pendingNotice";
+import {
+  dbErrorText,
+  emptyEndpointsConfirm,
+  pendingNotice,
+  pendingReason,
+  type EmptyEndpointsConfirm,
+} from "@/lib/pendingNotice";
 import { cn } from "@/lib/utils";
 
 function localTime(iso: string | null | undefined): string {
@@ -63,6 +78,31 @@ export function Pending() {
 
   const notice = pendingNotice(state, reloadOutcome);
 
+  // #188：清空启用接入点前的确认框；409 兜底时重新弹出，取消不发请求。
+  const [emptyConfirm, setEmptyConfirm] = useState<EmptyEndpointsConfirm | null>(null);
+
+  const runReload = async (confirmEmptyEndpoints: boolean) => {
+    const result = await reload({ confirmEmptyEndpoints });
+    if (!result.ok && result.errorBody) {
+      const retry = emptyEndpointsConfirm(state, result.errorBody);
+      if (retry) setEmptyConfirm(retry);
+    }
+  };
+
+  const onReloadClick = () => {
+    const prompt = emptyEndpointsConfirm(state);
+    if (prompt) {
+      setEmptyConfirm(prompt);
+      return;
+    }
+    void runReload(false);
+  };
+
+  const onConfirmEmptyEndpoints = () => {
+    setEmptyConfirm(null);
+    void runReload(true);
+  };
+
   // 探测失败时库侧三格统一写「探测失败」，原因放在悬停提示里
   const stored = (value: string | number | null | undefined): string =>
     !snapshot ? "—" : String(value ?? (probeFailed ? "探测失败" : "—"));
@@ -81,7 +121,7 @@ export function Pending() {
             重新采样
           </Button>
           {canReload ? (
-            <Button className="h-8.5 bg-primary" onClick={() => void reload()} disabled={reloading || !outOfSync || probeFailed}>
+            <Button className="h-8.5 bg-primary" onClick={onReloadClick} disabled={reloading || !outOfSync || probeFailed}>
               {reloading ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 size-3.5" />}
               {reloading ? "重载中…" : "立即重载"}
             </Button>
@@ -129,10 +169,44 @@ export function Pending() {
         <p className={cn(notice.tone === "ok" && "text-ok", notice.tone === "warn" && "text-warn", notice.tone === "muted" && "text-muted-foreground")}>
           {notice.text}
         </p>
+        {notice.details && notice.details.length > 0 ? (
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-[length:var(--text-table)] text-warn">
+            {notice.details.map((line, index) => (
+              <li key={`${index}-${line}`}>{line}</li>
+            ))}
+          </ul>
+        ) : null}
         <p className="mt-2 text-[length:var(--text-table)] text-faint">
           谁改的、改了什么，看 <Link to="/changes" className="text-primary underline-offset-2 hover:underline">变更记录</Link>。
         </p>
       </div>
+
+      <Dialog
+        open={emptyConfirm !== null}
+        onOpenChange={(open) => {
+          if (!open) setEmptyConfirm(null);
+        }}
+      >
+        <DialogContent className="glass max-w-[520px] rounded-card border-border sm:max-w-[520px]">
+          <DialogHeader>
+            <DialogTitle className="text-[length:var(--text-dialog-title)]">确认清空启用接入点？</DialogTitle>
+            <DialogDescription className="text-[length:var(--text-section-title)] text-muted-foreground">
+              这次重载会把网关当前加载的启用接入点清成 0 个，需要你确认后才会执行。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2.5 text-[length:var(--text-table)] leading-relaxed text-warn">
+            {emptyConfirm?.text}
+          </div>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" className="h-8.5" onClick={() => setEmptyConfirm(null)}>
+              取消
+            </Button>
+            <Button className="h-8.5 bg-primary" onClick={onConfirmEmptyEndpoints}>
+              确认重载
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        流程与文档类议题单独处理：只有关联 `[流程与文档]` 议题且需求设计QA 前审 PASS 的 PR 才走本类简化路径；其他关联需求、缺陷或技术债议题的 PR 一律按功能 PR 门禁，不能用“即使关联议题也按文档工具类”绕过。只改流程文档、模板、技能、工具脚本、工作流、规则集、settings、`orca.yaml`，以及 `.gitignore` 等仓库配置里的注释（不改配置值），不动钱、权限、数据结构、对外协议，不改变产品运行时行为；除下一条无议题小修正外，任何规则文档、`.claude/skills`、`scripts/`、`.githooks/`、`.github/workflows/`、`.github/rulesets/`、settings 或 `orca.yaml` 改动都必须开流程与文档类议题。无议题 PR 例外只限不改变规则含义的纯文字、链接、错别字小修正，且不得落入规则文档、技能、脚本、工作流、规则集、settings、`orca.yaml`，只允许 README 或说明性文档的文字和链接，由需求设计QA 核对并在 PR 评论留当前 head 结论。发版相关改动（`.claude/skills/release`、`.claude/skills/release-run` 和 `docs/release.md`）按行为判定：版本号怎么定（版本号规则）、命名、统计口径、说明性文字的改动属流程与文档类但 `docs/release.md` 整份列入严格审核范围；只有改变升版本操作、门禁、合并角色、停点、备份部署回滚、发布范围和统计行为的改动不属流程与文档类，按技术债故事走完整流程。类型标签仍用 `技术债`。正文写六项，另有可选的回退：来源、目标、验收点、对应规则位置、脚本验证（如有）、不需设计理由；回退写在“回退（可选）”作为附注，没有可留空。议题由 owner、产品总监或 COO 开，开题人可写正文；开题人写不需设计理由，需求设计QA 在动手前核对类别判定与理由（前审结论由需求设计QA 给出，COO 贴到议题评论并带正文内容哈希，议题正文任一字段变化都须重做前审并重算哈希）；前审 PASS 后由 COO 将状态改为 `已设计` 再派单；补关联议题不是流程与文档类时，由需求设计QA 先核对类别，非文档一致性验收按原议题完整流程处理；只有发版 PR 和前审 PASS 的流程与文档类 PR 不要求功能测试方案，其他关联议题 PR 保留，不做 UAT、不占测试环境；PR 开出后由 COO 派单审核，需求设计QA 审文档一致性（合并前在 PR 分支逐条核对、同一规则在 `main` 重复出现的全部位置一并改到，合并后以 `main` 为准），测试代码QA 审脚本和模板，双 QA PASS 绑定当前完整 head SHA，head 变更须重审，证据发 PR 评论；流程与文档类 PR 不得删除或跳过必需检查；`docs/release.md` 整份、`.claude/skills/release`、`.claude/skills/release-run`、`scripts/release.py`、`scripts/build-images.sh`、`scripts/prod-data.sh`、`orca.yaml`（`setup`/`archive` 会执行 shell，按钩子同类处理）、工作流、规则集和 settings 列入严格审核范围，改脚本必须有对应单元测试，单测放 `aigateway-admin/tests/backend/` 或显式加入 CI，无单测改动在 PR 正文写原因和实际验证命令与结果（YAML/JSON 解析、`actionlint` 或等价、与 `main` 对比必需检查和规则上下文、hook/setup 演练），兜底也适用于工作流、规则集、settings、`orca.yaml`，门槛只升不降需与 `main` 的 `.github/workflows/ci.yml`、`.github/rulesets/main.json`、settings、`orca.yaml` 逐项对比并覆盖 CI 检查和合并权限；全部流程与文档类 PR 由 owner 合并，合并即生效，不进版本范围。规则见 [docs/workflow.md](../docs/workflow.md) 的“流程与文档类议题”。
+        流程与文档类议题单独处理：只有关联 `[流程与文档]` 议题且经 owner 确认的 PR 才走本类简化路径；其他关联需求、缺陷或技术债议题的 PR 一律按功能 PR 门禁，不能用“即使关联议题也按文档工具类”绕过。只改流程文档、模板、技能、工具脚本、工作流、规则集、settings、`orca.yaml`，以及 `.gitignore` 等仓库配置里的注释（不改配置值），不动钱、权限、数据结构、对外协议，不改变产品运行时行为；除下一条无议题小修正外，任何规则文档、`.claude/skills`、`scripts/`、`.githooks/`、`.github/workflows/`、`.github/rulesets/`、settings 或 `orca.yaml` 改动都必须开流程与文档类议题。无议题 PR 例外只限不改变规则含义的纯文字、链接、错别字小修正，且不得落入规则文档、技能、脚本、工作流、规则集、settings、`orca.yaml`，只允许 README 或说明性文档的文字和链接，由需求设计QA 核对并在 PR 评论留当前 head 结论。发版相关改动（`.claude/skills/release`、`.claude/skills/release-run` 和 `docs/release.md`）按行为判定：版本号怎么定（版本号规则）、命名、统计口径、说明性文字的改动属流程与文档类但 `docs/release.md` 整份列入严格核对范围；只有改变升版本操作、门禁、合并角色、停点、备份部署回滚、发布范围和统计行为的改动不属流程与文档类，按技术债故事走完整流程。类型标签仍用 `技术债`。正文写六项，另有可选的回退：来源、目标、验收点、对应规则位置、脚本验证（如有）、不需设计理由；回退写在“回退（可选）”作为附注，没有可留空。议题由 owner、产品总监或 COO 开，开题人可写正文；流程与文档类议题无需 QA 审核，不走需求设计QA 审核、文档一致性审核或测试代码QA 脚本/模板审核，由 owner 直接确认后实施与合并；开题人写不需设计理由，类别判定与不需设计理由由 owner 直接确认，议题正文任一字段变化都须重新经 owner 确认；经 owner 确认后由开题人或实施该议题的责任角色直接更新状态标签为 `已设计` 并写状态变更评论；PR 开出后由实施该议题的责任角色直接更新 `开发中` 并写状态变更评论；owner 合并后由 owner 按合并证据关闭议题并标 `已发布`、写状态变更评论；补关联议题不是流程与文档类时，由 owner 确认类别，按原议题完整流程处理；只有发版 PR 和流程与文档类 PR 不要求功能测试方案，其他关联议题 PR 保留，不做 UAT、不占测试环境；PR 由 owner 直接确认合并，不送 QA 审核；COO 只做事后状态巡检/留痕、依赖跟踪、超时告警与风险升级，不承接状态改签，不暂存、不转交、不代找 owner，不确认流程与文档类议题/PR，不合并任何 PR；需要 owner 确认的关闭直接交产品总监判断，产品总监判断不了再由产品总监找 owner；流程与文档类 PR 不得删除或跳过必需检查；`docs/release.md` 整份、`.claude/skills/release`、`.claude/skills/release-run`、`scripts/release.py`、`scripts/build-images.sh`、`scripts/prod-data.sh`、`orca.yaml`（`setup`/`archive` 会执行 shell，按钩子同类处理）、工作流、规则集和 settings 列入严格核对范围，改脚本必须有对应单元测试，单测放 `aigateway-admin/tests/backend/` 或显式加入 CI，无单测改动在 PR 正文写原因和实际验证命令与结果（YAML/JSON 解析、`actionlint` 或等价、与 `main` 对比必需检查和规则上下文、hook/setup 演练），由 owner 直接确认（不出 QA 审核结论），兜底也适用于工作流、规则集、settings、`orca.yaml`，门槛只升不降需与 `main` 的 `.github/workflows/ci.yml`、`.github/rulesets/main.json`、settings、`orca.yaml` 逐项对比并覆盖 CI 检查和合并权限；全部流程与文档类 PR 由 owner 合并，合并即生效，不进版本范围。规则见 [docs/workflow.md](../docs/workflow.md) 的“流程与文档类议题”。
   - type: textarea
     id: source
     attributes:
@@ -27,7 +27,7 @@ body:
     id: acceptance
     attributes:
       label: 验收点
-      description: 逐条写可判断真假的验收点，只写文档一致性核对能判断的结果。
+      description: 逐条写可判断真假的验收点，只写能判断真假的结果。
       placeholder: |
         验收点 1：docs/workflow.md 写明……
         验收点 2：……
@@ -45,7 +45,7 @@ body:
     id: script_verification
     attributes:
       label: 脚本验证（如有）
-      description: 改脚本必须有对应单元测试，单测放 aigateway-admin/tests/backend/ 或显式加入 CI，并随所属议题一起提交、随 CI 通过；无单测的写清原因、实际验证命令和结果（YAML/JSON 解析、actionlint 或等价检查、与 main 对比必需检查和规则上下文、hook/setup 演练），由测试代码QA 核对；没改脚本写“无”。
+      description: 改脚本必须有对应单元测试，单测放 aigateway-admin/tests/backend/ 或显式加入 CI，并随所属议题一起提交、随 CI 通过；无单测的写清原因、实际验证命令和结果（YAML/JSON 解析、actionlint 或等价检查、与 main 对比必需检查和规则上下文、hook/setup 演练），由 owner 直接确认（不出 QA 审核结论）；没改脚本写“无”。
       placeholder: 运行命令……；单测……通过 / 无法单测的原因、实际验证命令与结果
     validations:
       required: false

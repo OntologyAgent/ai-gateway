@@ -157,8 +157,6 @@ pub const DIAG_UNKNOWN_CONTENT_BLOCK: &str = "unknown_content_block";
 pub const DIAG_UPSTREAM_NOT_ANTHROPIC: &str = "upstream_response_not_anthropic";
 /// 上游 2xx 但缺必填字段：502（不编造）。
 pub const DIAG_UPSTREAM_INCOMPLETE: &str = "upstream_response_incomplete";
-/// 上游 3xx 不透传：502。
-pub const DIAG_UPSTREAM_REDIRECT: &str = "upstream_redirect_not_followed";
 
 // —— 流式 ——
 /// 上游事件类型不认识（忽略，不阻塞后续）。

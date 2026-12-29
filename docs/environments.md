@@ -31,7 +31,7 @@ scripts/dev-stop.sh                                 # 只停本工作树起的�
 - 一次改动一个工作树，各工作树的 `.local/` 各自独立；端口是写死的（网关 18080、管理面 8788），同一时间只起一套联调。
 - 浏览器端到端回归 `scripts/run-checks.sh` 需要上面两个服务在线，`check-ui` 还要前端开发服务（5177，`/api` 代理到 8788）。
 - 统一验证工具 `verify-app`（开发自测、测试工程师 UAT、产品经理功能验收共用）：按 `docs/feature-map.md` 功能编号或测试方案 AC 行执行只读操作并保存证据，用法见下文「verify-app（统一验证工具）」。运行前按目标环境设置 `AGW_ADMIN_BASE` 等环境变量；本机联调可用 `node aigateway-admin/scripts/verify-app.mjs --feature FM-01 --dev-account`（在仓库根执行；下同）。默认只读；写操作条目只做只读预检，显式 `--allow-write --target dev|test` 才允许声明了写操作的检查。现有 `run-checks.sh` 与 `check-*.mjs` 用法不变。
-- `orca.yaml` 的 `setup` 会为新建工作树装依赖、生成 `.local/env.sh` 与测试环境配置 `.local/test.env`，`archive` 会调 `dev-stop.sh` 停本工作树的联调进程、调 `test-stop.sh` 停掉并删除本工作树启动的测试容器。
+- `orca.yaml` 的 `setup` 会为新建工作树装依赖与 git 钩子、生成 `.local/env.sh` 与测试环境配置 `.local/test.env`（不覆盖已有），并把 Cargo `target` 隔离到该工作树专属的 `$HOME/aigateway-target/<工作树名>`（写入 `gateway/.cargo/config.toml` 并软链 `gateway/target`）；`archive` 会调 `dev-stop.sh` 停本工作树的联调进程、调 `test-stop.sh` 按工作目录标签停掉并删除本工作树启动的测试容器、删除本工作树专属的 Cargo target 目录（不碰共享 target 根目录）。工作树的创建、合并与归档时机见 [workflow.md](workflow.md) 的“工作树的创建、合并与清理”。
 
 ## verify-app（统一验证工具）
 
@@ -72,7 +72,11 @@ docker compose -f compose.test.yaml down                    # 停测试环境
 ```
 
 - 新工作树初始化（`orca.yaml` 的 `setup`）会自动运行 `aigateway-admin/scripts/test-init-env.sh` 生成 `.local/test.env`（权限 600），只生成配置，不建数据、不构建镜像、不启动容器；已存在就不覆盖。
-- 归档工作树时 `orca.yaml` 的 `archive` 会自动运行 `aigateway-admin/scripts/test-stop.sh`，按 compose 标签只停掉并删除本工作树启动的测试容器、释放测试端口；本机联调、生产容器和其他工作树的测试环境不受影响。手动停测试环境仍可用上面的 `docker compose -f compose.test.yaml down`。
+- 归档工作树时 `orca.yaml` 的 `archive` 会自动运行 `aigateway-admin/scripts/test-stop.sh`，按 compose 标签只停掉并删除本工作树启动的测试容器；本机联调、生产容器和其他工作树的测试环境不受影响。
+- **正式测试环境是全局唯一一套，禁止裸跑 `down`**：因为 Compose 项目名固定 `aigateway-test`、容器名固定 `aigw-test`/`aigw-admin-test`、端口固定 `18081`/`8790`、镜像标签固定 `:test`，任何工作树执行 `docker compose -f compose.test.yaml down` 都会按项目名停掉全局测试环境（不管是不是当前工作树起的），任何工作树构建 `:test` 镜像也会覆盖正在运行的镜像标签。因此：
+  - 正式测试环境的启停、替换与清理只由运维工程师执行；只有当前没有议题处于 `UAT 中` 时才能替换。
+  - 非运维或只需清理本工作树测试容器时，只用 `aigateway-admin/scripts/test-stop.sh`（按 compose working_dir 标签过滤，只停删本工作树启动的容器），不得执行裸 `docker compose -f compose.test.yaml down`。
+  - **开发工程师自测要跑容器环境时，不占正式 UAT 环境**：在一次性临时环境用独立 compose 项目名和临时端口覆盖文件（如 `docker compose -p aigw-dev-<号> -f compose.test.yaml -f <临时端口覆盖.yml> up -d`，临时覆盖文件把映射端口改为非 `18081`/`8790` 的未占用端口，数据目录用本工作树独立子目录，验收账号与令牌用临时值），用完执行对应的 `docker compose -p aigw-dev-<号> ... down` 清理，不碰 `aigateway-test`。
 - 初始化命令可重复执行：已有配置、已有库里的数据和已有验收账号都保持原样；配置缺失会补齐，空库会建成网关与管理面能启动的结构并建好验收账号。
 - `compose.test.yaml` 只固定编排相关变量，令牌、上游密钥等来自 `.local/test.env`（权限 600）；变量清单见 `compose.test.yaml` 和 [aigateway-admin/README.md](../aigateway-admin/README.md)。文件不存在时 compose 直接报错，先跑初始化或 `aigateway-admin/scripts/test-init-env.sh` 补齐。
 - 测试数据在 `.local/test/data/`，目录挂成容器里的 `/data`。要从空库重新验收：先 `down`，交产品总监判断，产品总监判断不了再由产品总监找 owner 确认后再删掉这个目录（破坏性操作），再跑 `aigateway-admin/scripts/test-init-db.sh` 和 `up -d`。

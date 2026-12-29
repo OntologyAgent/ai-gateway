@@ -33,6 +33,7 @@ scripts/build-images.sh test                       # 构建测试镜像（生产
 - 任务内容在排期时按版本一次给出；上游交付并通过本角色验收后，下游角色自行接单、自行启动/续派/停止本角色 Worker，直接 handoff，不经过 COO 转发或催派；审核方或下游责任角色按门禁/交接证据直接更新状态标签与六字段状态评论，FAIL 退回发起方修订、不推进状态；COO 只做事后状态巡检/留痕、依赖跟踪、超时值守与风险升级，不承接状态改签。产品总监只处理例外：价值说不清；两条议题范围冲突且没有依据；要扩大范围、改对外契约、加依赖、动库结构或生产数据；要改「不做什么」；同一问题两轮未解决。
 - 常规故事和设计不设 owner 逐条确认停点：产品经理写故事、开发写设计，交独立的需求设计QA 审核（`story-review` / `design-review`），PASS 后由需求设计QA 直接更新状态标签并写状态变更评论、直接 handoff 下游角色并抄送 COO；FAIL 退回发起方修订、不推进状态；产品方向或重大范围变更由 owner 最终确认。故事审核用内容哈希作版本键（只勾选 AC 不算内容变更），设计审核绑定提交号或内容哈希，审后内容变更必须重新审核；需求设计QA 与测试代码QA 使用同一套真实高风险口径：只限不可逆数据迁移、破坏性对外协议变更、重大钱/权限风险等真正高风险，由产品总监在任务单标记或审核者提出，常规设计涉及数据结构不自动升档；升 xhigh 由 owner 决定并留痕，但不阻塞 high 审核和后续流程推进，除非产品总监明确要求等升档；owner 已定审核档位的议题，直接按该档位审核，不先按 high 审一遍；升 xhigh 复审 FAIL 时按问题归属处理：设计问题由复审方直接更新状态标签回 `已设计` 并写状态变更评论、通知开发修改设计、测试暂停；代码或测试问题由复审方直接更新状态标签回 `开发中` 并写状态变更评论，由对应角色修复。
 - 需求跟踪只走 GitHub issue 与 Projects 看板：一个用户故事一个 issue，按 `docs/requirements.md` 的 INVEST、标签与九状态标准维护，不在文档里另建需求清单。
+- 工作树纪律：一个 Issue 只用一个工作树和一条分支，先查后建复用，不在设计、测试、实现各阶段另建分支或工作树（不加 `-2` 分叉）；写故事只改 Issue 正文不建工作树；PR 合并后或暂停前先 push 保存再按 `docs/workflow.md`「工作树的创建、合并与清理」归档清理，不直接 `rm -rf` 工作树。
 - 拉取请求开出后，独立的测试代码QA 会自动评论对齐评审表与 `VERDICT`，只审不合并。功能 PR 缺 `docs/test/<议题号>-<短名>.md` 测试方案判测试对齐不通过；测试方案和失败测试随实现一起推送；只有发版 PR 和流程与文档类 PR 不适用测试方案要求，其他关联需求、缺陷或技术债议题的 PR 保留。测试覆盖审核与最新 head 对齐审核由责任角色直接送审并抄送 COO，审核 PASS 后由审核方直接更新状态标签并写状态变更评论；产品经理功能验收结论（含完整 head SHA，环境构建提交 = 当前 PR head = 运维 Issue 评论交付的完整提交，AC 已由产品经理打勾）和检查全绿都满足后，由测试代码QA 使用最新完整 head SHA 与 `--match-head-commit` 合并 PR，合并后直接更新状态标签为 `待发布` 并写状态变更评论、把合并证据抄送 COO 留痕；作者不评审自己的产出。
 - 凭证只走环境变量，不写进文件、提交或聊天；不读、不复制、不打印 `.local/` 和 `keys/`。唯一例外：测试工程师、产品经理验收时在启动测试环境的同一检出（工作树）的仓库根目录运行 `grep -E '^UAT_ADMIN_(LOGIN|PASSWORD)=' aigateway-admin/.local/test.env`，只读取 `UAT_ADMIN_LOGIN`、`UAT_ADMIN_PASSWORD` 登录测试环境管理员账号，见 [docs/environments.md](docs/environments.md)「验收账号」；口令不贴聊天、不进提交，生产 `.local/prod.env`、本机联调 `.local/env.sh`、`.local/prod/data/`、`.local/db/` 和 `keys/` 仍不读、不复制、不打印。
 - 参考实现按 [docs/references/README.md](docs/references/README.md) 读取：LiteLLM、cc-switch 引用注明提交和 `文件:行`；LiteLLM `LICENSE:1-4` 说明 `litellm/enterprise/` 为商业许可，禁止复制、移植，MIT 示例限 MIT 目录；移植 MIT 代码除注明出处外，必须保留原版权声明和 MIT 许可全文，放建议路径 `THIRD_PARTY_NOTICES.md` 或对应源文件头；new-api 是 AGPL 只当规格读，不复制代码、注释或长段文案；不读 `reference/litellm-runtime/.env`。检索证据按 `docs/workflow.md` 的“参考实现与检索证据”记录；本机无克隆或许可不明的写“未核对”，不编造、不复制。工具用 `rg`、`gh`、`orca search`、Context7，Serena 激活后只读导航；firecrawl 和 episodic-memory 暂不启用。
@@ -45,7 +46,7 @@ scripts/build-images.sh test                       # 构建测试镜像（生产
 
 - `aigateway-admin/.local/` 是本机口令和本机库，已被忽略：不复制、不打印；测试环境验收账号只按第 37 行的明示命令读取。
 - `reference/litellm-runtime` 是本机运行 LiteLLM 的容器编排，不是参考代码案例；禁止读取其 `.env`。
-- Rust 构建产物在仓库外的共用目录，所有工作树共用。不要跑 `cargo clean`，那会把别的工作树的产物一起清掉。
+- Rust 构建产物按工作树隔离在 `$HOME/aigateway-target/<工作树名>`（新建工作树时 `orca.yaml` 的 `setup` 配置）。不要跑全局 `cargo clean`，也不要清理别的工作树的 target 目录；清理本工作树归档时由 `archive` 钩子只删自己的目录。
 - 本机联调端口是写死的（网关 18080、管理面 8788），多个检出同时起会冲突。
 - 本机设了 `HTTP_PROXY` 时，访问回环地址要加 `NO_PROXY=127.0.0.1,localhost`。
 - 改了安全性断言（零泄露、上限、不跟随重定向），要临时破坏实现，确认测试会失败，再还原。

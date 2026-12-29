@@ -118,16 +118,29 @@ def holding_active_at(holding: dict[str, Any], ts: str) -> bool:
     return True
 
 
-def holding_covers_model(plan_config: dict[str, Any], model: str) -> bool:
+def holding_covers_model(
+    plan_config: dict[str, Any],
+    model: str,
+    extra_allowed_models: list[str] | None = None,
+) -> bool:
     rate = plan_config.get("rate_limits_json")
     if not isinstance(rate, dict):
+        snapshot_covers = True
+    else:
+        allowed = rate.get("allowed_models")
+        snapshot_covers = (
+            not isinstance(allowed, list)
+            or not allowed
+            or "*" in allowed
+            or model in allowed
+        )
+    if snapshot_covers:
         return True
-    allowed = rate.get("allowed_models")
-    if not isinstance(allowed, list) or not allowed:
-        return True
-    if "*" in allowed:
-        return True
-    return model in allowed
+    if extra_allowed_models:
+        if "*" in extra_allowed_models:
+            return True
+        return model in extra_allowed_models
+    return False
 
 
 def _next_period(period: str) -> str:
@@ -246,6 +259,7 @@ def compute_weight(
     cached_tokens: int | None,
     model: str,
     usage_state: str | None,
+    extra_allowed_models: list[str] | None = None,
 ) -> dict[str, Any]:
     """计算单个用量事件的权重。
 
@@ -253,7 +267,7 @@ def compute_weight(
     积分口径：credit_charge_json.mode=per_call 取每次积分；mode=coefficient 有系数时
     按 round_half_up((tokens_in+tokens_out)*系数) 计算；无积分口径时回退 token 当量。
     """
-    if not holding_covers_model(plan_config, model):
+    if not holding_covers_model(plan_config, model, extra_allowed_models):
         return {
             "status": "unrated", "weight": 0, "basis": "credits", "credits": None,
             "tokens_total": 0, "reason": "model_not_covered", "trace": [{"step": "model_check", "model": model, "allowed": False}],

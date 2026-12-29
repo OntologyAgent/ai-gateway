@@ -504,17 +504,27 @@ class KimiSubscriptionBindingTests(KimiSubscriptionTestBase):
 
 
 class KimiRatingAndHistoryTests(KimiSubscriptionTestBase):
-    def _seed_kimi(self, *, allowed_models: list[str], credit_charge: dict | None = None):
+    def _seed_kimi(self, *, allowed_models: list[str], credit_charge: dict | None = None,
+                   catalog_doc: dict):
+        """建既有订阅与 provider_id 绑定。
+
+        设计（7f81d1c5）要求 Kimi 的 provider_id 绑定校验读取登记库内该 provider
+        全部线路（含停用）的 model_name，全部须在模板侧可用集内。默认登记库的
+        kimi-coding 线路含 kimi-k3.1-pro 与 kimi-k3.3-new，因此建绑定时必须在
+        含新增模型的模板环境下进行，不能压在默认官方模板（不含 kimi-k3.3-new）上。
+        """
         self._publish_plan(allowed_models=allowed_models, credit_charge=credit_charge)
         self._create_holding()
-        self._bind("sub-kimi-existing", "provider_id", KIMI_PRESET)
+        with self._template_env(catalog_doc=catalog_doc):
+            self._bind("sub-kimi-existing", "provider_id", KIMI_PRESET)
 
     def test_new_template_model_is_rated_and_included_in_allocation(self):
         """AC-4：模板新增模型在模板版本生效后按原套餐系数评级并进入分摊，订阅与套餐版本不变。"""
         template_models = ["kimi-k3.1-pro", "kimi-k3.3-new"]
         catalog = _catalog_document({KIMI_PLAN_PRO: template_models})
         history = _history_entries(catalog, "2026-12-20T00:00:00Z", template_version="2026-12-29.1")
-        self._seed_kimi(allowed_models=["kimi-k3.1-pro"], credit_charge={"mode": "coefficient", "coefficient": "2"})
+        self._seed_kimi(allowed_models=["kimi-k3.1-pro"], credit_charge={"mode": "coefficient", "coefficient": "2"},
+                        catalog_doc=catalog)
         _make_usage(self.usage, [
             _event("r-c", "2026-12-25T00:00:00Z", "kimi-k3.3-new", "kimi-ep-c", 1000, 200),
             _event("r-a", "2026-12-25T01:00:00Z", "kimi-k3.1-pro", "kimi-ep-a", 300, 100),
@@ -564,7 +574,11 @@ class KimiRatingAndHistoryTests(KimiSubscriptionTestBase):
         """AC-4：模板淘汰模型后旧事件评级与历史分摊不变，淘汰后新事件按快照并集判定。"""
         template_v1 = _catalog_document({KIMI_PLAN_PRO: ["kimi-k3.1-pro", "k3-old-b"]})
         history_v1 = _history_entries(template_v1, "2026-12-20T00:00:00Z", template_version="2026-12-23.2")
-        self._seed_kimi(allowed_models=["kimi-k3.1-pro"], credit_charge={"mode": "coefficient", "coefficient": "1"})
+        # 建绑定时默认登记库 kimi-coding 的线路模型（kimi-k3.1-pro、kimi-k3.3-new）都在模板侧可用集内；
+        # 之后模板演变为 template_v1 / template_v2，既有绑定不被改写。
+        seed_catalog = _catalog_document({KIMI_PLAN_PRO: ["kimi-k3.1-pro", "kimi-k3.3-new"]})
+        self._seed_kimi(allowed_models=["kimi-k3.1-pro"], credit_charge={"mode": "coefficient", "coefficient": "1"},
+                        catalog_doc=seed_catalog)
         _make_usage(self.usage, [
             _event("r-pre", "2026-11-25T00:00:00Z", "k3-old-b", "kimi-ep-old", 100, 20),
             _event("r-b", "2026-12-22T00:00:00Z", "k3-old-b", "kimi-ep-old", 1000, 200),
@@ -631,7 +645,7 @@ class KimiRatingAndHistoryTests(KimiSubscriptionTestBase):
         history_catalog = _catalog_document({KIMI_PLAN_PRO: ["kimi-k3.1-pro", "k3-old-b"]})
         history = _history_entries(history_catalog, "2026-12-20T00:00:00Z", template_version="2026-12-23.2")
         current_catalog = _catalog_document({KIMI_PLAN_PRO: ["kimi-k3.1-pro", "kimi-k3.3-new"]})
-        self._seed_kimi(allowed_models=["kimi-k3.1-pro"])
+        self._seed_kimi(allowed_models=["kimi-k3.1-pro"], catalog_doc=current_catalog)
         _make_usage(self.usage, [
             _event("r-b", "2026-12-22T00:00:00Z", "k3-old-b", "kimi-ep-old", 500, 100),
             _event("r-c", "2026-12-22T01:00:00Z", "kimi-k3.3-new", "kimi-ep-c", 500, 100),
@@ -645,7 +659,7 @@ class KimiRatingAndHistoryTests(KimiSubscriptionTestBase):
     def test_history_missing_or_corrupt_falls_back_to_plan_snapshot(self):
         """AC-4：历史文件缺失、损坏或时间乱序时回退仅套餐版本快照，不报读取失败。"""
         catalog = _catalog_document({KIMI_PLAN_PRO: ["kimi-k3.1-pro", "kimi-k3.3-new"]})
-        self._seed_kimi(allowed_models=["kimi-k3.1-pro"])
+        self._seed_kimi(allowed_models=["kimi-k3.1-pro"], catalog_doc=catalog)
         _make_usage(self.usage, [
             _event("r-c", "2026-12-25T00:00:00Z", "kimi-k3.3-new", "kimi-ep-c", 500, 100),
             _event("r-a", "2026-12-25T01:00:00Z", "kimi-k3.1-pro", "kimi-ep-a", 100, 50),

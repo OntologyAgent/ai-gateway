@@ -29,7 +29,7 @@ use crate::{
 /// Chat Completions 与 Responses 共用同一个 OpenAI 错误信封形状，
 /// `x-request-id` 走既有的 `auth::with_request_id`。
 pub fn error_response(status: u16, envelope: &ChatErrorEnvelope, request_id: &str) -> Response {
-    let body = serde_json::to_string(envelope).expect("OpenAI 错误信封一定序列化成 JSON");
+    let body = error_envelope_body(envelope);
     let resp = (
         StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
         [(header::CONTENT_TYPE, "application/json")],
@@ -37,6 +37,11 @@ pub fn error_response(status: u16, envelope: &ChatErrorEnvelope, request_id: &st
     )
         .into_response();
     with_request_id(resp, request_id)
+}
+
+/// OpenAI 错误信封的 JSON 文本（转换响应需要并入自定义响应头时单独取用）。
+pub(crate) fn error_envelope_body(envelope: &ChatErrorEnvelope) -> String {
+    serde_json::to_string(envelope).expect("OpenAI 错误信封一定序列化成 JSON")
 }
 
 /// 请求体读取 / 解压失败的 OpenAI 错误信封。

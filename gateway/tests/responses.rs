@@ -405,26 +405,43 @@ async fn upstream_error_envelopes_keep_status_and_message_and_mask_urls() {
     }
 }
 
-/// 上游 3xx 不透传：502（避免客户端跟随到 Anthropic 端点）。
+/// 上游 3xx 原样透传（不再变成 502）。
 #[tokio::test]
-async fn upstream_redirect_is_not_passed_through() {
+async fn upstream_redirect_is_passed_through() {
     let (up, base) = mock_upstream().await;
+    let location = "https://evil.example/leak";
     Mock::given(method("POST"))
         .respond_with(
-            ResponseTemplate::new(302).insert_header("location", "https://evil.example/leak"),
+            ResponseTemplate::new(302)
+                .insert_header("location", location)
+                .set_body_raw(b"redirect-body".to_vec(), "text/plain"),
         )
         .mount(&up)
         .await;
     let (_db, gw) = spawn_chat_gateway(&base, &[]).await;
 
-    let (status, body, _) = post_responses(&gw, KEY, r#"{"model":"gpt-5","input":"hi"}"#).await;
-    assert_eq!(status, 502, "3xx 必须变成 502；body={body}");
-    let v = assert_openai_error(&body);
-    assert_eq!(v["error"]["type"], json!("api_error"));
-    assert!(
-        !body.contains("evil.example"),
-        "不许把上游 Location 泄露给客户端：{body}"
+    let resp = chat_client()
+        .post(format!("{}/v1/responses", gw.base))
+        .header("authorization", format!("Bearer {KEY}"))
+        .header("content-type", "application/json")
+        .body(r#"{"model":"gpt-5","input":"hi"}"#)
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(resp.status().as_u16(), 302, "3xx 应原样透传");
+    assert_eq!(
+        resp.headers().get("location").and_then(|v| v.to_str().ok()),
+        Some(location)
     );
+    assert_eq!(
+        resp.headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("text/plain"),
+        "3xx 按直通规则透传 content-type"
+    );
+    assert!(resp.headers().get("x-request-id").is_some());
+    assert_eq!(resp.text().await.unwrap(), "redirect-body");
 }
 
 // ─── 网关自身拒绝 ────────────────────────────────────────────────────────────

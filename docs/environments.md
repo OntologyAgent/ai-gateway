@@ -30,7 +30,7 @@ scripts/dev-stop.sh                                 # 只停本工作树起的�
 - 管理库 `.local/db/gw-admin.db` 不重建：首个管理员用 `server.bootstrap_admin` 初始化；回归脚本会自己建测试账号。
 - 一次改动一个工作树，各工作树的 `.local/` 各自独立；端口是写死的（网关 18080、管理面 8788），同一时间只起一套联调。
 - 浏览器端到端回归 `scripts/run-checks.sh` 需要上面两个服务在线，`check-ui` 还要前端开发服务（5177，`/api` 代理到 8788）。
-- 统一验证工具 `verify-app`（开发自测、测试工程师 UAT、产品经理功能验收共用）：按 `docs/feature-map.md` 功能编号或测试方案 AC 行执行只读操作并保存证据，用法见下文「verify-app（统一验证工具）」。运行前按目标环境设置 `AGW_ADMIN_BASE` 等环境变量；本机联调可用 `node scripts/verify-app.mjs --feature FM-01 --dev-account`。默认只读；写操作条目只做只读预检，显式 `--allow-write --target dev|test` 才允许声明了写操作的检查。现有 `run-checks.sh` 与 `check-*.mjs` 用法不变。
+- 统一验证工具 `verify-app`（开发自测、测试工程师 UAT、产品经理功能验收共用）：按 `docs/feature-map.md` 功能编号或测试方案 AC 行执行只读操作并保存证据，用法见下文「verify-app（统一验证工具）」。运行前按目标环境设置 `AGW_ADMIN_BASE` 等环境变量；本机联调可用 `node aigateway-admin/scripts/verify-app.mjs --feature FM-01 --dev-account`（在仓库根执行；下同）。默认只读；写操作条目只做只读预检，显式 `--allow-write --target dev|test` 才允许声明了写操作的检查。现有 `run-checks.sh` 与 `check-*.mjs` 用法不变。
 - `orca.yaml` 的 `setup` 会为新建工作树装依赖、生成 `.local/env.sh` 与测试环境配置 `.local/test.env`，`archive` 会调 `dev-stop.sh` 停本工作树的联调进程、调 `test-stop.sh` 停掉并删除本工作树启动的测试容器。
 
 ## verify-app（统一验证工具）

@@ -411,6 +411,8 @@ _DYNAMIC_ROUTES = (
     ("POST", r"^/api/change/apply$"),
     ("PATCH", r"^/api/tracking/proposals/[^/]+$"),
     ("POST", r"^/api/tracking/proposals/[^/]+/(ignore|reject)$"),
+    ("GET", r"^/api/forms/[^/]+$"),
+    ("POST", r"^/api/forms/validate$"),
 )
 _ACTION_ROUTES = (
     ("GET", r"^/api/auth/accounts$", "account.read"),

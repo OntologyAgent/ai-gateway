@@ -23,6 +23,7 @@ import {
   saveAlertRule,
 } from "@/lib/v12";
 import { runCostAllocation } from "@/lib/subscriptions";
+import { formErrorMap, validateForm } from "@/lib/formValidation";
 
 type Turn = {
   role: "user" | "assistant";
@@ -32,7 +33,12 @@ type Turn = {
   error: string | null;
 };
 
-type Pending = { title: string; ops: Record<string, unknown>[]; proposalId?: string };
+type Pending = {
+  title: string;
+  ops: Record<string, unknown>[];
+  proposalId?: string;
+  form?: { kind: string; values: Record<string, string> };
+};
 
 const STORAGE_KEY = "agw.chat.conversation";
 
@@ -52,6 +58,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
   const [invite, setInvite] = useState<{ loginName: string; url: string } | null>(null);
   const [secret, setSecret] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const conversationRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -178,11 +185,33 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
 
   /** 表单提交：校验、拼 ops 与结果路由在 chatFormOps（纯函数，可注入依赖）；这里只执行副作用，不写库。 */
   const onAction = async (name: string, values: Record<string, string>, defaults: Record<string, string>) => {
+    const actionKind = name.startsWith("plan_") ? name.slice(5) : "";
+    setFieldErrors({});
+    if (actionKind) {
+      let validation;
+      try {
+        validation = await validateForm(actionKind, values);
+      } catch (error) {
+        setNotice("表单校验失败：" + (error instanceof Error ? error.message : "未知错误"));
+        return;
+      }
+      if (!validation.ok) {
+        const errors = formErrorMap(validation.errors);
+        setFieldErrors(errors);
+        setNotice(validation.detail || "表单校验未通过，请检查字段");
+        return;
+      }
+    }
     const outcome = await buildChatFormOutcome(name, values, defaults);
     if (outcome.type === "notice") {
       setNotice(outcome.text);
     } else if (outcome.type === "pending") {
-      setPending({ title: outcome.title, ops: outcome.ops, proposalId: outcome.proposalId });
+      setPending({
+        title: outcome.title,
+        ops: outcome.ops,
+        proposalId: outcome.proposalId,
+        form: actionKind ? { kind: actionKind, values } : undefined,
+      });
     } else if (outcome.type === "reload") {
       setReloadOpen(true);
     } else if (outcome.type === "backup") {
@@ -257,7 +286,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
                 <div className="text-[length:var(--text-table)] text-faint">查了：{turn.tools.join("、")}</div>
               ) : null}
               {turn.text ? <MarkdownText text={turn.text} /> : null}
-              {turn.surface.surfaceId ? <A2uiSurface state={turn.surface} onAction={onAction} /> : null}
+              {turn.surface.surfaceId ? <A2uiSurface state={turn.surface} onAction={onAction} errors={fieldErrors} /> : null}
               {turn.error ? (
                 <div className="rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2 text-[length:var(--text-table)] text-warn">{turn.error}</div>
               ) : null}
@@ -363,6 +392,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
         proposalId={pending?.proposalId}
+        form={pending?.form ?? null}
         onApplied={() => setPending(null)}
         onSecret={(value) => setSecret(value)}
       />

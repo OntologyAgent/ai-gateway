@@ -539,6 +539,8 @@ _ACTION_ROUTES = (
     ("GET", r"^/api/chat/info$", "chat.use"),
     ("GET", r"^/api/chat/conversation/[^/]+$", "chat.use"),
     ("GET", r"^/api/chat/logs$", "chat.use"),
+    ("GET", r"^/api/chat/logs/conversations$", "chat.use"),
+    ("GET", r"^/api/chat/logs/export$", "chat.use"),
     ("POST", r"^/api/chat$", "chat.use"),
 )
 

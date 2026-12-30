@@ -351,7 +351,13 @@ TOOLS.update(chat_write.handlers())
 TOOLS["propose_change"] = tool_propose_change
 
 
-def run_tool(name: str, args: dict, role: str | None = None, account_id: str | None = None) -> dict:
+def run_tool(
+    name: str,
+    args: dict,
+    role: str | None = None,
+    account_id: str | None = None,
+    ctx: dict | None = None,
+) -> dict:
     if name not in TOOLS:
         return {"ok": False, "error": "没有这个工具：" + str(name)}
     if role is not None and not _tool_allowed(role, name, args or {}):
@@ -361,7 +367,8 @@ def run_tool(name: str, args: dict, role: str | None = None, account_id: str | N
     writer = chat_write.handlers().get(name)
     if writer is not None:
         return writer(args or {})
-    ctx = {"account_id": account_id, "role": role}
+    if ctx is None and (account_id is not None or role is not None):
+        ctx = {"account_id": account_id, "role": role}
     return chat_tools.dispatch(name, args or {}, role, ctx=ctx)
 
 
@@ -522,7 +529,13 @@ def _parse_args(raw: str) -> dict:
     return value
 
 
-async def _reply(message: str, conversation: dict, role: str | None = None, turn: dict | None = None, account_id: str | None = None):
+async def _reply(
+    message: str,
+    conversation: dict,
+    role: str | None = None,
+    turn: dict | None = None,
+    account_id: str | None = None,
+):
     """一轮对话：模型 → 工具 → 模型……最多 MAX_TOOL_ROUNDS 轮。产出 SSE 文本。"""
     history = _history_for_model(conversation["messages"])
     working = history + [{"role": "user", "content": message}]

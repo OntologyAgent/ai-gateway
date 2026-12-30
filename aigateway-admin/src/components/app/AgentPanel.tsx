@@ -10,7 +10,14 @@ import { ChatLifecycleDialog } from "@/components/app/ChatLifecycleDialog";
 import { ProviderModelSyncDialog } from "@/components/app/ProviderModelSyncDialog";
 import { TrackingDecisionDialog, type TrackingDecision } from "@/components/app/TrackingDecisionDialog";
 import { MarkdownText } from "@/components/app/MarkdownText";
-import { fetchChatInfo, fetchConversation, postChat, type ChatInfo } from "@/lib/chat";
+import {
+  chatEventErrorText,
+  chatStreamEndNotice,
+  fetchChatInfo,
+  fetchConversation,
+  postChat,
+  type ChatInfo,
+} from "@/lib/chat";
 import { buildChatFormOutcome, type AccountAction, type ChatApiAction } from "@/lib/chatFormOps";
 import { retryTrackingSource, triggerTrackingRun } from "@/lib/tracking";
 import { formatTrackingRunNotice } from "@/lib/trackingChat";
@@ -101,6 +108,8 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
     setStreaming(true);
     const controller = new AbortController();
     abortRef.current = controller;
+    let receivedDone = false;
+    let hasError = false;
     try {
       await postChat(
         message,
@@ -114,8 +123,10 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
           } else if (event.event === "tool.call") {
             patchLast((turn) => ({ ...turn, tools: [...turn.tools, String(event.data.name ?? "")] }));
           } else if (event.event === "error") {
-            patchLast((turn) => ({ ...turn, error: String(event.data.message ?? "对话失败") }));
+            hasError = true;
+            patchLast((turn) => ({ ...turn, error: chatEventErrorText(event.data) }));
           } else if (event.event === "done") {
+            receivedDone = true;
             const id = String(event.data.conversation_id ?? "");
             if (id) {
               conversationRef.current = id;
@@ -130,6 +141,9 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         },
         controller.signal
       );
+      // 流正常结束但没收到 done（非主动停止、无错误）时也要结束等待并给出提示
+      const endNotice = chatStreamEndNotice({ receivedDone, stopped: controller.signal.aborted, hasError });
+      if (endNotice) patchLast((turn) => ({ ...turn, error: endNotice }));
     } catch (error) {
       const aborted = error instanceof DOMException && error.name === "AbortError";
       patchLast((turn) => ({ ...turn, error: aborted ? "已停止" : error instanceof Error ? error.message : "对话失败" }));

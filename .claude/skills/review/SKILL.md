@@ -5,7 +5,7 @@ description: Use when test-code QA performs the pre-merge code risk review and g
 
 # 合并前代码风险审查与合并门禁
 
-规则以 `main` 的 `docs/workflow.md`「对齐」「功能 PR 统一门禁」和 `docs/release.md` 发版门禁为准。由独立的测试代码QA 执行：只读核对仓库与证据，不改需求正文、设计、测试或实现代码，不合并流程与文档类 PR。每次 push 的自动对齐审核已停用，测试方案覆盖不设前置人审门；所有正式把关集中在**合并前一次审核**与**发版审核**。
+规则以 `main` 的 `/Users/luofisher/.orca/process-rules/workflow.md`「对齐」「功能 PR 统一门禁」和 `/Users/luofisher/.orca/process-rules/release.md` 发版门禁为准。由独立的测试代码QA 执行：只读核对仓库与证据，不改需求正文、设计、测试或实现代码，不合并流程与文档类 PR。每次 push 的自动对齐审核已停用，测试方案覆盖不设前置人审门；所有正式把关集中在**合并前一次审核**与**发版审核**。
 
 ## 一、功能 PR 合并前审核（何时触发）
 
@@ -52,7 +52,7 @@ gh pr merge <号> --repo OntologyAgent/ai-gateway --squash --match-head-commit <
 
 ## 二、发版 PR 审核与合并
 
-触发：运维工程师在发版 PR 开出且三项必需检查全绿后直接送测试代码QA。按 `docs/release.md` 的发版门禁（六项）逐条核对（含产品总监发布建议与版本号范围一致、对本 head 完成发版审核 PASS 的记录、三项必需检查全绿、只改六个版本文件、版本号与里程碑名及 PR 引用议题对应、无未决风险），并在 PR 正文要求确认已包含版本级双层验证结果（产品经理端到端验收与测试工程师全量回归）。全部满足后由测试代码QA 合并发版 PR；运维不自行合并，COO 不合并。
+触发：运维工程师在发版 PR 开出且三项必需检查全绿后直接送测试代码QA。按 `/Users/luofisher/.orca/process-rules/release.md` 的发版门禁（六项）逐条核对（含产品总监发布建议与版本号范围一致、对本 head 完成发版审核 PASS 的记录、三项必需检查全绿、只改六个版本文件、版本号与里程碑名及 PR 引用议题对应、无未决风险），并在 PR 正文要求确认已包含版本级双层验证结果（产品经理端到端验收与测试工程师全量回归）。全部满足后由测试代码QA 合并发版 PR；运维不自行合并，COO 不合并。
 
 ## 三、边界与档位
 

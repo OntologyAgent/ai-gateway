@@ -35,12 +35,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: 流程规则自检
+      - name: AC 覆盖检查脚本自测
         working-directory: .
-        run: |
-          python3 scripts/check-process-rules.py
-          python3 scripts/test_check_process_rules.py
-          python3 scripts/test_check_ac_coverage.py
+        run: python3 scripts/test_check_ac_coverage.py
 
       - name: AC 覆盖映射检查
         if: github.event_name == 'pull_request'

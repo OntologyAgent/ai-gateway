@@ -120,7 +120,7 @@ test("AC-1 窗口汇总可用率与错误率按 total/failed/rejected 计算，�
   });
   assert.deepEqual(usageWindowRates({ total: 2, failed: 2, rejected: 0 }), {
     availabilityRate: 0,
-    errorRate: 0,
+    errorRate: 1,
   });
   assert.deepEqual(usageWindowRates({ total: 0, failed: 0, rejected: 0 }), {
     availabilityRate: null,

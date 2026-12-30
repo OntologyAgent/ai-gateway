@@ -150,7 +150,7 @@ class ChatA2uiRouteTests(unittest.IsolatedAsyncioTestCase):
         return events, done[-1]
 
     async def test_chat_route_sends_only_truncated_table_and_chart_and_reports_diagnostics(self):
-        def fake_run(name, args, role=None):
+        def fake_run(name, args, role=None, account_id=None):
             if name == "list_keys":
                 return {
                     "ok": True,
@@ -249,7 +249,7 @@ class ChatA2uiRouteTests(unittest.IsolatedAsyncioTestCase):
             },
         ]
 
-        def fake_run(name, args, role=None):
+        def fake_run(name, args, role=None, account_id=None):
             return {"ok": True, "keys": []}
 
         def fake_blocks(name, result, prefix):
@@ -312,7 +312,7 @@ class ChatA2uiRouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(forbidden, logged_joined, "日志诊断不得含敏感值占位符或原值")
 
     async def test_chat_route_exact_limits_and_small_results_show_no_truncation(self):
-        def fake_run(name, args, role=None):
+        def fake_run(name, args, role=None, account_id=None):
             if name == "list_keys":
                 return {
                     "ok": True,

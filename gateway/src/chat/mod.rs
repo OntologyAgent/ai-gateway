@@ -42,7 +42,7 @@ use crate::{
     pipeline::{self, Entry},
     request_ctx::{self, AuthOutcome},
     wire::{
-        diagnostics::{self, Diagnostic},
+        diagnostics,
         error::{ChatError, ChatErrorEnvelope, GatewayError},
         framing::{StreamError, StreamFeed, StreamOutcome},
         headers::{build_conversion_headers, build_openai_headers},
@@ -526,8 +526,17 @@ impl pipeline::stream::ConverterDrive for ChatStreamConverter {
     fn is_failed(&self) -> bool {
         ChatStreamConverter::is_failed(self)
     }
-    fn take_diagnostics(&mut self) -> Vec<Diagnostic> {
-        ChatStreamConverter::take_diagnostics(self)
+    fn take_diagnostics(&mut self) -> Vec<diagnostics::DiagnosticBatch> {
+        let diagnostics = ChatStreamConverter::take_diagnostics(self);
+        if diagnostics.is_empty() {
+            Vec::new()
+        } else {
+            vec![diagnostics::DiagnosticBatch {
+                source_format: diagnostics::SOURCE_FORMAT,
+                target_format: diagnostics::TARGET_FORMAT,
+                diagnostics,
+            }]
+        }
     }
 }
 

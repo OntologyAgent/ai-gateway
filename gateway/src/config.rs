@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use subtle::ConstantTimeEq;
-use url::Url;
+use url::{Host, Url};
 
 use crate::edge::EdgePolicy;
 use crate::secret::SecretString;
@@ -61,7 +61,7 @@ impl fmt::Display for ConfigError {
             }
             Self::InvalidUrl(var) => write!(
                 f,
-                "{var} must be a valid https URL with a host (plain http is only allowed when listening on loopback with GATEWAY_UPSTREAM_ALLOW_HTTP=1)"
+                "{var} must be a valid https URL with a host (plain http is only allowed when listening on loopback with GATEWAY_UPSTREAM_ALLOW_HTTP=1 and a loopback host)"
             ),
             Self::TokensEqual => write!(
                 f,
@@ -404,6 +404,18 @@ impl Config {
     }
 }
 
+/// 明文 HTTP 上游允许的回环主机：`localhost`、`127.0.0.1`、`::1`。
+///
+/// 启动配置校验与登记库接入点校验共用这一判定，避免两处口径漂移。
+pub(crate) fn is_loopback_http_host(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
 /// 与 `std::env::var` 同形的查找函数；单测用闭包替身，不碰进程环境。
 type Lookup<'a> = &'a dyn Fn(&'static str) -> Result<String, env::VarError>;
 
@@ -475,12 +487,16 @@ impl Config {
             Url::parse(base_raw.as_deref().unwrap_or(DEFAULT_UPSTREAM_BASE_URL))
                 .map_err(|_| ConfigError::InvalidUrl("GATEWAY_UPSTREAM_BASE_URL"))?;
 
-        // http 上游只给集成测试夹具用：必须同时满足 loopback 监听 + 显式开关。产品面默认拒绝（C-004）。
+        // http 上游只给集成测试夹具用：必须同时满足 loopback 监听 + 显式开关 + 回环上游主机。
+        // 产品面默认拒绝（C-004）。
         let allow_http = listen_addr.ip().is_loopback()
             && matches!(get("GATEWAY_UPSTREAM_ALLOW_HTTP"), Ok(v) if v == "1");
-        let scheme_ok = upstream_base_url.scheme() == "https"
-            || (allow_http && upstream_base_url.scheme() == "http");
-        if !scheme_ok || upstream_base_url.host_str().is_none() {
+        let scheme_ok = match upstream_base_url.scheme() {
+            "https" => upstream_base_url.host_str().is_some(),
+            "http" => allow_http && is_loopback_http_host(&upstream_base_url),
+            _ => false,
+        };
+        if !scheme_ok {
             return Err(ConfigError::InvalidUrl("GATEWAY_UPSTREAM_BASE_URL"));
         }
 

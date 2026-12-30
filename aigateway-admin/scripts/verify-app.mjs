@@ -57,8 +57,8 @@ const HELP = `verify-app — 管理面统一验证工具（按功能地图编号
   --timeout <毫秒>            页面/接口等待超时（默认 15000）
 
 环境变量：
-  AGW_ADMIN_BASE       管理面地址，默认 http://127.0.0.1:8788（测试环境为 http://127.0.0.1:8790）
-  AGW_GATEWAY_BASE     网关地址，按需设置（本机联调 http://127.0.0.1:18080，测试环境 http://127.0.0.1:18081）
+  AGW_ADMIN_BASE       管理面地址，默认 http://127.0.0.1:8788（测试环境 slot1 为 http://127.0.0.1:8790，slot2 按议题端口如 8792）
+  AGW_GATEWAY_BASE     网关地址，按需设置（本机联调 http://127.0.0.1:18080，测试环境 slot1 为 http://127.0.0.1:18081，slot2 如 18091）
   AGW_WEB_BASE         页面来自前端开发服务时使用（例如 http://127.0.0.1:5177）；默认同 AGW_ADMIN_BASE
   AGW_VERIFY_OUT       证据基目录，默认 aigateway-admin/.local/verify-app
   AGW_ADMIN_USER       验收账号登录名（与 AGW_ADMIN_PASSWORD 成对提供）

@@ -317,7 +317,9 @@ class RouteAndChatTests(unittest.IsolatedAsyncioTestCase):
 
         bad = await self.client.post("/api/providers/BAD%20ID/model-sync")
         self.assertEqual(bad.status_code, 422)
-        self.assertEqual(bad.json()["error"], "invalid_provider_id")
+        bad_body = bad.json()
+        self.assertEqual(bad_body["error"], "form_validation_failed")
+        self.assertIn("provider_id", {item["field"] for item in bad_body["errors"]})
 
         with mock.patch.object(main, "_session", return_value=None):
             unauth = await self.client.post("/api/providers/deepseek/model-sync")

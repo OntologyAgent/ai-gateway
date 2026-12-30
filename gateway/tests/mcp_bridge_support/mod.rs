@@ -215,10 +215,33 @@ impl Drop for GatewayHarness {
     }
 }
 
+/// #352：测试进程内已启动的假 MCP 来源，供 #349 回归夹具配置 `mcp.policy` 白名单。
+static TEST_ORIGINS: Mutex<Option<Vec<String>>> = Mutex::new(None);
+
+/// #352：把来源登记到测试白名单（假 MCP 启动时与原始 TCP 假服务器显式登记）。
+pub fn allow_test_origin(origin: &str) {
+    let mut guard = TEST_ORIGINS.lock().expect("测试来源白名单锁");
+    let list = guard.get_or_insert_with(Vec::new);
+    if !list.iter().any(|item| item == origin) {
+        list.push(origin.to_string());
+    }
+}
+
+fn test_allowed_origins() -> Vec<String> {
+    TEST_ORIGINS
+        .lock()
+        .expect("测试来源白名单锁")
+        .clone()
+        .unwrap_or_default()
+}
+
 pub async fn spawn_harness(seeds: &[EndpointSeed], schema: BridgeSchema) -> GatewayHarness {
     let dir = TempDir::new("mcp-bridge-349");
     let db_path = dir.path.join("registry.db");
     build_registry_db(&db_path, seeds, schema).await;
+    // #352：缺省策略失败关闭；#349 回归把本进程已启动的假 MCP 来源写入允许列表。
+    let policy = serde_json::json!({"allowed_origins": test_allowed_origins()}).to_string();
+    set_setting(&db_path, "mcp.policy", &policy).await;
     let admin_token = random_token();
     let ca_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mcp_tls/ca.crt");
     let db_text = db_path.to_string_lossy().into_owned();
@@ -861,6 +884,7 @@ impl FakeMcp {
             .await
             .expect("绑定假 HTTPS MCP 服务器");
         let addr = listener.local_addr().expect("假 MCP 地址");
+        allow_test_origin(&addr.to_string());
         let state = Arc::new(FakeMcpState {
             cfg,
             requests: Mutex::new(Vec::new()),

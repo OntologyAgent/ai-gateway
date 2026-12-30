@@ -223,7 +223,20 @@ pub async fn maybe_run() -> Option<i32> {
         ),
         None => None,
     };
-    let blocked = if registry_structure.compatible != Some(true) {
+    let credential_only = !doc.ops.is_empty()
+        && doc.ops.iter().all(|op| {
+            matches!(
+                op,
+                Op::McpCredentialSet { .. } | Op::McpCredentialRemove { .. }
+            )
+        });
+    // #352：老库缺 mcp_credentials 表时，凭证写操作要走校验阶段给出
+    // 「先运行 admin migrate --registry」的明确提示（exit 2），而不是结构不匹配（exit 4）。
+    let missing_mcp_table = credential_only
+        && schema::table_columns(&pool, "mcp_credentials")
+            .await
+            .is_empty();
+    let blocked = if registry_structure.compatible != Some(true) && !missing_mcp_table {
         Some(("登记库", registry_structure.missing))
     } else {
         keys_structure

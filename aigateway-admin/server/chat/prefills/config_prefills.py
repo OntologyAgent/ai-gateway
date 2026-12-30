@@ -543,3 +543,56 @@ def prefill_setting_upsert(args: dict) -> tuple[dict | None, str | None]:
         "value": value_arg or current,
         "raw": raw or "",
     }, None
+
+
+def prefill_mcp_policy_update(args: dict) -> tuple[dict | None, str | None]:
+    main = _admin()
+    from server.core.mcp_policy import read_mcp_policy
+
+    policy = read_mcp_policy(main.REGISTRY_DB)
+    return {
+        "allowed_origins": "\n".join(policy.get("allowed_origins") or []),
+        "max_tool_rounds": str(policy.get("max_tool_rounds", 8)),
+        "request_timeout_ms": str(policy.get("request_timeout_ms", 15000)),
+        "max_retries": str(policy.get("max_retries", 1)),
+        "failure_threshold": str(policy.get("failure_threshold", 5)),
+        "open_cooldown_ms": str(policy.get("open_cooldown_ms", 30000)),
+        "half_open_successes": str(policy.get("half_open_successes", 2)),
+        "half_open_permits": str(policy.get("half_open_permits", 1)),
+    }, None
+
+
+def prefill_mcp_credential_set(args: dict) -> tuple[dict | None, str | None]:
+    main = _admin()
+    from server.core.mcp_policy import normalize_origin_entry, read_mcp_credential
+
+    raw_origin = str(args.get("origin") or "").strip()
+    normalized, err = normalize_origin_entry(raw_origin) if raw_origin else ("", None)
+    if err:
+        return None, "MCP 来源非法：" + err
+    origin = normalized or ""
+    meta = read_mcp_credential(main.REGISTRY_DB, origin) or {} if origin else {}
+    return {
+        "origin": origin,
+        "hint": meta.get("hint") or "",
+        "fingerprint": meta.get("fingerprint") or "",
+        # 明文永不回填/回显：无论调用方传没传 secret，表单都从空开始。
+        "secret": "",
+    }, None
+
+
+def prefill_mcp_credential_remove(args: dict) -> tuple[dict | None, str | None]:
+    main = _admin()
+    from server.core.mcp_policy import normalize_origin_entry, read_mcp_credential
+
+    raw_origin = str(args.get("origin") or "").strip()
+    normalized, err = normalize_origin_entry(raw_origin) if raw_origin else ("", None)
+    if err:
+        return None, "MCP 来源非法：" + err
+    origin = normalized or ""
+    meta = read_mcp_credential(main.REGISTRY_DB, origin) or {} if origin else {}
+    return {
+        "origin": origin,
+        "hint": meta.get("hint") or "",
+        "fingerprint": meta.get("fingerprint") or "",
+    }, None

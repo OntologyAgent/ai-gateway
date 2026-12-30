@@ -36,10 +36,15 @@ def _plan_form_errors(body: dict, ops: list) -> list[dict]:
             return [{"field": "kind", "label": "写操作类型", "message": "缺少写操作类型"}]
         values = form.get("values")
         return validate_detailed(kind.strip(), values if isinstance(values, dict) else {}, chat_write.WRITE_KINDS)
-    kind_by_op = {meta.get("op"): kind for kind, meta in chat_write.WRITE_KINDS.items()}
+    kind_by_op: dict[str, str] = {}
+    for kind, meta in chat_write.WRITE_KINDS.items():
+        kind_by_op.setdefault(meta.get("op"), kind)
     errors: list[dict] = []
     for op in ops:
         if not isinstance(op, dict):
+            continue
+        # mcp.policy 形状校验统一由 validate_v12_ops 给出 change_document_rejected（与网关同口径）。
+        if op.get("op") == "setting.upsert" and str(op.get("key") or "") == "mcp.policy":
             continue
         kind = kind_by_op.get(op.get("op"))
         if not kind:

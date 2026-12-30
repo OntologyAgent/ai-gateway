@@ -97,6 +97,8 @@ export function Health() {
 
   const info = circuits?.kind === "ok" ? circuits.info : null;
   const items = info ? [...info.circuits].sort((a, b) => severity(a.state) - severity(b.state) || a.key.localeCompare(b.key)) : [];
+  const mcpItems = info?.mcp_circuits ? [...info.mcp_circuits].sort((a, b) => severity(a.state) - severity(b.state) || a.key.localeCompare(b.key)) : [];
+  const mcpConfig = info?.mcp_config ?? info?.bridge_mcp_config;
   const openCount = items.filter((item) => item.state === "open").length;
   const halfCount = items.filter((item) => item.state === "half_open").length;
   const closedCount = items.filter((item) => item.state === "closed").length;
@@ -212,6 +214,48 @@ export function Health() {
                     <TableCell className="py-3 align-top text-[length:var(--text-table)] text-ink-2">
                       {item.last_failure_at ? fmtTimeShort(item.last_failure_at) : <span className="text-faint">—</span>}
                     </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </section>
+
+      <section className="glass mb-4 overflow-hidden rounded-card">
+        <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
+          <span className="shrink-0 whitespace-nowrap text-[length:var(--text-section-title)] font-medium">MCP 熔断（按来源）</span>
+          <span className="min-w-0 pl-4 text-right text-[length:var(--text-table)] text-faint">
+            {mcpConfig
+              ? "阈值 " + mcpConfig.failure_threshold + " 次 · 冷却 " + Math.round(mcpConfig.open_cooldown_ms / 1000) + " 秒 · 半开成功 " + mcpConfig.half_open_successes + " 次"
+              : "只读快照"}
+          </span>
+        </div>
+        {mcpItems.length === 0 ? (
+          <TableState kind="empty" title="还没有 MCP 桥接来源触发过熔断器。" compact />
+        ) : (
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow className="border-border hover:bg-transparent">
+                  <TableHead className="h-10 px-4.5">来源</TableHead>
+                  <TableHead>状态</TableHead>
+                  <TableHead>连续失败</TableHead>
+                  <TableHead>打开 / 剩余冷却</TableHead>
+                  <TableHead>最近失败</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {mcpItems.map((item) => (
+                  <TableRow key={item.key} className="border-border/60 hover:bg-white/60">
+                    <TableCell className="px-4.5 py-3 align-top font-mono text-[length:var(--text-mono)]">{item.key}</TableCell>
+                    <TableCell className="py-3 align-top"><StateBadge state={item.state} /></TableCell>
+                    <TableCell className="py-3 align-top font-mono text-[length:var(--text-mono)] tabular-nums">{item.consecutive_failures}</TableCell>
+                    <TableCell className="py-3 align-top text-[length:var(--text-table)] text-ink-2">
+                      {item.opened_at ? fmtTimeShort(item.opened_at) : "—"}
+                      {typeof item.cooldown_remaining_ms === "number" ? <div className="text-[length:var(--text-table)] text-warn">剩余冷却 {seconds(item.cooldown_remaining_ms)}</div> : null}
+                    </TableCell>
+                    <TableCell className="py-3 align-top text-[length:var(--text-table)] text-ink-2">{item.last_failure_at ? fmtTimeShort(item.last_failure_at) : "—"}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>

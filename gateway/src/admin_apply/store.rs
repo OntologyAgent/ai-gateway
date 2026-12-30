@@ -17,6 +17,33 @@ pub(super) fn json_text(list: &[String]) -> String {
     serde_json::to_string(list).unwrap_or_else(|_| "[]".into())
 }
 
+/// #352：读一条已保存 MCP 凭证的元数据（不含密文）。
+pub(super) async fn existing_mcp_credential(
+    pool: &SqlitePool,
+    origin: &str,
+) -> Result<Option<serde_json::Value>, sqlx::Error> {
+    if schema::table_columns(pool, "mcp_credentials")
+        .await
+        .is_empty()
+    {
+        return Ok(None);
+    }
+    let row = sqlx::query(
+        "SELECT origin, fingerprint, hint, updated_at FROM mcp_credentials WHERE origin = ?1",
+    )
+    .bind(origin)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|row| {
+        serde_json::json!({
+            "origin": text_column(&row, "origin").unwrap_or_default(),
+            "fingerprint": text_column(&row, "fingerprint").unwrap_or_default(),
+            "hint": text_column(&row, "hint").unwrap_or_default(),
+            "updated_at": text_column(&row, "updated_at").unwrap_or_default(),
+        })
+    }))
+}
+
 /// 操作里的列表在报告里的样子：解析后的数组。
 pub(super) fn list_value(list: Option<&[String]>) -> Option<serde_json::Value> {
     list.map(|items| {

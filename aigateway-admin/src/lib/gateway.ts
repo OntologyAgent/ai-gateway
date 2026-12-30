@@ -224,6 +224,10 @@ export type GatewayCircuits = {
   sampled_at: string;
   config: CircuitConfig;
   circuits: CircuitInfo[];
+  /** #352：MCP 桥接按来源的熔断快照与配置（只读）。 */
+  mcp_circuits?: CircuitInfo[];
+  mcp_config?: CircuitConfig;
+  bridge_mcp_config?: CircuitConfig;
 };
 
 export type GatewayCircuitsState =

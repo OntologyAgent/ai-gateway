@@ -1151,6 +1151,33 @@ pub(super) async fn plan_with(
                     after: normalized.as_deref().map(view),
                 });
             }
+            Op::McpCredentialSet { origin, secret } => {
+                let normalized = crate::mcp_bridge::policy::normalize_origin_entry(origin)
+                    .unwrap_or_else(|_| origin.clone());
+                let before = existing_mcp_credential(pool, &normalized).await?;
+                report.changes.push(Change {
+                    op: "mcp_credential.set".into(),
+                    id: normalized.clone(),
+                    secret: None,
+                    before,
+                    after: Some(serde_json::json!({
+                        "hint": crate::secret_box::hint(secret),
+                        "fingerprint": crate::secret_box::fingerprint(secret),
+                    })),
+                });
+            }
+            Op::McpCredentialRemove { origin } => {
+                let normalized = crate::mcp_bridge::policy::normalize_origin_entry(origin)
+                    .unwrap_or_else(|_| origin.clone());
+                let before = existing_mcp_credential(pool, &normalized).await?;
+                report.changes.push(Change {
+                    op: "mcp_credential.remove".into(),
+                    id: normalized,
+                    secret: None,
+                    before,
+                    after: None,
+                });
+            }
             Op::KeyBlock { id } => {
                 let before = existing_key(pool, id.as_str(), display.key).await?;
                 if before.is_none() {

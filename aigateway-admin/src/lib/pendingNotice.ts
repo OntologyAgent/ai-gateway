@@ -133,6 +133,7 @@ const CATEGORY_NAMES: ReadonlyArray<readonly [string, string]> = [
   ["timing", "超时重试"],
   ["circuit", "熔断阈值"],
   ["usage_timezone", "统计时区"],
+  ["mcp", "MCP 桥接治理"],
 ];
 
 const PENDING_REASON_TAIL = "有改动，网关还在用启动或上次重载时读进来的快照";

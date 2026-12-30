@@ -144,3 +144,12 @@ INSERT OR IGNORE INTO endpoints (
   ('deepseek-v4-pro-responses', 'deepseek', 'deepseek-v4-pro', 'openai_responses', 'deepseek-v4-pro',
    'https://api.deepseek.com', 'chat', 10, 1,
    'DeepSeek-V4-Pro', 1048576, 393216, '["text"]', '["low","high","max"]', 'high', 'leading-only', 'leading-only');
+
+-- #352：MCP 桥接保存的按来源凭证（迁移版本 13）。只存密文、指纹、掩码与更新时间。
+CREATE TABLE IF NOT EXISTS mcp_credentials (
+  origin      TEXT PRIMARY KEY,
+  ciphertext  TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  hint        TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);

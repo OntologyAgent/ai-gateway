@@ -108,8 +108,8 @@ EXPECTED_SENSITIVE_OPS = {
 
 class WriteKindsCoverageTests(unittest.TestCase):
     def test_all_74_write_kinds_have_form_spec_and_permission_action(self) -> None:
-        self.assertEqual(len(WRITE_KIND_ORDER), 75)
-        self.assertEqual(len(set(WRITE_KIND_ORDER)), 75)
+        self.assertEqual(len(WRITE_KIND_ORDER), 78)
+        self.assertEqual(len(set(WRITE_KIND_ORDER)), 78)
         self.assertEqual(set(WRITE_KIND_ORDER), set(chat_write.WRITE_KINDS))
         self.assertEqual(set(WRITE_KIND_ORDER), set(perm.WRITE_KIND_ACTIONS))
         for kind in WRITE_KIND_ORDER:

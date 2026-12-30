@@ -292,11 +292,84 @@ def _validate_dictionary(values: dict, errors: _Errors, *, partial: bool = False
 
 
 def _validate_setting_upsert(values: dict, errors: _Errors, *, partial: bool = False) -> None:
+    from server.core.mcp_policy import validate_policy_value
     from server.usage.summary import parse_offset_minutes
 
+    key = _trim(values, "key") or "usage.day_offset"
     value_text = _trim(values, "value")
+    if key == "mcp.policy":
+        if value_text:
+            _policy, policy_errors = validate_policy_value(value_text)
+            for message in policy_errors:
+                errors.add("value", message)
+        return
     if value_text and parse_offset_minutes(value_text) is None:
         errors.add("value", "新的统计时区 要是 UTC 或 ±HH:MM（范围 -12:00～+14:00）")
+
+
+def _validate_mcp_policy_update(values: dict, errors: _Errors, *, partial: bool = False) -> None:
+    from server.core.mcp_policy import normalize_origin_entry, validate_policy_value
+
+    origins_text = _text(values, "allowed_origins")
+    origins: list[str] = []
+    for raw in re.split(r"[\n,]", origins_text):
+        line = raw.strip()
+        if not line:
+            continue
+        normalized, err = normalize_origin_entry(line)
+        if err:
+            errors.add("allowed_origins", "允许来源非法（%s）：%s" % (line, err))
+        elif normalized is not None:
+            origins.append(normalized)
+    payload: dict = {"allowed_origins": origins}
+    for field in (
+        "max_tool_rounds",
+        "request_timeout_ms",
+        "max_retries",
+        "failure_threshold",
+        "open_cooldown_ms",
+        "half_open_successes",
+        "half_open_permits",
+    ):
+        raw = _trim(values, field)
+        if not raw:
+            continue
+        if not re.fullmatch(r"-?\d+", raw):
+            errors.add(field, "%s 要是整数" % field)
+            continue
+        payload[field] = int(raw)
+    _normalized, policy_errors = validate_policy_value(payload, allow_json_text=False)
+    for message in policy_errors:
+        errors.add("value", message)
+
+
+def _validate_mcp_credential_set(values: dict, errors: _Errors, *, partial: bool = False) -> None:
+    from server.core.mcp_policy import (
+        normalize_origin_entry,
+        validate_credential_secret,
+    )
+
+    origin = _trim(values, "origin")
+    if origin:
+        _normalized, err = normalize_origin_entry(origin)
+        if err:
+            errors.add("origin", "MCP 凭证来源非法（%s）：%s" % (origin, err))
+    secret = _text(values, "secret")
+    if secret:
+        for message in validate_credential_secret(secret):
+            errors.add("secret", message)
+    elif not partial:
+        errors.add("secret", "MCP 凭证密钥不能为空")
+
+
+def _validate_mcp_credential_remove(values: dict, errors: _Errors, *, partial: bool = False) -> None:
+    from server.core.mcp_policy import normalize_origin_entry
+
+    origin = _trim(values, "origin")
+    if origin:
+        _normalized, err = normalize_origin_entry(origin)
+        if err:
+            errors.add("origin", "MCP 凭证来源非法（%s）：%s" % (origin, err))
 
 
 def _validate_price_time_fields(values: dict, errors: _Errors) -> tuple[datetime | None, None]:
@@ -1096,6 +1169,9 @@ KIND_VALIDATORS = {
     "key_rotate": _validate_key_rotate,
     "reload": lambda values, errors, *, partial=False: None,
     "setting_upsert": _validate_setting_upsert,
+    "mcp_policy_update": _validate_mcp_policy_update,
+    "mcp_credential_set": _validate_mcp_credential_set,
+    "mcp_credential_remove": _validate_mcp_credential_remove,
     "account_create": _validate_account_create,
     "account_disable": _validate_account_id,
     "account_enable": _validate_account_id,

@@ -414,6 +414,9 @@ const TITLE_BUILDERS: Record<string, (ctx: FormContext) => string> = {
   key_revoke: (ctx) => "对话表单：吊销密钥 " + ctx.pick("id"),
   key_rotate: () => "对话表单：轮换密钥",
   setting_upsert: () => "对话表单：修改统计时区",
+  mcp_policy_update: () => "对话表单：修改 MCP 桥接治理策略",
+  mcp_credential_set: (ctx) => "对话表单：设置 / 更换 MCP 凭证 " + ctx.pick("origin"),
+  mcp_credential_remove: (ctx) => "对话表单：删除 MCP 凭证 " + ctx.pick("origin"),
   user_upsert: (ctx) => "对话表单：新建 / 修改用户 " + ctx.pick("id"),
   user_disable: (ctx) => "对话表单：停用用户 " + ctx.pick("id"),
   user_enable: (ctx) => "对话表单：启用用户 " + ctx.pick("id"),
@@ -864,6 +867,54 @@ const settingUpsert: OpsHandler = (ctx) => {
   return { ops: [{ op: "setting.upsert", key, value }] };
 };
 
+const MCP_POLICY_NUMBERS: ReadonlyArray<readonly [string, number]> = [
+  ["max_tool_rounds", 8],
+  ["request_timeout_ms", 15000],
+  ["max_retries", 1],
+  ["failure_threshold", 5],
+  ["open_cooldown_ms", 30000],
+  ["half_open_successes", 2],
+  ["half_open_permits", 1],
+];
+
+const mcpPolicyUpdate: OpsHandler = (ctx) => {
+  const origins = ctx
+    .pick("allowed_origins")
+    .split(/[\n,]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const value: Record<string, unknown> = { allowed_origins: origins };
+  for (const [field, fallback] of MCP_POLICY_NUMBERS) {
+    const raw = ctx.pick(field);
+    if (!raw) {
+      value[field] = fallback;
+      continue;
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) {
+      return { notice: field + " 要填整数" };
+    }
+    value[field] = parsed;
+  }
+  return {
+    ops: [{ op: "setting.upsert", key: "mcp.policy", value: JSON.stringify(value) }],
+  };
+};
+
+const mcpCredentialSet: OpsHandler = (ctx) => {
+  const origin = ctx.pick("origin");
+  if (!origin) return { notice: "要给 MCP 来源" };
+  const secret = ctx.pick("secret");
+  if (!secret) return { notice: "要填 MCP 凭证密钥" };
+  return { ops: [{ op: "mcp_credential.set", origin, secret }] };
+};
+
+const mcpCredentialRemove: OpsHandler = (ctx) => {
+  const origin = ctx.pick("origin");
+  if (!origin) return { notice: "要给 MCP 来源" };
+  return { ops: [{ op: "mcp_credential.remove", origin }] };
+};
+
 const quotaNumber = (text: string): number | undefined => {
   const trimmed = text.trim();
   if (!trimmed) return undefined;
@@ -1119,6 +1170,9 @@ const OPS_HANDLERS: Record<string, OpsHandler> = {
   key_revoke: (ctx) => ({ ops: [{ op: "key.revoke", id: ctx.pick("id") }] }),
   key_rotate: keyRotate,
   setting_upsert: settingUpsert,
+  mcp_policy_update: mcpPolicyUpdate,
+  mcp_credential_set: mcpCredentialSet,
+  mcp_credential_remove: mcpCredentialRemove,
   user_upsert: userUpsert,
   user_disable: identityIdOnly("user.disable"),
   user_enable: identityIdOnly("user.enable"),

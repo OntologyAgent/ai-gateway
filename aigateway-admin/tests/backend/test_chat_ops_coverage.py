@@ -153,11 +153,11 @@ class ReadToolsCoverageTests(ChatOpsCoverageBase):
             self.assertFalse(denied["ok"], name)
             self.assertIn("权限", denied["error"])
         self.assertEqual(perm.WRITE_KIND_EXTRA_ACTIONS["subscription_lifecycle_run"], ("config.write", "reload.run"))
-        self.assertEqual(len(chat_tools.READ_TOOLS), 53)
-        self.assertEqual(len(WRITE_KIND_ORDER), 75)
-        self.assertEqual(len(chat_routes._tool_schemas("platform_admin")), 129)
+        self.assertEqual(len(chat_tools.READ_TOOLS), 54)
+        self.assertEqual(len(WRITE_KIND_ORDER), 78)
+        self.assertEqual(len(chat_routes._tool_schemas("platform_admin")), 133)
         readonly = [item["function"]["name"] for item in chat_routes._tool_schemas("internal_readonly")]
-        self.assertEqual(len(readonly), 49)
+        self.assertEqual(len(readonly), 50)
         self.assertFalse(any(name.startswith("propose_") for name in readonly))
 
     def test_tracking_sources_and_runs_redact_errors(self) -> None:
@@ -380,7 +380,7 @@ class NewWriteFormsTests(ChatOpsCoverageBase):
             self.assertIn(kind, WRITE_KIND_ORDER)
             self.assertIn(kind, chat_write.WRITE_KINDS)
             self.assertEqual(perm.WRITE_KIND_ACTIONS[kind], perm.tool_action("propose_" + kind))
-        self.assertEqual(len(WRITE_KIND_ORDER), 75)
+        self.assertEqual(len(WRITE_KIND_ORDER), 78)
         self.assertEqual(list(chat_write.WRITE_KINDS), list(WRITE_KIND_ORDER))
         self.assertEqual(set(perm.WRITE_KIND_ACTIONS), set(WRITE_KIND_ORDER))
         self.assertEqual(chat_routes._selftest(), 0)

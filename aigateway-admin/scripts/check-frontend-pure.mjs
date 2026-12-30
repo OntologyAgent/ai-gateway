@@ -65,6 +65,7 @@ import "../tests/frontend/overviewMetrics.test.mjs";
 import "../tests/frontend/healthRollingSummary.test.mjs";
 import "../tests/frontend/usageTimezoneAutoRebuild.test.mjs";
 import "../tests/frontend/governanceReauth.test.mjs";
+import "../tests/frontend/mcpGovernance.test.mjs";
 
 test("编号与时间正则的边界", () => {
   assert.equal(ITEM_ID_RE.test("abc-123_x"), true);

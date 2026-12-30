@@ -101,7 +101,9 @@ const DDL: &[&str] = &[
         ttft_ms        INTEGER,
         user_id        TEXT,
         team_id        TEXT,
-        agent_id       TEXT
+        agent_id       TEXT,
+        mcp_tool_calls INTEGER,
+        mcp_rounds     INTEGER
     )",
     "CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_events(ts)",
     "CREATE INDEX IF NOT EXISTS idx_usage_status ON usage_events(status_code)",
@@ -134,6 +136,7 @@ const DDL: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS rejected_requests (\n        id             INTEGER PRIMARY KEY AUTOINCREMENT,\n        ts             TEXT NOT NULL,\n        request_id     TEXT NOT NULL,\n        path           TEXT NOT NULL,\n        status_code    INTEGER NOT NULL,\n        reason         TEXT NOT NULL,\n        key_prefix     TEXT,\n        source_ip      TEXT,\n        client_id      TEXT,\n        detail         TEXT,\n        organization_id TEXT\n    )",
     "CREATE INDEX IF NOT EXISTS idx_rejected_ts ON rejected_requests(ts)",
     "CREATE INDEX IF NOT EXISTS idx_rejected_status ON rejected_requests(status_code)",
+    "CREATE TABLE IF NOT EXISTS mcp_tool_calls (\n        request_id TEXT NOT NULL,\n        call_index INTEGER NOT NULL,\n        round INTEGER NOT NULL,\n        server_name TEXT NOT NULL,\n        tool_name TEXT NOT NULL,\n        outcome TEXT NOT NULL,\n        duration_ms INTEGER NOT NULL,\n        PRIMARY KEY (request_id, call_index)\n    )",
     "CREATE TABLE IF NOT EXISTS quota_usage (\n        day            TEXT NOT NULL,\n        org_id         TEXT NOT NULL,\n        project_id     TEXT NOT NULL,\n        virtual_key_id TEXT NOT NULL,\n        requests       INTEGER NOT NULL DEFAULT 0,\n        tokens         INTEGER NOT NULL DEFAULT 0,\n        updated_at     TEXT NOT NULL,\n        PRIMARY KEY (day, org_id, project_id, virtual_key_id)\n    )",
 ];
 
@@ -141,8 +144,12 @@ const INSERT: &str = "INSERT OR IGNORE INTO usage_events (
     request_id, ts, tenant_id, virtual_key_id, subject_kind, subject_id, org_id, org_kind,
     project_id, project_source, application_id, application_source, tool_id, tool_source,
     provider, model, endpoint_id, status_code, tokens_in, tokens_out, cached_tokens,
-    usage_state, latency_ms, ttft_ms, user_id, team_id, agent_id
-) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+    usage_state, latency_ms, ttft_ms, user_id, team_id, agent_id, mcp_tool_calls, mcp_rounds
+) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+
+const INSERT_MCP_CALL: &str = "INSERT INTO mcp_tool_calls (
+    request_id, call_index, round, server_name, tool_name, outcome, duration_ms
+) VALUES (?,?,?,?,?,?,?)";
 
 const UPSERT_DAILY: &str = "INSERT INTO usage_daily (
     day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code,
@@ -285,6 +292,8 @@ impl SqliteSink {
             .bind(fact.user_id.as_deref())
             .bind(fact.team_id.as_deref())
             .bind(fact.agent_id.as_deref())
+            .bind(as_i64(fact.mcp_tool_calls))
+            .bind(as_i64(fact.mcp_rounds))
             .execute(&mut *tx)
             .await
         {
@@ -295,6 +304,24 @@ impl SqliteSink {
                 return false;
             }
         };
+        // #352：调用明细与事件同事务写入；明细写失败整体回滚。
+        for detail in &fact.mcp_tool_calls_detail {
+            if let Err(e) = sqlx::query(INSERT_MCP_CALL)
+                .bind(&fact.request_id)
+                .bind(i64::from(detail.call_index))
+                .bind(i64::from(detail.round))
+                .bind(&detail.server_name)
+                .bind(&detail.tool_name)
+                .bind(&detail.outcome)
+                .bind(detail.duration_ms as i64)
+                .execute(&mut *tx)
+                .await
+            {
+                tracing::warn!(error = %e, "usage_sink_write_failed");
+                let _ = tx.rollback().await;
+                return false;
+            }
+        }
         // 重复 request_id：明细没新增，日汇总也不能重复累加。
         if inserted.rows_affected() == 0 {
             if let Err(e) = tx.commit().await {
@@ -525,6 +552,9 @@ mod tests {
             latency_ms: 100,
             ttft_ms: Some(20),
             status_code,
+            mcp_tool_calls: None,
+            mcp_rounds: None,
+            mcp_tool_calls_detail: Vec::new(),
         }
     }
 

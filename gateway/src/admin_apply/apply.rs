@@ -970,6 +970,35 @@ pub(super) async fn apply_op(
             .execute(&mut *conn)
             .await?;
         }
+        Op::McpCredentialSet { origin, secret } => {
+            let origin =
+                crate::mcp_bridge::policy::normalize_origin_entry(origin).map_err(|message| {
+                    sqlx::Error::Protocol(format!("{REJECTED_PREFIX}MCP 凭证来源非法：{message}"))
+                })?;
+            let keys = crate::secret_box::SecretBox::from_env()
+                .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+            let ciphertext = keys
+                .seal(secret)
+                .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+            sqlx::query(MCP_CREDENTIAL_UPSERT_SQL)
+                .bind(&origin)
+                .bind(ciphertext)
+                .bind(crate::secret_box::fingerprint(secret))
+                .bind(crate::secret_box::hint(secret))
+                .bind(crate::time::rfc3339_now())
+                .execute(&mut *conn)
+                .await?;
+        }
+        Op::McpCredentialRemove { origin } => {
+            let origin =
+                crate::mcp_bridge::policy::normalize_origin_entry(origin).map_err(|message| {
+                    sqlx::Error::Protocol(format!("{REJECTED_PREFIX}MCP 凭证来源非法：{message}"))
+                })?;
+            sqlx::query(MCP_CREDENTIAL_DELETE_SQL)
+                .bind(origin)
+                .execute(&mut *conn)
+                .await?;
+        }
         Op::KeySetAllowedModels { id, allowed_models } => {
             if existing_key(&mut *conn, id.as_str(), display.key)
                 .await?

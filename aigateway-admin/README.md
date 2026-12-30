@@ -212,7 +212,7 @@ docker run --rm -p 127.0.0.1:8788:8788 \
 
 上游余额与额度（V1.6.2 / V1.6.3，均需 `provider_balance.read`，响应 `Cache-Control: no-store`）：`POST /api/providers/{provider_id}/balance`（单查，可选 `{"refresh": false}`；真实上游成功 / 失败写快照并返回 `history_recorded`）、`POST /api/providers/balances/query`（批量：省略 `provider_ids` 查全部，最多 100 项、重复去重保序、并发 4，逐项结果与 `summary` 计数，部分失败整体 200）、`GET /api/providers/{provider_id}/balance/history`（`range=7d|30d|90d` 默认 `30d`，`limit` 1–500 默认 200；倒序快照与按币种余额 / 按额度池使用率趋势）、`GET /api/providers/balances/latest`（最新快照摘要，只读管理库与模板目录，不调用网关、不请求上游、不写快照）。详见「上游余额与额度查询（V1.6.2）」。
 
-对话：`POST /api/chat`（SSE：text.delta / a2ui / tool.call / tool.result / error / done；需 `chat.use`）、`GET /api/chat/info`（模型名、是否已配置、按当前角色裁剪后的工具清单；需 `chat.use`）、`GET /api/chat/conversation/{id}`（取回文字历史，内存没有时从对话日志还原并带 `from_log`；需 `chat.use`）、`GET /api/chat/logs`（每轮对话日志：`conversation_id` / `account_id` / `limit` 过滤，返回 `{turns, redacted: true}`；非平台超管只能查本人、越权 403；需 `chat.use`）
+对话：`POST /api/chat`（SSE：text.delta / a2ui / tool.call / tool.result / error / done；每轮首帧是空文本的 text.delta 并带 `conversation_id`；需 `chat.use`）、`GET /api/chat/info`（模型名、是否已配置、按当前角色裁剪后的工具清单；需 `chat.use`）、`GET /api/chat/conversation/{id}`（取回文字历史，内存没有时从对话日志还原并带 `from_log`；需 `chat.use`）、`GET /api/chat/logs`（每轮对话日志：`conversation_id` / `account_id` / `limit` 过滤，返回 `{turns, redacted: true}`；非平台超管只能查本人、越权 403；需 `chat.use`）
 
 写：`POST /api/change/plan`（dry-run，回 diff、影响面 `impact`、一次性 `change_token` 与 `reauth: {required, ops, ttl_seconds}`；影响面算不出来时 `impact.available=false`，界面不给确认；带到期时间的签发与 `key.set_expiry`（轮换改旧 key 到期），在网关启动时没认得到期列的情况下直接回 422，`expiry_column_not_seen_by_gateway`）、
 `POST /api/change/apply`（凭 token 落库，成功即触发网关重载并如实上报结果；`setting.upsert` 改统计时区 `usage.day_offset`，权限 `config.write`，需要重载后重算；签发成功时响应顶层带一次 `secret`，放在 `report` 外面，前端不经确认框的状态直接交给明文卡；含敏感操作的计划必须带请求头 `X-Reauth-Token`，缺失 403 `reauth_required`，凭证无效 / 过期 / 不匹配 / 已用分别 403 `reauth_invalid` / `reauth_expired` / `reauth_scope_mismatch` / `reauth_consumed`）、
@@ -486,8 +486,9 @@ V1.6 交付：
 - **配置类请求先出表单（M12.10）**：每次模型请求最前面带 `SYSTEM_PROMPT`——配置类请求（新建或修改接入方、接入点、组织、主体、密钥、更换上游密钥）必须先调用对应 `propose_*` 出可填写表单，不用文字逐项追问；不输出或索要明文。`propose_provider_upsert` 的 `id` 可选，空 id 也出空表单。
 - **敏感操作保留页面边界（#127）**：入驻邮件、邀请模板、自助注册与默认开通策略，组织邀请与团队邀请，SSO 绑定与解绑不在对话提供写表单或工具，`/api/chat/info` 工具清单与写 kind 注册表都不含这三类操作；`SYSTEM_PROMPT` 要求遇到这类写操作或配置变更请求时不调用工具、不尝试落库、不索要凭据，直接引导到对应页面：「账号入驻」页 `/onboarding`、组织详情页「邀请成员」、团队详情页「邀请成员」、「安全设置」页 `/security` 外部身份区（管理员可在用户详情页查看或解绑）；查询类问题按当前可用只读工具处理。账号「重发邀请」（`account_invite`）属于账号操作，不在此边界内。
 - **凭证字段口径（M12.9）**：对话的接入方表单不再出现「凭证变量名（credential_ref）」，提交时按接入方编号用与新建向导同一规则自动生成（如 `chat-new-provider` → `CHAT_NEW_PROVIDER_API_KEY`）；「更换上游密钥」表单只回当前掩码与指纹，密钥字段是密码框（`type=password`），提交后立即清空且不回显，确认卡 / 计划响应 / 日志都不含明文。
-- **对话日志（M12.8）**：管理库新增 `chat_turn_logs`（`ADMIN_DB` 结构版本 2→3 自动迁移），每轮在 `finally` 落一条：时间、会话编号、账号、角色、用户消息、模型回答、每次工具调用的入参与（脱敏后的）结果、诊断、模型名、状态与错误；落库前由 `server/chat_logs.py` 统一脱敏（敏感键整值替换，文本里的 `sk-` / `agw-` / Bearer / 64 位哈希与 password/token 赋值替换为 `[已脱敏]`），写失败只记告警不影响对话。日志是旁路：不参与模型调用与权限判定。
-- **会话**：内存里，TTL 2 小时、保留最近 20 条；刷新页面按会话编号取回文字历史（A2UI 的表格表单不重放）；内存没有该会话（例如管理面重启）时从对话日志还原最近 20 条继续，非平台超管只能还原自己的日志。
+- **对话日志（M12.8）**：管理库新增 `chat_turn_logs`（`ADMIN_DB` 结构版本 2→3 自动迁移），每轮在 `finally` 落一条：时间、会话编号、账号、角色、用户消息、模型回答、每次工具调用的入参与（脱敏后的）结果、诊断、模型名、状态与错误；落库前由 `server/chat_logs.py` 统一脱敏（敏感键整值替换，文本里的 `sk-` / `agw-` / Bearer / 64 位哈希与 password/token 赋值替换为 `[已脱敏]`），写失败只记告警不影响对话。日志是旁路：不参与模型调用与权限判定。停止、超时与内部异常时，日志的 `answer` 保存中断前已显示给面板的部分回答（脱敏与 8000 字符截断照旧），取消仍记 `status=cancelled`、`error=client_disconnected`。
+- **会话**：内存里，TTL 2 小时、保留最近 20 条；每轮第一帧 `text.delta` 文本为空并带 `conversation_id`，前端收到即在事件分发前保存，停止后刷新仍能取回该会话。刷新页面按会话编号取回文字历史（A2UI 的表格表单不重放）；取消轮会把「用户消息 + 非空部分回答」补写进内存会话并按 20 条裁剪，内存没有该会话（例如管理面重启）时从对话日志还原最近 20 条继续，非平台超管只能还原自己的日志。
+- **未配置密钥**：面板保留「未配置」徽标与顶部说明横幅，但输入与发送仍可用；发送走同一 `POST /api/chat`，服务端返回 `model_not_configured` 的 `error` 与 `done` 并落一条错误日志，之后可继续发送。
 
 ## 用量日汇总表（M5.2 / M5.3）
 

@@ -430,7 +430,7 @@ class A2uiSanitizeDiagnosticsTests(unittest.TestCase):
             self.assertNotIn(SENTINEL_SECRET, item)
             self.assertNotIn(SENTINEL_CELL, item)
 
-        unknown = [item for item in diagnostics if "不在目录" in item]
+        unknown = [item for item in diagnostics if "不在目录里" in item]
         self.assertEqual(len(unknown), 1, diagnostics)
         self.assertIn("Script", unknown[0])
         self.assertIn("id-", unknown[0], "未知组件诊断需带组件 id")

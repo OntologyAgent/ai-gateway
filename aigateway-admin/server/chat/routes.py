@@ -64,6 +64,20 @@ NUDGE = "刚才的工具调用没有被识别成工具调用，没有执行。�
 LEAK_NOTE = "\n\n（模型把工具调用写成了文本，没能执行；请换个说法再试）"
 # 工具结果都给了、模型却回了个空正文：要它直接给结论，每轮对话只催一次。
 REASK = "请根据已经查到的结果，直接给出结论，不要再调用工具。"
+# 收尾提示（随 text.delta 进入回答、历史与对话日志）：轮次到顶、空正文。
+ROUND_LIMIT_NOTE = "（工具轮次已到上限，先给到这里）"
+EMPTY_NOTE = "（模型没有返回内容，请换个说法再试）"
+# 非 2xx 中文说明：状态码与错误码不变，只补 message。
+ERROR_TEXT = {
+    "conversation_busy": "上一条消息还在处理中，请稍候再试",
+    "message_too_long": "消息太长了（最多 4000 字），请缩短后再发送",
+    "empty_message": "请输入内容后再发送",
+    "invalid_json": "请求格式不正确，请刷新页面后重试",
+}
+
+
+def _error_body(code: str) -> dict:
+    return {"error": code, "message": ERROR_TEXT[code]}
 
 
 def _env(name: str, default: str | None = None) -> str:
@@ -355,12 +369,12 @@ def _sse(event: str, data: dict) -> str:
 
 def _error_message(status: int) -> tuple[str, str]:
     if status in (401, 403):
-        return "model_unauthorized", "模型拒绝了这个密钥（检查 CHAT_LLM_API_KEY）"
+        return "model_unauthorized", "模型拒绝了访问（检查模型密钥配置），请稍后再试"
     if status == 429:
         return "model_rate_limited", "模型那边限流了，稍后再试"
     if status >= 500:
-        return "model_failed", "模型服务出错了（%d），稍后再试" % status
-    return "model_failed", "模型返回了 %d" % status
+        return "model_failed", "模型服务出错了（HTTP %d），稍后再试" % status
+    return "model_failed", "模型请求未被接受（HTTP %d），请稍后再试" % status
 
 
 async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str | None = None):
@@ -373,7 +387,7 @@ async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str |
     """
     key = _api_key()
     if not key:
-        yield "error", ("model_not_configured", "对话通道未配置：设 CHAT_LLM_API_KEY（或 DEEPSEEK_API_KEY）")
+        yield "error", ("model_not_configured", "对话通道未配置模型密钥（请管理员配置后重启）")
         return
     stream = _stream_enabled()
     body = {"model": _model(), "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + messages}
@@ -388,6 +402,7 @@ async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str |
     calls: dict[int, dict] = {}
     gate = chat_dsml.TextGate()
     finish: str | None = None
+    saw_data = False
     try:
         async with httpx.AsyncClient(timeout=timeout, trust_env=_trust_env()) as client:
             if not stream:
@@ -399,7 +414,7 @@ async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str |
                 try:
                     payload = resp.json()
                 except ValueError:
-                    yield "error", ("model_failed", "模型返回的不是 JSON")
+                    yield "error", ("model_failed", "模型返回的内容无法解析，稍后再试")
                     return
                 for choice in payload.get("choices") or []:
                     if choice.get("finish_reason"):
@@ -430,6 +445,7 @@ async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str |
                     async for line in resp.aiter_lines():
                         if not line or not line.startswith("data:"):
                             continue
+                        saw_data = True
                         payload = line[5:].strip()
                         if payload == "[DONE]":
                             break
@@ -459,6 +475,10 @@ async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str |
                                     slot["name"] = function["name"]
                                 if function.get("arguments"):
                                     slot["arguments"] += function["arguments"]
+        if stream and not saw_data:
+            # 流式下上游返回的不是 SSE（例如整页 HTML 或普通 JSON），按无法解析收尾
+            yield "error", ("model_failed", "模型返回的内容无法解析，稍后再试")
+            return
         # 回答结束：扣着的尾巴放行；闸下来的那段单独交出去，由 _reply 决定是代为解析还是要求重发
         tail = gate.close()
         if tail:
@@ -474,7 +494,7 @@ async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str |
     except httpx.TimeoutException:
         yield "error", ("model_timeout", "模型超时了（60 秒没回完），可以重发")
     except httpx.HTTPError:
-        yield "error", ("model_unreachable", "模型不可达（检查 CHAT_LLM_BASE_URL 与网络）")
+        yield "error", ("model_unreachable", "模型不可达（检查模型地址配置与网络）")
 
 
 def _parse_args(raw: str) -> dict:
@@ -553,25 +573,32 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
                 working.append({"role": "user", "content": NUDGE})
                 continue
             if leaked:
+                final_text.append(LEAK_NOTE)
                 yield _sse("text.delta", {"text": LEAK_NOTE})
                 diagnostics.append("上游把工具调用写成了正文标记，已拦下")
                 break
-            if (
-                not "".join(text_parts).strip()
-                and not reasked
-                and working
-                and working[-1].get("role") == "tool"
-                and round_index + 1 <= MAX_TOOL_ROUNDS
-            ):
-                # 工具结果都给了却回了个空正文：直接接在工具结果后面要它给结论（不塞空的 assistant 消息）
-                reasked = True
-                diagnostics.append("上游回了空正文，已要求直接给结论")
-                working.append({"role": "user", "content": REASK})
-                continue
+            if not "".join(text_parts).strip():
+                if (
+                    not reasked
+                    and working
+                    and working[-1].get("role") == "tool"
+                    and round_index + 1 <= MAX_TOOL_ROUNDS
+                ):
+                    # 工具结果都给了却回了个空正文：直接接在工具结果后面要它给结论（不塞空的 assistant 消息）
+                    reasked = True
+                    diagnostics.append("上游回了空正文，已要求直接给结论")
+                    working.append({"role": "user", "content": REASK})
+                    continue
+                # 催过一次仍为空，或没有工具轮次直接为空：给一句收尾，不静默留白
+                final_text.append(EMPTY_NOTE)
+                yield _sse("text.delta", {"text": EMPTY_NOTE})
+                diagnostics.append("上游回了空正文，已给出收尾提示")
+                break
             break
         if round_index >= MAX_TOOL_ROUNDS:
             # 兜底：理论上这一轮已经不给工具了；模型仍要调就不再执行，直接收尾
-            yield _sse("text.delta", {"text": "（工具轮次已到上限，先给到这里）"})
+            final_text.append(ROUND_LIMIT_NOTE)
+            yield _sse("text.delta", {"text": ROUND_LIMIT_NOTE})
             break
 
         assistant_turn = {
@@ -728,17 +755,17 @@ async def chat(request: Request):
     try:
         body = await request.json()
     except ValueError:
-        return JSONResponse({"error": "invalid_json"}, status_code=422)
+        return JSONResponse(_error_body("invalid_json"), status_code=422)
     message = str((body or {}).get("message") or "").strip()
     if not message:
-        return JSONResponse({"error": "empty_message"}, status_code=422)
+        return JSONResponse(_error_body("empty_message"), status_code=422)
     if len(message) > 4000:
-        return JSONResponse({"error": "message_too_long"}, status_code=422)
+        return JSONResponse(_error_body("message_too_long"), status_code=422)
 
     owner_id = None if _is_platform_admin(role) else ctx.get("account_id")
     cid, conversation, fresh = _conversation((body or {}).get("conversation_id"), owner_id)
     if cid in _inflight:
-        return JSONResponse({"error": "conversation_busy"}, status_code=409)
+        return JSONResponse(_error_body("conversation_busy"), status_code=409)
     _inflight.add(cid)
     turn: dict = {
         "tool_calls": [],
@@ -760,8 +787,9 @@ async def chat(request: Request):
             raise
         except Exception as exc:  # 不把内部细节抛给界面
             turn["status"] = "error"
-            turn["error"] = "internal: " + type(exc).__name__
-            yield _sse("error", {"code": "internal", "message": "服务端出错了（%s）" % type(exc).__name__})
+            turn["error"] = "internal"
+            logger.warning("chat internal error: %s", type(exc).__name__)
+            yield _sse("error", {"code": "internal", "message": "服务端内部出错了，请稍后再试"})
             yield _sse("done", {"conversation_id": cid, "model": _model(), "truncated": False})
         finally:
             _inflight.discard(cid)
@@ -840,7 +868,8 @@ def _selftest() -> int:
     gate = chat_dsml.TextGate()
     passed = "".join(gate.feed(piece) for piece in ["我先看", "一下。<｜D", "SML｜invoke name=\"list_keys\">"]) + gate.close()
     check("正文闸门拦下跨块的标记", passed == "我先看一下。" and gate.shut and gate.leaked.startswith("<｜DSML｜invoke"))
-    check("提醒与收尾都不带标记", "DSML" not in NUDGE and "DSML" not in LEAK_NOTE and "DSML" not in REASK)
+    check("提醒与收尾都不带标记", all("DSML" not in text for text in (NUDGE, LEAK_NOTE, REASK, EMPTY_NOTE, ROUND_LIMIT_NOTE)))
+    check("空正文收尾是固定人话", "模型没有返回内容" in EMPTY_NOTE)
     saved, os.environ["CHAT_LLM_STREAM"] = os.environ.get("CHAT_LLM_STREAM"), "1"
     try:
         check("CHAT_LLM_STREAM=1 才流式", _stream_enabled() is True)

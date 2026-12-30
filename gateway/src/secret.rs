@@ -9,6 +9,7 @@ use std::fmt;
 
 /// 包住密钥的新类型：`Debug` 与 `Display` 都脱敏，且**不**实现 `Deref` / `AsRef<str>`，
 /// 避免 `&secret[..]`、`secret.as_ref()` 之类的无意泄露。读明文只有一个入口 `expose()`。
+#[derive(Clone)]
 pub struct SecretString(String);
 
 impl SecretString {

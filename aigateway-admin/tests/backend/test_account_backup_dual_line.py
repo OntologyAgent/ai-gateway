@@ -9,6 +9,7 @@ AC-3（非平台管理员拒绝与敏感信息零明文）。
 
 from __future__ import annotations
 
+import io
 import json
 import logging
 import sqlite3
@@ -389,6 +390,55 @@ class BackupTests(AccountBackupDualLineBase):
         self.assertIn("admin restore", form["prefill"]["scope"])
         self.assertEqual([field["name"] for field in form["form"]["fields"]], ["scope"])
         self.assertTrue(chat_routes.run_tool("propose_backup", {}, role="platform_admin")["ok"])
+
+    async def test_runtime_logging_config_emits_backup_success_without_level_override(self):
+        """运行态日志配置回归（修复前真实部署缺 system.backup ok 的根因）。
+
+        不调用 assertLogs（它会把 agw.admin 临时升到 INFO 掩盖默认 WARNING）；直接核对应用启动配置后
+        agw.admin 自身允许 INFO、只绑定自己的 stderr 处理器且不向 root 传播，并通过该处理器实际输出
+        system.backup ok bundle=... dirs=...，确认不会经 root/uvicorn access 重复打印。
+        """
+        self.assertEqual(main.logger.name, "agw.admin")
+        self.assertLessEqual(main.logger.getEffectiveLevel(), logging.INFO)
+        self.assertFalse(main.logger.propagate)
+        stream_handlers = [
+            handler for handler in main.logger.handlers
+            if isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler)
+        ]
+        self.assertTrue(stream_handlers, "agw.admin 应配置自己的 StreamHandler，而不是依赖 lastResort")
+        stream_handler = stream_handlers[0]
+        self.assertLessEqual(stream_handler.level, logging.INFO)
+        root_level_before = logging.getLogger().level
+        access_level_before = logging.getLogger("uvicorn.access").level
+        access_handlers_before = list(logging.getLogger("uvicorn.access").handlers)
+        report = {
+            "mode": "admin backup",
+            "ok": True,
+            "exit_code": 0,
+            "bundle": "backup-20261230T030405Z",
+            "dirs": [str(self.backup_dir)],
+            "stores": [{"name": "admin", "file": "admin.sqlite", "bytes": 64, "sha256": "c" * 64}],
+        }
+        proc = subprocess.CompletedProcess([], 0, json.dumps(report), "")
+        buffer = io.StringIO()
+        original_stream = stream_handler.stream
+        stream_handler.setStream(buffer)
+        try:
+            with mock.patch.object(main, "GATEWAY_BIN", "/bin/gateway"), \
+                    mock.patch.object(main, "GATEWAY_ADMIN_TOKEN", "admin-secret-runtime-125"), \
+                    mock.patch("server.system.routes.subprocess.run", return_value=proc):
+                response = await self.client.post("/api/system/backups")
+        finally:
+            stream_handler.setStream(original_stream)
+        self.assert_status(response, 200)
+        emitted = buffer.getvalue()
+        expected = "INFO:     system.backup ok bundle=backup-20261230T030405Z dirs=1"
+        self.assertIn(expected, emitted)
+        self.assertEqual(emitted.count(expected), 1, emitted)
+        self.assertNotIn("admin-secret-runtime-125", emitted)
+        self.assertEqual(logging.getLogger().level, root_level_before)
+        self.assertEqual(logging.getLogger("uvicorn.access").level, access_level_before)
+        self.assertEqual(list(logging.getLogger("uvicorn.access").handlers), access_handlers_before)
 
     async def test_ac2_ac3_non_platform_admin_denied_and_schemas_filtered(self):
         platform_tools = {

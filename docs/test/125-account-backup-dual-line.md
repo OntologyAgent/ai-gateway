@@ -17,8 +17,10 @@
 | 验收条件 | 测试名 | 验证方式 | 失败证据 | 人工验收步骤 |
 | --- | --- | --- | --- | --- |
 | AC-1 | 后端 `test_ac1_account_lifecycle_invite_role_toggle_reset_and_audit`；前端 `AC-1 前端六类账号表单路由到确认框并只在确认后调用既有账号接口`、`AC-1 一次性邀请链接只在面板状态显示，不写入对话历史或页面储存` | 自动化后端单测（真路由：创建/重发邀请/接受/停用/启用/改角色/重置密码、会话撤销、旧邀请失效、最后平台超管保护、六类审计进入 `/api/changes?category=permission` 且无口令/令牌、ChatUI 表单无敏感字段）+ 前端纯函数与源码接线测试（六类表单路由到确认框、确认后才调同一套账号接口、邀请链接只存面板状态、重置密码输入密码且不回显） | 基线全绿；变异 M1（`store.py` 重置后不强制改密）后端失败，变异 M2（`AgentPanel.tsx` 把邀请链接写入 localStorage）前端失败，详见「失败证据」 | 见人工验收步骤 1、2（`FM-01` 登录、`FM-29` 用户详情，ChatUI 面板按步骤操作；证据 `aigateway-admin/.local/verify-app/<run-id>/FM-01/`、`FM-29/`、`issue-125/AC-1/`） |
-| AC-2 | 后端 `test_ac2_backup_success_failure_logs_report_and_no_audit`、`test_ac2_ac3_non_platform_admin_denied_and_schemas_filtered`；前端 `AC-2 立即备份表单确认框与系统页共用接口，确认后才调用且取消不调用`、`AC-2 备份结果只展示摘要且不含凭据` | 自动化后端单测（`POST /api/system/backups` 成功返回 `ok/bundle/dirs/stores` 摘要并记 `system.backup ok bundle=… dirs=…`；退出码 2→422、其它→500、拉起失败→503 并记 `system.backup failed code=…`；变更/认证事件审计不新增备份记录；无网页恢复；对话表单只出确认表单）+ 前端纯函数与源码接线测试（`plan_backup`→确认框、确认/重试才调用、取消不调用、页面与对话共用 `createSystemBackup`、只展示摘要） | 基线全绿；变异 M3（`system/routes.py` 去掉成功日志）后端失败，变异 M4（`BackupConfirmDialog.tsx` 去掉「重试备份」）前端失败，详见「失败证据」 | 见人工验收步骤 3、4（`FM-61` 立即备份；ChatUI 面板按步骤操作；证据 `aigateway-admin/.local/verify-app/<run-id>/FM-61/`、`issue-125/AC-2/` 与应用日志摘录） |
+| AC-2 | 后端 `test_ac2_backup_success_failure_logs_report_and_no_audit`、`test_runtime_logging_config_emits_backup_success_without_level_override`、`test_ac2_ac3_non_platform_admin_denied_and_schemas_filtered`；前端 `AC-2 立即备份表单确认框与系统页共用接口，确认后才调用且取消不调用`、`AC-2 备份结果只展示摘要且不含凭据` | 自动化后端单测（`POST /api/system/backups` 成功返回 `ok/bundle/dirs/stores` 摘要并记 `system.backup ok bundle=… dirs=…`；退出码 2→422、其它→500、拉起失败→503 并记 `system.backup failed code=…`；变更/认证事件审计不新增备份记录；无网页恢复；对话表单只出确认表单）+ 前端纯函数与源码接线测试（`plan_backup`→确认框、确认/重试才调用、取消不调用、页面与对话共用 `createSystemBackup`、只展示摘要） | 基线全绿；变异 M3（`system/routes.py` 去掉成功日志）后端失败，变异 M4（`BackupConfirmDialog.tsx` 去掉「重试备份」）前端失败，详见「失败证据」 | 见人工验收步骤 3、4（`FM-61` 立即备份；ChatUI 面板按步骤操作；证据 `aigateway-admin/.local/verify-app/<run-id>/FM-61/`、`issue-125/AC-2/` 与应用日志摘录） |
 | AC-3 | 后端 `test_ac2_ac3_non_platform_admin_denied_and_schemas_filtered`、`test_ac3_sensitive_data_not_persisted_in_logs_or_audit`；前端 `AC-3 非平台管理员账号与备份入口按权限隐藏，敏感字段不落浏览器存储` | 自动化后端单测（运维/成本管理员/内部只读的对话工具清单与直接调用拒绝、六类账号接口与备份接口 403 带 `account.write`/`ops.run`/`account.read`、账号/邀请/审计/对话日志原始库表无明文邀请 token 与口令、带标签敏感字段落库前脱敏、备份响应/日志无密钥且不写认证与变更审计）+ 前端源码接线测试（`account.write`/`account.read`/`ops.run` 控制入口、无浏览器存储写入、密码输入用 `type="password"` 并清空） | 基线全绿；变异 M5（`permissions.py` 把 `backup` 改映射 `config.write`）与 M7（`logs.py` 敏感键去掉 `token`）后端失败，变异 M6（`UserAuthCard.tsx` 去掉 `account.write` 门禁）前端失败，详见「失败证据」 | 见人工验收步骤 5（`FM-01` 登录、`FM-29` 用户详情、`FM-48` 权限对照、`FM-61` 立即备份；证据 `aigateway-admin/.local/verify-app/<run-id>/FM-01/`、`FM-29/`、`FM-48/`、`FM-61/`、`issue-125/AC-3/`） |
+
+- 运行态日志回归补强（2026-12-30，#125 集成验证退回修复 4ad5434c 后）：新增 `BackupTests.test_runtime_logging_config_emits_backup_success_without_level_override`，不调用 `assertLogs` 临时降级级别，直接断言应用启动配置后 `agw.admin` 有效级别允许 INFO、只绑定自己的 StreamHandler 且 `propagate=False`，并通过该处理器实际输出 `INFO:     system.backup ok bundle=… dirs=1` 且只输出一次（不经 root/uvicorn access 重复）；修复前该测试因 logger 有效级别 WARNING、`logger.info` 被抑制而失败，修复后通过。
 
 ## 失败证据
 
@@ -26,7 +28,7 @@
 
 1）既有实现已满足全部 AC，无实现缺口 RED；新增测试基线全绿（历史/既有能力校准回归）：
 
-- 后端（在 `aigateway-admin/` 下执行 `.venv/bin/python -m unittest tests.backend.test_account_backup_dual_line`）：`Ran 4 tests ... OK`。
+- 后端（在 `aigateway-admin/` 下执行 `.venv/bin/python -m unittest tests.backend.test_account_backup_dual_line`）：`Ran 5 tests ... OK`。
 - 前端（在 `aigateway-admin/` 下执行 `node --test scripts/check-frontend-pure.mjs`）：`tests 224 / pass 224 / fail 0`（含本议题 5 个新用例）。
 - 既有相关回归（`tests.backend.test_permissions test_permission_audit test_api_auth test_backups test_chat_logs test_chat_api test_chat_prefills test_chat_ops_coverage`）：`Ran 85 tests ... OK`。
 

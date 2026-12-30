@@ -344,6 +344,11 @@ pub fn url_origin(url: &url::Url) -> Result<UrlOrigin, ()> {
     let port = url.port().unwrap_or(443);
     let (host_render, resolve_host, literal_ip) = match url.host().ok_or(())? {
         url::Host::Domain(domain) => {
+            // #352 复审：URL 主机带尾点会让实际请求主机（url 保留尾点）与归一化后的
+            // 固定解析键不一致，reqwest 回退系统 DNS 造成 DNS 重绑定绕过；明确拒绝。
+            if domain.ends_with('.') {
+                return Err(());
+            }
             let normalized = normalize_host(domain).map_err(|_| ())?;
             (normalized.clone(), normalized, None)
         }

@@ -298,6 +298,37 @@ pub(super) struct ChangeDoc {
     pub(super) outcome: Option<String>,
 }
 
+/// #352 复审：凭证明文输入包一层，`Debug` 永远脱敏；反序列化保持透明字符串。
+#[derive(Clone, Deserialize)]
+#[serde(transparent)]
+pub(super) struct SecretInput(String);
+
+impl std::fmt::Debug for SecretInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretInput(<redacted>)")
+    }
+}
+
+impl std::ops::Deref for SecretInput {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for SecretInput {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl From<&str> for SecretInput {
+    fn from(value: &str) -> Self {
+        Self(value.to_string())
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(tag = "op")]
 pub(super) enum Op {
@@ -677,7 +708,7 @@ pub(super) enum Op {
     McpCredentialSet {
         origin: String,
         #[serde(skip_serializing)]
-        secret: String,
+        secret: SecretInput,
     },
     /// #352：删除一条按来源保存的 MCP 凭证。
     #[serde(rename = "mcp_credential.remove")]

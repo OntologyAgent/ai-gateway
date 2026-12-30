@@ -148,9 +148,8 @@ fn build_fixed_client(
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_millis(timeout_ms.max(1)));
     if origin.literal_ip.is_none() {
-        for address in addresses {
-            builder = builder.resolve(&origin.host, *address);
-        }
+        // 一次写入全部已校验地址，避免循环 resolve 覆盖只留最后一个。
+        builder = builder.resolve_to_addrs(&origin.host, addresses);
     }
     builder
         .build()

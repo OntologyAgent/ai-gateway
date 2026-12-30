@@ -14,6 +14,7 @@ import { Label } from "@/components/ui/label";
 import { ChangeDiff, ChangeImpact } from "@/components/app/ChangeDiff";
 import { operationLabel } from "@/components/app/changeFormat";
 import { confirmCardReady, describeModelImpact } from "@/lib/impact";
+import { reloadDisplayAfterRetry, reloadDisplayFromApply, reloadDisplayText, type ReloadDisplay } from "@/lib/changeResult";
 import { useGatewayStatus } from "@/hooks/use-gateway-status";
 import { applyChange, planChange, reauthForChange, type ApplyResult, type ChangeImpactInfo, type PlanForm, type PlanReport } from "@/lib/changes";
 
@@ -54,6 +55,7 @@ export function PlanApplyDialog({
   const [reauthOps, setReauthOps] = useState<string[]>([]);
   const [password, setPassword] = useState("");
   const [reloading, setReloading] = useState(false);
+  const [reloadDisplay, setReloadDisplay] = useState<ReloadDisplay>({ status: "none" });
   const { reload } = useGatewayStatus();
 
   const opsKey = useMemo(() => (ops ? JSON.stringify(ops) : ""), [ops]);
@@ -67,6 +69,8 @@ export function PlanApplyDialog({
     setResult(null);
     setError(null);
     setToken(null);
+    setReloading(false);
+    setReloadDisplay({ status: "none" });
     setReason(title);
     setPlannedReason(title);
     setPassword("");
@@ -148,6 +152,7 @@ export function PlanApplyDialog({
         proof
       );
       setResult(res);
+      setReloadDisplay(reloadDisplayFromApply(res.reload));
       setStep("done");
       onApplied();
       if (handedOver) onOpenChange(false);
@@ -159,8 +164,12 @@ export function PlanApplyDialog({
 
   const retryReload = async () => {
     setReloading(true);
-    await reload();
-    setReloading(false);
+    try {
+      const retry = await reload().catch(() => ({ ok: false as const, detail: "重载失败" }));
+      setReloadDisplay((current) => reloadDisplayAfterRetry(current, retry));
+    } finally {
+      setReloading(false);
+    }
   };
 
   // M12.4：确认卡三项必填——改了什么、影响哪些模型组、是否需要重载。缺一项不给确认。
@@ -174,8 +183,8 @@ export function PlanApplyDialog({
   const threeReady = confirmCardReady(whatLine, modelLine, reloadLine);
 
   const applied = result?.exit_code === 0;
-  const reloadOk = result?.reload?.ok === true;
-  const reloadFailed = result?.reload?.called === true && result?.reload?.ok === false;
+  const reloadText = reloadDisplayText(reloadDisplay);
+  const reloadFailed = reloadDisplay.status === "failed";
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -294,14 +303,15 @@ export function PlanApplyDialog({
                   ))}
                 </div>
               ) : null}
-              {applied && reloadOk ? (
-                <div className="rounded-ctl border border-border bg-white/70 px-3 py-2 text-[length:var(--text-page-desc)] text-ink-2">
-                  网关已重载{typeof result.reload.endpoint_count === "number" ? "，当前加载 " + result.reload.endpoint_count + " 个接入点" : ""}。
-                </div>
-              ) : null}
-              {reloadFailed ? (
-                <div className="rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2 text-[length:var(--text-page-desc)] text-warn">
-                  已落库、未重载：{result.reload.detail ?? "重载失败"}。网关仍在用旧快照。
+              {applied && reloadText ? (
+                <div
+                  className={
+                    reloadFailed
+                      ? "rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2 text-[length:var(--text-page-desc)] text-warn"
+                      : "rounded-ctl border border-border bg-white/70 px-3 py-2 text-[length:var(--text-page-desc)] text-ink-2"
+                  }
+                >
+                  {reloadText}
                 </div>
               ) : null}
             </div>

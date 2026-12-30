@@ -16,7 +16,7 @@ import { fetchProviders, type Provider } from "@/lib/changes";
 import { useGatewayStatus } from "@/hooks/use-gateway-status";
 import { useGatewayRoutes } from "@/hooks/use-gateway-routes";
 
-type Pending = { title: string; ops: Record<string, unknown>[] };
+type Pending = { title: string; ops: Record<string, unknown>[]; form?: { kind: string; values: Record<string, unknown> } };
 type DraftQueryState = { provider_id: string; model: string; native_format: string };
 
 /** endpoint.upsert 是整行替换：漏带的字段会被清空，所以库里现有的值要一个不落地带回去。
@@ -420,7 +420,7 @@ export function Upstreams() {
         endpoint={editing}
         providers={providers}
         displayColumns={endpointDisplayColumns}
-        onSubmit={(ops) => {
+        onSubmit={(ops, form) => {
           const title = editing ? "编辑接入点 " + editing.id : "新增接入点";
           const op = ops[0] ?? {};
           if (editing) {
@@ -435,7 +435,7 @@ export function Upstreams() {
             );
           }
           setFormOpen(false);
-          setPending({ title, ops });
+          setPending({ title, ops, form });
         }}
       />
 
@@ -461,6 +461,7 @@ export function Upstreams() {
         }}
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
+        form={pending?.form ?? null}
         onApplied={() => {
           load();
           // 新增接入点成功：记下待查询的草案条件，等确认框关闭后再打开草案 Sheet（WP5D-1）

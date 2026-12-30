@@ -25,7 +25,7 @@ import {
   type PriceRow,
 } from "@/lib/prices";
 
-type Pending = { title: string; ops: Record<string, unknown>[] };
+type Pending = { title: string; ops: Record<string, unknown>[]; form?: { kind: string; values: Record<string, unknown> } };
 type TabKey = "prices" | "aliases" | "bindings";
 
 const STORE_ERRORS: Record<string, [string, string]> = {
@@ -508,10 +508,10 @@ export function Prices() {
         open={formOpen}
         onOpenChange={setFormOpen}
         entry={editing}
-        onSubmit={(ops) => {
+        onSubmit={(ops, form) => {
           const title = editing ? "发布价格版本 " + editing.id + " 新版本" : "发布价格版本";
           setFormOpen(false);
-          setPending({ title, ops });
+          setPending({ title, ops, form });
         }}
       />
 
@@ -548,6 +548,7 @@ export function Prices() {
         }}
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
+        form={pending?.form ?? null}
         onApplied={loadAll}
       />
     </>

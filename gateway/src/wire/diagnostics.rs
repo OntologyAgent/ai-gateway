@@ -149,43 +149,65 @@ impl Diagnostic {
     }
 }
 
-/// 输出一条诊断：独立 JSON 日志行 `conversion_diagnostics`。
+/// 一组按同一格式对落盘的诊断（流式转换器按段返回，链式两段各自成批）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticBatch {
+    pub source_format: &'static str,
+    pub target_format: &'static str,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// 按指定的两端格式名输出一条诊断：独立 JSON 日志行 `conversion_diagnostics`。
 ///
 /// 行的字段只有：`code` / `path` / 两端格式名，加上日志级别（= 诊断级别）。
 /// **没有**正文、凭证、身份值——所以这行可以原样进日志。
 ///
 /// 落盘失败不影响响应：这里不返回错误，也不 panic。
-pub fn emit(diagnostic: &Diagnostic) {
+pub fn emit_with_formats(diagnostic: &Diagnostic, source_format: &str, target_format: &str) {
     match diagnostic.level {
         DiagnosticLevel::Info => tracing::info!(
             code = diagnostic.code,
             path = %diagnostic.path,
-            source_format = SOURCE_FORMAT,
-            target_format = TARGET_FORMAT,
+            source_format = source_format,
+            target_format = target_format,
             "conversion_diagnostics"
         ),
         DiagnosticLevel::Warn => tracing::warn!(
             code = diagnostic.code,
             path = %diagnostic.path,
-            source_format = SOURCE_FORMAT,
-            target_format = TARGET_FORMAT,
+            source_format = source_format,
+            target_format = target_format,
             "conversion_diagnostics"
         ),
         DiagnosticLevel::Error => tracing::error!(
             code = diagnostic.code,
             path = %diagnostic.path,
-            source_format = SOURCE_FORMAT,
-            target_format = TARGET_FORMAT,
+            source_format = source_format,
+            target_format = target_format,
             "conversion_diagnostics"
         ),
     }
 }
 
+/// 按指定的两端格式名输出一批诊断（每条一行）。
+pub fn emit_all_with_formats(diagnostics: &[Diagnostic], source_format: &str, target_format: &str) {
+    for diagnostic in diagnostics {
+        emit_with_formats(diagnostic, source_format, target_format);
+    }
+}
+
+/// 输出一条诊断：独立 JSON 日志行 `conversion_diagnostics`。
+///
+/// 默认按 Chat 入口 → Anthropic 上游的格式对落盘；其它方向用 [`emit_with_formats`]。
+///
+/// 落盘失败不影响响应：这里不返回错误，也不 panic。
+pub fn emit(diagnostic: &Diagnostic) {
+    emit_with_formats(diagnostic, SOURCE_FORMAT, TARGET_FORMAT);
+}
+
 /// 输出一批诊断（每条一行）。
 pub fn emit_all(diagnostics: &[Diagnostic]) {
-    for diagnostic in diagnostics {
-        emit(diagnostic);
-    }
+    emit_all_with_formats(diagnostics, SOURCE_FORMAT, TARGET_FORMAT);
 }
 
 #[cfg(test)]

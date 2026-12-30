@@ -56,6 +56,7 @@ import "../tests/frontend/kimiSubscriptionModels.test.mjs";
 import "../tests/frontend/chatStreamStop.test.mjs";
 import "../tests/frontend/chatAlertsUsageEvents.test.mjs";
 import "../tests/frontend/chatLogs.test.mjs";
+import "../tests/frontend/accountBackupDualLine.test.mjs";
 import "../tests/frontend/identityKeyWriteForms.test.mjs";
 import "../tests/frontend/dualLineWriteCoverage.test.mjs";
 import "../tests/frontend/chatReadToolsCoverage.test.mjs";

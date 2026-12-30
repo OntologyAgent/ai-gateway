@@ -10,9 +10,18 @@
 #      镜像里跑不了它，宁可构建失败也不产出「只能读不能改」的半成品。
 # 构建完把 bin/ 里的副本删掉（它只是构建输入，不该留在仓库里）。
 #
+# 构建代理开关 AGW_BUILD_PROXY（默认关闭；细节同仓库根 scripts/build-images.sh）：
+#   不设 / 空 / 0：不传任何代理相关 build-arg，行为不变。
+#   1：清空 NO_PROXY / no_proxy，沿用 BuildKit 注入的 HTTP_PROXY / HTTPS_PROXY（Docker Desktop 默认
+#      host.docker.internal:7897），避免 apt/npm/uv 被 NO_PROXY 绕开代理直连超时。
+#   代理地址（如 http://host.docker.internal:7897）：显式传入 HTTP_PROXY / HTTPS_PROXY 及小写版本，
+#      并清空 NO_PROXY / no_proxy。
+#   开关作用于本脚本里的两次 docker build（缺省时现建网关镜像、管理面镜像本身）。
+#
 # 用法：bash scripts/build-image.sh
 #       AGW_ADMIN_IMAGE=aigateway-admin:0.1 bash scripts/build-image.sh
 #       AGW_GATEWAY_IMAGE=ai-gateway-passthrough:dev bash scripts/build-image.sh
+#       AGW_BUILD_PROXY=1 bash scripts/build-image.sh
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -22,6 +31,30 @@ GW_IMAGE="${AGW_GATEWAY_IMAGE:-}"
 BIN_OUT="$REPO/bin/ai-gateway-passthrough"
 CONTAINER_PATH=/usr/local/bin/ai-gateway-passthrough
 TMP_CONTAINER="agw-admin-bin-$$"
+
+PROXY_ARGS=()
+case "${AGW_BUILD_PROXY:-}" in
+  '' | 0)
+    ;;
+  1)
+    PROXY_ARGS=(--build-arg NO_PROXY= --build-arg no_proxy=)
+    ;;
+  *://*)
+    PROXY_URL="${AGW_BUILD_PROXY%/}"
+    PROXY_ARGS=(
+      --build-arg "HTTP_PROXY=${PROXY_URL}"
+      --build-arg "HTTPS_PROXY=${PROXY_URL}"
+      --build-arg "http_proxy=${PROXY_URL}"
+      --build-arg "https_proxy=${PROXY_URL}"
+      --build-arg NO_PROXY=
+      --build-arg no_proxy=
+    )
+    ;;
+  *)
+    echo "AGW_BUILD_PROXY 只支持 1 或代理地址（如 http://host.docker.internal:7897）：${AGW_BUILD_PROXY}" >&2
+    exit 2
+    ;;
+esac
 
 cleanup() {
   docker rm -f "$TMP_CONTAINER" >/dev/null 2>&1 || true
@@ -38,7 +71,7 @@ else
   if [ -z "$GW_IMAGE" ]; then
     GW_IMAGE="ai-gateway-passthrough:local"
     echo "按网关仓库当前源码构建 ${GW_IMAGE}"
-    docker build --build-arg GATEWAY_BUILD_COMMIT="$(git -C "$GW_ROOT" rev-parse HEAD)" -t "$GW_IMAGE" "$GW_ROOT"
+    docker build ${PROXY_ARGS[@]+"${PROXY_ARGS[@]}"} --build-arg GATEWAY_BUILD_COMMIT="$(git -C "$GW_ROOT" rev-parse HEAD)" -t "$GW_IMAGE" "$GW_ROOT"
   fi
   echo "从网关镜像取二进制：${GW_IMAGE}"
   docker create --name "$TMP_CONTAINER" "$GW_IMAGE" >/dev/null
@@ -54,5 +87,5 @@ if ! file "$BIN_OUT" | grep -q 'ELF'; then
 fi
 
 echo "构建 ${TAG}（网关二进制来自 ${BIN_OUT}）"
-docker build -t "$TAG" "$REPO"
+docker build ${PROXY_ARGS[@]+"${PROXY_ARGS[@]}"} -t "$TAG" "$REPO"
 echo "已构建 ${TAG}"

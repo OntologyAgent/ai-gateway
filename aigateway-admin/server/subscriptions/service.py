@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import sqlite3
 import time
@@ -26,6 +27,8 @@ from server.pricing import service as pricing
 from server.subscriptions import cost as subscription_cost
 from server.subscriptions import templates as subscription_templates
 from server.usage import summary as usage_summary
+
+logger = logging.getLogger("agw.subscriptions")
 
 RULE_VERSION = "v1"
 SCOPE_KINDS = ("provider_id", "endpoint_id", "virtual_key", "org", "subject")
@@ -233,13 +236,24 @@ def list_subscriptions(
         plan = plans.get((str(holding["plan_id"]), int(holding["plan_version"] or 0))) or {}
         provider = providers.get(str(holding["provider_id"]), {})
         provider_type = provider.get("type") or str(holding["provider_id"])
+        entry_product_line = plan.get("product_line")
+        is_kimi_item = subscription_templates.is_kimi_subscription(provider_type, entry_product_line)
         rate = plan.get("rate_limits_json") if isinstance(plan.get("rate_limits_json"), dict) else {}
-        allowed_models = rate.get("allowed_models") if isinstance(rate.get("allowed_models"), list) else []
+        snapshot_allowed = rate.get("allowed_models") if isinstance(rate.get("allowed_models"), list) else []
+        template_preset = provider.get("type") or (
+            str(holding["provider_id"]) if str(holding["provider_id"]) == subscription_templates.KIMI_PRESET_ID else None
+        )
+        allowed_models = subscription_templates.derive_kimi_allowed_models(
+            plan_id=str(holding["plan_id"]),
+            snapshot_allowed=snapshot_allowed,
+            preset_id=template_preset,
+            product_line=entry_product_line,
+        )
         item = dict(holding)
         item.update({
             "plan_name": plan.get("name"),
             "plan_tier": plan.get("tier"),
-            "product_line": plan.get("product_line"),
+            "product_line": entry_product_line,
             "plan_currency": plan.get("currency"),
             "price_json": plan.get("price_json") or {},
             "quotas_json": plan.get("quotas_json") or {},
@@ -258,7 +272,10 @@ def list_subscriptions(
         if product_line and str(item.get("product_line") or "") != product_line:
             continue
         if model:
-            if allowed_models and "*" not in allowed_models and model not in allowed_models:
+            if is_kimi_item:
+                if "*" not in allowed_models and model not in allowed_models:
+                    continue
+            elif allowed_models and "*" not in allowed_models and model not in allowed_models:
                 continue
         if state and item["effective_state"] != state:
             continue
@@ -376,6 +393,7 @@ def _rate_usage(
     plans: dict[tuple[str, int], dict[str, Any]],
     bindings: list[dict[str, Any]],
     endpoint_providers: dict[str, str] | None = None,
+    template_history: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     holding_by_id = {str(h["id"]): h for h in holdings}
     binding_map: dict[tuple[str, str], list[str]] = {}
@@ -384,6 +402,7 @@ def _rate_usage(
     active_by_provider: dict[str, list[str]] = {}
     for holding in holdings:
         active_by_provider.setdefault(str(holding["provider_id"]), []).append(str(holding["id"]))
+    kimi_plan_flags: dict[tuple[str, int], bool] = {}
     agg: dict[tuple, dict[str, Any]] = {}
 
     def add_bucket(
@@ -486,6 +505,14 @@ def _rate_usage(
             weights.update({"reason": "missing_plan_version"})
             add_bucket(day=day, holding_id=hid, plan_id=plan_id, plan_version=plan_version, event=event, weight=weights, unrated_reason="missing_plan_version")
             continue
+        extra_allowed = None
+        kimi_key = (plan_id, plan_version)
+        is_kimi_plan = kimi_plan_flags.get(kimi_key)
+        if is_kimi_plan is None:
+            is_kimi_plan = subscription_templates.is_kimi_plan(plan_config, template_history)
+            kimi_plan_flags[kimi_key] = is_kimi_plan
+        if is_kimi_plan:
+            extra_allowed = subscription_templates.history_models_at(template_history, plan_id, ts)
         weight = subscription_cost.compute_weight(
             plan_config,
             tokens_in=event.get("tokens_in"),
@@ -493,6 +520,7 @@ def _rate_usage(
             cached_tokens=event.get("cached_tokens"),
             model=model,
             usage_state=event.get("usage_state"),
+            extra_allowed_models=extra_allowed,
         )
         if weight["status"] == "unrated":
             add_bucket(day=day, holding_id=hid, plan_id=plan_id, plan_version=plan_version, event=event, weight=weight, unrated_reason=str(weight.get("reason") or "unrated"))
@@ -607,9 +635,15 @@ def _compute_state(
     bindings = _load_bindings(conn)
     start_iso, end_iso = subscription_cost.period_bounds_utc(period, offset_minutes)
     events = _read_usage_events(usage_db, start_iso, end_iso)
+    try:
+        template_history = subscription_templates.load_template_history()
+    except subscription_templates.SubscriptionTemplateError as exc:
+        logger.warning("Kimi 订阅模板版本历史不可用，评级回退套餐版本快照：%s", exc)
+        template_history = None
     buckets = _rate_usage(
         events, offset_minutes=offset_minutes, holdings=holdings, plans=plans, bindings=bindings,
         endpoint_providers=_registry_endpoint_providers(registry_db),
+        template_history=template_history,
     )
     rated = [b for b in buckets if b.get("rating_status") == "rated"]
     unrated = [b for b in buckets if b.get("rating_status") == "unrated"]
@@ -885,6 +919,71 @@ def _replace_scope_bindings(conn: sqlite3.Connection, holding_id: str, scope_kin
     )
 
 
+def _registry_scope_models(registry_db: str | None, scope_kind: str, scope_value: str) -> tuple[list[str] | None, str | None]:
+    """读取 provider_id / endpoint_id 范围在登记库 endpoints 的全部线路 model_name（含停用线路）。"""
+    if not registry_db or not Path(registry_db).exists():
+        return None, "登记库不可用，无法校验订阅可用模型范围"
+    try:
+        conn = sqlite3.connect(f"file:{registry_db}?mode=ro", uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+        try:
+            if scope_kind == "provider_id":
+                rows = conn.execute(
+                    "SELECT model_name FROM endpoints WHERE provider_id = ?", (scope_value,)
+                ).fetchall()
+                if not rows:
+                    return None, f"接入方 {scope_value} 不存在或名下没有线路"
+            else:
+                rows = conn.execute(
+                    "SELECT model_name FROM endpoints WHERE id = ?", (scope_value,)
+                ).fetchall()
+                if not rows:
+                    return None, f"接入点 {scope_value} 不存在"
+            models: list[str] = []
+            for row in rows:
+                raw = row["model_name"]
+                if not isinstance(raw, str) or not raw.strip():
+                    return None, f"{scope_kind} {scope_value} 存在缺少 model_name 的线路"
+                models.append(raw)
+            return models, None
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return None, f"登记库不可读，无法校验订阅可用模型范围：{type(exc).__name__}"
+
+
+def _kimi_subscription_allowed_models(
+    holding: dict[str, Any],
+    plan_config: dict[str, Any],
+    registry_db: str | None,
+) -> list[str] | None:
+    """Kimi 订阅返回模板侧可用集；非 Kimi 返回 None 表示不做 Kimi 范围校验。"""
+    provider_id = str(holding.get("provider_id") or "")
+    product_line = plan_config.get("product_line")
+    preset_id = None
+    if registry_db and Path(registry_db).exists():
+        provider = _registry_providers(registry_db).get(provider_id)
+        if provider is not None and provider.get("type"):
+            preset_id = str(provider["type"])
+    if not preset_id and provider_id == subscription_templates.KIMI_PRESET_ID:
+        preset_id = provider_id
+    is_kimi = (
+        subscription_templates.is_kimi_subscription(preset_id, product_line if isinstance(product_line, str) else None)
+        or provider_id == subscription_templates.KIMI_PRESET_ID
+        or product_line == subscription_templates.KIMI_PRODUCT_LINE
+    )
+    if not is_kimi:
+        return None
+    rate = plan_config.get("rate_limits_json") if isinstance(plan_config.get("rate_limits_json"), dict) else {}
+    snapshot_allowed = rate.get("allowed_models") if isinstance(rate.get("allowed_models"), list) else []
+    return subscription_templates.derive_kimi_allowed_models(
+        plan_id=str(holding.get("plan_id") or ""),
+        snapshot_allowed=snapshot_allowed,
+        preset_id=preset_id,
+        product_line=product_line if isinstance(product_line, str) else None,
+    )
+
+
 def _validate_ops(
     conn: sqlite3.Connection,
     ops: list[Any],
@@ -893,11 +992,13 @@ def _validate_ops(
     change_id: str,
     now_iso: str,
     offset_minutes: int = 0,
+    registry_db: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[tuple[str, dict[str, Any]]], list[str]]:
     errors: list[str] = []
     changes: list[dict[str, Any]] = []
     ready: list[tuple[str, dict[str, Any]]] = []
     holdings_by_id = {str(h["id"]): h for h in _load_holdings(conn)}
+    plans_by_key = _load_plans(conn)
     seen: set[tuple[str, str]] = set()
     for raw in ops:
         shape_error = _shape_error(raw)
@@ -927,6 +1028,28 @@ def _validate_ops(
                     _check_scope_binding_conflict(conn, holding_id, scope_kind, scope_value)
                 except SubscriptionError as exc:
                     local.append(exc.detail)
+            if not local and scope_kind in ("provider_id", "endpoint_id"):
+                holding = holdings_by_id[str(holding_id)]
+                plan_config = plans_by_key.get(
+                    (str(holding["plan_id"]), int(holding["plan_version"] or 0))
+                ) or {}
+                kimi_allowed = _kimi_subscription_allowed_models(holding, plan_config, registry_db)
+                if kimi_allowed is not None:
+                    models, reason = _registry_scope_models(registry_db, scope_kind, str(scope_value))
+                    if reason is not None:
+                        local.append(f"Kimi 订阅模型范围校验失败：{reason}")
+                    elif "*" not in kimi_allowed:
+                        if not kimi_allowed:
+                            local.append(
+                                f"Kimi 订阅当前没有可用模型（可用集为空且不含 *），拒绝绑定 {scope_kind}={scope_value}"
+                            )
+                        else:
+                            outside = [model for model in (models or []) if model not in kimi_allowed]
+                            if outside:
+                                local.append(
+                                    f"Kimi 订阅可用模型范围校验失败：{scope_kind}={scope_value} 含不在当前模板可用集内的模型："
+                                    + "、".join(outside)
+                                )
             if local:
                 errors.extend(local)
                 changes.append({"op": name, "id": f"{holding_id}:{scope_kind}:{scope_value}", "before": None, "after": None})
@@ -1032,7 +1155,10 @@ def plan_change(ops: list[Any], change_id: str, admin_db: str | None, registry_d
         except Exception:
             offset = 0
         try:
-            changes, _ready, errors = _validate_ops(conn, ops, mode="plan", change_id=change_id, now_iso=_utc_now(), offset_minutes=offset)
+            changes, _ready, errors = _validate_ops(
+                conn, ops, mode="plan", change_id=change_id, now_iso=_utc_now(), offset_minutes=offset,
+                registry_db=registry_db,
+            )
         except SubscriptionError as exc:
             return 4, None, exc.detail
         except sqlite3.Error:
@@ -1062,7 +1188,10 @@ def apply_change(doc: dict[str, Any], admin_db: str | None, registry_db: str | N
                 offset = usage_summary.reporting_offset_minutes(registry_db)
             except Exception:
                 offset = 0
-            changes, ready, errors = _validate_ops(conn, ops, mode="apply", change_id=change_id, now_iso=now_iso, offset_minutes=offset)
+            changes, ready, errors = _validate_ops(
+                conn, ops, mode="apply", change_id=change_id, now_iso=now_iso, offset_minutes=offset,
+                registry_db=registry_db,
+            )
             if errors:
                 conn.execute("ROLLBACK")
                 return 2, _report("apply", change_id, changes, errors), None

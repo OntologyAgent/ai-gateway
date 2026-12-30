@@ -5,13 +5,13 @@ description: "Use when the operations engineer runs an AI-Gateway release end to
 
 # 发版
 
-步骤以 `docs/release.md` 为准，本技能只规定运维工程师怎么执行、在哪里停。运维工程师不合并 PR（功能 PR 与发版 PR 由测试代码QA 按门禁合并）；生产发布与回滚由 owner 最终确认；状态由审核方或下游责任角色按证据直接更新，COO 只做事后状态巡检/留痕、依赖跟踪、超时值守与风险升级。运维工程师不使用 AIGateway 路由，避免停生产时同时中断运维智能体。
+步骤以 `/Users/luofisher/.orca/process-rules/release.md` 为准，本技能只规定运维工程师怎么执行、在哪里停。运维工程师不合并 PR（功能 PR 与发版 PR 由测试代码QA 按门禁合并）；生产发布与回滚由 owner 最终确认；状态由审核方或下游责任角色按证据直接更新，COO 只做事后状态巡检/留痕、依赖跟踪、超时值守与风险升级。运维工程师不使用 AIGateway 路由，避免停生产时同时中断运维智能体。
 
 ## 三个停点
 
 | 停点 | 停在哪之前 | 等什么 |
 | --- | --- | --- |
-| 一 | 合并发版 PR | 发版 PR 的自动对齐审核只作参考；运维工程师在发版 PR 开出且三项必需检查全绿后直接送测试代码QA 做发版审核并抄送 COO，测试代码QA 按 `docs/release.md` 的发版 PR 门禁（六项，第 2 项为对本 head 完成发版审核并 PASS）合并；产品总监的发布建议与版本号范围一致；发版 PR 不适用测试方案要求；运维工程师停下等合并完成，不自行合并 |
+| 一 | 合并发版 PR | 发版审核以测试代码QA 按发版门禁执行的审核为准（自动对齐审核已停用）；运维工程师在发版 PR 开出且三项必需检查全绿后直接送测试代码QA 做发版审核并抄送 COO，测试代码QA 按 `/Users/luofisher/.orca/process-rules/release.md` 的发版 PR 门禁（六项，第 2 项为对本 head 完成发版审核并 PASS）合并；产品总监的发布建议与版本号范围一致；发版 PR 不适用测试方案要求；运维工程师停下等合并完成，不自行合并 |
 | 二 | 停生产容器 | owner 明确说「继续」（生产发布最终确认） |
 | 三 | 部署并验活之后 | owner 确认验活结果并完成生产管理员登录，之后运维工程师再打标签并按发布证据更新议题状态；COO 做事后巡检/留痕 |
 
@@ -84,7 +84,7 @@ git diff
 
 `git diff` 只应改六个文件：`gateway/Cargo.toml`、`gateway/Cargo.lock`、`aigateway-admin/package.json`、`aigateway-admin/package-lock.json`、`compose.prod.yaml`、`CHANGELOG.md`。多出别的文件就停下。
 
-提交、推送、开 PR，标题 `chore(release): 发布 V<版本>`，正文写版本号、里程碑里的议题、验证结果、产品总监的发布建议，并用 `Closes #<议题号>` / `Refs #<议题号>` 引用随版议题。**停点一**：停下向 owner 报告 PR、检查状态与产品总监的发布建议并抄送 COO；发版 PR 自动对齐审核只作参考，运维工程师在 PR 开出且三项必需检查全绿后直接送测试代码QA 做发版审核，等测试代码QA 按 `docs/release.md` 的发版 PR 门禁（六项，第 2 项为对本 head 完成发版审核并 PASS）合并；运维工程师不合并。
+提交、推送、开 PR，标题 `chore(release): 发布 V<版本>`，正文写版本号、里程碑里的议题、验证结果、产品总监的发布建议，并用 `Closes #<议题号>` / `Refs #<议题号>` 引用随版议题。**停点一**：停下向 owner 报告 PR、检查状态与产品总监的发布建议并抄送 COO；发版审核以测试代码QA 发版审核为准（自动对齐审核已停用），运维工程师在 PR 开出且三项必需检查全绿后直接送测试代码QA 做发版审核，等测试代码QA 按 `/Users/luofisher/.orca/process-rules/release.md` 的发版 PR 门禁（六项，第 2 项为对本 head 完成发版审核并 PASS）合并；运维工程师不合并。
 
 ## 第三步：构建并验证镜像
 
@@ -160,7 +160,7 @@ scripts/prod-data.sh restore <备份名>
 
 ## 不要做
 
-- 不合并 PR（功能 PR 与发版 PR 由测试代码QA 按门禁合并）、不跳过停点、不在 owner 没说「继续」时停生产、不越权修改议题状态（发布收尾时按证据更新 `已发布`，其他状态改签按 `docs/workflow.md` 由审核方或下游责任角色直接更新）。
+- 不合并 PR（功能 PR 与发版 PR 由测试代码QA 按门禁合并）、不跳过停点、不在 owner 没说「继续」时停生产、不越权修改议题状态（发布收尾时按证据更新 `已发布`，其他状态改签按 `/Users/luofisher/.orca/process-rules/workflow.md` 由审核方或下游责任角色直接更新）。
 - 不直接读写生产数据目录，一律走 `scripts/prod-data.sh`。
 - 不在生产容器还在运行时备份或恢复。
 - 不把令牌、口令写进命令输出、PR、议题或聊天。验证镜像用随机临时令牌。

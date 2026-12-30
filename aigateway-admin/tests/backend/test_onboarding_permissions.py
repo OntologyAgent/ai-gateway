@@ -1,4 +1,4 @@
-"""WP03 入驻权限边界测试：34×8 矩阵、internal_member 绑定范围、路由分类与受控开通入口。"""
+"""WP03 入驻权限边界测试：35×8 矩阵、internal_member 绑定范围、路由分类与受控开通入口。"""
 
 from __future__ import annotations
 
@@ -85,11 +85,11 @@ def _make_keys_db(path: Path) -> None:
 
 
 class MatrixBoundaryTests(unittest.TestCase):
-    def test_matrix_payload_has_eight_roles_and_thirty_four_actions(self):
+    def test_matrix_payload_has_eight_roles_and_thirty_five_actions(self):
         payload = perm.matrix_payload()
         self.assertEqual([r["id"] for r in payload["roles"]], list(perm.ROLES))
         self.assertEqual(len(payload["roles"]), 8)
-        self.assertEqual(len(payload["actions"]), 34)
+        self.assertEqual(len(payload["actions"]), 35)
         self.assertEqual([a["id"] for a in payload["actions"]], list(perm.ACTIONS))
         for action in payload["actions"]:
             self.assertEqual(set(action["rules"]), set(perm.ROLES), action["id"])
@@ -334,17 +334,17 @@ class RouteClassificationTests(unittest.TestCase):
         ):
             self.assertEqual(perm.classify_route(method, path), ("public", None), path)
         actions = (
-            ("GET", "/api/onboarding/mail", "onboarding.write"),
+            ("GET", "/api/onboarding/mail", "onboarding.read"),
             ("PUT", "/api/onboarding/mail", "onboarding.write"),
             ("POST", "/api/onboarding/mail/test", "onboarding.write"),
-            ("GET", "/api/onboarding/mail/templates", "onboarding.write"),
+            ("GET", "/api/onboarding/mail/templates", "onboarding.read"),
             ("PUT", "/api/onboarding/mail/templates/organization_invite", "onboarding.write"),
             ("POST", "/api/onboarding/mail/templates/organization_invite/preview", "onboarding.write"),
             ("POST", "/api/onboarding/mail/templates/organization_invite/reset", "onboarding.write"),
             ("POST", "/api/onboarding/mail/templates/organization_invite/test", "onboarding.write"),
-            ("GET", "/api/onboarding/policy", "onboarding.write"),
+            ("GET", "/api/onboarding/policy", "onboarding.read"),
             ("PUT", "/api/onboarding/policy", "onboarding.write"),
-            ("GET", "/api/onboarding/deliveries", "onboarding.write"),
+            ("GET", "/api/onboarding/deliveries", "onboarding.read"),
             ("POST", "/api/onboarding/deliveries/mail-1/retry", "onboarding.write"),
             ("POST", "/api/onboarding/jobs/job-1/retry", "onboarding.write"),
             ("GET", "/api/organizations/org-1/invitations", "org.invite"),

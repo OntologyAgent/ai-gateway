@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { DateTimePicker } from "@/components/ui/date-time-picker";
 import { TableState } from "@/components/app/TableState";
 import { TablePagination } from "@/components/app/TablePagination";
 import {
@@ -78,6 +79,9 @@ export function UsageEvents() {
   const [key, setKey] = useState(ALL);
   const [status, setStatus] = useState(ALL);
   const [project, setProject] = useState("");
+  const [requestId, setRequestId] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const [pageSize, setPageSize] = useState(20);
   const [offset, setOffset] = useState(0);
   const [page, setPage] = useState<UsageEventPage | null>(null);
@@ -104,6 +108,9 @@ export function UsageEvents() {
       key: key === ALL ? undefined : key,
       status: status === ALL ? undefined : status,
       project: project.trim() || undefined,
+      requestId: requestId.trim() || undefined,
+      from: from || undefined,
+      to: to || undefined,
       limit: pageSize,
       offset,
     })
@@ -117,7 +124,7 @@ export function UsageEvents() {
     return () => {
       alive = false;
     };
-  }, [hours, org, model, key, status, project, pageSize, offset]);
+  }, [hours, org, model, key, status, project, requestId, from, to, pageSize, offset]);
 
   const total = page?.total ?? 0;
 
@@ -128,6 +135,9 @@ export function UsageEvents() {
     setKey(ALL);
     setStatus(ALL);
     setProject("");
+    setRequestId("");
+    setFrom("");
+    setTo("");
     setPageSize(20);
     setOffset(0);
   };
@@ -197,6 +207,38 @@ export function UsageEvents() {
             placeholder="全部"
             className="h-8 w-[120px] rounded-ctl font-mono text-[length:var(--text-control)]"
           />
+        </Filter>
+        <Filter label="请求编号">
+          <Input
+            aria-label="请求编号"
+            value={requestId}
+            onChange={(e) => { setRequestId(e.target.value); setOffset(0); }}
+            placeholder="全部"
+            className="h-8 w-[150px] rounded-ctl font-mono text-[length:var(--text-control)]"
+          />
+        </Filter>
+        <Filter label="日期范围">
+          <div className="flex items-center gap-1.5">
+            <div className="w-[168px] [&_[data-slot=date-time-picker]]:h-8">
+              <DateTimePicker
+                id="usage-events-from"
+                value={from}
+                onChange={(value) => { setFrom(value); setOffset(0); }}
+                placeholder="起始时间"
+                clearable
+              />
+            </div>
+            <span className="text-faint">至</span>
+            <div className="w-[168px] [&_[data-slot=date-time-picker]]:h-8">
+              <DateTimePicker
+                id="usage-events-to"
+                value={to}
+                onChange={(value) => { setTo(value); setOffset(0); }}
+                placeholder="结束时间"
+                clearable
+              />
+            </div>
+          </div>
         </Filter>
       </div>
 

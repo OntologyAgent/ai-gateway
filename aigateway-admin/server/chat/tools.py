@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import sqlite3
 import time
@@ -1536,49 +1537,103 @@ def tool_usage_unpriced(args: dict) -> dict:
     return {"ok": True, **out}
 
 
-def tool_usage_events(args: dict) -> dict:
-    """按时间、组织、密钥、模型、状态检索用量事件（M5.1 / M9.2）；不返回请求内容。"""
+def _strict_int_arg(value, default):
+    if value is None:
+        return default, None
+    if isinstance(value, bool):
+        return None, "必须是整数"
+    if isinstance(value, int):
+        return value, None
+    if isinstance(value, str):
+        text = value.strip()
+        if re.fullmatch(r"-?\d+", text):
+            return int(text), None
+    return None, "必须是整数"
+
+
+def tool_usage_events(args: dict, ctx: dict | None = None) -> dict:
+    """按时间、请求编号、组织、密钥、模型、状态检索用量事件（M5.1 / M9.2）；不返回请求内容。
+
+    与页面 /api/usage/events 共用查询：固定列、排序、汇总与分页口径一致；
+    缺列或库不可读失败关闭，不拼缺列的部分字段。
+    """
     main = _admin()
+    from server.usage import routes as usage_routes
+
+    params = args if isinstance(args, dict) else {}
     path = main.USAGE_DB or ""
     if not path or not Path(path).exists():
         return {"ok": False, "error": "管理面没有接用量库"}
-    try:
-        hours = max(1, min(int(args.get("window_hours") or 24), 720))
-    except (TypeError, ValueError):
-        hours = 24
-    try:
-        limit = max(1, min(int(args.get("limit") or 30), 200))
-    except (TypeError, ValueError):
-        limit = 30
-    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - hours * 3600))
-    where = ["ts >= ?"]
-    params: list = [since]
-    for field, column in (("org_id", "org_id"), ("key_id", "virtual_key_id"), ("model", "model")):
-        value = str(args.get(field) or "").strip()
-        if value:
-            where.append(column + " = ?")
-            params.append(value)
-    status = str(args.get("status") or "").strip()
-    if status:
-        where.append("status_code = ?")
-        params.append(status)
-    wanted = ("status_code", "latency_ms", "endpoint_id", "usage_state")
-    try:
-        conn = _ro(path)
+
+    raw_hours = params.get("hours")
+    if raw_hours is None:
+        raw_hours = params.get("window_hours")
+    hours = 24.0
+    if raw_hours is not None:
+        if isinstance(raw_hours, bool):
+            return {"ok": False, "error": "hours 必须是大于 0 且不超过 8784 的数字"}
         try:
-            columns = main._optional_columns(conn, "usage_events", wanted)
-            extra = "".join(", " + column for column in columns)
-            sql = (
-                "SELECT request_id, ts, org_id, virtual_key_id, model, tokens_in, tokens_out" + extra
-                + " FROM usage_events WHERE " + " AND ".join(where)
-                + " ORDER BY ts DESC LIMIT ?"
-            )
-            rows = [dict(row) for row in conn.execute(sql, params + [limit]).fetchall()]
-        finally:
-            conn.close()
+            hours = float(raw_hours)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "hours 必须是大于 0 且不超过 8784 的数字"}
+        if not math.isfinite(hours) or hours <= 0 or hours > 24 * 366:
+            return {"ok": False, "error": "hours 必须是大于 0 且不超过 8784 的数字"}
+
+    limit, problem = _strict_int_arg(params.get("limit"), 50)
+    if problem is not None or limit is None or not (1 <= limit <= 500):
+        return {"ok": False, "error": "limit 必须是 1–500 的整数"}
+    offset, problem = _strict_int_arg(params.get("offset"), 0)
+    if problem is not None or offset is None or offset < 0:
+        return {"ok": False, "error": "offset 必须是非负整数"}
+
+    start = params.get("from")
+    end = params.get("to")
+    status = params.get("status")
+    request_id = params.get("request_id")
+    if request_id is not None:
+        request_id = str(request_id)
+    scope = (
+        {"unrestricted": True}
+        if not isinstance(ctx, dict) or not str(ctx.get("account_id") or "").strip()
+        else main.bindings_module.scope_for_ctx(main, ctx)
+    )
+    try:
+        result = usage_routes.query_usage_events(
+            main,
+            scope,
+            hours=hours,
+            start=str(start) if start else None,
+            end=str(end) if end else None,
+            org=str(params.get("org_id") or "").strip() or None,
+            project=str(params.get("project_id") or "").strip() or None,
+            subject=str(params.get("subject_id") or "").strip() or None,
+            key=str(params.get("key_id") or "").strip() or None,
+            model=str(params.get("model") or "").strip() or None,
+            status=str(status) if status is not None and str(status) != "" else None,
+            request_id=request_id,
+            limit=limit,
+            offset=offset,
+        )
+    except usage_routes.EventsQueryError as exc:
+        return {"ok": False, "error": exc.detail}
     except sqlite3.Error as exc:
         return {"ok": False, "error": "用量库读不了（%s）" % type(exc).__name__}
-    return {"ok": True, "window_hours": hours, "events": rows, "returned": len(rows)}
+    rows = result["rows"]
+    out = {
+        "ok": True,
+        "events": rows,
+        "total": result["total"],
+        "failed": result["failed"],
+        "rejected": result["rejected"],
+        "tokens_in": result["tokens_in"],
+        "tokens_out": result["tokens_out"],
+        "limit": limit,
+        "offset": offset,
+        "returned": len(rows),
+    }
+    if not start and not end:
+        out["window_hours"] = int(hours) if float(hours).is_integer() else hours
+    return out
 
 
 def tool_list_changes(args: dict, role: str | None = None) -> dict:
@@ -2155,88 +2210,53 @@ def tool_list_quotas(args: dict) -> dict:
 
 
 def tool_list_alerts(args: dict) -> dict:
-    """V1.2 告警规则与最近告警事件（只读，不评估、不发送通知）。"""
+    """V1.2 告警规则与最近告警事件（只读，不评估、不发送通知）。
+
+    与 /api/alerts 共用同一批投影与摘要；渠道只保留环境变量名与头名称，不返回值。
+    """
     main = _admin()
-    limit_raw = args.get("limit") if isinstance(args, dict) else None
+    from server.system import alerts as system_alerts
+
+    params = args if isinstance(args, dict) else {}
     try:
-        limit = max(1, min(int(limit_raw), 50))
+        limit = max(1, min(int(params.get("limit")), 50))
     except (TypeError, ValueError):
         limit = 20
+    rule_id = str(params.get("rule_id") or "").strip() or None
+    kind = str(params.get("kind") or "").strip() or None
     if not main.ADMIN_DB or not Path(main.ADMIN_DB).exists():
-        return {"ok": True, "rules": [], "events": [], "note": "管理库未配置"}
-    channels: list[dict] = []
-    silences: list[dict] = []
+        return {
+            "ok": True,
+            "rules": [],
+            "events": [],
+            "channels": [],
+            "silences": [],
+            "note": "管理库未配置",
+        }
     try:
         conn = _ro(main.ADMIN_DB)
         try:
-            rules = [
-                {
-                    "id": row["id"],
-                    "kind": row["kind"],
-                    "name": row["name"],
-                    "enabled": bool(row["enabled"]),
-                    "channel_ids": json.loads(row["channel_ids_json"] or "[]"),
-                }
-                for row in conn.execute("SELECT * FROM alert_rules ORDER BY id").fetchall()
-            ]
-            events = [
-                {
-                    "id": int(row["id"]),
-                    "ts": row["ts"],
-                    "kind": row["kind"],
-                    "severity": row["severity"],
-                    "title": row["title"],
-                    "status": row["status"],
-                }
-                for row in conn.execute(
-                    "SELECT id, ts, kind, severity, title, status FROM alert_events ORDER BY id DESC LIMIT ?",
-                    (limit,),
-                ).fetchall()
-            ]
+            rules = system_alerts._load_rules(conn)
+            events = system_alerts._load_events(conn, limit, rule_id=rule_id, kind=kind)
             try:
-                channel_rows = conn.execute("SELECT * FROM notification_channels ORDER BY id").fetchall()
+                channels = system_alerts._load_channels(conn)
             except sqlite3.Error:
-                channel_rows = []
-            for row in channel_rows:
-                try:
-                    raw_config = json.loads(row["config_json"] or "{}")
-                except (TypeError, ValueError):
-                    raw_config = {}
-                if not isinstance(raw_config, dict):
-                    raw_config = {}
-                channels.append(
-                    {
-                        "id": row["id"],
-                        "kind": row["kind"],
-                        "name": row["name"],
-                        "enabled": bool(row["enabled"]),
-                        "config": raw_config,
-                    }
-                )
+                channels = []
             try:
-                silence_rows = conn.execute("SELECT * FROM alert_silences ORDER BY starts_at DESC").fetchall()
+                silences = system_alerts._load_silences(conn)
             except sqlite3.Error:
-                silence_rows = []
-            for row in silence_rows:
-                try:
-                    kinds = json.loads(row["kinds_json"] or "[]")
-                except (TypeError, ValueError):
-                    kinds = []
-                silences.append(
-                    {
-                        "id": row["id"],
-                        "reason": row["reason"],
-                        "starts_at": row["starts_at"],
-                        "ends_at": row["ends_at"],
-                        "kinds": kinds if isinstance(kinds, list) else [],
-                        "created_by": row["created_by"],
-                        "created_at": row["created_at"],
-                    }
-                )
+                silences = []
         finally:
             conn.close()
     except (sqlite3.Error, ValueError):
-        return {"ok": True, "rules": [], "events": [], "channels": [], "silences": [], "note": "告警表尚未就绪"}
+        return {
+            "ok": True,
+            "rules": [],
+            "events": [],
+            "channels": [],
+            "silences": [],
+            "note": "告警表尚未就绪",
+        }
     return {"ok": True, "rules": rules, "events": events, "channels": channels, "silences": silences}
 
 
@@ -2592,14 +2612,21 @@ READ_TOOLS = [
     },
     {
         "name": "usage_events",
-        "summary": "检索具体调用记录：时间、组织、密钥、模型、状态、令牌、耗时。可按组织、密钥、模型、状态过滤。",
+        "summary": "检索具体调用记录：时间、请求编号、组织、项目、主体、密钥、模型、状态类别或状态码、令牌、耗时与用量状态；支持日期范围、分页与汇总（总数、5xx、4xx、令牌），与用量事件页同口径。等价于“被拒”的状态类别是 4xx。",
         "properties": {
-            "window_hours": {"type": "integer", "description": "时间窗（小时），默认 24"},
+            "hours": {"type": "integer", "description": "最近多少小时，默认 24，最多 8784（366 天）"},
+            "window_hours": {"type": "integer", "description": "兼容旧参数：hours 未给时按这个时间窗（小时）"},
+            "from": {"type": "string", "description": "起始时间（含），RFC 3339，如 2026-12-20T00:00:00Z；给了 from/to 优先于小时窗"},
+            "to": {"type": "string", "description": "结束时间（不含），RFC 3339，如 2026-12-22T00:00:00Z"},
             "org_id": {"type": "string"},
+            "project_id": {"type": "string"},
+            "subject_id": {"type": "string"},
             "key_id": {"type": "string"},
             "model": {"type": "string"},
-            "status": {"type": "string", "description": "上游状态码，例如 200 / 429"},
-            "limit": {"type": "integer", "description": "最多返回几条，默认 30，最多 200"},
+            "status": {"type": "string", "description": "状态：2xx / 4xx / 5xx 类别或具体状态码，如 200 / 429 / 500"},
+            "request_id": {"type": "string", "description": "请求编号（1–128 位字母、数字、_ . : -）"},
+            "limit": {"type": "integer", "description": "最多返回几条，默认 50，1–500"},
+            "offset": {"type": "integer", "description": "跳过多少条，默认 0"},
         },
         "required": [],
         "handler": tool_usage_events,
@@ -2704,8 +2731,12 @@ READ_TOOLS = [
     },
     {
         "name": "list_alerts",
-        "summary": "V1.2 告警规则与最近告警事件（配额阈值 / 成本异常 / 上游故障 / 凭证到期 / 安全通知 / 入驻任务失败 / 上游跟踪失败）；只读，不触发评估与通知发送。",
-        "properties": {"limit": {"type": "integer", "description": "最近事件条数，默认 20，最多 50"}},
+        "summary": "V1.2 告警规则与最近告警事件（配额阈值 / 成本异常 / 上游故障 / 凭证到期 / 安全通知 / 入驻任务失败 / 上游跟踪失败）：含阈值/条件摘要、收件人、订阅角色、关联渠道与事件详情摘要；可按规则或类型过滤最近事件。只读，不触发评估与通知发送。",
+        "properties": {
+            "limit": {"type": "integer", "description": "最近事件条数，默认 20，最多 50"},
+            "rule_id": {"type": "string", "description": "只看该规则的事件；不给就全部"},
+            "kind": {"type": "string", "description": "只看某类告警事件，如 quota_threshold / upstream_failure"},
+        },
         "required": [],
         "handler": tool_list_alerts,
     },
@@ -2832,6 +2863,7 @@ CONTEXT_AWARE_TOOLS = {
     "list_sso_identities",
     "list_catalog_models",
     "list_denied_requests",
+    "usage_events",
 }
 
 

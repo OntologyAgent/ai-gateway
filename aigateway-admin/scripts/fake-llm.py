@@ -4,6 +4,8 @@
 请求带 stream 就按 SSE 回，不带就按普通 JSON 回（管理面默认非流式）。
 剧本：含「表单」→ 调 propose_change；含「用量」→ usage_summary；含「密钥」→ list_keys；
       含「新建接入方」→ 调 propose_provider_upsert（空 id 模板，考 M12.9 / M12.10）；含「失败」→ 回 500；
+      含「限流」→ 回 429；含「未授权」→ 回 401（错误体带上游原文与模拟密钥，考通道不泄漏）；
+      含「慢速」→ 流式慢慢分片输出；含「分片」→ 流式分三段输出；
       含「泄漏」→ 照 DeepSeek V4 流式时的毛病，把工具调用写成 DSML 标记漏进正文
       （两根全角竖线加空格的真实写法，流式时切碎跨块，考服务端的闸门）；含「泄漏坏」→ 漏一段解析不出来的坏标记，
       被服务端提醒后才老实用结构化 tool_calls；含「空答」→ 工具结果给了却回空正文，被催一句后才给结论；
@@ -13,9 +15,30 @@
 import json
 import re
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 TEXT = ["已", "经", "查", "到", "。"]
+SLOW_PIECES = [
+    "慢速第一段已经显示出来了，",
+    "慢速第二段接着往外输出，",
+    "慢速第三段还在慢慢写，",
+    "慢速第四段还没结束，",
+    "慢速第五段继续输出，",
+    "慢速第六段慢慢补充，",
+    "慢速第七段继续往前，",
+    "慢速第八段还在路上，",
+    "慢速第九段没有停下，",
+    "慢速第十段继续冒字，",
+    "慢速第十一段还在写，",
+    "慢速第十二段才收尾。",
+]
+FRAGMENT_PIECES = [
+    "分片回答第一段内容显示，",
+    "分片回答第二段内容继续，",
+    "分片回答第三段收尾。",
+]
+ERROR_RAW = "UPSTREAM-RAW-227-SECRET-BODY sk-upstream-227-secret-abcdefgh"
 # 服务端要求重发 / 催结论时追加的那两句（server/chat.py 的 NUDGE / REASK）里的固定片段
 NUDGE_MARK = "没有被识别成工具调用"
 REASK_MARK = "直接给出结论"
@@ -38,6 +61,10 @@ def scenario(message: str) -> str:
         ("泄漏坏", "leak_bad"),
         ("泄漏", "leak"),
         ("空答", "empty"),
+        ("限流", "rate_limited"),
+        ("未授权", "unauthorized"),
+        ("分片", "fragment"),
+        ("慢速", "slow"),
         ("新建接入方", "config_provider"),
         ("表单", "form"),
         ("用量", "usage"),
@@ -86,6 +113,23 @@ class Handler(BaseHTTPRequestHandler):
         payload = json.dumps({"choices": [{"message": message, "finish_reason": "stop"}]}, ensure_ascii=False).encode()
         self._start("application/json", len(payload))
         self.wfile.write(payload)
+
+    def reply_pieces(self, pieces, delay=0.0):
+        content = "".join(pieces)
+        if not self.stream:
+            return self.reply_text(content)
+        self._start("text/event-stream")
+        try:
+            for piece in pieces:
+                self._sse({"choices": [{"delta": {"content": piece}}]})
+                self.wfile.flush()
+                if delay:
+                    time.sleep(delay)
+            self._sse({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            return
 
     def reply_tool(self, name, args, reasoning):
         arguments = json.dumps(args, ensure_ascii=False)
@@ -164,6 +208,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply_tool(name, args, reasoning="调 " + name + "。")
         if call and has_tool_result:
             return self.reply_text("已调用。", pieces=["已", "调", "用", "。"])
+
+        if mode in ("unauthorized", "rate_limited"):
+            status = 401 if mode == "unauthorized" else 429
+            return self.reply_error(
+                status,
+                json.dumps({"error": {"message": "upstream raw " + ERROR_RAW, "type": "auth_or_rate"}}, ensure_ascii=False).encode(),
+            )
+        if mode == "slow":
+            return self.reply_pieces(SLOW_PIECES, delay=0.25)
+        if mode == "fragment":
+            return self.reply_pieces(FRAGMENT_PIECES)
 
         if mode == "empty":
             # 工具结果给了却回空正文（带思考内容、正文为空）；被催一句之后才给结论

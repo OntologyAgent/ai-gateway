@@ -262,6 +262,7 @@ class MappingTests(unittest.TestCase):
             "propose_subscription_lifecycle_run": {"platform_admin"},
             "propose_cost_allocation_run": {"platform_admin", "cost_admin"},
             "propose_model_sync": {"platform_admin", "ops"},
+            "propose_usage_rebuild": {"platform_admin", "ops"},
         }
         for name, allowed_roles in write_expectations.items():
             for role in perm.INTERNAL_ROLES:

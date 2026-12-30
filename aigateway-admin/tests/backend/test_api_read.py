@@ -576,6 +576,7 @@ class SystemAndInventoryRoutesTests(ReadRoutesTestBase):
         self.assertEqual(zone["offset_minutes"], 480)
         self.assertEqual(zone["stored_offset_minutes"], 480)
         self.assertFalse(zone["rebuild_required"])
+        self.assertIs(zone["rebuilding"], False)
 
     async def test_system_usage_health_and_degraded_modes(self):
         conn = sqlite3.connect(self.usage)

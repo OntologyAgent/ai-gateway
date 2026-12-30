@@ -32,7 +32,7 @@ ALL=(
   check-login check-logout check-kpi check-system-config check-real-keys check-reject-message check-system-version
   check-audit-trail check-change-impact check-endpoint-probe check-milestone-a check-pending-hashes check-real-endpoints
   check-real-gateway check-routes-order check-sidebar-badge check-sidebar-status check-system-schema check-usage-events
-  check-display-and-org check-keys check-migrations check-chat check-providers check-health check-overview
+  check-display-and-org check-keys check-migrations check-chat check-chat-stream check-providers check-health check-overview
   check-authn check-onboarding check-sso check-sso-email check-permissions check-provider-balance check-usage-summary check-backup check-reauth check-dictionary check-prices
   check-pricing-drafts check-tracking check-playground check-ui check-unsaved-close check-frontend-pure check-identity-model check-identity-crud check-system-usage-health check-pricing-lookup
 )

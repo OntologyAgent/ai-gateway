@@ -545,6 +545,7 @@ _ACTION_ROUTES = (
     ("GET", r"^/api/usage/spend$", "usage.summary.read"),
     ("GET", r"^/api/usage/unpriced$", "usage.summary.read"),
     ("GET", r"^/api/usage/(facets|events)$", "usage.events.read"),
+    ("GET", r"^/api/usage/events/summary$", "usage.events.read"),
     ("GET", r"^/api/usage/events/by-request/[^/]+$", "usage.events.read"),
     ("GET", r"^/api/chat/info$", "chat.use"),
     ("GET", r"^/api/chat/conversation/[^/]+$", "chat.use"),

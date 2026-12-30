@@ -41,6 +41,7 @@ import "../tests/frontend/a2ui.test.mjs";
 import "../tests/frontend/a2uiTruncationDiagnostics.test.mjs";
 import "../tests/frontend/trackingChat.test.mjs";
 import "../tests/frontend/chatFormOps.test.mjs";
+import "../tests/frontend/chatWriteBoundary.test.mjs";
 import "../tests/frontend/chatConfigForms.test.mjs";
 import "../tests/frontend/providerCredentialForm.test.mjs";
 import "../tests/frontend/chatErrorClosing.test.mjs";
@@ -58,6 +59,7 @@ import "../tests/frontend/identityKeyWriteForms.test.mjs";
 import "../tests/frontend/dualLineWriteCoverage.test.mjs";
 import "../tests/frontend/chatReadToolsCoverage.test.mjs";
 import "../tests/frontend/confirmCard.test.mjs";
+import "../tests/frontend/healthRollingSummary.test.mjs";
 import "../tests/frontend/usageTimezoneAutoRebuild.test.mjs";
 import "../tests/frontend/governanceReauth.test.mjs";
 

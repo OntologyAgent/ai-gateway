@@ -130,6 +130,7 @@ try {
   const text = await page.evaluate(() => document.body.innerText);
   out.checks.pageShowsCircuit = text.includes("熔断与失败") && text.includes(ENDPOINT) && text.includes("熔断") && text.includes("剩余冷却");
   out.checks.pageHasFailuresSection = text.includes("近 24 小时失败请求");
+  out.checks.pageHasRollingSummary = text.includes("近 24 小时 5xx");
   out.checks.pageHasNoTodoBadge = !text.includes("这一页还没做");
   out.checks.pageNoOverflow = await page.evaluate(() => {
     const main = document.querySelector("main");

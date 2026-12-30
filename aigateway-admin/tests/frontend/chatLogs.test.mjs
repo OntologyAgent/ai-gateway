@@ -102,3 +102,18 @@ test("AC-2/AC-3 对话日志筛选、导出下载与错误处理接线", () => {
   assert.doesNotMatch(combined, /localStorage|sessionStorage/, "导出与筛选不得写入 localStorage/sessionStorage");
   assert.doesNotMatch(combined, /method\s*:\s*["'](?:POST|PUT|DELETE|PATCH)["']/i, "对话日志只读，不得发写请求");
 });
+
+test("AC-3 对话面板、开关与对话日志入口按 chat.use 裁剪", () => {
+  const shell = read("components/app/AppShell.tsx");
+  assert.match(shell, /const chatAllowed = permissions\.actions\.includes\("chat\.use"\)/, "对话面板可见性必须绑定 chat.use 权限");
+  assert.match(shell, /showAgentToggle=\{chatAllowed\}/, "无 chat.use 时顶栏不得显示对话开关");
+  assert.match(shell, /agentOpen=\{chatAllowed && agentOpen\}/, "无 chat.use 时对话面板强制关闭");
+  const panel = between(shell, "{chatAllowed ? (", ") : null}");
+  assert.match(panel, /AgentPanelContent/, "对话面板渲染必须受 chatAllowed 控制");
+  assert.doesNotMatch(panel, /chatAllowed\s*\|\|/, "对话面板不得因其他条件对无权账号开放");
+
+  const sidebar = read("components/app/AppSidebar.tsx");
+  assert.match(sidebar, /item\.action \|\| can\(item\.action\)/, "侧栏入口必须逐项按动作权限过滤");
+  const app = read("App.tsx");
+  assert.match(app, /RequireAction action="chat\.use"><ChatLogs \/>/, "对话日志路由必须被 chat.use 守卫拦截");
+});

@@ -7,6 +7,7 @@
 #       端口被别的环境占用时，可用 AGW_ADMIN_BASE / AGW_WEB_BASE 把脚本指向另一套本机服务。
 #       check-onboarding 自包含：自起临时 uvicorn / Vite 预览 / 本机 SMTP 与临时库，退出时清理全部子进程和目录，
 #       不依赖常驻服务，也不访问外网；check-sso 同样自包含：本地假提供商/临时库/纯函数与契约检查，不访问真实 IdP。
+#       check-ui-visual 与 check-ui-a11y 也自包含（临时库 + 假网关 + uvicorn + Vite 预览），需要先 npm run build。
 # 单支超过 5 分钟按超时杀掉。退出码：全过 0，否则 1。各支的完整输出在 /tmp/regress-<脚本名>.out。
 set -uo pipefail
 
@@ -32,9 +33,9 @@ ALL=(
   check-login check-logout check-kpi check-system-config check-real-keys check-reject-message check-system-version
   check-audit-trail check-change-impact check-endpoint-probe check-milestone-a check-pending-hashes check-real-endpoints
   check-real-gateway check-routes-order check-sidebar-badge check-sidebar-status check-system-schema check-usage-events
-  check-display-and-org check-keys check-migrations check-chat check-providers check-health check-overview
+  check-display-and-org check-keys check-migrations check-chat check-chat-stream check-providers check-health check-overview
   check-authn check-onboarding check-sso check-sso-email check-permissions check-provider-balance check-usage-summary check-backup check-reauth check-dictionary check-prices
-  check-pricing-drafts check-tracking check-playground check-ui check-unsaved-close check-frontend-pure check-identity-model check-identity-crud check-system-usage-health check-pricing-lookup
+  check-pricing-drafts check-tracking check-playground check-ui check-ui-visual check-ui-a11y check-unsaved-close check-frontend-pure check-identity-model check-identity-crud check-system-usage-health check-pricing-lookup
 )
 if [ "$#" -gt 0 ]; then PICK=("$@"); else PICK=("${ALL[@]}"); fi
 

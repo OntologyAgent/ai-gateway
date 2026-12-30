@@ -22,6 +22,42 @@ def _main():
     return main
 
 
+def _plan_form_errors(body: dict, ops: list) -> list[dict]:
+    """提交前完整字段校验：声明了 form 按声明值；未声明时按 op 中出现的同名字段还原。"""
+    from server.chat import write as chat_write
+    from server.chat.validation import validate_detailed
+
+    form = body.get("form")
+    if form is not None:
+        if not isinstance(form, dict):
+            return [{"field": "form", "label": "表单声明", "message": "form 必须是 {kind, values} 对象"}]
+        kind = form.get("kind")
+        if not isinstance(kind, str) or not kind.strip():
+            return [{"field": "kind", "label": "写操作类型", "message": "缺少写操作类型"}]
+        values = form.get("values")
+        return validate_detailed(kind.strip(), values if isinstance(values, dict) else {}, chat_write.WRITE_KINDS)
+    kind_by_op: dict[str, str] = {}
+    for kind, meta in chat_write.WRITE_KINDS.items():
+        kind_by_op.setdefault(meta.get("op"), kind)
+    errors: list[dict] = []
+    for op in ops:
+        if not isinstance(op, dict):
+            continue
+        # mcp.policy 形状校验统一由 validate_v12_ops 给出 change_document_rejected（与网关同口径）。
+        if op.get("op") == "setting.upsert" and str(op.get("key") or "") == "mcp.policy":
+            continue
+        kind = kind_by_op.get(op.get("op"))
+        if not kind:
+            continue
+        field_names = {field["name"] for field in chat_write.form_fields(kind)}
+        present = {name for name in field_names if name in op}
+        if not present:
+            continue
+        values = {name: op[name] for name in present}
+        errors.extend(validate_detailed(kind, values, chat_write.WRITE_KINDS, present_fields=present))
+    return errors
+
+
 @router.post("/api/change/plan")
 async def change_plan(request: Request) -> JSONResponse:
     main = _main()
@@ -39,6 +75,11 @@ async def change_plan(request: Request) -> JSONResponse:
     denied = main._check_ops_permission(ctx, ops)
     if denied is not None:
         return denied
+    from server.chat.form_gate import form_validation_payload
+
+    form_errors = _plan_form_errors(body, ops)
+    if form_errors:
+        return JSONResponse(form_validation_payload(form_errors), status_code=422)
     # 租户只是内置参数，不由用户/界面提供：这里统一注入。
     main._inject_builtin_tenant(ops)
     v12_problem = main.catalog_governance_module.validate_v12_ops(
@@ -276,6 +317,36 @@ async def change_apply(request: Request) -> JSONResponse:
             err_code, message = failures.get(reason or "", ("reauth_invalid", "二次验证无效，请重新输入当前密码。"))
             return JSONResponse({"error": err_code, "ops": sensitive, "message": message}, status_code=403)
 
+    from server.system import usage_rebuild
+
+    entry_ops = entry["doc"].get("ops")
+    is_timezone_change = usage_rebuild.is_usage_timezone_ops(entry_ops)
+    if is_timezone_change and not await usage_rebuild.try_acquire_change():
+        return JSONResponse(
+            {
+                "error": "usage_change_in_progress",
+                "detail": "统计时区变更或日汇总重建正在进行，请稍后重试",
+            },
+            status_code=409,
+        )
+    try:
+        return await _apply_change_after_lock(
+            main, ctx, request, token, entry, entry_ops, is_timezone_change
+        )
+    finally:
+        if is_timezone_change:
+            usage_rebuild.release_change()
+
+
+async def _apply_change_after_lock(
+    main,
+    ctx: dict,
+    request: Request,
+    token: str,
+    entry: dict,
+    entry_ops,
+    is_timezone_change: bool,
+) -> JSONResponse:
     proposal_id = entry["doc"].get("proposal_id")
     proposal_began = False
     if proposal_id:
@@ -301,7 +372,6 @@ async def change_apply(request: Request) -> JSONResponse:
                 status_code=503,
             )
 
-    entry_ops = entry["doc"].get("ops")
     # 审计的操作人记真正应用这份计划的已认证账号，而不是预览时的人或固定值。
     entry["doc"]["actor"] = main._actor_id(ctx) or entry["doc"].get("actor") or "admin"
     secret = None
@@ -318,9 +388,21 @@ async def change_apply(request: Request) -> JSONResponse:
             await _sync_auth_account_status(main, ctx, request, entry_ops, report)
 
     reload_info = {"called": False, "ok": None, "detail": None}
-    if code == 0 and report and report.get("reload_required"):
+    rebuild_info = None
+    ip = request.client.host if request.client else "unknown"
+    if code == 0 and is_timezone_change:
+        from server.system import usage_rebuild
+
+        followup = await usage_rebuild.run_timezone_followup(
+            entry["doc"].get("actor") or "admin",
+            ip,
+            entry["doc"]["change_id"],
+            retry=False,
+        )
+        reload_info = followup["reload"]
+        rebuild_info = followup["rebuild"]
+    elif code == 0 and report and report.get("reload_required"):
         reload_info = await main._gateway_reload()
-        ip = request.client.host if request.client else "unknown"
         await main._record_reload(
             ip,
             reload_info if reload_info.get("called") else {"ok": False, "detail": "没有调用重载：" + str(reload_info.get("detail"))},
@@ -328,7 +410,6 @@ async def change_apply(request: Request) -> JSONResponse:
             actor=entry["doc"]["actor"],
         )
 
-    ip = request.client.host if request.client else "unknown"
     main.logger.info(
         "change.apply ip=%s change_id=%s exit=%s reload=%s",
         ip, entry["doc"]["change_id"], code, reload_info["ok"],
@@ -367,6 +448,8 @@ async def change_apply(request: Request) -> JSONResponse:
         "reload": reload_info,
         "detail": detail,
     }
+    if rebuild_info is not None:
+        response["rebuild"] = rebuild_info
     if proposal_finished is not None:
         finished_row = proposal_finished["proposal"]
         response["proposal"] = {

@@ -210,6 +210,18 @@ impl TokenUsage {
     }
 }
 
+/// #352：一次 MCP 工具调用明细（不存地址、令牌、参数与结果正文）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpToolCallRecord {
+    pub call_index: u32,
+    pub round: u32,
+    pub server_name: String,
+    pub tool_name: String,
+    /// `ok` 或稳定错误类别码。
+    pub outcome: String,
+    pub duration_ms: u64,
+}
+
 // ─── UsageFact ───────────────────────────────────────────────────────────────
 
 /// 一次客户端逻辑调用最终落的一条用量事实。
@@ -255,6 +267,11 @@ pub struct UsageFact {
     pub upstream_attempts: u64,
     /// 本次请求作为半开探测的归一结果；非探测为 `None`。
     pub circuit_probe: Option<CircuitProbe>,
+
+    // ---- #352 MCP 桥接计数与明细（非桥接为 None / 空）----
+    pub mcp_tool_calls: Option<u64>,
+    pub mcp_rounds: Option<u64>,
+    pub mcp_tool_calls_detail: Vec<McpToolCallRecord>,
 }
 
 /// 一次请求作为半开探测的结果。固定枚举，落库与输出转固定字符串。
@@ -322,6 +339,10 @@ pub struct CallRecord {
     pub circuit_probe: Option<CircuitProbe>,
     pub usage: TokenUsage,
     pub attribution_discards: AttributionDiscards,
+    /// #352：桥接请求的两列计数与调用明细；非桥接恒为 None / 空。
+    pub mcp_tool_calls: Option<u64>,
+    pub mcp_rounds: Option<u64>,
+    pub mcp_tool_calls_detail: Vec<McpToolCallRecord>,
 }
 
 /// `finish` 的结果：要么一条事件，要么一个「为什么不落」的原因。
@@ -355,6 +376,9 @@ impl CallRecord {
             circuit_probe: None,
             usage: TokenUsage::default(),
             attribution_discards,
+            mcp_tool_calls: None,
+            mcp_rounds: None,
+            mcp_tool_calls_detail: Vec::new(),
         }
     }
 
@@ -396,6 +420,9 @@ impl CallRecord {
             status_code,
             upstream_attempts: self.upstream_attempts,
             circuit_probe: self.circuit_probe,
+            mcp_tool_calls: self.mcp_tool_calls,
+            mcp_rounds: self.mcp_rounds,
+            mcp_tool_calls_detail: self.mcp_tool_calls_detail,
         }))
     }
 }

@@ -80,7 +80,7 @@ node aigateway-admin/scripts/verify-app.mjs --plan docs/test/<议题号>-<短名
 - 操作步骤：
   1. 打开概览页，等待网关状态、指标卡与最近变更区块加载。
 - 期望结果：
-  1. 页面显示「概览」标题、「快捷入口」与「最近变更」区块；网关状态卡片显示在线、待重载或不可达等明确状态文字，指标卡与最近变更正常展示。
+  1. 页面显示「概览」标题、「快捷入口」与「最近变更」区块；网关状态卡片显示在线、待重载或不可达等明确状态文字，指标卡与最近变更正常展示；用量块标题为「近 24 小时请求」与「近 24 小时状态码分布」，「待处理熔断」主数值只计打开中线路（半开探测在提示中可见并标明不计入）。
 - verify-app 检查：{"type":"page","path":"/","expect":{"heading":"概览","text":["快捷入口","最近变更"]},"apiChecks":[{"step":2,"path":"/api/health","expectStatus":200,"expectJson":{"ok":true}}]}
 
 ### FM-04 查看接入方清单
@@ -819,8 +819,8 @@ node aigateway-admin/scripts/verify-app.mjs --plan docs/test/<议题号>-<短名
 - 操作步骤：
   1. 打开熔断与失败页。
 - 期望结果：
-  1. 页面显示「熔断与失败」标题、「熔断（打开中）」「半开探测」「正常」「今日 5xx」指标与线路表格。
-- verify-app 检查：{"type":"page","path":"/health","expect":{"heading":"熔断与失败","text":["熔断（打开中）","今日 5xx"]},"apiChecks":[{"step":2,"path":"/api/gateway/circuits","expectStatus":200}]}
+  1. 页面显示「熔断与失败」标题、「熔断（打开中）」「半开探测」「正常」「近 24 小时 5xx」指标与线路表格。
+- verify-app 检查：{"type":"page","path":"/health","expect":{"heading":"熔断与失败","text":["熔断（打开中）","近 24 小时 5xx"]},"apiChecks":[{"step":2,"path":"/api/gateway/circuits","expectStatus":200}]}
 
 ### FM-47 查看安全设置
 - 功能编号：FM-47

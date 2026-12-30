@@ -133,12 +133,243 @@ def _json_col(raw: Any, default: Any) -> Any:
     return value if isinstance(value, type(default)) else default
 
 
-def _channel_public(row: sqlite3.Row) -> dict[str, Any]:
+def _num_text(value: Any) -> str:
+    if isinstance(value, bool):
+        return str(value)
+    if isinstance(value, (int, float)):
+        if float(value).is_integer():
+            return str(int(value))
+        return ("%g" % value)
+    return str(value)
+
+
+def rule_config_summary(kind: str, config: Any) -> str:
+    """把各类告警规则配置转成可读的中文阈值/条件摘要；与页面、对话共用同一份文本。"""
+    cfg = config if isinstance(config, dict) else {}
+    kind = str(kind or "")
+    if kind == "quota_threshold":
+        thresholds = cfg.get("thresholds")
+        if not isinstance(thresholds, list) or not thresholds:
+            thresholds = DEFAULT_CONFIGS["quota_threshold"]["thresholds"]
+        return "配额阈值：" + " / ".join(_num_text(item) + "%" for item in thresholds)
+    if kind == "cost_anomaly":
+        day = _num_text(cfg.get("day_over_day_percent", 100))
+        spike = _num_text(cfg.get("key_spike_percent", 200))
+        price = _num_text(cfg.get("price_change_percent", 50))
+        return f"令牌日环比上升 {day}%；单密钥突增 {spike}%；单价变化 {price}%"
+    if kind == "upstream_failure":
+        circuit = "熔断器打开时告警" if cfg.get("circuit_open", True) else "熔断器打开不告警"
+        consecutive = _num_text(cfg.get("consecutive_5xx", 5))
+        ttft = _num_text(cfg.get("ttft_degradation_percent", 100))
+        return f"{circuit}；连续 5xx 达 {consecutive} 次；首字节时间恶化 {ttft}%"
+    if kind == "credential_expiry":
+        key_days = _num_text(cfg.get("key_expiry_days", 7))
+        rotation_days = _num_text(cfg.get("upstream_rotation_days", 90))
+        return f"密钥到期前 {key_days} 天提醒；上游凭证 {rotation_days} 天未轮换提醒"
+    if kind == "security":
+        return "安全事件（改密、重置密码等）即时通知"
+    if kind == "onboarding_failure":
+        raw = cfg.get("thresholds", {"attempts": 1})
+        if isinstance(raw, dict):
+            thresholds = [_num_text(raw.get("attempts", 1))]
+        elif isinstance(raw, list) and raw:
+            thresholds = [_num_text(item) for item in raw]
+        else:
+            thresholds = ["1"]
+        suffix = "" if cfg.get("enabled", True) else "（已停用）"
+        return f"入驻任务失败达 {' / '.join(thresholds)} 次告警{suffix}"
+    if kind == "tracking_failure":
+        consecutive = _num_text(cfg.get("consecutive_failures", 3))
+        parse = _num_text(cfg.get("parse_failures", 1))
+        analysis = _num_text(cfg.get("analysis_unavailable", 3))
+        suffix = "" if cfg.get("enabled", True) else "（已停用）"
+        return f"跟踪连续失败 {consecutive} 次、解析失败 {parse} 次、分析不可用 {analysis} 次告警{suffix}"
+    if not cfg:
+        return "按默认配置"
+    text = json.dumps(cfg, ensure_ascii=False, sort_keys=True)
+    return "配置：" + (text if len(text) <= 120 else text[:119] + "…")
+
+
+_DETAIL_DROP_KEYS = frozenset(
+    {
+        "request", "response", "request_body", "response_body", "body", "payload",
+        "prompt", "messages", "content", "headers", "authorization", "cookie",
+        "token", "password", "passwd", "secret", "api_key", "apikey",
+        "credential", "credentials",
+    }
+)
+
+
+def _redact_detail(detail: Any) -> Any:
+    """事件详情脱敏：丢弃请求/响应正文与凭据字段，字符串递归脱敏并截断；数字与结构不动。"""
+    if isinstance(detail, dict):
+        cleaned: dict[str, Any] = {}
+        for key, value in detail.items():
+            name = str(key)
+            lower = name.lower()
+            if lower in _DETAIL_DROP_KEYS or lower.endswith("_body") or lower.endswith("_content"):
+                continue
+            cleaned[name] = _redact_detail(value)
+        return cleaned
+    if isinstance(detail, list):
+        return [_redact_detail(item) for item in detail]
+    if isinstance(detail, str):
+        return _redact_text(detail)
+    return detail
+
+
+_EVENT_DETAIL_LABELS: dict[str, str] = {
+    "scope_kind": "范围类型",
+    "scope_id": "范围",
+    "period": "周期",
+    "threshold": "阈值",
+    "used_percent": "已用",
+    "percent": "比例",
+    "provider": "上游",
+    "provider_id": "接入方",
+    "source_id": "来源",
+    "count": "次数",
+    "consecutive_failures": "连续失败",
+    "parse_failures": "解析失败",
+    "analysis_unavailable": "分析不可用",
+    "recent_ms": "近期首字节",
+    "baseline_ms": "基线首字节",
+    "previous": "此前",
+    "current": "当前",
+    "error": "错误",
+    "last_error": "最近错误",
+    "job_id": "任务",
+    "attempts": "尝试次数",
+    "updated_at": "更新时间",
+    "virtual_key_id": "密钥",
+    "price_id": "价格",
+    "model": "模型",
+    "field": "字段",
+    "version": "版本",
+    "circuit_key": "熔断键",
+    "opened_at": "打开时间",
+    "credential": "凭证",
+    "expires_at": "到期时间",
+    "key_prefix": "密钥前缀",
+    "reason": "原因",
+    "rotation_days": "轮换周期",
+    "run_id": "运行",
+    "fallback_reason": "回退原因",
+    "silenced": "已静默",
+    "silence_reason": "静默理由",
+}
+
+
+def event_detail_summary(detail: Any) -> str:
+    """把告警事件详情转成有界中文摘要；文本先脱敏，过长截断。"""
+    if isinstance(detail, str):
+        try:
+            detail = json.loads(detail)
+        except ValueError:
+            detail = {"text": detail}
+    if not isinstance(detail, dict):
+        detail = {}
+
+    def val(key: str) -> str:
+        value = detail.get(key)
+        if value is None:
+            return ""
+        return _redact_text(value if not isinstance(value, (dict, list)) else json.dumps(value, ensure_ascii=False), 80)
+
+    metric = str(detail.get("metric") or "")
+    text = ""
+    if metric == "quota_threshold":
+        scope = val("scope_id") or val("scope_kind") or "未知范围"
+        parts = [f"配额告警：{scope}"]
+        used = detail.get("used_percent")
+        percent = detail.get("percent")
+        if used is not None:
+            parts.append(f"已用 {_num_text(used)}%")
+        elif percent is not None:
+            parts.append(f"已达 {_num_text(percent)}%")
+        if detail.get("threshold") is not None:
+            parts.append(f"阈值 {_num_text(detail.get('threshold'))}%")
+        text = "，".join(parts)
+    elif metric == "consecutive_failures":
+        target = "/".join(item for item in (val("provider_id") or val("provider"), val("source_id")) if item)
+        count = detail.get("consecutive_failures")
+        if count is None:
+            count = detail.get("count")
+        text = f"上游{f' {target}' if target else ''}连续失败 {_num_text(count if count is not None else 0)} 次"
+        if detail.get("threshold") is not None:
+            text += f"（阈值 {_num_text(detail.get('threshold'))}）"
+        if val("error"):
+            text += "；错误：" + val("error")
+    elif metric == "parse_failure":
+        target = "/".join(item for item in (val("provider_id"), val("source_id")) if item)
+        text = f"上游跟踪{f' {target}' if target else ''}解析失败 {_num_text(detail.get('parse_failures', 0))} 次"
+        if detail.get("threshold") is not None:
+            text += f"（阈值 {_num_text(detail.get('threshold'))}）"
+        if val("error"):
+            text += "；错误：" + val("error")
+    elif metric == "analysis_unavailable":
+        target = "/".join(item for item in (val("provider_id"), val("source_id")) if item)
+        text = f"上游跟踪{f' {target}' if target else ''}分析不可用 {_num_text(detail.get('analysis_unavailable', 0))} 次"
+        if detail.get("threshold") is not None:
+            text += f"（阈值 {_num_text(detail.get('threshold'))}）"
+        if val("fallback_reason"):
+            text += "；原因：" + val("fallback_reason")
+    elif metric == "consecutive_5xx":
+        provider = val("provider") or "未知上游"
+        text = f"上游 {provider} 最近一小时连续 5xx {_num_text(detail.get('count', 0))} 次"
+        if detail.get("threshold") is not None:
+            text += f"（阈值 {_num_text(detail.get('threshold'))}）"
+    elif metric == "ttft_degradation":
+        provider = val("provider") or "未知上游"
+        text = f"上游 {provider} 首字节时间恶化 {_num_text(detail.get('percent', 0))}%"
+        if detail.get("recent_ms") is not None and detail.get("baseline_ms") is not None:
+            text += f"（近期 {_num_text(detail.get('recent_ms'))} ms，基线 {_num_text(detail.get('baseline_ms'))} ms）"
+    elif metric == "circuit_open":
+        key = val("circuit_key") or "未知线路"
+        text = f"熔断器打开：{key}"
+        if detail.get("consecutive_failures") is not None:
+            text += f"（连续失败 {_num_text(detail.get('consecutive_failures'))} 次）"
+    elif metric == "tokens_day_over_day":
+        text = f"令牌日环比上升 {_num_text(detail.get('percent', 0))}%（{_num_text(detail.get('previous', 0))} → {_num_text(detail.get('current', 0))}）"
+    elif metric == "key_spike":
+        text = f"密钥 {val('virtual_key_id') or '—'} 单日令牌突增 {_num_text(detail.get('percent', 0))}%（{_num_text(detail.get('previous', 0))} → {_num_text(detail.get('current', 0))}）"
+    elif metric == "unit_price_change":
+        text = (
+            f"单价异常：{val('price_id') or '—'} 的 {val('field') or '—'} 变化 "
+            f"{_num_text(detail.get('percent', 0))}%（{_num_text(detail.get('previous', 0))} → {_num_text(detail.get('current', 0))}）"
+        )
+    elif metric == "onboarding_job_failed":
+        text = f"入驻任务 {val('job_id') or '—'} 失败 {_num_text(detail.get('attempts', 0))} 次"
+        if detail.get("threshold") is not None:
+            text += f"（阈值 {_num_text(detail.get('threshold'))}）"
+        if val("last_error"):
+            text += "；最近错误：" + val("last_error")
+    else:
+        parts: list[str] = []
+        for key, value in detail.items():
+            if key in ("recipients", "metric") or value is None or value == "":
+                continue
+            if isinstance(value, (dict, list)):
+                value = json.dumps(value, ensure_ascii=False)
+            if isinstance(value, str):
+                value = _redact_text(value, 80)
+            label = _EVENT_DETAIL_LABELS.get(key, key)
+            parts.append(f"{label}：{value}")
+        text = "详情：" + "；".join(parts) if parts else "无更多详情"
+    return _redact_text(text, 240)
+
+
+def _channel_public(row: sqlite3.Row, *, redact_headers: bool = True) -> dict[str, Any]:
+    config = _json_col(row["config_json"], {})
+    if redact_headers and isinstance(config, dict) and "headers" in config:
+        config = dict(config)
+        headers = config.get("headers")
+        config["headers"] = sorted(str(name) for name in headers) if isinstance(headers, dict) else []
     return {
         "id": str(row["id"]),
         "kind": str(row["kind"]),
         "name": str(row["name"]),
-        "config": _json_col(row["config_json"], {}),
+        "config": config,
         "enabled": bool(row["enabled"]),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -146,12 +377,15 @@ def _channel_public(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _rule_public(row: sqlite3.Row) -> dict[str, Any]:
+    kind = str(row["kind"])
+    config = _json_col(row["config_json"], {})
     return {
         "id": str(row["id"]),
-        "kind": str(row["kind"]),
+        "kind": kind,
         "name": str(row["name"]),
         "enabled": bool(row["enabled"]),
-        "config": _json_col(row["config_json"], {}),
+        "config": config,
+        "config_summary": rule_config_summary(kind, config),
         "channel_ids": _json_col(row["channel_ids_json"], []),
         "recipients": _json_col(row["recipients_json"], []),
         "subscriber_roles": _json_col(row["subscriber_roles_json"], []),
@@ -161,6 +395,7 @@ def _rule_public(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def _event_public(row: sqlite3.Row) -> dict[str, Any]:
+    detail = _redact_detail(_json_col(row["detail_json"], {}))
     return {
         "id": int(row["id"]),
         "ts": row["ts"],
@@ -168,7 +403,8 @@ def _event_public(row: sqlite3.Row) -> dict[str, Any]:
         "kind": row["kind"],
         "severity": row["severity"],
         "title": row["title"],
-        "detail": _json_col(row["detail_json"], {}),
+        "detail": detail,
+        "detail_summary": event_detail_summary(detail),
         "dedupe_key": row["dedupe_key"],
         "status": row["status"],
         "acknowledged_by": row["acknowledged_by"],
@@ -573,8 +809,48 @@ def _load_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return [_rule_public(row) for row in conn.execute("SELECT * FROM alert_rules ORDER BY id").fetchall()]
 
 
-def _load_channels(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    return [_channel_public(row) for row in conn.execute("SELECT * FROM notification_channels ORDER BY id").fetchall()]
+def _load_channels(conn: sqlite3.Connection, *, redact_headers: bool = True) -> list[dict[str, Any]]:
+    return [
+        _channel_public(row, redact_headers=redact_headers)
+        for row in conn.execute("SELECT * FROM notification_channels ORDER BY id").fetchall()
+    ]
+
+
+def _load_silences(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": row["id"],
+            "reason": row["reason"],
+            "starts_at": row["starts_at"],
+            "ends_at": row["ends_at"],
+            "kinds": _json_col(row["kinds_json"], []),
+            "created_by": row["created_by"],
+            "created_at": row["created_at"],
+        }
+        for row in conn.execute("SELECT * FROM alert_silences ORDER BY starts_at DESC").fetchall()
+    ]
+
+
+def _load_events(
+    conn: sqlite3.Connection,
+    limit: int = 20,
+    *,
+    rule_id: str | None = None,
+    kind: str | None = None,
+) -> list[dict[str, Any]]:
+    where: list[str] = []
+    args: list[Any] = []
+    if rule_id:
+        where.append("rule_id = ?")
+        args.append(str(rule_id))
+    if kind:
+        where.append("kind = ?")
+        args.append(str(kind))
+    sql = "SELECT * FROM alert_events"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY id DESC LIMIT ?"
+    return [_event_public(row) for row in conn.execute(sql, [*args, int(limit)]).fetchall()]
 
 
 def _active_silence(conn: sqlite3.Connection, kind: str, now: datetime) -> sqlite3.Row | None:
@@ -949,7 +1225,7 @@ def evaluate_all(main: Any, *, only_kinds: tuple[str, ...] | list[str] | None = 
     try:
         _ensure_default_rules(conn)
         rules = _load_rules(conn)
-        channels = {item["id"]: item for item in _load_channels(conn)}
+        channels = {item["id"]: item for item in _load_channels(conn, redact_headers=False)}
         enabled_channels = [item for item in channels.values() if item["enabled"]]
         by_kind: dict[str, list[dict[str, Any]]] = {}
         for rule in rules:
@@ -1320,7 +1596,7 @@ async def notify_security_event(admin_db: str, title: str, detail: dict[str, Any
             if not rows:
                 return
             rules = [_rule_public(row) for row in rows]
-            channels = {item["id"]: item for item in _load_channels(conn)}
+            channels = {item["id"]: item for item in _load_channels(conn, redact_headers=False)}
             now = _now()
             account_emails: list[str] = []
             if account_login:
@@ -1395,24 +1671,8 @@ async def alerts_overview(request: Request, limit: int = 100) -> JSONResponse:
         _ensure_default_rules(conn)
         rules = _load_rules(conn)
         channels = _load_channels(conn)
-        silences = [
-            {
-                "id": row["id"],
-                "reason": row["reason"],
-                "starts_at": row["starts_at"],
-                "ends_at": row["ends_at"],
-                "kinds": _json_col(row["kinds_json"], []),
-                "created_by": row["created_by"],
-                "created_at": row["created_at"],
-            }
-            for row in conn.execute("SELECT * FROM alert_silences ORDER BY starts_at DESC").fetchall()
-        ]
-        events = [
-            _event_public(row)
-            for row in conn.execute(
-                "SELECT * FROM alert_events ORDER BY id DESC LIMIT ?", (limit,)
-            ).fetchall()
-        ]
+        silences = _load_silences(conn)
+        events = _load_events(conn, limit)
         deliveries = [
             {
                 "id": int(row["id"]),
@@ -1447,6 +1707,37 @@ async def alerts_overview(request: Request, limit: int = 100) -> JSONResponse:
     )
 
 
+def _channel_form_values(body: dict) -> dict:
+    config = body.get("config") if isinstance(body.get("config"), dict) else {}
+    return {
+        "id": body.get("id"),
+        "kind": body.get("kind"),
+        "name": body.get("name"),
+        "enabled": body.get("enabled", True),
+        "url_ref": config.get("url_ref"),
+        "host": config.get("host"),
+        "port": config.get("port"),
+        "username": config.get("username"),
+        "password_ref": config.get("password_ref"),
+        "from": config.get("from"),
+        "to": config.get("to"),
+        "tls": config.get("tls"),
+    }
+
+
+def _rule_form_values(body: dict) -> dict:
+    return {
+        "id": body.get("id"),
+        "kind": body.get("kind"),
+        "name": body.get("name"),
+        "enabled": body.get("enabled", True),
+        "channel_ids": body.get("channel_ids"),
+        "recipients": body.get("recipients"),
+        "subscriber_roles": body.get("subscriber_roles"),
+        "config_json": body.get("config", {}),
+    }
+
+
 @router.post("/api/alerts/channels")
 async def upsert_channel(request: Request) -> JSONResponse:
     main = _main()
@@ -1454,6 +1745,11 @@ async def upsert_channel(request: Request) -> JSONResponse:
     if ctx is None:
         return main._unauthorized()
     body = await main._json_body(request)
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error("alert_channel_upsert", _channel_form_values(body))
+    if invalid is not None:
+        return invalid
     problem = validate_channel_payload(body)
     if problem:
         return JSONResponse({"error": "invalid_parameters", "detail": problem}, status_code=422)
@@ -1493,6 +1789,11 @@ async def upsert_rule(request: Request) -> JSONResponse:
     if ctx is None:
         return main._unauthorized()
     body = await main._json_body(request)
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error("alert_rule_upsert", _rule_form_values(body))
+    if invalid is not None:
+        return invalid
     conn = _admin_conn(main.ADMIN_DB, write=True)
     if conn is None:
         return main._admin_db_unavailable()
@@ -1539,9 +1840,26 @@ async def add_silence(request: Request) -> JSONResponse:
     if ctx is None:
         return main._unauthorized()
     body = await main._json_body(request)
-    reason = body.get("reason")
+    from server.chat.form_gate import form_validation_error
+
     starts = _parse_iso(body.get("starts_at"))
     ends = _parse_iso(body.get("ends_at"))
+    hours_value = body.get("hours")
+    if hours_value in (None, "") and starts is not None and ends is not None and ends > starts:
+        hours_value = (ends - starts).total_seconds() / 3600
+    if hours_value in (None, ""):
+        hours_value = "1"
+    invalid = form_validation_error(
+        "alert_silence_add",
+        {
+            "reason": body.get("reason"),
+            "hours": hours_value,
+            "kinds": body.get("kinds", []),
+        },
+    )
+    if invalid is not None:
+        return invalid
+    reason = body.get("reason")
     kinds = body.get("kinds", [])
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
         return JSONResponse({"error": "invalid_parameters", "detail": "静默理由必填（最长 500 字）"}, status_code=422)
@@ -1585,6 +1903,11 @@ async def end_silence(silence_id: str, request: Request) -> JSONResponse:
     ctx = main._session(request)
     if ctx is None:
         return main._unauthorized()
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error("alert_silence_end", {"silence_id": silence_id})
+    if invalid is not None:
+        return invalid
     conn = _admin_conn(main.ADMIN_DB, write=True)
     if conn is None:
         return main._admin_db_unavailable()
@@ -1607,6 +1930,11 @@ async def evaluate_alerts(request: Request) -> JSONResponse:
     main = _main()
     if main._session(request) is None:
         return main._unauthorized()
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error("alert_evaluate", {})
+    if invalid is not None:
+        return invalid
     result = await asyncio.to_thread(evaluate_all, main)
     return JSONResponse({"sampled_at": _iso(), **result})
 
@@ -1617,6 +1945,11 @@ async def ack_event(event_id: int, request: Request) -> JSONResponse:
     ctx = main._session(request)
     if ctx is None:
         return main._unauthorized()
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error("alert_event_ack", {"event_id": str(event_id)})
+    if invalid is not None:
+        return invalid
     conn = _admin_conn(main.ADMIN_DB, write=True)
     if conn is None:
         return main._admin_db_unavailable()

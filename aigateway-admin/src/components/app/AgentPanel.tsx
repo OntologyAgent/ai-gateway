@@ -8,6 +8,7 @@ import { AccountActionDialog } from "@/components/app/AccountActionDialog";
 import { BackupConfirmDialog } from "@/components/app/BackupConfirmDialog";
 import { ChatLifecycleDialog } from "@/components/app/ChatLifecycleDialog";
 import { ProviderModelSyncDialog } from "@/components/app/ProviderModelSyncDialog";
+import { UsageRebuildConfirmDialog } from "@/components/app/UsageRebuildConfirmDialog";
 import { TrackingDecisionDialog, type TrackingDecision } from "@/components/app/TrackingDecisionDialog";
 import { MarkdownText } from "@/components/app/MarkdownText";
 import {
@@ -17,7 +18,6 @@ import {
   fetchConversation,
   postChat,
   type ChatInfo,
-  type ChatMessage,
 } from "@/lib/chat";
 import { buildChatFormOutcome, type AccountAction, type ChatApiAction } from "@/lib/chatFormOps";
 import { retryTrackingSource, triggerTrackingRun } from "@/lib/tracking";
@@ -31,16 +31,23 @@ import {
   saveAlertRule,
 } from "@/lib/v12";
 import { runCostAllocation } from "@/lib/subscriptions";
+import { formErrorMap, validateForm } from "@/lib/formValidation";
 
 type Turn = {
   role: "user" | "assistant";
   text: string;
   surface: A2uiState;
   tools: string[];
+  diagnostics: string[];
   error: string | null;
 };
 
-type Pending = { title: string; ops: Record<string, unknown>[]; proposalId?: string };
+type Pending = {
+  title: string;
+  ops: Record<string, unknown>[];
+  proposalId?: string;
+  form?: { kind: string; values: Record<string, string> };
+};
 
 const STORAGE_KEY = "agw.chat.conversation";
 
@@ -54,12 +61,16 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
   const [reloadOpen, setReloadOpen] = useState(false);
   const [accountAction, setAccountAction] = useState<AccountAction | null>(null);
   const [backupOpen, setBackupOpen] = useState(false);
+  const [usageRebuildOpen, setUsageRebuildOpen] = useState(false);
   const [trackingDecision, setTrackingDecision] = useState<TrackingDecision | null>(null);
   const [lifecycleOpen, setLifecycleOpen] = useState(false);
   const [modelSync, setModelSync] = useState<{ providerId: string; providerName: string } | null>(null);
   const [invite, setInvite] = useState<{ loginName: string; url: string } | null>(null);
   const [secret, setSecret] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [truncatedNotice, setTruncatedNotice] = useState(false);
+  const [resetNotice, setResetNotice] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const conversationRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -72,9 +83,12 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
     if (stored) {
       conversationRef.current = stored;
       // 刷新后只取回文字历史；A2UI 的表格与表单是「当时那一轮」的东西，不重放。
-      fetchConversation(stored).then((messages: ChatMessage[]) => {
+      fetchConversation(stored).then((state) => {
+        setTruncatedNotice(state.truncated);
+        setResetNotice(state.reset);
+        const messages = state.messages;
         if (messages.length === 0) return;
-        setTurns(messages.map((message) => ({ role: message.role, text: message.content, surface: emptySurface, tools: [], error: null })));
+        setTurns(messages.map((message) => ({ role: message.role, text: message.content, surface: emptySurface, tools: [], diagnostics: [], error: null })));
       });
     }
   }, []);
@@ -99,8 +113,8 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
     setNotice(null);
     setTurns((current) => [
       ...current,
-      { role: "user", text: message, surface: emptySurface, tools: [], error: null },
-      { role: "assistant", text: "", surface: emptySurface, tools: [], error: null },
+      { role: "user", text: message, surface: emptySurface, tools: [], diagnostics: [], error: null },
+      { role: "assistant", text: "", surface: emptySurface, tools: [], diagnostics: [], error: null },
     ]);
     setStreaming(true);
     const controller = new AbortController();
@@ -112,6 +126,14 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         message,
         conversationRef.current,
         (event) => {
+          // 停止（或已切到别的流）后不再消费该流的后续事件，保留已显示的文本。
+          if (abortRef.current !== controller) return;
+          // 每轮首帧就带会话编号：事件分发前统一保存，停止之后刷新仍能取回该会话。
+          const id = String(event.data.conversation_id ?? "");
+          if (id) {
+            conversationRef.current = id;
+            window.localStorage.setItem(STORAGE_KEY, id);
+          }
           if (event.event === "text.delta") {
             const text = String(event.data.text ?? "");
             if (text) patchLast((turn) => ({ ...turn, text: turn.text + text }));
@@ -124,12 +146,15 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
             patchLast((turn) => ({ ...turn, error: chatEventErrorText(event.data) }));
           } else if (event.event === "done") {
             receivedDone = true;
-            const id = String(event.data.conversation_id ?? "");
-            if (id) {
-              conversationRef.current = id;
-              window.localStorage.setItem(STORAGE_KEY, id);
+            if (event.data.reset === true) {
+              setResetNotice(true);
+              setTruncatedNotice(false);
             }
-            if (event.data.truncated === true) setNotice("上下文太长，已只保留最近几轮");
+            if (event.data.truncated === true) setTruncatedNotice(true);
+            const diagnostics = Array.isArray(event.data.diagnostics)
+              ? event.data.diagnostics.map((item) => String(item))
+              : [];
+            patchLast((turn) => ({ ...turn, diagnostics }));
           }
         },
         controller.signal
@@ -147,7 +172,10 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
   };
 
   const stop = () => {
-    abortRef.current?.abort();
+    const controller = abortRef.current;
+    if (!controller) return;
+    abortRef.current = null;
+    controller.abort();
   };
 
   const handleApiAction = async (action: ChatApiAction) => {
@@ -193,15 +221,39 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
 
   /** 表单提交：校验、拼 ops 与结果路由在 chatFormOps（纯函数，可注入依赖）；这里只执行副作用，不写库。 */
   const onAction = async (name: string, values: Record<string, string>, defaults: Record<string, string>) => {
+    const actionKind = name.startsWith("plan_") ? name.slice(5) : "";
+    setFieldErrors({});
+    if (actionKind) {
+      let validation;
+      try {
+        validation = await validateForm(actionKind, values);
+      } catch (error) {
+        setNotice("表单校验失败：" + (error instanceof Error ? error.message : "未知错误"));
+        return;
+      }
+      if (!validation.ok) {
+        const errors = formErrorMap(validation.errors);
+        setFieldErrors(errors);
+        setNotice(validation.detail || "表单校验未通过，请检查字段");
+        return;
+      }
+    }
     const outcome = await buildChatFormOutcome(name, values, defaults);
     if (outcome.type === "notice") {
       setNotice(outcome.text);
     } else if (outcome.type === "pending") {
-      setPending({ title: outcome.title, ops: outcome.ops, proposalId: outcome.proposalId });
+      setPending({
+        title: outcome.title,
+        ops: outcome.ops,
+        proposalId: outcome.proposalId,
+        form: actionKind ? { kind: actionKind, values } : undefined,
+      });
     } else if (outcome.type === "reload") {
       setReloadOpen(true);
     } else if (outcome.type === "backup") {
       setBackupOpen(true);
+    } else if (outcome.type === "usageRebuild") {
+      setUsageRebuildOpen(true);
     } else if (outcome.type === "trackingDecision") {
       setTrackingDecision(outcome.decision);
     } else if (outcome.type === "accountAction") {
@@ -249,6 +301,22 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         </div>
       ) : null}
 
+      {truncatedNotice || resetNotice ? (
+        <div
+          role="status"
+          className="space-y-1 border-b border-border bg-white/60 px-4.5 py-2 text-[length:var(--text-table)] leading-relaxed text-muted-foreground"
+        >
+          {truncatedNotice ? (
+            <p>
+              {info?.history_limit
+                ? `已省略更早内容，仅保留最近 ${info.history_limit} 条消息作为上下文`
+                : "已省略更早内容，仅保留最近几轮上下文"}
+            </p>
+          ) : null}
+          {resetNotice ? <p>上下文已重置，已开始新会话，之前的内容不再发送给模型</p> : null}
+        </div>
+      ) : null}
+
       <div className="flex-1 space-y-3.5 overflow-auto p-4.5">
         {turns.length === 0 ? (
           <div className="space-y-2 text-[length:var(--text-page-desc)] leading-relaxed text-muted-foreground">
@@ -272,9 +340,24 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
                 <div className="text-[length:var(--text-table)] text-faint">查了：{turn.tools.join("、")}</div>
               ) : null}
               {turn.text ? <MarkdownText text={turn.text} /> : null}
-              {turn.surface.surfaceId ? <A2uiSurface state={turn.surface} onAction={onAction} /> : null}
+              {turn.surface.surfaceId ? <A2uiSurface state={turn.surface} onAction={onAction} errors={fieldErrors} /> : null}
               {turn.error ? (
                 <div className="rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2 text-[length:var(--text-table)] text-warn">{turn.error}</div>
+              ) : null}
+              {turn.diagnostics.length > 0 ? (
+                <details className="rounded-ctl border border-border/60 bg-white/60 px-2.5 py-1.5 text-[length:var(--text-caption)] text-faint">
+                  <summary className="cursor-pointer select-none">本轮诊断（{turn.diagnostics.length} 条）</summary>
+                  <ul className="mt-1 max-h-48 space-y-1 overflow-y-auto">
+                    {turn.diagnostics.map((item, diagIndex) => (
+                      <li
+                        key={diagIndex}
+                        className="font-mono text-[length:var(--text-caption)] whitespace-pre-wrap [overflow-wrap:anywhere] text-ink-2"
+                      >
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
               ) : null}
               {streaming && index === turns.length - 1 && !turn.text && !turn.error ? (
                 <div className="flex items-center gap-2 text-[length:var(--text-table)] text-faint">
@@ -340,7 +423,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         <div className="flex items-center gap-2.5 rounded-full border border-border bg-white/80 py-2.5 pr-2 pl-3.5 text-[length:var(--text-section-title)]">
           <input
             className="flex-1 bg-transparent outline-none placeholder:text-faint"
-            placeholder={configured ? "描述要改什么，或问「哪个上游在报错」…" : "对话通道未配置"}
+            placeholder="描述要改什么，或问「哪个上游在报错」…"
             value={input}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => {
@@ -349,7 +432,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
                 void send();
               }
             }}
-            disabled={!configured || info === null}
+            disabled={info === null}
           />
           {streaming ? (
             <button type="button" aria-label="停止" onClick={stop} className="grid size-6.5 place-items-center rounded-full bg-foreground/80 text-white">
@@ -360,7 +443,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
               type="button"
               aria-label="发送"
               onClick={() => void send()}
-              disabled={!configured || !input.trim()}
+              disabled={info === null || !input.trim()}
               className="grid size-6.5 place-items-center rounded-full bg-primary text-white disabled:opacity-40"
             >
               <ArrowUp className="size-3" />
@@ -378,6 +461,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
         proposalId={pending?.proposalId}
+        form={pending?.form ?? null}
         onApplied={() => setPending(null)}
         onSecret={(value) => setSecret(value)}
       />
@@ -391,6 +475,9 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         onInvite={(loginName, url) => setInvite({ loginName, url })}
       />
       <BackupConfirmDialog open={backupOpen} onOpenChange={setBackupOpen} />
+      {usageRebuildOpen ? (
+        <UsageRebuildConfirmDialog open={usageRebuildOpen} onOpenChange={setUsageRebuildOpen} />
+      ) : null}
       <TrackingDecisionDialog
         open={trackingDecision !== null}
         onOpenChange={(open) => {

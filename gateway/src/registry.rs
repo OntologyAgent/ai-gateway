@@ -16,6 +16,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteRow};
 use sqlx::Row;
 use url::Url;
 
+use crate::mcp_bridge::policy::{McpPolicy, MCP_POLICY_KEY};
 use crate::secret::SecretString;
 use crate::secret_box::SecretBox;
 
@@ -48,7 +49,7 @@ impl NativeFormat {
 
 /// 一个可路由单元：凭证 + 模型 + 协议 + 接入点。只携带选路与转发要读的字段——
 /// 组名在 `Registry::by_group` 的键上，凭证变量名只进快照哈希（`RowValues`），都不随它流转。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Endpoint {
     /// 稳定标识，来自登记表主键。熔断器按它分键。
     pub id: String,
@@ -70,10 +71,13 @@ pub struct Endpoint {
     pub context_window: Option<i64>,
     /// 单次响应输出上限，含思考 token。
     pub max_output_tokens: Option<i64>,
+    /// #349：是否对 OpenAI Chat 上游启用 MCP 桥接；默认关闭，非 openai_chat 一律按关闭。
+    pub mcp_bridge_enabled: bool,
 }
 
 /// 类别键与固定顺序（#186）：`changed_categories` 按此顺序输出。
-const CATEGORY_KEYS: [&str; 7] = [
+/// #352：新增第八类 `mcp`（`mcp.policy` 与已保存 MCP 凭证元数据）。
+const CATEGORY_KEYS: [&str; 8] = [
     "endpoints",
     "model_groups",
     "quotas",
@@ -81,9 +85,10 @@ const CATEGORY_KEYS: [&str; 7] = [
     "timing",
     "circuit",
     "usage_timezone",
+    "mcp",
 ];
 
-/// 七类配置的类别指纹。加载快照与库侧探测各存一份，用来得出 `changed_categories`。
+/// 八类配置的类别指纹。加载快照与库侧探测各存一份，用来得出 `changed_categories`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CategoryFingerprints {
     pub endpoints: String,
@@ -93,6 +98,7 @@ pub struct CategoryFingerprints {
     pub timing: String,
     pub circuit: String,
     pub usage_timezone: String,
+    pub mcp: String,
 }
 
 impl CategoryFingerprints {
@@ -105,10 +111,11 @@ impl CategoryFingerprints {
             timing: hash_lines(&[timing_line(config.timing_policy)]),
             circuit: hash_lines(&[circuit_line(config.circuit_policy)]),
             usage_timezone: hash_lines(&[format!("{}\n", config.day_offset_minutes)]),
+            mcp: hash_lines(&mcp_lines(config)),
         }
     }
 
-    fn ordered(&self) -> [(&'static str, &str); 7] {
+    fn ordered(&self) -> [(&'static str, &str); 8] {
         [
             (CATEGORY_KEYS[0], self.endpoints.as_str()),
             (CATEGORY_KEYS[1], self.model_groups.as_str()),
@@ -117,6 +124,7 @@ impl CategoryFingerprints {
             (CATEGORY_KEYS[4], self.timing.as_str()),
             (CATEGORY_KEYS[5], self.circuit.as_str()),
             (CATEGORY_KEYS[6], self.usage_timezone.as_str()),
+            (CATEGORY_KEYS[7], self.mcp.as_str()),
         ]
     }
 
@@ -152,14 +160,15 @@ pub struct SnapshotMeta {
     /// 快照内容哈希，SHA-256 的小写十六进制（64 字符）。
     ///
     /// 规范序列化算法（管理面按此复算，字段顺序就是契约）：
-    /// 1. 七个类别按固定顺序 `endpoints, model_groups, quotas, routing, timing,`
-    ///    `circuit, usage_timezone` 各算一个类别指纹（SHA-256，小写十六进制）：
+    /// 1. 八个类别按固定顺序 `endpoints, model_groups, quotas, routing, timing,`
+    ///    `circuit, usage_timezone, mcp` 各算一个类别指纹（SHA-256，小写十六进制）：
     ///    - `endpoints`：加载查询的全部结果行，过滤条件与加载查询一致
     ///      `endpoints.enabled = 1 AND providers.enabled = 1 AND model_kind = 'chat'` 并 JOIN
-    ///      `providers`。按 `id` 升序，每行 13 个字段：`id, model_name, native_format,`
+    ///      `providers`。按 `id` 升序，每行 14 个字段：`id, model_name, native_format,`
     ///      `provider_name, upstream_model, base_url, priority, model_version,`
     ///      `context_window, max_output_tokens, credential_ref, credential_mode,`
-    ///      `credential_ciphertext_digest`。`credential_mode` 只在 `stored`（大小写不敏感）
+    ///      `credential_ciphertext_digest, mcp_bridge_enabled`。`mcp_bridge_enabled` 缺列按 0（关闭）。
+    ///      `credential_mode` 只在 `stored`（大小写不敏感）
     ///      时写 `stored`，否则为空；密文去掉首尾空白后非空时写其 SHA-256 摘要，否则为空。
     ///    - `model_groups`：模型组按 `id` 升序，字段 `id, display_name, description,`
     ///      `published, default_context_window, default_max_output_tokens, sort_strategy,`
@@ -321,6 +330,32 @@ pub struct Registry {
     skipped_endpoints: Vec<SkippedEndpoint>,
     /// 统计时区偏移（分钟，M5.2/M5.3）：来自登记库 settings 的 usage.day_offset，缺省 0（UTC）。
     day_offset_minutes: i32,
+    /// #352：MCP 桥接治理策略；缺省或非法一律按默认（空来源，失败关闭）。
+    mcp_policy: McpPolicy,
+    /// #352：按来源保存的 MCP 凭证（解密进内存，`token` 为 None 表示不可用）。
+    mcp_credentials: HashMap<String, McpCredential>,
+}
+
+/// #352：一条已保存的 MCP 凭证在快照里的样子（不含密文与明文之外的敏感材料）。
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct McpCredential {
+    pub origin: String,
+    pub fingerprint: String,
+    pub hint: String,
+    pub updated_at: String,
+    /// 解密成功时为明文令牌；总钥匙缺失或解不开时为 None（使用它的请求失败关闭）。
+    pub token: Option<SecretString>,
+}
+
+/// 一行 `mcp_credentials` 的原始内容（只用于加载解密与指纹计算，不进快照）。
+#[derive(Debug, Clone)]
+struct McpCredentialRow {
+    origin: String,
+    ciphertext: String,
+    fingerprint: String,
+    hint: String,
+    updated_at: String,
 }
 
 /// 一条被跳过接入点的结构化说明（#190）。
@@ -355,6 +390,8 @@ struct RowValues {
     /// 两列按归一化后的凭证来源与密文摘要进 endpoints 指纹，明文与密文原文都不进。
     credential_mode: Option<String>,
     credential_ciphertext: Option<String>,
+    /// #349：老库没有 mcp_bridge_enabled 列时按 0（关闭）参与指纹。
+    mcp_bridge_enabled: bool,
 }
 
 fn read_row_values(row: &SqliteRow) -> Result<RowValues, sqlx::Error> {
@@ -372,6 +409,7 @@ fn read_row_values(row: &SqliteRow) -> Result<RowValues, sqlx::Error> {
         credential_ref: row.try_get("p_credential")?,
         credential_mode: row.try_get::<Option<String>, _>("p_mode").ok().flatten(),
         credential_ciphertext: row.try_get::<Option<String>, _>("p_cipher").ok().flatten(),
+        mcp_bridge_enabled: row.try_get::<i64, _>("d_bridge").unwrap_or(0) != 0,
     })
 }
 
@@ -442,6 +480,7 @@ fn canonical_line(v: &RowValues) -> String {
         encode_text(&v.credential_ref),
         encode_text(&credential_mode),
         encode_text(&ciphertext_digest),
+        encode_bool(v.mcp_bridge_enabled).to_string(),
     ]
     .join("\u{1F}")
         + "\n"
@@ -706,14 +745,20 @@ pub const REQUIRED_TABLES: [crate::schema::RequiredTable; 2] = [
 ];
 
 /// v1 只服务对话类模型。embedding / rerank 等即使登记了也不进候选池。
-const LOAD_SQL_BASE: &str = "SELECT d.id AS d_id, d.model_name AS d_group, d.native_format AS d_format, d.upstream_model AS d_model, d.base_url AS d_base, d.priority AS d_priority, d.model_version AS d_version, d.context_window AS d_ctx, d.max_output_tokens AS d_max_out, p.name AS p_name, p.credential_ref AS p_credential FROM endpoints d JOIN providers p ON p.id = d.provider_id WHERE d.enabled = 1 AND p.enabled = 1 AND d.model_kind = 'chat'";
+const LOAD_SQL_BASE: &str = "SELECT d.id AS d_id, d.model_name AS d_group, d.native_format AS d_format, d.upstream_model AS d_model, d.base_url AS d_base, d.priority AS d_priority, d.model_version AS d_version, d.context_window AS d_ctx, d.max_output_tokens AS d_max_out, p.name AS p_name, p.credential_ref AS p_credential, 0 AS d_bridge FROM endpoints d JOIN providers p ON p.id = d.provider_id WHERE d.enabled = 1 AND p.enabled = 1 AND d.model_kind = 'chat'";
 
 /// 带密文两列的版本（M2.1）。老库没有这两列时仍用上面那条——读路径不能因为
 /// 少了可选列就起不来。加载与库侧探测必须选同一条，否则两边的哈希会不一致。
-const LOAD_SQL_SECRET: &str = "SELECT d.id AS d_id, d.model_name AS d_group, d.native_format AS d_format, d.upstream_model AS d_model, d.base_url AS d_base, d.priority AS d_priority, d.model_version AS d_version, d.context_window AS d_ctx, d.max_output_tokens AS d_max_out, p.name AS p_name, p.credential_ref AS p_credential, p.credential_mode AS p_mode, p.credential_ciphertext AS p_cipher FROM endpoints d JOIN providers p ON p.id = d.provider_id WHERE d.enabled = 1 AND p.enabled = 1 AND d.model_kind = 'chat'";
+const LOAD_SQL_SECRET: &str = "SELECT d.id AS d_id, d.model_name AS d_group, d.native_format AS d_format, d.upstream_model AS d_model, d.base_url AS d_base, d.priority AS d_priority, d.model_version AS d_version, d.context_window AS d_ctx, d.max_output_tokens AS d_max_out, p.name AS p_name, p.credential_ref AS p_credential, p.credential_mode AS p_mode, p.credential_ciphertext AS p_cipher, 0 AS d_bridge FROM endpoints d JOIN providers p ON p.id = d.provider_id WHERE d.enabled = 1 AND p.enabled = 1 AND d.model_kind = 'chat'";
 
-async fn load_sql(pool: &sqlx::SqlitePool) -> &'static str {
-    let columns = sqlx::query("SELECT name FROM pragma_table_info('providers')")
+/// 带可选 `mcp_bridge_enabled` 列的版本（#349）：老库缺列时用 `0 AS d_bridge`，两边指纹一致。
+const LOAD_SQL_BASE_BRIDGE: &str = "SELECT d.id AS d_id, d.model_name AS d_group, d.native_format AS d_format, d.upstream_model AS d_model, d.base_url AS d_base, d.priority AS d_priority, d.model_version AS d_version, d.context_window AS d_ctx, d.max_output_tokens AS d_max_out, p.name AS p_name, p.credential_ref AS p_credential, d.mcp_bridge_enabled AS d_bridge FROM endpoints d JOIN providers p ON p.id = d.provider_id WHERE d.enabled = 1 AND p.enabled = 1 AND d.model_kind = 'chat'";
+
+const LOAD_SQL_SECRET_BRIDGE: &str = "SELECT d.id AS d_id, d.model_name AS d_group, d.native_format AS d_format, d.upstream_model AS d_model, d.base_url AS d_base, d.priority AS d_priority, d.model_version AS d_version, d.context_window AS d_ctx, d.max_output_tokens AS d_max_out, p.name AS p_name, p.credential_ref AS p_credential, p.credential_mode AS p_mode, p.credential_ciphertext AS p_cipher, d.mcp_bridge_enabled AS d_bridge FROM endpoints d JOIN providers p ON p.id = d.provider_id WHERE d.enabled = 1 AND p.enabled = 1 AND d.model_kind = 'chat'";
+
+async fn table_columns(pool: &sqlx::SqlitePool, table: &str) -> Vec<String> {
+    let sql = format!("SELECT name FROM pragma_table_info('{table}')");
+    sqlx::query(sqlx::AssertSqlSafe(sql))
         .fetch_all(pool)
         .await
         .map(|rows| {
@@ -721,12 +766,22 @@ async fn load_sql(pool: &sqlx::SqlitePool) -> &'static str {
                 .map(|row| row.get::<String, _>("name"))
                 .collect::<Vec<_>>()
         })
-        .unwrap_or_default();
-    let has = |name: &str| columns.iter().any(|column| column == name);
-    if has("credential_mode") && has("credential_ciphertext") {
-        LOAD_SQL_SECRET
-    } else {
-        LOAD_SQL_BASE
+        .unwrap_or_default()
+}
+
+async fn load_sql(pool: &sqlx::SqlitePool) -> &'static str {
+    let providers = table_columns(pool, "providers").await;
+    let endpoints = table_columns(pool, "endpoints").await;
+    let has_provider = |name: &str| providers.iter().any(|column| column == name);
+    let has_bridge = endpoints
+        .iter()
+        .any(|column| column == "mcp_bridge_enabled");
+    let has_secret = has_provider("credential_mode") && has_provider("credential_ciphertext");
+    match (has_secret, has_bridge) {
+        (true, true) => LOAD_SQL_SECRET_BRIDGE,
+        (true, false) => LOAD_SQL_SECRET,
+        (false, true) => LOAD_SQL_BASE_BRIDGE,
+        (false, false) => LOAD_SQL_BASE,
     }
 }
 
@@ -1132,6 +1187,8 @@ struct ConfigSnapshot {
     timing_policy: Option<TimingPolicy>,
     circuit_policy: Option<CircuitPolicy>,
     day_offset_minutes: i32,
+    mcp_policy: McpPolicy,
+    mcp_credentials: Vec<McpCredentialRow>,
 }
 
 async fn load_config_snapshot(pool: &sqlx::SqlitePool) -> ConfigSnapshot {
@@ -1142,7 +1199,56 @@ async fn load_config_snapshot(pool: &sqlx::SqlitePool) -> ConfigSnapshot {
         timing_policy: load_timing_policy(pool).await,
         circuit_policy: load_circuit_policy(pool).await,
         day_offset_minutes: crate::usage_time::read_day_offset(pool).await,
+        mcp_policy: load_mcp_policy(pool).await,
+        mcp_credentials: load_mcp_credential_rows(pool).await,
     }
+}
+
+async fn load_mcp_policy(pool: &sqlx::SqlitePool) -> McpPolicy {
+    match read_setting_value(pool, MCP_POLICY_KEY).await {
+        Some(raw) => McpPolicy::parse_json(&raw).unwrap_or_default(),
+        None => McpPolicy::default(),
+    }
+}
+
+async fn load_mcp_credential_rows(pool: &sqlx::SqlitePool) -> Vec<McpCredentialRow> {
+    let Ok(rows) = sqlx::query(
+        "SELECT origin, ciphertext, fingerprint, hint, updated_at FROM mcp_credentials ORDER BY origin",
+    )
+    .fetch_all(pool)
+    .await
+    else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(|row| {
+            Some(McpCredentialRow {
+                origin: row.try_get("origin").ok()?,
+                ciphertext: row.try_get("ciphertext").ok()?,
+                fingerprint: row.try_get("fingerprint").ok()?,
+                hint: row.try_get("hint").ok()?,
+                updated_at: row.try_get("updated_at").ok()?,
+            })
+        })
+        .collect()
+}
+
+/// MCP 类别的规范行：策略规范化 JSON 与凭证元数据（密文只以摘要出现）。
+fn mcp_lines(config: &ConfigSnapshot) -> Vec<String> {
+    let mut lines = vec![format!("policy\t{}\n", config.mcp_policy.canonical_json())];
+    let mut credentials = config.mcp_credentials.clone();
+    credentials.sort_by(|a, b| a.origin.cmp(&b.origin));
+    for row in credentials {
+        lines.push(format!(
+            "cred\t{}\t{}\t{}\t{}\t{}\n",
+            encode_text(&row.origin),
+            encode_text(&hash_text(&row.ciphertext)),
+            encode_text(&row.fingerprint),
+            encode_text(&row.hint),
+            encode_text(&row.updated_at),
+        ));
+    }
+    lines
 }
 
 impl Registry {
@@ -1216,6 +1322,8 @@ impl Registry {
         credential_refs.dedup();
 
         for (v, native_format, api_key) in prepared {
+            let mcp_bridge_enabled =
+                native_format == NativeFormat::OpenAiChat && v.mcp_bridge_enabled;
             by_group.entry(v.group.clone()).or_default().push(Endpoint {
                 id: v.id,
                 native_format,
@@ -1227,6 +1335,7 @@ impl Registry {
                 model_version: v.model_version,
                 context_window: v.context_window,
                 max_output_tokens: v.max_output_tokens,
+                mcp_bridge_enabled,
             });
         }
 
@@ -1242,7 +1351,30 @@ impl Registry {
             timing_policy,
             circuit_policy,
             day_offset_minutes,
+            mcp_policy,
+            mcp_credentials: credential_rows,
         } = config;
+
+        // #352：凭证在快照加载时解密进内存；总钥匙缺失或解不开不拦加载，
+        // 只把该凭标记为不可用，使用它的请求失败关闭。
+        let secret_box = SecretBox::from_env().ok();
+        let mut mcp_credentials: HashMap<String, McpCredential> = HashMap::new();
+        for row in credential_rows {
+            let token = secret_box
+                .as_ref()
+                .and_then(|keys| keys.open(&row.ciphertext).ok())
+                .map(SecretString::new);
+            mcp_credentials.insert(
+                row.origin.clone(),
+                McpCredential {
+                    origin: row.origin,
+                    fingerprint: row.fingerprint,
+                    hint: row.hint,
+                    updated_at: row.updated_at,
+                    token,
+                },
+            );
+        }
 
         // #190：结构化条目按 endpoint_id 升序；诊断仍按原有顺序返回。
         skipped_endpoints.sort_by(|a, b| a.endpoint_id.cmp(&b.endpoint_id));
@@ -1259,6 +1391,8 @@ impl Registry {
             diagnostics,
             skipped_endpoints,
             day_offset_minutes,
+            mcp_policy,
+            mcp_credentials,
         })
     }
 
@@ -1401,6 +1535,16 @@ impl Registry {
         self.circuit_policy
     }
 
+    /// #352：MCP 桥接治理策略（缺省为空来源，失败关闭）。
+    pub fn mcp_policy(&self) -> &McpPolicy {
+        &self.mcp_policy
+    }
+
+    /// #352：按规范化来源取保存的 MCP 凭证。
+    pub fn mcp_credential(&self, origin: &str) -> Option<&McpCredential> {
+        self.mcp_credentials.get(origin)
+    }
+
     /// 模型组的候选部署在路由时采用的排序策略（M3.2）。
     pub fn sort_strategy(&self, model: &str) -> &str {
         self.model_groups
@@ -1430,6 +1574,7 @@ mod tests {
             credential_ref: "DEEPSEEK_API_KEY".to_string(),
             credential_mode: None,
             credential_ciphertext: None,
+            mcp_bridge_enabled: false,
         }
     }
 
@@ -1450,6 +1595,8 @@ mod tests {
                 model_version: v.model_version,
                 context_window: v.context_window,
                 max_output_tokens: v.max_output_tokens,
+                mcp_bridge_enabled: v.mcp_bridge_enabled
+                    && NativeFormat::parse(&v.format_raw) == Some(NativeFormat::OpenAiChat),
             });
         }
         for group in by_group.values_mut() {
@@ -1467,6 +1614,8 @@ mod tests {
             diagnostics: Vec::new(),
             skipped_endpoints: Vec::new(),
             day_offset_minutes: 0,
+            mcp_policy: McpPolicy::default(),
+            mcp_credentials: HashMap::new(),
         }
     }
 
@@ -1968,6 +2117,7 @@ mod routes_export_tests {
             model_version: None,
             context_window: None,
             max_output_tokens: None,
+            mcp_bridge_enabled: false,
         }
     }
 
@@ -1992,6 +2142,8 @@ mod routes_export_tests {
             diagnostics: Vec::new(),
             skipped_endpoints: Vec::new(),
             day_offset_minutes: 0,
+            mcp_policy: McpPolicy::default(),
+            mcp_credentials: HashMap::new(),
         };
 
         let routes = registry.routes();

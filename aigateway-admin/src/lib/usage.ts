@@ -86,8 +86,30 @@ export type UsageEvent = {
   usage_state: string | null;
   latency_ms: number | null;
   ttft_ms: number | null;
+  /** #352：MCP 桥接实际执行的工具调用次数（非桥接与老库为 null）。 */
+  mcp_tool_calls: number | null;
+  /** #352：MCP 桥接实际上游轮数（含最终回答轮；非桥接与老库为 null）。 */
+  mcp_rounds: number | null;
   upstream_attempts: number | null;
   circuit_probe: "recovered" | "unrecovered" | "reopened" | null;
+};
+
+/** #352：按请求的 MCP 工具调用明细（不含地址、令牌、参数与结果正文）。 */
+export type McpToolCallDetail = {
+  call_index: number;
+  round: number;
+  server_name: string;
+  tool_name: string;
+  outcome: string;
+  duration_ms: number;
+};
+
+export type UsageEventByRequest = {
+  sampled_at: string;
+  event: UsageEvent | null;
+  rejected: Record<string, unknown> | null;
+  estimated_cost: unknown;
+  mcp_calls: McpToolCallDetail[];
 };
 
 export type UsageEventFilter = {
@@ -97,6 +119,9 @@ export type UsageEventFilter = {
   key?: string;
   model?: string;
   status?: string;
+  requestId?: string;
+  from?: string;
+  to?: string;
   limit: number;
   offset: number;
 };
@@ -131,6 +156,25 @@ export type UsageTimezoneInfo = {
   stored_label: string;
   usage_db_configured: boolean;
   rebuild_required: boolean;
+  rebuilding: boolean;
+};
+
+export type UsageRebuildOutcome = {
+  required: boolean;
+  attempted: boolean;
+  ok: boolean;
+  detail: string | null;
+  offset_minutes: number | null;
+  timezone_label: string | null;
+  events: number | null;
+};
+
+export type UsageRebuildResponse = {
+  ok: boolean;
+  reload: { called: boolean; ok: boolean | null; detail: string | null; endpoint_count?: number };
+  rebuild: UsageRebuildOutcome;
+  error?: string;
+  detail?: string;
 };
 
 export type UsageQueueHealth = {
@@ -184,6 +228,38 @@ async function get(path: string): Promise<unknown> {
 
 export async function fetchUsageSummary(windowDays = 1): Promise<UsageSummary> {
   return (await get("/api/usage/summary?window_days=" + windowDays)) as UsageSummary;
+}
+
+/** 概览近 24 小时滚动窗口汇总（/api/usage/summary/window，按 UTC 计算，不受统计时区零点影响）。 */
+export type OverviewWindowSummary = {
+  sampled_at: string;
+  hours: number;
+  total: number;
+  failed: number;
+  rejected: number;
+  by_status: Record<string, number>;
+};
+
+export type UsageWindowRates = {
+  availabilityRate: number | null;
+  errorRate: number | null;
+};
+
+function round4(value: number): number {
+  return Math.round(value * 10000) / 10000;
+}
+
+export async function fetchOverviewWindowSummary(hours = 24): Promise<OverviewWindowSummary> {
+  return (await get("/api/usage/summary/window?hours=" + hours)) as OverviewWindowSummary;
+}
+
+/** 可用率 = 非 5xx / 总请求；错误率 = (5xx + 被拒 401/429) / 总请求；无请求时为 null。 */
+export function usageWindowRates(usage: Pick<OverviewWindowSummary, "total" | "failed" | "rejected">): UsageWindowRates {
+  if (usage.total === 0) return { availabilityRate: null, errorRate: null };
+  return {
+    availabilityRate: round4((usage.total - usage.failed) / usage.total),
+    errorRate: round4((usage.failed + usage.rejected) / usage.total),
+  };
 }
 
 export type UsageAggregateFilter = {
@@ -327,12 +403,48 @@ export async function fetchUsageTimezone(): Promise<UsageTimezoneInfo> {
   return (await get("/api/system/usage-timezone")) as UsageTimezoneInfo;
 }
 
+/** 重试重建用量日汇总：先幂等重载网关，再按当前统计时区全量重建（页面与对话共用）。 */
+export async function rebuildUsageDaily(): Promise<UsageRebuildResponse> {
+  const res = await fetch(BASE + "/api/system/usage-rebuild", {
+    method: "POST",
+    headers: { Accept: "application/json" },
+  });
+  if (res.status === 401) {
+    window.dispatchEvent(new Event("agw:unauthorized"));
+    throw new Error("会话已失效");
+  }
+  const body = (await res.json().catch(() => null)) as
+    | (UsageRebuildResponse & { error?: string; detail?: string; message?: string })
+    | null;
+  if (!res.ok) {
+    throw new Error(body?.detail || body?.message || body?.error || "HTTP " + res.status);
+  }
+  if (!body) {
+    throw new Error("重建接口返回了空内容");
+  }
+  return body;
+}
+
 export async function fetchUsageHealth(): Promise<UsageHealthInfo> {
   return (await get("/api/system/usage-health")) as UsageHealthInfo;
 }
 
 export async function fetchUsageFacets(): Promise<UsageFacets> {
   return (await get("/api/usage/facets")) as UsageFacets;
+}
+
+export type UsageWindowSummary = {
+  sampled_at: string;
+  hours: number;
+  total: number;
+  failed: number;
+  rejected: number;
+  by_status: Record<string, number>;
+};
+
+export async function fetchUsageWindowSummary(params: { hours?: number } = {}): Promise<UsageWindowSummary> {
+  const query = new URLSearchParams({ hours: String(params.hours ?? 24) });
+  return (await get("/api/usage/events/summary?" + query.toString())) as UsageWindowSummary;
 }
 
 export async function fetchUsageEvents(filter: UsageEventFilter): Promise<UsageEventPage> {
@@ -346,5 +458,8 @@ export async function fetchUsageEvents(filter: UsageEventFilter): Promise<UsageE
   if (filter.key) params.set("key", filter.key);
   if (filter.model) params.set("model", filter.model);
   if (filter.status) params.set("status", filter.status);
+  if (filter.requestId) params.set("request_id", filter.requestId);
+  if (filter.from) params.set("from", filter.from);
+  if (filter.to) params.set("to", filter.to);
   return (await get("/api/usage/events?" + params.toString())) as UsageEventPage;
 }

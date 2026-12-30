@@ -10,7 +10,7 @@ use axum::http::HeaderMap;
 use bytes::Bytes;
 
 use crate::app::AppState;
-use crate::circuit::{Permit, DEFAULT_KEY};
+use crate::circuit::{CircuitState, Permit, DEFAULT_KEY};
 use crate::registry::{Endpoint, NativeFormat};
 use crate::secret::SecretString;
 use crate::upstream::UpstreamError;
@@ -99,6 +99,114 @@ pub enum Outcome {
         permit: Permit,
         response: reqwest::Response,
     },
+}
+
+/// #349：带 MCP 声明请求的分支类型，由入口按接入点字段决定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchKind {
+    /// 接入点是 `anthropic_messages`：原样直通。
+    Native,
+    /// 接入点是 `openai_chat` 且未开启 MCP 桥接：按历史规则降级。
+    Degrade,
+    /// 接入点是 `openai_chat` 且开启 MCP 桥接：网关执行桥接与工具循环。
+    Bridge,
+}
+
+/// 分支选路结果。`candidates` 只含已固定分支的同分支候选（保序）。
+pub enum BranchSelection<'a> {
+    /// 没配登记或模型组未登记：沿用单上游兜底。
+    SingleUpstream,
+    /// 无可用候选，或关闭故障转移时排序第一候选熔断打开。
+    Unavailable,
+    Selected {
+        kind: BranchKind,
+        candidates: Vec<&'a Endpoint>,
+    },
+}
+
+/// 按已排序候选固定分支（纯决策，便于单测）：
+/// - 关闭故障转移：只认排序第一候选，它熔断打开即不可用，分支取它；
+/// - 开启故障转移：取第一个熔断未打开的候选固定分支（只读状态、不占半开名额），
+///   可尝试列表收缩为同分支子集。
+pub fn plan_branch<'a>(
+    ordered: Vec<&'a Endpoint>,
+    failover_enabled: bool,
+    circuit_open: &dyn Fn(&str) -> bool,
+    branch_of: &dyn Fn(&Endpoint) -> BranchKind,
+) -> BranchSelection<'a> {
+    if ordered.is_empty() {
+        return BranchSelection::Unavailable;
+    }
+    if !failover_enabled {
+        let first = ordered[0];
+        if circuit_open(&first.id) {
+            return BranchSelection::Unavailable;
+        }
+        return BranchSelection::Selected {
+            kind: branch_of(first),
+            candidates: vec![first],
+        };
+    }
+    let Some(first_up) = ordered.iter().find(|endpoint| !circuit_open(&endpoint.id)) else {
+        return BranchSelection::Unavailable;
+    };
+    let kind = branch_of(first_up);
+    let candidates = ordered
+        .into_iter()
+        .filter(|endpoint| branch_of(endpoint) == kind)
+        .collect();
+    BranchSelection::Selected { kind, candidates }
+}
+
+/// #349：带 MCP 声明请求的分支选路入口。候选沿用 `usable` → `apply_routing_policy`，
+/// 分支由入口提供的谓词按接入点字段推出；router 不解析请求体。
+pub fn select_branch<'a>(
+    state: &AppState,
+    registry: &'a crate::registry::Registry,
+    model: &str,
+    entry: NativeFormat,
+    branch_of: &dyn Fn(&Endpoint) -> BranchKind,
+) -> BranchSelection<'a> {
+    let Some(list) = registry.candidates(model) else {
+        return BranchSelection::SingleUpstream;
+    };
+    let strategy = registry.sort_strategy(model);
+    let policy = registry.routing_policy();
+    let mut ordered = usable(list, entry, strategy);
+    apply_routing_policy(&mut ordered, policy);
+    let states: std::collections::HashMap<String, CircuitState> = state
+        .circuits
+        .snapshots()
+        .into_iter()
+        .map(|(key, snapshot)| (key, snapshot.state))
+        .collect();
+    let is_open = |id: &str| {
+        states
+            .get(id)
+            .is_some_and(|state| *state == CircuitState::Open)
+    };
+    plan_branch(ordered, policy.failover_enabled, &is_open, branch_of)
+}
+
+/// 在已固定分支的候选列表内选路与发送：熔断跳过与失败换家只在该列表内进行。
+pub async fn send_selected(
+    state: &AppState,
+    request_id: &str,
+    list: &[&Endpoint],
+    build: BuildRequest<'_>,
+) -> Routed {
+    if list.is_empty() {
+        Routed {
+            outcome: Outcome::Unavailable,
+            attempts: Vec::new(),
+            upstream_attempts: 0,
+            circuit_probe: None,
+            endpoint_id: None,
+            upstream_host: None,
+        }
+    } else {
+        failover(state, request_id, list, build).await
+    }
 }
 
 /// 选路并发送。三条入口共用这一个函数，熔断、重试、失败换家的语义不会在链路间漂移。
@@ -534,6 +642,7 @@ mod tests {
             model_version: None,
             context_window: None,
             max_output_tokens: None,
+            mcp_bridge_enabled: false,
         }
     }
 
@@ -577,6 +686,98 @@ mod tests {
         let from_chat = usable(&list, NativeFormat::OpenAiChat, "alphabetical");
         let chat_ids: Vec<&str> = from_chat.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(chat_ids, ["b-chat", "m-chat", "a-anth", "z-anth"]);
+    }
+
+    #[test]
+    fn plan_branch_pins_branch_and_keeps_only_same_branch_candidates() {
+        let list = [
+            endpoint("dead-bridge", NativeFormat::OpenAiChat, 30),
+            endpoint("live-bridge", NativeFormat::OpenAiChat, 20),
+            endpoint("degrade", NativeFormat::OpenAiChat, 10),
+        ];
+        let branch_of = |endpoint: &Endpoint| {
+            if endpoint.native_format == NativeFormat::AnthropicMessages {
+                BranchKind::Native
+            } else if endpoint.id.contains("bridge") {
+                BranchKind::Bridge
+            } else {
+                BranchKind::Degrade
+            }
+        };
+        let ordered: Vec<&Endpoint> = list.iter().collect();
+        let open = |id: &str| id == "dead-bridge";
+        match plan_branch(ordered, true, &open, &branch_of) {
+            BranchSelection::Selected { kind, candidates } => {
+                assert_eq!(kind, BranchKind::Bridge);
+                assert_eq!(
+                    candidates.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+                    vec!["dead-bridge", "live-bridge"],
+                    "同分支子集保留原顺序，不跨到降级候选"
+                );
+            }
+            _ => panic!("应选出桥接分支"),
+        }
+    }
+
+    #[test]
+    fn plan_branch_failover_disabled_uses_only_first_candidate() {
+        let list = [
+            endpoint("first", NativeFormat::AnthropicMessages, 30),
+            endpoint("second", NativeFormat::OpenAiChat, 20),
+        ];
+        let ordered: Vec<&Endpoint> = list.iter().collect();
+        let branch_of = |_: &Endpoint| BranchKind::Native;
+        let closed = |_: &str| false;
+        match plan_branch(ordered, false, &closed, &branch_of) {
+            BranchSelection::Selected { kind, candidates } => {
+                assert_eq!(kind, BranchKind::Native);
+                assert_eq!(candidates.len(), 1);
+                assert_eq!(candidates[0].id, "first");
+            }
+            _ => panic!("应只选第一候选"),
+        }
+        let ordered: Vec<&Endpoint> = list.iter().collect();
+        let open = |id: &str| id == "first";
+        assert!(matches!(
+            plan_branch(ordered, false, &open, &branch_of),
+            BranchSelection::Unavailable
+        ));
+        assert!(matches!(
+            plan_branch(Vec::new(), true, &closed, &branch_of),
+            BranchSelection::Unavailable
+        ));
+    }
+
+    #[test]
+    fn plan_branch_failover_enabled_uses_next_non_open_candidate() {
+        let list = [
+            endpoint("native-open", NativeFormat::AnthropicMessages, 30),
+            endpoint("degrade", NativeFormat::OpenAiChat, 20),
+            endpoint("bridge", NativeFormat::OpenAiChat, 10),
+        ];
+        let ordered: Vec<&Endpoint> = list.iter().collect();
+        let branch_of = |endpoint: &Endpoint| match endpoint.id.as_str() {
+            "native-open" => BranchKind::Native,
+            "bridge" => BranchKind::Bridge,
+            _ => BranchKind::Degrade,
+        };
+        let open = |id: &str| id == "native-open";
+        match plan_branch(ordered, true, &open, &branch_of) {
+            BranchSelection::Selected { kind, candidates } => {
+                assert_eq!(kind, BranchKind::Degrade);
+                assert_eq!(
+                    candidates.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+                    vec!["degrade"]
+                );
+            }
+            _ => panic!("应由下一未熔断候选决定分支"),
+        }
+        let ordered: Vec<&Endpoint> = list.iter().collect();
+        let all_open = |_: &str| true;
+        assert!(matches!(
+            plan_branch(ordered, true, &all_open, &branch_of),
+            BranchSelection::Unavailable
+        ));
     }
 
     #[test]

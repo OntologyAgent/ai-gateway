@@ -28,6 +28,7 @@ import os
 import sqlite3
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -47,11 +48,16 @@ router = APIRouter()
 # M12.10：配置类请求先出表单，不用文字逐项追问；明文密钥不进对话。
 SYSTEM_PROMPT = (
     "你是 AiGateway 管理面的助手。只能通过提供的工具读取信息或生成待用户确认的表单；"
-    "配置类请求（新建或修改接入方、接入点、组织、主体、归属字典、密钥、更换上游密钥、密钥轮换、价格与计价规则、订阅模板与订阅、订阅绑定、订阅账单、重载网关、统计时区设置等）"
+    "配置类请求（新建或修改接入方、接入点、组织、主体、归属字典、密钥、更换上游密钥、密钥轮换、价格与计价规则、订阅模板与订阅、订阅绑定、订阅账单、重载网关、统计时区设置、重试重建用量日汇总等）"
     "必须先调用对应的 propose_* 工具出一张可填写表单，不要用文字逐项追问。"
     "查花费、主要模型、账单金额与订阅分摊时优先调用 usage_summary / usage_events / list_subscription_costs，回答数字以工具返回为准。"
     "看已有接入方的上游模型清单有什么新增或仅本地有时用 provider_model_diff；它只读，不改线路。"
     "不要输出或索要密钥、密码、令牌明文；写操作只在人点确认后由网关执行。"
+    "入驻邮件、邀请模板、自助注册与默认开通策略，组织邀请与团队邀请，以及 SSO 绑定与解绑不在对话中提供："
+    "遇到这类写操作或配置变更请求时，不要调用工具、不尝试落库、不索要凭据，直接告诉用户到对应页面操作并给出入口——"
+    "入驻配置到「账号入驻」页（/onboarding）；组织邀请到组织详情页「邀请成员」；团队邀请到团队详情页「邀请成员」；"
+    "SSO 绑定或解绑到「安全设置」页（/security）的外部身份区，管理员也可在用户详情页查看或解绑。"
+    "查询入驻状态、邀请记录或已有 SSO 绑定等只读问题按当前可用的只读工具处理。"
 )
 
 # 会话与并发：键是服务端签发的编号；同一会话同时只允许一条流。
@@ -218,39 +224,85 @@ def _is_platform_admin(role: str | None) -> bool:
 # ─── 会话 ────────────────────────────────────────────────────────────────────
 
 
+def _expired(updated_at: float) -> bool:
+    return time.time() - updated_at >= _ttl()
+
+
+def _parse_log_ts(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError):
+        return None
+    return parsed.replace(tzinfo=timezone.utc).timestamp()
+
+
+def _log_expired(last_ts: str | None) -> bool:
+    """日志时间缺失或不可解析时按未过期处理，不阻塞续聊。"""
+    last = _parse_log_ts(last_ts)
+    return last is not None and _expired(last)
+
+
 def _prune() -> None:
-    cutoff = time.time() - _ttl()
-    for cid in [cid for cid, item in _conversations.items() if item["updated_at"] < cutoff]:
+    for cid in [cid for cid, item in _conversations.items() if _expired(item["updated_at"])]:
         _conversations.pop(cid, None)
 
 
-def _conversation(cid: str | None, account_id: str | None = None) -> tuple[str, dict, bool]:
-    """取会话；内存没有时尝试从对话日志还原（重启后续聊）。没有就新建。
+def _resolve_conversation(cid: str | None, account_id: str | None = None) -> tuple[str, dict, bool, bool]:
+    """取会话，并回传本次是否因过期重置。
 
     account_id 为会话归属账号；None 表示不限制归属（平台超管查看 / 续聊）。
     内存会话与日志还原都校验归属，别的账号拿到会话编号也只能得到新会话。
+    过期（内存会话按 updated_at，内存没有时按日志最后轮次 ts）不还原旧消息，
+    按新会话编号与空上下文创建并标记本次为过期重置；日志时间缺失或不可解析按未过期还原。
     """
     _prune()
     if cid and cid in _conversations:
         item = _conversations[cid]
         if account_id is None or item.get("account_id") == account_id:
-            return cid, item, False
+            return cid, item, False, False
+    reset = False
     if cid:
-        persisted = chat_logs.conversation_messages(
+        restored = chat_logs.conversation_history(
             _admin_db(), cid, max_messages=MAX_HISTORY, account_id=account_id
         )
-        if persisted:
-            item = {"messages": persisted, "updated_at": time.time(), "account_id": account_id}
-            _conversations[cid] = item
-            return cid, item, False
+        if restored["messages"]:
+            if not _log_expired(restored["last_ts"]):
+                item = {
+                    "messages": restored["messages"],
+                    "updated_at": time.time(),
+                    "account_id": account_id,
+                    "truncated": restored["truncated"],
+                }
+                _conversations[cid] = item
+                return cid, item, False, False
+            reset = True
     new_id = "conv_" + uuid.uuid4().hex[:16]
-    item = {"messages": [], "updated_at": time.time(), "account_id": account_id}
+    item = {"messages": [], "updated_at": time.time(), "account_id": account_id, "truncated": False}
     _conversations[new_id] = item
-    return new_id, item, bool(cid)
+    return new_id, item, bool(cid), reset
+
+
+def _conversation(cid: str | None, account_id: str | None = None) -> tuple[str, dict, bool]:
+    """取会话；内存没有时尝试从对话日志还原（重启后续聊）。没有就新建。"""
+    cid, item, fresh, _reset = _resolve_conversation(cid, account_id)
+    return cid, item, fresh
 
 
 def _history_for_model(messages: list[dict]) -> list[dict]:
     return messages[-MAX_HISTORY:]
+
+
+def _remember_turn(conversation: dict, message: str, answer: str) -> None:
+    """把本轮写进会话内存历史（规则同正常轮次）：取消收尾补写时不能让刷新丢掉半截回答。"""
+    updated = conversation["messages"] + [{"role": "user", "content": message}]
+    if answer:
+        updated.append({"role": "assistant", "content": answer})
+    if len(updated) > MAX_HISTORY:
+        conversation["truncated"] = True
+    conversation["messages"] = updated[-MAX_HISTORY:]
+    conversation["updated_at"] = time.time()
 
 
 def tool_propose_change(args: dict) -> dict:
@@ -351,7 +403,13 @@ TOOLS.update(chat_write.handlers())
 TOOLS["propose_change"] = tool_propose_change
 
 
-def run_tool(name: str, args: dict, role: str | None = None, account_id: str | None = None) -> dict:
+def run_tool(
+    name: str,
+    args: dict,
+    role: str | None = None,
+    account_id: str | None = None,
+    ctx: dict | None = None,
+) -> dict:
     if name not in TOOLS:
         return {"ok": False, "error": "没有这个工具：" + str(name)}
     if role is not None and not _tool_allowed(role, name, args or {}):
@@ -361,7 +419,8 @@ def run_tool(name: str, args: dict, role: str | None = None, account_id: str | N
     writer = chat_write.handlers().get(name)
     if writer is not None:
         return writer(args or {})
-    ctx = {"account_id": account_id, "role": role}
+    if ctx is None and (account_id is not None or role is not None):
+        ctx = {"account_id": account_id, "role": role}
     return chat_tools.dispatch(name, args or {}, role, ctx=ctx)
 
 
@@ -370,6 +429,13 @@ def run_tool(name: str, args: dict, role: str | None = None, account_id: str | N
 
 def _sse(event: str, data: dict) -> str:
     return "event: " + event + "\ndata: " + json.dumps(data, ensure_ascii=False) + "\n\n"
+
+
+def _emit_text(turn: dict, text: str) -> str:
+    """发一段 text.delta 前先累计到本轮回答：面板显示什么，取消/中断后日志和会话就存什么。"""
+    if text:
+        turn["answer"] = (turn.get("answer") or "") + text
+    return _sse("text.delta", {"text": text})
 
 
 def _error_message(status: int) -> tuple[str, str]:
@@ -522,7 +588,14 @@ def _parse_args(raw: str) -> dict:
     return value
 
 
-async def _reply(message: str, conversation: dict, role: str | None = None, turn: dict | None = None, account_id: str | None = None):
+async def _reply(
+    message: str,
+    conversation: dict,
+    role: str | None = None,
+    turn: dict | None = None,
+    reset: bool = False,
+    account_id: str | None = None,
+):
     """一轮对话：模型 → 工具 → 模型……最多 MAX_TOOL_ROUNDS 轮。产出 SSE 文本。"""
     history = _history_for_model(conversation["messages"])
     working = history + [{"role": "user", "content": message}]
@@ -545,7 +618,7 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
             if kind == "text":
                 text_parts.append(payload)
                 final_text.append(payload)
-                yield _sse("text.delta", {"text": payload})
+                yield _emit_text(turn, payload)
             elif kind == "reasoning":
                 # 思考内容不展示、不落历史，但要原样带回下一轮（见下面的 assistant 消息）。
                 reasoning_parts.append(payload)
@@ -559,9 +632,8 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
                 code, text = payload
                 turn["status"] = "error"
                 turn["error"] = code + ": " + text
-                turn["answer"] = "".join(final_text).strip()
                 yield _sse("error", {"code": code, "message": text})
-                yield _sse("done", {"conversation_id": _current_id(conversation), "model": _model(), "truncated": False})
+                yield _done_event(conversation, reset)
                 return
         if not tool_calls and leaked:
             parsed = chat_dsml.parse_dsml_calls(leaked)
@@ -579,7 +651,7 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
                 continue
             if leaked:
                 final_text.append(LEAK_NOTE)
-                yield _sse("text.delta", {"text": LEAK_NOTE})
+                yield _emit_text(turn, LEAK_NOTE)
                 diagnostics.append("上游把工具调用写成了正文标记，已拦下")
                 break
             if not "".join(text_parts).strip():
@@ -596,14 +668,14 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
                     continue
                 # 催过一次仍为空，或没有工具轮次直接为空：给一句收尾，不静默留白
                 final_text.append(EMPTY_NOTE)
-                yield _sse("text.delta", {"text": EMPTY_NOTE})
+                yield _emit_text(turn, EMPTY_NOTE)
                 diagnostics.append("上游回了空正文，已给出收尾提示")
                 break
             break
         if round_index >= MAX_TOOL_ROUNDS:
             # 兜底：理论上这一轮已经不给工具了；模型仍要调就不再执行，直接收尾
             final_text.append(ROUND_LIMIT_NOTE)
-            yield _sse("text.delta", {"text": ROUND_LIMIT_NOTE})
+            yield _emit_text(turn, ROUND_LIMIT_NOTE)
             break
 
         assistant_turn = {
@@ -643,7 +715,10 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
             )
             yield _sse("tool.result", {"name": name, "ok": bool(result.get("ok"))})
             blocks, notes = chat_a2ui.blocks_for_tool(name, result, "t%d" % index)
-            diagnostics.extend(notes)
+            blocks, clean_diagnostics = chat_a2ui.sanitize_components(blocks)
+            for item in notes + clean_diagnostics:
+                if item not in diagnostics:
+                    diagnostics.append(item)
             if blocks:
                 components = [{"id": "root", "component": "Column", "children": [block["id"] for block in blocks]}] + blocks
                 if not surface_started:
@@ -662,9 +737,13 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
 
     answer = "".join(final_text).strip()
     turn["answer"] = answer
-    conversation["messages"] = (history + [{"role": "user", "content": message}, {"role": "assistant", "content": answer}])[-MAX_HISTORY:]
+    saved = history + [{"role": "user", "content": message}, {"role": "assistant", "content": answer}]
+    if len(saved) > MAX_HISTORY:
+        conversation["truncated"] = True
+    conversation["messages"] = saved[-MAX_HISTORY:]
     conversation["updated_at"] = time.time()
-    yield _sse("done", {"conversation_id": _current_id(conversation), "model": _model(), "truncated": False, "diagnostics": diagnostics})
+    turn["history_written"] = True
+    yield _done_event(conversation, reset, diagnostics)
 
 
 def _current_id(conversation: dict) -> str:
@@ -672,6 +751,19 @@ def _current_id(conversation: dict) -> str:
         if item is conversation:
             return cid
     return ""
+
+
+def _done_event(conversation: dict, reset: bool = False, diagnostics: list[str] | None = None) -> str:
+    """done 事件的会话状态：正常、模型错误、内部异常三个出口共用这一处。"""
+    data = {
+        "conversation_id": _current_id(conversation),
+        "model": _model(),
+        "truncated": bool(conversation.get("truncated", False)),
+        "reset": bool(reset),
+    }
+    if diagnostics is not None:
+        data["diagnostics"] = diagnostics
+    return _sse("done", data)
 
 
 @router.get("/api/chat/info")
@@ -709,17 +801,35 @@ async def chat_conversation(request: Request, conversation_id: str) -> JSONRespo
     if item is not None:
         owner_ok = _is_platform_admin(role) or item.get("account_id") == ctx.get("account_id")
         if owner_ok:
-            return JSONResponse({"conversation_id": conversation_id, "messages": item["messages"]})
+            return JSONResponse(
+                {
+                    "conversation_id": conversation_id,
+                    "messages": item["messages"],
+                    "truncated": bool(item.get("truncated", False)),
+                }
+            )
         return JSONResponse({"error": "conversation_not_found"}, status_code=404)
-    persisted = chat_logs.conversation_messages(
+    restored = chat_logs.conversation_history(
         _admin_db(),
         conversation_id,
         max_messages=MAX_HISTORY,
         account_id=None if _is_platform_admin(role) else ctx.get("account_id"),
     )
-    if not persisted:
+    if not restored["messages"]:
         return JSONResponse({"error": "conversation_not_found"}, status_code=404)
-    return JSONResponse({"conversation_id": conversation_id, "messages": persisted, "from_log": True})
+    if _log_expired(restored["last_ts"]):
+        # 读接口保持只读：过期编号只回空会话与重置标记，不还原旧消息、不写内存。
+        return JSONResponse(
+            {"conversation_id": conversation_id, "messages": [], "reset": True, "truncated": False}
+        )
+    return JSONResponse(
+        {
+            "conversation_id": conversation_id,
+            "messages": restored["messages"],
+            "from_log": True,
+            "truncated": restored["truncated"],
+        }
+    )
 
 
 class _InvalidParameter(ValueError):
@@ -1029,7 +1139,7 @@ async def chat(request: Request):
         return JSONResponse(_error_body("message_too_long"), status_code=422)
 
     owner_id = None if _is_platform_admin(role) else ctx.get("account_id")
-    cid, conversation, fresh = _conversation((body or {}).get("conversation_id"), owner_id)
+    cid, conversation, _fresh, reset = _resolve_conversation((body or {}).get("conversation_id"), owner_id)
     if cid in _inflight:
         return JSONResponse(_error_body("conversation_busy"), status_code=409)
     _inflight.add(cid)
@@ -1043,20 +1153,24 @@ async def chat(request: Request):
 
     async def generator():
         try:
-            if fresh:
-                yield _sse("text.delta", {"text": ""})
-            async for chunk in _reply(message, conversation, role, turn, ctx.get("account_id")):
+            # 每轮首帧都带会话编号：既兼容旧前端忽略空增量，也让新前端在停止前就能记住编号。
+            yield _sse("text.delta", {"text": "", "conversation_id": cid})
+            async for chunk in _reply(
+                message, conversation, role, turn, reset=reset, account_id=ctx.get("account_id")
+            ):
                 yield chunk
         except asyncio.CancelledError:
             turn["status"] = "cancelled"
             turn["error"] = "client_disconnected"
+            if not turn.get("history_written"):
+                _remember_turn(conversation, message, turn.get("answer") or "")
             raise
         except Exception as exc:  # 不把内部细节抛给界面
             turn["status"] = "error"
             turn["error"] = "internal"
             logger.warning("chat internal error: %s", type(exc).__name__)
             yield _sse("error", {"code": "internal", "message": "服务端内部出错了，请稍后再试"})
-            yield _sse("done", {"conversation_id": cid, "model": _model(), "truncated": False})
+            yield _done_event(conversation, reset)
         finally:
             _inflight.discard(cid)
             try:

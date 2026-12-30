@@ -480,6 +480,40 @@ def prefill_reload(args: dict) -> tuple[dict | None, str | None]:
     }, None
 
 
+def prefill_usage_rebuild(args: dict) -> tuple[dict | None, str | None]:
+    """重试重建用量日汇总的只读预填：当前配置、已生成偏移、待重建与重建进行中状态。"""
+    main = _admin()
+    try:
+        offset = main.reporting_offset_minutes(main.REGISTRY_DB)
+        current = main.normalize_offset(offset)
+        label = main.offset_label(offset)
+        usage_ready = bool(main.USAGE_DB and Path(main.USAGE_DB).exists())
+        stored = main.stored_day_offset(main.USAGE_DB) if usage_ready else None
+        stored_value = stored if stored is not None else 0
+        rebuild_required = bool(usage_ready and stored_value != offset)
+        from server.system import usage_rebuild
+
+        rebuilding = usage_rebuild.is_rebuilding()
+    except Exception as exc:
+        return None, "统计时区读不了（%s）" % type(exc).__name__
+    if not usage_ready:
+        stored_text = "未接用量库"
+    elif rebuild_required:
+        stored_text = main.offset_label(stored_value) + "（与当前配置不一致，待重做日汇总）"
+    else:
+        stored_text = main.offset_label(stored_value) + "（与当前配置一致）"
+    if rebuilding:
+        stored_text += "（重建进行中）"
+    return {
+        "key": "usage.day_offset",
+        "current": label + "（" + current + "）",
+        "stored": stored_text,
+        "rebuild_required": rebuild_required,
+        "rebuilding": rebuilding,
+        "scope": "先重载网关再按当前统计时区重建，不改时区",
+    }, None
+
+
 def prefill_setting_upsert(args: dict) -> tuple[dict | None, str | None]:
     main = _admin()
     key = str(args.get("key") or getattr(main, "DAY_OFFSET_KEY", "usage.day_offset") or "usage.day_offset").strip() or "usage.day_offset"
@@ -497,7 +531,7 @@ def prefill_setting_upsert(args: dict) -> tuple[dict | None, str | None]:
         stored_text = (
             "未接用量库"
             if not usage_ready
-            else main.offset_label(stored_value) + ("（与配置不一致，保存重载后需重跑日汇总）" if rebuild else "（已按当前统计时区生成）")
+            else main.offset_label(stored_value) + ("（与配置不一致，保存后会自动重载并重建日汇总）" if rebuild else "（已按当前统计时区生成）")
         )
     except Exception as exc:
         return None, "统计时区读不了（%s）" % type(exc).__name__
@@ -508,4 +542,57 @@ def prefill_setting_upsert(args: dict) -> tuple[dict | None, str | None]:
         "stored": stored_text,
         "value": value_arg or current,
         "raw": raw or "",
+    }, None
+
+
+def prefill_mcp_policy_update(args: dict) -> tuple[dict | None, str | None]:
+    main = _admin()
+    from server.core.mcp_policy import read_mcp_policy
+
+    policy = read_mcp_policy(main.REGISTRY_DB)
+    return {
+        "allowed_origins": "\n".join(policy.get("allowed_origins") or []),
+        "max_tool_rounds": str(policy.get("max_tool_rounds", 8)),
+        "request_timeout_ms": str(policy.get("request_timeout_ms", 15000)),
+        "max_retries": str(policy.get("max_retries", 1)),
+        "failure_threshold": str(policy.get("failure_threshold", 5)),
+        "open_cooldown_ms": str(policy.get("open_cooldown_ms", 30000)),
+        "half_open_successes": str(policy.get("half_open_successes", 2)),
+        "half_open_permits": str(policy.get("half_open_permits", 1)),
+    }, None
+
+
+def prefill_mcp_credential_set(args: dict) -> tuple[dict | None, str | None]:
+    main = _admin()
+    from server.core.mcp_policy import normalize_origin_entry, read_mcp_credential
+
+    raw_origin = str(args.get("origin") or "").strip()
+    normalized, err = normalize_origin_entry(raw_origin) if raw_origin else ("", None)
+    if err:
+        return None, "MCP 来源非法：" + err
+    origin = normalized or ""
+    meta = read_mcp_credential(main.REGISTRY_DB, origin) or {} if origin else {}
+    return {
+        "origin": origin,
+        "hint": meta.get("hint") or "",
+        "fingerprint": meta.get("fingerprint") or "",
+        # 明文永不回填/回显：无论调用方传没传 secret，表单都从空开始。
+        "secret": "",
+    }, None
+
+
+def prefill_mcp_credential_remove(args: dict) -> tuple[dict | None, str | None]:
+    main = _admin()
+    from server.core.mcp_policy import normalize_origin_entry, read_mcp_credential
+
+    raw_origin = str(args.get("origin") or "").strip()
+    normalized, err = normalize_origin_entry(raw_origin) if raw_origin else ("", None)
+    if err:
+        return None, "MCP 来源非法：" + err
+    origin = normalized or ""
+    meta = read_mcp_credential(main.REGISTRY_DB, origin) or {} if origin else {}
+    return {
+        "origin": origin,
+        "hint": meta.get("hint") or "",
+        "fingerprint": meta.get("fingerprint") or "",
     }, None

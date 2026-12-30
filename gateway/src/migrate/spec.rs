@@ -324,6 +324,22 @@ pub(crate) const REGISTRY: &[Migration] = &[
             Step::Sql("ALTER TABLE quota_policies_v11 RENAME TO quota_policies"),
         ],
     },
+    Migration {
+        version: 12,
+        name: "mcp bridge switch",
+        steps: &[Step::AddColumn {
+            table: "endpoints",
+            column: "mcp_bridge_enabled",
+            ddl: "ALTER TABLE endpoints ADD COLUMN mcp_bridge_enabled INTEGER NOT NULL DEFAULT 0",
+        }],
+    },
+    Migration {
+        version: 13,
+        name: "mcp credentials",
+        steps: &[Step::Sql(
+            "CREATE TABLE IF NOT EXISTS mcp_credentials (origin TEXT PRIMARY KEY, ciphertext TEXT NOT NULL, fingerprint TEXT NOT NULL, hint TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        )],
+    },
 ];
 
 // ─── 身份库：核心表 → 展示名 → 密钥归属列 → 密钥签发列 ──────────────────────
@@ -894,6 +910,25 @@ pub(crate) const USAGE: &[Migration] = &[
     },
     Migration {
         version: 8,
+        name: "mcp tool call accounting",
+        steps: &[
+            Step::AddColumn {
+                table: "usage_events",
+                column: "mcp_tool_calls",
+                ddl: "ALTER TABLE usage_events ADD COLUMN mcp_tool_calls INTEGER",
+            },
+            Step::AddColumn {
+                table: "usage_events",
+                column: "mcp_rounds",
+                ddl: "ALTER TABLE usage_events ADD COLUMN mcp_rounds INTEGER",
+            },
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS mcp_tool_calls (request_id TEXT NOT NULL, call_index INTEGER NOT NULL, round INTEGER NOT NULL, server_name TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER NOT NULL, PRIMARY KEY (request_id, call_index))",
+            ),
+        ],
+    },
+    Migration {
+        version: 9,
         name: "usage event attempts and circuit probe",
         steps: &[
             Step::AddColumn {

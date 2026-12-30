@@ -116,6 +116,7 @@ export type AlertRule = {
   name: string;
   enabled: boolean;
   config: Record<string, unknown>;
+  config_summary: string;
   channel_ids: string[];
   recipients: string[];
   subscriber_roles: string[];
@@ -139,6 +140,7 @@ export type AlertEvent = {
   severity: string;
   title: string;
   detail: Record<string, unknown>;
+  detail_summary: string;
   status: string;
   acknowledged_by: string | null;
   acknowledged_at: string | null;
@@ -241,3 +243,33 @@ export const DENY_REASON_LABEL: Record<string, string> = {
   quota_exceeded: "配额超限",
   rate_limited: "速率限制",
 };
+
+export type McpPolicy = {
+  allowed_origins: string[];
+  max_tool_rounds: number;
+  request_timeout_ms: number;
+  max_retries: number;
+  failure_threshold: number;
+  open_cooldown_ms: number;
+  half_open_successes: number;
+  half_open_permits: number;
+};
+
+export type McpCredentialMeta = {
+  origin: string;
+  hint: string;
+  fingerprint: string;
+  updated_at: string;
+  configured: boolean;
+};
+
+export type McpPolicyPayload = {
+  sampled_at: string;
+  policy: McpPolicy;
+  defaults: McpPolicy;
+  credentials: McpCredentialMeta[];
+};
+
+export async function fetchMcpPolicy(): Promise<McpPolicyPayload> {
+  return request<McpPolicyPayload>("/api/mcp-policy");
+}

@@ -232,7 +232,7 @@ export const usageUnavailableWhy: Record<string, string> = {
   usage_db_not_configured: "管理面没有接用量库",
   usage_db_unreadable: "用量库读不了",
   usage_summary_not_ready: "用量汇总表未建，请先运行 admin migrate --usage",
-  usage_summary_rebuild_required: "统计时区已变更：请先重载网关，再运行 admin rebuild-usage-daily 重建日汇总",
+  usage_summary_rebuild_required: "统计时区已变更，日汇总正在重建或需重试，请在系统信息页或对话里重试重建",
   too_many_keys_for_usage_lookup: "密钥太多，这次没算",
 };
 

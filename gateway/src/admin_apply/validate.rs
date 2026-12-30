@@ -128,6 +128,7 @@ pub(super) fn validate_endpoint(op: &Op) -> Vec<String> {
         input_modalities,
         effort_levels,
         effort_default,
+        mcp_bridge_enabled,
         ..
     } = op
     else {
@@ -152,6 +153,9 @@ pub(super) fn validate_endpoint(op: &Op) -> Vec<String> {
     }
     if model_kind != "chat" {
         errors.push(format!("model_kind 目前只支持 chat：{model_kind}"));
+    }
+    if *mcp_bridge_enabled == Some(true) && native_format != "openai_chat" {
+        errors.push("只有 openai_chat 接入点可以开启 MCP 桥接（mcp_bridge_enabled）".into());
     }
     if !(0..=10_000).contains(priority) {
         errors.push(format!("priority 超出范围 0..=10000：{priority}"));
@@ -829,8 +833,13 @@ pub(super) fn validate_setting(op: &Op, has_settings: bool) -> Vec<String> {
         "routing.policy" => errors.extend(validate_routing_policy(value)),
         "upstream.timing" => errors.extend(validate_upstream_timing(value)),
         "circuit.policy" => errors.extend(validate_circuit_policy(value)),
+        crate::mcp_bridge::policy::MCP_POLICY_KEY => {
+            if let Err(messages) = crate::mcp_bridge::policy::McpPolicy::parse_json(value) {
+                errors.extend(messages);
+            }
+        }
         other => errors.push(format!(
-            "设置项不支持：{other}（支持 {} / routing.policy / upstream.timing / circuit.policy）",
+            "设置项不支持：{other}（支持 {} / routing.policy / upstream.timing / circuit.policy / mcp.policy）",
             crate::usage_time::DAY_OFFSET_KEY
         )),
     }
@@ -932,6 +941,32 @@ pub(super) fn validate_circuit_policy(value: &str) -> Vec<String> {
             Some(v) if v <= 3_600_000 => {}
             _ => errors.push("open_cooldown_ms 必须是 0–3600000 的整数（毫秒）".into()),
         }
+    }
+    errors
+}
+
+/// #352：MCP 凭证来源与密钥形状校验。
+pub(super) fn validate_mcp_credential(op: &Op) -> Vec<String> {
+    let mut errors = Vec::new();
+    match op {
+        Op::McpCredentialSet { origin, secret } => {
+            if let Err(message) = crate::mcp_bridge::policy::normalize_origin_entry(origin) {
+                errors.push(format!("MCP 凭证来源非法（{origin}）：{message}"));
+            }
+            if secret.is_empty() {
+                errors.push("MCP 凭证密钥不能为空".into());
+            } else if secret.len() > 4096 {
+                errors.push("MCP 凭证密钥最长 4096 字节".into());
+            } else if secret.chars().any(char::is_control) {
+                errors.push("MCP 凭证密钥不能包含控制字符或换行".into());
+            }
+        }
+        Op::McpCredentialRemove { origin } => {
+            if let Err(message) = crate::mcp_bridge::policy::normalize_origin_entry(origin) {
+                errors.push(format!("MCP 凭证来源非法（{origin}）：{message}"));
+            }
+        }
+        _ => {}
     }
     errors
 }
@@ -1108,6 +1143,16 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
     errors.extend(validate_dictionary(op));
     errors.extend(validate_key(op));
     errors.extend(validate_setting(op, display.settings));
+    errors.extend(validate_mcp_credential(op));
+    if matches!(
+        op,
+        Op::McpCredentialSet { .. } | Op::McpCredentialRemove { .. }
+    ) && !display.mcp_credentials
+    {
+        errors.push(
+            "登记库缺少 mcp_credentials 表，先运行 admin migrate --registry <path> 补齐".into(),
+        );
+    }
     errors.extend(validate_model_group(op));
     errors.extend(validate_quota(op));
     if matches!(op, Op::ModelGroupUpsert { .. }) && !display.model_catalog {
@@ -1298,6 +1343,18 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
             "{store}的展示用列不全（这组要有：{names}），存不了{what}。{advice}；其它字段照常可改。"
         ));
     }
+    if matches!(
+        op,
+        Op::EndpointUpsert {
+            mcp_bridge_enabled: Some(_),
+            ..
+        }
+    ) && !display.endpoint_bridge
+    {
+        errors.push(format!(
+            "登记库的 endpoints 表没有 {ENDPOINT_BRIDGE_COLUMN} 列，存不了 MCP 桥接开关（endpoints.{ENDPOINT_BRIDGE_COLUMN}）。先运行 admin migrate --registry <path> 补齐"
+        ));
+    }
     errors
 }
 
@@ -1415,6 +1472,10 @@ pub(super) struct DisplayColumns {
     /// providers 上存密文的那几列（凭证）齐不齐。
     pub(super) provider_credentials: bool,
     pub(super) endpoint: bool,
+    /// 登记库 endpoints 有没有 mcp_bridge_enabled 列（#349，迁移版本 12 补列）。
+    pub(super) endpoint_bridge: bool,
+    /// 登记库有没有 mcp_credentials 表（#352，迁移版本 13）。
+    pub(super) mcp_credentials: bool,
     /// 身份库的 organizations 有没有展示名列。
     pub(super) org_name: bool,
     /// 身份库的 organizations 有没有成本中心列（M1.5）。
@@ -1507,6 +1568,10 @@ impl DisplayColumns {
             provider_catalog: Self::has_all(pool, "providers", &PROVIDER_CATALOG_COLUMNS).await,
             provider_credentials: Self::has_all(pool, "providers", &PROVIDER_SECRET_COLUMNS).await,
             endpoint: Self::has_all(pool, "endpoints", &ENDPOINT_DISPLAY_COLUMNS).await,
+            endpoint_bridge: Self::has(pool, "endpoints", ENDPOINT_BRIDGE_COLUMN).await,
+            mcp_credentials: !schema::table_columns(pool, "mcp_credentials")
+                .await
+                .is_empty(),
             settings: !schema::table_columns(pool, "settings").await.is_empty(),
             model_catalog: !schema::table_columns(pool, "model_groups").await.is_empty()
                 && !schema::table_columns(pool, "model_group_visibility")

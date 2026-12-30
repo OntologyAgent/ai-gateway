@@ -38,6 +38,7 @@ fn endpoint_upsert(id: &str, enabled: bool) -> Op {
         input_modalities: Some(vec!["text".into(), "image".into()]),
         effort_levels: Some(vec!["low".into(), "high".into()]),
         effort_default: Some("high".into()),
+        mcp_bridge_enabled: None,
     }
 }
 

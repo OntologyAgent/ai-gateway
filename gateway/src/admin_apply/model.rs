@@ -49,6 +49,10 @@ pub(super) const PROVIDER_CATALOG_UPDATE_SQL: &str =
 pub(super) const PROVIDER_DISPLAY_UPDATE_SQL: &str =
     "UPDATE providers SET logo = ?2, logo_color = ?3 WHERE id = ?1";
 pub(super) const ENDPOINT_DISPLAY_UPDATE_SQL: &str = "UPDATE endpoints SET input_modalities = ?2, effort_levels = ?3, effort_default = ?4 WHERE id = ?1";
+/// #349：MCP 桥接开关列，可空缺省列（迁移版本 12 补列）。缺列时想写会被校验拦下并指名。
+pub(super) const ENDPOINT_BRIDGE_COLUMN: &str = "mcp_bridge_enabled";
+pub(super) const ENDPOINT_BRIDGE_UPDATE_SQL: &str =
+    "UPDATE endpoints SET mcp_bridge_enabled = ?2 WHERE id = ?1";
 /// 读改前值的语句：核心列一份，核心列加展示列一份，按库的实际情况二选一。
 pub(super) const PROVIDER_SELECT_SQL: &str =
     "SELECT id, name, credential_ref, enabled FROM providers WHERE id = ?1";
@@ -58,8 +62,6 @@ pub(super) const PROVIDER_SELECT_CATALOG_SQL: &str = concat!(
     "SELECT id, name, credential_ref, enabled, logo, logo_color, type, website, api_key_url, sort_order",
     " FROM providers WHERE id = ?1"
 );
-pub(super) const ENDPOINT_SELECT_SQL: &str = "SELECT id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, model_version, context_window, max_output_tokens FROM endpoints WHERE id = ?1";
-pub(super) const ENDPOINT_SELECT_DISPLAY_SQL: &str = "SELECT id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, model_version, context_window, max_output_tokens, input_modalities, effort_levels, effort_default FROM endpoints WHERE id = ?1";
 
 /// 身份库的展示用列（M1.1）：组织的展示名与成本中心（M1.5）。口径同上——数据面不读，老库可以缺。
 pub(super) const ORG_DISPLAY_COLUMNS: [&str; 1] = ["name"];
@@ -296,6 +298,37 @@ pub(super) struct ChangeDoc {
     pub(super) outcome: Option<String>,
 }
 
+/// #352 复审：凭证明文输入包一层，`Debug` 永远脱敏；反序列化保持透明字符串。
+#[derive(Clone, Deserialize)]
+#[serde(transparent)]
+pub(super) struct SecretInput(String);
+
+impl std::fmt::Debug for SecretInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretInput(<redacted>)")
+    }
+}
+
+impl std::ops::Deref for SecretInput {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for SecretInput {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl From<&str> for SecretInput {
+    fn from(value: &str) -> Self {
+        Self(value.to_string())
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(tag = "op")]
 pub(super) enum Op {
@@ -359,6 +392,9 @@ pub(super) enum Op {
         effort_levels: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort_default: Option<String>,
+        /// #349：MCP 桥接开关。不传即保持原值（新建默认关闭）；只有 openai_chat 可开。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mcp_bridge_enabled: Option<bool>,
     },
     #[serde(rename = "endpoint.disable")]
     EndpointDisable { id: String },
@@ -663,9 +699,20 @@ pub(super) enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expires_at: Option<String>,
     },
-    /// 改一条全局设置（M5.2/M5.3）：当前只支持 usage.day_offset（UTC 或 ±HH:MM）。
+    /// 改一条全局设置（M5.2/M5.3）：支持 usage.day_offset、routing.policy、
+    /// upstream.timing、circuit.policy 与 mcp.policy。
     #[serde(rename = "setting.upsert")]
     SettingUpsert { key: String, value: String },
+    /// #352：写入或更换按来源保存的 MCP 凭证；`secret` 跳过序列化，不进审计与报告。
+    #[serde(rename = "mcp_credential.set")]
+    McpCredentialSet {
+        origin: String,
+        #[serde(skip_serializing)]
+        secret: SecretInput,
+    },
+    /// #352：删除一条按来源保存的 MCP 凭证。
+    #[serde(rename = "mcp_credential.remove")]
+    McpCredentialRemove { origin: String },
 }
 
 pub(super) fn default_kind() -> String {
@@ -755,6 +802,8 @@ pub(super) struct EndpointRow {
     pub(super) effort_levels: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) effort_default: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) mcp_bridge_enabled: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -1019,6 +1068,11 @@ pub(super) fn normalize_setting_value(key: &str, value: &str) -> Option<String> 
         return crate::usage_time::parse_offset_minutes(value)
             .and_then(crate::usage_time::normalize_offset);
     }
+    if key == crate::mcp_bridge::policy::MCP_POLICY_KEY {
+        return crate::mcp_bridge::policy::McpPolicy::parse_json(value)
+            .ok()
+            .map(|policy| policy.canonical_json());
+    }
     if matches!(key, "routing.policy" | "upstream.timing" | "circuit.policy") {
         let parsed: serde_json::Value = serde_json::from_str(value).ok()?;
         if !parsed.is_object() {
@@ -1028,6 +1082,15 @@ pub(super) fn normalize_setting_value(key: &str, value: &str) -> Option<String> 
     }
     None
 }
+
+/// #352：MCP 凭证写入/删除语句。
+pub(super) const MCP_CREDENTIAL_UPSERT_SQL: &str = concat!(
+    "INSERT INTO mcp_credentials (origin, ciphertext, fingerprint, hint, updated_at) ",
+    "VALUES (?1, ?2, ?3, ?4, ?5) ",
+    "ON CONFLICT(origin) DO UPDATE SET ciphertext = excluded.ciphertext, ",
+    "fingerprint = excluded.fingerprint, hint = excluded.hint, updated_at = excluded.updated_at"
+);
+pub(super) const MCP_CREDENTIAL_DELETE_SQL: &str = "DELETE FROM mcp_credentials WHERE origin = ?1";
 
 /// 这份变更动的是哪个库：(动登记库, 动身份库)。
 ///

@@ -407,7 +407,7 @@ export function UiGuide() {
                 <TabsList aria-label="手册页签示例" className="mb-3">
                   <TabsTrigger value="overview">概览</TabsTrigger>
                   <TabsTrigger value="rules">
-                    规则 <span className="font-mono text-[length:var(--text-caption)] tabular-nums opacity-70">3</span>
+                    规则 <span className="font-mono text-[length:var(--text-caption)] tabular-nums">3</span>
                   </TabsTrigger>
                   <TabsTrigger value="history">历史</TabsTrigger>
                 </TabsList>

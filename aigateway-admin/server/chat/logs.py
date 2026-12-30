@@ -260,6 +260,28 @@ def list_turns(
         conn.close()
 
 
+def conversation_history(
+    db_path: str | Path,
+    conversation_id: str,
+    *,
+    max_messages: int = 20,
+    account_id: str | None = None,
+) -> dict[str, Any]:
+    """把某会话的日志还原成成对的历史消息，并回传截取前是否裁剪、最后一条轮次时间。"""
+    turns = list_turns(db_path, conversation_id=conversation_id, account_id=account_id, limit=200)
+    messages: list[dict[str, str]] = []
+    for turn in turns:
+        messages.append({"role": "user", "content": turn["user_message"]})
+        if turn["answer"] or turn["status"] == "ok":
+            messages.append({"role": "assistant", "content": turn["answer"]})
+    limit = max(1, int(max_messages))
+    return {
+        "messages": messages[-limit:],
+        "truncated": len(messages) > limit,
+        "last_ts": turns[-1]["ts"] if turns else None,
+    }
+
+
 MAX_EXPORT_TURNS = 10000
 TURN_STATUSES = ("ok", "error", "cancelled")
 
@@ -467,10 +489,6 @@ def conversation_messages(
     account_id: str | None = None,
 ) -> list[dict[str, str]]:
     """把某会话的日志还原成成对的历史消息（user / assistant），用于重启后追查或续聊。"""
-    turns = list_turns(db_path, conversation_id=conversation_id, account_id=account_id, limit=200)
-    messages: list[dict[str, str]] = []
-    for turn in turns:
-        messages.append({"role": "user", "content": turn["user_message"]})
-        if turn["answer"] or turn["status"] == "ok":
-            messages.append({"role": "assistant", "content": turn["answer"]})
-    return messages[-max(1, int(max_messages)):]
+    return conversation_history(
+        db_path, conversation_id, max_messages=max_messages, account_id=account_id
+    )["messages"]

@@ -27,7 +27,7 @@ import { canReadProviderBalance } from "@/lib/providerBalance";
 import { useGatewayStatus } from "@/hooks/use-gateway-status";
 import { cn } from "@/lib/utils";
 
-type Pending = { title: string; ops: Record<string, unknown>[] };
+type Pending = { title: string; ops: Record<string, unknown>[]; form?: { kind: string; values: Record<string, unknown> } };
 type DraftQueryState = { provider_id: string; model: string; native_format: string };
 type ProbeState = { state: "loading" } | { state: "done"; result: ProbeResult } | { state: "failed"; detail: string };
 
@@ -393,9 +393,9 @@ export function ProviderDetail() {
           setEditOpen(false);
           setSecretOpen(true);
         }}
-        onSubmit={(ops) => {
+        onSubmit={(ops, form) => {
           setEditOpen(false);
-          setPending({ title: "编辑接入方 " + provider.name, ops });
+          setPending({ title: "编辑接入方 " + provider.name, ops, form });
         }}
       />
 
@@ -416,7 +416,7 @@ export function ProviderDetail() {
         providers={providers}
         displayColumns={endpointDisplayColumns}
         defaultProviderId={provider.id}
-        onSubmit={(ops) => {
+        onSubmit={(ops, form) => {
           setLineOpen(false);
           const op = ops[0] ?? {};
           const draftProvider = String(op.provider_id ?? "");
@@ -426,7 +426,7 @@ export function ProviderDetail() {
               ? { provider_id: draftProvider, model: draftModel, native_format: String(op.native_format ?? "") }
               : null
           );
-          setPending({ title: "给 " + provider.name + " 加一条线路", ops });
+          setPending({ title: "给 " + provider.name + " 加一条线路", ops, form });
         }}
       />
 
@@ -492,6 +492,7 @@ export function ProviderDetail() {
         }}
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
+        form={pending?.form ?? null}
         onApplied={() => {
           load();
           // 新增接入点成功：记下待查询的草案条件，等确认框关闭后再打开草案 Sheet（WP5D-1）

@@ -51,6 +51,97 @@ export type WizardSubmitOutcome =
   | { notice: string }
   | { ops: Record<string, unknown>[]; title: string; postSteps?: WizardPostStep[] };
 
+export type WizardModelScope = {
+  wildcard: boolean;
+  empty: boolean;
+  available: string[];
+  isAvailable: (modelId: string) => boolean;
+};
+
+/** 按模板 default_models 的 client/upstream 别名归一为 client 模型名。 */
+export function normalizeWizardModelName(template: Preset, modelId: string): string {
+  const meta = template.default_models.find((model) => model.client === modelId || model.upstream === modelId);
+  return meta?.client ?? modelId;
+}
+
+export function isKimiWizardContext(
+  template: Preset | null | undefined,
+  sub: SubscriptionRow | null | undefined,
+  subTemplate?: SubscriptionTemplate | null,
+): boolean {
+  if (template?.preset_id === "kimi-coding") return true;
+  if (sub && (sub.preset_id === "kimi-coding" || sub.provider_id === "kimi-coding" || sub.product_line === "kimi_code")) {
+    return true;
+  }
+  return Boolean(subTemplate && (subTemplate.preset_id === "kimi-coding" || subTemplate.product_line === "kimi_code"));
+}
+
+/** 向导可用范围：模板侧可用集与本次上游模型列表按别名归一后取交集；未获取列表时先取模板侧集。 */
+export function resolveWizardModelScope(
+  template: Preset | null | undefined,
+  allowedModels: string[],
+  models: ProviderModel[] | null,
+): WizardModelScope {
+  if (!template) {
+    return { wildcard: true, empty: false, available: [], isAvailable: () => true };
+  }
+  const wildcard = allowedModels.includes("*");
+  const allowedNames = allowedModels
+    .filter((item) => item !== "*")
+    .map((item) => normalizeWizardModelName(template, item));
+  const allowedSet = new Set(allowedNames);
+  const upstreamNames = models === null ? null : models.map((item) => normalizeWizardModelName(template, item.id));
+  const upstreamSet = upstreamNames === null ? null : new Set(upstreamNames);
+  const isAvailable = (modelId: string) => {
+    const name = normalizeWizardModelName(template, modelId);
+    if (upstreamSet !== null && !upstreamSet.has(name)) return false;
+    if (wildcard) return true;
+    if (allowedModels.length === 0) return false;
+    return allowedSet.has(name);
+  };
+  const available: string[] = [];
+  const push = (name: string) => {
+    if (!available.includes(name)) available.push(name);
+  };
+  if (wildcard) {
+    for (const name of upstreamNames ?? []) push(name);
+  } else if (models === null) {
+    for (const item of allowedModels) {
+      const name = normalizeWizardModelName(template, item);
+      if (allowedSet.has(name)) push(name);
+    }
+  } else {
+    for (const item of models) {
+      const name = normalizeWizardModelName(template, item.id);
+      if (allowedSet.has(name)) push(name);
+    }
+  }
+  const empty = !wildcard && (models === null ? allowedModels.length === 0 : available.length === 0);
+  return { wildcard, empty, available, isAvailable };
+}
+
+/** 订阅候选：Kimi 只按生效状态筛选，非 Kimi 保持原白名单交集过滤。 */
+export function filterWizardSubscriptions(
+  rows: SubscriptionRow[],
+  templates: SubscriptionTemplate[],
+  presetId: string,
+): SubscriptionRow[] {
+  const kimi = presetId === "kimi-coding"
+    || templates.some((tpl) => tpl.preset_id === "kimi-coding" || tpl.product_line === "kimi_code")
+    || rows.some(
+      (row) => row.preset_id === "kimi-coding" || row.provider_id === "kimi-coding" || row.product_line === "kimi_code",
+    );
+  return rows.filter((item) => {
+    if (!(item.effective_state === "active" || item.effective_state === "scheduled")) return false;
+    if (kimi) return true;
+    const allowed = item.allowed_models ?? [];
+    return templates.some(
+      (tpl) => tpl.models.length === 0
+        || tpl.models.some((model) => allowed.length === 0 || allowed.includes("*") || allowed.includes(model)),
+    );
+  });
+}
+
 /** 校验并拼出新建接入方的变更文档；失败返回给用户看的 notice。 */
 export function buildProviderWizardSubmit(input: WizardSubmitInput): WizardSubmitOutcome {
   const { template } = input;
@@ -96,6 +187,9 @@ export function buildProviderWizardSubmit(input: WizardSubmitInput): WizardSubmi
 
   // 选中的模型 × 模板支持的全部协议，每个组合一条线路；地址取模板里该协议的默认地址
   const chosen = (input.models ?? []).filter((item) => input.selectedModels.has(item.id));
+  const selectedModelKeys = [
+    ...new Set([...input.selectedModels].map((modelId) => normalizeWizardModelName(template, modelId))),
+  ];
   const takenEndpoints = new Set(input.endpoints.map((endpoint) => endpoint.id));
   let lineIndex = 0;
   for (const item of chosen) {
@@ -138,11 +232,36 @@ export function buildProviderWizardSubmit(input: WizardSubmitInput): WizardSubmi
         return { notice: "所选订阅模板不支持这个周期" };
       }
       const termOption = templateTermOption(newSub.template, newSub.term);
-      const allowed = newSub.template.models;
-      if (allowed.length > 0 && !allowed.includes("*")) {
-        const outside = chosenModels.filter((model) => !allowed.includes(model));
-        if (outside.length > 0) {
-          return { notice: "所选模型不在该订阅档位的可用模型白名单内：" + outside.join("、") };
+      if (isKimiWizardContext(template, null, newSub.template)) {
+        const allowed = newSub.template.models;
+        if (allowed.length === 0) {
+          return { notice: "该订阅档位当前没有可用模型（可用集为空且不含 *），无法提交" };
+        }
+        const wildcard = allowed.includes("*");
+        const allowedSet = new Set(
+          allowed.filter((model) => model !== "*").map((model) => normalizeWizardModelName(template, model)),
+        );
+        const outsideTemplate = selectedModelKeys.filter((model) => !wildcard && !allowedSet.has(model));
+        if (outsideTemplate.length > 0) {
+          return { notice: "所选模型不在该订阅档位的可用模型白名单内：" + outsideTemplate.join("、") };
+        }
+        const scope = resolveWizardModelScope(template, allowed, input.models);
+        if (scope.empty) {
+          return { notice: "该订阅档位当前没有可用模型（可用集为空或上游模型列表无交集），无法提交" };
+        }
+        const unavailable = selectedModelKeys.filter((model) => !scope.isAvailable(model));
+        if (unavailable.length > 0) {
+          return {
+            notice: "所选模型不在当前向导可用范围内（不可用）：" + unavailable.join("、") + "；请取消或改选当前可用模型",
+          };
+        }
+      } else {
+        const allowed = newSub.template.models;
+        if (allowed.length > 0 && !allowed.includes("*")) {
+          const outside = chosenModels.filter((model) => !allowed.includes(model));
+          if (outside.length > 0) {
+            return { notice: "所选模型不在该订阅档位的可用模型白名单内：" + outside.join("、") };
+          }
         }
       }
       const subscriptionId = nextSubscriptionId(
@@ -175,11 +294,31 @@ export function buildProviderWizardSubmit(input: WizardSubmitInput): WizardSubmi
         return { notice: "先选择所属订阅；还没有订阅请在向导里直接新建订阅，或先到「订阅管理」创建" };
       }
       const selectedSub = input.subs.find((item) => item.id === input.subscriptionId);
-      const allowed = selectedSub?.allowed_models ?? [];
-      if (allowed.length > 0 && !allowed.includes("*")) {
-        const outside = chosenModels.filter((model) => !allowed.includes(model));
-        if (outside.length > 0) {
-          return { notice: "所选模型不在该订阅的可用模型白名单内：" + outside.join("、") };
+      const selectedSubTemplate = selectedSub
+        ? input.subTemplates.find((tpl) => tpl.plan_id === selectedSub.plan_id) ?? null
+        : null;
+      if (isKimiWizardContext(template, selectedSub, selectedSubTemplate)) {
+        const allowed = selectedSub?.allowed_models ?? [];
+        if (allowed.length === 0) {
+          return { notice: "该 Kimi 订阅当前没有可用模型（可用集为空且不含 *），无法提交" };
+        }
+        const scope = resolveWizardModelScope(template, allowed, input.models);
+        if (scope.empty) {
+          return { notice: "该 Kimi 订阅当前没有可用模型（可用集为空或上游模型列表无交集），无法提交" };
+        }
+        const unavailable = selectedModelKeys.filter((model) => !scope.isAvailable(model));
+        if (unavailable.length > 0) {
+          return {
+            notice: "所选模型不在当前订阅的可用模型范围内（不可用）：" + unavailable.join("、") + "；请取消或改选当前可用模型",
+          };
+        }
+      } else {
+        const allowed = selectedSub?.allowed_models ?? [];
+        if (allowed.length > 0 && !allowed.includes("*")) {
+          const outside = chosenModels.filter((model) => !allowed.includes(model));
+          if (outside.length > 0) {
+            return { notice: "所选模型不在该订阅的可用模型白名单内：" + outside.join("、") };
+          }
         }
       }
       postSteps = [{

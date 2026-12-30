@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 初始化测试环境的数据目录（.local/test/data）：配置缺失时补齐，空的三个库建成网关与管理面能启动的结构，
 # 没有验收账号时建一个平台超管验收账号。已有配置、已有库里的数据、已有账号一律不动，可重复执行。
-# 只读写文件，不构建镜像、不启动容器；起容器见 docs/environments.md。
+# 只读写文件，不构建镜像、不启动容器；起容器见 /Users/luofisher/.orca/process-rules/environments.md。
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

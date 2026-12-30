@@ -586,6 +586,19 @@ async def create_auth_account(request: Request) -> JSONResponse:
     if store is None:
         return main._admin_db_unavailable()
     body = await main._json_body(request)
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error(
+        "account_create",
+        {
+            "login_name": body.get("login_name"),
+            "kind": body.get("kind", "internal"),
+            "role": body.get("role"),
+            "display_name": body.get("display_name"),
+        },
+    )
+    if invalid is not None:
+        return invalid
     invite = body.get("invite", True) is not False
     kind = body.get("kind", "internal")
     login_name = body.get("login_name")
@@ -719,6 +732,11 @@ async def set_auth_account_role(account_id: str, request: Request) -> JSONRespon
         return main._admin_db_unavailable()
     body = await main._json_body(request)
     role = body.get("role")
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error("account_role", {"id": account_id, "role": role})
+    if invalid is not None:
+        return invalid
     if not isinstance(role, str) or role not in main.INTERNAL_ROLES:
         return JSONResponse({"error": "invalid_role", "message": "角色无效。"}, status_code=400)
     try:
@@ -752,6 +770,13 @@ async def _set_account_enabled(account_id: str, request: Request, *, enabled: bo
     ctx = main._session(request)
     if ctx is None:
         return main._unauthorized()
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error(
+        "account_enable" if enabled else "account_disable", {"id": account_id}
+    )
+    if invalid is not None:
+        return invalid
     store = main._get_auth_store()
     if store is None:
         return main._admin_db_unavailable()
@@ -803,6 +828,11 @@ async def invite_auth_account(account_id: str, request: Request) -> JSONResponse
     ctx = main._session(request)
     if ctx is None:
         return main._unauthorized()
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error("account_invite", {"id": account_id})
+    if invalid is not None:
+        return invalid
     store = main._get_auth_store()
     if store is None:
         return main._admin_db_unavailable()
@@ -980,6 +1010,11 @@ async def reset_auth_account_password(account_id: str, request: Request) -> JSON
     ctx = main._session(request)
     if ctx is None:
         return main._unauthorized()
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error("account_reset_password", {"id": account_id})
+    if invalid is not None:
+        return invalid
     store = main._get_auth_store()
     if store is None:
         return main._admin_db_unavailable()

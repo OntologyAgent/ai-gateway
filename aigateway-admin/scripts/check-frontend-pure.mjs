@@ -47,6 +47,7 @@ import "../tests/frontend/systemInfo.test.mjs";
 import "../tests/frontend/pendingNotice.test.mjs";
 import "../tests/frontend/emptyEndpointsReload.test.mjs";
 import "../tests/frontend/providerModelManage.test.mjs";
+import "../tests/frontend/formChatParity.test.mjs";
 import "../tests/frontend/kimiSubscriptionModels.test.mjs";
 import "../tests/frontend/chatLogs.test.mjs";
 import "../tests/frontend/chatReadToolsCoverage.test.mjs";

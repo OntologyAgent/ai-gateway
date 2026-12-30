@@ -76,6 +76,7 @@ WRITE_KIND_ORDER = (
     "subscription_lifecycle_run",
     "cost_allocation_run",
     "model_sync",
+    "usage_rebuild",
     "alert_channel_upsert",
     "alert_rule_upsert",
     "alert_silence_add",

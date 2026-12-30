@@ -65,10 +65,24 @@ def update_data_model(surface_id: str, value: dict, path: str = "/") -> dict:
     }
 
 
+def _bounded_diagnostic(text: object, limit: int = 300) -> str:
+    """诊断只保留单行可读文本：去掉控制字符并限长，避免长名或换行撑爆展示与日志。"""
+    cleaned = "".join(ch for ch in str(text) if ch >= " " and ch != "\x7f")
+    if len(cleaned) > limit:
+        cleaned = cleaned[: limit - 1] + "…"
+    return cleaned
+
+
+def _label(value: object, limit: int = 40) -> str:
+    """诊断里引用的 id、组件类型名与属性名：去控制字符并截短。"""
+    return _bounded_diagnostic(value, limit)
+
+
 def sanitize_components(components: list[dict]) -> tuple[list[dict], list[str]]:
     """按目录与属性白名单清洗组件；返回（留下的, 诊断）。
 
     未知组件整条丢掉；已知组件里越界的属性逐个丢掉；rows / series 截到上限并标 truncated。
+    诊断只带组件 id、类型名、属性名与计数，不回显属性值或单元格内容。
     """
     kept: list[dict] = []
     diagnostics: list[str] = []
@@ -77,32 +91,58 @@ def sanitize_components(components: list[dict]) -> tuple[list[dict], list[str]]:
             diagnostics.append("组件不是对象，已丢弃")
             continue
         name = raw.get("component")
-        if name not in COMPONENTS:
-            diagnostics.append("目录里没有组件 %r，已丢弃" % (name,))
-            continue
-        allowed = ALLOWED_PROPS[name]
         component_id = str(raw.get("id") or "")
-        if not component_id:
-            diagnostics.append("%s 缺 id，已丢弃" % name)
+        if name not in COMPONENTS:
+            if component_id:
+                diagnostics.append(
+                    _bounded_diagnostic(
+                        "组件 %s 的类型 %s 不在目录里，已丢弃" % (_label(component_id), _label(name))
+                    )
+                )
+            else:
+                diagnostics.append(
+                    _bounded_diagnostic("组件（缺 id）的类型 %s 不在目录里，已丢弃" % _label(name))
+                )
             continue
+        type_label = _label(name)
+        if not component_id:
+            diagnostics.append(_bounded_diagnostic("组件 %s 缺 id，已丢弃" % type_label))
+            continue
+        id_label = _label(component_id)
+        allowed = ALLOWED_PROPS[name]
         clean: dict = {"id": component_id, "component": name}
+        truncated = False
         for key, value in raw.items():
             if key in ("id", "component"):
                 continue
             if key not in allowed:
-                diagnostics.append("%s.%s 不在目录属性表里，已丢弃" % (name, key))
+                diagnostics.append(
+                    _bounded_diagnostic(
+                        "组件 %s（%s）的属性 %s 不在目录属性表里，已丢弃" % (id_label, type_label, _label(key))
+                    )
+                )
                 continue
-            if key == "rows" and isinstance(value, list):
-                if len(value) > MAX_TABLE_ROWS:
-                    diagnostics.append("%s.rows 超过 %d 行，已截断" % (name, MAX_TABLE_ROWS))
-                    value = value[:MAX_TABLE_ROWS]
-                    clean["truncated"] = True
-            if key == "series" and isinstance(value, list):
-                if len(value) > MAX_SERIES:
-                    diagnostics.append("%s.series 超过 %d 根，已截断" % (name, MAX_SERIES))
-                    value = value[:MAX_SERIES]
-                    clean["truncated"] = True
+            if key == "rows" and isinstance(value, list) and len(value) > MAX_TABLE_ROWS:
+                diagnostics.append(
+                    _bounded_diagnostic(
+                        "组件 %s（%s）超过 %d 行（共 %d 行），已截断为 %d 行"
+                        % (id_label, type_label, MAX_TABLE_ROWS, len(value), MAX_TABLE_ROWS)
+                    )
+                )
+                value = value[:MAX_TABLE_ROWS]
+                truncated = True
+            if key == "series" and isinstance(value, list) and len(value) > MAX_SERIES:
+                diagnostics.append(
+                    _bounded_diagnostic(
+                        "组件 %s（%s）超过 %d 根（共 %d 根），已截断为 %d 根"
+                        % (id_label, type_label, MAX_SERIES, len(value), MAX_SERIES)
+                    )
+                )
+                value = value[:MAX_SERIES]
+                truncated = True
             clean[key] = value
+        if truncated:
+            clean["truncated"] = True
         if name == "Table" and "rows" in clean and not clean["rows"]:
             clean["empty"] = True
         kept.append(clean)
@@ -322,9 +362,21 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 str(result.get("label") or "UTC"),
                 str(result.get("stored_label") or "UTC"),
                 "是" if result.get("rebuild_required") else "否",
+                "是" if result.get("rebuilding") else "否",
             ]
         ]
-        return [table_block(prefix + "-tz", "统计时区", ["当前偏移", "标签", "已生成偏移", "待重算"], rows)], []
+        blocks = [
+            table_block(
+                prefix + "-tz",
+                "统计时区",
+                ["当前偏移", "标签", "已生成偏移", "待重算", "正在重建"],
+                rows,
+            )
+        ]
+        note = str(result.get("note") or "")
+        if note:
+            blocks.append(text_block(prefix + "-tz-note", note))
+        return blocks, []
     if name == "usage_health":
         gateway = result.get("gateway") if isinstance(result.get("gateway"), dict) else {}
         queue = gateway.get("queue") if isinstance(gateway.get("queue"), dict) else {}
@@ -1680,7 +1732,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             for store in result.get("stores", [])
         ]
         return [table_block(prefix + "-schema", "库结构", ["库", "结构", "最近迁移", "缺的列"], rows)], []
-    return [], ["没有为工具 %s 定义组件" % name]
+    return [], [_bounded_diagnostic("没有为工具 %s 定义组件" % _label(name, 80))]
 
 
 # ─── 自检 ────────────────────────────────────────────────────────────────────

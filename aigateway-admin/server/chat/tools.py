@@ -1475,7 +1475,7 @@ def tool_usage_summary(args: dict) -> dict:
         messages = {
             "usage_db_not_configured": "管理面没有接用量库",
             "usage_summary_not_ready": "用量汇总表未建，请先运行 admin migrate --usage",
-            "usage_summary_rebuild_required": "统计时区已变更，请先重载网关并运行 admin rebuild-usage-daily 重算日汇总",
+            "usage_summary_rebuild_required": "统计时区已变更，日汇总正在重建或需重试，请在系统信息页或对话里重试重建",
             "usage_db_unreadable": "用量库读不了",
         }
         return {"ok": False, "error": messages.get(exc.code, exc.detail or exc.code)}
@@ -1526,7 +1526,7 @@ def tool_usage_unpriced(args: dict) -> dict:
         messages = {
             "usage_db_not_configured": "管理面没有接用量库",
             "usage_summary_not_ready": "用量汇总表未建，请先运行 admin migrate --usage",
-            "usage_summary_rebuild_required": "统计时区已变更，请先重载网关并运行 admin rebuild-usage-daily 重算日汇总",
+            "usage_summary_rebuild_required": "统计时区已变更，日汇总正在重建或需重试，请在系统信息页或对话里重试重建",
             "usage_db_unreadable": "用量库读不了",
             "invalid_parameters": "查询参数不合法",
         }
@@ -1807,6 +1807,16 @@ def tool_usage_timezone_status(args: dict) -> dict:
         stored = main.stored_day_offset(main.USAGE_DB)
         usage_ready = bool(main.USAGE_DB and Path(main.USAGE_DB).exists())
         effective_stored = stored if stored is not None else 0
+        rebuild_required = bool(usage_ready and effective_stored != offset)
+        from server.system import usage_rebuild
+
+        rebuilding = usage_rebuild.is_rebuilding()
+        if rebuilding:
+            note = "日汇总正在重建，期间用量汇总查询不可用；完成后请重试查询"
+        elif rebuild_required:
+            note = usage_rebuild.RETRY_HINT
+        else:
+            note = "日汇总已按当前统计时区生成；如需按当前时区全量重算，可在系统信息页或对话里重试重建"
         return {
             "ok": True,
             "key": main.DAY_OFFSET_KEY,
@@ -1817,7 +1827,9 @@ def tool_usage_timezone_status(args: dict) -> dict:
             "stored_offset_minutes": stored,
             "stored_label": main.offset_label(effective_stored),
             "usage_db_configured": usage_ready,
-            "rebuild_required": bool(usage_ready and effective_stored != offset),
+            "rebuild_required": rebuild_required,
+            "rebuilding": rebuilding,
+            "note": note,
         }
     except Exception as exc:
         return {"ok": False, "error": "统计时区读不了（%s）" % type(exc).__name__}
@@ -2710,7 +2722,7 @@ READ_TOOLS = [
     },
     {
         "name": "usage_timezone_status",
-        "summary": "统计时区设置与日汇总实况：当前偏移、标签、已生成的偏移、是否待重载并重算（rebuild_required）。",
+        "summary": "统计时区设置与日汇总实况：当前偏移、标签、已生成的偏移、是否待重载并重算（rebuild_required）、是否正在重建（rebuilding）与重试提示。",
         "properties": {},
         "required": [],
         "handler": tool_usage_timezone_status,

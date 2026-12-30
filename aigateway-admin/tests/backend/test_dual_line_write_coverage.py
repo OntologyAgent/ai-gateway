@@ -41,6 +41,7 @@ DIRECT_API_KINDS = {
     "tracking_proposal_reject",
     "tracking_run",
     "model_sync",
+    "usage_rebuild",
 }
 
 # 直接接口类写操作对应的页面/对话共用 HTTP 路由与权限动作。
@@ -57,6 +58,7 @@ DIRECT_API_ROUTES = {
     "tracking_proposal_reject": ("POST", "/api/tracking/proposals/tp_1/reject", "config.write"),
     "tracking_run": ("POST", "/api/tracking/run", "config.write"),
     "model_sync": ("POST", "/api/providers/deepseek/model-sync", "probe.run"),
+    "usage_rebuild": ("POST", "/api/system/usage-rebuild", "config.write"),
     "subscription_lifecycle_run": ("POST", "/api/subscriptions/lifecycle/run", "price.write"),
     "cost_allocation_run": ("POST", "/api/costs/allocation/run", "price.write"),
     "alert_channel_upsert": ("POST", "/api/alerts/channels", "alert.write"),
@@ -106,8 +108,8 @@ EXPECTED_SENSITIVE_OPS = {
 
 class WriteKindsCoverageTests(unittest.TestCase):
     def test_all_74_write_kinds_have_form_spec_and_permission_action(self) -> None:
-        self.assertEqual(len(WRITE_KIND_ORDER), 77)
-        self.assertEqual(len(set(WRITE_KIND_ORDER)), 77)
+        self.assertEqual(len(WRITE_KIND_ORDER), 78)
+        self.assertEqual(len(set(WRITE_KIND_ORDER)), 78)
         self.assertEqual(set(WRITE_KIND_ORDER), set(chat_write.WRITE_KINDS))
         self.assertEqual(set(WRITE_KIND_ORDER), set(perm.WRITE_KIND_ACTIONS))
         for kind in WRITE_KIND_ORDER:

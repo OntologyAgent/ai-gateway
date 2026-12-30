@@ -480,6 +480,40 @@ def prefill_reload(args: dict) -> tuple[dict | None, str | None]:
     }, None
 
 
+def prefill_usage_rebuild(args: dict) -> tuple[dict | None, str | None]:
+    """重试重建用量日汇总的只读预填：当前配置、已生成偏移、待重建与重建进行中状态。"""
+    main = _admin()
+    try:
+        offset = main.reporting_offset_minutes(main.REGISTRY_DB)
+        current = main.normalize_offset(offset)
+        label = main.offset_label(offset)
+        usage_ready = bool(main.USAGE_DB and Path(main.USAGE_DB).exists())
+        stored = main.stored_day_offset(main.USAGE_DB) if usage_ready else None
+        stored_value = stored if stored is not None else 0
+        rebuild_required = bool(usage_ready and stored_value != offset)
+        from server.system import usage_rebuild
+
+        rebuilding = usage_rebuild.is_rebuilding()
+    except Exception as exc:
+        return None, "统计时区读不了（%s）" % type(exc).__name__
+    if not usage_ready:
+        stored_text = "未接用量库"
+    elif rebuild_required:
+        stored_text = main.offset_label(stored_value) + "（与当前配置不一致，待重做日汇总）"
+    else:
+        stored_text = main.offset_label(stored_value) + "（与当前配置一致）"
+    if rebuilding:
+        stored_text += "（重建进行中）"
+    return {
+        "key": "usage.day_offset",
+        "current": label + "（" + current + "）",
+        "stored": stored_text,
+        "rebuild_required": rebuild_required,
+        "rebuilding": rebuilding,
+        "scope": "先重载网关再按当前统计时区重建，不改时区",
+    }, None
+
+
 def prefill_setting_upsert(args: dict) -> tuple[dict | None, str | None]:
     main = _admin()
     key = str(args.get("key") or getattr(main, "DAY_OFFSET_KEY", "usage.day_offset") or "usage.day_offset").strip() or "usage.day_offset"
@@ -497,7 +531,7 @@ def prefill_setting_upsert(args: dict) -> tuple[dict | None, str | None]:
         stored_text = (
             "未接用量库"
             if not usage_ready
-            else main.offset_label(stored_value) + ("（与配置不一致，保存重载后需重跑日汇总）" if rebuild else "（已按当前统计时区生成）")
+            else main.offset_label(stored_value) + ("（与配置不一致，保存后会自动重载并重建日汇总）" if rebuild else "（已按当前统计时区生成）")
         )
     except Exception as exc:
         return None, "统计时区读不了（%s）" % type(exc).__name__

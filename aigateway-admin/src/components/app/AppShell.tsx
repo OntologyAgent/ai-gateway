@@ -21,6 +21,7 @@ const titles: Record<string, string> = {
   "/changes": "变更记录",
   "/pending": "待重载",
   "/usage": "用量事件",
+  "/chat-logs": "对话日志",
   "/usage-summary": "用量汇总",
   "/subscriptions": "订阅管理",
   "/cost-allocation": "订阅分摊",

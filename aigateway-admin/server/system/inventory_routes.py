@@ -111,6 +111,11 @@ async def provider_model_sync(request: Request, provider_id: str) -> JSONRespons
     main = _main()
     if main._session(request) is None:
         return main._unauthorized()
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error("model_sync", {"provider_id": provider_id})
+    if invalid is not None:
+        return invalid
     if not main._ENDPOINT_ID.fullmatch(provider_id):
         return JSONResponse({"ok": False, "error": "invalid_provider_id"}, status_code=422)
     from server.system import model_sync

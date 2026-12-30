@@ -246,13 +246,13 @@ function ReauthDialog({ request, onClose }: { request: ReauthRequest | null; onC
   );
 }
 
-/** 平台超管配置账号入驻：系统邮件、邀请模板、自助注册与默认开通策略、投递记录。 */
+/** 账号入驻设置：按 onboarding.read 只读查看，写控件按 onboarding.write 控制。 */
 export function Onboarding() {
   const can = useCan();
-  if (!can("onboarding.write")) {
+  if (!can("onboarding.read")) {
     return (
       <div className="glass rounded-card">
-        <TableState kind="forbidden" title="无权限访问账号入驻设置" description="该页面仅对具备 onboarding.write 权限的平台超管开放。" />
+        <TableState kind="forbidden" title="无权限访问账号入驻设置" description="该页面仅对具备 onboarding.read 权限的账号开放。" />
       </div>
     );
   }
@@ -260,6 +260,8 @@ export function Onboarding() {
 }
 
 function OnboardingContent() {
+  const can = useCan();
+  const canWrite = can("onboarding.write");
   const [tab, setTab] = useState<OnboardingTab>("mail");
   const [reauth, setReauth] = useState<ReauthRequest | null>(null);
 
@@ -481,6 +483,7 @@ function OnboardingContent() {
   }
 
   function saveMail() {
+    if (!canWrite) return;
     if (!mailDraft || !mail) return;
     const payload = buildMailSettingsPayload(mailDraft, { password: mailPassword, clearPassword: mailClearPassword });
     setReauth({
@@ -511,6 +514,7 @@ function OnboardingContent() {
   }
 
   function sendMailTest() {
+    if (!canWrite) return;
     const to = testTo.trim();
     if (!to) {
       setTestError("请输入测试收件邮箱");
@@ -590,6 +594,7 @@ function OnboardingContent() {
   }
 
   async function runPreview() {
+    if (!canWrite) return;
     if (!templateDraft || !validateCurrentTemplate()) return;
     setTemplateBusy("preview");
     setTemplatePreview(null);
@@ -607,6 +612,7 @@ function OnboardingContent() {
   }
 
   function saveTemplate() {
+    if (!canWrite) return;
     if (!templateDraft || !validateCurrentTemplate()) return;
     const key = templateKey;
     const draft = templateDraft;
@@ -635,6 +641,7 @@ function OnboardingContent() {
   }
 
   function resetTemplate() {
+    if (!canWrite) return;
     const key = templateKey;
     setReauth({
       title: "恢复默认模板：" + templateKeyText(key),
@@ -661,6 +668,7 @@ function OnboardingContent() {
   }
 
   function sendTemplateTest() {
+    if (!canWrite) return;
     const to = templateTestTo.trim();
     if (!to) {
       setTemplateError("请输入测试收件邮箱");
@@ -723,6 +731,7 @@ function OnboardingContent() {
   }
 
   function savePolicy() {
+    if (!canWrite) return;
     if (!policyDraft) return;
     const parsedDomains = parseDomainList(policyDraft.allowed_email_domains_text);
     setDomainInputErrors(parsedDomains.errors);
@@ -780,6 +789,7 @@ function OnboardingContent() {
   }
 
   function retryDelivery(delivery: MailDelivery) {
+    if (!canWrite) return;
     setReauth({
       title: "重试投递：" + delivery.id,
       description: "将失败的投递重新入队需要输入当前账号密码再次验证。",
@@ -1084,10 +1094,12 @@ function OnboardingContent() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <Button type="submit" className="h-8.5 bg-primary" disabled={mailSaving}>
-                      {mailSaving ? <Loader2 className="size-3.5 animate-spin" /> : null}
-                      {mailSaving ? "保存中…" : "保存邮件配置"}
-                    </Button>
+                    {canWrite ? (
+                      <Button type="submit" className="h-8.5 bg-primary" disabled={mailSaving}>
+                        {mailSaving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                        {mailSaving ? "保存中…" : "保存邮件配置"}
+                      </Button>
+                    ) : null}
                   </div>
                 </form>
               </section>
@@ -1111,9 +1123,11 @@ function OnboardingContent() {
                   />
                   {testError ? <div role="alert" className="mt-1.5 text-[length:var(--text-table)] text-destructive">{testError}</div> : null}
                   <div className="mt-3 flex flex-wrap items-center gap-2">
-                    <Button type="button" className="h-8.5 bg-primary" onClick={sendMailTest} disabled={!testTo.trim()}>
-                      发送测试邮件
-                    </Button>
+                    {canWrite ? (
+                      <Button type="button" className="h-8.5 bg-primary" onClick={sendMailTest} disabled={!testTo.trim()}>
+                        发送测试邮件
+                      </Button>
+                    ) : null}
                     <Button type="button" variant="outline" className="h-8.5" onClick={() => void refreshDeliveries()}>
                       <RefreshCw className="mr-1.5 size-3.5" /> 刷新投递
                     </Button>
@@ -1247,18 +1261,24 @@ function OnboardingContent() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <Button type="button" variant="outline" className="h-8.5" onClick={() => void runPreview()} disabled={templateBusy !== null}>
-                      {templateBusy === "preview" ? <Loader2 className="size-3.5 animate-spin" /> : null}
-                      {templateBusy === "preview" ? "预览中…" : "预览模板"}
-                    </Button>
-                    <Button type="submit" className="h-8.5 bg-primary" disabled={templateBusy !== null}>
-                      {templateBusy === "save" ? <Loader2 className="size-3.5 animate-spin" /> : null}
-                      {templateBusy === "save" ? "保存中…" : "保存模板"}
-                    </Button>
-                    <Button type="button" variant="outline" className="h-8.5" onClick={resetTemplate} disabled={templateBusy !== null}>
-                      {templateBusy === "reset" ? <Loader2 className="size-3.5 animate-spin" /> : null}
-                      {templateBusy === "reset" ? "恢复中…" : "恢复默认"}
-                    </Button>
+                    {canWrite ? (
+                      <Button type="button" variant="outline" className="h-8.5" onClick={() => void runPreview()} disabled={templateBusy !== null}>
+                        {templateBusy === "preview" ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                        {templateBusy === "preview" ? "预览中…" : "预览模板"}
+                      </Button>
+                    ) : null}
+                    {canWrite ? (
+                      <Button type="submit" className="h-8.5 bg-primary" disabled={templateBusy !== null}>
+                        {templateBusy === "save" ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                        {templateBusy === "save" ? "保存中…" : "保存模板"}
+                      </Button>
+                    ) : null}
+                    {canWrite ? (
+                      <Button type="button" variant="outline" className="h-8.5" onClick={resetTemplate} disabled={templateBusy !== null}>
+                        {templateBusy === "reset" ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                        {templateBusy === "reset" ? "恢复中…" : "恢复默认"}
+                      </Button>
+                    ) : null}
                   </div>
 
                   <div className="border-t border-border/60 pt-3">
@@ -1273,10 +1293,12 @@ function OnboardingContent() {
                         placeholder="you@example.com"
                         className="h-9 max-w-[320px] rounded-ctl text-[length:var(--text-control)]"
                       />
-                      <Button type="button" variant="outline" className="h-8.5" onClick={sendTemplateTest} disabled={!templateTestTo.trim() || templateBusy !== null}>
-                        {templateBusy === "test" ? <Loader2 className="size-3.5 animate-spin" /> : null}
-                        {templateBusy === "test" ? "发送中…" : "测试发送"}
-                      </Button>
+                      {canWrite ? (
+                        <Button type="button" variant="outline" className="h-8.5" onClick={sendTemplateTest} disabled={!templateTestTo.trim() || templateBusy !== null}>
+                          {templateBusy === "test" ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                          {templateBusy === "test" ? "发送中…" : "测试发送"}
+                        </Button>
+                      ) : null}
                     </div>
                     <p className="mt-1 text-[length:var(--text-caption)] text-faint">测试发送使用当前已保存版本，不会发送未保存的草稿。</p>
                     {templateTestDelivery ? (
@@ -1543,10 +1565,12 @@ function OnboardingContent() {
                     <span>我已了解并确认继续保存：默认模型将写入默认团队/项目并影响其现有成员。</span>
                   </label>
                   <div className="mt-4 flex items-center gap-2">
-                    <Button type="submit" className="h-8.5 bg-primary" disabled={policySaving}>
-                      {policySaving ? <Loader2 className="size-3.5 animate-spin" /> : null}
-                      {policySaving ? "保存中…" : "保存策略"}
-                    </Button>
+                    {canWrite ? (
+                      <Button type="submit" className="h-8.5 bg-primary" disabled={policySaving}>
+                        {policySaving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                        {policySaving ? "保存中…" : "保存策略"}
+                      </Button>
+                    ) : null}
                   </div>
                 </section>
               </form>
@@ -1609,7 +1633,7 @@ function OnboardingContent() {
                           {delivery.last_error ? <span className="ml-1.5 font-mono text-[length:var(--text-caption)] text-destructive break-all">{delivery.last_error}</span> : null}
                         </TableCell>
                         <TableCell className="pr-4.5 text-right">
-                          {delivery.status === "failed" ? (
+                          {delivery.status === "failed" && canWrite ? (
                             <Button
                               type="button"
                               variant="ghost"

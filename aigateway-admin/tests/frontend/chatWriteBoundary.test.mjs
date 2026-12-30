@@ -145,7 +145,7 @@ test("AC-2 对话不提供入驻、组织/团队邀请与 SSO 写表单动作，
 
 test("AC-2 入驻、邀请、SSO 页面入口与权限保持不变", () => {
   const app = source("App.tsx");
-  assert.match(app, /path="onboarding"[\s\S]{0,160}action="onboarding\.write"[\s\S]{0,80}<Onboarding/);
+  assert.match(app, /path="onboarding"[\s\S]{0,160}action="onboarding\.read"[\s\S]{0,80}<Onboarding/, "入驻页路由按 #122 改挂 onboarding.read 只读放行");
   assert.match(app, /path="security"[\s\S]{0,120}<Security/);
   assert.match(app, /path="organizations\/:id"[\s\S]{0,120}<OrganizationDetail/);
   assert.match(app, /path="teams\/:id"[\s\S]{0,120}<TeamDetail/);

@@ -185,12 +185,17 @@ class ChatToolTrimmingTests(ChatToolPermissionBase):
             self.assertEqual(tools, _tools_for_role(role), role)
             counts[role] = len(tools)
 
-        self.assertEqual(counts["platform_admin"], 128)
+        self.assertEqual(counts["platform_admin"], 129)
         self.assertEqual(counts["internal_readonly"], 49)
+
+        self.role = "platform_admin"
+        admin = (await self.client.get("/api/chat/info")).json()["tools"]
+        self.assertIn("propose_usage_rebuild", admin)
 
         self.role = "internal_readonly"
         readonly = (await self.client.get("/api/chat/info")).json()["tools"]
         self.assertFalse(any(name.startswith("propose_") for name in readonly), readonly)
+        self.assertNotIn("propose_usage_rebuild", readonly)
         for name in ("list_keys", "usage_events", "list_auth_events", "list_provider_balances"):
             self.assertIn(name, readonly)
         for name in ("list_accounts", "list_permission_matrix", "probe_endpoint", "provider_model_diff"):
@@ -208,6 +213,7 @@ class ChatToolTrimmingTests(ChatToolPermissionBase):
             "propose_key_create",
             "propose_provider_upsert",
             "propose_reload",
+            "propose_usage_rebuild",
             "list_accounts",
             "list_permission_matrix",
             "list_auth_events",
@@ -216,7 +222,13 @@ class ChatToolTrimmingTests(ChatToolPermissionBase):
 
         self.role = "ops"
         ops = (await self.client.get("/api/chat/info")).json()["tools"]
-        for name in ("probe_endpoint", "provider_model_diff", "propose_provider_upsert", "propose_reload"):
+        for name in (
+            "probe_endpoint",
+            "provider_model_diff",
+            "propose_provider_upsert",
+            "propose_reload",
+            "propose_usage_rebuild",
+        ):
             self.assertIn(name, ops)
         for name in (
             "propose_price_publish",

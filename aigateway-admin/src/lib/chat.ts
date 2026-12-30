@@ -8,7 +8,8 @@ export type ChatInfo = {
   history_limit: number;
 };
 
-export type ChatEvent = { event: string; data: Record<string, unknown> };
+/** SSE 事件：每轮首帧 text.delta 文本为空且固定带 conversation_id，其余事件按需带字段。 */
+export type ChatEvent = { event: string; data: Record<string, unknown> & { conversation_id?: string; text?: string } };
 
 export type ChatMessage = { role: "user" | "assistant"; content: string };
 

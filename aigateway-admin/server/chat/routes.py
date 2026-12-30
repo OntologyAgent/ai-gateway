@@ -235,6 +235,15 @@ def _history_for_model(messages: list[dict]) -> list[dict]:
     return messages[-MAX_HISTORY:]
 
 
+def _remember_turn(conversation: dict, message: str, answer: str) -> None:
+    """把本轮写进会话内存历史（规则同正常轮次）：取消收尾补写时不能让刷新丢掉半截回答。"""
+    updated = conversation["messages"] + [{"role": "user", "content": message}]
+    if answer:
+        updated.append({"role": "assistant", "content": answer})
+    conversation["messages"] = updated[-MAX_HISTORY:]
+    conversation["updated_at"] = time.time()
+
+
 def tool_propose_change(args: dict) -> dict:
     """只出一张预填表单的规格；不写库、不预览——预览由人在界面上点开。"""
     kind = str(args.get("kind") or "").strip()
@@ -351,6 +360,13 @@ def run_tool(name: str, args: dict, role: str | None = None) -> dict:
 
 def _sse(event: str, data: dict) -> str:
     return "event: " + event + "\ndata: " + json.dumps(data, ensure_ascii=False) + "\n\n"
+
+
+def _emit_text(turn: dict, text: str) -> str:
+    """发一段 text.delta 前先累计到本轮回答：面板显示什么，取消/中断后日志和会话就存什么。"""
+    if text:
+        turn["answer"] = (turn.get("answer") or "") + text
+    return _sse("text.delta", {"text": text})
 
 
 def _error_message(status: int) -> tuple[str, str]:
@@ -520,7 +536,7 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
             if kind == "text":
                 text_parts.append(payload)
                 final_text.append(payload)
-                yield _sse("text.delta", {"text": payload})
+                yield _emit_text(turn, payload)
             elif kind == "reasoning":
                 # 思考内容不展示、不落历史，但要原样带回下一轮（见下面的 assistant 消息）。
                 reasoning_parts.append(payload)
@@ -534,7 +550,6 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
                 code, text = payload
                 turn["status"] = "error"
                 turn["error"] = code + ": " + text
-                turn["answer"] = "".join(final_text).strip()
                 yield _sse("error", {"code": code, "message": text})
                 yield _sse("done", {"conversation_id": _current_id(conversation), "model": _model(), "truncated": False})
                 return
@@ -553,7 +568,7 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
                 working.append({"role": "user", "content": NUDGE})
                 continue
             if leaked:
-                yield _sse("text.delta", {"text": LEAK_NOTE})
+                yield _emit_text(turn, LEAK_NOTE)
                 diagnostics.append("上游把工具调用写成了正文标记，已拦下")
                 break
             if (
@@ -571,7 +586,7 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
             break
         if round_index >= MAX_TOOL_ROUNDS:
             # 兜底：理论上这一轮已经不给工具了；模型仍要调就不再执行，直接收尾
-            yield _sse("text.delta", {"text": "（工具轮次已到上限，先给到这里）"})
+            yield _emit_text(turn, "（工具轮次已到上限，先给到这里）")
             break
 
         assistant_turn = {
@@ -632,6 +647,7 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
     turn["answer"] = answer
     conversation["messages"] = (history + [{"role": "user", "content": message}, {"role": "assistant", "content": answer}])[-MAX_HISTORY:]
     conversation["updated_at"] = time.time()
+    turn["history_written"] = True
     yield _sse("done", {"conversation_id": _current_id(conversation), "model": _model(), "truncated": False, "diagnostics": diagnostics})
 
 
@@ -736,7 +752,7 @@ async def chat(request: Request):
         return JSONResponse({"error": "message_too_long"}, status_code=422)
 
     owner_id = None if _is_platform_admin(role) else ctx.get("account_id")
-    cid, conversation, fresh = _conversation((body or {}).get("conversation_id"), owner_id)
+    cid, conversation, _fresh = _conversation((body or {}).get("conversation_id"), owner_id)
     if cid in _inflight:
         return JSONResponse({"error": "conversation_busy"}, status_code=409)
     _inflight.add(cid)
@@ -750,13 +766,15 @@ async def chat(request: Request):
 
     async def generator():
         try:
-            if fresh:
-                yield _sse("text.delta", {"text": ""})
+            # 每轮首帧都带会话编号：既兼容旧前端忽略空增量，也让新前端在停止前就能记住编号。
+            yield _sse("text.delta", {"text": "", "conversation_id": cid})
             async for chunk in _reply(message, conversation, role, turn):
                 yield chunk
         except asyncio.CancelledError:
             turn["status"] = "cancelled"
             turn["error"] = "client_disconnected"
+            if not turn.get("history_written"):
+                _remember_turn(conversation, message, turn.get("answer") or "")
             raise
         except Exception as exc:  # 不把内部细节抛给界面
             turn["status"] = "error"

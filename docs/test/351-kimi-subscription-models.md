@@ -11,7 +11,7 @@
   - 管理面后端：`unittest` + 临时 SQLite 管理库、登记库与用量库（`TemporaryDirectory` 自动清理）；模板目录与只读历史文件写入临时 JSON 并通过模块路径常量打桩（`DEFAULT_TEMPLATE_PATH` 与历史文件路径属性），不访问网络与真实库。历史夹具结构为 `{"entries":[{"plan_id","template_version","effective_from","models"}]}`，`effective_from` 用 UTC 秒级 RFC 3339 时间；订阅、套餐、绑定操作走现有服务与变更计划/应用入口。
   - 管理面前端：`node --test` 纯函数测试与源码接线断言；`buildProviderWizardSubmit` 直接导入 `src/lib/providerWizardOps.ts` 验证提交结果，向导组件接线按源文本断言（沿用 `tests/frontend/systemInfo.test.mjs` 做法）；测试文件注册进 `scripts/check-frontend-pure.mjs`。
 
-## 逐条验收条件（AC）覆盖
+## 逐条 AC 覆盖
 
 | 验收条件 | 测试名 | 验证方式 | 失败证据 | 人工验收步骤 |
 | --- | --- | --- | --- | --- |

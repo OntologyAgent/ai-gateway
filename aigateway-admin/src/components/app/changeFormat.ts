@@ -133,6 +133,8 @@ export const opLabels: Record<string, { label: string; verb: string }> = {
   "provider.upsert": { label: "接入方", verb: "" },
   "provider.disable": { label: "接入方", verb: "停用" },
   "provider.set_secret": { label: "换密钥", verb: "" },
+  "mcp_credential.set": { label: "MCP 凭证", verb: "设置 / 更换" },
+  "mcp_credential.remove": { label: "MCP 凭证", verb: "删除" },
   "agent.upsert": { label: "Agent", verb: "" },
   "agent.disable": { label: "Agent", verb: "停用" },
   "agent.enable": { label: "Agent", verb: "启用" },

@@ -86,6 +86,28 @@ export type UsageEvent = {
   usage_state: string | null;
   latency_ms: number | null;
   ttft_ms: number | null;
+  /** #352：MCP 桥接实际执行的工具调用次数（非桥接与老库为 null）。 */
+  mcp_tool_calls: number | null;
+  /** #352：MCP 桥接实际上游轮数（含最终回答轮；非桥接与老库为 null）。 */
+  mcp_rounds: number | null;
+};
+
+/** #352：按请求的 MCP 工具调用明细（不含地址、令牌、参数与结果正文）。 */
+export type McpToolCallDetail = {
+  call_index: number;
+  round: number;
+  server_name: string;
+  tool_name: string;
+  outcome: string;
+  duration_ms: number;
+};
+
+export type UsageEventByRequest = {
+  sampled_at: string;
+  event: UsageEvent | null;
+  rejected: Record<string, unknown> | null;
+  estimated_cost: unknown;
+  mcp_calls: McpToolCallDetail[];
 };
 
 export type UsageEventFilter = {

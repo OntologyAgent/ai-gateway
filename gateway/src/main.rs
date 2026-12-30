@@ -227,7 +227,9 @@ pub async fn serve(
         usage_day_offset.store(loaded.day_offset_minutes(), Ordering::Relaxed);
     }
     // V1.2 运行时设置：登记里有设置就用设置，没有就用启动环境变量。
-    let (_routing_initial, timing_initial, circuit_initial) = match registry.as_ref() {
+    let (_routing_initial, timing_initial, circuit_initial, mcp_circuit_initial) = match registry
+        .as_ref()
+    {
         Some(loaded) => {
             let timing = loaded
                 .timing_policy()
@@ -246,12 +248,18 @@ pub async fn serve(
                     half_open_permits: circuit.half_open_permits,
                 })
                 .unwrap_or_else(|| cfg.circuit.clone());
-            (loaded.routing_policy().clone(), timing, circuit)
+            (
+                loaded.routing_policy().clone(),
+                timing,
+                circuit,
+                loaded.mcp_policy().circuit_config(),
+            )
         }
         None => (
             crate::registry::RoutingPolicy::default(),
             cfg.upstream,
             cfg.circuit.clone(),
+            crate::config::CircuitBreakerConfig::default(),
         ),
     };
     // 被拒请求的落库端：用量 sink 是 sqlite / both 时才有库文件。
@@ -281,6 +289,9 @@ pub async fn serve(
     };
     let state = AppState {
         circuits: std::sync::Arc::new(crate::circuit::CircuitBreakers::new(circuit_initial)),
+        mcp_circuits: std::sync::Arc::new(crate::circuit::CircuitBreakers::new(
+            mcp_circuit_initial,
+        )),
         registry: std::sync::Arc::new(std::sync::RwLock::new(registry)),
         cfg,
         client,

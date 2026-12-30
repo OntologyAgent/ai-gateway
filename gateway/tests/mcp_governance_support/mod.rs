@@ -66,15 +66,23 @@ pub async fn exec_sql(path: &Path, sql: &str) {
         )
         .await
         .expect("打开临时 SQLite");
-    for statement in sql.split(';') {
-        let statement = statement.trim();
-        if statement.is_empty() {
-            continue;
-        }
-        sqlx::query(sqlx::AssertSqlSafe(statement))
+    // 触发器体内含分号，按分号拆分会被截断；含 CREATE TRIGGER 时交给 SQLite 整体解析。
+    if sql.contains("CREATE TRIGGER") {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
             .execute(&pool)
             .await
-            .unwrap_or_else(|e| panic!("执行 SQL 失败: {e}\n{statement}"));
+            .unwrap_or_else(|e| panic!("执行 SQL 失败: {e}\n{sql}"));
+    } else {
+        for statement in sql.split(';') {
+            let statement = statement.trim();
+            if statement.is_empty() {
+                continue;
+            }
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&pool)
+                .await
+                .unwrap_or_else(|e| panic!("执行 SQL 失败: {e}\n{statement}"));
+        }
     }
     pool.close().await;
 }

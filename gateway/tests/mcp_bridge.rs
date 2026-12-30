@@ -1776,6 +1776,7 @@ async fn ac6_connection_failure_classified_without_leaks_and_isolated() {
         .await
         .expect("绑定立即断开的假服务器");
     let addr = listener.local_addr().expect("地址");
+    mcp_bridge_support::allow_test_origin(&addr.to_string());
     let drop_handle = tokio::spawn(async move {
         loop {
             let Ok((tcp, _)) = listener.accept().await else {

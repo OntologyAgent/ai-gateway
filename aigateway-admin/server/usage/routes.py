@@ -710,6 +710,43 @@ def _events_scope_where(scope) -> tuple[list[str], list]:
     return where, args
 
 
+def _event_columns_sql(main) -> str:
+    """固定列清单；老用量库缺新列时以 NULL 别名占位，不拦读取。"""
+    conn = sqlite3.connect(f"file:{main.USAGE_DB}?mode=ro", uri=True, timeout=5)
+    try:
+        present = {row[1] for row in conn.execute("PRAGMA table_info(usage_events)").fetchall()}
+    finally:
+        conn.close()
+    return ", ".join(
+        name if name in present else f"NULL AS {name}"
+        for name in main.EVENT_COLUMNS
+    )
+
+
+def _mcp_calls_for_request(main, request_id: str) -> list[dict]:
+    """按请求取 MCP 工具调用明细；老用量库缺表时按空列表返回。"""
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{main.USAGE_DB}?mode=ro", uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_tool_calls'"
+        ).fetchone()
+        if exists is None:
+            return []
+        rows = conn.execute(
+            "SELECT call_index, round, server_name, tool_name, outcome, duration_ms "
+            "FROM mcp_tool_calls WHERE request_id = ? ORDER BY call_index",
+            (request_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    except sqlite3.Error:
+        return []
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 @router.get("/api/usage/events")
 async def usage_events(
     request: Request,
@@ -779,7 +816,7 @@ async def usage_events(
             args,
         )[0]
         rows = main._usage_query(
-            f"SELECT {', '.join(main.EVENT_COLUMNS)} FROM usage_events WHERE {clause} ORDER BY ts DESC, request_id LIMIT ? OFFSET ?",
+            f"SELECT {_event_columns_sql(main)} FROM usage_events WHERE {clause} ORDER BY ts DESC, request_id LIMIT ? OFFSET ?",
             [*args, limit, offset],
         )
     except sqlite3.Error as exc:
@@ -841,7 +878,7 @@ async def usage_event_by_request(request: Request, request_id: str) -> JSONRespo
     args.append(request_id)
     try:
         rows = main._usage_query(
-            f"SELECT {', '.join(main.EVENT_COLUMNS)} FROM usage_events WHERE {' AND '.join(where)} LIMIT 1",
+            f"SELECT {_event_columns_sql(main)} FROM usage_events WHERE {' AND '.join(where)} LIMIT 1",
             args,
         )
     except sqlite3.Error as exc:
@@ -860,12 +897,14 @@ async def usage_event_by_request(request: Request, request_id: str) -> JSONRespo
         )
     # 被拒表没有组织列，只对不受数据范围限制的账号返回，避免跨组织泄露。
     rejected = _rejected_by_request(main, request_id) if scope.get("unrestricted") else None
+    mcp_calls = _mcp_calls_for_request(main, request_id) if event is not None else []
     return JSONResponse(
         {
             "sampled_at": main._now_iso(),
             "event": event,
             "rejected": rejected,
             "estimated_cost": estimated_cost,
+            "mcp_calls": mcp_calls,
         }
     )
 

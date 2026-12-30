@@ -22,24 +22,50 @@ pub enum BridgeErrorKind {
     ToolNotFound,
     /// 工具执行失败（tools/call 阶段其余失败、isError: true）：502 / api_error。
     ExecutionFailed,
+    /// 地址不在允许范围或解析到受限地址：400 / invalid_request_error。
+    AddressNotAllowed,
+    /// 已保存凭证不可用（总钥匙缺失或解不开）：502 / api_error。
+    CredentialUnavailable,
+    /// MCP 请求超时：504 / api_error。
+    RequestTimedOut,
+    /// MCP 熔断打开：503 / overloaded_error。
+    CircuitOpen,
+    /// 超过工具调用轮数上限：502 / api_error。
+    RoundLimitExceeded,
 }
 
 impl BridgeErrorKind {
     pub fn status(self) -> u16 {
         match self {
-            Self::InvalidDeclaration | Self::NonHttpsUrl | Self::ToolNotFound => 400,
+            Self::InvalidDeclaration
+            | Self::NonHttpsUrl
+            | Self::ToolNotFound
+            | Self::AddressNotAllowed => 400,
             Self::AuthFailed => 401,
-            Self::ConnectionFailed | Self::DiscoveryFailed | Self::ExecutionFailed => 502,
+            Self::ConnectionFailed
+            | Self::DiscoveryFailed
+            | Self::ExecutionFailed
+            | Self::CredentialUnavailable
+            | Self::RoundLimitExceeded => 502,
+            Self::CircuitOpen => 503,
+            Self::RequestTimedOut => 504,
         }
     }
 
     pub fn error_type(self) -> &'static str {
         match self {
-            Self::InvalidDeclaration | Self::NonHttpsUrl | Self::ToolNotFound => {
-                "invalid_request_error"
-            }
+            Self::InvalidDeclaration
+            | Self::NonHttpsUrl
+            | Self::ToolNotFound
+            | Self::AddressNotAllowed => "invalid_request_error",
             Self::AuthFailed => "authentication_error",
-            Self::ConnectionFailed | Self::DiscoveryFailed | Self::ExecutionFailed => "api_error",
+            Self::CircuitOpen => "overloaded_error",
+            Self::ConnectionFailed
+            | Self::DiscoveryFailed
+            | Self::ExecutionFailed
+            | Self::CredentialUnavailable
+            | Self::RequestTimedOut
+            | Self::RoundLimitExceeded => "api_error",
         }
     }
 
@@ -52,6 +78,11 @@ impl BridgeErrorKind {
             Self::DiscoveryFailed => "MCP tool discovery failed",
             Self::ToolNotFound => "MCP tool not found",
             Self::ExecutionFailed => "MCP tool execution failed",
+            Self::AddressNotAllowed => "MCP server address is not allowed",
+            Self::CredentialUnavailable => "MCP server credential unavailable",
+            Self::RequestTimedOut => "MCP server request timed out",
+            Self::CircuitOpen => "MCP server circuit is open",
+            Self::RoundLimitExceeded => "MCP tool call round limit exceeded",
         }
     }
 

@@ -577,7 +577,7 @@ class ChangePlanValidationTests(FormParityBase):
 
 class FormSpecAndParityTests(FormParityBase):
     async def test_ac2_form_spec_matches_field_definitions_for_all_kinds(self):
-        self.assertEqual(len(WRITE_KIND_ORDER), 74)
+        self.assertEqual(len(WRITE_KIND_ORDER), 77)
         before = self.db_snapshots()
         for kind in WRITE_KIND_ORDER:
             with self.subTest(kind=kind):

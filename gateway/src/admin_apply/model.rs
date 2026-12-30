@@ -668,9 +668,20 @@ pub(super) enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expires_at: Option<String>,
     },
-    /// 改一条全局设置（M5.2/M5.3）：当前只支持 usage.day_offset（UTC 或 ±HH:MM）。
+    /// 改一条全局设置（M5.2/M5.3）：支持 usage.day_offset、routing.policy、
+    /// upstream.timing、circuit.policy 与 mcp.policy。
     #[serde(rename = "setting.upsert")]
     SettingUpsert { key: String, value: String },
+    /// #352：写入或更换按来源保存的 MCP 凭证；`secret` 跳过序列化，不进审计与报告。
+    #[serde(rename = "mcp_credential.set")]
+    McpCredentialSet {
+        origin: String,
+        #[serde(skip_serializing)]
+        secret: String,
+    },
+    /// #352：删除一条按来源保存的 MCP 凭证。
+    #[serde(rename = "mcp_credential.remove")]
+    McpCredentialRemove { origin: String },
 }
 
 pub(super) fn default_kind() -> String {
@@ -1026,6 +1037,11 @@ pub(super) fn normalize_setting_value(key: &str, value: &str) -> Option<String> 
         return crate::usage_time::parse_offset_minutes(value)
             .and_then(crate::usage_time::normalize_offset);
     }
+    if key == crate::mcp_bridge::policy::MCP_POLICY_KEY {
+        return crate::mcp_bridge::policy::McpPolicy::parse_json(value)
+            .ok()
+            .map(|policy| policy.canonical_json());
+    }
     if matches!(key, "routing.policy" | "upstream.timing" | "circuit.policy") {
         let parsed: serde_json::Value = serde_json::from_str(value).ok()?;
         if !parsed.is_object() {
@@ -1035,6 +1051,15 @@ pub(super) fn normalize_setting_value(key: &str, value: &str) -> Option<String> 
     }
     None
 }
+
+/// #352：MCP 凭证写入/删除语句。
+pub(super) const MCP_CREDENTIAL_UPSERT_SQL: &str = concat!(
+    "INSERT INTO mcp_credentials (origin, ciphertext, fingerprint, hint, updated_at) ",
+    "VALUES (?1, ?2, ?3, ?4, ?5) ",
+    "ON CONFLICT(origin) DO UPDATE SET ciphertext = excluded.ciphertext, ",
+    "fingerprint = excluded.fingerprint, hint = excluded.hint, updated_at = excluded.updated_at"
+);
+pub(super) const MCP_CREDENTIAL_DELETE_SQL: &str = "DELETE FROM mcp_credentials WHERE origin = ?1";
 
 /// 这份变更动的是哪个库：(动登记库, 动身份库)。
 ///

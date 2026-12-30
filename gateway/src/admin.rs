@@ -390,10 +390,35 @@ pub async fn circuits(State(state): State<AppState>, headers: HeaderMap) -> Resp
         push_route_meta(key, &mut item);
         list.push(serde_json::Value::Object(item));
     }
+    let mcp_config = state.mcp_circuits.config();
+    let mcp_config_view = json!({
+        "failure_threshold": mcp_config.failure_threshold,
+        "open_cooldown_ms": mcp_config.open_cooldown.as_millis() as u64,
+        "half_open_successes": mcp_config.half_open_successes,
+        "half_open_permits": mcp_config.half_open_permits,
+    });
+    let mut mcp_list: Vec<serde_json::Value> = Vec::new();
+    for (key, snap) in state.mcp_circuits.snapshots() {
+        mcp_list.push(json!({
+            "key": key,
+            "state": snap.state.to_string(),
+            "consecutive_failures": snap.consecutive_failures,
+            "consecutive_successes": snap.consecutive_successes,
+            "half_open_in_flight": snap.half_open_in_flight,
+            "opened_at": rfc3339(snap.opened_at_unix),
+            "open_until": rfc3339(snap.open_until_unix),
+            "cooldown_remaining_ms": snap.cooldown_remaining_ms,
+            "last_failure_at": rfc3339(snap.last_failure_at_unix),
+            "loaded": true,
+        }));
+    }
     ok_json(json!({
         "sampled_at": crate::time::rfc3339_now(),
         "config": config_view,
         "circuits": list,
+        // 键名按字典序排在 config 之前，供只读快照按对象查找时稳定命中 MCP 配置。
+        "bridge_mcp_config": mcp_config_view,
+        "mcp_circuits": mcp_list,
     }))
 }
 
@@ -1034,6 +1059,9 @@ pub async fn reload(State(state): State<AppState>, headers: HeaderMap, body: Byt
                 })
                 .unwrap_or_else(|| state.cfg.circuit.clone());
             state.circuits.set_config(circuit);
+            state
+                .mcp_circuits
+                .set_config(loaded.mcp_policy().circuit_config());
             *state
                 .registry
                 .write()

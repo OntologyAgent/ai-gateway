@@ -5,8 +5,11 @@
 //! 对应服务器自己的 `Authorization: Bearer`（可选）、握手后的 `Mcp-Session-Id` 与
 //! `MCP-Protocol-Version`；网关出站客户端不跟随重定向。
 
+use std::time::Duration;
+
 use serde_json::{json, Value};
 
+use crate::secret::SecretString;
 use crate::wire::diagnostics::{Diagnostic, DiagnosticLevel};
 use crate::wire::framing::{extract_data, SseFramer};
 
@@ -56,6 +59,7 @@ impl Stage {
 }
 
 /// 现连一个 MCP 服务器：`initialize` → `notifications/initialized` → `tools/list` 翻页取全。
+#[cfg(test)]
 pub async fn discover_server(
     http: &reqwest::Client,
     decl: &ServerDecl,
@@ -175,6 +179,7 @@ fn parse_tool(tool: &Value) -> Option<McpTool> {
 }
 
 /// 执行一次 `tools/call`：只保留文本结果；`isError: true`、RPC 错误与 HTTP 失败按类别返回。
+#[cfg(test)]
 pub async fn call_tool(
     http: &reqwest::Client,
     server: &DiscoveredServer,
@@ -240,6 +245,333 @@ pub async fn call_tool(
     Ok(ToolCallOutput { text_blocks, text })
 }
 
+/// #352：一次 MCP 逻辑操作的超时与重试参数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RpcLimits {
+    /// 每次 MCP HTTP 请求的总时限（毫秒）。
+    pub timeout_ms: u64,
+    /// 每个逻辑操作最多重试次数。
+    pub max_retries: u32,
+}
+
+/// #352 发现：带超时、有限重试与显式令牌的 `initialize` → `notifications/initialized` → `tools/list`。
+pub async fn discover_server_managed(
+    http: &reqwest::Client,
+    decl: &ServerDecl,
+    token: Option<&SecretString>,
+    limits: RpcLimits,
+) -> Result<DiscoveredServer, BridgeErrorKind> {
+    let mut next_id = 1_u64;
+    let init_body = json!({
+        "jsonrpc": "2.0",
+        "id": next_id,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {
+                "name": "aigateway",
+                "version": env!("CARGO_PKG_VERSION")
+            }
+        }
+    });
+    let (payload, session_id) = post_rpc_managed(
+        http,
+        &decl.url,
+        token,
+        None,
+        &init_body,
+        true,
+        Stage::Discovery,
+        limits,
+    )
+    .await?;
+    next_id += 1;
+    let value = payload.ok_or(BridgeErrorKind::DiscoveryFailed)?;
+    if value.get("error").is_some() || value.get("result").is_none() {
+        return Err(BridgeErrorKind::DiscoveryFailed);
+    }
+
+    let notify_body = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+    let (_, notify_session) = post_rpc_managed(
+        http,
+        &decl.url,
+        token,
+        session_id.as_deref(),
+        &notify_body,
+        false,
+        Stage::Discovery,
+        limits,
+    )
+    .await?;
+    let session_id = session_id.or(notify_session);
+
+    let mut tools = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut pages = 0_usize;
+    loop {
+        pages += 1;
+        if pages > MAX_DISCOVERY_PAGES {
+            return Err(BridgeErrorKind::DiscoveryFailed);
+        }
+        let params = match &cursor {
+            Some(cursor) => json!({"cursor": cursor}),
+            None => json!({}),
+        };
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": next_id,
+            "method": "tools/list",
+            "params": params
+        });
+        next_id += 1;
+        let (payload, _) = post_rpc_managed(
+            http,
+            &decl.url,
+            token,
+            session_id.as_deref(),
+            &body,
+            true,
+            Stage::Discovery,
+            limits,
+        )
+        .await?;
+        let value = payload.ok_or(BridgeErrorKind::DiscoveryFailed)?;
+        if value.get("error").is_some() {
+            return Err(BridgeErrorKind::DiscoveryFailed);
+        }
+        let Some(result) = value.get("result") else {
+            return Err(BridgeErrorKind::DiscoveryFailed);
+        };
+        if let Some(list) = result.get("tools").and_then(Value::as_array) {
+            for tool in list {
+                if let Some(parsed) = parse_tool(tool) {
+                    tools.push(parsed);
+                }
+            }
+        }
+        cursor = result
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .filter(|cursor| !cursor.is_empty())
+            .map(str::to_string);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(DiscoveredServer {
+        decl: decl.clone(),
+        session_id,
+        tools,
+    })
+}
+
+/// #352 工具调用：带总超时、有限重试与显式令牌的 `tools/call`。
+pub async fn call_tool_managed(
+    http: &reqwest::Client,
+    server: &DiscoveredServer,
+    token: Option<&SecretString>,
+    rpc_id: u64,
+    tool_name: &str,
+    arguments: &Value,
+    limits: RpcLimits,
+) -> Result<ToolCallOutput, BridgeErrorKind> {
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": rpc_id,
+        "method": "tools/call",
+        "params": {"name": tool_name, "arguments": arguments}
+    });
+    let (payload, _) = post_rpc_managed(
+        http,
+        &server.decl.url,
+        token,
+        server.session_id.as_deref(),
+        &body,
+        true,
+        Stage::Execution,
+        limits,
+    )
+    .await?;
+    let value = payload.ok_or(BridgeErrorKind::ExecutionFailed)?;
+    if let Some(error) = value.get("error") {
+        let code = error.get("code").and_then(Value::as_i64);
+        return Err(if code == Some(-32602) {
+            BridgeErrorKind::ToolNotFound
+        } else {
+            BridgeErrorKind::ExecutionFailed
+        });
+    }
+    let Some(result) = value.get("result") else {
+        return Err(BridgeErrorKind::ExecutionFailed);
+    };
+    if result.get("isError").and_then(Value::as_bool) == Some(true) {
+        return Err(BridgeErrorKind::ExecutionFailed);
+    }
+    let mut text_blocks = Vec::new();
+    if let Some(content) = result.get("content").and_then(Value::as_array) {
+        for (index, item) in content.iter().enumerate() {
+            if item.get("type").and_then(Value::as_str) == Some("text") {
+                if let Some(text) = item.get("text").and_then(Value::as_str) {
+                    text_blocks.push(json!({"type": "text", "text": text}));
+                    continue;
+                }
+            }
+            crate::wire::diagnostics::emit_with_formats(
+                &Diagnostic::new(
+                    DIAG_MCP_CONTENT_DROPPED,
+                    format!("content[{index}]"),
+                    DiagnosticLevel::Warn,
+                ),
+                crate::anthropic_chat::SOURCE_FORMAT,
+                crate::anthropic_chat::TARGET_FORMAT,
+            );
+        }
+    }
+    let text = text_blocks
+        .iter()
+        .filter_map(|block| block.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(ToolCallOutput { text_blocks, text })
+}
+
+struct SendResponse {
+    status: u16,
+    content_type: Option<String>,
+    session_id: Option<String>,
+    bytes: Vec<u8>,
+}
+
+enum SendError {
+    Reqwest(reqwest::Error),
+    Body,
+}
+
+async fn send_once(
+    http: &reqwest::Client,
+    url: &str,
+    token: Option<&SecretString>,
+    session_id: Option<&str>,
+    body: &[u8],
+) -> Result<SendResponse, SendError> {
+    let mut request = http
+        .post(url)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream");
+    if let Some(token) = token {
+        let token = token.expose();
+        if !token.is_empty() {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+    }
+    if let Some(session_id) = session_id {
+        request = request
+            .header("mcp-session-id", session_id)
+            .header("mcp-protocol-version", PROTOCOL_VERSION);
+    }
+    let response = request
+        .body(body.to_vec())
+        .send()
+        .await
+        .map_err(SendError::Reqwest)?;
+    let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let session_id = response
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|_| SendError::Body)?
+        .to_vec();
+    Ok(SendResponse {
+        status,
+        content_type,
+        session_id,
+        bytes,
+    })
+}
+
+/// #352 受治理的 JSON-RPC 请求：每次尝试单独计时；按阶段决定可重试类别。
+#[allow(clippy::too_many_arguments)]
+async fn post_rpc_managed(
+    http: &reqwest::Client,
+    url: &str,
+    token: Option<&SecretString>,
+    session_id: Option<&str>,
+    payload: &Value,
+    expect_body: bool,
+    stage: Stage,
+    limits: RpcLimits,
+) -> Result<(Option<Value>, Option<String>), BridgeErrorKind> {
+    let body = serde_json::to_vec(payload).map_err(|_| stage.failure())?;
+    let attempts = 1 + limits.max_retries as usize;
+    let timeout = Duration::from_millis(limits.timeout_ms.max(1));
+    let mut last = stage.failure();
+    for attempt in 0..attempts {
+        let result =
+            tokio::time::timeout(timeout, send_once(http, url, token, session_id, &body)).await;
+        let (kind, retryable) = match result {
+            Err(_) => (
+                BridgeErrorKind::RequestTimedOut,
+                matches!(stage, Stage::Discovery),
+            ),
+            Ok(Err(SendError::Reqwest(error))) => {
+                let retryable = match stage {
+                    Stage::Discovery => true,
+                    Stage::Execution => error.is_connect(),
+                };
+                let kind = if error.is_timeout() {
+                    BridgeErrorKind::RequestTimedOut
+                } else {
+                    BridgeErrorKind::ConnectionFailed
+                };
+                (kind, retryable)
+            }
+            Ok(Err(SendError::Body)) => (
+                BridgeErrorKind::ConnectionFailed,
+                matches!(stage, Stage::Discovery),
+            ),
+            Ok(Ok(response)) => {
+                if response.status == 401 || response.status == 403 {
+                    return Err(BridgeErrorKind::AuthFailed);
+                }
+                if response.status >= 500 {
+                    let kind = match stage {
+                        Stage::Discovery => BridgeErrorKind::DiscoveryFailed,
+                        Stage::Execution => BridgeErrorKind::ExecutionFailed,
+                    };
+                    (kind, matches!(stage, Stage::Discovery))
+                } else if !(200..300).contains(&response.status) {
+                    return Err(stage.failure());
+                } else if !expect_body {
+                    return Ok((None, response.session_id));
+                } else {
+                    let Some(value) =
+                        parse_rpc_payload(response.content_type.as_deref(), &response.bytes)
+                    else {
+                        return Err(stage.failure());
+                    };
+                    return Ok((Some(value), response.session_id));
+                }
+            }
+        };
+        last = kind;
+        if !retryable || attempt + 1 >= attempts {
+            break;
+        }
+    }
+    Err(last)
+}
+
+#[cfg(test)]
 async fn post_rpc(
     http: &reqwest::Client,
     decl: &ServerDecl,

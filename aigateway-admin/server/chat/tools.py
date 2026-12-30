@@ -1562,7 +1562,11 @@ def tool_usage_events(args: dict) -> dict:
     if status:
         where.append("status_code = ?")
         params.append(status)
-    wanted = ("status_code", "latency_ms", "endpoint_id", "usage_state")
+    request_id = str(args.get("request_id") or "").strip()
+    if request_id:
+        where.append("request_id = ?")
+        params.append(request_id)
+    wanted = ("status_code", "latency_ms", "endpoint_id", "usage_state", "mcp_tool_calls", "mcp_rounds")
     try:
         conn = _ro(path)
         try:
@@ -1574,6 +1578,22 @@ def tool_usage_events(args: dict) -> dict:
                 + " ORDER BY ts DESC LIMIT ?"
             )
             rows = [dict(row) for row in conn.execute(sql, params + [limit]).fetchall()]
+            for row in rows:
+                row.setdefault("mcp_tool_calls", None)
+                row.setdefault("mcp_rounds", None)
+            has_calls = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_tool_calls'"
+            ).fetchone()
+            if has_calls is not None:
+                for row in rows:
+                    row["mcp_calls"] = [
+                        dict(call)
+                        for call in conn.execute(
+                            "SELECT call_index, round, server_name, tool_name, outcome, duration_ms "
+                            "FROM mcp_tool_calls WHERE request_id = ? ORDER BY call_index",
+                            (row["request_id"],),
+                        ).fetchall()
+                    ]
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -1648,6 +1668,17 @@ def tool_list_changes(args: dict, role: str | None = None) -> dict:
     }
 
 
+def tool_mcp_governance(args: dict) -> dict:
+    """MCP 桥接治理只读视图：当前策略、默认值与凭证元数据（不含明文/密文）。"""
+    main = _admin()
+    from server.core.mcp_policy import mcp_policy_payload
+
+    try:
+        return {"ok": True, **mcp_policy_payload(main.REGISTRY_DB)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "MCP 治理配置读不了（%s）" % type(exc).__name__}
+
+
 def tool_list_circuits(args: dict) -> dict:
     """熔断器只读快照：每条线路的状态、连续失败、打开/冷却时间与最近失败时刻（M1.4 / 7.4）。"""
     body, err = _gateway_json("GET", "/admin/circuits")
@@ -1677,10 +1708,42 @@ def tool_list_circuits(args: dict) -> dict:
         for key in ("failure_threshold", "open_cooldown_ms", "half_open_max_probes")
         if key in config
     }
+    mcp_circuits = []
+    for item in body.get("mcp_circuits") or []:
+        if not isinstance(item, dict):
+            continue
+        mcp_circuits.append(
+            {
+                "key": item.get("key"),
+                "state": item.get("state"),
+                "consecutive_failures": item.get("consecutive_failures"),
+                "consecutive_successes": item.get("consecutive_successes"),
+                "half_open_in_flight": item.get("half_open_in_flight"),
+                "opened_at": item.get("opened_at"),
+                "open_until": item.get("open_until"),
+                "cooldown_remaining_ms": item.get("cooldown_remaining_ms"),
+                "last_failure_at": item.get("last_failure_at"),
+                "loaded": item.get("loaded"),
+            }
+        )
+    mcp_raw = body.get("mcp_config") if isinstance(body.get("mcp_config"), dict) else body.get("bridge_mcp_config")
+    mcp_raw = mcp_raw if isinstance(mcp_raw, dict) else {}
+    mcp_config = {
+        key: mcp_raw.get(key)
+        for key in (
+            "failure_threshold",
+            "open_cooldown_ms",
+            "half_open_successes",
+            "half_open_permits",
+        )
+        if key in mcp_raw
+    }
     return {
         "ok": True,
         "circuits": circuits,
         "config": trimmed_config,
+        "mcp_circuits": mcp_circuits,
+        "mcp_config": mcp_config,
         "returned": len(circuits),
         "note": "熔断状态是网关进程内数据，重启清零；这里只读，不创建也不修改熔断器",
     }
@@ -2587,6 +2650,7 @@ READ_TOOLS = [
             "key_id": {"type": "string"},
             "model": {"type": "string"},
             "status": {"type": "string", "description": "上游状态码，例如 200 / 429"},
+            "request_id": {"type": "string", "description": "只看这一个请求编号（含 MCP 调用明细 mcp_calls）"},
             "limit": {"type": "integer", "description": "最多返回几条，默认 30，最多 200"},
         },
         "required": [],
@@ -2622,6 +2686,13 @@ READ_TOOLS = [
         },
         "required": [],
         "handler": tool_list_changes,
+    },
+    {
+        "name": "mcp_governance",
+        "summary": "MCP 桥接治理：当前允许来源、轮数上限、超时、重试与 MCP 熔断配置，以及按来源保存的凭证元数据（掩码、指纹、更新时间；不含明文与密文）。",
+        "properties": {},
+        "required": [],
+        "handler": tool_mcp_governance,
     },
     {
         "name": "list_circuits",

@@ -327,6 +327,7 @@ SENSITIVE_CHANGE_OPS = frozenset({
     "key.create", "key.revoke", "key.set_expiry", "key.block", "key.unblock", "key.delete",
     "org.delete", "user.delete", "team.delete", "project.delete",
     "provider.set_secret",
+    "mcp_credential.set",
     "price.publish", "price_rule.publish", "provider_fee.publish",
     "credit_pack.publish", "credit_ledger.append",
     "billing_plan.publish", "billing_plan_holding.upsert",
@@ -637,6 +638,7 @@ EVENT_COLUMNS = [
     "request_id", "ts", "org_id", "org_kind", "subject_kind", "subject_id", "virtual_key_id",
     "project_id", "application_id", "tool_id", "model", "endpoint_id", "status_code",
     "tokens_in", "tokens_out", "cached_tokens", "usage_state", "latency_ms", "ttft_ms",
+    "mcp_tool_calls", "mcp_rounds",
 ]
 
 

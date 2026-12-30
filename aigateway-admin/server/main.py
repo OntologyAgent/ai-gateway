@@ -307,6 +307,23 @@ PLAN_TTL_SECONDS = int(os.environ.get("CHANGE_PLAN_TTL_SECONDS", "600"))
 IMPACT_WINDOW_DAYS = int(os.environ.get("CHANGE_IMPACT_WINDOW_DAYS", "30"))
 
 logger = logging.getLogger("agw.admin")
+
+
+def _configure_admin_logging() -> None:
+    """显式配置 agw.admin 应用日志：uvicorn 默认不配置 root，未显式配置时 INFO 被丢弃（只剩 WARNING 走 lastResort）。
+
+    只绑定 agw.admin 自己的处理器并停止向 root 传播，不碰 uvicorn 的 logger，避免重复打印 access/error 日志。
+    现有 INFO 调用（change.plan/apply、usage.rebuild、tracking 调度、system.backup）只记操作元数据，不含凭据/口令。
+    """
+    if not logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s:     %(message)s"))
+        logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+
+
+_configure_admin_logging()
 CORS_ORIGINS = [o.strip() for o in os.environ.get("ADMIN_CORS_ORIGINS", "http://localhost:5177,http://localhost:5173").split(",") if o.strip()]
 
 app = FastAPI(title="AiGateway Admin", docs_url=None, redoc_url=None)
@@ -380,6 +397,28 @@ _MUST_CHANGE_ALLOWED_PATHS = {"/api/auth/invite/accept"}
 
 
 
+def _path_registered_on_other_method(path: str) -> bool:
+    """路径已登记为某个 /api/ 路由（方法可能不同），把方法不匹配交给路由层返回 405。"""
+    from starlette.routing import compile_path
+
+    def flatten(routes):
+        for route in routes:
+            original = getattr(route, "original_router", None)
+            if original is not None:
+                yield from flatten(getattr(original, "routes", []))
+            else:
+                yield route
+
+    for route in flatten(app.routes):
+        route_path = getattr(route, "path", None)
+        if not route_path or not str(route_path).startswith("/api/"):
+            continue
+        regex, _, _ = compile_path(route_path)
+        if regex.match(path):
+            return True
+    return False
+
+
 @app.middleware("http")
 async def enforce_password_change(request: Request, call_next):
     """先拦强制改密，再按动作做默认拒绝的权限校验（PUBLIC/SELF/DYNAMIC 放行）。"""
@@ -409,6 +448,8 @@ async def enforce_password_change(request: Request, call_next):
                 if not decision.allowed:
                     return _forbidden(action, reason=decision.reason)
         elif ctx is not None and requirement is None:
+            if _path_registered_on_other_method(path):
+                return await call_next(request)
             return JSONResponse(
                 {"error": "forbidden", "action": None, "reason": "unregistered_route", "message": "接口未登记权限动作，默认拒绝。"},
                 status_code=403,

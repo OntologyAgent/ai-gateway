@@ -110,6 +110,14 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         message,
         conversationRef.current,
         (event) => {
+          // 停止（或已切到别的流）后不再消费该流的后续事件，保留已显示的文本。
+          if (abortRef.current !== controller) return;
+          // 每轮首帧就带会话编号：事件分发前统一保存，停止之后刷新仍能取回该会话。
+          const id = String(event.data.conversation_id ?? "");
+          if (id) {
+            conversationRef.current = id;
+            window.localStorage.setItem(STORAGE_KEY, id);
+          }
           if (event.event === "text.delta") {
             const text = String(event.data.text ?? "");
             if (text) patchLast((turn) => ({ ...turn, text: turn.text + text }));
@@ -122,11 +130,6 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
             patchLast((turn) => ({ ...turn, error: chatEventErrorText(event.data) }));
           } else if (event.event === "done") {
             receivedDone = true;
-            const id = String(event.data.conversation_id ?? "");
-            if (id) {
-              conversationRef.current = id;
-              window.localStorage.setItem(STORAGE_KEY, id);
-            }
             if (event.data.truncated === true) setNotice("上下文太长，已只保留最近几轮");
             const diagnostics = Array.isArray(event.data.diagnostics)
               ? event.data.diagnostics.map((item) => String(item))
@@ -149,7 +152,10 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
   };
 
   const stop = () => {
-    abortRef.current?.abort();
+    const controller = abortRef.current;
+    if (!controller) return;
+    abortRef.current = null;
+    controller.abort();
   };
 
   const resetPasswordInputs = () => {
@@ -402,7 +408,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         <div className="flex items-center gap-2.5 rounded-full border border-border bg-white/80 py-2.5 pr-2 pl-3.5 text-[length:var(--text-section-title)]">
           <input
             className="flex-1 bg-transparent outline-none placeholder:text-faint"
-            placeholder={configured ? "描述要改什么，或问「哪个上游在报错」…" : "对话通道未配置"}
+            placeholder="描述要改什么，或问「哪个上游在报错」…"
             value={input}
             onChange={(event) => setInput(event.target.value)}
             onKeyDown={(event) => {
@@ -411,7 +417,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
                 void send();
               }
             }}
-            disabled={!configured || info === null}
+            disabled={info === null}
           />
           {streaming ? (
             <button type="button" aria-label="停止" onClick={stop} className="grid size-6.5 place-items-center rounded-full bg-foreground/80 text-white">
@@ -422,7 +428,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
               type="button"
               aria-label="发送"
               onClick={() => void send()}
-              disabled={!configured || !input.trim()}
+              disabled={info === null || !input.trim()}
               className="grid size-6.5 place-items-center rounded-full bg-primary text-white disabled:opacity-40"
             >
               <ArrowUp className="size-3" />

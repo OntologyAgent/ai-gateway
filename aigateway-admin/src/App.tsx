@@ -42,6 +42,7 @@ import { Pending } from "@/pages/Pending";
 import { System } from "@/pages/System";
 import { UiGuide } from "@/pages/UiGuide";
 import { UsageEvents } from "@/pages/UsageEvents";
+import { ChatLogs } from "@/pages/ChatLogs";
 import { Playground } from "@/pages/Playground";
 import { Overview } from "@/pages/Overview";
 import { Health } from "@/pages/Health";
@@ -148,6 +149,7 @@ export default function App() {
         <Route path="changes" element={<RequireAction action="audit.read"><Changes /></RequireAction>} />
         <Route path="pending" element={<RequireAction action="system.read"><Pending /></RequireAction>} />
         <Route path="usage" element={<RequireAction action="usage.events.read"><UsageEvents /></RequireAction>} />
+        <Route path="chat-logs" element={<RequireAction action="chat.use"><ChatLogs /></RequireAction>} />
         <Route path="usage-summary" element={<RequireAction action="usage.summary.read"><UsageSummary /></RequireAction>} />
         <Route path="permissions" element={<RequireAction action="account.read"><Permissions /></RequireAction>} />
         <Route path="onboarding" element={<RequireAction action="onboarding.write"><Onboarding /></RequireAction>} />

@@ -89,7 +89,7 @@ class ProcessRulesTests(unittest.TestCase):
         workflow = self.write(
             "docs/workflow.md",
             "# 流程\n\n## 角色与职责\n\n| 角色 | 负责 |\n| --- | --- |\n| COO | 状态留痕 |\n| owner | 确认 |\n\n"
-            "## 九个状态与标准\n\n| 状态 | 说明 |\n| --- | --- |\n| 规划中 | 新议题 |\n| 已发布 | 完成 |\n",
+            "## 八个状态与标准\n\n| 状态 | 说明 |\n| --- | --- |\n| 规划中 | 新议题 |\n| 已发布 | 完成 |\n",
         )
         rules = self.write(
             "docs/rules.md",

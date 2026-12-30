@@ -18,6 +18,9 @@ import {
   type IdentityUser,
 } from "@/lib/identity";
 import { keyCreateOp } from "@/lib/keys";
+import { fetchFormSpec, formErrorMap, validateForm, type FormSpec } from "@/lib/formValidation";
+
+const MAX_NOTE_CHARS = 256;
 
 const EMPTY_FORM = {
   grantType: "personal",
@@ -43,11 +46,6 @@ const GRANT_LABEL: Record<GrantType, string> = {
   agent: "Agent 密钥",
 };
 
-/** 项目编号的形状，和网关一致：1 到 64 字节，只含字母、数字和 - _ . / : */
-const PROJECT_ID_RE = /^[A-Za-z0-9._/:-]{1,64}$/;
-/** 备注最长多少个字（按字符数算，不是字节）。 */
-const MAX_NOTE_CHARS = 256;
-
 const selectClass = "h-9 w-full rounded-ctl border border-border bg-transparent px-2 text-[length:var(--text-control)]";
 
 /** 签发表单：只产出变更文档（key.create），校验与落库都在网关二进制里做。
@@ -64,7 +62,7 @@ export function KeyFormSheet({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSubmit: (ops: Record<string, unknown>[]) => void;
+  onSubmit: (ops: Record<string, unknown>[], form?: { kind: string; values: Record<string, unknown> }) => void;
   /** 网关启动时有没有看到密钥库的到期列。null = 还在问网关；false = 这一项不收。 */
   expirySupported: boolean | null;
   /** 从项目详情或服务账号入口进来时预选归属类型。 */
@@ -90,6 +88,7 @@ export function KeyFormSheet({
   const [users, setUsers] = useState<IdentityUser[]>([]);
   const [teams, setTeams] = useState<IdentityTeam[]>([]);
   const [projects, setProjects] = useState<IdentityProject[]>([]);
+  const [spec, setSpec] = useState<FormSpec | null>(null);
   const [fieldErrors, setFieldErrors] = useState<{
     user?: string;
     team?: string;
@@ -113,6 +112,21 @@ export function KeyFormSheet({
     }),
     [initialGrantType, fixedTeamId, fixedProjectId],
   );
+
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    fetchFormSpec("key_create")
+      .then((result) => {
+        if (alive) setSpec(result);
+      })
+      .catch(() => {
+        if (alive) setSpec(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -187,84 +201,101 @@ export function KeyFormSheet({
     id: orgId,
     name: orgs.find((org) => org.id === orgId)?.name || orgId,
   }));
+  const specField = (name: string) => spec?.fields.find((field) => field.name === name);
+  const labelOf = (name: string, fallback: string) => specField(name)?.label ?? fallback;
+  const requiredOf = (name: string, fallback: boolean) => specField(name)?.required ?? fallback;
 
-  const submit = () => {
+  const submit = async () => {
     const next: typeof fieldErrors = {};
     const project = projectId.trim();
     const application = applicationId.trim();
     const tool = toolId.trim();
     const trimmedNote = note.trim();
-    if (project && !PROJECT_ID_RE.test(project)) {
-      next.project = "项目编号只能是 1 到 64 个字节的字母、数字和 - _ . / :";
-    }
-    if (application && !PROJECT_ID_RE.test(application)) {
-      next.application = "应用编号只能是 1 到 64 个字节的字母、数字和 - _ . / :";
-    }
-    if (tool && !PROJECT_ID_RE.test(tool)) {
-      next.tool = "工具编号只能是 1 到 64 个字节的字母、数字和 - _ . / :";
-    }
-    if (Array.from(trimmedNote).length > MAX_NOTE_CHARS) {
-      next.note = "备注最长 " + MAX_NOTE_CHARS + " 个字，现在 " + Array.from(trimmedNote).length + " 个";
-    }
     const trimmedAlias = keyAlias.trim();
-    if (Array.from(trimmedAlias).length > 128) next.keyAlias = "密钥别名最长 128 字";
-    let op: Record<string, unknown> | null = null;
+    const values: Record<string, unknown> = {
+      user_id: grantType === "personal" || grantType === "team_member" ? userId : "",
+      team_id: grantType === "team_member" || grantType === "service_account" ? teamId : "",
+      organization_id:
+        grantType === "personal" || grantType === "agent"
+          ? organizationId
+          : grantType === "team_member" || grantType === "service_account"
+            ? effectiveOrgId
+            : "",
+      agent_id: grantType === "agent" ? agentId.trim() : "",
+      service_account: grantType === "service_account" ? "true" : "false",
+      project_id: project,
+      application_id: application,
+      tool_id: tool,
+      note: trimmedNote,
+      expires_at: expirySupported === true ? expiresAt.trim() : "",
+    };
+    const checked = await validateForm("key_create", values);
+    if (!checked.ok) {
+      const mapped = formErrorMap(checked.errors);
+      next.user = mapped.user_id;
+      next.team = mapped.team_id;
+      next.organization = mapped.organization_id;
+      next.agent = mapped.agent_id;
+      next.project = mapped.project_id;
+      next.application = mapped.application_id;
+      next.tool = mapped.tool_id;
+      next.note = mapped.note;
+      next.expires = mapped.expires_at;
+    }
+    // 跨库 / 归属关系规则仍由这里与执行层把关（字段形状与长度已交服务端统一校验）
     if (newModel === true) {
       if (grantType === "personal") {
-        if (!selectedUser) next.user = "要选一个启用中的用户";
-        else if (selectedUser.org_ids.length === 0) next.organization = "该用户还没有加入任何组织，先到用户/组织成员里补上";
+        if (!selectedUser) next.user = next.user ?? "要选一个启用中的用户";
+        else if (selectedUser.org_ids.length === 0) next.organization = next.organization ?? "该用户还没有加入任何组织，先到用户/组织成员里补上";
         else if (!organizationId || !selectedUser.org_ids.includes(organizationId)) {
-          next.organization = "要选一个用户所属的组织";
+          next.organization = next.organization ?? "要选一个用户所属的组织";
         }
       } else if (grantType === "team_member") {
-        if (!selectedUser) next.user = "要选一个启用中的用户";
-        if (!teamId) next.team = "要选一个团队";
+        if (!selectedUser) next.user = next.user ?? "要选一个启用中的用户";
+        if (!teamId) next.team = next.team ?? "要选一个团队";
         else if (selectedUser && !selectedUser.team_ids.includes(teamId)) {
-          next.team = "只能选该用户已加入的启用团队";
+          next.team = next.team ?? "只能选该用户已加入的启用团队";
         }
-        if (teamId && !effectiveOrgId) next.organization = "独立团队要先给密钥选一个所属组织";
+        if (teamId && !effectiveOrgId) next.organization = next.organization ?? "独立团队要先给密钥选一个所属组织";
       } else if (grantType === "service_account") {
-        if (!teamId) next.team = "服务账号必须选一个团队";
-        if (teamId && !effectiveOrgId) next.organization = "独立团队要先给密钥选一个所属组织";
+        if (!teamId) next.team = next.team ?? "服务账号必须选一个团队";
+        if (teamId && !effectiveOrgId) next.organization = next.organization ?? "独立团队要先给密钥选一个所属组织";
       } else if (grantType === "agent") {
-        if (!agentId.trim()) next.agent = "要填一个 Agent 编号";
-        if (!organizationId) next.organization = "要选一个组织";
+        if (!agentId.trim()) next.agent = next.agent ?? "要填一个 Agent 编号";
+        if (!organizationId) next.organization = next.organization ?? "要选一个组织";
       }
       if ((grantType === "team_member" || grantType === "service_account") && project) {
         if (project !== fixedProjectId && !teamProjects.some((item) => item.id === project)) {
-          next.project = "项目必须属于已选团队";
+          next.project = next.project ?? "项目必须属于已选团队";
         }
       }
-      if (Object.keys(next).length === 0) {
-        op = keyCreateOp({
-          user_id: grantType === "personal" || grantType === "team_member" ? userId : undefined,
-          team_id: grantType === "team_member" || grantType === "service_account" ? teamId : undefined,
-          organization_id:
-            grantType === "personal" || grantType === "agent"
-              ? organizationId
-              : grantType === "team_member" || grantType === "service_account"
-                ? effectiveOrgId || undefined
-                : undefined,
-          agent_id: grantType === "agent" ? agentId.trim() : undefined,
-          service_account: grantType === "service_account",
-          project_id: project || undefined,
-          application_id: application || undefined,
-          tool_id: tool || undefined,
-          note: trimmedNote || undefined,
-          key_alias: trimmedAlias || undefined,
-          allowed_models: allowedModels.split(",").map((s) => s.trim()).filter(Boolean),
-        });
-      }
     }
-    if (op && expiresAt && expirySupported === true) {
-      if (!Number.isFinite(Date.parse(expiresAt))) next.expires = "到期时间读不出来，换一个时间";
-      else if (Date.parse(expiresAt) <= Date.now()) {
-        next.expires = "到期时间已经过去：要选一个将来的时间，或者留空表示永不过期";
-      } else op.expires_at = expiresAt;
+    if (trimmedAlias.length > 128) next.keyAlias = "密钥别名最长 128 字";
+    let op: Record<string, unknown> | null = null;
+    if (Object.keys(next).length === 0 && newModel === true) {
+      op = keyCreateOp({
+        user_id: grantType === "personal" || grantType === "team_member" ? userId : undefined,
+        team_id: grantType === "team_member" || grantType === "service_account" ? teamId : undefined,
+        organization_id:
+          grantType === "personal" || grantType === "agent"
+            ? organizationId
+            : grantType === "team_member" || grantType === "service_account"
+              ? effectiveOrgId || undefined
+              : undefined,
+        agent_id: grantType === "agent" ? agentId.trim() : undefined,
+        service_account: grantType === "service_account",
+        project_id: project || undefined,
+        application_id: application || undefined,
+        tool_id: tool || undefined,
+        note: trimmedNote || undefined,
+        key_alias: trimmedAlias || undefined,
+        allowed_models: allowedModels.split(",").map((s) => s.trim()).filter(Boolean),
+      });
+      if (expiresAt && expirySupported === true) op.expires_at = expiresAt.trim();
     }
     setFieldErrors(next);
     if (Object.keys(next).length > 0 || !op) return;
-    onSubmit([op]);
+    onSubmit([op], { kind: "key_create", values });
   };
 
   return (
@@ -318,7 +349,7 @@ export function KeyFormSheet({
               </FormField>
 
               {grantType === "personal" || grantType === "team_member" ? (
-                <FormField id="key-user" label="用户" required error={fieldErrors.user} help="只能选启用中的用户。">
+                <FormField id="key-user" label={labelOf("user_id", "用户")} required={requiredOf("user_id", false)} error={fieldErrors.user} help="只能选启用中的用户。">
                   <select
                     id="key-user"
                     className={selectClass}
@@ -342,7 +373,7 @@ export function KeyFormSheet({
               ) : null}
 
               {grantType === "personal" ? (
-                <FormField id="key-organization" label="所属组织" required error={fieldErrors.organization} help="个人密钥归属用户所在的启用组织。">
+                <FormField id="key-organization" label={labelOf("organization_id", "所属组织")} required={requiredOf("organization_id", false)} error={fieldErrors.organization} help="个人密钥归属用户所在的启用组织。">
                   <select
                     id="key-organization"
                     className={selectClass}
@@ -359,7 +390,7 @@ export function KeyFormSheet({
               ) : null}
 
               {grantType === "team_member" || grantType === "service_account" ? (
-                <FormField id="key-team" label="团队" required error={fieldErrors.team} help={grantType === "team_member" ? "只能选该用户已加入的启用团队。" : "服务账号必须属于一个启用中的团队。"}>
+                <FormField id="key-team" label={labelOf("team_id", "团队")} required={requiredOf("team_id", false)} error={fieldErrors.team} help={grantType === "team_member" ? "只能选该用户已加入的启用团队。" : "服务账号必须属于一个启用中的团队。"}>
                   <select
                     id="key-team"
                     className={selectClass}
@@ -421,7 +452,7 @@ export function KeyFormSheet({
 
               {grantType === "agent" ? (
                 <>
-                  <FormField id="key-agent" label="Agent 编号" required error={fieldErrors.agent} help="必须引用一个已登记的 Agent；Agent 停用或被隔离时密钥不可用。">
+                  <FormField id="key-agent" label={labelOf("agent_id", "Agent 编号")} required={requiredOf("agent_id", false)} error={fieldErrors.agent} help="必须引用一个已登记的 Agent；Agent 停用或被隔离时密钥不可用。">
                     <Input
                       id="key-agent"
                       value={agentId}
@@ -430,7 +461,7 @@ export function KeyFormSheet({
                       className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
                     />
                   </FormField>
-                  <FormField id="key-organization" label="所属组织" required error={fieldErrors.organization}>
+                  <FormField id="key-organization" label={labelOf("organization_id", "所属组织")} required={requiredOf("organization_id", false)} error={fieldErrors.organization}>
                     <select
                       id="key-organization"
                       className={selectClass}
@@ -449,7 +480,7 @@ export function KeyFormSheet({
               ) : null}
 
               {grantType === "team_member" || grantType === "service_account" ? (
-                <FormField id="key-project" label="所属项目（可选）" error={fieldErrors.project} help="项目必须属于已选团队；归属签发后不可原地修改，要换归属需轮换重签。">
+                <FormField id="key-project" label={labelOf("project_id", "所属项目（可选）")} error={fieldErrors.project} help="项目必须属于已选团队；归属签发后不可原地修改，要换归属需轮换重签。">
                   <select
                     id="key-project"
                     className={selectClass}
@@ -484,7 +515,7 @@ export function KeyFormSheet({
 
           <FormField
             id="key-expires"
-            label="到期时间（可选）"
+            label={labelOf("expires_at", "到期时间（可选）")}
             error={fieldErrors.expires}
             help={
               expirySupported === false
@@ -507,7 +538,7 @@ export function KeyFormSheet({
           {newModel !== true ? (
             <FormField
               id="key-project"
-              label="默认项目（可选）"
+              label={labelOf("project_id", "默认项目（可选）")}
               error={fieldErrors.project}
               help="请求不带项目归属时，用量记到它名下。归属字典表齐全时，网关会校验项目存在、同租户且启用。"
             >
@@ -523,7 +554,7 @@ export function KeyFormSheet({
 
           <FormField
             id="key-application"
-            label="默认应用（可选）"
+            label={labelOf("application_id", "默认应用（可选）")}
             error={fieldErrors.application}
             help="请求不带应用归属时，用量记到它名下；字典表齐全时同样校验存在、同租户且启用。"
           >
@@ -538,7 +569,7 @@ export function KeyFormSheet({
 
           <FormField
             id="key-tool"
-            label="默认工具（可选）"
+            label={labelOf("tool_id", "默认工具（可选）")}
             error={fieldErrors.tool}
             help="请求不带工具归属时，用量记到它名下；字典表齐全时同样校验存在、同租户且启用。"
           >
@@ -561,7 +592,7 @@ export function KeyFormSheet({
             />
           </FormField>
 
-          <FormField id="key-note" label="备注（可选）" error={fieldErrors.note}>
+          <FormField id="key-note" label={labelOf("note", "备注（可选）")} error={fieldErrors.note}>
             <Textarea
               id="key-note"
               value={note}
@@ -574,7 +605,7 @@ export function KeyFormSheet({
 
         <SheetFooter className="flex-row justify-end gap-2 border-t border-border px-5 py-3.5">
           <FormSheetCancel />
-          <Button className="h-8.5 bg-primary" onClick={submit} disabled={expirySupported === null || newModel !== true}>
+          <Button className="h-8.5 bg-primary" onClick={() => void submit()} disabled={expirySupported === null || newModel !== true}>
             预览变更
           </Button>
         </SheetFooter>

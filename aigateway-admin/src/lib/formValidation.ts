@@ -94,3 +94,93 @@ export function modelNameError(raw: string, label: string): string | undefined {
   }
   return undefined;
 }
+
+/* ── #237：表单字段规格与提交校验的共享客户端（页面与对话共用同一份） ───────── */
+
+export type FormFieldSpec = {
+  name: string;
+  label: string;
+  required?: boolean;
+  type?: string;
+  placeholder?: string;
+  help?: string;
+  options?: { value: string; label: string }[];
+  enum?: string[];
+  value?: string;
+};
+
+export type FormSpec = {
+  kind: string;
+  title: string;
+  description: string;
+  action: string;
+  submitLabel: string;
+  fields: FormFieldSpec[];
+};
+
+export type FormFieldError = { field: string; label: string; message: string };
+
+export type FormValidateResult =
+  | { ok: true }
+  | { ok: false; detail: string; errors: FormFieldError[] };
+
+const FORMS_BASE =
+  typeof import.meta !== "undefined" ? (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_ADMIN_API_BASE ?? "" : "";
+
+function formErrorMessage(item: FormFieldError): string {
+  const label = String(item.label ?? "");
+  const message = String(item.message ?? "");
+  if (!label || !message || message.includes(label)) return message || label || "校验未通过";
+  return label + "：" + message;
+}
+
+export function formErrorMap(errors: FormFieldError[]): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const item of errors) {
+    if (item && item.field) map[item.field] = formErrorMessage(item);
+  }
+  return map;
+}
+
+/** 取某类写表单的字段规格（标签、必填、枚举选项）——唯一来源是服务端 WRITE_KINDS。 */
+export async function fetchFormSpec(kind: string): Promise<FormSpec> {
+  const response = await fetch(FORMS_BASE + "/api/forms/" + encodeURIComponent(kind), {
+    headers: { Accept: "application/json" },
+  });
+  if (response.status === 401) {
+    window.dispatchEvent(new Event("agw:unauthorized"));
+    throw new Error("会话已失效");
+  }
+  const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok) {
+    const detail = body.detail ?? body.message ?? body.error;
+    throw new Error(typeof detail === "string" ? detail : "读取表单规格失败（HTTP " + response.status + "）");
+  }
+  return body as unknown as FormSpec;
+}
+
+/** 提交前按服务端同一套规则校验表单值；422 返回逐字段错误，不抛异常。 */
+export async function validateForm(kind: string, values: Record<string, unknown>): Promise<FormValidateResult> {
+  let response: Response;
+  try {
+    response = await fetch(FORMS_BASE + "/api/forms/validate", {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify({ kind, values }),
+    });
+  } catch (error) {
+    throw new Error("管理面不可达：" + (error instanceof Error ? error.message : "network"));
+  }
+  if (response.status === 401) {
+    window.dispatchEvent(new Event("agw:unauthorized"));
+    throw new Error("会话已失效");
+  }
+  const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  const errors = Array.isArray(body.errors) ? (body.errors as FormFieldError[]) : [];
+  if (response.ok && body.ok === true) return { ok: true };
+  if (response.status === 422 && errors.length > 0) {
+    return { ok: false, detail: String(body.detail ?? ""), errors };
+  }
+  const detail = body.detail ?? body.message ?? body.error;
+  throw new Error(typeof detail === "string" && detail ? detail : "表单校验失败（HTTP " + response.status + "）");
+}

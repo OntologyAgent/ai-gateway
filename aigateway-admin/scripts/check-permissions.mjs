@@ -853,7 +853,7 @@ try {
   r = await promoteAgain.req("POST", "/api/auth/accounts/" + viewerRec.account.id + "/role", { role: "ops" });
   assert(r.status === 403 && r.json.action === "account.write", "运维不能改角色");
   r = await admin.req("POST", "/api/auth/accounts/" + promoteRec.account.id + "/role", { role: "org_admin" });
-  assert(r.status === 400 && r.json.error === "invalid_role", "V1.0 不可分配角色被拒");
+  assert(r.status === 422 && r.json.error === "form_validation_failed", "不可分配角色被表单校验拒绝");
   r = await admin.req("POST", "/api/auth/accounts/" + extRec.account.id + "/role", { role: "ops" });
   assert(r.status === 400 && r.json.error === "role_not_applicable", "外部账号不能设内部角色");
   r = await admin.req("GET", "/api/auth/events?event=role_changed&limit=50");

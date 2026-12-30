@@ -131,6 +131,14 @@ try {
     const res = await postJson("/api/change/plan", { ops, reason });
     return { status: res.status, body: res.body, report: res.body.report ?? {}, errors: (res.body.report?.errors ?? []).join("；") || res.body.detail || res.body.error || "" };
   };
+  // #237 起非法表单值会在计划前被服务端字段校验以 422 form_validation_failed 拒绝；
+  // 既有业务层拒绝仍以 report.ok=false 返回，两种拒绝形状都算通过。
+  const rejected = (res, needle) =>
+    (res.status === 422 && res.body?.error === "form_validation_failed" && res.errors.length > 0) ||
+    (res.report.ok === false && needle.test(res.errors));
+  const rejectedPlain = (res) =>
+    (res.status === 422 && res.body?.error === "form_validation_failed" && res.errors.length > 0) ||
+    res.report.ok === false;
   const reauth = async (token) => {
     const res = await postJson("/api/auth/reauth", { password: TEST_PASSWORD, change_token: token });
     return String(res.body.reauth_token || "");
@@ -333,13 +341,13 @@ try {
   out.rejections = {
     overlap: overlap.report.ok === false && /重叠/.test(overlap.errors),
     backdated: backdated.report.ok === false && /不能早于或等于最近版本/.test(backdated.errors),
-    badEnd: badEnd.report.ok === false && /生效止必须晚于生效起/.test(badEnd.errors),
+    badEnd: rejected(badEnd, /生效止必须晚于生效起/),
     scopeChange: scopeChange.report.ok === false && /建好后不可修改/.test(scopeChange.errors),
     dupScope: dupScope.report.ok === false && /同一适用范围已存在价格条目 ds-flash-anthropic/.test(dupScope.errors),
-    negative: negative.report.ok === false && /不能为负数/.test(negative.errors),
-    badCurrency: badCurrency.report.ok === false && /币种不支持/.test(badCurrency.errors),
+    negative: rejected(negative, /不能为负数/),
+    badCurrency: rejected(badCurrency, /币种不支持/),
     missingProvider: missingProvider.report.ok === false && /服务商不存在/.test(missingProvider.errors),
-    badTime: badTime.report.ok === false && /生效起时间不合法/.test(badTime.errors),
+    badTime: rejected(badTime, /生效起时间不合法/),
     deleteRejected: deleteOp.status === 422 && deleteOp.body.error === "change_document_rejected",
   };
 
@@ -513,8 +521,8 @@ try {
     badLimitError: ruleBadLimit.body.error,
     backdatedRejected: ruleBackdated.report.ok === false && /不能早于或等于最近版本/.test(ruleBackdated.errors),
     scopeRejected: ruleScopeChange.report.ok === false && /建好后不可修改/.test(ruleScopeChange.errors),
-    badCelRejected: ruleBadCel.report.ok === false && /编译失败/.test(ruleBadCel.errors),
-    badTypeRejected: ruleBadType.report.ok === false && /未知定价模型类型/.test(ruleBadType.errors),
+    badCelRejected: rejected(ruleBadCel, /编译失败/),
+    badTypeRejected: rejected(ruleBadType, /未知定价模型类型/),
     extraFieldRejected: ruleExtraField.status === 422 && ruleExtraField.body.error === "change_document_rejected",
     simStatus: ruleSim.status,
     simState: ruleSim.body.status,
@@ -674,8 +682,8 @@ try {
     byokFilterCount: (feeByokFilter.body.fees ?? []).length,
     backdatedRejected: feeBackdated.report.ok === false,
     scopeRejected: feeScopeChange.report.ok === false,
-    badEffectRejected: feeBadEffect.report.ok === false,
-    badConditionRejected: feeBadCondition.report.ok === false,
+    badEffectRejected: rejectedPlain(feeBadEffect),
+    badConditionRejected: rejectedPlain(feeBadCondition),
     extraFieldRejected: feeExtraField.status === 422,
     v2Exit: feeV2.applied?.body?.exit_code,
     v2Version: feeV2.applied?.body?.report?.changes?.[0]?.after?.version,
@@ -846,8 +854,8 @@ try {
     kindFilterCount: (packKindFilter.body.packs ?? []).length,
     backdatedRejected: packBackdated.report.ok === false,
     scopeRejected: packScopeChange.report.ok === false,
-    badCreditsRejected: packBadCredits.report.ok === false,
-    badValidityRejected: packBadValidity.report.ok === false,
+    badCreditsRejected: rejectedPlain(packBadCredits),
+    badValidityRejected: rejectedPlain(packBadValidity),
     extraFieldRejected: packExtraField.status === 422,
     packV2Exit: packV2.applied?.body?.exit_code,
     packV2Version: packV2.applied?.body?.report?.changes?.[0]?.after?.version,
@@ -1108,9 +1116,9 @@ try {
     backdatedRejected: planBackdated.report.ok === false,
     scopeRejected: planScopeChange.report.ok === false,
     overlapRejected: planOverlap.report.ok === false,
-    badQuotasRejected: planBadQuotas.report.ok === false,
-    badCelRejected: planBadCel.report.ok === false,
-    badOverRejected: planBadOver.report.ok === false,
+    badQuotasRejected: rejectedPlain(planBadQuotas),
+    badCelRejected: rejectedPlain(planBadCel),
+    badOverRejected: rejectedPlain(planBadOver),
     extraFieldRejected: planExtraField.status === 422,
     teamV2Exit: teamV2.applied?.body?.exit_code,
     teamV2Version: teamV2.applied?.body?.report?.changes?.[0]?.after?.version,
@@ -1520,7 +1528,7 @@ const checks = {
   unreadableUntilMigrated: out.legacy?.status === 503 && out.legacy?.error === "prices_not_ready" && out.legacy?.detailHasMigrationHint === true && out.legacy?.planRejected === true && out.legacy?.pageNotice === true && out.legacy?.noWriteButton === true,
   priceMigrationPlanAndHash: out.priceMigration?.planCode === 0 && out.priceMigration?.planMode === "plan" && out.priceMigration?.planTablePresent === true && out.priceMigration?.planSourceCount === 1 && out.priceMigration?.planInserted === 0 && out.priceMigration?.planWouldInsert === 1 && out.priceMigration?.planHashMatches === true && out.priceMigration?.planUnchanged === true && out.priceMigration?.adminCountBefore === 0 && out.priceMigration?.adminCountAfterPlan === 0,
   priceMigrationAppliedAndIdempotent: out.priceMigration?.applyCode === 0 && out.priceMigration?.applyOk === true && out.priceMigration?.applyInserted === 1 && out.priceMigration?.applyCount === 1 && out.priceMigration?.applyCountMatches === true && out.priceMigration?.applyHashMatches === true && out.priceMigration?.applyMessageOk === true && out.priceMigration?.dbRow === "1|legacy-ds-flash|1|deepseek-legacy|USD|100000|2026-01-01T00:00:00Z" && out.priceMigration?.rerunCode === 0 && out.priceMigration?.rerunInserted === 0 && out.priceMigration?.rerunIdempotent === true && out.priceMigration?.rerunHashSame === true && out.priceMigration?.mismatchCode === 2 && out.priceMigration?.mismatchRejected === true,
-  registryV7RemovesPriceTable: out.migrate?.planCode === 0 && out.migrate?.planPendingV7 === true && out.migrate?.planUnchanged === true && out.migrate?.actualCode === 0 && out.migrate?.actualOk === true && out.migrate?.afterVersion === 11 && out.migrate?.appliedCount === 11 && out.migrate?.hasTable === false && out.migrate?.adminDataKept === true && out.migrate?.rerunNoop === true,
+  registryV7RemovesPriceTable: out.migrate?.planCode === 0 && out.migrate?.planPendingV7 === true && out.migrate?.planUnchanged === true && out.migrate?.actualCode === 0 && out.migrate?.actualOk === true && out.migrate?.afterVersion === 13 && out.migrate?.appliedCount === 13 && out.migrate?.hasTable === false && out.migrate?.adminDataKept === true && out.migrate?.rerunNoop === true,
   migratedRowReadable: out.migratedRead?.status === 200 && out.migratedRead?.count === 1 && out.migratedRead?.row?.providerName === "DeepSeek" && out.migratedRead?.row?.model === "deepseek-legacy" && out.migratedRead?.row?.currency === "USD" && out.migratedRead?.row?.input === 100000 && out.migratedRead?.row?.state === "active",
   v1CreateRequiresReauth: out.v1?.planOk === true && out.v1?.reauthRequired === true && JSON.stringify(out.v1?.reauthOps) === JSON.stringify(["price.publish"]) && out.v1?.reloadRequired === false && out.v1?.impactAvailable === true && out.v1?.impactNoModels === true && out.v1?.noProofStatus === 403 && out.v1?.noProofError === "reauth_required" && out.v1?.exit === 0 && out.v1?.version === 1 && out.v1?.row?.providerName === "DeepSeek" && out.v1?.row?.currency === "USD" && out.v1?.row?.effectiveFrom === "2026-11-30T16:00:00Z" && out.v1?.row?.state === "active" && out.v1?.row?.input === 300000,
   versionsCloseAndOverlap: out.versions?.v2Exit === 0 && out.versions?.v2Version === 2 && out.versions?.v2ClosedPrevious === 1 && out.versions?.v1ClosedAt === "2026-12-31T16:00:00Z" && out.versions?.v1RatesKept === 300000 && out.versions?.v3Exit === 0 && out.versions?.v3Version === 3 && out.versions?.v2ClosedAt === "2027-06-01T00:00:00Z" && out.versions?.v3End === "2027-12-31T00:00:00Z" && out.versions?.v1State === "active" && out.versions?.v2State === "scheduled" && out.versions?.v3State === "scheduled",

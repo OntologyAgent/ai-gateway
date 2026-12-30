@@ -52,9 +52,9 @@ try {
   // ── 页面层：确认卡的三行 + 按钮可点 ──
   await page.getByRole("button", { name: "新增接入点" }).click();
   await page.waitForTimeout(400);
-  await page.getByLabel("接入点 id").fill("impact-ui-1");
-  await page.getByLabel("客户端模型").fill("deepseek-v4-pro");
-  await page.getByLabel("接入方的模型 ID").fill("deepseek-v4-pro");
+  await page.getByLabel("接入点编号").fill("impact-ui-1");
+  await page.getByLabel("客户端模型名").fill("deepseek-v4-pro");
+  await page.getByLabel("上游模型名").fill("deepseek-v4-pro");
   await page.getByRole("button", { name: "预览变更" }).click();
   await page.getByText("影响客户端模型", { exact: false }).first().waitFor({ timeout: 15000 });
   await page.waitForTimeout(300);
@@ -96,9 +96,9 @@ try {
   await loginAdmin(page2, { waitMs: 1200 });
   await page2.getByRole("button", { name: "新增接入点" }).click();
   await page2.waitForTimeout(400);
-  await page2.getByLabel("接入点 id").fill("impact-ui-2");
-  await page2.getByLabel("客户端模型").fill("deepseek-v4-pro");
-  await page2.getByLabel("接入方的模型 ID").fill("deepseek-v4-pro");
+  await page2.getByLabel("接入点编号").fill("impact-ui-2");
+  await page2.getByLabel("客户端模型名").fill("deepseek-v4-pro");
+  await page2.getByLabel("上游模型名").fill("deepseek-v4-pro");
   await page2.getByRole("button", { name: "预览变更" }).click();
   await page2.getByText("影响面算不出来").first().waitFor({ timeout: 15000 });
   await page2.waitForTimeout(300);

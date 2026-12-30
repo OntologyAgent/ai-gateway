@@ -20,10 +20,10 @@ from server.chat import write as chat_write
 
 class MatrixTests(unittest.TestCase):
     def test_matrix_shape_and_action_coverage(self):
-        """矩阵结构不变量：34 个动作 × 8 个角色，动作集合与 ORDER 一致、每格都是已登记规则。"""
-        self.assertEqual(len(perm.ACTIONS), 34)
+        """矩阵结构不变量：35 个动作 × 8 个角色，动作集合与 ORDER 一致、每格都是已登记规则。"""
+        self.assertEqual(len(perm.ACTIONS), 35)
         self.assertEqual(len(perm.ROLES), 8)
-        self.assertEqual(list(perm.ACTIONS), [row[0] for row in perm.ACTION_ROWS[:34]])
+        self.assertEqual(list(perm.ACTIONS), [row[0] for row in perm.ACTION_ROWS[:35]])
         self.assertEqual(list(perm.MATRIX_ZH), list(perm.ACTIONS))
         allowed_rules = {"允许", "禁止", "永不授予", "仅绑定范围", "本组织相关", "配置类", "价格与配额类", "按令牌授权"}
         for action in perm.ACTIONS:
@@ -362,17 +362,17 @@ class RouteCoverageTests(unittest.TestCase):
         self.assertEqual(perm.classify_route("POST", "/api/auth/invite/info"), ("public", None))
         self.assertEqual(perm.classify_route("POST", "/api/auth/invite/accept"), ("public", None))
         # 入驻配置与邀请/账号邮箱路由
-        self.assertEqual(perm.classify_route("GET", "/api/onboarding/mail"), ("action", "onboarding.write"))
+        self.assertEqual(perm.classify_route("GET", "/api/onboarding/mail"), ("action", "onboarding.read"))
         self.assertEqual(perm.classify_route("PUT", "/api/onboarding/mail"), ("action", "onboarding.write"))
         self.assertEqual(perm.classify_route("POST", "/api/onboarding/mail/test"), ("action", "onboarding.write"))
-        self.assertEqual(perm.classify_route("GET", "/api/onboarding/mail/templates"), ("action", "onboarding.write"))
+        self.assertEqual(perm.classify_route("GET", "/api/onboarding/mail/templates"), ("action", "onboarding.read"))
         self.assertEqual(perm.classify_route("PUT", "/api/onboarding/mail/templates/account_invite"), ("action", "onboarding.write"))
         self.assertEqual(perm.classify_route("POST", "/api/onboarding/mail/templates/account_invite/preview"), ("action", "onboarding.write"))
         self.assertEqual(perm.classify_route("POST", "/api/onboarding/mail/templates/account_invite/reset"), ("action", "onboarding.write"))
         self.assertEqual(perm.classify_route("POST", "/api/onboarding/mail/templates/account_invite/test"), ("action", "onboarding.write"))
-        self.assertEqual(perm.classify_route("GET", "/api/onboarding/policy"), ("action", "onboarding.write"))
+        self.assertEqual(perm.classify_route("GET", "/api/onboarding/policy"), ("action", "onboarding.read"))
         self.assertEqual(perm.classify_route("PUT", "/api/onboarding/policy"), ("action", "onboarding.write"))
-        self.assertEqual(perm.classify_route("GET", "/api/onboarding/deliveries"), ("action", "onboarding.write"))
+        self.assertEqual(perm.classify_route("GET", "/api/onboarding/deliveries"), ("action", "onboarding.read"))
         self.assertEqual(perm.classify_route("POST", "/api/onboarding/deliveries/d1/retry"), ("action", "onboarding.write"))
         self.assertEqual(perm.classify_route("POST", "/api/onboarding/jobs/j1/retry"), ("action", "onboarding.write"))
         self.assertEqual(perm.classify_route("GET", "/api/organizations/org-1/invitations"), ("action", "org.invite"))

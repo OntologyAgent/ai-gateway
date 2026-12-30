@@ -11,7 +11,7 @@ import { FormField } from "@/components/app/FormField";
 import { Textarea } from "@/components/ui/textarea";
 import { PLAN_JSON_DEFAULTS, prettyPlanJson, type PlanRow } from "@/lib/billingPlans";
 
-import { ITEM_ID_RE, checkEffectiveRange, noteLengthError, parseJsonObjectField } from "@/lib/formValidation";
+import { fetchFormSpec, formErrorMap, validateForm, type FormSpec } from "@/lib/formValidation";
 const JSON_FIELDS: { key: string; label: string; placeholder: string; help: string; rows: number }[] = [
   { key: "price_json", label: "价格 JSON（对象）", placeholder: '{"cycle": "month", "price_micros": 94000000}', help: "cycle(month/quarter/year/one_time) / price_micros / term_prices{month,quarter,year} / buy_get{buy_months,get_months}", rows: 4 },
   { key: "quotas_json", label: "额度池 JSON（对象）", placeholder: '{"pools": [{"id": "5h", "credits": 2000, "window": "5h"}]}', help: "pools[{id,credits,window(5h/week/month/billing_cycle),reset,carry_over,shared}] 与 model_groups[{id,models,pools}]", rows: 5 },
@@ -37,7 +37,7 @@ export function BillingPlanFormSheet({
   initial?: Record<string, unknown> | null;
   /** 预填生效期（提案确认时带出）；不传保持原有清空行为。 */
   effectiveTimes?: { from?: string | null; to?: string | null };
-  onSubmit: (ops: Record<string, unknown>[]) => void;
+  onSubmit: (ops: Record<string, unknown>[], form?: { kind: string; values: Record<string, unknown> }) => void;
 }) {
   const [id, setId] = useState("");
   const [providerId, setProviderId] = useState("");
@@ -49,7 +49,27 @@ export function BillingPlanFormSheet({
   const [effectiveFrom, setEffectiveFrom] = useState("");
   const [effectiveTo, setEffectiveTo] = useState("");
   const [note, setNote] = useState("");
-  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string | undefined>>({});
+  const [spec, setSpec] = useState<FormSpec | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    fetchFormSpec("billing_plan_publish")
+      .then((result) => {
+        if (alive) setSpec(result);
+      })
+      .catch(() => {
+        if (alive) setSpec(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open]);
+
+  const specField = (name: string) => spec?.fields.find((field) => field.name === name);
+  const labelOf = (name: string, fallback: string) => specField(name)?.label ?? fallback;
+  const requiredOf = (name: string, fallback: boolean) => specField(name)?.required ?? fallback;
 
   const initialValues = useMemo(() => {
     const source = (entry ?? initial) as unknown as PlanRow | null;
@@ -102,46 +122,47 @@ export function BillingPlanFormSheet({
 
   const editing = entry !== null;
 
-  const submit = () => {
-    const next: Record<string, string> = {};
+  const submit = async () => {
     const itemId = id.trim();
-    if (!ITEM_ID_RE.test(itemId)) {
-      next.id = "套餐编号只能含小写字母、数字、- 和 _，最长 64 个字符";
-    }
     const provider = providerId.trim();
-    if (provider && !ITEM_ID_RE.test(provider)) {
-      next.provider = "服务商编号只能含小写字母、数字、- 和 _，留空表示通用兜底";
-    }
     const line = productLine.trim();
-    if (!ITEM_ID_RE.test(line)) {
-      next.productLine = "产品线必填：只能含小写字母、数字、- 和 _，最长 64 个字符";
-    }
     const nameText = name.trim();
-    if (!nameText) {
-      next.name = "套餐名称必填";
-    } else if (Array.from(nameText).length > 128) {
-      next.name = "套餐名称最长 128 个字";
-    }
     const tierText = tier.trim();
-    if (Array.from(tierText).length > 128) {
-      next.tier = "档位最长 128 个字";
+    const values: Record<string, unknown> = {
+      id: itemId,
+      provider_id: provider,
+      product_line: line,
+      name: nameText,
+      tier: tierText,
+      currency,
+      effective_from: effectiveFrom.trim(),
+      effective_to: effectiveTo.trim(),
+      note: note.trim(),
+    };
+    for (const field of JSON_FIELDS) values[field.key] = jsonValues[field.key] ?? "{}";
+    const checked = await validateForm("billing_plan_publish", values);
+    if (!checked.ok) {
+      const mapped = formErrorMap(checked.errors);
+      const next: Record<string, string | undefined> = {
+        id: mapped.id,
+        provider: mapped.provider_id,
+        productLine: mapped.product_line,
+        name: mapped.name,
+        tier: mapped.tier,
+        currency: mapped.currency,
+        effectiveFrom: mapped.effective_from,
+        effectiveTo: mapped.effective_to,
+        note: mapped.note,
+      };
+      for (const field of JSON_FIELDS) next[field.key] = mapped[field.key];
+      setFieldErrors(next);
+      return;
     }
-    const { from, to, errors: rangeErrors } = checkEffectiveRange(effectiveFrom, effectiveTo);
-    if (rangeErrors.effectiveFrom) next.effectiveFrom = rangeErrors.effectiveFrom;
-    if (rangeErrors.effectiveTo) next.effectiveTo = rangeErrors.effectiveTo;
-    const noteErr = noteLengthError(note);
-    if (noteErr) next.note = noteErr;
+    setFieldErrors({});
     const parsed: Record<string, Record<string, unknown>> = {};
     for (const field of JSON_FIELDS) {
-      const result = parseJsonObjectField(jsonValues[field.key] || "{}", field.label);
-      if (!result.ok) {
-        next[field.key] = result.error;
-        continue;
-      }
-      parsed[field.key] = result.value;
+      parsed[field.key] = JSON.parse(jsonValues[field.key] || "{}") as Record<string, unknown>;
     }
-    setFieldErrors(next);
-    if (Object.keys(next).length > 0) return;
     const op: Record<string, unknown> = {
       op: "billing_plan.publish",
       id: itemId,
@@ -156,11 +177,11 @@ export function BillingPlanFormSheet({
       rate_limits_json: parsed.rate_limits_json,
       overage_json: parsed.overage_json,
       eligibility_json: parsed.eligibility_json,
-      effective_from: from,
+      effective_from: effectiveFrom.trim(),
     };
-    if (to) op.effective_to = to;
+    if (effectiveTo.trim()) op.effective_to = effectiveTo.trim();
     if (note.trim()) op.note = note.trim();
-    onSubmit([op]);
+    onSubmit([op], { kind: "billing_plan_publish", values });
   };
 
   return (
@@ -176,8 +197,8 @@ export function BillingPlanFormSheet({
         <div className="flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
           <FormField
             id="plan-id"
-            label="套餐条目编号"
-            required
+            label={labelOf("id", "套餐条目编号")}
+            required={requiredOf("id", true)}
             error={fieldErrors.id}
             help={editing ? "编号与范围（服务商 / 产品线 / 币种）建好后不可改：改配置只追加版本。" : "小写字母、数字、- 和 _，最长 64 字节；建好后不可改。"}
           >
@@ -192,7 +213,7 @@ export function BillingPlanFormSheet({
           </FormField>
 
           <div className="grid grid-cols-2 gap-3">
-            <FormField id="plan-provider" label="服务商编号（可空）" error={fieldErrors.provider}>
+            <FormField id="plan-provider" label={labelOf("provider_id", "服务商编号（可空）")} error={fieldErrors.provider}>
               <Input
                 id="plan-provider"
                 value={providerId}
@@ -202,7 +223,7 @@ export function BillingPlanFormSheet({
                 className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
               />
             </FormField>
-            <FormField id="plan-product-line" label="产品线" required error={fieldErrors.productLine}>
+            <FormField id="plan-product-line" label={labelOf("product_line", "产品线")} required={requiredOf("product_line", true)} error={fieldErrors.productLine}>
               <Input
                 id="plan-product-line"
                 value={productLine}
@@ -215,7 +236,7 @@ export function BillingPlanFormSheet({
           </div>
 
           <div className="grid grid-cols-3 gap-3">
-            <FormField id="plan-name" label="套餐名称" required error={fieldErrors.name}>
+            <FormField id="plan-name" label={labelOf("name", "套餐名称")} required={requiredOf("name", true)} error={fieldErrors.name}>
               <Input
                 id="plan-name"
                 value={name}
@@ -224,7 +245,7 @@ export function BillingPlanFormSheet({
                 className="h-9 rounded-ctl text-[length:var(--text-control)]"
               />
             </FormField>
-            <FormField id="plan-tier" label="档位（可空）" error={fieldErrors.tier}>
+            <FormField id="plan-tier" label={labelOf("tier", "档位（可空）")} error={fieldErrors.tier}>
               <Input
                 id="plan-tier"
                 value={tier}
@@ -268,10 +289,10 @@ export function BillingPlanFormSheet({
           ))}
 
           <div className="grid grid-cols-2 gap-3">
-            <FormField id="plan-effective-from" label="生效起" required error={fieldErrors.effectiveFrom} help="按本地时区选择；生效后旧版本会在该时刻自动关闭。">
+            <FormField id="plan-effective-from" label={labelOf("effective_from", "生效起")} required={requiredOf("effective_from", true)} error={fieldErrors.effectiveFrom} help="按本地时区选择；生效后旧版本会在该时刻自动关闭。">
               <DateTimePicker id="plan-effective-from" value={effectiveFrom} onChange={setEffectiveFrom} placeholder="选择生效起" />
             </FormField>
-            <FormField id="plan-effective-to" label="生效止（可选）" error={fieldErrors.effectiveTo} help="留空 = 长期有效。">
+            <FormField id="plan-effective-to" label={labelOf("effective_to", "生效止（可选）")} error={fieldErrors.effectiveTo} help="留空 = 长期有效。">
               <DateTimePicker id="plan-effective-to" value={effectiveTo} onChange={setEffectiveTo} placeholder="留空 = 长期有效" clearable />
             </FormField>
           </div>
@@ -290,7 +311,7 @@ export function BillingPlanFormSheet({
 
         <SheetFooter className="flex-row justify-end gap-2 border-t border-border px-5 py-3.5">
           <FormSheetCancel />
-          <Button className="h-8.5 bg-primary" onClick={submit}>预览变更</Button>
+          <Button className="h-8.5 bg-primary" onClick={() => void submit()}>预览变更</Button>
         </SheetFooter>
       </FormSheetContent>
     </FormSheet>

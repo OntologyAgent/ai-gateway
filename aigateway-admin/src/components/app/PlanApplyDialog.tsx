@@ -4,9 +4,10 @@ import { Label } from "@/components/ui/label";
 import { ActionConfirmDialog } from "@/components/app/ActionConfirmDialog";
 import { ChangeDiff, ChangeImpact } from "@/components/app/ChangeDiff";
 import { operationLabel } from "@/components/app/changeFormat";
-import { describeModelImpact, confirmCardReady } from "@/lib/impact";
+import { confirmCardReady, describeModelImpact } from "@/lib/impact";
 import { previewConfirm, type ConfirmActionResult, type ConfirmInfo } from "@/lib/confirm";
 import { reloadGatewayState } from "@/lib/gateway-store";
+import { rebuildUsageDaily } from "@/lib/usage";
 import {
   applyChange,
   planChange,
@@ -16,7 +17,7 @@ import {
   type PlanReport,
 } from "@/lib/changes";
 
-/** 预览 → 二次确认 → 应用 → 重载，一条链路。确认卡用共享组件，应用永远由网关二进制执行。 */
+/** 预览 → 二次确认 → 应用 → 重载（统计时区重建），一条链路。确认卡用共享组件，应用永远由网关二进制执行。 */
 export function PlanApplyDialog({
   open,
   onOpenChange,
@@ -52,6 +53,9 @@ export function PlanApplyDialog({
   const [appliedMessage, setAppliedMessage] = useState("已落库");
 
   const opsKey = useMemo(() => (ops ? JSON.stringify(ops) : ""), [ops]);
+  const timezoneChange = (ops ?? []).some(
+    (item) => item.op === "setting.upsert" && item.key === "usage.day_offset",
+  );
 
   useEffect(() => {
     if (!open || !ops) return;
@@ -96,7 +100,13 @@ export function PlanApplyDialog({
       ? ""
       : changes.length + " 条——" + changes.map((change) => operationLabel(change.op) + " " + change.id).join("；");
   const modelLine = describeModelImpact(impact, changes);
-  const reloadLine = report ? (report.reload_required ? "需要，应用后会自动重载" : "不需要重载") : "";
+  const reloadLine = report
+    ? report.reload_required
+      ? timezoneChange
+        ? "需要，应用后会自动重载并重建用量日汇总"
+        : "需要，应用后会自动重载"
+      : "不需要重载"
+    : "";
   const fallbackConfirm: ConfirmInfo | null = report
     ? {
         what: whatLine,
@@ -111,7 +121,7 @@ export function PlanApplyDialog({
   const runApply = async (password: string): Promise<ConfirmActionResult> => {
     let usableToken = token;
     let currentReport = report;
-    let currentReauth = reauthRequired;
+    let needReauth = reauthRequired;
     if (reason.trim() !== plannedReason) {
       const replanned = await planChange(ops ?? [], reason.trim(), proposalId, form);
       setReport(replanned.report);
@@ -123,7 +133,7 @@ export function PlanApplyDialog({
       setReauthOps(replanned.reauth?.ops ?? []);
       usableToken = replanned.change_token;
       currentReport = replanned.report;
-      currentReauth = Boolean(replanned.reauth?.required);
+      needReauth = Boolean(replanned.reauth?.required);
       if (!replanned.report.ok || !usableToken || !replanned.confirm?.confirmable) {
         return {
           ok: false,
@@ -133,7 +143,7 @@ export function PlanApplyDialog({
     }
     if (!usableToken) return { ok: false, failure: "这份计划不可确认：缺少变更令牌" };
     let proof: string | undefined;
-    if (currentReauth) {
+    if (needReauth) {
       if (!password) return { ok: false, failure: "敏感操作需要输入当前密码再次验证。" };
       try {
         proof = await reauthForChange(usableToken, password);
@@ -143,32 +153,108 @@ export function PlanApplyDialog({
     }
     let handedOver = false;
     try {
-      const res = await applyChange(
+      const result = await applyChange(
         usableToken,
         (secret) => {
           handedOver = true;
           onSecret?.(secret);
         },
-        proof,
+        proof
       );
       onApplied();
       if (handedOver) onOpenChange(false);
-      if (res.exit_code !== 0) {
-        const errors = res.report?.errors?.join("；") || res.detail || "退出码 " + res.exit_code;
-        return { ok: false, failure: "未生效（退出码 " + res.exit_code + "）：" + errors, reload: res.reload };
+      if (result.exit_code !== 0) {
+        const errors = result.report?.errors?.join("；") || result.detail || "退出码 " + result.exit_code;
+        return { ok: false, failure: "未生效（退出码 " + result.exit_code + "）：" + errors, reload: result.reload };
       }
-      const base =
+      let message =
         "已落库 · " +
-        (res.report?.replayed ? "内容与上次一致，按幂等重放处理" : "变更号 " + res.change_id) +
+        (result.report?.replayed ? "内容与上次一致，按幂等重放处理" : "变更号 " + result.change_id) +
         ((currentReport?.notes ?? []).length > 0 ? "；" + currentReport?.notes?.join("；") : "");
-      setAppliedMessage(base);
-      return { ok: true, message: base, reload: res.reload };
+      let warning: string | undefined;
+      let retryLabel: string | undefined;
+      if (timezoneChange) {
+        const rebuild = result?.rebuild;
+        const reloadFailed = result.reload?.called === true && result.reload?.ok === false;
+        if (reloadFailed) {
+          retryLabel = "重试重载并重建";
+          warning = "统计时区已变更，日汇总未重建，可重试重载并重建。";
+        } else if (rebuild && rebuild.ok === false) {
+          warning =
+            "已保存时区并已重载网关，但日汇总重建失败：" + (rebuild.detail ?? "重建失败") + "。可重试重建，不改时区。";
+          retryLabel = "重试重建";
+        } else if (rebuild && rebuild.ok === true) {
+          const label =
+            rebuild.timezone_label ??
+            (typeof rebuild.offset_minutes === "number" ? String(rebuild.offset_minutes) : "当前时区");
+          const events = typeof rebuild.events === "number" ? rebuild.events : 0;
+          message =
+            message +
+            "；已保存统计时区、网关已重载、日汇总已按 " +
+            label +
+            " 重建（" +
+            events +
+            " 条）。";
+        }
+      }
+      setAppliedMessage(message);
+      return { ok: true, message, reload: result.reload, warning, retryLabel };
     } catch (e) {
       return { ok: false, failure: e instanceof Error ? e.message : "应用失败" };
     }
   };
 
-  const retryReload = async (): Promise<ConfirmActionResult> => {
+  const retryAfterFailure = async (): Promise<ConfirmActionResult> => {
+    if (timezoneChange) {
+      const base = appliedMessage || "已落库";
+      try {
+        const outcome = await rebuildUsageDaily();
+        const reloadInfo = outcome.reload;
+        const rebuild = outcome.rebuild;
+        if (reloadInfo?.called === true && reloadInfo.ok === false) {
+          return {
+            ok: true,
+            message: base,
+            reload: reloadInfo,
+            warning: "统计时区已变更，日汇总未重建，可重试重载并重建。",
+            retryLabel: "重试重载并重建",
+          };
+        }
+        if (!outcome.ok || rebuild?.ok === false) {
+          return {
+            ok: true,
+            message: base,
+            reload: reloadInfo,
+            warning:
+              "已保存时区并已重载网关，但日汇总重建失败：" +
+              (rebuild?.detail ?? outcome.detail ?? outcome.error ?? "重建失败") +
+              "。可重试重建，不改时区。",
+            retryLabel: "重试重建",
+          };
+        }
+        const label =
+          rebuild?.timezone_label ??
+          (typeof rebuild?.offset_minutes === "number" ? String(rebuild.offset_minutes) : "当前时区");
+        const events = typeof rebuild?.events === "number" ? rebuild.events : 0;
+        onApplied();
+        return {
+          ok: true,
+          message: base + "；已保存统计时区、网关已重载、日汇总已按 " + label + " 重建（" + events + " 条）。",
+          reload: reloadInfo,
+        };
+      } catch (e) {
+        return {
+          ok: true,
+          message: base,
+          reload: { called: true, ok: true, detail: null },
+          warning:
+            "已保存时区并已重载网关，但日汇总重建失败：" +
+            (e instanceof Error ? e.message : "重建失败") +
+            "。可重试重建，不改时区。",
+          retryLabel: "重试重建",
+        };
+      }
+    }
     try {
       const preview = await previewConfirm("reload", "gateway", {});
       if (!preview.confirm.confirmable || !preview.confirm_token) {
@@ -217,9 +303,10 @@ export function PlanApplyDialog({
       reauth={Boolean(report?.ok && reauthRequired)}
       reauthHint={reauthHint}
       confirmLabel="确认并应用"
-      extraDisabled={!report?.ok || reason.trim().length === 0}
+      runningLabel={timezoneChange ? "正在保存时区、重载网关并重建用量日汇总…" : "正在落库…"}
+      extraDisabled={!report?.ok || reason.trim().length === 0 || !token}
       onConfirm={runApply}
-      onRetryReload={retryReload}
+      onRetryReload={retryAfterFailure}
     >
       {report ? (
         <div className="space-y-3">
@@ -249,7 +336,13 @@ export function PlanApplyDialog({
             </div>
           ) : null}
           <p className="text-[length:var(--text-table)] text-faint">
-            {report.ok ? (report.reload_required ? "应用后网关需要重载才生效，这里会顺带调用重载。" : "这份变更不需要重载。") : "改完表单字段再预览一次。"}
+            {report.ok
+              ? report.reload_required
+                ? timezoneChange
+                  ? "应用后网关需要重载才生效，这里会顺带调用重载并重建用量日汇总。"
+                  : "应用后网关需要重载才生效，这里会顺带调用重载。"
+                : "这份变更不需要重载。"
+              : "改完表单字段再预览一次。"}
           </p>
         </div>
       ) : null}

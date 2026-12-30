@@ -33,6 +33,10 @@ export type ConfirmActionResult = {
   /** 失败原因（保持确认卡在复核阶段，便于修改后重试）。 */
   failure?: string;
   reload?: ConfirmReloadInfo | null;
+  /** 成功但需提示的警告（如重载成功但日汇总重建失败），结果卡单独展示并允许重试。 */
+  warning?: string;
+  /** 结果卡重试按钮文案（缺省「重试重载」）。 */
+  retryLabel?: string;
   data?: Record<string, unknown>;
 };
 

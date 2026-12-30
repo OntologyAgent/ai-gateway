@@ -5,6 +5,7 @@ import { A2uiSurface, applyA2ui, emptySurface, type A2uiState } from "@/componen
 import { ActionConfirmDialog } from "@/components/app/ActionConfirmDialog";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { ProviderModelSyncDialog } from "@/components/app/ProviderModelSyncDialog";
+import { UsageRebuildConfirmDialog } from "@/components/app/UsageRebuildConfirmDialog";
 import { MarkdownText } from "@/components/app/MarkdownText";
 import {
   chatEventErrorText,
@@ -26,6 +27,7 @@ type Turn = {
   text: string;
   surface: A2uiState;
   tools: string[];
+  diagnostics: string[];
   error: string | null;
 };
 
@@ -45,6 +47,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
+  const [usageRebuildOpen, setUsageRebuildOpen] = useState(false);
   const [modelSync, setModelSync] = useState<{ providerId: string; providerName: string } | null>(null);
   const [invite, setInvite] = useState<{ loginName: string; url: string } | null>(null);
   const [secret, setSecret] = useState<string | null>(null);
@@ -69,7 +72,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
       // 刷新后只取回文字历史；A2UI 的表格与表单是「当时那一轮」的东西，不重放。
       fetchConversation(stored).then((messages: ChatMessage[]) => {
         if (messages.length === 0) return;
-        setTurns(messages.map((message) => ({ role: message.role, text: message.content, surface: emptySurface, tools: [], error: null })));
+        setTurns(messages.map((message) => ({ role: message.role, text: message.content, surface: emptySurface, tools: [], diagnostics: [], error: null })));
       });
     }
   }, []);
@@ -94,8 +97,8 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
     setNotice(null);
     setTurns((current) => [
       ...current,
-      { role: "user", text: message, surface: emptySurface, tools: [], error: null },
-      { role: "assistant", text: "", surface: emptySurface, tools: [], error: null },
+      { role: "user", text: message, surface: emptySurface, tools: [], diagnostics: [], error: null },
+      { role: "assistant", text: "", surface: emptySurface, tools: [], diagnostics: [], error: null },
     ]);
     setStreaming(true);
     const controller = new AbortController();
@@ -125,6 +128,10 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
               window.localStorage.setItem(STORAGE_KEY, id);
             }
             if (event.data.truncated === true) setNotice("上下文太长，已只保留最近几轮");
+            const diagnostics = Array.isArray(event.data.diagnostics)
+              ? event.data.diagnostics.map((item) => String(item))
+              : [];
+            patchLast((turn) => ({ ...turn, diagnostics }));
           }
         },
         controller.signal
@@ -188,6 +195,8 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         proposalId: outcome.proposalId,
         form: actionKind ? { kind: actionKind, values } : undefined,
       });
+    } else if (outcome.type === "usageRebuild") {
+      setUsageRebuildOpen(true);
     } else if (outcome.type === "modelSync") {
       setModelSync({ providerId: outcome.providerId, providerName: outcome.providerName });
     } else if (outcome.type === "confirm") {
@@ -314,6 +323,21 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
               {turn.error ? (
                 <div className="rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2 text-[length:var(--text-table)] text-warn">{turn.error}</div>
               ) : null}
+              {turn.diagnostics.length > 0 ? (
+                <details className="rounded-ctl border border-border/60 bg-white/60 px-2.5 py-1.5 text-[length:var(--text-caption)] text-faint">
+                  <summary className="cursor-pointer select-none">本轮诊断（{turn.diagnostics.length} 条）</summary>
+                  <ul className="mt-1 max-h-48 space-y-1 overflow-y-auto">
+                    {turn.diagnostics.map((item, diagIndex) => (
+                      <li
+                        key={diagIndex}
+                        className="font-mono text-[length:var(--text-caption)] whitespace-pre-wrap [overflow-wrap:anywhere] text-ink-2"
+                      >
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
               {streaming && index === turns.length - 1 && !turn.text && !turn.error ? (
                 <div className="flex items-center gap-2 text-[length:var(--text-table)] text-faint">
                   <Loader2 className="size-3.5 animate-spin" /> 正在想…
@@ -421,6 +445,9 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         onApplied={() => setPending(null)}
         onSecret={(value) => setSecret(value)}
       />
+      {usageRebuildOpen ? (
+        <UsageRebuildConfirmDialog open={usageRebuildOpen} onOpenChange={setUsageRebuildOpen} />
+      ) : null}
       {modelSync ? (
         <ProviderModelSyncDialog
           open

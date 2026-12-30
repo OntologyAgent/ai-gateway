@@ -7,6 +7,7 @@ import { ActionConfirmDialog } from "@/components/app/ActionConfirmDialog";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { useWriteConfirm } from "@/hooks/use-write-confirm";
 import type { ConfirmActionResult } from "@/lib/confirm";
+import { UsageRebuildConfirmDialog } from "@/components/app/UsageRebuildConfirmDialog";
 import { fetchSystemConfig, type SystemConfig } from "@/lib/changes";
 import { fetchUsageHealth, fetchUsageTimezone, type UsageHealthInfo, type UsageTimezoneInfo } from "@/lib/usage";
 import { createSystemBackup, fetchSystemBackups, type SystemBackups } from "@/lib/backups";
@@ -227,6 +228,8 @@ function UsageTimezoneCard({
   const [draft, setDraft] = useState("");
   const [customMode, setCustomMode] = useState(false);
   const [open, setOpen] = useState(false);
+  const [rebuildOpen, setRebuildOpen] = useState(false);
+  const [localRebuilding, setLocalRebuilding] = useState(false);
 
   useEffect(() => {
     if (!info) return;
@@ -238,6 +241,7 @@ function UsageTimezoneCard({
   const preset = customMode ? "custom" : draft;
   const dirty = !!info && draft.trim() !== (info.value ?? "UTC");
   const ops = dirty ? [{ op: "setting.upsert", key: "usage.day_offset", value: draft.trim() }] : null;
+  const rebuilding = !!info?.rebuilding || localRebuilding;
 
   return (
     <section className="glass rounded-card px-5 py-4">
@@ -271,11 +275,18 @@ function UsageTimezoneCard({
               value={info.stored_label}
               warn={info.rebuild_required}
               hint={
-                info.rebuild_required
-                  ? "配置与已生成的日汇总不一致：先重载网关让新事件按新时区写入，再运行 admin rebuild-usage-daily --registry <登记库> --usage <用量库> 重建。"
-                  : "已按当前统计时区生成。"
+                rebuilding
+                  ? "日汇总正在重建，期间用量汇总查询不可用，请稍候。"
+                  : info.rebuild_required
+                    ? "配置与已生成的日汇总不一致：统计时区已变更，日汇总正在重建或需重试，请在系统信息页或对话里重试重建。"
+                    : "已按当前统计时区生成。"
               }
             />
+          ) : null}
+          {rebuilding ? (
+            <div className="mb-2 flex items-center gap-2 rounded-ctl border border-border bg-white/70 px-3 py-2 text-[length:var(--text-table)] text-ink-2">
+              <Loader2 className="size-3.5 animate-spin" /> 日汇总正在重建中，期间用量汇总查询不可用…
+            </div>
           ) : null}
           <div className="flex flex-wrap items-center gap-2 py-2.5">
             <Select
@@ -288,7 +299,7 @@ function UsageTimezoneCard({
                   setDraft(v);
                 }
               }}
-              disabled={!canWrite}
+              disabled={!canWrite || rebuilding}
             >
               <SelectTrigger aria-label="常用时区" className="h-8 w-[220px] rounded-ctl text-[length:var(--text-control)]">
                 <SelectValue />
@@ -306,14 +317,19 @@ function UsageTimezoneCard({
                 value={draft}
                 placeholder="+08:00"
                 onChange={(e) => setDraft(e.target.value)}
-                disabled={!canWrite}
+                disabled={!canWrite || rebuilding}
                 className="h-8 w-[120px] rounded-ctl font-mono text-[length:var(--text-control)]"
               />
             ) : null}
-            <Button className="h-8" disabled={!canWrite || !dirty} onClick={() => setOpen(true)}>
+            <Button className="h-8" disabled={!canWrite || !dirty || rebuilding} onClick={() => setOpen(true)}>
               保存统计时区
             </Button>
-            <span className="text-[length:var(--text-caption)] text-faint">UTC 或 ±HH:MM（范围 -12:00～+14:00）；改完需重算日汇总。</span>
+            {info.rebuild_required || rebuilding ? (
+              <Button variant="outline" className="h-8" disabled={!canWrite || rebuilding} onClick={() => setRebuildOpen(true)}>
+                重试重建日汇总
+              </Button>
+            ) : null}
+            <span className="text-[length:var(--text-caption)] text-faint">UTC 或 ±HH:MM（范围 -12:00～+14:00）；修改后会自动重载并重建日汇总。</span>
           </div>
           {open && ops ? (
             <PlanApplyDialog
@@ -322,6 +338,15 @@ function UsageTimezoneCard({
               title="修改统计时区"
               ops={ops}
               onApplied={onRefresh}
+            />
+          ) : null}
+          {rebuildOpen ? (
+            <UsageRebuildConfirmDialog
+              open={rebuildOpen}
+              onOpenChange={setRebuildOpen}
+              info={info}
+              onBusyChange={setLocalRebuilding}
+              onDone={onRefresh}
             />
           ) : null}
         </>
@@ -462,7 +487,7 @@ function CapacityHealthCard({
           <Row
             label="最近重建"
             value={usageDb.last_rebuilt_at ? startedLabel(usageDb.last_rebuilt_at) : "无记录"}
-            hint="admin rebuild-usage-daily 的最近一次时间。"
+            hint="日汇总最近一次重建时间。"
           />
           <Row label="统计时区（已生成）" value={usageDb.stored_label} />
           <Row

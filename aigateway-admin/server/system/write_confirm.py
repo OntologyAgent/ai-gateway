@@ -675,7 +675,17 @@ def build_plan_confirm(report: dict, impact: object) -> dict:
         reload_line = ""
         missing.append("是否需要重载：计划缺少 reload_required")
     elif report.get("reload_required"):
-        reload_line = "需要，应用后会自动重载"
+        timezone_change = any(
+            isinstance(change, dict)
+            and str(change.get("op") or "") == "setting.upsert"
+            and str(change.get("key") or change.get("id") or "") == "usage.day_offset"
+            for change in changes
+        )
+        reload_line = (
+            "需要，应用后会自动重载并重建用量日汇总"
+            if timezone_change
+            else "需要，应用后会自动重载"
+        )
     else:
         reload_line = "不需要重载"
     return {

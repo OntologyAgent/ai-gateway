@@ -18,6 +18,7 @@
   - 浏览器回归脚本（`check-prices.mjs`、`check-keys.mjs` 等）依赖 Playwright 浏览器与联调/测试环境；本机未安装 Playwright 浏览器且无网关二进制/运行环境，本轮未运行，浏览器侧按人工验收步骤执行。
   - #240 契约适配（2026-12-30）：#240 已将 5 个治理写操作（`subscription_binding.upsert`、`subscription_binding.remove`、`quota.upsert`、`quota.remove`、`model_group.upsert`）加入 `SENSITIVE_CHANGE_OPS` 并要求当前密码二次验证。本方案测试按 #240 现状对齐：`test_representative_ops_share_sensitive_reauth_policy` 断言上述 5 项为敏感操作；`test_representative_ops_share_confirmation_reauth_and_audit_path` 将 `quota.upsert`、`model_group.upsert` 移入敏感链路（计划 `reauth.required=true` → 缺凭证 403 `reauth_required` 且计划不被消耗 → 当前密码换一次性凭证 → apply 成功并核对操作人/原因/ops/重载 → 同一计划重放被拒），保留确认/权限/审计一致性覆盖；非敏感代表保留 `provider.upsert` 与 `endpoint.upsert`。
   - #235 契约适配（2026-12-30）：19 条独立写路由需 `X-Confirm-Token`；`AlertPageApiTests` 的合法告警渠道/规则/静默创建与结束/事件确认/评估改为先 `/api/confirm/preview` 取令牌再带令牌调用（非法样本仍在确认门禁前被校验拒绝）。前端迁移到共享确认层：`governanceReauth` 改断言 `ActionConfirmDialog` 的密码框/空密码禁用/关闭清空与 `PlanApplyDialog` 的 reauth 接线；`chatConfigForms` 改断言 `PlanApplyDialog` 复用 `ActionConfirmDialog` 且 `applyChange` 只在 `onConfirm={runApply}` 内；`dualLineWriteCoverage` 改断言独立 kind 产出 `confirm` 描述符、`AgentPanel` 经 `executeConfirmAction` + `ActionConfirmDialog` 且不直调旧接口/旧确认框，`writeActions` 调同一组告警/账号接口。
+  - #124 增补 `usage_rebuild`（写表单 74→75 类，平台超管工具 128→129）后，双线覆盖测试同步更新计数、样本与页面入口（`DIRECT_API_KINDS`/`DIRECT_API_ROUTES`、`VALID_SAMPLES`、`expectedTypes`、`PAGE_ENTRIES`）；合并后 75 类中告警 6 类与 19 条独立写路由按 #235 为 `confirm`，`usage_rebuild` 为 `usageRebuild`，不改本方案 AC 与断言强度。
 
 ## 逐条验收条件（AC）覆盖
 

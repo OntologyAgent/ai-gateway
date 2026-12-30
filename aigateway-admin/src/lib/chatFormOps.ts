@@ -27,6 +27,7 @@ export type ChatFormOutcome =
   | { type: "notice"; text: string }
   | { type: "pending"; title: string; ops: Record<string, unknown>[]; proposalId?: string }
   | { type: "confirm"; title: string; action: ConfirmActionDescriptor; reauth?: boolean }
+  | { type: "usageRebuild" }
   | { type: "modelSync"; providerId: string; providerName: string };
 
 export type ChatFormValues = Record<string, string>;
@@ -398,6 +399,7 @@ const modelSync: OutcomeHandler = (ctx) => {
 const DIRECT_HANDLERS: Record<string, OutcomeHandler> = {
   reload: reloadAction,
   backup: backupAction,
+  usage_rebuild: () => ({ type: "usageRebuild" }),
   tracking_proposal_ignore: trackDecision,
   tracking_proposal_reject: trackDecision,
   tracking_run: trackingRun,

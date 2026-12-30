@@ -139,6 +139,16 @@ export type ApplyResult = {
   exit_code: number;
   report: PlanReport | null;
   reload: ReloadInfo;
+  /** 统计时区变更后自动重载并重建日汇总的结果（#124）；其他变更没有这个字段。 */
+  rebuild?: {
+    required: boolean;
+    attempted: boolean;
+    ok: boolean;
+    detail: string | null;
+    offset_minutes: number | null;
+    timezone_label: string | null;
+    events: number | null;
+  };
   detail?: string;
 };
 

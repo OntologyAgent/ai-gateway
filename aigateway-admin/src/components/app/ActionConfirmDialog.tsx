@@ -31,6 +31,7 @@ export type ActionConfirmDialogProps = {
   extra?: ReactNode;
   children?: ReactNode;
   confirmLabel?: string;
+  runningLabel?: string;
   extraDisabled?: boolean;
   onConfirm: (password: string) => Promise<ConfirmActionResult | void> | ConfirmActionResult | void;
   onRetryReload?: () => Promise<ConfirmActionResult>;
@@ -60,6 +61,7 @@ export function ActionConfirmDialog({
   extra,
   children,
   confirmLabel = "确认",
+  runningLabel,
   extraDisabled = false,
   onConfirm,
   onRetryReload,
@@ -158,6 +160,11 @@ export function ActionConfirmDialog({
 
           {!loading && !previewError && !done ? (
             <div className="space-y-3">
+              {running ? (
+                <div className="flex items-center gap-2 py-2 text-[length:var(--text-page-desc)] text-muted-foreground">
+                  <Loader2 className="size-4 animate-spin" /> {runningLabel ?? "正在执行…"}
+                </div>
+              ) : null}
               {extra ? <div className="space-y-2">{extra}</div> : null}
 
               {reauth ? (
@@ -244,6 +251,11 @@ export function ActionConfirmDialog({
                   已落库、未重载：{result.reload?.detail ?? "重载失败"}。网关仍在用旧快照。
                 </div>
               ) : null}
+              {result.warning ? (
+                <div className="rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2 text-[length:var(--text-page-desc)] text-warn">
+                  {result.warning}
+                </div>
+              ) : null}
               {error ? (
                 <div className="rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2 text-[length:var(--text-page-desc)] text-warn">
                   {error}
@@ -256,9 +268,9 @@ export function ActionConfirmDialog({
         <DialogFooter className="gap-2">
           {done ? (
             <>
-              {reloadFailed && onRetryReload ? (
+              {(reloadFailed || Boolean(result?.warning)) && onRetryReload ? (
                 <Button variant="outline" className="h-8.5" onClick={() => void retryReload()} disabled={retrying}>
-                  {retrying ? "重载中…" : "重试重载"}
+                  {retrying ? "重试中…" : result?.retryLabel ?? "重试重载"}
                 </Button>
               ) : null}
               <Button className="h-8.5 bg-primary" onClick={() => onOpenChange(false)}>

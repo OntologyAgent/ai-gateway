@@ -399,6 +399,20 @@ export async function fetchUsageFacets(): Promise<UsageFacets> {
   return (await get("/api/usage/facets")) as UsageFacets;
 }
 
+export type UsageWindowSummary = {
+  sampled_at: string;
+  hours: number;
+  total: number;
+  failed: number;
+  rejected: number;
+  by_status: Record<string, number>;
+};
+
+export async function fetchUsageWindowSummary(params: { hours?: number } = {}): Promise<UsageWindowSummary> {
+  const query = new URLSearchParams({ hours: String(params.hours ?? 24) });
+  return (await get("/api/usage/events/summary?" + query.toString())) as UsageWindowSummary;
+}
+
 export async function fetchUsageEvents(filter: UsageEventFilter): Promise<UsageEventPage> {
   const params = new URLSearchParams({
     hours: String(filter.hours),

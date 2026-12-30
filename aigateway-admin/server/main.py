@@ -380,6 +380,28 @@ _MUST_CHANGE_ALLOWED_PATHS = {"/api/auth/invite/accept"}
 
 
 
+def _path_registered_on_other_method(path: str) -> bool:
+    """路径已登记为某个 /api/ 路由（方法可能不同），把方法不匹配交给路由层返回 405。"""
+    from starlette.routing import compile_path
+
+    def flatten(routes):
+        for route in routes:
+            original = getattr(route, "original_router", None)
+            if original is not None:
+                yield from flatten(getattr(original, "routes", []))
+            else:
+                yield route
+
+    for route in flatten(app.routes):
+        route_path = getattr(route, "path", None)
+        if not route_path or not str(route_path).startswith("/api/"):
+            continue
+        regex, _, _ = compile_path(route_path)
+        if regex.match(path):
+            return True
+    return False
+
+
 @app.middleware("http")
 async def enforce_password_change(request: Request, call_next):
     """先拦强制改密，再按动作做默认拒绝的权限校验（PUBLIC/SELF/DYNAMIC 放行）。"""
@@ -409,6 +431,8 @@ async def enforce_password_change(request: Request, call_next):
                 if not decision.allowed:
                     return _forbidden(action, reason=decision.reason)
         elif ctx is not None and requirement is None:
+            if _path_registered_on_other_method(path):
+                return await call_next(request)
             return JSONResponse(
                 {"error": "forbidden", "action": None, "reason": "unregistered_route", "message": "接口未登记权限动作，默认拒绝。"},
                 status_code=403,

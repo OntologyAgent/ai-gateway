@@ -30,6 +30,7 @@ from server.auth.store import AuthStore
 from server.chat import a2ui as chat_a2ui
 from server.chat import routes as chat_routes
 from server.chat import tools as chat_tools
+from server.system import usage_rebuild
 
 INTERNAL_ROLES = ("platform_admin", "ops", "cost_admin", "internal_readonly")
 EXTERNAL_AND_MACHINE_ROLES = ("internal_member", "org_admin", "org_member", "machine")
@@ -627,10 +628,15 @@ class ChatRuntimeStatusTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(tz["ok"], tz)
             page_tz = await self.client.get("/api/system/usage-timezone")
             self.assertEqual(page_tz.status_code, 200, page_tz.text)
-            self.assertEqual({k: v for k, v in tz.items() if k != "ok"}, page_tz.json())
+            page_tz_body = page_tz.json()
+            # #124 起对话工具结果多一个 note 提示字段，页面接口不返回；其余字段逐项与页面一致
+            self.assertNotIn("note", page_tz_body)
+            self.assertEqual({k: v for k, v in tz.items() if k not in ("ok", "note")}, page_tz_body)
             self.assertEqual(tz["offset_minutes"], 480)
             self.assertEqual(tz["stored_offset_minutes"], 0)
             self.assertTrue(tz["rebuild_required"])
+            # 待重建时 note 提示去重试重建（#124 语义）
+            self.assertEqual(tz["note"], usage_rebuild.RETRY_HINT)
             tz_blocks, diag = chat_a2ui.blocks_for_tool("usage_timezone_status", tz, "p")
             self.assertEqual(diag, [])
             self.assertEqual(tz_blocks[0]["rows"][0][3], "是")

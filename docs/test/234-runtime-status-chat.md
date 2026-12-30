@@ -6,7 +6,7 @@
 - 分支：`OntologyAgent/issue-234-design`；工作树：`/Users/luofisher/orca/workspaces/AI-Gateway/issue-234-design`
 - 设计文档：不需要设计（需求设计QA 确认 PASS：https://github.com/OntologyAgent/ai-gateway/issues/234#issuecomment-8211107944 ；状态变更评论 8211112848）
 - 测试范围：覆盖 AC-1 至 AC-3。
-  - AC-1：网关状态（正常、快照不同步、库探测失败、不可达、未配管理令牌）的版本/运行时长/快照两侧条数与哈希/待重载、运行配置缺必填项与值不泄露、库结构缺列、已加载选路、熔断快照、备份清单、统计时区待重算、用量通道健康；对话工具结果与对应页面接口（`/api/gateway/version`、`/api/gateway/status`、`/api/gateway/config`、`/api/gateway/schema`、`/api/gateway/routes`、`/api/gateway/circuits`、`/api/system/backups`、`/api/system/usage-timezone`、`/api/system/usage-health`）逐项一致，A2UI 表格与页面标签一致，网关与数据库只读（仅 GET、无重载、库文件 SHA-256 不变）。
+  - AC-1：网关状态（正常、快照不同步、库探测失败、不可达、未配管理令牌）的版本/运行时长/快照两侧条数与哈希/待重载、运行配置缺必填项与值不泄露、库结构缺列、已加载选路、熔断快照、备份清单、统计时区待重算、用量通道健康；对话工具结果与对应页面接口（`/api/gateway/version`、`/api/gateway/status`、`/api/gateway/config`、`/api/gateway/schema`、`/api/gateway/routes`、`/api/gateway/circuits`、`/api/system/backups`、`/api/system/usage-timezone`、`/api/system/usage-health`）逐项一致（#124 起统计时区对话工具结果比页面接口 `/api/system/usage-timezone` 多一个 `note` 提示字段：页面不返回该字段，测试逐字段比较两侧共有字段，并单独断言待重算时 `note` 等于 `server.system.usage_rebuild.RETRY_HINT`；正常态提示可按当前时区全量重算），A2UI 表格与页面标签一致，网关与数据库只读（仅 GET、无重载、库文件 SHA-256 不变）。
   - AC-2：最近变更（与 `/api/changes` 同源同序，四个内部角色按 `audit_filter_for` 裁剪：运维仅配置/重载、成本管理员仅价格/配额、平台超管/内部只读全量）；密钥状态与到期（与 `/api/keys` 一致，已过期「已过期」、已吊销「已吊销」、即将到期可见到期时间，结果与 A2UI 不含哈希/明文）；待重载快照与登记库/已加载线路差异（未加载端点 `e3` 可见）；两处只读提示/字段小缺口按 RED 交实现阶段:
     1. 密钥条数上限提示（缺口①）：不改上限（仍先取 200 条再过滤、最多返回 50 条）与返回字段；实现契约：`list_keys` 工具说明含「50」「页面」「完整列表」，`blocks_for_tool("list_keys")` 结果除密钥表外增加 Text 块含「50」「页面」「完整列表」。
     2. 快照原因字段（缺口②）：`tool_gateway_status` 的 `snapshot` 透传 `/admin/snapshot` 的 `changed_categories`（已同步或库探测失败为 `[]`），不改网关接口与权限。

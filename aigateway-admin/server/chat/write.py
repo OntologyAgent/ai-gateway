@@ -110,6 +110,7 @@ from server.chat.prefills.config_prefills import (
     prefill_reload,
     prefill_setting_upsert,
     prefill_tracking_run,
+    prefill_usage_rebuild,
 )
 from server.chat.prefills.account_prefills import (
     _account_display,

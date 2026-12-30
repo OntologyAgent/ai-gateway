@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+
+from server.chat.prefills.identity_prefills import _load_row
+
 
 def prefill_quota_upsert(args: dict) -> tuple[dict, str | None]:
     values = {
@@ -94,10 +98,43 @@ def prefill_model_group_upsert(args: dict) -> tuple[dict | None, str | None]:
     return values, None
 
 
-def prefill_key_set_allowed_models(args: dict) -> tuple[dict, str | None]:
-    raw = args.get("allowed_models")
+def _allowed_models_text(raw) -> tuple[str | None, str | None]:
+    """解析身份库 virtual_keys.allowed_models：NULL/空串回空，JSON 字符串数组拼成 `, ` 文本。"""
+    if raw is None or raw == "":
+        return "", None
     if isinstance(raw, (list, tuple)):
-        allowed = ", ".join(str(item) for item in raw)
-    else:
-        allowed = str(raw or "")
-    return {"id": str(args.get("id") or ""), "allowed_models": allowed}, None
+        if all(isinstance(item, str) for item in raw):
+            return ", ".join(raw), None
+        return None, "这把密钥的可用模型格式不对（要是字符串数组）"
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return None, "这把密钥的可用模型格式不对（要是 JSON 字符串数组）"
+    if not isinstance(parsed, list) or not all(isinstance(item, str) for item in parsed):
+        return None, "这把密钥的可用模型格式不对（要是 JSON 字符串数组）"
+    return ", ".join(parsed), None
+
+
+def prefill_key_set_allowed_models(args: dict) -> tuple[dict | None, str | None]:
+    """密钥可用模型是全量替换：没传 allowed_models 时回读身份库现状，查不到或读坏了都失败关闭。"""
+    key_id = str(args.get("id") or "").strip()
+    if not key_id:
+        return None, "要给密钥编号"
+    if "allowed_models" in args:
+        raw = args.get("allowed_models")
+        if isinstance(raw, (list, tuple)):
+            allowed = ", ".join(str(item) for item in raw)
+        else:
+            allowed = str(raw or "")
+        return {"id": key_id, "allowed_models": allowed}, None
+    row, err = _load_row("virtual_keys", key_id, ("allowed_models",))
+    if err:
+        return None, err
+    if not row:
+        return None, "没有这把密钥：" + key_id
+    if "allowed_models" not in row:
+        return None, "身份库还没有密钥可用模型列，先运行 admin migrate --keys <path> 补齐"
+    allowed, err = _allowed_models_text(row.get("allowed_models"))
+    if err:
+        return None, err
+    return {"id": key_id, "allowed_models": allowed}, None

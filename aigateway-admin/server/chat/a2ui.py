@@ -65,10 +65,24 @@ def update_data_model(surface_id: str, value: dict, path: str = "/") -> dict:
     }
 
 
+def _bounded_diagnostic(text: object, limit: int = 300) -> str:
+    """诊断只保留单行可读文本：去掉控制字符并限长，避免长名或换行撑爆展示与日志。"""
+    cleaned = "".join(ch for ch in str(text) if ch >= " " and ch != "\x7f")
+    if len(cleaned) > limit:
+        cleaned = cleaned[: limit - 1] + "…"
+    return cleaned
+
+
+def _label(value: object, limit: int = 40) -> str:
+    """诊断里引用的 id、组件类型名与属性名：去控制字符并截短。"""
+    return _bounded_diagnostic(value, limit)
+
+
 def sanitize_components(components: list[dict]) -> tuple[list[dict], list[str]]:
     """按目录与属性白名单清洗组件；返回（留下的, 诊断）。
 
     未知组件整条丢掉；已知组件里越界的属性逐个丢掉；rows / series 截到上限并标 truncated。
+    诊断只带组件 id、类型名、属性名与计数，不回显属性值或单元格内容。
     """
     kept: list[dict] = []
     diagnostics: list[str] = []
@@ -77,32 +91,58 @@ def sanitize_components(components: list[dict]) -> tuple[list[dict], list[str]]:
             diagnostics.append("组件不是对象，已丢弃")
             continue
         name = raw.get("component")
-        if name not in COMPONENTS:
-            diagnostics.append("目录里没有组件 %r，已丢弃" % (name,))
-            continue
-        allowed = ALLOWED_PROPS[name]
         component_id = str(raw.get("id") or "")
-        if not component_id:
-            diagnostics.append("%s 缺 id，已丢弃" % name)
+        if name not in COMPONENTS:
+            if component_id:
+                diagnostics.append(
+                    _bounded_diagnostic(
+                        "组件 %s 的类型 %s 不在目录里，已丢弃" % (_label(component_id), _label(name))
+                    )
+                )
+            else:
+                diagnostics.append(
+                    _bounded_diagnostic("组件（缺 id）的类型 %s 不在目录里，已丢弃" % _label(name))
+                )
             continue
+        type_label = _label(name)
+        if not component_id:
+            diagnostics.append(_bounded_diagnostic("组件 %s 缺 id，已丢弃" % type_label))
+            continue
+        id_label = _label(component_id)
+        allowed = ALLOWED_PROPS[name]
         clean: dict = {"id": component_id, "component": name}
+        truncated = False
         for key, value in raw.items():
             if key in ("id", "component"):
                 continue
             if key not in allowed:
-                diagnostics.append("%s.%s 不在目录属性表里，已丢弃" % (name, key))
+                diagnostics.append(
+                    _bounded_diagnostic(
+                        "组件 %s（%s）的属性 %s 不在目录属性表里，已丢弃" % (id_label, type_label, _label(key))
+                    )
+                )
                 continue
-            if key == "rows" and isinstance(value, list):
-                if len(value) > MAX_TABLE_ROWS:
-                    diagnostics.append("%s.rows 超过 %d 行，已截断" % (name, MAX_TABLE_ROWS))
-                    value = value[:MAX_TABLE_ROWS]
-                    clean["truncated"] = True
-            if key == "series" and isinstance(value, list):
-                if len(value) > MAX_SERIES:
-                    diagnostics.append("%s.series 超过 %d 根，已截断" % (name, MAX_SERIES))
-                    value = value[:MAX_SERIES]
-                    clean["truncated"] = True
+            if key == "rows" and isinstance(value, list) and len(value) > MAX_TABLE_ROWS:
+                diagnostics.append(
+                    _bounded_diagnostic(
+                        "组件 %s（%s）超过 %d 行（共 %d 行），已截断为 %d 行"
+                        % (id_label, type_label, MAX_TABLE_ROWS, len(value), MAX_TABLE_ROWS)
+                    )
+                )
+                value = value[:MAX_TABLE_ROWS]
+                truncated = True
+            if key == "series" and isinstance(value, list) and len(value) > MAX_SERIES:
+                diagnostics.append(
+                    _bounded_diagnostic(
+                        "组件 %s（%s）超过 %d 根（共 %d 根），已截断为 %d 根"
+                        % (id_label, type_label, MAX_SERIES, len(value), MAX_SERIES)
+                    )
+                )
+                value = value[:MAX_SERIES]
+                truncated = True
             clean[key] = value
+        if truncated:
+            clean["truncated"] = True
         if name == "Table" and "rows" in clean and not clean["rows"]:
             clean["empty"] = True
         kept.append(clean)
@@ -188,6 +228,54 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             bar_block(prefix + "-chart", title, series, "次"),
             table_block(prefix + "-table", title + "明细", ["分组", "调用数", "令牌"], rows),
         ], []
+    if name == "usage_events":
+        events = [item for item in result.get("events", []) if isinstance(item, dict)]
+        rows = [
+            [
+                str(item.get("ts") or "—"),
+                str(item.get("request_id") or "—"),
+                str(item.get("org_id") or "—"),
+                str(item.get("model") or "—"),
+                "—" if item.get("status_code") is None else str(item.get("status_code")),
+                "%s → %s" % (
+                    "—" if item.get("tokens_in") is None else item.get("tokens_in"),
+                    "—" if item.get("tokens_out") is None else item.get("tokens_out"),
+                ),
+                "—" if item.get("latency_ms") is None else str(item.get("latency_ms")) + " ms",
+                str(item.get("usage_state") or "—"),
+            ]
+            for item in events[:MAX_TABLE_ROWS]
+        ]
+        total = int(result.get("total") or 0)
+        offset = int(result.get("offset") or 0)
+        limit = int(result.get("limit") or MAX_TABLE_ROWS)
+        returned = int(result.get("returned") if result.get("returned") is not None else len(rows))
+        page_text = (
+            "当前没有匹配记录。"
+            if total == 0
+            else "当前显示第 %d–%d 条，每页 %d 条。" % (
+                offset + 1 if returned else 0,
+                offset + returned,
+                limit,
+            )
+        )
+        summary = "共 %d 条（5xx %s、4xx %s），输入 %s / 输出 %s 令牌；%s" % (
+            total,
+            result.get("failed", 0),
+            result.get("rejected", 0),
+            result.get("tokens_in", 0),
+            result.get("tokens_out", 0),
+            page_text,
+        )
+        table = table_block(
+            prefix + "-usage-events",
+            "用量事件",
+            ["时间", "请求编号", "组织", "模型", "状态码", "令牌 入 → 出", "耗时", "用量状态"],
+            rows,
+        )
+        if len(events) > MAX_TABLE_ROWS:
+            table["truncated"] = True
+        return [text_block(prefix + "-usage-events-summary", summary, "normal"), table], []
     if name == "usage_unpriced":
         reason_labels = {"missing_price": "缺价格", "missing_tokens": "缺令牌数", "missing_endpoint": "无接入点"}
 
@@ -329,9 +417,21 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 str(result.get("label") or "UTC"),
                 str(result.get("stored_label") or "UTC"),
                 "是" if result.get("rebuild_required") else "否",
+                "是" if result.get("rebuilding") else "否",
             ]
         ]
-        return [table_block(prefix + "-tz", "统计时区", ["当前偏移", "标签", "已生成偏移", "待重算"], rows)], []
+        blocks = [
+            table_block(
+                prefix + "-tz",
+                "统计时区",
+                ["当前偏移", "标签", "已生成偏移", "待重算", "正在重建"],
+                rows,
+            )
+        ]
+        note = str(result.get("note") or "")
+        if note:
+            blocks.append(text_block(prefix + "-tz-note", note))
+        return blocks, []
     if name == "usage_health":
         gateway = result.get("gateway") if isinstance(result.get("gateway"), dict) else {}
         queue = gateway.get("queue") if isinstance(gateway.get("queue"), dict) else {}
@@ -1293,7 +1393,10 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 kind_labels.get(str(rule.get("kind") or ""), str(rule.get("kind") or "—")),
                 str(rule.get("name") or "—"),
                 "启用" if rule.get("enabled") else "停用",
+                str(rule.get("config_summary") or "—"),
                 str(len(rule.get("channel_ids") or [])),
+                "、".join(str(item) for item in (rule.get("recipients") or [])) or "—",
+                "、".join(str(item) for item in (rule.get("subscriber_roles") or [])) or "—",
             ]
             for rule in result.get("rules", [])
             if isinstance(rule, dict)
@@ -1305,13 +1408,24 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 str(event.get("severity") or "—"),
                 str(event.get("title") or "—"),
                 str(event.get("status") or "—"),
+                str(event.get("detail_summary") or "—"),
             ]
             for event in result.get("events", [])
             if isinstance(event, dict)
         ]
         blocks = [
-            table_block(prefix + "-alert-rules", "告警规则", ["规则", "类型", "名称", "状态", "渠道数"], rules),
-            table_block(prefix + "-alert-events", "最近告警事件", ["时间", "类型", "级别", "标题", "状态"], events),
+            table_block(
+                prefix + "-alert-rules",
+                "告警规则",
+                ["规则", "类型", "名称", "状态", "阈值/条件", "渠道数", "收件人", "订阅角色"],
+                rules,
+            ),
+            table_block(
+                prefix + "-alert-events",
+                "最近告警事件",
+                ["时间", "类型", "级别", "标题", "状态", "详情"],
+                events,
+            ),
         ]
         channels = [
             [
@@ -1687,7 +1801,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             for store in result.get("stores", [])
         ]
         return [table_block(prefix + "-schema", "库结构", ["库", "结构", "最近迁移", "缺的列"], rows)], []
-    return [], ["没有为工具 %s 定义组件" % name]
+    return [], [_bounded_diagnostic("没有为工具 %s 定义组件" % _label(name, 80))]
 
 
 # ─── 自检 ────────────────────────────────────────────────────────────────────

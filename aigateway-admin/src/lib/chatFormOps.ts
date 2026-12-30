@@ -44,6 +44,7 @@ export type ChatFormOutcome =
   | { type: "pending"; title: string; ops: Record<string, unknown>[]; proposalId?: string }
   | { type: "reload" }
   | { type: "backup" }
+  | { type: "usageRebuild" }
   | { type: "trackingDecision"; decision: TrackingDecisionDraft }
   | { type: "accountAction"; action: AccountAction }
   | { type: "apiAction"; action: ChatApiAction }
@@ -360,6 +361,7 @@ const modelSync: OutcomeHandler = (ctx) => {
 const DIRECT_HANDLERS: Record<string, OutcomeHandler> = {
   reload: () => ({ type: "reload" }),
   backup: () => ({ type: "backup" }),
+  usage_rebuild: () => ({ type: "usageRebuild" }),
   tracking_proposal_ignore: trackDecision,
   tracking_proposal_reject: trackDecision,
   tracking_run: trackingRun,

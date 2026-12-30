@@ -147,7 +147,7 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(info.status_code, 200, info.text)
         body = info.json()
         self.assertFalse(body["configured"])
-        self.assertEqual(len(body["tools"]), 128)
+        self.assertEqual(len(body["tools"]), 129)
         for name in (
             "list_organizations",
             "list_provider_balances",
@@ -167,6 +167,7 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
             "propose_subscription_lifecycle_run",
             "propose_cost_allocation_run",
             "propose_model_sync",
+            "propose_usage_rebuild",
             "propose_change",
         ):
             self.assertIn(name, body["tools"])

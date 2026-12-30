@@ -13,6 +13,7 @@ import { CREDENTIAL_TEXT, credentialDetail, type CredentialState } from "@/lib/p
 import { presetName, type Preset } from "@/lib/presets";
 import { cn } from "@/lib/utils";
 import type { Provider } from "@/lib/changes";
+import { fetchFormSpec, formErrorMap, validateForm, type FormSpec } from "@/lib/formValidation";
 
 /** 编辑接入方（M2.1）：能改展示名、图标、品牌色、官网、取 key 链接、排序、启停与密钥；
  *  编号与类型建好后不可改——换厂商等于换一台机器，建议新建。 */
@@ -31,7 +32,7 @@ export function ProviderEditSheet({
   presets: Preset[];
   credentialState: CredentialState;
   onSecret: () => void;
-  onSubmit: (ops: Record<string, unknown>[]) => void;
+  onSubmit: (ops: Record<string, unknown>[], form?: { kind: string; values: Record<string, unknown> }) => void;
 }) {
   const [name, setName] = useState("");
   const [logo, setLogo] = useState("");
@@ -40,7 +41,27 @@ export function ProviderEditSheet({
   const [apiKeyUrl, setApiKeyUrl] = useState("");
   const [sortOrder, setSortOrder] = useState("");
   const [enabled, setEnabled] = useState("1");
-  const [fieldErrors, setFieldErrors] = useState<{ name?: string; logoColor?: string; sort?: string }>({});
+  const [fieldErrors, setFieldErrors] = useState<{ name?: string; logoColor?: string; sort?: string; website?: string; apiKeyUrl?: string }>({});
+  const [spec, setSpec] = useState<FormSpec | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    fetchFormSpec("provider_upsert")
+      .then((result) => {
+        if (alive) setSpec(result);
+      })
+      .catch(() => {
+        if (alive) setSpec(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open]);
+
+  const specField = (name: string) => spec?.fields.find((field) => field.name === name);
+  const labelOf = (name: string, fallback: string) => specField(name)?.label ?? fallback;
+  const requiredOf = (name: string, fallback: boolean) => specField(name)?.required ?? fallback;
 
   const initialValues = useMemo(
     () =>
@@ -76,18 +97,32 @@ export function ProviderEditSheet({
 
   const validColor = logoColor && LOGO_COLOR_RE.test(logoColor) ? logoColor : "";
 
-  const submit = () => {
-    const next: { name?: string; logoColor?: string; sort?: string } = {};
-    if (!name.trim()) next.name = "名称不能空";
+  const submit = async () => {
     const color = logoColor.trim();
-    if (color && !LOGO_COLOR_RE.test(color)) {
-      next.logoColor = "品牌色要写成 #RRGGBB，例如 #4d6bfe";
+    const values: Record<string, unknown> = {
+      id: provider.id,
+      name: name.trim(),
+      enabled: enabled === "1" ? "true" : "false",
+      logo,
+      logo_color: color,
+      type: provider.type ?? "",
+      website: website.trim(),
+      api_key_url: apiKeyUrl.trim(),
+      sort_order: sortOrder.trim(),
+    };
+    const checked = await validateForm("provider_upsert", values);
+    if (!checked.ok) {
+      const mapped = formErrorMap(checked.errors);
+      setFieldErrors({
+        name: mapped.name,
+        logoColor: mapped.logo_color,
+        sort: mapped.sort_order,
+        website: mapped.website,
+        apiKeyUrl: mapped.api_key_url,
+      });
+      return;
     }
-    if (sortOrder.trim() && !Number.isInteger(Number(sortOrder))) {
-      next.sort = "排序要填整数，留空表示按名称排";
-    }
-    setFieldErrors(next);
-    if (Object.keys(next).length > 0) return;
+    setFieldErrors({});
     // 整行替换：不带就是清空。所以这里要把库里的现值原样带回去（包括类型与老的环境变量名）。
     const op: Record<string, unknown> = {
       op: "provider.upsert",
@@ -102,7 +137,7 @@ export function ProviderEditSheet({
     if (website.trim()) op.website = website.trim();
     if (apiKeyUrl.trim()) op.api_key_url = apiKeyUrl.trim();
     if (sortOrder.trim()) op.sort_order = Number(sortOrder);
-    onSubmit([op]);
+    onSubmit([op], { kind: "provider_upsert", values });
   };
 
   return (
@@ -117,7 +152,7 @@ export function ProviderEditSheet({
 
         <div className="flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
           <div className="grid grid-cols-2 gap-3">
-            <FormField id="pv-id" label="编号">
+            <FormField id="pv-id" label={labelOf("id", "接入方编号")}>
               <Input
                 id="pv-id"
                 value={provider.id}
@@ -125,7 +160,7 @@ export function ProviderEditSheet({
                 className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
               />
             </FormField>
-            <FormField id="pv-type" label="类型">
+            <FormField id="pv-type" label={labelOf("type", "类型")}>
               <Input
                 id="pv-type"
                 value={presetName(presets, provider.type)}
@@ -135,7 +170,7 @@ export function ProviderEditSheet({
             </FormField>
           </div>
 
-          <FormField id="pv-name" label="展示名" required error={fieldErrors.name}>
+          <FormField id="pv-name" label={labelOf("name", "展示名")} required={requiredOf("name", true)} error={fieldErrors.name}>
             <Input
               id="pv-name"
               value={name}
@@ -227,7 +262,7 @@ export function ProviderEditSheet({
           </div>
 
           <div className="grid grid-cols-2 gap-3">
-            <FormField id="pv-site" label="官网">
+            <FormField id="pv-site" label={labelOf("website", "官网")} error={fieldErrors.website}>
               <Input
                 id="pv-site"
                 value={website}
@@ -236,7 +271,7 @@ export function ProviderEditSheet({
                 className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
               />
             </FormField>
-            <FormField id="pv-key-url" label="去取密钥的地址">
+            <FormField id="pv-key-url" label={labelOf("api_key_url", "去取密钥的地址")} error={fieldErrors.apiKeyUrl}>
               <Input
                 id="pv-key-url"
                 value={apiKeyUrl}
@@ -248,7 +283,7 @@ export function ProviderEditSheet({
           </div>
 
           <div className="grid grid-cols-2 gap-3">
-            <FormField id="pv-sort" label="排序" error={fieldErrors.sort}>
+            <FormField id="pv-sort" label={labelOf("sort_order", "排序")} error={fieldErrors.sort}>
               <Input
                 id="pv-sort"
                 value={sortOrder}
@@ -289,7 +324,7 @@ export function ProviderEditSheet({
 
         <SheetFooter className="flex-row justify-end gap-2 border-t border-border px-5 py-3.5">
           <FormSheetCancel />
-          <Button className="h-8.5 bg-primary" onClick={submit}>
+          <Button className="h-8.5 bg-primary" onClick={() => void submit()}>
             预览变更
           </Button>
         </SheetFooter>

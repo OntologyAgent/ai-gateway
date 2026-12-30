@@ -28,7 +28,7 @@ import {
   type PlanRow,
 } from "@/lib/billingPlans";
 
-type Pending = { title: string; ops: Record<string, unknown>[] };
+type Pending = { title: string; ops: Record<string, unknown>[]; form?: { kind: string; values: Record<string, unknown> } };
 
 const NOT_READY: [string, string] = [
   "管理库还没有订阅套餐表",
@@ -282,10 +282,10 @@ export function BillingPlans() {
         open={formOpen}
         onOpenChange={setFormOpen}
         entry={editing}
-        onSubmit={(ops) => {
+        onSubmit={(ops, form) => {
           const title = editing ? "发布订阅套餐版本 " + editing.id + " 新版本" : "发布订阅套餐版本";
           setFormOpen(false);
-          setPending({ title, ops });
+          setPending({ title, ops, form });
         }}
       />
 
@@ -296,6 +296,7 @@ export function BillingPlans() {
         }}
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
+        form={pending?.form ?? null}
         onApplied={load}
       />
 

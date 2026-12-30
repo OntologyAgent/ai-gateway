@@ -23,7 +23,7 @@ import {
   type InvitationRow,
 } from "@/lib/invitations";
 
-type Pending = { title: string; ops: Record<string, unknown>[]; deleting?: boolean };
+type Pending = { title: string; ops: Record<string, unknown>[]; form?: { kind: string; values: Record<string, unknown> }; deleting?: boolean };
 
 export function OrganizationDetail() {
   const { id = "" } = useParams<{ id: string }>();
@@ -278,7 +278,7 @@ export function OrganizationDetail() {
         open={orgFormOpen}
         onOpenChange={setOrgFormOpen}
         organization={organization}
-        onSubmit={(ops) => { setOrgFormOpen(false); setPending({ title: "编辑组织 " + organization.id, ops }); }}
+        onSubmit={(ops, form) => { setOrgFormOpen(false); setPending({ title: "编辑组织 " + organization.id, ops, form }); }}
       />
       <MembershipFormSheet
         open={memberFormOpen}
@@ -296,6 +296,7 @@ export function OrganizationDetail() {
         onOpenChange={(open) => { if (!open) setPending(null); }}
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
+        form={pending?.form ?? null}
         onApplied={pending?.deleting ? () => { setPending(null); navigate("/organizations"); } : load}
       />
     </>

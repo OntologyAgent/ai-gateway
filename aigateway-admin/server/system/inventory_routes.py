@@ -59,7 +59,7 @@ async def endpoints(request: Request) -> JSONResponse:
         SELECT d.id, d.provider_id, p.name AS provider_name, p.credential_ref,
                d.model_name, d.native_format, d.upstream_model, d.base_url,
                d.model_kind, d.priority, d.enabled,
-               d.model_version, d.context_window, d.max_output_tokens{display}
+               d.model_version, d.context_window, d.max_output_tokens{display}{bridge}
         FROM endpoints d JOIN providers p ON p.id = d.provider_id
     """
     try:
@@ -67,7 +67,17 @@ async def endpoints(request: Request) -> JSONResponse:
         conn.row_factory = sqlite3.Row
         try:
             display = main._optional_columns(conn, "endpoints", main._ENDPOINT_DISPLAY_COLUMNS)
-            rows = [dict(r) for r in conn.execute(sql.format(display=main._select_columns("d", display))).fetchall()]
+            # #349：老库缺 mcp_bridge_enabled 列也返回该键，按关闭（false）处理。
+            has_bridge = "mcp_bridge_enabled" in main._optional_columns(
+                conn, "endpoints", ("mcp_bridge_enabled",)
+            )
+            bridge = ", d.mcp_bridge_enabled" if has_bridge else ", 0 AS mcp_bridge_enabled"
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    sql.format(display=main._select_columns("d", display), bridge=bridge)
+                ).fetchall()
+            ]
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -75,6 +85,7 @@ async def endpoints(request: Request) -> JSONResponse:
 
     for r in rows:
         r["enabled"] = bool(r["enabled"])
+        r["mcp_bridge_enabled"] = bool(r["mcp_bridge_enabled"])
         main._decode_json_lists(r)
     return JSONResponse({"sampled_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "endpoints": rows})
 
@@ -100,6 +111,11 @@ async def provider_model_sync(request: Request, provider_id: str) -> JSONRespons
     main = _main()
     if main._session(request) is None:
         return main._unauthorized()
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error("model_sync", {"provider_id": provider_id})
+    if invalid is not None:
+        return invalid
     if not main._ENDPOINT_ID.fullmatch(provider_id):
         return JSONResponse({"ok": False, "error": "invalid_provider_id"}, status_code=422)
     from server.system import model_sync

@@ -34,7 +34,7 @@ import {
 import { useGatewayStatus } from "@/hooks/use-gateway-status";
 import { cn } from "@/lib/utils";
 
-type Pending = { title: string; ops: Record<string, unknown>[] };
+type Pending = { title: string; ops: Record<string, unknown>[]; form?: { kind: string; values: Record<string, unknown> } };
 
 type BalanceListState =
   | { kind: "idle" }
@@ -251,7 +251,6 @@ export function Providers() {
                 className={cn(
                   "glass rounded-card border px-4.5 py-4",
                   red ? "border-warn/45" : "border-border",
-                  provider.enabled ? "" : "opacity-70",
                 )}
               >
                 <div className="flex items-start gap-3">
@@ -378,10 +377,10 @@ export function Providers() {
           setEditing(null);
           setSecretFor(target);
         }}
-        onSubmit={(ops) => {
+        onSubmit={(ops, form) => {
           const title = "编辑接入方 " + (editing?.name ?? "");
           setEditing(null);
-          setPending({ title, ops });
+          setPending({ title, ops, form });
         }}
       />
 
@@ -431,6 +430,7 @@ export function Providers() {
         }}
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
+        form={pending?.form ?? null}
         onApplied={() => {
           // 还有下一段就接着确认；最后一段落完再重新读库；若向导选了官方计价草案，配置成功后再打开草案确认
           if (queue.length > 1) {

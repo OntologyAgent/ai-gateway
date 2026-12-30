@@ -332,6 +332,8 @@ SENSITIVE_CHANGE_OPS = frozenset({
     "billing_plan.publish", "billing_plan_holding.upsert",
     "model_alias.upsert", "endpoint_price_binding.upsert", "endpoint_price_binding.remove",
     "subscription_cost.record",
+    "subscription_binding.upsert", "subscription_binding.remove",
+    "quota.upsert", "quota.remove", "model_group.upsert",
 })
 _MUST_CHANGE_ALLOWED = {
     "/api/auth/session",
@@ -823,9 +825,11 @@ async def _on_shutdown_onboarding_retry_worker() -> None:
 # ── 对话通道（M12.1）──────────────────────────────────
 # 放在托管之前：SPA 的兜底路由会把没匹配到的 /api/* 也接过去。
 from server.chat.routes import router as chat_router
+from server.chat.form_routes import router as form_router  # noqa: E402
 from server.tracking.api import router as tracking_router  # noqa: E402
 
 app.include_router(chat_router)
+app.include_router(form_router)
 app.include_router(tracking_router)
 app.include_router(catalog_governance_module.router)
 app.include_router(alerts_module.router)

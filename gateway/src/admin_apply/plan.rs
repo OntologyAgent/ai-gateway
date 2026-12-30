@@ -103,6 +103,7 @@ pub(super) async fn plan_with(
                 input_modalities,
                 effort_levels,
                 effort_default,
+                mcp_bridge_enabled,
             } => {
                 if !provider_exists(pool, provider_id).await? {
                     report.errors.push(format!("接入方不存在：{provider_id}"));
@@ -129,6 +130,8 @@ pub(super) async fn plan_with(
                         input_modalities: list_value(input_modalities.as_deref()),
                         effort_levels: list_value(effort_levels.as_deref()),
                         effort_default: effort_default.clone(),
+                        mcp_bridge_enabled: mcp_bridge_enabled
+                            .or_else(|| before.as_ref().and_then(|row| row.mcp_bridge_enabled)),
                     }),
                 });
             }

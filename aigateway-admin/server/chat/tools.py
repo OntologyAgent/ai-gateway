@@ -97,6 +97,13 @@ def tool_gateway_status(args: dict) -> dict:
         out["snapshot"] = {"available": False, "reason": snap_err}
     else:
         snapshot = snapshot if isinstance(snapshot, dict) else {}
+        changed_categories = snapshot.get("changed_categories")
+        if (
+            bool(snapshot.get("in_sync"))
+            or snapshot.get("db_error")
+            or not isinstance(changed_categories, list)
+        ):
+            changed_categories = []
         out["snapshot"] = {
             "available": True,
             "in_sync": bool(snapshot.get("in_sync")),
@@ -112,6 +119,7 @@ def tool_gateway_status(args: dict) -> dict:
                 "sampled_at": snapshot.get("db_sampled_at"),
             },
             "database_error": snapshot.get("db_error"),
+            "changed_categories": list(changed_categories),
         }
     return out
 
@@ -2580,7 +2588,7 @@ READ_TOOLS = [
     },
     {
         "name": "list_keys",
-        "summary": "虚拟密钥清单：脱敏前缀、主体、组织、状态、到期。不含哈希与明文。",
+        "summary": "虚拟密钥清单：脱敏前缀、主体、组织、状态、到期。不含哈希与明文。最多返回 50 条，结果可能不完整，请回虚拟密钥页面核对完整列表。",
         "properties": {
             "status": {
                 "type": "string",

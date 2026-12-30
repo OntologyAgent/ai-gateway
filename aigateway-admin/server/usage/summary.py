@@ -195,7 +195,7 @@ def _check_meta(conn: sqlite3.Connection, offset_minutes: int) -> None:
         raise UsageSummaryError(
             "usage_summary_rebuild_required",
             f"统计时区配置为 {offset_label(offset_minutes)}，但日汇总按 {offset_label(stored)} 生成；"
-            "请重载网关让新事件按新时区写入，再运行 admin rebuild-usage-daily 重建日汇总",
+            "统计时区已变更，日汇总正在重建或需重试，请在系统信息页或对话里重试重建",
         )
 
 

@@ -27,6 +27,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from server.system import catalog_governance as catalog_governance
+from server.system import write_confirm as confirm_layer
 
 router = APIRouter()
 
@@ -1457,6 +1458,9 @@ async def upsert_channel(request: Request) -> JSONResponse:
     problem = validate_channel_payload(body)
     if problem:
         return JSONResponse({"error": "invalid_parameters", "detail": problem}, status_code=422)
+    confirm_entry, denied = confirm_layer.confirm_gate(request, "alert_channel_upsert", str(body["id"]), body)
+    if denied is not None:
+        return denied
     conn = _admin_conn(main.ADMIN_DB, write=True)
     if conn is None:
         return main._admin_db_unavailable()
@@ -1483,6 +1487,7 @@ async def upsert_channel(request: Request) -> JSONResponse:
         return main._admin_db_unavailable()
     finally:
         conn.close()
+    confirm_layer.record_write_confirmed(request, confirm_entry, execution_ref=str(body["id"]))
     return JSONResponse({"channel": _channel_public(row)})
 
 
@@ -1497,11 +1502,15 @@ async def upsert_rule(request: Request) -> JSONResponse:
     if conn is None:
         return main._admin_db_unavailable()
     now = _iso()
+    confirm_entry = None
     try:
         channel_ids = {str(row["id"]) for row in conn.execute("SELECT id FROM notification_channels").fetchall()}
         problem = validate_rule_payload(body, channel_ids)
         if problem:
             return JSONResponse({"error": "invalid_parameters", "detail": problem}, status_code=422)
+        confirm_entry, denied = confirm_layer.confirm_gate(request, "alert_rule_upsert", str(body["id"]), body)
+        if denied is not None:
+            return denied
         _ensure_rule_kind_schema(conn)
         existing = conn.execute("SELECT * FROM alert_rules WHERE id=?", (body["id"],)).fetchone()
         conn.execute(
@@ -1529,6 +1538,7 @@ async def upsert_rule(request: Request) -> JSONResponse:
         return main._admin_db_unavailable()
     finally:
         conn.close()
+    confirm_layer.record_write_confirmed(request, confirm_entry, execution_ref=str(body["id"]))
     return JSONResponse({"rule": _rule_public(row)})
 
 
@@ -1549,6 +1559,9 @@ async def add_silence(request: Request) -> JSONResponse:
         return JSONResponse({"error": "invalid_parameters", "detail": "starts_at / ends_at 必须是带时区的 ISO 时间且结束晚于开始"}, status_code=422)
     if not isinstance(kinds, list) or any(item not in RULE_KINDS for item in kinds):
         return JSONResponse({"error": "invalid_parameters", "detail": "kinds 包含未知告警类型"}, status_code=422)
+    confirm_entry, denied = confirm_layer.confirm_gate(request, "alert_silence_add", "silence", body)
+    if denied is not None:
+        return denied
     sid = "sil_" + uuid.uuid4().hex[:12]
     conn = _admin_conn(main.ADMIN_DB, write=True)
     if conn is None:
@@ -1564,6 +1577,7 @@ async def add_silence(request: Request) -> JSONResponse:
         return main._admin_db_unavailable()
     finally:
         conn.close()
+    confirm_layer.record_write_confirmed(request, confirm_entry, execution_ref=sid)
     return JSONResponse(
         {
             "silence": {
@@ -1585,6 +1599,9 @@ async def end_silence(silence_id: str, request: Request) -> JSONResponse:
     ctx = main._session(request)
     if ctx is None:
         return main._unauthorized()
+    confirm_entry, denied = confirm_layer.confirm_gate(request, "alert_silence_end", silence_id, {})
+    if denied is not None:
+        return denied
     conn = _admin_conn(main.ADMIN_DB, write=True)
     if conn is None:
         return main._admin_db_unavailable()
@@ -1599,6 +1616,7 @@ async def end_silence(silence_id: str, request: Request) -> JSONResponse:
         return main._admin_db_unavailable()
     finally:
         conn.close()
+    confirm_layer.record_write_confirmed(request, confirm_entry, execution_ref=silence_id)
     return JSONResponse({"ok": True, "id": silence_id})
 
 
@@ -1607,7 +1625,11 @@ async def evaluate_alerts(request: Request) -> JSONResponse:
     main = _main()
     if main._session(request) is None:
         return main._unauthorized()
+    confirm_entry, denied = confirm_layer.confirm_gate(request, "alert_evaluate", "alerts", {})
+    if denied is not None:
+        return denied
     result = await asyncio.to_thread(evaluate_all, main)
+    confirm_layer.record_write_confirmed(request, confirm_entry, execution_ref="alerts")
     return JSONResponse({"sampled_at": _iso(), **result})
 
 
@@ -1617,6 +1639,9 @@ async def ack_event(event_id: int, request: Request) -> JSONResponse:
     ctx = main._session(request)
     if ctx is None:
         return main._unauthorized()
+    confirm_entry, denied = confirm_layer.confirm_gate(request, "alert_event_ack", str(event_id), {})
+    if denied is not None:
+        return denied
     conn = _admin_conn(main.ADMIN_DB, write=True)
     if conn is None:
         return main._admin_db_unavailable()
@@ -1633,4 +1658,5 @@ async def ack_event(event_id: int, request: Request) -> JSONResponse:
         return main._admin_db_unavailable()
     finally:
         conn.close()
+    confirm_layer.record_write_confirmed(request, confirm_entry, execution_ref=str(event_id))
     return JSONResponse({"event": _event_public(row)})

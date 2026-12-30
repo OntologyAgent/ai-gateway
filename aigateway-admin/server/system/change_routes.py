@@ -16,6 +16,12 @@ from fastapi.responses import JSONResponse
 router = APIRouter()
 
 
+def _confirm_layer():
+    from server.system import write_confirm
+
+    return write_confirm
+
+
 def _main():
     from server import main
 
@@ -147,10 +153,12 @@ async def change_plan(request: Request) -> JSONResponse:
     if impact.get("available"):
         doc["affected_orgs"] = [org["org_id"] for org in impact.get("organizations", [])]
     sensitive = main._sensitive_ops(ops)
+    confirm = _confirm_layer().build_plan_confirm(report, impact)
     response = {
         "change_id": doc["change_id"],
         "report": report,
         "impact": impact,
+        "confirm": confirm,
         "exit_code": code,
         "change_token": None,
         "reauth": {"required": bool(sensitive), "ops": sensitive, "ttl_seconds": main.REAUTH_TTL_SECONDS},
@@ -164,9 +172,12 @@ async def change_plan(request: Request) -> JSONResponse:
                 "effective_from", "effective_to", "title", "merge_count",
             )
         }
-    if report.get("ok"):
+    if report.get("ok") and confirm["confirmable"]:
         token = uuid.uuid4().hex
-        main._plans[token] = {"doc": doc, "expires_at": time.time() + main.PLAN_TTL_SECONDS, "used": False}
+        main._plans[token] = {
+            "doc": doc, "expires_at": time.time() + main.PLAN_TTL_SECONDS,
+            "used": False, "confirm": confirm,
+        }
         response["change_token"] = token
         response["expires_in"] = main.PLAN_TTL_SECONDS
     return JSONResponse(response)
@@ -333,6 +344,14 @@ async def change_apply(request: Request) -> JSONResponse:
         "change.apply ip=%s change_id=%s exit=%s reload=%s",
         ip, entry["doc"]["change_id"], code, reload_info["ok"],
     )
+    if code == 0:
+        _confirm_layer().record_plan_confirmed(
+            request,
+            ctx,
+            entry.get("confirm") or {},
+            entry["doc"]["change_id"],
+            reload_ok=reload_info.get("ok") if reload_info.get("called") else None,
+        )
     proposal_finished = None
     if proposal_began and proposal_id:
         error_text = None

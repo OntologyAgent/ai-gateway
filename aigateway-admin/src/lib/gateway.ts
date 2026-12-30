@@ -1,4 +1,5 @@
 /** 管理面 API（server/main.py）转发的网关管理接口。浏览器不持有网关令牌。 */
+import { confirmHeaders } from "@/lib/confirm";
 import { gatewayProxyError, gatewayReloadErrorText, type GatewayProxyError } from "./gatewayErrors.ts";
 
 export type Snapshot = {
@@ -256,10 +257,13 @@ export type ReloadDetailedResult =
   | { ok: true; endpointCount?: number; groupCount?: number }
   | { ok: false; detail: string };
 
-export async function reloadRegistryDetailed(): Promise<ReloadDetailedResult> {
+export async function reloadRegistryDetailed(options: { confirmToken?: string } = {}): Promise<ReloadDetailedResult> {
   let res: Response;
   try {
-    res = await call("/api/gateway/reload", { method: "POST" });
+    res = await call("/api/gateway/reload", {
+      method: "POST",
+      headers: confirmHeaders(options.confirmToken),
+    });
   } catch (e) {
     return { ok: false, detail: "管理面不可达：" + (e instanceof Error ? e.message : "network") };
   }
@@ -313,15 +317,17 @@ export type ReloadRegistryResult =
 
 /** #188：确认清空启用接入点时带 `confirm_empty_endpoints: true`；其余情况不带请求体。 */
 export async function reloadRegistry(
-  options: { confirmEmptyEndpoints?: boolean } = {},
+  options: { confirmEmptyEndpoints?: boolean; confirmToken?: string } = {},
 ): Promise<ReloadRegistryResult> {
   let res: Response;
   try {
     const init: RequestInit = { method: "POST" };
+    const headers: Record<string, string> = { ...confirmHeaders(options.confirmToken) };
     if (options.confirmEmptyEndpoints) {
-      init.headers = { "Content-Type": "application/json" };
+      headers["Content-Type"] = "application/json";
       init.body = JSON.stringify({ confirm_empty_endpoints: true });
     }
+    if (Object.keys(headers).length > 0) init.headers = headers;
     res = await call("/api/gateway/reload", init);
   } catch (e) {
     return { ok: false, detail: e instanceof Error ? e.message : "network" };

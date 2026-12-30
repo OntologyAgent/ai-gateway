@@ -1,4 +1,5 @@
 /** 变更写入：管理面 /api/change/* 与 /api/changes。落库永远在网关二进制里发生。 */
+import type { ConfirmInfo } from "@/lib/confirm";
 
 export type ChangeRow = {
   op: string;
@@ -125,6 +126,8 @@ export type PlanResult = {
   exit_code: number;
   report: PlanReport;
   impact?: ChangeImpactInfo;
+  /** #235：服务端统一三项投影；缺项时 confirmable=false 且 change_token=null。 */
+  confirm?: ConfirmInfo;
   change_token: string | null;
   expires_in?: number;
   /** M9.4：这份计划是否包含需要二次验证的敏感操作。 */

@@ -6,7 +6,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ActionConfirmDialog } from "@/components/app/ActionConfirmDialog";
 import { TableState } from "@/components/app/TableState";
+import { useWriteConfirm } from "@/hooks/use-write-confirm";
+import type { ConfirmActionResult } from "@/lib/confirm";
 import { useCan } from "@/lib/permissions";
 import {
   CHANNEL_KIND_LABEL,
@@ -45,6 +48,7 @@ export function Alerts() {
   const [silenceReason, setSilenceReason] = useState("");
   const [silenceKinds, setSilenceKinds] = useState("");
   const [silenceHours, setSilenceHours] = useState("1");
+  const writer = useWriteConfirm();
 
   const load = useCallback(() => {
     fetchAlerts().then((payload) => { setData(payload); setError(null); }).catch((e: Error) => setError(e.message));
@@ -72,9 +76,23 @@ export function Alerts() {
         }
       : { url_ref: channelForm.url_ref.trim() };
     if (config.username === undefined) delete config.username;
-    saveAlertChannel({ id: channelForm.id.trim(), kind: channelForm.kind, name: channelForm.name.trim(), enabled: channelForm.enabled === "1", config })
-      .then(() => { setChannelOpen(false); setMessage("通知渠道已保存"); load(); })
-      .catch((e: Error) => setError(e.message));
+    const body = { id: channelForm.id.trim(), kind: channelForm.kind, name: channelForm.name.trim(), enabled: channelForm.enabled === "1", config };
+    writer.open({
+      kind: "alert_channel_upsert",
+      target: body.id,
+      params: body,
+      title: "确认保存通知渠道",
+      confirmLabel: "确认保存",
+      execute: async ({ token }): Promise<ConfirmActionResult> => {
+        await saveAlertChannel(body, token);
+        return { ok: true, message: "通知渠道已保存：" + body.id };
+      },
+      onDone: () => {
+        setChannelOpen(false);
+        setMessage("通知渠道已保存");
+        load();
+      },
+    });
   };
 
   const openRule = (row?: AlertRule) => {
@@ -90,28 +108,109 @@ export function Alerts() {
   const submitRule = () => {
     let config: unknown;
     try { config = JSON.parse(ruleForm.config || "{}"); } catch { setError("规则配置必须是合法 JSON"); return; }
-    saveAlertRule({
+    const body = {
       id: ruleForm.id.trim(), kind: ruleForm.kind, name: ruleForm.name.trim(), enabled: ruleForm.enabled === "1",
       config, channel_ids: ruleForm.channel_ids.split(",").map((s) => s.trim()).filter(Boolean),
       recipients: ruleForm.recipients.split(",").map((s) => s.trim()).filter(Boolean),
       subscriber_roles: ruleForm.subscriber_roles.split(",").map((s) => s.trim()).filter(Boolean),
-    })
-      .then(() => { setRuleOpen(false); setMessage("告警规则已保存"); load(); })
-      .catch((e: Error) => setError(e.message));
+    };
+    writer.open({
+      kind: "alert_rule_upsert",
+      target: body.id,
+      params: body,
+      title: "确认保存告警规则",
+      confirmLabel: "确认保存",
+      execute: async ({ token }): Promise<ConfirmActionResult> => {
+        await saveAlertRule(body, token);
+        return { ok: true, message: "告警规则已保存：" + body.id };
+      },
+      onDone: () => {
+        setRuleOpen(false);
+        setMessage("告警规则已保存");
+        load();
+      },
+    });
   };
 
   const submitSilence = () => {
-    const endsAt = new Date(Date.now() + Math.max(0.1, Number(silenceHours) || 1) * 3600_000).toISOString();
+    if (!silenceReason.trim()) { setError("静默理由必填"); return; }
+    const hours = Math.max(0.1, Number(silenceHours) || 1);
+    const endsAt = new Date(Date.now() + hours * 3600_000).toISOString();
     const startsAt = new Date().toISOString();
     const kinds = silenceKinds.split(",").map((s) => s.trim()).filter(Boolean);
-    if (!silenceReason.trim()) { setError("静默理由必填"); return; }
-    createAlertSilence({ reason: silenceReason.trim(), starts_at: startsAt, ends_at: endsAt, kinds })
-      .then(() => { setSilenceOpen(false); setSilenceReason(""); setSilenceKinds(""); setMessage("静默窗口已创建"); load(); })
-      .catch((e: Error) => setError(e.message));
+    const body = { reason: silenceReason.trim(), starts_at: startsAt, ends_at: endsAt, kinds, hours };
+    writer.open({
+      kind: "alert_silence_add",
+      target: "silence",
+      params: body,
+      title: "确认创建告警静默窗口",
+      confirmLabel: "确认创建",
+      execute: async ({ token }): Promise<ConfirmActionResult> => {
+        await createAlertSilence(body, token);
+        return { ok: true, message: "静默窗口已创建" };
+      },
+      onDone: () => {
+        setSilenceOpen(false);
+        setSilenceReason("");
+        setSilenceKinds("");
+        setMessage("静默窗口已创建");
+        load();
+      },
+    });
   };
 
   const runEvaluate = () => {
-    evaluateAlerts().then((res) => { setMessage("评估完成，新建 " + res.created.length + " 条告警事件"); load(); }).catch((e: Error) => setError(e.message));
+    writer.open({
+      kind: "alert_evaluate",
+      target: "alerts",
+      params: {},
+      title: "确认立即评估告警规则",
+      confirmLabel: "确认评估",
+      execute: async ({ token }): Promise<ConfirmActionResult> => {
+        const res = await evaluateAlerts(token);
+        return { ok: true, message: "评估完成，新建 " + res.created.length + " 条告警事件" };
+      },
+      onDone: (res) => {
+        setMessage(res.message ?? "评估完成");
+        load();
+      },
+    });
+  };
+
+  const confirmAck = (id: number) => {
+    writer.open({
+      kind: "alert_event_ack",
+      target: String(id),
+      params: {},
+      title: "确认告警事件",
+      confirmLabel: "确认",
+      execute: async ({ token }): Promise<ConfirmActionResult> => {
+        await ackAlert(id, token);
+        return { ok: true, message: "已确认告警事件：" + id };
+      },
+      onDone: (res) => {
+        setMessage(res.message ?? "已确认");
+        load();
+      },
+    });
+  };
+
+  const confirmEndSilence = (id: string) => {
+    writer.open({
+      kind: "alert_silence_end",
+      target: id,
+      params: {},
+      title: "确认立即结束静默窗口",
+      confirmLabel: "确认结束",
+      execute: async ({ token }): Promise<ConfirmActionResult> => {
+        await endAlertSilence(id, token);
+        return { ok: true, message: "已结束静默窗口：" + id };
+      },
+      onDone: (res) => {
+        setMessage(res.message ?? "已结束");
+        load();
+      },
+    });
   };
 
   return (
@@ -150,7 +249,7 @@ export function Alerts() {
                     <TableCell className="text-[length:var(--text-table)]">{ev.title}</TableCell>
                     <TableCell>{ev.status === "open" ? "未确认" : "已确认"}</TableCell>
                     <TableCell className="pr-4.5 text-right">
-                      {canWrite && ev.status === "open" ? <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)]" onClick={() => ackAlert(ev.id).then(load)}>确认</Button> : null}
+                      {canWrite && ev.status === "open" ? <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)]" onClick={() => confirmAck(ev.id)}>确认</Button> : null}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -238,7 +337,7 @@ export function Alerts() {
                     <TableCell className="font-mono text-[length:var(--text-table)]">{s.starts_at}</TableCell>
                     <TableCell className="font-mono text-[length:var(--text-table)]">{s.ends_at}</TableCell>
                     <TableCell>{s.kinds.map((k) => RULE_KIND_LABEL[k] ?? k).join("、") || "全部类型"}</TableCell>
-                    <TableCell className="pr-4.5 text-right">{canWrite ? <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)]" onClick={() => endAlertSilence(s.id).then(load)}>立即结束</Button> : null}</TableCell>
+                    <TableCell className="pr-4.5 text-right">{canWrite ? <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)]" onClick={() => confirmEndSilence(s.id)}>立即结束</Button> : null}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -303,6 +402,7 @@ export function Alerts() {
           <DialogFooter><Button variant="outline" onClick={() => setSilenceOpen(false)}>取消</Button><Button className="bg-primary" onClick={submitSilence}>创建静默</Button></DialogFooter>
         </DialogContent>
       </Dialog>
+      <ActionConfirmDialog {...writer.dialogProps} />
     </>
   );
 }

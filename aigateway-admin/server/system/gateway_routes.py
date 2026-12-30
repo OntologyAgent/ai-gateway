@@ -6,10 +6,13 @@ _record_reload / _reload_outcome / _MODEL_NAME / _get_auth_store / session TTL �
 
 from __future__ import annotations
 
+import json
 from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+
+from server.system import write_confirm as confirm_layer
 
 router = APIRouter()
 
@@ -90,13 +93,32 @@ async def gateway_routes(request: Request, model: str | None = None) -> JSONResp
 @router.post("/api/gateway/reload")
 async def gateway_reload(request: Request) -> JSONResponse:
     main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
     raw = await request.body()
+    params: dict = {}
+    if raw and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                params = parsed
+        except ValueError:
+            params = {}
+    confirm_entry, denied = confirm_layer.confirm_gate(request, "reload", "gateway", params)
+    if denied is not None:
+        return denied
     # #188：可选请求体（如 confirm_empty_endpoints）原样转给网关，状态与响应体原样回传。
     response = await main._forward(request, "/admin/reload", "POST", body=raw)
     # 会话没通过时 _forward 已经回了 401，那不是一次重载，不记
     if response.status_code != 401:
         ip = request.client.host if request.client else "unknown"
-        ctx = main._session(request)
         actor = (main._actor_id(ctx) if ctx else "") or "admin"
-        await main._record_reload(ip, main._reload_outcome(response), None, actor=actor)
+        outcome = main._reload_outcome(response)
+        await main._record_reload(ip, outcome, None, actor=actor)
+        if response.status_code < 400:
+            confirm_layer.record_write_confirmed(
+                request, confirm_entry, execution_ref="gateway",
+                reload_ok=outcome.get("ok") is True,
+            )
     return response

@@ -16,6 +16,8 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from server.system import write_confirm as confirm_layer
+
 router = APIRouter()
 
 
@@ -108,6 +110,9 @@ async def create_system_backup(request: Request) -> JSONResponse:
         return JSONResponse(
             {"error": "backup_no_databases", "detail": "没有配置任何要备份的数据库"}, status_code=503
         )
+    confirm_entry, denied = confirm_layer.confirm_gate(request, "backup", "backups", {})
+    if denied is not None:
+        return denied
     args = main.build_backup_args(
         main.GATEWAY_BIN,
         main.BACKUP_DIRS,
@@ -138,6 +143,9 @@ async def create_system_backup(request: Request) -> JSONResponse:
             "system.backup ok bundle=%s dirs=%d",
             report.get("bundle"),
             len(report.get("dirs") or []),
+        )
+        confirm_layer.record_write_confirmed(
+            request, confirm_entry, execution_ref=str(report.get("bundle") or "backups"),
         )
         return JSONResponse({"ok": True, "exit_code": 0, "report": report})
     detail = (report or {}).get("error") or stderr[:400] or "备份失败"

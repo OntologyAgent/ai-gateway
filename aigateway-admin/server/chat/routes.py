@@ -166,7 +166,10 @@ def _proposal_tool_action(args: dict | None) -> str:
 def _tool_actions_for(name: str, args: dict | None = None) -> list[str]:
     from server.auth.permissions import WRITE_KIND_EXTRA_ACTIONS, tool_action
 
-    if name.startswith("propose_"):
+    if name == "list_sso_identities":
+        account_id = str((args or {}).get("account_id") or "").strip() if isinstance(args, dict) else ""
+        extra = ("account.read",) if account_id else ()
+    elif name.startswith("propose_"):
         kind = name[len("propose_"):]
         extra = WRITE_KIND_EXTRA_ACTIONS.get(kind) or ()
     else:
@@ -348,7 +351,7 @@ TOOLS.update(chat_write.handlers())
 TOOLS["propose_change"] = tool_propose_change
 
 
-def run_tool(name: str, args: dict, role: str | None = None) -> dict:
+def run_tool(name: str, args: dict, role: str | None = None, account_id: str | None = None) -> dict:
     if name not in TOOLS:
         return {"ok": False, "error": "没有这个工具：" + str(name)}
     if role is not None and not _tool_allowed(role, name, args or {}):
@@ -358,7 +361,8 @@ def run_tool(name: str, args: dict, role: str | None = None) -> dict:
     writer = chat_write.handlers().get(name)
     if writer is not None:
         return writer(args or {})
-    return chat_tools.dispatch(name, args or {}, role)
+    ctx = {"account_id": account_id, "role": role}
+    return chat_tools.dispatch(name, args or {}, role, ctx=ctx)
 
 
 # ─── SSE ────────────────────────────────────────────────────────────────────
@@ -518,7 +522,7 @@ def _parse_args(raw: str) -> dict:
     return value
 
 
-async def _reply(message: str, conversation: dict, role: str | None = None, turn: dict | None = None):
+async def _reply(message: str, conversation: dict, role: str | None = None, turn: dict | None = None, account_id: str | None = None):
     """一轮对话：模型 → 工具 → 模型……最多 MAX_TOOL_ROUNDS 轮。产出 SSE 文本。"""
     history = _history_for_model(conversation["messages"])
     working = history + [{"role": "user", "content": message}]
@@ -626,7 +630,7 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
             args = _parse_args(call.get("arguments") or "")
             yield _sse("tool.call", {"name": name, "args": args})
             if _tool_allowed(role, name, args):
-                result = await asyncio.to_thread(run_tool, name, args, role)
+                result = await asyncio.to_thread(run_tool, name, args, role, account_id)
             else:
                 result = {"ok": False, "error": "当前账号没有该工具权限"}
             turn["tool_calls"].append(
@@ -1044,7 +1048,7 @@ async def chat(request: Request):
         try:
             if fresh:
                 yield _sse("text.delta", {"text": ""})
-            async for chunk in _reply(message, conversation, role, turn):
+            async for chunk in _reply(message, conversation, role, turn, ctx.get("account_id")):
                 yield chunk
         except asyncio.CancelledError:
             turn["status"] = "cancelled"

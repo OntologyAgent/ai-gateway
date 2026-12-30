@@ -153,11 +153,11 @@ class ReadToolsCoverageTests(ChatOpsCoverageBase):
             self.assertFalse(denied["ok"], name)
             self.assertIn("权限", denied["error"])
         self.assertEqual(perm.WRITE_KIND_EXTRA_ACTIONS["subscription_lifecycle_run"], ("config.write", "reload.run"))
-        self.assertEqual(len(chat_tools.READ_TOOLS), 45)
+        self.assertEqual(len(chat_tools.READ_TOOLS), 53)
         self.assertEqual(len(WRITE_KIND_ORDER), 74)
-        self.assertEqual(len(chat_routes._tool_schemas("platform_admin")), 120)
+        self.assertEqual(len(chat_routes._tool_schemas("platform_admin")), 128)
         readonly = [item["function"]["name"] for item in chat_routes._tool_schemas("internal_readonly")]
-        self.assertEqual(len(readonly), 41)
+        self.assertEqual(len(readonly), 49)
         self.assertFalse(any(name.startswith("propose_") for name in readonly))
 
     def test_tracking_sources_and_runs_redact_errors(self) -> None:

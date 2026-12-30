@@ -1876,6 +1876,238 @@ def tool_list_auth_events(args: dict, role: str | None = None) -> dict:
     }
 
 
+
+# ─── 入驻 / SSO / 模型目录 / 被拒请求只读工具（#122） ──────────────────────
+
+
+def _onboarding_store():
+    from server.onboarding import mail
+
+    main = _admin()
+    try:
+        raw = main._get_auth_store()
+    except Exception:  # noqa: BLE001
+        raw = None
+    return mail.onboarding_store_for(raw, getattr(main, "ADMIN_DB", None))
+
+
+def tool_onboarding_mail_settings(args: dict, ctx: dict | None = None) -> dict:
+    """平台入驻系统邮件配置：启用、SMTP 主机端口、发件与回复地址、授权码是否已配置；不含密码与密文。"""
+    from server.onboarding import mail_routes
+
+    store = _onboarding_store()
+    if store is None:
+        return {"ok": False, "error": "管理库未配置或不可读"}
+    try:
+        return {"ok": True, **mail_routes._public_settings(store)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "读取邮件配置失败（%s）" % type(exc).__name__}
+
+
+def tool_list_onboarding_templates(args: dict, ctx: dict | None = None) -> dict:
+    """平台入驻邮件模板：列表只给主题、版本、更新人与正文字数；指定模板键才返回主题与正文。"""
+    from server.onboarding import mail_routes, templates as onboarding_templates
+    from server.onboarding.store import TEMPLATE_KEYS
+
+    store = _onboarding_store()
+    if store is None:
+        return {"ok": False, "error": "管理库未配置或不可读"}
+    template_key = str((args or {}).get("template_key") or "").strip()
+    try:
+        onboarding_templates.init_default_templates(store, actor="system")
+        if template_key:
+            if template_key not in TEMPLATE_KEYS:
+                return {"ok": False, "error": "模板键无效：" + template_key}
+            record = store.get_mail_template(template_key)
+            if record is None:
+                return {"ok": False, "error": "模板不存在：" + template_key}
+            return {"ok": True, **mail_routes._template_payload(record)}
+        rows = store.list_mail_templates()
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "读取邮件模板失败（%s）" % type(exc).__name__}
+    items = [
+        {
+            "template_key": row.get("template_key"),
+            "subject": row.get("subject"),
+            "version": row.get("version"),
+            "updated_by": row.get("updated_by"),
+            "updated_at": row.get("updated_at"),
+            "html_length": len(row.get("html_body") or ""),
+            "text_length": len(row.get("text_body") or ""),
+        }
+        for row in rows
+    ]
+    return {"ok": True, "templates": items}
+
+
+def tool_onboarding_policy(args: dict, ctx: dict | None = None) -> dict:
+    """平台入驻默认开通策略：自助注册开关、允许域名、默认账号类型与角色、默认组织/团队/项目/模型、校验与公共域名提醒。"""
+    from server.onboarding import routes as onboarding_routes
+
+    main = _admin()
+    store = _onboarding_store()
+    if store is None:
+        return {"ok": False, "error": "管理库未配置或不可读"}
+    try:
+        policy = store.get_onboarding_policy()
+        payload = onboarding_routes._policy_payload(main, policy)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "读取入驻策略失败（%s）" % type(exc).__name__}
+    return {"ok": True, **payload}
+
+
+def tool_list_onboarding_deliveries(args: dict, ctx: dict | None = None) -> dict:
+    """平台入驻邮件投递记录：可按状态（failed 失败 / pending 待重试）、邮件类型与关联对象筛选。"""
+    from server.onboarding import mail_routes
+    from server.onboarding.store import MAIL_STATUSES, MAIL_TYPES
+
+    store = _onboarding_store()
+    if store is None:
+        return {"ok": False, "error": "管理库未配置或不可读"}
+    args = args or {}
+    status = str(args.get("status") or "").strip() or None
+    if status is not None and status not in MAIL_STATUSES:
+        return {"ok": False, "error": "投递状态无效"}
+    mail_type = str(args.get("mail_type") or "").strip() or None
+    if mail_type is not None and mail_type not in MAIL_TYPES:
+        return {"ok": False, "error": "邮件类型无效"}
+    related_kind = str(args.get("related_kind") or "").strip() or None
+    related_id = str(args.get("related_id") or "").strip() or None
+    raw_limit = args.get("limit")
+    if raw_limit in (None, ""):
+        limit = 100
+    elif isinstance(raw_limit, bool):
+        return {"ok": False, "error": "limit 参数无效"}
+    else:
+        try:
+            limit = int(raw_limit)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "limit 参数无效"}
+    if limit < 1:
+        return {"ok": False, "error": "limit 必须在 1–500"}
+    limit = min(limit, 500)
+    try:
+        rows = store.list_mail_deliveries(
+            mail_type=mail_type,
+            status=status,
+            related_kind=related_kind,
+            related_id=related_id,
+            limit=limit,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "读取投递记录失败（%s）" % type(exc).__name__}
+    items = [mail_routes._public_delivery(row) for row in rows]
+    return {"ok": True, "deliveries": items, "returned": len(items)}
+
+
+def tool_list_sso_providers(args: dict, ctx: dict | None = None) -> dict:
+    """已启用的单点登录（SSO）提供商公开信息：提供商编号、显示名与图标；不含客户端标识、密钥或授权地址。"""
+    from server.onboarding import sso_routes
+
+    try:
+        registry = sso_routes.get_sso_registry()
+        providers = [
+            {
+                "provider_id": item.provider_id,
+                "display_name": item.display_name,
+                "icon": item.icon,
+            }
+            for item in registry.public_providers()
+        ]
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "读取 SSO 提供商失败（%s）" % type(exc).__name__}
+    return {"ok": True, "providers": providers}
+
+
+def tool_list_sso_identities(args: dict, ctx: dict | None = None) -> dict:
+    """外部身份绑定：默认查当前账号；传 account_id 查指定账号（需账号读取权限）。"""
+    from server.auth.permissions import evaluate
+    from server.onboarding import sso
+
+    main = _admin()
+    context = ctx if isinstance(ctx, dict) else {}
+    own_id = str(context.get("account_id") or "").strip() or None
+    requested = str((args or {}).get("account_id") or "").strip() or None
+    target_id = requested or own_id
+    if not target_id:
+        return {"ok": False, "error": "缺少会话账号上下文"}
+    if requested and requested != own_id:
+        role = context.get("role") or main._role_of(own_id)
+        if not evaluate(str(role) if role else None, "account.read").allowed:
+            return {"ok": False, "error": "当前账号没有该工具权限"}
+    store = _onboarding_store()
+    if store is None:
+        return {"ok": False, "error": "管理库未配置或不可读"}
+    try:
+        if target_id != own_id:
+            store.get_account(target_id)
+        identities = sso.list_sso_identities(store, target_id)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "读取外部身份绑定失败（%s）" % type(exc).__name__}
+    return {"ok": True, "identities": identities}
+
+
+def tool_list_catalog_models(args: dict, ctx: dict | None = None) -> dict:
+    """门户对外模型目录：仅已发布且对当前账号可见的模型，含上下文与输出上限、上线状态与对外单价说明；不含成本价、路由与凭证。"""
+    from server.system import catalog_governance
+
+    main = _admin()
+    model_id = str((args or {}).get("model_id") or "").strip() or None
+    try:
+        payload = catalog_governance.query_catalog_models(
+            main, ctx if isinstance(ctx, dict) else {}, model_id=model_id,
+        )
+    except catalog_governance.QueryRejected as exc:
+        body = exc.body or {}
+        return {"ok": False, "error": str(body.get("message") or body.get("error") or "查询失败")}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "读取模型目录失败（%s）" % type(exc).__name__}
+    return {"ok": True, **payload}
+
+
+def tool_list_denied_requests(args: dict, ctx: dict | None = None) -> dict:
+    """最近被拒请求：按当前角色范围裁剪（成本管理员只看配额与限流原因），可按状态码、原因与条数过滤；不含请求体与明文密钥。"""
+    from server.system import catalog_governance
+
+    main = _admin()
+    args = args or {}
+    status_code = args.get("status_code")
+    if status_code in (None, ""):
+        status_code = None
+    else:
+        if isinstance(status_code, bool):
+            return {"ok": False, "error": "status_code 参数无效"}
+        try:
+            status_code = int(status_code)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "status_code 参数无效"}
+    reason = str(args.get("reason") or "").strip() or None
+    raw_limit = args.get("limit")
+    if raw_limit in (None, ""):
+        limit = 100
+    elif isinstance(raw_limit, bool):
+        return {"ok": False, "error": "limit 参数无效"}
+    else:
+        try:
+            limit = int(raw_limit)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "limit 参数无效"}
+    try:
+        payload = catalog_governance.query_denied_requests(
+            main,
+            ctx if isinstance(ctx, dict) else {},
+            status_code=status_code,
+            reason=reason,
+            limit=limit,
+        )
+    except catalog_governance.QueryRejected as exc:
+        body = exc.body or {}
+        return {"ok": False, "error": str(body.get("message") or body.get("detail") or body.get("error") or "查询失败")}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "读取被拒请求失败（%s）" % type(exc).__name__}
+    return {"ok": True, **payload}
+
+
 # ─── 声明表（唯一来源） ────────────────────────────────────────────────────
 
 def tool_list_quotas(args: dict) -> dict:
@@ -2479,6 +2711,78 @@ READ_TOOLS = [
         "required": ["provider_id"],
         "handler": tool_provider_model_diff,
     },
+    {
+        "name": "onboarding_mail_settings",
+        "summary": "平台入驻系统邮件配置：启用状态、SMTP 主机与端口、加密方式、账号名、发件人、回复与支持邮箱、站点名、访问地址、授权码是否已配置、系统邮件密钥是否可用与更新信息；不含密码与密文。",
+        "properties": {},
+        "required": [],
+        "handler": tool_onboarding_mail_settings,
+    },
+    {
+        "name": "list_onboarding_templates",
+        "summary": "平台入驻邮件模板：不给模板键时列出各模板键的主题、版本、更新人与正文字数；指定模板键（account_invite / organization_invite / team_invite）时返回该模板主题与正文。",
+        "properties": {
+            "template_key": {"type": "string", "description": "可选：指定模板键查主题与正文；不给只列摘要"},
+        },
+        "required": [],
+        "handler": tool_list_onboarding_templates,
+    },
+    {
+        "name": "onboarding_policy",
+        "summary": "平台入驻默认开通策略：自助注册开关、允许邮箱域名、默认账号类型与角色、默认组织/团队/项目/模型、更新信息、校验结果与公共邮箱域名提醒。",
+        "properties": {},
+        "required": [],
+        "handler": tool_onboarding_policy,
+    },
+    {
+        "name": "list_onboarding_deliveries",
+        "summary": "平台入驻邮件投递记录：投递类型、模板与版本、收件人、关联对象、状态（failed 失败 / pending 待重试等）、尝试次数、下次重试时间、最近错误与时间；可按状态、邮件类型、关联对象过滤。",
+        "properties": {
+            "status": {"type": "string", "enum": ["pending", "sending", "sent", "failed"], "description": "只看某种投递状态，例如 failed / pending"},
+            "mail_type": {"type": "string", "description": "只看某种邮件类型，例如 account_invite / registration_verify / test"},
+            "related_kind": {"type": "string", "description": "关联对象类型，例如 invitation"},
+            "related_id": {"type": "string", "description": "关联对象编号"},
+            "limit": {"type": "integer", "description": "最多返回几条，默认 100，最多 500"},
+        },
+        "required": [],
+        "handler": tool_list_onboarding_deliveries,
+    },
+    {
+        "name": "list_sso_providers",
+        "summary": "已启用的单点登录（SSO）提供商：提供商编号、显示名与图标；不返回客户端标识、密钥或授权地址。",
+        "properties": {},
+        "required": [],
+        "handler": tool_list_sso_providers,
+    },
+    {
+        "name": "list_sso_identities",
+        "summary": "外部身份绑定：默认查当前账号（与安全设置页一致）；传 account_id 查指定账号（需账号读取权限，与用户详情页一致）；字段为提供商、外部主体、提供商侧邮箱与验证/绑定/最近登录时间。",
+        "properties": {
+            "account_id": {"type": "string", "description": "可选：查指定账号的绑定（需要 account.read 权限）；不给查当前账号"},
+        },
+        "required": [],
+        "handler": tool_list_sso_identities,
+    },
+    {
+        "name": "list_catalog_models",
+        "summary": "对外发布的模型目录：模型标识、显示名、说明、上下文与输出上限、上线状态、对外单价（当前未定义口径，恒为 null 并附说明）；可按模型编号过滤。不含成本价、路由与凭证。",
+        "properties": {
+            "model_id": {"type": "string", "description": "可选：只看这个模型编号；不给列全部可见模型"},
+        },
+        "required": [],
+        "handler": tool_list_catalog_models,
+    },
+    {
+        "name": "list_denied_requests",
+        "summary": "最近被拒请求：时间、请求编号、路径、状态码、原因、脱敏密钥前缀、来源地址、客户端、明细与组织编号；按当前角色范围裁剪（成本管理员只看配额与限流原因），可按状态码、原因与条数过滤。不含请求体与明文密钥。",
+        "properties": {
+            "status_code": {"type": "integer", "description": "只看某种状态码：401 / 413 / 415 / 429"},
+            "reason": {"type": "string", "description": "只看某种拒绝原因，例如 quota_exceeded / rate_limited"},
+            "limit": {"type": "integer", "description": "最多返回几条，默认 100，最多 500"},
+        },
+        "required": [],
+        "handler": tool_list_denied_requests,
+    },
 ]
 
 DECLARATIONS = READ_TOOLS
@@ -2507,13 +2811,28 @@ def handlers() -> dict:
 
 
 ROLE_AWARE_TOOLS = {"list_changes", "list_auth_events"}
+CONTEXT_AWARE_TOOLS = {
+    "onboarding_mail_settings",
+    "list_onboarding_templates",
+    "onboarding_policy",
+    "list_onboarding_deliveries",
+    "list_sso_providers",
+    "list_sso_identities",
+    "list_catalog_models",
+    "list_denied_requests",
+}
 
 
-def dispatch(name: str, args: dict | None = None, role: str | None = None) -> dict:
+def dispatch(name: str, args: dict | None = None, role: str | None = None, ctx: dict | None = None) -> dict:
     fn = handlers().get(str(name))
     if fn is None:
         return {"ok": False, "error": "没有这个工具：" + str(name)}
     try:
+        if name in CONTEXT_AWARE_TOOLS:
+            effective = dict(ctx) if isinstance(ctx, dict) else {}
+            if role is not None and not effective.get("role"):
+                effective["role"] = role
+            return fn(args or {}, effective)
         if name in ROLE_AWARE_TOOLS:
             return fn(args or {}, role)
         return fn(args or {})

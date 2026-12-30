@@ -1,8 +1,8 @@
 """入驻路由聚合、策略配置与开通任务重试接口。
 
 - 聚合系统邮件、公开注册与组织/团队邀请路由，供 `server.main` 单次挂载。
-- 策略读写与任务重试只允许 `onboarding.write`（由 main 中间件默认拒绝校验）；
-  策略写操作额外要求 `purpose="onboarding"` 的一次性二次验证令牌。
+- 策略读取要求 `onboarding.read`，策略写与任务重试要求 `onboarding.write`（由 main 中间件默认拒绝校验，
+  处理函数再做纵深校验）；策略写操作额外要求 `purpose="onboarding"` 的一次性二次验证令牌。
 - 响应与审计不包含密码、令牌、SMTP 授权码或密文。
 - V1.6 外部身份绑定事件名称在此预留（不实现路由）：`account_identity_bound` /
   `account_identity_unbound`。
@@ -57,15 +57,15 @@ def _session_context(request: Request):
     return ctx, store, None
 
 
-def _require_onboarding_write(main: Any, ctx: dict[str, Any]) -> JSONResponse | None:
-    """纵深防御：即使路由脱离 main 中间件挂载，也要求 onboarding.write。"""
+def _require_action(main: Any, ctx: dict[str, Any], action: str) -> JSONResponse | None:
+    """纵深防御：即使路由脱离 main 中间件挂载，也要求对应动作。"""
     try:
         role = main._role_of(ctx.get("account_id"))
-        decision = main.evaluate(role, "onboarding.write")
+        decision = main.evaluate(role, action)
     except Exception:  # noqa: BLE001
-        return main._forbidden("onboarding.write", reason="forbidden")
+        return main._forbidden(action, reason="forbidden")
     if not decision.allowed:
-        return main._forbidden("onboarding.write", reason=decision.reason)
+        return main._forbidden(action, reason=decision.reason)
     return None
 
 
@@ -131,7 +131,7 @@ async def get_onboarding_policy(request: Request) -> JSONResponse:
     if failure is not None:
         return failure
     main = _main()
-    denied = _require_onboarding_write(main, ctx)
+    denied = _require_action(main, ctx, "onboarding.read")
     if denied is not None:
         return denied
     try:
@@ -151,7 +151,7 @@ async def put_onboarding_policy(request: Request) -> JSONResponse:
     if failure is not None:
         return failure
     main = _main()
-    denied = _require_onboarding_write(main, ctx)
+    denied = _require_action(main, ctx, "onboarding.write")
     if denied is not None:
         return denied
     denied = consume_onboarding_reauth(store, ctx, request, REAUTH_ACTION_POLICY, POLICY_TARGET)
@@ -205,7 +205,7 @@ async def retry_onboarding_job(job_id: str, request: Request) -> JSONResponse:
     if failure is not None:
         return failure
     main = _main()
-    denied = _require_onboarding_write(main, ctx)
+    denied = _require_action(main, ctx, "onboarding.write")
     if denied is not None:
         return denied
     try:

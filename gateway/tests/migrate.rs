@@ -141,7 +141,7 @@ async fn legacy_stores_are_completed_in_one_run() {
             .clone()
     };
     assert_eq!(version_of("registry")["before_version"], json!(0));
-    assert_eq!(version_of("registry")["after_version"], json!(11));
+    assert_eq!(version_of("registry")["after_version"], json!(12));
     assert_eq!(version_of("keys")["after_version"], json!(14));
     assert_eq!(version_of("usage")["after_version"], json!(7));
     for store in stores {
@@ -398,7 +398,7 @@ async fn a_migrated_store_reports_its_migration_and_can_issue_keys() {
 
 // ─── #266 库结构迁移与前置校验 ───────────────────────────────────────────────
 
-const REGISTRY_LATEST: i32 = 11;
+const REGISTRY_LATEST: i32 = 12;
 const KEYS_LATEST: i32 = 14;
 const USAGE_LATEST: i32 = 7;
 
@@ -2036,10 +2036,10 @@ async fn two_store_migration_failure_reports_each_store_separately() {
     let registry = report_store(&report, "registry");
     assert_eq!(registry["ok"], json!(true), "{registry}");
     assert_eq!(registry["before_version"], json!(7), "{registry}");
-    assert_eq!(registry["after_version"], json!(11), "{registry}");
+    assert_eq!(registry["after_version"], json!(12), "{registry}");
     assert_eq!(
         applied_versions_of(registry),
-        vec![8, 9, 10, 11],
+        vec![8, 9, 10, 11, 12],
         "{registry}"
     );
     let registry_backup = registry["backup"].as_str().expect("成功库备份路径");
@@ -2057,7 +2057,7 @@ async fn two_store_migration_failure_reports_each_store_separately() {
         structure_signature(&reference_registry).await,
         "成功库应保持迁移后的最新结构"
     );
-    assert_eq!(max_migration_version(&stores.registry).await, 11);
+    assert_eq!(max_migration_version(&stores.registry).await, 12);
 
     let keys = report_store(&report, "keys");
     assert_failed_report(keys, 9, &[10, 11, 12], 13, "virtual key alias", 9, true);
@@ -2117,8 +2117,8 @@ async fn failed_store_does_not_stop_later_stores_in_same_command() {
     let registry = report_store(&report, "registry");
     assert_eq!(registry["ok"], json!(true), "{registry}");
     assert_eq!(registry["before_version"], json!(7), "{registry}");
-    assert_eq!(registry["after_version"], json!(11), "{registry}");
-    assert_eq!(applied_versions_of(registry), vec![8, 9, 10, 11]);
+    assert_eq!(registry["after_version"], json!(12), "{registry}");
+    assert_eq!(applied_versions_of(registry), vec![8, 9, 10, 11, 12]);
     assert_backup_matches(
         Path::new(registry["backup"].as_str().expect("registry 备份")),
         &pre_registry_dump,
@@ -2346,6 +2346,7 @@ async fn create_registry_v10(path: &Path, offset: &str, extra_sql: &str) {
                (10, 'quota scopes for agent and customer budgets', '2026-01-01T00:00:00Z');
              CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              INSERT INTO settings (key, value) VALUES ('usage.day_offset', '{offset}');
+             CREATE TABLE endpoints (id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, model_name TEXT NOT NULL, native_format TEXT NOT NULL, upstream_model TEXT NOT NULL, base_url TEXT NOT NULL, model_kind TEXT NOT NULL, priority INTEGER NOT NULL, enabled INTEGER NOT NULL, model_version TEXT, context_window INTEGER, max_output_tokens INTEGER, input_modalities TEXT, effort_levels TEXT, effort_default TEXT, system_prompt_update TEXT, tool_update TEXT);
              CREATE TABLE quota_policies (
                scope_kind TEXT NOT NULL CHECK(scope_kind IN ('org','team','team_member','project','user','key','agent','customer')),
                scope_id TEXT NOT NULL,
@@ -3343,7 +3344,7 @@ async fn legacy_three_stores_migrate_with_registry_offset_and_preserved_totals()
     assert_eq!(report["ok"], json!(true), "{report}");
     assert_eq!(
         report_store(&report, "registry")["after_version"],
-        json!(11)
+        json!(12)
     );
     assert_eq!(report_store(&report, "keys")["after_version"], json!(14));
     assert_eq!(report_store(&report, "usage")["after_version"], json!(7));
@@ -3552,7 +3553,7 @@ async fn usage_v6_rebuilds_daily_from_events_when_meta_matches_registry_offset()
     assert_eq!(report["ok"], json!(true), "{report}");
     assert_eq!(
         report_store(&report, "registry")["after_version"],
-        json!(11)
+        json!(12)
     );
     assert_eq!(report_store(&report, "usage")["after_version"], json!(7));
 
@@ -3752,7 +3753,7 @@ async fn migrated_stores_boot_gateway_and_old_keys_record_new_usage_dimensions()
     assert_eq!(report["ok"], json!(true), "{report}");
     assert_eq!(
         report_store(&report, "registry")["after_version"],
-        json!(11)
+        json!(12)
     );
     assert_eq!(report_store(&report, "keys")["after_version"], json!(14));
     assert_eq!(report_store(&report, "usage")["after_version"], json!(7));
@@ -4897,7 +4898,7 @@ async fn customer_dimension_and_customer_policies_are_removed_without_data_loss(
     assert_eq!(report["ok"], json!(true), "{report}");
     assert_eq!(
         report_store(&report, "registry")["after_version"],
-        json!(11)
+        json!(12)
     );
     assert_eq!(report_store(&report, "keys")["after_version"], json!(14));
     assert_eq!(report_store(&report, "usage")["after_version"], json!(7));

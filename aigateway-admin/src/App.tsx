@@ -150,7 +150,7 @@ export default function App() {
         <Route path="usage" element={<RequireAction action="usage.events.read"><UsageEvents /></RequireAction>} />
         <Route path="usage-summary" element={<RequireAction action="usage.summary.read"><UsageSummary /></RequireAction>} />
         <Route path="permissions" element={<RequireAction action="account.read"><Permissions /></RequireAction>} />
-        <Route path="onboarding" element={<RequireAction action="onboarding.write"><Onboarding /></RequireAction>} />
+        <Route path="onboarding" element={<RequireAction action="onboarding.read"><Onboarding /></RequireAction>} />
         <Route path="security" element={<Security />} />
         <Route path="system" element={<RequireAction action="system.read"><System /></RequireAction>} />
         <Route path="ui" element={<UiGuide />} />

@@ -102,7 +102,7 @@ const groups: { label: string; items: NavItem[] }[] = [
     label: "账号与安全",
     items: [
       { to: "/permissions", label: "权限对照", icon: LockKeyhole, state: "done", action: "account.read" },
-      { to: "/onboarding", label: "账号入驻", icon: UserPlus, state: "done", action: "onboarding.write" },
+      { to: "/onboarding", label: "账号入驻", icon: UserPlus, state: "done", action: "onboarding.read" },
       { to: "/security", label: "安全设置", icon: ShieldCheck, state: "done" },
     ],
   },

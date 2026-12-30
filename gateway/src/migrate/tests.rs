@@ -91,8 +91,8 @@ async fn fresh_registry_matches_the_schema_file() {
     let report = run_store(&store("registry", &path, REGISTRY), false, None).await;
     assert!(report.ok, "{report:?}");
     assert_eq!(report.before_version, 0);
-    assert_eq!(report.after_version, 11);
-    assert_eq!(report.applied.len(), 11);
+    assert_eq!(report.after_version, 12);
+    assert_eq!(report.applied.len(), 12);
     for table in ["providers", "endpoints", "settings"] {
         assert_eq!(
             columns_of(&path, table).await,
@@ -942,6 +942,7 @@ async fn registry_v9_extends_quota_scope_kinds_and_preserves_policies() {
         &path,
         "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);\
          INSERT INTO schema_migrations VALUES (8, 'model catalog, visibility and quotas', '2026-12-19T00:00:00Z');\
+         CREATE TABLE endpoints (id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, model_name TEXT NOT NULL, native_format TEXT NOT NULL, upstream_model TEXT NOT NULL, base_url TEXT NOT NULL, model_kind TEXT NOT NULL, priority INTEGER NOT NULL, enabled INTEGER NOT NULL, model_version TEXT, context_window INTEGER, max_output_tokens INTEGER, input_modalities TEXT, effort_levels TEXT, effort_default TEXT, system_prompt_update TEXT, tool_update TEXT);\
          CREATE TABLE quota_policies (\
            scope_kind TEXT NOT NULL CHECK(scope_kind IN ('org','project','key')),\
            scope_id TEXT NOT NULL,\
@@ -957,7 +958,7 @@ async fn registry_v9_extends_quota_scope_kinds_and_preserves_policies() {
     let report = run_store(&store("registry", &path, REGISTRY), false, None).await;
     assert!(report.ok, "{report:?}");
     assert_eq!(report.before_version, 8);
-    assert_eq!(report.after_version, 11);
+    assert_eq!(report.after_version, 12);
 
     let pool = open(&path, true).await.expect("只读打开");
     let kept: (String, i64, String) = sqlx::query_as(
@@ -1150,7 +1151,7 @@ async fn exec_raw_267(path: &Path, sql: &str) {
 async fn prepare_store_267(dir: PathBuf, kind: &'static str) -> PreparedStore267 {
     std::fs::create_dir_all(&dir).expect("建样本目录");
     let (name, migrations, before_version, latest_version) = match kind {
-        "registry" => ("registry", REGISTRY, 7, 11),
+        "registry" => ("registry", REGISTRY, 7, 12),
         "keys" => ("keys", KEYS, 9, 14),
         "usage" => ("usage", USAGE, 6, 7),
         "usage_v5" => ("usage", USAGE, 5, 7),

@@ -2596,7 +2596,14 @@ async fn ac2_multi_server_discovery_order_tokens_and_call_routing() {
     assert_mcp_only_uses_token(&s1, "TOKEN-A-349", "TOKEN-B-349", "s1");
     assert_mcp_only_uses_token(&s2, "TOKEN-B-349", "TOKEN-A-349", "s2");
 
-    let upstream_request = only_request(&upstream);
+    // 工具循环会发两次上游请求：首轮带映射工具并返回 tool_calls，次轮带回工具结果并返回最终文本。
+    let upstream_requests = upstream.requests();
+    assert_eq!(
+        upstream_requests.len(),
+        2,
+        "多服务器工具循环应恰好发两次上游请求（首轮工具、次轮工具结果）"
+    );
+    let upstream_request = &upstream_requests[0];
     let sent = upstream_request.body_json();
     let tools = upstream_tools_by_name(&sent);
     assert_eq!(
@@ -2627,7 +2634,9 @@ async fn ac2_multi_server_discovery_order_tokens_and_call_routing() {
 
     let (log, _diags) = log_and_diagnostics(&harness.gw).await;
     for token in ["TOKEN-A-349", "TOKEN-B-349"] {
-        assert_no_sentinels(&upstream_request.raw_text(), &[token], "上游请求");
+        for (index, request) in upstream_requests.iter().enumerate() {
+            assert_no_sentinels(&request.raw_text(), &[token], &format!("上游请求 #{index}"));
+        }
         assert_no_sentinels(&String::from_utf8_lossy(&bytes), &[token], "客户端响应");
         assert_no_sentinels(&log, &[token], "网关日志");
     }

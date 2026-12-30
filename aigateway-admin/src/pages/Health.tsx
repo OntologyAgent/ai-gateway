@@ -169,9 +169,9 @@ export function Health() {
               <TableBody>
                 {items.map((item) => (
                   <TableRow key={item.key} className="border-border/60 hover:bg-white/60">
-                    <TableCell className="px-4.5 py-3 align-top">
+                    <TableCell className="whitespace-normal break-words px-4.5 py-3 align-top">
                       <div className="text-[length:var(--text-page-desc)] font-medium">{circuitName(item)}</div>
-                      <div className="font-mono text-[length:var(--text-mono)] text-faint">
+                      <div className="break-all font-mono text-[length:var(--text-mono)] text-faint">
                         {item.key === "::single-upstream::" ? "单上游兜底" : item.key}
                         {item.model_name && item.model_name !== item.key ? " · " + item.model_name : ""}
                       </div>

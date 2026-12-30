@@ -67,7 +67,7 @@ function RouteOrder({ model }: { model: string }) {
       <span>网关实际尝试顺序</span>
       {group.endpoints.map((entry, index) => (
         <span key={entry.id} className="inline-flex items-baseline gap-1.5">
-          {index > 0 ? <span className="text-faint/70">→</span> : null}
+          {index > 0 ? <span className="text-faint">→</span> : null}
           <span data-slot="route-chip" className="rounded-chip border border-border/70 px-1 font-mono text-[length:var(--text-caption)] text-ink-2">
             <span className="text-faint">{index + 1}</span> {entry.id}
           </span>

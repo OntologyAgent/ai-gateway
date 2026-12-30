@@ -27,7 +27,8 @@ ARG NPM_REGISTRY=https://registry.npmjs.org/
 
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm config set registry "${NPM_REGISTRY}" && npm ci
+RUN --mount=type=cache,target=/root/.npm \
+    npm config set registry "${NPM_REGISTRY}" && npm ci
 COPY tsconfig.json tsconfig.app.json tsconfig.node.json vite.config.ts index.html ./
 COPY src ./src
 COPY public ./public

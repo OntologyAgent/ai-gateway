@@ -157,7 +157,14 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             ]
             for item in result.get("keys", [])
         ]
-        return [table_block(prefix + "-keys", "虚拟密钥", ["密钥", "主体", "组织", "状态", "到期"], rows)], []
+        return [
+            table_block(prefix + "-keys", "虚拟密钥", ["密钥", "主体", "组织", "状态", "到期"], rows),
+            text_block(
+                prefix + "-keys-hint",
+                "最多返回 50 条，结果可能不完整，请回虚拟密钥页面核对完整列表。",
+                "warn",
+            ),
+        ], []
     if name == "usage_summary":
         buckets = result.get("buckets", [])
         series = [{"label": str(item.get("label") or ""), "value": int(item.get("calls") or 0)} for item in buckets]

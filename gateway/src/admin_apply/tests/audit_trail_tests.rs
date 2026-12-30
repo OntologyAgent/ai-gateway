@@ -37,6 +37,7 @@ fn upsert(id: &str, priority: i64, context_window: Option<i64>) -> Op {
         input_modalities: None,
         effort_levels: None,
         effort_default: None,
+        mcp_bridge_enabled: None,
     }
 }
 

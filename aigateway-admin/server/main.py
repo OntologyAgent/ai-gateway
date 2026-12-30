@@ -333,6 +333,8 @@ SENSITIVE_CHANGE_OPS = frozenset({
     "billing_plan.publish", "billing_plan_holding.upsert",
     "model_alias.upsert", "endpoint_price_binding.upsert", "endpoint_price_binding.remove",
     "subscription_cost.record",
+    "subscription_binding.upsert", "subscription_binding.remove",
+    "quota.upsert", "quota.remove", "model_group.upsert",
 })
 _MUST_CHANGE_ALLOWED = {
     "/api/auth/session",

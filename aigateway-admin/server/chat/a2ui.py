@@ -322,9 +322,21 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 str(result.get("label") or "UTC"),
                 str(result.get("stored_label") or "UTC"),
                 "是" if result.get("rebuild_required") else "否",
+                "是" if result.get("rebuilding") else "否",
             ]
         ]
-        return [table_block(prefix + "-tz", "统计时区", ["当前偏移", "标签", "已生成偏移", "待重算"], rows)], []
+        blocks = [
+            table_block(
+                prefix + "-tz",
+                "统计时区",
+                ["当前偏移", "标签", "已生成偏移", "待重算", "正在重建"],
+                rows,
+            )
+        ]
+        note = str(result.get("note") or "")
+        if note:
+            blocks.append(text_block(prefix + "-tz-note", note))
+        return blocks, []
     if name == "usage_health":
         gateway = result.get("gateway") if isinstance(result.get("gateway"), dict) else {}
         queue = gateway.get("queue") if isinstance(gateway.get("queue"), dict) else {}

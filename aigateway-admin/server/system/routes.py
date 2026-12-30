@@ -206,6 +206,8 @@ async def system_usage_timezone(request: Request) -> JSONResponse:
     usage_ready = bool(main.USAGE_DB and Path(main.USAGE_DB).exists())
     # 老库没有 usage_meta 时查询层按 UTC（0）处理，这里保持同一口径，不误报「待重算」
     effective_stored = stored if stored is not None else 0
+    from server.system import usage_rebuild
+
     return JSONResponse(
         {
             "key": main.DAY_OFFSET_KEY,
@@ -217,5 +219,54 @@ async def system_usage_timezone(request: Request) -> JSONResponse:
             "stored_label": main.offset_label(effective_stored),
             "usage_db_configured": usage_ready,
             "rebuild_required": bool(usage_ready and effective_stored != offset),
+            "rebuilding": usage_rebuild.is_rebuilding(),
         }
     )
+
+
+@router.post("/api/system/usage-rebuild")
+async def system_usage_rebuild(request: Request) -> JSONResponse:
+    """重试重建用量日汇总：先幂等重载网关，再按当前统计时区全量重建；页面与对话共用。"""
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    if not main.GATEWAY_BIN:
+        return JSONResponse(
+            {"error": "apply_binary_not_configured", "detail": "管理面没有配置网关写入二进制"},
+            status_code=503,
+        )
+    if not main.REGISTRY_DB:
+        return JSONResponse(
+            {"error": "registry_not_configured", "detail": "管理面没有配置登记库"},
+            status_code=503,
+        )
+    if not main.USAGE_DB:
+        return JSONResponse(
+            {"error": "usage_db_not_configured", "detail": "管理面没有配置用量库"},
+            status_code=503,
+        )
+    from server.system import usage_rebuild
+
+    if not await usage_rebuild.try_acquire_change():
+        return JSONResponse(
+            {
+                "error": "usage_change_in_progress",
+                "detail": "统计时区变更或日汇总重建正在进行，请稍后重试",
+            },
+            status_code=409,
+        )
+    try:
+        actor = main._actor_id(ctx) or "admin"
+        ip = request.client.host if request.client else "unknown"
+        followup = await usage_rebuild.run_timezone_followup(actor, ip, None, retry=True)
+    finally:
+        usage_rebuild.release_change()
+    reload_info = followup["reload"]
+    rebuild = followup["rebuild"]
+    ok = bool(reload_info.get("ok") is True and rebuild.get("ok") is True)
+    body: dict = {"ok": ok, "reload": reload_info, "rebuild": rebuild}
+    if not ok:
+        body["error"] = "usage_rebuild_failed"
+        body["detail"] = rebuild.get("detail") or reload_info.get("detail") or "重建失败"
+    return JSONResponse(body)

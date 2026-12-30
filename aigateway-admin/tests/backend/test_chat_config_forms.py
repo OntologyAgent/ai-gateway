@@ -446,11 +446,11 @@ class ChatConfigFormTests(ChatConfigFormBase):
             ["text", "image", "audio", "video", "file"],
         )
         self.assertTrue(
-            any("优先级（越大越先试） 要是整数" in item
+            any("优先级 要是整数" in item
                 for item in chat_write.validate_values("endpoint_upsert", {**valid, "priority": "abc"}))
         )
         self.assertTrue(
-            any("优先级（越大越先试） 不能是负数" in item
+            any("优先级 要在 0 到 10000 之间" in item
                 for item in chat_write.validate_values("endpoint_upsert", {**valid, "priority": "-1"}))
         )
         provider_blank = chat_write.validate_values("provider_upsert", {})

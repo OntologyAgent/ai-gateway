@@ -3,7 +3,7 @@
     {
       "plan_id": "kimi-code-plus",
       "template_version": "2026-12-23.2",
-      "effective_from": "2026-12-30T16:00:00Z",
+      "effective_from": "2026-12-31T16:00:00Z",
       "models": [
         "kimi-k3.1-pro",
         "k3.2-flash",
@@ -15,7 +15,7 @@
     {
       "plan_id": "kimi-code-pro",
       "template_version": "2026-12-23.2",
-      "effective_from": "2026-12-30T16:00:00Z",
+      "effective_from": "2026-12-31T16:00:00Z",
       "models": [
         "kimi-k3.1-pro",
         "k3.2-flash",
@@ -29,7 +29,7 @@
     {
       "plan_id": "kimi-code-max",
       "template_version": "2026-12-23.2",
-      "effective_from": "2026-12-30T16:00:00Z",
+      "effective_from": "2026-12-31T16:00:00Z",
       "models": [
         "kimi-k3.1-pro",
         "k3.2-flash",
@@ -43,7 +43,7 @@
     {
       "plan_id": "kimi-code-ultra",
       "template_version": "2026-12-23.2",
-      "effective_from": "2026-12-30T16:00:00Z",
+      "effective_from": "2026-12-31T16:00:00Z",
       "models": [
         "kimi-k3.1-pro",
         "k3.2-flash",

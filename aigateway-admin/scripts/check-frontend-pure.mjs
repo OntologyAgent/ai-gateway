@@ -60,6 +60,7 @@ import "../tests/frontend/accountBackupDualLine.test.mjs";
 import "../tests/frontend/identityKeyWriteForms.test.mjs";
 import "../tests/frontend/dualLineWriteCoverage.test.mjs";
 import "../tests/frontend/chatReadToolsCoverage.test.mjs";
+import "../tests/frontend/chatSessionNotice.test.mjs";
 import "../tests/frontend/overviewMetrics.test.mjs";
 import "../tests/frontend/healthRollingSummary.test.mjs";
 import "../tests/frontend/usageTimezoneAutoRebuild.test.mjs";

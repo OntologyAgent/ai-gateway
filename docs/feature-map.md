@@ -819,8 +819,8 @@ node aigateway-admin/scripts/verify-app.mjs --plan docs/test/<议题号>-<短名
 - 操作步骤：
   1. 打开熔断与失败页。
 - 期望结果：
-  1. 页面显示「熔断与失败」标题、「熔断（打开中）」「半开探测」「正常」「今日 5xx」指标与线路表格。
-- verify-app 检查：{"type":"page","path":"/health","expect":{"heading":"熔断与失败","text":["熔断（打开中）","今日 5xx"]},"apiChecks":[{"step":2,"path":"/api/gateway/circuits","expectStatus":200}]}
+  1. 页面显示「熔断与失败」标题、「熔断（打开中）」「半开探测」「正常」「近 24 小时 5xx」指标与线路表格。
+- verify-app 检查：{"type":"page","path":"/health","expect":{"heading":"熔断与失败","text":["熔断（打开中）","近 24 小时 5xx"]},"apiChecks":[{"step":2,"path":"/api/gateway/circuits","expectStatus":200}]}
 
 ### FM-47 查看安全设置
 - 功能编号：FM-47

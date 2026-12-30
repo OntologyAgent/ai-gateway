@@ -40,6 +40,7 @@ import "../tests/frontend/a2ui.test.mjs";
 import "../tests/frontend/a2uiTruncationDiagnostics.test.mjs";
 import "../tests/frontend/trackingChat.test.mjs";
 import "../tests/frontend/chatFormOps.test.mjs";
+import "../tests/frontend/chatErrorClosing.test.mjs";
 import "../tests/frontend/gatewayVersion.test.mjs";
 import "../tests/frontend/gatewayProxyError.test.mjs";
 import "../tests/frontend/systemInfo.test.mjs";

@@ -38,6 +38,7 @@ import "../tests/frontend/uiColorTokens.test.mjs";
 import "../tests/frontend/uiRadii.test.mjs";
 import "../tests/frontend/uiA11yRules.test.mjs";
 import "../tests/frontend/a2ui.test.mjs";
+import "../tests/frontend/a2uiTruncationDiagnostics.test.mjs";
 import "../tests/frontend/trackingChat.test.mjs";
 import "../tests/frontend/chatFormOps.test.mjs";
 import "../tests/frontend/chatConfigForms.test.mjs";

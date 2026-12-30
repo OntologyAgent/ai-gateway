@@ -12,6 +12,12 @@ export type ChatEvent = { event: string; data: Record<string, unknown> };
 
 export type ChatMessage = { role: "user" | "assistant"; content: string };
 
+export type ConversationState = {
+  messages: ChatMessage[];
+  truncated: boolean;
+  reset: boolean;
+};
+
 const BASE = import.meta.env.VITE_ADMIN_API_BASE ?? "";
 const NETWORK_ERROR_TEXT = "对话服务不可达，请检查网络后重试";
 const FALLBACK_ERROR_TEXT = "对话失败，请稍后重试";
@@ -84,11 +90,20 @@ export async function fetchChatInfo(): Promise<ChatInfo> {
   return (await res.json()) as ChatInfo;
 }
 
-export async function fetchConversation(id: string): Promise<ChatMessage[]> {
-  const res = await fetch(BASE + "/api/chat/conversation/" + encodeURIComponent(id), { headers: { Accept: "application/json" } });
-  if (!res.ok) return [];
-  const body = (await res.json()) as { messages?: ChatMessage[] };
-  return body.messages ?? [];
+export async function fetchConversation(id: string): Promise<ConversationState> {
+  const empty: ConversationState = { messages: [], truncated: false, reset: false };
+  try {
+    const res = await fetch(BASE + "/api/chat/conversation/" + encodeURIComponent(id), { headers: { Accept: "application/json" } });
+    if (!res.ok) return empty;
+    const body = (await res.json()) as { messages?: ChatMessage[]; truncated?: boolean; reset?: boolean };
+    return {
+      messages: body.messages ?? [],
+      truncated: body.truncated === true,
+      reset: body.reset === true,
+    };
+  } catch {
+    return empty;
+  }
 }
 
 /** 发一句话并读 SSE。EventSource 不能发 POST，所以用 fetch + ReadableStream 自己切帧。 */

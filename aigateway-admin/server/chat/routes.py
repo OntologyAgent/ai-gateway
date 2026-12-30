@@ -28,6 +28,7 @@ import os
 import sqlite3
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -218,35 +219,70 @@ def _is_platform_admin(role: str | None) -> bool:
 # ─── 会话 ────────────────────────────────────────────────────────────────────
 
 
+def _expired(updated_at: float) -> bool:
+    return time.time() - updated_at >= _ttl()
+
+
+def _parse_log_ts(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError):
+        return None
+    return parsed.replace(tzinfo=timezone.utc).timestamp()
+
+
+def _log_expired(last_ts: str | None) -> bool:
+    """日志时间缺失或不可解析时按未过期处理，不阻塞续聊。"""
+    last = _parse_log_ts(last_ts)
+    return last is not None and _expired(last)
+
+
 def _prune() -> None:
-    cutoff = time.time() - _ttl()
-    for cid in [cid for cid, item in _conversations.items() if item["updated_at"] < cutoff]:
+    for cid in [cid for cid, item in _conversations.items() if _expired(item["updated_at"])]:
         _conversations.pop(cid, None)
 
 
-def _conversation(cid: str | None, account_id: str | None = None) -> tuple[str, dict, bool]:
-    """取会话；内存没有时尝试从对话日志还原（重启后续聊）。没有就新建。
+def _resolve_conversation(cid: str | None, account_id: str | None = None) -> tuple[str, dict, bool, bool]:
+    """取会话，并回传本次是否因过期重置。
 
     account_id 为会话归属账号；None 表示不限制归属（平台超管查看 / 续聊）。
     内存会话与日志还原都校验归属，别的账号拿到会话编号也只能得到新会话。
+    过期（内存会话按 updated_at，内存没有时按日志最后轮次 ts）不还原旧消息，
+    按新会话编号与空上下文创建并标记本次为过期重置；日志时间缺失或不可解析按未过期还原。
     """
     _prune()
     if cid and cid in _conversations:
         item = _conversations[cid]
         if account_id is None or item.get("account_id") == account_id:
-            return cid, item, False
+            return cid, item, False, False
+    reset = False
     if cid:
-        persisted = chat_logs.conversation_messages(
+        restored = chat_logs.conversation_history(
             _admin_db(), cid, max_messages=MAX_HISTORY, account_id=account_id
         )
-        if persisted:
-            item = {"messages": persisted, "updated_at": time.time(), "account_id": account_id}
-            _conversations[cid] = item
-            return cid, item, False
+        if restored["messages"]:
+            if not _log_expired(restored["last_ts"]):
+                item = {
+                    "messages": restored["messages"],
+                    "updated_at": time.time(),
+                    "account_id": account_id,
+                    "truncated": restored["truncated"],
+                }
+                _conversations[cid] = item
+                return cid, item, False, False
+            reset = True
     new_id = "conv_" + uuid.uuid4().hex[:16]
-    item = {"messages": [], "updated_at": time.time(), "account_id": account_id}
+    item = {"messages": [], "updated_at": time.time(), "account_id": account_id, "truncated": False}
     _conversations[new_id] = item
-    return new_id, item, bool(cid)
+    return new_id, item, bool(cid), reset
+
+
+def _conversation(cid: str | None, account_id: str | None = None) -> tuple[str, dict, bool]:
+    """取会话；内存没有时尝试从对话日志还原（重启后续聊）。没有就新建。"""
+    cid, item, fresh, _reset = _resolve_conversation(cid, account_id)
+    return cid, item, fresh
 
 
 def _history_for_model(messages: list[dict]) -> list[dict]:
@@ -522,7 +558,14 @@ def _parse_args(raw: str) -> dict:
     return value
 
 
-async def _reply(message: str, conversation: dict, role: str | None = None, turn: dict | None = None, account_id: str | None = None):
+async def _reply(
+    message: str,
+    conversation: dict,
+    role: str | None = None,
+    turn: dict | None = None,
+    reset: bool = False,
+    account_id: str | None = None,
+):
     """一轮对话：模型 → 工具 → 模型……最多 MAX_TOOL_ROUNDS 轮。产出 SSE 文本。"""
     history = _history_for_model(conversation["messages"])
     working = history + [{"role": "user", "content": message}]
@@ -561,7 +604,7 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
                 turn["error"] = code + ": " + text
                 turn["answer"] = "".join(final_text).strip()
                 yield _sse("error", {"code": code, "message": text})
-                yield _sse("done", {"conversation_id": _current_id(conversation), "model": _model(), "truncated": False})
+                yield _done_event(conversation, reset)
                 return
         if not tool_calls and leaked:
             parsed = chat_dsml.parse_dsml_calls(leaked)
@@ -662,9 +705,12 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
 
     answer = "".join(final_text).strip()
     turn["answer"] = answer
-    conversation["messages"] = (history + [{"role": "user", "content": message}, {"role": "assistant", "content": answer}])[-MAX_HISTORY:]
+    saved = history + [{"role": "user", "content": message}, {"role": "assistant", "content": answer}]
+    if len(saved) > MAX_HISTORY:
+        conversation["truncated"] = True
+    conversation["messages"] = saved[-MAX_HISTORY:]
     conversation["updated_at"] = time.time()
-    yield _sse("done", {"conversation_id": _current_id(conversation), "model": _model(), "truncated": False, "diagnostics": diagnostics})
+    yield _done_event(conversation, reset, diagnostics)
 
 
 def _current_id(conversation: dict) -> str:
@@ -672,6 +718,19 @@ def _current_id(conversation: dict) -> str:
         if item is conversation:
             return cid
     return ""
+
+
+def _done_event(conversation: dict, reset: bool = False, diagnostics: list[str] | None = None) -> str:
+    """done 事件的会话状态：正常、模型错误、内部异常三个出口共用这一处。"""
+    data = {
+        "conversation_id": _current_id(conversation),
+        "model": _model(),
+        "truncated": bool(conversation.get("truncated", False)),
+        "reset": bool(reset),
+    }
+    if diagnostics is not None:
+        data["diagnostics"] = diagnostics
+    return _sse("done", data)
 
 
 @router.get("/api/chat/info")
@@ -709,17 +768,35 @@ async def chat_conversation(request: Request, conversation_id: str) -> JSONRespo
     if item is not None:
         owner_ok = _is_platform_admin(role) or item.get("account_id") == ctx.get("account_id")
         if owner_ok:
-            return JSONResponse({"conversation_id": conversation_id, "messages": item["messages"]})
+            return JSONResponse(
+                {
+                    "conversation_id": conversation_id,
+                    "messages": item["messages"],
+                    "truncated": bool(item.get("truncated", False)),
+                }
+            )
         return JSONResponse({"error": "conversation_not_found"}, status_code=404)
-    persisted = chat_logs.conversation_messages(
+    restored = chat_logs.conversation_history(
         _admin_db(),
         conversation_id,
         max_messages=MAX_HISTORY,
         account_id=None if _is_platform_admin(role) else ctx.get("account_id"),
     )
-    if not persisted:
+    if not restored["messages"]:
         return JSONResponse({"error": "conversation_not_found"}, status_code=404)
-    return JSONResponse({"conversation_id": conversation_id, "messages": persisted, "from_log": True})
+    if _log_expired(restored["last_ts"]):
+        # 读接口保持只读：过期编号只回空会话与重置标记，不还原旧消息、不写内存。
+        return JSONResponse(
+            {"conversation_id": conversation_id, "messages": [], "reset": True, "truncated": False}
+        )
+    return JSONResponse(
+        {
+            "conversation_id": conversation_id,
+            "messages": restored["messages"],
+            "from_log": True,
+            "truncated": restored["truncated"],
+        }
+    )
 
 
 class _InvalidParameter(ValueError):
@@ -1029,7 +1106,7 @@ async def chat(request: Request):
         return JSONResponse(_error_body("message_too_long"), status_code=422)
 
     owner_id = None if _is_platform_admin(role) else ctx.get("account_id")
-    cid, conversation, fresh = _conversation((body or {}).get("conversation_id"), owner_id)
+    cid, conversation, fresh, reset = _resolve_conversation((body or {}).get("conversation_id"), owner_id)
     if cid in _inflight:
         return JSONResponse(_error_body("conversation_busy"), status_code=409)
     _inflight.add(cid)
@@ -1045,7 +1122,9 @@ async def chat(request: Request):
         try:
             if fresh:
                 yield _sse("text.delta", {"text": ""})
-            async for chunk in _reply(message, conversation, role, turn, ctx.get("account_id")):
+            async for chunk in _reply(
+                message, conversation, role, turn, reset=reset, account_id=ctx.get("account_id")
+            ):
                 yield chunk
         except asyncio.CancelledError:
             turn["status"] = "cancelled"
@@ -1056,7 +1135,7 @@ async def chat(request: Request):
             turn["error"] = "internal"
             logger.warning("chat internal error: %s", type(exc).__name__)
             yield _sse("error", {"code": "internal", "message": "服务端内部出错了，请稍后再试"})
-            yield _sse("done", {"conversation_id": cid, "model": _model(), "truncated": False})
+            yield _done_event(conversation, reset)
         finally:
             _inflight.discard(cid)
             try:

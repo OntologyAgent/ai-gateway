@@ -22,7 +22,7 @@ use crate::{
     app::UsageContext,
     observe::Outcome,
     stream_finish::StreamFinish,
-    wire::diagnostics::{self, Diagnostic},
+    wire::diagnostics::{self, DiagnosticBatch},
     wire::framing::{StreamEvent, StreamOutcome},
 };
 
@@ -50,8 +50,8 @@ pub trait ConverterDrive: Send {
     fn is_finished(&self) -> bool;
     /// 是否已出错（上游错误 / 分帧失败 / 提前断流）。
     fn is_failed(&self) -> bool;
-    /// 取走累计的诊断。
-    fn take_diagnostics(&mut self) -> Vec<Diagnostic>;
+    /// 按格式对取走累计的诊断批次（链式转换器两段各自成批）。
+    fn take_diagnostics(&mut self) -> Vec<DiagnosticBatch>;
 }
 
 /// 流式 body 的旁路状态：观测、用量、熔断名额。
@@ -232,11 +232,17 @@ impl<C: ConverterDrive> Drop for StreamBody<C> {
         } else {
             Outcome::ClientDisconnected
         });
-        // 诊断落盘：独立 JSON 日志行，只含代码 / 字段路径 / 级别。
-        let diagnostics = self.drive.take_diagnostics();
+        // 诊断落盘：独立 JSON 日志行，只含代码 / 字段路径 / 级别与两端格式名。
+        let batches = self.drive.take_diagnostics();
         // 收尾统一走 `StreamFinish`：观测行 → 诊断落盘 → 用量收尾 → 归还熔断名额。
         self.finish.finish_with(self.first_byte_at, outcome, || {
-            diagnostics::emit_all(&diagnostics);
+            for batch in &batches {
+                diagnostics::emit_all_with_formats(
+                    &batch.diagnostics,
+                    batch.source_format,
+                    batch.target_format,
+                );
+            }
         });
     }
 }

@@ -308,7 +308,15 @@ class ChatSessionContinueTests(ChatSessionContinueBase):
             new_get = await self.client.get(f"/api/chat/conversation/{new_cid}")
             self.assertEqual(new_get.status_code, 200, new_get.text)
             new_body = new_get.json()
-            self.assertEqual(len(new_body["messages"]), 2)
+            self.assertEqual(
+                new_body["messages"],
+                [
+                    {"role": "user", "content": "新问"},
+                    {"role": "assistant", "content": "答"},
+                    {"role": "user", "content": "再问"},
+                    {"role": "assistant", "content": "答"},
+                ],
+            )
             self.assertIs(new_body["truncated"], False)
             self.assertFalse(new_body.get("reset"))
 

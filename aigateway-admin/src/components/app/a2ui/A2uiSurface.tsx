@@ -175,6 +175,9 @@ function A2uiBarChart({ item }: { item: A2uiComponent }) {
           </div>
         ))}
       </div>
+      {item.truncated ? (
+        <div className="mt-1.5 border-t border-border/40 pt-1 text-[length:var(--text-caption)] text-faint">已截断</div>
+      ) : null}
     </div>
   );
 }

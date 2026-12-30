@@ -322,6 +322,36 @@ async def change_apply(request: Request) -> JSONResponse:
             err_code, message = failures.get(reason or "", ("reauth_invalid", "二次验证无效，请重新输入当前密码。"))
             return JSONResponse({"error": err_code, "ops": sensitive, "message": message}, status_code=403)
 
+    from server.system import usage_rebuild
+
+    entry_ops = entry["doc"].get("ops")
+    is_timezone_change = usage_rebuild.is_usage_timezone_ops(entry_ops)
+    if is_timezone_change and not await usage_rebuild.try_acquire_change():
+        return JSONResponse(
+            {
+                "error": "usage_change_in_progress",
+                "detail": "统计时区变更或日汇总重建正在进行，请稍后重试",
+            },
+            status_code=409,
+        )
+    try:
+        return await _apply_change_after_lock(
+            main, ctx, request, token, entry, entry_ops, is_timezone_change
+        )
+    finally:
+        if is_timezone_change:
+            usage_rebuild.release_change()
+
+
+async def _apply_change_after_lock(
+    main,
+    ctx: dict,
+    request: Request,
+    token: str,
+    entry: dict,
+    entry_ops,
+    is_timezone_change: bool,
+) -> JSONResponse:
     proposal_id = entry["doc"].get("proposal_id")
     proposal_began = False
     if proposal_id:
@@ -347,7 +377,6 @@ async def change_apply(request: Request) -> JSONResponse:
                 status_code=503,
             )
 
-    entry_ops = entry["doc"].get("ops")
     # 审计的操作人记真正应用这份计划的已认证账号，而不是预览时的人或固定值。
     entry["doc"]["actor"] = main._actor_id(ctx) or entry["doc"].get("actor") or "admin"
     secret = None
@@ -364,9 +393,21 @@ async def change_apply(request: Request) -> JSONResponse:
             await _sync_auth_account_status(main, ctx, request, entry_ops, report)
 
     reload_info = {"called": False, "ok": None, "detail": None}
-    if code == 0 and report and report.get("reload_required"):
+    rebuild_info = None
+    ip = request.client.host if request.client else "unknown"
+    if code == 0 and is_timezone_change:
+        from server.system import usage_rebuild
+
+        followup = await usage_rebuild.run_timezone_followup(
+            entry["doc"].get("actor") or "admin",
+            ip,
+            entry["doc"]["change_id"],
+            retry=False,
+        )
+        reload_info = followup["reload"]
+        rebuild_info = followup["rebuild"]
+    elif code == 0 and report and report.get("reload_required"):
         reload_info = await main._gateway_reload()
-        ip = request.client.host if request.client else "unknown"
         await main._record_reload(
             ip,
             reload_info if reload_info.get("called") else {"ok": False, "detail": "没有调用重载：" + str(reload_info.get("detail"))},
@@ -374,7 +415,6 @@ async def change_apply(request: Request) -> JSONResponse:
             actor=entry["doc"]["actor"],
         )
 
-    ip = request.client.host if request.client else "unknown"
     main.logger.info(
         "change.apply ip=%s change_id=%s exit=%s reload=%s",
         ip, entry["doc"]["change_id"], code, reload_info["ok"],
@@ -413,6 +453,8 @@ async def change_apply(request: Request) -> JSONResponse:
         "reload": reload_info,
         "detail": detail,
     }
+    if rebuild_info is not None:
+        response["rebuild"] = rebuild_info
     if proposal_finished is not None:
         finished_row = proposal_finished["proposal"]
         response["proposal"] = {

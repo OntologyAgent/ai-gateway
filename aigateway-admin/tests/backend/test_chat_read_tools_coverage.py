@@ -681,6 +681,7 @@ class OnboardingToolsDataConsistencyTests(SeededPortalTestBase):
         self.assertEqual([item["external_subject"] for item in ops_items], ["sub-ops-122"])
 
         # 指定 account_id 仅平台超管（account.read）可查，且与用户详情页接口一致
+        self._use_role("platform_admin")
         page_other = await self.client.get("/api/auth/accounts/" + self.other_id + "/identities")
         self.assertEqual(page_other.status_code, 200, page_other.text)
         other = self._dispatch("list_sso_identities", {"account_id": self.other_id}, role="platform_admin")

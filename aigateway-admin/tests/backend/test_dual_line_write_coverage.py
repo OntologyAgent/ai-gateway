@@ -95,6 +95,12 @@ EXPECTED_SENSITIVE_OPS = {
     "key.delete",
     "price.publish",
     "subscription_cost.record",
+    # #240：治理写操作（订阅绑定、配额、模型组）接入统一敏感操作二次验证
+    "subscription_binding.upsert",
+    "subscription_binding.remove",
+    "quota.upsert",
+    "quota.remove",
+    "model_group.upsert",
 }
 
 
@@ -143,8 +149,7 @@ class WriteKindsCoverageTests(unittest.TestCase):
         for op in EXPECTED_SENSITIVE_OPS:
             self.assertIn(op, main.SENSITIVE_CHANGE_OPS, op)
             self.assertEqual(main._sensitive_ops([{"op": op}]), [op], op)
-        for op in ("provider.upsert", "endpoint.upsert", "key.set_note", "key.set_alias",
-                   "quota.upsert", "quota.remove", "model_group.upsert", "subscription_binding.upsert"):
+        for op in ("provider.upsert", "endpoint.upsert", "key.set_note", "key.set_alias"):
             self.assertNotIn(op, main.SENSITIVE_CHANGE_OPS, op)
             self.assertEqual(main._sensitive_ops([{"op": op}]), [], op)
         # 混合文档按涉及到的敏感操作去重排序返回
@@ -525,8 +530,6 @@ class RepresentativeChangeFlowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_representative_ops_share_confirmation_reauth_and_audit_path(self) -> None:
         non_sensitive_ops = [
-            [{"op": "quota.upsert", "scope_kind": "org", "scope_id": "org-a", "period": "month", "max_requests": 100, "limit_mode": "hard", "overage_action": "reject"}],
-            [{"op": "model_group.upsert", "id": "m-alpha", "published": True, "sort_strategy": "priority", "visibility_mode": "all", "visible_orgs": []}],
             [{"op": "provider.upsert", "id": "deepseek", "name": "DeepSeek", "credential_ref": "DEEPSEEK_API_KEY", "enabled": True}],
             [{"op": "endpoint.upsert", "id": "e1", "provider_id": "deepseek", "model_name": "m-alpha", "native_format": "anthropic_messages", "upstream_model": "m-alpha", "base_url": "https://example.test", "model_kind": "chat", "priority": 100, "enabled": True}],
         ]
@@ -549,15 +552,21 @@ class RepresentativeChangeFlowTests(unittest.IsolatedAsyncioTestCase):
                 main._record_reload.assert_awaited()
 
         sensitive_ops = [
+            # #240：配额与模型组写操作纳入统一敏感操作二次验证
+            [{"op": "quota.upsert", "scope_kind": "org", "scope_id": "org-a", "period": "month", "max_requests": 100, "limit_mode": "hard", "overage_action": "reject"}],
+            [{"op": "model_group.upsert", "id": "m-alpha", "published": True, "sort_strategy": "priority", "visibility_mode": "all", "visible_orgs": []}],
             [{"op": "key.create", "user_id": "u-1"}],
             [{"op": "key.revoke", "id": "k1"}],
             [{"op": "key.set_expiry", "id": "k1", "expires_at": "2030-01-01T00:00:00Z"}],
             [{"op": "provider.set_secret", "id": "deepseek", "secret": "sk-test"}],
             [{"op": "price.publish", "id": "p1", "model": "m-alpha", "currency": "USD", "input_price_micros": 1, "output_price_micros": 1, "cache_read_price_micros": 1, "effective_from": "2027-01-01T00:00:00Z"}],
         ]
+        governance_names = {"quota.upsert", "model_group.upsert"}
         for ops in sensitive_ops:
             with self.subTest(ops=ops):
                 main._plans.clear()
+                self.run_admin_calls.clear()
+                main._record_reload.reset_mock()
                 plan = await self.client.post("/api/change/plan", json={"ops": ops, "reason": "敏感操作"})
                 if plan.status_code != 200:
                     # 价格类由价格服务单独处理，这里只验证权限与二次验证口径：若服务层因缺库拒绝，跳过
@@ -571,6 +580,32 @@ class RepresentativeChangeFlowTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(missing.status_code, 403, missing.text)
                 self.assertEqual(missing.json()["error"], "reauth_required")
                 self.assertIn(token, main._plans, "未通过二次验证的计划不得被消耗")
+                if ops[0]["op"] in governance_names:
+                    # #240：治理操作走完整二次验证链路后落库并记录操作人/原因/ops
+                    self.assertEqual(body["report"]["ok"], True, ops)
+                    reauthed = await self.client.post(
+                        "/api/auth/reauth", json={"change_token": token, "password": PASSWORD}
+                    )
+                    self.assertEqual(reauthed.status_code, 200, reauthed.text)
+                    self.assertNotIn(PASSWORD, reauthed.text)
+                    proof = reauthed.json()["reauth_token"]
+                    applied = await self.client.post(
+                        "/api/change/apply",
+                        json={"change_token": token},
+                        headers={"X-Reauth-Token": proof},
+                    )
+                    self.assertEqual(applied.status_code, 200, applied.text)
+                    self.assertEqual(applied.json()["exit_code"], 0)
+                    self.assertEqual(self.run_admin_calls[-1][0]["actor"], self.root_id)
+                    self.assertEqual(self.run_admin_calls[-1][0]["ops"], ops)
+                    main._record_reload.assert_awaited()
+                    replay = await self.client.post(
+                        "/api/change/apply",
+                        json={"change_token": token},
+                        headers={"X-Reauth-Token": proof},
+                    )
+                    self.assertIn(replay.status_code, (403, 422), replay.text)
+                    self.assertEqual(len(self.run_admin_calls), 2, "重放不得再次落库")
 
         # 价格类文档由价格服务单独规划；直接用同一 apply 路由验证敏感操作二次验证闸门
         main._plans.clear()

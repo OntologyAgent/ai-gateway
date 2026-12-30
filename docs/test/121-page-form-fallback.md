@@ -16,6 +16,7 @@
   - 历史/既有能力测试（新增用例当前全绿）均做临时破坏变异验证并还原，记录恢复后文件指纹；本轮无新增实现缺口，无需 RED 失败用例。
   - #237 契约适配（2026-12-30）：告警规则页坏 JSON 现由页面共享校验客户端 `validateForm("alert_rule_upsert", …)` 调 `/api/forms/validate` 拦截并回填 `ruleErrors`（原「规则配置必须是合法 JSON」本地文案断言改为断言该共享校验接线）；告警静默合法样本窗口改为 2026-12-01T00:00:00Z–2026-12-02T00:00:00Z（24 小时，符合 #237 静默时长上限）。
   - 浏览器回归脚本（`check-prices.mjs`、`check-keys.mjs` 等）依赖 Playwright 浏览器与联调/测试环境；本机未安装 Playwright 浏览器且无网关二进制/运行环境，本轮未运行，浏览器侧按人工验收步骤执行。
+  - #240 契约适配（2026-12-30）：#240 已将 5 个治理写操作（`subscription_binding.upsert`、`subscription_binding.remove`、`quota.upsert`、`quota.remove`、`model_group.upsert`）加入 `SENSITIVE_CHANGE_OPS` 并要求当前密码二次验证。本方案测试按 #240 现状对齐：`test_representative_ops_share_sensitive_reauth_policy` 断言上述 5 项为敏感操作；`test_representative_ops_share_confirmation_reauth_and_audit_path` 将 `quota.upsert`、`model_group.upsert` 移入敏感链路（计划 `reauth.required=true` → 缺凭证 403 `reauth_required` 且计划不被消耗 → 当前密码换一次性凭证 → apply 成功并核对操作人/原因/ops/重载 → 同一计划重放被拒），保留确认/权限/审计一致性覆盖；非敏感代表保留 `provider.upsert` 与 `endpoint.upsert`。
 
 ## 逐条验收条件（AC）覆盖
 
@@ -63,7 +64,7 @@
 2. **AC-2 页面与 ChatUI 写表单字段、校验、确认、二次验证与审计一致**
    - 前提：恢复/配置 ChatUI（按交付评论把 `CHAT_LLM_BASE_URL` 指向可控假上游并配置 `CHAT_LLM_API_KEY`，确认右侧 Agent 面板可用）；同一管理员账号可同时访问页面与 ChatUI；准备合法与非法样本各一套，至少覆盖接入方（`provider_upsert` / `endpoint_upsert`）、密钥（`key_create` / `key_set_expiry`）、价格或订阅（`price_publish` / `subscription_cost_record` 或 `subscription_binding_upsert`）、配额或模型组（`quota_upsert` / `model_group_upsert`）、账号（`account_create` / `account_role`）、告警（`alert_channel_upsert` / `alert_rule_upsert`）。
    - 操作：对每个代表类别，在页面表单和 ChatUI 写表单（让 Agent 通过 `propose_*` 出对应表单，按相同字段值填写）分别提交相同样本：合法样本各提交一次（或仅提交一次后对比两线预览与结果，不重复落库）；非法样本（必填缺失、格式/正则非法、枚举非法、数值越界、坏 JSON 等）两条线各提交一次。记录字段名称/含义、页面错误提示与对话 `notice`/接口 4xx 响应、确认卡三项（改了什么、影响模型组、是否需要重载）与二次验证提示、提交前后接口/库状态与审计记录。
-   - 期望：同一写操作两条线字段含义与必填/格式/范围校验的接受/拒绝结果一致；非法样本两条线均不落库、前后状态零变化、不产生变更记录；合法样本两条线产出相同结果与审计分类/操作人；确认信息三项一致；敏感操作（如签发/吊销/改到期密钥、发布价格与平台费/积分包/套餐、录入订阅账单、更换接入方密钥等）两条线都要求二次验证（治理类补齐按 #240 现状边界记录）；ChatUI 与页面可共用不同前端实现但口径一致，不存在只在一侧可完成的写操作。若发现不一致，记录现象、样本与两侧返回，交开发工程师按同一 Issue 分支修复后复测。
+   - 期望：同一写操作两条线字段含义与必填/格式/范围校验的接受/拒绝结果一致；非法样本两条线均不落库、前后状态零变化、不产生变更记录；合法样本两条线产出相同结果与审计分类/操作人；确认信息三项一致；敏感操作（如签发/吊销/改到期密钥、发布价格与平台费/积分包/套餐、录入订阅账单、更换接入方密钥等）两条线都要求二次验证；治理类订阅绑定增删、配额增删、模型组发布/修改自 #240 起也属于敏感操作，两条线都必须先输入当前密码换一次性凭证后才能应用；ChatUI 与页面可共用不同前端实现但口径一致，不存在只在一侧可完成的写操作。若发现不一致，记录现象、样本与两侧返回，交开发工程师按同一 Issue 分支修复后复测。
    - 证据与通过标准：每类保存页面与 ChatUI 表单/错误/确认卡截图或脱敏接口返回、提交前后状态对照、变更记录/审计对照；敏感项保存二次验证弹窗截图（不保存口令）；按代表类别逐项判定一致且非法零变化即通过。证据路径：`aigateway-admin/.local/verify-app/<run-id>/FM-xx/`（页面只读预检）与 `.../dual-line-121/AC-2/`（双线对照）。验收后用同一交付评论的恢复步骤还原假上游、环境变量与测试夹具。
 
 ## 附录：74 类写操作 → 页面入口对照

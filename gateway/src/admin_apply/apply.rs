@@ -88,6 +88,7 @@ pub(super) async fn apply_op(
             input_modalities,
             effort_levels,
             effort_default,
+            mcp_bridge_enabled,
         } => {
             sqlx::query(ENDPOINT_UPSERT_SQL)
                 .bind(id)
@@ -110,6 +111,14 @@ pub(super) async fn apply_op(
                     .bind(input_modalities.as_deref().map(json_text))
                     .bind(effort_levels.as_deref().map(json_text))
                     .bind(effort_default.as_deref())
+                    .execute(&mut *conn)
+                    .await?;
+            }
+            // #349：开关只在显式给值时才写；不传保持原值，新建行由列默认 0 关闭。
+            if let (Some(bridge), true) = (mcp_bridge_enabled, display.endpoint_bridge) {
+                sqlx::query(ENDPOINT_BRIDGE_UPDATE_SQL)
+                    .bind(id)
+                    .bind(if *bridge { 1_i64 } else { 0 })
                     .execute(&mut *conn)
                     .await?;
             }

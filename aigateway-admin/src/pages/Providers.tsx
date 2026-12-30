@@ -251,7 +251,6 @@ export function Providers() {
                 className={cn(
                   "glass rounded-card border px-4.5 py-4",
                   red ? "border-warn/45" : "border-border",
-                  provider.enabled ? "" : "opacity-70",
                 )}
               >
                 <div className="flex items-start gap-3">

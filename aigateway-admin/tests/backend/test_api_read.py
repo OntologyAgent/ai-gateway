@@ -700,6 +700,41 @@ class SystemAndInventoryRoutesTests(ReadRoutesTestBase):
             self.assertEqual(missing_preset.status_code, 400)
             self.assertEqual(missing_preset.json()["error"], "preset_required")
 
+    async def test_endpoints_exposes_mcp_bridge_boolean_and_missing_column_defaults_false(self):
+        with_column = Path(self.tmp.name) / "registry-bridge.db"
+        conn = sqlite3.connect(with_column)
+        conn.executescript(
+            """
+            CREATE TABLE providers (id TEXT PRIMARY KEY, name TEXT, credential_ref TEXT, enabled INTEGER);
+            CREATE TABLE endpoints (
+                id TEXT PRIMARY KEY, provider_id TEXT, model_name TEXT, native_format TEXT,
+                upstream_model TEXT, base_url TEXT, model_kind TEXT, priority INTEGER,
+                enabled INTEGER, model_version TEXT, context_window INTEGER,
+                max_output_tokens INTEGER, mcp_bridge_enabled INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO providers VALUES ('p1','P','DEEPSEEK_API_KEY',1);
+            INSERT INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, mcp_bridge_enabled)
+                VALUES ('e-on','p1','m','openai_chat','m','https://api.example.com','chat',1,1,1);
+            INSERT INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, mcp_bridge_enabled)
+                VALUES ('e-off','p1','m','openai_chat','m','https://api.example.com','chat',1,1,0);
+            """
+        )
+        conn.commit()
+        conn.close()
+        with mock.patch.object(main, "REGISTRY_DB", str(with_column)):
+            response = await self.client.get("/api/endpoints")
+        self.assertEqual(response.status_code, 200, response.text)
+        rows = {row["id"]: row for row in response.json()["endpoints"]}
+        self.assertIs(rows["e-on"]["mcp_bridge_enabled"], True)
+        self.assertIs(rows["e-off"]["mcp_bridge_enabled"], False)
+
+        legacy = await self.client.get("/api/endpoints")
+        self.assertEqual(legacy.status_code, 200, legacy.text)
+        self.assertTrue(legacy.json()["endpoints"])
+        for row in legacy.json()["endpoints"]:
+            self.assertIn("mcp_bridge_enabled", row)
+            self.assertIs(row["mcp_bridge_enabled"], False)
+
     async def test_playground_preflight_route_and_quotas(self):
         secret_hash = hashlib.sha256(b"sk-playground-secret").hexdigest()
         conn = sqlite3.connect(self.keys)

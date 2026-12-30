@@ -116,6 +116,7 @@ export type AlertRule = {
   name: string;
   enabled: boolean;
   config: Record<string, unknown>;
+  config_summary: string;
   channel_ids: string[];
   recipients: string[];
   subscriber_roles: string[];
@@ -139,6 +140,7 @@ export type AlertEvent = {
   severity: string;
   title: string;
   detail: Record<string, unknown>;
+  detail_summary: string;
   status: string;
   acknowledged_by: string | null;
   acknowledged_at: string | null;

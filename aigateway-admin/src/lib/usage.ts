@@ -117,6 +117,9 @@ export type UsageEventFilter = {
   key?: string;
   model?: string;
   status?: string;
+  requestId?: string;
+  from?: string;
+  to?: string;
   limit: number;
   offset: number;
 };
@@ -407,5 +410,8 @@ export async function fetchUsageEvents(filter: UsageEventFilter): Promise<UsageE
   if (filter.key) params.set("key", filter.key);
   if (filter.model) params.set("model", filter.model);
   if (filter.status) params.set("status", filter.status);
+  if (filter.requestId) params.set("request_id", filter.requestId);
+  if (filter.from) params.set("from", filter.from);
+  if (filter.to) params.set("to", filter.to);
   return (await get("/api/usage/events?" + params.toString())) as UsageEventPage;
 }

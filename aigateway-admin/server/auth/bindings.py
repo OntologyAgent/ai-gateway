@@ -311,12 +311,19 @@ def org_member_ids(main: Any, org_ids: list[str]) -> list[str]:
 
 
 def bound_ok(main: Any, account_id: str | None) -> bool:
+    """账号是否有有效绑定：内部固定角色看全量，绑定角色要有启用中的组织成员关系。
+
+    直接读成员关系而不是调 scope_for_ctx：调用方单独覆盖请求数据范围时，不改变账号本身是否已绑定。
+    """
     if not account_id:
         return False
-    scope = scope_for_ctx(main, {"account_id": account_id})
-    if scope.get("unrestricted"):
+    try:
+        role = main._role_of(account_id)
+    except Exception:
+        role = None
+    if role in INTERNAL_ROLES:
         return True
-    return not scope.get("invalid") and bool(scope.get("org_ids") or scope.get("org_id"))
+    return role in BOUND_ROLES and bool(_read_memberships(main, account_id))
 
 
 def scope_filters(scope: dict[str, Any]) -> dict[str, Any]:

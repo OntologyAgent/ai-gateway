@@ -575,6 +575,14 @@ async def tracking_run(request: Request) -> JSONResponse:
             if not isinstance(parsed, dict):
                 raise ApiError(422, "invalid_tracking_request", "请求体必须是 JSON 对象")
             body = parsed
+        from server.chat.form_gate import form_validation_error
+
+        invalid = form_validation_error(
+            "tracking_run",
+            {"provider_id": body.get("provider_id"), "source_id": body.get("source_id")},
+        )
+        if invalid is not None:
+            return invalid
         _check_fields(body, RUN_FILTER_FIELDS)
         provider_id, source_id = _run_filter(
             admin_main, body.get("provider_id"), body.get("source_id")
@@ -740,6 +748,14 @@ async def _decide_proposal(request: Request, proposal_id: str, action: str) -> J
         if not _PROPOSAL_ID_RE.match(proposal_id):
             raise ApiError(422, "invalid_tracking_query", "提案编号非法", field="proposal_id")
         body = await _body_object(request)
+        from server.chat.form_gate import form_validation_error
+
+        invalid = form_validation_error(
+            "tracking_proposal_ignore" if action == "ignore" else "tracking_proposal_reject",
+            {"proposal_id": proposal_id, "reason": body.get("reason")},
+        )
+        if invalid is not None:
+            return invalid
         reason = _validate_decision_body(body)
         existing = store.get_proposal(admin_main.ADMIN_DB, proposal_id)
         if existing is None:

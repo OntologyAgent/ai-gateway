@@ -16,6 +16,7 @@ import {
   type ChatMessage,
 } from "@/lib/chat";
 import { buildChatFormOutcome } from "@/lib/chatFormOps";
+import { formErrorMap, validateForm } from "@/lib/formValidation";
 import type { ConfirmActionResult } from "@/lib/confirm";
 import { executeConfirmAction } from "@/lib/writeActions";
 import { useWriteConfirm } from "@/hooks/use-write-confirm";
@@ -28,7 +29,12 @@ type Turn = {
   error: string | null;
 };
 
-type Pending = { title: string; ops: Record<string, unknown>[]; proposalId?: string };
+type Pending = {
+  title: string;
+  ops: Record<string, unknown>[];
+  proposalId?: string;
+  form?: { kind: string; values: Record<string, string> };
+};
 
 const STORAGE_KEY = "agw.chat.conversation";
 
@@ -47,6 +53,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
   const [resetConfirm, setResetConfirm] = useState("");
   const resetNewRef = useRef("");
   const resetConfirmRef = useRef("");
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const conversationRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -154,11 +161,33 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
 
   /** 表单提交：校验、ops 拼装与描述符归一在 chatFormOps；这里只打开计划卡/共享确认卡或显示提示。 */
   const onAction = async (name: string, values: Record<string, string>, defaults: Record<string, string>) => {
+    const actionKind = name.startsWith("plan_") ? name.slice(5) : "";
+    setFieldErrors({});
+    if (actionKind) {
+      let validation;
+      try {
+        validation = await validateForm(actionKind, values);
+      } catch (error) {
+        setNotice("表单校验失败：" + (error instanceof Error ? error.message : "未知错误"));
+        return;
+      }
+      if (!validation.ok) {
+        const errors = formErrorMap(validation.errors);
+        setFieldErrors(errors);
+        setNotice(validation.detail || "表单校验未通过，请检查字段");
+        return;
+      }
+    }
     const outcome = await buildChatFormOutcome(name, values, defaults);
     if (outcome.type === "notice") {
       setNotice(outcome.text);
     } else if (outcome.type === "pending") {
-      setPending({ title: outcome.title, ops: outcome.ops, proposalId: outcome.proposalId });
+      setPending({
+        title: outcome.title,
+        ops: outcome.ops,
+        proposalId: outcome.proposalId,
+        form: actionKind ? { kind: actionKind, values } : undefined,
+      });
     } else if (outcome.type === "modelSync") {
       setModelSync({ providerId: outcome.providerId, providerName: outcome.providerName });
     } else if (outcome.type === "confirm") {
@@ -281,7 +310,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
                 <div className="text-[length:var(--text-table)] text-faint">查了：{turn.tools.join("、")}</div>
               ) : null}
               {turn.text ? <MarkdownText text={turn.text} /> : null}
-              {turn.surface.surfaceId ? <A2uiSurface state={turn.surface} onAction={onAction} /> : null}
+              {turn.surface.surfaceId ? <A2uiSurface state={turn.surface} onAction={onAction} errors={fieldErrors} /> : null}
               {turn.error ? (
                 <div className="rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2 text-[length:var(--text-table)] text-warn">{turn.error}</div>
               ) : null}
@@ -388,6 +417,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
         proposalId={pending?.proposalId}
+        form={pending?.form ?? null}
         onApplied={() => setPending(null)}
         onSecret={(value) => setSecret(value)}
       />

@@ -10,7 +10,7 @@ import { OrganizationFormSheet } from "@/components/app/OrganizationFormSheet";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { fetchOrganizations, orgKindText, type Organization } from "@/lib/organizations";
 
-type Pending = { title: string; ops: Record<string, unknown>[] };
+type Pending = { title: string; ops: Record<string, unknown>[]; form?: { kind: string; values: Record<string, unknown> } };
 
 /** 读不了身份库时，把错误码翻成一句人话：[标题, 怎么办]。 */
 const STORE_ERRORS: Record<string, [string, string]> = {
@@ -212,10 +212,10 @@ export function Organizations() {
         hasNameColumn={hasNameColumn}
         hasCostCenterColumn={hasCostCenterColumn}
         hasContactColumn={hasContactColumn}
-        onSubmit={(ops) => {
+        onSubmit={(ops, form) => {
           const title = editing ? "编辑组织 " + editing.id : "新建组织";
           setFormOpen(false);
-          setPending({ title, ops });
+          setPending({ title, ops, form });
         }}
       />
 
@@ -226,6 +226,7 @@ export function Organizations() {
         }}
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
+        form={pending?.form ?? null}
         onApplied={load}
       />
     </>

@@ -677,6 +677,11 @@ async def subscription_lifecycle_run(request: Request) -> JSONResponse:
         decision = main.evaluate(role, action)
         if not decision.allowed:
             return main._forbidden(action, reason=decision.reason)
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error("subscription_lifecycle_run", {})
+    if invalid is not None:
+        return invalid
     store = main._get_auth_store()
     if store is None:
         return main._admin_db_unavailable()
@@ -921,6 +926,11 @@ async def costs_allocation_run(request: Request) -> JSONResponse:
     except ValueError:
         return JSONResponse({"error": "invalid_json"}, status_code=422)
     period = body.get("period") if isinstance(body, dict) else None
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error("cost_allocation_run", {"period": period})
+    if invalid is not None:
+        return invalid
     confirm_entry, denied = confirm_layer.confirm_gate(
         request, "cost_allocation_run", str(period or ""),
         body if isinstance(body, dict) else {},

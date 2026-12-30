@@ -317,9 +317,9 @@ class RouteWiringAndMiddlewareTests(OnboardingApiTestBase):
         matrix = await self.client.get("/api/auth/permissions")
         self.assertEqual(matrix.status_code, 200)
         self.assertEqual(len(matrix.json()["roles"]), 8)
-        self.assertEqual(len(matrix.json()["actions"]), 34)
+        self.assertEqual(len(matrix.json()["actions"]), 35)
 
-        # 非平台超管无法读取入驻配置
+        # 内部只读角色（运维）可按 onboarding.read 读取入驻配置；写与重试仍要 onboarding.write
         ops, inv = self.store.create_account("ops.user", "internal", "Ops", created_by=self.root_id)
         self.store.accept_invite(inv["token"], TEST_PASSWORD)
         self.perm.set_role(ops["id"], "ops", updated_by="test")
@@ -327,9 +327,8 @@ class RouteWiringAndMiddlewareTests(OnboardingApiTestBase):
         try:
             login = await other.post("/api/auth/login", json={"username": "ops.user", "password": TEST_PASSWORD})
             self.assertEqual(login.status_code, 200, login.text)
-            denied = await other.get("/api/onboarding/policy")
-            self.assertEqual(denied.status_code, 403)
-            self.assertEqual(denied.json()["error"], "forbidden")
+            readable = await other.get("/api/onboarding/policy")
+            self.assertEqual(readable.status_code, 200, readable.text)
             denied_jobs = await other.post("/api/onboarding/jobs/job_x/retry")
             self.assertEqual(denied_jobs.status_code, 403)
         finally:

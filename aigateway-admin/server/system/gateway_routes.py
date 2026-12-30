@@ -96,6 +96,11 @@ async def gateway_reload(request: Request) -> JSONResponse:
     ctx = main._session(request)
     if ctx is None:
         return main._unauthorized()
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error("reload", {})
+    if invalid is not None:
+        return invalid
     raw = await request.body()
     params: dict = {}
     if raw and raw.strip():

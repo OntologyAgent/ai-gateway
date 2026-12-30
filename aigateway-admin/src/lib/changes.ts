@@ -175,9 +175,17 @@ export async function fetchProviders(): Promise<Provider[]> {
   return (body.providers ?? []) as Provider[];
 }
 
-export async function planChange(ops: unknown[], reason: string, proposalId?: string): Promise<PlanResult> {
+export type PlanForm = { kind: string; values: Record<string, unknown> };
+
+export async function planChange(
+  ops: unknown[],
+  reason: string,
+  proposalId?: string,
+  form?: PlanForm | null
+): Promise<PlanResult> {
   const payload: Record<string, unknown> = { ops, reason };
   if (proposalId) payload.proposal_id = proposalId;
+  if (form) payload.form = form;
   const { res, body } = await call("/api/change/plan", { method: "POST", body: JSON.stringify(payload) });
   if (!res.ok) throw new Error(errorOf(res, body));
   return body as unknown as PlanResult;

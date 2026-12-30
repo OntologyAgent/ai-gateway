@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -10,6 +10,7 @@ import { ActionConfirmDialog } from "@/components/app/ActionConfirmDialog";
 import { useWriteConfirm } from "@/hooks/use-write-confirm";
 import type { ConfirmActionResult } from "@/lib/confirm";
 import { isFormDirty } from "@/lib/unsavedChanges";
+import { fetchFormSpec, formErrorMap, validateForm, type FormSpec } from "@/lib/formValidation";
 
 import { FormField } from "@/components/app/FormField";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -32,7 +33,7 @@ import {
   type SubscriptionBill,
 } from "@/lib/subscriptions";
 
-type Pending = { title: string; ops: Record<string, unknown>[] };
+type Pending = { title: string; ops: Record<string, unknown>[]; form?: { kind: string; values: Record<string, unknown> } };
 
 function currentPeriod(): string {
   const now = new Date();
@@ -62,6 +63,7 @@ export function CostAllocation() {
   }>({});
   const [status, setStatus] = useState("open");
   const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const writer = useWriteConfirm();
@@ -70,8 +72,25 @@ export function CostAllocation() {
   const [billAmount, setBillAmount] = useState("");
   const [billInvoice, setBillInvoice] = useState("");
   const [billNote, setBillNote] = useState("");
-  const [billFieldErrors, setBillFieldErrors] = useState<{ holding?: string; amount?: string }>({});
+  const [billFieldErrors, setBillFieldErrors] = useState<Record<string, string | undefined>>({});
   const [billInitial, setBillInitial] = useState({ holding: "", amount: "", invoice: "", note: "" });
+  const [allocationSpec, setAllocationSpec] = useState<FormSpec | null>(null);
+  const [billSpec, setBillSpec] = useState<FormSpec | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    fetchFormSpec("cost_allocation_run").then((spec) => { if (alive) setAllocationSpec(spec); }).catch(() => { if (alive) setAllocationSpec(null); });
+    return () => { alive = false; };
+  }, []);
+  useEffect(() => {
+    if (!billOpen) return;
+    let alive = true;
+    fetchFormSpec("subscription_cost_record").then((spec) => { if (alive) setBillSpec(spec); }).catch(() => { if (alive) setBillSpec(null); });
+    return () => { alive = false; };
+  }, [billOpen]);
+  const specField = (spec: FormSpec | null, name: string) => spec?.fields.find((field) => field.name === name);
+  const labelOf = (spec: FormSpec | null, name: string, fallback: string) => specField(spec, name)?.label ?? fallback;
+  const requiredOf = (spec: FormSpec | null, name: string, fallback: boolean) => specField(spec, name)?.required ?? fallback;
 
   const load = useCallback(() => {
     setLoading(true);
@@ -104,25 +123,38 @@ export function CostAllocation() {
     setPeriod(periodInput.trim());
   };
 
-  const recalc = () => {
-    writer.open({
-      kind: "cost_allocation_run",
-      target: period,
-      params: { period },
-      title: "确认重算分摊草稿",
-      confirmLabel: "确认重算",
-      execute: async ({ token }): Promise<ConfirmActionResult> => {
-        const result = await runCostAllocation(period, token);
-        return {
-          ok: true,
-          message: "分摊草稿已重算：" + period + " · 状态 " + result.status + " · 行 " + (result.lines?.length ?? 0),
-        };
-      },
-      onDone: () => {
-        setStatus("draft");
-        load();
-      },
-    });
+  const recalc = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const checked = await validateForm("cost_allocation_run", { period });
+      if (!checked.ok) {
+        setError(checked.errors.map((item) => item.label + "：" + item.message).join("；") || checked.detail || "表单校验未通过");
+        return;
+      }
+      writer.open({
+        kind: "cost_allocation_run",
+        target: period,
+        params: { period },
+        title: "确认重算分摊草稿",
+        confirmLabel: "确认重算",
+        execute: async ({ token }): Promise<ConfirmActionResult> => {
+          const result = await runCostAllocation(period, token);
+          return {
+            ok: true,
+            message: "分摊草稿已重算：" + period + " · 状态 " + result.status + " · 行 " + (result.lines?.length ?? 0),
+          };
+        },
+        onDone: () => {
+          setStatus("draft");
+          load();
+        },
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "重算失败");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const openBill = () => {
@@ -138,17 +170,34 @@ export function CostAllocation() {
     setBillOpen(true);
   };
 
-  const submitBill = () => {
-    const next: { holding?: string; amount?: string } = {};
-    if (!billHolding) next.holding = "没有可选的订阅持有";
+  const submitBill = async () => {
+    const values: Record<string, unknown> = {
+      period,
+      holding_id: billHolding,
+      amount: billAmount.trim(),
+      invoice_ref: billInvoice.trim(),
+      note: billNote.trim(),
+    };
+    const checked = await validateForm("subscription_cost_record", values);
+    if (!checked.ok) {
+      const mapped = formErrorMap(checked.errors);
+      setBillFieldErrors({
+        holding: mapped.holding_id ?? (billHolding ? undefined : "没有可选的订阅持有"),
+        amount: mapped.amount,
+        period: mapped.period,
+        invoice_ref: mapped.invoice_ref,
+        note: mapped.note,
+      });
+      return;
+    }
+    setBillFieldErrors({});
     const micros = parseMoneyToMicros(billAmount);
-    if (micros === null) next.amount = "金额需为非负数字，最多 6 位小数";
-    setBillFieldErrors(next);
-    if (Object.keys(next).length > 0 || micros === null) return;
+    if (micros === null) return;
     setBillOpen(false);
     setPending({
       title: "确认订阅账单 " + period + " / " + billHolding + "（" + micros / 1_000_000 + " 元）",
       ops: [buildBillOp(period, billHolding, micros, billInvoice, billNote)],
+      form: { kind: "subscription_cost_record", values },
     });
   };
 
@@ -179,7 +228,7 @@ export function CostAllocation() {
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <Input
-            aria-label="账期"
+            aria-label={labelOf(allocationSpec, "period", "账期")}
             value={periodInput}
             onChange={(e) => setPeriodInput(e.target.value)}
             placeholder="YYYY-MM"
@@ -188,8 +237,8 @@ export function CostAllocation() {
           <Button variant="outline" className="h-8.5" onClick={applyPeriod}>切换账期</Button>
           {canWrite ? (
             <>
-              <Button variant="outline" className="h-8.5" onClick={recalc}>
-                <RefreshCw className="mr-1.5 size-3.5" />
+              <Button variant="outline" className="h-8.5" onClick={() => void recalc()} disabled={busy}>
+                {busy ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 size-3.5" />}
                 重算草稿
               </Button>
               <Button variant="outline" className="h-8.5" onClick={openBill} disabled={bills.length === 0}>
@@ -215,7 +264,7 @@ export function CostAllocation() {
             onValueChange={(value) => { setPeriodInput(value); setPeriod(value); }}
             className="contents"
           >
-            <TabsList aria-label="账期" className="ml-auto">
+            <TabsList aria-label={labelOf(allocationSpec, "period", "账期")} className="ml-auto">
               {periods.slice(0, 4).map((row) => (
                 <TabsTrigger key={row.period} value={row.period} className="font-mono">
                   {row.period}（{PERIOD_STATUS_TEXT[row.status] ?? row.status}）
@@ -366,7 +415,7 @@ export function CostAllocation() {
             </SheetDescription>
           </SheetHeader>
           <div className="flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
-            <FormField id="bill-holding" label="订阅持有" required error={billFieldErrors.holding}>
+            <FormField id="bill-holding" label={labelOf(billSpec, "holding_id", "订阅持有")} required={requiredOf(billSpec, "holding_id", true)} error={billFieldErrors.holding}>
               <select
                 id="bill-holding"
                 value={billHolding}
@@ -382,7 +431,7 @@ export function CostAllocation() {
                 ))}
               </select>
             </FormField>
-            <FormField id="bill-amount" label="本期实际金额（原币，元/美元）" required error={billFieldErrors.amount}>
+            <FormField id="bill-amount" label={labelOf(billSpec, "amount", "本期实际金额（原币，元/美元）")} required={requiredOf(billSpec, "amount", true)} error={billFieldErrors.amount}>
               <Input
                 id="bill-amount"
                 value={billAmount}
@@ -391,7 +440,7 @@ export function CostAllocation() {
                 className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
               />
             </FormField>
-            <FormField id="bill-invoice" label="对账凭证号（可选）">
+            <FormField id="bill-invoice" label={labelOf(billSpec, "invoice_ref", "对账凭证号（可选）")} error={billFieldErrors.invoice_ref}>
               <Input
                 id="bill-invoice"
                 value={billInvoice}
@@ -400,7 +449,7 @@ export function CostAllocation() {
                 className="h-9 rounded-ctl text-[length:var(--text-control)]"
               />
             </FormField>
-            <FormField id="bill-note" label="备注（可选）">
+            <FormField id="bill-note" label={labelOf(billSpec, "note", "备注（可选）")} error={billFieldErrors.note}>
               <Input
                 id="bill-note"
                 value={billNote}
@@ -411,7 +460,7 @@ export function CostAllocation() {
           </div>
           <SheetFooter className="flex-row justify-end gap-2 border-t border-border px-5 py-3.5">
             <FormSheetCancel />
-            <Button className="h-8.5 bg-primary" onClick={submitBill}>预览变更</Button>
+            <Button className="h-8.5 bg-primary" onClick={() => void submitBill()}>预览变更</Button>
           </SheetFooter>
         </FormSheetContent>
       </FormSheet>
@@ -422,6 +471,7 @@ export function CostAllocation() {
         onOpenChange={(open) => { if (!open) setPending(null); }}
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
+        form={pending?.form ?? null}
         onApplied={() => {
           load();
         }}

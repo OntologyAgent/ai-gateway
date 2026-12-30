@@ -102,6 +102,11 @@ async def create_system_backup(request: Request) -> JSONResponse:
     main = _main()
     if main._session(request) is None:
         return main._unauthorized()
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error("backup", {})
+    if invalid is not None:
+        return invalid
     if not main.GATEWAY_BIN:
         return JSONResponse(
             {"error": "apply_binary_not_configured", "detail": "管理面没有配置网关写入二进制"}, status_code=503

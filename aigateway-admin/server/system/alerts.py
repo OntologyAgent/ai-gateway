@@ -1448,6 +1448,37 @@ async def alerts_overview(request: Request, limit: int = 100) -> JSONResponse:
     )
 
 
+def _channel_form_values(body: dict) -> dict:
+    config = body.get("config") if isinstance(body.get("config"), dict) else {}
+    return {
+        "id": body.get("id"),
+        "kind": body.get("kind"),
+        "name": body.get("name"),
+        "enabled": body.get("enabled", True),
+        "url_ref": config.get("url_ref"),
+        "host": config.get("host"),
+        "port": config.get("port"),
+        "username": config.get("username"),
+        "password_ref": config.get("password_ref"),
+        "from": config.get("from"),
+        "to": config.get("to"),
+        "tls": config.get("tls"),
+    }
+
+
+def _rule_form_values(body: dict) -> dict:
+    return {
+        "id": body.get("id"),
+        "kind": body.get("kind"),
+        "name": body.get("name"),
+        "enabled": body.get("enabled", True),
+        "channel_ids": body.get("channel_ids"),
+        "recipients": body.get("recipients"),
+        "subscriber_roles": body.get("subscriber_roles"),
+        "config_json": body.get("config", {}),
+    }
+
+
 @router.post("/api/alerts/channels")
 async def upsert_channel(request: Request) -> JSONResponse:
     main = _main()
@@ -1455,6 +1486,11 @@ async def upsert_channel(request: Request) -> JSONResponse:
     if ctx is None:
         return main._unauthorized()
     body = await main._json_body(request)
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error("alert_channel_upsert", _channel_form_values(body))
+    if invalid is not None:
+        return invalid
     problem = validate_channel_payload(body)
     if problem:
         return JSONResponse({"error": "invalid_parameters", "detail": problem}, status_code=422)
@@ -1498,6 +1534,11 @@ async def upsert_rule(request: Request) -> JSONResponse:
     if ctx is None:
         return main._unauthorized()
     body = await main._json_body(request)
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error("alert_rule_upsert", _rule_form_values(body))
+    if invalid is not None:
+        return invalid
     conn = _admin_conn(main.ADMIN_DB, write=True)
     if conn is None:
         return main._admin_db_unavailable()
@@ -1549,9 +1590,26 @@ async def add_silence(request: Request) -> JSONResponse:
     if ctx is None:
         return main._unauthorized()
     body = await main._json_body(request)
-    reason = body.get("reason")
+    from server.chat.form_gate import form_validation_error
+
     starts = _parse_iso(body.get("starts_at"))
     ends = _parse_iso(body.get("ends_at"))
+    hours_value = body.get("hours")
+    if hours_value in (None, "") and starts is not None and ends is not None and ends > starts:
+        hours_value = (ends - starts).total_seconds() / 3600
+    if hours_value in (None, ""):
+        hours_value = "1"
+    invalid = form_validation_error(
+        "alert_silence_add",
+        {
+            "reason": body.get("reason"),
+            "hours": hours_value,
+            "kinds": body.get("kinds", []),
+        },
+    )
+    if invalid is not None:
+        return invalid
+    reason = body.get("reason")
     kinds = body.get("kinds", [])
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
         return JSONResponse({"error": "invalid_parameters", "detail": "静默理由必填（最长 500 字）"}, status_code=422)
@@ -1599,6 +1657,11 @@ async def end_silence(silence_id: str, request: Request) -> JSONResponse:
     ctx = main._session(request)
     if ctx is None:
         return main._unauthorized()
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error("alert_silence_end", {"silence_id": silence_id})
+    if invalid is not None:
+        return invalid
     confirm_entry, denied = confirm_layer.confirm_gate(request, "alert_silence_end", silence_id, {})
     if denied is not None:
         return denied
@@ -1625,6 +1688,11 @@ async def evaluate_alerts(request: Request) -> JSONResponse:
     main = _main()
     if main._session(request) is None:
         return main._unauthorized()
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error("alert_evaluate", {})
+    if invalid is not None:
+        return invalid
     confirm_entry, denied = confirm_layer.confirm_gate(request, "alert_evaluate", "alerts", {})
     if denied is not None:
         return denied
@@ -1639,6 +1707,11 @@ async def ack_event(event_id: int, request: Request) -> JSONResponse:
     ctx = main._session(request)
     if ctx is None:
         return main._unauthorized()
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error("alert_event_ack", {"event_id": str(event_id)})
+    if invalid is not None:
+        return invalid
     confirm_entry, denied = confirm_layer.confirm_gate(request, "alert_event_ack", str(event_id), {})
     if denied is not None:
         return denied

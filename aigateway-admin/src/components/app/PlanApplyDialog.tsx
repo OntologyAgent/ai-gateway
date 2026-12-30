@@ -12,6 +12,7 @@ import {
   planChange,
   reauthForChange,
   type ChangeImpactInfo,
+  type PlanForm,
   type PlanReport,
 } from "@/lib/changes";
 
@@ -22,6 +23,7 @@ export function PlanApplyDialog({
   title,
   ops,
   proposalId,
+  form,
   onApplied,
   onSecret,
 }: {
@@ -31,6 +33,8 @@ export function PlanApplyDialog({
   ops: Record<string, unknown>[] | null;
   /** V1.2 WP5B：带提案编号时服务端校验文档与提案一致，确认成功后回写提案状态。 */
   proposalId?: string;
+  /** #237：表单当前值声明，服务端按同一套字段规则在计划前完整校验。 */
+  form?: PlanForm | null;
   onApplied: () => void;
   /** 签发用：apply 成功时把明文交给调用方。明文不进这个对话框的状态。 */
   onSecret?: (secret: string) => void;
@@ -63,7 +67,7 @@ export function PlanApplyDialog({
     setReauthRequired(false);
     setReauthOps([]);
     setAppliedMessage("已落库");
-    planChange(ops, title, proposalId)
+    planChange(ops, title, proposalId, form)
       .then((res) => {
         if (!alive) return;
         setReport(res.report);
@@ -84,7 +88,7 @@ export function PlanApplyDialog({
     };
     // opsKey 覆盖内容变化；ops 只在 key 变化时使用
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, opsKey, title, proposalId]);
+  }, [open, opsKey, title, proposalId, form]);
 
   const changes = report?.changes ?? [];
   const whatLine =
@@ -109,7 +113,7 @@ export function PlanApplyDialog({
     let currentReport = report;
     let currentReauth = reauthRequired;
     if (reason.trim() !== plannedReason) {
-      const replanned = await planChange(ops ?? [], reason.trim(), proposalId);
+      const replanned = await planChange(ops ?? [], reason.trim(), proposalId, form);
       setReport(replanned.report);
       setImpact(replanned.impact);
       setConfirm(replanned.confirm ?? null);

@@ -28,6 +28,37 @@ def _main():
     return main
 
 
+def _plan_form_errors(body: dict, ops: list) -> list[dict]:
+    """提交前完整字段校验：声明了 form 按声明值；未声明时按 op 中出现的同名字段还原。"""
+    from server.chat import write as chat_write
+    from server.chat.validation import validate_detailed
+
+    form = body.get("form")
+    if form is not None:
+        if not isinstance(form, dict):
+            return [{"field": "form", "label": "表单声明", "message": "form 必须是 {kind, values} 对象"}]
+        kind = form.get("kind")
+        if not isinstance(kind, str) or not kind.strip():
+            return [{"field": "kind", "label": "写操作类型", "message": "缺少写操作类型"}]
+        values = form.get("values")
+        return validate_detailed(kind.strip(), values if isinstance(values, dict) else {}, chat_write.WRITE_KINDS)
+    kind_by_op = {meta.get("op"): kind for kind, meta in chat_write.WRITE_KINDS.items()}
+    errors: list[dict] = []
+    for op in ops:
+        if not isinstance(op, dict):
+            continue
+        kind = kind_by_op.get(op.get("op"))
+        if not kind:
+            continue
+        field_names = {field["name"] for field in chat_write.form_fields(kind)}
+        present = {name for name in field_names if name in op}
+        if not present:
+            continue
+        values = {name: op[name] for name in present}
+        errors.extend(validate_detailed(kind, values, chat_write.WRITE_KINDS, present_fields=present))
+    return errors
+
+
 @router.post("/api/change/plan")
 async def change_plan(request: Request) -> JSONResponse:
     main = _main()
@@ -45,6 +76,11 @@ async def change_plan(request: Request) -> JSONResponse:
     denied = main._check_ops_permission(ctx, ops)
     if denied is not None:
         return denied
+    from server.chat.form_gate import form_validation_payload
+
+    form_errors = _plan_form_errors(body, ops)
+    if form_errors:
+        return JSONResponse(form_validation_payload(form_errors), status_code=422)
     # 租户只是内置参数，不由用户/界面提供：这里统一注入。
     main._inject_builtin_tenant(ops)
     v12_problem = main.catalog_governance_module.validate_v12_ops(

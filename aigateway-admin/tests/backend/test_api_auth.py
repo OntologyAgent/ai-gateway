@@ -198,7 +198,10 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reused.status_code, 400)
 
         bad_role = await self.client.post(f"/api/auth/accounts/{account['id']}/role", json={"role": "nope"})
-        self.assertEqual(bad_role.status_code, 400)
+        self.assertEqual(bad_role.status_code, 422)
+        bad_role_body = bad_role.json()
+        self.assertEqual(bad_role_body["error"], "form_validation_failed")
+        self.assertIn("role", {item["field"] for item in bad_role_body["errors"]})
         role_body = {"role": "internal_readonly"}
         changed = await self.client.post(
             f"/api/auth/accounts/{account['id']}/role",

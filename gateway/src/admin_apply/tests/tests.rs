@@ -17,6 +17,7 @@ fn upsert(id: &str, format: &str, base: &str) -> Op {
         input_modalities: None,
         effort_levels: None,
         effort_default: None,
+        mcp_bridge_enabled: None,
     }
 }
 

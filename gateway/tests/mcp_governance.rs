@@ -2422,3 +2422,94 @@ async fn ac5_migrated_schema_is_additive_for_old_readers_and_writers() {
         );
     }
 }
+
+// ─── #352 复审回归（合并门禁 FAIL 阻塞项：尾点主机名绕过固定解析等）─────────────
+
+/// #352 复审：白名单按去尾点主机归一化，但 URL 主机带尾点时实际出站主机（url 保留尾点）
+/// 与固定解析键不一致会回退系统 DNS；必须在连接前明确拒绝并返回固定 400，不解析、不连接。
+#[tokio::test]
+async fn ac1_retest_trailing_dot_host_url_is_rejected_before_connection() {
+    let mcp = FakeMcp::start(json!({"tools": [weather_tool()]})).await;
+    let upstream = FakeUpstream::start(vec![FakeReply::chat_text("不应到达上游")]).await;
+    let allowed = format!("mcp.example.test:{}", mcp.port);
+    let policy = policy_value(&[allowed.as_str()], json!({"max_retries": 0}));
+    let mut options = HarnessOptions::new(upstream.base());
+    options.policy = Some(policy);
+    let harness = spawn_harness(options, true).await;
+
+    // 同一白名单（去尾点后的 mcp.example.test:端口）下，带尾点的等价主机名也不得放行。
+    let trailing_url = format!("https://mcp.example.test.:{}/mcp", mcp.port);
+    let body = mcp_request(
+        MODEL,
+        SERVER,
+        &trailing_url,
+        Some("SENTINEL-TRAILING-DOT-TOKEN"),
+    );
+    let (status, _, bytes) = post_messages(&harness.gw, &harness.gw.gateway_token, &body).await;
+    assert_error_envelope(
+        status,
+        &bytes,
+        400,
+        "invalid_request_error",
+        "MCP server address is not allowed",
+    );
+    assert_eq!(mcp.connections(), 0, "尾点主机名 URL 不得发起任何连接");
+    assert_eq!(upstream.request_count(), 0, "被拒 URL 不得请求上游");
+    let raw = String::from_utf8_lossy(&bytes);
+    assert!(
+        !raw.contains("mcp.example.test.") && !raw.contains("SENTINEL-TRAILING-DOT-TOKEN"),
+        "错误响应不得回显主机地址或令牌: {raw}"
+    );
+    let log = read_log(&harness.gw).await;
+    assert_no_sentinels(&log, &["SENTINEL-TRAILING-DOT-TOKEN"], "网关日志");
+}
+
+/// #352 复审：固定解析必须一次写入全部已校验地址（resolve_to_addrs），不能循环 .resolve 覆盖只剩最后一个。
+/// 该接线在网关二进制私有模块内，黑盒测试用源文本接线守卫锁定（防回归为逐地址覆盖）。
+#[test]
+fn ac1_retest_fixed_resolution_registers_all_validated_addresses() {
+    let governance = include_str!("../src/mcp_bridge/governance.rs");
+    assert!(
+        governance.contains("resolve_to_addrs(&origin.host, addresses)"),
+        "固定解析应使用 resolve_to_addrs 一次写入全部已校验地址"
+    );
+    assert!(
+        !governance.contains(".resolve(&origin.host, *address)"),
+        "不得回到循环 .resolve 覆盖导致只保留最后一个地址"
+    );
+    assert!(
+        governance.contains("if origin.literal_ip.is_none()"),
+        "仅域名来源需要固定解析；IP 字面量来源不写 DNS 覆盖"
+    );
+}
+
+/// #352 复审：McpCredentialSet.secret 的 Debug 输出必须脱敏，避免经 Op 的 Debug 打印泄露明文。
+/// Op/SecretInput 位于网关二进制私有模块，黑盒测试用源文本守卫锁定脱敏实现与 skip_serializing。
+#[test]
+fn ac2_retest_credential_secret_debug_is_redacted_and_skips_serialization() {
+    let model = include_str!("../src/admin_apply/model.rs");
+    assert!(
+        model.contains("struct SecretInput(String)"),
+        "McpCredentialSet.secret 应使用 SecretInput 包装明文"
+    );
+    assert!(
+        model.contains("impl std::fmt::Debug for SecretInput"),
+        "SecretInput 应实现脱敏 Debug"
+    );
+    assert!(
+        model.contains("SecretInput(<redacted>)"),
+        "Debug 输出只应显示 <redacted>，不得输出明文"
+    );
+    let mcp_set = model
+        .split("McpCredentialSet {")
+        .nth(1)
+        .expect("应存在 McpCredentialSet 变体");
+    assert!(
+        mcp_set.contains("secret: SecretInput"),
+        "McpCredentialSet.secret 字段类型应为 SecretInput"
+    );
+    assert!(
+        mcp_set.contains("#[serde(skip_serializing)]"),
+        "secret 字段应跳过序列化，不进审计/报告"
+    );
+}

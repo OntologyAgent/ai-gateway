@@ -16,6 +16,7 @@ import { operationLabel } from "@/components/app/changeFormat";
 import { confirmCardReady, describeModelImpact } from "@/lib/impact";
 import { useGatewayStatus } from "@/hooks/use-gateway-status";
 import { applyChange, planChange, reauthForChange, type ApplyResult, type ChangeImpactInfo, type PlanForm, type PlanReport } from "@/lib/changes";
+import { rebuildUsageDaily, type UsageRebuildResponse } from "@/lib/usage";
 
 type Step = "planning" | "review" | "applying" | "done" | "failed";
 
@@ -54,9 +55,15 @@ export function PlanApplyDialog({
   const [reauthOps, setReauthOps] = useState<string[]>([]);
   const [password, setPassword] = useState("");
   const [reloading, setReloading] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [retryOutcome, setRetryOutcome] = useState<UsageRebuildResponse | null>(null);
+  const [retryError, setRetryError] = useState<string | null>(null);
   const { reload } = useGatewayStatus();
 
   const opsKey = useMemo(() => (ops ? JSON.stringify(ops) : ""), [ops]);
+  const timezoneChange = (ops ?? []).some(
+    (item) => item.op === "setting.upsert" && item.key === "usage.day_offset"
+  );
 
   useEffect(() => {
     if (!open || !ops) return;
@@ -72,6 +79,9 @@ export function PlanApplyDialog({
     setPassword("");
     setReauthRequired(false);
     setReauthOps([]);
+    setRetrying(false);
+    setRetryOutcome(null);
+    setRetryError(null);
     planChange(ops, title, proposalId, form)
       .then((res) => {
         if (!alive) return;
@@ -163,6 +173,20 @@ export function PlanApplyDialog({
     setReloading(false);
   };
 
+  const retryRebuild = async () => {
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      const res = await rebuildUsageDaily();
+      setRetryOutcome(res);
+      if (res.ok) onApplied();
+    } catch (e) {
+      setRetryError(e instanceof Error ? e.message : "重建失败");
+    } finally {
+      setRetrying(false);
+    }
+  };
+
   // M12.4：确认卡三项必填——改了什么、影响哪些模型组、是否需要重载。缺一项不给确认。
   const changes = report?.changes ?? [];
   const whatLine =
@@ -170,12 +194,27 @@ export function PlanApplyDialog({
       ? ""
       : changes.length + " 条——" + changes.map((change) => operationLabel(change.op) + " " + change.id).join("；");
   const modelLine = describeModelImpact(impact, changes);
-  const reloadLine = report ? (report.reload_required ? "需要，应用后会自动重载" : "不需要重载") : "";
+  const reloadLine = report
+    ? report.reload_required
+      ? timezoneChange
+        ? "需要，应用后会自动重载并重建用量日汇总"
+        : "需要，应用后会自动重载"
+      : "不需要重载"
+    : "";
   const threeReady = confirmCardReady(whatLine, modelLine, reloadLine);
 
   const applied = result?.exit_code === 0;
-  const reloadOk = result?.reload?.ok === true;
-  const reloadFailed = result?.reload?.called === true && result?.reload?.ok === false;
+  const effectiveReload = retryOutcome?.reload ?? result?.reload;
+  const reloadOk = effectiveReload?.ok === true;
+  const reloadFailed = effectiveReload?.called === true && effectiveReload?.ok === false;
+  const effectiveRebuild = timezoneChange ? retryOutcome?.rebuild ?? result?.rebuild : undefined;
+  const rebuildFailed =
+    applied && reloadOk && effectiveRebuild !== undefined && effectiveRebuild.ok === false;
+  const rebuildOk = applied && reloadOk && effectiveRebuild?.ok === true;
+  const rebuiltLabel =
+    effectiveRebuild?.timezone_label ??
+    (typeof effectiveRebuild?.offset_minutes === "number" ? String(effectiveRebuild.offset_minutes) : "当前时区");
+  const rebuiltEvents = typeof effectiveRebuild?.events === "number" ? effectiveRebuild.events : 0;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -271,7 +310,8 @@ export function PlanApplyDialog({
 
           {step === "applying" ? (
             <div className="flex items-center gap-2 py-8 text-[length:var(--text-page-desc)] text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" /> 正在落库…
+              <Loader2 className="size-4 animate-spin" />{" "}
+              {timezoneChange ? "正在保存时区、重载网关并重建用量日汇总…" : "正在落库…"}
             </div>
           ) : null}
 
@@ -294,14 +334,30 @@ export function PlanApplyDialog({
                   ))}
                 </div>
               ) : null}
-              {applied && reloadOk ? (
+              {applied && reloadOk && !timezoneChange ? (
                 <div className="rounded-ctl border border-border bg-white/70 px-3 py-2 text-[length:var(--text-page-desc)] text-ink-2">
-                  网关已重载{typeof result.reload.endpoint_count === "number" ? "，当前加载 " + result.reload.endpoint_count + " 个接入点" : ""}。
+                  网关已重载{typeof effectiveReload?.endpoint_count === "number" ? "，当前加载 " + effectiveReload.endpoint_count + " 个接入点" : ""}。
+                </div>
+              ) : null}
+              {rebuildOk && effectiveRebuild ? (
+                <div className="rounded-ctl border border-ok/30 bg-ok/8 px-3 py-2 text-[length:var(--text-page-desc)] text-ok">
+                  已保存统计时区、网关已重载、日汇总已按 {rebuiltLabel} 重建（{rebuiltEvents} 条）。
+                </div>
+              ) : null}
+              {rebuildFailed && effectiveRebuild ? (
+                <div className="rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2 text-[length:var(--text-page-desc)] text-warn">
+                  已保存时区并已重载网关，但日汇总重建失败：{effectiveRebuild.detail ?? "重建失败"}。可重试重建，不改时区。
                 </div>
               ) : null}
               {reloadFailed ? (
                 <div className="rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2 text-[length:var(--text-page-desc)] text-warn">
-                  已落库、未重载：{result.reload.detail ?? "重载失败"}。网关仍在用旧快照。
+                  已落库、未重载：{effectiveReload?.detail ?? "重载失败"}。网关仍在用旧快照
+                  {timezoneChange ? "，日汇总也未重建，可重试重载并重建" : ""}。
+                </div>
+              ) : null}
+              {retryError ? (
+                <div className="rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2 text-[length:var(--text-page-desc)] text-warn">
+                  重试失败：{retryError}
                 </div>
               ) : null}
             </div>
@@ -327,7 +383,17 @@ export function PlanApplyDialog({
               </Button>
             </>
           ) : null}
-          {step === "done" && reloadFailed ? (
+          {step === "done" && timezoneChange && (reloadFailed || rebuildFailed) ? (
+            <>
+              <Button variant="outline" className="h-8.5" onClick={() => onOpenChange(false)} disabled={retrying}>
+                关闭
+              </Button>
+              <Button className="h-8.5 bg-primary" onClick={() => void retryRebuild()} disabled={retrying}>
+                {retrying ? "正在重试…" : reloadFailed ? "重试重载并重建" : "重试重建"}
+              </Button>
+            </>
+          ) : null}
+          {step === "done" && !timezoneChange && reloadFailed ? (
             <>
               <Button variant="outline" className="h-8.5" onClick={() => void retryReload()} disabled={reloading}>
                 {reloading ? "重载中…" : "重试重载"}
@@ -337,7 +403,7 @@ export function PlanApplyDialog({
               </Button>
             </>
           ) : null}
-          {step === "done" && !reloadFailed ? (
+          {step === "done" && !(reloadFailed || rebuildFailed) ? (
             <Button className="h-8.5 bg-primary" onClick={() => onOpenChange(false)}>
               完成
             </Button>

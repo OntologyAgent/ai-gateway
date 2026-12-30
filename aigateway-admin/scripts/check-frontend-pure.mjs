@@ -53,6 +53,7 @@ import "../tests/frontend/providerModelManage.test.mjs";
 import "../tests/frontend/formChatParity.test.mjs";
 import "../tests/frontend/kimiSubscriptionModels.test.mjs";
 import "../tests/frontend/chatLogs.test.mjs";
+import "../tests/frontend/identityKeyWriteForms.test.mjs";
 import "../tests/frontend/dualLineWriteCoverage.test.mjs";
 import "../tests/frontend/chatReadToolsCoverage.test.mjs";
 import "../tests/frontend/governanceReauth.test.mjs";

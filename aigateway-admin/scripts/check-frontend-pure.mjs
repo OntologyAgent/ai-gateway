@@ -51,6 +51,7 @@ import "../tests/frontend/formChatParity.test.mjs";
 import "../tests/frontend/kimiSubscriptionModels.test.mjs";
 import "../tests/frontend/chatLogs.test.mjs";
 import "../tests/frontend/chatReadToolsCoverage.test.mjs";
+import "../tests/frontend/governanceReauth.test.mjs";
 
 test("编号与时间正则的边界", () => {
   assert.equal(ITEM_ID_RE.test("abc-123_x"), true);

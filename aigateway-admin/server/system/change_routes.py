@@ -441,12 +441,17 @@ async def _apply_change_after_lock(
                 proposal_id, type(exc).__name__,
             )
     status = {0: 200, 2: 422, 3: 409}.get(code, 500)
+    error_detail = detail
+    if isinstance(report, dict) and report.get("ok") is False:
+        report_errors = report.get("errors")
+        if isinstance(report_errors, list) and report_errors:
+            error_detail = "；".join(str(item) for item in report_errors)
     response = {
         "change_id": entry["doc"]["change_id"],
         "exit_code": code,
         "report": report,
         "reload": reload_info,
-        "detail": detail,
+        "detail": error_detail,
     }
     if rebuild_info is not None:
         response["rebuild"] = rebuild_info

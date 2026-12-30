@@ -90,7 +90,7 @@ function StoreRow({ label, store, writable }: { label: string; store: StoreSchem
         migration +
         declared +
         " · 最近迁移：" +
-        (store.last_migration_at ? startedLabel(store.last_migration_at) : "无记录")
+        (store.last_migration_at ? startedLabel(store.last_migration_at) : "无迁移记录")
       }
     />
   );
@@ -127,7 +127,7 @@ function DatabaseCard({ state, onRefresh }: { state: GatewaySchemaState | null; 
             />
           ) : null}
           <p className="border-t border-border/50 py-2.5 text-[length:var(--text-caption)] text-faint">
-            「齐全」只看本版本要读写的表和列在不在。「最近迁移」取自库里的 schema_migrations 表，没有就是没跑过迁移。
+            「齐全」只看本二进制要读写的表和列在不在。「最近迁移」取自库里的 schema_migrations 表，没有就是没跑过迁移。
             迁移只在命令行跑：<code className="font-mono">admin migrate --registry … --keys … --usage …</code>，管理面不提供按钮；
             改库之前会先备份，失败按备份还原。
           </p>

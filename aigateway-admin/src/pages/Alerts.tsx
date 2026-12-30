@@ -140,7 +140,7 @@ export function Alerts() {
         <div className="space-y-4">
           <div className="rounded-card border border-border bg-white/70">
             <Table>
-              <TableHeader><TableRow><TableHead className="px-4.5">时间</TableHead><TableHead>类型</TableHead><TableHead>级别</TableHead><TableHead>标题</TableHead><TableHead>状态</TableHead><TableHead className="text-right">操作</TableHead></TableRow></TableHeader>
+              <TableHeader><TableRow><TableHead className="px-4.5">时间</TableHead><TableHead>类型</TableHead><TableHead>级别</TableHead><TableHead>标题</TableHead><TableHead>{"详情"}</TableHead><TableHead>状态</TableHead><TableHead className="text-right">操作</TableHead></TableRow></TableHeader>
               <TableBody>
                 {(data?.events ?? []).map((ev) => (
                   <TableRow key={ev.id}>
@@ -148,6 +148,7 @@ export function Alerts() {
                     <TableCell>{RULE_KIND_LABEL[ev.kind] ?? ev.kind}</TableCell>
                     <TableCell>{ev.severity === "critical" ? "严重" : ev.severity === "warning" ? "警告" : "提示"}</TableCell>
                     <TableCell className="text-[length:var(--text-table)]">{ev.title}</TableCell>
+                    <TableCell className="max-w-[280px] truncate text-[length:var(--text-table)]" title={ev.detail_summary}>{ev.detail_summary || "—"}</TableCell>
                     <TableCell>{ev.status === "open" ? "未确认" : "已确认"}</TableCell>
                     <TableCell className="pr-4.5 text-right">
                       {canWrite && ev.status === "open" ? <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)]" onClick={() => ackAlert(ev.id).then(load)}>确认</Button> : null}
@@ -181,7 +182,7 @@ export function Alerts() {
         <TabsContent value="rules">
         <div className="rounded-card border border-border bg-white/70">
           <Table>
-            <TableHeader><TableRow><TableHead className="px-4.5">编号</TableHead><TableHead>类型</TableHead><TableHead>名称</TableHead><TableHead>启用</TableHead><TableHead>通知渠道</TableHead><TableHead>收件人</TableHead><TableHead className="text-right">操作</TableHead></TableRow></TableHeader>
+            <TableHeader><TableRow><TableHead className="px-4.5">编号</TableHead><TableHead>类型</TableHead><TableHead>名称</TableHead><TableHead>启用</TableHead><TableHead>阈值/条件</TableHead><TableHead>通知渠道</TableHead><TableHead>收件人</TableHead><TableHead>订阅角色</TableHead><TableHead className="text-right">操作</TableHead></TableRow></TableHeader>
             <TableBody>
               {(data?.rules ?? []).map((rule) => (
                 <TableRow key={rule.id}>
@@ -189,8 +190,10 @@ export function Alerts() {
                   <TableCell>{RULE_KIND_LABEL[rule.kind] ?? rule.kind}</TableCell>
                   <TableCell>{rule.name}</TableCell>
                   <TableCell>{rule.enabled ? "启用" : "停用"}</TableCell>
+                  <TableCell className="max-w-[240px] text-[length:var(--text-table)]" title={rule.config_summary}>{rule.config_summary || "—"}</TableCell>
                   <TableCell className="font-mono text-[length:var(--text-table)]">{rule.channel_ids.join("、") || "全部启用渠道"}</TableCell>
                   <TableCell className="text-[length:var(--text-table)]">{rule.recipients.join("、") || "—"}</TableCell>
+                  <TableCell className="text-[length:var(--text-table)]">{rule.subscriber_roles.join("、") || "—"}</TableCell>
                   <TableCell className="pr-4.5 text-right">{canWrite ? <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)]" onClick={() => openRule(rule)}>编辑</Button> : null}</TableCell>
                 </TableRow>
               ))}

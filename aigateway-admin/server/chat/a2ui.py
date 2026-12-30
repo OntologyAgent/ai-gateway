@@ -181,6 +181,54 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             bar_block(prefix + "-chart", title, series, "次"),
             table_block(prefix + "-table", title + "明细", ["分组", "调用数", "令牌"], rows),
         ], []
+    if name == "usage_events":
+        events = [item for item in result.get("events", []) if isinstance(item, dict)]
+        rows = [
+            [
+                str(item.get("ts") or "—"),
+                str(item.get("request_id") or "—"),
+                str(item.get("org_id") or "—"),
+                str(item.get("model") or "—"),
+                "—" if item.get("status_code") is None else str(item.get("status_code")),
+                "%s → %s" % (
+                    "—" if item.get("tokens_in") is None else item.get("tokens_in"),
+                    "—" if item.get("tokens_out") is None else item.get("tokens_out"),
+                ),
+                "—" if item.get("latency_ms") is None else str(item.get("latency_ms")) + " ms",
+                str(item.get("usage_state") or "—"),
+            ]
+            for item in events[:MAX_TABLE_ROWS]
+        ]
+        total = int(result.get("total") or 0)
+        offset = int(result.get("offset") or 0)
+        limit = int(result.get("limit") or MAX_TABLE_ROWS)
+        returned = int(result.get("returned") if result.get("returned") is not None else len(rows))
+        page_text = (
+            "当前没有匹配记录。"
+            if total == 0
+            else "当前显示第 %d–%d 条，每页 %d 条。" % (
+                offset + 1 if returned else 0,
+                offset + returned,
+                limit,
+            )
+        )
+        summary = "共 %d 条（5xx %s、4xx %s），输入 %s / 输出 %s 令牌；%s" % (
+            total,
+            result.get("failed", 0),
+            result.get("rejected", 0),
+            result.get("tokens_in", 0),
+            result.get("tokens_out", 0),
+            page_text,
+        )
+        table = table_block(
+            prefix + "-usage-events",
+            "用量事件",
+            ["时间", "请求编号", "组织", "模型", "状态码", "令牌 入 → 出", "耗时", "用量状态"],
+            rows,
+        )
+        if len(events) > MAX_TABLE_ROWS:
+            table["truncated"] = True
+        return [text_block(prefix + "-usage-events-summary", summary, "normal"), table], []
     if name == "usage_unpriced":
         reason_labels = {"missing_price": "缺价格", "missing_tokens": "缺令牌数", "missing_endpoint": "无接入点"}
 
@@ -1286,7 +1334,10 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 kind_labels.get(str(rule.get("kind") or ""), str(rule.get("kind") or "—")),
                 str(rule.get("name") or "—"),
                 "启用" if rule.get("enabled") else "停用",
+                str(rule.get("config_summary") or "—"),
                 str(len(rule.get("channel_ids") or [])),
+                "、".join(str(item) for item in (rule.get("recipients") or [])) or "—",
+                "、".join(str(item) for item in (rule.get("subscriber_roles") or [])) or "—",
             ]
             for rule in result.get("rules", [])
             if isinstance(rule, dict)
@@ -1298,13 +1349,24 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 str(event.get("severity") or "—"),
                 str(event.get("title") or "—"),
                 str(event.get("status") or "—"),
+                str(event.get("detail_summary") or "—"),
             ]
             for event in result.get("events", [])
             if isinstance(event, dict)
         ]
         blocks = [
-            table_block(prefix + "-alert-rules", "告警规则", ["规则", "类型", "名称", "状态", "渠道数"], rules),
-            table_block(prefix + "-alert-events", "最近告警事件", ["时间", "类型", "级别", "标题", "状态"], events),
+            table_block(
+                prefix + "-alert-rules",
+                "告警规则",
+                ["规则", "类型", "名称", "状态", "阈值/条件", "渠道数", "收件人", "订阅角色"],
+                rules,
+            ),
+            table_block(
+                prefix + "-alert-events",
+                "最近告警事件",
+                ["时间", "类型", "级别", "标题", "状态", "详情"],
+                events,
+            ),
         ]
         channels = [
             [

@@ -6,9 +6,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        技术债也走同一条流程，一项技术债一个 issue。写清为什么现在做、做完怎么判断做好了，不借机扩大改动。故事经需求设计QA 审核通过前不写实现。需求写法见 [docs/requirements.md](../docs/requirements.md)。
+        技术债也走同一条流程，一项技术债一个 issue。写清为什么现在做、做完怎么判断做好了，不借机扩大改动。故事经需求设计QA 审核通过前不写实现。需求写法见本机流程真源 `~/.orca/process-rules/requirements.md`（工程规范见仓库 `docs/conventions/`）。
 
-        只改流程文档、模板、技能、工具脚本、工作流、规则集、settings、`orca.yaml`，以及 `.gitignore` 等仓库配置里的注释（不改配置值）且不改变产品运行时行为，且关联 `[流程与文档]` 议题、经 owner 确认的 PR 才走流程与文档类简化路径，用单独的“流程与文档”模板；关联技术债议题的 PR 一律按功能 PR 门禁，不能用“即使关联议题也按文档工具类”绕过。判定、正文格式和验收见 [docs/workflow.md](../docs/workflow.md) 的“流程与文档类议题”。
+        流程规则本身的改进不建 issue（由 COO 在本机 ~/.orca/process-rules/ 维护），本模板只用于产品需求、缺陷与技术债。
   - type: textarea
     id: source
     attributes:

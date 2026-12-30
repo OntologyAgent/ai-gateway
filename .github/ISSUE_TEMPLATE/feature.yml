@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        一个用户故事一个 issue，必须过 INVEST（独立、可协商、有价值、可估算、小、可测试）。太大就拆成多个 issue，用 `blocked by #N` 写依赖。故事经需求设计QA 审核通过前不写实现。需求写法见 [docs/requirements.md](../docs/requirements.md)。
+        一个用户故事一个 issue，必须过 INVEST（独立、可协商、有价值、可估算、小、可测试）。太大就拆成多个 issue，用 `blocked by #N` 写依赖。故事经需求设计QA 审核通过前不写实现。需求写法见本机流程真源 `~/.orca/process-rules/requirements.md`（工程规范见仓库 `docs/conventions/`）。
   - type: textarea
     id: source
     attributes:

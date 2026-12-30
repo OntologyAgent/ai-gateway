@@ -612,7 +612,10 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
             )
             yield _sse("tool.result", {"name": name, "ok": bool(result.get("ok"))})
             blocks, notes = chat_a2ui.blocks_for_tool(name, result, "t%d" % index)
-            diagnostics.extend(notes)
+            blocks, clean_diagnostics = chat_a2ui.sanitize_components(blocks)
+            for item in notes + clean_diagnostics:
+                if item not in diagnostics:
+                    diagnostics.append(item)
             if blocks:
                 components = [{"id": "root", "component": "Column", "children": [block["id"] for block in blocks]}] + blocks
                 if not surface_started:

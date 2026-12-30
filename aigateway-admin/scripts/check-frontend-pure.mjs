@@ -45,6 +45,7 @@ import "../tests/frontend/systemInfo.test.mjs";
 import "../tests/frontend/pendingNotice.test.mjs";
 import "../tests/frontend/emptyEndpointsReload.test.mjs";
 import "../tests/frontend/providerModelManage.test.mjs";
+import "../tests/frontend/formChatParity.test.mjs";
 import "../tests/frontend/kimiSubscriptionModels.test.mjs";
 
 test("编号与时间正则的边界", () => {

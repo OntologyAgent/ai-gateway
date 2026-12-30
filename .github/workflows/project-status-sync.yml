@@ -1,5 +1,5 @@
 # 把 issue 的状态标签同步到 GitHub Projects 看板的「状态」字段。
-# issue 标签是唯一事实来源，看板字段是投影；规则见 docs/workflow.md「Issue 管理」「GitHub Projects 看板」。
+# issue 标签是唯一事实来源，看板字段是投影；规则见本机流程真源 ~/.orca/process-rules/workflow.md「Issue 管理」「GitHub Projects 看板」。
 #
 # 需要仓库 Actions secret PROJECT_TOKEN：带 project 写权限的令牌（fine-grained PAT 的用户 Projects 读写，
 # 或 classic PAT 的 project + repo）；令牌只放 GitHub secret，不写进文件、提交或聊天。

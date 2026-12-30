@@ -22,4 +22,4 @@ bash aigateway-admin/scripts/coverage-backend.sh
 cd aigateway-admin && npm run lint:gate && npm run build
 ```
 
-涉及页面或接口时，按改动跑对应 `scripts/check-<name>.mjs`，完整回归跑 `aigateway-admin/scripts/run-checks.sh`（先起本机联调服务和前端开发服务）。涉及页面或接口的改动，按功能地图编号用统一验证工具自测并留证据：`node aigateway-admin/scripts/verify-app.mjs --feature FM-xx[,FM-yy]`（先按 `docs/environments.md`「verify-app（统一验证工具）」设置目标地址与验收账号环境变量；证据在 `aigateway-admin/.local/verify-app/<run>/`，不入库；失败非零退出并指向失败步骤与证据）。现有 `check-*.mjs` 与 `run-checks.sh` 用法不变。
+涉及页面或接口时，按改动跑对应 `scripts/check-<name>.mjs`，完整回归跑 `aigateway-admin/scripts/run-checks.sh`（先起本机联调服务和前端开发服务）。涉及页面或接口的改动，按功能地图编号用统一验证工具自测并留证据：`node aigateway-admin/scripts/verify-app.mjs --feature FM-xx[,FM-yy]`（先按 `/Users/luofisher/.orca/process-rules/environments.md`「verify-app（统一验证工具）」设置目标地址与验收账号环境变量；证据在 `aigateway-admin/.local/verify-app/<run>/`，不入库；失败非零退出并指向失败步骤与证据）。现有 `check-*.mjs` 与 `run-checks.sh` 用法不变。

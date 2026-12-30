@@ -11,11 +11,11 @@
 | `.github/workflows/ci.yml` | GitHub Actions：管理面单测/覆盖率/前端构建与数据面 fmt/clippy/测试/覆盖率 |
 | `.githooks/` + `scripts/` | 提交钩子（pre-commit / pre-push）、覆盖率门与开发辅助脚本 |
 | `compose.yaml` / `compose.prod.yaml` / `compose.test.yaml` | 本机联调、生产与测试环境的容器编排 |
-| `docs/workflow.md` / `docs/environments.md` / `docs/release.md` | 开发流程（七步、九状态、三层门禁、对齐评审）；三套环境的端口/数据/变量；发布与回滚 |
+| 流程规则（在仓库外本机维护） | 流程规则唯一真源在本机 `~/.orca/process-rules/`（由流程负责人 COO 维护，`workflow.md`/`release.md`/`requirements.md`/`design.md`/`environments.md`/`test-plan.md`）；仓库内不再保留流程文档副本 |
 | `docs/architecture.md` | 整体架构：分层、模块、依赖方向、设计原则映射与关键决策(ADR) |
-| `docs/requirements.md` | 需求原则：一个故事一个角色一种价值、INVEST、只写用户可见结果 |
-| `docs/design/` | 动到钱、权限、数据结构、对外协议的设计文档（`<议题号>-<短名>.md`）；设计原则见 `docs/design.md` |
-| `docs/test/` | 测试方案（`<议题号>-<短名>.md`）；结构与维护规则见 [docs/test/README.md](docs/test/README.md) |
+| `docs/conventions/` | 代码工程规范（Rust、Python、前端、通用编码规范与验收清单） |
+| `docs/design/` | 动到钱、权限、数据结构、对外协议的设计文档（`<议题号>-<短名>.md`）；设计原则见本机流程真源 `design.md` |
+| `docs/test/` | 测试方案（`<议题号>-<短名>.md`）；结构与维护规则见本机流程真源 `test-plan.md` |
 | `docs/conventions/` | 工程规范：通用原则、Rust 数据面、管理面后端、前端与 UI；入口见 [docs/conventions/README.md](docs/conventions/README.md) |
 | `.github/ISSUE_TEMPLATE/`、`.github/pull_request_template.md` | 需求/缺陷/技术债/流程与文档议题模板；PR 的对齐评审表 |
 | `.claude/` | 项目级智能体配置：本地守卫钩子，以及 `story`、`story-review`、`design-review`、`review`、`release`、`release-run` 六个 Skill |
@@ -24,7 +24,7 @@
 | `orca.yaml` | 用 Orca 新建工作树时的默认行为：装依赖、下发第一条指令、归档时停掉联调进程 |
 | `CHANGELOG.md` | 版本变化记录 |
 
-更细的说明看 `gateway/README.md`、`aigateway-admin/README.md` 和 `CHANGELOG.md`。整体架构看 [docs/architecture.md](docs/architecture.md)，需求写法看 [docs/requirements.md](docs/requirements.md)，怎么从一条需求走到发布看 [docs/workflow.md](docs/workflow.md)，测试方案看 [docs/test/README.md](docs/test/README.md)，环境看 [docs/environments.md](docs/environments.md)，发布看 [docs/release.md](docs/release.md)。
+更细的说明看 `gateway/README.md`、`aigateway-admin/README.md` 和 `CHANGELOG.md`。整体架构看 [docs/architecture.md](docs/architecture.md)，流程、需求、测试方案、环境与发版规则均读本机流程真源 `~/.orca/process-rules/`（由 COO 维护）。
 
 ## 快速开始
 

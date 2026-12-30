@@ -8,11 +8,7 @@ import { FormSheet, FormSheetCancel } from "@/components/app/FormSheet";
 import { isFormDirty } from "@/lib/unsavedChanges";
 import { orgKindLabel, type Organization } from "@/lib/organizations";
 import { FormField } from "@/components/app/FormField";
-
-/** 组织编号的形状，和网关一致。 */
-const ORG_ID_RE = /^[a-z0-9_-]{1,64}$/;
-/** 展示名最长多少个字（按字符数算，不是字节）。 */
-const MAX_NAME_CHARS = 64;
+import { fetchFormSpec, formErrorMap, validateForm, type FormSpec } from "@/lib/formValidation";
 
 /** 组织表单：只产出变更文档（ops），校验与落库都在网关二进制里做。 */
 export function OrganizationFormSheet({
@@ -28,7 +24,7 @@ export function OrganizationFormSheet({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   organization: Organization | null;
-  onSubmit: (ops: Record<string, unknown>[]) => void;
+  onSubmit: (ops: Record<string, unknown>[], form?: { kind: string; values: Record<string, unknown> }) => void;
   /** 身份库有没有展示名列。老库可以缺，缺了就不收（收了网关也存不进去）。 */
   hasNameColumn?: boolean;
   /** 身份库有没有成本中心列（M1.5）。老库可以缺，缺了就不收。 */
@@ -47,6 +43,26 @@ export function OrganizationFormSheet({
   const [modelsText, setModelsText] = useState("");
   const [enabled, setEnabled] = useState("1");
   const [fieldErrors, setFieldErrors] = useState<{ id?: string; name?: string; costCenter?: string; contactEmail?: string }>({});
+  const [spec, setSpec] = useState<FormSpec | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    fetchFormSpec("org_upsert")
+      .then((result) => {
+        if (alive) setSpec(result);
+      })
+      .catch(() => {
+        if (alive) setSpec(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open]);
+
+  const specField = (name: string) => spec?.fields.find((field) => field.name === name);
+  const labelOf = (name: string, fallback: string) => specField(name)?.label ?? fallback;
+  const requiredOf = (name: string, fallback: boolean) => specField(name)?.required ?? fallback;
 
   const initialValues = useMemo(
     () => ({
@@ -85,17 +101,24 @@ export function OrganizationFormSheet({
   const canContact = editing ? organization.contact_name !== undefined || organization.contact_email !== undefined : hasContactColumn;
   const canModels = editing ? organization.models !== undefined : hasModelsColumn;
 
-  const submit = () => {
-    const next: { id?: string; name?: string; costCenter?: string; contactEmail?: string } = {};
+  const submit = async () => {
     const orgId = id.trim();
-    if (!ORG_ID_RE.test(orgId)) next.id = "组织编号只能用小写字母、数字、- 和 _，最长 64 个字符";
     const trimmedName = name.trim();
-    if (trimmedName && Array.from(trimmedName).length > MAX_NAME_CHARS) {
-      next.name = "展示名最长 " + MAX_NAME_CHARS + " 个字，现在 " + Array.from(trimmedName).length + " 个";
-    }
     const trimmedCostCenter = costCenter.trim();
-    if (trimmedCostCenter && Array.from(trimmedCostCenter).length > MAX_NAME_CHARS) {
-      next.costCenter = "成本中心最长 " + MAX_NAME_CHARS + " 个字，现在 " + Array.from(trimmedCostCenter).length + " 个";
+    const values: Record<string, unknown> = {
+      id: orgId,
+      kind,
+      enabled: enabled === "1" ? "true" : "false",
+      name: trimmedName,
+      cost_center: trimmedCostCenter,
+    };
+    const checked = await validateForm("org_upsert", values);
+    const next: { id?: string; name?: string; costCenter?: string; contactEmail?: string } = {};
+    if (!checked.ok) {
+      const mapped = formErrorMap(checked.errors);
+      next.id = mapped.id;
+      next.name = mapped.name;
+      next.costCenter = mapped.cost_center;
     }
     const trimmedContactName = contactName.trim();
     const trimmedContactEmail = contactEmail.trim();
@@ -112,7 +135,7 @@ export function OrganizationFormSheet({
     if (canModels && (modelsText.trim() || (editing && organization.models !== undefined))) {
       op.models = modelsText.split(",").map((item) => item.trim()).filter(Boolean);
     }
-    onSubmit([op]);
+    onSubmit([op], { kind: "org_upsert", values });
   };
 
   return (
@@ -128,8 +151,8 @@ export function OrganizationFormSheet({
         <div className="flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
           <FormField
             id="org-id"
-            label="组织编号"
-            required
+            label={labelOf("id", "组织编号")}
+            required={requiredOf("id", true)}
             error={fieldErrors.id}
             help={editing ? "编号建好后不可改：主体和用量事件都靠它回溯。" : "库里唯一；用量事件按它归属，建好后不可改。"}
           >
@@ -163,12 +186,12 @@ export function OrganizationFormSheet({
           </FormField>
 
           {canName ? (
-            <FormField id="org-name" label="展示名" error={fieldErrors.name} help="留空就是不设；编辑时清掉，保存后展示名也被清掉。">
+            <FormField id="org-name" label={labelOf("name", "展示名")} error={fieldErrors.name} help="留空就是不设；编辑时清掉，保存后展示名也被清掉。">
               <Input
                 id="org-name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder={"可选，给人看的，最长 " + MAX_NAME_CHARS + " 个字"}
+                placeholder="可选，给人看的，最长 64 个字"
                 className="h-9 rounded-ctl text-[length:var(--text-control)]"
               />
             </FormField>
@@ -177,12 +200,12 @@ export function OrganizationFormSheet({
           )}
 
           {canCostCenter ? (
-            <FormField id="org-cost-center" label="成本中心（可选）" error={fieldErrors.costCenter} help="财务打标；留空保存即清空。">
+            <FormField id="org-cost-center" label={labelOf("cost_center", "成本中心（可选）")} error={fieldErrors.costCenter} help="财务打标；留空保存即清空。">
               <Input
                 id="org-cost-center"
                 value={costCenter}
                 onChange={(e) => setCostCenter(e.target.value)}
-                placeholder={"财务成本中心编码，如 CC-1001，最长 " + MAX_NAME_CHARS + " 个字"}
+                placeholder="财务成本中心编码，如 CC-1001，最长 64 个字"
                 className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
               />
             </FormField>
@@ -222,7 +245,7 @@ export function OrganizationFormSheet({
 
         <SheetFooter className="flex-row justify-end gap-2 border-t border-border px-5 py-3.5">
           <FormSheetCancel />
-          <Button className="h-8.5 bg-primary" onClick={submit}>
+          <Button className="h-8.5 bg-primary" onClick={() => void submit()}>
             预览变更
           </Button>
         </SheetFooter>

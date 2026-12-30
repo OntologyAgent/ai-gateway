@@ -14,6 +14,7 @@
   - `aigateway-admin/tests/backend/test_dual_line_write_coverage.py`：`unittest` + 临时 SQLite 管理/身份/登记/用量库 + `httpx.ASGITransport` 真 ASGI 路由；变更应用用 `_run_admin` / `_gateway_reload` / `_record_reload` 补丁模拟网关二进制，不访问网络与真实库。
   - `aigateway-admin/tests/frontend/dualLineWriteCoverage.test.mjs`：`node --test`，通过 `registerHooks` 解析 `@/` 别名动态导入 `chatFormOps.ts` 与共享构建函数；从 `server/chat/forms/__init__.py` 解析 `WRITE_KIND_ORDER` 作为 74 类单一来源；页面入口守卫读取页面与组件源码断言路由、入口标记与无对话依赖；已注册进 `scripts/check-frontend-pure.mjs`。
   - 历史/既有能力测试（新增用例当前全绿）均做临时破坏变异验证并还原，记录恢复后文件指纹；本轮无新增实现缺口，无需 RED 失败用例。
+  - #237 契约适配（2026-12-30）：告警规则页坏 JSON 现由页面共享校验客户端 `validateForm("alert_rule_upsert", …)` 调 `/api/forms/validate` 拦截并回填 `ruleErrors`（原「规则配置必须是合法 JSON」本地文案断言改为断言该共享校验接线）；告警静默合法样本窗口改为 2026-12-01T00:00:00Z–2026-12-02T00:00:00Z（24 小时，符合 #237 静默时长上限）。
   - 浏览器回归脚本（`check-prices.mjs`、`check-keys.mjs` 等）依赖 Playwright 浏览器与联调/测试环境；本机未安装 Playwright 浏览器且无网关二进制/运行环境，本轮未运行，浏览器侧按人工验收步骤执行。
 
 ## 逐条验收条件（AC）覆盖

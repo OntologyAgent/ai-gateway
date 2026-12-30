@@ -236,7 +236,8 @@ class WriteKindsCoverageTests(unittest.TestCase):
                     self.assertIsNotNone(alert_routes.validate_rule_payload(page_body, {"ops-hook"}))
         # 页面规则表单在提交前对坏 JSON 也会拒绝（配置 JSON 解析失败）
         page_alerts = (Path(__file__).resolve().parents[2] / "src/pages/Alerts.tsx").read_text(encoding="utf-8")
-        self.assertIn("规则配置必须是合法 JSON", page_alerts)
+        self.assertIn('validateForm("alert_rule_upsert"', page_alerts)
+        self.assertIn("setRuleErrors(formErrorMap(checked.errors))", page_alerts)
 
     def test_account_create_chat_validation_and_store_reject_same_bad_samples(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -407,7 +408,7 @@ class AlertPageApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bad_silence.status_code, 422)
         self.assertEqual(self._count("alert_silences"), before_silences)
         good_silence = await self.client.post("/api/alerts/silences", json={
-            "reason": "维护窗口", "starts_at": "2026-12-01T00:00:00Z", "ends_at": "2030-01-01T00:00:00Z",
+            "reason": "维护窗口", "starts_at": "2026-12-01T00:00:00Z", "ends_at": "2026-12-02T00:00:00Z",
             "kinds": ["quota_threshold"],
         })
         self.assertEqual(good_silence.status_code, 200, good_silence.text)

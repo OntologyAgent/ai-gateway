@@ -1999,6 +1999,7 @@ FORM_FIELDS = {
         {"name": "native_format", "label": "协议面", "placeholder": "anthropic_messages", "required": True},
         {"name": "upstream_model", "label": "上游模型名", "placeholder": "deepseek-v4-pro", "required": True},
         {"name": "base_url", "label": "基础地址", "placeholder": "https://api.deepseek.com/anthropic", "required": True},
+        {"name": "model_kind", "label": "模型类型（只支持 chat）", "placeholder": "chat", "value": "chat", "required": True},
         {"name": "priority", "label": "优先级（越大越先试）", "placeholder": "40", "required": True},
     ],
     "key": [

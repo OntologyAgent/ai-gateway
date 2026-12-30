@@ -260,6 +260,205 @@ def list_turns(
         conn.close()
 
 
+MAX_EXPORT_TURNS = 10000
+TURN_STATUSES = ("ok", "error", "cancelled")
+
+
+def _turn_filters(
+    *,
+    conversation_id: str | None = None,
+    account_id: str | None = None,
+    status: str | None = None,
+    from_ts: str | None = None,
+    to_ts: str | None = None,
+) -> tuple[str, list[Any]]:
+    """把共用的筛选条件拼成参数化 WHERE 子句；空值不参与筛选。"""
+    clauses: list[str] = []
+    args: list[Any] = []
+    if conversation_id:
+        clauses.append("conversation_id = ?")
+        args.append(conversation_id)
+    if account_id:
+        clauses.append("account_id = ?")
+        args.append(account_id)
+    if status:
+        clauses.append("status = ?")
+        args.append(status)
+    if from_ts:
+        clauses.append("ts >= ?")
+        args.append(from_ts)
+    if to_ts:
+        clauses.append("ts <= ?")
+        args.append(to_ts)
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    return where, args
+
+
+def query_turns(
+    db_path: str | Path,
+    *,
+    conversation_id: str | None = None,
+    account_id: str | None = None,
+    status: str | None = None,
+    from_ts: str | None = None,
+    to_ts: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], int]:
+    """按筛选条件分页查轮次（ts, id 升序），同时返回命中总数；表不存在按空处理。"""
+    conn = _connect(db_path)
+    if conn is None:
+        return [], 0
+    try:
+        where, args = _turn_filters(
+            conversation_id=conversation_id,
+            account_id=account_id,
+            status=status,
+            from_ts=from_ts,
+            to_ts=to_ts,
+        )
+        total = int(conn.execute("SELECT COUNT(*) FROM chat_turn_logs" + where, args).fetchone()[0])
+        rows = conn.execute(
+            "SELECT * FROM chat_turn_logs" + where + " ORDER BY ts ASC, id ASC LIMIT ? OFFSET ?",
+            [*args, int(limit), int(offset)],
+        ).fetchall()
+        return [_row_to_turn(row) for row in rows], total
+    except sqlite3.Error as exc:
+        logger.warning("chat_turn_logs query failed: %s", type(exc).__name__)
+        return [], 0
+    finally:
+        conn.close()
+
+
+def _distinct_values(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    return sorted({item for item in str(raw).split(",") if item})
+
+
+def list_conversations(
+    db_path: str | Path,
+    *,
+    conversation_id: str | None = None,
+    account_id: str | None = None,
+    status: str | None = None,
+    from_ts: str | None = None,
+    to_ts: str | None = None,
+    limit: int = 20,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], int]:
+    """按同一套筛选条件做会话汇总，按 last_ts 降序、conversation_id 升序返回。"""
+    conn = _connect(db_path)
+    if conn is None:
+        return [], 0
+    try:
+        where, args = _turn_filters(
+            conversation_id=conversation_id,
+            account_id=account_id,
+            status=status,
+            from_ts=from_ts,
+            to_ts=to_ts,
+        )
+        total = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM (SELECT 1 FROM chat_turn_logs" + where + " GROUP BY conversation_id)",
+                args,
+            ).fetchone()[0]
+        )
+        rows = conn.execute(
+            "SELECT conversation_id, MAX(account_id) AS account_id, COUNT(*) AS turn_count, "
+            "MIN(ts) AS first_ts, MAX(ts) AS last_ts, "
+            "GROUP_CONCAT(DISTINCT model) AS models, GROUP_CONCAT(DISTINCT status) AS statuses "
+            "FROM chat_turn_logs" + where + " GROUP BY conversation_id "
+            "ORDER BY last_ts DESC, conversation_id ASC LIMIT ? OFFSET ?",
+            [*args, int(limit), int(offset)],
+        ).fetchall()
+        conversations = [
+            {
+                "conversation_id": row["conversation_id"],
+                "account_id": row["account_id"],
+                "turn_count": int(row["turn_count"]),
+                "first_ts": row["first_ts"],
+                "last_ts": row["last_ts"],
+                "models": _distinct_values(row["models"]),
+                "statuses": _distinct_values(row["statuses"]),
+            }
+            for row in rows
+        ]
+        return conversations, total
+    except sqlite3.Error as exc:
+        logger.warning("chat_turn_logs conversations query failed: %s", type(exc).__name__)
+        return [], 0
+    finally:
+        conn.close()
+
+
+def count_turns(
+    db_path: str | Path,
+    *,
+    conversation_id: str | None = None,
+    account_id: str | None = None,
+    status: str | None = None,
+    from_ts: str | None = None,
+    to_ts: str | None = None,
+) -> int | None:
+    """导出前数命中条数；库不可用或读失败返回 None，由调用方失败关闭。"""
+    conn = _connect(db_path)
+    if conn is None:
+        return None
+    try:
+        where, args = _turn_filters(
+            conversation_id=conversation_id,
+            account_id=account_id,
+            status=status,
+            from_ts=from_ts,
+            to_ts=to_ts,
+        )
+        row = conn.execute("SELECT COUNT(*) FROM chat_turn_logs" + where, args).fetchone()
+        return int(row[0]) if row is not None else 0
+    except sqlite3.Error as exc:
+        logger.warning("chat_turn_logs count failed: %s", type(exc).__name__)
+        return None
+    finally:
+        conn.close()
+
+
+def iter_turn_batches(
+    db_path: str | Path,
+    *,
+    conversation_id: str | None = None,
+    account_id: str | None = None,
+    status: str | None = None,
+    from_ts: str | None = None,
+    to_ts: str | None = None,
+    batch_size: int = 200,
+):
+    """按 ts, id 升序分批产出导出轮次，供流式响应控制内存。"""
+    conn = _connect(db_path)
+    if conn is None:
+        return
+    try:
+        where, args = _turn_filters(
+            conversation_id=conversation_id,
+            account_id=account_id,
+            status=status,
+            from_ts=from_ts,
+            to_ts=to_ts,
+        )
+        cursor = conn.execute(
+            "SELECT * FROM chat_turn_logs" + where + " ORDER BY ts ASC, id ASC", args
+        )
+        while True:
+            rows = cursor.fetchmany(max(1, int(batch_size)))
+            if not rows:
+                break
+            yield [_row_to_turn(row) for row in rows]
+    except sqlite3.Error as exc:
+        logger.warning("chat_turn_logs export read failed: %s", type(exc).__name__)
+    finally:
+        conn.close()
+
+
 def conversation_messages(
     db_path: str | Path,
     conversation_id: str,

@@ -7,7 +7,7 @@
 
 use serde_json::{json, Value};
 
-use crate::wire::diagnostics::{self, Diagnostic, DiagnosticLevel};
+use crate::wire::diagnostics::{Diagnostic, DiagnosticLevel};
 use crate::wire::framing::{extract_data, SseFramer};
 
 use super::declaration::{ServerDecl, PROTOCOL_VERSION};
@@ -221,11 +221,15 @@ pub async fn call_tool(
                     continue;
                 }
             }
-            diagnostics::emit(&Diagnostic::new(
-                DIAG_MCP_CONTENT_DROPPED,
-                format!("content[{index}]"),
-                DiagnosticLevel::Warn,
-            ));
+            crate::wire::diagnostics::emit_with_formats(
+                &Diagnostic::new(
+                    DIAG_MCP_CONTENT_DROPPED,
+                    format!("content[{index}]"),
+                    DiagnosticLevel::Warn,
+                ),
+                crate::anthropic_chat::SOURCE_FORMAT,
+                crate::anthropic_chat::TARGET_FORMAT,
+            );
         }
     }
     let text = text_blocks

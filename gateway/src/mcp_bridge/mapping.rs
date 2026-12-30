@@ -49,6 +49,8 @@ impl ToolMapping {
                 .iter()
                 .map(|tool| BridgeTool {
                     upstream_name: tool.upstream_name.clone(),
+                    server_name: tool.server_name.clone(),
+                    tool_name: tool.tool_name.clone(),
                     description: tool.description.clone(),
                     parameters: tool.input_schema.clone(),
                 })

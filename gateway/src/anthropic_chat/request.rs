@@ -17,7 +17,7 @@
 //!
 //! 诊断只记字段路径，不记字段值（与 wire/diagnostics.rs 的零泄露约束一致）。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Map, Value};
 
@@ -78,10 +78,22 @@ pub struct BridgeContext {
     pub tools: Vec<BridgeTool>,
 }
 
+impl BridgeContext {
+    /// 已启用工具的原 MCP 名称 → 上游函数名；不在表内即未启用或已从本次列表消失。
+    fn mapped_upstream_name(&self, server_name: &str, tool_name: &str) -> Option<&str> {
+        self.tools
+            .iter()
+            .find(|tool| tool.server_name == server_name && tool.tool_name == tool_name)
+            .map(|tool| tool.upstream_name.as_str())
+    }
+}
+
 /// 一个已启用并完成确定性命名映射的 MCP 工具。
 #[derive(Debug, Clone)]
 pub struct BridgeTool {
     pub upstream_name: String,
+    pub server_name: String,
+    pub tool_name: String,
     pub description: Option<String>,
     pub parameters: Value,
 }
@@ -112,6 +124,7 @@ pub fn to_chat_request_with_bridge(
     let mut diagnostics = Vec::new();
     let mut out_messages: Vec<Value> = Vec::new();
     let pairing = plan_mcp_pairs(messages);
+    let bridge_history = bridge.map(|context| plan_bridge_history(messages, &pairing, context));
 
     if let Some(system) = object.get("system") {
         if let Some(text) = system_text(system, &mut diagnostics) {
@@ -144,6 +157,7 @@ pub fn to_chat_request_with_bridge(
                 content,
                 index,
                 &pairing,
+                bridge_history.as_ref(),
                 &mut out_messages,
                 &mut diagnostics,
             ),
@@ -151,6 +165,7 @@ pub fn to_chat_request_with_bridge(
                 content,
                 index,
                 &pairing,
+                bridge_history.as_ref(),
                 &mut out_messages,
                 &mut diagnostics,
             ),
@@ -369,10 +384,52 @@ fn plan_mcp_pairs(messages: &[Value]) -> McpPairing {
     pairing
 }
 
+/// 桥接分支的历史 MCP 块处理结果：已配对调用映射出的上游函数名与可保留的调用编号。
+#[derive(Default)]
+struct BridgeHistory {
+    call_names: HashMap<(usize, usize), String>,
+    eligible_ids: HashSet<String>,
+}
+
+/// 按本次启用映射表解析已配对调用；`server_name` 缺失、服务器未声明、工具未启用或不在本次
+/// `tools/list` 的调用不进表，其配对结果也因编号不在表内一起丢弃。
+fn plan_bridge_history(
+    messages: &[Value],
+    pairing: &McpPairing,
+    bridge: &BridgeContext,
+) -> BridgeHistory {
+    let mut history = BridgeHistory::default();
+    for &(message_index, block_index) in &pairing.paired_calls {
+        let Some(block) = messages
+            .get(message_index)
+            .and_then(|message| message.get("content"))
+            .and_then(Value::as_array)
+            .and_then(|blocks| blocks.get(block_index))
+        else {
+            continue;
+        };
+        let Some(call) = valid_mcp_call(block) else {
+            continue;
+        };
+        let Some(server_name) = block.get("server_name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(upstream_name) = bridge.mapped_upstream_name(server_name, call.name) else {
+            continue;
+        };
+        history
+            .call_names
+            .insert((message_index, block_index), upstream_name.to_string());
+        history.eligible_ids.insert(call.id.to_string());
+    }
+    history
+}
+
 fn convert_user_message(
     content: Option<&Value>,
     index: usize,
     pairing: &McpPairing,
+    bridge_history: Option<&BridgeHistory>,
     out: &mut Vec<Value>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -440,14 +497,20 @@ fn convert_user_message(
                     }
                     Some("mcp_tool_result") => {
                         if pairing.paired_results.contains(&(index, block_index)) {
-                            flush_user_parts(&mut parts, only_text, out);
-                            only_text = true;
                             let Some(tool_use_id) =
                                 block.get("tool_use_id").and_then(Value::as_str)
                             else {
                                 note(diagnostics, DIAG_TOOL_RESULT_INCOMPLETE, path);
                                 continue;
                             };
+                            if let Some(history) = bridge_history {
+                                if !history.eligible_ids.contains(tool_use_id) {
+                                    note(diagnostics, DIAG_BLOCK_IGNORED, path);
+                                    continue;
+                                }
+                            }
+                            flush_user_parts(&mut parts, only_text, out);
+                            only_text = true;
                             let text = block
                                 .get("content")
                                 .map(|value| flatten_tool_result(value, &path, diagnostics))
@@ -518,6 +581,7 @@ fn convert_assistant_message(
     content: Option<&Value>,
     index: usize,
     pairing: &McpPairing,
+    bridge_history: Option<&BridgeHistory>,
     out: &mut Vec<Value>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -567,12 +631,23 @@ fn convert_assistant_message(
                     Some("mcp_tool_use") => {
                         if pairing.paired_calls.contains(&(index, block_index)) {
                             if let Some(call) = valid_mcp_call(block) {
+                                let mapped_name = match bridge_history {
+                                    Some(history) => history
+                                        .call_names
+                                        .get(&(index, block_index))
+                                        .map(String::as_str),
+                                    None => Some(call.name),
+                                };
+                                let Some(mapped_name) = mapped_name else {
+                                    note(diagnostics, DIAG_BLOCK_IGNORED, path);
+                                    continue;
+                                };
                                 let arguments = serde_json::to_string(call.input)
                                     .unwrap_or_else(|_| "{}".to_string());
                                 tool_calls.push(json!({
                                     "id": call.id,
                                     "type": "function",
-                                    "function": {"name": call.name, "arguments": arguments},
+                                    "function": {"name": mapped_name, "arguments": arguments},
                                 }));
                             }
                         } else {
@@ -589,6 +664,12 @@ fn convert_assistant_message(
                         if paired {
                             let tool_use_id = block.get("tool_use_id").and_then(Value::as_str);
                             if let Some(tool_use_id) = tool_use_id {
+                                if let Some(history) = bridge_history {
+                                    if !history.eligible_ids.contains(tool_use_id) {
+                                        note(diagnostics, DIAG_BLOCK_IGNORED, path);
+                                        continue;
+                                    }
+                                }
                                 // 结果块处拆段：先输出此前累积的文本与调用，再插工具消息。
                                 flush_assistant_parts(&mut text, &mut tool_calls, out);
                                 let result_text = block

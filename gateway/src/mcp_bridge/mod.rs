@@ -112,11 +112,11 @@ pub async fn handle_bridge(input: BridgeInput) -> Response {
     let bridge_context = tool_mapping.context();
     let base_body = match to_chat_request_with_bridge(&request, Some(&bridge_context)) {
         Ok(converted) => {
-            emit_all(&converted.diagnostics);
+            crate::anthropic_chat::emit_all(&converted.diagnostics);
             converted.body
         }
         Err(error) => {
-            emit_all(&error.diagnostics);
+            crate::anthropic_chat::emit_all(&error.diagnostics);
             return fail_json(
                 &request_id,
                 &path,

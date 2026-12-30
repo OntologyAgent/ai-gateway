@@ -8,6 +8,7 @@ import { AccountActionDialog } from "@/components/app/AccountActionDialog";
 import { BackupConfirmDialog } from "@/components/app/BackupConfirmDialog";
 import { ChatLifecycleDialog } from "@/components/app/ChatLifecycleDialog";
 import { ProviderModelSyncDialog } from "@/components/app/ProviderModelSyncDialog";
+import { UsageRebuildConfirmDialog } from "@/components/app/UsageRebuildConfirmDialog";
 import { TrackingDecisionDialog, type TrackingDecision } from "@/components/app/TrackingDecisionDialog";
 import { MarkdownText } from "@/components/app/MarkdownText";
 import {
@@ -37,6 +38,7 @@ type Turn = {
   text: string;
   surface: A2uiState;
   tools: string[];
+  diagnostics: string[];
   error: string | null;
 };
 
@@ -59,6 +61,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
   const [reloadOpen, setReloadOpen] = useState(false);
   const [accountAction, setAccountAction] = useState<AccountAction | null>(null);
   const [backupOpen, setBackupOpen] = useState(false);
+  const [usageRebuildOpen, setUsageRebuildOpen] = useState(false);
   const [trackingDecision, setTrackingDecision] = useState<TrackingDecision | null>(null);
   const [lifecycleOpen, setLifecycleOpen] = useState(false);
   const [modelSync, setModelSync] = useState<{ providerId: string; providerName: string } | null>(null);
@@ -84,7 +87,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         setTruncatedNotice(state.truncated);
         setResetNotice(state.reset);
         if (state.messages.length === 0) return;
-        setTurns(state.messages.map((message) => ({ role: message.role, text: message.content, surface: emptySurface, tools: [], error: null })));
+        setTurns(state.messages.map((message) => ({ role: message.role, text: message.content, surface: emptySurface, tools: [], diagnostics: [], error: null })));
       });
     }
   }, []);
@@ -109,8 +112,8 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
     setNotice(null);
     setTurns((current) => [
       ...current,
-      { role: "user", text: message, surface: emptySurface, tools: [], error: null },
-      { role: "assistant", text: "", surface: emptySurface, tools: [], error: null },
+      { role: "user", text: message, surface: emptySurface, tools: [], diagnostics: [], error: null },
+      { role: "assistant", text: "", surface: emptySurface, tools: [], diagnostics: [], error: null },
     ]);
     setStreaming(true);
     const controller = new AbortController();
@@ -144,6 +147,10 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
               setTruncatedNotice(false);
             }
             if (event.data.truncated === true) setTruncatedNotice(true);
+            const diagnostics = Array.isArray(event.data.diagnostics)
+              ? event.data.diagnostics.map((item) => String(item))
+              : [];
+            patchLast((turn) => ({ ...turn, diagnostics }));
           }
         },
         controller.signal
@@ -238,6 +245,8 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
       setReloadOpen(true);
     } else if (outcome.type === "backup") {
       setBackupOpen(true);
+    } else if (outcome.type === "usageRebuild") {
+      setUsageRebuildOpen(true);
     } else if (outcome.type === "trackingDecision") {
       setTrackingDecision(outcome.decision);
     } else if (outcome.type === "accountAction") {
@@ -327,6 +336,21 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
               {turn.surface.surfaceId ? <A2uiSurface state={turn.surface} onAction={onAction} errors={fieldErrors} /> : null}
               {turn.error ? (
                 <div className="rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2 text-[length:var(--text-table)] text-warn">{turn.error}</div>
+              ) : null}
+              {turn.diagnostics.length > 0 ? (
+                <details className="rounded-ctl border border-border/60 bg-white/60 px-2.5 py-1.5 text-[length:var(--text-caption)] text-faint">
+                  <summary className="cursor-pointer select-none">本轮诊断（{turn.diagnostics.length} 条）</summary>
+                  <ul className="mt-1 max-h-48 space-y-1 overflow-y-auto">
+                    {turn.diagnostics.map((item, diagIndex) => (
+                      <li
+                        key={diagIndex}
+                        className="font-mono text-[length:var(--text-caption)] whitespace-pre-wrap [overflow-wrap:anywhere] text-ink-2"
+                      >
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
               ) : null}
               {streaming && index === turns.length - 1 && !turn.text && !turn.error ? (
                 <div className="flex items-center gap-2 text-[length:var(--text-table)] text-faint">
@@ -444,6 +468,9 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         onInvite={(loginName, url) => setInvite({ loginName, url })}
       />
       <BackupConfirmDialog open={backupOpen} onOpenChange={setBackupOpen} />
+      {usageRebuildOpen ? (
+        <UsageRebuildConfirmDialog open={usageRebuildOpen} onOpenChange={setUsageRebuildOpen} />
+      ) : null}
       <TrackingDecisionDialog
         open={trackingDecision !== null}
         onOpenChange={(open) => {

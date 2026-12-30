@@ -185,8 +185,8 @@ class ChatToolTrimmingTests(ChatToolPermissionBase):
             self.assertEqual(tools, _tools_for_role(role), role)
             counts[role] = len(tools)
 
-        self.assertEqual(counts["platform_admin"], 120)
-        self.assertEqual(counts["internal_readonly"], 41)
+        self.assertEqual(counts["platform_admin"], 128)
+        self.assertEqual(counts["internal_readonly"], 49)
 
         self.role = "internal_readonly"
         readonly = (await self.client.get("/api/chat/info")).json()["tools"]
@@ -308,9 +308,9 @@ class UnauthorizedToolCallSseTests(ChatToolPermissionBase):
                 called: list[tuple[str, str | None]] = []
                 original_run_tool = chat_routes.run_tool
 
-                def spy(name, args, role=None):
+                def spy(name, args, role=None, account_id=None):
                     called.append((name, role))
-                    return original_run_tool(name, args, role)
+                    return original_run_tool(name, args, role, account_id)
 
                 def responder(index, body, request):
                     if index == 0:
@@ -393,9 +393,9 @@ class UnauthorizedToolCallSseTests(ChatToolPermissionBase):
                 called: list[tuple[str, str | None]] = []
                 original_run_tool = chat_routes.run_tool
 
-                def spy(name, args, role=None):
+                def spy(name, args, role=None, account_id=None):
                     called.append((name, role))
-                    return original_run_tool(name, args, role)
+                    return original_run_tool(name, args, role, account_id)
 
                 def responder(index, body, request):
                     if index == 0:

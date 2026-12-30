@@ -49,6 +49,10 @@ pub(super) const PROVIDER_CATALOG_UPDATE_SQL: &str =
 pub(super) const PROVIDER_DISPLAY_UPDATE_SQL: &str =
     "UPDATE providers SET logo = ?2, logo_color = ?3 WHERE id = ?1";
 pub(super) const ENDPOINT_DISPLAY_UPDATE_SQL: &str = "UPDATE endpoints SET input_modalities = ?2, effort_levels = ?3, effort_default = ?4 WHERE id = ?1";
+/// #349：MCP 桥接开关列，可空缺省列（迁移版本 12 补列）。缺列时想写会被校验拦下并指名。
+pub(super) const ENDPOINT_BRIDGE_COLUMN: &str = "mcp_bridge_enabled";
+pub(super) const ENDPOINT_BRIDGE_UPDATE_SQL: &str =
+    "UPDATE endpoints SET mcp_bridge_enabled = ?2 WHERE id = ?1";
 /// 读改前值的语句：核心列一份，核心列加展示列一份，按库的实际情况二选一。
 pub(super) const PROVIDER_SELECT_SQL: &str =
     "SELECT id, name, credential_ref, enabled FROM providers WHERE id = ?1";
@@ -58,8 +62,6 @@ pub(super) const PROVIDER_SELECT_CATALOG_SQL: &str = concat!(
     "SELECT id, name, credential_ref, enabled, logo, logo_color, type, website, api_key_url, sort_order",
     " FROM providers WHERE id = ?1"
 );
-pub(super) const ENDPOINT_SELECT_SQL: &str = "SELECT id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, model_version, context_window, max_output_tokens FROM endpoints WHERE id = ?1";
-pub(super) const ENDPOINT_SELECT_DISPLAY_SQL: &str = "SELECT id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, model_version, context_window, max_output_tokens, input_modalities, effort_levels, effort_default FROM endpoints WHERE id = ?1";
 
 /// 身份库的展示用列（M1.1）：组织的展示名与成本中心（M1.5）。口径同上——数据面不读，老库可以缺。
 pub(super) const ORG_DISPLAY_COLUMNS: [&str; 1] = ["name"];
@@ -359,6 +361,9 @@ pub(super) enum Op {
         effort_levels: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort_default: Option<String>,
+        /// #349：MCP 桥接开关。不传即保持原值（新建默认关闭）；只有 openai_chat 可开。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mcp_bridge_enabled: Option<bool>,
     },
     #[serde(rename = "endpoint.disable")]
     EndpointDisable { id: String },
@@ -755,6 +760,8 @@ pub(super) struct EndpointRow {
     pub(super) effort_levels: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) effort_default: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) mcp_bridge_enabled: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Clone)]

@@ -74,7 +74,7 @@ export function Tracking() {
     from: string | null;
     to: string | null;
   } | null>(null);
-  const [plan, setPlan] = useState<{ ops: Record<string, unknown>[]; proposalId: string; title: string } | null>(null);
+  const [plan, setPlan] = useState<{ ops: Record<string, unknown>[]; proposalId: string; title: string; form?: { kind: string; values: Record<string, unknown> } } | null>(null);
   const [providerList, setProviderList] = useState<Provider[]>([]);
 
   const load = useCallback(() => {
@@ -245,11 +245,11 @@ export function Tracking() {
     });
   };
 
-  const submitTargetOps = (ops: Record<string, unknown>[]) => {
+  const submitTargetOps = (ops: Record<string, unknown>[], form?: { kind: string; values: Record<string, unknown> }) => {
     const current = targetForm;
     setTargetForm(null);
     if (!current) return;
-    setPlan({ ops, proposalId: current.proposalId, title: "跟踪提案确认：" + current.proposalTitle });
+    setPlan({ ops, proposalId: current.proposalId, title: "跟踪提案确认：" + current.proposalTitle, form });
   };
 
   const notReady = error === "tracking_not_ready" || Boolean(error && (error.includes("跟踪表") || error.includes("tracking")));
@@ -464,6 +464,7 @@ export function Tracking() {
         title={plan?.title ?? ""}
         ops={plan?.ops ?? null}
         proposalId={plan?.proposalId}
+        form={plan?.form ?? null}
         onApplied={() => {
           const pid = plan?.proposalId;
           load();

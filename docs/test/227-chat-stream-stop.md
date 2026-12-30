@@ -50,8 +50,8 @@
 - `_stream_enabled` 恒返回 `True` → `test_non_stream_default_returns_whole_answer_and_consistent_log` 失败：`True is not false : 默认不应向上游要求 stream=true`。
 - `_ask_model` 强制 `stream = False` → `test_stream_mode_incremental_and_log_matches_non_stream` 失败：`2 not greater than 2 : 流式分多次增量，非流式整段一次放行`。
 - `_error_message(429)` 改为 `model_failed` → `test_upstream_errors_over_channel_close_with_fixed_message_and_no_leak` 失败：`'model_failed' != 'model_rate_limited'`。
-- `model_unreachable` 文案去掉检查提示 → `test_upstream_unreachable_closes_cleanly_without_leak` 失败：`'模型不可达' != '模型不可达（检查 CHAT_LLM_BASE_URL 与网络）'`。
-- 未配置文案缩短 → `test_unconfigured_key_returns_fixed_error_and_allows_continue` 失败：`'对话通道未配置' != '对话通道未配置：设 CHAT_LLM_API_KEY（或 DEEPSEEK_API_KEY）'`。
+- `model_unreachable` 文案去掉检查提示 → `test_upstream_unreachable_closes_cleanly_without_leak` 失败：`'模型不可达' != '模型不可达（检查模型地址配置与网络）'`。
+- 未配置文案缩短 → `test_unconfigured_key_returns_fixed_error_and_allows_continue` 失败：`'对话通道未配置' != '对话通道未配置模型密钥（请管理员配置后重启）'`。
 - `_reply` 错误分支 `turn["answer"]` 置空 → `test_timeout_keeps_emitted_partial_answer_and_fixed_message` 失败：`'' != '超时前已'`。
 - 去掉 `_inflight.discard(cid)` → `test_conversation_continues_after_cancel` 失败（后续请求返回非 200）。
 - 正常完成轮重复追加 assistant 历史 → `test_normal_completion_does_not_duplicate_history` 失败：多出一条 `{'role': 'assistant', 'content': '正常回答'}`。

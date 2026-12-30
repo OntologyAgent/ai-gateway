@@ -179,7 +179,7 @@ try {
   };
   await sendAndWaitError("这次会限流", "模型那边限流了");
   await sendAndWaitError("这次会未授权", "模型拒绝了访问（检查模型密钥配置），请稍后再试");
-  await sendAndWaitError("这次会失败", "模型服务出错了（HTTP 500），请稍后再试");
+  await sendAndWaitError("这次会失败", "模型服务出错了（HTTP 500），稍后再试");
   await composer2.fill("再问一句正常问题");
   await page.getByRole("button", { name: "发送" }).click();
   await page.getByText("已经查到。", { exact: false }).last().waitFor({ timeout: 12000 });
@@ -195,7 +195,7 @@ try {
   out.streamErrors = {
     rateLimited: (errorPageText.match(/模型那边限流了/g) ?? []).length >= 1,
     unauthorized: errorPageText.includes("模型拒绝了访问（检查模型密钥配置），请稍后再试"),
-    failed: errorPageText.includes("模型服务出错了（HTTP 500），请稍后再试"),
+    failed: errorPageText.includes("模型服务出错了（HTTP 500），稍后再试"),
     noLeak:
       !errorPageText.includes("UPSTREAM-RAW-227-SECRET-BODY") &&
       !errorPageText.includes("sk-upstream-227-secret") &&

@@ -329,7 +329,7 @@ class ChatStreamStopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(names[-2:], ["error", "done"])
         error_event = events[-2][1]
         self.assertEqual(error_event.get("code"), "internal")
-        self.assertEqual(error_event.get("message"), "服务端出错了（RuntimeError）")
+        self.assertEqual(error_event.get("message"), "服务端内部出错了，请稍后再试")
         blob = json.dumps(events, ensure_ascii=False)
         self.assertNotIn("Traceback", blob)
         self.assertNotIn("boom", blob)
@@ -337,7 +337,7 @@ class ChatStreamStopTests(unittest.IsolatedAsyncioTestCase):
         turns = self.turns(account_id="acc-227")
         self.assertEqual(len(turns), 1)
         self.assertEqual(turns[0]["status"], "error")
-        self.assertEqual(turns[0]["error"], "internal: RuntimeError")
+        self.assertEqual(turns[0]["error"], "internal")
         self.assertEqual(turns[0]["answer"], partial, "内部异常也应保留已输出的部分回答")
 
     async def test_conversation_continues_after_cancel(self) -> None:

@@ -1,8 +1,8 @@
 """#279 用量事件上游尝试次数与半开探测结果：管理面接口与对话只读工具测试。
 
 覆盖：
-- `/api/usage/events` 与 `/api/usage/events/by-request/{id}` 在固定列末尾返回
-  `upstream_attempts`、`circuit_probe`；
+- `/api/usage/events` 与 `/api/usage/events/by-request/{id}` 返回固定列（含 #352 追加的 `mcp_tool_calls`、`mcp_rounds`，末尾为
+  `upstream_attempts`、`circuit_probe`）；
 - 未迁移老库缺列时按 `null` 输出新字段，不把缺失当 0、不伪造探测类别；
 - 对话 `usage_events` 只读工具返回同名字段并更新工具说明；
 - 新字段只含整数次数与固定枚举，不含内容类字段。
@@ -45,7 +45,7 @@ LEGACY_COLUMNS = [
     "ttft_ms",
 ]
 
-EXPECTED_COLUMNS = LEGACY_COLUMNS + ["upstream_attempts", "circuit_probe"]
+EXPECTED_COLUMNS = LEGACY_COLUMNS + ["mcp_tool_calls", "mcp_rounds", "upstream_attempts", "circuit_probe"]
 
 PROBE_VALUES = {"recovered", "unrecovered", "reopened"}
 
@@ -53,7 +53,7 @@ PROBE_VALUES = {"recovered", "unrecovered", "reopened"}
 def _create_usage_db(path: Path, with_new_columns: bool) -> None:
     conn = sqlite3.connect(path)
     extra = (
-        ", upstream_attempts INTEGER, circuit_probe TEXT"
+        ", mcp_tool_calls INTEGER, mcp_rounds INTEGER, upstream_attempts INTEGER, circuit_probe TEXT"
         if with_new_columns
         else ""
     )
@@ -118,8 +118,8 @@ def _create_usage_db(path: Path, with_new_columns: bool) -> None:
                 "INSERT INTO usage_events (request_id, ts, org_id, org_kind, subject_kind, "
                 "subject_id, virtual_key_id, project_id, application_id, tool_id, model, "
                 "endpoint_id, status_code, tokens_in, tokens_out, cached_tokens, usage_state, "
-                "latency_ms, ttft_ms, upstream_attempts, circuit_probe) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "latency_ms, ttft_ms, mcp_tool_calls, mcp_rounds, upstream_attempts, circuit_probe) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     request_id,
                     ts,
@@ -140,6 +140,8 @@ def _create_usage_db(path: Path, with_new_columns: bool) -> None:
                     "captured" if tokens_in is not None else "not_captured",
                     900,
                     120,
+                    None,
+                    None,
                     attempts,
                     probe,
                 ),

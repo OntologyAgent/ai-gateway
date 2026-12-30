@@ -14,6 +14,7 @@ const COLUMNS = [
   "request_id", "ts", "org_id", "org_kind", "subject_kind", "subject_id", "virtual_key_id",
   "project_id", "application_id", "tool_id", "model", "endpoint_id", "status_code",
   "tokens_in", "tokens_out", "cached_tokens", "usage_state", "latency_ms", "ttft_ms",
+  "mcp_tool_calls", "mcp_rounds",
   "upstream_attempts", "circuit_probe",
 ].sort();
 

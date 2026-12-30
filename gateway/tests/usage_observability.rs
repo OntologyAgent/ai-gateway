@@ -2,7 +2,7 @@
 //!
 //! 全部经真实网关子进程 + 可编程 TCP 假上游 + 临时 key 库 / 登记库 / 用量库：
 //! - AC-1：重试成功、重试耗尽、多候选故障转移（含熔断跳过）、熔断直接拒绝、
-//!   进入选路前拒绝、用量库写入与 v8 迁移；
+//!   进入选路前拒绝、用量库写入与 v9 迁移（含 #352 追加的 mcp 列）；
 //! - AC-2：半开探测 `recovered` / `unrecovered` / `reopened` 与多候选归一；
 //! - AC-3：新字段不含凭据、正文或身份敏感值，既有日汇总口径不变。
 mod common;
@@ -968,7 +968,7 @@ async fn ac1_sqlite_sink_persists_new_columns_and_keeps_daily_summary() {
     pool.close().await;
 }
 
-// ─── 存储：v8 迁移与未迁移写入容错 ───────────────────────────────────────────
+// ─── 存储：v9 迁移与未迁移写入容错 ───────────────────────────────────────────
 
 const LEGACY_USAGE_DDL: &str = "
 CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
@@ -1038,8 +1038,8 @@ async fn build_legacy_usage_db(path: &std::path::Path) {
 }
 
 #[tokio::test]
-async fn ac1_usage_v8_migration_adds_nullable_columns_without_backfill() {
-    let path = temp_db_path("migrate-v8");
+async fn ac1_usage_v9_migration_adds_columns_without_backfill() {
+    let path = temp_db_path("migrate-v9");
     build_legacy_usage_db(&path).await;
     let backups = path.parent().unwrap().join("backups");
     std::fs::create_dir_all(&backups).expect("建备份目录");
@@ -1066,7 +1066,7 @@ async fn ac1_usage_v8_migration_adds_nullable_columns_without_backfill() {
         .as_array()
         .and_then(|stores| stores.iter().find(|s| s["store"] == json!("usage")))
         .unwrap_or_else(|| panic!("报告缺少 usage：{report}"));
-    assert_eq!(store["after_version"], json!(8), "{store}");
+    assert_eq!(store["after_version"], json!(9), "{store}");
 
     let cols = table_columns(&path, "usage_events").await;
     let names: Vec<&str> = column_names(&cols);
@@ -1121,7 +1121,7 @@ async fn ac1_unmigrated_usage_db_write_is_counted_not_blocking() {
     let (addr, _accepts) = spawn_fake(vec![Behavior::RespondOk]).await;
     let usage_path = temp_db_path("unmigrated");
     build_legacy_usage_db(&usage_path).await;
-    // 模拟未迁移老库：旧表缺两个新列，也没有 v8 记录。
+    // 模拟未迁移老库：旧表缺新列，也没有迁移记录。
     let usage_text = usage_path.to_string_lossy().into_owned();
     let admin = common::random_token();
     let extra = [

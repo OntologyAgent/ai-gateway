@@ -91,11 +91,18 @@ class OverviewUsageWindowTests(PortalTestBase):
         """跨统计时区零点仍统计零点前最后 24 小时；failed/rejected/by_status 与总数恒等。"""
         now = datetime.now(timezone.utc)
         utc_minutes = now.hour * 60 + now.minute
-        # 选一个 ±14 小时内的统计时区偏移，让当地时刻落在大约 00:05
+        # 选一个合法统计时区偏移（-720..840 分钟），让当地时刻落在大约 00:05；
+        # UTC 12:06–14:05 时 5-utc_minutes 会低于 -12:00 下限，按合法范围回绕吸收。
         if utc_minutes <= 14 * 60 + 5:
             offset = 5 - utc_minutes
         else:
             offset = 24 * 60 + 5 - utc_minutes
+        if offset < -720:
+            offset += 24 * 60
+        if offset > 840:
+            offset -= 24 * 60
+        self.assertGreaterEqual(offset, -720)
+        self.assertLessEqual(offset, 840)
         self._set_stats_offset(offset)
         local_now = now + timedelta(minutes=offset)
         local_midnight = local_now.replace(hour=0, minute=0, second=0, microsecond=0)

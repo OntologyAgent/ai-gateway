@@ -8,7 +8,7 @@ import { operationLabel } from "@/components/app/changeFormat";
 import { fetchChanges, fetchProviders, type ChangeRecord, type Provider } from "@/lib/changes";
 import { fetchEndpoints, type EndpointsPayload } from "@/lib/endpoints";
 import { fetchKeys, fmtTimeShort, type KeysPayload } from "@/lib/keys";
-import { fetchUsageWindowSummary, usageWindowRates, type UsageWindowSummary } from "@/lib/usage";
+import { fetchOverviewWindowSummary, usageWindowRates, type OverviewWindowSummary } from "@/lib/usage";
 import {
   fetchGatewayCircuits,
   fetchGatewayVersion,
@@ -66,7 +66,7 @@ type OverviewData = {
   providers: Loaded<Provider[]>;
   endpoints: Loaded<EndpointsPayload>;
   keys: Loaded<KeysPayload>;
-  usage: Loaded<UsageWindowSummary>;
+  usage: Loaded<OverviewWindowSummary>;
   changes: Loaded<ChangeRecord[]>;
   tracking: Loaded<TrackingOverview>;
 };
@@ -128,7 +128,7 @@ export function Overview() {
       settle(fetchProviders()),
       settle(fetchEndpoints()),
       settle(fetchKeys()),
-      settle(fetchUsageWindowSummary(24)),
+      settle(fetchOverviewWindowSummary(24)),
       settle(fetchChanges(5)),
       settle(fetchTrackingOverview()),
     ]).then(([version, snapshot, circuits, providers, endpoints, keys, usage, changes, tracking]) => {

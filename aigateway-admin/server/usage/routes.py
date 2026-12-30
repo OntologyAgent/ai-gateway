@@ -746,6 +746,32 @@ def _events_scope_where(scope) -> tuple[list[str], list]:
     return where, args
 
 
+@router.get("/api/usage/events/summary")
+async def usage_events_summary(
+    request: Request,
+    hours: float = Query(24, gt=0, le=24 * 366),
+) -> JSONResponse:
+    """最近 hours 小时用量事件汇总（滚动窗口，按 UTC 计算，不受统计时区零点影响）。
+
+    只读 usage_events，与 /api/usage/events 同时间窗与数据范围；一次 GROUP BY status_code
+    算出 total / failed（5xx）/ rejected（仅 401 与 429，与日汇总同定义；既有
+    /api/usage/events 的 rejected 仍按 4xx，两者口径不同）/ by_status。
+    """
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    if (resp := main._usage_ready()) is not None:
+        return resp
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    where, args = _events_scope_where(scope)
+    try:
+        body = summarize_events_window(main.USAGE_DB, hours=hours, where=where, args=args)
+    except sqlite3.Error as exc:
+        return JSONResponse({"error": "usage_db_unreadable", "detail": str(exc)}, status_code=503)
+    return JSONResponse({"sampled_at": main._now_iso(), **body})
+
+
 def _normalize_event_time(raw) -> str | None:
     """把 from/to 统一成落库用的 UTC 秒级文本；闭开区间由调用方按 >= / < 比较。"""
     if raw is None:

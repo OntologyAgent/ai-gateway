@@ -71,7 +71,7 @@ function propExpression(source, prop) {
 }
 
 test("AC-1 usage.ts 新增近 24 小时窗口汇总请求函数，默认 hours=24 并透传小时", async () => {
-  const fetchWindowSummary = exported("fetchUsageWindowSummary");
+  const fetchWindowSummary = exported("fetchOverviewWindowSummary");
   const calls = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
@@ -131,10 +131,11 @@ test("AC-1 窗口汇总可用率与错误率按 total/failed/rejected 计算，�
 test("AC-1 概览用量块改读近 24 小时窗口数据源，文案与状态码分布口径同步", () => {
   const overview = readSource("pages/Overview.tsx");
   assert.doesNotMatch(overview, /fetchUsageSummary/, "概览不应再调今日自然日的日汇总 fetchUsageSummary");
+  assert.doesNotMatch(overview, /fetchUsageWindowSummary/, "概览不应调用健康页的 fetchUsageWindowSummary（#206，/api/usage/events/summary）");
   assert.match(
     overview,
-    /fetchUsageWindowSummary\(\s*(?:24)?\s*\)/,
-    "概览应调用 fetchUsageWindowSummary（默认或显式 hours=24）",
+    /fetchOverviewWindowSummary\(\s*(?:24)?\s*\)/,
+    "概览应调用 fetchOverviewWindowSummary（默认或显式 hours=24；#206 已占用 fetchUsageWindowSummary）",
   );
   assert.match(overview, /usageWindowRates\(/, "概览应使用 usageWindowRates 按 total/failed/rejected 计算比率");
   assert.match(overview, /usage\.total/, "请求总数应取新响应 total");
@@ -200,14 +201,19 @@ test("AC-2 待处理熔断主数值只计打开中线路，半开探测在提示
   assert.doesNotMatch(toneExpr, /halfCount/, "警示色不应随半开数量变化");
 });
 
-test("既有健康页打开中计数与日汇总接线保持不变", () => {
+test("既有健康页打开中计数与日汇总函数保留（健康页失败统计按 #206 改用滚动汇总）", () => {
   const health = readSource("pages/Health.tsx");
   assert.match(
     health,
     /const openCount = items\.filter\(\(item\) => item\.state === "open"\)\.length;/,
     "健康页「熔断（打开中）」仍按 state === open 计数",
   );
-  assert.match(health, /fetchUsageSummary\(1\)/, "健康页仍读既有日汇总");
+  assert.match(
+    health,
+    /fetchUsageWindowSummary\(\s*\{\s*hours:\s*24\s*,?\s*\}\s*\)/,
+    "健康页失败统计按 #206 使用滚动窗口汇总 fetchUsageWindowSummary({ hours: 24 })",
+  );
+  assert.doesNotMatch(health, /fetchUsageSummary\(/, "健康页不再读今日自然日日汇总（#206 口径统一为近 24 小时）");
   assert.ok(health.includes("半开探测"));
 
   const usageSource = readSource("lib/usage.ts");

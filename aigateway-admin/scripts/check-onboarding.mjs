@@ -991,7 +991,7 @@ async function main() {
   for (const action of ["identity.read", "catalog.read", "key.read", "usage.summary.read", "user.read", "team.read", "project.read", "team.invite"]) {
     assert(aliceActions.includes(action), "internal_member 应包含绑定范围动作：" + action);
   }
-  for (const action of ["onboarding.write", "org.invite", "sso.write", "config.read", "audit.read", "account.read", "chat.use"]) {
+  for (const action of ["onboarding.read", "onboarding.write", "org.invite", "sso.write", "config.read", "audit.read", "account.read", "chat.use"]) {
     assert(!aliceActions.includes(action), "internal_member 不应包含动作：" + action);
   }
   await aliceUI.ctx.close();
@@ -1250,7 +1250,7 @@ async function main() {
   const teamOrgInv = await teamAdminApi.req("GET", "/api/organizations/org-a/invitations");
   assert(teamOrgInv.status === 403 && teamOrgInv.json.action === "org.invite", "内部成员无组织邀请权限");
   const teamOnboarding = await teamAdminApi.req("GET", "/api/onboarding/mail");
-  assert(teamOnboarding.status === 403 && teamOnboarding.json.action === "onboarding.write", "内部成员无入驻配置权限");
+  assert(teamOnboarding.status === 403 && teamOnboarding.json.action === "onboarding.read", "内部成员无入驻配置读权限");
   await gotoPath(teamAdminUI.page, "/onboarding");
   await teamAdminUI.page.locator("h1", { hasText: "安全设置" }).waitFor({ timeout: 15000 });
   assert(teamAdminUI.page.url().endsWith("/security"), "内部成员访问入驻页被转到安全设置");
@@ -1494,15 +1494,17 @@ async function main() {
   const viewerUI = await uiLogin(browser, "viewer", P_VIEWER);
   await viewerUI.page.getByRole("link", { name: "组织管理", exact: true }).first().waitFor({ timeout: 15000 });
   const viewerShell = await viewerUI.page.evaluate(() => document.body.innerText);
-  assert(!viewerShell.includes("账号入驻") && !viewerShell.includes("权限对照"), "内部只读看不到入驻与权限对照入口");
+  assert(viewerShell.includes("账号入驻") && !viewerShell.includes("权限对照"), "内部只读可见入驻只读入口、看不到权限对照");
   await gotoPath(viewerUI.page, "/organizations/org-a");
   await viewerUI.page.getByRole("heading", { name: "示例组织", exact: true }).waitFor({ timeout: 15000 });
   assert((await viewerUI.page.getByRole("button", { name: "邀请成员", exact: true }).count()) === 0, "无组织邀请权限不显示邀请按钮");
   const viewerOrgText = await viewerUI.page.evaluate(() => document.body.innerText);
   assert(!viewerOrgText.includes("邀请记录"), "无组织邀请权限不显示邀请记录");
   await gotoPath(viewerUI.page, "/onboarding");
-  await viewerUI.page.locator("h1", { hasText: "安全设置" }).waitFor({ timeout: 15000 });
-  assert(viewerUI.page.url().endsWith("/security"), "无入驻权限访问入驻页被转到安全设置");
+  await viewerUI.page.getByRole("heading", { name: "账号入驻", exact: true }).waitFor({ timeout: 15000 });
+  assert(!viewerUI.page.url().endsWith("/security"), "内部只读可按 onboarding.read 只读查看入驻页");
+  assert((await viewerUI.page.getByRole("button", { name: "保存邮件配置", exact: true }).count()) === 0, "无 onboarding.write 不显示保存邮件配置");
+  assert((await viewerUI.page.getByRole("button", { name: "保存策略", exact: true }).count()) === 0, "无 onboarding.write 不显示保存策略");
   await viewerUI.ctx.close();
 
   const externalUI = await uiLogin(browser, "extuser", P_EXT);
@@ -1514,15 +1516,18 @@ async function main() {
 
   const viewerApi = await apiLogin("viewer", P_VIEWER);
   const externalApi = await apiLogin("extuser", P_EXT);
+  for (const [path, name] of [["/api/onboarding/mail", "邮件配置"], ["/api/onboarding/policy", "入驻策略"], ["/api/onboarding/mail/templates", "模板"], ["/api/onboarding/deliveries", "投递记录"]]) {
+    const viewerGet = await viewerApi.req("GET", path);
+    assert(viewerGet.status === 200, "内部只读可读" + name);
+    assert(!viewerGet.text.includes("password_ciphertext"), "内部只读读" + name + "不含凭据密文");
+    const extGet = await externalApi.req("GET", path);
+    assert(extGet.status === 403 && extGet.json.action === "onboarding.read", "外部账号读" + name + " 403");
+  }
   for (const [client, label] of [[viewerApi, "内部只读"], [externalApi, "外部账号"]]) {
-    const mailGet = await client.req("GET", "/api/onboarding/mail");
-    assert(mailGet.status === 403 && mailGet.json.action === "onboarding.write", label + "读邮件配置 403");
     const mailPut = await client.req("PUT", "/api/onboarding/mail", { enabled: false });
     assert(mailPut.status === 403 && mailPut.json.action === "onboarding.write", label + "写邮件配置 403");
     const testPost = await client.req("POST", "/api/onboarding/mail/test", { to: "blocked@example.com" });
     assert(testPost.status === 403 && testPost.json.action === "onboarding.write", label + "测试邮件 403");
-    const policyGet = await client.req("GET", "/api/onboarding/policy");
-    assert(policyGet.status === 403 && policyGet.json.action === "onboarding.write", label + "读入驻策略 403");
     const policyPut = await client.req("PUT", "/api/onboarding/policy", { self_registration_enabled: false });
     assert(policyPut.status === 403 && policyPut.json.action === "onboarding.write", label + "写入驻策略 403");
     const orgList = await client.req("GET", "/api/organizations/org-a/invitations");

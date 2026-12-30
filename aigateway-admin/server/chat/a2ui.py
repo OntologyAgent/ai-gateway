@@ -1476,6 +1476,202 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 rows,
             )
         ], []
+    if name == "onboarding_mail_settings":
+        rows = [
+            ["启用系统邮件", "是" if result.get("enabled") else "否"],
+            ["SMTP 主机", str(result.get("host") or "—")],
+            ["端口", str(result.get("port") if result.get("port") is not None else "—")],
+            ["加密方式", str(result.get("security") or "—")],
+            ["账号名", str(result.get("username") or "—")],
+            [
+                "发件人",
+                (str(result.get("from_name") or "") + (" <" + str(result.get("from_address")) + ">" if result.get("from_address") else "")).strip()
+                or "—",
+            ],
+            ["回复邮箱", str(result.get("reply_to") or "—")],
+            ["支持邮箱", str(result.get("support_email") or "—")],
+            ["站点名称", str(result.get("site_name") or "—")],
+            ["访问地址", str(result.get("public_base_url") or "—")],
+            ["授权码已配置", "是" if result.get("password_configured") else "否"],
+            ["授权码设置时间", str(result.get("password_set_at") or "—")],
+            ["系统邮件密钥可用", "是" if result.get("secret_key_available") else "否"],
+            ["更新人", str(result.get("updated_by") or "—")],
+            ["更新时间", str(result.get("updated_at") or "—")],
+        ]
+        return [table_block(prefix + "-mail-settings", "入驻系统邮件配置", ["配置项", "值"], rows)], []
+    if name == "list_onboarding_templates":
+        if isinstance(result.get("templates"), list):
+            rows = [
+                [
+                    str(item.get("template_key") or "—"),
+                    str(item.get("subject") or "—"),
+                    "v" + str(item.get("version") if item.get("version") is not None else "—"),
+                    str(item.get("updated_by") or "—"),
+                    str(item.get("updated_at") or "—"),
+                    str(item.get("html_length") if item.get("html_length") is not None else "—"),
+                    str(item.get("text_length") if item.get("text_length") is not None else "—"),
+                ]
+                for item in result.get("templates", [])[:MAX_TABLE_ROWS]
+                if isinstance(item, dict)
+            ]
+            return [
+                table_block(
+                    prefix + "-onboarding-templates",
+                    "入驻邮件模板",
+                    ["模板键", "主题", "版本", "更新人", "更新时间", "HTML 字数", "纯文字数"],
+                    rows,
+                )
+            ], []
+        rows = [
+            [
+                str(result.get("template_key") or "—"),
+                str(result.get("subject") or "—"),
+                "v" + str(result.get("version") if result.get("version") is not None else "—"),
+                str(len(result.get("html_body") or "")),
+                str(len(result.get("text_body") or "")),
+                str(result.get("updated_by") or "—"),
+                str(result.get("updated_at") or "—"),
+            ]
+        ]
+        return [
+            table_block(
+                prefix + "-onboarding-template",
+                "入驻邮件模板内容",
+                ["模板键", "主题", "版本", "HTML 字数", "纯文字数", "更新人", "更新时间"],
+                rows,
+            )
+        ], []
+    if name == "onboarding_policy":
+        validation = result.get("validation") if isinstance(result.get("validation"), dict) else {}
+        warnings = result.get("public_domain_warnings") if isinstance(result.get("public_domain_warnings"), list) else []
+        field_keys = validation.get("fields") if isinstance(validation.get("fields"), dict) else {}
+        rows = [
+            ["自助注册", "开启" if result.get("self_registration_enabled") else "关闭"],
+            ["允许邮箱域名", "、".join(str(item) for item in (result.get("allowed_email_domains") or [])) or "—"],
+            ["默认账号类型", str(result.get("default_account_kind") or "—")],
+            ["默认全局角色", str(result.get("default_role") or "—")],
+            ["默认组织", str(result.get("default_organization_id") or "—")],
+            ["默认组织角色", str(result.get("default_org_role") or "—")],
+            ["默认团队", str(result.get("default_team_id") or "—")],
+            ["默认团队角色", str(result.get("default_team_role") or "—")],
+            ["默认项目", str(result.get("default_project_id") or "—")],
+            ["默认模型", "、".join(str(item) for item in (result.get("default_models") or [])) or "—"],
+            [
+                "校验结果",
+                "通过" if validation.get("valid") else ("未通过：" + ("、".join(str(key) for key in field_keys) or "见校验字段")),
+            ],
+            ["公共域名提醒", "；".join(str(item) for item in warnings) or "—"],
+            ["更新人", str(result.get("updated_by") or "—")],
+            ["更新时间", str(result.get("updated_at") or "—")],
+        ]
+        return [table_block(prefix + "-onboarding-policy", "入驻默认开通策略", ["配置项", "值"], rows)], []
+    if name == "list_onboarding_deliveries":
+        rows = [
+            [
+                str(item.get("created_at") or "—"),
+                str(item.get("mail_type") or "—"),
+                str(item.get("recipient_email") or "—"),
+                (str(item.get("template_key") or "—") + (" v" + str(item.get("template_version")) if item.get("template_version") else "")),
+                (str(item.get("related_kind") or "—") + (" / " + str(item.get("related_id")) if item.get("related_id") else "")),
+                str(item.get("status") or "—"),
+                str(item.get("attempts") if item.get("attempts") is not None else 0),
+                str(item.get("next_attempt_at") if item.get("next_attempt_at") is not None else "—"),
+                str(item.get("last_error") or "—"),
+            ]
+            for item in (result.get("deliveries") or [])[:MAX_TABLE_ROWS]
+            if isinstance(item, dict)
+        ]
+        return [
+            table_block(
+                prefix + "-onboarding-deliveries",
+                "入驻邮件投递记录",
+                ["创建时间", "类型", "收件人", "模板/版本", "关联", "状态", "尝试", "下次重试", "最近错误"],
+                rows,
+            )
+        ], []
+    if name == "list_sso_providers":
+        rows = [
+            [
+                str(item.get("provider_id") or "—"),
+                str(item.get("display_name") or "—"),
+                str(item.get("icon") or "—"),
+            ]
+            for item in (result.get("providers") or [])[:MAX_TABLE_ROWS]
+            if isinstance(item, dict)
+        ]
+        return [table_block(prefix + "-sso-providers", "单点登录提供商", ["提供商", "显示名", "图标"], rows)], []
+    if name == "list_sso_identities":
+        rows = [
+            [
+                str(item.get("provider") or "—"),
+                str(item.get("external_subject") or "—"),
+                str(item.get("email_at_provider") or "—"),
+                str(item.get("verified_at") or "—"),
+                str(item.get("last_login_at") or "—"),
+                str(item.get("created_at") or "—"),
+            ]
+            for item in (result.get("identities") or [])[:MAX_TABLE_ROWS]
+            if isinstance(item, dict)
+        ]
+        return [
+            table_block(
+                prefix + "-sso-identities",
+                "外部身份绑定",
+                ["提供商", "外部主体", "提供商侧邮箱", "验证时间", "最近登录", "绑定时间"],
+                rows,
+            )
+        ], []
+    if name == "list_catalog_models":
+        rows = [
+            [
+                str(item.get("id") or "—"),
+                str(item.get("display_name") or "—"),
+                str(item.get("status") or "—"),
+                str(item.get("default_context_window") if item.get("default_context_window") is not None else "—"),
+                str(item.get("default_max_output_tokens") if item.get("default_max_output_tokens") is not None else "—"),
+                "—" if item.get("public_price") is None else str(item.get("public_price")),
+                str(item.get("description") or "—"),
+            ]
+            for item in (result.get("models") or [])[:MAX_TABLE_ROWS]
+            if isinstance(item, dict)
+        ]
+        blocks = [
+            table_block(
+                prefix + "-catalog-models",
+                "对外模型目录",
+                ["模型", "显示名", "状态", "上下文", "输出上限", "对外单价", "说明"],
+                rows,
+            )
+        ]
+        note = str(result.get("pricing_note") or "").strip()
+        if note:
+            blocks.append(text_block(prefix + "-catalog-note", note, "normal"))
+        return blocks, []
+    if name == "list_denied_requests":
+        rows = [
+            [
+                str(item.get("ts") or "—"),
+                str(item.get("request_id") or "—"),
+                str(item.get("path") or "—"),
+                str(item.get("status_code") if item.get("status_code") is not None else "—"),
+                str(item.get("reason") or "—"),
+                str(item.get("key_prefix") or "—"),
+                str(item.get("source_ip") or "—"),
+                str(item.get("client_id") or "—"),
+                str(item.get("detail") or "—"),
+                str(item.get("organization_id") or "—"),
+            ]
+            for item in (result.get("rejected") or [])[:MAX_TABLE_ROWS]
+            if isinstance(item, dict)
+        ]
+        return [
+            table_block(
+                prefix + "-denied-requests",
+                "被拒请求",
+                ["时间", "请求编号", "路径", "状态码", "原因", "密钥前缀", "来源地址", "客户端", "明细", "组织"],
+                rows,
+            )
+        ], []
     if name.startswith("propose_") and isinstance(result.get("form"), dict):
         return [form_block_from_spec(result, prefix + "-form")], []
     if name == "propose_change":

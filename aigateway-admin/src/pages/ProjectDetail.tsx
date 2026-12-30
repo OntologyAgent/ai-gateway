@@ -16,7 +16,7 @@ import { fetchProjectDetail, type ProjectDetailPayload } from "@/lib/identity";
 import { fetchGatewaySchema } from "@/lib/gateway";
 import { useCan } from "@/lib/permissions";
 
-type Pending = { title: string; ops: Record<string, unknown>[]; issuing?: boolean; label?: string; deleting?: boolean };
+type Pending = { title: string; ops: Record<string, unknown>[]; form?: { kind: string; values: Record<string, unknown> }; issuing?: boolean; label?: string; deleting?: boolean };
 
 export function ProjectDetail() {
   const { id = "" } = useParams<{ id: string }>();
@@ -168,10 +168,10 @@ export function ProjectDetail() {
         initialGrantType="service_account"
         fixedTeamId={project.team_id ?? undefined}
         fixedProjectId={project.id}
-        onSubmit={(ops) => {
+        onSubmit={(ops, form) => {
           const label = "项目 " + project.id + " 服务账号";
           setKeyFormOpen(false);
-          setPending({ title: "签发密钥 · " + label, ops, issuing: true, label });
+          setPending({ title: "签发密钥 · " + label, ops, form, issuing: true, label });
         }}
       />
       <PlanApplyDialog
@@ -179,6 +179,7 @@ export function ProjectDetail() {
         onOpenChange={(open) => { if (!open) setPending(null); }}
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
+        form={pending?.form ?? null}
         onApplied={pending?.deleting ? () => { setPending(null); navigate("/projects"); } : load}
         onSecret={pending?.issuing ? (secret) => setIssued({ secret, label: pending.label ?? "" }) : undefined}
       />

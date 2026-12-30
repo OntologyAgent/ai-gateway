@@ -35,6 +35,7 @@ type Form = {
   context_window: string;
   max_output_tokens: string;
   enabled: string;
+  mcp_bridge_enabled: string;
 };
 
 type FieldErrors = Partial<
@@ -67,6 +68,7 @@ const EMPTY: Form = {
   context_window: "",
   max_output_tokens: "",
   enabled: "1",
+  mcp_bridge_enabled: "0",
 };
 
 /** 表单只产出变更文档（ops），校验与落库都在网关二进制里做。 */
@@ -138,6 +140,7 @@ export function EndpointFormSheet({
           context_window: endpoint.context_window ? String(endpoint.context_window) : "",
           max_output_tokens: endpoint.max_output_tokens ? String(endpoint.max_output_tokens) : "",
           enabled: endpoint.enabled ? "1" : "0",
+          mcp_bridge_enabled: endpoint.mcp_bridge_enabled ? "1" : "0",
         } as Form,
         // 模态的空数组过不了网关校验（必须含文本），不可能是正常登记，按没登记回填
         modalities: endpoint.input_modalities?.length ? endpoint.input_modalities : null,
@@ -254,6 +257,8 @@ export function EndpointFormSheet({
     if (modalityList) op.input_modalities = modalityList;
     if (effortLevels) op.effort_levels = effortLevels;
     if (effortDefault) op.effort_default = effortDefault;
+    // 只在 openai_chat 显示与提交；其它协议不传这个键，避免把库里的旧值带成非法开启。
+    if (form.native_format === "openai_chat") op.mcp_bridge_enabled = form.mcp_bridge_enabled === "1";
     onSubmit([op], { kind: "endpoint_upsert", values });
   };
 
@@ -335,6 +340,24 @@ export function EndpointFormSheet({
               </SelectContent>
             </Select>
           </FormField>
+
+          {form.native_format === "openai_chat" ? (
+            <FormField
+              id="ep-bridge"
+              label="MCP 桥接"
+              help="仅 OpenAI Chat 接入点可开；开启后带 mcp_servers / mcp_toolset 的请求由网关连接 HTTPS MCP 服务器并执行工具循环。"
+            >
+              <Select value={form.mcp_bridge_enabled} onValueChange={(v) => patch("mcp_bridge_enabled", v)}>
+                <SelectTrigger id="ep-bridge" className="h-9 w-full rounded-ctl text-[length:var(--text-control)]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="0" className="text-[length:var(--text-control)]">关闭</SelectItem>
+                  <SelectItem value="1" className="text-[length:var(--text-control)]">开启</SelectItem>
+                </SelectContent>
+              </Select>
+            </FormField>
+          ) : null}
 
           <FormField
             id="ep-base"

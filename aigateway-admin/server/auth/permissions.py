@@ -34,7 +34,7 @@ INTERNAL_ROLES: tuple[str, ...] = (
     "platform_admin", "ops", "cost_admin", "internal_readonly",
 )
 
-# (动作编号, 类别, 动作说明)；全部 34 条均为动作（不入矩阵的说明条目在下方单独维护）
+# (动作编号, 类别, 动作说明)；全部 35 条均为动作（不入矩阵的说明条目在下方单独维护）
 ACTION_ROWS: list[tuple[str, str, str]] = [
     ("system.read", "只读", "看健康、版本、配置项、库结构、快照 / 待重载、路由表、熔断、接入方模板、迁移状态、事件通道健康、容量与性能"),
     ("identity.read", "只读", "看组织、用户、团队、项目、Agent、归属字典、成本中心、组织联系人"),
@@ -65,6 +65,7 @@ ACTION_ROWS: list[tuple[str, str, str]] = [
     ("team.write", "写", "维护团队与团队成员（新建、修改、启停、成员角色）"),
     ("project.read", "只读", "看项目列表与详情（所属团队、项目下密钥）"),
     ("project.write", "写", "维护项目（新建、修改、停用）"),
+    ("onboarding.read", "只读", "看平台入驻邮件配置与模板、默认开通策略、投递记录、待重试投递、单点登录提供商与外部身份绑定（不含凭据）"),
     ("onboarding.write", "写", "维护平台入驻邮件配置、模板、自助注册与默认开通策略"),
     ("org.invite", "写", "创建、重发与撤销组织邀请"),
     ("team.invite", "写", "创建、重发与撤销团队邀请（同时要求团队管理员范围）"),
@@ -106,6 +107,7 @@ MATRIX_ZH: dict[str, dict[str, str]] = {
     "team.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "internal_member": "禁止", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
     "project.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "internal_member": "仅绑定范围", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
     "project.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "internal_member": "禁止", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "按令牌授权"},
+    "onboarding.read": {"platform_admin": "允许", "ops": "允许", "cost_admin": "允许", "internal_readonly": "允许", "internal_member": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "永不授予"},
     "onboarding.write": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "internal_member": "禁止", "org_admin": "禁止", "org_member": "禁止", "machine": "永不授予"},
     "org.invite": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "internal_member": "禁止", "org_admin": "仅绑定范围", "org_member": "禁止", "machine": "永不授予"},
     "team.invite": {"platform_admin": "允许", "ops": "禁止", "cost_admin": "禁止", "internal_readonly": "禁止", "internal_member": "仅绑定范围", "org_admin": "仅绑定范围", "org_member": "仅绑定范围", "machine": "永不授予"},
@@ -276,6 +278,14 @@ READ_TOOL_ACTIONS: dict[str, str] = {
     "list_accounts": "account.read",
     "list_permission_matrix": "account.read",
     "list_auth_events": "audit.read",
+    "onboarding_mail_settings": "onboarding.read",
+    "list_onboarding_templates": "onboarding.read",
+    "onboarding_policy": "onboarding.read",
+    "list_onboarding_deliveries": "onboarding.read",
+    "list_sso_providers": "onboarding.read",
+    "list_sso_identities": "onboarding.read",
+    "list_catalog_models": "catalog.read",
+    "list_denied_requests": "audit.read",
 }
 WRITE_KIND_ACTIONS: dict[str, str] = {
     "org_upsert": "identity.write",
@@ -424,15 +434,15 @@ _ACTION_ROUTES = (
     ("POST", r"^/api/auth/accounts/[^/]+/invitations/[^/]+/revoke$", "account.write"),
     ("GET", r"^/api/auth/accounts/[^/]+/identities$", "account.read"),
     ("DELETE", r"^/api/auth/accounts/[^/]+/identities/[^/]+$", "sso.write"),
-    ("GET", r"^/api/onboarding/mail$", "onboarding.write"),
+    ("GET", r"^/api/onboarding/mail$", "onboarding.read"),
     ("PUT", r"^/api/onboarding/mail$", "onboarding.write"),
     ("POST", r"^/api/onboarding/mail/test$", "onboarding.write"),
-    ("GET", r"^/api/onboarding/mail/templates$", "onboarding.write"),
+    ("GET", r"^/api/onboarding/mail/templates$", "onboarding.read"),
     ("PUT", r"^/api/onboarding/mail/templates/[^/]+$", "onboarding.write"),
     ("POST", r"^/api/onboarding/mail/templates/[^/]+/(preview|reset|test)$", "onboarding.write"),
-    ("GET", r"^/api/onboarding/policy$", "onboarding.write"),
+    ("GET", r"^/api/onboarding/policy$", "onboarding.read"),
     ("PUT", r"^/api/onboarding/policy$", "onboarding.write"),
-    ("GET", r"^/api/onboarding/deliveries$", "onboarding.write"),
+    ("GET", r"^/api/onboarding/deliveries$", "onboarding.read"),
     ("POST", r"^/api/onboarding/deliveries/[^/]+/retry$", "onboarding.write"),
     ("POST", r"^/api/onboarding/jobs/[^/]+/retry$", "onboarding.write"),
     ("GET", r"^/api/model-groups$", "config.read"),

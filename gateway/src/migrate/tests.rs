@@ -272,7 +272,7 @@ async fn fresh_keys_and_usage_match_the_expected_columns() {
     let (_usage_dir, usage) = temp_store("fresh-usage");
     let usage_report = run_store(&store("usage", &usage, USAGE), false, None).await;
     assert!(usage_report.ok, "{usage_report:?}");
-    assert_eq!(usage_report.after_version, 7);
+    assert_eq!(usage_report.after_version, 8);
     assert_eq!(
         columns_of(&usage, "usage_events").await,
         [
@@ -303,6 +303,8 @@ async fn fresh_keys_and_usage_match_the_expected_columns() {
             "user_id",
             "team_id",
             "agent_id",
+            "upstream_attempts",
+            "circuit_probe",
         ]
     );
     assert_eq!(
@@ -389,7 +391,7 @@ async fn usage_v2_backfills_daily_from_existing_events() {
         .await;
     let report = run_store(&store("usage", &path, USAGE), false, None).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 7);
+    assert_eq!(report.after_version, 8);
     let pool = open(&path, true).await.expect("只读打开");
     let rows = sqlx::query("SELECT * FROM usage_daily ORDER BY status_code")
         .fetch_all(&pool)
@@ -409,7 +411,7 @@ async fn usage_v2_backfills_daily_from_existing_events() {
     assert!(again.ok, "{again:?}");
     assert!(again.pending.is_empty());
     assert!(again.applied.is_empty());
-    assert_eq!(again.after_version, 7);
+    assert_eq!(again.after_version, 8);
 }
 
 /// 用量迁移配合统计时区偏移：回填按偏移归日，meta 记录偏移；再迁一次不重算。
@@ -432,7 +434,7 @@ async fn usage_daily_backfill_uses_the_configured_day_offset() {
         .await;
     let report = run_store_with(&store("usage", &path, USAGE), false, None, Some(480)).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 7);
+    assert_eq!(report.after_version, 8);
     let pool = open(&path, true).await.expect("只读打开");
     let days: Vec<(String, i64)> = sqlx::query("SELECT day, calls FROM usage_daily ORDER BY day")
         .fetch_all(&pool)
@@ -887,7 +889,7 @@ async fn usage_v5_backfills_user_and_agent_dimensions() {
         .await;
     let report = run_store(&store("usage", &path, USAGE), false, None).await;
     assert!(report.ok, "{report:?}");
-    assert_eq!(report.after_version, 7);
+    assert_eq!(report.after_version, 8);
 
     let pool = open(&path, true).await.expect("只读打开");
     let events = sqlx::query(
@@ -931,7 +933,7 @@ async fn usage_v5_backfills_user_and_agent_dimensions() {
     let again = run_store(&store("usage", &path, USAGE), false, None).await;
     assert!(again.ok, "{again:?}");
     assert!(again.pending.is_empty());
-    assert_eq!(again.after_version, 7);
+    assert_eq!(again.after_version, 8);
 }
 
 /// 登记库 v9：quota_policies 作用域扩到身份模型六类，已有策略原样保留，新 scope 可写入。
@@ -1152,8 +1154,8 @@ async fn prepare_store_267(dir: PathBuf, kind: &'static str) -> PreparedStore267
     let (name, migrations, before_version, latest_version) = match kind {
         "registry" => ("registry", REGISTRY, 7, 11),
         "keys" => ("keys", KEYS, 9, 14),
-        "usage" => ("usage", USAGE, 6, 7),
-        "usage_v5" => ("usage", USAGE, 5, 7),
+        "usage" => ("usage", USAGE, 6, 8),
+        "usage_v5" => ("usage", USAGE, 5, 8),
         other => panic!("未知样本类型：{other}"),
     };
     let reference = dir.join("reference.db");
@@ -1214,7 +1216,9 @@ async fn prepare_store_267(dir: PathBuf, kind: &'static str) -> PreparedStore267
             exec(
                 &path,
                 "DELETE FROM schema_migrations WHERE version > 6;
-                 ALTER TABLE rejected_requests DROP COLUMN organization_id;",
+                 ALTER TABLE rejected_requests DROP COLUMN organization_id;
+                 ALTER TABLE usage_events DROP COLUMN upstream_attempts;
+                 ALTER TABLE usage_events DROP COLUMN circuit_probe;",
             )
             .await;
             insert_usage_rows_267(&path).await;
@@ -1224,6 +1228,8 @@ async fn prepare_store_267(dir: PathBuf, kind: &'static str) -> PreparedStore267
                 &path,
                 "DELETE FROM schema_migrations WHERE version > 5;
                  ALTER TABLE rejected_requests DROP COLUMN organization_id;
+                 ALTER TABLE usage_events DROP COLUMN upstream_attempts;
+                 ALTER TABLE usage_events DROP COLUMN circuit_probe;
                  ALTER TABLE usage_events ADD COLUMN customer_id TEXT;
                  DROP TABLE usage_daily;
                  CREATE TABLE usage_daily (
@@ -1630,16 +1636,29 @@ async fn assert_uncommitted_step_rolled_back_267(kind: &str, path: &Path) {
         "usage" => {
             let rejected = columns_of(path, "rejected_requests").await;
             assert!(
-                !rejected.contains(&"organization_id".to_string()),
-                "第 7 版未提交，不应留下 organization_id 列：{rejected:?}"
+                rejected.contains(&"organization_id".to_string()),
+                "第 7 版已提交，rejected_requests 应保留 organization_id：{rejected:?}"
             );
+            let events = columns_of(path, "usage_events").await;
+            for column in ["upstream_attempts", "circuit_probe"] {
+                assert!(
+                    !events.contains(&column.to_string()),
+                    "第 8 版未提交，不应留下 {column} 列：{events:?}"
+                );
+            }
             let pool = open(path, true).await.expect("只读打开");
+            let version: i32 =
+                sqlx::query_scalar("SELECT COALESCE(MAX(version), 0) FROM schema_migrations")
+                    .fetch_one(&pool)
+                    .await
+                    .expect("读迁移版本");
             let offset: Option<String> =
                 sqlx::query_scalar("SELECT value FROM usage_meta WHERE key = 'day_offset_minutes'")
                     .fetch_optional(&pool)
                     .await
                     .expect("读 usage_meta");
             pool.close().await;
+            assert_eq!(version, 7, "第 8 版未提交，版本应停在 7");
             assert_ne!(
                 offset.as_deref(),
                 Some("480"),
@@ -1839,6 +1858,12 @@ async fn interrupt_mid_step_rolls_back_uncommitted_version_and_rerun_redoes_it()
     ];
     for (kind, name, hook, offset) in cases {
         let case = prepare_store_267(case_dir_267(&format!("mid-step-{kind}")), kind).await;
+        // 最后一步（含收尾）只能是最新版本；被杀时它之前的版本已提交。
+        let committed_before = if hook == "before_finalize_commit" {
+            case.latest_version - 1
+        } else {
+            case.before_version
+        };
         let pre_dump = logical_dump_267(&case.path).await;
         let child_backups = case.dir.join("child-backups");
         let spawned = spawn_hook_child_267(
@@ -1860,14 +1885,22 @@ async fn interrupt_mid_step_rolls_back_uncommitted_version_and_rerun_redoes_it()
         );
         assert_eq!(
             migration_version_267(&probe).await,
-            case.before_version,
-            "{kind} 未提交步骤应随事务撤销，版本停在动手前"
+            committed_before,
+            "{kind} 未提交步骤应随事务撤销，版本停在最后一个已提交版本"
         );
-        assert_eq!(
-            logical_dump_267(&probe).await,
-            pre_dump,
-            "{kind} 未提交步骤不应留下任何改动"
-        );
+        if committed_before == case.before_version {
+            assert_eq!(
+                logical_dump_267(&probe).await,
+                pre_dump,
+                "{kind} 未提交步骤不应留下任何改动"
+            );
+        } else {
+            assert_ne!(
+                logical_dump_267(&probe).await,
+                pre_dump,
+                "{kind} 已提交的先前版本应保留"
+            );
+        }
         assert_uncommitted_step_rolled_back_267(kind, &probe).await;
         assert_sample_rows_267(name, &probe).await;
         let old_backups = files_in_267(&child_backups);
@@ -1884,11 +1917,11 @@ async fn interrupt_mid_step_rolls_back_uncommitted_version_and_rerun_redoes_it()
         )
         .await;
         assert!(report.ok, "{kind} 重跑应成功：{report:?}");
-        assert_eq!(report.before_version, case.before_version, "{kind}");
+        assert_eq!(report.before_version, committed_before, "{kind}");
         assert_eq!(report.after_version, case.latest_version, "{kind}");
         assert_eq!(
             applied_versions_267(&report),
-            (case.before_version + 1..=case.latest_version).collect::<Vec<_>>(),
+            (committed_before + 1..=case.latest_version).collect::<Vec<_>>(),
             "{kind} 重跑应把被撤销的步骤重做一遍"
         );
         assert_eq!(files_in_267(&child_backups), old_backups);
@@ -1924,6 +1957,8 @@ async fn interrupt_mid_step_rolls_back_uncommitted_version_and_rerun_redoes_it()
 #[tokio::test]
 async fn interrupt_mid_step_with_hot_journal_rerun_recovers_and_cleans_sidecars() {
     let case = prepare_usage_hot_journal_store_267(case_dir_267("hot-journal")).await;
+    // 收尾只并入最新版本；被杀时它之前的版本已提交。
+    let committed_before = case.latest_version - 1;
     let expected_events = HOT_JOURNAL_USAGE_ROWS_267 as i64 + 1;
     let pre_dump = logical_dump_267(&case.path).await;
     let pre_len = std::fs::metadata(&case.path).expect("读样本库大小").len();
@@ -1967,13 +2002,13 @@ async fn interrupt_mid_step_with_hot_journal_rerun_recovers_and_cleans_sidecars(
     );
     assert_eq!(
         migration_version_267(&probe).await,
-        case.before_version,
-        "未提交步骤应随热回滚日志撤销，版本停在动手前"
+        committed_before,
+        "未提交步骤应随热回滚日志撤销，版本停在最后一个已提交版本"
     );
-    assert_eq!(
+    assert_ne!(
         logical_dump_267(&probe).await,
         pre_dump,
-        "未提交步骤不应留下任何改动"
+        "已提交的先前版本应保留"
     );
     assert_uncommitted_step_rolled_back_267("usage", &probe).await;
     assert_sample_rows_267(case.name, &probe).await;
@@ -1999,11 +2034,11 @@ async fn interrupt_mid_step_with_hot_journal_rerun_recovers_and_cleans_sidecars(
             sidecar.display()
         );
     }
-    assert_eq!(report.before_version, case.before_version);
+    assert_eq!(report.before_version, committed_before);
     assert_eq!(report.after_version, case.latest_version);
     assert_eq!(
         applied_versions_267(&report),
-        (case.before_version + 1..=case.latest_version).collect::<Vec<_>>(),
+        (committed_before + 1..=case.latest_version).collect::<Vec<_>>(),
         "重跑应把被撤销的步骤重做一遍"
     );
     assert_eq!(files_in_267(&child_backups), old_backups);
@@ -2264,11 +2299,11 @@ async fn interrupt_after_finalize_commit_leaves_complete_store_and_rerun_is_noop
 
     let probe = recover_copy_267(&case.path, &case.dir.join("probe")).await;
     assert_eq!(integrity_check_267(&probe).await, "ok");
-    assert_eq!(migration_version_267(&probe).await, 7);
+    assert_eq!(migration_version_267(&probe).await, 8);
     let rejected = columns_of(&probe, "rejected_requests").await;
     assert!(
         rejected.contains(&"organization_id".to_string()),
-        "收尾提交后第 7 版应已生效：{rejected:?}"
+        "收尾提交后第 8 版应已生效：{rejected:?}"
     );
     let pool = open(&probe, true).await.expect("只读打开");
     let meta: String =
@@ -2301,8 +2336,8 @@ async fn interrupt_after_finalize_commit_leaves_complete_store_and_rerun_is_noop
     )
     .await;
     assert!(report.ok, "重跑应成功：{report:?}");
-    assert_eq!(report.before_version, 7);
-    assert_eq!(report.after_version, 7);
+    assert_eq!(report.before_version, 8);
+    assert_eq!(report.after_version, 8);
     assert!(report.pending.is_empty(), "{report:?}");
     assert!(report.applied.is_empty(), "{report:?}");
     assert!(report.backup.is_none(), "空操作不应再生成备份：{report:?}");

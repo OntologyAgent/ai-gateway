@@ -1562,7 +1562,14 @@ def tool_usage_events(args: dict) -> dict:
     if status:
         where.append("status_code = ?")
         params.append(status)
-    wanted = ("status_code", "latency_ms", "endpoint_id", "usage_state")
+    wanted = (
+        "status_code",
+        "latency_ms",
+        "endpoint_id",
+        "usage_state",
+        "upstream_attempts",
+        "circuit_probe",
+    )
     try:
         conn = _ro(path)
         try:
@@ -1578,6 +1585,9 @@ def tool_usage_events(args: dict) -> dict:
             conn.close()
     except sqlite3.Error as exc:
         return {"ok": False, "error": "用量库读不了（%s）" % type(exc).__name__}
+    for row in rows:
+        row.setdefault("upstream_attempts", None)
+        row.setdefault("circuit_probe", None)
     return {"ok": True, "window_hours": hours, "events": rows, "returned": len(rows)}
 
 
@@ -2580,7 +2590,7 @@ READ_TOOLS = [
     },
     {
         "name": "usage_events",
-        "summary": "检索具体调用记录：时间、组织、密钥、模型、状态、令牌、耗时。可按组织、密钥、模型、状态过滤。",
+        "summary": "检索具体调用记录：时间、组织、密钥、模型、状态、令牌、耗时、上游尝试次数与半开探测结果。可按组织、密钥、模型、状态过滤。",
         "properties": {
             "window_hours": {"type": "integer", "description": "时间窗（小时），默认 24"},
             "org_id": {"type": "string"},

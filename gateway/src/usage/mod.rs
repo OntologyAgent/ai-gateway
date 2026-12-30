@@ -250,6 +250,41 @@ pub struct UsageFact {
     pub latency_ms: u64,
     pub ttft_ms: Option<u64>,
     pub status_code: u16,
+    /// 本次请求实际向上游发出的尝试次数（首次 + send 内部重试 + 故障转移逐候选累计；
+    /// 熔断跳过与未发送即拒绝计 0）。
+    pub upstream_attempts: u64,
+    /// 本次请求作为半开探测的归一结果；非探测为 `None`。
+    pub circuit_probe: Option<CircuitProbe>,
+}
+
+/// 一次请求作为半开探测的结果。固定枚举，落库与输出转固定字符串。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CircuitProbe {
+    /// 探测成功并使线路恢复（半开 → 关闭）。
+    Recovered,
+    /// 探测成功但线路未恢复（未达半开成功次数，或并发探测已改变线路状态）。
+    Unrecovered,
+    /// 探测失败，线路回到熔断（半开 → 打开）。
+    Reopened,
+}
+
+impl CircuitProbe {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Recovered => "recovered",
+            Self::Unrecovered => "unrecovered",
+            Self::Reopened => "reopened",
+        }
+    }
+
+    /// 同一请求因故障转移出现多次探测时的归并优先级：reopened > recovered > unrecovered。
+    pub fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Reopened, _) | (_, Self::Reopened) => Self::Reopened,
+            (Self::Recovered, _) | (_, Self::Recovered) => Self::Recovered,
+            _ => Self::Unrecovered,
+        }
+    }
 }
 
 // ─── CallRecord ──────────────────────────────────────────────────────────────
@@ -281,6 +316,10 @@ pub struct CallRecord {
     pub served_model: Option<String>,
     /// 命中的接入点 id（由 `router` 回填）。
     pub endpoint_id: Option<String>,
+    /// 本次请求实际向上游发出的尝试总数（由 `router` 回填）。
+    pub upstream_attempts: u64,
+    /// 本次请求作为半开探测的归一结果（由 `router` 回填）。
+    pub circuit_probe: Option<CircuitProbe>,
     pub usage: TokenUsage,
     pub attribution_discards: AttributionDiscards,
 }
@@ -312,6 +351,8 @@ impl CallRecord {
             requested_model: None,
             served_model: None,
             endpoint_id: None,
+            upstream_attempts: 0,
+            circuit_probe: None,
             usage: TokenUsage::default(),
             attribution_discards,
         }
@@ -353,6 +394,8 @@ impl CallRecord {
             latency_ms,
             ttft_ms,
             status_code,
+            upstream_attempts: self.upstream_attempts,
+            circuit_probe: self.circuit_probe,
         }))
     }
 }

@@ -892,4 +892,20 @@ pub(crate) const USAGE: &[Migration] = &[
             ddl: "ALTER TABLE rejected_requests ADD COLUMN organization_id TEXT",
         }],
     },
+    Migration {
+        version: 8,
+        name: "usage event attempts and circuit probe",
+        steps: &[
+            Step::AddColumn {
+                table: "usage_events",
+                column: "upstream_attempts",
+                ddl: "ALTER TABLE usage_events ADD COLUMN upstream_attempts INTEGER",
+            },
+            Step::AddColumn {
+                table: "usage_events",
+                column: "circuit_probe",
+                ddl: "ALTER TABLE usage_events ADD COLUMN circuit_probe TEXT",
+            },
+        ],
+    },
 ];

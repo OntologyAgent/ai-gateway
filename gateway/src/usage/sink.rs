@@ -101,7 +101,9 @@ const DDL: &[&str] = &[
         ttft_ms        INTEGER,
         user_id        TEXT,
         team_id        TEXT,
-        agent_id       TEXT
+        agent_id       TEXT,
+        upstream_attempts INTEGER,
+        circuit_probe  TEXT
     )",
     "CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_events(ts)",
     "CREATE INDEX IF NOT EXISTS idx_usage_status ON usage_events(status_code)",
@@ -141,8 +143,9 @@ const INSERT: &str = "INSERT OR IGNORE INTO usage_events (
     request_id, ts, tenant_id, virtual_key_id, subject_kind, subject_id, org_id, org_kind,
     project_id, project_source, application_id, application_source, tool_id, tool_source,
     provider, model, endpoint_id, status_code, tokens_in, tokens_out, cached_tokens,
-    usage_state, latency_ms, ttft_ms, user_id, team_id, agent_id
-) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+    usage_state, latency_ms, ttft_ms, user_id, team_id, agent_id,
+    upstream_attempts, circuit_probe
+) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
 
 const UPSERT_DAILY: &str = "INSERT INTO usage_daily (
     day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code,
@@ -285,6 +288,8 @@ impl SqliteSink {
             .bind(fact.user_id.as_deref())
             .bind(fact.team_id.as_deref())
             .bind(fact.agent_id.as_deref())
+            .bind(fact.upstream_attempts as i64)
+            .bind(fact.circuit_probe.map(|probe| probe.as_str()))
             .execute(&mut *tx)
             .await
         {
@@ -525,6 +530,8 @@ mod tests {
             latency_ms: 100,
             ttft_ms: Some(20),
             status_code,
+            upstream_attempts: 1,
+            circuit_probe: None,
         }
     }
 

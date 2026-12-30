@@ -36,6 +36,19 @@ function StatusCell({ code }: { code: number | null }) {
   return <span className={cn("font-mono text-[length:var(--text-section-title)] font-medium tabular-nums", tone)}>{code}</span>;
 }
 
+function ProbeBadge({ probe }: { probe: UsageEvent["circuit_probe"] }) {
+  if (probe === "recovered") {
+    return <span className="inline-flex items-center rounded-ctl bg-ok/10 px-1.5 py-0.5 text-[length:var(--text-caption)] text-ok">半开探测·已恢复</span>;
+  }
+  if (probe === "unrecovered") {
+    return <span className="inline-flex items-center rounded-ctl bg-warn/10 px-1.5 py-0.5 text-[length:var(--text-caption)] text-warn">半开探测·成功未恢复</span>;
+  }
+  if (probe === "reopened") {
+    return <span className="inline-flex items-center rounded-ctl bg-destructive/10 px-1.5 py-0.5 text-[length:var(--text-caption)] text-destructive">半开探测·再熔断</span>;
+  }
+  return null;
+}
+
 function Filter({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex items-center gap-2 text-[length:var(--text-table)] text-muted-foreground">
@@ -233,6 +246,7 @@ export function UsageEvents() {
                 <TableHead>模型</TableHead>
                 <TableHead className="w-[56px]">状态</TableHead>
                 <TableHead className="w-[132px]">令牌 入 → 出</TableHead>
+                <TableHead className="w-[128px]">上游尝试</TableHead>
                 <TableHead className="w-[84px] pr-4.5 text-right">耗时</TableHead>
               </TableRow>
             </TableHeader>
@@ -259,6 +273,12 @@ export function UsageEvents() {
                   </TableCell>
                   <TableCell className="py-2.5 font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">
                     {event.tokens_in ?? "—"} → {event.tokens_out ?? "—"}
+                  </TableCell>
+                  <TableCell className="py-2.5">
+                    <div className="font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">
+                      {event.upstream_attempts === null || event.upstream_attempts === undefined ? "—" : `${event.upstream_attempts} 次`}
+                    </div>
+                    {event.circuit_probe ? <ProbeBadge probe={event.circuit_probe} /> : null}
                   </TableCell>
                   <TableCell
                     className="py-2.5 pr-4.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2"

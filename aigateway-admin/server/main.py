@@ -635,6 +635,7 @@ EVENT_COLUMNS = [
     "request_id", "ts", "org_id", "org_kind", "subject_kind", "subject_id", "virtual_key_id",
     "project_id", "application_id", "tool_id", "model", "endpoint_id", "status_code",
     "tokens_in", "tokens_out", "cached_tokens", "usage_state", "latency_ms", "ttft_ms",
+    "upstream_attempts", "circuit_probe",
 ]
 
 
@@ -642,6 +643,23 @@ def _usage_query(sql: str, args: list) -> list[dict]:
     conn = sqlite3.connect(f"file:{USAGE_DB}?mode=ro", uri=True, timeout=5)
     conn.row_factory = sqlite3.Row
     try:
+        return [dict(r) for r in conn.execute(sql, args).fetchall()]
+    finally:
+        conn.close()
+
+
+def _usage_event_query(where_sql: str, args: list, tail: str = "") -> list[dict]:
+    """按固定列查用量事件；老库缺新列时按 NULL 输出，保持列形状与顺序。"""
+    conn = sqlite3.connect(f"file:{USAGE_DB}?mode=ro", uri=True, timeout=5)
+    conn.row_factory = sqlite3.Row
+    try:
+        present = {row["name"] for row in conn.execute("PRAGMA table_info(usage_events)")}
+        select = ", ".join(
+            column if column in present else f"NULL AS {column}" for column in EVENT_COLUMNS
+        )
+        sql = f"SELECT {select} FROM usage_events WHERE {where_sql}"
+        if tail:
+            sql += " " + tail
         return [dict(r) for r in conn.execute(sql, args).fetchall()]
     finally:
         conn.close()

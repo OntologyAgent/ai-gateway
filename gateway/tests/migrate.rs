@@ -143,7 +143,7 @@ async fn legacy_stores_are_completed_in_one_run() {
     assert_eq!(version_of("registry")["before_version"], json!(0));
     assert_eq!(version_of("registry")["after_version"], json!(11));
     assert_eq!(version_of("keys")["after_version"], json!(14));
-    assert_eq!(version_of("usage")["after_version"], json!(7));
+    assert_eq!(version_of("usage")["after_version"], json!(8));
     for store in stores {
         assert_eq!(store["ok"], json!(true), "{store}");
         assert!(!store["applied"].as_array().expect("applied").is_empty());
@@ -400,7 +400,7 @@ async fn a_migrated_store_reports_its_migration_and_can_issue_keys() {
 
 const REGISTRY_LATEST: i32 = 11;
 const KEYS_LATEST: i32 = 14;
-const USAGE_LATEST: i32 = 7;
+const USAGE_LATEST: i32 = 8;
 
 #[derive(Clone)]
 struct ThreeStores {
@@ -652,7 +652,9 @@ async fn derive_structure_only_stores(dir: &Path) -> ThreeStores {
     exec(
         &stores.usage,
         "DELETE FROM schema_migrations WHERE version > 6;
-         ALTER TABLE rejected_requests DROP COLUMN organization_id;",
+         ALTER TABLE rejected_requests DROP COLUMN organization_id;
+         ALTER TABLE usage_events DROP COLUMN upstream_attempts;
+         ALTER TABLE usage_events DROP COLUMN circuit_probe;",
     )
     .await;
     stores
@@ -733,6 +735,8 @@ async fn derive_manual_partial_stores(dir: &Path) -> ThreeStores {
          ALTER TABLE usage_events DROP COLUMN user_id;
          ALTER TABLE usage_events DROP COLUMN team_id;
          ALTER TABLE usage_events DROP COLUMN agent_id;
+         ALTER TABLE usage_events DROP COLUMN upstream_attempts;
+         ALTER TABLE usage_events DROP COLUMN circuit_probe;
          CREATE TABLE usage_daily (
            day TEXT NOT NULL,
            org_id TEXT NOT NULL,
@@ -1082,6 +1086,8 @@ async fn empty_stores_of_all_three_kinds_reach_latest_versions() {
                         "user_id",
                         "team_id",
                         "agent_id",
+                        "upstream_attempts",
+                        "circuit_probe",
                     ]
                 );
                 assert_eq!(
@@ -1569,8 +1575,11 @@ async fn newer_store_last_blocks_the_whole_command() {
     let stores = derive_structure_only_stores(&dir).await;
     exec(
         &stores.usage,
-        "INSERT INTO schema_migrations (version, name, applied_at)
-         VALUES (8, 'from the future', '2030-01-01T00:00:00Z');",
+        &format!(
+            "INSERT INTO schema_migrations (version, name, applied_at)
+             VALUES ({}, 'from the future', '2030-01-01T00:00:00Z');",
+            USAGE_LATEST + 1
+        ),
     )
     .await;
     let backups = dir.join("backups");
@@ -1603,7 +1612,10 @@ async fn newer_store_last_blocks_the_whole_command() {
     }
     assert_eq!(max_migration_version(&stores.registry).await, 7);
     assert_eq!(max_migration_version(&stores.keys).await, 9);
-    assert_eq!(max_migration_version(&stores.usage).await, 8);
+    assert_eq!(
+        max_migration_version(&stores.usage).await,
+        (USAGE_LATEST + 1) as i64
+    );
     assert!(
         dir_is_absent_or_empty(&backups),
         "整体拒绝前不得生成备份：{:?}",
@@ -1971,8 +1983,8 @@ async fn usage_finalize_failure_restores_store_and_reports_finalize_step() {
     assert_eq!(store["after_version"], json!(6), "{store}");
     assert_eq!(
         applied_versions_of(store),
-        Vec::<i64>::new(),
-        "收尾与最后版本同事务，失败后版本记录不应保留已提交步骤：{store}"
+        (7..=USAGE_LATEST as i64 - 1).collect::<Vec<_>>(),
+        "收尾只在最后一版事务里；失败前已提交的前序版本随整库还原：{store}"
     );
     let backup = store["backup"].as_str().expect("失败库报告缺备份路径");
     let error = store["error"].as_str().unwrap_or_default();
@@ -2137,8 +2149,8 @@ async fn failed_store_does_not_stop_later_stores_in_same_command() {
     let usage = report_store(&report, "usage");
     assert_eq!(usage["ok"], json!(true), "{usage}");
     assert_eq!(usage["before_version"], json!(6), "{usage}");
-    assert_eq!(usage["after_version"], json!(7), "{usage}");
-    assert_eq!(applied_versions_of(usage), vec![7], "{usage}");
+    assert_eq!(usage["after_version"], json!(8), "{usage}");
+    assert_eq!(applied_versions_of(usage), vec![7, 8], "{usage}");
     assert_backup_matches(
         Path::new(usage["backup"].as_str().expect("usage 备份")),
         &pre_usage_dump,
@@ -2149,7 +2161,7 @@ async fn failed_store_does_not_stop_later_stores_in_same_command() {
         structure_signature(&dir.join("_reference/usage.db")).await,
         "失败库后面的库仍应完成迁移"
     );
-    assert_eq!(max_migration_version(&stores.usage).await, 7);
+    assert_eq!(max_migration_version(&stores.usage).await, 8);
     assert!(
         stderr.lines().any(|line| line.starts_with("keys:")),
         "标准错误应输出失败库及其原因：{stderr}"
@@ -2300,6 +2312,8 @@ async fn create_usage_v4_with_customer_column(dir: &Path, tag: &str) -> PathBuf 
              ALTER TABLE usage_events DROP COLUMN user_id;
              ALTER TABLE usage_events DROP COLUMN team_id;
              ALTER TABLE usage_events DROP COLUMN agent_id;
+             ALTER TABLE usage_events DROP COLUMN upstream_attempts;
+             ALTER TABLE usage_events DROP COLUMN circuit_probe;
              ALTER TABLE usage_events ADD COLUMN customer_id TEXT;
              ALTER TABLE rejected_requests DROP COLUMN organization_id;"
         ),
@@ -2317,6 +2331,8 @@ async fn create_usage_v5(dir: &Path, tag: &str) -> PathBuf {
         &path,
         &format!(
             "DELETE FROM schema_migrations WHERE version > 5;
+             ALTER TABLE usage_events DROP COLUMN upstream_attempts;
+             ALTER TABLE usage_events DROP COLUMN circuit_probe;
              ALTER TABLE usage_events ADD COLUMN customer_id TEXT;
              ALTER TABLE rejected_requests DROP COLUMN organization_id;
              DROP TABLE usage_daily;
@@ -2886,7 +2902,7 @@ async fn legacy_virtual_keys_keep_all_attributes_and_new_model_chain_checks() {
     let keys_store = report_store(&report, "keys");
     assert_eq!(keys_store["ok"], json!(true), "{keys_store}");
     assert_eq!(keys_store["after_version"], json!(14), "{keys_store}");
-    assert_eq!(report_store(&report, "usage")["after_version"], json!(7));
+    assert_eq!(report_store(&report, "usage")["after_version"], json!(8));
 
     let after_rows = snapshot_table(&keys, "virtual_keys", &["id"]).await;
     assert_rows_keep_columns(&before_rows, &after_rows, &["subject_id"], "旧密钥原有属性");
@@ -3346,7 +3362,7 @@ async fn legacy_three_stores_migrate_with_registry_offset_and_preserved_totals()
         json!(11)
     );
     assert_eq!(report_store(&report, "keys")["after_version"], json!(14));
-    assert_eq!(report_store(&report, "usage")["after_version"], json!(7));
+    assert_eq!(report_store(&report, "usage")["after_version"], json!(8));
 
     let policies_after =
         snapshot_table(&registry, "quota_policies", &["scope_kind", "scope_id"]).await;
@@ -3554,7 +3570,7 @@ async fn usage_v6_rebuilds_daily_from_events_when_meta_matches_registry_offset()
         report_store(&report, "registry")["after_version"],
         json!(11)
     );
-    assert_eq!(report_store(&report, "usage")["after_version"], json!(7));
+    assert_eq!(report_store(&report, "usage")["after_version"], json!(8));
 
     let pool = read_pool(&usage).await;
     let meta: Vec<(String, String)> =
@@ -3755,7 +3771,7 @@ async fn migrated_stores_boot_gateway_and_old_keys_record_new_usage_dimensions()
         json!(11)
     );
     assert_eq!(report_store(&report, "keys")["after_version"], json!(14));
-    assert_eq!(report_store(&report, "usage")["after_version"], json!(7));
+    assert_eq!(report_store(&report, "usage")["after_version"], json!(8));
 
     let keys_tables = table_names(&keys).await;
     for removed in ["subjects", "customers"] {
@@ -3999,7 +4015,7 @@ async fn same_id_conflicts_preserve_new_records_and_skip_conflicting_backfill() 
     assert_eq!(code, 0, "{report} {stderr}");
     assert_eq!(report["ok"], json!(true), "{report}");
     assert_eq!(report_store(&report, "keys")["after_version"], json!(14));
-    assert_eq!(report_store(&report, "usage")["after_version"], json!(7));
+    assert_eq!(report_store(&report, "usage")["after_version"], json!(8));
     assert!(
         stderr.is_empty(),
         "成功迁移不应输出冲突相关标准错误：{stderr}"
@@ -4663,10 +4679,10 @@ async fn usage_events_without_recognizable_subject_stay_unattributed() {
     let store = report_store(&report, "usage");
     assert_eq!(store["ok"], json!(true), "{store}");
     assert_eq!(store["before_version"], json!(4), "{store}");
-    assert_eq!(store["after_version"], json!(7), "{store}");
+    assert_eq!(store["after_version"], json!(8), "{store}");
     assert_eq!(
         applied_versions_of(store),
-        vec![5, 6, 7],
+        vec![5, 6, 7, 8],
         "v5 回填与 v6 重建应实际执行：{store}"
     );
     let keys_store = report_store(&report, "keys");
@@ -4900,7 +4916,7 @@ async fn customer_dimension_and_customer_policies_are_removed_without_data_loss(
         json!(11)
     );
     assert_eq!(report_store(&report, "keys")["after_version"], json!(14));
-    assert_eq!(report_store(&report, "usage")["after_version"], json!(7));
+    assert_eq!(report_store(&report, "usage")["after_version"], json!(8));
 
     let policies_after =
         snapshot_table(&registry, "quota_policies", &["scope_kind", "scope_id"]).await;
@@ -5109,7 +5125,7 @@ async fn migration_does_not_backfill_teams_and_keeps_existing_usage_team() {
     let (code, report, stderr) = migrate(&args_for_three(&stores, Some(&backups))).await;
     assert_eq!(code, 0, "{report} {stderr}");
     assert_eq!(report_store(&report, "keys")["after_version"], json!(14));
-    assert_eq!(report_store(&report, "usage")["after_version"], json!(7));
+    assert_eq!(report_store(&report, "usage")["after_version"], json!(8));
 
     let pool = read_pool(&keys).await;
     let team_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM teams")

@@ -86,6 +86,8 @@ export type UsageEvent = {
   usage_state: string | null;
   latency_ms: number | null;
   ttft_ms: number | null;
+  upstream_attempts: number | null;
+  circuit_probe: "recovered" | "unrecovered" | "reopened" | null;
 };
 
 export type UsageEventFilter = {

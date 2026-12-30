@@ -778,9 +778,10 @@ async def usage_events(
                 FROM usage_events WHERE {clause}""",
             args,
         )[0]
-        rows = main._usage_query(
-            f"SELECT {', '.join(main.EVENT_COLUMNS)} FROM usage_events WHERE {clause} ORDER BY ts DESC, request_id LIMIT ? OFFSET ?",
+        rows = main._usage_event_query(
+            clause,
             [*args, limit, offset],
+            "ORDER BY ts DESC, request_id LIMIT ? OFFSET ?",
         )
     except sqlite3.Error as exc:
         return JSONResponse({"error": "usage_db_unreadable", "detail": str(exc)}, status_code=503)
@@ -840,9 +841,10 @@ async def usage_event_by_request(request: Request, request_id: str) -> JSONRespo
     where.append("request_id = ?")
     args.append(request_id)
     try:
-        rows = main._usage_query(
-            f"SELECT {', '.join(main.EVENT_COLUMNS)} FROM usage_events WHERE {' AND '.join(where)} LIMIT 1",
+        rows = main._usage_event_query(
+            " AND ".join(where),
             args,
+            "LIMIT 1",
         )
     except sqlite3.Error as exc:
         return JSONResponse({"error": "usage_db_unreadable", "detail": str(exc)}, status_code=503)

@@ -155,7 +155,7 @@ export function Keys() {
 
       <div className="mb-3 flex flex-wrap items-center gap-2.5">
         <select
-          className="h-8 rounded-md border border-border bg-transparent px-2 text-[length:var(--text-control)]"
+          className="h-8 rounded-md border border-input bg-transparent px-2 text-[length:var(--text-control)]"
           value={filterType}
           onChange={(event) => setFilterType(event.target.value)}
           aria-label="密钥类型"
@@ -172,7 +172,7 @@ export function Keys() {
         <Input className="h-8 w-[120px] font-mono" placeholder="组织 id" value={filterOrg} onChange={(event) => setFilterOrg(event.target.value)} />
         <Input className="h-8 w-[120px] font-mono" placeholder="项目 id" value={filterProject} onChange={(event) => setFilterProject(event.target.value)} />
         <select
-          className="h-8 rounded-md border border-border bg-transparent px-2 text-[length:var(--text-control)]"
+          className="h-8 rounded-md border border-input bg-transparent px-2 text-[length:var(--text-control)]"
           value={filterServiceAccount}
           onChange={(event) => setFilterServiceAccount(event.target.value)}
           aria-label="服务账号"

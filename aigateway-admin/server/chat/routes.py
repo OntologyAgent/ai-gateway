@@ -47,7 +47,7 @@ router = APIRouter()
 # M12.10：配置类请求先出表单，不用文字逐项追问；明文密钥不进对话。
 SYSTEM_PROMPT = (
     "你是 AiGateway 管理面的助手。只能通过提供的工具读取信息或生成待用户确认的表单；"
-    "配置类请求（新建或修改接入方、接入点、组织、主体、归属字典、密钥、更换上游密钥、密钥轮换、价格与计价规则、订阅模板与订阅、订阅绑定、订阅账单、重载网关、统计时区设置等）"
+    "配置类请求（新建或修改接入方、接入点、组织、主体、归属字典、密钥、更换上游密钥、密钥轮换、价格与计价规则、订阅模板与订阅、订阅绑定、订阅账单、重载网关、统计时区设置、重试重建用量日汇总等）"
     "必须先调用对应的 propose_* 工具出一张可填写表单，不要用文字逐项追问。"
     "查花费、主要模型、账单金额与订阅分摊时优先调用 usage_summary / usage_events / list_subscription_costs，回答数字以工具返回为准。"
     "看已有接入方的上游模型清单有什么新增或仅本地有时用 provider_model_diff；它只读，不改线路。"
@@ -351,7 +351,13 @@ TOOLS.update(chat_write.handlers())
 TOOLS["propose_change"] = tool_propose_change
 
 
-def run_tool(name: str, args: dict, role: str | None = None, account_id: str | None = None) -> dict:
+def run_tool(
+    name: str,
+    args: dict,
+    role: str | None = None,
+    account_id: str | None = None,
+    ctx: dict | None = None,
+) -> dict:
     if name not in TOOLS:
         return {"ok": False, "error": "没有这个工具：" + str(name)}
     if role is not None and not _tool_allowed(role, name, args or {}):
@@ -361,7 +367,8 @@ def run_tool(name: str, args: dict, role: str | None = None, account_id: str | N
     writer = chat_write.handlers().get(name)
     if writer is not None:
         return writer(args or {})
-    ctx = {"account_id": account_id, "role": role}
+    if ctx is None and (account_id is not None or role is not None):
+        ctx = {"account_id": account_id, "role": role}
     return chat_tools.dispatch(name, args or {}, role, ctx=ctx)
 
 
@@ -522,7 +529,13 @@ def _parse_args(raw: str) -> dict:
     return value
 
 
-async def _reply(message: str, conversation: dict, role: str | None = None, turn: dict | None = None, account_id: str | None = None):
+async def _reply(
+    message: str,
+    conversation: dict,
+    role: str | None = None,
+    turn: dict | None = None,
+    account_id: str | None = None,
+):
     """一轮对话：模型 → 工具 → 模型……最多 MAX_TOOL_ROUNDS 轮。产出 SSE 文本。"""
     history = _history_for_model(conversation["messages"])
     working = history + [{"role": "user", "content": message}]
@@ -643,7 +656,10 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
             )
             yield _sse("tool.result", {"name": name, "ok": bool(result.get("ok"))})
             blocks, notes = chat_a2ui.blocks_for_tool(name, result, "t%d" % index)
-            diagnostics.extend(notes)
+            blocks, clean_diagnostics = chat_a2ui.sanitize_components(blocks)
+            for item in notes + clean_diagnostics:
+                if item not in diagnostics:
+                    diagnostics.append(item)
             if blocks:
                 components = [{"id": "root", "component": "Column", "children": [block["id"] for block in blocks]}] + blocks
                 if not surface_started:

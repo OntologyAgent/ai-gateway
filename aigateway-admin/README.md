@@ -132,7 +132,7 @@ Python 依赖声明在 `pyproject.toml`，精确版本锁在 `uv.lock`：本机�
 | `CHANGE_PLAN_TTL_SECONDS` | 变更计划有效期，默认 600 秒 |
 | `CHAT_LLM_BASE_URL` / `CHAT_LLM_MODEL` | 对话通道的模型地址与名称，默认 `https://api.deepseek.com` / `deepseek-flash`；换模型只改这两个 |
 | `CHAT_LLM_API_KEY` | 对话通道的模型密钥；不填则取 `DEEPSEEK_API_KEY`。只在服务端用，不下发浏览器 |
-| `CHAT_CONVERSATION_TTL_SECONDS` | 对话会话在内存里的存活时间，默认 7200 秒 |
+| `CHAT_CONVERSATION_TTL_SECONDS` | 对话会话有效期，默认 7200 秒、最小 60 秒；内存会话按最近活动时间、内存已清时按对话日志最后轮次时间判定，过期后不还原旧消息，改按新会话编号与空上下文继续并提示重置 |
 | `TRACKING_ENABLED` | 上游动态跟踪每日任务开关，默认关闭（`1` / `true` / `yes` / `on` 开启）；手动触发不受开关限制 |
 | `TRACKING_DAILY_AT` | 每日运行时刻（`HH:MM`，默认 `03:30`）；时区复用统计时区设置 `usage.day_offset`，未配置按东八区（+08:00） |
 | `TRACKING_ALLOW_LOOPBACK` | 置 1 时显式允许抓取回环地址（仅测试 / 本地假官网用），默认关闭 |
@@ -212,7 +212,7 @@ docker run --rm -p 127.0.0.1:8788:8788 \
 
 上游余额与额度（V1.6.2 / V1.6.3，均需 `provider_balance.read`，响应 `Cache-Control: no-store`）：`POST /api/providers/{provider_id}/balance`（单查，可选 `{"refresh": false}`；真实上游成功 / 失败写快照并返回 `history_recorded`）、`POST /api/providers/balances/query`（批量：省略 `provider_ids` 查全部，最多 100 项、重复去重保序、并发 4，逐项结果与 `summary` 计数，部分失败整体 200）、`GET /api/providers/{provider_id}/balance/history`（`range=7d|30d|90d` 默认 `30d`，`limit` 1–500 默认 200；倒序快照与按币种余额 / 按额度池使用率趋势）、`GET /api/providers/balances/latest`（最新快照摘要，只读管理库与模板目录，不调用网关、不请求上游、不写快照）。详见「上游余额与额度查询（V1.6.2）」。
 
-对话：`POST /api/chat`（SSE：text.delta / a2ui / tool.call / tool.result / error / done；需 `chat.use`）、`GET /api/chat/info`（模型名、是否已配置、按当前角色裁剪后的工具清单；需 `chat.use`）、`GET /api/chat/conversation/{id}`（取回文字历史，内存没有时从对话日志还原并带 `from_log`；需 `chat.use`）、`GET /api/chat/logs`（每轮对话日志：`conversation_id` / `account_id` / `limit` 过滤，返回 `{turns, redacted: true}`；非平台超管只能查本人、越权 403；需 `chat.use`）
+对话：`POST /api/chat`（SSE：text.delta / a2ui / tool.call / tool.result / error / done；`done` 带真实 `truncated` 与 `reset`，过期编号会新建会话编号；需 `chat.use`）、`GET /api/chat/info`（模型名、是否已配置、按当前角色裁剪后的工具清单与 `history_limit`；需 `chat.use`）、`GET /api/chat/conversation/{id}`（取回文字历史与 `truncated`，内存没有时从对话日志还原并带 `from_log`，有效期已过返回空 `messages` 与 `reset: true` 且不写内存；需 `chat.use`）、`GET /api/chat/logs`（每轮对话日志：`conversation_id` / `account_id` / `limit` 过滤，返回 `{turns, redacted: true}`；非平台超管只能查本人、越权 403；需 `chat.use`）
 
 写：`POST /api/change/plan`（dry-run，回 diff、影响面 `impact`、一次性 `change_token` 与 `reauth: {required, ops, ttl_seconds}`；影响面算不出来时 `impact.available=false`，界面不给确认；带到期时间的签发与 `key.set_expiry`（轮换改旧 key 到期），在网关启动时没认得到期列的情况下直接回 422，`expiry_column_not_seen_by_gateway`）、
 `POST /api/change/apply`（凭 token 落库，成功即触发网关重载并如实上报结果；`setting.upsert` 改统计时区 `usage.day_offset`，权限 `config.write`，需要重载后重算；签发成功时响应顶层带一次 `secret`，放在 `report` 外面，前端不经确认框的状态直接交给明文卡；含敏感操作的计划必须带请求头 `X-Reauth-Token`，缺失 403 `reauth_required`，凭证无效 / 过期 / 不匹配 / 已用分别 403 `reauth_invalid` / `reauth_expired` / `reauth_scope_mismatch` / `reauth_consumed`）、

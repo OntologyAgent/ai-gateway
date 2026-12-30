@@ -17,6 +17,7 @@
   - #237 契约适配（2026-12-30）：告警规则页坏 JSON 现由页面共享校验客户端 `validateForm("alert_rule_upsert", …)` 调 `/api/forms/validate` 拦截并回填 `ruleErrors`（原「规则配置必须是合法 JSON」本地文案断言改为断言该共享校验接线）；告警静默合法样本窗口改为 2026-12-01T00:00:00Z–2026-12-02T00:00:00Z（24 小时，符合 #237 静默时长上限）。
   - 浏览器回归脚本（`check-prices.mjs`、`check-keys.mjs` 等）依赖 Playwright 浏览器与联调/测试环境；本机未安装 Playwright 浏览器且无网关二进制/运行环境，本轮未运行，浏览器侧按人工验收步骤执行。
   - #240 契约适配（2026-12-30）：#240 已将 5 个治理写操作（`subscription_binding.upsert`、`subscription_binding.remove`、`quota.upsert`、`quota.remove`、`model_group.upsert`）加入 `SENSITIVE_CHANGE_OPS` 并要求当前密码二次验证。本方案测试按 #240 现状对齐：`test_representative_ops_share_sensitive_reauth_policy` 断言上述 5 项为敏感操作；`test_representative_ops_share_confirmation_reauth_and_audit_path` 将 `quota.upsert`、`model_group.upsert` 移入敏感链路（计划 `reauth.required=true` → 缺凭证 403 `reauth_required` 且计划不被消耗 → 当前密码换一次性凭证 → apply 成功并核对操作人/原因/ops/重载 → 同一计划重放被拒），保留确认/权限/审计一致性覆盖；非敏感代表保留 `provider.upsert` 与 `endpoint.upsert`。
+  - #124 增补 `usage_rebuild`（写表单 75 类）后，双线覆盖测试在 #124 分支同步更新计数、样本与页面入口（`DIRECT_API_KINDS`/`DIRECT_API_ROUTES`、`VALID_SAMPLES`、`expectedTypes`、`PAGE_ENTRIES`），不改本方案 AC 与断言强度。
 
 ## 逐条验收条件（AC）覆盖
 

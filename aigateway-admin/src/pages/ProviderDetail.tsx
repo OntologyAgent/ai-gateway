@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, Loader2, RefreshCw, Wallet, Wifi } from "lucide-react";
+import { ArrowLeft, Loader2, RefreshCw, Wallet, Wifi } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { TableState } from "@/components/app/TableState";
@@ -158,7 +158,7 @@ export function ProviderDetail() {
   if (loading && !provider) {
     return (
       <div className="glass flex items-center justify-center gap-2 rounded-card py-16 text-[length:var(--text-page-desc)] text-muted-foreground">
-        <Loader2 className="size-4 animate-spin" /> 读取登记库…
+        <Loader2 animated={false} className="size-4 animate-spin" /> 读取登记库…
       </div>
     );
   }

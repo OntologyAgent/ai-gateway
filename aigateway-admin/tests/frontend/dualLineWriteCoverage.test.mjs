@@ -163,6 +163,9 @@ const VALID_SAMPLES = {
   alert_silence_end: { values: { silence_id: "sil_1" } },
   alert_event_ack: { values: { event_id: "12" } },
   alert_evaluate: { values: {} },
+  mcp_policy_update: { values: { allowed_origins: "mcp.example.test\n127.0.0.1:8443", max_tool_rounds: "8", request_timeout_ms: "15000", max_retries: "1", failure_threshold: "5", open_cooldown_ms: "30000", half_open_successes: "2", half_open_permits: "1" } },
+  mcp_credential_set: { values: { origin: "mcp.example.test", secret: "sk-test-mcp-credential" } },
+  mcp_credential_remove: { values: { origin: "mcp.example.test" } },
   usage_rebuild: { values: {} },
 };
 
@@ -242,6 +245,9 @@ const PAGE_ENTRIES = {
   alert_silence_end: { route: "alerts", page: "pages/Alerts.tsx", marker: "endAlertSilence" },
   alert_event_ack: { route: "alerts", page: "pages/Alerts.tsx", marker: "ackAlert" },
   alert_evaluate: { route: "alerts", page: "pages/Alerts.tsx", marker: "evaluateAlerts" },
+  mcp_policy_update: { route: "governance", page: "pages/Governance.tsx", marker: 'key: "mcp.policy"' },
+  mcp_credential_set: { route: "governance", page: "pages/Governance.tsx", marker: 'op: "mcp_credential.set"' },
+  mcp_credential_remove: { route: "governance", page: "pages/Governance.tsx", marker: 'op: "mcp_credential.remove"' },
   usage_rebuild: { route: "system", page: "pages/System.tsx", marker: "重试重建日汇总" },
 };
 
@@ -259,8 +265,8 @@ function assertNoChatDependency(path, source) {
 
 test("AC-1 对话写表单 74 类全覆盖：每类都有处理器且产出预期结果", async () => {
   const kinds = backendWriteKinds();
-  assert.equal(kinds.length, 75, "后端写表单注册表应为 75 类");
-  assert.deepEqual(Object.keys(VALID_SAMPLES).sort(), [...kinds].sort(), "75 类样本必须与 WRITE_KIND_ORDER 一一对应");
+  assert.equal(kinds.length, 78, "后端写表单注册表应为 78 类");
+  assert.deepEqual(Object.keys(VALID_SAMPLES).sort(), [...kinds].sort(), "78 类样本必须与 WRITE_KIND_ORDER 一一对应");
 
   const chatFormOps = readSrc("lib/chatFormOps.ts");
   const outcomes = {};
@@ -317,8 +323,8 @@ test("AC-1 对话写表单 74 类全覆盖：每类都有处理器且产出预�
 
 test("AC-1 74 类写操作在管理面页面都有独立入口（页面 ↔ 对话表单一一对应守卫）", () => {
   const kinds = backendWriteKinds();
-  assert.equal(kinds.length, 75);
-  assert.deepEqual(Object.keys(PAGE_ENTRIES).sort(), [...kinds].sort(), "页面入口映射必须恰好覆盖 75 类写表单");
+  assert.equal(kinds.length, 78);
+  assert.deepEqual(Object.keys(PAGE_ENTRIES).sort(), [...kinds].sort(), "页面入口映射必须恰好覆盖 78 类写表单");
   const appSource = readSrc("App.tsx");
   const uniqueRoutes = new Set();
 

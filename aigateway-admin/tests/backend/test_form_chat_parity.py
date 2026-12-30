@@ -4,7 +4,7 @@
 - 新增只读字段规格接口 GET /api/forms/{kind} 与校验接口 POST /api/forms/validate；
 - POST /api/change/plan 对声明 form 与未声明 form 的请求都做完整字段校验；
 - 20 个独立 API 类写表单路由在权限检查后、执行前做同一校验；
-- 75 类写表单全量枚举、停用对象整行预填、非表单入口不回归；
+- 78 类写表单全量枚举、停用对象整行预填、非表单入口不回归；
 - 历史守卫：propose 草稿 partial 校验、旧字符串校验接口兼容、停用对象预填不默认启用。
 """
 
@@ -577,7 +577,7 @@ class ChangePlanValidationTests(FormParityBase):
 
 class FormSpecAndParityTests(FormParityBase):
     async def test_ac2_form_spec_matches_field_definitions_for_all_kinds(self):
-        self.assertEqual(len(WRITE_KIND_ORDER), 75)
+        self.assertEqual(len(WRITE_KIND_ORDER), 78)
         before = self.db_snapshots()
         for kind in WRITE_KIND_ORDER:
             with self.subTest(kind=kind):

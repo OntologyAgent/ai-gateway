@@ -24,6 +24,12 @@ from server.pricing.lookup import (
     resolve_usage_provider,
 )
 from server.core.timeutil import normalize_rfc3339_utc, unix_from_normalized_utc
+from server.core.mcp_policy import (
+    mcp_policy_payload,
+    normalize_origin_entry,
+    validate_credential_secret,
+    validate_policy_value,
+)
 
 router = APIRouter()
 
@@ -1363,6 +1369,21 @@ def validate_v12_ops(ops: list[Any], *, registry_db: str | None, keys_db: str | 
                         ).fetchone()
                         if exists is None:
                             return f"可用模型不存在：{model}"
+            elif name == "setting.upsert" and str(op.get("key") or "") == "mcp.policy":
+                _normalized, policy_errors = validate_policy_value(str(op.get("value") or ""))
+                if policy_errors:
+                    return "mcp.policy 校验失败：" + "；".join(policy_errors)
+            elif name == "mcp_credential.set":
+                _origin, origin_error = normalize_origin_entry(str(op.get("origin") or ""))
+                if origin_error:
+                    return "MCP 凭证来源非法：%s" % (origin_error,)
+                secret_errors = validate_credential_secret(op.get("secret"))
+                if secret_errors:
+                    return "；".join(secret_errors)
+            elif name == "mcp_credential.remove":
+                _origin, origin_error = normalize_origin_entry(str(op.get("origin") or ""))
+                if origin_error:
+                    return "MCP 凭证来源非法：%s" % (origin_error,)
             elif name == "setting.upsert" and str(op.get("key") or "") == "routing.policy":
                 parsed = _parse_json(str(op.get("value") or ""), None)
                 if isinstance(parsed, dict) and parsed.get("candidate_order"):
@@ -1759,6 +1780,15 @@ async def sync_quota_spend(request: Request) -> JSONResponse:
     if res.status_code >= 400:
         return JSONResponse({"error": "gateway_rejected", "status": res.status_code}, status_code=502)
     return JSONResponse({"synced": len(entries), "policies": policies})
+
+
+@router.get("/api/mcp-policy")
+async def mcp_policy(request: Request) -> JSONResponse:
+    """MCP 桥接治理只读接口：当前策略、默认值与凭证元数据（永不返回明文/密文）。"""
+    main = _main()
+    if main._session(request) is None:
+        return main._unauthorized()
+    return JSONResponse({"sampled_at": _now_iso(), **mcp_policy_payload(main.REGISTRY_DB)})
 
 
 @router.get("/api/routing-policy")

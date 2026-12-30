@@ -275,6 +275,7 @@ export function UsageEvents() {
                 <TableHead>模型</TableHead>
                 <TableHead className="w-[56px]">状态</TableHead>
                 <TableHead className="w-[132px]">令牌 入 → 出</TableHead>
+                <TableHead className="w-[96px]">MCP 调用 / 轮数</TableHead>
                 <TableHead className="w-[84px] pr-4.5 text-right">耗时</TableHead>
               </TableRow>
             </TableHeader>
@@ -301,6 +302,9 @@ export function UsageEvents() {
                   </TableCell>
                   <TableCell className="py-2.5 font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">
                     {event.tokens_in ?? "—"} → {event.tokens_out ?? "—"}
+                  </TableCell>
+                  <TableCell className="py-2.5 font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2" title="MCP 工具调用次数 / 上游轮数（非桥接请求为空）">
+                    {event.mcp_tool_calls ?? "—"} / {event.mcp_rounds ?? "—"}
                   </TableCell>
                   <TableCell
                     className="py-2.5 pr-4.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2"

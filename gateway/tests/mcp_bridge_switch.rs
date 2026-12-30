@@ -277,8 +277,8 @@ async fn ac1_registry_migration_adds_bridge_column_default_off() {
         .find(|store| store["store"] == "registry")
         .expect("registry 报告");
     assert_eq!(
-        registry["after_version"], 12,
-        "登记库迁移版本应为 12: {registry}"
+        registry["after_version"], 13,
+        "登记库迁移版本应为 13: {registry}"
     );
     assert_eq!(
         endpoint_bridge_value(&legacy, "e1").await,
@@ -297,8 +297,8 @@ async fn ac1_registry_migration_adds_bridge_column_default_off() {
         .find(|store| store["store"] == "registry")
         .expect("registry 报告");
     assert_eq!(
-        registry["after_version"], 12,
-        "全新库迁移版本应为 12: {registry}"
+        registry["after_version"], 13,
+        "全新库迁移版本应为 13: {registry}"
     );
     exec_sql(
         &fresh,

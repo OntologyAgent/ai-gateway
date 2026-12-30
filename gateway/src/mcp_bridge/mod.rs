@@ -8,7 +8,9 @@
 pub mod client;
 pub mod declaration;
 pub mod error;
+pub mod governance;
 pub mod mapping;
+pub mod policy;
 pub mod protocol;
 
 #[cfg(test)]
@@ -35,7 +37,7 @@ use crate::pipeline;
 use crate::registry::{Endpoint, NativeFormat};
 use crate::router::{self, Outcome as RouterOutcome, Routed};
 use crate::secret::SecretString;
-use crate::usage::{AttemptRecord, TokenUsage};
+use crate::usage::{AttemptRecord, McpToolCallRecord, TokenUsage};
 use crate::wire::diagnostics::emit_all;
 use crate::wire::headers::build_openai_headers;
 
@@ -75,8 +77,13 @@ pub async fn handle_bridge(input: BridgeInput) -> Response {
         request_model,
         request,
         candidates,
-        usage,
+        mut usage,
     } = input;
+    // #352：进入桥接分支的请求一律记桥接计数（连接前失败记 0，非桥接才是空值）。
+    if let Some(record) = usage.as_mut() {
+        record.record.mcp_rounds = Some(0);
+        record.record.mcp_tool_calls = Some(0);
+    }
     let stream = request
         .get("stream")
         .and_then(Value::as_bool)
@@ -94,11 +101,33 @@ pub async fn handle_bridge(input: BridgeInput) -> Response {
             );
         }
     };
+    let (policy, mut runtimes) = match governance::prepare_servers(&state, &decls).await {
+        Ok(prepared) => prepared,
+        Err(kind) => {
+            return fail_bridge_error(&request_id, &path, started, kind, stream, usage, None);
+        }
+    };
     let mut discovered = Vec::with_capacity(decls.len());
-    for decl in &decls {
-        match client::discover_server(&state.client, decl).await {
-            Ok(server) => discovered.push(server),
+    for (index, decl) in decls.iter().enumerate() {
+        let runtime = &mut runtimes[index];
+        let breaker = runtime.circuits.for_key(&runtime.origin);
+        let permit = runtime.permit.take();
+        match client::discover_server_managed(
+            &runtime.client,
+            decl,
+            runtime.token.as_ref(),
+            runtime.limits,
+        )
+        .await
+        {
+            Ok(server) => {
+                breaker.record_success();
+                drop(permit);
+                discovered.push(server);
+            }
             Err(kind) => {
+                breaker.record_failure();
+                drop(permit);
                 return fail_bridge_error(&request_id, &path, started, kind, stream, usage, None);
             }
         }
@@ -146,11 +175,16 @@ pub async fn handle_bridge(input: BridgeInput) -> Response {
         base_body,
         candidates,
         discovered,
+        runtimes,
+        max_tool_rounds: policy.max_tool_rounds,
         mapping: tool_mapping,
         ordinary_tools,
         next_rpc_id: 0,
         executed: HashMap::new(),
-        accounting: Accounting::default(),
+        accounting: Accounting {
+            mcp_rounds: Some(0),
+            ..Accounting::default()
+        },
         first_byte_at: None,
         usage,
     };
@@ -171,6 +205,10 @@ struct Accounting {
     served: bool,
     served_model: Option<String>,
     first_headers_ms: Option<u64>,
+    /// #352：桥接请求的实际上游轮数（含最终回答轮）。
+    mcp_rounds: Option<u64>,
+    /// #352：实际执行/尝试的 MCP 工具调用明细。
+    mcp_calls: Vec<McpToolCallRecord>,
 }
 
 impl Accounting {
@@ -210,6 +248,9 @@ impl Accounting {
                 },
             };
         }
+        record.record.mcp_rounds = self.mcp_rounds;
+        record.record.mcp_tool_calls = self.mcp_rounds.map(|_| self.mcp_calls.len() as u64);
+        record.record.mcp_tool_calls_detail = self.mcp_calls.clone();
     }
 }
 
@@ -296,6 +337,10 @@ struct BridgeSession {
     base_body: Value,
     candidates: Vec<Endpoint>,
     discovered: Vec<DiscoveredServer>,
+    /// #352：与 discovered 同序的受治理服务器运行时（固定解析客户端、令牌、熔断、时限）。
+    runtimes: Vec<governance::ServerRuntime>,
+    /// #352：本次请求允许的最大上游轮数。
+    max_tool_rounds: u32,
     mapping: ToolMapping,
     ordinary_tools: HashSet<String>,
     next_rpc_id: u64,
@@ -479,21 +524,74 @@ impl BridgeSession {
         mapped: &MappedTool,
         input: &Value,
     ) -> Result<ToolCallOutput, BridgeErrorKind> {
-        if let Some(cached) = self.executed.get(upstream_call_id) {
+        let round = self.accounting.mcp_rounds.unwrap_or(0);
+        let cache_key = format!("{round}:{upstream_call_id}");
+        if let Some(cached) = self.executed.get(&cache_key) {
             return Ok(cached.clone());
         }
-        let http = self.state.client.clone();
         let server = self
             .discovered
             .get(mapped.server_index)
             .cloned()
             .ok_or(BridgeErrorKind::ExecutionFailed)?;
+        let (client, token, limits, circuits, origin) = {
+            let runtime = self
+                .runtimes
+                .get(mapped.server_index)
+                .ok_or(BridgeErrorKind::ExecutionFailed)?;
+            (
+                runtime.client.clone(),
+                runtime.token.clone(),
+                runtime.limits,
+                runtime.circuits.clone(),
+                runtime.origin.clone(),
+            )
+        };
+        let breaker = circuits.for_key(&origin);
+        let permit = breaker.allow();
+        if !permit.allowed {
+            return Err(BridgeErrorKind::CircuitOpen);
+        }
         self.next_rpc_id += 1;
         let rpc_id = self.next_rpc_id;
-        let output = client::call_tool(&http, &server, rpc_id, &mapped.tool_name, input).await?;
-        self.executed
-            .insert(upstream_call_id.to_string(), output.clone());
-        Ok(output)
+        let started = Instant::now();
+        let result = client::call_tool_managed(
+            &client,
+            &server,
+            token.as_ref(),
+            rpc_id,
+            &mapped.tool_name,
+            input,
+            limits,
+        )
+        .await;
+        let duration_ms = started.elapsed().as_millis() as u64;
+        let outcome = match &result {
+            Ok(_) => "ok".to_string(),
+            Err(kind) => mcp_outcome_code(*kind).to_string(),
+        };
+        let call_index = self.accounting.mcp_calls.len() as u32;
+        self.accounting.mcp_calls.push(McpToolCallRecord {
+            call_index,
+            round: round as u32,
+            server_name: mapped.server_name.clone(),
+            tool_name: mapped.tool_name.clone(),
+            outcome,
+            duration_ms,
+        });
+        match result {
+            Ok(output) => {
+                breaker.record_success();
+                drop(permit);
+                self.executed.insert(cache_key, output.clone());
+                Ok(output)
+            }
+            Err(kind) => {
+                breaker.record_failure();
+                drop(permit);
+                Err(kind)
+            }
+        }
     }
 
     async fn run_non_stream(mut self) -> Response {
@@ -506,6 +604,8 @@ impl BridgeSession {
                 Ok(round) => round,
                 Err(failure) => return self.finish_round_failure(failure),
             };
+            self.accounting.mcp_rounds =
+                Some(self.accounting.mcp_rounds.unwrap_or(0).saturating_add(1));
             self.accounting.add_usage(round.usage);
             if let Some(model) = &round.model {
                 self.accounting.served_model = Some(model.clone());
@@ -572,6 +672,9 @@ impl BridgeSession {
                     }
                 }
                 break "tool_use".to_string();
+            }
+            if self.accounting.mcp_rounds.unwrap_or(0) >= u64::from(self.max_tool_rounds) {
+                return self.finish_bridge_failure(BridgeErrorKind::RoundLimitExceeded);
             }
             tail.extend(build_tail_messages(&calls, &outputs, &round.text));
         };
@@ -683,6 +786,8 @@ impl BridgeSession {
                     return fail_stream(tx, &error_type, &message).await;
                 }
             };
+            self.accounting.mcp_rounds =
+                Some(self.accounting.mcp_rounds.unwrap_or(0).saturating_add(1));
             self.accounting.add_usage(round.usage);
             if let Some(model) = &round.model {
                 self.accounting.served_model = Some(model.clone());
@@ -848,6 +953,10 @@ impl BridgeSession {
                 }
                 return Outcome::Completed;
             }
+            if self.accounting.mcp_rounds.unwrap_or(0) >= u64::from(self.max_tool_rounds) {
+                let kind = BridgeErrorKind::RoundLimitExceeded;
+                return fail_stream(tx, kind.error_type(), kind.message()).await;
+            }
             tail.extend(build_tail_messages(&calls, &outputs, &round.text));
         }
     }
@@ -977,6 +1086,22 @@ fn envelope_error(body: &[u8]) -> (String, String) {
                 "upstream request failed".to_string(),
             )
         })
+}
+
+/// #352：工具调用明细里的稳定结果类别码（不泄露原始错误）。
+fn mcp_outcome_code(kind: BridgeErrorKind) -> &'static str {
+    match kind {
+        BridgeErrorKind::AddressNotAllowed => "address_not_allowed",
+        BridgeErrorKind::CredentialUnavailable => "credential_unavailable",
+        BridgeErrorKind::RequestTimedOut => "timeout",
+        BridgeErrorKind::CircuitOpen => "circuit_open",
+        BridgeErrorKind::AuthFailed => "auth_failed",
+        BridgeErrorKind::ToolNotFound => "tool_not_found",
+        BridgeErrorKind::ConnectionFailed => "connection_failed",
+        BridgeErrorKind::DiscoveryFailed => "discovery_failed",
+        BridgeErrorKind::ExecutionFailed => "execution_failed",
+        _ => "error",
+    }
 }
 
 fn new_mcp_tool_id() -> String {
@@ -1254,6 +1379,21 @@ mod tests {
         let base_body = to_chat_request_with_bridge(&request, Some(&context))
             .expect("请求转换")
             .body;
+        let runtime = governance::ServerRuntime {
+            origin: server.decl.url.clone(),
+            client: test_http_client(),
+            token: server
+                .decl
+                .authorization_token
+                .clone()
+                .map(SecretString::from_env_value),
+            limits: client::RpcLimits {
+                timeout_ms: 5000,
+                max_retries: 0,
+            },
+            circuits: state.mcp_circuits.clone(),
+            permit: None,
+        };
         BridgeSession {
             state,
             request_id: "req-test".to_string(),
@@ -1264,11 +1404,16 @@ mod tests {
             base_body,
             candidates: vec![test_endpoint(upstream.base())],
             discovered: vec![server],
+            runtimes: vec![runtime],
+            max_tool_rounds: 8,
             mapping: tool_mapping,
             ordinary_tools: ordinary,
             next_rpc_id: 0,
             executed: HashMap::new(),
-            accounting: Accounting::default(),
+            accounting: Accounting {
+                mcp_rounds: Some(0),
+                ..Accounting::default()
+            },
             first_byte_at: None,
             usage,
         }
@@ -1342,10 +1487,14 @@ mod tests {
             "mcp_servers": [{"type": "url", "name": "srv", "url": "https://127.0.0.1:1/mcp"}],
             "tools": [{"type": "mcp_toolset", "mcp_server_name": "srv"}]
         });
+        // #352：缺省 mcp.policy 时任何 MCP 地址都在连接前被拒（失败关闭）。
         let response = handle_bridge(bridge_input(https_dead.clone(), test_usage())).await;
-        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let body = body_json(response).await;
-        assert_eq!(body["error"]["message"], "MCP server connection failed");
+        assert_eq!(
+            body["error"]["message"],
+            "MCP server address is not allowed"
+        );
 
         let mut streaming = https_dead;
         streaming["stream"] = json!(true);
@@ -1353,7 +1502,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let text = body_text(response).await;
         assert!(text.contains("event: error"));
-        assert!(text.contains("MCP server connection failed"));
+        assert!(text.contains("MCP server address is not allowed"));
         assert!(!text.contains("message_stop"));
     }
 

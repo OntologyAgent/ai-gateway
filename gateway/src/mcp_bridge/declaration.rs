@@ -36,12 +36,28 @@ impl Toolset {
 }
 
 /// 一个声明过的 MCP 服务器及其对应 toolset。
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `authorization_token` 在 `Debug` 输出里脱敏（#352）。
+#[derive(Clone, PartialEq, Eq)]
 pub struct ServerDecl {
     pub name: String,
     pub url: String,
     pub authorization_token: Option<String>,
     pub toolset: Toolset,
+}
+
+impl std::fmt::Debug for ServerDecl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerDecl")
+            .field("name", &self.name)
+            .field("url", &self.url)
+            .field(
+                "authorization_token",
+                &self.authorization_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field("toolset", &self.toolset)
+            .finish()
+    }
 }
 
 /// 请求是否带 MCP connector 声明：`mcp_servers` 非空数组，或 `tools` 含 `type: "mcp_toolset"`。

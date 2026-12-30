@@ -32,6 +32,8 @@ pub struct AppState {
     pub usage_write: Option<Arc<crate::usage::sink::UsageWriteMetrics>>,
     /// 主题3：熔断器集合，按部署分键。单上游兜底路径用 `circuit::DEFAULT_KEY`。
     pub circuits: std::sync::Arc<crate::circuit::CircuitBreakers>,
+    /// #352：MCP 桥接熔断器集合，按规范化来源分键；与上游接入点熔断互相独立。
+    pub mcp_circuits: std::sync::Arc<crate::circuit::CircuitBreakers>,
     /// 登记快照。`None` = 未配置登记库，全部请求走单上游兜底。
     ///
     /// 锁只保护指针替换（规划 M0.3 重载）：读侧走 `registry_snapshot()` 拿 Arc 克隆，

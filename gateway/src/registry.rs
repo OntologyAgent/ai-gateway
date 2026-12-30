@@ -16,6 +16,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteRow};
 use sqlx::Row;
 use url::Url;
 
+use crate::mcp_bridge::policy::{McpPolicy, MCP_POLICY_KEY};
 use crate::secret::SecretString;
 use crate::secret_box::SecretBox;
 
@@ -75,7 +76,8 @@ pub struct Endpoint {
 }
 
 /// 类别键与固定顺序（#186）：`changed_categories` 按此顺序输出。
-const CATEGORY_KEYS: [&str; 7] = [
+/// #352：新增第八类 `mcp`（`mcp.policy` 与已保存 MCP 凭证元数据）。
+const CATEGORY_KEYS: [&str; 8] = [
     "endpoints",
     "model_groups",
     "quotas",
@@ -83,9 +85,10 @@ const CATEGORY_KEYS: [&str; 7] = [
     "timing",
     "circuit",
     "usage_timezone",
+    "mcp",
 ];
 
-/// 七类配置的类别指纹。加载快照与库侧探测各存一份，用来得出 `changed_categories`。
+/// 八类配置的类别指纹。加载快照与库侧探测各存一份，用来得出 `changed_categories`。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CategoryFingerprints {
     pub endpoints: String,
@@ -95,6 +98,7 @@ pub struct CategoryFingerprints {
     pub timing: String,
     pub circuit: String,
     pub usage_timezone: String,
+    pub mcp: String,
 }
 
 impl CategoryFingerprints {
@@ -107,10 +111,11 @@ impl CategoryFingerprints {
             timing: hash_lines(&[timing_line(config.timing_policy)]),
             circuit: hash_lines(&[circuit_line(config.circuit_policy)]),
             usage_timezone: hash_lines(&[format!("{}\n", config.day_offset_minutes)]),
+            mcp: hash_lines(&mcp_lines(config)),
         }
     }
 
-    fn ordered(&self) -> [(&'static str, &str); 7] {
+    fn ordered(&self) -> [(&'static str, &str); 8] {
         [
             (CATEGORY_KEYS[0], self.endpoints.as_str()),
             (CATEGORY_KEYS[1], self.model_groups.as_str()),
@@ -119,6 +124,7 @@ impl CategoryFingerprints {
             (CATEGORY_KEYS[4], self.timing.as_str()),
             (CATEGORY_KEYS[5], self.circuit.as_str()),
             (CATEGORY_KEYS[6], self.usage_timezone.as_str()),
+            (CATEGORY_KEYS[7], self.mcp.as_str()),
         ]
     }
 
@@ -154,8 +160,8 @@ pub struct SnapshotMeta {
     /// 快照内容哈希，SHA-256 的小写十六进制（64 字符）。
     ///
     /// 规范序列化算法（管理面按此复算，字段顺序就是契约）：
-    /// 1. 七个类别按固定顺序 `endpoints, model_groups, quotas, routing, timing,`
-    ///    `circuit, usage_timezone` 各算一个类别指纹（SHA-256，小写十六进制）：
+    /// 1. 八个类别按固定顺序 `endpoints, model_groups, quotas, routing, timing,`
+    ///    `circuit, usage_timezone, mcp` 各算一个类别指纹（SHA-256，小写十六进制）：
     ///    - `endpoints`：加载查询的全部结果行，过滤条件与加载查询一致
     ///      `endpoints.enabled = 1 AND providers.enabled = 1 AND model_kind = 'chat'` 并 JOIN
     ///      `providers`。按 `id` 升序，每行 14 个字段：`id, model_name, native_format,`
@@ -324,6 +330,32 @@ pub struct Registry {
     skipped_endpoints: Vec<SkippedEndpoint>,
     /// 统计时区偏移（分钟，M5.2/M5.3）：来自登记库 settings 的 usage.day_offset，缺省 0（UTC）。
     day_offset_minutes: i32,
+    /// #352：MCP 桥接治理策略；缺省或非法一律按默认（空来源，失败关闭）。
+    mcp_policy: McpPolicy,
+    /// #352：按来源保存的 MCP 凭证（解密进内存，`token` 为 None 表示不可用）。
+    mcp_credentials: HashMap<String, McpCredential>,
+}
+
+/// #352：一条已保存的 MCP 凭证在快照里的样子（不含密文与明文之外的敏感材料）。
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct McpCredential {
+    pub origin: String,
+    pub fingerprint: String,
+    pub hint: String,
+    pub updated_at: String,
+    /// 解密成功时为明文令牌；总钥匙缺失或解不开时为 None（使用它的请求失败关闭）。
+    pub token: Option<SecretString>,
+}
+
+/// 一行 `mcp_credentials` 的原始内容（只用于加载解密与指纹计算，不进快照）。
+#[derive(Debug, Clone)]
+struct McpCredentialRow {
+    origin: String,
+    ciphertext: String,
+    fingerprint: String,
+    hint: String,
+    updated_at: String,
 }
 
 /// 一条被跳过接入点的结构化说明（#190）。
@@ -1155,6 +1187,8 @@ struct ConfigSnapshot {
     timing_policy: Option<TimingPolicy>,
     circuit_policy: Option<CircuitPolicy>,
     day_offset_minutes: i32,
+    mcp_policy: McpPolicy,
+    mcp_credentials: Vec<McpCredentialRow>,
 }
 
 async fn load_config_snapshot(pool: &sqlx::SqlitePool) -> ConfigSnapshot {
@@ -1165,7 +1199,56 @@ async fn load_config_snapshot(pool: &sqlx::SqlitePool) -> ConfigSnapshot {
         timing_policy: load_timing_policy(pool).await,
         circuit_policy: load_circuit_policy(pool).await,
         day_offset_minutes: crate::usage_time::read_day_offset(pool).await,
+        mcp_policy: load_mcp_policy(pool).await,
+        mcp_credentials: load_mcp_credential_rows(pool).await,
     }
+}
+
+async fn load_mcp_policy(pool: &sqlx::SqlitePool) -> McpPolicy {
+    match read_setting_value(pool, MCP_POLICY_KEY).await {
+        Some(raw) => McpPolicy::parse_json(&raw).unwrap_or_default(),
+        None => McpPolicy::default(),
+    }
+}
+
+async fn load_mcp_credential_rows(pool: &sqlx::SqlitePool) -> Vec<McpCredentialRow> {
+    let Ok(rows) = sqlx::query(
+        "SELECT origin, ciphertext, fingerprint, hint, updated_at FROM mcp_credentials ORDER BY origin",
+    )
+    .fetch_all(pool)
+    .await
+    else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(|row| {
+            Some(McpCredentialRow {
+                origin: row.try_get("origin").ok()?,
+                ciphertext: row.try_get("ciphertext").ok()?,
+                fingerprint: row.try_get("fingerprint").ok()?,
+                hint: row.try_get("hint").ok()?,
+                updated_at: row.try_get("updated_at").ok()?,
+            })
+        })
+        .collect()
+}
+
+/// MCP 类别的规范行：策略规范化 JSON 与凭证元数据（密文只以摘要出现）。
+fn mcp_lines(config: &ConfigSnapshot) -> Vec<String> {
+    let mut lines = vec![format!("policy\t{}\n", config.mcp_policy.canonical_json())];
+    let mut credentials = config.mcp_credentials.clone();
+    credentials.sort_by(|a, b| a.origin.cmp(&b.origin));
+    for row in credentials {
+        lines.push(format!(
+            "cred\t{}\t{}\t{}\t{}\t{}\n",
+            encode_text(&row.origin),
+            encode_text(&hash_text(&row.ciphertext)),
+            encode_text(&row.fingerprint),
+            encode_text(&row.hint),
+            encode_text(&row.updated_at),
+        ));
+    }
+    lines
 }
 
 impl Registry {
@@ -1268,7 +1351,30 @@ impl Registry {
             timing_policy,
             circuit_policy,
             day_offset_minutes,
+            mcp_policy,
+            mcp_credentials: credential_rows,
         } = config;
+
+        // #352：凭证在快照加载时解密进内存；总钥匙缺失或解不开不拦加载，
+        // 只把该凭标记为不可用，使用它的请求失败关闭。
+        let secret_box = SecretBox::from_env().ok();
+        let mut mcp_credentials: HashMap<String, McpCredential> = HashMap::new();
+        for row in credential_rows {
+            let token = secret_box
+                .as_ref()
+                .and_then(|keys| keys.open(&row.ciphertext).ok())
+                .map(SecretString::new);
+            mcp_credentials.insert(
+                row.origin.clone(),
+                McpCredential {
+                    origin: row.origin,
+                    fingerprint: row.fingerprint,
+                    hint: row.hint,
+                    updated_at: row.updated_at,
+                    token,
+                },
+            );
+        }
 
         // #190：结构化条目按 endpoint_id 升序；诊断仍按原有顺序返回。
         skipped_endpoints.sort_by(|a, b| a.endpoint_id.cmp(&b.endpoint_id));
@@ -1285,6 +1391,8 @@ impl Registry {
             diagnostics,
             skipped_endpoints,
             day_offset_minutes,
+            mcp_policy,
+            mcp_credentials,
         })
     }
 
@@ -1427,6 +1535,16 @@ impl Registry {
         self.circuit_policy
     }
 
+    /// #352：MCP 桥接治理策略（缺省为空来源，失败关闭）。
+    pub fn mcp_policy(&self) -> &McpPolicy {
+        &self.mcp_policy
+    }
+
+    /// #352：按规范化来源取保存的 MCP 凭证。
+    pub fn mcp_credential(&self, origin: &str) -> Option<&McpCredential> {
+        self.mcp_credentials.get(origin)
+    }
+
     /// 模型组的候选部署在路由时采用的排序策略（M3.2）。
     pub fn sort_strategy(&self, model: &str) -> &str {
         self.model_groups
@@ -1496,6 +1614,8 @@ mod tests {
             diagnostics: Vec::new(),
             skipped_endpoints: Vec::new(),
             day_offset_minutes: 0,
+            mcp_policy: McpPolicy::default(),
+            mcp_credentials: HashMap::new(),
         }
     }
 
@@ -2022,6 +2142,8 @@ mod routes_export_tests {
             diagnostics: Vec::new(),
             skipped_endpoints: Vec::new(),
             day_offset_minutes: 0,
+            mcp_policy: McpPolicy::default(),
+            mcp_credentials: HashMap::new(),
         };
 
         let routes = registry.routes();

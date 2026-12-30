@@ -84,6 +84,7 @@ pub(crate) fn test_state() -> AppState {
         usage_day_offset: Arc::new(std::sync::atomic::AtomicI32::new(0)),
         usage_write: None,
         circuits: Arc::new(CircuitBreakers::new(CircuitBreakerConfig::default())),
+        mcp_circuits: Arc::new(CircuitBreakers::new(CircuitBreakerConfig::default())),
         registry: Arc::new(std::sync::RwLock::new(None)),
         quotas: Arc::new(QuotaGovernor::new()),
         rejected: None,

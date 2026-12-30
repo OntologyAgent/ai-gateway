@@ -13,11 +13,14 @@ import { TableState } from "@/components/app/TableState";
 import { useCan } from "@/lib/permissions";
 import { canReadProviderBalance } from "@/lib/providerBalance";
 import {
+  fetchMcpPolicy,
   fetchModelGroups,
   fetchQuotas,
   fetchRoutingPolicy,
   previewRoute,
   syncQuotaSpend,
+  type McpPolicy,
+  type McpPolicyPayload,
   type ModelGroupRow,
   type ModelGroupsPayload,
   type PreviewResult,
@@ -34,6 +37,16 @@ const EMPTY_GROUP: FormState = {
   sort_order: "", default_context_window: "", default_max_output_tokens: "",
   visibility_mode: "all", visible_orgs: "",
 };
+const MCP_POLICY_FIELDS: Array<[keyof McpPolicy, string]> = [
+  ["max_tool_rounds", "最大工具调用轮数"],
+  ["request_timeout_ms", "单次 MCP 请求超时（ms）"],
+  ["max_retries", "最大重试次数"],
+  ["failure_threshold", "熔断连续失败阈值"],
+  ["open_cooldown_ms", "熔断冷却（ms）"],
+  ["half_open_successes", "半开恢复成功次数"],
+  ["half_open_permits", "半开探测名额"],
+];
+
 const EMPTY_QUOTA: FormState = {
   scope_kind: "org", scope_id: "", period: "month", max_amount_micros: "", max_tokens: "",
   max_requests: "", rpm: "", tpm: "", concurrency: "", limit_mode: "soft",
@@ -60,7 +73,7 @@ export function Governance() {
   const canQuotaWrite = can("quota.write");
   const canConfigWrite = can("config.write");
   const canReadBalance = canReadProviderBalance(can);
-  const [tab, setTab] = useState<"models" | "quotas" | "routing">("models");
+  const [tab, setTab] = useState<"models" | "quotas" | "routing" | "mcp">("models");
   const [models, setModels] = useState<ModelGroupsPayload | null>(null);
   const [quotas, setQuotas] = useState<QuotasPayload | null>(null);
   const [routing, setRouting] = useState<RoutingPayload | null>(null);
@@ -78,13 +91,19 @@ export function Governance() {
   const [preview, setPreview] = useState<PreviewResult | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [mcpPolicy, setMcpPolicy] = useState<McpPolicyPayload | null>(null);
+  const [mcpPolicyOpen, setMcpPolicyOpen] = useState(false);
+  const [mcpPolicyForm, setMcpPolicyForm] = useState<FormState>({});
+  const [mcpSecretOpen, setMcpSecretOpen] = useState(false);
+  const [mcpSecretForm, setMcpSecretForm] = useState<{ origin: string; secret: string }>({ origin: "", secret: "" });
 
   const load = useCallback(() => {
-    Promise.all([fetchModelGroups(), fetchQuotas(), fetchRoutingPolicy()])
-      .then(([m, q, r]) => {
+    Promise.all([fetchModelGroups(), fetchQuotas(), fetchRoutingPolicy(), fetchMcpPolicy()])
+      .then(([m, q, r, mcp]) => {
         setModels(m);
         setQuotas(q);
         setRouting(r);
+        setMcpPolicy(mcp);
         setError(null);
         setPreviewForm((prev) => ({ ...prev, model: prev.model || m.model_groups[0]?.id || "" }));
       })
@@ -214,6 +233,56 @@ export function Governance() {
     });
   };
 
+  const openMcpPolicy = () => {
+    const policy = mcpPolicy?.policy;
+    if (!policy) return;
+    setMcpPolicyForm({
+      allowed_origins: policy.allowed_origins.join("\n"),
+      ...Object.fromEntries(MCP_POLICY_FIELDS.map(([field]) => [field, String(policy[field])])),
+    });
+    setMcpPolicyOpen(true);
+  };
+
+  const submitMcpPolicy = () => {
+    const origins = mcpPolicyForm.allowed_origins
+      .split(/[\n,]/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    const value: Record<string, unknown> = { allowed_origins: origins };
+    for (const [field] of MCP_POLICY_FIELDS) {
+      value[field] = numOrUndefined(mcpPolicyForm[field] ?? "") ?? mcpPolicy?.defaults?.[field] ?? 0;
+    }
+    setMcpPolicyOpen(false);
+    setPending({
+      title: "MCP 桥接治理策略",
+      ops: [{ op: "setting.upsert", key: "mcp.policy", value: JSON.stringify(value) }],
+    });
+  };
+
+  const openMcpSecret = (origin: string) => {
+    setMcpSecretForm({ origin, secret: "" });
+    setMcpSecretOpen(true);
+  };
+
+  const submitMcpSecret = () => {
+    const origin = mcpSecretForm.origin.trim();
+    const secret = mcpSecretForm.secret.trim();
+    if (!origin || !secret) return;
+    setMcpSecretOpen(false);
+    setMcpSecretForm({ origin: "", secret: "" });
+    setPending({
+      title: "MCP 凭证 " + origin,
+      ops: [{ op: "mcp_credential.set", origin, secret }],
+    });
+  };
+
+  const removeMcpSecret = (origin: string) => {
+    setPending({
+      title: "删除 MCP 凭证 " + origin,
+      ops: [{ op: "mcp_credential.remove", origin }],
+    });
+  };
+
   const runPreview = () => {
     setPreviewError(null);
     previewRoute({
@@ -239,7 +308,7 @@ export function Governance() {
     <>
       <Tabs
         value={tab}
-        onValueChange={(value) => setTab(value as "models" | "quotas" | "routing")}
+        onValueChange={(value) => setTab(value as "models" | "quotas" | "routing" | "mcp")}
         className="gap-0"
       >
       <div className="mb-5 flex items-start justify-between gap-4">
@@ -251,6 +320,7 @@ export function Governance() {
           <TabsTrigger value="models">模型组与可见性</TabsTrigger>
           <TabsTrigger value="quotas">配额与限流</TabsTrigger>
           <TabsTrigger value="routing">路由策略与预演</TabsTrigger>
+          <TabsTrigger value="mcp">MCP 桥接治理</TabsTrigger>
         </TabsList>
       </div>
 
@@ -439,6 +509,63 @@ export function Governance() {
           </div>
         </div>
       </TabsContent>
+
+      <TabsContent value="mcp">
+        <div className="grid gap-4 lg:grid-cols-2">
+          <div className="rounded-card border border-border bg-white/70 p-4">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-[length:var(--text-sheet-title)] font-semibold">MCP 桥接治理</h2>
+              {canConfigWrite ? <Button variant="outline" className="h-8" onClick={openMcpPolicy}>编辑策略</Button> : null}
+            </div>
+            {mcpPolicy ? (
+              <dl className="grid grid-cols-2 gap-y-2 text-[length:var(--text-table)]">
+                <dt className="text-faint">允许来源</dt><dd className="font-mono">{mcpPolicy.policy.allowed_origins.join("、") || "不允许任何来源（失败关闭）"}</dd>
+                <dt className="text-faint">最大工具调用轮数</dt><dd>{mcpPolicy.policy.max_tool_rounds}</dd>
+                <dt className="text-faint">单次 MCP 请求超时</dt><dd className="font-mono">{mcpPolicy.policy.request_timeout_ms} ms</dd>
+                <dt className="text-faint">最大重试次数</dt><dd>{mcpPolicy.policy.max_retries}</dd>
+                <dt className="text-faint">熔断阈值 / 冷却</dt><dd className="font-mono">{mcpPolicy.policy.failure_threshold} 次 / {mcpPolicy.policy.open_cooldown_ms} ms</dd>
+                <dt className="text-faint">半开成功 / 探测名额</dt><dd className="font-mono">{mcpPolicy.policy.half_open_successes} / {mcpPolicy.policy.half_open_permits}</dd>
+              </dl>
+            ) : <p className="text-muted-foreground">读取中…</p>}
+          </div>
+          <div className="rounded-card border border-border bg-white/70 p-4">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-[length:var(--text-sheet-title)] font-semibold">MCP 凭证</h2>
+              {canConfigWrite ? <Button className="h-8 bg-primary" onClick={() => openMcpSecret("")}><Plus className="size-3.5" /> 设置凭证</Button> : null}
+            </div>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>来源</TableHead>
+                  <TableHead>掩码</TableHead>
+                  <TableHead>指纹</TableHead>
+                  <TableHead>更新时间</TableHead>
+                  <TableHead className="text-right">操作</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(mcpPolicy?.credentials ?? []).map((row) => (
+                  <TableRow key={row.origin}>
+                    <TableCell className="font-mono">{row.origin}</TableCell>
+                    <TableCell className="font-mono">{row.hint}</TableCell>
+                    <TableCell className="font-mono">{row.fingerprint}</TableCell>
+                    <TableCell className="font-mono text-[length:var(--text-table)]">{row.updated_at}</TableCell>
+                    <TableCell className="text-right">
+                      {canConfigWrite ? (
+                        <>
+                          <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)]" onClick={() => openMcpSecret(row.origin)}>设置 / 更换</Button>
+                          <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-warn" onClick={() => removeMcpSecret(row.origin)}>删除</Button>
+                        </>
+                      ) : null}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+            {mcpPolicy && mcpPolicy.credentials.length === 0 ? <TableState kind="empty" title="还没有保存的 MCP 凭证" /> : null}
+          </div>
+        </div>
+      </TabsContent>
       </Tabs>
 
       <Dialog open={groupOpen} onOpenChange={setGroupOpen}>
@@ -501,6 +628,30 @@ export function Governance() {
             <label className="space-y-1 text-[length:var(--text-table)]">半开探测名额<Input id="routing-half-permits" value={routingForm.half_open_permits} onChange={(e) => setRoutingForm({ ...routingForm, half_open_permits: e.target.value })} /></label>
           </div>
           <DialogFooter><Button variant="outline" onClick={() => setRoutingOpen(false)}>取消</Button><Button className="bg-primary" onClick={submitRouting}>预览变更</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={mcpPolicyOpen} onOpenChange={setMcpPolicyOpen}>
+        <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
+          <DialogHeader><DialogTitle>编辑 MCP 桥接治理策略</DialogTitle><DialogDescription>允许来源只接受 host 或 host:port（https），精确匹配；保存后需要重载网关。</DialogDescription></DialogHeader>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="space-y-1 text-[length:var(--text-table)] sm:col-span-2">允许来源（每行一个）<Textarea id="mcp-allowed-origins" value={mcpPolicyForm.allowed_origins ?? ""} onChange={(e) => setMcpPolicyForm({ ...mcpPolicyForm, allowed_origins: e.target.value })} placeholder={"mcp.example.test\n127.0.0.1:8443"} /></label>
+            {MCP_POLICY_FIELDS.map(([field, label]) => (
+              <label key={field} className="space-y-1 text-[length:var(--text-table)]">{label}<Input id={"mcp-" + field} value={mcpPolicyForm[field] ?? ""} onChange={(e) => setMcpPolicyForm({ ...mcpPolicyForm, [field]: e.target.value })} /></label>
+            ))}
+          </div>
+          <DialogFooter><Button variant="outline" onClick={() => setMcpPolicyOpen(false)}>取消</Button><Button className="bg-primary" onClick={submitMcpPolicy}>预览变更</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={mcpSecretOpen} onOpenChange={setMcpSecretOpen}>
+        <DialogContent className="max-h-[85vh] max-w-lg overflow-y-auto">
+          <DialogHeader><DialogTitle>设置 / 更换 MCP 凭证</DialogTitle><DialogDescription>明文只在提交时交给网关加密存库，界面与日志不回显；需要二次验证。</DialogDescription></DialogHeader>
+          <div className="grid gap-3">
+            <label className="space-y-1 text-[length:var(--text-table)]">MCP 来源<input id="mcp-credential-origin" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={mcpSecretForm.origin} disabled={Boolean(mcpSecretForm.origin) && mcpPolicy?.credentials.some((row) => row.origin === mcpSecretForm.origin)} onChange={(e) => setMcpSecretForm({ ...mcpSecretForm, origin: e.target.value })} placeholder="mcp.example.test" /></label>
+            <label className="space-y-1 text-[length:var(--text-table)]">凭证密钥（密码框，不回显）<Input id="mcp-credential-secret" type="password" autoComplete="new-password" value={mcpSecretForm.secret} onChange={(e) => setMcpSecretForm({ ...mcpSecretForm, secret: e.target.value })} placeholder="Bearer 令牌明文" /></label>
+          </div>
+          <DialogFooter><Button variant="outline" onClick={() => setMcpSecretOpen(false)}>取消</Button><Button className="bg-primary" onClick={submitMcpSecret} disabled={!mcpSecretForm.origin.trim() || !mcpSecretForm.secret.trim()}>预览变更</Button></DialogFooter>
         </DialogContent>
       </Dialog>
 

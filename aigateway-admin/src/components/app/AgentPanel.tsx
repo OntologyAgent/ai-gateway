@@ -14,7 +14,6 @@ import {
   fetchConversation,
   postChat,
   type ChatInfo,
-  type ChatMessage,
 } from "@/lib/chat";
 import { buildChatFormOutcome } from "@/lib/chatFormOps";
 import { formErrorMap, validateForm } from "@/lib/formValidation";
@@ -56,6 +55,8 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
   const [resetConfirm, setResetConfirm] = useState("");
   const resetNewRef = useRef("");
   const resetConfirmRef = useRef("");
+  const [truncatedNotice, setTruncatedNotice] = useState(false);
+  const [resetNotice, setResetNotice] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const conversationRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -70,7 +71,10 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
     if (stored) {
       conversationRef.current = stored;
       // 刷新后只取回文字历史；A2UI 的表格与表单是「当时那一轮」的东西，不重放。
-      fetchConversation(stored).then((messages: ChatMessage[]) => {
+      fetchConversation(stored).then((state) => {
+        setTruncatedNotice(state.truncated);
+        setResetNotice(state.reset);
+        const messages = state.messages;
         if (messages.length === 0) return;
         setTurns(messages.map((message) => ({ role: message.role, text: message.content, surface: emptySurface, tools: [], diagnostics: [], error: null })));
       });
@@ -130,7 +134,11 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
             patchLast((turn) => ({ ...turn, error: chatEventErrorText(event.data) }));
           } else if (event.event === "done") {
             receivedDone = true;
-            if (event.data.truncated === true) setNotice("上下文太长，已只保留最近几轮");
+            if (event.data.reset === true) {
+              setResetNotice(true);
+              setTruncatedNotice(false);
+            }
+            if (event.data.truncated === true) setTruncatedNotice(true);
             const diagnostics = Array.isArray(event.data.diagnostics)
               ? event.data.diagnostics.map((item) => String(item))
               : [];
@@ -299,6 +307,22 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         <div className="border-b border-warn/30 bg-warn/8 px-4.5 py-2 text-[length:var(--text-table)] leading-relaxed text-warn">
           对话通道未配置：在管理面进程的环境变量里设 <code className="font-mono">CHAT_LLM_API_KEY</code>（或{" "}
           <code className="font-mono">DEEPSEEK_API_KEY</code>），重启后可用。
+        </div>
+      ) : null}
+
+      {truncatedNotice || resetNotice ? (
+        <div
+          role="status"
+          className="space-y-1 border-b border-border bg-white/60 px-4.5 py-2 text-[length:var(--text-table)] leading-relaxed text-muted-foreground"
+        >
+          {truncatedNotice ? (
+            <p>
+              {info?.history_limit
+                ? `已省略更早内容，仅保留最近 ${info.history_limit} 条消息作为上下文`
+                : "已省略更早内容，仅保留最近几轮上下文"}
+            </p>
+          ) : null}
+          {resetNotice ? <p>上下文已重置，已开始新会话，之前的内容不再发送给模型</p> : null}
         </div>
       ) : null}
 

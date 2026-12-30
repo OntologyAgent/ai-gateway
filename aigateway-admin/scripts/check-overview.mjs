@@ -19,14 +19,11 @@ try {
     { timeout: 20000 },
   );
   await page.waitForTimeout(600);
-  const timezone = await page
-    .evaluate(() => fetch("/api/system/usage-timezone").then((r) => (r.ok ? r.json() : {})).catch(() => ({})));
-  const tzLabel = typeof timezone.label === "string" && timezone.label ? timezone.label : "UTC";
   const text = await page.evaluate(() => document.body.innerText);
   out.checks.heading = text.includes("概览");
   out.checks.gatewayCard = text.includes("网关") && text.includes("版本");
-  out.checks.metricCards = ["线路 / 接入方", "启用中密钥", "今日（" + tzLabel + "）请求", "待处理熔断"].every((label) => text.includes(label));
-  out.checks.sections = text.includes("今日状态码分布（" + tzLabel + "）") && text.includes("最近变更") && text.includes("快捷入口");
+  out.checks.metricCards = ["线路 / 接入方", "启用中密钥", "近 24 小时请求", "待处理熔断"].every((label) => text.includes(label));
+  out.checks.sections = text.includes("近 24 小时状态码分布") && text.includes("最近变更") && text.includes("快捷入口");
   out.checks.notPlaceholder = !text.includes("这一页还没做");
   out.checks.quickLinks = await page.evaluate(() => {
     const hrefs = [...document.querySelectorAll("a")].map((a) => a.getAttribute("href") ?? "");

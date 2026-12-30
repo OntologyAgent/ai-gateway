@@ -16,6 +16,8 @@ from pathlib import Path
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
+from server.usage.events_window import summarize_events_window
+
 router = APIRouter()
 
 
@@ -542,6 +544,31 @@ async def usage_summary(
     return JSONResponse(body)
 
 
+@router.get("/api/usage/summary/window")
+async def usage_summary_window(
+    request: Request,
+    hours: float = Query(24, gt=0, le=24 * 366),
+) -> JSONResponse:
+    """最近 hours 小时用量事件汇总（滚动窗口，按 UTC 计算，不受统计时区零点影响）。
+
+    只读 usage_events，与 /api/usage/events 同时间窗与数据范围；返回 total / failed（5xx）/
+    rejected（仅 401 与 429，与日汇总同定义）/ by_status。归 usage.summary.read，供首页概览读取。
+    """
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    if (resp := main._usage_ready()) is not None:
+        return resp
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    where, args = _events_scope_where(scope)
+    try:
+        body = summarize_events_window(main.USAGE_DB, hours=hours, where=where, args=args)
+    except sqlite3.Error as exc:
+        return JSONResponse({"error": "usage_db_unreadable", "detail": str(exc)}, status_code=503)
+    return JSONResponse({"sampled_at": main._now_iso(), **body})
+
+
 @router.get("/api/usage/aggregate")
 async def usage_aggregate(
     request: Request,
@@ -737,35 +764,12 @@ async def usage_events_summary(
     if (resp := main._usage_ready()) is not None:
         return resp
     scope = main.bindings_module.scope_for_ctx(main, ctx)
-
     where, args = _events_scope_where(scope)
-    cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat().replace("+00:00", "Z")
-    where.append("ts >= ?")
-    args.append(cutoff)
-    clause = " AND ".join(where)
-
     try:
-        rows = main._usage_query(
-            f"SELECT status_code, COUNT(*) AS n FROM usage_events WHERE {clause} GROUP BY status_code",
-            args,
-        )
+        body = summarize_events_window(main.USAGE_DB, hours=hours, where=where, args=args)
     except sqlite3.Error as exc:
         return JSONResponse({"error": "usage_db_unreadable", "detail": str(exc)}, status_code=503)
-
-    by_status = {str(row["status_code"]): int(row["n"] or 0) for row in rows if row["n"]}
-    failed = sum(
-        count for code, count in by_status.items()
-        if code.lstrip("-").isdigit() and int(code) >= 500
-    )
-    rejected = by_status.get("401", 0) + by_status.get("429", 0)
-    return JSONResponse({
-        "sampled_at": main._now_iso(),
-        "hours": int(hours) if float(hours).is_integer() else hours,
-        "total": sum(by_status.values()),
-        "failed": failed,
-        "rejected": rejected,
-        "by_status": by_status,
-    })
+    return JSONResponse({"sampled_at": main._now_iso(), **body})
 
 
 def _normalize_event_time(raw) -> str | None:

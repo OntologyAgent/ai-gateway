@@ -86,8 +86,9 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
       fetchConversation(stored).then((state) => {
         setTruncatedNotice(state.truncated);
         setResetNotice(state.reset);
-        if (state.messages.length === 0) return;
-        setTurns(state.messages.map((message) => ({ role: message.role, text: message.content, surface: emptySurface, tools: [], diagnostics: [], error: null })));
+        const messages = state.messages;
+        if (messages.length === 0) return;
+        setTurns(messages.map((message) => ({ role: message.role, text: message.content, surface: emptySurface, tools: [], diagnostics: [], error: null })));
       });
     }
   }, []);

@@ -543,6 +543,7 @@ _ACTION_ROUTES = (
     ("GET", r"^/api/agents/[^/]+$", "identity.read"),
     ("GET", r"^/api/dictionary$", "identity.read"),
     ("GET", r"^/api/usage/summary$", "usage.summary.read"),
+    ("GET", r"^/api/usage/summary/window$", "usage.summary.read"),
     ("GET", r"^/api/usage/aggregate$", "usage.summary.read"),
     ("GET", r"^/api/usage/spend$", "usage.summary.read"),
     ("GET", r"^/api/usage/unpriced$", "usage.summary.read"),

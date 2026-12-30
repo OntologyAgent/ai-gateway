@@ -306,6 +306,23 @@ PLAN_TTL_SECONDS = int(os.environ.get("CHANGE_PLAN_TTL_SECONDS", "600"))
 IMPACT_WINDOW_DAYS = int(os.environ.get("CHANGE_IMPACT_WINDOW_DAYS", "30"))
 
 logger = logging.getLogger("agw.admin")
+
+
+def _configure_admin_logging() -> None:
+    """显式配置 agw.admin 应用日志：uvicorn 默认不配置 root，未显式配置时 INFO 被丢弃（只剩 WARNING 走 lastResort）。
+
+    只绑定 agw.admin 自己的处理器并停止向 root 传播，不碰 uvicorn 的 logger，避免重复打印 access/error 日志。
+    现有 INFO 调用（change.plan/apply、usage.rebuild、tracking 调度、system.backup）只记操作元数据，不含凭据/口令。
+    """
+    if not logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s:     %(message)s"))
+        logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+
+
+_configure_admin_logging()
 CORS_ORIGINS = [o.strip() for o in os.environ.get("ADMIN_CORS_ORIGINS", "http://localhost:5177,http://localhost:5173").split(",") if o.strip()]
 
 app = FastAPI(title="AiGateway Admin", docs_url=None, redoc_url=None)

@@ -16,6 +16,8 @@ from pathlib import Path
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
+from server.usage.events_window import summarize_events_window
+
 router = APIRouter()
 
 
@@ -540,6 +542,31 @@ async def usage_summary(
     except main.UsageSummaryError as exc:
         return main._usage_summary_error(exc)
     return JSONResponse(body)
+
+
+@router.get("/api/usage/summary/window")
+async def usage_summary_window(
+    request: Request,
+    hours: float = Query(24, gt=0, le=24 * 366),
+) -> JSONResponse:
+    """最近 hours 小时用量事件汇总（滚动窗口，按 UTC 计算，不受统计时区零点影响）。
+
+    只读 usage_events，与 /api/usage/events 同时间窗与数据范围；返回 total / failed（5xx）/
+    rejected（仅 401 与 429，与日汇总同定义）/ by_status。归 usage.summary.read，供首页概览读取。
+    """
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    if (resp := main._usage_ready()) is not None:
+        return resp
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    where, args = _events_scope_where(scope)
+    try:
+        body = summarize_events_window(main.USAGE_DB, hours=hours, where=where, args=args)
+    except sqlite3.Error as exc:
+        return JSONResponse({"error": "usage_db_unreadable", "detail": str(exc)}, status_code=503)
+    return JSONResponse({"sampled_at": main._now_iso(), **body})
 
 
 @router.get("/api/usage/aggregate")

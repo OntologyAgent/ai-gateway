@@ -184,6 +184,38 @@ export async function fetchUsageSummary(windowDays = 1): Promise<UsageSummary> {
   return (await get("/api/usage/summary?window_days=" + windowDays)) as UsageSummary;
 }
 
+/** 近 hours 小时滚动窗口汇总（读 usage_events 明细，按 UTC 计算，不受统计时区零点影响）。 */
+export type UsageWindowSummary = {
+  sampled_at: string;
+  hours: number;
+  total: number;
+  failed: number;
+  rejected: number;
+  by_status: Record<string, number>;
+};
+
+export type UsageWindowRates = {
+  availabilityRate: number | null;
+  errorRate: number | null;
+};
+
+function round4(value: number): number {
+  return Math.round(value * 10000) / 10000;
+}
+
+export async function fetchUsageWindowSummary(hours = 24): Promise<UsageWindowSummary> {
+  return (await get("/api/usage/summary/window?hours=" + hours)) as UsageWindowSummary;
+}
+
+/** 可用率 = 非 5xx / 总请求；错误率 = (5xx + 被拒 401/429) / 总请求；无请求时为 null。 */
+export function usageWindowRates(usage: Pick<UsageWindowSummary, "total" | "failed" | "rejected">): UsageWindowRates {
+  if (usage.total === 0) return { availabilityRate: null, errorRate: null };
+  return {
+    availabilityRate: round4((usage.total - usage.failed) / usage.total),
+    errorRate: round4((usage.failed + usage.rejected) / usage.total),
+  };
+}
+
 export type UsageAggregateFilter = {
   org?: string;
   project?: string;

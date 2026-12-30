@@ -194,6 +194,7 @@ docker run --rm -p 127.0.0.1:8788:8788 \
 网关管理令牌错误统一映射为 503 `gateway_auth_failed`（不向浏览器透传网关 401）；管理面会话失效仍为 401 `unauthenticated`。
 `/api/usage/events`（按时间/组织/项目/密钥/模型/状态码筛选用量事件，有界分页）、`/api/usage/facets`（筛选项，读日汇总）、
 `/api/usage/summary`（统计时区日窗口摘要：total / failed / rejected / 令牌 / by_status / by_endpoint / `timezone_offset_minutes` / `timezone_label`；`window_days` 或兼容 `window_hours`）、
+`/api/usage/summary/window`（近 `hours` 小时滚动窗口汇总：读 `usage_events` 明细、按 UTC 计算不受统计时区零点影响，返回 `sampled_at` / `hours` / `total` / `failed`（5xx）/ `rejected`（401/429）/ `by_status`；默认 24 小时、`hours` >0 且 ≤8784；需 `usage.summary.read`）、
 `/api/usage/aggregate`（多维交叉聚合：`group_by` 可逗号分隔 `org` / `team` / `project` / `application` / `user` / `agent` / `key` / `model` / `provider` / `day`，支持 `from_day`/`to_day`/`window_days`、过滤、`limit`、`total_groups`/`truncated`、时区字段）、`/api/usage/spend`（按单一维度估算花费 Top 榜，返回未计价令牌数）、
 `/api/system/usage-timezone`（统计时区配置与日汇总实况：当前偏移、已生成偏移、`rebuild_required`）、
 `/api/system/usage-health`（用量通道健康与容量：网关队列容量 / 排队 / 丢弃 / 缺失模型 / 归属丢弃、SQLite 写库次数 / 失败 / 最近与最大耗时；网关不可达或未配置令牌时仍 200 并在 `gateway` 字段带降级原因，同时返回本地用量库大小、最近重建时间与已生成时区）、
@@ -506,7 +507,7 @@ V1.6 交付：
 ../gateway/target/debug/ai-gateway-passthrough admin rebuild-usage-daily --registry .local/db/gw-reg.db --usage .local/db/gw-usage.db
 ```
 
-不迁移就调用汇总接口会返回 503 `usage_summary_not_ready`；配置偏移与 `usage_meta` 不一致期间返回 503 `usage_summary_rebuild_required`，不把两种口径混算。汇总、聚合、概览、健康、密钥近况、变更影响面、筛选项与对话 `usage_summary` 都只读 `usage_daily`；`/api/usage/events` 仍走明细页的有界分页查询。页面按统计时区显示「今日 / 近 7 天 / 近 30 天 / 自定义日期」，概览 / 健康 / 密钥 / 对话卡片带同一个时区标签。
+不迁移就调用汇总接口会返回 503 `usage_summary_not_ready`；配置偏移与 `usage_meta` 不一致期间返回 503 `usage_summary_rebuild_required`，不把两种口径混算。汇总、聚合、健康、密钥近况、变更影响面、筛选项与对话 `usage_summary` 都只读 `usage_daily`；概览用量块改读 `usage_events` 的滚动窗口聚合（`/api/usage/summary/window`），不再读 `usage_daily`；`/api/usage/events` 仍走明细页的有界分页查询。页面按统计时区显示「今日 / 近 7 天 / 近 30 天 / 自定义日期」，健康 / 密钥 / 对话卡片带同一个时区标签；概览近 24 小时用量块不带时区标签。
 
 ## 数据库备份与恢复（M0.7）
 
@@ -582,7 +583,7 @@ ALTER TABLE virtual_keys ADD COLUMN note TEXT;         -- 备注
 吊销行内二次确认后立即 401，不可逆。到期放在密钥上，主体不做。
 密钥轮换（M4.4，2026-12-15）：对启用中且网关认得到期列的密钥提供「轮换」：新签一把同归属密钥并把旧 key 的到期时间设为 `min(原到期, 现在+宽限期)`（不延长原到期），一份变更文档组合 `key.create` + `key.set_expiry`，走同一套预览确认；新明文只显示一次，旧 key 宽限期内仍可用、到点自动 401。
 熔断与失败页（M1.4 / 7.4，2026-12-15）：地址 /health，展示网关内存里的熔断状态（正常 / 半开 / 熔断、连续失败、打开时间、剩余冷却、最近失败时刻）与近 24 小时 5xx 失败请求；只读。
-首页概览（/，2026-12-15）：并行调已有接口展示网关版本 / 快照状态、线路与接入方、启用密钥、近 24 小时请求与成败、熔断计数、状态码分布、最近 5 条变更与快捷入口；单块失败只影响那一块。
+首页概览（/，2026-12-15）：并行调已有接口展示网关版本 / 快照状态、线路与接入方、启用密钥、近 24 小时请求与成败、熔断计数（待处理熔断只计打开中，半开探测在提示中可见且不计入）、状态码分布、最近 5 条变更与快捷入口；单块失败只影响那一块。
 口径：密钥页的「状态」是这把密钥现在能不能通过认证（看启用、到期、主体、组织）；主体页和组织页的「启用中」把数是同一意思的计数
 （密钥启用、主体启用、没过期，不看组织状态）；停用确认框里的「启用中」只看密钥自己的启用标志，是停用后才会失效的把数。
 

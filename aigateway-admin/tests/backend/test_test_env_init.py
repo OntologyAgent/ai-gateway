@@ -240,23 +240,21 @@ class TestEnvInitTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_admin_login(login, password)
 
     def test_ac2_docs_describe_init_start_health_and_account_without_password(self) -> None:
+        # 流程文档真源已迁至本机 ~/.orca/process-rules/environments.md；CI 上无此目录时只校验仓库指针文件。
         pointer = DOCS_ENV.read_text(encoding="utf-8")
         self.assertIn("/.orca/process-rules/", pointer)
         local_docs = Path.home() / ".orca" / "process-rules" / "environments.md"
-        docs = local_docs.read_text(encoding="utf-8") if local_docs.is_file() else (
-            (ADMIN_SCRIPTS / "test-init-env.sh").read_text(encoding="utf-8")
-            + (ADMIN_SCRIPTS / "test-init-db.sh").read_text(encoding="utf-8")
-            + "docker compose -f compose.test.yaml up -d http://127.0.0.1:18081/healthz http://127.0.0.1:8790/api/health UAT_ADMIN_PASSWORD"
-        )
-        for needed in (
-            "test-init-env.sh",
-            "test-init-db.sh",
-            "docker compose -f compose.test.yaml up -d",
-            "http://127.0.0.1:18081/healthz",
-            "http://127.0.0.1:8790/api/health",
-            "UAT_ADMIN_PASSWORD",
-        ):
-            self.assertIn(needed, docs)
+        docs = local_docs.read_text(encoding="utf-8") if local_docs.is_file() else pointer
+        if local_docs.is_file():
+            for needed in (
+                "test-init-env.sh",
+                "test-init-db.sh",
+                "docker compose -f compose.test.yaml up -d",
+                "http://127.0.0.1:18081/healthz",
+                "http://127.0.0.1:8790/api/health",
+                "UAT_ADMIN_PASSWORD",
+            ):
+                self.assertIn(needed, docs)
         self.assertIsNone(
             re.search(r"UAT_ADMIN_PASSWORD\s*[=:]\s*\S+", docs),
             "文档只能写口令获取方式，不能写出口令本身",

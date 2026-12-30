@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import secrets
 import sqlite3
 import time
@@ -39,6 +40,8 @@ _SENSITIVE_KEYS = frozenset({
 })
 
 _IDENTITY_PREFIXES = ("key.", "org.", "user.", "team.", "project.", "agent.")
+_PROPOSAL_KINDS = frozenset({"tracking_proposal_ignore", "tracking_proposal_reject"})
+_PROPOSAL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 def _main():
@@ -687,6 +690,36 @@ def build_plan_confirm(report: dict, impact: object) -> dict:
 # ── 只读预览路由 ────────────────────────────────────────────
 
 
+def _proposal_preview_permission(
+    main, target: str, role: str | None, bound: bool,
+) -> tuple[list[str] | None, JSONResponse | None]:
+    """跟踪提案忽略/驳回：与执行路由一致，按目标提案类型判权（价格类 price.write，其余 config.write）。"""
+    if not _PROPOSAL_ID_RE.match(target):
+        return None, JSONResponse({"error": "invalid_tracking_query", "detail": "提案编号非法"}, status_code=422)
+    from server.tracking import store as tracking_store
+    from server.tracking import workflow as tracking_workflow
+
+    try:
+        detail = tracking_store.get_proposal(main.ADMIN_DB, target)
+    except Exception as exc:  # noqa: BLE001
+        if isinstance(exc, tracking_store.TrackingNotReady):
+            return None, JSONResponse({"error": "tracking_not_ready", "detail": str(exc)}, status_code=503)
+        return None, JSONResponse(
+            {"error": "tracking_not_ready", "detail": "跟踪数据读写失败：" + type(exc).__name__},
+            status_code=503,
+        )
+    if detail is None or not isinstance(detail.get("proposal"), dict):
+        return None, JSONResponse(
+            {"error": "tracking_proposal_not_found", "detail": f"找不到跟踪提案：{target}"},
+            status_code=404,
+        )
+    action = tracking_workflow.proposal_action(detail["proposal"])
+    decision = evaluate(role, action, bound=bound)
+    if not decision.allowed:
+        return None, main._forbidden(action, reason=decision.reason)
+    return [action], None
+
+
 @router.post("/api/confirm/preview")
 async def confirm_preview(request: Request) -> JSONResponse:
     main = _main()
@@ -720,6 +753,11 @@ async def confirm_preview(request: Request) -> JSONResponse:
         except Exception:  # noqa: BLE001
             bound = False
     actions = (WRITE_KIND_ACTIONS[kind], *WRITE_KIND_EXTRA_ACTIONS.get(kind, ()))
+    if kind in _PROPOSAL_KINDS:
+        checked_actions, problem = _proposal_preview_permission(main, target, role, bound)
+        if problem is not None:
+            return problem
+        actions = tuple(checked_actions or ())
     for action in actions:
         decision = evaluate(role, action, bound=bound)
         if not decision.allowed:

@@ -442,8 +442,8 @@ async def organization_detail(request: Request, org_id: str) -> JSONResponse:
         team["enabled"] = bool(team["enabled"])
     for project in projects:
         project["enabled"] = bool(project["enabled"])
-    if "models" in project:
-        project["models"] = _normalize_allowed_models(project["models"])
+        if "models" in project:
+            project["models"] = _normalize_allowed_models(project["models"])
     for key in keys:
         key["enabled"] = bool(key["enabled"])
         key["is_service_account"] = bool(key.get("is_service_account"))

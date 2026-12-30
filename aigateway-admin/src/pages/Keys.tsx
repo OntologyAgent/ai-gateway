@@ -35,7 +35,7 @@ import { orgKindText } from "@/lib/organizations";
 import { cn } from "@/lib/utils";
 import { MAX_BATCH_OPS, revocableRows, toggleAllSelection, toggleSelection } from "@/lib/batch";
 
-type Pending = { title: string; ops: Record<string, unknown>[]; issuing: boolean; label: string };
+type Pending = { title: string; ops: Record<string, unknown>[]; form?: { kind: string; values: Record<string, unknown> }; issuing: boolean; label: string };
 
 /** 读不了身份库时，把错误码翻成一句人话：[标题, 怎么办]。 */
 const STORE_ERRORS: Record<string, [string, string]> = {
@@ -155,7 +155,7 @@ export function Keys() {
 
       <div className="mb-3 flex flex-wrap items-center gap-2.5">
         <select
-          className="h-8 rounded-md border border-border bg-transparent px-2 text-[length:var(--text-control)]"
+          className="h-8 rounded-md border border-input bg-transparent px-2 text-[length:var(--text-control)]"
           value={filterType}
           onChange={(event) => setFilterType(event.target.value)}
           aria-label="密钥类型"
@@ -172,7 +172,7 @@ export function Keys() {
         <Input className="h-8 w-[120px] font-mono" placeholder="组织 id" value={filterOrg} onChange={(event) => setFilterOrg(event.target.value)} />
         <Input className="h-8 w-[120px] font-mono" placeholder="项目 id" value={filterProject} onChange={(event) => setFilterProject(event.target.value)} />
         <select
-          className="h-8 rounded-md border border-border bg-transparent px-2 text-[length:var(--text-control)]"
+          className="h-8 rounded-md border border-input bg-transparent px-2 text-[length:var(--text-control)]"
           value={filterServiceAccount}
           onChange={(event) => setFilterServiceAccount(event.target.value)}
           aria-label="服务账号"
@@ -464,7 +464,7 @@ export function Keys() {
         onOpenChange={setFormOpen}
         expirySupported={expirySupported}
         initialGrantType={formGrant}
-        onSubmit={(ops) => {
+        onSubmit={(ops, form) => {
           const op = ops[0] ?? {};
           const ownerLabel = op.service_account
             ? "团队服务账号 " + String(op.team_id ?? "")
@@ -474,7 +474,7 @@ export function Keys() {
                 ? "团队 " + String(op.team_id)
                 : "Agent " + String(op.agent_id ?? "");
           setFormOpen(false);
-          setPending({ title: "签发密钥 · " + ownerLabel, ops, issuing: true, label: ownerLabel });
+          setPending({ title: "签发密钥 · " + ownerLabel, ops, form, issuing: true, label: ownerLabel });
         }}
       />
 
@@ -485,6 +485,7 @@ export function Keys() {
         }}
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
+        form={pending?.form ?? null}
         onApplied={load}
         onSecret={pending?.issuing ? (secret) => setIssued({ secret, label: pending.label }) : undefined}
       />

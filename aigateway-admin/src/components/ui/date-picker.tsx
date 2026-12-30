@@ -76,7 +76,7 @@ export function DatePicker({
           aria-invalid={ariaInvalid || undefined}
           aria-describedby={ariaDescribedby}
           className={cn(
-            "flex h-9 w-full min-w-0 items-center justify-between gap-2 rounded-ctl border border-border bg-white px-2.5 text-left font-mono text-[length:var(--text-control)] transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-input/50 disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20",
+            "flex h-9 w-full min-w-0 items-center justify-between gap-2 rounded-ctl border border-input bg-white px-2.5 text-left font-mono text-[length:var(--text-control)] transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-input/50 disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20",
             className,
           )}
         >

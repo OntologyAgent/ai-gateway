@@ -14,7 +14,7 @@
 //! - **不含**请求 / 响应正文、凭证、身份值——`path` 是字段路径，不是字段值；
 //! - 落盘失败不影响响应：`emit` 不返回错误，也不 panic。
 
-use crate::wire::diagnostics::{Diagnostic, DiagnosticLevel};
+use crate::wire::diagnostics::Diagnostic;
 
 /// 入口侧格式名（诊断行里的「来源端」）。
 pub const SOURCE_FORMAT: &str = "openai.responses";
@@ -157,8 +157,6 @@ pub const DIAG_UNKNOWN_CONTENT_BLOCK: &str = "unknown_content_block";
 pub const DIAG_UPSTREAM_NOT_ANTHROPIC: &str = "upstream_response_not_anthropic";
 /// 上游 2xx 但缺必填字段：502（不编造）。
 pub const DIAG_UPSTREAM_INCOMPLETE: &str = "upstream_response_incomplete";
-/// 上游 3xx 不透传：502。
-pub const DIAG_UPSTREAM_REDIRECT: &str = "upstream_redirect_not_followed";
 
 // —— 流式 ——
 /// 上游事件类型不认识（忽略，不阻塞后续）。
@@ -185,29 +183,7 @@ pub const DIAG_UPSTREAM_STREAM_ERROR: &str = "upstream_stream_error";
 ///
 /// 落盘失败不影响响应：这里不返回错误，也不 panic。
 pub fn emit(diagnostic: &Diagnostic) {
-    match diagnostic.level {
-        DiagnosticLevel::Info => tracing::info!(
-            code = diagnostic.code,
-            path = %diagnostic.path,
-            source_format = SOURCE_FORMAT,
-            target_format = TARGET_FORMAT,
-            "conversion_diagnostics"
-        ),
-        DiagnosticLevel::Warn => tracing::warn!(
-            code = diagnostic.code,
-            path = %diagnostic.path,
-            source_format = SOURCE_FORMAT,
-            target_format = TARGET_FORMAT,
-            "conversion_diagnostics"
-        ),
-        DiagnosticLevel::Error => tracing::error!(
-            code = diagnostic.code,
-            path = %diagnostic.path,
-            source_format = SOURCE_FORMAT,
-            target_format = TARGET_FORMAT,
-            "conversion_diagnostics"
-        ),
-    }
+    crate::wire::diagnostics::emit_with_formats(diagnostic, SOURCE_FORMAT, TARGET_FORMAT);
 }
 
 /// 输出一批诊断（每条一行）。
@@ -220,6 +196,7 @@ pub fn emit_all(diagnostics: &[Diagnostic]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::diagnostics::DiagnosticLevel;
     use serde_json::Value;
     use std::io::Write;
     use std::sync::{Arc, Mutex};

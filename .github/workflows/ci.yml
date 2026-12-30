@@ -35,6 +35,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: AC 覆盖检查脚本自测
+        working-directory: .
+        run: python3 scripts/test_check_ac_coverage.py
+
+      - name: AC 覆盖映射检查
+        if: github.event_name == 'pull_request'
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/check-ac-coverage.py --pr "${{ github.event.pull_request.number }}" --repo "${{ github.repository }}"
+
       # 门槛只升不降在这里生效：拿 PR 里的 scripts/quality-gate.conf 和 main 上的版本比。
       # main 只能通过这样的 PR 修改，所以 main 上那份不会被悄悄改坏。
       # main 上取不到这个文件时这一步直接失败，不放行

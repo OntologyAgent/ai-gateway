@@ -90,7 +90,14 @@ async def gateway_routes(request: Request, model: str | None = None) -> JSONResp
 @router.post("/api/gateway/reload")
 async def gateway_reload(request: Request) -> JSONResponse:
     main = _main()
-    response = await main._forward(request, "/admin/reload", "POST")
+    from server.chat.form_gate import form_validation_error
+
+    invalid = form_validation_error("reload", {})
+    if invalid is not None:
+        return invalid
+    raw = await request.body()
+    # #188：可选请求体（如 confirm_empty_endpoints）原样转给网关，状态与响应体原样回传。
+    response = await main._forward(request, "/admin/reload", "POST", body=raw)
     # 会话没通过时 _forward 已经回了 401，那不是一次重载，不记
     if response.status_code != 401:
         ip = request.client.host if request.client else "unknown"

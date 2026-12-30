@@ -81,7 +81,7 @@ scripts/dev-stop.sh         # 不用了就停
 前提：网关二进制已经编好（默认取相对管理面目录的 `../gateway/target/debug/ai-gateway-passthrough`（即仓库根下的 gateway/），位置不同用 `AGW_GATEWAY_ROOT` 指 AI-Gateway 仓库根）。
 登录管理面：只有账号密码登录（不再有共享口令）。首次用本机命令初始化首个管理员：
 `ADMIN_DB=.local/db/gw-admin.db ./.venv/bin/python -m server.bootstrap_admin --login-name admin`，把输出的一次性邀请链接交给本人设密；之后管理员在「账号管理」创建账号并复制一次性邀请链接。
-网关管理令牌、客户端连网关用的虚拟密钥在 `.local/env.sh` 里（`GATEWAY_ADMIN_TOKEN`、`AGW_LOCAL_VIRTUAL_KEY`）；要看就在终端 `source .local/env.sh` 之后 `echo`，别贴进聊天或提交。开发机带 `HTTP_PROXY` 时这几个脚本会自己设 `NO_PROXY=127.0.0.1,localhost`。
+网关管理令牌、客户端连网关用的虚拟密钥在 `.local/env.sh` 里（`GATEWAY_ADMIN_TOKEN`、`AGW_LOCAL_VIRTUAL_KEY`）；要查看由人在自己的终端 `source .local/env.sh` 之后 `echo`，别贴进聊天或提交，智能体按 AGENTS.md 与守卫不读 `.local/`。开发机带 `HTTP_PROXY` 时这几个脚本会自己设 `NO_PROXY=127.0.0.1,localhost`。
 
 ### 手工启动 / 正式部署
 
@@ -132,7 +132,7 @@ Python 依赖声明在 `pyproject.toml`，精确版本锁在 `uv.lock`：本机�
 | `CHANGE_PLAN_TTL_SECONDS` | 变更计划有效期，默认 600 秒 |
 | `CHAT_LLM_BASE_URL` / `CHAT_LLM_MODEL` | 对话通道的模型地址与名称，默认 `https://api.deepseek.com` / `deepseek-flash`；换模型只改这两个 |
 | `CHAT_LLM_API_KEY` | 对话通道的模型密钥；不填则取 `DEEPSEEK_API_KEY`。只在服务端用，不下发浏览器 |
-| `CHAT_CONVERSATION_TTL_SECONDS` | 对话会话在内存里的存活时间，默认 7200 秒 |
+| `CHAT_CONVERSATION_TTL_SECONDS` | 对话会话有效期，默认 7200 秒、最小 60 秒；内存会话按最近活动时间、内存已清时按对话日志最后轮次时间判定，过期后不还原旧消息，改按新会话编号与空上下文继续并提示重置 |
 | `TRACKING_ENABLED` | 上游动态跟踪每日任务开关，默认关闭（`1` / `true` / `yes` / `on` 开启）；手动触发不受开关限制 |
 | `TRACKING_DAILY_AT` | 每日运行时刻（`HH:MM`，默认 `03:30`）；时区复用统计时区设置 `usage.day_offset`，未配置按东八区（+08:00） |
 | `TRACKING_ALLOW_LOOPBACK` | 置 1 时显式允许抓取回环地址（仅测试 / 本地假官网用），默认关闭 |
@@ -147,6 +147,7 @@ Python 依赖声明在 `pyproject.toml`，精确版本锁在 `uv.lock`：本机�
 
 ```bash
 bash scripts/build-image.sh          # 默认 aigateway-admin:dev，可用 AGW_ADMIN_IMAGE 改
+AGW_BUILD_PROXY=1 bash scripts/build-image.sh   # 构建走代理时加：清空 NO_PROXY，沿用 Docker 注入的 HTTP_PROXY/HTTPS_PROXY
 ```
 
 脚本按网关仓库当前源码建 `ai-gateway-passthrough:local`（有 Docker 层缓存，重跑很快），再从镜像里取出
@@ -193,6 +194,7 @@ docker run --rm -p 127.0.0.1:8788:8788 \
 网关管理令牌错误统一映射为 503 `gateway_auth_failed`（不向浏览器透传网关 401）；管理面会话失效仍为 401 `unauthenticated`。
 `/api/usage/events`（按时间/组织/项目/密钥/模型/状态码筛选用量事件，有界分页）、`/api/usage/facets`（筛选项，读日汇总）、
 `/api/usage/summary`（统计时区日窗口摘要：total / failed / rejected / 令牌 / by_status / by_endpoint / `timezone_offset_minutes` / `timezone_label`；`window_days` 或兼容 `window_hours`）、
+`/api/usage/summary/window`（近 `hours` 小时滚动窗口汇总：读 `usage_events` 明细、按 UTC 计算不受统计时区零点影响，返回 `sampled_at` / `hours` / `total` / `failed`（5xx）/ `rejected`（401/429）/ `by_status`；默认 24 小时、`hours` >0 且 ≤8784；需 `usage.summary.read`）、
 `/api/usage/aggregate`（多维交叉聚合：`group_by` 可逗号分隔 `org` / `team` / `project` / `application` / `user` / `agent` / `key` / `model` / `provider` / `day`，支持 `from_day`/`to_day`/`window_days`、过滤、`limit`、`total_groups`/`truncated`、时区字段）、`/api/usage/spend`（按单一维度估算花费 Top 榜，返回未计价令牌数）、
 `/api/system/usage-timezone`（统计时区配置与日汇总实况：当前偏移、已生成偏移、`rebuild_required`）、
 `/api/system/usage-health`（用量通道健康与容量：网关队列容量 / 排队 / 丢弃 / 缺失模型 / 归属丢弃、SQLite 写库次数 / 失败 / 最近与最大耗时；网关不可达或未配置令牌时仍 200 并在 `gateway` 字段带降级原因，同时返回本地用量库大小、最近重建时间与已生成时区）、
@@ -211,7 +213,7 @@ docker run --rm -p 127.0.0.1:8788:8788 \
 
 上游余额与额度（V1.6.2 / V1.6.3，均需 `provider_balance.read`，响应 `Cache-Control: no-store`）：`POST /api/providers/{provider_id}/balance`（单查，可选 `{"refresh": false}`；真实上游成功 / 失败写快照并返回 `history_recorded`）、`POST /api/providers/balances/query`（批量：省略 `provider_ids` 查全部，最多 100 项、重复去重保序、并发 4，逐项结果与 `summary` 计数，部分失败整体 200）、`GET /api/providers/{provider_id}/balance/history`（`range=7d|30d|90d` 默认 `30d`，`limit` 1–500 默认 200；倒序快照与按币种余额 / 按额度池使用率趋势）、`GET /api/providers/balances/latest`（最新快照摘要，只读管理库与模板目录，不调用网关、不请求上游、不写快照）。详见「上游余额与额度查询（V1.6.2）」。
 
-对话：`POST /api/chat`（SSE：text.delta / a2ui / tool.call / tool.result / error / done；需 `chat.use`）、`GET /api/chat/info`（模型名、是否已配置、按当前角色裁剪后的工具清单；需 `chat.use`）、`GET /api/chat/conversation/{id}`（取回文字历史，内存没有时从对话日志还原并带 `from_log`；需 `chat.use`）、`GET /api/chat/logs`（每轮对话日志：`conversation_id` / `account_id` / `limit` 过滤，返回 `{turns, redacted: true}`；非平台超管只能查本人、越权 403；需 `chat.use`）
+对话：`POST /api/chat`（SSE：text.delta / a2ui / tool.call / tool.result / error / done；每轮首帧是空文本的 text.delta 并带 `conversation_id`；`done` 带真实 `truncated` 与 `reset`，过期编号会新建会话编号；需 `chat.use`）、`GET /api/chat/info`（模型名、是否已配置、按当前角色裁剪后的工具清单与 `history_limit`；需 `chat.use`）、`GET /api/chat/conversation/{id}`（取回文字历史与 `truncated`，内存没有时从对话日志还原并带 `from_log`，有效期已过返回空 `messages` 与 `reset: true` 且不写内存；需 `chat.use`）、`GET /api/chat/logs`（每轮对话日志：`conversation_id` / `account_id` / `limit` 过滤，返回 `{turns, redacted: true}`；非平台超管只能查本人、越权 403；需 `chat.use`）
 
 写：`POST /api/change/plan`（dry-run，回 diff、影响面 `impact`、一次性 `change_token` 与 `reauth: {required, ops, ttl_seconds}`；影响面算不出来时 `impact.available=false`，界面不给确认；带到期时间的签发与 `key.set_expiry`（轮换改旧 key 到期），在网关启动时没认得到期列的情况下直接回 422，`expiry_column_not_seen_by_gateway`）、
 `POST /api/change/apply`（凭 token 落库，成功即触发网关重载并如实上报结果；`setting.upsert` 改统计时区 `usage.day_offset`，权限 `config.write`，需要重载后重算；签发成功时响应顶层带一次 `secret`，放在 `report` 外面，前端不经确认框的状态直接交给明文卡；含敏感操作的计划必须带请求头 `X-Reauth-Token`，缺失 403 `reauth_required`，凭证无效 / 过期 / 不匹配 / 已用分别 403 `reauth_invalid` / `reauth_expired` / `reauth_scope_mismatch` / `reauth_consumed`）、
@@ -483,9 +485,11 @@ V1.6 交付：
 - **模型回了空正文**（工具结果都给了却什么都没说）：接在工具结果后面催一句「直接给结论」，每轮对话只催一次；
   结束原因不正常（长度到顶、内容审查）记进诊断。
 - **配置类请求先出表单（M12.10）**：每次模型请求最前面带 `SYSTEM_PROMPT`——配置类请求（新建或修改接入方、接入点、组织、主体、密钥、更换上游密钥）必须先调用对应 `propose_*` 出可填写表单，不用文字逐项追问；不输出或索要明文。`propose_provider_upsert` 的 `id` 可选，空 id 也出空表单。
+- **敏感操作保留页面边界（#127）**：入驻邮件、邀请模板、自助注册与默认开通策略，组织邀请与团队邀请，SSO 绑定与解绑不在对话提供写表单或工具，`/api/chat/info` 工具清单与写 kind 注册表都不含这三类操作；`SYSTEM_PROMPT` 要求遇到这类写操作或配置变更请求时不调用工具、不尝试落库、不索要凭据，直接引导到对应页面：「账号入驻」页 `/onboarding`、组织详情页「邀请成员」、团队详情页「邀请成员」、「安全设置」页 `/security` 外部身份区（管理员可在用户详情页查看或解绑）；查询类问题按当前可用只读工具处理。账号「重发邀请」（`account_invite`）属于账号操作，不在此边界内。
 - **凭证字段口径（M12.9）**：对话的接入方表单不再出现「凭证变量名（credential_ref）」，提交时按接入方编号用与新建向导同一规则自动生成（如 `chat-new-provider` → `CHAT_NEW_PROVIDER_API_KEY`）；「更换上游密钥」表单只回当前掩码与指纹，密钥字段是密码框（`type=password`），提交后立即清空且不回显，确认卡 / 计划响应 / 日志都不含明文。
-- **对话日志（M12.8）**：管理库新增 `chat_turn_logs`（`ADMIN_DB` 结构版本 2→3 自动迁移），每轮在 `finally` 落一条：时间、会话编号、账号、角色、用户消息、模型回答、每次工具调用的入参与（脱敏后的）结果、诊断、模型名、状态与错误；落库前由 `server/chat_logs.py` 统一脱敏（敏感键整值替换，文本里的 `sk-` / `agw-` / Bearer / 64 位哈希与 password/token 赋值替换为 `[已脱敏]`），写失败只记告警不影响对话。日志是旁路：不参与模型调用与权限判定。
-- **会话**：内存里，TTL 2 小时、保留最近 20 条；刷新页面按会话编号取回文字历史（A2UI 的表格表单不重放）；内存没有该会话（例如管理面重启）时从对话日志还原最近 20 条继续，非平台超管只能还原自己的日志。
+- **对话日志（M12.8）**：管理库新增 `chat_turn_logs`（`ADMIN_DB` 结构版本 2→3 自动迁移），每轮在 `finally` 落一条：时间、会话编号、账号、角色、用户消息、模型回答、每次工具调用的入参与（脱敏后的）结果、诊断、模型名、状态与错误；落库前由 `server/chat_logs.py` 统一脱敏（敏感键整值替换，文本里的 `sk-` / `agw-` / Bearer / 64 位哈希与 password/token 赋值替换为 `[已脱敏]`），写失败只记告警不影响对话。日志是旁路：不参与模型调用与权限判定。停止、超时与内部异常时，日志的 `answer` 保存中断前已显示给面板的部分回答（脱敏与 8000 字符截断照旧），取消仍记 `status=cancelled`、`error=client_disconnected`。
+- **会话**：内存里，TTL 2 小时、保留最近 20 条；每轮第一帧 `text.delta` 文本为空并带 `conversation_id`，前端收到即在事件分发前保存，停止后刷新仍能取回该会话。刷新页面按会话编号取回文字历史（A2UI 的表格表单不重放）；取消轮会把「用户消息 + 非空部分回答」补写进内存会话并按 20 条裁剪，内存没有该会话（例如管理面重启）时从对话日志还原最近 20 条继续，非平台超管只能还原自己的日志。
+- **未配置密钥**：面板保留「未配置」徽标与顶部说明横幅，但输入与发送仍可用；发送走同一 `POST /api/chat`，服务端返回 `model_not_configured` 的 `error` 与 `done` 并落一条错误日志，之后可继续发送。
 
 ## 用量日汇总表（M5.2 / M5.3）
 
@@ -505,7 +509,7 @@ V1.6 交付：
 ../gateway/target/debug/ai-gateway-passthrough admin rebuild-usage-daily --registry .local/db/gw-reg.db --usage .local/db/gw-usage.db
 ```
 
-不迁移就调用汇总接口会返回 503 `usage_summary_not_ready`；配置偏移与 `usage_meta` 不一致期间返回 503 `usage_summary_rebuild_required`，不把两种口径混算。汇总、聚合、概览、健康、密钥近况、变更影响面、筛选项与对话 `usage_summary` 都只读 `usage_daily`；`/api/usage/events` 仍走明细页的有界分页查询。页面按统计时区显示「今日 / 近 7 天 / 近 30 天 / 自定义日期」，概览 / 健康 / 密钥 / 对话卡片带同一个时区标签。
+不迁移就调用汇总接口会返回 503 `usage_summary_not_ready`；配置偏移与 `usage_meta` 不一致期间返回 503 `usage_summary_rebuild_required`，不把两种口径混算。汇总、聚合、健康、密钥近况、变更影响面、筛选项与对话 `usage_summary` 都只读 `usage_daily`；概览用量块改读 `usage_events` 的滚动窗口聚合（`/api/usage/summary/window`），不再读 `usage_daily`；`/api/usage/events` 仍走明细页的有界分页查询。页面按统计时区显示「今日 / 近 7 天 / 近 30 天 / 自定义日期」，健康 / 密钥 / 对话卡片带同一个时区标签；概览近 24 小时用量块不带时区标签。
 
 ## 数据库备份与恢复（M0.7）
 
@@ -566,7 +570,7 @@ ALTER TABLE virtual_keys ADD COLUMN created_at TEXT;   -- 签发时刻
 ALTER TABLE virtual_keys ADD COLUMN note TEXT;         -- 备注
 ```
 
-身份库 keys 现为 v13：v5 建字典与成本中心，v6 加联系人与密钥可用模型，v7–v13（V1.2.1）改为用户 / 组织 / 团队 / 项目 / Agent 归属模型、删除旧 `subjects` 表与 `subject_id`、增加封禁、模型上限与密钥别名（同时删除客户表）。登记库现为 v11（v8–v11 新增模型组、可见性与配额作用域变化）；用量库现为 v6（v4–v6 被拒记录、配额用量与身份维度）。管理库结构 v12 在 v10（模型别名、接入点绑价、订阅绑定 / 账单 / 用量评级 / 账期分摊）基础上新增 V1.5 入驻能力：账号邮箱与外部身份绑定、统一 `admin_invitations`、注册请求、系统邮件配置 / 模板 / 投递、入驻策略与开通任务；v10→v11 迁移细节见「账号入驻与系统邮件（V1.5）」。v12（V1.6）新增一次性 SSO 事务表 `admin_sso_transactions`（只存 state 哈希、nonce、PKCE verifier、过期与消费时间），迁移细节见「企业单点登录（V1.6）」。v13（V1.6.2）新增上游余额快照表 `provider_balance_snapshots` 与索引，迁移细节见「上游余额与额度查询（V1.6.2）」。成本重算、组织结算单与导出表已退场，新库不再创建，既有库保留历史表。旧价格数据先用 `python -m server.pricing_migration --registry <登记库> --admin-db <管理库>` 迁入管理库，再跑 `admin migrate --registry <path> --keys <path> --usage <path>` 升到最新版本；顺序不能反。管理库为空而登记库仍有价格数据时，价格表页面与 `price.publish` 返回 503 / 校验提示（需要运行迁移工具）。
+身份库 keys 现为 v14：v5 建字典与成本中心，v6 加联系人与密钥可用模型，v7–v14（V1.2.1）改为用户 / 组织 / 团队 / 项目 / Agent 归属模型、删除旧 `subjects` 表与 `subject_id`、增加封禁、模型上限与密钥别名、从旧展示名回填 `display_name` 并收窄归属字典约束（同时删除客户表）。登记库现为 v11（v8–v11 新增模型组、可见性与配额作用域变化）；用量库现为 v6（v4–v6 被拒记录、配额用量与身份维度）。管理库结构 v12 在 v10（模型别名、接入点绑价、订阅绑定 / 账单 / 用量评级 / 账期分摊）基础上新增 V1.5 入驻能力：账号邮箱与外部身份绑定、统一 `admin_invitations`、注册请求、系统邮件配置 / 模板 / 投递、入驻策略与开通任务；v10→v11 迁移细节见「账号入驻与系统邮件（V1.5）」。v12（V1.6）新增一次性 SSO 事务表 `admin_sso_transactions`（只存 state 哈希、nonce、PKCE verifier、过期与消费时间），迁移细节见「企业单点登录（V1.6）」。v13（V1.6.2）新增上游余额快照表 `provider_balance_snapshots` 与索引，迁移细节见「上游余额与额度查询（V1.6.2）」。成本重算、组织结算单与导出表已退场，新库不再创建，既有库保留历史表。旧价格数据先用 `python -m server.pricing_migration --registry <登记库> --admin-db <管理库>` 迁入管理库，再跑 `admin migrate --registry <path> --keys <path> --usage <path>` 升到最新版本；顺序不能反。管理库为空而登记库仍有价格数据时，价格表页面与 `price.publish` 返回 503 / 校验提示（需要运行迁移工具）。
 加完（不论手抄还是 `admin migrate`）都要**重启网关**：网关启动时才探测这些列，重启之前它看不到 `expires_at`。那时的表现是「签发 Key」表单里到期时间置灰并写明原因，
 绕过界面直接提交带到期时间的签发也会在预览接口被拦下（422）。前缀、创建时间、备注三列缺了不影响签发，只是列表里对应的信息是空的。
 
@@ -581,7 +585,7 @@ ALTER TABLE virtual_keys ADD COLUMN note TEXT;         -- 备注
 吊销行内二次确认后立即 401，不可逆。到期放在密钥上，主体不做。
 密钥轮换（M4.4，2026-12-15）：对启用中且网关认得到期列的密钥提供「轮换」：新签一把同归属密钥并把旧 key 的到期时间设为 `min(原到期, 现在+宽限期)`（不延长原到期），一份变更文档组合 `key.create` + `key.set_expiry`，走同一套预览确认；新明文只显示一次，旧 key 宽限期内仍可用、到点自动 401。
 熔断与失败页（M1.4 / 7.4，2026-12-15）：地址 /health，展示网关内存里的熔断状态（正常 / 半开 / 熔断、连续失败、打开时间、剩余冷却、最近失败时刻）与近 24 小时 5xx 失败请求；只读。
-首页概览（/，2026-12-15）：并行调已有接口展示网关版本 / 快照状态、线路与接入方、启用密钥、近 24 小时请求与成败、熔断计数、状态码分布、最近 5 条变更与快捷入口；单块失败只影响那一块。
+首页概览（/，2026-12-15）：并行调已有接口展示网关版本 / 快照状态、线路与接入方、启用密钥、近 24 小时请求与成败、熔断计数（待处理熔断只计打开中，半开探测在提示中可见且不计入）、状态码分布、最近 5 条变更与快捷入口；单块失败只影响那一块。
 口径：密钥页的「状态」是这把密钥现在能不能通过认证（看启用、到期、主体、组织）；主体页和组织页的「启用中」把数是同一意思的计数
 （密钥启用、主体启用、没过期，不看组织状态）；停用确认框里的「启用中」只看密钥自己的启用标志，是停用后才会失效的把数。
 

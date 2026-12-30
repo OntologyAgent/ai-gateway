@@ -143,14 +143,11 @@ pub async fn relay(
     let crate::app::RequestContext { mut usage, permit } = ctx;
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let is_redirect = status.is_redirection();
-    let mut headers = edge::response_headers_to_client(resp.headers(), &request_id);
-    if is_redirect {
-        for v in resp.headers().get_all(header::LOCATION) {
-            if let Ok(v) = axum::http::HeaderValue::from_bytes(v.as_bytes()) {
-                headers.append(header::LOCATION, v);
-            }
-        }
-    }
+    let headers = if is_redirect {
+        edge::redirect_response_headers_to_client(resp.headers(), &request_id)
+    } else {
+        edge::response_headers_to_client(resp.headers(), &request_id)
+    };
 
     if is_sse(resp.headers()) {
         let stream = resp.bytes_stream();

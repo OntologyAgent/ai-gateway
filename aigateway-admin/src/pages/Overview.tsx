@@ -8,7 +8,7 @@ import { operationLabel } from "@/components/app/changeFormat";
 import { fetchChanges, fetchProviders, type ChangeRecord, type Provider } from "@/lib/changes";
 import { fetchEndpoints, type EndpointsPayload } from "@/lib/endpoints";
 import { fetchKeys, fmtTimeShort, type KeysPayload } from "@/lib/keys";
-import { fetchUsageSummary, type UsageSummary } from "@/lib/usage";
+import { fetchOverviewWindowSummary, usageWindowRates, type OverviewWindowSummary } from "@/lib/usage";
 import {
   fetchGatewayCircuits,
   fetchGatewayVersion,
@@ -36,7 +36,7 @@ const USAGE_WHY: Record<string, string> = {
   usage_db_not_configured: "管理面没有接用量库",
   usage_db_unreadable: "用量库读不了",
   usage_summary_not_ready: "用量汇总表未建，请先运行 admin migrate --usage",
-  usage_summary_rebuild_required: "统计时区已变更：请先重载网关，再运行 admin rebuild-usage-daily 重建日汇总",
+  usage_summary_rebuild_required: "统计时区已变更，日汇总正在重建或需重试，请在系统信息页或对话里重试重建",
 };
 
 const LINKS: { to: string; label: string; hint: string }[] = [
@@ -66,13 +66,17 @@ type OverviewData = {
   providers: Loaded<Provider[]>;
   endpoints: Loaded<EndpointsPayload>;
   keys: Loaded<KeysPayload>;
-  usage: Loaded<UsageSummary>;
+  usage: Loaded<OverviewWindowSummary>;
   changes: Loaded<ChangeRecord[]>;
   tracking: Loaded<TrackingOverview>;
 };
 
 function usageWhy(code: string): string {
   return USAGE_WHY[code] ?? code;
+}
+
+function rateLabel(rate: number | null): string {
+  return rate === null ? "—" : Math.round(rate * 1000) / 10 + "%";
 }
 
 function localTime(iso: string | null): string {
@@ -124,7 +128,7 @@ export function Overview() {
       settle(fetchProviders()),
       settle(fetchEndpoints()),
       settle(fetchKeys()),
-      settle(fetchUsageSummary(1)),
+      settle(fetchOverviewWindowSummary(24)),
       settle(fetchChanges(5)),
       settle(fetchTrackingOverview()),
     ]).then(([version, snapshot, circuits, providers, endpoints, keys, usage, changes, tracking]) => {
@@ -158,7 +162,7 @@ export function Overview() {
   const openCount = circuits ? circuits.circuits.filter((item) => item.state === "open").length : null;
   const halfCount = circuits ? circuits.circuits.filter((item) => item.state === "half_open").length : null;
   const statusEntries = usage ? Object.entries(usage.by_status ?? {}).sort((a, b) => Number(a[0]) - Number(b[0])) : [];
-  const tzLabel = usage?.timezone_label ?? "UTC";
+  const rates = usage ? usageWindowRates(usage) : null;
   const maxStatusCount = statusEntries.reduce((max, [, count]) => Math.max(max, count), 0);
 
   return (
@@ -167,7 +171,7 @@ export function Overview() {
         <div>
           <h1 className="mb-1.5 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">概览</h1>
           <p className="text-[length:var(--text-page-desc)] text-muted-foreground">
-            网关现状、配置规模、今日（{tzLabel}）成败与最近变更。全部只读，数据来自各页面同一套接口。
+            网关现状、配置规模、近 24 小时成败与最近变更。全部只读，数据来自各页面同一套接口。
           </p>
         </div>
         <div className="ml-auto flex gap-2">
@@ -237,14 +241,14 @@ export function Overview() {
           tone={data && !data.keys.ok ? "warn" : "neutral"}
         />
         <MetricCard
-          label={"今日（" + tzLabel + "）请求"}
+          label="近 24 小时请求"
           value={usage ? String(usage.total) : "—"}
           hint={
             usage
               ? "可用率 " +
-                (usage.availability_rate === null ? "—" : Math.round(usage.availability_rate * 1000) / 10 + "%") +
+                rateLabel(rates?.availabilityRate ?? null) +
                 " · 错误率（5xx + 被拒） " +
-                (usage.error_rate === null ? "—" : Math.round(usage.error_rate * 1000) / 10 + "%") +
+                rateLabel(rates?.errorRate ?? null) +
                 " · 失败 5xx " +
                 usage.failed +
                 " · 被拒 401/429 " +
@@ -255,8 +259,8 @@ export function Overview() {
         />
         <MetricCard
           label="待处理熔断"
-          value={openCount === null ? "—" : String((openCount ?? 0) + (halfCount ?? 0))}
-          hint={circuits ? "打开中 " + openCount + " · 半开 " + halfCount + " / 共 " + circuits.circuits.length + " 条线路" : circuitsIssue ?? "熔断快照"}
+          value={openCount === null ? "—" : String(openCount)}
+          hint={circuits ? "打开中 " + openCount + " · 半开探测 " + halfCount + "（不计入） / 共 " + circuits.circuits.length + " 条线路" : circuitsIssue ?? "熔断快照"}
           tone={(openCount ?? 0) > 0 || circuitsIssue ? "warn" : "neutral"}
         />
       </div>
@@ -322,7 +326,7 @@ export function Overview() {
       <div className="mb-4 grid gap-4 lg:grid-cols-2">
         <section className="glass rounded-card px-5 py-4">
           <div className="mb-2 flex items-center">
-            <h2 className="text-[length:var(--text-page-desc)] font-medium">今日状态码分布（{tzLabel}）</h2>
+            <h2 className="text-[length:var(--text-page-desc)] font-medium">近 24 小时状态码分布</h2>
             <span className="ml-auto text-[length:var(--text-table)] text-faint">
               {usage ? "共 " + usage.total + " 次 · 采样于 " + fmtTimeShort(usage.sampled_at) : "用量事件"}
             </span>
@@ -334,7 +338,7 @@ export function Overview() {
               <Loader2 className="size-3.5 animate-spin" /> 读取中…
             </div>
           ) : statusEntries.length === 0 ? (
-            <p className="py-4 text-[length:var(--text-section-title)] text-muted-foreground">今日（{tzLabel}）没有用量事件。</p>
+            <p className="py-4 text-[length:var(--text-section-title)] text-muted-foreground">近 24 小时没有用量事件。</p>
           ) : (
             <div className="space-y-1.5">
               {statusEntries.map(([code, count]) => {

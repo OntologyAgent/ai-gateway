@@ -102,7 +102,7 @@ const groups: { label: string; items: NavItem[] }[] = [
     label: "账号与安全",
     items: [
       { to: "/permissions", label: "权限对照", icon: LockKeyhole, state: "done", action: "account.read" },
-      { to: "/onboarding", label: "账号入驻", icon: UserPlus, state: "done", action: "onboarding.write" },
+      { to: "/onboarding", label: "账号入驻", icon: UserPlus, state: "done", action: "onboarding.read" },
       { to: "/security", label: "安全设置", icon: ShieldCheck, state: "done" },
     ],
   },
@@ -111,6 +111,7 @@ const groups: { label: string; items: NavItem[] }[] = [
     items: [
       { to: "/usage-summary", label: "用量汇总", icon: BarChart3, state: "done", action: "usage.summary.read" },
       { to: "/usage", label: "用量事件", icon: BarChart3, state: "done", action: "usage.events.read" },
+      { to: "/chat-logs", label: "对话日志", icon: ScrollText, state: "done", action: "chat.use" },
       { to: "/system", label: "系统信息", icon: Settings, state: "done", action: "system.read" },
       { to: "/ui", label: "UI 手册", icon: Palette, state: "done" },
     ],

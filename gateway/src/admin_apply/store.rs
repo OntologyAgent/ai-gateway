@@ -17,6 +17,33 @@ pub(super) fn json_text(list: &[String]) -> String {
     serde_json::to_string(list).unwrap_or_else(|_| "[]".into())
 }
 
+/// #352：读一条已保存 MCP 凭证的元数据（不含密文）。
+pub(super) async fn existing_mcp_credential(
+    pool: &SqlitePool,
+    origin: &str,
+) -> Result<Option<serde_json::Value>, sqlx::Error> {
+    if schema::table_columns(pool, "mcp_credentials")
+        .await
+        .is_empty()
+    {
+        return Ok(None);
+    }
+    let row = sqlx::query(
+        "SELECT origin, fingerprint, hint, updated_at FROM mcp_credentials WHERE origin = ?1",
+    )
+    .bind(origin)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|row| {
+        serde_json::json!({
+            "origin": text_column(&row, "origin").unwrap_or_default(),
+            "fingerprint": text_column(&row, "fingerprint").unwrap_or_default(),
+            "hint": text_column(&row, "hint").unwrap_or_default(),
+            "updated_at": text_column(&row, "updated_at").unwrap_or_default(),
+        })
+    }))
+}
+
 /// 操作里的列表在报告里的样子：解析后的数组。
 pub(super) fn list_value(list: Option<&[String]>) -> Option<serde_json::Value> {
     list.map(|items| {
@@ -88,12 +115,20 @@ pub(super) async fn existing_endpoint(
     id: &str,
     display: DisplayColumns,
 ) -> Result<Option<EndpointRow>, sqlx::Error> {
-    let sql = if display.endpoint {
-        ENDPOINT_SELECT_DISPLAY_SQL
-    } else {
-        ENDPOINT_SELECT_SQL
-    };
-    let row = sqlx::query(sql).bind(id).fetch_optional(pool).await?;
+    let mut sql = String::from(
+        "SELECT id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, model_version, context_window, max_output_tokens",
+    );
+    if display.endpoint {
+        sql.push_str(", input_modalities, effort_levels, effort_default");
+    }
+    if display.endpoint_bridge {
+        sql.push_str(", mcp_bridge_enabled");
+    }
+    sql.push_str(" FROM endpoints WHERE id = ?1");
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
     Ok(row.map(|r| {
         let mut out = EndpointRow {
             id: r.get("id"),
@@ -111,11 +146,15 @@ pub(super) async fn existing_endpoint(
             input_modalities: None,
             effort_levels: None,
             effort_default: None,
+            mcp_bridge_enabled: None,
         };
         if display.endpoint {
             out.input_modalities = json_column(text_column(&r, "input_modalities"));
             out.effort_levels = json_column(text_column(&r, "effort_levels"));
             out.effort_default = text_column(&r, "effort_default");
+        }
+        if display.endpoint_bridge {
+            out.mcp_bridge_enabled = Some(r.get::<i64, _>(ENDPOINT_BRIDGE_COLUMN) != 0);
         }
         out
     }))

@@ -1,22 +1,37 @@
 # AiGateway 测试环境（本机容器）
 # 初始化数据与验收账号：aigateway-admin/scripts/test-init-db.sh（配置缺失时也会补齐）
 # 构建镜像：scripts/build-images.sh test（在仓库根目录）
-# 启动：docker compose -f compose.test.yaml up -d
+# 启动（slot1 默认）：docker compose -f compose.test.yaml up -d
 # 停止：docker compose -f compose.test.yaml down
 # 数据：./aigateway-admin/.local/test/data
 # 环境变量（含测试密钥）来自 ./aigateway-admin/.local/test.env（已在 .gitignore 内，权限 600）。
 # 与生产 compose.prod.yaml 使用不同的项目名、容器名、端口、镜像与数据目录，互不影响。
 # 端口、变量与清库步骤见 docs/environments.md。
+#
+# 支持 2 套并行 slot，全部通过 AGW_TEST_* 变量覆盖（不设时默认值即 slot1 现状）：
+#   AGW_TEST_PROJECT            Compose 项目名，默认 aigateway-test
+#   AGW_TEST_IMAGE_TAG          两个镜像的 tag，默认 test
+#   AGW_TEST_GATEWAY_PORT       网关宿主机端口，默认 18081
+#   AGW_TEST_ADMIN_PORT         管理面宿主机端口，默认 8790
+#   AGW_TEST_GATEWAY_CONTAINER  网关容器名，默认 aigw-test
+#   AGW_TEST_ADMIN_CONTAINER    管理面容器名，默认 aigw-admin-test
+# slot1（默认）：项目 aigateway-test、容器 aigw-test/aigw-admin-test、端口 18081/8790、镜像 tag test。
+# slot2（按议题派生，镜像用 scripts/build-images.sh test-<issue> 构建）：项目 aigateway-test-<issue>、
+# 容器 aigw-test-<issue>/aigw-admin-test-<issue>、端口 18091/8792、镜像 tag test-<issue>。示例：
+#   AGW_TEST_PROJECT=aigateway-test-351 AGW_TEST_IMAGE_TAG=test-351 \
+#   AGW_TEST_GATEWAY_PORT=18091 AGW_TEST_ADMIN_PORT=8792 \
+#   AGW_TEST_GATEWAY_CONTAINER=aigw-test-351 AGW_TEST_ADMIN_CONTAINER=aigw-admin-test-351 \
+#   docker compose -f compose.test.yaml up -d
 
-name: aigateway-test
+name: ${AGW_TEST_PROJECT:-aigateway-test}
 
 services:
   gateway:
-    image: ai-gateway-passthrough:test
-    container_name: aigw-test
+    image: ai-gateway-passthrough:${AGW_TEST_IMAGE_TAG:-test}
+    container_name: ${AGW_TEST_GATEWAY_CONTAINER:-aigw-test}
     restart: unless-stopped
     ports:
-      - "127.0.0.1:18081:8080"
+      - "127.0.0.1:${AGW_TEST_GATEWAY_PORT:-18081}:8080"
     env_file:
       - ./aigateway-admin/.local/test.env
     environment:
@@ -27,7 +42,7 @@ services:
       GATEWAY_REGISTRY_SQLITE_PATH: /data/db/gw-reg.db
       GATEWAY_USAGE_SINK: both
       GATEWAY_USAGE_SQLITE_PATH: /data/db/gw-usage.db
-      GATEWAY_CORS_ORIGINS: http://127.0.0.1:8790
+      GATEWAY_CORS_ORIGINS: http://127.0.0.1:${AGW_TEST_ADMIN_PORT:-8790}
     volumes:
       - ./aigateway-admin/.local/test/data:/data
     stop_signal: SIGTERM
@@ -39,19 +54,19 @@ services:
         max-file: "3"
 
   admin:
-    image: aigateway-admin:test
-    container_name: aigw-admin-test
+    image: aigateway-admin:${AGW_TEST_IMAGE_TAG:-test}
+    container_name: ${AGW_TEST_ADMIN_CONTAINER:-aigw-admin-test}
     restart: unless-stopped
     depends_on:
       - gateway
     ports:
-      - "127.0.0.1:8790:8788"
+      - "127.0.0.1:${AGW_TEST_ADMIN_PORT:-8790}:8788"
     env_file:
       - ./aigateway-admin/.local/test.env
     environment:
       ADMIN_DB: /data/db/gw-admin.db
       GATEWAY_BASE_URL: http://gateway:8080
-      GATEWAY_PUBLIC_URL: http://127.0.0.1:18081
+      GATEWAY_PUBLIC_URL: http://127.0.0.1:${AGW_TEST_GATEWAY_PORT:-18081}
       GATEWAY_REGISTRY_SQLITE_PATH: /data/db/gw-reg.db
       GATEWAY_KEYS_SQLITE_PATH: /data/db/gw-keys.db
       GATEWAY_USAGE_SQLITE_PATH: /data/db/gw-usage.db
@@ -60,8 +75,8 @@ services:
       SUBSCRIPTION_LIFECYCLE_ENABLED: "1"
       SUBSCRIPTION_LIFECYCLE_DAILY_AT: "04:15"
       SUBSCRIPTION_RENEW_BEFORE_HOURS: "24"
-      NO_PROXY: localhost,127.0.0.1,gateway,aigw-test,host.docker.internal
-      no_proxy: localhost,127.0.0.1,gateway,aigw-test,host.docker.internal
+      NO_PROXY: localhost,127.0.0.1,gateway,host.docker.internal
+      no_proxy: localhost,127.0.0.1,gateway,host.docker.internal
     volumes:
       - ./aigateway-admin/.local/test/data:/data
     logging:

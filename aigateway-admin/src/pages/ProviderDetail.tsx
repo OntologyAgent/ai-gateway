@@ -9,6 +9,7 @@ import { ProviderEditSheet } from "@/components/app/ProviderEditSheet";
 import { ProviderSecretSheet } from "@/components/app/ProviderSecretSheet";
 import { ProviderProbeDialog } from "@/components/app/ProviderProbeDialog";
 import { ProviderModelSyncDialog } from "@/components/app/ProviderModelSyncDialog";
+import { ProviderModelManageDialog } from "@/components/app/ProviderModelManageDialog";
 import { ProviderBalanceDialog } from "@/components/app/ProviderBalanceDialog";
 import { ProviderBalancePanel } from "@/components/app/ProviderBalanceSummaryPanel";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
@@ -26,7 +27,7 @@ import { canReadProviderBalance } from "@/lib/providerBalance";
 import { useGatewayStatus } from "@/hooks/use-gateway-status";
 import { cn } from "@/lib/utils";
 
-type Pending = { title: string; ops: Record<string, unknown>[] };
+type Pending = { title: string; ops: Record<string, unknown>[]; form?: { kind: string; values: Record<string, unknown> } };
 type DraftQueryState = { provider_id: string; model: string; native_format: string };
 type ProbeState = { state: "loading" } | { state: "done"; result: ProbeResult } | { state: "failed"; detail: string };
 
@@ -63,12 +64,14 @@ export function ProviderDetail() {
   const [secretOpen, setSecretOpen] = useState(false);
   const [probeOpen, setProbeOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
+  const [manageOpen, setManageOpen] = useState(false);
   const [balanceOpen, setBalanceOpen] = useState(false);
   const [balanceRefreshKey, setBalanceRefreshKey] = useState(0);
   const [pending, setPending] = useState<Pending | null>(null);
   const [probes, setProbes] = useState<Record<string, ProbeState>>({});
   const can = useCan();
   const canReadPricing = can("config.read");
+  const canWriteConfig = can("config.write");
   const canProbe = can("probe.run");
   const canReadBalance = canReadProviderBalance(can);
   const [pricingDrafts, setPricingDrafts] = useState<PricingDraft[]>([]);
@@ -263,6 +266,11 @@ export function ProviderDetail() {
                 <RefreshCw className="mr-1 size-3.5" /> 同步模型
               </Button>
             ) : null}
+            {canWriteConfig ? (
+              <Button variant="outline" className="h-8" data-testid="provider-model-manage" onClick={() => setManageOpen(true)}>
+                管理模型
+              </Button>
+            ) : null}
             <Button variant="outline" className="h-8" onClick={() => setLineOpen(true)}>
               添加线路
             </Button>
@@ -385,9 +393,9 @@ export function ProviderDetail() {
           setEditOpen(false);
           setSecretOpen(true);
         }}
-        onSubmit={(ops) => {
+        onSubmit={(ops, form) => {
           setEditOpen(false);
-          setPending({ title: "编辑接入方 " + provider.name, ops });
+          setPending({ title: "编辑接入方 " + provider.name, ops, form });
         }}
       />
 
@@ -408,7 +416,7 @@ export function ProviderDetail() {
         providers={providers}
         displayColumns={endpointDisplayColumns}
         defaultProviderId={provider.id}
-        onSubmit={(ops) => {
+        onSubmit={(ops, form) => {
           setLineOpen(false);
           const op = ops[0] ?? {};
           const draftProvider = String(op.provider_id ?? "");
@@ -418,7 +426,7 @@ export function ProviderDetail() {
               ? { provider_id: draftProvider, model: draftModel, native_format: String(op.native_format ?? "") }
               : null
           );
-          setPending({ title: "给 " + provider.name + " 加一条线路", ops });
+          setPending({ title: "给 " + provider.name + " 加一条线路", ops, form });
         }}
       />
 
@@ -439,6 +447,18 @@ export function ProviderDetail() {
           setPending({ title, ops });
         }}
       />
+
+      {manageOpen ? (
+        <ProviderModelManageDialog
+          open={manageOpen}
+          onOpenChange={setManageOpen}
+          provider={{ id: provider.id, name: provider.name, enabled: provider.enabled }}
+          preset={providerPreset ?? null}
+          endpoints={endpoints}
+          snapshot={snapshot}
+          onRefresh={() => load()}
+        />
+      ) : null}
 
       {canReadBalance ? (
         <ProviderBalanceDialog
@@ -472,6 +492,7 @@ export function ProviderDetail() {
         }}
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
+        form={pending?.form ?? null}
         onApplied={() => {
           load();
           // 新增接入点成功：记下待查询的草案条件，等确认框关闭后再打开草案 Sheet（WP5D-1）

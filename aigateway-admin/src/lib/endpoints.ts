@@ -13,6 +13,8 @@ export type Endpoint = {
   model_version: string | null;
   context_window: number | null;
   max_output_tokens: number | null;
+  /** #349：对 OpenAI Chat 上游启用 MCP 桥接；默认关闭，只有 openai_chat 可开。 */
+  mcp_bridge_enabled: boolean;
   /** 展示用字段，只登记、不参与选路。老库可能没有这几列，缺列时接口不带这个键；
    *  带了但为 null 表示「没登记」，effort_levels 为 [] 表示「登记过、这个模型不提供档位」。 */
   input_modalities?: string[] | null;

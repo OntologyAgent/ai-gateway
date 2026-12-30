@@ -24,16 +24,19 @@ type FormField = { name: string; label: string; placeholder?: string; required?:
 export function A2uiSurface({
   state,
   onAction,
+  errors,
 }: {
   state: A2uiState;
   onAction: (name: string, values: Record<string, string>, defaults: Record<string, string>) => void;
+  /** #237：服务端校验返回的逐字段错误（字段名 → 可读原因），显示在对应控件下方。 */
+  errors?: Record<string, string>;
 }) {
   const tree = buildA2uiTree(state);
   if (!tree || tree.item.component !== "Column") return null;
   return (
     <div className="space-y-2.5">
       {tree.children.map((node) => (
-        <A2uiNode key={node.id} node={node} onAction={onAction} />
+        <A2uiNode key={node.id} node={node} onAction={onAction} errors={errors} />
       ))}
     </div>
   );
@@ -42,9 +45,11 @@ export function A2uiSurface({
 function A2uiNode({
   node,
   onAction,
+  errors,
 }: {
   node: A2uiTreeNode;
   onAction: (name: string, values: Record<string, string>, defaults: Record<string, string>) => void;
+  errors?: Record<string, string>;
 }) {
   const item = node.item;
   switch (item.component) {
@@ -59,7 +64,7 @@ function A2uiNode({
     case "BarChart":
       return <A2uiBarChart item={item} />;
     case "Form":
-      return <A2uiForm item={item} onAction={onAction} />;
+      return <A2uiForm item={item} onAction={onAction} errors={errors} />;
     case "TextField":
       return <A2uiTextField item={item} />;
     case "Button":
@@ -76,7 +81,7 @@ function A2uiNode({
       return (
         <div className="space-y-2">
           {node.children.map((child) => (
-            <A2uiNode key={child.id} node={child} onAction={onAction} />
+            <A2uiNode key={child.id} node={child} onAction={onAction} errors={errors} />
           ))}
         </div>
       );
@@ -170,6 +175,9 @@ function A2uiBarChart({ item }: { item: A2uiComponent }) {
           </div>
         ))}
       </div>
+      {item.truncated ? (
+        <div className="mt-1.5 border-t border-border/40 pt-1 text-[length:var(--text-caption)] text-faint">已截断</div>
+      ) : null}
     </div>
   );
 }
@@ -177,9 +185,11 @@ function A2uiBarChart({ item }: { item: A2uiComponent }) {
 function A2uiForm({
   item,
   onAction,
+  errors,
 }: {
   item: A2uiComponent;
   onAction: (name: string, values: Record<string, string>, defaults: Record<string, string>) => void;
+  errors?: Record<string, string>;
 }) {
   const fields = (item.fields as FormField[] | undefined) ?? [];
   // 预填：服务端按库现状给出的 value 必须出现在表单里，否则「整行替换」会拿空值把字段清掉
@@ -190,16 +200,11 @@ function A2uiForm({
     }
     return initial;
   });
-  const [error, setError] = useState<string | null>(null);
+  const fieldErrors = errors ?? {};
 
   const submit = () => {
-    for (const field of fields) {
-      if (field.required !== false && !String(values[field.name] ?? "").trim()) {
-        setError("「" + field.label + "」不能空");
-        return;
-      }
-    }
-    setError(null);
+    // #237：完整字段校验交给服务端 /api/forms/validate（由 AgentPanel 拦截），
+    // 这里只把当前值连同 defaults 交出去；校验失败按 errors[field] 回填并停在表单。
     const submitted = { ...values };
     onAction(String(item.action ?? ""), submitted, (item.defaults as Record<string, string> | undefined) ?? {});
     // 密码框提交后立刻清空，别把明文留在面板状态里
@@ -217,6 +222,7 @@ function A2uiForm({
       {fields.map((field) => {
         const value = values[field.name] ?? "";
         const set = (next: string) => setValues((current) => ({ ...current, [field.name]: next }));
+        const fieldError = fieldErrors[field.name];
         return (
           <label key={field.name} className="block space-y-1">
             <span className="text-[length:var(--text-table)] text-ink-2">{field.label}</span>
@@ -225,6 +231,7 @@ function A2uiForm({
                 id={"a2ui-" + field.name}
                 value={value}
                 onChange={(event) => set(event.target.value)}
+                aria-invalid={fieldError ? true : undefined}
                 className="h-8 w-full rounded-ctl border border-border bg-white px-2 text-[length:var(--text-control)]"
               >
                 {field.options.map((option) => (
@@ -241,6 +248,7 @@ function A2uiForm({
                 onChange={(event) => set(event.target.value)}
                 rows={8}
                 spellCheck={false}
+                aria-invalid={fieldError ? true : undefined}
                 className="rounded-ctl font-mono text-[length:var(--text-control)] leading-relaxed"
               />
             ) : field.type === "checkbox" ? (
@@ -248,6 +256,7 @@ function A2uiForm({
                 type="button"
                 id={"a2ui-" + field.name}
                 aria-pressed={value === "true"}
+                aria-invalid={fieldError ? true : undefined}
                 onClick={() => set(value === "true" ? "false" : "true")}
                 className="flex h-8 items-center gap-2 rounded-ctl border border-border bg-white px-2.5 text-[length:var(--text-section-title)]"
               >
@@ -272,14 +281,20 @@ function A2uiForm({
                 value={value}
                 placeholder={field.placeholder}
                 onChange={(event) => set(event.target.value)}
+                aria-invalid={fieldError ? true : undefined}
                 className="h-8 rounded-ctl text-[length:var(--text-control)]"
               />
             )}
-            {field.help ? <span className="text-[length:var(--text-caption)] text-faint">{field.help}</span> : null}
+            {fieldError ? (
+              <span role="alert" className="block text-[length:var(--text-caption)] text-destructive">
+                {fieldError}
+              </span>
+            ) : field.help ? (
+              <span className="text-[length:var(--text-caption)] text-faint">{field.help}</span>
+            ) : null}
           </label>
         );
       })}
-      {error ? <p className="text-[length:var(--text-table)] text-warn">{error}</p> : null}
       <Button size="sm" className="h-7.5 rounded-ctl text-[length:var(--text-section-title)]" onClick={submit}>
         {String(item.submitLabel ?? "出变更计划")}
       </Button>

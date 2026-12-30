@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import sqlite3
 import time
@@ -96,6 +97,13 @@ def tool_gateway_status(args: dict) -> dict:
         out["snapshot"] = {"available": False, "reason": snap_err}
     else:
         snapshot = snapshot if isinstance(snapshot, dict) else {}
+        changed_categories = snapshot.get("changed_categories")
+        if (
+            bool(snapshot.get("in_sync"))
+            or snapshot.get("db_error")
+            or not isinstance(changed_categories, list)
+        ):
+            changed_categories = []
         out["snapshot"] = {
             "available": True,
             "in_sync": bool(snapshot.get("in_sync")),
@@ -111,6 +119,7 @@ def tool_gateway_status(args: dict) -> dict:
                 "sampled_at": snapshot.get("db_sampled_at"),
             },
             "database_error": snapshot.get("db_error"),
+            "changed_categories": list(changed_categories),
         }
     return out
 
@@ -1475,7 +1484,7 @@ def tool_usage_summary(args: dict) -> dict:
         messages = {
             "usage_db_not_configured": "管理面没有接用量库",
             "usage_summary_not_ready": "用量汇总表未建，请先运行 admin migrate --usage",
-            "usage_summary_rebuild_required": "统计时区已变更，请先重载网关并运行 admin rebuild-usage-daily 重算日汇总",
+            "usage_summary_rebuild_required": "统计时区已变更，日汇总正在重建或需重试，请在系统信息页或对话里重试重建",
             "usage_db_unreadable": "用量库读不了",
         }
         return {"ok": False, "error": messages.get(exc.code, exc.detail or exc.code)}
@@ -1526,7 +1535,7 @@ def tool_usage_unpriced(args: dict) -> dict:
         messages = {
             "usage_db_not_configured": "管理面没有接用量库",
             "usage_summary_not_ready": "用量汇总表未建，请先运行 admin migrate --usage",
-            "usage_summary_rebuild_required": "统计时区已变更，请先重载网关并运行 admin rebuild-usage-daily 重算日汇总",
+            "usage_summary_rebuild_required": "统计时区已变更，日汇总正在重建或需重试，请在系统信息页或对话里重试重建",
             "usage_db_unreadable": "用量库读不了",
             "invalid_parameters": "查询参数不合法",
         }
@@ -1536,49 +1545,103 @@ def tool_usage_unpriced(args: dict) -> dict:
     return {"ok": True, **out}
 
 
-def tool_usage_events(args: dict) -> dict:
-    """按时间、组织、密钥、模型、状态检索用量事件（M5.1 / M9.2）；不返回请求内容。"""
+def _strict_int_arg(value, default):
+    if value is None:
+        return default, None
+    if isinstance(value, bool):
+        return None, "必须是整数"
+    if isinstance(value, int):
+        return value, None
+    if isinstance(value, str):
+        text = value.strip()
+        if re.fullmatch(r"-?\d+", text):
+            return int(text), None
+    return None, "必须是整数"
+
+
+def tool_usage_events(args: dict, ctx: dict | None = None) -> dict:
+    """按时间、请求编号、组织、密钥、模型、状态检索用量事件（M5.1 / M9.2）；不返回请求内容。
+
+    与页面 /api/usage/events 共用查询：固定列、排序、汇总与分页口径一致；
+    缺列或库不可读失败关闭，不拼缺列的部分字段。
+    """
     main = _admin()
+    from server.usage import routes as usage_routes
+
+    params = args if isinstance(args, dict) else {}
     path = main.USAGE_DB or ""
     if not path or not Path(path).exists():
         return {"ok": False, "error": "管理面没有接用量库"}
-    try:
-        hours = max(1, min(int(args.get("window_hours") or 24), 720))
-    except (TypeError, ValueError):
-        hours = 24
-    try:
-        limit = max(1, min(int(args.get("limit") or 30), 200))
-    except (TypeError, ValueError):
-        limit = 30
-    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - hours * 3600))
-    where = ["ts >= ?"]
-    params: list = [since]
-    for field, column in (("org_id", "org_id"), ("key_id", "virtual_key_id"), ("model", "model")):
-        value = str(args.get(field) or "").strip()
-        if value:
-            where.append(column + " = ?")
-            params.append(value)
-    status = str(args.get("status") or "").strip()
-    if status:
-        where.append("status_code = ?")
-        params.append(status)
-    wanted = ("status_code", "latency_ms", "endpoint_id", "usage_state")
-    try:
-        conn = _ro(path)
+
+    raw_hours = params.get("hours")
+    if raw_hours is None:
+        raw_hours = params.get("window_hours")
+    hours = 24.0
+    if raw_hours is not None:
+        if isinstance(raw_hours, bool):
+            return {"ok": False, "error": "hours 必须是大于 0 且不超过 8784 的数字"}
         try:
-            columns = main._optional_columns(conn, "usage_events", wanted)
-            extra = "".join(", " + column for column in columns)
-            sql = (
-                "SELECT request_id, ts, org_id, virtual_key_id, model, tokens_in, tokens_out" + extra
-                + " FROM usage_events WHERE " + " AND ".join(where)
-                + " ORDER BY ts DESC LIMIT ?"
-            )
-            rows = [dict(row) for row in conn.execute(sql, params + [limit]).fetchall()]
-        finally:
-            conn.close()
+            hours = float(raw_hours)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "hours 必须是大于 0 且不超过 8784 的数字"}
+        if not math.isfinite(hours) or hours <= 0 or hours > 24 * 366:
+            return {"ok": False, "error": "hours 必须是大于 0 且不超过 8784 的数字"}
+
+    limit, problem = _strict_int_arg(params.get("limit"), 50)
+    if problem is not None or limit is None or not (1 <= limit <= 500):
+        return {"ok": False, "error": "limit 必须是 1–500 的整数"}
+    offset, problem = _strict_int_arg(params.get("offset"), 0)
+    if problem is not None or offset is None or offset < 0:
+        return {"ok": False, "error": "offset 必须是非负整数"}
+
+    start = params.get("from")
+    end = params.get("to")
+    status = params.get("status")
+    request_id = params.get("request_id")
+    if request_id is not None:
+        request_id = str(request_id)
+    scope = (
+        {"unrestricted": True}
+        if not isinstance(ctx, dict) or not str(ctx.get("account_id") or "").strip()
+        else main.bindings_module.scope_for_ctx(main, ctx)
+    )
+    try:
+        result = usage_routes.query_usage_events(
+            main,
+            scope,
+            hours=hours,
+            start=str(start) if start else None,
+            end=str(end) if end else None,
+            org=str(params.get("org_id") or "").strip() or None,
+            project=str(params.get("project_id") or "").strip() or None,
+            subject=str(params.get("subject_id") or "").strip() or None,
+            key=str(params.get("key_id") or "").strip() or None,
+            model=str(params.get("model") or "").strip() or None,
+            status=str(status) if status is not None and str(status) != "" else None,
+            request_id=request_id,
+            limit=limit,
+            offset=offset,
+        )
+    except usage_routes.EventsQueryError as exc:
+        return {"ok": False, "error": exc.detail}
     except sqlite3.Error as exc:
         return {"ok": False, "error": "用量库读不了（%s）" % type(exc).__name__}
-    return {"ok": True, "window_hours": hours, "events": rows, "returned": len(rows)}
+    rows = result["rows"]
+    out = {
+        "ok": True,
+        "events": rows,
+        "total": result["total"],
+        "failed": result["failed"],
+        "rejected": result["rejected"],
+        "tokens_in": result["tokens_in"],
+        "tokens_out": result["tokens_out"],
+        "limit": limit,
+        "offset": offset,
+        "returned": len(rows),
+    }
+    if not start and not end:
+        out["window_hours"] = int(hours) if float(hours).is_integer() else hours
+    return out
 
 
 def tool_list_changes(args: dict, role: str | None = None) -> dict:
@@ -1648,6 +1711,17 @@ def tool_list_changes(args: dict, role: str | None = None) -> dict:
     }
 
 
+def tool_mcp_governance(args: dict) -> dict:
+    """MCP 桥接治理只读视图：当前策略、默认值与凭证元数据（不含明文/密文）。"""
+    main = _admin()
+    from server.core.mcp_policy import mcp_policy_payload
+
+    try:
+        return {"ok": True, **mcp_policy_payload(main.REGISTRY_DB)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "MCP 治理配置读不了（%s）" % type(exc).__name__}
+
+
 def tool_list_circuits(args: dict) -> dict:
     """熔断器只读快照：每条线路的状态、连续失败、打开/冷却时间与最近失败时刻（M1.4 / 7.4）。"""
     body, err = _gateway_json("GET", "/admin/circuits")
@@ -1677,10 +1751,42 @@ def tool_list_circuits(args: dict) -> dict:
         for key in ("failure_threshold", "open_cooldown_ms", "half_open_max_probes")
         if key in config
     }
+    mcp_circuits = []
+    for item in body.get("mcp_circuits") or []:
+        if not isinstance(item, dict):
+            continue
+        mcp_circuits.append(
+            {
+                "key": item.get("key"),
+                "state": item.get("state"),
+                "consecutive_failures": item.get("consecutive_failures"),
+                "consecutive_successes": item.get("consecutive_successes"),
+                "half_open_in_flight": item.get("half_open_in_flight"),
+                "opened_at": item.get("opened_at"),
+                "open_until": item.get("open_until"),
+                "cooldown_remaining_ms": item.get("cooldown_remaining_ms"),
+                "last_failure_at": item.get("last_failure_at"),
+                "loaded": item.get("loaded"),
+            }
+        )
+    mcp_raw = body.get("mcp_config") if isinstance(body.get("mcp_config"), dict) else body.get("bridge_mcp_config")
+    mcp_raw = mcp_raw if isinstance(mcp_raw, dict) else {}
+    mcp_config = {
+        key: mcp_raw.get(key)
+        for key in (
+            "failure_threshold",
+            "open_cooldown_ms",
+            "half_open_successes",
+            "half_open_permits",
+        )
+        if key in mcp_raw
+    }
     return {
         "ok": True,
         "circuits": circuits,
         "config": trimmed_config,
+        "mcp_circuits": mcp_circuits,
+        "mcp_config": mcp_config,
         "returned": len(circuits),
         "note": "熔断状态是网关进程内数据，重启清零；这里只读，不创建也不修改熔断器",
     }
@@ -1744,6 +1850,16 @@ def tool_usage_timezone_status(args: dict) -> dict:
         stored = main.stored_day_offset(main.USAGE_DB)
         usage_ready = bool(main.USAGE_DB and Path(main.USAGE_DB).exists())
         effective_stored = stored if stored is not None else 0
+        rebuild_required = bool(usage_ready and effective_stored != offset)
+        from server.system import usage_rebuild
+
+        rebuilding = usage_rebuild.is_rebuilding()
+        if rebuilding:
+            note = "日汇总正在重建，期间用量汇总查询不可用；完成后请重试查询"
+        elif rebuild_required:
+            note = usage_rebuild.RETRY_HINT
+        else:
+            note = "日汇总已按当前统计时区生成；如需按当前时区全量重算，可在系统信息页或对话里重试重建"
         return {
             "ok": True,
             "key": main.DAY_OFFSET_KEY,
@@ -1754,7 +1870,9 @@ def tool_usage_timezone_status(args: dict) -> dict:
             "stored_offset_minutes": stored,
             "stored_label": main.offset_label(effective_stored),
             "usage_db_configured": usage_ready,
-            "rebuild_required": bool(usage_ready and effective_stored != offset),
+            "rebuild_required": rebuild_required,
+            "rebuilding": rebuilding,
+            "note": note,
         }
     except Exception as exc:
         return {"ok": False, "error": "统计时区读不了（%s）" % type(exc).__name__}
@@ -1876,6 +1994,238 @@ def tool_list_auth_events(args: dict, role: str | None = None) -> dict:
     }
 
 
+
+# ─── 入驻 / SSO / 模型目录 / 被拒请求只读工具（#122） ──────────────────────
+
+
+def _onboarding_store():
+    from server.onboarding import mail
+
+    main = _admin()
+    try:
+        raw = main._get_auth_store()
+    except Exception:  # noqa: BLE001
+        raw = None
+    return mail.onboarding_store_for(raw, getattr(main, "ADMIN_DB", None))
+
+
+def tool_onboarding_mail_settings(args: dict, ctx: dict | None = None) -> dict:
+    """平台入驻系统邮件配置：启用、SMTP 主机端口、发件与回复地址、授权码是否已配置；不含密码与密文。"""
+    from server.onboarding import mail_routes
+
+    store = _onboarding_store()
+    if store is None:
+        return {"ok": False, "error": "管理库未配置或不可读"}
+    try:
+        return {"ok": True, **mail_routes._public_settings(store)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "读取邮件配置失败（%s）" % type(exc).__name__}
+
+
+def tool_list_onboarding_templates(args: dict, ctx: dict | None = None) -> dict:
+    """平台入驻邮件模板：列表只给主题、版本、更新人与正文字数；指定模板键才返回主题与正文。"""
+    from server.onboarding import mail_routes, templates as onboarding_templates
+    from server.onboarding.store import TEMPLATE_KEYS
+
+    store = _onboarding_store()
+    if store is None:
+        return {"ok": False, "error": "管理库未配置或不可读"}
+    template_key = str((args or {}).get("template_key") or "").strip()
+    try:
+        onboarding_templates.init_default_templates(store, actor="system")
+        if template_key:
+            if template_key not in TEMPLATE_KEYS:
+                return {"ok": False, "error": "模板键无效：" + template_key}
+            record = store.get_mail_template(template_key)
+            if record is None:
+                return {"ok": False, "error": "模板不存在：" + template_key}
+            return {"ok": True, **mail_routes._template_payload(record)}
+        rows = store.list_mail_templates()
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "读取邮件模板失败（%s）" % type(exc).__name__}
+    items = [
+        {
+            "template_key": row.get("template_key"),
+            "subject": row.get("subject"),
+            "version": row.get("version"),
+            "updated_by": row.get("updated_by"),
+            "updated_at": row.get("updated_at"),
+            "html_length": len(row.get("html_body") or ""),
+            "text_length": len(row.get("text_body") or ""),
+        }
+        for row in rows
+    ]
+    return {"ok": True, "templates": items}
+
+
+def tool_onboarding_policy(args: dict, ctx: dict | None = None) -> dict:
+    """平台入驻默认开通策略：自助注册开关、允许域名、默认账号类型与角色、默认组织/团队/项目/模型、校验与公共域名提醒。"""
+    from server.onboarding import routes as onboarding_routes
+
+    main = _admin()
+    store = _onboarding_store()
+    if store is None:
+        return {"ok": False, "error": "管理库未配置或不可读"}
+    try:
+        policy = store.get_onboarding_policy()
+        payload = onboarding_routes._policy_payload(main, policy)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "读取入驻策略失败（%s）" % type(exc).__name__}
+    return {"ok": True, **payload}
+
+
+def tool_list_onboarding_deliveries(args: dict, ctx: dict | None = None) -> dict:
+    """平台入驻邮件投递记录：可按状态（failed 失败 / pending 待重试）、邮件类型与关联对象筛选。"""
+    from server.onboarding import mail_routes
+    from server.onboarding.store import MAIL_STATUSES, MAIL_TYPES
+
+    store = _onboarding_store()
+    if store is None:
+        return {"ok": False, "error": "管理库未配置或不可读"}
+    args = args or {}
+    status = str(args.get("status") or "").strip() or None
+    if status is not None and status not in MAIL_STATUSES:
+        return {"ok": False, "error": "投递状态无效"}
+    mail_type = str(args.get("mail_type") or "").strip() or None
+    if mail_type is not None and mail_type not in MAIL_TYPES:
+        return {"ok": False, "error": "邮件类型无效"}
+    related_kind = str(args.get("related_kind") or "").strip() or None
+    related_id = str(args.get("related_id") or "").strip() or None
+    raw_limit = args.get("limit")
+    if raw_limit in (None, ""):
+        limit = 100
+    elif isinstance(raw_limit, bool):
+        return {"ok": False, "error": "limit 参数无效"}
+    else:
+        try:
+            limit = int(raw_limit)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "limit 参数无效"}
+    if limit < 1:
+        return {"ok": False, "error": "limit 必须在 1–500"}
+    limit = min(limit, 500)
+    try:
+        rows = store.list_mail_deliveries(
+            mail_type=mail_type,
+            status=status,
+            related_kind=related_kind,
+            related_id=related_id,
+            limit=limit,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "读取投递记录失败（%s）" % type(exc).__name__}
+    items = [mail_routes._public_delivery(row) for row in rows]
+    return {"ok": True, "deliveries": items, "returned": len(items)}
+
+
+def tool_list_sso_providers(args: dict, ctx: dict | None = None) -> dict:
+    """已启用的单点登录（SSO）提供商公开信息：提供商编号、显示名与图标；不含客户端标识、密钥或授权地址。"""
+    from server.onboarding import sso_routes
+
+    try:
+        registry = sso_routes.get_sso_registry()
+        providers = [
+            {
+                "provider_id": item.provider_id,
+                "display_name": item.display_name,
+                "icon": item.icon,
+            }
+            for item in registry.public_providers()
+        ]
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "读取 SSO 提供商失败（%s）" % type(exc).__name__}
+    return {"ok": True, "providers": providers}
+
+
+def tool_list_sso_identities(args: dict, ctx: dict | None = None) -> dict:
+    """外部身份绑定：默认查当前账号；传 account_id 查指定账号（需账号读取权限）。"""
+    from server.auth.permissions import evaluate
+    from server.onboarding import sso
+
+    main = _admin()
+    context = ctx if isinstance(ctx, dict) else {}
+    own_id = str(context.get("account_id") or "").strip() or None
+    requested = str((args or {}).get("account_id") or "").strip() or None
+    target_id = requested or own_id
+    if not target_id:
+        return {"ok": False, "error": "缺少会话账号上下文"}
+    if requested and requested != own_id:
+        role = context.get("role") or main._role_of(own_id)
+        if not evaluate(str(role) if role else None, "account.read").allowed:
+            return {"ok": False, "error": "当前账号没有该工具权限"}
+    store = _onboarding_store()
+    if store is None:
+        return {"ok": False, "error": "管理库未配置或不可读"}
+    try:
+        if target_id != own_id:
+            store.get_account(target_id)
+        identities = sso.list_sso_identities(store, target_id)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "读取外部身份绑定失败（%s）" % type(exc).__name__}
+    return {"ok": True, "identities": identities}
+
+
+def tool_list_catalog_models(args: dict, ctx: dict | None = None) -> dict:
+    """门户对外模型目录：仅已发布且对当前账号可见的模型，含上下文与输出上限、上线状态与对外单价说明；不含成本价、路由与凭证。"""
+    from server.system import catalog_governance
+
+    main = _admin()
+    model_id = str((args or {}).get("model_id") or "").strip() or None
+    try:
+        payload = catalog_governance.query_catalog_models(
+            main, ctx if isinstance(ctx, dict) else {}, model_id=model_id,
+        )
+    except catalog_governance.QueryRejected as exc:
+        body = exc.body or {}
+        return {"ok": False, "error": str(body.get("message") or body.get("error") or "查询失败")}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "读取模型目录失败（%s）" % type(exc).__name__}
+    return {"ok": True, **payload}
+
+
+def tool_list_denied_requests(args: dict, ctx: dict | None = None) -> dict:
+    """最近被拒请求：按当前角色范围裁剪（成本管理员只看配额与限流原因），可按状态码、原因与条数过滤；不含请求体与明文密钥。"""
+    from server.system import catalog_governance
+
+    main = _admin()
+    args = args or {}
+    status_code = args.get("status_code")
+    if status_code in (None, ""):
+        status_code = None
+    else:
+        if isinstance(status_code, bool):
+            return {"ok": False, "error": "status_code 参数无效"}
+        try:
+            status_code = int(status_code)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "status_code 参数无效"}
+    reason = str(args.get("reason") or "").strip() or None
+    raw_limit = args.get("limit")
+    if raw_limit in (None, ""):
+        limit = 100
+    elif isinstance(raw_limit, bool):
+        return {"ok": False, "error": "limit 参数无效"}
+    else:
+        try:
+            limit = int(raw_limit)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "limit 参数无效"}
+    try:
+        payload = catalog_governance.query_denied_requests(
+            main,
+            ctx if isinstance(ctx, dict) else {},
+            status_code=status_code,
+            reason=reason,
+            limit=limit,
+        )
+    except catalog_governance.QueryRejected as exc:
+        body = exc.body or {}
+        return {"ok": False, "error": str(body.get("message") or body.get("detail") or body.get("error") or "查询失败")}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "读取被拒请求失败（%s）" % type(exc).__name__}
+    return {"ok": True, **payload}
+
+
 # ─── 声明表（唯一来源） ────────────────────────────────────────────────────
 
 def tool_list_quotas(args: dict) -> dict:
@@ -1911,88 +2261,53 @@ def tool_list_quotas(args: dict) -> dict:
 
 
 def tool_list_alerts(args: dict) -> dict:
-    """V1.2 告警规则与最近告警事件（只读，不评估、不发送通知）。"""
+    """V1.2 告警规则与最近告警事件（只读，不评估、不发送通知）。
+
+    与 /api/alerts 共用同一批投影与摘要；渠道只保留环境变量名与头名称，不返回值。
+    """
     main = _admin()
-    limit_raw = args.get("limit") if isinstance(args, dict) else None
+    from server.system import alerts as system_alerts
+
+    params = args if isinstance(args, dict) else {}
     try:
-        limit = max(1, min(int(limit_raw), 50))
+        limit = max(1, min(int(params.get("limit")), 50))
     except (TypeError, ValueError):
         limit = 20
+    rule_id = str(params.get("rule_id") or "").strip() or None
+    kind = str(params.get("kind") or "").strip() or None
     if not main.ADMIN_DB or not Path(main.ADMIN_DB).exists():
-        return {"ok": True, "rules": [], "events": [], "note": "管理库未配置"}
-    channels: list[dict] = []
-    silences: list[dict] = []
+        return {
+            "ok": True,
+            "rules": [],
+            "events": [],
+            "channels": [],
+            "silences": [],
+            "note": "管理库未配置",
+        }
     try:
         conn = _ro(main.ADMIN_DB)
         try:
-            rules = [
-                {
-                    "id": row["id"],
-                    "kind": row["kind"],
-                    "name": row["name"],
-                    "enabled": bool(row["enabled"]),
-                    "channel_ids": json.loads(row["channel_ids_json"] or "[]"),
-                }
-                for row in conn.execute("SELECT * FROM alert_rules ORDER BY id").fetchall()
-            ]
-            events = [
-                {
-                    "id": int(row["id"]),
-                    "ts": row["ts"],
-                    "kind": row["kind"],
-                    "severity": row["severity"],
-                    "title": row["title"],
-                    "status": row["status"],
-                }
-                for row in conn.execute(
-                    "SELECT id, ts, kind, severity, title, status FROM alert_events ORDER BY id DESC LIMIT ?",
-                    (limit,),
-                ).fetchall()
-            ]
+            rules = system_alerts._load_rules(conn)
+            events = system_alerts._load_events(conn, limit, rule_id=rule_id, kind=kind)
             try:
-                channel_rows = conn.execute("SELECT * FROM notification_channels ORDER BY id").fetchall()
+                channels = system_alerts._load_channels(conn)
             except sqlite3.Error:
-                channel_rows = []
-            for row in channel_rows:
-                try:
-                    raw_config = json.loads(row["config_json"] or "{}")
-                except (TypeError, ValueError):
-                    raw_config = {}
-                if not isinstance(raw_config, dict):
-                    raw_config = {}
-                channels.append(
-                    {
-                        "id": row["id"],
-                        "kind": row["kind"],
-                        "name": row["name"],
-                        "enabled": bool(row["enabled"]),
-                        "config": raw_config,
-                    }
-                )
+                channels = []
             try:
-                silence_rows = conn.execute("SELECT * FROM alert_silences ORDER BY starts_at DESC").fetchall()
+                silences = system_alerts._load_silences(conn)
             except sqlite3.Error:
-                silence_rows = []
-            for row in silence_rows:
-                try:
-                    kinds = json.loads(row["kinds_json"] or "[]")
-                except (TypeError, ValueError):
-                    kinds = []
-                silences.append(
-                    {
-                        "id": row["id"],
-                        "reason": row["reason"],
-                        "starts_at": row["starts_at"],
-                        "ends_at": row["ends_at"],
-                        "kinds": kinds if isinstance(kinds, list) else [],
-                        "created_by": row["created_by"],
-                        "created_at": row["created_at"],
-                    }
-                )
+                silences = []
         finally:
             conn.close()
     except (sqlite3.Error, ValueError):
-        return {"ok": True, "rules": [], "events": [], "channels": [], "silences": [], "note": "告警表尚未就绪"}
+        return {
+            "ok": True,
+            "rules": [],
+            "events": [],
+            "channels": [],
+            "silences": [],
+            "note": "告警表尚未就绪",
+        }
     return {"ok": True, "rules": rules, "events": events, "channels": channels, "silences": silences}
 
 
@@ -2316,7 +2631,7 @@ READ_TOOLS = [
     },
     {
         "name": "list_keys",
-        "summary": "虚拟密钥清单：脱敏前缀、主体、组织、状态、到期。不含哈希与明文。",
+        "summary": "虚拟密钥清单：脱敏前缀、主体、组织、状态、到期。不含哈希与明文。最多返回 50 条，结果可能不完整，请回虚拟密钥页面核对完整列表。",
         "properties": {
             "status": {
                 "type": "string",
@@ -2348,14 +2663,21 @@ READ_TOOLS = [
     },
     {
         "name": "usage_events",
-        "summary": "检索具体调用记录：时间、组织、密钥、模型、状态、令牌、耗时。可按组织、密钥、模型、状态过滤。",
+        "summary": "检索具体调用记录：时间、请求编号、组织、项目、主体、密钥、模型、状态类别或状态码、令牌、耗时与用量状态；支持日期范围、分页与汇总（总数、5xx、4xx、令牌），与用量事件页同口径。等价于“被拒”的状态类别是 4xx。",
         "properties": {
-            "window_hours": {"type": "integer", "description": "时间窗（小时），默认 24"},
+            "hours": {"type": "integer", "description": "最近多少小时，默认 24，最多 8784（366 天）"},
+            "window_hours": {"type": "integer", "description": "兼容旧参数：hours 未给时按这个时间窗（小时）"},
+            "from": {"type": "string", "description": "起始时间（含），RFC 3339，如 2026-12-20T00:00:00Z；给了 from/to 优先于小时窗"},
+            "to": {"type": "string", "description": "结束时间（不含），RFC 3339，如 2026-12-22T00:00:00Z"},
             "org_id": {"type": "string"},
+            "project_id": {"type": "string"},
+            "subject_id": {"type": "string"},
             "key_id": {"type": "string"},
             "model": {"type": "string"},
-            "status": {"type": "string", "description": "上游状态码，例如 200 / 429"},
-            "limit": {"type": "integer", "description": "最多返回几条，默认 30，最多 200"},
+            "status": {"type": "string", "description": "状态：2xx / 4xx / 5xx 类别或具体状态码，如 200 / 429 / 500"},
+            "request_id": {"type": "string", "description": "请求编号（1–128 位字母、数字、_ . : -）；事件行含 MCP 计数列 mcp_tool_calls/mcp_rounds"},
+            "limit": {"type": "integer", "description": "最多返回几条，默认 50，1–500"},
+            "offset": {"type": "integer", "description": "跳过多少条，默认 0"},
         },
         "required": [],
         "handler": tool_usage_events,
@@ -2392,6 +2714,13 @@ READ_TOOLS = [
         "handler": tool_list_changes,
     },
     {
+        "name": "mcp_governance",
+        "summary": "MCP 桥接治理：当前允许来源、轮数上限、超时、重试与 MCP 熔断配置，以及按来源保存的凭证元数据（掩码、指纹、更新时间；不含明文与密文）。",
+        "properties": {},
+        "required": [],
+        "handler": tool_mcp_governance,
+    },
+    {
         "name": "list_circuits",
         "summary": "熔断器只读快照：每条线路的状态（closed / open / half_open）、连续失败、打开与冷却时间、最近失败时刻与熔断配置。",
         "properties": {},
@@ -2407,7 +2736,7 @@ READ_TOOLS = [
     },
     {
         "name": "usage_timezone_status",
-        "summary": "统计时区设置与日汇总实况：当前偏移、标签、已生成的偏移、是否待重载并重算（rebuild_required）。",
+        "summary": "统计时区设置与日汇总实况：当前偏移、标签、已生成的偏移、是否待重载并重算（rebuild_required）、是否正在重建（rebuilding）与重试提示。",
         "properties": {},
         "required": [],
         "handler": tool_usage_timezone_status,
@@ -2460,8 +2789,12 @@ READ_TOOLS = [
     },
     {
         "name": "list_alerts",
-        "summary": "V1.2 告警规则与最近告警事件（配额阈值 / 成本异常 / 上游故障 / 凭证到期 / 安全通知 / 入驻任务失败 / 上游跟踪失败）；只读，不触发评估与通知发送。",
-        "properties": {"limit": {"type": "integer", "description": "最近事件条数，默认 20，最多 50"}},
+        "summary": "V1.2 告警规则与最近告警事件（配额阈值 / 成本异常 / 上游故障 / 凭证到期 / 安全通知 / 入驻任务失败 / 上游跟踪失败）：含阈值/条件摘要、收件人、订阅角色、关联渠道与事件详情摘要；可按规则或类型过滤最近事件。只读，不触发评估与通知发送。",
+        "properties": {
+            "limit": {"type": "integer", "description": "最近事件条数，默认 20，最多 50"},
+            "rule_id": {"type": "string", "description": "只看该规则的事件；不给就全部"},
+            "kind": {"type": "string", "description": "只看某类告警事件，如 quota_threshold / upstream_failure"},
+        },
         "required": [],
         "handler": tool_list_alerts,
     },
@@ -2478,6 +2811,78 @@ READ_TOOLS = [
         "properties": {"provider_id": {"type": "string", "description": "接入方编号"}},
         "required": ["provider_id"],
         "handler": tool_provider_model_diff,
+    },
+    {
+        "name": "onboarding_mail_settings",
+        "summary": "平台入驻系统邮件配置：启用状态、SMTP 主机与端口、加密方式、账号名、发件人、回复与支持邮箱、站点名、访问地址、授权码是否已配置、系统邮件密钥是否可用与更新信息；不含密码与密文。",
+        "properties": {},
+        "required": [],
+        "handler": tool_onboarding_mail_settings,
+    },
+    {
+        "name": "list_onboarding_templates",
+        "summary": "平台入驻邮件模板：不给模板键时列出各模板键的主题、版本、更新人与正文字数；指定模板键（account_invite / organization_invite / team_invite）时返回该模板主题与正文。",
+        "properties": {
+            "template_key": {"type": "string", "description": "可选：指定模板键查主题与正文；不给只列摘要"},
+        },
+        "required": [],
+        "handler": tool_list_onboarding_templates,
+    },
+    {
+        "name": "onboarding_policy",
+        "summary": "平台入驻默认开通策略：自助注册开关、允许邮箱域名、默认账号类型与角色、默认组织/团队/项目/模型、更新信息、校验结果与公共邮箱域名提醒。",
+        "properties": {},
+        "required": [],
+        "handler": tool_onboarding_policy,
+    },
+    {
+        "name": "list_onboarding_deliveries",
+        "summary": "平台入驻邮件投递记录：投递类型、模板与版本、收件人、关联对象、状态（failed 失败 / pending 待重试等）、尝试次数、下次重试时间、最近错误与时间；可按状态、邮件类型、关联对象过滤。",
+        "properties": {
+            "status": {"type": "string", "enum": ["pending", "sending", "sent", "failed"], "description": "只看某种投递状态，例如 failed / pending"},
+            "mail_type": {"type": "string", "description": "只看某种邮件类型，例如 account_invite / registration_verify / test"},
+            "related_kind": {"type": "string", "description": "关联对象类型，例如 invitation"},
+            "related_id": {"type": "string", "description": "关联对象编号"},
+            "limit": {"type": "integer", "description": "最多返回几条，默认 100，最多 500"},
+        },
+        "required": [],
+        "handler": tool_list_onboarding_deliveries,
+    },
+    {
+        "name": "list_sso_providers",
+        "summary": "已启用的单点登录（SSO）提供商：提供商编号、显示名与图标；不返回客户端标识、密钥或授权地址。",
+        "properties": {},
+        "required": [],
+        "handler": tool_list_sso_providers,
+    },
+    {
+        "name": "list_sso_identities",
+        "summary": "外部身份绑定：默认查当前账号（与安全设置页一致）；传 account_id 查指定账号（需账号读取权限，与用户详情页一致）；字段为提供商、外部主体、提供商侧邮箱与验证/绑定/最近登录时间。",
+        "properties": {
+            "account_id": {"type": "string", "description": "可选：查指定账号的绑定（需要 account.read 权限）；不给查当前账号"},
+        },
+        "required": [],
+        "handler": tool_list_sso_identities,
+    },
+    {
+        "name": "list_catalog_models",
+        "summary": "对外发布的模型目录：模型标识、显示名、说明、上下文与输出上限、上线状态、对外单价（当前未定义口径，恒为 null 并附说明）；可按模型编号过滤。不含成本价、路由与凭证。",
+        "properties": {
+            "model_id": {"type": "string", "description": "可选：只看这个模型编号；不给列全部可见模型"},
+        },
+        "required": [],
+        "handler": tool_list_catalog_models,
+    },
+    {
+        "name": "list_denied_requests",
+        "summary": "最近被拒请求：时间、请求编号、路径、状态码、原因、脱敏密钥前缀、来源地址、客户端、明细与组织编号；按当前角色范围裁剪（成本管理员只看配额与限流原因），可按状态码、原因与条数过滤。不含请求体与明文密钥。",
+        "properties": {
+            "status_code": {"type": "integer", "description": "只看某种状态码：401 / 413 / 415 / 429"},
+            "reason": {"type": "string", "description": "只看某种拒绝原因，例如 quota_exceeded / rate_limited"},
+            "limit": {"type": "integer", "description": "最多返回几条，默认 100，最多 500"},
+        },
+        "required": [],
+        "handler": tool_list_denied_requests,
     },
 ]
 
@@ -2507,13 +2912,29 @@ def handlers() -> dict:
 
 
 ROLE_AWARE_TOOLS = {"list_changes", "list_auth_events"}
+CONTEXT_AWARE_TOOLS = {
+    "onboarding_mail_settings",
+    "list_onboarding_templates",
+    "onboarding_policy",
+    "list_onboarding_deliveries",
+    "list_sso_providers",
+    "list_sso_identities",
+    "list_catalog_models",
+    "list_denied_requests",
+    "usage_events",
+}
 
 
-def dispatch(name: str, args: dict | None = None, role: str | None = None) -> dict:
+def dispatch(name: str, args: dict | None = None, role: str | None = None, ctx: dict | None = None) -> dict:
     fn = handlers().get(str(name))
     if fn is None:
         return {"ok": False, "error": "没有这个工具：" + str(name)}
     try:
+        if name in CONTEXT_AWARE_TOOLS:
+            effective = dict(ctx) if isinstance(ctx, dict) else {}
+            if role is not None and not effective.get("role"):
+                effective["role"] = role
+            return fn(args or {}, effective)
         if name in ROLE_AWARE_TOOLS:
             return fn(args or {}, role)
         return fn(args or {})

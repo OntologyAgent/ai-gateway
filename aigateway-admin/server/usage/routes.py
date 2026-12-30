@@ -16,6 +16,8 @@ from pathlib import Path
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
+from server.usage.events_window import summarize_events_window
+
 router = APIRouter()
 
 
@@ -442,8 +444,8 @@ async def organization_detail(request: Request, org_id: str) -> JSONResponse:
         team["enabled"] = bool(team["enabled"])
     for project in projects:
         project["enabled"] = bool(project["enabled"])
-    if "models" in project:
-        project["models"] = _normalize_allowed_models(project["models"])
+        if "models" in project:
+            project["models"] = _normalize_allowed_models(project["models"])
     for key in keys:
         key["enabled"] = bool(key["enabled"])
         key["is_service_account"] = bool(key.get("is_service_account"))
@@ -540,6 +542,31 @@ async def usage_summary(
     except main.UsageSummaryError as exc:
         return main._usage_summary_error(exc)
     return JSONResponse(body)
+
+
+@router.get("/api/usage/summary/window")
+async def usage_summary_window(
+    request: Request,
+    hours: float = Query(24, gt=0, le=24 * 366),
+) -> JSONResponse:
+    """最近 hours 小时用量事件汇总（滚动窗口，按 UTC 计算，不受统计时区零点影响）。
+
+    只读 usage_events，与 /api/usage/events 同时间窗与数据范围；返回 total / failed（5xx）/
+    rejected（仅 401 与 429，与日汇总同定义）/ by_status。归 usage.summary.read，供首页概览读取。
+    """
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    if (resp := main._usage_ready()) is not None:
+        return resp
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    where, args = _events_scope_where(scope)
+    try:
+        body = summarize_events_window(main.USAGE_DB, hours=hours, where=where, args=args)
+    except sqlite3.Error as exc:
+        return JSONResponse({"error": "usage_db_unreadable", "detail": str(exc)}, status_code=503)
+    return JSONResponse({"sampled_at": main._now_iso(), **body})
 
 
 @router.get("/api/usage/aggregate")
@@ -690,6 +717,15 @@ async def usage_facets(request: Request) -> JSONResponse:
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
 
+class EventsQueryError(Exception):
+    """用量事件查询参数不合法；路由与对话工具共用同一口径。"""
+
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.code = code
+        self.detail = detail
+
+
 def _events_scope_where(scope) -> tuple[list[str], list]:
     """用量事件的数据范围过滤：不受限看全部；受限按组织 + 可选项目集合。"""
     where, args = ["1=1"], []
@@ -710,6 +746,209 @@ def _events_scope_where(scope) -> tuple[list[str], list]:
     return where, args
 
 
+def _event_columns_sql(main) -> str:
+    """固定列清单；老用量库缺新列时以 NULL 别名占位，不拦读取。"""
+    conn = sqlite3.connect(f"file:{main.USAGE_DB}?mode=ro", uri=True, timeout=5)
+    try:
+        present = {row[1] for row in conn.execute("PRAGMA table_info(usage_events)").fetchall()}
+    finally:
+        conn.close()
+    # 只有 #352 的两个 MCP 计数列允许缺列按 NULL 读；其余列缺失仍按失败关闭报错。
+    optional = {"mcp_tool_calls", "mcp_rounds"}
+    return ", ".join(
+        name if name in present or name not in optional else f"NULL AS {name}"
+        for name in main.EVENT_COLUMNS
+    )
+
+
+def _mcp_calls_for_request(main, request_id: str) -> list[dict]:
+    """按请求取 MCP 工具调用明细；老用量库缺表时按空列表返回。"""
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{main.USAGE_DB}?mode=ro", uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mcp_tool_calls'"
+        ).fetchone()
+        if exists is None:
+            return []
+        rows = conn.execute(
+            "SELECT call_index, round, server_name, tool_name, outcome, duration_ms "
+            "FROM mcp_tool_calls WHERE request_id = ? ORDER BY call_index",
+            (request_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    except sqlite3.Error:
+        return []
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+@router.get("/api/usage/events/summary")
+async def usage_events_summary(
+    request: Request,
+    hours: float = Query(24, gt=0, le=24 * 366),
+) -> JSONResponse:
+    """最近 hours 小时用量事件汇总（滚动窗口，按 UTC 计算，不受统计时区零点影响）。
+
+    只读 usage_events，与 /api/usage/events 同时间窗与数据范围；一次 GROUP BY status_code
+    算出 total / failed（5xx）/ rejected（仅 401 与 429，与日汇总同定义；既有
+    /api/usage/events 的 rejected 仍按 4xx，两者口径不同）/ by_status。
+    """
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    if (resp := main._usage_ready()) is not None:
+        return resp
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    where, args = _events_scope_where(scope)
+    try:
+        body = summarize_events_window(main.USAGE_DB, hours=hours, where=where, args=args)
+    except sqlite3.Error as exc:
+        return JSONResponse({"error": "usage_db_unreadable", "detail": str(exc)}, status_code=503)
+    return JSONResponse({"sampled_at": main._now_iso(), **body})
+
+
+def _normalize_event_time(raw) -> str | None:
+    """把 from/to 统一成落库用的 UTC 秒级文本；闭开区间由调用方按 >= / < 比较。"""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _events_filters_where(
+    main,
+    *,
+    hours: float = 24,
+    start: str | None = None,
+    end: str | None = None,
+    org: str | None = None,
+    project: str | None = None,
+    subject: str | None = None,
+    key: str | None = None,
+    model: str | None = None,
+    status: str | None = None,
+    request_id: str | None = None,
+    use_time_window: bool = True,
+) -> tuple[list[str], list]:
+    where: list[str] = []
+    args: list = []
+    start_text = _normalize_event_time(start)
+    end_text = _normalize_event_time(end)
+    if use_time_window:
+        if start_text or end_text:
+            if start_text:
+                where.append("ts >= ?")
+                args.append(start_text)
+            if end_text:
+                where.append("ts < ?")
+                args.append(end_text)
+        else:
+            cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat().replace("+00:00", "Z")
+            where.append("ts >= ?")
+            args.append(cutoff)
+    for column, value in (
+        ("org_id", org), ("project_id", project), ("subject_id", subject),
+        ("virtual_key_id", key), ("model", model),
+    ):
+        if value:
+            where.append(f"{column} = ?")
+            args.append(value)
+    if status:
+        status_text = str(status)
+        if status_text in main._STATUS_CLASSES:
+            low = main._STATUS_CLASSES[status_text]
+            where.append("status_code >= ? AND status_code < ?")
+            args.extend([low, low + 100])
+        elif status_text.isdigit():
+            where.append("status_code = ?")
+            args.append(int(status_text))
+        else:
+            raise EventsQueryError("invalid_status", "状态要是 2xx / 4xx / 5xx 或具体状态码")
+    if request_id is not None and str(request_id) != "":
+        if not isinstance(request_id, str) or not _REQUEST_ID_RE.match(request_id):
+            raise EventsQueryError("invalid_request_id", "request_id 形状不合法")
+        where.append("request_id = ?")
+        args.append(request_id)
+    return where, args
+
+
+def query_usage_events(
+    main,
+    scope,
+    *,
+    hours: float = 24,
+    start: str | None = None,
+    end: str | None = None,
+    org: str | None = None,
+    project: str | None = None,
+    subject: str | None = None,
+    key: str | None = None,
+    model: str | None = None,
+    status: str | None = None,
+    request_id: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+    use_time_window: bool = True,
+) -> dict:
+    """用量事件共享查询：范围、筛选、固定列、排序、汇总与分页口径只此一份。"""
+    scope_where, scope_args = _events_scope_where(scope)
+    filter_where, filter_args = _events_filters_where(
+        main,
+        hours=hours,
+        start=start,
+        end=end,
+        org=org,
+        project=project,
+        subject=subject,
+        key=key,
+        model=model,
+        status=status,
+        request_id=request_id,
+        use_time_window=use_time_window,
+    )
+    where = scope_where + filter_where
+    args = scope_args + filter_args
+    clause = " AND ".join(where)
+    totals = main._usage_query(
+        f"""SELECT COUNT(*) AS total,
+                   SUM(CASE WHEN status_code >= 500 THEN 1 ELSE 0 END) AS failed,
+                   SUM(CASE WHEN status_code >= 400 AND status_code < 500 THEN 1 ELSE 0 END) AS rejected,
+                   SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out
+            FROM usage_events WHERE {clause}""",
+        args,
+    )[0]
+    rows = main._usage_query(
+        f"SELECT {_event_columns_sql(main)} FROM usage_events WHERE {clause} ORDER BY ts DESC, request_id LIMIT ? OFFSET ?",
+        [*args, limit, offset],
+    )
+    failed = totals["failed"] or 0
+    # 按具体 5xx 状态码定位时只返回该状态码的事件，类别失败汇总记 0（与查询契约一致）。
+    if status is not None and str(status).isdigit() and int(str(status)) >= 500:
+        failed = 0
+    return {
+        "total": totals["total"] or 0,
+        "failed": failed,
+        "rejected": totals["rejected"] or 0,
+        "tokens_in": totals["tokens_in"] or 0,
+        "tokens_out": totals["tokens_out"] or 0,
+        "limit": limit,
+        "offset": offset,
+        "rows": rows,
+    }
+
+
 @router.get("/api/usage/events")
 async def usage_events(
     request: Request,
@@ -722,10 +961,11 @@ async def usage_events(
     key: str | None = None,
     model: str | None = None,
     status: str | None = None,
+    request_id: str | None = None,
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
 ) -> JSONResponse:
-    """按时间、组织、项目、主体、密钥、模型、状态码筛选用量事件，新到旧。
+    """按时间、请求编号、组织、项目、主体、密钥、模型、状态码筛选用量事件，新到旧。
 
     时间：给了 from/to 就按闭开区间 [from, to)，否则按最近 hours 小时。
     状态：2xx / 4xx / 5xx 表示一类，其余必须是具体状态码。
@@ -737,65 +977,28 @@ async def usage_events(
     if (resp := main._usage_ready()) is not None:
         return resp
     scope = main.bindings_module.scope_for_ctx(main, ctx)
-
-    where, args = _events_scope_where(scope)
-    if start or end:
-        if start:
-            where.append("ts >= ?")
-            args.append(start)
-        if end:
-            where.append("ts < ?")
-            args.append(end)
-    else:
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat().replace("+00:00", "Z")
-        where.append("ts >= ?")
-        args.append(cutoff)
-    for column, value in (
-        ("org_id", org), ("project_id", project), ("subject_id", subject),
-        ("virtual_key_id", key), ("model", model),
-    ):
-        if value:
-            where.append(f"{column} = ?")
-            args.append(value)
-    if status:
-        if status in main._STATUS_CLASSES:
-            low = main._STATUS_CLASSES[status]
-            where.append("status_code >= ? AND status_code < ?")
-            args.extend([low, low + 100])
-        elif status.isdigit():
-            where.append("status_code = ?")
-            args.append(int(status))
-        else:
-            return JSONResponse({"error": "invalid_status", "detail": "状态要是 2xx / 4xx / 5xx 或具体状态码"}, status_code=422)
-    clause = " AND ".join(where)
-
     try:
-        totals = main._usage_query(
-            f"""SELECT COUNT(*) AS total,
-                       SUM(CASE WHEN status_code >= 500 THEN 1 ELSE 0 END) AS failed,
-                       SUM(CASE WHEN status_code >= 400 AND status_code < 500 THEN 1 ELSE 0 END) AS rejected,
-                       SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out
-                FROM usage_events WHERE {clause}""",
-            args,
-        )[0]
-        rows = main._usage_query(
-            f"SELECT {', '.join(main.EVENT_COLUMNS)} FROM usage_events WHERE {clause} ORDER BY ts DESC, request_id LIMIT ? OFFSET ?",
-            [*args, limit, offset],
+        result = query_usage_events(
+            main,
+            scope,
+            hours=hours,
+            start=start,
+            end=end,
+            org=org,
+            project=project,
+            subject=subject,
+            key=key,
+            model=model,
+            status=status,
+            request_id=request_id,
+            limit=limit,
+            offset=offset,
         )
+    except EventsQueryError as exc:
+        return JSONResponse({"error": exc.code, "detail": exc.detail}, status_code=422)
     except sqlite3.Error as exc:
         return JSONResponse({"error": "usage_db_unreadable", "detail": str(exc)}, status_code=503)
-
-    return JSONResponse({
-        "sampled_at": main._now_iso(),
-        "total": totals["total"] or 0,
-        "failed": totals["failed"] or 0,
-        "rejected": totals["rejected"] or 0,
-        "tokens_in": totals["tokens_in"] or 0,
-        "tokens_out": totals["tokens_out"] or 0,
-        "limit": limit,
-        "offset": offset,
-        "rows": rows,
-    })
+    return JSONResponse({"sampled_at": main._now_iso(), **result})
 
 
 
@@ -836,16 +1039,20 @@ async def usage_event_by_request(request: Request, request_id: str) -> JSONRespo
     if not _REQUEST_ID_RE.match(request_id):
         return JSONResponse({"error": "invalid_request_id", "detail": "request_id 形状不合法"}, status_code=422)
     scope = main.bindings_module.scope_for_ctx(main, ctx)
-    where, args = _events_scope_where(scope)
-    where.append("request_id = ?")
-    args.append(request_id)
     try:
-        rows = main._usage_query(
-            f"SELECT {', '.join(main.EVENT_COLUMNS)} FROM usage_events WHERE {' AND '.join(where)} LIMIT 1",
-            args,
+        result = query_usage_events(
+            main,
+            scope,
+            request_id=request_id,
+            limit=1,
+            offset=0,
+            use_time_window=False,
         )
+    except EventsQueryError as exc:
+        return JSONResponse({"error": exc.code, "detail": exc.detail}, status_code=422)
     except sqlite3.Error as exc:
         return JSONResponse({"error": "usage_db_unreadable", "detail": str(exc)}, status_code=503)
+    rows = result["rows"]
     event = rows[0] if rows else None
     estimated_cost = None
     if event is not None:
@@ -860,12 +1067,14 @@ async def usage_event_by_request(request: Request, request_id: str) -> JSONRespo
         )
     # 被拒表没有组织列，只对不受数据范围限制的账号返回，避免跨组织泄露。
     rejected = _rejected_by_request(main, request_id) if scope.get("unrestricted") else None
+    mcp_calls = _mcp_calls_for_request(main, request_id) if event is not None else []
     return JSONResponse(
         {
             "sampled_at": main._now_iso(),
             "event": event,
             "rejected": rejected,
             "estimated_cost": estimated_cost,
+            "mcp_calls": mcp_calls,
         }
     )
 

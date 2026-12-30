@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { TableState } from "@/components/app/TableState";
 import { fetchGatewayCircuits, type GatewayCircuitsState, type CircuitInfo } from "@/lib/gateway";
-import { fetchUsageEvents, fetchUsageSummary, type UsageEventPage, type UsageSummary } from "@/lib/usage";
+import { fetchUsageEvents, fetchUsageWindowSummary, type UsageEventPage, type UsageWindowSummary } from "@/lib/usage";
 import { fmtTimeShort } from "@/lib/keys";
 import { cn } from "@/lib/utils";
 
@@ -12,7 +12,7 @@ const USAGE_WHY: Record<string, string> = {
   usage_db_not_configured: "管理面没有接用量库",
   usage_db_unreadable: "用量库读不了",
   usage_summary_not_ready: "用量汇总表未建，请先运行 admin migrate --usage",
-  usage_summary_rebuild_required: "统计时区已变更：请先重载网关，再运行 admin rebuild-usage-daily 重建日汇总",
+  usage_summary_rebuild_required: "统计时区已变更，日汇总正在重建或需重试，请在系统信息页或对话里重试重建",
 };
 
 function usageWhy(code: string): string {
@@ -55,7 +55,8 @@ function circuitName(item: CircuitInfo): string {
 /** M1.4 / 7.4 熔断与失败：真实熔断状态（网关内存只读快照）+ 近 24 小时失败请求。只读，没有写操作。 */
 export function Health() {
   const [circuits, setCircuits] = useState<GatewayCircuitsState | null>(null);
-  const [summary, setSummary] = useState<UsageSummary | null>(null);
+  const [summary, setSummary] = useState<UsageWindowSummary | null>(null);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
   const [failures, setFailures] = useState<UsageEventPage | null>(null);
   const [usageError, setUsageError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -69,11 +70,17 @@ export function Health() {
       setCircuits(state);
     });
     Promise.allSettled([
-      fetchUsageSummary(1),
+      fetchUsageWindowSummary({ hours: 24 }),
       fetchUsageEvents({ hours: 24, status: "5xx", limit: 20, offset: 0 }),
     ]).then(([sumResult, failResult]) => {
       if (!alive) return;
-      if (sumResult.status === "fulfilled") setSummary(sumResult.value);
+      if (sumResult.status === "fulfilled") {
+        setSummary(sumResult.value);
+        setSummaryError(null);
+      } else {
+        setSummary(null);
+        setSummaryError(sumResult.reason instanceof Error ? sumResult.reason.message : "用量读不了");
+      }
       if (failResult.status === "fulfilled") {
         setFailures(failResult.value);
         setUsageError(null);
@@ -90,11 +97,12 @@ export function Health() {
 
   const info = circuits?.kind === "ok" ? circuits.info : null;
   const items = info ? [...info.circuits].sort((a, b) => severity(a.state) - severity(b.state) || a.key.localeCompare(b.key)) : [];
+  const mcpItems = info?.mcp_circuits ? [...info.mcp_circuits].sort((a, b) => severity(a.state) - severity(b.state) || a.key.localeCompare(b.key)) : [];
+  const mcpConfig = info?.mcp_config ?? info?.bridge_mcp_config;
   const openCount = items.filter((item) => item.state === "open").length;
   const halfCount = items.filter((item) => item.state === "half_open").length;
   const closedCount = items.filter((item) => item.state === "closed").length;
   const statusEntries = summary ? Object.entries(summary.by_status ?? {}).sort((a, b) => Number(a[0]) - Number(b[0])) : [];
-  const tzLabel = summary?.timezone_label ?? "UTC";
 
   return (
     <>
@@ -127,7 +135,7 @@ export function Health() {
           <b className="mt-1.5 block text-[24px] leading-none font-semibold tabular-nums text-ok">{info ? closedCount : "—"}</b>
         </div>
         <div className="glass rounded-card px-4 py-3.5">
-          <span className="block text-[length:var(--text-table)] text-muted-foreground">今日 5xx（{tzLabel}）</span>
+          <span className="block text-[length:var(--text-table)] text-muted-foreground">近 24 小时 5xx</span>
           <b className="mt-1.5 block text-[24px] leading-none font-semibold tabular-nums">{summary ? summary.failed : "—"}</b>
         </div>
       </div>
@@ -169,9 +177,9 @@ export function Health() {
               <TableBody>
                 {items.map((item) => (
                   <TableRow key={item.key} className="border-border/60 hover:bg-white/60">
-                    <TableCell className="px-4.5 py-3 align-top">
+                    <TableCell className="whitespace-normal break-words px-4.5 py-3 align-top">
                       <div className="text-[length:var(--text-page-desc)] font-medium">{circuitName(item)}</div>
-                      <div className="font-mono text-[length:var(--text-mono)] text-faint">
+                      <div className="break-all font-mono text-[length:var(--text-mono)] text-faint">
                         {item.key === "::single-upstream::" ? "单上游兜底" : item.key}
                         {item.model_name && item.model_name !== item.key ? " · " + item.model_name : ""}
                       </div>
@@ -214,16 +222,62 @@ export function Health() {
         )}
       </section>
 
+      <section className="glass mb-4 overflow-hidden rounded-card">
+        <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
+          <span className="shrink-0 whitespace-nowrap text-[length:var(--text-section-title)] font-medium">MCP 熔断（按来源）</span>
+          <span className="min-w-0 pl-4 text-right text-[length:var(--text-table)] text-faint">
+            {mcpConfig
+              ? "阈值 " + mcpConfig.failure_threshold + " 次 · 冷却 " + Math.round(mcpConfig.open_cooldown_ms / 1000) + " 秒 · 半开成功 " + mcpConfig.half_open_successes + " 次"
+              : "只读快照"}
+          </span>
+        </div>
+        {mcpItems.length === 0 ? (
+          <TableState kind="empty" title="还没有 MCP 桥接来源触发过熔断器。" compact />
+        ) : (
+          <div className="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow className="border-border hover:bg-transparent">
+                  <TableHead className="h-10 px-4.5">来源</TableHead>
+                  <TableHead>状态</TableHead>
+                  <TableHead>连续失败</TableHead>
+                  <TableHead>打开 / 剩余冷却</TableHead>
+                  <TableHead>最近失败</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {mcpItems.map((item) => (
+                  <TableRow key={item.key} className="border-border/60 hover:bg-white/60">
+                    <TableCell className="px-4.5 py-3 align-top font-mono text-[length:var(--text-mono)]">{item.key}</TableCell>
+                    <TableCell className="py-3 align-top"><StateBadge state={item.state} /></TableCell>
+                    <TableCell className="py-3 align-top font-mono text-[length:var(--text-mono)] tabular-nums">{item.consecutive_failures}</TableCell>
+                    <TableCell className="py-3 align-top text-[length:var(--text-table)] text-ink-2">
+                      {item.opened_at ? fmtTimeShort(item.opened_at) : "—"}
+                      {typeof item.cooldown_remaining_ms === "number" ? <div className="text-[length:var(--text-table)] text-warn">剩余冷却 {seconds(item.cooldown_remaining_ms)}</div> : null}
+                    </TableCell>
+                    <TableCell className="py-3 align-top text-[length:var(--text-table)] text-ink-2">{item.last_failure_at ? fmtTimeShort(item.last_failure_at) : "—"}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )}
+      </section>
+
       <section className="glass overflow-hidden rounded-card">
         <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
           <span className="shrink-0 whitespace-nowrap text-[length:var(--text-section-title)] font-medium">近 24 小时失败请求（5xx）</span>
           <span className="min-w-0 pl-4 text-right text-[length:var(--text-table)] text-faint">
             {summary
               ? "共 " + summary.total + " 次请求，失败 " + summary.failed + "，被拒 401/429 " + summary.rejected
-              : "用量读不了：走下面的原因"}
+              : summaryError
+                ? "汇总读不了：走下面的原因"
+                : "读取汇总…"}
           </span>
         </div>
-        {summary && statusEntries.length > 0 ? (
+        {summaryError ? (
+          <TableState kind="error" title={`近 24 小时汇总读不了：${usageWhy(summaryError)}。熔断状态与失败列表不受影响。`} compact />
+        ) : summary && statusEntries.length > 0 ? (
           <div className="flex flex-wrap gap-2 border-b border-border/60 px-4.5 py-2.5 text-[length:var(--text-table)] text-ink-2">
             {statusEntries.map(([code, count]) => (
               <span key={code} className="rounded-chip border border-border/70 px-1.5 py-0.5 font-mono tabular-nums">

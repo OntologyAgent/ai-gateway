@@ -24,7 +24,7 @@
 
 - 接受 `Authorization: Bearer` 与 `x-api-key`，同时提供时 Bearer 优先
 - 常量时间比对静态 token（`GATEWAY_TOKEN`，必填）
-- 解析虚拟 key 到 tenant / 用户 / 团队 / 项目 / Agent / 组织，逐层失败关闭校验（`GATEWAY_KEYS_STORE`，默认不启用；身份库 keys v13 新模型）
+- 解析虚拟 key 到 tenant / 用户 / 团队 / 项目 / Agent / 组织，逐层失败关闭校验（`GATEWAY_KEYS_STORE`，默认不启用；身份库 keys v14 新模型）
 - 支持三个可选默认归属：项目、应用、工具；封禁密钥返回 `key_blocked`
 - 未支持 Redis 存储（接缝在，选中即启动失败）
 
@@ -113,10 +113,10 @@
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `GATEWAY_LISTEN_ADDR` | `127.0.0.1:8080` | 监听地址 |
-| `GATEWAY_UPSTREAM_BASE_URL` | `https://api.deepseek.com/anthropic` | 单上游兜底基址 |
+| `GATEWAY_UPSTREAM_BASE_URL` | `https://api.deepseek.com/anthropic` | 单上游兜底基址；https，或回环监听加开关且主机为回环地址的 http |
 | `GATEWAY_TOKEN` | 必填 | 客户端凭据 |
 | `DEEPSEEK_API_KEY` | 必填 | 上游密钥；与 `GATEWAY_TOKEN` 不得相同 |
-| `GATEWAY_UPSTREAM_ALLOW_HTTP` | 不设 | 仅在监听 loopback 时允许 http 上游 |
+| `GATEWAY_UPSTREAM_ALLOW_HTTP` | 不设 | 仅在监听 loopback 且上游主机为 loopback（`localhost`、`127.0.0.1`、`::1`）时允许 http 上游 |
 | `GATEWAY_UPSTREAM_CONNECT_TIMEOUT_MS` | 5000 | 连接超时 |
 | `GATEWAY_UPSTREAM_HEADERS_TIMEOUT_MS` | 60000 | 等响应头超时 |
 | `GATEWAY_UPSTREAM_MAX_RETRIES` | 1 | 仅在没拿到响应头时重试 |

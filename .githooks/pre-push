@@ -52,6 +52,18 @@ if has_change 'scripts/quality-gate.conf' || has_change 'scripts/quality_gate.py
 fi
 failed=0
 
+# AC 覆盖映射脚本自测：改动相关脚本时跑离线自测
+if has_change 'scripts/check-ac-coverage.py' || has_change 'scripts/test_check_ac_coverage.py' || has_change '.githooks/'; then
+  if [ -f "$REPO/scripts/test_check_ac_coverage.py" ]; then
+    echo "[pre-push] AC 覆盖映射脚本自测…"
+    if ! python3 "$REPO/scripts/test_check_ac_coverage.py"; then
+      echo "[pre-push] AC 覆盖映射脚本自测未通过" >&2
+      failed=1
+    fi
+  fi
+fi
+
+
 # 管理面后端：单测 + 覆盖率门
 if has_change 'aigateway-admin/server/' || has_change 'aigateway-admin/tests/backend/' \
    || has_change 'aigateway-admin/scripts/test-backend.sh' \

@@ -28,10 +28,11 @@ import os
 import sqlite3
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from server.chat import a2ui as chat_a2ui
@@ -39,6 +40,7 @@ from server.chat import dsml as chat_dsml
 from server.chat import logs as chat_logs
 from server.chat import tools as chat_tools
 from server.chat import write as chat_write
+from server.core.timeutil import normalize_rfc3339_utc, utc_now_iso
 
 logger = logging.getLogger("agw.chat")
 router = APIRouter()
@@ -46,11 +48,16 @@ router = APIRouter()
 # M12.10：配置类请求先出表单，不用文字逐项追问；明文密钥不进对话。
 SYSTEM_PROMPT = (
     "你是 AiGateway 管理面的助手。只能通过提供的工具读取信息或生成待用户确认的表单；"
-    "配置类请求（新建或修改接入方、接入点、组织、主体、归属字典、密钥、更换上游密钥、密钥轮换、价格与计价规则、订阅模板与订阅、订阅绑定、订阅账单、重载网关、统计时区设置等）"
+    "配置类请求（新建或修改接入方、接入点、组织、主体、归属字典、密钥、更换上游密钥、密钥轮换、价格与计价规则、订阅模板与订阅、订阅绑定、订阅账单、重载网关、统计时区设置、重试重建用量日汇总等）"
     "必须先调用对应的 propose_* 工具出一张可填写表单，不要用文字逐项追问。"
     "查花费、主要模型、账单金额与订阅分摊时优先调用 usage_summary / usage_events / list_subscription_costs，回答数字以工具返回为准。"
     "看已有接入方的上游模型清单有什么新增或仅本地有时用 provider_model_diff；它只读，不改线路。"
     "不要输出或索要密钥、密码、令牌明文；写操作只在人点确认后由网关执行。"
+    "入驻邮件、邀请模板、自助注册与默认开通策略，组织邀请与团队邀请，以及 SSO 绑定与解绑不在对话中提供："
+    "遇到这类写操作或配置变更请求时，不要调用工具、不尝试落库、不索要凭据，直接告诉用户到对应页面操作并给出入口——"
+    "入驻配置到「账号入驻」页（/onboarding）；组织邀请到组织详情页「邀请成员」；团队邀请到团队详情页「邀请成员」；"
+    "SSO 绑定或解绑到「安全设置」页（/security）的外部身份区，管理员也可在用户详情页查看或解绑。"
+    "查询入驻状态、邀请记录或已有 SSO 绑定等只读问题按当前可用的只读工具处理。"
 )
 
 # 会话与并发：键是服务端签发的编号；同一会话同时只允许一条流。
@@ -64,6 +71,20 @@ NUDGE = "刚才的工具调用没有被识别成工具调用，没有执行。�
 LEAK_NOTE = "\n\n（模型把工具调用写成了文本，没能执行；请换个说法再试）"
 # 工具结果都给了、模型却回了个空正文：要它直接给结论，每轮对话只催一次。
 REASK = "请根据已经查到的结果，直接给出结论，不要再调用工具。"
+# 收尾提示（随 text.delta 进入回答、历史与对话日志）：轮次到顶、空正文。
+ROUND_LIMIT_NOTE = "（工具轮次已到上限，先给到这里）"
+EMPTY_NOTE = "（模型没有返回内容，请换个说法再试）"
+# 非 2xx 中文说明：状态码与错误码不变，只补 message。
+ERROR_TEXT = {
+    "conversation_busy": "上一条消息还在处理中，请稍候再试",
+    "message_too_long": "消息太长了（最多 4000 字），请缩短后再发送",
+    "empty_message": "请输入内容后再发送",
+    "invalid_json": "请求格式不正确，请刷新页面后重试",
+}
+
+
+def _error_body(code: str) -> dict:
+    return {"error": code, "message": ERROR_TEXT[code]}
 
 
 def _env(name: str, default: str | None = None) -> str:
@@ -151,7 +172,10 @@ def _proposal_tool_action(args: dict | None) -> str:
 def _tool_actions_for(name: str, args: dict | None = None) -> list[str]:
     from server.auth.permissions import WRITE_KIND_EXTRA_ACTIONS, tool_action
 
-    if name.startswith("propose_"):
+    if name == "list_sso_identities":
+        account_id = str((args or {}).get("account_id") or "").strip() if isinstance(args, dict) else ""
+        extra = ("account.read",) if account_id else ()
+    elif name.startswith("propose_"):
         kind = name[len("propose_"):]
         extra = WRITE_KIND_EXTRA_ACTIONS.get(kind) or ()
     else:
@@ -200,39 +224,85 @@ def _is_platform_admin(role: str | None) -> bool:
 # ─── 会话 ────────────────────────────────────────────────────────────────────
 
 
+def _expired(updated_at: float) -> bool:
+    return time.time() - updated_at >= _ttl()
+
+
+def _parse_log_ts(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError):
+        return None
+    return parsed.replace(tzinfo=timezone.utc).timestamp()
+
+
+def _log_expired(last_ts: str | None) -> bool:
+    """日志时间缺失或不可解析时按未过期处理，不阻塞续聊。"""
+    last = _parse_log_ts(last_ts)
+    return last is not None and _expired(last)
+
+
 def _prune() -> None:
-    cutoff = time.time() - _ttl()
-    for cid in [cid for cid, item in _conversations.items() if item["updated_at"] < cutoff]:
+    for cid in [cid for cid, item in _conversations.items() if _expired(item["updated_at"])]:
         _conversations.pop(cid, None)
 
 
-def _conversation(cid: str | None, account_id: str | None = None) -> tuple[str, dict, bool]:
-    """取会话；内存没有时尝试从对话日志还原（重启后续聊）。没有就新建。
+def _resolve_conversation(cid: str | None, account_id: str | None = None) -> tuple[str, dict, bool, bool]:
+    """取会话，并回传本次是否因过期重置。
 
     account_id 为会话归属账号；None 表示不限制归属（平台超管查看 / 续聊）。
     内存会话与日志还原都校验归属，别的账号拿到会话编号也只能得到新会话。
+    过期（内存会话按 updated_at，内存没有时按日志最后轮次 ts）不还原旧消息，
+    按新会话编号与空上下文创建并标记本次为过期重置；日志时间缺失或不可解析按未过期还原。
     """
     _prune()
     if cid and cid in _conversations:
         item = _conversations[cid]
         if account_id is None or item.get("account_id") == account_id:
-            return cid, item, False
+            return cid, item, False, False
+    reset = False
     if cid:
-        persisted = chat_logs.conversation_messages(
+        restored = chat_logs.conversation_history(
             _admin_db(), cid, max_messages=MAX_HISTORY, account_id=account_id
         )
-        if persisted:
-            item = {"messages": persisted, "updated_at": time.time(), "account_id": account_id}
-            _conversations[cid] = item
-            return cid, item, False
+        if restored["messages"]:
+            if not _log_expired(restored["last_ts"]):
+                item = {
+                    "messages": restored["messages"],
+                    "updated_at": time.time(),
+                    "account_id": account_id,
+                    "truncated": restored["truncated"],
+                }
+                _conversations[cid] = item
+                return cid, item, False, False
+            reset = True
     new_id = "conv_" + uuid.uuid4().hex[:16]
-    item = {"messages": [], "updated_at": time.time(), "account_id": account_id}
+    item = {"messages": [], "updated_at": time.time(), "account_id": account_id, "truncated": False}
     _conversations[new_id] = item
-    return new_id, item, bool(cid)
+    return new_id, item, bool(cid), reset
+
+
+def _conversation(cid: str | None, account_id: str | None = None) -> tuple[str, dict, bool]:
+    """取会话；内存没有时尝试从对话日志还原（重启后续聊）。没有就新建。"""
+    cid, item, fresh, _reset = _resolve_conversation(cid, account_id)
+    return cid, item, fresh
 
 
 def _history_for_model(messages: list[dict]) -> list[dict]:
     return messages[-MAX_HISTORY:]
+
+
+def _remember_turn(conversation: dict, message: str, answer: str) -> None:
+    """把本轮写进会话内存历史（规则同正常轮次）：取消收尾补写时不能让刷新丢掉半截回答。"""
+    updated = conversation["messages"] + [{"role": "user", "content": message}]
+    if answer:
+        updated.append({"role": "assistant", "content": answer})
+    if len(updated) > MAX_HISTORY:
+        conversation["truncated"] = True
+    conversation["messages"] = updated[-MAX_HISTORY:]
+    conversation["updated_at"] = time.time()
 
 
 def tool_propose_change(args: dict) -> dict:
@@ -333,7 +403,13 @@ TOOLS.update(chat_write.handlers())
 TOOLS["propose_change"] = tool_propose_change
 
 
-def run_tool(name: str, args: dict, role: str | None = None) -> dict:
+def run_tool(
+    name: str,
+    args: dict,
+    role: str | None = None,
+    account_id: str | None = None,
+    ctx: dict | None = None,
+) -> dict:
     if name not in TOOLS:
         return {"ok": False, "error": "没有这个工具：" + str(name)}
     if role is not None and not _tool_allowed(role, name, args or {}):
@@ -343,7 +419,9 @@ def run_tool(name: str, args: dict, role: str | None = None) -> dict:
     writer = chat_write.handlers().get(name)
     if writer is not None:
         return writer(args or {})
-    return chat_tools.dispatch(name, args or {}, role)
+    if ctx is None and (account_id is not None or role is not None):
+        ctx = {"account_id": account_id, "role": role}
+    return chat_tools.dispatch(name, args or {}, role, ctx=ctx)
 
 
 # ─── SSE ────────────────────────────────────────────────────────────────────
@@ -353,14 +431,21 @@ def _sse(event: str, data: dict) -> str:
     return "event: " + event + "\ndata: " + json.dumps(data, ensure_ascii=False) + "\n\n"
 
 
+def _emit_text(turn: dict, text: str) -> str:
+    """发一段 text.delta 前先累计到本轮回答：面板显示什么，取消/中断后日志和会话就存什么。"""
+    if text:
+        turn["answer"] = (turn.get("answer") or "") + text
+    return _sse("text.delta", {"text": text})
+
+
 def _error_message(status: int) -> tuple[str, str]:
     if status in (401, 403):
-        return "model_unauthorized", "模型拒绝了这个密钥（检查 CHAT_LLM_API_KEY）"
+        return "model_unauthorized", "模型拒绝了访问（检查模型密钥配置），请稍后再试"
     if status == 429:
         return "model_rate_limited", "模型那边限流了，稍后再试"
     if status >= 500:
-        return "model_failed", "模型服务出错了（%d），稍后再试" % status
-    return "model_failed", "模型返回了 %d" % status
+        return "model_failed", "模型服务出错了（HTTP %d），稍后再试" % status
+    return "model_failed", "模型请求未被接受（HTTP %d），请稍后再试" % status
 
 
 async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str | None = None):
@@ -373,7 +458,7 @@ async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str |
     """
     key = _api_key()
     if not key:
-        yield "error", ("model_not_configured", "对话通道未配置：设 CHAT_LLM_API_KEY（或 DEEPSEEK_API_KEY）")
+        yield "error", ("model_not_configured", "对话通道未配置模型密钥（请管理员配置后重启）")
         return
     stream = _stream_enabled()
     body = {"model": _model(), "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + messages}
@@ -388,6 +473,7 @@ async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str |
     calls: dict[int, dict] = {}
     gate = chat_dsml.TextGate()
     finish: str | None = None
+    saw_data = False
     try:
         async with httpx.AsyncClient(timeout=timeout, trust_env=_trust_env()) as client:
             if not stream:
@@ -399,7 +485,7 @@ async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str |
                 try:
                     payload = resp.json()
                 except ValueError:
-                    yield "error", ("model_failed", "模型返回的不是 JSON")
+                    yield "error", ("model_failed", "模型返回的内容无法解析，稍后再试")
                     return
                 for choice in payload.get("choices") or []:
                     if choice.get("finish_reason"):
@@ -430,6 +516,7 @@ async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str |
                     async for line in resp.aiter_lines():
                         if not line or not line.startswith("data:"):
                             continue
+                        saw_data = True
                         payload = line[5:].strip()
                         if payload == "[DONE]":
                             break
@@ -459,6 +546,10 @@ async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str |
                                     slot["name"] = function["name"]
                                 if function.get("arguments"):
                                     slot["arguments"] += function["arguments"]
+        if stream and not saw_data:
+            # 流式下上游返回的不是 SSE（例如整页 HTML 或普通 JSON），按无法解析收尾
+            yield "error", ("model_failed", "模型返回的内容无法解析，稍后再试")
+            return
         # 回答结束：扣着的尾巴放行；闸下来的那段单独交出去，由 _reply 决定是代为解析还是要求重发
         tail = gate.close()
         if tail:
@@ -474,7 +565,7 @@ async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str |
     except httpx.TimeoutException:
         yield "error", ("model_timeout", "模型超时了（60 秒没回完），可以重发")
     except httpx.HTTPError:
-        yield "error", ("model_unreachable", "模型不可达（检查 CHAT_LLM_BASE_URL 与网络）")
+        yield "error", ("model_unreachable", "模型不可达（检查模型地址配置与网络）")
 
 
 def _parse_args(raw: str) -> dict:
@@ -497,7 +588,14 @@ def _parse_args(raw: str) -> dict:
     return value
 
 
-async def _reply(message: str, conversation: dict, role: str | None = None, turn: dict | None = None):
+async def _reply(
+    message: str,
+    conversation: dict,
+    role: str | None = None,
+    turn: dict | None = None,
+    reset: bool = False,
+    account_id: str | None = None,
+):
     """一轮对话：模型 → 工具 → 模型……最多 MAX_TOOL_ROUNDS 轮。产出 SSE 文本。"""
     history = _history_for_model(conversation["messages"])
     working = history + [{"role": "user", "content": message}]
@@ -520,7 +618,7 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
             if kind == "text":
                 text_parts.append(payload)
                 final_text.append(payload)
-                yield _sse("text.delta", {"text": payload})
+                yield _emit_text(turn, payload)
             elif kind == "reasoning":
                 # 思考内容不展示、不落历史，但要原样带回下一轮（见下面的 assistant 消息）。
                 reasoning_parts.append(payload)
@@ -534,9 +632,8 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
                 code, text = payload
                 turn["status"] = "error"
                 turn["error"] = code + ": " + text
-                turn["answer"] = "".join(final_text).strip()
                 yield _sse("error", {"code": code, "message": text})
-                yield _sse("done", {"conversation_id": _current_id(conversation), "model": _model(), "truncated": False})
+                yield _done_event(conversation, reset)
                 return
         if not tool_calls and leaked:
             parsed = chat_dsml.parse_dsml_calls(leaked)
@@ -553,25 +650,32 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
                 working.append({"role": "user", "content": NUDGE})
                 continue
             if leaked:
-                yield _sse("text.delta", {"text": LEAK_NOTE})
+                final_text.append(LEAK_NOTE)
+                yield _emit_text(turn, LEAK_NOTE)
                 diagnostics.append("上游把工具调用写成了正文标记，已拦下")
                 break
-            if (
-                not "".join(text_parts).strip()
-                and not reasked
-                and working
-                and working[-1].get("role") == "tool"
-                and round_index + 1 <= MAX_TOOL_ROUNDS
-            ):
-                # 工具结果都给了却回了个空正文：直接接在工具结果后面要它给结论（不塞空的 assistant 消息）
-                reasked = True
-                diagnostics.append("上游回了空正文，已要求直接给结论")
-                working.append({"role": "user", "content": REASK})
-                continue
+            if not "".join(text_parts).strip():
+                if (
+                    not reasked
+                    and working
+                    and working[-1].get("role") == "tool"
+                    and round_index + 1 <= MAX_TOOL_ROUNDS
+                ):
+                    # 工具结果都给了却回了个空正文：直接接在工具结果后面要它给结论（不塞空的 assistant 消息）
+                    reasked = True
+                    diagnostics.append("上游回了空正文，已要求直接给结论")
+                    working.append({"role": "user", "content": REASK})
+                    continue
+                # 催过一次仍为空，或没有工具轮次直接为空：给一句收尾，不静默留白
+                final_text.append(EMPTY_NOTE)
+                yield _emit_text(turn, EMPTY_NOTE)
+                diagnostics.append("上游回了空正文，已给出收尾提示")
+                break
             break
         if round_index >= MAX_TOOL_ROUNDS:
             # 兜底：理论上这一轮已经不给工具了；模型仍要调就不再执行，直接收尾
-            yield _sse("text.delta", {"text": "（工具轮次已到上限，先给到这里）"})
+            final_text.append(ROUND_LIMIT_NOTE)
+            yield _emit_text(turn, ROUND_LIMIT_NOTE)
             break
 
         assistant_turn = {
@@ -598,7 +702,7 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
             args = _parse_args(call.get("arguments") or "")
             yield _sse("tool.call", {"name": name, "args": args})
             if _tool_allowed(role, name, args):
-                result = await asyncio.to_thread(run_tool, name, args, role)
+                result = await asyncio.to_thread(run_tool, name, args, role, account_id)
             else:
                 result = {"ok": False, "error": "当前账号没有该工具权限"}
             turn["tool_calls"].append(
@@ -611,7 +715,10 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
             )
             yield _sse("tool.result", {"name": name, "ok": bool(result.get("ok"))})
             blocks, notes = chat_a2ui.blocks_for_tool(name, result, "t%d" % index)
-            diagnostics.extend(notes)
+            blocks, clean_diagnostics = chat_a2ui.sanitize_components(blocks)
+            for item in notes + clean_diagnostics:
+                if item not in diagnostics:
+                    diagnostics.append(item)
             if blocks:
                 components = [{"id": "root", "component": "Column", "children": [block["id"] for block in blocks]}] + blocks
                 if not surface_started:
@@ -630,9 +737,13 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
 
     answer = "".join(final_text).strip()
     turn["answer"] = answer
-    conversation["messages"] = (history + [{"role": "user", "content": message}, {"role": "assistant", "content": answer}])[-MAX_HISTORY:]
+    saved = history + [{"role": "user", "content": message}, {"role": "assistant", "content": answer}]
+    if len(saved) > MAX_HISTORY:
+        conversation["truncated"] = True
+    conversation["messages"] = saved[-MAX_HISTORY:]
     conversation["updated_at"] = time.time()
-    yield _sse("done", {"conversation_id": _current_id(conversation), "model": _model(), "truncated": False, "diagnostics": diagnostics})
+    turn["history_written"] = True
+    yield _done_event(conversation, reset, diagnostics)
 
 
 def _current_id(conversation: dict) -> str:
@@ -640,6 +751,19 @@ def _current_id(conversation: dict) -> str:
         if item is conversation:
             return cid
     return ""
+
+
+def _done_event(conversation: dict, reset: bool = False, diagnostics: list[str] | None = None) -> str:
+    """done 事件的会话状态：正常、模型错误、内部异常三个出口共用这一处。"""
+    data = {
+        "conversation_id": _current_id(conversation),
+        "model": _model(),
+        "truncated": bool(conversation.get("truncated", False)),
+        "reset": bool(reset),
+    }
+    if diagnostics is not None:
+        data["diagnostics"] = diagnostics
+    return _sse("done", data)
 
 
 @router.get("/api/chat/info")
@@ -677,17 +801,130 @@ async def chat_conversation(request: Request, conversation_id: str) -> JSONRespo
     if item is not None:
         owner_ok = _is_platform_admin(role) or item.get("account_id") == ctx.get("account_id")
         if owner_ok:
-            return JSONResponse({"conversation_id": conversation_id, "messages": item["messages"]})
+            return JSONResponse(
+                {
+                    "conversation_id": conversation_id,
+                    "messages": item["messages"],
+                    "truncated": bool(item.get("truncated", False)),
+                }
+            )
         return JSONResponse({"error": "conversation_not_found"}, status_code=404)
-    persisted = chat_logs.conversation_messages(
+    restored = chat_logs.conversation_history(
         _admin_db(),
         conversation_id,
         max_messages=MAX_HISTORY,
         account_id=None if _is_platform_admin(role) else ctx.get("account_id"),
     )
-    if not persisted:
+    if not restored["messages"]:
         return JSONResponse({"error": "conversation_not_found"}, status_code=404)
-    return JSONResponse({"conversation_id": conversation_id, "messages": persisted, "from_log": True})
+    if _log_expired(restored["last_ts"]):
+        # 读接口保持只读：过期编号只回空会话与重置标记，不还原旧消息、不写内存。
+        return JSONResponse(
+            {"conversation_id": conversation_id, "messages": [], "reset": True, "truncated": False}
+        )
+    return JSONResponse(
+        {
+            "conversation_id": conversation_id,
+            "messages": restored["messages"],
+            "from_log": True,
+            "truncated": restored["truncated"],
+        }
+    )
+
+
+class _InvalidParameter(ValueError):
+    """查询参数不合法：转成 422 invalid_parameters。"""
+
+
+TURNS_LIMIT_DEFAULT = 50
+TURNS_LIMIT_MAX = 200
+CONVERSATIONS_LIMIT_DEFAULT = 20
+CONVERSATIONS_LIMIT_MAX = 100
+
+
+def _invalid_parameters(message: str) -> JSONResponse:
+    return JSONResponse({"error": "invalid_parameters", "message": message}, status_code=422)
+
+
+def _parse_time(raw: str | None, name: str) -> str | None:
+    text = raw.strip() if isinstance(raw, str) else ""
+    if not text:
+        return None
+    normalized = normalize_rfc3339_utc(text)
+    if normalized is None:
+        raise _InvalidParameter("%s 必须是带时区的秒级 RFC 3339 时间。" % name)
+    return normalized
+
+
+def _parse_filters(
+    *,
+    conversation_id: str | None,
+    account_id: str | None,
+    status: str | None,
+    from_value: str | None,
+    to_value: str | None,
+) -> dict:
+    conversation_id = (conversation_id or "").strip() or None
+    account_id = (account_id or "").strip() or None
+    status_raw = (status or "").strip()
+    status_value = None
+    if status_raw:
+        if status_raw not in chat_logs.TURN_STATUSES:
+            raise _InvalidParameter("status 只能是 ok、error 或 cancelled。")
+        status_value = status_raw
+    from_ts = _parse_time(from_value, "from")
+    to_ts = _parse_time(to_value, "to")
+    if from_ts and to_ts and from_ts > to_ts:
+        raise _InvalidParameter("from 不能晚于 to。")
+    return {
+        "conversation_id": conversation_id,
+        "account_id": account_id,
+        "status": status_value,
+        "from_ts": from_ts,
+        "to_ts": to_ts,
+    }
+
+
+def _parse_paging(
+    limit_raw: str | int | None,
+    offset_raw: str | int | None,
+    *,
+    default_limit: int,
+    max_limit: int,
+) -> tuple[int, int]:
+    if limit_raw is None or (isinstance(limit_raw, str) and limit_raw.strip() == ""):
+        limit = default_limit
+    else:
+        try:
+            limit = int(limit_raw)
+        except (TypeError, ValueError):
+            raise _InvalidParameter("limit 必须是整数。") from None
+    if limit < 1 or limit > max_limit:
+        raise _InvalidParameter("limit 必须在 1 到 %d 之间。" % max_limit)
+    if offset_raw is None or (isinstance(offset_raw, str) and offset_raw.strip() == ""):
+        offset = 0
+    else:
+        try:
+            offset = int(offset_raw)
+        except (TypeError, ValueError):
+            raise _InvalidParameter("offset 必须是非负整数。") from None
+    if offset < 0:
+        raise _InvalidParameter("offset 必须是非负整数。")
+    return limit, offset
+
+
+def _effective_filters(
+    filters: dict, ctx: dict, role: str | None
+) -> tuple[dict, str] | JSONResponse:
+    """平台管理员看全量，其他账号强制本人；显式传他人账号直接 403 且不查询。"""
+    if _is_platform_admin(role):
+        return filters, "all"
+    own = ctx.get("account_id")
+    if filters.get("account_id") and filters["account_id"] != own:
+        return _forbid("chat.use")
+    scoped = dict(filters)
+    scoped["account_id"] = own
+    return scoped, "own"
 
 
 @router.get("/api/chat/logs")
@@ -695,26 +932,192 @@ async def chat_log_list(
     request: Request,
     conversation_id: str | None = None,
     account_id: str | None = None,
-    limit: int = 50,
+    limit: str | int | None = None,
+    offset: str | int | None = None,
+    status: str | None = None,
+    from_: str | None = Query(default=None, alias="from"),
+    to: str | None = None,
 ) -> JSONResponse:
-    """对话每轮日志（M12.8）：按会话编号查；非平台超管只能查自己的日志。"""
+    """对话每轮日志（M12.8 / #118）：按筛选条件分页查；非平台超管只能查自己的日志。"""
     ctx = _session(request)
     if ctx is None:
         return _unauthorized()
     role = _role_of(ctx)
     if not _allowed(role, "chat.use"):
         return _forbid("chat.use")
-    if not _is_platform_admin(role):
-        if account_id and account_id != ctx.get("account_id"):
-            return _forbid("chat.use")
-        account_id = ctx.get("account_id")
-    turns = chat_logs.list_turns(
-        _admin_db(),
-        conversation_id=conversation_id,
-        account_id=account_id,
-        limit=limit,
+    try:
+        filters = _parse_filters(
+            conversation_id=conversation_id,
+            account_id=account_id,
+            status=status,
+            from_value=from_,
+            to_value=to,
+        )
+        parsed_limit, parsed_offset = _parse_paging(
+            limit,
+            offset,
+            default_limit=TURNS_LIMIT_DEFAULT,
+            max_limit=TURNS_LIMIT_MAX,
+        )
+    except _InvalidParameter as exc:
+        return _invalid_parameters(str(exc))
+    scoped = _effective_filters(filters, ctx, role)
+    if isinstance(scoped, JSONResponse):
+        return scoped
+    effective, _scope = scoped
+    turns, total = chat_logs.query_turns(
+        _admin_db(), **effective, limit=parsed_limit, offset=parsed_offset
     )
-    return JSONResponse({"turns": turns, "redacted": True})
+    return JSONResponse(
+        {"turns": turns, "redacted": True, "total": total},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/api/chat/logs/conversations")
+async def chat_log_conversations(
+    request: Request,
+    conversation_id: str | None = None,
+    account_id: str | None = None,
+    limit: str | int | None = None,
+    offset: str | int | None = None,
+    status: str | None = None,
+    from_: str | None = Query(default=None, alias="from"),
+    to: str | None = None,
+) -> JSONResponse:
+    """对话日志会话汇总（#118）：同一套筛选、可见性与分页。"""
+    ctx = _session(request)
+    if ctx is None:
+        return _unauthorized()
+    role = _role_of(ctx)
+    if not _allowed(role, "chat.use"):
+        return _forbid("chat.use")
+    try:
+        filters = _parse_filters(
+            conversation_id=conversation_id,
+            account_id=account_id,
+            status=status,
+            from_value=from_,
+            to_value=to,
+        )
+        parsed_limit, parsed_offset = _parse_paging(
+            limit,
+            offset,
+            default_limit=CONVERSATIONS_LIMIT_DEFAULT,
+            max_limit=CONVERSATIONS_LIMIT_MAX,
+        )
+    except _InvalidParameter as exc:
+        return _invalid_parameters(str(exc))
+    scoped = _effective_filters(filters, ctx, role)
+    if isinstance(scoped, JSONResponse):
+        return scoped
+    effective, _scope = scoped
+    conversations, total = chat_logs.list_conversations(
+        _admin_db(), **effective, limit=parsed_limit, offset=parsed_offset
+    )
+    return JSONResponse(
+        {"conversations": conversations, "total": total},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/api/chat/logs/export")
+async def chat_log_export(
+    request: Request,
+    conversation_id: str | None = None,
+    account_id: str | None = None,
+    status: str | None = None,
+    from_: str | None = Query(default=None, alias="from"),
+    to: str | None = None,
+):
+    """对话日志 JSON 附件导出（#118）：同一套筛选与可见性，写审计后流式输出。"""
+    ctx = _session(request)
+    if ctx is None:
+        return _unauthorized()
+    role = _role_of(ctx)
+    if not _allowed(role, "chat.use"):
+        return _forbid("chat.use")
+    try:
+        filters = _parse_filters(
+            conversation_id=conversation_id,
+            account_id=account_id,
+            status=status,
+            from_value=from_,
+            to_value=to,
+        )
+    except _InvalidParameter as exc:
+        return _invalid_parameters(str(exc))
+    scoped = _effective_filters(filters, ctx, role)
+    if isinstance(scoped, JSONResponse):
+        return scoped
+    effective, scope = scoped
+    db_path = _admin_db()
+    count = chat_logs.count_turns(db_path, **effective)
+    if count is None:
+        return JSONResponse(
+            {"error": "admin_db_unavailable", "message": "管理库不可用，无法读取日志。"},
+            status_code=503,
+        )
+    if count > chat_logs.MAX_EXPORT_TURNS:
+        return JSONResponse(
+            {
+                "error": "export_too_large",
+                "message": "命中 %d 条，超过单次导出上限 %d 条，请缩小时间范围等筛选条件后重试。"
+                % (count, chat_logs.MAX_EXPORT_TURNS),
+            },
+            status_code=422,
+        )
+    exported_at = utc_now_iso()
+    detail = {
+        "scope": scope,
+        "count": count,
+        "filters": {key: value for key, value in effective.items() if value is not None},
+    }
+    from server import main as admin_main
+    from server.auth.store import AuthError, AuthStore
+
+    try:
+        AuthStore(db_path).record_auth_event(
+            "chat_logs_exported",
+            actor_id=ctx.get("account_id"),
+            login_name=ctx.get("login_name"),
+            source_ip=admin_main._client_ip(request),
+            method="GET",
+            result="success",
+            detail=detail,
+            required=True,
+        )
+    except (sqlite3.Error, AuthError) as exc:
+        logger.warning("chat logs export audit failed: %s", type(exc).__name__)
+        return JSONResponse(
+            {"error": "admin_db_unavailable", "message": "管理库不可用，无法记录导出审计，已拒绝导出。"},
+            status_code=503,
+        )
+
+    filename = "chat-logs-%s.json" % time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+
+    def body_stream():
+        yield (
+            '{"exported_at":%s,"redacted":true,"count":%d,"turns":['
+            % (json.dumps(exported_at), count)
+        )
+        first = True
+        for batch in chat_logs.iter_turn_batches(db_path, **effective):
+            for turn in batch:
+                if not first:
+                    yield ","
+                first = False
+                yield json.dumps(turn, ensure_ascii=False)
+        yield "]}"
+
+    return StreamingResponse(
+        body_stream(),
+        media_type="application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="%s"' % filename,
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.post("/api/chat")
@@ -728,17 +1131,17 @@ async def chat(request: Request):
     try:
         body = await request.json()
     except ValueError:
-        return JSONResponse({"error": "invalid_json"}, status_code=422)
+        return JSONResponse(_error_body("invalid_json"), status_code=422)
     message = str((body or {}).get("message") or "").strip()
     if not message:
-        return JSONResponse({"error": "empty_message"}, status_code=422)
+        return JSONResponse(_error_body("empty_message"), status_code=422)
     if len(message) > 4000:
-        return JSONResponse({"error": "message_too_long"}, status_code=422)
+        return JSONResponse(_error_body("message_too_long"), status_code=422)
 
     owner_id = None if _is_platform_admin(role) else ctx.get("account_id")
-    cid, conversation, fresh = _conversation((body or {}).get("conversation_id"), owner_id)
+    cid, conversation, _fresh, reset = _resolve_conversation((body or {}).get("conversation_id"), owner_id)
     if cid in _inflight:
-        return JSONResponse({"error": "conversation_busy"}, status_code=409)
+        return JSONResponse(_error_body("conversation_busy"), status_code=409)
     _inflight.add(cid)
     turn: dict = {
         "tool_calls": [],
@@ -750,19 +1153,24 @@ async def chat(request: Request):
 
     async def generator():
         try:
-            if fresh:
-                yield _sse("text.delta", {"text": ""})
-            async for chunk in _reply(message, conversation, role, turn):
+            # 每轮首帧都带会话编号：既兼容旧前端忽略空增量，也让新前端在停止前就能记住编号。
+            yield _sse("text.delta", {"text": "", "conversation_id": cid})
+            async for chunk in _reply(
+                message, conversation, role, turn, reset=reset, account_id=ctx.get("account_id")
+            ):
                 yield chunk
         except asyncio.CancelledError:
             turn["status"] = "cancelled"
             turn["error"] = "client_disconnected"
+            if not turn.get("history_written"):
+                _remember_turn(conversation, message, turn.get("answer") or "")
             raise
         except Exception as exc:  # 不把内部细节抛给界面
             turn["status"] = "error"
-            turn["error"] = "internal: " + type(exc).__name__
-            yield _sse("error", {"code": "internal", "message": "服务端出错了（%s）" % type(exc).__name__})
-            yield _sse("done", {"conversation_id": cid, "model": _model(), "truncated": False})
+            turn["error"] = "internal"
+            logger.warning("chat internal error: %s", type(exc).__name__)
+            yield _sse("error", {"code": "internal", "message": "服务端内部出错了，请稍后再试"})
+            yield _done_event(conversation, reset)
         finally:
             _inflight.discard(cid)
             try:
@@ -840,7 +1248,8 @@ def _selftest() -> int:
     gate = chat_dsml.TextGate()
     passed = "".join(gate.feed(piece) for piece in ["我先看", "一下。<｜D", "SML｜invoke name=\"list_keys\">"]) + gate.close()
     check("正文闸门拦下跨块的标记", passed == "我先看一下。" and gate.shut and gate.leaked.startswith("<｜DSML｜invoke"))
-    check("提醒与收尾都不带标记", "DSML" not in NUDGE and "DSML" not in LEAK_NOTE and "DSML" not in REASK)
+    check("提醒与收尾都不带标记", all("DSML" not in text for text in (NUDGE, LEAK_NOTE, REASK, EMPTY_NOTE, ROUND_LIMIT_NOTE)))
+    check("空正文收尾是固定人话", "模型没有返回内容" in EMPTY_NOTE)
     saved, os.environ["CHAT_LLM_STREAM"] = os.environ.get("CHAT_LLM_STREAM"), "1"
     try:
         check("CHAT_LLM_STREAM=1 才流式", _stream_enabled() is True)

@@ -103,6 +103,7 @@ pub(super) async fn plan_with(
                 input_modalities,
                 effort_levels,
                 effort_default,
+                mcp_bridge_enabled,
             } => {
                 if !provider_exists(pool, provider_id).await? {
                     report.errors.push(format!("接入方不存在：{provider_id}"));
@@ -129,6 +130,8 @@ pub(super) async fn plan_with(
                         input_modalities: list_value(input_modalities.as_deref()),
                         effort_levels: list_value(effort_levels.as_deref()),
                         effort_default: effort_default.clone(),
+                        mcp_bridge_enabled: mcp_bridge_enabled
+                            .or_else(|| before.as_ref().and_then(|row| row.mcp_bridge_enabled)),
                     }),
                 });
             }
@@ -1146,6 +1149,33 @@ pub(super) async fn plan_with(
                     secret: None,
                     before: before.as_deref().map(view),
                     after: normalized.as_deref().map(view),
+                });
+            }
+            Op::McpCredentialSet { origin, secret } => {
+                let normalized = crate::mcp_bridge::policy::normalize_origin_entry(origin)
+                    .unwrap_or_else(|_| origin.clone());
+                let before = existing_mcp_credential(pool, &normalized).await?;
+                report.changes.push(Change {
+                    op: "mcp_credential.set".into(),
+                    id: normalized.clone(),
+                    secret: None,
+                    before,
+                    after: Some(serde_json::json!({
+                        "hint": crate::secret_box::hint(secret),
+                        "fingerprint": crate::secret_box::fingerprint(secret),
+                    })),
+                });
+            }
+            Op::McpCredentialRemove { origin } => {
+                let normalized = crate::mcp_bridge::policy::normalize_origin_entry(origin)
+                    .unwrap_or_else(|_| origin.clone());
+                let before = existing_mcp_credential(pool, &normalized).await?;
+                report.changes.push(Change {
+                    op: "mcp_credential.remove".into(),
+                    id: normalized,
+                    secret: None,
+                    before,
+                    after: None,
                 });
             }
             Op::KeyBlock { id } => {

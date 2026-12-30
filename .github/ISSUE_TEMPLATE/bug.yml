@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        缺陷也走同一条流程，一个缺陷一个 issue。故事经需求设计QA 审核通过前不写修复；和这个缺陷无关的问题另开 issue。需求写法见 [docs/requirements.md](../docs/requirements.md)。
+        缺陷也走同一条流程，一个缺陷一个 issue。故事经需求设计QA 审核通过前不写修复；和这个缺陷无关的问题另开 issue。需求写法见本机流程真源 `~/.orca/process-rules/requirements.md`（工程规范见仓库 `docs/conventions/`）。
   - type: textarea
     id: source
     attributes:
@@ -35,9 +35,10 @@ body:
     id: acceptance
     attributes:
       label: 验收条件（可测试）
-      description: 只写用户能看到的结果，不写接口路径、错误码、字段名、权限动作名、测试文件名。每条包含角色、前提、操作、期望，带固定编号。
+      description: 只写用户能看到的结果，不写接口路径、错误码、字段名、权限动作名、测试文件名。每条包含角色、前提、操作、期望，并写明「怎么证明」（证据形式：自动测试结果、接口返回、页面截图、日志等，和可复现的观察点；不写测试文件名或实现细节），带固定编号。
       placeholder: |
         AC-1：团队管理员在导出用量页面点击导出后，能下载包含当月数据的 CSV 文件。
+        怎么证明：在导出用量页面点击导出，下载的文件包含当月数据；以导出的 CSV 文件、页面截图或日志作为证据。
         AC-2：……
     validations:
       required: true

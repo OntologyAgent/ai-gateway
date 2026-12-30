@@ -779,3 +779,509 @@ async fn reload_swaps_registry_but_leaves_virtual_keys_untouched() {
     )
     .await;
 }
+
+// ─── #188 清空启用接入点后的重载保护 ─────────────────────────────────────────
+
+async fn live_seeds(base: &str) -> Vec<RegistrySeed> {
+    let live: &'static str = Box::leak(base.to_string().into_boxed_str());
+    seed_two()
+        .into_iter()
+        .map(|mut seed| {
+            seed.base = live;
+            seed
+        })
+        .collect()
+}
+
+async fn spawn_registry_gateway(upstream_base: &str, db: &TempDb, admin: &str) -> TestGateway {
+    let path = db.path.to_string_lossy().into_owned();
+    spawn_gateway(
+        upstream_base,
+        &[
+            ("GATEWAY_REGISTRY_SQLITE_PATH", path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin),
+        ],
+    )
+    .await
+}
+
+async fn post_reload_with_body(gw: &TestGateway, token: &str, body: &str) -> (u16, Value) {
+    let resp = chat_client()
+        .post(format!("{}/admin/reload", gw.base))
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .expect("send reload request with body");
+    let status = resp.status().as_u16();
+    let body: Value = resp.json().await.expect("reload body is json");
+    (status, body)
+}
+
+async fn get_admin_json(gw: &TestGateway, token: &str, path: &str) -> (u16, Value) {
+    let resp = chat_client()
+        .get(format!("{}{path}", gw.base))
+        .header("authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .expect("send admin get");
+    let status = resp.status().as_u16();
+    let body: Value = resp.json().await.expect("admin body is json");
+    (status, body)
+}
+
+async fn mount_delayed_reply(server: &wiremock::MockServer, text: &str, delay_ms: u64) {
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(std::time::Duration::from_millis(delay_ms))
+                .set_body_json(serde_json::json!({
+                    "id": "msg_1",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "m",
+                    "content": [{"type": "text", "text": text}],
+                    "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 1, "output_tokens": 1}
+                })),
+        )
+        .mount(server)
+        .await;
+}
+
+async fn ask_registry_model(gw: &TestGateway, model: &str) -> (u16, String) {
+    let resp = chat_client()
+        .post(format!("{}/v1/messages", gw.base))
+        .header("x-api-key", &gw.gateway_token)
+        .header("content-type", "application/json")
+        .body(
+            serde_json::json!({
+                "model": model,
+                "max_tokens": 8,
+                "messages": [{"role": "user", "content": "hi"}]
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .expect("send messages request");
+    let status = resp.status().as_u16();
+    (status, resp.text().await.unwrap_or_default())
+}
+
+/// AC-1 / AC-2：删除全部启用接入点后不带确认重载 → 409，旧快照与旧线路原样保留。
+#[tokio::test]
+async fn reload_after_deleting_all_endpoints_requires_confirmation_and_keeps_old_snapshot() {
+    let (up, base) = mock_upstream().await;
+    mount_reply(&up, "still-serving").await;
+    let seeds = live_seeds(&base).await;
+    let db = build_registry_db(&seeds).await;
+    let admin = random_token();
+    let gw = spawn_registry_gateway(&base, &db, &admin).await;
+    let (_, before) = get_snapshot(&gw, Some(&admin)).await;
+    let old_hash = before["content_hash"].as_str().expect("hash").to_string();
+    let old_loaded_at = before["loaded_at"].clone();
+    assert_eq!(before["endpoint_count"], 2);
+    assert_eq!(before["in_sync"], true);
+
+    exec_db(&db.path, "DELETE FROM endpoints").await;
+    // 等到跨秒，若 409 分支误换快照，loaded_at 会变。
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+
+    let (status, body) = post_reload(&gw, &admin).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"], "empty_endpoints_confirmation_required");
+    assert_eq!(body["reason"], "endpoints_would_be_empty");
+    let reason_text = body["reason_text"].as_str().expect("reason_text string");
+    assert!(reason_text.contains("从 2 个变成 0 个"), "{reason_text}");
+    assert!(
+        reason_text.contains("所有模型请求会退到单上游兜底"),
+        "{reason_text}"
+    );
+    assert!(
+        reason_text.contains("confirm_empty_endpoints=true"),
+        "{reason_text}"
+    );
+    assert!(reason_text.contains("网关仍在用旧快照"), "{reason_text}");
+    assert!(
+        !reason_text.contains(&admin),
+        "失败原因不得回显令牌: {reason_text}"
+    );
+    assert_eq!(body["kept_endpoint_count"], 2);
+    assert_eq!(body["kept_content_hash"].as_str(), Some(old_hash.as_str()));
+    assert_eq!(body["next_endpoint_count"], 0);
+
+    let (_, after) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(after["endpoint_count"], 2, "409 后已加载条数不变");
+    assert_eq!(after["content_hash"].as_str(), Some(old_hash.as_str()));
+    assert_eq!(after["loaded_at"], old_loaded_at, "409 后加载时间不变");
+    assert_eq!(after["db_endpoint_count"], 0);
+    assert_eq!(after["in_sync"], false);
+
+    // AC-2：旧快照仍按原接入点处理请求。
+    let (status, served) = ask_registry_model(&gw, "deepseek-flash").await;
+    assert_eq!(status, 200, "{served}");
+    assert!(served.contains("still-serving"), "{served}");
+}
+
+/// AC-1 / AC-2：停用全部启用接入点后不带确认重载同样被 409 拦下，快照不变。
+#[tokio::test]
+async fn reload_after_disabling_all_endpoints_requires_confirmation() {
+    let (_up, base) = mock_upstream().await;
+    let db = build_registry_db(&seed_two()).await;
+    let admin = random_token();
+    let gw = spawn_registry_gateway(&base, &db, &admin).await;
+    let (_, before) = get_snapshot(&gw, Some(&admin)).await;
+    let old_hash = before["content_hash"].as_str().expect("hash").to_string();
+    let old_loaded_at = before["loaded_at"].clone();
+
+    exec_db(&db.path, "UPDATE endpoints SET enabled = 0").await;
+    let (status, body) = post_reload(&gw, &admin).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"], "empty_endpoints_confirmation_required");
+    assert_eq!(body["kept_endpoint_count"], 2);
+    assert_eq!(body["next_endpoint_count"], 0);
+
+    let (_, after) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(after["endpoint_count"], 2);
+    assert_eq!(after["content_hash"].as_str(), Some(old_hash.as_str()));
+    assert_eq!(after["loaded_at"], old_loaded_at);
+    assert_eq!(after["db_endpoint_count"], 0);
+    assert_eq!(after["in_sync"], false);
+}
+
+/// AC-1：带 confirm_empty_endpoints=true 后加载 0 个启用接入点，如实报告已清空，请求走单上游兜底。
+#[tokio::test]
+async fn reload_with_confirm_empty_endpoints_loads_zero_and_reports_cleared() {
+    let (registry_up, registry_base) = mock_upstream().await;
+    mount_reply(&registry_up, "from-registry").await;
+    let (fallback_up, fallback_base) = mock_upstream().await;
+    mount_reply(&fallback_up, "from-fallback").await;
+
+    let seeds = live_seeds(&registry_base).await;
+    let db = build_registry_db(&seeds).await;
+    let admin = random_token();
+    let gw = spawn_registry_gateway(&fallback_base, &db, &admin).await;
+    let (status, served) = ask_registry_model(&gw, "deepseek-flash").await;
+    assert_eq!(status, 200, "{served}");
+    assert!(served.contains("from-registry"), "{served}");
+
+    exec_db(&db.path, "DELETE FROM endpoints").await;
+    let (status, body) =
+        post_reload_with_body(&gw, &admin, r#"{"confirm_empty_endpoints":true}"#).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["reloaded"], true);
+    assert_eq!(body["endpoint_count"], 0);
+    assert_eq!(body["endpoints_cleared"], true);
+    assert_eq!(body["content_hash"].as_str().map(str::len), Some(64));
+    assert!(body["loaded_at"].is_string(), "{body}");
+
+    let (_, after) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(after["endpoint_count"], 0);
+    assert_eq!(after["db_endpoint_count"], 0);
+    assert_eq!(after["in_sync"], true);
+    assert_eq!(after["content_hash"], after["db_content_hash"]);
+    assert_eq!(after["loaded_at"], body["loaded_at"]);
+
+    // 确认清空后所有模型请求退到单上游兜底。
+    let (status, served) = ask_registry_model(&gw, "deepseek-flash").await;
+    assert_eq!(status, 200, "{served}");
+    assert!(served.contains("from-fallback"), "{served}");
+}
+
+/// AC-1：空请求体按 false；显式 false 同样被 409 拦下，快照不变。
+#[tokio::test]
+async fn reload_confirm_flag_false_and_empty_object_still_require_confirmation() {
+    let (_up, base) = mock_upstream().await;
+    let db = build_registry_db(&seed_two()).await;
+    let admin = random_token();
+    let gw = spawn_registry_gateway(&base, &db, &admin).await;
+    let (_, before) = get_snapshot(&gw, Some(&admin)).await;
+    let old_hash = before["content_hash"].as_str().expect("hash").to_string();
+
+    exec_db(&db.path, "DELETE FROM endpoints").await;
+    for body in ["{}", r#"{"confirm_empty_endpoints":false}"#] {
+        let (status, response) = post_reload_with_body(&gw, &admin, body).await;
+        assert_eq!(status, 409, "body={body}: {response}");
+        assert_eq!(response["error"], "empty_endpoints_confirmation_required");
+    }
+    let (_, after) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(after["endpoint_count"], 2);
+    assert_eq!(after["content_hash"].as_str(), Some(old_hash.as_str()));
+}
+
+/// 网关接口约定：请求体不是 JSON 对象或字段不是布尔值 → 422 invalid_request，不加载也不换快照。
+#[tokio::test]
+async fn reload_invalid_confirm_body_returns_422_without_loading_or_swapping() {
+    let (_up, base) = mock_upstream().await;
+    let db = build_registry_db(&seed_two()).await;
+    let admin = random_token();
+    let gw = spawn_registry_gateway(&base, &db, &admin).await;
+    let (_, before) = get_snapshot(&gw, Some(&admin)).await;
+    let old_hash = before["content_hash"].as_str().expect("hash").to_string();
+    let old_loaded_at = before["loaded_at"].clone();
+
+    exec_db(
+        &db.path,
+        "INSERT INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled) VALUES ('d3', 'p1', 'deepseek-flash', 'anthropic_messages', 'deepseek-flash', 'http://127.0.0.1:9', 'chat', 1, 1)",
+    )
+    .await;
+    for bad in [
+        "not json",
+        "[]",
+        "null",
+        "true",
+        r#"{"confirm_empty_endpoints":"true"}"#,
+        r#"{"confirm_empty_endpoints":1}"#,
+        r#"{"confirm_empty_endpoints":null}"#,
+    ] {
+        let (status, body) = post_reload_with_body(&gw, &admin, bad).await;
+        assert_eq!(status, 422, "body={bad}: {body}");
+        assert_eq!(body["error"], "invalid_request", "body={bad}: {body}");
+    }
+    let (_, after) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(after["endpoint_count"], 2, "422 不得加载新快照");
+    assert_eq!(after["content_hash"].as_str(), Some(old_hash.as_str()));
+    assert_eq!(after["loaded_at"], old_loaded_at);
+    assert_eq!(after["db_endpoint_count"], 3);
+    assert_eq!(after["in_sync"], false);
+
+    // 不改变基数的正常重载不受影响；清空场景下同样先返回 422 而不是 409。
+    let (status, body) = post_reload(&gw, &admin).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["endpoint_count"], 3);
+    exec_db(&db.path, "DELETE FROM endpoints").await;
+    let (status, body) = post_reload_with_body(&gw, &admin, "not json").await;
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(body["error"], "invalid_request");
+    let (_, after) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(after["endpoint_count"], 3);
+}
+
+/// 边界：库中只剩非对话模型（model_kind != 'chat'）时计数为 0，同样要求确认。
+#[tokio::test]
+async fn reload_when_only_non_chat_endpoints_remain_requires_confirmation() {
+    let (_up, base) = mock_upstream().await;
+    let db = build_registry_db(&seed_two()).await;
+    let admin = random_token();
+    let gw = spawn_registry_gateway(&base, &db, &admin).await;
+
+    exec_db(&db.path, "UPDATE endpoints SET model_kind = 'embedding'").await;
+    let (_, snap) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(snap["db_endpoint_count"], 0);
+
+    let (status, body) = post_reload(&gw, &admin).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["kept_endpoint_count"], 2);
+    assert_eq!(body["next_endpoint_count"], 0);
+
+    let (status, body) =
+        post_reload_with_body(&gw, &admin, r#"{"confirm_empty_endpoints":true}"#).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["endpoint_count"], 0);
+    assert_eq!(body["endpoints_cleared"], true);
+    let (_, after) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(after["endpoint_count"], 0);
+    assert_eq!(after["in_sync"], true);
+}
+
+/// 边界：接入方被停用（providers.enabled = 0）导致启用计数为 0，同样要求确认。
+#[tokio::test]
+async fn reload_when_provider_disabled_to_zero_requires_confirmation() {
+    let (_up, base) = mock_upstream().await;
+    let db = build_registry_db(&seed_two()).await;
+    let admin = random_token();
+    let gw = spawn_registry_gateway(&base, &db, &admin).await;
+
+    exec_db(&db.path, "UPDATE providers SET enabled = 0 WHERE id = 'p1'").await;
+    let (_, snap) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(snap["db_endpoint_count"], 0);
+
+    let (status, body) = post_reload(&gw, &admin).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["kept_endpoint_count"], 2);
+    assert_eq!(body["next_endpoint_count"], 0);
+
+    let (status, body) =
+        post_reload_with_body(&gw, &admin, r#"{"confirm_empty_endpoints":true}"#).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["endpoint_count"], 0);
+    assert_eq!(body["endpoints_cleared"], true);
+}
+
+/// AC-3：保留至少一个启用接入点时照常重载，不弹确认、不标记 endpoints_cleared。
+#[tokio::test]
+async fn reload_keeping_one_enabled_endpoint_succeeds_without_confirmation() {
+    let (up, base) = mock_upstream().await;
+    mount_reply(&up, "still-serving").await;
+    let seeds = live_seeds(&base).await;
+    let db = build_registry_db(&seeds).await;
+    let admin = random_token();
+    let gw = spawn_registry_gateway(&base, &db, &admin).await;
+
+    exec_db(&db.path, "DELETE FROM endpoints WHERE id = 'd2'").await;
+    let (status, body) = post_reload(&gw, &admin).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["reloaded"], true);
+    assert_eq!(body["endpoint_count"], 1);
+    assert_eq!(body["endpoints_cleared"], false);
+
+    let (_, after) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(after["endpoint_count"], 1);
+    assert_eq!(after["db_endpoint_count"], 1);
+    assert_eq!(after["in_sync"], true);
+
+    let (status, served) = ask_registry_model(&gw, "deepseek-flash").await;
+    assert_eq!(status, 200, "{served}");
+    assert!(served.contains("still-serving"), "{served}");
+}
+
+/// AC-3 回归：已加载就是 0 时重载不要求确认，endpoints_cleared 保持 false。
+#[tokio::test]
+async fn reload_when_loaded_endpoints_already_zero_succeeds_without_confirmation() {
+    let (_up, base) = mock_upstream().await;
+    let db = build_registry_db(&[]).await;
+    let admin = random_token();
+    let gw = spawn_registry_gateway(&base, &db, &admin).await;
+    let (_, before) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(before["endpoint_count"], 0);
+    assert_eq!(before["in_sync"], true);
+
+    let (status, body) = post_reload(&gw, &admin).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["reloaded"], true);
+    assert_eq!(body["endpoint_count"], 0);
+    assert_eq!(body["endpoints_cleared"], false);
+
+    let (status, body) =
+        post_reload_with_body(&gw, &admin, r#"{"confirm_empty_endpoints":true}"#).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["endpoint_count"], 0);
+    assert_eq!(body["endpoints_cleared"], false);
+    let (_, after) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(after["endpoint_count"], 0);
+    assert_eq!(after["in_sync"], true);
+}
+
+/// AC-3 回归：启动加载路径不要求确认，加载 0 个启用接入点照常启动。
+#[tokio::test]
+async fn startup_with_zero_enabled_endpoints_loads_empty_snapshot_without_confirmation() {
+    let (_up, base) = mock_upstream().await;
+    let mut disabled = RegistrySeed::chat("d1", "deepseek-flash", 10);
+    disabled.enabled = false;
+    let db = build_registry_db(&[disabled]).await;
+    let admin = random_token();
+    let gw = spawn_registry_gateway(&base, &db, &admin).await;
+    let (status, body) = get_snapshot(&gw, Some(&admin)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["endpoint_count"], 0);
+    assert_eq!(body["db_endpoint_count"], 0);
+    assert_eq!(body["in_sync"], true);
+}
+
+/// 旧字段兼容：普通重载成功体沿用既有字段并新增 endpoints_cleared=false。
+#[tokio::test]
+async fn normal_reload_reports_endpoints_cleared_false_and_keeps_existing_fields() {
+    let (_up, base) = mock_upstream().await;
+    let db = build_registry_db(&seed_two()).await;
+    let admin = random_token();
+    let gw = spawn_registry_gateway(&base, &db, &admin).await;
+    exec_db(
+        &db.path,
+        "INSERT INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled) VALUES ('d3', 'p1', 'deepseek-flash', 'anthropic_messages', 'deepseek-flash', 'http://127.0.0.1:9', 'chat', 1, 1)",
+    )
+    .await;
+
+    let (status, body) = post_reload(&gw, &admin).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["reloaded"], true);
+    assert_eq!(body["endpoint_count"], 3);
+    assert_eq!(body["endpoints_cleared"], false);
+    assert_eq!(body["group_count"], 2);
+    assert_eq!(body["content_hash"].as_str().map(str::len), Some(64));
+    assert_eq!(body["loaded_at"].as_str().map(str::len), Some(20));
+
+    let (status, body) =
+        post_reload_with_body(&gw, &admin, r#"{"confirm_empty_endpoints":true}"#).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["endpoint_count"], 3);
+    assert_eq!(
+        body["endpoints_cleared"], false,
+        "未清空时确认字段不得误报 cleared"
+    );
+}
+
+/// AC-2 / 设计约束：409 分支在更新统计时区、超时重试、熔断配置和快照指针之前返回。
+/// 用 `GET /admin/circuits` 的熔断配置与慢上游下的超时行为证明未应用新设置；确认后才应用。
+#[tokio::test]
+async fn blocked_reload_does_not_apply_circuit_or_timing_policy_before_confirmation() {
+    let (up, base) = mock_upstream().await;
+    mount_delayed_reply(&up, "still-serving", 150).await;
+    let seeds = live_seeds(&base).await;
+    let db = build_registry_db(&seeds).await;
+    let admin = random_token();
+    let path = db.path.to_string_lossy().into_owned();
+    let gw = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_REGISTRY_SQLITE_PATH", path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+            ("GATEWAY_CIRCUIT_FAILURE_THRESHOLD", "7"),
+            ("GATEWAY_CIRCUIT_OPEN_COOLDOWN_MS", "45000"),
+            ("GATEWAY_CIRCUIT_HALF_OPEN_SUCCESSES", "4"),
+            ("GATEWAY_CIRCUIT_HALF_OPEN_PERMITS", "3"),
+            ("GATEWAY_UPSTREAM_HEADERS_TIMEOUT_MS", "60000"),
+            ("GATEWAY_UPSTREAM_MAX_RETRIES", "0"),
+        ],
+    )
+    .await;
+
+    // 启动后写入新设置并清空启用接入点：库里有新策略，但本次重载应被 409 拦下。
+    exec_db(
+        &db.path,
+        "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)",
+    )
+    .await;
+    exec_db(
+        &db.path,
+        "INSERT INTO settings (key, value) VALUES ('circuit.policy', '{\"failure_threshold\":99,\"open_cooldown_ms\":1234,\"half_open_successes\":9,\"half_open_permits\":8}')",
+    )
+    .await;
+    exec_db(
+        &db.path,
+        "INSERT INTO settings (key, value) VALUES ('upstream.timing', '{\"connect_timeout_ms\":5000,\"headers_timeout_ms\":5,\"max_retries\":0}')",
+    )
+    .await;
+    exec_db(&db.path, "DELETE FROM endpoints").await;
+
+    let (status, body) = post_reload(&gw, &admin).await;
+    assert_eq!(status, 409, "{body}");
+
+    let (status, circuits) = get_admin_json(&gw, &admin, "/admin/circuits").await;
+    assert_eq!(status, 200, "{circuits}");
+    assert_eq!(
+        circuits["config"]["failure_threshold"], 7,
+        "409 后熔断阈值不得变成新设置: {circuits}"
+    );
+    assert_eq!(circuits["config"]["open_cooldown_ms"], 45_000);
+    assert_eq!(circuits["config"]["half_open_successes"], 4);
+    assert_eq!(circuits["config"]["half_open_permits"], 3);
+
+    // 旧时序仍为 60 秒响应头超时：150ms 慢上游应成功；若误用新设置 5ms 会 502。
+    let (status, served) = ask_registry_model(&gw, "deepseek-flash").await;
+    assert_eq!(status, 200, "{served}");
+    assert!(served.contains("still-serving"), "{served}");
+
+    // 确认清空后新策略才随快照生效，证明上面的未变断言不是空转。
+    let (status, body) =
+        post_reload_with_body(&gw, &admin, r#"{"confirm_empty_endpoints":true}"#).await;
+    assert_eq!(status, 200, "{body}");
+    let (_, circuits) = get_admin_json(&gw, &admin, "/admin/circuits").await;
+    assert_eq!(circuits["config"]["failure_threshold"], 99);
+    assert_eq!(circuits["config"]["open_cooldown_ms"], 1234);
+    assert_eq!(circuits["config"]["half_open_successes"], 9);
+    assert_eq!(circuits["config"]["half_open_permits"], 8);
+    let (status, served) = ask_registry_model(&gw, "deepseek-flash").await;
+    assert_eq!(status, 502, "确认重载后 5ms 超时生效: {served}");
+}

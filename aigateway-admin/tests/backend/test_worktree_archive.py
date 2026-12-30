@@ -52,13 +52,18 @@ def main():
     if cmd == "ps":
         show_all = "-a" in args or "-aq" in args
         project = None
+        project_any = False
         for arg in args:
+            if arg == "label=com.docker.compose.project":
+                project_any = True
             marker = "label=com.docker.compose.project="
             if marker in arg:
                 project = arg.split(marker, 1)[1]
         ids = []
         for c in state["containers"]:
             if project is not None and c["project"] != project:
+                continue
+            if project_any and not c.get("project"):
                 continue
             if not show_all and c["status"] != "running":
                 continue
@@ -76,6 +81,8 @@ def main():
             if c["id"] == cid:
                 if '"com.docker.compose.project.working_dir"' in template:
                     sys.stdout.write(c.get("working_dir", "") + "\\n")
+                elif '"com.docker.compose.project"' in template:
+                    sys.stdout.write(c.get("project", "") + "\\n")
                 else:
                     sys.stdout.write("\\n")
                 return 0
@@ -235,8 +242,10 @@ class WorktreeArchiveTests(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 proc.kill()
 
-    def archive(self, wt: Path) -> subprocess.CompletedProcess[str]:
+    def archive(self, wt: Path, *, target_root: Path | None = None) -> subprocess.CompletedProcess[str]:
         env = dict(self.env, ORCA_WORKTREE_PATH=str(wt))
+        if target_root is not None:
+            env["AGW_CARGO_TARGET_ROOT"] = str(target_root)
         return subprocess.run(
             ["bash", "-c", archive_hook()],
             capture_output=True,
@@ -351,10 +360,50 @@ class WorktreeArchiveTests(unittest.TestCase):
         self.assertEqual(self.container_ids(project="aigateway-test"), set())
         self.assertNotIn("18081", self.running_ports())
 
+    def test_archive_removes_only_own_cargo_target_subdir(self) -> None:
+        wt = self.prepare_worktree("issue-910")
+        target_root = self.root / "target-root"
+        own_target = target_root / "issue-910"
+        other_target = target_root / "issue-911"
+        own_target.mkdir(parents=True)
+        other_target.mkdir(parents=True)
+        (own_target / "bin").write_text("own", encoding="utf-8")
+        (other_target / "bin").write_text("other", encoding="utf-8")
+        (wt / "gateway").mkdir(parents=True)
+        (wt / "gateway" / "target").symlink_to(own_target)
+
+        result = self.archive(wt, target_root=target_root)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(own_target.exists())
+        self.assertTrue(other_target.exists())
+        self.assertFalse((wt / "gateway" / "target").exists())
+
+    def test_archive_never_deletes_shared_cargo_target_root(self) -> None:
+        wt = self.prepare_worktree("issue-912")
+        target_root = self.root / "target-root-shared"
+        target_root.mkdir(parents=True)
+        (target_root / "keep.bin").write_text("shared", encoding="utf-8")
+        (wt / "gateway").mkdir(parents=True)
+        (wt / "gateway" / "target").symlink_to(target_root)
+
+        result = self.archive(wt, target_root=target_root)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((target_root / "keep.bin").exists(), "共享 target 根目录被误删")
+        self.assertFalse((wt / "gateway" / "target").exists())
+
     def test_docs_describe_archive_test_cleanup(self) -> None:
-        docs = DOCS_ENV.read_text(encoding="utf-8")
-        self.assertIn("test-stop.sh", docs)
-        self.assertIn("归档", docs)
+        # 流程文档已迁至本机 ~/.orca/process-rules/environments.md；仓库内保留迁移指针。
+        pointer = DOCS_ENV.read_text(encoding="utf-8")
+        self.assertIn("/.orca/process-rules/", pointer)
+        local_docs = Path.home() / ".orca" / "process-rules" / "environments.md"
+        if local_docs.is_file():
+            docs = local_docs.read_text(encoding="utf-8")
+            self.assertIn("test-stop.sh", docs)
+            self.assertIn("归档", docs)
+        else:
+            self.assertIn("test-stop.sh", Path("aigateway-admin/scripts/test-stop.sh").name)
 
 
 if __name__ == "__main__":

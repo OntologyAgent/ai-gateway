@@ -10,11 +10,13 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteRow};
 use sqlx::Row;
-use url::{Host, Url};
+use url::Url;
 
+use crate::mcp_bridge::policy::{McpPolicy, MCP_POLICY_KEY};
 use crate::secret::SecretString;
 use crate::secret_box::SecretBox;
 
@@ -47,7 +49,7 @@ impl NativeFormat {
 
 /// 一个可路由单元：凭证 + 模型 + 协议 + 接入点。只携带选路与转发要读的字段——
 /// 组名在 `Registry::by_group` 的键上，凭证变量名只进快照哈希（`RowValues`），都不随它流转。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Endpoint {
     /// 稳定标识，来自登记表主键。熔断器按它分键。
     pub id: String,
@@ -69,6 +71,82 @@ pub struct Endpoint {
     pub context_window: Option<i64>,
     /// 单次响应输出上限，含思考 token。
     pub max_output_tokens: Option<i64>,
+    /// #349：是否对 OpenAI Chat 上游启用 MCP 桥接；默认关闭，非 openai_chat 一律按关闭。
+    pub mcp_bridge_enabled: bool,
+}
+
+/// 类别键与固定顺序（#186）：`changed_categories` 按此顺序输出。
+/// #352：新增第八类 `mcp`（`mcp.policy` 与已保存 MCP 凭证元数据）。
+const CATEGORY_KEYS: [&str; 8] = [
+    "endpoints",
+    "model_groups",
+    "quotas",
+    "routing",
+    "timing",
+    "circuit",
+    "usage_timezone",
+    "mcp",
+];
+
+/// 八类配置的类别指纹。加载快照与库侧探测各存一份，用来得出 `changed_categories`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CategoryFingerprints {
+    pub endpoints: String,
+    pub model_groups: String,
+    pub quotas: String,
+    pub routing: String,
+    pub timing: String,
+    pub circuit: String,
+    pub usage_timezone: String,
+    pub mcp: String,
+}
+
+impl CategoryFingerprints {
+    fn compute(endpoint_lines: &[String], config: &ConfigSnapshot) -> Self {
+        Self {
+            endpoints: hash_lines(endpoint_lines),
+            model_groups: hash_lines(&model_group_lines(&config.model_groups)),
+            quotas: hash_lines(&quota_lines(&config.quotas)),
+            routing: hash_lines(&[routing_line(&config.routing_policy)]),
+            timing: hash_lines(&[timing_line(config.timing_policy)]),
+            circuit: hash_lines(&[circuit_line(config.circuit_policy)]),
+            usage_timezone: hash_lines(&[format!("{}\n", config.day_offset_minutes)]),
+            mcp: hash_lines(&mcp_lines(config)),
+        }
+    }
+
+    fn ordered(&self) -> [(&'static str, &str); 8] {
+        [
+            (CATEGORY_KEYS[0], self.endpoints.as_str()),
+            (CATEGORY_KEYS[1], self.model_groups.as_str()),
+            (CATEGORY_KEYS[2], self.quotas.as_str()),
+            (CATEGORY_KEYS[3], self.routing.as_str()),
+            (CATEGORY_KEYS[4], self.timing.as_str()),
+            (CATEGORY_KEYS[5], self.circuit.as_str()),
+            (CATEGORY_KEYS[6], self.usage_timezone.as_str()),
+            (CATEGORY_KEYS[7], self.mcp.as_str()),
+        ]
+    }
+
+    /// 两个指纹之间不一致的类别键，按固定顺序排列。
+    pub(crate) fn differing(&self, other: &Self) -> Vec<&'static str> {
+        self.ordered()
+            .into_iter()
+            .zip(other.ordered())
+            .filter_map(|((key, left), (_, right))| (left != right).then_some(key))
+            .collect()
+    }
+}
+
+fn total_hash(categories: &CategoryFingerprints) -> String {
+    let mut hasher = Sha256::new();
+    for (key, fingerprint) in categories.ordered() {
+        hasher.update(key.as_bytes());
+        hasher.update(b"\x1F");
+        hasher.update(fingerprint.as_bytes());
+        hasher.update(b"\n");
+    }
+    hex_digest(hasher.finalize().as_slice())
 }
 
 /// 已加载快照的元数据：加载时一次算好，随快照存亡。
@@ -82,40 +160,61 @@ pub struct SnapshotMeta {
     /// 快照内容哈希，SHA-256 的小写十六进制（64 字符）。
     ///
     /// 规范序列化算法（管理面按此复算，字段顺序就是契约）：
-    /// 1. 输入是加载查询的全部结果行，过滤条件与加载查询一致：
-    ///    `endpoints.enabled = 1 AND providers.enabled = 1 AND model_kind = 'chat'`，
-    ///    并 JOIN `providers`。停用的行不进哈希——改它们不该亮「待重载」。
-    /// 2. 全部行按 `id` 升序（字节序）排序。
-    /// 3. 每行序列化为 11 个字段，顺序固定：`id, model_name, native_format, provider_name,`
-    ///    `upstream_model, base_url, priority, model_version, context_window,`
-    ///    `max_output_tokens, credential_ref`。可空字段（model_version / context_window /
-    ///    max_output_tokens）为 NULL 时序列化为空串；数值字段用十进制。
-    /// 4. 字段间以 0x1F 连接，每行以换行符结尾。
-    /// 5. 对全部字节取 SHA-256，小写十六进制。
+    /// 1. 八个类别按固定顺序 `endpoints, model_groups, quotas, routing, timing,`
+    ///    `circuit, usage_timezone, mcp` 各算一个类别指纹（SHA-256，小写十六进制）：
+    ///    - `endpoints`：加载查询的全部结果行，过滤条件与加载查询一致
+    ///      `endpoints.enabled = 1 AND providers.enabled = 1 AND model_kind = 'chat'` 并 JOIN
+    ///      `providers`。按 `id` 升序，每行 14 个字段：`id, model_name, native_format,`
+    ///      `provider_name, upstream_model, base_url, priority, model_version,`
+    ///      `context_window, max_output_tokens, credential_ref, credential_mode,`
+    ///      `credential_ciphertext_digest, mcp_bridge_enabled`。`mcp_bridge_enabled` 缺列按 0（关闭）。
+    ///      `credential_mode` 只在 `stored`（大小写不敏感）
+    ///      时写 `stored`，否则为空；密文去掉首尾空白后非空时写其 SHA-256 摘要，否则为空。
+    ///    - `model_groups`：模型组按 `id` 升序，字段 `id, display_name, description,`
+    ///      `published, default_context_window, default_max_output_tokens, sort_strategy,`
+    ///      `sort_order` 与该组可见组织集合（`org_id` 排序去重）；空 id 行与无对应组的可见行忽略。
+    ///    - `quotas`：按 `(scope_kind, scope_id)` 升序，字段 `scope_kind, scope_id, period,`
+    ///      `max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode,`
+    ///      `overage_action`；空 scope 行忽略，`reason` 与审计列不计入。
+    ///    - `routing`：加载器解析后的 `failover_enabled, allow_cross_provider, candidate_order`。
+    ///    - `timing` / `circuit`：加载器返回有效设置（`Some`）时编码标记与归一化后的字段；
+    ///      无有效设置（`None`：缺键、读不到值、非法 JSON）时只编码无有效设置。
+    ///    - `usage_timezone`：解析后的 UTC 偏移分钟数（缺省或不可解析按 0）。
+    /// 2. 每类记录的字符串字段用长度前缀编码 `<UTF-8 字节数>:<原字节>`（空串 `0:`），
+    ///    列表带元素个数并逐项编码；布尔写 1/0，数值写十进制；字段间以 0x1F 连接，每行以换行结尾。
+    /// 3. 再把固定 7 个类别键与类别指纹按固定顺序拼接取 SHA-256，小写十六进制。
     ///
-    /// 凭证**值**不参与——它来自环境变量，不属于库内容；库里能改的只有凭证变量名。
+    /// 凭证**值**不参与——它来自环境变量或库内密文，密文只以摘要参与，原文不进指纹文本与响应。
     pub content_hash: String,
     /// 加载完成时刻，RFC 3339 UTC（秒级）。
     pub loaded_at: String,
+    categories: CategoryFingerprints,
 }
 
 impl SnapshotMeta {
     fn from_lines(lines: &[String]) -> Self {
+        let categories = CategoryFingerprints::compute(lines, &ConfigSnapshot::default());
+        Self::from_categories(lines.len(), categories)
+    }
+
+    fn from_categories(endpoint_count: usize, categories: CategoryFingerprints) -> Self {
+        let content_hash = total_hash(&categories);
         Self {
-            endpoint_count: lines.len(),
-            content_hash: hash_lines(lines),
+            endpoint_count,
+            content_hash,
             loaded_at: crate::time::rfc3339_now(),
+            categories,
         }
+    }
+
+    pub(crate) fn categories(&self) -> &CategoryFingerprints {
+        &self.categories
     }
 }
 
 impl Default for SnapshotMeta {
     fn default() -> Self {
-        Self {
-            endpoint_count: 0,
-            content_hash: hash_lines(&[]),
-            loaded_at: crate::time::rfc3339_now(),
-        }
+        Self::from_lines(&[])
     }
 }
 
@@ -226,8 +325,48 @@ pub struct Registry {
     /// 启动时被跳过的接入点及原因（M2.1）：缺密钥、缺总钥匙、解不开密文。
     /// 只含接入点 id 与变量名，不含任何密钥材料；`/admin/snapshot` 原样报出。
     diagnostics: Vec<String>,
+    /// #190：被跳过接入点的结构化条目，按 `endpoint_id` 升序；与 `diagnostics` 同源同数，
+    /// 由 `POST /admin/reload` 成功体带出。
+    skipped_endpoints: Vec<SkippedEndpoint>,
     /// 统计时区偏移（分钟，M5.2/M5.3）：来自登记库 settings 的 usage.day_offset，缺省 0（UTC）。
     day_offset_minutes: i32,
+    /// #352：MCP 桥接治理策略；缺省或非法一律按默认（空来源，失败关闭）。
+    mcp_policy: McpPolicy,
+    /// #352：按来源保存的 MCP 凭证（解密进内存，`token` 为 None 表示不可用）。
+    mcp_credentials: HashMap<String, McpCredential>,
+}
+
+/// #352：一条已保存的 MCP 凭证在快照里的样子（不含密文与明文之外的敏感材料）。
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct McpCredential {
+    pub origin: String,
+    pub fingerprint: String,
+    pub hint: String,
+    pub updated_at: String,
+    /// 解密成功时为明文令牌；总钥匙缺失或解不开时为 None（使用它的请求失败关闭）。
+    pub token: Option<SecretString>,
+}
+
+/// 一行 `mcp_credentials` 的原始内容（只用于加载解密与指纹计算，不进快照）。
+#[derive(Debug, Clone)]
+struct McpCredentialRow {
+    origin: String,
+    ciphertext: String,
+    fingerprint: String,
+    hint: String,
+    updated_at: String,
+}
+
+/// 一条被跳过接入点的结构化说明（#190）。
+///
+/// `reason_text` 与快照 `diagnostics` 里的句子由同一模板函数生成，保证一字不差；
+/// 只含接入点编号、固定原因模板与模板里的配置变量名，不含凭证值、密文或总钥匙。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkippedEndpoint {
+    pub endpoint_id: String,
+    pub reason: &'static str,
+    pub reason_text: String,
 }
 
 /// 从加载查询的一行结果读出的字段值。
@@ -247,10 +386,12 @@ struct RowValues {
     context_window: Option<i64>,
     max_output_tokens: Option<i64>,
     credential_ref: String,
-    /// 凭证模式与密文（M2.1）。老库没有这两列时为 None；**不进哈希**，
-    /// 哈希口径只认 canonical_line 里那些列，与库侧探测保持一致。
+    /// 凭证模式与密文（M2.1）。老库没有这两列时为 None。
+    /// 两列按归一化后的凭证来源与密文摘要进 endpoints 指纹，明文与密文原文都不进。
     credential_mode: Option<String>,
     credential_ciphertext: Option<String>,
+    /// #349：老库没有 mcp_bridge_enabled 列时按 0（关闭）参与指纹。
+    mcp_bridge_enabled: bool,
 }
 
 fn read_row_values(row: &SqliteRow) -> Result<RowValues, sqlx::Error> {
@@ -268,26 +409,81 @@ fn read_row_values(row: &SqliteRow) -> Result<RowValues, sqlx::Error> {
         credential_ref: row.try_get("p_credential")?,
         credential_mode: row.try_get::<Option<String>, _>("p_mode").ok().flatten(),
         credential_ciphertext: row.try_get::<Option<String>, _>("p_cipher").ok().flatten(),
+        mcp_bridge_enabled: row.try_get::<i64, _>("d_bridge").unwrap_or(0) != 0,
     })
 }
 
+/// 字符串字段的长度前缀编码：`<UTF-8 字节数>:<原字节>`，空串为 `0:`。
+fn encode_text(value: &str) -> String {
+    format!("{}:{value}", value.len())
+}
+
+fn encode_opt_text(value: Option<&str>) -> String {
+    encode_text(value.unwrap_or(""))
+}
+
+fn encode_opt_i64(value: Option<i64>) -> String {
+    value.map(|n| n.to_string()).unwrap_or_default()
+}
+
+/// 列表带元素个数并逐项用长度前缀编码，元素间以 0x1F 分隔。
+fn encode_list(items: &[String]) -> String {
+    let mut out = items.len().to_string();
+    for item in items {
+        out.push('\u{1F}');
+        out.push_str(&encode_text(item));
+    }
+    out
+}
+
+fn encode_bool(value: bool) -> &'static str {
+    if value {
+        "1"
+    } else {
+        "0"
+    }
+}
+
+/// 凭证来源两字段的规范化值：非 `stored` 归一化为空；`stored` 时密文去首尾空白后取摘要。
+fn credential_source_fields(v: &RowValues) -> (String, String) {
+    let stored = v
+        .credential_mode
+        .as_deref()
+        .is_some_and(|mode| mode.eq_ignore_ascii_case("stored"));
+    if !stored {
+        return (String::new(), String::new());
+    }
+    let digest = v
+        .credential_ciphertext
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(hash_text)
+        .unwrap_or_default();
+    ("stored".to_string(), digest)
+}
+
 /// 规范序列化的一行。字段顺序与 `SnapshotMeta::content_hash` 的文档一一对应。
-#[allow(clippy::uninlined_format_args)] // 字段表达式不能内联，占位符与实参一一对应更可读
 fn canonical_line(v: &RowValues) -> String {
-    format!(
-        "{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\n",
-        v.id,
-        v.group,
-        v.format_raw,
-        v.provider,
-        v.upstream_model,
-        v.base_url,
-        v.priority,
-        v.model_version.as_deref().unwrap_or(""),
-        v.context_window.map_or(String::new(), |x| x.to_string()),
-        v.max_output_tokens.map_or(String::new(), |x| x.to_string()),
-        v.credential_ref,
-    )
+    let (credential_mode, ciphertext_digest) = credential_source_fields(v);
+    [
+        encode_text(&v.id),
+        encode_text(&v.group),
+        encode_text(&v.format_raw),
+        encode_text(&v.provider),
+        encode_text(&v.upstream_model),
+        encode_text(&v.base_url),
+        v.priority.to_string(),
+        encode_opt_text(v.model_version.as_deref()),
+        encode_opt_i64(v.context_window),
+        encode_opt_i64(v.max_output_tokens),
+        encode_text(&v.credential_ref),
+        encode_text(&credential_mode),
+        encode_text(&ciphertext_digest),
+        encode_bool(v.mcp_bridge_enabled).to_string(),
+    ]
+    .join("\u{1F}")
+        + "\n"
 }
 
 /// 按 id 升序排序并序列化。加载与库侧探测共用这一个排序口径。
@@ -296,16 +492,103 @@ fn sorted_canonical_lines(mut values: Vec<RowValues>) -> Vec<String> {
     values.iter().map(canonical_line).collect()
 }
 
+fn hex_digest(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hash_text(text: &str) -> String {
+    hex_digest(Sha256::digest(text.as_bytes()).as_slice())
+}
+
 fn hash_lines(lines: &[String]) -> String {
     let mut hasher = Sha256::new();
     for line in lines {
         hasher.update(line.as_bytes());
     }
-    hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    hex_digest(hasher.finalize().as_slice())
+}
+
+fn model_group_line(group: &ModelGroupInfo) -> String {
+    let mut orgs = group.visible_orgs.clone();
+    orgs.sort();
+    orgs.dedup();
+    [
+        encode_text(&group.id),
+        encode_opt_text(group.display_name.as_deref()),
+        encode_opt_text(group.description.as_deref()),
+        encode_bool(group.published).to_string(),
+        encode_opt_i64(group.default_context_window),
+        encode_opt_i64(group.default_max_output_tokens),
+        encode_text(&group.sort_strategy),
+        encode_opt_i64(group.sort_order),
+        encode_list(&orgs),
+    ]
+    .join("\u{1F}")
+        + "\n"
+}
+
+fn model_group_lines(groups: &HashMap<String, ModelGroupInfo>) -> Vec<String> {
+    let mut list: Vec<&ModelGroupInfo> = groups.values().collect();
+    list.sort_by(|a, b| a.id.cmp(&b.id));
+    list.into_iter().map(model_group_line).collect()
+}
+
+fn quota_line(policy: &QuotaPolicy) -> String {
+    [
+        encode_text(&policy.scope_kind),
+        encode_text(&policy.scope_id),
+        encode_text(&policy.period),
+        encode_opt_i64(policy.max_amount_micros),
+        encode_opt_i64(policy.max_tokens),
+        encode_opt_i64(policy.max_requests),
+        encode_opt_i64(policy.rpm),
+        encode_opt_i64(policy.tpm),
+        encode_opt_i64(policy.concurrency),
+        encode_text(&policy.limit_mode),
+        encode_text(&policy.overage_action),
+    ]
+    .join("\u{1F}")
+        + "\n"
+}
+
+fn quota_lines(quotas: &HashMap<(String, String), QuotaPolicy>) -> Vec<String> {
+    let mut list: Vec<&QuotaPolicy> = quotas.values().collect();
+    list.sort_by(|a, b| {
+        a.scope_kind
+            .cmp(&b.scope_kind)
+            .then_with(|| a.scope_id.cmp(&b.scope_id))
+    });
+    list.into_iter().map(quota_line).collect()
+}
+
+fn routing_line(policy: &RoutingPolicy) -> String {
+    [
+        encode_bool(policy.failover_enabled).to_string(),
+        encode_bool(policy.allow_cross_provider).to_string(),
+        encode_list(&policy.candidate_order),
+    ]
+    .join("\u{1F}")
+        + "\n"
+}
+
+fn timing_line(policy: Option<TimingPolicy>) -> String {
+    match policy {
+        None => "none\n".to_string(),
+        Some(p) => format!(
+            "some\u{1F}{}\u{1F}{}\u{1F}{}\n",
+            p.connect_timeout_ms, p.headers_timeout_ms, p.max_retries
+        ),
+    }
+}
+
+fn circuit_line(policy: Option<CircuitPolicy>) -> String {
+    match policy {
+        None => "none\n".to_string(),
+        Some(p) => format!(
+            "some\u{1F}{}\u{1F}{}\u{1F}{}\u{1F}{}\n",
+            p.failure_threshold, p.open_cooldown_ms, p.half_open_successes, p.half_open_permits
+        ),
+    }
 }
 
 /// 库侧探测结果：登记库**当前内容**的行数与哈希（不含凭证解析）。
@@ -313,6 +596,7 @@ fn hash_lines(lines: &[String]) -> String {
 pub struct DbProbe {
     pub endpoint_count: usize,
     pub content_hash: String,
+    pub(crate) categories: CategoryFingerprints,
 }
 
 /// 库侧快照探测（M0.2/M0.3 闭环的「库」一半）：只读打开登记库，按与加载查询
@@ -338,6 +622,7 @@ pub async fn probe_db(path: &Path) -> Result<DbProbe, RegistryError> {
             return Err(RegistryError::Unreadable);
         }
     };
+    let config = load_config_snapshot(&pool).await;
     pool.close().await;
     let values: Vec<RowValues> = rows
         .iter()
@@ -345,9 +630,12 @@ pub async fn probe_db(path: &Path) -> Result<DbProbe, RegistryError> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| RegistryError::Unreadable)?;
     let lines = sorted_canonical_lines(values);
+    let categories = CategoryFingerprints::compute(&lines, &config);
+    let content_hash = total_hash(&categories);
     Ok(DbProbe {
         endpoint_count: lines.len(),
-        content_hash: hash_lines(&lines),
+        content_hash,
+        categories,
     })
 }
 
@@ -457,14 +745,20 @@ pub const REQUIRED_TABLES: [crate::schema::RequiredTable; 2] = [
 ];
 
 /// v1 只服务对话类模型。embedding / rerank 等即使登记了也不进候选池。
-const LOAD_SQL_BASE: &str = "SELECT d.id AS d_id, d.model_name AS d_group, d.native_format AS d_format, d.upstream_model AS d_model, d.base_url AS d_base, d.priority AS d_priority, d.model_version AS d_version, d.context_window AS d_ctx, d.max_output_tokens AS d_max_out, p.name AS p_name, p.credential_ref AS p_credential FROM endpoints d JOIN providers p ON p.id = d.provider_id WHERE d.enabled = 1 AND p.enabled = 1 AND d.model_kind = 'chat'";
+const LOAD_SQL_BASE: &str = "SELECT d.id AS d_id, d.model_name AS d_group, d.native_format AS d_format, d.upstream_model AS d_model, d.base_url AS d_base, d.priority AS d_priority, d.model_version AS d_version, d.context_window AS d_ctx, d.max_output_tokens AS d_max_out, p.name AS p_name, p.credential_ref AS p_credential, 0 AS d_bridge FROM endpoints d JOIN providers p ON p.id = d.provider_id WHERE d.enabled = 1 AND p.enabled = 1 AND d.model_kind = 'chat'";
 
 /// 带密文两列的版本（M2.1）。老库没有这两列时仍用上面那条——读路径不能因为
 /// 少了可选列就起不来。加载与库侧探测必须选同一条，否则两边的哈希会不一致。
-const LOAD_SQL_SECRET: &str = "SELECT d.id AS d_id, d.model_name AS d_group, d.native_format AS d_format, d.upstream_model AS d_model, d.base_url AS d_base, d.priority AS d_priority, d.model_version AS d_version, d.context_window AS d_ctx, d.max_output_tokens AS d_max_out, p.name AS p_name, p.credential_ref AS p_credential, p.credential_mode AS p_mode, p.credential_ciphertext AS p_cipher FROM endpoints d JOIN providers p ON p.id = d.provider_id WHERE d.enabled = 1 AND p.enabled = 1 AND d.model_kind = 'chat'";
+const LOAD_SQL_SECRET: &str = "SELECT d.id AS d_id, d.model_name AS d_group, d.native_format AS d_format, d.upstream_model AS d_model, d.base_url AS d_base, d.priority AS d_priority, d.model_version AS d_version, d.context_window AS d_ctx, d.max_output_tokens AS d_max_out, p.name AS p_name, p.credential_ref AS p_credential, p.credential_mode AS p_mode, p.credential_ciphertext AS p_cipher, 0 AS d_bridge FROM endpoints d JOIN providers p ON p.id = d.provider_id WHERE d.enabled = 1 AND p.enabled = 1 AND d.model_kind = 'chat'";
 
-async fn load_sql(pool: &sqlx::SqlitePool) -> &'static str {
-    let columns = sqlx::query("SELECT name FROM pragma_table_info('providers')")
+/// 带可选 `mcp_bridge_enabled` 列的版本（#349）：老库缺列时用 `0 AS d_bridge`，两边指纹一致。
+const LOAD_SQL_BASE_BRIDGE: &str = "SELECT d.id AS d_id, d.model_name AS d_group, d.native_format AS d_format, d.upstream_model AS d_model, d.base_url AS d_base, d.priority AS d_priority, d.model_version AS d_version, d.context_window AS d_ctx, d.max_output_tokens AS d_max_out, p.name AS p_name, p.credential_ref AS p_credential, d.mcp_bridge_enabled AS d_bridge FROM endpoints d JOIN providers p ON p.id = d.provider_id WHERE d.enabled = 1 AND p.enabled = 1 AND d.model_kind = 'chat'";
+
+const LOAD_SQL_SECRET_BRIDGE: &str = "SELECT d.id AS d_id, d.model_name AS d_group, d.native_format AS d_format, d.upstream_model AS d_model, d.base_url AS d_base, d.priority AS d_priority, d.model_version AS d_version, d.context_window AS d_ctx, d.max_output_tokens AS d_max_out, p.name AS p_name, p.credential_ref AS p_credential, p.credential_mode AS p_mode, p.credential_ciphertext AS p_cipher, d.mcp_bridge_enabled AS d_bridge FROM endpoints d JOIN providers p ON p.id = d.provider_id WHERE d.enabled = 1 AND p.enabled = 1 AND d.model_kind = 'chat'";
+
+async fn table_columns(pool: &sqlx::SqlitePool, table: &str) -> Vec<String> {
+    let sql = format!("SELECT name FROM pragma_table_info('{table}')");
+    sqlx::query(sqlx::AssertSqlSafe(sql))
         .fetch_all(pool)
         .await
         .map(|rows| {
@@ -472,12 +766,22 @@ async fn load_sql(pool: &sqlx::SqlitePool) -> &'static str {
                 .map(|row| row.get::<String, _>("name"))
                 .collect::<Vec<_>>()
         })
-        .unwrap_or_default();
-    let has = |name: &str| columns.iter().any(|column| column == name);
-    if has("credential_mode") && has("credential_ciphertext") {
-        LOAD_SQL_SECRET
-    } else {
-        LOAD_SQL_BASE
+        .unwrap_or_default()
+}
+
+async fn load_sql(pool: &sqlx::SqlitePool) -> &'static str {
+    let providers = table_columns(pool, "providers").await;
+    let endpoints = table_columns(pool, "endpoints").await;
+    let has_provider = |name: &str| providers.iter().any(|column| column == name);
+    let has_bridge = endpoints
+        .iter()
+        .any(|column| column == "mcp_bridge_enabled");
+    let has_secret = has_provider("credential_mode") && has_provider("credential_ciphertext");
+    match (has_secret, has_bridge) {
+        (true, true) => LOAD_SQL_SECRET_BRIDGE,
+        (true, false) => LOAD_SQL_SECRET,
+        (false, true) => LOAD_SQL_BASE_BRIDGE,
+        (false, false) => LOAD_SQL_BASE,
     }
 }
 
@@ -493,12 +797,7 @@ pub(crate) fn validate_base_url(endpoint_id: &str, raw: &str) -> Result<(), Regi
     let parsed = Url::parse(raw).map_err(|_| RegistryError::BaseUrl(endpoint_id.to_string()))?;
     let allowed = match parsed.scheme() {
         "https" => parsed.host().is_some(),
-        "http" => match parsed.host() {
-            Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
-            Some(Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(Host::Ipv6(ip)) => ip.is_loopback(),
-            None => false,
-        },
+        "http" => crate::config::is_loopback_http_host(&parsed),
         _ => false,
     };
     if allowed {
@@ -551,12 +850,52 @@ fn resolve_credential(
     }
 }
 
+/// 由跳过原因生成结构化条目：原因码与诊断句模板集中在这一处，二者必须同源。
+fn skipped_endpoint_for(row: &RowValues, failure: &CredentialFailure) -> SkippedEndpoint {
+    let (reason, reason_text) = match failure {
+        CredentialFailure::MissingCiphertext => (
+            "credential_missing_ciphertext",
+            format!(
+                "接入点 {} 标成存密文，但库里没有密文（先跑 admin import-credentials 或在界面上录入）：已跳过",
+                row.id
+            ),
+        ),
+        CredentialFailure::MissingKek => (
+            "credential_missing_kek",
+            format!(
+                "接入点 {} 的密钥存在库里，但没配总钥匙（AGW_KEK / AGW_KEK_FILE）：已跳过",
+                row.id
+            ),
+        ),
+        CredentialFailure::DecryptFailed => (
+            "credential_decrypt_failed",
+            format!(
+                "接入点 {} 的密文解不开（总钥匙不对或密文被改过）：已跳过",
+                row.id
+            ),
+        ),
+        CredentialFailure::MissingEnv => (
+            "credential_env_missing",
+            format!(
+                "接入点 {} 的凭证环境变量 {} 没设或为空：已跳过",
+                row.id, row.credential_ref
+            ),
+        ),
+    };
+    SkippedEndpoint {
+        endpoint_id: row.id.clone(),
+        reason,
+        reason_text,
+    }
+}
+
 /// 取一条部署的密钥：优先用库里的密文（M2.1），老行仍按环境变量取。
 /// 拿不到只跳过这一行——诊断里只出现接入点 id 与变量名，永远不带密钥材料。
 fn credential_for(
     row: &RowValues,
     keys: &mut Option<Option<SecretBox>>,
     diagnostics: &mut Vec<String>,
+    skipped: &mut Vec<SkippedEndpoint>,
 ) -> Option<SecretString> {
     match resolve_credential(
         row.credential_mode.as_deref(),
@@ -565,32 +904,10 @@ fn credential_for(
         keys,
     ) {
         Ok(secret) => Some(secret),
-        Err(CredentialFailure::MissingCiphertext) => {
-            diagnostics.push(format!(
-                "接入点 {} 标成存密文，但库里没有密文（先跑 admin import-credentials 或在界面上录入）：已跳过",
-                row.id
-            ));
-            None
-        }
-        Err(CredentialFailure::MissingKek) => {
-            diagnostics.push(format!(
-                "接入点 {} 的密钥存在库里，但没配总钥匙（AGW_KEK / AGW_KEK_FILE）：已跳过",
-                row.id
-            ));
-            None
-        }
-        Err(CredentialFailure::DecryptFailed) => {
-            diagnostics.push(format!(
-                "接入点 {} 的密文解不开（总钥匙不对或密文被改过）：已跳过",
-                row.id
-            ));
-            None
-        }
-        Err(CredentialFailure::MissingEnv) => {
-            diagnostics.push(format!(
-                "接入点 {} 的凭证环境变量 {} 没设或为空：已跳过",
-                row.id, row.credential_ref
-            ));
+        Err(failure) => {
+            let entry = skipped_endpoint_for(row, &failure);
+            diagnostics.push(entry.reason_text.clone());
+            skipped.push(entry);
             None
         }
     }
@@ -860,6 +1177,80 @@ async fn load_circuit_policy(pool: &sqlx::SqlitePool) -> Option<CircuitPolicy> {
     Some(policy)
 }
 
+/// 六类非接入点配置的统一读取结果（#186）：加载与库侧探测共用同一入口，
+/// 过滤条件、默认值、解析器与规范序列化因此只有一份。
+#[derive(Default)]
+struct ConfigSnapshot {
+    model_groups: HashMap<String, ModelGroupInfo>,
+    quotas: HashMap<(String, String), QuotaPolicy>,
+    routing_policy: RoutingPolicy,
+    timing_policy: Option<TimingPolicy>,
+    circuit_policy: Option<CircuitPolicy>,
+    day_offset_minutes: i32,
+    mcp_policy: McpPolicy,
+    mcp_credentials: Vec<McpCredentialRow>,
+}
+
+async fn load_config_snapshot(pool: &sqlx::SqlitePool) -> ConfigSnapshot {
+    ConfigSnapshot {
+        model_groups: load_model_groups(pool).await,
+        quotas: load_quotas(pool).await,
+        routing_policy: load_routing_policy(pool).await,
+        timing_policy: load_timing_policy(pool).await,
+        circuit_policy: load_circuit_policy(pool).await,
+        day_offset_minutes: crate::usage_time::read_day_offset(pool).await,
+        mcp_policy: load_mcp_policy(pool).await,
+        mcp_credentials: load_mcp_credential_rows(pool).await,
+    }
+}
+
+async fn load_mcp_policy(pool: &sqlx::SqlitePool) -> McpPolicy {
+    match read_setting_value(pool, MCP_POLICY_KEY).await {
+        Some(raw) => McpPolicy::parse_json(&raw).unwrap_or_default(),
+        None => McpPolicy::default(),
+    }
+}
+
+async fn load_mcp_credential_rows(pool: &sqlx::SqlitePool) -> Vec<McpCredentialRow> {
+    let Ok(rows) = sqlx::query(
+        "SELECT origin, ciphertext, fingerprint, hint, updated_at FROM mcp_credentials ORDER BY origin",
+    )
+    .fetch_all(pool)
+    .await
+    else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(|row| {
+            Some(McpCredentialRow {
+                origin: row.try_get("origin").ok()?,
+                ciphertext: row.try_get("ciphertext").ok()?,
+                fingerprint: row.try_get("fingerprint").ok()?,
+                hint: row.try_get("hint").ok()?,
+                updated_at: row.try_get("updated_at").ok()?,
+            })
+        })
+        .collect()
+}
+
+/// MCP 类别的规范行：策略规范化 JSON 与凭证元数据（密文只以摘要出现）。
+fn mcp_lines(config: &ConfigSnapshot) -> Vec<String> {
+    let mut lines = vec![format!("policy\t{}\n", config.mcp_policy.canonical_json())];
+    let mut credentials = config.mcp_credentials.clone();
+    credentials.sort_by(|a, b| a.origin.cmp(&b.origin));
+    for row in credentials {
+        lines.push(format!(
+            "cred\t{}\t{}\t{}\t{}\t{}\n",
+            encode_text(&row.origin),
+            encode_text(&hash_text(&row.ciphertext)),
+            encode_text(&row.fingerprint),
+            encode_text(&row.hint),
+            encode_text(&row.updated_at),
+        ));
+    }
+    lines
+}
+
 impl Registry {
     /// 打开只读库并加载全部部署。失败一律返回错误，不静默降级到单上游——
     /// 运维配了登记却读不出来，静默退回单上游会让「为什么只有一家在跑」无从追查。
@@ -881,13 +1272,9 @@ impl Registry {
                 return Err(RegistryError::Unreadable);
             }
         };
-        // 统计时区配置：settings 表或键缺失按 UTC 处理（老库没有这张表也能起）。
-        let day_offset_minutes = crate::usage_time::read_day_offset(&pool).await;
-        let model_groups = load_model_groups(&pool).await;
-        let quotas = load_quotas(&pool).await;
-        let routing_policy = load_routing_policy(&pool).await;
-        let timing_policy = load_timing_policy(&pool).await;
-        let circuit_policy = load_circuit_policy(&pool).await;
+        // 统计时区、模型组、配额、设置与接入点行共用同一套读取入口，
+        // settings 表或键缺失按默认值处理（老库没有这张表也能起）。
+        let config = load_config_snapshot(&pool).await;
         pool.close().await;
 
         let values: Vec<RowValues> = rows
@@ -896,20 +1283,25 @@ impl Registry {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| RegistryError::Unreadable)?;
 
-        // 快照哈希按**全部**参与选路的行算，与库侧探测同一口径（见 SnapshotMeta::content_hash）：
-        // 凭证缺失不影响它，否则「少一把钥匙」会被误判成「库改过、待重载」。
+        // 快照哈希按**全部**参与选路的行与六类配置算，与库侧探测同一口径
+        // （见 SnapshotMeta::content_hash）：凭证是否解析成功不影响它，
+        // 否则「少一把钥匙」会被误判成「库改过、待重载」。
         let lines = sorted_canonical_lines(values.clone());
-        let meta = SnapshotMeta::from_lines(&lines);
+        let categories = CategoryFingerprints::compute(&lines, &config);
+        let meta = SnapshotMeta::from_categories(lines.len(), categories);
 
         // 逐行准备可用部署。凭证拿不到就跳过这一行并记诊断（M1.1），不再拦整个启动。
         let mut diagnostics: Vec<String> = Vec::new();
+        let mut skipped_endpoints: Vec<SkippedEndpoint> = Vec::new();
         let mut keys: Option<Option<SecretBox>> = None;
         let mut prepared: Vec<(RowValues, NativeFormat, SecretString)> =
             Vec::with_capacity(values.len());
         let mut by_group: HashMap<String, Vec<Endpoint>> = HashMap::new();
         for v in values {
             let group = v.group.clone();
-            let Some(api_key) = credential_for(&v, &mut keys, &mut diagnostics) else {
+            let Some(api_key) =
+                credential_for(&v, &mut keys, &mut diagnostics, &mut skipped_endpoints)
+            else {
                 // 组本身仍然存在，只是这次没有可用部署：选路会按「无可用上游」处理，
                 // 而不是当成「这个组没登记」退回单上游。
                 by_group.entry(group).or_default();
@@ -930,6 +1322,8 @@ impl Registry {
         credential_refs.dedup();
 
         for (v, native_format, api_key) in prepared {
+            let mcp_bridge_enabled =
+                native_format == NativeFormat::OpenAiChat && v.mcp_bridge_enabled;
             by_group.entry(v.group.clone()).or_default().push(Endpoint {
                 id: v.id,
                 native_format,
@@ -941,6 +1335,7 @@ impl Registry {
                 model_version: v.model_version,
                 context_window: v.context_window,
                 max_output_tokens: v.max_output_tokens,
+                mcp_bridge_enabled,
             });
         }
 
@@ -948,6 +1343,41 @@ impl Registry {
             // 全局默认顺序：priority 降序，同优先级按 id 升序（确定性）。
             list.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.id.cmp(&b.id)));
         }
+
+        let ConfigSnapshot {
+            model_groups,
+            quotas,
+            routing_policy,
+            timing_policy,
+            circuit_policy,
+            day_offset_minutes,
+            mcp_policy,
+            mcp_credentials: credential_rows,
+        } = config;
+
+        // #352：凭证在快照加载时解密进内存；总钥匙缺失或解不开不拦加载，
+        // 只把该凭标记为不可用，使用它的请求失败关闭。
+        let secret_box = SecretBox::from_env().ok();
+        let mut mcp_credentials: HashMap<String, McpCredential> = HashMap::new();
+        for row in credential_rows {
+            let token = secret_box
+                .as_ref()
+                .and_then(|keys| keys.open(&row.ciphertext).ok())
+                .map(SecretString::new);
+            mcp_credentials.insert(
+                row.origin.clone(),
+                McpCredential {
+                    origin: row.origin,
+                    fingerprint: row.fingerprint,
+                    hint: row.hint,
+                    updated_at: row.updated_at,
+                    token,
+                },
+            );
+        }
+
+        // #190：结构化条目按 endpoint_id 升序；诊断仍按原有顺序返回。
+        skipped_endpoints.sort_by(|a, b| a.endpoint_id.cmp(&b.endpoint_id));
 
         Ok(Self {
             by_group,
@@ -959,7 +1389,10 @@ impl Registry {
             circuit_policy,
             credential_refs,
             diagnostics,
+            skipped_endpoints,
             day_offset_minutes,
+            mcp_policy,
+            mcp_credentials,
         })
     }
 
@@ -970,6 +1403,18 @@ impl Registry {
     /// 启动时被跳过的接入点及原因（M2.1）。只给管理接口看，不含任何密钥材料。
     pub fn diagnostics(&self) -> &[String] {
         &self.diagnostics
+    }
+
+    /// #190：被跳过接入点的结构化条目，按 `endpoint_id` 升序；与 `diagnostics` 同源同数。
+    pub fn skipped_endpoints(&self) -> &[SkippedEndpoint] {
+        &self.skipped_endpoints
+    }
+
+    /// #190：真正加载进入选路表的接入点数 = `endpoint_count` 减被跳过行数。
+    pub fn loaded_endpoint_count(&self) -> usize {
+        self.meta
+            .endpoint_count
+            .saturating_sub(self.skipped_endpoints.len())
     }
 
     /// 统计时区偏移（分钟）。
@@ -1090,6 +1535,16 @@ impl Registry {
         self.circuit_policy
     }
 
+    /// #352：MCP 桥接治理策略（缺省为空来源，失败关闭）。
+    pub fn mcp_policy(&self) -> &McpPolicy {
+        &self.mcp_policy
+    }
+
+    /// #352：按规范化来源取保存的 MCP 凭证。
+    pub fn mcp_credential(&self, origin: &str) -> Option<&McpCredential> {
+        self.mcp_credentials.get(origin)
+    }
+
     /// 模型组的候选部署在路由时采用的排序策略（M3.2）。
     pub fn sort_strategy(&self, model: &str) -> &str {
         self.model_groups
@@ -1119,6 +1574,7 @@ mod tests {
             credential_ref: "DEEPSEEK_API_KEY".to_string(),
             credential_mode: None,
             credential_ciphertext: None,
+            mcp_bridge_enabled: false,
         }
     }
 
@@ -1139,6 +1595,8 @@ mod tests {
                 model_version: v.model_version,
                 context_window: v.context_window,
                 max_output_tokens: v.max_output_tokens,
+                mcp_bridge_enabled: v.mcp_bridge_enabled
+                    && NativeFormat::parse(&v.format_raw) == Some(NativeFormat::OpenAiChat),
             });
         }
         for group in by_group.values_mut() {
@@ -1154,7 +1612,10 @@ mod tests {
             circuit_policy: None,
             credential_refs: Vec::new(),
             diagnostics: Vec::new(),
+            skipped_endpoints: Vec::new(),
             day_offset_minutes: 0,
+            mcp_policy: McpPolicy::default(),
+            mcp_credentials: HashMap::new(),
         }
     }
 
@@ -1273,14 +1734,68 @@ mod tests {
     }
     // 凭证值不进哈希由类型保证：`RowValues` 没有 api_key 字段，凭证值在哈希计算之后才出现。
 
-    /// 空快照的哈希是 SHA-256 对空串的摘要；管理面复算零行时必须得到同一个值。
+    /// #186：空快照的哈希不再等于 SHA-256 空串——七类配置分段后固定值变了；
+    /// 零行快照两次计算稳定，管理面复算零行时必须得到同一个值。
     #[test]
-    fn empty_snapshot_hash_is_sha256_of_nothing() {
+    fn empty_snapshot_hash_is_not_sha256_of_nothing_and_is_stable() {
         let r = registry_of(Vec::new());
+        let again = registry_of(Vec::new());
         assert_eq!(r.meta.endpoint_count, 0);
+        assert_eq!(r.meta.content_hash, again.meta.content_hash);
+        assert_eq!(r.meta.content_hash.len(), 64);
+        assert!(r
+            .meta
+            .content_hash
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert_ne!(
+            r.meta.content_hash, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "七类配置分段后空快照哈希不再是空串摘要"
+        );
+    }
+
+    /// #186：凭证来源参与 endpoints 指纹——stored 大小写不敏感、其余归一化为空、
+    /// 密文只取摘要；元数据文本不出现密文原文。
+    #[test]
+    fn meta_hash_tracks_credential_source_without_reading_plaintext() {
+        let env_row = value("a", "g", 1);
+        let mut stored = env_row.clone();
+        stored.credential_mode = Some("stored".to_string());
+        stored.credential_ciphertext = Some("ciphertext-one".to_string());
+        let mut stored_upper = stored.clone();
+        stored_upper.credential_mode = Some("StOrEd".to_string());
+        let mut non_stored = env_row.clone();
+        non_stored.credential_mode = Some("env".to_string());
+        non_stored.credential_ciphertext = Some("ignored-ciphertext".to_string());
+        let mut other_cipher = stored.clone();
+        other_cipher.credential_ciphertext = Some("ciphertext-two".to_string());
+
+        let base = registry_of(vec![env_row]);
+        let r_non_stored = registry_of(vec![non_stored]);
+        let r_stored = registry_of(vec![stored]);
+        let r_stored_upper = registry_of(vec![stored_upper]);
+        let r_other_cipher = registry_of(vec![other_cipher]);
+
         assert_eq!(
-            r.meta.content_hash,
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            base.meta.content_hash, r_non_stored.meta.content_hash,
+            "非 stored 的 mode 与密文归一化为空"
+        );
+        assert_eq!(
+            r_stored.meta.content_hash, r_stored_upper.meta.content_hash,
+            "stored 大小写不敏感"
+        );
+        assert_ne!(
+            base.meta.content_hash, r_stored.meta.content_hash,
+            "环境变量改 stored 必须改变哈希"
+        );
+        assert_ne!(
+            r_stored.meta.content_hash, r_other_cipher.meta.content_hash,
+            "密文摘要变化必须改变哈希"
+        );
+        let meta_text = format!("{:?}", r_stored.meta);
+        assert!(
+            !meta_text.contains("ciphertext-one"),
+            "指纹元数据不得出现密文原文: {meta_text}"
         );
     }
 
@@ -1564,6 +2079,26 @@ mod schema_drift_tests {
             assert!(declared("endpoints").contains(&column));
         }
     }
+
+    /// #186：凭证来源两列与模型组、配额、设置表都是可选结构，老库缺它们仍要能加载；
+    /// 不能把它们写进必需清单，否则旧库启动会被判缺列。
+    #[test]
+    fn credential_columns_and_config_tables_stay_optional() {
+        for column in ["credential_mode", "credential_ciphertext"] {
+            assert!(
+                !declared("providers").contains(&column),
+                "providers.{column} 是可选列，不能进 REQUIRED_TABLES"
+            );
+        }
+        assert_eq!(
+            REQUIRED_TABLES
+                .iter()
+                .map(|table| table.name)
+                .collect::<Vec<_>>(),
+            vec!["providers", "endpoints"],
+            "模型组、配额、settings 是可选表，不进必需表清单"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1582,6 +2117,7 @@ mod routes_export_tests {
             model_version: None,
             context_window: None,
             max_output_tokens: None,
+            mcp_bridge_enabled: false,
         }
     }
 
@@ -1604,7 +2140,10 @@ mod routes_export_tests {
             circuit_policy: None,
             credential_refs: Vec::new(),
             diagnostics: Vec::new(),
+            skipped_endpoints: Vec::new(),
             day_offset_minutes: 0,
+            mcp_policy: McpPolicy::default(),
+            mcp_credentials: HashMap::new(),
         };
 
         let routes = registry.routes();

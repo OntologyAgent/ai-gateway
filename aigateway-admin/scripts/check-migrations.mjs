@@ -236,7 +236,7 @@ const checks = {
   previewWritesNothing:
     out.preview?.code === 0 &&
     out.preview?.mode === "plan" &&
-    out.preview?.pendingKeys === 13 &&
+    out.preview?.pendingKeys === 14 &&
     out.preview?.appliedKeys === 0 &&
     out.preview?.hasBackup === false &&
     out.preview?.bytesUnchanged === true &&
@@ -245,10 +245,10 @@ const checks = {
   threeStoresCompletedInOneRun:
     out.apply?.code === 0 &&
     out.apply?.ok === true &&
-    // 登记库 11 步，身份库 13 步（含组织模型上限与密钥别名），用量库 7 步（新增 rejected_requests.organization_id）
-    out.apply?.registry?.before === 0 && out.apply?.registry?.after === 11 && out.apply?.registry?.applied === 11 &&
-    out.apply?.keys?.before === 0 && out.apply?.keys?.after === 13 && out.apply?.keys?.applied === 13 &&
-    out.apply?.usage?.before === 0 && out.apply?.usage?.after === 7 && out.apply?.usage?.applied === 7 &&
+    // 登记库 13 步（含 MCP 桥接开关与 mcp_credentials），身份库 14 步，用量库 8 步（含 mcp 工具调用计数两列与明细表）
+    out.apply?.registry?.before === 0 && out.apply?.registry?.after === 13 && out.apply?.registry?.applied === 13 &&
+    out.apply?.keys?.before === 0 && out.apply?.keys?.after === 14 && out.apply?.keys?.applied === 14 &&
+    out.apply?.usage?.before === 0 && out.apply?.usage?.after === 8 && out.apply?.usage?.applied === 8 &&
     out.apply?.backupsExist === true,
   bothPathsProduceTheSameShape: out.shapes?.keysEqual === true && out.shapes?.registryEqual === true && out.shapes?.usageHasEvents === true && out.shapes?.usageHasDaily === true && out.shapes?.usageHasMeta === true,
   rerunIsANoop: out.rerun?.code === 0 && out.rerun?.ok === true && out.rerun?.allNoop === true && out.rerun?.noNewBackups === true,
@@ -256,8 +256,8 @@ const checks = {
     out.gatewayUp === true &&
     out.schema?.status === 200 &&
     looksLikeTime(out.schema?.keysMigrationAt) &&
-    out.schema?.registryMigrationVersion === 11 &&
-    out.schema?.keysMigrationVersion === 13 &&
+    out.schema?.registryMigrationVersion === 13 &&
+    out.schema?.keysMigrationVersion === 14 &&
     out.schema?.keysCompatible === true &&
     out.schema?.writeAllowed === true,
 };

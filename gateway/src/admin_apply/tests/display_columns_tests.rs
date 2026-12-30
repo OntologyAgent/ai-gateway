@@ -77,6 +77,7 @@ fn endpoint(id: &str, priority: i64) -> Op {
         input_modalities: None,
         effort_levels: None,
         effort_default: None,
+        mcp_bridge_enabled: None,
     }
 }
 
@@ -260,6 +261,8 @@ async fn display_fields_land_in_their_columns() {
             provider_catalog: true,
             provider_credentials: true,
             endpoint: true,
+            endpoint_bridge: false,
+            mcp_credentials: false,
             // 登记库里探测不到身份库的列
             org_name: false,
             org_cost_center: false,
@@ -483,6 +486,8 @@ fn display_values_are_shape_checked() {
         provider_catalog: true,
         provider_credentials: true,
         endpoint: true,
+        endpoint_bridge: false,
+        mcp_credentials: false,
         org_name: false,
         org_cost_center: false,
         org_contact: false,

@@ -15,7 +15,14 @@ import { WizardTemplateStep } from "@/components/app/provider-wizard/WizardTempl
 import { protocolLabel, type Endpoint } from "@/lib/endpoints";
 import { fetchLatestBillingPlans, type PlanRow } from "@/lib/billingPlans";
 import { useCan } from "@/lib/permissions";
-import { buildProviderWizardSubmit, type WizardPostStep } from "@/lib/providerWizardOps";
+import {
+  buildProviderWizardSubmit,
+  filterWizardSubscriptions,
+  isKimiWizardContext,
+  resolveWizardModelScope,
+  type WizardModelScope,
+  type WizardPostStep,
+} from "@/lib/providerWizardOps";
 import { draftKey, fetchDraftsForWizard, type PricingDraft } from "@/lib/pricingDrafts";
 import {
   fetchProviderModels,
@@ -158,10 +165,7 @@ export function ProviderWizard({
           fetchLatestBillingPlans(list.map((item) => item.plan_id)),
         ]).then(([allRows, planPayload]) => {
           if (cancelled) return;
-          const eligible = allRows.filter(
-            (item) => (item.effective_state === "active" || item.effective_state === "scheduled")
-              && (list.some((tpl) => tpl.models.length === 0 || tpl.models.some((model) => item.allowed_models.length === 0 || item.allowed_models.includes("*") || item.allowed_models.includes(model)))),
-          );
+          const eligible = filterWizardSubscriptions(allRows, list, effectivePreset);
           setSubs(eligible);
           setAllSubIds(allRows.map((item) => item.id));
           setPlans(planPayload.plans);
@@ -247,14 +251,17 @@ export function ProviderWizard({
       return;
     }
     setModels(result.models);
-    // 默认勾上模板推荐的、且在接口返回列表里能对上的那几个；都对不上就都不勾
+    // 首次获取可沿用模板推荐勾选；刷新模型列表保留已选集合，不覆盖也不静默删除
     const recommended = new Set<string>();
     for (const item of result.models) {
       if (template.default_models.some((model) => model.client === item.id || model.upstream === item.id)) {
         recommended.add(item.id);
       }
     }
-    setSelectedModels(recommended);
+    setSelectedModels((prev) => {
+      if (models === null && prev.size === 0) return recommended;
+      return prev;
+    });
   };
 
   const toggleModel = (modelId: string) => {
@@ -365,6 +372,26 @@ export function ProviderWizard({
     name: error?.includes("展示名") ? error : undefined,
     secret: error?.includes("密钥") ? error : undefined,
   };
+
+  const effectiveModeForUi = effectiveSubscriptionMode(subs.length > 0, subMode, canPrice);
+  const selectedSubForScope = subs.find((item) => item.id === subscriptionId) ?? null;
+  const selectedSubTemplateForScope = selectedSubForScope
+    ? subTemplates.find((item) => item.plan_id === selectedSubForScope.plan_id) ?? null
+    : null;
+  const selectedNewTemplateForScope = subTemplates.find((item) => item.template_id === newSubTemplateId) ?? subTemplates[0] ?? null;
+  let wizardModelScope: WizardModelScope | null = null;
+  if (
+    template
+    && isKimiWizardContext(template, selectedSubForScope, selectedSubTemplateForScope ?? selectedNewTemplateForScope)
+  ) {
+    if (effectiveModeForUi === "existing") {
+      if (selectedSubForScope) {
+        wizardModelScope = resolveWizardModelScope(template, selectedSubForScope.allowed_models ?? [], models);
+      }
+    } else if (selectedNewTemplateForScope) {
+      wizardModelScope = resolveWizardModelScope(template, selectedNewTemplateForScope.models, models);
+    }
+  }
 
   return (
     <FormSheet open={open} onOpenChange={onOpenChange} dirty={template !== null}>
@@ -512,12 +539,15 @@ export function ProviderWizard({
                 onToggleModel={toggleModel}
                 onChangeSelectedModels={setSelectedModels}
                 onLoadModels={loadModels}
+                isModelAvailable={(modelId) => (wizardModelScope ? wizardModelScope.isAvailable(modelId) : true)}
+                scopeEmpty={wizardModelScope?.empty ?? false}
               />
 
               <WizardSubscriptionSection
                 template={template}
                 subTemplates={subTemplates}
                 subs={subs}
+                models={models}
                 subLoading={subLoading}
                 subscriptionId={subscriptionId}
                 onSubscriptionChange={setSubscriptionId}

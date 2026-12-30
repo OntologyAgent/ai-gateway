@@ -65,7 +65,9 @@ CREATE TABLE IF NOT EXISTS endpoints (
   effort_default       TEXT,   -- "high"
   -- 按协议声明的行为差异：同一模型换协议，这两个值可能不同。
   system_prompt_update TEXT,   -- in-history | leading-only
-  tool_update          TEXT    -- addition-only | leading-only
+  tool_update          TEXT,   -- addition-only | leading-only
+  -- #349：是否对 OpenAI Chat 上游启用 MCP 桥接；默认关闭，只有 openai_chat 可开。
+  mcp_bridge_enabled   INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_endpoints_model ON endpoints(model_name);
@@ -142,3 +144,12 @@ INSERT OR IGNORE INTO endpoints (
   ('deepseek-v4-pro-responses', 'deepseek', 'deepseek-v4-pro', 'openai_responses', 'deepseek-v4-pro',
    'https://api.deepseek.com', 'chat', 10, 1,
    'DeepSeek-V4-Pro', 1048576, 393216, '["text"]', '["low","high","max"]', 'high', 'leading-only', 'leading-only');
+
+-- #352：MCP 桥接保存的按来源凭证（迁移版本 13）。只存密文、指纹、掩码与更新时间。
+CREATE TABLE IF NOT EXISTS mcp_credentials (
+  origin      TEXT PRIMARY KEY,
+  ciphertext  TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  hint        TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);

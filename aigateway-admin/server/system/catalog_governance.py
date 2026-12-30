@@ -24,6 +24,12 @@ from server.pricing.lookup import (
     resolve_usage_provider,
 )
 from server.core.timeutil import normalize_rfc3339_utc, unix_from_normalized_utc
+from server.core.mcp_policy import (
+    mcp_policy_payload,
+    normalize_origin_entry,
+    validate_credential_secret,
+    validate_policy_value,
+)
 
 router = APIRouter()
 
@@ -60,6 +66,15 @@ def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class QueryRejected(Exception):
+    """共用只读查询被拒绝或降级：路由转成 JSONResponse，对话工具转成 ok=False。"""
+
+    def __init__(self, status_code: int, body: dict[str, Any]):
+        super().__init__(str(body.get("error") or "query_rejected"))
+        self.status_code = status_code
+        self.body = body
 
 
 def _parse_json(raw: Any, default: Any) -> Any:
@@ -1354,6 +1369,21 @@ def validate_v12_ops(ops: list[Any], *, registry_db: str | None, keys_db: str | 
                         ).fetchone()
                         if exists is None:
                             return f"可用模型不存在：{model}"
+            elif name == "setting.upsert" and str(op.get("key") or "") == "mcp.policy":
+                _normalized, policy_errors = validate_policy_value(str(op.get("value") or ""))
+                if policy_errors:
+                    return "mcp.policy 校验失败：" + "；".join(policy_errors)
+            elif name == "mcp_credential.set":
+                _origin, origin_error = normalize_origin_entry(str(op.get("origin") or ""))
+                if origin_error:
+                    return "MCP 凭证来源非法：%s" % (origin_error,)
+                secret_errors = validate_credential_secret(op.get("secret"))
+                if secret_errors:
+                    return "；".join(secret_errors)
+            elif name == "mcp_credential.remove":
+                _origin, origin_error = normalize_origin_entry(str(op.get("origin") or ""))
+                if origin_error:
+                    return "MCP 凭证来源非法：%s" % (origin_error,)
             elif name == "setting.upsert" and str(op.get("key") or "") == "routing.policy":
                 parsed = _parse_json(str(op.get("value") or ""), None)
                 if isinstance(parsed, dict) and parsed.get("candidate_order"):
@@ -1486,7 +1516,7 @@ def catalog_model_payload(group: dict[str, Any], online_models: set[str]) -> dic
     }
 
 
-def _catalog_scope_or_error(main: Any, ctx: dict[str, Any]) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+def _catalog_scope_or_raise(main: Any, ctx: dict[str, Any]) -> dict[str, Any]:
     from server.auth import bindings
 
     role = main._role_of(ctx.get("account_id"))
@@ -1498,28 +1528,65 @@ def _catalog_scope_or_error(main: Any, ctx: dict[str, Any]) -> tuple[dict[str, A
             bound = False
     decision = main.evaluate(role, "catalog.read", bound=bound)
     if not decision.allowed:
-        return None, main._forbidden("catalog.read", reason=decision.reason, message="当前账号无权查看模型目录。")
+        raise QueryRejected(
+            403,
+            {
+                "error": "forbidden",
+                "action": "catalog.read",
+                "reason": decision.reason,
+                "message": "当前账号无权查看模型目录。",
+            },
+        )
     scope = bindings.scope_for_ctx(main, ctx)
     if not scope.get("unrestricted") and scope.get("invalid"):
-        return None, main._forbidden("catalog.read", reason="no_binding", message="当前账号没有有效的组织绑定，无权查看模型目录。")
-    return scope, None
+        raise QueryRejected(
+            403,
+            {
+                "error": "forbidden",
+                "action": "catalog.read",
+                "reason": "no_binding",
+                "message": "当前账号没有有效的组织绑定，无权查看模型目录。",
+            },
+        )
+    return scope
 
 
-def _catalog_registry_or_error(main: Any) -> JSONResponse | None:
+def _catalog_registry_or_raise(main: Any) -> None:
     if not main.REGISTRY_DB or not Path(main.REGISTRY_DB).exists():
-        return JSONResponse({"error": "registry_not_configured"}, status_code=503)
+        raise QueryRejected(503, {"error": "registry_not_configured"})
     conn = None
     try:
         conn = _ro(main.REGISTRY_DB)
         if conn is None:
-            return JSONResponse({"error": "registry_not_configured"}, status_code=503)
+            raise QueryRejected(503, {"error": "registry_not_configured"})
         conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
     except sqlite3.Error:
-        return JSONResponse({"error": "registry_unreadable"}, status_code=503)
+        raise QueryRejected(503, {"error": "registry_unreadable"}) from None
     finally:
         if conn is not None:
             conn.close()
-    return None
+
+
+def query_catalog_models(main: Any, ctx: dict[str, Any], *, model_id: str | None = None) -> dict[str, Any]:
+    """门户只读模型目录共用查询：路由与对话工具共用权限、组织范围与字段白名单。
+
+    model_id 给定时只返回该模型；未发布、跨组织或不存在一律返回空列表，不泄露存在性。
+    """
+    scope = _catalog_scope_or_raise(main, ctx)
+    _catalog_registry_or_raise(main)
+    groups = read_model_groups(main.REGISTRY_DB)
+    online = _online_models(main.REGISTRY_DB)
+    models = [
+        catalog_model_payload(group, online)
+        for group in groups
+        if _catalog_visible_group(group, scope or {})
+        and (model_id is None or str(group.get("id") or "") == model_id)
+    ]
+    return {
+        "sampled_at": _now_iso(),
+        "pricing_note": _CATALOG_PRICE_NOTE,
+        "models": models,
+    }
 
 
 @router.get("/api/catalog/models")
@@ -1533,26 +1600,11 @@ async def catalog_models(request: Request) -> JSONResponse:
     ctx = main._session(request)
     if ctx is None:
         return main._unauthorized()
-    scope, error = _catalog_scope_or_error(main, ctx)
-    if error is not None:
-        return error
-    error = _catalog_registry_or_error(main)
-    if error is not None:
-        return error
-    groups = read_model_groups(main.REGISTRY_DB)
-    online = _online_models(main.REGISTRY_DB)
-    models = [
-        catalog_model_payload(group, online)
-        for group in groups
-        if _catalog_visible_group(group, scope or {})
-    ]
-    return JSONResponse(
-        {
-            "sampled_at": _now_iso(),
-            "pricing_note": _CATALOG_PRICE_NOTE,
-            "models": models,
-        }
-    )
+    try:
+        body = query_catalog_models(main, ctx)
+    except QueryRejected as exc:
+        return JSONResponse(exc.body, status_code=exc.status_code)
+    return JSONResponse(body)
 
 
 @router.get("/api/catalog/models/{model_id}")
@@ -1562,25 +1614,19 @@ async def catalog_model_detail(request: Request, model_id: str) -> JSONResponse:
     ctx = main._session(request)
     if ctx is None:
         return main._unauthorized()
-    scope, error = _catalog_scope_or_error(main, ctx)
-    if error is not None:
-        return error
-    error = _catalog_registry_or_error(main)
-    if error is not None:
-        return error
-    for group in read_model_groups(main.REGISTRY_DB):
-        if str(group.get("id") or "") != model_id:
-            continue
-        if not _catalog_visible_group(group, scope or {}):
-            break
-        return JSONResponse(
-            {
-                "sampled_at": _now_iso(),
-                "pricing_note": _CATALOG_PRICE_NOTE,
-                "model": catalog_model_payload(group, _online_models(main.REGISTRY_DB)),
-            }
-        )
-    return JSONResponse({"error": "catalog_model_not_found", "detail": "找不到这个模型。"}, status_code=404)
+    try:
+        body = query_catalog_models(main, ctx, model_id=model_id)
+    except QueryRejected as exc:
+        return JSONResponse(exc.body, status_code=exc.status_code)
+    if not body["models"]:
+        return JSONResponse({"error": "catalog_model_not_found", "detail": "找不到这个模型。"}, status_code=404)
+    return JSONResponse(
+        {
+            "sampled_at": body["sampled_at"],
+            "pricing_note": body["pricing_note"],
+            "model": body["models"][0],
+        }
+    )
 
 
 def filter_quotas_for_scope(main: Any, ctx: dict[str, Any], policies: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1736,6 +1782,15 @@ async def sync_quota_spend(request: Request) -> JSONResponse:
     return JSONResponse({"synced": len(entries), "policies": policies})
 
 
+@router.get("/api/mcp-policy")
+async def mcp_policy(request: Request) -> JSONResponse:
+    """MCP 桥接治理只读接口：当前策略、默认值与凭证元数据（永不返回明文/密文）。"""
+    main = _main()
+    if main._session(request) is None:
+        return main._unauthorized()
+    return JSONResponse({"sampled_at": _now_iso(), **mcp_policy_payload(main.REGISTRY_DB)})
+
+
 @router.get("/api/routing-policy")
 async def routing_policy(request: Request) -> JSONResponse:
     main = _main()
@@ -1845,9 +1900,15 @@ async def route_preview(request: Request) -> JSONResponse:
     return JSONResponse(data)
 
 
-@router.get("/api/denied-requests")
-async def denied_requests(request: Request, status_code: int | None = None, reason: str | None = None, limit: int = 100):
-    """被拒请求（M9.3）：逐角色按 permissions.evaluate(role, "audit.read", bound) 鉴权。
+def query_denied_requests(
+    main: Any,
+    ctx: dict[str, Any],
+    *,
+    status_code: int | None = None,
+    reason: str | None = None,
+    limit: int = 100,
+) -> dict[str, Any]:
+    """被拒请求共用查询（M9.3）：路由与对话工具共用逐角色鉴权、组织范围与字段白名单。
 
     - platform_admin / ops / internal_readonly（不受限）看全部行：ops 按 US-SEC-03 场景 4
       保留查看全部，audit.read 的「配置类」过滤只用于变更记录，不在此处收窄。
@@ -1856,10 +1917,6 @@ async def denied_requests(request: Request, status_code: int | None = None, reas
       绑定组织且非空的记录；旧库没有该列时无法证明归属，返回空列表（失败关闭，不泄露全部行）。
     - 其余角色（org_member / internal_member / machine / 无角色）按矩阵 403。
     """
-    main = _main()
-    ctx = main._session(request)
-    if ctx is None:
-        return main._unauthorized()
     from server.auth import bindings
 
     role = main._role_of(ctx.get("account_id"))
@@ -1871,11 +1928,19 @@ async def denied_requests(request: Request, status_code: int | None = None, reas
             bound = False
     decision = main.evaluate(role, "audit.read", bound=bound)
     if not decision.allowed:
-        return main._forbidden("audit.read", reason=decision.reason, message="当前账号无权查看被拒请求。")
-    if not isinstance(limit, int) or limit <= 0 or limit > 500:
-        return JSONResponse({"error": "invalid_parameters", "detail": "limit 必须在 1–500"}, status_code=422)
+        raise QueryRejected(
+            403,
+            {
+                "error": "forbidden",
+                "action": "audit.read",
+                "reason": decision.reason,
+                "message": "当前账号无权查看被拒请求。",
+            },
+        )
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0 or limit > 500:
+        raise QueryRejected(422, {"error": "invalid_parameters", "detail": "limit 必须在 1–500"})
     if status_code is not None and status_code not in (401, 413, 415, 429):
-        return JSONResponse({"error": "invalid_parameters", "detail": "status_code 只能是 401/413/415/429"}, status_code=422)
+        raise QueryRejected(422, {"error": "invalid_parameters", "detail": "status_code 只能是 401/413/415/429"})
 
     restricted = decision.scope == "org"
     org_ids: list[str] = []
@@ -1884,7 +1949,15 @@ async def denied_requests(request: Request, status_code: int | None = None, reas
         if scope.get("unrestricted"):
             restricted = False
         elif scope.get("invalid"):
-            return main._forbidden("audit.read", reason="no_binding", message="当前账号没有有效的组织绑定，无权查看被拒请求。")
+            raise QueryRejected(
+                403,
+                {
+                    "error": "forbidden",
+                    "action": "audit.read",
+                    "reason": "no_binding",
+                    "message": "当前账号没有有效的组织绑定，无权查看被拒请求。",
+                },
+            )
         else:
             org_ids = [
                 str(item)
@@ -1894,17 +1967,17 @@ async def denied_requests(request: Request, status_code: int | None = None, reas
     try:
         conn = _ro(main.USAGE_DB)
     except sqlite3.Error:
-        return JSONResponse({"error": "denied_requests_unreadable"}, status_code=503)
+        raise QueryRejected(503, {"error": "denied_requests_unreadable"}) from None
     if conn is None:
-        return JSONResponse({"error": "usage_store_not_configured"}, status_code=503)
+        raise QueryRejected(503, {"error": "usage_store_not_configured"})
     try:
         if not _table_exists(conn, "rejected_requests"):
-            return JSONResponse(
+            raise QueryRejected(
+                503,
                 {
                     "error": "denied_requests_not_ready",
                     "detail": "用量库还没有 rejected_requests 表，先运行 admin migrate --usage <path> 补齐",
                 },
-                status_code=503,
             )
         table_columns = {
             str(row[1]) for row in conn.execute("PRAGMA table_info(rejected_requests)").fetchall()
@@ -1912,9 +1985,9 @@ async def denied_requests(request: Request, status_code: int | None = None, reas
         has_org_column = "organization_id" in table_columns
         if restricted and not has_org_column:
             # 旧库没有 organization_id 列：无法证明哪条属于绑定组织，失败关闭返回空列表
-            return JSONResponse({"sampled_at": _now_iso(), "rejected": []})
+            return {"sampled_at": _now_iso(), "rejected": []}
         if restricted and not org_ids:
-            return JSONResponse({"sampled_at": _now_iso(), "rejected": []})
+            return {"sampled_at": _now_iso(), "rejected": []}
         columns = "id, ts, request_id, path, status_code, reason, key_prefix, source_ip, client_id, detail"
         columns += ", organization_id" if has_org_column else ", NULL AS organization_id"
         clauses = []
@@ -1943,7 +2016,21 @@ async def denied_requests(request: Request, status_code: int | None = None, reas
             ).fetchall()
         ]
     except sqlite3.Error:
-        return JSONResponse({"error": "denied_requests_unreadable"}, status_code=503)
+        raise QueryRejected(503, {"error": "denied_requests_unreadable"}) from None
     finally:
         conn.close()
-    return JSONResponse({"sampled_at": _now_iso(), "rejected": rows})
+    return {"sampled_at": _now_iso(), "rejected": rows}
+
+
+@router.get("/api/denied-requests")
+async def denied_requests(request: Request, status_code: int | None = None, reason: str | None = None, limit: int = 100):
+    """被拒请求（M9.3）：逐角色按 permissions.evaluate(role, "audit.read", bound) 鉴权。"""
+    main = _main()
+    ctx = main._session(request)
+    if ctx is None:
+        return main._unauthorized()
+    try:
+        body = query_denied_requests(main, ctx, status_code=status_code, reason=reason, limit=limit)
+    except QueryRejected as exc:
+        return JSONResponse(exc.body, status_code=exc.status_code)
+    return JSONResponse(body)

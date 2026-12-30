@@ -1,6 +1,6 @@
 //! 迁移版本规格与三库静态迁移表。
 //!
-//! 纯数据：版本号从 1 开始，步骤只有「整条 SQL」与「缺才加列」两种形状。
+//! 纯数据：版本号从 1 开始，步骤有「整条 SQL」「缺才加列」「列在才执行」三种形状。
 //! 修改这里就是改迁移链：版本号保持有序，既有版本的内容与顺序不可改。
 
 pub(crate) const EXIT_OK: i32 = 0;
@@ -14,7 +14,7 @@ pub(crate) const MIGRATIONS_DDL: &str = "CREATE TABLE IF NOT EXISTS schema_migra
     applied_at TEXT NOT NULL
 )";
 
-/// 一个迁移步骤。两种形状让「全新库」「只有核心列的老库」「半新半旧的库」都收敛到同一形状，
+/// 一个迁移步骤。三种形状让「全新库」「只有核心列的老库」「半新半旧的库」都收敛到同一形状，
 /// 重复跑是空操作。
 pub(crate) enum Step {
     /// 建表、建索引这类用 `IF NOT EXISTS` 写的语句。
@@ -24,6 +24,12 @@ pub(crate) enum Step {
         table: &'static str,
         column: &'static str,
         ddl: &'static str,
+    },
+    /// 列存在才执行：给既有版本补兼容（老库有旧列才回填/删除，新形状库没有该列时跳过）。
+    SqlIfColumn {
+        table: &'static str,
+        column: &'static str,
+        sql: &'static str,
     },
 }
 
@@ -318,6 +324,22 @@ pub(crate) const REGISTRY: &[Migration] = &[
             Step::Sql("ALTER TABLE quota_policies_v11 RENAME TO quota_policies"),
         ],
     },
+    Migration {
+        version: 12,
+        name: "mcp bridge switch",
+        steps: &[Step::AddColumn {
+            table: "endpoints",
+            column: "mcp_bridge_enabled",
+            ddl: "ALTER TABLE endpoints ADD COLUMN mcp_bridge_enabled INTEGER NOT NULL DEFAULT 0",
+        }],
+    },
+    Migration {
+        version: 13,
+        name: "mcp credentials",
+        steps: &[Step::Sql(
+            "CREATE TABLE IF NOT EXISTS mcp_credentials (origin TEXT PRIMARY KEY, ciphertext TEXT NOT NULL, fingerprint TEXT NOT NULL, hint TEXT NOT NULL, updated_at TEXT NOT NULL)",
+        )],
+    },
 ];
 
 // ─── 身份库：核心表 → 展示名 → 密钥归属列 → 密钥签发列 ──────────────────────
@@ -545,15 +567,24 @@ pub(crate) const KEYS: &[Migration] = &[
             Step::Sql(
                 "INSERT OR IGNORE INTO projects (id, tenant_id, name, enabled) SELECT id, tenant_id, name, enabled FROM dictionary_entries WHERE kind = 'project'",
             ),
-            Step::Sql(
-                "UPDATE virtual_keys SET user_id = subject_id WHERE user_id IS NULL AND EXISTS (SELECT 1 FROM subjects s WHERE s.id = virtual_keys.subject_id AND s.kind = 'person')",
-            ),
-            Step::Sql(
-                "UPDATE virtual_keys SET agent_id = subject_id WHERE agent_id IS NULL AND EXISTS (SELECT 1 FROM subjects s WHERE s.id = virtual_keys.subject_id AND s.kind = 'agent')",
-            ),
-            Step::Sql(
-                "UPDATE virtual_keys SET organization_id = (SELECT s.org_id FROM subjects s WHERE s.id = virtual_keys.subject_id) WHERE organization_id IS NULL AND EXISTS (SELECT 1 FROM subjects s WHERE s.id = virtual_keys.subject_id)",
-            ),
+            // 三条密钥回填按 subject_id 列探测：老库有旧归属列才执行；新形状库没有该列时跳过。
+            // 只填空列；同标识用户 / 智能体跨租户、或旧 person 对应的用户已在其他组织有成员关系时，
+            // 视为跨组织冲突不回填归属列，避免把老密钥转给别的组织。
+            Step::SqlIfColumn {
+                table: "virtual_keys",
+                column: "subject_id",
+                sql: "UPDATE virtual_keys SET user_id = subject_id WHERE user_id IS NULL AND EXISTS (SELECT 1 FROM subjects s WHERE s.id = virtual_keys.subject_id AND s.kind = 'person' AND EXISTS (SELECT 1 FROM users u WHERE u.id = s.id AND u.tenant_id = s.tenant_id) AND NOT EXISTS (SELECT 1 FROM organization_memberships m WHERE m.user_id = s.id AND m.organization_id <> s.org_id))",
+            },
+            Step::SqlIfColumn {
+                table: "virtual_keys",
+                column: "subject_id",
+                sql: "UPDATE virtual_keys SET agent_id = subject_id WHERE agent_id IS NULL AND EXISTS (SELECT 1 FROM subjects s WHERE s.id = virtual_keys.subject_id AND s.kind = 'agent' AND EXISTS (SELECT 1 FROM agents a WHERE a.id = s.id AND a.tenant_id = s.tenant_id))",
+            },
+            Step::SqlIfColumn {
+                table: "virtual_keys",
+                column: "subject_id",
+                sql: "UPDATE virtual_keys SET organization_id = (SELECT s.org_id FROM subjects s WHERE s.id = virtual_keys.subject_id) WHERE organization_id IS NULL AND EXISTS (SELECT 1 FROM subjects s WHERE s.id = virtual_keys.subject_id AND (s.kind NOT IN ('person', 'agent') OR (s.kind = 'person' AND EXISTS (SELECT 1 FROM users u WHERE u.id = s.id AND u.tenant_id = s.tenant_id) AND NOT EXISTS (SELECT 1 FROM organization_memberships m WHERE m.user_id = s.id AND m.organization_id <> s.org_id)) OR (s.kind = 'agent' AND EXISTS (SELECT 1 FROM agents a WHERE a.id = s.id AND a.tenant_id = s.tenant_id))))",
+            },
         ],
     },
     Migration {
@@ -561,9 +592,10 @@ pub(crate) const KEYS: &[Migration] = &[
         name: "backfill org memberships for migrated subjects",
         steps: &[
             // v7 把旧 person 主体迁进 users，但没建组织成员关系；新模型数据面要求用户具备
-            // 启用中的组织成员关系，这里按旧主体所属组织补一条（已有行不动）。
+            // 启用中的组织成员关系，这里按旧主体所属组织补一条（已有同组织行不动）。
+            // 只补同租户且尚无其他组织成员关系的用户，避免把组织可见性带给别的组织或租户。
             Step::Sql(
-                "INSERT OR IGNORE INTO organization_memberships (user_id, organization_id, user_role, enabled) SELECT s.id, s.org_id, 'org_member', CASE WHEN s.enabled <> 0 THEN 1 ELSE 0 END FROM subjects s JOIN users u ON u.id = s.id WHERE s.kind = 'person'",
+                "INSERT OR IGNORE INTO organization_memberships (user_id, organization_id, user_role, enabled) SELECT s.id, s.org_id, 'org_member', CASE WHEN s.enabled <> 0 THEN 1 ELSE 0 END FROM subjects s JOIN users u ON u.id = s.id WHERE s.kind = 'person' AND u.tenant_id = s.tenant_id AND NOT EXISTS (SELECT 1 FROM organization_memberships m WHERE m.user_id = s.id AND m.organization_id <> s.org_id)",
             ),
         ],
     },
@@ -571,15 +603,13 @@ pub(crate) const KEYS: &[Migration] = &[
         version: 9,
         name: "drop legacy subjects and virtual_keys.subject_id",
         steps: &[
-            // 重建 virtual_keys 去掉 subject_id（SQLite 只能换表）；旧行的新归属列已由 v7/v8 回填。
-            Step::Sql(
-                "CREATE TABLE virtual_keys_v9 (\n                   id TEXT PRIMARY KEY,\n                   tenant_id TEXT NOT NULL,\n                   key_hash TEXT NOT NULL UNIQUE,\n                   enabled INTEGER NOT NULL,\n                   default_project_id TEXT,\n                   default_application_id TEXT,\n                   default_tool_id TEXT,\n                   expires_at TEXT,\n                   key_prefix TEXT,\n                   created_at TEXT,\n                   note TEXT,\n                   allowed_models TEXT,\n                   user_id TEXT,\n                   organization_id TEXT,\n                   team_id TEXT,\n                   project_id TEXT,\n                   agent_id TEXT,\n                   is_service_account INTEGER NOT NULL DEFAULT 0,\n                   metadata TEXT\n                 )",
-            ),
-            Step::Sql(
-                "INSERT INTO virtual_keys_v9 (id, tenant_id, key_hash, enabled, default_project_id, default_application_id, default_tool_id, expires_at, key_prefix, created_at, note, allowed_models, user_id, organization_id, team_id, project_id, agent_id, is_service_account, metadata) SELECT id, tenant_id, key_hash, enabled, default_project_id, default_application_id, default_tool_id, expires_at, key_prefix, created_at, note, allowed_models, user_id, organization_id, team_id, project_id, agent_id, is_service_account, metadata FROM virtual_keys",
-            ),
-            Step::Sql("DROP TABLE virtual_keys"),
-            Step::Sql("ALTER TABLE virtual_keys_v9 RENAME TO virtual_keys"),
+            // 只删 subject_id 一列，其余列与值（含手工补的 blocked / key_alias）原样保留；
+            // 没有该列的新形状库跳过。旧行新归属列已由 v7/v8 回填。
+            Step::SqlIfColumn {
+                table: "virtual_keys",
+                column: "subject_id",
+                sql: "ALTER TABLE virtual_keys DROP COLUMN subject_id",
+            },
             Step::Sql("DROP TABLE subjects"),
             // 项目已迁入 projects（v7）；归属字典不再保留 project 旧行与旧约束入口。
             Step::Sql("DELETE FROM dictionary_entries WHERE kind = 'project'"),
@@ -616,6 +646,25 @@ pub(crate) const KEYS: &[Migration] = &[
             column: "key_alias",
             ddl: "ALTER TABLE virtual_keys ADD COLUMN key_alias TEXT",
         }],
+    },
+    Migration {
+        version: 14,
+        name: "display names and dictionary cleanup",
+        steps: &[
+            // v7 只写了 users.name；用户列表、搜索与详情读 display_name，从同一行回填。
+            Step::Sql(
+                "UPDATE users SET display_name = name WHERE display_name IS NULL AND name IS NOT NULL",
+            ),
+            // 按新模型重建字典表：只保留 application / tool，去掉 project 旧约束入口；残留 project 行直接删除。
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS dictionary_entries_v14 (\n                   kind TEXT NOT NULL CHECK(kind IN ('application','tool')),\n                   id TEXT NOT NULL,\n                   tenant_id TEXT NOT NULL,\n                   name TEXT,\n                   enabled INTEGER NOT NULL,\n                   PRIMARY KEY (kind, id)\n                 )",
+            ),
+            Step::Sql(
+                "INSERT INTO dictionary_entries_v14 (kind, id, tenant_id, name, enabled) SELECT kind, id, tenant_id, name, enabled FROM dictionary_entries WHERE kind IN ('application', 'tool')",
+            ),
+            Step::Sql("DROP TABLE dictionary_entries"),
+            Step::Sql("ALTER TABLE dictionary_entries_v14 RENAME TO dictionary_entries"),
+        ],
     },
 ];
 
@@ -816,7 +865,35 @@ pub(crate) const USAGE: &[Migration] = &[
                 "CREATE TABLE IF NOT EXISTS usage_daily_v6 (\n                   day            TEXT NOT NULL,\n                   org_id         TEXT NOT NULL,\n                   org_kind       TEXT NOT NULL,\n                   project_id     TEXT NOT NULL,\n                   application_id TEXT NOT NULL,\n                   virtual_key_id TEXT NOT NULL,\n                   model          TEXT NOT NULL,\n                   provider       TEXT NOT NULL,\n                   endpoint_id    TEXT NOT NULL,\n                   status_code    INTEGER NOT NULL,\n                   calls          INTEGER NOT NULL,\n                   failed         INTEGER NOT NULL,\n                   rejected       INTEGER NOT NULL,\n                   tokens_in      INTEGER NOT NULL,\n                   tokens_out     INTEGER NOT NULL,\n                   cached_tokens  INTEGER NOT NULL,\n                   not_captured   INTEGER NOT NULL,\n                   last_ts        TEXT NOT NULL,\n                   user_id        TEXT NOT NULL DEFAULT '',\n                   team_id        TEXT NOT NULL DEFAULT '',\n                   agent_id       TEXT NOT NULL DEFAULT '',\n                   PRIMARY KEY (day, org_id, org_kind, project_id, application_id, virtual_key_id, user_id, team_id, agent_id, model, provider, endpoint_id, status_code)\n                 )",
             ),
             Step::Sql(
-                "INSERT INTO usage_daily_v6 (day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code, calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts, user_id, team_id, agent_id) SELECT day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code, calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts, user_id, team_id, agent_id FROM usage_daily",
+                r#"INSERT INTO usage_daily_v6 (
+        day, org_id, org_kind, project_id, application_id, virtual_key_id,
+        user_id, team_id, agent_id, model, provider, endpoint_id, status_code,
+        calls, failed, rejected, tokens_in, tokens_out, cached_tokens, not_captured, last_ts
+    )
+    SELECT
+        date(substr(ts, 1, 19), printf('%+d minutes', COALESCE((SELECT CAST(value AS INTEGER) FROM usage_meta WHERE key = 'day_offset_minutes'), 0))),
+        COALESCE(org_id, ''),
+        COALESCE(org_kind, ''),
+        COALESCE(project_id, ''),
+        COALESCE(application_id, ''),
+        COALESCE(virtual_key_id, ''),
+        COALESCE(user_id, ''),
+        COALESCE(team_id, ''),
+        COALESCE(agent_id, ''),
+        COALESCE(model, ''),
+        COALESCE(provider, ''),
+        COALESCE(endpoint_id, ''),
+        COALESCE(status_code, 0),
+        COUNT(*),
+        COALESCE(SUM(CASE WHEN status_code >= 500 THEN 1 ELSE 0 END), 0),
+        COALESCE(SUM(CASE WHEN status_code IN (401, 429) THEN 1 ELSE 0 END), 0),
+        COALESCE(SUM(tokens_in), 0),
+        COALESCE(SUM(tokens_out), 0),
+        COALESCE(SUM(cached_tokens), 0),
+        COALESCE(SUM(CASE WHEN usage_state = 'not_captured' THEN 1 ELSE 0 END), 0),
+        COALESCE(MAX(ts), '')
+    FROM usage_events
+    GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13"#,
             ),
             Step::Sql("DROP TABLE usage_daily"),
             Step::Sql("ALTER TABLE usage_daily_v6 RENAME TO usage_daily"),
@@ -830,5 +907,24 @@ pub(crate) const USAGE: &[Migration] = &[
             column: "organization_id",
             ddl: "ALTER TABLE rejected_requests ADD COLUMN organization_id TEXT",
         }],
+    },
+    Migration {
+        version: 8,
+        name: "mcp tool call accounting",
+        steps: &[
+            Step::AddColumn {
+                table: "usage_events",
+                column: "mcp_tool_calls",
+                ddl: "ALTER TABLE usage_events ADD COLUMN mcp_tool_calls INTEGER",
+            },
+            Step::AddColumn {
+                table: "usage_events",
+                column: "mcp_rounds",
+                ddl: "ALTER TABLE usage_events ADD COLUMN mcp_rounds INTEGER",
+            },
+            Step::Sql(
+                "CREATE TABLE IF NOT EXISTS mcp_tool_calls (request_id TEXT NOT NULL, call_index INTEGER NOT NULL, round INTEGER NOT NULL, server_name TEXT NOT NULL, tool_name TEXT NOT NULL, outcome TEXT NOT NULL, duration_ms INTEGER NOT NULL, PRIMARY KEY (request_id, call_index))",
+            ),
+        ],
     },
 ];

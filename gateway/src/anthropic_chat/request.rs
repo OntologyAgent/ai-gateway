@@ -8,11 +8,16 @@
 //! - `system`（字符串或文本块数组）→ 首条 `role: "system"` 消息；
 //! - `tool_use` → assistant 的 `tool_calls`（arguments 序列化成 JSON 字符串）；
 //! - `tool_result` → `role: "tool"` 消息（紧跟在当前 user 消息之前）；
+//! - 成对的 `mcp_tool_use` / `mcp_tool_result` → 同上标准工具调用与工具结果（结果只保留
+//!   文本，配对优先同一条 assistant 消息，兼容紧邻下一条 user 消息）；`mcp_tool_listing`、
+//!   顶层 `mcp_servers`、`tools` 中的 `mcp_toolset` 与其余残缺/孤立 MCP 块丢弃 + 诊断；
 //! - `image`（base64 / url）→ OpenAI 的 `image_url` 内容块；
 //! - `tools` → OpenAI function 工具定义；`tool_choice` 四种取值一一映射；
 //! - `thinking` / `output_config` / 其它 Anthropic 专有字段 → 丢弃 + 诊断。
 //!
 //! 诊断只记字段路径，不记字段值（与 wire/diagnostics.rs 的零泄露约束一致）。
+
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Map, Value};
 
@@ -66,8 +71,43 @@ fn note(diagnostics: &mut Vec<Diagnostic>, code: &'static str, path: impl Into<S
     diagnostics.push(Diagnostic::new(code, path, DiagnosticLevel::Warn));
 }
 
+/// #349：桥接分支的请求转换上下文。已发现并映射好的 MCP 工具作为普通函数工具追加给上游；
+/// 历史 MCP 块的名称映射复用 #350 的配对与改写规则，上下文只在此处携带权威映射。
+#[derive(Debug, Clone, Default)]
+pub struct BridgeContext {
+    pub tools: Vec<BridgeTool>,
+}
+
+impl BridgeContext {
+    /// 已启用工具的原 MCP 名称 → 上游函数名；不在表内即未启用或已从本次列表消失。
+    fn mapped_upstream_name(&self, server_name: &str, tool_name: &str) -> Option<&str> {
+        self.tools
+            .iter()
+            .find(|tool| tool.server_name == server_name && tool.tool_name == tool_name)
+            .map(|tool| tool.upstream_name.as_str())
+    }
+}
+
+/// 一个已启用并完成确定性命名映射的 MCP 工具。
+#[derive(Debug, Clone)]
+pub struct BridgeTool {
+    pub upstream_name: String,
+    pub server_name: String,
+    pub tool_name: String,
+    pub description: Option<String>,
+    pub parameters: Value,
+}
+
 /// Anthropic Messages 请求体 → OpenAI Chat Completions 请求体。
 pub fn to_chat_request(input: &Value) -> Result<UpstreamRequest, ConversionError> {
+    to_chat_request_with_bridge(input, None)
+}
+
+/// 带桥接上下文的转换入口：普通非 MCP 工具按原顺序转换，桥接工具追加在后。
+pub fn to_chat_request_with_bridge(
+    input: &Value,
+    bridge: Option<&BridgeContext>,
+) -> Result<UpstreamRequest, ConversionError> {
     let Some(object) = input.as_object() else {
         return Err(ConversionError::new("request body must be a JSON object"));
     };
@@ -83,6 +123,8 @@ pub fn to_chat_request(input: &Value) -> Result<UpstreamRequest, ConversionError
 
     let mut diagnostics = Vec::new();
     let mut out_messages: Vec<Value> = Vec::new();
+    let pairing = plan_mcp_pairs(messages);
+    let bridge_history = bridge.map(|context| plan_bridge_history(messages, &pairing, context));
 
     if let Some(system) = object.get("system") {
         if let Some(text) = system_text(system, &mut diagnostics) {
@@ -111,10 +153,22 @@ pub fn to_chat_request(input: &Value) -> Result<UpstreamRequest, ConversionError
         };
         let content = message.get("content");
         match role {
-            "user" => convert_user_message(content, index, &mut out_messages, &mut diagnostics),
-            "assistant" => {
-                convert_assistant_message(content, index, &mut out_messages, &mut diagnostics)
-            }
+            "user" => convert_user_message(
+                content,
+                index,
+                &pairing,
+                bridge_history.as_ref(),
+                &mut out_messages,
+                &mut diagnostics,
+            ),
+            "assistant" => convert_assistant_message(
+                content,
+                index,
+                &pairing,
+                bridge_history.as_ref(),
+                &mut out_messages,
+                &mut diagnostics,
+            ),
             _ => note(
                 &mut diagnostics,
                 DIAG_ROLE_UNSUPPORTED,
@@ -158,7 +212,7 @@ pub fn to_chat_request(input: &Value) -> Result<UpstreamRequest, ConversionError
         }
     }
 
-    convert_tools(object, &mut out, &mut diagnostics);
+    convert_tools(object, &mut out, &mut diagnostics, bridge);
     convert_tool_choice(object, &mut out, &mut diagnostics);
 
     const HANDLED: &[&str] = &[
@@ -219,9 +273,163 @@ fn system_text(system: &Value, diagnostics: &mut Vec<Diagnostic>) -> Option<Stri
     }
 }
 
+/// MCP 历史块配对结果：只记录已配对的块坐标，改写阶段再决定输出或诊断。
+#[derive(Default)]
+struct McpPairing {
+    paired_calls: HashSet<(usize, usize)>,
+    paired_results: HashSet<(usize, usize)>,
+}
+
+struct McpCall<'a> {
+    id: &'a str,
+    name: &'a str,
+    input: &'a Value,
+}
+
+fn valid_mcp_call(block: &Value) -> Option<McpCall<'_>> {
+    let id = block
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())?;
+    let name = block
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())?;
+    let input = block.get("input").filter(|value| value.is_object())?;
+    Some(McpCall { id, name, input })
+}
+
+fn valid_mcp_result(block: &Value) -> Option<&str> {
+    let tool_use_id = block
+        .get("tool_use_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())?;
+    let content = block.get("content")?;
+    if content.is_string() || content.is_array() {
+        Some(tool_use_id)
+    } else {
+        None
+    }
+}
+
+/// 按整个 messages 数组预计算 MCP 调用与结果的配对：
+/// 主口径为同一条 assistant 消息内排在调用之后的匹配结果，兼容口径为紧邻下一条
+/// user 消息内的匹配结果；同一调用只认历史顺序第一条有效结果。
+fn plan_mcp_pairs(messages: &[Value]) -> McpPairing {
+    let mut pairing = McpPairing::default();
+    let mut used_call_ids: HashSet<String> = HashSet::new();
+    for (index, message) in messages.iter().enumerate() {
+        let Some(object) = message.as_object() else {
+            continue;
+        };
+        if object.get("role").and_then(Value::as_str) != Some("assistant") {
+            continue;
+        }
+        let Some(blocks) = object.get("content").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut pending: Vec<(usize, String)> = Vec::new();
+        for (block_index, block) in blocks.iter().enumerate() {
+            match block.get("type").and_then(Value::as_str) {
+                Some("mcp_tool_use") => {
+                    if let Some(call) = valid_mcp_call(block) {
+                        let duplicate = used_call_ids.contains(call.id)
+                            || pending.iter().any(|(_, id)| id == call.id);
+                        if !duplicate {
+                            pending.push((block_index, call.id.to_string()));
+                        }
+                    }
+                }
+                Some("mcp_tool_result") => {
+                    let Some(result_id) = valid_mcp_result(block) else {
+                        continue;
+                    };
+                    if let Some(pos) = pending.iter().position(|(_, id)| id == result_id) {
+                        let (call_block_index, call_id) = pending.remove(pos);
+                        pairing.paired_calls.insert((index, call_block_index));
+                        pairing.paired_results.insert((index, block_index));
+                        used_call_ids.insert(call_id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if pending.is_empty() {
+            continue;
+        }
+        let Some(next) = messages.get(index + 1).and_then(Value::as_object) else {
+            continue;
+        };
+        if next.get("role").and_then(Value::as_str) != Some("user") {
+            continue;
+        }
+        let Some(next_blocks) = next.get("content").and_then(Value::as_array) else {
+            continue;
+        };
+        for (block_index, block) in next_blocks.iter().enumerate() {
+            if block.get("type").and_then(Value::as_str) != Some("mcp_tool_result") {
+                continue;
+            }
+            let Some(result_id) = valid_mcp_result(block) else {
+                continue;
+            };
+            if let Some(pos) = pending.iter().position(|(_, id)| id == result_id) {
+                let (call_block_index, call_id) = pending.remove(pos);
+                pairing.paired_calls.insert((index, call_block_index));
+                pairing.paired_results.insert((index + 1, block_index));
+                used_call_ids.insert(call_id);
+            }
+        }
+    }
+    pairing
+}
+
+/// 桥接分支的历史 MCP 块处理结果：已配对调用映射出的上游函数名与可保留的调用编号。
+#[derive(Default)]
+struct BridgeHistory {
+    call_names: HashMap<(usize, usize), String>,
+    eligible_ids: HashSet<String>,
+}
+
+/// 按本次启用映射表解析已配对调用；`server_name` 缺失、服务器未声明、工具未启用或不在本次
+/// `tools/list` 的调用不进表，其配对结果也因编号不在表内一起丢弃。
+fn plan_bridge_history(
+    messages: &[Value],
+    pairing: &McpPairing,
+    bridge: &BridgeContext,
+) -> BridgeHistory {
+    let mut history = BridgeHistory::default();
+    for &(message_index, block_index) in &pairing.paired_calls {
+        let Some(block) = messages
+            .get(message_index)
+            .and_then(|message| message.get("content"))
+            .and_then(Value::as_array)
+            .and_then(|blocks| blocks.get(block_index))
+        else {
+            continue;
+        };
+        let Some(call) = valid_mcp_call(block) else {
+            continue;
+        };
+        let Some(server_name) = block.get("server_name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(upstream_name) = bridge.mapped_upstream_name(server_name, call.name) else {
+            continue;
+        };
+        history
+            .call_names
+            .insert((message_index, block_index), upstream_name.to_string());
+        history.eligible_ids.insert(call.id.to_string());
+    }
+    history
+}
+
 fn convert_user_message(
     content: Option<&Value>,
     index: usize,
+    pairing: &McpPairing,
+    bridge_history: Option<&BridgeHistory>,
     out: &mut Vec<Value>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -287,6 +495,46 @@ fn convert_user_message(
                             "content": text,
                         }));
                     }
+                    Some("mcp_tool_result") => {
+                        if pairing.paired_results.contains(&(index, block_index)) {
+                            let Some(tool_use_id) =
+                                block.get("tool_use_id").and_then(Value::as_str)
+                            else {
+                                note(diagnostics, DIAG_TOOL_RESULT_INCOMPLETE, path);
+                                continue;
+                            };
+                            if let Some(history) = bridge_history {
+                                if !history.eligible_ids.contains(tool_use_id) {
+                                    note(diagnostics, DIAG_BLOCK_IGNORED, path);
+                                    continue;
+                                }
+                            }
+                            flush_user_parts(&mut parts, only_text, out);
+                            only_text = true;
+                            let text = block
+                                .get("content")
+                                .map(|value| flatten_tool_result(value, &path, diagnostics))
+                                .unwrap_or_default();
+                            out.push(json!({
+                                "role": "tool",
+                                "tool_call_id": tool_use_id,
+                                "content": text,
+                            }));
+                        } else if valid_mcp_result(block).is_some() {
+                            note(diagnostics, DIAG_BLOCK_IGNORED, path);
+                        } else {
+                            note(diagnostics, DIAG_TOOL_RESULT_INCOMPLETE, path);
+                        }
+                    }
+                    Some("mcp_tool_use") => {
+                        let code = if valid_mcp_call(block).is_some() {
+                            DIAG_BLOCK_IGNORED
+                        } else {
+                            DIAG_TOOL_USE_INCOMPLETE
+                        };
+                        note(diagnostics, code, path);
+                    }
+                    Some("mcp_tool_listing") => note(diagnostics, DIAG_BLOCK_IGNORED, path),
                     Some("thinking") | Some("redacted_thinking") => {
                         note(diagnostics, DIAG_THINKING_DROPPED, path);
                     }
@@ -332,6 +580,8 @@ fn flush_user_parts(parts: &mut Vec<Value>, only_text: bool, out: &mut Vec<Value
 fn convert_assistant_message(
     content: Option<&Value>,
     index: usize,
+    pairing: &McpPairing,
+    bridge_history: Option<&BridgeHistory>,
     out: &mut Vec<Value>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -345,6 +595,7 @@ fn convert_assistant_message(
     };
     let mut text = String::new();
     let mut tool_calls: Vec<Value> = Vec::new();
+    let mut emitted = false;
     match content {
         Value::String(value) => text.push_str(value),
         Value::Array(blocks) => {
@@ -377,6 +628,75 @@ fn convert_assistant_message(
                             _ => note(diagnostics, DIAG_TOOL_USE_INCOMPLETE, path),
                         }
                     }
+                    Some("mcp_tool_use") => {
+                        if pairing.paired_calls.contains(&(index, block_index)) {
+                            if let Some(call) = valid_mcp_call(block) {
+                                let mapped_name = match bridge_history {
+                                    Some(history) => history
+                                        .call_names
+                                        .get(&(index, block_index))
+                                        .map(String::as_str),
+                                    None => Some(call.name),
+                                };
+                                let Some(mapped_name) = mapped_name else {
+                                    note(diagnostics, DIAG_BLOCK_IGNORED, path);
+                                    continue;
+                                };
+                                let arguments = serde_json::to_string(call.input)
+                                    .unwrap_or_else(|_| "{}".to_string());
+                                tool_calls.push(json!({
+                                    "id": call.id,
+                                    "type": "function",
+                                    "function": {"name": mapped_name, "arguments": arguments},
+                                }));
+                            }
+                        } else {
+                            let code = if valid_mcp_call(block).is_some() {
+                                DIAG_BLOCK_IGNORED
+                            } else {
+                                DIAG_TOOL_USE_INCOMPLETE
+                            };
+                            note(diagnostics, code, path);
+                        }
+                    }
+                    Some("mcp_tool_result") => {
+                        let paired = pairing.paired_results.contains(&(index, block_index));
+                        if paired {
+                            let tool_use_id = block.get("tool_use_id").and_then(Value::as_str);
+                            if let Some(tool_use_id) = tool_use_id {
+                                if let Some(history) = bridge_history {
+                                    if !history.eligible_ids.contains(tool_use_id) {
+                                        note(diagnostics, DIAG_BLOCK_IGNORED, path);
+                                        continue;
+                                    }
+                                }
+                                // 结果块处拆段：先输出此前累积的文本与调用，再插工具消息。
+                                flush_assistant_parts(&mut text, &mut tool_calls, out);
+                                let result_text = block
+                                    .get("content")
+                                    .map(|value| flatten_tool_result(value, &path, diagnostics))
+                                    .unwrap_or_default();
+                                out.push(json!({
+                                    "role": "tool",
+                                    "tool_call_id": tool_use_id,
+                                    "content": result_text,
+                                }));
+                                emitted = true;
+                            } else {
+                                note(diagnostics, DIAG_TOOL_RESULT_INCOMPLETE, path);
+                            }
+                        } else {
+                            let code = if valid_mcp_result(block).is_some() {
+                                DIAG_BLOCK_IGNORED
+                            } else {
+                                DIAG_TOOL_RESULT_INCOMPLETE
+                            };
+                            note(diagnostics, code, path);
+                        }
+                    }
+                    Some("mcp_tool_listing") => {
+                        note(diagnostics, DIAG_BLOCK_IGNORED, path);
+                    }
                     Some("thinking") | Some("redacted_thinking") => {
                         note(diagnostics, DIAG_THINKING_DROPPED, path);
                     }
@@ -393,12 +713,22 @@ fn convert_assistant_message(
             return;
         }
     }
-    if text.is_empty() && tool_calls.is_empty() {
+    if !text.is_empty() || !tool_calls.is_empty() {
+        flush_assistant_parts(&mut text, &mut tool_calls, out);
+        emitted = true;
+    }
+    if !emitted {
         note(
             diagnostics,
             DIAG_EMPTY_MESSAGE_DROPPED,
             format!("messages[{index}]"),
         );
+    }
+}
+
+/// 把累积的 assistant 文本与工具调用输出为一条消息；两者皆空时不输出。
+fn flush_assistant_parts(text: &mut String, tool_calls: &mut Vec<Value>, out: &mut Vec<Value>) {
+    if text.is_empty() && tool_calls.is_empty() {
         return;
     }
     let mut message = Map::new();
@@ -406,12 +736,16 @@ fn convert_assistant_message(
     if text.is_empty() {
         message.insert("content".to_string(), Value::Null);
     } else {
-        message.insert("content".to_string(), json!(text));
+        message.insert("content".to_string(), json!(text.as_str()));
     }
     if !tool_calls.is_empty() {
-        message.insert("tool_calls".to_string(), Value::Array(tool_calls));
+        message.insert(
+            "tool_calls".to_string(),
+            Value::Array(std::mem::take(tool_calls)),
+        );
     }
     out.push(Value::Object(message));
+    text.clear();
 }
 
 fn image_part(block: &Value) -> Option<Value> {
@@ -457,12 +791,21 @@ fn convert_tools(
     object: &Map<String, Value>,
     out: &mut Map<String, Value>,
     diagnostics: &mut Vec<Diagnostic>,
+    bridge: Option<&BridgeContext>,
 ) {
     let Some(tools) = object.get("tools").and_then(Value::as_array) else {
         return;
     };
     let mut converted = Vec::new();
     for (index, tool) in tools.iter().enumerate() {
+        if tool.get("type").and_then(Value::as_str) == Some("mcp_toolset") {
+            note(
+                diagnostics,
+                DIAG_UNSUPPORTED_FIELD,
+                format!("tools[{index}]"),
+            );
+            continue;
+        }
         let Some(name) = tool.get("name").and_then(Value::as_str) else {
             note(
                 diagnostics,
@@ -482,6 +825,17 @@ fn convert_tools(
             .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
         function.insert("parameters".to_string(), parameters);
         converted.push(json!({"type": "function", "function": Value::Object(function)}));
+    }
+    if let Some(bridge) = bridge {
+        for tool in &bridge.tools {
+            let mut function = Map::new();
+            function.insert("name".to_string(), json!(tool.upstream_name));
+            if let Some(description) = &tool.description {
+                function.insert("description".to_string(), json!(description));
+            }
+            function.insert("parameters".to_string(), tool.parameters.clone());
+            converted.push(json!({"type": "function", "function": Value::Object(function)}));
+        }
     }
     if !converted.is_empty() {
         out.insert("tools".to_string(), Value::Array(converted));

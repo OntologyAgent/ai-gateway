@@ -8,6 +8,7 @@ import { AccountActionDialog } from "@/components/app/AccountActionDialog";
 import { BackupConfirmDialog } from "@/components/app/BackupConfirmDialog";
 import { ChatLifecycleDialog } from "@/components/app/ChatLifecycleDialog";
 import { ProviderModelSyncDialog } from "@/components/app/ProviderModelSyncDialog";
+import { UsageRebuildConfirmDialog } from "@/components/app/UsageRebuildConfirmDialog";
 import { TrackingDecisionDialog, type TrackingDecision } from "@/components/app/TrackingDecisionDialog";
 import { MarkdownText } from "@/components/app/MarkdownText";
 import {
@@ -61,6 +62,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
   const [reloadOpen, setReloadOpen] = useState(false);
   const [accountAction, setAccountAction] = useState<AccountAction | null>(null);
   const [backupOpen, setBackupOpen] = useState(false);
+  const [usageRebuildOpen, setUsageRebuildOpen] = useState(false);
   const [trackingDecision, setTrackingDecision] = useState<TrackingDecision | null>(null);
   const [lifecycleOpen, setLifecycleOpen] = useState(false);
   const [modelSync, setModelSync] = useState<{ providerId: string; providerName: string } | null>(null);
@@ -236,6 +238,8 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
       setReloadOpen(true);
     } else if (outcome.type === "backup") {
       setBackupOpen(true);
+    } else if (outcome.type === "usageRebuild") {
+      setUsageRebuildOpen(true);
     } else if (outcome.type === "trackingDecision") {
       setTrackingDecision(outcome.decision);
     } else if (outcome.type === "accountAction") {
@@ -441,6 +445,9 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         onInvite={(loginName, url) => setInvite({ loginName, url })}
       />
       <BackupConfirmDialog open={backupOpen} onOpenChange={setBackupOpen} />
+      {usageRebuildOpen ? (
+        <UsageRebuildConfirmDialog open={usageRebuildOpen} onOpenChange={setUsageRebuildOpen} />
+      ) : null}
       <TrackingDecisionDialog
         open={trackingDecision !== null}
         onOpenChange={(open) => {

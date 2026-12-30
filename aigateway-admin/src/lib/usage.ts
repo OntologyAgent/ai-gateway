@@ -129,6 +129,25 @@ export type UsageTimezoneInfo = {
   stored_label: string;
   usage_db_configured: boolean;
   rebuild_required: boolean;
+  rebuilding: boolean;
+};
+
+export type UsageRebuildOutcome = {
+  required: boolean;
+  attempted: boolean;
+  ok: boolean;
+  detail: string | null;
+  offset_minutes: number | null;
+  timezone_label: string | null;
+  events: number | null;
+};
+
+export type UsageRebuildResponse = {
+  ok: boolean;
+  reload: { called: boolean; ok: boolean | null; detail: string | null; endpoint_count?: number };
+  rebuild: UsageRebuildOutcome;
+  error?: string;
+  detail?: string;
 };
 
 export type UsageQueueHealth = {
@@ -323,6 +342,28 @@ export async function fetchUsageUnpriced(params: {
 
 export async function fetchUsageTimezone(): Promise<UsageTimezoneInfo> {
   return (await get("/api/system/usage-timezone")) as UsageTimezoneInfo;
+}
+
+/** 重试重建用量日汇总：先幂等重载网关，再按当前统计时区全量重建（页面与对话共用）。 */
+export async function rebuildUsageDaily(): Promise<UsageRebuildResponse> {
+  const res = await fetch(BASE + "/api/system/usage-rebuild", {
+    method: "POST",
+    headers: { Accept: "application/json" },
+  });
+  if (res.status === 401) {
+    window.dispatchEvent(new Event("agw:unauthorized"));
+    throw new Error("会话已失效");
+  }
+  const body = (await res.json().catch(() => null)) as
+    | (UsageRebuildResponse & { error?: string; detail?: string; message?: string })
+    | null;
+  if (!res.ok) {
+    throw new Error(body?.detail || body?.message || body?.error || "HTTP " + res.status);
+  }
+  if (!body) {
+    throw new Error("重建接口返回了空内容");
+  }
+  return body;
 }
 
 export async function fetchUsageHealth(): Promise<UsageHealthInfo> {

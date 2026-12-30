@@ -178,8 +178,8 @@ try {
     await waitIdle(page);
   };
   await sendAndWaitError("这次会限流", "模型那边限流了");
-  await sendAndWaitError("这次会未授权", "模型拒绝了这个密钥");
-  await sendAndWaitError("这次会失败", "模型服务出错了（500）");
+  await sendAndWaitError("这次会未授权", "模型拒绝了访问（检查模型密钥配置），请稍后再试");
+  await sendAndWaitError("这次会失败", "模型服务出错了（HTTP 500），请稍后再试");
   await composer2.fill("再问一句正常问题");
   await page.getByRole("button", { name: "发送" }).click();
   await page.getByText("已经查到。", { exact: false }).last().waitFor({ timeout: 12000 });
@@ -194,8 +194,8 @@ try {
   const logsBlob = JSON.stringify(turnsAfterErrors);
   out.streamErrors = {
     rateLimited: (errorPageText.match(/模型那边限流了/g) ?? []).length >= 1,
-    unauthorized: errorPageText.includes("模型拒绝了这个密钥"),
-    failed: errorPageText.includes("模型服务出错了（500）"),
+    unauthorized: errorPageText.includes("模型拒绝了访问（检查模型密钥配置），请稍后再试"),
+    failed: errorPageText.includes("模型服务出错了（HTTP 500），请稍后再试"),
     noLeak:
       !errorPageText.includes("UPSTREAM-RAW-227-SECRET-BODY") &&
       !errorPageText.includes("sk-upstream-227-secret") &&
@@ -234,7 +234,7 @@ try {
     const sendButton = noKeyPage.getByRole("button", { name: "发送" });
     out.noKey.sendDisabled = await sendButton.isDisabled();
     await sendButton.click();
-    await noKeyPage.getByText(/对话通道未配置：设 CHAT_LLM_API_KEY/).last().waitFor({ timeout: 10000 });
+    await noKeyPage.getByText(/对话通道未配置模型密钥（请管理员配置后重启）/).last().waitFor({ timeout: 10000 });
     await waitIdle(noKeyPage);
     const logs1 = await chatLogs(noKeyPage);
     const firstTurn = [...(logs1.turns ?? [])].reverse().find((turn) => turn.user_message === "未配置时发一句") ?? null;

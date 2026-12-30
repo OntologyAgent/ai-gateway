@@ -27,7 +27,7 @@ from server.chat import routes as chat_routes
 
 SECRET_KEY = "sk-chat227-configured-secret-0123456789"
 UPSTREAM_RAW = "UPSTREAM-RAW-227-SECRET-BODY"
-CONFIGURED_MESSAGE = "对话通道未配置：设 CHAT_LLM_API_KEY（或 DEEPSEEK_API_KEY）"
+CONFIGURED_MESSAGE = "对话通道未配置模型密钥（请管理员配置后重启）"
 STREAM_1 = "第一段已经显示出来的内容。"
 STREAM_2 = "第二段马上要被中断的内容。"
 
@@ -491,9 +491,9 @@ class ChatStreamStopTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_upstream_errors_over_channel_close_with_fixed_message_and_no_leak(self) -> None:
         cases = [
-            ("返回 401", 401, "model_unauthorized", "模型拒绝了这个密钥（检查 CHAT_LLM_API_KEY）"),
+            ("返回 401", 401, "model_unauthorized", "模型拒绝了访问（检查模型密钥配置），请稍后再试"),
             ("返回 429", 429, "model_rate_limited", "模型那边限流了，稍后再试"),
-            ("返回 500", 500, "model_failed", "模型服务出错了（500），稍后再试"),
+            ("返回 500", 500, "model_failed", "模型服务出错了（HTTP 500），稍后再试"),
         ]
         for mode_stream in (False, True):
             for message, status_code, code, text in cases:
@@ -558,13 +558,13 @@ class ChatStreamStopTests(unittest.IsolatedAsyncioTestCase):
                 names = [name for name, _ in events]
                 self.assertEqual(names[-2:], ["error", "done"])
                 self.assertEqual(events[-2][1].get("code"), "model_unreachable")
-                self.assertEqual(events[-2][1].get("message"), "模型不可达（检查 CHAT_LLM_BASE_URL 与网络）")
+                self.assertEqual(events[-2][1].get("message"), "模型不可达（检查模型地址配置与网络）")
                 blob = json.dumps(events, ensure_ascii=False)
                 for forbidden in (SECRET_KEY, "connect refused", "Traceback"):
                     self.assertNotIn(forbidden, blob)
                 turns = self.turns(account_id="acc-227")
                 self.assertEqual(turns[-1]["status"], "error")
-                self.assertEqual(turns[-1]["error"], "model_unreachable: 模型不可达（检查 CHAT_LLM_BASE_URL 与网络）")
+                self.assertEqual(turns[-1]["error"], "model_unreachable: 模型不可达（检查模型地址配置与网络）")
                 self.assertNotIn(SECRET_KEY, json.dumps(turns[-1], ensure_ascii=False))
 
 

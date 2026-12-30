@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 
 import server.main as main
 from server.auth.store import AuthStore
+from tests.backend.confirm_fixture import confirm_headers
 
 UTC_TODAY = datetime.now(timezone.utc).date().isoformat()
 # 测试夹具的登记库时区是 +08:00，日汇总的「今天」按统计时区算，跨零点前后与 UTC 日可能差一天
@@ -684,7 +685,10 @@ class SystemAndInventoryRoutesTests(ReadRoutesTestBase):
         bad_model = await self.client.get("/api/gateway/routes?model=bad%20model")
         self.assertEqual(bad_model.status_code, 422)
 
-        reloaded = await self.client.post("/api/gateway/reload")
+        reloaded = await self.client.post(
+            "/api/gateway/reload",
+            headers=await confirm_headers(self.client, "reload", "gateway", {}),
+        )
         self.assertEqual(reloaded.status_code, 200, reloaded.text)
         self.assertTrue(self.reloads)
         self.assertEqual(self.reloads[-1][3], self.ctx["account_id"])

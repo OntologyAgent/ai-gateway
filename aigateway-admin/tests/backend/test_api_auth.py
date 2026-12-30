@@ -18,6 +18,7 @@ from server.auth import context as auth_context
 from server.auth import password_reset as password_reset_routes
 from server.auth.permissions import PermissionStore
 from server.auth.store import AuthStore, LoginRateLimiter
+from tests.backend.confirm_fixture import confirm_headers
 
 
 PASSWORD = "StrongPassw0rd!"
@@ -117,9 +118,11 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
         conn.execute("INSERT INTO users VALUES ('u-link','internal','linkuser','Link User','Link User')")
         conn.commit(); conn.close()
 
+        link_body = {"user_id": "u-link", "login_name": "linkuser", "display_name": "Link User", "kind": "internal", "role": "internal_readonly"}
         created = await self.client.post(
             "/api/auth/accounts",
-            json={"user_id": "u-link", "login_name": "linkuser", "display_name": "Link User", "kind": "internal", "role": "internal_readonly"},
+            json=link_body,
+            headers=await confirm_headers(self.client, "account_create", "linkuser", link_body),
         )
         self.assertEqual(created.status_code, 200, created.text)
         self.assertEqual(created.json()["account"]["id"], "u-link")
@@ -166,9 +169,11 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
 
     async def test_account_invite_role_toggle_and_events(self):
         self.assertEqual((await self.login()).status_code, 200)
+        create_body = {"login_name": "ops.user", "display_name": "运维", "kind": "internal", "role": "ops", "invite": True}
         created = await self.client.post(
             "/api/auth/accounts",
-            json={"login_name": "ops.user", "display_name": "运维", "kind": "internal", "role": "ops", "invite": True},
+            json=create_body,
+            headers=await confirm_headers(self.client, "account_create", "ops.user", create_body),
         )
         self.assertEqual(created.status_code, 200, created.text)
         account = created.json()["account"]
@@ -194,7 +199,12 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
 
         bad_role = await self.client.post(f"/api/auth/accounts/{account['id']}/role", json={"role": "nope"})
         self.assertEqual(bad_role.status_code, 400)
-        changed = await self.client.post(f"/api/auth/accounts/{account['id']}/role", json={"role": "internal_readonly"})
+        role_body = {"role": "internal_readonly"}
+        changed = await self.client.post(
+            f"/api/auth/accounts/{account['id']}/role",
+            json=role_body,
+            headers=await confirm_headers(self.client, "account_role", account["id"], role_body),
+        )
         self.assertEqual(changed.status_code, 200, changed.text)
         self.assertEqual(changed.json()["before"], "ops")
         self.assertEqual(changed.json()["account"]["role"], "internal_readonly")
@@ -204,27 +214,47 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
             json={"admin_password": "bad-password", "new_password": PASSWORD},
         )
         self.assertEqual(wrong_admin.status_code, 403)
+        reset_body = {"admin_password": PASSWORD, "new_password": PASSWORD}
         reset = await self.client.post(
             f"/api/auth/accounts/{account['id']}/reset-password",
-            json={"admin_password": PASSWORD, "new_password": PASSWORD},
+            json=reset_body,
+            headers=await confirm_headers(self.client, "account_reset_password", account["id"], reset_body),
         )
         self.assertEqual(reset.status_code, 200, reset.text)
 
-        disabled = await self.client.post(f"/api/auth/accounts/{account['id']}/disable")
+        disabled = await self.client.post(
+            f"/api/auth/accounts/{account['id']}/disable",
+            headers=await confirm_headers(self.client, "account_disable", account["id"], {}),
+        )
         self.assertEqual(disabled.status_code, 200, disabled.text)
         self.assertEqual(disabled.json()["account"]["status"], "disabled")
-        enabled = await self.client.post(f"/api/auth/accounts/{account['id']}/enable")
+        enabled = await self.client.post(
+            f"/api/auth/accounts/{account['id']}/enable",
+            headers=await confirm_headers(self.client, "account_enable", account["id"], {}),
+        )
         self.assertEqual(enabled.status_code, 200, enabled.text)
         self.assertEqual(enabled.json()["account"]["status"], "active")
-        reinvite_active = await self.client.post(f"/api/auth/accounts/{account['id']}/invite")
+        reinvite_active = await self.client.post(
+            f"/api/auth/accounts/{account['id']}/invite",
+            headers=await confirm_headers(self.client, "account_invite", account["id"], {}),
+        )
         self.assertEqual(reinvite_active.status_code, 409)
         self.assertEqual(reinvite_active.json()["error"], "account_active")
-        await self.client.post(f"/api/auth/accounts/{account['id']}/disable")
-        reinvite = await self.client.post(f"/api/auth/accounts/{account['id']}/invite")
+        await self.client.post(
+            f"/api/auth/accounts/{account['id']}/disable",
+            headers=await confirm_headers(self.client, "account_disable", account["id"], {}),
+        )
+        reinvite = await self.client.post(
+            f"/api/auth/accounts/{account['id']}/invite",
+            headers=await confirm_headers(self.client, "account_invite", account["id"], {}),
+        )
         self.assertEqual(reinvite.status_code, 200, reinvite.text)
         self.assertTrue(reinvite.json()["invite"]["token"])
         self.assertIsNone(reinvite.json()["delivery"])
-        enabled_again = await self.client.post(f"/api/auth/accounts/{account['id']}/enable")
+        enabled_again = await self.client.post(
+            f"/api/auth/accounts/{account['id']}/enable",
+            headers=await confirm_headers(self.client, "account_enable", account["id"], {}),
+        )
         self.assertEqual(enabled_again.status_code, 200, enabled_again.text)
         self.assertEqual(enabled_again.json()["account"]["status"], "invited")
 
@@ -237,15 +267,22 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(others.status_code, 200, others.text)
         self.assertEqual(others.json()["revoked"], 0)
 
-        events = await self.client.get("/api/auth/events?limit=20")
+        events = await self.client.get("/api/auth/events?limit=100")
         self.assertEqual(events.status_code, 200, events.text)
         kinds = {e["event"] for e in events.json()["events"]}
         self.assertIn("login_success", kinds)
         self.assertIn("account_created", kinds)
 
-        last_admin = await self.client.post(f"/api/auth/accounts/{self.root_id}/role", json={"role": "ops"})
+        last_admin = await self.client.post(
+            f"/api/auth/accounts/{self.root_id}/role",
+            json={"role": "ops"},
+            headers=await confirm_headers(self.client, "account_role", self.root_id, {"role": "ops"}),
+        )
         self.assertEqual(last_admin.status_code, 409)
-        last_disable = await self.client.post(f"/api/auth/accounts/{self.root_id}/disable")
+        last_disable = await self.client.post(
+            f"/api/auth/accounts/{self.root_id}/disable",
+            headers=await confirm_headers(self.client, "account_disable", self.root_id, {}),
+        )
         self.assertEqual(last_disable.status_code, 409)
 
         revoked = await self.client.delete(f"/api/auth/sessions/{sessions.json()['sessions'][0]['id']}")
@@ -307,9 +344,11 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
 
     async def test_forgot_password_limiter_is_uniform_for_known_and_unknown(self):
         self.assertEqual((await self.login()).status_code, 200)
+        create_body = {"login_name": "ext.user", "display_name": "外部用户", "kind": "external", "invite": True}
         created = await self.client.post(
             "/api/auth/accounts",
-            json={"login_name": "ext.user", "display_name": "外部用户", "kind": "external", "invite": True},
+            json=create_body,
+            headers=await confirm_headers(self.client, "account_create", "ext.user", create_body),
         )
         self.assertEqual(created.status_code, 200, created.text)
         token = created.json()["invite"]["token"]
@@ -443,9 +482,11 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
 
     async def test_invite_accept_cookie_yields_valid_password_session(self):
         self.assertEqual((await self.login()).status_code, 200)
+        create_body = {"login_name": "cookie.user", "display_name": "Cookie", "kind": "internal", "role": "ops", "invite": True}
         created = await self.client.post(
             "/api/auth/accounts",
-            json={"login_name": "cookie.user", "display_name": "Cookie", "kind": "internal", "role": "ops", "invite": True},
+            json=create_body,
+            headers=await confirm_headers(self.client, "account_create", "cookie.user", create_body),
         )
         self.assertEqual(created.status_code, 200, created.text)
         token = created.json()["invite"]["token"]
@@ -467,9 +508,11 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
 
     async def test_admin_reset_password_rate_limited_and_audits_failures(self):
         self.assertEqual((await self.login()).status_code, 200)
+        create_body = {"login_name": "ops.reset", "display_name": "运维", "kind": "internal", "role": "ops", "invite": True}
         created = await self.client.post(
             "/api/auth/accounts",
-            json={"login_name": "ops.reset", "display_name": "运维", "kind": "internal", "role": "ops", "invite": True},
+            json=create_body,
+            headers=await confirm_headers(self.client, "account_create", "ops.reset", create_body),
         )
         self.assertEqual(created.status_code, 200, created.text)
         target = created.json()["account"]
@@ -498,19 +541,23 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(failures[0]["detail"]["scope"], "account.reset_password")
         self.assertEqual(failures[0]["actor_id"], self.root_id)
 
+        reset_body = {"admin_password": PASSWORD, "new_password": "NewStrongPassw0rd!"}
         with mock.patch.object(main, "_REAUTH_LIMITER", LoginRateLimiter(limit=2, lock_seconds=900)):
             ok = await self.client.post(
                 f"/api/auth/accounts/{target['id']}/reset-password",
-                json={"admin_password": PASSWORD, "new_password": "NewStrongPassw0rd!"},
+                json=reset_body,
+                headers=await confirm_headers(self.client, "account_reset_password", target["id"], reset_body),
             )
         self.assertEqual(ok.status_code, 200, ok.text)
         self.assertTrue(self.store.get_account(target["id"])["must_change_password"])
 
     async def test_account_security_writes_fail_closed_when_audit_fails(self):
         self.assertEqual((await self.login()).status_code, 200)
+        create_body = {"login_name": "audit.target", "display_name": "目标", "kind": "internal", "role": "ops", "invite": True}
         created = await self.client.post(
             "/api/auth/accounts",
-            json={"login_name": "audit.target", "display_name": "目标", "kind": "internal", "role": "ops", "invite": True},
+            json=create_body,
+            headers=await confirm_headers(self.client, "account_create", "audit.target", create_body),
         )
         self.assertEqual(created.status_code, 200, created.text)
         target = created.json()["account"]
@@ -520,26 +567,35 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
             200,
         )
 
+        reset_body = {"admin_password": PASSWORD, "new_password": "NewStrongPassw0rd!"}
+        reset_headers = await confirm_headers(self.client, "account_reset_password", target["id"], reset_body)
         with mock.patch.object(self.store, "record_auth_event", side_effect=sqlite3.OperationalError("audit down")):
             reset = await self.client.post(
                 f"/api/auth/accounts/{target['id']}/reset-password",
-                json={"admin_password": PASSWORD, "new_password": "NewStrongPassw0rd!"},
+                json=reset_body,
+                headers=reset_headers,
             )
         self.assertEqual(reset.status_code, 503)
         self.assertFalse(self.store.get_account(target["id"])["must_change_password"])
         self.assertTrue(self.store.verify_account_password(target["id"], PASSWORD))
 
+        disable_headers = await confirm_headers(self.client, "account_disable", target["id"], {})
         with mock.patch.object(main, "_REAUTH_LIMITER", LoginRateLimiter()):
             with mock.patch.object(self.store, "record_auth_event", side_effect=sqlite3.OperationalError("audit down")):
-                disabled = await self.client.post(f"/api/auth/accounts/{target['id']}/disable")
+                disabled = await self.client.post(
+                    f"/api/auth/accounts/{target['id']}/disable", headers=disable_headers,
+                )
         self.assertEqual(disabled.status_code, 503)
         self.assertEqual(self.store.get_account(target["id"])["status"], "active")
 
         # 账号创建与邀请：审计失败整笔回滚
+        rollback_body = {"login_name": "rollback.create", "display_name": "回滚", "kind": "internal", "role": "ops", "invite": True}
+        rollback_headers = await confirm_headers(self.client, "account_create", "rollback.create", rollback_body)
         with mock.patch.object(self.store, "record_auth_event", side_effect=sqlite3.OperationalError("audit down")):
             create_failed = await self.client.post(
                 "/api/auth/accounts",
-                json={"login_name": "rollback.create", "display_name": "回滚", "kind": "internal", "role": "ops", "invite": True},
+                json=rollback_body,
+                headers=rollback_headers,
             )
         self.assertEqual(create_failed.status_code, 503)
         self.assertIsNone(self.store.find_account_by_login("rollback.create"))
@@ -559,8 +615,11 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
                 conn.close()
 
         before_invitations = invitation_count(pending["id"])
+        invite_headers = await confirm_headers(self.client, "account_invite", pending["id"], {})
         with mock.patch.object(self.store, "record_auth_event", side_effect=sqlite3.OperationalError("audit down")):
-            invite_failed = await self.client.post(f"/api/auth/accounts/{pending['id']}/invite")
+            invite_failed = await self.client.post(
+                f"/api/auth/accounts/{pending['id']}/invite", headers=invite_headers,
+            )
         self.assertEqual(invite_failed.status_code, 503)
         self.assertEqual(invitation_count(pending["id"]), before_invitations)
         self.assertTrue(self.store.get_invite_info(pending_invite["token"])["valid"])
@@ -586,9 +645,11 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
 
     async def test_forgot_and_reset_password_flow(self):
         self.assertEqual((await self.login()).status_code, 200)
+        create_body = {"login_name": "ext.user", "display_name": "外部用户", "kind": "external", "invite": True}
         created = await self.client.post(
             "/api/auth/accounts",
-            json={"login_name": "ext.user", "display_name": "外部用户", "kind": "external", "invite": True},
+            json=create_body,
+            headers=await confirm_headers(self.client, "account_create", "ext.user", create_body),
         )
         self.assertEqual(created.status_code, 200, created.text)
         ext = created.json()["account"]
@@ -647,6 +708,14 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
 
     async def test_lifecycle_manual_run_requires_reauth_and_full_permissions(self):
         self.assertEqual((await self.login()).status_code, 200)
+        # 确认预览要读登记库快照来投影生命周期三项信息：补最小登记库夹具。
+        conn = sqlite3.connect(main.REGISTRY_DB)
+        conn.executescript(
+            "CREATE TABLE providers (id TEXT PRIMARY KEY, name TEXT, enabled INTEGER);"
+            "CREATE TABLE endpoints (id TEXT PRIMARY KEY, provider_id TEXT, enabled INTEGER);"
+        )
+        conn.commit()
+        conn.close()
         bad = await self.client.post(
             "/api/auth/reauth", json={"password": "wrong", "purpose": "subscription_lifecycle"}
         )
@@ -672,7 +741,11 @@ class AuthApiTestBase(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(main.subscription_lifecycle_service, "run_once", new=run_once),
         ):
             ok = await self.client.post(
-                "/api/subscriptions/lifecycle/run", headers={"x-reauth-token": token}
+                "/api/subscriptions/lifecycle/run",
+                headers={
+                    **await confirm_headers(self.client, "subscription_lifecycle_run", "subscriptions", {}),
+                    "x-reauth-token": token,
+                },
             )
         self.assertEqual(ok.status_code, 200, ok.text)
         self.assertEqual(ok.json()["status"], "done")

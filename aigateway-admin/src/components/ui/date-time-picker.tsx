@@ -85,7 +85,7 @@ export function DateTimePicker({
           aria-invalid={ariaInvalid || undefined}
           aria-describedby={ariaDescribedby}
           className={cn(
-            "flex h-9 w-full min-w-0 items-center justify-between gap-2 rounded-ctl border border-border bg-white px-2.5 text-left font-mono text-[length:var(--text-control)] transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-input/50 disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20",
+            "flex h-9 w-full min-w-0 items-center justify-between gap-2 rounded-ctl border border-input bg-white px-2.5 text-left font-mono text-[length:var(--text-control)] transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-input/50 disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20",
           )}
         >
           <span className={cn("truncate", !parsed && "font-sans text-muted-foreground")}>{display}</span>
@@ -135,7 +135,7 @@ export function DateTimePicker({
             aria-label="小时"
             value={String(base.getHours()).padStart(2, "0")}
             onChange={(event) => changeTime(Number(event.target.value), base.getMinutes())}
-            className="h-8 rounded-ctl border border-border bg-white px-1.5 font-mono text-[length:var(--text-table)]"
+            className="h-8 rounded-ctl border border-input bg-white px-1.5 font-mono text-[length:var(--text-table)]"
           >
             {HOURS.map((hour) => (
               <option key={hour} value={hour}>
@@ -148,7 +148,7 @@ export function DateTimePicker({
             aria-label="分钟"
             value={String(base.getMinutes()).padStart(2, "0")}
             onChange={(event) => changeTime(base.getHours(), Number(event.target.value))}
-            className="h-8 rounded-ctl border border-border bg-white px-1.5 font-mono text-[length:var(--text-table)]"
+            className="h-8 rounded-ctl border border-input bg-white px-1.5 font-mono text-[length:var(--text-table)]"
           >
             {MINUTES.map((minute) => (
               <option key={minute} value={minute}>

@@ -3,7 +3,7 @@
 
 在 CI 中核对：
 1. PR 正文用 Closes/Fixes/Refs 关联了 Issue（流程与文档类跳过）。
-2. Issue 正文的每条 AC-x 都在测试方案 docs/test/<号>-*.md 的「逐条 AC 覆盖」小节中有对应条目，
+2. Issue 正文的每条 AC-x 都在测试方案 docs/test/<号>-*.md 的「逐条 AC 覆盖」或「逐条验收条件（AC）覆盖」小节中有对应条目，
    且该行写明了测试名或人工验收方式。
 支持纯离线模式（--issue-body-file + --test-plan）用于单测与本地预检。
 """
@@ -70,7 +70,7 @@ def coverage_section_lines(test_plan_text: str) -> list[str]:
         if m:
             level = len(m.group(1))
             title = m.group(2).strip()
-            if not in_section and "AC 覆盖" in title:
+            if not in_section and "AC" in title and "覆盖" in title:
                 in_section = True
                 base_level = level
                 continue
@@ -88,7 +88,7 @@ def check_coverage(issue_body: str, test_plan_text: str) -> list[str]:
         return ["Issue 正文未找到任何 AC-x 编号，无法核对覆盖映射"]
     sec_lines = coverage_section_lines(test_plan_text)
     if not sec_lines:
-        return ["测试方案缺少「逐条 AC 覆盖」小节"]
+        return ["测试方案缺少「逐条 AC 覆盖」或「逐条验收条件（AC）覆盖」小节"]
 
     for ac in acs:
         # 在覆盖小节中找到提及该 AC 编号的非表头行
@@ -98,7 +98,7 @@ def check_coverage(issue_body: str, test_plan_text: str) -> list[str]:
             and not re.match(r"^\s*\|?\s*(?:-+|验收条件|AC\s*编号)", l.strip())
         ]
         if not candidate_lines:
-            errors.append(f"{ac}: 在「逐条 AC 覆盖」小节中未找到对应条目")
+            errors.append(f"{ac}: 在「逐条 AC 覆盖」或「逐条验收条件（AC）覆盖」小节中未找到对应条目")
             continue
         # 至少一行不是空白占位（要求行内除 AC 编号外还有实际文字）
         substantive = []

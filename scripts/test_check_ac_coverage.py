@@ -42,6 +42,14 @@ class AcCoverageTests(unittest.TestCase):
         body = "Closes #101\nrefs #102\nFixes #101\n"
         self.assertEqual(MOD.extract_issue_numbers(body), [101, 102])
 
+    def test_coverage_full_title_passes(self) -> None:
+        plan = GOOD_PLAN.replace("### 逐条 AC 覆盖", "### 逐条验收条件（AC）覆盖").replace(
+            "| AC-2 | 无（人工） | 接口验证 | 复现失败 | FM-02 路径 |",
+            "| AC-2 | 无（人工） | 接口验证 | 复现失败 | FM-02 路径 |\n| AC-3 | test_x | 自动化单测 | RED | 无 |",
+        )
+        body = "AC-1 说明\nAC-2 说明\nAC-3 说明\n"
+        self.assertEqual(MOD.check_coverage(body, plan), [])
+
     def test_full_coverage_passes(self) -> None:
         plan = GOOD_PLAN.replace(
             "| AC-2 | 无（人工） | 接口验证 | 复现失败 | FM-02 路径 |",
@@ -54,6 +62,11 @@ class AcCoverageTests(unittest.TestCase):
         body = "AC-1 说明\nAC-2 说明\nAC-3 说明\n"
         errors = MOD.check_coverage(body, GOOD_PLAN)
         self.assertTrue(any("AC-3" in e for e in errors), errors)
+
+    def test_missing_coverage_section_fails(self) -> None:
+        plan = GOOD_PLAN.replace("### 逐条 AC 覆盖", "### 其他小节")
+        errors = MOD.check_coverage("AC-1 说明\n", plan)
+        self.assertTrue(any("缺少" in e for e in errors), errors)
 
     def test_placeholder_coverage_fails(self) -> None:
         plan = GOOD_PLAN.replace("test_login_ok | 自动化单测 | RED 失败", " |  | ")

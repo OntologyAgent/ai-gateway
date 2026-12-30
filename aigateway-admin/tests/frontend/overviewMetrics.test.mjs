@@ -167,7 +167,7 @@ test("AC-1 浏览器回归脚本概览断言同步近 24 小时文案", () => {
   assert.ok(script.includes("近 24 小时请求"), "回归脚本应断言「近 24 小时请求」指标卡");
   assert.ok(script.includes("近 24 小时状态码分布"), "回归脚本应断言「近 24 小时状态码分布」区块");
   assert.doesNotMatch(script, /今日（/, "回归脚本不应再断言「今日（…）」旧标题");
-  assert.ok(script.includes("**/api/usage/summary*"), "分块降级拦截应覆盖新窗口接口");
+  assert.ok(script.includes("**/api/usage/summary/window*"), "分块降级拦截应覆盖新窗口接口");
 });
 
 test("AC-2 待处理熔断主数值只计打开中线路，半开探测在提示中标明不计入", () => {

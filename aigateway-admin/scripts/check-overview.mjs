@@ -37,7 +37,7 @@ try {
   await page.screenshot({ path: "/tmp/overview-1440.png" });
 
   // 分块降级：只让用量汇总接口 503，页面其它块照常渲染
-  await page.route("**/api/usage/summary*", (route) =>
+  await page.route("**/api/usage/summary/window*", (route) =>
     route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "usage_db_not_configured" }) }),
   );
   await page.reload({ waitUntil: "networkidle" });
@@ -46,7 +46,7 @@ try {
   const degraded = await page.evaluate(() => document.body.innerText);
   out.checks.degradedShowsReason = degraded.includes("管理面没有接用量库");
   out.checks.degradedKeepsOthers = degraded.includes("快捷入口") && degraded.includes("最近变更");
-  await page.unroute("**/api/usage/summary*");
+  await page.unroute("**/api/usage/summary/window*");
 
   out.ok = Object.values(out.checks).every(Boolean);
 } catch (err) {

@@ -96,9 +96,9 @@ await page.waitForTimeout(800);
 // ── 1. 新增接入点 ──
 await page.getByRole("button", { name: "新增接入点" }).click();
 await page.waitForTimeout(500);
-await page.getByLabel("接入点 id").fill(EP);
-await page.getByLabel("客户端模型").fill("deepseek-v4-pro");
-await page.getByLabel("接入方的模型 ID").fill("deepseek-v4-pro");
+await page.getByLabel("接入点编号").fill(EP);
+await page.getByLabel("客户端模型名").fill("deepseek-v4-pro");
+await page.getByLabel("上游模型名").fill("deepseek-v4-pro");
 await page.getByLabel("优先级").fill("44");
 await page.screenshot({ path: "/tmp/a-form.png" });
 await page.getByRole("button", { name: "预览变更" }).click();
@@ -146,10 +146,10 @@ out.providerDisabled = JSON.stringify(await applyOps([{ op: "provider.disable", 
 // ── 7. 校验失败路径 ──
 await page.getByRole("button", { name: "新增接入点" }).click();
 await page.waitForTimeout(400);
-await page.getByLabel("接入点 id").fill("ds-bad-url");
-await page.getByLabel("客户端模型").fill("m");
-await page.getByLabel("接入方的模型 ID").fill("m");
-await page.getByLabel("上游地址").fill("http://api.example.com");
+await page.getByLabel("接入点编号").fill("ds-bad-url");
+await page.getByLabel("客户端模型名").fill("m");
+await page.getByLabel("上游模型名").fill("m");
+await page.getByLabel("基础地址").fill("http://api.example.com");
 await page.getByRole("button", { name: "预览变更" }).click();
 await page.waitForTimeout(1500);
 out.rejected = (await dialogText())?.slice(0, 320);
@@ -170,9 +170,9 @@ await page.reload({ waitUntil: "networkidle" });
 await page.waitForTimeout(900);
 await page.getByRole("button", { name: "新增接入点" }).click();
 await page.waitForTimeout(400);
-await page.getByLabel("接入点 id").fill(EP_MISSING);
-await page.getByLabel("客户端模型").fill("deepseek-v4-pro");
-await page.getByLabel("接入方的模型 ID").fill("deepseek-v4-pro");
+await page.getByLabel("接入点编号").fill(EP_MISSING);
+await page.getByLabel("客户端模型名").fill("deepseek-v4-pro");
+await page.getByLabel("上游模型名").fill("deepseek-v4-pro");
 // 选第二个接入方
 await page.locator('[role="dialog"]').getByRole("combobox").first().click();
 await page.getByRole("option", { name: "缺密钥的接入方" }).click();

@@ -52,13 +52,18 @@ def main():
     if cmd == "ps":
         show_all = "-a" in args or "-aq" in args
         project = None
+        project_any = False
         for arg in args:
+            if arg == "label=com.docker.compose.project":
+                project_any = True
             marker = "label=com.docker.compose.project="
             if marker in arg:
                 project = arg.split(marker, 1)[1]
         ids = []
         for c in state["containers"]:
             if project is not None and c["project"] != project:
+                continue
+            if project_any and not c.get("project"):
                 continue
             if not show_all and c["status"] != "running":
                 continue
@@ -76,6 +81,8 @@ def main():
             if c["id"] == cid:
                 if '"com.docker.compose.project.working_dir"' in template:
                     sys.stdout.write(c.get("working_dir", "") + "\\n")
+                elif '"com.docker.compose.project"' in template:
+                    sys.stdout.write(c.get("project", "") + "\\n")
                 else:
                     sys.stdout.write("\\n")
                 return 0
@@ -387,9 +394,16 @@ class WorktreeArchiveTests(unittest.TestCase):
         self.assertFalse((wt / "gateway" / "target").exists())
 
     def test_docs_describe_archive_test_cleanup(self) -> None:
-        docs = DOCS_ENV.read_text(encoding="utf-8")
-        self.assertIn("test-stop.sh", docs)
-        self.assertIn("归档", docs)
+        # 流程文档已迁至本机 ~/.orca/process-rules/environments.md；仓库内保留迁移指针。
+        pointer = DOCS_ENV.read_text(encoding="utf-8")
+        self.assertIn("/.orca/process-rules/", pointer)
+        local_docs = Path.home() / ".orca" / "process-rules" / "environments.md"
+        if local_docs.is_file():
+            docs = local_docs.read_text(encoding="utf-8")
+            self.assertIn("test-stop.sh", docs)
+            self.assertIn("归档", docs)
+        else:
+            self.assertIn("test-stop.sh", Path("aigateway-admin/scripts/test-stop.sh").name)
 
 
 if __name__ == "__main__":

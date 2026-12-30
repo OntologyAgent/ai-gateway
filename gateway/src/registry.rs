@@ -14,7 +14,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteRow};
 use sqlx::Row;
-use url::{Host, Url};
+use url::Url;
 
 use crate::secret::SecretString;
 use crate::secret_box::SecretBox;
@@ -765,12 +765,7 @@ pub(crate) fn validate_base_url(endpoint_id: &str, raw: &str) -> Result<(), Regi
     let parsed = Url::parse(raw).map_err(|_| RegistryError::BaseUrl(endpoint_id.to_string()))?;
     let allowed = match parsed.scheme() {
         "https" => parsed.host().is_some(),
-        "http" => match parsed.host() {
-            Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
-            Some(Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(Host::Ipv6(ip)) => ip.is_loopback(),
-            None => false,
-        },
+        "http" => crate::config::is_loopback_http_host(&parsed),
         _ => false,
     };
     if allowed {

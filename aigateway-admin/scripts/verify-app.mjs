@@ -57,8 +57,8 @@ const HELP = `verify-app — 管理面统一验证工具（按功能地图编号
   --timeout <毫秒>            页面/接口等待超时（默认 15000）
 
 环境变量：
-  AGW_ADMIN_BASE       管理面地址，默认 http://127.0.0.1:8788（测试环境为 http://127.0.0.1:8790）
-  AGW_GATEWAY_BASE     网关地址，按需设置（本机联调 http://127.0.0.1:18080，测试环境 http://127.0.0.1:18081）
+  AGW_ADMIN_BASE       管理面地址，默认 http://127.0.0.1:8788（测试环境 slot1 为 http://127.0.0.1:8790，slot2 按议题端口如 8792）
+  AGW_GATEWAY_BASE     网关地址，按需设置（本机联调 http://127.0.0.1:18080，测试环境 slot1 为 http://127.0.0.1:18081，slot2 如 18091）
   AGW_WEB_BASE         页面来自前端开发服务时使用（例如 http://127.0.0.1:5177）；默认同 AGW_ADMIN_BASE
   AGW_VERIFY_OUT       证据基目录，默认 aigateway-admin/.local/verify-app
   AGW_ADMIN_USER       验收账号登录名（与 AGW_ADMIN_PASSWORD 成对提供）
@@ -73,7 +73,7 @@ const HELP = `verify-app — 管理面统一验证工具（按功能地图编号
   - 默认只读；写操作条目为「部分自动」，verify-app 只执行只读预检并标注人工/写操作步骤，不会自动提交配置变更。
   - 任一步骤失败退出码非零，并打印失败 FM、失败步骤与证据路径。
   - 禁止对生产管理面运行写操作；生产管理面也监听 8788，运行前务必确认 AGW_ADMIN_BASE 指向的是本机联调或测试环境。
-  - 测试环境验收账号按 docs/environments.md「验收账号」的明示 grep 命令取得后 export 为 AGW_ADMIN_USER / AGW_ADMIN_PASSWORD；脚本不读取 .local/ 文件。
+  - 测试环境验收账号按 /Users/luofisher/.orca/process-rules/environments.md「验收账号」的明示 grep 命令取得后 export 为 AGW_ADMIN_USER / AGW_ADMIN_PASSWORD；脚本不读取 .local/ 文件。
 `;
 
 function parseCli(argv) {

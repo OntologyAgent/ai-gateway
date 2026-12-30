@@ -147,6 +147,7 @@ Python 依赖声明在 `pyproject.toml`，精确版本锁在 `uv.lock`：本机�
 
 ```bash
 bash scripts/build-image.sh          # 默认 aigateway-admin:dev，可用 AGW_ADMIN_IMAGE 改
+AGW_BUILD_PROXY=1 bash scripts/build-image.sh   # 构建走代理时加：清空 NO_PROXY，沿用 Docker 注入的 HTTP_PROXY/HTTPS_PROXY
 ```
 
 脚本按网关仓库当前源码建 `ai-gateway-passthrough:local`（有 Docker 层缓存，重跑很快），再从镜像里取出

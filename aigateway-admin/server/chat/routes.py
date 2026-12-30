@@ -31,7 +31,7 @@ import uuid
 from pathlib import Path
 
 import httpx
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from server.chat import a2ui as chat_a2ui
@@ -39,6 +39,7 @@ from server.chat import dsml as chat_dsml
 from server.chat import logs as chat_logs
 from server.chat import tools as chat_tools
 from server.chat import write as chat_write
+from server.core.timeutil import normalize_rfc3339_utc, utc_now_iso
 
 logger = logging.getLogger("agw.chat")
 router = APIRouter()
@@ -64,6 +65,20 @@ NUDGE = "刚才的工具调用没有被识别成工具调用，没有执行。�
 LEAK_NOTE = "\n\n（模型把工具调用写成了文本，没能执行；请换个说法再试）"
 # 工具结果都给了、模型却回了个空正文：要它直接给结论，每轮对话只催一次。
 REASK = "请根据已经查到的结果，直接给出结论，不要再调用工具。"
+# 收尾提示（随 text.delta 进入回答、历史与对话日志）：轮次到顶、空正文。
+ROUND_LIMIT_NOTE = "（工具轮次已到上限，先给到这里）"
+EMPTY_NOTE = "（模型没有返回内容，请换个说法再试）"
+# 非 2xx 中文说明：状态码与错误码不变，只补 message。
+ERROR_TEXT = {
+    "conversation_busy": "上一条消息还在处理中，请稍候再试",
+    "message_too_long": "消息太长了（最多 4000 字），请缩短后再发送",
+    "empty_message": "请输入内容后再发送",
+    "invalid_json": "请求格式不正确，请刷新页面后重试",
+}
+
+
+def _error_body(code: str) -> dict:
+    return {"error": code, "message": ERROR_TEXT[code]}
 
 
 def _env(name: str, default: str | None = None) -> str:
@@ -355,12 +370,12 @@ def _sse(event: str, data: dict) -> str:
 
 def _error_message(status: int) -> tuple[str, str]:
     if status in (401, 403):
-        return "model_unauthorized", "模型拒绝了这个密钥（检查 CHAT_LLM_API_KEY）"
+        return "model_unauthorized", "模型拒绝了访问（检查模型密钥配置），请稍后再试"
     if status == 429:
         return "model_rate_limited", "模型那边限流了，稍后再试"
     if status >= 500:
-        return "model_failed", "模型服务出错了（%d），稍后再试" % status
-    return "model_failed", "模型返回了 %d" % status
+        return "model_failed", "模型服务出错了（HTTP %d），稍后再试" % status
+    return "model_failed", "模型请求未被接受（HTTP %d），请稍后再试" % status
 
 
 async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str | None = None):
@@ -373,7 +388,7 @@ async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str |
     """
     key = _api_key()
     if not key:
-        yield "error", ("model_not_configured", "对话通道未配置：设 CHAT_LLM_API_KEY（或 DEEPSEEK_API_KEY）")
+        yield "error", ("model_not_configured", "对话通道未配置模型密钥（请管理员配置后重启）")
         return
     stream = _stream_enabled()
     body = {"model": _model(), "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + messages}
@@ -388,6 +403,7 @@ async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str |
     calls: dict[int, dict] = {}
     gate = chat_dsml.TextGate()
     finish: str | None = None
+    saw_data = False
     try:
         async with httpx.AsyncClient(timeout=timeout, trust_env=_trust_env()) as client:
             if not stream:
@@ -399,7 +415,7 @@ async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str |
                 try:
                     payload = resp.json()
                 except ValueError:
-                    yield "error", ("model_failed", "模型返回的不是 JSON")
+                    yield "error", ("model_failed", "模型返回的内容无法解析，稍后再试")
                     return
                 for choice in payload.get("choices") or []:
                     if choice.get("finish_reason"):
@@ -430,6 +446,7 @@ async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str |
                     async for line in resp.aiter_lines():
                         if not line or not line.startswith("data:"):
                             continue
+                        saw_data = True
                         payload = line[5:].strip()
                         if payload == "[DONE]":
                             break
@@ -459,6 +476,10 @@ async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str |
                                     slot["name"] = function["name"]
                                 if function.get("arguments"):
                                     slot["arguments"] += function["arguments"]
+        if stream and not saw_data:
+            # 流式下上游返回的不是 SSE（例如整页 HTML 或普通 JSON），按无法解析收尾
+            yield "error", ("model_failed", "模型返回的内容无法解析，稍后再试")
+            return
         # 回答结束：扣着的尾巴放行；闸下来的那段单独交出去，由 _reply 决定是代为解析还是要求重发
         tail = gate.close()
         if tail:
@@ -474,7 +495,7 @@ async def _ask_model(messages: list[dict], allow_tools: bool = True, role: str |
     except httpx.TimeoutException:
         yield "error", ("model_timeout", "模型超时了（60 秒没回完），可以重发")
     except httpx.HTTPError:
-        yield "error", ("model_unreachable", "模型不可达（检查 CHAT_LLM_BASE_URL 与网络）")
+        yield "error", ("model_unreachable", "模型不可达（检查模型地址配置与网络）")
 
 
 def _parse_args(raw: str) -> dict:
@@ -553,25 +574,32 @@ async def _reply(message: str, conversation: dict, role: str | None = None, turn
                 working.append({"role": "user", "content": NUDGE})
                 continue
             if leaked:
+                final_text.append(LEAK_NOTE)
                 yield _sse("text.delta", {"text": LEAK_NOTE})
                 diagnostics.append("上游把工具调用写成了正文标记，已拦下")
                 break
-            if (
-                not "".join(text_parts).strip()
-                and not reasked
-                and working
-                and working[-1].get("role") == "tool"
-                and round_index + 1 <= MAX_TOOL_ROUNDS
-            ):
-                # 工具结果都给了却回了个空正文：直接接在工具结果后面要它给结论（不塞空的 assistant 消息）
-                reasked = True
-                diagnostics.append("上游回了空正文，已要求直接给结论")
-                working.append({"role": "user", "content": REASK})
-                continue
+            if not "".join(text_parts).strip():
+                if (
+                    not reasked
+                    and working
+                    and working[-1].get("role") == "tool"
+                    and round_index + 1 <= MAX_TOOL_ROUNDS
+                ):
+                    # 工具结果都给了却回了个空正文：直接接在工具结果后面要它给结论（不塞空的 assistant 消息）
+                    reasked = True
+                    diagnostics.append("上游回了空正文，已要求直接给结论")
+                    working.append({"role": "user", "content": REASK})
+                    continue
+                # 催过一次仍为空，或没有工具轮次直接为空：给一句收尾，不静默留白
+                final_text.append(EMPTY_NOTE)
+                yield _sse("text.delta", {"text": EMPTY_NOTE})
+                diagnostics.append("上游回了空正文，已给出收尾提示")
+                break
             break
         if round_index >= MAX_TOOL_ROUNDS:
             # 兜底：理论上这一轮已经不给工具了；模型仍要调就不再执行，直接收尾
-            yield _sse("text.delta", {"text": "（工具轮次已到上限，先给到这里）"})
+            final_text.append(ROUND_LIMIT_NOTE)
+            yield _sse("text.delta", {"text": ROUND_LIMIT_NOTE})
             break
 
         assistant_turn = {
@@ -690,31 +718,292 @@ async def chat_conversation(request: Request, conversation_id: str) -> JSONRespo
     return JSONResponse({"conversation_id": conversation_id, "messages": persisted, "from_log": True})
 
 
+class _InvalidParameter(ValueError):
+    """查询参数不合法：转成 422 invalid_parameters。"""
+
+
+TURNS_LIMIT_DEFAULT = 50
+TURNS_LIMIT_MAX = 200
+CONVERSATIONS_LIMIT_DEFAULT = 20
+CONVERSATIONS_LIMIT_MAX = 100
+
+
+def _invalid_parameters(message: str) -> JSONResponse:
+    return JSONResponse({"error": "invalid_parameters", "message": message}, status_code=422)
+
+
+def _parse_time(raw: str | None, name: str) -> str | None:
+    text = raw.strip() if isinstance(raw, str) else ""
+    if not text:
+        return None
+    normalized = normalize_rfc3339_utc(text)
+    if normalized is None:
+        raise _InvalidParameter("%s 必须是带时区的秒级 RFC 3339 时间。" % name)
+    return normalized
+
+
+def _parse_filters(
+    *,
+    conversation_id: str | None,
+    account_id: str | None,
+    status: str | None,
+    from_value: str | None,
+    to_value: str | None,
+) -> dict:
+    conversation_id = (conversation_id or "").strip() or None
+    account_id = (account_id or "").strip() or None
+    status_raw = (status or "").strip()
+    status_value = None
+    if status_raw:
+        if status_raw not in chat_logs.TURN_STATUSES:
+            raise _InvalidParameter("status 只能是 ok、error 或 cancelled。")
+        status_value = status_raw
+    from_ts = _parse_time(from_value, "from")
+    to_ts = _parse_time(to_value, "to")
+    if from_ts and to_ts and from_ts > to_ts:
+        raise _InvalidParameter("from 不能晚于 to。")
+    return {
+        "conversation_id": conversation_id,
+        "account_id": account_id,
+        "status": status_value,
+        "from_ts": from_ts,
+        "to_ts": to_ts,
+    }
+
+
+def _parse_paging(
+    limit_raw: str | int | None,
+    offset_raw: str | int | None,
+    *,
+    default_limit: int,
+    max_limit: int,
+) -> tuple[int, int]:
+    if limit_raw is None or (isinstance(limit_raw, str) and limit_raw.strip() == ""):
+        limit = default_limit
+    else:
+        try:
+            limit = int(limit_raw)
+        except (TypeError, ValueError):
+            raise _InvalidParameter("limit 必须是整数。") from None
+    if limit < 1 or limit > max_limit:
+        raise _InvalidParameter("limit 必须在 1 到 %d 之间。" % max_limit)
+    if offset_raw is None or (isinstance(offset_raw, str) and offset_raw.strip() == ""):
+        offset = 0
+    else:
+        try:
+            offset = int(offset_raw)
+        except (TypeError, ValueError):
+            raise _InvalidParameter("offset 必须是非负整数。") from None
+    if offset < 0:
+        raise _InvalidParameter("offset 必须是非负整数。")
+    return limit, offset
+
+
+def _effective_filters(
+    filters: dict, ctx: dict, role: str | None
+) -> tuple[dict, str] | JSONResponse:
+    """平台管理员看全量，其他账号强制本人；显式传他人账号直接 403 且不查询。"""
+    if _is_platform_admin(role):
+        return filters, "all"
+    own = ctx.get("account_id")
+    if filters.get("account_id") and filters["account_id"] != own:
+        return _forbid("chat.use")
+    scoped = dict(filters)
+    scoped["account_id"] = own
+    return scoped, "own"
+
+
 @router.get("/api/chat/logs")
 async def chat_log_list(
     request: Request,
     conversation_id: str | None = None,
     account_id: str | None = None,
-    limit: int = 50,
+    limit: str | int | None = None,
+    offset: str | int | None = None,
+    status: str | None = None,
+    from_: str | None = Query(default=None, alias="from"),
+    to: str | None = None,
 ) -> JSONResponse:
-    """对话每轮日志（M12.8）：按会话编号查；非平台超管只能查自己的日志。"""
+    """对话每轮日志（M12.8 / #118）：按筛选条件分页查；非平台超管只能查自己的日志。"""
     ctx = _session(request)
     if ctx is None:
         return _unauthorized()
     role = _role_of(ctx)
     if not _allowed(role, "chat.use"):
         return _forbid("chat.use")
-    if not _is_platform_admin(role):
-        if account_id and account_id != ctx.get("account_id"):
-            return _forbid("chat.use")
-        account_id = ctx.get("account_id")
-    turns = chat_logs.list_turns(
-        _admin_db(),
-        conversation_id=conversation_id,
-        account_id=account_id,
-        limit=limit,
+    try:
+        filters = _parse_filters(
+            conversation_id=conversation_id,
+            account_id=account_id,
+            status=status,
+            from_value=from_,
+            to_value=to,
+        )
+        parsed_limit, parsed_offset = _parse_paging(
+            limit,
+            offset,
+            default_limit=TURNS_LIMIT_DEFAULT,
+            max_limit=TURNS_LIMIT_MAX,
+        )
+    except _InvalidParameter as exc:
+        return _invalid_parameters(str(exc))
+    scoped = _effective_filters(filters, ctx, role)
+    if isinstance(scoped, JSONResponse):
+        return scoped
+    effective, _scope = scoped
+    turns, total = chat_logs.query_turns(
+        _admin_db(), **effective, limit=parsed_limit, offset=parsed_offset
     )
-    return JSONResponse({"turns": turns, "redacted": True})
+    return JSONResponse(
+        {"turns": turns, "redacted": True, "total": total},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/api/chat/logs/conversations")
+async def chat_log_conversations(
+    request: Request,
+    conversation_id: str | None = None,
+    account_id: str | None = None,
+    limit: str | int | None = None,
+    offset: str | int | None = None,
+    status: str | None = None,
+    from_: str | None = Query(default=None, alias="from"),
+    to: str | None = None,
+) -> JSONResponse:
+    """对话日志会话汇总（#118）：同一套筛选、可见性与分页。"""
+    ctx = _session(request)
+    if ctx is None:
+        return _unauthorized()
+    role = _role_of(ctx)
+    if not _allowed(role, "chat.use"):
+        return _forbid("chat.use")
+    try:
+        filters = _parse_filters(
+            conversation_id=conversation_id,
+            account_id=account_id,
+            status=status,
+            from_value=from_,
+            to_value=to,
+        )
+        parsed_limit, parsed_offset = _parse_paging(
+            limit,
+            offset,
+            default_limit=CONVERSATIONS_LIMIT_DEFAULT,
+            max_limit=CONVERSATIONS_LIMIT_MAX,
+        )
+    except _InvalidParameter as exc:
+        return _invalid_parameters(str(exc))
+    scoped = _effective_filters(filters, ctx, role)
+    if isinstance(scoped, JSONResponse):
+        return scoped
+    effective, _scope = scoped
+    conversations, total = chat_logs.list_conversations(
+        _admin_db(), **effective, limit=parsed_limit, offset=parsed_offset
+    )
+    return JSONResponse(
+        {"conversations": conversations, "total": total},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/api/chat/logs/export")
+async def chat_log_export(
+    request: Request,
+    conversation_id: str | None = None,
+    account_id: str | None = None,
+    status: str | None = None,
+    from_: str | None = Query(default=None, alias="from"),
+    to: str | None = None,
+):
+    """对话日志 JSON 附件导出（#118）：同一套筛选与可见性，写审计后流式输出。"""
+    ctx = _session(request)
+    if ctx is None:
+        return _unauthorized()
+    role = _role_of(ctx)
+    if not _allowed(role, "chat.use"):
+        return _forbid("chat.use")
+    try:
+        filters = _parse_filters(
+            conversation_id=conversation_id,
+            account_id=account_id,
+            status=status,
+            from_value=from_,
+            to_value=to,
+        )
+    except _InvalidParameter as exc:
+        return _invalid_parameters(str(exc))
+    scoped = _effective_filters(filters, ctx, role)
+    if isinstance(scoped, JSONResponse):
+        return scoped
+    effective, scope = scoped
+    db_path = _admin_db()
+    count = chat_logs.count_turns(db_path, **effective)
+    if count is None:
+        return JSONResponse(
+            {"error": "admin_db_unavailable", "message": "管理库不可用，无法读取日志。"},
+            status_code=503,
+        )
+    if count > chat_logs.MAX_EXPORT_TURNS:
+        return JSONResponse(
+            {
+                "error": "export_too_large",
+                "message": "命中 %d 条，超过单次导出上限 %d 条，请缩小时间范围等筛选条件后重试。"
+                % (count, chat_logs.MAX_EXPORT_TURNS),
+            },
+            status_code=422,
+        )
+    exported_at = utc_now_iso()
+    detail = {
+        "scope": scope,
+        "count": count,
+        "filters": {key: value for key, value in effective.items() if value is not None},
+    }
+    from server import main as admin_main
+    from server.auth.store import AuthError, AuthStore
+
+    try:
+        AuthStore(db_path).record_auth_event(
+            "chat_logs_exported",
+            actor_id=ctx.get("account_id"),
+            login_name=ctx.get("login_name"),
+            source_ip=admin_main._client_ip(request),
+            method="GET",
+            result="success",
+            detail=detail,
+            required=True,
+        )
+    except (sqlite3.Error, AuthError) as exc:
+        logger.warning("chat logs export audit failed: %s", type(exc).__name__)
+        return JSONResponse(
+            {"error": "admin_db_unavailable", "message": "管理库不可用，无法记录导出审计，已拒绝导出。"},
+            status_code=503,
+        )
+
+    filename = "chat-logs-%s.json" % time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+
+    def body_stream():
+        yield (
+            '{"exported_at":%s,"redacted":true,"count":%d,"turns":['
+            % (json.dumps(exported_at), count)
+        )
+        first = True
+        for batch in chat_logs.iter_turn_batches(db_path, **effective):
+            for turn in batch:
+                if not first:
+                    yield ","
+                first = False
+                yield json.dumps(turn, ensure_ascii=False)
+        yield "]}"
+
+    return StreamingResponse(
+        body_stream(),
+        media_type="application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="%s"' % filename,
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.post("/api/chat")
@@ -728,17 +1017,17 @@ async def chat(request: Request):
     try:
         body = await request.json()
     except ValueError:
-        return JSONResponse({"error": "invalid_json"}, status_code=422)
+        return JSONResponse(_error_body("invalid_json"), status_code=422)
     message = str((body or {}).get("message") or "").strip()
     if not message:
-        return JSONResponse({"error": "empty_message"}, status_code=422)
+        return JSONResponse(_error_body("empty_message"), status_code=422)
     if len(message) > 4000:
-        return JSONResponse({"error": "message_too_long"}, status_code=422)
+        return JSONResponse(_error_body("message_too_long"), status_code=422)
 
     owner_id = None if _is_platform_admin(role) else ctx.get("account_id")
     cid, conversation, fresh = _conversation((body or {}).get("conversation_id"), owner_id)
     if cid in _inflight:
-        return JSONResponse({"error": "conversation_busy"}, status_code=409)
+        return JSONResponse(_error_body("conversation_busy"), status_code=409)
     _inflight.add(cid)
     turn: dict = {
         "tool_calls": [],
@@ -760,8 +1049,9 @@ async def chat(request: Request):
             raise
         except Exception as exc:  # 不把内部细节抛给界面
             turn["status"] = "error"
-            turn["error"] = "internal: " + type(exc).__name__
-            yield _sse("error", {"code": "internal", "message": "服务端出错了（%s）" % type(exc).__name__})
+            turn["error"] = "internal"
+            logger.warning("chat internal error: %s", type(exc).__name__)
+            yield _sse("error", {"code": "internal", "message": "服务端内部出错了，请稍后再试"})
             yield _sse("done", {"conversation_id": cid, "model": _model(), "truncated": False})
         finally:
             _inflight.discard(cid)
@@ -840,7 +1130,8 @@ def _selftest() -> int:
     gate = chat_dsml.TextGate()
     passed = "".join(gate.feed(piece) for piece in ["我先看", "一下。<｜D", "SML｜invoke name=\"list_keys\">"]) + gate.close()
     check("正文闸门拦下跨块的标记", passed == "我先看一下。" and gate.shut and gate.leaked.startswith("<｜DSML｜invoke"))
-    check("提醒与收尾都不带标记", "DSML" not in NUDGE and "DSML" not in LEAK_NOTE and "DSML" not in REASK)
+    check("提醒与收尾都不带标记", all("DSML" not in text for text in (NUDGE, LEAK_NOTE, REASK, EMPTY_NOTE, ROUND_LIMIT_NOTE)))
+    check("空正文收尾是固定人话", "模型没有返回内容" in EMPTY_NOTE)
     saved, os.environ["CHAT_LLM_STREAM"] = os.environ.get("CHAT_LLM_STREAM"), "1"
     try:
         check("CHAT_LLM_STREAM=1 才流式", _stream_enabled() is True)

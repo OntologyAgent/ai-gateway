@@ -4,7 +4,8 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { DatePicker } from "@/components/ui/date-picker";
 import { formatPlanMoney } from "@/lib/billingPlans";
-import type { Preset } from "@/lib/presets";
+import { isKimiWizardContext, resolveWizardModelScope } from "@/lib/providerWizardOps";
+import type { Preset, ProviderModel } from "@/lib/presets";
 import { effectiveSubscriptionMode, templateTermOption, type SubscriptionRow, type SubscriptionTemplate } from "@/lib/subscriptions";
 
 /** 新建接入方向导第二步：所属订阅。Code Plan 这类订阅型模板既可选已有订阅，也可直接填写订阅档位与周期新建。 */
@@ -12,6 +13,7 @@ export function WizardSubscriptionSection({
   template,
   subTemplates,
   subs,
+  models,
   subLoading,
   subscriptionId,
   onSubscriptionChange,
@@ -33,6 +35,7 @@ export function WizardSubscriptionSection({
   template: Preset | null;
   subTemplates: SubscriptionTemplate[];
   subs: SubscriptionRow[];
+  models: ProviderModel[] | null;
   subLoading: boolean;
   subscriptionId: string;
   onSubscriptionChange: (subscriptionId: string) => void;
@@ -57,6 +60,23 @@ export function WizardSubscriptionSection({
   const termOption = selectedNewTemplate ? templateTermOption(selectedNewTemplate, newSubTerm) : null;
   const canCreateNew = canPrice && selectedNewTemplate !== null;
   const effectiveMode = effectiveSubscriptionMode(subs.length > 0, mode, canPrice);
+  const selectedSub = subs.find((item) => item.id === subscriptionId) ?? null;
+  const selectedSubTemplate = selectedSub
+    ? subTemplates.find((item) => item.plan_id === selectedSub.plan_id) ?? null
+    : null;
+  const availableModels = selectedSub?.allowed_models ?? [];
+  const availableScope = effectiveMode === "existing"
+    && selectedSub
+    && isKimiWizardContext(template, selectedSub, selectedSubTemplate)
+    ? resolveWizardModelScope(template, availableModels, models)
+    : null;
+  const availableScopeText = availableScope
+    ? (availableScope.wildcard && availableScope.available.length === 0
+        ? "全部模型"
+        : availableScope.available.length > 0
+          ? availableScope.available.join("、")
+          : "无可用模型")
+    : "";
 
   return (
     <div data-testid="wizard-subscription" className="space-y-2 rounded-ctl border border-primary/25 bg-primary/5 px-3 py-2.5">
@@ -222,8 +242,15 @@ export function WizardSubscriptionSection({
         </div>
       )}
 
+      {availableScope ? (
+        <p data-testid="wizard-available-models" className="rounded-ctl border border-border bg-white/70 px-2.5 py-1.5 text-[length:var(--text-caption)] leading-relaxed text-ink-2">
+          当前可用模型（可用范围）：{availableScopeText}
+          {models === null ? "；获取模型列表后将与上游返回模型取交集校准" : ""}
+        </p>
+      ) : null}
+
       <p className="text-[length:var(--text-caption)] leading-relaxed text-faint">
-        档位与金额已在订阅模板中固定；接入的模型限定在订阅白名单内，绑定后多把上游 key / 虚拟密钥共享同一成本池。
+        档位与金额已在订阅模板中固定；接入的模型限定在当前订阅可用范围内，绑定后多把上游 key / 虚拟密钥共享同一成本池。
       </p>
     </div>
   );

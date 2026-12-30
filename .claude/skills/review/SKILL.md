@@ -5,12 +5,12 @@ description: Use when test-code QA performs the pre-merge code risk review and g
 
 # 合并前代码风险审查与合并门禁
 
-规则以 `main` 的 `docs/workflow.md`「对齐」「功能 PR 统一门禁」和 `docs/release.md` 发版门禁为准。由独立的测试代码QA 执行：只读核对仓库与证据，不改需求正文、设计、测试或实现代码，不合并流程与文档类 PR。每次 push 的自动对齐审核已停用，测试方案覆盖不设前置人审门；所有正式把关集中在**合并前一次审核**与**发版审核**。
+规则以 `main` 的 `/Users/luofisher/.orca/process-rules/workflow.md`「对齐」「功能 PR 统一门禁」和 `/Users/luofisher/.orca/process-rules/release.md` 发版门禁为准。由独立的测试代码QA 执行：只读核对仓库与证据，不改需求正文、设计、测试或实现代码，不合并流程与文档类 PR。每次 push 的自动对齐审核已停用，测试方案覆盖不设前置人审门；所有正式把关集中在**合并前一次审核**与**发版审核**。
 
 ## 一、功能 PR 合并前审核（何时触发）
 
 - 触发：产品经理在 Issue 评论给出「通过」的功能验收结论（测试工程师已先给出通过或无未验证项的集成验证记录），由产品经理或开发/责任角色直接 handoff 测试代码QA，抄送 COO。
-- 状态前提：Issue 处于 `UAT 中`；PR 非草稿、`OPEN`、`mergeable=true` 无冲突；三项必需检查在当前完整 head 全绿。
+- 状态前提：Issue 处于 `UAT 中`；PR 非草稿、`OPEN`、`mergeable=true` 无冲突（发现冲突即通知开发工程师并抄送 COO）；三项必需检查在当前完整 head 全绿。
 
 ### 第一步：开审前读证据
 
@@ -32,7 +32,7 @@ description: Use when test-code QA performs the pre-merge code risk review and g
 
 | 门禁项 | 核对方法 | 通过标准 |
 | --- | --- | --- |
-| PR 与检查 | `gh pr view`、`gh pr checks` | 非草稿、OPEN、无冲突；管理面/数据面/依赖漏洞扫描三项 SUCCESS |
+| PR 与检查 | `gh pr view`、`gh pr checks` | 非草稿、OPEN、无冲突（发现冲突即通知开发工程师并抄送 COO）；管理面/数据面/依赖漏洞扫描三项 SUCCESS |
 | 测试方案与覆盖 | 读测试方案「逐条 AC 覆盖」表与 `scripts/check-ac-coverage.py` 结果 | 每条 AC 有测试名或明确人工步骤、验证方式与失败证据说明，与实现测试对应 |
 | 开发未改测试断言 | 审 `git diff` 的测试与测试方案文件 | 无未经测试工程师说明的断言弱化或删测；如有测试修订，Issue/PR 有测试工程师的修改理由说明 |
 | 测试集成验证结论 | 读 Issue 评论的集成验证记录 | 结论「通过」、无未验证项，完整 head 等于当前 PR head |
@@ -52,7 +52,7 @@ gh pr merge <号> --repo OntologyAgent/ai-gateway --squash --match-head-commit <
 
 ## 二、发版 PR 审核与合并
 
-触发：运维工程师在发版 PR 开出且三项必需检查全绿后直接送测试代码QA。按 `docs/release.md` 的发版门禁（六项）逐条核对（含产品总监发布建议与版本号范围一致、对本 head 完成发版审核 PASS 的记录、三项必需检查全绿、只改六个版本文件、版本号与里程碑名及 PR 引用议题对应、无未决风险），并在 PR 正文要求确认已包含版本级双层验证结果（产品经理端到端验收与测试工程师全量回归）。全部满足后由测试代码QA 合并发版 PR；运维不自行合并，COO 不合并。
+触发：运维工程师在发版 PR 开出且三项必需检查全绿后直接送测试代码QA。按 `/Users/luofisher/.orca/process-rules/release.md` 的发版门禁（六项）逐条核对（含产品总监发布建议与版本号范围一致、对本 head 完成发版审核 PASS 的记录、三项必需检查全绿、只改六个版本文件、版本号与里程碑名及 PR 引用议题对应、无未决风险），并在 PR 正文要求确认已包含版本级双层验证结果（产品经理端到端验收与测试工程师全量回归）。全部满足后由测试代码QA 合并发版 PR；运维不自行合并，COO 不合并。
 
 ## 三、边界与档位
 

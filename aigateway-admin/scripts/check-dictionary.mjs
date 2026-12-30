@@ -265,10 +265,12 @@ try {
   const badId = await plan([{ op: "dictionary.upsert", kind: "application", id: "has space", enabled: true }]);
   const longName = await plan([{ op: "dictionary.upsert", kind: "application", id: "app-x", enabled: true, name: "长".repeat(65) }]);
   const disableMissing = await plan([{ op: "dictionary.disable", kind: "application", id: "no-such" }]);
+  const rejectedByForm = (res, needle) =>
+    res.status === 422 && res.body?.error === "form_validation_failed" && needle.test(res.errors);
   out.validation = {
-    badKindRejected: badKind.report.ok === false && /字典类型非法/.test(badKind.errors),
-    badIdRejected: badId.report.ok === false && /归属字典 id 非法/.test(badId.errors),
-    longNameRejected: longName.report.ok === false && /字典条目名称最长/.test(longName.errors),
+    badKindRejected: rejectedByForm(badKind, /字典类型 只能是/),
+    badIdRejected: rejectedByForm(badId, /条目编号 非法/),
+    longNameRejected: rejectedByForm(longName, /名称 最长 64 个字/),
     disableMissingRejected: disableMissing.report.ok === false && /字典条目不存在/.test(disableMissing.errors),
   };
 

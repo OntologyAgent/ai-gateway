@@ -185,8 +185,8 @@ class ChatToolTrimmingTests(ChatToolPermissionBase):
             self.assertEqual(tools, _tools_for_role(role), role)
             counts[role] = len(tools)
 
-        self.assertEqual(counts["platform_admin"], 129)
-        self.assertEqual(counts["internal_readonly"], 49)
+        self.assertEqual(counts["platform_admin"], 133)
+        self.assertEqual(counts["internal_readonly"], 50)
 
         self.role = "platform_admin"
         admin = (await self.client.get("/api/chat/info")).json()["tools"]

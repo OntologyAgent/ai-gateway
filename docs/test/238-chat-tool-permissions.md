@@ -6,6 +6,7 @@
 - 分支：`OntologyAgent/issue-238-design`；工作树：`/Users/luofisher/orca/workspaces/AI-Gateway/issue-238-design`
 - 设计文档：不需要设计（需求设计QA 确认 PASS，评论 https://github.com/OntologyAgent/ai-gateway/issues/238#issuecomment-8211172613 ）
 - 测试范围：覆盖 AC-1 至 AC-3。ChatUI 工具与写表单按内部角色与权限矩阵逐项对照（53 读工具、75 写表单、`propose_change` 与跟踪提案决策表单）；发给模型的工具清单与 `/api/chat/info` 一致；页面接口与对话工具使用同一动作矩阵；经真实 `POST /api/chat` 的 SSE 全链路，假模型触发越权读工具、越权写表单、未知工具时在执行前被拒、返回明确无权限提示、零数据零变更、合法工具与后续对话继续可用；外部/未授权角色调用全部对话接口被拒（403），未登录 401，合法内部角色正常使用；前端对话面板、开关、对话日志入口与路由按 `chat.use` 隐藏/拦截。
+- 合并 #352 计数适配（2026-12-30）：本 PR 分支合入 #352 后新增只读工具 `mcp_governance`（+1）与 3 个 MCP 写表单（`mcp_policy_update`/`mcp_credential_set`/`mcp_credential_remove`，+3），`test_chat_tool_permissions.py` 的实测计数相应更新为平台超管 133、内部只读 50（#238 原始基线为 129/49）；其余断言不变。
 - 不测范围：不改也不重测权限矩阵本身（`test_permissions.py` 已逐格覆盖）、不测合法工具的业务字段与数据范围、不测真实上游模型行为、不测对话写表单确认后落库链路（由既有页面写接口用例覆盖）、不测生产环境。
 - 测试框架与模拟(Mock)策略：
   - 后端：标准库 `unittest`（`IsolatedAsyncioTestCase`）+ `httpx.ASGITransport(app=main.app)` + 临时 SQLite 库（管理库/登记库/身份库/用量库）。假模型用 `httpx.MockTransport` 剧本返回非流式 JSON 或流式 SSE 的 `tool_calls`，不真实调用上游模型；记录管理面实际发给模型的 `tools` 与消息。测试文件 `aigateway-admin/tests/backend/test_chat_tool_permissions.py`（由 `tests/backend` discovery 自动发现，无需改脚本）。夹具放入哨兵数据（用量事件、外部会话）并快照各库表，核对越权调用前后零变更与零泄露。

@@ -9,6 +9,7 @@ from unittest import mock
 import httpx
 
 import server.main as main
+from tests.backend.confirm_fixture import confirm_headers
 
 REASON_TEXT = "接入点 d1 的地址必须是 https（只有本机回环地址允许 http）"
 REASON_EN = (
@@ -74,7 +75,10 @@ class GatewayReloadAuditTests(unittest.IsolatedAsyncioTestCase):
             "kept_content_hash": "abc",
         }
         with self.gateway_client(lambda request: httpx.Response(500, json=gateway_body)):
-            response = await self.client.post("/api/gateway/reload")
+            response = await self.client.post(
+                "/api/gateway/reload",
+                headers=await confirm_headers(self.client, "reload", "gateway", {}),
+            )
         self.assertEqual(response.status_code, 500, response.text)
         self.assertEqual(response.json(), gateway_body, "新字段随响应体透传，原字段不动")
         self.run_admin.assert_awaited_once()
@@ -103,7 +107,10 @@ class GatewayReloadAuditTests(unittest.IsolatedAsyncioTestCase):
             "group_count": 2,
         }
         with self.gateway_client(lambda request: httpx.Response(200, json=gateway_body)):
-            response = await self.client.post("/api/gateway/reload")
+            response = await self.client.post(
+                "/api/gateway/reload",
+                headers=await confirm_headers(self.client, "reload", "gateway", {}),
+            )
         self.assertEqual(response.status_code, 200, response.text)
         self.run_admin.assert_awaited_once()
         doc = self.run_admin.await_args.args[0]
@@ -118,7 +125,10 @@ class GatewayReloadAuditTests(unittest.IsolatedAsyncioTestCase):
             "kept_endpoint_count": 2,
         }
         with self.gateway_client(lambda request: httpx.Response(500, json=gateway_body)):
-            response = await self.client.post("/api/gateway/reload")
+            response = await self.client.post(
+                "/api/gateway/reload",
+                headers=await confirm_headers(self.client, "reload", "gateway", {}),
+            )
         self.assertEqual(response.status_code, 500, response.text)
         self.run_admin.assert_awaited_once()
         doc = self.run_admin.await_args.args[0]
@@ -145,7 +155,13 @@ class GatewayReloadAuditTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json=gateway_body)
 
         with self.gateway_client(handler):
-            response = await self.client.post("/api/gateway/reload", json={"confirm_empty_endpoints": True})
+            response = await self.client.post(
+                "/api/gateway/reload",
+                json={"confirm_empty_endpoints": True},
+                headers=await confirm_headers(
+                    self.client, "reload", "gateway", {"confirm_empty_endpoints": True},
+                ),
+            )
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json(), gateway_body, "确认字段与 endpoints_cleared 原样透传")
         self.assertEqual(captured["url"], "http://127.0.0.1:18080/admin/reload")
@@ -168,7 +184,12 @@ class GatewayReloadAuditTests(unittest.IsolatedAsyncioTestCase):
 
         with self.gateway_client(handler):
             response = await self.client.post(
-                "/api/gateway/reload", content=b"[]", headers={"content-type": "application/json"}
+                "/api/gateway/reload",
+                content=b"[]",
+                headers={
+                    "content-type": "application/json",
+                    **await confirm_headers(self.client, "reload", "gateway", {}),
+                },
             )
         self.assertEqual(response.status_code, 422, response.text)
         self.assertEqual(response.json(), {"error": "invalid_request"})
@@ -186,7 +207,10 @@ class GatewayReloadAuditTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(409, json=EMPTY_CONFIRM_409)
 
         with self.gateway_client(handler):
-            response = await self.client.post("/api/gateway/reload")
+            response = await self.client.post(
+                "/api/gateway/reload",
+                headers=await confirm_headers(self.client, "reload", "gateway", {}),
+            )
         self.assertEqual(response.status_code, 409, response.text)
         self.assertEqual(response.json(), EMPTY_CONFIRM_409)
         self.assertEqual(captured, [b""], "手动重载不带请求体时不发确认字段")
@@ -217,7 +241,10 @@ class GatewayReloadAuditTests(unittest.IsolatedAsyncioTestCase):
             "group_count": 0,
         }
         with self.gateway_client(lambda request: httpx.Response(200, json=gateway_body)):
-            response = await self.client.post("/api/gateway/reload")
+            response = await self.client.post(
+                "/api/gateway/reload",
+                headers=await confirm_headers(self.client, "reload", "gateway", {}),
+            )
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json(), gateway_body, "旧网关没有 endpoints_cleared 时响应原样保留")
         self.run_admin.assert_awaited_once()
@@ -244,7 +271,10 @@ class GatewayReloadAuditTests(unittest.IsolatedAsyncioTestCase):
             ],
         }
         with self.gateway_client(lambda request: httpx.Response(200, json=gateway_body)):
-            response = await self.client.post("/api/gateway/reload")
+            response = await self.client.post(
+                "/api/gateway/reload",
+                headers=await confirm_headers(self.client, "reload", "gateway", {}),
+            )
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json(), gateway_body, "新字段随响应体原样透传，旧字段不动")
         self.run_admin.assert_awaited_once()
@@ -264,7 +294,10 @@ class GatewayReloadAuditTests(unittest.IsolatedAsyncioTestCase):
             "group_count": 1,
         }
         with self.gateway_client(lambda request: httpx.Response(200, json=gateway_body)):
-            response = await self.client.post("/api/gateway/reload")
+            response = await self.client.post(
+                "/api/gateway/reload",
+                headers=await confirm_headers(self.client, "reload", "gateway", {}),
+            )
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json(), gateway_body)
         self.assertNotIn("loaded_endpoint_count", response.json())

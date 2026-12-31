@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { CheckCircle2, Loader2, LockKeyhole } from "lucide-react";
+import { CheckCircle2, Loader2, LockKeyhole } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { acceptRegistration, getRegisterVerifyInfo, type RegisterVerifyInfo } from "@/lib/auth";
 import { provisioningText, registerInvalidReasonText, tokenFromHash } from "@/lib/onboarding";
@@ -176,7 +176,7 @@ export function RegisterVerify() {
               disabled={busy || !password || !confirm}
               className="h-9 w-full rounded-ctl bg-primary text-[length:var(--text-page-desc)]"
             >
-              {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {busy ? <Loader2 animated={false} className="size-3.5 animate-spin" /> : null}
               {busy ? "激活中…" : "设置密码并激活"}
             </Button>
           </form>

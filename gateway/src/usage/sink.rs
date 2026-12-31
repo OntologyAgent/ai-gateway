@@ -103,7 +103,9 @@ const DDL: &[&str] = &[
         team_id        TEXT,
         agent_id       TEXT,
         mcp_tool_calls INTEGER,
-        mcp_rounds     INTEGER
+        mcp_rounds     INTEGER,
+        upstream_attempts INTEGER,
+        circuit_probe  TEXT
     )",
     "CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_events(ts)",
     "CREATE INDEX IF NOT EXISTS idx_usage_status ON usage_events(status_code)",
@@ -144,8 +146,9 @@ const INSERT: &str = "INSERT OR IGNORE INTO usage_events (
     request_id, ts, tenant_id, virtual_key_id, subject_kind, subject_id, org_id, org_kind,
     project_id, project_source, application_id, application_source, tool_id, tool_source,
     provider, model, endpoint_id, status_code, tokens_in, tokens_out, cached_tokens,
-    usage_state, latency_ms, ttft_ms, user_id, team_id, agent_id, mcp_tool_calls, mcp_rounds
-) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
+    usage_state, latency_ms, ttft_ms, user_id, team_id, agent_id, mcp_tool_calls, mcp_rounds,
+    upstream_attempts, circuit_probe
+) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
 
 const INSERT_MCP_CALL: &str = "INSERT INTO mcp_tool_calls (
     request_id, call_index, round, server_name, tool_name, outcome, duration_ms
@@ -294,6 +297,8 @@ impl SqliteSink {
             .bind(fact.agent_id.as_deref())
             .bind(as_i64(fact.mcp_tool_calls))
             .bind(as_i64(fact.mcp_rounds))
+            .bind(fact.upstream_attempts as i64)
+            .bind(fact.circuit_probe.map(|probe| probe.as_str()))
             .execute(&mut *tx)
             .await
         {
@@ -552,6 +557,8 @@ mod tests {
             latency_ms: 100,
             ttft_ms: Some(20),
             status_code,
+            upstream_attempts: 1,
+            circuit_probe: None,
             mcp_tool_calls: None,
             mcp_rounds: None,
             mcp_tool_calls_detail: Vec::new(),

@@ -14,18 +14,19 @@ pub(crate) const EVENT_RESPONSE_IN_PROGRESS: &str = "response.in_progress";
 pub(crate) const EVENT_RESPONSE_COMPLETED: &str = "response.completed";
 pub(crate) const EVENT_RESPONSE_INCOMPLETE: &str = "response.incomplete";
 pub(crate) const EVENT_RESPONSE_FAILED: &str = "response.failed";
-pub(crate) const EVENT_OUTPUT_ITEM_ADDED: &str = "output_item.added";
-pub(crate) const EVENT_OUTPUT_ITEM_DONE: &str = "output_item.done";
-pub(crate) const EVENT_CONTENT_PART_ADDED: &str = "content_part.added";
-pub(crate) const EVENT_CONTENT_PART_DONE: &str = "content_part.done";
-pub(crate) const EVENT_OUTPUT_TEXT_DELTA: &str = "output_text.delta";
-pub(crate) const EVENT_OUTPUT_TEXT_DONE: &str = "output_text.done";
-pub(crate) const EVENT_FUNCTION_CALL_ARGUMENTS_DELTA: &str = "function_call_arguments.delta";
-pub(crate) const EVENT_FUNCTION_CALL_ARGUMENTS_DONE: &str = "function_call_arguments.done";
-pub(crate) const EVENT_REASONING_SUMMARY_PART_ADDED: &str = "reasoning_summary_part.added";
-pub(crate) const EVENT_REASONING_SUMMARY_PART_DONE: &str = "reasoning_summary_part.done";
-pub(crate) const EVENT_REASONING_SUMMARY_TEXT_DELTA: &str = "reasoning_summary_text.delta";
-pub(crate) const EVENT_REASONING_SUMMARY_TEXT_DONE: &str = "reasoning_summary_text.done";
+pub(crate) const EVENT_OUTPUT_ITEM_ADDED: &str = "response.output_item.added";
+pub(crate) const EVENT_OUTPUT_ITEM_DONE: &str = "response.output_item.done";
+pub(crate) const EVENT_CONTENT_PART_ADDED: &str = "response.content_part.added";
+pub(crate) const EVENT_CONTENT_PART_DONE: &str = "response.content_part.done";
+pub(crate) const EVENT_OUTPUT_TEXT_DELTA: &str = "response.output_text.delta";
+pub(crate) const EVENT_OUTPUT_TEXT_DONE: &str = "response.output_text.done";
+pub(crate) const EVENT_FUNCTION_CALL_ARGUMENTS_DELTA: &str =
+    "response.function_call_arguments.delta";
+pub(crate) const EVENT_FUNCTION_CALL_ARGUMENTS_DONE: &str = "response.function_call_arguments.done";
+pub(crate) const EVENT_REASONING_SUMMARY_PART_ADDED: &str = "response.reasoning_summary_part.added";
+pub(crate) const EVENT_REASONING_SUMMARY_PART_DONE: &str = "response.reasoning_summary_part.done";
+pub(crate) const EVENT_REASONING_SUMMARY_TEXT_DELTA: &str = "response.reasoning_summary_text.delta";
+pub(crate) const EVENT_REASONING_SUMMARY_TEXT_DONE: &str = "response.reasoning_summary_text.done";
 
 // ─── 编码器 ──────────────────────────────────────────────────────────────────
 

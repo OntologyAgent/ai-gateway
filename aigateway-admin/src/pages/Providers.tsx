@@ -36,6 +36,7 @@ import {
   CREDENTIAL_TEXT,
   credentialDetail,
   credentialStateOf,
+  skippedDiagnostic,
   skippedEndpointIds,
   sortProviders,
   type CredentialState,
@@ -174,9 +175,9 @@ export function Providers() {
       sortProviders(providers).map((provider) => {
         const own = byProvider.get(provider.id) ?? [];
         const credential: CredentialState = credentialStateOf(provider, skipped, own, refConfigured);
-        return { provider, own, credential };
+        return { provider, own, credential, credentialDiagnostic: skippedDiagnostic(snapshot?.diagnostics, own) };
       }),
-    [providers, byProvider, skipped, refConfigured],
+    [providers, byProvider, skipped, refConfigured, snapshot?.diagnostics],
   );
 
   const missing = rows.filter((row) => row.credential === "missing").length;
@@ -275,7 +276,7 @@ export function Providers() {
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3.5 xl:grid-cols-2">
-          {rows.map(({ provider, own, credential }) => {
+          {rows.map(({ provider, own, credential, credentialDiagnostic }) => {
             const enabledLines = own.filter((endpoint) => endpoint.enabled).length;
             const red = credential === "missing";
             return (
@@ -336,7 +337,7 @@ export function Providers() {
                       ) : (
                         <span className={cn(red ? "text-warn" : "text-ink-2")}>{CREDENTIAL_TEXT[credential]}</span>
                       )}
-                      <span className="text-faint">{credentialDetail(provider, credential)}</span>
+                      <span className="text-faint">{credentialDetail(provider, credential, credentialDiagnostic)}</span>
                     </div>
                     {canReadBalance && balanceLatest.kind === "ok" ? (
                       <ProviderBalanceLine
@@ -409,6 +410,7 @@ export function Providers() {
         provider={editing}
         presets={presets}
         credentialState={editing ? credentialStateOf(editing, skipped, byProvider.get(editing.id) ?? [], refConfigured) : "unknown"}
+        credentialDiagnostic={editing ? skippedDiagnostic(snapshot?.diagnostics, byProvider.get(editing.id) ?? []) : undefined}
         onSecret={() => {
           const target = editing;
           setEditing(null);

@@ -262,6 +262,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
         return [
             bar_block(prefix + "-chart", title, series, "次"),
             table_block(prefix + "-table", title + "明细", ["分组", "调用数", "令牌"], rows),
+            text_block(prefix + "-usage-local-note", "以上为网关本地用量与估算花费，不是上游接入方账户余额或套餐额度。"),
         ], []
     if name == "usage_events":
         events = [item for item in result.get("events", []) if isinstance(item, dict)]
@@ -1255,7 +1256,8 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 "积分包与充值目录",
                 ["编号", "版本", "名称", "类型", "服务商", "面额 / 币种", "有效期", "限制 / 退款", "生效期", "状态"],
                 rows,
-            )
+            ),
+            text_block(prefix + "-credit-packs-local-note", "以上为平台积分账本与积分包目录，不是上游接入方账户余额或套餐额度。"),
         ], []
     if name == "list_provider_fees":
         state_labels = {"active": "生效中", "scheduled": "待生效", "expired": "已过期"}
@@ -1447,7 +1449,8 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 "配额策略",
                 ["范围", "编号", "周期", "请求上限", "令牌上限", "金额上限", "已用", "模式"],
                 rows,
-            )
+            ),
+            text_block(prefix + "-quotas-local-note", "以上为网关本地配额与限流策略，不是上游接入方账户余额或套餐额度。"),
         ], []
     if name == "list_alerts":
         kind_labels = {
@@ -1661,14 +1664,65 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             else:
                 reason = str(refresh.get("error") or "自动刷新失败")
                 title += "（自动刷新失败：%s）" % reason
-        return [
-            table_block(
-                prefix + "-provider-balances",
-                title,
-                ["接入方", "支持", "快照状态", "余额", "套餐额度", "查询时间"],
-                rows,
-            )
-        ], []
+        blocks: list[dict] = []
+        overview = result.get("overview") if isinstance(result.get("overview"), dict) else None
+        if overview is not None:
+            if overview.get("empty"):
+                blocks.append(text_block(
+                    prefix + "-provider-balances-overview",
+                    "还没有接入方，先到接入方页登记后再查看上游余额摘要。",
+                ))
+            elif overview.get("no_queries"):
+                blocks.append(text_block(
+                    prefix + "-provider-balances-overview",
+                    "还没有查询过上游余额；查询时会对缺失或超过 5 分钟的支持类接入方自动刷新。",
+                ))
+            else:
+                counts_text = str(overview.get("counts_text") or "")
+                if counts_text:
+                    blocks.append(text_block(prefix + "-provider-balances-overview", counts_text))
+                attention = overview.get("attention") if isinstance(overview.get("attention"), list) else []
+                attention_total = overview.get("attention_total")
+                if not isinstance(attention_total, int):
+                    attention_total = len(attention)
+                if attention:
+                    shown = attention[:5]
+                    reason_labels = provider_balance.ATTENTION_REASON_TEXT
+                    attention_rows = [
+                        [
+                            str(item.get("provider_name") or item.get("provider_id") or "—"),
+                            str(reason_labels.get(item.get("reason"), item.get("reason") or "—")),
+                            str(item.get("text") or "—"),
+                            str(item.get("fetched_at") or "—"),
+                        ]
+                        for item in shown
+                        if isinstance(item, dict)
+                    ]
+                    blocks.append(table_block(
+                        prefix + "-provider-balances-attentions",
+                        "需关注（%d 项）" % attention_total,
+                        ["接入方", "原因", "说明", "最近时间"],
+                        attention_rows,
+                    ))
+                    hidden = attention_total - len(shown)
+                    if hidden > 0:
+                        blocks.append(text_block(
+                            prefix + "-provider-balances-attention-more",
+                            "另有 %d 项需关注" % hidden,
+                        ))
+                else:
+                    blocks.append(text_block(prefix + "-provider-balances-no-attention", "暂无需关注"))
+        blocks.append(table_block(
+            prefix + "-provider-balances",
+            title,
+            ["接入方", "支持", "快照状态", "余额", "套餐额度", "查询时间"],
+            rows,
+        ))
+        blocks.append(text_block(
+            prefix + "-provider-balances-local-note",
+            "以上为上游接入方账户余额与套餐额度，不是网关本地配额、平台积分账本或估算花费",
+        ))
+        return blocks, []
     if name == "query_provider_balances":
         from server.system import provider_balance
 
@@ -2261,7 +2315,11 @@ def _selftest() -> int:
         {"ok": True, "window_hours": 24, "buckets": [{"label": "org-a", "calls": 3, "tokens_in": 1, "tokens_out": 2}]},
         "p",
     )
-    check("用量给图表加表格", [item["component"] for item in blocks] == ["BarChart", "Table"])
+    check(
+        "用量给图表加表格",
+        [item["component"] for item in blocks] == ["BarChart", "Table", "Text"]
+        and "本地" in str(blocks[-1].get("text") or ""),
+    )
     blocks, _ = blocks_for_tool("propose_change", {"ok": True, "kind": "endpoint", "prefill": {"provider_id": "deepseek"}}, "p")
     check("表单带动作与预填", blocks[0]["component"] == "Form" and blocks[0]["action"] == "plan_endpoint_upsert" and any(f.get("value") == "deepseek" for f in blocks[0]["fields"]))
     blocks, _ = blocks_for_tool("schema_status", {"ok": False, "error": "网关不可达"}, "p")
@@ -2351,7 +2409,15 @@ def _selftest() -> int:
         {"ok": True, "policies": [{"scope_kind": "org", "scope_id": "org-a", "period": "month", "max_requests": 100, "limit_mode": "hard", "overage_action": "reject", "used_percent": 25}]},
         "p",
     )
-    check("配额工具给策略表", len(blocks) == 1 and blocks[0]["title"] == "配额策略" and blocks[0]["rows"][0][1] == "org-a" and not diag)
+    check(
+        "配额工具给策略表",
+        len(blocks) == 2
+        and blocks[0]["title"] == "配额策略"
+        and blocks[0]["rows"][0][1] == "org-a"
+        and blocks[1]["component"] == "Text"
+        and "本地配额" in str(blocks[1].get("text") or "")
+        and not diag,
+    )
     blocks, diag = blocks_for_tool(
         "list_alerts",
         {"ok": True, "rules": [{"id": "r1", "kind": "quota", "name": "配额", "enabled": True, "channel_ids": ["c1"]}], "events": [{"ts": "2026-12-24T00:00:00Z", "kind": "quota", "severity": "warn", "title": "接近上限", "status": "open"}]},

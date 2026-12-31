@@ -1434,6 +1434,82 @@ def tool_query_provider_balance(args: dict) -> dict:
     }
 
 
+def tool_query_provider_balances(args: dict) -> dict:
+    """批量查询接入方上游余额 / 套餐额度：直调页面同一批量查询服务，可按 refresh 强制刷新。"""
+    from server.system import provider_balance
+
+    if "refresh" in args and not isinstance(args.get("refresh"), bool):
+        return {"ok": False, "error": "refresh 必须是布尔值"}
+    refresh = bool(args.get("refresh", False))
+    raw = args.get("provider_ids")
+    if raw is None or raw == "":
+        provider_ids = None
+    elif isinstance(raw, str):
+        tokens = [part.strip() for part in raw.split(",")]
+        if not tokens or len(tokens) > provider_balance.BATCH_MAX_ITEMS:
+            return {"ok": False, "error": provider_balance.ERROR_TEXT["invalid_provider_ids"]}
+        provider_ids = []
+        for token in tokens:
+            if token not in provider_ids:
+                provider_ids.append(token)
+    elif isinstance(raw, list) and all(isinstance(item, str) for item in raw):
+        if not raw or len(raw) > provider_balance.BATCH_MAX_ITEMS:
+            return {"ok": False, "error": provider_balance.ERROR_TEXT["invalid_provider_ids"]}
+        provider_ids = []
+        for token in raw:
+            if token not in provider_ids:
+                provider_ids.append(token)
+    else:
+        return {"ok": False, "error": "provider_ids 必须是接入方编号数组或逗号分隔文本"}
+    main = _admin()
+    try:
+        status, payload = provider_balance.query_balances(
+            provider_ids,
+            refresh=refresh,
+            registry_db=main.REGISTRY_DB,
+            admin_db=main.ADMIN_DB,
+            gateway_base_url=main.GATEWAY_BASE_URL,
+            admin_token=main.GATEWAY_ADMIN_TOKEN,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "上游余额查询失败（%s）" % type(exc).__name__}
+    payload = payload if isinstance(payload, dict) else {}
+    if status != 200:
+        code = str(payload.get("error") or "balance_error")
+        return {"ok": False, "error": provider_balance.ERROR_TEXT.get(code, code)}
+    results: list[dict] = []
+    for item in payload.get("results") or []:
+        if not isinstance(item, dict):
+            continue
+        row = dict(item)
+        item_status = row.get("status")
+        if item_status == "unsupported":
+            row["reason_text"] = provider_balance.unsupported_reason_text(row.get("reason"))
+        elif item_status == "error":
+            upstream_status = row.get("upstream_status")
+            if upstream_status is None:
+                upstream_status = row.get("gateway_status")
+            row["error_text"] = provider_balance.error_text(row.get("error"), upstream_status)
+        results.append(row)
+    summary = payload.get("summary")
+    if not isinstance(summary, dict):
+        summary = {"total": len(results), "ok": 0, "unsupported": 0, "error": 0}
+        for row in results:
+            if row.get("status") == "ok":
+                summary["ok"] += 1
+            elif row.get("status") == "unsupported":
+                summary["unsupported"] += 1
+            else:
+                summary["error"] += 1
+    return {
+        "ok": True,
+        "queried_at": payload.get("queried_at"),
+        "refresh": refresh,
+        "summary": summary,
+        "results": results,
+    }
+
+
 def tool_list_provider_balance_history(args: dict) -> dict:
     """余额历史与趋势（7/30/90 天）：复用页面历史接口的查询与投影；只读，不调上游、不写快照。"""
     from server.system import provider_balance
@@ -2835,6 +2911,19 @@ READ_TOOLS = [
         },
         "required": ["provider_id"],
         "handler": tool_query_provider_balance,
+    },
+    {
+        "name": "query_provider_balances",
+        "summary": "批量查询接入方的上游余额与套餐额度（全部或指定接入方），与页面「查询全部余额」同一链路；可强制刷新，不支持类直接标记不支持且不调用上游，部分失败不影响其他项，返回逐项结果与汇总计数。",
+        "properties": {
+            "provider_ids": {
+                "type": "string",
+                "description": "可选：接入方编号，多个用英文逗号分隔（也接受编号数组）；省略为登记库全部，最多 100 个",
+            },
+            "refresh": {"type": "boolean", "description": "可选：是否强制刷新、绕过网关 30 秒缓存；默认 false"},
+        },
+        "required": [],
+        "handler": tool_query_provider_balances,
     },
     {
         "name": "list_provider_balance_history",

@@ -389,3 +389,243 @@ test("客户端片段：curl 与 env 用密钥占位符，不嵌入真实密钥"
   assert.match(chat.curl, /-H "authorization: Bearer \$GATEWAY_KEY"/);
   assert.match(chat.curl, /'http:\/\/127\.0\.0\.1:8080\/v1\/chat\/completions'/);
 });
+
+test("三协议矩阵：非流式/流式请求构造、响应解析与错误事件", () => {
+  const cases = [
+    {
+      id: "anthropic_messages",
+      path: "/v1/messages",
+      auth: (headers) => headers["x-api-key"] === "sk-test" && headers["anthropic-version"] === "2023-06-01",
+      nonStreamPayload: {
+        type: "message",
+        content: [
+          { type: "thinking", thinking: "先想" },
+          { type: "text", text: "非流式回答" },
+        ],
+        stop_reason: "end_turn",
+        usage: { input_tokens: 11, output_tokens: 7 },
+      },
+      expectedReply: { text: "非流式回答", reasoning: "先想", inputTokens: 11, outputTokens: 7, stopReason: "end_turn" },
+      streamChunks: [
+        'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":12,"output_tokens":0}}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"流式"}}\n\n',
+        'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9}}\n\n',
+        'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+      ],
+      expectedStream: [
+        { type: "usage", inputTokens: 12, outputTokens: 0 },
+        { type: "text", delta: "流式" },
+        { type: "usage", outputTokens: 9 },
+        { type: "stop", reason: "end_turn" },
+        { type: "done" },
+      ],
+      errorChunks: ['event: error\ndata: {"type":"error","error":{"type":"overloaded_error","message":"上游过载"}}\n\n'],
+      expectedError: "上游过载",
+    },
+    {
+      id: "openai_chat",
+      path: "/v1/chat/completions",
+      auth: (headers) => headers.authorization === "Bearer sk-test",
+      nonStreamPayload: {
+        object: "chat.completion",
+        choices: [{ message: { content: "非流式回答", reasoning_content: "先想" }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 11, completion_tokens: 7 },
+      },
+      expectedReply: { text: "非流式回答", reasoning: "先想", inputTokens: 11, outputTokens: 7, stopReason: "stop" },
+      streamChunks: [
+        'data: {"choices":[{"delta":{"reasoning_content":"先想"}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"流式"},"finish_reason":"stop"}]}\n\n',
+        'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":9}}\n\n',
+        "data: [DONE]\n\n",
+      ],
+      expectedStream: [
+        { type: "reasoning", delta: "先想" },
+        { type: "text", delta: "流式" },
+        { type: "stop", reason: "stop" },
+        { type: "usage", inputTokens: 12, outputTokens: 9 },
+        { type: "done" },
+      ],
+      errorChunks: ['data: {"error":{"message":"流式上游错误","type":"server_error"}}\n\n'],
+      expectedError: "流式上游错误",
+    },
+    {
+      id: "openai_responses",
+      path: "/v1/responses",
+      auth: (headers) => headers.authorization === "Bearer sk-test",
+      nonStreamPayload: {
+        id: "resp_1",
+        object: "response",
+        status: "completed",
+        output: [
+          { type: "reasoning", summary: [{ text: "先想" }] },
+          { type: "message", content: [{ type: "output_text", text: "非流式回答" }] },
+        ],
+        usage: { input_tokens: 11, output_tokens: 7 },
+      },
+      expectedReply: { text: "非流式回答", reasoning: "先想", inputTokens: 11, outputTokens: 7, stopReason: null },
+      streamChunks: [
+        'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_1","status":"in_progress","output":[]}}\n\n',
+        'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"流式"}\n\n',
+        'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[],"usage":{"input_tokens":12,"output_tokens":9}}}\n\n',
+        "data: [DONE]\n\n",
+      ],
+      expectedStream: [
+        { type: "text", delta: "流式" },
+        { type: "usage", inputTokens: 12, outputTokens: 9 },
+        { type: "done" },
+      ],
+      errorChunks: [
+        'event: response.failed\ndata: {"type":"response.failed","response":{"status":"failed","error":{"message":"流式失败"}}}\n\n',
+      ],
+      expectedError: "流式失败",
+    },
+  ];
+
+  for (const item of cases) {
+    const protocol = getPlaygroundProtocol(item.id);
+    for (const stream of [false, true]) {
+      const built = protocol.buildRequest({ ...baseInput, stream });
+      assert.equal(built.url, "http://127.0.0.1:8080" + item.path, item.id + " 路径");
+      assert.ok(item.auth(built.headers), item.id + " 鉴权头");
+      assert.equal(built.body.model, "deepseek-v4", item.id + " 模型");
+      assert.equal(built.body.stream, stream, item.id + " 流式开关");
+    }
+    assert.deepEqual(protocol.parseReply(item.nonStreamPayload), item.expectedReply, item.id + " 非流式响应");
+    assert.deepEqual(collect(protocol.createStreamParser(), item.streamChunks), item.expectedStream, item.id + " 流式响应");
+    assert.deepEqual(
+      collect(protocol.createStreamParser(), item.errorChunks),
+      [{ type: "error", message: item.expectedError }],
+      item.id + " 流式错误",
+    );
+  }
+});
+
+test("Responses 流式事件名：官方 response.* 前缀解析与短名兼容解析都保留", () => {
+  const officialEvents = [
+    'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_1","status":"in_progress","output":[]}}\n\n',
+    'event: response.in_progress\ndata: {"type":"response.in_progress","response":{"id":"resp_1","status":"in_progress","output":[]}}\n\n',
+    'event: response.output_item.added\ndata: {"type":"response.output_item.added","output_index":0,"item":{"type":"message"}}\n\n',
+    'event: response.content_part.added\ndata: {"type":"response.content_part.added","content_index":0,"part":{"type":"output_text","text":""}}\n\n',
+    'event: response.reasoning_summary_text.delta\ndata: {"type":"response.reasoning_summary_text.delta","delta":"概括"}\n\n',
+    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"答"}\n\n',
+    'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"案"}\n\n',
+    'event: response.output_text.done\ndata: {"type":"response.output_text.done","text":"答案"}\n\n',
+    'event: response.content_part.done\ndata: {"type":"response.content_part.done","part":{"type":"output_text","text":"答案"}}\n\n',
+    'event: response.output_item.done\ndata: {"type":"response.output_item.done","item":{"type":"message"}}\n\n',
+    'event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":5,"output_tokens":7}}}\n\n',
+    "data: [DONE]\n\n",
+  ];
+  const shortNameEvents = [
+    'event: output_item.added\ndata: {"type":"output_item.added","output_index":0,"item":{"type":"message"}}\n\n',
+    'event: content_part.added\ndata: {"type":"content_part.added","content_index":0,"part":{"type":"output_text","text":""}}\n\n',
+    'event: reasoning_summary_text.delta\ndata: {"type":"reasoning_summary_text.delta","delta":"概括"}\n\n',
+    'event: output_text.delta\ndata: {"type":"output_text.delta","delta":"答"}\n\n',
+    'event: output_text.delta\ndata: {"type":"output_text.delta","delta":"案"}\n\n',
+    'event: output_text.done\ndata: {"type":"output_text.done","text":"答案"}\n\n',
+    'event: content_part.done\ndata: {"type":"content_part.done","part":{"type":"output_text","text":"答案"}}\n\n',
+    'event: output_item.done\ndata: {"type":"output_item.done","item":{"type":"message"}}\n\n',
+    'event: response.completed\ndata: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":5,"output_tokens":7}}}\n\n',
+    "data: [DONE]\n\n",
+  ];
+  const expected = [
+    { type: "reasoning", delta: "概括" },
+    { type: "text", delta: "答" },
+    { type: "text", delta: "案" },
+    { type: "usage", inputTokens: 5, outputTokens: 7 },
+    { type: "done" },
+  ];
+  const parserOfficial = getPlaygroundProtocol("openai_responses").createStreamParser();
+  const parserShort = getPlaygroundProtocol("openai_responses").createStreamParser();
+  assert.deepEqual(collect(parserOfficial, officialEvents), expected, "官方 response.* 事件按原样解析");
+  assert.deepEqual(collect(parserShort, shortNameEvents), expected, "旧短名事件兼容解析保留");
+  assert.deepEqual(
+    collect(getPlaygroundProtocol("openai_responses").createStreamParser(), [
+      'event: response.failed\ndata: {"type":"response.failed","response":{"status":"failed","error":{"message":"官方失败"}}}\n\n',
+    ]),
+    [{ type: "error", message: "官方失败" }],
+  );
+  assert.deepEqual(
+    collect(getPlaygroundProtocol("openai_responses").createStreamParser(), [
+      'event: failed\ndata: {"type":"failed","response":{"status":"failed","error":{"message":"短名失败"}}}\n\n',
+    ]),
+    [{ type: "error", message: "短名失败" }],
+  );
+});
+
+test("错误形状：三协议 401/404 网关错误体都只展示服务端消息且不泄露内部信息", () => {
+  const anthropic401 =
+    '{"type":"error","error":{"type":"authentication_error","message":"invalid gateway token"}}';
+  const openai401 =
+    '{"error":{"message":"invalid gateway token","type":"authentication_error","param":null,"code":null}}';
+  assert.equal(describeHttpError(401, anthropic401), "HTTP 401：invalid gateway token");
+  assert.equal(describeHttpError(401, openai401), "HTTP 401：invalid gateway token");
+  assert.equal(
+    describeHttpError(404, '{"type":"error","error":{"type":"not_found_error","message":"model not found"}}'),
+    "HTTP 404：model not found",
+  );
+  assert.equal(
+    describeHttpError(404, '{"error":{"message":"model not found","type":"not_found_error","param":null,"code":null}}'),
+    "HTTP 404：model not found",
+  );
+  for (const body of [anthropic401, openai401]) {
+    const message = extractServerMessage(body) ?? "";
+    assert.equal(message, "invalid gateway token");
+    assert.doesNotMatch(message, /authentication_error|internal|stack|sk-/);
+  }
+});
+
+test("模型列表解析：OpenAI 与 Anthropic 两种形状按 id 去重并拼接显示名", () => {
+  assert.deepEqual(
+    parseModelsResponse({
+      object: "list",
+      data: [
+        { id: "mock-ok", object: "model" },
+        { id: "mock-slow", object: "model" },
+        { id: "mock-ok", object: "model" },
+      ],
+    }),
+    [
+      { id: "mock-ok", label: "mock-ok" },
+      { id: "mock-slow", label: "mock-slow" },
+    ],
+  );
+  assert.deepEqual(
+    parseModelsResponse({
+      data: [
+        { type: "model", id: "mock-ok", display_name: "Mock OK" },
+        { type: "model", id: "mock-hidden", display_name: "隐藏模型" },
+      ],
+      has_more: false,
+      first_id: "mock-ok",
+      last_id: "mock-hidden",
+    }),
+    [
+      { id: "mock-ok", label: "mock-ok · Mock OK" },
+      { id: "mock-hidden", label: "mock-hidden · 隐藏模型" },
+    ],
+  );
+});
+
+test("对比模式请求：同一提示词两条通道各自携带模型与协议，字段互不串位", () => {
+  const prompt = "对比同一问";
+  const laneA = getPlaygroundProtocol("anthropic_messages").buildRequest({
+    ...baseInput,
+    model: "mock-ok",
+    prompt,
+    stream: false,
+  });
+  const laneB = getPlaygroundProtocol("openai_chat").buildRequest({
+    ...baseInput,
+    model: "mock-fail",
+    prompt,
+    stream: true,
+  });
+  assert.equal(laneA.url, "http://127.0.0.1:8080/v1/messages");
+  assert.equal(laneB.url, "http://127.0.0.1:8080/v1/chat/completions");
+  assert.equal(laneA.body.model, "mock-ok");
+  assert.equal(laneB.body.model, "mock-fail");
+  assert.deepEqual(laneA.body.messages, [{ role: "user", content: prompt }]);
+  assert.deepEqual(laneB.body.messages, [{ role: "user", content: prompt }]);
+  assert.equal(laneA.body.stream, false);
+  assert.equal(laneB.body.stream, true);
+});

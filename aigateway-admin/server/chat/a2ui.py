@@ -1726,6 +1726,80 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             "以上为上游接入方账户余额与套餐额度，不是网关本地配额、平台积分账本或估算花费",
         ))
         return blocks, []
+    if name == "query_provider_balances":
+        from server.system import provider_balance
+
+        def batch_result_text(item):
+            status = item.get("status")
+            if status == "ok":
+                parts = []
+                raw_balance = item.get("balance") if isinstance(item.get("balance"), dict) else {}
+                balance_text = _balance_text(raw_balance.get("items"))
+                if balance_text != "—":
+                    parts.append(balance_text)
+                raw_quota = item.get("quota") if isinstance(item.get("quota"), dict) else {}
+                windows = item.get("quota_windows")
+                if not isinstance(windows, list):
+                    windows = provider_balance.derive_quota_windows(raw_quota.get("pools"))
+                quota_lines = [_quota_window_line(window) for window in windows if isinstance(window, dict)]
+                if quota_lines:
+                    parts.append("；".join(quota_lines))
+                if item.get("experimental"):
+                    parts.append("实验性支持")
+                return "；".join(parts) or "—"
+            if status == "unsupported":
+                reason = item.get("reason_text")
+                if not isinstance(reason, str) or not reason:
+                    reason = provider_balance.unsupported_reason_text(item.get("reason"))
+                return str(reason) + "（没有调用上游）"
+            text = item.get("error_text")
+            if not isinstance(text, str) or not text:
+                upstream_status = item.get("upstream_status")
+                if upstream_status is None:
+                    upstream_status = item.get("gateway_status")
+                text = provider_balance.error_text(item.get("error"), upstream_status)
+            return str(text)
+
+        items = [item for item in result.get("results", []) if isinstance(item, dict)]
+        queried_at = result.get("queried_at")
+        rows = []
+        for item in items[:MAX_TABLE_ROWS]:
+            status = item.get("status")
+            status_text = "成功" if status == "ok" else "不支持" if status == "unsupported" else "失败"
+            fetched_at = item.get("fetched_at")
+            row_time = fetched_at if isinstance(fetched_at, str) and fetched_at else queried_at
+            rows.append(
+                [
+                    str(item.get("provider_name") or item.get("name") or item.get("provider_id") or "—"),
+                    status_text,
+                    batch_result_text(item),
+                    str(row_time or "—"),
+                ]
+            )
+        counts = result.get("summary") if isinstance(result.get("summary"), dict) else None
+        if counts is None:
+            counts = {"total": len(items), "ok": 0, "unsupported": 0, "error": 0}
+            for item in items:
+                key = "ok" if item.get("status") == "ok" else "unsupported" if item.get("status") == "unsupported" else "error"
+                counts[key] += 1
+        summary = "共 %d 项 · 成功 %d · 不支持 %d · 失败 %d" % (
+            int(counts.get("total") or 0),
+            int(counts.get("ok") or 0),
+            int(counts.get("unsupported") or 0),
+            int(counts.get("error") or 0),
+        )
+        title = "批量余额查询结果"
+        if result.get("refresh") is True:
+            title += "（强制刷新）"
+        table = table_block(
+            prefix + "-provider-balances",
+            title,
+            ["接入方", "状态", "结果或原因", "最近查询时间"],
+            rows,
+        )
+        if len(items) > MAX_TABLE_ROWS:
+            table["truncated"] = True
+        return [text_block(prefix + "-provider-balances-summary", summary), table], []
     if name == "query_provider_balance":
         from server.system import provider_balance
 

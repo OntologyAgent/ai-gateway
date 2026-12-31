@@ -15,6 +15,15 @@ mkdir -p "${DIR}"
 
 new_secret() { openssl rand -hex 32; }
 
+# #438 测试侧缓解：总钥匙解码后末字节若是 ASCII 空白，旧版网关会把它裁成 31 字节。
+# 生成时重采样避开这六类字节；只检查十六进制末两位，不打印生成值。
+kek_tail_is_ascii_whitespace() {
+  case "$(printf '%s' "${1: -2}" | tr '[:upper:]' '[:lower:]')" in
+    09|0a|0b|0c|0d|20) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 gateway_token="$(new_secret)"
 gateway_admin_token="$(new_secret)"
 while [ "${gateway_admin_token}" = "${gateway_token}" ]; do
@@ -25,7 +34,7 @@ while [ "${upstream_api_key}" = "${gateway_token}" ] || [ "${upstream_api_key}" 
   upstream_api_key="$(new_secret)"
 done
 kek="$(new_secret)"
-while [ "${kek}" = "${gateway_token}" ] || [ "${kek}" = "${gateway_admin_token}" ] || [ "${kek}" = "${upstream_api_key}" ]; do
+while [ "${kek}" = "${gateway_token}" ] || [ "${kek}" = "${gateway_admin_token}" ] || [ "${kek}" = "${upstream_api_key}" ] || kek_tail_is_ascii_whitespace "${kek}"; do
   kek="$(new_secret)"
 done
 uat_password="$(openssl rand -hex 16)"

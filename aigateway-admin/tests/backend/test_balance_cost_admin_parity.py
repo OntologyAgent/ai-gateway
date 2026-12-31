@@ -152,7 +152,8 @@ class BalanceCostAdminBase(ChatErrorClosingBase):
             ("openai", "OpenAI", 1, "openai"),
             ("nobalance", "无余额模板", 1, "nobalance"),
         ])
-        self.fetched_at = _iso(_now())
+        # 成功信封/快照时间取相对现在过去的秒，避免与失败分支写错误快照的当前秒撞 (provider_id, fetched_at) 唯一索引。
+        self.fetched_at = _iso(_now() - timedelta(seconds=5))
         self.gateway_calls: list[dict] = []
         self.presets_calls: list[dict] = []
         self.call_lock = threading.Lock()
@@ -179,6 +180,7 @@ class BalanceCostAdminBase(ChatErrorClosingBase):
     # ─── 夹具与记录 ──────────────────────────────────────────────────────
 
     def _set_providers(self, rows: list[tuple[str, str, int, str | None]]) -> None:
+        self.provider_types.clear()
         conn = sqlite3.connect(str(self.registry))
         conn.execute("DROP TABLE IF EXISTS providers")
         conn.execute(
@@ -1081,7 +1083,8 @@ class BalanceCostAdminParityTests(BalanceCostAdminBase):
 
         expected_counts = {"7d": 3, "30d": 4, "90d": 5}
         expected_ok_points = {"7d": 2, "30d": 3, "90d": 4}
-        expected_quota_points = {"7d": 1, "30d": 2, "90d": 3}
+        # 夹具中仅 snap-1h 与 snap-20d 带 quota_pools（snap-60d 未带），90 天窗口最多 2 个额度点。
+        expected_quota_points = {"7d": 1, "30d": 2, "90d": 2}
         for range_key, count in expected_counts.items():
             with self.subTest(range=range_key):
                 tool = self._run_tool("list_provider_balance_history", {
@@ -1194,7 +1197,11 @@ class BalanceCostAdminParityTests(BalanceCostAdminBase):
         )
         for provider_id, page_item in page_items.items():
             tool_item = tool_items[provider_id]
-            self.assertEqual(tool_item.get("preset_id"), self.provider_types[provider_id], provider_id)
+            if provider_id == "fail" or tool_item.get("status") == "error" or tool_item.get("ok") is False:
+                # #184 已审契约：失败项不含 preset_id（与 test_chat_batch_balance 既有断言一致）。
+                self.assertNotIn("preset_id", tool_item, provider_id)
+            else:
+                self.assertEqual(tool_item.get("preset_id"), self.provider_types[provider_id], provider_id)
             for field in shared_fields:
                 self.assertEqual(tool_item.get(field), page_item.get(field), (provider_id, field))
         self.assertEqual(tool_items["openai"].get("reason"), "requires_admin_key")

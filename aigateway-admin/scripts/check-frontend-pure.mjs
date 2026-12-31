@@ -46,6 +46,7 @@ import "../tests/frontend/chatWriteBoundary.test.mjs";
 import "../tests/frontend/chatConfigForms.test.mjs";
 import "../tests/frontend/providerCredentialForm.test.mjs";
 import "../tests/frontend/providerIconColor.test.mjs";
+import "../tests/frontend/providerWizardFlow.test.mjs";
 import "../tests/frontend/providerDisplayFields.test.mjs";
 import "../tests/frontend/chatErrorClosing.test.mjs";
 import "../tests/frontend/gatewayVersion.test.mjs";
@@ -81,6 +82,7 @@ import "../tests/frontend/routesOrder.test.mjs";
 import "../tests/frontend/endpointProbe.test.mjs";
 import "../tests/frontend/pulsoIconMigration.test.mjs";
 import "../tests/frontend/scriptSyntax.test.mjs";
+import "../tests/frontend/endpointControls.test.mjs";
 
 test("编号与时间正则的边界", () => {
   assert.equal(ITEM_ID_RE.test("abc-123_x"), true);

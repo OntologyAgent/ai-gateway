@@ -11,6 +11,7 @@ import { EndpointFormSheet } from "@/components/app/EndpointFormSheet";
 import { OfficialPricingDraftSheet } from "@/components/app/OfficialPricingDraftSheet";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { fetchOfficialDrafts, type PricingDraft } from "@/lib/pricingDrafts";
+import { buildEndpointMoveOps } from "@/lib/endpointOrder";
 import { fetchEndpoints, probeEndpoint, probeTimingText, protocolLabel, type Endpoint, type ProbeResult } from "@/lib/endpoints";
 import { fetchProviders, type Provider } from "@/lib/changes";
 import { useGatewayStatus } from "@/hooks/use-gateway-status";
@@ -217,15 +218,13 @@ export function Upstreams() {
   };
 
   /** 组内上下移（设计 4.5）：跟邻居换优先级，一次一份变更，跨组不拖。
-   *  两条优先级相同时给当前行 +1，保证顺序真的换了。 */
+   *  等优先级与防越过第三行的取值在纯函数里算。 */
   const moveEndpoint = (list: Endpoint[], index: number, delta: number) => {
     const current = list[index];
-    const neighbor = list[index + delta];
-    if (!current || !neighbor) return;
-    const ahead = neighbor.priority === current.priority ? neighbor.priority + 1 : neighbor.priority;
+    if (!current || !list[index + delta]) return;
     setPending({
       title: (delta < 0 ? "上移 " : "下移 ") + current.id,
-      ops: [endpointOp(current, ahead, current.enabled), endpointOp(neighbor, current.priority, neighbor.enabled)],
+      ops: buildEndpointMoveOps(list, index, delta),
     });
   };
 

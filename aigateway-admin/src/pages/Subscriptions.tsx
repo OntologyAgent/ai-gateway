@@ -980,6 +980,7 @@ export function Subscriptions() {
             : ""
         }
         ops={pending?.ops ?? null}
+        followingOps={queue.slice(1).flatMap((step) => step.ops)}
         onApplied={() => {
           // 多步接入：上一段落库后继续打开下一段确认框；最后一段落库后保留结果直到用户关闭
           if (queue.length > 1) {

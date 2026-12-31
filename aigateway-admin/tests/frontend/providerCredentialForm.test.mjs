@@ -172,10 +172,15 @@ test("AC-3 双线共用计划确认与当前密码二次验证接线", () => {
 
   const dialog = requireSource("components/app/PlanApplyDialog.tsx");
   assert.match(dialog, /reauthForChange\(usableToken, password\)/, "敏感操作应用前必须用当前密码换一次性再验证凭证");
-  assert.match(dialog, /id="reauth-password"/, "确认框提供当前密码二次验证输入");
-  assert.match(dialog, /autoComplete="current-password"/, "二次验证输入是当前密码框");
-  assert.match(dialog, /setPassword\(""\)/, "二次验证后清空密码状态");
-  assert.match(dialog, /reauthRequired && password\.length === 0/, "未输入当前密码时禁止确认应用");
+  assert.match(dialog, /import \{ ActionConfirmDialog \}/, "计划确认框复用共享确认卡");
+  assert.match(dialog, /reauth=\{Boolean\(report\?\.ok && reauthRequired\)\}/, "计划确认框把敏感操作标记交给共享确认卡");
   assert.match(dialog, /敏感操作（/, "确认框说明敏感操作需要二次验证");
-  assert.match(dialog, /type="password"/, "二次验证密码框遮罩显示");
+
+  const shared = requireSource("components/app/ActionConfirmDialog.tsx");
+  assert.match(shared, /id="action-confirm-password"/, "共享确认卡提供当前密码二次验证输入");
+  assert.match(shared, /autoComplete="current-password"/, "二次验证输入是当前密码框");
+  assert.match(shared, /type="password"/, "二次验证密码框遮罩显示");
+  assert.match(shared, /setInnerPassword\(""\)/, "关闭确认卡时清空密码状态");
+  assert.match(shared, /reauth && !effectivePassword/, "未输入当前密码时禁止确认应用");
+  assert.match(shared, /敏感操作执行前要再次验证当前账号/, "二次验证说明敏感操作需要再次验证");
 });

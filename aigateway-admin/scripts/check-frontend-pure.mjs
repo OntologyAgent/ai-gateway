@@ -64,6 +64,7 @@ import "../tests/frontend/dualLineWriteCoverage.test.mjs";
 import "../tests/frontend/chatReadToolsCoverage.test.mjs";
 import "../tests/frontend/usageEventObservability.test.mjs";
 import "../tests/frontend/confirmCard.test.mjs";
+import "../tests/frontend/multiSegmentConfirm.test.mjs";
 import "../tests/frontend/chatSessionNotice.test.mjs";
 import "../tests/frontend/overviewMetrics.test.mjs";
 import "../tests/frontend/healthRollingSummary.test.mjs";

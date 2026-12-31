@@ -60,12 +60,14 @@ import "../tests/frontend/accountBackupDualLine.test.mjs";
 import "../tests/frontend/identityKeyWriteForms.test.mjs";
 import "../tests/frontend/dualLineWriteCoverage.test.mjs";
 import "../tests/frontend/chatReadToolsCoverage.test.mjs";
+import "../tests/frontend/confirmCard.test.mjs";
 import "../tests/frontend/chatSessionNotice.test.mjs";
 import "../tests/frontend/overviewMetrics.test.mjs";
 import "../tests/frontend/healthRollingSummary.test.mjs";
 import "../tests/frontend/usageTimezoneAutoRebuild.test.mjs";
 import "../tests/frontend/governanceReauth.test.mjs";
 import "../tests/frontend/mcpGovernance.test.mjs";
+import "../tests/frontend/pulsoIconMigration.test.mjs";
 
 test("编号与时间正则的边界", () => {
   assert.equal(ITEM_ID_RE.test("abc-123_x"), true);

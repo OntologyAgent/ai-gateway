@@ -253,7 +253,7 @@ class ChangeRoutesTests(unittest.IsolatedAsyncioTestCase):
     async def test_price_document_dispatch(self):
         with mock.patch.object(main.pricing_service, "has_price_ops", return_value=True), \
              mock.patch.object(main.pricing_service, "is_price_only_ops", return_value=True), \
-             mock.patch.object(main.pricing_service, "plan_price_change", return_value=(0, {"ok": True, "changes": []}, None)) as plan_price, \
+             mock.patch.object(main.pricing_service, "plan_price_change", return_value=(0, {"ok": True, "changes": [{"op": "price.publish", "id": "p1"}], "reload_required": False}, None)) as plan_price, \
              mock.patch.object(main.pricing_service, "apply_price_change", return_value=(0, {"ok": True, "reload_required": False}, None)) as apply_price:
             plan = await self.client.post("/api/change/plan", json={"ops": [{"op": "price.publish"}]})
             self.assertEqual(plan.status_code, 200, plan.text)
@@ -269,7 +269,7 @@ class ChangeRoutesTests(unittest.IsolatedAsyncioTestCase):
             apply_price.assert_called_once()
         with mock.patch.object(main.subscription_service, "has_subscription_ops", return_value=True), \
              mock.patch.object(main.subscription_service, "is_subscription_only_ops", return_value=True), \
-             mock.patch.object(main.subscription_service, "plan_change", return_value=(0, {"ok": True, "changes": []}, None)), \
+             mock.patch.object(main.subscription_service, "plan_change", return_value=(0, {"ok": True, "changes": [{"op": "subscription_cost.record", "id": "s1"}], "reload_required": False}, None)), \
              mock.patch.object(main.subscription_service, "apply_change", return_value=(0, {"ok": True, "reload_required": False}, None)) as apply_sub:
             plan = await self.client.post("/api/change/plan", json={"ops": [{"op": "subscription_cost.record"}]})
             self.assertEqual(plan.status_code, 200, plan.text)

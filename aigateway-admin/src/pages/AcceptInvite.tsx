@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { CheckCircle2, Loader2, LockKeyhole } from "lucide-react";
+import { CheckCircle2, Loader2, LockKeyhole } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { acceptInvite, getInviteInfo, getSession, type InviteInfo } from "@/lib/auth";
 import {
@@ -207,7 +207,7 @@ export function AcceptInvite() {
               disabled={busy || (requiresPassword && (!password || !confirm))}
               className="h-9 w-full rounded-ctl bg-primary text-[length:var(--text-page-desc)]"
             >
-              {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {busy ? <Loader2 animated={false} className="size-3.5 animate-spin" /> : null}
               {busy
                 ? requiresPassword
                   ? "设置中…"

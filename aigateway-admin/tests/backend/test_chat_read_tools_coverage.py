@@ -25,7 +25,7 @@ from server.onboarding import mail_routes
 from server.onboarding import templates as onboarding_templates
 from server.onboarding.identities import IdentityProviderRegistry
 from server.onboarding.store import OnboardingStore
-from tests.backend.portal_fixture import PortalTestBase
+from tests.backend.portal_fixture import PortalTestBase, expected_chat_tool_count
 
 SMTP_CIPHERTEXT = "ciphertext-SMTP-SECRET-122"
 TEMPLATE_BODY_SENTINEL = "TEMPLATE-BODY-SENTINEL-122"
@@ -430,6 +430,9 @@ class ChatReadToolDeclarationAndGuardTests(SeededPortalTestBase):
         self.assertEqual(declared, {item["name"] for item in chat_tools.READ_TOOLS})
         self.assertEqual(declared, set(perm.READ_TOOL_ACTIONS))
         self.assertEqual(len(chat_tools.READ_TOOLS), len(chat_tools.DECLARATIONS))
+        self.assertEqual(len(chat_tools.DECLARATIONS), len(perm.READ_TOOL_ACTIONS))
+        self.assertEqual(len(chat_tools.DECLARATIONS), len(declared))
+        self.assertEqual(set(perm.READ_TOOL_ACTIONS), declared)
         self.assertEqual(len(chat_tools.DECLARATIONS), len({item["name"] for item in chat_tools.DECLARATIONS}))
         self.assertEqual(len(declared), len(chat_tools.DECLARATIONS), "读工具名不得重复")
         for name, action in NEW_TOOL_ACTIONS.items():
@@ -448,6 +451,11 @@ class ChatReadToolDeclarationAndGuardTests(SeededPortalTestBase):
                 self.assertIn(name, names, (role, name))
                 self.assertTrue(chat_routes._tool_allowed(role, name, {}), (role, name))
         readonly_names = {item["function"]["name"] for item in chat_routes._tool_schemas("internal_readonly")}
+        self.assertEqual(len(readonly_names), expected_chat_tool_count("internal_readonly"))
+        self.assertEqual(
+            len(chat_routes._tool_schemas("platform_admin")),
+            expected_chat_tool_count("platform_admin"),
+        )
         expected_readonly = {
             name for name in declared
             if perm.evaluate("internal_readonly", perm.READ_TOOL_ACTIONS.get(name, "")).allowed
@@ -509,6 +517,7 @@ class ChatReadToolDeclarationAndGuardTests(SeededPortalTestBase):
             tools = set(info.json()["tools"])
             for name in NEW_TOOL_ACTIONS:
                 self.assertIn(name, tools, (role, name))
+            self.assertEqual(len(tools), expected_chat_tool_count(role), role)
             self.assertEqual(
                 tools,
                 {item["function"]["name"] for item in chat_routes._tool_schemas(role)},

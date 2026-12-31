@@ -17,6 +17,7 @@ from server.auth import permissions as perm
 from server.chat import routes as chat_routes
 from server.chat import tools as chat_tools
 from server.chat import write as chat_write
+from tests.backend.portal_fixture import expected_chat_tool_count
 from tests.backend.test_chat_error_closing import (
     ChatErrorClosingBase,
     _reply,
@@ -185,6 +186,8 @@ class ChatToolTrimmingTests(ChatToolPermissionBase):
             self.assertEqual(tools, _tools_for_role(role), role)
             counts[role] = len(tools)
 
+        self.assertEqual(counts["platform_admin"], expected_chat_tool_count("platform_admin"))
+        self.assertEqual(counts["internal_readonly"], expected_chat_tool_count("internal_readonly"))
         # 各角色工具计数按当前全集与权限矩阵动态一致（不写死具体数字）。
         self.assertEqual(counts, {role: len(_tools_for_role(role)) for role in perm.INTERNAL_ROLES})
         self.assertTrue(all(counts.values()), counts)

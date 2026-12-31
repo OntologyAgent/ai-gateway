@@ -16,6 +16,14 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TableState } from "@/components/app/TableState";
 import { ActionConfirmDialog } from "@/components/app/ActionConfirmDialog";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { useWriteConfirm } from "@/hooks/use-write-confirm";
 import { reauthSubscriptionLifecycle } from "@/lib/auth";
 import type { ConfirmActionResult } from "@/lib/confirm";
@@ -180,6 +188,10 @@ export function Subscriptions() {
   const [scopeValue, setScopeValue] = useState("");
   const [queue, setQueue] = useState<Pending[]>([]);
   const pending = queue[0] ?? null;
+  // #431：多段进度（已落库段数 / 总段数），用于第 K/N 段提示与未完成关闭确认
+  const [appliedCount, setAppliedCount] = useState(0);
+  const [segmentTotal, setSegmentTotal] = useState(0);
+  const [confirmEndOpen, setConfirmEndOpen] = useState(false);
   const [apiKey, setApiKey] = useState("");
   const [keyCheck, setKeyCheck] = useState<SubscriptionKeyCheck | null>(null);
   const [keyChecking, setKeyChecking] = useState(false);
@@ -217,6 +229,15 @@ export function Subscriptions() {
   useEffect(() => {
     load();
   }, [load]);
+
+  // 关闭或结束多段流程：清空未确认段并刷新页面数据；已落库段保留（不撤销、不重试）。
+  const finishQueue = () => {
+    setQueue([]);
+    setAppliedCount(0);
+    setSegmentTotal(0);
+    setConfirmEndOpen(false);
+    load();
+  };
 
   // 打开页面读取 latest 摘要并对过期快照自动批量刷新；无 provider_balance.read 时不请求。
   useEffect(() => {
@@ -472,6 +493,8 @@ export function Subscriptions() {
     setApiKey("");
     invalidateKeyCheck();
     setQueue(steps);
+    setAppliedCount(0);
+    setSegmentTotal(steps.length);
   };
 
   const submitBind = () => {
@@ -480,6 +503,8 @@ export function Subscriptions() {
     if (!value) return;
     setBindTarget(null);
     setQueue([{ title: "绑定接入到订阅 " + bindTarget.id, ops: [buildBindingOp(bindTarget.id, scopeKind, value)], after: "bind" }]);
+    setAppliedCount(0);
+    setSegmentTotal(1);
   };
 
   const removeBinding = (sub: SubscriptionRow, binding: { scope_kind: string; scope_value: string }) => {
@@ -490,6 +515,8 @@ export function Subscriptions() {
         after: "unbind",
       },
     ]);
+    setAppliedCount(0);
+    setSegmentTotal(1);
   };
 
   const scopeOptions = useMemo(() => {
@@ -935,20 +962,56 @@ export function Subscriptions() {
 
       <PlanApplyDialog
         open={pending !== null}
-        onOpenChange={(open) => { if (!open) setQueue([]); }}
-        title={pending?.title ?? ""}
+        onOpenChange={(open) => {
+          if (open) return;
+          if (appliedCount === 0 || appliedCount >= segmentTotal) {
+            finishQueue();
+            return;
+          }
+          // 已有前段落库且当前段未确认：先显式确认，不静默丢弃后续段
+          setConfirmEndOpen(true);
+        }}
+        title={
+          pending
+            ? pending.title +
+              (segmentTotal > 1
+                ? "（第 " + Math.min(appliedCount + 1, segmentTotal) + "/" + segmentTotal + " 段）"
+                : "")
+            : ""
+        }
         ops={pending?.ops ?? null}
         onApplied={() => {
           // 多步接入：上一段落库后继续打开下一段确认框；最后一段落库后保留结果直到用户关闭
           if (queue.length > 1) {
+            setAppliedCount((prev) => prev + 1);
             setQueue((prev) => prev.slice(1));
             return;
           }
+          setAppliedCount((prev) => prev + 1);
           if (pending?.after === "create") setCreateOpen(false);
           load();
         }}
       />
       <ActionConfirmDialog {...writer.dialogProps} />
+
+      <Dialog open={confirmEndOpen} onOpenChange={(next) => { if (!next) setConfirmEndOpen(false); }}>
+        <DialogContent className="glass max-w-[560px] rounded-card border-border sm:max-w-[560px]">
+          <DialogHeader>
+            <DialogTitle className="text-[length:var(--text-dialog-title)]">还有未确认的分段</DialogTitle>
+            <DialogDescription className="text-[length:var(--text-section-title)] text-muted-foreground">
+              已完成 {appliedCount} 段、第 {appliedCount + 1} 段及后续未确认；结束流程后已落库段保留，未确认段不执行。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" className="h-8.5" onClick={() => setConfirmEndOpen(false)}>
+              继续确认
+            </Button>
+            <Button className="h-8.5 bg-primary" onClick={finishQueue}>
+              结束流程
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

@@ -235,7 +235,7 @@ class FormParityBase(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(main, "_gateway_reload", self.gateway_reload),
             mock.patch.object(main, "_record_reload", self.record_reload),
             mock.patch.object(main, "_plans", self.plans),
-            mock.patch.object(main, "_estimate_impact", mock.Mock(return_value={"available": False})),
+            mock.patch.object(main, "_estimate_impact", mock.Mock(return_value={"available": True, "model_groups": [], "organizations": []})),
             mock.patch.object(main.catalog_governance_module, "validate_v12_ops", self.validate_v12_ops),
             mock.patch.object(main.subscription_service, "plan_change", self.subscription_plan),
             mock.patch.object(main.subscription_service, "run_allocation_draft", self.run_allocation),

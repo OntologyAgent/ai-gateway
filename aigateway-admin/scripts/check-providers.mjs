@@ -12,6 +12,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { postConfirmInPage } from "./confirm-helper.mjs";
+import { tempDir } from "./test-resources.mjs";
+const TMP_ARTIFACTS = tempDir("agw-m25");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
@@ -471,7 +473,7 @@ const syncState = await page.evaluate((modelId) => {
     dialogFits: Boolean(rect && rect.left >= -1 && rect.right <= window.innerWidth + 1),
   };
 }, syncModel);
-await page.screenshot({ path: "/tmp/m25-model-sync-1280.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "m25-model-sync-1280.png") });
 await syncDialog.getByRole("button", { name: "预览新增线路" }).click();
 const syncPlan = await confirmInDialog("完成");
 await page.setViewportSize({ width: 1440, height: 900 });

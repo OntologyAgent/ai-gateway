@@ -12,6 +12,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { postConfirmInPage } from "./confirm-helper.mjs";
+import { freePort, gatewayBase, tempDir } from "./test-resources.mjs";
+const TMP_ARTIFACTS = tempDir("agw-m4");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // 运行态目录（口令文件与三个库）在本仓库的 .local/，用 AGW_LOCAL_DIR 改
@@ -28,8 +30,9 @@ const pick = (name) =>
 const BIN = pick("GATEWAY_BIN");
 
 const BASE = process.env.AGW_ADMIN_BASE ?? process.env.AGW_ADMIN_URL ?? "http://localhost:8788";
-const GW = "http://127.0.0.1:18080";
-const UP_PORT = 18190; // 本机假上游：对任何请求都回 200
+const TMP = tempDir("agw-m4");
+const GW = gatewayBase();
+const UP_PORT = await freePort(); // 本机假上游：对任何请求都回 200
 
 const PROVIDER = "dsp-key-show";
 const ENDPOINT = "ds-key-show-1";
@@ -97,7 +100,7 @@ const logStart = { admin: sizeOf(ADMIN_LOG), gateway: sizeOf(GATEWAY_LOG) };
 const secrets = []; // 这次脚本见过的所有明文，最后逐个核对没有留在别处
 let expiresAt = ""; // 带到期签发用的到期时刻（收尾的断言表要拿它比对）
 try {
-  start("/usr/bin/python3", [path.join(ROOT, "scripts", "probe-upstream.py"), String(UP_PORT), "200", "/tmp/m4-upstream.log"]);
+  start("/usr/bin/python3", [path.join(ROOT, "scripts", "probe-upstream.py"), String(UP_PORT), "200", path.join(TMP, "upstream.log")]);
   await sleep(600);
   cleanFixtures();
 
@@ -243,7 +246,7 @@ try {
     await page.waitForTimeout(300);
     return card;
   };
-  const shot = (page, name) => page.screenshot({ path: "/tmp/m4-" + name + ".png" });
+  const shot = (page, name) => page.screenshot({ path: path.join(TMP_ARTIFACTS, "m4-") + name + ".png" });
   const overflow = (page) =>
     page.evaluate(() => {
       const main = document.querySelector("main");
@@ -581,7 +584,7 @@ try {
   const secretUi = (await card.locator(".break-all").innerText()).trim();
   if (secretUi) secrets.push(secretUi);
   out.cardText = secretUi ? cardText.split(secretUi).join("<明文已略>") : cardText;
-  await page.screenshot({ path: "/tmp/m4-key-card-1440.png", mask: [page.locator('[role="dialog"] .break-all')] });
+  await page.screenshot({ path: path.join(TMP_ARTIFACTS, "m4-key-card-1440.png"), mask: [page.locator('[role="dialog"] .break-all')] });
   await card.getByRole("button", { name: "复制网关地址" }).click();
   await page.waitForTimeout(150);
   const gatewayCopied = await page.evaluate(() => navigator.clipboard.readText());
@@ -800,6 +803,9 @@ try {
   } catch {
     out.cleaned = false;
   }
+  try {
+    fs.rmSync(TMP, { recursive: true, force: true });
+  } catch {}
 }
 
 

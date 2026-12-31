@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { requestWithConfirm } from "./confirm-helper.mjs";
+import { freePort, unreachableUrl } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
@@ -21,7 +22,7 @@ const BACKUP_A = path.join(TMP, "backup-a");
 const BACKUP_B = path.join(TMP, "backup-b");
 const PRE_DIR = path.join(TMP, "pre");
 const LOG_FILE = path.join(TMP, "admin.log");
-const PORT = 9700 + Math.floor(Math.random() * 150);
+const PORT = await freePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const GATEWAY_ADMIN = "gw-" + crypto.randomBytes(16).toString("hex");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -48,7 +49,7 @@ function startServer() {
       ...process.env,
       ADMIN_DB,
       GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
-      GATEWAY_BASE_URL: "http://127.0.0.1:9",
+      GATEWAY_BASE_URL: unreachableUrl(),
       GATEWAY_BIN: BIN,
       GATEWAY_REGISTRY_SQLITE_PATH: REG_DB,
       GATEWAY_KEYS_SQLITE_PATH: KEYS_DB,

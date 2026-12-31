@@ -8,13 +8,19 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { postConfirmInPage } from "./confirm-helper.mjs";
+import { freePort, gatewayBase, tempDir, unreachableUrl } from "./test-resources.mjs";
+const TMP_ARTIFACTS = tempDir("agw-m91");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const BIN = path.resolve(ROOT, "..", "gateway", "target", "debug", "ai-gateway-passthrough");
 const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
 const REGISTRY = path.join(LOCAL, "db", "gw-reg.db");
-const BROKEN = "/tmp/m91-reg.db";
+const TMP = tempDir("agw-m91");
+const BROKEN = path.join(TMP, "m91-reg.db");
+const DEAD_API_PORT = await freePort();
+const BROKEN_API_PORT = await freePort();
+const BROKEN_GW_PORT = await freePort();
 const children = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const seed = (mode) => JSON.parse(execFileSync("/usr/bin/python3", [path.join(ROOT, "scripts", "seed-usage-impact.py"), mode], { env: { ...process.env, AGW_LOCAL_DIR: LOCAL } }).toString());
@@ -42,7 +48,7 @@ const waitApi = async (port) => {
 };
 const plane = (port, extra) =>
   start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", String(port)], {
-    GATEWAY_BASE_URL: "http://127.0.0.1:18080",
+    GATEWAY_BASE_URL: gatewayBase(),
     GATEWAY_ADMIN_TOKEN: gatewayAdmin,
     GATEWAY_BIN: BIN,
     GATEWAY_REGISTRY_SQLITE_PATH: REGISTRY,
@@ -91,10 +97,10 @@ try {
   out.manualReload = rows.find((row) => row.category === "reload" && row.reason === "手动重load".replace("load", "载") && row.result === "applied");
 
   // ── 3. 网关不可达：重载失败如实记成「失败」，接口不崩 ──
-  plane(8798, { GATEWAY_BASE_URL: "http://127.0.0.1:9" });
-  out.deadPlaneUp = await waitApi(8798);
+  plane(DEAD_API_PORT, { GATEWAY_BASE_URL: unreachableUrl() });
+  out.deadPlaneUp = await waitApi(DEAD_API_PORT);
   const page2 = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
-  await page2.goto("http://localhost:8798/changes", { waitUntil: "networkidle" });
+  await page2.goto("http://localhost:" + DEAD_API_PORT + "/changes", { waitUntil: "networkidle" });
   await loginAdmin(page2, { waitMs: 1000 });
   // 列表一次最多取 40 条、库里早就不止 40 条，所以不能数条数——看「最新一条是不是刚写的那一行」
   out.deadReload = await postConfirmInPage(page2, "reload", "gateway", {}, "/api/gateway/reload");
@@ -104,18 +110,18 @@ try {
   out.rowsAfterFailed = out.failedReload && rows[0]?.change_id === out.failedReload.change_id ? 1 : 0;
 
   // ── 4. 登记库坏掉：网关重载失败，审计行也写不进去（写前校验拒绝），接口照常返回网关的结果 ──
-  execFileSync("rm", ["-f", BROKEN]);
+  fs.rmSync(TMP, { recursive: true, force: true });
   execFileSync("sqlite3", [REGISTRY, ".backup " + BROKEN]);
   start(BIN, [], {
-    GATEWAY_LISTEN_ADDR: "127.0.0.1:18185", GATEWAY_TOKEN: "m91-client-placeholder", GATEWAY_ADMIN_TOKEN: gatewayAdmin,
+    GATEWAY_LISTEN_ADDR: "127.0.0.1:" + BROKEN_GW_PORT, GATEWAY_TOKEN: "m91-client-placeholder", GATEWAY_ADMIN_TOKEN: gatewayAdmin,
     GATEWAY_REGISTRY_SQLITE_PATH: BROKEN, GATEWAY_UPSTREAM_BASE_URL: "https://api.deepseek.com", DEEPSEEK_API_KEY: "placeholder",
   });
-  out.brokenGatewayUp = await waitHealthy("http://127.0.0.1:18185", true);
+  out.brokenGatewayUp = await waitHealthy("http://127.0.0.1:" + BROKEN_GW_PORT, true);
   execFileSync("sqlite3", [BROKEN, "DROP TABLE endpoints;"]);
-  plane(8799, { GATEWAY_BASE_URL: "http://127.0.0.1:18185", GATEWAY_REGISTRY_SQLITE_PATH: BROKEN });
-  out.brokenPlaneUp = await waitApi(8799);
+  plane(BROKEN_API_PORT, { GATEWAY_BASE_URL: "http://127.0.0.1:" + BROKEN_GW_PORT, GATEWAY_REGISTRY_SQLITE_PATH: BROKEN });
+  out.brokenPlaneUp = await waitApi(BROKEN_API_PORT);
   const page3 = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
-  await page3.goto("http://localhost:8799/changes", { waitUntil: "networkidle" });
+  await page3.goto("http://localhost:" + BROKEN_API_PORT + "/changes", { waitUntil: "networkidle" });
   await loginAdmin(page3, { waitMs: 1000 });
   const newestBeforeBroken = (await changes(page3))[0]?.change_id;
   out.brokenReload = await postConfirmInPage(page3, "reload", "gateway", {}, "/api/gateway/reload");
@@ -159,7 +165,7 @@ try {
   await configRowLocator.getByRole("button", { name: "改前 → 改后" }).click();
   await page.waitForTimeout(400);
   out.page.diffExpanded = /优先级\s+45\s+→\s+46/.test(await page.evaluate(() => document.querySelector("main")?.innerText ?? ""));
-  await page.screenshot({ path: "/tmp/m91-audit-1440.png" });
+  await page.screenshot({ path: path.join(TMP_ARTIFACTS, "m91-audit-1440.png") });
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.waitForTimeout(500);
   const drawer = page.locator('[role="dialog"]', { hasText: "Agent" });
@@ -170,7 +176,7 @@ try {
     const table = document.querySelector("table")?.parentElement;
     return { scrollW: m?.scrollWidth, clientW: m?.clientWidth, body: document.body.scrollWidth, tableScrollW: table?.scrollWidth, tableClientW: table?.clientWidth };
   });
-  await page.screenshot({ path: "/tmp/m91-audit-1280.png" });
+  await page.screenshot({ path: path.join(TMP_ARTIFACTS, "m91-audit-1280.png") });
 
   // ── 6. 复原优先级（同样走真实流程） ──
   out.restored = (await apply([endpoint(45)], "审计补全校验：复原优先级")).applied?.exit_code === 0;
@@ -183,7 +189,7 @@ try {
   } catch {
     out.cleaned = false;
   }
-  execFileSync("rm", ["-f", BROKEN]);
+  fs.rmSync(TMP, { recursive: true, force: true });
 }
 
 const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);

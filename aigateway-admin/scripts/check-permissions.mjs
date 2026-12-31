@@ -10,6 +10,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { requestWithConfirm } from "./confirm-helper.mjs";
+import { freePort, unreachableUrl } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PYTHON = process.env.PYTHON || path.join(ROOT, ".venv/bin/python");
@@ -18,7 +19,7 @@ const ADMIN_DB = path.join(TMP, "admin.db");
 const KEY_DB = path.join(TMP, "keys.db");
 const REGISTRY_DB = path.join(TMP, "reg.db");
 const LOG_FILE = path.join(TMP, "admin.log");
-const PORT = 9300 + Math.floor(Math.random() * 400);
+const PORT = await freePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const GATEWAY_ADMIN = "gw-" + crypto.randomBytes(16).toString("hex");
 const children = [];
@@ -130,7 +131,7 @@ function startServer(port, extraEnv) {
       MAX_SESSIONS_PER_ACCOUNT: "",
       ADMIN_DB,
       GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
-      GATEWAY_BASE_URL: "http://127.0.0.1:9",
+      GATEWAY_BASE_URL: unreachableUrl(),
       GATEWAY_BIN: "",
       GATEWAY_REGISTRY_SQLITE_PATH: REGISTRY_DB,
       GATEWAY_KEYS_SQLITE_PATH: KEY_DB,

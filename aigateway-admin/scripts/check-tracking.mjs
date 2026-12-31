@@ -14,6 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { confirmTokenInPage } from "./confirm-helper.mjs";
+import { freePort } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
@@ -23,7 +24,7 @@ const ADMIN_DB = path.join(WORK, "admin.db");
 const REGISTRY_DB = path.join(WORK, "reg.db");
 const USAGE_DB = path.join(WORK, "usage.db");
 const LOG_FILE = path.join(WORK, "admin.log");
-const PORT = 9500 + Math.floor(Math.random() * 300);
+const PORT = await freePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const GATEWAY_ADMIN = "gw-track-" + crypto.randomBytes(8).toString("hex");
 const LLM_KEY = "sk-track-regress-" + crypto.randomBytes(8).toString("hex");

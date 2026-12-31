@@ -10,6 +10,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { freePort, gatewayBase, tempDir } from "./test-resources.mjs";
+const TMP_ARTIFACTS = tempDir("agw-chat");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.join(ROOT, ".local");
@@ -20,8 +22,9 @@ const pick = (name) =>
 const GATEWAY_ADMIN = pick("GATEWAY_ADMIN_TOKEN");
 const BIN = pick("GATEWAY_BIN");
 
-const PORT = 8785;
-const FAKE_PORT = 18095;
+const PORT = await freePort();
+const FAKE_PORT = await freePort();
+const GATEWAY_URL = gatewayBase();
 const TEST_KEY = "chat-regress-" + crypto.randomBytes(8).toString("hex");
 const WORK = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "m12-chat-"));
 const KEYS_DB = path.join(WORK, "keys.db");
@@ -126,7 +129,7 @@ try {
       ADMIN_DB,
       ADMIN_MAIL_WORKER_DISABLED: "1",
       ONBOARDING_RETRY_WORKER_DISABLED: "1",
-      GATEWAY_BASE_URL: "http://127.0.0.1:18080",
+      GATEWAY_BASE_URL: GATEWAY_URL,
       GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
       GATEWAY_BIN: BIN,
       GATEWAY_REGISTRY_SQLITE_PATH: REGISTRY_DB,
@@ -582,7 +585,7 @@ try {
     const reloadFormText = await reloadForm.innerText();
     await reloadForm.getByRole("button", { name: "下一步：确认重载" }).click();
     const reloadDialog = await openConfirmDialog("确认重载网关");
-    const gatewayUp = await fetch("http://127.0.0.1:18080/healthz").then((r) => r.ok).catch(() => false);
+    const gatewayUp = await fetch(GATEWAY_URL + "/healthz").then((r) => r.ok).catch(() => false);
     if (gatewayUp) {
       await confirmButton(reloadDialog).click();
       await reloadDialog.getByText("已重载", { exact: false }).first().waitFor({ timeout: 20000 });
@@ -1199,7 +1202,7 @@ try {
   // 7) 选路表按模型组出表：工具返回的是 groups（一个模型组一张表），协议列要有值（工具把 native_format 带出来了）。
   //    常驻网关没有路线就跳过（纯逻辑由 server.chat.a2ui --selftest 守）。
   const escapeRe = (text) => text.replace(/[.()[\]{}*+?^$|\\]/g, "\\$&");
-  const liveRoutes = await fetch("http://127.0.0.1:18080/admin/routes", { headers: { Authorization: "Bearer " + GATEWAY_ADMIN } })
+  const liveRoutes = await fetch(GATEWAY_URL + "/admin/routes", { headers: { Authorization: "Bearer " + GATEWAY_ADMIN } })
     .then((r) => r.json())
     .catch(() => null);
   const firstGroup = (liveRoutes?.groups ?? [])[0];
@@ -1267,10 +1270,10 @@ try {
     noAccountSecretsInLogs: ![...accountSecrets, ...inviteTokens].some((value) => Boolean(value) && (logsBlob.includes(value) || adminLogText.includes(value) || dbBlob.includes(value))),
   };
 
-  await page.screenshot({ path: "/tmp/m12-chat-1440.png" });
+  await page.screenshot({ path: path.join(TMP_ARTIFACTS, "m12-chat-1440.png") });
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.waitForTimeout(500);
-  await page.screenshot({ path: "/tmp/m12-chat-1280.png" });
+  await page.screenshot({ path: path.join(TMP_ARTIFACTS, "m12-chat-1280.png") });
   out.overflow1280 = await page.evaluate(() => {
     const main = document.querySelector("main");
     return { scrollW: main?.scrollWidth, clientW: main?.clientWidth };

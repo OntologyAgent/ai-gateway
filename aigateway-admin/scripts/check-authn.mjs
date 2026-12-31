@@ -11,6 +11,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { requestWithConfirm } from "./confirm-helper.mjs";
+import { freePort, unreachableUrl } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PYTHON = process.env.PYTHON || path.join(ROOT, ".venv/bin/python");
@@ -19,7 +20,7 @@ const ADMIN_DB = path.join(TMP, "admin.db");
 const BAD_DB = path.join(TMP, "bad-admin-db"); // 目录，不能作为 SQLite 打开
 fs.mkdirSync(BAD_DB, { recursive: true });
 const LOG_FILE = path.join(TMP, "admin.log");
-const PORT = 8800 + Math.floor(Math.random() * 400);
+const PORT = await freePort();
 const BAD_PORT = PORT + 1;
 const MULTI_PORT = PORT + 2;
 const RL_PORT = PORT + 3;
@@ -41,7 +42,7 @@ function startServer(port, extraEnv) {
       SESSION_MAX_TTL_SECONDS: "",
       MAX_SESSIONS_PER_ACCOUNT: "",
       GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
-      GATEWAY_BASE_URL: "http://127.0.0.1:9",
+      GATEWAY_BASE_URL: unreachableUrl(),
       ADMIN_DB,
       ...extraEnv,
     },

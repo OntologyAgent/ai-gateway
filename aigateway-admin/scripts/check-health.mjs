@@ -10,6 +10,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { postConfirmInPage } from "./confirm-helper.mjs";
+import { freePort, gatewayBase, tempDir } from "./test-resources.mjs";
+const TMP_ARTIFACTS = tempDir("agw-health");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
@@ -20,7 +22,7 @@ const USAGE_DB = path.join(LOCAL, "db", "gw-usage.db");
 const envText = fs.existsSync(ENV_FILE) ? fs.readFileSync(ENV_FILE, "utf8") : "";
 const pick = (name) =>
   (new RegExp("^export " + name + "=(.*)$", "m").exec(envText)?.[1] ?? "").trim().replace(/^['"]|['"]$/g, "");
-const GW_ADDR = pick("GATEWAY_LISTEN_ADDR") || "127.0.0.1:18080";
+const GW_ADDR = pick("GATEWAY_LISTEN_ADDR") || new URL(gatewayBase()).host;
 const GW = "http://" + GW_ADDR;
 const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
 const TAG = crypto.randomBytes(3).toString("hex");
@@ -28,7 +30,7 @@ const ORG = "check-health-org-" + TAG;
 const SUBJ = "check-health-subj-" + TAG;
 const ENDPOINT = "check-health-ep-" + TAG;
 const MODEL = "check-health-model-" + TAG;
-const DEAD_PORT = 19999;
+const DEAD_PORT = await freePort();
 const runSql = (db, sql) => execFileSync("sqlite3", [db, sql]).toString();
 
 const browser = await chromium.launch({ channel: "chrome" });
@@ -137,7 +139,7 @@ try {
     const main = document.querySelector("main");
     return !!main && main.scrollWidth <= main.clientWidth + 1;
   });
-  await page.screenshot({ path: "/tmp/health-1440.png" });
+  await page.screenshot({ path: path.join(TMP_ARTIFACTS, "health-1440.png") });
 
   // 收尾：删除夹具并重载
   runSql(REGISTRY, "DELETE FROM endpoints WHERE id='" + ENDPOINT + "';");

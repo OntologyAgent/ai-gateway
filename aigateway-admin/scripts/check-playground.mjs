@@ -10,6 +10,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { freePort } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
@@ -30,7 +31,7 @@ const KEYS_DB = path.join(WORK, "keys.db");
 const USAGE_DB = path.join(WORK, "usage.db");
 const ADMIN_LOG = path.join(WORK, "admin.log");
 const GW_LOG = path.join(WORK, "gateway.log");
-const PORT = 9700 + Math.floor(Math.random() * 200);
+const PORT = await freePort();
 const GW_PORT = PORT + 1;
 const BASE = "http://127.0.0.1:" + PORT;
 const GW_BASE = "http://127.0.0.1:" + GW_PORT;

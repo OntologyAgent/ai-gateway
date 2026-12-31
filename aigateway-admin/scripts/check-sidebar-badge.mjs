@@ -1,9 +1,12 @@
 import { loginAdmin } from "./login-helper.mjs";
 import { chromium } from "playwright";
+import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { postConfirmInPage } from "./confirm-helper.mjs";
+import { tempDir } from "./test-resources.mjs";
+const TMP_ARTIFACTS = tempDir("agw-badge");
 
 const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -31,7 +34,7 @@ const read = async () => ({
 
 const out = {};
 out.before = await read();
-await page.screenshot({ path: "/tmp/badge-before.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "badge-before.png") });
 
 async function toggleTo(actionName) {
   // 模型组默认折叠（设计 4.5）：行操作前先全部展开（已展开时没有这个按钮，直接跳过）
@@ -57,12 +60,12 @@ async function toggleTo(actionName) {
 await toggleTo("停用");
 out.afterDisable = await read();
 out.kpiAfterDisable = await page.evaluate(() => document.querySelector("section")?.innerText.replace(/\n+/g, " / "));
-await page.screenshot({ path: "/tmp/badge-disabled.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "badge-disabled.png") });
 
 // 再启用
 await toggleTo("启用");
 out.afterEnable = await read();
-await page.screenshot({ path: "/tmp/badge-enabled.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "badge-enabled.png") });
 
 console.log(JSON.stringify(out, null, 2));
 await browser.close();

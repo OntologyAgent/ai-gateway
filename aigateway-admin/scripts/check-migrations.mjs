@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { freePort } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
@@ -15,7 +16,7 @@ const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "
 const BIN = process.env.AGW_GATEWAY_BIN ?? path.join(GW, "target", "debug", "ai-gateway-passthrough");
 const REGISTRY_SCHEMA = path.join(GW, "registry-schema.sql");
 const WORK = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "m13-migrations-"));
-const GW_PORT = 18093;
+const GW_PORT = await freePort();
 const ADMIN = "mig-regress-" + crypto.randomBytes(8).toString("hex");
 
 const out = {};

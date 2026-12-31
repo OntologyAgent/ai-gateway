@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { requestWithConfirm } from "./confirm-helper.mjs";
 import { inspectDatePicker, setDate } from "./date-time-helper.mjs";
+import { freePort, unreachableUrl } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "agw-usage-summary-"));
@@ -19,7 +20,7 @@ const GOOD_DB = path.join(TMP, "usage-good.db");
 const OLD_DB = path.join(TMP, "usage-old.db");
 const KEYS_DB = path.join(TMP, "keys.db");
 const LOG_FILE = path.join(TMP, "admin.log");
-const PORT = 9700 + Math.floor(Math.random() * 150);
+const PORT = await freePort();
 const OLD_PORT = PORT + 1;
 const BASE = "http://127.0.0.1:" + PORT;
 const OLD_BASE = "http://127.0.0.1:" + OLD_PORT;
@@ -85,7 +86,7 @@ function startServer(port, usageDb) {
       MAX_SESSIONS_PER_ACCOUNT: "10",
       ADMIN_DB,
       GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
-      GATEWAY_BASE_URL: "http://127.0.0.1:9",
+      GATEWAY_BASE_URL: unreachableUrl(),
       GATEWAY_BIN: "",
       GATEWAY_REGISTRY_SQLITE_PATH: "",
       GATEWAY_KEYS_SQLITE_PATH: KEYS_DB,

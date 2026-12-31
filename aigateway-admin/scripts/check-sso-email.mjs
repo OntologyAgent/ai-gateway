@@ -16,6 +16,7 @@ import crypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright";
 import { requestWithConfirm } from "./confirm-helper.mjs";
+import { unreachableUrl } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = path.join(ROOT, "dist");
@@ -323,7 +324,7 @@ function serverEnv(oidcPort) {
     ADMIN_COOKIE_SECURE: "0",
     ADMIN_DIST: DIST,
     GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
-    GATEWAY_BASE_URL: "http://127.0.0.1:9",
+    GATEWAY_BASE_URL: unreachableUrl(),
     GATEWAY_REGISTRY_SQLITE_PATH: REGISTRY_DB,
     GATEWAY_KEYS_SQLITE_PATH: KEYS_DB,
     GATEWAY_USAGE_SQLITE_PATH: USAGE_DB,

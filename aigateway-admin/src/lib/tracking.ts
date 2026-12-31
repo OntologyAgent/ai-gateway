@@ -1,5 +1,6 @@
 /** 上游动态跟踪（V1.2 WP5A）：/api/tracking/* 数据层。 */
 import type { Endpoint } from "@/lib/endpoints";
+import { confirmHeaders } from "@/lib/confirm";
 
 export type TrackingSource = {
   provider_id: string;
@@ -238,13 +239,20 @@ export function triggerLabel(value: string | null | undefined): string {
 
 const BASE = import.meta.env.VITE_ADMIN_API_BASE ?? "";
 
-async function call<T>(url: string, method = "GET", body?: unknown): Promise<T> {
-  const headers: Record<string, string> = { Accept: "application/json" };
-  let payload: string | undefined;
-  if (body !== undefined) {
-    headers["Content-Type"] = "application/json";
-    payload = JSON.stringify(body);
-  }
+async function call<T>(
+  url: string,
+  method = "GET",
+  body?: unknown,
+  confirmToken?: string,
+  extraHeaders?: Record<string, string>,
+): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+    ...confirmHeaders(confirmToken),
+    ...(extraHeaders ?? {}),
+  };
+  const payload = body !== undefined ? JSON.stringify(body) : undefined;
   const res = await fetch(BASE + url, { method, headers, body: payload });
   if (res.status === 401) {
     window.dispatchEvent(new Event("agw:unauthorized"));
@@ -309,18 +317,24 @@ export function fetchTrackingRuns(limit = 50): Promise<{ sampled_at: string; run
 
 export type TrackingRunFilter = { provider_id?: string; source_id?: string };
 
-export function triggerTrackingRun(filter?: TrackingRunFilter): Promise<Record<string, unknown>> {
+export function triggerTrackingRun(filter?: TrackingRunFilter, confirmToken?: string): Promise<Record<string, unknown>> {
   const body: Record<string, string> = {};
   if (filter?.provider_id) body.provider_id = filter.provider_id;
   if (filter?.source_id) body.source_id = filter.source_id;
-  return call<Record<string, unknown>>("/api/tracking/run", "POST", body);
+  return call<Record<string, unknown>>("/api/tracking/run", "POST", body, confirmToken);
 }
 
 /** M15.10 手动重试单个数据源：只抓该来源。 */
-export function retryTrackingSource(providerId: string, sourceId: string): Promise<Record<string, unknown>> {
+export function retryTrackingSource(
+  providerId: string,
+  sourceId: string,
+  confirmToken?: string,
+): Promise<Record<string, unknown>> {
   return call<Record<string, unknown>>(
     `/api/tracking/providers/${encodeURIComponent(providerId)}/sources/${encodeURIComponent(sourceId)}/retry`,
-    "POST"
+    "POST",
+    undefined,
+    confirmToken
   );
 }
 
@@ -448,19 +462,29 @@ export function updateTrackingProposal(
   );
 }
 
-export function ignoreTrackingProposal(id: string, reason: string): Promise<TrackingProposalDetail & { ok: boolean }> {
+export function ignoreTrackingProposal(
+  id: string,
+  reason: string,
+  confirmToken?: string,
+): Promise<TrackingProposalDetail & { ok: boolean }> {
   return call<TrackingProposalDetail & { ok: boolean }>(
     `/api/tracking/proposals/${encodeURIComponent(id)}/ignore`,
     "POST",
-    { reason }
+    { reason },
+    confirmToken
   );
 }
 
-export function rejectTrackingProposal(id: string, reason: string): Promise<TrackingProposalDetail & { ok: boolean }> {
+export function rejectTrackingProposal(
+  id: string,
+  reason: string,
+  confirmToken?: string,
+): Promise<TrackingProposalDetail & { ok: boolean }> {
   return call<TrackingProposalDetail & { ok: boolean }>(
     `/api/tracking/proposals/${encodeURIComponent(id)}/reject`,
     "POST",
-    { reason }
+    { reason },
+    confirmToken
   );
 }
 

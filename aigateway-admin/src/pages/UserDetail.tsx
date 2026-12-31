@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { Loader2 } from "lucide-react";
+import { Loader2 } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -508,7 +508,7 @@ function AccountEmailInvitationsCard({
               <DialogFooter>
                 <Button variant="outline" onClick={closeEmailDialog} disabled={emailBusy}>取消</Button>
                 <Button className="bg-primary" onClick={() => void submitEmail()} disabled={emailBusy}>
-                  {emailBusy ? <Loader2 className="mr-1 size-3 animate-spin" /> : null}保存邮箱
+                  {emailBusy ? <Loader2 animated={false} className="mr-1 size-3 animate-spin" /> : null}保存邮箱
                 </Button>
               </DialogFooter>
             </DialogContent>

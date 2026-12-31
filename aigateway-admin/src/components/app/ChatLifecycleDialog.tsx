@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2 } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -126,7 +126,7 @@ export function ChatLifecycleDialog({
               取消
             </Button>
             <Button type="submit" data-testid="chat-lifecycle-submit" className="h-8.5 bg-primary" disabled={running || !password}>
-              {running ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {running ? <Loader2 animated={false} className="size-3.5 animate-spin" /> : null}
               {running ? "检查中…" : "确认检查"}
             </Button>
           </DialogFooter>

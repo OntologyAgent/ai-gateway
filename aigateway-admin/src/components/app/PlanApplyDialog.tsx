@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2 } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -241,7 +241,7 @@ export function PlanApplyDialog({
         <div className="max-h-[52vh] overflow-y-auto py-1">
           {step === "planning" ? (
             <div className="flex items-center gap-2 py-8 text-[length:var(--text-page-desc)] text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" /> 正在校验并计算差异…
+              <Loader2 animated={false} className="size-4 animate-spin" /> 正在校验并计算差异…
             </div>
           ) : null}
 
@@ -322,7 +322,7 @@ export function PlanApplyDialog({
 
           {step === "applying" ? (
             <div className="flex items-center gap-2 py-8 text-[length:var(--text-page-desc)] text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" />{" "}
+              <Loader2 animated={false} className="size-4 animate-spin" />{" "}
               {timezoneChange ? "正在保存时区、重载网关并重建用量日汇总…" : "正在落库…"}
             </div>
           ) : null}

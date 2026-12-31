@@ -1178,7 +1178,7 @@ class BalanceSummaryChatTest(unittest.TestCase):
                     "latest_status": "ok",
                     "balances": [{"currency": "CNY", "remaining": "1.00", "total": "2.00"}],
                     "quota_pools": [],
-                    "fetched_at": "2026-12-31T00:00:00Z",
+                    "fetched_at": self._iso_minutes_ago(1),
                 }
             ],
         }

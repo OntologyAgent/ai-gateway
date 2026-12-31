@@ -8,7 +8,7 @@
 - 测试范围：覆盖 AC-1 至 AC-3。AC-1 校验接入方详情/列表余额与额度面板、历史趋势、实验性/不支持/缓存/最近查询标记、刷新与批量汇总页面既有实现；AC-2 校验概览、订阅管理、用量汇总/花费与积分包页面口径一致、本地/上游区分、无权限不渲染不请求、失败/不支持降级不显示伪造 0；AC-3 校验对话线 `list_provider_balances` 叠加的单接入方摘要（`summary_kind`、`status_text`、`summary_text`、`summary_value_text`、`attentions`）、`overview` 计数与 `counts_text`、需关注项排序与阈值（余额 ≤0、额度已用 ≥80%、失败最严重）、主币种/多币种/额度窗口排序与金额百分比格式化、空余额与空额度不补 0、不支持/未知/失败文案；按 #191 统一口径，查询时对缺失或超过 5 分钟的支持类（含实验性）接入方按 100 分块以 `refresh=false` 自动刷新、全部成功后重读并返回 `refresh` 摘要，新鲜快照、不支持/未知模板与无权限不触发上游，摘要与关注项基于刷新后最新快照且本议题聚合自身不额外调用网关，刷新失败保留首读快照；A2UI 概览文本、需关注表（最多 5 行与「另有 N 项需关注」）、既有表格列与行结构不变、上游/本地口径提示（`list_quotas`/`usage_summary`/`list_credit_packs` 与 `list_provider_balances` 表后说明）；工具声明、结果说明与 `SYSTEM_PROMPT` 同步刷新与本地口径；`provider_balance.read` 权限映射、四内部角色可见可用、无权限不可见且直接调用在触达数据前被拒；输出零密钥/上游地址/原始响应泄露。
 - 不测范围：不改页面代码、网关适配器、模板声明、第三方报文、计价/计费/额度计算/缓存期限/用量事件；不新增 HTTP 路由、权限动作、库表与后台任务；不重复 #181 `query_provider_balance`、#183 `list_provider_balance_history`、#184 `query_provider_balances` 的工具契约与 A2UI 分支（各由所属议题测试覆盖，本方案只验证 `list_provider_balances` 与同批字段/刷新叠加兼容）；不测页面 1280px 像素外观（按 `frontend.md` 走既有回归）。
 - 测试框架与模拟(Mock)策略：
-  - 新增后端测试 `aigateway-admin/tests/backend/test_chat_balance_summary.py`（`unittest`）：`TemporaryDirectory` 临时登记库（`providers` 表）与管理库（`AuthStore.initialize()` 建 `provider_balance_snapshots`）；`mock.patch` 替换 `server.main` 的 `ADMIN_DB`/`REGISTRY_DB`/`GATEWAY_BASE_URL`/`GATEWAY_ADMIN_TOKEN`、`provider_balance.load_gateway_presets`（返回固定 supported/experimental/unsupported 预设，或模拟目录不可用）与 `provider_balance._gateway_call`（记录接入方与 `refresh` 标志并返回可控成功信封或错误），必要时包装 `provider_balance.query_balances` 记录刷新分块；不联网、不读真实库与 `.local/`；工具经 `chat_routes.run_tool` 调用走真实权限复判，A2UI 经 `chat_a2ui.blocks_for_tool` 生成组件。工具计数与工具清单只做相对/包含断言，不写死绝对数量。
+  - 新增后端测试 `aigateway-admin/tests/backend/test_chat_balance_summary.py`（`unittest`）：`TemporaryDirectory` 临时登记库（`providers` 表）与管理库（`AuthStore.initialize()` 建 `provider_balance_snapshots`）；`mock.patch` 替换 `server.main` 的 `ADMIN_DB`/`REGISTRY_DB`/`GATEWAY_BASE_URL`/`GATEWAY_ADMIN_TOKEN`、`provider_balance.load_gateway_presets`（返回固定 supported/experimental/unsupported 预设，或模拟目录不可用）与 `provider_balance._gateway_call`（记录接入方与 `refresh` 标志并返回可控成功信封或错误），必要时包装 `provider_balance.query_balances` 记录刷新分块；不联网、不读真实库与 `.local/`；夹具时间一律相对当前 UTC 时间生成（快照 `now - N 分钟/秒`，无绝对日期），临时库在每次测试独立的 `TemporaryDirectory`，不监听固定端口、不使用共享临时路径；工具经 `chat_routes.run_tool` 调用走真实权限复判，A2UI 经 `chat_a2ui.blocks_for_tool` 生成组件。工具计数与工具清单只做相对/包含断言，不写死绝对数量。
   - AC-1/AC-2 页面线沿用既有自动化与人工验收：`aigateway-admin/tests/backend/test_provider_balance.py`（`SingleQueryTests`/`BatchQueryTests`/`HistoryTests`/`LatestTests`/`RoutePermissionTests`）、`aigateway-admin/tests/frontend/providerBalance.test.mjs`（`UT-FE-01..12`、`UT-PANEL-01..10`）、`aigateway-admin/scripts/check-provider-balance.mjs`（`UT-E2E-01..22`），辅以 `verify-app` 页面操作留证。
 
 ## 逐条验收条件（AC）覆盖
@@ -21,9 +21,9 @@
 
 ## 失败证据
 
-工作树路径：`/Users/luofisher/orca/workspaces/AI-Gateway/issue-187-design`；分支 `OntologyAgent/issue-187-design`；本地提交范围：`538a0a04..HEAD`（只含测试方案与 `aigateway-admin/tests/backend/test_chat_balance_summary.py`，未改实现、设计、Issue 正文/AC，未推送）。
+工作树路径：`/Users/luofisher/orca/workspaces/AI-Gateway/issue-187-design`；分支 `OntologyAgent/issue-187-design`；本地提交范围：`538a0a04..HEAD`（`c73b2e61` 测试方案与失败测试；最后一次收紧提交把守卫夹具 `fetched_at` 改为相对当前时间并更新方案说明，只动测试方案与测试文件，未改实现、设计、Issue 正文/AC，未推送）。
 
-基线运行命令（在 `aigateway-admin/` 下）：`.venv/bin/python -m unittest tests.backend.test_chat_balance_summary -v`。结果：17 个用例，4 个通过（历史守卫）、13 个失败（9 FAIL、4 ERROR）。失败摘要：
+基线运行命令（在 `aigateway-admin/` 下）：`.venv/bin/python -m unittest tests.backend.test_chat_balance_summary -v`。结果（收紧后重跑同结果）：17 个用例，4 个通过（历史守卫）、13 个失败（9 FAIL、4 ERROR）。失败摘要：
 
 1）实现缺失导致的失败（13 个，均为新行为断言）：
 
@@ -41,7 +41,7 @@
 - `test_refresh_failure_keeps_first_read_snapshot_and_reports_error`：`AssertionError: Lists differ: [] != [(['stale'], False)]`（刷新失败路径未实现）。
 - `test_provider_ids_subset_and_repeated_call_limit_refresh_scope`：`KeyError: 'refresh'`（子集刷新范围与 `refresh` 摘要未实现）。
 
-2）历史守卫（基线 4 个通过）的临时变异验证（变异后运行对应用例确认失败，再还原并核对 SHA-256 指纹；还原后 `git status --short` 仅有新增测试方案与测试文件）：
+2）历史守卫（基线 4 个通过）的临时变异验证（变异后运行对应用例确认失败，再还原并核对 SHA-256 指纹；收紧测试后已逐项复验，4 项全部复现失败且还原哈希一致；还原后 `git status --short` 仅有测试方案与测试文件改动）：
 
 - 新鲜快照与不支持模板零上游：在 `aigateway-admin/server/chat/tools.py` 的 `tool_list_provider_balances` 临时插入 `provider_balance._gateway_call("fresh1", ...)` → `test_fresh_snapshots_and_unsupported_templates_trigger_no_upstream` 失败：`AssertionError: False is not true : {'ok': False, 'error': '工具执行出错（AssertionError）'}`；还原后 `tools.py` SHA-256 `d95567928103947a664c3ffe2faea494da0fda572eb15a45d4b786319bb14be1`。
 - 权限映射与角色可见：临时把 `aigateway-admin/server/auth/permissions.py` 的 `READ_TOOL_ACTIONS["list_provider_balances"]` 改为 `config.read` → `test_permissions_and_role_visibility_unchanged_for_balance_tools` 失败：`AssertionError: 'config.read' != 'provider_balance.read'`；还原后 `permissions.py` SHA-256 `96fce00c04f9e9f7633e898f1aba038378dccbfe549e0282903996a05477be77`。
@@ -50,12 +50,12 @@
 
 3）既有回归基线（AC-1/AC-2 页面线相关）：
 
-- `cd aigateway-admin && .venv/bin/python -m unittest tests.backend.test_provider_balance tests.backend.test_chat_read_tools_coverage tests.backend.test_chat_api`：55 个用例，54 通过、1 个时间断言抖动 `BatchQueryTests.test_item_timeout`（并发环境下耗时 0.367s 超过 0.2s 阈值），单独重跑 `test_item_timeout` 通过（0.119s）；其余用例无回归。
-- `cd aigateway-admin && node --test tests/frontend/providerBalance.test.mjs`：23 个用例全部通过。
+- `cd aigateway-admin && .venv/bin/python -m unittest tests.backend.test_provider_balance tests.backend.test_chat_read_tools_coverage tests.backend.test_chat_api`：首次 55 个用例，54 通过、1 个失败样本 `BatchQueryTests.test_item_timeout`（并发环境下耗时 0.367s 超过 0.2s 阈值），单独重跑 `test_item_timeout` 通过（0.119s）；收紧后串行重跑 55/55 全部通过（`OK`）。失败样本如实记录不丢弃，其余用例无回归。
+- `cd aigateway-admin && node --test tests/frontend/providerBalance.test.mjs`：23 个用例全部通过（收紧后重跑同）。
 
 ## 人工验收步骤
 
-前提：测试环境按 `docs/environments.md` 起好（管理面 `http://127.0.0.1:8790`、网关 `http://127.0.0.1:18081`，或运维交付评论给出的 slot 地址），先确认 `curl -fsS http://127.0.0.1:8790/api/health` 返回 200 且被测 `build_commit` 等于 PR 当前 head。验收管理员账号按 `docs/environments.md`「验收账号」在测试环境同一检出根目录运行 `grep -E '^UAT_ADMIN_(LOGIN|PASSWORD)=' aigateway-admin/.local/test.env` 取得，口令只放环境变量，不贴聊天、评论或提交；对话面板需测试环境配置 `CHAT_LLM_API_KEY`（运维交付评论写明是否有效，占位时用可控假上游或跳过对话直接查看 `/api/chat/logs` 工具结果）。每个 `verify-app` 运行产出目录为 `aigateway-admin/.local/verify-app/<run-id>/<FM-xx>/`（截图、接口返回 JSON、日志），不提交进版本库。准备至少一个支持类（含实验性）接入方、一个不支持类接入方与可控上游记录（运维评论给出地址与恢复步骤），并构造新鲜（5 分钟内）、超过 5 分钟缺失快照、失败与多余额项/额度窗口数据。
+前提：测试环境按 `docs/environments.md` 起好（管理面 `http://127.0.0.1:8790`、网关 `http://127.0.0.1:18081`，或运维交付评论给出的 slot 地址；端口隔离：按交付评论分配的 slot 地址设置 `AGW_ADMIN_BASE`/`AGW_GATEWAY_BASE`，`verify-app` 不写死主机与端口，不同 slot 用独立 Cookie jar，不共用共享临时路径），先确认 `curl -fsS http://127.0.0.1:8790/api/health` 返回 200 且被测 `build_commit` 等于 PR 当前 head。验收管理员账号按 `docs/environments.md`「验收账号」在测试环境同一检出根目录运行 `grep -E '^UAT_ADMIN_(LOGIN|PASSWORD)=' aigateway-admin/.local/test.env` 取得，口令只放环境变量，不贴聊天、评论或提交；对话面板需测试环境配置 `CHAT_LLM_API_KEY`（运维交付评论写明是否有效，占位时用可控假上游或跳过对话直接查看 `/api/chat/logs` 工具结果）。每个 `verify-app` 运行产出目录为 `aigateway-admin/.local/verify-app/<run-id>/<FM-xx>/`（截图、接口返回 JSON、日志），不提交进版本库。准备至少一个支持类（含实验性）接入方、一个不支持类接入方与可控上游记录（运维评论给出地址与恢复步骤），并构造新鲜（5 分钟内）、超过 5 分钟缺失快照、失败与多余额项/额度窗口数据。
 
 1. **AC-1 详情/列表/批量页面线（`FM-04`、`FM-05`）**：
    - 命令：`AGW_ADMIN_BASE=http://127.0.0.1:8790 node aigateway-admin/scripts/verify-app.mjs --feature FM-04,FM-05`（或 `--plan docs/test/187-balance-summary-chat.md --ac AC-1`），证据保存在 `.../verify-app/<run-id>/FM-04/`、`FM-05/`；并保存 `/api/providers/balances/latest` 与 `/api/providers/balances/query` 返回 JSON。

@@ -1,4 +1,5 @@
 /** M0.7：数据库备份清单与触发备份（只读列表 + ops.run 守卫的备份触发）。 */
+import { confirmHeaders } from "@/lib/confirm";
 
 export type BackupStoreEntry = {
   name: string;
@@ -72,6 +73,9 @@ export async function fetchSystemBackups(): Promise<SystemBackups> {
   return (await call("/api/system/backups")) as SystemBackups;
 }
 
-export async function createSystemBackup(): Promise<BackupCreateResult> {
-  return (await call("/api/system/backups", { method: "POST" })) as BackupCreateResult;
+export async function createSystemBackup(confirmToken?: string): Promise<BackupCreateResult> {
+  return (await call("/api/system/backups", {
+    method: "POST",
+    headers: confirmHeaders(confirmToken),
+  })) as BackupCreateResult;
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Plus } from "lucide-react";
+import { Plus } from "pulsoicon-react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { useCan } from "@/lib/permissions";
@@ -100,7 +100,7 @@ export function Organizations() {
         {canWrite ? (
           <div className="ml-auto flex gap-2">
             <Button className="h-8.5 bg-primary" onClick={openNew} disabled={loading || error !== null}>
-              <Plus className="mr-1.5 size-3.5" /> 新建组织
+              <Plus animated={false} className="mr-1.5 size-3.5" /> 新建组织
             </Button>
           </div>
         ) : null}

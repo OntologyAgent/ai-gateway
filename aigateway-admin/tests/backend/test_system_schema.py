@@ -74,7 +74,7 @@ class ChangeSchemaMismatchRouteTests(unittest.IsolatedAsyncioTestCase):
             "kind": "internal",
             "session_id": "sess-1",
         }
-        self.plan_result = (0, {"ok": True, "changes": [], "reload_required": False}, None, None)
+        self.plan_result = (0, {"ok": True, "changes": [{"op": "setting.upsert", "key": "usage.day_offset"}], "reload_required": False}, None, None)
         self.apply_result = (0, {"ok": True, "changes": [], "reload_required": False}, None, None)
         self.calls: list[tuple[dict, bool]] = []
 

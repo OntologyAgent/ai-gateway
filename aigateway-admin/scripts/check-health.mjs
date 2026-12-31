@@ -9,6 +9,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { postConfirmInPage } from "./confirm-helper.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
@@ -143,7 +144,7 @@ try {
   runSql(KEYS_DB, "DELETE FROM virtual_keys WHERE user_id='" + SUBJ + "'; DELETE FROM organization_memberships WHERE user_id='" + SUBJ + "'; DELETE FROM users WHERE id='" + SUBJ + "'; DELETE FROM organizations WHERE id='" + ORG + "';");
   // 这次失败请求落下的用量事件也清掉：它们带独特模型名，删掉不会误伤别的行
   runSql(USAGE_DB, "DELETE FROM usage_events WHERE model='" + MODEL + "'; DELETE FROM usage_daily WHERE model='" + MODEL + "';");
-  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
   out.checks.cleaned = true;
   out.ok = Object.values(out.checks).every(Boolean);
 } catch (err) {

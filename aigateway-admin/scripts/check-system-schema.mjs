@@ -182,12 +182,12 @@ const detail = typeof plan.body?.detail === "string" ? plan.body.detail : "";
 const checks = {
   registryOkAndWritable: ok["登记库"]?.value === "结构齐全，可写入" && !ok["登记库"]?.warn,
   keysOk: ok["密钥库"]?.value === "结构齐全" && !ok["密钥库"]?.warn,
-  // 联调库可能已经跑过迁移：最近迁移可以是「无记录」，也可以是具体时间
+  // 联调库可能已经跑过迁移：最近迁移可以是「无迁移记录」（#40 后的当前页面文案），也可以是具体时间
   infoShownWithoutMigration:
     /指纹 .{16}/.test(ok["登记库"]?.hint ?? "") &&
     /迁移版本 (v\d+|无记录)/.test(ok["登记库"]?.hint ?? "") &&
     !/未声明/.test(ok["登记库"]?.hint ?? "") &&
-    /最近迁移：(无记录|\d{4})/.test(ok["登记库"]?.hint ?? ""),
+    /最近迁移：(无迁移记录|\d{4})/.test(ok["登记库"]?.hint ?? ""),
   noOverflow: out.overflow?.scrollW === out.overflow?.clientW && out.overflow?.body <= 1280,
   drawerClosedAt1280: out.drawerClosed === true,
   tempStackUp: out.tempGatewayUp === true && out.tempApiUp === true,

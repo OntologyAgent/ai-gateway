@@ -6,6 +6,7 @@ import { chromium } from "playwright";
 import { execFileSync, spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { postConfirmInPage } from "./confirm-helper.mjs";
 
 const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -41,7 +42,7 @@ try {
   page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
   await page.goto(BASE + "/upstreams", { waitUntil: "networkidle" });
   await loginAdmin(page, { waitMs: 1200 });
-  const reloadGateway = () => page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }).then((r) => r.status));
+  const reloadGateway = () => postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload").then((r) => r.status);
   const open = async () => {
     await page.goto(BASE + "/upstreams", { waitUntil: "networkidle" });
     await page.getByText("网关实际尝试顺序").first().waitFor({ timeout: 15000 });

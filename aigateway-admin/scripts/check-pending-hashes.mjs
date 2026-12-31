@@ -8,6 +8,7 @@ import { chromium } from "playwright";
 import { execFileSync, spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { clickConfirmReload, postConfirmInPage } from "./confirm-helper.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
@@ -86,7 +87,7 @@ try {
 
   // ── 1. 同步 ──
   await login(page, BASE, "/pending");
-  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
   await openPending(page);
   out.synced = await readTable(page);
   const snapSynced = await api(page);
@@ -99,7 +100,7 @@ try {
   };
   // ds-cn-7 是漂移校验公用的样本行，别的脚本跑完会把它删掉：这里自己补上，并让网关先加载它，之后的改动才算漂移。
   execFileSync("sqlite3", [DB, "INSERT OR IGNORE INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, model_version, context_window, max_output_tokens) VALUES ('ds-cn-7','deepseek','deepseek-v4-pro','anthropic_messages','deepseek-v4-pro','https://api.deepseek.com','chat',50,1,NULL,NULL,NULL);"]);
-  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
   await openPending(page);
   togglePriority();
   await openPending(page);
@@ -115,6 +116,7 @@ try {
     await route.continue();
   });
   await page.getByRole("button", { name: "立即重载" }).click();
+  await clickConfirmReload(page);
   await page.getByRole("button", { name: "重载中…" }).waitFor({ timeout: 3000 });
   out.inFlight = {
     disabled: await page.getByRole("button", { name: "重载中…" }).isDisabled(),
@@ -133,7 +135,7 @@ try {
   await openPending(page);
   out.enabledAdded = await readTable(page);
   execFileSync("sqlite3", [DB, "DELETE FROM endpoints WHERE id='m02-count-extra';"]);
-  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
   // ── AC-3：加一条停用行后仍是已同步 ──
   execFileSync("sqlite3", [DB, "INSERT OR REPLACE INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, model_version, context_window, max_output_tokens) VALUES ('m02-disabled-row','deepseek','deepseek-v4-pro','anthropic_messages','deepseek-v4-pro','https://api.deepseek.com','chat',48,0,NULL,NULL,NULL);"]);
   await openPending(page);
@@ -158,12 +160,13 @@ try {
   });
   await page.screenshot({ path: "/tmp/m02-pending-drift-1280.png" });
   await page.getByRole("button", { name: "立即重载" }).click();
+  await clickConfirmReload(page);
   await page.getByText("已同步", { exact: true }).waitFor({ timeout: 20000 });
 
   // ── 3b. AC-5 / AC-9：重载失败显示中文原因并保留旧快照；库内容变了失败提示消失 ──
   await page.setViewportSize({ width: 1440, height: 900 });
   await openPending(page);
-  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
   const origPriority = execFileSync("sqlite3", [DB, "SELECT priority FROM endpoints WHERE id='ds-cn-7';"]).toString().trim();
   const origBase = execFileSync("sqlite3", [DB, "SELECT base_url FROM endpoints WHERE id='ds-cn-7';"]).toString().trim();
   execFileSync("sqlite3", [DB, "UPDATE endpoints SET base_url='http://example.com/v1' WHERE id='ds-cn-7';"]);
@@ -171,6 +174,7 @@ try {
   const failedBefore = await readTable(page);
   const failedBeforeApi = await api(page);
   await page.getByRole("button", { name: "立即重载" }).click();
+  await clickConfirmReload(page);
   await page.getByText(/重载失败：.*接入点 ds-cn-7.*https/).waitFor({ timeout: 15000 });
   await page.waitForTimeout(600);
   out.failedReload = await readTable(page);
@@ -192,7 +196,7 @@ try {
   out.failedChangesLatest = await page.locator("tbody tr").first().innerText().catch(() => "");
   // 恢复样本行并重载，回到一致
   execFileSync("sqlite3", [DB, "UPDATE endpoints SET base_url='" + origBase + "', priority=" + origPriority + " WHERE id='ds-cn-7';"]);
-  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
 
   // ── 4. 库探测失败：临时网关指向登记库副本，再把表弄坏 ──
   const TMP_DB = "/tmp/m02-reg.db";

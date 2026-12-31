@@ -5,6 +5,7 @@ import { chromium } from "playwright";
 import { execFileSync, spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { clickConfirmReload, postConfirmInPage } from "./confirm-helper.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
@@ -89,7 +90,7 @@ try {
   // ── 1. 正常：只有圆点和「在线」，没有任何操作与多余信息 ──
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
   await login(page, BASE);
-  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
   await page.reload({ waitUntil: "networkidle" });
   await page.waitForTimeout(900);
   out.normal = await readStatus(page);
@@ -98,7 +99,7 @@ try {
   // ── 2. 漂移：黄点 + 待重载 + 重载；点一下回到在线 ──
   // ds-cn-7 是漂移校验公用的样本行，别的脚本跑完会把它删掉：这里自己补上，并让网关先加载它，之后的改动才算漂移。
   execFileSync("sqlite3", [DB, "INSERT OR IGNORE INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, model_version, context_window, max_output_tokens) VALUES ('ds-cn-7','deepseek','deepseek-v4-pro','anthropic_messages','deepseek-v4-pro','https://api.deepseek.com','chat',50,1,NULL,NULL,NULL);"]);
-  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
   const now = execFileSync("sqlite3", [DB, "SELECT priority FROM endpoints WHERE id='ds-cn-7';"]).toString().trim();
   execFileSync("sqlite3", [DB, "UPDATE endpoints SET priority = " + (now === "55" ? 50 : 55) + " WHERE id='ds-cn-7';"]);
   await page.reload({ waitUntil: "networkidle" });
@@ -106,6 +107,7 @@ try {
   out.drift = await readStatus(page);
   await page.screenshot({ path: "/tmp/sidebar-drift.png", clip: { x: 0, y: 560, width: 260, height: 340 } });
   await page.getByRole("button", { name: /^重载$/ }).click();
+  await clickConfirmReload(page);
   await page.locator('[data-slot="sidebar-footer"] b', { hasText: "在线" }).waitFor({ timeout: 20000 });
   await page.waitForTimeout(500);
   out.afterReload = await readStatus(page);

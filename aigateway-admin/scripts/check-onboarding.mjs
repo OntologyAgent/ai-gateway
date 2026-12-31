@@ -11,6 +11,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright";
+import { requestWithConfirm } from "./confirm-helper.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = path.join(ROOT, "dist");
@@ -746,7 +747,7 @@ async function main() {
   async function createAndActivate(loginName, kind, password) {
     const body = { login_name: loginName, kind, display_name: loginName };
     if (kind === "internal") body.role = "internal_readonly";
-    const r = await rootApi.req("POST", "/api/auth/accounts", body);
+    const r = await requestWithConfirm(rootApi, "account_create", body.login_name, body, "/api/auth/accounts", body);
     assert(r.status === 200 && r.json?.account && r.json?.invite?.token, "创建账号失败：" + loginName + " status=" + r.status);
     secrets.push(r.json.invite.token);
     const c = new Client();

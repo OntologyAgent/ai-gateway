@@ -13,6 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { confirmTokenInPage } from "./confirm-helper.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
@@ -260,20 +261,24 @@ try {
   const page = await context.newPage();
   await page.goto(BASE + "/", { waitUntil: "networkidle" });
   await loginAdmin(page, { waitMs: 1200 });
-  const reqJson = (method, url, body) =>
+  const reqJson = (method, url, body, extraHeaders = {}) =>
     page.evaluate(
-      ({ method, url, body }) => {
-        const headers = { Accept: "application/json" };
+      ({ method, url, body, extraHeaders }) => {
+        const headers = { Accept: "application/json", ...extraHeaders };
         if (body !== undefined) headers["Content-Type"] = "application/json";
         return fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
           .then(async (r) => ({ status: r.status, body: await r.json().catch(() => ({})) }));
       },
-      { method, url, body }
+      { method, url, body, extraHeaders }
     );
   const getJson = (url) => reqJson("GET", url);
   const putJson = (url, body) => reqJson("PUT", url, body);
-  const postJson = (url, body) => reqJson("POST", url, body);
+  const postJson = (url, body, extraHeaders = {}) => reqJson("POST", url, body, extraHeaders);
   const patchJson = (url, body) => reqJson("PATCH", url, body);
+  const postTrackingRun = async (body = {}) => {
+    const token = await confirmTokenInPage(page, "tracking_run", "all", body);
+    return postJson("/api/tracking/run", body, { "X-Confirm-Token": token });
+  };
 
   // 1. 模板来源同步与显式跟踪开关
   const providers1 = await getJson("/api/tracking/providers");
@@ -284,7 +289,7 @@ try {
 
   const off = await putJson("/api/tracking/providers/deepseek", { enabled: false });
   assert(off.status === 200 && off.body.provider?.explicit_enabled === false && off.body.provider?.tracking_enabled === false, "显式关闭跟踪");
-  const offRun = await postJson("/api/tracking/run", {});
+  const offRun = await postTrackingRun();
   assert(offRun.status === 200 && offRun.body.provider_count === 0 && offRun.body.source_count === 0, "显式关闭后不抓取");
   assert(siteState.hits.length === 0, "关闭跟踪不应访问官网");
   const on = await putJson("/api/tracking/providers/deepseek", { enabled: true });
@@ -292,7 +297,7 @@ try {
   out.scopeGuard = { offRunProviders: offRun.body.provider_count, hitsBeforeRun: 0, restored: on.body.provider.tracking_enabled };
 
   // 2. 首次基线：不生成提案、不调用模型
-  const baseline = await postJson("/api/tracking/run", {});
+  const baseline = await postTrackingRun();
   assert(baseline.status === 200 && baseline.body.ok === true, "首次运行成功");
   assert(baseline.body.baseline_count === 1 && baseline.body.changed_count === 0 && baseline.body.proposals_created === 0, "首次建立基线且不生成提案");
   assert(siteState.hits.filter((item) => item === "/pricing").length === 1, "基线只抓取启用来源");
@@ -324,7 +329,7 @@ try {
   };
 
   // 3. 内容不变：不保存新快照、不调用模型
-  const unchanged = await postJson("/api/tracking/run", {});
+  const unchanged = await postTrackingRun();
   assert(unchanged.status === 200 && unchanged.body.unchanged_count === 1 && unchanged.body.changed_count === 0, "内容不变跳过分析");
   assert(Number(sql(ADMIN_DB, "SELECT COUNT(*) FROM tracking_snapshots;")) === snapshotsAfterBaseline, "内容不变不保存新快照");
   assert(llmState.calls.length === 0, "内容不变不调用模型");
@@ -338,7 +343,7 @@ try {
     source_id: "custom", kind: "product", url: SITE_BASE + "/custom", label: "自定义页面", extract_hint: "产品说明", enabled_by_default: true,
   });
   assert(custom.status === 200 && custom.body.source?.origin === "custom" && custom.body.source?.enabled === true, "新增自定义来源");
-  const afterCustom = await postJson("/api/tracking/run", {});
+  const afterCustom = await postTrackingRun();
   assert(afterCustom.status === 200 && afterCustom.body.baseline_count === 1 && afterCustom.body.unchanged_count === 1, "自定义来源建立基线且原来源不变");
   const providersAfterOverride = await getJson("/api/tracking/providers");
   const priceAfterOverride = providersAfterOverride.body.providers.find((item) => item.provider_id === "deepseek").sources.find((item) => item.source_id === "price");
@@ -352,7 +357,7 @@ try {
 
   // 5. 内容变化 -> 保存快照 -> 模型分析 -> 待处理提案
   siteState.pricing = "<html><head><title>DeepSeek 定价</title></head><body><p>deepseek-v4 $0.25</p><p>新模型 deepseek-v5 即将上线</p></body></html>";
-  const changed = await postJson("/api/tracking/run", {});
+  const changed = await postTrackingRun();
   assert(changed.status === 200 && changed.body.changed_count === 1 && changed.body.proposals_created === 1, "内容变化生成提案");
   assert(changed.body.analysis_mode === "llm" && llmState.calls.length === 1, "变化进入模型分析");
   assert(llmState.calls[0].auth === "Bearer " + LLM_KEY, "模型调用使用配置的密钥");
@@ -380,7 +385,7 @@ try {
   // 6. 再次变化同逻辑键 -> 合并待处理提案
   siteState.pricing = "<html><head><title>DeepSeek 定价</title></head><body><p>deepseek-v4 $0.20</p></body></html>";
   llmState.summary = "第二次变化，继续调价。";
-  const merged = await postJson("/api/tracking/run", {});
+  const merged = await postTrackingRun();
   assert(merged.status === 200 && merged.body.proposals_created === 0 && merged.body.proposals_merged === 1, "同逻辑键合并待处理提案");
   const detail2 = await getJson("/api/tracking/proposals/" + proposal.id);
   assert(detail2.body.proposal.merge_count === 2, "合并次数增加到 2");
@@ -393,7 +398,7 @@ try {
   // 7. 模型不可用 -> 规则回退（不猜测字段）
   siteState.pricing = "<html><head><title>DeepSeek 定价</title></head><body><p>deepseek-v4 $0.15</p></body></html>";
   llmState.mode = "error";
-  const fallback = await postJson("/api/tracking/run", {});
+  const fallback = await postTrackingRun();
   assert(fallback.status === 200 && fallback.body.analysis_mode === "rule" && fallback.body.proposals_created === 1, "模型不可用时规则回退");
   const proposalsRule = await getJson("/api/tracking/proposals?status=pending&change_type=other");
   assert(proposalsRule.status === 200 && proposalsRule.body.total === 1, "规则回退生成 other 类型提案");
@@ -412,7 +417,7 @@ try {
   llmState.mode = "valid";
   let lastFailureRun = null;
   for (let i = 0; i < 3; i++) {
-    lastFailureRun = await postJson("/api/tracking/run", {});
+    lastFailureRun = await postTrackingRun();
     assert(lastFailureRun.status === 200 && lastFailureRun.body.failed_count === 1, "来源失败计数");
   }
   assert(lastFailureRun.body.error_summary?.includes("http_error"), "失败摘要包含错误码");
@@ -424,7 +429,7 @@ try {
   const failedSource = providersFailed.body.providers.find((item) => item.provider_id === "deepseek").sources.find((item) => item.source_id === "price");
   assert(failedSource.last_error?.includes("http_error"), "来源最近错误显示失败原因");
   siteState.mode = "binary";
-  const parseFailed = await postJson("/api/tracking/run", {});
+  const parseFailed = await postTrackingRun();
   assert(parseFailed.status === 200 && parseFailed.body.failed_count === 1 && parseFailed.body.error_summary?.includes("unsupported_content"), "结构解析失败记录错误");
   const parseAlertEvents = Number(sql(ADMIN_DB, "SELECT COUNT(*) FROM tracking_events WHERE event = 'source_parse_failed';"));
   assert(parseAlertEvents === 1, "结构解析失败记录告警事件");
@@ -498,7 +503,7 @@ try {
   await page.locator("#price-cache-read").fill("10000");
   await page.getByRole("button", { name: "预览变更" }).click();
   await page.getByRole("button", { name: "确认并应用" }).waitFor({ timeout: 30000 });
-  await page.locator("#reauth-password").fill(TEST_PASSWORD);
+  await page.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await page.getByRole("button", { name: "确认并应用" }).click();
   await page.getByText(/^已落库 · 变更号/).waitFor({ timeout: 30000 });
   await page.getByRole("button", { name: "完成" }).click();
@@ -554,7 +559,7 @@ try {
   // 9d. 新变化建立新待处理提案：概览卡片显示待处理与最新提案；忽略后显示空状态
   siteState.mode = "html";
   siteState.pricing = "<html><head><title>DeepSeek 定价</title></head><body><p>deepseek-v4 $0.10</p></body></html>";
-  const runForIgnore = await postJson("/api/tracking/run", {});
+  const runForIgnore = await postTrackingRun();
   assert(
     runForIgnore.status === 200 && runForIgnore.body.changed_count === 1 && runForIgnore.body.proposals_created === 1,
     "旧提案已生效后新变化创建新待处理提案"
@@ -570,7 +575,9 @@ try {
   await page.getByText("待处理 1").first().waitFor({ timeout: 20000 });
   const overviewWithPending = await page.evaluate(() => document.body.innerText);
   assert(overviewWithPending.includes("DeepSeek 输入价格变化") && overviewWithPending.includes("价格 1"), "概览页显示待处理上游变更与最新提案");
-  const ignored = await postJson("/api/tracking/proposals/" + ignoreProposal.id + "/ignore", { reason: "重复提案，忽略" });
+  const ignoreBody = { reason: "重复提案，忽略" };
+  const ignoreToken = await confirmTokenInPage(page, "tracking_proposal_ignore", ignoreProposal.id, ignoreBody);
+  const ignored = await postJson("/api/tracking/proposals/" + ignoreProposal.id + "/ignore", ignoreBody, { "X-Confirm-Token": ignoreToken });
   assert(
     ignored.status === 200 &&
       ignored.body.proposal.status === "ignored" &&
@@ -635,11 +642,11 @@ try {
   assert(enableModels.status === 200 && enableModels.body.source?.enabled === true, "启用模板模型来源");
   siteState.mode = "html";
   siteState.models = "<html><head><title>DeepSeek 模型</title></head><body><h1>DeepSeek 模型列表</h1><p>deepseek-v4</p></body></html>";
-  const modelsBaseline = await postJson("/api/tracking/run", {});
+  const modelsBaseline = await postTrackingRun();
   assert(modelsBaseline.status === 200 && modelsBaseline.body.baseline_count === 1, "模型来源首次建立基线: " + JSON.stringify(modelsBaseline.body));
   siteState.models = "<html><head><title>DeepSeek 模型</title></head><body><h1>DeepSeek 模型列表</h1><p>deepseek-v4</p><p>deepseek-v5 正式发布</p></body></html>";
   llmState.mode = "model";
-  const modelChanged = await postJson("/api/tracking/run", {});
+  const modelChanged = await postTrackingRun();
   assert(
     modelChanged.status === 200 && modelChanged.body.changed_count === 1 && modelChanged.body.proposals_created === 1,
     "模型变化生成模型类提案: " + JSON.stringify(modelChanged.body)

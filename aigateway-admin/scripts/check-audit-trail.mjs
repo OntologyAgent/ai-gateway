@@ -7,6 +7,7 @@ import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { postConfirmInPage } from "./confirm-helper.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
@@ -84,7 +85,7 @@ try {
   out.autoReload = autoReload && { category: autoReload.category, result: autoReload.result, detail: autoReload.detail, reason: autoReload.reason };
 
   // ── 2. 手动重载 ──
-  out.manualStatus = await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }).then((r) => r.status));
+  out.manualStatus = (await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload")).status;
   await page.waitForTimeout(600);
   rows = await changes();
   out.manualReload = rows.find((row) => row.category === "reload" && row.reason === "手动重load".replace("load", "载") && row.result === "applied");
@@ -96,7 +97,7 @@ try {
   await page2.goto("http://localhost:8798/changes", { waitUntil: "networkidle" });
   await loginAdmin(page2, { waitMs: 1000 });
   // 列表一次最多取 40 条、库里早就不止 40 条，所以不能数条数——看「最新一条是不是刚写的那一行」
-  out.deadReload = await page2.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }).then(async (r) => ({ status: r.status, body: await r.json() })));
+  out.deadReload = await postConfirmInPage(page2, "reload", "gateway", {}, "/api/gateway/reload");
   await page2.waitForTimeout(700);
   rows = await changes(page2);
   out.failedReload = rows.find((row) => row.category === "reload" && row.result === "failed" && /网关不可达/.test(row.detail || ""));
@@ -117,7 +118,7 @@ try {
   await page3.goto("http://localhost:8799/changes", { waitUntil: "networkidle" });
   await loginAdmin(page3, { waitMs: 1000 });
   const newestBeforeBroken = (await changes(page3))[0]?.change_id;
-  out.brokenReload = await page3.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }).then(async (r) => ({ status: r.status, body: await r.json() })));
+  out.brokenReload = await postConfirmInPage(page3, "reload", "gateway", {}, "/api/gateway/reload");
   await page3.waitForTimeout(700);
   // 写不进去：最新一条还是刚才那条，没有多出任何记录
   out.rowsAfterBroken = (await changes(page3))[0]?.change_id === newestBeforeBroken ? 0 : 1;

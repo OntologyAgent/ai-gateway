@@ -9,6 +9,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { requestWithConfirm } from "./confirm-helper.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PYTHON = process.env.PYTHON || path.join(ROOT, ".venv/bin/python");
@@ -207,7 +208,7 @@ async function login(client, username, password) {
 async function createAccount(admin, loginName, kind, role) {
   const body = { login_name: loginName, kind, display_name: loginName };
   if (role !== undefined) body.role = role;
-  const r = await admin.req("POST", "/api/auth/accounts", body);
+  const r = await requestWithConfirm(admin, "account_create", loginName, body, "/api/auth/accounts", body);
   assert(r.status === 200, "创建账号失败：" + loginName + " " + r.text);
   assert(r.json.account && r.json.account.id && r.json.invite && r.json.invite.token, "创建账号应返回邀请");
   secrets.push(r.json.invite.token);
@@ -841,7 +842,7 @@ try {
   assert(viewerTools.includes("list_change_proposals") && !viewerTools.includes("propose_tracking_proposal_ignore") && !viewerTools.includes("propose_tracking_proposal_reject"), "内部只读可读跟踪提案但无忽略/驳回表单");
 
   // ── 5. 角色修改、会话撤销与审计 ───────────────────────
-  r = await admin.req("POST", "/api/auth/accounts/" + promoteRec.account.id + "/role", { role: "ops" });
+  r = await requestWithConfirm(admin, "account_role", promoteRec.account.id, { role: "ops" }, "/api/auth/accounts/" + promoteRec.account.id + "/role", { role: "ops" });
   assert(r.status === 200 && r.json.before === "internal_readonly" && r.json.account.role === "ops" && r.json.revoked_sessions >= 1, "改角色成功并撤销原会话");
   r = await promote.req("GET", "/api/auth/session");
   assert(r.status === 401, "改角色后旧会话立即失效");
@@ -860,15 +861,15 @@ try {
   assert(r.status === 200 && r.json.events.some((e) => e.target_account_id === promoteRec.account.id && JSON.stringify(e.detail || {}).includes("internal_readonly") && JSON.stringify(e.detail || {}).includes("ops")), "角色变更审计含改前改后");
 
   // ── 6. 最后平台超管保护 ───────────────────────────────
-  r = await admin.req("POST", "/api/auth/accounts/" + rootRec.id + "/disable");
+  r = await requestWithConfirm(admin, "account_disable", rootRec.id, {}, "/api/auth/accounts/" + rootRec.id + "/disable");
   assert(r.status === 409 && r.json.error === "last_platform_admin", "最后平台超管不能停用");
-  r = await admin.req("POST", "/api/auth/accounts/" + rootRec.id + "/role", { role: "ops" });
+  r = await requestWithConfirm(admin, "account_role", rootRec.id, { role: "ops" }, "/api/auth/accounts/" + rootRec.id + "/role", { role: "ops" });
   assert(r.status === 409 && r.json.error === "last_platform_admin", "最后平台超管不能降级");
   const secondRec = await createAccount(admin, "perm-second", "internal", "platform_admin");
   await activate(secondRec.token, P_SECOND);
-  r = await admin.req("POST", "/api/auth/accounts/" + secondRec.account.id + "/role", { role: "internal_readonly" });
+  r = await requestWithConfirm(admin, "account_role", secondRec.account.id, { role: "internal_readonly" }, "/api/auth/accounts/" + secondRec.account.id + "/role", { role: "internal_readonly" });
   assert(r.status === 200 && r.json.before === "platform_admin" && r.json.account.role === "internal_readonly" && r.json.revoked_sessions >= 1, "有多个平台超管时可降级其中一个并撤销其会话");
-  r = await admin.req("POST", "/api/auth/accounts/" + rootRec.id + "/role", { role: "ops" });
+  r = await requestWithConfirm(admin, "account_role", rootRec.id, { role: "ops" }, "/api/auth/accounts/" + rootRec.id + "/role", { role: "ops" });
   assert(r.status === 409 && r.json.error === "last_platform_admin", "降级一个后仍保护最后平台超管");
 
   // ── 7. 审计类别过滤 ───────────────────────────────────

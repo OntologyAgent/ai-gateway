@@ -15,6 +15,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright";
+import { requestWithConfirm } from "./confirm-helper.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = path.join(ROOT, "dist");
@@ -659,9 +660,8 @@ async function main() {
 
   // 夹具：已有本地账号（用于验证补录邮箱合并与提供商已验证邮箱自动合并）。
   async function createLocalAccount(loginName, password, email) {
-    const created = await rootApi.req("POST", "/api/auth/accounts", {
-      login_name: loginName, kind: "internal", display_name: loginName, role: "internal_readonly",
-    });
+    const accountBody = { login_name: loginName, kind: "internal", display_name: loginName, role: "internal_readonly" };
+    const created = await requestWithConfirm(rootApi, "account_create", loginName, accountBody, "/api/auth/accounts", accountBody);
     assert(created.status === 200 && created.json?.account?.id && created.json?.invite?.token, "创建本地账号：" + loginName);
     const c = new Client();
     const accepted = await c.req("POST", "/api/auth/invite/accept", { token: created.json.invite.token, password });

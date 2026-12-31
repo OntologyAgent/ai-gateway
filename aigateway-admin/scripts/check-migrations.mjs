@@ -120,13 +120,20 @@ try {
     "--backup-dir", backups,
     "--plan"
   );
+  const previewStore = (name) => preview.report?.stores?.find((store) => store.store === name);
+  const previewPending = {
+    registry: previewStore("registry")?.pending?.length,
+    keys: previewStore("keys")?.pending?.length,
+    usage: previewStore("usage")?.pending?.length,
+  };
   out.preview = {
     code: preview.code,
     mode: preview.report?.mode,
     ok: preview.report?.ok,
-    pendingKeys: preview.report?.stores?.[1]?.pending?.length,
-    appliedKeys: preview.report?.stores?.[1]?.applied?.length,
-    hasBackup: preview.report?.stores?.[1]?.backup !== undefined,
+    pending: previewPending,
+    pendingKeys: previewStore("keys")?.pending?.length,
+    appliedKeys: previewStore("keys")?.applied?.length,
+    hasBackup: previewStore("keys")?.backup !== undefined,
     bytesUnchanged: fs.readFileSync(legacy.keys).equals(beforePreview),
     noMigrationTable: !tables(legacy.keys).includes("schema_migrations"),
     noBackupDir: !fs.existsSync(backups),
@@ -245,10 +252,14 @@ const checks = {
   threeStoresCompletedInOneRun:
     out.apply?.code === 0 &&
     out.apply?.ok === true &&
-    // 登记库 13 步（含 MCP 桥接开关与 mcp_credentials），身份库 14 步，用量库 8 步（含 mcp 工具调用计数两列与明细表）
-    out.apply?.registry?.before === 0 && out.apply?.registry?.after === 13 && out.apply?.registry?.applied === 13 &&
-    out.apply?.keys?.before === 0 && out.apply?.keys?.after === 14 && out.apply?.keys?.applied === 14 &&
-    out.apply?.usage?.before === 0 && out.apply?.usage?.after === 8 && out.apply?.usage?.applied === 8 &&
+    // 期望步数取预览报告的 pending（当前登记库 13 / 身份库 14 / 用量库 9，含 #279 的用量事件尝试与熔断探测列），
+    // 避免迁移数量前进时硬编码漂移；仍逐库核对从 0 开始、实际应用数等于预览待执行数且三库各有备份。
+    [["registry"], ["keys"], ["usage"]].every(([name]) => {
+      const expected = out.preview?.pending?.[name];
+      const applied = out.apply?.[name];
+      return Number.isInteger(expected) && expected > 0 &&
+        applied?.before === 0 && applied?.after === expected && applied?.applied === expected;
+    }) &&
     out.apply?.backupsExist === true,
   bothPathsProduceTheSameShape: out.shapes?.keysEqual === true && out.shapes?.registryEqual === true && out.shapes?.usageHasEvents === true && out.shapes?.usageHasDaily === true && out.shapes?.usageHasMeta === true,
   rerunIsANoop: out.rerun?.code === 0 && out.rerun?.ok === true && out.rerun?.allNoop === true && out.rerun?.noNewBackups === true,
@@ -256,8 +267,8 @@ const checks = {
     out.gatewayUp === true &&
     out.schema?.status === 200 &&
     looksLikeTime(out.schema?.keysMigrationAt) &&
-    out.schema?.registryMigrationVersion === 13 &&
-    out.schema?.keysMigrationVersion === 14 &&
+    out.schema?.registryMigrationVersion === out.preview?.pending?.registry &&
+    out.schema?.keysMigrationVersion === out.preview?.pending?.keys &&
     out.schema?.keysCompatible === true &&
     out.schema?.writeAllowed === true,
 };

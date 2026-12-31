@@ -199,16 +199,16 @@ try {
   }, key1);
   await page.getByRole("button", { name: "确认吊销" }).click();
   const dialog = page.locator('[role="dialog"]').filter({ hasText: "吊销密钥 " });
-  await dialog.locator("#reauth-password").waitFor({ timeout: 20000 });
+  await dialog.locator("#action-confirm-password").waitFor({ timeout: 20000 });
   const confirmBtn = dialog.getByRole("button", { name: "确认并应用" });
   const disabledBefore = await confirmBtn.isDisabled();
-  await dialog.locator("#reauth-password").fill(TEST_PASSWORD + "-wrong-password");
+  await dialog.locator("#action-confirm-password").fill(TEST_PASSWORD + "-wrong-password");
   await confirmBtn.click();
   await dialog.getByText("密码不正确。").waitFor({ timeout: 20000 });
   const stillReview = await dialog.getByRole("button", { name: "确认并应用" }).count();
   const activeAfterWrong = (await getKey(key1))?.status;
   // 改成正确密码：错误提示消失、按钮可点、落库成功
-  await dialog.locator("#reauth-password").fill(TEST_PASSWORD);
+  await dialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await confirmBtn.click();
   await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
   const doneButton = page.getByRole("button", { name: "完成" });

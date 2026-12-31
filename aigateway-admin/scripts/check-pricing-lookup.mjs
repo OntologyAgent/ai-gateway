@@ -225,10 +225,10 @@ try {
   await page.locator("#alias-note").fill("界面新增");
   await page.getByRole("button", { name: "预览变更" }).click();
   const aliasDialog = page.locator('[role="dialog"]').filter({ hasText: "新建模型别名 ui-alias" });
-  await aliasDialog.locator("#reauth-password").waitFor({ timeout: 20000 });
+  await aliasDialog.locator("#action-confirm-password").waitFor({ timeout: 20000 });
   const aliasReview = await aliasDialog.innerText();
   assert(aliasReview.includes("不涉及（这份变更维护的是模型别名或接入点绑价）") && aliasReview.includes("不需要重载"), "别名确认框应说明模型影响与无需重载");
-  await aliasDialog.locator("#reauth-password").fill(TEST_PASSWORD);
+  await aliasDialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await aliasDialog.getByRole("button", { name: "确认并应用" }).click();
   await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
   const done1 = page.getByRole("button", { name: "完成" });
@@ -241,8 +241,8 @@ try {
 
   await page.locator('[data-testid="alias-toggle-ui-alias"]').click();
   const toggleDialog = page.locator('[role="dialog"]').filter({ hasText: "停用模型别名 ui-alias" });
-  await toggleDialog.locator("#reauth-password").waitFor({ timeout: 20000 });
-  await toggleDialog.locator("#reauth-password").fill(TEST_PASSWORD);
+  await toggleDialog.locator("#action-confirm-password").waitFor({ timeout: 20000 });
+  await toggleDialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await toggleDialog.getByRole("button", { name: "确认并应用" }).click();
   await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
   const done2 = page.getByRole("button", { name: "完成" });
@@ -276,10 +276,10 @@ try {
   await page.locator("#binding-note").fill("界面绑定");
   await page.getByRole("button", { name: "预览变更" }).click();
   const bindDialog = page.locator('[role="dialog"]').filter({ hasText: "绑定接入点价格 ds-2" });
-  await bindDialog.locator("#reauth-password").waitFor({ timeout: 20000 });
+  await bindDialog.locator("#action-confirm-password").waitFor({ timeout: 20000 });
   const bindReview = await bindDialog.innerText();
   assert(bindReview.includes("不涉及（这份变更维护的是模型别名或接入点绑价）") && bindReview.includes("不需要重载"), "绑价确认框应说明模型影响与无需重载");
-  await bindDialog.locator("#reauth-password").fill(TEST_PASSWORD);
+  await bindDialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await bindDialog.getByRole("button", { name: "确认并应用" }).click();
   await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
   const done3 = page.getByRole("button", { name: "完成" });
@@ -292,8 +292,8 @@ try {
 
   await page.locator('[data-testid="binding-remove-ds-2"]').click();
   const removeDialog = page.locator('[role="dialog"]').filter({ hasText: "解除接入点价格绑定 · ds-2" });
-  await removeDialog.locator("#reauth-password").waitFor({ timeout: 20000 });
-  await removeDialog.locator("#reauth-password").fill(TEST_PASSWORD);
+  await removeDialog.locator("#action-confirm-password").waitFor({ timeout: 20000 });
+  await removeDialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await removeDialog.getByRole("button", { name: "确认并应用" }).click();
   await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
   const done4 = page.getByRole("button", { name: "完成" });

@@ -66,7 +66,7 @@ try {
     const btn = page.getByRole("button", { name: "确认并应用" });
     await btn.waitFor({ state: "visible", timeout: 20000 });
     // #240 起 quota.upsert / model_group.upsert 等为敏感操作：有二次验证密码框时先填当前密码，确认按钮才可用。
-    const reauth = page.locator("#reauth-password");
+    const reauth = page.locator("#action-confirm-password");
     if (await reauth.count()) await reauth.fill(TEST_PASSWORD);
     await page.waitForFunction(
       () => {
@@ -86,7 +86,7 @@ try {
   const confirmIssue = async () => {
     const btn = page.getByRole("button", { name: "确认并应用" });
     await btn.waitFor({ state: "visible", timeout: 20000 });
-    const reauth = page.locator("#reauth-password");
+    const reauth = page.locator("#action-confirm-password");
     if (await reauth.count()) await reauth.fill(TEST_PASSWORD);
     await page.waitForFunction(
       () => {

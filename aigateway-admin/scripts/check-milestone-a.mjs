@@ -3,6 +3,7 @@ import { chromium } from "playwright";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { postConfirmInPage } from "./confirm-helper.mjs";
 
 const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -89,7 +90,7 @@ async function confirmApply(shot) {
 }
 
 await login();
-await page.evaluate(async () => { await fetch("/api/gateway/reload", { method: "POST" }); });
+await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
 await page.reload({ waitUntil: "networkidle" });
 await page.waitForTimeout(800);
 
@@ -231,9 +232,7 @@ await page.screenshot({ path: "/tmp/a-1280.png" });
 
 // ── 13. 收尾：物理删除夹具并重载，库里只剩种子数据 ──
 cleanupFixtures();
-await page.evaluate(async () => {
-  await fetch("/api/gateway/reload", { method: "POST" });
-});
+await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
 await page.goto(BASE + "/upstreams", { waitUntil: "networkidle" });
 await page.waitForTimeout(900);
 // 接入方不在这页了（设计 4.5），收尾直接问接口：库里应当只剩种子那一家

@@ -9,6 +9,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { requestWithConfirm } from "./confirm-helper.mjs";
 import { inspectDatePicker, setDate } from "./date-time-helper.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -123,8 +124,8 @@ class Client {
     this.base = base;
     this.cookie = "";
   }
-  async req(method, p, body) {
-    const headers = { Accept: "application/json" };
+  async req(method, p, body, extraHeaders = {}) {
+    const headers = { Accept: "application/json", ...extraHeaders };
     if (this.cookie) headers.Cookie = this.cookie;
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const res = await fetch(this.base + p, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -156,7 +157,7 @@ async function login(client, username, password) {
 async function createAccount(admin, loginName, kind, role) {
   const body = { login_name: loginName, kind, display_name: loginName };
   if (role !== undefined) body.role = role;
-  const r = await admin.req("POST", "/api/auth/accounts", body);
+  const r = await requestWithConfirm(admin, "account_create", loginName, body, "/api/auth/accounts", body);
   assert(r.status === 200, "创建账号失败：" + loginName);
   secrets.push(r.json.invite.token);
   return { account: r.json.account, token: r.json.invite.token };

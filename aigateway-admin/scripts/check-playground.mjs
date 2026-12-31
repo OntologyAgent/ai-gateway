@@ -668,7 +668,7 @@ try {
   await page.getByRole("button", { name: "预览变更" }).click();
   const applyButton = page.getByRole("button", { name: "确认并应用" });
   await applyButton.waitFor({ state: "visible", timeout: 20000 });
-  const reauth = page.locator("#reauth-password");
+  const reauth = page.locator("#action-confirm-password");
   if (await reauth.count()) await reauth.fill(TEST_PASSWORD);
   await page.waitForFunction(
     () => {

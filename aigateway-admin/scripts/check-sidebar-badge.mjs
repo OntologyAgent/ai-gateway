@@ -3,6 +3,7 @@ import { chromium } from "playwright";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { postConfirmInPage } from "./confirm-helper.mjs";
 
 const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -18,7 +19,7 @@ const page = await (await browser.newContext({ viewport: { width: 1440, height: 
 
 await page.goto(BASE + "/upstreams", { waitUntil: "networkidle" });
 await loginAdmin(page, { waitMs: 1500 });
-await page.evaluate(async () => { await fetch("/api/gateway/reload", { method: "POST" }); });
+await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
 await page.reload({ waitUntil: "networkidle" });
 await page.waitForTimeout(1200);
 

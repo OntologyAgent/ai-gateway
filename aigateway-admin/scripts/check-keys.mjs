@@ -11,6 +11,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { postConfirmInPage } from "./confirm-helper.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // 运行态目录（口令文件与三个库）在本仓库的 .local/，用 AGW_LOCAL_DIR 改
@@ -188,7 +189,7 @@ try {
   const confirmDialog = async (page) => {
     const button = page.getByRole("button", { name: "确认并应用" });
     await button.waitFor({ state: "visible", timeout: 20000 });
-    const reauth = page.locator("#reauth-password");
+    const reauth = page.locator("#action-confirm-password");
     if (await reauth.count()) await reauth.fill(TEST_PASSWORD);
     await page.waitForFunction(
       () => {
@@ -208,7 +209,7 @@ try {
   const confirmIssue = async (page) => {
     const button = page.getByRole("button", { name: "确认并应用" });
     await button.waitFor({ state: "visible", timeout: 20000 });
-    const reauth = page.locator("#reauth-password");
+    const reauth = page.locator("#action-confirm-password");
     if (await reauth.count()) await reauth.fill(TEST_PASSWORD);
     await page.waitForFunction(
       () => {
@@ -753,7 +754,7 @@ try {
 
   // 收尾：测试接入点与接入方是夹具，直接从登记库里删掉，再让网关重新加载
   runSql(REGISTRY, "DELETE FROM endpoints WHERE id='" + ENDPOINT + "'; DELETE FROM providers WHERE id='" + PROVIDER + "';");
-  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
 
   // ── 6. 明文零留存：列表、变更记录、管理面日志、网关日志里都检索不到 ──
   await sleep(800);

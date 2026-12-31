@@ -3,6 +3,7 @@ import { chromium } from "playwright";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { clickConfirmReload } from "./confirm-helper.mjs";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const DB = path.join(LOCAL, "db", "gw-reg.db");
@@ -26,7 +27,9 @@ const drifted = await snap();
 await page.screenshot({ path: "/tmp/real-endpoints-drifted.png" });
 
 await page.getByRole("button", { name: /^重载$/ }).click();
-await page.waitForTimeout(2000);
+await clickConfirmReload(page);
+await page.locator('[data-slot="sidebar-footer"] b', { hasText: "在线" }).waitFor({ timeout: 20000 });
+await page.waitForTimeout(500);
 const after = await snap();
 await page.screenshot({ path: "/tmp/real-endpoints-reloaded.png" });
 console.log(JSON.stringify({ drifted, after }));

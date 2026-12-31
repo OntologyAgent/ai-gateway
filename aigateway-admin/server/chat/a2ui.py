@@ -419,6 +419,40 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
         if not blocks:
             blocks.append(table_block(prefix + "-routes", "网关已加载的选路表", columns, []))
         return blocks, []
+    if name == "preview_route":
+        candidates = [item for item in result.get("candidates") or [] if isinstance(item, dict)]
+        selected_id = result.get("selected_endpoint_id")
+        reason_text = result.get("reason_text") or result.get("reason") or "—"
+        summary = "命中接入点：%s（原因：%s）" % (selected_id or "无", reason_text)
+        snapshot = result.get("snapshot")
+        if isinstance(snapshot, dict) and snapshot.get("needs_reload"):
+            summary += "\n以网关当前已加载快照为准，数据库有改动待重载"
+        rows = []
+        for item in candidates[:MAX_TABLE_ROWS]:
+            hit = bool(item.get("selected")) and bool(selected_id) and item.get("endpoint_id") == selected_id
+            if hit:
+                status_text = "会命中"
+            else:
+                status_text = item.get("blocked_reason_text") or "备选"
+            rows.append(
+                [
+                    str(item.get("endpoint_id") or "—"),
+                    str(item.get("provider") or "—"),
+                    str(item.get("native_format") or "—"),
+                    str(item.get("priority") if item.get("priority") is not None else "—"),
+                    str(item.get("circuit_state") or "—"),
+                    str(status_text),
+                ]
+            )
+        table = table_block(
+            prefix + "-preview",
+            "选路预演候选",
+            ["接入点", "服务商", "协议", "优先级", "熔断", "结果/排除原因"],
+            rows,
+        )
+        if len(candidates) > MAX_TABLE_ROWS:
+            table["truncated"] = True
+        return [text_block(prefix + "-preview-summary", summary), table], []
     if name == "list_circuits":
         state_labels = {"closed": "正常", "open": "熔断", "half_open": "半开"}
         rows = [

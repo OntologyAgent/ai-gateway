@@ -839,6 +839,7 @@ class ChatPricingSubscriptionTrackingConsistencyTests(ChatQueryConsistencyBase):
                     (role, tool_name),
                 )
         declared_names = [item["name"] for item in chat_tools.DECLARATIONS]
+        self.assertEqual(len(chat_tools.DECLARATIONS), len(perm.READ_TOOL_ACTIONS))
         self.assertEqual(len(chat_tools.DECLARATIONS), len(chat_tools.READ_TOOLS))
         self.assertEqual(set(declared_names), {item["name"] for item in chat_tools.READ_TOOLS})
         self.assertEqual(len(declared_names), len(set(declared_names)))

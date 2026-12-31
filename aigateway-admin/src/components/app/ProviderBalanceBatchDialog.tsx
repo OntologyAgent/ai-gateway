@@ -11,6 +11,7 @@ import {
   experimentalLabel,
   fetchProviderBalances,
   formatFetchedAt,
+  formatTimestamp,
   type ProviderBalanceBatchItem,
   type ProviderBalanceBatchResponse,
 } from "@/lib/providerBalance";
@@ -26,15 +27,18 @@ export type ProviderBalanceBatchDialogProps = {
   onOpenChange: (open: boolean) => void;
   /** 省略表示登记库全部接入方。 */
   providerIds?: string[];
+  /** 已加载的接入方清单（编号与名称）；传入后打开默认全选，可取消部分后查询所选，不额外请求列表接口。 */
+  providers?: Array<{ id: string; name?: string | null }>;
   /** 批量查询成功后通知父级重新读取 latest 摘要（只读，不触发上游）。 */
   onCompleted?: () => void;
 };
 
-function BatchRow({ item }: { item: ProviderBalanceBatchItem }) {
+function BatchRow({ item, queriedAt }: { item: ProviderBalanceBatchItem; queriedAt: string }) {
   const summary = batchItemSummary(item);
   const statusText = item.status === "ok" ? "成功" : item.status === "unsupported" ? "不支持" : "失败";
   const statusClass =
     item.status === "ok" ? "text-ok" : item.status === "unsupported" ? "text-muted-foreground" : "text-destructive";
+  const queriedText = queriedAt ? formatTimestamp(queriedAt) : "";
   const detail =
     item.status === "ok"
       ? [
@@ -45,8 +49,10 @@ function BatchRow({ item }: { item: ProviderBalanceBatchItem }) {
           .filter(Boolean)
           .join(" · ")
       : item.status === "unsupported"
-        ? "没有调用上游"
-        : "只展示可读错误，不显示上游原始内容";
+        ? [queriedText ? "最近查询：" + queriedText : null, "没有调用上游"].filter(Boolean).join(" · ")
+        : [queriedText ? "最近查询：" + queriedText : null, "只展示可读错误，不显示上游原始内容"]
+            .filter(Boolean)
+            .join(" · ");
 
   return (
     <div
@@ -90,41 +96,65 @@ export function ProviderBalanceBatchDialog({
   open,
   onOpenChange,
   providerIds,
+  providers,
   onCompleted,
 }: ProviderBalanceBatchDialogProps) {
   const [state, setState] = useState<BatchState>({ kind: "loading" });
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const requestId = useRef(0);
   const onCompletedRef = useRef(onCompleted);
-  const idsKey = Array.isArray(providerIds) ? providerIds.join(",") : "";
-  const ids = useMemo(() => (idsKey ? idsKey.split(",") : undefined), [idsKey]);
+  const fixedIdsKey = Array.isArray(providerIds) ? providerIds.join(",") : "";
+  const options = useMemo(() => {
+    const list = Array.isArray(providers) ? providers : [];
+    if (!fixedIdsKey) return list;
+    const fixed = fixedIdsKey.split(",");
+    if (list.length === 0) return fixed.map((id) => ({ id, name: id }));
+    return list.filter((item) => fixed.includes(item.id));
+  }, [providers, fixedIdsKey]);
+  const optionKey = useMemo(() => options.map((item) => item.id).join(","), [options]);
+  const optionIds = useMemo(() => (optionKey ? optionKey.split(",") : []), [optionKey]);
+  const canSelect = optionIds.length > 0;
 
   useEffect(() => {
     onCompletedRef.current = onCompleted;
   }, [onCompleted]);
 
-  const run = useCallback(
-    async (refresh: boolean) => {
-      const seq = ++requestId.current;
-      setState({ kind: "loading" });
-      const res = await fetchProviderBalances({ providerIds: ids, refresh });
-      if (seq !== requestId.current) return;
-      if (res.kind === "error") {
-        setState({ kind: "error", detail: res.detail });
-        return;
-      }
-      setState({ kind: "ok", data: res.data });
-      onCompletedRef.current?.();
-    },
-    [ids],
-  );
+  const run = useCallback(async (refresh: boolean, targetIds?: string[]) => {
+    const seq = ++requestId.current;
+    setState({ kind: "loading" });
+    const res = await fetchProviderBalances({ providerIds: targetIds, refresh });
+    if (seq !== requestId.current) return;
+    if (res.kind === "error") {
+      setState({ kind: "error", detail: res.detail });
+      return;
+    }
+    setState({ kind: "ok", data: res.data });
+    onCompletedRef.current?.();
+  }, []);
 
   useEffect(() => {
     if (!open) {
       requestId.current += 1;
       return;
     }
-    void run(false);
-  }, [open, idsKey, run]);
+    // 打开默认全选并立即查询全部；勾选子集后由「查询所选」/「刷新」显式触发。
+    const initialIds = optionKey ? optionKey.split(",") : [];
+    setSelectedIds(initialIds);
+    void run(false, initialIds.length > 0 ? initialIds : undefined);
+  }, [open, optionKey, run]);
+
+  const toggle = (id: string, checked: boolean) => {
+    setSelectedIds((current) => {
+      if (!checked) return current.filter((item) => item !== id);
+      if (current.includes(id) || !optionIds.includes(id)) return current;
+      return [...current, id];
+    });
+  };
+
+  const selectionEmpty = canSelect && selectedIds.length === 0;
+  const busy = state.kind === "loading";
+  const executeDisabled = busy || selectionEmpty;
+  const executeIds = canSelect ? selectedIds : undefined;
 
   const results = state.kind === "ok" ? state.data.results : [];
   const summary = computeBatchSummary(results);
@@ -139,12 +169,32 @@ export function ProviderBalanceBatchDialog({
       >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-[length:var(--text-dialog-title)]">
-            <Wallet className="size-4 text-primary" /> 查询全部接入方的上游余额
+            <Wallet className="size-4 text-primary" /> 查询接入方的上游余额
           </DialogTitle>
           <DialogDescription className="text-[length:var(--text-section-title)] text-muted-foreground">
-            逐个查询已声明余额能力且支持的上游；不支持的模板直接跳过。会访问真实上游，结果按快照记录；单项失败不影响其他项。
+            逐个查询所选接入方中已声明余额能力且支持的上游；不支持的模板直接跳过。会访问真实上游，结果按快照记录；单项失败不影响其他项。
           </DialogDescription>
         </DialogHeader>
+
+        {canSelect ? (
+          <div
+            data-testid="provider-balance-batch-options"
+            className="flex max-h-24 flex-wrap gap-x-3 gap-y-1 overflow-y-auto rounded-ctl border border-border bg-white/50 px-3 py-2 text-[length:var(--text-table)]"
+          >
+            {options.map((item) => (
+              <label key={item.id} className="inline-flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  data-testid="provider-balance-batch-option"
+                  data-provider-id={item.id}
+                  checked={selectedIds.includes(item.id)}
+                  onChange={(event) => toggle(item.id, event.target.checked)}
+                />
+                <span className="text-ink-2">{item.name || item.id}</span>
+              </label>
+            ))}
+          </div>
+        ) : null}
 
         <div className="max-h-[58vh] min-h-[170px] overflow-y-auto pr-1">
           {state.kind === "loading" ? (
@@ -157,7 +207,7 @@ export function ProviderBalanceBatchDialog({
                 kind="error"
                 title="批量查询失败"
                 description={state.detail}
-                onRetry={() => void run(false)}
+                onRetry={() => void run(false, executeIds)}
                 compact
               />
             </div>
@@ -202,7 +252,7 @@ export function ProviderBalanceBatchDialog({
               ) : (
                 <div data-testid="provider-balance-batch-results" className="space-y-1.5">
                   {results.map((item) => (
-                    <BatchRow key={item.provider_id} item={item} />
+                    <BatchRow key={item.provider_id} item={item} queriedAt={state.data.queried_at} />
                   ))}
                 </div>
               )}
@@ -212,20 +262,36 @@ export function ProviderBalanceBatchDialog({
 
         <DialogFooter className="items-center justify-between gap-2 sm:justify-between">
           <span className="text-[length:var(--text-table)] text-muted-foreground">
-            {state.kind === "loading"
-              ? "正在逐个查询，可能耗时较长…"
-              : state.kind === "error"
-                ? "批量查询未成功，可重试"
-                : batchSummaryText(summary)}
+            {selectionEmpty ? (
+              <span data-testid="provider-balance-batch-empty-hint" className="text-warn">
+                至少选择一个接入方
+              </span>
+            ) : state.kind === "loading" ? (
+              "正在逐个查询，可能耗时较长…"
+            ) : state.kind === "error" ? (
+              "批量查询未成功，可重试"
+            ) : (
+              batchSummaryText(summary)
+            )}
           </span>
           <span className="flex flex-wrap gap-2">
+            <Button
+              data-testid="provider-balance-batch-query-selected"
+              variant="outline"
+              className="h-8.5"
+              disabled={executeDisabled}
+              onClick={() => void run(false, executeIds)}
+              title="按当前所选接入方查询（缓存优先）"
+            >
+              查询所选
+            </Button>
             <Button
               data-testid="provider-balance-batch-refresh"
               variant="outline"
               className="h-8.5"
-              disabled={state.kind === "loading"}
-              onClick={() => void run(true)}
-              title="强制刷新，绕过网关缓存并重新访问上游"
+              disabled={executeDisabled}
+              onClick={() => void run(true, executeIds)}
+              title="对当前所选强制刷新，绕过网关缓存并重新访问上游"
             >
               <RefreshCw className="mr-1 size-3.5" /> 刷新
             </Button>
@@ -234,7 +300,7 @@ export function ProviderBalanceBatchDialog({
               variant="outline"
               className="h-8.5"
               onClick={() => onOpenChange(false)}
-              disabled={state.kind === "loading"}
+              disabled={busy}
             >
               关闭
             </Button>

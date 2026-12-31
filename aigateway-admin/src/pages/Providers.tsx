@@ -447,6 +447,7 @@ export function Providers() {
         <ProviderBalanceBatchDialog
           open={balanceOpen}
           onOpenChange={setBalanceOpen}
+          providers={providers}
           onCompleted={() => setBalanceRefreshKey((value) => value + 1)}
         />
       ) : null}

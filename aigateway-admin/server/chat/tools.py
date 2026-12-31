@@ -1289,19 +1289,37 @@ def tool_list_provider_balances(args: dict) -> dict:
             for entry in (raw_quota.get("pools") or [])[:5]
             if isinstance(entry, dict)
         ]
+        support = item.get("support")
+        reason = item.get("unsupported_reason")
+        if isinstance(reason, str) and reason:
+            unsupported_reason_text = provider_balance.unsupported_reason_text(reason)
+        elif support == "unknown":
+            unsupported_reason_text = provider_balance.unsupported_reason_text("presets_unavailable")
+        else:
+            unsupported_reason_text = None
+        error_code = latest.get("error_code")
+        error_text = (
+            provider_balance.error_text(error_code)
+            if isinstance(error_code, str) and error_code
+            else None
+        )
         rows.append(
             {
                 "provider_id": item.get("provider_id"),
                 "provider_name": item.get("provider_name"),
                 "enabled": bool(item.get("enabled")),
-                "support": item.get("support"),
-                "unsupported_reason": item.get("unsupported_reason"),
+                "support": support,
+                "support_label": provider_balance.support_label(support),
+                "unsupported_reason": reason,
+                "unsupported_reason_text": unsupported_reason_text,
                 "latest_status": latest.get("status"),
                 "fetched_at": latest.get("fetched_at"),
-                "error_code": latest.get("error_code"),
+                "error_code": error_code,
+                "error_text": error_text,
                 "last_success_at": item.get("last_success_at"),
                 "balances": balances,
                 "quota_pools": quota_pools,
+                "quota_windows": provider_balance.derive_quota_windows(quota_pools),
             }
         )
     return {
@@ -1345,6 +1363,8 @@ def tool_query_provider_balance(args: dict) -> dict:
     payload = payload if isinstance(payload, dict) else {}
     if status == 200 and payload.get("status") == "ok":
         experimental = bool(payload.get("experimental"))
+        support = "experimental" if experimental else "supported"
+        quota = payload.get("quota") if isinstance(payload.get("quota"), dict) else {"pools": []}
         return {
             "ok": True,
             "provider_id": payload.get("provider_id"),
@@ -1352,17 +1372,20 @@ def tool_query_provider_balance(args: dict) -> dict:
             "enabled": bool(payload.get("enabled")),
             "preset_id": payload.get("preset_id"),
             "status": "ok",
-            "support": "experimental" if experimental else "supported",
+            "support": support,
+            "support_label": provider_balance.support_label(support),
             "experimental": experimental,
             "fetched_at": payload.get("fetched_at"),
             "cached": bool(payload.get("cached")),
             "balance": payload.get("balance") if isinstance(payload.get("balance"), dict) else {"items": []},
-            "quota": payload.get("quota") if isinstance(payload.get("quota"), dict) else {"pools": []},
+            "quota": quota,
+            "quota_windows": provider_balance.derive_quota_windows(quota.get("pools")),
             "history_recorded": bool(payload.get("history_recorded")),
         }
     if status == 200 and payload.get("status") == "unsupported":
         raw_reason = payload.get("reason")
         reason = raw_reason if isinstance(raw_reason, str) and raw_reason else "unsupported"
+        support = "unknown" if reason == "presets_unavailable" else "unsupported"
         return {
             "ok": True,
             "provider_id": payload.get("provider_id"),
@@ -1370,14 +1393,16 @@ def tool_query_provider_balance(args: dict) -> dict:
             "enabled": bool(payload.get("enabled")),
             "preset_id": payload.get("preset_id"),
             "status": "unsupported",
-            "support": "unknown" if reason == "presets_unavailable" else "unsupported",
+            "support": support,
+            "support_label": provider_balance.support_label(support),
             "unsupported_reason": reason,
-            "reason_text": provider_balance.ERROR_TEXT.get(reason, reason),
+            "reason_text": provider_balance.unsupported_reason_text(reason),
             "experimental": bool(payload.get("experimental")),
             "fetched_at": payload.get("fetched_at"),
             "cached": bool(payload.get("cached")),
             "balance": {"items": []},
             "quota": {"pools": []},
+            "quota_windows": [],
             "history_recorded": False,
         }
     raw_code = payload.get("error")
@@ -1388,14 +1413,13 @@ def tool_query_provider_balance(args: dict) -> dict:
         if isinstance(value, int) and not isinstance(value, bool):
             upstream_status = value
             break
-    error_text = provider_balance.ERROR_TEXT.get(code, code)
-    if upstream_status is not None:
-        error_text = "%s（HTTP %d）" % (error_text, upstream_status)
+    readable = provider_balance.error_text(code, upstream_status)
     return {
         "ok": False,
-        "error": error_text,
+        "error": readable,
         "code": code,
         "upstream_status": upstream_status,
+        "error_text": readable,
         "history_recorded": bool(payload.get("history_recorded")),
     }
 

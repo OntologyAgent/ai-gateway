@@ -70,20 +70,23 @@ test("AC-2 确认卡缺项：改了什么/影响面/重载任一缺失时确认�
 
 test("AC-2 确认卡接线：缺项禁用确认按钮、显示缺项提示、取消关闭不落库，页面与对话共用同一确认卡", () => {
   const dialog = readSource("components/app/PlanApplyDialog.tsx");
+  const shared = readSource("components/app/ActionConfirmDialog.tsx");
+  const changeDiff = readSource("components/app/ChangeDiff.tsx");
   assert.match(dialog, /confirmCardReady\s*\(\s*whatLine\s*,\s*modelLine\s*,\s*reloadLine\s*\)/);
   assert.match(dialog, /!impact\?\.available/, "影响面不可用时确认按钮必须禁用");
   assert.match(dialog, /!threeReady/, "三项不齐时确认按钮必须禁用");
   assert.match(dialog, /!token/, "没有 change_token 时确认按钮必须禁用");
-  assert.match(dialog, /!report\.ok/, "报告未通过时确认按钮必须禁用");
+  assert.match(dialog, /!report\?\.ok/, "报告未通过时确认按钮必须禁用");
   assert.match(dialog, /reason\.trim\(\)\.length === 0/, "未填变更原因时确认按钮必须禁用");
-  for (const text of ["改了什么：", "影响哪些模型组：", "是否需要重载：", "影响面算不出来", "三项必须都有，缺一项不给确认按钮。"]) {
-    assert.ok(dialog.includes(text), `确认卡缺少提示文案：${text}`);
+  // #235：三项与取消按钮在共享确认卡渲染，PlanApplyDialog 传入 extraDisabled 禁用确认
+  for (const text of ["改了什么：", "影响哪些模型组：", "是否需要重载：", "三项必须都有，缺一项不给确认按钮。"]) {
+    assert.ok(shared.includes(text), `共享确认卡缺少提示文案：${text}`);
   }
-  assert.match(
-    dialog,
-    /onClick=\{\(\) => onOpenChange\(false\)\}\s*>\s*取消\s*<\/Button>/,
-    "取消必须只关闭对话框，不触达 apply"
-  );
+  assert.ok(shared.includes("取消"), "共享确认卡缺少取消按钮");
+  assert.ok(changeDiff.includes("影响面算不出来"), "影响面不可用时须显示原因说明");
+  assert.match(shared, /onClick=\{\(\) => onOpenChange\(false\)\}/, "取消只关闭确认卡不执行");
+  assert.match(shared, /const submit = async \(\) => \{[\s\S]*?await onConfirm\(/, "落库只在确认提交时执行");
+  assert.match(dialog, /onConfirm=\{runApply\}/, "PlanApplyDialog 确认走 runApply（applyChange 带确认令牌）");
   assert.match(readSource("components/app/AgentPanel.tsx"), /<PlanApplyDialog/, "对话线使用同一确认卡");
   assert.match(readSource("pages/Upstreams.tsx"), /<PlanApplyDialog/, "页面线使用同一确认卡");
 });
@@ -124,22 +127,21 @@ test("AC-3 结果卡纯函数：落库成功与重载失败分开，重试成功
   assert.deepEqual(fromApply({ called: true, ok: false, detail: null }), { status: "failed", detail: "重载失败" });
 });
 
-test("AC-3 结果卡接线：重试读取 reload() 返回并回写卡片，状态驱动失败提示与重试/完成按钮", () => {
+test("AC-3 结果卡接线：重试读取 reload 返回并回写卡片，状态驱动失败提示与重试/完成按钮", () => {
   const dialog = readSource("components/app/PlanApplyDialog.tsx");
-  assert.doesNotMatch(dialog, /await\s+reload\(\)\s*;/, "重试重载不得丢弃 reload() 返回值");
-  assert.match(
-    dialog,
-    /(?:const\s+\w+\s*=\s*await\s+reload\(\)|await\s+reload\(\)\.then\()/,
-    "重试重载必须接住 reload() 返回"
-  );
-  assert.match(dialog, /reloadDisplayFromApply\s*\(/, "结果卡重载状态由 apply 返回统一得出");
-  assert.match(dialog, /reloadDisplayAfterRetry\s*\(/, "重试返回必须回写卡片重载状态");
-  assert.match(dialog, /reloadDisplayText\s*\(/, "结果卡重载文案由纯函数生成");
-  assert.ok(dialog.includes("已落库 ·"), "落库行与重载行分开显示且不随重试改变");
-  assert.ok(dialog.includes("重试重载"), "重载失败时提供重试入口");
-  assert.ok(dialog.includes("重载中…"), "重试中禁用按钮并显示重载中");
-  assert.ok(dialog.includes("完成"), "重试成功后底部按钮为完成");
-  assert.match(dialog, /status\s*===\s*["']failed["']/, "只有失败态显示失败提示与重试按钮");
+  const shared = readSource("components/app/ActionConfirmDialog.tsx");
+  // #235：重试走统一确认层——先预览 reload 取一次性确认令牌，再把返回交给共享确认卡回写结果
+  assert.match(dialog, /previewConfirm\("reload", "gateway", \{\}\)/, "重试前须预览 reload 取确认令牌");
+  assert.match(dialog, /reloadGatewayState\(\{ confirmToken: preview\.confirm_token \}\)/, "重试须带确认令牌并接住返回值");
+  assert.match(dialog, /onRetryReload=\{retryAfterFailure\}/, "共享确认卡重试入口接 retryAfterFailure");
+  assert.match(shared, /reloadFailedOf\(result\)/, "重载失败状态由 apply/retry 返回统一得出");
+  assert.match(shared, /result\.reload\?\.detail \?\? "重载失败"/, "失败提示读取本次重试返回的原因");
+  assert.ok(shared.includes("已落库、未重载："), "落库行与重载失败行分开显示");
+  assert.ok(shared.includes("重试重载"), "重载失败时提供重试入口");
+  assert.ok(shared.includes("重试中…"), "重试中禁用按钮并显示重试中");
+  assert.ok(shared.includes("完成"), "重试成功后底部按钮为完成");
+  assert.match(shared, /reloadFailed \|\| Boolean\(result\?\.warning\)/, "只有重载失败/告警时显示重试按钮");
+  assert.match(shared, /result\.reload\?\.endpoint_count/, "重试成功后显示加载接入点数");
 });
 
 test("AC-3 对话线接线：确认后保留结果卡，仅关闭时清空；签发密钥仍交接明文", () => {

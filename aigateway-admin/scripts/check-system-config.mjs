@@ -1,12 +1,13 @@
 import { loginAdmin } from "./login-helper.mjs";
 // M0.5：系统信息页的「运行配置项」卡——只显示是否已配置，永不显示值。
 // 断言页面每一行与接口一致、状态只有两种；接口原文里不得出现本机网关的任何配置值。
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
 
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE } = validateBaseEnv();
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const ENV_FILE = path.join(LOCAL, "env.sh");
@@ -42,8 +43,8 @@ try {
   out.clipped1440 = await clippedNames();
   out.apiRaw = await page.evaluate(() => fetch("/api/gateway/config").then((r) => r.text()));
   out.api = JSON.parse(out.apiRaw);
-  await page.screenshot({ path: "/tmp/m05-config-1440.png" });
-  await card.screenshot({ path: "/tmp/m05-config-card-1440.png" });
+  await page.screenshot({ path: tmpFile("m05-config-1440.png") });
+  await card.screenshot({ path: tmpFile("m05-config-card-1440.png") });
 
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.waitForTimeout(500);
@@ -56,13 +57,13 @@ try {
     return { scrollW: main?.scrollWidth, clientW: main?.clientWidth, body: document.body.scrollWidth };
   });
   out.clipped1280 = await clippedNames();
-  await page.screenshot({ path: "/tmp/m05-config-1280.png" });
+  await page.screenshot({ path: tmpFile("m05-config-1280.png") });
   // 把列表滚到底：最长的名字都在后半段，顶部截图看不到它们
   await card.locator(".overflow-y-auto").evaluate((el) => {
     el.scrollTop = el.scrollHeight;
   });
   await page.waitForTimeout(300);
-  await card.screenshot({ path: "/tmp/m05-config-card-bottom-1280.png" });
+  await card.screenshot({ path: tmpFile("m05-config-card-bottom-1280.png") });
   out.longestName = apiLongest();
 } finally {
   await browser.close();

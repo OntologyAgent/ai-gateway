@@ -210,7 +210,9 @@ impl CircuitBreaker {
     }
 
     /// 拿到上游响应头（含 4xx / 5xx）即算存活。一次客户端请求只调用一次。
-    pub fn record_success(&self) {
+    ///
+    /// 返回 `true` 当且仅当本次成功把线路从半开转为关闭（半开探测恢复）。
+    pub fn record_success(&self) -> bool {
         let mut inner = self
             .inner
             .lock()
@@ -218,6 +220,7 @@ impl CircuitBreaker {
         match inner.state {
             CircuitState::Closed => {
                 inner.consecutive_failures = 0;
+                false
             }
             CircuitState::HalfOpen => {
                 inner.consecutive_failures = 0;
@@ -228,14 +231,19 @@ impl CircuitBreaker {
                     // 离开 HalfOpen 后名额归还会被忽略，这里清掉计数，避免快照残留非零。
                     inner.half_open_in_flight = 0;
                     tracing::info!(from = "half_open", to = "closed", "circuit");
+                    true
+                } else {
+                    false
                 }
             }
-            CircuitState::Open => {}
+            CircuitState::Open => false,
         }
     }
 
     /// 没拿到上游响应头。一次客户端请求只调用一次（send 内部重试不重复计数）。
-    pub fn record_failure(&self) {
+    ///
+    /// 返回 `true` 当且仅当本次失败把线路从半开转回打开（半开探测再熔断）。
+    pub fn record_failure(&self) -> bool {
         let mut inner = self
             .inner
             .lock()
@@ -251,6 +259,7 @@ impl CircuitBreaker {
                     inner.opened_at_unix = Some(now_unix);
                     tracing::info!(from = "closed", to = "open", "circuit");
                 }
+                false
             }
             CircuitState::HalfOpen => {
                 inner.state = CircuitState::Open;
@@ -260,8 +269,9 @@ impl CircuitBreaker {
                 // 离开 HalfOpen 后名额归还会被忽略，这里清掉计数，避免快照残留非零。
                 inner.half_open_in_flight = 0;
                 tracing::info!(from = "half_open", to = "open", "circuit");
+                true
             }
-            CircuitState::Open => {}
+            CircuitState::Open => false,
         }
     }
 

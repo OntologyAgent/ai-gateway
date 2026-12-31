@@ -9,6 +9,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { nowAnchor, utcSeconds, MINUTE_MS, DAY_MS } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO = path.resolve(ROOT, "..");
@@ -124,6 +125,9 @@ CREATE TABLE IF NOT EXISTS quota_usage (
 
 function setupRegistryDb(db) {
   const schema = fs.readFileSync(path.join(REPO, "gateway", "registry-schema.sql"), "utf8");
+  // 相对当前时刻生成审计记录时间夹具，不硬编码绝对日期。
+  const anchor = nowAnchor();
+  const ago = (minutes) => utcSeconds(anchor - minutes * MINUTE_MS);
   const seed = `
 CREATE TABLE IF NOT EXISTS admin_changes (
   change_id TEXT PRIMARY KEY, payload_sha256 TEXT NOT NULL DEFAULT '', ts TEXT NOT NULL, actor TEXT,
@@ -141,18 +145,24 @@ INSERT OR IGNORE INTO endpoints (id, provider_id, model_name, native_format, ups
   VALUES ('kimi-k2-chat-legacy', 'moonshot', 'kimi-k2', 'openai_chat', 'kimi-k2-legacy', 'https://api.moonshot.cn/v1', 'chat', 10, 0, 'kimi-k2-1106', 131072, 16384);
 INSERT OR IGNORE INTO settings (key, value) VALUES ('usage.day_offset', 'UTC');
 INSERT INTO admin_changes (change_id, ts, actor, source_ip, reason, result, ops_json, category, scope, detail, changes_json) VALUES
-  ('ui-cfg-1', '2026-12-30T02:00:00Z', 'root', '127.0.0.1', '调整接入点优先级', 'applied', '[{"op":"endpoint.upsert","id":"deepseek-flash-anthropic"}]', 'config', 'deepseek', '已生效', '[{"op":"endpoint.upsert","id":"deepseek-flash-anthropic","fields":[{"field":"priority","before":"20","after":"25"}]}]'),
-  ('ui-key-1', '2026-12-30T01:40:00Z', 'root', '127.0.0.1', '吊销测试密钥', 'applied', '[{"op":"key.revoke","id":"key-revoked-1"}]', 'key', 'org-int', '已生效', '[]'),
-  ('ui-reload-1', '2026-12-30T01:20:00Z', 'root', '127.0.0.1', '手动重载', 'failed', '[]', 'reload', NULL, '网关不可达', '[]'),
-  ('ui-price-1', '2026-12-30T01:00:00Z', 'root', '127.0.0.1', '发布价格版本', 'rejected', '[{"op":"price.upsert","id":"price-1"}]', 'price', NULL, '被拒绝', '[]'),
-  ('ui-quota-1', '2026-12-30T00:40:00Z', 'root', '127.0.0.1', '设置配额', 'pending', '[{"op":"quota.upsert","id":"quota-1"}]', 'quota', 'org-int', '未完成', '[]');
+  ('ui-cfg-1', '${ago(120)}', 'root', '127.0.0.1', '调整接入点优先级', 'applied', '[{"op":"endpoint.upsert","id":"deepseek-flash-anthropic"}]', 'config', 'deepseek', '已生效', '[{"op":"endpoint.upsert","id":"deepseek-flash-anthropic","fields":[{"field":"priority","before":"20","after":"25"}]}]'),
+  ('ui-key-1', '${ago(100)}', 'root', '127.0.0.1', '吊销测试密钥', 'applied', '[{"op":"key.revoke","id":"key-revoked-1"}]', 'key', 'org-int', '已生效', '[]'),
+  ('ui-reload-1', '${ago(80)}', 'root', '127.0.0.1', '手动重载', 'failed', '[]', 'reload', NULL, '网关不可达', '[]'),
+  ('ui-price-1', '${ago(60)}', 'root', '127.0.0.1', '发布价格版本', 'rejected', '[{"op":"price.upsert","id":"price-1"}]', 'price', NULL, '被拒绝', '[]'),
+  ('ui-quota-1', '${ago(40)}', 'root', '127.0.0.1', '设置配额', 'pending', '[{"op":"quota.upsert","id":"quota-1"}]', 'quota', 'org-int', '未完成', '[]');
 `;
   sqlite(db, schema + "\n" + seed);
 }
 
 function setupKeysDb(db) {
   const schema = fs.readFileSync(path.join(ROOT, "scripts", "identity-schema.sql"), "utf8");
-  const now = "2026-12-30T00:00:00Z";
+  // 相对当前时刻生成账号时间与密钥到期时间夹具，不硬编码绝对日期。
+  const anchor = nowAnchor();
+  const now = utcSeconds(anchor - DAY_MS);
+  const keyCreated1 = utcSeconds(anchor - 60 * DAY_MS);
+  const keyCreated2 = utcSeconds(anchor - 45 * DAY_MS);
+  const keyCreated3 = utcSeconds(anchor - 90 * DAY_MS);
+  const keyFutureExpiry = utcSeconds(anchor + 365 * DAY_MS);
   const seed = `
 INSERT INTO organizations (id, tenant_id, kind, enabled, name) VALUES
   ('org-int', 't1', 'internal', 1, '内部团队'),
@@ -168,9 +178,9 @@ INSERT INTO team_memberships (team_id, user_id, role, enabled) VALUES ('team-1',
 INSERT INTO projects (id, tenant_id, team_id, project_alias, name, enabled, models) VALUES
   ('proj-1', 't1', 'team-1', 'prod', '生产项目', 1, NULL);
 INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, default_project_id, default_application_id, default_tool_id, expires_at, key_prefix, created_at, note, allowed_models, user_id, organization_id, team_id, project_id, agent_id, is_service_account, blocked, key_alias) VALUES
-  ('key-active-1', 't1', '${"a".repeat(64)}', 1, 'proj-1', 'app-1', NULL, NULL, 'agw_live_ab12', '2026-11-01T00:00:00Z', '生产调用密钥', '["deepseek-v4-pro","deepseek-flash"]', 'user-1', 'org-int', 'team-1', 'proj-1', NULL, 0, 0, '主密钥'),
-  ('key-active-2', 't1', '${"b".repeat(64)}', 1, NULL, NULL, NULL, '2030-01-01T00:00:00Z', 'agw_svc_cd34', '2026-11-15T00:00:00Z', '服务账号密钥', NULL, NULL, 'org-int', NULL, NULL, NULL, 1, 0, 'CI 服务账号'),
-  ('key-revoked-1', 't1', '${"c".repeat(64)}', 0, NULL, NULL, NULL, NULL, 'agw_old_ef56', '2026-10-01T00:00:00Z', '已吊销密钥', NULL, 'user-2', 'org-ext', 'team-2', NULL, NULL, 0, 0, NULL);
+  ('key-active-1', 't1', '${"a".repeat(64)}', 1, 'proj-1', 'app-1', NULL, NULL, 'agw_live_ab12', '${keyCreated1}', '生产调用密钥', '["deepseek-v4-pro","deepseek-flash"]', 'user-1', 'org-int', 'team-1', 'proj-1', NULL, 0, 0, '主密钥'),
+  ('key-active-2', 't1', '${"b".repeat(64)}', 1, NULL, NULL, NULL, '${keyFutureExpiry}', 'agw_svc_cd34', '${keyCreated2}', '服务账号密钥', NULL, NULL, 'org-int', NULL, NULL, NULL, 1, 0, 'CI 服务账号'),
+  ('key-revoked-1', 't1', '${"c".repeat(64)}', 0, NULL, NULL, NULL, NULL, 'agw_old_ef56', '${keyCreated3}', '已吊销密钥', NULL, 'user-2', 'org-ext', 'team-2', NULL, NULL, 0, 0, NULL);
 `;
   sqlite(db, schema + "\n" + seed);
 }
@@ -238,7 +248,7 @@ function createFakeGateway(adminToken) {
   const schema = {
     registry: {
       configured: true, error: null, compatible: true, user_version: 0, fingerprint: "sha256:reg-ui",
-      required: [], tables: [], missing: [], migration_version: 3, last_migration_at: "2026-12-01T00:00:00Z",
+      required: [], tables: [], missing: [], migration_version: 3, last_migration_at: now,
     },
     keys: {
       configured: true, error: null, compatible: true, user_version: 0, fingerprint: "sha256:keys-ui",

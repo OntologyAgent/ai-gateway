@@ -13,10 +13,14 @@ mod common;
 use std::time::Duration;
 
 use common::{
-    chat_client, observations, read_log, spawn_chat_gateway, tcp_upstream, usage_facts,
-    UpstreamStep,
+    chat_client, mock_upstream, observations, read_log, spawn_chat_gateway, tcp_upstream,
+    usage_facts, UpstreamStep,
 };
 use serde_json::{json, Value};
+use wiremock::{
+    matchers::{body_string_contains, method},
+    Mock, ResponseTemplate,
+};
 
 /// 客户端请求体（流式）。
 const STREAM_BODY: &str =
@@ -435,6 +439,202 @@ async fn streaming_tool_deltas_assemble_into_valid_json() {
     assert_eq!(terminal["choices"][0]["finish_reason"], json!("tool_calls"));
 }
 
+// ─── 流式工具调用往返 ────────────────────────────────────────────────────────
+
+/// 流式工具调用往返：首轮流式工具增量拼接成合法调用，次轮回传 `role: "tool"`
+/// 后流式输出最终文本；两轮事件顺序、终止原因与调用编号一致。
+#[tokio::test]
+async fn streaming_tool_call_roundtrip_completes_with_final_text_stream() {
+    let (up, base) = mock_upstream().await;
+    let tool_stream = [
+        message_start(),
+        sse(
+            "content_block_start",
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_rt","name":"get_weather","input":{}}}"#,
+        ),
+        sse(
+            "content_block_delta",
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"city\":"}}"#,
+        ),
+        sse(
+            "content_block_delta",
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\"Beijing\"}"}}"#,
+        ),
+        sse(
+            "content_block_stop",
+            r#"{"type":"content_block_stop","index":0}"#,
+        ),
+        sse(
+            "message_delta",
+            r#"{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":4}}"#,
+        ),
+        sse("message_stop", r#"{"type":"message_stop"}"#),
+    ]
+    .concat();
+    let mut text_stream = Vec::new();
+    text_stream.extend(sse(
+        "message_start",
+        r#"{"type":"message_start","message":{"id":"msg_fin","type":"message","role":"assistant","model":"deepseek-chat","content":[],"usage":{"input_tokens":12,"output_tokens":1}}}"#,
+    ));
+    text_stream.extend(sse(
+        "content_block_start",
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+    ));
+    text_stream.extend(sse(
+        "content_block_delta",
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"北京晴 25 度"}}"#,
+    ));
+    text_stream.extend(sse(
+        "content_block_stop",
+        r#"{"type":"content_block_stop","index":0}"#,
+    ));
+    text_stream.extend(sse(
+        "message_delta",
+        r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":8}}"#,
+    ));
+    text_stream.extend(sse("message_stop", r#"{"type":"message_stop"}"#));
+
+    // 次轮请求带 `tool_result`：优先返回最终文本流；首轮返回工具调用流。
+    Mock::given(method("POST"))
+        .and(body_string_contains("\"type\":\"tool_result\""))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(text_stream, "text/event-stream"))
+        .with_priority(1)
+        .mount(&up)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(tool_stream, "text/event-stream"))
+        .with_priority(2)
+        .mount(&up)
+        .await;
+    let (_db, gw) = spawn_chat_gateway(&base, &[]).await;
+
+    let tools = r#"[{"type":"function","function":{"name":"get_weather","description":"查天气","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}]"#;
+    // ① 首轮：流式工具调用增量。
+    let first_body = format!(
+        r#"{{"model":"deepseek-chat","stream":true,"messages":[{{"role":"user","content":"北京天气"}}],"tools":{tools}}}"#
+    );
+    let (status, first_resp, _) = post_stream(&gw, &first_body).await;
+    assert_eq!(status, 200, "body={first_resp}");
+    let first_frames = sse_frames(&first_resp);
+    assert_eq!(
+        first_frames.last().map(String::as_str),
+        Some("data: [DONE]"),
+        "首轮流以 [DONE] 收尾: {first_frames:?}"
+    );
+    let first_payloads = frame_payloads(&first_frames);
+    let tool_first = first_payloads
+        .iter()
+        .find(|v| {
+            !v["choices"][0]["delta"]["tool_calls"]
+                .as_array()
+                .unwrap_or(&vec![])
+                .is_empty()
+        })
+        .expect("首轮有工具增量块");
+    let first_call = &tool_first["choices"][0]["delta"]["tool_calls"][0];
+    assert_eq!(first_call["index"], json!(0));
+    let call_id = first_call["id"].as_str().expect("工具增量带调用编号");
+    assert_eq!(call_id, "toolu_rt");
+    assert_eq!(first_call["type"], json!("function"));
+    assert_eq!(first_call["function"]["name"], json!("get_weather"));
+    assert_eq!(first_call["function"]["arguments"], json!(""));
+    let mut first_args = String::new();
+    for payload in &first_payloads {
+        if let Some(calls) = payload["choices"][0]["delta"]["tool_calls"].as_array() {
+            for call in calls {
+                if let Some(part) = call["function"]["arguments"].as_str() {
+                    first_args.push_str(part);
+                }
+            }
+        }
+    }
+    assert_eq!(first_args, "{\"city\":\"Beijing\"}");
+    let parsed: Value = serde_json::from_str(&first_args).expect("流式工具参数拼接后是合法 JSON");
+    assert_eq!(parsed, json!({"city": "Beijing"}));
+    let first_terminal = terminal_chunks(&first_frames);
+    assert_eq!(first_terminal.len(), 1, "首轮有且只有一个终止块");
+    assert_eq!(
+        frame_payload(&first_terminal[0]).unwrap()["choices"][0]["finish_reason"],
+        json!("tool_calls")
+    );
+
+    // ② 次轮：携带首轮调用编号回传工具结果，流式拿到最终文本。
+    let second_body = json!({
+        "model": "deepseek-chat",
+        "stream": true,
+        "messages": [
+            {"role": "user", "content": "北京天气"},
+            {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": "get_weather", "arguments": first_args}
+                }]
+            },
+            {"role": "tool", "tool_call_id": call_id, "content": "晴 25 度"}
+        ],
+        "tools": serde_json::from_str::<Value>(tools).unwrap()
+    })
+    .to_string();
+    let (status, second_resp, _) = post_stream(&gw, &second_body).await;
+    assert_eq!(status, 200, "body={second_resp}");
+    let second_frames = sse_frames(&second_resp);
+    assert_eq!(
+        second_frames.last().map(String::as_str),
+        Some("data: [DONE]"),
+        "次轮流以 [DONE] 收尾: {second_frames:?}"
+    );
+    let second_payloads = frame_payloads(&second_frames);
+    let mut final_text = String::new();
+    let mut saw_tool_delta = false;
+    for payload in &second_payloads {
+        if let Some(calls) = payload["choices"][0]["delta"]["tool_calls"].as_array() {
+            if !calls.is_empty() {
+                saw_tool_delta = true;
+            }
+        }
+        if let Some(part) = payload["choices"][0]["delta"]["content"].as_str() {
+            final_text.push_str(part);
+        }
+    }
+    assert_eq!(final_text, "北京晴 25 度", "流式文本拼接即最终回答");
+    assert!(!saw_tool_delta, "最终回答流不再产生工具调用增量");
+    let second_terminal = terminal_chunks(&second_frames);
+    assert_eq!(second_terminal.len(), 1, "次轮有且只有一个终止块");
+    assert_eq!(
+        frame_payload(&second_terminal[0]).unwrap()["choices"][0]["finish_reason"],
+        json!("stop")
+    );
+
+    // 上游两轮请求记录：工具定义与 tool_use / tool_result 映射。
+    let received = up.received_requests().await.unwrap();
+    assert_eq!(received.len(), 2, "两轮各一次上游请求");
+    let first_upstream: Value =
+        serde_json::from_slice(&received[0].body).expect("首轮上游请求体是 JSON");
+    assert_eq!(first_upstream["tools"][0]["name"], json!("get_weather"));
+    assert_eq!(
+        first_upstream["tools"][0]["input_schema"]["properties"]["city"]["type"],
+        json!("string")
+    );
+    let second_upstream: Value =
+        serde_json::from_slice(&received[1].body).expect("次轮上游请求体是 JSON");
+    let messages = second_upstream["messages"].as_array().expect("messages");
+    let tool_use = messages[1]["content"]
+        .as_array()
+        .and_then(|blocks| blocks.iter().find(|b| b["type"] == json!("tool_use")))
+        .expect("上游收到 tool_use");
+    assert_eq!(tool_use["id"], json!(call_id), "往返调用编号一致");
+    assert_eq!(tool_use["input"], json!({"city": "Beijing"}));
+    let tool_result = messages[2]["content"]
+        .as_array()
+        .and_then(|blocks| blocks.iter().find(|b| b["type"] == json!("tool_result")))
+        .expect("上游收到 tool_result");
+    assert_eq!(tool_result["tool_use_id"], json!(call_id));
+    assert_eq!(tool_result["content"], json!("晴 25 度"));
+}
+
 // ─── include_usage ──────────────────────────────────────────────────────────
 
 /// `stream_options.include_usage` 为真时多一个 usage chunk（`choices` 是空数组），
@@ -674,11 +874,33 @@ async fn client_disconnect_cancels_upstream_stream() {
 
 // ─── 零泄露 ─────────────────────────────────────────────────────────────────
 
-/// 流式路径的日志零泄露：两把密钥与请求体 marker 都不许出现。
+/// 流式路径的日志零泄露：两把密钥与请求体/响应体 marker 都不许出现。
 #[tokio::test]
 async fn stream_logs_never_contain_secrets_or_request_content() {
     let marker = uuid::Uuid::new_v4().simple().to_string();
-    let addr = sse_upstream(upstream_text_stream()).await;
+    let response_marker = format!("resp-{}", uuid::Uuid::new_v4().simple());
+    let mut stream = Vec::new();
+    stream.extend(message_start());
+    stream.extend(sse(
+        "content_block_start",
+        r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+    ));
+    stream.extend(sse(
+        "content_block_delta",
+        &format!(
+            r#"{{"type":"content_block_delta","index":0,"delta":{{"type":"text_delta","text":"{response_marker}"}}}}"#
+        ),
+    ));
+    stream.extend(sse(
+        "content_block_stop",
+        r#"{"type":"content_block_stop","index":0}"#,
+    ));
+    stream.extend(sse(
+        "message_delta",
+        r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":7}}"#,
+    ));
+    stream.extend(sse("message_stop", r#"{"type":"message_stop"}"#));
+    let addr = sse_upstream(stream).await;
     let (_db, gw) = spawn_chat_gateway(&format!("http://{addr}"), &[]).await;
 
     let body = format!(
@@ -686,6 +908,10 @@ async fn stream_logs_never_contain_secrets_or_request_content() {
     );
     let (status, resp_body, _) = post_stream(&gw, &body).await;
     assert_eq!(status, 200, "body={resp_body}");
+    assert!(
+        resp_body.contains(&response_marker),
+        "阳性对照：响应正文确实带响应哨兵: {resp_body}"
+    );
 
     tokio::time::sleep(Duration::from_millis(300)).await;
     let log = read_log(&gw).await;
@@ -699,7 +925,12 @@ async fn stream_logs_never_contain_secrets_or_request_content() {
     );
     assert_eq!(observations[0]["fields"]["stream"], json!(true));
 
-    for banned in [&gw.gateway_token, &gw.upstream_key, &marker] {
+    for banned in [
+        &gw.gateway_token,
+        &gw.upstream_key,
+        &marker,
+        &response_marker,
+    ] {
         assert!(!log.contains(banned), "日志泄露了敏感材料: {banned}");
     }
 }

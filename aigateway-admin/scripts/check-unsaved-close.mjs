@@ -1,7 +1,9 @@
 // 未保存修改关闭确认的回归（缺口 8）：表单改过字段后，Esc / 右上角 × / 底部「取消」都先弹确认；
 // 点「继续编辑」留在表单且内容还在，点「放弃修改」才关；没改过时 Esc 直接关、不弹确认。
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { loginAdmin } from "./login-helper.mjs";
+import { validateBaseEnv } from "./regression-runtime.mjs";
+validateBaseEnv();
 
 const BASE = process.env.AGW_WEB_BASE ?? "http://localhost:5177";
 const browser = await chromium.launch({ channel: "chrome" });

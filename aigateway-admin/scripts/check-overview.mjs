@@ -1,8 +1,9 @@
 import { loginAdmin } from "./login-helper.mjs";
 // 首页概览（/）回归：各块有数、分块降级（用量接口 503 只影响用量块）、快捷入口与侧栏。
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
+import { tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
 
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE } = validateBaseEnv();
 
 const browser = await chromium.launch({ channel: "chrome" });
 const out = { ok: false, checks: {} };
@@ -34,7 +35,7 @@ try {
     const main = document.querySelector("main");
     return !!main && main.scrollWidth <= main.clientWidth + 1;
   });
-  await page.screenshot({ path: "/tmp/overview-1440.png" });
+  await page.screenshot({ path: tmpFile("overview-1440.png") });
 
   // 分块降级：只让用量汇总接口 503，页面其它块照常渲染
   await page.route("**/api/usage/summary/window*", (route) =>

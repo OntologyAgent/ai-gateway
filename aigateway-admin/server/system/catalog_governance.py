@@ -124,6 +124,65 @@ def read_registry_settings(registry_db: str | None) -> dict[str, Any]:
     return result
 
 
+def routing_policy_payload(registry_db: str | None) -> dict[str, Any]:
+    """路由策略只读视图：当前三项设置与候选接入点列表（页面接口与对话读工具共用）。"""
+    settings = read_registry_settings(registry_db)
+    endpoints = []
+    conn = _ro(registry_db)
+    if conn is not None:
+        try:
+            if _table_exists(conn, "endpoints"):
+                endpoints = [
+                    {
+                        "id": str(row["id"]),
+                        "provider_id": str(row["provider_id"]),
+                        "model_name": str(row["model_name"]),
+                        "native_format": str(row["native_format"]),
+                        "priority": int(row["priority"]),
+                        "enabled": bool(row["enabled"]),
+                    }
+                    for row in conn.execute(
+                        "SELECT id, provider_id, model_name, native_format, priority, enabled "
+                        "FROM endpoints ORDER BY model_name, priority DESC, id"
+                    ).fetchall()
+                ]
+        except sqlite3.Error:
+            endpoints = []
+        finally:
+            conn.close()
+    return {**settings, "endpoints": endpoints}
+
+
+def candidate_order_endpoint_problem(
+    candidate_order: Any, registry_conn: sqlite3.Connection | None
+) -> str | None:
+    """候选顺序里的接入点必须都存在（表单校验与 validate_v12_ops 共用同一口径）。"""
+    if registry_conn is None:
+        return "登记库不可读，无法校验候选顺序"
+    for endpoint_id in candidate_order:
+        exists = registry_conn.execute(
+            "SELECT 1 FROM endpoints WHERE id=?", (str(endpoint_id),)
+        ).fetchone()
+        if exists is None:
+            return f"候选顺序里的接入点不存在：{endpoint_id}"
+    return None
+
+
+def check_candidate_order_endpoints(candidate_order: list[str], registry_db: str | None) -> str | None:
+    """按登记库路径校验候选接入点存在性（供表单校验调用）。"""
+    conn = _ro(registry_db)
+    if conn is None:
+        return "登记库不可读，无法校验候选顺序"
+    try:
+        if not _table_exists(conn, "endpoints"):
+            return "登记库不可读，无法校验候选顺序"
+        return candidate_order_endpoint_problem(candidate_order, conn)
+    except sqlite3.Error:
+        return "跨库校验读取失败（登记库不可读），拒绝写入。"
+    finally:
+        conn.close()
+
+
 def read_model_groups(registry_db: str | None) -> list[dict[str, Any]]:
     """模型组属性与发布矩阵：从登记库读取；未建表返回空列表。"""
     conn = _ro(registry_db)
@@ -1387,14 +1446,9 @@ def validate_v12_ops(ops: list[Any], *, registry_db: str | None, keys_db: str | 
             elif name == "setting.upsert" and str(op.get("key") or "") == "routing.policy":
                 parsed = _parse_json(str(op.get("value") or ""), None)
                 if isinstance(parsed, dict) and parsed.get("candidate_order"):
-                    if registry_conn is None:
-                        return "登记库不可读，无法校验候选顺序"
-                    for endpoint_id in parsed["candidate_order"]:
-                        exists = registry_conn.execute(
-                            "SELECT 1 FROM endpoints WHERE id=?", (str(endpoint_id),)
-                        ).fetchone()
-                        if exists is None:
-                            return f"候选顺序里的接入点不存在：{endpoint_id}"
+                    problem = candidate_order_endpoint_problem(parsed["candidate_order"], registry_conn)
+                    if problem:
+                        return problem
     except sqlite3.Error:
         return "跨库校验读取失败（身份库/登记库不可读），拒绝写入。"
     finally:
@@ -1796,46 +1850,50 @@ async def routing_policy(request: Request) -> JSONResponse:
     main = _main()
     if main._session(request) is None:
         return main._unauthorized()
-    settings = read_registry_settings(main.REGISTRY_DB)
-    endpoints = []
-    conn = _ro(main.REGISTRY_DB)
-    if conn is not None:
-        try:
-            if _table_exists(conn, "endpoints"):
-                endpoints = [
-                    {
-                        "id": str(row["id"]),
-                        "provider_id": str(row["provider_id"]),
-                        "model_name": str(row["model_name"]),
-                        "native_format": str(row["native_format"]),
-                        "priority": int(row["priority"]),
-                        "enabled": bool(row["enabled"]),
-                    }
-                    for row in conn.execute(
-                        "SELECT id, provider_id, model_name, native_format, priority, enabled "
-                        "FROM endpoints ORDER BY model_name, priority DESC, id"
-                    ).fetchall()
-                ]
-        except sqlite3.Error:
-            endpoints = []
-        finally:
-            conn.close()
-    return JSONResponse({"sampled_at": _now_iso(), **settings, "endpoints": endpoints})
+    return JSONResponse({"sampled_at": _now_iso(), **routing_policy_payload(main.REGISTRY_DB)})
 
 
-@router.post("/api/routes/preview")
-async def route_preview(request: Request) -> JSONResponse:
+PREVIEW_REASON_TEXT = {
+    "selected": "已命中接入点",
+    "model_not_registered": "模型不在已加载快照中",
+    "no_loaded_endpoints": "模型组存在但已加载快照中没有可用接入点",
+    "registry_not_configured": "网关未加载登记库快照",
+    "model_not_visible": "模型对当前组织不可见或未发布",
+    "model_not_allowed_for_key": "密钥不允许使用该模型",
+    "no_compatible_endpoint": "已加载接入点均不支持该入口协议",
+    "failover_disabled": "故障转移已关闭，首选接入点不可用",
+    "all_circuits_open": "候选接入点熔断已打开",
+    "circuit_open": "熔断已打开",
+    "entry_format_mismatch": "接入点协议与入口协议不匹配",
+    "cross_provider_disabled": "跨服务商已关闭，该接入点不在当前服务商候选内",
+}
+
+
+def preview_reason_text(code: Any) -> str | None:
+    return PREVIEW_REASON_TEXT.get(code) if isinstance(code, str) else None
+
+
+def _preview_snapshot(data: Any) -> dict[str, Any] | None:
+    if not isinstance(data, dict):
+        return None
+    in_sync = bool(data.get("in_sync"))
+    changed = data.get("changed_categories")
+    return {
+        "loaded_at": data.get("loaded_at"),
+        "in_sync": in_sync,
+        "needs_reload": not in_sync,
+        "changed_categories": list(changed) if isinstance(changed, list) else [],
+        "db_error_text": data.get("db_error_text"),
+    }
+
+
+async def preview_route_shared(body: Any) -> tuple[int, dict[str, Any]]:
+    """页面预演接口与对话工具共用：校验、密钥归属解析、查快照、调网关预演并补中文口径。"""
     main = _main()
-    if main._session(request) is None:
-        return main._unauthorized()
     if not main.GATEWAY_ADMIN_TOKEN:
-        return JSONResponse({"error": "admin_token_not_configured"}, status_code=503)
-    try:
-        body = await request.json()
-    except ValueError:
-        return JSONResponse({"error": "invalid_json"}, status_code=422)
+        return 503, {"error": "admin_token_not_configured"}
     if not isinstance(body, dict) or not isinstance(body.get("model"), str) or not body["model"].strip():
-        return JSONResponse({"error": "invalid_parameters", "detail": "model 必填"}, status_code=422)
+        return 422, {"error": "invalid_parameters", "detail": "model 必填"}
     payload = {
         "model": body["model"],
         "entry_format": body.get("entry_format") or "anthropic_messages",
@@ -1856,7 +1914,7 @@ async def route_preview(request: Request) -> JSONResponse:
                     (key_id,),
                 ).fetchone()
                 if row is None:
-                    return JSONResponse({"error": "key_not_found", "detail": key_id}, status_code=404)
+                    return 404, {"error": "key_not_found", "detail": key_id}
                 payload["org_id"] = payload.get("org_id") or (row["org_id"] if row else None)
                 payload["key_allowed_models"] = payload.get("key_allowed_models") or (
                     row["allowed_models"] if row else None
@@ -1874,30 +1932,62 @@ async def route_preview(request: Request) -> JSONResponse:
     if payload.get("key_allowed_models") is None:
         payload.pop("key_allowed_models", None)
     if payload["entry_format"] not in ("anthropic_messages", "openai_chat", "openai_responses"):
-        return JSONResponse({"error": "invalid_entry_format"}, status_code=422)
+        return 422, {"error": "invalid_entry_format"}
+    headers = {"Authorization": f"Bearer {main.GATEWAY_ADMIN_TOKEN}"}
     try:
-        async with main._gateway_client(timeout=5.0) as client:
+        async with main._gateway_client(timeout=10.0) as client:
+            snapshot = None
+            try:
+                snap_res = await client.get(
+                    f"{main.GATEWAY_BASE_URL}/admin/snapshot", headers=headers
+                )
+                if snap_res.status_code == 200:
+                    snapshot = _preview_snapshot(snap_res.json())
+            except (httpx.HTTPError, ValueError):
+                snapshot = None
             res = await client.post(
                 f"{main.GATEWAY_BASE_URL}/admin/route-preview",
-                headers={"Authorization": f"Bearer {main.GATEWAY_ADMIN_TOKEN}"},
+                headers=headers,
                 json=payload,
             )
     except httpx.HTTPError as exc:
-        return JSONResponse(
-            {"error": "gateway_unreachable", "detail": type(exc).__name__}, status_code=502
-        )
+        return 502, {"error": "gateway_unreachable", "detail": type(exc).__name__}
     if res.status_code == 401:
-        return JSONResponse({"error": "gateway_auth_failed"}, status_code=503)
+        return 503, {"error": "gateway_auth_failed"}
     try:
         data = res.json()
     except ValueError:
         data = {}
     if res.status_code >= 400:
-        return JSONResponse(
-            {"error": "gateway_rejected", "detail": data.get("error") if isinstance(data, dict) else None},
-            status_code=502 if res.status_code >= 500 else res.status_code,
-        )
-    return JSONResponse(data)
+        return (502 if res.status_code >= 500 else res.status_code), {
+            "error": "gateway_rejected",
+            "detail": data.get("error") if isinstance(data, dict) else None,
+        }
+    data = data if isinstance(data, dict) else {}
+    projected = dict(data)
+    projected["reason_text"] = preview_reason_text(data.get("reason"))
+    projected["candidates"] = [
+        {**item, "blocked_reason_text": preview_reason_text(item.get("blocked_reason"))}
+        for item in (data.get("candidates") or [])
+        if isinstance(item, dict)
+    ]
+    projected["snapshot"] = snapshot
+    return 200, projected
+
+
+@router.post("/api/routes/preview")
+async def route_preview(request: Request) -> JSONResponse:
+    main = _main()
+    if main._session(request) is None:
+        return main._unauthorized()
+    if not main.GATEWAY_ADMIN_TOKEN:
+        return JSONResponse({"error": "admin_token_not_configured"}, status_code=503)
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "invalid_json"}, status_code=422)
+    status, payload = await preview_route_shared(body)
+    return JSONResponse(payload, status_code=status)
 
 
 def query_denied_requests(

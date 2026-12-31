@@ -3,14 +3,18 @@
 // 全部走真实链路：界面或接口产出变更文档 → 管理面 → 网关二进制落库 → 回读网关快照与选路表。
 // 用法：先 scripts/dev-gateway.sh、scripts/dev-admin.sh 起好常驻环境，再 node scripts/check-providers.mjs
 // 脚本输出里不打印任何明文密钥，只打印掩码、指纹与出现次数。
-import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
-import { chromium } from "playwright";
-import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
+import { chromium } from "./browser-runtime.mjs";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+import { postConfirmInPage } from "./confirm-helper.mjs";
+import { tempDir } from "./test-resources.mjs";
+
+const TMP_ARTIFACTS = tempDir("agw-m25");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
@@ -24,7 +28,7 @@ const pick = (name) =>
 const KEK = pick("AGW_KEK");
 const BIN = pick("GATEWAY_BIN");
 
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE } = validateBaseEnv();
 const MODEL = "deepseek-v4-pro";
 const NEW_PID = "pv-e2e-wizard"; // 两步新建走完的接入方
 const CANCEL_PID = "pv-e2e-cancel"; // 取消后不该存在的接入方
@@ -74,7 +78,7 @@ async function login() {
   await loginAdmin(page, { waitMs: 1500 });
   await page.goto(BASE + "/providers", { waitUntil: "networkidle" });
 }
-const reloadGateway = () => page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }).then((r) => r.json()));
+const reloadGateway = () => postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
 // 走真实写路径：/api/change/plan → /api/change/apply（落库永远是网关二进制）
 const applyOps = (ops, reason) =>
   page.evaluate(
@@ -100,9 +104,18 @@ const applyOps = (ops, reason) =>
 const confirmInDialog = async (label) => {
   await page.getByText("确认并应用").waitFor({ timeout: 20000 });
   await page.waitForTimeout(300);
+  // 计划返回前确认卡先渲染禁用按钮且不渲染二次验证框：等计划就绪（按钮可点或二次验证框出现）再读三项并填密码
+  await page.waitForFunction(
+    () => {
+      const found = [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("确认并应用"));
+      return found && (!found.disabled || Boolean(document.querySelector("#action-confirm-password")));
+    },
+    null,
+    { timeout: 20000 }
+  );
   const text = await dialogText();
   // M9.4：含换密钥等敏感操作的分段要输当前密码二次验证
-  const reauth = page.locator("#reauth-password");
+  const reauth = page.locator("#action-confirm-password");
   if (await reauth.count()) await reauth.fill(TEST_PASSWORD);
   await page.getByRole("button", { name: "确认并应用" }).click();
   await page.getByText(/已落库/).waitFor({ timeout: 30000 });
@@ -219,24 +232,36 @@ const selectedModels = await page.evaluate(() =>
     .map((el) => el.getAttribute("aria-label")),
 );
 await page.locator("button").filter({ hasText: "预览变更" }).last().click();
-const firstPlan = await page.getByText("确认并应用").waitFor({ timeout: 20000 }).then(() => dialogText());
+await page.getByText("确认并应用").waitFor({ timeout: 20000 });
+// #431 起确认卡在计划返回前保持加载态且按钮先出现：等三项摘要渲染后再读第一段
+await page.getByText("改了什么：").last().waitFor({ timeout: 20000 });
+await page.waitForTimeout(300);
+const firstPlan = await dialogText();
 // 第一段只该有 provider.upsert，不该带密钥与线路
 out.firstSegment = {
-  // 预览卡的操作名走中文映射（设计 4.6 之后不再露英文 op）
-  mentionsUpsert: /改了什么：1 条——接入方/.test(firstPlan ?? ""),
-  noSecretOp: !/换密钥/.test(firstPlan ?? ""),
+  // #235 共享确认卡三项摘要显示服务端 op 与目标编号，变更差异区保留中文操作名（新增 / 接入方 <编号>）
+  mentionsUpsert:
+    /改了什么：1 条——provider\.upsert\s/.test(firstPlan ?? "") &&
+    new RegExp("新增(?:\\s*\\|\\s*|\\s+)接入方(?:\\s*\\|\\s*|\\s+)" + NEW_PID).test(firstPlan ?? ""),
+  noSecretOp:
+    !/换密钥/.test(firstPlan ?? "") && !/provider\.set_secret/.test(firstPlan ?? "") && !/endpoint\.upsert/.test(firstPlan ?? ""),
   snippet: (firstPlan ?? "").slice(0, 120),
 };
 await page.getByRole("button", { name: "确认并应用" }).click();
 await page.getByText("第 2 段").first().waitFor({ timeout: 30000 });
-// 标题先变、校验还没算完：等确认按钮重新出现，再读这一段的 ops
+// 标题先变、校验还没算完：等新段计划返回并渲染确认三项，再读这一段的 ops
+await page.getByText("改了什么：").last().waitFor({ timeout: 30000 });
 await page.getByRole("button", { name: "确认并应用" }).waitFor({ timeout: 30000 });
 await page.waitForTimeout(400);
 const secondPlan = await dialogText();
 out.secondSegment = {
   title: /第 2 段/.test(secondPlan ?? ""),
-  mentionsSecret: new RegExp("换密钥 " + NEW_PID).test(secondPlan ?? ""),
-  mentionsEndpoint: new RegExp("接入点 " + NEW_PID + "-").test(secondPlan ?? ""),
+  mentionsSecret:
+    /provider\.set_secret/.test(secondPlan ?? "") &&
+    new RegExp("换密钥(?:\\s*\\|\\s*|\\s+)" + NEW_PID).test(secondPlan ?? ""),
+  mentionsEndpoint:
+    /endpoint\.upsert/.test(secondPlan ?? "") &&
+    new RegExp("接入点(?:\\s*\\|\\s*|\\s+)" + NEW_PID + "-").test(secondPlan ?? ""),
 };
 await confirmInDialog("完成");
 const afterWizard = {
@@ -449,7 +474,7 @@ const syncState = await page.evaluate((modelId) => {
     dialogFits: Boolean(rect && rect.left >= -1 && rect.right <= window.innerWidth + 1),
   };
 }, syncModel);
-await page.screenshot({ path: "/tmp/m25-model-sync-1280.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "m25-model-sync-1280.png") });
 await syncDialog.getByRole("button", { name: "预览新增线路" }).click();
 const syncPlan = await confirmInDialog("完成");
 await page.setViewportSize({ width: 1440, height: 900 });
@@ -535,7 +560,7 @@ out.missingKey = {
 };
 
 // ── 6. 一次性搬迁：import-credentials 报告与输出里都没有明文 ──
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "m21-import-"));
+const work = createTempDir("m21-import-");
 const copyDb = path.join(work, "reg.db");
 fs.copyFileSync(REGISTRY, copyDb);
 // 造一行「老行」：只有 credential_ref，没有密文
@@ -584,7 +609,7 @@ const reloadAfter = await reloadGateway();
 out.cleanup = {
   providersLeft: Number(sql("SELECT count(*) FROM providers WHERE id IN (" + quoted(FIXTURES) + ");")),
   endpointsLeft: Number(sql("SELECT count(*) FROM endpoints WHERE provider_id IN (" + quoted(FIXTURES) + ");")),
-  reloadOk: reloadAfter.reloaded === true,
+  reloadOk: reloadAfter.status === 200 && reloadAfter.json?.reloaded === true,
 };
 
 // ── 汇总 ──

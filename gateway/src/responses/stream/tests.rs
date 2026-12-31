@@ -266,6 +266,45 @@ fn sequence_numbers(frames: &[String]) -> Vec<u64> {
         .collect()
 }
 
+/// 官方 Responses 流式事件名：对外 event: 与 data.type 都必须带 `response.` 前缀，不得出现短名。
+const SHORT_RESPONSE_EVENT_NAMES: [&str; 12] = [
+    "output_item.added",
+    "output_item.done",
+    "content_part.added",
+    "content_part.done",
+    "output_text.delta",
+    "output_text.done",
+    "function_call_arguments.delta",
+    "function_call_arguments.done",
+    "reasoning_summary_part.added",
+    "reasoning_summary_part.done",
+    "reasoning_summary_text.delta",
+    "reasoning_summary_text.done",
+];
+
+fn assert_official_response_event_names(frames: &[String]) {
+    for frame in frames {
+        if frame == "data: [DONE]\n\n" || !frame.starts_with("event: ") {
+            continue;
+        }
+        let event = frame_event(frame);
+        assert!(
+            event.starts_with("response."),
+            "事件名必须带官方 response. 前缀：{event}"
+        );
+        assert!(
+            !SHORT_RESPONSE_EVENT_NAMES.contains(&event.as_str()),
+            "不得输出省略前缀的短名事件：{event}"
+        );
+        let payload = frame_json(frame);
+        assert_eq!(
+            payload["type"],
+            json!(event),
+            "data.type 必须与 event: 行一致：{frame}"
+        );
+    }
+}
+
 /// 抹掉 created_at 的差异（跨次运行时间会变）。
 fn normalize_created(frames: &[String]) -> Vec<String> {
     frames
@@ -303,13 +342,13 @@ fn text_stream_produces_the_full_lifecycle_in_order() {
         vec![
             "response.created",
             "response.in_progress",
-            "output_item.added",
-            "content_part.added",
-            "output_text.delta",
-            "output_text.delta",
-            "output_text.done",
-            "content_part.done",
-            "output_item.done",
+            "response.output_item.added",
+            "response.content_part.added",
+            "response.output_text.delta",
+            "response.output_text.delta",
+            "response.output_text.done",
+            "response.content_part.done",
+            "response.output_item.done",
             "response.completed",
         ]
     );
@@ -427,12 +466,12 @@ fn signature_delta_produces_no_event() {
     assert_eq!(
         event_types(&run.frames),
         vec![
-            "output_item.added",
-            "reasoning_summary_part.added",
-            "reasoning_summary_text.delta",
-            "reasoning_summary_text.done",
-            "reasoning_summary_part.done",
-            "output_item.done",
+            "response.output_item.added",
+            "response.reasoning_summary_part.added",
+            "response.reasoning_summary_text.delta",
+            "response.reasoning_summary_text.done",
+            "response.reasoning_summary_part.done",
+            "response.output_item.done",
         ]
     );
     let numbers = sequence_numbers(&run.frames);
@@ -467,17 +506,17 @@ fn tool_call_lifecycle_and_arguments_concatenate_into_valid_json() {
     let types = event_types(&run.frames);
     let position = types
         .iter()
-        .position(|event| event == "function_call_arguments.delta")
+        .position(|event| event == "response.function_call_arguments.delta")
         .expect("有参数增量");
-    assert_eq!(types[position - 1], "output_item.added");
-    assert_eq!(types[position + 2], "function_call_arguments.done");
-    assert_eq!(types[position + 3], "output_item.done");
+    assert_eq!(types[position - 1], "response.output_item.added");
+    assert_eq!(types[position + 2], "response.function_call_arguments.done");
+    assert_eq!(types[position + 3], "response.output_item.done");
 
     // 稠密 output_index：文本块 0、工具块 1（内容块 index 也是 1，但口径是稠密）。
     let added = run
         .frames
         .iter()
-        .filter(|frame| event_of(frame).as_deref() == Some("output_item.added"))
+        .filter(|frame| event_of(frame).as_deref() == Some("response.output_item.added"))
         .map(|frame| frame_json(frame))
         .collect::<Vec<_>>();
     assert_eq!(added[0]["output_index"], json!(0));
@@ -493,7 +532,9 @@ fn tool_call_lifecycle_and_arguments_concatenate_into_valid_json() {
     let concatenated: String = run
         .frames
         .iter()
-        .filter(|frame| event_of(frame).as_deref() == Some("function_call_arguments.delta"))
+        .filter(|frame| {
+            event_of(frame).as_deref() == Some("response.function_call_arguments.delta")
+        })
         .map(|frame| {
             frame_json(frame)["delta"]
                 .as_str()
@@ -508,7 +549,7 @@ fn tool_call_lifecycle_and_arguments_concatenate_into_valid_json() {
     let done = run
         .frames
         .iter()
-        .find(|frame| event_of(frame).as_deref() == Some("function_call_arguments.done"))
+        .find(|frame| event_of(frame).as_deref() == Some("response.function_call_arguments.done"))
         .map(|frame| frame_json(frame))
         .expect("有参数完成事件");
     assert_eq!(done["arguments"], json!(concatenated));
@@ -538,7 +579,7 @@ fn tool_call_without_arguments_becomes_empty_object() {
     let done = run
         .frames
         .iter()
-        .find(|frame| event_of(frame).as_deref() == Some("function_call_arguments.done"))
+        .find(|frame| event_of(frame).as_deref() == Some("response.function_call_arguments.done"))
         .map(|frame| frame_json(frame))
         .expect("有参数完成事件");
     assert_eq!(done["arguments"], json!("{}"));
@@ -572,10 +613,10 @@ fn non_empty_initial_input_is_seeded_as_arguments_delta() {
     assert_eq!(
         event_types(&run.frames),
         vec![
-            "output_item.added",
-            "function_call_arguments.delta",
-            "function_call_arguments.done",
-            "output_item.done",
+            "response.output_item.added",
+            "response.function_call_arguments.delta",
+            "response.function_call_arguments.done",
+            "response.output_item.done",
         ]
     );
     let delta = frame_json(&run.frames[1]);
@@ -587,15 +628,15 @@ fn non_empty_initial_input_is_seeded_as_arguments_delta() {
 fn thinking_lifecycle_uses_reasoning_events() {
     let run = drive_str(&mixed_stream());
     let types = event_types(&run.frames);
-    assert!(types.contains(&"reasoning_summary_part.added".to_string()));
-    assert!(types.contains(&"reasoning_summary_text.delta".to_string()));
-    assert!(types.contains(&"reasoning_summary_text.done".to_string()));
-    assert!(types.contains(&"reasoning_summary_part.done".to_string()));
+    assert!(types.contains(&"response.reasoning_summary_part.added".to_string()));
+    assert!(types.contains(&"response.reasoning_summary_text.delta".to_string()));
+    assert!(types.contains(&"response.reasoning_summary_text.done".to_string()));
+    assert!(types.contains(&"response.reasoning_summary_part.done".to_string()));
 
     let added = run
         .frames
         .iter()
-        .filter(|frame| event_of(frame).as_deref() == Some("output_item.added"))
+        .filter(|frame| event_of(frame).as_deref() == Some("response.output_item.added"))
         .map(|frame| frame_json(frame))
         .collect::<Vec<_>>();
     assert_eq!(added[2]["item"]["type"], json!("reasoning"));
@@ -605,7 +646,7 @@ fn thinking_lifecycle_uses_reasoning_events() {
     let done_item = run
         .frames
         .iter()
-        .filter(|frame| event_of(frame).as_deref() == Some("output_item.done"))
+        .filter(|frame| event_of(frame).as_deref() == Some("response.output_item.done"))
         .map(|frame| frame_json(frame))
         .collect::<Vec<_>>();
     assert_eq!(done_item[2]["item"]["type"], json!("reasoning"));
@@ -631,7 +672,7 @@ fn stream_items_are_identical_to_non_stream_items() {
     let stream_items: Vec<Value> = run
         .frames
         .iter()
-        .filter(|frame| event_of(frame).as_deref() == Some("output_item.done"))
+        .filter(|frame| event_of(frame).as_deref() == Some("response.output_item.done"))
         .map(|frame| frame_json(frame)["item"].clone())
         .collect();
     assert_eq!(stream_items.len(), 3);
@@ -684,18 +725,18 @@ fn empty_text_block_is_kept_by_both_paths() {
     assert_eq!(
         event_types(&run.frames),
         vec![
-            "output_item.added",
-            "content_part.added",
-            "output_text.done",
-            "content_part.done",
-            "output_item.done",
+            "response.output_item.added",
+            "response.content_part.added",
+            "response.output_text.done",
+            "response.content_part.done",
+            "response.output_item.done",
         ],
         "added 之后必须有 done"
     );
     let done = run
         .frames
         .iter()
-        .find(|frame| event_of(frame).as_deref() == Some("output_item.done"))
+        .find(|frame| event_of(frame).as_deref() == Some("response.output_item.done"))
         .map(|frame| frame_json(frame))
         .expect("有完成事件");
     assert_eq!(done["item"]["content"][0]["text"], json!(""));
@@ -738,18 +779,18 @@ fn block_without_text_field_closes_lifecycle_in_stream_but_is_dropped_in_non_str
     assert_eq!(
         event_types(&run.frames),
         vec![
-            "output_item.added",
-            "content_part.added",
-            "output_text.done",
-            "content_part.done",
-            "output_item.done",
+            "response.output_item.added",
+            "response.content_part.added",
+            "response.output_text.done",
+            "response.content_part.done",
+            "response.output_item.done",
         ],
         "生命周期必须闭合"
     );
     let done = run
         .frames
         .iter()
-        .find(|frame| event_of(frame).as_deref() == Some("output_item.done"))
+        .find(|frame| event_of(frame).as_deref() == Some("response.output_item.done"))
         .map(|frame| frame_json(frame))
         .expect("有完成事件");
     assert_eq!(done["item"]["content"][0]["text"], json!(""));
@@ -803,7 +844,7 @@ fn blocks_without_content_block_stop_are_closed_at_message_stop() {
     let types = event_types(&run.frames);
     let done_at = types
         .iter()
-        .position(|event| event == "output_item.done")
+        .position(|event| event == "response.output_item.done")
         .expect("有完成事件");
     let terminal_at = types
         .iter()
@@ -813,7 +854,7 @@ fn blocks_without_content_block_stop_are_closed_at_message_stop() {
     let done = run
         .frames
         .iter()
-        .find(|frame| event_of(frame).as_deref() == Some("output_item.done"))
+        .find(|frame| event_of(frame).as_deref() == Some("response.output_item.done"))
         .map(|frame| frame_json(frame))
         .expect("有完成事件");
     assert_eq!(done["item"]["content"][0]["text"], json!("半句"));
@@ -1207,7 +1248,7 @@ fn utf8_multibyte_split_across_chunks_is_intact() {
     let delta: String = run
         .frames
         .iter()
-        .filter(|frame| event_of(frame).as_deref() == Some("output_text.delta"))
+        .filter(|frame| event_of(frame).as_deref() == Some("response.output_text.delta"))
         .map(|frame| {
             frame_json(frame)["delta"]
                 .as_str()
@@ -1287,7 +1328,7 @@ fn duplicate_content_block_is_dropped_with_diagnostic() {
     let mut run = drive_str(&stream);
     assert_eq!(
         event_types(&run.frames),
-        vec!["output_item.added", "content_part.added"]
+        vec!["response.output_item.added", "response.content_part.added"]
     );
     assert!(codes(&mut run.converter).contains(&DIAG_DUPLICATE_CONTENT_BLOCK));
 }
@@ -1351,7 +1392,7 @@ fn delta_of_the_wrong_kind_is_dropped_with_diagnostic() {
     let mut run = drive_str(&stream);
     assert_eq!(
         event_types(&run.frames),
-        vec!["output_item.added", "content_part.added"]
+        vec!["response.output_item.added", "response.content_part.added"]
     );
     assert!(codes(&mut run.converter).contains(&DIAG_UNMAPPED_DELTA));
 }
@@ -1402,7 +1443,7 @@ fn unknown_events_and_blocks_are_diagnosed_without_blocking() {
     let mut run = drive_str(&stream);
     assert_eq!(
         event_types(&run.frames),
-        vec!["output_item.added", "content_part.added"]
+        vec!["response.output_item.added", "response.content_part.added"]
     );
     let noted = codes(&mut run.converter);
     assert!(noted.contains(&DIAG_UNKNOWN_EVENT));
@@ -1623,4 +1664,89 @@ fn fallback_event_is_two_line_framing() {
     assert_eq!(lines[0], "event: response.failed");
     assert!(lines[1].starts_with("data: "));
     assert!(frame.ends_with("\n\n"));
+}
+
+// ─── #294：官方 response.* 事件名对齐 ─────────────────────────────────────
+
+/// AC-1：文本流全部事件名与 data.type 使用官方 `response.*` 前缀，无短名。
+#[test]
+fn ac1_text_stream_uses_official_response_prefixed_event_names() {
+    let run = drive_str(&text_stream());
+    assert_official_response_event_names(&run.frames);
+    let types = event_types(&run.frames);
+    for expected in [
+        "response.created",
+        "response.in_progress",
+        "response.output_item.added",
+        "response.content_part.added",
+        "response.output_text.delta",
+        "response.output_text.done",
+        "response.content_part.done",
+        "response.output_item.done",
+        "response.completed",
+    ] {
+        assert!(
+            types.iter().any(|event| event == expected),
+            "缺官方事件 {expected}：{types:?}"
+        );
+    }
+}
+
+/// AC-2：工具调用与思考摘要事件使用官方 `response.*` 前缀，参数增量与生命周期保持。
+#[test]
+fn ac2_tool_and_reasoning_events_use_official_response_prefix() {
+    let run = drive_str(&mixed_stream());
+    assert_official_response_event_names(&run.frames);
+    let types = event_types(&run.frames);
+    for expected in [
+        "response.output_item.added",
+        "response.function_call_arguments.delta",
+        "response.function_call_arguments.done",
+        "response.output_item.done",
+        "response.reasoning_summary_part.added",
+        "response.reasoning_summary_text.delta",
+        "response.reasoning_summary_text.done",
+        "response.reasoning_summary_part.done",
+    ] {
+        assert!(
+            types.iter().any(|event| event == expected),
+            "缺官方事件 {expected}：{types:?}"
+        );
+    }
+}
+
+/// AC-3：流中失败帧只发一帧官方 `response.failed`，不补 completed/[DONE]，无短名。
+#[test]
+fn ac3_failed_stream_uses_official_response_prefix_without_done() {
+    let stream = format!(
+        "{}{}{}",
+        sse(
+            "message_start",
+            json!({
+                "type": "message_start",
+                "message": {"id": "msg_294", "model": "m", "usage": {"input_tokens": 1}}
+            }),
+        ),
+        sse(
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+        ),
+        sse(
+            "content_block_delta",
+            json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": "半句"}
+            }),
+        ),
+    );
+    let run = drive_str(&stream);
+    assert_official_response_event_names(&run.frames);
+    assert_official_response_event_names(&run.failures);
+    assert_eq!(run.failures.len(), 1, "失败帧只有一帧");
+    assert_eq!(frame_event(&run.failures[0]), "response.failed");
+    assert!(!run.frames.iter().any(|frame| frame.contains("[DONE]")));
+    assert!(!event_types(&run.frames)
+        .iter()
+        .any(|event| event == "response.completed"));
 }

@@ -1,4 +1,5 @@
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
+import { tmpFile } from "./regression-runtime.mjs";
 
 const widths = process.argv.slice(2).map(Number);
 const browser = await chromium.launch({ channel: "chrome" });
@@ -24,6 +25,6 @@ for (const w of widths) {
     };
   });
   console.log(JSON.stringify(m));
-  await page.screenshot({ path: `/tmp/vw-${w}.png` });
+  await page.screenshot({ path: tmpFile(`vw-${w}.png`) });
 }
 await browser.close();

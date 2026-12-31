@@ -1,7 +1,8 @@
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { loginAdmin } from "./login-helper.mjs";
+import { tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
 // M0.6 事件通道健康 + M13.4 容量与性能：系统信息页两张卡与接口一致、丢弃/失败高亮、降级与 1280 不溢出。
-const BASE = process.env.AGW_ADMIN_BASE ?? process.env.AGW_SYSTEM_BASE ?? "http://localhost:8788";
+const { adminBase: BASE } = validateBaseEnv();
 const browser = await chromium.launch({ channel: "chrome" });
 const out = {};
 
@@ -80,7 +81,7 @@ try {
 
   await page.unroute("**/api/system/usage-health");
   await refreshCard(page, "事件通道健康");
-  await page.screenshot({ path: "/tmp/system-usage-health-1440.png" });
+  await page.screenshot({ path: tmpFile("system-usage-health-1440.png") });
 
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.waitForTimeout(500);
@@ -88,7 +89,7 @@ try {
     const main = document.querySelector("main");
     return { scrollW: main?.scrollWidth, clientW: main?.clientWidth, body: document.body.scrollWidth };
   });
-  await page.screenshot({ path: "/tmp/system-usage-health-1280.png" });
+  await page.screenshot({ path: tmpFile("system-usage-health-1280.png") });
 } finally {
   await browser.close();
 }

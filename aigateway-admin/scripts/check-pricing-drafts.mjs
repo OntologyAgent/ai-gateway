@@ -1,5 +1,3 @@
-import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
-import { clearDateTime, getDateTime, inspectDateTimePicker, setDateTime } from "./date-time-helper.mjs";
 // V1.2 WP5D-2：官方计价草案预填与人工确认端到端回归。
 // 覆盖：新建接入方向导的官方计价草案区块（mock 模型列表；来源/抓取日期/需核对/默认不勾选）
 // → 向导第一段只建接入方、第二段换密钥+线路（二次认证）→ 配置确认框关闭后才打开草案 Sheet
@@ -8,13 +6,18 @@ import { clearDateTime, getDateTime, inspectDateTimePicker, setDateTime } from "
 // → 接入方详情入口（已有条目显示“发布新版本”）→ 详情“添加线路”确认框关闭后命中草案自动打开 Sheet
 // → 无写权限路径由 check-permissions 覆盖；日志/库零明文。
 // 全部走真实链路：临时 uvicorn + 临时管理库 + 网关二进制迁移出的临时登记库 + 浏览器拦截模板/模型列表。
-import { chromium } from "playwright";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
+import { clearDateTime, getDateTime, inspectDateTimePicker, setDateTime } from "./date-time-helper.mjs";
+import { chromium } from "./browser-runtime.mjs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+import { nowAnchor, utcSeconds, DAY_MS } from "./test-resources.mjs";
+
+validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
@@ -28,13 +31,21 @@ function envPick(name) {
   return m ? m[1].trim().replace(/^['"]|['"]$/g, "") : "";
 }
 const KEK = process.env.AGW_KEK || envPick("AGW_KEK");
-const WORK = fs.mkdtempSync(path.join(os.tmpdir(), "agw-pricing-drafts-"));
+const WORK = createTempDir("agw-pricing-drafts-");
 const REGISTRY_DB = path.join(WORK, "reg.db");
 const USAGE_DB = path.join(WORK, "usage.db");
 const ADMIN_DB = path.join(WORK, "admin.db");
 const LOG_FILE = path.join(WORK, "admin.log");
-const PORT = 9394;
+const PORT = await allocatePort();
+// 相对当前时刻生成草案生效期与提案生效时间，不硬编码绝对日期。
+const ANCHOR = nowAnchor();
+const FUTURE_30 = utcSeconds(ANCHOR + 30 * DAY_MS);
+const FUTURE_45 = utcSeconds(ANCHOR + 45 * DAY_MS);
+const FUTURE_60 = utcSeconds(ANCHOR + 60 * DAY_MS);
+const FUTURE_75 = utcSeconds(ANCHOR + 75 * DAY_MS);
 const BASE = "http://127.0.0.1:" + PORT;
+const GW_PORT = await allocatePort();
+const GW_BASE = "http://127.0.0.1:" + GW_PORT;
 const GATEWAY_ADMIN = "pricing-drafts-regress-" + crypto.randomBytes(8).toString("hex");
 const PID = "pd-draft-" + crypto.randomBytes(3).toString("hex");
 const SECRET = "sk-draft-" + crypto.randomBytes(12).toString("hex");
@@ -54,7 +65,7 @@ function startServer() {
       ...process.env,
       ADMIN_DB,
       GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
-      GATEWAY_BASE_URL: "http://127.0.0.1:9",
+      GATEWAY_BASE_URL: GW_BASE,
       GATEWAY_BIN: BIN,
       GATEWAY_REGISTRY_SQLITE_PATH: REGISTRY_DB,
       GATEWAY_KEYS_SQLITE_PATH: "",
@@ -98,6 +109,35 @@ try {
   assert(migratedUsage.status === 0, "用量库迁移失败：" + (migratedUsage.stderr || migratedUsage.stdout || "").slice(0, 300));
   assert(sql(USAGE_DB, "SELECT name FROM sqlite_master WHERE type='table' AND name='usage_daily';") === "usage_daily", "用量库缺 usage_daily 表");
 
+  // #431 起两段向导重载失败不再自动推进下一段：临时网关用登记库副本起真实网关二进制，让第一段 provider.upsert 的重载真实成功，
+  // 第二段才会切到「第 2 段」；定价类操作仍断言不需要重载。
+  children.push(
+    spawn(BIN, [], {
+      cwd: ROOT,
+      stdio: "ignore",
+      env: {
+        ...process.env,
+        GATEWAY_LISTEN_ADDR: "127.0.0.1:" + GW_PORT,
+        GATEWAY_TOKEN: "pricing-drafts-client-placeholder",
+        GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
+        GATEWAY_REGISTRY_SQLITE_PATH: REGISTRY_DB,
+        GATEWAY_UPSTREAM_BASE_URL: "https://api.deepseek.com",
+        GATEWAY_UPSTREAM_ALLOW_HTTP: "1",
+        DEEPSEEK_API_KEY: "pricing-drafts-upstream-placeholder",
+        NO_PROXY: "127.0.0.1,localhost",
+        no_proxy: "127.0.0.1,localhost",
+      },
+    })
+  );
+  let gatewayUp = false;
+  for (let i = 0; i < 80; i++) {
+    if (await fetch(GW_BASE + "/healthz").then((r) => r.ok).catch(() => false)) {
+      gatewayUp = true;
+      break;
+    }
+    await sleep(250);
+  }
+  if (!gatewayUp) throw new Error("临时网关没有起来");
   startServer();
   await waitHealth();
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -173,14 +213,16 @@ try {
   await planDialog.locator("button", { hasText: "确认并应用" }).click();
   await page.getByText("第 2 段").first().waitFor({ timeout: 30000 });
   await planDialog.locator("button", { hasText: "确认并应用" }).waitFor({ timeout: 30000 });
+  // #431 起切段按段会话键重挂载确认卡：先等新段计划返回并渲染三项，再读原文
+  await planDialog.getByText("改了什么：").waitFor({ timeout: 30000 });
   await page.waitForTimeout(400);
   const secondPlanText = await planDialog.innerText();
   out.wizard.secondSegment = {
-    reauthRequired: (await planDialog.locator("#reauth-password").count()) === 1,
-    mentionsSecret: new RegExp("换密钥 " + PID).test(secondPlanText),
-    mentionsEndpoint: new RegExp("接入点 " + PID + "-").test(secondPlanText),
+    reauthRequired: (await planDialog.locator("#action-confirm-password").count()) === 1,
+    mentionsSecret: new RegExp("换密钥\\s+" + PID).test(secondPlanText),
+    mentionsEndpoint: new RegExp("接入点\\s+" + PID + "-").test(secondPlanText),
   };
-  await planDialog.locator("#reauth-password").fill(TEST_PASSWORD);
+  await planDialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await planDialog.locator("button", { hasText: "确认并应用" }).click();
   await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
   await page.waitForTimeout(400);
@@ -261,18 +303,18 @@ try {
   out.sheet.calendar = await inspectDateTimePicker(page, priceFrom);
   const priceTo = flashCard.locator("button[id^='draft-price-to-']").first();
   out.sheet.clearableTo = {
-    picked: await setDateTime(page, priceTo, "2027-06-01T00:00:00Z"),
+    picked: await setDateTime(page, priceTo, FUTURE_60),
     cleared: await clearDateTime(page, priceTo),
   };
   for (const trigger of await flashCard.locator("button[id^='draft-price-from-'], button[id^='draft-rule-from-']").all()) {
-    await setDateTime(page, trigger, "2027-01-01T00:00:00+08:00");
+    await setDateTime(page, trigger, FUTURE_30);
   }
   out.sheet.effectiveSet =
-    (await getDateTime(page, priceFrom)) === "2026-12-31T16:00:00Z" &&
-    (await getDateTime(page, ruleFrom)) === "2026-12-31T16:00:00Z";
+    (await getDateTime(page, priceFrom)) === FUTURE_30 &&
+    (await getDateTime(page, ruleFrom)) === FUTURE_30;
   await page.locator("[data-testid=draft-preview]").click();
   const draftDialog = page.locator('[role="dialog"][data-state="open"]').filter({ hasText: "官方计价草案" });
-  await draftDialog.locator("#reauth-password").waitFor({ timeout: 20000 });
+  await draftDialog.locator("#action-confirm-password").waitFor({ timeout: 20000 });
   await page.locator("[data-testid=official-pricing-draft-sheet]").waitFor({ state: "hidden", timeout: 10000 }).catch(() => undefined);
   await page.waitForTimeout(150);
   const reviewText = await draftDialog.innerText();
@@ -284,11 +326,11 @@ try {
     disabledBefore: await confirmBtn.isDisabled(),
     sheetClosed: !(await page.locator("[data-testid=official-pricing-draft-sheet]").isVisible().catch(() => false)),
   };
-  await draftDialog.locator("#reauth-password").fill(TEST_PASSWORD + "-wrong");
+  await draftDialog.locator("#action-confirm-password").fill(TEST_PASSWORD + "-wrong");
   await confirmBtn.click();
   await draftDialog.getByText("密码不正确。").waitFor({ timeout: 20000 });
   out.review.wrongPasswordRejected = true;
-  await draftDialog.locator("#reauth-password").fill(TEST_PASSWORD);
+  await draftDialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await confirmBtn.click();
   await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
   const doneBtn2 = draftDialog.locator("button").filter({ hasText: /^完成$/ });
@@ -386,7 +428,7 @@ try {
 
   // ── 5b. WP5E-2：待处理跟踪提案优先作为草案来源；确认携带 proposal_id 走 WP5B 状态机 ──
   const tpId = "tp_draft_" + crypto.randomBytes(4).toString("hex");
-  const tpEffective = "2027-05-31T16:00:00Z";
+  const tpEffective = FUTURE_45;
   const tpObserved = new Date().toISOString().slice(0, 19) + "Z";
   const tpPayload = JSON.stringify({
     summary: "DeepSeek v4-pro 输入价调整",
@@ -417,7 +459,7 @@ try {
       ops: [{
         op: "price.publish", id: PID + "-deepseek-v4-pro", provider_id: PID, model: "deepseek-v4-pro",
         native_format: "", currency: "CNY", input_price_micros: 12000000, output_price_micros: 27000000,
-        cache_read_price_micros: 300000, effective_from: "2027-07-01T00:00:00Z",
+        cache_read_price_micros: 300000, effective_from: FUTURE_75,
       }],
     },
   });
@@ -463,9 +505,9 @@ try {
     .uncheck();
   await page.locator("[data-testid=draft-preview]").click();
   const proposalDialog = page.locator('[role="dialog"][data-state="open"]').filter({ hasText: "官方计价草案" });
-  await proposalDialog.locator("#reauth-password").waitFor({ timeout: 20000 });
+  await proposalDialog.locator("#action-confirm-password").waitFor({ timeout: 20000 });
   const proposalConfirm = proposalDialog.locator("button", { hasText: "确认并应用" });
-  await proposalDialog.locator("#reauth-password").fill(TEST_PASSWORD);
+  await proposalDialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await proposalConfirm.click();
   await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
   const doneTp = proposalDialog.locator("button").filter({ hasText: /^完成$/ });
@@ -508,11 +550,11 @@ try {
     out.wizard.noSheetBeforeDialogClose && out.wizard.sheetAfterApply.opened && out.wizard.sheetAfterApply.onlySelectedDraft && out.wizard.sheetAfterApply.unselectedHidden &&
     out.config.provider && out.config.endpointCount > 0 && out.config.hasProviderOp && out.config.hasSecretOp && out.config.hasEndpointOp &&
     out.config.noPriceOpsInConfigAudit && out.config.pricingNotYet &&
-    out.sheet.showsNewMode && out.sheet.showsSource && out.sheet.showsUnmodeled && out.sheet.unmodeledPanelShowsTerms && out.sheet.showsAutoNowHelp && out.sheet.ratesPrefilled && out.sheet.priceUnitLabelsShowCurrency && out.sheet.priceHintExplainsConversion && out.sheet.prefillPriceEffectiveNow && out.sheet.prefillRuleEffectiveNow && out.sheet.noManualRfcInput && out.sheet.calendar.dayButtons === 42 && out.sheet.calendar.hourSelect === 1 && out.sheet.calendar.minuteSelect === 1 && /^\d{4}-\d{2}$/.test(out.sheet.calendar.month) && out.sheet.calendar.hasNow && out.sheet.calendar.hasClear === false && out.sheet.clearableTo.picked === "2027-06-01T00:00:00Z" && out.sheet.clearableTo.cleared === "" && out.sheet.effectiveSet &&
+    out.sheet.showsNewMode && out.sheet.showsSource && out.sheet.showsUnmodeled && out.sheet.unmodeledPanelShowsTerms && out.sheet.showsAutoNowHelp && out.sheet.ratesPrefilled && out.sheet.priceUnitLabelsShowCurrency && out.sheet.priceHintExplainsConversion && out.sheet.prefillPriceEffectiveNow && out.sheet.prefillRuleEffectiveNow && out.sheet.noManualRfcInput && out.sheet.calendar.dayButtons === 42 && out.sheet.calendar.hourSelect === 1 && out.sheet.calendar.minuteSelect === 1 && /^\d{4}-\d{2}$/.test(out.sheet.calendar.month) && out.sheet.calendar.hasNow && out.sheet.calendar.hasClear === false && out.sheet.clearableTo.picked === FUTURE_60 && out.sheet.clearableTo.cleared === "" && out.sheet.effectiveSet &&
     out.review.title && out.review.ruleImpact && out.review.showsPriceAndRule && out.review.disabledBefore && out.review.sheetClosed && out.review.wrongPasswordRejected &&
     out.applied.priceId === expectedPriceId && out.applied.priceVersion === 1 && out.applied.priceInput === 2000000 && out.applied.priceOutput === 8000000 &&
-    out.applied.priceEffectiveFrom === "2026-12-31T16:00:00Z" && out.applied.ruleId === expectedRuleId && out.applied.ruleVersion === 1 &&
-    out.applied.ruleBasePriceId === expectedPriceId && out.applied.ruleModelType === "rule_set" && out.applied.ruleEffectiveFrom === "2026-12-31T16:00:00Z" &&
+    out.applied.priceEffectiveFrom === FUTURE_30 && out.applied.ruleId === expectedRuleId && out.applied.ruleVersion === 1 &&
+    out.applied.ruleBasePriceId === expectedPriceId && out.applied.ruleModelType === "rule_set" && out.applied.ruleEffectiveFrom === FUTURE_30 &&
     out.applied.ruleHasModifier && out.applied.noGatewayReloadNeeded && out.applied.auditFound && out.applied.pricingAuditHasNoConfigOps &&
     out.applied.pricingAuditCount === 1 && out.applied.configAuditUnchanged &&
     out.detail.entryShown && out.detail.draftCount === 2 && out.detail.unmodeledTabLast && out.detail.onlyActiveCardRendered && out.detail.flashNextVersion && out.detail.proNewMode &&
@@ -524,7 +566,7 @@ try {
     out.proposalLink.ui.cardCount === 2 && out.proposalLink.ui.showsProposalBadge && out.proposalLink.ui.showsProposalId &&
     out.proposalLink.ui.showsEvidence && out.proposalLink.ui.showsConflictReason && out.proposalLink.ui.inputValue === "12" &&
     out.proposalLink.ui.mixedRejected && out.proposalLink.applied.priceInput === 12000000 &&
-    out.proposalLink.applied.priceEffectiveFrom === "2027-05-31T16:00:00Z" && out.proposalLink.applied.proposalState &&
+    out.proposalLink.applied.priceEffectiveFrom === FUTURE_45 && out.proposalLink.applied.proposalState &&
     out.proposalLink.applied.appliedChangeId && out.proposalLink.applied.pricingChanges === 2 &&
     out.zeroLeak.logNoSecret && out.zeroLeak.logNoPassword && out.zeroLeak.dbNoPlainSecret && out.zeroLeak.storedHasSecret &&
     out.noConsoleErrors;

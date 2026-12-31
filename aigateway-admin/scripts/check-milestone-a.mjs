@@ -1,39 +1,41 @@
-import { loginAdmin } from "./login-helper.mjs";
-import { chromium } from "playwright";
-import { execFileSync } from "node:child_process";
 import path from "node:path";
+import { loginAdmin } from "./login-helper.mjs";
+import { chromium } from "./browser-runtime.mjs";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { onExit, validateBaseEnv } from "./regression-runtime.mjs";
+import { postConfirmInPage } from "./confirm-helper.mjs";
+import { tempDir } from "./test-resources.mjs";
 
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const TMP_ARTIFACTS = tempDir("agw-milestone-a");
+
+const { adminBase: BASE } = validateBaseEnv();
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const DB = path.join(LOCAL, "db", "gw-reg.db");
-const EP = "ds-form-e2e";
+// 自有接入点编号（ms-a- 前缀）：不删、不改共享种子行 ds-form-e2e / ds-missing-1。
+const EP = "ms-a-form-1";
 const PV = "ds2-test";
 const PV_MISSING = "pv-missing";
-const EP_MISSING = "ds-missing-1";
+const EP_MISSING = "ms-a-missing-1";
 
-// 夹具复位：直接删测试行只是为了每次跑都从「新增」开始，产品路径不提供物理删除
+// 夹具复位：直接删自己的测试行只是为了每次跑都从「新增」开始，产品路径不提供物理删除
 execFileSync("sqlite3", [DB, "DELETE FROM endpoints WHERE id IN ('" + EP + "','" + EP_MISSING + "');"]);
 execFileSync("sqlite3", [DB, "DELETE FROM providers WHERE id IN ('" + PV + "','" + PV_MISSING + "');"]);
 
-/** 收尾：夹具物理删除，页面上不留「已停用」的空卡片。
- *  ds-missing-1 是种子夹具（check-endpoint-probe 要用「停用的接入点测不了」那条），删完要放回 deepseek 名下。
- *  挂在 process 的 exit 上，脚本中途抛错也会清，不会把脏数据留给下一支。 */
+/** 收尾：夹具物理删除，页面上不留「已停用」的空卡片；挂在统一退出钩子上，失败与中断路径也会清。 */
 const cleanupFixtures = () => {
   try {
     execFileSync("sqlite3", [
       DB,
-      "DELETE FROM endpoints WHERE provider_id IN ('" + PV + "','" + PV_MISSING + "');" +
-        "DELETE FROM providers WHERE id IN ('" + PV + "','" + PV_MISSING + "');" +
-        "INSERT OR REPLACE INTO endpoints (id,provider_id,model_name,native_format,upstream_model,base_url,model_kind,priority,enabled,context_window,max_output_tokens)" +
-        " VALUES ('" + EP_MISSING + "','deepseek','deepseek-v4-pro','anthropic_messages','deepseek-v4-pro','https://api.deepseek.com','chat',1,0,NULL,NULL);",
+      "DELETE FROM endpoints WHERE id IN ('" + EP + "','" + EP_MISSING + "') OR provider_id IN ('" + PV + "','" + PV_MISSING + "');" +
+        "DELETE FROM providers WHERE id IN ('" + PV + "','" + PV_MISSING + "');",
     ]);
   } catch {
-    // 收尾失败不掩盖原本的错误，下一支脚本开跑时还会再复位一次
+    // 收尾失败不掩盖原本的错误，下一支脚本开跑时前还会再修复夹具
   }
 };
-process.on("exit", cleanupFixtures);
+onExit(cleanupFixtures);
 
 const browser = await chromium.launch({ channel: "chrome" });
 const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
@@ -89,7 +91,7 @@ async function confirmApply(shot) {
 }
 
 await login();
-await page.evaluate(async () => { await fetch("/api/gateway/reload", { method: "POST" }); });
+await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
 await page.reload({ waitUntil: "networkidle" });
 await page.waitForTimeout(800);
 
@@ -100,13 +102,13 @@ await page.getByLabel("接入点编号").fill(EP);
 await page.getByLabel("客户端模型名").fill("deepseek-v4-pro");
 await page.getByLabel("上游模型名").fill("deepseek-v4-pro");
 await page.getByLabel("优先级").fill("44");
-await page.screenshot({ path: "/tmp/a-form.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "a-form.png") });
 await page.getByRole("button", { name: "预览变更" }).click();
 await page.getByText("确认并应用").waitFor({ timeout: 15000 });
 await page.waitForTimeout(300);
 out.preview = (await dialogText())?.slice(0, 260);
 await page.getByLabel("变更原因").fill("表单新增接入点");
-await page.screenshot({ path: "/tmp/a-preview.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "a-preview.png") });
 out.create = (await confirmApply())?.slice(0, 200);
 // WP5D-1 起：新增接入点命中官方计价模板时会自动打开官方计价草案 Sheet；本脚本不验证草案，打开时先关掉再继续
 const draftSheet = page.locator("[data-testid=official-pricing-draft-sheet]");
@@ -153,7 +155,7 @@ await page.getByLabel("基础地址").fill("http://api.example.com");
 await page.getByRole("button", { name: "预览变更" }).click();
 await page.waitForTimeout(1500);
 out.rejected = (await dialogText())?.slice(0, 320);
-await page.screenshot({ path: "/tmp/a-rejected.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "a-rejected.png") });
 await page.getByRole("button", { name: "取消" }).first().click();
 await page.waitForTimeout(400);
 
@@ -188,7 +190,7 @@ await page.waitForTimeout(600);
 out.missingKeyApply = (await dialogText())?.slice(0, 320);
 const snapshot = await page.evaluate(() => fetch("/api/gateway/status").then((r) => r.json()));
 out.missingKeyDiagnostics = (snapshot.diagnostics ?? []).filter((line) => line.includes("MISSING_KEY_FOR_TEST")).slice(0, 2);
-await page.screenshot({ path: "/tmp/a-missing-key.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "a-missing-key.png") });
 // 重载成功时确认卡的最后一步是「完成」；只有重载失败才会出现「关闭 / 重试重载」
 await page.getByRole("button", { name: "完成" }).first().click();
 await page.waitForTimeout(600);
@@ -207,17 +209,17 @@ out.cleanup = JSON.stringify(await applyOps([{ op: "provider.disable", id: PV_MI
 await page.goto(BASE + "/changes", { waitUntil: "networkidle" });
 await page.waitForTimeout(900);
 out.changes = (await mainText())?.slice(0, 700);
-await page.screenshot({ path: "/tmp/a-changes.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "a-changes.png") });
 
 await page.goto(BASE + "/pending", { waitUntil: "networkidle" });
 await page.waitForTimeout(900);
 out.pending = (await mainText())?.slice(0, 260);
-await page.screenshot({ path: "/tmp/a-pending.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "a-pending.png") });
 
 await page.goto(BASE + "/system", { waitUntil: "networkidle" });
 await page.waitForTimeout(600);
 out.system = (await mainText())?.slice(0, 200);
-await page.screenshot({ path: "/tmp/a-system.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "a-system.png") });
 
 // ── 12. 1280 宽度 ──
 await page.setViewportSize({ width: 1280, height: 900 });
@@ -227,13 +229,11 @@ out.overflow = await page.evaluate(() => {
   const main = document.querySelector("main");
   return { scrollW: main?.scrollWidth, clientW: main?.clientWidth, body: document.body.scrollWidth };
 });
-await page.screenshot({ path: "/tmp/a-1280.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "a-1280.png") });
 
 // ── 13. 收尾：物理删除夹具并重载，库里只剩种子数据 ──
 cleanupFixtures();
-await page.evaluate(async () => {
-  await fetch("/api/gateway/reload", { method: "POST" });
-});
+await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
 await page.goto(BASE + "/upstreams", { waitUntil: "networkidle" });
 await page.waitForTimeout(900);
 // 接入方不在这页了（设计 4.5），收尾直接问接口：库里应当只剩种子那一家

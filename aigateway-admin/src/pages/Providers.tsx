@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Loader2, MoreHorizontal, Plus, Wallet } from "lucide-react";
+import { Loader2, MoreHorizontal, Plus, Wallet } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { useCan } from "@/lib/permissions";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -13,6 +13,15 @@ import { ProviderProbeDialog } from "@/components/app/ProviderProbeDialog";
 import { ProviderBalanceBatchDialog } from "@/components/app/ProviderBalanceBatchDialog";
 import { ProviderBalanceLine } from "@/components/app/ProviderBalanceSummaryPanel";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import { secondStageTitle } from "@/lib/providerWizardOps";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { fetchProviders, type Provider } from "@/lib/changes";
 import { fetchEndpoints, type Endpoint } from "@/lib/endpoints";
 import { fetchGatewayConfig } from "@/lib/gateway";
@@ -84,7 +93,15 @@ export function Providers() {
   // 所以「建接入方」与「给它配密钥、开线路」不能放同一份文档里（实测会被判「接入方不存在」）。
   const [queue, setQueue] = useState<Pending[]>([]);
   const pending = queue[0] ?? null;
-  const setPending = (next: Pending | null) => setQueue(next ? [next] : []);
+  // #431：多段进度（已落库段数 / 总段数），用于第 K/N 段提示与未完成关闭确认
+  const [appliedCount, setAppliedCount] = useState(0);
+  const [segmentTotal, setSegmentTotal] = useState(0);
+  const [confirmEndOpen, setConfirmEndOpen] = useState(false);
+  const setPending = (next: Pending | null) => {
+    setQueue(next ? [next] : []);
+    setAppliedCount(0);
+    setSegmentTotal(next ? 1 : 0);
+  };
   // WP5D-1：向导里勾选的官方计价草案，等接入配置全部落库后再打开确认面板
   const [wizardDrafts, setWizardDrafts] = useState<PricingDraft[]>([]);
   const [draftQueue, setDraftQueue] = useState<PricingDraft[]>([]);
@@ -164,6 +181,22 @@ export function Providers() {
 
   const missing = rows.filter((row) => row.credential === "missing").length;
 
+  // 关闭或结束多段流程：清空未确认段并刷新页面数据；已落库段保留（不撤销、不重试）。
+  const finishQueue = () => {
+    setQueue([]);
+    setWizardDrafts([]);
+    setAppliedCount(0);
+    setSegmentTotal(0);
+    setConfirmEndOpen(false);
+    load();
+    // 配置确认框关闭后再打开草案 Sheet，避免盖住确认框的「完成」按钮
+    if (draftQueue.length > 0) {
+      setDraftSheetDrafts(draftQueue);
+      setDraftQueue([]);
+      setDraftSheetOpen(true);
+    }
+  };
+
   const balanceById = useMemo(() => {
     const map = new Map<string, ProviderBalanceLatestEntry>();
     if (balanceLatest.kind === "ok") {
@@ -198,7 +231,7 @@ export function Providers() {
             ) : null}
             {canWrite ? (
               <Button className="h-8.5 bg-primary" onClick={() => setWizardOpen(true)}>
-                <Plus className="mr-1.5 size-3.5" /> 新增接入方
+                <Plus animated={false} className="mr-1.5 size-3.5" /> 新增接入方
               </Button>
             ) : null}
           </div>
@@ -223,7 +256,7 @@ export function Providers() {
 
       {loading && providers.length === 0 ? (
         <div className="glass flex items-center justify-center gap-2 rounded-card py-16 text-[length:var(--text-page-desc)] text-muted-foreground">
-          <Loader2 className="size-4 animate-spin" /> 读取登记库…
+          <Loader2 animated={false} className="size-4 animate-spin" /> 读取登记库…
         </div>
       ) : error ? (
         <div className="glass rounded-card px-6 py-16 text-center">
@@ -236,7 +269,7 @@ export function Providers() {
           <p className="mt-1.5 text-[length:var(--text-section-title)] text-muted-foreground">先选一个厂商模板，密钥和默认线路会一起带出来。</p>
           {canWrite ? (
             <Button className="mt-4 h-8.5 bg-primary" onClick={() => setWizardOpen(true)}>
-              <Plus className="mr-1.5 size-3.5" /> 新增接入方
+              <Plus animated={false} className="mr-1.5 size-3.5" /> 新增接入方
             </Button>
           ) : null}
         </div>
@@ -275,6 +308,7 @@ export function Providers() {
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[length:var(--text-caption)] text-faint">
                       <code className="rounded-chip bg-foreground/5 px-1 py-px font-mono text-[length:var(--text-caption)] text-muted-foreground">{provider.id}</code>
                       <span>{own.length} 条线路</span>
+                      {own.length === 0 ? <span className="text-warn">缺线路</span> : null}
                       <span>启用 {enabledLines} 条</span>
                       {provider.website ? (
                         <a href={provider.website} target="_blank" rel="noreferrer" className="text-primary hover:underline">
@@ -358,9 +392,12 @@ export function Providers() {
           setWizardDrafts(pricingDrafts ?? []);
           const [create, ...rest] = ops;
           const steps: Pending[] = [{ title, ops: [create] }];
-          if (rest.length > 0) steps.push({ title: "给新建的接入方配密钥与线路（第 2 段）", ops: rest });
+          // 次段标题按本次是否含线路生成：有线路为「给新建的接入方配密钥与线路（第 2 段）」，无线路只写「配密钥」
+          if (rest.length > 0) steps.push({ title: secondStageTitle(rest), ops: rest });
           for (const step of postSteps ?? []) steps.push(step);
           setQueue(steps);
+          setAppliedCount(0);
+          setSegmentTotal(steps.length);
         }}
       />
 
@@ -417,33 +454,59 @@ export function Providers() {
       <PlanApplyDialog
         open={pending !== null}
         onOpenChange={(open) => {
-          if (!open) {
-            setPending(null);
-            setWizardDrafts([]);
-            // 配置确认框关闭后再打开草案 Sheet，避免盖住确认框的「完成」按钮
-            if (draftQueue.length > 0) {
-              setDraftSheetDrafts(draftQueue);
-              setDraftQueue([]);
-              setDraftSheetOpen(true);
-            }
+          if (open) return;
+          if (appliedCount === 0 || appliedCount >= segmentTotal) {
+            finishQueue();
+            return;
           }
+          // 已有前段落库且当前段未确认：先显式确认，不静默丢弃后续段
+          setConfirmEndOpen(true);
         }}
-        title={pending?.title ?? ""}
+        title={
+          pending
+            ? pending.title +
+              (segmentTotal > 1
+                ? "（第 " + Math.min(appliedCount + 1, segmentTotal) + "/" + segmentTotal + " 段）"
+                : "")
+            : ""
+        }
         ops={pending?.ops ?? null}
+        followingOps={queue.slice(1).flatMap((step) => step.ops)}
         form={pending?.form ?? null}
         onApplied={() => {
-          // 还有下一段就接着确认；最后一段落完再重新读库；若向导选了官方计价草案，配置成功后再打开草案确认
+          // 每段落库后立即刷新列表：首段落库后若次段取消，新建的接入方要立刻显示为缺密钥/缺线路
+          load();
           if (queue.length > 1) {
+            setAppliedCount((prev) => prev + 1);
             setQueue((prev) => prev.slice(1));
             return;
           }
-          load();
+          setAppliedCount((prev) => prev + 1);
           if (wizardDrafts.length > 0) {
             setDraftQueue(wizardDrafts);
             setWizardDrafts([]);
           }
         }}
       />
+
+      <Dialog open={confirmEndOpen} onOpenChange={(next) => { if (!next) setConfirmEndOpen(false); }}>
+        <DialogContent className="glass max-w-[560px] rounded-card border-border sm:max-w-[560px]">
+          <DialogHeader>
+            <DialogTitle className="text-[length:var(--text-dialog-title)]">还有未确认的分段</DialogTitle>
+            <DialogDescription className="text-[length:var(--text-section-title)] text-muted-foreground">
+              已完成 {appliedCount} 段、第 {appliedCount + 1} 段及后续未确认；结束流程后已落库段保留，未确认段不执行。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" className="h-8.5" onClick={() => setConfirmEndOpen(false)}>
+              继续确认
+            </Button>
+            <Button className="h-8.5 bg-primary" onClick={finishQueue}>
+              结束流程
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <OfficialPricingDraftSheet
         open={draftSheetOpen}

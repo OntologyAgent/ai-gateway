@@ -269,7 +269,26 @@ async fn responses_stream_converts_via_anthropic_axis() {
         Some("text/event-stream")
     );
     assert!(text.contains("event: response.created"), "body={text}");
-    assert!(text.contains("event: output_text.delta"), "body={text}");
+    assert!(
+        text.contains("event: response.output_text.delta"),
+        "body={text}"
+    );
+    assert!(
+        !text.contains("event: output_text.delta")
+            && !text.contains("\"type\":\"output_text.delta\""),
+        "不得出现短名事件：body={text}"
+    );
+    let event_lines: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("event: "))
+        .collect();
+    assert!(
+        !event_lines.is_empty()
+            && event_lines
+                .iter()
+                .all(|event| event.starts_with("response.")),
+        "Responses 经 Chat 上游流事件名必须带 response. 前缀：{event_lines:?}"
+    );
     assert!(text.contains("\"delta\":\"你\""), "body={text}");
     assert!(text.contains("\"delta\":\"好\""), "body={text}");
     assert!(text.contains("event: response.completed"), "body={text}");

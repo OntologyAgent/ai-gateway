@@ -1,15 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowUp, Loader2, Square } from "lucide-react";
+import { ArrowUp, Loader2, Square } from "pulsoicon-react";
 import { Badge } from "@/components/ui/badge";
 import { A2uiSurface, applyA2ui, emptySurface, type A2uiState } from "@/components/app/a2ui/A2uiSurface";
+import { ActionConfirmDialog } from "@/components/app/ActionConfirmDialog";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
-import { ReloadConfirmDialog } from "@/components/app/ReloadConfirmDialog";
-import { AccountActionDialog } from "@/components/app/AccountActionDialog";
-import { BackupConfirmDialog } from "@/components/app/BackupConfirmDialog";
-import { ChatLifecycleDialog } from "@/components/app/ChatLifecycleDialog";
 import { ProviderModelSyncDialog } from "@/components/app/ProviderModelSyncDialog";
 import { UsageRebuildConfirmDialog } from "@/components/app/UsageRebuildConfirmDialog";
-import { TrackingDecisionDialog, type TrackingDecision } from "@/components/app/TrackingDecisionDialog";
 import { MarkdownText } from "@/components/app/MarkdownText";
 import {
   chatEventErrorText,
@@ -19,19 +15,11 @@ import {
   postChat,
   type ChatInfo,
 } from "@/lib/chat";
-import { buildChatFormOutcome, type AccountAction, type ChatApiAction } from "@/lib/chatFormOps";
-import { retryTrackingSource, triggerTrackingRun } from "@/lib/tracking";
-import { formatTrackingRunNotice } from "@/lib/trackingChat";
-import {
-  ackAlert,
-  createAlertSilence,
-  endAlertSilence,
-  evaluateAlerts,
-  saveAlertChannel,
-  saveAlertRule,
-} from "@/lib/v12";
-import { runCostAllocation } from "@/lib/subscriptions";
+import { buildChatFormOutcome } from "@/lib/chatFormOps";
 import { formErrorMap, validateForm } from "@/lib/formValidation";
+import type { ConfirmActionResult } from "@/lib/confirm";
+import { executeConfirmAction } from "@/lib/writeActions";
+import { useWriteConfirm } from "@/hooks/use-write-confirm";
 
 type Turn = {
   role: "user" | "assistant";
@@ -51,29 +39,29 @@ type Pending = {
 
 const STORAGE_KEY = "agw.chat.conversation";
 
-/** 右侧对话面板（M12.1）：真通道、真渲染。写操作只出计划，落库仍要人点确认。 */
+/** 右侧对话面板（M12.1）：真通道、真渲染。写操作只出计划或统一确认卡，落库仍要人点确认。 */
 export function AgentPanelContent({ insetForClose = false }: { insetForClose?: boolean }) {
   const [info, setInfo] = useState<ChatInfo | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
-  const [reloadOpen, setReloadOpen] = useState(false);
-  const [accountAction, setAccountAction] = useState<AccountAction | null>(null);
-  const [backupOpen, setBackupOpen] = useState(false);
   const [usageRebuildOpen, setUsageRebuildOpen] = useState(false);
-  const [trackingDecision, setTrackingDecision] = useState<TrackingDecision | null>(null);
-  const [lifecycleOpen, setLifecycleOpen] = useState(false);
   const [modelSync, setModelSync] = useState<{ providerId: string; providerName: string } | null>(null);
   const [invite, setInvite] = useState<{ loginName: string; url: string } | null>(null);
   const [secret, setSecret] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [resetNew, setResetNew] = useState("");
+  const [resetConfirm, setResetConfirm] = useState("");
+  const resetNewRef = useRef("");
+  const resetConfirmRef = useRef("");
   const [truncatedNotice, setTruncatedNotice] = useState(false);
   const [resetNotice, setResetNotice] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const conversationRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const writer = useWriteConfirm();
 
   useEffect(() => {
     fetchChatInfo()
@@ -178,48 +166,21 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
     controller.abort();
   };
 
-  const handleApiAction = async (action: ChatApiAction) => {
-    if (action.kind === "subscription_lifecycle_run") {
-      setLifecycleOpen(true);
-      return;
-    }
-    setNotice(null);
-    try {
-      if (action.kind === "alert_channel_upsert") {
-        await saveAlertChannel(action.body);
-        setNotice("通知渠道已保存：" + action.id);
-      } else if (action.kind === "alert_rule_upsert") {
-        await saveAlertRule(action.body);
-        setNotice("告警规则已保存：" + action.id);
-      } else if (action.kind === "alert_silence_add") {
-        const start = new Date();
-        const end = new Date(start.getTime() + action.hours * 3_600_000);
-        await createAlertSilence({
-          reason: action.reason,
-          starts_at: start.toISOString(),
-          ends_at: end.toISOString(),
-          kinds: action.kinds,
-        });
-        setNotice("静默窗口已创建，持续 " + action.hours + " 小时");
-      } else if (action.kind === "alert_silence_end") {
-        await endAlertSilence(action.id);
-        setNotice("已结束静默窗口：" + action.id);
-      } else if (action.kind === "alert_event_ack") {
-        await ackAlert(action.id);
-        setNotice("已确认告警事件：" + action.id);
-      } else if (action.kind === "alert_evaluate") {
-        const result = await evaluateAlerts();
-        setNotice("评估完成，新建 " + result.created.length + " 条告警事件");
-      } else if (action.kind === "cost_allocation_run") {
-        const result = await runCostAllocation(action.period);
-        setNotice("分摊草稿已重算：" + action.period + " · 状态 " + result.status + " · 行 " + (result.lines?.length ?? 0));
-      }
-    } catch (error) {
-      setNotice("操作失败：" + (error instanceof Error ? error.message : "未知错误"));
-    }
+  const resetPasswordInputs = () => {
+    resetNewRef.current = "";
+    resetConfirmRef.current = "";
+    setResetNew("");
+    setResetConfirm("");
   };
 
-  /** 表单提交：校验、拼 ops 与结果路由在 chatFormOps（纯函数，可注入依赖）；这里只执行副作用，不写库。 */
+  const handleConfirmResult = (kind: string, result: ConfirmActionResult) => {
+    const inviteInfo = result.data?.invite as { loginName: string; url: string } | undefined;
+    if (inviteInfo) setInvite(inviteInfo);
+    if (result.message) setNotice(result.message);
+    if (kind === "account_reset_password") resetPasswordInputs();
+  };
+
+  /** 表单提交：校验、ops 拼装与描述符归一在 chatFormOps；这里只打开计划卡/共享确认卡或显示提示。 */
   const onAction = async (name: string, values: Record<string, string>, defaults: Record<string, string>) => {
     const actionKind = name.startsWith("plan_") ? name.slice(5) : "";
     setFieldErrors({});
@@ -248,34 +209,82 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         proposalId: outcome.proposalId,
         form: actionKind ? { kind: actionKind, values } : undefined,
       });
-    } else if (outcome.type === "reload") {
-      setReloadOpen(true);
-    } else if (outcome.type === "backup") {
-      setBackupOpen(true);
     } else if (outcome.type === "usageRebuild") {
       setUsageRebuildOpen(true);
-    } else if (outcome.type === "trackingDecision") {
-      setTrackingDecision(outcome.decision);
-    } else if (outcome.type === "accountAction") {
-      setAccountAction(outcome.action);
-    } else if (outcome.type === "trackingRun") {
-      setNotice(null);
-      try {
-        const result = outcome.providerId && outcome.sourceId
-          ? await retryTrackingSource(outcome.providerId, outcome.sourceId)
-          : await triggerTrackingRun(outcome.providerId ? { provider_id: outcome.providerId } : undefined);
-        setNotice(formatTrackingRunNotice(result, { providerId: outcome.providerId, sourceId: outcome.sourceId }));
-      } catch (error) {
-        setNotice(error instanceof Error ? "跟踪运行失败：" + error.message : "跟踪运行失败");
-      }
-    } else if (outcome.type === "apiAction") {
-      await handleApiAction(outcome.action);
     } else if (outcome.type === "modelSync") {
       setModelSync({ providerId: outcome.providerId, providerName: outcome.providerName });
+    } else if (outcome.type === "confirm") {
+      const action = outcome.action;
+      const needsPassword = outcome.reauth === true || action.kind === "subscription_lifecycle_run" || action.kind === "account_reset_password";
+      if (action.kind === "account_reset_password") resetPasswordInputs();
+      writer.open({
+        kind: action.kind,
+        target: action.target,
+        params: action.params,
+        title: outcome.title,
+        reauth: needsPassword,
+        reauthHint:
+          action.kind === "account_reset_password"
+            ? "输入你的当前管理员密码；重置后目标账号全部会话撤销，下次登录必须改密。"
+            : "检查续费与失效可能续期订阅、停用接入方与线路并重载网关；输入当前账号密码再次验证。",
+        extraDisabled:
+          action.kind === "account_reset_password"
+            ? !resetNewRef.current || resetNewRef.current !== resetConfirmRef.current
+            : undefined,
+        execute: async ({ token, password }) => {
+          const result = await executeConfirmAction(action, {
+            token,
+            password,
+            newPassword: resetNewRef.current,
+            confirmPassword: resetConfirmRef.current,
+          });
+          return result;
+        },
+        onDone: (result) => handleConfirmResult(action.kind, result),
+      });
     }
   };
 
   const configured = info?.configured === true;
+  const resetExtra =
+    writer.spec?.kind === "account_reset_password" ? (
+      <div className="space-y-2">
+        <div className="space-y-1.5">
+          <label htmlFor="chat-reset-new-password" className="text-[length:var(--text-table)] text-ink-2">
+            新临时密码（至少 12 位）
+          </label>
+          <input
+            id="chat-reset-new-password"
+            type="password"
+            autoComplete="new-password"
+            value={resetNew}
+            onChange={(e) => {
+              resetNewRef.current = e.target.value;
+              setResetNew(e.target.value);
+            }}
+            className="h-9 w-full rounded-ctl border border-border bg-white/80 px-3 text-[length:var(--text-control)] outline-none focus:ring-2 focus:ring-primary/20"
+          />
+        </div>
+        <div className="space-y-1.5">
+          <label htmlFor="chat-reset-confirm-password" className="text-[length:var(--text-table)] text-ink-2">
+            再输一次新临时密码
+          </label>
+          <input
+            id="chat-reset-confirm-password"
+            type="password"
+            autoComplete="new-password"
+            value={resetConfirm}
+            onChange={(e) => {
+              resetConfirmRef.current = e.target.value;
+              setResetConfirm(e.target.value);
+            }}
+            className="h-9 w-full rounded-ctl border border-border bg-white/80 px-3 text-[length:var(--text-control)] outline-none focus:ring-2 focus:ring-primary/20"
+          />
+        </div>
+      </div>
+    ) : undefined;
+  const resetExtraDisabled =
+    writer.spec?.kind === "account_reset_password" && (!resetNew || resetNew !== resetConfirm);
 
   return (
     <div className="flex h-full w-full flex-col bg-white/50 backdrop-blur-[22px]">
@@ -361,7 +370,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
               ) : null}
               {streaming && index === turns.length - 1 && !turn.text && !turn.error ? (
                 <div className="flex items-center gap-2 text-[length:var(--text-table)] text-faint">
-                  <Loader2 className="size-3.5 animate-spin" /> 正在想…
+                  <Loader2 animated={false} className="size-3.5 animate-spin" /> 正在想…
                 </div>
               ) : null}
             </div>
@@ -453,6 +462,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         <div className="mt-2 text-center text-[length:var(--text-caption)] text-faint">写操作先出计划，确认后落库</div>
       </div>
 
+      <ActionConfirmDialog {...writer.dialogProps} extra={resetExtra} extraDisabled={resetExtraDisabled} />
       <PlanApplyDialog
         open={pending !== null}
         onOpenChange={(open) => {
@@ -462,31 +472,12 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         ops={pending?.ops ?? null}
         proposalId={pending?.proposalId}
         form={pending?.form ?? null}
-        onApplied={() => setPending(null)}
+        onApplied={() => undefined}
         onSecret={(value) => setSecret(value)}
       />
-      <ReloadConfirmDialog open={reloadOpen} onOpenChange={setReloadOpen} />
-      <AccountActionDialog
-        open={accountAction !== null}
-        action={accountAction}
-        onOpenChange={(open) => {
-          if (!open) setAccountAction(null);
-        }}
-        onInvite={(loginName, url) => setInvite({ loginName, url })}
-      />
-      <BackupConfirmDialog open={backupOpen} onOpenChange={setBackupOpen} />
       {usageRebuildOpen ? (
         <UsageRebuildConfirmDialog open={usageRebuildOpen} onOpenChange={setUsageRebuildOpen} />
       ) : null}
-      <TrackingDecisionDialog
-        open={trackingDecision !== null}
-        onOpenChange={(open) => {
-          if (!open) setTrackingDecision(null);
-        }}
-        decision={trackingDecision}
-        onDone={() => setNotice("已处理跟踪提案")}
-      />
-      <ChatLifecycleDialog open={lifecycleOpen} onOpenChange={setLifecycleOpen} onDone={setNotice} />
       {modelSync ? (
         <ProviderModelSyncDialog
           open

@@ -1,6 +1,7 @@
 /** 订阅管理与订阅成本分摊（M5.15–M5.18）前端类型与接口封装。 */
 
 import type { PlanRow } from "./billingPlans.ts";
+import { confirmHeaders } from "./confirm.ts";
 import { formatMicrosAmount } from "./money.ts";
 
 export type TemplateTerm = {
@@ -206,10 +207,13 @@ export type SubscriptionLifecycleReport = {
 };
 
 /** 手动触发一轮订阅续费 / 失效检查（需要 price.write + config.write + reload.run 与二次验证）。 */
-export function runSubscriptionLifecycle(reauthToken: string): Promise<SubscriptionLifecycleReport> {
+export function runSubscriptionLifecycle(
+  reauthToken: string,
+  confirmToken?: string,
+): Promise<SubscriptionLifecycleReport> {
   return call("/api/subscriptions/lifecycle/run", {
     method: "POST",
-    headers: { "X-Reauth-Token": reauthToken },
+    headers: { "X-Reauth-Token": reauthToken, ...confirmHeaders(confirmToken) },
     body: JSON.stringify({}),
   });
 }
@@ -226,8 +230,15 @@ export function fetchCostAllocation(period: string, groupBy: string): Promise<Co
   return call("/api/costs/allocation?period=" + encodeURIComponent(period) + "&group_by=" + encodeURIComponent(groupBy));
 }
 
-export function runCostAllocation(period: string): Promise<{ sampled_at: string; period: string; status: string; run_id: number; summary: AllocationSummary; lines: Record<string, unknown>[] }> {
-  return call("/api/costs/allocation/run", { method: "POST", body: JSON.stringify({ period }) });
+export function runCostAllocation(
+  period: string,
+  confirmToken?: string,
+): Promise<{ sampled_at: string; period: string; status: string; run_id: number; summary: AllocationSummary; lines: Record<string, unknown>[] }> {
+  return call("/api/costs/allocation/run", {
+    method: "POST",
+    body: JSON.stringify({ period }),
+    headers: confirmHeaders(confirmToken),
+  });
 }
 
 /** 金额输入（元/美元）转整数 micros；非法返回 null。 */

@@ -216,14 +216,14 @@ try {
   });
   out.tempGatewayUp = await waitHealthy("http://127.0.0.1:18181");
   execFileSync("sqlite3", [TMP_DB, "DROP TABLE endpoints;"]);
-  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", "8794"], {
+  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", "18792"], {
     GATEWAY_BASE_URL: "http://127.0.0.1:18181",
     GATEWAY_ADMIN_TOKEN: ADMIN,
   });
-  for (let i = 0; i < 30 && !(await fetch("http://localhost:8794/api/health").then((r) => r.ok).catch(() => false)); i++) await sleep(300);
+  for (let i = 0; i < 30 && !(await fetch("http://localhost:18792/api/health").then((r) => r.ok).catch(() => false)); i++) await sleep(300);
 
   const page4 = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
-  await login(page4, "http://localhost:8794", "/pending");
+  await login(page4, "http://localhost:18792", "/pending");
   await page4.getByText("库探测失败", { exact: true }).waitFor({ timeout: 15000 });
   await page4.waitForTimeout(500);
   out.probeFailed = await readTable(page4);
@@ -231,13 +231,13 @@ try {
   await page4.screenshot({ path: "/tmp/m02-pending-probe-failed.png" });
 
   // ── 5. 网关不可达 ──
-  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", "8793"], {
+  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", "18793"], {
     GATEWAY_BASE_URL: "http://127.0.0.1:9",
     GATEWAY_ADMIN_TOKEN: ADMIN,
   });
-  for (let i = 0; i < 30 && !(await fetch("http://localhost:8793/api/health").then((r) => r.ok).catch(() => false)); i++) await sleep(300);
+  for (let i = 0; i < 30 && !(await fetch("http://localhost:18793/api/health").then((r) => r.ok).catch(() => false)); i++) await sleep(300);
   const page5 = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
-  await login(page5, "http://localhost:8793", "/pending");
+  await login(page5, "http://localhost:18793", "/pending");
   await page5.getByText("状态不可用", { exact: true }).waitFor({ timeout: 15000 });
   await page5.waitForTimeout(500);
   out.unreachable = await readTable(page5);
@@ -253,13 +253,13 @@ try {
     DEEPSEEK_API_KEY: "placeholder",
   });
   out.disabledGatewayUp = await waitHealthy("http://127.0.0.1:18182");
-  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", "8792"], {
+  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", "18794"], {
     GATEWAY_BASE_URL: "http://127.0.0.1:18182",
     GATEWAY_ADMIN_TOKEN: ADMIN,
   });
-  for (let i = 0; i < 30 && !(await fetch("http://localhost:8792/api/health").then((r) => r.ok).catch(() => false)); i++) await sleep(300);
+  for (let i = 0; i < 30 && !(await fetch("http://localhost:18794/api/health").then((r) => r.ok).catch(() => false)); i++) await sleep(300);
   const page5b = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
-  await login(page5b, "http://localhost:8792", "/pending");
+  await login(page5b, "http://localhost:18794", "/pending");
   await page5b.getByText("状态不可用", { exact: true }).waitFor({ timeout: 15000 });
   await page5b.waitForTimeout(500);
   out.disabled = await readTable(page5b);

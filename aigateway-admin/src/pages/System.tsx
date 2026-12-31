@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Loader2, RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -90,7 +90,7 @@ function StoreRow({ label, store, writable }: { label: string; store: StoreSchem
         migration +
         declared +
         " · 最近迁移：" +
-        (store.last_migration_at ? startedLabel(store.last_migration_at) : "无记录")
+        (store.last_migration_at ? startedLabel(store.last_migration_at) : "无迁移记录")
       }
     />
   );
@@ -111,7 +111,7 @@ function DatabaseCard({ state, onRefresh }: { state: GatewaySchemaState | null; 
       </div>
       {!state ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : state.kind === "ok" ? (
         <>
@@ -127,7 +127,7 @@ function DatabaseCard({ state, onRefresh }: { state: GatewaySchemaState | null; 
             />
           ) : null}
           <p className="border-t border-border/50 py-2.5 text-[length:var(--text-caption)] text-faint">
-            「齐全」只看本版本要读写的表和列在不在。「最近迁移」取自库里的 schema_migrations 表，没有就是没跑过迁移。
+            「齐全」只看本二进制要读写的表和列在不在。「最近迁移」取自库里的 schema_migrations 表，没有就是没跑过迁移。
             迁移只在命令行跑：<code className="font-mono">admin migrate --registry … --keys … --usage …</code>，管理面不提供按钮；
             改库之前会先备份，失败按备份还原。
           </p>
@@ -175,7 +175,7 @@ function EnvCard({ state, onRefresh }: { state: GatewayConfigState | null; onRef
       </div>
       {!state ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : state.kind === "ok" ? (
         <>
@@ -256,7 +256,7 @@ function UsageTimezoneCard({
         <Row label="状态" value={error} warn />
       ) : !info ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : (
         <>
@@ -282,7 +282,7 @@ function UsageTimezoneCard({
           ) : null}
           {rebuilding ? (
             <div className="mb-2 flex items-center gap-2 rounded-ctl border border-border bg-white/70 px-3 py-2 text-[length:var(--text-table)] text-ink-2">
-              <Loader2 className="size-3.5 animate-spin" /> 日汇总正在重建中，期间用量汇总查询不可用…
+              <Loader2 animated={false} className="size-3.5 animate-spin" /> 日汇总正在重建中，期间用量汇总查询不可用…
             </div>
           ) : null}
           <div className="flex flex-wrap items-center gap-2 py-2.5">
@@ -401,7 +401,7 @@ function UsageChannelHealthCard({
         <Row label="状态" value={error} warn />
       ) : !info || !gateway ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : !gateway.ok ? (
         <Row
@@ -472,7 +472,7 @@ function CapacityHealthCard({
         <Row label="状态" value={error} warn />
       ) : !info || !usageDb || !gateway ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : (
         <>
@@ -554,7 +554,7 @@ function BackupCard({
         <Row label="状态" value={error} warn />
       ) : !state ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : (
         <>
@@ -631,7 +631,7 @@ function GatewayCard({ state, onRefresh }: { state: GatewayVersionState | null; 
       </div>
       {!state ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : state.kind === "ok" ? (
         <>
@@ -761,7 +761,7 @@ export function System() {
             <p className="py-6 text-center text-[length:var(--text-page-desc)] text-warn">读取失败：{error}</p>
           ) : !config ? (
             <div className="flex items-center justify-center gap-2 py-6 text-[length:var(--text-page-desc)] text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" /> 读取中…
+              <Loader2 animated={false} className="size-4 animate-spin" /> 读取中…
             </div>
           ) : (
             <>

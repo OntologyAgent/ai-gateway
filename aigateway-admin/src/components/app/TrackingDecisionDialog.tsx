@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2 } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ignoreTrackingProposal, proposalStatusLabel, rejectTrackingProposal, type TrackingProposalDetail } from "@/lib/tracking";
@@ -92,7 +92,7 @@ export function TrackingDecisionDialog({
                 onClick={() => void submit()}
                 disabled={!decision || step === "saving"}
               >
-                {step === "saving" ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : null}
+                {step === "saving" ? <Loader2 animated={false} className="mr-1.5 size-3.5 animate-spin" /> : null}
                 {decision?.action === "ignore" ? "确认忽略" : "确认驳回"}
               </Button>
             </>

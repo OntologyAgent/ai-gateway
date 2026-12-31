@@ -251,7 +251,7 @@ pub async fn maybe_run() -> Option<i32> {
         };
         let mut report = Report::empty(if plan_only { "plan" } else { "apply" }, &doc.change_id);
         report.errors.push(format!(
-            "{store}结构与本版本不匹配，已禁止写入（缺：{missing}）"
+            "{store}结构与本二进制不匹配，已禁止写入（缺：{missing}）"
         ));
         report.write_blocked = Some("schema_mismatch".into());
         report.exit_code = 4;

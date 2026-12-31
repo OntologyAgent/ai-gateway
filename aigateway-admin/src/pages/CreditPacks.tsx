@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { ChevronDown, ChevronRight, Loader2, Plus } from "lucide-react";
+import { ChevronDown, ChevronRight, Loader2, Plus } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { useCan } from "@/lib/permissions";
 import { canReadProviderBalance } from "@/lib/providerBalance";
@@ -149,7 +149,7 @@ export function CreditPacks() {
               }}
               disabled={loading}
             >
-              <Plus className="mr-1.5 size-3.5" /> 发布积分包版本
+              <Plus animated={false} className="mr-1.5 size-3.5" /> 发布积分包版本
             </Button>
           </div>
         ) : null}
@@ -339,7 +339,7 @@ export function CreditPacks() {
           <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
             {detailLoading ? (
               <div className="flex items-center gap-2 text-[length:var(--text-section-title)] text-muted-foreground">
-                <Loader2 className="size-4 animate-spin" /> 读取积分包详情…
+                <Loader2 animated={false} className="size-4 animate-spin" /> 读取积分包详情…
               </div>
             ) : detailError ? (
               <p className="rounded-ctl border border-warn/30 bg-warn/8 px-3 py-2 text-[length:var(--text-section-title)] text-warn">{detailError}</p>

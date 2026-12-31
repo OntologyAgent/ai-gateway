@@ -1,4 +1,5 @@
 import type { InviteInfo } from "@/lib/auth";
+import { confirmHeaders } from "@/lib/confirm";
 
 export type AccountRow = {
   id: string;
@@ -53,35 +54,62 @@ export async function listAccounts(): Promise<AccountRow[]> {
   return data.accounts ?? [];
 }
 
-export async function createAccount(input: { user_id?: string; login_name: string; kind: string; display_name: string; role?: string }): Promise<{ account: AccountRow; invite?: AccountInvite }> {
-  return request("/api/auth/accounts", { method: "POST", body: JSON.stringify({ ...input, invite: true }) });
-}
-
-export async function setAccountRole(id: string, role: string): Promise<{ account: AccountRow; revoked_sessions?: number }> {
-  return request(`/api/auth/accounts/${encodeURIComponent(id)}/role`, {
+export async function createAccount(
+  input: { user_id?: string; login_name: string; kind: string; display_name: string; role?: string },
+  confirmToken?: string,
+): Promise<{ account: AccountRow; invite?: AccountInvite }> {
+  return request("/api/auth/accounts", {
     method: "POST",
-    body: JSON.stringify({ role }),
+    body: JSON.stringify({ ...input, invite: true }),
+    headers: confirmHeaders(confirmToken),
   });
 }
 
-export async function disableAccount(id: string): Promise<AccountRow> {
-  const data = await request<{ account: AccountRow }>(`/api/auth/accounts/${encodeURIComponent(id)}/disable`, { method: "POST" });
+export async function setAccountRole(
+  id: string,
+  role: string,
+  confirmToken?: string,
+): Promise<{ account: AccountRow; revoked_sessions?: number }> {
+  return request(`/api/auth/accounts/${encodeURIComponent(id)}/role`, {
+    method: "POST",
+    body: JSON.stringify({ role }),
+    headers: confirmHeaders(confirmToken),
+  });
+}
+
+export async function disableAccount(id: string, confirmToken?: string): Promise<AccountRow> {
+  const data = await request<{ account: AccountRow }>(`/api/auth/accounts/${encodeURIComponent(id)}/disable`, {
+    method: "POST",
+    headers: confirmHeaders(confirmToken),
+  });
   return data.account;
 }
 
-export async function enableAccount(id: string): Promise<AccountRow> {
-  const data = await request<{ account: AccountRow }>(`/api/auth/accounts/${encodeURIComponent(id)}/enable`, { method: "POST" });
+export async function enableAccount(id: string, confirmToken?: string): Promise<AccountRow> {
+  const data = await request<{ account: AccountRow }>(`/api/auth/accounts/${encodeURIComponent(id)}/enable`, {
+    method: "POST",
+    headers: confirmHeaders(confirmToken),
+  });
   return data.account;
 }
 
-export async function inviteAccount(id: string): Promise<{ account: AccountRow; invite: AccountInvite }> {
-  return request(`/api/auth/accounts/${encodeURIComponent(id)}/invite`, { method: "POST" });
+export async function inviteAccount(id: string, confirmToken?: string): Promise<{ account: AccountRow; invite: AccountInvite }> {
+  return request(`/api/auth/accounts/${encodeURIComponent(id)}/invite`, {
+    method: "POST",
+    headers: confirmHeaders(confirmToken),
+  });
 }
 
-export async function resetAccountPassword(id: string, newPassword: string, adminPassword: string): Promise<AccountRow> {
+export async function resetAccountPassword(
+  id: string,
+  newPassword: string,
+  adminPassword: string,
+  confirmToken?: string,
+): Promise<AccountRow> {
   const data = await request<{ account: AccountRow }>(`/api/auth/accounts/${encodeURIComponent(id)}/reset-password`, {
     method: "POST",
     body: JSON.stringify({ new_password: newPassword, admin_password: adminPassword }),
+    headers: confirmHeaders(confirmToken),
   });
   return data.account;
 }

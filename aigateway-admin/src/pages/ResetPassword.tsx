@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, Loader2, LockKeyhole } from "lucide-react";
+import { CheckCircle2, Loader2, LockKeyhole } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { acceptResetPassword, getResetPasswordInfo, type ResetInfo } from "@/lib/auth";
 
@@ -81,7 +81,7 @@ export function ResetPassword() {
             </div>
             {error ? <div className="text-[length:var(--text-table)] text-destructive">{error}</div> : null}
             <Button type="submit" disabled={busy || !password || !confirm} className="h-9 w-full rounded-ctl bg-primary text-[length:var(--text-page-desc)]">
-              {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {busy ? <Loader2 animated={false} className="size-3.5 animate-spin" /> : null}
               {busy ? "设置中…" : "重置密码"}
             </Button>
           </form>

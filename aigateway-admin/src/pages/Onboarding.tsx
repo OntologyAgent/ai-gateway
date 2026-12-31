@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Loader2, RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -236,7 +236,7 @@ function ReauthDialog({ request, onClose }: { request: ReauthRequest | null; onC
               取消
             </Button>
             <Button type="submit" className="h-8.5 bg-primary" disabled={busy || !password}>
-              {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {busy ? <Loader2 animated={false} className="size-3.5 animate-spin" /> : null}
               {busy ? "验证中…" : request?.confirmLabel ?? "确认"}
             </Button>
           </DialogFooter>
@@ -1096,7 +1096,7 @@ function OnboardingContent() {
                   <div className="flex items-center gap-2">
                     {canWrite ? (
                       <Button type="submit" className="h-8.5 bg-primary" disabled={mailSaving}>
-                        {mailSaving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                        {mailSaving ? <Loader2 animated={false} className="size-3.5 animate-spin" /> : null}
                         {mailSaving ? "保存中…" : "保存邮件配置"}
                       </Button>
                     ) : null}
@@ -1263,19 +1263,19 @@ function OnboardingContent() {
                   <div className="flex flex-wrap items-center gap-2">
                     {canWrite ? (
                       <Button type="button" variant="outline" className="h-8.5" onClick={() => void runPreview()} disabled={templateBusy !== null}>
-                        {templateBusy === "preview" ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                        {templateBusy === "preview" ? <Loader2 animated={false} className="size-3.5 animate-spin" /> : null}
                         {templateBusy === "preview" ? "预览中…" : "预览模板"}
                       </Button>
                     ) : null}
                     {canWrite ? (
                       <Button type="submit" className="h-8.5 bg-primary" disabled={templateBusy !== null}>
-                        {templateBusy === "save" ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                        {templateBusy === "save" ? <Loader2 animated={false} className="size-3.5 animate-spin" /> : null}
                         {templateBusy === "save" ? "保存中…" : "保存模板"}
                       </Button>
                     ) : null}
                     {canWrite ? (
                       <Button type="button" variant="outline" className="h-8.5" onClick={resetTemplate} disabled={templateBusy !== null}>
-                        {templateBusy === "reset" ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                        {templateBusy === "reset" ? <Loader2 animated={false} className="size-3.5 animate-spin" /> : null}
                         {templateBusy === "reset" ? "恢复中…" : "恢复默认"}
                       </Button>
                     ) : null}
@@ -1295,7 +1295,7 @@ function OnboardingContent() {
                       />
                       {canWrite ? (
                         <Button type="button" variant="outline" className="h-8.5" onClick={sendTemplateTest} disabled={!templateTestTo.trim() || templateBusy !== null}>
-                          {templateBusy === "test" ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                          {templateBusy === "test" ? <Loader2 animated={false} className="size-3.5 animate-spin" /> : null}
                           {templateBusy === "test" ? "发送中…" : "测试发送"}
                         </Button>
                       ) : null}
@@ -1354,7 +1354,7 @@ function OnboardingContent() {
               ) : null}
               {policySaving ? (
                 <div className="flex items-center gap-2 text-[length:var(--text-table)] text-muted-foreground">
-                  <Loader2 className="size-3.5 animate-spin" /> 正在保存入驻策略…
+                  <Loader2 animated={false} className="size-3.5 animate-spin" /> 正在保存入驻策略…
                 </div>
               ) : null}
               {validationEntries.length > 0 ? (
@@ -1567,7 +1567,7 @@ function OnboardingContent() {
                   <div className="mt-4 flex items-center gap-2">
                     {canWrite ? (
                       <Button type="submit" className="h-8.5 bg-primary" disabled={policySaving}>
-                        {policySaving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+                        {policySaving ? <Loader2 animated={false} className="size-3.5 animate-spin" /> : null}
                         {policySaving ? "保存中…" : "保存策略"}
                       </Button>
                     ) : null}

@@ -1596,7 +1596,7 @@ def tool_usage_events(args: dict, ctx: dict | None = None) -> dict:
     """按时间、请求编号、组织、密钥、模型、状态检索用量事件（M5.1 / M9.2）；不返回请求内容。
 
     与页面 /api/usage/events 共用查询：固定列、排序、汇总与分页口径一致；
-    缺列或库不可读失败关闭，不拼缺列的部分字段。
+    老库缺新增可空列时按 null 输出；库不可读失败关闭。
     """
     main = _admin()
     from server.usage import routes as usage_routes
@@ -2711,7 +2711,7 @@ READ_TOOLS = [
     },
     {
         "name": "usage_events",
-        "summary": "检索具体调用记录：时间、请求编号、组织、项目、主体、密钥、模型、状态类别或状态码、令牌、耗时与用量状态；支持日期范围、分页与汇总（总数、5xx、4xx、令牌），与用量事件页同口径。等价于“被拒”的状态类别是 4xx。",
+        "summary": "检索具体调用记录：时间、请求编号、组织、项目、主体、密钥、模型、状态类别或状态码、令牌、耗时、上游尝试次数、半开探测结果与用量状态；支持日期范围、分页与汇总（总数、5xx、4xx、令牌），与用量事件页同口径。等价于“被拒”的状态类别是 4xx。",
         "properties": {
             "hours": {"type": "integer", "description": "最近多少小时，默认 24，最多 8784（366 天）"},
             "window_hours": {"type": "integer", "description": "兼容旧参数：hours 未给时按这个时间窗（小时）"},

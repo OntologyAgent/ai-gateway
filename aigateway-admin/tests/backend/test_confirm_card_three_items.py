@@ -346,8 +346,12 @@ class ConfirmCardThreeItemsTests(unittest.IsolatedAsyncioTestCase):
             }
         )
         forward = mock.AsyncMock(return_value=success_response)
+        preview = await self.client.post("/api/confirm/preview", json={"kind": "reload", "target": "gateway"})
+        self.assertEqual(preview.status_code, 200, preview.text)
+        confirm_token = preview.json()["confirm_token"]
+        self.assertTrue(confirm_token, "重试重载须先取一次性确认令牌")
         with mock.patch.object(main, "_forward", new=forward):
-            retried = await self.client.post("/api/gateway/reload")
+            retried = await self.client.post("/api/gateway/reload", headers={"X-Confirm-Token": confirm_token})
         self.assertEqual(retried.status_code, 200, retried.text)
         self.assertEqual(self.record_reload.await_count, 2)
         second = self.record_reload.await_args_list[1]

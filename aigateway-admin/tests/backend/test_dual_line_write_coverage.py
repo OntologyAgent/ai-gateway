@@ -24,6 +24,7 @@ from server.chat.forms import WRITE_KIND_ORDER
 from server.core.v12_schema import V12_SCHEMA_SQL
 from server.system import alerts as alert_routes
 from server.system import catalog_governance
+from tests.backend.confirm_fixture import confirm_headers
 
 PASSWORD = "StrongPassw0rd!"
 
@@ -379,10 +380,15 @@ class AlertPageApiTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(bad_channel.status_code, 422)
         self.assertEqual(self._count("notification_channels"), before_channels, "非法渠道不得落库")
-        good_channel = await self.client.post("/api/alerts/channels", json={
+        good_channel_body = {
             "id": "ops-hook", "kind": "webhook", "name": "运维群", "enabled": True,
             "config": {"url_ref": "AGW_NOTIFY_WEBHOOK_URL"},
-        })
+        }
+        good_channel = await self.client.post(
+            "/api/alerts/channels",
+            json=good_channel_body,
+            headers=await confirm_headers(self.client, "alert_channel_upsert", "ops-hook", good_channel_body),
+        )
         self.assertEqual(good_channel.status_code, 200, good_channel.text)
         self.assertEqual(good_channel.json()["channel"]["id"], "ops-hook")
         self.assertEqual(self._count("notification_channels"), before_channels + 1)
@@ -400,11 +406,16 @@ class AlertPageApiTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(bad_recipient.status_code, 422)
         self.assertEqual(self._count("alert_rules"), before_rules)
-        good_rule = await self.client.post("/api/alerts/rules", json={
+        good_rule_body = {
             "id": "quota-default", "kind": "quota_threshold", "name": "配额阈值告警", "enabled": True,
             "config": {"thresholds": [50, 80, 100]}, "channel_ids": ["ops-hook"],
             "recipients": ["ops@example.com"], "subscriber_roles": ["ops"],
-        })
+        }
+        good_rule = await self.client.post(
+            "/api/alerts/rules",
+            json=good_rule_body,
+            headers=await confirm_headers(self.client, "alert_rule_upsert", "quota-default", good_rule_body),
+        )
         self.assertEqual(good_rule.status_code, 200, good_rule.text)
         self.assertEqual(self._count("alert_rules"), before_rules + 1)
 
@@ -414,22 +425,39 @@ class AlertPageApiTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(bad_silence.status_code, 422)
         self.assertEqual(self._count("alert_silences"), before_silences)
-        good_silence = await self.client.post("/api/alerts/silences", json={
+        good_silence_body = {
             "reason": "维护窗口", "starts_at": "2026-12-01T00:00:00Z", "ends_at": "2026-12-02T00:00:00Z",
             "kinds": ["quota_threshold"],
-        })
+        }
+        good_silence = await self.client.post(
+            "/api/alerts/silences",
+            json=good_silence_body,
+            headers=await confirm_headers(self.client, "alert_silence_add", "silence", good_silence_body),
+        )
         self.assertEqual(good_silence.status_code, 200, good_silence.text)
         silence_id = good_silence.json()["silence"]["id"]
-        ended = await self.client.post(f"/api/alerts/silences/{silence_id}/end")
+        ended = await self.client.post(
+            f"/api/alerts/silences/{silence_id}/end",
+            headers=await confirm_headers(self.client, "alert_silence_end", silence_id, {}),
+        )
         self.assertEqual(ended.status_code, 200, ended.text)
 
-        acked = await self.client.post("/api/alerts/events/1/ack")
+        acked = await self.client.post(
+            "/api/alerts/events/1/ack",
+            headers=await confirm_headers(self.client, "alert_event_ack", "1", {}),
+        )
         self.assertEqual(acked.status_code, 200, acked.text)
         self.assertEqual(acked.json()["event"]["status"], "acknowledged")
-        missing_event = await self.client.post("/api/alerts/events/999/ack")
+        missing_event = await self.client.post(
+            "/api/alerts/events/999/ack",
+            headers=await confirm_headers(self.client, "alert_event_ack", "999", {}),
+        )
         self.assertEqual(missing_event.status_code, 404)
 
-        evaluated = await self.client.post("/api/alerts/evaluate")
+        evaluated = await self.client.post(
+            "/api/alerts/evaluate",
+            headers=await confirm_headers(self.client, "alert_evaluate", "alerts", {}),
+        )
         self.assertEqual(evaluated.status_code, 200, evaluated.text)
         self.assertIn("created", evaluated.json())
 

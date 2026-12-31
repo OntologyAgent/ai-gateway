@@ -17,6 +17,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from server.pricing import service as pricing_service
+from server.system import write_confirm as confirm_layer
 from server.tracking import analyzer as analyzer_service
 from server.tracking import common
 from server.tracking import sources as sources_service
@@ -586,6 +587,12 @@ async def tracking_run(request: Request) -> JSONResponse:
         provider_id, source_id = _run_filter(
             admin_main, body.get("provider_id"), body.get("source_id")
         )
+        confirm_entry, denied = confirm_layer.confirm_gate(
+            request, "tracking_run",
+            confirm_layer.tracking_target(provider_id, source_id), body,
+        )
+        if denied is not None:
+            return denied
         kwargs: dict[str, Any] = {"trigger": "manual", "triggered_by": admin_main._actor_id(ctx)}
         if provider_id is not None:
             kwargs["provider_id"] = provider_id
@@ -600,6 +607,10 @@ async def tracking_run(request: Request) -> JSONResponse:
     error_response = _run_error_response(result)
     if error_response is not None:
         return error_response
+    confirm_layer.record_write_confirmed(
+        request, confirm_entry,
+        execution_ref=str((result or {}).get("run_id") or ""),
+    )
     return JSONResponse(result)
 
 
@@ -612,6 +623,12 @@ async def tracking_retry_source(request: Request, provider_id: str, source_id: s
         return admin_main._unauthorized()
     try:
         checked_provider, checked_source = _run_filter(admin_main, provider_id, source_id)
+        confirm_entry, denied = confirm_layer.confirm_gate(
+            request, "tracking_run",
+            confirm_layer.tracking_target(checked_provider, checked_source), {},
+        )
+        if denied is not None:
+            return denied
         runner = admin_main._build_tracking_runner()
         result = await asyncio.to_thread(
             runner.run_once,
@@ -627,6 +644,10 @@ async def tracking_retry_source(request: Request, provider_id: str, source_id: s
     error_response = _run_error_response(result)
     if error_response is not None:
         return error_response
+    confirm_layer.record_write_confirmed(
+        request, confirm_entry,
+        execution_ref=str((result or {}).get("run_id") or ""),
+    )
     return JSONResponse({**result, "provider_id": checked_provider, "source_id": checked_source})
 
 
@@ -745,10 +766,15 @@ async def _decide_proposal(request: Request, proposal_id: str, action: str) -> J
         denied = _require_proposal_action(admin_main, ctx, existing["proposal"])
         if denied is not None:
             return denied
+        kind = "tracking_proposal_ignore" if action == "ignore" else "tracking_proposal_reject"
+        confirm_entry, denied = confirm_layer.confirm_gate(request, kind, proposal_id, body)
+        if denied is not None:
+            return denied
         updated = store.decide_proposal(
             admin_main.ADMIN_DB, proposal_id, action=action, reason=reason,
             actor_id=admin_main._actor_id(ctx), now_iso=_now_iso(),
         )
+        confirm_layer.record_write_confirmed(request, confirm_entry, execution_ref=proposal_id)
         return JSONResponse(_detail_payload(updated, ok=True))
     except ApiError as exc:
         return _json_error(exc)

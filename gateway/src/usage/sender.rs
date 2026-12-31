@@ -174,6 +174,8 @@ impl UsageFact {
             "latency_ms": self.latency_ms,
             "ttft_ms": self.ttft_ms,
             "status_code": self.status_code,
+            "upstream_attempts": self.upstream_attempts,
+            "circuit_probe": self.circuit_probe.map(|probe| probe.as_str()),
         })
         .to_string()
     }

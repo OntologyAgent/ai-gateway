@@ -1,12 +1,15 @@
 /** V1.2 管理面接口：模型组 / 配额 / 路由策略 / 被拒记录 / 告警通知 / 找回密码。 */
+import { confirmHeaders } from "@/lib/confirm";
 
 const BASE = import.meta.env.VITE_ADMIN_API_BASE ?? "";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(BASE + path, {
-    headers: { Accept: "application/json", ...(init?.body ? { "Content-Type": "application/json" } : {}) },
-    ...init,
-  });
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    ...(init?.body ? { "Content-Type": "application/json" } : {}),
+    ...((init?.headers as Record<string, string> | undefined) ?? {}),
+  };
+  const res = await fetch(BASE + path, { ...init, headers });
   if (res.status === 401) {
     window.dispatchEvent(new Event("agw:unauthorized"));
     throw new Error("会话已失效");
@@ -67,15 +70,24 @@ export type RoutingPayload = {
   circuit: { failure_threshold: number; open_cooldown_ms: number; half_open_successes: number; half_open_permits: number };
   endpoints: { id: string; provider_id: string; model_name: string; native_format: string; priority: number; enabled: boolean }[];
 };
+export type PreviewSnapshot = {
+  loaded_at: string | null;
+  in_sync: boolean;
+  needs_reload: boolean;
+  changed_categories: string[];
+  db_error_text: string | null;
+};
 export type PreviewResult = {
   model: string;
   entry_format?: string;
   mode?: string;
   selected_endpoint_id: string | null;
   reason: string;
+  reason_text: string;
   visible?: boolean;
   failover_enabled?: boolean;
   allow_cross_provider?: boolean;
+  snapshot?: PreviewSnapshot | null;
   candidates?: {
     endpoint_id: string;
     provider: string;
@@ -85,6 +97,7 @@ export type PreviewResult = {
     circuit_state: string;
     selected: boolean;
     blocked_reason: string | null;
+    blocked_reason_text?: string | null;
   }[];
 };
 
@@ -190,23 +203,47 @@ export function fetchDeniedRequests(status?: number | null): Promise<{ sampled_a
 export function fetchAlerts(): Promise<AlertsPayload> {
   return request("/api/alerts?limit=200");
 }
-export function saveAlertChannel(body: Record<string, unknown>): Promise<{ channel: AlertChannel }> {
-  return request("/api/alerts/channels", { method: "POST", body: JSON.stringify(body) });
+export function saveAlertChannel(body: Record<string, unknown>, confirmToken?: string): Promise<{ channel: AlertChannel }> {
+  return request("/api/alerts/channels", {
+    method: "POST",
+    body: JSON.stringify(body),
+    headers: confirmHeaders(confirmToken),
+  });
 }
-export function saveAlertRule(body: Record<string, unknown>): Promise<{ rule: AlertRule }> {
-  return request("/api/alerts/rules", { method: "POST", body: JSON.stringify(body) });
+export function saveAlertRule(body: Record<string, unknown>, confirmToken?: string): Promise<{ rule: AlertRule }> {
+  return request("/api/alerts/rules", {
+    method: "POST",
+    body: JSON.stringify(body),
+    headers: confirmHeaders(confirmToken),
+  });
 }
-export function createAlertSilence(body: Record<string, unknown>): Promise<{ silence: AlertSilence }> {
-  return request("/api/alerts/silences", { method: "POST", body: JSON.stringify(body) });
+export function createAlertSilence(body: Record<string, unknown>, confirmToken?: string): Promise<{ silence: AlertSilence }> {
+  return request("/api/alerts/silences", {
+    method: "POST",
+    body: JSON.stringify(body),
+    headers: confirmHeaders(confirmToken),
+  });
 }
-export function endAlertSilence(id: string): Promise<{ ok: boolean }> {
-  return request("/api/alerts/silences/" + encodeURIComponent(id) + "/end", { method: "POST", body: "{}" });
+export function endAlertSilence(id: string, confirmToken?: string): Promise<{ ok: boolean }> {
+  return request("/api/alerts/silences/" + encodeURIComponent(id) + "/end", {
+    method: "POST",
+    body: "{}",
+    headers: confirmHeaders(confirmToken),
+  });
 }
-export function evaluateAlerts(): Promise<{ created: AlertEvent[]; evaluated: number }> {
-  return request("/api/alerts/evaluate", { method: "POST", body: "{}" });
+export function evaluateAlerts(confirmToken?: string): Promise<{ created: AlertEvent[]; evaluated: number }> {
+  return request("/api/alerts/evaluate", {
+    method: "POST",
+    body: "{}",
+    headers: confirmHeaders(confirmToken),
+  });
 }
-export function ackAlert(id: number): Promise<{ event: AlertEvent }> {
-  return request("/api/alerts/events/" + id + "/ack", { method: "POST", body: "{}" });
+export function ackAlert(id: number, confirmToken?: string): Promise<{ event: AlertEvent }> {
+  return request("/api/alerts/events/" + id + "/ack", {
+    method: "POST",
+    body: "{}",
+    headers: confirmHeaders(confirmToken),
+  });
 }
 
 export const RULE_KIND_LABEL: Record<string, string> = {

@@ -90,6 +90,8 @@ export type UsageEvent = {
   mcp_tool_calls: number | null;
   /** #352：MCP 桥接实际上游轮数（含最终回答轮；非桥接与老库为 null）。 */
   mcp_rounds: number | null;
+  upstream_attempts: number | null;
+  circuit_probe: "recovered" | "unrecovered" | "reopened" | null;
 };
 
 /** #352：按请求的 MCP 工具调用明细（不含地址、令牌、参数与结果正文）。 */

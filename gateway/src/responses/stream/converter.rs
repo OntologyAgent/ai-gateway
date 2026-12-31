@@ -331,7 +331,7 @@ impl ResponsesStreamConverter {
         Ok(vec![created, in_progress])
     }
 
-    /// `content_block_start`：开一个输出项，发 `output_item.added`（+ 文本 / 思考的内容块起始事件）。
+    /// `content_block_start`：开一个输出项，发 `response.output_item.added`（+ 文本 / 思考的内容块起始事件）。
     fn on_content_block_start(
         &mut self,
         index: u32,
@@ -565,7 +565,7 @@ impl ResponsesStreamConverter {
         }
     }
 
-    /// `content_block_stop`：闭合输出项，发各自的 done 序列 + `output_item.done`。
+    /// `content_block_stop`：闭合输出项，发各自的 done 序列 + `response.output_item.done`。
     fn on_content_block_stop(&mut self, index: u32) -> Result<Vec<String>, StreamError> {
         if self.state.ignored.contains(&index) {
             // 这个块已经被整块丢弃（记过诊断）：结束事件不再重复留痕。
@@ -710,7 +710,7 @@ impl ResponsesStreamConverter {
     /// `message_stop`：闭合还开着的块，发终止事件 + `[DONE]`。
     fn on_message_stop(&mut self) -> Result<Vec<String>, StreamError> {
         let mut frames = Vec::new();
-        // 生命周期必须闭合：`output_item.added` 之后一定有 `output_item.done`。
+        // 生命周期必须闭合：`response.output_item.added` 之后一定有 `response.output_item.done`。
         // 还没闭合的块在这里补齐 done 序列（**只闭合，不补内容**）。
         let pending = self.state.open_order.clone();
         for index in pending {
@@ -781,7 +781,7 @@ impl ResponsesStreamConverter {
 
     // ─── 增量 ────────────────────────────────────────────────────────────────
 
-    /// 文本增量 → `output_text.delta`。没有对应文本项时丢弃 + 诊断。
+    /// 文本增量 → `response.output_text.delta`。没有对应文本项时丢弃 + 诊断。
     fn text_delta(&mut self, index: u32, delta: &str) -> Result<Vec<String>, StreamError> {
         let Some((item_id, output_index)) = self.text_item(index) else {
             self.note(DIAG_UNMAPPED_DELTA, "delta.text", DiagnosticLevel::Warn);
@@ -801,7 +801,7 @@ impl ResponsesStreamConverter {
         )?])
     }
 
-    /// 工具入参增量 → `function_call_arguments.delta`。
+    /// 工具入参增量 → `response.function_call_arguments.delta`。
     fn arguments_delta(&mut self, index: u32, delta: &str) -> Result<Vec<String>, StreamError> {
         let Some((item_id, output_index)) = self.function_call_item(index) else {
             self.note(
@@ -825,7 +825,7 @@ impl ResponsesStreamConverter {
         )?])
     }
 
-    /// 思考增量 → `reasoning_summary_text.delta`。
+    /// 思考增量 → `response.reasoning_summary_text.delta`。
     fn reasoning_delta(&mut self, index: u32, delta: &str) -> Result<Vec<String>, StreamError> {
         let Some((item_id, output_index)) = self.reasoning_item(index) else {
             self.note(DIAG_UNMAPPED_DELTA, "delta.thinking", DiagnosticLevel::Warn);

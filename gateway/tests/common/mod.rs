@@ -5,11 +5,12 @@
 #![allow(dead_code)] // 共享夹具：每个集成测试文件只用到其中一部分
 
 use std::{
+    collections::HashSet,
     fs::File,
     net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
@@ -37,6 +38,7 @@ impl Drop for TestGateway {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        release_port(self.addr);
     }
 }
 
@@ -112,14 +114,37 @@ pub fn log_indicates_port_conflict(log: &str) -> bool {
     log.contains(PORT_CONFLICT_MARKER)
 }
 
+/// 本测试进程已分配但尚未释放的端口租约（#302）。
+///
+/// 只靠操作系统分配，同一进程里并行用例可能把刚释放的端口再分给另一个用例，
+/// 而前一个用例的子进程还没来得及退出。租约保证端口在夹具释放（`TestGateway` 被 drop）
+/// 前不再分给本进程的其它用例；跨进程的竞争仍由重试兜底。
+static LEASED_PORTS: LazyLock<Mutex<HashSet<u16>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
 /// 先占一个临时端口再立即释放，返回它的地址。
 ///
 /// 释放之后、网关子进程绑上之前存在竞争窗口；后果由 `spawn_gateway_with_ports` 的重试兜住。
+/// 端口会登记到进程内租约，直到对应 `TestGateway` 释放。
 pub fn reserve_port() -> SocketAddr {
-    let probe = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral loopback port");
-    let addr = probe.local_addr().expect("local_addr");
-    drop(probe);
-    addr
+    let mut leased = LEASED_PORTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    loop {
+        let probe = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral loopback port");
+        let addr = probe.local_addr().expect("local_addr");
+        drop(probe);
+        if leased.insert(addr.port()) {
+            return addr;
+        }
+    }
+}
+
+/// 归还 `reserve_port` 登记的端口租约；未登记过的地址忽略。
+pub fn release_port(addr: SocketAddr) {
+    let mut leased = LEASED_PORTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    leased.remove(&addr.port());
 }
 
 /// 只起子进程、不等就绪。供「预期启动失败」的测试使用（退出码 / stderr 断言）。
@@ -186,10 +211,47 @@ pub enum StartupFailure {
     Other(String),
 }
 
-/// 轮询 `/healthz` 直到 200。
+/// 日志里是否出现「本子进程自己」的 `listening` 记录。
 ///
-/// 子进程**确实已经退出**时立刻返回失败（不必等满超时），并按日志区分端口竞争与真实失败；
-/// 进程还活着就继续等，直到超时。
+/// 网关以 JSON 结构化日志输出 `info!(listen = %addr, "listening")`，`listen` 在
+/// `fields.listen`；只认分配地址，不认别的进程在同一端口上的响应。
+pub fn log_reports_listening(log: &str, expected: SocketAddr) -> bool {
+    log.lines().any(|line| {
+        serde_json::from_str::<Value>(line)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("fields")
+                    .and_then(|fields| fields.get("listen"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .map(|listen| listen_matches(listen, expected))
+            })
+            .unwrap_or(false)
+    })
+}
+
+/// 比对日志里的监听地址与分配的地址，兼容 IPv6 `[::1]:port` 与回环写法。
+fn listen_matches(reported: &str, expected: SocketAddr) -> bool {
+    if reported == expected.to_string() {
+        return true;
+    }
+    let Ok(actual) = reported.parse::<SocketAddr>() else {
+        return false;
+    };
+    if actual == expected {
+        return true;
+    }
+    actual.port() == expected.port()
+        && actual.ip().is_loopback()
+        && expected.ip().is_loopback()
+        && actual.ip().to_canonical() == expected.ip().to_canonical()
+}
+
+/// 轮询就绪：要求本子进程存活、日志出现自己的 `listening` 记录且 `/healthz` 返回 200。
+///
+/// 先查子进程退出并按日志区分端口竞争与真实失败；日志出现 `listening` 后探 `/healthz`，
+/// 探活成功后还要确认子进程未退出——端口上别人的 200 不能当成就绪。进程还活着就继续等，直到超时。
 pub async fn wait_healthy(gw: &mut TestGateway) -> Result<(), StartupFailure> {
     let timeout = Duration::from_millis(
         std::env::var("GATEWAY_TEST_TIMEOUT_MS")
@@ -208,12 +270,7 @@ pub async fn wait_healthy(gw: &mut TestGateway) -> Result<(), StartupFailure> {
         .expect("build probe client");
     let deadline = Instant::now() + timeout;
     loop {
-        if let Ok(resp) = client.get(format!("{}/healthz", gw.base)).send().await {
-            if resp.status() == reqwest::StatusCode::OK {
-                return Ok(());
-            }
-        }
-        // 子进程已经退出：要么端口被抢，要么真的启动失败。
+        // 先看子进程是否已经退出：要么端口被抢，要么真的启动失败。
         if let Ok(Some(_status)) = gw.child.try_wait() {
             let log = std::fs::read_to_string(&gw.log_path).unwrap_or_default();
             return Err(if log_indicates_port_conflict(&log) {
@@ -222,9 +279,26 @@ pub async fn wait_healthy(gw: &mut TestGateway) -> Result<(), StartupFailure> {
                 StartupFailure::Other(log_tail(&gw.log_path, 2048))
             });
         }
+        let log = std::fs::read_to_string(&gw.log_path).unwrap_or_default();
+        if log_reports_listening(&log, gw.addr) {
+            if let Ok(resp) = client.get(format!("{}/healthz", gw.base)).send().await {
+                if resp.status() == reqwest::StatusCode::OK {
+                    // 探活后再确认本子进程还活着，避免把刚退出进程留下的 200 当成就绪。
+                    if let Ok(None) = gw.child.try_wait() {
+                        return Ok(());
+                    }
+                    let log = std::fs::read_to_string(&gw.log_path).unwrap_or_default();
+                    return Err(if log_indicates_port_conflict(&log) {
+                        StartupFailure::PortConflict
+                    } else {
+                        StartupFailure::Other(log_tail(&gw.log_path, 2048))
+                    });
+                }
+            }
+        }
         if Instant::now() >= deadline {
             return Err(StartupFailure::Other(format!(
-                "gateway at {} not healthy within {timeout:?}; last 2 KiB of {}:\n{}",
+                "gateway at {} not healthy within {timeout:?} (no matching listening log); last 2 KiB of {}:\n{}",
                 gw.base,
                 gw.log_path.display(),
                 log_tail(&gw.log_path, 2048)

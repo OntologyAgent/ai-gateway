@@ -1,20 +1,29 @@
-import { loginAdmin } from "./login-helper.mjs";
-import { chromium } from "playwright";
-import { execFileSync } from "node:child_process";
 import path from "node:path";
+import { loginAdmin } from "./login-helper.mjs";
+import { chromium } from "./browser-runtime.mjs";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { onExit, validateBaseEnv } from "./regression-runtime.mjs";
 import { postConfirmInPage } from "./confirm-helper.mjs";
 import { tempDir } from "./test-resources.mjs";
+
 const TMP_ARTIFACTS = tempDir("agw-badge");
 
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE } = validateBaseEnv();
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const DB = path.join(LOCAL, "db", "gw-reg.db");
 const EP = "ds-form-e2e";
 
-// 夹具：确保这个接入点是启用状态，且库与网关一致
+// 夹具：确保这个接入点是启用状态，且库与网关一致；退出时（含失败/中断）恢复启用。
 execFileSync("sqlite3", [DB, "UPDATE endpoints SET enabled = 1 WHERE id = '" + EP + "';"]);
+onExit(() => {
+  try {
+    execFileSync("sqlite3", [DB, "UPDATE endpoints SET enabled = 1 WHERE id = '" + EP + "';"]);
+  } catch {
+    // 退出恢复失败不掩盖原本错误
+  }
+});
 
 const browser = await chromium.launch({ channel: "chrome" });
 const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();

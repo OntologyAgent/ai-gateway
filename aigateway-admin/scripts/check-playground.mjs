@@ -1,16 +1,18 @@
 // Playground 浏览器直连网关端到端回归：真实 uvicorn + 真实网关 + 本地假上游 + 临时库 + Playwright。
 // 覆盖：系统配置带入网关地址、浏览器 CORS 直连拉 /v1/models、三种协议发送（流式/非流式）、
 // 取消流式、HTTP 错误文案、按 x-request-id 查用量追踪卡、密钥不落存储与日志。
-import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
-import { chromium } from "playwright";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
+import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
+import { chromium } from "./browser-runtime.mjs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { freePort, nowAnchor, utcSeconds, DAY_MS } from "./test-resources.mjs";
+import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+import { nowAnchor, utcSeconds, DAY_MS } from "./test-resources.mjs";
+
+validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
@@ -24,17 +26,17 @@ function envPick(name) {
   return m ? m[1].trim().replace(/^['"]|['"]$/g, "") : "";
 }
 const KEK = process.env.AGW_KEK || envPick("AGW_KEK");
-const WORK = fs.mkdtempSync(path.join(os.tmpdir(), "agw-playground-"));
+const WORK = createTempDir("agw-playground-");
 const ADMIN_DB = path.join(WORK, "admin.db");
 const REGISTRY_DB = path.join(WORK, "reg.db");
 const KEYS_DB = path.join(WORK, "keys.db");
 const USAGE_DB = path.join(WORK, "usage.db");
 const ADMIN_LOG = path.join(WORK, "admin.log");
 const GW_LOG = path.join(WORK, "gateway.log");
-const PORT = await freePort();
+const PORT = await allocatePort();
 // 相对当前时刻生成 mock 价格的生效时间，不硬编码绝对日期。
 const PAST_AT = utcSeconds(nowAnchor() - 30 * DAY_MS);
-const GW_PORT = await freePort();
+const GW_PORT = await allocatePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const GW_BASE = "http://127.0.0.1:" + GW_PORT;
 const KEY = "sk-playground-regress-" + crypto.randomBytes(10).toString("hex");

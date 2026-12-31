@@ -2,21 +2,23 @@ import { loginAdmin } from "./login-helper.mjs";
 // M2.4 连通性测试：上游页每行的「测试」。
 // 不碰真实 DeepSeek：三个本地假上游（回 200 / 回 400 / 回 401）经真实的「预览 → 应用 → 重载」加进登记库再测；
 // 连不上的样例用库里指向死端口的 e2e-dead。探测不落用量事件——探测前后用量汇总必须不变。
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { allocatePort, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
 
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE } = validateBaseEnv();
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
-const UP_OK = 19011;
-const UP_AUTH = 19012;
-const UP_BADREQ = 19013;
-const LOG_OK = "/tmp/probe-upstream-ok.log";
-const LOG_AUTH = "/tmp/probe-upstream-auth.log";
-const LOG_BADREQ = "/tmp/probe-upstream-badreq.log";
+// 三个假上游用系统分配的空闲端口，避开正式验收 slot、生产管理面与本次回归自身地址
+const UP_OK = await allocatePort();
+const UP_AUTH = await allocatePort();
+const UP_BADREQ = await allocatePort();
+const LOG_OK = tmpFile("probe-upstream-ok.log");
+const LOG_AUTH = tmpFile("probe-upstream-auth.log");
+const LOG_BADREQ = tmpFile("probe-upstream-badreq.log");
 const DEAD_ID = "e2e-dead";
 const children = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -114,7 +116,7 @@ try {
     return { none: none.status, bad: bad.status };
   });
 
-  await page.screenshot({ path: "/tmp/m24-probe-1440.png" });
+  await page.screenshot({ path: tmpFile("m24-probe-1440.png") });
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.waitForTimeout(500);
   const drawer = page.locator('[role="dialog"]', { hasText: "Agent" });
@@ -125,7 +127,7 @@ try {
     const table = document.querySelector("table")?.parentElement;
     return { scrollW: main?.scrollWidth, clientW: main?.clientWidth, body: document.body.scrollWidth, tableScrollW: table?.scrollWidth, tableClientW: table?.clientWidth };
   });
-  await page.screenshot({ path: "/tmp/m24-probe-1280.png" });
+  await page.screenshot({ path: tmpFile("m24-probe-1280.png") });
 
   // ── 5. 收尾：停用这三个接入点（经真实流程），库回到原样 ──
   out.cleanup = await planApply(

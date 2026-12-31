@@ -15,6 +15,7 @@ import { fetchFormSpec, formErrorMap, validateForm, type FormSpec } from "@/lib/
 import { buildRoutingPolicyOps } from "@/lib/routingPolicy";
 import { useCan } from "@/lib/permissions";
 import { canReadProviderBalance } from "@/lib/providerBalance";
+import { fetchKeys, type VirtualKey } from "@/lib/keys";
 import {
   fetchMcpPolicy,
   fetchModelGroups,
@@ -96,7 +97,8 @@ export function Governance() {
   const [routingForm, setRoutingForm] = useState<FormState>({});
   const [routingSpec, setRoutingSpec] = useState<FormSpec | null>(null);
   const [routingErrors, setRoutingErrors] = useState<Record<string, string>>({});
-  const [previewForm, setPreviewForm] = useState({ model: "", org_id: "", entry_format: "anthropic_messages" });
+  const [previewForm, setPreviewForm] = useState({ model: "", org_id: "", entry_format: "anthropic_messages", key_id: "" });
+  const [previewKeys, setPreviewKeys] = useState<VirtualKey[]>([]);
   const [preview, setPreview] = useState<PreviewResult | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
@@ -117,6 +119,9 @@ export function Governance() {
         setPreviewForm((prev) => ({ ...prev, model: prev.model || m.model_groups[0]?.id || "" }));
       })
       .catch((e: Error) => setError(e.message));
+    fetchKeys()
+      .then((res) => setPreviewKeys(res.keys))
+      .catch(() => setPreviewKeys([]));
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -300,6 +305,7 @@ export function Governance() {
       model: previewForm.model,
       org_id: previewForm.org_id || undefined,
       entry_format: previewForm.entry_format,
+      key_id: previewForm.key_id || undefined,
     })
       .then(setPreview)
       .catch((e: Error) => setPreviewError(e.message));
@@ -495,12 +501,28 @@ export function Governance() {
                   <SelectItem value="openai_responses">OpenAI Responses</SelectItem>
                 </SelectContent>
               </Select>
+              {previewKeys.length > 0 ? (
+                <Select value={previewForm.key_id || "none"} onValueChange={(v) => setPreviewForm({ ...previewForm, key_id: v === "none" ? "" : v })}>
+                  <SelectTrigger id="preview-key"><SelectValue placeholder="密钥（归属，可选）" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">不使用密钥归属</SelectItem>
+                    {previewKeys.map((k) => (
+                      <SelectItem key={k.id} value={k.id}>{k.id}{k.key_prefix ? "（" + k.key_prefix + "）" : ""}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : null}
             </div>
             <Button className="mt-3 h-8.5 bg-primary" onClick={runPreview} disabled={!previewForm.model}>预演</Button>
             {previewError ? <p className="mt-2 text-destructive">{previewError}</p> : null}
             {preview ? (
               <div className="mt-3 space-y-2 text-[length:var(--text-table)]">
-                <p>命中：<b className="font-mono">{preview.selected_endpoint_id || "无"}</b>（原因：{preview.reason}）</p>
+                {preview.snapshot?.needs_reload ? (
+                  <p className="text-warn">
+                    以网关当前已加载快照为准（加载于 {preview.snapshot.loaded_at ?? "未知"}），数据库有变更待重载
+                  </p>
+                ) : null}
+                <p>命中：<b className="font-mono">{preview.selected_endpoint_id || "无"}</b>（原因：{preview.reason_text ?? preview.reason}）</p>
                 <Table>
                   <TableHeader><TableRow><TableHead>接入点</TableHead><TableHead>服务商</TableHead><TableHead>协议</TableHead><TableHead>熔断</TableHead><TableHead>说明</TableHead></TableRow></TableHeader>
                   <TableBody>
@@ -510,7 +532,7 @@ export function Governance() {
                         <TableCell>{c.provider}</TableCell>
                         <TableCell>{c.native_format}</TableCell>
                         <TableCell>{c.circuit_state}</TableCell>
-                        <TableCell>{c.selected ? "会命中" : c.blocked_reason || "备选"}</TableCell>
+                        <TableCell>{preview.selected_endpoint_id && c.selected ? "会命中" : (c.blocked_reason_text ?? c.blocked_reason ?? "备选")}</TableCell>
                       </TableRow>
                     ))}
                   </TableBody>

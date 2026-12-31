@@ -39,6 +39,17 @@ export function skippedEndpointIds(diagnostics: string[] | undefined, endpoints:
   return skipped;
 }
 
+/** 这台接入方名下被跳过的接入点里，网关给的第一条诊断句；没被跳过返回 undefined。 */
+export function skippedDiagnostic(diagnostics: string[] | undefined, endpoints: Endpoint[]): string | undefined {
+  if (!diagnostics?.length) return undefined;
+  for (const endpoint of endpoints) {
+    const marker = "接入点 " + endpoint.id + " ";
+    const line = diagnostics.find((item) => item.includes(marker));
+    if (line) return line;
+  }
+  return undefined;
+}
+
 /** 一台接入方现在有没有可用的密钥。三处依据：库里的模式与指纹、网关自己的跳过诊断、环境变量清单。 */
 export function credentialStateOf(
   provider: Provider,
@@ -54,15 +65,19 @@ export function credentialStateOf(
   }
   const configured = refConfigured.get(provider.credential_ref);
   if (configured !== undefined) return configured ? "env" : "missing";
+  // 没有线路的接入方不会出现在网关按已加载线路生成的凭证清单里；没存库就是缺密钥，不能判成未知
+  if (ownEndpoints.length === 0) return "missing";
   // 老行、又读不到环境变量清单（网关没开 / 没重载）：只能说不知道
   return "unknown";
 }
 
-/** 凭证那句人话：带掩码就附上，方便对「是不是换了那把」。 */
-export function credentialDetail(provider: Provider, state: CredentialState): string {
+/** 凭证那句人话：带掩码就附上，方便对「是不是换了那把」。
+ *  被网关跳过时优先用网关的诊断句（缺密文、缺总钥匙、解不开、环境变量没设四类原因不混写），没有才退回按库内字段推断。 */
+export function credentialDetail(provider: Provider, state: CredentialState, diagnostic?: string): string {
   if (state === "stored") return provider.credential_hint ?? "已存库";
   if (state === "env") return provider.credential_ref;
   if (state === "missing") {
+    if (diagnostic) return diagnostic;
     return provider.credential_mode === "stored" ? "标成存库，但库里没有密文" : "环境变量 " + provider.credential_ref + " 没设";
   }
   return "读不到网关的环境变量清单";

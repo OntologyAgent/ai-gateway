@@ -215,6 +215,49 @@ def tool_routes_for_model(args: dict) -> dict:
     }
 
 
+def tool_preview_route(args: dict) -> dict:
+    """只读选路预演：与页面 /api/routes/preview 共用校验、网关调用与中文口径。"""
+    from server.system import catalog_governance
+
+    source = args if isinstance(args, dict) else {}
+    payload = {
+        key: source[key]
+        for key in ("model", "org_id", "entry_format", "key_id")
+        if key in source and source[key] is not None
+    }
+    try:
+        status, body = asyncio.run(catalog_governance.preview_route_shared(payload))
+    except Exception:  # noqa: BLE001
+        return {"ok": False, "error": "选路预演暂时不可用，请稍后再试"}
+    if status != 200 or not isinstance(body, dict):
+        error = body.get("error") if isinstance(body, dict) else None
+        detail = body.get("detail") if isinstance(body, dict) else None
+        if error == "invalid_parameters":
+            if detail == "model 必填":
+                message = "模型（model）必填"
+            else:
+                message = "参数不合法：" + str(detail or "请检查模型与参数")
+        elif error == "invalid_entry_format":
+            message = "入口协议不合法：只能是 anthropic_messages / openai_chat / openai_responses"
+        elif error == "key_not_found":
+            message = "找不到这个密钥：" + str(detail or "")
+        elif error == "admin_token_not_configured":
+            message = "管理面没有配网关管理令牌"
+        elif error == "gateway_unreachable":
+            message = "网关不可达"
+        elif error == "gateway_auth_failed":
+            message = "网关管理令牌错误（管理面与网关不一致）"
+        elif error == "gateway_rejected":
+            message = "网关拒绝了预演请求：" + str(detail or "")
+        else:
+            message = "选路预演失败：" + str(error or status)
+        return {"ok": False, "error": message}
+    result = dict(body)
+    result["ok"] = True
+    result["note"] = "基于网关已加载快照；只读，不发真实请求。"
+    return result
+
+
 def tool_probe_endpoint(args: dict) -> dict:
     """对指定接入点发一个最小的真实请求，回报可达与否和上游状态码；不写熔断状态（M2.4）。"""
     endpoint_id = str(args.get("endpoint_id") or "").strip()
@@ -1246,28 +1289,54 @@ def tool_list_provider_balances(args: dict) -> dict:
             for entry in (raw_quota.get("pools") or [])[:5]
             if isinstance(entry, dict)
         ]
+        support = item.get("support")
+        reason = item.get("unsupported_reason")
+        if isinstance(reason, str) and reason:
+            unsupported_reason_text = provider_balance.unsupported_reason_text(reason)
+        elif support == "unknown":
+            unsupported_reason_text = provider_balance.unsupported_reason_text("presets_unavailable")
+        else:
+            unsupported_reason_text = None
+        error_code = latest.get("error_code")
+        error_text = (
+            provider_balance.error_text(error_code)
+            if isinstance(error_code, str) and error_code
+            else None
+        )
+        summary = provider_balance.provider_balance_summary(item)
         rows.append(
             {
                 "provider_id": item.get("provider_id"),
                 "provider_name": item.get("provider_name"),
                 "enabled": bool(item.get("enabled")),
-                "support": item.get("support"),
-                "unsupported_reason": item.get("unsupported_reason"),
+                "support": support,
+                "support_label": provider_balance.support_label(support),
+                "unsupported_reason": reason,
+                "unsupported_reason_text": unsupported_reason_text,
                 "latest_status": latest.get("status"),
                 "fetched_at": latest.get("fetched_at"),
-                "error_code": latest.get("error_code"),
+                "error_code": error_code,
+                "error_text": error_text,
                 "last_success_at": item.get("last_success_at"),
                 "balances": balances,
                 "quota_pools": quota_pools,
+                "quota_windows": provider_balance.derive_quota_windows(quota_pools),
+                "summary_kind": summary["summary_kind"],
+                "status_text": summary["status_text"],
+                "summary_text": summary["summary_text"],
+                "summary_value_text": summary["summary_value_text"],
+                "attentions": summary["attentions"],
             }
         )
+    entries = (payload or {}).get("providers") or []
     return {
         "ok": True,
         "sampled_at": (payload or {}).get("sampled_at"),
         "providers": rows,
         "returned": len(rows),
+        "overview": provider_balance.overview_balance_summary(entries),
         "refresh": refresh,
-        "note": "查询最新快照；仅在用户发起查询/刷新时，对查询范围内缺失或超过 5 分钟的支持类接入方自动刷新一次并重读，新鲜或不支持模板的接入方不发上游请求。",
+        "note": "查询最新快照并汇总概览计数、单接入方摘要与关注项；查询时对查询范围内缺失或超过 5 分钟的支持类接入方自动刷新一次并重读，新鲜或不支持模板的接入方不发上游请求。以上为上游接入方余额与套餐额度，不是网关本地配额、平台积分账本或估算花费。",
     }
 
 
@@ -1302,6 +1371,8 @@ def tool_query_provider_balance(args: dict) -> dict:
     payload = payload if isinstance(payload, dict) else {}
     if status == 200 and payload.get("status") == "ok":
         experimental = bool(payload.get("experimental"))
+        support = "experimental" if experimental else "supported"
+        quota = payload.get("quota") if isinstance(payload.get("quota"), dict) else {"pools": []}
         return {
             "ok": True,
             "provider_id": payload.get("provider_id"),
@@ -1309,17 +1380,20 @@ def tool_query_provider_balance(args: dict) -> dict:
             "enabled": bool(payload.get("enabled")),
             "preset_id": payload.get("preset_id"),
             "status": "ok",
-            "support": "experimental" if experimental else "supported",
+            "support": support,
+            "support_label": provider_balance.support_label(support),
             "experimental": experimental,
             "fetched_at": payload.get("fetched_at"),
             "cached": bool(payload.get("cached")),
             "balance": payload.get("balance") if isinstance(payload.get("balance"), dict) else {"items": []},
-            "quota": payload.get("quota") if isinstance(payload.get("quota"), dict) else {"pools": []},
+            "quota": quota,
+            "quota_windows": provider_balance.derive_quota_windows(quota.get("pools")),
             "history_recorded": bool(payload.get("history_recorded")),
         }
     if status == 200 and payload.get("status") == "unsupported":
         raw_reason = payload.get("reason")
         reason = raw_reason if isinstance(raw_reason, str) and raw_reason else "unsupported"
+        support = "unknown" if reason == "presets_unavailable" else "unsupported"
         return {
             "ok": True,
             "provider_id": payload.get("provider_id"),
@@ -1327,14 +1401,16 @@ def tool_query_provider_balance(args: dict) -> dict:
             "enabled": bool(payload.get("enabled")),
             "preset_id": payload.get("preset_id"),
             "status": "unsupported",
-            "support": "unknown" if reason == "presets_unavailable" else "unsupported",
+            "support": support,
+            "support_label": provider_balance.support_label(support),
             "unsupported_reason": reason,
-            "reason_text": provider_balance.ERROR_TEXT.get(reason, reason),
+            "reason_text": provider_balance.unsupported_reason_text(reason),
             "experimental": bool(payload.get("experimental")),
             "fetched_at": payload.get("fetched_at"),
             "cached": bool(payload.get("cached")),
             "balance": {"items": []},
             "quota": {"pools": []},
+            "quota_windows": [],
             "history_recorded": False,
         }
     raw_code = payload.get("error")
@@ -1345,14 +1421,13 @@ def tool_query_provider_balance(args: dict) -> dict:
         if isinstance(value, int) and not isinstance(value, bool):
             upstream_status = value
             break
-    error_text = provider_balance.ERROR_TEXT.get(code, code)
-    if upstream_status is not None:
-        error_text = "%s（HTTP %d）" % (error_text, upstream_status)
+    readable = provider_balance.error_text(code, upstream_status)
     return {
         "ok": False,
-        "error": error_text,
+        "error": readable,
         "code": code,
         "upstream_status": upstream_status,
+        "error_text": readable,
         "history_recorded": bool(payload.get("history_recorded")),
     }
 
@@ -2637,7 +2712,7 @@ READ_TOOLS = [
     },
     {
         "name": "list_credit_packs",
-        "summary": "积分包与充值目录：各条目版本、名称、类型（pack 固定积分包 / balance_topup 充值余额 / extra_usage 额外用量）、币种、价格与面额、有效期、购买限制、资格、应用（优先级 / 超包豁免 / 自动扣款）与退款配置、生效期和状态；可按 id / provider_id / kind 过滤。",
+        "summary": "平台积分账本与积分包目录：各条目版本、名称、类型（pack 固定积分包 / balance_topup 充值余额 / extra_usage 额外用量）、币种、价格与面额、有效期、购买限制、资格、应用（优先级 / 超包豁免 / 自动扣款）与退款配置、生效期和状态；可按 id / provider_id / kind 过滤。属于平台积分账本口径，不是上游接入方账户余额或套餐额度。",
         "properties": {
             "id": {"type": "string", "description": "只看这个积分包条目编号；不给就全列"},
             "provider_id": {"type": "string", "description": "只看这个服务商编号；不给就全列"},
@@ -2739,7 +2814,7 @@ READ_TOOLS = [
     },
     {
         "name": "list_provider_balances",
-        "summary": "上游余额与套餐额度最新快照：各接入方的模板支持状态、最近成功查询时间、余额项（剩余 / 已用 / 总额 / 币种）与套餐额度池。查询时读取最新快照；仅在用户发起查询 / 刷新时，对查询范围内缺失或超过 5 分钟的支持类接入方按页面同一规则自动刷新一次并重读，不提供强制刷新参数。",
+        "summary": "上游余额与套餐额度最新快照与摘要：各接入方模板支持状态、最近成功查询时间、余额项（剩余 / 已用 / 总额 / 币种）与套餐额度池，以及单接入方摘要文案、关注项与顶层概览计数（已查询 / 余额不足 / 额度 ≥80% / 失败）。查询时读取最新快照；对查询范围内缺失或超过 5 分钟的支持类接入方按页面同一规则自动刷新一次并重读，不提供强制刷新参数。以上为上游接入方账户余额与套餐额度，不是网关本地配额、平台积分账本或估算花费。",
         "properties": {
             "provider_ids": {
                 "type": "string",
@@ -2801,6 +2876,22 @@ READ_TOOLS = [
         "handler": tool_routes_for_model,
     },
     {
+        "name": "preview_route",
+        "summary": "只读选路预演：按模型、组织、入口协议与可选密钥归属，返回会命中的接入点、原因与各候选状态/被排除原因（与治理页选路预演同口径，基于网关已加载快照，不发真实请求、不写库）。",
+        "properties": {
+            "model": {"type": "string", "description": "客户端模型名"},
+            "org_id": {"type": "string", "description": "组织编号（可选）"},
+            "entry_format": {
+                "type": "string",
+                "enum": ["anthropic_messages", "openai_chat", "openai_responses"],
+                "description": "入口协议，默认 anthropic_messages",
+            },
+            "key_id": {"type": "string", "description": "虚拟密钥编号（可选，用于解析归属与允许模型）"},
+        },
+        "required": ["model"],
+        "handler": tool_preview_route,
+    },
+    {
         "name": "list_keys",
         "summary": "虚拟密钥清单：脱敏前缀、主体、组织、状态、到期。不含哈希与明文。最多返回 50 条，结果可能不完整，请回虚拟密钥页面核对完整列表。",
         "properties": {
@@ -2823,7 +2914,7 @@ READ_TOOLS = [
     },
     {
         "name": "usage_summary",
-        "summary": "按统计时区自然日汇总调用数与令牌，可按日期 / 组织 / 项目 / 应用 / 密钥 / 用户 / 团队 / Agent / 模型 / 服务商分组。",
+        "summary": "按统计时区自然日汇总本地用量与估算花费（调用数与令牌），可按日期 / 组织 / 项目 / 应用 / 密钥 / 用户 / 团队 / Agent / 模型 / 服务商分组。属于网关本地口径，不是上游接入方账户余额或套餐额度。",
         "properties": {
             "window_days": {"type": "integer", "description": "最近多少个自然日（含今日，按统计时区），默认 1，最多 366"},
             "window_hours": {"type": "integer", "description": "兼容旧参数：按小时换算成天数（最多 720 小时）"},
@@ -2953,7 +3044,7 @@ READ_TOOLS = [
     },
     {
         "name": "list_quotas",
-        "summary": "V1.2 配额与限流策略：组织 / 项目 / 密钥三级、周期、请求 / 令牌 / 金额上限、速率限制、软硬限与当前用量占比。",
+        "summary": "网关本地配额与限流策略：组织 / 项目 / 密钥三级、周期、请求 / 令牌 / 金额上限、速率限制、软硬限与当前用量占比。属于网关本地配额口径，不是上游接入方账户余额或套餐额度。",
         "properties": {},
         "required": [],
         "handler": tool_list_quotas,

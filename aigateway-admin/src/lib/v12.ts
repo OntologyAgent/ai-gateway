@@ -70,15 +70,24 @@ export type RoutingPayload = {
   circuit: { failure_threshold: number; open_cooldown_ms: number; half_open_successes: number; half_open_permits: number };
   endpoints: { id: string; provider_id: string; model_name: string; native_format: string; priority: number; enabled: boolean }[];
 };
+export type PreviewSnapshot = {
+  loaded_at: string | null;
+  in_sync: boolean;
+  needs_reload: boolean;
+  changed_categories: string[];
+  db_error_text: string | null;
+};
 export type PreviewResult = {
   model: string;
   entry_format?: string;
   mode?: string;
   selected_endpoint_id: string | null;
   reason: string;
+  reason_text: string;
   visible?: boolean;
   failover_enabled?: boolean;
   allow_cross_provider?: boolean;
+  snapshot?: PreviewSnapshot | null;
   candidates?: {
     endpoint_id: string;
     provider: string;
@@ -88,6 +97,7 @@ export type PreviewResult = {
     circuit_state: string;
     selected: boolean;
     blocked_reason: string | null;
+    blocked_reason_text?: string | null;
   }[];
 };
 

@@ -1,22 +1,25 @@
 // M13.1 的回归：迁移建的库与建库脚本建的库逐表列集合一致；预览一个字节都不写；
 // 真跑一次留下版本记录与备份、重复跑是空操作；迁移时间进 /admin/schema。
 //
-// 用法：node scripts/check-migrations.mjs（不需要常驻环境：全部用临时目录与临时库，端口 18093）
+// 用法：node scripts/check-migrations.mjs（不需要常驻环境：全部用临时目录与临时库，动态端口）
 // 敏感信息：临时网关的管理令牌是脚本现生成的，不打印。
-import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { freePort } from "./test-resources.mjs";
+import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+
+validateBaseEnv();
+
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
 // 二进制位置可覆盖：车道里验的时候指向那条车道编出来的，合入之后用主工作区的。
 const BIN = process.env.AGW_GATEWAY_BIN ?? path.join(GW, "target", "debug", "ai-gateway-passthrough");
 const REGISTRY_SCHEMA = path.join(GW, "registry-schema.sql");
-const WORK = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "m13-migrations-"));
-const GW_PORT = await freePort();
+const WORK = createTempDir("m13-migrations-");
+const GW_PORT = await allocatePort();
 const ADMIN = "mig-regress-" + crypto.randomBytes(8).toString("hex");
 
 const out = {};

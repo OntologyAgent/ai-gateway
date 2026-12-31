@@ -465,6 +465,10 @@ class BalanceAutoRefreshToolTests(unittest.TestCase):
                 "provider_id", "provider_name", "enabled", "support", "unsupported_reason",
                 "latest_status", "fetched_at", "error_code", "last_success_at",
                 "balances", "quota_pools",
+                # #182：list_provider_balances 行在现有字段上补充四个展示字段（与 #182 测试 DERIVED_182_KEYS 一致）
+                "support_label", "unsupported_reason_text", "error_text", "quota_windows",
+                # #187：每行叠加行内摘要与关注项字段（保持精确集合断言）
+                "summary_kind", "status_text", "summary_text", "summary_value_text", "attentions",
             },
         )
         self.assertEqual(row["balances"][0]["remaining"], "56.78")
@@ -584,8 +588,14 @@ class BalanceAutoRefreshToolTests(unittest.TestCase):
         self._ensure_ok(refreshed)
         blocks, diag = chat_a2ui.blocks_for_tool(READ_TOOL, refreshed, "p")
         self.assertEqual(diag, [])
-        self.assertEqual(len(blocks), 1)
-        table = blocks[0]
+        # #187：余额表前增加概览摘要/需关注表、后增加本地口径提示；按标题定位余额表，不再假设只有 1 个块。
+        balance_tables = [
+            block for block in blocks
+            if block.get("component") == "Table"
+            and str(block.get("title") or "").startswith("上游余额与额度")
+        ]
+        self.assertEqual(len(balance_tables), 1, [block.get("title") for block in blocks if block.get("component") == "Table"])
+        table = balance_tables[0]
         self.assertEqual(table["component"], "Table")
         self.assertEqual(table["columns"], BALANCE_COLUMNS)
         self.assertTrue(table["title"].startswith("上游余额与额度"))
@@ -599,22 +609,44 @@ class BalanceAutoRefreshToolTests(unittest.TestCase):
             self.assertNotIn(secret, serialized)
 
         # 自动刷新失败：标题带失败提示，保留首读数据行
-        failure_result = dict(refreshed)
-        failure_result["providers"] = [
-            {
-                "provider_id": "old",
-                "provider_name": "OLD",
-                "enabled": True,
-                "support": "supported",
-                "unsupported_reason": None,
-                "latest_status": "ok",
-                "fetched_at": old_at,
-                "error_code": None,
-                "last_success_at": old_at,
-                "balances": [{"type": "wallet", "currency": "CNY", "remaining": "12.34", "total": "20.00", "used": "7.66", "unlimited": False}],
-                "quota_pools": [],
+        # #187：手工样例行补齐行内摘要字段（support_label/error_text/summary_text/attentions/quota_windows）与顶层 overview，
+        # 与真实 list_provider_balances 工具结果结构一致，避免旧字段行与新 A2UI 摘要/关注表契约不一致。
+        def overview_for(row: dict, attention: list[dict], failed: int) -> dict:
+            return {
+                "counts": {
+                    "total": 1, "queried": 1, "zero_balance": 0, "quota_high": 0,
+                    "failed": failed, "unsupported": 0, "never": 0,
+                },
+                "counts_text": f"已查询 1 · 余额不足 0 · 额度 ≥80% 0 · 失败 {failed}",
+                "no_queries": False,
+                "no_attention": not attention,
+                "empty": False,
+                "attention_total": len(attention),
+                "attention": attention,
             }
-        ]
+
+        failure_result = dict(refreshed)
+        failure_row = {
+            "provider_id": "old",
+            "provider_name": "OLD",
+            "enabled": True,
+            "support": "supported",
+            "support_label": "支持",
+            "unsupported_reason": None,
+            "unsupported_reason_text": None,
+            "latest_status": "ok",
+            "fetched_at": old_at,
+            "error_code": None,
+            "error_text": None,
+            "last_success_at": old_at,
+            "balances": [{"type": "wallet", "currency": "CNY", "remaining": "12.34", "total": "20.00", "used": "7.66", "unlimited": False}],
+            "quota_pools": [],
+            "quota_windows": [],
+            "summary_text": "上游余额：¥12.34",
+            "attentions": [],
+        }
+        failure_result["providers"] = [failure_row]
+        failure_result["overview"] = overview_for(failure_row, [], 0)
         failure_result["refresh"] = {
             "attempted": True,
             "stale_provider_ids": ["old"],
@@ -623,30 +655,52 @@ class BalanceAutoRefreshToolTests(unittest.TestCase):
         }
         blocks, diag = chat_a2ui.blocks_for_tool(READ_TOOL, failure_result, "p")
         self.assertEqual(diag, [])
-        self.assertIn("刷新", blocks[0]["title"])
-        self.assertIn("失败", blocks[0]["title"])
-        self.assertEqual(blocks[0]["columns"], BALANCE_COLUMNS)
-        self.assertEqual(len(blocks[0]["rows"]), 1)
-        self.assertEqual(blocks[0]["rows"][0][-1], old_at)
-        self.assertIn("12.34/20.00 CNY", blocks[0]["rows"][0][3])
+        failure_tables = [
+            block for block in blocks
+            if block.get("component") == "Table"
+            and str(block.get("title") or "").startswith("上游余额与额度")
+        ]
+        self.assertEqual(len(failure_tables), 1)
+        failure_table = failure_tables[0]
+        self.assertIn("刷新", failure_table["title"])
+        self.assertIn("失败", failure_table["title"])
+        self.assertEqual(failure_table["columns"], BALANCE_COLUMNS)
+        self.assertEqual(len(failure_table["rows"]), 1)
+        self.assertEqual(failure_table["rows"][0][-1], old_at)
+        self.assertIn("12.34/20.00 CNY", failure_table["rows"][0][3])
 
         # 失败快照行：显示错误原因文案、查询时间取最新值、不显示伪造 0
         failed_result = dict(refreshed)
-        failed_result["providers"] = [
-            {
-                "provider_id": "old",
-                "provider_name": "OLD",
-                "enabled": True,
-                "support": "supported",
-                "unsupported_reason": None,
-                "latest_status": "error",
-                "fetched_at": new_at,
-                "error_code": "balance_timeout",
-                "last_success_at": old_at,
-                "balances": [],
-                "quota_pools": [],
-            }
-        ]
+        error_attention = [{
+            "reason": "error",
+            "severity": 0,
+            "text": "最近查询失败：上游余额接口超时",
+            "provider_id": "old",
+            "provider_name": "OLD",
+            "fetched_at": new_at,
+            "detail": f"上次成功：{old_at}",
+        }]
+        failed_row = {
+            "provider_id": "old",
+            "provider_name": "OLD",
+            "enabled": True,
+            "support": "supported",
+            "support_label": "支持",
+            "unsupported_reason": None,
+            "unsupported_reason_text": None,
+            "latest_status": "error",
+            "fetched_at": new_at,
+            "error_code": "balance_timeout",
+            "error_text": ERROR_TEXT["balance_timeout"],
+            "last_success_at": old_at,
+            "balances": [],
+            "quota_pools": [],
+            "quota_windows": [],
+            "summary_text": "查询失败：上游余额接口超时",
+            "attentions": error_attention,
+        }
+        failed_result["providers"] = [failed_row]
+        failed_result["overview"] = overview_for(failed_row, error_attention, 1)
         failed_result["refresh"] = {
             "attempted": True,
             "stale_provider_ids": ["old"],
@@ -655,8 +709,15 @@ class BalanceAutoRefreshToolTests(unittest.TestCase):
         }
         blocks, diag = chat_a2ui.blocks_for_tool(READ_TOOL, failed_result, "p")
         self.assertEqual(diag, [])
-        self.assertEqual(blocks[0]["columns"], BALANCE_COLUMNS)
-        row = blocks[0]["rows"][0]
+        failed_tables = [
+            block for block in blocks
+            if block.get("component") == "Table"
+            and str(block.get("title") or "").startswith("上游余额与额度")
+        ]
+        self.assertEqual(len(failed_tables), 1)
+        failed_table = failed_tables[0]
+        self.assertEqual(failed_table["columns"], BALANCE_COLUMNS)
+        row = failed_table["rows"][0]
         self.assertIn(ERROR_TEXT["balance_timeout"], row[2])
         self.assertEqual(row[5], new_at)
         self.assertEqual(row[3], "—")
@@ -671,8 +732,13 @@ class BalanceAutoRefreshToolTests(unittest.TestCase):
         query.assert_not_called()
         blocks, diag = chat_a2ui.blocks_for_tool(READ_TOOL, no_refresh, "p")
         self.assertEqual(diag, [])
-        self.assertTrue(blocks[0]["title"].startswith("上游余额与额度"))
-        self.assertEqual(blocks[0]["columns"], BALANCE_COLUMNS)
+        fresh_tables = [
+            block for block in blocks
+            if block.get("component") == "Table"
+            and str(block.get("title") or "").startswith("上游余额与额度")
+        ]
+        self.assertEqual(len(fresh_tables), 1)
+        self.assertEqual(fresh_tables[0]["columns"], BALANCE_COLUMNS)
 
     def test_ac2_no_permission_does_not_read_snapshot_or_request_upstream(self) -> None:
         self.assertEqual(perm.READ_TOOL_ACTIONS.get(READ_TOOL), "provider_balance.read")

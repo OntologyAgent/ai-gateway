@@ -7,16 +7,18 @@
 // 4) 补录邮箱命中已有本地账号 -> 自动绑定并登录（path=merge, email_source=user_verified）；
 // 5) 提供商直接返回已验证邮箱命中已有本地账号 -> 免补录自动绑定（email_source=provider）。
 // 不打印密码、一次性令牌、SMTP/邮箱密钥或客户端 secret。用法：npm run build && node scripts/check-sso-email.mjs
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
+import { createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
 import { requestWithConfirm } from "./confirm-helper.mjs";
 import { unreachableUrl } from "./test-resources.mjs";
+
+validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = path.join(ROOT, "dist");
@@ -37,7 +39,7 @@ function resolvePython() {
 }
 
 const PYTHON = resolvePython();
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "agw-sso-email-"));
+const TMP = createTempDir("agw-sso-email-");
 const ADMIN_DB = path.join(TMP, "admin.db");
 const KEYS_DB = path.join(TMP, "keys.db");
 const REGISTRY_DB = path.join(TMP, "registry.db");

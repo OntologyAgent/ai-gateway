@@ -19,6 +19,7 @@ from server.chat import write as chat_write
 from server.chat.forms import WRITE_KIND_ORDER
 from server.core.v12_schema import V12_SCHEMA_SQL
 from server.tracking import store as tracking_store
+from tests.backend.portal_fixture import expected_chat_tool_count
 
 
 class ChatOpsCoverageBase(unittest.TestCase):
@@ -170,8 +171,11 @@ class ReadToolsCoverageTests(ChatOpsCoverageBase):
             len(platform_names),
             len(chat_tools.tool_schemas()) + len(chat_write.tool_schemas()) + 1,
         )
+        self.assertEqual(len(platform_names), len(set(platform_names)))
+        self.assertEqual(len(platform_names), expected_chat_tool_count("platform_admin"))
         readonly = {item["function"]["name"] for item in chat_routes._tool_schemas("internal_readonly")}
-        self.assertTrue(readonly.issubset(platform_names))
+        self.assertTrue(set(readonly).issubset(set(platform_names)))
+        self.assertEqual(len(readonly), expected_chat_tool_count("internal_readonly"))
         expected_platform_reads = {
             name for name in declared_names
             if perm.evaluate("platform_admin", perm.READ_TOOL_ACTIONS.get(name, "")).allowed
@@ -254,8 +258,16 @@ class ReadToolsCoverageTests(ChatOpsCoverageBase):
         blocks, diag = chat_a2ui.blocks_for_tool("list_provider_balances", result, "p")
         self.assertEqual(diag, [])
         # #191：表格标题会附带刷新结果，前缀保持「上游余额与额度」，列不变
-        self.assertTrue(blocks[0]["title"].startswith("上游余额与额度"), blocks[0]["title"])
-        self.assertIn("100.5/200 CNY", blocks[0]["rows"][0][3])
+        # #187：余额表前增加概览摘要/需关注表、后增加本地口径提示；按标题定位余额表，不再假设 blocks[0] 是表格。
+        balance_tables = [
+            block for block in blocks
+            if block.get("component") == "Table"
+            and str(block.get("title") or "").startswith("上游余额与额度")
+        ]
+        self.assertEqual(len(balance_tables), 1, [block.get("title") for block in blocks if block.get("component") == "Table"])
+        balance_table = balance_tables[0]
+        self.assertTrue(balance_table["title"].startswith("上游余额与额度"), balance_table["title"])
+        self.assertIn("100.5/200 CNY", balance_table["rows"][0][3])
         with mock.patch("server.system.provider_balance.latest_balances", return_value=(422, {"error": "invalid_provider_ids"})):
             bad = chat_tools.dispatch("list_provider_balances", {"provider_ids": ["Bad ID"]})
         self.assertFalse(bad["ok"])

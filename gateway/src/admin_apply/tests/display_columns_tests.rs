@@ -185,10 +185,10 @@ async fn catalog_write_without_columns_is_rejected() {
 /// 写入密钥：库里只有密文，报告与审计只出现掩码与指纹。
 #[tokio::test]
 async fn provider_secret_is_sealed_and_never_reaches_audit() {
-    std::env::set_var("AGW_KEK", "ab".repeat(32));
+    let key_text = "ab".repeat(32);
     let pool = full_pool().await;
     let plain = "sk-live-abcdefghijklmnop";
-    let applied = apply(
+    let applied = apply_with_secret(
         &pool,
         &change(
             "c_secret_1",
@@ -197,6 +197,7 @@ async fn provider_secret_is_sealed_and_never_reaches_audit() {
                 secret: plain.into(),
             }],
         ),
+        &|| crate::secret_box::SecretBox::from_key_text(&key_text),
     )
     .await
     .unwrap();
@@ -209,7 +210,7 @@ async fn provider_secret_is_sealed_and_never_reaches_audit() {
             .unwrap();
     let ciphertext = ciphertext.expect("密文要写上");
     assert_ne!(ciphertext, plain);
-    let keys = crate::secret_box::SecretBox::from_env().expect("钥匙");
+    let keys = crate::secret_box::SecretBox::from_key_text(&key_text).expect("钥匙");
     assert_eq!(keys.open(&ciphertext).expect("解回"), plain);
 
     let hint: Option<String> =
@@ -655,4 +656,329 @@ fn only_display_only_changes_spare_the_reload() {
             moved
         }),
     }));
+}
+
+/// #196 AC-1：接入方图标与品牌色写入对应列并进入审计差异，只改这两项免重载，不碰线路与密钥列。
+#[tokio::test]
+async fn provider_logo_and_color_save_audit_and_skip_reload_without_touching_routing() {
+    let pool = full_pool().await;
+    sqlx::query(
+        "INSERT INTO endpoints VALUES ('ds-1','deepseek','m','anthropic_messages','m','https://api.example.com','chat',100,1,NULL,NULL,NULL,NULL,NULL,NULL)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE providers SET credential_hint='sk-l…mnop', credential_fingerprint='fp-1' WHERE id='deepseek'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let planned = plan(
+        &pool,
+        &change(
+            "c_196_plan",
+            vec![provider(Some("sparkles"), Some("#1F5FA8"))],
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(planned.ok, "{:?}", planned.errors);
+    assert!(!planned.reload_required, "只改接入方图标与品牌色不要求重载");
+    let first = &planned.changes[0];
+    assert_eq!(first.before.as_ref().unwrap()["logo"], json!("whale"));
+    assert_eq!(first.after.as_ref().unwrap()["logo"], json!("sparkles"));
+    assert_eq!(
+        first.after.as_ref().unwrap()["logo_color"],
+        json!("#1F5FA8")
+    );
+    let row = "SELECT logo, logo_color FROM providers WHERE id = 'deepseek'";
+    assert_eq!(
+        text(&pool, row, "logo").await.as_deref(),
+        Some("whale"),
+        "预览计划不写库"
+    );
+
+    let applied = apply(
+        &pool,
+        &change(
+            "c_196_apply",
+            vec![provider(Some("sparkles"), Some("#1F5FA8"))],
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(applied.ok, "{:?}", applied.errors);
+    assert!(!applied.reload_required);
+    assert_eq!(text(&pool, row, "logo").await.as_deref(), Some("sparkles"));
+    assert_eq!(
+        text(&pool, row, "logo_color").await.as_deref(),
+        Some("#1F5FA8")
+    );
+
+    let audit = text(
+        &pool,
+        "SELECT changes_json FROM admin_changes WHERE change_id = 'c_196_apply'",
+        "changes_json",
+    )
+    .await
+    .unwrap();
+    let recorded: serde_json::Value = serde_json::from_str(&audit).unwrap();
+    assert_eq!(recorded[0]["diff"]["logo"], json!(["whale", "sparkles"]));
+    assert_eq!(
+        recorded[0]["diff"]["logo_color"],
+        json!(["#4d6bfe", "#1F5FA8"]),
+        "审计记录图标与品牌色两项差异"
+    );
+
+    let endpoint_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM endpoints")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(endpoint_count, 1, "改展示字段不增删线路");
+    let priority: i64 = sqlx::query_scalar("SELECT priority FROM endpoints WHERE id = 'ds-1'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(priority, 100, "改展示字段不改选路优先级");
+    assert_eq!(
+        text(
+            &pool,
+            "SELECT credential_hint FROM providers WHERE id = 'deepseek'",
+            "credential_hint"
+        )
+        .await
+        .as_deref(),
+        Some("sk-l…mnop"),
+        "改展示字段不碰密钥列"
+    );
+
+    let mut renamed = provider(Some("sparkles"), Some("#1F5FA8"));
+    if let Op::ProviderUpsert { name, .. } = &mut renamed {
+        *name = "DeepSeek 新名".into();
+    }
+    let needs = plan(&pool, &change("c_196_rename", vec![renamed]))
+        .await
+        .unwrap();
+    assert!(needs.ok, "{:?}", needs.errors);
+    assert!(
+        needs.reload_required,
+        "改展示名等网关会读的字段仍然要求重载"
+    );
+}
+
+/// #196 AC-2：清空图标与品牌色写 NULL、不残留旧值，审计记清空前值，且免重载。
+#[tokio::test]
+async fn provider_logo_and_color_clear_writes_null_and_audit_records_cleared() {
+    let pool = full_pool().await;
+    let planned = plan(
+        &pool,
+        &change("c_196_clear_plan", vec![provider(None, None)]),
+    )
+    .await
+    .unwrap();
+    assert!(planned.ok, "{:?}", planned.errors);
+    assert!(!planned.reload_required, "清空展示字段只动展示列");
+    assert_eq!(
+        planned.changes[0].after.as_ref().unwrap()["logo"],
+        serde_json::Value::Null
+    );
+    assert_eq!(
+        planned.changes[0].after.as_ref().unwrap()["logo_color"],
+        serde_json::Value::Null
+    );
+
+    let applied = apply(
+        &pool,
+        &change("c_196_clear_apply", vec![provider(None, None)]),
+    )
+    .await
+    .unwrap();
+    assert!(applied.ok, "{:?}", applied.errors);
+    assert!(!applied.reload_required);
+    let row = "SELECT logo, logo_color FROM providers WHERE id = 'deepseek'";
+    assert!(
+        text(&pool, row, "logo").await.is_none(),
+        "清空图标写 NULL，不残留旧值"
+    );
+    assert!(
+        text(&pool, row, "logo_color").await.is_none(),
+        "清空品牌色写 NULL，不残留旧值"
+    );
+
+    let audit = text(
+        &pool,
+        "SELECT changes_json FROM admin_changes WHERE change_id = 'c_196_clear_apply'",
+        "changes_json",
+    )
+    .await
+    .unwrap();
+    let recorded: serde_json::Value = serde_json::from_str(&audit).unwrap();
+    assert_eq!(recorded[0]["diff"]["logo"], json!(["whale", null]));
+    assert_eq!(recorded[0]["diff"]["logo_color"], json!(["#4d6bfe", null]));
+}
+
+/// #196 AC-1：非法图标名与品牌色被校验/应用拒绝并指出字段，库内原值不变。
+#[tokio::test]
+async fn provider_logo_and_color_invalid_values_are_rejected_without_write() {
+    let pool = full_pool().await;
+    let display = DisplayColumns::detect(&pool).await;
+    let errors = |op: &Op| validate_op(op, display).join("；");
+    for (op, needle) in [
+        (
+            provider(Some("https://cdn.example.com/a.png"), None),
+            "logo 是图标名",
+        ),
+        (provider(Some("Sparkles"), Some("#4d6bfe")), "logo 是图标名"),
+        (provider(None, Some("red")), "#RRGGBB"),
+        (provider(None, Some("url(javascript:alert(1))")), "#RRGGBB"),
+        (provider(None, Some("#4D6BFE12")), "#RRGGBB"),
+    ] {
+        let message = errors(&op);
+        assert!(message.contains(needle), "{message}");
+    }
+
+    let rejected = apply(
+        &pool,
+        &change("c_196_bad", vec![provider(Some("Bad Logo"), Some("red"))]),
+    )
+    .await
+    .unwrap();
+    assert!(!rejected.ok, "非法图标名/品牌色不能落库");
+    let rejection = rejected.errors.join("；");
+    assert!(rejection.contains("logo 是图标名"), "{rejection}");
+    assert!(rejection.contains("#RRGGBB"), "{rejection}");
+
+    let row = "SELECT logo, logo_color FROM providers WHERE id = 'deepseek'";
+    assert_eq!(
+        text(&pool, row, "logo").await.as_deref(),
+        Some("whale"),
+        "非法输入被拒后原图标不变"
+    );
+    assert_eq!(
+        text(&pool, row, "logo_color").await.as_deref(),
+        Some("#4d6bfe"),
+        "非法输入被拒后原品牌色不变"
+    );
+}
+
+/// AC-1/AC-2 网关第二道校验：重复模态/档位、档位上限与正整数都按字段拒绝，不静默去重。
+#[tokio::test]
+async fn display_values_reject_duplicates_limits_and_non_positive_integers() {
+    let pool = full_pool().await;
+    let display = DisplayColumns::detect(&pool).await;
+    let errors = |op: &Op| validate_op(op, display).join("；");
+
+    let duplicates = with_metadata(
+        endpoint("ds-1", 100),
+        Some(&["text", "image", "image"]),
+        None,
+        None,
+    );
+    let message = errors(&duplicates);
+    assert!(message.contains("input_modalities 有重复项"), "{message}");
+
+    let duplicate_levels = with_metadata(
+        endpoint("ds-1", 100),
+        None,
+        Some(&["low", "high", "low"]),
+        None,
+    );
+    let message = errors(&duplicate_levels);
+    assert!(message.contains("effort_levels 有重复项"), "{message}");
+
+    let mut too_many = with_metadata(endpoint("ds-1", 100), None, Some(&["low"]), None);
+    if let Op::EndpointUpsert { effort_levels, .. } = &mut too_many {
+        *effort_levels = Some((0..17).map(|index| format!("l{index}")).collect());
+    }
+    let message = errors(&too_many);
+    assert!(
+        message.contains("effort_levels 最多 16 项：17"),
+        "{message}"
+    );
+
+    let bad_default = with_metadata(
+        endpoint("ds-1", 100),
+        None,
+        Some(&["low", "high"]),
+        Some("High"),
+    );
+    let message = errors(&bad_default);
+    assert!(message.contains("effort_default 非法"), "{message}");
+
+    let mut zero_context = endpoint("ds-1", 100);
+    if let Op::EndpointUpsert { context_window, .. } = &mut zero_context {
+        *context_window = Some(0);
+    }
+    assert!(errors(&zero_context).contains("context_window 必须为正整数：0"));
+
+    let mut negative_max = endpoint("ds-1", 100);
+    if let Op::EndpointUpsert {
+        max_output_tokens, ..
+    } = &mut negative_max
+    {
+        *max_output_tokens = Some(-1);
+    }
+    assert!(errors(&negative_max).contains("max_output_tokens 必须为正整数：-1"));
+}
+
+/// AC-1/AC-2 三态落库：空档位数组落 [] 与未登记 NULL 分开；省略三键即整行清空。
+#[tokio::test]
+async fn empty_effort_levels_persist_as_empty_array_and_omitted_keys_clear() {
+    let pool = full_pool().await;
+    let only_text_no_levels =
+        with_metadata(endpoint("ds-1", 100), Some(&["text"]), Some(&[]), None);
+    let applied = apply(&pool, &change("c_no_levels", vec![only_text_no_levels]))
+        .await
+        .unwrap();
+    assert!(applied.ok, "{:?}", applied.errors);
+    assert!(
+        applied.reload_required,
+        "新建启用接入点要重载（即使只登记能力字段）"
+    );
+
+    let sql =
+        "SELECT input_modalities, effort_levels, effort_default FROM endpoints WHERE id = 'ds-1'";
+    assert_eq!(
+        text(&pool, sql, "input_modalities").await.as_deref(),
+        Some(json_text(&owned(&["text"])).as_str())
+    );
+    assert_eq!(
+        text(&pool, sql, "effort_levels").await.as_deref(),
+        Some("[]")
+    );
+    assert!(text(&pool, sql, "effort_default").await.is_none());
+
+    // 已有行只改能力字段：不解网关快照，不需要重载；空档位数组继续原样保留
+    let metadata_only = with_metadata(
+        endpoint("ds-1", 100),
+        Some(&["text", "image"]),
+        Some(&[]),
+        None,
+    );
+    let updated = apply(&pool, &change("c_metadata_only", vec![metadata_only]))
+        .await
+        .unwrap();
+    assert!(updated.ok, "{:?}", updated.errors);
+    assert!(!updated.reload_required, "只改能力字段不动网关快照");
+    assert_eq!(
+        text(&pool, sql, "input_modalities").await.as_deref(),
+        Some(json_text(&owned(&["text", "image"])).as_str())
+    );
+    assert_eq!(
+        text(&pool, sql, "effort_levels").await.as_deref(),
+        Some("[]")
+    );
+    assert!(text(&pool, sql, "effort_default").await.is_none());
+
+    let cleared = apply(
+        &pool,
+        &change("c_clear_levels", vec![endpoint("ds-1", 100)]),
+    )
+    .await
+    .unwrap();
+    assert!(cleared.ok, "{:?}", cleared.errors);
+    assert!(!cleared.reload_required, "只清展示字段也不动网关快照");
+    assert!(text(&pool, sql, "input_modalities").await.is_none());
+    assert!(text(&pool, sql, "effort_levels").await.is_none());
+    assert!(text(&pool, sql, "effort_default").await.is_none());
 }

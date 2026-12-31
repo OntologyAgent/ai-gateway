@@ -13,10 +13,14 @@ mod common;
 use std::time::Duration;
 
 use common::{
-    assert_openai_error, chat_client, read_log, spawn_chat_gateway, tcp_upstream, TestGateway,
-    UpstreamStep,
+    assert_openai_error, chat_client, mock_upstream, read_log, spawn_chat_gateway, tcp_upstream,
+    TestGateway, UpstreamStep,
 };
 use serde_json::{json, Value};
+use wiremock::{
+    matchers::{body_string_contains, method},
+    Mock, ResponseTemplate,
+};
 
 /// 虚拟 key 库里的明文 key（只进请求头，不进日志）。
 const KEY: &str = common::CHAT_KEY;
@@ -89,6 +93,26 @@ fn event_types(text: &str) -> Vec<String> {
         .into_iter()
         .filter_map(|frame| frame.event)
         .collect()
+}
+
+/// 官方 Responses 流式事件名：`event:` 行与数据 `type` 一致且带 `response.` 前缀。
+fn assert_official_event_names(text: &str) {
+    for frame in frames(text) {
+        let Some(event) = frame.event else {
+            assert_eq!(frame.data, "[DONE]", "无 event 行的只能是结束标记");
+            continue;
+        };
+        assert!(
+            event.starts_with("response."),
+            "事件名必须带官方 response. 前缀：{event}"
+        );
+        let payload: Value = serde_json::from_str(&frame.data).expect("data 是 JSON");
+        assert_eq!(
+            payload["type"],
+            json!(event),
+            "data.type 必须与 event: 行一致：{event}"
+        );
+    }
 }
 
 /// 事件序号序列。
@@ -338,6 +362,258 @@ async fn stream_tool_arguments_concatenate_into_valid_json() {
     assert_eq!(item_done["item"]["type"], json!("function_call"));
     assert_eq!(item_done["item"]["status"], json!("completed"));
     assert_eq!(item_done["item"]["arguments"], json!(concatenated));
+}
+
+/// 完整流式往返：首轮流式工具调用（官方 `response.*` 事件名）→ 回传函数调用输出
+/// → 次轮流式最终文本；两轮调用编号一致、事件顺序与终止正确。
+///
+/// 官方 `response.*` 前缀由 #294 修复后生效；#294 未合入 main 前，本用例在事件名
+/// 断言处预期失败。
+#[tokio::test]
+async fn stream_tool_roundtrip_uses_official_event_names_and_completes() {
+    let (up, base) = mock_upstream().await;
+    let tool_stream = [
+        sse(
+            "message_start",
+            json!({"type": "message_start", "message": {"id": "msg_t", "model": "claude-x"}}),
+        ),
+        sse(
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 0,
+                   "content_block": {"type": "tool_use", "id": "toolu_1",
+                                     "name": "get_weather", "input": {}}}),
+        ),
+        sse(
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+                   "delta": {"type": "input_json_delta", "partial_json": "{\"city\":\""}}),
+        ),
+        sse(
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+                   "delta": {"type": "input_json_delta", "partial_json": "北京\"}"}}),
+        ),
+        sse(
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": 0}),
+        ),
+        sse(
+            "message_delta",
+            json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}}),
+        ),
+        sse("message_stop", json!({"type": "message_stop"})),
+    ]
+    .concat();
+    let text_stream = [
+        sse(
+            "message_start",
+            json!({"type": "message_start", "message": {
+                "id": "msg_fin", "model": "claude-x",
+                "usage": {"input_tokens": 14}
+            }}),
+        ),
+        sse(
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 0,
+                   "content_block": {"type": "text", "text": ""}}),
+        ),
+        sse(
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+                   "delta": {"type": "text_delta", "text": "北京晴 "}}),
+        ),
+        sse(
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0,
+                   "delta": {"type": "text_delta", "text": "25 度"}}),
+        ),
+        sse(
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": 0}),
+        ),
+        sse(
+            "message_delta",
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"},
+                   "usage": {"output_tokens": 5}}),
+        ),
+        sse("message_stop", json!({"type": "message_stop"})),
+    ]
+    .concat();
+
+    // 次轮请求带 `tool_result`：优先返回最终文本流；首轮返回工具调用流。
+    Mock::given(method("POST"))
+        .and(body_string_contains("\"type\":\"tool_result\""))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(text_stream, "text/event-stream"))
+        .with_priority(1)
+        .mount(&up)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(tool_stream, "text/event-stream"))
+        .with_priority(2)
+        .mount(&up)
+        .await;
+    let (_db, gw) = spawn_chat_gateway(&base, &[]).await;
+
+    let tools = json!([{
+        "type": "function",
+        "name": "get_weather",
+        "description": "查天气",
+        "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}
+    }]);
+    // ① 首轮：流式工具调用。
+    let first_body =
+        json!({"model": "gpt-5", "input": "北京天气", "tools": tools, "stream": true}).to_string();
+    let (status, first_stream, _) = post_stream(&gw, &first_body).await;
+    assert_eq!(status, 200, "first_stream={first_stream}");
+
+    assert_eq!(
+        event_types(&first_stream),
+        vec![
+            "response.created",
+            "response.in_progress",
+            "response.output_item.added",
+            "response.function_call_arguments.delta",
+            "response.function_call_arguments.delta",
+            "response.function_call_arguments.done",
+            "response.output_item.done",
+            "response.completed",
+        ],
+        "首轮工具流事件序列: {first_stream}"
+    );
+    assert_official_event_names(&first_stream);
+    let numbers = sequence_numbers(&first_stream);
+    assert_eq!(
+        numbers,
+        (1..=numbers.len() as u64).collect::<Vec<_>>(),
+        "序号从 1 起连续"
+    );
+    let last = frames(&first_stream).pop().expect("有帧");
+    assert!(last.event.is_none());
+    assert_eq!(last.data, "[DONE]");
+
+    let added = first_payload(&first_stream, "response.output_item.added");
+    assert_eq!(added["item"]["type"], json!("function_call"));
+    let call_id = added["item"]["call_id"]
+        .as_str()
+        .expect("function_call 带 call_id")
+        .to_string();
+    assert_eq!(call_id, "toolu_1");
+    assert_eq!(added["item"]["name"], json!("get_weather"));
+    let arguments: String = frames(&first_stream)
+        .iter()
+        .filter(|frame| frame.event.as_deref() == Some("response.function_call_arguments.delta"))
+        .map(|frame| {
+            serde_json::from_str::<Value>(&frame.data).expect("JSON")["delta"]
+                .as_str()
+                .expect("增量是字符串")
+                .to_string()
+        })
+        .collect();
+    assert_eq!(arguments, "{\"city\":\"北京\"}");
+    let parsed: Value = serde_json::from_str(&arguments).expect("拼接后是合法 JSON");
+    assert_eq!(parsed, json!({"city": "北京"}));
+    let done = first_payload(&first_stream, "response.function_call_arguments.done");
+    assert_eq!(done["arguments"], json!(arguments));
+    let item_done = first_payload(&first_stream, "response.output_item.done");
+    assert_eq!(item_done["item"]["type"], json!("function_call"));
+    assert_eq!(item_done["item"]["status"], json!("completed"));
+    assert_eq!(item_done["item"]["arguments"], json!(arguments));
+
+    // ② 次轮：回传函数调用输出，流式拿到最终文本回答。
+    let second_body = json!({
+        "model": "gpt-5",
+        "stream": true,
+        "input": [
+            {"role": "user", "content": "北京天气"},
+            {
+                "type": "function_call",
+                "call_id": call_id,
+                "name": "get_weather",
+                "arguments": arguments
+            },
+            {"type": "function_call_output", "call_id": call_id, "output": "晴 25 度"}
+        ],
+        "tools": tools
+    })
+    .to_string();
+    let (status, second_stream, _) = post_stream(&gw, &second_body).await;
+    assert_eq!(status, 200, "second_stream={second_stream}");
+
+    assert_eq!(
+        event_types(&second_stream),
+        vec![
+            "response.created",
+            "response.in_progress",
+            "response.output_item.added",
+            "response.content_part.added",
+            "response.output_text.delta",
+            "response.output_text.delta",
+            "response.output_text.done",
+            "response.content_part.done",
+            "response.output_item.done",
+            "response.completed",
+        ],
+        "次轮文本流事件序列: {second_stream}"
+    );
+    assert_official_event_names(&second_stream);
+    let numbers = sequence_numbers(&second_stream);
+    assert_eq!(
+        numbers,
+        (1..=numbers.len() as u64).collect::<Vec<_>>(),
+        "序号从 1 起连续"
+    );
+    let last = frames(&second_stream).pop().expect("有帧");
+    assert_eq!(last.data, "[DONE]");
+
+    let second_text: String = frames(&second_stream)
+        .iter()
+        .filter(|frame| frame.event.as_deref() == Some("response.output_text.delta"))
+        .map(|frame| {
+            serde_json::from_str::<Value>(&frame.data).expect("JSON")["delta"]
+                .as_str()
+                .expect("增量是字符串")
+                .to_string()
+        })
+        .collect();
+    assert_eq!(second_text, "北京晴 25 度");
+    let completed = first_payload(&second_stream, "response.completed");
+    assert_eq!(completed["response"]["status"], json!("completed"));
+    assert_eq!(completed["response"]["output"][0]["type"], json!("message"));
+    assert_eq!(
+        completed["response"]["output"][0]["content"][0]["text"],
+        json!("北京晴 25 度")
+    );
+
+    // 上游两轮请求记录：工具定义与 tool_result 调用编号一致。
+    let received = up.received_requests().await.expect("received requests");
+    assert_eq!(received.len(), 2, "两轮各一次上游请求");
+    let first_upstream: Value =
+        serde_json::from_slice(&received[0].body).expect("首轮上游请求体是 JSON");
+    assert_eq!(first_upstream["tools"][0]["name"], json!("get_weather"));
+    assert_eq!(
+        first_upstream["tools"][0]["input_schema"]["properties"]["city"]["type"],
+        json!("string")
+    );
+    let second_upstream: Value =
+        serde_json::from_slice(&received[1].body).expect("次轮上游请求体是 JSON");
+    let blocks: Vec<Value> = second_upstream["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
+        .collect();
+    let tool_use = blocks
+        .iter()
+        .find(|b| b["type"] == json!("tool_use"))
+        .expect("上游收到 tool_use");
+    assert_eq!(tool_use["id"], json!(call_id), "往返调用编号一致");
+    assert_eq!(tool_use["input"], json!({"city": "北京"}));
+    let tool_result = blocks
+        .iter()
+        .find(|b| b["type"] == json!("tool_result"))
+        .expect("上游收到 tool_result");
+    assert_eq!(tool_result["tool_use_id"], json!(call_id));
+    assert_eq!(tool_result["content"], json!("晴 25 度"));
 }
 
 // ─── 终止纪律 ────────────────────────────────────────────────────────────────

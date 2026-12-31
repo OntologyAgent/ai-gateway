@@ -428,6 +428,8 @@ class ChatReadToolDeclarationAndGuardTests(SeededPortalTestBase):
         declared = {item["name"] for item in chat_tools.DECLARATIONS}
         self.assertEqual(len(chat_tools.READ_TOOLS), len(chat_tools.DECLARATIONS))
         self.assertEqual(len(chat_tools.DECLARATIONS), len(perm.READ_TOOL_ACTIONS))
+        self.assertEqual(len(chat_tools.DECLARATIONS), len(declared))
+        self.assertEqual(set(perm.READ_TOOL_ACTIONS), declared)
         for name, action in NEW_TOOL_ACTIONS.items():
             self.assertIn(name, declared, "缺少工具声明：" + name)
             self.assertEqual(perm.READ_TOOL_ACTIONS.get(name), action, name)
@@ -449,6 +451,9 @@ class ChatReadToolDeclarationAndGuardTests(SeededPortalTestBase):
             len(chat_routes._tool_schemas("platform_admin")),
             expected_chat_tool_count("platform_admin"),
         )
+        platform_names = {item["function"]["name"] for item in chat_routes._tool_schemas("platform_admin")}
+        self.assertTrue(readonly_names.issubset(platform_names))
+        self.assertFalse(any(name.startswith("propose_") for name in readonly_names))
 
         member_names = {item["function"]["name"] for item in chat_routes._tool_schemas("internal_member")}
         for name in NEW_TOOL_ACTIONS:
@@ -489,6 +494,11 @@ class ChatReadToolDeclarationAndGuardTests(SeededPortalTestBase):
             for name in NEW_TOOL_ACTIONS:
                 self.assertIn(name, tools, (role, name))
             self.assertEqual(len(tools), expected_chat_tool_count(role), role)
+            self.assertEqual(
+                tools,
+                {item["function"]["name"] for item in chat_routes._tool_schemas(role)},
+                role,
+            )
         for role in ("internal_member", "machine"):
             self._use_role(role)
             info = await self.client.get("/api/chat/info")

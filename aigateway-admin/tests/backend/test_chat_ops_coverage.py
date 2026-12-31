@@ -125,21 +125,23 @@ class ReadToolsCoverageTests(ChatOpsCoverageBase):
     def test_read_action_mapping_and_roles(self) -> None:
         for name, action in (
             ("list_provider_balances", "provider_balance.read"),
+            ("list_provider_balance_history", "provider_balance.read"),
             ("list_tracking_sources", "config.read"),
             ("list_tracking_runs", "config.read"),
         ):
             self.assertEqual(perm.READ_TOOL_ACTIONS[name], action)
             self.assertEqual(perm.tool_action(name), action)
         readonly = [item["function"]["name"] for item in chat_routes._tool_schemas("internal_readonly")]
-        for name in ("list_provider_balances", "list_tracking_sources", "list_tracking_runs"):
+        for name in ("list_provider_balances", "list_provider_balance_history", "list_tracking_sources", "list_tracking_runs"):
             self.assertIn(name, readonly)
         member = [item["function"]["name"] for item in chat_routes._tool_schemas("internal_member")]
-        for name in ("list_provider_balances", "list_tracking_sources", "list_tracking_runs"):
+        for name in ("list_provider_balances", "list_provider_balance_history", "list_tracking_sources", "list_tracking_runs"):
             self.assertNotIn(name, member)
 
     def test_new_read_tools_role_matrix_and_direct_run_tool_guard(self) -> None:
         names = (
             "list_provider_balances",
+            "list_provider_balance_history",
             "list_tracking_sources",
             "list_tracking_runs",
             "list_alerts",
@@ -154,13 +156,18 @@ class ReadToolsCoverageTests(ChatOpsCoverageBase):
             self.assertFalse(denied["ok"], name)
             self.assertIn("权限", denied["error"])
         self.assertEqual(perm.WRITE_KIND_EXTRA_ACTIONS["subscription_lifecycle_run"], ("config.write", "reload.run"))
+        # 工具计数按合并后全集动态核对，不写死具体数字（#183 同批统一口径）。
+        declared_names = [item["name"] for item in chat_tools.DECLARATIONS]
         self.assertEqual(len(chat_tools.READ_TOOLS), len(chat_tools.DECLARATIONS))
+        self.assertEqual(len(chat_tools.READ_TOOLS), len(chat_tools.handlers()))
+        self.assertEqual(len(declared_names), len(set(declared_names)))
+        self.assertEqual(set(perm.READ_TOOL_ACTIONS), set(declared_names))
         self.assertEqual(len(WRITE_KIND_ORDER), 78)
-        self.assertEqual(
-            len(chat_routes._tool_schemas("platform_admin")),
-            expected_chat_tool_count("platform_admin"),
-        )
+        platform_names = [item["function"]["name"] for item in chat_routes._tool_schemas("platform_admin")]
         readonly = [item["function"]["name"] for item in chat_routes._tool_schemas("internal_readonly")]
+        self.assertTrue(set(readonly).issubset(set(platform_names)))
+        self.assertEqual(len(platform_names), len(set(platform_names)))
+        self.assertEqual(len(platform_names), expected_chat_tool_count("platform_admin"))
         self.assertEqual(len(readonly), expected_chat_tool_count("internal_readonly"))
         self.assertFalse(any(name.startswith("propose_") for name in readonly))
 

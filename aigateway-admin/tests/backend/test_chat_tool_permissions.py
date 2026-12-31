@@ -188,6 +188,9 @@ class ChatToolTrimmingTests(ChatToolPermissionBase):
 
         self.assertEqual(counts["platform_admin"], expected_chat_tool_count("platform_admin"))
         self.assertEqual(counts["internal_readonly"], expected_chat_tool_count("internal_readonly"))
+        # 各角色工具计数按当前全集与权限矩阵动态一致（不写死具体数字）。
+        self.assertEqual(counts, {role: len(_tools_for_role(role)) for role in perm.INTERNAL_ROLES})
+        self.assertGreaterEqual(counts["platform_admin"], counts["internal_readonly"])
 
         self.role = "platform_admin"
         admin = (await self.client.get("/api/chat/info")).json()["tools"]
@@ -197,14 +200,17 @@ class ChatToolTrimmingTests(ChatToolPermissionBase):
         readonly = (await self.client.get("/api/chat/info")).json()["tools"]
         self.assertFalse(any(name.startswith("propose_") for name in readonly), readonly)
         self.assertNotIn("propose_usage_rebuild", readonly)
-        for name in ("list_keys", "usage_events", "list_auth_events", "list_provider_balances"):
+        for name in (
+            "list_keys", "usage_events", "list_auth_events",
+            "list_provider_balances", "list_provider_balance_history",
+        ):
             self.assertIn(name, readonly)
         for name in ("list_accounts", "list_permission_matrix", "probe_endpoint", "provider_model_diff"):
             self.assertNotIn(name, readonly)
 
         self.role = "cost_admin"
         cost = (await self.client.get("/api/chat/info")).json()["tools"]
-        for name in ("usage_summary", "list_prices", "propose_price_publish", "propose_cost_allocation_run"):
+        for name in ("usage_summary", "list_prices", "list_provider_balance_history", "propose_price_publish", "propose_cost_allocation_run"):
             self.assertIn(name, cost)
         for name in (
             "usage_events",
@@ -226,6 +232,7 @@ class ChatToolTrimmingTests(ChatToolPermissionBase):
         for name in (
             "probe_endpoint",
             "provider_model_diff",
+            "list_provider_balance_history",
             "propose_provider_upsert",
             "propose_reload",
             "propose_usage_rebuild",

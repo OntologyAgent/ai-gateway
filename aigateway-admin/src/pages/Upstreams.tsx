@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { ChevronDown, ChevronRight, ChevronUp, Loader2, Plus } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronUp, Loader2, Plus } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { useCan } from "@/lib/permissions";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -100,7 +100,7 @@ function ProbeLine({ probe }: { probe: ProbeState | undefined }) {
   if (probe.state === "loading") {
     return (
       <div className="mt-1 flex items-center gap-1.5 text-[length:var(--text-caption)] text-muted-foreground">
-        <Loader2 className="size-3 animate-spin" /> 测试中…
+        <Loader2 animated={false} className="size-3 animate-spin" /> 测试中…
       </div>
     );
   }
@@ -261,7 +261,7 @@ export function Upstreams() {
           </Button>
           {canWrite ? (
             <Button className="h-8.5 bg-primary" onClick={openNew}>
-              <Plus className="mr-1.5 size-3.5" /> 新增接入点
+              <Plus animated={false} className="mr-1.5 size-3.5" /> 新增接入点
             </Button>
           ) : null}
         </div>

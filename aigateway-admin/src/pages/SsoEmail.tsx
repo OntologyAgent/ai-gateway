@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { CheckCircle2, Loader2, Mail } from "lucide-react";
+import { CheckCircle2, Loader2, Mail } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { isValidEmail, tokenFromHash } from "@/lib/onboarding";
 import {
@@ -111,7 +111,7 @@ export function SsoEmail() {
 
         {phase === "verifying" ? (
           <div className="flex items-center gap-2 text-[length:var(--text-body)] text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" />
+            <Loader2 animated={false} className="size-4 animate-spin" />
             <span>正在验证邮箱并完成登录…</span>
           </div>
         ) : null}
@@ -201,7 +201,7 @@ export function SsoEmail() {
               disabled={phase === "sending" || !email.trim()}
               className="h-9 w-full rounded-ctl bg-primary text-[length:var(--text-page-desc)]"
             >
-              {phase === "sending" ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {phase === "sending" ? <Loader2 animated={false} className="size-3.5 animate-spin" /> : null}
               {phase === "sending" ? "发送中…" : "发送验证邮件"}
             </Button>
             <Link to="/" className="block text-center text-[length:var(--text-table)] text-muted-foreground underline">

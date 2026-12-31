@@ -14,6 +14,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from server.subscriptions import cost as subscription_cost
+from server.system import write_confirm as confirm_layer
 from server.usage import summary as usage_summary
 
 router = APIRouter()
@@ -702,6 +703,11 @@ async def subscription_lifecycle_run(request: Request) -> JSONResponse:
         }
         code, message = failures.get(reason or "", ("reauth_invalid", "二次验证无效，请重新输入当前密码。"))
         return JSONResponse({"error": code, "message": message}, status_code=403)
+    confirm_entry, denied = confirm_layer.confirm_gate(
+        request, "subscription_lifecycle_run", "subscriptions", {},
+    )
+    if denied is not None:
+        return denied
     try:
         result = await lifecycle.run_once(
             main.ADMIN_DB,
@@ -720,6 +726,10 @@ async def subscription_lifecycle_run(request: Request) -> JSONResponse:
              "detail": "订阅生命周期检查失败：" + type(exc).__name__},
             status_code=503,
         )
+    confirm_layer.record_write_confirmed(
+        request, confirm_entry, execution_ref="subscriptions",
+        reload_ok=None,
+    )
     return JSONResponse(result)
 
 
@@ -921,12 +931,22 @@ async def costs_allocation_run(request: Request) -> JSONResponse:
     invalid = form_validation_error("cost_allocation_run", {"period": period})
     if invalid is not None:
         return invalid
+    confirm_entry, denied = confirm_layer.confirm_gate(
+        request, "cost_allocation_run", str(period or ""),
+        body if isinstance(body, dict) else {},
+    )
+    if denied is not None:
+        return denied
     try:
         result = main.subscription_service.run_allocation_draft(main.ADMIN_DB, main.USAGE_DB, main.REGISTRY_DB, str(period or ""), main._actor_id(ctx))
     except main.subscription_service.SubscriptionError as exc:
         return main._subscription_error_response(exc)
     except Exception as exc:  # noqa: BLE001
         return JSONResponse({"error": "cost_tables_not_ready", "detail": "分摊草稿重算失败：" + type(exc).__name__}, status_code=503)
+    confirm_layer.record_write_confirmed(
+        request, confirm_entry,
+        execution_ref=str(result.get("run_id") if isinstance(result, dict) else "") or str(period or ""),
+    )
     return JSONResponse(result)
 
 

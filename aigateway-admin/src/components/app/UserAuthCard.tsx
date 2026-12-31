@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Copy, Loader2, RefreshCw, UserPlus } from "lucide-react";
+import { Copy, Loader2, RefreshCw, UserPlus } from "pulsoicon-react";
 import {
   Dialog,
   DialogContent,
@@ -10,6 +10,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { ActionConfirmDialog } from "@/components/app/ActionConfirmDialog";
+import { useWriteConfirm } from "@/hooks/use-write-confirm";
+import type { ConfirmActionResult } from "@/lib/confirm";
 import { useCan } from "@/lib/permissions";
 import { INTERNAL_ROLE_OPTIONS, ROLE_LABELS } from "@/lib/permissions";
 import {
@@ -93,12 +96,11 @@ export function UserAuthCard({
   const [createRole, setCreateRole] = useState("internal_readonly");
   const [roleOpen, setRoleOpen] = useState(false);
   const [roleValue, setRoleValue] = useState("internal_readonly");
-  const [roleError, setRoleError] = useState<string | null>(null);
-  const [resetOpen, setResetOpen] = useState(false);
-  const [resetAdmin, setResetAdmin] = useState("");
   const [resetNew, setResetNew] = useState("");
   const [resetConfirm, setResetConfirm] = useState("");
-  const [resetError, setResetError] = useState<string | null>(null);
+  const resetNewRef = useRef("");
+  const resetConfirmRef = useRef("");
+  const writer = useWriteConfirm();
   const [confirm, setConfirm] = useState<{
     title: string;
     description: string;
@@ -170,62 +172,113 @@ export function UserAuthCard({
 
   const submitCreate = () => {
     if (!createLogin.trim()) return;
-    void run("create", async () => {
-      const res = await createAccount({
-        user_id: userId,
-        login_name: createLogin.trim(),
-        kind: userKind === "external" ? "external" : "internal",
-        display_name: createDisplay.trim(),
-        role: userKind === "external" ? undefined : createRole,
-      });
-      if (res.invite) setInviteBox({ login_name: res.account.login_name, url: window.location.origin + res.invite.link });
-      setCreateOpen(false);
-      load();
-      onChanged?.();
+    const input = {
+      user_id: userId,
+      login_name: createLogin.trim(),
+      kind: userKind === "external" ? "external" : "internal",
+      display_name: createDisplay.trim(),
+      role: userKind === "external" ? undefined : createRole,
+    };
+    writer.open({
+      kind: "account_create",
+      target: input.login_name,
+      params: { ...input, invite: true },
+      title: "确认创建账号",
+      confirmLabel: "确认创建",
+      execute: async ({ token }): Promise<ConfirmActionResult> => {
+        const res = await createAccount(input, token);
+        const invite = res.invite
+          ? { loginName: res.account.login_name, url: window.location.origin + res.invite.link }
+          : null;
+        return { ok: true, message: "已创建账号 " + res.account.login_name, data: invite ? { invite } : undefined };
+      },
+      onDone: (res) => {
+        const invite = res.data?.invite as { loginName: string; url: string } | undefined;
+        if (invite) setInviteBox({ login_name: invite.loginName, url: invite.url });
+        setCreateOpen(false);
+        load();
+        onChanged?.();
+      },
     });
   };
 
   const reissueInvite = () => {
-    void run("invite", async () => {
-      const res = await inviteAccount(userId);
-      setInviteBox({ login_name: res.account.login_name, url: window.location.origin + res.invite.link });
-      load();
-      onChanged?.();
+    writer.open({
+      kind: "account_invite",
+      target: userId,
+      params: {},
+      title: "确认重发邀请",
+      confirmLabel: "确认重发",
+      execute: async ({ token }): Promise<ConfirmActionResult> => {
+        const res = await inviteAccount(userId, token);
+        return {
+          ok: true,
+          message: "已重发邀请：" + res.account.login_name,
+          data: { invite: { loginName: res.account.login_name, url: window.location.origin + res.invite.link } },
+        };
+      },
+      onDone: (res) => {
+        const invite = res.data?.invite as { loginName: string; url: string } | undefined;
+        if (invite) setInviteBox({ login_name: invite.loginName, url: invite.url });
+        load();
+        onChanged?.();
+      },
     });
   };
 
   const submitRole = () => {
-    setRoleError(null);
-    void run("role", async () => {
-      try {
-        await setAccountRole(userId, roleValue);
+    writer.open({
+      kind: "account_role",
+      target: userId,
+      params: { role: roleValue },
+      title: "确认修改账号角色",
+      confirmLabel: "确认修改",
+      execute: async ({ token }): Promise<ConfirmActionResult> => {
+        const res = await setAccountRole(userId, roleValue, token);
+        return {
+          ok: true,
+          message:
+            "已把 " + userId + " 的角色改为 " + (ROLE_LABELS[res.account.role ?? roleValue] ?? res.account.role ?? roleValue) +
+            "，撤销会话 " + (res.revoked_sessions ?? 0) + " 个",
+        };
+      },
+      onDone: () => {
         setRoleOpen(false);
         load();
         onChanged?.();
-      } catch (e) {
-        setRoleError(e instanceof Error ? e.message : "修改角色失败");
-      }
+      },
     });
   };
 
-  const submitReset = () => {
-    setResetError(null);
-    if (resetNew !== resetConfirm) {
-      setResetError("两次输入的临时密码不一致");
-      return;
-    }
-    void run("reset", async () => {
-      try {
-        await resetAccountPassword(userId, resetNew, resetAdmin);
-        setResetOpen(false);
-        setResetAdmin("");
+  const openReset = () => {
+    resetNewRef.current = "";
+    resetConfirmRef.current = "";
+    setResetNew("");
+    setResetConfirm("");
+    writer.open({
+      kind: "account_reset_password",
+      target: userId,
+      params: {},
+      title: "确认重置账号密码",
+      description: "重置后该账号全部会话撤销，对方下次登录必须改密。密码只在本次请求中使用，不进对话与日志。",
+      reauth: true,
+      reauthHint: "输入你的当前管理员密码；重置后对方下次登录必须改密。",
+      confirmLabel: "确认重置密码",
+      execute: async ({ token, password }): Promise<ConfirmActionResult> => {
+        const next = resetNewRef.current;
+        if (!next) return { ok: false, failure: "要填新临时密码" };
+        if (next !== resetConfirmRef.current) return { ok: false, failure: "两次输入的新临时密码不一致" };
+        await resetAccountPassword(userId, next, password, token);
+        return { ok: true, message: "已重置 " + userId + " 的密码并撤销其全部会话；对方下次登录必须改密" };
+      },
+      onDone: () => {
+        resetNewRef.current = "";
+        resetConfirmRef.current = "";
         setResetNew("");
         setResetConfirm("");
         load();
         onChanged?.();
-      } catch (e) {
-        setResetError(e instanceof Error ? e.message : "重置密码失败");
-      }
+      },
     });
   };
 
@@ -239,14 +292,27 @@ export function UserAuthCard({
   const toggleAccount = () => {
     if (!detail) return;
     const disabled = detail.account.status === "disabled";
-    setConfirm({
-      title: disabled ? "启用登录账号" : "停用登录账号",
+    writer.open({
+      kind: disabled ? "account_enable" : "account_disable",
+      target: userId,
+      params: {},
+      title: disabled ? "确认启用登录账号" : "确认停用登录账号",
       description: disabled
         ? "启用后该用户可重新登录；之前被停用级联停用的密钥不会自动恢复。"
         : "停用后该用户现有会话立即失效、不能登录，名下非服务账号密钥会同步停用。",
-      action: async () => {
-        if (disabled) await enableAccount(userId);
-        else await disableAccount(userId);
+      confirmLabel: disabled ? "确认启用" : "确认停用",
+      execute: async ({ token }): Promise<ConfirmActionResult> => {
+        if (disabled) {
+          const account = await enableAccount(userId, token);
+          return {
+            ok: true,
+            message: "已启用账号 " + userId + "（当前状态：" + (account.status === "active" ? "已激活" : "待激活") + "）",
+          };
+        }
+        await disableAccount(userId, token);
+        return { ok: true, message: "已停用账号 " + userId + "，其全部会话已撤销" };
+      },
+      onDone: () => {
         load();
         onChanged?.();
       },
@@ -353,13 +419,13 @@ export function UserAuthCard({
 
           {canWrite ? (
             <div className="flex flex-wrap gap-1.5">
-              <Button size="sm" variant="outline" className="h-7 text-[length:var(--text-table)]" onClick={() => { setRoleValue(account.role ?? "internal_readonly"); setRoleError(null); setRoleOpen(true); }} disabled={account.kind !== "internal" || busy !== null}>改角色</Button>
+              <Button size="sm" variant="outline" className="h-7 text-[length:var(--text-table)]" onClick={() => { setRoleValue(account.role ?? "internal_readonly"); setRoleOpen(true); }} disabled={account.kind !== "internal" || busy !== null}>改角色</Button>
               <Button size="sm" variant="outline" className="h-7 text-[length:var(--text-table)]" onClick={reissueInvite} disabled={busy !== null || account.status === "active"}>
                 <UserPlus className="mr-1 size-3" /> 重发邀请
               </Button>
-              <Button size="sm" variant="outline" className="h-7 text-[length:var(--text-table)]" onClick={() => { setResetAdmin(""); setResetNew(""); setResetConfirm(""); setResetError(null); setResetOpen(true); }} disabled={busy !== null || account.status !== "active"}>重置密码</Button>
+              <Button size="sm" variant="outline" className="h-7 text-[length:var(--text-table)]" onClick={openReset} disabled={busy !== null || account.status !== "active"}>重置密码</Button>
               <Button size="sm" variant="outline" className="h-7 text-[length:var(--text-table)]" onClick={generateResetLink} disabled={busy !== null || account.status !== "active"}>
-                {busy === "reset-link" ? <Loader2 className="mr-1 size-3 animate-spin" /> : null}生成重置链接
+                {busy === "reset-link" ? <Loader2 animated={false} className="mr-1 size-3 animate-spin" /> : null}生成重置链接
               </Button>
               <Button size="sm" variant="outline" className="h-7 text-[length:var(--text-table)]" onClick={toggleAccount} disabled={busy !== null}>
                 {account.status === "disabled" ? "启用登录账号" : "停用登录账号"}
@@ -462,7 +528,7 @@ export function UserAuthCard({
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>取消</Button>
             <Button className="bg-primary" onClick={submitCreate} disabled={!createLogin.trim() || busy === "create"}>
-              {busy === "create" ? <Loader2 className="mr-1 size-3 animate-spin" /> : null}创建并生成邀请
+              {busy === "create" ? <Loader2 animated={false} className="mr-1 size-3 animate-spin" /> : null}创建并生成邀请
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -484,7 +550,6 @@ export function UserAuthCard({
             >
               {INTERNAL_ROLE_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
             </select>
-            {roleError ? <div className="pt-2 text-destructive">{roleError}</div> : null}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setRoleOpen(false)}>取消</Button>
@@ -493,35 +558,40 @@ export function UserAuthCard({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={resetOpen} onOpenChange={setResetOpen}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle>重置登录密码</DialogTitle>
-            <DialogDescription>重置后对方下次登录必须先改密，且现有会话全部失效。需要使用你自己的当前密码再认证。</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-2 text-[length:var(--text-table)]">
-            <label className="block space-y-1">
-              你的当前密码（必填）
-              <Input id="auth-reset-admin" type="password" value={resetAdmin} onChange={(e) => setResetAdmin(e.target.value)} placeholder="输入你当前登录账号的密码" />
-            </label>
-            <label className="block space-y-1">
-              临时新密码
-              <Input id="auth-reset-new" type="password" value={resetNew} onChange={(e) => setResetNew(e.target.value)} />
-            </label>
-            <label className="block space-y-1">
-              确认临时新密码
-              <Input id="auth-reset-confirm" type="password" value={resetConfirm} onChange={(e) => setResetConfirm(e.target.value)} />
-            </label>
-            {resetError ? <div className="text-destructive">{resetError}</div> : null}
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setResetOpen(false)}>取消</Button>
-            <Button className="bg-primary" onClick={submitReset} disabled={!resetAdmin || !resetNew || busy === "reset"}>
-              {busy === "reset" ? <Loader2 className="mr-1 size-3 animate-spin" /> : null}确认重置
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <ActionConfirmDialog
+        {...writer.dialogProps}
+        extra={
+          writer.spec?.kind === "account_reset_password" ? (
+            <div className="space-y-2 text-[length:var(--text-table)]">
+              <label className="block space-y-1">
+                临时新密码（至少 12 位）
+                <Input
+                  id="auth-reset-new"
+                  type="password"
+                  value={resetNew}
+                  onChange={(e) => {
+                    resetNewRef.current = e.target.value;
+                    setResetNew(e.target.value);
+                  }}
+                />
+              </label>
+              <label className="block space-y-1">
+                确认临时新密码
+                <Input
+                  id="auth-reset-confirm"
+                  type="password"
+                  value={resetConfirm}
+                  onChange={(e) => {
+                    resetConfirmRef.current = e.target.value;
+                    setResetConfirm(e.target.value);
+                  }}
+                />
+              </label>
+            </div>
+          ) : undefined
+        }
+        extraDisabled={writer.spec?.kind === "account_reset_password" && (!resetNew || resetNew !== resetConfirm)}
+      />
 
       <Dialog open={confirm !== null} onOpenChange={(open) => { if (!open) setConfirm(null); }}>
         <DialogContent className="max-w-md">
@@ -543,7 +613,7 @@ export function UserAuthCard({
                 });
               }}
             >
-              {busy === "confirm" ? <Loader2 className="mr-1 size-3 animate-spin" /> : null}确认
+              {busy === "confirm" ? <Loader2 animated={false} className="mr-1 size-3 animate-spin" /> : null}确认
             </Button>
           </DialogFooter>
         </DialogContent>

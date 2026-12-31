@@ -80,3 +80,5 @@
 - 复跑（本地 `ad1029a7` 之上）：`.venv/bin/python -m unittest tests.backend.test_chat_balance_auto_refresh tests.backend.test_subscription_quota_window_chat tests.backend.test_chat_read_tools_coverage tests.backend.test_chat_api -v` → Ran 47 tests OK。
 
 - 补修订（2026-12-31，基于 `0aa31fa0`）：`test_ac3_specified_scope_ignores_unknown_and_whitelists_rows` 的 `list_provider_balances` 行键精确集合补入 #187 设计/测试新增五个行字段：`summary_kind`、`status_text`、`summary_text`、`summary_value_text`、`attentions`（与 `docs/test/187-balance-summary-chat.md` 的 `test_summary_fields_and_attentions_follow_page_rules` 一致；仍保持精确集合断言强度，无其它字段全集锁定）。
+
+- 再补修订（2026-12-31，基于 `ef8e6a66`）：`tests/backend/test_chat_ops_coverage.py::test_provider_balances_tool_and_a2ui` 原断言 `blocks[0]["title"].startswith("上游余额与额度")` / `blocks[0]["rows"][0][3]`；#187 实现后余额表前有概览 Text 块，改为按 `component=="Table"` 且标题前缀「上游余额与额度」定位唯一余额表（保留原标题前缀、列/单元格「100.5/200 CNY」断言强度）。

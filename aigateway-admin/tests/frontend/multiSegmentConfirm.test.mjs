@@ -605,6 +605,68 @@ test("AC-2 单段与首段未落库取消零变化、全部段完成后完成直
   }
 });
 
+// ─── AC-2 补：多段中间段重载失败结果卡/重试入口（#431 集成打回回归） ───────────
+
+test("AC-2 中间段重载失败：PlanApplyDialog 不得在重载结果确认前调用 onApplied 推进队列（Subscriptions/Providers 非末段）", () => {
+  const planDialog = readSource("components/app/PlanApplyDialog.tsx");
+  const shared = readSource("components/app/ActionConfirmDialog.tsx");
+  const subscriptions = readSource("pages/Subscriptions.tsx");
+  const providers = readSource("pages/Providers.tsx");
+  const runApply = definitionOf(planDialog, "runApply");
+  assert.ok(runApply.includes("applyChange("), "定位到 PlanApplyDialog.runApply 受控执行体");
+
+  // 集成缺陷：apply 成功但 reload 失败时，runApply 在检查重载结果前调用 onApplied 会推进多段队列并卸载结果卡。
+  const firstOnApplied = runApply.indexOf("onApplied(");
+  const reloadIdx = Math.max(
+    runApply.indexOf("result.reload"),
+    runApply.indexOf("reloadFailedOf(result)"),
+    runApply.indexOf("reloadFailed")
+  );
+  assert.equal(
+    /if\s*\(\s*stillCurrent\s*\)\s*onApplied\(\)\s*;/.test(runApply),
+    false,
+    "runApply 不得在 exit_code/重载结果检查之前无条件调用 onApplied()（中间段重载失败会丢失结果卡与重试入口）"
+  );
+  if (firstOnApplied >= 0) {
+    assert.ok(
+      reloadIdx >= 0 && firstOnApplied > reloadIdx,
+      "runApply 中任何 onApplied() 必须出现在重载结果判定之后（重载失败不得提前推进队列）"
+    );
+  } else {
+    assert.ok(
+      /onComplete|onDone|finish|advance|完成/.test(planDialog),
+      "若推进延迟到完成动作，PlanApplyDialog 必须提供显式完成/推进路径"
+    );
+  }
+  // 重载失败结果卡与重试入口由共享确认卡保留，结果态在中间段不得被按段 key 重挂载提前卸载。
+  assert.ok(shared.includes("已落库、未重载："), "共享确认卡保留已落库、未重载结果卡");
+  assert.ok(shared.includes("重试重载"), "共享确认卡保留重试重载入口");
+  assert.match(planDialog, /onRetryReload=\{retryAfterFailure\}/, "PlanApplyDialog 保留重试重载回调");
+  assert.match(planDialog, /key=\{segmentKey\}/, "共享确认卡按段 key 重挂载（仅在推进到新段时重挂载）");
+  // 两处多段入口：队列推进在 onApplied 内；配合上面的延迟推进，非末段重载失败将保留当前段结果卡。
+  assert.match(subscriptions, /onApplied=\{\(\) => \{[\s\S]*?setQueue\(\(prev\) => prev\.slice\(1\)\)/, "Subscriptions 多段队列由 onApplied 推进");
+  assert.match(providers, /onApplied=\{\(\) => \{[\s\S]*?setQueue\(\(prev\) => prev\.slice\(1\)\)/, "Providers 多段队列由 onApplied 推进");
+});
+
+test("AC-2 中间段重试重载成功后推进队列，末段重试与结果卡不回归", () => {
+  const planDialog = readSource("components/app/PlanApplyDialog.tsx");
+  const shared = readSource("components/app/ActionConfirmDialog.tsx");
+  const retry = definitionOf(planDialog, "retryAfterFailure");
+  assert.ok(retry.includes("onRetryReload") || retry.includes("reloadGatewayState") || retry.includes("rebuildUsageDaily"), "定位到 retryAfterFailure 重试体");
+  // 重试成功后（reload.ok=true）应推进后续段：当前段仍是同一段时调用 onApplied（或等价完成推进）。
+  const retryHasSuccessAdvance = /(?:reload\.ok\s*===?\s*true|ok:\s*true)[\s\S]{0,500}?onApplied\(|onApplied\(\).*?(?:reload\.ok\s*===?\s*true|ok:\s*true)/s.test(retry);
+  const explicitCompletion = definitionOf(planDialog, "onComplete") || definitionOf(planDialog, "onDone") || definitionOf(planDialog, "finishFlow") || definitionOf(planDialog, "handleDone") || definitionOf(planDialog, "advanceQueue") || definitionOf(planDialog, "finishQueue") || definitionOf(planDialog, "advanceAfterReload");
+  const completionAdvance = /onApplied\(/.test(planDialog) && /onComplete|onDone|finishFlow|handleDone|advanceQueue|finishQueue|advanceAfterReload|onFinished/.test(planDialog);
+  assert.ok(
+    retryHasSuccessAdvance || completionAdvance || explicitCompletion.includes("onApplied("),
+    "中间段重试重载成功后必须能推进后续段（retry 成功后调用 onApplied，或显式完成/推进处理器调用 onApplied）"
+  );
+  // 重试失败仍保留失败态与重试入口（共享确认卡仅在 reloadFailed/告警时显示重试，成功时收起）。
+  assert.match(shared, /reloadFailedOf\(result\)/, "重载失败由共享函数判定");
+  assert.match(shared, /reloadFailed \|\| Boolean\(result\?\.warning\)/, "仅失败/告警显示重试重载入口");
+  assert.match(shared, /result\.reload\?\.endpoint_count/, "重试成功展示加载接入点数");
+});
+
 // ─── AC-3 既有确认卡路径与安全门禁不回归 ────────────────────────────────────
 
 test("AC-3 单段页面与 ChatUI 确认卡守卫：三项/缺项禁用/取消零变化/二次验证/重载重试不回归", () => {

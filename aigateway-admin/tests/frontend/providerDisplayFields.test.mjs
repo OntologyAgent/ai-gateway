@@ -174,10 +174,12 @@ test("AC-1 取消零变化：页面编辑抽屉与确认框取消只关闭，不
   assert.equal(sheet.includes("applyChange("), false, "编辑抽屉不直接应用变更");
 
   const dialog = readSource("components/app/PlanApplyDialog.tsx");
+  const sharedDialog = readSource("components/app/ActionConfirmDialog.tsx");
   assert.equal((dialog.match(/applyChange\(/g) ?? []).length, 1, "确认框只有确认操作会调用 applyChange");
+  assert.match(dialog, /<ActionConfirmDialog/, "确认框复用共享 ActionConfirmDialog（#235/#431）");
   assert.match(
-    dialog,
-    /onClick=\{\(\) => onOpenChange\(false\)\}\s*>\s*取消\s*<\/Button>/,
+    sharedDialog,
+    /onClick=\{\(\) => onOpenChange\(false\)\}\s*disabled=\{running\}\s*>\s*取消\s*<\/Button>/,
     "取消只关闭确认框，不触达应用"
   );
   for (const page of ["pages/Providers.tsx", "pages/ProviderDetail.tsx", "components/app/AgentPanel.tsx"]) {
@@ -189,14 +191,18 @@ test("AC-1 取消零变化：页面编辑抽屉与确认框取消只关闭，不
 
 test("AC-2 两线重载口径一致：仅展示字段免重载、启停/改名需重载并走待重载闭环", () => {
   const dialog = readSource("components/app/PlanApplyDialog.tsx");
+  const sharedDialog = readSource("components/app/ActionConfirmDialog.tsx");
+  const changeResult = readSource("lib/changeResult.ts");
   assert.match(dialog, /report\.reload_required/, "确认卡按网关报告决定是否重载");
   assert.ok(dialog.includes("需要，应用后会自动重载"), "需重载时确认卡明确提示");
   assert.ok(dialog.includes("不需要重载"), "仅展示字段变动时确认卡明确不需重载");
   assert.match(dialog, /confirmCardReady\s*\(\s*whatLine\s*,\s*modelLine\s*,\s*reloadLine\s*\)/, "确认卡三项门禁保持");
-  assert.match(dialog, /reloadDisplayFromApply\(/, "落库结果与重载结果分开显示");
-  assert.match(dialog, /reloadDisplayAfterRetry\(/, "重载失败重试结果回写结果卡");
-  assert.ok(dialog.includes("已落库、未重载"), "重载失败明确显示已落库、未重载");
-  assert.ok(dialog.includes("重试重载"), "重载失败提供重试入口");
+  assert.match(changeResult, /export function reloadDisplayFromApply\(/, "落库结果与重载结果分开显示（#235 共享结果库）");
+  assert.match(changeResult, /export function reloadDisplayAfterRetry\(/, "重载失败重试结果回写结果卡（#235 共享结果库）");
+  assert.ok(sharedDialog.includes("已落库、未重载"), "重载失败明确显示已落库、未重载");
+  assert.ok(sharedDialog.includes("重试重载"), "重载失败提供重试入口");
+  assert.match(dialog, /<ActionConfirmDialog/, "确认框复用共享 ActionConfirmDialog（#235/#431）");
+  assert.match(dialog, /onRetryReload=\{retryAfterFailure\}/, "重载失败重试回调由共享确认卡触发");
 
   for (const page of ["pages/Providers.tsx", "pages/ProviderDetail.tsx"]) {
     const source = readSource(page);

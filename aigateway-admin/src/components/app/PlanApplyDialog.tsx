@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ActionConfirmDialog } from "@/components/app/ActionConfirmDialog";
@@ -40,6 +40,7 @@ export function PlanApplyDialog({
   /** 签发用：apply 成功时把明文交给调用方。明文不进这个对话框的状态。 */
   onSecret?: (secret: string) => void;
 }) {
+  const [reportKey, setReportKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
   const [report, setReport] = useState<PlanReport | null>(null);
@@ -53,13 +54,27 @@ export function PlanApplyDialog({
   const [appliedMessage, setAppliedMessage] = useState("已落库");
 
   const opsKey = useMemo(() => (ops ? JSON.stringify(ops) : ""), [ops]);
+  // #431：当前段身份（操作内容、标题、提案、表单）构成确认会话键；切段即重挂载确认卡并重新生成计划，
+  // 旧段的结果、错误、密码与令牌不会落到新段。
+  const formKey = form ? JSON.stringify(form) : "";
+  const segmentKey = opsKey + "|" + title + "|" + (proposalId ?? "") + "|" + formKey;
+  const segmentReady = reportKey === segmentKey;
+  const segmentKeyRef = useRef(segmentKey);
+  useEffect(() => {
+    segmentKeyRef.current = segmentKey;
+  }, [segmentKey]);
   const timezoneChange = (ops ?? []).some(
     (item) => item.op === "setting.upsert" && item.key === "usage.day_offset",
   );
 
   useEffect(() => {
-    if (!open || !ops) return;
+    if (!open || !ops) {
+      setReportKey(null);
+      setLoading(false);
+      return;
+    }
     let alive = true;
+    setReportKey(null);
     setLoading(true);
     setPlanError(null);
     setReport(null);
@@ -80,6 +95,7 @@ export function PlanApplyDialog({
         setToken(res.change_token);
         setReauthRequired(Boolean(res.reauth?.required));
         setReauthOps(res.reauth?.ops ?? []);
+        setReportKey(segmentKey);
         setLoading(false);
       })
       .catch((e: Error) => {
@@ -90,9 +106,9 @@ export function PlanApplyDialog({
     return () => {
       alive = false;
     };
-    // opsKey 覆盖内容变化；ops 只在 key 变化时使用
+    // opsKey/segmentKey 覆盖内容与段身份变化；ops 只在 key 变化时使用
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, opsKey, title, proposalId, form]);
+  }, [open, opsKey, segmentKey, title, proposalId, form]);
 
   const changes = report?.changes ?? [];
   const whatLine =
@@ -117,9 +133,10 @@ export function PlanApplyDialog({
         missing: [],
       }
     : null;
-  const confirmInfo = confirm ?? fallbackConfirm;
+  const confirmInfo = segmentReady ? (confirm ?? fallbackConfirm) : null;
 
   const runApply = async (password: string): Promise<ConfirmActionResult> => {
+    const applyKey = segmentKey;
     let usableToken = token;
     let currentReport = report;
     let needReauth = reauthRequired;
@@ -162,9 +179,9 @@ export function PlanApplyDialog({
         },
         proof
       );
-      onApplied();
-      if (handedOver) onOpenChange(false);
+      // 未生效不算已应用：不推进多段队列，留在确认卡内显示失败原因供重试
       if (result.exit_code !== 0) {
+        if (handedOver) onOpenChange(false);
         const errors = result.report?.errors?.join("；") || result.detail || "退出码 " + result.exit_code;
         return { ok: false, failure: "未生效（退出码 " + result.exit_code + "）：" + errors, reload: result.reload };
       }
@@ -174,9 +191,9 @@ export function PlanApplyDialog({
         ((currentReport?.notes ?? []).length > 0 ? "；" + currentReport?.notes?.join("；") : "");
       let warning: string | undefined;
       let retryLabel: string | undefined;
+      const reloadFailed = result.reload?.called === true && result.reload?.ok === false;
       if (timezoneChange) {
         const rebuild = result?.rebuild;
-        const reloadFailed = result.reload?.called === true && result.reload?.ok === false;
         if (reloadFailed) {
           retryLabel = "重试重载并重建";
           warning = "统计时区已变更，日汇总未重建，可重试重载并重建。";
@@ -198,14 +215,21 @@ export function PlanApplyDialog({
             " 条）。";
         }
       }
-      setAppliedMessage(message);
-      return { ok: true, message, reload: result.reload, warning, retryLabel };
+      const outcome: ConfirmActionResult = { ok: true, message, reload: result.reload, warning, retryLabel };
+      // 旧段异步回执不写入新段：只有仍停留在同一段时才回写结果态或推进队列
+      const stillCurrent = segmentKeyRef.current === applyKey;
+      if (stillCurrent) setAppliedMessage(message);
+      // 重载失败时保留当前段结果卡（已落库、未重载 + 重试重载），不推进后续段；重试成功后再推进
+      if (stillCurrent && !reloadFailed) onApplied();
+      if (handedOver) onOpenChange(false);
+      return outcome;
     } catch (e) {
       return { ok: false, failure: e instanceof Error ? e.message : "应用失败" };
     }
   };
 
   const retryAfterFailure = async (): Promise<ConfirmActionResult> => {
+    const retryKey = segmentKey;
     if (timezoneChange) {
       const base = appliedMessage || "已落库";
       try {
@@ -237,7 +261,8 @@ export function PlanApplyDialog({
           rebuild?.timezone_label ??
           (typeof rebuild?.offset_minutes === "number" ? String(rebuild.offset_minutes) : "当前时区");
         const events = typeof rebuild?.events === "number" ? rebuild.events : 0;
-        onApplied();
+        // 重试重载并重建成功，且仍停留在当前段：推进后续段（多段队列由 onApplied 推进）
+        if (segmentKeyRef.current === retryKey) onApplied();
         return {
           ok: true,
           message: base + "；已保存统计时区、网关已重载、日汇总已按 " + label + " 重建（" + events + " 条）。",
@@ -273,6 +298,8 @@ export function PlanApplyDialog({
           reload: { called: true, ok: false, detail: res.detail },
         };
       }
+      // 重试重载成功，且仍停留在当前段：推进后续段（多段队列由 onApplied 推进）
+      if (segmentKeyRef.current === retryKey) onApplied();
       return {
         ok: true,
         message: appliedMessage,
@@ -294,22 +321,23 @@ export function PlanApplyDialog({
 
   return (
     <ActionConfirmDialog
+      key={segmentKey}
       open={open}
       onOpenChange={onOpenChange}
       title={title}
       description="先 dry-run 校验并算差异，确认后才落库；落库由网关二进制执行，管理面不直接写库。"
       confirm={confirmInfo}
-      loading={loading}
+      loading={loading || !segmentReady}
       previewError={planError}
       reauth={Boolean(report?.ok && reauthRequired)}
       reauthHint={reauthHint}
       confirmLabel="确认并应用"
       runningLabel={timezoneChange ? "正在保存时区、重载网关并重建用量日汇总…" : "正在落库…"}
-      extraDisabled={!report?.ok || !impact?.available || !threeReady || reason.trim().length === 0 || !token}
+      extraDisabled={!report?.ok || !impact?.available || !threeReady || reason.trim().length === 0 || !token || !segmentReady}
       onConfirm={runApply}
       onRetryReload={retryAfterFailure}
     >
-      {report ? (
+      {report && segmentReady ? (
         <div className="space-y-3">
           <div className="space-y-1.5">
             <Label htmlFor="change-reason" className="text-[length:var(--text-table)] text-ink-2">

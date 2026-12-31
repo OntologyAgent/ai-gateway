@@ -13,6 +13,14 @@ import { ProviderProbeDialog } from "@/components/app/ProviderProbeDialog";
 import { ProviderBalanceBatchDialog } from "@/components/app/ProviderBalanceBatchDialog";
 import { ProviderBalanceLine } from "@/components/app/ProviderBalanceSummaryPanel";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { fetchProviders, type Provider } from "@/lib/changes";
 import { fetchEndpoints, type Endpoint } from "@/lib/endpoints";
 import { fetchGatewayConfig } from "@/lib/gateway";
@@ -84,7 +92,15 @@ export function Providers() {
   // 所以「建接入方」与「给它配密钥、开线路」不能放同一份文档里（实测会被判「接入方不存在」）。
   const [queue, setQueue] = useState<Pending[]>([]);
   const pending = queue[0] ?? null;
-  const setPending = (next: Pending | null) => setQueue(next ? [next] : []);
+  // #431：多段进度（已落库段数 / 总段数），用于第 K/N 段提示与未完成关闭确认
+  const [appliedCount, setAppliedCount] = useState(0);
+  const [segmentTotal, setSegmentTotal] = useState(0);
+  const [confirmEndOpen, setConfirmEndOpen] = useState(false);
+  const setPending = (next: Pending | null) => {
+    setQueue(next ? [next] : []);
+    setAppliedCount(0);
+    setSegmentTotal(next ? 1 : 0);
+  };
   // WP5D-1：向导里勾选的官方计价草案，等接入配置全部落库后再打开确认面板
   const [wizardDrafts, setWizardDrafts] = useState<PricingDraft[]>([]);
   const [draftQueue, setDraftQueue] = useState<PricingDraft[]>([]);
@@ -163,6 +179,22 @@ export function Providers() {
   );
 
   const missing = rows.filter((row) => row.credential === "missing").length;
+
+  // 关闭或结束多段流程：清空未确认段并刷新页面数据；已落库段保留（不撤销、不重试）。
+  const finishQueue = () => {
+    setQueue([]);
+    setWizardDrafts([]);
+    setAppliedCount(0);
+    setSegmentTotal(0);
+    setConfirmEndOpen(false);
+    load();
+    // 配置确认框关闭后再打开草案 Sheet，避免盖住确认框的「完成」按钮
+    if (draftQueue.length > 0) {
+      setDraftSheetDrafts(draftQueue);
+      setDraftQueue([]);
+      setDraftSheetOpen(true);
+    }
+  };
 
   const balanceById = useMemo(() => {
     const map = new Map<string, ProviderBalanceLatestEntry>();
@@ -361,6 +393,8 @@ export function Providers() {
           if (rest.length > 0) steps.push({ title: "给新建的接入方配密钥与线路（第 2 段）", ops: rest });
           for (const step of postSteps ?? []) steps.push(step);
           setQueue(steps);
+          setAppliedCount(0);
+          setSegmentTotal(steps.length);
         }}
       />
 
@@ -417,26 +451,32 @@ export function Providers() {
       <PlanApplyDialog
         open={pending !== null}
         onOpenChange={(open) => {
-          if (!open) {
-            setPending(null);
-            setWizardDrafts([]);
-            // 配置确认框关闭后再打开草案 Sheet，避免盖住确认框的「完成」按钮
-            if (draftQueue.length > 0) {
-              setDraftSheetDrafts(draftQueue);
-              setDraftQueue([]);
-              setDraftSheetOpen(true);
-            }
+          if (open) return;
+          if (appliedCount === 0 || appliedCount >= segmentTotal) {
+            finishQueue();
+            return;
           }
+          // 已有前段落库且当前段未确认：先显式确认，不静默丢弃后续段
+          setConfirmEndOpen(true);
         }}
-        title={pending?.title ?? ""}
+        title={
+          pending
+            ? pending.title +
+              (segmentTotal > 1
+                ? "（第 " + Math.min(appliedCount + 1, segmentTotal) + "/" + segmentTotal + " 段）"
+                : "")
+            : ""
+        }
         ops={pending?.ops ?? null}
         form={pending?.form ?? null}
         onApplied={() => {
           // 还有下一段就接着确认；最后一段落完再重新读库；若向导选了官方计价草案，配置成功后再打开草案确认
           if (queue.length > 1) {
+            setAppliedCount((prev) => prev + 1);
             setQueue((prev) => prev.slice(1));
             return;
           }
+          setAppliedCount((prev) => prev + 1);
           load();
           if (wizardDrafts.length > 0) {
             setDraftQueue(wizardDrafts);
@@ -444,6 +484,25 @@ export function Providers() {
           }
         }}
       />
+
+      <Dialog open={confirmEndOpen} onOpenChange={(next) => { if (!next) setConfirmEndOpen(false); }}>
+        <DialogContent className="glass max-w-[560px] rounded-card border-border sm:max-w-[560px]">
+          <DialogHeader>
+            <DialogTitle className="text-[length:var(--text-dialog-title)]">还有未确认的分段</DialogTitle>
+            <DialogDescription className="text-[length:var(--text-section-title)] text-muted-foreground">
+              已完成 {appliedCount} 段、第 {appliedCount + 1} 段及后续未确认；结束流程后已落库段保留，未确认段不执行。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2">
+            <Button variant="outline" className="h-8.5" onClick={() => setConfirmEndOpen(false)}>
+              继续确认
+            </Button>
+            <Button className="h-8.5 bg-primary" onClick={finishQueue}>
+              结束流程
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <OfficialPricingDraftSheet
         open={draftSheetOpen}

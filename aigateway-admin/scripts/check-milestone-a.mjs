@@ -1,6 +1,5 @@
 import { loginAdmin } from "./login-helper.mjs";
 import { chromium } from "playwright";
-import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

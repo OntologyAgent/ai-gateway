@@ -110,7 +110,7 @@ try {
   out.rowsAfterFailed = out.failedReload && rows[0]?.change_id === out.failedReload.change_id ? 1 : 0;
 
   // ── 4. 登记库坏掉：网关重载失败，审计行也写不进去（写前校验拒绝），接口照常返回网关的结果 ──
-  fs.rmSync(TMP, { recursive: true, force: true });
+  fs.rmSync(BROKEN, { force: true });
   execFileSync("sqlite3", [REGISTRY, ".backup " + BROKEN]);
   start(BIN, [], {
     GATEWAY_LISTEN_ADDR: "127.0.0.1:" + BROKEN_GW_PORT, GATEWAY_TOKEN: "m91-client-placeholder", GATEWAY_ADMIN_TOKEN: gatewayAdmin,

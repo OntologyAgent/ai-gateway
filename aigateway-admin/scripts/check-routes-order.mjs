@@ -3,7 +3,6 @@ import { loginAdmin } from "./login-helper.mjs";
 // 制造一次真实的「库改了、没重载」：表里的行序跟着库变，「网关实际尝试顺序」必须不变并带警示；
 // 重载之后才跟着变。另验一个库里新增、网关还没加载的模型组。
 import { chromium } from "playwright";
-import fs from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";

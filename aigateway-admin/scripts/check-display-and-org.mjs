@@ -325,7 +325,7 @@ try {
   await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
 
   // ── 4. 缺展示列的老库 ──
-  fs.rmSync(TMP, { recursive: true, force: true });
+  fs.rmSync(PLAIN_REG, { force: true });
   runSql(
     PLAIN_REG,
     "CREATE TABLE providers (id TEXT PRIMARY KEY, name TEXT NOT NULL, credential_ref TEXT NOT NULL, enabled INTEGER NOT NULL);" +

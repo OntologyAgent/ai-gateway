@@ -1200,7 +1200,7 @@ def tool_list_tracking_runs(args: dict) -> dict:
 
 
 def tool_list_provider_balances(args: dict) -> dict:
-    """上游余额 / 套餐额度最新快照：只读管理库与模板目录，不调用上游余额接口、不写快照。"""
+    """上游余额 / 套餐额度最新快照：查询时对缺失或超过 5 分钟的支持类接入方按页面同一规则刷新一次并重读。"""
     from server.system import provider_balance
 
     main = _admin()
@@ -1214,7 +1214,7 @@ def tool_list_provider_balances(args: dict) -> dict:
     else:
         return {"ok": False, "error": "provider_ids 必须是接入方编号数组或逗号分隔文本"}
     try:
-        status, payload = provider_balance.latest_balances(
+        status, payload, refresh = provider_balance.latest_balances_with_auto_refresh(
             provider_ids,
             registry_db=main.REGISTRY_DB,
             admin_db=main.ADMIN_DB,
@@ -1265,7 +1265,8 @@ def tool_list_provider_balances(args: dict) -> dict:
         "sampled_at": (payload or {}).get("sampled_at"),
         "providers": rows,
         "returned": len(rows),
-        "note": "只读最新快照，不触发上游刷新；需要刷新时到接入方页面手动查询。",
+        "refresh": refresh,
+        "note": "查询最新快照；仅在用户发起查询/刷新时，对查询范围内缺失或超过 5 分钟的支持类接入方自动刷新一次并重读，新鲜或不支持模板的接入方不发上游请求。",
     }
 
 
@@ -2593,7 +2594,7 @@ READ_TOOLS = [
     },
     {
         "name": "list_provider_balances",
-        "summary": "上游余额与套餐额度最新快照：各接入方的模板支持状态、最近成功查询时间、余额项（剩余 / 已用 / 总额 / 币种）与套餐额度池。只读，不调用上游余额接口、不写快照。",
+        "summary": "上游余额与套餐额度最新快照：各接入方的模板支持状态、最近成功查询时间、余额项（剩余 / 已用 / 总额 / 币种）与套餐额度池。查询时读取最新快照；仅在用户发起查询 / 刷新时，对查询范围内缺失或超过 5 分钟的支持类接入方按页面同一规则自动刷新一次并重读，不提供强制刷新参数。",
         "properties": {
             "provider_ids": {
                 "type": "string",

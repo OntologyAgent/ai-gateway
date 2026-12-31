@@ -19,6 +19,7 @@ registerHooks({
 });
 
 const { buildChatFormOutcome } = await import("../../src/lib/chatFormOps.ts");
+const { buildEndpointMoveOps } = await import("../../src/lib/endpointOrder.ts");
 const { buildEndpointLines, endpointLineId } = await import("../../src/lib/providerModelOps.ts");
 const { capabilitySummary, probeEndpoint, protocolLabel } = await import("../../src/lib/endpoints.ts");
 const { credentialDetail, credentialStateOf, skippedEndpointIds } = await import("../../src/lib/providers.ts");
@@ -160,11 +161,24 @@ test("AC-2 页面启停/上下移与对话改优先级/停用产出同一类变�
     upstreams,
     /setPending\(\{ title: "停用接入点 " \+ endpoint\.id, ops: \[\{ op: "endpoint\.disable", id: endpoint\.id \}\] \}\)/
   );
+  assert.match(upstreams, /import \{ buildEndpointMoveOps \} from "@\/lib\/endpointOrder"/, "页面上下移复用共享纯函数");
   assert.match(
     upstreams,
-    /ops: \[endpointOp\(current, ahead, current\.enabled\), endpointOp\(neighbor, current\.priority, neighbor\.enabled\)\]/,
-    "上下移只生成同组相邻两行的 endpoint.upsert"
+    /const moveEndpoint = \(list: Endpoint\[\], index: number, delta: number\) => \{[\s\S]{0,260}?title: \(delta < 0 \? "上移 " : "下移 "\) \+ current\.id,[\s\S]{0,120}?ops: buildEndpointMoveOps\(list, index, delta\)/,
+    "上下移只生成同组相邻两行的 endpoint.upsert（复用 buildEndpointMoveOps）"
   );
+  const group = [
+    { id: "e-204-a", priority: 100, enabled: true },
+    { id: "e-204-b", priority: 50, enabled: true },
+    { id: "e-204-c", priority: 10, enabled: true },
+  ];
+  const moved = buildEndpointMoveOps(group, 0, 1);
+  assert.equal(moved.length, 2, "上下移只生成相邻两行两条操作");
+  assert.deepEqual(moved.map((op) => op.id), ["e-204-a", "e-204-b"], "只交换相邻两行");
+  assert.ok(moved.every((op) => op.op === "endpoint.upsert"), "每条都是 endpoint.upsert");
+  assert.deepEqual(moved.map((op) => op.priority), [50, 100], "相邻两行优先级互换");
+  assert.deepEqual(buildEndpointMoveOps(group, 0, -1), [], "首行不能上移（边界不变）");
+  assert.deepEqual(buildEndpointMoveOps(group, 2, 1), [], "末行不能下移（边界不变）");
   assert.match(upstreams, /<EndpointFormSheet[\s\S]*?<PlanApplyDialog/, "页面变更进入共用预览确认框");
   assert.match(upstreams, /<PlanApplyDialog[\s\S]*?ops=\{pending\?\.ops \?\? null\}/, "页面把变更操作直接交给确认框");
 

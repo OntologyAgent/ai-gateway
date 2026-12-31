@@ -1,13 +1,14 @@
 /**
- * 对话表单动作构建：把 A2UI 表单提交的字段校验成变更文档 ops 或对话框路由结果。
- * 校验、ops 拼装与结果路由集中在这里（纯逻辑，不依赖 React/DOM、不写库）；
- * AgentPanel 只负责执行副作用：显示提示、打开确认框/对话框、设置待确认计划。
+ * 对话表单动作构建：把 A2UI 表单提交的字段校验成变更文档 ops 或确认动作描述符。
+ * 校验、ops 拼装与描述符归一集中在这里（纯逻辑，不依赖 React/DOM、不写库）；
+ * AgentPanel 只负责打开计划卡/共享确认卡与显示结果，不直接执行写接口。
  * 字段名与 admin apply 的 op 同名；表单文案、pending 标题与 ops 结构保持与拆分前逐字一致。
  */
 import { fetchBillingPlans } from "@/lib/billingPlans";
 import { parseJsonObjectField, RFC3339_SECONDS_RE } from "@/lib/formValidation";
-import { buildTrackingRunOutcome, type TrackingRunOutcome } from "@/lib/trackingChat";
+import { TRACKING_ID_RE, trackingRunTargetLabel } from "@/lib/trackingChat";
 import { deriveCredentialRef } from "@/lib/providers";
+import { buildRoutingPolicyOps } from "@/lib/routingPolicy";
 import {
   buildBillOp,
   buildBindingOp,
@@ -17,39 +18,18 @@ import {
   parseMoneyToMicros,
 } from "@/lib/subscriptions";
 
-export type AccountAction =
-  | { kind: "create"; loginName: string; accountKind: string; displayName: string; role?: string }
-  | { kind: "disable" | "enable" | "invite" | "role"; id: string; loginName: string; role?: string }
-  | { kind: "reset_password"; id: string; loginName: string };
-
-export type TrackingDecisionDraft = {
-  action: "ignore" | "reject";
-  proposalId: string;
-  title: string;
-  reason: string;
+export type ConfirmActionDescriptor = {
+  kind: string;
+  target: string;
+  params: Record<string, unknown>;
 };
-
-export type ChatApiAction =
-  | { kind: "alert_channel_upsert"; id: string; body: Record<string, unknown> }
-  | { kind: "alert_rule_upsert"; id: string; body: Record<string, unknown> }
-  | { kind: "alert_silence_add"; reason: string; hours: number; kinds: string[] }
-  | { kind: "alert_silence_end"; id: string }
-  | { kind: "alert_event_ack"; id: number }
-  | { kind: "alert_evaluate" }
-  | { kind: "cost_allocation_run"; period: string }
-  | { kind: "subscription_lifecycle_run" };
 
 export type ChatFormOutcome =
   | { type: "notice"; text: string }
   | { type: "pending"; title: string; ops: Record<string, unknown>[]; proposalId?: string }
-  | { type: "reload" }
-  | { type: "backup" }
+  | { type: "confirm"; title: string; action: ConfirmActionDescriptor; reauth?: boolean }
   | { type: "usageRebuild" }
-  | { type: "trackingDecision"; decision: TrackingDecisionDraft }
-  | { type: "accountAction"; action: AccountAction }
-  | { type: "apiAction"; action: ChatApiAction }
-  | { type: "modelSync"; providerId: string; providerName: string }
-  | TrackingRunOutcome;
+  | { type: "modelSync"; providerId: string; providerName: string };
 
 export type ChatFormValues = Record<string, string>;
 
@@ -98,70 +78,105 @@ function makeContext(name: string, values: ChatFormValues, defaults: ChatFormVal
 
 const unknownActionNotice = (name: string) => "这个动作我还不会处理：" + name;
 
-/* ── 直接产出结果的分派（打开对话框 / 特殊路由 / 订阅与成本表单） ───────────── */
+/* ── 独立确认类写操作：统一产出确认动作描述符（kind / target / params） ─────── */
+
+const confirmAction = (
+  title: string,
+  action: ConfirmActionDescriptor,
+  options: { reauth?: boolean } = {},
+): ChatFormOutcome => ({
+  type: "confirm",
+  title,
+  action,
+  ...(options.reauth ? { reauth: true } : {}),
+});
 
 const trackDecision: OutcomeHandler = (ctx) => {
   const proposalId = ctx.pick("proposal_id");
   if (!proposalId) return { type: "notice", text: "要给提案编号" };
   const reason = ctx.pick("reason");
   if (!reason) return { type: "notice", text: "忽略或驳回需要填写理由" };
-  return {
-    type: "trackingDecision",
-    decision: {
-      action: ctx.kind === "tracking_proposal_ignore" ? "ignore" : "reject",
-      proposalId,
-      title: ctx.pick("title"),
-      reason,
-    },
-  };
+  const ignore = ctx.kind === "tracking_proposal_ignore";
+  return confirmAction(ignore ? "确认忽略跟踪提案" : "确认驳回跟踪提案", {
+    kind: ignore ? "tracking_proposal_ignore" : "tracking_proposal_reject",
+    target: proposalId,
+    params: { reason },
+  });
 };
 
 const trackingRun: OutcomeHandler = (ctx) => {
-  const checked = buildTrackingRunOutcome({
-    provider_id: ctx.pick("provider_id"),
-    source_id: ctx.pick("source_id"),
+  const providerId = ctx.pick("provider_id");
+  const sourceId = ctx.pick("source_id");
+  if (providerId && !TRACKING_ID_RE.test(providerId)) {
+    return { type: "notice", text: "接入方编号非法：只允许小写字母、数字、- 和 _（1–64 位）" };
+  }
+  if (sourceId && !TRACKING_ID_RE.test(sourceId)) {
+    return { type: "notice", text: "数据源编号非法：只允许小写字母、数字、- 和 _（1–64 位）" };
+  }
+  if (sourceId && !providerId) {
+    return { type: "notice", text: "重试单个数据源时必须同时填写接入方编号" };
+  }
+  if (providerId && sourceId) {
+    const target = `${providerId}/${sourceId}`;
+    return confirmAction("确认重试数据源 " + trackingRunTargetLabel(providerId, sourceId), {
+      kind: "tracking_run",
+      target,
+      params: {},
+    });
+  }
+  const params: Record<string, unknown> = providerId ? { provider_id: providerId } : {};
+  return confirmAction("确认执行上游跟踪运行（" + trackingRunTargetLabel(providerId, sourceId) + "）", {
+    kind: "tracking_run",
+    target: providerId || "all",
+    params,
   });
-  if (!checked.ok) return { type: "notice", text: checked.notice };
-  return checked.outcome;
 };
 
 const accountCreate: OutcomeHandler = (ctx) => {
   const loginName = ctx.pick("login_name");
   if (!loginName) return { type: "notice", text: "要给登录名" };
   const accountKind = ctx.pick("kind") || "internal";
-  return {
-    type: "accountAction",
-    action: {
-      kind: "create",
-      loginName,
-      accountKind,
-      displayName: ctx.pick("display_name"),
-      role: accountKind === "internal" ? ctx.pick("role") || "internal_readonly" : undefined,
-    },
+  const role = accountKind === "internal" ? ctx.pick("role") || "internal_readonly" : undefined;
+  const params: Record<string, unknown> = {
+    login_name: loginName,
+    kind: accountKind,
+    display_name: ctx.pick("display_name"),
+    invite: true,
   };
+  if (role !== undefined) params.role = role;
+  return confirmAction("确认创建账号", {
+    kind: "account_create",
+    target: loginName,
+    params,
+  });
 };
 
-const ACCOUNT_ACTION_KIND: Record<string, "disable" | "enable" | "invite"> = {
-  account_disable: "disable",
-  account_enable: "enable",
-  account_invite: "invite",
+const accountActionTitle: Record<string, string> = {
+  account_disable: "确认停用账号",
+  account_enable: "确认启用账号",
+  account_invite: "确认重发邀请",
+  account_reset_password: "确认重置账号密码",
 };
 
 const accountToggle: OutcomeHandler = (ctx) => {
   const accountId = ctx.pick("id");
   if (!accountId) return { type: "notice", text: "要给账号编号" };
-  const loginName = ctx.pick("login_name");
-  if (ctx.kind === "account_reset_password") {
-    return { type: "accountAction", action: { kind: "reset_password", id: accountId, loginName } };
-  }
-  return { type: "accountAction", action: { kind: ACCOUNT_ACTION_KIND[ctx.kind], id: accountId, loginName } };
+  return confirmAction(
+    accountActionTitle[ctx.kind] ?? "确认账号操作",
+    { kind: ctx.kind, target: accountId, params: {} },
+    { reauth: ctx.kind === "account_reset_password" },
+  );
 };
 
 const accountRole: OutcomeHandler = (ctx) => {
   const accountId = ctx.pick("id");
   const role = ctx.pick("role");
   if (!accountId || !role) return { type: "notice", text: "要给账号编号与新角色" };
-  return { type: "accountAction", action: { kind: "role", id: accountId, loginName: ctx.pick("login_name"), role } };
+  return confirmAction("确认修改账号角色", {
+    kind: "account_role",
+    target: accountId,
+    params: { role },
+  });
 };
 
 const subscriptionCreate: OutcomeHandler = async (ctx) => {
@@ -267,14 +282,11 @@ const alertChannelUpsert: OutcomeHandler = (ctx) => {
   } else {
     return { type: "notice", text: "渠道类型只能是 webhook / feishu / wecom / email" };
   }
-  return {
-    type: "apiAction",
-    action: {
-      kind: "alert_channel_upsert",
-      id,
-      body: { id, kind, name, enabled: ctx.flag("enabled"), config },
-    },
-  };
+  return confirmAction("确认保存通知渠道", {
+    kind: "alert_channel_upsert",
+    target: id,
+    params: { id, kind, name, enabled: ctx.flag("enabled"), config },
+  });
 };
 
 const alertRuleUpsert: OutcomeHandler = (ctx) => {
@@ -294,23 +306,20 @@ const alertRuleUpsert: OutcomeHandler = (ctx) => {
   if (roles.some((role) => !["platform_admin", "ops", "cost_admin", "internal_readonly"].includes(role))) {
     return { type: "notice", text: "订阅角色只能是 platform_admin / ops / cost_admin / internal_readonly" };
   }
-  return {
-    type: "apiAction",
-    action: {
-      kind: "alert_rule_upsert",
+  return confirmAction("确认保存告警规则", {
+    kind: "alert_rule_upsert",
+    target: id,
+    params: {
       id,
-      body: {
-        id,
-        kind,
-        name,
-        enabled: ctx.flag("enabled"),
-        config: parsed.value,
-        channel_ids: splitCsv(ctx.pick("channel_ids")),
-        recipients,
-        subscriber_roles: roles,
-      },
+      kind,
+      name,
+      enabled: ctx.flag("enabled"),
+      config: parsed.value,
+      channel_ids: splitCsv(ctx.pick("channel_ids")),
+      recipients,
+      subscriber_roles: roles,
     },
-  };
+  });
 };
 
 const alertSilenceAdd: OutcomeHandler = (ctx) => {
@@ -320,36 +329,66 @@ const alertSilenceAdd: OutcomeHandler = (ctx) => {
   if (!Number.isFinite(hours) || hours <= 0 || hours > 8760) {
     return { type: "notice", text: "持续小时数要在 0 到 8760 之间" };
   }
-  return {
-    type: "apiAction",
-    action: { kind: "alert_silence_add", reason, hours, kinds: splitCsv(ctx.pick("kinds")) },
-  };
+  const start = new Date();
+  const end = new Date(start.getTime() + hours * 3_600_000);
+  return confirmAction("确认创建告警静默窗口", {
+    kind: "alert_silence_add",
+    target: "silence",
+    params: {
+      reason,
+      starts_at: start.toISOString(),
+      ends_at: end.toISOString(),
+      kinds: splitCsv(ctx.pick("kinds")),
+      hours,
+    },
+  });
 };
 
 const alertSilenceEnd: OutcomeHandler = (ctx) => {
   const id = ctx.pick("silence_id");
   if (!id) return { type: "notice", text: "要给静默窗口编号" };
-  return { type: "apiAction", action: { kind: "alert_silence_end", id } };
+  return confirmAction("确认立即结束静默窗口", {
+    kind: "alert_silence_end",
+    target: id,
+    params: {},
+  });
 };
 
 const alertEventAck: OutcomeHandler = (ctx) => {
   const raw = ctx.pick("event_id");
   if (!/^[1-9][0-9]{0,11}$/.test(raw)) return { type: "notice", text: "告警事件编号必须是正整数" };
-  return { type: "apiAction", action: { kind: "alert_event_ack", id: Number(raw) } };
+  return confirmAction("确认告警事件", {
+    kind: "alert_event_ack",
+    target: raw,
+    params: {},
+  });
 };
 
-const alertEvaluate: OutcomeHandler = () => ({ type: "apiAction", action: { kind: "alert_evaluate" } });
+const alertEvaluate: OutcomeHandler = () =>
+  confirmAction("确认立即评估告警规则", { kind: "alert_evaluate", target: "alerts", params: {} });
 
 const costAllocationRun: OutcomeHandler = (ctx) => {
   const period = ctx.pick("period");
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(period)) return { type: "notice", text: "账期格式应为 YYYY-MM" };
-  return { type: "apiAction", action: { kind: "cost_allocation_run", period } };
+  return confirmAction("确认重算分摊草稿", {
+    kind: "cost_allocation_run",
+    target: period,
+    params: { period },
+  });
 };
 
-const lifecycleRun: OutcomeHandler = () => ({
-  type: "apiAction",
-  action: { kind: "subscription_lifecycle_run" },
-});
+const lifecycleRun: OutcomeHandler = () =>
+  confirmAction(
+    "确认执行订阅生命周期检查",
+    { kind: "subscription_lifecycle_run", target: "subscriptions", params: {} },
+    { reauth: true },
+  );
+
+const reloadAction: OutcomeHandler = () =>
+  confirmAction("确认重载网关", { kind: "reload", target: "gateway", params: {} });
+
+const backupAction: OutcomeHandler = () =>
+  confirmAction("确认立即备份", { kind: "backup", target: "backups", params: {} });
 
 const modelSync: OutcomeHandler = (ctx) => {
   const providerId = ctx.pick("provider_id");
@@ -359,8 +398,8 @@ const modelSync: OutcomeHandler = (ctx) => {
 };
 
 const DIRECT_HANDLERS: Record<string, OutcomeHandler> = {
-  reload: () => ({ type: "reload" }),
-  backup: () => ({ type: "backup" }),
+  reload: reloadAction,
+  backup: backupAction,
   usage_rebuild: () => ({ type: "usageRebuild" }),
   tracking_proposal_ignore: trackDecision,
   tracking_proposal_reject: trackDecision,
@@ -414,6 +453,7 @@ const TITLE_BUILDERS: Record<string, (ctx: FormContext) => string> = {
   key_revoke: (ctx) => "对话表单：吊销密钥 " + ctx.pick("id"),
   key_rotate: () => "对话表单：轮换密钥",
   setting_upsert: () => "对话表单：修改统计时区",
+  routing_policy_update: () => "对话表单：修改路由、超时与熔断策略",
   mcp_policy_update: () => "对话表单：修改 MCP 桥接治理策略",
   mcp_credential_set: (ctx) => "对话表单：设置 / 更换 MCP 凭证 " + ctx.pick("origin"),
   mcp_credential_remove: (ctx) => "对话表单：删除 MCP 凭证 " + ctx.pick("origin"),
@@ -867,6 +907,12 @@ const settingUpsert: OpsHandler = (ctx) => {
   return { ops: [{ op: "setting.upsert", key, value }] };
 };
 
+const routingPolicyUpdate: OpsHandler = (ctx) => {
+  const built = buildRoutingPolicyOps(ctx.values);
+  if (!built.ok) return { notice: built.error };
+  return { ops: built.ops };
+};
+
 const MCP_POLICY_NUMBERS: ReadonlyArray<readonly [string, number]> = [
   ["max_tool_rounds", 8],
   ["request_timeout_ms", 15000],
@@ -1170,6 +1216,7 @@ const OPS_HANDLERS: Record<string, OpsHandler> = {
   key_revoke: (ctx) => ({ ops: [{ op: "key.revoke", id: ctx.pick("id") }] }),
   key_rotate: keyRotate,
   setting_upsert: settingUpsert,
+  routing_policy_update: routingPolicyUpdate,
   mcp_policy_update: mcpPolicyUpdate,
   mcp_credential_set: mcpCredentialSet,
   mcp_credential_remove: mcpCredentialRemove,

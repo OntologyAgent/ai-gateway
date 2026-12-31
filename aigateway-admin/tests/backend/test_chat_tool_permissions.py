@@ -185,8 +185,18 @@ class ChatToolTrimmingTests(ChatToolPermissionBase):
             self.assertEqual(tools, _tools_for_role(role), role)
             counts[role] = len(tools)
 
-        self.assertEqual(counts["platform_admin"], 133)
-        self.assertEqual(counts["internal_readonly"], 50)
+        # 各角色工具计数按当前全集与权限矩阵动态一致（不写死具体数字）。
+        self.assertEqual(counts, {role: len(_tools_for_role(role)) for role in perm.INTERNAL_ROLES})
+        self.assertTrue(all(counts.values()), counts)
+        self.assertGreater(counts["platform_admin"], counts["internal_readonly"])
+        self.assertEqual(counts["platform_admin"], len(chat_tools.tool_schemas()) + len(chat_write.tool_schemas()) + 1)
+        expected_readonly = {
+            item["function"]["name"]
+            for item in chat_tools.tool_schemas()
+            if perm.evaluate("internal_readonly", perm.READ_TOOL_ACTIONS.get(item["function"]["name"], "")).allowed
+            and (item["function"]["name"] != "list_auth_events" or perm.audit_filter_for("internal_readonly") is None)
+        }
+        self.assertEqual(counts["internal_readonly"], len(expected_readonly))
 
         self.role = "platform_admin"
         admin = (await self.client.get("/api/chat/info")).json()["tools"]
@@ -196,14 +206,17 @@ class ChatToolTrimmingTests(ChatToolPermissionBase):
         readonly = (await self.client.get("/api/chat/info")).json()["tools"]
         self.assertFalse(any(name.startswith("propose_") for name in readonly), readonly)
         self.assertNotIn("propose_usage_rebuild", readonly)
-        for name in ("list_keys", "usage_events", "list_auth_events", "list_provider_balances"):
+        for name in (
+            "list_keys", "usage_events", "list_auth_events",
+            "list_provider_balances", "list_provider_balance_history",
+        ):
             self.assertIn(name, readonly)
         for name in ("list_accounts", "list_permission_matrix", "probe_endpoint", "provider_model_diff"):
             self.assertNotIn(name, readonly)
 
         self.role = "cost_admin"
         cost = (await self.client.get("/api/chat/info")).json()["tools"]
-        for name in ("usage_summary", "list_prices", "propose_price_publish", "propose_cost_allocation_run"):
+        for name in ("usage_summary", "list_prices", "list_provider_balance_history", "propose_price_publish", "propose_cost_allocation_run"):
             self.assertIn(name, cost)
         for name in (
             "usage_events",
@@ -225,6 +238,7 @@ class ChatToolTrimmingTests(ChatToolPermissionBase):
         for name in (
             "probe_endpoint",
             "provider_model_diff",
+            "list_provider_balance_history",
             "propose_provider_upsert",
             "propose_reload",
             "propose_usage_rebuild",

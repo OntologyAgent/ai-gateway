@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { LogOut, ShieldCheck } from "lucide-react";
+import { LogOut, ShieldCheck } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { changePassword, getSession, logout, type Session } from "@/lib/auth";
 import { listSessions, revokeOtherSessions, revokeSession, type SessionRow } from "@/lib/accounts";

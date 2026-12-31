@@ -115,5 +115,17 @@ def _load_changes(limit: int, category: str | None, audit_filter: str | None) ->
         if wanted is not None:
             tracking_rows = [r for r in tracking_rows if r.get("category") == wanted]
         rows.extend(tracking_rows)
+    # #235：统一确认审计 write_confirmed 的只读投影，遵守同一套分类与 audit_filter
+    if audit_filter is not False:
+        from server.system.write_confirm import write_confirm_changes
+
+        confirm_rows = write_confirm_changes(main.ADMIN_DB, limit=limit)
+        if audit_filter == "config":
+            confirm_rows = [r for r in confirm_rows if r.get("category") in ("config", "reload")]
+        elif audit_filter == "price_quota":
+            confirm_rows = [r for r in confirm_rows if r.get("category") in ("price", "quota")]
+        if wanted is not None:
+            confirm_rows = [r for r in confirm_rows if r.get("category") == wanted]
+        rows.extend(confirm_rows)
     rows.sort(key=lambda r: str(r.get("ts") or ""), reverse=True)
     return rows[:limit]

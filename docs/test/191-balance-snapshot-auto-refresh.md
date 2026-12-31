@@ -78,3 +78,5 @@
   2. 手工构造的 `failure_result` / `failed_result` 行补齐 #187 行内字段（`support_label`/`unsupported_reason`/`unsupported_reason_text`/`error_text`/`quota_windows`/`summary_text`/`attentions`）并同步顶层 `overview`（counts/counts_text/no_queries/no_attention/empty/attention_total/attention），与真实 `list_provider_balances` 工具结果一致。
   3. 未触发刷新场景同样按标题定位余额表并保留列断言。
 - 复跑（本地 `ad1029a7` 之上）：`.venv/bin/python -m unittest tests.backend.test_chat_balance_auto_refresh tests.backend.test_subscription_quota_window_chat tests.backend.test_chat_read_tools_coverage tests.backend.test_chat_api -v` → Ran 47 tests OK。
+
+- 补修订（2026-12-31，基于 `0aa31fa0`）：`test_ac3_specified_scope_ignores_unknown_and_whitelists_rows` 的 `list_provider_balances` 行键精确集合补入 #187 设计/测试新增五个行字段：`summary_kind`、`status_text`、`summary_text`、`summary_value_text`、`attentions`（与 `docs/test/187-balance-summary-chat.md` 的 `test_summary_fields_and_attentions_follow_page_rules` 一致；仍保持精确集合断言强度，无其它字段全集锁定）。

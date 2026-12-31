@@ -600,6 +600,62 @@ def build_confirm(kind: str, target: str, params: dict | None = None) -> dict:
 
 # ── 计划链路三项投影（/api/change/plan）────────────────────
 
+_MODEL_GROUP_NOTE = "模型组属性 / 发布可见性变更，不直接改变客户端模型路由"
+_MODEL_GROUP_FIELDS = ("published", "visibility_mode", "visible_orgs")
+_MODEL_GROUP_FIELD_LABELS = {
+    "published": "对外发布",
+    "visibility_mode": "可见性",
+    "visible_orgs": "可见组织",
+}
+_MODEL_GROUP_VISIBILITY_LABELS = {
+    "all": "所有组织可见",
+    "selected": "仅选定组织可见",
+}
+
+
+def _model_group_value_text(field: str, value: object) -> str:
+    """与前端 modelGroupChangeLines 的取值口径一致（已发布/未发布、可见性枚举、组织按「、」连）。"""
+    if field == "published":
+        if value is True:
+            return "已发布"
+        if value is False:
+            return "未发布"
+    if field == "visibility_mode" and isinstance(value, str) and value in _MODEL_GROUP_VISIBILITY_LABELS:
+        return _MODEL_GROUP_VISIBILITY_LABELS[value]
+    if field == "visible_orgs":
+        if not isinstance(value, list) or not value:
+            return "无"
+        return "、".join(str(item) for item in value)
+    if value is None or value == "":
+        return "无"
+    return str(value)
+
+
+def _model_group_change_lines(changes: list) -> list[str]:
+    """对外发布 / 可见性 / 可见组织的变化前后；仅属性变更不产生行，新建按「无 → 当前值」。"""
+    lines: list[str] = []
+    for change in changes:
+        if not isinstance(change, dict):
+            continue
+        before_value = change.get("before")
+        after_value = change.get("after")
+        before = before_value if isinstance(before_value, dict) else None
+        after = after_value if isinstance(after_value, dict) else None
+        created = before is None
+        for field in _MODEL_GROUP_FIELDS:
+            before_raw = None if created else before.get(field)
+            after_raw = after.get(field) if after is not None else None
+            if created:
+                if field == "visible_orgs" and (not isinstance(after_raw, list) or not after_raw):
+                    continue
+            elif _model_group_value_text(field, before_raw) == _model_group_value_text(field, after_raw):
+                continue
+            lines.append(
+                f"{_MODEL_GROUP_FIELD_LABELS[field]}："
+                f"{_model_group_value_text(field, before_raw)} → {_model_group_value_text(field, after_raw)}"
+            )
+    return lines
+
 
 def _describe_plan_model_groups(changes: list, impact: dict) -> str:
     ops = [str(change.get("op") or "") for change in changes if isinstance(change, dict)]
@@ -610,6 +666,9 @@ def _describe_plan_model_groups(changes: list, impact: dict) -> str:
         return "不涉及（这份变更动的是身份库：组织 / 用户 / 团队 / 项目 / Agent / 密钥）"
     def all_prefix(*prefixes: str) -> bool:
         return bool(ops) and all(op.startswith(prefixes) for op in ops)
+    if all_prefix("model_group."):
+        lines = _model_group_change_lines(changes)
+        return _MODEL_GROUP_NOTE + ("（" + "；".join(lines) + "）" if lines else "")
     if all_prefix("setting."):
         return "不涉及（这份变更改的是统计设置）"
     if all_prefix("dictionary."):

@@ -207,7 +207,7 @@ test("AC-2 候选模型按协议生成线路且编号字段优先级与新建向
     template,
     id: "deepseek",
     name: "DeepSeek",
-    secret: "sk-test",
+    secret: "sk-test-secret",
     website: "",
     apiKeyUrl: "",
     sortOrder: "",

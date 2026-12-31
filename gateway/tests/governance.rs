@@ -645,3 +645,292 @@ async fn new_model_quota_layers_each_reject_second_request() {
     }
     drop(up);
 }
+
+const KEY_O2: &str = "test-key-o2-plaintext";
+
+async fn list_models_for(gw: &TestGateway, key: &str) -> (u16, serde_json::Value) {
+    let resp = client()
+        .get(format!("{}/v1/models", gw.base))
+        .header("authorization", format!("Bearer {key}"))
+        .send()
+        .await
+        .expect("list models");
+    let status = resp.status().as_u16();
+    let body: serde_json::Value = resp.json().await.expect("models json");
+    (status, body)
+}
+
+fn model_ids(body: &serde_json::Value) -> Vec<String> {
+    body["data"]
+        .as_array()
+        .expect("models data")
+        .iter()
+        .map(|model| model["id"].as_str().expect("model id").to_string())
+        .collect()
+}
+
+async fn chat_completion(gw: &TestGateway, key: &str, model: &str) -> reqwest::Response {
+    client()
+        .post(format!("{}/v1/chat/completions", gw.base))
+        .header("authorization", format!("Bearer {key}"))
+        .json(&serde_json::json!({"model": model, "messages": [{"role": "user", "content": "hi"}]}))
+        .send()
+        .await
+        .expect("send chat completion")
+}
+
+async fn route_preview(gw: &TestGateway, admin: &str, model: &str, org: &str) -> serde_json::Value {
+    let resp = client()
+        .post(format!("{}/admin/route-preview", gw.base))
+        .header("authorization", format!("Bearer {admin}"))
+        .json(&serde_json::json!({"model": model, "org_id": org}))
+        .send()
+        .await
+        .expect("route preview");
+    assert_eq!(resp.status(), 200, "route-preview 应成功");
+    resp.json().await.expect("preview json")
+}
+
+async fn post_admin_reload(gw: &TestGateway, admin: &str) {
+    let resp = client()
+        .post(format!("{}/admin/reload", gw.base))
+        .header("authorization", format!("Bearer {admin}"))
+        .send()
+        .await
+        .expect("admin reload");
+    assert_eq!(resp.status(), 200);
+}
+
+/// #76 AC-2：发布/可见组织矩阵与排序口径在数据面生效，且改库后须重载才切换。
+/// - 未发布对任何组织不可见/不可调用；
+/// - 仅指定组织可见：名单内可见且可调用，名单外列表不出现、请求按模型不存在 404；
+/// - 模型列表组顺序由 sort_order 决定，sort_strategy（优先级/按编号）只决定同组候选接入点选路顺序；
+/// - 发布、可见组织与排序变化重载后才生效。
+#[tokio::test]
+async fn selected_org_visibility_sort_order_and_strategy_apply_after_reload() {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": "g3",
+            "content": [{"type": "text", "text": "ok"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 10, "output_tokens": 7}
+        })))
+        .mount(&up)
+        .await;
+
+    let registry = build_registry(&base, false).await;
+    let pool = open(&registry.path).await;
+    // g3 仅 o2 可见；同组两条候选接入点：ep-g3-b 优先级 50、ep-g3-a 优先级 10。
+    for (ep_id, priority) in [("ep-g3-b", 50_i64), ("ep-g3-a", 10_i64)] {
+        sqlx::query(
+            "INSERT INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled) VALUES (?1, 'p1', 'g3', 'anthropic_messages', 'g3', ?2, 'chat', ?3, 1)",
+        )
+        .bind(ep_id)
+        .bind(&base)
+        .bind(priority)
+        .execute(&pool)
+        .await
+        .expect("seed g3 endpoint");
+    }
+    sqlx::query(
+        "INSERT INTO model_groups (id, display_name, published, sort_strategy) VALUES ('g3', 'Selected Only', 1, 'priority')",
+    )
+    .execute(&pool)
+    .await
+    .expect("seed g3 group");
+    // g4 默认是未登记组（按兼容口径全部可见）；登记属性行以便后续验证 sort_order 排序变化。
+    sqlx::query(
+        "INSERT INTO model_groups (id, display_name, published, sort_strategy) VALUES ('g4', 'Visible Unregistered', 1, 'priority')",
+    )
+    .execute(&pool)
+    .await
+    .expect("seed g4 group");
+    sqlx::query("INSERT INTO model_group_visibility (model_group_id, org_id) VALUES ('g3', 'o2')")
+        .execute(&pool)
+        .await
+        .expect("seed g3 visibility");
+    pool.close().await;
+
+    let keys = build_keys(None).await;
+    let pool = open(&keys.path).await;
+    sqlx::query("INSERT INTO organizations (id, tenant_id, kind, enabled) VALUES ('o2', 't1', 'internal', 1)")
+        .execute(&pool)
+        .await
+        .expect("seed o2");
+    sqlx::query(
+        "INSERT INTO users (id, tenant_id, enabled, status) VALUES ('u2', 't1', 1, 'active')",
+    )
+    .execute(&pool)
+    .await
+    .expect("seed u2");
+    sqlx::query("INSERT INTO organization_memberships VALUES ('u2', 'o2', 1)")
+        .execute(&pool)
+        .await
+        .expect("seed o2 membership");
+    let hash = Sha256::digest(KEY_O2.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    sqlx::query(
+        "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, allowed_models, user_id, organization_id) VALUES ('k2', 't1', ?1, 1, NULL, 'u2', 'o2')",
+    )
+    .bind(hash)
+    .execute(&pool)
+    .await
+    .expect("seed o2 key");
+    pool.close().await;
+
+    let usage = TempFile::new("agw-gov-usage-mg");
+    let admin = "admin-token-gov-mg";
+    let gw = spawn_governance(&base, &registry, &keys, &usage, admin).await;
+
+    // o1：g1 未发布、g3 仅 o2 可见 → 列表只有 g2、g4；请求 g1/g3 都是 404。
+    let (status, body) = list_models_for(&gw, KEY).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        model_ids(&body),
+        ["g2", "g4"],
+        "名单外组织看不到仅指定组织可见的模型组"
+    );
+    assert_eq!(
+        messages(&gw, KEY, "g3").await.status(),
+        404,
+        "名单外组织请求按模型不存在 404"
+    );
+    assert_eq!(
+        messages(&gw, KEY, "g1").await.status(),
+        404,
+        "未发布模型对任何组织 404"
+    );
+    assert_eq!(chat_completion(&gw, KEY, "g3").await.status(), 404);
+    assert_eq!(chat_completion(&gw, KEY, "g1").await.status(), 404);
+
+    // o2：能看到并调用 g3，仍看不到未发布的 g1。
+    let (status, body) = list_models_for(&gw, KEY_O2).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        model_ids(&body),
+        ["g2", "g3", "g4"],
+        "名单内组织可见 g3，未发布 g1 不出现"
+    );
+    assert_eq!(
+        messages(&gw, KEY_O2, "g3").await.status(),
+        200,
+        "名单内组织可调用 g3"
+    );
+    assert_eq!(chat_completion(&gw, KEY_O2, "g3").await.status(), 200);
+    assert_eq!(
+        messages(&gw, KEY_O2, "g1").await.status(),
+        404,
+        "未发布模型即使名单内也 404"
+    );
+
+    // 选路策略：priority 时选优先级高的 ep-g3-b；改库为 alphabetical 不重载不生效，重载后改选编号小的 ep-g3-a。
+    let preview = route_preview(&gw, admin, "g3", "o2").await;
+    assert_eq!(
+        preview["selected_endpoint_id"], "ep-g3-b",
+        "priority 策略按优先级选接入点"
+    );
+    let pool = open(&registry.path).await;
+    sqlx::query("UPDATE model_groups SET sort_strategy = 'alphabetical' WHERE id = 'g3'")
+        .execute(&pool)
+        .await
+        .expect("switch sort_strategy");
+    pool.close().await;
+    let preview = route_preview(&gw, admin, "g3", "o2").await;
+    assert_eq!(
+        preview["selected_endpoint_id"], "ep-g3-b",
+        "改库未重载仍用旧快照的选路顺序"
+    );
+    post_admin_reload(&gw, admin).await;
+    let preview = route_preview(&gw, admin, "g3", "o2").await;
+    assert_eq!(
+        preview["selected_endpoint_id"], "ep-g3-a",
+        "alphabetical 策略按接入点编号升序选路"
+    );
+    // 改 sort_strategy 不得改变模型列表的模型组顺序（三组 sort_order 都为空，仍按组名升序）。
+    let (status, body) = list_models_for(&gw, KEY_O2).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        model_ids(&body),
+        ["g2", "g3", "g4"],
+        "sort_strategy 不改变模型列表组顺序"
+    );
+
+    // 发布状态与排序顺序：改库未重载仍用旧矩阵/旧顺序；重载后同时生效。
+    let pool = open(&registry.path).await;
+    sqlx::query("UPDATE model_groups SET published = 0 WHERE id = 'g3'")
+        .execute(&pool)
+        .await
+        .expect("unpublish g3");
+    sqlx::query("UPDATE model_groups SET sort_order = 2 WHERE id = 'g2'")
+        .execute(&pool)
+        .await
+        .expect("g2 sort_order");
+    sqlx::query("UPDATE model_groups SET sort_order = 1 WHERE id = 'g4'")
+        .execute(&pool)
+        .await
+        .expect("g4 sort_order");
+    pool.close().await;
+    let (status, body) = list_models_for(&gw, KEY_O2).await;
+    assert_eq!(status, 200);
+    assert_eq!(model_ids(&body), ["g2", "g3", "g4"], "改库未重载列表不变");
+    assert_eq!(
+        messages(&gw, KEY_O2, "g3").await.status(),
+        200,
+        "改库未重载请求仍按旧快照放行"
+    );
+
+    post_admin_reload(&gw, admin).await;
+    let (status, body) = list_models_for(&gw, KEY_O2).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        model_ids(&body),
+        ["g4", "g2"],
+        "重载后未发布 g3 消失，组顺序按 sort_order 变为 g4、g2"
+    );
+    assert_eq!(
+        messages(&gw, KEY_O2, "g3").await.status(),
+        404,
+        "重载后未发布模型 404"
+    );
+
+    // 可见组织切换：重新发布 g3 并改为仅 o1 可见；重载后 o1 可见可调，o2 列表不出现且 404。
+    let pool = open(&registry.path).await;
+    sqlx::query("UPDATE model_groups SET published = 1 WHERE id = 'g3'")
+        .execute(&pool)
+        .await
+        .expect("republish g3");
+    sqlx::query("DELETE FROM model_group_visibility WHERE model_group_id = 'g3'")
+        .execute(&pool)
+        .await
+        .expect("clear g3 visibility");
+    sqlx::query("INSERT INTO model_group_visibility (model_group_id, org_id) VALUES ('g3', 'o1')")
+        .execute(&pool)
+        .await
+        .expect("g3 visible to o1");
+    pool.close().await;
+    post_admin_reload(&gw, admin).await;
+    let (status, body) = list_models_for(&gw, KEY).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        model_ids(&body),
+        ["g4", "g2", "g3"],
+        "重载后 g3 改为仅 o1 可见，空 sort_order 排后"
+    );
+    assert_eq!(messages(&gw, KEY, "g3").await.status(), 200);
+    let (status, body) = list_models_for(&gw, KEY_O2).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        model_ids(&body),
+        ["g4", "g2"],
+        "原名单内组织重载后不再看到 g3"
+    );
+    assert_eq!(messages(&gw, KEY_O2, "g3").await.status(), 404);
+    assert_eq!(chat_completion(&gw, KEY_O2, "g3").await.status(), 404);
+    drop(up);
+}

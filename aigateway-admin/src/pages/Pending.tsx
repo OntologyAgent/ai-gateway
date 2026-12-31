@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { Loader2, RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -122,7 +122,7 @@ export function Pending() {
           </Button>
           {canReload ? (
             <Button className="h-8.5 bg-primary" onClick={onReloadClick} disabled={reloading || !outOfSync || probeFailed}>
-              {reloading ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 size-3.5" />}
+              {reloading ? <Loader2 animated={false} className="mr-1.5 size-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 size-3.5" />}
               {reloading ? "重载中…" : "立即重载"}
             </Button>
           ) : null}

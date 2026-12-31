@@ -1,7 +1,7 @@
-import { Box, Bot, Brain, Cloud, Cpu, Feather, Globe, Hexagon, Orbit, Sparkles, Zap, type LucideIcon } from "lucide-react";
+import { Box, Bot, Brain, Cloud, Cpu, Feather, Globe, Hexagon, Orbit, Sparkles, Zap, type PulsoIcon } from "pulsoicon-react";
 import { cn } from "@/lib/utils";
 
-type Glyph = { name: string; label: string; Icon: LucideIcon };
+type Glyph = { name: string; label: string; Icon: PulsoIcon };
 
 /** 内置图标集。库里只存图标名，页面按名字来这张表里找图形；都是中性图形，不放任何厂家的标志。
  *  要加一枚就在这里加一行，不用动网关。 */

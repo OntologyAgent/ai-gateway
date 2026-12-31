@@ -1398,7 +1398,21 @@ class Ac2ListProviderBalancesTests(unittest.TestCase):
         self.assertIn("刷新", joined)
         self.assertTrue("失败" in joined or "超时" in joined)
         self.assertIn("月总额度", joined)
-        self.assertNotIn("0%", json.dumps(result, ensure_ascii=False))
+        # #187 已合入契约：summary_text/counts_text 含 30%/80%/100% 等合法子串「0%」，不能对整份结果笼统断言不含「0%」；
+        # 仍严格校验缺失额度窗口不补 0：月编程额度窗口 used/remaining 为 None，文案与摘要该窗口段为「—」且不含 0%。
+        windows = {str(item.get("id")): item for item in row.get("quota_windows") or [] if isinstance(item, dict)}
+        month_code = windows.get("window-month-code")
+        self.assertIsInstance(month_code, dict, "刷新失败仍保留含月编程额度的首读快照窗口")
+        for key in ("used_percent", "remaining_percent"):
+            self.assertIsNone(_pct(month_code.get(key)), (key, month_code.get(key), "缺失额度窗口不得补 0"))
+        self.assertEqual(month_code.get("state_text"), "未知")
+        self.assertEqual(month_code.get("reset_text"), "重置时间未知")
+        summary_text = str(row.get("summary_text") or "")
+        self.assertIn("月编程额度", summary_text)
+        missing_window_text = summary_text.split("月编程额度", 1)[1]
+        self.assertIn("—", missing_window_text, "缺失额度窗口显示占位符而非 0")
+        self.assertNotIn("0%", missing_window_text)
+        self.assertNotIn("0.0%", missing_window_text)
 
     def test_ac2_list_tool_no_permission_rejected_before_snapshot_read(self) -> None:
         action = perm.READ_TOOL_ACTIONS.get("list_provider_balances")

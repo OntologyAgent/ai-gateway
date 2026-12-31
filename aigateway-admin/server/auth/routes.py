@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 
 from server.auth import identity_sync
 from server.auth.store import AuthError, normalize_email
+from server.system import write_confirm as confirm_layer
 
 router = APIRouter()
 
@@ -671,6 +672,11 @@ async def create_auth_account(request: Request) -> JSONResponse:
         "result": "success",
         "detail": {"delivery_status": None},
     }
+    confirm_entry, denied = confirm_layer.confirm_gate(
+        request, "account_create", confirm_layer.account_create_target(body), body,
+    )
+    if denied is not None:
+        return denied
     try:
         account, inv = store.create_account(
             login_name, kind, display_name,
@@ -705,6 +711,7 @@ async def create_auth_account(request: Request) -> JSONResponse:
             "expires_at": inv["expires_at"],
         }
         result["delivery"] = delivery
+    confirm_layer.record_write_confirmed(request, confirm_entry, execution_ref=str(account.get("id") or ""))
     return JSONResponse(result)
 
 
@@ -747,6 +754,11 @@ async def set_auth_account_role(account_id: str, request: Request) -> JSONRespon
         return main._admin_db_unavailable()
     if target.get("kind") != "internal":
         return JSONResponse({"error": "role_not_applicable", "message": "只有内部账号可以设置内部角色。"}, status_code=400)
+    confirm_entry, denied = confirm_layer.confirm_gate(
+        request, "account_role", account_id, {"role": role},
+    )
+    if denied is not None:
+        return denied
     try:
         before = perm.get_role(account_id)
         if before == role:
@@ -759,6 +771,7 @@ async def set_auth_account_role(account_id: str, request: Request) -> JSONRespon
         )
     except main.PermissionStoreError:
         return main._admin_db_unavailable()
+    confirm_layer.record_write_confirmed(request, confirm_entry, execution_ref=account_id)
     response = JSONResponse({"account": {**target, "role": role}, "before": before, "revoked_sessions": revoked})
     if account_id == ctx.get("account_id"):
         response.delete_cookie(main.COOKIE_NAME, path="/")
@@ -780,6 +793,10 @@ async def _set_account_enabled(account_id: str, request: Request, *, enabled: bo
     store = main._get_auth_store()
     if store is None:
         return main._admin_db_unavailable()
+    kind = "account_enable" if enabled else "account_disable"
+    confirm_entry, denied = confirm_layer.confirm_gate(request, kind, account_id, {})
+    if denied is not None:
+        return denied
     try:
         target = store.get_account(account_id)
     except main.AuthError as exc:
@@ -819,6 +836,7 @@ async def _set_account_enabled(account_id: str, request: Request, *, enabled: bo
         identity_sync.sync_account_status(main.KEYS_DB, account)
     except Exception:
         pass
+    confirm_layer.record_write_confirmed(request, confirm_entry, execution_ref=account_id)
     return JSONResponse({"account": {**account, "role": main._role_of(account_id)}})
 
 
@@ -846,6 +864,9 @@ async def invite_auth_account(account_id: str, request: Request) -> JSONResponse
         "result": "success",
         "detail": {"delivery_status": None},
     }
+    confirm_entry, denied = confirm_layer.confirm_gate(request, "account_invite", account_id, {})
+    if denied is not None:
+        return denied
     try:
         account, inv = store.issue_invite(
             account_id, created_by=actor_id, audit=audit,
@@ -857,6 +878,7 @@ async def invite_auth_account(account_id: str, request: Request) -> JSONResponse
     delivery = _enqueue_account_invite(
         actor_id, account, inv["token"], inv["expires_at"], inv["id"],
     )
+    confirm_layer.record_write_confirmed(request, confirm_entry, execution_ref=account_id)
     return JSONResponse({
         "account": account,
         "invite": {
@@ -1048,6 +1070,12 @@ async def reset_auth_account_password(account_id: str, request: Request) -> JSON
             pass
         return JSONResponse({"error": "admin_password_invalid", "message": "管理员密码不正确。"}, status_code=403)
     main._REAUTH_LIMITER.clear(client, login_name)
+    confirm_entry, denied = confirm_layer.confirm_gate(
+        request, "account_reset_password", account_id,
+        {"admin_password": admin_password, "new_password": new_password},
+    )
+    if denied is not None:
+        return denied
     try:
         before_account = store.get_account(account_id)
     except main.AuthError as exc:
@@ -1086,6 +1114,7 @@ async def reset_auth_account_password(account_id: str, request: Request) -> JSON
         )
     except Exception:
         pass
+    confirm_layer.record_write_confirmed(request, confirm_entry, execution_ref=account_id)
     return JSONResponse({"account": account})
 
 

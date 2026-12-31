@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { Plus } from "lucide-react";
+import { Plus } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -146,7 +146,7 @@ export function Keys() {
                 签发服务账号
               </Button>
               <Button className="h-8.5 bg-primary" onClick={() => { setFormGrant("personal"); setFormOpen(true); }} disabled={loading || error !== null}>
-                <Plus className="mr-1.5 size-3.5" /> 签发 Key
+                <Plus animated={false} className="mr-1.5 size-3.5" /> 签发 Key
               </Button>
             </>
           ) : null}

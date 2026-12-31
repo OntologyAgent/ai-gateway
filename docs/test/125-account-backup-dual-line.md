@@ -22,6 +22,8 @@
 
 - 运行态日志回归补强（2026-12-30，#125 集成验证退回修复 4ad5434c 后）：新增 `BackupTests.test_runtime_logging_config_emits_backup_success_without_level_override`，不调用 `assertLogs` 临时降级级别，直接断言应用启动配置后 `agw.admin` 有效级别允许 INFO、只绑定自己的 StreamHandler 且 `propagate=False`，并通过该处理器实际输出 `INFO:     system.backup ok bundle=… dirs=1` 且只输出一次（不经 root/uvicorn access 重复）；修复前该测试因 logger 有效级别 WARNING、`logger.info` 被抑制而失败，修复后通过。
 
+- #235 统一确认层适配（2026-12-30，合并 main 4b9ac4bc 后；`accountBackupDualLine.test.mjs` 同步迁移）：旧 `AccountActionDialog`/`BackupConfirmDialog` 已由共享 `ActionConfirmDialog` + `lib/writeActions.ts` 取代，六类账号与备份表单统一产出 `confirm` 动作描述符（重置密码带 `reauth:true`，邀请链接由执行结果 data 交面板局部状态）；19 条独立写路由需先 `POST /api/confirm/preview` 取 `X-Confirm-Token`（账号创建/角色/停用/启用/重发邀请/重置密码、立即备份）；`test_account_backup_dual_line.py` 改为走真实预览接口取一次性令牌并带 `X-Confirm-Token` 调用，保留原成功/失败/权限/脱敏断言。成功备份经统一确认层写一条 `admin_auth_events.write_confirmed` 确认审计（失败不写），备份本身仍以应用日志与响应报告为记录、不写 system.backup/backup_failed 审计；`/api/changes?category=permission` 仍无备份记录。
+
 ## 失败证据
 
 工作树路径：`/Users/luofisher/orca/workspaces/AI-Gateway/issue-125-design`；分支：`OntologyAgent/issue-125-design`；本地提交范围：`21448251f773bc68f0120cd9a7fecec8e97b4860..HEAD`（只含测试方案、测试与测试注册，未改实现、设计、需求正文或优先级，未推送）。

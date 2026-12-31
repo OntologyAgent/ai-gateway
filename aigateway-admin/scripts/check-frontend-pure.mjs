@@ -80,6 +80,7 @@ import "../tests/frontend/routesOrder.test.mjs";
 import "../tests/frontend/endpointProbe.test.mjs";
 import "../tests/frontend/pulsoIconMigration.test.mjs";
 import "../tests/frontend/scriptSyntax.test.mjs";
+import "../tests/frontend/endpointControls.test.mjs";
 import "../tests/frontend/endpointCapability.test.mjs";
 
 test("编号与时间正则的边界", () => {

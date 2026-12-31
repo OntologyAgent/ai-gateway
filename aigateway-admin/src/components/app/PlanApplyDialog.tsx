@@ -179,11 +179,9 @@ export function PlanApplyDialog({
         },
         proof
       );
-      // 旧段异步回执不写入新段：只有仍停留在同一段时才推进队列或回写结果态
-      const stillCurrent = segmentKeyRef.current === applyKey;
-      if (stillCurrent) onApplied();
-      if (handedOver) onOpenChange(false);
+      // 未生效不算已应用：不推进多段队列，留在确认卡内显示失败原因供重试
       if (result.exit_code !== 0) {
+        if (handedOver) onOpenChange(false);
         const errors = result.report?.errors?.join("；") || result.detail || "退出码 " + result.exit_code;
         return { ok: false, failure: "未生效（退出码 " + result.exit_code + "）：" + errors, reload: result.reload };
       }
@@ -193,9 +191,9 @@ export function PlanApplyDialog({
         ((currentReport?.notes ?? []).length > 0 ? "；" + currentReport?.notes?.join("；") : "");
       let warning: string | undefined;
       let retryLabel: string | undefined;
+      const reloadFailed = result.reload?.called === true && result.reload?.ok === false;
       if (timezoneChange) {
         const rebuild = result?.rebuild;
-        const reloadFailed = result.reload?.called === true && result.reload?.ok === false;
         if (reloadFailed) {
           retryLabel = "重试重载并重建";
           warning = "统计时区已变更，日汇总未重建，可重试重载并重建。";
@@ -217,8 +215,14 @@ export function PlanApplyDialog({
             " 条）。";
         }
       }
+      const outcome: ConfirmActionResult = { ok: true, message, reload: result.reload, warning, retryLabel };
+      // 旧段异步回执不写入新段：只有仍停留在同一段时才回写结果态或推进队列
+      const stillCurrent = segmentKeyRef.current === applyKey;
       if (stillCurrent) setAppliedMessage(message);
-      return { ok: true, message, reload: result.reload, warning, retryLabel };
+      // 重载失败时保留当前段结果卡（已落库、未重载 + 重试重载），不推进后续段；重试成功后再推进
+      if (stillCurrent && !reloadFailed) onApplied();
+      if (handedOver) onOpenChange(false);
+      return outcome;
     } catch (e) {
       return { ok: false, failure: e instanceof Error ? e.message : "应用失败" };
     }
@@ -257,6 +261,7 @@ export function PlanApplyDialog({
           rebuild?.timezone_label ??
           (typeof rebuild?.offset_minutes === "number" ? String(rebuild.offset_minutes) : "当前时区");
         const events = typeof rebuild?.events === "number" ? rebuild.events : 0;
+        // 重试重载并重建成功，且仍停留在当前段：推进后续段（多段队列由 onApplied 推进）
         if (segmentKeyRef.current === retryKey) onApplied();
         return {
           ok: true,
@@ -293,6 +298,8 @@ export function PlanApplyDialog({
           reload: { called: true, ok: false, detail: res.detail },
         };
       }
+      // 重试重载成功，且仍停留在当前段：推进后续段（多段队列由 onApplied 推进）
+      if (segmentKeyRef.current === retryKey) onApplied();
       return {
         ok: true,
         message: appliedMessage,

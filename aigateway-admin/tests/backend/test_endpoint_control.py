@@ -166,7 +166,7 @@ class EndpointControlBase(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(main, "_gateway_reload", new=self.gateway_reload),
             mock.patch.object(main, "_record_reload", new=self.record_reload),
             mock.patch.object(main, "_plans", {}),
-            mock.patch.object(main, "_estimate_impact", mock.Mock(return_value={"available": False})),
+            mock.patch.object(main, "_estimate_impact", mock.Mock(return_value={"available": True, "reason": None, "model_groups": ["deepseek-flash"], "organizations": [], "keys": 0, "calls": 0, "window_days": 30})),
             mock.patch.object(main.catalog_governance_module, "validate_v12_ops", mock.Mock(return_value=None)),
             mock.patch.object(main.subscription_service, "plan_change", mock.Mock(return_value=(0, {"ok": True, "changes": []}, None))),
         ]

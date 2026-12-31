@@ -137,13 +137,19 @@ test("AC-1 对话停用与启用接入点走同一端点通道并保留整行字
   assert.match(upstreams, /if \(endpoint\.effort_levels\) op\.effort_levels = endpoint\.effort_levels/, "页面保留 [] 档位登记");
 
   const dialog = readSource("components/app/PlanApplyDialog.tsx");
+  const sharedDialog = readSource("components/app/ActionConfirmDialog.tsx");
+  assert.match(dialog, /<ActionConfirmDialog/, "确认卡复用共享 ActionConfirmDialog（#235/#431）");
   for (const label of ["改了什么：", "影响哪些模型组：", "是否需要重载："]) {
-    assert.ok(dialog.includes(label), `确认卡必须展示「${label}」`);
+    assert.ok(sharedDialog.includes(label), `共享确认卡必须展示「${label}」`);
   }
-  const confirmAt = dialog.indexOf("const confirm = async");
+  const confirmAt = dialog.indexOf("const runApply = async");
   assert.ok(confirmAt > 0, "确认应用是单独入口");
   assert.ok(dialog.indexOf("applyChange(") > confirmAt, "应用只在确认后发生");
-  assert.match(dialog, /onClick=\{\(\) => onOpenChange\(false\)\}>\s*取消\s*<\/Button>/, "取消只关闭确认框，不调用 apply");
+  assert.match(
+    sharedDialog,
+    /onClick=\{\(\) => onOpenChange\(false\)\}[\s\S]{0,80}?>\s*取消\s*<\/Button>/,
+    "取消只关闭确认框，不调用 apply",
+  );
 });
 
 test("AC-1 对话修改表单在 effort_levels=[] 登记状态下启用与改优先级不丢原字段", async () => {
@@ -257,6 +263,13 @@ test("AC-3 只读角色页面不渲染启停与上下移入口且取消确认不
   assert.match(app, /<Route path="upstreams" element=\{<RequireAction action="config\.read"><Upstreams \/><\/RequireAction>\}/, "模型与路由页按 config.read 进入");
 
   const dialog = readSource("components/app/PlanApplyDialog.tsx");
+  const sharedDialog = readSource("components/app/ActionConfirmDialog.tsx");
   assert.equal((dialog.match(/applyChange\(/g) ?? []).length, 1, "确认框只有确认操作调用应用接口");
-  assert.match(dialog, /disabled=\{!report\.ok \|\| !token \|\| reason\.trim\(\)\.length === 0 \|\| !impact\?\.available \|\| !threeReady/, "确认卡三项必填满足前不能确认");
+  assert.match(
+    dialog,
+    /extraDisabled=\{!report\?\.ok \|\| !impact\?\.available \|\| !threeReady \|\| reason\.trim\(\)\.length === 0 \|\| !token \|\| !segmentReady\}/,
+    "确认卡三项必填与计划就绪满足前不能确认（#431 extraDisabled）",
+  );
+  assert.match(sharedDialog, /Boolean\(extraDisabled\)/, "共享确认卡把 extraDisabled 纳入 blocked 门禁");
+  assert.match(sharedDialog, /disabled=\{blocked\}/, "确认按钮按 blocked 禁用");
 });

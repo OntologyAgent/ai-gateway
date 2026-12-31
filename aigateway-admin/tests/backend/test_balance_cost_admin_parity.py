@@ -121,7 +121,7 @@ def _quota_pool(
     remaining: int = 15,
     limit: int = 100,
     unit: str = "%",
-    reset_at: str = "2030-01-01T05:00:00Z",
+    reset_at: str | None = None,
     state: str = "active",
 ) -> dict:
     return {
@@ -131,7 +131,7 @@ def _quota_pool(
         "limit": limit,
         "used": used,
         "remaining": remaining,
-        "reset_at": reset_at,
+        "reset_at": reset_at or _iso(_now() + timedelta(hours=5)),
         "unlimited": False,
         "state": state,
     }
@@ -749,6 +749,7 @@ class BalanceCostAdminParityTests(BalanceCostAdminBase):
             }],
         )
         self._seed_snapshot("fresh", fresh_ts, remaining="77.00", total="100.00")
+        exp_pool = _quota_pool(used=85, remaining=15)
         self.gateway_behavior = {
             "deepseek": lambda provider_id, kwargs: (
                 self._ok_envelope("deepseek", fetched_at=self.fetched_at, remaining="0.00", total="20.00"),
@@ -757,7 +758,7 @@ class BalanceCostAdminParityTests(BalanceCostAdminBase):
             "exp": lambda provider_id, kwargs: (
                 self._ok_envelope(
                     "exp", preset_id="exp", experimental=True, fetched_at=self.fetched_at,
-                    remaining=None, quota_pools=[_quota_pool(used=85, remaining=15)],
+                    remaining=None, quota_pools=[exp_pool],
                 ),
                 None,
             ),
@@ -815,7 +816,7 @@ class BalanceCostAdminParityTests(BalanceCostAdminBase):
         self.assertAlmostEqual(float(window.get("used_percent")), 85.0)
         self.assertAlmostEqual(float(window.get("remaining_percent")), 15.0)
         self.assertEqual(window.get("state_text"), "偏高")
-        self.assertIn("2030-01-01T05:00:00Z", str(window.get("reset_text") or ""))
+        self.assertIn(str(exp_pool["reset_at"]), str(window.get("reset_text") or ""))
         self.assertEqual(exp.get("quota_pools")[0].get("used"), 85)
 
         fresh = rows["fresh"]
@@ -951,6 +952,7 @@ class BalanceCostAdminParityTests(BalanceCostAdminBase):
             ("exp", "套餐接入方", 1, "exp"),
             ("openai", "OpenAI", 1, "openai"),
         ])
+        exp_pool = _quota_pool()
         self.gateway_behavior = {
             "deepseek": lambda provider_id, kwargs: (
                 self._ok_envelope("deepseek", fetched_at=self.fetched_at), None,
@@ -958,7 +960,7 @@ class BalanceCostAdminParityTests(BalanceCostAdminBase):
             "exp": lambda provider_id, kwargs: (
                 self._ok_envelope(
                     "exp", preset_id="exp", experimental=True, fetched_at=self.fetched_at,
-                    quota_pools=[_quota_pool()],
+                    quota_pools=[exp_pool],
                 ),
                 None,
             ),
@@ -1000,7 +1002,7 @@ class BalanceCostAdminParityTests(BalanceCostAdminBase):
         self.assertAlmostEqual(float(window.get("used_percent")), 85.0)
         self.assertAlmostEqual(float(window.get("remaining_percent")), 15.0)
         self.assertEqual(window.get("state_text"), "偏高")
-        self.assertIn("2030-01-01T05:00:00Z", str(window.get("reset_text") or ""))
+        self.assertIn(str(exp_pool["reset_at"]), str(window.get("reset_text") or ""))
         exp_blocks = self._assert_a2ui_clean("query_provider_balance", exp)
         exp_text = json.dumps(exp_blocks, ensure_ascii=False)
         self.assertIn("5h", exp_text)

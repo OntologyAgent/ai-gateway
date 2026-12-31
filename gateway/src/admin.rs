@@ -235,19 +235,33 @@ pub async fn route_preview(
         .and_then(|value| value.as_str());
     let mut result = crate::router::preview_route(&state, model, entry);
     if let Some(registry) = state.registry_snapshot() {
-        if !registry.is_model_visible(model, org_id) {
-            result["selected_endpoint_id"] = json!(null);
-            result["reason"] = json!("model_not_visible");
+        if result.get("reason").and_then(|value| value.as_str()) == Some("model_not_registered") {
             result["visible"] = json!(false);
+        } else if !registry.is_model_visible(model, org_id) {
+            apply_model_level_block(&mut result, "model_not_visible");
         } else if !crate::governance::key_allows_model(key_allowed, model) {
-            result["selected_endpoint_id"] = json!(null);
-            result["reason"] = json!("model_not_allowed_for_key");
-            result["visible"] = json!(false);
+            apply_model_level_block(&mut result, "model_not_allowed_for_key");
         } else {
             result["visible"] = json!(true);
         }
     }
     ok_json(result)
+}
+
+/// 模型级原因（不可见 / 密钥无权限）覆盖所有候选：一律不命中，原因写到每个候选，熔断状态不动。
+fn apply_model_level_block(result: &mut serde_json::Value, reason: &str) {
+    result["selected_endpoint_id"] = json!(null);
+    result["reason"] = json!(reason);
+    result["visible"] = json!(false);
+    if let Some(candidates) = result
+        .get_mut("candidates")
+        .and_then(|value| value.as_array_mut())
+    {
+        for item in candidates {
+            item["selected"] = json!(false);
+            item["blocked_reason"] = json!(reason);
+        }
+    }
 }
 
 /// `POST /admin/quota-spend`：管理面把按价格算出的当前周期金额消耗同步给网关（硬限金额判定用）。

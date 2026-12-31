@@ -4,11 +4,13 @@
 // AC-2：UI 视觉手册页在 1280/1440 下 12 个分区与导航对应、无横向溢出、点击复制示例代码出现「已复制」、只读且无额外后端接口依赖。
 // 自包含临时环境（临时库 + 假网关 + uvicorn + Vite 预览 + Playwright），不访问外网、不读写 .local/。
 // 用法：npm run build && node scripts/check-ui-visual.mjs
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { startUiRegressionEnv, loginRegressionAdmin } from "./ui-regression-env.mjs";
+import { validateBaseEnv } from "./regression-runtime.mjs";
+validateBaseEnv();
 
 const PAGES = [
   { route: "/", heading: "概览", slug: "overview", table: false },

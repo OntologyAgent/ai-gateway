@@ -147,6 +147,26 @@ fn invalid_model_group_fields_are_rejected() {
             },
             "模型组名非法",
         ),
+        (
+            {
+                let mut op = model_group("m-alpha");
+                if let Op::ModelGroupUpsert { display_name, .. } = &mut op {
+                    *display_name = Some("   ".into());
+                }
+                op
+            },
+            "模型组展示名不能是空白",
+        ),
+        (
+            {
+                let mut op = model_group("m-alpha");
+                if let Op::ModelGroupUpsert { description, .. } = &mut op {
+                    *description = Some("说明\u{0007}".into());
+                }
+                op
+            },
+            "模型组简介里不能有控制字符",
+        ),
     ];
     for (op, fragment) in cases {
         let errors = errors_of(&op);

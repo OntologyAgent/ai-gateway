@@ -6,7 +6,8 @@
 //! - 不带 → OpenAI 模型列表（`object: "list"` + `{id, object, created, owned_by}`）。
 //!
 //! 可见性复用数据面同一套判定（`governance::model_visible`：组织发布矩阵 M3.3 + 密钥可用模型 M4.7），
-//! 只列**当前快照里已加载**的模型组（停用接入点、没有接入点的组不会出现）；静态 token 模式没有身份，
+//! 只列**当前快照里已加载且有可用部署**的模型组（停用接入点、凭证缺失被跳过导致候选为空的组、
+//! 没有接入点的组不会出现）；静态 token 模式没有身份，
 //! 与数据面放行口径一致（不过滤）。列表本身不是一次模型调用：不产出 UsageFact，只发一条请求观测行。
 //! 鉴权失败（401）按同一请求头选错误信封（Anthropic 或 OpenAI 形状）。
 
@@ -81,6 +82,8 @@ struct ListedModel {
 /// 取调用方可见的模型组，按模型组 `sort_order` 升序、空值最后、同值按组名（M3.2）。
 ///
 /// 没有登记快照（单上游模式）→ 空列表：网关不知道上游有哪些模型，不编造。
+/// 候选接入点为空的组（凭证缺失被跳过，#190）按「无可用接入点」不列出：它们进快照只为选路时
+/// 报「无可用上游」，不是可用模型。
 /// 有身份（虚拟密钥）→ `governance::model_visible` 同时检验组织发布矩阵与密钥 allowed_models；
 /// 静态 token 没有身份 → 与数据面一致，不过滤。
 fn visible_models(state: &AppState, usage: Option<&UsageContext>) -> Vec<ListedModel> {
@@ -90,7 +93,9 @@ fn visible_models(state: &AppState, usage: Option<&UsageContext>) -> Vec<ListedM
     registry
         .model_list()
         .into_iter()
-        .filter(|(group, _)| governance::model_visible(state, usage, group))
+        .filter(|(group, endpoints)| {
+            !endpoints.is_empty() && governance::model_visible(state, usage, group)
+        })
         .map(|(group, _)| {
             let info = registry.model_group(group);
             let display_name = info

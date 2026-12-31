@@ -1,0 +1,97 @@
+{
+  "_comment": "回归共享夹具的唯一清单：dev-init-db.sh 建库与 regression-runtime.mjs 修复（run-checks.sh 第二层）都读这份。改这里即可，别在别处再抄一遍。",
+  "tempEndpointPrefixes": ["ms-a-"],
+  "seeds": [
+    {
+      "id": "ds-form-1",
+      "provider_id": "deepseek",
+      "model_name": "deepseek-v4-pro",
+      "native_format": "anthropic_messages",
+      "upstream_model": "deepseek-v4-pro",
+      "base_url": "https://api.deepseek.com",
+      "model_kind": "chat",
+      "priority": 45,
+      "enabled": 1,
+      "context_window": 128000,
+      "max_output_tokens": 8192
+    },
+    {
+      "id": "ds-form-e2e",
+      "provider_id": "deepseek",
+      "model_name": "deepseek-v4-pro",
+      "native_format": "anthropic_messages",
+      "upstream_model": "deepseek-v4-pro",
+      "base_url": "https://api.deepseek.com",
+      "model_kind": "chat",
+      "priority": 44,
+      "enabled": 1,
+      "context_window": null,
+      "max_output_tokens": null
+    },
+    {
+      "id": "ds-cn-7",
+      "provider_id": "deepseek",
+      "model_name": "deepseek-v4-pro",
+      "native_format": "anthropic_messages",
+      "upstream_model": "deepseek-v4-pro",
+      "base_url": "https://api.deepseek.com",
+      "model_kind": "chat",
+      "priority": 55,
+      "enabled": 1,
+      "context_window": null,
+      "max_output_tokens": null
+    },
+    {
+      "id": "ds-cn-4",
+      "provider_id": "deepseek",
+      "model_name": "deepseek-v4-pro",
+      "native_format": "anthropic_messages",
+      "upstream_model": "deepseek-v4-pro",
+      "base_url": "https://api.deepseek.com",
+      "model_kind": "chat",
+      "priority": 70,
+      "enabled": 1,
+      "context_window": null,
+      "max_output_tokens": null
+    },
+    {
+      "id": "e2e-dead",
+      "provider_id": "deepseek",
+      "model_name": "e2e-dead",
+      "native_format": "anthropic_messages",
+      "upstream_model": "e2e-dead",
+      "base_url": "http://127.0.0.1:9",
+      "model_kind": "chat",
+      "priority": 1,
+      "enabled": 1,
+      "context_window": null,
+      "max_output_tokens": null
+    },
+    {
+      "id": "e2e-model-1",
+      "provider_id": "deepseek",
+      "model_name": "e2e-model",
+      "native_format": "anthropic_messages",
+      "upstream_model": "e2e-model",
+      "base_url": "https://api.deepseek.com",
+      "model_kind": "chat",
+      "priority": 1,
+      "enabled": 1,
+      "context_window": null,
+      "max_output_tokens": null
+    },
+    {
+      "id": "ds-missing-1",
+      "provider_id": "deepseek",
+      "model_name": "deepseek-v4-pro",
+      "native_format": "anthropic_messages",
+      "upstream_model": "deepseek-v4-pro",
+      "base_url": "https://api.deepseek.com",
+      "model_kind": "chat",
+      "priority": 1,
+      "enabled": 0,
+      "context_window": null,
+      "max_output_tokens": null
+    }
+  ]
+}

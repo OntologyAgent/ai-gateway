@@ -144,11 +144,14 @@ pub async fn handle_chat_completions(State(state): State<AppState>, req: Request
 
     // 2b. spec 第 11 条：客户端 query 丢弃并留痕。诊断只带字段路径 `query`，不带值。
     if parts.uri.query().is_some_and(|query| !query.is_empty()) {
-        diagnostics::emit(&diagnostics::Diagnostic::new(
-            DIAG_CLIENT_QUERY_DROPPED,
-            "query",
-            diagnostics::DiagnosticLevel::Warn,
-        ));
+        diagnostics::emit_for_request(
+            &diagnostics::Diagnostic::new(
+                DIAG_CLIENT_QUERY_DROPPED,
+                "query",
+                diagnostics::DiagnosticLevel::Warn,
+            ),
+            &entry.request_id,
+        );
     }
 
     // 3. 解压（可选）。转换路径自己构造上游请求体，所以这里解压只是为了**解析**客户端请求。
@@ -190,10 +193,18 @@ pub async fn handle_chat_completions(State(state): State<AppState>, req: Request
     let parsed = match parse(&decoded) {
         Ok(p) => p,
         Err(e) => {
+            diagnostics::emit_for_request(
+                &diagnostics::Diagnostic::new(
+                    diagnostics::DIAG_REQUEST_REJECTED,
+                    rejected_request_path(&e),
+                    diagnostics::DiagnosticLevel::Error,
+                ),
+                &entry.request_id,
+            );
             return entry.reject(400, None, Outcome::Completed, &invalid_request_envelope(&e));
         }
     };
-    diagnostics::emit_all(&parsed.diagnostics);
+    diagnostics::emit_all_for_request(&parsed.diagnostics, &entry.request_id);
 
     // 4b. 请求模型已知 → 写进档案袋（熔断拒绝也能落 UsageFact）。
     let request_model = parsed.request.model.clone();
@@ -273,7 +284,7 @@ pub async fn handle_chat_completions(State(state): State<AppState>, req: Request
         match convert::to_upstream_request(&parsed.request, state.cfg.chat.default_max_tokens) {
             Ok(u) => u,
             Err(e) => {
-                diagnostics::emit_all(&e.diagnostics);
+                diagnostics::emit_all_for_request(&e.diagnostics, &entry.request_id);
                 return entry.reject(
                     400,
                     None,
@@ -282,7 +293,7 @@ pub async fn handle_chat_completions(State(state): State<AppState>, req: Request
                 );
             }
         };
-    diagnostics::emit_all(&upstream_request.diagnostics);
+    diagnostics::emit_all_for_request(&upstream_request.diagnostics, &entry.request_id);
 
     // 6. 选路 + 发送：熔断、重试、失败换家都在 router 里，三条链路同一套语义。
     let group = upstream_request
@@ -317,6 +328,8 @@ pub async fn handle_chat_completions(State(state): State<AppState>, req: Request
     let crate::router::Routed {
         outcome,
         attempts,
+        upstream_attempts,
+        circuit_probe,
         endpoint_id,
         upstream_host,
     } = routed;
@@ -324,6 +337,8 @@ pub async fn handle_chat_completions(State(state): State<AppState>, req: Request
     if let Some(u) = entry.usage.as_mut() {
         u.record.served = attempts.iter().any(|a| a.outcome == "served");
         u.record.attempts = attempts;
+        u.record.upstream_attempts = upstream_attempts;
+        u.record.circuit_probe = circuit_probe;
         u.record.endpoint_id = endpoint_id;
         u.record.upstream_host = upstream_host;
     }
@@ -443,6 +458,7 @@ async fn respond_non_stream(resp: reqwest::Response, side: ResponseSide, status:
         request_model,
         ..
     } = side;
+    let request_id = common.request_id.clone();
     common
         .non_stream(
             resp,
@@ -450,7 +466,7 @@ async fn respond_non_stream(resp: reqwest::Response, side: ResponseSide, status:
             pipeline::respond::ResponseHeaders::UpstreamWhitelist,
             |status, bytes| match convert_non_stream(status, bytes, request_model.as_deref()) {
                 ConvertedResponse::Completion(result) => {
-                    diagnostics::emit_all(&result.diagnostics);
+                    diagnostics::emit_all_for_request(&result.diagnostics, &request_id);
                     let body = serde_json::to_vec(&result.completion)
                         .expect("chat.completion 一定序列化成 JSON");
                     pipeline::respond::ConvertedBody::Success { body }
@@ -460,7 +476,7 @@ async fn respond_non_stream(resp: reqwest::Response, side: ResponseSide, status:
                     envelope,
                     diagnostics: conversion_diagnostics,
                 } => {
-                    diagnostics::emit_all(&conversion_diagnostics);
+                    diagnostics::emit_all_for_request(&conversion_diagnostics, &request_id);
                     pipeline::respond::ConvertedBody::Error { status, envelope }
                 }
             },
@@ -538,6 +554,9 @@ impl pipeline::stream::ConverterDrive for ChatStreamConverter {
             }]
         }
     }
+    fn diagnostics_carry_request_id(&self) -> bool {
+        true
+    }
 }
 
 // ─── 错误响应 ────────────────────────────────────────────────────────────────
@@ -571,5 +590,19 @@ fn invalid_request_param(message: &str) -> Option<&'static str> {
         "n must be 1" => Some("n"),
         "unsupported tool_choice" => Some("tool_choice"),
         _ => None,
+    }
+}
+
+/// 校验拒绝诊断的 `path`：能点名字段的用字段名；角色与内容块属 `messages`；
+/// 其余整体非法或结构不符用 `body`。不写字段值、错误文案或请求正文。
+fn rejected_request_path(error: &GatewayError) -> &'static str {
+    match error {
+        GatewayError::InvalidRequest(message) => match message.as_str() {
+            "unsupported message role" | "multimodal content blocks are not supported" => {
+                "messages"
+            }
+            _ => invalid_request_param(message).unwrap_or("body"),
+        },
+        _ => "body",
     }
 }

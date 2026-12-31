@@ -25,15 +25,20 @@ test("AC-1 治理写操作中文标签与确认框二次验证输入接线", () 
   }
 
   const dialog = readSource("components/app/PlanApplyDialog.tsx");
-  assert.match(dialog, /id="reauth-password"/, "确认框按计划响应显示当前密码输入");
-  assert.match(dialog, /type="password"/, "密码输入以掩码显示");
-  assert.match(dialog, /autoComplete="current-password"/, "密码框不使用明文存储提示");
-  assert.match(dialog, /if \(needReauth\)/, "是否二次验证只由计划响应决定");
   assert.match(dialog, /reauthForChange\(usableToken, password\)/, "确认前兑换绑定计划的凭证");
-  assert.match(dialog, /reauthRequired && password\.length === 0/, "空密码禁用确认按钮");
-  assert.match(dialog, /setPassword\(""\)/, "成功后清空密码状态");
-  assert.match(dialog, /setStep\("review"\)/, "验证失败停留预览可重试");
+  assert.match(dialog, /reauth=\{Boolean\(report\?\.ok && reauthRequired\)\}/, "是否二次验证只由计划响应决定并交给共享确认卡");
+  assert.match(dialog, /setReauthRequired\(Boolean\(res\.reauth\?\.required\)\)/, "确认框消费服务端二次验证判定");
+  assert.match(dialog, /return \{ ok: false, failure: e instanceof Error \? e\.message : "二次验证失败" \}/, "验证失败停留确认卡可重试");
   assert.doesNotMatch(dialog, /SENSITIVE_CHANGE_OPS/, "确认框不维护第二份敏感操作清单");
+  assert.match(dialog, /ActionConfirmDialog/, "计划确认卡复用共享确认卡");
+
+  const shared = readSource("components/app/ActionConfirmDialog.tsx");
+  assert.match(shared, /id="action-confirm-password"/, "共享确认卡按 reauth 显示当前密码输入");
+  assert.match(shared, /type="password"/, "密码输入以掩码显示");
+  assert.match(shared, /autoComplete="current-password"/, "密码框不使用明文存储提示");
+  assert.match(shared, /\(reauth && !effectivePassword\)/, "空密码禁用确认按钮");
+  assert.match(shared, /setInnerPassword\(""\)/, "关闭确认卡时清空密码状态");
+  assert.match(shared, /result && !result\.ok/, "验证或执行失败时留在确认卡内显示并可重试");
 
   const changes = readSource("lib/changes.ts");
   assert.match(changes, /\/api\/auth\/reauth/, "二次验证走统一接口");

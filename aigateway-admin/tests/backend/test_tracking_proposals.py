@@ -18,6 +18,7 @@ from server.chat import write as chat_write
 from server.auth import permissions as perm
 from server.auth.store import AuthStore
 from server.tracking import store, workflow
+from tests.backend.confirm_fixture import require_confirm_token
 
 PRICE_URL = "https://api-docs.deepseek.com/pricing/"
 MODELS_URL = "https://api-docs.deepseek.com/models/"
@@ -128,7 +129,7 @@ class TrackingProposalTestBase(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(main, "_session", side_effect=lambda request: self.ctx),
             mock.patch.object(main, "_role_of", side_effect=lambda account_id=None: self.role),
             mock.patch.object(main, "_tracking_allow_loopback", return_value=False),
-            mock.patch.object(main, "_estimate_impact", return_value={"available": False}),
+            mock.patch.object(main, "_estimate_impact", return_value={"available": True, "model_groups": [], "organizations": []}),
         ]
         for patcher in self.patches:
             patcher.start()
@@ -145,9 +146,28 @@ class TrackingProposalTestBase(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             return await client.request(method, path, json=body, headers=headers)
 
+    async def confirm_headers(self, kind: str, target: str, params: dict | None = None) -> dict[str, str]:
+        response = await self.request(
+            "POST", "/api/confirm/preview",
+            {"kind": kind, "target": target, "params": params or {}},
+        )
+        return {"X-Confirm-Token": require_confirm_token(response, kind, target)}
+
     async def plan_with_mock(self, ops, proposal_id, report=None, status=200):
-        report = report or {"ok": True, "errors": [], "reload_required": False, "changes": []}
-        with mock.patch.object(main.pricing_service, "plan_price_change", return_value=(0, report, "")):
+        if report is None:
+            report = {
+                "ok": True, "errors": [], "reload_required": False,
+                "changes": [
+                    {"op": op.get("op"), "id": op.get("id") or op.get("key") or ""}
+                    for op in ops if isinstance(op, dict)
+                ],
+            }
+        impact = {
+            "available": True, "reason": None, "model_groups": [], "organizations": [],
+            "keys": 0, "calls": 0, "window_days": 30,
+        }
+        with mock.patch.object(main.pricing_service, "plan_price_change", return_value=(0, report, "")), \
+             mock.patch.object(main, "_estimate_impact", return_value=impact):
             response = await self.request(
                 "POST", "/api/change/plan", {"ops": ops, "reason": "确认跟踪提案", "proposal_id": proposal_id}
             )
@@ -208,10 +228,14 @@ class TrackingProposalTestBase(unittest.IsolatedAsyncioTestCase):
 
         # 忽略与驳回必须带理由，按类型判权
         self.role = "cost_admin"
-        response = await self.request("POST", "/api/tracking/proposals/" + self.price_pid + "/ignore", {"reason": ""})
-        self.assertEqual(response.status_code, 422, response.text)
         response = await self.request(
-            "POST", "/api/tracking/proposals/" + self.price_pid + "/ignore", {"reason": "不采纳该价格"}
+            "POST", "/api/tracking/proposals/" + self.price_pid + "/ignore", {"reason": ""}
+        )
+        self.assertEqual(response.status_code, 422, response.text)
+        ignore_body = {"reason": "不采纳该价格"}
+        response = await self.request(
+            "POST", "/api/tracking/proposals/" + self.price_pid + "/ignore", ignore_body,
+            headers=await self.confirm_headers("tracking_proposal_ignore", self.price_pid, ignore_body),
         )
         self.assertEqual(response.status_code, 200, response.text)
         ignored = response.json()
@@ -219,8 +243,10 @@ class TrackingProposalTestBase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ignored["proposal"]["decided_by"], "acc-1")
         self.assertEqual(ignored["proposal"]["decision_reason"], "不采纳该价格")
         self.assertEqual(ignored["events"][0]["event"], "ignored")
+        again_body = {"reason": "再次忽略"}
         response = await self.request(
-            "POST", "/api/tracking/proposals/" + self.price_pid + "/ignore", {"reason": "再次忽略"}
+            "POST", "/api/tracking/proposals/" + self.price_pid + "/ignore", again_body,
+            headers=await self.confirm_headers("tracking_proposal_ignore", self.price_pid, again_body),
         )
         self.assertEqual(response.status_code, 409, response.text)
         self.assertEqual(response.json()["error"], "tracking_proposal_not_pending")
@@ -228,14 +254,20 @@ class TrackingProposalTestBase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 409, response.text)
 
         self.role = "ops"
+        reject_body = {"reason": "误报"}
         response = await self.request(
-            "POST", "/api/tracking/proposals/" + self.model_pid + "/reject", {"reason": "误报"}
+            "POST", "/api/tracking/proposals/" + self.model_pid + "/reject", reject_body,
+            headers=await self.confirm_headers("tracking_proposal_reject", self.model_pid, reject_body),
         )
         self.assertEqual(response.status_code, 200, response.text)
         rejected = response.json()
         self.assertEqual(rejected["proposal"]["status"], "rejected")
         self.assertEqual(rejected["events"][0]["event"], "rejected")
-        response = await self.request("POST", "/api/tracking/proposals/" + self.model_pid + "/reject", {"reason": "重复"})
+        repeat_body = {"reason": "重复"}
+        response = await self.request(
+            "POST", "/api/tracking/proposals/" + self.model_pid + "/reject", repeat_body,
+            headers=await self.confirm_headers("tracking_proposal_reject", self.model_pid, repeat_body),
+        )
         self.assertEqual(response.status_code, 409, response.text)
         response = await self.request("POST", "/api/tracking/proposals/tp_missing/reject", {"reason": "不存在"})
         self.assertEqual(response.status_code, 404, response.text)

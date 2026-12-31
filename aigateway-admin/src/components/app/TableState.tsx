@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { AlertTriangle, Loader2, Lock, RefreshCw } from "lucide-react";
+import { AlertTriangle, Loader2, Lock, RefreshCw } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -39,7 +39,7 @@ export function TableState({
           className,
         )}
       >
-        <Loader2 className="size-4 animate-spin" /> {title ?? "加载中…"}
+        <Loader2 animated={false} className="size-4 animate-spin" /> {title ?? "加载中…"}
       </div>
     );
   }

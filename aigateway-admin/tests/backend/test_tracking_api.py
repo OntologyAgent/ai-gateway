@@ -18,6 +18,7 @@ from server.auth import permissions as perm
 from server.auth.store import AuthStore
 from server.tracking import api, store
 from server.tracking import scheduler as tracking_scheduler
+from tests.backend.confirm_fixture import require_confirm_token
 
 PRICE_URL = "https://api-docs.deepseek.com/pricing/"
 MODELS_URL = "https://api-docs.deepseek.com/models/"
@@ -134,10 +135,17 @@ class TrackingApiTestBase(unittest.IsolatedAsyncioTestCase):
         await main.stop_tracking_scheduler()
         self.tmp.cleanup()
 
-    async def request(self, method: str, path: str, body=None):
+    async def request(self, method: str, path: str, body=None, headers=None):
         transport = httpx.ASGITransport(app=main.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            return await client.request(method, path, json=body)
+            return await client.request(method, path, json=body, headers=headers)
+
+    async def confirm_headers(self, kind: str, target: str, params: dict | None = None) -> dict[str, str]:
+        response = await self.request(
+            "POST", "/api/confirm/preview",
+            {"kind": kind, "target": target, "params": params or {}},
+        )
+        return {"X-Confirm-Token": require_confirm_token(response, kind, target)}
 
     async def test_read_endpoints(self):
         response = await self.request("GET", "/api/tracking/overview")
@@ -312,32 +320,45 @@ class TrackingApiTestBase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bad_kind.status_code, 422)
 
     async def test_manual_run_endpoint(self):
-        response = await self.request("POST", "/api/tracking/run")
+        response = await self.request(
+            "POST", "/api/tracking/run",
+            headers=await self.confirm_headers("tracking_run", "all", {}),
+        )
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["run_id"], "tr_fake")
         self.assertEqual(self.fake_runner.calls, [{"trigger": "manual", "triggered_by": "acc-1"}])
 
         self.fake_runner.result = {"ok": False, "status": "busy", "error": "run_in_progress"}
-        busy = await self.request("POST", "/api/tracking/run")
+        busy = await self.request(
+            "POST", "/api/tracking/run",
+            headers=await self.confirm_headers("tracking_run", "all", {}),
+        )
         self.assertEqual(busy.status_code, 409)
         self.assertEqual(busy.json()["error"], "tracking_run_in_progress")
         self.assertEqual(busy.json()["result"]["status"], "busy")
 
         self.fake_runner.result = {"ok": False, "status": "failed", "error_summary": "模板不可用"}
-        failed = await self.request("POST", "/api/tracking/run")
+        failed = await self.request(
+            "POST", "/api/tracking/run",
+            headers=await self.confirm_headers("tracking_run", "all", {}),
+        )
         self.assertEqual(failed.status_code, 502)
         self.assertEqual(failed.json()["error"], "tracking_run_failed")
         self.assertIn("模板不可用", failed.json()["detail"])
 
         self.fake_runner.error = store.TrackingNotReady("管理库还没有跟踪表")
-        error = await self.request("POST", "/api/tracking/run")
+        error = await self.request(
+            "POST", "/api/tracking/run",
+            headers=await self.confirm_headers("tracking_run", "all", {}),
+        )
         self.assertEqual(error.status_code, 503)
         self.assertEqual(error.json()["error"], "tracking_not_ready")
 
     async def test_retry_source_endpoint(self):
         self.fake_runner.calls.clear()
         response = await self.request(
-            "POST", "/api/tracking/providers/deepseek/sources/pricing/retry"
+            "POST", "/api/tracking/providers/deepseek/sources/pricing/retry",
+            headers=await self.confirm_headers("tracking_run", "deepseek/pricing", {}),
         )
         self.assertEqual(response.status_code, 200, response.text)
         body = response.json()
@@ -374,29 +395,35 @@ class TrackingApiTestBase(unittest.IsolatedAsyncioTestCase):
 
         self.fake_runner.result = {"ok": False, "status": "busy", "error": "run_in_progress"}
         busy = await self.request(
-            "POST", "/api/tracking/providers/deepseek/sources/pricing/retry"
+            "POST", "/api/tracking/providers/deepseek/sources/pricing/retry",
+            headers=await self.confirm_headers("tracking_run", "deepseek/pricing", {}),
         )
         self.assertEqual(busy.status_code, 409)
         self.assertEqual(busy.json()["error"], "tracking_run_in_progress")
         self.fake_runner.result = {"ok": False, "status": "failed", "error_summary": "模板不可用"}
         failed = await self.request(
-            "POST", "/api/tracking/providers/deepseek/sources/pricing/retry"
+            "POST", "/api/tracking/providers/deepseek/sources/pricing/retry",
+            headers=await self.confirm_headers("tracking_run", "deepseek/pricing", {}),
         )
         self.assertEqual(failed.status_code, 502)
         self.assertEqual(failed.json()["error"], "tracking_run_failed")
 
     async def test_run_endpoint_optional_filter(self):
         self.fake_runner.calls.clear()
+        first_body = {"provider_id": "deepseek"}
         response = await self.request(
-            "POST", "/api/tracking/run", {"provider_id": "deepseek"}
+            "POST", "/api/tracking/run", first_body,
+            headers=await self.confirm_headers("tracking_run", "deepseek", first_body),
         )
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(
             self.fake_runner.calls,
             [{"trigger": "manual", "triggered_by": "acc-1", "provider_id": "deepseek"}],
         )
+        second_body = {"provider_id": "deepseek", "source_id": "pricing"}
         response = await self.request(
-            "POST", "/api/tracking/run", {"provider_id": "deepseek", "source_id": "pricing"}
+            "POST", "/api/tracking/run", second_body,
+            headers=await self.confirm_headers("tracking_run", "deepseek/pricing", second_body),
         )
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(

@@ -74,14 +74,26 @@ impl SecretBox {
         Err(SecretBoxError::MissingKey)
     }
 
-    /// 从文本钥匙构造：64 位十六进制。
+    /// 从文本钥匙构造：64 位十六进制。只裁剪解码前的装饰性空白；
+    /// 解码出的 32 字节是密钥数据，末字节为 ASCII 空白也不得再裁。
     pub fn from_key_text(text: &str) -> Result<Self, SecretBoxError> {
         let bytes = decode_hex(text.trim())
             .ok_or_else(|| SecretBoxError::BadKey("要 64 位十六进制（32 字节）".into()))?;
-        Self::from_key_bytes(&bytes)
+        if bytes.len() != KEY_LEN {
+            return Err(SecretBoxError::BadKey(format!(
+                "长度不是 32 字节（{} 字节）",
+                bytes.len()
+            )));
+        }
+        let key = bytes
+            .try_into()
+            .map_err(|_| SecretBoxError::BadKey("长度不是 32 字节".into()))?;
+        Ok(Self::from_key(key))
     }
 
-    /// 从原始钥匙构造：32 字节；文件里的末尾空白先去掉。
+    /// 从钥匙文件内容构造：先去掉文件末尾的装饰性空白（如换行），剩下的要么是
+    /// 32 字节原始钥匙，要么是 64 位十六进制文本。原始二进制 32 字节的末字节空白
+    /// 与文件尾随空白不可区分，按去尾空白处理。
     pub fn from_key_bytes(raw: &[u8]) -> Result<Self, SecretBoxError> {
         let trimmed_len = raw
             .iter()
@@ -89,20 +101,26 @@ impl SecretBox {
             .map(|index| index + 1)
             .unwrap_or(0);
         let body = &raw[..trimmed_len];
-        let key: [u8; KEY_LEN] = if body.len() == KEY_LEN {
-            body.try_into()
-                .map_err(|_| SecretBoxError::BadKey("长度不是 32 字节".into()))?
-        } else if let Some(bytes) = decode_hex(std::str::from_utf8(body).unwrap_or("")) {
-            bytes
+        if body.len() == KEY_LEN {
+            let key = body
                 .try_into()
-                .map_err(|_| SecretBoxError::BadKey("十六进制解出来不是 32 字节".into()))?
-        } else {
+                .map_err(|_| SecretBoxError::BadKey("长度不是 32 字节".into()))?;
+            return Ok(Self::from_key(key));
+        }
+        let Some(bytes) = decode_hex(std::str::from_utf8(body).unwrap_or("")) else {
             return Err(SecretBoxError::BadKey(
                 "文件里要么是 32 字节原始钥匙，要么是 64 位十六进制".into(),
             ));
         };
+        let key = bytes
+            .try_into()
+            .map_err(|_| SecretBoxError::BadKey("十六进制解出来不是 32 字节".into()))?;
+        Ok(Self::from_key(key))
+    }
+
+    fn from_key(key: [u8; KEY_LEN]) -> Self {
         let cipher = XChaCha20Poly1305::new((&key).into());
-        Ok(Self { cipher })
+        Self { cipher }
     }
 
     /// 加密：返回十六进制（nonce 在前 24 字节，密文在后）。

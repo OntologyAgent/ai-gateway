@@ -205,7 +205,17 @@ async def change_plan(request: Request) -> JSONResponse:
                 "effective_from", "effective_to", "title", "merge_count",
             )
         }
-    if report.get("ok"):
+    # #243 确认卡三项门禁：报告通过还不够，改了什么、影响哪些模型组、是否需要重载
+    # 三项服务端可判条件齐备才签发一次性 change_token；缺任一项不写计划表，直接调 apply 会被 422 拒绝。
+    changes = report.get("changes")
+    three_items_ready = (
+        report.get("ok") is True
+        and isinstance(changes, list)
+        and len(changes) > 0
+        and impact.get("available") is True
+        and isinstance(report.get("reload_required"), bool)
+    )
+    if three_items_ready:
         token = uuid.uuid4().hex
         main._plans[token] = {"doc": doc, "expires_at": time.time() + main.PLAN_TTL_SECONDS, "used": False}
         response["change_token"] = token
@@ -441,12 +451,17 @@ async def _apply_change_after_lock(
                 proposal_id, type(exc).__name__,
             )
     status = {0: 200, 2: 422, 3: 409}.get(code, 500)
+    error_detail = detail
+    if isinstance(report, dict) and report.get("ok") is False:
+        report_errors = report.get("errors")
+        if isinstance(report_errors, list) and report_errors:
+            error_detail = "；".join(str(item) for item in report_errors)
     response = {
         "change_id": entry["doc"]["change_id"],
         "exit_code": code,
         "report": report,
         "reload": reload_info,
-        "detail": detail,
+        "detail": error_detail,
     }
     if rebuild_info is not None:
         response["rebuild"] = rebuild_info

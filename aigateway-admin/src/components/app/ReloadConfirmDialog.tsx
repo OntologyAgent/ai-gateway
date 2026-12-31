@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2 } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -63,7 +63,7 @@ export function ReloadConfirmDialog({
           ) : null}
           {step === "loading" ? (
             <div className="flex items-center gap-2 py-4 text-[length:var(--text-page-desc)] text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" /> 正在重载网关…
+              <Loader2 animated={false} className="size-4 animate-spin" /> 正在重载网关…
             </div>
           ) : null}
           {step === "done" ? (

@@ -190,7 +190,8 @@ class ChatToolTrimmingTests(ChatToolPermissionBase):
         self.assertEqual(counts["internal_readonly"], expected_chat_tool_count("internal_readonly"))
         # 各角色工具计数按当前全集与权限矩阵动态一致（不写死具体数字）。
         self.assertEqual(counts, {role: len(_tools_for_role(role)) for role in perm.INTERNAL_ROLES})
-        self.assertGreaterEqual(counts["platform_admin"], counts["internal_readonly"])
+        self.assertTrue(all(counts.values()), counts)
+        self.assertGreater(counts["platform_admin"], counts["internal_readonly"])
         self.assertEqual(counts["platform_admin"], len(chat_tools.tool_schemas()) + len(chat_write.tool_schemas()) + 1)
         expected_readonly = {
             item["function"]["name"]

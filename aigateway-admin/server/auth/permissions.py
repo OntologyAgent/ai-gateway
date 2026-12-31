@@ -259,6 +259,7 @@ READ_TOOL_ACTIONS: dict[str, str] = {
     "list_tracking_sources": "config.read",
     "list_tracking_runs": "config.read",
     "list_provider_balances": "provider_balance.read",
+    "query_provider_balance": "provider_balance.read",
     "list_provider_balance_history": "provider_balance.read",
     "list_quotas": "usage.summary.read",
     "list_model_groups": "config.read",

@@ -420,6 +420,73 @@ async fn model_list_follows_sort_order_then_id_with_nulls_last() {
     assert_eq!(body["last_id"], "alpha");
 }
 
+/// #76 AC-2：模型列表的模型组顺序只看 sort_order（小值在前、空值最后、同值按组名升序），
+/// sort_strategy 只影响同组候选接入点选路，不得改变模型列表的组顺序。
+#[tokio::test]
+async fn model_list_group_order_uses_sort_order_and_ignores_sort_strategy() {
+    let (_up, base) = mock_upstream().await;
+    let registry = build_registry(&base).await;
+    let pool = open(&registry.path).await;
+    // o1 可见的组：alpha / beta / delta。delta 设 5、beta 设 10、alpha 留空；
+    // 三组都设成 alphabetical（按编号选接入点的策略），列表组顺序仍只由 sort_order 决定。
+    sqlx::query(
+        "INSERT INTO model_groups (id, display_name, published, sort_strategy, sort_order) VALUES ('delta', 'Delta', 1, 'alphabetical', 5)",
+    )
+    .execute(&pool)
+    .await
+    .expect("delta sort_order");
+    sqlx::query(
+        "UPDATE model_groups SET sort_strategy = 'alphabetical', sort_order = 10 WHERE id = 'beta'",
+    )
+    .execute(&pool)
+    .await
+    .expect("beta sort_order");
+    sqlx::query("UPDATE model_groups SET sort_strategy = 'alphabetical' WHERE id = 'alpha'")
+        .execute(&pool)
+        .await
+        .expect("alpha sort_strategy");
+    pool.close().await;
+    let keys = build_keys().await;
+    let gw = spawn_models(&base, &registry, &keys).await;
+
+    let (status, body, _, _) = get_models(&gw, Some(KEY_MAIN), false, false).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        ids(&body),
+        ["delta", "beta", "alpha"],
+        "模型组顺序只看 sort_order，sort_strategy 改为 alphabetical 也不改列表组顺序"
+    );
+    let (status, body, _, _) = get_models(&gw, Some(KEY_MAIN), true, true).await;
+    assert_eq!(status, 200);
+    assert_eq!(ids(&body), ["delta", "beta", "alpha"]);
+
+    // 同值按组名升序：alpha 与 delta 都设 5，beta 设 10（改库后重新起网关加载新快照）。
+    drop(gw);
+    let pool = open(&registry.path).await;
+    sqlx::query("UPDATE model_groups SET sort_order = 5 WHERE id IN ('alpha', 'delta')")
+        .execute(&pool)
+        .await
+        .expect("tie sort_order");
+    pool.close().await;
+    let gw = spawn_models(&base, &registry, &keys).await;
+    let (status, body, _, _) = get_models(&gw, Some(KEY_MAIN), false, false).await;
+    assert_eq!(status, 200);
+    assert_eq!(ids(&body), ["alpha", "delta", "beta"], "同值按组名升序");
+
+    // 三组都改回 priority：重新加载后组顺序保持不变，证明 sort_strategy 与列表组顺序无关。
+    drop(gw);
+    let pool = open(&registry.path).await;
+    sqlx::query("UPDATE model_groups SET sort_strategy = 'priority'")
+        .execute(&pool)
+        .await
+        .expect("priority sort_strategy");
+    pool.close().await;
+    let gw = spawn_models(&base, &registry, &keys).await;
+    let (status, body, _, _) = get_models(&gw, Some(KEY_MAIN), false, false).await;
+    assert_eq!(status, 200);
+    assert_eq!(ids(&body), ["alpha", "delta", "beta"]);
+}
+
 #[tokio::test]
 async fn unauthorized_error_envelope_follows_the_same_header() {
     let (_up, base) = mock_upstream().await;

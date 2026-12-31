@@ -365,6 +365,7 @@ V1.6 交付：
 - **对话查询自动刷新（#191）**：对话工具 `list_provider_balances` 按与页面同一 5 分钟规则，对查询范围内缺失或超过 5 分钟的支持类接入方自动调用批量查询（`refresh=false`，按 100 个分块）后重读；结果新增 `refresh` 摘要（`attempted` / `stale_provider_ids` / `ok` / `error`），刷新失败保留首读快照并在表格标题与失败行显示原因，不提供强制刷新参数。
 - 零泄露：接口响应、错误体、页面与日志不出现上游明文密钥、密文、KEK、上游地址或原始错误正文。
 - **对话线（#181）**：对话读工具 `query_provider_balance`（权限 `provider_balance.read`，参数 `provider_id` 必填、`refresh` 可选默认 `false`）直接调用页面单查同一服务与快照链路：默认对应页面弹窗首次查询（受网关 30 秒缓存约束），`refresh=true` 对应「刷新」按钮；支持时返回与页面同一套白名单字段（`support`、`experimental`、`fetched_at`、`cached`、`balance`、`quota`、`history_recorded`），不支持时返回 `unsupported_reason` 与 `reason_text` 且不调用网关，失败时返回可读 `error`、稳定码 `code`、`upstream_status` 与 `history_recorded`；A2UI 用既有 `Text` / `Table` 展示，结果不出现上游地址、密钥或原始响应。`list_provider_balances` 按 #191 规则在查询时自动刷新缺失或过期的支持类快照并返回 `refresh` 摘要。
+- **对话线（#182）**：`query_provider_balance` 与 `list_provider_balances` 展示订阅套餐额度窗口时，复用 `provider_balance` 与页面同口径的纯函数：窗口中文标签（`5h` / 周 / 日 / 月 / 月总额度 / 月编程额度）、已用与剩余百分比（缺失显示「—」不补 0）、状态（正常 / 偏高 / 已用尽 / 无限 / 未知）、重置时间与可读的不支持/失败原因；两工具结果带 `quota_windows`（含 `window_label` / `used_percent` / `remaining_percent` / `state_text` / `reset_text`），`list_provider_balances` 行另带 `support_label` / `unsupported_reason_text` / `error_text` 并保持原字段、5 池上限与表格列顺序；A2UI 用摘要加「余额项」「套餐额度窗口」两张表展示，无额度池显示「无套餐额度」，不支持/失败只给文本原因不渲染 0 或空表。
 
 ### 四个管理面路由
 

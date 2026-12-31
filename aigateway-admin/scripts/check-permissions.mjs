@@ -9,6 +9,8 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { requestWithConfirm } from "./confirm-helper.mjs";
+import { freePort, unreachableUrl, nowAnchor, utcSeconds, DAY_MS } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PYTHON = process.env.PYTHON || path.join(ROOT, ".venv/bin/python");
@@ -17,13 +19,18 @@ const ADMIN_DB = path.join(TMP, "admin.db");
 const KEY_DB = path.join(TMP, "keys.db");
 const REGISTRY_DB = path.join(TMP, "reg.db");
 const LOG_FILE = path.join(TMP, "admin.log");
-const PORT = 9300 + Math.floor(Math.random() * 400);
+const PORT = await freePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const GATEWAY_ADMIN = "gw-" + crypto.randomBytes(16).toString("hex");
 const children = [];
 const secrets = [];
 const sessionSecrets = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// 相对当前时刻生成写入件的生效时间与审计夹具时间，不硬编码绝对日期。
+const ANCHOR = nowAnchor();
+const PAST_AT = utcSeconds(ANCHOR - 30 * DAY_MS);
+const FUTURE_AT = utcSeconds(ANCHOR + 30 * DAY_MS);
+const AUDIT_AT = utcSeconds(ANCHOR - 30 * DAY_MS);
 const logFd = fs.openSync(LOG_FILE, "a");
 
 const P_ROOT = "root permissions password 0";
@@ -43,10 +50,10 @@ function setupRegistry() {
     "INSERT INTO providers (id, name, credential_ref, enabled) VALUES ('deepseek', 'DeepSeek', 'DEEPSEEK_API_KEY', 1);",
     "INSERT INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled) VALUES ('ds-1', 'deepseek', 'deepseek-v4-pro', 'anthropic_messages', 'deepseek-v4-pro', 'https://api.deepseek.com', 'chat', 10, 1);",
     "CREATE TABLE admin_changes (change_id TEXT PRIMARY KEY, payload_sha256 TEXT, ts TEXT, actor TEXT, source_ip TEXT, reason TEXT, ops_json TEXT, result TEXT, category TEXT, scope TEXT, detail TEXT, changes_json TEXT);",
-    "INSERT INTO admin_changes (change_id, payload_sha256, ts, actor, source_ip, reason, ops_json, result, category, scope, detail, changes_json) VALUES ('cfg-1', '', '2026-12-15T01:00:01Z', 'admin', '10.0.0.1', '配置变更样本-config', '[{\"op\":\"provider.disable\",\"id\":\"deepseek\"}]', 'applied', 'config', NULL, '', '[]');",
-    "INSERT INTO admin_changes (change_id, payload_sha256, ts, actor, source_ip, reason, ops_json, result, category, scope, detail, changes_json) VALUES ('reload-1', '', '2026-12-15T01:00:02Z', 'admin', '10.0.0.1', '重载样本-reload', '[]', 'applied', 'reload', NULL, '', '[]');",
-    "INSERT INTO admin_changes (change_id, payload_sha256, ts, actor, source_ip, reason, ops_json, result, category, scope, detail, changes_json) VALUES ('price-1', '', '2026-12-15T01:00:03Z', 'admin', '10.0.0.1', '计价样本-price', '[{\"op\":\"price.upsert\",\"id\":\"p1\"}]', 'applied', 'price', NULL, '', '[]');",
-    "INSERT INTO admin_changes (change_id, payload_sha256, ts, actor, source_ip, reason, ops_json, result, category, scope, detail, changes_json) VALUES ('quota-1', '', '2026-12-15T01:00:04Z', 'admin', '10.0.0.1', '配额样本-quota', '[{\"op\":\"quota.upsert\",\"id\":\"q1\"}]', 'applied', 'quota', NULL, '', '[]');",
+    "INSERT INTO admin_changes (change_id, payload_sha256, ts, actor, source_ip, reason, ops_json, result, category, scope, detail, changes_json) VALUES ('cfg-1', '', '" + AUDIT_AT + "', 'admin', '10.0.0.1', '配置变更样本-config', '[{\"op\":\"provider.disable\",\"id\":\"deepseek\"}]', 'applied', 'config', NULL, '', '[]');",
+    "INSERT INTO admin_changes (change_id, payload_sha256, ts, actor, source_ip, reason, ops_json, result, category, scope, detail, changes_json) VALUES ('reload-1', '', '" + AUDIT_AT + "', 'admin', '10.0.0.1', '重载样本-reload', '[]', 'applied', 'reload', NULL, '', '[]');",
+    "INSERT INTO admin_changes (change_id, payload_sha256, ts, actor, source_ip, reason, ops_json, result, category, scope, detail, changes_json) VALUES ('price-1', '', '" + AUDIT_AT + "', 'admin', '10.0.0.1', '计价样本-price', '[{\"op\":\"price.upsert\",\"id\":\"p1\"}]', 'applied', 'price', NULL, '', '[]');",
+    "INSERT INTO admin_changes (change_id, payload_sha256, ts, actor, source_ip, reason, ops_json, result, category, scope, detail, changes_json) VALUES ('quota-1', '', '" + AUDIT_AT + "', 'admin', '10.0.0.1', '配额样本-quota', '[{\"op\":\"quota.upsert\",\"id\":\"q1\"}]', 'applied', 'quota', NULL, '', '[]');",
   ].join("\n");
   execFileSync("sqlite3", [REGISTRY_DB, sql]);
 }
@@ -129,7 +136,7 @@ function startServer(port, extraEnv) {
       MAX_SESSIONS_PER_ACCOUNT: "",
       ADMIN_DB,
       GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
-      GATEWAY_BASE_URL: "http://127.0.0.1:9",
+      GATEWAY_BASE_URL: unreachableUrl(),
       GATEWAY_BIN: "",
       GATEWAY_REGISTRY_SQLITE_PATH: REGISTRY_DB,
       GATEWAY_KEYS_SQLITE_PATH: KEY_DB,
@@ -207,7 +214,7 @@ async function login(client, username, password) {
 async function createAccount(admin, loginName, kind, role) {
   const body = { login_name: loginName, kind, display_name: loginName };
   if (role !== undefined) body.role = role;
-  const r = await admin.req("POST", "/api/auth/accounts", body);
+  const r = await requestWithConfirm(admin, "account_create", loginName, body, "/api/auth/accounts", body);
   assert(r.status === 200, "创建账号失败：" + loginName + " " + r.text);
   assert(r.json.account && r.json.account.id && r.json.invite && r.json.invite.token, "创建账号应返回邀请");
   secrets.push(r.json.invite.token);
@@ -475,7 +482,7 @@ try {
   r = await cost.req("POST", "/api/change/plan", {
     ops: [{
       op: "price_rule.publish", id: "r-cost", provider_id: "deepseek", model: "deepseek-v4-pro",
-      native_format: "anthropic_messages", currency: "USD", effective_from: "2026-12-01T00:00:00Z",
+      native_format: "anthropic_messages", currency: "USD", effective_from: PAST_AT,
       pricing_model_type: "rule_set",
       rule_json: { include_base_price: false, components: [{ meter: "input_tokens", primitive: "unit", params: { unit_size: 1000000, price_micros: 300000 } }] },
     }],
@@ -490,7 +497,7 @@ try {
       fee_type: "platform_fee", basis: "topup_amount", currency: "USD", charge_to: "on_top",
       condition_json: { payment_method: "card" },
       effect_json: { percentage: "5.5", minimum_micros: 800000, period: "one_time" },
-      effective_from: "2031-01-01T00:00:00Z",
+      effective_from: FUTURE_AT,
     }],
     reason: "权限回归：平台费发布",
   });
@@ -503,7 +510,7 @@ try {
     ops: [{
       op: "credit_pack.publish", id: "glm-cost-pack", provider_id: "", kind: "pack", name: "权限回归积分包",
       currency: "CNY", credits_json: { mode: "fixed", credits: 10000 }, validity_json: { months: 2 },
-      effective_from: "2031-01-01T00:00:00Z",
+      effective_from: FUTURE_AT,
     }],
     reason: "权限回归：积分包发布",
   });
@@ -511,7 +518,7 @@ try {
   r = await cost.req("POST", "/api/change/plan", {
     ops: [{
       op: "credit_ledger.append", provider_id: "deepseek", wallet_id: "", entry_type: "grant",
-      source_kind: "manual", credits: 100, currency: "USD", effective_from: "2031-01-01T00:00:00Z",
+      source_kind: "manual", credits: 100, currency: "USD", effective_from: FUTURE_AT,
     }],
     reason: "权限回归：账本追加",
   });
@@ -530,7 +537,7 @@ try {
       rate_limits_json: {},
       overage_json: { mode: "wait", wait_for: "5h" },
       eligibility_json: { key_isolation: "shared" },
-      effective_from: "2031-01-01T00:00:00Z",
+      effective_from: FUTURE_AT,
     }],
     reason: "权限回归：订阅套餐发布",
   });
@@ -757,7 +764,7 @@ try {
   assert(infoRoot.json.tools.includes("provider_model_diff"), "超管具备上游模型清单差异读工具");
   assert(["propose_key_rotate", "propose_reload", "propose_setting_upsert"].every((name) => infoRoot.json.tools.includes(name)), "超管具备 M12.12-A 新增写表单");
   const m12bForms = ["propose_account_create", "propose_account_disable", "propose_account_enable", "propose_account_role", "propose_account_invite", "propose_account_reset_password", "propose_backup"];
-  const opsReadTools = ["list_provider_balances", "list_tracking_sources", "list_tracking_runs", "list_alerts", "list_quotas", "list_model_groups"];
+  const opsReadTools = ["list_provider_balances", "list_provider_balance_history", "list_tracking_sources", "list_tracking_runs", "list_alerts", "list_quotas", "list_model_groups"];
   const opsWriteForms = ["propose_tracking_run", "propose_key_set_expiry", "propose_alert_channel_upsert", "propose_alert_rule_upsert", "propose_alert_silence_add", "propose_alert_silence_end", "propose_alert_event_ack", "propose_alert_evaluate", "propose_subscription_lifecycle_run", "propose_cost_allocation_run", "propose_model_sync"];
   assert(opsReadTools.every((name) => infoRoot.json.tools.includes(name)), "超管具备 M12.11 / M12.12 新增只读工具");
   assert(opsWriteForms.every((name) => infoRoot.json.tools.includes(name)), "超管具备 M12.12 业务补充写表单");
@@ -841,7 +848,7 @@ try {
   assert(viewerTools.includes("list_change_proposals") && !viewerTools.includes("propose_tracking_proposal_ignore") && !viewerTools.includes("propose_tracking_proposal_reject"), "内部只读可读跟踪提案但无忽略/驳回表单");
 
   // ── 5. 角色修改、会话撤销与审计 ───────────────────────
-  r = await admin.req("POST", "/api/auth/accounts/" + promoteRec.account.id + "/role", { role: "ops" });
+  r = await requestWithConfirm(admin, "account_role", promoteRec.account.id, { role: "ops" }, "/api/auth/accounts/" + promoteRec.account.id + "/role", { role: "ops" });
   assert(r.status === 200 && r.json.before === "internal_readonly" && r.json.account.role === "ops" && r.json.revoked_sessions >= 1, "改角色成功并撤销原会话");
   r = await promote.req("GET", "/api/auth/session");
   assert(r.status === 401, "改角色后旧会话立即失效");
@@ -860,15 +867,15 @@ try {
   assert(r.status === 200 && r.json.events.some((e) => e.target_account_id === promoteRec.account.id && JSON.stringify(e.detail || {}).includes("internal_readonly") && JSON.stringify(e.detail || {}).includes("ops")), "角色变更审计含改前改后");
 
   // ── 6. 最后平台超管保护 ───────────────────────────────
-  r = await admin.req("POST", "/api/auth/accounts/" + rootRec.id + "/disable");
+  r = await requestWithConfirm(admin, "account_disable", rootRec.id, {}, "/api/auth/accounts/" + rootRec.id + "/disable");
   assert(r.status === 409 && r.json.error === "last_platform_admin", "最后平台超管不能停用");
-  r = await admin.req("POST", "/api/auth/accounts/" + rootRec.id + "/role", { role: "ops" });
+  r = await requestWithConfirm(admin, "account_role", rootRec.id, { role: "ops" }, "/api/auth/accounts/" + rootRec.id + "/role", { role: "ops" });
   assert(r.status === 409 && r.json.error === "last_platform_admin", "最后平台超管不能降级");
   const secondRec = await createAccount(admin, "perm-second", "internal", "platform_admin");
   await activate(secondRec.token, P_SECOND);
-  r = await admin.req("POST", "/api/auth/accounts/" + secondRec.account.id + "/role", { role: "internal_readonly" });
+  r = await requestWithConfirm(admin, "account_role", secondRec.account.id, { role: "internal_readonly" }, "/api/auth/accounts/" + secondRec.account.id + "/role", { role: "internal_readonly" });
   assert(r.status === 200 && r.json.before === "platform_admin" && r.json.account.role === "internal_readonly" && r.json.revoked_sessions >= 1, "有多个平台超管时可降级其中一个并撤销其会话");
-  r = await admin.req("POST", "/api/auth/accounts/" + rootRec.id + "/role", { role: "ops" });
+  r = await requestWithConfirm(admin, "account_role", rootRec.id, { role: "ops" }, "/api/auth/accounts/" + rootRec.id + "/role", { role: "ops" });
   assert(r.status === 409 && r.json.error === "last_platform_admin", "降级一个后仍保护最后平台超管");
 
   // ── 7. 审计类别过滤 ───────────────────────────────────

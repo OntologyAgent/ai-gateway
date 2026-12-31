@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { ChevronDown, ChevronRight, ChevronUp, Loader2, Plus } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronUp, Loader2, Plus } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { useCan } from "@/lib/permissions";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -100,7 +100,7 @@ function ProbeLine({ probe }: { probe: ProbeState | undefined }) {
   if (probe.state === "loading") {
     return (
       <div className="mt-1 flex items-center gap-1.5 text-[length:var(--text-caption)] text-muted-foreground">
-        <Loader2 className="size-3 animate-spin" /> 测试中…
+        <Loader2 animated={false} className="size-3 animate-spin" /> 测试中…
       </div>
     );
   }
@@ -118,15 +118,17 @@ function ProbeLine({ probe }: { probe: ProbeState | undefined }) {
   // 探测发的是最小合法请求：2xx 才算这条线路真能跑；4xx 按原因分开说。
   const status = result.status ?? 0;
   const [lead, tone] =
-    status < 400
+    status >= 200 && status <= 299
       ? ["可达", "text-ok"]
-      : status === 401 || status === 403
-        ? ["可达，但凭证被拒", "text-warn"]
-        : status === 400 || status === 422
-          ? ["可达，但请求被拒（模型名或参数可能不对）", "text-warn"]
-          : status === 404
-            ? ["可达，但地址可能不对", "text-warn"]
-            : ["可达，但上游报错", "text-destructive"];
+      : status >= 300 && status <= 399
+        ? ["可达，但被重定向（网关不跟随），不一定可用", "text-warn"]
+        : status === 401 || status === 403
+          ? ["可达，但凭证被拒", "text-warn"]
+          : status === 400 || status === 422
+            ? ["可达，但请求被拒（模型名或参数可能不对）", "text-warn"]
+            : status === 404
+              ? ["可达，但地址可能不对", "text-warn"]
+              : ["可达，但上游报错", "text-destructive"];
   return (
     <div className={"mt-1 text-[length:var(--text-caption)] " + tone}>
       {lead} · HTTP {result.status} · {probeTimingText(result)}
@@ -259,7 +261,7 @@ export function Upstreams() {
           </Button>
           {canWrite ? (
             <Button className="h-8.5 bg-primary" onClick={openNew}>
-              <Plus className="mr-1.5 size-3.5" /> 新增接入点
+              <Plus animated={false} className="mr-1.5 size-3.5" /> 新增接入点
             </Button>
           ) : null}
         </div>

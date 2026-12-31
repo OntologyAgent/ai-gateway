@@ -1,5 +1,11 @@
 import { useSyncExternalStore } from "react";
-import { getGatewaySnapshot, refreshGateway, reloadGatewayState, subscribeGateway } from "@/lib/gateway-store";
+import {
+  getGatewaySnapshot,
+  refreshGateway,
+  reloadGatewayState,
+  requestReloadWithConfirm,
+  subscribeGateway,
+} from "@/lib/gateway-store";
 import { useCan } from "@/lib/permissions";
 
 const noopSubscribe = () => () => {};
@@ -15,6 +21,7 @@ export function useGatewayStatus(enabled = true) {
     reloading: snapshot.reloading,
     reloadOutcome: snapshot.reloadOutcome,
     reload: reloadGatewayState,
+    requestReload: requestReloadWithConfirm,
     refresh: refreshGateway,
   };
 }

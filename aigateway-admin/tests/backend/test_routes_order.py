@@ -251,7 +251,15 @@ class RoutesOrderTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([row[2] for row in blocks[0]["rows"]], ["20", "10"])
 
         with self.subTest("重载后：快照同步、顺序与优先级跟着更新（恢复证据）"):
-            reloaded = await self.client.post("/api/gateway/reload")
+            preview = await self.client.post(
+                "/api/confirm/preview", json={"kind": "reload", "target": "gateway"}
+            )
+            self.assertEqual(preview.status_code, 200, preview.text)
+            confirm_token = preview.json().get("confirm_token")
+            self.assertTrue(confirm_token, "重载前须先预览取得一次性确认令牌")
+            reloaded = await self.client.post(
+                "/api/gateway/reload", headers={"X-Confirm-Token": confirm_token}
+            )
             self.assertEqual(reloaded.status_code, 200, reloaded.text)
             self.assertIn(("POST", "/admin/reload"), self.gateway.calls)
 
@@ -303,7 +311,15 @@ class RoutesOrderTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("e5", json.dumps(missing, ensure_ascii=False))
 
         with self.subTest("重载后：未加载的 m-gamma 上线，全停用的 m-beta 仍不显示为可路由"):
-            reloaded = await self.client.post("/api/gateway/reload")
+            preview = await self.client.post(
+                "/api/confirm/preview", json={"kind": "reload", "target": "gateway"}
+            )
+            self.assertEqual(preview.status_code, 200, preview.text)
+            confirm_token = preview.json().get("confirm_token")
+            self.assertTrue(confirm_token, "重载前须先预览取得一次性确认令牌")
+            reloaded = await self.client.post(
+                "/api/gateway/reload", headers={"X-Confirm-Token": confirm_token}
+            )
             self.assertEqual(reloaded.status_code, 200, reloaded.text)
 
             page_after = (await self.client.get("/api/gateway/routes")).json()

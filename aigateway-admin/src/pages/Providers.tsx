@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Loader2, MoreHorizontal, Plus, Wallet } from "lucide-react";
+import { Loader2, MoreHorizontal, Plus, Wallet } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { useCan } from "@/lib/permissions";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -199,7 +199,7 @@ export function Providers() {
             ) : null}
             {canWrite ? (
               <Button className="h-8.5 bg-primary" onClick={() => setWizardOpen(true)}>
-                <Plus className="mr-1.5 size-3.5" /> 新增接入方
+                <Plus animated={false} className="mr-1.5 size-3.5" /> 新增接入方
               </Button>
             ) : null}
           </div>
@@ -224,7 +224,7 @@ export function Providers() {
 
       {loading && providers.length === 0 ? (
         <div className="glass flex items-center justify-center gap-2 rounded-card py-16 text-[length:var(--text-page-desc)] text-muted-foreground">
-          <Loader2 className="size-4 animate-spin" /> 读取登记库…
+          <Loader2 animated={false} className="size-4 animate-spin" /> 读取登记库…
         </div>
       ) : error ? (
         <div className="glass rounded-card px-6 py-16 text-center">
@@ -237,7 +237,7 @@ export function Providers() {
           <p className="mt-1.5 text-[length:var(--text-section-title)] text-muted-foreground">先选一个厂商模板，密钥和默认线路会一起带出来。</p>
           {canWrite ? (
             <Button className="mt-4 h-8.5 bg-primary" onClick={() => setWizardOpen(true)}>
-              <Plus className="mr-1.5 size-3.5" /> 新增接入方
+              <Plus animated={false} className="mr-1.5 size-3.5" /> 新增接入方
             </Button>
           ) : null}
         </div>

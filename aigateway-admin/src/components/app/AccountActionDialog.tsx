@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2 } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FormField } from "@/components/app/FormField";
@@ -256,7 +256,7 @@ export function AccountActionDialog({
               <Button className="h-8.5 bg-primary" onClick={() => void submit()} disabled={step === "loading"}>
                 {step === "loading" ? (
                   <>
-                    <Loader2 className="mr-1.5 size-3.5 animate-spin" /> 处理中…
+                    <Loader2 animated={false} className="mr-1.5 size-3.5 animate-spin" /> 处理中…
                   </>
                 ) : (
                   CONFIRM_LABELS[action.kind]

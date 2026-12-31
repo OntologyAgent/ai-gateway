@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { AlertTriangle, Info, Wallet } from "lucide-react";
+import { AlertTriangle, Info, Wallet } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { TableState } from "@/components/app/TableState";
 import { ProviderBalanceHistory } from "@/components/app/ProviderBalanceHistory";

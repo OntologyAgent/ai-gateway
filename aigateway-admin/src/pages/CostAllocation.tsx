@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Loader2, RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -219,7 +219,7 @@ export function CostAllocation() {
           {canWrite ? (
             <>
               <Button variant="outline" className="h-8.5" onClick={() => void recalc()} disabled={busy}>
-                {busy ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 size-3.5" />}
+                {busy ? <Loader2 animated={false} className="mr-1.5 size-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 size-3.5" />}
                 重算草稿
               </Button>
               <Button variant="outline" className="h-8.5" onClick={openBill} disabled={bills.length === 0}>

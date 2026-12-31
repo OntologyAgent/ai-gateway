@@ -134,7 +134,10 @@ export function probeVerdict(result: ProbeResult): ProbeVerdict {
     return { tone: "bad", text: "不可达 · " + (label[result.error ?? ""] ?? "未知错误") + " · " + result.elapsed_ms + " ms" };
   }
   const status = result.status ?? 0;
-  if (status < 400) return { tone: "ok", text: "可达 · HTTP " + result.status + " · " + probeTimingText(result) };
+  if (status >= 200 && status <= 299) return { tone: "ok", text: "可达 · HTTP " + result.status + " · " + probeTimingText(result) };
+  if (status >= 300 && status <= 399) {
+    return { tone: "warn", text: "可达，但被重定向（网关不跟随），不一定可用 · HTTP " + result.status + " · " + result.elapsed_ms + " ms" };
+  }
   if (status === 401 || status === 403) return { tone: "warn", text: "可达，但凭证被拒 · HTTP " + result.status + " · " + result.elapsed_ms + " ms" };
   if (status === 400 || status === 422) return { tone: "warn", text: "可达，但请求被拒（模型名或参数可能不对）· HTTP " + status + " · " + result.elapsed_ms + " ms" };
   if (status === 404) return { tone: "warn", text: "可达，但地址可能不对 · HTTP 404 · " + result.elapsed_ms + " ms" };

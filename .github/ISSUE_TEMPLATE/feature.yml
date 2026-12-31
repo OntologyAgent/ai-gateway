@@ -19,37 +19,37 @@ body:
     id: story
     attributes:
       label: 用户故事（INVEST）
-      description: 写成“作为 <角色>，我想 <做什么>，以便 <得到什么结果>”。一个角色一种价值。
+      description: 写成“作为 <角色>，我想 <做什么>，以便 <得到什么结果>”。一个角色一种价值。创建时可先写背景与一句话目标，故事在写故事步骤补全，可后补。
       placeholder: 作为团队管理员，我想在新建接入方时保存模板，以便下次不用重复填写。
     validations:
-      required: true
+      required: false
   - type: textarea
     id: why
     attributes:
       label: 为什么现在做 / 优先级理由
-      description: 这条故事的价值是什么，为什么是 P1 / P2 / P3。
+      description: 这条故事的价值是什么，为什么是 P1 / P2 / P3。创建时可先写一句话目标，优先级理由在写故事步骤补全，可后补。
       placeholder: 价值……；不做的代价……；所以建议 P2。
     validations:
-      required: true
+      required: false
   - type: textarea
     id: acceptance
     attributes:
       label: 验收条件（可测试）
-      description: 只写用户能看到的结果，不写接口路径、错误码、字段名、权限动作名、测试文件名。每条包含角色、前提、操作、期望，并写明「怎么证明」（证据形式：自动测试结果、接口返回、页面截图、日志等，和可复现的观察点；不写测试文件名或实现细节），带固定编号 AC-1、AC-2。
+      description: 只写用户能看到的结果，不写接口路径、错误码、字段名、权限动作名、测试文件名。每条包含角色、前提、操作、期望，并写明「怎么证明」（证据形式：自动测试结果、接口返回、页面截图、日志等，和可复现的观察点；不写测试文件名或实现细节），带固定编号 AC-1、AC-2。创建时可留空，写故事步骤补全。
       placeholder: |
         AC-1：作为团队管理员，在新建接入方页面，填写模板并保存后，下次打开能看到已保存的模板。
         怎么证明：保存后刷新页面，已保存的模板仍显示；以页面截图作为证据。
         AC-2：……
     validations:
-      required: true
+      required: false
   - type: textarea
     id: independent_test
     attributes:
       label: 独立验收
-      description: 不看其他故事，只靠这条故事的场景，怎么证明它单独成立。
+      description: 不看其他故事，只靠这条故事的场景，怎么证明它单独成立。创建时可留空，写故事步骤补全。
       placeholder: 按 AC-1 操作后，能看到……
     validations:
-      required: true
+      required: false
   - type: textarea
     id: out_of_scope
     attributes:

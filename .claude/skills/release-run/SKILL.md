@@ -109,25 +109,43 @@ scripts/build-images.sh v<版本>
 
 **停点二。** 列出下面要执行的命令和当前生产版本，报告 owner 并抄送 COO，等 owner 明确说「继续」；这是生产发布的最终确认。停机后服务不可用，约一到两分钟。
 
+顺序固定：停服 → 备份 → 命令行迁移（先 `--plan`，再执行）→ 起新容器 → 验活。数据库迁移只在命令行用新版本镜像执行 `admin migrate`，不会随启动自动跑；跳过迁移直接起新容器，库会停在旧版本。
+
 ```bash
+# 1) 停服并备份生产数据；备份名由脚本输出，形如 backup-v<旧版本>-<时间>，记下来
 docker compose -f compose.prod.yaml down
-scripts/prod-data.sh backup v<当前生产版本>     # 输出备份名，记下来
-```
+scripts/prod-data.sh backup v<当前生产版本>
 
-备份通过 `scripts/prod-data.sh` 做，不要在命令行里直接写数据目录路径。把 `compose.prod.yaml` 的两个镜像标签改成目标版本（如果仓库里已经是，就不用改），然后：
+# 2) 停服、备份之后、起新容器之前，用新版本镜像命令行迁移：先 plan，再执行
+docker run --rm --entrypoint /usr/local/bin/ai-gateway-passthrough \
+  -v "$PWD/aigateway-admin/.local/prod/data:/data" \
+  ai-gateway-passthrough:v<版本> \
+  admin migrate --registry /data/db/gw-reg.db --keys /data/db/gw-keys.db \
+  --usage /data/db/gw-usage.db --backup-dir /data/backups/migrate-v<版本> --plan
+docker run --rm --entrypoint /usr/local/bin/ai-gateway-passthrough \
+  -v "$PWD/aigateway-admin/.local/prod/data:/data" \
+  ai-gateway-passthrough:v<版本> \
+  admin migrate --registry /data/db/gw-reg.db --keys /data/db/gw-keys.db \
+  --usage /data/db/gw-usage.db --backup-dir /data/backups/migrate-v<版本>
 
-```bash
+# 3) 把 compose.prod.yaml 的两个镜像标签改成目标版本（仓库里已经是就不用改），再起新容器
 docker compose -f compose.prod.yaml up -d
 docker compose -f compose.prod.yaml ps
 ```
+
+`admin migrate` 先 `--plan` 看各库当前版本、目标版本和待执行步骤，确认无误后再执行正式迁移；正式执行前工具会先对每个待迁移库做 VACUUM INTO 备份到 `--backup-dir`，中途失败自动还原该库。备份通过 `scripts/prod-data.sh` 做，不要在命令行里直接写数据目录路径（只有上面的 `admin migrate` 镜像挂载例外）。
 
 ## 第五步：验活
 
 - 网关 `http://127.0.0.1:8080/healthz` 返回 `ok`。
 - 管理面 `http://127.0.0.1:8788/api/health` 返回 `ok: true`、`admin_db_ready: true`。
 - 网关 `/admin/version` 报的版本等于目标版本。
-- `docker compose -f compose.prod.yaml logs --tail=80` 里没有迁移或启动报错。邮件相关的报错不算，生产没配 SMTP 时本来就有。
+- 三库 schema 版本达到目标：再跑一次上面的 `admin migrate ... --plan`，输出里没有待执行步骤，登记库、身份库、用量库版本分别达到目标（例如登记库 13、身份库 14、用量库 8，以本版本实际迁移链为准）。
+- `docker compose -f compose.prod.yaml logs --tail=80` 里没有迁移或启动报错，也没有 `usage_sink_write_failed` 等用量写入错误。邮件相关的报错不算，生产没配 SMTP 时本来就有。
+- 发起一次测试请求，确认用量事件正常写入用量库 `usage_events`。
 - 管理员登录由 owner 完成，运维工程师记录实际结果；不要求 owner 把密码交给 Bot。
+
+迁移未执行或上面任一项不符，不得推进停点三或打 tag，立即停下报告 owner 与 COO。
 
 验活需要生产容器里的配置值（比如管理令牌）时，必须用可靠的读取方式，避免读到被 shell 解释过或格式被污染的值。不要进容器执行 shell 去读，也不要自己从环境变量文件里抄值再手工去引号；用 `docker inspect` 查容器的环境变量，拿到的是容器实际使用的原始值。读到值以后先确认格式正确，例如是否带多余的引号、长度是否符合预期；确认无误之前不拿去发请求，格式不对就停下报告，不自己修补这个值。读到的值始终不回显到输出里，取到后直接用。
 
@@ -149,19 +167,19 @@ git tag -a v<版本> -m "V<版本>" && git push origin v<版本>
 
 ## 回滚
 
-只在 owner 最终确认并明确下令时做，同样先停生产容器：
+只在 owner 最终确认并明确下令时做，同样先停生产容器。数据库迁移已在停服后用命令行 `admin migrate` 执行过，不是启动自动迁移；只把镜像标签改回旧版本再起容器不够，旧镜像读到新结构会出问题，必须先用 `scripts/prod-data.sh restore` 恢复迁移前的备份，连同数据一起回滚：
 
 ```bash
 docker compose -f compose.prod.yaml down
 scripts/prod-data.sh restore <备份名>
 ```
 
-把镜像标签改回旧版本再起服务。回滚前的那份数据脚本会留档为 `failed-<时间>`，不要删，便于排查。回滚后由运维工程师在相关议题里记录原因和回滚到的版本，并直接更新状态标签、写状态变更评论，另开缺陷议题；证据抄送 COO 事后巡检/留痕。
+恢复后把镜像标签改回旧版本再起服务。回滚前的那份数据脚本会留档为 `failed-<时间>`，不要删，便于排查。回滚后由运维工程师在相关议题里记录原因和回滚到的版本，并直接更新状态标签、写状态变更评论，另开缺陷议题；证据抄送 COO 事后巡检/留痕。
 
 ## 不要做
 
 - 不合并 PR（功能 PR 与发版 PR 由测试代码QA 按门禁合并）、不跳过停点、不在 owner 没说「继续」时停生产、不越权修改议题状态（发布收尾时按证据更新 `已发布`，其他状态改签按 `/Users/luofisher/.orca/process-rules/workflow.md` 由审核方或下游责任角色直接更新）。
-- 不直接读写生产数据目录，一律走 `scripts/prod-data.sh`。
+- 不直接读写生产数据目录，备份和恢复一律走 `scripts/prod-data.sh`（`admin migrate` 按第四步的镜像挂载命令执行）。
 - 不在生产容器还在运行时备份或恢复。
 - 不把令牌、口令写进命令输出、PR、议题或聊天。验证镜像用随机临时令牌。
-- 不在没有备份的情况下部署会迁移数据库的版本。
+- 不在没有备份或没有执行命令行 `admin migrate` 的情况下起新版本容器，启动不会自动迁移。

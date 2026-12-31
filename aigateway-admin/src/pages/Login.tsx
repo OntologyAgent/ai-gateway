@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Eye, EyeOff, Loader2, LockKeyhole, ShieldCheck, UserRound } from "lucide-react";
+import { Eye, EyeOff, Loader2, LockKeyhole, ShieldCheck, UserRound } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { forgotPassword, getRegisterInfo, loginWithPassword } from "@/lib/auth";
 import {
@@ -180,7 +180,7 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
           {error ? <div className="mt-2 text-[length:var(--text-table)] text-destructive">{error}</div> : null}
 
           <Button type="submit" disabled={busy || !username || !password} className="mt-4 h-9 w-full rounded-ctl bg-primary text-[length:var(--text-page-desc)]">
-            {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+            {busy ? <Loader2 animated={false} className="size-3.5 animate-spin" /> : null}
             {busy ? "登录中…" : "登录"}
           </Button>
 
@@ -198,7 +198,7 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
                     className="h-9 w-full rounded-ctl text-[length:var(--text-page-desc)]"
                   >
                     {ssoBusy === provider.provider_id ? (
-                      <Loader2 className="size-3.5 animate-spin" />
+                      <Loader2 animated={false} className="size-3.5 animate-spin" />
                     ) : (
                       <ShieldCheck className="size-3.5" />
                     )}

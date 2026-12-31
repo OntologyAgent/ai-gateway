@@ -307,6 +307,7 @@ test("AC-2 双线接线：同步候选交给既有确认卡，取消只关闭不
   const panel = readSource("components/app/AgentPanel.tsx");
   const dialog = readSource("components/app/ProviderModelSyncDialog.tsx");
   const planDialog = readSource("components/app/PlanApplyDialog.tsx");
+  const sharedConfirm = readSource("components/app/ActionConfirmDialog.tsx");
 
   assert.match(detail, /setPending\(\{ title, ops \}\)/, "页面线把勾选结果交给既有变更预览/确认卡");
   assert.match(detail, /<PlanApplyDialog/, "页面线使用同一确认卡");
@@ -318,10 +319,13 @@ test("AC-2 双线接线：同步候选交给既有确认卡，取消只关闭不
   assert.doesNotMatch(dialog, /applyChange|planChange|\/api\/change/, "同步对话框不直接触达计划或应用");
 
   assert.match(planDialog, /confirmCardReady\(whatLine, modelLine, reloadLine\)/, "确认卡三项齐备才可确认");
-  for (const text of ["改了什么：", "影响哪些模型组：", "是否需要重载：", "需要，应用后会自动重载"]) {
-    assert.ok(planDialog.includes(text), `确认卡缺少内容：${text}`);
+  // #235：三项标签迁到共享 ActionConfirmDialog；重载提示与禁用/apply 接线仍由 PlanApplyDialog 负责。
+  for (const text of ["改了什么：", "影响哪些模型组：", "是否需要重载："]) {
+    assert.ok(sharedConfirm.includes(text), `共享确认卡缺少内容：${text}`);
   }
-  assert.match(planDialog, /onClick=\{\(\) => onOpenChange\(false\)\}\s*>\s*取消\s*<\/Button>/, "取消只关闭确认卡，不调用 apply");
+  assert.ok(planDialog.includes("需要，应用后会自动重载"), "确认卡缺少内容：需要，应用后会自动重载");
+  assert.match(planDialog, /<ActionConfirmDialog[\s\S]*onOpenChange=\{onOpenChange\}/, "PlanApplyDialog 复用共享确认卡");
+  assert.match(sharedConfirm, /onClick=\{\(\) => onOpenChange\(false\)\}[^>]*>[\s\S]*?取消\s*<\/Button>/, "共享确认卡取消只关闭确认卡，不调用 apply");
   assert.match(planDialog, /applyChange\(/, "只有确认并应用才调用既有 apply 链路");
 });
 

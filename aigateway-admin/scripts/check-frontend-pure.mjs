@@ -21,6 +21,7 @@ import "../tests/frontend/quotaDisplay.test.mjs";
 import "../tests/frontend/catalog.test.mjs";
 import "../tests/frontend/batch.test.mjs";
 import "../tests/frontend/impact.test.mjs";
+import "../tests/frontend/modelGroupImpact.test.mjs";
 import "../tests/frontend/playgroundProtocols.test.mjs";
 import "./../tests/frontend/playgroundHandoff.test.mjs";
 import "./../tests/frontend/playgroundTrace.test.mjs";

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2 } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -148,7 +148,7 @@ export function ActionConfirmDialog({
         <div className="max-h-[52vh] overflow-y-auto py-1">
           {loading ? (
             <div className="flex items-center gap-2 py-8 text-[length:var(--text-page-desc)] text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" /> 正在生成确认信息…
+              <Loader2 animated={false} className="size-4 animate-spin" /> 正在生成确认信息…
             </div>
           ) : null}
 
@@ -162,7 +162,7 @@ export function ActionConfirmDialog({
             <div className="space-y-3">
               {running ? (
                 <div className="flex items-center gap-2 py-2 text-[length:var(--text-page-desc)] text-muted-foreground">
-                  <Loader2 className="size-4 animate-spin" /> {runningLabel ?? "正在执行…"}
+                  <Loader2 animated={false} className="size-4 animate-spin" /> {runningLabel ?? "正在执行…"}
                 </div>
               ) : null}
               {extra ? <div className="space-y-2">{extra}</div> : null}
@@ -294,7 +294,7 @@ export function ActionConfirmDialog({
               >
                 {running ? (
                   <>
-                    <Loader2 className="mr-1.5 size-3.5 animate-spin" /> 执行中…
+                    <Loader2 animated={false} className="mr-1.5 size-3.5 animate-spin" /> 执行中…
                   </>
                 ) : (
                   confirmLabel

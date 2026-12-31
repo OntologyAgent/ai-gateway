@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Loader2, Play, RefreshCw } from "lucide-react";
+import { Loader2, Play, RefreshCw } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useCan } from "@/lib/permissions";
@@ -293,7 +293,7 @@ export function Tracking() {
               <RefreshCw className={"mr-1.5 size-3.5 " + (loading ? "animate-spin" : "")} /> 刷新
             </Button>
             <Button className="h-8.5 bg-primary" onClick={triggerRun} disabled={running}>
-              {running ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <Play className="mr-1.5 size-3.5" />}
+              {running ? <Loader2 animated={false} className="mr-1.5 size-3.5 animate-spin" /> : <Play className="mr-1.5 size-3.5" />}
               {running ? "运行中…" : "手动触发运行"}
             </Button>
           </div>

@@ -107,12 +107,13 @@ export function PlanApplyDialog({
         : "需要，应用后会自动重载"
       : "不需要重载"
     : "";
+  const threeReady = confirmCardReady(whatLine, modelLine, reloadLine);
   const fallbackConfirm: ConfirmInfo | null = report
     ? {
         what: whatLine,
         model_groups: modelLine,
         reload: reloadLine,
-        confirmable: confirmCardReady(whatLine, modelLine, reloadLine),
+        confirmable: threeReady,
         missing: [],
       }
     : null;
@@ -304,7 +305,7 @@ export function PlanApplyDialog({
       reauthHint={reauthHint}
       confirmLabel="确认并应用"
       runningLabel={timezoneChange ? "正在保存时区、重载网关并重建用量日汇总…" : "正在落库…"}
-      extraDisabled={!report?.ok || reason.trim().length === 0 || !token}
+      extraDisabled={!report?.ok || !impact?.available || !threeReady || reason.trim().length === 0 || !token}
       onConfirm={runApply}
       onRetryReload={retryAfterFailure}
     >

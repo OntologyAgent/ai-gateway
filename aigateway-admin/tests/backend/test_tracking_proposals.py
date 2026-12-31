@@ -129,7 +129,7 @@ class TrackingProposalTestBase(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(main, "_session", side_effect=lambda request: self.ctx),
             mock.patch.object(main, "_role_of", side_effect=lambda account_id=None: self.role),
             mock.patch.object(main, "_tracking_allow_loopback", return_value=False),
-            mock.patch.object(main, "_estimate_impact", return_value={"available": False}),
+            mock.patch.object(main, "_estimate_impact", return_value={"available": True, "model_groups": [], "organizations": []}),
         ]
         for patcher in self.patches:
             patcher.start()

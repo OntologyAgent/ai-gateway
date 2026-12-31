@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Loader2, RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -114,7 +114,7 @@ function DatabaseCard({ state, onRefresh }: { state: GatewaySchemaState | null; 
       </div>
       {!state ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : state.kind === "ok" ? (
         <>
@@ -178,7 +178,7 @@ function EnvCard({ state, onRefresh }: { state: GatewayConfigState | null; onRef
       </div>
       {!state ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : state.kind === "ok" ? (
         <>
@@ -259,7 +259,7 @@ function UsageTimezoneCard({
         <Row label="状态" value={error} warn />
       ) : !info ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : (
         <>
@@ -285,7 +285,7 @@ function UsageTimezoneCard({
           ) : null}
           {rebuilding ? (
             <div className="mb-2 flex items-center gap-2 rounded-ctl border border-border bg-white/70 px-3 py-2 text-[length:var(--text-table)] text-ink-2">
-              <Loader2 className="size-3.5 animate-spin" /> 日汇总正在重建中，期间用量汇总查询不可用…
+              <Loader2 animated={false} className="size-3.5 animate-spin" /> 日汇总正在重建中，期间用量汇总查询不可用…
             </div>
           ) : null}
           <div className="flex flex-wrap items-center gap-2 py-2.5">
@@ -404,7 +404,7 @@ function UsageChannelHealthCard({
         <Row label="状态" value={error} warn />
       ) : !info || !gateway ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : !gateway.ok ? (
         <Row
@@ -475,7 +475,7 @@ function CapacityHealthCard({
         <Row label="状态" value={error} warn />
       ) : !info || !usageDb || !gateway ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : (
         <>
@@ -574,7 +574,7 @@ function BackupCard({
         <Row label="状态" value={error} warn />
       ) : !state ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : (
         <>
@@ -652,7 +652,7 @@ function GatewayCard({ state, onRefresh }: { state: GatewayVersionState | null; 
       </div>
       {!state ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : state.kind === "ok" ? (
         <>
@@ -782,7 +782,7 @@ export function System() {
             <p className="py-6 text-center text-[length:var(--text-page-desc)] text-warn">读取失败：{error}</p>
           ) : !config ? (
             <div className="flex items-center justify-center gap-2 py-6 text-[length:var(--text-page-desc)] text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" /> 读取中…
+              <Loader2 animated={false} className="size-4 animate-spin" /> 读取中…
             </div>
           ) : (
             <>

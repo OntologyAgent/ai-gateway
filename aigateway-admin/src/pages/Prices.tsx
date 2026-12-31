@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, Plus } from "lucide-react";
+import { ChevronDown, ChevronRight, Plus } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useCan } from "@/lib/permissions";
@@ -224,7 +224,7 @@ export function Prices() {
               }}
               disabled={activeLoading}
             >
-              <Plus className="mr-1.5 size-3.5" /> {meta.action}
+              <Plus animated={false} className="mr-1.5 size-3.5" /> {meta.action}
             </Button>
           </div>
         ) : null}

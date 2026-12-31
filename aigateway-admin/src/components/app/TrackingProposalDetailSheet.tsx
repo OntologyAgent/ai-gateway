@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2 } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { FormSheetContent } from "@/components/app/FormSheetContent";
@@ -232,7 +232,7 @@ export function TrackingProposalDetailSheet({
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {detailLoading || (!detail && !detailError) ? (
             <div className="flex items-center gap-2 text-[length:var(--text-section-title)] text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" /> 读取提案详情…
+              <Loader2 animated={false} className="size-4 animate-spin" /> 读取提案详情…
             </div>
           ) : detailError ? (
             <p className="rounded-ctl border border-warn/30 bg-warn/8 px-3 py-2 text-[length:var(--text-section-title)] text-warn">{detailError}</p>
@@ -365,7 +365,7 @@ export function TrackingProposalDetailSheet({
                             取消
                           </Button>
                           <Button className="h-7.5 bg-primary px-2.5 text-[length:var(--text-table)]" onClick={() => void saveEdit()} disabled={savingEdit}>
-                            {savingEdit ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : null} 保存修订
+                            {savingEdit ? <Loader2 animated={false} className="mr-1 size-3.5 animate-spin" /> : null} 保存修订
                           </Button>
                         </div>
                       </div>

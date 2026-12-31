@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Copy, Loader2, RefreshCw, UserPlus } from "lucide-react";
+import { Copy, Loader2, RefreshCw, UserPlus } from "pulsoicon-react";
 import {
   Dialog,
   DialogContent,
@@ -425,7 +425,7 @@ export function UserAuthCard({
               </Button>
               <Button size="sm" variant="outline" className="h-7 text-[length:var(--text-table)]" onClick={openReset} disabled={busy !== null || account.status !== "active"}>重置密码</Button>
               <Button size="sm" variant="outline" className="h-7 text-[length:var(--text-table)]" onClick={generateResetLink} disabled={busy !== null || account.status !== "active"}>
-                {busy === "reset-link" ? <Loader2 className="mr-1 size-3 animate-spin" /> : null}生成重置链接
+                {busy === "reset-link" ? <Loader2 animated={false} className="mr-1 size-3 animate-spin" /> : null}生成重置链接
               </Button>
               <Button size="sm" variant="outline" className="h-7 text-[length:var(--text-table)]" onClick={toggleAccount} disabled={busy !== null}>
                 {account.status === "disabled" ? "启用登录账号" : "停用登录账号"}
@@ -528,7 +528,7 @@ export function UserAuthCard({
           <DialogFooter>
             <Button variant="outline" onClick={() => setCreateOpen(false)}>取消</Button>
             <Button className="bg-primary" onClick={submitCreate} disabled={!createLogin.trim() || busy === "create"}>
-              {busy === "create" ? <Loader2 className="mr-1 size-3 animate-spin" /> : null}创建并生成邀请
+              {busy === "create" ? <Loader2 animated={false} className="mr-1 size-3 animate-spin" /> : null}创建并生成邀请
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -613,7 +613,7 @@ export function UserAuthCard({
                 });
               }}
             >
-              {busy === "confirm" ? <Loader2 className="mr-1 size-3 animate-spin" /> : null}确认
+              {busy === "confirm" ? <Loader2 animated={false} className="mr-1 size-3 animate-spin" /> : null}确认
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Loader2, Plus, RefreshCw, Unplug } from "lucide-react";
+import { Loader2, Plus, RefreshCw, Unplug } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DatePicker } from "@/components/ui/date-picker";
@@ -514,12 +514,12 @@ export function Subscriptions() {
           <div className="ml-auto flex gap-2">
             {canLifecycle ? (
               <Button variant="outline" className="h-8.5" onClick={openLifecycle} disabled={lifecycleRunning}>
-                {lifecycleRunning ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 size-3.5" />}
+                {lifecycleRunning ? <Loader2 animated={false} className="mr-1.5 size-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 size-3.5" />}
                 检查续费与失效
               </Button>
             ) : null}
             <Button className="h-8.5 bg-primary" onClick={openCreate} disabled={loading || templates.length === 0}>
-              <Plus className="mr-1.5 size-3.5" /> 新建订阅
+              <Plus animated={false} className="mr-1.5 size-3.5" /> 新建订阅
             </Button>
           </div>
         ) : null}
@@ -786,7 +786,7 @@ export function Subscriptions() {
                     onClick={() => void checkSubscriptionKey()}
                     disabled={keyChecking || !apiKey.trim() || !selectedTemplate}
                   >
-                    {keyChecking ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : null}
+                    {keyChecking ? <Loader2 animated={false} className="mr-1 size-3.5 animate-spin" /> : null}
                     {keyChecking ? "验证中…" : "验证 Key"}
                   </Button>
                 </div>

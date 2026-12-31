@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowUp, Loader2, Square } from "lucide-react";
+import { ArrowUp, Loader2, Square } from "pulsoicon-react";
 import { Badge } from "@/components/ui/badge";
 import { A2uiSurface, applyA2ui, emptySurface, type A2uiState } from "@/components/app/a2ui/A2uiSurface";
 import { ActionConfirmDialog } from "@/components/app/ActionConfirmDialog";
@@ -370,7 +370,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
               ) : null}
               {streaming && index === turns.length - 1 && !turn.text && !turn.error ? (
                 <div className="flex items-center gap-2 text-[length:var(--text-table)] text-faint">
-                  <Loader2 className="size-3.5 animate-spin" /> 正在想…
+                  <Loader2 animated={false} className="size-3.5 animate-spin" /> 正在想…
                 </div>
               ) : null}
             </div>
@@ -472,7 +472,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         ops={pending?.ops ?? null}
         proposalId={pending?.proposalId}
         form={pending?.form ?? null}
-        onApplied={() => setPending(null)}
+        onApplied={() => undefined}
         onSecret={(value) => setSecret(value)}
       />
       {usageRebuildOpen ? (

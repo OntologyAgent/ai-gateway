@@ -213,7 +213,18 @@ async def change_plan(request: Request) -> JSONResponse:
                 "effective_from", "effective_to", "title", "merge_count",
             )
         }
-    if report.get("ok") and confirm["confirmable"]:
+    # #243 确认卡三项门禁：报告通过还不够，改了什么、影响哪些模型组、是否需要重载
+    # 三项服务端可判条件齐备才签发一次性 change_token；缺任一项不写计划表，直接调 apply 会被 422 拒绝。
+    changes = report.get("changes")
+    three_items_ready = (
+        report.get("ok") is True
+        and isinstance(changes, list)
+        and len(changes) > 0
+        and impact.get("available") is True
+        and isinstance(report.get("reload_required"), bool)
+    )
+    # #235 统一确认投影：confirmable=false 同样不签发令牌、不写入计划表。
+    if three_items_ready and confirm["confirmable"]:
         token = uuid.uuid4().hex
         main._plans[token] = {
             "doc": doc, "expires_at": time.time() + main.PLAN_TTL_SECONDS,

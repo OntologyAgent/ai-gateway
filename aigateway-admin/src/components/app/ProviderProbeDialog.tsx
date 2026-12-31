@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2 } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -118,7 +118,7 @@ export function ProviderProbeDialog({
                         {row.state === "wait" ? "等着" : null}
                         {row.state === "running" ? (
                           <span className="flex items-center gap-1.5">
-                            <Loader2 className="size-3 animate-spin" /> 测试中…
+                            <Loader2 animated={false} className="size-3 animate-spin" /> 测试中…
                           </span>
                         ) : null}
                         {row.state === "done" && verdict ? verdict.text : null}

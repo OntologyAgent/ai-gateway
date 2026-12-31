@@ -200,6 +200,15 @@ const USAGE_SUMMARY = {
   timezone_label: "UTC",
 };
 
+const USAGE_WINDOW = {
+  sampled_at: NOW,
+  hours: 24,
+  total: USAGE_SUMMARY.total,
+  failed: USAGE_SUMMARY.failed,
+  rejected: USAGE_SUMMARY.rejected,
+  by_status: USAGE_SUMMARY.by_status,
+};
+
 const USAGE_AGGREGATE = {
   sampled_at: NOW,
   from_day: TODAY,
@@ -1191,6 +1200,9 @@ async function installRoutes(page, state, options = {}) {
     if (pathname === "/api/keys" && method === "GET") {
       return fulfillJson(route, 200, { sampled_at: NOW, keys: [] });
     }
+    if (pathname === "/api/usage/summary/window" && method === "GET") {
+      return fulfillJson(route, 200, USAGE_WINDOW);
+    }
     if (pathname === "/api/usage/summary" && method === "GET") {
       return fulfillJson(route, 200, USAGE_SUMMARY);
     }
@@ -1243,6 +1255,32 @@ async function installRoutes(page, state, options = {}) {
         label: "UTC",
         usage_db_configured: true,
         rebuild_required: false,
+      });
+    }
+    if (pathname === "/api/mcp-policy" && method === "GET") {
+      return fulfillJson(route, 200, {
+        sampled_at: NOW,
+        policy: {
+          allowed_origins: [],
+          max_tool_rounds: 8,
+          request_timeout_ms: 15000,
+          max_retries: 1,
+          failure_threshold: 5,
+          open_cooldown_ms: 30000,
+          half_open_successes: 2,
+          half_open_permits: 1,
+        },
+        defaults: {
+          allowed_origins: [],
+          max_tool_rounds: 8,
+          request_timeout_ms: 15000,
+          max_retries: 1,
+          failure_threshold: 5,
+          open_cooldown_ms: 30000,
+          half_open_successes: 2,
+          half_open_permits: 1,
+        },
+        credentials: [],
       });
     }
     if (pathname === "/api/chat/info" && method === "GET") {
@@ -1442,7 +1480,7 @@ try {
     "概览面板链接到接入方",
     (await page.locator('[data-testid="provider-balance-overview-link"]').getAttribute("href")) === "/providers",
   );
-  ok("UT-E2E-15", "概览其他区块照常渲染", text.includes("今日状态码分布（UTC）") && text.includes("最近变更") && text.includes("快捷入口"));
+  ok("UT-E2E-15", "概览其他区块照常渲染", text.includes("近 24 小时状态码分布") && text.includes("最近变更") && text.includes("快捷入口"));
   await waitUntil(() => onlyNeverAutoBatch(state), 10000);
   ok(
     "UT-E2E-22",

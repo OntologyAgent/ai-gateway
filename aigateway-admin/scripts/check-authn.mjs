@@ -5,20 +5,21 @@
 // 不打印任何口令、会话 Cookie 或邀请令牌明文。用法：npm run build && node scripts/check-authn.mjs
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
+import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PYTHON = process.env.PYTHON || path.join(ROOT, ".venv/bin/python");
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "agw-authn-"));
+const TMP = createTempDir("agw-authn-");
 const ADMIN_DB = path.join(TMP, "admin.db");
 const BAD_DB = path.join(TMP, "bad-admin-db"); // 目录，不能作为 SQLite 打开
 fs.mkdirSync(BAD_DB, { recursive: true });
 const LOG_FILE = path.join(TMP, "admin.log");
-const PORT = 8800 + Math.floor(Math.random() * 400);
+const PORT = await allocatePort();
 const BAD_PORT = PORT + 1;
 const MULTI_PORT = PORT + 2;
 const RL_PORT = PORT + 3;

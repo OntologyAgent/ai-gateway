@@ -31,24 +31,10 @@ done
 # ── 登记库 ──
 rm -f "$DB/gw-reg.db" "$DB/gw-reg.db-journal" "$DB/gw-reg.db-wal" "$DB/gw-reg.db-shm"
 sqlite3 "$DB/gw-reg.db" < "$SQL"
-sqlite3 "$DB/gw-reg.db" <<'SQL'
--- 回归脚本点名要的测试接入点（都挂在 deepseek 名下）。展示列留空，和「表单新建出来的一行」一致，
--- 这样 check-audit-trail 比对「改前 → 改后」时只会出现优先级一项。
-INSERT OR REPLACE INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, context_window, max_output_tokens) VALUES
-  -- check-routes-order / check-audit-trail / check-change-impact：优先级 45、上下文 128000、输出上限 8192
-  ('ds-form-1',    'deepseek', 'deepseek-v4-pro', 'anthropic_messages', 'deepseek-v4-pro', 'https://api.deepseek.com', 'chat', 45, 1, 128000, 8192),
-  -- check-routes-order / check-change-impact / check-sidebar-badge：优先级 44，和 ds-form-1 同组，用来调换先后
-  ('ds-form-e2e',  'deepseek', 'deepseek-v4-pro', 'anthropic_messages', 'deepseek-v4-pro', 'https://api.deepseek.com', 'chat', 44, 1, NULL, NULL),
-  -- check-pending-hashes / check-sidebar-status：每次在 50 与 55 之间来回改优先级，制造「库改了、没重载」
-  ('ds-cn-7',      'deepseek', 'deepseek-v4-pro', 'anthropic_messages', 'deepseek-v4-pro', 'https://api.deepseek.com', 'chat', 55, 1, NULL, NULL),
-  ('ds-cn-4',      'deepseek', 'deepseek-v4-pro', 'anthropic_messages', 'deepseek-v4-pro', 'https://api.deepseek.com', 'chat', 70, 1, NULL, NULL),
-  -- check-endpoint-probe：指向死端口，测试按钮要显示「不可达」
-  ('e2e-dead',     'deepseek', 'e2e-dead',        'anthropic_messages', 'e2e-dead',        'http://127.0.0.1:9',           'chat', 1,  1, NULL, NULL),
-  -- check-change-impact：接入方名下要有 deepseek-flash / deepseek-v4-pro / e2e-dead / e2e-model 这几个模型组
-  ('e2e-model-1',  'deepseek', 'e2e-model',       'anthropic_messages', 'e2e-model',       'https://api.deepseek.com',      'chat', 1,  1, NULL, NULL),
-  -- check-endpoint-probe：停用的接入点不在网关已加载的快照里，测试按钮要显示「测不了」
-  ('ds-missing-1', 'deepseek', 'deepseek-v4-pro', 'anthropic_messages', 'deepseek-v4-pro', 'https://api.deepseek.com',      'chat', 1,  0, NULL, NULL);
-SQL
+# 回归共享夹具种子行来自唯一清单 scripts/regression-fixtures.json（与 regression-runtime.mjs 修复共用）：
+# ds-form-1 / ds-form-e2e / ds-cn-7 / ds-cn-4 / e2e-dead / e2e-model-1 / ds-missing-1，都挂在 deepseek 名下，
+# 展示列留空，和「表单新建出来的一行」一致。
+node "$REPO/scripts/regression-runtime.mjs" --fixtures-sql | sqlite3 "$DB/gw-reg.db"
 
 # ── 身份库 ──
 # 核心列照 gateway/src/identity/store_sqlite.rs；三个可选归属列是管理面 /api/keys 要读的；

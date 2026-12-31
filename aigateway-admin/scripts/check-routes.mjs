@@ -1,4 +1,6 @@
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
+import { tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
+validateBaseEnv();
 const browser = await chromium.launch({ channel: "chrome" });
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 for (const path of ["/health", "/usage", "/keys"]) {
@@ -7,5 +9,5 @@ for (const path of ["/health", "/usage", "/keys"]) {
   console.log(path, JSON.stringify(t));
 }
 await page.goto((process.env.AGW_WEB_BASE ?? "http://localhost:5177") + "/health", { waitUntil: "networkidle" });
-await page.screenshot({ path: "/tmp/ui-placeholder.png" });
+await page.screenshot({ path: tmpFile("ui-placeholder.png") });
 await browser.close();

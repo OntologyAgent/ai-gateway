@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { loginAdmin } from "./login-helper.mjs";
+import { tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
+validateBaseEnv();
 
 const BASE = process.env.AGW_WEB_BASE ?? "http://localhost:5177";
 const browser = await chromium.launch({ channel: "chrome" });
@@ -34,7 +36,7 @@ try {
       cellFont: fontOf(cell),
     };
   });
-  await p1.screenshot({ path: "/tmp/ui-1280.png" });
+  await p1.screenshot({ path: tmpFile("ui-1280.png") });
 
   assert.ok(at1280.heading, "1280 页面缺少主标题");
   assert.equal(at1280.toggle, true, "1280 顶栏缺少右侧面板开关");
@@ -53,7 +55,7 @@ try {
   await p2.getByLabel("收起右侧面板").click();
   await p2.waitForTimeout(400);
   const after = await p2.evaluate(() => ({ main: Math.round(document.querySelector("main").getBoundingClientRect().width), aside: !!document.querySelector("aside") }));
-  await p2.screenshot({ path: "/tmp/ui-1440-collapsed.png" });
+  await p2.screenshot({ path: tmpFile("ui-1440-collapsed.png") });
   assert.equal(after.aside, false, "1440 收起后右侧 aside 应消失");
   assert.ok(after.main > before.main, "1440 收起右侧面板后主区应变宽");
 

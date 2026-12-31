@@ -3,31 +3,25 @@ import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
 // 真接口、真网关：造一条指向死端口的线路，用临时密钥打几次请求把熔断器打开，
 // 验证 /api/gateway/circuits 的字段与只读、/health 页面的熔断表与最近失败区块。
 // 夹具（组织/主体/密钥/接入点）经真实变更文档创建，收尾从库里物理删除并重载。
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { allocatePort, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
-const ENV_FILE = path.join(LOCAL, "env.sh");
 const REGISTRY = path.join(LOCAL, "db", "gw-reg.db");
 const KEYS_DB = path.join(LOCAL, "db", "gw-keys.db");
 const USAGE_DB = path.join(LOCAL, "db", "gw-usage.db");
-const envText = fs.existsSync(ENV_FILE) ? fs.readFileSync(ENV_FILE, "utf8") : "";
-const pick = (name) =>
-  (new RegExp("^export " + name + "=(.*)$", "m").exec(envText)?.[1] ?? "").trim().replace(/^['"]|['"]$/g, "");
-const GW_ADDR = pick("GATEWAY_LISTEN_ADDR") || "127.0.0.1:18080";
-const GW = "http://" + GW_ADDR;
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE, gatewayBase: GW } = validateBaseEnv();
 const TAG = crypto.randomBytes(3).toString("hex");
 const ORG = "check-health-org-" + TAG;
 const SUBJ = "check-health-subj-" + TAG;
 const ENDPOINT = "check-health-ep-" + TAG;
 const MODEL = "check-health-model-" + TAG;
-const DEAD_PORT = 19999;
+const DEAD_PORT = await allocatePort();
 const runSql = (db, sql) => execFileSync("sqlite3", [db, sql]).toString();
 
 const browser = await chromium.launch({ channel: "chrome" });
@@ -136,7 +130,7 @@ try {
     const main = document.querySelector("main");
     return !!main && main.scrollWidth <= main.clientWidth + 1;
   });
-  await page.screenshot({ path: "/tmp/health-1440.png" });
+  await page.screenshot({ path: tmpFile("health-1440.png") });
 
   // 收尾：删除夹具并重载
   runSql(REGISTRY, "DELETE FROM endpoints WHERE id='" + ENDPOINT + "';");

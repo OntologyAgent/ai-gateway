@@ -1,8 +1,10 @@
 import { loginAdmin } from "./login-helper.mjs";
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { onExit, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
+const { adminBase: ADMIN_BASE } = validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
@@ -16,27 +18,36 @@ const panel = () => page.evaluate(() => {
   return f ? f.innerText.replace(/\n+/g, " | ") : "（未登录）";
 });
 
-await page.goto((process.env.AGW_ADMIN_BASE ?? "http://localhost:8788") + "/upstreams", { waitUntil: "networkidle" });
+await page.goto(ADMIN_BASE + "/upstreams", { waitUntil: "networkidle" });
 await loginAdmin(page, { waitMs: 1200 });
-// ds-cn-4 是这支脚本自己造的漂移样本。建库脚本种过一行一模一样的，库里已经有了，「直接插一行」就不算变化：
-// 先删掉它并让网关重新加载，回到「库里没有、网关也没加载」的干净状态。
-execFileSync("sqlite3", [DB, "DELETE FROM endpoints WHERE id='ds-cn-4';"]);
+// 用自己命名的临时行造漂移样本（不改共享种子 ds-cn-4），退出时删除。
+const DRIFT_ID = "real-gw-drift-1";
+execFileSync("sqlite3", [DB, "DELETE FROM endpoints WHERE id='" + DRIFT_ID + "';"]);
+onExit(() => {
+  try {
+    execFileSync("sqlite3", [DB, "DELETE FROM endpoints WHERE id='" + DRIFT_ID + "';"]);
+  } catch {
+    // 退出清理失败不掩盖原本错误
+  }
+});
 await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
 await page.reload({ waitUntil: "networkidle" });
 await page.waitForTimeout(800);
 const synced = await panel();
-await page.screenshot({ path: "/tmp/real-gw-synced.png" });
+await page.screenshot({ path: tmpFile("real-gw-synced.png") });
 
-execFileSync("sqlite3", [DB, "INSERT OR REPLACE INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, model_version, context_window, max_output_tokens) VALUES ('ds-cn-4','deepseek','deepseek-v4-pro','anthropic_messages','deepseek-v4-pro','https://api.deepseek.com','chat',70,1,NULL,NULL,NULL);"]);
+execFileSync("sqlite3", [DB, "INSERT OR REPLACE INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, model_version, context_window, max_output_tokens) VALUES ('" + DRIFT_ID + "','deepseek','deepseek-v4-pro','anthropic_messages','deepseek-v4-pro','https://api.deepseek.com','chat',70,1,NULL,NULL,NULL);"]);
 await page.reload({ waitUntil: "networkidle" });
 await page.waitForTimeout(1000);
 const drifted = await panel();
-await page.screenshot({ path: "/tmp/real-gw-drifted.png" });
+await page.screenshot({ path: tmpFile("real-gw-drifted.png") });
 
 await page.getByRole("button", { name: /^重载$/ }).click();
 await page.waitForTimeout(1500);
 const reloaded = await panel();
-await page.screenshot({ path: "/tmp/real-gw-reloaded.png" });
+await page.screenshot({ path: tmpFile("real-gw-reloaded.png") });
 
 console.log(JSON.stringify({ synced, drifted, reloaded }));
+execFileSync("sqlite3", [DB, "DELETE FROM endpoints WHERE id='" + DRIFT_ID + "';"]);
+await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }).catch(() => {}));
 await browser.close();

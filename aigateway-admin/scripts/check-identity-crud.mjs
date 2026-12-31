@@ -1,12 +1,13 @@
 // 身份模型页面交互回归：用户/团队/项目的界面新建、编辑、停用启用、组织/团队成员关系，以及用户/团队/项目配额表单。
 // 夹具全部经真实界面 + 变更预览确认链路落库，收尾物理清理临时行，不依赖常驻数据。
 // 用法：先 scripts/dev-gateway.sh、scripts/dev-admin.sh 起好常驻环境，再 node scripts/check-identity-crud.mjs
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
+import { validateBaseEnv } from "./regression-runtime.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.join(ROOT, ".local");
@@ -15,7 +16,7 @@ const KEYS_DB = path.join(LOCAL, "db", "gw-keys.db");
 const ADMIN_DB = process.env.ADMIN_DB ?? path.join(LOCAL, "db", "gw-admin.db");
 const REGISTRY_DB = path.join(LOCAL, "db", "gw-reg.db");
 if (!fs.existsSync(ENV_FILE)) throw new Error("找不到 " + ENV_FILE + "：先跑 scripts/dev-init-env.sh");
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE } = validateBaseEnv();
 const USER = "crud-user";
 const USER_NAME = "交互回归用户";
 const USER_EDITED = "交互回归用户改";

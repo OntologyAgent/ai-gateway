@@ -828,7 +828,7 @@ fn resolve_credential(
     credential_mode: Option<&str>,
     credential_ciphertext: Option<&str>,
     credential_ref: &str,
-    keys: &mut Option<Option<SecretBox>>,
+    keys: Option<&SecretBox>,
 ) -> Result<SecretString, CredentialFailure> {
     // 只有显式标成 stored 的行才走密文；老行（NULL）继续按 credential_ref 取环境变量。
     let stored = credential_mode.is_some_and(|mode| mode.eq_ignore_ascii_case("stored"));
@@ -837,8 +837,7 @@ fn resolve_credential(
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .ok_or(CredentialFailure::MissingCiphertext)?;
-        let cache = keys.get_or_insert_with(|| SecretBox::from_env().ok());
-        let sealed = cache.as_ref().ok_or(CredentialFailure::MissingKek)?;
+        let sealed = keys.ok_or(CredentialFailure::MissingKek)?;
         let plaintext = sealed
             .open(ciphertext)
             .map_err(|_| CredentialFailure::DecryptFailed)?;
@@ -893,7 +892,7 @@ fn skipped_endpoint_for(row: &RowValues, failure: &CredentialFailure) -> Skipped
 /// 拿不到只跳过这一行——诊断里只出现接入点 id 与变量名，永远不带密钥材料。
 fn credential_for(
     row: &RowValues,
-    keys: &mut Option<Option<SecretBox>>,
+    keys: Option<&SecretBox>,
     diagnostics: &mut Vec<String>,
     skipped: &mut Vec<SkippedEndpoint>,
 ) -> Option<SecretString> {
@@ -979,12 +978,12 @@ pub(crate) async fn provider_models_credential(
         .flatten()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
-    let mut keys = None;
+    let keys = SecretBox::from_env().ok();
     let credential = resolve_credential(
         credential_mode.as_deref(),
         credential_ciphertext.as_deref(),
         &credential_ref,
-        &mut keys,
+        keys.as_ref(),
     )
     .ok();
     Ok(Some(ProviderModelsCredential {
@@ -1255,6 +1254,14 @@ impl Registry {
     /// 打开只读库并加载全部部署。失败一律返回错误，不静默降级到单上游——
     /// 运维配了登记却读不出来，静默退回单上游会让「为什么只有一家在跑」无从追查。
     pub async fn load(path: &Path) -> Result<Self, RegistryError> {
+        Self::load_with_keys(path, SecretBox::from_env().ok()).await
+    }
+
+    /// 总钥匙由调用方传入，便于测试注入；生产路径 `load` 只从环境读。
+    async fn load_with_keys(
+        path: &Path,
+        secret_box: Option<SecretBox>,
+    ) -> Result<Self, RegistryError> {
         let pool = open_read_only(path).await?;
 
         for (table, probe) in REQUIRED_PROBES {
@@ -1293,15 +1300,17 @@ impl Registry {
         // 逐行准备可用部署。凭证拿不到就跳过这一行并记诊断（M1.1），不再拦整个启动。
         let mut diagnostics: Vec<String> = Vec::new();
         let mut skipped_endpoints: Vec<SkippedEndpoint> = Vec::new();
-        let mut keys: Option<Option<SecretBox>> = None;
         let mut prepared: Vec<(RowValues, NativeFormat, SecretString)> =
             Vec::with_capacity(values.len());
         let mut by_group: HashMap<String, Vec<Endpoint>> = HashMap::new();
         for v in values {
             let group = v.group.clone();
-            let Some(api_key) =
-                credential_for(&v, &mut keys, &mut diagnostics, &mut skipped_endpoints)
-            else {
+            let Some(api_key) = credential_for(
+                &v,
+                secret_box.as_ref(),
+                &mut diagnostics,
+                &mut skipped_endpoints,
+            ) else {
                 // 组本身仍然存在，只是这次没有可用部署：选路会按「无可用上游」处理，
                 // 而不是当成「这个组没登记」退回单上游。
                 by_group.entry(group).or_default();
@@ -1357,7 +1366,6 @@ impl Registry {
 
         // #352：凭证在快照加载时解密进内存；总钥匙缺失或解不开不拦加载，
         // 只把该凭标记为不可用，使用它的请求失败关闭。
-        let secret_box = SecretBox::from_env().ok();
         let mut mcp_credentials: HashMap<String, McpCredential> = HashMap::new();
         for row in credential_rows {
             let token = secret_box
@@ -1886,11 +1894,12 @@ mod tests {
     /// 库里的密文用总钥匙解开；同一把钥匙改一个字节就解不开——只跳过并记诊断，不影响加载。
     #[tokio::test]
     async fn stored_secret_is_decrypted_or_skipped_with_diagnostic() {
-        std::env::set_var("AGW_KEK", "ef".repeat(32));
-        let keys = SecretBox::from_env().expect("钥匙");
+        let keys = SecretBox::from_key_text(&"ef".repeat(32)).expect("钥匙");
         let sealed = keys.seal("sk-live-registry-test").expect("加密");
         let path = stored_fixture(Some("stored"), Some(&sealed), "").await;
-        let registry = Registry::load(&path).await.expect("加载成功");
+        let registry = Registry::load_with_keys(&path, Some(keys))
+            .await
+            .expect("加载成功");
         assert!(
             registry.diagnostics().is_empty(),
             "{:?}",
@@ -1903,7 +1912,10 @@ mod tests {
         let other = SecretBox::from_key_text(&"34".repeat(32)).expect("另一把钥匙");
         let sealed_other = other.seal("sk-live-registry-test").expect("加密");
         let path = stored_fixture(Some("stored"), Some(&sealed_other), "").await;
-        let registry = Registry::load(&path).await.expect("加载不该失败");
+        let env_key = SecretBox::from_key_text(&"ef".repeat(32)).expect("环境那把钥匙");
+        let registry = Registry::load_with_keys(&path, Some(env_key))
+            .await
+            .expect("加载不该失败");
         assert_eq!(registry.candidates("g").expect("组还在").len(), 0);
         let joined = registry.diagnostics().join("；");
         assert!(joined.contains("解不开"), "{joined}");

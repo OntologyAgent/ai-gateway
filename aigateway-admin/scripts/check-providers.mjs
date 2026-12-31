@@ -4,13 +4,13 @@
 // 用法：先 scripts/dev-gateway.sh、scripts/dev-admin.sh 起好常驻环境，再 node scripts/check-providers.mjs
 // 脚本输出里不打印任何明文密钥，只打印掩码、指纹与出现次数。
 import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createTempDir, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
@@ -24,7 +24,7 @@ const pick = (name) =>
 const KEK = pick("AGW_KEK");
 const BIN = pick("GATEWAY_BIN");
 
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE } = validateBaseEnv();
 const MODEL = "deepseek-v4-pro";
 const NEW_PID = "pv-e2e-wizard"; // 两步新建走完的接入方
 const CANCEL_PID = "pv-e2e-cancel"; // 取消后不该存在的接入方
@@ -449,7 +449,7 @@ const syncState = await page.evaluate((modelId) => {
     dialogFits: Boolean(rect && rect.left >= -1 && rect.right <= window.innerWidth + 1),
   };
 }, syncModel);
-await page.screenshot({ path: "/tmp/m25-model-sync-1280.png" });
+await page.screenshot({ path: tmpFile("m25-model-sync-1280.png") });
 await syncDialog.getByRole("button", { name: "预览新增线路" }).click();
 const syncPlan = await confirmInDialog("完成");
 await page.setViewportSize({ width: 1440, height: 900 });
@@ -535,7 +535,7 @@ out.missingKey = {
 };
 
 // ── 6. 一次性搬迁：import-credentials 报告与输出里都没有明文 ──
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "m21-import-"));
+const work = createTempDir("m21-import-");
 const copyDb = path.join(work, "reg.db");
 fs.copyFileSync(REGISTRY, copyDb);
 // 造一行「老行」：只有 credential_ref，没有密文

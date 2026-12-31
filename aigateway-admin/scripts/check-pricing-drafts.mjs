@@ -8,13 +8,14 @@ import { clearDateTime, getDateTime, inspectDateTimePicker, setDateTime } from "
 // → 接入方详情入口（已有条目显示“发布新版本”）→ 详情“添加线路”确认框关闭后命中草案自动打开 Sheet
 // → 无写权限路径由 check-permissions 覆盖；日志/库零明文。
 // 全部走真实链路：临时 uvicorn + 临时管理库 + 网关二进制迁移出的临时登记库 + 浏览器拦截模板/模型列表。
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
@@ -28,12 +29,12 @@ function envPick(name) {
   return m ? m[1].trim().replace(/^['"]|['"]$/g, "") : "";
 }
 const KEK = process.env.AGW_KEK || envPick("AGW_KEK");
-const WORK = fs.mkdtempSync(path.join(os.tmpdir(), "agw-pricing-drafts-"));
+const WORK = createTempDir("agw-pricing-drafts-");
 const REGISTRY_DB = path.join(WORK, "reg.db");
 const USAGE_DB = path.join(WORK, "usage.db");
 const ADMIN_DB = path.join(WORK, "admin.db");
 const LOG_FILE = path.join(WORK, "admin.log");
-const PORT = 9394;
+const PORT = await allocatePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const GATEWAY_ADMIN = "pricing-drafts-regress-" + crypto.randomBytes(8).toString("hex");
 const PID = "pd-draft-" + crypto.randomBytes(3).toString("hex");

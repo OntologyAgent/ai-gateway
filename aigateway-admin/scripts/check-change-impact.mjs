@@ -1,17 +1,26 @@
 import { loginAdmin } from "./login-helper.mjs";
 // M2.8 / M8.2 变更影响面：确认卡上列出受影响的模型组、组织、密钥数量；算不出来不给确认按钮。
 // 组织与密钥来自近 30 天的用量（种子带前缀 seed-impact-），接口层逐种变更核对，页面层看确认卡与门禁。
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { allocatePort, onExit, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE, gatewayBase: GATEWAY_BASE } = validateBaseEnv();
 const children = [];
 const seed = (mode) => JSON.parse(execFileSync("/usr/bin/python3", [path.join(ROOT, "scripts", "seed-usage-impact.py"), mode], { env: { ...process.env, AGW_LOCAL_DIR: LOCAL } }).toString());
+// 用量种子只改 seed-impact- 前缀的行；退出（含失败/中断）时清理，避免残留影响后续脚本。
+onExit(() => {
+  try {
+    execFileSync("/usr/bin/python3", [path.join(ROOT, "scripts", "seed-usage-impact.py"), "cleanup"], { env: { ...process.env, AGW_LOCAL_DIR: LOCAL } });
+  } catch {
+    // 退出清理失败不掩盖原本错误
+  }
+});
 const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
 
 const browser = await chromium.launch({ channel: "chrome" });
@@ -61,7 +70,7 @@ try {
   const dialog = page.locator('[role="dialog"]');
   out.card = await dialog.innerText();
   out.cardButtonEnabled = await dialog.getByRole("button", { name: "确认并应用" }).isEnabled();
-  await page.screenshot({ path: "/tmp/m28-impact-1440.png" });
+  await page.screenshot({ path: tmpFile("m28-impact-1440.png") });
   // 改了原因：影响面这一块还在，按钮仍可点（真正重新预览发生在点确认时）
   await dialog.getByLabel("变更原因（进审计，谁看记录时都靠它）").fill("影响面校验：改了原因");
   await page.waitForTimeout(300);
@@ -75,12 +84,13 @@ try {
   // ── 页面层：用量库没接 → 算不出影响面 → 不给确认 ──
   const envFile = fs.readFileSync(path.join(LOCAL, "env.sh"), "utf8");
   const gatewayAdmin = (((/export GATEWAY_ADMIN_TOKEN=(.*)/.exec(envFile) || [])[1] || "").trim().replace(/^(['"])(.*)\1$/, "$2"));
-  const bare = spawn(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", "8796"], {
+  const BARE_PORT = await allocatePort();
+  const bare = spawn(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", String(BARE_PORT)], {
     cwd: ROOT,
     stdio: "ignore",
     env: {
       ...process.env,
-      GATEWAY_BASE_URL: "http://127.0.0.1:18080",
+      GATEWAY_BASE_URL: GATEWAY_BASE,
       GATEWAY_ADMIN_TOKEN: gatewayAdmin,
       GATEWAY_REGISTRY_SQLITE_PATH: path.join(LOCAL, "db", "gw-reg.db"),
       // 预览要调网关二进制；故意不设 GATEWAY_USAGE_SQLITE_PATH，制造「算不出影响面」
@@ -88,11 +98,11 @@ try {
     },
   });
   children.push(bare);
-  for (let i = 0; i < 40 && !(await fetch("http://localhost:8796/api/health").then((r) => r.ok).catch(() => false)); i++) {
+  for (let i = 0; i < 40 && !(await fetch("http://localhost:" + BARE_PORT + "/api/health").then((r) => r.ok).catch(() => false)); i++) {
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
   const page2 = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
-  await page2.goto("http://localhost:8796/upstreams", { waitUntil: "networkidle" });
+  await page2.goto("http://localhost:" + BARE_PORT + "/upstreams", { waitUntil: "networkidle" });
   await loginAdmin(page2, { waitMs: 1200 });
   await page2.getByRole("button", { name: "新增接入点" }).click();
   await page2.waitForTimeout(400);
@@ -105,7 +115,7 @@ try {
   const dialog2 = page2.locator('[role="dialog"]');
   out.bareCard = await dialog2.innerText();
   out.bareButtonEnabled = await dialog2.getByRole("button", { name: "确认并应用" }).isEnabled();
-  await page2.screenshot({ path: "/tmp/m28-impact-unavailable-1440.png" });
+  await page2.screenshot({ path: tmpFile("m28-impact-unavailable-1440.png") });
   out.bareApi = await page2.evaluate(() =>
     fetch("/api/change/plan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ops: [{ op: "endpoint.disable", id: "ds-form-1" }] }) }).then((r) => r.json()).then((body) => body.impact),
   );

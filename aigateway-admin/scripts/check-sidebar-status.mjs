@@ -1,19 +1,20 @@
 import { loginAdmin } from "./login-helper.mjs";
 // 侧栏底部状态：一行——圆点、状态、必要时一个操作。
 // 正常（绿）没有操作；待重载（黄）给「重载」；不可达（红）给「重连」；折叠成图标时点要反映真实状态。
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { allocatePort, onExit, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const BIN = path.resolve(ROOT, "..", "gateway", "target", "debug", "ai-gateway-passthrough");
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE } = validateBaseEnv();
 const DB = path.join(LOCAL, "db", "gw-reg.db");
-const TMP_DB = "/tmp/sidebar-reg.db";
-const GW_PORT = "18182";
-const API_PORT = "8795";
+const TMP_DB = tmpFile("sidebar-reg.db");
+const GW_PORT = String(await allocatePort());
+const API_PORT = String(await allocatePort());
 const ADMIN = "sidebar-admin-placeholder";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const children = [];
@@ -93,18 +94,25 @@ try {
   await page.reload({ waitUntil: "networkidle" });
   await page.waitForTimeout(900);
   out.normal = await readStatus(page);
-  await page.screenshot({ path: "/tmp/sidebar-normal.png", clip: { x: 0, y: 560, width: 260, height: 340 } });
+  await page.screenshot({ path: tmpFile("sidebar-normal.png"), clip: { x: 0, y: 560, width: 260, height: 340 } });
 
   // ── 2. 漂移：黄点 + 待重载 + 重载；点一下回到在线 ──
   // ds-cn-7 是漂移校验公用的样本行，别的脚本跑完会把它删掉：这里自己补上，并让网关先加载它，之后的改动才算漂移。
   execFileSync("sqlite3", [DB, "INSERT OR IGNORE INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, model_version, context_window, max_output_tokens) VALUES ('ds-cn-7','deepseek','deepseek-v4-pro','anthropic_messages','deepseek-v4-pro','https://api.deepseek.com','chat',50,1,NULL,NULL,NULL);"]);
+  onExit(() => {
+    try {
+      execFileSync("sqlite3", [DB, "UPDATE endpoints SET priority=55, base_url='https://api.deepseek.com' WHERE id='ds-cn-7';"]);
+    } catch {
+      // 退出恢复失败不掩盖原本错误
+    }
+  });
   await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
   const now = execFileSync("sqlite3", [DB, "SELECT priority FROM endpoints WHERE id='ds-cn-7';"]).toString().trim();
   execFileSync("sqlite3", [DB, "UPDATE endpoints SET priority = " + (now === "55" ? 50 : 55) + " WHERE id='ds-cn-7';"]);
   await page.reload({ waitUntil: "networkidle" });
   await page.waitForTimeout(900);
   out.drift = await readStatus(page);
-  await page.screenshot({ path: "/tmp/sidebar-drift.png", clip: { x: 0, y: 560, width: 260, height: 340 } });
+  await page.screenshot({ path: tmpFile("sidebar-drift.png"), clip: { x: 0, y: 560, width: 260, height: 340 } });
   await page.getByRole("button", { name: /^重载$/ }).click();
   await page.locator('[data-slot="sidebar-footer"] b', { hasText: "在线" }).waitFor({ timeout: 20000 });
   await page.waitForTimeout(500);
@@ -135,12 +143,12 @@ try {
   await page2.locator('[data-slot="sidebar-footer"] b', { hasText: "不可达" }).waitFor({ timeout: 15000 });
   await page2.waitForTimeout(400);
   out.unreachable = await readStatus(page2);
-  await page2.screenshot({ path: "/tmp/sidebar-unreachable.png", clip: { x: 0, y: 560, width: 260, height: 340 } });
+  await page2.screenshot({ path: tmpFile("sidebar-unreachable.png"), clip: { x: 0, y: 560, width: 260, height: 340 } });
 
   await page2.locator('[data-sidebar="rail"]').first().click();
   await page2.waitForTimeout(900);
   out.collapsed = await readStatus(page2);
-  await page2.screenshot({ path: "/tmp/sidebar-collapsed-unreachable.png", clip: { x: 0, y: 0, width: 200, height: 900 } });
+  await page2.screenshot({ path: tmpFile("sidebar-collapsed-unreachable.png"), clip: { x: 0, y: 0, width: 200, height: 900 } });
   await page2.locator('[data-sidebar="rail"]').first().click();
   await page2.waitForTimeout(900);
 

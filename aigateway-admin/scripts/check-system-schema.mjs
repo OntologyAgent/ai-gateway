@@ -1,21 +1,24 @@
 import { loginAdmin } from "./login-helper.mjs";
 // M0.4：系统信息页的「数据库」卡，以及写前守卫。
 // 覆盖：两库齐全时的显示、库被改坏一列后的显示、通过管理面提交变更被拦下且库保持原样。
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { allocatePort, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const GW = path.resolve(ROOT, "..", "gateway");
 const BIN = path.join(GW, "target", "debug", "ai-gateway-passthrough");
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE } = validateBaseEnv();
 const DB = path.join(LOCAL, "db", "gw-reg.db");
 const ADMIN = "m04-admin-placeholder";
-const TMP_DB = "/tmp/m04-schema.db";
-const BLOCKED_DB = "/tmp/m04-blocked.db";
-const GW_PORT = "18184";
+const TMP_DB = tmpFile("m04-schema.db");
+const BLOCKED_DB = tmpFile("m04-blocked.db");
+const GW_PORT = String(await allocatePort());
+const TEMP_API_PORT = await allocatePort();
+const BLOCKED_API_PORT = await allocatePort();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const children = [];
 const start = (cmd, args, env) => {
@@ -80,7 +83,7 @@ try {
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
   await login(page, BASE);
   out.ok = await readDb(page);
-  await page.screenshot({ path: "/tmp/m04-schema-ok-1440.png" });
+  await page.screenshot({ path: tmpFile("m04-schema-ok-1440.png") });
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.waitForTimeout(500);
   out.overflow = await page.evaluate(() => {
@@ -92,7 +95,7 @@ try {
   if (await drawer.count()) await drawer.getByRole("button", { name: "Close" }).first().click().catch(() => {});
   await page.waitForTimeout(600);
   out.drawerClosed = (await page.locator('[role="dialog"]', { hasText: "Agent" }).count()) === 0;
-  await page.screenshot({ path: "/tmp/m04-schema-ok-1280.png" });
+  await page.screenshot({ path: tmpFile("m04-schema-ok-1280.png") });
 
   // ── B. 网关跑着的时候，登记库被改坏一列 ──
   execFileSync("rm", ["-f", TMP_DB]);
@@ -108,16 +111,16 @@ try {
   });
   out.tempGatewayUp = await waitHealthy("http://127.0.0.1:" + GW_PORT, true);
   sql(TMP_DB, "ALTER TABLE endpoints DROP COLUMN max_output_tokens;");
-  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", "8798"], {
+  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", String(TEMP_API_PORT)], {
     GATEWAY_BASE_URL: "http://127.0.0.1:" + GW_PORT,
     GATEWAY_ADMIN_TOKEN: ADMIN,
   });
-  out.tempApiUp = await waitApi(8798);
+  out.tempApiUp = await waitApi(TEMP_API_PORT);
   const page2 = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
-  await login(page2, "http://localhost:8798");
+  await login(page2, "http://localhost:" + TEMP_API_PORT);
   await page2.getByText("结构不齐", { exact: true }).waitFor({ timeout: 15000 });
   out.mismatch = await readDb(page2);
-  await page2.screenshot({ path: "/tmp/m04-schema-mismatch-1440.png" });
+  await page2.screenshot({ path: tmpFile("m04-schema-mismatch-1440.png") });
 
   // ── C. 通过管理面提交变更：库不匹配 → 拦下，库保持原样 ──
   execFileSync("rm", ["-f", BLOCKED_DB]);
@@ -129,15 +132,15 @@ try {
     endpoints: sql(BLOCKED_DB, "SELECT count(*) FROM endpoints;"),
     audit: auditState(BLOCKED_DB),
   };
-  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", "8799"], {
+  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", String(BLOCKED_API_PORT)], {
     GATEWAY_BASE_URL: "http://127.0.0.1:" + GW_PORT,
     GATEWAY_ADMIN_TOKEN: ADMIN,
     GATEWAY_BIN: BIN,
     GATEWAY_REGISTRY_SQLITE_PATH: BLOCKED_DB,
   });
-  out.blockedApiUp = await waitApi(8799);
+  out.blockedApiUp = await waitApi(BLOCKED_API_PORT);
   const page3 = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
-  await page3.goto("http://localhost:8799/system", { waitUntil: "networkidle" });
+  await page3.goto("http://localhost:" + BLOCKED_API_PORT + "/system", { waitUntil: "networkidle" });
   await loginAdmin(page3, { waitMs: 1200 });
   out.plan = await page3.evaluate(() =>
     fetch("/api/change/plan", {

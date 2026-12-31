@@ -5,12 +5,13 @@ import { clearDateTime, inspectDateTimePicker, setDateTime } from "./date-time-h
 // 全部走真实链路：界面或接口产出变更文档 → 管理面 → 网关二进制落库 → 用明文请求网关。
 // 用法：先 scripts/dev-gateway.sh、scripts/dev-admin.sh 起好常驻环境，再 node scripts/check-keys.mjs
 // 脚本输出里不打印任何明文，只打印它的长度和出现次数。
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { allocatePort, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // 运行态目录（口令文件与三个库）在本仓库的 .local/，用 AGW_LOCAL_DIR 改
@@ -26,9 +27,8 @@ const pick = (name) =>
   (new RegExp("^export " + name + "=(.*)$", "m").exec(env) || [])[1]?.trim().replace(/^['"]|['"]$/g, "") ?? "";
 const BIN = pick("GATEWAY_BIN");
 
-const BASE = process.env.AGW_ADMIN_BASE ?? process.env.AGW_ADMIN_URL ?? "http://localhost:8788";
-const GW = "http://127.0.0.1:18080";
-const UP_PORT = 18190; // 本机假上游：对任何请求都回 200
+const { adminBase: BASE, gatewayBase: GW } = validateBaseEnv();
+const UP_PORT = await allocatePort(); // 本机假上游：对任何请求都回 200
 
 const PROVIDER = "dsp-key-show";
 const ENDPOINT = "ds-key-show-1";
@@ -96,7 +96,7 @@ const logStart = { admin: sizeOf(ADMIN_LOG), gateway: sizeOf(GATEWAY_LOG) };
 const secrets = []; // 这次脚本见过的所有明文，最后逐个核对没有留在别处
 let expiresAt = ""; // 带到期签发用的到期时刻（收尾的断言表要拿它比对）
 try {
-  start("/usr/bin/python3", [path.join(ROOT, "scripts", "probe-upstream.py"), String(UP_PORT), "200", "/tmp/m4-upstream.log"]);
+  start("/usr/bin/python3", [path.join(ROOT, "scripts", "probe-upstream.py"), String(UP_PORT), "200", tmpFile("m4-upstream.log")]);
   await sleep(600);
   cleanFixtures();
 
@@ -224,7 +224,7 @@ try {
     await page.waitForTimeout(300);
     return card;
   };
-  const shot = (page, name) => page.screenshot({ path: "/tmp/m4-" + name + ".png" });
+  const shot = (page, name) => page.screenshot({ path: tmpFile("m4-" + name + ".png") });
   const overflow = (page) =>
     page.evaluate(() => {
       const main = document.querySelector("main");
@@ -562,7 +562,7 @@ try {
   const secretUi = (await card.locator(".break-all").innerText()).trim();
   if (secretUi) secrets.push(secretUi);
   out.cardText = secretUi ? cardText.split(secretUi).join("<明文已略>") : cardText;
-  await page.screenshot({ path: "/tmp/m4-key-card-1440.png", mask: [page.locator('[role="dialog"] .break-all')] });
+  await page.screenshot({ path: tmpFile("m4-key-card-1440.png"), mask: [page.locator('[role="dialog"] .break-all')] });
   await card.getByRole("button", { name: "复制网关地址" }).click();
   await page.waitForTimeout(150);
   const gatewayCopied = await page.evaluate(() => navigator.clipboard.readText());

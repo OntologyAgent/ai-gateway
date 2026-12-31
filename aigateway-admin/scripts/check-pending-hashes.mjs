@@ -4,15 +4,16 @@ import { loginAdmin } from "./login-helper.mjs";
 //       加停用行仍是已同步、重载完成提示与加载时间更新、重载中按钮禁用、
 //       重载失败保留旧快照并给出中文原因、失败提示随库内容变化消失、
 //       1280 关掉 Agent 抽屉后的并排布局、库探测失败（中文原因）、网关不可达、管理接口未开启。
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { allocatePort, onExit, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const BIN = path.resolve(ROOT, "..", "gateway", "target", "debug", "ai-gateway-passthrough");
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE } = validateBaseEnv();
 const DB = path.join(LOCAL, "db", "gw-reg.db");
 const HEX64 = /^[0-9a-f]{64}$/;
 const ADMIN = "m02-admin-placeholder";
@@ -99,6 +100,13 @@ try {
   };
   // ds-cn-7 是漂移校验公用的样本行，别的脚本跑完会把它删掉：这里自己补上，并让网关先加载它，之后的改动才算漂移。
   execFileSync("sqlite3", [DB, "INSERT OR IGNORE INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, model_version, context_window, max_output_tokens) VALUES ('ds-cn-7','deepseek','deepseek-v4-pro','anthropic_messages','deepseek-v4-pro','https://api.deepseek.com','chat',50,1,NULL,NULL,NULL);"]);
+  onExit(() => {
+    try {
+      execFileSync("sqlite3", [DB, "UPDATE endpoints SET priority=55, base_url='https://api.deepseek.com' WHERE id='ds-cn-7';"]);
+    } catch {
+      // 退出恢复失败不掩盖原本错误
+    }
+  });
   await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
   await openPending(page);
   togglePriority();
@@ -106,7 +114,7 @@ try {
   out.drift = await readTable(page);
   const snapDrift = await api(page);
   out.driftApi = { loaded: snapDrift.content_hash, stored: snapDrift.db_content_hash, in_sync: snapDrift.in_sync, loadedAt: snapDrift.loaded_at, changedCategories: snapDrift.changed_categories ?? null };
-  await page.screenshot({ path: "/tmp/m02-pending-drift-1440.png" });
+  await page.screenshot({ path: tmpFile("m02-pending-drift-1440.png") });
 
   // AC-10：延迟重载接口的响应，期间按钮禁用、文字为「重载中…」；AC-4：loaded_at 是秒级，先等到下一秒。
   await sleep(1100);
@@ -146,7 +154,7 @@ try {
   await page.waitForTimeout(500);
   out.drawerClosed = await closeAgentDrawer(page);
   out.synced1280 = await readTable(page);
-  await page.screenshot({ path: "/tmp/m02-pending-synced-1280.png" });
+  await page.screenshot({ path: tmpFile("m02-pending-synced-1280.png") });
 
   togglePriority();
   await openPending(page); // 重新进入页面，抽屉回到默认展开
@@ -156,7 +164,7 @@ try {
     const main = document.querySelector("main");
     return { scrollW: main?.scrollWidth, clientW: main?.clientWidth, body: document.body.scrollWidth };
   });
-  await page.screenshot({ path: "/tmp/m02-pending-drift-1280.png" });
+  await page.screenshot({ path: tmpFile("m02-pending-drift-1280.png") });
   await page.getByRole("button", { name: "立即重载" }).click();
   await page.getByText("已同步", { exact: true }).waitFor({ timeout: 20000 });
 
@@ -195,63 +203,68 @@ try {
   await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
 
   // ── 4. 库探测失败：临时网关指向登记库副本，再把表弄坏 ──
-  const TMP_DB = "/tmp/m02-reg.db";
+  const TMP_DB = tmpFile("m02-reg.db");
+  const PROBE_GW_PORT = await allocatePort();
+  const PROBE_API_PORT = await allocatePort();
+  const DOWN_API_PORT = await allocatePort();
+  const DISABLED_GW_PORT = await allocatePort();
+  const DISABLED_API_PORT = await allocatePort();
   execFileSync("rm", ["-f", TMP_DB]);
   execFileSync("sqlite3", [DB, ".backup " + TMP_DB]);
   start(BIN, [], {
-    GATEWAY_LISTEN_ADDR: "127.0.0.1:18181",
+    GATEWAY_LISTEN_ADDR: "127.0.0.1:" + PROBE_GW_PORT,
     GATEWAY_TOKEN: "m02-client-placeholder",
     GATEWAY_ADMIN_TOKEN: ADMIN,
     GATEWAY_REGISTRY_SQLITE_PATH: TMP_DB,
     GATEWAY_UPSTREAM_BASE_URL: "https://api.deepseek.com",
     DEEPSEEK_API_KEY: "placeholder",
   });
-  out.tempGatewayUp = await waitHealthy("http://127.0.0.1:18181");
+  out.tempGatewayUp = await waitHealthy("http://127.0.0.1:" + PROBE_GW_PORT);
   execFileSync("sqlite3", [TMP_DB, "DROP TABLE endpoints;"]);
-  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", "8794"], {
-    GATEWAY_BASE_URL: "http://127.0.0.1:18181",
+  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", String(PROBE_API_PORT)], {
+    GATEWAY_BASE_URL: "http://127.0.0.1:" + PROBE_GW_PORT,
     GATEWAY_ADMIN_TOKEN: ADMIN,
   });
-  for (let i = 0; i < 30 && !(await fetch("http://localhost:8794/api/health").then((r) => r.ok).catch(() => false)); i++) await sleep(300);
+  for (let i = 0; i < 30 && !(await fetch("http://localhost:" + PROBE_API_PORT + "/api/health").then((r) => r.ok).catch(() => false)); i++) await sleep(300);
 
   const page4 = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
-  await login(page4, "http://localhost:8794", "/pending");
+  await login(page4, "http://localhost:" + PROBE_API_PORT, "/pending");
   await page4.getByText("库探测失败", { exact: true }).waitFor({ timeout: 15000 });
   await page4.waitForTimeout(500);
   out.probeFailed = await readTable(page4);
   out.probeFailedReloadDisabled = await page4.getByRole("button", { name: "立即重载" }).isDisabled();
-  await page4.screenshot({ path: "/tmp/m02-pending-probe-failed.png" });
+  await page4.screenshot({ path: tmpFile("m02-pending-probe-failed.png") });
 
   // ── 5. 网关不可达 ──
-  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", "8793"], {
+  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", String(DOWN_API_PORT)], {
     GATEWAY_BASE_URL: "http://127.0.0.1:9",
     GATEWAY_ADMIN_TOKEN: ADMIN,
   });
-  for (let i = 0; i < 30 && !(await fetch("http://localhost:8793/api/health").then((r) => r.ok).catch(() => false)); i++) await sleep(300);
+  for (let i = 0; i < 30 && !(await fetch("http://localhost:" + DOWN_API_PORT + "/api/health").then((r) => r.ok).catch(() => false)); i++) await sleep(300);
   const page5 = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
-  await login(page5, "http://localhost:8793", "/pending");
+  await login(page5, "http://localhost:" + DOWN_API_PORT, "/pending");
   await page5.getByText("状态不可用", { exact: true }).waitFor({ timeout: 15000 });
   await page5.waitForTimeout(500);
   out.unreachable = await readTable(page5);
   out.unreachableUrl = page5.url();
-  await page5.screenshot({ path: "/tmp/m02-pending-unreachable.png" });
+  await page5.screenshot({ path: tmpFile("m02-pending-unreachable.png") });
 
   // ── 5b. 管理接口未开启：网关没配管理令牌 ──
   start(BIN, [], {
-    GATEWAY_LISTEN_ADDR: "127.0.0.1:18182",
+    GATEWAY_LISTEN_ADDR: "127.0.0.1:" + DISABLED_GW_PORT,
     GATEWAY_TOKEN: "m02-client-placeholder",
     GATEWAY_REGISTRY_SQLITE_PATH: DB,
     GATEWAY_UPSTREAM_BASE_URL: "https://api.deepseek.com",
     DEEPSEEK_API_KEY: "placeholder",
   });
-  out.disabledGatewayUp = await waitHealthy("http://127.0.0.1:18182");
-  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", "8792"], {
-    GATEWAY_BASE_URL: "http://127.0.0.1:18182",
+  out.disabledGatewayUp = await waitHealthy("http://127.0.0.1:" + DISABLED_GW_PORT);
+  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", String(DISABLED_API_PORT)], {
+    GATEWAY_BASE_URL: "http://127.0.0.1:" + DISABLED_GW_PORT,
     GATEWAY_ADMIN_TOKEN: ADMIN,
   });
-  for (let i = 0; i < 30 && !(await fetch("http://localhost:8792/api/health").then((r) => r.ok).catch(() => false)); i++) await sleep(300);
+  for (let i = 0; i < 30 && !(await fetch("http://localhost:" + DISABLED_API_PORT + "/api/health").then((r) => r.ok).catch(() => false)); i++) await sleep(300);
   const page5b = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
-  await login(page5b, "http://localhost:8792", "/pending");
+  await login(page5b, "http://localhost:" + DISABLED_API_PORT, "/pending");
   await page5b.getByText("状态不可用", { exact: true }).waitFor({ timeout: 15000 });
   await page5b.waitForTimeout(500);
   out.disabled = await readTable(page5b);
@@ -259,7 +272,6 @@ try {
 } finally {
   await browser.close();
   for (const child of children) child.kill("SIGTERM");
-  execFileSync("rm", ["-f", "/tmp/m02-reg.db"]);
 }
 
 const s = out.synced;

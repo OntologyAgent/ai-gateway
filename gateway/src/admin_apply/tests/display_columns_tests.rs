@@ -185,10 +185,10 @@ async fn catalog_write_without_columns_is_rejected() {
 /// 写入密钥：库里只有密文，报告与审计只出现掩码与指纹。
 #[tokio::test]
 async fn provider_secret_is_sealed_and_never_reaches_audit() {
-    std::env::set_var("AGW_KEK", "ab".repeat(32));
+    let key_text = "ab".repeat(32);
     let pool = full_pool().await;
     let plain = "sk-live-abcdefghijklmnop";
-    let applied = apply(
+    let applied = apply_with_secret(
         &pool,
         &change(
             "c_secret_1",
@@ -197,6 +197,7 @@ async fn provider_secret_is_sealed_and_never_reaches_audit() {
                 secret: plain.into(),
             }],
         ),
+        &|| crate::secret_box::SecretBox::from_key_text(&key_text),
     )
     .await
     .unwrap();
@@ -209,7 +210,7 @@ async fn provider_secret_is_sealed_and_never_reaches_audit() {
             .unwrap();
     let ciphertext = ciphertext.expect("密文要写上");
     assert_ne!(ciphertext, plain);
-    let keys = crate::secret_box::SecretBox::from_env().expect("钥匙");
+    let keys = crate::secret_box::SecretBox::from_key_text(&key_text).expect("钥匙");
     assert_eq!(keys.open(&ciphertext).expect("解回"), plain);
 
     let hint: Option<String> =

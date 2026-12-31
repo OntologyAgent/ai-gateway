@@ -1,12 +1,13 @@
 import { loginAdmin } from "./login-helper.mjs";
 // M5.1 用量事件检索 + M9.2 访问审计：每个筛选条件下，页面数字 = 接口数字 = 直接查库数字。
 // 测试事件带固定前缀 seed-a-，跑完即清。
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
 
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE } = validateBaseEnv();
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const DB = path.join(LOCAL, "db", "gw-usage.db");
@@ -51,7 +52,7 @@ try {
   await page.getByText(/^共\s*\d+\s*条$/).waitFor({ timeout: 15000 });
   const d = await page.evaluate(() => fetch("/api/usage/events?hours=24&limit=20").then((r) => r.json()));
   out.default = { ui: await uiTotal(), api: d.total, sql: sqlCount("ts >= '" + cutoff(24) + "'"), rows: await uiRows() };
-  await page.screenshot({ path: "/tmp/m051-usage-1440.png" });
+  await page.screenshot({ path: tmpFile("m051-usage-1440.png") });
 
   // ── 近 1 小时：12 条种子 ──
   const h1 = await pick("时间范围", "近 1 小时");
@@ -127,7 +128,7 @@ try {
       tableScrollW: table?.scrollWidth, tableClientW: table?.clientWidth,
     };
   });
-  await page.screenshot({ path: "/tmp/m051-usage-1280.png" });
+  await page.screenshot({ path: tmpFile("m051-usage-1280.png") });
 } finally {
   await browser.close();
   out.cleaned = seed("cleanup").cleaned;

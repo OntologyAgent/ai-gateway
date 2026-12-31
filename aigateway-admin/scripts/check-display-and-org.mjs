@@ -4,12 +4,13 @@ import { loginAdmin } from "./login-helper.mjs";
 // 全部走真实链路：界面或接口产出变更文档 → 管理面 → 网关二进制落库。
 // 用法：先 scripts/dev-gateway.sh、scripts/dev-admin.sh 起好常驻环境，再 node scripts/check-display-and-org.mjs
 // 身份库里「组织 → 主体 → 密钥」这一串是直接插进去的夹具（密钥签发还没做），只为了拿到一把能通过认证的密钥。
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { allocatePort, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // 运行态目录（口令文件与三个库）在本仓库的 .local/，用 AGW_LOCAL_DIR 改
@@ -24,11 +25,10 @@ const pick = (name) =>
 const GATEWAY_ADMIN = pick("GATEWAY_ADMIN_TOKEN");
 const BIN = pick("GATEWAY_BIN");
 
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
-const GW = "http://127.0.0.1:18080";
-const UP_PORT = 18190; // 本机假上游：对任何请求都回 200
-const PLANE_PORT = 8796; // 缺展示列的老库另起一个临时管理面
-const PLAIN_REG = "/tmp/m21-plain-reg.db";
+const { adminBase: BASE, gatewayBase: GW } = validateBaseEnv();
+const UP_PORT = await allocatePort(); // 本机假上游：对任何请求都回 200
+const PLANE_PORT = await allocatePort(); // 缺展示列的老库另起一个临时管理面
+const PLAIN_REG = tmpFile("m21-plain-reg.db");
 
 const PROVIDER = "dsp-show";
 const ENDPOINT = "ds-show-1";
@@ -60,7 +60,7 @@ const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
 const browser = await chromium.launch({ channel: "chrome" });
 const out = {};
 try {
-  start("/usr/bin/python3", [path.join(ROOT, "scripts", "probe-upstream.py"), String(UP_PORT), "200", "/tmp/m21-upstream.log"]);
+  start("/usr/bin/python3", [path.join(ROOT, "scripts", "probe-upstream.py"), String(UP_PORT), "200", tmpFile("m21-upstream.log")]);
   await sleep(600);
 
   // 上一轮要是中途失败，测试接入点会留在登记库里：先清掉，这一轮才算是「新建」
@@ -138,7 +138,7 @@ try {
     if (await done.count()) await done.first().click();
     await page.waitForTimeout(600);
   };
-  const shot = (page, name) => page.screenshot({ path: "/tmp/m21-" + name + ".png" });
+  const shot = (page, name) => page.screenshot({ path: tmpFile("m21-" + name + ".png") });
   const overflow = (page) =>
     page.evaluate(() => {
       const main = document.querySelector("main");

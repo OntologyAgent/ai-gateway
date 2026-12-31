@@ -1,11 +1,13 @@
 import { loginAdmin } from "./login-helper.mjs";
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
+import { tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
+const { adminBase: ADMIN_BASE } = validateBaseEnv();
 const browser = await chromium.launch({ channel: "chrome" });
 const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 const page = await ctx.newPage();
-await page.goto((process.env.AGW_ADMIN_BASE ?? "http://localhost:8788") + "/keys", { waitUntil: "networkidle" });
+await page.goto(ADMIN_BASE + "/keys", { waitUntil: "networkidle" });
 await loginAdmin(page, { waitMs: 1500 });
 const rows = await page.evaluate(() => [...document.querySelectorAll("tbody tr")].map((tr) => tr.innerText.replace(/\n+/g, " | ")));
-await page.screenshot({ path: "/tmp/real-keys-v2.png" });
+await page.screenshot({ path: tmpFile("real-keys-v2.png") });
 console.log(JSON.stringify(rows));
 await browser.close();

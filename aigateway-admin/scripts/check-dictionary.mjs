@@ -4,25 +4,26 @@ import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
 // 字典写入校验 → key.create 默认应用引用校验（启用/停用/不存在，老库旧 schema 拒绝签发）→
 // 组织成本中心设置/清空/审计差异 → 权限规则 → 零明文与清理。
 // 全部走真实链路：临时 uvicorn + 临时身份库 / 登记库 / 管理库 + 网关二进制 admin apply / migrate + Playwright。
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
 const BIN = process.env.AGW_GATEWAY_BIN ?? path.join(GW, "target", "debug", "ai-gateway-passthrough");
-const WORK = fs.mkdtempSync(path.join(os.tmpdir(), "agw-dict-"));
+const WORK = createTempDir("agw-dict-");
 const REGISTRY_DB = path.join(WORK, "reg.db");
 const KEYS_DB = path.join(WORK, "keys.db");
 const USAGE_DB = path.join(WORK, "usage.db");
 const ADMIN_DB = path.join(WORK, "admin.db");
 const LOG_FILE = path.join(WORK, "admin.log");
 const BACKUPS = path.join(WORK, "backups");
-const PORT = 9391;
+const PORT = await allocatePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const GATEWAY_ADMIN = "dict-regress-" + crypto.randomBytes(8).toString("hex");
 const SECRETS = [];

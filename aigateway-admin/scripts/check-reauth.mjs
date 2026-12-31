@@ -2,19 +2,20 @@ import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
 // M9.4 敏感操作二次确认：计划标记敏感操作；apply 必须有一次性再认证凭证（绑定账号/会话/计划）；
 // 密码错误不落库不进日志；换密钥/签发/吊销等敏感操作在确认框里要输当前密码二次验证。
 // 用法：先 scripts/dev-gateway.sh、scripts/dev-admin.sh 起好常驻环境，再 node scripts/check-reauth.mjs
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { validateBaseEnv } from "./regression-runtime.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const KEYS_DB = path.join(LOCAL, "db", "gw-keys.db");
 const ADMIN_DB = process.env.ADMIN_DB ?? path.join(LOCAL, "db", "gw-admin.db");
 const ADMIN_LOG = path.join(LOCAL, "run", "admin.log");
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE } = validateBaseEnv();
 const TAG = crypto.randomBytes(3).toString("hex");
 const ORG = "reauth-org-" + TAG;
 const SUBJ = "reauth-subj-" + TAG;

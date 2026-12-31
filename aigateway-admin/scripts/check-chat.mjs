@@ -2,14 +2,16 @@ import { ensureTestAccount, loginAdmin, TEST_PASSWORD } from "./login-helper.mjs
 import { getDateTime, setDateTime } from "./date-time-helper.mjs";
 // M12.1 的回归：右侧面板真通道——流式文本、表格、图表、表单到预览确认、错误如实、密钥零暴露、
 // 上游把工具调用写成 DSML 标记时要么代为执行、要么要求重发（标记不进面板）。
-// 全部走真实链路：假模型（18095）← 管理面（8785）← 浏览器。
+// 全部走真实链路：假模型（动态端口）← 管理面（动态端口）← 浏览器。
 // 用法：node scripts/check-chat.mjs（不需要常驻环境；用完自己收）
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { allocatePort, createTempDir, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
+const { gatewayBase: GATEWAY_BASE } = validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.join(ROOT, ".local");
@@ -20,10 +22,10 @@ const pick = (name) =>
 const GATEWAY_ADMIN = pick("GATEWAY_ADMIN_TOKEN");
 const BIN = pick("GATEWAY_BIN");
 
-const PORT = 8785;
-const FAKE_PORT = 18095;
+const PORT = await allocatePort();
+const FAKE_PORT = await allocatePort();
 const TEST_KEY = "chat-regress-" + crypto.randomBytes(8).toString("hex");
-const WORK = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "m12-chat-"));
+const WORK = createTempDir("m12-chat-");
 const KEYS_DB = path.join(WORK, "keys.db");
 const USAGE_DB = path.join(WORK, "usage.db");
 const REGISTRY_DB = pick("GATEWAY_REGISTRY_SQLITE_PATH");
@@ -124,7 +126,7 @@ try {
       ADMIN_DB,
       ADMIN_MAIL_WORKER_DISABLED: "1",
       ONBOARDING_RETRY_WORKER_DISABLED: "1",
-      GATEWAY_BASE_URL: "http://127.0.0.1:18080",
+      GATEWAY_BASE_URL: GATEWAY_BASE,
       GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
       GATEWAY_BIN: BIN,
       GATEWAY_REGISTRY_SQLITE_PATH: REGISTRY_DB,
@@ -557,7 +559,7 @@ try {
     await reloadForm.getByRole("button", { name: "下一步：确认重载" }).click();
     const reloadDialog = page.locator("[role=dialog]").filter({ hasText: "重载网关" }).last();
     await reloadDialog.getByText("重新读取登记库").waitFor({ timeout: 20000 });
-    const gatewayUp = await fetch("http://127.0.0.1:18080/healthz").then((r) => r.ok).catch(() => false);
+    const gatewayUp = await fetch(GATEWAY_BASE + "/healthz").then((r) => r.ok).catch(() => false);
     if (gatewayUp) {
       await reloadDialog.getByRole("button", { name: "确认重载" }).click();
       await reloadDialog.getByText("已重载", { exact: false }).first().waitFor({ timeout: 20000 });
@@ -1137,7 +1139,7 @@ try {
   // 7) 选路表按模型组出表：工具返回的是 groups（一个模型组一张表），协议列要有值（工具把 native_format 带出来了）。
   //    常驻网关没有路线就跳过（纯逻辑由 server.chat.a2ui --selftest 守）。
   const escapeRe = (text) => text.replace(/[.()[\]{}*+?^$|\\]/g, "\\$&");
-  const liveRoutes = await fetch("http://127.0.0.1:18080/admin/routes", { headers: { Authorization: "Bearer " + GATEWAY_ADMIN } })
+  const liveRoutes = await fetch(GATEWAY_BASE + "/admin/routes", { headers: { Authorization: "Bearer " + GATEWAY_ADMIN } })
     .then((r) => r.json())
     .catch(() => null);
   const firstGroup = (liveRoutes?.groups ?? [])[0];
@@ -1205,10 +1207,10 @@ try {
     noAccountSecretsInLogs: ![...accountSecrets, ...inviteTokens].some((value) => Boolean(value) && (logsBlob.includes(value) || adminLogText.includes(value) || dbBlob.includes(value))),
   };
 
-  await page.screenshot({ path: "/tmp/m12-chat-1440.png" });
+  await page.screenshot({ path: tmpFile("m12-chat-1440.png") });
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.waitForTimeout(500);
-  await page.screenshot({ path: "/tmp/m12-chat-1280.png" });
+  await page.screenshot({ path: tmpFile("m12-chat-1280.png") });
   out.overflow1280 = await page.evaluate(() => {
     const main = document.querySelector("main");
     return { scrollW: main?.scrollWidth, clientW: main?.clientWidth };

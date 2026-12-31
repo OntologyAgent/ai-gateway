@@ -10,11 +10,10 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = path.join(ROOT, "dist");
@@ -35,7 +34,7 @@ function resolvePython() {
 }
 
 const PYTHON = resolvePython();
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "agw-sso-email-"));
+const TMP = createTempDir("agw-sso-email-");
 const ADMIN_DB = path.join(TMP, "admin.db");
 const KEYS_DB = path.join(TMP, "keys.db");
 const REGISTRY_DB = path.join(TMP, "registry.db");
@@ -194,6 +193,8 @@ import json
 import os
 import sqlite3
 import sys
+import { createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+validateBaseEnv();
 from pathlib import Path
 
 args = sys.argv[1:]

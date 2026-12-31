@@ -4,22 +4,23 @@
 // 不打印口令 / Cookie / 邀请令牌明文。用法：npm run build && node scripts/check-usage-summary.mjs
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { inspectDatePicker, setDate } from "./date-time-helper.mjs";
+import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "agw-usage-summary-"));
+const TMP = createTempDir("agw-usage-summary-");
 const ADMIN_DB = path.join(TMP, "admin.db");
 const GOOD_DB = path.join(TMP, "usage-good.db");
 const OLD_DB = path.join(TMP, "usage-old.db");
 const KEYS_DB = path.join(TMP, "keys.db");
 const LOG_FILE = path.join(TMP, "admin.log");
-const PORT = 9700 + Math.floor(Math.random() * 150);
-const OLD_PORT = PORT + 1;
+const PORT = await allocatePort();
+const OLD_PORT = await allocatePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const OLD_BASE = "http://127.0.0.1:" + OLD_PORT;
 const GATEWAY_ADMIN = "gw-" + crypto.randomBytes(16).toString("hex");

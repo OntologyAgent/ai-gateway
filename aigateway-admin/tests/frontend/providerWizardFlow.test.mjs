@@ -142,8 +142,14 @@ test("AC-1 向导两段拆分：首段仅建接入方，次段密钥与所选模
   assert.match(providers, /const steps: Pending\[\] = \[\{ title, ops: \[create\] \}\]/, "首段只含新建接入方");
   assert.match(providers, /if \(rest\.length > 0\)[\s\S]{0,160}?ops: rest/, "次段含密钥与所选模型线路");
   const dialog = readSource("components", "app", "PlanApplyDialog.tsx");
-  assert.match(dialog, /onClick=\{\(\) => onOpenChange\(false\)\}\s*>\s*取消\s*<\/Button>/, "确认卡取消只关闭不落库");
-  const confirmPos = dialog.indexOf("const confirm = async");
+  const sharedDialog = readSource("components", "app", "ActionConfirmDialog.tsx");
+  assert.match(dialog, /<ActionConfirmDialog/, "确认卡复用共享 ActionConfirmDialog（#235/#431）");
+  assert.match(
+    sharedDialog,
+    /onClick=\{\(\) => onOpenChange\(false\)\}\s*disabled=\{running\}\s*>\s*取消\s*<\/Button>/,
+    "共享确认卡取消只关闭不落库",
+  );
+  const confirmPos = dialog.indexOf("const runApply = async");
   const applyPos = dialog.indexOf("await applyChange(");
   assert.ok(confirmPos >= 0 && applyPos > confirmPos, "确认后才调用 apply");
 });
@@ -185,23 +191,25 @@ test("AC-1 首段落库与预览框关闭或取消后刷新列表并提示缺密
   const providers = readSource("pages", "Providers.tsx");
   const dialogStart = providers.indexOf("<PlanApplyDialog");
   const dialogBlock = providers.slice(dialogStart, providers.indexOf("<OfficialPricingDraftSheet", dialogStart));
-  const titlePos = dialogBlock.indexOf("title={pending?.title");
-  assert.ok(dialogStart >= 0 && titlePos > 0, "接入方页挂载 PlanApplyDialog");
+  assert.ok(dialogStart >= 0 && dialogBlock.includes("title="), "接入方页挂载 PlanApplyDialog");
+  assert.match(dialogBlock, /pending\.title[\s\S]{0,160}?segmentTotal[\s\S]{0,100}?段/, "#431 多段标题带第 K/N 段");
+  const titlePos = dialogBlock.indexOf("title=");
   const openChangeBlock = dialogBlock.slice(0, titlePos);
   const appliedBlock = dialogBlock.slice(titlePos);
   assert.match(
     openChangeBlock,
-    /if \(!open\)[\s\S]*?load\(\)/,
-    "预览框关闭/取消后必须刷新接入方列表，显示新建接入方的缺密钥/缺线路",
+    /if \(appliedCount === 0 \|\| appliedCount >= segmentTotal\)[\s\S]{0,120}?finishQueue\(\)/,
+    "预览框关闭/取消走 finishQueue 刷新（已有前段落库时先显式确认不静默丢弃）",
+  );
+  assert.match(
+    providers,
+    /const finishQueue = \(\) => \{[\s\S]{0,260}?load\(\)/,
+    "finishQueue 必须刷新接入方列表，显示新建接入方的缺密钥/缺线路",
   );
   const loadPos = appliedBlock.indexOf("load()");
-  const branchMatch = appliedBlock.match(/if\s*\(queue\.length > 1\)\s*\{([\s\S]*?)\}/);
   const branchPos = appliedBlock.indexOf("queue.length > 1");
   assert.ok(loadPos >= 0, "落库后必须刷新接入方列表");
-  assert.ok(
-    (branchMatch && branchMatch[1].includes("load()")) || (branchPos < 0 || loadPos < branchPos),
-    "首段落库后（还有第 2 段）就必须刷新列表，不能等最后一段",
-  );
+  assert.ok(branchPos < 0 || loadPos < branchPos, "首段落库后（还有第 2 段）就必须刷新列表，不能等最后一段");
   assert.ok(providers.includes("缺线路"), "接入方清单在 0 条线路时必须明确提示缺线路");
   assert.ok(providers.includes("缺密钥"), "接入方清单保持缺密钥提示");
   assert.match(
@@ -302,8 +310,13 @@ test("AC-2 对话四表单提交与单表单取消语义：已落库对象保留
   );
   assert.match(panel, /<PlanApplyDialog/, "对话线共用确认卡");
   const dialog = readSource("components", "app", "PlanApplyDialog.tsx");
+  const sharedDialog = readSource("components", "app", "ActionConfirmDialog.tsx");
   assert.equal((dialog.match(/applyChange\(/g) ?? []).length, 1, "确认框只有确认操作调用 apply");
-  assert.match(dialog, /onClick=\{\(\) => onOpenChange\(false\)\}\s*>\s*取消\s*<\/Button>/, "取消只关闭确认框");
+  assert.match(
+    sharedDialog,
+    /onClick=\{\(\) => onOpenChange\(false\)\}\s*disabled=\{running\}\s*>\s*取消\s*<\/Button>/,
+    "取消只关闭确认框",
+  );
 
   const syncDialog = readSource("components", "app", "ProviderModelSyncDialog.tsx");
   assert.match(syncDialog, /buildModelSyncOps\(result, selected\)/, "同步模型只生成勾选模型线路");
@@ -435,8 +448,11 @@ test("回归 #243：确认卡三项门禁与重载结果保持", () => {
   const recovered = reloadDisplayAfterRetry(failed, { ok: true, loadedEndpointCount: 2 });
   assert.equal(reloadDisplayText(recovered), "网关已重载，当前加载 2 个接入点。");
   const dialog = readSource("components", "app", "PlanApplyDialog.tsx");
+  const sharedDialog = readSource("components", "app", "ActionConfirmDialog.tsx");
   assert.match(dialog, /confirmCardReady\s*\(\s*whatLine\s*,\s*modelLine\s*,\s*reloadLine\s*\)/);
   assert.match(dialog, /!threeReady/, "三项不齐时确认按钮必须禁用");
-  assert.match(dialog, /reloadDisplayAfterRetry\s*\(/);
-  assert.match(dialog, /重试重载/);
+  assert.match(dialog, /onRetryReload=\{retryAfterFailure\}/, "确认卡挂载重试重载回调");
+  assert.match(dialog, /reloadGatewayState\s*\(/, "重试重载经共享 previewConfirm/reloadGatewayState（#235）");
+  assert.match(sharedDialog, /重试重载/, "共享确认卡提供重试重载入口");
+  assert.match(sharedDialog, /retryReload\s*\(/, "共享确认卡重试只重载不重复落库");
 });

@@ -246,7 +246,8 @@ class ReadToolsCoverageTests(ChatOpsCoverageBase):
         self.assertEqual(item["quota_pools"][0]["remaining"], 40)
         blocks, diag = chat_a2ui.blocks_for_tool("list_provider_balances", result, "p")
         self.assertEqual(diag, [])
-        self.assertEqual(blocks[0]["title"], "上游余额与额度")
+        # #191：表格标题会附带刷新结果，前缀保持「上游余额与额度」，列不变
+        self.assertTrue(blocks[0]["title"].startswith("上游余额与额度"), blocks[0]["title"])
         self.assertIn("100.5/200 CNY", blocks[0]["rows"][0][3])
         with mock.patch("server.system.provider_balance.latest_balances", return_value=(422, {"error": "invalid_provider_ids"})):
             bad = chat_tools.dispatch("list_provider_balances", {"provider_ids": ["Bad ID"]})

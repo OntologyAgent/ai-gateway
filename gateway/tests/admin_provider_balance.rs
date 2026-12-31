@@ -93,6 +93,14 @@ fn temp_registry_path(tag: &str) -> PathBuf {
 
 /// 完整 schema（含可选列）：providers 的 type / credential_* / credential_fingerprint。
 async fn registry_with(providers: &[ProviderSeed], endpoints: &[(&str, &str)]) -> TempRegistry {
+    registry_with_base(providers, endpoints, "http://127.0.0.1:9").await
+}
+
+async fn registry_with_base(
+    providers: &[ProviderSeed],
+    endpoints: &[(&str, &str)],
+    base_url: &str,
+) -> TempRegistry {
     let path = temp_registry_path("full");
     let pool = open_db(&path).await;
     for ddl in [
@@ -114,9 +122,10 @@ async fn registry_with(providers: &[ProviderSeed], endpoints: &[(&str, &str)]) -
             .expect("seed provider");
     }
     for (endpoint_id, provider_id) in endpoints {
-        sqlx::query("INSERT INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled) VALUES (?1, ?2, ?1, 'anthropic_messages', ?1, 'http://127.0.0.1:9', 'chat', 10, 1)")
+        sqlx::query("INSERT INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled) VALUES (?1, ?2, ?1, 'anthropic_messages', ?1, ?3, 'chat', 10, 1)")
             .bind(endpoint_id)
             .bind(provider_id)
+            .bind(base_url)
             .execute(&pool)
             .await
             .expect("seed endpoint");
@@ -1105,4 +1114,166 @@ async fn legacy_registry_missing_optional_columns_is_tolerated() {
     assert_eq!(cached.status, 200);
     assert_eq!(cached.body["cached"], true);
     assert_eq!(up.received_requests().await.unwrap().len(), 1);
+}
+
+// ─── #189 验收补强：异常隔离与旧登记库不影响推理 ───────────────────────────────
+
+#[tokio::test]
+async fn acceptance_balance_failure_and_unsupported_template_leave_inference_untouched() {
+    const KEY: &str = "sk-balance-189-secret";
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("GET"))
+        .and(path("/user/balance"))
+        .and(header("authorization", format!("Bearer {KEY}")))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(1)
+        .mount(&up)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "msg_189",
+            "type": "message",
+            "role": "assistant",
+            "model": "e-chat",
+            "content": [{"type": "text", "text": "推理正常"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 2, "output_tokens": 2}
+        })))
+        .expect(1)
+        .mount(&up)
+        .await;
+
+    let registry = registry_with_base(
+        &[
+            ProviderSeed::env("p-fail", Some("deepseek"), "BALANCE_189_KEY"),
+            ProviderSeed::env("p-openai", Some("openai"), "BALANCE_189_KEY"),
+        ],
+        &[("e-chat", "p-fail")],
+        &base,
+    )
+    .await;
+    let admin = random_token();
+    let gw = spawn_with_registry(&base, &registry, &admin, &[("BALANCE_189_KEY", KEY)]).await;
+
+    let (status, circuits_before) = admin_get(&gw.base, &admin, "/admin/circuits").await;
+    assert_eq!(status, 200);
+    let (status, usage_before) = admin_get(&gw.base, &admin, "/admin/usage-health").await;
+    assert_eq!(status, 200);
+    let state_before = provider_state(&registry.path, "p-fail").await;
+
+    let failed = call(&gw.base, Some(&admin), "p-fail", None).await;
+    assert_eq!(failed.status, 502, "{}", failed.raw);
+    assert_eq!(failed.body["error"], "balance_http_error");
+    assert_eq!(failed.body["status"], 503);
+
+    let unsupported = call(&gw.base, Some(&admin), "p-openai", None).await;
+    assert_eq!(unsupported.status, 200, "{}", unsupported.raw);
+    assert_eq!(unsupported.body["status"], "unsupported");
+    assert_eq!(unsupported.body["reason"], "requires_admin_key");
+    let after_balance = up.received_requests().await.unwrap_or_default();
+    assert_eq!(after_balance.len(), 1, "不支持的模板不得出站");
+    assert_eq!(after_balance[0].url.path(), "/user/balance");
+
+    let (status, circuits_after) = admin_get(&gw.base, &admin, "/admin/circuits").await;
+    assert_eq!(status, 200);
+    assert_eq!(circuits_after["circuits"], circuits_before["circuits"]);
+    assert_eq!(circuits_after["config"], circuits_before["config"]);
+    let (status, usage_after) = admin_get(&gw.base, &admin, "/admin/usage-health").await;
+    assert_eq!(status, 200);
+    assert_eq!(usage_after, usage_before, "余额失败不得改变用量状态");
+    assert_eq!(provider_state(&registry.path, "p-fail").await, state_before);
+
+    let infer = chat_client()
+        .post(format!("{}/v1/messages", gw.base))
+        .header("authorization", format!("Bearer {}", gw.gateway_token))
+        .header("content-type", "application/json")
+        .body(r#"{"model":"e-chat","max_tokens":8,"messages":[{"role":"user","content":"ping"}]}"#)
+        .send()
+        .await
+        .expect("send inference");
+    assert_eq!(
+        infer.status().as_u16(),
+        200,
+        "余额失败与不支持模板不得影响正常推理与路由"
+    );
+    let inferred: Value = infer.json().await.expect("inference response json");
+    assert_eq!(inferred["content"][0]["text"], json!("推理正常"));
+
+    let requests = up.received_requests().await.unwrap_or_default();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|request| request.url.path().to_string())
+            .collect::<Vec<_>>(),
+        vec!["/user/balance".to_string(), "/v1/messages".to_string()]
+    );
+
+    let (status, circuits_final) = admin_get(&gw.base, &admin, "/admin/circuits").await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        circuits_final["circuits"], circuits_before["circuits"],
+        "成功推理不改变熔断快照"
+    );
+    assert_eq!(provider_state(&registry.path, "p-fail").await, state_before);
+}
+
+#[tokio::test]
+async fn acceptance_old_registry_without_type_column_keeps_inference_working() {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "msg_old",
+            "type": "message",
+            "role": "assistant",
+            "model": "old-chat",
+            "content": [{"type": "text", "text": "旧库推理正常"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 2, "output_tokens": 2}
+        })))
+        .expect(1)
+        .mount(&up)
+        .await;
+
+    let legacy = legacy_registry_minimal("old-no-type", "DEEPSEEK_API_KEY").await;
+    let pool = open_db(&legacy.path).await;
+    sqlx::query("INSERT INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled) VALUES ('e-old', 'old-no-type', 'old-chat', 'anthropic_messages', 'old-chat', ?1, 'chat', 10, 1)")
+        .bind(&base)
+        .execute(&pool)
+        .await
+        .expect("seed legacy endpoint");
+    pool.close().await;
+
+    let admin = random_token();
+    let gw = spawn_with_registry(&base, &legacy, &admin, &[]).await;
+
+    let balance = call(&gw.base, Some(&admin), "old-no-type", None).await;
+    assert_eq!(balance.status, 200, "{}", balance.raw);
+    assert_eq!(balance.body["status"], "unsupported");
+    assert_eq!(balance.body["reason"], "unknown_preset");
+    assert_eq!(balance.body["preset_id"], Value::Null);
+    assert_eq!(balance.body["balance"], json!({"items": []}));
+
+    let infer = chat_client()
+        .post(format!("{}/v1/messages", gw.base))
+        .header("authorization", format!("Bearer {}", gw.gateway_token))
+        .header("content-type", "application/json")
+        .body(
+            r#"{"model":"old-chat","max_tokens":8,"messages":[{"role":"user","content":"ping"}]}"#,
+        )
+        .send()
+        .await
+        .expect("send inference");
+    assert_eq!(
+        infer.status().as_u16(),
+        200,
+        "旧登记库缺 type 列不得影响推理路由"
+    );
+    let inferred: Value = infer.json().await.expect("inference response json");
+    assert_eq!(inferred["content"][0]["text"], json!("旧库推理正常"));
+
+    let requests = up.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 1, "旧登记库不支持余额时不得出站查余额");
+    assert_eq!(requests[0].url.path(), "/v1/messages");
 }

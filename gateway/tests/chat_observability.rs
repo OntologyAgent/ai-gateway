@@ -315,7 +315,7 @@ fn fact_for<'a>(facts: &'a [Value], request_id: &str) -> &'a Value {
     matching[0]
 }
 
-fn observation_for<'a>(log: &'a str, request_id: &str) -> Value {
+fn observation_for(log: &str, request_id: &str) -> Value {
     let matching: Vec<Value> = observations(log)
         .into_iter()
         .filter(|line| line["fields"]["request_id"].as_str() == Some(request_id))
@@ -330,12 +330,23 @@ fn observation_for<'a>(log: &'a str, request_id: &str) -> Value {
 
 // ─── AC-1：错误信封与脱敏 ────────────────────────────────────────────────────
 
+/// AC-1 上游错误矩阵用例：(标签, 状态码, 上游 type, 上游 message, 上游 code, 期望 type, 期望 message)。
+type UpstreamErrorCase<'a> = (
+    &'a str,
+    u16,
+    &'a str,
+    String,
+    Option<&'a str>,
+    &'a str,
+    String,
+);
+
 /// 上游错误矩阵：状态码、message 原文、type 映射、code 保留、URL 遮蔽、零泄露。
 #[tokio::test]
 async fn ac1_upstream_errors_keep_openai_envelope_and_mask_urls() {
     let (up, base) = mock_upstream().await;
     let url_marker = marker();
-    let cases: Vec<(&str, u16, &str, String, Option<&str>, &str, String)> = vec![
+    let cases: Vec<UpstreamErrorCase> = vec![
         (
             "upstream-400",
             400,

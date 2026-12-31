@@ -78,6 +78,7 @@ import "../tests/frontend/healthRollingSummary.test.mjs";
 import "../tests/frontend/usageTimezoneAutoRebuild.test.mjs";
 import "../tests/frontend/governanceReauth.test.mjs";
 import "../tests/frontend/mcpGovernance.test.mjs";
+import "../tests/frontend/endpointBasics.test.mjs";
 import "../tests/frontend/routePreviewDualLine.test.mjs";
 import "../tests/frontend/routingPolicyDualLine.test.mjs";
 import "../tests/frontend/routesOrder.test.mjs";

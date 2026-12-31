@@ -572,7 +572,7 @@ class RoutingPolicyChatAndPermissionTests(RoutingPolicyBase):
         )
         self.assertEqual(plan.status_code, 200, plan.text)
         admin_token = plan.json()["change_token"]
-        self.plans.clear()
+        before_plans = dict(self.plans)
         self.run_admin.reset_mock()
         before = self.db_snapshots()
         for role in ("cost_admin", "internal_readonly", "internal_member"):
@@ -600,7 +600,8 @@ class RoutingPolicyChatAndPermissionTests(RoutingPolicyBase):
                 self.assertEqual(response.json().get("action"), "config.write", response.text)
         self.role = "platform_admin"
         self.assertEqual(self.db_snapshots(), before, "无写权限角色不得产生任何变化")
-        self.assertEqual(self.plans, {}, "无写权限角色不得留下待确认计划")
+        self.assertEqual(set(self.plans.keys()), set(before_plans.keys()), "无写权限角色不得新增或消耗待确认计划")
+        self.assertIn(admin_token, self.plans, "原计划不应被无权限 apply 消耗")
         self.run_admin.assert_not_awaited()
         self.gateway_reload.assert_not_awaited()
 

@@ -1,12 +1,11 @@
 // #426：回归脚本并发资源隔离辅助（COO 2026-12-31 test-plan 新规）。
 // 动态申请空闲端口、按运行创建独立临时目录，并把网关/不可达地址做成环境变量可覆盖；
 // 并行 worktree 或 slot 同时跑回归时，脚本不共享固定端口与临时文件。
+// 端口与临时目录统一委托给 #302 的 regression-runtime：端口经 allocatePort 排除保留端口
+//（8790/8792/18081/18091/8788）与 AGW_*_BASE，临时目录经 createTempDir 在退出/中断路径自动清理。
 // 另提供相对当前时刻的时间窗口辅助（COO 2027-01-01 test-plan 新规）：回归脚本不得硬编码
 // 绝对日期做「未来生效 / 已过期」断言，未来生效与过去夹具一律从运行时刻的锚点推算。
-import fs from "node:fs";
-import net from "node:net";
-import os from "node:os";
-import path from "node:path";
+import { allocatePort, createTempDir } from "./regression-runtime.mjs";
 
 export const MINUTE_MS = 60 * 1000;
 export const HOUR_MS = 60 * MINUTE_MS;
@@ -22,23 +21,14 @@ export function utcSeconds(ms) {
   return new Date(ms).toISOString().replace(".000Z", "Z");
 }
 
-/** 申请一个本机空闲端口（监听 0 由系统分配后立即释放）。 */
+/** 申请一个本机空闲端口（委托 allocatePort，排除保留端口与本次回归自身地址端口）。 */
 export function freePort() {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.unref();
-    server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      const port = address && typeof address === "object" ? address.port : 0;
-      server.close(() => resolve(port));
-    });
-  });
+  return allocatePort({ env: process.env });
 }
 
-/** 本次运行独占的临时目录（调用方负责清理）。 */
+/** 本次运行独占的临时目录（委托 createTempDir，退出/中断时自动删除）。 */
 export function tempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix + "-"));
+  return createTempDir(prefix);
 }
 
 /** 真实/隔离网关地址，可用 AGW_GATEWAY_BASE 覆盖。 */

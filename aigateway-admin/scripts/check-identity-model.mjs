@@ -1,19 +1,20 @@
 // 身份模型（keys v7）前端与只读接口回归：用户 / 团队 / 项目 / 组织详情与密钥新归属筛选。
 // 夹具直接写身份库（临时 ID 前缀 idm-），走真实管理面接口与浏览器页面；不依赖网关请求链路。
 // 用法：先 scripts/dev-gateway.sh、scripts/dev-admin.sh 起好常驻环境，再 node scripts/check-identity-model.mjs
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loginAdmin } from "./login-helper.mjs";
+import { validateBaseEnv } from "./regression-runtime.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const ENV_FILE = path.join(LOCAL, "env.sh");
 const KEYS_DB = path.join(LOCAL, "db", "gw-keys.db");
 if (!fs.existsSync(ENV_FILE)) throw new Error("找不到 " + ENV_FILE + "：先跑 scripts/dev-init-env.sh");
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE } = validateBaseEnv();
 
 const ORG = "idm-org";
 const ORG_NAME = "身份模型回归组织";

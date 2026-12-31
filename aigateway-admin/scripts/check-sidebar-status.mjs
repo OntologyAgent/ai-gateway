@@ -1,24 +1,26 @@
-import { loginAdmin } from "./login-helper.mjs";
 // 侧栏底部状态：一行——圆点、状态、必要时一个操作。
 // 正常（绿）没有操作；待重载（黄）给「重载」；不可达（红）给「重连」；折叠成图标时点要反映真实状态。
-import { chromium } from "playwright";
-import { execFileSync, spawn } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs";
+import { loginAdmin } from "./login-helper.mjs";
+import { chromium } from "./browser-runtime.mjs";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { allocatePort, onExit, validateBaseEnv } from "./regression-runtime.mjs";
 import { clickConfirmReload, postConfirmInPage } from "./confirm-helper.mjs";
-import { freePort, tempDir } from "./test-resources.mjs";
+import { tempDir } from "./test-resources.mjs";
+
 const TMP_ARTIFACTS = tempDir("agw-sidebar");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const BIN = path.resolve(ROOT, "..", "gateway", "target", "debug", "ai-gateway-passthrough");
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE } = validateBaseEnv();
 const DB = path.join(LOCAL, "db", "gw-reg.db");
 const TMP = tempDir("agw-sidebar");
 const TMP_DB = path.join(TMP, "sidebar-reg.db");
-const GW_PORT = String(await freePort());
-const API_PORT = String(await freePort());
+const GW_PORT = String(await allocatePort());
+const API_PORT = String(await allocatePort());
 const ADMIN = "sidebar-admin-placeholder";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const children = [];
@@ -103,6 +105,13 @@ try {
   // ── 2. 漂移：黄点 + 待重载 + 重载；点一下回到在线 ──
   // ds-cn-7 是漂移校验公用的样本行，别的脚本跑完会把它删掉：这里自己补上，并让网关先加载它，之后的改动才算漂移。
   execFileSync("sqlite3", [DB, "INSERT OR IGNORE INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, model_version, context_window, max_output_tokens) VALUES ('ds-cn-7','deepseek','deepseek-v4-pro','anthropic_messages','deepseek-v4-pro','https://api.deepseek.com','chat',50,1,NULL,NULL,NULL);"]);
+  onExit(() => {
+    try {
+      execFileSync("sqlite3", [DB, "UPDATE endpoints SET priority=55, base_url='https://api.deepseek.com' WHERE id='ds-cn-7';"]);
+    } catch {
+      // 退出恢复失败不掩盖原本错误
+    }
+  });
   await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
   const now = execFileSync("sqlite3", [DB, "SELECT priority FROM endpoints WHERE id='ds-cn-7';"]).toString().trim();
   execFileSync("sqlite3", [DB, "UPDATE endpoints SET priority = " + (now === "55" ? 50 : 55) + " WHERE id='ds-cn-7';"]);

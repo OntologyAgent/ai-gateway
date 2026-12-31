@@ -1,42 +1,41 @@
-import { loginAdmin } from "./login-helper.mjs";
-import { chromium } from "playwright";
-import { execFileSync } from "node:child_process";
 import path from "node:path";
+import { loginAdmin } from "./login-helper.mjs";
+import { chromium } from "./browser-runtime.mjs";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { onExit, validateBaseEnv } from "./regression-runtime.mjs";
 import { postConfirmInPage } from "./confirm-helper.mjs";
 import { tempDir } from "./test-resources.mjs";
+
 const TMP_ARTIFACTS = tempDir("agw-milestone-a");
 
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE } = validateBaseEnv();
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const DB = path.join(LOCAL, "db", "gw-reg.db");
-const EP = "ds-form-e2e";
+// 自有接入点编号（ms-a- 前缀）：不删、不改共享种子行 ds-form-e2e / ds-missing-1。
+const EP = "ms-a-form-1";
 const PV = "ds2-test";
 const PV_MISSING = "pv-missing";
-const EP_MISSING = "ds-missing-1";
+const EP_MISSING = "ms-a-missing-1";
 
-// 夹具复位：直接删测试行只是为了每次跑都从「新增」开始，产品路径不提供物理删除
+// 夹具复位：直接删自己的测试行只是为了每次跑都从「新增」开始，产品路径不提供物理删除
 execFileSync("sqlite3", [DB, "DELETE FROM endpoints WHERE id IN ('" + EP + "','" + EP_MISSING + "');"]);
 execFileSync("sqlite3", [DB, "DELETE FROM providers WHERE id IN ('" + PV + "','" + PV_MISSING + "');"]);
 
-/** 收尾：夹具物理删除，页面上不留「已停用」的空卡片。
- *  ds-missing-1 是种子夹具（check-endpoint-probe 要用「停用的接入点测不了」那条），删完要放回 deepseek 名下。
- *  挂在 process 的 exit 上，脚本中途抛错也会清，不会把脏数据留给下一支。 */
+/** 收尾：夹具物理删除，页面上不留「已停用」的空卡片；挂在统一退出钩子上，失败与中断路径也会清。 */
 const cleanupFixtures = () => {
   try {
     execFileSync("sqlite3", [
       DB,
-      "DELETE FROM endpoints WHERE provider_id IN ('" + PV + "','" + PV_MISSING + "');" +
-        "DELETE FROM providers WHERE id IN ('" + PV + "','" + PV_MISSING + "');" +
-        "INSERT OR REPLACE INTO endpoints (id,provider_id,model_name,native_format,upstream_model,base_url,model_kind,priority,enabled,context_window,max_output_tokens)" +
-        " VALUES ('" + EP_MISSING + "','deepseek','deepseek-v4-pro','anthropic_messages','deepseek-v4-pro','https://api.deepseek.com','chat',1,0,NULL,NULL);",
+      "DELETE FROM endpoints WHERE id IN ('" + EP + "','" + EP_MISSING + "') OR provider_id IN ('" + PV + "','" + PV_MISSING + "');" +
+        "DELETE FROM providers WHERE id IN ('" + PV + "','" + PV_MISSING + "');",
     ]);
   } catch {
-    // 收尾失败不掩盖原本的错误，下一支脚本开跑时还会再复位一次
+    // 收尾失败不掩盖原本的错误，下一支脚本开跑时前还会再修复夹具
   }
 };
-process.on("exit", cleanupFixtures);
+onExit(cleanupFixtures);
 
 const browser = await chromium.launch({ channel: "chrome" });
 const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();

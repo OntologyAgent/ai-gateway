@@ -2,23 +2,25 @@
 // 自包含：临时 ADMIN_DB / 临时登记库 + 真实 uvicorn + Playwright route 拦截管理面数据接口
 // 返回固定 fixture（不访问真实上游，网关地址指向不可用端口）；退出时清理进程与临时目录。
 // 不打印口令、会话 Cookie 或邀请令牌明文。用法：npm run build && node scripts/check-provider-balance.mjs
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
+import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
 import { requestWithConfirm } from "./confirm-helper.mjs";
-import { freePort, unreachableUrl } from "./test-resources.mjs";
+import { unreachableUrl } from "./test-resources.mjs";
+
+validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PYTHON = process.env.PYTHON || path.join(ROOT, ".venv/bin/python");
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "agw-provider-balance-"));
+const TMP = createTempDir("agw-provider-balance-");
 const ADMIN_DB = path.join(TMP, "admin.db");
 const REGISTRY_DB = path.join(TMP, "reg.db");
 const LOG_FILE = path.join(TMP, "admin.log");
-const PORT = await freePort();
+const PORT = await allocatePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const GATEWAY_ADMIN = "gw-" + crypto.randomBytes(16).toString("hex");
 const children = [];

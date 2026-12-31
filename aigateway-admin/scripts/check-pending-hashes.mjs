@@ -1,33 +1,35 @@
-import { loginAdmin } from "./login-helper.mjs";
 // M0.2：待重载页并排显示两份内容哈希——网关内存快照 vs 数据库当前登记。
 // 覆盖：同步、行数不变的真实漂移（只有哈希行标黄）、新增启用接入点后条数行与指纹行都标黄、
 //       加停用行仍是已同步、重载完成提示与加载时间更新、重载中按钮禁用、
 //       重载失败保留旧快照并给出中文原因、失败提示随库内容变化消失、
 //       1280 关掉 Agent 抽屉后的并排布局、库探测失败（中文原因）、网关不可达、管理接口未开启。
-import { chromium } from "playwright";
-import fs from "node:fs";
-import { execFileSync, spawn } from "node:child_process";
 import path from "node:path";
+import fs from "node:fs";
+import { loginAdmin } from "./login-helper.mjs";
+import { chromium } from "./browser-runtime.mjs";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { allocatePort, onExit, validateBaseEnv } from "./regression-runtime.mjs";
 import { clickConfirmReload, postConfirmInPage } from "./confirm-helper.mjs";
-import { freePort, tempDir, unreachableUrl } from "./test-resources.mjs";
+import { tempDir, unreachableUrl } from "./test-resources.mjs";
+
 const TMP_ARTIFACTS = tempDir("agw-m02");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const BIN = path.resolve(ROOT, "..", "gateway", "target", "debug", "ai-gateway-passthrough");
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE } = validateBaseEnv();
 const DB = path.join(LOCAL, "db", "gw-reg.db");
 const HEX64 = /^[0-9a-f]{64}$/;
 const ADMIN = "m02-admin-placeholder";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const TMP = tempDir("agw-m02");
 const TMP_DB = path.join(TMP, "m02-reg.db");
-const PROBE_GW_PORT = await freePort();
-const PROBE_API_PORT = await freePort();
-const DOWN_API_PORT = await freePort();
-const DISABLED_GW_PORT = await freePort();
-const DISABLED_API_PORT = await freePort();
+const PROBE_GW_PORT = await allocatePort();
+const PROBE_API_PORT = await allocatePort();
+const DOWN_API_PORT = await allocatePort();
+const DISABLED_GW_PORT = await allocatePort();
+const DISABLED_API_PORT = await allocatePort();
 
 const readTable = (page) =>
   page.evaluate(() => {
@@ -110,6 +112,13 @@ try {
   };
   // ds-cn-7 是漂移校验公用的样本行，别的脚本跑完会把它删掉：这里自己补上，并让网关先加载它，之后的改动才算漂移。
   execFileSync("sqlite3", [DB, "INSERT OR IGNORE INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, model_version, context_window, max_output_tokens) VALUES ('ds-cn-7','deepseek','deepseek-v4-pro','anthropic_messages','deepseek-v4-pro','https://api.deepseek.com','chat',50,1,NULL,NULL,NULL);"]);
+  onExit(() => {
+    try {
+      execFileSync("sqlite3", [DB, "UPDATE endpoints SET priority=55, base_url='https://api.deepseek.com' WHERE id='ds-cn-7';"]);
+    } catch {
+      // 退出恢复失败不掩盖原本错误
+    }
+  });
   await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
   await openPending(page);
   togglePriority();

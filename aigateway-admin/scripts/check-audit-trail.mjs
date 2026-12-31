@@ -1,26 +1,35 @@
-import { loginAdmin } from "./login-helper.mjs";
 // M9.1 审计补全：分类、数据范围、改前改后关键字段、理由、来源地址。
 // 覆盖：配置变更的审计行、应用后的自动重载、手动重载、重载失败（网关不可达）、
 // 登记库坏掉时审计行写不进去且接口不崩，以及变更记录页的展示。
-import { chromium } from "playwright";
-import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { loginAdmin } from "./login-helper.mjs";
+import { chromium } from "./browser-runtime.mjs";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { allocatePort, onExit, validateBaseEnv } from "./regression-runtime.mjs";
 import { postConfirmInPage } from "./confirm-helper.mjs";
-import { freePort, gatewayBase, tempDir, unreachableUrl } from "./test-resources.mjs";
+import { tempDir, unreachableUrl } from "./test-resources.mjs";
+
 const TMP_ARTIFACTS = tempDir("agw-m91");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const BIN = path.resolve(ROOT, "..", "gateway", "target", "debug", "ai-gateway-passthrough");
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE, gatewayBase: GATEWAY_BASE } = validateBaseEnv();
 const REGISTRY = path.join(LOCAL, "db", "gw-reg.db");
 const TMP = tempDir("agw-m91");
 const BROKEN = path.join(TMP, "m91-reg.db");
-const DEAD_API_PORT = await freePort();
-const BROKEN_API_PORT = await freePort();
-const BROKEN_GW_PORT = await freePort();
+const DEAD_API_PORT = await allocatePort();
+const BROKEN_API_PORT = await allocatePort();
+const BROKEN_GW_PORT = await allocatePort();
+onExit(() => {
+  try {
+    execFileSync("sqlite3", [REGISTRY, "UPDATE endpoints SET priority=45, base_url='https://api.deepseek.com' WHERE id='ds-form-1';"]);
+  } catch {
+    // 夹具恢复失败不掩盖原本错误
+  }
+});
 const children = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const seed = (mode) => JSON.parse(execFileSync("/usr/bin/python3", [path.join(ROOT, "scripts", "seed-usage-impact.py"), mode], { env: { ...process.env, AGW_LOCAL_DIR: LOCAL } }).toString());
@@ -48,7 +57,7 @@ const waitApi = async (port) => {
 };
 const plane = (port, extra) =>
   start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", String(port)], {
-    GATEWAY_BASE_URL: gatewayBase(),
+    GATEWAY_BASE_URL: GATEWAY_BASE,
     GATEWAY_ADMIN_TOKEN: gatewayAdmin,
     GATEWAY_BIN: BIN,
     GATEWAY_REGISTRY_SQLITE_PATH: REGISTRY,

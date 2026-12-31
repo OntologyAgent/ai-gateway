@@ -1,22 +1,24 @@
-import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
 // V1.1 阶段 2：模型别名与接入点绑价端到端回归（真实 uvicorn + 临时管理库 / 登记库 + Playwright）。
 // 覆盖：管理库 v8 读写接口与权限 → 别名三段映射 / 停用不参与判价 → 接入点绑价优先与回退 → 试算返回 lookup 轨迹
 // → 价格表页三个页签（价格条目 / 模型别名 / 接入点绑价）、新建 / 停用 / 绑定 / 解绑表单与二次认证 → 1280 宽度无横向溢出。
-import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
-import { freePort, unreachableUrl, nowAnchor, utcSeconds, HOUR_MS, DAY_MS } from "./test-resources.mjs";
+import { chromium } from "./browser-runtime.mjs";
+import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+import { unreachableUrl, nowAnchor, utcSeconds, HOUR_MS, DAY_MS } from "./test-resources.mjs";
+
+validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const WORK = fs.mkdtempSync(path.join(os.tmpdir(), "agw-lookup-"));
+const WORK = createTempDir("agw-lookup-");
 const ADMIN_DB = path.join(WORK, "admin.db");
 const REGISTRY_DB = path.join(WORK, "reg.db");
 const LOG_FILE = path.join(WORK, "admin.log");
-const PORT = await freePort();
+const PORT = await allocatePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const GATEWAY_ADMIN = "lookup-regress-" + crypto.randomBytes(8).toString("hex");
 const children = [];

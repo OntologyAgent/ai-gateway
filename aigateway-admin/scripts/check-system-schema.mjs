@@ -1,27 +1,29 @@
-import { loginAdmin } from "./login-helper.mjs";
 // M0.4：系统信息页的「数据库」卡，以及写前守卫。
 // 覆盖：两库齐全时的显示、库被改坏一列后的显示、通过管理面提交变更被拦下且库保持原样。
-import { chromium } from "playwright";
-import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { loginAdmin } from "./login-helper.mjs";
+import { chromium } from "./browser-runtime.mjs";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { freePort, tempDir } from "./test-resources.mjs";
+import { allocatePort, validateBaseEnv } from "./regression-runtime.mjs";
+import { tempDir } from "./test-resources.mjs";
+
 const TMP_ARTIFACTS = tempDir("agw-m04");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const GW = path.resolve(ROOT, "..", "gateway");
 const BIN = path.join(GW, "target", "debug", "ai-gateway-passthrough");
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE } = validateBaseEnv();
 const DB = path.join(LOCAL, "db", "gw-reg.db");
 const ADMIN = "m04-admin-placeholder";
 const TMP = tempDir("agw-m04");
 const TMP_DB = path.join(TMP, "schema.db");
 const BLOCKED_DB = path.join(TMP, "blocked.db");
-const GW_PORT = String(await freePort());
-const MISMATCH_API_PORT = String(await freePort());
-const BLOCKED_API_PORT = String(await freePort());
+const GW_PORT = String(await allocatePort());
+const MISMATCH_API_PORT = String(await allocatePort());
+const BLOCKED_API_PORT = String(await allocatePort());
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const children = [];
 const start = (cmd, args, env) => {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2 } from "pulsoicon-react";
 import { fetchPermissionMatrix, type PermissionMatrix } from "@/lib/permissions";
 
 const RULE_TEXT: Record<string, string> = {
@@ -42,7 +42,7 @@ export function Permissions() {
         <div className="glass rounded-card px-4 py-8 text-center text-[length:var(--text-page-desc)] text-destructive">读取失败：{error}</div>
       ) : !matrix ? (
         <div className="glass flex items-center justify-center gap-2 rounded-card py-12 text-[length:var(--text-page-desc)] text-muted-foreground">
-          <Loader2 className="size-4 animate-spin" /> 读取权限矩阵…
+          <Loader2 animated={false} className="size-4 animate-spin" /> 读取权限矩阵…
         </div>
       ) : (
         <div className="glass overflow-hidden rounded-card">

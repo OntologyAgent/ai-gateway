@@ -598,8 +598,17 @@ class ChangePlanImpactAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 "group_count": 1,
             }
         )
+        # #235 统一确认层：重试重载需先预览取一次性确认令牌并带 X-Confirm-Token。
+        preview = await self.client.post(
+            "/api/confirm/preview", json={"kind": "reload", "target": "gateway"}
+        )
+        self.assertEqual(preview.status_code, 200, preview.text)
+        confirm_token = preview.json().get("confirm_token")
+        self.assertTrue(confirm_token, "重试重载须先预览并取得一次性确认令牌")
         with mock.patch.object(main, "_forward", new=mock.AsyncMock(return_value=success)):
-            retried = await self.client.post("/api/gateway/reload")
+            retried = await self.client.post(
+                "/api/gateway/reload", headers={"X-Confirm-Token": confirm_token}
+            )
         self.assertEqual(retried.status_code, 200, retried.text)
         rows = self._admin_rows()
         reload_rows = [row for row in rows if row["category"] == "reload"]

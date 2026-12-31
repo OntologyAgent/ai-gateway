@@ -99,12 +99,15 @@ test("AC-1 页面与对话经同一只读计划接口预览，确认前不调用
   }
 
   const dialog = readSource("components/app/PlanApplyDialog.tsx");
+  const shared = readSource("components/app/ActionConfirmDialog.tsx");
   assert.match(dialog, /planChange\(ops,\s*title,\s*proposalId,\s*form\)/, "确认框打开时先调只读 planChange");
   assert.match(dialog, /<ChangeDiff changes=\{report\.changes\} \/>/, "确认卡展示改了什么");
   assert.match(dialog, /<ChangeImpact changes=\{report\.changes\} impact=\{impact\} \/>/, "确认卡展示影响面");
+  // #235：三项标签已迁入共享确认卡 ActionConfirmDialog，PlanApplyDialog 传 confirm 投影。
   for (const label of ["改了什么：", "影响哪些模型组：", "是否需要重载："]) {
-    assert.ok(dialog.includes(label), `确认卡缺少字段：${label}`);
+    assert.ok(shared.includes(label), `共享确认卡缺少字段：${label}`);
   }
+  assert.match(dialog, /<ActionConfirmDialog[\s\S]*confirm=\{confirmInfo\}/, "PlanApplyDialog 把三项投影交给共享确认卡");
   for (const page of ["components/app/AgentPanel.tsx", "pages/Providers.tsx", "pages/Keys.tsx"]) {
     assert.match(readSource(page), /<PlanApplyDialog/, `${page} 应共用同一确认卡`);
   }
@@ -127,19 +130,23 @@ test("AC-2 影响面不可用或缺项时前端禁用确认并说明原因，取
   assert.ok(diff.includes("这份变更不能确认"), "说明为什么不能确认");
 
   const dialog = readSource("components/app/PlanApplyDialog.tsx");
+  const shared = readSource("components/app/ActionConfirmDialog.tsx");
+  // #235：PlanApplyDialog 通过 extraDisabled 传门禁条件，共享确认卡合成 blocked 到 disabled。
   assert.match(
     dialog,
-    /disabled=\{[^}]*!impact\?\.available[^}]*!threeReady[^}]*\}/,
-    "影响面不可用或缺项时确认按钮必须禁用"
+    /extraDisabled=\{[^}]*!report\?\.ok[^}]*!impact\?\.available[^}]*!threeReady[^}]*\}/,
+    "影响面不可用或缺项/报告未通过时 extraDisabled 必须为真"
   );
-  assert.ok(dialog.includes('modelLine || "影响面算不出来"'), "模型组行要提示影响面算不出来");
-  assert.ok(dialog.includes("三项必须都有，缺一项不给确认按钮。"), "缺项要显示原因");
+  assert.match(shared, /const blocked =[\s\S]*?Boolean\(extraDisabled\)/, "共享确认卡将 extraDisabled 合成 blocked");
+  assert.match(shared, /disabled=\{blocked\}/, "确认按钮 disabled 绑定合成 blocked");
+  assert.match(diff, /影响面算不出来（/, "影响面不可用时模型组行显示影响面算不出来的原因");
+  assert.ok(shared.includes("三项必须都有，缺一项不给确认按钮。"), "共享确认卡缺项要显示原因");
   const applyCalls = dialog.match(/applyChange\s*\(/g) ?? [];
   assert.equal(applyCalls.length, 1, "只有确认动作调用 applyChange");
-  const cancelButton = dialog.match(
-    /<Button[^>]*onClick=\{\(\) => onOpenChange\(false\)\}[^>]*>\s*取消\s*<\/Button>/
+  const cancelButton = shared.match(
+    /<Button[^>]*onClick=\{\(\) => onOpenChange\(false\)\}[^>]*>[\s\S]*?取消\s*<\/Button>/
   );
-  assert.ok(cancelButton, "取消按钮只关闭确认框");
+  assert.ok(cancelButton, "共享确认卡取消按钮只关闭确认框");
   assert.equal(cancelButton[0].includes("applyChange"), false, "取消不得触发应用");
   assert.equal(cancelButton[0].includes("confirm("), false, "取消不得触发确认流程");
 });

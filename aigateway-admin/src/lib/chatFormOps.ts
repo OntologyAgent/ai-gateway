@@ -529,32 +529,35 @@ const providerUpsert: OpsHandler = (ctx) => {
 
 const endpointUpsert: OpsHandler = (ctx) => {
   const id = ctx.pick("id");
-  return {
-    ops: [
-      ctx.optional(
-        {
-          op: "endpoint.upsert",
-          id,
-          provider_id: ctx.pick("provider_id"),
-          model_name: ctx.pick("model_name"),
-          native_format: ctx.pick("native_format") || "anthropic_messages",
-          upstream_model: ctx.pick("upstream_model"),
-          base_url: ctx.pick("base_url"),
-          model_kind: ctx.pick("model_kind") || "chat",
-          priority: ctx.number("priority"),
-          enabled: ctx.flag("enabled"),
-        },
-        [
-          ["model_version", ctx.pick("model_version")],
-          ["context_window", ctx.pick("context_window") === "" ? "" : ctx.number("context_window")],
-          ["max_output_tokens", ctx.pick("max_output_tokens") === "" ? "" : ctx.number("max_output_tokens")],
-          ["input_modalities", ctx.list("input_modalities")],
-          ["effort_levels", ctx.list("effort_levels")],
-          ["effort_default", ctx.pick("effort_default")],
-        ]
-      ),
-    ],
-  };
+  const effortLevels = ctx.list("effort_levels");
+  const op = ctx.optional(
+    {
+      op: "endpoint.upsert",
+      id,
+      provider_id: ctx.pick("provider_id"),
+      model_name: ctx.pick("model_name"),
+      native_format: ctx.pick("native_format") || "anthropic_messages",
+      upstream_model: ctx.pick("upstream_model"),
+      base_url: ctx.pick("base_url"),
+      model_kind: ctx.pick("model_kind") || "chat",
+      priority: ctx.number("priority"),
+      enabled: ctx.flag("enabled"),
+    },
+    [
+      ["model_version", ctx.pick("model_version")],
+      ["context_window", ctx.pick("context_window") === "" ? "" : ctx.number("context_window")],
+      ["max_output_tokens", ctx.pick("max_output_tokens") === "" ? "" : ctx.number("max_output_tokens")],
+      ["input_modalities", ctx.list("input_modalities")],
+      ["effort_levels", effortLevels],
+      ["effort_default", ctx.pick("effort_default")],
+    ]
+  );
+  // 已登记「不提供档位」的接入点在表单里显示为空：提交时没改动就仍写回 []，
+  // 不能因为空列表被省略而被整行替换清成「未登记」；服务端用隐藏默认值 effort_levels_empty=1 标记。
+  if (effortLevels.length === 0 && ctx.defaults.effort_levels_empty === "1") {
+    op.effort_levels = [];
+  }
+  return { ops: [op] };
 };
 
 const pricePublish: OpsHandler = (ctx) => {

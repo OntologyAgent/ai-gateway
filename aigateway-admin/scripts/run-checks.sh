@@ -24,9 +24,11 @@ fi
 
 [ -f "$ENV_FILE" ] || { echo "找不到 ${ENV_FILE}：先跑 scripts/dev-init-env.sh" >&2; exit 1; }
 # 回归脚本统一用本机测试账号登录（login-helper.mjs 会调 bootstrap_admin 在管理库创建测试账号）。
-# 只导出管理库路径与运行态目录，不把口令文件整个 source 进环境：有几支脚本靠「某个变量没设」制造场景。
+# 只导出管理库路径、用量库路径与运行态目录，不把口令文件整个 source 进环境：有几支脚本靠「某个变量没设」制造场景
+# （例如 check-change-impact 故意在没有用量库路径的临时管理面上模拟影响面不可用，脚本内自行排除该变量）。
 export ADMIN_DB="${ADMIN_DB:-$LOCAL/db/gw-admin.db}"
 export AGW_LOCAL_DIR="$LOCAL"
+export GATEWAY_USAGE_SQLITE_PATH="${GATEWAY_USAGE_SQLITE_PATH:-$LOCAL/db/gw-usage.db}"
 export AGW_ADMIN_BASE AGW_GATEWAY_BASE
 export AGW_ADMIN_URL="${AGW_ADMIN_URL:-$AGW_ADMIN_BASE}"
 export AGW_SYSTEM_BASE="${AGW_SYSTEM_BASE:-$AGW_ADMIN_BASE}"

@@ -338,6 +338,8 @@ try {
       GATEWAY_BIN: BIN,
       GATEWAY_REGISTRY_SQLITE_PATH: PLAIN_REG,
       GATEWAY_KEYS_SQLITE_PATH: KEYS_DB,
+      // 变更预览要算影响面，临时管理面也需要用量库路径（隔离环境由 run-checks 默认导出，单独跑时回退到本工作树库）
+      GATEWAY_USAGE_SQLITE_PATH: process.env.GATEWAY_USAGE_SQLITE_PATH || path.join(LOCAL, "db", "gw-usage.db"),
     }
   );
   out.planeUp = await waitApi(PLANE_PORT);

@@ -10,6 +10,8 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "./browser-runtime.mjs";
+import { createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = path.join(ROOT, "dist");
@@ -248,8 +250,6 @@ import json
 import os
 import sqlite3
 import sys
-import { createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
-validateBaseEnv();
 from pathlib import Path
 
 args = sys.argv[1:]

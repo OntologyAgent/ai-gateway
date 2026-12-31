@@ -85,15 +85,17 @@ try {
   const envFile = fs.readFileSync(path.join(LOCAL, "env.sh"), "utf8");
   const gatewayAdmin = (((/export GATEWAY_ADMIN_TOKEN=(.*)/.exec(envFile) || [])[1] || "").trim().replace(/^(['"])(.*)\1$/, "$2"));
   const BARE_PORT = await allocatePort();
+  // 预览要调网关二进制；制造「算不出影响面」：去掉继承的用量库路径，模拟该变量未设
+  const bareEnv = { ...process.env };
+  delete bareEnv.GATEWAY_USAGE_SQLITE_PATH;
   const bare = spawn(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", String(BARE_PORT)], {
     cwd: ROOT,
     stdio: "ignore",
     env: {
-      ...process.env,
+      ...bareEnv,
       GATEWAY_BASE_URL: GATEWAY_BASE,
       GATEWAY_ADMIN_TOKEN: gatewayAdmin,
       GATEWAY_REGISTRY_SQLITE_PATH: path.join(LOCAL, "db", "gw-reg.db"),
-      // 预览要调网关二进制；故意不设 GATEWAY_USAGE_SQLITE_PATH，制造「算不出影响面」
       GATEWAY_BIN: path.resolve(ROOT, "..", "gateway", "target", "debug", "ai-gateway-passthrough"),
     },
   });

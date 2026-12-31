@@ -665,7 +665,7 @@ bash scripts/run-checks.sh                 # 验收：默认清单逐支跑，�
 bash scripts/run-checks.sh check-ui check-audit-trail   # 只复跑点名脚本（不带 .mjs）
 ```
 
-它先逐支跑、汇总退出码；每支在独立进程组内运行（超时 5 分钟或收到中断时整组回收并清掉该组的浏览器锁），单支输出放本次运行独立临时目录，退出时删除，失败时打印该支末 20 行。每支开始前用 `scripts/regression-fixtures.json`（与 `dev-init-db.sh` 共用的唯一夹具清单）补齐缺失的种子行、清理 `ms-a-` 前缀临时行。脚本统一经 `scripts/login-helper.mjs` 用本机测试账号 `regress-admin` 登录（首次会在 `.local/db/gw-admin.db` 自动创建该账号），不再需要管理口令；它只导出 `ADMIN_DB` 与运行态目录：有几支脚本靠「某个环境变量没设」来制造场景（比如故意不接用量库），把口令文件整个 `source` 进去会让它们失效。
+它先逐支跑、汇总退出码；每支在独立进程组内运行（超时 5 分钟或收到中断时整组回收并清掉该组的浏览器锁），单支输出放本次运行独立临时目录，退出时删除，失败时打印该支末 20 行。每支开始前用 `scripts/regression-fixtures.json`（与 `dev-init-db.sh` 共用的唯一夹具清单）补齐缺失的种子行、清理 `ms-a-` 前缀临时行。脚本统一经 `scripts/login-helper.mjs` 用本机测试账号 `regress-admin` 登录（首次会在 `.local/db/gw-admin.db` 自动创建该账号），不再需要管理口令；它只导出 `ADMIN_DB`、`GATEWAY_USAGE_SQLITE_PATH`（默认 `$LOCAL/db/gw-usage.db`，可由外部覆盖）与运行态目录，不把口令文件整个 `source` 进去；需要「某变量没设」场景的脚本（如 `check-change-impact` 的裸管理面）会自行排除该变量。
 共享运行期辅助在 `scripts/regression-runtime.mjs`：临时服务一律向系统申请动态空闲端口（避开保留端口与本次回归地址），临时库 / 日志 / 截图放每次运行新建的临时目录，退出、失败与 `SIGINT`/`SIGTERM` 统一清理；浏览器启动经 `scripts/browser-runtime.mjs` 与 `verify-app` 共用同机互斥锁（内容记录持有者 PID / 脚本名 / 开始时间，死 PID 或超龄锁自动接管，只对启动超时有限重试），锁目录默认按用户隔离在共享临时目录，可用 `AGW_BROWSER_LOCK_DIR` 覆盖。
 
 身份认证在 `check-authn.mjs`：起临时 uvicorn 与临时 `ADMIN_DB`，覆盖首个管理员 CLI 初始化 / 账号创建 / 一次性邀请（过期、重放、并发只成功一次）/ 登录统一错误与旧共享口令被拒 / 双维限流 / 默认单会话新登录挤旧 / 多会话踢出退出 / 空闲 30 分钟与最长 12 小时过期 / 改密 / 管理员再认证重置 / 强制改密 / 停用启用 / 坏管理库 503 / 审计 / 数据库与日志零明文检索，以及 Playwright 登录页（无共享口令入口）与账号页；既有脚本统一经 `scripts/login-helper.mjs` 用测试账号登录（`regress-admin` 是 bootstrap 平台超管，既有 28 支保持全权）。外部账号改密后业务接口按默认拒绝 403，账号页 UI 校验由平台超管 root 执行。

@@ -17,6 +17,7 @@ from server.auth import permissions as perm
 from server.chat import routes as chat_routes
 from server.chat import tools as chat_tools
 from server.chat import write as chat_write
+from tests.backend.portal_fixture import expected_chat_tool_count
 from tests.backend.test_chat_error_closing import (
     ChatErrorClosingBase,
     _reply,
@@ -185,8 +186,8 @@ class ChatToolTrimmingTests(ChatToolPermissionBase):
             self.assertEqual(tools, _tools_for_role(role), role)
             counts[role] = len(tools)
 
-        self.assertEqual(counts["platform_admin"], 133)
-        self.assertEqual(counts["internal_readonly"], 50)
+        self.assertEqual(counts["platform_admin"], expected_chat_tool_count("platform_admin"))
+        self.assertEqual(counts["internal_readonly"], expected_chat_tool_count("internal_readonly"))
 
         self.role = "platform_admin"
         admin = (await self.client.get("/api/chat/info")).json()["tools"]

@@ -25,7 +25,7 @@ from server.onboarding import mail_routes
 from server.onboarding import templates as onboarding_templates
 from server.onboarding.identities import IdentityProviderRegistry
 from server.onboarding.store import OnboardingStore
-from tests.backend.portal_fixture import PortalTestBase
+from tests.backend.portal_fixture import PortalTestBase, expected_chat_tool_count
 
 SMTP_CIPHERTEXT = "ciphertext-SMTP-SECRET-122"
 TEMPLATE_BODY_SENTINEL = "TEMPLATE-BODY-SENTINEL-122"
@@ -426,8 +426,8 @@ class ExistingReadToolRegressionTests(SeededPortalTestBase):
 class ChatReadToolDeclarationAndGuardTests(SeededPortalTestBase):
     async def test_new_read_tools_declared_mapped_and_role_filtered(self) -> None:
         declared = {item["name"] for item in chat_tools.DECLARATIONS}
-        self.assertEqual(len(chat_tools.READ_TOOLS), 54)
-        self.assertEqual(len(chat_tools.DECLARATIONS), 54)
+        self.assertEqual(len(chat_tools.READ_TOOLS), len(chat_tools.DECLARATIONS))
+        self.assertEqual(len(chat_tools.DECLARATIONS), len(perm.READ_TOOL_ACTIONS))
         for name, action in NEW_TOOL_ACTIONS.items():
             self.assertIn(name, declared, "缺少工具声明：" + name)
             self.assertEqual(perm.READ_TOOL_ACTIONS.get(name), action, name)
@@ -444,8 +444,11 @@ class ChatReadToolDeclarationAndGuardTests(SeededPortalTestBase):
                 self.assertIn(name, names, (role, name))
                 self.assertTrue(chat_routes._tool_allowed(role, name, {}), (role, name))
         readonly_names = {item["function"]["name"] for item in chat_routes._tool_schemas("internal_readonly")}
-        self.assertEqual(len(readonly_names), 50)
-        self.assertEqual(len(chat_routes._tool_schemas("platform_admin")), 133)
+        self.assertEqual(len(readonly_names), expected_chat_tool_count("internal_readonly"))
+        self.assertEqual(
+            len(chat_routes._tool_schemas("platform_admin")),
+            expected_chat_tool_count("platform_admin"),
+        )
 
         member_names = {item["function"]["name"] for item in chat_routes._tool_schemas("internal_member")}
         for name in NEW_TOOL_ACTIONS:
@@ -485,7 +488,7 @@ class ChatReadToolDeclarationAndGuardTests(SeededPortalTestBase):
             tools = set(info.json()["tools"])
             for name in NEW_TOOL_ACTIONS:
                 self.assertIn(name, tools, (role, name))
-            self.assertEqual(len(tools), 50 if role == "internal_readonly" else 133 if role == "platform_admin" else len(tools), role)
+            self.assertEqual(len(tools), expected_chat_tool_count(role), role)
         for role in ("internal_member", "machine"):
             self._use_role(role)
             info = await self.client.get("/api/chat/info")

@@ -20,6 +20,7 @@ from server.chat import logs as chat_logs
 from server.chat import routes as chat_routes
 from server.chat import tools as chat_tools
 from server.chat import write as chat_write
+from tests.backend.portal_fixture import expected_chat_tool_count
 
 TODAY = datetime.now(timezone.utc).date().isoformat()
 
@@ -147,7 +148,7 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(info.status_code, 200, info.text)
         body = info.json()
         self.assertFalse(body["configured"])
-        self.assertEqual(len(body["tools"]), 133)
+        self.assertEqual(len(body["tools"]), expected_chat_tool_count("platform_admin"))
         for name in (
             "list_organizations",
             "list_provider_balances",
@@ -199,7 +200,7 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
         readonly_info = await self.client.get("/api/chat/info")
         self.assertEqual(readonly_info.status_code, 200, readonly_info.text)
         readonly_tools = readonly_info.json()["tools"]
-        self.assertEqual(len(readonly_tools), 50)
+        self.assertEqual(len(readonly_tools), expected_chat_tool_count("internal_readonly"))
         self.assertFalse(any(name.startswith("propose_") for name in readonly_tools))
         for name in ("list_alerts", "list_quotas", "list_provider_balances", "list_tracking_sources", "list_tracking_runs"):
             self.assertIn(name, readonly_tools)
@@ -263,7 +264,7 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
             result = chat_tools.dispatch(name, args, role="platform_admin")
             self.assertTrue(result.get("ok"), (name, result))
         # 声明表里的每个只读工具都能被分发器找到（缺 handler 会返回“没有这个工具”）
-        self.assertEqual(len(chat_tools.DECLARATIONS), 54)
+        self.assertEqual(len(chat_tools.DECLARATIONS), len(chat_tools.READ_TOOLS))
         for item in chat_tools.DECLARATIONS:
             result = chat_tools.dispatch(item["name"], {}, role="platform_admin")
             self.assertIsInstance(result, dict, item["name"])

@@ -19,6 +19,7 @@ from server.chat import write as chat_write
 from server.chat.forms import WRITE_KIND_ORDER
 from server.core.v12_schema import V12_SCHEMA_SQL
 from server.tracking import store as tracking_store
+from tests.backend.portal_fixture import expected_chat_tool_count
 
 
 class ChatOpsCoverageBase(unittest.TestCase):
@@ -153,11 +154,14 @@ class ReadToolsCoverageTests(ChatOpsCoverageBase):
             self.assertFalse(denied["ok"], name)
             self.assertIn("权限", denied["error"])
         self.assertEqual(perm.WRITE_KIND_EXTRA_ACTIONS["subscription_lifecycle_run"], ("config.write", "reload.run"))
-        self.assertEqual(len(chat_tools.READ_TOOLS), 54)
+        self.assertEqual(len(chat_tools.READ_TOOLS), len(chat_tools.DECLARATIONS))
         self.assertEqual(len(WRITE_KIND_ORDER), 78)
-        self.assertEqual(len(chat_routes._tool_schemas("platform_admin")), 133)
+        self.assertEqual(
+            len(chat_routes._tool_schemas("platform_admin")),
+            expected_chat_tool_count("platform_admin"),
+        )
         readonly = [item["function"]["name"] for item in chat_routes._tool_schemas("internal_readonly")]
-        self.assertEqual(len(readonly), 50)
+        self.assertEqual(len(readonly), expected_chat_tool_count("internal_readonly"))
         self.assertFalse(any(name.startswith("propose_") for name in readonly))
 
     def test_tracking_sources_and_runs_redact_errors(self) -> None:

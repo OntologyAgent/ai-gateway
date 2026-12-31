@@ -249,7 +249,7 @@ fn encode_hex(bytes: &[u8]) -> String {
 fn decode_hex(text: &str) -> Vec<u8> {
     let trimmed = text.trim();
     assert!(
-        trimmed.len() % 2 == 0,
+        trimmed.len().is_multiple_of(2),
         "密文必须是偶数位十六进制：{trimmed}"
     );
     trimmed

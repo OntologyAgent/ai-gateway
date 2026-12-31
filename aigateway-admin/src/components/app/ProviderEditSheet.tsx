@@ -23,6 +23,7 @@ export function ProviderEditSheet({
   provider,
   presets,
   credentialState,
+  credentialDiagnostic,
   onSecret,
   onSubmit,
 }: {
@@ -31,6 +32,7 @@ export function ProviderEditSheet({
   provider: Provider | null;
   presets: Preset[];
   credentialState: CredentialState;
+  credentialDiagnostic?: string;
   onSecret: () => void;
   onSubmit: (ops: Record<string, unknown>[], form?: { kind: string; values: Record<string, unknown> }) => void;
 }) {
@@ -329,7 +331,7 @@ export function ProviderEditSheet({
             </div>
             <p className="text-[length:var(--text-table)] text-ink-2">
               <span className={credentialState === "missing" ? "text-warn" : ""}>{CREDENTIAL_TEXT[credentialState]}</span>
-              <span className="ml-1.5 text-faint">{credentialDetail(provider, credentialState)}</span>
+              <span className="ml-1.5 text-faint">{credentialDetail(provider, credentialState, credentialDiagnostic)}</span>
             </p>
             <p className="text-[length:var(--text-caption)] text-faint">密钥不在这张表单里改：换钥单独走一条变更，成功即落库并重载。</p>
           </div>

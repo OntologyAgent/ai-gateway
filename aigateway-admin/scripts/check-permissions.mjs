@@ -757,7 +757,7 @@ try {
   assert(infoRoot.json.tools.includes("provider_model_diff"), "超管具备上游模型清单差异读工具");
   assert(["propose_key_rotate", "propose_reload", "propose_setting_upsert"].every((name) => infoRoot.json.tools.includes(name)), "超管具备 M12.12-A 新增写表单");
   const m12bForms = ["propose_account_create", "propose_account_disable", "propose_account_enable", "propose_account_role", "propose_account_invite", "propose_account_reset_password", "propose_backup"];
-  const opsReadTools = ["list_provider_balances", "list_tracking_sources", "list_tracking_runs", "list_alerts", "list_quotas", "list_model_groups"];
+  const opsReadTools = ["list_provider_balances", "list_provider_balance_history", "list_tracking_sources", "list_tracking_runs", "list_alerts", "list_quotas", "list_model_groups"];
   const opsWriteForms = ["propose_tracking_run", "propose_key_set_expiry", "propose_alert_channel_upsert", "propose_alert_rule_upsert", "propose_alert_silence_add", "propose_alert_silence_end", "propose_alert_event_ack", "propose_alert_evaluate", "propose_subscription_lifecycle_run", "propose_cost_allocation_run", "propose_model_sync"];
   assert(opsReadTools.every((name) => infoRoot.json.tools.includes(name)), "超管具备 M12.11 / M12.12 新增只读工具");
   assert(opsWriteForms.every((name) => infoRoot.json.tools.includes(name)), "超管具备 M12.12 业务补充写表单");

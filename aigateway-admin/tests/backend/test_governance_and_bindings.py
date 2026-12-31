@@ -41,6 +41,18 @@ class FakeGatewayClient:
     async def __aexit__(self, *exc):
         return False
 
+    async def get(self, url, headers=None):
+        self.calls.append((url, headers, None))
+        return FakeGatewayResponse(
+            200,
+            {
+                "loaded_at": "2026-12-30T00:00:00Z",
+                "in_sync": True,
+                "changed_categories": [],
+                "db_error_text": None,
+            },
+        )
+
     async def post(self, url, headers=None, json=None):
         self.calls.append((url, headers, json))
         return self.response

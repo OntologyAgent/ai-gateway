@@ -227,7 +227,7 @@ test("AC-3 接入方详情展示每条线路的协议、地址、能力摘要与
   assert.match(detail, /skippedEndpointIds\(snapshot\?\.diagnostics, endpoints\)/, "缺凭证线路按网关跳过诊断标出");
   assert.match(detail, /credentialStateOf\(provider, skipped, own, refConfigured\)/, "凭证状态结合网关诊断计算");
   assert.match(detail, /CREDENTIAL_TEXT\[credential\]/, "详情如实显示凭证状态文案");
-  assert.match(detail, /credentialDetail\(provider, credential\)/, "详情显示缺凭证原因");
+  assert.match(detail, /credentialDetail\(provider, credential, credentialDiagnostic\)/, "详情显示缺凭证原因（含网关跳过诊断第三参）");
 
   const endpoints = [
     { id: "e-o", provider_id: "deepseek" },

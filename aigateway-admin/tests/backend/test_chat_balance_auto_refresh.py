@@ -467,6 +467,8 @@ class BalanceAutoRefreshToolTests(unittest.TestCase):
                 "balances", "quota_pools",
                 # #182：list_provider_balances 行在现有字段上补充四个展示字段（与 #182 测试 DERIVED_182_KEYS 一致）
                 "support_label", "unsupported_reason_text", "error_text", "quota_windows",
+                # #187：每行叠加行内摘要与关注项字段（保持精确集合断言）
+                "summary_kind", "status_text", "summary_text", "summary_value_text", "attentions",
             },
         )
         self.assertEqual(row["balances"][0]["remaining"], "56.78")

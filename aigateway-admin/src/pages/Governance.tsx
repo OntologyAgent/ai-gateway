@@ -8,8 +8,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import { FormField } from "@/components/app/FormField";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TableState } from "@/components/app/TableState";
+import { fetchFormSpec, formErrorMap, validateForm, type FormSpec } from "@/lib/formValidation";
+import { buildRoutingPolicyOps } from "@/lib/routingPolicy";
 import { useCan } from "@/lib/permissions";
 import { canReadProviderBalance } from "@/lib/providerBalance";
 import { fetchKeys, type VirtualKey } from "@/lib/keys";
@@ -30,7 +33,11 @@ import {
   type RoutingPayload,
 } from "@/lib/v12";
 
-type Pending = { title: string; ops: Record<string, unknown>[] };
+type Pending = {
+  title: string;
+  ops: Record<string, unknown>[];
+  form?: { kind: string; values: Record<string, unknown> };
+};
 type FormState = Record<string, string>;
 
 const EMPTY_GROUP: FormState = {
@@ -88,6 +95,8 @@ export function Governance() {
   const [quotaEditing, setQuotaEditing] = useState<QuotaPolicyRow | null>(null);
   const [routingOpen, setRoutingOpen] = useState(false);
   const [routingForm, setRoutingForm] = useState<FormState>({});
+  const [routingSpec, setRoutingSpec] = useState<FormSpec | null>(null);
+  const [routingErrors, setRoutingErrors] = useState<Record<string, string>>({});
   const [previewForm, setPreviewForm] = useState({ model: "", org_id: "", entry_format: "anthropic_messages", key_id: "" });
   const [previewKeys, setPreviewKeys] = useState<VirtualKey[]>([]);
   const [preview, setPreview] = useState<PreviewResult | null>(null);
@@ -194,47 +203,49 @@ export function Governance() {
 
   const openRouting = () => {
     if (!routing) return;
-    setRoutingForm({
-      failover_enabled: routing.routing.failover_enabled ? "1" : "0",
-      allow_cross_provider: routing.routing.allow_cross_provider ? "1" : "0",
-      candidate_order: routing.routing.candidate_order.join(","),
-      connect_timeout_ms: String(routing.timing.connect_timeout_ms),
-      headers_timeout_ms: String(routing.timing.headers_timeout_ms),
-      max_retries: String(routing.timing.max_retries),
-      failure_threshold: String(routing.circuit.failure_threshold),
-      open_cooldown_ms: String(routing.circuit.open_cooldown_ms),
-      half_open_successes: String(routing.circuit.half_open_successes),
-      half_open_permits: String(routing.circuit.half_open_permits),
-    });
-    setRoutingOpen(true);
+    setRoutingErrors({});
+    fetchFormSpec("routing_policy_update")
+      .then((spec) => {
+        setRoutingSpec(spec);
+        setRoutingForm({
+          failover_enabled: routing.routing.failover_enabled ? "true" : "false",
+          allow_cross_provider: routing.routing.allow_cross_provider ? "true" : "false",
+          candidate_order: routing.routing.candidate_order.join(","),
+          connect_timeout_ms: String(routing.timing.connect_timeout_ms),
+          headers_timeout_ms: String(routing.timing.headers_timeout_ms),
+          max_retries: String(routing.timing.max_retries),
+          failure_threshold: String(routing.circuit.failure_threshold),
+          open_cooldown_ms: String(routing.circuit.open_cooldown_ms),
+          half_open_successes: String(routing.circuit.half_open_successes),
+          half_open_permits: String(routing.circuit.half_open_permits),
+        });
+        setRoutingOpen(true);
+      })
+      .catch((e: Error) => setError(e.message));
   };
 
-  const submitRouting = () => {
-    const order = routingForm.candidate_order.split(",").map((s) => s.trim()).filter(Boolean);
-    const routingPolicy = JSON.stringify({
-      failover_enabled: routingForm.failover_enabled === "1",
-      allow_cross_provider: routingForm.allow_cross_provider === "1",
-      candidate_order: order,
-    });
-    const timing = JSON.stringify({
-      connect_timeout_ms: numOrUndefined(routingForm.connect_timeout_ms) ?? 5000,
-      headers_timeout_ms: numOrUndefined(routingForm.headers_timeout_ms) ?? 60000,
-      max_retries: numOrUndefined(routingForm.max_retries) ?? 1,
-    });
-    const circuit = JSON.stringify({
-      failure_threshold: numOrUndefined(routingForm.failure_threshold) ?? 5,
-      open_cooldown_ms: numOrUndefined(routingForm.open_cooldown_ms) ?? 30000,
-      half_open_successes: numOrUndefined(routingForm.half_open_successes) ?? 2,
-      half_open_permits: numOrUndefined(routingForm.half_open_permits) ?? 1,
-    });
+  const submitRouting = async () => {
+    setRoutingErrors({});
+    try {
+      const validation = await validateForm("routing_policy_update", routingForm);
+      if (!validation.ok) {
+        setRoutingErrors(formErrorMap(validation.errors));
+        return;
+      }
+    } catch (e) {
+      setRoutingErrors({ general: e instanceof Error ? e.message : "表单校验失败" });
+      return;
+    }
+    const built = buildRoutingPolicyOps(routingForm);
+    if (!built.ok) {
+      setRoutingErrors({ general: built.error });
+      return;
+    }
     setRoutingOpen(false);
     setPending({
       title: "路由与超时策略",
-      ops: [
-        { op: "setting.upsert", key: "routing.policy", value: routingPolicy },
-        { op: "setting.upsert", key: "upstream.timing", value: timing },
-        { op: "setting.upsert", key: "circuit.policy", value: circuit },
-      ],
+      ops: built.ops,
+      form: { kind: "routing_policy_update", values: routingForm },
     });
   };
 
@@ -636,20 +647,33 @@ export function Governance() {
 
       <Dialog open={routingOpen} onOpenChange={setRoutingOpen}>
         <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
-          <DialogHeader><DialogTitle>编辑路由与超时策略</DialogTitle><DialogDescription>集中配置故障转移、候选顺序、超时重试与熔断阈值；保存后需要重载网关。</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>{routingSpec?.title ?? "编辑路由与超时策略"}</DialogTitle><DialogDescription>{routingSpec?.description ?? "集中配置故障转移、候选顺序、超时重试与熔断阈值；保存后需要重载网关。"}</DialogDescription></DialogHeader>
+          {routingErrors.general ? <p role="alert" className="text-[length:var(--text-caption)] text-destructive">{routingErrors.general}</p> : null}
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="space-y-1 text-[length:var(--text-table)]">故障转移<Select value={routingForm.failover_enabled} onValueChange={(v) => setRoutingForm({ ...routingForm, failover_enabled: v })}><SelectTrigger id="routing-failover"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="1">打开</SelectItem><SelectItem value="0">关闭（只试首选）</SelectItem></SelectContent></Select></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">允许跨服务商<Select value={routingForm.allow_cross_provider} onValueChange={(v) => setRoutingForm({ ...routingForm, allow_cross_provider: v })}><SelectTrigger id="routing-cross"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="1">允许</SelectItem><SelectItem value="0">不允许</SelectItem></SelectContent></Select></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">候选顺序（接入点编号逗号分隔）<Input id="routing-order" value={routingForm.candidate_order} onChange={(e) => setRoutingForm({ ...routingForm, candidate_order: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">连接超时（ms）<Input id="routing-connect" value={routingForm.connect_timeout_ms} onChange={(e) => setRoutingForm({ ...routingForm, connect_timeout_ms: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">响应头超时（ms）<Input id="routing-headers" value={routingForm.headers_timeout_ms} onChange={(e) => setRoutingForm({ ...routingForm, headers_timeout_ms: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">最大重试次数<Input id="routing-retries" value={routingForm.max_retries} onChange={(e) => setRoutingForm({ ...routingForm, max_retries: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">熔断阈值<Input id="routing-threshold" value={routingForm.failure_threshold} onChange={(e) => setRoutingForm({ ...routingForm, failure_threshold: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">冷却（ms）<Input id="routing-cooldown" value={routingForm.open_cooldown_ms} onChange={(e) => setRoutingForm({ ...routingForm, open_cooldown_ms: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">半开成功次数<Input id="routing-half-success" value={routingForm.half_open_successes} onChange={(e) => setRoutingForm({ ...routingForm, half_open_successes: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">半开探测名额<Input id="routing-half-permits" value={routingForm.half_open_permits} onChange={(e) => setRoutingForm({ ...routingForm, half_open_permits: e.target.value })} /></label>
+            {(routingSpec?.fields ?? []).map((field) => {
+              const value = routingForm[field.name] ?? "";
+              const error = routingErrors[field.name];
+              const options = field.options ?? (field.enum ?? []).map((item) => ({ value: item, label: item }));
+              if (options.length > 0) {
+                return (
+                  <FormField key={field.name} id={"routing-" + field.name} label={field.label} required={field.required} help={field.help} error={error}>
+                    <Select value={value} onValueChange={(v) => setRoutingForm({ ...routingForm, [field.name]: v })}>
+                      <SelectTrigger id={"routing-" + field.name}><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        {options.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </FormField>
+                );
+              }
+              return (
+                <FormField key={field.name} id={"routing-" + field.name} label={field.label} required={field.required} help={field.help} error={error}>
+                  <Input id={"routing-" + field.name} value={value} placeholder={field.placeholder} onChange={(e) => setRoutingForm({ ...routingForm, [field.name]: e.target.value })} />
+                </FormField>
+              );
+            })}
           </div>
-          <DialogFooter><Button variant="outline" onClick={() => setRoutingOpen(false)}>取消</Button><Button className="bg-primary" onClick={submitRouting}>预览变更</Button></DialogFooter>
+          <DialogFooter><Button variant="outline" onClick={() => setRoutingOpen(false)}>取消</Button><Button className="bg-primary" onClick={() => { void submitRouting(); }}>{routingSpec?.submitLabel ?? "预览变更"}</Button></DialogFooter>
         </DialogContent>
       </Dialog>
 
@@ -677,7 +701,7 @@ export function Governance() {
         </DialogContent>
       </Dialog>
 
-      <PlanApplyDialog open={pending !== null} onOpenChange={(open) => { if (!open) setPending(null); }} title={pending?.title ?? ""} ops={pending?.ops ?? null} onApplied={load} />
+      <PlanApplyDialog open={pending !== null} onOpenChange={(open) => { if (!open) setPending(null); }} title={pending?.title ?? ""} ops={pending?.ops ?? null} form={pending?.form} onApplied={load} />
     </>
   );
 }

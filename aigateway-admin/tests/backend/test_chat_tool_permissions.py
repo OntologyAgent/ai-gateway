@@ -191,6 +191,14 @@ class ChatToolTrimmingTests(ChatToolPermissionBase):
         # 各角色工具计数按当前全集与权限矩阵动态一致（不写死具体数字）。
         self.assertEqual(counts, {role: len(_tools_for_role(role)) for role in perm.INTERNAL_ROLES})
         self.assertGreaterEqual(counts["platform_admin"], counts["internal_readonly"])
+        self.assertEqual(counts["platform_admin"], len(chat_tools.tool_schemas()) + len(chat_write.tool_schemas()) + 1)
+        expected_readonly = {
+            item["function"]["name"]
+            for item in chat_tools.tool_schemas()
+            if perm.evaluate("internal_readonly", perm.READ_TOOL_ACTIONS.get(item["function"]["name"], "")).allowed
+            and (item["function"]["name"] != "list_auth_events" or perm.audit_filter_for("internal_readonly") is None)
+        }
+        self.assertEqual(counts["internal_readonly"], len(expected_readonly))
 
         self.role = "platform_admin"
         admin = (await self.client.get("/api/chat/info")).json()["tools"]

@@ -692,7 +692,7 @@ class ChatAlertsUsageEventsBase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(chat_tools.READ_TOOLS), len(chat_tools.DECLARATIONS))
         self.assertEqual(len(chat_tools.DECLARATIONS), len(perm.READ_TOOL_ACTIONS))
         self.assertEqual(len(declared_names), len(set(declared_names)))
-        self.assertEqual(set(perm.READ_TOOL_ACTIONS), set(declared_names))
+        self.assertEqual({item["name"] for item in chat_tools.DECLARATIONS}, set(perm.READ_TOOL_ACTIONS))
         declaration = {item["name"]: item for item in chat_tools.DECLARATIONS}
         self.assertEqual(set(declaration["list_quotas"]["properties"]), set())
         self.assertEqual(set(declaration["list_model_groups"]["properties"]), set())

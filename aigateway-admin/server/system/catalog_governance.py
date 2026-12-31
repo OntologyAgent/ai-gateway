@@ -124,6 +124,65 @@ def read_registry_settings(registry_db: str | None) -> dict[str, Any]:
     return result
 
 
+def routing_policy_payload(registry_db: str | None) -> dict[str, Any]:
+    """路由策略只读视图：当前三项设置与候选接入点列表（页面接口与对话读工具共用）。"""
+    settings = read_registry_settings(registry_db)
+    endpoints = []
+    conn = _ro(registry_db)
+    if conn is not None:
+        try:
+            if _table_exists(conn, "endpoints"):
+                endpoints = [
+                    {
+                        "id": str(row["id"]),
+                        "provider_id": str(row["provider_id"]),
+                        "model_name": str(row["model_name"]),
+                        "native_format": str(row["native_format"]),
+                        "priority": int(row["priority"]),
+                        "enabled": bool(row["enabled"]),
+                    }
+                    for row in conn.execute(
+                        "SELECT id, provider_id, model_name, native_format, priority, enabled "
+                        "FROM endpoints ORDER BY model_name, priority DESC, id"
+                    ).fetchall()
+                ]
+        except sqlite3.Error:
+            endpoints = []
+        finally:
+            conn.close()
+    return {**settings, "endpoints": endpoints}
+
+
+def candidate_order_endpoint_problem(
+    candidate_order: Any, registry_conn: sqlite3.Connection | None
+) -> str | None:
+    """候选顺序里的接入点必须都存在（表单校验与 validate_v12_ops 共用同一口径）。"""
+    if registry_conn is None:
+        return "登记库不可读，无法校验候选顺序"
+    for endpoint_id in candidate_order:
+        exists = registry_conn.execute(
+            "SELECT 1 FROM endpoints WHERE id=?", (str(endpoint_id),)
+        ).fetchone()
+        if exists is None:
+            return f"候选顺序里的接入点不存在：{endpoint_id}"
+    return None
+
+
+def check_candidate_order_endpoints(candidate_order: list[str], registry_db: str | None) -> str | None:
+    """按登记库路径校验候选接入点存在性（供表单校验调用）。"""
+    conn = _ro(registry_db)
+    if conn is None:
+        return "登记库不可读，无法校验候选顺序"
+    try:
+        if not _table_exists(conn, "endpoints"):
+            return "登记库不可读，无法校验候选顺序"
+        return candidate_order_endpoint_problem(candidate_order, conn)
+    except sqlite3.Error:
+        return "跨库校验读取失败（登记库不可读），拒绝写入。"
+    finally:
+        conn.close()
+
+
 def read_model_groups(registry_db: str | None) -> list[dict[str, Any]]:
     """模型组属性与发布矩阵：从登记库读取；未建表返回空列表。"""
     conn = _ro(registry_db)
@@ -1387,14 +1446,9 @@ def validate_v12_ops(ops: list[Any], *, registry_db: str | None, keys_db: str | 
             elif name == "setting.upsert" and str(op.get("key") or "") == "routing.policy":
                 parsed = _parse_json(str(op.get("value") or ""), None)
                 if isinstance(parsed, dict) and parsed.get("candidate_order"):
-                    if registry_conn is None:
-                        return "登记库不可读，无法校验候选顺序"
-                    for endpoint_id in parsed["candidate_order"]:
-                        exists = registry_conn.execute(
-                            "SELECT 1 FROM endpoints WHERE id=?", (str(endpoint_id),)
-                        ).fetchone()
-                        if exists is None:
-                            return f"候选顺序里的接入点不存在：{endpoint_id}"
+                    problem = candidate_order_endpoint_problem(parsed["candidate_order"], registry_conn)
+                    if problem:
+                        return problem
     except sqlite3.Error:
         return "跨库校验读取失败（身份库/登记库不可读），拒绝写入。"
     finally:
@@ -1796,31 +1850,7 @@ async def routing_policy(request: Request) -> JSONResponse:
     main = _main()
     if main._session(request) is None:
         return main._unauthorized()
-    settings = read_registry_settings(main.REGISTRY_DB)
-    endpoints = []
-    conn = _ro(main.REGISTRY_DB)
-    if conn is not None:
-        try:
-            if _table_exists(conn, "endpoints"):
-                endpoints = [
-                    {
-                        "id": str(row["id"]),
-                        "provider_id": str(row["provider_id"]),
-                        "model_name": str(row["model_name"]),
-                        "native_format": str(row["native_format"]),
-                        "priority": int(row["priority"]),
-                        "enabled": bool(row["enabled"]),
-                    }
-                    for row in conn.execute(
-                        "SELECT id, provider_id, model_name, native_format, priority, enabled "
-                        "FROM endpoints ORDER BY model_name, priority DESC, id"
-                    ).fetchall()
-                ]
-        except sqlite3.Error:
-            endpoints = []
-        finally:
-            conn.close()
-    return JSONResponse({"sampled_at": _now_iso(), **settings, "endpoints": endpoints})
+    return JSONResponse({"sampled_at": _now_iso(), **routing_policy_payload(main.REGISTRY_DB)})
 
 
 PREVIEW_REASON_TEXT = {

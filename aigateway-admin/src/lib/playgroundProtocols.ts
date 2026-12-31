@@ -414,7 +414,7 @@ function createResponsesStreamParser(): StreamParser {
     const obj = parseJsonObject(data);
     if (!obj) return [];
     const kind = eventName || asString(obj.type);
-    // 网关转换链输出的事件名不带 `response.` 前缀（`output_text.delta`），官方 SDK 形态带前缀，两种都认。
+    // 官方事件名带 `response.` 前缀；曾输出的 `output_text.delta` 等短名仍可去掉前缀识别，两种都认。
     const short = kind.startsWith("response.") ? kind.slice("response.".length) : kind;
     if (short === "output_text.delta") {
       const delta = asString(obj.delta);

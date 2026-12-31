@@ -403,6 +403,8 @@ pub async fn handle_messages(State(state): State<AppState>, req: Request) -> Res
     let crate::router::Routed {
         outcome,
         attempts,
+        upstream_attempts,
+        circuit_probe,
         endpoint_id,
         upstream_host,
     } = routed;
@@ -411,6 +413,8 @@ pub async fn handle_messages(State(state): State<AppState>, req: Request) -> Res
     if let Some(u) = usage.as_mut() {
         u.record.served = attempts.iter().any(|a| a.outcome == "served");
         u.record.attempts = attempts;
+        u.record.upstream_attempts = upstream_attempts;
+        u.record.circuit_probe = circuit_probe;
         u.record.endpoint_id = endpoint_id;
         u.record.upstream_host = upstream_host;
     }

@@ -28,6 +28,7 @@ from server.auth.store import AuthStore, LoginRateLimiter
 from server.chat import logs as chat_logs
 from server.chat import routes as chat_routes
 from server.chat import write as chat_write
+from tests.backend.confirm_fixture import confirm_headers
 
 PASSWORD = "StrongPassw0rd!"
 NEW_PASSWORD = "UniqueResetPassw0rd!987"
@@ -128,9 +129,11 @@ class AccountBackupDualLineBase(unittest.IsolatedAsyncioTestCase):
         return client
 
     async def _create_account(self, login_name: str, role: str = "internal_readonly") -> dict:
+        body = {"login_name": login_name, "kind": "internal", "role": role, "display_name": login_name}
         created = await self.client.post(
             "/api/auth/accounts",
-            json={"login_name": login_name, "kind": "internal", "role": role, "display_name": login_name},
+            json=body,
+            headers=await confirm_headers(self.client, "account_create", login_name, body),
         )
         self.assert_status(created, 200, login_name)
         return created.json()
@@ -166,7 +169,10 @@ class AccountLifecycleTests(AccountBackupDualLineBase):
         self.assertNotIn(token1, detail.text)
 
         # 重发邀请：旧链接立即失效，新链接可用（一次性）
-        reinvite = await self.client.post(f"/api/auth/accounts/{alice_id}/invite")
+        reinvite = await self.client.post(
+            f"/api/auth/accounts/{alice_id}/invite",
+            headers=await confirm_headers(self.client, "account_invite", alice_id),
+        )
         self.assert_status(reinvite, 200)
         token2 = reinvite.json()["invite"]["token"]
         self.assertNotEqual(token1, token2)
@@ -182,18 +188,26 @@ class AccountLifecycleTests(AccountBackupDualLineBase):
         # 停用撤销会话；启用恢复
         alice_client = await self._login_client("alice", PASSWORD)
         self.assert_status(await alice_client.get("/api/auth/session"), 200)
-        disabled = await self.client.post(f"/api/auth/accounts/{alice_id}/disable")
+        disabled = await self.client.post(
+            f"/api/auth/accounts/{alice_id}/disable",
+            headers=await confirm_headers(self.client, "account_disable", alice_id),
+        )
         self.assert_status(disabled, 200)
         self.assertEqual(disabled.json()["account"]["status"], "disabled")
         self.assert_status(await alice_client.get("/api/auth/session"), 401, "disabled session")
-        enabled = await self.client.post(f"/api/auth/accounts/{alice_id}/enable")
+        enabled = await self.client.post(
+            f"/api/auth/accounts/{alice_id}/enable",
+            headers=await confirm_headers(self.client, "account_enable", alice_id),
+        )
         self.assert_status(enabled, 200)
         self.assertEqual(enabled.json()["account"]["status"], "active")
 
         # 改角色撤销目标全部会话；最后一位平台超管不可降级
         alice_client2 = await self._login_client("alice", PASSWORD)
         role_changed = await self.client.post(
-            f"/api/auth/accounts/{alice_id}/role", json={"role": "ops"}
+            f"/api/auth/accounts/{alice_id}/role",
+            json={"role": "ops"},
+            headers=await confirm_headers(self.client, "account_role", alice_id, {"role": "ops"}),
         )
         self.assert_status(role_changed, 200)
         self.assertEqual(role_changed.json()["before"], "internal_readonly")
@@ -201,7 +215,9 @@ class AccountLifecycleTests(AccountBackupDualLineBase):
         self.assertGreaterEqual(role_changed.json()["revoked_sessions"], 1)
         self.assert_status(await alice_client2.get("/api/auth/session"), 401, "role revoked session")
         last_admin = await self.client.post(
-            f"/api/auth/accounts/{self.root_id}/role", json={"role": "ops"}
+            f"/api/auth/accounts/{self.root_id}/role",
+            json={"role": "ops"},
+            headers=await confirm_headers(self.client, "account_role", self.root_id, {"role": "ops"}),
         )
         self.assert_status(last_admin, 409)
         self.assertEqual(last_admin.json()["error"], "last_platform_admin")
@@ -217,6 +233,10 @@ class AccountLifecycleTests(AccountBackupDualLineBase):
         reset = await self.client.post(
             f"/api/auth/accounts/{alice_id}/reset-password",
             json={"admin_password": PASSWORD, "new_password": NEW_PASSWORD},
+            headers=await confirm_headers(
+                self.client, "account_reset_password", alice_id,
+                {"admin_password": PASSWORD, "new_password": NEW_PASSWORD},
+            ),
         )
         self.assert_status(reset, 200)
         self.assertNotIn(NEW_PASSWORD, reset.text)
@@ -322,7 +342,9 @@ class BackupTests(AccountBackupDualLineBase):
                 mock.patch.object(main, "GATEWAY_ADMIN_TOKEN", "admin-secret-sentinel-xyz"), \
                 mock.patch("server.system.routes.subprocess.run", return_value=proc) as run, \
                 self.assertLogs("agw.admin", level="INFO") as logs:
-            success = await self.client.post("/api/system/backups")
+            success = await self.client.post(
+                "/api/system/backups", headers=await confirm_headers(self.client, "backup", "backups"),
+            )
         self.assert_status(success, 200)
         body = success.json()
         self.assertIs(body["ok"], True)
@@ -347,7 +369,9 @@ class BackupTests(AccountBackupDualLineBase):
         with mock.patch.object(main, "GATEWAY_BIN", "/bin/gateway"), \
                 mock.patch("server.system.routes.subprocess.run", return_value=failed_proc), \
                 self.assertLogs("agw.admin", level="WARNING") as logs:
-            failed = await self.client.post("/api/system/backups")
+            failed = await self.client.post(
+                "/api/system/backups", headers=await confirm_headers(self.client, "backup", "backups"),
+            )
         self.assert_status(failed, 422)
         failed_body = failed.json()
         self.assertEqual(failed_body["error"], "backup_failed")
@@ -361,22 +385,33 @@ class BackupTests(AccountBackupDualLineBase):
         with mock.patch.object(main, "GATEWAY_BIN", "/bin/gateway"), \
                 mock.patch("server.system.routes.subprocess.run", return_value=other_proc), \
                 self.assertLogs("agw.admin", level="WARNING") as logs:
-            other = await self.client.post("/api/system/backups")
+            other = await self.client.post(
+                "/api/system/backups", headers=await confirm_headers(self.client, "backup", "backups"),
+            )
         self.assert_status(other, 500)
         self.assertEqual(other.json()["detail"], "boom")
         self.assertIn("system.backup failed code=1", " ".join(r.getMessage() for r in logs.records))
         with mock.patch.object(main, "GATEWAY_BIN", "/bin/gateway"), \
                 mock.patch("server.system.routes.subprocess.run", side_effect=OSError("spawn failed")), \
                 self.assertLogs("agw.admin", level="WARNING") as logs:
-            spawn_failed = await self.client.post("/api/system/backups")
+            spawn_failed = await self.client.post(
+                "/api/system/backups", headers=await confirm_headers(self.client, "backup", "backups"),
+            )
         self.assert_status(spawn_failed, 503)
         self.assertEqual(spawn_failed.json()["error"], "backup_failed")
         self.assertIn("admin backup spawn failed: OSError", " ".join(r.getMessage() for r in logs.records))
 
-        # 操作记录以应用日志与当次响应报告为准：不写入变更 / 认证事件审计
-        self.assertEqual(self._backup_counts(), before)
+        # 操作记录以应用日志与当次响应报告为准：不写入备份类变更/认证事件（#235 起成功确认写一条 write_confirmed 确认审计）
+        after = self._backup_counts()
+        self.assertEqual(
+            after["admin_auth_events"], before["admin_auth_events"] + 1,
+            "仅成功备份经统一确认层写一条 write_confirmed 审计（失败不写）",
+        )
+        self.assertEqual(after["admin_changes"], before["admin_changes"])
+        self.assertEqual(after["registry_admin_changes"], before["registry_admin_changes"])
         events = await self.client.get("/api/auth/events?limit=200")
         self.assert_status(events, 200)
+        self.assertIn("write_confirmed", events.text)
         self.assertNotIn("system.backup", events.text)
         self.assertNotIn("backup_failed", events.text)
         changes = await self.client.get("/api/changes?category=permission&limit=200")
@@ -427,7 +462,9 @@ class BackupTests(AccountBackupDualLineBase):
             with mock.patch.object(main, "GATEWAY_BIN", "/bin/gateway"), \
                     mock.patch.object(main, "GATEWAY_ADMIN_TOKEN", "admin-secret-runtime-125"), \
                     mock.patch("server.system.routes.subprocess.run", return_value=proc):
-                response = await self.client.post("/api/system/backups")
+                response = await self.client.post(
+                    "/api/system/backups", headers=await confirm_headers(self.client, "backup", "backups"),
+                )
         finally:
             stream_handler.setStream(original_stream)
         self.assert_status(response, 200)
@@ -500,6 +537,10 @@ class SensitiveLeakTests(AccountBackupDualLineBase):
         await self.client.post(
             f"/api/auth/accounts/{bob_id}/reset-password",
             json={"admin_password": PASSWORD, "new_password": NEW_PASSWORD},
+            headers=await confirm_headers(
+                self.client, "account_reset_password", bob_id,
+                {"admin_password": PASSWORD, "new_password": NEW_PASSWORD},
+            ),
         )
         # 重置密码需要已激活账号；上一步应成功
         bob = self.store.get_account(bob_id)
@@ -589,11 +630,16 @@ class SensitiveLeakTests(AccountBackupDualLineBase):
                 mock.patch.object(main, "GATEWAY_ADMIN_TOKEN", "admin-secret-sentinel-xyz"), \
                 mock.patch("server.system.routes.subprocess.run", return_value=proc), \
                 self.assertLogs("agw.admin", level="INFO") as logs:
-            response = await self.client.post("/api/system/backups")
+            response = await self.client.post(
+                "/api/system/backups", headers=await confirm_headers(self.client, "backup", "backups"),
+            )
         self.assert_status(response, 200)
         self.assertNotIn("admin-secret-sentinel-xyz", response.text)
         self.assertNotIn("admin-secret-sentinel-xyz", " ".join(r.getMessage() for r in logs.records))
-        self.assertEqual(self._raw_auth_event_count(), before_events)
+        self.assertEqual(
+            self._raw_auth_event_count(), before_events + 1,
+            "成功备份经统一确认层写一条 write_confirmed 审计（#235）",
+        )
         changes = await self.client.get("/api/changes?category=permission&limit=200")
         self.assert_status(changes, 200)
         self.assertNotIn("backup", changes.text)

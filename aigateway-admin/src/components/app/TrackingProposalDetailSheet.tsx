@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2 } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { FormSheetContent } from "@/components/app/FormSheetContent";
 import { DateTimePicker } from "@/components/ui/date-time-picker";
 import { FormSheet, FormSheetCancel } from "@/components/app/FormSheet";
+import { ActionConfirmDialog } from "@/components/app/ActionConfirmDialog";
+import { useWriteConfirm } from "@/hooks/use-write-confirm";
+import type { ConfirmActionResult } from "@/lib/confirm";
 import { formValuesEqual } from "@/lib/unsavedChanges";
 import { FormField } from "@/components/app/FormField";
 import {
@@ -62,9 +65,8 @@ export function TrackingProposalDetailSheet({
   const [savingEdit, setSavingEdit] = useState(false);
   const [decisionAction, setDecisionAction] = useState<"ignore" | "reject" | null>(null);
   const [decisionReason, setDecisionReason] = useState("");
-  const [decisionError, setDecisionError] = useState<string | null>(null);
   const [decisionFieldError, setDecisionFieldError] = useState<string | null>(null);
-  const [deciding, setDeciding] = useState(false);
+  const writer = useWriteConfirm();
 
   useEffect(() => {
     if (!proposalId) return;
@@ -76,7 +78,6 @@ export function TrackingProposalDetailSheet({
     setEditFieldErrors({});
     setDecisionAction(null);
     setDecisionReason("");
-    setDecisionError(null);
     setDecisionFieldError(null);
     let cancelled = false;
     fetchTrackingProposalDetail(proposalId)
@@ -152,30 +153,42 @@ export function TrackingProposalDetailSheet({
     }
   };
 
-  const submitDecision = async () => {
+  const submitDecision = () => {
     if (!detail || !decisionAction) return;
-    if (!decisionReason.trim()) {
+    const reason = decisionReason.trim();
+    if (!reason) {
       setDecisionFieldError("请填写理由");
       return;
     }
     setDecisionFieldError(null);
-    setDeciding(true);
-    setDecisionError(null);
-    try {
-      const updated =
-        decisionAction === "ignore"
-          ? await ignoreTrackingProposal(detail.proposal.id, decisionReason.trim())
-          : await rejectTrackingProposal(detail.proposal.id, decisionReason.trim());
-      setDetail(updated);
-      setDecisionAction(null);
-      setDecisionReason("");
-      onNotice({ tone: "ok", text: (decisionAction === "ignore" ? "已忽略提案：" : "已驳回提案：") + detail.proposal.id });
-      onChanged();
-    } catch (e) {
-      setDecisionError(e instanceof Error ? e.message : "操作失败");
-    } finally {
-      setDeciding(false);
-    }
+    const action = decisionAction;
+    const proposalId = detail.proposal.id;
+    writer.open({
+      kind: action === "ignore" ? "tracking_proposal_ignore" : "tracking_proposal_reject",
+      target: proposalId,
+      params: { reason },
+      title: action === "ignore" ? "确认忽略跟踪提案" : "确认驳回跟踪提案",
+      confirmLabel: action === "ignore" ? "确认忽略" : "确认驳回",
+      execute: async ({ token }): Promise<ConfirmActionResult> => {
+        const updated =
+          action === "ignore"
+            ? await ignoreTrackingProposal(proposalId, reason, token)
+            : await rejectTrackingProposal(proposalId, reason, token);
+        return {
+          ok: true,
+          message: (action === "ignore" ? "已忽略提案：" : "已驳回提案：") + proposalId,
+          data: { detail: updated as unknown as Record<string, unknown> },
+        };
+      },
+      onDone: (res) => {
+        const updated = res.data?.detail as TrackingProposalDetail | undefined;
+        if (updated) setDetail(updated);
+        setDecisionAction(null);
+        setDecisionReason("");
+        onNotice({ tone: "ok", text: res.message ?? "已处理提案" });
+        onChanged();
+      },
+    });
   };
 
   const editDirty =
@@ -219,7 +232,7 @@ export function TrackingProposalDetailSheet({
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {detailLoading || (!detail && !detailError) ? (
             <div className="flex items-center gap-2 text-[length:var(--text-section-title)] text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" /> 读取提案详情…
+              <Loader2 animated={false} className="size-4 animate-spin" /> 读取提案详情…
             </div>
           ) : detailError ? (
             <p className="rounded-ctl border border-warn/30 bg-warn/8 px-3 py-2 text-[length:var(--text-section-title)] text-warn">{detailError}</p>
@@ -273,7 +286,6 @@ export function TrackingProposalDetailSheet({
                         onClick={() => {
                           setDecisionAction("ignore");
                           setDecisionReason("");
-                          setDecisionError(null);
                           setDecisionFieldError(null);
                           setEditOpen(false);
                         }}
@@ -286,7 +298,6 @@ export function TrackingProposalDetailSheet({
                         onClick={() => {
                           setDecisionAction("reject");
                           setDecisionReason("");
-                          setDecisionError(null);
                           setDecisionFieldError(null);
                           setEditOpen(false);
                         }}
@@ -354,7 +365,7 @@ export function TrackingProposalDetailSheet({
                             取消
                           </Button>
                           <Button className="h-7.5 bg-primary px-2.5 text-[length:var(--text-table)]" onClick={() => void saveEdit()} disabled={savingEdit}>
-                            {savingEdit ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : null} 保存修订
+                            {savingEdit ? <Loader2 animated={false} className="mr-1 size-3.5 animate-spin" /> : null} 保存修订
                           </Button>
                         </div>
                       </div>
@@ -372,17 +383,14 @@ export function TrackingProposalDetailSheet({
                             maxLength={500}
                           />
                         </FormField>
-                        {decisionError ? <div className="text-[length:var(--text-table)] text-warn">{decisionError}</div> : null}
                         <div className="flex justify-end gap-2">
                           <Button variant="ghost" className="h-7.5 px-2.5 text-[length:var(--text-table)]" onClick={() => setDecisionAction(null)}>
                             取消
                           </Button>
                           <Button
                             className={decisionAction === "reject" ? "h-7.5 bg-warn px-2.5 text-[length:var(--text-table)] text-white" : "h-7.5 bg-primary px-2.5 text-[length:var(--text-table)]"}
-                            onClick={() => void submitDecision()}
-                            disabled={deciding}
+                            onClick={submitDecision}
                           >
-                            {deciding ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : null}
                             {decisionAction === "ignore" ? "确认忽略" : "确认驳回"}
                           </Button>
                         </div>
@@ -452,6 +460,7 @@ export function TrackingProposalDetailSheet({
         <SheetFooter className="flex-row justify-end gap-2 border-t border-border px-5 py-3.5">
           <FormSheetCancel>关闭</FormSheetCancel>
         </SheetFooter>
+        <ActionConfirmDialog {...writer.dialogProps} />
       </FormSheetContent>
     </FormSheet>
   );

@@ -80,9 +80,10 @@ test("AC-1 对话接入方表单产出图标与品牌色字段且两线共用同
   }
   const dialog = readSource("components/app/PlanApplyDialog.tsx");
   assert.match(dialog, /planChange\(ops, title, proposalId, form\)/, "计划请求带表单声明走 /api/change/plan");
-  const confirmAt = callIndex(dialog, "const confirm = async");
+  assert.match(dialog, /<ActionConfirmDialog/, "确认卡复用共享 ActionConfirmDialog（#235/#431）");
+  const confirmAt = callIndex(dialog, "const runApply = async");
   const applyAt = callIndex(dialog, "applyChange(");
-  assert.ok(applyAt > confirmAt, "只有确认后才调用 /api/change/apply");
+  assert.ok(confirmAt > 0 && applyAt > confirmAt, "只有确认后才调用 /api/change/apply");
   const effectChunk = dialog.slice(callIndex(dialog, "useEffect(() => {"), confirmAt);
   assert.match(effectChunk, /planChange\(ops, title, proposalId, form\)/, "打开确认框只做只读计划");
   assert.doesNotMatch(effectChunk, /applyChange\(/, "打开或取消确认框不发送写请求，取消零变化");

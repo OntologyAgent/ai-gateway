@@ -284,7 +284,7 @@ class ProviderIconColorRouteTests(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(main, "_gateway_reload", mock.AsyncMock(return_value={"called": True, "ok": True})),
             mock.patch.object(main, "_record_reload", new=mock.AsyncMock()),
             mock.patch.object(main, "_plans", self.plans),
-            mock.patch.object(main, "_estimate_impact", mock.Mock(return_value={"available": False})),
+            mock.patch.object(main, "_estimate_impact", mock.Mock(return_value={"available": True, "reason": None, "model_groups": ["deepseek-flash"], "organizations": [], "keys": 0, "calls": 0, "window_days": 30})),
             mock.patch.object(main.catalog_governance_module, "validate_v12_ops", self.validate_v12_ops),
         ]
         for patcher in self.patches:

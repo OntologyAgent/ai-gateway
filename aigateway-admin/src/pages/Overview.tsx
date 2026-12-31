@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Loader2, RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { MetricCard } from "@/components/app/MetricCard";
 import { ProviderBalanceSummaryPanel } from "@/components/app/ProviderBalanceSummaryPanel";
@@ -176,7 +176,7 @@ export function Overview() {
         </div>
         <div className="ml-auto flex gap-2">
           <Button variant="outline" className="h-8.5" onClick={() => setTick((value) => value + 1)} disabled={loading}>
-            {loading ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 size-3.5" />}
+            {loading ? <Loader2 animated={false} className="mr-1.5 size-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 size-3.5" />}
             刷新
           </Button>
         </div>
@@ -277,7 +277,7 @@ export function Overview() {
             <p className="py-3 text-[length:var(--text-section-title)] text-warn">上游跟踪读不了：{trackingIssue}</p>
           ) : !tracking ? (
             <div className="flex items-center gap-2 py-3 text-[length:var(--text-section-title)] text-muted-foreground">
-              <Loader2 className="size-3.5 animate-spin" /> 读取中…
+              <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
             </div>
           ) : tracking.pending.total === 0 ? (
             <p className="py-3 text-[length:var(--text-section-title)] text-muted-foreground">暂无待处理变更。</p>
@@ -335,7 +335,7 @@ export function Overview() {
             <p className="py-4 text-[length:var(--text-section-title)] text-warn">用量读不了：{usageIssue}。其它块不受影响。</p>
           ) : !usage ? (
             <div className="flex items-center gap-2 py-4 text-[length:var(--text-section-title)] text-muted-foreground">
-              <Loader2 className="size-3.5 animate-spin" /> 读取中…
+              <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
             </div>
           ) : statusEntries.length === 0 ? (
             <p className="py-4 text-[length:var(--text-section-title)] text-muted-foreground">近 24 小时没有用量事件。</p>
@@ -372,7 +372,7 @@ export function Overview() {
             <p className="py-4 text-[length:var(--text-section-title)] text-warn">变更记录读不了：{changesIssue}</p>
           ) : !changes ? (
             <div className="flex items-center gap-2 py-4 text-[length:var(--text-section-title)] text-muted-foreground">
-              <Loader2 className="size-3.5 animate-spin" /> 读取中…
+              <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
             </div>
           ) : changes.length === 0 ? (
             <p className="py-4 text-[length:var(--text-section-title)] text-muted-foreground">还没有变更记录。</p>

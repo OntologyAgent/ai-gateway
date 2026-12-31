@@ -21,37 +21,37 @@ body:
     id: story
     attributes:
       label: 用户故事（技术债）
-      description: 写成“<受影响的人或系统> 受 <现状> 影响，改完后 <可观察的收益>”。
+      description: 写成“<受影响的人或系统> 受 <现状> 影响，改完后 <可观察的收益>”。创建时可先写背景与一句话目标，故事在写故事步骤补全，可后补。
       placeholder: 维护者受旧依赖漏洞告警影响，升级后依赖漏洞扫描不再需要忽略条目。
     validations:
-      required: true
+      required: false
   - type: textarea
     id: why
     attributes:
       label: 为什么现在做 / 优先级理由
-      description: 现状的痛点、风险或约束，为什么是 P1 / P2 / P3。
+      description: 现状的痛点、风险或约束，为什么是 P1 / P2 / P3。创建时可先写一句话目标，优先级理由在写故事步骤补全，可后补。
       placeholder: 风险……；所以建议 P2。
     validations:
-      required: true
+      required: false
   - type: textarea
     id: acceptance
     attributes:
       label: 验收条件（可测试）
-      description: 只写可观察的结果，不写实现细节。每条包含前提、操作、期望，并写明「怎么证明」（证据形式：自动测试结果、接口返回、页面截图、日志等，和可复现的观察点；不写测试文件名或实现细节），带固定编号。
+      description: 只写可观察的结果，不写实现细节。每条包含前提、操作、期望，并写明「怎么证明」（证据形式：自动测试结果、接口返回、页面截图、日志等，和可复现的观察点；不写测试文件名或实现细节），带固定编号。创建时可留空，写故事步骤补全。
       placeholder: |
         AC-1：升级后依赖漏洞扫描不再需要忽略条目。
         怎么证明：在 CI 中运行依赖漏洞扫描，结果不再出现需要忽略的条目；以扫描日志作为证据。
         AC-2：CI 全绿，质量门槛不调低。
     validations:
-      required: true
+      required: false
   - type: textarea
     id: independent_test
     attributes:
       label: 独立验收
-      description: 只靠这条技术债的测试或检查，怎么证明它完成且没破坏现有行为。
+      description: 只靠这条技术债的测试或检查，怎么证明它完成且没破坏现有行为。创建时可留空，写故事步骤补全。
       placeholder: 跑……检查；……测试通过。
     validations:
-      required: true
+      required: false
   - type: textarea
     id: out_of_scope
     attributes:

@@ -1578,11 +1578,21 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 parts.append(label + " " + str(remaining if remaining is not None else "—") + "/" + str(limit if limit is not None else "—"))
             return "；".join(parts) or "—"
 
+        from server.system.provider_balance import ERROR_TEXT as balance_error_text
+
+        def status_text(item):
+            status = item.get("latest_status")
+            if status != "error":
+                return str(status or "—")
+            code = item.get("error_code")
+            reason = balance_error_text.get(code, code) if isinstance(code, str) and code else None
+            return "失败：" + reason if reason else "失败"
+
         rows = [
             [
                 str(item.get("provider_name") or item.get("provider_id") or "—"),
                 str(item.get("support") or "—"),
-                str(item.get("latest_status") or "—"),
+                status_text(item),
                 balance_text(item.get("balances")),
                 quota_text(item.get("quota_pools")),
                 str(item.get("fetched_at") or "—"),
@@ -1590,10 +1600,20 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             for item in result.get("providers", [])
             if isinstance(item, dict)
         ]
+        refresh = result.get("refresh") if isinstance(result.get("refresh"), dict) else {}
+        title = "上游余额与额度"
+        if refresh.get("attempted"):
+            stale_ids = refresh.get("stale_provider_ids")
+            count = len(stale_ids) if isinstance(stale_ids, list) else 0
+            if refresh.get("ok"):
+                title += "（已自动刷新 %d 个接入方）" % count
+            else:
+                reason = str(refresh.get("error") or "自动刷新失败")
+                title += "（自动刷新失败：%s）" % reason
         return [
             table_block(
                 prefix + "-provider-balances",
-                "上游余额与额度",
+                title,
                 ["接入方", "支持", "快照状态", "余额", "套餐额度", "查询时间"],
                 rows,
             )

@@ -46,6 +46,7 @@ import "../tests/frontend/chatWriteBoundary.test.mjs";
 import "../tests/frontend/chatConfigForms.test.mjs";
 import "../tests/frontend/providerCredentialForm.test.mjs";
 import "../tests/frontend/providerWizardFlow.test.mjs";
+import "../tests/frontend/providerDisplayFields.test.mjs";
 import "../tests/frontend/chatErrorClosing.test.mjs";
 import "../tests/frontend/gatewayVersion.test.mjs";
 import "../tests/frontend/gatewayProxyError.test.mjs";

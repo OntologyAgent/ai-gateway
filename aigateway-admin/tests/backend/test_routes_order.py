@@ -397,7 +397,11 @@ class RoutesOrderTests(unittest.IsolatedAsyncioTestCase):
         self.gateway.calls.clear()
         preview = await self.client.post("/api/routes/preview", json={"model": "m-alpha"})
         self.assertEqual(preview.status_code, 200, preview.text)
-        self.assertEqual(self.gateway.calls, [("POST", "/admin/route-preview")], "#79 预演走独立接口")
+        self.assertEqual(
+            self.gateway.calls,
+            [("GET", "/admin/snapshot"), ("POST", "/admin/route-preview")],
+            "#79 预演走独立接口：按 #79 设计先 GET /admin/snapshot 再 POST /admin/route-preview",
+        )
         preview_body = preview.json()
         self.assertTrue(preview_body["ok"])
         self.assertEqual(preview_body["endpoint_id"], "e1")

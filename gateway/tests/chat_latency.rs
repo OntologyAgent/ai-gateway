@@ -57,6 +57,21 @@ fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
+/// 测量用例单个请求的超时：网关或假上游挂住时必须明确失败，不能无限等待。
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 带超时读下一个分片：`None` 表示流正常结束，超时或传输错误直接失败。
+async fn next_chunk(resp: &mut reqwest::Response, label: &str) -> Option<bytes::Bytes> {
+    match tokio::time::timeout(REQUEST_TIMEOUT, resp.chunk()).await {
+        Ok(Ok(chunk)) => chunk,
+        Ok(Err(e)) => panic!("{label} 读取分片失败: {e}"),
+        Err(_) => panic!(
+            "{label} 超过 {}s 未返回分片（疑似挂死）",
+            REQUEST_TIMEOUT.as_secs()
+        ),
+    }
+}
+
 // ─── 可重复的脚本化假上游（T001）────────────────────────────────────────────
 
 /// 假上游的一个动作。
@@ -72,6 +87,15 @@ enum Step {
     Mark,
 }
 
+/// 每条连接的上游时刻：首个可转发事件写出时刻与整段脚本写完（上游流结束）时刻。
+///
+/// 用一个结构体整条发送，避免两条时间戳被拆到不同连接上配对。
+#[derive(Clone, Copy, Debug)]
+struct UpstreamTimes {
+    first_event: Option<Instant>,
+    stream_end: Instant,
+}
+
 /// SSE 响应头。**必须带 `connection: close`**——否则网关的连接池会复用上一条已被关闭的连接。
 const SSE_HEAD: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n";
 
@@ -82,15 +106,15 @@ fn sse(event: &str, data: &str) -> Vec<u8> {
 /// 起一个**接受多次连接**的 TCP 假上游：每条连接读完请求后按脚本写响应。
 ///
 /// `common::tcp_upstream` 的响应头不带 `connection: close`，所以这里自己写一个。
-/// 每条连接恰好发一次 `Mark`，接收端按顺序一一对应。
+/// 每条连接在脚本写完后发送一条 [`UpstreamTimes`]，接收端按顺序一一对应。
 async fn spawn_scripted_upstream(
     script: Vec<Step>,
-) -> (SocketAddr, mpsc::UnboundedReceiver<Instant>) {
+) -> (SocketAddr, mpsc::UnboundedReceiver<UpstreamTimes>) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind fake upstream");
     let addr = listener.local_addr().expect("fake upstream addr");
-    let (tx, rx) = mpsc::unbounded_channel::<Instant>();
+    let (tx, rx) = mpsc::unbounded_channel::<UpstreamTimes>();
 
     tokio::spawn(async move {
         loop {
@@ -102,6 +126,7 @@ async fn spawn_scripted_upstream(
             let tx = tx.clone();
             tokio::spawn(async move {
                 read_http_request(&mut sock).await;
+                let mut first_event = None;
                 for step in script {
                     match step {
                         Step::Bytes(bytes) => {
@@ -111,10 +136,16 @@ async fn spawn_scripted_upstream(
                         }
                         Step::Sleep(d) => tokio::time::sleep(d).await,
                         Step::Mark => {
-                            let _ = tx.send(Instant::now());
+                            first_event = Some(Instant::now());
                         }
                     }
                 }
+                // 上游最后一个字节写完之后记流结束时刻：整段缓冲的实现只能在这之后才出首字节。
+                let stream_end = Instant::now();
+                let _ = tx.send(UpstreamTimes {
+                    first_event,
+                    stream_end,
+                });
                 let _ = sock.shutdown().await;
             });
         }
@@ -223,55 +254,127 @@ fn first_byte_script() -> Vec<Step> {
     script
 }
 
-/// 跑 110 次流式请求，返回 `(首字节延迟微秒样本, 超过 100ms 的次数)`。
+/// 一轮流式首字节测量的结果（断言、汇总与原始日志共用同一口径）。
+struct FirstByteMeasurement {
+    /// 100 个有效样本（前 10 次预热不计入），单位微秒。
+    samples_us: Vec<u128>,
+    /// 110 次全部样本（含前 10 次预热），单位微秒。
+    raw_us: Vec<u128>,
+    /// 有效样本中超过 100ms 门槛的次数。
+    failures: usize,
+    /// 110 次请求中首字节晚于上游流结束的次数（整段缓冲的表现）。
+    first_byte_after_upstream_end: usize,
+}
+
+impl FirstByteMeasurement {
+    fn valid_count(&self) -> usize {
+        self.samples_us.len()
+    }
+
+    fn request_count(&self) -> usize {
+        self.raw_us.len()
+    }
+}
+
+fn print_first_byte_report(tag: &str, m: &FirstByteMeasurement) {
+    let n = m.valid_count();
+    let (min, med, p95, max) = stats(m.samples_us.clone());
+    let warmups: Vec<u128> = m.raw_us.iter().take(10).copied().collect();
+    println!(
+        "{tag} first-byte us: min={min} median={med} p95={p95} max={max} failures={}/{} (threshold 100000us, warmups=10) first_byte_after_upstream_end={}/{}",
+        m.failures,
+        n,
+        m.first_byte_after_upstream_end,
+        m.request_count()
+    );
+    println!("{tag} warmup_samples_us={warmups:?}");
+    println!("{tag} valid_samples_us={:?}", m.samples_us);
+}
+
+fn assert_first_byte_measurement(tag: &str, m: &FirstByteMeasurement) {
+    assert_eq!(m.request_count(), 110, "{tag}：总请求数应为 110");
+    assert_eq!(m.valid_count(), 100, "{tag}：有效样本数应为 100");
+    assert_eq!(
+        m.first_byte_after_upstream_end, 0,
+        "{tag}：有 {} 次请求首字节晚于上游流结束（疑似整段缓冲）",
+        m.first_byte_after_upstream_end
+    );
+    assert!(
+        m.failures <= 1,
+        "{tag} failures={}/{} > 1",
+        m.failures,
+        m.valid_count()
+    );
+}
+
+/// 跑 110 次流式请求，返回原始样本、有效样本、超阈值次数与首字节晚于上游流结束次数。
 ///
 /// 每个请求新建客户端（避免连接复用）；前 10 次预热不计入。
 async fn measure_first_byte(
     base: &str,
     path: &str,
     body: &str,
-    rx: &mut mpsc::UnboundedReceiver<Instant>,
-) -> (Vec<u128>, usize) {
-    let mut samples: Vec<u128> = Vec::new();
-    let mut failures = 0usize;
+    rx: &mut mpsc::UnboundedReceiver<UpstreamTimes>,
+) -> FirstByteMeasurement {
+    let mut measurement = FirstByteMeasurement {
+        samples_us: Vec::new(),
+        raw_us: Vec::new(),
+        failures: 0,
+        first_byte_after_upstream_end: 0,
+    };
     for i in 0..110 {
+        let label = format!("{path} 第 {i} 次");
         let client = chat_client();
-        let mut resp = client
+        let request = client
             .post(format!("{base}{path}"))
             .header("authorization", format!("Bearer {CHAT_KEY}"))
             .header("content-type", "application/json")
-            .body(body.to_string())
-            .send()
+            .body(body.to_string());
+        let mut resp = tokio::time::timeout(REQUEST_TIMEOUT, request.send())
             .await
-            .unwrap_or_else(|e| panic!("{path} 第 {i} 次请求发送失败: {e}"));
-        assert_eq!(resp.status(), 200, "{path} 第 {i} 次请求不是 200");
+            .unwrap_or_else(|_| {
+                panic!(
+                    "{label} 请求超过 {}s 未完成（疑似挂死）",
+                    REQUEST_TIMEOUT.as_secs()
+                )
+            })
+            .unwrap_or_else(|e| panic!("{label} 请求发送失败: {e}"));
+        assert_eq!(resp.status(), 200, "{label} 请求不是 200");
 
         let t_gw = loop {
-            match resp.chunk().await.expect("read chunk") {
+            match next_chunk(&mut resp, &label).await {
                 Some(chunk) if !chunk.is_empty() => break Instant::now(),
                 Some(_) => continue,
-                None => panic!("{path} 第 {i} 次：流在首字节之前就结束了"),
+                None => panic!("{label}：流在首字节之前就结束了"),
             }
         };
-        // 加超时：假上游万一没记 t_up，用例必须**失败**而不是无限挂起。
-        let t_up = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        // 假上游写完整段脚本才发时间戳；超时保证没记录时用例失败而不是挂起。
+        let times = tokio::time::timeout(Duration::from_secs(5), rx.recv())
             .await
-            .unwrap_or_else(|_| panic!("{path} 第 {i} 次：假上游 5 秒内没有记录 t_up"))
-            .unwrap_or_else(|| panic!("{path} 第 {i} 次：假上游的时间戳通道已关闭"));
+            .unwrap_or_else(|_| panic!("{label}：假上游 5 秒内没有记录时间戳"))
+            .unwrap_or_else(|| panic!("{label}：假上游的时间戳通道已关闭"));
+        let t_up = times
+            .first_event
+            .unwrap_or_else(|| panic!("{label}：假上游没有记录首个可转发事件时刻"));
         // 读完剩余字节，避免连接堆积。
-        while let Some(_chunk) = resp.chunk().await.expect("drain stream") {}
+        while next_chunk(&mut resp, &label).await.is_some() {}
 
+        // 首字节到达必须早于上游流结束：整段缓冲后一次性返回时这里必然不成立。
+        if t_gw >= times.stream_end {
+            measurement.first_byte_after_upstream_end += 1;
+        }
+        let d = t_gw.saturating_duration_since(t_up);
+        measurement.raw_us.push(d.as_micros());
         if i < 10 {
             continue; // 预热
         }
-        let d = t_gw.saturating_duration_since(t_up);
         if d > Duration::from_millis(100) {
-            failures += 1;
+            measurement.failures += 1;
         }
         // 用微秒记录：loopback 上真实延迟是亚毫秒级，as_millis() 会把全部样本截成 0。
-        samples.push(d.as_micros());
+        measurement.samples_us.push(d.as_micros());
     }
-    (samples, failures)
+    measurement
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -284,23 +387,35 @@ async fn chat_stream_first_byte_latency_under_100ms() {
     let (addr, mut rx) = spawn_scripted_upstream(first_byte_script()).await;
     let (_db, gw) = spawn_measured_gateway(addr).await;
 
-    let (samples, failures) =
+    let measurement =
         measure_first_byte(&gw.base, "/v1/chat/completions", CHAT_STREAM_BODY, &mut rx).await;
-    let n = samples.len();
-    let (min, med, p95, max) = stats(samples);
-    println!(
-        "chat NFR-001 first-byte us: min={min} median={med} p95={p95} max={max} failures={failures}/{n} (threshold 100000us)"
-    );
-    assert!(failures <= 1, "chat NFR-001 failures={failures}/{n} > 1");
+    print_first_byte_report("chat NFR-001", &measurement);
+    assert_first_byte_measurement("chat NFR-001", &measurement);
 
     // 直通基线：只打印对照，不设门槛（FR-004）。
-    let (base_samples, base_failures) =
+    let baseline =
         measure_first_byte(&gw.base, "/v1/messages", PASSTHROUGH_STREAM_BODY, &mut rx).await;
-    let bn = base_samples.len();
-    let (bmin, bmed, bp95, bmax) = stats(base_samples);
-    println!(
-        "passthrough baseline first-byte us: min={bmin} median={bmed} p95={bp95} max={bmax} failures={base_failures}/{bn} (对照，不设门槛)"
-    );
+    print_first_byte_report("passthrough baseline", &baseline);
+}
+
+/// AC-2：同一脚本、同一网关连续重复测量 2 轮，每轮都满足 100ms 门槛与到达时序。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_stream_first_byte_latency_repeats_within_threshold() {
+    if skipped() {
+        return;
+    }
+    let _guard = SERIAL.lock().await;
+
+    let (addr, mut rx) = spawn_scripted_upstream(first_byte_script()).await;
+    let (_db, gw) = spawn_measured_gateway(addr).await;
+
+    for round in 0..2 {
+        let measurement =
+            measure_first_byte(&gw.base, "/v1/chat/completions", CHAT_STREAM_BODY, &mut rx).await;
+        let tag = format!("chat NFR-001 repeat round={round}");
+        print_first_byte_report(&tag, &measurement);
+        assert_first_byte_measurement(&tag, &measurement);
+    }
 }
 
 // ─── 测量 2：chat 非流式附加延迟（FR-002 / FR-004 / NFR-002）──────────────────
@@ -314,11 +429,20 @@ const PASSTHROUGH_NON_STREAM_BODY: &str =
 ///
 /// 响应体量级是刻意的：spec 的 NFR 写的是「响应小于 64 KiB」，200 字节虽然满足字面要求，
 /// 却量不出这个量级下转换的真实开销。
-fn non_stream_script() -> Vec<Step> {
-    let text = "x".repeat(48 * 1024);
-    let body = format!(
+fn non_stream_text() -> String {
+    "x".repeat(48 * 1024)
+}
+
+/// 假上游返回的合法 Anthropic 消息响应体（约 48 KiB，落在 32–60 KiB）。
+fn non_stream_upstream_body() -> String {
+    let text = non_stream_text();
+    format!(
         r#"{{"id":"msg_nfr2","type":"message","role":"assistant","model":"claude-nfr","content":[{{"type":"text","text":"{text}"}}],"stop_reason":"end_turn","usage":{{"input_tokens":10,"output_tokens":7}}}}"#
-    );
+    )
+}
+
+fn non_stream_script() -> Vec<Step> {
+    let body = non_stream_upstream_body();
     assert!(
         (32 * 1024..60 * 1024).contains(&body.len()),
         "响应体应落在 32–60 KiB，实际 {} 字节",
@@ -335,30 +459,140 @@ fn non_stream_script() -> Vec<Step> {
     ]
 }
 
-/// 跑 110 次非流式请求，返回「总耗时 − 上游固定 30ms」的毫秒样本（前 10 次预热不计入）。
-async fn measure_non_stream_overhead(base: &str, path: &str, body: &str) -> Vec<u128> {
+/// 非流式测量的单个请求超时：上游或网关卡在响应体阶段时明确失败，不能无限等待。
+const NON_STREAM_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+async fn read_body_with_timeout(resp: reqwest::Response, label: &str) -> bytes::Bytes {
+    match tokio::time::timeout(NON_STREAM_REQUEST_TIMEOUT, resp.bytes()).await {
+        Ok(Ok(body)) => body,
+        Ok(Err(e)) => panic!("{label} 读取响应体失败: {e}"),
+        Err(_) => panic!(
+            "{label} 超过 {}s 未读完响应体（疑似挂死）",
+            NON_STREAM_REQUEST_TIMEOUT.as_secs()
+        ),
+    }
+}
+
+/// 一轮非流式附加延迟测量的结果（断言、汇总与原始日志共用同一口径）。
+struct NonStreamMeasurement {
+    /// 110 次全部请求的总耗时（毫秒，含前 10 次预热）。
+    raw_total_ms: Vec<u128>,
+    /// 110 次全部请求扣除上游固定 30ms 后的附加延迟（毫秒，含前 10 次预热）。
+    raw_overhead_ms: Vec<u128>,
+    /// 上游实际响应体字节数。
+    upstream_body_bytes: usize,
+    /// 客户端收到的转换后响应体字节数（取最后一次，所有请求同形）。
+    client_body_bytes: usize,
+}
+
+impl NonStreamMeasurement {
+    /// 后 100 次有效样本（前 10 次预热不计入）。
+    fn valid_overheads(&self) -> Vec<u128> {
+        self.raw_overhead_ms.iter().skip(10).copied().collect()
+    }
+}
+
+fn print_non_stream_report(tag: &str, m: &NonStreamMeasurement) {
+    let valid = m.valid_overheads();
+    let n = valid.len();
+    let (min, med, p95, max) = stats(valid.clone());
+    let warmups: Vec<u128> = m.raw_overhead_ms.iter().take(10).copied().collect();
+    println!(
+        "{tag} overhead ms: min={min} median={med} p95={p95} max={max} (n={n}, warmups=10, threshold=50ms, upstream_delay_ms=30)"
+    );
+    println!(
+        "{tag} upstream_response_body_bytes={} client_response_body_bytes={} expected_text_chars={}",
+        m.upstream_body_bytes,
+        m.client_body_bytes,
+        non_stream_text().len()
+    );
+    println!("{tag} raw_total_ms={:?}", m.raw_total_ms);
+    println!("{tag} warmup_overhead_ms={warmups:?}");
+    println!("{tag} valid_overhead_ms={valid:?}");
+}
+
+fn assert_non_stream_measurement(tag: &str, m: &NonStreamMeasurement) {
+    assert_eq!(m.raw_total_ms.len(), 110, "{tag}：总请求数应为 110");
+    assert_eq!(m.raw_overhead_ms.len(), 110, "{tag}：原始样本数应为 110");
+    assert!(
+        (32 * 1024..60 * 1024).contains(&m.upstream_body_bytes),
+        "{tag}：上游响应体 {} 字节不在 32–60 KiB",
+        m.upstream_body_bytes
+    );
+    assert!(m.client_body_bytes > 0, "{tag}：客户端响应体为空壳");
+    let valid = m.valid_overheads();
+    assert_eq!(valid.len(), 100, "{tag}：有效样本数应为 100");
+    let (_, _, p95, _) = stats(valid);
+    assert!(p95 <= 50, "{tag} p95 = {p95}ms > 50ms");
+}
+
+/// 跑 110 次非流式请求，逐次校验响应内容（`expected_text` 为 `Some` 时校验 OpenAI 形状）。
+///
+/// 返回总耗时原始样本、扣除上游固定 30ms 的附加延迟样本与响应体字节数。
+async fn measure_non_stream_overhead(
+    base: &str,
+    path: &str,
+    body: &str,
+    expected_text: Option<&str>,
+) -> NonStreamMeasurement {
     let client = chat_client();
-    let mut overheads: Vec<u128> = Vec::new();
+    let mut measurement = NonStreamMeasurement {
+        raw_total_ms: Vec::new(),
+        raw_overhead_ms: Vec::new(),
+        upstream_body_bytes: non_stream_upstream_body().len(),
+        client_body_bytes: 0,
+    };
     for i in 0..110 {
+        let label = format!("{path} 第 {i} 次");
         let t0 = Instant::now();
-        let resp = client
+        let request = client
             .post(format!("{base}{path}"))
             .header("authorization", format!("Bearer {CHAT_KEY}"))
             .header("content-type", "application/json")
-            .body(body.to_string())
-            .send()
+            .body(body.to_string());
+        let resp = tokio::time::timeout(NON_STREAM_REQUEST_TIMEOUT, request.send())
             .await
-            .unwrap_or_else(|e| panic!("{path} 第 {i} 次请求发送失败: {e}"));
-        assert_eq!(resp.status(), 200, "{path} 第 {i} 次请求不是 200");
-        let _ = resp.bytes().await.expect("read body");
+            .unwrap_or_else(|_| {
+                panic!(
+                    "{label} 请求超过 {}s 未完成（疑似挂死）",
+                    NON_STREAM_REQUEST_TIMEOUT.as_secs()
+                )
+            })
+            .unwrap_or_else(|e| panic!("{label} 请求发送失败: {e}"));
+        assert_eq!(resp.status(), 200, "{label} 请求不是 200");
+        let response_body = read_body_with_timeout(resp, &label).await;
         let total = t0.elapsed();
-        if i < 10 {
-            continue; // 预热
+        measurement.client_body_bytes = response_body.len();
+
+        if let Some(expected_text) = expected_text {
+            let value: Value = serde_json::from_slice(&response_body).unwrap_or_else(|e| {
+                panic!("{label} 响应不是 JSON（len={}）: {e}", response_body.len())
+            });
+            assert_eq!(value["object"], "chat.completion", "{label}");
+            assert_eq!(value["id"], "msg_nfr2", "{label}");
+            assert_eq!(value["model"], "claude-nfr", "{label}");
+            let choice = &value["choices"][0];
+            assert_eq!(choice["message"]["role"], "assistant", "{label}");
+            let content = choice["message"]["content"].as_str().unwrap_or_default();
+            assert!(
+                content == expected_text,
+                "{label} 回答文本不完整或被截断（实际 {} 字符，期望 {} 字符）",
+                content.len(),
+                expected_text.len()
+            );
+            assert_eq!(choice["finish_reason"], "stop", "{label} 结束原因不对");
+            assert_eq!(value["usage"]["prompt_tokens"], 10, "{label}");
+            assert_eq!(value["usage"]["completion_tokens"], 7, "{label}");
+            assert_eq!(value["usage"]["total_tokens"], 17, "{label}");
         }
+
+        measurement.raw_total_ms.push(total.as_millis());
         // 上游固定延迟 30ms；扣掉它就是网关自身的附加开销。
-        overheads.push(total.saturating_sub(Duration::from_millis(30)).as_millis());
+        measurement
+            .raw_overhead_ms
+            .push(total.saturating_sub(Duration::from_millis(30)).as_millis());
     }
-    overheads
+    measurement
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -371,19 +605,48 @@ async fn chat_non_stream_overhead_p95_under_50ms() {
     let (addr, _rx) = spawn_scripted_upstream(non_stream_script()).await;
     let (_db, gw) = spawn_measured_gateway(addr).await;
 
-    let overheads =
-        measure_non_stream_overhead(&gw.base, "/v1/chat/completions", CHAT_NON_STREAM_BODY).await;
-    let n = overheads.len();
-    let (min, med, p95, max) = stats(overheads);
-    println!("chat NFR-002 overhead ms: min={min} median={med} p95={p95} max={max} (n={n})");
-    assert!(p95 <= 50, "chat NFR-002 p95 = {p95}ms > 50ms");
+    let expected_text = non_stream_text();
+    let measurement = measure_non_stream_overhead(
+        &gw.base,
+        "/v1/chat/completions",
+        CHAT_NON_STREAM_BODY,
+        Some(expected_text.as_str()),
+    )
+    .await;
+    print_non_stream_report("chat NFR-002", &measurement);
+    assert_non_stream_measurement("chat NFR-002", &measurement);
 
     // 直通基线：只打印对照，不设门槛（FR-004）。
-    let base_overheads =
-        measure_non_stream_overhead(&gw.base, "/v1/messages", PASSTHROUGH_NON_STREAM_BODY).await;
-    let bn = base_overheads.len();
-    let (bmin, bmed, bp95, bmax) = stats(base_overheads);
-    println!("passthrough baseline overhead ms: min={bmin} median={bmed} p95={bp95} max={bmax} (n={bn})（对照，不设门槛）");
+    let baseline =
+        measure_non_stream_overhead(&gw.base, "/v1/messages", PASSTHROUGH_NON_STREAM_BODY, None)
+            .await;
+    print_non_stream_report("passthrough baseline", &baseline);
+}
+
+/// AC-2：同一脚本、同一网关连续重复测量 2 轮，每轮 p95 ≤ 50ms、响应体量级与口径一致。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_non_stream_overhead_repeats_within_threshold() {
+    if skipped() {
+        return;
+    }
+    let _guard = SERIAL.lock().await;
+
+    let (addr, _rx) = spawn_scripted_upstream(non_stream_script()).await;
+    let (_db, gw) = spawn_measured_gateway(addr).await;
+
+    let expected_text = non_stream_text();
+    for round in 0..2 {
+        let measurement = measure_non_stream_overhead(
+            &gw.base,
+            "/v1/chat/completions",
+            CHAT_NON_STREAM_BODY,
+            Some(expected_text.as_str()),
+        )
+        .await;
+        let tag = format!("chat NFR-002 repeat round={round}");
+        print_non_stream_report(&tag, &measurement);
+        assert_non_stream_measurement(&tag, &measurement);
+    }
 }
 
 // ─── 测量 3：chat 流式事件完整性，连续 20 次（FR-003 / NFR-003）───────────────

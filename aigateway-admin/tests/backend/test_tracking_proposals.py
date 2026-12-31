@@ -128,7 +128,7 @@ class TrackingProposalTestBase(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(main, "_session", side_effect=lambda request: self.ctx),
             mock.patch.object(main, "_role_of", side_effect=lambda account_id=None: self.role),
             mock.patch.object(main, "_tracking_allow_loopback", return_value=False),
-            mock.patch.object(main, "_estimate_impact", return_value={"available": False}),
+            mock.patch.object(main, "_estimate_impact", return_value={"available": True, "model_groups": [], "organizations": []}),
         ]
         for patcher in self.patches:
             patcher.start()
@@ -146,7 +146,7 @@ class TrackingProposalTestBase(unittest.IsolatedAsyncioTestCase):
             return await client.request(method, path, json=body, headers=headers)
 
     async def plan_with_mock(self, ops, proposal_id, report=None, status=200):
-        report = report or {"ok": True, "errors": [], "reload_required": False, "changes": []}
+        report = report or {"ok": True, "errors": [], "reload_required": False, "changes": [{"op": "price.publish", "id": "p1"}]}
         with mock.patch.object(main.pricing_service, "plan_price_change", return_value=(0, report, "")):
             response = await self.request(
                 "POST", "/api/change/plan", {"ops": ops, "reason": "确认跟踪提案", "proposal_id": proposal_id}

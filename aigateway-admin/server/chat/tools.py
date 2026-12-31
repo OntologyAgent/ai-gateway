@@ -1303,6 +1303,7 @@ def tool_list_provider_balances(args: dict) -> dict:
             if isinstance(error_code, str) and error_code
             else None
         )
+        summary = provider_balance.provider_balance_summary(item)
         rows.append(
             {
                 "provider_id": item.get("provider_id"),
@@ -1320,15 +1321,22 @@ def tool_list_provider_balances(args: dict) -> dict:
                 "balances": balances,
                 "quota_pools": quota_pools,
                 "quota_windows": provider_balance.derive_quota_windows(quota_pools),
+                "summary_kind": summary["summary_kind"],
+                "status_text": summary["status_text"],
+                "summary_text": summary["summary_text"],
+                "summary_value_text": summary["summary_value_text"],
+                "attentions": summary["attentions"],
             }
         )
+    entries = (payload or {}).get("providers") or []
     return {
         "ok": True,
         "sampled_at": (payload or {}).get("sampled_at"),
         "providers": rows,
         "returned": len(rows),
+        "overview": provider_balance.overview_balance_summary(entries),
         "refresh": refresh,
-        "note": "查询最新快照；仅在用户发起查询/刷新时，对查询范围内缺失或超过 5 分钟的支持类接入方自动刷新一次并重读，新鲜或不支持模板的接入方不发上游请求。",
+        "note": "查询最新快照并汇总概览计数、单接入方摘要与关注项；查询时对查询范围内缺失或超过 5 分钟的支持类接入方自动刷新一次并重读，新鲜或不支持模板的接入方不发上游请求。以上为上游接入方余额与套餐额度，不是网关本地配额、平台积分账本或估算花费。",
     }
 
 
@@ -2704,7 +2712,7 @@ READ_TOOLS = [
     },
     {
         "name": "list_credit_packs",
-        "summary": "积分包与充值目录：各条目版本、名称、类型（pack 固定积分包 / balance_topup 充值余额 / extra_usage 额外用量）、币种、价格与面额、有效期、购买限制、资格、应用（优先级 / 超包豁免 / 自动扣款）与退款配置、生效期和状态；可按 id / provider_id / kind 过滤。",
+        "summary": "平台积分账本与积分包目录：各条目版本、名称、类型（pack 固定积分包 / balance_topup 充值余额 / extra_usage 额外用量）、币种、价格与面额、有效期、购买限制、资格、应用（优先级 / 超包豁免 / 自动扣款）与退款配置、生效期和状态；可按 id / provider_id / kind 过滤。属于平台积分账本口径，不是上游接入方账户余额或套餐额度。",
         "properties": {
             "id": {"type": "string", "description": "只看这个积分包条目编号；不给就全列"},
             "provider_id": {"type": "string", "description": "只看这个服务商编号；不给就全列"},
@@ -2806,7 +2814,7 @@ READ_TOOLS = [
     },
     {
         "name": "list_provider_balances",
-        "summary": "上游余额与套餐额度最新快照：各接入方的模板支持状态、最近成功查询时间、余额项（剩余 / 已用 / 总额 / 币种）与套餐额度池。查询时读取最新快照；仅在用户发起查询 / 刷新时，对查询范围内缺失或超过 5 分钟的支持类接入方按页面同一规则自动刷新一次并重读，不提供强制刷新参数。",
+        "summary": "上游余额与套餐额度最新快照与摘要：各接入方模板支持状态、最近成功查询时间、余额项（剩余 / 已用 / 总额 / 币种）与套餐额度池，以及单接入方摘要文案、关注项与顶层概览计数（已查询 / 余额不足 / 额度 ≥80% / 失败）。查询时读取最新快照；对查询范围内缺失或超过 5 分钟的支持类接入方按页面同一规则自动刷新一次并重读，不提供强制刷新参数。以上为上游接入方账户余额与套餐额度，不是网关本地配额、平台积分账本或估算花费。",
         "properties": {
             "provider_ids": {
                 "type": "string",
@@ -2906,7 +2914,7 @@ READ_TOOLS = [
     },
     {
         "name": "usage_summary",
-        "summary": "按统计时区自然日汇总调用数与令牌，可按日期 / 组织 / 项目 / 应用 / 密钥 / 用户 / 团队 / Agent / 模型 / 服务商分组。",
+        "summary": "按统计时区自然日汇总本地用量与估算花费（调用数与令牌），可按日期 / 组织 / 项目 / 应用 / 密钥 / 用户 / 团队 / Agent / 模型 / 服务商分组。属于网关本地口径，不是上游接入方账户余额或套餐额度。",
         "properties": {
             "window_days": {"type": "integer", "description": "最近多少个自然日（含今日，按统计时区），默认 1，最多 366"},
             "window_hours": {"type": "integer", "description": "兼容旧参数：按小时换算成天数（最多 720 小时）"},
@@ -3036,7 +3044,7 @@ READ_TOOLS = [
     },
     {
         "name": "list_quotas",
-        "summary": "V1.2 配额与限流策略：组织 / 项目 / 密钥三级、周期、请求 / 令牌 / 金额上限、速率限制、软硬限与当前用量占比。",
+        "summary": "网关本地配额与限流策略：组织 / 项目 / 密钥三级、周期、请求 / 令牌 / 金额上限、速率限制、软硬限与当前用量占比。属于网关本地配额口径，不是上游接入方账户余额或套餐额度。",
         "properties": {},
         "required": [],
         "handler": tool_list_quotas,

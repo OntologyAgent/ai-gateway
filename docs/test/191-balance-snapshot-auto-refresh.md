@@ -70,3 +70,15 @@
 - 读文件 | `docs/design/191-balance-snapshot-auto-refresh.md`、`aigateway-admin/server/system/provider_balance.py`、`aigateway-admin/server/chat/tools.py:1202-1270`、`:2595-2605`、`aigateway-admin/server/chat/a2ui.py:1511-1568`、`aigateway-admin/src/lib/providerBalance.ts:202-246`、`:1730-1776` | 仓库设计、后端与前端 | 页面线 5 分钟规则与自动刷新已实现；对话工具只读快照、无刷新与 A2UI 刷新标题 | 2026-12-31
 - 读文件 | `aigateway-admin/tests/backend/test_chat_ops_coverage.py:198-245`、`aigateway-admin/tests/frontend/providerBalance.test.mjs:924-1043`、`aigateway-admin/scripts/check-provider-balance.mjs:1040-1690` | 仓库测试与回归脚本 | 既有余额工具/A2UI 测试、页面自动刷新纯函数与五页回归写法 | 2026-12-31
 - 读文件 | `docs/feature-map.md`（FM-03、FM-04、FM-05、FM-22、FM-37、FM-48） | 仓库文档 | 页面操作路径与 verify-app 功能编号 | 2026-12-31
+
+## 适配说明（2026-12-31 合 main #187 设计后测试维护）
+
+- `tests/backend/test_chat_balance_auto_refresh.py::test_ac2_a2ui_refresh_title_columns_failure_reason_and_query_time` 原断言 `len(blocks)==1` 且 `blocks[0]` 为「上游余额与额度」表；按 #187 已审设计/测试（`docs/design/187-balance-summary-chat.md`、`docs/test/187-balance-summary-chat.md`）A2UI 将在余额表前增加概览摘要 Text / 需关注 Table、表后增加本地口径 LOCAL_NOTE Text，原断言与新契约冲突。已迁移（不改产品/不削弱 #191 原断言强度）：
+  1. 按标题前缀「上游余额与额度」定位唯一余额表（`component=Table`），不再假设只有 1 个块或 `blocks[0]`；保留刷新摘要标题（含「刷新」/「2」/失败提示）、列 `BALANCE_COLUMNS`、失败原因文案、查询时间、不伪造 0/—、零泄露等全部 #191 断言。
+  2. 手工构造的 `failure_result` / `failed_result` 行补齐 #187 行内字段（`support_label`/`unsupported_reason`/`unsupported_reason_text`/`error_text`/`quota_windows`/`summary_text`/`attentions`）并同步顶层 `overview`（counts/counts_text/no_queries/no_attention/empty/attention_total/attention），与真实 `list_provider_balances` 工具结果一致。
+  3. 未触发刷新场景同样按标题定位余额表并保留列断言。
+- 复跑（本地 `ad1029a7` 之上）：`.venv/bin/python -m unittest tests.backend.test_chat_balance_auto_refresh tests.backend.test_subscription_quota_window_chat tests.backend.test_chat_read_tools_coverage tests.backend.test_chat_api -v` → Ran 47 tests OK。
+
+- 补修订（2026-12-31，基于 `0aa31fa0`）：`test_ac3_specified_scope_ignores_unknown_and_whitelists_rows` 的 `list_provider_balances` 行键精确集合补入 #187 设计/测试新增五个行字段：`summary_kind`、`status_text`、`summary_text`、`summary_value_text`、`attentions`（与 `docs/test/187-balance-summary-chat.md` 的 `test_summary_fields_and_attentions_follow_page_rules` 一致；仍保持精确集合断言强度，无其它字段全集锁定）。
+
+- 再补修订（2026-12-31，基于 `ef8e6a66`）：`tests/backend/test_chat_ops_coverage.py::test_provider_balances_tool_and_a2ui` 原断言 `blocks[0]["title"].startswith("上游余额与额度")` / `blocks[0]["rows"][0][3]`；#187 实现后余额表前有概览 Text 块，改为按 `component=="Table"` 且标题前缀「上游余额与额度」定位唯一余额表（保留原标题前缀、列/单元格「100.5/200 CNY」断言强度）。

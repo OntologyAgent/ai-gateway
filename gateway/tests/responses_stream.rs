@@ -104,6 +104,41 @@ fn sequence_numbers(text: &str) -> Vec<u64> {
         .collect()
 }
 
+/// #294：下游每一帧的 event: 与 data.type 都必须带官方 `response.` 前缀且无短名。
+fn assert_official_response_frames(text: &str) {
+    const SHORT: [&str; 12] = [
+        "output_item.added",
+        "output_item.done",
+        "content_part.added",
+        "content_part.done",
+        "output_text.delta",
+        "output_text.done",
+        "function_call_arguments.delta",
+        "function_call_arguments.done",
+        "reasoning_summary_part.added",
+        "reasoning_summary_part.done",
+        "reasoning_summary_text.delta",
+        "reasoning_summary_text.done",
+    ];
+    for frame in frames(text) {
+        let Some(event) = frame.event else { continue };
+        assert!(
+            event.starts_with("response."),
+            "事件名必须带官方 response. 前缀：{event} body={text}"
+        );
+        assert!(
+            !SHORT.contains(&event.as_str()),
+            "不得输出短名事件：{event} body={text}"
+        );
+        let payload: Value = serde_json::from_str(&frame.data).expect("data 是 JSON");
+        assert_eq!(
+            payload["type"],
+            json!(event),
+            "data.type 必须与 event: 行一致：{event}"
+        );
+    }
+}
+
 /// 按事件类型取第一个载荷。
 fn first_payload(text: &str, event: &str) -> Value {
     frames(text)
@@ -164,19 +199,20 @@ async fn stream_text_produces_full_lifecycle_and_done() {
         post_stream(&gw, r#"{"model":"gpt-5","input":"hi","stream":true}"#).await;
     assert_eq!(status, 200, "text={text}");
     assert!(request_id.is_some(), "流式响应也要带 x-request-id");
+    assert_official_response_frames(&text);
 
     assert_eq!(
         event_types(&text),
         vec![
             "response.created",
             "response.in_progress",
-            "output_item.added",
-            "content_part.added",
-            "output_text.delta",
-            "output_text.delta",
-            "output_text.done",
-            "content_part.done",
-            "output_item.done",
+            "response.output_item.added",
+            "response.content_part.added",
+            "response.output_text.delta",
+            "response.output_text.delta",
+            "response.output_text.done",
+            "response.content_part.done",
+            "response.output_item.done",
             "response.completed",
         ]
     );
@@ -272,8 +308,9 @@ async fn stream_tool_arguments_concatenate_into_valid_json() {
     let (status, text, _) =
         post_stream(&gw, r#"{"model":"gpt-5","input":"hi","stream":true}"#).await;
     assert_eq!(status, 200, "text={text}");
+    assert_official_response_frames(&text);
 
-    let added = first_payload(&text, "output_item.added");
+    let added = first_payload(&text, "response.output_item.added");
     assert_eq!(added["item"]["type"], json!("function_call"));
     assert_eq!(added["item"]["id"], json!("toolu_1"));
     assert_eq!(added["item"]["call_id"], json!("toolu_1"));
@@ -281,7 +318,7 @@ async fn stream_tool_arguments_concatenate_into_valid_json() {
 
     let concatenated: String = frames(&text)
         .iter()
-        .filter(|frame| frame.event.as_deref() == Some("function_call_arguments.delta"))
+        .filter(|frame| frame.event.as_deref() == Some("response.function_call_arguments.delta"))
         .map(|frame| {
             serde_json::from_str::<Value>(&frame.data).expect("JSON")["delta"]
                 .as_str()
@@ -293,11 +330,11 @@ async fn stream_tool_arguments_concatenate_into_valid_json() {
     let parsed: Value = serde_json::from_str(&concatenated).expect("拼起来是合法 JSON");
     assert_eq!(parsed["city"], json!("北京"));
 
-    let done = first_payload(&text, "function_call_arguments.done");
+    let done = first_payload(&text, "response.function_call_arguments.done");
     assert_eq!(done["arguments"], json!(concatenated));
 
     // 完成态 item 与非流式同形。
-    let item_done = first_payload(&text, "output_item.done");
+    let item_done = first_payload(&text, "response.output_item.done");
     assert_eq!(item_done["item"]["type"], json!("function_call"));
     assert_eq!(item_done["item"]["status"], json!("completed"));
     assert_eq!(item_done["item"]["arguments"], json!(concatenated));
@@ -333,6 +370,7 @@ async fn early_eof_writes_response_failed_without_done() {
     let (status, text, _) =
         post_stream(&gw, r#"{"model":"gpt-5","input":"hi","stream":true}"#).await;
     assert_eq!(status, 200, "响应头早已发出，状态码仍是 200：{text}");
+    assert_official_response_frames(&text);
 
     let types = event_types(&text);
     assert_eq!(
@@ -387,6 +425,7 @@ async fn upstream_error_event_writes_response_failed() {
     let (status, text, _) =
         post_stream(&gw, r#"{"model":"gpt-5","input":"hi","stream":true}"#).await;
     assert_eq!(status, 200, "text={text}");
+    assert_official_response_frames(&text);
 
     let types = event_types(&text);
     assert_eq!(types.iter().filter(|t| *t == "response.failed").count(), 1);

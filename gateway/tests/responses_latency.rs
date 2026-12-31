@@ -470,23 +470,27 @@ fn assert_integrity(frames: &[Frame], run: usize) {
 
     // 2. 事件类型序列固定：多一个少一个都是伪造或丢失。
     let types: Vec<&str> = events.iter().map(|(event, _)| *event).collect();
+    assert!(
+        types.iter().all(|event| event.starts_with("response.")),
+        "第 {run} 次：事件名必须带官方 response. 前缀：{types:?}"
+    );
     assert_eq!(
         types,
         vec![
             "response.created",
             "response.in_progress",
-            "output_item.added",
-            "content_part.added",
-            "output_text.delta",
-            "output_text.delta",
-            "output_text.done",
-            "content_part.done",
-            "output_item.done",
-            "output_item.added",
-            "function_call_arguments.delta",
-            "function_call_arguments.delta",
-            "function_call_arguments.done",
-            "output_item.done",
+            "response.output_item.added",
+            "response.content_part.added",
+            "response.output_text.delta",
+            "response.output_text.delta",
+            "response.output_text.done",
+            "response.content_part.done",
+            "response.output_item.done",
+            "response.output_item.added",
+            "response.function_call_arguments.delta",
+            "response.function_call_arguments.delta",
+            "response.function_call_arguments.done",
+            "response.output_item.done",
             "response.completed",
         ],
         "第 {run} 次：事件序列不对"
@@ -510,7 +514,7 @@ fn assert_integrity(frames: &[Frame], run: usize) {
     // 4. 文本增量完整且顺序正确。
     let deltas: Vec<&str> = events
         .iter()
-        .filter(|(event, _)| *event == "output_text.delta")
+        .filter(|(event, _)| *event == "response.output_text.delta")
         .map(|(_, value)| value["delta"].as_str().expect("delta 是字符串"))
         .collect();
     assert_eq!(deltas, vec!["Hel", "lo"], "第 {run} 次：文本增量丢失或重排");
@@ -518,7 +522,7 @@ fn assert_integrity(frames: &[Frame], run: usize) {
     // 5. 工具入参增量拼成合法 JSON。
     let arguments: String = events
         .iter()
-        .filter(|(event, _)| *event == "function_call_arguments.delta")
+        .filter(|(event, _)| *event == "response.function_call_arguments.delta")
         .map(|(_, value)| value["delta"].as_str().expect("delta 是字符串").to_string())
         .collect();
     let parsed: Value = serde_json::from_str(&arguments)

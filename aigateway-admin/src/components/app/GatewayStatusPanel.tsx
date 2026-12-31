@@ -1,7 +1,9 @@
 import { LogOut, UserRound } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { ActionConfirmDialog } from "@/components/app/ActionConfirmDialog";
 import { useGatewayStatus } from "@/hooks/use-gateway-status";
+import { useWriteConfirm } from "@/hooks/use-write-confirm";
 import { logout, type Account } from "@/lib/auth";
 import { useCan } from "@/lib/permissions";
 import { activeReloadFailure, dbErrorText, type ReloadOutcome } from "@/lib/pendingNotice";
@@ -54,14 +56,38 @@ function summarize(state: GatewayState | null, reloadOutcome: ReloadOutcome | nu
 
 export function GatewayStatusPanel({ account }: { account?: Account | null }) {
   const { state, reloading, reloadOutcome, reload, refresh } = useGatewayStatus();
+  const writer = useWriteConfirm();
   const can = useCan();
   const canStatus = can("system.read");
   const canReload = can("reload.run");
   const view = summarize(state, reloadOutcome);
   const label = reloading ? "重载中…" : view.label;
 
+  const openReload = () => {
+    writer.open({
+      kind: "reload",
+      target: "gateway",
+      params: {},
+      title: "重载网关",
+      description: "重新读取登记库并原子替换网关内存快照；失败时保留旧快照，成功或失败都会记一行重载审计。",
+      confirmLabel: "确认重载",
+      execute: async ({ token }) => {
+        const result = await reload({ confirmToken: token });
+        if (!result.ok) return { ok: false, failure: result.detail || "重载失败" };
+        return {
+          ok: true,
+          message:
+            "网关已重载" +
+            (typeof result.loadedEndpointCount === "number" ? "，当前加载 " + result.loadedEndpointCount + " 个接入点" : ""),
+          reload: { called: true, ok: true, endpoint_count: result.loadedEndpointCount },
+        };
+      },
+    });
+  };
+
   return (
-    <div className="group-data-[collapsible=icon]:hidden">
+    <>
+      <div className="group-data-[collapsible=icon]:hidden">
       {canStatus ? (
         <div className="flex h-8 items-center gap-2 px-1" title={view.detail}>
           <span className={cn("size-2 shrink-0 rounded-full", DOT[view.tone])} />
@@ -71,7 +97,7 @@ export function GatewayStatusPanel({ account }: { account?: Account | null }) {
               size="sm"
               variant="ghost"
               disabled={reloading}
-              onClick={view.action === "重载" ? () => void reload() : () => void refresh()}
+              onClick={view.action === "重载" ? openReload : () => void refresh()}
               className={cn(
                 "ml-auto h-6 rounded-md px-1.5 text-[length:var(--text-caption)] font-medium",
                 view.tone === "bad" ? BUTTON.bad : BUTTON.warn,
@@ -112,7 +138,9 @@ export function GatewayStatusPanel({ account }: { account?: Account | null }) {
           <LogOut className="size-3" />
         </button>
       </div>
-    </div>
+      </div>
+      <ActionConfirmDialog {...writer.dialogProps} />
+    </>
   );
 }
 

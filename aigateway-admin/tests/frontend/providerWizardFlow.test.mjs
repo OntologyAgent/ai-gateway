@@ -25,6 +25,7 @@ const { buildChatFormOutcome } = await import("../../src/lib/chatFormOps.ts");
 const { formErrorMap } = await import("../../src/lib/formValidation.ts");
 const { confirmCardReady, describeModelImpact } = await import("../../src/lib/impact.ts");
 const { reloadDisplayAfterRetry, reloadDisplayFromApply, reloadDisplayText } = await import("../../src/lib/changeResult.ts");
+const { credentialStateOf } = await import("../../src/lib/providers.ts");
 
 const sourceRoot = fileURLToPath(new URL("../../src", import.meta.url));
 
@@ -455,4 +456,94 @@ test("回归 #243：确认卡三项门禁与重载结果保持", () => {
   assert.match(dialog, /reloadGatewayState\s*\(/, "重试重载经共享 previewConfirm/reloadGatewayState（#235）");
   assert.match(sharedDialog, /重试重载/, "共享确认卡提供重试重载入口");
   assert.match(sharedDialog, /retryReload\s*\(/, "共享确认卡重试只重载不重复落库");
+});
+
+
+// ─── #201 UAT 三项缺陷回归（2027-01-01） ─────────────────────────────────────
+
+test("回归 #201 无线路未存库接入方判缺密钥，已有线路但读不到凭证清单才为 unknown", () => {
+  const base = { id: "pv-201", credential_mode: "env", credential_ref: "PV_201_API_KEY", credential_fingerprint: null };
+  assert.equal(
+    credentialStateOf(base, new Set(), [], new Map()),
+    "missing",
+    "无线路且未存库接入方不在网关已加载凭证清单里，必须判缺密钥，不能显示凭证状态未知",
+  );
+  assert.equal(
+    credentialStateOf(base, new Set(), [{ id: "ep-1" }], new Map()),
+    "unknown",
+    "已有线路但读不到网关凭证清单时保持 unknown（#203 口径）",
+  );
+  assert.equal(credentialStateOf(base, new Set(), [], new Map([["PV_201_API_KEY", true]])), "env");
+  assert.equal(credentialStateOf(base, new Set(), [], new Map([["PV_201_API_KEY", false]])), "missing");
+  assert.equal(
+    credentialStateOf({ ...base, credential_mode: "stored", credential_fingerprint: "sha256:abcd" }, new Set(), [], new Map()),
+    "stored",
+  );
+  assert.equal(
+    credentialStateOf({ ...base, credential_mode: "stored", credential_fingerprint: null }, new Set(), [], new Map()),
+    "missing",
+  );
+  for (const page of ["pages/Providers.tsx", "pages/ProviderDetail.tsx"]) {
+    const source = readSource(page);
+    assert.ok(source.includes("录入密钥"), `${page} 缺密钥接入方必须显示「录入密钥」入口`);
+  }
+  const providers = readSource("pages", "Providers.tsx");
+  assert.ok(providers.includes("缺线路"), "缺线路提示与刷新保留");
+  assert.ok(providers.includes("缺密钥"), "缺密钥汇总/提示保留");
+});
+
+test("回归 #201 两段向导首段确认卡不误显无线路提示，真实无线路场景才提示", () => {
+  const buildProviderWizardSubmit = exportedWizard("buildProviderWizardSubmit");
+  const hasLineOps = exportedWizard("hasLineOps");
+  const models = [{ id: "deepseek-flash", name: "" }];
+  const twoStage = buildProviderWizardSubmit(
+    wizardInput({ models, selectedModels: new Set(["deepseek-flash"]) }),
+  );
+  assert.ok("ops" in twoStage, twoStage.notice);
+  const [create, ...rest] = twoStage.ops;
+  assert.equal(create.op, "provider.upsert");
+  assert.equal(hasLineOps([create]), false, "首段只有 provider.upsert，不含线路操作");
+  assert.equal(hasLineOps(rest), true, "次段含 endpoint.upsert 线路操作");
+  const dialog = readSource("components/app/PlanApplyDialog.tsx");
+  assert.match(
+    dialog,
+    /report\.ok && !hasLineOps\(ops \?\? \[\]\) && !hasLineOps\(followingOps \?\? \[\]\)/,
+    "无线路提示仅在当前段与后续段都不含 endpoint.upsert 时显示",
+  );
+  for (const page of ["pages/Providers.tsx", "pages/Subscriptions.tsx"]) {
+    const source = readSource(page);
+    assert.match(
+      source,
+      /followingOps=\{queue\.slice\(1\)\.flatMap\(\(step\) => step\.ops\)\}/,
+      `${page} 多段队列向确认卡传入后续段 ops`,
+    );
+  }
+  const noLines = buildProviderWizardSubmit(wizardInput({ models: [], selectedModels: new Set() }));
+  assert.ok("ops" in noLines, noLines.notice);
+  const noLineOps = noLines.ops.filter((op) => op.op === "endpoint.upsert");
+  assert.equal(noLineOps.length, 0, "模型不可用仅建接入方与密钥时确实无线路 ops，此时才显示无线路提示");
+});
+
+test("回归 #201 向导密钥过短/含空白/控制字符在首段确认前被拒并停在向导零变化", () => {
+  const buildProviderWizardSubmit = exportedWizard("buildProviderWizardSubmit");
+  const models = [{ id: "deepseek-flash", name: "" }];
+  const base = { models, selectedModels: new Set(["deepseek-flash"]) };
+  for (const [secret, expected] of [
+    ["short", "密钥至少 8 个字符"],
+    ["sk-test", "密钥至少 8 个字符"],
+    ["sk-201 secret", "密钥里不能有空白或控制字符（多半是复制时带了换行）"],
+    ["sk-201\nsecret", "密钥里不能有空白或控制字符（多半是复制时带了换行）"],
+    ["sk-201\tsecret", "密钥里不能有空白或控制字符（多半是复制时带了换行）"],
+  ]) {
+    const outcome = buildProviderWizardSubmit(wizardInput({ ...base, secret }));
+    assert.equal(outcome.notice, expected, `密钥 ${JSON.stringify(secret)} 应被首段前置校验拒绝：${expected}`);
+    assert.equal("ops" in outcome, false, "校验失败不生成任何 ops（停在向导零变化）");
+  }
+  const tooLong = buildProviderWizardSubmit(wizardInput({ ...base, secret: "sk-" + "a".repeat(510) }));
+  assert.match(tooLong.notice ?? "", /密钥太长/, "超过 512 字符被拒");
+  assert.equal("ops" in tooLong, false);
+  const ok = buildProviderWizardSubmit(wizardInput({ ...base, secret: "sk-test-secret" }));
+  assert.ok("ops" in ok, ok.notice);
+  const secretOp = ok.ops.find((op) => op.op === "provider.set_secret");
+  assert.equal(secretOp.secret, "sk-test-secret", "合法 >=8 字符密钥通过并原样进次段");
 });

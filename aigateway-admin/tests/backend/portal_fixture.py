@@ -35,9 +35,18 @@ class FakeGatewayResponse:
         return self._payload
 
 
+DEFAULT_GATEWAY_SNAPSHOT = {
+    "loaded_at": "2026-12-30T00:00:00Z",
+    "in_sync": True,
+    "changed_categories": [],
+    "db_error_text": None,
+}
+
+
 class FakeGatewayClient:
-    def __init__(self, response):
+    def __init__(self, response, snapshot=None):
         self.response = response
+        self.snapshot = snapshot
         self.calls = []
 
     async def __aenter__(self):
@@ -46,9 +55,56 @@ class FakeGatewayClient:
     async def __aexit__(self, *exc):
         return False
 
+    async def get(self, url, headers=None):
+        self.calls.append((url, headers, None))
+        if self.snapshot is not None:
+            return self.snapshot
+        return FakeGatewayResponse(200, dict(DEFAULT_GATEWAY_SNAPSHOT))
+
     async def post(self, url, headers=None, json=None):
         self.calls.append((url, headers, json))
         return self.response
+
+
+def expected_chat_tool_count(role: str | None) -> int:
+    """按权限矩阵推导 `/api/chat/info` 对该角色应返回的工具数，避免硬编码全局计数漂移。"""
+    from server.auth import permissions as perm
+    from server.chat import routes as chat_routes
+    from server.chat import tools as chat_tools
+    from server.chat import write as chat_write
+
+    full_audit = perm.audit_filter_for(role) is None
+    total = 0
+    for item in chat_tools.DECLARATIONS:
+        name = item["name"]
+        if not perm.evaluate(role, perm.READ_TOOL_ACTIONS.get(name, "")).allowed:
+            continue
+        if name == "list_auth_events" and not full_audit:
+            continue
+        total += 1
+    for item in chat_write.tool_schemas():
+        name = item["function"]["name"]
+        kind = name[len("propose_"):] if name.startswith("propose_") else ""
+        if name in chat_routes.PROPOSAL_DECISION_TOOLS:
+            if (
+                perm.evaluate(role, "config.write").allowed
+                or perm.evaluate(role, "price.write").allowed
+            ):
+                total += 1
+            continue
+        action = perm.WRITE_KIND_ACTIONS.get(kind)
+        if action and perm.evaluate(role, action).allowed:
+            if all(
+                perm.evaluate(role, extra).allowed
+                for extra in perm.WRITE_KIND_EXTRA_ACTIONS.get(kind, ())
+            ):
+                total += 1
+    if (
+        perm.evaluate(role, "config.write").allowed
+        or perm.evaluate(role, "key.write").allowed
+    ):
+        total += 1
+    return total
 
 
 class PortalTestBase(unittest.IsolatedAsyncioTestCase):
@@ -224,6 +280,9 @@ class PortalTestBase(unittest.IsolatedAsyncioTestCase):
             "session_id": "s1",
         }
         self.fake_client = FakeGatewayClient(FakeGatewayResponse(200, {"ok": True}))
+        self.gateway_patch = mock.patch.object(
+            main, "_gateway_client", side_effect=lambda timeout=10.0: self.fake_client
+        )
         self.patches = [
             mock.patch.object(auth_context, "_AUTH_STORE", self.store),
             mock.patch.object(auth_context, "_AUTH_STORE_CHECKED", True),
@@ -237,7 +296,7 @@ class PortalTestBase(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(main, "GATEWAY_ADMIN_TOKEN", "token"),
             mock.patch.object(main, "_session", side_effect=lambda request: self.ctx),
             mock.patch.object(main, "_role_of", side_effect=self._role_of),
-            mock.patch.object(main, "_gateway_client", side_effect=lambda timeout=10.0: self.fake_client),
+            self.gateway_patch,
         ]
         for p in self.patches:
             p.start()

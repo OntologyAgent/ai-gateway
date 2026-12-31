@@ -1,9 +1,12 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Loader2, RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { ActionConfirmDialog } from "@/components/app/ActionConfirmDialog";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import { useWriteConfirm } from "@/hooks/use-write-confirm";
+import type { ConfirmActionResult } from "@/lib/confirm";
 import { UsageRebuildConfirmDialog } from "@/components/app/UsageRebuildConfirmDialog";
 import { fetchSystemConfig, type SystemConfig } from "@/lib/changes";
 import { fetchUsageHealth, fetchUsageTimezone, type UsageHealthInfo, type UsageTimezoneInfo } from "@/lib/usage";
@@ -90,7 +93,7 @@ function StoreRow({ label, store, writable }: { label: string; store: StoreSchem
         migration +
         declared +
         " · 最近迁移：" +
-        (store.last_migration_at ? startedLabel(store.last_migration_at) : "无记录")
+        (store.last_migration_at ? startedLabel(store.last_migration_at) : "无迁移记录")
       }
     />
   );
@@ -111,7 +114,7 @@ function DatabaseCard({ state, onRefresh }: { state: GatewaySchemaState | null; 
       </div>
       {!state ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : state.kind === "ok" ? (
         <>
@@ -127,7 +130,7 @@ function DatabaseCard({ state, onRefresh }: { state: GatewaySchemaState | null; 
             />
           ) : null}
           <p className="border-t border-border/50 py-2.5 text-[length:var(--text-caption)] text-faint">
-            「齐全」只看本版本要读写的表和列在不在。「最近迁移」取自库里的 schema_migrations 表，没有就是没跑过迁移。
+            「齐全」只看本二进制要读写的表和列在不在。「最近迁移」取自库里的 schema_migrations 表，没有就是没跑过迁移。
             迁移只在命令行跑：<code className="font-mono">admin migrate --registry … --keys … --usage …</code>，管理面不提供按钮；
             改库之前会先备份，失败按备份还原。
           </p>
@@ -175,7 +178,7 @@ function EnvCard({ state, onRefresh }: { state: GatewayConfigState | null; onRef
       </div>
       {!state ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : state.kind === "ok" ? (
         <>
@@ -256,7 +259,7 @@ function UsageTimezoneCard({
         <Row label="状态" value={error} warn />
       ) : !info ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : (
         <>
@@ -282,7 +285,7 @@ function UsageTimezoneCard({
           ) : null}
           {rebuilding ? (
             <div className="mb-2 flex items-center gap-2 rounded-ctl border border-border bg-white/70 px-3 py-2 text-[length:var(--text-table)] text-ink-2">
-              <Loader2 className="size-3.5 animate-spin" /> 日汇总正在重建中，期间用量汇总查询不可用…
+              <Loader2 animated={false} className="size-3.5 animate-spin" /> 日汇总正在重建中，期间用量汇总查询不可用…
             </div>
           ) : null}
           <div className="flex flex-wrap items-center gap-2 py-2.5">
@@ -401,7 +404,7 @@ function UsageChannelHealthCard({
         <Row label="状态" value={error} warn />
       ) : !info || !gateway ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : !gateway.ok ? (
         <Row
@@ -472,7 +475,7 @@ function CapacityHealthCard({
         <Row label="状态" value={error} warn />
       ) : !info || !usageDb || !gateway ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : (
         <>
@@ -521,25 +524,42 @@ function BackupCard({
   const canWrite = can("ops.run");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const writer = useWriteConfirm();
 
-  const create = async () => {
-    setBusy(true);
+  const create = () => {
     setNotice(null);
-    setActionError(null);
-    try {
-      const result = await createSystemBackup();
-      setNotice(result.report.bundle ? "已生成备份目录 " + result.report.bundle : "备份完成");
-      onRefresh();
-    } catch (e) {
-      setActionError(e instanceof Error ? e.message : "备份失败");
-    } finally {
-      setBusy(false);
-    }
+    writer.open({
+      kind: "backup",
+      target: "backups",
+      params: {},
+      title: "确认立即备份",
+      description:
+        "把登记库、身份库、用量库与管理库用 SQLite 一致快照写入所有备份目录，并生成带清单与 SHA-256 的备份包；不返回明文。恢复只在停机窗口用命令行 admin restore，本页不提供恢复。",
+      confirmLabel: "确认备份",
+      execute: async ({ token }): Promise<ConfirmActionResult> => {
+        setBusy(true);
+        try {
+          const result = await createSystemBackup(token);
+          return {
+            ok: true,
+            message: result.report.bundle ? "已生成备份目录 " + result.report.bundle : "备份完成",
+          };
+        } catch (e) {
+          return { ok: false, failure: e instanceof Error ? e.message : "备份失败" };
+        } finally {
+          setBusy(false);
+        }
+      },
+      onDone: (res) => {
+        setNotice(res.message ?? "备份完成");
+        onRefresh();
+      },
+    });
   };
 
   return (
-    <section className="glass rounded-card px-5 py-4">
+    <>
+      <section className="glass rounded-card px-5 py-4">
       <div className="mb-1 flex items-center">
         <h2 className="text-[length:var(--text-page-desc)] font-medium">数据库备份</h2>
         <Button
@@ -554,7 +574,7 @@ function BackupCard({
         <Row label="状态" value={error} warn />
       ) : !state ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : (
         <>
@@ -599,7 +619,7 @@ function BackupCard({
             </div>
           ))}
           <div className="flex flex-wrap items-center gap-2 py-2.5">
-            <Button className="h-8" disabled={!canWrite || busy} onClick={() => void create()}>
+            <Button className="h-8" disabled={!canWrite || busy} onClick={create}>
               {busy ? "备份中…" : "立即备份"}
             </Button>
             <span className="text-[length:var(--text-caption)] text-faint">
@@ -607,10 +627,11 @@ function BackupCard({
             </span>
           </div>
           {notice ? <p className="text-[length:var(--text-table)] text-ok">{notice}</p> : null}
-          {actionError ? <p className="text-[length:var(--text-table)] text-warn">备份失败：{actionError}</p> : null}
         </>
       )}
-    </section>
+      </section>
+      <ActionConfirmDialog {...writer.dialogProps} />
+    </>
   );
 }
 
@@ -631,7 +652,7 @@ function GatewayCard({ state, onRefresh }: { state: GatewayVersionState | null; 
       </div>
       {!state ? (
         <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" /> 读取中…
+          <Loader2 animated={false} className="size-3.5 animate-spin" /> 读取中…
         </div>
       ) : state.kind === "ok" ? (
         <>
@@ -761,7 +782,7 @@ export function System() {
             <p className="py-6 text-center text-[length:var(--text-page-desc)] text-warn">读取失败：{error}</p>
           ) : !config ? (
             <div className="flex items-center justify-center gap-2 py-6 text-[length:var(--text-page-desc)] text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" /> 读取中…
+              <Loader2 animated={false} className="size-4 animate-spin" /> 读取中…
             </div>
           ) : (
             <>

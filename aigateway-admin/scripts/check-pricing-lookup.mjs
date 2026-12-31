@@ -9,17 +9,22 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { freePort, unreachableUrl, nowAnchor, utcSeconds, HOUR_MS, DAY_MS } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WORK = fs.mkdtempSync(path.join(os.tmpdir(), "agw-lookup-"));
 const ADMIN_DB = path.join(WORK, "admin.db");
 const REGISTRY_DB = path.join(WORK, "reg.db");
 const LOG_FILE = path.join(WORK, "admin.log");
-const PORT = 9400 + Math.floor(Math.random() * 400);
+const PORT = await freePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const GATEWAY_ADMIN = "lookup-regress-" + crypto.randomBytes(8).toString("hex");
 const children = [];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// 相对当前时刻生成价格生效时间与试算时点，不硬编码绝对日期。
+const ANCHOR = nowAnchor();
+const PAST_AT = utcSeconds(ANCHOR - 30 * DAY_MS);
+const SIM_AT = utcSeconds(ANCHOR - HOUR_MS);
 const logFd = fs.openSync(LOG_FILE, "a");
 process.env.ADMIN_DB = ADMIN_DB;
 
@@ -42,7 +47,7 @@ function startServer() {
       ...process.env,
       ADMIN_DB,
       GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
-      GATEWAY_BASE_URL: "http://127.0.0.1:9",
+      GATEWAY_BASE_URL: unreachableUrl(),
       GATEWAY_BIN: "",
       GATEWAY_REGISTRY_SQLITE_PATH: REGISTRY_DB,
       GATEWAY_KEYS_SQLITE_PATH: "",
@@ -137,7 +142,7 @@ try {
     input_price_micros: 300000,
     output_price_micros: 1200000,
     cache_read_price_micros: 6000,
-    effective_from: "2026-01-01T00:00:00Z",
+    effective_from: PAST_AT,
     note: "基础价",
   };
   const aliasOp = {
@@ -170,7 +175,7 @@ try {
     provider_id: "deepseek",
     model: aliasName,
     native_format: "anthropic_messages",
-    ts: "2026-12-16T00:00:00Z",
+    ts: SIM_AT,
     usage: { input_tokens: 1000, output_tokens: 500 },
   });
   const simBound = await postJson("/api/pricing/simulate", {
@@ -178,14 +183,14 @@ try {
     model: aliasName,
     native_format: "anthropic_messages",
     endpoint_id: "ds-1",
-    ts: "2026-12-16T00:00:00Z",
+    ts: SIM_AT,
     usage: { input_tokens: 1000, output_tokens: 500 },
   });
   const simUnpriced = await postJson("/api/pricing/simulate", {
     provider_id: "deepseek",
     model: "no-such-alias",
     native_format: "anthropic_messages",
-    ts: "2026-12-16T00:00:00Z",
+    ts: SIM_AT,
     usage: { input_tokens: 10 },
   });
   assert(aliasesApi.status === 200 && aliasRow && aliasRow.enabled === true && aliasRow.price_model === "deepseek-flash", "别名读接口应返回新建别名");
@@ -225,10 +230,10 @@ try {
   await page.locator("#alias-note").fill("界面新增");
   await page.getByRole("button", { name: "预览变更" }).click();
   const aliasDialog = page.locator('[role="dialog"]').filter({ hasText: "新建模型别名 ui-alias" });
-  await aliasDialog.locator("#reauth-password").waitFor({ timeout: 20000 });
+  await aliasDialog.locator("#action-confirm-password").waitFor({ timeout: 20000 });
   const aliasReview = await aliasDialog.innerText();
   assert(aliasReview.includes("不涉及（这份变更维护的是模型别名或接入点绑价）") && aliasReview.includes("不需要重载"), "别名确认框应说明模型影响与无需重载");
-  await aliasDialog.locator("#reauth-password").fill(TEST_PASSWORD);
+  await aliasDialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await aliasDialog.getByRole("button", { name: "确认并应用" }).click();
   await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
   const done1 = page.getByRole("button", { name: "完成" });
@@ -241,8 +246,8 @@ try {
 
   await page.locator('[data-testid="alias-toggle-ui-alias"]').click();
   const toggleDialog = page.locator('[role="dialog"]').filter({ hasText: "停用模型别名 ui-alias" });
-  await toggleDialog.locator("#reauth-password").waitFor({ timeout: 20000 });
-  await toggleDialog.locator("#reauth-password").fill(TEST_PASSWORD);
+  await toggleDialog.locator("#action-confirm-password").waitFor({ timeout: 20000 });
+  await toggleDialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await toggleDialog.getByRole("button", { name: "确认并应用" }).click();
   await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
   const done2 = page.getByRole("button", { name: "完成" });
@@ -257,7 +262,7 @@ try {
     provider_id: "deepseek",
     model: "ui-alias",
     native_format: "anthropic_messages",
-    ts: "2026-12-16T00:00:00Z",
+    ts: SIM_AT,
     usage: { input_tokens: 10 },
   });
   assert(simDisabled.body.lookup?.criterion === "unpriced" && simDisabled.body.lookup?.alias_applied === false, "停用别名不应参与判价");
@@ -276,10 +281,10 @@ try {
   await page.locator("#binding-note").fill("界面绑定");
   await page.getByRole("button", { name: "预览变更" }).click();
   const bindDialog = page.locator('[role="dialog"]').filter({ hasText: "绑定接入点价格 ds-2" });
-  await bindDialog.locator("#reauth-password").waitFor({ timeout: 20000 });
+  await bindDialog.locator("#action-confirm-password").waitFor({ timeout: 20000 });
   const bindReview = await bindDialog.innerText();
   assert(bindReview.includes("不涉及（这份变更维护的是模型别名或接入点绑价）") && bindReview.includes("不需要重载"), "绑价确认框应说明模型影响与无需重载");
-  await bindDialog.locator("#reauth-password").fill(TEST_PASSWORD);
+  await bindDialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await bindDialog.getByRole("button", { name: "确认并应用" }).click();
   await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
   const done3 = page.getByRole("button", { name: "完成" });
@@ -292,8 +297,8 @@ try {
 
   await page.locator('[data-testid="binding-remove-ds-2"]').click();
   const removeDialog = page.locator('[role="dialog"]').filter({ hasText: "解除接入点价格绑定 · ds-2" });
-  await removeDialog.locator("#reauth-password").waitFor({ timeout: 20000 });
-  await removeDialog.locator("#reauth-password").fill(TEST_PASSWORD);
+  await removeDialog.locator("#action-confirm-password").waitFor({ timeout: 20000 });
+  await removeDialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await removeDialog.getByRole("button", { name: "确认并应用" }).click();
   await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
   const done4 = page.getByRole("button", { name: "完成" });

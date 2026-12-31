@@ -3,6 +3,9 @@ import { chromium } from "playwright";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { postConfirmInPage } from "./confirm-helper.mjs";
+import { tempDir } from "./test-resources.mjs";
+const TMP_ARTIFACTS = tempDir("agw-milestone-a");
 
 const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -89,7 +92,7 @@ async function confirmApply(shot) {
 }
 
 await login();
-await page.evaluate(async () => { await fetch("/api/gateway/reload", { method: "POST" }); });
+await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
 await page.reload({ waitUntil: "networkidle" });
 await page.waitForTimeout(800);
 
@@ -100,13 +103,13 @@ await page.getByLabel("接入点编号").fill(EP);
 await page.getByLabel("客户端模型名").fill("deepseek-v4-pro");
 await page.getByLabel("上游模型名").fill("deepseek-v4-pro");
 await page.getByLabel("优先级").fill("44");
-await page.screenshot({ path: "/tmp/a-form.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "a-form.png") });
 await page.getByRole("button", { name: "预览变更" }).click();
 await page.getByText("确认并应用").waitFor({ timeout: 15000 });
 await page.waitForTimeout(300);
 out.preview = (await dialogText())?.slice(0, 260);
 await page.getByLabel("变更原因").fill("表单新增接入点");
-await page.screenshot({ path: "/tmp/a-preview.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "a-preview.png") });
 out.create = (await confirmApply())?.slice(0, 200);
 // WP5D-1 起：新增接入点命中官方计价模板时会自动打开官方计价草案 Sheet；本脚本不验证草案，打开时先关掉再继续
 const draftSheet = page.locator("[data-testid=official-pricing-draft-sheet]");
@@ -153,7 +156,7 @@ await page.getByLabel("基础地址").fill("http://api.example.com");
 await page.getByRole("button", { name: "预览变更" }).click();
 await page.waitForTimeout(1500);
 out.rejected = (await dialogText())?.slice(0, 320);
-await page.screenshot({ path: "/tmp/a-rejected.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "a-rejected.png") });
 await page.getByRole("button", { name: "取消" }).first().click();
 await page.waitForTimeout(400);
 
@@ -188,7 +191,7 @@ await page.waitForTimeout(600);
 out.missingKeyApply = (await dialogText())?.slice(0, 320);
 const snapshot = await page.evaluate(() => fetch("/api/gateway/status").then((r) => r.json()));
 out.missingKeyDiagnostics = (snapshot.diagnostics ?? []).filter((line) => line.includes("MISSING_KEY_FOR_TEST")).slice(0, 2);
-await page.screenshot({ path: "/tmp/a-missing-key.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "a-missing-key.png") });
 // 重载成功时确认卡的最后一步是「完成」；只有重载失败才会出现「关闭 / 重试重载」
 await page.getByRole("button", { name: "完成" }).first().click();
 await page.waitForTimeout(600);
@@ -207,17 +210,17 @@ out.cleanup = JSON.stringify(await applyOps([{ op: "provider.disable", id: PV_MI
 await page.goto(BASE + "/changes", { waitUntil: "networkidle" });
 await page.waitForTimeout(900);
 out.changes = (await mainText())?.slice(0, 700);
-await page.screenshot({ path: "/tmp/a-changes.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "a-changes.png") });
 
 await page.goto(BASE + "/pending", { waitUntil: "networkidle" });
 await page.waitForTimeout(900);
 out.pending = (await mainText())?.slice(0, 260);
-await page.screenshot({ path: "/tmp/a-pending.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "a-pending.png") });
 
 await page.goto(BASE + "/system", { waitUntil: "networkidle" });
 await page.waitForTimeout(600);
 out.system = (await mainText())?.slice(0, 200);
-await page.screenshot({ path: "/tmp/a-system.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "a-system.png") });
 
 // ── 12. 1280 宽度 ──
 await page.setViewportSize({ width: 1280, height: 900 });
@@ -227,13 +230,11 @@ out.overflow = await page.evaluate(() => {
   const main = document.querySelector("main");
   return { scrollW: main?.scrollWidth, clientW: main?.clientWidth, body: document.body.scrollWidth };
 });
-await page.screenshot({ path: "/tmp/a-1280.png" });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "a-1280.png") });
 
 // ── 13. 收尾：物理删除夹具并重载，库里只剩种子数据 ──
 cleanupFixtures();
-await page.evaluate(async () => {
-  await fetch("/api/gateway/reload", { method: "POST" });
-});
+await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
 await page.goto(BASE + "/upstreams", { waitUntil: "networkidle" });
 await page.waitForTimeout(900);
 // 接入方不在这页了（设计 4.5），收尾直接问接口：库里应当只剩种子那一家

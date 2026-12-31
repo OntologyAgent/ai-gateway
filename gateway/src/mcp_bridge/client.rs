@@ -234,6 +234,7 @@ pub async fn call_tool(
                 ),
                 crate::anthropic_chat::SOURCE_FORMAT,
                 crate::anthropic_chat::TARGET_FORMAT,
+                None,
             );
         }
     }
@@ -425,6 +426,7 @@ pub async fn call_tool_managed(
                 ),
                 crate::anthropic_chat::SOURCE_FORMAT,
                 crate::anthropic_chat::TARGET_FORMAT,
+                None,
             );
         }
     }

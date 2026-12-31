@@ -8,6 +8,7 @@ import { fetchBillingPlans } from "@/lib/billingPlans";
 import { parseJsonObjectField, RFC3339_SECONDS_RE } from "@/lib/formValidation";
 import { TRACKING_ID_RE, trackingRunTargetLabel } from "@/lib/trackingChat";
 import { deriveCredentialRef } from "@/lib/providers";
+import { buildRoutingPolicyOps } from "@/lib/routingPolicy";
 import {
   buildBillOp,
   buildBindingOp,
@@ -452,6 +453,7 @@ const TITLE_BUILDERS: Record<string, (ctx: FormContext) => string> = {
   key_revoke: (ctx) => "对话表单：吊销密钥 " + ctx.pick("id"),
   key_rotate: () => "对话表单：轮换密钥",
   setting_upsert: () => "对话表单：修改统计时区",
+  routing_policy_update: () => "对话表单：修改路由、超时与熔断策略",
   mcp_policy_update: () => "对话表单：修改 MCP 桥接治理策略",
   mcp_credential_set: (ctx) => "对话表单：设置 / 更换 MCP 凭证 " + ctx.pick("origin"),
   mcp_credential_remove: (ctx) => "对话表单：删除 MCP 凭证 " + ctx.pick("origin"),
@@ -905,6 +907,12 @@ const settingUpsert: OpsHandler = (ctx) => {
   return { ops: [{ op: "setting.upsert", key, value }] };
 };
 
+const routingPolicyUpdate: OpsHandler = (ctx) => {
+  const built = buildRoutingPolicyOps(ctx.values);
+  if (!built.ok) return { notice: built.error };
+  return { ops: built.ops };
+};
+
 const MCP_POLICY_NUMBERS: ReadonlyArray<readonly [string, number]> = [
   ["max_tool_rounds", 8],
   ["request_timeout_ms", 15000],
@@ -1208,6 +1216,7 @@ const OPS_HANDLERS: Record<string, OpsHandler> = {
   key_revoke: (ctx) => ({ ops: [{ op: "key.revoke", id: ctx.pick("id") }] }),
   key_rotate: keyRotate,
   setting_upsert: settingUpsert,
+  routing_policy_update: routingPolicyUpdate,
   mcp_policy_update: mcpPolicyUpdate,
   mcp_credential_set: mcpCredentialSet,
   mcp_credential_remove: mcpCredentialRemove,

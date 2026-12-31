@@ -49,8 +49,9 @@ def _plan_form_errors(body: dict, ops: list) -> list[dict]:
     for op in ops:
         if not isinstance(op, dict):
             continue
-        # mcp.policy 形状校验统一由 validate_v12_ops 给出 change_document_rejected（与网关同口径）。
-        if op.get("op") == "setting.upsert" and str(op.get("key") or "") == "mcp.policy":
+        # 只有 usage.day_offset 走表单预校验；其他设置键（含 mcp.policy）交 validate_v12_ops 与网关校验，
+        # 与网关同口径返回 change_document_rejected，避免时区规则误拦路由/超时/熔断设置。
+        if op.get("op") == "setting.upsert" and str(op.get("key") or "") != "usage.day_offset":
             continue
         kind = kind_by_op.get(op.get("op"))
         if not kind:

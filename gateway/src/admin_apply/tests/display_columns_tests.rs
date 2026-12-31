@@ -859,3 +859,125 @@ async fn provider_logo_and_color_invalid_values_are_rejected_without_write() {
         "非法输入被拒后原品牌色不变"
     );
 }
+
+/// AC-1/AC-2 网关第二道校验：重复模态/档位、档位上限与正整数都按字段拒绝，不静默去重。
+#[tokio::test]
+async fn display_values_reject_duplicates_limits_and_non_positive_integers() {
+    let pool = full_pool().await;
+    let display = DisplayColumns::detect(&pool).await;
+    let errors = |op: &Op| validate_op(op, display).join("；");
+
+    let duplicates = with_metadata(
+        endpoint("ds-1", 100),
+        Some(&["text", "image", "image"]),
+        None,
+        None,
+    );
+    let message = errors(&duplicates);
+    assert!(message.contains("input_modalities 有重复项"), "{message}");
+
+    let duplicate_levels = with_metadata(
+        endpoint("ds-1", 100),
+        None,
+        Some(&["low", "high", "low"]),
+        None,
+    );
+    let message = errors(&duplicate_levels);
+    assert!(message.contains("effort_levels 有重复项"), "{message}");
+
+    let mut too_many = with_metadata(endpoint("ds-1", 100), None, Some(&["low"]), None);
+    if let Op::EndpointUpsert { effort_levels, .. } = &mut too_many {
+        *effort_levels = Some((0..17).map(|index| format!("l{index}")).collect());
+    }
+    let message = errors(&too_many);
+    assert!(
+        message.contains("effort_levels 最多 16 项：17"),
+        "{message}"
+    );
+
+    let bad_default = with_metadata(
+        endpoint("ds-1", 100),
+        None,
+        Some(&["low", "high"]),
+        Some("High"),
+    );
+    let message = errors(&bad_default);
+    assert!(message.contains("effort_default 非法"), "{message}");
+
+    let mut zero_context = endpoint("ds-1", 100);
+    if let Op::EndpointUpsert { context_window, .. } = &mut zero_context {
+        *context_window = Some(0);
+    }
+    assert!(errors(&zero_context).contains("context_window 必须为正整数：0"));
+
+    let mut negative_max = endpoint("ds-1", 100);
+    if let Op::EndpointUpsert {
+        max_output_tokens, ..
+    } = &mut negative_max
+    {
+        *max_output_tokens = Some(-1);
+    }
+    assert!(errors(&negative_max).contains("max_output_tokens 必须为正整数：-1"));
+}
+
+/// AC-1/AC-2 三态落库：空档位数组落 [] 与未登记 NULL 分开；省略三键即整行清空。
+#[tokio::test]
+async fn empty_effort_levels_persist_as_empty_array_and_omitted_keys_clear() {
+    let pool = full_pool().await;
+    let only_text_no_levels =
+        with_metadata(endpoint("ds-1", 100), Some(&["text"]), Some(&[]), None);
+    let applied = apply(&pool, &change("c_no_levels", vec![only_text_no_levels]))
+        .await
+        .unwrap();
+    assert!(applied.ok, "{:?}", applied.errors);
+    assert!(
+        applied.reload_required,
+        "新建启用接入点要重载（即使只登记能力字段）"
+    );
+
+    let sql =
+        "SELECT input_modalities, effort_levels, effort_default FROM endpoints WHERE id = 'ds-1'";
+    assert_eq!(
+        text(&pool, sql, "input_modalities").await.as_deref(),
+        Some(json_text(&owned(&["text"])).as_str())
+    );
+    assert_eq!(
+        text(&pool, sql, "effort_levels").await.as_deref(),
+        Some("[]")
+    );
+    assert!(text(&pool, sql, "effort_default").await.is_none());
+
+    // 已有行只改能力字段：不解网关快照，不需要重载；空档位数组继续原样保留
+    let metadata_only = with_metadata(
+        endpoint("ds-1", 100),
+        Some(&["text", "image"]),
+        Some(&[]),
+        None,
+    );
+    let updated = apply(&pool, &change("c_metadata_only", vec![metadata_only]))
+        .await
+        .unwrap();
+    assert!(updated.ok, "{:?}", updated.errors);
+    assert!(!updated.reload_required, "只改能力字段不动网关快照");
+    assert_eq!(
+        text(&pool, sql, "input_modalities").await.as_deref(),
+        Some(json_text(&owned(&["text", "image"])).as_str())
+    );
+    assert_eq!(
+        text(&pool, sql, "effort_levels").await.as_deref(),
+        Some("[]")
+    );
+    assert!(text(&pool, sql, "effort_default").await.is_none());
+
+    let cleared = apply(
+        &pool,
+        &change("c_clear_levels", vec![endpoint("ds-1", 100)]),
+    )
+    .await
+    .unwrap();
+    assert!(cleared.ok, "{:?}", cleared.errors);
+    assert!(!cleared.reload_required, "只清展示字段也不动网关快照");
+    assert!(text(&pool, sql, "input_modalities").await.is_none());
+    assert!(text(&pool, sql, "effort_levels").await.is_none());
+    assert!(text(&pool, sql, "effort_default").await.is_none());
+}

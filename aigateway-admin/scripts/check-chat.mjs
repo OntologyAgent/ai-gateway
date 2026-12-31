@@ -309,6 +309,8 @@ try {
     ["list_tracking_sources", {}],
     ["list_tracking_runs", { limit: 5 }],
     ["list_provider_balances", {}],
+    ["query_provider_balance", { provider_id: "no-such-provider" }],
+    ["list_provider_balance_history", { provider_id: "deepseek" }],
     ["list_quotas", {}],
     ["list_model_groups", {}],
     ["list_alerts", { limit: 10 }],

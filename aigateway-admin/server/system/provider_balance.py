@@ -14,6 +14,7 @@ import re
 import sqlite3
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -29,6 +30,11 @@ GATEWAY_TIMEOUT = 20.0
 BATCH_CONCURRENCY = 4
 BATCH_MAX_ITEMS = 100
 BATCH_ITEM_TIMEOUT = 20.0
+
+# 与页面（src/lib/providerBalance.ts）同口径的自动刷新规则。
+AUTO_REFRESH_STALE_MS = 5 * 60 * 1000
+AUTO_REFRESH_CHUNK_SIZE = BATCH_MAX_ITEMS
+AUTO_REFRESH_SUPPORT = ("supported", "experimental")
 
 ENVELOPE_FIELDS = (
     "provider_id", "preset_id", "ok", "status", "adapter", "parser_version",
@@ -1033,3 +1039,116 @@ def latest_balances(
             "last_success_at": last_success_at,
         })
     return 200, {"sampled_at": _now_iso(), "providers": rows}
+
+
+def is_balance_entry_stale(
+    entry: Any,
+    now_ms: int | None = None,
+    stale_ms: int = AUTO_REFRESH_STALE_MS,
+) -> bool:
+    """与页面同口径：仅 supported / experimental；快照缺失、抓取时间缺失 / 不可解析或达到 5 分钟即过期。"""
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("support") not in AUTO_REFRESH_SUPPORT:
+        return False
+    latest = entry.get("latest")
+    fetched_at = latest.get("fetched_at") if isinstance(latest, dict) else None
+    if not isinstance(fetched_at, str) or not fetched_at.strip():
+        return True
+    try:
+        parsed = datetime.fromisoformat(fetched_at.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    current_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    return current_ms - int(parsed.timestamp() * 1000) >= stale_ms
+
+
+def stale_provider_ids(
+    entries: Any,
+    *,
+    now_ms: int | None = None,
+    stale_ms: int = AUTO_REFRESH_STALE_MS,
+) -> list[str]:
+    """按最新摘要顺序列出缺失或过期的支持类接入方编号（去重保序，不按启停过滤）。"""
+    if not isinstance(entries, list):
+        return []
+    current_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    seen: set[str] = set()
+    ids: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        provider_id = entry.get("provider_id")
+        if not isinstance(provider_id, str) or not provider_id or provider_id in seen:
+            continue
+        if not is_balance_entry_stale(entry, current_ms, stale_ms):
+            continue
+        seen.add(provider_id)
+        ids.append(provider_id)
+    return ids
+
+
+def _refresh_error_text(code: Any) -> str:
+    if isinstance(code, str) and code:
+        return ERROR_TEXT.get(code, code)
+    return ERROR_TEXT["balance_error"]
+
+
+def latest_balances_with_auto_refresh(
+    provider_ids: Any = None,
+    *,
+    now_ms: int | None = None,
+    stale_ms: int = AUTO_REFRESH_STALE_MS,
+    registry_db: Any = None,
+    admin_db: Any = None,
+    gateway_base_url: str = "",
+    admin_token: str = "",
+) -> tuple[int, dict[str, Any], dict[str, Any]]:
+    """先读最新快照；对缺失或过期的支持类接入方按 100 分块 refresh=False 刷新后重读。
+
+    返回 (状态码, 最新摘要响应, refresh 摘要)。任一分块或重读失败时保留首读结果，
+    refresh.ok=false 并给出失败原因，不重读、不覆盖。
+    """
+    query_kwargs = {
+        "registry_db": registry_db,
+        "admin_db": admin_db,
+        "gateway_base_url": gateway_base_url,
+        "admin_token": admin_token,
+    }
+    no_refresh = {"attempted": False, "stale_provider_ids": [], "ok": True, "error": None}
+    status, payload = latest_balances(provider_ids, **query_kwargs)
+    if status != 200:
+        return status, payload, no_refresh
+    entries = payload.get("providers") if isinstance(payload, dict) else None
+    stale_ids = stale_provider_ids(entries, now_ms=now_ms, stale_ms=stale_ms)
+    if not stale_ids:
+        return status, payload, no_refresh
+
+    refresh = {"attempted": True, "stale_provider_ids": stale_ids, "ok": False, "error": None}
+    for start in range(0, len(stale_ids), AUTO_REFRESH_CHUNK_SIZE):
+        chunk = stale_ids[start:start + AUTO_REFRESH_CHUNK_SIZE]
+        try:
+            chunk_status, chunk_payload = query_balances(chunk, refresh=False, **query_kwargs)
+        except Exception as exc:  # noqa: BLE001
+            _log_warning("auto_refresh_failed", exc)
+            refresh["error"] = "自动刷新失败（%s）" % type(exc).__name__
+            return status, payload, refresh
+        if chunk_status != 200:
+            code = chunk_payload.get("error") if isinstance(chunk_payload, dict) else None
+            refresh["error"] = _refresh_error_text(code)
+            return status, payload, refresh
+
+    try:
+        reread_status, reread_payload = latest_balances(provider_ids, **query_kwargs)
+    except Exception as exc:  # noqa: BLE001
+        _log_warning("auto_refresh_reread_failed", exc)
+        refresh["error"] = "自动刷新失败（%s）" % type(exc).__name__
+        return status, payload, refresh
+    if reread_status != 200:
+        code = reread_payload.get("error") if isinstance(reread_payload, dict) else None
+        refresh["error"] = _refresh_error_text(code)
+        return status, payload, refresh
+    refresh["ok"] = True
+    return reread_status, reread_payload, refresh

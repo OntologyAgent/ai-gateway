@@ -155,17 +155,36 @@ class ReadToolsCoverageTests(ChatOpsCoverageBase):
             self.assertFalse(denied["ok"], name)
             self.assertIn("权限", denied["error"])
         self.assertEqual(perm.WRITE_KIND_EXTRA_ACTIONS["subscription_lifecycle_run"], ("config.write", "reload.run"))
-        # 工具计数按合并后全集动态核对，不写死具体数字（#183 同批统一口径）。
+        # 工具/表单全集按注册表动态推导，避免新增只读工具或写表单后硬编码计数漂移。
         declared_names = [item["name"] for item in chat_tools.DECLARATIONS]
         self.assertEqual(len(chat_tools.READ_TOOLS), len(chat_tools.DECLARATIONS))
+        self.assertEqual({item["name"] for item in chat_tools.READ_TOOLS}, set(declared_names))
         self.assertEqual(len(chat_tools.READ_TOOLS), len(chat_tools.handlers()))
         self.assertEqual(len(declared_names), len(set(declared_names)))
         self.assertEqual(set(perm.READ_TOOL_ACTIONS), set(declared_names))
-        self.assertEqual(len(WRITE_KIND_ORDER), 78)
-        platform_names = [item["function"]["name"] for item in chat_routes._tool_schemas("platform_admin")]
-        readonly = [item["function"]["name"] for item in chat_routes._tool_schemas("internal_readonly")]
-        self.assertTrue(set(readonly).issubset(set(platform_names)))
+        self.assertEqual({item["name"] for item in chat_tools.DECLARATIONS}, set(perm.READ_TOOL_ACTIONS))
+        self.assertEqual(len(WRITE_KIND_ORDER), len(set(WRITE_KIND_ORDER)))
+        platform_names = {item["function"]["name"] for item in chat_routes._tool_schemas("platform_admin")}
         self.assertEqual(len(platform_names), len(set(platform_names)))
+        self.assertEqual(
+            len(platform_names),
+            len(chat_tools.tool_schemas()) + len(chat_write.tool_schemas()) + 1,
+        )
+        readonly = {item["function"]["name"] for item in chat_routes._tool_schemas("internal_readonly")}
+        self.assertTrue(readonly.issubset(platform_names))
+        expected_platform_reads = {
+            name for name in declared_names
+            if perm.evaluate("platform_admin", perm.READ_TOOL_ACTIONS.get(name, "")).allowed
+        }
+        self.assertTrue(expected_platform_reads.issubset(platform_names))
+        self.assertGreater(len(platform_names), len(expected_platform_reads))
+        expected_readonly = [
+            item["function"]["name"]
+            for item in chat_tools.tool_schemas()
+            if perm.evaluate("internal_readonly", perm.READ_TOOL_ACTIONS.get(item["function"]["name"], "")).allowed
+            and (item["function"]["name"] != "list_auth_events" or perm.audit_filter_for("internal_readonly") is None)
+        ]
+        self.assertEqual(sorted(readonly), sorted(expected_readonly))
         self.assertFalse(any(name.startswith("propose_") for name in readonly))
 
     def test_tracking_sources_and_runs_redact_errors(self) -> None:
@@ -234,7 +253,8 @@ class ReadToolsCoverageTests(ChatOpsCoverageBase):
         self.assertEqual(item["quota_pools"][0]["remaining"], 40)
         blocks, diag = chat_a2ui.blocks_for_tool("list_provider_balances", result, "p")
         self.assertEqual(diag, [])
-        self.assertEqual(blocks[0]["title"], "上游余额与额度")
+        # #191：表格标题会附带刷新结果，前缀保持「上游余额与额度」，列不变
+        self.assertTrue(blocks[0]["title"].startswith("上游余额与额度"), blocks[0]["title"])
         self.assertIn("100.5/200 CNY", blocks[0]["rows"][0][3])
         with mock.patch("server.system.provider_balance.latest_balances", return_value=(422, {"error": "invalid_provider_ids"})):
             bad = chat_tools.dispatch("list_provider_balances", {"provider_ids": ["Bad ID"]})
@@ -388,7 +408,8 @@ class NewWriteFormsTests(ChatOpsCoverageBase):
             self.assertIn(kind, WRITE_KIND_ORDER)
             self.assertIn(kind, chat_write.WRITE_KINDS)
             self.assertEqual(perm.WRITE_KIND_ACTIONS[kind], perm.tool_action("propose_" + kind))
-        self.assertEqual(len(WRITE_KIND_ORDER), 78)
+        self.assertIn("routing_policy_update", WRITE_KIND_ORDER, "#78 路由策略写表单应纳入写表单全集")
+        self.assertEqual(len(WRITE_KIND_ORDER), len(set(WRITE_KIND_ORDER)))
         self.assertEqual(list(chat_write.WRITE_KINDS), list(WRITE_KIND_ORDER))
         self.assertEqual(set(perm.WRITE_KIND_ACTIONS), set(WRITE_KIND_ORDER))
         self.assertEqual(chat_routes._selftest(), 0)

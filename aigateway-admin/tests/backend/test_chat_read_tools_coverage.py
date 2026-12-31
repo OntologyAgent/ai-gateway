@@ -426,9 +426,12 @@ class ExistingReadToolRegressionTests(SeededPortalTestBase):
 class ChatReadToolDeclarationAndGuardTests(SeededPortalTestBase):
     async def test_new_read_tools_declared_mapped_and_role_filtered(self) -> None:
         declared = {item["name"] for item in chat_tools.DECLARATIONS}
+        # 工具全集按注册表动态校验，不硬编码数量，避免新增只读工具后漂移。
+        self.assertEqual(declared, {item["name"] for item in chat_tools.READ_TOOLS})
+        self.assertEqual(declared, set(perm.READ_TOOL_ACTIONS))
         self.assertEqual(len(chat_tools.READ_TOOLS), len(chat_tools.DECLARATIONS))
         self.assertEqual(len(chat_tools.DECLARATIONS), len({item["name"] for item in chat_tools.DECLARATIONS}))
-        self.assertEqual(set(perm.READ_TOOL_ACTIONS), declared)
+        self.assertEqual(len(declared), len(chat_tools.DECLARATIONS), "读工具名不得重复")
         for name, action in NEW_TOOL_ACTIONS.items():
             self.assertIn(name, declared, "缺少工具声明：" + name)
             self.assertEqual(perm.READ_TOOL_ACTIONS.get(name), action, name)
@@ -445,9 +448,28 @@ class ChatReadToolDeclarationAndGuardTests(SeededPortalTestBase):
                 self.assertIn(name, names, (role, name))
                 self.assertTrue(chat_routes._tool_allowed(role, name, {}), (role, name))
         readonly_names = {item["function"]["name"] for item in chat_routes._tool_schemas("internal_readonly")}
+        expected_readonly = {
+            name for name in declared
+            if perm.evaluate("internal_readonly", perm.READ_TOOL_ACTIONS.get(name, "")).allowed
+        }
+        self.assertEqual(readonly_names, expected_readonly)
         platform_names = {item["function"]["name"] for item in chat_routes._tool_schemas("platform_admin")}
         self.assertTrue(readonly_names.issubset(platform_names))
+        expected_platform_reads = {
+            name for name in declared
+            if perm.evaluate("platform_admin", perm.READ_TOOL_ACTIONS.get(name, "")).allowed
+        }
+        self.assertTrue(expected_platform_reads.issubset(platform_names))
+        self.assertGreater(len(platform_names), len(expected_platform_reads))
         self.assertFalse(any(name.startswith("propose_") for name in readonly_names))
+        expected_readonly = {
+            item["function"]["name"]
+            for item in chat_tools.tool_schemas()
+            if perm.evaluate("internal_readonly", perm.READ_TOOL_ACTIONS.get(item["function"]["name"], "")).allowed
+            and (item["function"]["name"] != "list_auth_events" or perm.audit_filter_for("internal_readonly") is None)
+        }
+        self.assertEqual(readonly_names, expected_readonly)
+        self.assertEqual(len(chat_routes._tool_schemas("platform_admin")), len(chat_routes.TOOLS))
 
         member_names = {item["function"]["name"] for item in chat_routes._tool_schemas("internal_member")}
         for name in NEW_TOOL_ACTIONS:
@@ -492,6 +514,11 @@ class ChatReadToolDeclarationAndGuardTests(SeededPortalTestBase):
                 {item["function"]["name"] for item in chat_routes._tool_schemas(role)},
                 role,
             )
+            self.assertEqual(len(tools), len(set(tools)), role)
+            if role == "platform_admin":
+                self.assertEqual(len(tools), len(chat_routes.TOOLS), role)
+            if role == "internal_readonly":
+                self.assertFalse(any(name.startswith("propose_") for name in tools), role)
         for role in ("internal_member", "machine"):
             self._use_role(role)
             info = await self.client.get("/api/chat/info")

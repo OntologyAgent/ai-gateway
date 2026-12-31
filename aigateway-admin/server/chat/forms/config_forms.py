@@ -137,6 +137,7 @@ def build(prefills: dict) -> dict:
             "summary": "新建接入点或改协议面 / 优先级 / 启停 / 上限 / 模态。出表单，不写库。",
             "properties": {"id": {"type": "string"}, "priority": {"type": "integer"}},
             "required": ["id"],
+            "hidden": ("effort_levels_empty",),
             "fields": [
                 _field("id", "接入点编号", required=True, placeholder="ds-backup-1"),
                 _field("provider_id", "接入方编号", required=True, placeholder="deepseek"),

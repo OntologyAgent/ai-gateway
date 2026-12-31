@@ -331,6 +331,10 @@ def prefill_endpoint_upsert(args: dict) -> tuple[dict | None, str | None]:
     if err:
         return None, err
     if row:
+        # 已登记「这个模型不提供档位」（effort_levels=[]）时，表单里显示为空文本；
+        # 用隐藏默认值告诉对话提交侧「空文本不是没登记，要照旧写回 []」。
+        levels = row.get("effort_levels")
+        row["effort_levels_empty"] = "1" if isinstance(levels, list) and len(levels) == 0 else ""
         return row, None
     return {
         "id": endpoint_id,

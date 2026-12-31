@@ -1,7 +1,8 @@
 """对话工具声明表与只读工具（M12.2 WP01）。
 
 一份声明同时生成模型侧 schema 与分发：新增工具只改 DECLARATIONS 一处。
-读工具只出数据：不写库、不发写请求；输出按字段白名单裁剪，密钥只有脱敏前缀，凭证只有变量名。
+读工具不写配置、不发写请求；查询类工具可按对应只读权限触发上游查询并按既有观测口径写快照。
+输出按字段白名单裁剪，密钥只有脱敏前缀，凭证只有变量名。
 """
 
 from __future__ import annotations
@@ -1266,6 +1267,92 @@ def tool_list_provider_balances(args: dict) -> dict:
         "providers": rows,
         "returned": len(rows),
         "note": "只读最新快照，不触发上游刷新；需要刷新时到接入方页面手动查询。",
+    }
+
+
+def tool_query_provider_balance(args: dict) -> dict:
+    """查询单个接入方的上游余额 / 套餐额度：复用页面单查服务与快照链路，可按 refresh 强制刷新。"""
+    from server.system import provider_balance
+
+    provider_id = args.get("provider_id")
+    if not isinstance(provider_id, str):
+        return {"ok": False, "error": "provider_id 必须是接入方编号字符串"}
+    if "refresh" in args and not isinstance(args.get("refresh"), bool):
+        return {"ok": False, "error": "refresh 必须是布尔值"}
+    refresh = bool(args.get("refresh", False))
+    main = _admin()
+    try:
+        status, payload = provider_balance.query_provider_balance(
+            provider_id,
+            refresh=refresh,
+            registry_db=main.REGISTRY_DB,
+            admin_db=main.ADMIN_DB,
+            gateway_base_url=main.GATEWAY_BASE_URL,
+            admin_token=main.GATEWAY_ADMIN_TOKEN,
+        )
+    except Exception:  # noqa: BLE001
+        return {
+            "ok": False,
+            "error": provider_balance.ERROR_TEXT.get("balance_error", "上游余额查询失败"),
+            "code": "balance_error",
+            "upstream_status": None,
+            "history_recorded": False,
+        }
+    payload = payload if isinstance(payload, dict) else {}
+    if status == 200 and payload.get("status") == "ok":
+        experimental = bool(payload.get("experimental"))
+        return {
+            "ok": True,
+            "provider_id": payload.get("provider_id"),
+            "provider_name": payload.get("provider_name"),
+            "enabled": bool(payload.get("enabled")),
+            "preset_id": payload.get("preset_id"),
+            "status": "ok",
+            "support": "experimental" if experimental else "supported",
+            "experimental": experimental,
+            "fetched_at": payload.get("fetched_at"),
+            "cached": bool(payload.get("cached")),
+            "balance": payload.get("balance") if isinstance(payload.get("balance"), dict) else {"items": []},
+            "quota": payload.get("quota") if isinstance(payload.get("quota"), dict) else {"pools": []},
+            "history_recorded": bool(payload.get("history_recorded")),
+        }
+    if status == 200 and payload.get("status") == "unsupported":
+        raw_reason = payload.get("reason")
+        reason = raw_reason if isinstance(raw_reason, str) and raw_reason else "unsupported"
+        return {
+            "ok": True,
+            "provider_id": payload.get("provider_id"),
+            "provider_name": payload.get("provider_name"),
+            "enabled": bool(payload.get("enabled")),
+            "preset_id": payload.get("preset_id"),
+            "status": "unsupported",
+            "support": "unknown" if reason == "presets_unavailable" else "unsupported",
+            "unsupported_reason": reason,
+            "reason_text": provider_balance.ERROR_TEXT.get(reason, reason),
+            "experimental": bool(payload.get("experimental")),
+            "fetched_at": payload.get("fetched_at"),
+            "cached": bool(payload.get("cached")),
+            "balance": {"items": []},
+            "quota": {"pools": []},
+            "history_recorded": False,
+        }
+    raw_code = payload.get("error")
+    code = raw_code if isinstance(raw_code, str) and raw_code else "balance_error"
+    upstream_status = None
+    for key in ("upstream_status", "status"):
+        value = payload.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            upstream_status = value
+            break
+    error_text = provider_balance.ERROR_TEXT.get(code, code)
+    if upstream_status is not None:
+        error_text = "%s（HTTP %d）" % (error_text, upstream_status)
+    return {
+        "ok": False,
+        "error": error_text,
+        "code": code,
+        "upstream_status": upstream_status,
+        "history_recorded": bool(payload.get("history_recorded")),
     }
 
 
@@ -2602,6 +2689,16 @@ READ_TOOLS = [
         },
         "required": [],
         "handler": tool_list_provider_balances,
+    },
+    {
+        "name": "query_provider_balance",
+        "summary": "查询单个接入方的上游余额与套餐额度，与页面「查询余额」及「刷新」同一链路；支持时返回余额项、套餐额度池、抓取时间与缓存标记，不支持时返回原因，失败时返回可读原因。",
+        "properties": {
+            "provider_id": {"type": "string", "description": "接入方编号"},
+            "refresh": {"type": "boolean", "description": "可选：是否强制刷新、绕过网关 30 秒缓存；默认 false"},
+        },
+        "required": ["provider_id"],
+        "handler": tool_query_provider_balance,
     },
 
 

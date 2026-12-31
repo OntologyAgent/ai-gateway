@@ -168,7 +168,7 @@ class ChangeSchemaMismatchRouteTests(unittest.IsolatedAsyncioTestCase):
         for store, ops, error in cases:
             with self.subTest(store=store):
                 main._plans.clear()
-                self.plan_result = (0, {"ok": True, "changes": [], "reload_required": False}, None, None)
+                self.plan_result = (0, {"ok": True, "changes": [{"op": "setting.upsert", "key": "usage.day_offset"}], "reload_required": False}, None, None)
                 planned = await self.client.post(
                     "/api/change/plan", json={"ops": ops, "reason": "预览时结构正常"}
                 )

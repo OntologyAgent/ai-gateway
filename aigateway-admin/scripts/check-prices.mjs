@@ -21,6 +21,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { freePort, unreachableUrl, nowAnchor, utcSeconds, MINUTE_MS, HOUR_MS, DAY_MS } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
@@ -30,7 +31,7 @@ const REGISTRY_DB = path.join(WORK, "reg.db");
 const ADMIN_DB = path.join(WORK, "admin.db");
 const LOG_FILE = path.join(WORK, "admin.log");
 const BACKUPS = path.join(WORK, "backups");
-const PORT = 9393;
+const PORT = await freePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const GATEWAY_ADMIN = "prices-regress-" + crypto.randomBytes(8).toString("hex");
 const children = [];
@@ -40,6 +41,49 @@ const tablesOf = (file) =>
   sql(file, "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
     .split("\n").map((s) => s.trim()).filter(Boolean);
 process.env.ADMIN_DB = ADMIN_DB;
+
+// 跨年日期（COO 2027-01-01 test-plan 新规）：v1/v2/v3 生效期、拒绝用例、页面发布、持有起止、
+// 账本到期与试算时点全部相对运行时刻动态生成，不用绝对日期；保证任意时刻运行
+// v1=active、v2=scheduled 等状态断言都成立。
+const ANCHOR = nowAnchor();
+const at = (offsetMs) => utcSeconds(ANCHOR + offsetMs);
+const V1_AT = at(-30 * DAY_MS);           // 各目录 v1 已生效：now-30d（运行时刻为 active）
+const INSIDE_V1_AT = at(-29 * DAY_MS);    // 价格撞范围用例：落在 v1 窗口内
+const BACKDATED_AT = at(-60 * DAY_MS);    // 倒挂用例：早于 v1 生效
+const LEGACY_AT = at(-90 * DAY_MS);       // 迁移夹具旧价格生效时间
+const LEDGER_AT_1S = at(-30 * DAY_MS + 1000); // 账本第二笔晚 1 秒（按到期顺序扣减）
+const LEDGER_DEDUCT_AT = at(-29 * DAY_MS); // 扣减流水生效
+const V2_AT = at(60 * MINUTE_MS);         // 各目录 v2 计划生效：now+1h（一次运行约 30s，期间仍为未来）
+const V3_AT = at(2 * DAY_MS);             // 价格 v3 生效：now+2d（关闭 v2）
+const V3_END = at(32 * DAY_MS);           // 价格 v3 生效止：now+32d
+const OVERLAP_AT = at(3 * DAY_MS);        // 价格重叠用例：落在 v3 窗口内
+const BAD_END_AT = at(33 * DAY_MS);       // 价格坏结束用例：晚于 v3 生效止
+const SCOPE_AT = at(34 * DAY_MS);         // 价格改币种用例：晚于 v3 生效止
+const PRICE_UI_V4 = at(35 * DAY_MS);      // 价格页面发布 v4：晚于 v3 生效止
+const RULE_LATER = at(2 * DAY_MS);        // 规则拒绝用例：晚于 v2 生效
+const RULE_UI_V3 = at(2 * DAY_MS);        // 规则页面发布 v3：关闭 v2
+const FEE_LATER = at(2 * DAY_MS);         // 平台费拒绝用例
+const FEE_UI_V3 = at(2 * DAY_MS);         // 平台费页面发布 v3：关闭 v2
+const PACK_LATER = at(2 * DAY_MS);        // 积分包拒绝用例
+const PACK_UI_V3 = at(2 * DAY_MS);        // 积分包页面发布 v3：关闭 v2
+const PLAN_LATER = at(2 * DAY_MS);        // 套餐拒绝用例
+const PLAN_UI_V3 = at(2 * DAY_MS);        // 套餐页面发布 v3：关闭 v2
+const TEAM_V2_END = at(30 * DAY_MS);      // 团队套餐 v2 生效止
+const PLAN_OVERLAP_AT = at(10 * DAY_MS);  // 套餐重叠用例：落在团队套餐 v2 窗口内
+const HOLD_END = at(30 * DAY_MS);         // 套餐持有结束：now+30d（运行时刻仍为 active）
+const HOLD_UPDATE_END = at(60 * DAY_MS);  // 持有续费后的结束时间
+const LEDGER_EXPIRES_1 = at(60 * DAY_MS); // 账本第一笔到期：now+60d
+const LEDGER_EXPIRES_2 = at(90 * DAY_MS); // 账本第二笔到期：now+90d
+// 试算时点：锚点前一天的北京时间 16:00 / 20:00 / 23:00（23:00 落在规则峰谷窗口 22:00-06:00 内）
+const CST_OFFSET_MS = 8 * HOUR_MS;
+const cstPastAt = (daysAgo, hour) => {
+  const dayStart = Math.floor((ANCHOR - daysAgo * DAY_MS + CST_OFFSET_MS) / DAY_MS) * DAY_MS - CST_OFFSET_MS;
+  return utcSeconds(dayStart + hour * HOUR_MS);
+};
+const SIM_TS = cstPastAt(1, 16);
+const SIM_TS_EVENT = cstPastAt(1, 20);
+const SIM_TS_RULE = cstPastAt(1, 23);
+const SIM_PERIOD_KEY = SIM_TS_EVENT.slice(0, 7); // 平台费月键按 UTC 时间戳月份（与 fee_period_key 一致）
 
 const out = {};
 const logFd = fs.openSync(LOG_FILE, "a");
@@ -52,7 +96,7 @@ function startServer() {
       ...process.env,
       ADMIN_DB,
       GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
-      GATEWAY_BASE_URL: "http://127.0.0.1:9",
+      GATEWAY_BASE_URL: unreachableUrl(),
       GATEWAY_BIN: BIN,
       GATEWAY_REGISTRY_SQLITE_PATH: REGISTRY_DB,
       GATEWAY_KEYS_SQLITE_PATH: "",
@@ -107,7 +151,7 @@ try {
       "INSERT INTO providers VALUES ('zhipu','智谱 GLM','ZHIPU_API_KEY',1);" +
       "INSERT INTO providers VALUES ('moonshot','Kimi','MOONSHOT_API_KEY',1);" +
       "INSERT INTO providers VALUES ('minimax','MiniMax','MINIMAX_API_KEY',1);" +
-      "INSERT INTO model_prices VALUES ('legacy-ds-flash',1,'deepseek','deepseek-legacy','anthropic_messages','USD',100000,200000,10000,NULL,'2026-01-01T00:00:00Z',NULL,'旧登记库价格','2026-01-01T00:00:00Z','legacy-change-1');"
+      "INSERT INTO model_prices VALUES ('legacy-ds-flash',1,'deepseek','deepseek-legacy','anthropic_messages','USD',100000,200000,10000,NULL,'" + LEGACY_AT + "',NULL,'旧登记库价格','" + LEGACY_AT + "','legacy-change-1');"
   );
 
   let server = startServer();
@@ -166,7 +210,7 @@ try {
     input_price_micros: 300000,
     output_price_micros: 1200000,
     cache_read_price_micros: 6000,
-    effective_from: "2026-12-01T00:00:00+08:00",
+    effective_from: V1_AT,
     ...overrides,
   });
 
@@ -199,7 +243,7 @@ try {
   const adminRowsAfter = sql(ADMIN_DB, "SELECT COUNT(*) || '|' || id || '|' || version || '|' || model || '|' || currency || '|' || input_price_micros || '|' || effective_from FROM model_prices ");
   const priceRerun = pricingCli(["--registry", REGISTRY_DB, "--admin-db", ADMIN_DB]);
   // 管理库被写入不一致数据时迁移必须拒绝覆盖
-  sql(ADMIN_DB, "INSERT INTO model_prices (id, version, provider_id, model, native_format, currency, input_price_micros, output_price_micros, cache_read_price_micros, cache_write_price_micros, effective_from, effective_to, note, created_at, change_id) VALUES ('legacy-rogue', 1, '', 'rogue', '', 'USD', 1, 1, 1, NULL, '2026-01-01T00:00:00Z', NULL, '', '2026-01-01T00:00:00Z', NULL);");
+  sql(ADMIN_DB, "INSERT INTO model_prices (id, version, provider_id, model, native_format, currency, input_price_micros, output_price_micros, cache_read_price_micros, cache_write_price_micros, effective_from, effective_to, note, created_at, change_id) VALUES ('legacy-rogue', 1, '', 'rogue', '', 'USD', 1, 1, 1, NULL, '" + LEGACY_AT + "', NULL, '', '" + LEGACY_AT + "', NULL);");
   const priceMismatch = pricingCli(["--registry", REGISTRY_DB, "--admin-db", ADMIN_DB]);
   sql(ADMIN_DB, "DELETE FROM model_prices WHERE id = 'legacy-rogue';");
   out.priceMigration = {
@@ -304,11 +348,11 @@ try {
 
   // ── 4. v2 自动关闭 v1；v3 显式结束时间；拒绝重叠与倒挂 ────────────
   const v2 = await applyWithReauth(
-    [priceOp({ input_price_micros: 450000, output_price_micros: 1500000, cache_read_price_micros: 9000, effective_from: "2027-01-01T00:00:00+08:00", note: "调价" })],
+    [priceOp({ input_price_micros: 450000, output_price_micros: 1500000, cache_read_price_micros: 9000, effective_from: V2_AT, note: "调价" })],
     "价格回归：v2"
   );
   const v3 = await applyWithReauth(
-    [priceOp({ input_price_micros: 500000, output_price_micros: 1600000, cache_read_price_micros: 10000, effective_from: "2027-06-01T00:00:00Z", effective_to: "2027-12-31T00:00:00Z", note: "限时价" })],
+    [priceOp({ input_price_micros: 500000, output_price_micros: 1600000, cache_read_price_micros: 10000, effective_from: V3_AT, effective_to: V3_END, note: "限时价" })],
     "价格回归：v3"
   );
   const rowsAfterV3 = (await getJson("/api/prices")).body.prices ?? [];
@@ -328,15 +372,15 @@ try {
     v3State: rowOf("ds-flash-anthropic", 3)?.state,
   };
 
-  const overlap = await plan([priceOp({ effective_from: "2027-11-01T00:00:00Z" })], "价格回归：重叠");
-  const backdated = await plan([priceOp({ effective_from: "2026-11-01T00:00:00Z" })], "价格回归：倒挂");
-  const badEnd = await plan([priceOp({ effective_from: "2028-01-01T00:00:00Z", effective_to: "2028-01-01T00:00:00Z" })], "价格回归：坏结束");
-  const scopeChange = await plan([priceOp({ currency: "CNY", effective_from: "2028-01-01T00:00:00Z" })], "价格回归：改币种");
-  const dupScope = await plan([priceOp({ id: "ds-copy", effective_from: "2026-12-01T00:00:00Z" })], "价格回归：撞范围");
+  const overlap = await plan([priceOp({ effective_from: OVERLAP_AT })], "价格回归：重叠");
+  const backdated = await plan([priceOp({ effective_from: BACKDATED_AT })], "价格回归：倒挂");
+  const badEnd = await plan([priceOp({ effective_from: BAD_END_AT, effective_to: BAD_END_AT })], "价格回归：坏结束");
+  const scopeChange = await plan([priceOp({ currency: "CNY", effective_from: SCOPE_AT })], "价格回归：改币种");
+  const dupScope = await plan([priceOp({ id: "ds-copy", effective_from: INSIDE_V1_AT })], "价格回归：撞范围");
   const negative = await plan([priceOp({ id: "bad-price", input_price_micros: -1 })], "价格回归：负价");
   const badCurrency = await plan([priceOp({ id: "bad-currency", currency: "EUR" })], "价格回归：坏币种");
   const missingProvider = await plan([priceOp({ id: "bad-provider", provider_id: "missing" })], "价格回归：缺服务商");
-  const badTime = await plan([priceOp({ id: "bad-time", effective_from: "2026-12-01 00:00:00" })], "价格回归：坏时间");
+  const badTime = await plan([priceOp({ id: "bad-time", effective_from: V1_AT.slice(0, 10) + " 00:00:00" })], "价格回归：坏时间");
   const deleteOp = await plan([{ op: "price.delete", id: "ds-flash-anthropic" }], "价格回归：删除");
   out.rejections = {
     overlap: overlap.report.ok === false && /重叠/.test(overlap.errors),
@@ -357,7 +401,7 @@ try {
       {
         op: "price.publish", id: "glm-5-3-cny", provider_id: "", model: "glm-5.3", native_format: "",
         currency: "CNY", input_price_micros: 8_000_000, output_price_micros: 28_000_000,
-        cache_read_price_micros: 2_000_000, effective_from: "2026-12-01T00:00:00+08:00", note: "智谱官方人民币价",
+        cache_read_price_micros: 2_000_000, effective_from: V1_AT, note: "智谱官方人民币价",
       },
     ],
     "价格回归：通用 CNY"
@@ -386,11 +430,11 @@ try {
   const changesBeforeSim = ((await getJson("/api/changes?category=price&limit=100")).body.changes ?? []).length;
   const simBase = await postJson("/api/pricing/simulate", {
     provider_id: "deepseek", model: "deepseek-flash", native_format: "anthropic_messages",
-    ts: "2026-12-16T08:00:00Z", usage: { input_tokens: 1000, output_tokens: 500 },
+    ts: SIM_TS, usage: { input_tokens: 1000, output_tokens: 500 },
   });
   const simRule = await postJson("/api/pricing/simulate", {
     provider_id: "deepseek", model: "deepseek-flash", native_format: "anthropic_messages",
-    ts: "2026-12-16T08:00:00Z", usage: { input_tokens: 1000 },
+    ts: SIM_TS, usage: { input_tokens: 1000 },
     rule: {
       pricing_model_type: "rule_set",
       rule_json: {
@@ -402,7 +446,7 @@ try {
   });
   const simUnpriced = await postJson("/api/pricing/simulate", {
     provider_id: "deepseek", model: "no-such-model", native_format: "anthropic_messages",
-    ts: "2026-12-16T08:00:00Z", usage: { input_tokens: 10 },
+    ts: SIM_TS, usage: { input_tokens: 10 },
   });
   const simBad = await postJson("/api/pricing/simulate", {
     provider_id: "deepseek", model: "deepseek-flash", native_format: "anthropic_messages",
@@ -437,7 +481,7 @@ try {
     model: "deepseek-flash",
     native_format: "anthropic_messages",
     currency: "USD",
-    effective_from: "2026-12-01T08:00:00+08:00",
+    effective_from: V1_AT,
     base_price_id: "ds-flash-anthropic",
     pricing_model_type: "rule_set",
     rule_json: {
@@ -455,7 +499,7 @@ try {
   const r1Applied = await applyWithReauth([ruleOp()], "价格回归：规则 v1");
   const r2Applied = await applyWithReauth(
     [ruleOp({
-      effective_from: "2027-01-01T00:00:00Z",
+      effective_from: V2_AT,
       rule_json: {
         include_base_price: true,
         modifiers: [{ id: "rule_promo", effect: "multiply", params: { factor: "0.75" } }],
@@ -475,17 +519,17 @@ try {
   const ruleMissingVersions = await getJson("/api/pricing/rules/no-such-rule/versions");
   const ruleBadVersion = await getJson("/api/pricing/rules/ds-pricing-rule?version=0");
   const ruleBadLimit = await getJson("/api/pricing/rules?limit=0");
-  const ruleBackdated = await plan([ruleOp({ effective_from: "2027-01-01T00:00:00Z" })], "价格回归：规则倒挂");
-  const ruleScopeChange = await plan([ruleOp({ effective_from: "2028-01-01T00:00:00Z", model: "other-model" })], "价格回归：规则改范围");
+  const ruleBackdated = await plan([ruleOp({ effective_from: BACKDATED_AT })], "价格回归：规则倒挂");
+  const ruleScopeChange = await plan([ruleOp({ effective_from: RULE_LATER, model: "other-model" })], "价格回归：规则改范围");
   const ruleBadCel = await plan([ruleOp({
-    effective_from: "2028-01-01T00:00:00Z",
+    effective_from: RULE_LATER,
     rule_json: { include_base_price: true, credits: [{ id: "bad", primitive: "cel_expression", params: { expression: "1 +" } }] },
   })], "价格回归：规则坏 CEL");
-  const ruleBadType = await plan([ruleOp({ effective_from: "2028-01-01T00:00:00Z", pricing_model_type: "no_such_type" })], "价格回归：规则坏类型");
-  const ruleExtraField = await plan([ruleOp({ effective_from: "2028-01-01T00:00:00Z", extra: 1 })], "价格回归：规则多余字段");
+  const ruleBadType = await plan([ruleOp({ effective_from: RULE_LATER, pricing_model_type: "no_such_type" })], "价格回归：规则坏类型");
+  const ruleExtraField = await plan([ruleOp({ effective_from: RULE_LATER, extra: 1 })], "价格回归：规则多余字段");
   const ruleSim = await postJson("/api/pricing/simulate", {
     provider_id: "deepseek", model: "deepseek-flash", native_format: "anthropic_messages",
-    ts: "2026-12-16T15:00:00Z", usage: { input_tokens: 1000 }, rule_id: "ds-pricing-rule",
+    ts: SIM_TS_RULE, usage: { input_tokens: 1000 }, rule_id: "ds-pricing-rule",
   });
   const ruleAudit = await getJson("/api/changes?category=price&limit=100");
   const ruleAuditRow = (ruleAudit.body.changes ?? []).find(
@@ -550,7 +594,7 @@ try {
     stack_group: "openrouter-topup",
     condition_json: { payment_method: "card" },
     effect_json: { percentage: "5.5", minimum_micros: 800000, period: "one_time" },
-    effective_from: "2026-12-01T00:00:00Z",
+    effective_from: V1_AT,
     note: "平台费回归",
     ...overrides,
   });
@@ -582,13 +626,13 @@ try {
   const feeBadVersion = await getJson("/api/pricing/fees/or-card-fee?version=0");
   const feeBadLimit = await getJson("/api/pricing/fees?limit=0");
   const feeByokFilter = await getJson("/api/pricing/fees?fee_type=byok_fee");
-  const feeBackdated = await plan([feeOp({ effective_from: "2026-12-01T00:00:00Z" })], "价格回归：平台费倒挂");
-  const feeScopeChange = await plan([feeOp({ effective_from: "2028-01-01T00:00:00Z", basis: "monthly_subtotal" })], "价格回归：平台费改基数");
-  const feeBadEffect = await plan([feeOp({ effective_from: "2028-01-01T00:00:00Z", effect_json: { percentage: "120" } })], "价格回归：平台费坏费率");
-  const feeBadCondition = await plan([feeOp({ effective_from: "2028-01-01T00:00:00Z", condition_json: { payment_method: "bogus" } })], "价格回归：平台费坏条件");
-  const feeExtraField = await plan([feeOp({ effective_from: "2028-01-01T00:00:00Z", extra: 1 })], "价格回归：平台费多余字段");
+  const feeBackdated = await plan([feeOp({ effective_from: V1_AT })], "价格回归：平台费倒挂");
+  const feeScopeChange = await plan([feeOp({ effective_from: FEE_LATER, basis: "monthly_subtotal" })], "价格回归：平台费改基数");
+  const feeBadEffect = await plan([feeOp({ effective_from: FEE_LATER, effect_json: { percentage: "120" } })], "价格回归：平台费坏费率");
+  const feeBadCondition = await plan([feeOp({ effective_from: FEE_LATER, condition_json: { payment_method: "bogus" } })], "价格回归：平台费坏条件");
+  const feeExtraField = await plan([feeOp({ effective_from: FEE_LATER, extra: 1 })], "价格回归：平台费多余字段");
   const feeV2 = await applyWithReauth([feeOp({
-    effective_from: "2027-01-01T00:00:00Z",
+    effective_from: V2_AT,
     effect_json: { percentage: "6", period: "one_time" },
     note: "平台费调价",
   })], "价格回归：平台费 v2");
@@ -599,46 +643,46 @@ try {
   const changesBeforeFeeSim = ((await getJson("/api/changes?category=price&limit=100")).body.changes ?? []).length;
   const feeSimLow = await postJson("/api/pricing/simulate", {
     provider_id: "openrouter", model: "openrouter-model", native_format: "openai_chat",
-    ts: "2026-12-16T12:00:00Z", usage: { input_tokens: 1000 },
+    ts: SIM_TS_EVENT, usage: { input_tokens: 1000 },
     fee_id: "or-card-fee", fee_basis_micros: 10000000, context: { payment_method: "card" },
   });
   const feeSimHigh = await postJson("/api/pricing/simulate", {
     provider_id: "openrouter", model: "openrouter-model", native_format: "openai_chat",
-    ts: "2026-12-16T12:00:00Z", usage: { input_tokens: 1000 },
+    ts: SIM_TS_EVENT, usage: { input_tokens: 1000 },
     fee_id: "or-card-fee", fee_basis_micros: 100000000, context: { payment_method: "card" },
   });
   const feeSimCrypto = await postJson("/api/pricing/simulate", {
     provider_id: "openrouter", model: "openrouter-model", native_format: "openai_chat",
-    ts: "2026-12-16T12:00:00Z", usage: { input_tokens: 1000 },
+    ts: SIM_TS_EVENT, usage: { input_tokens: 1000 },
     fee_id: "or-crypto-fee", fee_basis_micros: 100000000, context: { payment_method: "crypto" },
   });
   const feeSimBusiness = await postJson("/api/pricing/simulate", {
     provider_id: "openrouter", model: "openrouter-model", native_format: "openai_chat",
-    ts: "2026-12-16T12:00:00Z", usage: { input_tokens: 1000 },
+    ts: SIM_TS_EVENT, usage: { input_tokens: 1000 },
     fee_id: "or-business-fee", fee_basis_micros: 100000000, context: { account_tier: "business" },
   });
   const feeSimMiss = await postJson("/api/pricing/simulate", {
     provider_id: "openrouter", model: "openrouter-model", native_format: "openai_chat",
-    ts: "2026-12-16T12:00:00Z", usage: { input_tokens: 1000 },
+    ts: SIM_TS_EVENT, usage: { input_tokens: 1000 },
     fee_id: "or-crypto-fee", fee_basis_micros: 100000000, context: { payment_method: "card" },
   });
   const feeSimByok = await postJson("/api/pricing/simulate", {
     provider_id: "openrouter", model: "openrouter-model", native_format: "openai_chat",
-    ts: "2026-12-16T12:00:00Z", usage: { input_tokens: 1000 },
+    ts: SIM_TS_EVENT, usage: { input_tokens: 1000 },
     fee_id: "or-byok-fee", fee_basis_micros: 30000000000, context: { byok: true },
   });
   const feeSimNoBasis = await postJson("/api/pricing/simulate", {
     provider_id: "openrouter", model: "openrouter-model", native_format: "openai_chat",
-    ts: "2026-12-16T12:00:00Z", usage: { input_tokens: 1000 }, fee_id: "or-card-fee",
+    ts: SIM_TS_EVENT, usage: { input_tokens: 1000 }, fee_id: "or-card-fee",
   });
   const feeSimUnknown = await postJson("/api/pricing/simulate", {
     provider_id: "openrouter", model: "openrouter-model", native_format: "openai_chat",
-    ts: "2026-12-16T12:00:00Z", usage: { input_tokens: 1000 },
+    ts: SIM_TS_EVENT, usage: { input_tokens: 1000 },
     fee_id: "no-such-fee", fee_basis_micros: 100000000,
   });
   const feeSimWrongScope = await postJson("/api/pricing/simulate", {
     provider_id: "deepseek", model: "deepseek-flash", native_format: "anthropic_messages",
-    ts: "2026-12-16T12:00:00Z", usage: { input_tokens: 1000 },
+    ts: SIM_TS_EVENT, usage: { input_tokens: 1000 },
     fee_id: "or-card-fee", fee_basis_micros: 100000000,
   });
   const changesAfterFeeSim = ((await getJson("/api/changes?category=price&limit=100")).body.changes ?? []).length;
@@ -730,7 +774,7 @@ try {
     eligibility_json: { usable_only_with_active_plan: true },
     application_json: { exempt_overage: true },
     refund_json: { refundable: true, unused_only: true, before_expiry_only: true },
-    effective_from: "2026-12-01T00:00:00Z",
+    effective_from: V1_AT,
     note: "积分包回归",
     ...overrides,
   });
@@ -762,13 +806,13 @@ try {
   const packBadVersion = await getJson("/api/pricing/credit-packs/glm-booster-10000?version=0");
   const packBadLimit = await getJson("/api/pricing/credit-packs?limit=0");
   const packKindFilter = await getJson("/api/pricing/credit-packs?kind=extra_usage");
-  const packBackdated = await plan([packOp({ effective_from: "2026-12-01T00:00:00Z" })], "价格回归：积分包倒挂");
-  const packScopeChange = await plan([packOp({ effective_from: "2028-01-01T00:00:00Z", kind: "balance_topup", credits_json: { mode: "api_price" } })], "价格回归：积分包改类型");
+  const packBackdated = await plan([packOp({ effective_from: V1_AT })], "价格回归：积分包倒挂");
+  const packScopeChange = await plan([packOp({ effective_from: PACK_LATER, kind: "balance_topup", credits_json: { mode: "api_price" } })], "价格回归：积分包改类型");
   const packBadCredits = await plan([packOp({ id: "bad-pack", credits_json: { mode: "fixed" } })], "价格回归：积分包坏面额");
   const packBadValidity = await plan([packOp({ id: "bad-pack", validity_json: {} })], "价格回归：积分包坏有效期");
   const packExtraField = await plan([packOp({ id: "bad-pack", extra: 1 })], "价格回归：积分包多余字段");
   const packV2 = await applyWithReauth([
-    packOp({ effective_from: "2027-01-01T00:00:00Z", credits_json: { mode: "fixed", credits: 12000 }, note: "调整面额" }),
+    packOp({ effective_from: V2_AT, credits_json: { mode: "fixed", credits: 12000 }, note: "调整面额" }),
   ], "价格回归：积分包 v2");
 
   const ledgerOp = (overrides = {}) => ({
@@ -783,8 +827,8 @@ try {
     amount_micros: 10000000,
     currency: "CNY",
     scope_json: { model: "glm-5" },
-    effective_from: "2026-12-01T00:00:00Z",
-    expires_at: "2027-02-01T00:00:00Z",
+    effective_from: V1_AT,
+    expires_at: LEDGER_EXPIRES_1,
     priority: 0,
     cost_basis: "cash",
     ...overrides,
@@ -794,11 +838,11 @@ try {
     ledgerOp(),
     ledgerOp({
       source_id: "glm-booster-30000", source_version: 1, credits: 30000, scope_json: {},
-      expires_at: "2027-03-01T00:00:00Z", effective_from: "2026-12-01T00:00:01Z",
+      expires_at: LEDGER_EXPIRES_2, effective_from: LEDGER_AT_1S,
     }),
     ledgerOp({
       entry_type: "deduct", source_kind: "usage", source_id: "req-1", credits: -500, scope_json: {},
-      expires_at: null, effective_from: "2026-12-02T00:00:00Z", note: "调用扣减",
+      expires_at: null, effective_from: LEDGER_DEDUCT_AT, note: "调用扣减",
     }),
   ], "价格回归：账本写入");
   const ledgerRead = await getJson("/api/pricing/ledger");
@@ -813,12 +857,12 @@ try {
   const ledgerCountBeforeSim = Number(sql(ADMIN_DB, "SELECT COUNT(*) FROM provider_credit_ledger;"));
   const creditSim = await postJson("/api/pricing/simulate", {
     provider_id: "zhipu", model: "glm-5", native_format: "openai_chat",
-    ts: "2026-12-16T12:00:00Z", usage: { input_tokens: 1000 },
+    ts: SIM_TS_EVENT, usage: { input_tokens: 1000 },
     credits_needed: 50000, wallet_id: "w-glm",
   });
   const creditSimError = await postJson("/api/pricing/simulate", {
     provider_id: "", model: "glm-5", native_format: "openai_chat",
-    ts: "2026-12-16T12:00:00Z", usage: { input_tokens: 1000 }, credits_needed: 10,
+    ts: SIM_TS_EVENT, usage: { input_tokens: 1000 }, credits_needed: 10,
   });
   const ledgerCountAfterSim = Number(sql(ADMIN_DB, "SELECT COUNT(*) FROM provider_credit_ledger;"));
   const ledgerEntries = ledgerRead.body.entries ?? [];
@@ -904,7 +948,7 @@ try {
     rate_limits_json: { allowed_models: ["glm-5"], seats: 1, requests_per_5h: 100 },
     overage_json: { mode: "wait", wait_for: "5h" },
     eligibility_json: { key_isolation: "shared" },
-    effective_from: "2026-12-01T00:00:00Z",
+    effective_from: V1_AT,
     note: "套餐回归",
     ...overrides,
   });
@@ -990,25 +1034,25 @@ try {
   const planBadLimit = await getJson("/api/pricing/plans?limit=0");
   const planLineFilter = await getJson("/api/pricing/plans?product_line=kimi_code");
   const planProviderFilter = await getJson("/api/pricing/plans?provider_id=zhipu");
-  const planBackdated = await plan([planOp({ effective_from: "2026-12-01T00:00:00Z" })], "价格回归：套餐倒挂");
-  const planScopeChange = await plan([planOp({ effective_from: "2028-01-01T00:00:00Z", currency: "USD" })], "价格回归：套餐改币种");
+  const planBackdated = await plan([planOp({ effective_from: V1_AT })], "价格回归：套餐倒挂");
+  const planScopeChange = await plan([planOp({ effective_from: PLAN_LATER, currency: "USD" })], "价格回归：套餐改币种");
   const planBadQuotas = await plan([planOp({ id: "bad-plan", quotas_json: { pools: [] } })], "价格回归：套餐坏额度池");
   const planBadCel = await plan([planOp({ id: "bad-plan", credit_charge_json: { mode: "coefficient", coefficient_cel: "1 +" } })], "价格回归：套餐坏 CEL");
   const planBadOver = await plan([planOp({ id: "bad-plan", overage_json: { mode: "bogus" } })], "价格回归：套餐坏超限");
   const planExtraField = await plan([planOp({ id: "bad-plan", extra: 1 })], "价格回归：套餐多余字段");
   const teamV2 = await applyWithReauth([
-    glmTeamPlanOp({ effective_from: "2027-01-01T00:00:00Z", effective_to: "2027-12-01T00:00:00Z", overage_json: { mode: "api_pricing", discount_percent: "85" }, note: "团队套餐 v2" }),
+    glmTeamPlanOp({ effective_from: V2_AT, effective_to: TEAM_V2_END, overage_json: { mode: "api_pricing", discount_percent: "85" }, note: "团队套餐 v2" }),
   ], "价格回归：团队套餐 v2");
-  const planOverlap = await plan([glmTeamPlanOp({ effective_from: "2027-06-01T00:00:00Z" })], "价格回归：套餐重叠");
+  const planOverlap = await plan([glmTeamPlanOp({ effective_from: PLAN_OVERLAP_AT })], "价格回归：套餐重叠");
   const planV2 = await applyWithReauth([
-    planOp({ effective_from: "2027-01-01T00:00:00Z", price_json: { cycle: "month", price_micros: 95000000 }, note: "套餐回归 v2" }),
+    planOp({ effective_from: V2_AT, price_json: { cycle: "month", price_micros: 95000000 }, note: "套餐回归 v2" }),
   ], "价格回归：订阅套餐 v2");
 
   const planPriceApplied = await applyWithReauth([{
     op: "price.publish", id: "glm-5-cny-price", provider_id: "zhipu", model: "glm-5",
     native_format: "openai_chat", currency: "CNY",
     input_price_micros: 2000000, output_price_micros: 8000000, cache_read_price_micros: 500000,
-    effective_from: "2026-12-01T00:00:00Z",
+    effective_from: V1_AT,
   }], "价格回归：套餐试算基础价");
 
   const holdingOp = (overrides = {}) => ({
@@ -1018,8 +1062,8 @@ try {
     plan_id: "glm-coding-lite",
     plan_version: 1,
     provider_account_ref: "acct-lite",
-    starts_at: "2026-12-01T00:00:00Z",
-    ends_at: "2027-01-01T00:00:00Z",
+    starts_at: V1_AT,
+    ends_at: HOLD_END,
     paid_amount_micros: 94000000,
     auto_renew: false,
     status: "active",
@@ -1040,7 +1084,7 @@ try {
   const holdingScheduled = await getJson("/api/pricing/holdings?state=scheduled");
   const holdingPlanFilter = await getJson("/api/pricing/holdings?plan_id=glm-coding-lite");
   const holdingUpdate = await applyWithReauth([
-    holdingOp({ ends_at: "2027-02-01T00:00:00Z", auto_renew: true, note: "持有续费" }),
+    holdingOp({ ends_at: HOLD_UPDATE_END, auto_renew: true, note: "持有续费" }),
   ], "价格回归：持有续费");
   const holdingImmutable = await plan([holdingOp({ plan_version: 2 })], "价格回归：持有不可变");
   const holdingScope = await plan([holdingOp({ id: "hold-bad", provider_id: "deepseek", plan_id: "glm-coding-lite" })], "价格回归：持有服务商不符");
@@ -1056,23 +1100,23 @@ try {
   const planSimCountsBefore = sql(ADMIN_DB, "SELECT (SELECT COUNT(*) FROM pricing_changes) || '|' || (SELECT COUNT(*) FROM billing_plans) || '|' || (SELECT COUNT(*) FROM billing_plan_holdings);");
   const planSim = await postJson("/api/pricing/simulate", {
     provider_id: "zhipu", model: "glm-5", native_format: "openai_chat",
-    ts: "2026-12-16T12:00:00Z", usage: { input_tokens: 1000000 },
+    ts: SIM_TS_EVENT, usage: { input_tokens: 1000000 },
     plan_holding_id: "hold-glm-team", credits_needed: 15000,
     plan_window_used: { "5h": 10000, week: 50000 },
   });
   const planSimWait = await postJson("/api/pricing/simulate", {
     provider_id: "zhipu", model: "glm-5", native_format: "openai_chat",
-    ts: "2026-12-16T12:00:00Z", usage: { input_tokens: 1000000 },
+    ts: SIM_TS_EVENT, usage: { input_tokens: 1000000 },
     plan_holding_id: "hold-glm-lite", credits_needed: 3000,
   });
   const planSimIsoError = await postJson("/api/pricing/simulate", {
     provider_id: "minimax", model: "MiniMax-M4", native_format: "openai_chat",
-    ts: "2026-12-16T12:00:00Z", usage: { input_tokens: 1000 },
+    ts: SIM_TS_EVENT, usage: { input_tokens: 1000 },
     plan_holding_id: "hold-minimax", credits_needed: 500, context: { key_type: "standard" },
   });
   const planSimScopeError = await postJson("/api/pricing/simulate", {
     provider_id: "deepseek", model: "deepseek-flash", native_format: "anthropic_messages",
-    ts: "2026-12-16T12:00:00Z", usage: { input_tokens: 1000 },
+    ts: SIM_TS_EVENT, usage: { input_tokens: 1000 },
     plan_holding_id: "hold-glm-team", credits_needed: 1000,
   });
   const planSimCountsAfter = sql(ADMIN_DB, "SELECT (SELECT COUNT(*) FROM pricing_changes) || '|' || (SELECT COUNT(*) FROM billing_plans) || '|' || (SELECT COUNT(*) FROM billing_plan_holdings);");
@@ -1227,18 +1271,18 @@ try {
   const historyText = await page.evaluate(() => document.body.innerText);
   await rowHandle.getByRole("button", { name: "发布新版本" }).click();
   await page.locator("#price-effective-from").waitFor({ timeout: 20000 });
-  await setDateTime(page, "#price-effective-from", "2028-01-01T00:00:00+08:00");
+  await setDateTime(page, "#price-effective-from", PRICE_UI_V4);
   await page.locator("#price-input").fill("550000");
   await page.getByRole("button", { name: "预览变更" }).click();
   const dialog = page.locator('[role="dialog"]').filter({ hasText: "发布价格版本" });
-  await dialog.locator("#reauth-password").waitFor({ timeout: 20000 });
+  await dialog.locator("#action-confirm-password").waitFor({ timeout: 20000 });
   const reviewText = await dialog.innerText();
   const confirmBtn = dialog.getByRole("button", { name: "确认并应用" });
   const disabledBefore = await confirmBtn.isDisabled();
-  await dialog.locator("#reauth-password").fill(TEST_PASSWORD + "-wrong");
+  await dialog.locator("#action-confirm-password").fill(TEST_PASSWORD + "-wrong");
   await confirmBtn.click();
   await dialog.getByText("密码不正确。").waitFor({ timeout: 20000 });
-  await dialog.locator("#reauth-password").fill(TEST_PASSWORD);
+  await dialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await confirmBtn.click();
   await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
   const doneButton = page.getByRole("button", { name: "完成" });
@@ -1277,7 +1321,7 @@ try {
   await page.waitForTimeout(300);
   await ruleRow.getByRole("button", { name: "发布新版本" }).click();
   await page.locator("#rule-effective-from").waitFor({ timeout: 20000 });
-  await setDateTime(page, "#rule-effective-from", "2028-01-01T00:00:00+08:00");
+  await setDateTime(page, "#rule-effective-from", RULE_UI_V3);
   await page.locator("#rule-json").fill(JSON.stringify({
     include_base_price: true,
     modifiers: [{ id: "rule_v3", effect: "multiply", params: { factor: "0.8" } }],
@@ -1285,11 +1329,11 @@ try {
   await page.locator("#rule-note").fill("规则回归 v3");
   await page.getByRole("button", { name: "预览变更" }).click();
   const ruleDialog = page.locator('[role="dialog"]').filter({ hasText: "发布计价规则版本" });
-  await ruleDialog.locator("#reauth-password").waitFor({ timeout: 20000 });
+  await ruleDialog.locator("#action-confirm-password").waitFor({ timeout: 20000 });
   const ruleReviewText = await ruleDialog.innerText();
   const ruleConfirmBtn = ruleDialog.getByRole("button", { name: "确认并应用" });
   const ruleDisabledBefore = await ruleConfirmBtn.isDisabled();
-  await ruleDialog.locator("#reauth-password").fill(TEST_PASSWORD);
+  await ruleDialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await ruleConfirmBtn.click();
   await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
   if (await doneButton.count()) await doneButton.first().click();
@@ -1331,16 +1375,16 @@ try {
   await page.waitForTimeout(300);
   await feeRow.getByRole("button", { name: "发布新版本" }).click();
   await page.locator("#fee-effective-from").waitFor({ timeout: 20000 });
-  await setDateTime(page, "#fee-effective-from", "2027-06-01T00:00:00Z");
+  await setDateTime(page, "#fee-effective-from", FEE_UI_V3);
   await page.locator("#fee-effect").fill(JSON.stringify({ percentage: "7", period: "one_time" }, null, 2));
   await page.locator("#fee-note").fill("平台费回归 v3");
   await page.getByRole("button", { name: "预览变更" }).click();
   const feeDialog = page.locator('[role="dialog"]').filter({ hasText: "发布平台费 / BYOK 费版本" });
-  await feeDialog.locator("#reauth-password").waitFor({ timeout: 20000 });
+  await feeDialog.locator("#action-confirm-password").waitFor({ timeout: 20000 });
   const feeReviewText = await feeDialog.innerText();
   const feeConfirmBtn = feeDialog.getByRole("button", { name: "确认并应用" });
   const feeDisabledBefore = await feeConfirmBtn.isDisabled();
-  await feeDialog.locator("#reauth-password").fill(TEST_PASSWORD);
+  await feeDialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await feeConfirmBtn.click();
   await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
   if (await doneButton.count()) await doneButton.first().click();
@@ -1387,16 +1431,16 @@ try {
   await page.waitForTimeout(300);
   await packRow.getByRole("button", { name: "发布新版本" }).click();
   await page.locator("#pack-effective-from").waitFor({ timeout: 20000 });
-  await setDateTime(page, "#pack-effective-from", "2027-06-01T00:00:00Z");
+  await setDateTime(page, "#pack-effective-from", PACK_UI_V3);
   await page.locator("#pack-credits_json").fill(JSON.stringify({ mode: "fixed", credits: 15000 }, null, 2));
   await page.locator("#pack-note").fill("积分包回归 v3");
   await page.getByRole("button", { name: "预览变更" }).click();
   const packDialog = page.locator('[role="dialog"]').filter({ hasText: "发布积分包版本" });
-  await packDialog.locator("#reauth-password").waitFor({ timeout: 20000 });
+  await packDialog.locator("#action-confirm-password").waitFor({ timeout: 20000 });
   const packReviewText = await packDialog.innerText();
   const packConfirmBtn = packDialog.getByRole("button", { name: "确认并应用" });
   const packDisabledBefore = await packConfirmBtn.isDisabled();
-  await packDialog.locator("#reauth-password").fill(TEST_PASSWORD);
+  await packDialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await packConfirmBtn.click();
   await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
   if (await doneButton.count()) await doneButton.first().click();
@@ -1444,16 +1488,16 @@ try {
   await page.waitForTimeout(300);
   await billingPlanRow.getByRole("button", { name: "发布新版本" }).click();
   await page.locator("#plan-effective-from").waitFor({ timeout: 20000 });
-  await setDateTime(page, "#plan-effective-from", "2027-06-01T00:00:00Z");
+  await setDateTime(page, "#plan-effective-from", PLAN_UI_V3);
   await page.locator("#plan-price_json").fill(JSON.stringify({ cycle: "month", price_micros: 99000000 }, null, 2));
   await page.locator("#plan-note").fill("套餐回归 v3");
   await page.getByRole("button", { name: "预览变更" }).click();
   const billingPlanDialog = page.locator('[role="dialog"]').filter({ hasText: "发布订阅套餐版本" });
-  await billingPlanDialog.locator("#reauth-password").waitFor({ timeout: 20000 });
+  await billingPlanDialog.locator("#action-confirm-password").waitFor({ timeout: 20000 });
   const billingPlanReviewText = await billingPlanDialog.innerText();
   const billingPlanConfirmBtn = billingPlanDialog.getByRole("button", { name: "确认并应用" });
   const billingPlanDisabledBefore = await billingPlanConfirmBtn.isDisabled();
-  await billingPlanDialog.locator("#reauth-password").fill(TEST_PASSWORD);
+  await billingPlanDialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await billingPlanConfirmBtn.click();
   await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
   if (await doneButton.count()) await doneButton.first().click();
@@ -1527,35 +1571,35 @@ try {
 const checks = {
   unreadableUntilMigrated: out.legacy?.status === 503 && out.legacy?.error === "prices_not_ready" && out.legacy?.detailHasMigrationHint === true && out.legacy?.planRejected === true && out.legacy?.pageNotice === true && out.legacy?.noWriteButton === true,
   priceMigrationPlanAndHash: out.priceMigration?.planCode === 0 && out.priceMigration?.planMode === "plan" && out.priceMigration?.planTablePresent === true && out.priceMigration?.planSourceCount === 1 && out.priceMigration?.planInserted === 0 && out.priceMigration?.planWouldInsert === 1 && out.priceMigration?.planHashMatches === true && out.priceMigration?.planUnchanged === true && out.priceMigration?.adminCountBefore === 0 && out.priceMigration?.adminCountAfterPlan === 0,
-  priceMigrationAppliedAndIdempotent: out.priceMigration?.applyCode === 0 && out.priceMigration?.applyOk === true && out.priceMigration?.applyInserted === 1 && out.priceMigration?.applyCount === 1 && out.priceMigration?.applyCountMatches === true && out.priceMigration?.applyHashMatches === true && out.priceMigration?.applyMessageOk === true && out.priceMigration?.dbRow === "1|legacy-ds-flash|1|deepseek-legacy|USD|100000|2026-01-01T00:00:00Z" && out.priceMigration?.rerunCode === 0 && out.priceMigration?.rerunInserted === 0 && out.priceMigration?.rerunIdempotent === true && out.priceMigration?.rerunHashSame === true && out.priceMigration?.mismatchCode === 2 && out.priceMigration?.mismatchRejected === true,
+  priceMigrationAppliedAndIdempotent: out.priceMigration?.applyCode === 0 && out.priceMigration?.applyOk === true && out.priceMigration?.applyInserted === 1 && out.priceMigration?.applyCount === 1 && out.priceMigration?.applyCountMatches === true && out.priceMigration?.applyHashMatches === true && out.priceMigration?.applyMessageOk === true && out.priceMigration?.dbRow === "1|legacy-ds-flash|1|deepseek-legacy|USD|100000|" + LEGACY_AT && out.priceMigration?.rerunCode === 0 && out.priceMigration?.rerunInserted === 0 && out.priceMigration?.rerunIdempotent === true && out.priceMigration?.rerunHashSame === true && out.priceMigration?.mismatchCode === 2 && out.priceMigration?.mismatchRejected === true,
   registryV7RemovesPriceTable: out.migrate?.planCode === 0 && out.migrate?.planPendingV7 === true && out.migrate?.planUnchanged === true && out.migrate?.actualCode === 0 && out.migrate?.actualOk === true && out.migrate?.afterVersion === 13 && out.migrate?.appliedCount === 13 && out.migrate?.hasTable === false && out.migrate?.adminDataKept === true && out.migrate?.rerunNoop === true,
   migratedRowReadable: out.migratedRead?.status === 200 && out.migratedRead?.count === 1 && out.migratedRead?.row?.providerName === "DeepSeek" && out.migratedRead?.row?.model === "deepseek-legacy" && out.migratedRead?.row?.currency === "USD" && out.migratedRead?.row?.input === 100000 && out.migratedRead?.row?.state === "active",
-  v1CreateRequiresReauth: out.v1?.planOk === true && out.v1?.reauthRequired === true && JSON.stringify(out.v1?.reauthOps) === JSON.stringify(["price.publish"]) && out.v1?.reloadRequired === false && out.v1?.impactAvailable === true && out.v1?.impactNoModels === true && out.v1?.noProofStatus === 403 && out.v1?.noProofError === "reauth_required" && out.v1?.exit === 0 && out.v1?.version === 1 && out.v1?.row?.providerName === "DeepSeek" && out.v1?.row?.currency === "USD" && out.v1?.row?.effectiveFrom === "2026-11-30T16:00:00Z" && out.v1?.row?.state === "active" && out.v1?.row?.input === 300000,
-  versionsCloseAndOverlap: out.versions?.v2Exit === 0 && out.versions?.v2Version === 2 && out.versions?.v2ClosedPrevious === 1 && out.versions?.v1ClosedAt === "2026-12-31T16:00:00Z" && out.versions?.v1RatesKept === 300000 && out.versions?.v3Exit === 0 && out.versions?.v3Version === 3 && out.versions?.v2ClosedAt === "2027-06-01T00:00:00Z" && out.versions?.v3End === "2027-12-31T00:00:00Z" && out.versions?.v1State === "active" && out.versions?.v2State === "scheduled" && out.versions?.v3State === "scheduled",
+  v1CreateRequiresReauth: out.v1?.planOk === true && out.v1?.reauthRequired === true && JSON.stringify(out.v1?.reauthOps) === JSON.stringify(["price.publish"]) && out.v1?.reloadRequired === false && out.v1?.impactAvailable === true && out.v1?.impactNoModels === true && out.v1?.noProofStatus === 403 && out.v1?.noProofError === "reauth_required" && out.v1?.exit === 0 && out.v1?.version === 1 && out.v1?.row?.providerName === "DeepSeek" && out.v1?.row?.currency === "USD" && out.v1?.row?.effectiveFrom === V1_AT && out.v1?.row?.state === "active" && out.v1?.row?.input === 300000,
+  versionsCloseAndOverlap: out.versions?.v2Exit === 0 && out.versions?.v2Version === 2 && out.versions?.v2ClosedPrevious === 1 && out.versions?.v1ClosedAt === V2_AT && out.versions?.v1RatesKept === 300000 && out.versions?.v3Exit === 0 && out.versions?.v3Version === 3 && out.versions?.v2ClosedAt === V3_AT && out.versions?.v3End === V3_END && out.versions?.v1State === "active" && out.versions?.v2State === "scheduled" && out.versions?.v3State === "scheduled",
   validationAndNoDelete: Object.values(out.rejections ?? {}).every((value) => value === true),
   genericFallbackAndCny: out.genericCny?.exit === 0 && out.genericCny?.row?.provider === "" && out.genericCny?.row?.format === "" && out.genericCny?.row?.currency === "CNY" && out.genericCny?.row?.input === 8000000,
   auditCategoryPrice: out.audit?.status === 200 && out.audit?.found === true && out.audit?.category === "price" && out.audit?.result === "applied" && out.audit?.source === "pricing_changes" && out.audit?.hasPriceOp === true,
   simulateBasePriceAndTrace: out.simulate?.baseStatus === 200 && out.simulate?.baseOk === true && out.simulate?.baseState === "priced" && out.simulate?.baseTotal === 900 && out.simulate?.basePriceId === "ds-flash-anthropic" && out.simulate?.basePriceVersion === 1 && JSON.stringify(out.simulate?.baseLines) === JSON.stringify([["input_tokens", 300], ["output_tokens", 600]]) && out.simulate?.baseHasTrace === true,
   simulateRuleCreditsFailClosedAndReadOnly: out.simulate?.ruleStatus === 200 && out.simulate?.ruleState === "priced" && out.simulate?.ruleTotal === 150 && out.simulate?.ruleCredits === 5 && out.simulate?.ruleCreditId === "pts" && (out.simulate?.ruleTags ?? []).includes("modifier:half") && (out.simulate?.ruleTags ?? []).includes("credit:pts") && out.simulate?.unpricedStatus === 200 && out.simulate?.unpricedState === "unpriced" && out.simulate?.unpricedTotal === null && (out.simulate?.unpricedReasons ?? []).length > 0 && out.simulate?.badStatus === 422 && out.simulate?.badError === "pricing_config_invalid" && out.simulate?.readOnly === true,
-  rulePublishVersioningAndAudit: out.rules?.planOk === true && out.rules?.planReauthRequired === true && JSON.stringify(out.rules?.planReauthOps) === JSON.stringify(["price_rule.publish"]) && out.rules?.v1Exit === 0 && out.rules?.v1Version === 1 && out.rules?.v1EffectiveFrom === "2026-12-01T00:00:00Z" && out.rules?.v2Exit === 0 && out.rules?.v2Version === 2 && out.rules?.v2ClosedPrevious === 1 && out.rules?.v1Row?.state === "active" && out.rules?.v1Row?.effectiveTo === "2027-01-01T00:00:00Z" && out.rules?.v1Row?.providerName === "DeepSeek" && out.rules?.v1Row?.modelType === "rule_set" && out.rules?.v1Row?.baseId === "ds-flash-anthropic" && out.rules?.v1Row?.hasRuleJson === true && out.rules?.v2Row?.state === "scheduled" && out.rules?.v2Row?.effectiveFrom === "2027-01-01T00:00:00Z" && out.rules?.auditFoundRuleOp === true,
+  rulePublishVersioningAndAudit: out.rules?.planOk === true && out.rules?.planReauthRequired === true && JSON.stringify(out.rules?.planReauthOps) === JSON.stringify(["price_rule.publish"]) && out.rules?.v1Exit === 0 && out.rules?.v1Version === 1 && out.rules?.v1EffectiveFrom === V1_AT && out.rules?.v2Exit === 0 && out.rules?.v2Version === 2 && out.rules?.v2ClosedPrevious === 1 && out.rules?.v1Row?.state === "active" && out.rules?.v1Row?.effectiveTo === V2_AT && out.rules?.v1Row?.providerName === "DeepSeek" && out.rules?.v1Row?.modelType === "rule_set" && out.rules?.v1Row?.baseId === "ds-flash-anthropic" && out.rules?.v1Row?.hasRuleJson === true && out.rules?.v2Row?.state === "scheduled" && out.rules?.v2Row?.effectiveFrom === V2_AT && out.rules?.auditFoundRuleOp === true,
   ruleReadApiAndRejections: out.rules?.detailStatus === 200 && out.rules?.detailVersion === 1 && out.rules?.detailState === "active" && out.rules?.detailV2Version === 2 && out.rules?.detailV2State === "scheduled" && out.rules?.historyStatus === 200 && JSON.stringify(out.rules?.historyVersions) === JSON.stringify([[2, "scheduled"], [1, "active"]]) && out.rules?.missingStatus === 404 && out.rules?.missingError === "price_rule_not_found" && out.rules?.missingVersionsStatus === 404 && out.rules?.missingVersionsError === "price_rule_not_found" && out.rules?.badVersionStatus === 422 && out.rules?.badVersionError === "invalid_version" && out.rules?.badLimitStatus === 422 && out.rules?.badLimitError === "invalid_limit" && out.rules?.backdatedRejected === true && out.rules?.scopeRejected === true && out.rules?.badCelRejected === true && out.rules?.badTypeRejected === true && out.rules?.extraFieldRejected === true,
   ruleSimulationWithStoredRule: out.rules?.simStatus === 200 && out.rules?.simState === "priced" && out.rules?.simTotal === 150 && out.rules?.simCredits === 2 && out.rules?.simRuleSource === "stored" && out.rules?.simRuleId === "ds-pricing-rule" && out.rules?.simRuleVersion === 1 && out.rules?.simBaseId === "ds-flash-anthropic" && out.rules?.simBaseVersion === 1 && (out.rules?.simTags ?? []).includes("modifier:rule_offpeak") && (out.rules?.simTags ?? []).includes("credit:rule_points"),
   officialDraftsAndMinimaxFallback: out.drafts?.status === 200 && out.drafts?.templateVersion === "2026-12-18.1" && out.drafts?.draftId === "deepseek-deepseek-flash" && out.drafts?.sourceKind === "official_template" && out.drafts?.sourceCapturedAt === "2026-12-18" && out.drafts?.sourceUrlHttps === true && out.drafts?.priceMode === "new" && out.drafts?.priceId === "deepseek-deepseek-flash" && out.drafts?.ruleMode === "new" && out.drafts?.ruleBasePriceId === "deepseek-deepseek-flash" && out.drafts?.ruleHasModifier === true && out.drafts?.priceEffectiveFrom === out.drafts?.sampledAt && out.drafts?.ruleEffectiveFrom === out.drafts?.sampledAt && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(out.drafts?.priceEffectiveFrom ?? "") && out.drafts?.reviewReasonsEmpty === true && out.drafts?.needsReview === true && out.drafts?.hasUnmodeled === true && out.drafts?.miniStatus === 200 && out.drafts?.miniDraftId === "minimax-minimax-m4" && out.drafts?.miniPreset === "minimax" && out.drafts?.miniCurrency === "CNY" && out.drafts?.badStatus === 422 && out.drafts?.badError === "invalid_draft_query" && out.drafts?.badField === "model" && out.drafts?.readOnly === true,
   uiFlowAndReauth: out.ui?.migratedRowVisible === true && out.ui?.rowVisible === true && out.ui?.cnyRowVisible === true && out.ui?.historyVisible === true && out.ui?.reviewHasPriceImpact === true && out.ui?.disabledBefore === true && out.ui?.appliedVersion === 4 && out.ui?.appliedInput === 550000 && out.ui?.noDeleteButton === true && out.ui?.passwordNotInPage === true,
-  rulePageUiAndPublish: out.ruleUi?.groupVisible === true && out.ruleUi?.historyVisible === true && out.ruleUi?.detailShown === true && out.ruleUi?.reviewHasRuleImpact === true && out.ruleUi?.disabledBefore === true && out.ruleUi?.appliedVersion === 3 && out.ruleUi?.appliedNote === "规则回归 v3" && out.ruleUi?.appliedModifier === "rule_v3" && out.ruleUi?.v2ClosedAt === "2027-12-31T16:00:00Z" && out.ruleUi?.historyCount === 3 && out.ruleUi?.pageShowsV3 === true,
+  rulePageUiAndPublish: out.ruleUi?.groupVisible === true && out.ruleUi?.historyVisible === true && out.ruleUi?.detailShown === true && out.ruleUi?.reviewHasRuleImpact === true && out.ruleUi?.disabledBefore === true && out.ruleUi?.appliedVersion === 3 && out.ruleUi?.appliedNote === "规则回归 v3" && out.ruleUi?.appliedModifier === "rule_v3" && out.ruleUi?.v2ClosedAt === RULE_UI_V3 && out.ruleUi?.historyCount === 3 && out.ruleUi?.pageShowsV3 === true,
   feePublishVersioningAndAudit: out.fees?.planOk === true && out.fees?.planReauthRequired === true && JSON.stringify(out.fees?.planReauthOps) === JSON.stringify(["provider_fee.publish"]) && out.fees?.planImpactAvailable === true && out.fees?.planNoModels === true && out.fees?.planReloadRequired === false && out.fees?.appliedExit === 0 && out.fees?.appliedCount === 4 && out.fees?.listStatus === 200 && out.fees?.rowsCount === 4 && out.fees?.cardRow?.state === "active" && out.fees?.cardRow?.providerName === "OpenRouter" && out.fees?.cardRow?.chargeTo === "on_top" && out.fees?.cardRow?.stackGroup === "openrouter-topup" && out.fees?.cardRow?.effectPercentage === "5.5" && out.fees?.cardRow?.conditionMethod === "card" && out.fees?.byokRow?.feeType === "byok_fee" && out.fees?.byokRow?.basis === "byok_cost" && out.fees?.byokRow?.chargeTo === "credit_balance" && out.fees?.byokRow?.waiver === 25000000000 && out.fees?.byokRow?.period === "month" && out.fees?.v2Exit === 0 && out.fees?.v2Version === 2 && out.fees?.v2ClosedPrevious === 1 && out.fees?.auditFoundFeeOp === true,
   feeReadApiAndRejections: out.fees?.detailStatus === 200 && out.fees?.detailVersion === 1 && out.fees?.detailState === "active" && out.fees?.historyStatus === 200 && JSON.stringify(out.fees?.historyVersions) === JSON.stringify([[1, "active"]]) && out.fees?.missingStatus === 404 && out.fees?.missingError === "provider_fee_not_found" && out.fees?.missingVersionsStatus === 404 && out.fees?.missingVersionsError === "provider_fee_not_found" && out.fees?.badVersionStatus === 422 && out.fees?.badVersionError === "invalid_version" && out.fees?.badLimitStatus === 422 && out.fees?.badLimitError === "invalid_limit" && out.fees?.byokFilterCount === 1 && out.fees?.backdatedRejected === true && out.fees?.scopeRejected === true && out.fees?.badEffectRejected === true && out.fees?.badConditionRejected === true && out.fees?.extraFieldRejected === true,
-  feeSimulationMinimumWaiverAndErrors: out.fees?.simLowStatus === 200 && out.fees?.simLowFee === 800000 && out.fees?.simLowMatched === true && ["condition","waiver","percentage","minimum","charge_to"].every((s) => (out.fees?.simLowSteps ?? []).includes(s)) && out.fees?.simLowChargeTo === "on_top" && out.fees?.simHighFee === 5500000 && out.fees?.simCryptoFee === 5000000 && out.fees?.simBusinessFee === 8000000 && out.fees?.simMissMatched === false && out.fees?.simMissFee === 0 && out.fees?.simMissResultMet === false && out.fees?.simByokFee === 250000000 && out.fees?.simByokWaiver === 25000000000 && out.fees?.simByokEffectiveBasis === 5000000000 && out.fees?.simByokChargeTo === "credit_balance" && out.fees?.simByokPeriod === "month" && out.fees?.simByokPeriodKey === "2026-12" && out.fees?.simNoBasisStatus === 422 && out.fees?.simNoBasisError === "invalid_simulate_request" && out.fees?.simUnknownStatus === 422 && out.fees?.simUnknownError === "pricing_fee_not_found" && out.fees?.simWrongScopeStatus === 422 && out.fees?.simWrongScopeError === "pricing_fee_scope_mismatch" && out.fees?.simReadOnly === true,
-  feePageUiAndPublish: out.feeUi?.groupVisible === true && out.feeUi?.historyVisible === true && out.feeUi?.detailShown === true && out.feeUi?.reviewHasFeeImpact === true && out.feeUi?.disabledBefore === true && out.feeUi?.appliedVersion === 3 && out.feeUi?.appliedNote === "平台费回归 v3" && out.feeUi?.appliedPercentage === "7" && out.feeUi?.v2ClosedAt === "2027-06-01T00:00:00Z" && out.feeUi?.historyCount === 3 && out.feeUi?.pageShowsV3 === true && out.feeUi?.noDeleteButton === true,
+  feeSimulationMinimumWaiverAndErrors: out.fees?.simLowStatus === 200 && out.fees?.simLowFee === 800000 && out.fees?.simLowMatched === true && ["condition","waiver","percentage","minimum","charge_to"].every((s) => (out.fees?.simLowSteps ?? []).includes(s)) && out.fees?.simLowChargeTo === "on_top" && out.fees?.simHighFee === 5500000 && out.fees?.simCryptoFee === 5000000 && out.fees?.simBusinessFee === 8000000 && out.fees?.simMissMatched === false && out.fees?.simMissFee === 0 && out.fees?.simMissResultMet === false && out.fees?.simByokFee === 250000000 && out.fees?.simByokWaiver === 25000000000 && out.fees?.simByokEffectiveBasis === 5000000000 && out.fees?.simByokChargeTo === "credit_balance" && out.fees?.simByokPeriod === "month" && out.fees?.simByokPeriodKey === SIM_PERIOD_KEY && out.fees?.simNoBasisStatus === 422 && out.fees?.simNoBasisError === "invalid_simulate_request" && out.fees?.simUnknownStatus === 422 && out.fees?.simUnknownError === "pricing_fee_not_found" && out.fees?.simWrongScopeStatus === 422 && out.fees?.simWrongScopeError === "pricing_fee_scope_mismatch" && out.fees?.simReadOnly === true,
+  feePageUiAndPublish: out.feeUi?.groupVisible === true && out.feeUi?.historyVisible === true && out.feeUi?.detailShown === true && out.feeUi?.reviewHasFeeImpact === true && out.feeUi?.disabledBefore === true && out.feeUi?.appliedVersion === 3 && out.feeUi?.appliedNote === "平台费回归 v3" && out.feeUi?.appliedPercentage === "7" && out.feeUi?.v2ClosedAt === FEE_UI_V3 && out.feeUi?.historyCount === 3 && out.feeUi?.pageShowsV3 === true && out.feeUi?.noDeleteButton === true,
   creditPackPublishVersioningAndAudit: out.creditPacks?.packPlanOk === true && out.creditPacks?.packPlanReauthRequired === true && JSON.stringify(out.creditPacks?.packPlanReauthOps) === JSON.stringify(["credit_pack.publish"]) && out.creditPacks?.packPlanImpactAvailable === true && out.creditPacks?.packPlanReloadRequired === false && out.creditPacks?.packAppliedExit === 0 && out.creditPacks?.packAppliedCount === 4 && out.creditPacks?.packsStatus === 200 && out.creditPacks?.packsCount === 4 && out.creditPacks?.glmRow?.kind === "pack" && out.creditPacks?.glmRow?.providerName === "智谱 GLM" && out.creditPacks?.glmRow?.state === "active" && out.creditPacks?.glmRow?.credits === 10000 && out.creditPacks?.glmRow?.months === 2 && out.creditPacks?.glmRow?.exempt === true && out.creditPacks?.glmRow?.refundable === true && out.creditPacks?.kimiRow?.kind === "extra_usage" && out.creditPacks?.kimiRow?.neverExpires === true && out.creditPacks?.kimiRow?.minAmount === 10000000 && out.creditPacks?.kimiRow?.requiresPlan === true && out.creditPacks?.packV2Exit === 0 && out.creditPacks?.packV2Version === 2 && out.creditPacks?.packV2ClosedPrevious === 1 && out.creditPacks?.auditHasPackOp === true,
   creditPackReadApiAndRejections: out.creditPacks?.detailStatus === 200 && out.creditPacks?.detailVersion === 1 && out.creditPacks?.detailState === "active" && out.creditPacks?.historyStatus === 200 && JSON.stringify(out.creditPacks?.historyVersions) === JSON.stringify([[1, "active"]]) && out.creditPacks?.missingStatus === 404 && out.creditPacks?.missingError === "credit_pack_not_found" && out.creditPacks?.missingVersionsStatus === 404 && out.creditPacks?.missingVersionsError === "credit_pack_not_found" && out.creditPacks?.badVersionStatus === 422 && out.creditPacks?.badVersionError === "invalid_version" && out.creditPacks?.badLimitStatus === 422 && out.creditPacks?.badLimitError === "invalid_limit" && out.creditPacks?.kindFilterCount === 1 && out.creditPacks?.backdatedRejected === true && out.creditPacks?.scopeRejected === true && out.creditPacks?.badCreditsRejected === true && out.creditPacks?.badValidityRejected === true && out.creditPacks?.extraFieldRejected === true,
   creditLedgerAndSimulation: out.creditPacks?.ledgerPlanReauthRequired === true && JSON.stringify(out.creditPacks?.ledgerPlanReauthOps) === JSON.stringify(["credit_ledger.append"]) && out.creditPacks?.ledgerAppliedExit === 0 && out.creditPacks?.ledgerEntriesCount === 3 && JSON.stringify(out.creditPacks?.ledgerEntryTypes) === JSON.stringify(["deduct", "topup", "topup"]) && out.creditPacks?.ledgerFilterCount === 1 && out.creditPacks?.ledgerBalance?.available === 39500 && out.creditPacks?.ledgerBalance?.expired === 0 && out.creditPacks?.ledgerBalancesCount === 1 && out.creditPacks?.auditHasAppendOp === true && out.creditPacks?.simStatus === 200 && out.creditPacks?.simCovered === 39500 && out.creditPacks?.simShortfall === 10500 && out.creditPacks?.simExempted === 10500 && out.creditPacks?.simUncovered === 0 && JSON.stringify(out.creditPacks?.simAllocations) === JSON.stringify([9500, 30000]) && out.creditPacks?.simBalanceBefore === 39500 && out.creditPacks?.simBalanceAfter === 0 && out.creditPacks?.simLastStep === "exempt" && out.creditPacks?.simErrorStatus === 422 && out.creditPacks?.simErrorCode === "invalid_simulate_request" && out.creditPacks?.simReadOnly === true,
-  creditPackPageUiAndPublish: out.packUi?.groupVisible === true && out.packUi?.historyVisible === true && out.packUi?.detailShown === true && out.packUi?.balancesShown === true && out.packUi?.ledgerShown === true && out.packUi?.reviewHasPackImpact === true && out.packUi?.disabledBefore === true && out.packUi?.appliedVersion === 3 && out.packUi?.appliedNote === "积分包回归 v3" && out.packUi?.appliedCredits === 15000 && out.packUi?.v2ClosedAt === "2027-06-01T00:00:00Z" && out.packUi?.historyCount === 3 && out.packUi?.pageShowsV3 === true && out.packUi?.noDeleteButton === true,
+  creditPackPageUiAndPublish: out.packUi?.groupVisible === true && out.packUi?.historyVisible === true && out.packUi?.detailShown === true && out.packUi?.balancesShown === true && out.packUi?.ledgerShown === true && out.packUi?.reviewHasPackImpact === true && out.packUi?.disabledBefore === true && out.packUi?.appliedVersion === 3 && out.packUi?.appliedNote === "积分包回归 v3" && out.packUi?.appliedCredits === 15000 && out.packUi?.v2ClosedAt === PACK_UI_V3 && out.packUi?.historyCount === 3 && out.packUi?.pageShowsV3 === true && out.packUi?.noDeleteButton === true,
   planPublishVersioningAndAudit: out.plans?.planPlanOk === true && out.plans?.planPlanReauthRequired === true && JSON.stringify(out.plans?.planPlanReauthOps) === JSON.stringify(["billing_plan.publish"]) && out.plans?.planPlanImpactAvailable === true && out.plans?.planPlanReloadRequired === false && out.plans?.planAppliedExit === 0 && out.plans?.planAppliedCount === 10 && out.plans?.plansStatus === 200 && out.plans?.plansCount === 10 && out.plans?.glmRow?.productLine === "glm_coding" && out.plans?.glmRow?.tier === "lite" && out.plans?.glmRow?.providerName === "智谱 GLM" && out.plans?.glmRow?.state === "active" && out.plans?.glmRow?.priceMicros === 94000000 && JSON.stringify(out.plans?.glmRow?.pools) === JSON.stringify([["5h",2000],["week",10000]]) && out.plans?.glmRow?.overageMode === "wait" && out.plans?.glmRow?.chargeMode === "coefficient" && out.plans?.glmRow?.eligibility === "shared" && out.plans?.kimiRow?.tier === "plus" && out.plans?.kimiRow?.currency === "USD" && out.plans?.kimiRow?.priceMicros === 19000000 && out.plans?.kimiRow?.overageMode === "credit_pack" && out.plans?.kimiRow?.unconfirmed === true && out.plans?.kimiRow?.credits === 20000 && out.plans?.minimaxRow?.tier === "go" && out.plans?.minimaxRow?.priceMicros === 100000000 && out.plans?.minimaxRow?.buyMonths === 10 && out.plans?.minimaxRow?.buyGet === true && out.plans?.minimaxRow?.eligibility === "isolated" && JSON.stringify(out.plans?.minimaxRow?.pools) === JSON.stringify([["5h",1666],["week",5000]]) && out.plans?.teamV2Exit === 0 && out.plans?.teamV2Version === 2 && out.plans?.teamV2ClosedPrevious === 1 && out.plans?.planV2Exit === 0 && out.plans?.planV2Version === 2 && out.plans?.planV2ClosedPrevious === 1 && out.plans?.auditHasPlanOp === true && out.plans?.planPriceAppliedExit === 0,
   planReadApiAndRejections: out.plans?.detailStatus === 200 && out.plans?.detailVersion === 1 && out.plans?.detailState === "active" && out.plans?.historyStatus === 200 && JSON.stringify(out.plans?.historyVersions) === JSON.stringify([[1, "active"]]) && out.plans?.missingStatus === 404 && out.plans?.missingError === "billing_plan_not_found" && out.plans?.missingVersionsStatus === 404 && out.plans?.missingVersionsError === "billing_plan_not_found" && out.plans?.badVersionStatus === 422 && out.plans?.badVersionError === "invalid_version" && out.plans?.badLimitStatus === 422 && out.plans?.badLimitError === "invalid_limit" && out.plans?.lineFilterCount === 4 && out.plans?.providerFilterCount === 2 && out.plans?.backdatedRejected === true && out.plans?.scopeRejected === true && out.plans?.overlapRejected === true && out.plans?.badQuotasRejected === true && out.plans?.badCelRejected === true && out.plans?.badOverRejected === true && out.plans?.extraFieldRejected === true,
-  planHoldingsAndLifecycle: out.planHoldings?.holdPlanReauthRequired === true && JSON.stringify(out.planHoldings?.holdPlanReauthOps) === JSON.stringify(["billing_plan_holding.upsert"]) && out.planHoldings?.holdPlanImpactAvailable === true && out.planHoldings?.holdPlanReloadRequired === false && out.planHoldings?.holdAppliedExit === 0 && out.planHoldings?.holdAppliedCount === 4 && out.planHoldings?.holdListCount === 4 && out.planHoldings?.holdDetailState === "active" && out.planHoldings?.holdDetailName === "GLM Coding Plan Lite" && out.planHoldings?.holdDetailTier === "lite" && out.planHoldings?.holdDetailProviderRef === "acct-lite" && out.planHoldings?.holdDetailCurrency === "CNY" && out.planHoldings?.holdMissingStatus === 404 && out.planHoldings?.holdMissingError === "billing_plan_holding_not_found" && out.planHoldings?.holdActiveCount === 4 && out.planHoldings?.holdScheduledCount === 0 && out.planHoldings?.holdPlanFilterCount === 1 && out.planHoldings?.holdUpdateExit === 0 && out.planHoldings?.holdUpdateAutoRenew === true && out.planHoldings?.holdUpdateEndsAt === "2027-02-01T00:00:00Z" && out.planHoldings?.holdUpdateNote === "持有续费" && out.planHoldings?.holdImmutableRejected === true && out.planHoldings?.holdScopeRejected === true && out.planHoldings?.holdUnknownPlanRejected === true && out.planHoldings?.auditHasHoldingOp === true,
+  planHoldingsAndLifecycle: out.planHoldings?.holdPlanReauthRequired === true && JSON.stringify(out.planHoldings?.holdPlanReauthOps) === JSON.stringify(["billing_plan_holding.upsert"]) && out.planHoldings?.holdPlanImpactAvailable === true && out.planHoldings?.holdPlanReloadRequired === false && out.planHoldings?.holdAppliedExit === 0 && out.planHoldings?.holdAppliedCount === 4 && out.planHoldings?.holdListCount === 4 && out.planHoldings?.holdDetailState === "active" && out.planHoldings?.holdDetailName === "GLM Coding Plan Lite" && out.planHoldings?.holdDetailTier === "lite" && out.planHoldings?.holdDetailProviderRef === "acct-lite" && out.planHoldings?.holdDetailCurrency === "CNY" && out.planHoldings?.holdMissingStatus === 404 && out.planHoldings?.holdMissingError === "billing_plan_holding_not_found" && out.planHoldings?.holdActiveCount === 4 && out.planHoldings?.holdScheduledCount === 0 && out.planHoldings?.holdPlanFilterCount === 1 && out.planHoldings?.holdUpdateExit === 0 && out.planHoldings?.holdUpdateAutoRenew === true && out.planHoldings?.holdUpdateEndsAt === HOLD_UPDATE_END && out.planHoldings?.holdUpdateNote === "持有续费" && out.planHoldings?.holdImmutableRejected === true && out.planHoldings?.holdScopeRejected === true && out.planHoldings?.holdUnknownPlanRejected === true && out.planHoldings?.auditHasHoldingOp === true,
   planSimulationQuotaAndOverage: out.planHoldings?.simStatus === 200 && out.planHoldings?.simOk === true && out.planHoldings?.simState === "priced" && out.planHoldings?.simTotal === 2000000 && out.planHoldings?.simCreditsIsArray === true && out.planHoldings?.simPlanId === "glm-coding-team" && out.planHoldings?.simPlanVersion === 1 && out.planHoldings?.simCreditsConsumed === 5000 && out.planHoldings?.simShortfall === 10000 && out.planHoldings?.simExhausted === true && JSON.stringify(out.planHoldings?.simPools) === JSON.stringify(["5h","week"]) && out.planHoldings?.simOverageMode === "api_pricing" && out.planHoldings?.simOverageAmount === 1200000 && out.planHoldings?.simOverageTriggered === true && out.planHoldings?.simWaitStatus === 200 && out.planHoldings?.simWaitConsumed === 2000 && out.planHoldings?.simWaitShortfall === 1000 && out.planHoldings?.simWaitBlocked === true && out.planHoldings?.simWaitFor === "5h" && out.planHoldings?.simIsoStatus === 422 && out.planHoldings?.simIsoCode === "plan_key_isolation" && out.planHoldings?.simScopeStatus === 422 && out.planHoldings?.simScopeCode === "plan_scope_mismatch" && out.planHoldings?.simReadOnly === true,
-  planPageUiAndPublish: out.planUi?.groupVisible === true && out.planUi?.historyVisible === true && out.planUi?.detailShown === true && out.planUi?.holdingsShown === true && out.planUi?.reviewHasPlanImpact === true && out.planUi?.disabledBefore === true && out.planUi?.appliedVersion === 3 && out.planUi?.appliedNote === "套餐回归 v3" && out.planUi?.appliedPrice === 99000000 && out.planUi?.v2ClosedAt === "2027-06-01T00:00:00Z" && out.planUi?.historyCount === 3 && out.planUi?.pageShowsV3 === true && out.planUi?.noDeleteButton === true,
+  planPageUiAndPublish: out.planUi?.groupVisible === true && out.planUi?.historyVisible === true && out.planUi?.detailShown === true && out.planUi?.holdingsShown === true && out.planUi?.reviewHasPlanImpact === true && out.planUi?.disabledBefore === true && out.planUi?.appliedVersion === 3 && out.planUi?.appliedNote === "套餐回归 v3" && out.planUi?.appliedPrice === 99000000 && out.planUi?.v2ClosedAt === PLAN_UI_V3 && out.planUi?.historyCount === 3 && out.planUi?.pageShowsV3 === true && out.planUi?.noDeleteButton === true,
   changesPagePriceDiff: out.changesUi?.rendered === true && out.changesUi?.noCrash === true && out.changesUi?.hasPriceDiffToggle === true && out.changesUi?.expandedPriceDiff === true,
   zeroLeakAndCleanup: out.zeroLeak?.logNoPassword === true && out.cleaned === true,
 };

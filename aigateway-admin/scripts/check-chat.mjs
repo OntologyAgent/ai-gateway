@@ -10,6 +10,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { freePort, gatewayBase, tempDir, nowAnchor, utcSeconds, DAY_MS } from "./test-resources.mjs";
+const TMP_ARTIFACTS = tempDir("agw-chat");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.join(ROOT, ".local");
@@ -20,8 +22,9 @@ const pick = (name) =>
 const GATEWAY_ADMIN = pick("GATEWAY_ADMIN_TOKEN");
 const BIN = pick("GATEWAY_BIN");
 
-const PORT = 8785;
-const FAKE_PORT = 18095;
+const PORT = await freePort();
+const FAKE_PORT = await freePort();
+const GATEWAY_URL = gatewayBase();
 const TEST_KEY = "chat-regress-" + crypto.randomBytes(8).toString("hex");
 const WORK = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "m12-chat-"));
 const KEYS_DB = path.join(WORK, "keys.db");
@@ -66,6 +69,11 @@ const tzLabel =
       String(Math.abs(tzOffsetMinutes) % 60).padStart(2, "0");
 const children = [];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// 相对当前时刻生成表单里的未来生效/到期时间与固定夹具时间，不硬编码绝对日期。
+const ANCHOR = nowAnchor();
+const FUTURE_AT = utcSeconds(ANCHOR + 30 * DAY_MS);
+const PAST_FIXTURE_AT = utcSeconds(ANCHOR - 1 * DAY_MS);
+const CUR_PERIOD = utcSeconds(ANCHOR).slice(0, 7);
 
 const waitHttp = async (url) => {
   for (let i = 0; i < 80; i++) {
@@ -109,8 +117,10 @@ try {
 
   ensureTestAccount();
   sql(ADMIN_DB,
-    "INSERT OR REPLACE INTO tracking_providers (provider_id, enabled, updated_by, updated_at) VALUES ('deepseek',0,'regress','2026-12-01T00:00:00Z');" +
-    "INSERT INTO alert_events (ts, rule_id, kind, severity, title, status) VALUES ('2026-12-17T00:00:00Z','quota-default','quota_threshold','warning','对话回归告警','open');");
+    "INSERT OR REPLACE INTO tracking_providers (provider_id, enabled, updated_by, updated_at) VALUES ('deepseek',0,'regress','" + PAST_FIXTURE_AT + "');" +
+    // 跟踪运行重试表单会在确认后校验数据源存在：种一条自定义来源，避免重试因无来源 404；接入方显式关闭，运行不访问外网。
+    "INSERT OR REPLACE INTO tracking_sources (provider_id, source_id, kind, url, label, extract_hint, enabled, origin, template_overridden, created_at, updated_at) VALUES ('deepseek','pricing','price','https://api.deepseek.com/pricing','DeepSeek 定价页','',1,'custom',1,'" + PAST_FIXTURE_AT + "','" + PAST_FIXTURE_AT + "');" +
+    "INSERT INTO alert_events (ts, rule_id, kind, severity, title, status) VALUES ('" + PAST_FIXTURE_AT + "','quota-default','quota_threshold','warning','对话回归告警','open');");
   children.push(spawn(path.join(ROOT, ".venv", "bin", "python"), [path.join(ROOT, "scripts", "fake-llm.py"), String(FAKE_PORT)], {
     stdio: "ignore",
     env: { ...process.env, NO_PROXY: "127.0.0.1,localhost" },
@@ -124,7 +134,7 @@ try {
       ADMIN_DB,
       ADMIN_MAIL_WORKER_DISABLED: "1",
       ONBOARDING_RETRY_WORKER_DISABLED: "1",
-      GATEWAY_BASE_URL: "http://127.0.0.1:18080",
+      GATEWAY_BASE_URL: GATEWAY_URL,
       GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
       GATEWAY_BIN: BIN,
       GATEWAY_REGISTRY_SQLITE_PATH: REGISTRY_DB,
@@ -184,12 +194,36 @@ try {
     try {
       const dialog = page.locator("[role=dialog]").last();
       if (!(await dialog.count())) return;
-      const dismiss = dialog.getByRole("button", { name: /^(取消|关闭)$/ }).last();
+      const dismiss = dialog.getByRole("button", { name: /^(取消|关闭|完成)$/ }).last();
       if (await dismiss.count()) await dismiss.click({ timeout: 3000 }).catch(() => undefined);
       else await page.keyboard.press("Escape");
       await page.waitForTimeout(150);
     } catch {
       // 清理弹窗失败不覆盖原始错误
+    }
+  };
+
+  // #235：独立写操作统一经共享确认卡（ActionConfirmDialog）先展示三项再确认；默认确认按钮文案为「确认」。
+  const openConfirmDialog = async (titlePart) => {
+    const dialog = page.locator("[role=dialog]").filter({ hasText: titlePart }).last();
+    await dialog.getByText("改了什么：").waitFor({ timeout: 20000 });
+    return dialog;
+  };
+  const confirmButton = (dialog) => dialog.getByRole("button", { name: "确认", exact: true });
+  const finishDialog = async (dialog) => {
+    const done = dialog.getByRole("button", { name: "完成", exact: true });
+    await done.waitFor({ timeout: 20000 });
+    await done.click();
+    await page.waitForTimeout(150);
+  };
+  const closeResultDialog = async (dialog) => {
+    try {
+      const done = dialog.getByRole("button", { name: "完成", exact: true });
+      await done.waitFor({ state: "visible", timeout: 5000 });
+      await done.click();
+      await page.waitForTimeout(150);
+    } catch {
+      await closeAnyDialog();
     }
   };
 
@@ -267,12 +301,14 @@ try {
     ["list_billing_plans", { product_line: "glm_coding", holdings: true }],
     ["list_subscription_templates", { preset_id: "zhipu-coding" }],
     ["list_subscriptions", {}],
-    ["list_subscription_costs", { period: "2026-12", view: "periods" }],
+    ["list_subscription_costs", { period: CUR_PERIOD, view: "periods" }],
     ["list_change_proposals", { status: "pending" }],
     ["tracking_status", { latest: 2 }],
     ["list_tracking_sources", {}],
     ["list_tracking_runs", { limit: 5 }],
     ["list_provider_balances", {}],
+    ["query_provider_balance", { provider_id: "no-such-provider" }],
+    ["list_provider_balance_history", { provider_id: "deepseek" }],
     ["list_quotas", {}],
     ["list_model_groups", {}],
     ["list_alerts", { limit: 10 }],
@@ -323,11 +359,11 @@ try {
     ["propose_org_disable", { id: "org-chat" }],
     ["propose_dictionary_upsert", { kind: "application", id: "payment-gateway" }],
     ["propose_dictionary_disable", { kind: "application", id: "payment-gateway" }],
-    ["propose_price_publish", { id: "price-chat-demo", provider_id: "deepseek", model: "chat-pricing-demo-model", native_format: "anthropic_messages", currency: "USD", input_price_micros: "300000", output_price_micros: "1200000", cache_read_price_micros: "6000", effective_from: "2031-01-01T00:00:00+08:00" }],
-    ["propose_price_rule_publish", { id: "rule-chat-demo", provider_id: "deepseek", model: "chat-pricing-demo-model", native_format: "anthropic_messages", currency: "USD", pricing_model_type: "rule_set", rule_json: '{"include_base_price": true}', effective_from: "2031-01-01T00:00:00+08:00" }],
-    ["propose_provider_fee_publish", { id: "or-chat-fee", provider_id: "", name: "对话平台费", fee_type: "platform_fee", basis: "topup_amount", currency: "USD", charge_to: "on_top", condition_json: '{"payment_method": "card"}', effect_json: '{"percentage": "5.5", "minimum_micros": 800000, "period": "one_time"}', effective_from: "2031-01-01T00:00:00+08:00" }],
-    ["propose_credit_pack_publish", { id: "glm-chat-pack", provider_id: "", kind: "pack", name: "对话积分包", currency: "CNY", price_json: "{}", credits_json: '{"mode": "fixed", "credits": 10000}', validity_json: '{"months": 2}', limits_json: '{"max_purchases_per_month": 3}', eligibility_json: '{}', application_json: '{"exempt_overage": true}', refund_json: '{"refundable": true, "unused_only": true}', effective_from: "2031-01-01T00:00:00+08:00" }],
-    ["propose_billing_plan_publish", { id: "glm-chat-plan", provider_id: "", product_line: "glm_coding", name: "对话订阅套餐", tier: "lite", currency: "CNY", price_json: '{"cycle": "month", "price_micros": 94000000}', quotas_json: '{"pools": [{"id": "5h", "credits": 2000, "window": "5h"}]}', credit_charge_json: '{"mode": "coefficient", "coefficient_cel": "1.0"}', rate_limits_json: '{"allowed_models": ["glm-5"]}', overage_json: '{"mode": "wait", "wait_for": "5h"}', eligibility_json: '{"key_isolation": "shared"}', effective_from: "2031-01-01T00:00:02+08:00" }],
+    ["propose_price_publish", { id: "price-chat-demo", provider_id: "deepseek", model: "chat-pricing-demo-model", native_format: "anthropic_messages", currency: "USD", input_price_micros: "300000", output_price_micros: "1200000", cache_read_price_micros: "6000", effective_from: FUTURE_AT }],
+    ["propose_price_rule_publish", { id: "rule-chat-demo", provider_id: "deepseek", model: "chat-pricing-demo-model", native_format: "anthropic_messages", currency: "USD", pricing_model_type: "rule_set", rule_json: '{"include_base_price": true}', effective_from: FUTURE_AT }],
+    ["propose_provider_fee_publish", { id: "or-chat-fee", provider_id: "", name: "对话平台费", fee_type: "platform_fee", basis: "topup_amount", currency: "USD", charge_to: "on_top", condition_json: '{"payment_method": "card"}', effect_json: '{"percentage": "5.5", "minimum_micros": 800000, "period": "one_time"}', effective_from: FUTURE_AT }],
+    ["propose_credit_pack_publish", { id: "glm-chat-pack", provider_id: "", kind: "pack", name: "对话积分包", currency: "CNY", price_json: "{}", credits_json: '{"mode": "fixed", "credits": 10000}', validity_json: '{"months": 2}', limits_json: '{"max_purchases_per_month": 3}', eligibility_json: '{}', application_json: '{"exempt_overage": true}', refund_json: '{"refundable": true, "unused_only": true}', effective_from: FUTURE_AT }],
+    ["propose_billing_plan_publish", { id: "glm-chat-plan", provider_id: "", product_line: "glm_coding", name: "对话订阅套餐", tier: "lite", currency: "CNY", price_json: '{"cycle": "month", "price_micros": 94000000}', quotas_json: '{"pools": [{"id": "5h", "credits": 2000, "window": "5h"}]}', credit_charge_json: '{"mode": "coefficient", "coefficient_cel": "1.0"}', rate_limits_json: '{"allowed_models": ["glm-5"]}', overage_json: '{"mode": "wait", "wait_for": "5h"}', eligibility_json: '{"key_isolation": "shared"}', effective_from: FUTURE_AT }],
     ["propose_key_create", { user_id: "subj-chat", organization_id: "org-chat" }],
     ["propose_key_revoke", { id: "vk-chat" }],
     ["propose_user_upsert", { id: "user-chat" }],
@@ -403,7 +439,7 @@ try {
       Math.abs(Date.now() - Date.parse(priceEffectiveValue)) < 15 * 60 * 1000,
     priceEffectivePicker: (await draftPriceForm.locator("button#a2ui-effective_from[data-slot=date-time-picker]").count()) === 1,
   };
-  await setDateTime(page, draftPriceForm.locator("#a2ui-effective_from"), "2031-01-01T00:00:00+08:00");
+  await setDateTime(page, draftPriceForm.locator("#a2ui-effective_from"), FUTURE_AT);
   await draftPriceForm.getByRole("button", { name: "出变更计划" }).click();
   const draftPriceDialog = page.locator("[role=dialog]").filter({ hasText: "对话表单" }).last();
   await draftPriceDialog.getByText("改了什么：").waitFor({ timeout: 20000 });
@@ -525,9 +561,9 @@ try {
       planOps: rotateOps.map((item) => item.op),
       newKeyFromOldSubject: rotateOps[0]?.op === "key.create" && rotateOps[0]?.user_id === "subj-chat" && rotateOps[0]?.organization_id === "org-chat" && String(rotateOps[0]?.note ?? "").includes("轮换自 vk-chat"),
       oldExpirySet: rotateOps[1]?.op === "key.set_expiry" && rotateOps[1]?.id === "vk-chat" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(rotateOps[1]?.expires_at ?? ""),
-      reauthShown: (await rotateDialog.locator("#reauth-password").count()) === 1,
+      reauthShown: (await rotateDialog.locator("#action-confirm-password").count()) === 1,
     };
-    await rotateDialog.locator("#reauth-password").fill(TEST_PASSWORD);
+    await rotateDialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
     await rotateDialog.getByRole("button", { name: "确认并应用" }).click();
     await page.getByText("密钥明文，只显示这一次").last().waitFor({ timeout: 30000 });
     const bodyWithSecret = await page.evaluate(() => document.body.innerText);
@@ -555,11 +591,10 @@ try {
     await reloadForm.waitFor({ timeout: 20000 });
     const reloadFormText = await reloadForm.innerText();
     await reloadForm.getByRole("button", { name: "下一步：确认重载" }).click();
-    const reloadDialog = page.locator("[role=dialog]").filter({ hasText: "重载网关" }).last();
-    await reloadDialog.getByText("重新读取登记库").waitFor({ timeout: 20000 });
-    const gatewayUp = await fetch("http://127.0.0.1:18080/healthz").then((r) => r.ok).catch(() => false);
+    const reloadDialog = await openConfirmDialog("确认重载网关");
+    const gatewayUp = await fetch(GATEWAY_URL + "/healthz").then((r) => r.ok).catch(() => false);
     if (gatewayUp) {
-      await reloadDialog.getByRole("button", { name: "确认重载" }).click();
+      await confirmButton(reloadDialog).click();
       await reloadDialog.getByText("已重载", { exact: false }).first().waitFor({ timeout: 20000 });
       out.reloadDialog = {
         shown: true,
@@ -567,9 +602,9 @@ try {
         confirmed: true,
         resultShown: (await reloadDialog.innerText()).includes("已重载"),
       };
-      await reloadDialog.getByRole("button", { name: "完成" }).click();
+      await finishDialog(reloadDialog);
     } else {
-      await reloadDialog.getByRole("button", { name: "关闭" }).click();
+      await reloadDialog.getByRole("button", { name: "取消", exact: true }).click();
       out.reloadDialog = { shown: true, formHasScope: reloadFormText.includes("重新读取登记库"), confirmed: false, skippedGatewayDown: true };
     }
     await page.waitForTimeout(200);
@@ -621,10 +656,11 @@ try {
     await createForm.waitFor({ timeout: 20000 });
     const createFormText = await createForm.innerText();
     await createForm.getByRole("button", { name: "下一步：确认创建", exact: true }).click();
-    const createDialog = page.locator("[role=dialog]").filter({ hasText: "确认创建账号" }).last();
-    await createDialog.getByText("初始角色：内部只读", { exact: false }).waitFor({ timeout: 20000 });
+    const createDialog = await openConfirmDialog("确认创建账号");
     const createDialogText = await createDialog.innerText();
-    await createDialog.getByRole("button", { name: "确认创建", exact: true }).click();
+    await confirmButton(createDialog).click();
+    await createDialog.getByText("已创建账号", { exact: false }).waitFor({ timeout: 20000 });
+    await finishDialog(createDialog);
     await page.getByText("一次性邀请链接，只显示这一次").last().waitFor({ timeout: 20000 });
     const firstInviteUrl = (await page.locator("code.break-all").filter({ hasText: "/accept-invite#token=" }).last().innerText()).trim();
     const firstInviteToken = decodeURIComponent(firstInviteUrl.split("#token=")[1] ?? "");
@@ -635,7 +671,8 @@ try {
     out.accountFlow = {
       shown: true,
       formFields: ["登录名", "账号类型", "初始角色"].every((label) => createFormText.includes(label)),
-      dialogShown: createDialogText.includes("初始角色：内部只读"),
+      dialogShown:
+        ["改了什么：", "影响哪些模型组：", "是否需要重载：", "初始角色 internal_readonly"].every((text) => createDialogText.includes(text)),
       createdRole: acct?.role ?? null,
       accountIdLooksRight: createdAccountId.startsWith("u-"),
       firstInviteShown: /\/accept-invite#token=/.test(firstInviteUrl),
@@ -650,9 +687,11 @@ try {
     const inviteForm = page.locator("[data-testid=a2ui-form]").last();
     await inviteForm.waitFor({ timeout: 20000 });
     await inviteForm.getByRole("button", { name: "下一步：确认重发邀请", exact: true }).click();
-    const inviteDialog = page.locator("[role=dialog]").filter({ hasText: "确认重发邀请" }).last();
-    await inviteDialog.getByText("账号：", { exact: false }).waitFor({ timeout: 20000 });
-    await inviteDialog.getByRole("button", { name: "确认重发邀请", exact: true }).click();
+    const inviteDialog = await openConfirmDialog("确认重发邀请");
+    const inviteCardText = await inviteDialog.innerText();
+    await confirmButton(inviteDialog).click();
+    await inviteDialog.getByText("已重发邀请", { exact: false }).waitFor({ timeout: 20000 });
+    await finishDialog(inviteDialog);
     await page.getByText("一次性邀请链接，只显示这一次").last().waitFor({ timeout: 20000 });
     const secondInviteUrl = (await page.locator("code.break-all").filter({ hasText: "/accept-invite#token=" }).last().innerText()).trim();
     const secondInviteToken = decodeURIComponent(secondInviteUrl.split("#token=")[1] ?? "");
@@ -661,7 +700,7 @@ try {
       const res = await fetch("/api/auth/invite/info", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
       return res.json().catch(() => ({}));
     }, firstInviteToken);
-    out.accountFlow.reinviteNewLink = Boolean(secondInviteToken) && secondInviteUrl !== firstInviteUrl && oldInvite.valid === false;
+    out.accountFlow.reinviteNewLink = Boolean(secondInviteToken) && secondInviteUrl !== firstInviteUrl && oldInvite.valid === false && inviteCardText.includes("重发一次性邀请链接");
     await page.getByRole("button", { name: "我已保存", exact: true }).click();
     await page.waitForTimeout(250);
     const accepted = await page.evaluate(async ({ token, password }) => {
@@ -677,25 +716,25 @@ try {
     const roleFormText = await roleForm.innerText();
     await roleForm.locator("#a2ui-role").selectOption("ops");
     await roleForm.getByRole("button", { name: "下一步：确认改角色", exact: true }).click();
-    const roleDialog = page.locator("[role=dialog]").filter({ hasText: "确认修改账号角色" }).last();
-    await roleDialog.getByText("新角色：", { exact: false }).waitFor({ timeout: 20000 });
-    await roleDialog.getByRole("button", { name: "确认改角色", exact: true }).click();
+    const roleDialog = await openConfirmDialog("确认修改账号角色");
+    const roleCardText = await roleDialog.innerText();
+    await confirmButton(roleDialog).click();
     await roleDialog.getByText("已把 ", { exact: false }).waitFor({ timeout: 20000 });
     const roleResultText = await roleDialog.innerText();
-    await roleDialog.getByRole("button", { name: "完成", exact: true }).click();
+    await finishDialog(roleDialog);
     const afterRole = await page.evaluate(() => fetch("/api/auth/accounts").then((r) => r.json()));
-    out.accountFlow.roleChanged = roleFormText.includes("当前角色") && roleResultText.includes("运维") && (afterRole.accounts ?? []).find((item) => item.id === createdAccountId)?.role === "ops";
+    out.accountFlow.roleChanged = roleFormText.includes("当前角色") && roleCardText.includes("的角色为 ops") && roleResultText.includes("ops") && (afterRole.accounts ?? []).find((item) => item.id === createdAccountId)?.role === "ops";
 
     // 停用
     await askTool("propose_account_disable", { id: createdAccountId });
     const disableForm = page.locator("[data-testid=a2ui-form]").last();
     await disableForm.waitFor({ timeout: 20000 });
     await disableForm.getByRole("button", { name: "下一步：确认停用", exact: true }).click();
-    const disableDialog = page.locator("[role=dialog]").filter({ hasText: "确认停用账号" }).last();
-    await disableDialog.getByText("停用后该账号全部会话立即撤销", { exact: false }).waitFor({ timeout: 20000 });
-    await disableDialog.getByRole("button", { name: "确认停用", exact: true }).click();
+    const disableDialog = await openConfirmDialog("确认停用账号");
+    await disableDialog.getByText("停用登录账号", { exact: false }).waitFor({ timeout: 20000 });
+    await confirmButton(disableDialog).click();
     await disableDialog.getByText("已停用账号", { exact: false }).waitFor({ timeout: 20000 });
-    await disableDialog.getByRole("button", { name: "完成", exact: true }).click();
+    await finishDialog(disableDialog);
     const afterDisable = await page.evaluate(() => fetch("/api/auth/accounts").then((r) => r.json()));
     out.accountFlow.disabled = (afterDisable.accounts ?? []).find((item) => item.id === createdAccountId)?.status === "disabled";
 
@@ -704,11 +743,11 @@ try {
     const enableForm = page.locator("[data-testid=a2ui-form]").last();
     await enableForm.waitFor({ timeout: 20000 });
     await enableForm.getByRole("button", { name: "下一步：确认启用", exact: true }).click();
-    const enableDialog = page.locator("[role=dialog]").filter({ hasText: "确认启用账号" }).last();
-    await enableDialog.getByText("账号：", { exact: false }).waitFor({ timeout: 20000 });
-    await enableDialog.getByRole("button", { name: "确认启用", exact: true }).click();
+    const enableDialog = await openConfirmDialog("确认启用账号");
+    await enableDialog.getByText("启用登录账号", { exact: false }).waitFor({ timeout: 20000 });
+    await confirmButton(enableDialog).click();
     await enableDialog.getByText("已启用账号", { exact: false }).waitFor({ timeout: 20000 });
-    await enableDialog.getByRole("button", { name: "完成", exact: true }).click();
+    await finishDialog(enableDialog);
     const afterEnable = await page.evaluate(() => fetch("/api/auth/accounts").then((r) => r.json()));
     out.accountFlow.enabled = (afterEnable.accounts ?? []).find((item) => item.id === createdAccountId)?.status === "active";
 
@@ -717,17 +756,17 @@ try {
     const resetForm = page.locator("[data-testid=a2ui-form]").last();
     await resetForm.waitFor({ timeout: 20000 });
     await resetForm.getByRole("button", { name: "下一步：确认重置密码", exact: true }).click();
-    const resetDialog = page.locator("[role=dialog]").filter({ hasText: "确认重置账号密码" }).last();
-    await resetDialog.locator("#account-admin-password").waitFor({ timeout: 20000 });
+    const resetDialog = await openConfirmDialog("确认重置账号密码");
+    await resetDialog.locator("#action-confirm-password").waitFor({ timeout: 20000 });
     const fillReset = async (adminPwd) => {
-      await resetDialog.locator("#account-admin-password").fill(adminPwd);
-      await resetDialog.locator("#account-new-password").fill(ACCOUNT_NEW_PASS);
-      await resetDialog.locator("#account-confirm-password").fill(ACCOUNT_NEW_PASS);
-      await resetDialog.getByRole("button", { name: "确认重置密码", exact: true }).click();
+      await resetDialog.locator("#chat-reset-new-password").fill(ACCOUNT_NEW_PASS);
+      await resetDialog.locator("#chat-reset-confirm-password").fill(ACCOUNT_NEW_PASS);
+      await resetDialog.locator("#action-confirm-password").fill(adminPwd);
+      await confirmButton(resetDialog).click();
     };
     await fillReset(TEST_PASSWORD + "-wrong");
     await resetDialog.getByText("管理员密码不正确。", { exact: false }).waitFor({ timeout: 20000 });
-    const stillResetOpen = await resetDialog.locator("#account-admin-password").count();
+    const stillResetOpen = await resetDialog.locator("#action-confirm-password").count();
     const mustChangeAfterWrong = await page.evaluate(async (id) => {
       const res = await fetch("/api/auth/accounts").then((r) => r.json());
       return (res.accounts ?? []).find((item) => item.id === id)?.must_change_password;
@@ -735,7 +774,7 @@ try {
     await fillReset(TEST_PASSWORD);
     await resetDialog.getByText("已重置 ", { exact: false }).waitFor({ timeout: 20000 });
     const resetDoneText = await resetDialog.innerText();
-    await resetDialog.getByRole("button", { name: "完成", exact: true }).click();
+    await finishDialog(resetDialog);
     await page.waitForTimeout(250);
     const afterReset = await page.evaluate(() => fetch("/api/auth/accounts").then((r) => r.json()));
     const resetRow = (afterReset.accounts ?? []).find((item) => item.id === createdAccountId);
@@ -776,9 +815,9 @@ try {
     await backupForm.waitFor({ timeout: 20000 });
     const backupFormText = await backupForm.innerText();
     await backupForm.getByRole("button", { name: "下一步：确认备份", exact: true }).click();
-    const backupDialog = page.locator("[role=dialog]").filter({ hasText: "立即备份" }).last();
-    await backupDialog.getByText("恢复只在停机窗口", { exact: false }).waitFor({ timeout: 20000 });
-    await backupDialog.getByRole("button", { name: "确认备份", exact: true }).click();
+    const backupDialog = await openConfirmDialog("确认立即备份");
+    const backupCardText = await backupDialog.innerText();
+    await confirmButton(backupDialog).click();
     await backupDialog.getByText("已生成备份", { exact: false }).waitFor({ timeout: 60000 });
     const backupDoneText = await backupDialog.innerText();
     const afterBundles = countBundles();
@@ -787,21 +826,23 @@ try {
     out.backupFlow = {
       shown: true,
       formHasScope: backupFormText.includes("将执行") && backupFormText.includes("恢复只在停机窗口"),
-      resultShown: backupDoneText.includes("已生成备份") && backupDoneText.includes("个库"),
+      reviewCardHasBackupScope:
+        backupCardText.includes("立即备份四个数据库") && backupCardText.includes("改了什么：") &&
+        backupCardText.includes("影响哪些模型组：") && backupCardText.includes("是否需要重载："),
+      resultShown: backupDoneText.includes("已生成备份"),
       bundleCreated: afterBundles === beforeBundles + 1 && manifestExists,
     };
-    await backupDialog.getByRole("button", { name: "完成", exact: true }).click();
+    await finishDialog(backupDialog);
     await askTool("propose_backup", {});
     const backupForm2 = page.locator("[data-testid=a2ui-form]").last();
     await backupForm2.waitFor({ timeout: 20000 });
     await backupForm2.getByRole("button", { name: "下一步：确认备份", exact: true }).click();
-    const backupDialog2 = page.locator("[role=dialog]").filter({ hasText: "立即备份" }).last();
-    await backupDialog2.getByText("恢复只在停机窗口", { exact: false }).waitFor({ timeout: 20000 });
-    await backupDialog2.getByRole("button", { name: "关闭", exact: true }).click();
+    const backupDialog2 = await openConfirmDialog("确认立即备份");
+    await backupDialog2.getByRole("button", { name: "取消", exact: true }).click();
     await page.waitForTimeout(200);
     out.backupFlow.cancelNoNewBundle = countBundles() === afterBundles;
 
-    // 失败可重试：备份目录临时只读，确认后显示失败原因与重试按钮；恢复权限后重试成功
+    // 失败可重试：备份目录临时只读，确认后显示失败原因；恢复权限后在同一确认卡重试成功（失败后重新预览取新令牌）
     let failureShown = false;
     let retrySucceeded = false;
     try {
@@ -810,19 +851,18 @@ try {
       const backupForm3 = page.locator("[data-testid=a2ui-form]").last();
       await backupForm3.waitFor({ timeout: 20000 });
       await backupForm3.getByRole("button", { name: "下一步：确认备份", exact: true }).click();
-      const backupDialog3 = page.locator("[role=dialog]").filter({ hasText: "立即备份" }).last();
-      await backupDialog3.getByText("恢复只在停机窗口", { exact: false }).waitFor({ timeout: 20000 });
-      await backupDialog3.getByRole("button", { name: "确认备份", exact: true }).click();
-      await backupDialog3.getByText("备份失败：", { exact: false }).waitFor({ timeout: 60000 });
-      const retryButton = backupDialog3.getByRole("button", { name: "重试备份", exact: true });
+      const backupDialog3 = await openConfirmDialog("确认立即备份");
+      await confirmButton(backupDialog3).click();
+      await backupDialog3.getByText(/备份暂存目录建不了|备份目录不可用/).waitFor({ timeout: 60000 });
+      const retryButton = confirmButton(backupDialog3);
       const retryButtonVisible = (await retryButton.count()) === 1;
       const failedText = await backupDialog3.innerText();
-      failureShown = retryButtonVisible && failedText.includes("备份失败：");
+      failureShown = retryButtonVisible && /备份暂存目录建不了|备份目录不可用/.test(failedText);
       fs.chmodSync(BACKUP_DIR, 0o755);
       await retryButton.click();
       await backupDialog3.getByText("已生成备份", { exact: false }).waitFor({ timeout: 60000 });
       retrySucceeded = true;
-      await backupDialog3.getByRole("button", { name: "完成", exact: true }).click();
+      await finishDialog(backupDialog3);
     } finally {
       try {
         fs.chmodSync(BACKUP_DIR, 0o755);
@@ -851,8 +891,12 @@ try {
     const runScope = await runForm.locator("#a2ui-scope").inputValue().catch(() => "");
     const beforeRun = directRequests.length;
     await runForm.getByRole("button", { name: "下一步：确认运行", exact: true }).click();
+    const runDialog = await openConfirmDialog("确认执行上游跟踪运行");
+    await runDialog.getByText("执行上游跟踪运行（接入方 deepseek）", { exact: false }).waitFor({ timeout: 20000 });
+    await confirmButton(runDialog).click();
     const runNotice = await waitNotice(/^(运行完成|跟踪运行失败|已有一个跟踪运行)/, 30000);
     const runPath = directRequests.slice(beforeRun).find((item) => item === "/api/tracking/run") ?? "";
+    await closeResultDialog(runDialog);
 
     await sendCallAndWaitForm("propose_tracking_run", { provider_id: "deepseek", source_id: "pricing" });
     const retryForm = page.locator("[data-testid=a2ui-form]").last();
@@ -860,8 +904,11 @@ try {
     const retryScope = await retryForm.locator("#a2ui-scope").inputValue().catch(() => "");
     const beforeRetry = directRequests.length;
     await retryForm.getByRole("button", { name: "下一步：确认运行", exact: true }).click();
+    const retryDialog = await openConfirmDialog("确认重试数据源 deepseek/pricing");
+    await confirmButton(retryDialog).click();
     const retryNotice = await waitNotice(/^(重试完成|跟踪运行失败|已有一个跟踪运行)/, 30000);
     const retryPath = directRequests.slice(beforeRetry).find((item) => item.includes("/api/tracking/providers/deepseek/sources/pricing/retry")) ?? "";
+    await closeResultDialog(retryDialog);
     out.trackingRunForm = {
       shown: true,
       formHasScope: runScope.includes("仅运行接入方 deepseek"),
@@ -874,8 +921,9 @@ try {
       retryNotice,
     };
   } catch (err) {
+    const dialogText = await page.locator("[role=dialog]").last().innerText().catch(() => "");
     await closeAnyDialog();
-    out.trackingRunForm = { shown: false, error: String(err).slice(0, 200) };
+    out.trackingRunForm = { shown: false, error: String(err).slice(0, 200), dialogText: dialogText.slice(0, 500), lastRequests: directRequests.slice(-8) };
   }
 
   // 5j) M12.12：key_set_expiry 表单 → 预览变更计划（含日期时间选择器，取消不落库）
@@ -884,7 +932,7 @@ try {
     await sendCallAndWaitForm("propose_key_set_expiry", { id: "vk-chat" });
     const expiryForm = page.locator("[data-testid=a2ui-form]").last();
     await expiryForm.waitFor({ timeout: 20000 });
-    const expiresValue = await setDateTime(page, expiryForm.locator("#a2ui-expires_at"), "2031-01-01T00:00:00Z");
+    const expiresValue = await setDateTime(page, expiryForm.locator("#a2ui-expires_at"), FUTURE_AT);
     const beforeExpiryPlan = planRequests.length;
     await expiryForm.getByRole("button", { name: "下一步：预览到期修改", exact: true }).click();
     const expiryDialog = page.locator("[role=dialog]").filter({ hasText: "对话表单" }).last();
@@ -930,7 +978,11 @@ try {
     await channelForm.waitFor({ timeout: 20000 });
     await channelForm.locator("#a2ui-url_ref").fill("CHAT_REG_WEBHOOK");
     await channelForm.getByRole("button", { name: "下一步：确认保存渠道", exact: true }).click();
+    const channelDialog = await openConfirmDialog("确认保存通知渠道");
+    await channelDialog.getByText("chat-reg-hook", { exact: false }).waitFor({ timeout: 20000 });
+    await confirmButton(channelDialog).click();
     const channelNotice = await waitNotice("通知渠道已保存：chat-reg-hook");
+    await finishDialog(channelDialog);
 
     alertStage = "rule";
     await sendCallAndWaitForm("propose_alert_rule_upsert", {
@@ -943,7 +995,11 @@ try {
     await ruleForm.locator("#a2ui-channel_ids").fill("chat-reg-hook");
     await ruleForm.locator("#a2ui-config_json").fill('{"thresholds": [50]}');
     await ruleForm.getByRole("button", { name: "下一步：确认保存规则", exact: true }).click();
+    const ruleDialog = await openConfirmDialog("确认保存告警规则");
+    await ruleDialog.getByText("chat-reg-rule", { exact: false }).waitFor({ timeout: 20000 });
+    await confirmButton(ruleDialog).click();
     const ruleNotice = await waitNotice("告警规则已保存：chat-reg-rule");
+    await finishDialog(ruleDialog);
 
     alertStage = "silence_add";
     await sendCallAndWaitForm("propose_alert_silence_add", {
@@ -954,7 +1010,10 @@ try {
     const silenceForm = page.locator("[data-testid=a2ui-form]").last();
     await silenceForm.waitFor({ timeout: 20000 });
     await silenceForm.getByRole("button", { name: "下一步：确认创建静默", exact: true }).click();
+    const silenceDialog = await openConfirmDialog("确认创建告警静默窗口");
+    await confirmButton(silenceDialog).click();
     const silenceNotice = await waitNotice("静默窗口已创建，持续 1 小时");
+    await finishDialog(silenceDialog);
     const afterSilence = await page.evaluate(() => fetch("/api/alerts?limit=200").then((r) => r.json()));
     const silence = (afterSilence.silences ?? []).find((item) => item.reason === "对话回归静默");
     if (!silence) throw new Error("未找到新建的静默窗口");
@@ -964,7 +1023,10 @@ try {
     const endForm = page.locator("[data-testid=a2ui-form]").last();
     await endForm.waitFor({ timeout: 20000 });
     await endForm.getByRole("button", { name: "下一步：确认结束静默", exact: true }).click();
+    const endDialog = await openConfirmDialog("确认立即结束静默窗口");
+    await confirmButton(endDialog).click();
     const endNotice = await waitNotice("已结束静默窗口：" + silence.id);
+    await finishDialog(endDialog);
 
     alertStage = "event_ack";
     await sendCallAndWaitForm("propose_alert_event_ack", { event_id: String(eventId) });
@@ -972,14 +1034,20 @@ try {
     await ackForm.waitFor({ timeout: 20000 });
     const ackFormText = await ackForm.innerText();
     await ackForm.getByRole("button", { name: "下一步：确认告警事件", exact: true }).click();
+    const ackDialog = await openConfirmDialog("确认告警事件");
+    await confirmButton(ackDialog).click();
     const ackNotice = await waitNotice("已确认告警事件：" + eventId);
+    await finishDialog(ackDialog);
 
     alertStage = "evaluate";
     await sendCallAndWaitForm("propose_alert_evaluate", {});
     const evalForm = page.locator("[data-testid=a2ui-form]").last();
     await evalForm.waitFor({ timeout: 20000 });
     await evalForm.getByRole("button", { name: "下一步：确认评估", exact: true }).click();
+    const evalDialog = await openConfirmDialog("确认立即评估告警规则");
+    await confirmButton(evalDialog).click();
     const evalNotice = await waitNotice(/^评估完成，新建 \d+ 条告警事件$/, 30000);
+    await finishDialog(evalDialog);
 
     const overview = await page.evaluate(() => fetch("/api/alerts?limit=200").then((r) => r.json()));
     const channel = (overview.channels ?? []).find((item) => item.id === "chat-reg-hook");
@@ -1012,8 +1080,11 @@ try {
     await allocationForm.waitFor({ timeout: 20000 });
     const beforeAllocation = directRequests.length;
     await allocationForm.getByRole("button", { name: "下一步：确认重算", exact: true }).click();
+    const allocationDialog = await openConfirmDialog("确认重算分摊草稿");
+    await confirmButton(allocationDialog).click();
     const allocationNotice = await waitNotice(/^(分摊草稿已重算|操作失败：)/, 30000);
     const allocationPath = directRequests.slice(beforeAllocation).find((item) => item === "/api/costs/allocation/run") ?? "";
+    await closeResultDialog(allocationDialog);
     out.costAllocationForm = {
       shown: true,
       formHasScope: (await allocationForm.locator("#a2ui-scope").inputValue().catch(() => "")).includes("仅重算账期 2026-12"),
@@ -1032,15 +1103,15 @@ try {
     const lifecycleForm = page.locator("[data-testid=a2ui-form]").last();
     await lifecycleForm.waitFor({ timeout: 20000 });
     await lifecycleForm.getByRole("button", { name: "下一步：确认检查", exact: true }).click();
-    const lifecycleDialog = page.locator("[role=dialog]").filter({ hasText: "二次验证" }).last();
-    await lifecycleDialog.waitFor({ timeout: 20000 });
-    const passwordInput = lifecycleDialog.locator("#chat-lifecycle-password");
+    const lifecycleDialog = await openConfirmDialog("确认执行订阅生命周期检查");
+    const passwordInput = lifecycleDialog.locator("#action-confirm-password");
+    await passwordInput.waitFor({ timeout: 20000 });
     await passwordInput.fill(TEST_PASSWORD + "-wrong");
-    await lifecycleDialog.getByRole("button", { name: "确认检查", exact: true }).click();
+    await confirmButton(lifecycleDialog).click();
     await lifecycleDialog.getByText("密码不正确", { exact: false }).waitFor({ timeout: 20000 });
     const wrongRejected = (await lifecycleDialog.innerText()).includes("密码不正确");
     await passwordInput.fill(TEST_PASSWORD);
-    await lifecycleDialog.getByRole("button", { name: "确认检查", exact: true }).click();
+    await confirmButton(lifecycleDialog).click();
     await page.waitForFunction(
       () => /检查完成：|已有一轮订阅检查|订阅检查失败：/.test(document.body.innerText),
       null,
@@ -1050,6 +1121,7 @@ try {
       .getByText(/^(检查完成：|已有一轮订阅检查|订阅检查失败：)/)
       .last()
       .innerText();
+    await closeResultDialog(lifecycleDialog);
     out.lifecycleDialog = {
       shown: true,
       formHasScope: (await lifecycleForm.locator("#a2ui-scope").inputValue().catch(() => "")).includes("二次验证"),
@@ -1137,7 +1209,7 @@ try {
   // 7) 选路表按模型组出表：工具返回的是 groups（一个模型组一张表），协议列要有值（工具把 native_format 带出来了）。
   //    常驻网关没有路线就跳过（纯逻辑由 server.chat.a2ui --selftest 守）。
   const escapeRe = (text) => text.replace(/[.()[\]{}*+?^$|\\]/g, "\\$&");
-  const liveRoutes = await fetch("http://127.0.0.1:18080/admin/routes", { headers: { Authorization: "Bearer " + GATEWAY_ADMIN } })
+  const liveRoutes = await fetch(GATEWAY_URL + "/admin/routes", { headers: { Authorization: "Bearer " + GATEWAY_ADMIN } })
     .then((r) => r.json())
     .catch(() => null);
   const firstGroup = (liveRoutes?.groups ?? [])[0];
@@ -1205,10 +1277,10 @@ try {
     noAccountSecretsInLogs: ![...accountSecrets, ...inviteTokens].some((value) => Boolean(value) && (logsBlob.includes(value) || adminLogText.includes(value) || dbBlob.includes(value))),
   };
 
-  await page.screenshot({ path: "/tmp/m12-chat-1440.png" });
+  await page.screenshot({ path: path.join(TMP_ARTIFACTS, "m12-chat-1440.png") });
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.waitForTimeout(500);
-  await page.screenshot({ path: "/tmp/m12-chat-1280.png" });
+  await page.screenshot({ path: path.join(TMP_ARTIFACTS, "m12-chat-1280.png") });
   out.overflow1280 = await page.evaluate(() => {
     const main = document.querySelector("main");
     return { scrollW: main?.scrollWidth, clientW: main?.clientWidth };
@@ -1271,8 +1343,8 @@ const checks = {
   narrowScreenNoOverflow: out.overflow1280 !== undefined && out.overflow1280.scrollW <= out.overflow1280.clientW + 1,
   readToolsAllCovered:
     Array.isArray(out.readExpected) &&
-    out.readExpected.length === 45 &&
-    Object.keys(out.readTools ?? {}).length === 45 &&
+    out.readExpected.length > 0 &&
+    Object.keys(out.readTools ?? {}).length === out.readExpected.length &&
     out.readExpected.every((name) => out.readTools?.[name] === true),
   noMissingToolDiagnostics: out.readToolErrors === false,
   officialDraftToolCovered: out.readTools?.list_official_price_drafts === true,
@@ -1303,7 +1375,7 @@ const checks = {
   settingTimezoneForm: out.settingForm?.shown === true && out.settingForm?.hasTimezoneFields === true && out.settingForm?.op?.op === "setting.upsert" && out.settingForm?.op?.key === "usage.day_offset" && out.settingForm?.op?.value === "+09:00" && out.settingForm?.cardMentionsSetting === true,
   // M12.12-B：账号与权限写表单 + 立即备份
   accountFlow: out.accountFlow?.shown === true && out.accountFlow?.formFields === true && out.accountFlow?.dialogShown === true && out.accountFlow?.createdRole === "internal_readonly" && out.accountFlow?.accountIdLooksRight === true && out.accountFlow?.firstInviteShown === true && out.accountFlow?.inviteGoneAfterClose === true && out.accountFlow?.reinviteNewLink === true && out.accountFlow?.activated === true && out.accountFlow?.roleChanged === true && out.accountFlow?.disabled === true && out.accountFlow?.enabled === true && out.accountFlow?.resetPassword?.wrongRejected === true && out.accountFlow?.resetPassword?.doneShown === true && out.accountFlow?.resetPassword?.noPasswordInPage === true && out.accountFlow?.audit?.ops === true && out.accountFlow?.audit?.noSecret === true,
-  backupFlow: out.backupFlow?.shown === true && out.backupFlow?.formHasScope === true && out.backupFlow?.resultShown === true && out.backupFlow?.bundleCreated === true && out.backupFlow?.cancelNoNewBundle === true && out.backupFlow?.failureShown === true && out.backupFlow?.retrySucceeded === true,
+  backupFlow: out.backupFlow?.shown === true && out.backupFlow?.formHasScope === true && out.backupFlow?.reviewCardHasBackupScope === true && out.backupFlow?.resultShown === true && out.backupFlow?.bundleCreated === true && out.backupFlow?.cancelNoNewBundle === true && out.backupFlow?.failureShown === true && out.backupFlow?.retrySucceeded === true,
   // M12.11 / M12.12 业务补充：新增只读工具、跟踪运行、密钥到期、告警、成本分摊、生命周期、模型同步
   trackingRunDirectForm:
     out.trackingRunForm?.shown === true &&

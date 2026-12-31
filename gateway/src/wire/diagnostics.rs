@@ -4,7 +4,8 @@
 //! 是数据不是日志字符串）。
 //!
 //! 不变量（NFR-005 零泄露 / FR-015）：
-//! - 诊断**只含** `code` / `path` / `level` 与两端格式名；
+//! - 诊断**只含** `code` / `path` / `level` 与两端格式名；Chat 入口可另带 `request_id`
+//!   （与响应头 `x-request-id` 同值，仅日志字段，不进 `Diagnostic` 数据）；
 //! - **不含**请求 / 响应正文、凭证、身份值——`path` 是字段路径，不是字段值；
 //! - 诊断落盘失败不影响响应：`emit` 不返回错误，也不 panic（写入器的错误由
 //!   `tracing` 自己吞掉）。
@@ -112,6 +113,8 @@ pub const DIAG_ROLE_UNSUPPORTED: &str = "role_unsupported";
 pub const DIAG_TOOL_CHOICE_WITHOUT_TOOLS: &str = "tool_choice_without_tools_ignored";
 /// 有 `tool_choice` 但没有可用工具，且强制意图无法满足（`required` / 指定函数）：400。
 pub const DIAG_TOOL_CHOICE_REQUIRES_TOOLS: &str = "tool_choice_requires_tools";
+/// 请求解析 / 校验阶段拒绝（400）：`path` 指向出错字段，其余整体非法或结构不符用 `body`。
+pub const DIAG_REQUEST_REJECTED: &str = "request_rejected";
 
 /// 诊断级别。变体固定且编译期已知 → 枚举（原则 3）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -160,12 +163,21 @@ pub struct DiagnosticBatch {
 /// 按指定的两端格式名输出一条诊断：独立 JSON 日志行 `conversion_diagnostics`。
 ///
 /// 行的字段只有：`code` / `path` / 两端格式名，加上日志级别（= 诊断级别）。
+/// 传入 `request_id` 时多写 `request_id`（Chat 入口；与响应头 `x-request-id` 同值），
+/// 不传时字段集合与既有非 Chat 入口契约一致。
 /// **没有**正文、凭证、身份值——所以这行可以原样进日志。
 ///
 /// 落盘失败不影响响应：这里不返回错误，也不 panic。
-pub fn emit_with_formats(diagnostic: &Diagnostic, source_format: &str, target_format: &str) {
+pub fn emit_with_formats(
+    diagnostic: &Diagnostic,
+    source_format: &str,
+    target_format: &str,
+    request_id: Option<&str>,
+) {
+    // `Option<&str>` 实现 tracing 的 `Value`：`None` 时不记录该字段，日志行里不出现。
     match diagnostic.level {
         DiagnosticLevel::Info => tracing::info!(
+            request_id = request_id,
             code = diagnostic.code,
             path = %diagnostic.path,
             source_format = source_format,
@@ -173,6 +185,7 @@ pub fn emit_with_formats(diagnostic: &Diagnostic, source_format: &str, target_fo
             "conversion_diagnostics"
         ),
         DiagnosticLevel::Warn => tracing::warn!(
+            request_id = request_id,
             code = diagnostic.code,
             path = %diagnostic.path,
             source_format = source_format,
@@ -180,6 +193,7 @@ pub fn emit_with_formats(diagnostic: &Diagnostic, source_format: &str, target_fo
             "conversion_diagnostics"
         ),
         DiagnosticLevel::Error => tracing::error!(
+            request_id = request_id,
             code = diagnostic.code,
             path = %diagnostic.path,
             source_format = source_format,
@@ -190,24 +204,40 @@ pub fn emit_with_formats(diagnostic: &Diagnostic, source_format: &str, target_fo
 }
 
 /// 按指定的两端格式名输出一批诊断（每条一行）。
-pub fn emit_all_with_formats(diagnostics: &[Diagnostic], source_format: &str, target_format: &str) {
+pub fn emit_all_with_formats(
+    diagnostics: &[Diagnostic],
+    source_format: &str,
+    target_format: &str,
+    request_id: Option<&str>,
+) {
     for diagnostic in diagnostics {
-        emit_with_formats(diagnostic, source_format, target_format);
+        emit_with_formats(diagnostic, source_format, target_format, request_id);
     }
 }
 
 /// 输出一条诊断：独立 JSON 日志行 `conversion_diagnostics`。
 ///
 /// 默认按 Chat 入口 → Anthropic 上游的格式对落盘；其它方向用 [`emit_with_formats`]。
+/// 不带请求编号（非 Chat 入口与桥接的契约）。
 ///
 /// 落盘失败不影响响应：这里不返回错误，也不 panic。
 pub fn emit(diagnostic: &Diagnostic) {
-    emit_with_formats(diagnostic, SOURCE_FORMAT, TARGET_FORMAT);
+    emit_with_formats(diagnostic, SOURCE_FORMAT, TARGET_FORMAT, None);
 }
 
-/// 输出一批诊断（每条一行）。
+/// 输出一批诊断（每条一行），不带请求编号。
 pub fn emit_all(diagnostics: &[Diagnostic]) {
-    emit_all_with_formats(diagnostics, SOURCE_FORMAT, TARGET_FORMAT);
+    emit_all_with_formats(diagnostics, SOURCE_FORMAT, TARGET_FORMAT, None);
+}
+
+/// 输出一条 Chat 入口诊断（带同请求的 `request_id`）。
+pub fn emit_for_request(diagnostic: &Diagnostic, request_id: &str) {
+    emit_with_formats(diagnostic, SOURCE_FORMAT, TARGET_FORMAT, Some(request_id));
+}
+
+/// 输出一批 Chat 入口诊断（每条一行，带同请求的 `request_id`）。
+pub fn emit_all_for_request(diagnostics: &[Diagnostic], request_id: &str) {
+    emit_all_with_formats(diagnostics, SOURCE_FORMAT, TARGET_FORMAT, Some(request_id));
 }
 
 #[cfg(test)]
@@ -300,6 +330,23 @@ mod tests {
         let second = &lines[1];
         assert_eq!(second["fields"]["code"], "system_merged");
         assert_eq!(second["level"], "INFO");
+    }
+
+    /// 传入请求编号时诊断行多带 `request_id`；不传时该字段不出现（非 Chat 入口契约）。
+    #[test]
+    fn request_id_is_emitted_only_when_supplied() {
+        let diagnostic = Diagnostic::new(DIAG_UNKNOWN_PARAMETER, "seed", DiagnosticLevel::Warn);
+        let with = capture(|| {
+            emit_with_formats(&diagnostic, SOURCE_FORMAT, TARGET_FORMAT, Some("req-123"));
+        });
+        assert_eq!(with.len(), 1);
+        assert_eq!(with[0]["fields"]["request_id"], "req-123");
+        assert_eq!(with[0]["fields"]["code"], "unknown_parameter");
+
+        let without =
+            capture(|| emit_with_formats(&diagnostic, SOURCE_FORMAT, TARGET_FORMAT, None));
+        assert_eq!(without.len(), 1);
+        assert!(without[0]["fields"].get("request_id").is_none());
     }
 
     /// 日志行里不得出现请求正文 / 凭证 / 身份值——诊断只带字段路径。

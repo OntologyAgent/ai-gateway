@@ -9,7 +9,9 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { requestWithConfirm } from "./confirm-helper.mjs";
 import { inspectDatePicker, setDate } from "./date-time-helper.mjs";
+import { freePort, unreachableUrl } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "agw-usage-summary-"));
@@ -18,8 +20,8 @@ const GOOD_DB = path.join(TMP, "usage-good.db");
 const OLD_DB = path.join(TMP, "usage-old.db");
 const KEYS_DB = path.join(TMP, "keys.db");
 const LOG_FILE = path.join(TMP, "admin.log");
-const PORT = 9700 + Math.floor(Math.random() * 150);
-const OLD_PORT = PORT + 1;
+const PORT = await freePort();
+const OLD_PORT = await freePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const OLD_BASE = "http://127.0.0.1:" + OLD_PORT;
 const GATEWAY_ADMIN = "gw-" + crypto.randomBytes(16).toString("hex");
@@ -84,7 +86,7 @@ function startServer(port, usageDb) {
       MAX_SESSIONS_PER_ACCOUNT: "10",
       ADMIN_DB,
       GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
-      GATEWAY_BASE_URL: "http://127.0.0.1:9",
+      GATEWAY_BASE_URL: unreachableUrl(),
       GATEWAY_BIN: "",
       GATEWAY_REGISTRY_SQLITE_PATH: "",
       GATEWAY_KEYS_SQLITE_PATH: KEYS_DB,
@@ -123,8 +125,8 @@ class Client {
     this.base = base;
     this.cookie = "";
   }
-  async req(method, p, body) {
-    const headers = { Accept: "application/json" };
+  async req(method, p, body, extraHeaders = {}) {
+    const headers = { Accept: "application/json", ...extraHeaders };
     if (this.cookie) headers.Cookie = this.cookie;
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const res = await fetch(this.base + p, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -156,7 +158,7 @@ async function login(client, username, password) {
 async function createAccount(admin, loginName, kind, role) {
   const body = { login_name: loginName, kind, display_name: loginName };
   if (role !== undefined) body.role = role;
-  const r = await admin.req("POST", "/api/auth/accounts", body);
+  const r = await requestWithConfirm(admin, "account_create", loginName, body, "/api/auth/accounts", body);
   assert(r.status === 200, "创建账号失败：" + loginName);
   secrets.push(r.json.invite.token);
   return { account: r.json.account, token: r.json.invite.token };

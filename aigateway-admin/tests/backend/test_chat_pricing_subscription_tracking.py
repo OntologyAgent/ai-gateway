@@ -838,6 +838,9 @@ class ChatPricingSubscriptionTrackingConsistencyTests(ChatQueryConsistencyBase):
                     perm.evaluate(role, action).allowed,
                     (role, tool_name),
                 )
+        declared_names = [item["name"] for item in chat_tools.DECLARATIONS]
+        self.assertEqual(len(chat_tools.DECLARATIONS), len(chat_tools.READ_TOOLS))
+        self.assertEqual(len(declared_names), len(set(declared_names)))
         self.assertEqual({item["name"] for item in chat_tools.DECLARATIONS}, set(perm.READ_TOOL_ACTIONS))
         declared = {item["name"] for item in chat_tools.DECLARATIONS}
         for tool_name, action in AC_TOOL_ACTIONS.items():

@@ -1564,6 +1564,154 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 rows,
             )
         ], []
+    if name == "list_provider_balance_history":
+        def history_balance_text(items):
+            parts = []
+            for item in items if isinstance(items, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                currency = str(item.get("currency") or "")
+                if item.get("unlimited"):
+                    parts.append("不限 " + currency)
+                    continue
+                remaining = item.get("remaining")
+                total = item.get("total")
+                if remaining is None and total is None:
+                    continue
+                if total is None:
+                    parts.append(str(remaining) + " " + currency)
+                else:
+                    parts.append(str(remaining if remaining is not None else "—") + "/" + str(total) + " " + currency)
+            return "；".join(parts) or "—"
+
+        def history_quota_text(pools):
+            parts = []
+            for pool in pools if isinstance(pools, list) else []:
+                if not isinstance(pool, dict):
+                    continue
+                label = str(pool.get("id") or pool.get("window") or "额度")
+                window = pool.get("window")
+                if window and str(window) != label:
+                    label += "(" + str(window) + ")"
+                if pool.get("unlimited"):
+                    parts.append(label + " 不限")
+                    continue
+                pieces = []
+                if pool.get("used") is not None:
+                    pieces.append("已用" + str(pool.get("used")))
+                if pool.get("remaining") is not None:
+                    pieces.append("剩余" + str(pool.get("remaining")))
+                if pool.get("limit") is not None:
+                    pieces.append("上限" + str(pool.get("limit")))
+                if not pieces:
+                    continue
+                parts.append(label + " " + "/".join(pieces) + str(pool.get("unit") or ""))
+            return "；".join(parts) or "—"
+
+        snapshots = [item for item in result.get("snapshots") or [] if isinstance(item, dict)]
+        ok_count = sum(1 for item in snapshots if item.get("status") == "ok")
+        error_count = len(snapshots) - ok_count
+        retention = result.get("retention") if isinstance(result.get("retention"), dict) else {}
+        summary = (
+            "接入方 %s 最近 %s 余额历史（%s ~ %s）：成功 %d 条，失败 %d 条；保留 %s 天，每接入方最多 %s 条。"
+            % (
+                result.get("provider_id") or "—",
+                result.get("range") or "—",
+                result.get("from") or "—",
+                result.get("to") or "—",
+                ok_count,
+                error_count,
+                retention.get("days", "—"),
+                retention.get("max_per_provider", "—"),
+            )
+        )
+        if result.get("truncated"):
+            summary += "结果已截断，仅包含最近的部分快照。"
+        snapshot_rows = []
+        for item in snapshots:
+            fetched_at = str(item.get("fetched_at") or "—")
+            if item.get("status") == "ok":
+                balance = item.get("balance") if isinstance(item.get("balance"), dict) else {}
+                quota = item.get("quota") if isinstance(item.get("quota"), dict) else {}
+                snapshot_rows.append(
+                    [
+                        fetched_at,
+                        "成功",
+                        history_balance_text(balance.get("items")),
+                        history_quota_text(quota.get("pools")),
+                        "—",
+                    ]
+                )
+            else:
+                snapshot_rows.append(
+                    [fetched_at, "失败", "—", "—", str(item.get("error_code") or "—")]
+                )
+        blocks = [
+            text_block(prefix + "-provider-balance-history-summary", summary),
+            table_block(
+                prefix + "-provider-balance-history-snapshots",
+                "余额历史快照",
+                ["抓取时间", "状态", "余额", "套餐额度", "错误"],
+                snapshot_rows,
+            ),
+        ]
+        trend = result.get("trend") if isinstance(result.get("trend"), dict) else {}
+        balance_rows = []
+        for series in trend.get("balance_series") or []:
+            if not isinstance(series, dict):
+                continue
+            label = "%s %s" % (series.get("currency") or "—", series.get("type") or "—")
+            for point in series.get("points") or []:
+                if not isinstance(point, dict):
+                    continue
+                balance_rows.append(
+                    [
+                        label,
+                        str(point.get("fetched_at") or "—"),
+                        str(point.get("remaining") if point.get("remaining") is not None else "—"),
+                        str(point.get("total") if point.get("total") is not None else "—"),
+                    ]
+                )
+        quota_rows = []
+        for series in trend.get("quota_series") or []:
+            if not isinstance(series, dict):
+                continue
+            label = str(series.get("pool_id") or "—")
+            window = series.get("window")
+            if window:
+                label += "(" + str(window) + ")"
+            unit = str(series.get("unit") or "")
+            for point in series.get("points") or []:
+                if not isinstance(point, dict):
+                    continue
+                quota_rows.append(
+                    [
+                        label,
+                        str(point.get("fetched_at") or "—"),
+                        str(point.get("used") if point.get("used") is not None else "—"),
+                        str(point.get("remaining") if point.get("remaining") is not None else "—"),
+                        str(point.get("limit") if point.get("limit") is not None else "—") + unit,
+                    ]
+                )
+        if balance_rows:
+            blocks.append(
+                table_block(
+                    prefix + "-provider-balance-history-balance-trend",
+                    "余额趋势",
+                    ["序列", "时间", "剩余", "总额"],
+                    balance_rows,
+                )
+            )
+        if quota_rows:
+            blocks.append(
+                table_block(
+                    prefix + "-provider-balance-history-quota-trend",
+                    "套餐额度趋势",
+                    ["序列", "时间", "已用", "剩余", "上限"],
+                    quota_rows,
+                )
+            )
+        return blocks, []
     if name == "list_model_groups":
         rows = []
         for item in result.get("model_groups", []):

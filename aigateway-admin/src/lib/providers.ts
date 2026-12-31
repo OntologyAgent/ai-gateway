@@ -54,6 +54,8 @@ export function credentialStateOf(
   }
   const configured = refConfigured.get(provider.credential_ref);
   if (configured !== undefined) return configured ? "env" : "missing";
+  // 没有线路的接入方不会出现在网关按已加载线路生成的凭证清单里；没存库就是缺密钥，不能判成未知
+  if (ownEndpoints.length === 0) return "missing";
   // 老行、又读不到环境变量清单（网关没开 / 没重载）：只能说不知道
   return "unknown";
 }

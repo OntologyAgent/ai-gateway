@@ -5,6 +5,7 @@ import { ActionConfirmDialog } from "@/components/app/ActionConfirmDialog";
 import { ChangeDiff, ChangeImpact } from "@/components/app/ChangeDiff";
 import { operationLabel } from "@/components/app/changeFormat";
 import { confirmCardReady, describeModelImpact } from "@/lib/impact";
+import { hasLineOps } from "@/lib/providerWizardOps";
 import { previewConfirm, type ConfirmActionResult, type ConfirmInfo } from "@/lib/confirm";
 import { reloadGatewayState } from "@/lib/gateway-store";
 import { rebuildUsageDaily } from "@/lib/usage";
@@ -25,6 +26,7 @@ export function PlanApplyDialog({
   ops,
   proposalId,
   form,
+  followingOps,
   onApplied,
   onSecret,
 }: {
@@ -36,6 +38,8 @@ export function PlanApplyDialog({
   proposalId?: string;
   /** #237：表单当前值声明，服务端按同一套字段规则在计划前完整校验。 */
   form?: PlanForm | null;
+  /** #201：多段流程后续各段的 ops；后续段会建线路时，当前段不提示「本次不生成任何线路」。 */
+  followingOps?: Record<string, unknown>[] | null;
   onApplied: () => void;
   /** 签发用：apply 成功时把明文交给调用方。明文不进这个对话框的状态。 */
   onSecret?: (secret: string) => void;
@@ -352,6 +356,11 @@ export function PlanApplyDialog({
               className="h-9 rounded-ctl text-[length:var(--text-control)]"
             />
           </div>
+          {report.ok && !hasLineOps(ops ?? []) && !hasLineOps(followingOps ?? []) ? (
+            <div className="rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2 text-[length:var(--text-table)] text-warn">
+              本次不生成任何线路，接入方将缺线路，可稍后在详情页补线路
+            </div>
+          ) : null}
           {report.ok ? <ChangeImpact changes={report.changes} impact={impact} /> : null}
           <ChangeDiff changes={report.changes} />
           {report.errors.length > 0 ? (

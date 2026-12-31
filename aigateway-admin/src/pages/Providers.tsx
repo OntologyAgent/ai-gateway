@@ -13,6 +13,7 @@ import { ProviderProbeDialog } from "@/components/app/ProviderProbeDialog";
 import { ProviderBalanceBatchDialog } from "@/components/app/ProviderBalanceBatchDialog";
 import { ProviderBalanceLine } from "@/components/app/ProviderBalanceSummaryPanel";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import { secondStageTitle } from "@/lib/providerWizardOps";
 import {
   Dialog,
   DialogContent,
@@ -307,6 +308,7 @@ export function Providers() {
                     <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[length:var(--text-caption)] text-faint">
                       <code className="rounded-chip bg-foreground/5 px-1 py-px font-mono text-[length:var(--text-caption)] text-muted-foreground">{provider.id}</code>
                       <span>{own.length} 条线路</span>
+                      {own.length === 0 ? <span className="text-warn">缺线路</span> : null}
                       <span>启用 {enabledLines} 条</span>
                       {provider.website ? (
                         <a href={provider.website} target="_blank" rel="noreferrer" className="text-primary hover:underline">
@@ -390,7 +392,8 @@ export function Providers() {
           setWizardDrafts(pricingDrafts ?? []);
           const [create, ...rest] = ops;
           const steps: Pending[] = [{ title, ops: [create] }];
-          if (rest.length > 0) steps.push({ title: "给新建的接入方配密钥与线路（第 2 段）", ops: rest });
+          // 次段标题按本次是否含线路生成：有线路为「给新建的接入方配密钥与线路（第 2 段）」，无线路只写「配密钥」
+          if (rest.length > 0) steps.push({ title: secondStageTitle(rest), ops: rest });
           for (const step of postSteps ?? []) steps.push(step);
           setQueue(steps);
           setAppliedCount(0);
@@ -468,16 +471,17 @@ export function Providers() {
             : ""
         }
         ops={pending?.ops ?? null}
+        followingOps={queue.slice(1).flatMap((step) => step.ops)}
         form={pending?.form ?? null}
         onApplied={() => {
-          // 还有下一段就接着确认；最后一段落完再重新读库；若向导选了官方计价草案，配置成功后再打开草案确认
+          // 每段落库后立即刷新列表：首段落库后若次段取消，新建的接入方要立刻显示为缺密钥/缺线路
+          load();
           if (queue.length > 1) {
             setAppliedCount((prev) => prev + 1);
             setQueue((prev) => prev.slice(1));
             return;
           }
           setAppliedCount((prev) => prev + 1);
-          load();
           if (wizardDrafts.length > 0) {
             setDraftQueue(wizardDrafts);
             setWizardDrafts([]);

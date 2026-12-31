@@ -2,10 +2,10 @@
 //! 与 OpenAI Responses 两条转换入口（非流式 + 流式）。
 mod common;
 
-use common::{chat_client, mock_upstream, spawn_gateway, TestGateway};
+use common::{chat_client, mock_upstream, read_log, spawn_gateway, TestGateway};
 use serde_json::{json, Value};
 use wiremock::{
-    matchers::{method, path},
+    matchers::{body_string_contains, method, path},
     Mock, MockServer, ResponseTemplate,
 };
 
@@ -269,7 +269,26 @@ async fn responses_stream_converts_via_anthropic_axis() {
         Some("text/event-stream")
     );
     assert!(text.contains("event: response.created"), "body={text}");
-    assert!(text.contains("event: output_text.delta"), "body={text}");
+    assert!(
+        text.contains("event: response.output_text.delta"),
+        "body={text}"
+    );
+    assert!(
+        !text.contains("event: output_text.delta")
+            && !text.contains("\"type\":\"output_text.delta\""),
+        "不得出现短名事件：body={text}"
+    );
+    let event_lines: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("event: "))
+        .collect();
+    assert!(
+        !event_lines.is_empty()
+            && event_lines
+                .iter()
+                .all(|event| event.starts_with("response.")),
+        "Responses 经 Chat 上游流事件名必须带 response. 前缀：{event_lines:?}"
+    );
     assert!(text.contains("\"delta\":\"你\""), "body={text}");
     assert!(text.contains("\"delta\":\"好\""), "body={text}");
     assert!(text.contains("event: response.completed"), "body={text}");
@@ -279,4 +298,198 @@ async fn responses_stream_converts_via_anthropic_axis() {
     let sent = received_chat_request(&up, &gw).await;
     assert_eq!(sent["stream"], true);
     assert_eq!(sent["stream_options"]["include_usage"], true);
+}
+
+// ─── 上游错误：转换分支遮蔽 URL 且不泄露密钥 ─────────────────────────────────
+
+/// AC-1 / 查看点 2：`/v1/messages` 经 OpenAI Chat 格式上游的转换分支，上游错误含 URL 与密钥哨兵。
+/// 状态码保留、转换为 Anthropic 错误信封（type 走映射）、message 原文保留且 URL 替换为
+/// `[redacted-url]`；响应与网关日志无上游 URL、密钥哨兵或上游密钥泄露。
+#[tokio::test]
+async fn messages_non_stream_openai_chat_upstream_error_masks_url_and_secret() {
+    let (up, base) = mock_upstream().await;
+    let gw = start(&base).await;
+    let cases = [
+        (
+            "case-ns-400",
+            400u16,
+            "invalid_request_error",
+            "invalid_request_error",
+            "bad request at",
+        ),
+        (
+            "case-ns-401",
+            401,
+            "authentication_error",
+            "authentication_error",
+            "invalid key at",
+        ),
+        (
+            "case-ns-429",
+            429,
+            "rate_limit_error",
+            "rate_limit_error",
+            "slow down at",
+        ),
+        ("case-ns-500", 500, "server_error", "api_error", "boom at"),
+    ];
+    let mut sentinels = Vec::new();
+    for (marker, status, upstream_type, _expected_type, prefix) in cases {
+        let sentinel = format!("SENTINEL-OPENAI-CHAT-{}", uuid::Uuid::new_v4().simple());
+        sentinels.push(sentinel.clone());
+        let message =
+            format!("{prefix} https://upstream.internal/v1/chat/completions?key={sentinel}");
+        let body = format!(
+            r#"{{"error":{{"type":"{upstream_type}","message":"{message}","code":"upstream_code"}}}}"#
+        );
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .and(body_string_contains(marker))
+            .respond_with(
+                ResponseTemplate::new(status).set_body_raw(body.into_bytes(), "application/json"),
+            )
+            .mount(&up)
+            .await;
+    }
+
+    for (marker, status, _upstream_type, expected_type, prefix) in cases {
+        let (got_status, text, headers) = post(
+            &gw,
+            "/v1/messages",
+            json!({
+                "model": MODEL,
+                "max_tokens": 16,
+                "messages": [{"role": "user", "content": marker}]
+            }),
+        )
+        .await;
+        assert_eq!(got_status, status, "上游状态码必须保留: case={marker}");
+        assert_eq!(
+            headers.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("application/json"),
+            "转换分支错误响应是 Anthropic JSON 信封: case={marker}"
+        );
+        let request_id = headers
+            .get("x-request-id")
+            .expect("错误响应必须带 x-request-id")
+            .to_str()
+            .unwrap();
+        assert!(!request_id.is_empty(), "x-request-id 不得为空");
+        let v: Value = serde_json::from_str(&text).expect("Anthropic 错误信封是 JSON");
+        assert_eq!(v["type"], "error", "case={marker}");
+        assert_eq!(
+            v["error"]["type"], expected_type,
+            "错误类型走映射表: case={marker}"
+        );
+        let expected_message = format!("{prefix} [redacted-url]");
+        assert_eq!(
+            v["error"]["message"], expected_message,
+            "message 原文保留且 URL 被替换为 [redacted-url]: case={marker}"
+        );
+        assert!(
+            !text.contains("upstream.internal"),
+            "响应不得泄露上游 URL: {text}"
+        );
+        assert!(
+            !text.contains("SENTINEL-OPENAI-CHAT-"),
+            "响应不得泄露密钥哨兵: {text}"
+        );
+        assert!(!text.contains(&gw.upstream_key), "响应不得泄露上游密钥");
+    }
+
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let log = read_log(&gw).await;
+    assert!(log.contains("\"message\":\"request\""), "缺少请求观测日志");
+    for sentinel in &sentinels {
+        assert!(!log.contains(sentinel), "网关日志泄露哨兵: {sentinel}");
+    }
+    assert!(!log.contains("upstream.internal"), "网关日志泄露上游 URL");
+    assert!(!log.contains(&gw.upstream_key), "网关日志泄露上游密钥");
+    assert!(!log.contains(&gw.gateway_token), "网关日志泄露网关令牌");
+    assert!(!log.contains("authorization"), "日志不得记录敏感头");
+    assert!(!log.contains("x-api-key"), "日志不得记录敏感头");
+}
+
+/// AC-1 / 查看点 2：`/v1/messages` 经 OpenAI Chat 格式上游，流中 error chunk 含 URL 与密钥哨兵。
+/// 只产出恰好一帧 Anthropic `event: error`（type 映射、message 保留且 URL 遮蔽），
+/// 不补 message_stop；响应带 x-request-id，响应与网关日志无泄露。
+#[tokio::test]
+async fn messages_stream_openai_chat_upstream_error_masks_url_and_secret() {
+    let (up, base) = mock_upstream().await;
+    let gw = start(&base).await;
+    let sentinel = format!(
+        "SENTINEL-OPENAI-CHAT-STREAM-{}",
+        uuid::Uuid::new_v4().simple()
+    );
+    let stream = format!(
+        "data: {{\"id\":\"chatcmpl-1\",\"model\":\"{MODEL}\",\"choices\":[{{\"delta\":{{\"role\":\"assistant\",\"content\":\"partial\"}}}}]}}\n\n\
+data: {{\"error\":{{\"type\":\"overloaded_error\",\"message\":\"boom at https://upstream.internal/v1/chat/completions?key={sentinel}\"}}}}\n\n"
+    );
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(stream.into_bytes(), "text/event-stream"),
+        )
+        .mount(&up)
+        .await;
+
+    let (status, text, headers) = post(
+        &gw,
+        "/v1/messages",
+        json!({
+            "model": MODEL,
+            "max_tokens": 16,
+            "stream": true,
+            "messages": [{"role": "user", "content": "你好"}]
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "响应头已发出，流错误仍以 200 SSE 呈现: {text}");
+    assert_eq!(
+        headers.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("text/event-stream")
+    );
+    assert!(
+        headers
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| !v.is_empty()),
+        "SSE 响应必须带 x-request-id"
+    );
+    assert_eq!(
+        text.matches("event: error\n").count(),
+        1,
+        "流中错误必须恰好一帧 Anthropic error 事件: {text}"
+    );
+    assert!(
+        !text.contains("event: message_stop"),
+        "失败流不得补 message_stop: {text}"
+    );
+    assert!(
+        text.contains("event: message_start"),
+        "失败前已产出的帧应照常到达: {text}"
+    );
+    let data = text
+        .lines()
+        .skip_while(|line| *line != "event: error")
+        .nth(1)
+        .and_then(|line| line.strip_prefix("data: "))
+        .expect("error 事件应有 data 行");
+    let envelope: Value = serde_json::from_str(data).expect("错误事件是 JSON");
+    assert_eq!(envelope["type"], "error");
+    assert_eq!(envelope["error"]["type"], "overloaded_error");
+    assert_eq!(envelope["error"]["message"], "boom at [redacted-url]");
+    assert!(
+        !text.contains("upstream.internal"),
+        "响应泄露上游 URL: {text}"
+    );
+    assert!(!text.contains(&sentinel), "响应泄露哨兵: {text}");
+    assert!(!text.contains(&gw.upstream_key), "响应泄露上游密钥");
+
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let log = read_log(&gw).await;
+    assert!(!log.contains(&sentinel), "网关日志泄露哨兵");
+    assert!(!log.contains("upstream.internal"), "网关日志泄露上游 URL");
+    assert!(!log.contains(&gw.upstream_key), "网关日志泄露上游密钥");
+    assert!(!log.contains(&gw.gateway_token), "网关日志泄露网关令牌");
 }

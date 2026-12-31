@@ -1,4 +1,5 @@
 import { fetchSnapshot, reloadRegistry, type GatewayState, type ReloadRegistryResult } from "@/lib/gateway";
+import { previewConfirm } from "@/lib/confirm";
 import { outcomeFromReload, type ReloadOutcome } from "@/lib/pendingNotice";
 import { refreshGatewayRoutes } from "@/lib/gateway-routes";
 
@@ -24,7 +25,7 @@ export async function refreshGateway(): Promise<void> {
 }
 
 export async function reloadGatewayState(
-  options: { confirmEmptyEndpoints?: boolean } = {},
+  options: { confirmEmptyEndpoints?: boolean; confirmToken?: string } = {},
 ): Promise<ReloadRegistryResult> {
   set({ reloading: true, reloadOutcome: null });
   const result = await reloadRegistry(options);
@@ -35,6 +36,16 @@ export async function reloadGatewayState(
   await refreshGatewayRoutes();
   set({ reloading: false });
   return result;
+}
+
+/** 重载链路入口：先走共享只读预览拿一次性确认令牌，再带令牌调重载接口。 */
+export async function requestReloadWithConfirm(confirmEmptyEndpoints = false): Promise<ReloadRegistryResult> {
+  const params = confirmEmptyEndpoints ? { confirm_empty_endpoints: true } : {};
+  const preview = await previewConfirm("reload", "gateway", params);
+  if (!preview.confirm.confirmable || !preview.confirm_token) {
+    return { ok: false, detail: preview.confirm.missing.join("；") || "确认信息不完整，不能重载" };
+  }
+  return reloadGatewayState({ confirmEmptyEndpoints, confirmToken: preview.confirm_token });
 }
 
 function ensurePolling() {

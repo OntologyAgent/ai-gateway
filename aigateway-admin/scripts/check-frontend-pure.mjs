@@ -53,6 +53,7 @@ import "../tests/frontend/emptyEndpointsReload.test.mjs";
 import "../tests/frontend/providerModelManage.test.mjs";
 import "../tests/frontend/formChatParity.test.mjs";
 import "../tests/frontend/kimiSubscriptionModels.test.mjs";
+import "../tests/frontend/kimiMinimaxSubscriptionQuota.test.mjs";
 import "../tests/frontend/chatStreamStop.test.mjs";
 import "../tests/frontend/chatAlertsUsageEvents.test.mjs";
 import "../tests/frontend/chatLogs.test.mjs";

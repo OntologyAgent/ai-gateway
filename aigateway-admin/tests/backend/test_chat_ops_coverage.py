@@ -158,18 +158,26 @@ class ReadToolsCoverageTests(ChatOpsCoverageBase):
         # 工具/表单全集按注册表动态推导，避免新增只读工具或写表单后硬编码计数漂移。
         declared_names = [item["name"] for item in chat_tools.DECLARATIONS]
         self.assertEqual(len(chat_tools.READ_TOOLS), len(chat_tools.DECLARATIONS))
+        self.assertEqual({item["name"] for item in chat_tools.READ_TOOLS}, set(declared_names))
         self.assertEqual(len(chat_tools.READ_TOOLS), len(chat_tools.handlers()))
         self.assertEqual(len(declared_names), len(set(declared_names)))
+        self.assertEqual(set(perm.READ_TOOL_ACTIONS), set(declared_names))
         self.assertEqual({item["name"] for item in chat_tools.DECLARATIONS}, set(perm.READ_TOOL_ACTIONS))
         self.assertEqual(len(WRITE_KIND_ORDER), len(set(WRITE_KIND_ORDER)))
-        platform_names = [item["function"]["name"] for item in chat_routes._tool_schemas("platform_admin")]
+        platform_names = {item["function"]["name"] for item in chat_routes._tool_schemas("platform_admin")}
+        self.assertEqual(len(platform_names), len(set(platform_names)))
         self.assertEqual(
             len(platform_names),
             len(chat_tools.tool_schemas()) + len(chat_write.tool_schemas()) + 1,
         )
-        self.assertEqual(len(platform_names), len(set(platform_names)))
-        readonly = [item["function"]["name"] for item in chat_routes._tool_schemas("internal_readonly")]
-        self.assertTrue(set(readonly).issubset(set(platform_names)))
+        readonly = {item["function"]["name"] for item in chat_routes._tool_schemas("internal_readonly")}
+        self.assertTrue(readonly.issubset(platform_names))
+        expected_platform_reads = {
+            name for name in declared_names
+            if perm.evaluate("platform_admin", perm.READ_TOOL_ACTIONS.get(name, "")).allowed
+        }
+        self.assertTrue(expected_platform_reads.issubset(platform_names))
+        self.assertGreater(len(platform_names), len(expected_platform_reads))
         expected_readonly = [
             item["function"]["name"]
             for item in chat_tools.tool_schemas()

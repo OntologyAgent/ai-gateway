@@ -149,11 +149,8 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
         body = info.json()
         self.assertFalse(body["configured"])
         self.assertEqual(len(body["tools"]), len(chat_tools.DECLARATIONS) + len(chat_write.WRITE_KINDS) + 1)
-        self.assertEqual(
-            body["tools"],
-            [item["function"]["name"] for item in chat_routes._tool_schemas("platform_admin")],
-            "/api/chat/info 工具清单应与当前角色裁剪结果一致",
-        )
+        expected_tools = [item["function"]["name"] for item in chat_routes._tool_schemas("platform_admin")]
+        self.assertEqual(body["tools"], expected_tools, "/api/chat/info 工具清单应与当前角色裁剪结果一致")
         self.assertEqual(len(body["tools"]), len(set(body["tools"])), "工具清单不得重复")
         for name in (
             "list_organizations",
@@ -291,7 +288,8 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
         declared_names = [item["name"] for item in chat_tools.DECLARATIONS]
         self.assertEqual(len(chat_tools.DECLARATIONS), len(chat_tools.READ_TOOLS))
         self.assertEqual(len(chat_tools.DECLARATIONS), len(chat_tools.handlers()))
-        self.assertEqual(len(declared_names), len(set(declared_names)))
+        self.assertEqual(set(declared_names), {item["name"] for item in chat_tools.READ_TOOLS})
+        self.assertEqual(len(declared_names), len(set(declared_names)), "读工具名不得重复")
         for item in chat_tools.DECLARATIONS:
             result = chat_tools.dispatch(item["name"], {}, role="platform_admin")
             self.assertIsInstance(result, dict, item["name"])

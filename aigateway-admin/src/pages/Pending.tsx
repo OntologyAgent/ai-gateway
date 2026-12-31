@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { Loader2, RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -10,8 +10,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { ActionConfirmDialog } from "@/components/app/ActionConfirmDialog";
+import { useWriteConfirm } from "@/hooks/use-write-confirm";
 import { useCan } from "@/lib/permissions";
 import { useGatewayStatus } from "@/hooks/use-gateway-status";
+import { previewConfirm } from "@/lib/confirm";
 import {
   dbErrorText,
   emptyEndpointsConfirm,
@@ -80,27 +83,64 @@ export function Pending() {
 
   // #188：清空启用接入点前的确认框；409 兜底时重新弹出，取消不发请求。
   const [emptyConfirm, setEmptyConfirm] = useState<EmptyEndpointsConfirm | null>(null);
+  const [emptyConfirmError, setEmptyConfirmError] = useState<string | null>(null);
+  const writer = useWriteConfirm();
 
-  const runReload = async (confirmEmptyEndpoints: boolean) => {
-    const result = await reload({ confirmEmptyEndpoints });
+  const finishReload = async (confirmEmptyEndpoints: boolean, token: string) => {
+    const result = await reload({ confirmEmptyEndpoints, confirmToken: token });
     if (!result.ok && result.errorBody) {
       const retry = emptyEndpointsConfirm(state, result.errorBody);
       if (retry) setEmptyConfirm(retry);
+      return { ok: false as const, failure: result.detail || "重载失败" };
     }
+    if (!result.ok) return { ok: false as const, failure: result.detail || "重载失败" };
+    return {
+      ok: true as const,
+      message:
+        "网关已重载" +
+        (typeof result.loadedEndpointCount === "number" ? "，当前加载 " + result.loadedEndpointCount + " 个接入点" : ""),
+      reload: { called: true, ok: true, endpoint_count: result.loadedEndpointCount },
+    };
+  };
+
+  const openReloadConfirm = (confirmEmptyEndpoints: boolean, prompt: EmptyEndpointsConfirm | null) => {
+    writer.open({
+      kind: "reload",
+      target: "gateway",
+      params: confirmEmptyEndpoints ? { confirm_empty_endpoints: true } : {},
+      title: confirmEmptyEndpoints ? "确认清空启用接入点？" : "重载网关",
+      description: confirmEmptyEndpoints
+        ? prompt?.text ?? "这次重载会把网关当前加载的启用接入点清成 0 个，需要你确认后才会执行。"
+        : "重新读取登记库并原子替换网关内存快照；失败时保留旧快照，成功或失败都会记一行重载审计。",
+      confirmLabel: "确认重载",
+      execute: async ({ token }) => finishReload(confirmEmptyEndpoints, token),
+    });
   };
 
   const onReloadClick = () => {
     const prompt = emptyEndpointsConfirm(state);
     if (prompt) {
-      setEmptyConfirm(prompt);
+      openReloadConfirm(true, prompt);
       return;
     }
-    void runReload(false);
+    openReloadConfirm(false, null);
   };
 
-  const onConfirmEmptyEndpoints = () => {
+  const onConfirmEmptyEndpoints = async () => {
+    const prompt = emptyConfirm;
     setEmptyConfirm(null);
-    void runReload(true);
+    setEmptyConfirmError(null);
+    try {
+      const preview = await previewConfirm("reload", "gateway", prompt ? { confirm_empty_endpoints: true } : {});
+      if (!preview.confirm.confirmable || !preview.confirm_token) {
+        setEmptyConfirmError(preview.confirm.missing.join("；") || "确认信息不完整，不能重载");
+        return;
+      }
+      const result = await finishReload(true, preview.confirm_token);
+      if (!result.ok) setEmptyConfirmError(result.failure);
+    } catch (e) {
+      setEmptyConfirmError(e instanceof Error ? e.message : "重载失败");
+    }
   };
 
   // 探测失败时库侧三格统一写「探测失败」，原因放在悬停提示里
@@ -122,7 +162,7 @@ export function Pending() {
           </Button>
           {canReload ? (
             <Button className="h-8.5 bg-primary" onClick={onReloadClick} disabled={reloading || !outOfSync || probeFailed}>
-              {reloading ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 size-3.5" />}
+              {reloading ? <Loader2 animated={false} className="mr-1.5 size-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 size-3.5" />}
               {reloading ? "重载中…" : "立即重载"}
             </Button>
           ) : null}
@@ -197,16 +237,22 @@ export function Pending() {
           <div className="rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2.5 text-[length:var(--text-table)] leading-relaxed text-warn">
             {emptyConfirm?.text}
           </div>
+          {emptyConfirmError ? (
+            <div className="mt-2 rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2 text-[length:var(--text-table)] text-warn">
+              {emptyConfirmError}
+            </div>
+          ) : null}
           <DialogFooter className="gap-2">
             <Button variant="outline" className="h-8.5" onClick={() => setEmptyConfirm(null)}>
               取消
             </Button>
-            <Button className="h-8.5 bg-primary" onClick={onConfirmEmptyEndpoints}>
+            <Button className="h-8.5 bg-primary" onClick={() => void onConfirmEmptyEndpoints()}>
               确认重载
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <ActionConfirmDialog {...writer.dialogProps} />
     </>
   );
 }

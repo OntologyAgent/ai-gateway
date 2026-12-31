@@ -16,6 +16,7 @@ from server.auth import identity_sync
 from server.auth import password_reset as password_reset_routes
 from server.auth.permissions import PermissionStore
 from server.auth.store import AuthStore, LoginRateLimiter
+from tests.backend.confirm_fixture import confirm_headers
 
 PASSWORD = "StrongPassw0rd!"
 
@@ -338,9 +339,11 @@ class IdentitySyncRouteTests(unittest.IsolatedAsyncioTestCase):
         self.tmp.cleanup()
 
     async def test_account_lifecycle_and_binding_sync_to_identity_store(self):
+        create_body = {"login_name": "ext-sync", "display_name": "外部同步", "kind": "external", "invite": True}
         created = await self.client.post(
             "/api/auth/accounts",
-            json={"login_name": "ext-sync", "display_name": "外部同步", "kind": "external", "invite": True},
+            json=create_body,
+            headers=await confirm_headers(self.client, "account_create", "ext-sync", create_body),
         )
         self.assertEqual(created.status_code, 200, created.text)
         account_id = created.json()["account"]["id"]
@@ -388,7 +391,10 @@ class IdentitySyncRouteTests(unittest.IsolatedAsyncioTestCase):
         conn.commit()
         conn.close()
 
-        disabled = await self.client.post(f"/api/auth/accounts/{account_id}/disable")
+        disabled = await self.client.post(
+            f"/api/auth/accounts/{account_id}/disable",
+            headers=await confirm_headers(self.client, "account_disable", account_id, {}),
+        )
         self.assertEqual(disabled.status_code, 200, disabled.text)
         conn = sqlite3.connect(self.keys)
         self.assertEqual(

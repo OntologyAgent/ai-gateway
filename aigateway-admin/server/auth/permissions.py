@@ -427,6 +427,7 @@ _SELF_ROUTES = (
 _DYNAMIC_ROUTES = (
     ("POST", r"^/api/change/plan$"),
     ("POST", r"^/api/change/apply$"),
+    ("POST", r"^/api/confirm/preview$"),
     ("PATCH", r"^/api/tracking/proposals/[^/]+$"),
     ("POST", r"^/api/tracking/proposals/[^/]+/(ignore|reject)$"),
     ("GET", r"^/api/forms/[^/]+$"),

@@ -25,6 +25,7 @@ from server.auth.store import AuthStore, LoginRateLimiter, utc_iso
 from server.onboarding import invitations, mail, registration
 from server.onboarding.store import OnboardingStore
 from server.system import change_flow
+from tests.backend.confirm_fixture import confirm_headers
 
 SECRET_ENV = "ADMIN_MAIL_SECRET_KEY"
 TEST_SECRET_KEY = "test-mail-secret-key-0123456789abcdef"  # test-only
@@ -769,9 +770,11 @@ class AccountEmailAndInvitationApiTests(OnboardingApiTestBase):
     async def test_create_account_with_email_and_invite_mail_states(self):
         await self.login()
         # 邮件未启用：只返回人工链接
+        dave_body = {"login_name": "dave", "email": "Dave@Example.COM", "display_name": "Dave", "role": "internal_readonly"}
         created = await self.client.post(
             "/api/auth/accounts",
-            json={"login_name": "dave", "email": "Dave@Example.COM", "display_name": "Dave", "role": "internal_readonly"},
+            json=dave_body,
+            headers=await confirm_headers(self.client, "account_create", "dave", dave_body),
         )
         self.assertEqual(created.status_code, 200, created.text)
         body = created.json()
@@ -786,7 +789,10 @@ class AccountEmailAndInvitationApiTests(OnboardingApiTestBase):
 
         # 邮件启用：入队 account_invite 并返回投递摘要
         self.configure_mail()
-        invited = await self.client.post(f"/api/auth/accounts/{account['id']}/invite")
+        invited = await self.client.post(
+            f"/api/auth/accounts/{account['id']}/invite",
+            headers=await confirm_headers(self.client, "account_invite", account["id"], {}),
+        )
         self.assertEqual(invited.status_code, 200, invited.text)
         invited_body = invited.json()
         self.assertTrue(invited_body["invite"]["token"])
@@ -797,20 +803,28 @@ class AccountEmailAndInvitationApiTests(OnboardingApiTestBase):
         self.assertNotIn(invited_body["invite"]["token"], json.dumps({k: v for k, v in invited_body.items() if k != "invite"}))
 
         # 无邮箱账号不发送系统邮件
+        plain_body = {"login_name": "plain", "display_name": "Plain", "kind": "external"}
         plain = await self.client.post(
-            "/api/auth/accounts", json={"login_name": "plain", "display_name": "Plain", "kind": "external"}
+            "/api/auth/accounts",
+            json=plain_body,
+            headers=await confirm_headers(self.client, "account_create", "plain", plain_body),
         )
         self.assertEqual(plain.status_code, 200, plain.text)
         self.assertIsNone(plain.json()["delivery"])
-        reinvite = await self.client.post(f"/api/auth/accounts/{plain.json()['account']['id']}/invite")
+        reinvite = await self.client.post(
+            f"/api/auth/accounts/{plain.json()['account']['id']}/invite",
+            headers=await confirm_headers(self.client, "account_invite", plain.json()["account"]["id"], {}),
+        )
         self.assertEqual(reinvite.status_code, 200, reinvite.text)
         self.assertIsNone(reinvite.json()["delivery"])
 
     async def test_account_invitation_list_revoke_and_failure_degrade(self):
         await self.login()
+        erin_body = {"login_name": "erin@example.com", "email": "erin@example.com", "display_name": "Erin", "kind": "external"}
         created = await self.client.post(
             "/api/auth/accounts",
-            json={"login_name": "erin@example.com", "email": "erin@example.com", "display_name": "Erin", "kind": "external"},
+            json=erin_body,
+            headers=await confirm_headers(self.client, "account_create", "erin@example.com", erin_body),
         )
         self.assertEqual(created.status_code, 200, created.text)
         account_id = created.json()["account"]["id"]
@@ -841,7 +855,10 @@ class AccountEmailAndInvitationApiTests(OnboardingApiTestBase):
         self.assertEqual(missing.status_code, 404)
 
         # 旧链接已被撤销；新邀请接受后不可撤销
-        reinvite = await self.client.post(f"/api/auth/accounts/{account_id}/invite")
+        reinvite = await self.client.post(
+            f"/api/auth/accounts/{account_id}/invite",
+            headers=await confirm_headers(self.client, "account_invite", account_id, {}),
+        )
         self.assertEqual(reinvite.status_code, 200, reinvite.text)
         new_token = reinvite.json()["invite"]["token"]
         client = await self.anonymous()
@@ -864,13 +881,20 @@ class AccountEmailAndInvitationApiTests(OnboardingApiTestBase):
 
         # 邮件入队异常不能丢邀请
         self.configure_mail()
-        reinvite2 = await self.client.post(f"/api/auth/accounts/{account_id}/invite")
+        reinvite2 = await self.client.post(
+            f"/api/auth/accounts/{account_id}/invite",
+            headers=await confirm_headers(self.client, "account_invite", account_id, {}),
+        )
         self.assertEqual(reinvite2.status_code, 409)
         self.assertEqual(reinvite2.json()["error"], "account_active")
         pending_account, inv = self.store.create_account("frank", "internal", "Frank", created_by=self.root_id)
         self.store.set_account_email(pending_account["id"], "frank@example.com")
+        invite_headers = await confirm_headers(self.client, "account_invite", pending_account["id"], {})
         with mock.patch.object(mail, "enqueue_system_mail", side_effect=RuntimeError("smtp secret boom")):
-            failed_mail = await self.client.post(f"/api/auth/accounts/{pending_account['id']}/invite")
+            failed_mail = await self.client.post(
+                f"/api/auth/accounts/{pending_account['id']}/invite",
+                headers=invite_headers,
+            )
         self.assertEqual(failed_mail.status_code, 200, failed_mail.text)
         self.assertTrue(failed_mail.json()["invite"]["token"])
         self.assertIsNone(failed_mail.json()["delivery"])
@@ -879,9 +903,11 @@ class AccountEmailAndInvitationApiTests(OnboardingApiTestBase):
 class UnifiedInviteApiTests(OnboardingApiTestBase):
     async def test_legacy_account_invite_info_and_accept_semantics_preserved(self):
         await self.login()
+        legacy_body = {"login_name": "legacy", "display_name": "Legacy", "role": "internal_readonly"}
         created = await self.client.post(
             "/api/auth/accounts",
-            json={"login_name": "legacy", "display_name": "Legacy", "role": "internal_readonly"},
+            json=legacy_body,
+            headers=await confirm_headers(self.client, "account_create", "legacy", legacy_body),
         )
         self.assertEqual(created.status_code, 200, created.text)
         token = created.json()["invite"]["token"]
@@ -916,8 +942,11 @@ class UnifiedInviteApiTests(OnboardingApiTestBase):
             self.assertEqual(invalid.json(), {"valid": False, "reason": "invalid"})
 
             # 过期
+            second_body = {"login_name": "legacy2", "display_name": "Legacy 2"}
             second = await self.client.post(
-                "/api/auth/accounts", json={"login_name": "legacy2", "display_name": "Legacy 2"}
+                "/api/auth/accounts",
+                json=second_body,
+                headers=await confirm_headers(self.client, "account_create", "legacy2", second_body),
             )
             self.assertEqual(second.status_code, 200, second.text)
             token2 = second.json()["invite"]["token"]

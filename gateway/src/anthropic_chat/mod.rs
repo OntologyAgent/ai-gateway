@@ -32,7 +32,7 @@ pub const TARGET_FORMAT: &str = "openai.chat_completions";
 
 /// 按本方向的两端格式名落盘一批诊断。
 pub fn emit_all(diagnostics: &[Diagnostic]) {
-    diagnostics::emit_all_with_formats(diagnostics, SOURCE_FORMAT, TARGET_FORMAT);
+    diagnostics::emit_all_with_formats(diagnostics, SOURCE_FORMAT, TARGET_FORMAT, None);
 }
 
 impl crate::pipeline::stream::ConverterDrive for AnthropicStreamConverter {

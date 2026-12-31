@@ -2,13 +2,16 @@
 // 自包含：临时 ADMIN_DB / 临时登记库 + 真实 uvicorn + Playwright route 拦截管理面数据接口
 // 返回固定 fixture（不访问真实上游，网关地址指向不可用端口）；退出时清理进程与临时目录。
 // 不打印口令、会话 Cookie 或邀请令牌明文。用法：npm run build && node scripts/check-provider-balance.mjs
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { chromium } from "./browser-runtime.mjs";
 import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+import { requestWithConfirm } from "./confirm-helper.mjs";
+import { unreachableUrl } from "./test-resources.mjs";
+
 validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -954,7 +957,7 @@ function startServer() {
       MAX_SESSIONS_PER_ACCOUNT: "10",
       ADMIN_DB,
       GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
-      GATEWAY_BASE_URL: "http://127.0.0.1:9",
+      GATEWAY_BASE_URL: unreachableUrl(),
       GATEWAY_BIN: "",
       GATEWAY_REGISTRY_SQLITE_PATH: REGISTRY_DB,
       GATEWAY_KEYS_SQLITE_PATH: "",
@@ -990,8 +993,8 @@ class Client {
   constructor() {
     this.cookie = "";
   }
-  async req(method, p, body) {
-    const headers = { Accept: "application/json" };
+  async req(method, p, body, extraHeaders = {}) {
+    const headers = { Accept: "application/json", ...extraHeaders };
     if (this.cookie) headers.Cookie = this.cookie;
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const res = await fetch(BASE + p, {
@@ -1032,7 +1035,7 @@ async function loginClient(client, username, password) {
 async function createAccount(admin, loginName, kind, role) {
   const body = { login_name: loginName, kind, display_name: loginName };
   if (role !== undefined) body.role = role;
-  const r = await admin.req("POST", "/api/auth/accounts", body);
+  const r = await requestWithConfirm(admin, "account_create", loginName, body, "/api/auth/accounts", body);
   if (r.status !== 200) throw new Error("创建账号失败：" + loginName + " " + r.text);
   secrets.push(r.json.invite.token);
   return { account: r.json.account, token: r.json.invite.token };

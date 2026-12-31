@@ -58,7 +58,7 @@
 ### 模型可见性与配额（V1.2）
 
 - 模型可见性（M3.3 / M4.7）：登记库 `model_groups` / `model_group_visibility` 控制模型组是否对外发布及可见组织，身份库组织 / 团队 / 项目三级 `models` 名单与 `virtual_keys.allowed_models` 叠加控制可用模型（空或缺省不限、`*` 放行）；不可见按模型不存在处理（404）
-- 模型列表 `GET /v1/models`（V1.2.1）：按密钥可见模型列出当前快照已加载的模型组（组织发布矩阵 × `allowed_models`，不暴露未发布、无接入点或停用接入点的组）；带 `anthropic-version` 请求头返回 Anthropic 形状，否则返回 OpenAI 形状，401 错误信封同步切换；单上游模式返回空列表；列表请求不产出用量事件，只写一条请求观测
+- 模型列表 `GET /v1/models`（V1.2.1）：按密钥可见模型列出当前快照已加载且有可用部署的模型组（组织发布矩阵 × `allowed_models`，不暴露未发布、无接入点、停用接入点或凭证缺失导致无可用部署的组）；带 `anthropic-version` 请求头返回 Anthropic 形状，否则返回 OpenAI 形状，401 错误信封同步切换；单上游模式返回空列表；列表请求不产出用量事件，只写一条请求观测
 - 配额与限流（M4.5 / M6）：登记库 `quota_policies` 支持组织 / 团队 / 团队成员 / 项目 / 用户 / 密钥 / Agent 作用域、`day` / `month` / `total` 周期、金额（micros）/ 令牌数 / 请求数 / 并发上限与 `rpm` / `tpm`，请求时逐层同时检查
 - 软限（`limit_mode=soft`，默认）只计数不拦截；硬限且 `overage_action=reject` 才返回 429 `rate_limit_error`（`rate_limited` / `quota_exceeded`）；判定异常一律放行（fail-open）
 - 配额计数在进程内近似统计（令牌数在请求收尾回填）；管理面可通过 `POST /admin/quota-spend` 同步金额消耗，`GET /admin/quota-usage` 查询当前计数

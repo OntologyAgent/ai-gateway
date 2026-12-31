@@ -259,6 +259,7 @@ READ_TOOL_ACTIONS: dict[str, str] = {
     "list_tracking_sources": "config.read",
     "list_tracking_runs": "config.read",
     "list_provider_balances": "provider_balance.read",
+    "list_provider_balance_history": "provider_balance.read",
     "list_quotas": "usage.summary.read",
     "list_model_groups": "config.read",
     "mcp_governance": "config.read",
@@ -425,6 +426,7 @@ _SELF_ROUTES = (
 _DYNAMIC_ROUTES = (
     ("POST", r"^/api/change/plan$"),
     ("POST", r"^/api/change/apply$"),
+    ("POST", r"^/api/confirm/preview$"),
     ("PATCH", r"^/api/tracking/proposals/[^/]+$"),
     ("POST", r"^/api/tracking/proposals/[^/]+/(ignore|reject)$"),
     ("GET", r"^/api/forms/[^/]+$"),

@@ -1,17 +1,21 @@
-import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
-import { clearDateTime, inspectDateTimePicker, setDateTime } from "./date-time-helper.mjs";
 // M4.1–M4.3 的回归：签发（明文只出现一次）、列表（前缀 / 状态 / 近况）、到期即 401、吊销立即 401、
 // 校验类拒绝、重放不重签、明文零留存，以及老库（缺到期列）与「网关看不到到期列就拦」。
 // 全部走真实链路：界面或接口产出变更文档 → 管理面 → 网关二进制落库 → 用明文请求网关。
 // 用法：先 scripts/dev-gateway.sh、scripts/dev-admin.sh 起好常驻环境，再 node scripts/check-keys.mjs
 // 脚本输出里不打印任何明文，只打印它的长度和出现次数。
-import { chromium } from "./browser-runtime.mjs";
-import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
+import { clearDateTime, inspectDateTimePicker, setDateTime } from "./date-time-helper.mjs";
+import { chromium } from "./browser-runtime.mjs";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { allocatePort, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
+import { allocatePort, validateBaseEnv } from "./regression-runtime.mjs";
+import { postConfirmInPage } from "./confirm-helper.mjs";
+import { tempDir, nowAnchor, utcSeconds, HOUR_MS, DAY_MS } from "./test-resources.mjs";
+
+const TMP_ARTIFACTS = tempDir("agw-m4");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // 运行态目录（口令文件与三个库）在本仓库的 .local/，用 AGW_LOCAL_DIR 改
@@ -28,7 +32,14 @@ const pick = (name) =>
 const BIN = pick("GATEWAY_BIN");
 
 const { adminBase: BASE, gatewayBase: GW } = validateBaseEnv();
+const TMP = tempDir("agw-m4");
 const UP_PORT = await allocatePort(); // 本机假上游：对任何请求都回 200
+// 相对当前时刻生成到期时间（已过期 / 未来到期 / 宽限截止），不硬编码绝对日期。
+const ANCHOR = nowAnchor();
+const PAST_AT = utcSeconds(ANCHOR - HOUR_MS);
+const FUTURE_AT = utcSeconds(ANCHOR + 365 * DAY_MS);
+const FAR_FUTURE_AT = utcSeconds(ANCHOR + 10 * 365 * DAY_MS);
+const FAR_FUTURE_NO_ZONE = utcSeconds(ANCHOR + 365 * DAY_MS).replace("T", " ").replace("Z", "");
 
 const PROVIDER = "dsp-key-show";
 const ENDPOINT = "ds-key-show-1";
@@ -96,7 +107,7 @@ const logStart = { admin: sizeOf(ADMIN_LOG), gateway: sizeOf(GATEWAY_LOG) };
 const secrets = []; // 这次脚本见过的所有明文，最后逐个核对没有留在别处
 let expiresAt = ""; // 带到期签发用的到期时刻（收尾的断言表要拿它比对）
 try {
-  start("/usr/bin/python3", [path.join(ROOT, "scripts", "probe-upstream.py"), String(UP_PORT), "200", tmpFile("m4-upstream.log")]);
+  start("/usr/bin/python3", [path.join(ROOT, "scripts", "probe-upstream.py"), String(UP_PORT), "200", path.join(TMP, "upstream.log")]);
   await sleep(600);
   cleanFixtures();
 
@@ -188,7 +199,16 @@ try {
   const confirmDialog = async (page) => {
     const button = page.getByRole("button", { name: "确认并应用" });
     await button.waitFor({ state: "visible", timeout: 20000 });
-    const reauth = page.locator("#reauth-password");
+    // 计划返回前确认卡先渲染禁用按钮且不渲染二次验证框：等计划就绪（按钮可点或二次验证框出现）再填密码
+    await page.waitForFunction(
+      () => {
+        const found = [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("确认并应用"));
+        return found && (!found.disabled || Boolean(document.querySelector("#action-confirm-password")));
+      },
+      null,
+      { timeout: 20000 }
+    );
+    const reauth = page.locator("#action-confirm-password");
     if (await reauth.count()) await reauth.fill(TEST_PASSWORD);
     await page.waitForFunction(
       () => {
@@ -208,7 +228,16 @@ try {
   const confirmIssue = async (page) => {
     const button = page.getByRole("button", { name: "确认并应用" });
     await button.waitFor({ state: "visible", timeout: 20000 });
-    const reauth = page.locator("#reauth-password");
+    // 计划返回前确认卡先渲染禁用按钮且不渲染二次验证框：等计划就绪（按钮可点或二次验证框出现）再填密码
+    await page.waitForFunction(
+      () => {
+        const found = [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("确认并应用"));
+        return found && (!found.disabled || Boolean(document.querySelector("#action-confirm-password")));
+      },
+      null,
+      { timeout: 20000 }
+    );
+    const reauth = page.locator("#action-confirm-password");
     if (await reauth.count()) await reauth.fill(TEST_PASSWORD);
     await page.waitForFunction(
       () => {
@@ -224,7 +253,7 @@ try {
     await page.waitForTimeout(300);
     return card;
   };
-  const shot = (page, name) => page.screenshot({ path: tmpFile("m4-" + name + ".png") });
+  const shot = (page, name) => page.screenshot({ path: path.join(TMP_ARTIFACTS, "m4-") + name + ".png" });
   const overflow = (page) =>
     page.evaluate(() => {
       const main = document.querySelector("main");
@@ -433,7 +462,7 @@ try {
   });
   out.expiry = { exit: issued2.applied?.exit_code, worksBefore: await chat(secret2), stored: (await keyOf(page, key2))?.expires_at };
   out.expiry.enabledBefore = await enabledCounts();
-  runSql(KEYS_DB, "UPDATE virtual_keys SET expires_at='2000-01-01T00:00:00Z' WHERE id='" + key2 + "';");
+  runSql(KEYS_DB, "UPDATE virtual_keys SET expires_at='" + PAST_AT + "' WHERE id='" + key2 + "';");
   out.expiry.statusAfter = (await keyOf(page, key2))?.status;
   out.expiry.enabledAfter = await enabledCounts();
   out.expiry.after = await chat(secret2);
@@ -450,8 +479,8 @@ try {
     orgDisabled: await reject([{ op: "key.create", user_id: SUBJ_UNDER_OFF, organization_id: ORG_OFF }], "orgDisabled", "组织已停用"),
     userMissing: await reject([{ op: "key.create", user_id: "user-nope", organization_id: ORG }], "userMissing", "用户不存在"),
     legacySubjectOnly: await reject([{ op: "key.create", subject_id: SUBJ }], "legacySubjectOnly", "密钥必须至少给"),
-    expiryPast: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, expires_at: "2000-01-01T00:00:00Z" }], "expiryPast", "必须晚于当前时刻", 422),
-    expiryNoZone: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, expires_at: "2999-12-31 23:59:59" }], "expiryNoZone", "带时区的秒级 RFC 3339", 422),
+    expiryPast: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, expires_at: PAST_AT }], "expiryPast", "必须晚于当前时刻", 422),
+    expiryNoZone: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, expires_at: FAR_FUTURE_NO_ZONE }], "expiryNoZone", "带时区的秒级 RFC 3339", 422),
     noteTooLong: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, note: "长".repeat(257) }], "noteTooLong", "备注 最长 256 个字", 422),
     projectBad: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, project_id: "有 空格" }], "projectBad", "项目编号 非法", 422),
     applicationBad: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, application_id: "有 空格" }], "applicationBad", "应用编号 非法", 422),
@@ -530,7 +559,7 @@ try {
   await page.locator("#key-note").fill("界面上签的");
   const expiryPicker = page.locator("#key-expires");
   const expiryPickerInfo = await inspectDateTimePicker(page, expiryPicker);
-  const expiryPicked = await setDateTime(page, expiryPicker, "2030-01-01T00:00:00+08:00");
+  const expiryPicked = await setDateTime(page, expiryPicker, FUTURE_AT);
   const expiryCleared = await clearDateTime(page, expiryPicker);
   out.form = {
     options,
@@ -545,7 +574,7 @@ try {
       expiryPickerInfo.minuteSelect === 1 &&
       expiryPickerInfo.hasNow &&
       expiryPickerInfo.hasClear,
-    expiryRoundTrip: Date.parse(expiryPicked) === Date.parse("2030-01-01T00:00:00+08:00") && expiryCleared === "",
+    expiryRoundTrip: Date.parse(expiryPicked) === Date.parse(FUTURE_AT) && expiryCleared === "",
   };
   await shot(page, "key-form-1440");
   const uiBefore = await keysUnder(page, SUBJ);
@@ -562,7 +591,7 @@ try {
   const secretUi = (await card.locator(".break-all").innerText()).trim();
   if (secretUi) secrets.push(secretUi);
   out.cardText = secretUi ? cardText.split(secretUi).join("<明文已略>") : cardText;
-  await page.screenshot({ path: tmpFile("m4-key-card-1440.png"), mask: [page.locator('[role="dialog"] .break-all')] });
+  await page.screenshot({ path: path.join(TMP_ARTIFACTS, "m4-key-card-1440.png"), mask: [page.locator('[role="dialog"] .break-all')] });
   await card.getByRole("button", { name: "复制网关地址" }).click();
   await page.waitForTimeout(150);
   const gatewayCopied = await page.evaluate(() => navigator.clipboard.readText());
@@ -614,7 +643,7 @@ try {
     };
     await page.getByRole("button", { name: "编辑密钥" }).click();
     await page.locator("#key-edit-expires").waitFor({ timeout: 15000 });
-    await setDateTime(page, "#key-edit-expires", "2030-01-01T00:00:00+08:00");
+    await setDateTime(page, "#key-edit-expires", FUTURE_AT);
     await page.getByRole("button", { name: "预览变更" }).click();
     await confirmDialog(page);
     await page.waitForTimeout(400);
@@ -684,7 +713,7 @@ try {
 
   // ── 5b. 轮换：一份文档组合 key.create + key.set_expiry；预览两条改动；新明文只出现一次；旧 key 宽限截止落库且仍可用 ──
   if (uiKey) {
-    const graceIso = "2999-12-31T15:59:59Z";
+    const graceIso = FAR_FUTURE_AT;
     const rotateOps = [
       {
         op: "key.create", user_id: SUBJ, team_id: "team-key-model", project_id: "ui-project",
@@ -753,7 +782,7 @@ try {
 
   // 收尾：测试接入点与接入方是夹具，直接从登记库里删掉，再让网关重新加载
   runSql(REGISTRY, "DELETE FROM endpoints WHERE id='" + ENDPOINT + "'; DELETE FROM providers WHERE id='" + PROVIDER + "';");
-  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
 
   // ── 6. 明文零留存：列表、变更记录、管理面日志、网关日志里都检索不到 ──
   await sleep(800);
@@ -781,6 +810,9 @@ try {
   } catch {
     out.cleaned = false;
   }
+  try {
+    fs.rmSync(TMP, { recursive: true, force: true });
+  } catch {}
 }
 
 
@@ -838,7 +870,7 @@ const checks = {
     out.rotate?.secretLooksRight === true &&
     out.rotate?.newWorks === 200 &&
     out.rotate?.oldStillWorksInGrace === 200 &&
-    out.rotate?.oldExpires === "2999-12-31T15:59:59Z" &&
+    out.rotate?.oldExpires === FAR_FUTURE_AT &&
     out.rotate?.inheritedProject === "ui-project" &&
     out.rotate?.inheritedApplication === "ui-application" &&
     out.rotate?.inheritedTool === "ui-tool" &&
@@ -857,7 +889,7 @@ const checks = {
     same(out.keyDetailEdit?.models, [MODEL]) &&
     out.keyDetailEdit?.hasTimeline === true &&
     out.keyDetailEdit?.bodyHasNote === true,
-  keyDetailExpiryEditable: out.keyDetailExpiry?.set === "2029-12-31T16:00:00Z" && out.keyDetailExpiry?.cleared === null,
+  keyDetailExpiryEditable: out.keyDetailExpiry?.set === FUTURE_AT && out.keyDetailExpiry?.cleared === null,
   keyQuotaFormCreatedEditedRemoved:
     out.keyQuota?.created === true &&
     out.keyQuota?.edited === true &&

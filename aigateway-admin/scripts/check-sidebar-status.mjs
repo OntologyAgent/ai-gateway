@@ -1,18 +1,24 @@
-import { loginAdmin } from "./login-helper.mjs";
 // 侧栏底部状态：一行——圆点、状态、必要时一个操作。
 // 正常（绿）没有操作；待重载（黄）给「重载」；不可达（红）给「重连」；折叠成图标时点要反映真实状态。
+import path from "node:path";
+import fs from "node:fs";
+import { loginAdmin } from "./login-helper.mjs";
 import { chromium } from "./browser-runtime.mjs";
 import { execFileSync, spawn } from "node:child_process";
-import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { allocatePort, onExit, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
+import { allocatePort, onExit, validateBaseEnv } from "./regression-runtime.mjs";
+import { clickConfirmReload, postConfirmInPage } from "./confirm-helper.mjs";
+import { tempDir } from "./test-resources.mjs";
+
+const TMP_ARTIFACTS = tempDir("agw-sidebar");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const BIN = path.resolve(ROOT, "..", "gateway", "target", "debug", "ai-gateway-passthrough");
 const { adminBase: BASE } = validateBaseEnv();
 const DB = path.join(LOCAL, "db", "gw-reg.db");
-const TMP_DB = tmpFile("sidebar-reg.db");
+const TMP = tempDir("agw-sidebar");
+const TMP_DB = path.join(TMP, "sidebar-reg.db");
 const GW_PORT = String(await allocatePort());
 const API_PORT = String(await allocatePort());
 const ADMIN = "sidebar-admin-placeholder";
@@ -90,11 +96,11 @@ try {
   // ── 1. 正常：只有圆点和「在线」，没有任何操作与多余信息 ──
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
   await login(page, BASE);
-  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
   await page.reload({ waitUntil: "networkidle" });
   await page.waitForTimeout(900);
   out.normal = await readStatus(page);
-  await page.screenshot({ path: tmpFile("sidebar-normal.png"), clip: { x: 0, y: 560, width: 260, height: 340 } });
+  await page.screenshot({ path: path.join(TMP_ARTIFACTS, "sidebar-normal.png"), clip: { x: 0, y: 560, width: 260, height: 340 } });
 
   // ── 2. 漂移：黄点 + 待重载 + 重载；点一下回到在线 ──
   // ds-cn-7 是漂移校验公用的样本行，别的脚本跑完会把它删掉：这里自己补上，并让网关先加载它，之后的改动才算漂移。
@@ -106,14 +112,15 @@ try {
       // 退出恢复失败不掩盖原本错误
     }
   });
-  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
   const now = execFileSync("sqlite3", [DB, "SELECT priority FROM endpoints WHERE id='ds-cn-7';"]).toString().trim();
   execFileSync("sqlite3", [DB, "UPDATE endpoints SET priority = " + (now === "55" ? 50 : 55) + " WHERE id='ds-cn-7';"]);
   await page.reload({ waitUntil: "networkidle" });
   await page.waitForTimeout(900);
   out.drift = await readStatus(page);
-  await page.screenshot({ path: tmpFile("sidebar-drift.png"), clip: { x: 0, y: 560, width: 260, height: 340 } });
+  await page.screenshot({ path: path.join(TMP_ARTIFACTS, "sidebar-drift.png"), clip: { x: 0, y: 560, width: 260, height: 340 } });
   await page.getByRole("button", { name: /^重载$/ }).click();
+  await clickConfirmReload(page);
   await page.locator('[data-slot="sidebar-footer"] b', { hasText: "在线" }).waitFor({ timeout: 20000 });
   await page.waitForTimeout(500);
   out.afterReload = await readStatus(page);
@@ -143,12 +150,12 @@ try {
   await page2.locator('[data-slot="sidebar-footer"] b', { hasText: "不可达" }).waitFor({ timeout: 15000 });
   await page2.waitForTimeout(400);
   out.unreachable = await readStatus(page2);
-  await page2.screenshot({ path: tmpFile("sidebar-unreachable.png"), clip: { x: 0, y: 560, width: 260, height: 340 } });
+  await page2.screenshot({ path: path.join(TMP_ARTIFACTS, "sidebar-unreachable.png"), clip: { x: 0, y: 560, width: 260, height: 340 } });
 
   await page2.locator('[data-sidebar="rail"]').first().click();
   await page2.waitForTimeout(900);
   out.collapsed = await readStatus(page2);
-  await page2.screenshot({ path: tmpFile("sidebar-collapsed-unreachable.png"), clip: { x: 0, y: 0, width: 200, height: 900 } });
+  await page2.screenshot({ path: path.join(TMP_ARTIFACTS, "sidebar-collapsed-unreachable.png"), clip: { x: 0, y: 0, width: 200, height: 900 } });
   await page2.locator('[data-sidebar="rail"]').first().click();
   await page2.waitForTimeout(900);
 
@@ -166,7 +173,7 @@ try {
 } finally {
   await browser.close();
   for (const child of children) child.kill("SIGTERM");
-  execFileSync("rm", ["-f", TMP_DB]);
+  fs.rmSync(TMP, { recursive: true, force: true });
 }
 
 const n = out.normal;

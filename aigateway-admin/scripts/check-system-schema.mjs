@@ -1,11 +1,15 @@
-import { loginAdmin } from "./login-helper.mjs";
 // M0.4：系统信息页的「数据库」卡，以及写前守卫。
 // 覆盖：两库齐全时的显示、库被改坏一列后的显示、通过管理面提交变更被拦下且库保持原样。
+import fs from "node:fs";
+import path from "node:path";
+import { loginAdmin } from "./login-helper.mjs";
 import { chromium } from "./browser-runtime.mjs";
 import { execFileSync, spawn } from "node:child_process";
-import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { allocatePort, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
+import { allocatePort, validateBaseEnv } from "./regression-runtime.mjs";
+import { tempDir } from "./test-resources.mjs";
+
+const TMP_ARTIFACTS = tempDir("agw-m04");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
@@ -14,11 +18,12 @@ const BIN = path.join(GW, "target", "debug", "ai-gateway-passthrough");
 const { adminBase: BASE } = validateBaseEnv();
 const DB = path.join(LOCAL, "db", "gw-reg.db");
 const ADMIN = "m04-admin-placeholder";
-const TMP_DB = tmpFile("m04-schema.db");
-const BLOCKED_DB = tmpFile("m04-blocked.db");
+const TMP = tempDir("agw-m04");
+const TMP_DB = path.join(TMP, "schema.db");
+const BLOCKED_DB = path.join(TMP, "blocked.db");
 const GW_PORT = String(await allocatePort());
-const TEMP_API_PORT = await allocatePort();
-const BLOCKED_API_PORT = await allocatePort();
+const MISMATCH_API_PORT = String(await allocatePort());
+const BLOCKED_API_PORT = String(await allocatePort());
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const children = [];
 const start = (cmd, args, env) => {
@@ -83,7 +88,7 @@ try {
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
   await login(page, BASE);
   out.ok = await readDb(page);
-  await page.screenshot({ path: tmpFile("m04-schema-ok-1440.png") });
+  await page.screenshot({ path: path.join(TMP_ARTIFACTS, "m04-schema-ok-1440.png") });
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.waitForTimeout(500);
   out.overflow = await page.evaluate(() => {
@@ -95,7 +100,7 @@ try {
   if (await drawer.count()) await drawer.getByRole("button", { name: "Close" }).first().click().catch(() => {});
   await page.waitForTimeout(600);
   out.drawerClosed = (await page.locator('[role="dialog"]', { hasText: "Agent" }).count()) === 0;
-  await page.screenshot({ path: tmpFile("m04-schema-ok-1280.png") });
+  await page.screenshot({ path: path.join(TMP_ARTIFACTS, "m04-schema-ok-1280.png") });
 
   // ── B. 网关跑着的时候，登记库被改坏一列 ──
   execFileSync("rm", ["-f", TMP_DB]);
@@ -111,16 +116,16 @@ try {
   });
   out.tempGatewayUp = await waitHealthy("http://127.0.0.1:" + GW_PORT, true);
   sql(TMP_DB, "ALTER TABLE endpoints DROP COLUMN max_output_tokens;");
-  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", String(TEMP_API_PORT)], {
+  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", MISMATCH_API_PORT], {
     GATEWAY_BASE_URL: "http://127.0.0.1:" + GW_PORT,
     GATEWAY_ADMIN_TOKEN: ADMIN,
   });
-  out.tempApiUp = await waitApi(TEMP_API_PORT);
+  out.tempApiUp = await waitApi(Number(MISMATCH_API_PORT));
   const page2 = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
-  await login(page2, "http://localhost:" + TEMP_API_PORT);
+  await login(page2, "http://localhost:" + MISMATCH_API_PORT);
   await page2.getByText("结构不齐", { exact: true }).waitFor({ timeout: 15000 });
   out.mismatch = await readDb(page2);
-  await page2.screenshot({ path: tmpFile("m04-schema-mismatch-1440.png") });
+  await page2.screenshot({ path: path.join(TMP_ARTIFACTS, "m04-schema-mismatch-1440.png") });
 
   // ── C. 通过管理面提交变更：库不匹配 → 拦下，库保持原样 ──
   execFileSync("rm", ["-f", BLOCKED_DB]);
@@ -132,13 +137,13 @@ try {
     endpoints: sql(BLOCKED_DB, "SELECT count(*) FROM endpoints;"),
     audit: auditState(BLOCKED_DB),
   };
-  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", String(BLOCKED_API_PORT)], {
+  start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", BLOCKED_API_PORT], {
     GATEWAY_BASE_URL: "http://127.0.0.1:" + GW_PORT,
     GATEWAY_ADMIN_TOKEN: ADMIN,
     GATEWAY_BIN: BIN,
     GATEWAY_REGISTRY_SQLITE_PATH: BLOCKED_DB,
   });
-  out.blockedApiUp = await waitApi(BLOCKED_API_PORT);
+  out.blockedApiUp = await waitApi(Number(BLOCKED_API_PORT));
   const page3 = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
   await page3.goto("http://localhost:" + BLOCKED_API_PORT + "/system", { waitUntil: "networkidle" });
   await loginAdmin(page3, { waitMs: 1200 });
@@ -175,7 +180,7 @@ try {
 } finally {
   await browser.close();
   for (const child of children) child.kill("SIGTERM");
-  execFileSync("rm", ["-f", TMP_DB, BLOCKED_DB]);
+  fs.rmSync(TMP, { recursive: true, force: true });
 }
 
 const ok = out.ok ?? {};
@@ -185,12 +190,12 @@ const detail = typeof plan.body?.detail === "string" ? plan.body.detail : "";
 const checks = {
   registryOkAndWritable: ok["登记库"]?.value === "结构齐全，可写入" && !ok["登记库"]?.warn,
   keysOk: ok["密钥库"]?.value === "结构齐全" && !ok["密钥库"]?.warn,
-  // 联调库可能已经跑过迁移：最近迁移可以是「无记录」，也可以是具体时间
+  // 联调库可能已经跑过迁移：最近迁移可以是「无迁移记录」（#40 后的当前页面文案），也可以是具体时间
   infoShownWithoutMigration:
     /指纹 .{16}/.test(ok["登记库"]?.hint ?? "") &&
     /迁移版本 (v\d+|无记录)/.test(ok["登记库"]?.hint ?? "") &&
     !/未声明/.test(ok["登记库"]?.hint ?? "") &&
-    /最近迁移：(无记录|\d{4})/.test(ok["登记库"]?.hint ?? ""),
+    /最近迁移：(无迁移记录|\d{4})/.test(ok["登记库"]?.hint ?? ""),
   noOverflow: out.overflow?.scrollW === out.overflow?.clientW && out.overflow?.body <= 1280,
   drawerClosedAt1280: out.drawerClosed === true,
   tempStackUp: out.tempGatewayUp === true && out.tempApiUp === true,

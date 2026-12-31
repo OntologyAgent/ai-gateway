@@ -2,14 +2,17 @@
 // 临时管理库 + 临时用量库（只有 usage_daily 种子、没有 usage_events 表，证明汇总不扫明细）；
 // 另起一个只有旧 usage_events 表的实例验证缺表 503 usage_summary_not_ready。
 // 不打印口令 / Cookie / 邀请令牌明文。用法：npm run build && node scripts/check-usage-summary.mjs
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { chromium } from "./browser-runtime.mjs";
 import { inspectDatePicker, setDate } from "./date-time-helper.mjs";
 import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+import { requestWithConfirm } from "./confirm-helper.mjs";
+import { unreachableUrl } from "./test-resources.mjs";
+
 validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -85,7 +88,7 @@ function startServer(port, usageDb) {
       MAX_SESSIONS_PER_ACCOUNT: "10",
       ADMIN_DB,
       GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
-      GATEWAY_BASE_URL: "http://127.0.0.1:9",
+      GATEWAY_BASE_URL: unreachableUrl(),
       GATEWAY_BIN: "",
       GATEWAY_REGISTRY_SQLITE_PATH: "",
       GATEWAY_KEYS_SQLITE_PATH: KEYS_DB,
@@ -124,8 +127,8 @@ class Client {
     this.base = base;
     this.cookie = "";
   }
-  async req(method, p, body) {
-    const headers = { Accept: "application/json" };
+  async req(method, p, body, extraHeaders = {}) {
+    const headers = { Accept: "application/json", ...extraHeaders };
     if (this.cookie) headers.Cookie = this.cookie;
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const res = await fetch(this.base + p, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -157,7 +160,7 @@ async function login(client, username, password) {
 async function createAccount(admin, loginName, kind, role) {
   const body = { login_name: loginName, kind, display_name: loginName };
   if (role !== undefined) body.role = role;
-  const r = await admin.req("POST", "/api/auth/accounts", body);
+  const r = await requestWithConfirm(admin, "account_create", loginName, body, "/api/auth/accounts", body);
   assert(r.status === 200, "创建账号失败：" + loginName);
   secrets.push(r.json.invite.token);
   return { account: r.json.account, token: r.json.invite.token };

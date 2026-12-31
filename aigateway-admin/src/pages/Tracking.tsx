@@ -15,7 +15,10 @@ import { ProviderFeeFormSheet } from "@/components/app/ProviderFeeFormSheet";
 import { CreditPackFormSheet } from "@/components/app/CreditPackFormSheet";
 import { BillingPlanFormSheet } from "@/components/app/BillingPlanFormSheet";
 import { EndpointFormSheet } from "@/components/app/EndpointFormSheet";
+import { ActionConfirmDialog } from "@/components/app/ActionConfirmDialog";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import { useWriteConfirm } from "@/hooks/use-write-confirm";
+import type { ConfirmActionResult } from "@/lib/confirm";
 import { fetchProviders, type Provider } from "@/lib/changes";
 import {
   createTrackingSource,
@@ -62,6 +65,7 @@ export function Tracking() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [running, setRunning] = useState(false);
   const [retryingKey, setRetryingKey] = useState<string | null>(null);
+  const writer = useWriteConfirm();
   const [sourceSheet, setSourceSheet] = useState<SourceSheetState | null>(null);
   const [proposalFilter, setProposalFilter] = useState("pending");
   const [detailProposalId, setDetailProposalId] = useState<string | null>(null);
@@ -120,44 +124,64 @@ export function Tracking() {
     [providers, selectedProviderId]
   );
 
-  const triggerRun = async () => {
-    setRunning(true);
-    setNotice(null);
-    try {
-      const result = await triggerTrackingRun();
-      setNotice({
-        tone: "ok",
-        text:
-          "运行完成：来源 " + String(result.source_count ?? 0) +
-          " · 变化 " + String(result.changed_count ?? 0) +
-          " · 失败 " + String(result.failed_count ?? 0) +
-          " · 提案新建 " + String(result.proposals_created ?? 0) +
-          " · 合并 " + String(result.proposals_merged ?? 0),
-      });
-      load();
-    } catch (e) {
-      setNotice({ tone: "warn", text: e instanceof Error ? e.message : "触发运行失败" });
-      load();
-    } finally {
-      setRunning(false);
-    }
+  const triggerRun = () => {
+    writer.open({
+      kind: "tracking_run",
+      target: "all",
+      params: {},
+      title: "确认执行上游跟踪运行",
+      confirmLabel: "确认运行",
+      execute: async ({ token }): Promise<ConfirmActionResult> => {
+        setRunning(true);
+        try {
+          const result = await triggerTrackingRun(undefined, token);
+          return {
+            ok: true,
+            message:
+              "运行完成：来源 " + String(result.source_count ?? 0) +
+              " · 变化 " + String(result.changed_count ?? 0) +
+              " · 失败 " + String(result.failed_count ?? 0) +
+              " · 提案新建 " + String(result.proposals_created ?? 0) +
+              " · 合并 " + String(result.proposals_merged ?? 0),
+          };
+        } catch (e) {
+          return { ok: false, failure: e instanceof Error ? e.message : "触发运行失败" };
+        } finally {
+          setRunning(false);
+        }
+      },
+      onDone: (res) => {
+        setNotice({ tone: "ok", text: res.message ?? "运行完成" });
+        load();
+      },
+    });
   };
 
-  const retrySource = async (providerId: string, sourceId: string) => {
+  const retrySource = (providerId: string, sourceId: string) => {
     if (!canWrite) return;
     const key = providerId + "/" + sourceId;
-    setRetryingKey(key);
-    setNotice(null);
-    try {
-      const result = await retryTrackingSource(providerId, sourceId);
-      setNotice({ tone: "ok", text: formatTrackingRunNotice(result, { providerId, sourceId }) });
-      load();
-    } catch (e) {
-      setNotice({ tone: "warn", text: e instanceof Error ? e.message : "重试数据源失败" });
-      load();
-    } finally {
-      setRetryingKey(null);
-    }
+    writer.open({
+      kind: "tracking_run",
+      target: key,
+      params: {},
+      title: "确认重试数据源 " + key,
+      confirmLabel: "确认重试",
+      execute: async ({ token }): Promise<ConfirmActionResult> => {
+        setRetryingKey(key);
+        try {
+          const result = await retryTrackingSource(providerId, sourceId, token);
+          return { ok: true, message: formatTrackingRunNotice(result, { providerId, sourceId }) };
+        } catch (e) {
+          return { ok: false, failure: e instanceof Error ? e.message : "重试数据源失败" };
+        } finally {
+          setRetryingKey(null);
+        }
+      },
+      onDone: (res) => {
+        setNotice({ tone: "ok", text: res.message ?? "重试完成" });
+        load();
+      },
+    });
   };
 
   const toggleProvider = async (provider: TrackingProvider) => {
@@ -456,6 +480,7 @@ export function Tracking() {
         />
       ) : null}
 
+      <ActionConfirmDialog {...writer.dialogProps} />
       <PlanApplyDialog
         open={plan !== null}
         onOpenChange={(open) => {

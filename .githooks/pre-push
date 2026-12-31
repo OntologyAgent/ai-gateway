@@ -79,6 +79,15 @@ if has_change 'aigateway-admin/server/' || has_change 'aigateway-admin/tests/bac
   fi
 fi
 
+# 管理面脚本：静态语法检查（node --check，逐个脚本，不执行）
+if has_change 'aigateway-admin/scripts/' || has_change 'aigateway-admin/tests/frontend/scriptSyntax.test.mjs'; then
+  echo "[pre-push] 管理面脚本静态语法检查…"
+  if ! (cd "$REPO/aigateway-admin" && node scripts/check-script-syntax.mjs); then
+    echo "[pre-push] 管理面脚本静态语法检查未通过" >&2
+    failed=1
+  fi
+fi
+
 # 管理面前端：纯函数单测
 if has_change 'aigateway-admin/src/' || has_change 'aigateway-admin/scripts/check-frontend-pure.mjs' \
    || has_change 'aigateway-admin/tests/frontend/'; then

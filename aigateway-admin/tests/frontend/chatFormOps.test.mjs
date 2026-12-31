@@ -13,22 +13,34 @@ registerHooks({
 
 const { buildChatFormOutcome } = await import("../../src/lib/chatFormOps.ts");
 
-test("buildChatFormOutcome：reload / backup 直接路由与未知动作", async () => {
-  assert.deepEqual(await buildChatFormOutcome("plan_reload", {}), { type: "reload" });
-  assert.deepEqual(await buildChatFormOutcome("plan_backup", {}), { type: "backup" });
+test("buildChatFormOutcome：reload / backup 确认描述符与未知动作", async () => {
+  assert.deepEqual(await buildChatFormOutcome("plan_reload", {}), {
+    type: "confirm",
+    title: "确认重载网关",
+    action: { kind: "reload", target: "gateway", params: {} },
+  });
+  assert.deepEqual(await buildChatFormOutcome("plan_backup", {}), {
+    type: "confirm",
+    title: "确认立即备份",
+    action: { kind: "backup", target: "backups", params: {} },
+  });
   assert.deepEqual(await buildChatFormOutcome("plan_not_exists", {}), {
     type: "notice",
     text: "这个动作我还不会处理：plan_not_exists",
   });
 });
 
-test("buildChatFormOutcome：tracking_run 过滤条件与格式校验", async () => {
+test("buildChatFormOutcome：tracking_run 确认描述符、过滤条件与格式校验", async () => {
   assert.deepEqual(await buildChatFormOutcome("plan_tracking_run", { provider_id: " deepseek ", source_id: " pricing " }), {
-    type: "trackingRun",
-    providerId: "deepseek",
-    sourceId: "pricing",
+    type: "confirm",
+    title: "确认重试数据源 deepseek/pricing",
+    action: { kind: "tracking_run", target: "deepseek/pricing", params: {} },
   });
-  assert.deepEqual(await buildChatFormOutcome("plan_tracking_run", {}), { type: "trackingRun" });
+  assert.deepEqual(await buildChatFormOutcome("plan_tracking_run", {}), {
+    type: "confirm",
+    title: "确认执行上游跟踪运行（全量跟踪）",
+    action: { kind: "tracking_run", target: "all", params: {} },
+  });
   const bad = await buildChatFormOutcome("plan_tracking_run", { provider_id: "Bad ID" });
   assert.equal(bad.type, "notice");
   assert.ok(bad.text.length > 0);
@@ -92,11 +104,12 @@ test("buildChatFormOutcome：alert_channel_upsert 各类渠道与校验", async 
       enabled: "false",
     }),
     {
-      type: "apiAction",
+      type: "confirm",
+      title: "确认保存通知渠道",
       action: {
         kind: "alert_channel_upsert",
-        id: "ops-webhook",
-        body: {
+        target: "ops-webhook",
+        params: {
           id: "ops-webhook",
           kind: "webhook",
           name: "运维群",
@@ -114,11 +127,12 @@ test("buildChatFormOutcome：alert_channel_upsert 各类渠道与校验", async 
       url_ref: "FEISHU_HOOK",
     }),
     {
-      type: "apiAction",
+      type: "confirm",
+      title: "确认保存通知渠道",
       action: {
         kind: "alert_channel_upsert",
-        id: "feishu-main",
-        body: {
+        target: "feishu-main",
+        params: {
           id: "feishu-main",
           kind: "feishu",
           name: "飞书",
@@ -141,11 +155,12 @@ test("buildChatFormOutcome：alert_channel_upsert 各类渠道与校验", async 
       tls: "starttls",
     }),
     {
-      type: "apiAction",
+      type: "confirm",
+      title: "确认保存通知渠道",
       action: {
         kind: "alert_channel_upsert",
-        id: "mail-ops",
-        body: {
+        target: "mail-ops",
+        params: {
           id: "mail-ops",
           kind: "email",
           name: "邮件",
@@ -213,11 +228,12 @@ test("buildChatFormOutcome：alert_rule_upsert 解析配置与列表校验", asy
       enabled: "false",
     }),
     {
-      type: "apiAction",
+      type: "confirm",
+      title: "确认保存告警规则",
       action: {
         kind: "alert_rule_upsert",
-        id: "quota-80",
-        body: {
+        target: "quota-80",
+        params: {
           id: "quota-80",
           kind: "quota_threshold",
           name: "配额 80%",
@@ -231,13 +247,15 @@ test("buildChatFormOutcome：alert_rule_upsert 解析配置与列表校验", asy
     }
   );
   const defaults = await buildChatFormOutcome("plan_alert_rule_upsert", { id: "r1", name: "默认" });
-  assert.equal(defaults.type, "apiAction");
-  assert.equal(defaults.action.body.enabled, true);
-  assert.equal(defaults.action.body.kind, "quota_threshold");
-  assert.deepEqual(defaults.action.body.config, {});
-  assert.deepEqual(defaults.action.body.channel_ids, []);
-  assert.deepEqual(defaults.action.body.recipients, []);
-  assert.deepEqual(defaults.action.body.subscriber_roles, []);
+  assert.equal(defaults.type, "confirm");
+  assert.equal(defaults.action.kind, "alert_rule_upsert");
+  assert.equal(defaults.action.target, "r1");
+  assert.equal(defaults.action.params.enabled, true);
+  assert.equal(defaults.action.params.kind, "quota_threshold");
+  assert.deepEqual(defaults.action.params.config, {});
+  assert.deepEqual(defaults.action.params.channel_ids, []);
+  assert.deepEqual(defaults.action.params.recipients, []);
+  assert.deepEqual(defaults.action.params.subscriber_roles, []);
 
   const cases = [
     [{ name: "n" }, "要给规则编号"],
@@ -254,25 +272,27 @@ test("buildChatFormOutcome：alert_rule_upsert 解析配置与列表校验", asy
 });
 
 test("buildChatFormOutcome：告警静默 / 确认 / 立即评估", async () => {
-  assert.deepEqual(
-    await buildChatFormOutcome("plan_alert_silence_add", {
-      reason: " 例行维护 ",
-      hours: "",
-      kinds: "quota_threshold, cost_anomaly",
-    }),
-    {
-      type: "apiAction",
-      action: {
-        kind: "alert_silence_add",
-        reason: "例行维护",
-        hours: 1,
-        kinds: ["quota_threshold", "cost_anomaly"],
-      },
-    }
+  const silence = await buildChatFormOutcome("plan_alert_silence_add", {
+    reason: " 例行维护 ",
+    hours: "",
+    kinds: "quota_threshold, cost_anomaly",
+  });
+  assert.equal(silence.type, "confirm");
+  assert.equal(silence.title, "确认创建告警静默窗口");
+  assert.equal(silence.action.kind, "alert_silence_add");
+  assert.equal(silence.action.target, "silence");
+  assert.equal(silence.action.params.reason, "例行维护");
+  assert.equal(silence.action.params.hours, 1);
+  assert.deepEqual(silence.action.params.kinds, ["quota_threshold", "cost_anomaly"]);
+  assert.match(silence.action.params.starts_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  assert.match(silence.action.params.ends_at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  assert.equal(
+    Date.parse(silence.action.params.ends_at) - Date.parse(silence.action.params.starts_at),
+    3_600_000
   );
   const maxHours = await buildChatFormOutcome("plan_alert_silence_add", { reason: "r", hours: "8760" });
-  assert.equal(maxHours.type, "apiAction");
-  assert.equal(maxHours.action.hours, 8760);
+  assert.equal(maxHours.type, "confirm");
+  assert.equal(maxHours.action.params.hours, 8760);
   for (const [hours, text] of [
     ["0", "持续小时数要在 0 到 8760 之间"],
     ["8761", "持续小时数要在 0 到 8760 之间"],
@@ -284,7 +304,11 @@ test("buildChatFormOutcome：告警静默 / 确认 / 立即评估", async () => 
 
   assert.deepEqual(
     await buildChatFormOutcome("plan_alert_silence_end", { silence_id: " silence-1 " }),
-    { type: "apiAction", action: { kind: "alert_silence_end", id: "silence-1" } }
+    {
+      type: "confirm",
+      title: "确认立即结束静默窗口",
+      action: { kind: "alert_silence_end", target: "silence-1", params: {} },
+    }
   );
   assert.deepEqual(await buildChatFormOutcome("plan_alert_silence_end", {}), {
     type: "notice",
@@ -293,7 +317,11 @@ test("buildChatFormOutcome：告警静默 / 确认 / 立即评估", async () => 
 
   assert.deepEqual(
     await buildChatFormOutcome("plan_alert_event_ack", { event_id: " 12 " }),
-    { type: "apiAction", action: { kind: "alert_event_ack", id: 12 } }
+    {
+      type: "confirm",
+      title: "确认告警事件",
+      action: { kind: "alert_event_ack", target: "12", params: {} },
+    }
   );
   for (const raw of ["", "0", "01", "1.5", "abc", "1234567890123"]) {
     assert.deepEqual(await buildChatFormOutcome("plan_alert_event_ack", { event_id: raw }), {
@@ -302,15 +330,17 @@ test("buildChatFormOutcome：告警静默 / 确认 / 立即评估", async () => 
     });
   }
   assert.deepEqual(await buildChatFormOutcome("plan_alert_evaluate", {}), {
-    type: "apiAction",
-    action: { kind: "alert_evaluate" },
+    type: "confirm",
+    title: "确认立即评估告警规则",
+    action: { kind: "alert_evaluate", target: "alerts", params: {} },
   });
 });
 
 test("buildChatFormOutcome：成本分摊 / 订阅生命周期 / 模型同步", async () => {
   assert.deepEqual(await buildChatFormOutcome("plan_cost_allocation_run", { period: " 2026-12 " }), {
-    type: "apiAction",
-    action: { kind: "cost_allocation_run", period: "2026-12" },
+    type: "confirm",
+    title: "确认重算分摊草稿",
+    action: { kind: "cost_allocation_run", target: "2026-12", params: { period: "2026-12" } },
   });
   for (const period of ["", "2026-13", "2026-00", "2026-1", "2026/12"]) {
     assert.deepEqual(await buildChatFormOutcome("plan_cost_allocation_run", { period }), {
@@ -319,8 +349,10 @@ test("buildChatFormOutcome：成本分摊 / 订阅生命周期 / 模型同步", 
     });
   }
   assert.deepEqual(await buildChatFormOutcome("plan_subscription_lifecycle_run", {}), {
-    type: "apiAction",
-    action: { kind: "subscription_lifecycle_run" },
+    type: "confirm",
+    title: "确认执行订阅生命周期检查",
+    action: { kind: "subscription_lifecycle_run", target: "subscriptions", params: {} },
+    reauth: true,
   });
   assert.deepEqual(
     await buildChatFormOutcome("plan_model_sync", { provider_id: " deepseek ", provider_name: " DeepSeek " }),

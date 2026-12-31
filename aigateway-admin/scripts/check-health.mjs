@@ -1,14 +1,18 @@
-import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
 // M1.4 / 7.4 熔断与失败页 + GET /api/gateway/circuits：
 // 真接口、真网关：造一条指向死端口的线路，用临时密钥打几次请求把熔断器打开，
 // 验证 /api/gateway/circuits 的字段与只读、/health 页面的熔断表与最近失败区块。
 // 夹具（组织/主体/密钥/接入点）经真实变更文档创建，收尾从库里物理删除并重载。
-import { chromium } from "./browser-runtime.mjs";
-import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import path from "node:path";
+import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
+import { chromium } from "./browser-runtime.mjs";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { allocatePort, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
+import { allocatePort, validateBaseEnv } from "./regression-runtime.mjs";
+import { postConfirmInPage } from "./confirm-helper.mjs";
+import { tempDir } from "./test-resources.mjs";
+
+const TMP_ARTIFACTS = tempDir("agw-health");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
@@ -130,14 +134,14 @@ try {
     const main = document.querySelector("main");
     return !!main && main.scrollWidth <= main.clientWidth + 1;
   });
-  await page.screenshot({ path: tmpFile("health-1440.png") });
+  await page.screenshot({ path: path.join(TMP_ARTIFACTS, "health-1440.png") });
 
   // 收尾：删除夹具并重载
   runSql(REGISTRY, "DELETE FROM endpoints WHERE id='" + ENDPOINT + "';");
   runSql(KEYS_DB, "DELETE FROM virtual_keys WHERE user_id='" + SUBJ + "'; DELETE FROM organization_memberships WHERE user_id='" + SUBJ + "'; DELETE FROM users WHERE id='" + SUBJ + "'; DELETE FROM organizations WHERE id='" + ORG + "';");
   // 这次失败请求落下的用量事件也清掉：它们带独特模型名，删掉不会误伤别的行
   runSql(USAGE_DB, "DELETE FROM usage_events WHERE model='" + MODEL + "'; DELETE FROM usage_daily WHERE model='" + MODEL + "';");
-  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
   out.checks.cleaned = true;
   out.ok = Object.values(out.checks).every(Boolean);
 } catch (err) {

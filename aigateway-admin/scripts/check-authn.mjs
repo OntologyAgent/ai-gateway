@@ -3,13 +3,16 @@
 // 管理员重置/初始管理员 CLI/审计/POST 日志零泄露/管理库失败关闭/旧共享口令不再可用；
 // 最后用 Playwright 验登录页（无共享口令入口）、新模型导航（账号页已并入用户详情）与退出。
 // 不打印任何口令、会话 Cookie 或邀请令牌明文。用法：npm run build && node scripts/check-authn.mjs
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { chromium } from "./browser-runtime.mjs";
 import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+import { requestWithConfirm } from "./confirm-helper.mjs";
+import { unreachableUrl } from "./test-resources.mjs";
+
 validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -41,7 +44,7 @@ function startServer(port, extraEnv) {
       SESSION_MAX_TTL_SECONDS: "",
       MAX_SESSIONS_PER_ACCOUNT: "",
       GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
-      GATEWAY_BASE_URL: "http://127.0.0.1:9",
+      GATEWAY_BASE_URL: unreachableUrl(),
       ADMIN_DB,
       ...extraEnv,
     },
@@ -134,19 +137,22 @@ try {
   assert(r.status === 400 && r.json.error === "invalid_parameters", "登录接口不再接受共享口令 token");
 
   // ── 2. 创建账号 + 邀请激活 ──────────────────────────
-  const createAlice = await admin.req("POST", "/api/auth/accounts", { login_name: "alice", kind: "internal", display_name: "Alice" });
+  const aliceBody = { login_name: "alice", kind: "internal", display_name: "Alice" };
+  const createAlice = await requestWithConfirm(admin, "account_create", "alice", aliceBody, "/api/auth/accounts", aliceBody);
   assert(createAlice.status === 200, "创建 alice");
   const aliceAcc = createAlice.json.account;
   const aliceInvite = createAlice.json.invite;
   assert(aliceInvite && aliceInvite.link.startsWith("/accept-invite#token="), "邀请链接走片段，不带查询串");
   assert(!createAlice.text.includes("password_hash"), "创建响应不含哈希字段");
   secrets.push(aliceInvite.token);
-  const createBob = await admin.req("POST", "/api/auth/accounts", { login_name: "Bob", kind: "external", display_name: "Bob 外部" });
+  const bobBody = { login_name: "Bob", kind: "external", display_name: "Bob 外部" };
+  const createBob = await requestWithConfirm(admin, "account_create", "Bob", bobBody, "/api/auth/accounts", bobBody);
   assert(createBob.status === 200 && createBob.json.account.status === "invited", "创建外部账号 Bob");
   const bobAcc = createBob.json.account;
   const bobInvite = createBob.json.invite;
   secrets.push(bobInvite.token);
-  const dup = await admin.req("POST", "/api/auth/accounts", { login_name: "ALICE", kind: "internal" });
+  const dupBody = { login_name: "ALICE", kind: "internal" };
+  const dup = await requestWithConfirm(admin, "account_create", "ALICE", dupBody, "/api/auth/accounts", dupBody);
   assert(dup.status === 409, "登录名大小写重复被拒");
 
   r = await admin.req("GET", "/api/auth/accounts");
@@ -182,7 +188,8 @@ try {
   assert(r.status === 200, "bob 激活");
 
   // 过期邀请 + 重发使旧邀请失效
-  const createCarol = await admin.req("POST", "/api/auth/accounts", { login_name: "carol", kind: "internal" });
+  const carolBody = { login_name: "carol", kind: "internal" };
+  const createCarol = await requestWithConfirm(admin, "account_create", "carol", carolBody, "/api/auth/accounts", carolBody);
   const carolAcc = createCarol.json.account;
   const carolInv = createCarol.json.invite;
   secrets.push(carolInv.token);
@@ -191,14 +198,15 @@ try {
   assert(r.status === 200 && r.json.valid === false && r.json.reason === "expired", "过期邀请标记");
   r = await new Client().req("POST", "/api/auth/invite/accept", { token: carolInv.token, password: "carol long password 6" });
   assert(r.status === 400 && r.json.error === "invite_expired", "过期邀请拒绝");
-  const re = await admin.req("POST", "/api/auth/accounts/" + carolAcc.id + "/invite");
+  const re = await requestWithConfirm(admin, "account_invite", carolAcc.id, {}, "/api/auth/accounts/" + carolAcc.id + "/invite");
   assert(re.status === 200 && re.json.invite.token, "重发邀请");
   secrets.push(re.json.invite.token);
   r = await admin.req("POST", "/api/auth/invite/info", { token: carolInv.token });
   assert(r.json.valid === false, "旧邀请失效");
 
   // 并发接受同一邀请只成功一次
-  const createDave = await admin.req("POST", "/api/auth/accounts", { login_name: "dave", kind: "internal" });
+  const daveBody = { login_name: "dave", kind: "internal" };
+  const createDave = await requestWithConfirm(admin, "account_create", "dave", daveBody, "/api/auth/accounts", daveBody);
   const daveInv = createDave.json.invite;
   secrets.push(daveInv.token);
   const [d1, d2] = await Promise.all([
@@ -285,9 +293,9 @@ try {
   const bob = new Client();
   r = await bob.req("POST", "/api/auth/login", { username: "bob", password: P_BOB });
   assert(r.status === 200, "bob 登录");
-  r = await admin.req("POST", "/api/auth/accounts/" + bobAcc.id + "/reset-password", { admin_password: "wrong-admin-pass", new_password: P_TEMP });
+  r = await requestWithConfirm(admin, "account_reset_password", bobAcc.id, { admin_password: "wrong-admin-pass", new_password: P_TEMP }, "/api/auth/accounts/" + bobAcc.id + "/reset-password", { admin_password: "wrong-admin-pass", new_password: P_TEMP });
   assert(r.status === 403 && r.json.error === "admin_password_invalid", "重置需管理员再认证");
-  r = await admin.req("POST", "/api/auth/accounts/" + bobAcc.id + "/reset-password", { admin_password: P_ROOT, new_password: P_TEMP });
+  r = await requestWithConfirm(admin, "account_reset_password", bobAcc.id, { admin_password: P_ROOT, new_password: P_TEMP }, "/api/auth/accounts/" + bobAcc.id + "/reset-password", { admin_password: P_ROOT, new_password: P_TEMP });
   assert(r.status === 200 && r.json.account.must_change_password === true, "管理员重置密码");
   r = await bob.req("GET", "/api/auth/session");
   assert(r.status === 401, "重置撤销目标全部会话");
@@ -305,13 +313,13 @@ try {
   assert(r.status === 403 && r.json.error === "forbidden", "外部账号 V1.0 无业务动作，默认拒绝");
 
   // 停用立即失效；启用恢复
-  r = await admin.req("POST", "/api/auth/accounts/" + aliceAcc.id + "/disable");
+  r = await requestWithConfirm(admin, "account_disable", aliceAcc.id, {}, "/api/auth/accounts/" + aliceAcc.id + "/disable");
   assert(r.status === 200 && r.json.account.status === "disabled", "停用 alice");
   r = await m1.req("GET", "/api/auth/session");
   assert(r.status === 401, "停用后旧会话立即 401");
   r = await new Client().req("POST", "/api/auth/login", { username: "alice", password: P_NEW_ALICE });
   assert(r.status === 401 && r.json.error === "invalid_credentials", "停用账号拒绝登录");
-  r = await admin.req("POST", "/api/auth/accounts/" + aliceAcc.id + "/enable");
+  r = await requestWithConfirm(admin, "account_enable", aliceAcc.id, {}, "/api/auth/accounts/" + aliceAcc.id + "/enable");
   assert(r.status === 200 && r.json.account.status === "active", "启用 alice");
   const alice4 = new Client();
   r = await alice4.req("POST", "/api/auth/login", { username: "alice", password: P_NEW_ALICE });

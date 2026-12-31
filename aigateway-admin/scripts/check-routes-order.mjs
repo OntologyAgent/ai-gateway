@@ -1,12 +1,16 @@
-import { loginAdmin } from "./login-helper.mjs";
 // M3.1 查看模型组选路顺序：页面展示的必须是网关**已加载**的顺序。
 // 制造一次真实的「库改了、没重载」：表里的行序跟着库变，「网关实际尝试顺序」必须不变并带警示；
 // 重载之后才跟着变。另验一个库里新增、网关还没加载的模型组。
+import path from "node:path";
+import { loginAdmin } from "./login-helper.mjs";
 import { chromium } from "./browser-runtime.mjs";
 import { execFileSync, spawn } from "node:child_process";
-import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { allocatePort, onExit, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
+import { allocatePort, onExit, validateBaseEnv } from "./regression-runtime.mjs";
+import { postConfirmInPage } from "./confirm-helper.mjs";
+import { tempDir, unreachableUrl } from "./test-resources.mjs";
+
+const TMP_ARTIFACTS = tempDir("agw-m31");
 
 const { adminBase: BASE } = validateBaseEnv();
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -26,6 +30,7 @@ const dbOrder = (model) =>
 const setPriority = (id, priority) => sql("update endpoints set priority = " + priority + " where id = '" + id + "';");
 
 const children = [];
+const DEAD_API_PORT = await allocatePort();
 
 const browser = await chromium.launch({ channel: "chrome" });
 const out = {};
@@ -43,7 +48,7 @@ try {
   page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
   await page.goto(BASE + "/upstreams", { waitUntil: "networkidle" });
   await loginAdmin(page, { waitMs: 1200 });
-  const reloadGateway = () => page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }).then((r) => r.status));
+  const reloadGateway = () => postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload").then((r) => r.status);
   const open = async () => {
     await page.goto(BASE + "/upstreams", { waitUntil: "networkidle" });
     await page.getByText("网关实际尝试顺序").first().waitFor({ timeout: 15000 });
@@ -107,7 +112,7 @@ try {
   await open();
   out.afterReload = await readGroup(MODEL);
   await page.locator("tr", { hasText: "网关实际尝试顺序" }).filter({ hasText: MODEL }).first().scrollIntoViewIfNeeded();
-  await page.screenshot({ path: tmpFile("m31-routes-1440.png") });
+  await page.screenshot({ path: path.join(TMP_ARTIFACTS, "m31-routes-1440.png") });
 
   // ── 4. 复原 ──
   setPriority(A, PA);
@@ -176,16 +181,15 @@ try {
     }
     return null;
   }, MODEL);
-  await page.screenshot({ path: tmpFile("m31-routes-1280.png") });
+  await page.screenshot({ path: path.join(TMP_ARTIFACTS, "m31-routes-1280.png") });
 
   // ── 8. 网关不可达：这一行要说确认不了，而不是编一个顺序 ──
-  const DEAD_API_PORT = await allocatePort();
   const dead = spawn(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", String(DEAD_API_PORT)], {
     cwd: ROOT,
     stdio: "ignore",
     env: {
       ...process.env,
-      GATEWAY_BASE_URL: "http://127.0.0.1:9",
+      GATEWAY_BASE_URL: unreachableUrl(),
       GATEWAY_ADMIN_TOKEN: "placeholder-for-unreachable-check",
       GATEWAY_REGISTRY_SQLITE_PATH: DB,
     },

@@ -1,15 +1,17 @@
 // Playground 浏览器直连网关端到端回归：真实 uvicorn + 真实网关 + 本地假上游 + 临时库 + Playwright。
 // 覆盖：系统配置带入网关地址、浏览器 CORS 直连拉 /v1/models、三种协议发送（流式/非流式）、
 // 取消流式、HTTP 错误文案、按 x-request-id 查用量追踪卡、密钥不落存储与日志。
-import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
-import { chromium } from "./browser-runtime.mjs";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
+import { chromium } from "./browser-runtime.mjs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+import { nowAnchor, utcSeconds, DAY_MS } from "./test-resources.mjs";
+
 validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -32,6 +34,8 @@ const USAGE_DB = path.join(WORK, "usage.db");
 const ADMIN_LOG = path.join(WORK, "admin.log");
 const GW_LOG = path.join(WORK, "gateway.log");
 const PORT = await allocatePort();
+// 相对当前时刻生成 mock 价格的生效时间，不硬编码绝对日期。
+const PAST_AT = utcSeconds(nowAnchor() - 30 * DAY_MS);
 const GW_PORT = await allocatePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const GW_BASE = "http://127.0.0.1:" + GW_PORT;
@@ -338,7 +342,7 @@ try {
   sql(
     ADMIN_DB,
     "INSERT INTO model_prices(id, version, provider_id, model, native_format, currency, input_price_micros, output_price_micros, cache_read_price_micros, cache_write_price_micros, effective_from, effective_to, note, created_at, change_id) " +
-      "VALUES ('price-mock-ok', 1, 'mock', 'mock-ok', '', 'USD', 1000000, 2000000, 500000, NULL, '2026-01-01T00:00:00Z', NULL, '', '2026-01-01T00:00:00Z', '');",
+      "VALUES ('price-mock-ok', 1, 'mock', 'mock-ok', '', 'USD', 1000000, 2000000, 500000, NULL, '" + PAST_AT + "', NULL, '', '" + PAST_AT + "', '');",
   );
 
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
@@ -669,7 +673,16 @@ try {
   await page.getByRole("button", { name: "预览变更" }).click();
   const applyButton = page.getByRole("button", { name: "确认并应用" });
   await applyButton.waitFor({ state: "visible", timeout: 20000 });
-  const reauth = page.locator("#reauth-password");
+  // 计划返回前确认卡先渲染禁用按钮且不渲染二次验证框：等计划就绪（按钮可点或二次验证框出现）再填密码
+  await page.waitForFunction(
+    () => {
+      const found = [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("确认并应用"));
+      return found && (!found.disabled || Boolean(document.querySelector("#action-confirm-password")));
+    },
+    null,
+    { timeout: 20000 },
+  );
+  const reauth = page.locator("#action-confirm-password");
   if (await reauth.count()) await reauth.fill(TEST_PASSWORD);
   await page.waitForFunction(
     () => {

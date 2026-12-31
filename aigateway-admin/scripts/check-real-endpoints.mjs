@@ -1,10 +1,14 @@
+import path from "node:path";
 import { loginAdmin } from "./login-helper.mjs";
 import { chromium } from "./browser-runtime.mjs";
 import { execFileSync } from "node:child_process";
-import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { onExit, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
+import { onExit, validateBaseEnv } from "./regression-runtime.mjs";
+import { clickConfirmReload } from "./confirm-helper.mjs";
+import { tempDir } from "./test-resources.mjs";
+
 const { adminBase: ADMIN_BASE } = validateBaseEnv();
+const TMP_ARTIFACTS = tempDir("agw-real-endpoints");
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const DB = path.join(LOCAL, "db", "gw-reg.db");
@@ -31,12 +35,14 @@ const snap = () => page.evaluate(() => ({
 await page.goto(ADMIN_BASE + "/upstreams", { waitUntil: "networkidle" });
 await loginAdmin(page, { waitMs: 1600 });
 const drifted = await snap();
-await page.screenshot({ path: tmpFile("real-endpoints-drifted.png") });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "real-endpoints-drifted.png") });
 
 await page.getByRole("button", { name: /^重载$/ }).click();
-await page.waitForTimeout(2000);
+await clickConfirmReload(page);
+await page.locator('[data-slot="sidebar-footer"] b', { hasText: "在线" }).waitFor({ timeout: 20000 });
+await page.waitForTimeout(500);
 const after = await snap();
-await page.screenshot({ path: tmpFile("real-endpoints-reloaded.png") });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "real-endpoints-reloaded.png") });
 console.log(JSON.stringify({ drifted, after }));
 await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }).catch(() => {}));
 execFileSync("sqlite3", [DB, "DELETE FROM endpoints WHERE id='" + DRIFT_ID + "';"]);

@@ -3,13 +3,15 @@
 //
 // 用法：node scripts/check-migrations.mjs（不需要常驻环境：全部用临时目录与临时库，动态端口）
 // 敏感信息：临时网关的管理令牌是脚本现生成的，不打印。
-import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+
 validateBaseEnv();
+
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
@@ -122,13 +124,20 @@ try {
     "--backup-dir", backups,
     "--plan"
   );
+  const previewStore = (name) => preview.report?.stores?.find((store) => store.store === name);
+  const previewPending = {
+    registry: previewStore("registry")?.pending?.length,
+    keys: previewStore("keys")?.pending?.length,
+    usage: previewStore("usage")?.pending?.length,
+  };
   out.preview = {
     code: preview.code,
     mode: preview.report?.mode,
     ok: preview.report?.ok,
-    pendingKeys: preview.report?.stores?.[1]?.pending?.length,
-    appliedKeys: preview.report?.stores?.[1]?.applied?.length,
-    hasBackup: preview.report?.stores?.[1]?.backup !== undefined,
+    pending: previewPending,
+    pendingKeys: previewStore("keys")?.pending?.length,
+    appliedKeys: previewStore("keys")?.applied?.length,
+    hasBackup: previewStore("keys")?.backup !== undefined,
     bytesUnchanged: fs.readFileSync(legacy.keys).equals(beforePreview),
     noMigrationTable: !tables(legacy.keys).includes("schema_migrations"),
     noBackupDir: !fs.existsSync(backups),
@@ -247,10 +256,10 @@ const checks = {
   threeStoresCompletedInOneRun:
     out.apply?.code === 0 &&
     out.apply?.ok === true &&
-    // 登记库 13 步（含 MCP 桥接开关与 mcp_credentials），身份库 14 步，用量库 8 步（含 mcp 工具调用计数两列与明细表）
+    // 登记库 13 步（含 MCP 桥接开关与 mcp_credentials），身份库 14 步，用量库 9 步（含 #279 的用量事件尝试与熔断探测列）
     out.apply?.registry?.before === 0 && out.apply?.registry?.after === 13 && out.apply?.registry?.applied === 13 &&
     out.apply?.keys?.before === 0 && out.apply?.keys?.after === 14 && out.apply?.keys?.applied === 14 &&
-    out.apply?.usage?.before === 0 && out.apply?.usage?.after === 8 && out.apply?.usage?.applied === 8 &&
+    out.apply?.usage?.before === 0 && out.apply?.usage?.after === 9 && out.apply?.usage?.applied === 9 &&
     out.apply?.backupsExist === true,
   bothPathsProduceTheSameShape: out.shapes?.keysEqual === true && out.shapes?.registryEqual === true && out.shapes?.usageHasEvents === true && out.shapes?.usageHasDaily === true && out.shapes?.usageHasMeta === true,
   rerunIsANoop: out.rerun?.code === 0 && out.rerun?.ok === true && out.rerun?.allNoop === true && out.rerun?.noNewBackups === true,

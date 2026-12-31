@@ -1,14 +1,19 @@
-import { loginAdmin } from "./login-helper.mjs";
 // M0.2：待重载页并排显示两份内容哈希——网关内存快照 vs 数据库当前登记。
 // 覆盖：同步、行数不变的真实漂移（只有哈希行标黄）、新增启用接入点后条数行与指纹行都标黄、
 //       加停用行仍是已同步、重载完成提示与加载时间更新、重载中按钮禁用、
 //       重载失败保留旧快照并给出中文原因、失败提示随库内容变化消失、
 //       1280 关掉 Agent 抽屉后的并排布局、库探测失败（中文原因）、网关不可达、管理接口未开启。
+import path from "node:path";
+import fs from "node:fs";
+import { loginAdmin } from "./login-helper.mjs";
 import { chromium } from "./browser-runtime.mjs";
 import { execFileSync, spawn } from "node:child_process";
-import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { allocatePort, onExit, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
+import { allocatePort, onExit, validateBaseEnv } from "./regression-runtime.mjs";
+import { clickConfirmReload, postConfirmInPage } from "./confirm-helper.mjs";
+import { tempDir, unreachableUrl } from "./test-resources.mjs";
+
+const TMP_ARTIFACTS = tempDir("agw-m02");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
@@ -18,6 +23,13 @@ const DB = path.join(LOCAL, "db", "gw-reg.db");
 const HEX64 = /^[0-9a-f]{64}$/;
 const ADMIN = "m02-admin-placeholder";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const TMP = tempDir("agw-m02");
+const TMP_DB = path.join(TMP, "m02-reg.db");
+const PROBE_GW_PORT = await allocatePort();
+const PROBE_API_PORT = await allocatePort();
+const DOWN_API_PORT = await allocatePort();
+const DISABLED_GW_PORT = await allocatePort();
+const DISABLED_API_PORT = await allocatePort();
 
 const readTable = (page) =>
   page.evaluate(() => {
@@ -87,7 +99,7 @@ try {
 
   // ── 1. 同步 ──
   await login(page, BASE, "/pending");
-  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
   await openPending(page);
   out.synced = await readTable(page);
   const snapSynced = await api(page);
@@ -107,14 +119,14 @@ try {
       // 退出恢复失败不掩盖原本错误
     }
   });
-  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
   await openPending(page);
   togglePriority();
   await openPending(page);
   out.drift = await readTable(page);
   const snapDrift = await api(page);
   out.driftApi = { loaded: snapDrift.content_hash, stored: snapDrift.db_content_hash, in_sync: snapDrift.in_sync, loadedAt: snapDrift.loaded_at, changedCategories: snapDrift.changed_categories ?? null };
-  await page.screenshot({ path: tmpFile("m02-pending-drift-1440.png") });
+  await page.screenshot({ path: path.join(TMP_ARTIFACTS, "m02-pending-drift-1440.png") });
 
   // AC-10：延迟重载接口的响应，期间按钮禁用、文字为「重载中…」；AC-4：loaded_at 是秒级，先等到下一秒。
   await sleep(1100);
@@ -123,10 +135,13 @@ try {
     await route.continue();
   });
   await page.getByRole("button", { name: "立即重载" }).click();
-  await page.getByRole("button", { name: "重载中…" }).waitFor({ timeout: 3000 });
+  await clickConfirmReload(page);
+  // 确认卡弹窗打开期间页面主体被模态遮罩设为 aria-hidden，角色选择器找不到页内按钮，改按 DOM 文本定位待重载页按钮。
+  const reloadingButton = page.locator("button", { hasText: "重载中…" });
+  await reloadingButton.waitFor({ state: "visible", timeout: 3000 });
   out.inFlight = {
-    disabled: await page.getByRole("button", { name: "重载中…" }).isDisabled(),
-    text: (await page.getByRole("button", { name: "重载中…" }).innerText()).trim(),
+    disabled: await reloadingButton.isDisabled(),
+    text: (await reloadingButton.innerText()).trim(),
   };
   await page.getByText("已同步", { exact: true }).waitFor({ timeout: 20000 });
   await page.getByText(/重载完成，网关已加载 \d+ 个接入点/).waitFor({ timeout: 10000 });
@@ -141,7 +156,7 @@ try {
   await openPending(page);
   out.enabledAdded = await readTable(page);
   execFileSync("sqlite3", [DB, "DELETE FROM endpoints WHERE id='m02-count-extra';"]);
-  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
   // ── AC-3：加一条停用行后仍是已同步 ──
   execFileSync("sqlite3", [DB, "INSERT OR REPLACE INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled, model_version, context_window, max_output_tokens) VALUES ('m02-disabled-row','deepseek','deepseek-v4-pro','anthropic_messages','deepseek-v4-pro','https://api.deepseek.com','chat',48,0,NULL,NULL,NULL);"]);
   await openPending(page);
@@ -154,7 +169,7 @@ try {
   await page.waitForTimeout(500);
   out.drawerClosed = await closeAgentDrawer(page);
   out.synced1280 = await readTable(page);
-  await page.screenshot({ path: tmpFile("m02-pending-synced-1280.png") });
+  await page.screenshot({ path: path.join(TMP_ARTIFACTS, "m02-pending-synced-1280.png") });
 
   togglePriority();
   await openPending(page); // 重新进入页面，抽屉回到默认展开
@@ -164,14 +179,15 @@ try {
     const main = document.querySelector("main");
     return { scrollW: main?.scrollWidth, clientW: main?.clientWidth, body: document.body.scrollWidth };
   });
-  await page.screenshot({ path: tmpFile("m02-pending-drift-1280.png") });
+  await page.screenshot({ path: path.join(TMP_ARTIFACTS, "m02-pending-drift-1280.png") });
   await page.getByRole("button", { name: "立即重载" }).click();
+  await clickConfirmReload(page);
   await page.getByText("已同步", { exact: true }).waitFor({ timeout: 20000 });
 
   // ── 3b. AC-5 / AC-9：重载失败显示中文原因并保留旧快照；库内容变了失败提示消失 ──
   await page.setViewportSize({ width: 1440, height: 900 });
   await openPending(page);
-  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
   const origPriority = execFileSync("sqlite3", [DB, "SELECT priority FROM endpoints WHERE id='ds-cn-7';"]).toString().trim();
   const origBase = execFileSync("sqlite3", [DB, "SELECT base_url FROM endpoints WHERE id='ds-cn-7';"]).toString().trim();
   execFileSync("sqlite3", [DB, "UPDATE endpoints SET base_url='http://example.com/v1' WHERE id='ds-cn-7';"]);
@@ -179,7 +195,10 @@ try {
   const failedBefore = await readTable(page);
   const failedBeforeApi = await api(page);
   await page.getByRole("button", { name: "立即重载" }).click();
+  await clickConfirmReload(page);
   await page.getByText(/重载失败：.*接入点 ds-cn-7.*https/).waitFor({ timeout: 15000 });
+  // 失败结果留在共享确认卡内：先取消关闭确认卡，再读页面并点「重新采样」
+  await page.getByRole("dialog").getByRole("button", { name: "取消", exact: true }).click();
   await page.waitForTimeout(600);
   out.failedReload = await readTable(page);
   const failedAfterApi = await api(page);
@@ -200,15 +219,9 @@ try {
   out.failedChangesLatest = await page.locator("tbody tr").first().innerText().catch(() => "");
   // 恢复样本行并重载，回到一致
   execFileSync("sqlite3", [DB, "UPDATE endpoints SET base_url='" + origBase + "', priority=" + origPriority + " WHERE id='ds-cn-7';"]);
-  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
 
   // ── 4. 库探测失败：临时网关指向登记库副本，再把表弄坏 ──
-  const TMP_DB = tmpFile("m02-reg.db");
-  const PROBE_GW_PORT = await allocatePort();
-  const PROBE_API_PORT = await allocatePort();
-  const DOWN_API_PORT = await allocatePort();
-  const DISABLED_GW_PORT = await allocatePort();
-  const DISABLED_API_PORT = await allocatePort();
   execFileSync("rm", ["-f", TMP_DB]);
   execFileSync("sqlite3", [DB, ".backup " + TMP_DB]);
   start(BIN, [], {
@@ -233,11 +246,11 @@ try {
   await page4.waitForTimeout(500);
   out.probeFailed = await readTable(page4);
   out.probeFailedReloadDisabled = await page4.getByRole("button", { name: "立即重载" }).isDisabled();
-  await page4.screenshot({ path: tmpFile("m02-pending-probe-failed.png") });
+  await page4.screenshot({ path: path.join(TMP_ARTIFACTS, "m02-pending-probe-failed.png") });
 
   // ── 5. 网关不可达 ──
   start(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", String(DOWN_API_PORT)], {
-    GATEWAY_BASE_URL: "http://127.0.0.1:9",
+    GATEWAY_BASE_URL: unreachableUrl(),
     GATEWAY_ADMIN_TOKEN: ADMIN,
   });
   for (let i = 0; i < 30 && !(await fetch("http://localhost:" + DOWN_API_PORT + "/api/health").then((r) => r.ok).catch(() => false)); i++) await sleep(300);
@@ -247,7 +260,7 @@ try {
   await page5.waitForTimeout(500);
   out.unreachable = await readTable(page5);
   out.unreachableUrl = page5.url();
-  await page5.screenshot({ path: tmpFile("m02-pending-unreachable.png") });
+  await page5.screenshot({ path: path.join(TMP_ARTIFACTS, "m02-pending-unreachable.png") });
 
   // ── 5b. 管理接口未开启：网关没配管理令牌 ──
   start(BIN, [], {
@@ -272,6 +285,7 @@ try {
 } finally {
   await browser.close();
   for (const child of children) child.kill("SIGTERM");
+  fs.rmSync(TMP, { recursive: true, force: true });
 }
 
 const s = out.synced;

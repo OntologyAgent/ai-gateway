@@ -1,16 +1,20 @@
-import { loginAdmin } from "./login-helper.mjs";
 // M2.1 / M2.2 / M1.1 / M1.2 的回归：接入方图标与品牌色、接入点的多模态与思考档位、
 // 组织的新建 / 改名 / 停用（停用即失败关闭），以及缺展示列的老库。
 // 全部走真实链路：界面或接口产出变更文档 → 管理面 → 网关二进制落库。
 // 用法：先 scripts/dev-gateway.sh、scripts/dev-admin.sh 起好常驻环境，再 node scripts/check-display-and-org.mjs
 // 身份库里「组织 → 主体 → 密钥」这一串是直接插进去的夹具（密钥签发还没做），只为了拿到一把能通过认证的密钥。
-import { chromium } from "./browser-runtime.mjs";
-import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { loginAdmin } from "./login-helper.mjs";
+import { chromium } from "./browser-runtime.mjs";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { allocatePort, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
+import { allocatePort, validateBaseEnv } from "./regression-runtime.mjs";
+import { postConfirmInPage } from "./confirm-helper.mjs";
+import { tempDir } from "./test-resources.mjs";
+
+const TMP_ARTIFACTS = tempDir("agw-m21");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // 运行态目录（口令文件与三个库）在本仓库的 .local/，用 AGW_LOCAL_DIR 改
@@ -26,9 +30,10 @@ const GATEWAY_ADMIN = pick("GATEWAY_ADMIN_TOKEN");
 const BIN = pick("GATEWAY_BIN");
 
 const { adminBase: BASE, gatewayBase: GW } = validateBaseEnv();
+const TMP = tempDir("agw-m21");
 const UP_PORT = await allocatePort(); // 本机假上游：对任何请求都回 200
 const PLANE_PORT = await allocatePort(); // 缺展示列的老库另起一个临时管理面
-const PLAIN_REG = tmpFile("m21-plain-reg.db");
+const PLAIN_REG = path.join(TMP, "plain-reg.db");
 
 const PROVIDER = "dsp-show";
 const ENDPOINT = "ds-show-1";
@@ -60,7 +65,7 @@ const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
 const browser = await chromium.launch({ channel: "chrome" });
 const out = {};
 try {
-  start("/usr/bin/python3", [path.join(ROOT, "scripts", "probe-upstream.py"), String(UP_PORT), "200", tmpFile("m21-upstream.log")]);
+  start("/usr/bin/python3", [path.join(ROOT, "scripts", "probe-upstream.py"), String(UP_PORT), "200", path.join(TMP, "upstream.log")]);
   await sleep(600);
 
   // 上一轮要是中途失败，测试接入点会留在登记库里：先清掉，这一轮才算是「新建」
@@ -138,7 +143,7 @@ try {
     if (await done.count()) await done.first().click();
     await page.waitForTimeout(600);
   };
-  const shot = (page, name) => page.screenshot({ path: tmpFile("m21-" + name + ".png") });
+  const shot = (page, name) => page.screenshot({ path: path.join(TMP_ARTIFACTS, "m21-") + name + ".png" });
   const overflow = (page) =>
     page.evaluate(() => {
       const main = document.querySelector("main");
@@ -318,10 +323,10 @@ try {
 
   // 收尾：测试接入点与接入方是夹具，直接从登记库里删掉，再让网关重新加载
   runSql(REGISTRY, "DELETE FROM endpoints WHERE id='" + ENDPOINT + "'; DELETE FROM providers WHERE id='" + PROVIDER + "';");
-  await page.evaluate(() => fetch("/api/gateway/reload", { method: "POST" }));
+  await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
 
   // ── 4. 缺展示列的老库 ──
-  execFileSync("rm", ["-f", PLAIN_REG]);
+  fs.rmSync(PLAIN_REG, { force: true });
   runSql(
     PLAIN_REG,
     "CREATE TABLE providers (id TEXT PRIMARY KEY, name TEXT NOT NULL, credential_ref TEXT NOT NULL, enabled INTEGER NOT NULL);" +
@@ -338,7 +343,8 @@ try {
       GATEWAY_BIN: BIN,
       GATEWAY_REGISTRY_SQLITE_PATH: PLAIN_REG,
       GATEWAY_KEYS_SQLITE_PATH: KEYS_DB,
-      // 变更预览要算影响面，临时管理面也需要用量库路径（隔离环境由 run-checks 默认导出，单独跑时回退到本工作树库）
+      // #243 影响面门禁：计划要算影响面才签发 change_token；老库夹具接入真实用量库使 impact available。
+      // 隔离环境由 run-checks 默认导出该路径；单独跑时允许外部覆盖，否则回退到本工作树库。
       GATEWAY_USAGE_SQLITE_PATH: process.env.GATEWAY_USAGE_SQLITE_PATH || path.join(LOCAL, "db", "gw-usage.db"),
     }
   );
@@ -383,7 +389,7 @@ try {
   } catch {
     out.cleaned = false;
   }
-  execFileSync("rm", ["-f", PLAIN_REG]);
+  fs.rmSync(TMP, { recursive: true, force: true });
 }
 
 const checks = {

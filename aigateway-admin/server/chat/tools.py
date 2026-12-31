@@ -1269,6 +1269,39 @@ def tool_list_provider_balances(args: dict) -> dict:
     }
 
 
+def tool_list_provider_balance_history(args: dict) -> dict:
+    """余额历史与趋势（7/30/90 天）：复用页面历史接口的查询与投影；只读，不调上游、不写快照。"""
+    from server.system import provider_balance
+
+    main = _admin()
+    try:
+        status, payload = provider_balance.history(
+            args.get("provider_id"),
+            args.get("range"),
+            args.get("limit"),
+            registry_db=main.REGISTRY_DB,
+            admin_db=main.ADMIN_DB,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "余额历史读不了（%s）" % type(exc).__name__}
+    if status != 200:
+        code = str((payload or {}).get("error") or "balance_history_not_ready")
+        return {"ok": False, "error": provider_balance.ERROR_TEXT.get(code, code)}
+    data = payload or {}
+    return {
+        "ok": True,
+        "provider_id": data.get("provider_id"),
+        "range": data.get("range"),
+        "from": data.get("from"),
+        "to": data.get("to"),
+        "sampled_at": data.get("sampled_at"),
+        "retention": data.get("retention"),
+        "trend": data.get("trend", {"balance_series": [], "quota_series": []}),
+        "snapshots": data.get("snapshots", []),
+        "truncated": bool(data.get("truncated", False)),
+    }
+
+
 def tool_list_change_proposals(args: dict) -> dict:
     """上游动态跟踪提案摘要（V1.2 WP5B）：可按状态、变化类型与接入方过滤；返回摘要、状态、生效期、合并次数与证据链接，不返回整页原文与快照。"""
     from server.tracking import store as tracking_store
@@ -1563,7 +1596,7 @@ def tool_usage_events(args: dict, ctx: dict | None = None) -> dict:
     """按时间、请求编号、组织、密钥、模型、状态检索用量事件（M5.1 / M9.2）；不返回请求内容。
 
     与页面 /api/usage/events 共用查询：固定列、排序、汇总与分页口径一致；
-    缺列或库不可读失败关闭，不拼缺列的部分字段。
+    老库缺新增可空列时按 null 输出；库不可读失败关闭。
     """
     main = _admin()
     from server.usage import routes as usage_routes
@@ -2603,6 +2636,21 @@ READ_TOOLS = [
         "required": [],
         "handler": tool_list_provider_balances,
     },
+    {
+        "name": "list_provider_balance_history",
+        "summary": "指定接入方最近 7 / 30 / 90 天的上游余额与套餐额度历史快照和趋势：按时间倒序返回成功 / 失败快照与余额 / 额度趋势序列，与接入方详情的余额历史一致。只读，不调上游余额接口、不触发刷新、不写快照。",
+        "properties": {
+            "provider_id": {"type": "string", "description": "接入方编号"},
+            "range": {
+                "type": "string",
+                "enum": ["7d", "30d", "90d"],
+                "description": "查询范围，默认 30d",
+            },
+            "limit": {"type": "integer", "description": "最多返回几条快照，默认 200，范围 1-500"},
+        },
+        "required": ["provider_id"],
+        "handler": tool_list_provider_balance_history,
+    },
 
 
     {
@@ -2663,7 +2711,7 @@ READ_TOOLS = [
     },
     {
         "name": "usage_events",
-        "summary": "检索具体调用记录：时间、请求编号、组织、项目、主体、密钥、模型、状态类别或状态码、令牌、耗时与用量状态；支持日期范围、分页与汇总（总数、5xx、4xx、令牌），与用量事件页同口径。等价于“被拒”的状态类别是 4xx。",
+        "summary": "检索具体调用记录：时间、请求编号、组织、项目、主体、密钥、模型、状态类别或状态码、令牌、耗时、上游尝试次数、半开探测结果与用量状态；支持日期范围、分页与汇总（总数、5xx、4xx、令牌），与用量事件页同口径。等价于“被拒”的状态类别是 4xx。",
         "properties": {
             "hours": {"type": "integer", "description": "最近多少小时，默认 24，最多 8784（366 天）"},
             "window_hours": {"type": "integer", "description": "兼容旧参数：hours 未给时按这个时间窗（小时）"},

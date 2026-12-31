@@ -1,9 +1,13 @@
+import path from "node:path";
 import { loginAdmin } from "./login-helper.mjs";
 import { chromium } from "./browser-runtime.mjs";
 import { execFileSync } from "node:child_process";
-import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { onExit, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
+import { onExit, validateBaseEnv } from "./regression-runtime.mjs";
+import { postConfirmInPage } from "./confirm-helper.mjs";
+import { tempDir } from "./test-resources.mjs";
+
+const TMP_ARTIFACTS = tempDir("agw-badge");
 
 const { adminBase: BASE } = validateBaseEnv();
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -26,7 +30,7 @@ const page = await (await browser.newContext({ viewport: { width: 1440, height: 
 
 await page.goto(BASE + "/upstreams", { waitUntil: "networkidle" });
 await loginAdmin(page, { waitMs: 1500 });
-await page.evaluate(async () => { await fetch("/api/gateway/reload", { method: "POST" }); });
+await postConfirmInPage(page, "reload", "gateway", {}, "/api/gateway/reload");
 await page.reload({ waitUntil: "networkidle" });
 await page.waitForTimeout(1200);
 
@@ -38,7 +42,7 @@ const read = async () => ({
 
 const out = {};
 out.before = await read();
-await page.screenshot({ path: tmpFile("badge-before.png") });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "badge-before.png") });
 
 async function toggleTo(actionName) {
   // 模型组默认折叠（设计 4.5）：行操作前先全部展开（已展开时没有这个按钮，直接跳过）
@@ -64,12 +68,12 @@ async function toggleTo(actionName) {
 await toggleTo("停用");
 out.afterDisable = await read();
 out.kpiAfterDisable = await page.evaluate(() => document.querySelector("section")?.innerText.replace(/\n+/g, " / "));
-await page.screenshot({ path: tmpFile("badge-disabled.png") });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "badge-disabled.png") });
 
 // 再启用
 await toggleTo("启用");
 out.afterEnable = await read();
-await page.screenshot({ path: tmpFile("badge-enabled.png") });
+await page.screenshot({ path: path.join(TMP_ARTIFACTS, "badge-enabled.png") });
 
 console.log(JSON.stringify(out, null, 2));
 await browser.close();

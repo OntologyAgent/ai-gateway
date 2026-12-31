@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Check, CheckCircle2, Copy, Loader2, Mail } from "lucide-react";
+import { Check, CheckCircle2, Copy, Loader2, Mail } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { getRegisterInfo, submitRegistration } from "@/lib/auth";
 import {
@@ -95,7 +95,7 @@ export function Register() {
 
         {loadState === "loading" ? (
           <div className="flex items-center gap-2 py-6 text-[length:var(--text-section-title)] text-muted-foreground">
-            <Loader2 className="size-3.5 animate-spin" /> 正在确认注册入口…
+            <Loader2 animated={false} className="size-3.5 animate-spin" /> 正在确认注册入口…
           </div>
         ) : loadState === "disabled" ? (
           <div className="space-y-3">
@@ -187,7 +187,7 @@ export function Register() {
               disabled={busy || cooldown > 0 || !email.trim()}
               className="h-9 w-full rounded-ctl bg-primary text-[length:var(--text-page-desc)]"
             >
-              {busy ? <Loader2 className="size-3.5 animate-spin" /> : null}
+              {busy ? <Loader2 animated={false} className="size-3.5 animate-spin" /> : null}
               {busy ? "提交中…" : cooldown > 0 ? `请 ${cooldown} 秒后重试` : "提交注册申请"}
             </Button>
             <Link to="/" className="block text-center text-[length:var(--text-table)] text-muted-foreground underline">返回登录</Link>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { RefreshCw } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { fetchUsageEventByRequest, type PlaygroundUsageEvent } from "@/lib/playground";
 import {

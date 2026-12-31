@@ -37,7 +37,7 @@ use crate::pipeline;
 use crate::registry::{Endpoint, NativeFormat};
 use crate::router::{self, Outcome as RouterOutcome, Routed};
 use crate::secret::SecretString;
-use crate::usage::{AttemptRecord, McpToolCallRecord, TokenUsage};
+use crate::usage::{AttemptRecord, CircuitProbe, McpToolCallRecord, TokenUsage};
 use crate::wire::diagnostics::emit_all;
 use crate::wire::headers::build_openai_headers;
 
@@ -200,6 +200,9 @@ pub async fn handle_bridge(input: BridgeInput) -> Response {
 struct Accounting {
     totals: UsageTotals,
     attempts: Vec<AttemptRecord>,
+    /// #279：多轮实际向上游发出的尝试总数与半开探测归一结果。
+    upstream_attempts: u64,
+    circuit_probe: Option<CircuitProbe>,
     endpoint_id: Option<String>,
     upstream_host: Option<String>,
     served: bool,
@@ -212,13 +215,25 @@ struct Accounting {
 }
 
 impl Accounting {
-    fn merge_attempts(&mut self, attempts: &[AttemptRecord]) {
+    fn merge_round(
+        &mut self,
+        attempts: &[AttemptRecord],
+        upstream_attempts: u64,
+        circuit_probe: Option<CircuitProbe>,
+    ) {
         for attempt in attempts {
             let index = self.attempts.len() as u32;
             self.attempts.push(AttemptRecord {
                 index,
                 outcome: attempt.outcome.clone(),
             });
+        }
+        self.upstream_attempts += upstream_attempts;
+        if let Some(probe) = circuit_probe {
+            self.circuit_probe = Some(
+                self.circuit_probe
+                    .map_or(probe, |existing| existing.merge(probe)),
+            );
         }
     }
 
@@ -232,6 +247,8 @@ impl Accounting {
         };
         record.record.served = self.served;
         record.record.attempts = self.attempts.clone();
+        record.record.upstream_attempts = self.upstream_attempts;
+        record.record.circuit_probe = self.circuit_probe;
         record.record.endpoint_id = self.endpoint_id.clone();
         record.record.upstream_host = self.upstream_host.clone();
         if let Some(model) = &self.served_model {
@@ -385,10 +402,13 @@ impl BridgeSession {
         let Routed {
             outcome,
             attempts,
+            upstream_attempts,
+            circuit_probe,
             endpoint_id,
             upstream_host,
         } = routed;
-        self.accounting.merge_attempts(&attempts);
+        self.accounting
+            .merge_round(&attempts, upstream_attempts, circuit_probe);
         match outcome {
             RouterOutcome::Unavailable => Err(RoundFailure::Unavailable),
             RouterOutcome::Failed(_) => Err(RoundFailure::Unreachable),

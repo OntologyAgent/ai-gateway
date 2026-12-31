@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Plus } from "lucide-react";
+import { Plus } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -64,7 +64,7 @@ export function Users() {
         {canWrite ? (
           <div className="ml-auto flex gap-2">
             <Button className="h-8.5 bg-primary" onClick={() => { setEditing(null); setFormOpen(true); }} disabled={loading || error !== null}>
-              <Plus className="mr-1.5 size-3.5" /> 新建用户
+              <Plus animated={false} className="mr-1.5 size-3.5" /> 新建用户
             </Button>
           </div>
         ) : null}

@@ -3,7 +3,6 @@ import { Link } from "react-router-dom";
 import { Loader2, Plus, RefreshCw, Unplug } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { DatePicker } from "@/components/ui/date-picker";
 import { SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { FormSheetContent } from "@/components/app/FormSheetContent";
@@ -15,9 +14,11 @@ import { FormField } from "@/components/app/FormField";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TableState } from "@/components/app/TableState";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ActionConfirmDialog } from "@/components/app/ActionConfirmDialog";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
+import { useWriteConfirm } from "@/hooks/use-write-confirm";
 import { reauthSubscriptionLifecycle } from "@/lib/auth";
+import type { ConfirmActionResult } from "@/lib/confirm";
 import { useCan } from "@/lib/permissions";
 import {
   canReadProviderBalance,
@@ -187,9 +188,7 @@ export function Subscriptions() {
   const [accessModels, setAccessModels] = useState<Set<string>>(new Set());
   const [lifecycleRunning, setLifecycleRunning] = useState(false);
   const [lifecycleMessage, setLifecycleMessage] = useState<string | null>(null);
-  const [lifecycleReauthOpen, setLifecycleReauthOpen] = useState(false);
-  const [lifecyclePassword, setLifecyclePassword] = useState("");
-  const [lifecycleReauthError, setLifecycleReauthError] = useState<string | null>(null);
+  const writer = useWriteConfirm();
 
   const load = useCallback(() => {
     setLoading(true);
@@ -316,36 +315,47 @@ export function Subscriptions() {
   });
   const bindDirty = isFormDirty(bindTarget !== null, BIND_INITIAL, { scopeKind, scopeValue });
 
-  const checkLifecycle = async (password: string) => {
-    setLifecycleRunning(true);
-    setLifecycleMessage(null);
-    setLifecycleReauthError(null);
-    try {
-      const auth = await reauthSubscriptionLifecycle(password);
-      if (!auth.ok) {
-        setLifecycleReauthError(auth.error);
-        return;
-      }
-      setLifecycleReauthOpen(false);
-      setLifecyclePassword("");
-      const report = await runSubscriptionLifecycle(auth.token);
-      if (report.status === "busy") {
-        setLifecycleMessage("已有一轮订阅检查正在执行，请稍后再试。");
-      } else if (!report.ok) {
-        setLifecycleMessage("订阅检查失败：" + (report.detail || report.status || "未知错误"));
-      } else {
-        setLifecycleMessage(
-          "检查完成：检查 " + (report.checked ?? 0) + " 个订阅，续期 " + (report.renewed ?? 0)
-          + " 个，失效 " + (report.invalidated ?? 0) + " 个，跳过 " + (report.skipped ?? 0)
-          + " 个，失败 " + (report.failed ?? 0) + " 个。",
-        );
+  const openLifecycle = () => {
+    writer.open({
+      kind: "subscription_lifecycle_run",
+      target: "subscriptions",
+      params: {},
+      title: "确认执行订阅生命周期检查",
+      description: "检查续费与失效可能续期订阅、停用接入方与线路并重载网关，需要输入当前账号密码再次验证。",
+      reauth: true,
+      reauthHint: "检查续费与失效可能续期订阅、停用接入方与线路并重载网关；验证凭证一次性使用，只对本次操作有效，页面不保存密码与凭证。",
+      confirmLabel: "确认检查",
+      execute: async ({ token, password }): Promise<ConfirmActionResult> => {
+        setLifecycleRunning(true);
+        setLifecycleMessage(null);
+        try {
+          const auth = await reauthSubscriptionLifecycle(password);
+          if (!auth.ok) return { ok: false, failure: auth.error };
+          const report = await runSubscriptionLifecycle(auth.token, token);
+          if (report.status === "busy") {
+            return { ok: true, message: "已有一轮订阅检查正在执行，请稍后再试。" };
+          }
+          if (!report.ok) {
+            return { ok: false, failure: "订阅检查失败：" + (report.detail || report.status || "未知错误") };
+          }
+          return {
+            ok: true,
+            message:
+              "检查完成：检查 " + (report.checked ?? 0) + " 个订阅，续期 " + (report.renewed ?? 0)
+              + " 个，失效 " + (report.invalidated ?? 0) + " 个，跳过 " + (report.skipped ?? 0)
+              + " 个，失败 " + (report.failed ?? 0) + " 个。",
+          };
+        } catch (e) {
+          return { ok: false, failure: "订阅检查失败：" + (e instanceof Error ? e.message : "未知错误") };
+        } finally {
+          setLifecycleRunning(false);
+        }
+      },
+      onDone: (res) => {
+        setLifecycleMessage(res.message ?? "检查完成");
         load();
-      }
-    } catch (e) {
-      setLifecycleMessage("订阅检查失败：" + (e instanceof Error ? e.message : "未知错误"));
-    } finally {
-      setLifecycleRunning(false);
-    }
+      },
+    });
   };
 
   const invalidateKeyCheck = () => {
@@ -503,7 +513,7 @@ export function Subscriptions() {
         {canPrice ? (
           <div className="ml-auto flex gap-2">
             {canLifecycle ? (
-              <Button variant="outline" className="h-8.5" onClick={() => setLifecycleReauthOpen(true)} disabled={lifecycleRunning}>
+              <Button variant="outline" className="h-8.5" onClick={openLifecycle} disabled={lifecycleRunning}>
                 {lifecycleRunning ? <Loader2 animated={false} className="mr-1.5 size-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 size-3.5" />}
                 检查续费与失效
               </Button>
@@ -938,79 +948,7 @@ export function Subscriptions() {
           load();
         }}
       />
-      <Dialog
-        open={lifecycleReauthOpen}
-        onOpenChange={(open) => {
-          if (!open && !lifecycleRunning) {
-            setLifecycleReauthOpen(false);
-            setLifecyclePassword("");
-            setLifecycleReauthError(null);
-          }
-        }}
-      >
-        <DialogContent className="glass max-w-[440px] rounded-card border-border sm:max-w-[440px]">
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!lifecyclePassword || lifecycleRunning) return;
-              void checkLifecycle(lifecyclePassword);
-            }}
-            className="space-y-4"
-          >
-            <DialogHeader>
-              <DialogTitle className="text-[length:var(--text-dialog-title)]">二次验证</DialogTitle>
-              <DialogDescription className="text-[length:var(--text-section-title)] text-muted-foreground">
-                检查续费与失效可能续期订阅、停用接入方与线路并重载网关，需要输入当前账号密码再次验证。
-              </DialogDescription>
-            </DialogHeader>
-            <div>
-              <Label htmlFor="lifecycle-reauth-password" className="mb-1.5 block text-[length:var(--text-table)] text-muted-foreground">
-                当前密码
-              </Label>
-              <Input
-                id="lifecycle-reauth-password"
-                type="password"
-                autoComplete="current-password"
-                autoFocus
-                value={lifecyclePassword}
-                onChange={(event) => {
-                  setLifecyclePassword(event.target.value);
-                  if (lifecycleReauthError) setLifecycleReauthError(null);
-                }}
-                placeholder="输入当前账号密码"
-                className="h-9 rounded-ctl text-[length:var(--text-control)]"
-              />
-              <p className="mt-1.5 text-[length:var(--text-caption)] text-faint">
-                验证凭证一次性使用，只对本次操作有效；页面不保存密码与凭证。
-              </p>
-            </div>
-            {lifecycleReauthError ? (
-              <div role="alert" className="rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2 text-[length:var(--text-table)] text-warn">
-                {lifecycleReauthError}
-              </div>
-            ) : null}
-            <DialogFooter className="gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                className="h-8.5"
-                onClick={() => {
-                  setLifecycleReauthOpen(false);
-                  setLifecyclePassword("");
-                  setLifecycleReauthError(null);
-                }}
-                disabled={lifecycleRunning}
-              >
-                取消
-              </Button>
-              <Button type="submit" className="h-8.5 bg-primary" disabled={lifecycleRunning || !lifecyclePassword}>
-                {lifecycleRunning ? <Loader2 animated={false} className="size-3.5 animate-spin" /> : null}
-                {lifecycleRunning ? "检查中…" : "确认检查"}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+      <ActionConfirmDialog {...writer.dialogProps} />
     </>
   );
 }

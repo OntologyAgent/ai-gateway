@@ -81,18 +81,19 @@ SENTINEL_RAW = "SENTINEL-182-RAW-BODY"
 SENTINEL_ITEM = "SENTINEL-182-ITEM-SECRET"
 SENTINEL_POOL = "SENTINEL-182-POOL-SECRET"
 
-NOW = datetime.now(timezone.utc).replace(microsecond=0)
+def _now() -> datetime:
+    """调用时现取 UTC 基准，避免全量套件运行一段时间后夹具快照跨过 5 分钟新鲜度阈值。"""
+    return datetime.now(timezone.utc).replace(microsecond=0)
 
 
 def _ts(minutes: int = 0, seconds: int = 0) -> str:
-    """按当前时间相对生成 UTC RFC3339 时间，不写死绝对未来/过去日期。"""
-    return (NOW + timedelta(minutes=minutes, seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    """按调用时当前时间相对生成 UTC RFC3339 时间，不写死绝对未来/过去日期。"""
+    return (_now() + timedelta(minutes=minutes, seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 UTC_RESET = _ts(minutes=300)
 WEEK_RESET = _ts(minutes=600)
 MONTH_RESET = _ts(minutes=1200)
-FETCHED_AT = _ts(minutes=-1)
 
 
 def _registry(path: str, rows: list[tuple[str, str, int, str | None]]) -> None:
@@ -192,12 +193,14 @@ def _portal_pool(
 def _subscription_envelope(
     provider_id: str = "kimi-coding",
     *,
-    fetched_at: str = FETCHED_AT,
+    fetched_at: str | None = None,
     cached: bool = False,
     pools: list[dict] | None = None,
     items: list[dict] | None = None,
     extra: dict | None = None,
 ) -> dict:
+    if fetched_at is None:
+        fetched_at = _ts(seconds=-10)
     if items is None:
         items = [
             {
@@ -257,7 +260,7 @@ def _latest_row(
     support: str = "experimental",
     unsupported_reason: str | None = None,
     status: str | None = "ok",
-    fetched_at: str = FETCHED_AT,
+    fetched_at: str | None = None,
     error_code: str | None = None,
     pools: list[dict] | None = None,
     items: list[dict] | None = None,
@@ -265,6 +268,8 @@ def _latest_row(
 ) -> dict:
     latest = None
     if status is not None:
+        if fetched_at is None:
+            fetched_at = _ts(seconds=-10)
         latest = {
             "status": status,
             "fetched_at": fetched_at,
@@ -541,8 +546,8 @@ class SubscriptionQuotaChatTests(SubscriptionQuotaWindowBase):
     """AC-1：对话查询/刷新、派生字段、A2UI 两张表与页面一致。"""
 
     def test_ac1_query_tool_windows_refresh_snapshot_and_a2ui_two_tables(self) -> None:
-        envelope_a = _subscription_envelope(fetched_at=_ts(minutes=-4))
-        envelope_b = _subscription_envelope(fetched_at=_ts(minutes=-2))
+        envelope_a = _subscription_envelope(fetched_at=_ts(seconds=-30))
+        envelope_b = _subscription_envelope(fetched_at=_ts(seconds=-10))
         result, gateway = self._query_tool(
             {"provider_id": "kimi-coding"},
             gateway_side_effect=[(envelope_a, None)],
@@ -630,7 +635,7 @@ class SubscriptionQuotaChatTests(SubscriptionQuotaWindowBase):
                 gateway_base_url="http://127.0.0.1:9", admin_token="gw-token",
             )
             with mock.patch.object(
-                balance_history, "_now_utc", return_value=NOW + timedelta(minutes=10)
+                balance_history, "_now_utc", return_value=_now() + timedelta(minutes=10)
             ):
                 hist_status, hist = provider_balance.history(
                     "kimi-coding", registry_db=self.registry, admin_db=self.admin,
@@ -657,7 +662,7 @@ class SubscriptionQuotaChatTests(SubscriptionQuotaWindowBase):
         self.assertEqual(page_body.get("fetched_at"), refreshed.get("fetched_at"))
 
         before_cached = len(_snapshot_rows(self.admin))
-        cached_envelope = _subscription_envelope(fetched_at=_ts(minutes=-1), cached=True)
+        cached_envelope = _subscription_envelope(fetched_at=_ts(seconds=-10), cached=True)
         cached_result, _cached_gateway = self._query_tool(
             {"provider_id": "kimi-coding"},
             gateway_side_effect=[(cached_envelope, None)],
@@ -708,24 +713,24 @@ class SubscriptionQuotaChatTests(SubscriptionQuotaWindowBase):
             "quota": {"pools": kimi_pools},
             "extra_secret": SENTINEL_RAW,
         }
-        kimi_fetched_at = _ts(minutes=-3)
+        kimi_fetched_at = _ts(seconds=-10)
         _insert_snapshot(
             self.admin, snapshot_id="s-kimi", provider_id="kimi-coding",
             fetched_at=kimi_fetched_at, payload=kimi_payload,
         )
         _insert_snapshot(
             self.admin, snapshot_id="s-deepseek-old", provider_id="deepseek",
-            fetched_at=_ts(minutes=-2, seconds=-30), preset_id="deepseek", adapter="deepseek_balance",
+            fetched_at=_ts(seconds=-20), preset_id="deepseek", adapter="deepseek_balance",
             payload={"balance": {"items": [{"type": "cash", "currency": "CNY", "remaining": "1.00"}]}},
         )
         _insert_snapshot(
             self.admin, snapshot_id="s-deepseek-err", provider_id="deepseek",
-            fetched_at=_ts(minutes=-1, seconds=-30), status="error", error_code="balance_timeout",
+            fetched_at=_ts(seconds=-5), status="error", error_code="balance_timeout",
             preset_id="deepseek", adapter="deepseek_balance", payload={},
         )
         _insert_snapshot(
             self.admin, snapshot_id="s-zhipu", provider_id="zhipu-coding",
-            fetched_at=_ts(minutes=-2), preset_id="zhipu-coding", adapter="zhipu_coding_quota",
+            fetched_at=_ts(seconds=-8), preset_id="zhipu-coding", adapter="zhipu_coding_quota",
             payload={
                 "balance": {"items": []},
                 "quota": {"pools": []},
@@ -733,7 +738,7 @@ class SubscriptionQuotaChatTests(SubscriptionQuotaWindowBase):
         )
         _insert_snapshot(
             self.admin, snapshot_id="s-empty", provider_id="empty-ok",
-            fetched_at=_ts(minutes=-1), preset_id="deepseek", adapter="deepseek_balance",
+            fetched_at=_ts(seconds=-6), preset_id="deepseek", adapter="deepseek_balance",
             payload={
                 "balance": {"items": [{"type": "cash", "currency": "CNY", "remaining": "5.00", "total": "5.00"}]},
                 "quota": {"pools": []},
@@ -966,7 +971,7 @@ class SubscriptionQuotaBoundaryTests(SubscriptionQuotaWindowBase):
             "status": "error",
             "error": "balance_http_error",
             "upstream_status": 401,
-            "fetched_at": _ts(minutes=-1),
+            "fetched_at": _ts(seconds=-10),
             "upstream_url": SENTINEL_URL,
             "api_key": SENTINEL_KEY,
             "raw_body": SENTINEL_RAW,
@@ -1018,7 +1023,7 @@ class SubscriptionQuotaBoundaryTests(SubscriptionQuotaWindowBase):
         self.assertEqual(by_provider["zhipu-coding"][0]["error_code"], "balance_timeout")
         self.assertEqual(by_provider["zhipu-coding"][0]["payload_json"], "{}")
 
-        ok_fetched_at = _ts(minutes=-1)
+        ok_fetched_at = _ts(seconds=-10)
         ok_envelope = _subscription_envelope("deepseek", fetched_at=ok_fetched_at)
         ok_envelope.update({
             "preset_id": "deepseek", "adapter": "deepseek_balance", "experimental": False,
@@ -1118,7 +1123,7 @@ class SubscriptionQuotaBoundaryTests(SubscriptionQuotaWindowBase):
 
         for index, role in enumerate(INTERNAL_ROLES):
             with self.subTest(role=role):
-                envelope = _subscription_envelope(fetched_at=_ts(seconds=-240 + index * 10))
+                envelope = _subscription_envelope(fetched_at=_ts(seconds=-40 + index * 10))
                 with mock.patch.object(provider_balance, "load_gateway_presets", return_value=PRESETS), \
                         mock.patch.object(provider_balance, "_gateway_call", return_value=(envelope, None)):
                     result = chat_routes.run_tool(
@@ -1154,7 +1159,7 @@ class ExistingBalanceContractGuardTests(SubscriptionQuotaWindowBase):
         gateway.assert_not_called()
         self.assertEqual(_snapshot_rows(self.admin), [])
 
-        envelope = _subscription_envelope(fetched_at=_ts(minutes=-3))
+        envelope = _subscription_envelope(fetched_at=_ts(seconds=-15))
         with mock.patch.object(provider_balance, "load_gateway_presets", return_value=PRESETS), \
                 mock.patch.object(provider_balance, "_gateway_call", return_value=(envelope, None)):
             status, ok_body = provider_balance.query_provider_balance(
@@ -1172,7 +1177,7 @@ class ExistingBalanceContractGuardTests(SubscriptionQuotaWindowBase):
         self.assertNotIn(SENTINEL_ITEM, snapshots[0]["payload_json"])
         self.assertNotIn(SENTINEL_POOL, snapshots[0]["payload_json"])
 
-        cached_envelope = _subscription_envelope(fetched_at=_ts(minutes=-2), cached=True)
+        cached_envelope = _subscription_envelope(fetched_at=_ts(seconds=-10), cached=True)
         with mock.patch.object(provider_balance, "load_gateway_presets", return_value=PRESETS), \
                 mock.patch.object(provider_balance, "_gateway_call", return_value=(cached_envelope, None)):
             _status, cached_body = provider_balance.query_provider_balance(
@@ -1182,7 +1187,7 @@ class ExistingBalanceContractGuardTests(SubscriptionQuotaWindowBase):
         self.assertFalse(cached_body.get("history_recorded"))
         self.assertEqual(len(_snapshot_rows(self.admin)), 1)
 
-        error_envelope = {"status": "error", "error": "balance_timeout", "fetched_at": _ts(minutes=-1)}
+        error_envelope = {"status": "error", "error": "balance_timeout", "fetched_at": _ts(seconds=-5)}
         with mock.patch.object(provider_balance, "load_gateway_presets", return_value=PRESETS), \
                 mock.patch.object(provider_balance, "_gateway_call", return_value=(error_envelope, None)):
             error_status, error_body = provider_balance.query_provider_balance(
@@ -1203,7 +1208,7 @@ class ExistingBalanceContractGuardTests(SubscriptionQuotaWindowBase):
                 gateway_base_url="http://127.0.0.1:9", admin_token="gw-token",
             )
             with mock.patch.object(
-                balance_history, "_now_utc", return_value=NOW + timedelta(minutes=10)
+                balance_history, "_now_utc", return_value=_now() + timedelta(minutes=10)
             ):
                 hist_status, hist = provider_balance.history(
                     "kimi-coding", registry_db=self.registry, admin_db=self.admin,

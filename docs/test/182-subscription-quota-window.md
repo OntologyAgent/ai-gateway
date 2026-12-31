@@ -79,3 +79,12 @@
   1. `tests/backend/test_chat_balance_auto_refresh.py`（#191 既有测试）`list_provider_balances` 行键集合期望加入 #182 新增四字段 `support_label`、`unsupported_reason_text`、`error_text`、`quota_windows`（与 `test_subscription_quota_window_chat.py` 的 DERIVED_182_KEYS 断言一致）。
   2. `tests/backend/test_subscription_quota_window_chat.py` 新鲜快照不触发自动刷新用例：为实验性支持类 `zhipu-coding` 补一条新鲜快照（`preset_id=zhipu-coding`、`adapter=zhipu_coding_quota`、余额/额度池为空、2 分钟前），使作用域内全部支持类接入方均有新鲜快照；保留「`refresh.attempted` 为 False、`query_balances` 不被调用（打桩抛异常不触发）」断言，符合 #191「缺失或超 5 分钟的支持类自动刷新」口径。
 - 复跑：`cd aigateway-admin && .venv/bin/python -m unittest tests.backend.test_chat_balance_auto_refresh tests.backend.test_subscription_quota_window_chat -v` → Ran 24 tests OK（本地 `21fb3512` 之上）。
+
+## 测试夹具时间漂移修正（2026-12-31，PR #458 head 278c4fc7 之上）
+
+- CI 管理面失败 `test_ac1_list_tool_enriches_rows_and_keeps_table_column_order`（`refresh.attempted` 为 True）：根因是测试模块导入时固定 `NOW`，全量套件运行约 130–140 秒后 `kimi-coding` 等快照年龄（原 `-3min`）超过 5 分钟，按 #191 规则正确触发自动刷新；非实现缺陷。
+- 修订（只改测试夹具与说明，不改断言/期望、不改实现关自动刷新）：
+  1. 删除模块级 `NOW`/`FETCHED_AT` 常量；`_ts()` 每次调用按 `datetime.now(timezone.utc)` 现取基准（`_now()`），`_subscription_envelope`/`_latest_row` 默认 `fetched_at=None` 时调用时生成 `_ts(seconds=-10)`。
+  2. `balance_history._now_utc` 冻结 mock 改为 `_now() + timedelta(minutes=10)`（调用时基准）。
+  3. 快照/信封 `fetched_at` 偏移统一改为安全秒级：list 新鲜快照用例 kimi `-10s`、zhipu `-8s`、empty `-6s`、deepseek 旧成功 `-20s`、deepseek 最新错误 `-5s`；其余新鲜/查询夹具 `-5s`~`-40s`。全量套件即使运行数分钟，年龄仍远小于 300 秒阈值。
+- 复跑：`cd aigateway-admin && .venv/bin/python -m unittest tests.backend.test_subscription_quota_window_chat tests.backend.test_chat_balance_auto_refresh -v` → Ran 24 tests OK。

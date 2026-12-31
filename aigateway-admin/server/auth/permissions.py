@@ -269,6 +269,7 @@ READ_TOOL_ACTIONS: dict[str, str] = {
     "list_providers": "config.read",
     "list_endpoints": "config.read",
     "routes_for_model": "config.read",
+    "preview_route": "config.read",
     "list_keys": "key.read",
     "usage_summary": "usage.summary.read",
     "usage_unpriced": "usage.summary.read",

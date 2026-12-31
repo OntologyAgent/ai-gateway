@@ -19,6 +19,7 @@ from server.chat import write as chat_write
 from server.chat.forms import WRITE_KIND_ORDER
 from server.core.v12_schema import V12_SCHEMA_SQL
 from server.tracking import store as tracking_store
+from tests.backend.portal_fixture import expected_chat_tool_count
 
 
 class ChatOpsCoverageBase(unittest.TestCase):
@@ -170,8 +171,11 @@ class ReadToolsCoverageTests(ChatOpsCoverageBase):
             len(platform_names),
             len(chat_tools.tool_schemas()) + len(chat_write.tool_schemas()) + 1,
         )
+        self.assertEqual(len(platform_names), len(set(platform_names)))
+        self.assertEqual(len(platform_names), expected_chat_tool_count("platform_admin"))
         readonly = {item["function"]["name"] for item in chat_routes._tool_schemas("internal_readonly")}
-        self.assertTrue(readonly.issubset(platform_names))
+        self.assertTrue(set(readonly).issubset(set(platform_names)))
+        self.assertEqual(len(readonly), expected_chat_tool_count("internal_readonly"))
         expected_platform_reads = {
             name for name in declared_names
             if perm.evaluate("platform_admin", perm.READ_TOOL_ACTIONS.get(name, "")).allowed

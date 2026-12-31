@@ -10,6 +10,69 @@ type ImpactLike = {
 
 const IDENTITY_PREFIXES = ["key.", "org.", "user.", "team.", "project.", "agent."] as const;
 
+/** 模型组属性 / 发布可见性变更（model_group.*）：改的是模型组自身配置，不直接改客户端模型路由。 */
+const MODEL_GROUP_PREFIX = "model_group.";
+const MODEL_GROUP_NOTE = "模型组属性 / 发布可见性变更，不直接改变客户端模型路由";
+
+/** 模型组发布/可见字段的中文名与取值，与 changeFormat 的展示口径一致。 */
+const MODEL_GROUP_FIELDS = ["published", "visibility_mode", "visible_orgs"] as const;
+const MODEL_GROUP_FIELD_LABELS: Record<(typeof MODEL_GROUP_FIELDS)[number], string> = {
+  published: "对外发布",
+  visibility_mode: "可见性",
+  visible_orgs: "可见组织",
+};
+const MODEL_GROUP_VISIBILITY_LABELS: Record<string, string> = {
+  all: "所有组织可见",
+  selected: "仅选定组织可见",
+};
+
+type ModelGroupChangeLike = {
+  op: string;
+  before?: Record<string, unknown> | null;
+  after?: Record<string, unknown> | null;
+};
+
+function modelGroupValueText(field: (typeof MODEL_GROUP_FIELDS)[number], value: unknown): string {
+  if (field === "published") {
+    if (value === true) return "已发布";
+    if (value === false) return "未发布";
+  }
+  if (field === "visibility_mode" && typeof value === "string" && MODEL_GROUP_VISIBILITY_LABELS[value]) {
+    return MODEL_GROUP_VISIBILITY_LABELS[value];
+  }
+  if (field === "visible_orgs") {
+    if (!Array.isArray(value) || value.length === 0) return "无";
+    return value.map((item) => String(item)).join("、");
+  }
+  if (value === null || value === undefined || value === "") return "无";
+  return String(value);
+}
+
+/** 确认卡影响面区：模型组发布状态、可见性与可见组织的变化前后。
+ *  仅属性变更（展示名、简介、上限、排序等）不产生行；新建模型组按「无 → 当前值」列出，不伪造改前值。 */
+export function modelGroupChangeLines(changes: readonly ModelGroupChangeLike[]): string[] {
+  const lines: string[] = [];
+  for (const change of changes) {
+    if (!change.op.startsWith(MODEL_GROUP_PREFIX)) continue;
+    const before = change.before ?? null;
+    const after = change.after ?? null;
+    const created = before === null;
+    for (const field of MODEL_GROUP_FIELDS) {
+      const beforeRaw = created ? null : before?.[field];
+      const afterRaw = after?.[field];
+      if (created) {
+        if (field === "visible_orgs" && (!Array.isArray(afterRaw) || afterRaw.length === 0)) continue;
+      } else if (modelGroupValueText(field, beforeRaw) === modelGroupValueText(field, afterRaw)) {
+        continue;
+      }
+      lines.push(
+        `${MODEL_GROUP_FIELD_LABELS[field]}：${modelGroupValueText(field, beforeRaw)} → ${modelGroupValueText(field, afterRaw)}`,
+      );
+    }
+  }
+  return lines;
+}
+
 /** 身份库变更（组织 / 用户 / 团队 / 项目 / Agent / 密钥）：不涉及客户端模型组。 */
 export function isIdentityChange(ops: readonly string[]): boolean {
   return ops.length > 0 && ops.every((op) => IDENTITY_PREFIXES.some((prefix) => op.startsWith(prefix)));
@@ -25,6 +88,7 @@ export function describeModelImpact(
   const identityChange = isIdentityChange(ops) || impact.key_ops !== undefined || impact.subjects !== undefined;
   if (identityChange) return "不涉及（这份变更动的是身份库：组织 / 用户 / 团队 / 项目 / Agent / 密钥）";
   const all = (prefix: string) => ops.length > 0 && ops.every((op) => op.startsWith(prefix));
+  if (all(MODEL_GROUP_PREFIX)) return MODEL_GROUP_NOTE;
   if (all("setting.")) return "不涉及（这份变更改的是统计设置）";
   if (all("dictionary.")) return "不涉及（这份变更维护的是归属字典）";
   if (all("price_rule.")) return "不涉及（这份变更维护的是规则集）";

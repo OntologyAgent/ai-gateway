@@ -194,6 +194,21 @@ async fn system_messages_are_merged_into_upstream_system() {
     ]}"#;
     let (status, resp_body, _) = post_chat(&gw, KEY, body).await;
     assert_eq!(status, 200, "body={resp_body}");
+    // 多条 system + user 的请求同样返回形状合法的 Chat 响应。
+    let response: Value = serde_json::from_str(&resp_body).expect("响应是 JSON");
+    assert_eq!(response["object"], json!("chat.completion"));
+    assert_eq!(
+        response["choices"][0]["message"]["role"],
+        json!("assistant")
+    );
+    assert_eq!(response["choices"][0]["message"]["content"], json!("你好"));
+    assert_eq!(response["choices"][0]["finish_reason"], json!("stop"));
+    assert!(response["choices"][0]["message"]
+        .get("tool_calls")
+        .is_none());
+    assert_eq!(response["usage"]["prompt_tokens"], json!(10));
+    assert_eq!(response["usage"]["completion_tokens"], json!(7));
+    assert_eq!(response["usage"]["total_tokens"], json!(17));
 
     let received = up.received_requests().await.unwrap();
     assert_eq!(received.len(), 1);
@@ -504,6 +519,41 @@ async fn max_tokens_defaults_and_alias_wins() {
             .count(),
         1,
         "别名优先只记一条诊断"
+    );
+}
+
+/// 仅给 `max_tokens`（未给 `max_completion_tokens`）时按该值生效，端到端返回合法 Chat 响应且不记别名诊断。
+#[tokio::test]
+async fn explicit_max_tokens_only_is_forwarded_to_upstream() {
+    let (up, base) = mock_upstream().await;
+    mount_message(&up, UPSTREAM_TEXT).await;
+    let (_db, gw) = spawn_chat_gateway(&base, &[]).await;
+
+    let body =
+        r#"{"model":"deepseek-chat","max_tokens":77,"messages":[{"role":"user","content":"hi"}]}"#;
+    let (status, resp_body, _) = post_chat(&gw, KEY, body).await;
+    assert_eq!(status, 200, "body={resp_body}");
+    let v: Value = serde_json::from_str(&resp_body).expect("响应是 JSON");
+    assert_eq!(v["object"], json!("chat.completion"));
+    assert_eq!(v["choices"][0]["message"]["role"], json!("assistant"));
+    assert_eq!(v["choices"][0]["message"]["content"], json!("你好"));
+    assert_eq!(v["choices"][0]["finish_reason"], json!("stop"));
+    assert!(v["choices"][0]["message"].get("tool_calls").is_none());
+    assert_eq!(v["usage"]["prompt_tokens"], json!(10));
+    assert_eq!(v["usage"]["completion_tokens"], json!(7));
+    assert_eq!(v["usage"]["total_tokens"], json!(17));
+
+    let received = up.received_requests().await.unwrap();
+    assert_eq!(received.len(), 1);
+    let sent: Value = serde_json::from_slice(&received[0].body).expect("上游请求体是 JSON");
+    assert_eq!(sent["max_tokens"], json!(77), "仅 max_tokens 时应直接生效");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let log = read_log(&gw).await;
+    assert!(
+        !diag_codes(&log)
+            .iter()
+            .any(|c| c == "max_tokens_alias_used"),
+        "仅 max_tokens 不应出现别名优先诊断: {log}"
     );
 }
 

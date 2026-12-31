@@ -315,6 +315,10 @@ class BalanceHistoryChatBase(unittest.IsolatedAsyncioTestCase):
             expected_read = {
                 item["name"] for item in chat_tools.READ_TOOLS
                 if perm.evaluate(role, perm.READ_TOOL_ACTIONS[item["name"]]).allowed
+                and not (
+                    item["name"] == "list_auth_events"
+                    and perm.audit_filter_for(role) is not None
+                )
             }
             self.assertTrue(expected_read.issubset(set(names)), role)
             self.role = role
@@ -619,7 +623,7 @@ class BalanceHistoryChatBase(unittest.IsolatedAsyncioTestCase):
         self.assertTrue("成功" in ok_text or "ok" in ok_text.lower(), ok_row)
         self.assertIn("8.00", ok_text)
         self.assertIn("CNY", ok_text)
-        self.assertIn("tokens_5h" in ok_text or "5h" in ok_text, ok_row)
+        self.assertTrue("tokens_5h" in ok_text or "5h" in ok_text, ok_row)
         self.assertIn("50", ok_text, "额度行应显示 used / remaining / limit 数值")
         self.assertIn("100", ok_text)
         for forbidden in ("CNY", "USD", "tokens_5h", "0.00"):

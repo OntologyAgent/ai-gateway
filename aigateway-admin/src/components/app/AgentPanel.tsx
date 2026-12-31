@@ -462,7 +462,7 @@ export function AgentPanelContent({ insetForClose = false }: { insetForClose?: b
         ops={pending?.ops ?? null}
         proposalId={pending?.proposalId}
         form={pending?.form ?? null}
-        onApplied={() => setPending(null)}
+        onApplied={() => undefined}
         onSecret={(value) => setSecret(value)}
       />
       <ReloadConfirmDialog open={reloadOpen} onOpenChange={setReloadOpen} />

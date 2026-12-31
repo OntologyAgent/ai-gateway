@@ -1394,6 +1394,7 @@ def tool_query_provider_balance(args: dict) -> dict:
         raw_reason = payload.get("reason")
         reason = raw_reason if isinstance(raw_reason, str) and raw_reason else "unsupported"
         support = "unknown" if reason == "presets_unavailable" else "unsupported"
+        reason_text = provider_balance.unsupported_reason_text(reason)
         return {
             "ok": True,
             "provider_id": payload.get("provider_id"),
@@ -1404,7 +1405,8 @@ def tool_query_provider_balance(args: dict) -> dict:
             "support": support,
             "support_label": provider_balance.support_label(support),
             "unsupported_reason": reason,
-            "reason_text": provider_balance.unsupported_reason_text(reason),
+            "reason_text": reason_text,
+            "unsupported_reason_text": reason_text,
             "experimental": bool(payload.get("experimental")),
             "fetched_at": payload.get("fetched_at"),
             "cached": bool(payload.get("cached")),

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Plus } from "lucide-react";
+import { Plus } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { useCan } from "@/lib/permissions";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -109,7 +109,7 @@ export function Dictionary() {
         {canWrite ? (
           <div className="ml-auto flex gap-2">
             <Button className="h-8.5 bg-primary" onClick={openNew} disabled={loading || error !== null}>
-              <Plus className="mr-1.5 size-3.5" /> 新建{dictionaryKindText(activeKind)}
+              <Plus animated={false} className="mr-1.5 size-3.5" /> 新建{dictionaryKindText(activeKind)}
             </Button>
           </div>
         ) : null}

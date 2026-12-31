@@ -21,7 +21,9 @@
 mod common;
 
 use std::{
+    collections::VecDeque,
     net::SocketAddr,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -150,6 +152,41 @@ async fn spawn_scripted_upstream(
     });
 
     (addr, rx)
+}
+
+/// 按连接顺序消费不同脚本的 TCP 假上游：第 n 条连接使用第 n 份脚本。
+async fn spawn_scripted_sequence(scripts: Vec<Vec<Step>>) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind fake upstream sequence");
+    let addr = listener.local_addr().expect("fake upstream addr");
+    let queue = Arc::new(Mutex::new(VecDeque::from(scripts)));
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = match listener.accept().await {
+                Ok(v) => v,
+                Err(_) => break,
+            };
+            let queue = queue.clone();
+            tokio::spawn(async move {
+                read_http_request(&mut sock).await;
+                let script = { queue.lock().await.pop_front().unwrap_or_default() };
+                for step in script {
+                    match step {
+                        Step::Bytes(bytes) => {
+                            if sock.write_all(&bytes).await.is_err() {
+                                return;
+                            }
+                        }
+                        Step::Sleep(d) => tokio::time::sleep(d).await,
+                        Step::Mark => {}
+                    }
+                }
+                let _ = sock.shutdown().await;
+            });
+        }
+    });
+    addr
 }
 
 /// 读完一个 HTTP 请求（头 + 按 `Content-Length` 读 body），避免对端拿到 RST。
@@ -518,20 +555,25 @@ fn integrity_script() -> Vec<Step> {
 
 /// 发一次 chat 流式请求，把下游的 SSE 帧按 `\n\n` 切开返回。
 async fn read_all_frames(base: &str) -> Vec<String> {
-    let resp = chat_client()
-        .post(format!("{base}/v1/chat/completions"))
-        .header("authorization", format!("Bearer {CHAT_KEY}"))
-        .header("content-type", "application/json")
-        .body(CHAT_STREAM_BODY.to_string())
-        .send()
+    let fut = async {
+        let resp = chat_client()
+            .post(format!("{base}/v1/chat/completions"))
+            .header("authorization", format!("Bearer {CHAT_KEY}"))
+            .header("content-type", "application/json")
+            .body(CHAT_STREAM_BODY.to_string())
+            .send()
+            .await
+            .expect("send chat stream request");
+        assert_eq!(resp.status(), 200, "chat 流式请求不是 200");
+        let text = resp.text().await.expect("read stream body");
+        text.split("\n\n")
+            .filter(|frame| !frame.trim().is_empty())
+            .map(|frame| frame.to_string())
+            .collect::<Vec<String>>()
+    };
+    tokio::time::timeout(Duration::from_secs(10), fut)
         .await
-        .expect("send chat stream request");
-    assert_eq!(resp.status(), 200, "chat 流式请求不是 200");
-    let text = resp.text().await.expect("read stream body");
-    text.split("\n\n")
-        .filter(|frame| !frame.trim().is_empty())
-        .map(|frame| frame.to_string())
-        .collect()
+        .expect("chat 流式请求超过 10s 未结束（疑似挂死）")
 }
 
 /// 逐次断言：零丢失、零重排、零伪造结束。**不取平均、不容忍任何一次**。
@@ -546,23 +588,37 @@ fn assert_integrity(frames: &[String], run: usize) {
     assert_eq!(
         done_positions,
         vec![frames.len() - 1],
-        "第 {run} 次：[DONE] 必须恰好一个且在最后: {frames:?}"
+        "第 {run} 次：[DONE] 必须恰好一个且在最后（frames={}, done_positions={done_positions:?}）",
+        frames.len()
     );
 
     let chunks: Vec<Value> = frames
         .iter()
         .filter(|frame| frame.trim() != "data: [DONE]")
-        .map(|frame| {
-            let payload = frame
-                .strip_prefix("data: ")
-                .unwrap_or_else(|| panic!("第 {run} 次：帧不是 data: 开头: {frame}"));
-            serde_json::from_str::<Value>(payload)
-                .unwrap_or_else(|e| panic!("第 {run} 次：chunk 不是 JSON ({e}): {payload}"))
+        .enumerate()
+        .map(|(index, frame)| {
+            let payload = frame.strip_prefix("data: ").unwrap_or_else(|| {
+                panic!(
+                    "第 {run} 次：第 {index} 帧不是 data: 开头（len={}）",
+                    frame.len()
+                )
+            });
+            serde_json::from_str::<Value>(payload).unwrap_or_else(|e| {
+                panic!(
+                    "第 {run} 次：第 {index} 帧 chunk 不是 JSON（{e}, len={}）",
+                    payload.len()
+                )
+            })
         })
         .collect();
 
     // 2. chunk 总数固定：多出来的就是伪造或重排。
-    assert_eq!(chunks.len(), 7, "第 {run} 次：chunk 数不对: {chunks:?}");
+    assert_eq!(
+        chunks.len(),
+        7,
+        "第 {run} 次：chunk 数不对（实际 {}）",
+        chunks.len()
+    );
 
     // 3. 首帧带 role=assistant（来自 message_start）。
     assert_eq!(
@@ -590,7 +646,8 @@ fn assert_integrity(frames: &[String], run: usize) {
     assert_eq!(
         tool_chunks.len(),
         3,
-        "第 {run} 次：工具 chunk 数不对: {chunks:?}"
+        "第 {run} 次：工具 chunk 数不对（实际 {}）",
+        tool_chunks.len()
     );
     let first = &tool_chunks[0]["choices"][0]["delta"]["tool_calls"][0];
     assert_eq!(first["index"], Value::from(0), "第 {run} 次");
@@ -615,8 +672,12 @@ fn assert_integrity(frames: &[String], run: usize) {
                 .to_string()
         })
         .collect();
-    let parsed: Value = serde_json::from_str(&arguments)
-        .unwrap_or_else(|e| panic!("第 {run} 次：工具入参拼不出合法 JSON ({e}): {arguments}"));
+    let parsed: Value = serde_json::from_str(&arguments).unwrap_or_else(|e| {
+        panic!(
+            "第 {run} 次：工具入参拼不出合法 JSON（{e}, len={}）",
+            arguments.len()
+        )
+    });
     assert_eq!(
         parsed,
         serde_json::json!({"city": "BJ"}),
@@ -630,7 +691,7 @@ fn assert_integrity(frames: &[String], run: usize) {
         .count();
     assert_eq!(
         terminals, 1,
-        "第 {run} 次：终止 chunk 必须恰好一个: {chunks:?}"
+        "第 {run} 次：终止 chunk 必须恰好一个（实际 {terminals}）"
     );
     assert_eq!(
         chunks[chunks.len() - 1]["choices"][0]["finish_reason"],
@@ -654,4 +715,59 @@ async fn chat_stream_events_complete_across_20_runs() {
         assert_integrity(&frames, run);
     }
     println!("chat NFR-003: 20/20 次流式事件完整（零丢失、零重排、零伪造结束事件）");
+}
+
+/// 失败请求夹在成功请求之间：失败流不补 `[DONE]`/终止 chunk，且不污染后续成功请求。
+fn truncated_script() -> Vec<Step> {
+    vec![
+        Step::Bytes(SSE_HEAD.as_bytes().to_vec()),
+        Step::Bytes(sse("message_start", MESSAGE_START)),
+        Step::Bytes(sse(
+            "content_block_delta",
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"半句"}}"#,
+        )),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_stream_between_successes_does_not_pollute_following_requests() {
+    if skipped() {
+        return;
+    }
+    let _guard = SERIAL.lock().await;
+
+    let addr = spawn_scripted_sequence(vec![
+        integrity_script(),
+        truncated_script(),
+        integrity_script(),
+    ])
+    .await;
+    let (_db, gw) = spawn_measured_gateway(addr).await;
+
+    let first = read_all_frames(&gw.base).await;
+    assert_integrity(&first, 0);
+
+    let failed = read_all_frames(&gw.base).await;
+    assert!(
+        !failed.iter().any(|frame| frame.trim() == "data: [DONE]"),
+        "失败请求不得伪造 [DONE]"
+    );
+    let has_terminal_chunk = failed.iter().any(|frame| {
+        let Some(payload) = frame.strip_prefix("data: ") else {
+            return false;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(payload) else {
+            return false;
+        };
+        value["choices"][0]["finish_reason"].is_string()
+    });
+    assert!(!has_terminal_chunk, "失败请求不得伪造终止 chunk");
+    let errors = failed
+        .iter()
+        .filter(|frame| frame.starts_with("data: {\"error\""))
+        .count();
+    assert_eq!(errors, 1, "失败请求应只发一帧错误信封（实际 {errors}）");
+
+    let third = read_all_frames(&gw.base).await;
+    assert_integrity(&third, 2);
 }

@@ -247,8 +247,10 @@ test("AC-1/AC-2 对话表单与页面表单字段含义一致并走同一预览�
 
   const dialog = readSource("components/app/PlanApplyDialog.tsx");
   assert.match(dialog, /planChange\(ops, title, proposalId, form\)/, "打开确认框先预览（plan）并携带表单值");
-  assert.match(dialog, /const confirm = async/, "确认操作单独入口");
-  assert.ok(dialog.indexOf("applyChange(") > dialog.indexOf("const confirm = async"), "应用（apply）只在确认后发生");
+  assert.match(dialog, /ActionConfirmDialog/, "计划确认框复用共享确认卡");
+  assert.match(dialog, /onConfirm=\{runApply\}/, "确认由共享确认卡回调触发");
+  assert.match(dialog, /const runApply = async \(password: string\)/, "确认操作单独入口");
+  assert.ok(dialog.indexOf("applyChange(") > dialog.indexOf("const runApply = async"), "应用（apply）只在确认后发生");
   assert.match(dialog, /await applyChange\(/, "确认后调用共用变更应用接口");
 });
 
@@ -265,8 +267,10 @@ test("AC-2 模型未出表单或不可用时对话侧零变更，预览确认先
 
   const dialog = readSource("components/app/PlanApplyDialog.tsx");
   assert.equal((dialog.match(/applyChange\(/g) ?? []).length, 1, "整个确认框只有确认操作会调用 applyChange");
-  assert.match(dialog, /planChange\(ops, title, proposalId, form\)[\s\S]*?setStep\("review"\)/, "预览成功后才进入确认步骤");
-  assert.match(dialog, /const confirm = async[\s\S]*?setStep\("applying"\)[\s\S]*?await applyChange\(/, "确认后才进入应用步骤");
+  assert.match(dialog, /planChange\(ops, title, proposalId, form\)/, "预览调用共用 plan 接口并携带表单值");
+  assert.match(dialog, /ActionConfirmDialog/, "确认框复用共享确认卡");
+  assert.match(dialog, /onConfirm=\{runApply\}/, "确认由共享确认卡回调触发");
+  assert.match(dialog, /const runApply = async[\s\S]*?await applyChange\(/, "确认后才进入应用步骤");
 
   const surface = readSource("components/app/a2ui/A2uiSurface.tsx");
   assert.match(surface, /case "Form":\s*\n\s*return <A2uiForm item=\{item\} onAction=\{onAction\} errors=\{errors\} \/>/, "只有对话返回 Form 组件时渲染表单");

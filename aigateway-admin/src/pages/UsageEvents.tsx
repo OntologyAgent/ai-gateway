@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { RotateCcw } from "lucide-react";
+import { RotateCcw } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -35,6 +35,19 @@ function StatusCell({ code }: { code: number | null }) {
   if (code === null) return <span className="text-faint">—</span>;
   const tone = code >= 500 ? "text-destructive" : code >= 400 ? "text-warn" : "text-ok";
   return <span className={cn("font-mono text-[length:var(--text-section-title)] font-medium tabular-nums", tone)}>{code}</span>;
+}
+
+function ProbeBadge({ probe }: { probe: UsageEvent["circuit_probe"] }) {
+  if (probe === "recovered") {
+    return <span className="inline-flex items-center rounded-ctl bg-ok/10 px-1.5 py-0.5 text-[length:var(--text-caption)] text-ok">半开探测·已恢复</span>;
+  }
+  if (probe === "unrecovered") {
+    return <span className="inline-flex items-center rounded-ctl bg-warn/10 px-1.5 py-0.5 text-[length:var(--text-caption)] text-warn">半开探测·成功未恢复</span>;
+  }
+  if (probe === "reopened") {
+    return <span className="inline-flex items-center rounded-ctl bg-destructive/10 px-1.5 py-0.5 text-[length:var(--text-caption)] text-destructive">半开探测·再熔断</span>;
+  }
+  return null;
 }
 
 function Filter({ label, children }: { label: string; children: ReactNode }) {
@@ -276,6 +289,7 @@ export function UsageEvents() {
                 <TableHead className="w-[56px]">状态</TableHead>
                 <TableHead className="w-[132px]">令牌 入 → 出</TableHead>
                 <TableHead className="w-[96px]">MCP 调用 / 轮数</TableHead>
+                <TableHead className="w-[128px]">上游尝试</TableHead>
                 <TableHead className="w-[84px] pr-4.5 text-right">耗时</TableHead>
               </TableRow>
             </TableHeader>
@@ -305,6 +319,12 @@ export function UsageEvents() {
                   </TableCell>
                   <TableCell className="py-2.5 font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2" title="MCP 工具调用次数 / 上游轮数（非桥接请求为空）">
                     {event.mcp_tool_calls ?? "—"} / {event.mcp_rounds ?? "—"}
+                  </TableCell>
+                  <TableCell className="py-2.5">
+                    <div className="font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2">
+                      {event.upstream_attempts === null || event.upstream_attempts === undefined ? "—" : `${event.upstream_attempts} 次`}
+                    </div>
+                    {event.circuit_probe ? <ProbeBadge probe={event.circuit_probe} /> : null}
                   </TableCell>
                   <TableCell
                     className="py-2.5 pr-4.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums text-ink-2"

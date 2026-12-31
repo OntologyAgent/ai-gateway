@@ -1,4 +1,4 @@
-import { Loader2, Plus } from "lucide-react";
+import { Loader2, Plus } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { TableState } from "@/components/app/TableState";
@@ -125,7 +125,7 @@ export function TrackingProvidersPanel({
           </div>
           {canWrite && selectedProvider ? (
             <Button variant="outline" className="h-8" onClick={onCreateSource}>
-              <Plus className="mr-1.5 size-3.5" /> 新增自定义来源
+              <Plus animated={false} className="mr-1.5 size-3.5" /> 新增自定义来源
             </Button>
           ) : null}
         </div>
@@ -179,7 +179,7 @@ export function TrackingProvidersPanel({
                               onClick={() => onRetrySource(source)}
                             >
                               {retryingKey === selectedProvider.provider_id + "/" + source.source_id ? (
-                                <Loader2 className="mr-1 size-3 animate-spin" />
+                                <Loader2 animated={false} className="mr-1 size-3 animate-spin" />
                               ) : null}
                               重试
                             </Button>

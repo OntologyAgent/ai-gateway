@@ -52,6 +52,11 @@ pub trait ConverterDrive: Send {
     fn is_failed(&self) -> bool;
     /// 按格式对取走累计的诊断批次（链式转换器两段各自成批）。
     fn take_diagnostics(&mut self) -> Vec<DiagnosticBatch>;
+    /// 诊断落盘时是否附带同请求的 `request_id`（仅 OpenAI Chat 入口声明 `true`；
+    /// 其余入口维持 #312 契约，不带请求编号）。
+    fn diagnostics_carry_request_id(&self) -> bool {
+        false
+    }
 }
 
 /// 流式 body 的旁路状态：观测、用量、熔断名额。
@@ -232,15 +237,20 @@ impl<C: ConverterDrive> Drop for StreamBody<C> {
         } else {
             Outcome::ClientDisconnected
         });
-        // 诊断落盘：独立 JSON 日志行，只含代码 / 字段路径 / 级别与两端格式名。
+        // 诊断落盘：独立 JSON 日志行。Chat 入口带 `request_id`（同 `StreamSide.request_id`），
+        // 其余入口不带。
+        let carry_request_id = self.drive.diagnostics_carry_request_id();
+        let request_id = self.finish.request_id.clone();
         let batches = self.drive.take_diagnostics();
         // 收尾统一走 `StreamFinish`：观测行 → 诊断落盘 → 用量收尾 → 归还熔断名额。
         self.finish.finish_with(self.first_byte_at, outcome, || {
+            let request_id = carry_request_id.then_some(request_id.as_str());
             for batch in &batches {
                 diagnostics::emit_all_with_formats(
                     &batch.diagnostics,
                     batch.source_format,
                     batch.target_format,
+                    request_id,
                 );
             }
         });

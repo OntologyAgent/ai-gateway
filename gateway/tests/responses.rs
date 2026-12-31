@@ -170,6 +170,171 @@ async fn non_stream_text_returns_response_object() {
     );
 }
 
+/// 非流式验收证据：一次正常文本请求（完整 response 对象 + 上游请求记录）
+/// 与长度截断、内容拒答两种结束场景（状态、不完整原因与输出上限传递）。
+#[tokio::test]
+async fn non_stream_full_response_and_three_stop_scenarios() {
+    let (up, base) = mock_upstream().await;
+    let normal_marker = format!("normal-{}", uuid::Uuid::new_v4().simple());
+    let length_marker = format!("length-{}", uuid::Uuid::new_v4().simple());
+    let refusal_marker = format!("refusal-{}", uuid::Uuid::new_v4().simple());
+    // 按输入正文区分三种上游响应，模拟可控上游。
+    Mock::given(method("POST"))
+        .and(body_string_contains(normal_marker.as_str()))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(UPSTREAM_TEXT.as_bytes().to_vec(), "application/json"),
+        )
+        .with_priority(1)
+        .mount(&up)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_string_contains(length_marker.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"id":"msg_len","model":"claude-x","content":[{"type":"text","text":"截断"}],"stop_reason":"max_tokens","usage":{"input_tokens":5,"output_tokens":9}}"#
+                .as_bytes()
+                .to_vec(),
+            "application/json",
+        ))
+        .with_priority(1)
+        .mount(&up)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_string_contains(refusal_marker.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"id":"msg_ref","model":"claude-x","content":[],"stop_reason":"refusal","usage":{"input_tokens":5,"output_tokens":0}}"#
+                .as_bytes()
+                .to_vec(),
+            "application/json",
+        ))
+        .with_priority(1)
+        .mount(&up)
+        .await;
+    let (_db, gw) = spawn_chat_gateway(&base, &[]).await;
+
+    // ① 正常结束：完整 response 对象 + 上游请求记录。
+    let normal_body = json!({
+        "model": "gpt-5",
+        "instructions": "be brief",
+        "input": [
+            {"role": "system", "content": "rule one"},
+            {"role": "user", "content": normal_marker}
+        ]
+    })
+    .to_string();
+    let (status, resp_body, _) = post_responses(&gw, KEY, &normal_body).await;
+    assert_eq!(status, 200, "body={resp_body}");
+    let v: Value = serde_json::from_str(&resp_body).expect("响应是 JSON");
+    for key in [
+        "id",
+        "object",
+        "created_at",
+        "status",
+        "model",
+        "output",
+        "usage",
+        "incomplete_details",
+        "error",
+        "instructions",
+        "tools",
+        "tool_choice",
+        "temperature",
+        "top_p",
+        "parallel_tool_calls",
+        "metadata",
+        "previous_response_id",
+        "store",
+        "truncation",
+        "user",
+    ] {
+        assert!(v.get(key).is_some(), "response 缺字段：{key}");
+    }
+    assert_eq!(v["object"], json!("response"));
+    assert_eq!(v["id"], json!("msg_1"), "id 用上游 id 原样");
+    assert_eq!(v["status"], json!("completed"));
+    assert_eq!(v["model"], json!("claude-x"), "model 用上游实际模型");
+    assert!(
+        v["created_at"].as_u64().expect("created_at 是整数") > 1_700_000_000,
+        "created_at 是当前 Unix 秒: {v}"
+    );
+    assert_eq!(v["instructions"], json!("be brief"), "回显系统指令");
+    assert!(v["error"].is_null(), "成功响应 error 为 null");
+    assert!(
+        v["incomplete_details"].is_null(),
+        "完成响应 incomplete_details 为 null"
+    );
+    assert!(v["previous_response_id"].is_null());
+    assert_eq!(v["store"], json!(false));
+    let output = v["output"].as_array().expect("output 是数组");
+    assert_eq!(output.len(), 1);
+    assert_eq!(output[0]["type"], json!("message"));
+    assert_eq!(output[0]["role"], json!("assistant"));
+    assert_eq!(output[0]["status"], json!("completed"));
+    assert_eq!(output[0]["content"][0]["type"], json!("output_text"));
+    assert_eq!(output[0]["content"][0]["text"], json!("你好"));
+    assert_eq!(output[0]["content"][0]["annotations"], json!([]));
+    assert_eq!(v["usage"]["input_tokens"], json!(10));
+    assert_eq!(v["usage"]["output_tokens"], json!(7));
+    assert_eq!(v["usage"]["total_tokens"], json!(17));
+    let received = up.received_requests().await.expect("received requests");
+    assert_eq!(received.len(), 1, "首轮上游恰好收到一次请求");
+    let sent: Value = serde_json::from_slice(&received[0].body).expect("上游请求体是 JSON");
+    assert_eq!(sent["model"], json!("gpt-5"));
+    assert_eq!(sent["max_tokens"], json!(4096), "缺省输出上限用默认值");
+    let system = sent["system"].as_str().expect("上游有 system 字符串");
+    let instructions = system.find("be brief").expect("instructions 进 system");
+    let rule = system.find("rule one").expect("system 消息进 system");
+    assert!(instructions < rule, "instructions 在 system 最前：{system}");
+    let messages = sent["messages"].as_array().expect("messages");
+    assert_eq!(messages.len(), 1, "system 消息不进 messages");
+    assert_eq!(messages[0]["role"], json!("user"));
+    assert_eq!(messages[0]["content"][0]["text"], json!(normal_marker));
+
+    // ② 达到输出上限：incomplete + max_output_tokens，且输出上限原样传上游。
+    let length_body = json!({
+        "model": "gpt-5",
+        "input": length_marker,
+        "max_output_tokens": 42
+    })
+    .to_string();
+    let (status, resp_body, _) = post_responses(&gw, KEY, &length_body).await;
+    assert_eq!(status, 200, "body={resp_body}");
+    let v: Value = serde_json::from_str(&resp_body).expect("JSON");
+    assert_eq!(v["status"], json!("incomplete"), "截断不得报 completed");
+    assert_eq!(
+        v["incomplete_details"]["reason"],
+        json!("max_output_tokens")
+    );
+    assert!(v["error"].is_null());
+    assert_eq!(v["output"][0]["type"], json!("message"));
+    assert_eq!(v["output"][0]["content"][0]["text"], json!("截断"));
+    let received = up.received_requests().await.expect("received requests");
+    assert_eq!(received.len(), 2);
+    let sent: Value = serde_json::from_slice(&received[1].body).expect("上游请求体是 JSON");
+    assert_eq!(
+        sent["max_tokens"],
+        json!(42),
+        "max_output_tokens 原样传上游"
+    );
+
+    // ③ 内容安全拒答：incomplete + content_filter，不得报 completed。
+    let refusal_body = json!({"model": "gpt-5", "input": refusal_marker}).to_string();
+    let (status, resp_body, _) = post_responses(&gw, KEY, &refusal_body).await;
+    assert_eq!(status, 200, "body={resp_body}");
+    let v: Value = serde_json::from_str(&resp_body).expect("JSON");
+    assert_eq!(v["status"], json!("incomplete"), "拒答不得报 completed");
+    assert_eq!(v["incomplete_details"]["reason"], json!("content_filter"));
+    assert!(v["error"].is_null());
+    assert!(
+        v["output"].as_array().expect("output 是数组").is_empty(),
+        "拒答无文本块"
+    );
+    let received = up.received_requests().await.expect("received requests");
+    assert_eq!(received.len(), 3);
+    let sent: Value = serde_json::from_slice(&received[2].body).expect("上游请求体是 JSON");
+    assert_eq!(sent["max_tokens"], json!(4096));
+}
+
 /// `instructions` 与 system / developer 消息合并进上游顶层 `system`，`instructions` 在最前。
 #[tokio::test]
 async fn instructions_and_system_messages_merge_into_upstream_system() {

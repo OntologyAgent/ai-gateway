@@ -10,6 +10,7 @@ import httpx
 import server.main as main
 from server.system import catalog_governance as governance
 from server.system import model_sync
+from tests.backend.confirm_fixture import confirm_headers
 
 ADMIN_TOKEN_ERROR_BODY = {
     "type": "error",
@@ -109,7 +110,10 @@ class GatewayProxyAuthTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_gateway_auth_failed_reload_records_failed_audit(self) -> None:
         with self.gateway_client(lambda request: httpx.Response(401, json=ADMIN_TOKEN_ERROR_BODY)):
-            response = await self.client.post("/api/gateway/reload")
+            response = await self.client.post(
+                "/api/gateway/reload",
+                headers=await confirm_headers(self.client, "reload", "gateway", {}),
+            )
         self.assertEqual(response.status_code, 503, response.text)
         self.assertEqual(response.json(), {"error": "gateway_auth_failed"})
         self.run_admin.assert_awaited_once()
@@ -142,7 +146,10 @@ class GatewayProxyAuthTests(unittest.IsolatedAsyncioTestCase):
         disabled_body = {"error": "admin_surface_disabled"}
         with self.gateway_client(lambda request: httpx.Response(404, json=disabled_body)):
             version = await self.client.get("/api/gateway/version")
-            reloaded = await self.client.post("/api/gateway/reload")
+            reloaded = await self.client.post(
+                "/api/gateway/reload",
+                headers=await confirm_headers(self.client, "reload", "gateway", {}),
+            )
         self.assertEqual(version.status_code, 404, version.text)
         self.assertEqual(version.json(), disabled_body)
         self.assertEqual(reloaded.status_code, 404, reloaded.text)
@@ -157,7 +164,10 @@ class GatewayProxyAuthTests(unittest.IsolatedAsyncioTestCase):
     async def test_admin_token_not_configured_returns_503_and_records_audit(self) -> None:
         with mock.patch.object(main, "GATEWAY_ADMIN_TOKEN", ""):
             with mock.patch.object(main, "_gateway_client", side_effect=AssertionError("不应请求网关")):
-                response = await self.client.post("/api/gateway/reload")
+                response = await self.client.post(
+                    "/api/gateway/reload",
+                    headers=await confirm_headers(self.client, "reload", "gateway", {}),
+                )
         self.assertEqual(response.status_code, 503, response.text)
         self.assertEqual(response.json(), {"error": "admin_token_not_configured"})
         self.run_admin.assert_awaited_once()

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Plus } from "lucide-react";
+import { Plus } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -330,7 +330,7 @@ export function Governance() {
         <div className="space-y-4">
           <div className="flex justify-end">
             {canModelWrite ? (
-              <Button className="h-8.5 bg-primary" onClick={() => openGroup(null)}><Plus className="size-3.5" /> 新建模型组属性</Button>
+              <Button className="h-8.5 bg-primary" onClick={() => openGroup(null)}><Plus animated={false} className="size-3.5" /> 新建模型组属性</Button>
             ) : null}
           </div>
           <div className="rounded-card border border-border bg-white/70">
@@ -390,7 +390,7 @@ export function Governance() {
                 <Button variant="outline" className="h-8.5" onClick={runSync}>同步金额消耗到网关</Button>
               ) : null}
               {canQuotaWrite ? (
-                <Button className="h-8.5 bg-primary" onClick={() => openQuota(null)}><Plus className="size-3.5" /> 新建配额策略</Button>
+                <Button className="h-8.5 bg-primary" onClick={() => openQuota(null)}><Plus animated={false} className="size-3.5" /> 新建配额策略</Button>
               ) : null}
             </div>
           </div>
@@ -531,7 +531,7 @@ export function Governance() {
           <div className="rounded-card border border-border bg-white/70 p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-[length:var(--text-sheet-title)] font-semibold">MCP 凭证</h2>
-              {canConfigWrite ? <Button className="h-8 bg-primary" onClick={() => openMcpSecret("")}><Plus className="size-3.5" /> 设置凭证</Button> : null}
+              {canConfigWrite ? <Button className="h-8 bg-primary" onClick={() => openMcpSecret("")}><Plus animated={false} className="size-3.5" /> 设置凭证</Button> : null}
             </div>
             <Table>
               <TableHeader>

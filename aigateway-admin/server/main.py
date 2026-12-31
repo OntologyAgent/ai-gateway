@@ -132,6 +132,7 @@ from server.auth.routes import (
     set_auth_account_role,
 )
 from server.system import change_routes as change_routes_module
+from server.system import write_confirm as write_confirm_module
 from server.system.change_flow import (
     _REDACT_KEYS,
     _change_context,
@@ -679,7 +680,7 @@ EVENT_COLUMNS = [
     "request_id", "ts", "org_id", "org_kind", "subject_kind", "subject_id", "virtual_key_id",
     "project_id", "application_id", "tool_id", "model", "endpoint_id", "status_code",
     "tokens_in", "tokens_out", "cached_tokens", "usage_state", "latency_ms", "ttft_ms",
-    "mcp_tool_calls", "mcp_rounds",
+    "mcp_tool_calls", "mcp_rounds", "upstream_attempts", "circuit_probe",
 ]
 
 
@@ -744,6 +745,7 @@ app.include_router(pricing_routes.router)
 
 # ── 变更写入路由（APIRouter：注册顺序与原路由块一致）──
 app.include_router(change_routes_module.router)
+app.include_router(write_confirm_module.router)
 
 
 # ── 系统配置 / 备份 / 统计时区 / 变更记录路由（APIRouter：注册顺序与原路由块一致）──

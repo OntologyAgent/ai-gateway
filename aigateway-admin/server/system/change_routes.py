@@ -16,6 +16,12 @@ from fastapi.responses import JSONResponse
 router = APIRouter()
 
 
+def _confirm_layer():
+    from server.system import write_confirm
+
+    return write_confirm
+
+
 def _main():
     from server import main
 
@@ -188,10 +194,12 @@ async def change_plan(request: Request) -> JSONResponse:
     if impact.get("available"):
         doc["affected_orgs"] = [org["org_id"] for org in impact.get("organizations", [])]
     sensitive = main._sensitive_ops(ops)
+    confirm = _confirm_layer().build_plan_confirm(report, impact)
     response = {
         "change_id": doc["change_id"],
         "report": report,
         "impact": impact,
+        "confirm": confirm,
         "exit_code": code,
         "change_token": None,
         "reauth": {"required": bool(sensitive), "ops": sensitive, "ttl_seconds": main.REAUTH_TTL_SECONDS},
@@ -205,9 +213,23 @@ async def change_plan(request: Request) -> JSONResponse:
                 "effective_from", "effective_to", "title", "merge_count",
             )
         }
-    if report.get("ok"):
+    # #243 确认卡三项门禁：报告通过还不够，改了什么、影响哪些模型组、是否需要重载
+    # 三项服务端可判条件齐备才签发一次性 change_token；缺任一项不写计划表，直接调 apply 会被 422 拒绝。
+    changes = report.get("changes")
+    three_items_ready = (
+        report.get("ok") is True
+        and isinstance(changes, list)
+        and len(changes) > 0
+        and impact.get("available") is True
+        and isinstance(report.get("reload_required"), bool)
+    )
+    # #235 统一确认投影：confirmable=false 同样不签发令牌、不写入计划表。
+    if three_items_ready and confirm["confirmable"]:
         token = uuid.uuid4().hex
-        main._plans[token] = {"doc": doc, "expires_at": time.time() + main.PLAN_TTL_SECONDS, "used": False}
+        main._plans[token] = {
+            "doc": doc, "expires_at": time.time() + main.PLAN_TTL_SECONDS,
+            "used": False, "confirm": confirm,
+        }
         response["change_token"] = token
         response["expires_in"] = main.PLAN_TTL_SECONDS
     return JSONResponse(response)
@@ -414,6 +436,14 @@ async def _apply_change_after_lock(
         "change.apply ip=%s change_id=%s exit=%s reload=%s",
         ip, entry["doc"]["change_id"], code, reload_info["ok"],
     )
+    if code == 0:
+        _confirm_layer().record_plan_confirmed(
+            request,
+            ctx,
+            entry.get("confirm") or {},
+            entry["doc"]["change_id"],
+            reload_ok=reload_info.get("ok") if reload_info.get("called") else None,
+        )
     proposal_finished = None
     if proposal_began and proposal_id:
         error_text = None
@@ -441,12 +471,17 @@ async def _apply_change_after_lock(
                 proposal_id, type(exc).__name__,
             )
     status = {0: 200, 2: 422, 3: 409}.get(code, 500)
+    error_detail = detail
+    if isinstance(report, dict) and report.get("ok") is False:
+        report_errors = report.get("errors")
+        if isinstance(report_errors, list) and report_errors:
+            error_detail = "；".join(str(item) for item in report_errors)
     response = {
         "change_id": entry["doc"]["change_id"],
         "exit_code": code,
         "report": report,
         "reload": reload_info,
-        "detail": detail,
+        "detail": error_detail,
     }
     if rebuild_info is not None:
         response["rebuild"] = rebuild_info

@@ -525,7 +525,13 @@ try {
   await page.getByRole("button", { name: /刷新/ }).click();
   await page.waitForTimeout(400);
   await page.getByRole("button", { name: "手动触发运行" }).first().click();
-  await page.getByText("运行完成", { exact: false }).first().waitFor({ timeout: 30000 });
+  // #235 起页面手动运行先弹共享确认卡，确认后才调用跟踪运行接口
+  const runDialog = page.locator('[role="dialog"]').filter({ hasText: "确认执行上游跟踪运行" }).last();
+  await runDialog.getByText("改了什么：").waitFor({ timeout: 20000 });
+  await runDialog.getByRole("button", { name: "确认运行", exact: true }).click();
+  await runDialog.getByText("运行完成", { exact: false }).first().waitFor({ timeout: 30000 });
+  await runDialog.getByRole("button", { name: "完成", exact: true }).click();
+  await page.waitForTimeout(300);
   const afterUiRunText = await page.evaluate(() => document.body.innerText);
   assert(afterUiRunText.includes("运行完成：来源 2"), "页面手动触发运行并显示摘要");
   out.pageUi = {
@@ -544,7 +550,13 @@ try {
   await page.getByRole("button", { name: "驳回" }).click();
   await page.getByPlaceholder("理由必填（最长 500 字）").fill("仅提醒，不采纳");
   await page.getByRole("button", { name: "确认驳回" }).click();
-  await page.getByText("已驳回提案：" + ruleProposal.id).first().waitFor({ timeout: 20000 });
+  // 理由提交后先弹共享确认卡（确认驳回跟踪提案），在确认卡里再点「确认驳回」才落库
+  const rejectDialog = page.locator('[role="dialog"]').filter({ hasText: "确认驳回跟踪提案" }).last();
+  await rejectDialog.getByText("改了什么：").waitFor({ timeout: 20000 });
+  await rejectDialog.getByRole("button", { name: "确认驳回", exact: true }).click();
+  await rejectDialog.getByText("已驳回提案：" + ruleProposal.id).first().waitFor({ timeout: 20000 });
+  await rejectDialog.getByRole("button", { name: "完成", exact: true }).click();
+  await page.waitForTimeout(300);
   const rejectedDetail = await getJson("/api/tracking/proposals/" + ruleProposal.id);
   assert(
     rejectedDetail.status === 200 &&

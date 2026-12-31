@@ -189,6 +189,15 @@ try {
   const confirmDialog = async (page) => {
     const button = page.getByRole("button", { name: "确认并应用" });
     await button.waitFor({ state: "visible", timeout: 20000 });
+    // 计划返回前确认卡先渲染禁用按钮且不渲染二次验证框：等计划就绪（按钮可点或二次验证框出现）再填密码
+    await page.waitForFunction(
+      () => {
+        const found = [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("确认并应用"));
+        return found && (!found.disabled || Boolean(document.querySelector("#action-confirm-password")));
+      },
+      null,
+      { timeout: 20000 }
+    );
     const reauth = page.locator("#action-confirm-password");
     if (await reauth.count()) await reauth.fill(TEST_PASSWORD);
     await page.waitForFunction(
@@ -209,6 +218,15 @@ try {
   const confirmIssue = async (page) => {
     const button = page.getByRole("button", { name: "确认并应用" });
     await button.waitFor({ state: "visible", timeout: 20000 });
+    // 计划返回前确认卡先渲染禁用按钮且不渲染二次验证框：等计划就绪（按钮可点或二次验证框出现）再填密码
+    await page.waitForFunction(
+      () => {
+        const found = [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("确认并应用"));
+        return found && (!found.disabled || Boolean(document.querySelector("#action-confirm-password")));
+      },
+      null,
+      { timeout: 20000 }
+    );
     const reauth = page.locator("#action-confirm-password");
     if (await reauth.count()) await reauth.fill(TEST_PASSWORD);
     await page.waitForFunction(

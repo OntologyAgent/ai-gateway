@@ -35,6 +35,8 @@ const ADMIN_DB = path.join(WORK, "admin.db");
 const LOG_FILE = path.join(WORK, "admin.log");
 const PORT = 9394;
 const BASE = "http://127.0.0.1:" + PORT;
+const GW_PORT = 9395;
+const GW_BASE = "http://127.0.0.1:" + GW_PORT;
 const GATEWAY_ADMIN = "pricing-drafts-regress-" + crypto.randomBytes(8).toString("hex");
 const PID = "pd-draft-" + crypto.randomBytes(3).toString("hex");
 const SECRET = "sk-draft-" + crypto.randomBytes(12).toString("hex");
@@ -54,7 +56,7 @@ function startServer() {
       ...process.env,
       ADMIN_DB,
       GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
-      GATEWAY_BASE_URL: "http://127.0.0.1:9",
+      GATEWAY_BASE_URL: GW_BASE,
       GATEWAY_BIN: BIN,
       GATEWAY_REGISTRY_SQLITE_PATH: REGISTRY_DB,
       GATEWAY_KEYS_SQLITE_PATH: "",
@@ -98,6 +100,35 @@ try {
   assert(migratedUsage.status === 0, "用量库迁移失败：" + (migratedUsage.stderr || migratedUsage.stdout || "").slice(0, 300));
   assert(sql(USAGE_DB, "SELECT name FROM sqlite_master WHERE type='table' AND name='usage_daily';") === "usage_daily", "用量库缺 usage_daily 表");
 
+  // #431 起两段向导重载失败不再自动推进下一段：临时网关用登记库副本起真实网关二进制，让第一段 provider.upsert 的重载真实成功，
+  // 第二段才会切到「第 2 段」；定价类操作仍断言不需要重载。
+  children.push(
+    spawn(BIN, [], {
+      cwd: ROOT,
+      stdio: "ignore",
+      env: {
+        ...process.env,
+        GATEWAY_LISTEN_ADDR: "127.0.0.1:" + GW_PORT,
+        GATEWAY_TOKEN: "pricing-drafts-client-placeholder",
+        GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
+        GATEWAY_REGISTRY_SQLITE_PATH: REGISTRY_DB,
+        GATEWAY_UPSTREAM_BASE_URL: "https://api.deepseek.com",
+        GATEWAY_UPSTREAM_ALLOW_HTTP: "1",
+        DEEPSEEK_API_KEY: "pricing-drafts-upstream-placeholder",
+        NO_PROXY: "127.0.0.1,localhost",
+        no_proxy: "127.0.0.1,localhost",
+      },
+    })
+  );
+  let gatewayUp = false;
+  for (let i = 0; i < 80; i++) {
+    if (await fetch(GW_BASE + "/healthz").then((r) => r.ok).catch(() => false)) {
+      gatewayUp = true;
+      break;
+    }
+    await sleep(250);
+  }
+  if (!gatewayUp) throw new Error("临时网关没有起来");
   startServer();
   await waitHealth();
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -173,14 +204,16 @@ try {
   await planDialog.locator("button", { hasText: "确认并应用" }).click();
   await page.getByText("第 2 段").first().waitFor({ timeout: 30000 });
   await planDialog.locator("button", { hasText: "确认并应用" }).waitFor({ timeout: 30000 });
+  // #431 起切段按段会话键重挂载确认卡：先等新段计划返回并渲染三项，再读原文
+  await planDialog.getByText("改了什么：").waitFor({ timeout: 30000 });
   await page.waitForTimeout(400);
   const secondPlanText = await planDialog.innerText();
   out.wizard.secondSegment = {
-    reauthRequired: (await planDialog.locator("#reauth-password").count()) === 1,
-    mentionsSecret: new RegExp("换密钥 " + PID).test(secondPlanText),
-    mentionsEndpoint: new RegExp("接入点 " + PID + "-").test(secondPlanText),
+    reauthRequired: (await planDialog.locator("#action-confirm-password").count()) === 1,
+    mentionsSecret: new RegExp("换密钥\\s+" + PID).test(secondPlanText),
+    mentionsEndpoint: new RegExp("接入点\\s+" + PID + "-").test(secondPlanText),
   };
-  await planDialog.locator("#reauth-password").fill(TEST_PASSWORD);
+  await planDialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await planDialog.locator("button", { hasText: "确认并应用" }).click();
   await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
   await page.waitForTimeout(400);
@@ -272,7 +305,7 @@ try {
     (await getDateTime(page, ruleFrom)) === "2026-12-31T16:00:00Z";
   await page.locator("[data-testid=draft-preview]").click();
   const draftDialog = page.locator('[role="dialog"][data-state="open"]').filter({ hasText: "官方计价草案" });
-  await draftDialog.locator("#reauth-password").waitFor({ timeout: 20000 });
+  await draftDialog.locator("#action-confirm-password").waitFor({ timeout: 20000 });
   await page.locator("[data-testid=official-pricing-draft-sheet]").waitFor({ state: "hidden", timeout: 10000 }).catch(() => undefined);
   await page.waitForTimeout(150);
   const reviewText = await draftDialog.innerText();
@@ -284,11 +317,11 @@ try {
     disabledBefore: await confirmBtn.isDisabled(),
     sheetClosed: !(await page.locator("[data-testid=official-pricing-draft-sheet]").isVisible().catch(() => false)),
   };
-  await draftDialog.locator("#reauth-password").fill(TEST_PASSWORD + "-wrong");
+  await draftDialog.locator("#action-confirm-password").fill(TEST_PASSWORD + "-wrong");
   await confirmBtn.click();
   await draftDialog.getByText("密码不正确。").waitFor({ timeout: 20000 });
   out.review.wrongPasswordRejected = true;
-  await draftDialog.locator("#reauth-password").fill(TEST_PASSWORD);
+  await draftDialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await confirmBtn.click();
   await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
   const doneBtn2 = draftDialog.locator("button").filter({ hasText: /^完成$/ });
@@ -463,9 +496,9 @@ try {
     .uncheck();
   await page.locator("[data-testid=draft-preview]").click();
   const proposalDialog = page.locator('[role="dialog"][data-state="open"]').filter({ hasText: "官方计价草案" });
-  await proposalDialog.locator("#reauth-password").waitFor({ timeout: 20000 });
+  await proposalDialog.locator("#action-confirm-password").waitFor({ timeout: 20000 });
   const proposalConfirm = proposalDialog.locator("button", { hasText: "确认并应用" });
-  await proposalDialog.locator("#reauth-password").fill(TEST_PASSWORD);
+  await proposalDialog.locator("#action-confirm-password").fill(TEST_PASSWORD);
   await proposalConfirm.click();
   await page.getByText("已落库", { exact: false }).first().waitFor({ timeout: 30000 });
   const doneTp = proposalDialog.locator("button").filter({ hasText: /^完成$/ });

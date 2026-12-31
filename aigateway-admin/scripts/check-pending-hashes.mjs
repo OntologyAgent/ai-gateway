@@ -117,10 +117,12 @@ try {
   });
   await page.getByRole("button", { name: "立即重载" }).click();
   await clickConfirmReload(page);
-  await page.getByRole("button", { name: "重载中…" }).waitFor({ timeout: 3000 });
+  // 确认卡弹窗打开期间页面主体被模态遮罩设为 aria-hidden，角色选择器找不到页内按钮，改按 DOM 文本定位待重载页按钮。
+  const reloadingButton = page.locator("button", { hasText: "重载中…" });
+  await reloadingButton.waitFor({ state: "visible", timeout: 3000 });
   out.inFlight = {
-    disabled: await page.getByRole("button", { name: "重载中…" }).isDisabled(),
-    text: (await page.getByRole("button", { name: "重载中…" }).innerText()).trim(),
+    disabled: await reloadingButton.isDisabled(),
+    text: (await reloadingButton.innerText()).trim(),
   };
   await page.getByText("已同步", { exact: true }).waitFor({ timeout: 20000 });
   await page.getByText(/重载完成，网关已加载 \d+ 个接入点/).waitFor({ timeout: 10000 });
@@ -176,6 +178,8 @@ try {
   await page.getByRole("button", { name: "立即重载" }).click();
   await clickConfirmReload(page);
   await page.getByText(/重载失败：.*接入点 ds-cn-7.*https/).waitFor({ timeout: 15000 });
+  // 失败结果留在共享确认卡内：先取消关闭确认卡，再读页面并点「重新采样」
+  await page.getByRole("dialog").getByRole("button", { name: "取消", exact: true }).click();
   await page.waitForTimeout(600);
   out.failedReload = await readTable(page);
   const failedAfterApi = await api(page);

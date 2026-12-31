@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
+import { postConfirmInPage } from "./confirm-helper.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.join(ROOT, ".local");
@@ -66,6 +67,15 @@ try {
     const btn = page.getByRole("button", { name: "确认并应用" });
     await btn.waitFor({ state: "visible", timeout: 20000 });
     // #240 起 quota.upsert / model_group.upsert 等为敏感操作：有二次验证密码框时先填当前密码，确认按钮才可用。
+    // 计划返回前确认卡先渲染禁用按钮且不渲染二次验证框：等计划就绪（按钮可点或二次验证框出现）再填密码
+    await page.waitForFunction(
+      () => {
+        const found = [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("确认并应用"));
+        return found && (!found.disabled || Boolean(document.querySelector("#action-confirm-password")));
+      },
+      null,
+      { timeout: 20000 }
+    );
     const reauth = page.locator("#action-confirm-password");
     if (await reauth.count()) await reauth.fill(TEST_PASSWORD);
     await page.waitForFunction(
@@ -86,6 +96,15 @@ try {
   const confirmIssue = async () => {
     const btn = page.getByRole("button", { name: "确认并应用" });
     await btn.waitFor({ state: "visible", timeout: 20000 });
+    // 计划返回前确认卡先渲染禁用按钮且不渲染二次验证框：等计划就绪（按钮可点或二次验证框出现）再填密码
+    await page.waitForFunction(
+      () => {
+        const found = [...document.querySelectorAll("button")].find((b) => b.textContent?.includes("确认并应用"));
+        return found && (!found.disabled || Boolean(document.querySelector("#action-confirm-password")));
+      },
+      null,
+      { timeout: 20000 }
+    );
     const reauth = page.locator("#action-confirm-password");
     if (await reauth.count()) await reauth.fill(TEST_PASSWORD);
     await page.waitForFunction(
@@ -242,6 +261,13 @@ try {
   await page.getByRole("button", { name: "开通登录账号" }).click();
   await page.locator("#auth-create-login").fill(USER + "-login");
   await page.getByRole("button", { name: "创建并生成邀请" }).click();
+  // #235：创建登录账号先弹共享确认卡，确认后才生成邀请；完成后关闭确认卡再读邀请框
+  const createDialogs = page.locator('[role="dialog"]').filter({ hasText: "确认创建账号" }).last();
+  await createDialogs.getByText("改了什么：").waitFor({ timeout: 20000 });
+  await createDialogs.getByRole("button", { name: "确认创建", exact: true }).click();
+  await createDialogs.getByText("已创建账号", { exact: false }).waitFor({ timeout: 20000 });
+  await createDialogs.getByRole("button", { name: "完成", exact: true }).click();
+  await page.waitForTimeout(200);
   await page.getByText(/的一次性邀请链接/).first().waitFor({ timeout: 15000 });
   const inviteShown = await page.evaluate(() => document.body.innerText.includes("/accept-invite#token="));
   await page.getByRole("button", { name: "关闭", exact: true }).first().click();
@@ -249,18 +275,30 @@ try {
   const linkedText = await page.evaluate(() => document.body.innerText);
   out.authLinked = linkedText.includes(USER + "-login") && linkedText.includes("待激活") && inviteShown;
   await page.getByRole("button", { name: "停用登录账号" }).click();
-  await page.getByRole("button", { name: "确认", exact: true }).click();
+  const disableDialog = page.locator('[role="dialog"]').filter({ hasText: "确认停用登录账号" }).last();
+  await disableDialog.getByText("改了什么：").waitFor({ timeout: 20000 });
+  await disableDialog.getByRole("button", { name: "确认停用", exact: true }).click();
+  await disableDialog.getByText("已停用账号", { exact: false }).waitFor({ timeout: 20000 });
+  await disableDialog.getByRole("button", { name: "完成", exact: true }).click();
+  await page.waitForTimeout(200);
   await page.getByText("已停用").first().waitFor({ timeout: 15000 });
   const disabledText = await page.evaluate(() => document.body.innerText);
   out.authDisabled = disabledText.includes(USER + "-login") && disabledText.includes("已停用");
   await page.getByRole("button", { name: "启用登录账号" }).click();
-  await page.getByRole("button", { name: "确认", exact: true }).click();
+  const enableDialog = page.locator('[role="dialog"]').filter({ hasText: "确认启用登录账号" }).last();
+  await enableDialog.getByText("改了什么：").waitFor({ timeout: 20000 });
+  await enableDialog.getByRole("button", { name: "确认启用", exact: true }).click();
+  await enableDialog.getByText("已启用账号", { exact: false }).waitFor({ timeout: 20000 });
+  await enableDialog.getByRole("button", { name: "完成", exact: true }).click();
+  await page.waitForTimeout(200);
   await page.getByText("待激活").first().waitFor({ timeout: 15000 });
   out.authEnabled = true;
   // 激活登录账号，让用户与登录账号都处于启用态，再验证停用/启用会同步
-  const activated = await page.evaluate(async (userId) => {
-    const inv = await fetch("/api/auth/accounts/" + encodeURIComponent(userId) + "/invite", { method: "POST" }).then((r) => r.json());
-    const token = decodeURIComponent(String(inv.invite?.link || "").split("#token=")[1] || "");
+  // #235：重发邀请属独立写路由，先预览取一次性确认令牌再带 X-Confirm-Token 执行。
+  const reinvited = await postConfirmInPage(page, "account_invite", USER, {}, "/api/auth/accounts/" + encodeURIComponent(USER) + "/invite");
+  const inviteLink = String(reinvited.json?.invite?.link || "");
+  const activated = await page.evaluate(async (link) => {
+    const token = decodeURIComponent(link.split("#token=")[1] || "");
     const res = await fetch("/api/auth/invite/accept", {
       method: "POST",
       credentials: "omit",
@@ -268,7 +306,7 @@ try {
       body: JSON.stringify({ token, password: "crud login password 1" }),
     });
     return res.status;
-  }, USER);
+  }, inviteLink);
   out.authActivated = activated === 200;
 
   // 7. 停用用户后行内恢复/停用状态可见（并同步登录账号状态）

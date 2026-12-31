@@ -252,14 +252,10 @@ const checks = {
   threeStoresCompletedInOneRun:
     out.apply?.code === 0 &&
     out.apply?.ok === true &&
-    // 期望步数取预览报告的 pending（当前登记库 13 / 身份库 14 / 用量库 9，含 #279 的用量事件尝试与熔断探测列），
-    // 避免迁移数量前进时硬编码漂移；仍逐库核对从 0 开始、实际应用数等于预览待执行数且三库各有备份。
-    [["registry"], ["keys"], ["usage"]].every(([name]) => {
-      const expected = out.preview?.pending?.[name];
-      const applied = out.apply?.[name];
-      return Number.isInteger(expected) && expected > 0 &&
-        applied?.before === 0 && applied?.after === expected && applied?.applied === expected;
-    }) &&
+    // 登记库 13 步（含 MCP 桥接开关与 mcp_credentials），身份库 14 步，用量库 9 步（含 #279 的用量事件尝试与熔断探测列）
+    out.apply?.registry?.before === 0 && out.apply?.registry?.after === 13 && out.apply?.registry?.applied === 13 &&
+    out.apply?.keys?.before === 0 && out.apply?.keys?.after === 14 && out.apply?.keys?.applied === 14 &&
+    out.apply?.usage?.before === 0 && out.apply?.usage?.after === 9 && out.apply?.usage?.applied === 9 &&
     out.apply?.backupsExist === true,
   bothPathsProduceTheSameShape: out.shapes?.keysEqual === true && out.shapes?.registryEqual === true && out.shapes?.usageHasEvents === true && out.shapes?.usageHasDaily === true && out.shapes?.usageHasMeta === true,
   rerunIsANoop: out.rerun?.code === 0 && out.rerun?.ok === true && out.rerun?.allNoop === true && out.rerun?.noNewBackups === true,
@@ -267,8 +263,8 @@ const checks = {
     out.gatewayUp === true &&
     out.schema?.status === 200 &&
     looksLikeTime(out.schema?.keysMigrationAt) &&
-    out.schema?.registryMigrationVersion === out.preview?.pending?.registry &&
-    out.schema?.keysMigrationVersion === out.preview?.pending?.keys &&
+    out.schema?.registryMigrationVersion === 13 &&
+    out.schema?.keysMigrationVersion === 14 &&
     out.schema?.keysCompatible === true &&
     out.schema?.writeAllowed === true,
 };

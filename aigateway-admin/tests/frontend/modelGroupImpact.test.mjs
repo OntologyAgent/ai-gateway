@@ -205,6 +205,20 @@ test("AC-1 新建模型组 before=null 按「无 → 当前值」展示，不伪
 test("AC-1 确认卡前端接线：ChangeImpact 模型组分支使用共享摘要且不展示通用计数空文案", () => {
   const dialog = readSource("components/app/PlanApplyDialog.tsx");
   assert.match(dialog, /describeModelImpact\s*\(\s*impact\s*,\s*changes\s*\)/, "确认卡影响面行继续复用 describeModelImpact");
+  // D1：真实确认卡优先使用服务端 /api/change/plan 的 confirm.model_groups（不再只靠 fallbackConfirm）
+  assert.match(dialog, /confirmInfo = segmentReady \? \(confirm \?\? fallbackConfirm\) : null/, "真实确认卡使用服务端 confirm 投影");
+  assert.match(dialog, /confirm=\{confirmInfo\}/, "ActionConfirmDialog 接收真实 confirmInfo");
+  // O1：计划被 422 拒绝时退出加载态并经 previewError 展示服务端字段与原因，不生成计划不落库
+  assert.match(
+    dialog,
+    /\.catch\(\(e: Error\) => \{[\s\S]{0,260}?setPlanError\(e\.message\)[\s\S]{0,260}?setReportKey\(segmentKey\)[\s\S]{0,120}?setLoading\(false\)/,
+    "计划失败（422）也置 reportKey 退出加载态并保留服务端错误",
+  );
+  assert.match(dialog, /previewError=\{planError\}/, "服务端错误经 previewError 传给共享确认卡");
+  assert.match(dialog, /extraDisabled=\{!report\?\.ok[\s\S]{0,160}?\}/, "计划失败（report 为空）时确认按钮禁用，不落库");
+  const shared = readSource("components/app/ActionConfirmDialog.tsx");
+  assert.match(shared, /!loading && previewError \?/, "ActionConfirmDialog 退出 loading 后展示 previewError");
+  assert.match(shared, /!loading && !previewError && !done \?/, "演示确认区在 previewError 时不显示");
 
   const source = readSource("components/app/ChangeDiff.tsx");
   assert.match(

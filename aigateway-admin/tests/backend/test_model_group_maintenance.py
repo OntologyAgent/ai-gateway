@@ -614,3 +614,61 @@ class ModelGroupMaintenanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["reload"], self.reload_result)
         self.record_reload.assert_awaited_once()
         self.assertEqual(self.record_reload.await_args.args[2], result["change_id"])
+
+
+    # ── D1 回归：真实 /api/change/plan confirm.model_groups 投影（2027-01-01） ──────
+
+    async def test_d1_confirm_model_groups_attr_only_is_fit_note_without_generic_empty_text(self):
+        before = {"published": True, "visibility_mode": "all", "visible_orgs": [], "display_name": "Alpha"}
+        after = dict(before, display_name="Alpha 新名", sort_order=20)
+        self.plan_changes = [group_change(before, after)]
+        response = await self.plan(VALID_GROUP_OP, form=False, reason="只改属性")
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertTrue(body["report"]["ok"])
+        line = body["confirm"]["model_groups"]
+        self.assertEqual(line, "模型组属性 / 发布可见性变更，不直接改变客户端模型路由", line)
+        self.assertNotIn("没有匹配的模型组", line)
+        self.assertNotIn("不涉及客户端模型", line)
+        self.assertNotIn("（", line, "仅属性变更不产生发布/可见前后行")
+        self.assertTrue(body["change_token"], "D1 修复后三项齐备应签发 change_token")
+
+    async def test_d1_confirm_model_groups_publish_visibility_changes_before_after(self):
+        before = {"published": True, "visibility_mode": "all", "visible_orgs": []}
+        after = {"published": False, "visibility_mode": "selected", "visible_orgs": ["org-a"]}
+        self.plan_changes = [group_change(before, after)]
+        response = await self.plan(VALID_GROUP_OP, form=False, reason="发布与可见性变更")
+        self.assertEqual(response.status_code, 200, response.text)
+        line = response.json()["confirm"]["model_groups"]
+        self.assertEqual(
+            line,
+            "模型组属性 / 发布可见性变更，不直接改变客户端模型路由"
+            "（对外发布：已发布 → 未发布；可见性：所有组织可见 → 仅选定组织可见；可见组织：无 → org-a）",
+            line,
+        )
+        self.assertNotIn("没有匹配的模型组", line)
+
+    async def test_d1_confirm_model_groups_new_group_before_null_uses_none_to_current(self):
+        after = {"published": True, "visibility_mode": "selected", "visible_orgs": ["org-a"]}
+        self.plan_changes = [group_change(None, after)]
+        response = await self.plan(VALID_GROUP_OP, form=False, reason="新建模型组")
+        self.assertEqual(response.status_code, 200, response.text)
+        line = response.json()["confirm"]["model_groups"]
+        self.assertEqual(
+            line,
+            "模型组属性 / 发布可见性变更，不直接改变客户端模型路由"
+            "（对外发布：无 → 已发布；可见性：无 → 仅选定组织可见；可见组织：无 → org-a）",
+            "新建 before=null 按「无 → 当前值」展示，不伪造改前值",
+        )
+
+    async def test_d1_confirm_model_groups_other_ops_unchanged(self):
+        from server.system import write_confirm as wc
+
+        self.assertEqual(wc._describe_plan_model_groups([{"op": "setting.upsert"}], {}), "不涉及（这份变更改的是统计设置）")
+        self.assertNotIn("模型组属性", wc._describe_plan_model_groups([{"op": "setting.upsert"}], {}))
+        provider = {"op": "provider.upsert", "id": "deepseek", "before": {}, "after": {}}
+        self.assertEqual(
+            wc._describe_plan_model_groups([provider], {"model_groups": ["deepseek-flash"], "organizations": []}),
+            "deepseek-flash",
+            "非模型组操作沿用原影响面投影，显示受影响模型组列表",
+        )

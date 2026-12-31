@@ -7,14 +7,15 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
+import { allocatePort, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
 
 const { adminBase: BASE } = validateBaseEnv();
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
-const UP_OK = 19011;
-const UP_AUTH = 19012;
-const UP_BADREQ = 19013;
+// 三个假上游用系统分配的空闲端口，避开正式验收 slot、生产管理面与本次回归自身地址
+const UP_OK = await allocatePort();
+const UP_AUTH = await allocatePort();
+const UP_BADREQ = await allocatePort();
 const LOG_OK = tmpFile("probe-upstream-ok.log");
 const LOG_AUTH = tmpFile("probe-upstream-auth.log");
 const LOG_BADREQ = tmpFile("probe-upstream-badreq.log");

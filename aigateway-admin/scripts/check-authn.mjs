@@ -20,9 +20,9 @@ const BAD_DB = path.join(TMP, "bad-admin-db"); // 目录，不能作为 SQLite �
 fs.mkdirSync(BAD_DB, { recursive: true });
 const LOG_FILE = path.join(TMP, "admin.log");
 const PORT = await allocatePort();
-const BAD_PORT = PORT + 1;
-const MULTI_PORT = PORT + 2;
-const RL_PORT = PORT + 3;
+const BAD_PORT = await allocatePort();
+const MULTI_PORT = await allocatePort();
+const RL_PORT = await allocatePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const GATEWAY_ADMIN = "gw-" + crypto.randomBytes(16).toString("hex");
 const children = [];

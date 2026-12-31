@@ -1,18 +1,20 @@
-import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
-import { clearDateTime, inspectDateTimePicker, setDateTime } from "./date-time-helper.mjs";
 // M4.1–M4.3 的回归：签发（明文只出现一次）、列表（前缀 / 状态 / 近况）、到期即 401、吊销立即 401、
 // 校验类拒绝、重放不重签、明文零留存，以及老库（缺到期列）与「网关看不到到期列就拦」。
 // 全部走真实链路：界面或接口产出变更文档 → 管理面 → 网关二进制落库 → 用明文请求网关。
 // 用法：先 scripts/dev-gateway.sh、scripts/dev-admin.sh 起好常驻环境，再 node scripts/check-keys.mjs
 // 脚本输出里不打印任何明文，只打印它的长度和出现次数。
-import { chromium } from "playwright";
-import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
+import { clearDateTime, inspectDateTimePicker, setDateTime } from "./date-time-helper.mjs";
+import { chromium } from "./browser-runtime.mjs";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { allocatePort, validateBaseEnv } from "./regression-runtime.mjs";
 import { postConfirmInPage } from "./confirm-helper.mjs";
-import { freePort, gatewayBase, tempDir, nowAnchor, utcSeconds, HOUR_MS, DAY_MS } from "./test-resources.mjs";
+import { tempDir, nowAnchor, utcSeconds, HOUR_MS, DAY_MS } from "./test-resources.mjs";
+
 const TMP_ARTIFACTS = tempDir("agw-m4");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -29,10 +31,9 @@ const pick = (name) =>
   (new RegExp("^export " + name + "=(.*)$", "m").exec(env) || [])[1]?.trim().replace(/^['"]|['"]$/g, "") ?? "";
 const BIN = pick("GATEWAY_BIN");
 
-const BASE = process.env.AGW_ADMIN_BASE ?? process.env.AGW_ADMIN_URL ?? "http://localhost:8788";
+const { adminBase: BASE, gatewayBase: GW } = validateBaseEnv();
 const TMP = tempDir("agw-m4");
-const GW = gatewayBase();
-const UP_PORT = await freePort(); // 本机假上游：对任何请求都回 200
+const UP_PORT = await allocatePort(); // 本机假上游：对任何请求都回 200
 // 相对当前时刻生成到期时间（已过期 / 未来到期 / 宽限截止），不硬编码绝对日期。
 const ANCHOR = nowAnchor();
 const PAST_AT = utcSeconds(ANCHOR - HOUR_MS);

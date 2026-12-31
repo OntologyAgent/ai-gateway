@@ -94,6 +94,23 @@ pub async fn import(path: &str, dry_run: bool) -> Result<serde_json::Value, Stri
 }
 
 async fn import_with(pool: &SqlitePool, dry_run: bool) -> Result<serde_json::Value, String> {
+    import_with_source(pool, dry_run, &|name| std::env::var(name).ok(), &|| {
+        SecretBox::from_env().map_err(|error| error.to_string())
+    })
+    .await
+}
+
+/// 凭据来源与总钥匙都由调用方传入，便于测试注入；生产路径 `import_with` 只读环境。
+async fn import_with_source<F, K>(
+    pool: &SqlitePool,
+    dry_run: bool,
+    lookup_env: &F,
+    secret_box: &K,
+) -> Result<serde_json::Value, String>
+where
+    F: Fn(&str) -> Option<String>,
+    K: Fn() -> Result<SecretBox, String>,
+{
     let columns = columns_of(pool, "providers").await?;
     let missing: Vec<&str> = CREDENTIAL_COLUMNS
         .iter()
@@ -125,8 +142,8 @@ async fn import_with(pool: &SqlitePool, dry_run: bool) -> Result<serde_json::Val
             skipped.push(json!({ "id": id, "reason": "credential_ref 为空，没有可导入的来源" }));
             continue;
         }
-        match std::env::var(name) {
-            Ok(value) if !value.trim().is_empty() => {
+        match lookup_env(name) {
+            Some(value) if !value.trim().is_empty() => {
                 pending.push((id, value.trim().to_string()));
             }
             _ => skipped.push(json!({ "id": id, "reason": format!("环境变量 {name} 没设或为空") })),
@@ -144,7 +161,7 @@ async fn import_with(pool: &SqlitePool, dry_run: bool) -> Result<serde_json::Val
         }));
     }
 
-    let keys = SecretBox::from_env().map_err(|error| error.to_string())?;
+    let keys = secret_box()?;
 
     if dry_run {
         for (id, secret) in &pending {
@@ -241,12 +258,23 @@ mod tests {
         pool
     }
 
+    fn injected_key() -> Result<SecretBox, String> {
+        SecretBox::from_key_text(&"cd".repeat(32)).map_err(|error| error.to_string())
+    }
+
+    fn injected_env(name: &str) -> Option<String> {
+        match name {
+            "IMPORT_TEST_KEY" => Some("sk-import-abcdefghijklmnop".to_string()),
+            _ => None,
+        }
+    }
+
     #[tokio::test]
     async fn imports_from_env_and_verifies_the_ciphertext() {
-        std::env::set_var("AGW_KEK", "cd".repeat(32));
-        std::env::set_var("IMPORT_TEST_KEY", "sk-import-abcdefghijklmnop");
         let pool = pool().await;
-        let report = import_with(&pool, false).await.expect("导入");
+        let report = import_with_source(&pool, false, &injected_env, &injected_key)
+            .await
+            .expect("导入");
         assert_eq!(report["ok"], json!(true));
         assert_eq!(report["imported"].as_array().unwrap().len(), 1);
         assert!(report["skipped"].as_array().unwrap().is_empty());
@@ -258,7 +286,7 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        let keys = SecretBox::from_env().expect("钥匙");
+        let keys = injected_key().expect("钥匙");
         assert_eq!(
             keys.open(&ciphertext).expect("解开"),
             "sk-import-abcdefghijklmnop"
@@ -267,14 +295,15 @@ mod tests {
 
     #[tokio::test]
     async fn missing_env_is_skipped_not_an_error() {
-        std::env::set_var("AGW_KEK", "cd".repeat(32));
         let pool = pool().await;
-        // 换成一个肯定不存在的变量名：两个测试并行跑，不能共用同一个环境变量。
+        // 换成一个肯定不存在的变量名：测试注入的环境里没有它。
         sqlx::query("UPDATE providers SET credential_ref = 'IMPORT_TEST_MISSING_KEY'")
             .execute(&pool)
             .await
             .unwrap();
-        let report = import_with(&pool, true).await.expect("预览");
+        let report = import_with_source(&pool, true, &injected_env, &injected_key)
+            .await
+            .expect("预览");
         assert_eq!(report["ok"], json!(true));
         assert_eq!(report["imported"].as_array().unwrap().len(), 0);
         assert_eq!(report["skipped"].as_array().unwrap().len(), 1);

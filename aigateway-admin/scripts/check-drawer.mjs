@@ -1,4 +1,6 @@
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
+import { tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
+validateBaseEnv();
 
 const browser = await chromium.launch({ channel: "chrome" });
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
@@ -21,7 +23,7 @@ const before = await read();
 await page.getByLabel("打开 Agent").click();
 await page.waitForTimeout(500);
 const opened = await read();
-await page.screenshot({ path: "/tmp/drawer-open-1280.png" });
+await page.screenshot({ path: tmpFile("drawer-open-1280.png") });
 await page.keyboard.press("Escape");
 await page.waitForTimeout(400);
 const closed = await read();

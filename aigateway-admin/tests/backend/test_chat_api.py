@@ -21,6 +21,7 @@ from server.chat import logs as chat_logs
 from server.chat import routes as chat_routes
 from server.chat import tools as chat_tools
 from server.chat import write as chat_write
+from tests.backend.portal_fixture import expected_chat_tool_count
 
 TODAY = datetime.now(timezone.utc).date().isoformat()
 
@@ -148,6 +149,7 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(info.status_code, 200, info.text)
         body = info.json()
         self.assertFalse(body["configured"])
+        self.assertEqual(len(body["tools"]), expected_chat_tool_count("platform_admin"))
         self.assertEqual(len(body["tools"]), len(chat_tools.DECLARATIONS) + len(chat_write.WRITE_KINDS) + 1)
         expected_tools = [item["function"]["name"] for item in chat_routes._tool_schemas("platform_admin")]
         self.assertEqual(body["tools"], expected_tools, "/api/chat/info 工具清单应与当前角色裁剪结果一致")
@@ -204,6 +206,7 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
         readonly_info = await self.client.get("/api/chat/info")
         self.assertEqual(readonly_info.status_code, 200, readonly_info.text)
         readonly_tools = readonly_info.json()["tools"]
+        self.assertEqual(len(readonly_tools), expected_chat_tool_count("internal_readonly"))
         expected_readonly = [
             item["function"]["name"]
             for item in chat_tools.tool_schemas()

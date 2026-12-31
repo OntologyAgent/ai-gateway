@@ -10,6 +10,7 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import logging
+import math
 import re
 import sqlite3
 import threading
@@ -77,6 +78,38 @@ ERROR_TEXT = {
     "inference_key_not_accepted": "推理密钥不能查询余额",
     "custom_required": "自定义接入方需要自行实现余额查询",
     "unsupported": "模板声明不支持余额查询",
+    "forbidden": "没有权限查询上游余额",
+    "unauthorized": "会话已失效，请重新登录",
+}
+
+# 与页面（src/lib/providerBalance.ts）同口径的原因、支持状态与窗口状态文案。
+UNSUPPORTED_REASON_TEXT = {
+    "unknown_preset": "接入方模板不存在",
+    "no_adapter": "这个模板没有声明余额能力",
+    "no_public_api": "上游没有公开余额接口",
+    "requires_admin_key": "需要管理员密钥才能查询",
+    "requires_cloud_credentials": "需要云账号凭证才能查询",
+    "inference_key_not_accepted": "推理密钥不能查询余额",
+    "custom_required": "自定义接入方需要自行实现余额查询",
+    "no_active_plan": "当前没有有效套餐",
+    "gateway_endpoint_missing": "网关版本较旧，还没有余额查询接口",
+    "presets_unavailable": "暂时读不到网关模板目录",
+    "unsupported": "模板声明不支持余额查询",
+}
+
+SUPPORT_TEXT = {
+    "supported": "支持",
+    "experimental": "实验性支持",
+    "unsupported": "不支持",
+    "unknown": "能力未知",
+}
+
+POOL_STATE_TEXT = {
+    "ok": "正常",
+    "high": "偏高",
+    "exhausted": "已用尽",
+    "unlimited": "无限",
+    "unknown": "未知",
 }
 
 # 这些错误来自管理面到网关的链路或登记配置，不是上游余额结果，不写入历史快照
@@ -98,6 +131,189 @@ _LOGGER = logging.getLogger("aigateway.admin")
 
 def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def support_label(support: Any) -> str:
+    if not isinstance(support, str) or not support:
+        return "能力未知"
+    return SUPPORT_TEXT.get(support, support)
+
+
+def unsupported_reason_text(code: Any) -> str:
+    key = code.strip() if isinstance(code, str) else ""
+    if key and key in UNSUPPORTED_REASON_TEXT:
+        return UNSUPPORTED_REASON_TEXT[key]
+    if key and key in ERROR_TEXT:
+        return ERROR_TEXT[key]
+    if key:
+        return "不支持查询上游余额（%s）" % key
+    return "不支持查询上游余额"
+
+
+def error_text(code: Any, upstream_status: Any = None) -> str:
+    key = code.strip() if isinstance(code, str) else ""
+    status = _safe_int(upstream_status)
+    if key == "balance_http_error" and status is not None:
+        return "上游余额接口返回错误（HTTP %d）" % status
+    if key and key in ERROR_TEXT:
+        return ERROR_TEXT[key]
+    if key:
+        return "余额查询失败（%s）" % key
+    if status is not None:
+        return "余额查询失败（HTTP %d）" % status
+    return "余额查询失败"
+
+
+def _finite_number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) if math.isfinite(value) else None
+    if isinstance(value, str) and value.strip():
+        try:
+            number = float(value.strip())
+        except ValueError:
+            return None
+        return number if math.isfinite(number) else None
+    return None
+
+
+def _clamp_percent(value: Any) -> int | float | None:
+    number = _finite_number(value)
+    if number is None:
+        return None
+    clamped = min(100.0, max(0.0, number))
+    rounded = math.floor(clamped * 10 + 0.5) / 10
+    return int(rounded) if rounded == int(rounded) else rounded
+
+
+def format_percent(value: Any) -> str:
+    clamped = _clamp_percent(value)
+    if clamped is None:
+        return "—"
+    if clamped == int(clamped):
+        return "%d%%" % int(clamped)
+    return "%.1f%%" % clamped
+
+
+def pool_window_label(window: Any) -> str:
+    raw = window.strip() if isinstance(window, str) else ""
+    key = raw.lower()
+    if not key:
+        return "额度"
+    if key in ("5h", "5_hour", "5_hours"):
+        return "5h"
+    if key in ("weekly", "week", "7d"):
+        return "周"
+    if key in ("daily", "day", "24h"):
+        return "日"
+    if key in ("monthly", "month"):
+        return "月"
+    if key in ("month_total", "monthly_total"):
+        return "月总额度"
+    if key in ("month_code", "monthly_code"):
+        return "月编程额度"
+    if key in ("hourly", "1h"):
+        return "小时"
+    return raw
+
+
+def pool_used_percent(pool: Any) -> int | float | None:
+    if not isinstance(pool, dict):
+        return None
+    unit = str(pool.get("unit") or "").strip().lower()
+    used = _finite_number(pool.get("used"))
+    remaining = _finite_number(pool.get("remaining"))
+    limit = _finite_number(pool.get("limit"))
+    if unit == "%":
+        if used is not None:
+            return _clamp_percent(used)
+        if remaining is not None:
+            return _clamp_percent(100 - remaining)
+        return None
+    if used is not None and limit is not None and limit > 0:
+        return _clamp_percent(used / limit * 100)
+    if used is not None and remaining is not None:
+        total = used + remaining
+        if total > 0:
+            return _clamp_percent(used / total * 100)
+    if remaining is not None and limit is not None and limit > 0:
+        return _clamp_percent(100 - remaining / limit * 100)
+    return None
+
+
+def pool_remaining_percent(pool: Any) -> int | float | None:
+    if not isinstance(pool, dict):
+        return None
+    unit = str(pool.get("unit") or "").strip().lower()
+    used = _finite_number(pool.get("used"))
+    remaining = _finite_number(pool.get("remaining"))
+    limit = _finite_number(pool.get("limit"))
+    if unit == "%":
+        if remaining is not None:
+            return _clamp_percent(remaining)
+        if used is not None:
+            return _clamp_percent(100 - used)
+        return None
+    if remaining is not None and limit is not None and limit > 0:
+        return _clamp_percent(remaining / limit * 100)
+    if used is not None and remaining is not None:
+        total = used + remaining
+        if total > 0:
+            return _clamp_percent(remaining / total * 100)
+    used_percent = pool_used_percent(pool)
+    return None if used_percent is None else _clamp_percent(100 - used_percent)
+
+
+def pool_state(pool: Any) -> str:
+    if not isinstance(pool, dict):
+        return "unknown"
+    if pool.get("unlimited") is True:
+        return "unlimited"
+    remaining = _finite_number(pool.get("remaining"))
+    used = pool_used_percent(pool)
+    if remaining is not None and remaining <= 0:
+        return "exhausted"
+    if used is not None and used >= 100:
+        return "exhausted"
+    if pool.get("state") == "exhausted":
+        return "exhausted"
+    if used is not None and used >= 80:
+        return "high"
+    if used is None:
+        return "unknown"
+    return "ok"
+
+
+def pool_reset_text(pool: Any) -> str:
+    if not isinstance(pool, dict):
+        return "重置时间未知"
+    if pool.get("unlimited") is True:
+        return "不设重置"
+    reset_at = pool.get("reset_at")
+    if isinstance(reset_at, str) and reset_at.strip():
+        return reset_at.strip()
+    return "重置时间未知"
+
+
+def derive_quota_windows(pools: Any) -> list[dict[str, Any]]:
+    """按白名单原始字段生成对话与 A2UI 共用的额度窗口派生字段。"""
+    windows: list[dict[str, Any]] = []
+    for pool in pools if isinstance(pools, list) else []:
+        if not isinstance(pool, dict):
+            continue
+        item = {
+            field: pool[field]
+            for field in balance_history.QUOTA_POOL_FIELDS
+            if field in pool
+        }
+        item["window_label"] = pool_window_label(pool.get("window"))
+        item["used_percent"] = pool_used_percent(pool)
+        item["remaining_percent"] = pool_remaining_percent(pool)
+        item["state_text"] = POOL_STATE_TEXT[pool_state(pool)]
+        item["reset_text"] = pool_reset_text(pool)
+        windows.append(item)
+    return windows
 
 
 def _log_warning(event: str, exc: BaseException | None = None) -> None:

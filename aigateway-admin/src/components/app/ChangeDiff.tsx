@@ -2,6 +2,7 @@ import { cn } from "@/lib/utils";
 import { utcStamp } from "@/lib/time";
 import { changedFields, fieldLabel, formatValue, opLabels, operationLabel } from "@/components/app/changeFormat";
 import type { ChangeImpactInfo, ChangeRow } from "@/lib/changes";
+import { modelGroupChangeLines } from "@/lib/impact";
 
 /** M2.8 / M8.2 的影响面：模型组、组织、密钥数量。
  *
@@ -241,6 +242,29 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
     return (
       <div className="rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2 text-[length:var(--text-section-title)] leading-relaxed text-warn">
         影响面算不出来（{why}）。算不出谁会受影响，这份变更不能确认。{advice}
+      </div>
+    );
+  }
+
+  // 模型组属性 / 发布可见性变更：只改模型组自身配置，不直接改变客户端模型路由
+  if (
+    impact &&
+    impact.available &&
+    changes.length > 0 &&
+    changes.every((change) => change.op.startsWith("model_group."))
+  ) {
+    const lines = modelGroupChangeLines(changes);
+    return (
+      <div className="space-y-1.5 rounded-ctl border border-border bg-white/60 px-3 py-2.5 text-[length:var(--text-table)] leading-relaxed text-ink-2">
+        <div>
+          <span className="text-faint">模型组属性 / 发布可见性变更，不直接改变客户端模型路由。</span>
+        </div>
+        {lines.map((line) => (
+          <div key={line}>{line}</div>
+        ))}
+        <p className="text-[length:var(--text-caption)] text-faint">
+          确认并重载后按新的模型组属性、对外发布与可见范围生效。
+        </p>
       </div>
     );
   }

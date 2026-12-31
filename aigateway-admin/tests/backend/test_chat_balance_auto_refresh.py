@@ -465,6 +465,8 @@ class BalanceAutoRefreshToolTests(unittest.TestCase):
                 "provider_id", "provider_name", "enabled", "support", "unsupported_reason",
                 "latest_status", "fetched_at", "error_code", "last_success_at",
                 "balances", "quota_pools",
+                # #182：list_provider_balances 行在现有字段上补充四个展示字段（与 #182 测试 DERIVED_182_KEYS 一致）
+                "support_label", "unsupported_reason_text", "error_text", "quota_windows",
             },
         )
         self.assertEqual(row["balances"][0]["remaining"], "56.78")

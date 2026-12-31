@@ -2,24 +2,26 @@
 // 覆盖角色创建与默认值、权限矩阵 8 角色 × 35 动作接口、各角色代表接口与写操作守卫、未登记路由默认拒绝、
 // 对话工具按动作裁剪、改角色撤销会话与审计、最后平台超管保护、审计类别过滤、界面裁剪与权限对照页。
 // 不打印任何口令、会话 Cookie 或邀请令牌明文。用法：npm run build && node scripts/check-permissions.mjs
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
+import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
 import { requestWithConfirm } from "./confirm-helper.mjs";
-import { freePort, unreachableUrl, nowAnchor, utcSeconds, DAY_MS } from "./test-resources.mjs";
+import { unreachableUrl, nowAnchor, utcSeconds, DAY_MS } from "./test-resources.mjs";
+
+validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PYTHON = process.env.PYTHON || path.join(ROOT, ".venv/bin/python");
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "agw-perms-"));
+const TMP = createTempDir("agw-perms-");
 const ADMIN_DB = path.join(TMP, "admin.db");
 const KEY_DB = path.join(TMP, "keys.db");
 const REGISTRY_DB = path.join(TMP, "reg.db");
 const LOG_FILE = path.join(TMP, "admin.log");
-const PORT = await freePort();
+const PORT = await allocatePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const GATEWAY_ADMIN = "gw-" + crypto.randomBytes(16).toString("hex");
 const children = [];

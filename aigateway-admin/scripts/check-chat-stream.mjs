@@ -3,20 +3,21 @@
 // 覆盖：慢速流式点停止后显示「已停止」、文本不再增长、日志为 cancelled 且含部分回答、刷新后仍可见且可继续；
 // 流式分片正常收尾；流式 429/401/5xx 人话收尾无泄漏；未配置密钥时输入可发送、错误提示人话且可继续发送。
 import { ensureTestAccount, loginAdmin } from "./login-helper.mjs";
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+const { gatewayBase: GATEWAY_BASE } = validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const WORK = fs.mkdtempSync(path.join(os.tmpdir(), "m227-chat-stream-"));
+const WORK = createTempDir("m227-chat-stream-");
 const ADMIN_DB = path.join(WORK, "admin.db");
 process.env.ADMIN_DB = ADMIN_DB;
-const FAKE_PORT = 18096;
-const STREAM_PORT = 8796;
-const NO_KEY_PORT = 8797;
+const FAKE_PORT = await allocatePort();
+const STREAM_PORT = await allocatePort();
+const NO_KEY_PORT = await allocatePort();
 const STREAM_KEY = "sk-chat227-stream-secret-0123456789";
 const SLOW_QUESTION = "慢速回答，请慢慢输出";
 const children = [];
@@ -36,7 +37,7 @@ const commonEnv = (extra) => ({
   ADMIN_DB,
   ADMIN_MAIL_WORKER_DISABLED: "1",
   ONBOARDING_RETRY_WORKER_DISABLED: "1",
-  GATEWAY_BASE_URL: "http://127.0.0.1:18080",
+  GATEWAY_BASE_URL: GATEWAY_BASE,
   GATEWAY_ADMIN_TOKEN: "",
   GATEWAY_BIN: "",
   GATEWAY_REGISTRY_SQLITE_PATH: path.join(WORK, "reg.db"),

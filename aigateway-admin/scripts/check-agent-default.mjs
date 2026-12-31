@@ -1,4 +1,6 @@
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
+import { tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
+validateBaseEnv();
 const browser = await chromium.launch({ channel: "chrome" });
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
 await page.goto((process.env.AGW_WEB_BASE ?? "http://localhost:5177") + "/upstreams", { waitUntil: "networkidle" });
@@ -16,7 +18,7 @@ const read = () => page.evaluate(() => {
 });
 
 const initial = await read();
-await page.screenshot({ path: "/tmp/agent-default-open-1280.png" });
+await page.screenshot({ path: tmpFile("agent-default-open-1280.png") });
 await page.keyboard.press("Escape");
 await page.waitForTimeout(500);
 const afterClose = await read();

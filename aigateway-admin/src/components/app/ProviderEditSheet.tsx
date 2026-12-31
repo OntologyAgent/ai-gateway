@@ -42,7 +42,7 @@ export function ProviderEditSheet({
   const [apiKeyUrl, setApiKeyUrl] = useState("");
   const [sortOrder, setSortOrder] = useState("");
   const [enabled, setEnabled] = useState("1");
-  const [fieldErrors, setFieldErrors] = useState<{ name?: string; type?: string; logoColor?: string; sort?: string; website?: string; apiKeyUrl?: string }>({});
+  const [fieldErrors, setFieldErrors] = useState<{ name?: string; type?: string; logo?: string; logoColor?: string; sort?: string; website?: string; apiKeyUrl?: string }>({});
   const [spec, setSpec] = useState<FormSpec | null>(null);
 
   useEffect(() => {
@@ -119,6 +119,7 @@ export function ProviderEditSheet({
       setFieldErrors({
         name: mapped.name,
         type: mapped.type,
+        logo: mapped.logo,
         logoColor: mapped.logo_color,
         sort: mapped.sort_order,
         website: mapped.website,
@@ -194,7 +195,7 @@ export function ProviderEditSheet({
           </FormField>
 
           <div className="space-y-1.5">
-            <Label className="text-[length:var(--text-table)] text-ink-2">图标</Label>
+            <Label htmlFor="pv-logo" className="text-[length:var(--text-table)] text-ink-2">图标</Label>
             <div className="grid grid-cols-6 gap-1.5">
               <button
                 type="button"
@@ -222,6 +223,22 @@ export function ProviderEditSheet({
                 </button>
               ))}
             </div>
+            <Input
+              id="pv-logo"
+              value={logo}
+              onChange={(e) => setLogo(e.target.value.trim())}
+              placeholder="也可以手填图标名，如 sparkles"
+              maxLength={64}
+              spellCheck={false}
+              aria-invalid={fieldErrors.logo ? true : undefined}
+              aria-describedby={fieldErrors.logo ? "pv-logo-error" : undefined}
+              className="h-8 w-[200px] rounded-ctl font-mono text-[length:var(--text-control)]"
+            />
+            {fieldErrors.logo ? (
+              <p id="pv-logo-error" role="alert" className="text-[length:var(--text-caption)] text-destructive">
+                {fieldErrors.logo}
+              </p>
+            ) : null}
           </div>
 
           <div className="space-y-1.5">

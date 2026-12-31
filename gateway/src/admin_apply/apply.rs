@@ -4,6 +4,7 @@ use super::*;
 
 /// 事务里写一条操作。`issued` 是签发操作定下来的材料（编号、哈希、明文）——只有 apply 才有，
 /// 其它操作不看它。
+/// 总钥匙来源固定读环境的普通路径；生产与既有调用方都用它。
 pub(super) async fn apply_op(
     conn: &mut sqlx::SqliteConnection,
     op: &Op,
@@ -11,6 +12,23 @@ pub(super) async fn apply_op(
     issued: Option<&KeyDraft>,
     actor: &str,
 ) -> Result<(), sqlx::Error> {
+    apply_op_with_secret(conn, op, display, issued, actor, &|| {
+        crate::secret_box::SecretBox::from_env()
+    })
+    .await
+}
+
+pub(super) async fn apply_op_with_secret<F>(
+    conn: &mut sqlx::SqliteConnection,
+    op: &Op,
+    display: DisplayColumns,
+    issued: Option<&KeyDraft>,
+    actor: &str,
+    secret_box: &F,
+) -> Result<(), sqlx::Error>
+where
+    F: Fn() -> Result<crate::secret_box::SecretBox, crate::secret_box::SecretBoxError>,
+{
     match op {
         Op::ProviderUpsert {
             id,
@@ -53,8 +71,7 @@ pub(super) async fn apply_op(
             }
         }
         Op::ProviderSetSecret { id, secret } => {
-            let keys = crate::secret_box::SecretBox::from_env()
-                .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+            let keys = secret_box().map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
             let ciphertext = keys
                 .seal(secret)
                 .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
@@ -975,8 +992,7 @@ pub(super) async fn apply_op(
                 crate::mcp_bridge::policy::normalize_origin_entry(origin).map_err(|message| {
                     sqlx::Error::Protocol(format!("{REJECTED_PREFIX}MCP 凭证来源非法：{message}"))
                 })?;
-            let keys = crate::secret_box::SecretBox::from_env()
-                .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+            let keys = secret_box().map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
             let ciphertext = keys
                 .seal(secret)
                 .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
@@ -1214,6 +1230,18 @@ pub(super) async fn apply_op(
     Ok(())
 }
 pub(super) async fn apply(pool: &SqlitePool, doc: &ChangeDoc) -> Result<Report, sqlx::Error> {
+    apply_with_secret(pool, doc, &|| crate::secret_box::SecretBox::from_env()).await
+}
+
+/// 总钥匙来源由调用方传入，便于测试注入；生产路径 `apply` 只从环境读。
+pub(super) async fn apply_with_secret<F>(
+    pool: &SqlitePool,
+    doc: &ChangeDoc,
+    secret_box: &F,
+) -> Result<Report, sqlx::Error>
+where
+    F: Fn() -> Result<crate::secret_box::SecretBox, crate::secret_box::SecretBoxError>,
+{
     ensure_audit(pool).await?;
     let hash = payload_hash(doc);
     // 分类与结果在入口已经校验过；这里再算一次，是为了测试直接调用时也有值。
@@ -1270,7 +1298,7 @@ pub(super) async fn apply(pool: &SqlitePool, doc: &ChangeDoc) -> Result<Report, 
     }
 
     for op in &doc.ops {
-        apply_op(&mut tx, op, display, None, &doc.actor).await?;
+        apply_op_with_secret(&mut tx, op, display, None, &doc.actor, secret_box).await?;
     }
     tx.commit().await?;
 

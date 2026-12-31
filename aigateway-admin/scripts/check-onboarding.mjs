@@ -3,16 +3,18 @@
 // 邮件验证、默认开通）、组织 / 团队邀请生命周期（重发失效、撤销、已有账号与新账号接受）、复制链接、
 // 发信失败降级与重试、开通任务失败与幂等重试、权限拒绝、审计与零明文。
 // 不打印任何密码、一次性令牌、SMTP 授权码或 ADMIN_MAIL_SECRET_KEY。用法：npm run build && node scripts/check-onboarding.mjs
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
+import { createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
 import { requestWithConfirm } from "./confirm-helper.mjs";
 import { unreachableUrl } from "./test-resources.mjs";
+
+validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = path.join(ROOT, "dist");
@@ -33,7 +35,7 @@ function resolvePython() {
 }
 
 const PYTHON = resolvePython();
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "agw-onboarding-"));
+const TMP = createTempDir("agw-onboarding-");
 const ADMIN_DB = path.join(TMP, "admin.db");
 const KEYS_DB = path.join(TMP, "keys.db");
 const REGISTRY_DB = path.join(TMP, "registry.db");

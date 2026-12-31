@@ -1,5 +1,3 @@
-import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
-import { setDateTime } from "./date-time-helper.mjs";
 // V1.2 WP0：模型价格表迁入管理库(ADMIN_DB) v5 与登记库 v7 移除价格表的端到端回归。
 // 覆盖：旧登记库有价格数据而管理库为空时（/api/prices 503、页面提示迁移、计划拒绝、无写按钮）
 // → 价格迁移 CLI（--plan 不写、迁入后行数与哈希一致、重复执行幂等、数据不一致拒绝覆盖）
@@ -14,24 +12,28 @@ import { setDateTime } from "./date-time-helper.mjs";
 // → V1.2 WP2/WP3/WP4：平台费、积分包与账本、订阅套餐与持有（目录版本化、持有实例、试算、页面发布 v3 + 二次认证）
 // → 价格表页面列表/版本历史/发布新版本表单/确认框密码验证 → 对话 list_prices、propose_price_publish、list_price_rules 与 propose_price_rule_publish（由 check-chat 覆盖）。
 // 全部走真实链路：临时 uvicorn + 临时登记库 / 管理库 + 价格迁移 CLI + 网关二进制 migrate + Playwright。
-import { chromium } from "playwright";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
+import { setDateTime } from "./date-time-helper.mjs";
+import { chromium } from "./browser-runtime.mjs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { freePort, unreachableUrl, nowAnchor, utcSeconds, MINUTE_MS, HOUR_MS, DAY_MS } from "./test-resources.mjs";
+import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+import { unreachableUrl, nowAnchor, utcSeconds, MINUTE_MS, HOUR_MS, DAY_MS } from "./test-resources.mjs";
+
+validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
 const BIN = process.env.AGW_GATEWAY_BIN ?? path.join(GW, "target", "debug", "ai-gateway-passthrough");
-const WORK = fs.mkdtempSync(path.join(os.tmpdir(), "agw-prices-"));
+const WORK = createTempDir("agw-prices-");
 const REGISTRY_DB = path.join(WORK, "reg.db");
 const ADMIN_DB = path.join(WORK, "admin.db");
 const LOG_FILE = path.join(WORK, "admin.log");
 const BACKUPS = path.join(WORK, "backups");
-const PORT = await freePort();
+const PORT = await allocatePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const GATEWAY_ADMIN = "prices-regress-" + crypto.randomBytes(8).toString("hex");
 const children = [];

@@ -1,6 +1,7 @@
 import { loginAdmin } from "./login-helper.mjs";
-import { chromium } from "playwright";
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+import { chromium } from "./browser-runtime.mjs";
+import { tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
+const { adminBase: BASE } = validateBaseEnv();
 const browser = await chromium.launch({ channel: "chrome" });
 const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();
 await page.goto(BASE + "/upstreams", { waitUntil: "networkidle" });
@@ -14,6 +15,6 @@ await page.getByLabel("基础地址").fill("http://api.example.com");
 await page.getByRole("button", { name: "预览变更" }).click();
 await page.waitForTimeout(1500);
 const dialogText = await page.evaluate(() => document.querySelector('[role="dialog"]')?.innerText.replace(/\n+/g, " | "));
-await page.screenshot({ path: "/tmp/a-rejected2.png" });
+await page.screenshot({ path: tmpFile("a-rejected2.png") });
 console.log(JSON.stringify({ dialogText: dialogText?.slice(0, 400) }, null, 2));
 await browser.close();

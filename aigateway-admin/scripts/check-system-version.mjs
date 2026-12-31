@@ -1,15 +1,17 @@
 import { loginAdmin } from "./login-helper.mjs";
 // M0.1：系统信息页的网关卡——版本、构建提交、启动时间、已运行。
 // 断言界面上的提交号与网关仓库当前状态逐字一致；网关不可达时如实显示原因。
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { allocatePort, tmpFile, validateBaseEnv } from "./regression-runtime.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(ROOT, "..", "gateway");
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
-const DEAD_BASE = "http://localhost:8793";
+const { adminBase: BASE } = validateBaseEnv();
+const DEAD_API_PORT = await allocatePort();
+const DEAD_BASE = "http://localhost:" + DEAD_API_PORT;
 
 // 界面应当显示的提交号：与 build.rs 同一套规则
 const sha = execFileSync("git", ["-C", GW, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
@@ -68,7 +70,7 @@ try {
     .locator("section", { has: page.getByRole("heading", { name: "网关", exact: true }) })
     .innerText()
     .then((t) => t.split("\n").filter((l) => l.startsWith("UTC "))[0] ?? null);
-  await page.screenshot({ path: "/tmp/m01-system-1440.png" });
+  await page.screenshot({ path: tmpFile("m01-system-1440.png") });
 
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.waitForTimeout(500);
@@ -76,10 +78,10 @@ try {
     const main = document.querySelector("main");
     return { scrollW: main?.scrollWidth, clientW: main?.clientWidth, body: document.body.scrollWidth };
   });
-  await page.screenshot({ path: "/tmp/m01-system-1280.png" });
+  await page.screenshot({ path: tmpFile("m01-system-1280.png") });
 
   // 网关不可达：另起一个指向死端口的管理面，页面应当显示原因而不是崩
-  const dead = spawn(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", "8793"], {
+  const dead = spawn(path.join(ROOT, ".venv", "bin", "uvicorn"), ["server.main:app", "--port", String(DEAD_API_PORT)], {
     cwd: ROOT,
     stdio: "ignore",
     env: {
@@ -103,7 +105,7 @@ try {
     out.unreachable = await page2
       .locator("section", { has: page2.getByRole("heading", { name: "网关", exact: true }) })
       .innerText();
-    await page2.screenshot({ path: "/tmp/m01-system-unreachable.png" });
+    await page2.screenshot({ path: tmpFile("m01-system-unreachable.png") });
   } finally {
     dead.kill("SIGTERM");
   }

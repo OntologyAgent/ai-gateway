@@ -108,8 +108,9 @@ EXPECTED_SENSITIVE_OPS = {
 
 class WriteKindsCoverageTests(unittest.TestCase):
     def test_all_74_write_kinds_have_form_spec_and_permission_action(self) -> None:
-        self.assertEqual(len(WRITE_KIND_ORDER), 78)
-        self.assertEqual(len(set(WRITE_KIND_ORDER)), 78)
+        # 不硬编码全集总数：以 WRITE_KIND_ORDER 为唯一清单，并断言 #78 新增表单已入册。
+        self.assertIn("routing_policy_update", WRITE_KIND_ORDER, "#78 路由策略写表单应纳入写表单全集")
+        self.assertEqual(len(WRITE_KIND_ORDER), len(set(WRITE_KIND_ORDER)))
         self.assertEqual(set(WRITE_KIND_ORDER), set(chat_write.WRITE_KINDS))
         self.assertEqual(set(WRITE_KIND_ORDER), set(perm.WRITE_KIND_ACTIONS))
         for kind in WRITE_KIND_ORDER:

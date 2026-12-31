@@ -19,7 +19,8 @@ const { keyCreateOp } = await import("../../src/lib/keys.ts");
 const { buildQuotaUpsertOp, emptyQuotaDraft } = await import("../../src/lib/quotaForm.ts");
 const { buildBillOp, buildBindingOp, buildUnbindOp, parseMoneyToMicros } = await import("../../src/lib/subscriptions.ts");
 
-// 议题 #121：页面与 ChatUI 双线写操作的 74 类全覆盖、页面入口一一对应守卫与代表类别一致性。
+// 议题 #121：页面与 ChatUI 双线写操作的全集全覆盖、页面入口一一对应守卫与代表类别一致性。
+// 全集清单从后端 WRITE_KIND_ORDER 动态解析，不硬编码总数（#78 起新增表单自动纳入）。
 const ADMIN_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const SRC_ROOT = join(ADMIN_ROOT, "src");
 
@@ -35,7 +36,7 @@ function readSrc(path) {
   return readFileSync(full, "utf8");
 }
 
-/** 从后端写表单注册表解析 74 类清单，保证前端守卫跟后端单一来源一致。 */
+/** 从后端写表单注册表解析写操作全集，保证前端守卫跟后端单一来源一致（不硬编码数量）。 */
 function backendWriteKinds() {
   const text = readRepo("server/chat/forms/__init__.py");
   const block = /WRITE_KIND_ORDER\s*=\s*\(([\s\S]*?)\n\)/.exec(text);
@@ -84,7 +85,7 @@ const PRICE_FIELDS = {
   note: "回归样本",
 };
 
-/** 74 类各一份合法表单样本；key 与 WRITE_KIND_ORDER 必须一一对应。 */
+/** 写表单全集各一份合法表单样本；key 与 WRITE_KIND_ORDER 必须一一对应。 */
 const VALID_SAMPLES = {
   org_upsert: { values: { id: "org-fin", kind: "internal", enabled: "true", name: "财务部", cost_center: "CC-1001" } },
   org_disable: { values: { id: "org-fin" } },
@@ -166,10 +167,11 @@ const VALID_SAMPLES = {
   mcp_policy_update: { values: { allowed_origins: "mcp.example.test\n127.0.0.1:8443", max_tool_rounds: "8", request_timeout_ms: "15000", max_retries: "1", failure_threshold: "5", open_cooldown_ms: "30000", half_open_successes: "2", half_open_permits: "1" } },
   mcp_credential_set: { values: { origin: "mcp.example.test", secret: "sk-test-mcp-credential" } },
   mcp_credential_remove: { values: { origin: "mcp.example.test" } },
+  routing_policy_update: { values: { failover_enabled: "false", allow_cross_provider: "false", candidate_order: "e2,e1", connect_timeout_ms: "1234", headers_timeout_ms: "2345", max_retries: "3", failure_threshold: "7", open_cooldown_ms: "888", half_open_successes: "4", half_open_permits: "2" } },
   usage_rebuild: { values: {} },
 };
 
-/** 74 类在管理面页面的入口：路由、页面文件、页面/组件内的可见入口标记。 */
+/** 写表单全集在管理面页面的入口：路由、页面文件、页面/组件内的可见入口标记。 */
 const PAGE_ENTRIES = {
   org_upsert: { route: "organizations", page: "pages/Organizations.tsx", marker: 'op: "org.upsert"' },
   org_disable: { route: "organizations", page: "pages/Organizations.tsx", marker: 'op: "org.disable"' },
@@ -248,6 +250,7 @@ const PAGE_ENTRIES = {
   mcp_policy_update: { route: "governance", page: "pages/Governance.tsx", marker: 'key: "mcp.policy"' },
   mcp_credential_set: { route: "governance", page: "pages/Governance.tsx", marker: 'op: "mcp_credential.set"' },
   mcp_credential_remove: { route: "governance", page: "pages/Governance.tsx", marker: 'op: "mcp_credential.remove"' },
+  routing_policy_update: { route: "governance", page: "pages/Governance.tsx", marker: "routing_policy_update" },
   usage_rebuild: { route: "system", page: "pages/System.tsx", marker: "重试重建日汇总" },
 };
 
@@ -263,10 +266,10 @@ function assertNoChatDependency(path, source) {
   }
 }
 
-test("AC-1 对话写表单 74 类全覆盖：每类都有处理器且产出预期结果", async () => {
+test("AC-1 对话写表单全集全覆盖：每类都有处理器且产出预期结果", async () => {
   const kinds = backendWriteKinds();
-  assert.equal(kinds.length, 78, "后端写表单注册表应为 78 类");
-  assert.deepEqual(Object.keys(VALID_SAMPLES).sort(), [...kinds].sort(), "78 类样本必须与 WRITE_KIND_ORDER 一一对应");
+  assert.ok(kinds.includes("routing_policy_update"), "后端写表单注册表应包含 #78 路由策略写表单");
+  assert.deepEqual(Object.keys(VALID_SAMPLES).sort(), [...kinds].sort(), "写表单样本必须与 WRITE_KIND_ORDER 一一对应");
 
   const chatFormOps = readSrc("lib/chatFormOps.ts");
   const outcomes = {};
@@ -319,10 +322,10 @@ test("AC-1 对话写表单 74 类全覆盖：每类都有处理器且产出预�
   }
 });
 
-test("AC-1 74 类写操作在管理面页面都有独立入口（页面 ↔ 对话表单一一对应守卫）", () => {
+test("AC-1 写操作全集在管理面页面都有独立入口（页面 ↔ 对话表单一一对应守卫）", () => {
   const kinds = backendWriteKinds();
-  assert.equal(kinds.length, 78);
-  assert.deepEqual(Object.keys(PAGE_ENTRIES).sort(), [...kinds].sort(), "页面入口映射必须恰好覆盖 78 类写表单");
+  assert.ok(kinds.includes("routing_policy_update"), "后端写表单注册表应包含 #78 路由策略写表单");
+  assert.deepEqual(Object.keys(PAGE_ENTRIES).sort(), [...kinds].sort(), "页面入口映射必须恰好覆盖写表单全集");
   const appSource = readSrc("App.tsx");
   const uniqueRoutes = new Set();
 

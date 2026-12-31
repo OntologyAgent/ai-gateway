@@ -14,6 +14,7 @@ import httpx
 
 import server.main as main
 from server.auth import context as auth_context
+from server.auth import permissions as perm
 from server.auth.store import AuthStore
 from server.chat import dsml
 from server.chat import logs as chat_logs
@@ -147,7 +148,7 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(info.status_code, 200, info.text)
         body = info.json()
         self.assertFalse(body["configured"])
-        self.assertEqual(len(body["tools"]), 133)
+        self.assertEqual(len(body["tools"]), len(chat_tools.DECLARATIONS) + len(chat_write.WRITE_KINDS) + 1)
         for name in (
             "list_organizations",
             "list_provider_balances",
@@ -199,7 +200,13 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
         readonly_info = await self.client.get("/api/chat/info")
         self.assertEqual(readonly_info.status_code, 200, readonly_info.text)
         readonly_tools = readonly_info.json()["tools"]
-        self.assertEqual(len(readonly_tools), 50)
+        expected_readonly = [
+            item["function"]["name"]
+            for item in chat_tools.tool_schemas()
+            if perm.evaluate("internal_readonly", perm.READ_TOOL_ACTIONS.get(item["function"]["name"], "")).allowed
+            and (item["function"]["name"] != "list_auth_events" or perm.audit_filter_for("internal_readonly") is None)
+        ]
+        self.assertEqual(len(readonly_tools), len(expected_readonly))
         self.assertFalse(any(name.startswith("propose_") for name in readonly_tools))
         for name in ("list_alerts", "list_quotas", "list_provider_balances", "list_tracking_sources", "list_tracking_runs"):
             self.assertIn(name, readonly_tools)
@@ -263,7 +270,7 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
             result = chat_tools.dispatch(name, args, role="platform_admin")
             self.assertTrue(result.get("ok"), (name, result))
         # 声明表里的每个只读工具都能被分发器找到（缺 handler 会返回“没有这个工具”）
-        self.assertEqual(len(chat_tools.DECLARATIONS), 54)
+        self.assertEqual({item["name"] for item in chat_tools.DECLARATIONS}, set(perm.READ_TOOL_ACTIONS))
         for item in chat_tools.DECLARATIONS:
             result = chat_tools.dispatch(item["name"], {}, role="platform_admin")
             self.assertIsInstance(result, dict, item["name"])

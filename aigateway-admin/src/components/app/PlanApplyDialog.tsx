@@ -101,6 +101,8 @@ export function PlanApplyDialog({
       .catch((e: Error) => {
         if (!alive) return;
         setPlanError(e.message);
+        // 计划被服务端拒绝（如字段校验 422）时也要结束当前段的加载态，露出服务端字段与原因。
+        setReportKey(segmentKey);
         setLoading(false);
       });
     return () => {

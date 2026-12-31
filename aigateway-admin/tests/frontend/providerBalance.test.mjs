@@ -1052,3 +1052,46 @@ test("错误文案解析：从响应体提取 error / status / gateway_status", 
   assert.equal(balanceErrorText({}, 500), "余额查询失败（HTTP 500）");
   assert.equal(balanceErrorText(null), "余额查询失败");
 });
+
+test("UT-FE-13 #189 模板声明驱动支持/实验性/不支持与失败不显示假 0", () => {
+  assert.deepEqual(presetBalanceSupport({ balance: {} }), { support: "unsupported", reason: "no_adapter" });
+  assert.deepEqual(presetBalanceSupport({ balance: { status: "future_mode" } }), {
+    support: "unsupported",
+    reason: "no_adapter",
+  });
+  assert.deepEqual(presetBalanceSupport({ balance: { status: "unsupported", reason: "custom_required" } }), {
+    support: "unsupported",
+    reason: "custom_required",
+  });
+
+  const experimental = providerBalanceSummary(
+    entry({ support: "experimental", latest: okLatest({ balance: { items: [cnyItem()] } }) }),
+  );
+  assert.equal(experimental.support, "experimental");
+  assert.equal(experimental.kind, "ok");
+  assert.ok(experimental.text.includes("12.34"));
+  assert.match(experimentalLabel(true), /实验性/);
+
+  const unsupported = providerBalanceSummary(
+    entry({ support: "unsupported", unsupported_reason: "no_adapter", latest: null }),
+  );
+  assert.equal(unsupported.kind, "unsupported");
+  assert.equal(unsupported.valueText, "这个模板没有声明余额能力");
+  assert.ok(unsupported.text.includes("这个模板没有声明余额能力"));
+  assert.ok(!unsupported.valueText.includes("0.00"));
+
+  const failed = providerBalanceSummary(
+    entry({
+      latest: okLatest({
+        status: "error",
+        error_code: "balance_parse_failed",
+        balance: { items: [] },
+        quota: { pools: [] },
+      }),
+    }),
+  );
+  assert.equal(failed.kind, "error");
+  assert.equal(failed.balanceItems.length, 0);
+  assert.equal(failed.valueText, errorText("balance_parse_failed"));
+  assert.ok(!failed.valueText.includes("0.00"));
+});

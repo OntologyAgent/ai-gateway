@@ -1,4 +1,4 @@
-import { Loader2, Play } from "lucide-react";
+import { Loader2, Play } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { TableState } from "@/components/app/TableState";
@@ -51,7 +51,7 @@ export function TrackingRunsPanel({
         </p>
         {canWrite ? (
           <Button className="ml-auto h-8 bg-primary" onClick={onTriggerRun} disabled={running}>
-            {running ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <Play className="mr-1.5 size-3.5" />}
+            {running ? <Loader2 animated={false} className="mr-1.5 size-3.5 animate-spin" /> : <Play className="mr-1.5 size-3.5" />}
             手动触发运行
           </Button>
         ) : null}
@@ -117,7 +117,7 @@ export function TrackingRunsPanel({
                             onClick={() => onRetryItem(item.provider_id, item.source_id)}
                           >
                             {retryingKey === item.provider_id + "/" + item.source_id ? (
-                              <Loader2 className="mr-1 size-3 animate-spin" />
+                              <Loader2 animated={false} className="mr-1 size-3 animate-spin" />
                             ) : null}
                             重试
                           </Button>

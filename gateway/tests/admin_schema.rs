@@ -18,10 +18,11 @@ mod common;
 
 use common::{
     build_key_db, build_registry_db, chat_client, gateway_bin, mock_upstream, random_token,
-    spawn_gateway, RegistrySeed, TestGateway, CHAT_KEY,
+    spawn_gateway, RegistrySeed, TempDb, TestGateway, CHAT_KEY,
 };
 use serde_json::{json, Value};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::Row;
 use std::path::Path;
 use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
@@ -825,4 +826,531 @@ async fn a_keys_store_flag_does_not_hijack_registry_only_changes() {
         .await,
         1
     );
+}
+
+// ─── 议题 #40：库结构只读展示、最近迁移时间与写前拦截 ─────────────────────────
+
+fn file_bytes(path: &Path) -> Vec<u8> {
+    std::fs::read(path).expect("read db file")
+}
+
+/// 审计表的逐行快照，用来核对被拒绝的写入没留下任何审计变化。
+async fn audit_snapshot(path: &Path) -> Vec<String> {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(SqliteConnectOptions::new().filename(path))
+        .await
+        .expect("open db for audit snapshot");
+    let rows = sqlx::query(
+        "SELECT change_id || '|' || ts || '|' || result || '|' || category || '|' || detail || '|' || ops_json
+         FROM admin_changes ORDER BY change_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("read admin_changes");
+    pool.close().await;
+    rows.iter()
+        .map(|row| row.try_get::<String, _>(0).expect("audit snapshot row"))
+        .collect()
+}
+
+/// 给库补一张 schema_migrations 表并写入一条真实迁移记录。
+async fn seed_real_migration(path: &Path, version: i64, name: &str, applied_at: &str) {
+    exec_db(
+        path,
+        &format!(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+             INSERT INTO schema_migrations VALUES ({version}, '{name}', '{applied_at}');"
+        ),
+    )
+    .await;
+}
+
+/// AC-1：两库结构齐全且都真实迁移过：各报结构齐全、缺失为空、可写性只看登记库，
+/// 最近迁移时间与库记录一致；只读查看不改变两个库文件。
+#[tokio::test]
+async fn schema_reports_complete_stores_with_real_migration_times_read_only() {
+    let (_up, base) = mock_upstream().await;
+    let registry = build_registry_db(&[RegistrySeed::chat("d1", "m1", 10)]).await;
+    exec_db(
+        &registry.path,
+        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+         INSERT INTO schema_migrations VALUES
+           (10, 'quota scopes', '2026-12-20T00:00:00Z'),
+           (11, 'display columns', '2026-12-27T08:00:00Z');",
+    )
+    .await;
+    let keys = build_key_db(CHAT_KEY, &[], None).await;
+    exec_db(
+        &keys.path,
+        "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+         INSERT INTO schema_migrations VALUES
+           (12, 'virtual key alias', '2026-12-21T00:00:00Z'),
+           (13, 'identity model', '2026-12-27T09:15:00Z');",
+    )
+    .await;
+    let registry_path = registry.path.to_string_lossy().into_owned();
+    let keys_path = keys.path.to_string_lossy().into_owned();
+    let admin = random_token();
+    let gw = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_REGISTRY_SQLITE_PATH", registry_path.as_str()),
+            ("GATEWAY_KEYS_STORE", "sqlite"),
+            ("GATEWAY_KEYS_SQLITE_PATH", keys_path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+        ],
+    )
+    .await;
+
+    let registry_before = file_bytes(&registry.path);
+    let keys_before = file_bytes(&keys.path);
+    let (status, body, _) = get_schema(&gw, Some(&admin)).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["write_allowed"], true);
+
+    let reg = &body["registry"];
+    assert_eq!(reg["configured"], true);
+    assert_eq!(reg["compatible"], true);
+    assert_eq!(reg["missing"], json!([]));
+    assert_eq!(reg["migration_version"], 11);
+    assert_eq!(reg["last_migration_at"], "2026-12-27T08:00:00Z");
+
+    let store = &body["keys"];
+    assert_eq!(store["configured"], true);
+    assert_eq!(store["compatible"], true);
+    assert_eq!(store["missing"], json!([]));
+    assert_eq!(store["migration_version"], 13);
+    assert_eq!(store["last_migration_at"], "2026-12-27T09:15:00Z");
+
+    assert_eq!(
+        file_bytes(&registry.path),
+        registry_before,
+        "只读查看不得改动登记库"
+    );
+    assert_eq!(
+        file_bytes(&keys.path),
+        keys_before,
+        "只读查看不得改动密钥库"
+    );
+}
+
+/// AC-2：登记库缺一列时逐项列出缺项并禁止写入，另一库照常显示齐全和自己的最近迁移时间。
+#[tokio::test]
+async fn schema_lists_registry_missing_column_while_keys_stays_complete() {
+    let (_up, base) = mock_upstream().await;
+    let registry = build_registry_db(&[RegistrySeed::chat("d1", "m1", 10)]).await;
+    let keys = build_key_db(CHAT_KEY, &[], None).await;
+    seed_real_migration(&keys.path, 13, "identity model", "2026-12-27T09:15:00Z").await;
+    let registry_path = registry.path.to_string_lossy().into_owned();
+    let keys_path = keys.path.to_string_lossy().into_owned();
+    let admin = random_token();
+    let gw = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_REGISTRY_SQLITE_PATH", registry_path.as_str()),
+            ("GATEWAY_KEYS_STORE", "sqlite"),
+            ("GATEWAY_KEYS_SQLITE_PATH", keys_path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+        ],
+    )
+    .await;
+    exec_db(
+        &registry.path,
+        "ALTER TABLE endpoints DROP COLUMN max_output_tokens",
+    )
+    .await;
+
+    let (status, body, _) = get_schema(&gw, Some(&admin)).await;
+    assert_eq!(status, 200);
+    let reg = &body["registry"];
+    assert_eq!(reg["compatible"], false);
+    assert_eq!(reg["missing"], json!(["endpoints.max_output_tokens"]));
+    assert_eq!(body["write_allowed"], false, "登记库不齐就不允许写入");
+
+    let store = &body["keys"];
+    assert_eq!(store["compatible"], true);
+    assert_eq!(store["missing"], json!([]));
+    assert_eq!(store["last_migration_at"], "2026-12-27T09:15:00Z");
+}
+
+/// AC-2：密钥库缺表与缺列都逐项列出，登记库结构正常与最近迁移时间不受影响，仍可写入。
+#[tokio::test]
+async fn schema_lists_keys_missing_table_and_column_while_registry_stays_complete() {
+    let (_up, base) = mock_upstream().await;
+    let registry = build_registry_db(&[RegistrySeed::chat("d1", "m1", 10)]).await;
+    seed_real_migration(
+        &registry.path,
+        11,
+        "display columns",
+        "2026-12-27T08:00:00Z",
+    )
+    .await;
+    let keys = build_key_db(CHAT_KEY, &[], None).await;
+    let registry_path = registry.path.to_string_lossy().into_owned();
+    let keys_path = keys.path.to_string_lossy().into_owned();
+    let admin = random_token();
+    let gw = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_REGISTRY_SQLITE_PATH", registry_path.as_str()),
+            ("GATEWAY_KEYS_STORE", "sqlite"),
+            ("GATEWAY_KEYS_SQLITE_PATH", keys_path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+        ],
+    )
+    .await;
+    exec_db(
+        &keys.path,
+        "DROP TABLE users; ALTER TABLE agents DROP COLUMN kill_switch;",
+    )
+    .await;
+
+    let (status, body, _) = get_schema(&gw, Some(&admin)).await;
+    assert_eq!(status, 200);
+    let reg = &body["registry"];
+    assert_eq!(reg["compatible"], true);
+    assert_eq!(reg["missing"], json!([]));
+    assert_eq!(reg["last_migration_at"], "2026-12-27T08:00:00Z");
+    assert_eq!(body["write_allowed"], true);
+
+    let store = &body["keys"];
+    assert_eq!(store["compatible"], false);
+    assert_eq!(store["missing"], json!(["users", "agents.kill_switch"]));
+}
+
+/// AC-3：登记库缺列时，预览（含预览通过后库被改坏再提交）与提交都被拒绝；
+/// 提示指向登记库与本二进制，两库数据和审计记录保持原样。
+#[tokio::test]
+async fn registry_schema_mismatch_blocks_preview_and_apply_without_touching_stores_or_audit() {
+    let registry = build_registry_db(&[RegistrySeed::chat("d1", "m1", 10)]).await;
+    let keys = build_key_db(CHAT_KEY, &[], None).await;
+    let seed = json!({
+        "change_id": "c_ac3_seed", "actor": "admin", "reason": "seed audit",
+        "ops": [{"op": "provider.upsert", "id": "seeded", "name": "Seeded",
+                 "credential_ref": "DEEPSEEK_API_KEY", "enabled": true}]
+    });
+    let (code, report, stderr) = run_apply(&registry.path, &seed, false).await;
+    assert_eq!(code, 0, "seed apply failed: {stderr}; {report}");
+    assert_eq!(
+        count(&registry.path, "SELECT count(*) FROM admin_changes").await,
+        1
+    );
+
+    let blocked_doc = json!({
+        "change_id": "c_ac3_block", "actor": "admin", "reason": "test",
+        "ops": [{"op": "provider.upsert", "id": "should-not-land", "name": "Blocked",
+                 "credential_ref": "DEEPSEEK_API_KEY", "enabled": true}]
+    });
+    let (code, preview, stderr) = run_apply(&registry.path, &blocked_doc, true).await;
+    assert_eq!(code, 0, "healthy preview failed: {stderr}; {preview}");
+    assert_eq!(preview["ok"], true);
+
+    // 预览通过后库被改坏，再提交同一份变更。
+    exec_db(
+        &registry.path,
+        "ALTER TABLE endpoints DROP COLUMN max_output_tokens",
+    )
+    .await;
+    let registry_before = file_bytes(&registry.path);
+    let keys_before = file_bytes(&keys.path);
+    let audit_before = audit_snapshot(&registry.path).await;
+    let providers_before = count(&registry.path, "SELECT count(*) FROM providers").await;
+    let endpoints_before = count(&registry.path, "SELECT count(*) FROM endpoints").await;
+    let expected = "登记库结构与本二进制不匹配，已禁止写入（缺：endpoints.max_output_tokens）";
+
+    for plan_only in [true, false] {
+        let (code, report, stderr) = run_apply(&registry.path, &blocked_doc, plan_only).await;
+        assert_eq!(code, 4, "stderr: {stderr}; {report}");
+        assert_eq!(report["ok"], false);
+        assert_eq!(report["write_blocked"], "schema_mismatch");
+        assert_eq!(report["mode"], if plan_only { "plan" } else { "apply" });
+        assert_eq!(report["errors"], json!([expected]));
+    }
+
+    // 经身份库的变更也先被登记库结构挡住，不能绕过。
+    let keys_doc = json!({
+        "change_id": "c_ac3_keys_block", "actor": "admin", "reason": "test",
+        "ops": [{"op": "org.upsert", "id": "o2", "tenant_id": "t1",
+                 "kind": "external", "enabled": true}]
+    });
+    for plan_only in [true, false] {
+        let (code, report, stderr) =
+            run_apply_on(&registry.path, Some(&keys.path), &keys_doc, plan_only).await;
+        assert_eq!(code, 4, "stderr: {stderr}; {report}");
+        assert_eq!(report["ok"], false);
+        assert_eq!(report["write_blocked"], "schema_mismatch");
+        assert_eq!(report["errors"], json!([expected]));
+    }
+
+    assert_eq!(
+        file_bytes(&registry.path),
+        registry_before,
+        "被拒后登记库不得变化"
+    );
+    assert_eq!(file_bytes(&keys.path), keys_before, "被拒后身份库不得变化");
+    assert_eq!(
+        audit_snapshot(&registry.path).await,
+        audit_before,
+        "被拒后审计记录不得变化"
+    );
+    assert_eq!(
+        count(&registry.path, "SELECT count(*) FROM providers").await,
+        providers_before
+    );
+    assert_eq!(
+        count(&registry.path, "SELECT count(*) FROM endpoints").await,
+        endpoints_before
+    );
+}
+
+/// AC-4：登记库正常、身份库缺表与缺列时，写入身份库的预览与提交都被拒绝，
+/// 提示指向身份库与本二进制，两库与审计记录不变；只改登记库的变更不受影响。
+#[tokio::test]
+async fn keys_schema_mismatch_blocks_preview_and_apply_without_touching_stores_or_audit() {
+    let registry = build_registry_db(&[RegistrySeed::chat("d1", "m1", 10)]).await;
+    let keys = build_key_db("k", &[], None).await;
+    let seed = json!({
+        "change_id": "c_ac4_seed", "actor": "admin", "reason": "seed audit",
+        "ops": [{"op": "provider.upsert", "id": "seeded", "name": "Seeded",
+                 "credential_ref": "DEEPSEEK_API_KEY", "enabled": true}]
+    });
+    let (code, report, stderr) = run_apply(&registry.path, &seed, false).await;
+    assert_eq!(code, 0, "seed apply failed: {stderr}; {report}");
+
+    exec_db(
+        &keys.path,
+        "DROP TABLE users; ALTER TABLE agents DROP COLUMN kill_switch;",
+    )
+    .await;
+    let registry_before = file_bytes(&registry.path);
+    let keys_before = file_bytes(&keys.path);
+    let audit_before = audit_snapshot(&registry.path).await;
+    let orgs_before = count(&keys.path, "SELECT count(*) FROM organizations").await;
+    let keys_doc = json!({
+        "change_id": "c_ac4_block", "actor": "admin", "reason": "test",
+        "ops": [{"op": "org.upsert", "id": "o2", "tenant_id": "t1",
+                 "kind": "external", "enabled": true}]
+    });
+    let expected = "身份库结构与本二进制不匹配，已禁止写入（缺：users、agents.kill_switch）";
+
+    for plan_only in [true, false] {
+        let (code, report, stderr) =
+            run_apply_on(&registry.path, Some(&keys.path), &keys_doc, plan_only).await;
+        assert_eq!(code, 4, "stderr: {stderr}; {report}");
+        assert_eq!(report["ok"], false);
+        assert_eq!(report["write_blocked"], "schema_mismatch");
+        assert_eq!(report["mode"], if plan_only { "plan" } else { "apply" });
+        assert_eq!(report["errors"], json!([expected]));
+    }
+
+    assert_eq!(
+        file_bytes(&registry.path),
+        registry_before,
+        "被拒后登记库不得变化"
+    );
+    assert_eq!(file_bytes(&keys.path), keys_before, "被拒后身份库不得变化");
+    assert_eq!(
+        audit_snapshot(&registry.path).await,
+        audit_before,
+        "被拒后审计记录不得变化"
+    );
+    assert_eq!(
+        count(&keys.path, "SELECT count(*) FROM organizations").await,
+        orgs_before
+    );
+
+    // 只改登记库的变更不受身份库缺项影响，带了 --keys 也不看身份库结构。
+    let registry_only = json!({
+        "change_id": "c_ac4_registry_only", "actor": "admin", "reason": "test",
+        "ops": [{"op": "provider.upsert", "id": "registry-only", "name": "Registry Only",
+                 "credential_ref": "DEEPSEEK_API_KEY", "enabled": true}]
+    });
+    let (code, report, stderr) =
+        run_apply_on(&registry.path, Some(&keys.path), &registry_only, false).await;
+    assert_eq!(code, 0, "stderr: {stderr}; {report}");
+    assert_eq!(
+        count(
+            &registry.path,
+            "SELECT count(*) FROM providers WHERE id = 'registry-only'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        file_bytes(&keys.path),
+        keys_before,
+        "只改登记库不得碰身份库"
+    );
+}
+
+/// AC-5：密钥库未配置显示未配置；已配置但启动后文件被移走显示打不开与原因，
+/// 登记库状态与最近迁移时间照常，路径不被创建。
+#[tokio::test]
+async fn schema_reports_missing_keys_as_unconfigured_or_unopenable_without_creating_file() {
+    let (_up, base) = mock_upstream().await;
+    let registry = build_registry_db(&[RegistrySeed::chat("d1", "m1", 10)]).await;
+    seed_real_migration(
+        &registry.path,
+        11,
+        "display columns",
+        "2026-12-27T08:00:00Z",
+    )
+    .await;
+    let registry_path = registry.path.to_string_lossy().into_owned();
+    let admin = random_token();
+
+    // 1) 未配置密钥库：登记库照常报告，密钥库为未配置。
+    let gw = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_REGISTRY_SQLITE_PATH", registry_path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+        ],
+    )
+    .await;
+    let (status, body, _) = get_schema(&gw, Some(&admin)).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["registry"]["configured"], true);
+    assert_eq!(body["registry"]["compatible"], true);
+    assert_eq!(
+        body["registry"]["last_migration_at"],
+        "2026-12-27T08:00:00Z"
+    );
+    assert_eq!(body["write_allowed"], true);
+    assert_eq!(body["keys"]["configured"], false);
+    assert_eq!(body["keys"]["compatible"], Value::Null);
+    assert!(body["keys"]["error"].is_null());
+    assert!(body["keys"].get("gateway_sees").is_none());
+    drop(gw);
+
+    // 2) 已配置但服务启动后把库文件移走：打不开，给原因，不创建空文件。
+    let keys = build_key_db(CHAT_KEY, &[], None).await;
+    let keys_path = keys.path.to_string_lossy().into_owned();
+    let gw = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_REGISTRY_SQLITE_PATH", registry_path.as_str()),
+            ("GATEWAY_KEYS_STORE", "sqlite"),
+            ("GATEWAY_KEYS_SQLITE_PATH", keys_path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+        ],
+    )
+    .await;
+    std::fs::remove_file(&keys.path).expect("move keys file away after startup");
+
+    let (status, body, _) = get_schema(&gw, Some(&admin)).await;
+    assert_eq!(status, 200);
+    assert!(!keys.path.exists(), "只读探测不得把库建出来");
+    let store = &body["keys"];
+    assert_eq!(store["configured"], true);
+    assert_eq!(store["compatible"], Value::Null);
+    assert_eq!(store["missing"], json!([]));
+    let error = store["error"].as_str().expect("unopenable reason");
+    assert!(!error.is_empty());
+    assert!(!error.contains(&keys_path), "错误文案不含路径: {error}");
+    assert_eq!(body["registry"]["compatible"], true);
+    assert_eq!(
+        body["registry"]["last_migration_at"],
+        "2026-12-27T08:00:00Z"
+    );
+    assert_eq!(body["write_allowed"], true);
+    drop(gw);
+}
+
+/// 按身份库建表脚本建一个库（含脚本写入的初始化记录）。
+async fn build_identity_db_from_script() -> TempDb {
+    let path = std::env::temp_dir().join(format!(
+        "aigateway-identity-script-{}.db",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true),
+        )
+        .await
+        .expect("open identity script db");
+    let script = include_str!("../../aigateway-admin/scripts/identity-schema.sql");
+    let cleaned: String = script
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for statement in cleaned.split(';') {
+        let statement = statement.trim();
+        if statement.is_empty() {
+            continue;
+        }
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&pool)
+            .await
+            .unwrap_or_else(|error| panic!("身份库建表语句失败：{statement}：{error}"));
+    }
+    pool.close().await;
+    TempDb { path }
+}
+
+/// AC-7：初始化脚本写入的记录是初始化标记（name=__schema_init__、applied_at 为空），
+/// 不算真实迁移：版本仍报 14，最近迁移时间为空；有真实迁移记录后按最大版本返回真实时间。
+#[tokio::test]
+async fn schema_shows_real_migration_time_and_hides_initialization_marker() {
+    let (_up, base) = mock_upstream().await;
+    let keys = build_identity_db_from_script().await;
+    let keys_path = keys.path.to_string_lossy().into_owned();
+    let admin = random_token();
+    let gw = spawn_gateway(
+        &base,
+        &[
+            ("GATEWAY_KEYS_STORE", "sqlite"),
+            ("GATEWAY_KEYS_SQLITE_PATH", keys_path.as_str()),
+            ("GATEWAY_ADMIN_TOKEN", admin.as_str()),
+        ],
+    )
+    .await;
+
+    let before = file_bytes(&keys.path);
+    let (status, body, _) = get_schema(&gw, Some(&admin)).await;
+    assert_eq!(status, 200);
+    let store = &body["keys"];
+    assert_eq!(store["configured"], true);
+    assert_eq!(store["compatible"], true, "初始化脚本建库结构齐全");
+    assert_eq!(store["migration_version"], 14, "初始化记录仍报结构版本");
+    assert!(
+        store["last_migration_at"].is_null(),
+        "初始化标记不算真实迁移，不得显示建库固定时间或其他非迁移时间: {store}"
+    );
+    assert_eq!(file_bytes(&keys.path), before, "只读查看不改库");
+
+    let (name, applied_at): (String, String) =
+        sqlx::query_as("SELECT name, applied_at FROM schema_migrations WHERE version = 14")
+            .fetch_one(
+                &SqlitePoolOptions::new()
+                    .max_connections(1)
+                    .connect_with(SqliteConnectOptions::new().filename(&keys.path))
+                    .await
+                    .expect("open keys db"),
+            )
+            .await
+            .expect("初始化记录行");
+    assert_eq!(name, "__schema_init__");
+    assert!(
+        applied_at.is_empty(),
+        "初始化记录不写迁移时间: {applied_at:?}"
+    );
+
+    // 真实迁移记录与初始化标记并存：取版本最大的真实迁移时间。
+    exec_db(
+        &keys.path,
+        "INSERT INTO schema_migrations (version, name, applied_at)
+         VALUES (15, 'real migration', '2026-12-28T10:00:00Z');",
+    )
+    .await;
+    let (status, body, _) = get_schema(&gw, Some(&admin)).await;
+    assert_eq!(status, 200);
+    let store = &body["keys"];
+    assert_eq!(store["migration_version"], 15);
+    assert_eq!(store["last_migration_at"], "2026-12-28T10:00:00Z");
 }

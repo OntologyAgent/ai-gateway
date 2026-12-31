@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { freePort } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
@@ -15,7 +16,7 @@ const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "
 const BIN = process.env.AGW_GATEWAY_BIN ?? path.join(GW, "target", "debug", "ai-gateway-passthrough");
 const REGISTRY_SCHEMA = path.join(GW, "registry-schema.sql");
 const WORK = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "m13-migrations-"));
-const GW_PORT = 18093;
+const GW_PORT = await freePort();
 const ADMIN = "mig-regress-" + crypto.randomBytes(8).toString("hex");
 
 const out = {};
@@ -120,13 +121,20 @@ try {
     "--backup-dir", backups,
     "--plan"
   );
+  const previewStore = (name) => preview.report?.stores?.find((store) => store.store === name);
+  const previewPending = {
+    registry: previewStore("registry")?.pending?.length,
+    keys: previewStore("keys")?.pending?.length,
+    usage: previewStore("usage")?.pending?.length,
+  };
   out.preview = {
     code: preview.code,
     mode: preview.report?.mode,
     ok: preview.report?.ok,
-    pendingKeys: preview.report?.stores?.[1]?.pending?.length,
-    appliedKeys: preview.report?.stores?.[1]?.applied?.length,
-    hasBackup: preview.report?.stores?.[1]?.backup !== undefined,
+    pending: previewPending,
+    pendingKeys: previewStore("keys")?.pending?.length,
+    appliedKeys: previewStore("keys")?.applied?.length,
+    hasBackup: previewStore("keys")?.backup !== undefined,
     bytesUnchanged: fs.readFileSync(legacy.keys).equals(beforePreview),
     noMigrationTable: !tables(legacy.keys).includes("schema_migrations"),
     noBackupDir: !fs.existsSync(backups),
@@ -245,10 +253,10 @@ const checks = {
   threeStoresCompletedInOneRun:
     out.apply?.code === 0 &&
     out.apply?.ok === true &&
-    // 登记库 13 步（含 MCP 桥接开关与 mcp_credentials），身份库 14 步，用量库 8 步（含 mcp 工具调用计数两列与明细表）
+    // 登记库 13 步（含 MCP 桥接开关与 mcp_credentials），身份库 14 步，用量库 9 步（含 #279 的用量事件尝试与熔断探测列）
     out.apply?.registry?.before === 0 && out.apply?.registry?.after === 13 && out.apply?.registry?.applied === 13 &&
     out.apply?.keys?.before === 0 && out.apply?.keys?.after === 14 && out.apply?.keys?.applied === 14 &&
-    out.apply?.usage?.before === 0 && out.apply?.usage?.after === 8 && out.apply?.usage?.applied === 8 &&
+    out.apply?.usage?.before === 0 && out.apply?.usage?.after === 9 && out.apply?.usage?.applied === 9 &&
     out.apply?.backupsExist === true,
   bothPathsProduceTheSameShape: out.shapes?.keysEqual === true && out.shapes?.registryEqual === true && out.shapes?.usageHasEvents === true && out.shapes?.usageHasDaily === true && out.shapes?.usageHasMeta === true,
   rerunIsANoop: out.rerun?.code === 0 && out.rerun?.ok === true && out.rerun?.allNoop === true && out.rerun?.noNewBackups === true,

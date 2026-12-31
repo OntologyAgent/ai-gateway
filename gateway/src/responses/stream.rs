@@ -30,16 +30,16 @@
 //! | 上游 | 下游 |
 //! |---|---|
 //! | `message_start` | `response.created` + `response.in_progress`（`status: in_progress`） |
-//! | `content_block_start` 文本 | `output_item.added`（message）+ `content_part.added` |
-//! | `content_block_start` 工具 | `output_item.added`（function_call，`arguments: ""`） |
-//! | `content_block_start` 思考 | `output_item.added`（reasoning）+ `reasoning_summary_part.added` |
-//! | `text_delta` | `output_text.delta` |
-//! | `input_json_delta` | `function_call_arguments.delta` |
-//! | `thinking_delta` | `reasoning_summary_text.delta` |
+//! | `content_block_start` 文本 | `response.output_item.added`（message）+ `response.content_part.added` |
+//! | `content_block_start` 工具 | `response.output_item.added`（function_call，`arguments: ""`） |
+//! | `content_block_start` 思考 | `response.output_item.added`（reasoning）+ `response.reasoning_summary_part.added` |
+//! | `text_delta` | `response.output_text.delta` |
+//! | `input_json_delta` | `response.function_call_arguments.delta` |
+//! | `thinking_delta` | `response.reasoning_summary_text.delta` |
 //! | `signature_delta` | **不产事件**（记诊断） |
-//! | `content_block_stop` 文本 | `output_text.done` → `content_part.done` → `output_item.done` |
-//! | `content_block_stop` 工具 | `function_call_arguments.done` → `output_item.done` |
-//! | `content_block_stop` 思考 | `reasoning_summary_text.done` → `reasoning_summary_part.done` → `output_item.done` |
+//! | `content_block_stop` 文本 | `response.output_text.done` → `response.content_part.done` → `response.output_item.done` |
+//! | `content_block_stop` 工具 | `response.function_call_arguments.done` → `response.output_item.done` |
+//! | `content_block_stop` 思考 | `response.reasoning_summary_text.done` → `response.reasoning_summary_part.done` → `response.output_item.done` |
 //! | `message_delta` | **不产事件**（只累积 `stop_reason` 与 usage） |
 //! | `message_stop` | `response.completed` 或 `response.incomplete` + `data: [DONE]` |
 //! | `ping` | **不产事件**（不阻塞后续） |
@@ -58,7 +58,7 @@
 //!
 //! ## 与非流式的两处有意差异
 //!
-//! 1. **缺字段的块**：流式必须闭合生命周期——`output_item.added` 之后一定有 `output_item.done`，
+//! 1. **缺字段的块**：流式必须闭合生命周期——`response.output_item.added` 之后一定有 `response.output_item.done`，
 //!    所以上游发了**缺 `text` / `thinking` 字段**的内容块时，流式会产出一个**空 item**；
 //!    非流式（`response.rs`）直接丢弃整块（`text_block_without_text` /
 //!    `thinking_block_without_text`）。空串块两边都保留，不算差异。

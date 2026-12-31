@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CalendarDays } from "lucide-react";
+import { CalendarDays } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { CalendarHeader } from "@/components/ui/calendar-header";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";

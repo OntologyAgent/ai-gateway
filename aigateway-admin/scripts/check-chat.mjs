@@ -307,6 +307,7 @@ try {
     ["list_tracking_sources", {}],
     ["list_tracking_runs", { limit: 5 }],
     ["list_provider_balances", {}],
+    ["list_provider_balance_history", { provider_id: "deepseek" }],
     ["list_quotas", {}],
     ["list_model_groups", {}],
     ["list_alerts", { limit: 10 }],
@@ -1341,8 +1342,8 @@ const checks = {
   narrowScreenNoOverflow: out.overflow1280 !== undefined && out.overflow1280.scrollW <= out.overflow1280.clientW + 1,
   readToolsAllCovered:
     Array.isArray(out.readExpected) &&
-    out.readExpected.length === 45 &&
-    Object.keys(out.readTools ?? {}).length === 45 &&
+    out.readExpected.length > 0 &&
+    Object.keys(out.readTools ?? {}).length === out.readExpected.length &&
     out.readExpected.every((name) => out.readTools?.[name] === true),
   noMissingToolDiagnostics: out.readToolErrors === false,
   officialDraftToolCovered: out.readTools?.list_official_price_drafts === true,

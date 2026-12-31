@@ -170,6 +170,16 @@ export function buildProviderWizardSubmit(input: WizardSubmitInput): WizardSubmi
   if (!input.secret.trim()) {
     return { notice: "密钥先填上：接入方一律按「密钥存库」建，没有密钥的线路网关不会加载" };
   }
+  const trimmedSecret = input.secret.trim();
+  if (trimmedSecret.length < 8) {
+    return { notice: "密钥至少 8 个字符" };
+  }
+  if (trimmedSecret.length > 512) {
+    return { notice: "密钥太长（最多 512 个字符）" };
+  }
+  if ([...input.secret].some((ch) => /\s/.test(ch) || ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)) {
+    return { notice: "密钥里不能有空白或控制字符（多半是复制时带了换行）" };
+  }
   if (input.sortOrder.trim() && !Number.isInteger(Number(input.sortOrder))) {
     return { notice: "排序要填整数，留空表示按名称排" };
   }

@@ -471,6 +471,7 @@ export function Providers() {
             : ""
         }
         ops={pending?.ops ?? null}
+        followingOps={queue.slice(1).flatMap((step) => step.ops)}
         form={pending?.form ?? null}
         onApplied={() => {
           // 每段落库后立即刷新列表：首段落库后若次段取消，新建的接入方要立刻显示为缺密钥/缺线路

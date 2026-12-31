@@ -72,3 +72,10 @@
 - 读文件 | `docs/feature-map.md` FM-05、FM-37、FM-48 | 仓库功能地图 | 接入方详情、订阅管理、权限对照的人工验收入口与 `verify-app` 功能编号 | 2026-12-31
 - 未核对 | 参考实现（LiteLLM / new-api / cc-switch） | 本机参考克隆 | 本方案只复用本仓库页面与后端既有口径，未读取或复制参考实现代码，未核对 | 2026-12-31
 - 读文件 | `/Users/luofisher/.orca/process-rules/test-plan.md`、`workflow.md`、`docs/feature-map.md`、`docs/conventions/README.md` | 本机流程真源与仓库规范 | 测试方案结构、防漂移断言、相对当前时间（不写死绝对未来/过去日期）、动态空闲端口/不共享临时路径、失败样本不得丢弃；人工验收引用 `verify-app` 与 `FM-05`/`FM-37`/`FM-48` | 2027-01-01
+
+## 测试维护说明（2026-12-31 实现提交 21fb3512 / 合 main 3331ca99 后）
+
+- 实现后按 #182 设计与 #191 统一自动刷口径修订 2 处测试侧断言（不改产品代码，不削弱原断言强度）：
+  1. `tests/backend/test_chat_balance_auto_refresh.py`（#191 既有测试）`list_provider_balances` 行键集合期望加入 #182 新增四字段 `support_label`、`unsupported_reason_text`、`error_text`、`quota_windows`（与 `test_subscription_quota_window_chat.py` 的 DERIVED_182_KEYS 断言一致）。
+  2. `tests/backend/test_subscription_quota_window_chat.py` 新鲜快照不触发自动刷新用例：为实验性支持类 `zhipu-coding` 补一条新鲜快照（`preset_id=zhipu-coding`、`adapter=zhipu_coding_quota`、余额/额度池为空、2 分钟前），使作用域内全部支持类接入方均有新鲜快照；保留「`refresh.attempted` 为 False、`query_balances` 不被调用（打桩抛异常不触发）」断言，符合 #191「缺失或超 5 分钟的支持类自动刷新」口径。
+- 复跑：`cd aigateway-admin && .venv/bin/python -m unittest tests.backend.test_chat_balance_auto_refresh tests.backend.test_subscription_quota_window_chat -v` → Ran 24 tests OK（本地 `21fb3512` 之上）。

@@ -724,6 +724,14 @@ class SubscriptionQuotaChatTests(SubscriptionQuotaWindowBase):
             preset_id="deepseek", adapter="deepseek_balance", payload={},
         )
         _insert_snapshot(
+            self.admin, snapshot_id="s-zhipu", provider_id="zhipu-coding",
+            fetched_at=_ts(minutes=-2), preset_id="zhipu-coding", adapter="zhipu_coding_quota",
+            payload={
+                "balance": {"items": []},
+                "quota": {"pools": []},
+            },
+        )
+        _insert_snapshot(
             self.admin, snapshot_id="s-empty", provider_id="empty-ok",
             fetched_at=_ts(minutes=-1), preset_id="deepseek", adapter="deepseek_balance",
             payload={

@@ -21,6 +21,10 @@ const KEY_MAIN: &str = "models-key-main-plaintext";
 const KEY_ALPHA_ONLY: &str = "models-key-alpha-only-plaintext";
 const KEY_WILD_O2: &str = "models-key-wild-o2-plaintext";
 const KEY_EMPTY: &str = "models-key-empty-plaintext";
+const KEY_UNKNOWN: &str = "models-key-unknown-plaintext";
+const KEY_DISABLED: &str = "models-key-disabled-plaintext";
+const KEY_BLOCKED: &str = "models-key-blocked-plaintext";
+const KEY_EXPIRED: &str = "models-key-expired-plaintext";
 
 struct TempFile {
     path: PathBuf,
@@ -135,7 +139,7 @@ async fn build_keys() -> TempFile {
         "CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (team_id, user_id))",
         "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, enabled INTEGER NOT NULL)",
         "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, enabled INTEGER NOT NULL, kill_switch INTEGER NOT NULL DEFAULT 0)",
-        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, allowed_models TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0)",
+        "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, blocked INTEGER NOT NULL DEFAULT 0, expires_at TEXT, allowed_models TEXT, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0)",
     ] {
         sqlx::query(ddl).execute(&pool).await.expect("ddl");
     }
@@ -182,6 +186,28 @@ async fn build_keys() -> TempFile {
             .execute(&pool)
             .await
             .expect("seed key");
+    }
+    // 失败关闭的密钥状态：吊销（enabled=0）、封禁（blocked=1）、过期（expires_at 已过）。
+    // 归属链本身完整（u1/o1 启用），确保失败原因只来自密钥状态。
+    for (id, plaintext, enabled, blocked, expires_at) in [
+        ("k-disabled", KEY_DISABLED, 0_i64, 0_i64, None),
+        ("k-blocked", KEY_BLOCKED, 1, 1, None),
+        ("k-expired", KEY_EXPIRED, 1, 0, Some("2000-01-01T00:00:00Z")),
+    ] {
+        let hash = Sha256::digest(plaintext.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        sqlx::query("INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, blocked, expires_at, allowed_models, user_id, organization_id) VALUES (?1,'t1',?2,?3,?4,?5,?6,'u1','o1')")
+            .bind(id)
+            .bind(hash)
+            .bind(enabled)
+            .bind(blocked)
+            .bind(expires_at)
+            .bind(r#"["*"]"#)
+            .execute(&pool)
+            .await
+            .expect("seed state key");
     }
     pool.close().await;
     file
@@ -394,6 +420,73 @@ async fn model_list_follows_sort_order_then_id_with_nulls_last() {
     assert_eq!(body["last_id"], "alpha");
 }
 
+/// #76 AC-2：模型列表的模型组顺序只看 sort_order（小值在前、空值最后、同值按组名升序），
+/// sort_strategy 只影响同组候选接入点选路，不得改变模型列表的组顺序。
+#[tokio::test]
+async fn model_list_group_order_uses_sort_order_and_ignores_sort_strategy() {
+    let (_up, base) = mock_upstream().await;
+    let registry = build_registry(&base).await;
+    let pool = open(&registry.path).await;
+    // o1 可见的组：alpha / beta / delta。delta 设 5、beta 设 10、alpha 留空；
+    // 三组都设成 alphabetical（按编号选接入点的策略），列表组顺序仍只由 sort_order 决定。
+    sqlx::query(
+        "INSERT INTO model_groups (id, display_name, published, sort_strategy, sort_order) VALUES ('delta', 'Delta', 1, 'alphabetical', 5)",
+    )
+    .execute(&pool)
+    .await
+    .expect("delta sort_order");
+    sqlx::query(
+        "UPDATE model_groups SET sort_strategy = 'alphabetical', sort_order = 10 WHERE id = 'beta'",
+    )
+    .execute(&pool)
+    .await
+    .expect("beta sort_order");
+    sqlx::query("UPDATE model_groups SET sort_strategy = 'alphabetical' WHERE id = 'alpha'")
+        .execute(&pool)
+        .await
+        .expect("alpha sort_strategy");
+    pool.close().await;
+    let keys = build_keys().await;
+    let gw = spawn_models(&base, &registry, &keys).await;
+
+    let (status, body, _, _) = get_models(&gw, Some(KEY_MAIN), false, false).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        ids(&body),
+        ["delta", "beta", "alpha"],
+        "模型组顺序只看 sort_order，sort_strategy 改为 alphabetical 也不改列表组顺序"
+    );
+    let (status, body, _, _) = get_models(&gw, Some(KEY_MAIN), true, true).await;
+    assert_eq!(status, 200);
+    assert_eq!(ids(&body), ["delta", "beta", "alpha"]);
+
+    // 同值按组名升序：alpha 与 delta 都设 5，beta 设 10（改库后重新起网关加载新快照）。
+    drop(gw);
+    let pool = open(&registry.path).await;
+    sqlx::query("UPDATE model_groups SET sort_order = 5 WHERE id IN ('alpha', 'delta')")
+        .execute(&pool)
+        .await
+        .expect("tie sort_order");
+    pool.close().await;
+    let gw = spawn_models(&base, &registry, &keys).await;
+    let (status, body, _, _) = get_models(&gw, Some(KEY_MAIN), false, false).await;
+    assert_eq!(status, 200);
+    assert_eq!(ids(&body), ["alpha", "delta", "beta"], "同值按组名升序");
+
+    // 三组都改回 priority：重新加载后组顺序保持不变，证明 sort_strategy 与列表组顺序无关。
+    drop(gw);
+    let pool = open(&registry.path).await;
+    sqlx::query("UPDATE model_groups SET sort_strategy = 'priority'")
+        .execute(&pool)
+        .await
+        .expect("priority sort_strategy");
+    pool.close().await;
+    let gw = spawn_models(&base, &registry, &keys).await;
+    let (status, body, _, _) = get_models(&gw, Some(KEY_MAIN), false, false).await;
+    assert_eq!(status, 200);
+    assert_eq!(ids(&body), ["alpha", "delta", "beta"]);
+}
+
 #[tokio::test]
 async fn unauthorized_error_envelope_follows_the_same_header() {
     let (_up, base) = mock_upstream().await;
@@ -428,4 +521,139 @@ async fn unauthorized_error_envelope_follows_the_same_header() {
     assert_eq!(body["has_more"], false);
     assert!(body["first_id"].is_null());
     assert!(body["last_id"].is_null());
+}
+
+/// AC-3：虚拟密钥模式下缺失、无效、吊销（enabled=0）、封禁（blocked=1）、过期密钥
+/// 在 OpenAI / Anthropic 两种请求方式下都返回 401、对应协议错误信封、零模型泄露，
+/// 且日志只记录原因类别、不落密钥明文。
+#[tokio::test]
+async fn virtual_key_auth_failures_return_401_for_both_protocols_without_leaks() {
+    let (_up, base) = mock_upstream().await;
+    let registry = build_registry(&base).await;
+    let keys = build_keys().await;
+    let gw = spawn_models(&base, &registry, &keys).await;
+
+    // 先确认列表本身有可见模型：否则「401 不泄露模型」无法被真正验证。
+    let (status, body, _, _) = get_models(&gw, Some(KEY_MAIN), false, false).await;
+    assert_eq!(status, 200);
+    let visible = ids(&body);
+    assert!(!visible.is_empty(), "有效密钥应能看到模型，才能验证零泄露");
+    let visible_markers = [
+        "alpha", "beta", "delta", "zeta", "gamma", "epsilon", "ghost",
+    ];
+    assert!(
+        visible
+            .iter()
+            .any(|id| visible_markers.contains(&id.as_str())),
+        "有效密钥应能看到至少一个已知模型组"
+    );
+
+    let cases = [
+        ("missing", None),
+        ("unknown", Some(KEY_UNKNOWN)),
+        ("revoked", Some(KEY_DISABLED)),
+        ("blocked", Some(KEY_BLOCKED)),
+        ("expired", Some(KEY_EXPIRED)),
+    ];
+    for (name, token) in cases {
+        for anthropic in [false, true] {
+            let label = format!(
+                "{name} / {}",
+                if anthropic { "anthropic" } else { "openai" }
+            );
+            let (status, body, request_id, content_type) =
+                get_models(&gw, token, anthropic, anthropic).await;
+            assert_eq!(status, 401, "{label}: 应返回 401");
+            assert!(request_id.is_some(), "{label}: 401 也应带 x-request-id");
+            assert!(
+                content_type.contains("application/json"),
+                "{label}: content-type 应为 JSON，实际 {content_type}"
+            );
+            if anthropic {
+                assert_eq!(
+                    body,
+                    serde_json::json!({
+                        "type": "error",
+                        "error": {
+                            "type": "authentication_error",
+                            "message": "invalid gateway token"
+                        }
+                    }),
+                    "{label}: Anthropic 错误信封不符"
+                );
+            } else {
+                assert_eq!(
+                    body,
+                    serde_json::json!({
+                        "error": {
+                            "message": "invalid gateway token",
+                            "type": "authentication_error",
+                            "param": null,
+                            "code": null
+                        }
+                    }),
+                    "{label}: OpenAI 错误信封不符"
+                );
+            }
+            // 零模型泄露：错误体不含 data 列表、可见模型标识或内部配置字段。
+            assert!(body.get("data").is_none(), "{label}: 不得含模型 data");
+            let raw = body.to_string();
+            for marker in visible_markers {
+                assert!(
+                    !raw.contains(marker),
+                    "{label}: 错误体不得泄露模型标识 {marker}"
+                );
+            }
+            for internal in ["display_name", "owned_by", "max_input_tokens", "provider"] {
+                assert!(
+                    !raw.contains(internal),
+                    "{label}: 错误体不得含内部配置字段 {internal}"
+                );
+            }
+        }
+    }
+
+    // 脱敏日志：只留失败原因类别，不落密钥明文。
+    let log = read_log(&gw).await;
+    let reasons = [
+        ("malformed_authorization", None),
+        ("unknown_key", Some(KEY_UNKNOWN)),
+        ("key_disabled", Some(KEY_DISABLED)),
+        ("key_blocked", Some(KEY_BLOCKED)),
+        ("key_expired", Some(KEY_EXPIRED)),
+    ];
+    for (reason, secret) in reasons {
+        assert!(
+            log.contains(reason),
+            "日志应记录身份失败原因 {reason}（缺失/无效/吊销/封禁/过期）"
+        );
+        if let Some(secret) = secret {
+            assert!(!log.contains(secret), "日志不得含密钥明文（{reason}）");
+        }
+    }
+    for secret in [
+        KEY_MAIN,
+        KEY_ALPHA_ONLY,
+        KEY_WILD_O2,
+        KEY_EMPTY,
+        KEY_UNKNOWN,
+        KEY_DISABLED,
+        KEY_BLOCKED,
+        KEY_EXPIRED,
+    ] {
+        assert!(!log.contains(secret), "日志不得含任何密钥明文");
+    }
+    println!(
+        "identity failure log summary: malformed_authorization={} unknown_key={} key_disabled={} key_blocked={} key_expired={}",
+        log.matches("malformed_authorization").count(),
+        log.matches("unknown_key").count(),
+        log.matches("key_disabled").count(),
+        log.matches("key_blocked").count(),
+        log.matches("key_expired").count(),
+    );
+    // 被拒请求不产出用量事件（列表本身也不是模型调用）。
+    assert!(
+        usage_facts(&log).is_empty(),
+        "401 请求与模型列表不得产出用量事件"
+    );
 }

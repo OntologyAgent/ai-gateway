@@ -142,6 +142,18 @@ export function filterWizardSubscriptions(
   });
 }
 
+/** 本次 ops 是否含线路操作（endpoint.upsert）；无线路时确认卡要明示接入方将缺线路。 */
+export function hasLineOps(ops: { op?: unknown }[]): boolean {
+  return ops.some((item) => item.op === "endpoint.upsert");
+}
+
+/** 向导第二段标题按本次 ops 是否含线路操作生成：无线路时不写「配密钥与线路」。 */
+export function secondStageTitle(ops: { op?: unknown }[]): string {
+  return hasLineOps(ops)
+    ? "给新建的接入方配密钥与线路（第 2 段）"
+    : "给新建的接入方配密钥（第 2 段）";
+}
+
 /** 校验并拼出新建接入方的变更文档；失败返回给用户看的 notice。 */
 export function buildProviderWizardSubmit(input: WizardSubmitInput): WizardSubmitOutcome {
   const { template } = input;
@@ -157,6 +169,16 @@ export function buildProviderWizardSubmit(input: WizardSubmitInput): WizardSubmi
   }
   if (!input.secret.trim()) {
     return { notice: "密钥先填上：接入方一律按「密钥存库」建，没有密钥的线路网关不会加载" };
+  }
+  const trimmedSecret = input.secret.trim();
+  if (trimmedSecret.length < 8) {
+    return { notice: "密钥至少 8 个字符" };
+  }
+  if (trimmedSecret.length > 512) {
+    return { notice: "密钥太长（最多 512 个字符）" };
+  }
+  if ([...input.secret].some((ch) => /\s/.test(ch) || ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)) {
+    return { notice: "密钥里不能有空白或控制字符（多半是复制时带了换行）" };
   }
   if (input.sortOrder.trim() && !Number.isInteger(Number(input.sortOrder))) {
     return { notice: "排序要填整数，留空表示按名称排" };

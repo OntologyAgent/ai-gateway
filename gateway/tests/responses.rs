@@ -18,7 +18,10 @@ use common::{
     read_log, spawn_chat_gateway, spawn_gateway, usage_facts, TestGateway,
 };
 use serde_json::{json, Value};
-use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+use wiremock::{
+    matchers::{body_string_contains, method},
+    Mock, MockServer, ResponseTemplate,
+};
 
 /// 虚拟 key 库里的明文 key（只进请求头，不进日志）。
 const KEY: &str = common::CHAT_KEY;
@@ -165,6 +168,171 @@ async fn non_stream_text_returns_response_object() {
         resp.headers().get("x-upstream-only").is_none(),
         "不许转发上游响应头"
     );
+}
+
+/// 非流式验收证据：一次正常文本请求（完整 response 对象 + 上游请求记录）
+/// 与长度截断、内容拒答两种结束场景（状态、不完整原因与输出上限传递）。
+#[tokio::test]
+async fn non_stream_full_response_and_three_stop_scenarios() {
+    let (up, base) = mock_upstream().await;
+    let normal_marker = format!("normal-{}", uuid::Uuid::new_v4().simple());
+    let length_marker = format!("length-{}", uuid::Uuid::new_v4().simple());
+    let refusal_marker = format!("refusal-{}", uuid::Uuid::new_v4().simple());
+    // 按输入正文区分三种上游响应，模拟可控上游。
+    Mock::given(method("POST"))
+        .and(body_string_contains(normal_marker.as_str()))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(UPSTREAM_TEXT.as_bytes().to_vec(), "application/json"),
+        )
+        .with_priority(1)
+        .mount(&up)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_string_contains(length_marker.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"id":"msg_len","model":"claude-x","content":[{"type":"text","text":"截断"}],"stop_reason":"max_tokens","usage":{"input_tokens":5,"output_tokens":9}}"#
+                .as_bytes()
+                .to_vec(),
+            "application/json",
+        ))
+        .with_priority(1)
+        .mount(&up)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_string_contains(refusal_marker.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"id":"msg_ref","model":"claude-x","content":[],"stop_reason":"refusal","usage":{"input_tokens":5,"output_tokens":0}}"#
+                .as_bytes()
+                .to_vec(),
+            "application/json",
+        ))
+        .with_priority(1)
+        .mount(&up)
+        .await;
+    let (_db, gw) = spawn_chat_gateway(&base, &[]).await;
+
+    // ① 正常结束：完整 response 对象 + 上游请求记录。
+    let normal_body = json!({
+        "model": "gpt-5",
+        "instructions": "be brief",
+        "input": [
+            {"role": "system", "content": "rule one"},
+            {"role": "user", "content": normal_marker}
+        ]
+    })
+    .to_string();
+    let (status, resp_body, _) = post_responses(&gw, KEY, &normal_body).await;
+    assert_eq!(status, 200, "body={resp_body}");
+    let v: Value = serde_json::from_str(&resp_body).expect("响应是 JSON");
+    for key in [
+        "id",
+        "object",
+        "created_at",
+        "status",
+        "model",
+        "output",
+        "usage",
+        "incomplete_details",
+        "error",
+        "instructions",
+        "tools",
+        "tool_choice",
+        "temperature",
+        "top_p",
+        "parallel_tool_calls",
+        "metadata",
+        "previous_response_id",
+        "store",
+        "truncation",
+        "user",
+    ] {
+        assert!(v.get(key).is_some(), "response 缺字段：{key}");
+    }
+    assert_eq!(v["object"], json!("response"));
+    assert_eq!(v["id"], json!("msg_1"), "id 用上游 id 原样");
+    assert_eq!(v["status"], json!("completed"));
+    assert_eq!(v["model"], json!("claude-x"), "model 用上游实际模型");
+    assert!(
+        v["created_at"].as_u64().expect("created_at 是整数") > 1_700_000_000,
+        "created_at 是当前 Unix 秒: {v}"
+    );
+    assert_eq!(v["instructions"], json!("be brief"), "回显系统指令");
+    assert!(v["error"].is_null(), "成功响应 error 为 null");
+    assert!(
+        v["incomplete_details"].is_null(),
+        "完成响应 incomplete_details 为 null"
+    );
+    assert!(v["previous_response_id"].is_null());
+    assert_eq!(v["store"], json!(false));
+    let output = v["output"].as_array().expect("output 是数组");
+    assert_eq!(output.len(), 1);
+    assert_eq!(output[0]["type"], json!("message"));
+    assert_eq!(output[0]["role"], json!("assistant"));
+    assert_eq!(output[0]["status"], json!("completed"));
+    assert_eq!(output[0]["content"][0]["type"], json!("output_text"));
+    assert_eq!(output[0]["content"][0]["text"], json!("你好"));
+    assert_eq!(output[0]["content"][0]["annotations"], json!([]));
+    assert_eq!(v["usage"]["input_tokens"], json!(10));
+    assert_eq!(v["usage"]["output_tokens"], json!(7));
+    assert_eq!(v["usage"]["total_tokens"], json!(17));
+    let received = up.received_requests().await.expect("received requests");
+    assert_eq!(received.len(), 1, "首轮上游恰好收到一次请求");
+    let sent: Value = serde_json::from_slice(&received[0].body).expect("上游请求体是 JSON");
+    assert_eq!(sent["model"], json!("gpt-5"));
+    assert_eq!(sent["max_tokens"], json!(4096), "缺省输出上限用默认值");
+    let system = sent["system"].as_str().expect("上游有 system 字符串");
+    let instructions = system.find("be brief").expect("instructions 进 system");
+    let rule = system.find("rule one").expect("system 消息进 system");
+    assert!(instructions < rule, "instructions 在 system 最前：{system}");
+    let messages = sent["messages"].as_array().expect("messages");
+    assert_eq!(messages.len(), 1, "system 消息不进 messages");
+    assert_eq!(messages[0]["role"], json!("user"));
+    assert_eq!(messages[0]["content"][0]["text"], json!(normal_marker));
+
+    // ② 达到输出上限：incomplete + max_output_tokens，且输出上限原样传上游。
+    let length_body = json!({
+        "model": "gpt-5",
+        "input": length_marker,
+        "max_output_tokens": 42
+    })
+    .to_string();
+    let (status, resp_body, _) = post_responses(&gw, KEY, &length_body).await;
+    assert_eq!(status, 200, "body={resp_body}");
+    let v: Value = serde_json::from_str(&resp_body).expect("JSON");
+    assert_eq!(v["status"], json!("incomplete"), "截断不得报 completed");
+    assert_eq!(
+        v["incomplete_details"]["reason"],
+        json!("max_output_tokens")
+    );
+    assert!(v["error"].is_null());
+    assert_eq!(v["output"][0]["type"], json!("message"));
+    assert_eq!(v["output"][0]["content"][0]["text"], json!("截断"));
+    let received = up.received_requests().await.expect("received requests");
+    assert_eq!(received.len(), 2);
+    let sent: Value = serde_json::from_slice(&received[1].body).expect("上游请求体是 JSON");
+    assert_eq!(
+        sent["max_tokens"],
+        json!(42),
+        "max_output_tokens 原样传上游"
+    );
+
+    // ③ 内容安全拒答：incomplete + content_filter，不得报 completed。
+    let refusal_body = json!({"model": "gpt-5", "input": refusal_marker}).to_string();
+    let (status, resp_body, _) = post_responses(&gw, KEY, &refusal_body).await;
+    assert_eq!(status, 200, "body={resp_body}");
+    let v: Value = serde_json::from_str(&resp_body).expect("JSON");
+    assert_eq!(v["status"], json!("incomplete"), "拒答不得报 completed");
+    assert_eq!(v["incomplete_details"]["reason"], json!("content_filter"));
+    assert!(v["error"].is_null());
+    assert!(
+        v["output"].as_array().expect("output 是数组").is_empty(),
+        "拒答无文本块"
+    );
+    let received = up.received_requests().await.expect("received requests");
+    assert_eq!(received.len(), 3);
+    let sent: Value = serde_json::from_slice(&received[2].body).expect("上游请求体是 JSON");
+    assert_eq!(sent["max_tokens"], json!(4096));
 }
 
 /// `instructions` 与 system / developer 消息合并进上游顶层 `system`，`instructions` 在最前。
@@ -355,6 +523,156 @@ async fn function_call_and_output_items_become_tool_blocks() {
         .find(|b| b["type"] == json!("tool_result"))
         .expect("有 tool_result");
     assert_eq!(tool_result["tool_use_id"], json!("call_1"));
+    assert_eq!(tool_result["content"], json!("晴 25 度"));
+}
+
+/// 完整往返：工具定义 → 上游 `tool_use` → `function_call` → `function_call_output`
+/// → 上游 `tool_result` → 最终文本回答；核对两轮响应、上游请求记录与调用编号一致。
+#[tokio::test]
+async fn tool_call_roundtrip_completes_with_final_text_answer() {
+    let (up, base) = mock_upstream().await;
+    let final_text = r#"{"id":"msg_4","model":"claude-x","content":[{"type":"text","text":"北京晴 25 度"}],"stop_reason":"end_turn","usage":{"input_tokens":15,"output_tokens":6}}"#;
+    // 次轮请求带 `tool_result`：优先返回最终文本；首轮返回工具调用意图。
+    Mock::given(method("POST"))
+        .and(body_string_contains("\"type\":\"tool_result\""))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(final_text.as_bytes().to_vec(), "application/json"),
+        )
+        .with_priority(1)
+        .mount(&up)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"{"id":"msg_3","model":"claude-x","content":[{"type":"tool_use","id":"toolu_1","name":"get_weather","input":{"city":"北京"}}],"stop_reason":"tool_use","usage":{"input_tokens":12,"output_tokens":4}}"#
+                .as_bytes()
+                .to_vec(),
+            "application/json",
+        ))
+        .with_priority(2)
+        .mount(&up)
+        .await;
+    let (_db, gw) = spawn_chat_gateway(&base, &[]).await;
+
+    let tools = json!([{
+        "type": "function",
+        "name": "get_weather",
+        "description": "查天气",
+        "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}
+    }]);
+    // ① 首轮：带工具定义请求，上游返回 tool_use。
+    let first_body = json!({
+        "model": "gpt-5",
+        "input": "北京天气",
+        "tools": tools
+    })
+    .to_string();
+    let (status, first_resp, _) = post_responses(&gw, KEY, &first_body).await;
+    assert_eq!(status, 200, "body={first_resp}");
+    let first: Value = serde_json::from_str(&first_resp).expect("首轮响应是 JSON");
+    assert_eq!(first["object"], json!("response"));
+    assert_eq!(first["status"], json!("completed"), "tool_use 也完成");
+    assert!(first["error"].is_null());
+    assert!(first["incomplete_details"].is_null());
+    let first_output = first["output"].as_array().expect("output 是数组");
+    assert_eq!(first_output.len(), 1, "单工具调用：{first}");
+    let item = &first_output[0];
+    assert_eq!(item["type"], json!("function_call"));
+    let call_id = item["call_id"].as_str().expect("function_call 带 call_id");
+    assert_eq!(call_id, "toolu_1", "调用编号与上游意图一致");
+    assert_eq!(item["id"], json!(call_id));
+    assert_eq!(item["name"], json!("get_weather"));
+    assert_eq!(item["status"], json!("completed"));
+    let arguments = item["arguments"]
+        .as_str()
+        .expect("arguments 是 JSON 字符串");
+    let parsed: Value = serde_json::from_str(arguments).expect("arguments 必须是合法 JSON 字符串");
+    assert_eq!(parsed, json!({"city": "北京"}));
+
+    // 上游第一轮收到转换后的工具定义（扁平 Responses 形状 → Anthropic input_schema）。
+    let received = up.received_requests().await.expect("received requests");
+    assert_eq!(received.len(), 1, "首轮上游恰好收到一次请求");
+    let first_upstream: Value =
+        serde_json::from_slice(&received[0].body).expect("上游请求体是 JSON");
+    let tool = &first_upstream["tools"][0];
+    assert_eq!(tool["name"], json!("get_weather"));
+    assert_eq!(tool["description"], json!("查天气"));
+    assert_eq!(tool["input_schema"]["type"], json!("object"));
+    assert_eq!(tool["input_schema"]["required"], json!(["city"]));
+    assert_eq!(
+        tool["input_schema"]["properties"]["city"]["type"],
+        json!("string")
+    );
+
+    // ② 次轮：把函数调用项与函数调用输出项（同一调用编号）回传。
+    let second_body = json!({
+        "model": "gpt-5",
+        "input": [
+            {"role": "user", "content": "北京天气"},
+            {
+                "type": "function_call",
+                "call_id": call_id,
+                "name": "get_weather",
+                "arguments": arguments
+            },
+            {"type": "function_call_output", "call_id": call_id, "output": "晴 25 度"}
+        ],
+        "tools": tools
+    })
+    .to_string();
+    let (status, second_resp, _) = post_responses(&gw, KEY, &second_body).await;
+    assert_eq!(status, 200, "body={second_resp}");
+    let second: Value = serde_json::from_str(&second_resp).expect("次轮响应是 JSON");
+    assert_eq!(second["object"], json!("response"));
+    assert_eq!(second["id"], json!("msg_4"), "次轮 id 用次轮上游 id");
+    assert_eq!(second["status"], json!("completed"));
+    assert!(second["error"].is_null());
+    assert!(second["incomplete_details"].is_null());
+    let second_output = second["output"].as_array().expect("output 是数组");
+    assert_eq!(second_output.len(), 1, "最终回答只有一个文本项: {second}");
+    assert!(
+        second_output
+            .iter()
+            .all(|item| item["type"] != json!("function_call")),
+        "最终回答不再要求继续调用同一工具: {second}"
+    );
+    let message = &second_output[0];
+    assert_eq!(message["type"], json!("message"));
+    assert_eq!(message["role"], json!("assistant"));
+    assert_eq!(message["status"], json!("completed"));
+    assert_eq!(message["content"][0]["type"], json!("output_text"));
+    assert_eq!(message["content"][0]["text"], json!("北京晴 25 度"));
+    assert_eq!(second["usage"]["input_tokens"], json!(15));
+    assert_eq!(second["usage"]["output_tokens"], json!(6));
+    assert_eq!(second["usage"]["total_tokens"], json!(21));
+
+    // 上游第二轮收到对应的工具调用块与工具结果块，调用编号一致。
+    let received = up.received_requests().await.expect("received requests");
+    assert_eq!(received.len(), 2, "两轮各一次上游请求");
+    let second_upstream: Value =
+        serde_json::from_slice(&received[1].body).expect("次轮上游请求体是 JSON");
+    let blocks: Vec<Value> = second_upstream["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .flat_map(|m| m["content"].as_array().cloned().unwrap_or_default())
+        .collect();
+    let tool_use = blocks
+        .iter()
+        .find(|b| b["type"] == json!("tool_use"))
+        .expect("上游收到 tool_use 块");
+    assert_eq!(tool_use["id"], json!(call_id), "往返调用编号一致");
+    assert_eq!(tool_use["name"], json!("get_weather"));
+    assert_eq!(tool_use["input"], json!({"city": "北京"}));
+    let tool_result = blocks
+        .iter()
+        .find(|b| b["type"] == json!("tool_result"))
+        .expect("上游收到 tool_result 块");
+    assert_eq!(
+        tool_result["tool_use_id"],
+        json!(call_id),
+        "工具结果调用编号与工具调用匹配"
+    );
     assert_eq!(tool_result["content"], json!("晴 25 度"));
 }
 
@@ -810,7 +1128,7 @@ async fn static_token_mode_emits_no_usage_fact() {
     );
 }
 
-/// 观测行与诊断行都不含凭证与请求正文。
+/// 观测行与诊断行都不含凭证、请求正文与工具参数/结果正文。
 #[tokio::test]
 async fn logs_never_contain_secrets_or_request_content() {
     let (up, base) = mock_upstream().await;
@@ -818,18 +1136,35 @@ async fn logs_never_contain_secrets_or_request_content() {
     let (_db, gw) = spawn_chat_gateway(&base, &[]).await;
 
     let secret = "user-secret-payload-0123456789";
-    let (status, _, _) = post_responses(
-        &gw,
-        KEY,
-        &json!({"model": "gpt-5", "input": secret}).to_string(),
-    )
-    .await;
+    let arg_marker = format!("arg-{}", uuid::Uuid::new_v4().simple());
+    let output_marker = format!("out-{}", uuid::Uuid::new_v4().simple());
+    let body = json!({
+        "model": "gpt-5",
+        "input": [
+            {"role": "user", "content": secret},
+            {
+                "type": "function_call",
+                "call_id": "call_leak",
+                "name": "lookup",
+                "arguments": json!({"token": arg_marker}).to_string()
+            },
+            {"type": "function_call_output", "call_id": "call_leak", "output": output_marker}
+        ],
+        "tools": [{"type": "function", "name": "lookup", "parameters": {"type": "object"}}]
+    })
+    .to_string();
+    let (status, _, _) = post_responses(&gw, KEY, &body).await;
     assert_eq!(status, 200);
 
     let log = read_log(&gw).await;
     assert!(!log.contains(KEY), "虚拟 key 明文不许进日志");
     assert!(!log.contains(&gw.upstream_key), "上游密钥不许进日志");
     assert!(!log.contains(secret), "请求正文不许进日志：{log}");
+    assert!(!log.contains(&arg_marker), "工具参数正文不许进日志：{log}");
+    assert!(
+        !log.contains(&output_marker),
+        "工具结果正文不许进日志：{log}"
+    );
 }
 
 // ─── 出站请求 ────────────────────────────────────────────────────────────────

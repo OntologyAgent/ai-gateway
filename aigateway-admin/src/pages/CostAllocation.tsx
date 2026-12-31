@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Loader2, RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { FormSheetContent } from "@/components/app/FormSheetContent";
 import { FormSheet, FormSheetCancel } from "@/components/app/FormSheet";
+import { ActionConfirmDialog } from "@/components/app/ActionConfirmDialog";
+import { useWriteConfirm } from "@/hooks/use-write-confirm";
+import type { ConfirmActionResult } from "@/lib/confirm";
 import { isFormDirty } from "@/lib/unsavedChanges";
 import { fetchFormSpec, formErrorMap, validateForm, type FormSpec } from "@/lib/formValidation";
 
@@ -60,9 +63,10 @@ export function CostAllocation() {
   }>({});
   const [status, setStatus] = useState("open");
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
+  const writer = useWriteConfirm();
   const [billOpen, setBillOpen] = useState(false);
   const [billHolding, setBillHolding] = useState("");
   const [billAmount, setBillAmount] = useState("");
@@ -128,9 +132,24 @@ export function CostAllocation() {
         setError(checked.errors.map((item) => item.label + "：" + item.message).join("；") || checked.detail || "表单校验未通过");
         return;
       }
-      await runCostAllocation(period);
-      setStatus("draft");
-      load();
+      writer.open({
+        kind: "cost_allocation_run",
+        target: period,
+        params: { period },
+        title: "确认重算分摊草稿",
+        confirmLabel: "确认重算",
+        execute: async ({ token }): Promise<ConfirmActionResult> => {
+          const result = await runCostAllocation(period, token);
+          return {
+            ok: true,
+            message: "分摊草稿已重算：" + period + " · 状态 " + result.status + " · 行 " + (result.lines?.length ?? 0),
+          };
+        },
+        onDone: () => {
+          setStatus("draft");
+          load();
+        },
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : "重算失败");
     } finally {
@@ -219,7 +238,7 @@ export function CostAllocation() {
           {canWrite ? (
             <>
               <Button variant="outline" className="h-8.5" onClick={() => void recalc()} disabled={busy}>
-                {busy ? <Loader2 className="mr-1.5 size-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 size-3.5" />}
+                {busy ? <Loader2 animated={false} className="mr-1.5 size-3.5 animate-spin" /> : <RefreshCw className="mr-1.5 size-3.5" />}
                 重算草稿
               </Button>
               <Button variant="outline" className="h-8.5" onClick={openBill} disabled={bills.length === 0}>
@@ -446,6 +465,7 @@ export function CostAllocation() {
         </FormSheetContent>
       </FormSheet>
 
+      <ActionConfirmDialog {...writer.dialogProps} />
       <PlanApplyDialog
         open={pending !== null}
         onOpenChange={(open) => { if (!open) setPending(null); }}

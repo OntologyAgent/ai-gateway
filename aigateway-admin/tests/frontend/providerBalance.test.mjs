@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   PROVIDER_BALANCE_ACTION,
   ERROR_TEXT,
@@ -63,6 +64,7 @@ import {
   isBalanceEntryStale,
   staleBalanceProviderIds,
   chunkProviderIds,
+  fetchProviderBalances,
   fetchProviderBalanceLatestWithAutoRefresh,
 } from "../../src/lib/providerBalance.ts";
 
@@ -1051,4 +1053,105 @@ test("错误文案解析：从响应体提取 error / status / gateway_status", 
   assert.equal(balanceErrorText({}, 403), "没有权限查询上游余额");
   assert.equal(balanceErrorText({}, 500), "余额查询失败（HTTP 500）");
   assert.equal(balanceErrorText(null), "余额查询失败");
+});
+
+test("UT-FE-13 #189 模板声明驱动支持/实验性/不支持与失败不显示假 0", () => {
+  assert.deepEqual(presetBalanceSupport({ balance: {} }), { support: "unsupported", reason: "no_adapter" });
+  assert.deepEqual(presetBalanceSupport({ balance: { status: "future_mode" } }), {
+    support: "unsupported",
+    reason: "no_adapter",
+  });
+  assert.deepEqual(presetBalanceSupport({ balance: { status: "unsupported", reason: "custom_required" } }), {
+    support: "unsupported",
+    reason: "custom_required",
+  });
+
+  const experimental = providerBalanceSummary(
+    entry({ support: "experimental", latest: okLatest({ balance: { items: [cnyItem()] } }) }),
+  );
+  assert.equal(experimental.support, "experimental");
+  assert.equal(experimental.kind, "ok");
+  assert.ok(experimental.text.includes("12.34"));
+  assert.match(experimentalLabel(true), /实验性/);
+
+  const unsupported = providerBalanceSummary(
+    entry({ support: "unsupported", unsupported_reason: "no_adapter", latest: null }),
+  );
+  assert.equal(unsupported.kind, "unsupported");
+  assert.equal(unsupported.valueText, "这个模板没有声明余额能力");
+  assert.ok(unsupported.text.includes("这个模板没有声明余额能力"));
+  assert.ok(!unsupported.valueText.includes("0.00"));
+
+  const failed = providerBalanceSummary(
+    entry({
+      latest: okLatest({
+        status: "error",
+        error_code: "balance_parse_failed",
+        balance: { items: [] },
+        quota: { pools: [] },
+      }),
+    }),
+  );
+  assert.equal(failed.kind, "error");
+  assert.equal(failed.balanceItems.length, 0);
+  assert.equal(failed.valueText, errorText("balance_parse_failed"));
+  assert.ok(!failed.valueText.includes("0.00"));
+});
+
+test("#184 页面批量查询请求携带所选子集，空选省略 provider_ids", async () => {
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init = {}) => {
+    const url = typeof input === "string" ? input : input.url;
+    calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(init.body) : null });
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        queried_at: "2026-12-31T12:00:00Z",
+        summary: { total: 2, ok: 1, unsupported: 1, error: 0 },
+        results: [
+          { provider_id: "a-ok", ok: true, status: "ok", fetched_at: "2026-12-31T11:59:00Z" },
+          { provider_id: "b-openai", ok: true, status: "unsupported", reason: "requires_admin_key" },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  };
+  try {
+    const subset = await fetchProviderBalances({ providerIds: ["a-ok", "b-openai"], refresh: true });
+    assert.equal(subset.kind, "ok");
+    assert.equal(subset.data.queried_at, "2026-12-31T12:00:00Z");
+    assert.equal(subset.data.results.length, 2);
+    assert.equal(calls[0].url.endsWith("/api/providers/balances/query"), true);
+    assert.deepEqual(calls[0].body, { refresh: true, provider_ids: ["a-ok", "b-openai"] });
+
+    calls.length = 0;
+    await fetchProviderBalances({ providerIds: [], refresh: false });
+    assert.deepEqual(calls[0].body, { refresh: false });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("#184 批量对话框：页面传入接入方清单、子集多选、空选禁用与逐项最近查询时间", () => {
+  const dialog = readFileSync(new URL("../../src/components/app/ProviderBalanceBatchDialog.tsx", import.meta.url), "utf8");
+  const page = readFileSync(new URL("../../src/pages/Providers.tsx", import.meta.url), "utf8");
+  // 页面把已加载的接入方清单（编号与名称）传给对话框，不额外请求列表接口
+  assert.match(page, /<ProviderBalanceBatchDialog[\s\S]*?providers=\{/, "Providers.tsx 应向批量对话框传入 providers 清单");
+  assert.doesNotMatch(dialog, /fetch\([^)]*\/api\/providers(?!\/balances)/, "批量对话框不应额外请求接入方清单");
+  // 固定 providerIds 入参保留，供只在指定子集内使用的调用方
+  assert.match(dialog, /providerIds\??:\s*string\[\]/, "对话框应保留固定 providerIds 入参");
+  // 多选控件与执行按钮
+  assert.match(dialog, /type=["']checkbox["']/, "对话框应渲染接入方多选复选框");
+  assert.match(dialog, /provider-balance-batch-option/, "多选选项需要 data-testid=provider-balance-batch-option");
+  assert.match(dialog, /data-provider-id=/, "多选选项需要 data-provider-id");
+  assert.match(dialog, /查询所选/, "对话框需要「查询所选」按钮（缓存优先）");
+  assert.match(dialog, /provider-balance-batch-query-selected/, "「查询所选」需要 data-testid=provider-balance-batch-query-selected");
+  // 空选禁用并提示
+  assert.match(dialog, /至少选择一个接入方/, "空选时需提示「至少选择一个接入方」");
+  assert.match(dialog, /provider-balance-batch-empty-hint/, "空选提示需要 data-testid=provider-balance-batch-empty-hint");
+  assert.match(dialog, /disabled=/, "空选时执行按钮应禁用");
+  // 失败项与不支持项逐项展示本次批量 queried_at；不支持项注明没有调用上游
+  assert.match(dialog, /queried_at/, "失败项与不支持项应使用本次批量 queried_at 展示最近查询时间");
+  assert.match(dialog, /没有调用上游/, "不支持项应注明没有调用上游");
 });

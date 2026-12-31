@@ -1,7 +1,8 @@
 """对话工具声明表与只读工具（M12.2 WP01）。
 
 一份声明同时生成模型侧 schema 与分发：新增工具只改 DECLARATIONS 一处。
-读工具只出数据：不写库、不发写请求；输出按字段白名单裁剪，密钥只有脱敏前缀，凭证只有变量名。
+读工具不写配置、不发写请求；查询类工具可按对应只读权限触发上游查询并按既有观测口径写快照。
+输出按字段白名单裁剪，密钥只有脱敏前缀，凭证只有变量名。
 """
 
 from __future__ import annotations
@@ -212,6 +213,49 @@ def tool_routes_for_model(args: dict) -> dict:
         "content_hash": body.get("content_hash"),
         "groups": picked,
     }
+
+
+def tool_preview_route(args: dict) -> dict:
+    """只读选路预演：与页面 /api/routes/preview 共用校验、网关调用与中文口径。"""
+    from server.system import catalog_governance
+
+    source = args if isinstance(args, dict) else {}
+    payload = {
+        key: source[key]
+        for key in ("model", "org_id", "entry_format", "key_id")
+        if key in source and source[key] is not None
+    }
+    try:
+        status, body = asyncio.run(catalog_governance.preview_route_shared(payload))
+    except Exception:  # noqa: BLE001
+        return {"ok": False, "error": "选路预演暂时不可用，请稍后再试"}
+    if status != 200 or not isinstance(body, dict):
+        error = body.get("error") if isinstance(body, dict) else None
+        detail = body.get("detail") if isinstance(body, dict) else None
+        if error == "invalid_parameters":
+            if detail == "model 必填":
+                message = "模型（model）必填"
+            else:
+                message = "参数不合法：" + str(detail or "请检查模型与参数")
+        elif error == "invalid_entry_format":
+            message = "入口协议不合法：只能是 anthropic_messages / openai_chat / openai_responses"
+        elif error == "key_not_found":
+            message = "找不到这个密钥：" + str(detail or "")
+        elif error == "admin_token_not_configured":
+            message = "管理面没有配网关管理令牌"
+        elif error == "gateway_unreachable":
+            message = "网关不可达"
+        elif error == "gateway_auth_failed":
+            message = "网关管理令牌错误（管理面与网关不一致）"
+        elif error == "gateway_rejected":
+            message = "网关拒绝了预演请求：" + str(detail or "")
+        else:
+            message = "选路预演失败：" + str(error or status)
+        return {"ok": False, "error": message}
+    result = dict(body)
+    result["ok"] = True
+    result["note"] = "基于网关已加载快照；只读，不发真实请求。"
+    return result
 
 
 def tool_probe_endpoint(args: dict) -> dict:
@@ -1200,7 +1244,7 @@ def tool_list_tracking_runs(args: dict) -> dict:
 
 
 def tool_list_provider_balances(args: dict) -> dict:
-    """上游余额 / 套餐额度最新快照：只读管理库与模板目录，不调用上游余额接口、不写快照。"""
+    """上游余额 / 套餐额度最新快照：查询时对缺失或超过 5 分钟的支持类接入方按页面同一规则刷新一次并重读。"""
     from server.system import provider_balance
 
     main = _admin()
@@ -1214,7 +1258,7 @@ def tool_list_provider_balances(args: dict) -> dict:
     else:
         return {"ok": False, "error": "provider_ids 必须是接入方编号数组或逗号分隔文本"}
     try:
-        status, payload = provider_balance.latest_balances(
+        status, payload, refresh = provider_balance.latest_balances_with_auto_refresh(
             provider_ids,
             registry_db=main.REGISTRY_DB,
             admin_db=main.ADMIN_DB,
@@ -1245,27 +1289,255 @@ def tool_list_provider_balances(args: dict) -> dict:
             for entry in (raw_quota.get("pools") or [])[:5]
             if isinstance(entry, dict)
         ]
+        support = item.get("support")
+        reason = item.get("unsupported_reason")
+        if isinstance(reason, str) and reason:
+            unsupported_reason_text = provider_balance.unsupported_reason_text(reason)
+        elif support == "unknown":
+            unsupported_reason_text = provider_balance.unsupported_reason_text("presets_unavailable")
+        else:
+            unsupported_reason_text = None
+        error_code = latest.get("error_code")
+        error_text = (
+            provider_balance.error_text(error_code)
+            if isinstance(error_code, str) and error_code
+            else None
+        )
+        summary = provider_balance.provider_balance_summary(item)
         rows.append(
             {
                 "provider_id": item.get("provider_id"),
                 "provider_name": item.get("provider_name"),
                 "enabled": bool(item.get("enabled")),
-                "support": item.get("support"),
-                "unsupported_reason": item.get("unsupported_reason"),
+                "support": support,
+                "support_label": provider_balance.support_label(support),
+                "unsupported_reason": reason,
+                "unsupported_reason_text": unsupported_reason_text,
                 "latest_status": latest.get("status"),
                 "fetched_at": latest.get("fetched_at"),
-                "error_code": latest.get("error_code"),
+                "error_code": error_code,
+                "error_text": error_text,
                 "last_success_at": item.get("last_success_at"),
                 "balances": balances,
                 "quota_pools": quota_pools,
+                "quota_windows": provider_balance.derive_quota_windows(quota_pools),
+                "summary_kind": summary["summary_kind"],
+                "status_text": summary["status_text"],
+                "summary_text": summary["summary_text"],
+                "summary_value_text": summary["summary_value_text"],
+                "attentions": summary["attentions"],
             }
         )
+    entries = (payload or {}).get("providers") or []
     return {
         "ok": True,
         "sampled_at": (payload or {}).get("sampled_at"),
         "providers": rows,
         "returned": len(rows),
-        "note": "只读最新快照，不触发上游刷新；需要刷新时到接入方页面手动查询。",
+        "overview": provider_balance.overview_balance_summary(entries),
+        "refresh": refresh,
+        "note": "查询最新快照并汇总概览计数、单接入方摘要与关注项；查询时对查询范围内缺失或超过 5 分钟的支持类接入方自动刷新一次并重读，新鲜或不支持模板的接入方不发上游请求。以上为上游接入方余额与套餐额度，不是网关本地配额、平台积分账本或估算花费。",
+    }
+
+
+def tool_query_provider_balance(args: dict) -> dict:
+    """查询单个接入方的上游余额 / 套餐额度：复用页面单查服务与快照链路，可按 refresh 强制刷新。"""
+    from server.system import provider_balance
+
+    provider_id = args.get("provider_id")
+    if not isinstance(provider_id, str):
+        return {"ok": False, "error": "provider_id 必须是接入方编号字符串"}
+    if "refresh" in args and not isinstance(args.get("refresh"), bool):
+        return {"ok": False, "error": "refresh 必须是布尔值"}
+    refresh = bool(args.get("refresh", False))
+    main = _admin()
+    try:
+        status, payload = provider_balance.query_provider_balance(
+            provider_id,
+            refresh=refresh,
+            registry_db=main.REGISTRY_DB,
+            admin_db=main.ADMIN_DB,
+            gateway_base_url=main.GATEWAY_BASE_URL,
+            admin_token=main.GATEWAY_ADMIN_TOKEN,
+        )
+    except Exception:  # noqa: BLE001
+        return {
+            "ok": False,
+            "error": provider_balance.ERROR_TEXT.get("balance_error", "上游余额查询失败"),
+            "code": "balance_error",
+            "upstream_status": None,
+            "history_recorded": False,
+        }
+    payload = payload if isinstance(payload, dict) else {}
+    if status == 200 and payload.get("status") == "ok":
+        experimental = bool(payload.get("experimental"))
+        support = "experimental" if experimental else "supported"
+        quota = payload.get("quota") if isinstance(payload.get("quota"), dict) else {"pools": []}
+        return {
+            "ok": True,
+            "provider_id": payload.get("provider_id"),
+            "provider_name": payload.get("provider_name"),
+            "enabled": bool(payload.get("enabled")),
+            "preset_id": payload.get("preset_id"),
+            "status": "ok",
+            "support": support,
+            "support_label": provider_balance.support_label(support),
+            "experimental": experimental,
+            "fetched_at": payload.get("fetched_at"),
+            "cached": bool(payload.get("cached")),
+            "balance": payload.get("balance") if isinstance(payload.get("balance"), dict) else {"items": []},
+            "quota": quota,
+            "quota_windows": provider_balance.derive_quota_windows(quota.get("pools")),
+            "history_recorded": bool(payload.get("history_recorded")),
+        }
+    if status == 200 and payload.get("status") == "unsupported":
+        raw_reason = payload.get("reason")
+        reason = raw_reason if isinstance(raw_reason, str) and raw_reason else "unsupported"
+        support = "unknown" if reason == "presets_unavailable" else "unsupported"
+        return {
+            "ok": True,
+            "provider_id": payload.get("provider_id"),
+            "provider_name": payload.get("provider_name"),
+            "enabled": bool(payload.get("enabled")),
+            "preset_id": payload.get("preset_id"),
+            "status": "unsupported",
+            "support": support,
+            "support_label": provider_balance.support_label(support),
+            "unsupported_reason": reason,
+            "reason_text": provider_balance.unsupported_reason_text(reason),
+            "experimental": bool(payload.get("experimental")),
+            "fetched_at": payload.get("fetched_at"),
+            "cached": bool(payload.get("cached")),
+            "balance": {"items": []},
+            "quota": {"pools": []},
+            "quota_windows": [],
+            "history_recorded": False,
+        }
+    raw_code = payload.get("error")
+    code = raw_code if isinstance(raw_code, str) and raw_code else "balance_error"
+    upstream_status = None
+    for key in ("upstream_status", "status"):
+        value = payload.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            upstream_status = value
+            break
+    readable = provider_balance.error_text(code, upstream_status)
+    return {
+        "ok": False,
+        "error": readable,
+        "code": code,
+        "upstream_status": upstream_status,
+        "error_text": readable,
+        "history_recorded": bool(payload.get("history_recorded")),
+    }
+
+
+def tool_query_provider_balances(args: dict) -> dict:
+    """批量查询接入方上游余额 / 套餐额度：直调页面同一批量查询服务，可按 refresh 强制刷新。"""
+    from server.system import provider_balance
+
+    if "refresh" in args and not isinstance(args.get("refresh"), bool):
+        return {"ok": False, "error": "refresh 必须是布尔值"}
+    refresh = bool(args.get("refresh", False))
+    raw = args.get("provider_ids")
+    if raw is None or raw == "":
+        provider_ids = None
+    elif isinstance(raw, str):
+        tokens = [part.strip() for part in raw.split(",")]
+        if not tokens or len(tokens) > provider_balance.BATCH_MAX_ITEMS:
+            return {"ok": False, "error": provider_balance.ERROR_TEXT["invalid_provider_ids"]}
+        provider_ids = []
+        for token in tokens:
+            if token not in provider_ids:
+                provider_ids.append(token)
+    elif isinstance(raw, list) and all(isinstance(item, str) for item in raw):
+        if not raw or len(raw) > provider_balance.BATCH_MAX_ITEMS:
+            return {"ok": False, "error": provider_balance.ERROR_TEXT["invalid_provider_ids"]}
+        provider_ids = []
+        for token in raw:
+            if token not in provider_ids:
+                provider_ids.append(token)
+    else:
+        return {"ok": False, "error": "provider_ids 必须是接入方编号数组或逗号分隔文本"}
+    main = _admin()
+    try:
+        status, payload = provider_balance.query_balances(
+            provider_ids,
+            refresh=refresh,
+            registry_db=main.REGISTRY_DB,
+            admin_db=main.ADMIN_DB,
+            gateway_base_url=main.GATEWAY_BASE_URL,
+            admin_token=main.GATEWAY_ADMIN_TOKEN,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "上游余额查询失败（%s）" % type(exc).__name__}
+    payload = payload if isinstance(payload, dict) else {}
+    if status != 200:
+        code = str(payload.get("error") or "balance_error")
+        return {"ok": False, "error": provider_balance.ERROR_TEXT.get(code, code)}
+    results: list[dict] = []
+    for item in payload.get("results") or []:
+        if not isinstance(item, dict):
+            continue
+        row = dict(item)
+        item_status = row.get("status")
+        if item_status == "unsupported":
+            row["reason_text"] = provider_balance.unsupported_reason_text(row.get("reason"))
+        elif item_status == "error":
+            upstream_status = row.get("upstream_status")
+            if upstream_status is None:
+                upstream_status = row.get("gateway_status")
+            row["error_text"] = provider_balance.error_text(row.get("error"), upstream_status)
+        results.append(row)
+    summary = payload.get("summary")
+    if not isinstance(summary, dict):
+        summary = {"total": len(results), "ok": 0, "unsupported": 0, "error": 0}
+        for row in results:
+            if row.get("status") == "ok":
+                summary["ok"] += 1
+            elif row.get("status") == "unsupported":
+                summary["unsupported"] += 1
+            else:
+                summary["error"] += 1
+    return {
+        "ok": True,
+        "queried_at": payload.get("queried_at"),
+        "refresh": refresh,
+        "summary": summary,
+        "results": results,
+    }
+
+
+def tool_list_provider_balance_history(args: dict) -> dict:
+    """余额历史与趋势（7/30/90 天）：复用页面历史接口的查询与投影；只读，不调上游、不写快照。"""
+    from server.system import provider_balance
+
+    main = _admin()
+    try:
+        status, payload = provider_balance.history(
+            args.get("provider_id"),
+            args.get("range"),
+            args.get("limit"),
+            registry_db=main.REGISTRY_DB,
+            admin_db=main.ADMIN_DB,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "余额历史读不了（%s）" % type(exc).__name__}
+    if status != 200:
+        code = str((payload or {}).get("error") or "balance_history_not_ready")
+        return {"ok": False, "error": provider_balance.ERROR_TEXT.get(code, code)}
+    data = payload or {}
+    return {
+        "ok": True,
+        "provider_id": data.get("provider_id"),
+        "range": data.get("range"),
+        "from": data.get("from"),
+        "to": data.get("to"),
+        "sampled_at": data.get("sampled_at"),
+        "retention": data.get("retention"),
+        "trend": data.get("trend", {"balance_series": [], "quota_series": []}),
+        "snapshots": data.get("snapshots", []),
+        "truncated": bool(data.get("truncated", False)),
     }
 
 
@@ -1563,7 +1835,7 @@ def tool_usage_events(args: dict, ctx: dict | None = None) -> dict:
     """按时间、请求编号、组织、密钥、模型、状态检索用量事件（M5.1 / M9.2）；不返回请求内容。
 
     与页面 /api/usage/events 共用查询：固定列、排序、汇总与分页口径一致；
-    缺列或库不可读失败关闭，不拼缺列的部分字段。
+    老库缺新增可空列时按 null 输出；库不可读失败关闭。
     """
     main = _admin()
     from server.usage import routes as usage_routes
@@ -1720,6 +1992,31 @@ def tool_mcp_governance(args: dict) -> dict:
         return {"ok": True, **mcp_policy_payload(main.REGISTRY_DB)}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": "MCP 治理配置读不了（%s）" % type(exc).__name__}
+
+
+def tool_routing_policy(args: dict) -> dict:
+    """路由策略只读视图：当前设置、默认值与候选接入点（与页面 GET /api/routing-policy 同一来源）。"""
+    main = _admin()
+    from server.system.catalog_governance import (
+        DEFAULT_CIRCUIT,
+        DEFAULT_ROUTING_POLICY,
+        DEFAULT_TIMING,
+        routing_policy_payload,
+    )
+
+    try:
+        payload = routing_policy_payload(main.REGISTRY_DB)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "路由策略读不了（%s）" % type(exc).__name__}
+    return {
+        "ok": True,
+        **payload,
+        "defaults": {
+            "routing": dict(DEFAULT_ROUTING_POLICY),
+            "timing": dict(DEFAULT_TIMING),
+            "circuit": dict(DEFAULT_CIRCUIT),
+        },
+    }
 
 
 def tool_list_circuits(args: dict) -> dict:
@@ -2491,7 +2788,7 @@ READ_TOOLS = [
     },
     {
         "name": "list_credit_packs",
-        "summary": "积分包与充值目录：各条目版本、名称、类型（pack 固定积分包 / balance_topup 充值余额 / extra_usage 额外用量）、币种、价格与面额、有效期、购买限制、资格、应用（优先级 / 超包豁免 / 自动扣款）与退款配置、生效期和状态；可按 id / provider_id / kind 过滤。",
+        "summary": "平台积分账本与积分包目录：各条目版本、名称、类型（pack 固定积分包 / balance_topup 充值余额 / extra_usage 额外用量）、币种、价格与面额、有效期、购买限制、资格、应用（优先级 / 超包豁免 / 自动扣款）与退款配置、生效期和状态；可按 id / provider_id / kind 过滤。属于平台积分账本口径，不是上游接入方账户余额或套餐额度。",
         "properties": {
             "id": {"type": "string", "description": "只看这个积分包条目编号；不给就全列"},
             "provider_id": {"type": "string", "description": "只看这个服务商编号；不给就全列"},
@@ -2593,7 +2890,7 @@ READ_TOOLS = [
     },
     {
         "name": "list_provider_balances",
-        "summary": "上游余额与套餐额度最新快照：各接入方的模板支持状态、最近成功查询时间、余额项（剩余 / 已用 / 总额 / 币种）与套餐额度池。只读，不调用上游余额接口、不写快照。",
+        "summary": "上游余额与套餐额度最新快照与摘要：各接入方模板支持状态、最近成功查询时间、余额项（剩余 / 已用 / 总额 / 币种）与套餐额度池，以及单接入方摘要文案、关注项与顶层概览计数（已查询 / 余额不足 / 额度 ≥80% / 失败）。查询时读取最新快照；对查询范围内缺失或超过 5 分钟的支持类接入方按页面同一规则自动刷新一次并重读，不提供强制刷新参数。以上为上游接入方账户余额与套餐额度，不是网关本地配额、平台积分账本或估算花费。",
         "properties": {
             "provider_ids": {
                 "type": "string",
@@ -2602,6 +2899,44 @@ READ_TOOLS = [
         },
         "required": [],
         "handler": tool_list_provider_balances,
+    },
+    {
+        "name": "query_provider_balance",
+        "summary": "查询单个接入方的上游余额与套餐额度，与页面「查询余额」及「刷新」同一链路；支持时返回余额项、套餐额度池、抓取时间与缓存标记，不支持时返回原因，失败时返回可读原因。",
+        "properties": {
+            "provider_id": {"type": "string", "description": "接入方编号"},
+            "refresh": {"type": "boolean", "description": "可选：是否强制刷新、绕过网关 30 秒缓存；默认 false"},
+        },
+        "required": ["provider_id"],
+        "handler": tool_query_provider_balance,
+    },
+    {
+        "name": "query_provider_balances",
+        "summary": "批量查询接入方的上游余额与套餐额度（全部或指定接入方），与页面「查询全部余额」同一链路；可强制刷新，不支持类直接标记不支持且不调用上游，部分失败不影响其他项，返回逐项结果与汇总计数。",
+        "properties": {
+            "provider_ids": {
+                "type": "string",
+                "description": "可选：接入方编号，多个用英文逗号分隔（也接受编号数组）；省略为登记库全部，最多 100 个",
+            },
+            "refresh": {"type": "boolean", "description": "可选：是否强制刷新、绕过网关 30 秒缓存；默认 false"},
+        },
+        "required": [],
+        "handler": tool_query_provider_balances,
+    },
+    {
+        "name": "list_provider_balance_history",
+        "summary": "指定接入方最近 7 / 30 / 90 天的上游余额与套餐额度历史快照和趋势：按时间倒序返回成功 / 失败快照与余额 / 额度趋势序列，与接入方详情的余额历史一致。只读，不调上游余额接口、不触发刷新、不写快照。",
+        "properties": {
+            "provider_id": {"type": "string", "description": "接入方编号"},
+            "range": {
+                "type": "string",
+                "enum": ["7d", "30d", "90d"],
+                "description": "查询范围，默认 30d",
+            },
+            "limit": {"type": "integer", "description": "最多返回几条快照，默认 200，范围 1-500"},
+        },
+        "required": ["provider_id"],
+        "handler": tool_list_provider_balance_history,
     },
 
 
@@ -2630,6 +2965,22 @@ READ_TOOLS = [
         "handler": tool_routes_for_model,
     },
     {
+        "name": "preview_route",
+        "summary": "只读选路预演：按模型、组织、入口协议与可选密钥归属，返回会命中的接入点、原因与各候选状态/被排除原因（与治理页选路预演同口径，基于网关已加载快照，不发真实请求、不写库）。",
+        "properties": {
+            "model": {"type": "string", "description": "客户端模型名"},
+            "org_id": {"type": "string", "description": "组织编号（可选）"},
+            "entry_format": {
+                "type": "string",
+                "enum": ["anthropic_messages", "openai_chat", "openai_responses"],
+                "description": "入口协议，默认 anthropic_messages",
+            },
+            "key_id": {"type": "string", "description": "虚拟密钥编号（可选，用于解析归属与允许模型）"},
+        },
+        "required": ["model"],
+        "handler": tool_preview_route,
+    },
+    {
         "name": "list_keys",
         "summary": "虚拟密钥清单：脱敏前缀、主体、组织、状态、到期。不含哈希与明文。最多返回 50 条，结果可能不完整，请回虚拟密钥页面核对完整列表。",
         "properties": {
@@ -2652,7 +3003,7 @@ READ_TOOLS = [
     },
     {
         "name": "usage_summary",
-        "summary": "按统计时区自然日汇总调用数与令牌，可按日期 / 组织 / 项目 / 应用 / 密钥 / 用户 / 团队 / Agent / 模型 / 服务商分组。",
+        "summary": "按统计时区自然日汇总本地用量与估算花费（调用数与令牌），可按日期 / 组织 / 项目 / 应用 / 密钥 / 用户 / 团队 / Agent / 模型 / 服务商分组。属于网关本地口径，不是上游接入方账户余额或套餐额度。",
         "properties": {
             "window_days": {"type": "integer", "description": "最近多少个自然日（含今日，按统计时区），默认 1，最多 366"},
             "window_hours": {"type": "integer", "description": "兼容旧参数：按小时换算成天数（最多 720 小时）"},
@@ -2663,7 +3014,7 @@ READ_TOOLS = [
     },
     {
         "name": "usage_events",
-        "summary": "检索具体调用记录：时间、请求编号、组织、项目、主体、密钥、模型、状态类别或状态码、令牌、耗时与用量状态；支持日期范围、分页与汇总（总数、5xx、4xx、令牌），与用量事件页同口径。等价于“被拒”的状态类别是 4xx。",
+        "summary": "检索具体调用记录：时间、请求编号、组织、项目、主体、密钥、模型、状态类别或状态码、令牌、耗时、上游尝试次数、半开探测结果与用量状态；支持日期范围、分页与汇总（总数、5xx、4xx、令牌），与用量事件页同口径。等价于“被拒”的状态类别是 4xx。",
         "properties": {
             "hours": {"type": "integer", "description": "最近多少小时，默认 24，最多 8784（366 天）"},
             "window_hours": {"type": "integer", "description": "兼容旧参数：hours 未给时按这个时间窗（小时）"},
@@ -2721,6 +3072,13 @@ READ_TOOLS = [
         "handler": tool_mcp_governance,
     },
     {
+        "name": "routing_policy",
+        "summary": "路由策略只读视图：当前故障转移开关、跨服务商策略、候选顺序、连接/响应头超时、重试与熔断参数、默认值以及候选接入点列表。",
+        "properties": {},
+        "required": [],
+        "handler": tool_routing_policy,
+    },
+    {
         "name": "list_circuits",
         "summary": "熔断器只读快照：每条线路的状态（closed / open / half_open）、连续失败、打开与冷却时间、最近失败时刻与熔断配置。",
         "properties": {},
@@ -2775,7 +3133,7 @@ READ_TOOLS = [
     },
     {
         "name": "list_quotas",
-        "summary": "V1.2 配额与限流策略：组织 / 项目 / 密钥三级、周期、请求 / 令牌 / 金额上限、速率限制、软硬限与当前用量占比。",
+        "summary": "网关本地配额与限流策略：组织 / 项目 / 密钥三级、周期、请求 / 令牌 / 金额上限、速率限制、软硬限与当前用量占比。属于网关本地配额口径，不是上游接入方账户余额或套餐额度。",
         "properties": {},
         "required": [],
         "handler": tool_list_quotas,

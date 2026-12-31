@@ -7,14 +7,18 @@
 // 4) 补录邮箱命中已有本地账号 -> 自动绑定并登录（path=merge, email_source=user_verified）；
 // 5) 提供商直接返回已验证邮箱命中已有本地账号 -> 免补录自动绑定（email_source=provider）。
 // 不打印密码、一次性令牌、SMTP/邮箱密钥或客户端 secret。用法：npm run build && node scripts/check-sso-email.mjs
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
+import { createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+import { requestWithConfirm } from "./confirm-helper.mjs";
+import { unreachableUrl } from "./test-resources.mjs";
+
+validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = path.join(ROOT, "dist");
@@ -35,7 +39,7 @@ function resolvePython() {
 }
 
 const PYTHON = resolvePython();
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "agw-sso-email-"));
+const TMP = createTempDir("agw-sso-email-");
 const ADMIN_DB = path.join(TMP, "admin.db");
 const KEYS_DB = path.join(TMP, "keys.db");
 const REGISTRY_DB = path.join(TMP, "registry.db");
@@ -322,7 +326,7 @@ function serverEnv(oidcPort) {
     ADMIN_COOKIE_SECURE: "0",
     ADMIN_DIST: DIST,
     GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
-    GATEWAY_BASE_URL: "http://127.0.0.1:9",
+    GATEWAY_BASE_URL: unreachableUrl(),
     GATEWAY_REGISTRY_SQLITE_PATH: REGISTRY_DB,
     GATEWAY_KEYS_SQLITE_PATH: KEYS_DB,
     GATEWAY_USAGE_SQLITE_PATH: USAGE_DB,
@@ -659,9 +663,8 @@ async function main() {
 
   // 夹具：已有本地账号（用于验证补录邮箱合并与提供商已验证邮箱自动合并）。
   async function createLocalAccount(loginName, password, email) {
-    const created = await rootApi.req("POST", "/api/auth/accounts", {
-      login_name: loginName, kind: "internal", display_name: loginName, role: "internal_readonly",
-    });
+    const accountBody = { login_name: loginName, kind: "internal", display_name: loginName, role: "internal_readonly" };
+    const created = await requestWithConfirm(rootApi, "account_create", loginName, accountBody, "/api/auth/accounts", accountBody);
     assert(created.status === 200 && created.json?.account?.id && created.json?.invite?.token, "创建本地账号：" + loginName);
     const c = new Client();
     const accepted = await c.req("POST", "/api/auth/invite/accept", { token: created.json.invite.token, password });

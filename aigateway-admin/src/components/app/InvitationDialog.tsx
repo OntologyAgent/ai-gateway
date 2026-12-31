@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, Copy, Loader2, RefreshCw } from "lucide-react";
+import { Check, Copy, Loader2, RefreshCw } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -431,7 +431,7 @@ export function InvitationDialog({
                 取消
               </Button>
               <Button className="bg-primary" onClick={() => void submit()} disabled={submitting}>
-                {submitting ? <Loader2 className="mr-1 size-3 animate-spin" /> : null}发送邀请
+                {submitting ? <Loader2 animated={false} className="mr-1 size-3 animate-spin" /> : null}发送邀请
               </Button>
             </>
           )}

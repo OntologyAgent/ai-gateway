@@ -21,3 +21,8 @@ test("费用估算文案：按币种格式化，无价格明确标未计价", ()
   );
   assert.equal(costEstimateText(null), "费用估算：模型暂无价格（未计价）");
 });
+
+test("被拒原因：已吊销/封禁密钥给出中文说明与稳定码", () => {
+  assert.equal(rejectionReasonText("key_disabled"), "密钥已吊销或停用（key_disabled）");
+  assert.equal(rejectionReasonText("key_blocked"), "密钥已封禁（key_blocked）");
+});

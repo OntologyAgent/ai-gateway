@@ -755,7 +755,8 @@ class ProvisioningJobTests(OnboardingFixture, unittest.IsolatedAsyncioTestCase):
                     self.assertGreaterEqual(stored["available_at"], self.clock.now() + 1)
                 else:
                     self.assertEqual(stored["available_at"], self.clock.now())
-        rendered = json.dumps(result, ensure_ascii=False)
+        # job_id 是随机十六进制（_new_id("job_", 8)），可能偶然包含 abc；禁止词扫描排除 job_id，只查错误/状态字段。
+        rendered = json.dumps({k: v for k, v in result.items() if k != "job_id"}, ensure_ascii=False)
         for forbidden in ("SQL", "secret", "abc"):
             self.assertNotIn(forbidden, rendered)
 

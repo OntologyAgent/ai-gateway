@@ -182,6 +182,41 @@ def text_block(component_id: str, text: str, tone: str = "normal") -> dict:
     return {"id": component_id, "component": "Text", "text": text, "tone": tone}
 
 
+def _balance_text(items) -> str:
+    parts = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        currency = str(item.get("currency") or "")
+        if item.get("unlimited"):
+            parts.append("不限 " + currency)
+            continue
+        remaining = item.get("remaining")
+        total = item.get("total")
+        if remaining is None and total is None:
+            continue
+        if total is None:
+            parts.append(str(remaining) + " " + currency)
+        else:
+            parts.append(str(remaining if remaining is not None else "—") + "/" + str(total) + " " + currency)
+    return "；".join(parts) or "—"
+
+
+def _quota_window_line(window: dict) -> str:
+    from server.system import provider_balance
+
+    label = window.get("window_label")
+    if not isinstance(label, str) or not label:
+        label = provider_balance.pool_window_label(window.get("window"))
+    return "%s 已用 %s 剩余 %s %s %s" % (
+        label,
+        provider_balance.format_percent(window.get("used_percent")),
+        provider_balance.format_percent(window.get("remaining_percent")),
+        window.get("reset_text") or "重置时间未知",
+        window.get("state_text") or "未知",
+    )
+
+
 def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], list[str]]:
     """把一个只读工具的结果整理成组件。列与数值都在这里定，不交给模型拼 JSON。"""
     if not result.get("ok"):
@@ -227,6 +262,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
         return [
             bar_block(prefix + "-chart", title, series, "次"),
             table_block(prefix + "-table", title + "明细", ["分组", "调用数", "令牌"], rows),
+            text_block(prefix + "-usage-local-note", "以上为网关本地用量与估算花费，不是上游接入方账户余额或套餐额度。"),
         ], []
     if name == "usage_events":
         events = [item for item in result.get("events", []) if isinstance(item, dict)]
@@ -382,6 +418,40 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
         if not blocks:
             blocks.append(table_block(prefix + "-routes", "网关已加载的选路表", columns, []))
         return blocks, []
+    if name == "preview_route":
+        candidates = [item for item in result.get("candidates") or [] if isinstance(item, dict)]
+        selected_id = result.get("selected_endpoint_id")
+        reason_text = result.get("reason_text") or result.get("reason") or "—"
+        summary = "命中接入点：%s（原因：%s）" % (selected_id or "无", reason_text)
+        snapshot = result.get("snapshot")
+        if isinstance(snapshot, dict) and snapshot.get("needs_reload"):
+            summary += "\n以网关当前已加载快照为准，数据库有改动待重载"
+        rows = []
+        for item in candidates[:MAX_TABLE_ROWS]:
+            hit = bool(item.get("selected")) and bool(selected_id) and item.get("endpoint_id") == selected_id
+            if hit:
+                status_text = "会命中"
+            else:
+                status_text = item.get("blocked_reason_text") or "备选"
+            rows.append(
+                [
+                    str(item.get("endpoint_id") or "—"),
+                    str(item.get("provider") or "—"),
+                    str(item.get("native_format") or "—"),
+                    str(item.get("priority") if item.get("priority") is not None else "—"),
+                    str(item.get("circuit_state") or "—"),
+                    str(status_text),
+                ]
+            )
+        table = table_block(
+            prefix + "-preview",
+            "选路预演候选",
+            ["接入点", "服务商", "协议", "优先级", "熔断", "结果/排除原因"],
+            rows,
+        )
+        if len(candidates) > MAX_TABLE_ROWS:
+            table["truncated"] = True
+        return [text_block(prefix + "-preview-summary", summary), table], []
     if name == "list_circuits":
         state_labels = {"closed": "正常", "open": "熔断", "half_open": "半开"}
         rows = [
@@ -1186,7 +1256,8 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 "积分包与充值目录",
                 ["编号", "版本", "名称", "类型", "服务商", "面额 / 币种", "有效期", "限制 / 退款", "生效期", "状态"],
                 rows,
-            )
+            ),
+            text_block(prefix + "-credit-packs-local-note", "以上为平台积分账本与积分包目录，不是上游接入方账户余额或套餐额度。"),
         ], []
     if name == "list_provider_fees":
         state_labels = {"active": "生效中", "scheduled": "待生效", "expired": "已过期"}
@@ -1378,7 +1449,8 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 "配额策略",
                 ["范围", "编号", "周期", "请求上限", "令牌上限", "金额上限", "已用", "模式"],
                 rows,
-            )
+            ),
+            text_block(prefix + "-quotas-local-note", "以上为网关本地配额与限流策略，不是上游接入方账户余额或套餐额度。"),
         ], []
     if name == "list_alerts":
         kind_labels = {
@@ -1528,42 +1600,439 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                     parts.append(str(remaining if remaining is not None else "—") + "/" + str(total) + " " + currency)
             return "；".join(parts) or "—"
 
-        def quota_text(pools):
-            parts = []
-            for pool in pools if isinstance(pools, list) else []:
-                if not isinstance(pool, dict):
-                    continue
-                label = str(pool.get("id") or pool.get("window") or "额度")
-                if pool.get("unlimited"):
-                    parts.append(label + " 不限")
-                    continue
-                remaining = pool.get("remaining")
-                limit = pool.get("limit")
-                if remaining is None and limit is None:
-                    continue
-                parts.append(label + " " + str(remaining if remaining is not None else "—") + "/" + str(limit if limit is not None else "—"))
-            return "；".join(parts) or "—"
+        from server.system import provider_balance
+
+        def support_text(item):
+            label = item.get("support_label")
+            if not isinstance(label, str) or not label:
+                label = provider_balance.support_label(item.get("support"))
+            reason = item.get("unsupported_reason_text")
+            if not isinstance(reason, str) or not reason:
+                raw_reason = item.get("unsupported_reason")
+                if isinstance(raw_reason, str) and raw_reason:
+                    reason = provider_balance.unsupported_reason_text(raw_reason)
+                elif item.get("support") == "unknown":
+                    reason = provider_balance.unsupported_reason_text("presets_unavailable")
+                else:
+                    reason = None
+            return label + "：" + reason if reason else label
+
+        def status_text(item):
+            status = item.get("latest_status")
+            if status is None:
+                return "未查询"
+            if status != "error":
+                return "成功"
+            reason = item.get("error_text")
+            if not isinstance(reason, str) or not reason:
+                code = item.get("error_code")
+                reason = (
+                    provider_balance.error_text(code)
+                    if isinstance(code, str) and code
+                    else provider_balance.error_text(None)
+                )
+            return "失败：" + reason
+
+        def quota_text(item):
+            windows = item.get("quota_windows")
+            if not isinstance(windows, list):
+                windows = provider_balance.derive_quota_windows(item.get("quota_pools"))
+            lines = [_quota_window_line(window) for window in windows if isinstance(window, dict)]
+            if lines:
+                return "；".join(lines)
+            return "无套餐额度" if item.get("latest_status") == "ok" else "—"
 
         rows = [
             [
                 str(item.get("provider_name") or item.get("provider_id") or "—"),
-                str(item.get("support") or "—"),
-                str(item.get("latest_status") or "—"),
+                support_text(item),
+                status_text(item),
                 balance_text(item.get("balances")),
-                quota_text(item.get("quota_pools")),
+                quota_text(item),
                 str(item.get("fetched_at") or "—"),
             ]
             for item in result.get("providers", [])
             if isinstance(item, dict)
         ]
-        return [
-            table_block(
-                prefix + "-provider-balances",
-                "上游余额与额度",
-                ["接入方", "支持", "快照状态", "余额", "套餐额度", "查询时间"],
-                rows,
+        refresh = result.get("refresh") if isinstance(result.get("refresh"), dict) else {}
+        title = "上游余额与额度"
+        if refresh.get("attempted"):
+            stale_ids = refresh.get("stale_provider_ids")
+            count = len(stale_ids) if isinstance(stale_ids, list) else 0
+            if refresh.get("ok"):
+                title += "（已自动刷新 %d 个接入方）" % count
+            else:
+                reason = str(refresh.get("error") or "自动刷新失败")
+                title += "（自动刷新失败：%s）" % reason
+        blocks: list[dict] = []
+        overview = result.get("overview") if isinstance(result.get("overview"), dict) else None
+        if overview is not None:
+            if overview.get("empty"):
+                blocks.append(text_block(
+                    prefix + "-provider-balances-overview",
+                    "还没有接入方，先到接入方页登记后再查看上游余额摘要。",
+                ))
+            elif overview.get("no_queries"):
+                blocks.append(text_block(
+                    prefix + "-provider-balances-overview",
+                    "还没有查询过上游余额；查询时会对缺失或超过 5 分钟的支持类接入方自动刷新。",
+                ))
+            else:
+                counts_text = str(overview.get("counts_text") or "")
+                if counts_text:
+                    blocks.append(text_block(prefix + "-provider-balances-overview", counts_text))
+                attention = overview.get("attention") if isinstance(overview.get("attention"), list) else []
+                attention_total = overview.get("attention_total")
+                if not isinstance(attention_total, int):
+                    attention_total = len(attention)
+                if attention:
+                    shown = attention[:5]
+                    reason_labels = provider_balance.ATTENTION_REASON_TEXT
+                    attention_rows = [
+                        [
+                            str(item.get("provider_name") or item.get("provider_id") or "—"),
+                            str(reason_labels.get(item.get("reason"), item.get("reason") or "—")),
+                            str(item.get("text") or "—"),
+                            str(item.get("fetched_at") or "—"),
+                        ]
+                        for item in shown
+                        if isinstance(item, dict)
+                    ]
+                    blocks.append(table_block(
+                        prefix + "-provider-balances-attentions",
+                        "需关注（%d 项）" % attention_total,
+                        ["接入方", "原因", "说明", "最近时间"],
+                        attention_rows,
+                    ))
+                    hidden = attention_total - len(shown)
+                    if hidden > 0:
+                        blocks.append(text_block(
+                            prefix + "-provider-balances-attention-more",
+                            "另有 %d 项需关注" % hidden,
+                        ))
+                else:
+                    blocks.append(text_block(prefix + "-provider-balances-no-attention", "暂无需关注"))
+        blocks.append(table_block(
+            prefix + "-provider-balances",
+            title,
+            ["接入方", "支持", "快照状态", "余额", "套餐额度", "查询时间"],
+            rows,
+        ))
+        blocks.append(text_block(
+            prefix + "-provider-balances-local-note",
+            "以上为上游接入方账户余额与套餐额度，不是网关本地配额、平台积分账本或估算花费",
+        ))
+        return blocks, []
+    if name == "query_provider_balances":
+        from server.system import provider_balance
+
+        def batch_result_text(item):
+            status = item.get("status")
+            if status == "ok":
+                parts = []
+                raw_balance = item.get("balance") if isinstance(item.get("balance"), dict) else {}
+                balance_text = _balance_text(raw_balance.get("items"))
+                if balance_text != "—":
+                    parts.append(balance_text)
+                raw_quota = item.get("quota") if isinstance(item.get("quota"), dict) else {}
+                windows = item.get("quota_windows")
+                if not isinstance(windows, list):
+                    windows = provider_balance.derive_quota_windows(raw_quota.get("pools"))
+                quota_lines = [_quota_window_line(window) for window in windows if isinstance(window, dict)]
+                if quota_lines:
+                    parts.append("；".join(quota_lines))
+                if item.get("experimental"):
+                    parts.append("实验性支持")
+                return "；".join(parts) or "—"
+            if status == "unsupported":
+                reason = item.get("reason_text")
+                if not isinstance(reason, str) or not reason:
+                    reason = provider_balance.unsupported_reason_text(item.get("reason"))
+                return str(reason) + "（没有调用上游）"
+            text = item.get("error_text")
+            if not isinstance(text, str) or not text:
+                upstream_status = item.get("upstream_status")
+                if upstream_status is None:
+                    upstream_status = item.get("gateway_status")
+                text = provider_balance.error_text(item.get("error"), upstream_status)
+            return str(text)
+
+        items = [item for item in result.get("results", []) if isinstance(item, dict)]
+        queried_at = result.get("queried_at")
+        rows = []
+        for item in items[:MAX_TABLE_ROWS]:
+            status = item.get("status")
+            status_text = "成功" if status == "ok" else "不支持" if status == "unsupported" else "失败"
+            fetched_at = item.get("fetched_at")
+            row_time = fetched_at if isinstance(fetched_at, str) and fetched_at else queried_at
+            rows.append(
+                [
+                    str(item.get("provider_name") or item.get("name") or item.get("provider_id") or "—"),
+                    status_text,
+                    batch_result_text(item),
+                    str(row_time or "—"),
+                ]
             )
-        ], []
+        counts = result.get("summary") if isinstance(result.get("summary"), dict) else None
+        if counts is None:
+            counts = {"total": len(items), "ok": 0, "unsupported": 0, "error": 0}
+            for item in items:
+                key = "ok" if item.get("status") == "ok" else "unsupported" if item.get("status") == "unsupported" else "error"
+                counts[key] += 1
+        summary = "共 %d 项 · 成功 %d · 不支持 %d · 失败 %d" % (
+            int(counts.get("total") or 0),
+            int(counts.get("ok") or 0),
+            int(counts.get("unsupported") or 0),
+            int(counts.get("error") or 0),
+        )
+        title = "批量余额查询结果"
+        if result.get("refresh") is True:
+            title += "（强制刷新）"
+        table = table_block(
+            prefix + "-provider-balances",
+            title,
+            ["接入方", "状态", "结果或原因", "最近查询时间"],
+            rows,
+        )
+        if len(items) > MAX_TABLE_ROWS:
+            table["truncated"] = True
+        return [text_block(prefix + "-provider-balances-summary", summary), table], []
+    if name == "query_provider_balance":
+        from server.system import provider_balance
+
+        summary = [
+            str(result.get("provider_name") or "—") + "（" + str(result.get("provider_id") or "—") + "）",
+            "支持状态：" + provider_balance.support_label(result.get("support")),
+        ]
+        if result.get("experimental"):
+            summary.append("实验性")
+        summary.append("缓存结果" if result.get("cached") else "实时结果")
+        if result.get("fetched_at"):
+            summary.append("查询时间：" + str(result.get("fetched_at")))
+        summary.append("已写入快照" if result.get("history_recorded") else "未写快照")
+        blocks = [text_block(prefix + "-provider-balance", "；".join(summary))]
+        if result.get("status") == "unsupported":
+            reason = result.get("reason_text")
+            if not isinstance(reason, str) or not reason:
+                reason = provider_balance.unsupported_reason_text(result.get("unsupported_reason"))
+            blocks.append(text_block(prefix + "-provider-balance-reason", "不支持：" + str(reason)))
+            return blocks, []
+        raw_balance = result.get("balance") if isinstance(result.get("balance"), dict) else {}
+        balance_items = raw_balance.get("items") if isinstance(raw_balance.get("items"), list) else []
+        balance_rows = []
+        for item in balance_items:
+            if not isinstance(item, dict):
+                continue
+            used = item.get("used")
+            balance_rows.append(
+                [
+                    str(item.get("type") or "—"),
+                    str(item.get("currency") or "—"),
+                    _balance_text([item]),
+                    "—" if used is None else str(used),
+                ]
+            )
+        blocks.append(
+            table_block(
+                prefix + "-provider-balance-items",
+                "余额项",
+                ["类型", "币种", "剩余/总额", "已用"],
+                balance_rows,
+            )
+        )
+        raw_quota = result.get("quota") if isinstance(result.get("quota"), dict) else {}
+        windows = result.get("quota_windows")
+        if not isinstance(windows, list):
+            windows = provider_balance.derive_quota_windows(raw_quota.get("pools"))
+        windows = [window for window in windows if isinstance(window, dict)]
+        if windows:
+            quota_rows = []
+            for window in windows:
+                label = window.get("window_label")
+                if not isinstance(label, str) or not label:
+                    label = provider_balance.pool_window_label(window.get("window"))
+                if window.get("unlimited"):
+                    window_cell = label + " 不限"
+                else:
+                    remaining = window.get("remaining")
+                    limit = window.get("limit")
+                    if remaining is None and limit is None:
+                        window_cell = label
+                    else:
+                        window_cell = (
+                            label + " "
+                            + str(remaining if remaining is not None else "—")
+                            + "/"
+                            + str(limit if limit is not None else "—")
+                        )
+                quota_rows.append(
+                    [
+                        window_cell,
+                        str(window.get("state_text") or "未知"),
+                        "已用 " + provider_balance.format_percent(window.get("used_percent")),
+                        "剩余 " + provider_balance.format_percent(window.get("remaining_percent")),
+                        str(window.get("reset_text") or "重置时间未知"),
+                    ]
+                )
+            blocks.append(
+                table_block(
+                    prefix + "-provider-balance-quota",
+                    "套餐额度窗口",
+                    ["窗口", "状态", "已用", "剩余", "重置时间"],
+                    quota_rows,
+                )
+            )
+        else:
+            blocks.append(text_block(prefix + "-provider-balance-quota-empty", "无套餐额度"))
+        return blocks, []
+    if name == "list_provider_balance_history":
+        def history_balance_text(items):
+            parts = []
+            for item in items if isinstance(items, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                currency = str(item.get("currency") or "")
+                if item.get("unlimited"):
+                    parts.append("不限 " + currency)
+                    continue
+                remaining = item.get("remaining")
+                total = item.get("total")
+                if remaining is None and total is None:
+                    continue
+                if total is None:
+                    parts.append(str(remaining) + " " + currency)
+                else:
+                    parts.append(str(remaining if remaining is not None else "—") + "/" + str(total) + " " + currency)
+            return "；".join(parts) or "—"
+
+        def history_quota_text(pools):
+            parts = []
+            for pool in pools if isinstance(pools, list) else []:
+                if not isinstance(pool, dict):
+                    continue
+                label = str(pool.get("id") or pool.get("window") or "额度")
+                window = pool.get("window")
+                if window and str(window) != label:
+                    label += "(" + str(window) + ")"
+                if pool.get("unlimited"):
+                    parts.append(label + " 不限")
+                    continue
+                pieces = []
+                if pool.get("used") is not None:
+                    pieces.append("已用" + str(pool.get("used")))
+                if pool.get("remaining") is not None:
+                    pieces.append("剩余" + str(pool.get("remaining")))
+                if pool.get("limit") is not None:
+                    pieces.append("上限" + str(pool.get("limit")))
+                if not pieces:
+                    continue
+                parts.append(label + " " + "/".join(pieces) + str(pool.get("unit") or ""))
+            return "；".join(parts) or "—"
+
+        snapshots = [item for item in result.get("snapshots") or [] if isinstance(item, dict)]
+        ok_count = sum(1 for item in snapshots if item.get("status") == "ok")
+        error_count = len(snapshots) - ok_count
+        retention = result.get("retention") if isinstance(result.get("retention"), dict) else {}
+        summary = (
+            "接入方 %s 最近 %s 余额历史（%s ~ %s）：成功 %d 条，失败 %d 条；保留 %s 天，每接入方最多 %s 条。"
+            % (
+                result.get("provider_id") or "—",
+                result.get("range") or "—",
+                result.get("from") or "—",
+                result.get("to") or "—",
+                ok_count,
+                error_count,
+                retention.get("days", "—"),
+                retention.get("max_per_provider", "—"),
+            )
+        )
+        if result.get("truncated"):
+            summary += "结果已截断，仅包含最近的部分快照。"
+        snapshot_rows = []
+        for item in snapshots:
+            fetched_at = str(item.get("fetched_at") or "—")
+            if item.get("status") == "ok":
+                balance = item.get("balance") if isinstance(item.get("balance"), dict) else {}
+                quota = item.get("quota") if isinstance(item.get("quota"), dict) else {}
+                snapshot_rows.append(
+                    [
+                        fetched_at,
+                        "成功",
+                        history_balance_text(balance.get("items")),
+                        history_quota_text(quota.get("pools")),
+                        "—",
+                    ]
+                )
+            else:
+                snapshot_rows.append(
+                    [fetched_at, "失败", "—", "—", str(item.get("error_code") or "—")]
+                )
+        blocks = [
+            text_block(prefix + "-provider-balance-history-summary", summary),
+            table_block(
+                prefix + "-provider-balance-history-snapshots",
+                "余额历史快照",
+                ["抓取时间", "状态", "余额", "套餐额度", "错误"],
+                snapshot_rows,
+            ),
+        ]
+        trend = result.get("trend") if isinstance(result.get("trend"), dict) else {}
+        balance_rows = []
+        for series in trend.get("balance_series") or []:
+            if not isinstance(series, dict):
+                continue
+            label = "%s %s" % (series.get("currency") or "—", series.get("type") or "—")
+            for point in series.get("points") or []:
+                if not isinstance(point, dict):
+                    continue
+                balance_rows.append(
+                    [
+                        label,
+                        str(point.get("fetched_at") or "—"),
+                        str(point.get("remaining") if point.get("remaining") is not None else "—"),
+                        str(point.get("total") if point.get("total") is not None else "—"),
+                    ]
+                )
+        quota_rows = []
+        for series in trend.get("quota_series") or []:
+            if not isinstance(series, dict):
+                continue
+            label = str(series.get("pool_id") or "—")
+            window = series.get("window")
+            if window:
+                label += "(" + str(window) + ")"
+            unit = str(series.get("unit") or "")
+            for point in series.get("points") or []:
+                if not isinstance(point, dict):
+                    continue
+                quota_rows.append(
+                    [
+                        label,
+                        str(point.get("fetched_at") or "—"),
+                        str(point.get("used") if point.get("used") is not None else "—"),
+                        str(point.get("remaining") if point.get("remaining") is not None else "—"),
+                        str(point.get("limit") if point.get("limit") is not None else "—") + unit,
+                    ]
+                )
+        if balance_rows:
+            blocks.append(
+                table_block(
+                    prefix + "-provider-balance-history-balance-trend",
+                    "余额趋势",
+                    ["序列", "时间", "剩余", "总额"],
+                    balance_rows,
+                )
+            )
+        if quota_rows:
+            blocks.append(
+                table_block(
+                    prefix + "-provider-balance-history-quota-trend",
+                    "套餐额度趋势",
+                    ["序列", "时间", "已用", "剩余", "上限"],
+                    quota_rows,
+                )
+            )
+        return blocks, []
     if name == "list_model_groups":
         rows = []
         for item in result.get("model_groups", []):
@@ -1846,7 +2315,11 @@ def _selftest() -> int:
         {"ok": True, "window_hours": 24, "buckets": [{"label": "org-a", "calls": 3, "tokens_in": 1, "tokens_out": 2}]},
         "p",
     )
-    check("用量给图表加表格", [item["component"] for item in blocks] == ["BarChart", "Table"])
+    check(
+        "用量给图表加表格",
+        [item["component"] for item in blocks] == ["BarChart", "Table", "Text"]
+        and "本地" in str(blocks[-1].get("text") or ""),
+    )
     blocks, _ = blocks_for_tool("propose_change", {"ok": True, "kind": "endpoint", "prefill": {"provider_id": "deepseek"}}, "p")
     check("表单带动作与预填", blocks[0]["component"] == "Form" and blocks[0]["action"] == "plan_endpoint_upsert" and any(f.get("value") == "deepseek" for f in blocks[0]["fields"]))
     blocks, _ = blocks_for_tool("schema_status", {"ok": False, "error": "网关不可达"}, "p")
@@ -1936,7 +2409,15 @@ def _selftest() -> int:
         {"ok": True, "policies": [{"scope_kind": "org", "scope_id": "org-a", "period": "month", "max_requests": 100, "limit_mode": "hard", "overage_action": "reject", "used_percent": 25}]},
         "p",
     )
-    check("配额工具给策略表", len(blocks) == 1 and blocks[0]["title"] == "配额策略" and blocks[0]["rows"][0][1] == "org-a" and not diag)
+    check(
+        "配额工具给策略表",
+        len(blocks) == 2
+        and blocks[0]["title"] == "配额策略"
+        and blocks[0]["rows"][0][1] == "org-a"
+        and blocks[1]["component"] == "Text"
+        and "本地配额" in str(blocks[1].get("text") or "")
+        and not diag,
+    )
     blocks, diag = blocks_for_tool(
         "list_alerts",
         {"ok": True, "rules": [{"id": "r1", "kind": "quota", "name": "配额", "enabled": True, "channel_ids": ["c1"]}], "events": [{"ts": "2026-12-24T00:00:00Z", "kind": "quota", "severity": "warn", "title": "接近上限", "status": "open"}]},

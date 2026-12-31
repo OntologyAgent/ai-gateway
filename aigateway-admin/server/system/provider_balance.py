@@ -10,10 +10,12 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import logging
+import math
 import re
 import sqlite3
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -29,6 +31,11 @@ GATEWAY_TIMEOUT = 20.0
 BATCH_CONCURRENCY = 4
 BATCH_MAX_ITEMS = 100
 BATCH_ITEM_TIMEOUT = 20.0
+
+# 与页面（src/lib/providerBalance.ts）同口径的自动刷新规则。
+AUTO_REFRESH_STALE_MS = 5 * 60 * 1000
+AUTO_REFRESH_CHUNK_SIZE = BATCH_MAX_ITEMS
+AUTO_REFRESH_SUPPORT = ("supported", "experimental")
 
 ENVELOPE_FIELDS = (
     "provider_id", "preset_id", "ok", "status", "adapter", "parser_version",
@@ -71,6 +78,38 @@ ERROR_TEXT = {
     "inference_key_not_accepted": "推理密钥不能查询余额",
     "custom_required": "自定义接入方需要自行实现余额查询",
     "unsupported": "模板声明不支持余额查询",
+    "forbidden": "没有权限查询上游余额",
+    "unauthorized": "会话已失效，请重新登录",
+}
+
+# 与页面（src/lib/providerBalance.ts）同口径的原因、支持状态与窗口状态文案。
+UNSUPPORTED_REASON_TEXT = {
+    "unknown_preset": "接入方模板不存在",
+    "no_adapter": "这个模板没有声明余额能力",
+    "no_public_api": "上游没有公开余额接口",
+    "requires_admin_key": "需要管理员密钥才能查询",
+    "requires_cloud_credentials": "需要云账号凭证才能查询",
+    "inference_key_not_accepted": "推理密钥不能查询余额",
+    "custom_required": "自定义接入方需要自行实现余额查询",
+    "no_active_plan": "当前没有有效套餐",
+    "gateway_endpoint_missing": "网关版本较旧，还没有余额查询接口",
+    "presets_unavailable": "暂时读不到网关模板目录",
+    "unsupported": "模板声明不支持余额查询",
+}
+
+SUPPORT_TEXT = {
+    "supported": "支持",
+    "experimental": "实验性支持",
+    "unsupported": "不支持",
+    "unknown": "能力未知",
+}
+
+POOL_STATE_TEXT = {
+    "ok": "正常",
+    "high": "偏高",
+    "exhausted": "已用尽",
+    "unlimited": "无限",
+    "unknown": "未知",
 }
 
 # 这些错误来自管理面到网关的链路或登记配置，不是上游余额结果，不写入历史快照
@@ -92,6 +131,604 @@ _LOGGER = logging.getLogger("aigateway.admin")
 
 def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def support_label(support: Any) -> str:
+    if not isinstance(support, str) or not support:
+        return "能力未知"
+    return SUPPORT_TEXT.get(support, support)
+
+
+def unsupported_reason_text(code: Any) -> str:
+    key = code.strip() if isinstance(code, str) else ""
+    if key and key in UNSUPPORTED_REASON_TEXT:
+        return UNSUPPORTED_REASON_TEXT[key]
+    if key and key in ERROR_TEXT:
+        return ERROR_TEXT[key]
+    if key:
+        return "不支持查询上游余额（%s）" % key
+    return "不支持查询上游余额"
+
+
+def error_text(code: Any, upstream_status: Any = None) -> str:
+    key = code.strip() if isinstance(code, str) else ""
+    status = _safe_int(upstream_status)
+    if key == "balance_http_error" and status is not None:
+        return "上游余额接口返回错误（HTTP %d）" % status
+    if key and key in ERROR_TEXT:
+        return ERROR_TEXT[key]
+    if key:
+        return "余额查询失败（%s）" % key
+    if status is not None:
+        return "余额查询失败（HTTP %d）" % status
+    return "余额查询失败"
+
+
+def _finite_number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) if math.isfinite(value) else None
+    if isinstance(value, str) and value.strip():
+        try:
+            number = float(value.strip())
+        except ValueError:
+            return None
+        return number if math.isfinite(number) else None
+    return None
+
+
+def _clamp_percent(value: Any) -> int | float | None:
+    number = _finite_number(value)
+    if number is None:
+        return None
+    clamped = min(100.0, max(0.0, number))
+    rounded = math.floor(clamped * 10 + 0.5) / 10
+    return int(rounded) if rounded == int(rounded) else rounded
+
+
+def format_percent(value: Any) -> str:
+    clamped = _clamp_percent(value)
+    if clamped is None:
+        return "—"
+    if clamped == int(clamped):
+        return "%d%%" % int(clamped)
+    return "%.1f%%" % clamped
+
+
+def pool_window_label(window: Any) -> str:
+    raw = window.strip() if isinstance(window, str) else ""
+    key = raw.lower()
+    if not key:
+        return "额度"
+    if key in ("5h", "5_hour", "5_hours"):
+        return "5h"
+    if key in ("weekly", "week", "7d"):
+        return "周"
+    if key in ("daily", "day", "24h"):
+        return "日"
+    if key in ("monthly", "month"):
+        return "月"
+    if key in ("month_total", "monthly_total"):
+        return "月总额度"
+    if key in ("month_code", "monthly_code"):
+        return "月编程额度"
+    if key in ("hourly", "1h"):
+        return "小时"
+    return raw
+
+
+def pool_used_percent(pool: Any) -> int | float | None:
+    if not isinstance(pool, dict):
+        return None
+    unit = str(pool.get("unit") or "").strip().lower()
+    used = _finite_number(pool.get("used"))
+    remaining = _finite_number(pool.get("remaining"))
+    limit = _finite_number(pool.get("limit"))
+    if unit == "%":
+        if used is not None:
+            return _clamp_percent(used)
+        if remaining is not None:
+            return _clamp_percent(100 - remaining)
+        return None
+    if used is not None and limit is not None and limit > 0:
+        return _clamp_percent(used / limit * 100)
+    if used is not None and remaining is not None:
+        total = used + remaining
+        if total > 0:
+            return _clamp_percent(used / total * 100)
+    if remaining is not None and limit is not None and limit > 0:
+        return _clamp_percent(100 - remaining / limit * 100)
+    return None
+
+
+def pool_remaining_percent(pool: Any) -> int | float | None:
+    if not isinstance(pool, dict):
+        return None
+    unit = str(pool.get("unit") or "").strip().lower()
+    used = _finite_number(pool.get("used"))
+    remaining = _finite_number(pool.get("remaining"))
+    limit = _finite_number(pool.get("limit"))
+    if unit == "%":
+        if remaining is not None:
+            return _clamp_percent(remaining)
+        if used is not None:
+            return _clamp_percent(100 - used)
+        return None
+    if remaining is not None and limit is not None and limit > 0:
+        return _clamp_percent(remaining / limit * 100)
+    if used is not None and remaining is not None:
+        total = used + remaining
+        if total > 0:
+            return _clamp_percent(remaining / total * 100)
+    used_percent = pool_used_percent(pool)
+    return None if used_percent is None else _clamp_percent(100 - used_percent)
+
+
+def pool_state(pool: Any) -> str:
+    if not isinstance(pool, dict):
+        return "unknown"
+    if pool.get("unlimited") is True:
+        return "unlimited"
+    remaining = _finite_number(pool.get("remaining"))
+    used = pool_used_percent(pool)
+    if remaining is not None and remaining <= 0:
+        return "exhausted"
+    if used is not None and used >= 100:
+        return "exhausted"
+    if pool.get("state") == "exhausted":
+        return "exhausted"
+    if used is not None and used >= 80:
+        return "high"
+    if used is None:
+        return "unknown"
+    return "ok"
+
+
+def pool_reset_text(pool: Any) -> str:
+    if not isinstance(pool, dict):
+        return "重置时间未知"
+    if pool.get("unlimited") is True:
+        return "不设重置"
+    reset_at = pool.get("reset_at")
+    if isinstance(reset_at, str) and reset_at.strip():
+        return reset_at.strip()
+    return "重置时间未知"
+
+
+def derive_quota_windows(pools: Any) -> list[dict[str, Any]]:
+    """按白名单原始字段生成对话与 A2UI 共用的额度窗口派生字段。"""
+    windows: list[dict[str, Any]] = []
+    for pool in pools if isinstance(pools, list) else []:
+        if not isinstance(pool, dict):
+            continue
+        item = {
+            field: pool[field]
+            for field in balance_history.QUOTA_POOL_FIELDS
+            if field in pool
+        }
+        item["window_label"] = pool_window_label(pool.get("window"))
+        item["used_percent"] = pool_used_percent(pool)
+        item["remaining_percent"] = pool_remaining_percent(pool)
+        item["state_text"] = POOL_STATE_TEXT[pool_state(pool)]
+        item["reset_text"] = pool_reset_text(pool)
+        windows.append(item)
+    return windows
+
+
+# ─── 与页面同口径的单接入方摘要、关注项与概览聚合（#187） ──────────────────
+
+SUMMARY_STATUS_TEXT = {"never": "未查询", "ok": "已查询", "error": "查询失败", "unsupported": "不支持"}
+ATTENTION_SEVERITY = {"error": 0, "zero_balance": 1, "quota_high": 2}
+ATTENTION_REASON_TEXT = {"error": "查询失败", "zero_balance": "余额不足", "quota_high": "额度偏高"}
+
+_DECIMAL_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?$")
+
+
+def _currency_prefix(currency: Any) -> str:
+    code = currency.strip().upper() if isinstance(currency, str) else ""
+    if not code:
+        return ""
+    if code in ("CNY", "RMB"):
+        return "¥"
+    if code == "USD":
+        return "$"
+    return code + " "
+
+
+def _decimal_raw(value: Any) -> str | None:
+    """把余额数值转成十进制文本；非数字返回 None，不伪造 0。"""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        if abs(value) >= 1e21 or (value != 0 and abs(value) < 1e-6):
+            text = ("%.12f" % value).rstrip("0").rstrip(".")
+            return text or "0"
+        return repr(value)
+    if isinstance(value, str):
+        text = value.strip()
+        return text or None
+    return None
+
+
+def format_amount(value: Any, currency: Any = None) -> str:
+    """金额文本：带币种前缀、千分位与两位小数；空或非数字显示「—」，不伪造 0。"""
+    raw = _decimal_raw(value)
+    if raw is None or not _DECIMAL_RE.fullmatch(raw):
+        return "—"
+    negative = raw.startswith("-")
+    unsigned = raw[1:] if raw[:1] in "+-" else raw
+    if "." in unsigned:
+        int_raw, frac_raw = unsigned.split(".", 1)
+    else:
+        int_raw, frac_raw = unsigned, ""
+    int_text = int_raw.lstrip("0") or "0"
+    frac_digits = (frac_raw + "0" * 7)[:7]
+    numerator = int(int_text) * 10 ** 7 + int(frac_digits)
+    rounded = (numerator + 5) // 10
+    scale = 10 ** 6
+    int_part = str(rounded // scale)
+    frac_part = str(rounded % scale).rjust(6, "0")
+    while len(frac_part) > 2 and frac_part.endswith("0"):
+        frac_part = frac_part[:-1]
+    grouped = re.sub(r"(?<=\d)(?=(\d{3})+$)", ",", int_part)
+    body = grouped + ("." + frac_part if frac_part else "")
+    sign = "-" if negative and body != "0.00" else ""
+    return sign + _currency_prefix(currency) + body
+
+
+def format_timestamp(value: Any) -> str:
+    """本地时间文本（与页面 formatTimestamp 同口径）；空显示「—」，不可解析原样返回。"""
+    if not isinstance(value, str) or not value.strip():
+        return "—"
+    text = value.strip()
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _currency_rank(currency: Any) -> int:
+    code = currency.strip().upper() if isinstance(currency, str) else ""
+    if code in ("CNY", "RMB"):
+        return 0
+    if not code:
+        return 2
+    return 1
+
+
+def sort_balance_items(items: Any) -> list[dict[str, Any]]:
+    """多币种稳定排序：CNY 在前，其余按币种字母序，无币种垫底，同币种内按类型与原顺序。"""
+    indexed = [
+        (index, item)
+        for index, item in enumerate(items if isinstance(items, list) else [])
+        if isinstance(item, dict)
+    ]
+
+    def key(pair: tuple[int, dict[str, Any]]) -> tuple[int, str, str, int]:
+        index, item = pair
+        currency = item.get("currency")
+        code = currency.strip().upper() if isinstance(currency, str) else ""
+        item_type = item.get("type")
+        type_text = item_type.strip() if isinstance(item_type, str) else ""
+        return (_currency_rank(currency), code, type_text, index)
+
+    indexed.sort(key=key)
+    return [item for _, item in indexed]
+
+
+def _window_rank(window: Any) -> int:
+    key = window.strip().lower() if isinstance(window, str) else ""
+    if key in ("5h", "5_hour", "5_hours", "hourly", "1h"):
+        return 0
+    if key in ("daily", "day", "24h"):
+        return 1
+    if key in ("weekly", "week", "7d"):
+        return 2
+    if key in ("monthly", "month", "month_total", "monthly_total"):
+        return 3
+    if key in ("month_code", "monthly_code"):
+        return 4
+    if not key:
+        return 5
+    return 4
+
+
+def sort_quota_pools(pools: Any) -> list[dict[str, Any]]:
+    """额度池稳定排序：窗口先后、池编号、原顺序（与页面 sortQuotaPools 同口径）。"""
+    indexed = [
+        (index, pool)
+        for index, pool in enumerate(pools if isinstance(pools, list) else [])
+        if isinstance(pool, dict)
+    ]
+
+    def key(pair: tuple[int, dict[str, Any]]) -> tuple[int, str, int]:
+        index, pool = pair
+        pool_id = pool.get("id")
+        return (_window_rank(pool.get("window")), pool_id if isinstance(pool_id, str) else "", index)
+
+    indexed.sort(key=key)
+    return [pool for _, pool in indexed]
+
+
+def pool_usage_text(pool: Any) -> str:
+    if not isinstance(pool, dict):
+        return "额度使用率 —"
+    label = pool_window_label(pool.get("window"))
+    if pool.get("unlimited") is True:
+        return label + " 无限"
+    used = pool_used_percent(pool)
+    if used is not None:
+        return label + " 已用 " + format_percent(used)
+    remaining = pool_remaining_percent(pool)
+    if remaining is not None:
+        return label + " 剩余 " + format_percent(remaining)
+    return label + " 使用率 —"
+
+
+def highest_used_pool(pools: Any) -> dict[str, Any] | None:
+    """已用百分比最高的额度池；并列按窗口顺序，无法算百分比时退回无限 / 首个池。"""
+    ordered = sort_quota_pools(pools)
+    if not ordered:
+        return None
+    with_usage = [
+        (used, index, pool)
+        for index, pool in enumerate(ordered)
+        for used in [pool_used_percent(pool)]
+        if used is not None
+    ]
+    if with_usage:
+        with_usage.sort(key=lambda item: (-item[0], item[1]))
+        used, _, top = with_usage[0]
+        return {"pool": top, "usedPercent": used, "text": pool_usage_text(top)}
+    for pool in ordered:
+        if pool.get("unlimited") is True:
+            return {
+                "pool": pool,
+                "usedPercent": None,
+                "text": pool_window_label(pool.get("window")) + " 无限",
+            }
+    return {"pool": ordered[0], "usedPercent": None, "text": pool_usage_text(ordered[0])}
+
+
+def _balance_item_primary_text(item: dict[str, Any]) -> str:
+    if item.get("unlimited") is True:
+        return "无限"
+    if item.get("available") is False:
+        return "不可用"
+    remaining = _finite_number(item.get("remaining"))
+    if remaining is not None:
+        return format_amount(remaining, item.get("currency"))
+    return "—"
+
+
+def _pick_primary_item(items: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if not items:
+        return None
+    for item in items:
+        if (
+            item.get("unlimited") is True
+            or item.get("available") is False
+            or _finite_number(item.get("remaining")) is not None
+        ):
+            return item
+    return items[0]
+
+
+def _attention(
+    provider_id: str,
+    provider_name: str,
+    reason: str,
+    text: str,
+    detail: str | None,
+    fetched_at: str | None,
+) -> dict[str, Any]:
+    return {
+        "provider_id": provider_id,
+        "provider_name": provider_name,
+        "reason": reason,
+        "severity": ATTENTION_SEVERITY[reason],
+        "text": text,
+        "detail": detail,
+        "fetched_at": fetched_at,
+    }
+
+
+def _zero_balance_attention(
+    provider_id: str,
+    provider_name: str,
+    items: list[dict[str, Any]],
+    fetched_at: str | None,
+) -> dict[str, Any] | None:
+    for item in items:
+        if item.get("unlimited") is True:
+            continue
+        remaining = _finite_number(item.get("remaining"))
+        if remaining is None or remaining > 0:
+            continue
+        text = "余额不足：" + format_amount(remaining, item.get("currency"))
+        return _attention(provider_id, provider_name, "zero_balance", text, None, fetched_at)
+    return None
+
+
+def _quota_high_attention(
+    provider_id: str,
+    provider_name: str,
+    pools: list[dict[str, Any]],
+    fetched_at: str | None,
+) -> dict[str, Any] | None:
+    highest = highest_used_pool(pools)
+    if not highest or highest["usedPercent"] is None or highest["usedPercent"] < 80:
+        return None
+    return _attention(provider_id, provider_name, "quota_high", highest["text"], None, fetched_at)
+
+
+def sort_attentions(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """关注项排序：严重度（失败 0 < 余额不足 1 < 额度偏高 2）、接入方编号、原因。"""
+    return sorted(
+        items,
+        key=lambda item: (
+            item.get("severity", 99),
+            str(item.get("provider_id") or ""),
+            ATTENTION_SEVERITY.get(item.get("reason"), 99),
+        ),
+    )
+
+
+def provider_balance_summary(entry: Any) -> dict[str, Any]:
+    """与页面 providerBalanceSummary 同口径的单接入方摘要与关注项。"""
+    data = entry if isinstance(entry, dict) else {}
+    provider_id = data.get("provider_id") if isinstance(data.get("provider_id"), str) else ""
+    raw_name = data.get("provider_name")
+    provider_name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else provider_id
+    raw_support = data.get("support")
+    support = raw_support if isinstance(raw_support, str) and raw_support else "unknown"
+    latest = data.get("latest") if isinstance(data.get("latest"), dict) else None
+    raw_last_success = data.get("last_success_at")
+    last_success_at = raw_last_success if isinstance(raw_last_success, str) and raw_last_success else None
+    fetched_at: str | None = None
+    if latest is not None:
+        raw_fetched = latest.get("fetched_at")
+        fetched_at = raw_fetched if isinstance(raw_fetched, str) and raw_fetched else None
+    raw_balance = latest.get("balance") if latest is not None else None
+    raw_quota = latest.get("quota") if latest is not None else None
+    balance_items = sort_balance_items(raw_balance.get("items") if isinstance(raw_balance, dict) else [])
+    quota_pools = sort_quota_pools(raw_quota.get("pools") if isinstance(raw_quota, dict) else [])
+    highest_pool = highest_used_pool(quota_pools)
+
+    def result(
+        kind: str,
+        value_text: str,
+        summary_text: str,
+        attentions: list[dict[str, Any]],
+        detail: str | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "provider_id": provider_id,
+            "provider_name": provider_name,
+            "support": support,
+            "summary_kind": kind,
+            "status_text": SUMMARY_STATUS_TEXT[kind],
+            "summary_value_text": value_text,
+            "summary_text": summary_text,
+            "detail": detail,
+            "attentions": attentions,
+            "fetched_at": fetched_at,
+            "last_success_at": last_success_at,
+        }
+
+    if support == "unsupported":
+        value_text = unsupported_reason_text(data.get("unsupported_reason"))
+        return result("unsupported", value_text, "不支持余额查询：" + value_text, [])
+
+    if latest is None:
+        return result("never", "未查询", "上游余额：未查询", [])
+
+    raw_status = latest.get("status") if isinstance(latest.get("status"), str) else ""
+    if raw_status == "error":
+        kind = "error"
+    elif raw_status == "ok":
+        kind = "ok"
+    elif balance_items or quota_pools:
+        kind = "ok"
+    else:
+        kind = "error"
+
+    if kind == "error":
+        raw_code = latest.get("error_code")
+        code = raw_code if isinstance(raw_code, str) and raw_code else None
+        reason_text = error_text(code or "balance_error")
+        detail = "上次成功 " + format_timestamp(last_success_at) if last_success_at else None
+        text = "最近查询失败：" + reason_text
+        attention = _attention(provider_id, provider_name, "error", text, detail, fetched_at)
+        return result("error", reason_text, text, [attention], detail)
+
+    attentions: list[dict[str, Any]] = []
+    zero = _zero_balance_attention(provider_id, provider_name, balance_items, fetched_at)
+    if zero is not None:
+        attentions.append(zero)
+    quota = _quota_high_attention(provider_id, provider_name, quota_pools, fetched_at)
+    if quota is not None:
+        attentions.append(quota)
+
+    if balance_items:
+        primary = _pick_primary_item(balance_items)
+        base_value = _balance_item_primary_text(primary) if primary is not None else "—"
+        currencies = {
+            item["currency"].strip().upper()
+            for item in balance_items
+            if isinstance(item.get("currency"), str) and item["currency"].strip()
+        }
+        value_text = (
+            base_value + " 等 " + str(len(currencies)) + " 种"
+            if base_value != "—" and len(currencies) > 1
+            else base_value
+        )
+        return result("ok", value_text, "上游余额：" + value_text, attentions)
+
+    if highest_pool is not None:
+        value_text = " · ".join(pool_usage_text(pool) for pool in quota_pools)
+        return result("ok", value_text, "套餐额度：" + value_text, attentions)
+
+    return result("ok", "没有余额数据", "上游余额：没有余额数据", [])
+
+
+def overview_balance_summary(entries: Any) -> dict[str, Any]:
+    """与页面 overviewBalanceSummary 同口径的概览计数、关注项与空态标记。"""
+    items = entries if isinstance(entries, list) else []
+    counts = {
+        "total": len(items),
+        "queried": 0,
+        "zero_balance": 0,
+        "quota_high": 0,
+        "failed": 0,
+        "unsupported": 0,
+        "never": 0,
+    }
+    collected: list[dict[str, Any]] = []
+    for entry in items:
+        summary = provider_balance_summary(entry)
+        collected.extend(summary["attentions"])
+        kind = summary["summary_kind"]
+        if kind == "error":
+            counts["queried"] += 1
+            counts["failed"] += 1
+            continue
+        if kind == "unsupported":
+            counts["unsupported"] += 1
+            continue
+        if kind == "never":
+            counts["never"] += 1
+            continue
+        counts["queried"] += 1
+        reasons = {attention.get("reason") for attention in summary["attentions"]}
+        if "zero_balance" in reasons:
+            counts["zero_balance"] += 1
+        if "quota_high" in reasons:
+            counts["quota_high"] += 1
+    attention = sort_attentions(collected)
+    counts_text = "已查询 %d · 余额不足 %d · 额度 ≥80%% %d · 失败 %d" % (
+        counts["queried"],
+        counts["zero_balance"],
+        counts["quota_high"],
+        counts["failed"],
+    )
+    return {
+        "counts": counts,
+        "attention": attention,
+        "attention_total": len(attention),
+        "no_queries": counts["queried"] == 0,
+        "no_attention": len(attention) == 0,
+        "empty": len(items) == 0,
+        "counts_text": counts_text,
+    }
 
 
 def _log_warning(event: str, exc: BaseException | None = None) -> None:
@@ -1033,3 +1670,116 @@ def latest_balances(
             "last_success_at": last_success_at,
         })
     return 200, {"sampled_at": _now_iso(), "providers": rows}
+
+
+def is_balance_entry_stale(
+    entry: Any,
+    now_ms: int | None = None,
+    stale_ms: int = AUTO_REFRESH_STALE_MS,
+) -> bool:
+    """与页面同口径：仅 supported / experimental；快照缺失、抓取时间缺失 / 不可解析或达到 5 分钟即过期。"""
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("support") not in AUTO_REFRESH_SUPPORT:
+        return False
+    latest = entry.get("latest")
+    fetched_at = latest.get("fetched_at") if isinstance(latest, dict) else None
+    if not isinstance(fetched_at, str) or not fetched_at.strip():
+        return True
+    try:
+        parsed = datetime.fromisoformat(fetched_at.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    current_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    return current_ms - int(parsed.timestamp() * 1000) >= stale_ms
+
+
+def stale_provider_ids(
+    entries: Any,
+    *,
+    now_ms: int | None = None,
+    stale_ms: int = AUTO_REFRESH_STALE_MS,
+) -> list[str]:
+    """按最新摘要顺序列出缺失或过期的支持类接入方编号（去重保序，不按启停过滤）。"""
+    if not isinstance(entries, list):
+        return []
+    current_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    seen: set[str] = set()
+    ids: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        provider_id = entry.get("provider_id")
+        if not isinstance(provider_id, str) or not provider_id or provider_id in seen:
+            continue
+        if not is_balance_entry_stale(entry, current_ms, stale_ms):
+            continue
+        seen.add(provider_id)
+        ids.append(provider_id)
+    return ids
+
+
+def _refresh_error_text(code: Any) -> str:
+    if isinstance(code, str) and code:
+        return ERROR_TEXT.get(code, code)
+    return ERROR_TEXT["balance_error"]
+
+
+def latest_balances_with_auto_refresh(
+    provider_ids: Any = None,
+    *,
+    now_ms: int | None = None,
+    stale_ms: int = AUTO_REFRESH_STALE_MS,
+    registry_db: Any = None,
+    admin_db: Any = None,
+    gateway_base_url: str = "",
+    admin_token: str = "",
+) -> tuple[int, dict[str, Any], dict[str, Any]]:
+    """先读最新快照；对缺失或过期的支持类接入方按 100 分块 refresh=False 刷新后重读。
+
+    返回 (状态码, 最新摘要响应, refresh 摘要)。任一分块或重读失败时保留首读结果，
+    refresh.ok=false 并给出失败原因，不重读、不覆盖。
+    """
+    query_kwargs = {
+        "registry_db": registry_db,
+        "admin_db": admin_db,
+        "gateway_base_url": gateway_base_url,
+        "admin_token": admin_token,
+    }
+    no_refresh = {"attempted": False, "stale_provider_ids": [], "ok": True, "error": None}
+    status, payload = latest_balances(provider_ids, **query_kwargs)
+    if status != 200:
+        return status, payload, no_refresh
+    entries = payload.get("providers") if isinstance(payload, dict) else None
+    stale_ids = stale_provider_ids(entries, now_ms=now_ms, stale_ms=stale_ms)
+    if not stale_ids:
+        return status, payload, no_refresh
+
+    refresh = {"attempted": True, "stale_provider_ids": stale_ids, "ok": False, "error": None}
+    for start in range(0, len(stale_ids), AUTO_REFRESH_CHUNK_SIZE):
+        chunk = stale_ids[start:start + AUTO_REFRESH_CHUNK_SIZE]
+        try:
+            chunk_status, chunk_payload = query_balances(chunk, refresh=False, **query_kwargs)
+        except Exception as exc:  # noqa: BLE001
+            _log_warning("auto_refresh_failed", exc)
+            refresh["error"] = "自动刷新失败（%s）" % type(exc).__name__
+            return status, payload, refresh
+        if chunk_status != 200:
+            code = chunk_payload.get("error") if isinstance(chunk_payload, dict) else None
+            refresh["error"] = _refresh_error_text(code)
+            return status, payload, refresh
+
+    try:
+        reread_status, reread_payload = latest_balances(provider_ids, **query_kwargs)
+    except Exception as exc:  # noqa: BLE001
+        _log_warning("auto_refresh_reread_failed", exc)
+        refresh["error"] = "自动刷新失败（%s）" % type(exc).__name__
+        return status, payload, refresh
+    if reread_status != 200:
+        code = reread_payload.get("error") if isinstance(reread_payload, dict) else None
+        refresh["error"] = _refresh_error_text(code)
+        return status, payload, refresh
+    refresh["ok"] = True
+    return reread_status, reread_payload, refresh

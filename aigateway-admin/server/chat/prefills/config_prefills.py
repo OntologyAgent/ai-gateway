@@ -331,6 +331,10 @@ def prefill_endpoint_upsert(args: dict) -> tuple[dict | None, str | None]:
     if err:
         return None, err
     if row:
+        # 已登记「这个模型不提供档位」（effort_levels=[]）时，表单里显示为空文本；
+        # 用隐藏默认值告诉对话提交侧「空文本不是没登记，要照旧写回 []」。
+        levels = row.get("effort_levels")
+        row["effort_levels_empty"] = "1" if isinstance(levels, list) and len(levels) == 0 else ""
         return row, None
     return {
         "id": endpoint_id,
@@ -542,6 +546,30 @@ def prefill_setting_upsert(args: dict) -> tuple[dict | None, str | None]:
         "stored": stored_text,
         "value": value_arg or current,
         "raw": raw or "",
+    }, None
+
+
+def prefill_routing_policy_update(args: dict) -> tuple[dict | None, str | None]:
+    """路由策略预填：与 GET /api/routing-policy 读同一只读视图。"""
+    main = _admin()
+    from server.system.catalog_governance import read_registry_settings
+
+    settings = read_registry_settings(main.REGISTRY_DB)
+    routing = settings.get("routing") or {}
+    timing = settings.get("timing") or {}
+    circuit = settings.get("circuit") or {}
+    order = routing.get("candidate_order") or []
+    return {
+        "failover_enabled": "true" if routing.get("failover_enabled") else "false",
+        "allow_cross_provider": "true" if routing.get("allow_cross_provider") else "false",
+        "candidate_order": ", ".join(str(item) for item in order) if isinstance(order, (list, tuple)) else str(order),
+        "connect_timeout_ms": str(timing.get("connect_timeout_ms")),
+        "headers_timeout_ms": str(timing.get("headers_timeout_ms")),
+        "max_retries": str(timing.get("max_retries")),
+        "failure_threshold": str(circuit.get("failure_threshold")),
+        "open_cooldown_ms": str(circuit.get("open_cooldown_ms")),
+        "half_open_successes": str(circuit.get("half_open_successes")),
+        "half_open_permits": str(circuit.get("half_open_permits")),
     }, None
 
 

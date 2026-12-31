@@ -194,6 +194,21 @@ async fn system_messages_are_merged_into_upstream_system() {
     ]}"#;
     let (status, resp_body, _) = post_chat(&gw, KEY, body).await;
     assert_eq!(status, 200, "body={resp_body}");
+    // 多条 system + user 的请求同样返回形状合法的 Chat 响应。
+    let response: Value = serde_json::from_str(&resp_body).expect("响应是 JSON");
+    assert_eq!(response["object"], json!("chat.completion"));
+    assert_eq!(
+        response["choices"][0]["message"]["role"],
+        json!("assistant")
+    );
+    assert_eq!(response["choices"][0]["message"]["content"], json!("你好"));
+    assert_eq!(response["choices"][0]["finish_reason"], json!("stop"));
+    assert!(response["choices"][0]["message"]
+        .get("tool_calls")
+        .is_none());
+    assert_eq!(response["usage"]["prompt_tokens"], json!(10));
+    assert_eq!(response["usage"]["completion_tokens"], json!(7));
+    assert_eq!(response["usage"]["total_tokens"], json!(17));
 
     let received = up.received_requests().await.unwrap();
     assert_eq!(received.len(), 1);
@@ -316,6 +331,151 @@ async fn tool_call_roundtrip_converts_both_directions() {
     assert_eq!(messages[2]["content"][0]["content"], json!("晴 25 度"));
 }
 
+/// 完整两轮工具调用往返：首轮上游返回 `tool_use`，客户端回传 `role: "tool"`，
+/// 次轮上游返回文本；核对客户端两轮响应、上游两轮请求体与调用编号一致。
+#[tokio::test]
+async fn tool_call_roundtrip_completes_with_final_text_answer() {
+    let (up, base) = mock_upstream().await;
+    let final_text = r#"{"id":"msg_4","type":"message","role":"assistant","model":"deepseek-chat","content":[{"type":"text","text":"北京晴 25 度，适合出行"}],"stop_reason":"end_turn","usage":{"input_tokens":11,"output_tokens":9}}"#;
+    // 次轮请求带 `tool_result`：优先返回最终文本；首轮请求返回工具调用意图。
+    Mock::given(method("POST"))
+        .and(body_string_contains("\"type\":\"tool_result\""))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(final_text.as_bytes().to_vec(), "application/json"),
+        )
+        .with_priority(1)
+        .mount(&up)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            br#"{"id":"msg_3","type":"message","role":"assistant","model":"deepseek-chat","content":[{"type":"tool_use","id":"toolu_1","name":"get_weather","input":{"city":"Beijing"}}],"stop_reason":"tool_use","usage":{"input_tokens":5,"output_tokens":3}}"#
+                .to_vec(),
+            "application/json",
+        ))
+        .with_priority(2)
+        .mount(&up)
+        .await;
+    let (_db, gw) = spawn_chat_gateway(&base, &[]).await;
+
+    let tools = r#"[{"type":"function","function":{"name":"get_weather","description":"查天气","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]"#;
+    // ① 首轮：带工具定义请求，上游返回 tool_use。
+    let first_body = format!(
+        r#"{{"model":"deepseek-chat","messages":[{{"role":"user","content":"北京天气"}}],"tools":{tools}}}"#
+    );
+    let (status, first_resp, _) = post_chat(&gw, KEY, &first_body).await;
+    assert_eq!(status, 200, "body={first_resp}");
+    let first: Value = serde_json::from_str(&first_resp).expect("首轮响应是 JSON");
+    assert_eq!(first["object"], json!("chat.completion"));
+    assert_eq!(first["choices"][0]["message"]["role"], json!("assistant"));
+    assert_eq!(first["choices"][0]["finish_reason"], json!("tool_calls"));
+    assert_eq!(first["choices"][0]["message"]["content"], Value::Null);
+    let calls = first["choices"][0]["message"]["tool_calls"]
+        .as_array()
+        .expect("首轮有 tool_calls");
+    assert_eq!(calls.len(), 1, "单工具调用：{first}");
+    let call = &calls[0];
+    let call_id = call["id"].as_str().expect("调用编号是字符串");
+    assert_eq!(call_id, "toolu_1", "调用编号与上游 intent 一致");
+    assert_eq!(call["type"], json!("function"));
+    assert_eq!(call["function"]["name"], json!("get_weather"));
+    let arguments = call["function"]["arguments"]
+        .as_str()
+        .expect("arguments 是 JSON 字符串");
+    let parsed: Value = serde_json::from_str(arguments).expect("arguments 必须是合法 JSON 字符串");
+    assert_eq!(
+        parsed,
+        json!({"city": "Beijing"}),
+        "工具参数与上游意图一致且不丢失"
+    );
+    assert_eq!(first["usage"]["prompt_tokens"], json!(5));
+    assert_eq!(first["usage"]["completion_tokens"], json!(3));
+    assert_eq!(first["usage"]["total_tokens"], json!(8));
+
+    // 上游第一轮收到转换后的工具定义。
+    let received = up.received_requests().await.unwrap();
+    assert_eq!(received.len(), 1, "首轮上游恰好收到一次请求");
+    let first_upstream: Value =
+        serde_json::from_slice(&received[0].body).expect("上游请求体是 JSON");
+    let tool = &first_upstream["tools"][0];
+    assert_eq!(tool["name"], json!("get_weather"));
+    assert_eq!(tool["description"], json!("查天气"));
+    assert_eq!(tool["input_schema"]["type"], json!("object"));
+    assert_eq!(tool["input_schema"]["required"], json!(["city"]));
+    assert_eq!(
+        tool["input_schema"]["properties"]["city"]["type"],
+        json!("string")
+    );
+
+    // ② 次轮：回传 assistant 工具调用与 `role: "tool"` 工具结果。
+    let second_body = json!({
+        "model": "deepseek-chat",
+        "messages": [
+            {"role": "user", "content": "北京天气"},
+            {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": "get_weather", "arguments": arguments}
+                }]
+            },
+            {"role": "tool", "tool_call_id": call_id, "content": "晴 25 度"}
+        ],
+        "tools": serde_json::from_str::<Value>(tools).unwrap()
+    })
+    .to_string();
+    let (status, second_resp, _) = post_chat(&gw, KEY, &second_body).await;
+    assert_eq!(status, 200, "body={second_resp}");
+    let second: Value = serde_json::from_str(&second_resp).expect("次轮响应是 JSON");
+    assert_eq!(second["object"], json!("chat.completion"));
+    assert_eq!(second["id"], json!("msg_4"), "次轮 id 用次轮上游 id");
+    assert_eq!(second["choices"][0]["message"]["role"], json!("assistant"));
+    assert_eq!(
+        second["choices"][0]["message"]["content"],
+        json!("北京晴 25 度，适合出行"),
+        "模型生成最终文本回答"
+    );
+    assert_eq!(
+        second["choices"][0]["finish_reason"],
+        json!("stop"),
+        "正常结束原因"
+    );
+    assert!(
+        second["choices"][0]["message"].get("tool_calls").is_none(),
+        "最终回答不再要求调用工具: {second}"
+    );
+    assert_eq!(second["usage"]["prompt_tokens"], json!(11));
+    assert_eq!(second["usage"]["completion_tokens"], json!(9));
+    assert_eq!(second["usage"]["total_tokens"], json!(20));
+
+    // 上游第二轮收到工具调用与工具结果结构，调用编号一致。
+    let received = up.received_requests().await.unwrap();
+    assert_eq!(received.len(), 2, "两轮各一次上游请求");
+    let second_upstream: Value =
+        serde_json::from_slice(&received[1].body).expect("次轮上游请求体是 JSON");
+    let messages = second_upstream["messages"].as_array().expect("messages");
+    assert_eq!(messages.len(), 3, "{second_upstream}");
+    let tool_use = messages[1]["content"]
+        .as_array()
+        .and_then(|blocks| blocks.iter().find(|b| b["type"] == json!("tool_use")))
+        .expect("上游收到同轮 tool_use");
+    assert_eq!(tool_use["id"], json!(call_id), "往返调用编号一致");
+    assert_eq!(tool_use["name"], json!("get_weather"));
+    assert_eq!(tool_use["input"], json!({"city": "Beijing"}));
+    let tool_result = messages[2]["content"]
+        .as_array()
+        .and_then(|blocks| blocks.iter().find(|b| b["type"] == json!("tool_result")))
+        .expect("上游收到 tool_result");
+    assert_eq!(
+        tool_result["tool_use_id"],
+        json!(call_id),
+        "工具结果的调用编号与工具调用匹配"
+    );
+    assert_eq!(tool_result["content"], json!("晴 25 度"));
+}
+
 /// `max_tokens` 缺省用配置默认值；`max_completion_tokens` 是别名，且同时出现时以别名为准。
 #[tokio::test]
 async fn max_tokens_defaults_and_alias_wins() {
@@ -359,6 +519,41 @@ async fn max_tokens_defaults_and_alias_wins() {
             .count(),
         1,
         "别名优先只记一条诊断"
+    );
+}
+
+/// 仅给 `max_tokens`（未给 `max_completion_tokens`）时按该值生效，端到端返回合法 Chat 响应且不记别名诊断。
+#[tokio::test]
+async fn explicit_max_tokens_only_is_forwarded_to_upstream() {
+    let (up, base) = mock_upstream().await;
+    mount_message(&up, UPSTREAM_TEXT).await;
+    let (_db, gw) = spawn_chat_gateway(&base, &[]).await;
+
+    let body =
+        r#"{"model":"deepseek-chat","max_tokens":77,"messages":[{"role":"user","content":"hi"}]}"#;
+    let (status, resp_body, _) = post_chat(&gw, KEY, body).await;
+    assert_eq!(status, 200, "body={resp_body}");
+    let v: Value = serde_json::from_str(&resp_body).expect("响应是 JSON");
+    assert_eq!(v["object"], json!("chat.completion"));
+    assert_eq!(v["choices"][0]["message"]["role"], json!("assistant"));
+    assert_eq!(v["choices"][0]["message"]["content"], json!("你好"));
+    assert_eq!(v["choices"][0]["finish_reason"], json!("stop"));
+    assert!(v["choices"][0]["message"].get("tool_calls").is_none());
+    assert_eq!(v["usage"]["prompt_tokens"], json!(10));
+    assert_eq!(v["usage"]["completion_tokens"], json!(7));
+    assert_eq!(v["usage"]["total_tokens"], json!(17));
+
+    let received = up.received_requests().await.unwrap();
+    assert_eq!(received.len(), 1);
+    let sent: Value = serde_json::from_slice(&received[0].body).expect("上游请求体是 JSON");
+    assert_eq!(sent["max_tokens"], json!(77), "仅 max_tokens 时应直接生效");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let log = read_log(&gw).await;
+    assert!(
+        !diag_codes(&log)
+            .iter()
+            .any(|c| c == "max_tokens_alias_used"),
+        "仅 max_tokens 不应出现别名优先诊断: {log}"
     );
 }
 

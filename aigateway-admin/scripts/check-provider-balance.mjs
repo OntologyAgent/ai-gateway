@@ -2,27 +2,48 @@
 // 自包含：临时 ADMIN_DB / 临时登记库 + 真实 uvicorn + Playwright route 拦截管理面数据接口
 // 返回固定 fixture（不访问真实上游，网关地址指向不可用端口）；退出时清理进程与临时目录。
 // 不打印口令、会话 Cookie 或邀请令牌明文。用法：npm run build && node scripts/check-provider-balance.mjs
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
+import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+import { requestWithConfirm } from "./confirm-helper.mjs";
+import { unreachableUrl } from "./test-resources.mjs";
+
+validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PYTHON = process.env.PYTHON || path.join(ROOT, ".venv/bin/python");
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "agw-provider-balance-"));
+const TMP = createTempDir("agw-provider-balance-");
 const ADMIN_DB = path.join(TMP, "admin.db");
 const REGISTRY_DB = path.join(TMP, "reg.db");
 const LOG_FILE = path.join(TMP, "admin.log");
-const PORT = 9400 + Math.floor(Math.random() * 400);
+const PORT = await allocatePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const GATEWAY_ADMIN = "gw-" + crypto.randomBytes(16).toString("hex");
 const children = [];
 const secrets = [];
 const sessionSecrets = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const localStamp = (iso) => {
+  const date = new Date(iso);
+  const pad = (n) => String(n).padStart(2, "0");
+  return (
+    date.getFullYear() +
+    "-" +
+    pad(date.getMonth() + 1) +
+    "-" +
+    pad(date.getDate()) +
+    " " +
+    pad(date.getHours()) +
+    ":" +
+    pad(date.getMinutes()) +
+    ":" +
+    pad(date.getSeconds())
+  );
+};
 async function waitUntil(predicate, timeout = 10000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
@@ -953,7 +974,7 @@ function startServer() {
       MAX_SESSIONS_PER_ACCOUNT: "10",
       ADMIN_DB,
       GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
-      GATEWAY_BASE_URL: "http://127.0.0.1:9",
+      GATEWAY_BASE_URL: unreachableUrl(),
       GATEWAY_BIN: "",
       GATEWAY_REGISTRY_SQLITE_PATH: REGISTRY_DB,
       GATEWAY_KEYS_SQLITE_PATH: "",
@@ -965,7 +986,7 @@ function startServer() {
 }
 
 async function waitHealth() {
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 300; i++) {
     try {
       const r = await fetch(BASE + "/api/health");
       if (r.ok && (await r.json()).admin_db_ready === true) return;
@@ -989,8 +1010,8 @@ class Client {
   constructor() {
     this.cookie = "";
   }
-  async req(method, p, body) {
-    const headers = { Accept: "application/json" };
+  async req(method, p, body, extraHeaders = {}) {
+    const headers = { Accept: "application/json", ...extraHeaders };
     if (this.cookie) headers.Cookie = this.cookie;
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const res = await fetch(BASE + p, {
@@ -1031,7 +1052,7 @@ async function loginClient(client, username, password) {
 async function createAccount(admin, loginName, kind, role) {
   const body = { login_name: loginName, kind, display_name: loginName };
   if (role !== undefined) body.role = role;
-  const r = await admin.req("POST", "/api/auth/accounts", body);
+  const r = await requestWithConfirm(admin, "account_create", loginName, body, "/api/auth/accounts", body);
   if (r.status !== 200) throw new Error("创建账号失败：" + loginName + " " + r.text);
   secrets.push(r.json.invite.token);
   return { account: r.json.account, token: r.json.invite.token };
@@ -1158,7 +1179,18 @@ async function installRoutes(page, state, options = {}) {
     if (pathname === "/api/providers/balances/query" && method === "POST") {
       state.batchCount += 1;
       if (state.latest.mode === "stale") state.staleRefreshed = true;
-      return fulfillJson(route, 200, BATCH_PAYLOAD);
+      const body = JSON.parse(postData || "{}");
+      const ids = Array.isArray(body.provider_ids) ? body.provider_ids : null;
+      if (!ids) return fulfillJson(route, 200, BATCH_PAYLOAD);
+      const wanted = new Set(ids);
+      const results = BATCH_PAYLOAD.results.filter((item) => wanted.has(item.provider_id));
+      const summary = {
+        total: results.length,
+        ok: results.filter((item) => item.status === "ok").length,
+        unsupported: results.filter((item) => item.status === "unsupported").length,
+        error: results.filter((item) => item.status === "error").length,
+      };
+      return fulfillJson(route, 200, { ...BATCH_PAYLOAD, summary, results });
     }
 
     const historyMatch = /^\/api\/providers\/([^/]+)\/balance\/history$/.exec(pathname);
@@ -1659,14 +1691,126 @@ try {
           row.text.includes("上游余额接口超时"),
       ),
   );
-  const manualBatchReqs = batchRequests(state).filter((item) => {
+  const allIds = PROVIDER_META.map((item) => item.id);
+  const initialBatchReqs = batchRequests(state).filter((item) => {
     const body = JSON.parse(item.postData || "{}");
-    return !("provider_ids" in body);
+    if (!("provider_ids" in body)) return true;
+    return Array.isArray(body.provider_ids) && body.provider_ids.length === allIds.length;
   });
   ok(
     "UT-E2E-09",
-    "批量请求默认 refresh=false",
-    manualBatchReqs.length === 1 && JSON.parse(manualBatchReqs[0].postData || "{}").refresh === false,
+    "批量请求默认查全部且 refresh=false",
+    initialBatchReqs.length === 1 && JSON.parse(initialBatchReqs[0].postData || "{}").refresh === false,
+  );
+  const queriedStamp = localStamp(BATCH_PAYLOAD.queried_at);
+  ok(
+    "UT-E2E-09",
+    "批量失败与不支持项展示本次 queried_at，不支持项注明没有调用上游",
+    batchRows.some(
+      (row) =>
+        row.id === "openai-main" &&
+        row.status === "unsupported" &&
+        row.text.includes(queriedStamp) &&
+        row.text.includes("没有调用上游"),
+    ) &&
+      batchRows.some(
+        (row) => row.id === "moonshot-fail" && row.status === "error" && row.text.includes(queriedStamp),
+      ),
+  );
+
+  // 子集多选：默认全选；取消部分后「查询所选」只查所选（refresh=false），空选禁用并提示；「刷新」对所选强制刷新
+  const optionLocator = (id) =>
+    dialog.locator('[data-testid="provider-balance-batch-option"][data-provider-id="' + id + '"]');
+  await dialog.locator('[data-testid="provider-balance-batch-option"]').first().waitFor({ timeout: 10000 });
+  const optionCount = await dialog.locator('[data-testid="provider-balance-batch-option"]').count();
+  ok("UT-E2E-09", "批量对话框默认全选全部接入方", optionCount === PROVIDER_META.length);
+  const keepIds = ["deepseek-main", "openai-main", "moonshot-fail"];
+  for (const item of PROVIDER_META) {
+    if (!keepIds.includes(item.id)) await optionLocator(item.id).uncheck();
+  }
+  const batchBeforeSubset = batchRequests(state).length;
+  await dialog.locator('[data-testid="provider-balance-batch-query-selected"]').click();
+  await waitUntil(() => batchRequests(state).length === batchBeforeSubset + 1, 10000);
+  const subsetRequests = batchRequests(state).slice(batchBeforeSubset);
+  const subsetBody = subsetRequests.length === 1 ? JSON.parse(subsetRequests[0].postData || "{}") : {};
+  ok(
+    "UT-E2E-09",
+    "查询所选只查所选子集且 refresh=false",
+    subsetRequests.length === 1 &&
+      subsetBody.refresh === false &&
+      Array.isArray(subsetBody.provider_ids) &&
+      subsetBody.provider_ids.length === keepIds.length &&
+      keepIds.every((id) => subsetBody.provider_ids.includes(id)),
+  );
+  await page.waitForFunction(
+    (expected) => document.querySelectorAll('[data-testid="provider-balance-batch-row"]').length === expected,
+    keepIds.length,
+    { timeout: 10000 },
+  );
+  const subsetRows = await dialog
+    .locator('[data-testid="provider-balance-batch-row"]')
+    .evaluateAll((els) =>
+      els.map((el) => ({ id: el.getAttribute("data-provider-id"), status: el.getAttribute("data-status"), text: el.innerText })),
+    );
+  ok(
+    "UT-E2E-09",
+    "子集逐项状态与汇总正确，失败/不支持项带 queried_at",
+    subsetRows.length === 3 &&
+      subsetRows.some((row) => row.id === "deepseek-main" && row.status === "ok") &&
+      subsetRows.some(
+        (row) =>
+          row.id === "openai-main" &&
+          row.status === "unsupported" &&
+          row.text.includes(queriedStamp) &&
+          row.text.includes("没有调用上游"),
+      ) &&
+      subsetRows.some(
+        (row) => row.id === "moonshot-fail" && row.status === "error" && row.text.includes(queriedStamp),
+      ),
+  );
+
+  const batchBeforeRefresh = batchRequests(state).length;
+  await dialog.locator('[data-testid="provider-balance-batch-refresh"]').click();
+  await waitUntil(() => batchRequests(state).length === batchBeforeRefresh + 1, 10000);
+  const refreshRequests = batchRequests(state).slice(batchBeforeRefresh);
+  const refreshBody = refreshRequests.length === 1 ? JSON.parse(refreshRequests[0].postData || "{}") : {};
+  ok(
+    "UT-E2E-09",
+    "刷新按钮对当前所选强制刷新",
+    refreshRequests.length === 1 &&
+      refreshBody.refresh === true &&
+      Array.isArray(refreshBody.provider_ids) &&
+      refreshBody.provider_ids.length === keepIds.length &&
+      keepIds.every((id) => refreshBody.provider_ids.includes(id)),
+  );
+
+  for (const id of keepIds) await optionLocator(id).uncheck();
+  const emptyHintVisible = await dialog.locator('[data-testid="provider-balance-batch-empty-hint"]').isVisible();
+  const emptyHintText = emptyHintVisible
+    ? await dialog.locator('[data-testid="provider-balance-batch-empty-hint"]').innerText()
+    : "";
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[data-testid="provider-balance-batch-query-selected"]')?.hasAttribute("disabled") &&
+      document.querySelector('[data-testid="provider-balance-batch-refresh"]')?.hasAttribute("disabled"),
+    null,
+    { timeout: 10000 },
+  ).catch(() => undefined);
+  const queryDisabled = await dialog
+    .locator('[data-testid="provider-balance-batch-query-selected"]')
+    .isDisabled()
+    .catch(() => false);
+  const refreshDisabled = await dialog
+    .locator('[data-testid="provider-balance-batch-refresh"]')
+    .isDisabled()
+    .catch(() => false);
+  ok(
+    "UT-E2E-09",
+    "空选禁用执行并提示至少选择一个接入方",
+    emptyHintVisible &&
+      emptyHintText.includes("至少选择一个接入方") &&
+      queryDisabled &&
+      refreshDisabled,
   );
   await dialog.locator('[data-testid="provider-balance-batch-close"]').click();
   await dialog.waitFor({ state: "hidden", timeout: 10000 });

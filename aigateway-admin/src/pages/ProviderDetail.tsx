@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, Loader2, RefreshCw, Wallet, Wifi } from "lucide-react";
+import { ArrowLeft, Loader2, RefreshCw, Wallet, Wifi } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { TableState } from "@/components/app/TableState";
@@ -22,7 +22,7 @@ import { capabilitySummary, fetchEndpoints, probeEndpoint, probeVerdict, protoco
 import { fetchProviders, type Provider } from "@/lib/changes";
 import { fetchGatewayConfig } from "@/lib/gateway";
 import { fetchPresets, presetName, type PresetsState } from "@/lib/presets";
-import { CREDENTIAL_TEXT, credentialDetail, credentialStateOf, skippedEndpointIds, type CredentialState } from "@/lib/providers";
+import { CREDENTIAL_TEXT, credentialDetail, credentialStateOf, skippedDiagnostic, skippedEndpointIds, type CredentialState } from "@/lib/providers";
 import { canReadProviderBalance } from "@/lib/providerBalance";
 import { useGatewayStatus } from "@/hooks/use-gateway-status";
 import { cn } from "@/lib/utils";
@@ -121,6 +121,7 @@ export function ProviderDetail() {
   );
   const skipped = useMemo(() => skippedEndpointIds(snapshot?.diagnostics, endpoints), [snapshot?.diagnostics, endpoints]);
   const credential: CredentialState = provider ? credentialStateOf(provider, skipped, own, refConfigured) : "unknown";
+  const credentialDiagnostic = skippedDiagnostic(snapshot?.diagnostics, own);
   const modelNames = useMemo(() => [...new Set(own.map((endpoint) => endpoint.model_name))], [own]);
   const modelsKey = modelNames.join("|");
   // 登记库有没有展示列：与 Upstreams 页同一口径（本页没有线路时先当它在，真不在由预览阶段指名缺列）。
@@ -158,7 +159,7 @@ export function ProviderDetail() {
   if (loading && !provider) {
     return (
       <div className="glass flex items-center justify-center gap-2 rounded-card py-16 text-[length:var(--text-page-desc)] text-muted-foreground">
-        <Loader2 className="size-4 animate-spin" /> 读取登记库…
+        <Loader2 animated={false} className="size-4 animate-spin" /> 读取登记库…
       </div>
     );
   }
@@ -220,7 +221,7 @@ export function ProviderDetail() {
             <div className="mt-2 flex flex-wrap items-center gap-2 text-[length:var(--text-table)]">
               <span className={cn("size-1.5 rounded-full", red ? "bg-warn" : credential === "unknown" ? "bg-off" : "bg-ok")} />
               <span className={red ? "text-warn" : "text-ink-2"}>{CREDENTIAL_TEXT[credential]}</span>
-              <span className="text-faint">{credentialDetail(provider, credential)}</span>
+              <span className="text-faint">{credentialDetail(provider, credential, credentialDiagnostic)}</span>
               {provider.credential_fingerprint ? (
                 <code className="rounded-chip bg-foreground/5 px-1 font-mono text-[length:var(--text-caption)] text-muted-foreground">
                   {provider.credential_fingerprint}
@@ -389,6 +390,7 @@ export function ProviderDetail() {
         provider={provider}
         presets={presets}
         credentialState={credential}
+        credentialDiagnostic={credentialDiagnostic}
         onSecret={() => {
           setEditOpen(false);
           setSecretOpen(true);

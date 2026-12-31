@@ -142,6 +142,18 @@ export function filterWizardSubscriptions(
   });
 }
 
+/** 本次 ops 是否含线路操作（endpoint.upsert）；无线路时确认卡要明示接入方将缺线路。 */
+export function hasLineOps(ops: { op?: unknown }[]): boolean {
+  return ops.some((item) => item.op === "endpoint.upsert");
+}
+
+/** 向导第二段标题按本次 ops 是否含线路操作生成：无线路时不写「配密钥与线路」。 */
+export function secondStageTitle(ops: { op?: unknown }[]): string {
+  return hasLineOps(ops)
+    ? "给新建的接入方配密钥与线路（第 2 段）"
+    : "给新建的接入方配密钥（第 2 段）";
+}
+
 /** 校验并拼出新建接入方的变更文档；失败返回给用户看的 notice。 */
 export function buildProviderWizardSubmit(input: WizardSubmitInput): WizardSubmitOutcome {
   const { template } = input;

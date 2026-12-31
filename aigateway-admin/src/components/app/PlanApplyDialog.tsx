@@ -14,6 +14,7 @@ import { Label } from "@/components/ui/label";
 import { ChangeDiff, ChangeImpact } from "@/components/app/ChangeDiff";
 import { operationLabel } from "@/components/app/changeFormat";
 import { confirmCardReady, describeModelImpact } from "@/lib/impact";
+import { hasLineOps } from "@/lib/providerWizardOps";
 import { reloadDisplayAfterRetry, reloadDisplayFromApply, reloadDisplayText, type ReloadDisplay } from "@/lib/changeResult";
 import { useGatewayStatus } from "@/hooks/use-gateway-status";
 import { applyChange, planChange, reauthForChange, type ApplyResult, type ChangeImpactInfo, type PlanForm, type PlanReport } from "@/lib/changes";
@@ -300,6 +301,11 @@ export function PlanApplyDialog({
                   {threeReady ? null : (
                     <p className="text-[length:var(--text-caption)] text-warn">三项必须都有，缺一项不给确认按钮。</p>
                   )}
+                </div>
+              ) : null}
+              {report.ok && !hasLineOps(ops ?? []) ? (
+                <div className="rounded-ctl border border-warn/35 bg-warn/8 px-3 py-2 text-[length:var(--text-table)] text-warn">
+                  本次不生成任何线路，接入方将缺线路，可稍后在详情页补线路
                 </div>
               ) : null}
               {report.ok ? <ChangeImpact changes={report.changes} impact={impact} /> : null}

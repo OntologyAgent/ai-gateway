@@ -2,12 +2,14 @@
 // 判定「状态不只靠颜色」与 WCAG 2.2 AA 对比度（普通文本 4.5:1、大字号 3:1、组件/状态图形 3:1）。
 // 自包含临时环境（临时库 + 假网关 + uvicorn + Vite 预览 + Playwright），不访问外网、不读写 .local/。
 // 用法：npm run build && node scripts/check-ui-a11y.mjs
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { startUiRegressionEnv, loginRegressionAdmin } from "./ui-regression-env.mjs";
 import { backgroundCandidates, evaluateNonTextContrast, evaluateTextContrast, parseColor } from "./ui-a11y-rules.mjs";
+import { validateBaseEnv } from "./regression-runtime.mjs";
+validateBaseEnv();
 
 const PAGES = [
   ["/", "概览"],

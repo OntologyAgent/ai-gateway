@@ -1,16 +1,18 @@
-import { ensureTestAccount, loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
-import { getDateTime, setDateTime } from "./date-time-helper.mjs";
 // M12.1 的回归：右侧面板真通道——流式文本、表格、图表、表单到预览确认、错误如实、密钥零暴露、
 // 上游把工具调用写成 DSML 标记时要么代为执行、要么要求重发（标记不进面板）。
-// 全部走真实链路：假模型（18095）← 管理面（8785）← 浏览器。
+// 全部走真实链路：假模型（动态端口）← 管理面（动态端口）← 浏览器。
 // 用法：node scripts/check-chat.mjs（不需要常驻环境；用完自己收）
-import { chromium } from "playwright";
-import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { ensureTestAccount, loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
+import { getDateTime, setDateTime } from "./date-time-helper.mjs";
+import { chromium } from "./browser-runtime.mjs";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { freePort, gatewayBase, tempDir, nowAnchor, utcSeconds, DAY_MS } from "./test-resources.mjs";
+import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
+import { tempDir, nowAnchor, utcSeconds, DAY_MS } from "./test-resources.mjs";
+
 const TMP_ARTIFACTS = tempDir("agw-chat");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -22,11 +24,11 @@ const pick = (name) =>
 const GATEWAY_ADMIN = pick("GATEWAY_ADMIN_TOKEN");
 const BIN = pick("GATEWAY_BIN");
 
-const PORT = await freePort();
-const FAKE_PORT = await freePort();
-const GATEWAY_URL = gatewayBase();
+const PORT = await allocatePort();
+const FAKE_PORT = await allocatePort();
+const { gatewayBase: GATEWAY_URL } = validateBaseEnv();
 const TEST_KEY = "chat-regress-" + crypto.randomBytes(8).toString("hex");
-const WORK = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "m12-chat-"));
+const WORK = createTempDir("m12-chat-");
 const KEYS_DB = path.join(WORK, "keys.db");
 const USAGE_DB = path.join(WORK, "usage.db");
 const REGISTRY_DB = pick("GATEWAY_REGISTRY_SQLITE_PATH");

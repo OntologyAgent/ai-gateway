@@ -4,27 +4,29 @@
 // 连续三次失败与解析失败告警事件、/tracking 页面运行记录/单源结果/失败原因/提案详情、
 // 提案编辑、错配拒绝、按提案预填价格表单并二次认证确认生效、版本落库、页面驳回、概览卡片与空状态、
 // 忽略提案、写入失败恢复待处理状态、模型类提案页面预填接入点表单并确认生效（网关二进制写登记库与重载）、零敏感明文泄露。
-import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
+import { loginAdmin, TEST_PASSWORD } from "./login-helper.mjs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
+import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
 import { confirmTokenInPage } from "./confirm-helper.mjs";
-import { freePort, nowAnchor, utcSeconds, HOUR_MS, DAY_MS } from "./test-resources.mjs";
+import { nowAnchor, utcSeconds, HOUR_MS, DAY_MS } from "./test-resources.mjs";
+
+validateBaseEnv();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
 const BIN = process.env.AGW_GATEWAY_BIN ?? path.join(GW, "target", "debug", "ai-gateway-passthrough");
-const WORK = fs.mkdtempSync(path.join(os.tmpdir(), "agw-tracking-"));
+const WORK = createTempDir("agw-tracking-");
 const ADMIN_DB = path.join(WORK, "admin.db");
 const REGISTRY_DB = path.join(WORK, "reg.db");
 const USAGE_DB = path.join(WORK, "usage.db");
 const LOG_FILE = path.join(WORK, "admin.log");
-const PORT = await freePort();
+const PORT = await allocatePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const GATEWAY_ADMIN = "gw-track-" + crypto.randomBytes(8).toString("hex");
 const LLM_KEY = "sk-track-regress-" + crypto.randomBytes(8).toString("hex");

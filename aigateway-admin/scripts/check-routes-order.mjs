@@ -1,16 +1,18 @@
-import { loginAdmin } from "./login-helper.mjs";
 // M3.1 查看模型组选路顺序：页面展示的必须是网关**已加载**的顺序。
 // 制造一次真实的「库改了、没重载」：表里的行序跟着库变，「网关实际尝试顺序」必须不变并带警示；
 // 重载之后才跟着变。另验一个库里新增、网关还没加载的模型组。
-import { chromium } from "playwright";
-import { execFileSync, spawn } from "node:child_process";
 import path from "node:path";
+import { loginAdmin } from "./login-helper.mjs";
+import { chromium } from "./browser-runtime.mjs";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { allocatePort, onExit, validateBaseEnv } from "./regression-runtime.mjs";
 import { postConfirmInPage } from "./confirm-helper.mjs";
-import { freePort, tempDir, unreachableUrl } from "./test-resources.mjs";
+import { tempDir, unreachableUrl } from "./test-resources.mjs";
+
 const TMP_ARTIFACTS = tempDir("agw-m31");
 
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE } = validateBaseEnv();
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
 const DB = path.join(LOCAL, "db", "gw-reg.db");
@@ -28,7 +30,7 @@ const dbOrder = (model) =>
 const setPriority = (id, priority) => sql("update endpoints set priority = " + priority + " where id = '" + id + "';");
 
 const children = [];
-const DEAD_API_PORT = await freePort();
+const DEAD_API_PORT = await allocatePort();
 
 const browser = await chromium.launch({ channel: "chrome" });
 const out = {};
@@ -40,6 +42,7 @@ const restore = () => {
     sql("delete from endpoints where id = '" + GHOST + "';");
   } catch {}
 };
+onExit(restore);
 try {
   restore();
   page = await (await browser.newContext({ viewport: { width: 1440, height: 900 } })).newPage();

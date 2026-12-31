@@ -1,4 +1,4 @@
-import { chromium } from "playwright";
+import { chromium } from "./browser-runtime.mjs";
 const browser = await chromium.launch({ channel: "chrome" });
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
 await page.goto("http://localhost:5177/upstreams", { waitUntil: "networkidle" });

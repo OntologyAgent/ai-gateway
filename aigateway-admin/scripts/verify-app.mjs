@@ -514,7 +514,8 @@ async function main() {
       browserPromise = (async () => {
         let chromium;
         try {
-          ({ chromium } = await import("playwright"));
+          // 与回归脚本共用浏览器启动互斥锁与启动超时重试；不触发回归地址校验。
+          ({ chromium } = await import("./browser-runtime.mjs"));
         } catch (error) {
           throw new Error(`加载 Playwright 失败：${safeMsg(error)}（先在 aigateway-admin 执行 npm ci）`);
         }

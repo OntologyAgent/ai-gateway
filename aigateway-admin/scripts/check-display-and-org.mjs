@@ -1,17 +1,19 @@
-import { loginAdmin } from "./login-helper.mjs";
 // M2.1 / M2.2 / M1.1 / M1.2 的回归：接入方图标与品牌色、接入点的多模态与思考档位、
 // 组织的新建 / 改名 / 停用（停用即失败关闭），以及缺展示列的老库。
 // 全部走真实链路：界面或接口产出变更文档 → 管理面 → 网关二进制落库。
 // 用法：先 scripts/dev-gateway.sh、scripts/dev-admin.sh 起好常驻环境，再 node scripts/check-display-and-org.mjs
 // 身份库里「组织 → 主体 → 密钥」这一串是直接插进去的夹具（密钥签发还没做），只为了拿到一把能通过认证的密钥。
-import { chromium } from "playwright";
-import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { loginAdmin } from "./login-helper.mjs";
+import { chromium } from "./browser-runtime.mjs";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { allocatePort, validateBaseEnv } from "./regression-runtime.mjs";
 import { postConfirmInPage } from "./confirm-helper.mjs";
-import { freePort, gatewayBase, tempDir } from "./test-resources.mjs";
+import { tempDir } from "./test-resources.mjs";
+
 const TMP_ARTIFACTS = tempDir("agw-m21");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -27,11 +29,10 @@ const pick = (name) =>
 const GATEWAY_ADMIN = pick("GATEWAY_ADMIN_TOKEN");
 const BIN = pick("GATEWAY_BIN");
 
-const BASE = process.env.AGW_ADMIN_BASE ?? "http://localhost:8788";
+const { adminBase: BASE, gatewayBase: GW } = validateBaseEnv();
 const TMP = tempDir("agw-m21");
-const GW = gatewayBase();
-const UP_PORT = await freePort(); // 本机假上游：对任何请求都回 200
-const PLANE_PORT = await freePort(); // 缺展示列的老库另起一个临时管理面
+const UP_PORT = await allocatePort(); // 本机假上游：对任何请求都回 200
+const PLANE_PORT = await allocatePort(); // 缺展示列的老库另起一个临时管理面
 const PLAIN_REG = path.join(TMP, "plain-reg.db");
 
 const PROVIDER = "dsp-show";
@@ -343,7 +344,8 @@ try {
       GATEWAY_REGISTRY_SQLITE_PATH: PLAIN_REG,
       GATEWAY_KEYS_SQLITE_PATH: KEYS_DB,
       // #243 影响面门禁：计划要算影响面才签发 change_token；老库夹具接入真实用量库使 impact available。
-      GATEWAY_USAGE_SQLITE_PATH: path.join(LOCAL, "db", "gw-usage.db"),
+      // 隔离环境由 run-checks 默认导出该路径；单独跑时允许外部覆盖，否则回退到本工作树库。
+      GATEWAY_USAGE_SQLITE_PATH: process.env.GATEWAY_USAGE_SQLITE_PATH || path.join(LOCAL, "db", "gw-usage.db"),
     }
   );
   out.planeUp = await waitApi(PLANE_PORT);

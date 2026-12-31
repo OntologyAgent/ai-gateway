@@ -303,8 +303,57 @@ def _validate_setting_upsert(values: dict, errors: _Errors, *, partial: bool = F
             for message in policy_errors:
                 errors.add("value", message)
         return
+    if key != "usage.day_offset":
+        # 其他设置键（如 routing.policy / upstream.timing / circuit.policy）由网关 validate_setting 校验。
+        return
     if value_text and parse_offset_minutes(value_text) is None:
         errors.add("value", "新的统计时区 要是 UTC 或 ±HH:MM（范围 -12:00～+14:00）")
+
+
+_ROUTING_POLICY_FIELD_RANGES: tuple[tuple[str, str, int, int], ...] = (
+    ("connect_timeout_ms", "连接超时（毫秒）", 1, 600000),
+    ("headers_timeout_ms", "响应头超时（毫秒）", 1, 600000),
+    ("max_retries", "最大重试次数", 0, 10),
+    ("failure_threshold", "熔断连续失败阈值", 1, 1000),
+    ("open_cooldown_ms", "熔断冷却（毫秒）", 0, 3600000),
+    ("half_open_successes", "半开恢复成功次数", 1, 1000),
+    ("half_open_permits", "半开探测名额", 1, 1000),
+)
+_ROUTING_CANDIDATE_LIMIT = 16
+
+
+def _validate_routing_policy_update(values: dict, errors: _Errors, *, partial: bool = False) -> None:
+    for field_name, label, lower, upper in _ROUTING_POLICY_FIELD_RANGES:
+        raw = _trim(values, field_name)
+        if not raw:
+            continue
+        if not re.fullmatch(r"-?\d+", raw):
+            errors.add(field_name, label + " 要是整数")
+            continue
+        number = int(raw)
+        if number < lower or number > upper:
+            errors.add(field_name, label + " 要在 %d 到 %d 之间" % (lower, upper))
+    order_text = _trim(values, "candidate_order")
+    order = _split_csv(order_text) if order_text else []
+    structural_error = False
+    if len(order) > _ROUTING_CANDIDATE_LIMIT:
+        errors.add("candidate_order", "候选顺序 最多 %d 个接入点（现在 %d 个）" % (_ROUTING_CANDIDATE_LIMIT, len(order)))
+        structural_error = True
+    bad_id = next((item for item in order if not _SIMPLE_ID_RE.fullmatch(item)), None)
+    if bad_id is not None:
+        errors.add("candidate_order", "候选顺序里的接入点编号非法：%s（只允许小写字母、数字、- _，1 到 64 字节）" % bad_id)
+        structural_error = True
+    duplicate = next((item for item in order if order.count(item) > 1), None)
+    if duplicate is not None:
+        errors.add("candidate_order", "候选顺序里有重复的接入点：%s" % duplicate)
+        structural_error = True
+    if order and not structural_error:
+        from server import main as admin_main
+        from server.system.catalog_governance import check_candidate_order_endpoints
+
+        problem = check_candidate_order_endpoints(order, getattr(admin_main, "REGISTRY_DB", None))
+        if problem:
+            errors.add("candidate_order", problem)
 
 
 def _validate_mcp_policy_update(values: dict, errors: _Errors, *, partial: bool = False) -> None:
@@ -1169,6 +1218,7 @@ KIND_VALIDATORS = {
     "key_rotate": _validate_key_rotate,
     "reload": lambda values, errors, *, partial=False: None,
     "setting_upsert": _validate_setting_upsert,
+    "routing_policy_update": _validate_routing_policy_update,
     "mcp_policy_update": _validate_mcp_policy_update,
     "mcp_credential_set": _validate_mcp_credential_set,
     "mcp_credential_remove": _validate_mcp_credential_remove,

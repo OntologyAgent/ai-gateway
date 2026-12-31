@@ -753,8 +753,9 @@ def _event_columns_sql(main) -> str:
         present = {row[1] for row in conn.execute("PRAGMA table_info(usage_events)").fetchall()}
     finally:
         conn.close()
-    # 只有 #352 的两个 MCP 计数列允许缺列按 NULL 读；其余列缺失仍按失败关闭报错。
-    optional = {"mcp_tool_calls", "mcp_rounds"}
+    # 新增的可空列允许缺列按 NULL 读（#352 的 MCP 计数列、#279 的上游尝试与半开探测列）；
+    # 其余既有列缺失仍按失败关闭报错。
+    optional = {"mcp_tool_calls", "mcp_rounds", "upstream_attempts", "circuit_probe"}
     return ", ".join(
         name if name in present or name not in optional else f"NULL AS {name}"
         for name in main.EVENT_COLUMNS

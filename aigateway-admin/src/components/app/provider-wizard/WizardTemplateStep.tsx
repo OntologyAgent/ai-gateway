@@ -64,6 +64,15 @@ export function WizardTemplateStep({
   const defaultTab = selectedTab?.key ?? groups.tabs.find((tab) => tab.presets.length > 0)?.key ?? "official";
   const [activeTab, setActiveTab] = useState<PresetTabKey>(defaultTab);
 
+  // 模板目录读到了但为空：不显示误导性的空白页签，给明确空态（关闭/返回由抽屉自身处理，不受影响）
+  if (presetsState.kind === "ok" && presets.length === 0) {
+    return (
+      <p data-testid="wizard-template-empty" className="rounded-ctl border border-border bg-white/60 px-3 py-6 text-center text-[length:var(--text-section-title)] text-muted-foreground">
+        模板目录为空：网关没下发任何模板，先联系管理员检查模板目录，或关闭向导在接入方详情里自定义配置。
+      </p>
+    );
+  }
+
   return (
     <>
       {presetsState.kind === "unavailable" ? (

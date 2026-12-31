@@ -2,7 +2,8 @@
 //!
 //! 全部经子进程网关 + 假上游验证：虚拟密钥模式保证产生 UsageFact；
 //! 用唯一标记覆盖客户端令牌、上游密钥、请求体内容与查询串内容；
-//! 转换诊断只断言代码、字段路径、两端格式名与日志信封，不携带请求编号或字段值。
+//! Chat 入口（#290）转换诊断带 `request_id`（与响应头、请求观测、用量事件一致），
+//! 其余入口（Responses、Messages、链式两段）诊断保持 #312 契约：不含请求编号与字段值。
 
 mod common;
 
@@ -293,12 +294,17 @@ fn diagnostic_pair(line: &Value) -> (&str, &str) {
     )
 }
 
-/// 诊断行只含日志信封与 code / path / 两端格式名，不携带请求编号或其它字段。
-fn assert_diagnostic_shape(lines: &[Value]) {
+/// 诊断行只含日志信封与 code / path / 两端格式名。
+/// `expected_request_id` 为 `Some` 时（仅 OpenAI Chat 入口）允许并强制带同值 `request_id`；
+/// 为 `None` 时（Responses、Messages、链式等其余入口）字段集合固定且不得携带请求编号。
+fn assert_diagnostic_shape(lines: &[Value], expected_request_id: Option<&str>) {
     assert!(!lines.is_empty(), "转换请求必须产生转换诊断");
-    let allowed: BTreeSet<&str> = ["code", "path", "source_format", "target_format", "message"]
+    let mut allowed: BTreeSet<&str> = ["code", "path", "source_format", "target_format", "message"]
         .into_iter()
         .collect();
+    if expected_request_id.is_some() {
+        allowed.insert("request_id");
+    }
     for line in lines {
         let top = line.as_object().expect("诊断日志行是 JSON 对象");
         for key in top.keys() {
@@ -309,16 +315,36 @@ fn assert_diagnostic_shape(lines: &[Value]) {
         }
         let fields = diagnostic_fields(line);
         let keys: BTreeSet<&str> = fields.keys().map(String::as_str).collect();
-        assert_eq!(keys, allowed, "诊断字段集合固定，不得新增字段: {line}");
+        assert_eq!(
+            keys, allowed,
+            "诊断字段集合与入口契约不符（expected_request_id={expected_request_id:?}）: {line}"
+        );
         assert_eq!(fields["message"], "conversion_diagnostics");
         let level = line["level"].as_str().unwrap_or("");
         assert!(
             ["INFO", "WARN", "ERROR"].contains(&level),
             "诊断日志级别非法: {line}"
         );
+        match expected_request_id {
+            Some(expected) => assert_eq!(
+                fields["request_id"],
+                json!(expected),
+                "Chat 入口诊断的 request_id 必须等于响应头 x-request-id: {line}"
+            ),
+            None => assert!(
+                !fields.contains_key("request_id"),
+                "非 Chat 入口的转换诊断不得携带请求编号: {line}"
+            ),
+        }
+    }
+}
+
+/// 非 Chat 入口的所有诊断行都不得出现 `request_id`。
+fn assert_no_diagnostic_request_id(lines: &[Value]) {
+    for line in lines {
         assert!(
-            !fields.contains_key("request_id"),
-            "转换诊断不携带请求编号: {line}"
+            !diagnostic_fields(line).contains_key("request_id"),
+            "非 Chat 入口的转换诊断不得携带请求编号: {line}"
         );
     }
 }
@@ -530,7 +556,7 @@ async fn chat_to_anthropic_diagnostics_use_entry_and_upstream_formats() {
     settle().await;
     let log = read_log(&gw).await;
     let first_lines = conversion_diagnostics(&log);
-    assert_diagnostic_shape(&first_lines);
+    assert_diagnostic_shape(&first_lines, Some(&non_stream.request_id));
     assert_diagnostic_pairs(&first_lines, &[pair]);
     assert!(assert_code_pair(&first_lines, "response_format_dropped", pair) >= 1);
     assert!(assert_code_pair(&first_lines, "redacted_thinking_dropped", pair) >= 1);
@@ -558,12 +584,21 @@ async fn chat_to_anthropic_diagnostics_use_entry_and_upstream_formats() {
     settle().await;
     let log = read_log(&gw).await;
     let all_lines = conversion_diagnostics(&log);
-    assert_diagnostic_shape(&all_lines);
     let stream_lines = &all_lines[before..];
+    assert_diagnostic_shape(stream_lines, Some(&stream.request_id));
     assert_diagnostic_pairs(stream_lines, &[pair]);
     assert!(assert_code_pair(stream_lines, "logprobs_dropped", pair) >= 1);
     assert!(assert_code_pair(stream_lines, "unknown_event", pair) >= 1);
     assert_tracking(&log, &stream, "/v1/chat/completions", true);
+    for line in &all_lines {
+        let rid = diagnostic_fields(line)["request_id"]
+            .as_str()
+            .expect("Chat 入口诊断必须带 request_id");
+        assert!(
+            rid == non_stream.request_id || rid == stream.request_id,
+            "诊断 request_id 必须属于本次两条 Chat 请求: {line}"
+        );
+    }
     assert_no_markers(&log, &markers);
 }
 
@@ -613,7 +648,7 @@ async fn responses_to_anthropic_diagnostics_use_entry_and_upstream_formats() {
     settle().await;
     let log = read_log(&gw).await;
     let first_lines = conversion_diagnostics(&log);
-    assert_diagnostic_shape(&first_lines);
+    assert_diagnostic_shape(&first_lines, None);
     assert_diagnostic_pairs(&first_lines, &[pair]);
     assert!(assert_code_pair(&first_lines, "metadata_dropped", pair) >= 1);
     assert!(assert_code_pair(&first_lines, "redacted_thinking_dropped", pair) >= 1);
@@ -634,8 +669,9 @@ async fn responses_to_anthropic_diagnostics_use_entry_and_upstream_formats() {
     settle().await;
     let log = read_log(&gw).await;
     let all_lines = conversion_diagnostics(&log);
-    assert_diagnostic_shape(&all_lines);
     let stream_lines = &all_lines[before..];
+    assert_diagnostic_shape(stream_lines, None);
+    assert_no_diagnostic_request_id(&all_lines);
     assert_diagnostic_pairs(stream_lines, &[pair]);
     assert!(assert_code_pair(stream_lines, "store_dropped", pair) >= 1);
     assert!(assert_code_pair(stream_lines, "missing_message_delta", pair) >= 1);
@@ -695,7 +731,7 @@ async fn messages_to_openai_chat_diagnostics_use_messages_to_chat_formats() {
     settle().await;
     let log = read_log(&gw).await;
     let first_lines = conversion_diagnostics(&log);
-    assert_diagnostic_shape(&first_lines);
+    assert_diagnostic_shape(&first_lines, None);
     assert_diagnostic_pairs(&first_lines, &[pair]);
     assert!(assert_code_pair(&first_lines, "anthropic_field_unsupported", pair) >= 1);
     assert!(assert_code_pair(&first_lines, "reasoning_content_dropped", pair) >= 1);
@@ -724,8 +760,9 @@ async fn messages_to_openai_chat_diagnostics_use_messages_to_chat_formats() {
     settle().await;
     let log = read_log(&gw).await;
     let all_lines = conversion_diagnostics(&log);
-    assert_diagnostic_shape(&all_lines);
     let stream_lines = &all_lines[before..];
+    assert_diagnostic_shape(stream_lines, None);
+    assert_no_diagnostic_request_id(&all_lines);
     assert_diagnostic_pairs(stream_lines, &[pair]);
     assert!(assert_code_pair(stream_lines, "anthropic_field_unsupported", pair) >= 1);
     assert!(assert_code_pair(stream_lines, "stream_truncated", pair) >= 1);
@@ -789,7 +826,7 @@ async fn responses_to_openai_chat_chain_emits_both_format_pairs() {
     settle().await;
     let log = read_log(&gw).await;
     let first_lines = conversion_diagnostics(&log);
-    assert_diagnostic_shape(&first_lines);
+    assert_diagnostic_shape(&first_lines, None);
     assert_diagnostic_pairs(&first_lines, &allowed);
     assert!(assert_code_pair(&first_lines, "metadata_dropped", responses_pair) >= 1);
     assert!(assert_code_pair(&first_lines, "thinking_dropped", chat_pair) >= 1);
@@ -820,8 +857,9 @@ async fn responses_to_openai_chat_chain_emits_both_format_pairs() {
     settle().await;
     let log = read_log(&gw).await;
     let all_lines = conversion_diagnostics(&log);
-    assert_diagnostic_shape(&all_lines);
     let stream_lines = &all_lines[before..];
+    assert_diagnostic_shape(stream_lines, None);
+    assert_no_diagnostic_request_id(&all_lines);
     assert_diagnostic_pairs(stream_lines, &allowed);
     assert!(assert_code_pair(stream_lines, "metadata_dropped", responses_pair) >= 1);
     assert!(assert_code_pair(stream_lines, "thinking_dropped", chat_pair) >= 1);

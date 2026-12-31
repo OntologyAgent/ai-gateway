@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use common::{mock_upstream, spawn_gateway, TestGateway};
+use common::{mock_upstream, read_log, spawn_gateway, TestGateway};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -524,4 +524,189 @@ async fn upstream_errors_pass_through_verbatim() {
         }
     }
     assert_eq!(matched, 12);
+}
+
+/// AC-1 / 查看点 1：原生直通流中上游 `event: error` 专用用例。
+/// 上游错误事件的字节（含错误类型、消息与 URL）逐字节到达客户端，不改写、不遮蔽，
+/// 不补造 message_stop；响应带 x-request-id，网关日志不记录上游错误正文。
+#[tokio::test]
+async fn midstream_error_event_passes_through_verbatim() {
+    let sentinel = uuid::Uuid::new_v4().simple().to_string();
+    let error_url = format!("https://upstream.internal/v1/messages?key=SENTINEL-{sentinel}");
+    let started = sse(
+        "message_start",
+        r#"{"type":"message_start","message":{"id":"msg_1","role":"assistant"}}"#,
+    );
+    let delta = sse(
+        "content_block_delta",
+        r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}"#,
+    );
+    let error = sse(
+        "error",
+        &format!(
+            r#"{{"type":"error","error":{{"type":"overloaded_error","message":"upstream exploded at {error_url}"}}}}"#
+        ),
+    );
+    let mut expected = Vec::new();
+    for chunk in [&started, &delta, &error] {
+        expected.extend_from_slice(chunk);
+    }
+    let script = vec![
+        Step::Bytes(started),
+        Step::Bytes(delta),
+        Step::Bytes(error),
+        Step::Close,
+    ];
+    let (addr, h, _) = sse_upstream(script).await;
+    let gw = spawn_against(addr).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut resp = client
+        .post(format!("{}/v1/messages", gw.base))
+        .header("authorization", format!("Bearer {}", gw.gateway_token))
+        .body(r#"{"model":"deepseek-flash","stream":true}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        resp.headers().get("content-type").unwrap(),
+        "text/event-stream"
+    );
+    let request_id = resp
+        .headers()
+        .get("x-request-id")
+        .expect("SSE 响应必须带 x-request-id")
+        .to_str()
+        .unwrap()
+        .to_string();
+    let mut got = Vec::new();
+    while let Some(chunk) = resp.chunk().await.unwrap() {
+        got.extend_from_slice(&chunk);
+    }
+    assert_eq!(
+        got, expected,
+        "上游流中 error 事件必须逐字节原样透传，不改写 URL 或消息"
+    );
+    assert!(
+        !contains(&got, b"message_stop"),
+        "网关不得补造 message_stop"
+    );
+    let text = String::from_utf8(got).unwrap();
+    let data_line = text
+        .lines()
+        .skip_while(|line| *line != "event: error")
+        .nth(1)
+        .expect("应有 event: error 事件");
+    let payload: serde_json::Value = serde_json::from_str(
+        data_line
+            .strip_prefix("data: ")
+            .expect("error 事件应有 data 行"),
+    )
+    .expect("error 事件数据是 JSON");
+    assert_eq!(payload["type"], "error");
+    assert_eq!(payload["error"]["type"], "overloaded_error");
+    assert_eq!(
+        payload["error"]["message"],
+        format!("upstream exploded at {error_url}")
+    );
+    assert!(text.contains(&error_url), "上游 URL 必须原样保留");
+    h.await.unwrap();
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let log = read_log(&gw).await;
+    assert!(
+        log.lines().any(|line| {
+            serde_json::from_str::<serde_json::Value>(line)
+                .ok()
+                .is_some_and(|v| {
+                    v["fields"]["message"] == "request"
+                        && v["fields"]["request_id"] == request_id.as_str()
+                })
+        }),
+        "SSE 请求观测行应按 x-request-id 可关联"
+    );
+    assert!(
+        !log.contains(&sentinel),
+        "网关日志不得记录上游错误正文中的哨兵"
+    );
+    assert!(
+        !log.contains("upstream.internal"),
+        "网关日志不得记录上游错误正文中的 URL"
+    );
+}
+
+/// AC-1 / 查看点 1：原生直通非流式上游错误体（含 URL）逐字节对照。
+/// 400/401/429/500 的 Anthropic 错误信封状态、错误类型/消息与 URL 均原样到达，
+/// 不被改写或遮蔽；响应带网关 x-request-id 且保留上游 request-id。
+#[tokio::test]
+async fn upstream_error_body_with_url_passes_through_byte_identical() {
+    use wiremock::{matchers::method, Mock, ResponseTemplate};
+    let cases = [
+        (400u16, "invalid_request_error", "bad request at"),
+        (401, "authentication_error", "invalid key at"),
+        (429, "rate_limit_error", "slow down at"),
+        (500, "api_error", "server boom at"),
+    ];
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (status, error_type, prefix) in cases {
+        let sentinel = uuid::Uuid::new_v4().simple().to_string();
+        let url = format!("https://upstream.internal/v1/messages?key=SENTINEL-{sentinel}");
+        let message = format!("{prefix} {url}");
+        let body = format!(
+            r#"{{"type":"error","error":{{"type":"{error_type}","message":"{message}"}}}}"#
+        );
+        let upstream_request_id = format!("upstream-err-{status}");
+        let (up, base) = mock_upstream().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .insert_header("request-id", upstream_request_id.clone())
+                    .set_body_raw(body.as_bytes().to_vec(), "application/json"),
+            )
+            .mount(&up)
+            .await;
+        let gw = spawn_gateway(&base, &[]).await;
+        let resp = client
+            .post(format!("{}/v1/messages", gw.base))
+            .header("authorization", format!("Bearer {}", gw.gateway_token))
+            .header("content-type", "application/json")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), status);
+        assert_eq!(
+            resp.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("application/json")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("request-id")
+                .and_then(|v| v.to_str().ok()),
+            Some(upstream_request_id.as_str()),
+            "上游 request-id 应原样透传"
+        );
+        let request_id = resp
+            .headers()
+            .get("x-request-id")
+            .expect("错误响应必须带 x-request-id")
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(request_id, upstream_request_id);
+        let got = resp.bytes().await.unwrap();
+        assert_eq!(
+            got.as_ref(),
+            body.as_bytes(),
+            "状态 {status}: 上游错误体必须逐字节原样透传"
+        );
+        let v: serde_json::Value = serde_json::from_slice(&got).unwrap();
+        assert_eq!(v["type"], "error");
+        assert_eq!(v["error"]["type"], error_type);
+        assert_eq!(v["error"]["message"], message, "错误消息与 URL 不得改写");
+        assert!(v["error"]["message"].as_str().unwrap().contains(&url));
+        assert!(!String::from_utf8_lossy(&got).contains("[redacted-url]"));
+    }
 }

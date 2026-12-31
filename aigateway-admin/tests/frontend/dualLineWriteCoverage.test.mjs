@@ -19,7 +19,8 @@ const { keyCreateOp } = await import("../../src/lib/keys.ts");
 const { buildQuotaUpsertOp, emptyQuotaDraft } = await import("../../src/lib/quotaForm.ts");
 const { buildBillOp, buildBindingOp, buildUnbindOp, parseMoneyToMicros } = await import("../../src/lib/subscriptions.ts");
 
-// 议题 #121：页面与 ChatUI 双线写操作的 74 类全覆盖、页面入口一一对应守卫与代表类别一致性。
+// 议题 #121：页面与 ChatUI 双线写操作的全集全覆盖、页面入口一一对应守卫与代表类别一致性。
+// 全集清单从后端 WRITE_KIND_ORDER 动态解析，不硬编码总数（#78 起新增表单自动纳入）。
 const ADMIN_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const SRC_ROOT = join(ADMIN_ROOT, "src");
 
@@ -35,7 +36,7 @@ function readSrc(path) {
   return readFileSync(full, "utf8");
 }
 
-/** 从后端写表单注册表解析 74 类清单，保证前端守卫跟后端单一来源一致。 */
+/** 从后端写表单注册表解析写操作全集，保证前端守卫跟后端单一来源一致（不硬编码数量）。 */
 function backendWriteKinds() {
   const text = readRepo("server/chat/forms/__init__.py");
   const block = /WRITE_KIND_ORDER\s*=\s*\(([\s\S]*?)\n\)/.exec(text);
@@ -84,7 +85,7 @@ const PRICE_FIELDS = {
   note: "回归样本",
 };
 
-/** 74 类各一份合法表单样本；key 与 WRITE_KIND_ORDER 必须一一对应。 */
+/** 写表单全集各一份合法表单样本；key 与 WRITE_KIND_ORDER 必须一一对应。 */
 const VALID_SAMPLES = {
   org_upsert: { values: { id: "org-fin", kind: "internal", enabled: "true", name: "财务部", cost_center: "CC-1001" } },
   org_disable: { values: { id: "org-fin" } },
@@ -166,10 +167,11 @@ const VALID_SAMPLES = {
   mcp_policy_update: { values: { allowed_origins: "mcp.example.test\n127.0.0.1:8443", max_tool_rounds: "8", request_timeout_ms: "15000", max_retries: "1", failure_threshold: "5", open_cooldown_ms: "30000", half_open_successes: "2", half_open_permits: "1" } },
   mcp_credential_set: { values: { origin: "mcp.example.test", secret: "sk-test-mcp-credential" } },
   mcp_credential_remove: { values: { origin: "mcp.example.test" } },
+  routing_policy_update: { values: { failover_enabled: "false", allow_cross_provider: "false", candidate_order: "e2,e1", connect_timeout_ms: "1234", headers_timeout_ms: "2345", max_retries: "3", failure_threshold: "7", open_cooldown_ms: "888", half_open_successes: "4", half_open_permits: "2" } },
   usage_rebuild: { values: {} },
 };
 
-/** 74 类在管理面页面的入口：路由、页面文件、页面/组件内的可见入口标记。 */
+/** 写表单全集在管理面页面的入口：路由、页面文件、页面/组件内的可见入口标记。 */
 const PAGE_ENTRIES = {
   org_upsert: { route: "organizations", page: "pages/Organizations.tsx", marker: 'op: "org.upsert"' },
   org_disable: { route: "organizations", page: "pages/Organizations.tsx", marker: 'op: "org.disable"' },
@@ -248,6 +250,7 @@ const PAGE_ENTRIES = {
   mcp_policy_update: { route: "governance", page: "pages/Governance.tsx", marker: 'key: "mcp.policy"' },
   mcp_credential_set: { route: "governance", page: "pages/Governance.tsx", marker: 'op: "mcp_credential.set"' },
   mcp_credential_remove: { route: "governance", page: "pages/Governance.tsx", marker: 'op: "mcp_credential.remove"' },
+  routing_policy_update: { route: "governance", page: "pages/Governance.tsx", marker: "routing_policy_update" },
   usage_rebuild: { route: "system", page: "pages/System.tsx", marker: "重试重建日汇总" },
 };
 
@@ -263,10 +266,10 @@ function assertNoChatDependency(path, source) {
   }
 }
 
-test("AC-1 对话写表单 74 类全覆盖：每类都有处理器且产出预期结果", async () => {
+test("AC-1 对话写表单全集全覆盖：每类都有处理器且产出预期结果", async () => {
   const kinds = backendWriteKinds();
-  assert.equal(kinds.length, 78, "后端写表单注册表应为 78 类");
-  assert.deepEqual(Object.keys(VALID_SAMPLES).sort(), [...kinds].sort(), "78 类样本必须与 WRITE_KIND_ORDER 一一对应");
+  assert.ok(kinds.includes("routing_policy_update"), "后端写表单注册表应包含 #78 路由策略写表单");
+  assert.deepEqual(Object.keys(VALID_SAMPLES).sort(), [...kinds].sort(), "写表单样本必须与 WRITE_KIND_ORDER 一一对应");
 
   const chatFormOps = readSrc("lib/chatFormOps.ts");
   const outcomes = {};
@@ -280,8 +283,10 @@ test("AC-1 对话写表单 74 类全覆盖：每类都有处理器且产出预�
       assert.ok(Array.isArray(outcome.ops) && outcome.ops.length > 0, `${kind} 应产出变更操作`);
       for (const op of outcome.ops) assert.equal(typeof op.op, "string", `${kind} 的操作应有 op 字段`);
       assert.equal(typeof outcome.title, "string", `${kind} 应有确认标题`);
-    } else if (outcome.type === "apiAction") {
-      assert.equal(outcome.action.kind, kind, `${kind} 应分派到同名接口动作`);
+    } else if (outcome.type === "confirm") {
+      assert.equal(outcome.action.kind, kind, `${kind} 确认描述符应指向同名动作`);
+      assert.equal(typeof outcome.action.target, "string", `${kind} 确认描述符应有 target`);
+      assert.equal(typeof outcome.action.params, "object", `${kind} 确认描述符应有 params`);
     }
     // 每个 kind 都能在对话分派器里找到显式处理器键
     assert.ok(
@@ -291,26 +296,26 @@ test("AC-1 对话写表单 74 类全覆盖：每类都有处理器且产出预�
   }
 
   const expectedTypes = {
-    reload: "reload",
-    backup: "backup",
-    tracking_proposal_ignore: "trackingDecision",
-    tracking_proposal_reject: "trackingDecision",
-    tracking_run: "trackingRun",
-    account_create: "accountAction",
-    account_disable: "accountAction",
-    account_enable: "accountAction",
-    account_role: "accountAction",
-    account_invite: "accountAction",
-    account_reset_password: "accountAction",
-    subscription_lifecycle_run: "apiAction",
-    cost_allocation_run: "apiAction",
+    reload: "confirm",
+    backup: "confirm",
+    tracking_proposal_ignore: "confirm",
+    tracking_proposal_reject: "confirm",
+    tracking_run: "confirm",
+    account_create: "confirm",
+    account_disable: "confirm",
+    account_enable: "confirm",
+    account_role: "confirm",
+    account_invite: "confirm",
+    account_reset_password: "confirm",
+    subscription_lifecycle_run: "confirm",
+    cost_allocation_run: "confirm",
     model_sync: "modelSync",
-    alert_channel_upsert: "apiAction",
-    alert_rule_upsert: "apiAction",
-    alert_silence_add: "apiAction",
-    alert_silence_end: "apiAction",
-    alert_event_ack: "apiAction",
-    alert_evaluate: "apiAction",
+    alert_channel_upsert: "confirm",
+    alert_rule_upsert: "confirm",
+    alert_silence_add: "confirm",
+    alert_silence_end: "confirm",
+    alert_event_ack: "confirm",
+    alert_evaluate: "confirm",
     usage_rebuild: "usageRebuild",
   };
   for (const kind of kinds) {
@@ -319,10 +324,10 @@ test("AC-1 对话写表单 74 类全覆盖：每类都有处理器且产出预�
   }
 });
 
-test("AC-1 74 类写操作在管理面页面都有独立入口（页面 ↔ 对话表单一一对应守卫）", () => {
+test("AC-1 写操作全集在管理面页面都有独立入口（页面 ↔ 对话表单一一对应守卫）", () => {
   const kinds = backendWriteKinds();
-  assert.equal(kinds.length, 78);
-  assert.deepEqual(Object.keys(PAGE_ENTRIES).sort(), [...kinds].sort(), "页面入口映射必须恰好覆盖 78 类写表单");
+  assert.ok(kinds.includes("routing_policy_update"), "后端写表单注册表应包含 #78 路由策略写表单");
+  assert.deepEqual(Object.keys(PAGE_ENTRIES).sort(), [...kinds].sort(), "页面入口映射必须恰好覆盖写表单全集");
   const appSource = readSrc("App.tsx");
   const uniqueRoutes = new Set();
 
@@ -419,29 +424,45 @@ test("AC-2 代表类别：密钥/订阅/配额/模型组页面与对话产出同
 });
 
 test("AC-2 代表类别：告警/账号页面与对话确认链路和共享接口接线", () => {
-  // 告警页面与对话面板调用同一组 lib/v12 接口，且覆盖渠道/规则/静默/确认/评估全部六类告警写操作
+  // 告警页面与对话统一确认执行入口调用同一组 lib/v12 接口，且覆盖渠道/规则/静默/确认/评估全部六类告警写操作
   const alertsPage = readSrc("pages/Alerts.tsx");
+  const writeActions = readSrc("lib/writeActions.ts");
   const agentPanel = readSrc("components/app/AgentPanel.tsx");
-  for (const api of ["saveAlertChannel", "saveAlertRule", "createAlertSilence", "endAlertSilence", "ackAlert", "evaluateAlerts"]) {
+  const alertApis = ["saveAlertChannel", "saveAlertRule", "createAlertSilence", "endAlertSilence", "ackAlert", "evaluateAlerts"];
+  for (const api of alertApis) {
     assert.ok(alertsPage.includes(api), `Alerts 页面应调用 ${api}`);
-    assert.ok(agentPanel.includes(api), `对话面板应调用同一接口 ${api}`);
+    assert.ok(writeActions.includes(api), `对话统一确认执行入口应调用同一接口 ${api}`);
   }
   assert.ok(alertsPage.includes('can("alert.write")'), "Alerts 页面应按 alert.write 控制写入口");
   assert.ok(readSrc("lib/v12.ts").includes("/api/alerts/channels"), "告警渠道应走共享接口 /api/alerts/channels");
 
-  // 账号页面与对话确认框调用同一组 lib/accounts 接口
+  // 账号页面与对话统一确认执行入口调用同一组 lib/accounts 接口
   const userAuth = readSrc("components/app/UserAuthCard.tsx");
-  const accountDialog = readSrc("components/app/AccountActionDialog.tsx");
-  for (const api of ["createAccount", "disableAccount", "enableAccount", "inviteAccount", "resetAccountPassword", "setAccountRole"]) {
+  const accountApis = ["createAccount", "disableAccount", "enableAccount", "inviteAccount", "resetAccountPassword", "setAccountRole"];
+  for (const api of accountApis) {
     assert.ok(userAuth.includes(api), `用户详情账号卡片应调用 ${api}`);
-    assert.ok(accountDialog.includes(api), `对话账号确认框应调用同一接口 ${api}`);
+    assert.ok(writeActions.includes(api), `对话统一确认执行入口应调用同一接口 ${api}`);
   }
   assert.ok(userAuth.includes("if (!createLogin.trim()) return;"), "页面账号创建应拦截空登录名");
   assert.ok(readSrc("lib/accounts.ts").includes("/api/auth/accounts"), "账号写入应走共享接口 /api/auth/accounts");
 
-  // 确认链路：变更文档类写操作在页面与对话都走 PlanApplyDialog（同一确认卡与二次验证）
+  // 对话面板不再直接执行旧独立接口或使用旧独立确认框，统一经共享确认卡与 executeConfirmAction
+  assert.match(agentPanel, /executeConfirmAction/, "对话确认执行应走 writeActions 入口");
+  assert.match(agentPanel, /ActionConfirmDialog/, "对话确认应挂共享确认卡");
+  for (const api of [...alertApis, ...accountApis]) {
+    assert.ok(!agentPanel.includes(api), `AgentPanel 不得在表单提交后直接调用 ${api}`);
+  }
+  for (const oldDialog of ["AccountActionDialog", "BackupConfirmDialog", "ReloadConfirmDialog", "ChatLifecycleDialog", "TrackingDecisionDialog"]) {
+    assert.ok(!agentPanel.includes(oldDialog), `AgentPanel 不应再使用旧独立确认框 ${oldDialog}`);
+  }
+
+  // 确认链路：页面写操作使用共享确认卡；计划类写操作经 PlanApplyDialog + ActionConfirmDialog（同一确认卡与二次验证）
+  const actionDialog = readSrc("components/app/ActionConfirmDialog.tsx");
+  for (const marker of ["当前密码（敏感操作二次验证）", "改了什么", "影响哪些模型组", "是否需要重载"]) {
+    assert.ok(actionDialog.includes(marker), `ActionConfirmDialog 应包含共享确认/二次验证标记 ${marker}`);
+  }
   const planDialog = readSrc("components/app/PlanApplyDialog.tsx");
-  for (const marker of ["planChange", "applyChange", "reauthForChange", "当前密码（敏感操作二次验证）", "需要，应用后会自动重载"]) {
+  for (const marker of ["ActionConfirmDialog", "planChange", "applyChange", "reauthForChange", "需要，应用后会自动重载"]) {
     assert.ok(planDialog.includes(marker), `PlanApplyDialog 应包含共享确认/二次验证标记 ${marker}`);
   }
   for (const page of ["pages/Governance.tsx", "pages/Subscriptions.tsx", "pages/CostAllocation.tsx", "pages/Keys.tsx", "pages/Users.tsx", "pages/Providers.tsx"]) {

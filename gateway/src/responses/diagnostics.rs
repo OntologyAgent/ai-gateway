@@ -183,7 +183,7 @@ pub const DIAG_UPSTREAM_STREAM_ERROR: &str = "upstream_stream_error";
 ///
 /// 落盘失败不影响响应：这里不返回错误，也不 panic。
 pub fn emit(diagnostic: &Diagnostic) {
-    crate::wire::diagnostics::emit_with_formats(diagnostic, SOURCE_FORMAT, TARGET_FORMAT);
+    crate::wire::diagnostics::emit_with_formats(diagnostic, SOURCE_FORMAT, TARGET_FORMAT, None);
 }
 
 /// 输出一批诊断（每条一行）。

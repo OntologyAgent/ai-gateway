@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Info, RefreshCw, Wallet } from "lucide-react";
+import { AlertTriangle, Info, RefreshCw, Wallet } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { TableState } from "@/components/app/TableState";

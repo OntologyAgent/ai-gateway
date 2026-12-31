@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { nowAnchor, utcSeconds, DAY_MS } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL = process.env.AGW_LOCAL_DIR ?? path.resolve(ROOT, ".local");
@@ -22,6 +23,8 @@ const runSql = (db, sql) => execFileSync("sqlite3", [db, sql]).toString();
 const sizeOf = (file) => (fs.existsSync(file) ? fs.statSync(file).size : 0);
 const since = (file, start) => (fs.existsSync(file) ? fs.readFileSync(file).subarray(start).toString("utf8") : "");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// 相对当前时刻生成价格/规则发布的未来生效时间，不硬编码绝对日期。
+const FUTURE_AT = utcSeconds(nowAnchor() + 30 * DAY_MS);
 const cleanFixtures = () => {
   runSql(KEYS_DB, "DELETE FROM virtual_keys WHERE user_id='" + SUBJ + "'; DELETE FROM organization_memberships WHERE user_id='" + SUBJ + "'; DELETE FROM users WHERE id='" + SUBJ + "'; DELETE FROM organizations WHERE id='" + ORG + "';");
   try {
@@ -146,7 +149,7 @@ try {
       op: "price.publish", id: PRICE_ID, provider_id: "deepseek", model: "deepseek-flash",
       native_format: "anthropic_messages", currency: "USD",
       input_price_micros: 300000, output_price_micros: 1200000, cache_read_price_micros: 6000,
-      effective_from: "2030-01-01T00:00:00Z", note: "二次确认回归：价格发布",
+      effective_from: FUTURE_AT, note: "二次确认回归：价格发布",
     },
   ], "二次确认回归：价格发布");
   const priceNoProof = await apply(pricePlan.body.change_token);
@@ -169,7 +172,7 @@ try {
   const rulePlan = await plan([
     {
       op: "price_rule.publish", id: RULE_ID, provider_id: "deepseek", model: "deepseek-flash",
-      native_format: "anthropic_messages", currency: "USD", effective_from: "2030-01-01T00:00:00Z",
+      native_format: "anthropic_messages", currency: "USD", effective_from: FUTURE_AT,
       pricing_model_type: "rule_set",
       rule_json: { include_base_price: true, modifiers: [{ id: "half", effect: "multiply", params: { numerator: 1, denominator: 2 } }] },
       note: "二次确认回归：规则发布",

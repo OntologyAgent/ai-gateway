@@ -12,7 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { postConfirmInPage } from "./confirm-helper.mjs";
-import { freePort, gatewayBase, tempDir } from "./test-resources.mjs";
+import { freePort, gatewayBase, tempDir, nowAnchor, utcSeconds, HOUR_MS, DAY_MS } from "./test-resources.mjs";
 const TMP_ARTIFACTS = tempDir("agw-m4");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -33,6 +33,12 @@ const BASE = process.env.AGW_ADMIN_BASE ?? process.env.AGW_ADMIN_URL ?? "http://
 const TMP = tempDir("agw-m4");
 const GW = gatewayBase();
 const UP_PORT = await freePort(); // 本机假上游：对任何请求都回 200
+// 相对当前时刻生成到期时间（已过期 / 未来到期 / 宽限截止），不硬编码绝对日期。
+const ANCHOR = nowAnchor();
+const PAST_AT = utcSeconds(ANCHOR - HOUR_MS);
+const FUTURE_AT = utcSeconds(ANCHOR + 365 * DAY_MS);
+const FAR_FUTURE_AT = utcSeconds(ANCHOR + 10 * 365 * DAY_MS);
+const FAR_FUTURE_NO_ZONE = utcSeconds(ANCHOR + 365 * DAY_MS).replace("T", " ").replace("Z", "");
 
 const PROVIDER = "dsp-key-show";
 const ENDPOINT = "ds-key-show-1";
@@ -455,7 +461,7 @@ try {
   });
   out.expiry = { exit: issued2.applied?.exit_code, worksBefore: await chat(secret2), stored: (await keyOf(page, key2))?.expires_at };
   out.expiry.enabledBefore = await enabledCounts();
-  runSql(KEYS_DB, "UPDATE virtual_keys SET expires_at='2000-01-01T00:00:00Z' WHERE id='" + key2 + "';");
+  runSql(KEYS_DB, "UPDATE virtual_keys SET expires_at='" + PAST_AT + "' WHERE id='" + key2 + "';");
   out.expiry.statusAfter = (await keyOf(page, key2))?.status;
   out.expiry.enabledAfter = await enabledCounts();
   out.expiry.after = await chat(secret2);
@@ -472,8 +478,8 @@ try {
     orgDisabled: await reject([{ op: "key.create", user_id: SUBJ_UNDER_OFF, organization_id: ORG_OFF }], "orgDisabled", "组织已停用"),
     userMissing: await reject([{ op: "key.create", user_id: "user-nope", organization_id: ORG }], "userMissing", "用户不存在"),
     legacySubjectOnly: await reject([{ op: "key.create", subject_id: SUBJ }], "legacySubjectOnly", "密钥必须至少给"),
-    expiryPast: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, expires_at: "2000-01-01T00:00:00Z" }], "expiryPast", "必须晚于当前时刻", 422),
-    expiryNoZone: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, expires_at: "2999-12-31 23:59:59" }], "expiryNoZone", "带时区的秒级 RFC 3339", 422),
+    expiryPast: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, expires_at: PAST_AT }], "expiryPast", "必须晚于当前时刻", 422),
+    expiryNoZone: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, expires_at: FAR_FUTURE_NO_ZONE }], "expiryNoZone", "带时区的秒级 RFC 3339", 422),
     noteTooLong: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, note: "长".repeat(257) }], "noteTooLong", "备注 最长 256 个字", 422),
     projectBad: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, project_id: "有 空格" }], "projectBad", "项目编号 非法", 422),
     applicationBad: await reject([{ op: "key.create", user_id: SUBJ, organization_id: ORG, application_id: "有 空格" }], "applicationBad", "应用编号 非法", 422),
@@ -552,7 +558,7 @@ try {
   await page.locator("#key-note").fill("界面上签的");
   const expiryPicker = page.locator("#key-expires");
   const expiryPickerInfo = await inspectDateTimePicker(page, expiryPicker);
-  const expiryPicked = await setDateTime(page, expiryPicker, "2030-01-01T00:00:00+08:00");
+  const expiryPicked = await setDateTime(page, expiryPicker, FUTURE_AT);
   const expiryCleared = await clearDateTime(page, expiryPicker);
   out.form = {
     options,
@@ -567,7 +573,7 @@ try {
       expiryPickerInfo.minuteSelect === 1 &&
       expiryPickerInfo.hasNow &&
       expiryPickerInfo.hasClear,
-    expiryRoundTrip: Date.parse(expiryPicked) === Date.parse("2030-01-01T00:00:00+08:00") && expiryCleared === "",
+    expiryRoundTrip: Date.parse(expiryPicked) === Date.parse(FUTURE_AT) && expiryCleared === "",
   };
   await shot(page, "key-form-1440");
   const uiBefore = await keysUnder(page, SUBJ);
@@ -636,7 +642,7 @@ try {
     };
     await page.getByRole("button", { name: "编辑密钥" }).click();
     await page.locator("#key-edit-expires").waitFor({ timeout: 15000 });
-    await setDateTime(page, "#key-edit-expires", "2030-01-01T00:00:00+08:00");
+    await setDateTime(page, "#key-edit-expires", FUTURE_AT);
     await page.getByRole("button", { name: "预览变更" }).click();
     await confirmDialog(page);
     await page.waitForTimeout(400);
@@ -706,7 +712,7 @@ try {
 
   // ── 5b. 轮换：一份文档组合 key.create + key.set_expiry；预览两条改动；新明文只出现一次；旧 key 宽限截止落库且仍可用 ──
   if (uiKey) {
-    const graceIso = "2999-12-31T15:59:59Z";
+    const graceIso = FAR_FUTURE_AT;
     const rotateOps = [
       {
         op: "key.create", user_id: SUBJ, team_id: "team-key-model", project_id: "ui-project",
@@ -863,7 +869,7 @@ const checks = {
     out.rotate?.secretLooksRight === true &&
     out.rotate?.newWorks === 200 &&
     out.rotate?.oldStillWorksInGrace === 200 &&
-    out.rotate?.oldExpires === "2999-12-31T15:59:59Z" &&
+    out.rotate?.oldExpires === FAR_FUTURE_AT &&
     out.rotate?.inheritedProject === "ui-project" &&
     out.rotate?.inheritedApplication === "ui-application" &&
     out.rotate?.inheritedTool === "ui-tool" &&
@@ -882,7 +888,7 @@ const checks = {
     same(out.keyDetailEdit?.models, [MODEL]) &&
     out.keyDetailEdit?.hasTimeline === true &&
     out.keyDetailEdit?.bodyHasNote === true,
-  keyDetailExpiryEditable: out.keyDetailExpiry?.set === "2029-12-31T16:00:00Z" && out.keyDetailExpiry?.cleared === null,
+  keyDetailExpiryEditable: out.keyDetailExpiry?.set === FUTURE_AT && out.keyDetailExpiry?.cleared === null,
   keyQuotaFormCreatedEditedRemoved:
     out.keyQuota?.created === true &&
     out.keyQuota?.edited === true &&

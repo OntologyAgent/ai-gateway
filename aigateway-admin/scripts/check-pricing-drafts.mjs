@@ -15,7 +15,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { freePort } from "./test-resources.mjs";
+import { freePort, nowAnchor, utcSeconds, DAY_MS } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
@@ -35,6 +35,12 @@ const USAGE_DB = path.join(WORK, "usage.db");
 const ADMIN_DB = path.join(WORK, "admin.db");
 const LOG_FILE = path.join(WORK, "admin.log");
 const PORT = await freePort();
+// 相对当前时刻生成草案生效期与提案生效时间，不硬编码绝对日期。
+const ANCHOR = nowAnchor();
+const FUTURE_30 = utcSeconds(ANCHOR + 30 * DAY_MS);
+const FUTURE_45 = utcSeconds(ANCHOR + 45 * DAY_MS);
+const FUTURE_60 = utcSeconds(ANCHOR + 60 * DAY_MS);
+const FUTURE_75 = utcSeconds(ANCHOR + 75 * DAY_MS);
 const BASE = "http://127.0.0.1:" + PORT;
 const GW_PORT = await freePort();
 const GW_BASE = "http://127.0.0.1:" + GW_PORT;
@@ -295,15 +301,15 @@ try {
   out.sheet.calendar = await inspectDateTimePicker(page, priceFrom);
   const priceTo = flashCard.locator("button[id^='draft-price-to-']").first();
   out.sheet.clearableTo = {
-    picked: await setDateTime(page, priceTo, "2027-06-01T00:00:00Z"),
+    picked: await setDateTime(page, priceTo, FUTURE_60),
     cleared: await clearDateTime(page, priceTo),
   };
   for (const trigger of await flashCard.locator("button[id^='draft-price-from-'], button[id^='draft-rule-from-']").all()) {
-    await setDateTime(page, trigger, "2027-01-01T00:00:00+08:00");
+    await setDateTime(page, trigger, FUTURE_30);
   }
   out.sheet.effectiveSet =
-    (await getDateTime(page, priceFrom)) === "2026-12-31T16:00:00Z" &&
-    (await getDateTime(page, ruleFrom)) === "2026-12-31T16:00:00Z";
+    (await getDateTime(page, priceFrom)) === FUTURE_30 &&
+    (await getDateTime(page, ruleFrom)) === FUTURE_30;
   await page.locator("[data-testid=draft-preview]").click();
   const draftDialog = page.locator('[role="dialog"][data-state="open"]').filter({ hasText: "官方计价草案" });
   await draftDialog.locator("#action-confirm-password").waitFor({ timeout: 20000 });
@@ -420,7 +426,7 @@ try {
 
   // ── 5b. WP5E-2：待处理跟踪提案优先作为草案来源；确认携带 proposal_id 走 WP5B 状态机 ──
   const tpId = "tp_draft_" + crypto.randomBytes(4).toString("hex");
-  const tpEffective = "2027-05-31T16:00:00Z";
+  const tpEffective = FUTURE_45;
   const tpObserved = new Date().toISOString().slice(0, 19) + "Z";
   const tpPayload = JSON.stringify({
     summary: "DeepSeek v4-pro 输入价调整",
@@ -451,7 +457,7 @@ try {
       ops: [{
         op: "price.publish", id: PID + "-deepseek-v4-pro", provider_id: PID, model: "deepseek-v4-pro",
         native_format: "", currency: "CNY", input_price_micros: 12000000, output_price_micros: 27000000,
-        cache_read_price_micros: 300000, effective_from: "2027-07-01T00:00:00Z",
+        cache_read_price_micros: 300000, effective_from: FUTURE_75,
       }],
     },
   });
@@ -542,11 +548,11 @@ try {
     out.wizard.noSheetBeforeDialogClose && out.wizard.sheetAfterApply.opened && out.wizard.sheetAfterApply.onlySelectedDraft && out.wizard.sheetAfterApply.unselectedHidden &&
     out.config.provider && out.config.endpointCount > 0 && out.config.hasProviderOp && out.config.hasSecretOp && out.config.hasEndpointOp &&
     out.config.noPriceOpsInConfigAudit && out.config.pricingNotYet &&
-    out.sheet.showsNewMode && out.sheet.showsSource && out.sheet.showsUnmodeled && out.sheet.unmodeledPanelShowsTerms && out.sheet.showsAutoNowHelp && out.sheet.ratesPrefilled && out.sheet.priceUnitLabelsShowCurrency && out.sheet.priceHintExplainsConversion && out.sheet.prefillPriceEffectiveNow && out.sheet.prefillRuleEffectiveNow && out.sheet.noManualRfcInput && out.sheet.calendar.dayButtons === 42 && out.sheet.calendar.hourSelect === 1 && out.sheet.calendar.minuteSelect === 1 && /^\d{4}-\d{2}$/.test(out.sheet.calendar.month) && out.sheet.calendar.hasNow && out.sheet.calendar.hasClear === false && out.sheet.clearableTo.picked === "2027-06-01T00:00:00Z" && out.sheet.clearableTo.cleared === "" && out.sheet.effectiveSet &&
+    out.sheet.showsNewMode && out.sheet.showsSource && out.sheet.showsUnmodeled && out.sheet.unmodeledPanelShowsTerms && out.sheet.showsAutoNowHelp && out.sheet.ratesPrefilled && out.sheet.priceUnitLabelsShowCurrency && out.sheet.priceHintExplainsConversion && out.sheet.prefillPriceEffectiveNow && out.sheet.prefillRuleEffectiveNow && out.sheet.noManualRfcInput && out.sheet.calendar.dayButtons === 42 && out.sheet.calendar.hourSelect === 1 && out.sheet.calendar.minuteSelect === 1 && /^\d{4}-\d{2}$/.test(out.sheet.calendar.month) && out.sheet.calendar.hasNow && out.sheet.calendar.hasClear === false && out.sheet.clearableTo.picked === FUTURE_60 && out.sheet.clearableTo.cleared === "" && out.sheet.effectiveSet &&
     out.review.title && out.review.ruleImpact && out.review.showsPriceAndRule && out.review.disabledBefore && out.review.sheetClosed && out.review.wrongPasswordRejected &&
     out.applied.priceId === expectedPriceId && out.applied.priceVersion === 1 && out.applied.priceInput === 2000000 && out.applied.priceOutput === 8000000 &&
-    out.applied.priceEffectiveFrom === "2026-12-31T16:00:00Z" && out.applied.ruleId === expectedRuleId && out.applied.ruleVersion === 1 &&
-    out.applied.ruleBasePriceId === expectedPriceId && out.applied.ruleModelType === "rule_set" && out.applied.ruleEffectiveFrom === "2026-12-31T16:00:00Z" &&
+    out.applied.priceEffectiveFrom === FUTURE_30 && out.applied.ruleId === expectedRuleId && out.applied.ruleVersion === 1 &&
+    out.applied.ruleBasePriceId === expectedPriceId && out.applied.ruleModelType === "rule_set" && out.applied.ruleEffectiveFrom === FUTURE_30 &&
     out.applied.ruleHasModifier && out.applied.noGatewayReloadNeeded && out.applied.auditFound && out.applied.pricingAuditHasNoConfigOps &&
     out.applied.pricingAuditCount === 1 && out.applied.configAuditUnchanged &&
     out.detail.entryShown && out.detail.draftCount === 2 && out.detail.unmodeledTabLast && out.detail.onlyActiveCardRendered && out.detail.flashNextVersion && out.detail.proNewMode &&
@@ -558,7 +564,7 @@ try {
     out.proposalLink.ui.cardCount === 2 && out.proposalLink.ui.showsProposalBadge && out.proposalLink.ui.showsProposalId &&
     out.proposalLink.ui.showsEvidence && out.proposalLink.ui.showsConflictReason && out.proposalLink.ui.inputValue === "12" &&
     out.proposalLink.ui.mixedRejected && out.proposalLink.applied.priceInput === 12000000 &&
-    out.proposalLink.applied.priceEffectiveFrom === "2027-05-31T16:00:00Z" && out.proposalLink.applied.proposalState &&
+    out.proposalLink.applied.priceEffectiveFrom === FUTURE_45 && out.proposalLink.applied.proposalState &&
     out.proposalLink.applied.appliedChangeId && out.proposalLink.applied.pricingChanges === 2 &&
     out.zeroLeak.logNoSecret && out.zeroLeak.logNoPassword && out.zeroLeak.dbNoPlainSecret && out.zeroLeak.storedHasSecret &&
     out.noConsoleErrors;

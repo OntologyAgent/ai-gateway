@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
-import { freePort, unreachableUrl } from "./test-resources.mjs";
+import { freePort, unreachableUrl, nowAnchor, utcSeconds, HOUR_MS, DAY_MS } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const WORK = fs.mkdtempSync(path.join(os.tmpdir(), "agw-lookup-"));
@@ -21,6 +21,10 @@ const BASE = "http://127.0.0.1:" + PORT;
 const GATEWAY_ADMIN = "lookup-regress-" + crypto.randomBytes(8).toString("hex");
 const children = [];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// 相对当前时刻生成价格生效时间与试算时点，不硬编码绝对日期。
+const ANCHOR = nowAnchor();
+const PAST_AT = utcSeconds(ANCHOR - 30 * DAY_MS);
+const SIM_AT = utcSeconds(ANCHOR - HOUR_MS);
 const logFd = fs.openSync(LOG_FILE, "a");
 process.env.ADMIN_DB = ADMIN_DB;
 
@@ -138,7 +142,7 @@ try {
     input_price_micros: 300000,
     output_price_micros: 1200000,
     cache_read_price_micros: 6000,
-    effective_from: "2026-01-01T00:00:00Z",
+    effective_from: PAST_AT,
     note: "基础价",
   };
   const aliasOp = {
@@ -171,7 +175,7 @@ try {
     provider_id: "deepseek",
     model: aliasName,
     native_format: "anthropic_messages",
-    ts: "2026-12-16T00:00:00Z",
+    ts: SIM_AT,
     usage: { input_tokens: 1000, output_tokens: 500 },
   });
   const simBound = await postJson("/api/pricing/simulate", {
@@ -179,14 +183,14 @@ try {
     model: aliasName,
     native_format: "anthropic_messages",
     endpoint_id: "ds-1",
-    ts: "2026-12-16T00:00:00Z",
+    ts: SIM_AT,
     usage: { input_tokens: 1000, output_tokens: 500 },
   });
   const simUnpriced = await postJson("/api/pricing/simulate", {
     provider_id: "deepseek",
     model: "no-such-alias",
     native_format: "anthropic_messages",
-    ts: "2026-12-16T00:00:00Z",
+    ts: SIM_AT,
     usage: { input_tokens: 10 },
   });
   assert(aliasesApi.status === 200 && aliasRow && aliasRow.enabled === true && aliasRow.price_model === "deepseek-flash", "别名读接口应返回新建别名");
@@ -258,7 +262,7 @@ try {
     provider_id: "deepseek",
     model: "ui-alias",
     native_format: "anthropic_messages",
-    ts: "2026-12-16T00:00:00Z",
+    ts: SIM_AT,
     usage: { input_tokens: 10 },
   });
   assert(simDisabled.body.lookup?.criterion === "unpriced" && simDisabled.body.lookup?.alias_applied === false, "停用别名不应参与判价");

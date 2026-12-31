@@ -14,7 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { confirmTokenInPage } from "./confirm-helper.mjs";
-import { freePort } from "./test-resources.mjs";
+import { freePort, nowAnchor, utcSeconds, HOUR_MS, DAY_MS } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
@@ -35,6 +35,13 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const sql = (file, statement) => execFileSync("sqlite3", [file, statement]).toString().trim();
 const logFd = fs.openSync(LOG_FILE, "a");
 const out = {};
+// 相对当前时刻生成提案生效时间与观察时间夹具，不硬编码绝对日期。
+const ANCHOR = nowAnchor();
+const PROPOSAL_AT = utcSeconds(ANCHOR - HOUR_MS);
+const MISMATCH_AT = utcSeconds(ANCHOR - 2 * HOUR_MS);
+const FAIL_AT = utcSeconds(ANCHOR - 2 * HOUR_MS);
+const CONFLICT_AT = utcSeconds(ANCHOR + 30 * DAY_MS);
+const OBSERVED_AT = utcSeconds(ANCHOR - 1 * DAY_MS);
 
 function assert(cond, msg) {
   if (!cond) throw new Error("断言失败：" + msg);
@@ -136,7 +143,7 @@ function llmFinding() {
     logical_key_hint: "deepseek-v4",
     summary: llmState.summary,
     proposed_fields: { id: "deepseek-v4", input_price_micros: 250000 },
-    effective_from: "2027-01-01T00:00:00+08:00",
+    effective_from: PROPOSAL_AT,
     effective_to: null,
     evidence: [{ excerpt: "deepseek-v4 $0.30 -> $0.25", url: SITE_BASE + "/pricing", source_id: "price" }],
     confidence: 0.9,
@@ -460,7 +467,7 @@ try {
       op: "price.publish", id: "deepseek-v4", provider_id: "deepseek", model: "deepseek-v4",
       native_format: "openai_chat", currency: "USD", input_price_micros: 250000,
       output_price_micros: 500000, cache_read_price_micros: 10000,
-      effective_from: "2027-02-01T00:00:00Z",
+      effective_from: MISMATCH_AT,
     }],
     reason: "错配",
     proposal_id: proposal.id,
@@ -497,7 +504,7 @@ try {
   await page.locator("#price-id").waitFor({ timeout: 20000 });
   assert((await page.locator("#price-id").inputValue()) === "deepseek-v4", "预填发布表单带出提案字段");
   assert((await page.locator("#price-provider").inputValue()) === "deepseek", "预填发布表单带出接入方");
-  assert((await page.locator("#price-effective-from").getAttribute("data-value")) === "2026-12-31T16:00:00Z", "预填发布表单带出生效开始时间");
+  assert((await page.locator("#price-effective-from").getAttribute("data-value")) === PROPOSAL_AT, "预填发布表单带出生效开始时间");
   await page.locator("#price-model").fill("deepseek-v4");
   await page.locator("#price-input").fill("250000");
   await page.locator("#price-output").fill("500000");
@@ -513,7 +520,7 @@ try {
   const appliedDetailText = await page.evaluate(() => document.body.innerText);
   assert(appliedDetailText.includes("已生效") && appliedDetailText.includes("变更号"), "页面确认生效后详情回写已生效与变更号");
   const priceRowAfter = sql(ADMIN_DB, "SELECT version || '|' || input_price_micros || '|' || effective_from FROM model_prices WHERE id = 'deepseek-v4' ORDER BY version DESC LIMIT 1;");
-  assert(priceRowAfter === "1|250000|2026-12-31T16:00:00Z", "按提案发布的基础价版本已落库: " + priceRowAfter);
+  assert(priceRowAfter === "1|250000|" + PROPOSAL_AT, "按提案发布的基础价版本已落库: " + priceRowAfter);
   const appliedRow = sql(ADMIN_DB, "SELECT status || '|' || COALESCE(applied_change_id,'') FROM tracking_proposals WHERE id = '" + proposal.id + "';");
   assert(appliedRow.startsWith("applied|c_"), "提案回写已生效与变更号");
   out.confirm = { priceRow: priceRowAfter, proposal: appliedRow };
@@ -605,16 +612,16 @@ try {
   out.overview = { withPending: true, emptyState: true, ignored: ignored.body.proposal.status };
 
   // 9e. 写入失败恢复待处理状态（计划通过后制造价格版本冲突，确认失败回写 pending）
-  const failNow = "2026-12-17T03:00:00Z";
+  const failNow = OBSERVED_AT;
   sql(
     ADMIN_DB,
-    "INSERT INTO tracking_proposals (id, provider_id, change_type, change_level, logical_key, title, status, target_op, payload_json, effective_from, effective_to, confidence, merge_count, first_seen_at, last_seen_at, created_at, updated_at) VALUES ('tp_fail_restore','deepseek','price','warning','price|deepseek|fail-restore','失败恢复测试','pending','price.publish','{\"summary\":\"测试失败恢复\",\"proposed_fields\":{},\"requires_review\":false}','2027-01-01T00:00:00Z',NULL,0.5,1,'" + failNow + "','" + failNow + "','" + failNow + "','" + failNow + "');"
+    "INSERT INTO tracking_proposals (id, provider_id, change_type, change_level, logical_key, title, status, target_op, payload_json, effective_from, effective_to, confidence, merge_count, first_seen_at, last_seen_at, created_at, updated_at) VALUES ('tp_fail_restore','deepseek','price','warning','price|deepseek|fail-restore','失败恢复测试','pending','price.publish','{\"summary\":\"测试失败恢复\",\"proposed_fields\":{},\"requires_review\":false}','" + FAIL_AT + "',NULL,0.5,1,'" + failNow + "','" + failNow + "','" + failNow + "','" + failNow + "');"
   );
   const failPlan = await postJson("/api/change/plan", {
     ops: [{
       op: "price.publish", id: "fail-restore", provider_id: "deepseek", model: "fail-restore",
       native_format: "", currency: "USD", input_price_micros: 100000, output_price_micros: 200000,
-      cache_read_price_micros: 10000, effective_from: "2027-01-01T00:00:00Z",
+      cache_read_price_micros: 10000, effective_from: FAIL_AT,
     }],
     reason: "失败恢复测试",
     proposal_id: "tp_fail_restore",
@@ -622,7 +629,7 @@ try {
   assert(failPlan.status === 200 && failPlan.body.change_token, "失败恢复测试的计划通过: " + JSON.stringify(failPlan.body));
   sql(
     ADMIN_DB,
-    "INSERT INTO model_prices (id, version, provider_id, model, native_format, currency, input_price_micros, output_price_micros, cache_read_price_micros, cache_write_price_micros, effective_from, effective_to, note, created_at, change_id) VALUES ('fail-restore', 1, 'deepseek', 'fail-restore', '', 'USD', 100000, 200000, 10000, NULL, '2028-01-01T00:00:00Z', NULL, '占位冲突', '2027-01-01T00:00:00Z', NULL);"
+    "INSERT INTO model_prices (id, version, provider_id, model, native_format, currency, input_price_micros, output_price_micros, cache_read_price_micros, cache_write_price_micros, effective_from, effective_to, note, created_at, change_id) VALUES ('fail-restore', 1, 'deepseek', 'fail-restore', '', 'USD', 100000, 200000, 10000, NULL, '" + CONFLICT_AT + "', NULL, '占位冲突', '" + FAIL_AT + "', NULL);"
   );
   const failApply = await page.evaluate(async ({ token, password }) => {
     const reauthRes = await fetch("/api/auth/reauth", {

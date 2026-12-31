@@ -10,7 +10,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { requestWithConfirm } from "./confirm-helper.mjs";
-import { freePort, unreachableUrl } from "./test-resources.mjs";
+import { freePort, unreachableUrl, nowAnchor, utcSeconds, DAY_MS } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PYTHON = process.env.PYTHON || path.join(ROOT, ".venv/bin/python");
@@ -26,6 +26,11 @@ const children = [];
 const secrets = [];
 const sessionSecrets = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// 相对当前时刻生成写入件的生效时间与审计夹具时间，不硬编码绝对日期。
+const ANCHOR = nowAnchor();
+const PAST_AT = utcSeconds(ANCHOR - 30 * DAY_MS);
+const FUTURE_AT = utcSeconds(ANCHOR + 30 * DAY_MS);
+const AUDIT_AT = utcSeconds(ANCHOR - 30 * DAY_MS);
 const logFd = fs.openSync(LOG_FILE, "a");
 
 const P_ROOT = "root permissions password 0";
@@ -45,10 +50,10 @@ function setupRegistry() {
     "INSERT INTO providers (id, name, credential_ref, enabled) VALUES ('deepseek', 'DeepSeek', 'DEEPSEEK_API_KEY', 1);",
     "INSERT INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled) VALUES ('ds-1', 'deepseek', 'deepseek-v4-pro', 'anthropic_messages', 'deepseek-v4-pro', 'https://api.deepseek.com', 'chat', 10, 1);",
     "CREATE TABLE admin_changes (change_id TEXT PRIMARY KEY, payload_sha256 TEXT, ts TEXT, actor TEXT, source_ip TEXT, reason TEXT, ops_json TEXT, result TEXT, category TEXT, scope TEXT, detail TEXT, changes_json TEXT);",
-    "INSERT INTO admin_changes (change_id, payload_sha256, ts, actor, source_ip, reason, ops_json, result, category, scope, detail, changes_json) VALUES ('cfg-1', '', '2026-12-15T01:00:01Z', 'admin', '10.0.0.1', '配置变更样本-config', '[{\"op\":\"provider.disable\",\"id\":\"deepseek\"}]', 'applied', 'config', NULL, '', '[]');",
-    "INSERT INTO admin_changes (change_id, payload_sha256, ts, actor, source_ip, reason, ops_json, result, category, scope, detail, changes_json) VALUES ('reload-1', '', '2026-12-15T01:00:02Z', 'admin', '10.0.0.1', '重载样本-reload', '[]', 'applied', 'reload', NULL, '', '[]');",
-    "INSERT INTO admin_changes (change_id, payload_sha256, ts, actor, source_ip, reason, ops_json, result, category, scope, detail, changes_json) VALUES ('price-1', '', '2026-12-15T01:00:03Z', 'admin', '10.0.0.1', '计价样本-price', '[{\"op\":\"price.upsert\",\"id\":\"p1\"}]', 'applied', 'price', NULL, '', '[]');",
-    "INSERT INTO admin_changes (change_id, payload_sha256, ts, actor, source_ip, reason, ops_json, result, category, scope, detail, changes_json) VALUES ('quota-1', '', '2026-12-15T01:00:04Z', 'admin', '10.0.0.1', '配额样本-quota', '[{\"op\":\"quota.upsert\",\"id\":\"q1\"}]', 'applied', 'quota', NULL, '', '[]');",
+    "INSERT INTO admin_changes (change_id, payload_sha256, ts, actor, source_ip, reason, ops_json, result, category, scope, detail, changes_json) VALUES ('cfg-1', '', '" + AUDIT_AT + "', 'admin', '10.0.0.1', '配置变更样本-config', '[{\"op\":\"provider.disable\",\"id\":\"deepseek\"}]', 'applied', 'config', NULL, '', '[]');",
+    "INSERT INTO admin_changes (change_id, payload_sha256, ts, actor, source_ip, reason, ops_json, result, category, scope, detail, changes_json) VALUES ('reload-1', '', '" + AUDIT_AT + "', 'admin', '10.0.0.1', '重载样本-reload', '[]', 'applied', 'reload', NULL, '', '[]');",
+    "INSERT INTO admin_changes (change_id, payload_sha256, ts, actor, source_ip, reason, ops_json, result, category, scope, detail, changes_json) VALUES ('price-1', '', '" + AUDIT_AT + "', 'admin', '10.0.0.1', '计价样本-price', '[{\"op\":\"price.upsert\",\"id\":\"p1\"}]', 'applied', 'price', NULL, '', '[]');",
+    "INSERT INTO admin_changes (change_id, payload_sha256, ts, actor, source_ip, reason, ops_json, result, category, scope, detail, changes_json) VALUES ('quota-1', '', '" + AUDIT_AT + "', 'admin', '10.0.0.1', '配额样本-quota', '[{\"op\":\"quota.upsert\",\"id\":\"q1\"}]', 'applied', 'quota', NULL, '', '[]');",
   ].join("\n");
   execFileSync("sqlite3", [REGISTRY_DB, sql]);
 }
@@ -477,7 +482,7 @@ try {
   r = await cost.req("POST", "/api/change/plan", {
     ops: [{
       op: "price_rule.publish", id: "r-cost", provider_id: "deepseek", model: "deepseek-v4-pro",
-      native_format: "anthropic_messages", currency: "USD", effective_from: "2026-12-01T00:00:00Z",
+      native_format: "anthropic_messages", currency: "USD", effective_from: PAST_AT,
       pricing_model_type: "rule_set",
       rule_json: { include_base_price: false, components: [{ meter: "input_tokens", primitive: "unit", params: { unit_size: 1000000, price_micros: 300000 } }] },
     }],
@@ -492,7 +497,7 @@ try {
       fee_type: "platform_fee", basis: "topup_amount", currency: "USD", charge_to: "on_top",
       condition_json: { payment_method: "card" },
       effect_json: { percentage: "5.5", minimum_micros: 800000, period: "one_time" },
-      effective_from: "2031-01-01T00:00:00Z",
+      effective_from: FUTURE_AT,
     }],
     reason: "权限回归：平台费发布",
   });
@@ -505,7 +510,7 @@ try {
     ops: [{
       op: "credit_pack.publish", id: "glm-cost-pack", provider_id: "", kind: "pack", name: "权限回归积分包",
       currency: "CNY", credits_json: { mode: "fixed", credits: 10000 }, validity_json: { months: 2 },
-      effective_from: "2031-01-01T00:00:00Z",
+      effective_from: FUTURE_AT,
     }],
     reason: "权限回归：积分包发布",
   });
@@ -513,7 +518,7 @@ try {
   r = await cost.req("POST", "/api/change/plan", {
     ops: [{
       op: "credit_ledger.append", provider_id: "deepseek", wallet_id: "", entry_type: "grant",
-      source_kind: "manual", credits: 100, currency: "USD", effective_from: "2031-01-01T00:00:00Z",
+      source_kind: "manual", credits: 100, currency: "USD", effective_from: FUTURE_AT,
     }],
     reason: "权限回归：账本追加",
   });
@@ -532,7 +537,7 @@ try {
       rate_limits_json: {},
       overage_json: { mode: "wait", wait_for: "5h" },
       eligibility_json: { key_isolation: "shared" },
-      effective_from: "2031-01-01T00:00:00Z",
+      effective_from: FUTURE_AT,
     }],
     reason: "权限回归：订阅套餐发布",
   });

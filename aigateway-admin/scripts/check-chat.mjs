@@ -10,7 +10,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { freePort, gatewayBase, tempDir } from "./test-resources.mjs";
+import { freePort, gatewayBase, tempDir, nowAnchor, utcSeconds, DAY_MS } from "./test-resources.mjs";
 const TMP_ARTIFACTS = tempDir("agw-chat");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -69,6 +69,11 @@ const tzLabel =
       String(Math.abs(tzOffsetMinutes) % 60).padStart(2, "0");
 const children = [];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// 相对当前时刻生成表单里的未来生效/到期时间与固定夹具时间，不硬编码绝对日期。
+const ANCHOR = nowAnchor();
+const FUTURE_AT = utcSeconds(ANCHOR + 30 * DAY_MS);
+const PAST_FIXTURE_AT = utcSeconds(ANCHOR - 1 * DAY_MS);
+const CUR_PERIOD = utcSeconds(ANCHOR).slice(0, 7);
 
 const waitHttp = async (url) => {
   for (let i = 0; i < 80; i++) {
@@ -112,10 +117,10 @@ try {
 
   ensureTestAccount();
   sql(ADMIN_DB,
-    "INSERT OR REPLACE INTO tracking_providers (provider_id, enabled, updated_by, updated_at) VALUES ('deepseek',0,'regress','2026-12-01T00:00:00Z');" +
+    "INSERT OR REPLACE INTO tracking_providers (provider_id, enabled, updated_by, updated_at) VALUES ('deepseek',0,'regress','" + PAST_FIXTURE_AT + "');" +
     // 跟踪运行重试表单会在确认后校验数据源存在：种一条自定义来源，避免重试因无来源 404；接入方显式关闭，运行不访问外网。
-    "INSERT OR REPLACE INTO tracking_sources (provider_id, source_id, kind, url, label, extract_hint, enabled, origin, template_overridden, created_at, updated_at) VALUES ('deepseek','pricing','price','https://api.deepseek.com/pricing','DeepSeek 定价页','',1,'custom',1,'2026-12-01T00:00:00Z','2026-12-01T00:00:00Z');" +
-    "INSERT INTO alert_events (ts, rule_id, kind, severity, title, status) VALUES ('2026-12-17T00:00:00Z','quota-default','quota_threshold','warning','对话回归告警','open');");
+    "INSERT OR REPLACE INTO tracking_sources (provider_id, source_id, kind, url, label, extract_hint, enabled, origin, template_overridden, created_at, updated_at) VALUES ('deepseek','pricing','price','https://api.deepseek.com/pricing','DeepSeek 定价页','',1,'custom',1,'" + PAST_FIXTURE_AT + "','" + PAST_FIXTURE_AT + "');" +
+    "INSERT INTO alert_events (ts, rule_id, kind, severity, title, status) VALUES ('" + PAST_FIXTURE_AT + "','quota-default','quota_threshold','warning','对话回归告警','open');");
   children.push(spawn(path.join(ROOT, ".venv", "bin", "python"), [path.join(ROOT, "scripts", "fake-llm.py"), String(FAKE_PORT)], {
     stdio: "ignore",
     env: { ...process.env, NO_PROXY: "127.0.0.1,localhost" },
@@ -296,7 +301,7 @@ try {
     ["list_billing_plans", { product_line: "glm_coding", holdings: true }],
     ["list_subscription_templates", { preset_id: "zhipu-coding" }],
     ["list_subscriptions", {}],
-    ["list_subscription_costs", { period: "2026-12", view: "periods" }],
+    ["list_subscription_costs", { period: CUR_PERIOD, view: "periods" }],
     ["list_change_proposals", { status: "pending" }],
     ["tracking_status", { latest: 2 }],
     ["list_tracking_sources", {}],
@@ -352,11 +357,11 @@ try {
     ["propose_org_disable", { id: "org-chat" }],
     ["propose_dictionary_upsert", { kind: "application", id: "payment-gateway" }],
     ["propose_dictionary_disable", { kind: "application", id: "payment-gateway" }],
-    ["propose_price_publish", { id: "price-chat-demo", provider_id: "deepseek", model: "chat-pricing-demo-model", native_format: "anthropic_messages", currency: "USD", input_price_micros: "300000", output_price_micros: "1200000", cache_read_price_micros: "6000", effective_from: "2031-01-01T00:00:00+08:00" }],
-    ["propose_price_rule_publish", { id: "rule-chat-demo", provider_id: "deepseek", model: "chat-pricing-demo-model", native_format: "anthropic_messages", currency: "USD", pricing_model_type: "rule_set", rule_json: '{"include_base_price": true}', effective_from: "2031-01-01T00:00:00+08:00" }],
-    ["propose_provider_fee_publish", { id: "or-chat-fee", provider_id: "", name: "对话平台费", fee_type: "platform_fee", basis: "topup_amount", currency: "USD", charge_to: "on_top", condition_json: '{"payment_method": "card"}', effect_json: '{"percentage": "5.5", "minimum_micros": 800000, "period": "one_time"}', effective_from: "2031-01-01T00:00:00+08:00" }],
-    ["propose_credit_pack_publish", { id: "glm-chat-pack", provider_id: "", kind: "pack", name: "对话积分包", currency: "CNY", price_json: "{}", credits_json: '{"mode": "fixed", "credits": 10000}', validity_json: '{"months": 2}', limits_json: '{"max_purchases_per_month": 3}', eligibility_json: '{}', application_json: '{"exempt_overage": true}', refund_json: '{"refundable": true, "unused_only": true}', effective_from: "2031-01-01T00:00:00+08:00" }],
-    ["propose_billing_plan_publish", { id: "glm-chat-plan", provider_id: "", product_line: "glm_coding", name: "对话订阅套餐", tier: "lite", currency: "CNY", price_json: '{"cycle": "month", "price_micros": 94000000}', quotas_json: '{"pools": [{"id": "5h", "credits": 2000, "window": "5h"}]}', credit_charge_json: '{"mode": "coefficient", "coefficient_cel": "1.0"}', rate_limits_json: '{"allowed_models": ["glm-5"]}', overage_json: '{"mode": "wait", "wait_for": "5h"}', eligibility_json: '{"key_isolation": "shared"}', effective_from: "2031-01-01T00:00:02+08:00" }],
+    ["propose_price_publish", { id: "price-chat-demo", provider_id: "deepseek", model: "chat-pricing-demo-model", native_format: "anthropic_messages", currency: "USD", input_price_micros: "300000", output_price_micros: "1200000", cache_read_price_micros: "6000", effective_from: FUTURE_AT }],
+    ["propose_price_rule_publish", { id: "rule-chat-demo", provider_id: "deepseek", model: "chat-pricing-demo-model", native_format: "anthropic_messages", currency: "USD", pricing_model_type: "rule_set", rule_json: '{"include_base_price": true}', effective_from: FUTURE_AT }],
+    ["propose_provider_fee_publish", { id: "or-chat-fee", provider_id: "", name: "对话平台费", fee_type: "platform_fee", basis: "topup_amount", currency: "USD", charge_to: "on_top", condition_json: '{"payment_method": "card"}', effect_json: '{"percentage": "5.5", "minimum_micros": 800000, "period": "one_time"}', effective_from: FUTURE_AT }],
+    ["propose_credit_pack_publish", { id: "glm-chat-pack", provider_id: "", kind: "pack", name: "对话积分包", currency: "CNY", price_json: "{}", credits_json: '{"mode": "fixed", "credits": 10000}', validity_json: '{"months": 2}', limits_json: '{"max_purchases_per_month": 3}', eligibility_json: '{}', application_json: '{"exempt_overage": true}', refund_json: '{"refundable": true, "unused_only": true}', effective_from: FUTURE_AT }],
+    ["propose_billing_plan_publish", { id: "glm-chat-plan", provider_id: "", product_line: "glm_coding", name: "对话订阅套餐", tier: "lite", currency: "CNY", price_json: '{"cycle": "month", "price_micros": 94000000}', quotas_json: '{"pools": [{"id": "5h", "credits": 2000, "window": "5h"}]}', credit_charge_json: '{"mode": "coefficient", "coefficient_cel": "1.0"}', rate_limits_json: '{"allowed_models": ["glm-5"]}', overage_json: '{"mode": "wait", "wait_for": "5h"}', eligibility_json: '{"key_isolation": "shared"}', effective_from: FUTURE_AT }],
     ["propose_key_create", { user_id: "subj-chat", organization_id: "org-chat" }],
     ["propose_key_revoke", { id: "vk-chat" }],
     ["propose_user_upsert", { id: "user-chat" }],
@@ -432,7 +437,7 @@ try {
       Math.abs(Date.now() - Date.parse(priceEffectiveValue)) < 15 * 60 * 1000,
     priceEffectivePicker: (await draftPriceForm.locator("button#a2ui-effective_from[data-slot=date-time-picker]").count()) === 1,
   };
-  await setDateTime(page, draftPriceForm.locator("#a2ui-effective_from"), "2031-01-01T00:00:00+08:00");
+  await setDateTime(page, draftPriceForm.locator("#a2ui-effective_from"), FUTURE_AT);
   await draftPriceForm.getByRole("button", { name: "出变更计划" }).click();
   const draftPriceDialog = page.locator("[role=dialog]").filter({ hasText: "对话表单" }).last();
   await draftPriceDialog.getByText("改了什么：").waitFor({ timeout: 20000 });
@@ -925,7 +930,7 @@ try {
     await sendCallAndWaitForm("propose_key_set_expiry", { id: "vk-chat" });
     const expiryForm = page.locator("[data-testid=a2ui-form]").last();
     await expiryForm.waitFor({ timeout: 20000 });
-    const expiresValue = await setDateTime(page, expiryForm.locator("#a2ui-expires_at"), "2031-01-01T00:00:00Z");
+    const expiresValue = await setDateTime(page, expiryForm.locator("#a2ui-expires_at"), FUTURE_AT);
     const beforeExpiryPlan = planRequests.length;
     await expiryForm.getByRole("button", { name: "下一步：预览到期修改", exact: true }).click();
     const expiryDialog = page.locator("[role=dialog]").filter({ hasText: "对话表单" }).last();

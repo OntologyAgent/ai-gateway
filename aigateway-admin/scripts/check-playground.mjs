@@ -10,7 +10,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { freePort } from "./test-resources.mjs";
+import { freePort, nowAnchor, utcSeconds, DAY_MS } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
@@ -32,6 +32,8 @@ const USAGE_DB = path.join(WORK, "usage.db");
 const ADMIN_LOG = path.join(WORK, "admin.log");
 const GW_LOG = path.join(WORK, "gateway.log");
 const PORT = await freePort();
+// 相对当前时刻生成 mock 价格的生效时间，不硬编码绝对日期。
+const PAST_AT = utcSeconds(nowAnchor() - 30 * DAY_MS);
 const GW_PORT = await freePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const GW_BASE = "http://127.0.0.1:" + GW_PORT;
@@ -338,7 +340,7 @@ try {
   sql(
     ADMIN_DB,
     "INSERT INTO model_prices(id, version, provider_id, model, native_format, currency, input_price_micros, output_price_micros, cache_read_price_micros, cache_write_price_micros, effective_from, effective_to, note, created_at, change_id) " +
-      "VALUES ('price-mock-ok', 1, 'mock', 'mock-ok', '', 'USD', 1000000, 2000000, 500000, NULL, '2026-01-01T00:00:00Z', NULL, '', '2026-01-01T00:00:00Z', '');",
+      "VALUES ('price-mock-ok', 1, 'mock', 'mock-ok', '', 'USD', 1000000, 2000000, 500000, NULL, '" + PAST_AT + "', NULL, '', '" + PAST_AT + "', '');",
   );
 
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });

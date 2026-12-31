@@ -7,6 +7,8 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { requestWithConfirm } from "./confirm-helper.mjs";
+import { freePort, unreachableUrl } from "./test-resources.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GW = path.resolve(process.env.AGW_GATEWAY_ROOT ?? path.join(ROOT, ".."), "gateway");
@@ -20,7 +22,7 @@ const BACKUP_A = path.join(TMP, "backup-a");
 const BACKUP_B = path.join(TMP, "backup-b");
 const PRE_DIR = path.join(TMP, "pre");
 const LOG_FILE = path.join(TMP, "admin.log");
-const PORT = 9700 + Math.floor(Math.random() * 150);
+const PORT = await freePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const GATEWAY_ADMIN = "gw-" + crypto.randomBytes(16).toString("hex");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -47,7 +49,7 @@ function startServer() {
       ...process.env,
       ADMIN_DB,
       GATEWAY_ADMIN_TOKEN: GATEWAY_ADMIN,
-      GATEWAY_BASE_URL: "http://127.0.0.1:9",
+      GATEWAY_BASE_URL: unreachableUrl(),
       GATEWAY_BIN: BIN,
       GATEWAY_REGISTRY_SQLITE_PATH: REG_DB,
       GATEWAY_KEYS_SQLITE_PATH: KEYS_DB,
@@ -85,8 +87,8 @@ function bootstrap(args, input) {
 
 class Client {
   constructor() { this.cookie = ""; }
-  async req(method, p, body) {
-    const headers = { Accept: "application/json" };
+  async req(method, p, body, extraHeaders = {}) {
+    const headers = { Accept: "application/json", ...extraHeaders };
     if (this.cookie) headers.Cookie = this.cookie;
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const res = await fetch(BASE + p, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -112,7 +114,8 @@ async function login(client, username, password) {
 }
 
 async function createAccount(admin, loginName, role) {
-  const r = await admin.req("POST", "/api/auth/accounts", { login_name: loginName, kind: "internal", display_name: loginName, role });
+  const body = { login_name: loginName, kind: "internal", display_name: loginName, role };
+  const r = await requestWithConfirm(admin, "account_create", loginName, body, "/api/auth/accounts", body);
   assert(r.status === 200, "创建账号失败：" + loginName);
   secrets.push(r.json.invite.token);
   return r.json.invite.token;
@@ -158,7 +161,7 @@ try {
   assert(r.status === 200, "ops 角色可读备份列表");
 
   // 3. 平台超管触发备份：两个目录各得一份，四个库都在清单里
-  r = await admin.req("POST", "/api/system/backups");
+  r = await requestWithConfirm(admin, "backup", "backups", {}, "/api/system/backups");
   assert(r.status === 200 && r.json.ok === true, "平台超管触发备份应成功：" + r.text.slice(0, 200));
   const bundle = r.json.report.bundle;
   assert(typeof bundle === "string" && bundle.startsWith("backup-"), "返回备份目录名");

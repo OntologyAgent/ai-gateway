@@ -427,6 +427,8 @@ class ChatReadToolDeclarationAndGuardTests(SeededPortalTestBase):
     async def test_new_read_tools_declared_mapped_and_role_filtered(self) -> None:
         declared = {item["name"] for item in chat_tools.DECLARATIONS}
         self.assertEqual(declared, {item["name"] for item in chat_tools.READ_TOOLS})
+        self.assertEqual(len(chat_tools.READ_TOOLS), len(chat_tools.DECLARATIONS))
+        self.assertEqual(len(chat_tools.DECLARATIONS), len({item["name"] for item in chat_tools.DECLARATIONS}))
         self.assertEqual(declared, set(perm.READ_TOOL_ACTIONS))
         self.assertEqual(len(declared), len(chat_tools.DECLARATIONS), "读工具名不得重复")
         for name, action in NEW_TOOL_ACTIONS.items():
@@ -451,12 +453,14 @@ class ChatReadToolDeclarationAndGuardTests(SeededPortalTestBase):
         }
         self.assertEqual(readonly_names, expected_readonly)
         platform_names = {item["function"]["name"] for item in chat_routes._tool_schemas("platform_admin")}
+        self.assertTrue(readonly_names.issubset(platform_names))
         expected_platform_reads = {
             name for name in declared
             if perm.evaluate("platform_admin", perm.READ_TOOL_ACTIONS.get(name, "")).allowed
         }
         self.assertTrue(expected_platform_reads.issubset(platform_names))
         self.assertGreater(len(platform_names), len(expected_platform_reads))
+        self.assertFalse(any(name.startswith("propose_") for name in readonly_names))
 
         member_names = {item["function"]["name"] for item in chat_routes._tool_schemas("internal_member")}
         for name in NEW_TOOL_ACTIONS:

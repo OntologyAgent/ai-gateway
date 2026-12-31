@@ -148,10 +148,12 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
         body = info.json()
         self.assertFalse(body["configured"])
         expected_tools = [item["function"]["name"] for item in chat_routes._tool_schemas("platform_admin")]
-        self.assertEqual(body["tools"], expected_tools)
+        self.assertEqual(body["tools"], expected_tools, "/api/chat/info 工具清单应与当前角色裁剪结果一致")
+        self.assertEqual(len(body["tools"]), len(set(body["tools"])), "工具清单不得重复")
         for name in (
             "list_organizations",
             "list_provider_balances",
+            "list_provider_balance_history",
             "list_tracking_sources",
             "list_tracking_runs",
             "list_alerts",
@@ -203,9 +205,13 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
         expected_readonly = [
             item["function"]["name"] for item in chat_routes._tool_schemas("internal_readonly")
         ]
-        self.assertEqual(readonly_tools, expected_readonly)
+        self.assertEqual(readonly_tools, expected_readonly, "内部只读工具清单应与角色裁剪结果一致")
+        self.assertEqual(len(readonly_tools), len(set(readonly_tools)))
         self.assertFalse(any(name.startswith("propose_") for name in readonly_tools))
-        for name in ("list_alerts", "list_quotas", "list_provider_balances", "list_tracking_sources", "list_tracking_runs"):
+        for name in (
+            "list_alerts", "list_quotas", "list_provider_balances",
+            "list_provider_balance_history", "list_tracking_sources", "list_tracking_runs",
+        ):
             self.assertIn(name, readonly_tools)
         forbidden_log = await self.client.get("/api/chat/logs?account_id=someone-else")
         self.assertEqual(forbidden_log.status_code, 403)
@@ -257,6 +263,7 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
             ("list_subscription_templates", {}), ("list_subscriptions", {}),
             ("list_change_proposals", {}), ("tracking_status", {}),
             ("list_tracking_sources", {}), ("list_tracking_runs", {}), ("list_provider_balances", {}),
+            ("list_provider_balance_history", {"provider_id": "deepseek"}),
             ("list_accounts", {}), ("list_permission_matrix", {}), ("list_auth_events", {}),
             ("list_alerts", {}), ("list_quotas", {}), ("list_model_groups", {}),
             ("list_backups", {}),
@@ -267,9 +274,11 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
             result = chat_tools.dispatch(name, args, role="platform_admin")
             self.assertTrue(result.get("ok"), (name, result))
         # 声明表里的每个只读工具都能被分发器找到（缺 handler 会返回“没有这个工具”）
-        declared_names = {item["name"] for item in chat_tools.DECLARATIONS}
-        self.assertEqual(declared_names, {item["name"] for item in chat_tools.READ_TOOLS})
-        self.assertEqual(len(declared_names), len(chat_tools.DECLARATIONS), "读工具名不得重复")
+        declared_names = [item["name"] for item in chat_tools.DECLARATIONS]
+        self.assertEqual(len(chat_tools.DECLARATIONS), len(chat_tools.READ_TOOLS))
+        self.assertEqual(len(chat_tools.DECLARATIONS), len(chat_tools.handlers()))
+        self.assertEqual(set(declared_names), {item["name"] for item in chat_tools.READ_TOOLS})
+        self.assertEqual(len(declared_names), len(set(declared_names)), "读工具名不得重复")
         for item in chat_tools.DECLARATIONS:
             result = chat_tools.dispatch(item["name"], {}, role="platform_admin")
             self.assertIsInstance(result, dict, item["name"])

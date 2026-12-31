@@ -60,11 +60,12 @@ function selectedOps(outcome, opName) {
 
 test("AC-1 页面向导：kimi-coding 模板生成 provider.upsert type=模板键、加密密钥 op 与按模板协议/地址的启用线路", () => {
   const template = presetOf("kimi-coding");
+  const [firstModel, secondModel] = template.default_models.slice(0, 2);
   const outcome = buildProviderWizardSubmit(
     wizardInput(template, {
       id: "kimi-plan-1",
       name: "Kimi 主账号",
-      selectedModels: new Set(["kimi-k3.1-pro", "k3.2-flash"]),
+      selectedModels: new Set([firstModel.client, secondModel.client]),
     }),
   );
   assert.ok(!("notice" in outcome), outcome.notice);
@@ -93,20 +94,21 @@ test("AC-1 页面向导：kimi-coding 模板生成 provider.upsert type=模板�
     assert.equal(op.base_url, template.base_urls[op.native_format]);
     assert.equal(op.model_version, undefined);
   }
-  const proLines = endpoints.filter((op) => op.model_name === "kimi-k3.1-pro");
+  const proLines = endpoints.filter((op) => op.model_name === firstModel.client);
   assert.equal(proLines.length, template.protocols.length);
   for (const op of proLines) {
-    assert.equal(op.upstream_model, "k3.1-pro");
+    assert.equal(op.upstream_model, firstModel.upstream ?? firstModel.client);
   }
 });
 
 test("AC-1 页面向导：minimax-coding 模板生成两条协议线路且地址取模板声明", () => {
   const template = presetOf("minimax-coding");
+  const [firstModel] = template.default_models;
   const outcome = buildProviderWizardSubmit(
     wizardInput(template, {
       id: "minimax-plan-1",
       name: "MiniMax 主账号",
-      selectedModels: new Set(["MiniMax-M4"]),
+      selectedModels: new Set([firstModel.client]),
     }),
   );
   assert.ok(!("notice" in outcome), outcome.notice);
@@ -116,12 +118,12 @@ test("AC-1 页面向导：minimax-coding 模板生成两条协议线路且地址
   assert.equal(providerOp.id, "minimax-plan-1");
 
   const endpoints = selectedOps(outcome, "endpoint.upsert");
-  assert.deepEqual(endpoints.map((op) => op.native_format).sort(), ["anthropic_messages", "openai_chat"]);
+  assert.deepEqual(endpoints.map((op) => op.native_format).sort(), [...template.protocols].sort());
   for (const op of endpoints) {
     assert.equal(op.provider_id, "minimax-plan-1");
     assert.equal(op.enabled, true);
-    assert.equal(op.model_name, "MiniMax-M4");
-    assert.equal(op.upstream_model, "MiniMax-M4");
+    assert.equal(op.model_name, firstModel.client);
+    assert.equal(op.upstream_model, firstModel.upstream ?? firstModel.client);
     assert.equal(op.base_url, template.base_urls[op.native_format]);
     assert.equal(op.model_kind, "chat");
   }
@@ -154,7 +156,7 @@ test("AC-1 页面向导：非法输入与模板缺默认地址被拦截且不产
         ...template,
         base_urls: { ...template.base_urls, anthropic_messages: "" },
       },
-      { selectedModels: new Set(["kimi-k3.1-pro"]) },
+      { selectedModels: new Set([template.default_models[0].client]) },
     ),
   );
   assert.ok("notice" in missingBaseUrl);

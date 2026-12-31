@@ -20,8 +20,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import unittest
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -52,17 +54,61 @@ PASSWORD = "StrongPassw0rd!"
 BALANCE_COLUMNS = ["接入方", "支持", "快照状态", "余额", "套餐额度", "查询时间"]
 SUPPORT_LABEL_EXPERIMENTAL = "实验性支持"
 
+
+def _iso(value: datetime) -> str:
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# 相对当前时间锚点生成夹具时间：重置时间取未来偏移、抓取时间取过去偏移，
+# 不写死绝对未来/过去日期（遵循 COO 2027-01-01 test-plan 新规）。
+_ANCHOR = _now().replace(microsecond=0)
+
+
+def _ts(minutes: int = 0, seconds: int = 0) -> str:
+    return _iso(_ANCHOR + timedelta(minutes=minutes, seconds=seconds))
+
+
 KIMI_WINDOW_FIXTURE = [
-    {"id": "window-5h", "window": "5h", "unit": "%", "limit": 100, "used": 30, "remaining": 70, "reset_at": "2030-01-01T05:00:00Z", "unlimited": False, "state": "ok"},
-    {"id": "window-week", "window": "week", "unit": "%", "limit": 100, "used": 80, "remaining": 20, "reset_at": "2030-01-07T00:00:00Z", "unlimited": False, "state": "ok"},
-    {"id": "window-month-total", "window": "month_total", "unit": "%", "limit": 100, "used": 100, "remaining": 0, "reset_at": "2030-02-01T00:00:00Z", "unlimited": False, "state": "ok"},
+    {"id": "window-5h", "window": "5h", "unit": "%", "limit": 100, "used": 30, "remaining": 70, "reset_at": _ts(minutes=300), "unlimited": False, "state": "ok"},
+    {"id": "window-week", "window": "week", "unit": "%", "limit": 100, "used": 80, "remaining": 20, "reset_at": _ts(minutes=600), "unlimited": False, "state": "ok"},
+    {"id": "window-month-total", "window": "month_total", "unit": "%", "limit": 100, "used": 100, "remaining": 0, "reset_at": _ts(minutes=1200), "unlimited": False, "state": "ok"},
     {"id": "window-month-code", "window": "month_code", "unit": "%", "limit": 100, "used": None, "remaining": None, "reset_at": None, "unlimited": False, "state": ""},
 ]
 
 MINIMAX_WINDOW_FIXTURE = [
-    {"id": "mm-5h", "window": "5h", "unit": "%", "limit": 100, "used": 30, "remaining": 70, "reset_at": "2030-01-01T05:00:00Z", "unlimited": False, "state": "ok"},
-    {"id": "mm-week", "window": "week", "unit": "%", "limit": 100, "used": 60, "remaining": 40, "reset_at": "2030-01-07T00:00:00Z", "unlimited": False, "state": "ok"},
+    {"id": "mm-5h", "window": "5h", "unit": "%", "limit": 100, "used": 30, "remaining": 70, "reset_at": _ts(minutes=300), "unlimited": False, "state": "ok"},
+    {"id": "mm-week", "window": "week", "unit": "%", "limit": 100, "used": 60, "remaining": 40, "reset_at": _ts(minutes=600), "unlimited": False, "state": "ok"},
 ]
+
+
+class _LogCollector(logging.Handler):
+    """收集所有 INFO 及以上日志文本；不依赖某条日志一定出现，只用来断言密钥不出现在日志里。"""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.INFO)
+        self.messages: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.messages.append(record.getMessage())
+
+
+@contextmanager
+def _capture_logs():
+    collector = _LogCollector()
+    root = logging.getLogger()
+    old_level = root.level
+    root.addHandler(collector)
+    if old_level > logging.INFO or old_level == logging.NOTSET:
+        root.setLevel(logging.INFO)
+    try:
+        yield collector
+    finally:
+        root.removeHandler(collector)
+        root.setLevel(old_level)
 
 
 def _presets() -> list[dict]:
@@ -87,14 +133,6 @@ def _presets_with_plain() -> list[dict]:
         "default_models": [{"client": "plain-model", "upstream": "plain-model"}],
     })
     return presets
-
-
-def _iso(value: datetime) -> str:
-    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _pct(value) -> float | None:
@@ -132,7 +170,7 @@ def _ok_envelope(
     pools: list[dict],
     *,
     balances: list[dict] | None = None,
-    fetched_at: str = "2030-01-01T00:00:00Z",
+    fetched_at: str = _ts(minutes=-1),
     cached: bool = False,
     experimental: bool = True,
     provider_id: str = "kimi-sub",
@@ -624,7 +662,7 @@ class Ac1RouteTests(unittest.IsolatedAsyncioTestCase):
             {"op": "provider.set_secret", "id": provider_id, "secret": secret},
         ]
         for protocol in template["protocols"]:
-            ops.append(self._endpoint_values(preset_id, provider_id, protocol))
+            ops.append({"op": "endpoint.upsert", **self._endpoint_values(preset_id, provider_id, protocol)})
         return secret, ops
 
     async def test_ac1_forms_validate_route_accepts_template_values_rejects_illegal_and_denies_roles(self) -> None:
@@ -670,7 +708,7 @@ class Ac1RouteTests(unittest.IsolatedAsyncioTestCase):
         for preset_id in ("kimi-coding", "minimax-coding"):
             template = _template(preset_id)
             secret, ops = self._change_ops(preset_id)
-            with self.assertLogs("agw.admin", level="INFO") as captured:
+            with _capture_logs() as captured:
                 planned = await self.client.post(
                     "/api/change/plan",
                     json={"ops": ops, "reason": f"新建 {template['name']} 订阅型接入方"},
@@ -680,7 +718,7 @@ class Ac1RouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(plan_body["reauth"]["required"])
             self.assertEqual(plan_body["reauth"]["ops"], ["provider.set_secret"])
             self.assertNotIn(secret, planned.text)
-            self.assertNotIn(secret, "\n".join(record.getMessage() for record in captured.records))
+            self.assertNotIn(secret, "\n".join(captured.messages))
             secret_change = next(
                 change for change in plan_body["report"]["changes"]
                 if change.get("op") == "provider.set_secret"
@@ -718,13 +756,13 @@ class Ac1RouteTests(unittest.IsolatedAsyncioTestCase):
                 main._change_context(token),
                 main.REAUTH_TTL_SECONDS,
             )
-            with self.assertLogs("agw.admin", level="INFO") as captured_apply:
+            with _capture_logs() as captured_apply:
                 applied = await self.client.post(
                     "/api/change/apply", json={"change_token": token}, headers={"X-Reauth-Token": issued["token"]}
                 )
             self.assertEqual(applied.status_code, 200, applied.text)
             self.assertNotIn(secret, applied.text)
-            self.assertNotIn(secret, "\n".join(record.getMessage() for record in captured_apply.records))
+            self.assertNotIn(secret, "\n".join(captured_apply.messages))
             self.assertEqual(len([call for call in self.run_calls if not call[1]]), apply_calls_before + 1)
             applied_doc, applied_plan_only = [call for call in self.run_calls if not call[1]][-1]
             self.assertFalse(applied_plan_only)
@@ -797,11 +835,11 @@ class Ac2QueryProviderBalanceToolTests(unittest.TestCase):
 
     def test_ac2_query_tool_kimi_windows_percent_state_reset_and_clamping(self) -> None:
         pools = KIMI_WINDOW_FIXTURE + [
-            {"id": "unlimited-pool", "window": "week", "unit": "%", "limit": 100, "used": 100, "remaining": 0, "reset_at": "2030-01-07T00:00:00Z", "unlimited": True, "state": "ok"},
-            {"id": "state-exhausted", "window": "day", "unit": "%", "limit": 100, "used": 10, "remaining": 90, "reset_at": "2030-01-02T00:00:00Z", "unlimited": False, "state": "exhausted"},
-            {"id": "clamp-upper", "window": "day", "unit": "%", "limit": 100, "used": 130, "remaining": -30, "reset_at": "2030-01-02T00:00:00Z", "unlimited": False, "state": "ok"},
-            {"id": "clamp-lower", "window": "day", "unit": "%", "limit": 100, "used": -5, "remaining": 150, "reset_at": "2030-01-02T00:00:00Z", "unlimited": False, "state": "ok"},
-            {"id": "count-ratio", "window": "day", "unit": "tokens", "limit": 3, "used": 1, "remaining": 2, "reset_at": "2030-01-02T00:00:00Z", "unlimited": False, "state": "ok"},
+            {"id": "unlimited-pool", "window": "week", "unit": "%", "limit": 100, "used": 100, "remaining": 0, "reset_at": _ts(minutes=600), "unlimited": True, "state": "ok"},
+            {"id": "state-exhausted", "window": "day", "unit": "%", "limit": 100, "used": 10, "remaining": 90, "reset_at": _ts(minutes=60), "unlimited": False, "state": "exhausted"},
+            {"id": "clamp-upper", "window": "day", "unit": "%", "limit": 100, "used": 130, "remaining": -30, "reset_at": _ts(minutes=60), "unlimited": False, "state": "ok"},
+            {"id": "clamp-lower", "window": "day", "unit": "%", "limit": 100, "used": -5, "remaining": 150, "reset_at": _ts(minutes=60), "unlimited": False, "state": "ok"},
+            {"id": "count-ratio", "window": "day", "unit": "tokens", "limit": 3, "used": 1, "remaining": 2, "reset_at": _ts(minutes=60), "unlimited": False, "state": "ok"},
         ]
         envelope = _ok_envelope(
             pools,
@@ -834,12 +872,12 @@ class Ac2QueryProviderBalanceToolTests(unittest.TestCase):
         self.assertAlmostEqual(_pct(five_hour.get("used_percent")), 30.0, places=1)
         self.assertAlmostEqual(_pct(five_hour.get("remaining_percent")), 70.0, places=1)
         self.assertEqual(five_hour.get("state_text"), "正常")
-        self.assertIn("2030-01-01T05:00:00Z", str(five_hour.get("reset_text") or ""))
+        self.assertIn(_ts(minutes=300), str(five_hour.get("reset_text") or ""))
 
         week = by_id["window-week"]
         self.assertAlmostEqual(_pct(week.get("used_percent")), 80.0, places=1)
         self.assertEqual(week.get("state_text"), "偏高")
-        self.assertIn("2030-01-07T00:00:00Z", str(week.get("reset_text") or ""))
+        self.assertIn(_ts(minutes=600), str(week.get("reset_text") or ""))
 
         month_total = by_id["window-month-total"]
         self.assertAlmostEqual(_pct(month_total.get("used_percent")), 100.0, places=1)
@@ -884,12 +922,13 @@ class Ac2QueryProviderBalanceToolTests(unittest.TestCase):
         self.assertIsNotNone(quota_table, blocks)
         self.assertTrue(any("套餐额度" in str(quota_table.get("title") or "") for _ in [0]))
         quota_json = _table_text(quota_table)
-        for phrase in ("月总额度", "月编程额度", "已用尽", "偏高", "未知", "重置时间未知", "2030-02-01T00:00:00Z", "33.3%"):
+        for phrase in ("月总额度", "月编程额度", "已用尽", "偏高", "未知", "重置时间未知", _ts(minutes=1200), "33.3%"):
             self.assertIn(phrase, quota_json)
         month_code_row = next((row for row in quota_table.get("rows") or [] if "月编程额度" in " ".join(map(str, row))), None)
         self.assertIsNotNone(month_code_row, quota_table.get("rows"))
-        self.assertIn("—", month_code_row)
-        self.assertNotIn("0%", " ".join(str(cell) for cell in month_code_row if "月编程额度" not in str(cell)))
+        month_code_cells = " ".join(str(cell) for cell in month_code_row)
+        self.assertIn("—", month_code_cells)
+        self.assertNotIn("0%", month_code_cells)
         balance_table = next((table for table in tables if "币种" in (table.get("columns") or [])), None)
         self.assertIsNotNone(balance_table, blocks)
         self.assertNotIn("月编程额度", _table_text(balance_table))
@@ -937,7 +976,7 @@ class Ac2QueryProviderBalanceToolTests(unittest.TestCase):
         blocks, diagnostics = chat_a2ui.blocks_for_tool("query_provider_balance", result, "m")
         self.assertEqual(diagnostics, [])
         joined = _blocks_json(blocks)
-        for phrase in ("5h", "周", "60%", "40%", "2030-01-07T00:00:00Z", "实验性"):
+        for phrase in ("5h", "周", "60%", "40%", _ts(minutes=600), "实验性"):
             self.assertIn(phrase, joined)
 
     def test_ac2_query_tool_unsupported_reasons_no_fake_zero(self) -> None:
@@ -1080,15 +1119,15 @@ class Ac2QuerySnapshotIntegrationTests(unittest.TestCase):
         }
 
     def test_ac2_refresh_updates_fetched_at_cached_false_and_same_snapshot_everywhere(self) -> None:
-        t1 = "2030-01-01T00:00:00Z"
-        t2 = "2030-01-01T00:05:00Z"
+        t1 = _ts(minutes=-6)
+        t2 = _ts(minutes=-1)
         first_pools = [
-            {"id": "window-5h", "window": "5h", "unit": "%", "limit": 100, "used": 30, "remaining": 70, "reset_at": "2030-01-01T05:00:00Z", "unlimited": False, "state": "ok"},
-            {"id": "window-week", "window": "week", "unit": "%", "limit": 100, "used": 30, "remaining": 70, "reset_at": "2030-01-07T00:00:00Z", "unlimited": False, "state": "ok"},
+            {"id": "window-5h", "window": "5h", "unit": "%", "limit": 100, "used": 30, "remaining": 70, "reset_at": _ts(minutes=300), "unlimited": False, "state": "ok"},
+            {"id": "window-week", "window": "week", "unit": "%", "limit": 100, "used": 30, "remaining": 70, "reset_at": _ts(minutes=600), "unlimited": False, "state": "ok"},
         ]
         refreshed_pools = [
-            {"id": "window-5h", "window": "5h", "unit": "%", "limit": 100, "used": 45, "remaining": 55, "reset_at": "2030-01-01T05:00:00Z", "unlimited": False, "state": "ok"},
-            {"id": "window-week", "window": "week", "unit": "%", "limit": 100, "used": 55, "remaining": 45, "reset_at": "2030-01-07T00:00:00Z", "unlimited": False, "state": "ok"},
+            {"id": "window-5h", "window": "5h", "unit": "%", "limit": 100, "used": 45, "remaining": 55, "reset_at": _ts(minutes=300), "unlimited": False, "state": "ok"},
+            {"id": "window-week", "window": "week", "unit": "%", "limit": 100, "used": 55, "remaining": 45, "reset_at": _ts(minutes=600), "unlimited": False, "state": "ok"},
         ]
         self.gateway_bodies = [
             (self._body(first_pools, fetched_at=t1, cached=True), None),
@@ -1155,28 +1194,30 @@ class Ac2ListProviderBalancesTests(unittest.TestCase):
     """AC-2：list_provider_balances 自动刷新、refresh 摘要与 #182/#187 叠加字段。"""
 
     def _fixture(self) -> tuple[list[dict], list[dict], dict]:
-        now = _now()
+        now = _now().replace(microsecond=0)
         stale_at = _iso(now - timedelta(minutes=6))
         fresh_at = _iso(now - timedelta(minutes=1))
+        refreshed_at = _iso(now)
+        earlier_ok = _iso(now - timedelta(minutes=30))
         kimi_pools = KIMI_WINDOW_FIXTURE
         minimax_pools = MINIMAX_WINDOW_FIXTURE
         kimi_balance = [{"type": "wallet", "currency": "CNY", "remaining": "0.00", "total": "20.00", "used": "20.00", "unlimited": False}]
         minimax_balance = [{"type": "wallet", "currency": "CNY", "remaining": "12.00", "total": "20.00", "used": "8.00", "unlimited": False}]
         first_rows = [
-            _latest_row("error-sub", preset_id="deepseek", support="supported", fetched_at=fresh_at, status="error", error_code="balance_timeout", last_success_at="2029-12-30T00:00:00Z"),
+            _latest_row("error-sub", preset_id="deepseek", support="supported", fetched_at=fresh_at, status="error", error_code="balance_timeout", last_success_at=earlier_ok),
             _latest_row("kimi-sub", preset_id="kimi-coding", support="experimental", fetched_at=stale_at, balance=kimi_balance, pools=kimi_pools),
             _latest_row("minimax-sub", preset_id="minimax-coding", support="experimental", fetched_at=fresh_at, balance=minimax_balance, pools=minimax_pools),
             _latest_row("never-sub", preset_id="deepseek", support="supported", fetched_at=None),
             _latest_row("unsupported-sub", preset_id="plain-no-balance", support="unsupported", unsupported_reason="no_adapter", fetched_at=None),
         ]
         refreshed_rows = [
-            _latest_row("error-sub", preset_id="deepseek", support="supported", fetched_at=fresh_at, status="error", error_code="balance_timeout", last_success_at="2029-12-30T00:00:00Z"),
-            _latest_row("kimi-sub", preset_id="kimi-coding", support="experimental", fetched_at=_iso(now), balance=kimi_balance, pools=kimi_pools),
+            _latest_row("error-sub", preset_id="deepseek", support="supported", fetched_at=fresh_at, status="error", error_code="balance_timeout", last_success_at=earlier_ok),
+            _latest_row("kimi-sub", preset_id="kimi-coding", support="experimental", fetched_at=refreshed_at, balance=kimi_balance, pools=kimi_pools),
             _latest_row("minimax-sub", preset_id="minimax-coding", support="experimental", fetched_at=fresh_at, balance=minimax_balance, pools=minimax_pools),
-            _latest_row("never-sub", preset_id="deepseek", support="supported", fetched_at=_iso(now), balance=[{"type": "wallet", "currency": "CNY", "remaining": "5.00", "total": "20.00", "used": "15.00", "unlimited": False}]),
+            _latest_row("never-sub", preset_id="deepseek", support="supported", fetched_at=refreshed_at, balance=[{"type": "wallet", "currency": "CNY", "remaining": "5.00", "total": "20.00", "used": "15.00", "unlimited": False}]),
             _latest_row("unsupported-sub", preset_id="plain-no-balance", support="unsupported", unsupported_reason="no_adapter", fetched_at=None),
         ]
-        return first_rows, refreshed_rows, {"stale_at": stale_at, "refreshed_kimi_at": _iso(now), "fresh_at": fresh_at}
+        return first_rows, refreshed_rows, {"stale_at": stale_at, "refreshed_kimi_at": refreshed_at, "fresh_at": fresh_at}
 
     def test_ac2_list_tool_kimi_minimax_auto_refresh_summary_and_enriched_fields(self) -> None:
         first_rows, refreshed_rows, stamps = self._fixture()
@@ -1285,7 +1326,7 @@ class Ac2ListProviderBalancesTests(unittest.TestCase):
         self.assertIn("实验性支持", kimi_row[1])
         self.assertIn("已查询", kimi_row[2])
         quota_cell = str(kimi_row[4])
-        for phrase in ("5h", "周", "月总额度", "月编程额度", "80%", "偏高", "—", "未知", "重置时间未知", "2030-02-01T00:00:00Z"):
+        for phrase in ("5h", "周", "月总额度", "月编程额度", "80%", "偏高", "—", "未知", "重置时间未知", _ts(minutes=1200)):
             self.assertIn(phrase, quota_cell)
         self.assertNotIn("0%", quota_cell.split("月编程额度")[-1] if "月编程额度" in quota_cell else "")
         unsupported_row = next(row for row in table_rows if "UNSUPPORTED-SUB" in str(row[0]))

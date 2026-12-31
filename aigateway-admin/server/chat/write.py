@@ -108,6 +108,7 @@ from server.chat.prefills.config_prefills import (
     prefill_provider_set_secret,
     prefill_provider_upsert,
     prefill_reload,
+    prefill_routing_policy_update,
     prefill_mcp_credential_remove,
     prefill_mcp_credential_set,
     prefill_mcp_policy_update,

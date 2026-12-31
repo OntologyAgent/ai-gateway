@@ -20,6 +20,7 @@ WRITE_KIND_ORDER = (
     "key_rotate",
     "reload",
     "setting_upsert",
+    "routing_policy_update",
     "mcp_policy_update",
     "mcp_credential_set",
     "mcp_credential_remove",

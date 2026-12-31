@@ -1722,6 +1722,31 @@ def tool_mcp_governance(args: dict) -> dict:
         return {"ok": False, "error": "MCP 治理配置读不了（%s）" % type(exc).__name__}
 
 
+def tool_routing_policy(args: dict) -> dict:
+    """路由策略只读视图：当前设置、默认值与候选接入点（与页面 GET /api/routing-policy 同一来源）。"""
+    main = _admin()
+    from server.system.catalog_governance import (
+        DEFAULT_CIRCUIT,
+        DEFAULT_ROUTING_POLICY,
+        DEFAULT_TIMING,
+        routing_policy_payload,
+    )
+
+    try:
+        payload = routing_policy_payload(main.REGISTRY_DB)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": "路由策略读不了（%s）" % type(exc).__name__}
+    return {
+        "ok": True,
+        **payload,
+        "defaults": {
+            "routing": dict(DEFAULT_ROUTING_POLICY),
+            "timing": dict(DEFAULT_TIMING),
+            "circuit": dict(DEFAULT_CIRCUIT),
+        },
+    }
+
+
 def tool_list_circuits(args: dict) -> dict:
     """熔断器只读快照：每条线路的状态、连续失败、打开/冷却时间与最近失败时刻（M1.4 / 7.4）。"""
     body, err = _gateway_json("GET", "/admin/circuits")
@@ -2719,6 +2744,13 @@ READ_TOOLS = [
         "properties": {},
         "required": [],
         "handler": tool_mcp_governance,
+    },
+    {
+        "name": "routing_policy",
+        "summary": "路由策略只读视图：当前故障转移开关、跨服务商策略、候选顺序、连接/响应头超时、重试与熔断参数、默认值以及候选接入点列表。",
+        "properties": {},
+        "required": [],
+        "handler": tool_routing_policy,
     },
     {
         "name": "list_circuits",

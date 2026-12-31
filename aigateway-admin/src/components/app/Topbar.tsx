@@ -1,4 +1,4 @@
-import { PanelRightClose, PanelRightOpen } from "lucide-react";
+import { PanelRightClose, PanelRightOpen } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import {
   Breadcrumb,

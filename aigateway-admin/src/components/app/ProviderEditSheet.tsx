@@ -10,13 +10,13 @@ import { FormField } from "@/components/app/FormField";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { LOGO_COLORS, LOGO_COLOR_RE, LOGO_GLYPHS, ProviderLogo } from "@/components/app/ProviderLogo";
 import { CREDENTIAL_TEXT, credentialDetail, type CredentialState } from "@/lib/providers";
-import { presetName, type Preset } from "@/lib/presets";
+import type { Preset } from "@/lib/presets";
 import { cn } from "@/lib/utils";
 import type { Provider } from "@/lib/changes";
 import { fetchFormSpec, formErrorMap, validateForm, type FormSpec } from "@/lib/formValidation";
 
-/** 编辑接入方（M2.1）：能改展示名、图标、品牌色、官网、取 key 链接、排序、启停与密钥；
- *  编号与类型建好后不可改——换厂商等于换一台机器，建议新建。 */
+/** 编辑接入方（M2.1）：能改展示名、模板类型、图标、品牌色、官网、取 key 链接、排序、启停与密钥；
+ *  编号建好后不可改——换编号等于换一台机器，建议新建。 */
 export function ProviderEditSheet({
   open,
   onOpenChange,
@@ -35,13 +35,14 @@ export function ProviderEditSheet({
   onSubmit: (ops: Record<string, unknown>[], form?: { kind: string; values: Record<string, unknown> }) => void;
 }) {
   const [name, setName] = useState("");
+  const [type, setType] = useState("");
   const [logo, setLogo] = useState("");
   const [logoColor, setLogoColor] = useState("");
   const [website, setWebsite] = useState("");
   const [apiKeyUrl, setApiKeyUrl] = useState("");
   const [sortOrder, setSortOrder] = useState("");
   const [enabled, setEnabled] = useState("1");
-  const [fieldErrors, setFieldErrors] = useState<{ name?: string; logoColor?: string; sort?: string; website?: string; apiKeyUrl?: string }>({});
+  const [fieldErrors, setFieldErrors] = useState<{ name?: string; type?: string; logoColor?: string; sort?: string; website?: string; apiKeyUrl?: string }>({});
   const [spec, setSpec] = useState<FormSpec | null>(null);
 
   useEffect(() => {
@@ -68,6 +69,7 @@ export function ProviderEditSheet({
       provider
         ? {
             name: provider.name,
+            type: provider.type ?? "",
             logo: provider.logo ?? "",
             logoColor: provider.logo_color ?? "",
             website: provider.website ?? "",
@@ -83,6 +85,7 @@ export function ProviderEditSheet({
     if (!open || !initialValues) return;
     setFieldErrors({});
     setName(initialValues.name);
+    setType(initialValues.type);
     setLogo(initialValues.logo);
     setLogoColor(initialValues.logoColor);
     setWebsite(initialValues.website);
@@ -91,7 +94,7 @@ export function ProviderEditSheet({
     setEnabled(initialValues.enabled);
   }, [open, initialValues]);
 
-  const dirty = isFormDirty(open, initialValues, { name, logo, logoColor, website, apiKeyUrl, sortOrder, enabled });
+  const dirty = isFormDirty(open, initialValues, { name, type, logo, logoColor, website, apiKeyUrl, sortOrder, enabled });
 
   if (!provider) return null;
 
@@ -105,7 +108,7 @@ export function ProviderEditSheet({
       enabled: enabled === "1" ? "true" : "false",
       logo,
       logo_color: color,
-      type: provider.type ?? "",
+      type: type.trim(),
       website: website.trim(),
       api_key_url: apiKeyUrl.trim(),
       sort_order: sortOrder.trim(),
@@ -115,6 +118,7 @@ export function ProviderEditSheet({
       const mapped = formErrorMap(checked.errors);
       setFieldErrors({
         name: mapped.name,
+        type: mapped.type,
         logoColor: mapped.logo_color,
         sort: mapped.sort_order,
         website: mapped.website,
@@ -133,7 +137,7 @@ export function ProviderEditSheet({
     };
     if (logo) op.logo = logo;
     if (color) op.logo_color = color;
-    if (provider.type) op.type = provider.type;
+    if (type.trim()) op.type = type.trim();
     if (website.trim()) op.website = website.trim();
     if (apiKeyUrl.trim()) op.api_key_url = apiKeyUrl.trim();
     if (sortOrder.trim()) op.sort_order = Number(sortOrder);
@@ -146,7 +150,7 @@ export function ProviderEditSheet({
         <SheetHeader className="border-b border-border px-5 py-4">
           <SheetTitle className="text-[length:var(--text-sheet-title)]">编辑接入方 {provider.name}</SheetTitle>
           <SheetDescription className="text-[length:var(--text-table)] text-muted-foreground">
-            编号与类型建好后不可改；换厂商等于换一台机器，建议新建一个再接。
+            编号建好后不可改；模板类型可改，填模板键（如 deepseek）或 custom。换厂商等于换一台机器，建议新建一个再接。
           </SheetDescription>
         </SheetHeader>
 
@@ -160,13 +164,23 @@ export function ProviderEditSheet({
                 className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
               />
             </FormField>
-            <FormField id="pv-type" label={labelOf("type", "类型")}>
+            <FormField id="pv-type" label={labelOf("type", "模板类型")} error={fieldErrors.type}>
               <Input
                 id="pv-type"
-                value={presetName(presets, provider.type)}
-                disabled
-                className="h-9 rounded-ctl text-[length:var(--text-control)]"
+                value={type}
+                onChange={(e) => setType(e.target.value)}
+                list="pv-type-options"
+                placeholder="custom 或模板键，如 deepseek"
+                className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
               />
+              <datalist id="pv-type-options">
+                <option value="custom" />
+                {presets.map((preset) => (
+                  <option key={preset.preset_id} value={preset.preset_id}>
+                    {preset.name}
+                  </option>
+                ))}
+              </datalist>
             </FormField>
           </div>
 

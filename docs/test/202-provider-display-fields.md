@@ -51,3 +51,10 @@ node aigateway-admin/scripts/verify-app.mjs --plan docs/test/202-provider-displa
 1. **AC-1 两线维护展示属性、排序与启停**（FM-04、FM-05、FM-55）：记录目标接入方原值（名称、模板类型、官网、取 key 链接、排序、启停、图标、品牌色）。页面线：以平台运维管理员登录，打开接入方清单确认按「排序」升序展示名称、模板类型、官网、取密钥入口与停用文字；进入详情点「编辑」打开抽屉，确认「模板类型」可编辑（实现后）且字段回显当前值；依次提交非法值——排序 `abc`、官网 `http://example.com`、取 key 链接 `not-a-url`、模板类型 `Bad Type!`——期望停在抽屉、对应字段旁出现服务端字段错误、不出现确认框、计划与库零变化；修改名称/模板类型/官网/取 key 链接/图标/品牌色/排序后点「预览变更」，期望确认卡列出「改了什么/影响哪些模型组/是否需要重载」，取消则零变化；再确认应用，期望结果提示「已落库」，清单与详情展示与输入一致，变更记录/审计含本次字段差异；把启停改为停用并确认，期望状态变为已停用。对话线：在 ChatUI 触发 `propose_provider_upsert` 修改同一接入方同组字段并提交，期望进入同一确认卡，确认后清单/详情与审计一致。无权限：用只读账号（无 `config.write`）从详情页尝试提交（或直接调 `/api/forms/validate`、`/api/change/plan`），期望 403 拒绝且清单、库、审计零变化。证据：两线确认卡与结果截图、非法值字段错误截图/422 响应 JSON、变更前后 `GET /api/providers` 与 `/api/changes` 对照、只读账号 403 响应、恢复原值后的对照。
 
 2. **AC-2 展示字段与选路字段的重载口径**（FM-04、FM-05、FM-16、FM-17、FM-55）：先记录 `GET /api/gateway/status` 的 `in_sync` 与接入方原值。对照 A（仅展示字段）：在编辑抽屉或对话表单只改图标/品牌色/模板类型/官网/取 key 链接/排序（不改名称、启停），点「预览变更」，期望确认卡显示「不需要重载」；确认应用后结果卡无重载提示，`/api/gateway/status` 保持 `in_sync=true`，变更记录无新增重载审计。对照 B（启停/改名）：把启停改为停用（或改名称）并确认，期望确认卡显示「需要，应用后会自动重载」，应用后自动重载成功、待重载页显示「已同步」；停用后再启用（整行带回展示字段）确认展示字段未被清空。若重载失败，结果卡显示「已落库、未重载」并可点「重试重载」，待重载页显示「待重载」与「立即重载」，点击重试/立即重载后变为「已同步」；对话线对同类变更显示相同重载提示。证据：两类变更确认卡与结果卡截图、`/api/gateway/status` 前后 JSON、`GET /api/changes` 中变更与重载审计记录、待重载页截图；验收后把接入方恢复到原值并重载到已同步。
+
+## 适配说明（2026-12-31 合 main b96ccd80 / #235 契约测试维护）
+
+- `test_provider_display_fields.py` 两处按 #235 新契约修订（只改测试，不改产品代码/前端测试，保持断言强度与意图）：
+  1. 仅展示字段应用后的零变化快照：`db_snapshots(include_write_confirmed=False)` 排除 `admin_auth_events` 的 `write_confirmed` 确认审计行后再与 `before` 比较（业务数据表 registry/keys/usage 与其余管理表零变化）；另显式断言成功应用新增且仅新增 1 条 `write_confirmed` 确认审计（`method=change_plan`、`result=success`、detail 含本次 `change_id`）。
+  2. 重载失败后重试：按 #235 `confirm_gate` 先 `POST /api/confirm/preview {"kind":"reload","target":"gateway"}` 取一次性 `confirm_token`，再带 `X-Confirm-Token` 调 `POST /api/gateway/reload`；保留 `record_reload` 第二次成功重载审计（actor/入参/不绑 change_id）与待重载页已同步断言。
+- 复跑：`cd aigateway-admin && .venv/bin/python -m unittest tests.backend.test_provider_display_fields -v` → Ran 8 tests OK。

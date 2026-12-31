@@ -221,7 +221,7 @@ class ProviderDisplayFieldsTests(unittest.IsolatedAsyncioTestCase):
         self.plan_report = copy.deepcopy(report)
         self.apply_report = copy.deepcopy(report if apply_report is None else apply_report)
 
-    def db_snapshots(self) -> dict:
+    def db_snapshots(self, *, include_write_confirmed: bool = True) -> dict:
         result = {}
         for name, path in (
             ("admin", self.admin),
@@ -237,10 +237,12 @@ class ProviderDisplayFieldsTests(unittest.IsolatedAsyncioTestCase):
                         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
                     )
                 ]
-                result[name] = {
-                    table: conn.execute('SELECT * FROM "' + table + '" ORDER BY rowid').fetchall()
-                    for table in tables
-                }
+                result[name] = {}
+                for table in tables:
+                    rows = conn.execute('SELECT * FROM "' + table + '" ORDER BY rowid').fetchall()
+                    if not include_write_confirmed and table == "admin_auth_events":
+                        rows = [row for row in rows if row[2] != "write_confirmed"]
+                    result[name][table] = rows
             finally:
                 conn.close()
         return result
@@ -486,7 +488,22 @@ class ProviderDisplayFieldsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(change["after"]["sort_order"], 5)
         self.assertEqual(applied_body["change_id"], doc["change_id"])
         self.assertNotIn(token, self.plans)
-        self.assertEqual(self.db_snapshots(), before, "管理面不直接写登记库，由网关执行落库")
+        self.assertEqual(
+            self.db_snapshots(include_write_confirmed=False),
+            before,
+            "管理面不直接写登记库，由网关执行落库；业务表零变化（#235 write_confirmed 确认审计除外）",
+        )
+        conn = sqlite3.connect(str(self.admin))
+        try:
+            confirmed_events = conn.execute(
+                "SELECT event, method, result, detail FROM admin_auth_events WHERE event='write_confirmed' ORDER BY id"
+            ).fetchall()
+        finally:
+            conn.close()
+        self.assertEqual(len(confirmed_events), 1, "成功应用按 #235 写一条 write_confirmed 确认审计")
+        self.assertEqual(confirmed_events[0][1], "change_plan")
+        self.assertEqual(confirmed_events[0][2], "success")
+        self.assertIn(doc["change_id"], confirmed_events[0][3] or "")
 
         replay = await self.client.post("/api/change/apply", json={"change_token": token})
         self.assertEqual(replay.status_code, 422, replay.text)
@@ -605,9 +622,17 @@ class ProviderDisplayFieldsTests(unittest.IsolatedAsyncioTestCase):
                 "group_count": 1,
             }
         )
+        preview = await self.client.post(
+            "/api/confirm/preview", json={"kind": "reload", "target": "gateway"}
+        )
+        self.assertEqual(preview.status_code, 200, preview.text)
+        confirm_token = preview.json().get("confirm_token")
+        self.assertTrue(confirm_token, "重试重载前须先预览取得一次性确认令牌")
         forward = mock.AsyncMock(return_value=reload_response)
         with mock.patch.object(main, "_forward", new=forward):
-            retried = await self.client.post("/api/gateway/reload")
+            retried = await self.client.post(
+                "/api/gateway/reload", headers={"X-Confirm-Token": confirm_token}
+            )
         self.assertEqual(retried.status_code, 200, retried.text)
         self.assertEqual(retried.json()["endpoint_count"], 3)
         self.assertEqual(self.record_reload.await_count, 2)

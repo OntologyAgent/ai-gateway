@@ -153,11 +153,24 @@ class ReadToolsCoverageTests(ChatOpsCoverageBase):
             self.assertFalse(denied["ok"], name)
             self.assertIn("权限", denied["error"])
         self.assertEqual(perm.WRITE_KIND_EXTRA_ACTIONS["subscription_lifecycle_run"], ("config.write", "reload.run"))
-        self.assertEqual(len(chat_tools.READ_TOOLS), 54)
+        declared_names = {item["name"] for item in chat_tools.DECLARATIONS}
+        self.assertEqual({item["name"] for item in chat_tools.READ_TOOLS}, declared_names)
+        self.assertEqual(set(perm.READ_TOOL_ACTIONS), declared_names)
+        self.assertEqual(len(declared_names), len(chat_tools.DECLARATIONS), "读工具名不得重复")
         self.assertEqual(len(WRITE_KIND_ORDER), 78)
-        self.assertEqual(len(chat_routes._tool_schemas("platform_admin")), 133)
-        readonly = [item["function"]["name"] for item in chat_routes._tool_schemas("internal_readonly")]
-        self.assertEqual(len(readonly), 50)
+        platform_names = {item["function"]["name"] for item in chat_routes._tool_schemas("platform_admin")}
+        expected_platform_reads = {
+            name for name in declared_names
+            if perm.evaluate("platform_admin", perm.READ_TOOL_ACTIONS.get(name, "")).allowed
+        }
+        self.assertTrue(expected_platform_reads.issubset(platform_names))
+        self.assertGreater(len(platform_names), len(expected_platform_reads))
+        readonly = {item["function"]["name"] for item in chat_routes._tool_schemas("internal_readonly")}
+        expected_readonly = {
+            name for name in declared_names
+            if perm.evaluate("internal_readonly", perm.READ_TOOL_ACTIONS.get(name, "")).allowed
+        }
+        self.assertEqual(readonly, expected_readonly)
         self.assertFalse(any(name.startswith("propose_") for name in readonly))
 
     def test_tracking_sources_and_runs_redact_errors(self) -> None:

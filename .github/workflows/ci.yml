@@ -85,6 +85,9 @@ jobs:
           node --version
           npm --version
 
+      - name: 管理面脚本静态语法检查（node --check）
+        run: node scripts/check-script-syntax.mjs
+
       - name: 前端纯函数单测
         run: node --test scripts/check-frontend-pure.mjs
 

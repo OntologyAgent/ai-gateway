@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Loader2, RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { InvitationLinkBox } from "@/components/app/InvitationDialog";
@@ -262,7 +262,7 @@ export function InvitationList({
                               disabled={busyKey !== null || Boolean(resendDisabledReason)}
                               title={resendDisabledReason ?? undefined}
                             >
-                              {resendBusy ? <Loader2 className="mr-1 size-3 animate-spin" /> : null}重发
+                              {resendBusy ? <Loader2 animated={false} className="mr-1 size-3 animate-spin" /> : null}重发
                             </Button>
                           ) : null}
                           {revokeAvailable ? (
@@ -273,7 +273,7 @@ export function InvitationList({
                               onClick={() => void handleRevoke(row)}
                               disabled={busyKey !== null}
                             >
-                              {revokeBusy ? <Loader2 className="mr-1 size-3 animate-spin" /> : null}撤销
+                              {revokeBusy ? <Loader2 animated={false} className="mr-1 size-3 animate-spin" /> : null}撤销
                             </Button>
                           ) : null}
                           {!resendAvailable && !revokeAvailable ? <span className="text-faint">—</span> : null}

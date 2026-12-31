@@ -14,7 +14,7 @@ use crate::circuit::{CircuitState, Permit, DEFAULT_KEY};
 use crate::registry::{Endpoint, NativeFormat};
 use crate::secret::SecretString;
 use crate::upstream::UpstreamError;
-use crate::usage::AttemptRecord;
+use crate::usage::{AttemptRecord, CircuitProbe};
 
 /// 取 base_url 的主机名。UsageFact 的 provider 字段报告的是实际服务接入点的主机，
 /// 不是全局配置 GATEWAY_UPSTREAM_BASE_URL 的主机。
@@ -55,8 +55,36 @@ pub struct Routed {
     pub endpoint_id: Option<String>,
     /// 实际服务接入点 base_url 的主机名；单上游兜底取全局配置，未服务时为 `None`。
     pub upstream_host: Option<String>,
-    /// 本次请求的尝试小票（含 send 内部重试）。
+    /// 本次请求实际向上游发出的尝试总数（含 send 内部重试，跨候选累计；熔断跳过不计）。
+    pub upstream_attempts: u64,
+    /// 本次请求作为半开探测的归一结果；非探测为 `None`。
+    pub circuit_probe: Option<CircuitProbe>,
+    /// 最后一次实际发送候选的尝试小票（含 send 内部重试）。
     pub attempts: Vec<AttemptRecord>,
+}
+
+/// 某候选的探测结果：只有占用半开探测名额且真的向上游发出请求才算探测。
+///
+/// 探测是否成功看能否拿到上游响应头，与熔断健康判定一致；拿到响应头但线路未关闭记
+/// `unrecovered`（成功次数未达阈值，或并发探测已改变线路状态），没拿到响应头记 `reopened`。
+fn classify_probe(
+    is_probe: bool,
+    sent: bool,
+    got_headers: bool,
+    recovered: bool,
+) -> Option<CircuitProbe> {
+    if !is_probe || !sent {
+        return None;
+    }
+    Some(if got_headers {
+        if recovered {
+            CircuitProbe::Recovered
+        } else {
+            CircuitProbe::Unrecovered
+        }
+    } else {
+        CircuitProbe::Reopened
+    })
 }
 
 pub enum Outcome {
@@ -171,6 +199,8 @@ pub async fn send_selected(
         Routed {
             outcome: Outcome::Unavailable,
             attempts: Vec::new(),
+            upstream_attempts: 0,
+            circuit_probe: None,
             endpoint_id: None,
             upstream_host: None,
         }
@@ -212,6 +242,8 @@ pub async fn send(
                 Routed {
                     outcome: Outcome::Unavailable,
                     attempts: Vec::new(),
+                    upstream_attempts: 0,
+                    circuit_probe: None,
                     endpoint_id: None,
                     upstream_host: None,
                 }
@@ -411,10 +443,13 @@ async fn single_upstream(state: &AppState, build: BuildRequest<'_>) -> Routed {
         return Routed {
             outcome: Outcome::Unavailable,
             attempts: Vec::new(),
+            upstream_attempts: 0,
+            circuit_probe: None,
             endpoint_id: None,
             upstream_host: None,
         };
     }
+    let is_probe = permit.guard.is_some();
     let (url, headers, body) = build(
         state.cfg.upstream_base_url.as_str(),
         &state.cfg.upstream_api_key,
@@ -427,10 +462,16 @@ async fn single_upstream(state: &AppState, build: BuildRequest<'_>) -> Routed {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let result =
         crate::upstream::send(&state.client, &url, headers, body, &timing, &mut attempts).await;
-    match &result {
-        Ok(_) => breaker.record_success(),
-        Err(_) => breaker.record_failure(),
-    }
+    let (got_headers, recovered) = match &result {
+        Ok(_) => (true, breaker.record_success()),
+        Err(_) => {
+            // 半开探测失败即使并发探测已把线路重新打开，也按设计记 reopened。
+            breaker.record_failure();
+            (false, false)
+        }
+    };
+    let upstream_attempts = attempts.len() as u64;
+    let circuit_probe = classify_probe(is_probe, upstream_attempts > 0, got_headers, recovered);
     match result {
         Ok(response) => Routed {
             outcome: Outcome::Served {
@@ -439,12 +480,16 @@ async fn single_upstream(state: &AppState, build: BuildRequest<'_>) -> Routed {
                 response,
             },
             attempts,
+            upstream_attempts,
+            circuit_probe,
             endpoint_id: None,
             upstream_host,
         },
         Err(error) => Routed {
             outcome: Outcome::Failed(error),
             attempts,
+            upstream_attempts,
+            circuit_probe,
             endpoint_id: None,
             upstream_host: None,
         },
@@ -461,6 +506,9 @@ async fn failover(
     // 只保留最后一次失败的尝试小票：UsageFact 的 attempts 记的是「这个请求试了几次」，
     // 多部署下拼成一条平铺列表会让人误以为同一家重试了很多次。
     let mut last: Option<(UpstreamError, Vec<AttemptRecord>)> = None;
+    // 跨候选累计实际发送次数，并按 reopened > recovered > unrecovered 归一探测结果。
+    let mut upstream_attempts: u64 = 0;
+    let mut circuit_probe: Option<CircuitProbe> = None;
 
     for endpoint in list {
         let breaker = state.circuits.for_key(&endpoint.id);
@@ -469,6 +517,7 @@ async fn failover(
             // 熔断中：跳过。这不算「发过」，名额也没占用。
             continue;
         }
+        let is_probe = permit.guard.is_some();
         let (url, headers, body) = build(
             &endpoint.base_url,
             &endpoint.api_key,
@@ -488,9 +537,18 @@ async fn failover(
             &mut attempts,
         )
         .await;
-        match &result {
-            Ok(_) => breaker.record_success(),
-            Err(_) => breaker.record_failure(),
+        let (got_headers, recovered) = match &result {
+            Ok(_) => (true, breaker.record_success()),
+            Err(_) => {
+                // 半开探测失败即使并发探测已把线路重新打开，也按设计记 reopened。
+                breaker.record_failure();
+                (false, false)
+            }
+        };
+        let sent = !attempts.is_empty();
+        upstream_attempts += attempts.len() as u64;
+        if let Some(probe) = classify_probe(is_probe, sent, got_headers, recovered) {
+            circuit_probe = Some(circuit_probe.map_or(probe, |existing| existing.merge(probe)));
         }
         match result {
             Ok(response) => {
@@ -514,6 +572,8 @@ async fn failover(
                         response,
                     },
                     attempts,
+                    upstream_attempts,
+                    circuit_probe,
                     endpoint_id: Some(endpoint.id.clone()),
                     upstream_host: host_of(&endpoint.base_url),
                 };
@@ -529,6 +589,8 @@ async fn failover(
         Some((error, attempts)) => Routed {
             outcome: Outcome::Failed(error),
             attempts,
+            upstream_attempts,
+            circuit_probe,
             endpoint_id: None,
             upstream_host: None,
         },
@@ -536,6 +598,8 @@ async fn failover(
         None => Routed {
             outcome: Outcome::Unavailable,
             attempts: Vec::new(),
+            upstream_attempts: 0,
+            circuit_probe: None,
             endpoint_id: None,
             upstream_host: None,
         },

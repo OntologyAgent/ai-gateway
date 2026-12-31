@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Check, Copy, Palette, Plus } from "lucide-react";
+import { Check, Copy, Palette, Plus } from "pulsoicon-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -386,8 +386,8 @@ export function UiGuide() {
               <Button size="sm">小号 sm</Button>
               <Button size="default">默认 default</Button>
               <Button size="lg" className="h-8.5">大号 lg</Button>
-              <Button size="icon" aria-label="新增"><Plus /></Button>
-              <Button variant="outline" className="h-8.5"><Plus className="mr-1 size-3.5" /> 带图标</Button>
+              <Button size="icon" aria-label="新增"><Plus animated={false} /></Button>
+              <Button variant="outline" className="h-8.5"><Plus animated={false} className="mr-1 size-3.5" /> 带图标</Button>
               <Button disabled>禁用</Button>
             </div>
           </Demo>

@@ -295,6 +295,7 @@ pub fn preview_route(
             "mode": "single_upstream",
             "selected_endpoint_id": null,
             "reason": "registry_not_configured",
+            "visible": false,
             "candidates": [],
         });
     };
@@ -304,6 +305,7 @@ pub fn preview_route(
             "mode": "single_upstream",
             "selected_endpoint_id": null,
             "reason": "model_not_registered",
+            "visible": false,
             "candidates": [],
         });
     };
@@ -339,8 +341,35 @@ pub fn preview_route(
             "blocked_reason": blocked,
         }));
     }
+    // 被排除的已加载接入点也列出来：协议不匹配优先于跨服务商被截掉。
+    let routed: std::collections::HashSet<&str> = ordered
+        .iter()
+        .map(|endpoint| endpoint.id.as_str())
+        .collect();
+    for endpoint in list.iter().filter(|e| !routed.contains(e.id.as_str())) {
+        let state_name = circuit_states
+            .get(&endpoint.id)
+            .cloned()
+            .unwrap_or_else(|| "closed".into());
+        let blocked = if can_serve(entry, endpoint.native_format) {
+            "cross_provider_disabled"
+        } else {
+            "entry_format_mismatch"
+        };
+        shown.push(serde_json::json!({
+            "endpoint_id": endpoint.id,
+            "provider": endpoint.provider,
+            "native_format": endpoint.native_format.as_str(),
+            "upstream_model": endpoint.upstream_model,
+            "priority": endpoint.priority,
+            "circuit_state": state_name,
+            "selected": false,
+            "blocked_reason": blocked,
+        }));
+    }
     let reason = match chosen {
         Some(_) => "selected",
+        None if list.is_empty() => "no_loaded_endpoints",
         None if ordered.is_empty() => "no_compatible_endpoint",
         None if !policy.failover_enabled => "failover_disabled",
         None => "all_circuits_open",

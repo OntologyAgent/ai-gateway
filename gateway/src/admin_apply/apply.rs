@@ -736,6 +736,11 @@ where
                     }
                 }
             }
+            if before.is_none() && !user_enabled(&user) {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}用户已停用，不能加入团队：{user_id}"
+                )));
+            }
             let stays_enabled_admin = *enabled && role == "admin";
             if let Some(error) = removed_last_team_admin_error(
                 conn,
@@ -743,6 +748,7 @@ where
                 team_id,
                 user_id,
                 stays_enabled_admin,
+                user_enabled(&user),
             )
             .await?
             {
@@ -771,9 +777,19 @@ where
                     "{REJECTED_PREFIX}团队成员关系不存在：{user_id}@{team_id}"
                 )));
             }
-            if let Some(error) =
-                removed_last_team_admin_error(conn, before.as_ref(), team_id, user_id, false)
-                    .await?
+            let was_user_enabled = existing_user(&mut *conn, user_id)
+                .await?
+                .as_ref()
+                .is_some_and(user_enabled);
+            if let Some(error) = removed_last_team_admin_error(
+                conn,
+                before.as_ref(),
+                team_id,
+                user_id,
+                false,
+                was_user_enabled,
+            )
+            .await?
             {
                 return Err(sqlx::Error::Protocol(format!("{REJECTED_PREFIX}{error}")));
             }

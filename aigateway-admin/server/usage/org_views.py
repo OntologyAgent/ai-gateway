@@ -19,7 +19,9 @@ from server.system import catalog_governance as catalog_governance
 from server.usage import summary as usage_summary
 from server.usage.key_query import (
     _normalize_allowed_models,
+    attribution_maps as _attribution_maps,
     key_row_visible as _key_row_visible,
+    mask_key_attribution as _mask_key_attribution,
     missing_identity_model as _missing_identity_model,
 )
 
@@ -415,6 +417,7 @@ def build_org_detail(main, scope: dict[str, Any], org_id: str) -> dict[str, Any]
                 dict(row)
                 for row in conn.execute(keys_sql, [*expiry_args, org_id, org_id]).fetchall()
             ]
+            attribution_teams, attribution_projects = _attribution_maps(conn)
         finally:
             conn.close()
     except OrgViewError:
@@ -469,6 +472,8 @@ def build_org_detail(main, scope: dict[str, Any], org_id: str) -> dict[str, Any]
     for key in keys:
         key["enabled"] = bool(key["enabled"])
         key["is_service_account"] = bool(key.get("is_service_account"))
+        # #143 D-3 / COO 2027-01-02 新规：受限角色清空可见范围外的团队/项目归属标识
+        _mask_key_attribution(main, scope, key, attribution_teams, attribution_projects)
 
     summary = {
         "subject_count": len({member["user_id"] for member in members}),

@@ -20,14 +20,15 @@ import { InvitationList } from "@/components/app/InvitationList";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
   fetchUserDetail,
+  identityErrorText,
   identityKindText,
   membershipRoleText,
   userDisplayName,
   userStatusText,
   type UserDetailPayload,
 } from "@/lib/identity";
-import { useCan } from "@/lib/permissions";
-import { disableAccount, enableAccount, type AccountRow } from "@/lib/accounts";
+import { canManageOrgMembers, useCan, usePermissions } from "@/lib/permissions";
+import { type AccountRow } from "@/lib/accounts";
 import {
   SsoApiError,
   getAccountSsoIdentities,
@@ -52,6 +53,7 @@ import {
 } from "@/lib/invitations";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; deleting?: boolean };
+type LoadError = { code?: string; message: string };
 type EditingMembership = { mode: "org" | "team"; user_id: string; role: string; enabled?: boolean; orgId?: string; teamId?: string } | null;
 type AccountWithEmail = AccountRow & { email?: string | null; email_verified_at?: string | null };
 
@@ -59,52 +61,42 @@ export function UserDetail() {
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const can = useCan();
+  const permissions = usePermissions();
   const canWriteUser = can("user.write");
-  const canWriteOrgMember = can("team.write");
+  const canWriteOrgMember = canManageOrgMembers(permissions);
   const canWriteTeamMember = can("team.write");
   const [data, setData] = useState<UserDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LoadError | null>(null);
   const [userFormOpen, setUserFormOpen] = useState(false);
   const [memberFormOpen, setMemberFormOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<EditingMembership>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [authAccount, setAuthAccount] = useState<AccountRow | null | undefined>(undefined);
   const [authRefresh, setAuthRefresh] = useState(0);
-  const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     setLoading(true);
     fetchUserDetail(id)
       .then((payload) => { setData(payload); setError(null); })
-      .catch((e: Error) => setError(e.message))
+      .catch((e: unknown) => {
+        const err = e as { code?: string; message?: string };
+        setError({ code: err.code, message: err.message || "读取用户详情失败" });
+      })
       .finally(() => setLoading(false));
   }, [id]);
 
   useEffect(() => { load(); }, [load]);
 
+  const errorText = identityErrorText(error?.code);
+  const errorTitle = errorText ? errorText[0] : "读取用户详情失败";
+  const errorDescription = errorText ? errorText[1] : (error?.message ?? "");
+
   if (loading && !data) return <TableState kind="loading" title="读取用户详情…" />;
-  if (error || !data) return <TableState kind="error" title="读取用户详情失败" description={error ?? ""} detail={error ?? ""} onRetry={load} />;
+  if (error || !data) return (<TableState kind="error" title={errorTitle} description={errorDescription} detail={error?.message ?? errorDescription} onRetry={load} />);
   const { user } = data;
 
-  const toggleUser = async () => {
-    if (authAccount) {
-      setAuthBusy(true);
-      setAuthError(null);
-      try {
-        const shouldEnable = !(user.enabled && user.status !== "disabled");
-        if (shouldEnable) await enableAccount(user.id);
-        else await disableAccount(user.id);
-        load();
-        setAuthRefresh((n) => n + 1);
-      } catch (e) {
-        setAuthError(e instanceof Error ? e.message : "操作失败");
-      } finally {
-        setAuthBusy(false);
-      }
-      return;
-    }
+  const toggleUser = () => {
     if (user.enabled && user.status !== "disabled") setPending({ title: "停用用户 " + user.id, ops: [{ op: "user.disable", id: user.id }] });
     else setPending({ title: "启用用户 " + user.id, ops: [{ op: "user.enable", id: user.id }] });
   };
@@ -122,12 +114,11 @@ export function UserDetail() {
         {canWriteUser ? (
           <div className="ml-auto flex items-center gap-2">
             <Button variant="outline" className="h-8.5" onClick={() => setUserFormOpen(true)}>编辑用户</Button>
-            <Button variant="ghost" className="h-8.5 text-warn" onClick={() => void toggleUser()} disabled={authBusy}>{user.enabled && user.status !== "disabled" ? "停用" : "启用"}</Button>
+            <Button variant="ghost" className="h-8.5 text-warn" onClick={toggleUser}>{user.enabled && user.status !== "disabled" ? "停用" : "启用"}</Button>
             <Button variant="ghost" className="h-8.5 text-warn" onClick={() => setPending({ title: "删除用户 " + user.id, ops: [{ op: "user.delete", id: user.id }], deleting: true })}>删除</Button>
           </div>
         ) : null}
       </div>
-      {authError ? <p className="mb-3 rounded-ctl border border-destructive/30 bg-destructive/5 px-3 py-2 text-[length:var(--text-table)] text-destructive">{authError}</p> : null}
 
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <MetricCard label="密钥总数" value={String(user.key_count)} hint="user_id 归属本用户的密钥" />

@@ -155,9 +155,34 @@ async function getJson<T>(path: string): Promise<T> {
   }
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string; detail?: string };
-    throw new Error(body.detail || body.error || `HTTP ${res.status}`);
+    const error = new Error(body.detail || body.error || `HTTP ${res.status}`) as Error & {
+      code?: string;
+      detail?: string;
+    };
+    error.code = body.error;
+    error.detail = body.detail;
+    throw error;
   }
   return (await res.json()) as T;
+}
+
+/** 读不了身份库等身份接口错误码的文案映射：[标题, 怎么办]；未知错误码返回 null。 */
+const IDENTITY_ERRORS: Record<string, [string, string]> = {
+  keys_store_not_configured: [
+    "管理面没有接身份库",
+    "把 GATEWAY_KEYS_SQLITE_PATH 指向网关用的身份库，刷新后重试。",
+  ],
+  keys_unreadable: ["身份库读不了", "检查身份库文件是否存在、管理面是否有读权限。"],
+  identity_model_not_ready: [
+    "身份模型尚未迁移",
+    "身份库缺少新身份模型表或列，先运行 admin migrate --keys <path> 补齐。",
+  ],
+  user_not_found: ["未找到该用户", "该用户不存在，或当前账号无权查看。"],
+};
+
+export function identityErrorText(code: string | null | undefined): [string, string] | null {
+  if (!code) return null;
+  return IDENTITY_ERRORS[code] ?? null;
 }
 
 /** 组装查询串：空值跳过，键值都做 URL 编码。 */

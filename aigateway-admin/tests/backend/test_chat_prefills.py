@@ -24,7 +24,7 @@ def _new_model_keys_db(
     past_expiry: str,
     with_dictionary: bool = True,
 ) -> None:
-    """新身份模型就绪的身份库夹具（新模型表 + virtual_keys 新归属六列 + 默认归属三列）。"""
+    """新身份模型就绪的身份库夹具（新模型表 + virtual_keys 新归属六列/默认归属三列/到期/封禁/别名等列）。"""
     conn = sqlite3.connect(path)
     dictionary_ddl = (
         "CREATE TABLE dictionary_entries ("
@@ -42,58 +42,62 @@ def _new_model_keys_db(
     conn.executescript(
         f"""
         CREATE TABLE organizations (
-            id TEXT PRIMARY KEY, kind TEXT, enabled INTEGER, name TEXT, cost_center TEXT
+            id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT, enabled INTEGER, name TEXT, cost_center TEXT
         );
         CREATE TABLE users (
-            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, login_name TEXT,
-            display_name TEXT, enabled INTEGER NOT NULL, status TEXT NOT NULL
+            id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT, login_name TEXT,
+            display_name TEXT, name TEXT, enabled INTEGER, status TEXT
         );
         CREATE TABLE organization_memberships (
-            user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL, enabled INTEGER NOT NULL,
+            user_id TEXT, organization_id TEXT, user_role TEXT, enabled INTEGER,
             PRIMARY KEY (user_id, organization_id)
         );
         CREATE TABLE teams (
-            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT,
-            team_alias TEXT, description TEXT, enabled INTEGER NOT NULL
+            id TEXT PRIMARY KEY, tenant_id TEXT, organization_id TEXT, name TEXT,
+            team_alias TEXT, description TEXT, enabled INTEGER
         );
         CREATE TABLE team_memberships (
-            team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, enabled INTEGER NOT NULL,
+            team_id TEXT, user_id TEXT, role TEXT, enabled INTEGER,
             PRIMARY KEY (team_id, user_id)
         );
         CREATE TABLE projects (
-            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT,
-            name TEXT, description TEXT, enabled INTEGER NOT NULL
+            id TEXT PRIMARY KEY, tenant_id TEXT, team_id TEXT, project_alias TEXT,
+            name TEXT, description TEXT, enabled INTEGER
         );
         CREATE TABLE agents (
-            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL,
+            id TEXT PRIMARY KEY, tenant_id TEXT, name TEXT, enabled INTEGER,
             kill_switch INTEGER NOT NULL DEFAULT 0
         );
         {dictionary_ddl}
         CREATE TABLE virtual_keys (
-            id TEXT PRIMARY KEY, enabled INTEGER, key_prefix TEXT, expires_at TEXT,
-            default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT,
-            user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT,
-            is_service_account INTEGER NOT NULL DEFAULT 0
+            id TEXT PRIMARY KEY, tenant_id TEXT, key_hash TEXT, enabled INTEGER,
+            key_prefix TEXT, expires_at TEXT, default_project_id TEXT,
+            default_application_id TEXT, default_tool_id TEXT, note TEXT,
+            allowed_models TEXT, blocked INTEGER NOT NULL DEFAULT 0, key_alias TEXT,
+            user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT,
+            agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0
         );
-        INSERT INTO organizations VALUES ('org-a','internal',1,'研发部','CC-01');
-        INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status)
-            VALUES ('u1','t1','internal','alice','Alice',1,'active');
+        INSERT INTO organizations (id, tenant_id, kind, enabled, name, cost_center)
+            VALUES ('org-a','t1','internal',1,'研发部','CC-01');
+        INSERT INTO users VALUES ('u1','t1','internal','alice','Alice','Alice',1,'active');
         INSERT INTO organization_memberships VALUES ('u1','org-a','org_member',1);
-        INSERT INTO teams VALUES ('tm1','t1','org-a','团队一',NULL,NULL,1);
-        INSERT INTO team_memberships VALUES ('tm1','u1','user',1);
-        INSERT INTO projects VALUES ('p1','t1','tm1','proj-one','项目一',NULL,1);
+        INSERT INTO teams (id, tenant_id, organization_id, name, team_alias, description, enabled)
+            VALUES ('tm1','t1','org-a','团队一','team-one','研发团队',1);
+        INSERT INTO team_memberships VALUES ('tm1','u1','admin',1);
+        INSERT INTO projects (id, tenant_id, team_id, project_alias, name, description, enabled)
+            VALUES ('p1','t1','tm1','proj-one','项目一','研发项目',1);
         INSERT INTO agents VALUES ('a1','t1','Agent 1',1,0);
         {dictionary_rows}
-        INSERT INTO virtual_keys (
-            id, enabled, key_prefix, expires_at, default_project_id, default_application_id,
-            default_tool_id, user_id, organization_id, team_id, project_id, agent_id, is_service_account
-        ) VALUES ('k1',1,'agw-abc','{future_expiry}','p1','app1',NULL,'u1','org-a','tm1','p1',NULL,0);
-        INSERT INTO virtual_keys (
-            id, enabled, key_prefix, expires_at, user_id, organization_id
-        ) VALUES ('k2',0,'agw-off',NULL,'u1','org-a');
-        INSERT INTO virtual_keys (
-            id, enabled, key_prefix, expires_at, user_id, organization_id
-        ) VALUES ('k3',1,'agw-old','{past_expiry}','u1','org-a');
+        INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, key_prefix, expires_at,
+            default_project_id, default_application_id, default_tool_id, user_id,
+            organization_id, team_id, is_service_account)
+            VALUES ('k1','t1','hash-k1',1,'agw-abc','{future_expiry}','p1','app1',NULL,'u1','org-a','tm1',0);
+        INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, key_prefix, expires_at,
+            user_id, organization_id, team_id, is_service_account)
+            VALUES ('k2','t1','hash-k2',0,'agw-off',NULL,'u1','org-a','tm1',0);
+        INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, key_prefix, expires_at,
+            user_id, organization_id, team_id, is_service_account)
+            VALUES ('k3','t1','hash-k3',1,'agw-old','{past_expiry}','u1','org-a','tm1',0);
         """
     )
     conn.commit()
@@ -237,9 +241,16 @@ class PrefillsTests(unittest.TestCase):
         self.assertIsNotNone(cp.prefill_endpoint_disable({})[1])
 
     def test_key_prefills_and_rotation_rules(self):
-        values, err = cp.prefill_key_create({"user_id": "sub-1", "organization_id": "org-a", "id": "k9", "note": "备注"})
+        values, err = cp.prefill_key_create({
+            "user_id": "sub-1", "organization_id": "org-a", "id": "k9", "note": "备注",
+            "application_id": "app1", "tool_id": "tool1",
+        })
         self.assertIsNone(err)
         self.assertEqual((values["user_id"], values["organization_id"], values["id"], values["note"]), ("sub-1", "org-a", "k9", "备注"))
+        self.assertEqual((values["application_id"], values["tool_id"]), ("app1", "tool1"))
+        blank_defaults, err = cp.prefill_key_create({"user_id": "sub-1", "organization_id": "org-a"})
+        self.assertIsNone(err)
+        self.assertEqual((blank_defaults["application_id"], blank_defaults["tool_id"]), ("", ""))
         self.assertIn("要给 user_id", cp.prefill_key_create({})[1])
 
         values, err = cp.prefill_key_revoke({"id": "k1"})
@@ -268,7 +279,6 @@ class PrefillsTests(unittest.TestCase):
 
     def test_key_rotate_rejects_blocked_key(self):
         conn = sqlite3.connect(self.keys)
-        conn.execute("ALTER TABLE virtual_keys ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
         conn.execute("UPDATE virtual_keys SET blocked = 1 WHERE id = 'k1'")
         conn.commit(); conn.close()
         values, err = cp.prefill_key_rotate({"id": "k1"})

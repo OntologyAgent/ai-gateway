@@ -374,12 +374,33 @@ def _models_list(raw) -> list[str]:
     return [item.strip() for item in str(raw).split(",") if item.strip()]
 
 
+_USER_LIST_TABLES = {
+    "users": ("id", "tenant_id", "kind", "login_name", "display_name", "enabled", "status"),
+    "organization_memberships": ("user_id", "organization_id", "user_role", "enabled"),
+    "team_memberships": ("team_id", "user_id", "role", "enabled"),
+    "virtual_keys": ("user_id", "enabled"),
+}
+
+
+def _user_list_schema_missing(main, conn) -> list[str]:
+    """用户目录工具所需的表/列；缺表缺列返回缺失清单（生成迁移提示）。"""
+    missing: list[str] = []
+    for table, columns in _USER_LIST_TABLES.items():
+        present = set(main._optional_columns(conn, table, columns))
+        if not set(columns).issubset(present):
+            missing.append(table)
+    return missing
+
+
 def tool_list_users(args: dict) -> dict:
     """内部用户清单（身份模型）：登录名、展示名、类型、启停、组织/团队关系与名下密钥数。"""
     main = _admin()
     path = _keys_store()
     if not path or not Path(path).exists():
-        return {"ok": False, "error": "管理面没有接身份库"}
+        return {
+            "ok": False,
+            "error": "管理面没有接身份库：请先配置 GATEWAY_KEYS_SQLITE_PATH 指向网关身份库",
+        }
     wanted_org = str(args.get("org") or "").strip()
     wanted_team = str(args.get("team") or "").strip()
     wanted_status = str(args.get("status") or "").strip()
@@ -389,6 +410,14 @@ def tool_list_users(args: dict) -> dict:
     try:
         conn = _ro(path)
         try:
+            missing = _user_list_schema_missing(main, conn)
+            if missing:
+                return {
+                    "ok": False,
+                    "error": "身份库缺少新身份模型表/列（缺："
+                    + "、".join(missing)
+                    + "），请运行迁移 admin migrate --keys <path> 补齐",
+                }
             raw_users = [
                 dict(row)
                 for row in conn.execute(
@@ -418,7 +447,10 @@ def tool_list_users(args: dict) -> dict:
         finally:
             conn.close()
     except sqlite3.Error as exc:
-        return {"ok": False, "error": "身份库缺少新身份模型表或读不了（%s）" % type(exc).__name__}
+        return {
+            "ok": False,
+            "error": "身份库读不了（%s）：请检查身份库文件是否存在、管理面是否有读权限" % type(exc).__name__,
+        }
     out = []
     for user in raw_users:
         orgs = memberships.get(user["id"], [])
@@ -1707,25 +1739,27 @@ def tool_list_keys(args: dict) -> dict:
     except sqlite3.Error as exc:
         return {"ok": False, "error": "身份库读不了（%s）" % type(exc).__name__}
     keys = []
+    expiry_column_present = "expires_at" in columns
     for row in rows:
         row["organization_id"] = row.get("organization_id")
         status = main._new_model_key_status(row, status_maps, int(now.timestamp()))
-        keys.append(
-            {
-                "id": row.get("id"),
-                "key_prefix": row.get("key_prefix"),
-                "subject_id": row.get("subject_id"),
-                "org_id": row.get("org_id"),
-                "user_id": row.get("user_id"),
-                "team_id": row.get("team_id"),
-                "project_id": row.get("project_id"),
-                "agent_id": row.get("agent_id"),
-                "is_service_account": bool(row.get("is_service_account", False)),
-                "status": status,
-                "status_text": STATUS_TEXT.get(status, status),
-                "expires_at": row.get("expires_at"),
-            }
-        )
+        item = {
+            "id": row.get("id"),
+            "key_prefix": row.get("key_prefix"),
+            "subject_id": row.get("subject_id"),
+            "org_id": row.get("org_id"),
+            "user_id": row.get("user_id"),
+            "team_id": row.get("team_id"),
+            "project_id": row.get("project_id"),
+            "agent_id": row.get("agent_id"),
+            "is_service_account": bool(row.get("is_service_account", False)),
+            "status": status,
+            "status_text": STATUS_TEXT.get(status, status),
+        }
+        # 老库缺到期列时不返回到期键，与页面列表「缺列不显示到期行」口径一致
+        if expiry_column_present:
+            item["expires_at"] = row.get("expires_at")
+        keys.append(item)
     if wanted_status:
         keys = [item for item in keys if item["status"] == wanted_status]
     return {"ok": True, "keys": keys[:50], "total": len(keys)}
@@ -2984,7 +3018,7 @@ READ_TOOLS = [
     },
     {
         "name": "list_keys",
-        "summary": "虚拟密钥清单：脱敏前缀、主体、组织、状态、到期。不含哈希与明文。最多返回 50 条，结果可能不完整，请回虚拟密钥页面核对完整列表。",
+        "summary": "虚拟密钥清单：脱敏前缀、归属类型、用户、团队、项目、Agent、组织、状态、到期。不含哈希与明文。最多返回 50 条，结果可能不完整，请回虚拟密钥页面核对完整列表。",
         "properties": {
             "status": {
                 "type": "string",

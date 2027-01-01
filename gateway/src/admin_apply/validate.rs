@@ -1327,15 +1327,18 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
         }
     }
     errors.extend(missing_key_columns(op, display.key));
-    // 想写展示字段而库里没有地方存：指名缺哪几列、怎么补。其余字段照常可改。
-    if let Some((table, missing, what)) = missing_display_columns(op, display) {
+    // 想写展示字段而库里没有地方存：指名缺哪几列、怎么补。各组并列检查，缺哪组报哪组，其余字段照常可改。
+    for (table, missing, what) in missing_display_columns(op, display) {
         let names = missing
             .iter()
             .map(|column| format!("{table}.{column}"))
             .collect::<Vec<_>>()
             .join("、");
         let (store, advice) = if table == "organizations" {
-            ("身份库", "给 organizations 表补上这一列再来")
+            (
+                "身份库",
+                "先运行 admin migrate --keys <path> 升级身份库补上这一列（或给 organizations 表补上这一列）再来",
+            )
         } else {
             ("登记库", "按 registry-schema.sql 给这张表补上这几列再来")
         };
@@ -1651,17 +1654,24 @@ impl DisplayColumns {
     }
 }
 
-/// 这条操作想写展示字段，而库里没有地方存：返回（表， 缺的列， 存不了的东西）。
+/// 这条操作想写的展示字段，按组列出库里存不了的：返回（表， 缺的列， 存不了的东西）列表。
+/// 各组并列检查，不因前面某组齐全就跳过后面的组。
 pub(super) fn missing_display_columns(
     op: &Op,
     display: DisplayColumns,
-) -> Option<(&'static str, Vec<&'static str>, &'static str)> {
-    let (table, columns, present, wants, what) = match op {
-        Op::ProviderSetSecret { .. } => (
+) -> Vec<(&'static str, Vec<&'static str>, &'static str)> {
+    let mut missing = Vec::new();
+    let mut want =
+        |table: &'static str, columns: &[&'static str], present: bool, what: &'static str| {
+            if !present {
+                missing.push((table, columns.to_vec(), what));
+            }
+        };
+    match op {
+        Op::ProviderSetSecret { .. } => want(
             "providers",
             &PROVIDER_SECRET_COLUMNS[..],
             display.provider_credentials,
-            true,
             "上游密钥的密文列",
         ),
         Op::ProviderUpsert {
@@ -1669,66 +1679,72 @@ pub(super) fn missing_display_columns(
             website,
             api_key_url,
             sort_order,
+            logo,
+            logo_color,
             ..
-        } if provider_type.is_some()
-            || website.is_some()
-            || api_key_url.is_some()
-            || sort_order.is_some() =>
-        {
-            (
-                "providers",
-                &PROVIDER_CATALOG_COLUMNS[..],
-                display.provider_catalog,
-                true,
-                "接入方目录（类型 / 官网 / 取 key / 排序）",
-            )
+        } => {
+            if provider_type.is_some()
+                || website.is_some()
+                || api_key_url.is_some()
+                || sort_order.is_some()
+            {
+                want(
+                    "providers",
+                    &PROVIDER_CATALOG_COLUMNS[..],
+                    display.provider_catalog,
+                    "接入方目录（类型 / 官网 / 取 key / 排序）",
+                );
+            }
+            if logo.is_some() || logo_color.is_some() {
+                want(
+                    "providers",
+                    &PROVIDER_DISPLAY_COLUMNS[..],
+                    display.provider,
+                    "图标与品牌色",
+                );
+            }
         }
-        Op::ProviderUpsert {
-            logo, logo_color, ..
-        } => (
-            "providers",
-            &PROVIDER_DISPLAY_COLUMNS[..],
-            display.provider,
-            logo.is_some() || logo_color.is_some(),
-            "图标与品牌色",
-        ),
         Op::EndpointUpsert {
             input_modalities,
             effort_levels,
             effort_default,
             ..
-        } => (
-            "endpoints",
-            &ENDPOINT_DISPLAY_COLUMNS[..],
-            display.endpoint,
-            input_modalities.is_some() || effort_levels.is_some() || effort_default.is_some(),
-            "多模态能力与思考档位",
-        ),
-        Op::OrgUpsert { name: Some(_), .. } => (
-            "organizations",
-            &ORG_DISPLAY_COLUMNS[..],
-            display.org_name,
-            true,
-            "组织展示名",
-        ),
-        Op::OrgUpsert {
-            contact_name: Some(_),
-            ..
+        } => {
+            if input_modalities.is_some() || effort_levels.is_some() || effort_default.is_some() {
+                want(
+                    "endpoints",
+                    &ENDPOINT_DISPLAY_COLUMNS[..],
+                    display.endpoint,
+                    "多模态能力与思考档位",
+                );
+            }
         }
-        | Op::OrgUpsert {
-            contact_email: Some(_),
+        Op::OrgUpsert {
+            name,
+            contact_name,
+            contact_email,
             ..
-        } => (
-            "organizations",
-            &ORG_CONTACT_COLUMNS[..],
-            display.org_contact,
-            true,
-            "组织联系人",
-        ),
-        _ => return None,
-    };
-    // 缺其中任何一列，整组都当没有：一次把整组的列列全，省得补了一列又被下一列拦住
-    (wants && !present).then(|| (table, columns.to_vec(), what))
+        } => {
+            if name.is_some() {
+                want(
+                    "organizations",
+                    &ORG_DISPLAY_COLUMNS[..],
+                    display.org_name,
+                    "组织展示名",
+                );
+            }
+            if contact_name.is_some() || contact_email.is_some() {
+                want(
+                    "organizations",
+                    &ORG_CONTACT_COLUMNS[..],
+                    display.org_contact,
+                    "组织联系人",
+                );
+            }
+        }
+        _ => {}
+    }
+    missing
 }
 
 /// 图标名：前端按它查本地的图标集，所以只卡形状、不限定取值——加一枚图标不该要求网关发版，

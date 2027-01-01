@@ -97,7 +97,7 @@ const VALID_SAMPLES = {
   provider_disable: { values: { id: "deepseek" } },
   endpoint_upsert: { values: { id: "ds-anthropic-1", provider_id: "deepseek", model_name: "deepseek-flash", native_format: "anthropic_messages", upstream_model: "deepseek-flash", base_url: "https://api.deepseek.com/anthropic", model_kind: "chat", priority: "100", enabled: "true", context_window: "128000", input_modalities: "text,image" } },
   endpoint_disable: { values: { id: "ds-anthropic-1" } },
-  key_create: { values: { user_id: "user-1", organization_id: "org-fin", project_id: "payment-gateway", note: "回归密钥" } },
+  key_create: { values: { user_id: "user-1", organization_id: "org-fin", project_id: "payment-gateway", application_id: "payment-ui", tool_id: "billing-bot", note: "回归密钥" } },
   key_revoke: { values: { id: "k-1" } },
   key_rotate: {
     values: { target: "k-1", grace_hours: "72", project_id: "payment-gateway", application_id: "", tool_id: "", note: "轮换回归", new_expires_at: "" },
@@ -373,6 +373,8 @@ test("AC-2 代表类别：密钥/订阅/配额/模型组页面与对话产出同
     tool_id: "billing-bot",
     note: "回归密钥",
   }));
+  assert.equal(keyOutcome.ops[0].application_id, "payment-ui", "两线签发的 key.create 带默认应用");
+  assert.equal(keyOutcome.ops[0].tool_id, "billing-bot", "两线签发的 key.create 带默认工具");
 
   // 订阅账单/绑定/解绑：两条线都走 subscriptions 的共享构建函数，样本必须逐字段一致
   const billValues = { period: "2026-12", holding_id: "sub-1", amount: "12.5", invoice_ref: "INV-1", note: "对账" };

@@ -79,6 +79,19 @@ class AcCoverageTests(unittest.TestCase):
         self.assertTrue(MOD.touches_product_code(["aigateway-admin/server/main.py"]))
         self.assertFalse(MOD.touches_product_code(["docs/workflow.md", "scripts/check-ac-coverage.py", "orca.yaml"]))
 
+    def test_tests_only_files_are_not_product_code(self) -> None:
+        # PR #489 仅改测试：Rust 模块内测试与集成测试目录
+        self.assertFalse(
+            MOD.touches_product_code(["gateway/src/migrate/tests.rs", "gateway/tests/migrate.rs"])
+        )
+        self.assertFalse(MOD.touches_product_code(["gateway/src/admin_apply/tests/agent_write_tests.rs"]))
+        self.assertFalse(MOD.touches_product_code(["gateway/src/usage/foo_tests.rs"]))
+
+    def test_product_code_with_test_files_still_counts(self) -> None:
+        self.assertTrue(
+            MOD.touches_product_code(["gateway/src/migrate/tests.rs", "gateway/src/migrate.rs"])
+        )
+
     def test_no_ac_in_issue_fails(self) -> None:
         errors = MOD.check_coverage("只有描述没有编号", GOOD_PLAN)
         self.assertEqual(len(errors), 1)

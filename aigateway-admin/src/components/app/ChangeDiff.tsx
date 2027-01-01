@@ -3,6 +3,27 @@ import { utcStamp } from "@/lib/time";
 import { changedFields, fieldLabel, formatValue, opLabels, operationLabel } from "@/components/app/changeFormat";
 import type { ChangeImpactInfo, ChangeRow } from "@/lib/changes";
 import { modelGroupChangeLines } from "@/lib/impact";
+import { keyTypeOf, keyTypeText } from "@/lib/keys";
+
+/** 签发密钥的归属摘要：用 changes[].after 的归属字段（owner_project_id 即项目）拼出类型与明细。 */
+function keyOwnershipOf(after: Record<string, unknown> | null | undefined) {
+  const text = (value: unknown) => (typeof value === "string" && value ? value : null);
+  const user = text(after?.user_id);
+  const team = text(after?.team_id);
+  const project = text(after?.owner_project_id) || text(after?.project_id);
+  const agent = text(after?.agent_id);
+  const organization = text(after?.organization_id);
+  const serviceAccount = after?.service_account === true;
+  const type = keyTypeOf({ user_id: user, team_id: team, agent_id: agent, is_service_account: serviceAccount });
+  const detail = [
+    user ? "用户 " + user : "",
+    team ? "团队 " + team : "",
+    project ? "项目 " + project : "",
+    agent ? "Agent " + agent : "",
+    organization ? "组织 " + organization : "",
+  ].filter(Boolean).join("、");
+  return { typeText: type === "unknown" ? "" : keyTypeText(type), detail };
+}
 
 /** M2.8 / M8.2 的影响面：模型组、组织、密钥数量。
  *
@@ -38,14 +59,26 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
       <div className="space-y-1.5 rounded-ctl border border-border bg-white/60 px-3 py-2.5 text-[length:var(--text-table)] leading-relaxed text-ink-2">
         {impact.key_ops.map((item) => {
           const change = changes.find((row) => row.op === item.op && row.id === item.id);
-          const expiry = (change?.after as Record<string, unknown> | null | undefined)?.expires_at;
+          const after = change?.after as Record<string, unknown> | null | undefined;
+          const expiry = after?.expires_at;
+          const ownership = item.op === "key.create" ? keyOwnershipOf(after) : null;
           return (
             <div key={item.op + item.id}>
               {item.op === "key.create" ? (
                 <>
-                  <span className="text-faint">在主体 </span>
-                  <b className="font-mono font-medium">{item.subject_id}</b>
-                  <span className="text-faint"> 下签发一把密钥</span>
+                  <span className="text-faint">签发 </span>
+                  {ownership?.typeText ? (
+                    <>
+                      <b className="font-medium">{ownership.typeText}</b>
+                      <span className="text-faint"> </span>
+                    </>
+                  ) : null}
+                  <span className="text-faint">密钥</span>
+                  {ownership?.detail ? (
+                    <span className="text-ink-2">：{ownership.detail}</span>
+                  ) : item.subject_id ? (
+                    <span className="text-ink-2">：{item.subject_id}</span>
+                  ) : null}
                 </>
               ) : item.op === "key.set_expiry" ? (
                 <>
@@ -101,7 +134,7 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
           {onlyCreating
             ? "签发后立刻可用，不需要重载。明文只在签发成功时显示这一次。"
             : rotating
-              ? "轮换：新密钥立刻可用，明文只在成功后显示这一次；旧密钥在宽限期结束前仍可用，到点自动认证失败，不需要重载。"
+              ? "轮换：新密钥立刻可用，明文只在成功后显示这一次；旧密钥在宽限期结束前仍可用，到点自动认证失败，不需要重载；原到期更早时保持原到期，不延长。"
               : settingExpiry
                 ? "改到期后立即生效，不需要重载；到这一刻这把密钥自动认证失败。"
                 : revokingLive
@@ -126,7 +159,7 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
           <b className="font-semibold tabular-nums">{changes.length}</b>
           <span className="text-faint"> 条改动：不涉及模型组与密钥，确认后立即生效，不需要重载网关。</span>
         </div>
-        <p className="text-[length:var(--text-caption)] text-faint">停用条目只影响后续新签发密钥的默认项目引用校验，已签发密钥照常可用。</p>
+        <p className="text-[length:var(--text-caption)] text-faint">停用条目只影响后续新签发密钥的默认应用／工具引用校验，已签发密钥照常可用。</p>
       </div>
     );
   }

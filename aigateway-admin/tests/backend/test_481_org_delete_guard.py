@@ -2165,6 +2165,13 @@ class OrgDeleteGuardTests(unittest.IsolatedAsyncioTestCase):
         self._assert_no_identifiers(visible_payload, out_of_scope, "绑定组织管理员可见行载荷")
         for field in attribution_fields:
             self.assertNotIn('"' + field + '"', visible_payload, f"可见行不得出现归属/来源字段 {field}")
+        # QA 裁定 8289820702 A：多组织可见行仅呈现本组织范围，scope[] 隐藏范围外组织编号；
+        # ops[].organization_id 如出现不得为范围外组织。
+        row_scope_text = json.dumps(row.get("scope"), ensure_ascii=False)
+        self._assert_no_identifiers(row_scope_text, ["org-x-481"], "绑定组织管理员可见行 scope 不得含范围外组织")
+        self.assertIn("org-y-481", row_scope_text, "本组织 range 保持可见")
+        self.assertNotIn('"organization_id": "org-x-481"', json.dumps(row.get("ops"), ensure_ascii=False),
+                         "ops[].organization_id 不得呈现范围外组织编号")
 
     async def test_attribution_bound_org_admin_masks_cross_scope_snapshot_on_multi_scope_audit_row(self):
         # 多组织 scope 的成功删除审计行：scope 与本组织有交集，对绑定管理员仍可见、行数不变，
@@ -2250,6 +2257,11 @@ class OrgDeleteGuardTests(unittest.IsolatedAsyncioTestCase):
         multi_changes = json.dumps(multi.get("changes") or [], ensure_ascii=False)
         self.assertIn("u-y-481@org-y-481", multi_changes, "本组织 scope 内条目保持可见")
         self._assert_no_identifiers(multi_changes, out_of_scope, "绑定组织管理员多组织可见行 changes")
+        multi_scope_text = json.dumps(multi.get("scope"), ensure_ascii=False)
+        self._assert_no_identifiers(multi_scope_text, ["org-x-481"], "多组织可见行 scope 不得含范围外组织")
+        self.assertIn("org-y-481", multi_scope_text, "本组织范围保持可见")
+        self.assertNotIn('"organization_id": "org-x-481"', json.dumps(multi.get("ops"), ensure_ascii=False),
+                         "多组织可见行 ops[].organization_id 不得呈现范围外组织编号")
         bound_text = json.dumps(bound.json(), ensure_ascii=False)
         for field in attribution_fields:
             self.assertNotIn('"' + field + '"', bound_text, f"可见行不得出现归属/来源字段 {field}")

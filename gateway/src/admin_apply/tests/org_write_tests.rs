@@ -2201,3 +2201,232 @@ async fn legacy_dictionary_preview_rejects_and_leaves_no_table_or_rows() {
     .unwrap();
     assert_eq!(leftovers, 0, "预览被拒后不得建表或写库");
 }
+
+/// #140：停用组织修改或清空模型上限（规范化后有变化）在预览拒绝并提示先启用，零变化零审计；
+/// 启用组织时不修改模型名单照常成功；新建组织可同时设置模型上限。
+#[tokio::test]
+async fn disabled_org_models_change_or_clear_rejected_at_preview_but_enable_without_models_allowed()
+{
+    let registry = registry_pool().await;
+    let keys = org_full_keys_pool().await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    assert!(display.org_models, "夹具应含 organizations.models 列");
+    sqlx::query(
+        "INSERT INTO organizations (id, tenant_id, kind, enabled, name, cost_center, contact_name, contact_email, models) \
+         VALUES ('org-off-140', 't1', 'internal', 0, '停用组织', 'CC-140', '张三', 'owner-140@example.com', '[\"m-alpha\", \"m-beta\"]')",
+    )
+    .execute(&keys)
+    .await
+    .unwrap();
+    let original = Some((
+        false,
+        Some("停用组织".to_string()),
+        Some("CC-140".to_string()),
+        Some("张三".to_string()),
+        Some("owner-140@example.com".to_string()),
+        Some(serde_json::json!(["m-alpha", "m-beta"])),
+    ));
+
+    for (change_id, models) in [
+        ("c_off_models_modify", Some(vec!["m-alpha"])),
+        ("c_off_models_clear", Some(vec![])),
+    ] {
+        let op = org_full(
+            "org-off-140",
+            "internal",
+            Some("停用组织"),
+            Some("CC-140"),
+            Some("张三"),
+            Some("owner-140@example.com"),
+            models.as_deref(),
+        );
+        let (report, _) = plan_keys(&keys, &change(change_id, vec![op]), display, false)
+            .await
+            .unwrap();
+        assert!(
+            !report.ok,
+            "停用组织修改或清空模型上限应预览拒绝：{change_id}"
+        );
+        let text = report.errors.join("；");
+        assert!(text.contains("启用"), "拒绝文案要提示先启用组织：{text}");
+        assert!(text.contains("模型"), "拒绝文案要说明模型上限：{text}");
+        assert!(text.contains("org-off-140"), "{text}");
+        assert_eq!(
+            org_full_row(&keys, "org-off-140").await,
+            original,
+            "预览被拒零变化"
+        );
+        assert_eq!(audit_rows(&registry).await, 0, "预览被拒不写审计");
+    }
+
+    // 规范化名单不变（顺序不同）不算修改：允许保存其他字段
+    let reordered = org_full(
+        "org-off-140",
+        "internal",
+        Some("停用组织·改名"),
+        Some("CC-140"),
+        Some("张三"),
+        Some("owner-140@example.com"),
+        Some(&["m-beta", "m-alpha"]),
+    );
+    let (same_plan, _) = plan_keys(
+        &keys,
+        &change("c_off_same_models", vec![reordered.clone()]),
+        display,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(
+        same_plan.ok,
+        "规范化名单不变不算修改：{:?}",
+        same_plan.errors
+    );
+    let applied = apply_keys(
+        &registry,
+        &keys,
+        &change("c_off_same_models", vec![reordered]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(applied.ok, "{:?}", applied.errors);
+    assert!(!applied.reload_required, "身份库改动免重载");
+    assert_eq!(
+        org_full_row(&keys, "org-off-140").await.expect("row").1,
+        Some("停用组织·改名".to_string())
+    );
+
+    // 启用组织：不修改模型名单（models 不传）照常成功，模型名单保留
+    let enabled = org_full(
+        "org-off-140",
+        "internal",
+        Some("停用组织·改名"),
+        Some("CC-140"),
+        Some("张三"),
+        Some("owner-140@example.com"),
+        None,
+    );
+    let applied_enable = apply_keys(
+        &registry,
+        &keys,
+        &change("c_off_enable", vec![enabled]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(applied_enable.ok, "{:?}", applied_enable.errors);
+    let row = org_full_row(&keys, "org-off-140").await.expect("row");
+    assert!(row.0, "启用成功");
+    assert_eq!(
+        row.5,
+        Some(serde_json::json!(["m-alpha", "m-beta"])),
+        "启用不清空模型名单"
+    );
+
+    // 停用组织模型上限为 NULL 时，提交空名单不算修改（规范化后等价）
+    sqlx::query("UPDATE organizations SET enabled = 0, models = NULL WHERE id = 'org-off-140'")
+        .execute(&keys)
+        .await
+        .unwrap();
+    let null_to_empty = org_full(
+        "org-off-140",
+        "internal",
+        Some("停用组织·改名"),
+        Some("CC-140"),
+        Some("张三"),
+        Some("owner-140@example.com"),
+        Some(&[]),
+    );
+    let (null_plan, _) = plan_keys(
+        &keys,
+        &change("c_off_null_empty", vec![null_to_empty]),
+        display,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(
+        null_plan.ok,
+        "NULL 与空名单同视为未设置，不算修改：{:?}",
+        null_plan.errors
+    );
+}
+
+/// #140：新建组织可同时设置模型上限；已有启用组织可修改与清空模型上限。
+#[tokio::test]
+async fn new_org_with_models_and_enabled_org_models_edits_are_saved() {
+    let registry = registry_pool().await;
+    let keys = org_full_keys_pool().await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+
+    let created = org_full(
+        "org-new-140",
+        "internal",
+        Some("新组织"),
+        None,
+        None,
+        None,
+        Some(&["m-alpha"]),
+    );
+    let applied = apply_keys(
+        &registry,
+        &keys,
+        &change("c_new_models", vec![created]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(applied.ok, "{:?}", applied.errors);
+    assert!(!applied.reload_required);
+    assert_eq!(
+        org_full_row(&keys, "org-new-140").await.expect("row").5,
+        Some(serde_json::json!(["m-alpha"]))
+    );
+
+    let changed = org_full(
+        "org-new-140",
+        "internal",
+        Some("新组织"),
+        None,
+        None,
+        None,
+        Some(&["m-alpha", "m-beta"]),
+    );
+    let applied_change = apply_keys(
+        &registry,
+        &keys,
+        &change("c_new_models_2", vec![changed]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(applied_change.ok, "{:?}", applied_change.errors);
+    assert_eq!(
+        org_full_row(&keys, "org-new-140").await.expect("row").5,
+        Some(serde_json::json!(["m-alpha", "m-beta"]))
+    );
+
+    let cleared = org_full(
+        "org-new-140",
+        "internal",
+        Some("新组织"),
+        None,
+        None,
+        None,
+        Some(&[]),
+    );
+    let applied_clear = apply_keys(
+        &registry,
+        &keys,
+        &change("c_new_models_3", vec![cleared]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(applied_clear.ok, "{:?}", applied_clear.errors);
+    assert_eq!(
+        org_full_row(&keys, "org-new-140").await.expect("row").5,
+        Some(serde_json::json!([]))
+    );
+}

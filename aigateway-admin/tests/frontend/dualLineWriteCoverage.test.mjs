@@ -123,7 +123,7 @@ const VALID_SAMPLES = {
   tracking_proposal_ignore: { values: { proposal_id: "tp_1", title: "提案", reason: "无需处理" } },
   tracking_proposal_reject: { values: { proposal_id: "tp_1", title: "提案", reason: "价格不实" } },
   tracking_run: { values: { provider_id: "deepseek", source_id: "pricing" } },
-  quota_upsert: { values: { scope_kind: "org", scope_id: "org-fin", period: "month", max_requests: "100", max_tokens: "1000", max_amount_micros: "5000000", rpm: "10", limit_mode: "hard", overage_action: "reject", reason: "预算" } },
+  quota_upsert: { values: { scope_kind: "org", scope_id: "org-fin", period: "month", max_requests: "100", max_tokens: "1000", max_amount: "5", rpm: "10", limit_mode: "hard", overage_action: "reject", reason: "预算" } },
   quota_remove: { values: { scope_kind: "org", scope_id: "org-fin" } },
   model_group_upsert: { values: { id: "deepseek-chat", display_name: "聊天", description: "默认组", published: "true", sort_strategy: "priority", sort_order: "10", default_context_window: "128000", default_max_output_tokens: "8192", visibility_mode: "all", visible_orgs: "" } },
   key_set_allowed_models: { values: { id: "k-1", allowed_models: "deepseek-chat, deepseek-flash" } },
@@ -389,13 +389,13 @@ test("AC-2 代表类别：密钥/订阅/配额/模型组页面与对话产出同
   const unbindOutcome = await buildChatFormOutcome("plan_subscription_binding_remove", { holding_id: "sub-1", scope_kind: "provider_id", scope_value: "deepseek" });
   assert.deepEqual(unbindOutcome.ops[0], buildUnbindOp("sub-1", "provider_id", "deepseek"));
 
-  // 配额：页面表单以美元填写金额，对话表单以 1e-6 单位填写；同一配额落库操作应一致
+  // 配额：页面与对话都按美元填写金额（#140 共享配额契约）；同一配额落库操作应一致
   const quotaDraft = { ...emptyQuotaDraft(), maxRequests: "100", maxTokens: "1000", maxAmount: "5", rpm: "10", limitMode: "hard", overageAction: "reject", reason: "预算" };
   const pageQuota = buildQuotaUpsertOp("org", "org-fin", quotaDraft);
   assert.equal(pageQuota.ok, true, JSON.stringify(pageQuota));
   const chatQuota = await buildChatFormOutcome("plan_quota_upsert", {
     scope_kind: "org", scope_id: "org-fin", period: "month", max_requests: "100", max_tokens: "1000",
-    max_amount_micros: "5000000", rpm: "10", limit_mode: "hard", overage_action: "reject", reason: "预算",
+    max_amount: "5", rpm: "10", limit_mode: "hard", overage_action: "reject", reason: "预算",
   });
   assert.equal(chatQuota.type, "pending");
   assert.deepEqual(chatQuota.ops[0], pageQuota.op);

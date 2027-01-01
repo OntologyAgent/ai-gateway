@@ -272,11 +272,18 @@ class WriteKindsCoverageTests(unittest.TestCase):
     def test_quota_chat_validation_rejects_bad_samples_and_v12_refs(self) -> None:
         base = {
             "scope_kind": "org", "scope_id": "org-a", "period": "month",
-            "max_requests": "100", "max_amount_micros": "5000000", "limit_mode": "hard",
+            "max_requests": "100", "max_amount": "5.0", "limit_mode": "hard",
             "overage_action": "reject", "reason": "预算",
         }
         self.assertEqual(chat_write.validate_values("quota_upsert", base), [])
-        for overrides in ({"max_requests": "-2"}, {"max_amount_micros": "abc"}, {"reason": "r" * 257}, {"scope_kind": "weird"}):
+        for overrides in (
+            {"max_requests": "-2"},
+            {"max_amount": "abc"},
+            {"max_amount": "1.0000001"},
+            {"max_amount_micros": "5000000"},
+            {"reason": "r" * 257},
+            {"scope_kind": "weird"},
+        ):
             with self.subTest(overrides=overrides):
                 self.assertTrue(chat_write.validate_values("quota_upsert", {**base, **overrides}))
         with TemporaryDirectory() as tmp:
@@ -512,7 +519,19 @@ class RepresentativeChangeFlowTests(unittest.IsolatedAsyncioTestCase):
 
         async def fake_run_admin(doc, plan_only):
             self.run_admin_calls.append((doc, plan_only))
-            return self.plan_result if plan_only else self.apply_result
+            code, report, detail, secret = self.plan_result if plan_only else self.apply_result
+            ops = [op for op in (doc.get("ops") or []) if isinstance(op, dict)]
+            # #140 共享配额契约：仅组织层/密钥层配额变更时网关报 reload_required=false
+            if (
+                isinstance(report, dict)
+                and ops
+                and all(
+                    op.get("op") in ("quota.upsert", "quota.remove") and op.get("scope_kind") in ("org", "key")
+                    for op in ops
+                )
+            ):
+                report = {**report, "reload_required": False}
+            return code, report, detail, secret
 
         async def fake_gateway_reload():
             return {"called": True, "ok": True, "detail": None}
@@ -629,7 +648,14 @@ class RepresentativeChangeFlowTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(applied.json()["exit_code"], 0)
                     self.assertEqual(self.run_admin_calls[-1][0]["actor"], self.root_id)
                     self.assertEqual(self.run_admin_calls[-1][0]["ops"], ops)
-                    main._record_reload.assert_awaited()
+                    if ops[0]["op"] == "quota.upsert" and ops[0].get("scope_kind") in ("org", "key"):
+                        # #140 共享配额契约：组织层/密钥层配额免重载、不写重载审计
+                        self.assertFalse(body["report"]["reload_required"])
+                        self.assertEqual(body["confirm"]["reload"], "不需要重载")
+                        self.assertFalse(applied.json()["reload"]["called"])
+                        main._record_reload.assert_not_awaited()
+                    else:
+                        main._record_reload.assert_awaited()
                     replay = await self.client.post(
                         "/api/change/apply",
                         json={"change_token": token},

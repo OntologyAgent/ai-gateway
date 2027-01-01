@@ -1286,13 +1286,14 @@ class TeamLifecycle484Tests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(audits[change_ids[key]]["scope"], "", key)
 
         # 绑定组织管理员 A：/api/changes 只看到本组织团队审计（含迁移并集）；看不到 org-b 专属与独立团队。
+        # #143 K6：受限角色响应 scope 只留可见组织；DB admin_changes.scope 仍为原始 "org-a,org-b"（见上方审计库断言）。
         self._use("acct-orgadmin-a", "orgadmin-a")
         rows_a = self._changes_by_id((await self.client.get("/api/changes?limit=200")).json())
         for key in ("created", "edited", "migrated", "deleted"):
             self.assertIn(change_ids[key], rows_a, key)
+            self.assertEqual(rows_a[change_ids[key]]["scope"], ["org-a"], key)
         for key in ("disabled", "enabled", "free_created", "free_disabled", "free_enabled", "free_deleted"):
             self.assertNotIn(change_ids[key], rows_a, key)
-        self.assertEqual(rows_a[change_ids["migrated"]]["scope"], ["org-a", "org-b"])
         timeline_a = (await self.client.get("/api/teams/tm-audit-created")).json()["timeline"]
         self.assertTrue(
             any(
@@ -1314,6 +1315,8 @@ class TeamLifecycle484Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(change_ids["enabled"], rows_b)
         for key in ("created", "edited", "deleted", "free_created", "free_deleted"):
             self.assertNotIn(change_ids[key], rows_b, key)
+        for key in ("migrated", "disabled", "enabled"):
+            self.assertEqual(rows_b[change_ids[key]]["scope"], ["org-b"], "#143 K6：B 视角只留可见组织 " + key)
         timeline_b = (await self.client.get("/api/teams/tm-b")).json()["timeline"]
         for key in ("disabled", "enabled"):
             self.assertTrue(
@@ -1343,6 +1346,9 @@ class TeamLifecycle484Tests(unittest.IsolatedAsyncioTestCase):
         rows_root = self._changes_by_id((await self.client.get("/api/changes?limit=200")).json())
         for key, cid in change_ids.items():
             self.assertIn(cid, rows_root, key)
+        self.assertEqual(rows_root[change_ids["migrated"]]["scope"], ["org-a", "org-b"], "平台超管保留原始并集 scope")
+        self.assertEqual(rows_root[change_ids["created"]]["scope"], ["org-a"], "平台超管保留原始单组织 scope")
+        self.assertEqual(rows_root[change_ids["free_created"]]["scope"], [], "独立团队 scope 为空")
 
         # 团队管理员（org_member）无变更来源：/api/changes 403，团队详情时间线不含 change 事件。
         self._use("acct-teama", "teamadmin-a")

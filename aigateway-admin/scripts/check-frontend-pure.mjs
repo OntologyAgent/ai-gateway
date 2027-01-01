@@ -101,6 +101,7 @@ import "../tests/frontend/keyExpiryEdit210.test.mjs";
 import "../tests/frontend/keyRotation.test.mjs";
 import "../tests/frontend/dictionaryMaintenance.test.mjs";
 import "../tests/frontend/singleKeyRevoke.test.mjs";
+import "../tests/frontend/keyOwnership144.test.mjs";
 import "../tests/frontend/orgAdminProtection.test.mjs";
 
 test("编号与时间正则的边界", () => {

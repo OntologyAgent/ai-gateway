@@ -16,12 +16,14 @@ import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { QuotaFormSheet } from "@/components/app/QuotaFormSheet";
 import { BatchActionBar } from "@/components/app/BatchActionBar";
 import {
+  allowedModelsListText,
   fetchKeys,
   fmtTimeShort,
   keyStatusText,
   keyStatusTone,
   keyTypeOf,
   keyTypeText,
+  splitAllowedModels,
   subjectKindText,
   usageUnavailableWhy,
   type KeyFilter,
@@ -312,16 +314,21 @@ export function Keys() {
                           {k.expires_at === null ? "永不过期" : fmtTimeShort(k.expires_at)}
                         </div>
                       ) : null}
-                      {[k.default_project_id, k.default_application_id, k.default_tool_id].some(Boolean) || k.note || (k.allowed_models?.length ?? 0) > 0 ? (
-                        <div className="max-w-full truncate text-[length:var(--text-table)]" title={[k.default_project_id, k.default_application_id, k.default_tool_id, k.note].filter(Boolean).join(" · ")}>
-                          <span className="text-faint">
-                            {[k.default_project_id, k.default_application_id, k.default_tool_id].filter(Boolean).join(" · ")}
-                            {[k.default_project_id, k.default_application_id, k.default_tool_id].some(Boolean) && k.note ? " · " : ""}
-                            {(k.allowed_models?.length ?? 0) > 0 ? (k.note ? " · " : "") + "模型限制：" + (k.allowed_models ?? []).join(",") : ""}
-                          </span>
-                          {k.note ? <span className="text-ink-2">{k.note}</span> : null}
-                        </div>
-                      ) : null}
+                      {(() => {
+                        const defaults = [k.default_project_id, k.default_application_id, k.default_tool_id].filter(Boolean).join(" · ");
+                        const modelsText = allowedModelsListText(k.allowed_models);
+                        const summary = [defaults, modelsText].filter(Boolean).join(" · ");
+                        if (!summary && !k.note) return null;
+                        return (
+                          <div className="max-w-full truncate text-[length:var(--text-table)]" title={[defaults, modelsText, k.note].filter(Boolean).join(" · ")}>
+                            <span className="text-faint">
+                              {summary}
+                              {summary && k.note ? " · " : ""}
+                            </span>
+                            {k.note ? <span className="text-ink-2">{k.note}</span> : null}
+                          </div>
+                        );
+                      })()}
                     </TableCell>
                     <TableCell className="py-3 align-top text-[length:var(--text-table)] text-ink-2">
                       <div className="mb-1 text-[length:var(--text-table)] text-faint">{keyTypeText(keyTypeOf(k))}</div>
@@ -557,7 +564,7 @@ export function Keys() {
             <Button className="bg-primary" onClick={() => {
               const row = modelsFor;
               if (!row) return;
-              const allowed = modelsText.split(",").map((s) => s.trim()).filter(Boolean);
+              const allowed = splitAllowedModels(modelsText);
               setModelsFor(null);
               setPending({
                 title: "设置密钥可用模型 " + (row.key_prefix ? row.key_prefix + "…" : row.id),

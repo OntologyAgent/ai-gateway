@@ -13,22 +13,24 @@ def build(prefills: dict) -> dict:
     return {
         "org_upsert": {
             "title": "新建 / 修改组织",
-            "description": "编号、类型建好后不可改；改已有组织只能改展示名、成本中心与启用状态，联系人、模型上限保留原值，不在对话修改。填完先预览，确认后才落库。",
+            "description": "编号、类型建好后不可改；可维护展示名、成本中心、模型上限与启用状态；联系人保留原值，不在对话修改。可用模型留空保存即清空组织层限制，旧库缺列须先迁移。填完先预览，确认后才落库。",
             "op": "org.upsert",
             "prefill": prefills["prefill_org_upsert"],
-            "summary": "新建组织或改已有组织的展示名 / 成本中心 / 启用状态。出表单，不写库。",
+            "summary": "新建组织或改已有组织的展示名 / 成本中心 / 模型上限与启用状态。出表单，不写库。",
             "properties": {
                 "id": {"type": "string", "description": "组织编号"},
                 "cost_center": {"type": "string", "description": "财务成本中心编码，可空"},
+                "models": {"type": "string", "description": "可用模型上限（逗号分隔），留空清空组织层限制"},
             },
             "required": ["id"],
-            "hidden": ("contact_name", "contact_email"),
+            "hidden": ("contact_name", "contact_email", "models_supported"),
             "fields": [
                 _field("id", "组织编号", required=True, placeholder="org-fin"),
                 _field("kind", "类型", required=True, kind="select", options=(("internal", "内部"), ("external", "外部"))),
                 _field("enabled", "启用", kind="checkbox"),
                 _field("name", "展示名", placeholder="财务部"),
                 _field("cost_center", "成本中心（可选）", placeholder="CC-1001", help_text="财务成本中心编码，最长 64 字；留空清空"),
+                _field("models", "可用模型上限（可选）", placeholder="例如 deepseek-flash, deepseek-v4-pro", help_text="逗号分隔的模型组名单；留空保存即清空组织层限制；旧库缺列须先迁移"),
             ],
         },
         "org_disable": {

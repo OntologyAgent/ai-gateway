@@ -280,6 +280,9 @@ def _validate_org_upsert(values: dict, errors: _Errors, *, partial: bool = False
         errors.add("cost_center", "成本中心 最长 64 个字（现在 %d 个）" % len(center))
     if _control_chars(center):
         errors.add("cost_center", "成本中心 不能包含控制字符")
+    for item in _split_csv(_text(values, "models")):
+        if not _PATH_ID_RE.fullmatch(item):
+            errors.add("models", "可用模型名称非法：" + item)
 
 
 def _validate_dictionary(values: dict, errors: _Errors, *, partial: bool = False) -> None:
@@ -1040,8 +1043,24 @@ def _validate_quota_upsert(values: dict, errors: _Errors, *, partial: bool = Fal
     scope_id = _trim(values, "scope_id")
     if scope_id and len(scope_id) > 64:
         errors.add("scope_id", "范围对象编号 最长 64 个字")
+    legacy_amount = _trim(values, "max_amount_micros")
+    if legacy_amount:
+        errors.add(
+            "max_amount_micros",
+            "金额上限字段已改为 max_amount（美元文本，最多 6 位小数），不再接受 max_amount_micros",
+        )
+    amount_text = _trim(values, "max_amount")
+    if amount_text:
+        if amount_text in ("-1", "0"):
+            pass
+        elif not re.fullmatch(r"\d+(?:\.\d{1,6})?", amount_text):
+            errors.add("max_amount", "金额上限要是美元数字，最多 6 位小数（留空继承 / 0 禁止 / -1 不限）")
+        else:
+            whole_text, _, frac_text = amount_text.partition(".")
+            micros = int(whole_text) * 1_000_000 + int((frac_text or "").ljust(6, "0"))
+            if micros > 9_007_199_254_740_991:
+                errors.add("max_amount", "金额上限超出可表示范围")
     for key, label in (
-        ("max_amount_micros", "金额上限"),
         ("max_tokens", "令牌上限"),
         ("max_requests", "请求上限"),
         ("rpm", "每分钟请求数"),
@@ -1051,13 +1070,12 @@ def _validate_quota_upsert(values: dict, errors: _Errors, *, partial: bool = Fal
         text = _trim(values, key)
         if not text:
             continue
-        try:
-            number = int(text)
-        except ValueError:
+        if not re.fullmatch(r"-?\d+", text):
             errors.add(key, label + " 要是整数（留空继承 / 0 禁止 / -1 不限）")
             continue
-        if number < -1:
-            errors.add(key, label + " 只能是 -1、0 或正整数")
+        number = int(text)
+        if number < -1 or number > 9_007_199_254_740_991:
+            errors.add(key, label + " 只能是 -1（不限）、0（禁止）或正整数（不超过安全整数上限）")
     reason = _text(values, "reason")
     if len(reason) > 256:
         errors.add("reason", "理由 最长 256 个字（现在 %d 个）" % len(reason))

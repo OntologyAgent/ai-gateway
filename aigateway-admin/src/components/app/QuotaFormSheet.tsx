@@ -118,7 +118,7 @@ export function QuotaFormSheet({
         <SheetHeader className="border-b border-border px-5 py-4">
           <SheetTitle className="text-[length:var(--text-sheet-title)]">配置配额与预算</SheetTitle>
           <SheetDescription className="text-[length:var(--text-table)] text-muted-foreground">
-            按周期限制请求数、令牌数、金额与速率；留空表示继承上级，0 表示禁止，-1 表示不限。保存后按预览确认落库，生效需要网关重载（确认后会自动重载）。
+            按周期限制请求数、令牌数、金额与速率；留空表示继承上级（组织是顶层，表示不设组织层限制），0 表示禁止，-1 表示不限。保存后按预览确认落库：组织层与密钥层配额保存后下一次请求立即生效、不需要重载；团队、团队成员、项目、用户、Agent 等其他作用域仍需重载（确认后会自动重载）。
           </SheetDescription>
         </SheetHeader>
 

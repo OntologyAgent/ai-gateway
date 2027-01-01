@@ -4,6 +4,7 @@ import { orgKindLabel, subjectKindLabel } from "@/lib/keys";
 import { dictionaryKindText } from "@/lib/dictionary";
 import { logoGlyphLabel } from "@/components/app/ProviderLogo";
 import { utcStamp } from "@/lib/time";
+import { formatMicrosAmount } from "@/lib/money";
 
 export const fieldLabels: Record<string, string> = {
   provider_id: "接入方",
@@ -114,7 +115,7 @@ export const fieldLabels: Record<string, string> = {
   scope_kind: "范围类型",
   scope_id: "范围对象",
   period: "配额周期",
-  max_amount_micros: "金额上限（1e-6）",
+  max_amount_micros: "金额上限（美元）",
   max_tokens: "令牌上限",
   max_requests: "请求上限",
   rpm: "每分钟请求数",
@@ -318,6 +319,14 @@ export function formatValue(field: string, value: unknown, op?: string): string 
   }
   if (isPriceOp(op) && field === "plan_version" && (typeof value === "number" || typeof value === "string")) {
     return "v" + value;
+  }
+  if (op && op.startsWith("quota.") && field === "max_amount_micros" && (typeof value === "number" || typeof value === "string")) {
+    const number = Number(value);
+    if (Number.isFinite(number)) {
+      if (number === -1) return "不限";
+      if (number === 0) return "禁止";
+      return formatMicrosAmount(number, "USD");
+    }
   }
   if (field === "native_format" && typeof value === "string") return protocolLabel[value] ?? value;
   if (field === "kind" && typeof value === "string") {

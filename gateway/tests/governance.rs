@@ -986,3 +986,273 @@ async fn selected_org_visibility_sort_order_and_strategy_apply_after_reload() {
     assert_eq!(chat_completion(&gw, KEY_O2, "g3").await.status(), 404);
     drop(up);
 }
+
+// ─── #140 组织层与密钥层配额实时读取、免重载与失败放行 ─────────────────────
+
+/// 写入或覆盖一条配额策略（实时测试用，含 limit_mode / overage_action / reason）。
+async fn set_quota(
+    registry: &TempFile,
+    scope_kind: &str,
+    scope_id: &str,
+    max_requests: i64,
+    limit_mode: &str,
+    overage_action: &str,
+    reason: &str,
+) {
+    let pool = open(&registry.path).await;
+    sqlx::query(
+        "INSERT INTO quota_policies (scope_kind, scope_id, period, max_requests, limit_mode, overage_action, reason) \
+         VALUES (?1, ?2, 'total', ?3, ?4, ?5, ?6) \
+         ON CONFLICT(scope_kind, scope_id) DO UPDATE SET period = excluded.period, max_requests = excluded.max_requests, \
+         limit_mode = excluded.limit_mode, overage_action = excluded.overage_action, reason = excluded.reason",
+    )
+    .bind(scope_kind)
+    .bind(scope_id)
+    .bind(max_requests)
+    .bind(limit_mode)
+    .bind(overage_action)
+    .bind(reason)
+    .execute(&pool)
+    .await
+    .expect("seed quota policy");
+    pool.close().await;
+}
+
+async fn clear_quota(registry: &TempFile, scope_kind: &str, scope_id: &str) {
+    let pool = open(&registry.path).await;
+    sqlx::query("DELETE FROM quota_policies WHERE scope_kind = ?1 AND scope_id = ?2")
+        .bind(scope_kind)
+        .bind(scope_id)
+        .execute(&pool)
+        .await
+        .expect("clear quota policy");
+    pool.close().await;
+}
+
+async fn upstream_hits(up: &wiremock::MockServer) -> usize {
+    up.received_requests()
+        .await
+        .expect("recorded requests")
+        .len()
+}
+
+/// 组织层配额实时生效：硬限拒绝且上游零请求、软限与 hard+alert 只计数不拦截、放宽/移除后下一请求恢复；
+/// 读库失败（缺配额表）按既有配额失败放行跳过该层并留可观测日志（不含敏感信息）。
+#[tokio::test]
+async fn org_quota_applies_realtime_without_reload_and_fails_open_on_read_error() {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&up)
+        .await;
+    let registry = build_registry(&base, false).await;
+    let keys = build_keys(None).await;
+    let usage = TempFile::new("agw-gov-usage-org-realtime");
+    let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+
+    assert_eq!(messages(&gw, KEY, "g2").await.status(), 200);
+    assert_eq!(upstream_hits(&up).await, 1);
+
+    // 不重载：插入组织层硬限 0 → 下一请求立即 429 且不再打上游
+    set_quota(
+        &registry,
+        "org",
+        "o1",
+        0,
+        "hard",
+        "reject",
+        "AGW-ORG-QUOTA-REASON-140",
+    )
+    .await;
+    let denied = messages(&gw, KEY, "g2").await;
+    assert_eq!(denied.status(), 429, "组织层硬限应立即拒绝，不需要重载");
+    let denied_body = denied.text().await.expect("body");
+    assert!(denied_body.contains("quota exceeded"), "{denied_body}");
+    assert_eq!(upstream_hits(&up).await, 1, "组织层硬限拒绝时上游零请求");
+
+    // 放宽：下一请求恢复
+    set_quota(&registry, "org", "o1", 100, "hard", "reject", "放宽").await;
+    let widened = messages(&gw, KEY, "g2").await;
+    assert_eq!(widened.status(), 200, "放宽后下一请求立即恢复");
+    assert_eq!(upstream_hits(&up).await, 2);
+
+    // 移除：下一请求恢复
+    clear_quota(&registry, "org", "o1").await;
+    let removed = messages(&gw, KEY, "g2").await;
+    assert_eq!(removed.status(), 200, "移除组织配额后下一请求立即恢复");
+    assert_eq!(upstream_hits(&up).await, 3);
+
+    // 软限：只计数不拦截
+    set_quota(&registry, "org", "o1", 1, "soft", "alert", "软限").await;
+    for attempt in 0..2 {
+        let resp = messages(&gw, KEY, "g2").await;
+        assert_eq!(
+            resp.status(),
+            200,
+            "软限只计数不拦截（第 {} 次）",
+            attempt + 1
+        );
+    }
+    assert_eq!(upstream_hits(&up).await, 5);
+
+    // 硬限 + 只告警：不拦截
+    set_quota(&registry, "org", "o1", 1, "hard", "alert", "硬限只告警").await;
+    for attempt in 0..2 {
+        let resp = messages(&gw, KEY, "g2").await;
+        assert_eq!(
+            resp.status(),
+            200,
+            "硬限 + 只告警不拦截（第 {} 次）",
+            attempt + 1
+        );
+    }
+    assert_eq!(upstream_hits(&up).await, 7);
+
+    // 读库失败：缺配额表按既有配额失败放行口径跳过该层，不误判超额、不泄露内部原因
+    let pool = open(&registry.path).await;
+    sqlx::query("DROP TABLE quota_policies")
+        .execute(&pool)
+        .await
+        .expect("drop quota table");
+    pool.close().await;
+    let open_ok = messages(&gw, KEY, "g2").await;
+    assert_eq!(open_ok.status(), 200, "配额表缺失时按失败放行跳过该层");
+    let open_body = open_ok.text().await.expect("body");
+    for leak in [
+        "quota_policies",
+        "no such table",
+        "sqlite",
+        "AGW-ORG-QUOTA-REASON-140",
+    ] {
+        assert!(
+            !open_body.contains(leak),
+            "响应不得泄露内部原因 {leak}: {open_body}"
+        );
+    }
+    assert_eq!(upstream_hits(&up).await, 8);
+
+    // 可观测日志：记录错误类别，不含密钥、配额值或理由
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let log = std::fs::read_to_string(&gw.log_path).unwrap_or_default();
+    let lower = log.to_lowercase();
+    assert!(
+        lower.contains("quota") || log.contains("配额"),
+        "实时读配额失败要留可观测日志：{log}"
+    );
+    assert!(
+        lower.contains("fail")
+            || lower.contains("error")
+            || lower.contains("unavailable")
+            || lower.contains("read")
+            || lower.contains("skip")
+            || log.contains("跳过"),
+        "日志要记录错误类别：{log}"
+    );
+    assert!(!log.contains(KEY), "日志不得泄露密钥明文");
+    assert!(
+        !log.contains("AGW-ORG-QUOTA-REASON-140"),
+        "日志不得泄露配额理由或配额值"
+    );
+}
+
+/// 密钥层配额实时生效：不重载即可拒绝/放宽/移除，硬限拒绝时上游零请求。
+#[tokio::test]
+async fn key_quota_applies_realtime_without_reload() {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&up)
+        .await;
+    let registry = build_registry(&base, false).await;
+    let keys = build_lite_keys().await;
+    let usage = TempFile::new("agw-gov-usage-key-realtime");
+    let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+
+    assert_eq!(messages(&gw, QUOTA_KEY, "g2").await.status(), 200);
+    assert_eq!(upstream_hits(&up).await, 1);
+
+    set_quota(&registry, "key", "k1", 1, "hard", "reject", "密钥硬限").await;
+    assert_eq!(
+        messages(&gw, QUOTA_KEY, "g2").await.status(),
+        200,
+        "硬限 1：第一请求放行"
+    );
+    let second = messages(&gw, QUOTA_KEY, "g2").await;
+    assert_eq!(second.status(), 429, "密钥层硬限实时拒绝，不需要重载");
+    assert!(second
+        .text()
+        .await
+        .expect("body")
+        .contains("quota exceeded"));
+    assert_eq!(upstream_hits(&up).await, 2, "密钥层硬限拒绝时上游零请求");
+
+    set_quota(
+        &registry,
+        "key",
+        "k1",
+        100,
+        "hard",
+        "reject",
+        "放宽密钥预算",
+    )
+    .await;
+    assert_eq!(
+        messages(&gw, QUOTA_KEY, "g2").await.status(),
+        200,
+        "放宽后下一请求立即恢复"
+    );
+    assert_eq!(upstream_hits(&up).await, 3);
+
+    clear_quota(&registry, "key", "k1").await;
+    assert_eq!(
+        messages(&gw, QUOTA_KEY, "g2").await.status(),
+        200,
+        "移除密钥配额后下一请求立即恢复"
+    );
+    assert_eq!(upstream_hits(&up).await, 4);
+}
+
+/// 其他作用域配额仍按快照 + 重载语义：改库不重载不生效，重载后才切换。
+#[tokio::test]
+async fn other_scope_quota_remains_snapshot_based_until_reload() {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&up)
+        .await;
+    let registry = build_registry(&base, false).await;
+    set_quota(&registry, "team", "tm1", 10, "hard", "reject", "团队上限").await;
+    let keys = build_lite_keys().await;
+    let usage = TempFile::new("agw-gov-usage-team-snapshot");
+    let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+
+    assert_eq!(messages(&gw, QUOTA_KEY, "g2").await.status(), 200);
+    assert_eq!(messages(&gw, QUOTA_KEY, "g2").await.status(), 200);
+
+    // 改库不重载：仍按旧快照（上限 10）放行
+    set_quota(
+        &registry,
+        "team",
+        "tm1",
+        0,
+        "hard",
+        "reject",
+        "团队上限收紧",
+    )
+    .await;
+    assert_eq!(
+        messages(&gw, QUOTA_KEY, "g2").await.status(),
+        200,
+        "其他作用域配额在重载前仍用旧快照"
+    );
+    assert_eq!(upstream_hits(&up).await, 3);
+
+    // 重载后新快照生效：上限 0 立即拒绝
+    post_admin_reload(&gw, "admin-token-gov").await;
+    assert_eq!(
+        messages(&gw, QUOTA_KEY, "g2").await.status(),
+        429,
+        "重载后团队配额收紧生效"
+    );
+    assert_eq!(upstream_hits(&up).await, 3, "拒绝时上游零请求");
+}

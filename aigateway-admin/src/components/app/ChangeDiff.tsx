@@ -134,7 +134,7 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
           {onlyCreating
             ? "签发后立刻可用，不需要重载。明文只在签发成功时显示这一次。"
             : rotating
-              ? "轮换：新密钥立刻可用，明文只在成功后显示这一次；旧密钥在宽限期结束前仍可用，到点自动认证失败，不需要重载。"
+              ? "轮换：新密钥立刻可用，明文只在成功后显示这一次；旧密钥在宽限期结束前仍可用，到点自动认证失败，不需要重载；原到期更早时保持原到期，不延长。"
               : settingExpiry
                 ? "改到期后立即生效，不需要重载；到这一刻这把密钥自动认证失败。"
                 : revokingLive

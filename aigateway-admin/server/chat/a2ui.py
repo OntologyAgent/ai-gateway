@@ -1559,7 +1559,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             for item in result.get("policies", [])
             if isinstance(item, dict)
         ]
-        return [
+        blocks = [
             table_block(
                 prefix + "-quotas",
                 "配额策略",
@@ -1567,7 +1567,11 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 rows,
             ),
             text_block(prefix + "-quotas-local-note", "以上为网关本地配额与限流策略，不是上游接入方账户余额或套餐额度。"),
-        ], []
+        ]
+        note = str(result.get("note") or "")
+        if "admin migrate --keys" in note:
+            blocks.append(text_block(prefix + "-quotas-identity-note", note))
+        return blocks, []
     if name == "list_alerts":
         kind_labels = {
             "quota_threshold": "配额阈值", "cost_anomaly": "成本异常",

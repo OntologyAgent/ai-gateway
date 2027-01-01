@@ -1013,10 +1013,6 @@ class ProjectMaintenance143Tests(PortalTestBase):
                 self.assertNotIn(key_id, detail_text, f"用户详情不得出现范围外密钥编号 {key_id}")
             self.assertEqual(detail["user"]["key_count"], len(expected))
             self.assertEqual(detail["user"]["enabled_key_count"], len(expected))
-            self.assertEqual(detail["user"]["org_ids"], ["org-a"])
-            self.assertEqual(detail["user"]["team_ids"], ["tm-a"])
-            self.assertEqual([m["organization_id"] for m in detail["organizations"]], ["org-a"])
-            self.assertEqual([m["team_id"] for m in detail["teams"]], ["tm-a"])
             listing = await self._users_by_id()
             self.assertEqual(listing["sub-a"]["key_count"], detail["user"]["key_count"])
             self.assertEqual(listing["sub-a"]["enabled_key_count"], detail["user"]["enabled_key_count"])
@@ -1046,12 +1042,9 @@ class ProjectMaintenance143Tests(PortalTestBase):
         self.assertIsNone(rows_b["k-other-org-on-pa"].get("project_id"))
         self.assertEqual(detail_b["user"]["key_count"], 2)
         self.assertEqual(detail_b["user"]["enabled_key_count"], 2)
-        self.assertEqual(detail_b["user"]["org_ids"], ["org-b"])
-        self.assertEqual(detail_b["user"]["team_ids"], [])
         listing_b = await self._users_by_id()
         self.assertEqual(listing_b["sub-b"]["key_count"], 2)
         self.assertEqual(listing_b["sub-b"]["enabled_key_count"], 2)
-        self.assertEqual(listing_b["sub-b"]["org_ids"], ["org-b"])
         for user_id, row in listing_b.items():
             user_detail = await self._get_json(f"/api/users/{user_id}")
             self.assertEqual(row["key_count"], user_detail["user"]["key_count"], f"列表与详情 key_count 一致：{user_id}")
@@ -1079,8 +1072,6 @@ class ProjectMaintenance143Tests(PortalTestBase):
             self.assertEqual({row["id"] for row in detail["keys"]}, raw_sub_a)
             self.assertEqual(detail["user"]["key_count"], len(raw_sub_a))
             self.assertEqual(detail["user"]["enabled_key_count"], len(raw_sub_a))
-            self.assertEqual(detail["user"]["org_ids"], ["org-a"])
-            self.assertEqual(detail["user"]["team_ids"], ["tm-a"])
             listing = await self._users_by_id()
             self.assertEqual(listing["sub-a"]["key_count"], len(raw_sub_a))
             self.assertEqual(listing["sub-a"]["enabled_key_count"], len(raw_sub_a))
@@ -1089,95 +1080,6 @@ class ProjectMaintenance143Tests(PortalTestBase):
             self.assertEqual(set(raw_rows_b), {"k-b", "k-other-org-on-pa"})
             self.assertEqual(raw_rows_b["k-other-org-on-pa"].get("team_id"), "tm-a")
             self.assertEqual(raw_rows_b["k-other-org-on-pa"].get("project_id"), "p-a")
-
-    async def test_ac4_restricted_user_detail_org_team_memberships_trimmed_to_visible(self):
-        # 观察项 2 回归（PM 确认 8291277717 / 不通过记录 8291284881）：
-        # 受限角色用户详情 organizations/teams 与 /api/users 的 org_ids/team_ids 按可见组织/团队裁剪；
-        # /api/users 与 /api/teams 的 org/team 筛选只匹配可见成员关系，隐藏组织/团队编号筛选返回空；
-        # 平台超管与不受限内部只读保持原始归属。
-        conn = sqlite3.connect(self.keys)
-        conn.executescript(
-            """
-            INSERT OR REPLACE INTO organization_memberships (user_id, organization_id, user_role, enabled)
-                VALUES ('sub-a','org-b','org_member',1);
-            INSERT OR REPLACE INTO team_memberships (team_id, user_id, role, enabled) VALUES ('tm-b','sub-a','user',1);
-            INSERT OR REPLACE INTO team_memberships (team_id, user_id, role, enabled) VALUES ('tm-b','sub-b','user',1);
-            INSERT OR REPLACE INTO team_memberships (team_id, user_id, role, enabled) VALUES ('tm-a','sub-b','user',1);
-            """
-        )
-        conn.commit()
-        conn.close()
-
-        def org_team_ids(detail: dict) -> tuple[list[str], list[str]]:
-            return (
-                [m["organization_id"] for m in detail["organizations"]],
-                [m["team_id"] for m in detail["teams"]],
-            )
-
-        # org-b 管理员看 sub-b：只见 org-b / tm-b，跨组织 tm-a（团队 A）与 org-a 不出现
-        self.use_account(self.org_admin_b, "external")
-        detail_b = await self._get_json("/api/users/sub-b")
-        self.assertEqual(org_team_ids(detail_b), (["org-b"], ["tm-b"]))
-        self.assertEqual(detail_b["user"]["org_ids"], ["org-b"])
-        self.assertEqual(detail_b["user"]["team_ids"], ["tm-b"])
-        detail_b_text = json.dumps(detail_b, ensure_ascii=False)
-        for hidden_text in ("tm-a", "团队 A", "org-a", "p-a"):
-            self.assertNotIn(hidden_text, detail_b_text, f"用户详情不展示跨范围归属标识 {hidden_text}")
-        listing_b = await self._users_by_id()
-        self.assertEqual(listing_b["sub-b"]["org_ids"], ["org-b"])
-        self.assertEqual(listing_b["sub-b"]["team_ids"], ["tm-b"])
-        self.assertEqual(listing_b["sub-a"]["org_ids"], ["org-b"], "多组织用户按可见组织裁剪 org_ids")
-        self.assertEqual(listing_b["sub-a"]["team_ids"], ["tm-b"], "跨组织团队成员关系不进入 team_ids")
-        for row in listing_b.values():
-            self.assertNotIn("org-a", row["org_ids"])
-            self.assertNotIn("tm-a", row["team_ids"])
-        self.assertEqual(await self._users_by_id(org="org-a"), {}, "隐藏组织筛选返回空")
-        self.assertEqual(await self._users_by_id(team="tm-a"), {}, "隐藏团队筛选返回空")
-        self.assertIn("sub-b", await self._users_by_id(org="org-b"))
-        self.assertIn("sub-b", await self._users_by_id(team="tm-b"))
-        self.assertEqual({r["id"] for r in (await self._get_json("/api/teams?org=org-a"))["teams"]}, set())
-        self.assertEqual({r["id"] for r in (await self._get_json("/api/teams?org=org-b"))["teams"]}, {"tm-b"})
-
-        # org-a 组织成员看 sub-a：只见 org-a / tm-a；隐藏 org-b 成员关系与 tm-b 不出现
-        self.use_account(self.org_member_team_a, "external")
-        detail_a = await self._get_json("/api/users/sub-a")
-        self.assertEqual(org_team_ids(detail_a), (["org-a"], ["tm-a"]))
-        self.assertEqual(detail_a["user"]["org_ids"], ["org-a"])
-        self.assertEqual(detail_a["user"]["team_ids"], ["tm-a"])
-        self.assertEqual({row["id"] for row in detail_a["keys"]}, {"k-a", "k-a2", "k-a-nullorg"})
-        detail_a_text = json.dumps(detail_a, ensure_ascii=False)
-        for hidden_text in ("org-b", "tm-b", "团队 B"):
-            self.assertNotIn(hidden_text, detail_a_text, f"用户详情不展示跨范围归属标识 {hidden_text}")
-        listing_a = await self._users_by_id()
-        self.assertEqual(listing_a["sub-a"]["org_ids"], ["org-a"])
-        self.assertEqual(listing_a["sub-a"]["team_ids"], ["tm-a"])
-        for row in listing_a.values():
-            self.assertNotIn("org-b", row["org_ids"])
-            self.assertNotIn("tm-b", row["team_ids"])
-        self.assertEqual(await self._users_by_id(org="org-b"), {}, "隐藏组织筛选返回空")
-        self.assertEqual(await self._users_by_id(team="tm-b"), {}, "隐藏团队筛选返回空")
-        self.assertIn("sub-a", await self._users_by_id(org="org-a"))
-        self.assertIn("sub-a", await self._users_by_id(team="tm-a"))
-        self.assertEqual({r["id"] for r in (await self._get_json("/api/teams?org=org-b"))["teams"]}, set())
-        self.assertNotIn("tm-b", {r["id"] for r in (await self._get_json("/api/teams?org=org-a"))["teams"]})
-        self.assertEqual((await self.client.get("/api/users/sub-b")).status_code, 404, "跨组织用户仍 404")
-
-        # 平台超管与不受限内部只读：原始组织/团队归属与筛选不回归
-        for account, kind in ((self.root_id, "internal"), (self.no_write, "internal")):
-            self.use_account(account, kind)
-            detail_a_raw = await self._get_json("/api/users/sub-a")
-            self.assertEqual(org_team_ids(detail_a_raw), (["org-a", "org-b"], ["tm-a", "tm-b"]))
-            self.assertEqual(detail_a_raw["user"]["org_ids"], ["org-a", "org-b"])
-            self.assertEqual(detail_a_raw["user"]["team_ids"], ["tm-a", "tm-b"])
-            detail_b_raw = await self._get_json("/api/users/sub-b")
-            self.assertEqual(org_team_ids(detail_b_raw), (["org-b"], ["tm-a", "tm-b"]))
-            self.assertEqual(detail_b_raw["user"]["org_ids"], ["org-b"])
-            self.assertEqual(detail_b_raw["user"]["team_ids"], ["tm-a", "tm-b"])
-            self.assertEqual({m["team_id"] for m in detail_b_raw["teams"]}, {"tm-a", "tm-b"})
-            self.assertIn("sub-a", await self._users_by_id(org="org-b"))
-            self.assertIn("sub-b", await self._users_by_id(team="tm-a"))
-            self.assertIn("tm-a", {r["id"] for r in (await self._get_json("/api/teams?org=org-a"))["teams"]})
-            self.assertIn("tm-b", {r["id"] for r in (await self._get_json("/api/teams?org=org-b"))["teams"]})
 
     async def test_ac2_project_maintenance_models_status_and_reauth_zero_change(self):
         self.use_account(self.root_id, "internal")

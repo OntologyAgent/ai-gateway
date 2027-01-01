@@ -714,6 +714,125 @@ class ProjectMaintenance143Tests(PortalTestBase):
         self.assertEqual(root_keys, {"k-a", "k-a2", "k-a-nullorg", "k-a-off", "k-team-only", "k-c", "k-other-org-on-pa"})
         self.assertEqual(len(root_keys), 7)
 
+    async def test_ac4_masked_attribution_identifiers_for_cross_scope_keys(self):
+        # D-3 回归：受限角色读取密钥行（/api/keys、/api/keys/{id}、组织/用户/团队/项目详情内嵌 keys）
+        # 不展示可见范围外的团队/项目可识别标识；密钥可见性与计数不变；平台超管保持原始展示。
+        def attribution_values(row: dict) -> dict:
+            keys = (
+                "team_id", "team_name", "project_id", "project_name", "default_project_id",
+                "subject_id", "subject_name",
+            )
+            return {key: row.get(key) for key in keys if key in row}
+
+        # 团队主体密钥挂在可见范围外团队（org-b 管理员可见该密钥但 tm-a 属 org-a，应清空团队标识）
+        conn = sqlite3.connect(self.keys)
+        conn.execute(
+            "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, key_prefix, user_id, organization_id, team_id, project_id) "
+            "VALUES ('k-team-orgb','t1','{HASH_SENTINEL}-TEAMORGB',1,'{PREFIX_SENTINEL}-teamorgb',NULL,'org-b','tm-a',NULL)"
+        )
+        conn.commit()
+        conn.close()
+
+        # org-b 管理员：k-other-org-on-pa 可见性/计数不变，但跨组织 tm-a/p-a 标识清空
+        self.use_account(self.org_admin_b, "external")
+        keys_body = await self._get_json("/api/keys")
+        rows = {row["id"]: row for row in keys_body["keys"]}
+        self.assertIn("k-other-org-on-pa", rows, "归属 org-b 的密钥对 org-b 管理员仍可见（可见性不变）")
+        self.assertIn("k-b", rows)
+        self.assertIn("k-team-orgb", rows)
+        cross = rows["k-other-org-on-pa"]
+        self.assertIsNone(cross.get("team_id"), "跨组织团队标识 tm-a 必须清空")
+        self.assertIsNone(cross.get("project_id"), "跨组织项目标识 p-a 必须清空")
+        if "default_project_id" in cross:
+            self.assertIsNone(cross["default_project_id"], "跨组织默认项目标识必须清空")
+        cross_attr = attribution_values(cross)
+        self.assertNotIn("tm-a", cross_attr.values(), "密钥行不展示可见范围外团队标识")
+        self.assertNotIn("p-a", cross_attr.values(), "密钥行不展示可见范围外项目标识")
+        self.assertEqual(rows["k-b"].get("team_id"), "tm-b", "本组织可见团队标识保留")
+        self.assertEqual(rows["k-b"].get("project_id"), "p-b", "本组织可见项目标识保留")
+        team_key = rows["k-team-orgb"]
+        self.assertIsNone(team_key.get("team_id"), "团队主体密钥的跨组织 team_id 清空")
+        self.assertEqual(team_key.get("subject_id"), "", "团队主体密钥 subject_id 不残留隐藏团队编号")
+        self.assertIsNone(team_key.get("subject_name"), "团队主体密钥 subject_name 不展示隐藏团队名")
+        self.assertNotIn("tm-a", attribution_values(team_key).values())
+        self.assertNotIn("团队 A", attribution_values(team_key).values())
+
+        # key 详情同口径脱敏
+        cross_detail = await self._get_json("/api/keys/k-other-org-on-pa")
+        self.assertIsNone(cross_detail.get("team_id"))
+        self.assertIsNone(cross_detail.get("project_id"))
+        if "default_project_id" in cross_detail:
+            self.assertIsNone(cross_detail["default_project_id"])
+        self.assertNotIn("tm-a", attribution_values(cross_detail).values())
+        self.assertNotIn("p-a", attribution_values(cross_detail).values())
+        team_key_detail = await self._get_json("/api/keys/k-team-orgb")
+        self.assertIsNone(team_key_detail.get("team_id"))
+        self.assertIn(team_key_detail.get("subject_id"), ("", None), "团队主体密钥详情不残留隐藏团队编号")
+        self.assertIsNone(team_key_detail.get("subject_name"))
+
+        # 组织详情内嵌 keys 同口径：org-b 仍 2 把原始可见密钥 + 新增团队主体密钥不破坏计数
+        org_detail = await self._get_json("/api/organizations/org-b")
+        embedded = {row["id"]: row for row in org_detail["keys"]}
+        self.assertIn("k-other-org-on-pa", embedded)
+        self.assertIsNone(embedded["k-other-org-on-pa"].get("team_id"))
+        self.assertIsNone(embedded["k-other-org-on-pa"].get("project_id"))
+        self.assertNotIn("tm-a", attribution_values(embedded["k-other-org-on-pa"]).values())
+        self.assertNotIn("p-a", attribution_values(embedded["k-other-org-on-pa"]).values())
+        self.assertEqual(embedded["k-b"].get("team_id"), "tm-b")
+        self.assertEqual(embedded["k-b"].get("project_id"), "p-b")
+
+        # 用户详情内嵌 keys 同口径（sub-b 名下 k-other-org-on-pa 仍随用户可见，但跨组织标识清空）
+        user_detail = await self._get_json("/api/users/sub-b")
+        user_keys = {row["id"]: row for row in user_detail.get("keys", [])}
+        self.assertIn("k-other-org-on-pa", user_keys)
+        self.assertIsNone(user_keys["k-other-org-on-pa"].get("team_id"))
+        self.assertIsNone(user_keys["k-other-org-on-pa"].get("project_id"))
+        self.assertNotIn("tm-a", attribution_values(user_keys["k-other-org-on-pa"]).values())
+        self.assertNotIn("p-a", attribution_values(user_keys["k-other-org-on-pa"]).values())
+
+        # org-a 管理员：本组织标识保留、不含跨组织编号密钥
+        self.use_account(self.org_admin_a, "external")
+        a_rows = {row["id"]: row for row in (await self._get_json("/api/keys"))["keys"]}
+        self.assertNotIn("k-other-org-on-pa", a_rows)
+        self.assertEqual(len(a_rows), 6, "org-a 管理员可见密钥计数不变")
+        self.assertEqual(a_rows["k-a"].get("team_id"), "tm-a")
+        self.assertEqual(a_rows["k-a"].get("project_id"), "p-a")
+        self.assertEqual(a_rows["k-c"].get("team_id"), "tm-c")
+        self.assertEqual(a_rows["k-c"].get("project_id"), "p-c")
+        for row in a_rows.values():
+            values = set(attribution_values(row).values())
+            self.assertNotIn("tm-b", values)
+            self.assertNotIn("p-b", values)
+
+        # 组织成员/团队管理员：可见范围内团队与项目标识保留
+        self.use_account(self.org_member_team_a, "external")
+        m_rows = {row["id"]: row for row in (await self._get_json("/api/keys"))["keys"]}
+        self.assertEqual(set(m_rows), {"k-a", "k-a2", "k-a-nullorg"})
+        for row in m_rows.values():
+            self.assertEqual(row.get("team_id"), "tm-a")
+            self.assertEqual(row.get("project_id"), "p-a")
+        self.use_account(self.team_admin_a, "external")
+        t_rows = {row["id"]: row for row in (await self._get_json("/api/keys"))["keys"]}
+        self.assertEqual(set(t_rows), {"k-a", "k-a2", "k-a-nullorg", "k-a-off", "k-team-only"})
+        self.assertEqual(t_rows["k-a-off"].get("team_id"), "tm-a")
+        self.assertEqual(t_rows["k-a-off"].get("project_id"), "p-a-off")
+        self.assertEqual(t_rows["k-team-only"].get("team_id"), "tm-a")
+        self.assertIsNone(t_rows["k-team-only"].get("project_id"))
+
+        # 平台超管：原始展示不变
+        self.use_account(self.root_id, "internal")
+        root_rows = {row["id"]: row for row in (await self._get_json("/api/keys"))["keys"]}
+        root_cross = root_rows["k-other-org-on-pa"]
+        self.assertEqual(root_cross.get("team_id"), "tm-a", "平台超管保持原始团队标识")
+        self.assertEqual(root_cross.get("project_id"), "p-a", "平台超管保持原始项目标识")
+        root_team_key = root_rows["k-team-orgb"]
+        self.assertEqual(root_team_key.get("team_id"), "tm-a")
+        self.assertEqual(root_team_key.get("subject_id"), "tm-a")
+        root_org = await self._get_json("/api/organizations/org-a")
+        root_embedded = {row["id"]: row for row in root_org["keys"]}
+        self.assertEqual(root_embedded["k-other-org-on-pa"].get("team_id"), "tm-a")
+        self.assertEqual(root_embedded["k-other-org-on-pa"].get("project_id"), "p-a")
+
     async def test_ac2_project_maintenance_models_status_and_reauth_zero_change(self):
         self.use_account(self.root_id, "internal")
         # 模型保留/清空预填与不存在模型预览拒绝

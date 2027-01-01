@@ -13,7 +13,7 @@ import { InvitationDialog } from "@/components/app/InvitationDialog";
 import { InvitationList } from "@/components/app/InvitationList";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { membershipRoleText } from "@/lib/identity";
-import { useCan } from "@/lib/permissions";
+import { canManageOrgMembers, useCan, usePermissions } from "@/lib/permissions";
 import { fetchOrganizationDetail, orgKindText, type OrganizationDetailPayload } from "@/lib/organizations";
 import {
   fetchOrgInvitations,
@@ -29,8 +29,9 @@ export function OrganizationDetail() {
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const can = useCan();
+  const permissions = usePermissions();
   const canWrite = can("identity.write");
-  const canWriteMember = can("team.write");
+  const canWriteMember = canManageOrgMembers(permissions);
   const canInvite = can("org.invite");
   const [data, setData] = useState<OrganizationDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);

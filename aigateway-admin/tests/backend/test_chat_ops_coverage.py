@@ -334,7 +334,7 @@ class ReadToolsCoverageTests(ChatOpsCoverageBase):
                 "used_percent": 42,
                 "remaining": 58,
                 "over_by": 0,
-                "usage": {"calls": 42},
+                "usage": {"requests": 42, "tokens": 84, "spent_micros": 1_000_000, "unpriced_tokens": 0},
             }
         ]
         with mock.patch("server.system.catalog_governance.read_quotas", return_value=policies) as mocked:
@@ -346,7 +346,23 @@ class ReadToolsCoverageTests(ChatOpsCoverageBase):
         blocks, diag = chat_a2ui.blocks_for_tool("list_quotas", result, "p")
         self.assertEqual(diag, [])
         self.assertEqual(blocks[0]["title"], "配额策略")
-        self.assertEqual(blocks[0]["rows"][0], ["org", "org-a", "month", "100", "继承", "5000000", "42%", "硬限 · block"])
+        columns = blocks[0]["columns"]
+        row = blocks[0]["rows"][0]
+        self.assertEqual(len(row), len(columns), "配额表每行列数应与表头一致")
+        record = dict(zip(columns, row))
+        # 统一配额契约：金额按美元展示，追加「已用」「百分比」列（#145）
+        self.assertEqual(record["范围"], "org")
+        self.assertEqual(record["编号"], "org-a")
+        self.assertEqual(record["周期"], "month")
+        self.assertEqual(record["请求上限"], "100")
+        self.assertEqual(record["令牌上限"], "继承")
+        self.assertEqual(record["金额上限"], "$5")
+        self.assertEqual(record["百分比"], "42%")
+        self.assertEqual(record["模式"], "硬限 · block")
+        self.assertIn("已用", columns)
+        self.assertIn("42", record["已用"])
+        self.assertIn("84", record["已用"])
+        self.assertIn("$1", record["已用"])
         with mock.patch("server.system.catalog_governance.read_quotas", side_effect=RuntimeError("boom")):
             failed = chat_tools.dispatch("list_quotas", {})
         self.assertFalse(failed["ok"])

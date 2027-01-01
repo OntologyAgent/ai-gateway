@@ -225,21 +225,30 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
     );
   }
 
-  // 维护用户 / 团队 / 项目 / Agent 等身份库对象：不涉及模型组与密钥
+  // 维护用户 / 团队 / 项目 / Agent 等身份库对象：不涉及模型组；Agent 停用或隔离会影响名下密钥认证
   if (
     impact &&
     impact.available &&
     changes.length > 0 &&
     changes.every((change) => /^(user|team|project|agent)\./.test(change.op))
   ) {
+    const hasAgent = changes.some((change) => change.op.startsWith("agent."));
     return (
       <div className="space-y-1.5 rounded-ctl border border-border bg-white/60 px-3 py-2.5 text-[length:var(--text-table)] leading-relaxed text-ink-2">
         <div>
           <span className="text-faint">身份库条目 </span>
           <b className="font-semibold tabular-nums">{changes.length}</b>
-          <span className="text-faint"> 条改动：不涉及模型组与密钥，不需要重载网关。</span>
+          <span className="text-faint">
+            {hasAgent
+              ? " 条改动：不涉及模型组，不需要重载网关。"
+              : " 条改动：不涉及模型组与密钥，不需要重载网关。"}
+          </span>
         </div>
-        <p className="text-[length:var(--text-caption)] text-faint">用户、团队、项目与 Agent 的改动只影响身份库的归属与可见性。</p>
+        <p className="text-[length:var(--text-caption)] text-faint">
+          {hasAgent
+            ? "Agent 的停用或隔离立即影响名下密钥认证，不删除密钥，不需要重载网关。"
+            : "用户、团队、项目与 Agent 的改动只影响身份库的归属与可见性。"}
+        </p>
       </div>
     );
   }

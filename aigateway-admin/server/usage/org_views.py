@@ -27,8 +27,8 @@ from server.usage.key_query import (
 
 _ORG_OPTIONAL_COLUMNS = ("name", "cost_center", "contact_name", "contact_email", "models")
 _DIRECTORY_TABLES = {
-    "organization_memberships": ("user_id", "organization_id", "user_role", "enabled"),
-    "teams": ("id", "tenant_id", "organization_id"),
+    "organization_memberships": ("user_id", "organization_id", "enabled"),
+    "teams": ("id", "organization_id"),
 }
 
 

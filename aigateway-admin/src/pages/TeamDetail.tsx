@@ -14,7 +14,8 @@ import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { InvitationDialog } from "@/components/app/InvitationDialog";
 import { InvitationList } from "@/components/app/InvitationList";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { fetchTeamDetail, membershipRoleText, type TeamDetailPayload } from "@/lib/identity";
+import { fetchTeamDetail, identityErrorText, membershipRoleText, quotaLimitText, type TeamDetailPayload } from "@/lib/identity";
+import { formatMicrosAmount } from "@/lib/money";
 import { canManageTeam, canManageTeamMembers, useCan, usePermissions } from "@/lib/permissions";
 import {
   fetchTeamInvitations,
@@ -25,6 +26,7 @@ import {
 } from "@/lib/invitations";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; deleting?: boolean };
+type LoadError = { code?: string; message: string };
 
 export function TeamDetail() {
   const { id = "" } = useParams<{ id: string }>();
@@ -35,7 +37,7 @@ export function TeamDetail() {
   const canInvite = can("team.invite");
   const [data, setData] = useState<TeamDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LoadError | null>(null);
   const [teamFormOpen, setTeamFormOpen] = useState(false);
   const [memberFormOpen, setMemberFormOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<{ user_id: string; role: string; enabled?: boolean } | null>(null);
@@ -50,7 +52,10 @@ export function TeamDetail() {
     setLoading(true);
     fetchTeamDetail(id)
       .then((payload) => { setData(payload); setError(null); })
-      .catch((e: Error) => setError(e.message))
+      .catch((e: unknown) => {
+        const err = e as { code?: string; message?: string };
+        setError({ code: err.code, message: err.message || "读取团队详情失败" });
+      })
       .finally(() => setLoading(false));
   }, [id]);
 
@@ -73,9 +78,11 @@ export function TeamDetail() {
   useEffect(() => { load(); }, [load]);
   useEffect(() => { loadInvitations(); }, [loadInvitations]);
 
+  const errorText = identityErrorText(error?.code);
   if (loading && !data) return <TableState kind="loading" title="读取团队详情…" />;
-  if (error || !data) return <TableState kind="error" title="读取团队详情失败" description={error ?? ""} detail={error ?? ""} onRetry={load} />;
+  if (error || !data) return (<TableState kind="error" title={errorText ? errorText[0] : "读取团队详情失败"} description={errorText ? errorText[1] : (error?.message ?? "")} detail={error?.message ?? ""} onRetry={load} />);
   const { team } = data;
+  const orgLabel = team.organization_name || team.organization_id || "独立团队";
   const canWriteTeam = canManageTeam(permissions);
   const canManageMembers = canManageTeamMembers(permissions, {
     teamEnabled: team.enabled,
@@ -96,7 +103,7 @@ export function TeamDetail() {
         <div>
           <Link to="/teams" className="text-[length:var(--text-table)] text-muted-foreground hover:text-primary">← 返回团队列表</Link>
           <h1 className="mt-1.5 mb-1 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">{team.name || team.team_alias || team.id}</h1>
-          <p className="font-mono text-[length:var(--text-table)] text-faint">{team.id} · {team.organization_id ?? "独立团队"} · {team.enabled ? "启用中" : "已停用"}{team.models && team.models.length > 0 ? " · 模型限制：" + team.models.join("、") : ""}</p>
+          <p className="font-mono text-[length:var(--text-table)] text-faint">{team.id} · {orgLabel} · {team.enabled ? "启用中" : "已停用"}{team.models && team.models.length > 0 ? " · 模型限制：" + team.models.join("、") : ""}</p>
         </div>
         <div className="ml-auto flex items-center gap-2">
           {canWriteTeam ? (
@@ -114,7 +121,7 @@ export function TeamDetail() {
         <MetricCard label="成员" value={String(data.members.length)} hint="团队成员关系" />
         <MetricCard label="项目" value={String(data.projects.length)} hint="团队下的项目" />
         <MetricCard label="团队密钥" value={String(data.keys.length)} hint="team_id 归属本团队的密钥" />
-        <MetricCard label="所属组织" value={team.organization_id ?? "独立"} hint="团队可独立或挂一个组织" />
+        <MetricCard label="所属组织" value={orgLabel} hint="团队可独立或挂一个组织" />
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -141,17 +148,59 @@ export function TeamDetail() {
           ) : (
             <div className="divide-y divide-border/60">
               {data.members.map((member) => (
-                <div key={member.user_id} className="flex items-center justify-between gap-2 px-4.5 py-2.5 text-[length:var(--text-table)]">
-                  <Link to={`/users/${encodeURIComponent(member.user_id)}`} className="text-primary hover:underline">{member.display_name || member.login_name || member.user_id}</Link>
-                  <span className="flex items-center gap-1.5 text-muted-foreground">
-                    {membershipRoleText(member.role)} · {member.enabled ? "启用" : "停用"}
-                    {canManageMembers ? (
-                      <>
-                        <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)]" onClick={() => { setEditingMember({ user_id: member.user_id, role: member.role, enabled: member.enabled }); setMemberFormOpen(true); }}>改角色</Button>
-                        <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)] text-warn" onClick={() => removeMember(member.user_id)}>移除</Button>
-                      </>
+                <div key={member.user_id} className="px-4.5 py-3 text-[length:var(--text-table)]">
+                  <div className="flex items-center justify-between gap-2">
+                    <Link to={`/users/${encodeURIComponent(member.user_id)}`} className="text-primary hover:underline">{member.display_name || member.login_name || member.user_id}</Link>
+                    <span className="flex items-center gap-1.5 text-muted-foreground">
+                      {membershipRoleText(member.role)} · {member.enabled ? "启用" : "停用"}
+                      {canManageMembers ? (
+                        <>
+                          <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)]" onClick={() => { setEditingMember({ user_id: member.user_id, role: member.role, enabled: member.enabled }); setMemberFormOpen(true); }}>改角色</Button>
+                          <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)] text-warn" onClick={() => removeMember(member.user_id)}>移除</Button>
+                        </>
+                      ) : null}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[length:var(--text-caption)] text-muted-foreground">
+                    {member.spend_state === "unavailable" ? (
+                      <span>花费暂时无法计算</span>
+                    ) : (
+                      <span>
+                        花费 {formatMicrosAmount(member.spend_micros ?? 0, "USD")}（周期 {member.spend_period || "month"}）
+                        {member.unpriced_tokens > 0 ? ` · 未计价令牌 ${member.unpriced_tokens}（未计入估算）` : ""}
+                      </span>
+                    )}
+                    {member.budget_state === "unconfigured" ? (
+                      <span>未配置预算</span>
+                    ) : member.budget_state === "unavailable" ? (
+                      <span>预算暂时无法读取</span>
+                    ) : member.budget ? (
+                      <span>
+                        预算：请求 {quotaLimitText(member.budget.max_requests)} · 令牌 {quotaLimitText(member.budget.max_tokens)} · 金额{" "}
+                        {member.budget.max_amount_micros === null
+                          ? "继承"
+                          : member.budget.max_amount_micros === -1
+                            ? "不限"
+                            : member.budget.max_amount_micros === 0
+                              ? "禁止"
+                              : formatMicrosAmount(member.budget.max_amount_micros, "USD")}
+                        {member.spend_state === "unavailable" ? (
+                          <> · 已用与余量暂时无法计算</>
+                        ) : (
+                          <>
+                            {" "}· 已用 请求 {member.budget.usage?.requests ?? 0} · 令牌 {member.budget.usage?.tokens ?? 0} · 金额{" "}
+                            {formatMicrosAmount(member.budget.usage?.spent_micros ?? 0, "USD")}
+                            {" "}· 余量 请求 {member.budget.remaining?.requests ?? "—"} · 令牌 {member.budget.remaining?.tokens ?? "—"} · 金额{" "}
+                            {member.budget.remaining?.spent_micros == null ? "—" : formatMicrosAmount(member.budget.remaining.spent_micros, "USD")}
+                            {member.budget.over_by && (member.budget.over_by.requests > 0 || member.budget.over_by.tokens > 0 || member.budget.over_by.spent_micros > 0) ? (
+                              <> · 超出 请求 {member.budget.over_by.requests} · 令牌 {member.budget.over_by.tokens} · 金额 {formatMicrosAmount(member.budget.over_by.spent_micros, "USD")}</>
+                            ) : null}
+                            {member.budget.used_percent !== null ? <> · 已用 {member.budget.used_percent}%</> : null}
+                          </>
+                        )}
+                      </span>
                     ) : null}
-                  </span>
+                  </div>
                 </div>
               ))}
             </div>

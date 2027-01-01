@@ -1448,7 +1448,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 str(item.get("id") or "—"),
                 str(item.get("name") or "—"),
                 str(item.get("team_alias") or "—"),
-                str(item.get("organization_id") or "独立团队"),
+                str(item.get("organization_name") or item.get("organization_id") or "独立团队"),
                 "启用" if item.get("enabled") else "停用",
                 str(item.get("member_count") or 0),
                 str(item.get("project_count") or 0),
@@ -1459,6 +1459,134 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             if isinstance(item, dict)
         ]
         return [table_block(prefix + "-teams", "团队", ["团队", "名称", "别名", "组织", "状态", "成员", "项目", "密钥", "模型限制"], rows)], []
+    if name == "team_detail":
+        def _org_display(item: dict) -> str:
+            return str(item.get("organization_name") or item.get("organization_id") or "独立团队")
+
+        def _limit_text(value, money: bool = False) -> str:
+            if value is None:
+                return "继承"
+            if value == -1:
+                return "不限"
+            if value == 0:
+                return "禁止"
+            return _money_text(value) if money else str(value)
+
+        def _member_spend_text(member: dict) -> str:
+            if member.get("spend_state") == "unavailable":
+                return "花费暂时无法计算"
+            period = str(member.get("spend_period") or "month")
+            return _money_text(member.get("spend_micros")) + "（周期 " + period + "）"
+
+        def _member_budget_text(member: dict) -> str:
+            state = str(member.get("budget_state") or "")
+            if state == "unconfigured":
+                return "未配置预算"
+            if state == "unavailable":
+                return "预算暂时无法读取"
+            budget = member.get("budget")
+            if not isinstance(budget, dict):
+                return "—"
+            limits = "上限 请求 %s / 令牌 %s / 金额 %s" % (
+                _limit_text(budget.get("max_requests")),
+                _limit_text(budget.get("max_tokens")),
+                _limit_text(budget.get("max_amount_micros"), money=True),
+            )
+            if member.get("spend_state") == "unavailable":
+                return limits + "；已用与余量暂时无法计算"
+            usage = budget.get("usage") or {}
+            remaining = budget.get("remaining") or {}
+            over_by = budget.get("over_by") or {}
+            used = "已用 请求 %s / 令牌 %s / 金额 %s" % (
+                usage.get("requests", 0),
+                usage.get("tokens", 0),
+                _money_text(usage.get("spent_micros", 0)),
+            )
+            rem = "余量 请求 %s / 令牌 %s / 金额 %s" % (
+                remaining.get("requests") if remaining.get("requests") is not None else "—",
+                remaining.get("tokens") if remaining.get("tokens") is not None else "—",
+                _money_text(remaining.get("spent_micros")),
+            )
+            over_values = (
+                int(over_by.get("requests") or 0),
+                int(over_by.get("tokens") or 0),
+                int(over_by.get("spent_micros") or 0),
+            )
+            over = ""
+            if any(value > 0 for value in over_values):
+                over = "；超出 请求 %s / 令牌 %s / 金额 %s" % (
+                    over_values[0], over_values[1], _money_text(over_values[2]),
+                )
+            percent = budget.get("used_percent")
+            pct = "；已用 %s%%" % percent if percent is not None else ""
+            return limits + "；" + used + "；" + rem + over + pct
+
+        team = result.get("team") if isinstance(result.get("team"), dict) else {}
+        members = [item for item in result.get("members", []) if isinstance(item, dict)]
+        projects = [item for item in result.get("projects", []) if isinstance(item, dict)]
+        keys = [item for item in result.get("keys", []) if isinstance(item, dict)]
+        role_labels = {"admin": "团队管理员", "user": "团队成员"}
+        overview_rows = [[
+            str(team.get("id") or "—"),
+            str(team.get("name") or "—"),
+            str(team.get("team_alias") or "—"),
+            _org_display(team),
+            "启用" if team.get("enabled") else "停用",
+            str(result.get("member_count", len(members))),
+            str(result.get("project_count", len(projects))),
+            str(result.get("key_count", len(keys))),
+            "、".join(str(v) for v in team.get("models") or []) or "不限",
+        ]]
+        member_rows = [
+            [
+                "%s（%s）" % (
+                    str(member.get("user_id") or "—"),
+                    str(member.get("display_name") or member.get("login_name") or member.get("user_id") or "—"),
+                ),
+                role_labels.get(str(member.get("role") or ""), str(member.get("role") or "—")),
+                "启用" if member.get("enabled") else "停用",
+                _member_spend_text(member),
+                str(member.get("unpriced_tokens") or 0)
+                + ("（未计入估算）" if member.get("unpriced_tokens") else ""),
+                _member_budget_text(member),
+            ]
+            for member in members
+        ]
+        project_rows = [
+            [
+                str(item.get("id") or "—"),
+                str(item.get("name") or "—"),
+                str(item.get("project_alias") or "—"),
+                "启用" if item.get("enabled") else "停用",
+            ]
+            for item in projects
+        ]
+        key_rows = [
+            [
+                str(item.get("id") or "—"),
+                str(item.get("user_id") or ("服务账号" if item.get("is_service_account") else "—")),
+                str(item.get("project_id") or "—"),
+                "启用" if item.get("enabled") else "停用",
+            ]
+            for item in keys
+        ]
+        return [
+            table_block(
+                prefix + "-team-overview",
+                "团队概览",
+                ["团队", "名称", "别名", "组织", "状态", "成员数", "项目数", "密钥数", "模型限制"],
+                overview_rows,
+            ),
+            table_block(
+                prefix + "-team-members",
+                "团队成员",
+                ["成员", "角色", "状态", "花费", "未计价令牌", "预算"],
+                member_rows,
+            ),
+            table_block(prefix + "-team-projects", "团队项目", ["项目", "名称", "别名", "状态"], project_rows),
+            table_block(prefix + "-team-keys", "团队密钥", ["密钥", "归属用户", "项目", "状态"], key_rows),
+        ], []
+
     if name == "list_projects":
         rows = [
             [

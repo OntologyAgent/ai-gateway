@@ -1348,7 +1348,7 @@ where
                     matches!(
                         op,
                         Op::QuotaUpsert { scope_kind, .. } | Op::QuotaRemove { scope_kind, .. }
-                            if scope_kind == "org" || scope_kind == "key"
+                            if scope_kind == "org" || scope_kind == "key" || scope_kind == "team_member"
                     )
                 });
                 return Ok(report);

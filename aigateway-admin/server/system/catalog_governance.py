@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
@@ -993,6 +994,9 @@ _KEY_OWNERSHIP_COLUMNS = (
     "agent_id",
     "is_service_account",
 )
+_TEAM_MEMBER_SCOPE_ID_RE = re.compile(r"^[a-z0-9_-]+:[a-z0-9_-]+$")
+_TEAM_MEMBER_SCOPE_ID_HINT = "团队成员 scope_id 必须是「团队编号:用户编号」（team_id:user_id）"
+_IDENTITY_MIGRATION_HINT = "身份库缺少新身份模型表或列"
 
 
 def _quota_child_label(kind: str, scope_id: str) -> str:
@@ -1017,6 +1021,28 @@ def _identity_model_missing(conn: sqlite3.Connection) -> list[str]:
     if not set(_KEY_OWNERSHIP_COLUMNS).issubset(_quota_columns(conn, "virtual_keys")):
         missing.append("virtual_keys(新归属列)")
     return missing
+
+
+def identity_model_missing(keys_db: str | None) -> list[str]:
+    """按身份库路径检查新身份模型表/列是否就绪；读不了也视为未就绪（失败关闭）。"""
+    conn = _ro(keys_db)
+    if conn is None:
+        return ["keys_db"]
+    try:
+        return _identity_model_missing(conn)
+    finally:
+        conn.close()
+
+
+def team_member_migration_note(keys_db: str | None) -> str | None:
+    """旧身份库未就绪时给配额列表的迁移提示；就绪返回 None。"""
+    missing = identity_model_missing(keys_db)
+    if not missing:
+        return None
+    return (
+        _IDENTITY_MIGRATION_HINT + "（缺：" + "、".join(missing) + "），团队成员预算已隐藏；"
+        "先运行 admin migrate --keys <path> 补齐"
+    )
 
 def _quota_violation(child_label: str, child: dict[str, Any], parent_label: str, parent: dict[str, Any]) -> str | None:
     """下层上限不得超过上层：None 继承跳过；-1 不限只允许上层也不限或更高。"""
@@ -1534,12 +1560,15 @@ def validate_v12_ops(ops: list[Any], *, registry_db: str | None, keys_db: str | 
                     if not bool(row["enabled"]):
                         return f"配额对象 Agent 已停用：{scope_id}"
                 elif kind == "team_member":
-                    parts = scope_id.split(":", 1)
-                    if len(parts) != 2 or not parts[0] or not parts[1]:
-                        return f"团队成 scope_id 必须是 team_id:user_id：{scope_id}"
-                    team_id, user_id = parts
-                    if not _table_exists(keys_conn, "teams") or not _table_exists(keys_conn, "team_memberships"):
-                        return f"配额对象团队成员不存在：{scope_id}"
+                    missing = _identity_model_missing(keys_conn)
+                    if missing:
+                        return (
+                            _IDENTITY_MIGRATION_HINT + "（缺：" + "、".join(missing)
+                            + "），先运行 admin migrate --keys <path> 补齐"
+                        )
+                    if not _TEAM_MEMBER_SCOPE_ID_RE.fullmatch(scope_id):
+                        return _TEAM_MEMBER_SCOPE_ID_HINT + "：" + scope_id
+                    team_id, user_id = scope_id.split(":", 1)
                     team_row = keys_conn.execute(
                         "SELECT enabled FROM teams WHERE id=?", (team_id,)
                     ).fetchone()
@@ -1547,20 +1576,21 @@ def validate_v12_ops(ops: list[Any], *, registry_db: str | None, keys_db: str | 
                         return f"配额对象团队不存在：{team_id}"
                     if not bool(team_row["enabled"]):
                         return f"配额对象团队已停用：{team_id}"
-                    if _table_exists(keys_conn, "users"):
-                        user_row = keys_conn.execute(
-                            "SELECT enabled FROM users WHERE id=?", (user_id,)
-                        ).fetchone()
-                        if user_row is None:
-                            return f"配额对象用户不存在：{user_id}"
-                        if not bool(user_row["enabled"]):
-                            return f"配额对象用户已停用：{user_id}"
+                    user_row = keys_conn.execute(
+                        "SELECT enabled FROM users WHERE id=?", (user_id,)
+                    ).fetchone()
+                    if user_row is None:
+                        return f"配额对象用户不存在：{user_id}"
+                    if not bool(user_row["enabled"]):
+                        return f"配额对象用户已停用：{user_id}"
                     member = keys_conn.execute(
-                        "SELECT 1 FROM team_memberships WHERE team_id=? AND user_id=?",
+                        "SELECT enabled FROM team_memberships WHERE team_id=? AND user_id=?",
                         (team_id, user_id),
                     ).fetchone()
                     if member is None:
                         return f"配额对象团队成员关系不存在：{scope_id}"
+                    if not bool(member["enabled"]):
+                        return f"配额对象团队成员关系已停用：{scope_id}"
                 else:
                     return f"配额对象类型非法：{kind}"
                 if name == "quota.upsert":
@@ -1840,26 +1870,40 @@ async def catalog_model_detail(request: Request, model_id: str) -> JSONResponse:
 
 
 def filter_quotas_for_scope(main: Any, ctx: dict[str, Any], policies: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """按当前会话的数据范围裁剪配额策略；无法证明归属的作用域一律隐藏（失败关闭）。"""
+    """按当前会话的数据范围裁剪配额策略；无法证明归属的作用域一律隐藏（失败关闭）。
+
+    #485：团队成员预算先要求身份模型就绪（缺表或缺列失败关闭，根账号也不例外），再按所属团队的
+    绑定组织范围裁剪（不按所在/管理团队或项目范围二次收紧）。
+    """
     try:
         scope = main.bindings_module.scope_for_ctx(main, ctx)
     except Exception:
         return []
-    if scope.get("unrestricted"):
-        return policies
-    if scope.get("invalid"):
-        return []
-    org_ids = [str(item) for item in (scope.get("org_ids") or ([scope.get("org_id")] if scope.get("org_id") else [])) if item]
-    if not org_ids:
-        return []
-    projects = scope.get("projects")
-    allowed_projects = None if projects is None else {str(item) for item in projects}
+    unrestricted = bool(scope.get("unrestricted"))
+    org_ids: list[str] = []
+    allowed_projects: set[str] | None = None
+    if not unrestricted:
+        if scope.get("invalid"):
+            return []
+        org_ids = [str(item) for item in (scope.get("org_ids") or ([scope.get("org_id")] if scope.get("org_id") else [])) if item]
+        if not org_ids:
+            return []
+        projects = scope.get("projects")
+        allowed_projects = None if projects is None else {str(item) for item in projects}
     try:
         conn = _ro(main.KEYS_DB)
     except Exception:
         conn = None
     if conn is None:
+        if unrestricted:
+            return [policy for policy in policies if str(policy.get("scope_kind") or "") != "team_member"]
         return []
+    team_member_ready = not _identity_model_missing(conn)
+    if unrestricted:
+        return [
+            policy for policy in policies
+            if team_member_ready or str(policy.get("scope_kind") or "") != "team_member"
+        ]
 
     def has_tables(*names: str) -> bool:
         return all(_table_exists(conn, name) for name in names)
@@ -1882,7 +1926,7 @@ def filter_quotas_for_scope(main: Any, ctx: dict[str, Any], policies: list[dict[
                         ok = bool(row and str(row[0]) in org_ids)
                 elif kind == "team_member":
                     team_id = sid.split(":", 1)[0] if ":" in sid else ""
-                    if team_id and has_tables("teams"):
+                    if team_member_ready and team_id and has_tables("teams"):
                         row = conn.execute("SELECT organization_id FROM teams WHERE id=?", (team_id,)).fetchone()
                         ok = bool(row and str(row[0]) in org_ids)
                 elif kind == "project":
@@ -1903,17 +1947,31 @@ def filter_quotas_for_scope(main: Any, ctx: dict[str, Any], policies: list[dict[
                         ).fetchone()
                         ok = row is not None
                 elif kind == "key":
+                    # #143 K5：key 作用域策略行与 /api/keys 可见密钥同集合
+                    # （组织绑定 + 项目范围 + 管理团队；无绑定/无法证明归属失败关闭）。
                     if has_tables("virtual_keys"):
                         cols = table_columns("virtual_keys")
+                        fields = ["v.id"]
+                        for name in ("organization_id", "team_id", "project_id", "default_project_id"):
+                            if name in cols:
+                                fields.append(f"v.{name}")
                         join = ""
-                        org_expr = "NULL"
-                        if "organization_id" in cols:
-                            org_expr = "v.organization_id"
                         if "team_id" in cols and has_tables("teams"):
                             join = " LEFT JOIN teams t ON t.id = v.team_id"
-                            org_expr = "COALESCE(v.organization_id, t.organization_id)" if "organization_id" in cols else "t.organization_id"
-                        row = conn.execute(f"SELECT {org_expr} FROM virtual_keys v{join} WHERE v.id=?", (sid,)).fetchone()
-                        ok = bool(row and row[0] is not None and str(row[0]) in org_ids)
+                            if "organization_id" in cols:
+                                fields.append("COALESCE(v.organization_id, t.organization_id) AS org_id")
+                            else:
+                                fields.append("t.organization_id AS org_id")
+                        elif "organization_id" in cols:
+                            fields.append("v.organization_id AS org_id")
+                        row = conn.execute(
+                            f"SELECT {', '.join(fields)} FROM virtual_keys v{join} WHERE v.id=?",
+                            (sid,),
+                        ).fetchone()
+                        if row is not None:
+                            from server.usage.key_query import key_row_visible
+
+                            ok = key_row_visible(main, scope, dict(row))
                 elif kind == "agent":
                     if has_tables("virtual_keys") and "agent_id" in table_columns("virtual_keys"):
                         cols = table_columns("virtual_keys")
@@ -1947,12 +2005,18 @@ async def list_quotas(request: Request) -> JSONResponse:
     policies = filter_quotas_for_scope(
         main, ctx, read_quotas(main.REGISTRY_DB, main.ADMIN_DB, main.USAGE_DB)
     )
+    note = (
+        "配额计数为进程内近似值，结算以用量事件为准；金额消耗按管理库最新价格近似估算；"
+        "预计耗尽时间按当前周期已用速率与剩余额度估算（无上限 / 零用量 / period=total 时为 null）。"
+    )
+    migration_note = team_member_migration_note(main.KEYS_DB)
+    if migration_note:
+        note += migration_note
     return JSONResponse(
         {
             "sampled_at": _now_iso(),
             "policies": policies,
-            "note": "配额计数为进程内近似值，结算以用量事件为准；金额消耗按管理库最新价格近似估算；"
-                    "预计耗尽时间按当前周期已用速率与剩余额度估算（无上限 / 零用量 / period=total 时为 null）。",
+            "note": note,
         }
     )
 

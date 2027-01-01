@@ -49,19 +49,17 @@ async def changes(request: Request, limit: int = 50, category: str | None = None
     if isinstance(result, JSONResponse):
         return result
     if scope is not None:
-        org_ids = scope.get("admin_org_ids") or []
-        if scope.get("invalid") or not org_ids:
-            result = []
-        else:
-            allowed_orgs = set(str(org_id) for org_id in org_ids)
-            masked = []
-            for row in result:
-                if not (isinstance(row.get("scope"), list) and any(oid in allowed_orgs for oid in row["scope"])):
-                    continue
-                row = dict(row)
-                row["scope"] = [oid for oid in row["scope"] if oid in allowed_orgs]
-                masked.append(row)
-            result = masked
+        from server.system.change_records import mask_changes_for_scope
+
+        mask_scope = scope
+        if scope.get("admin_org_ids") is not None:
+            visible_orgs = [str(org_id) for org_id in (scope.get("admin_org_ids") or [])]
+            mask_scope = {
+                **scope,
+                "org_ids": visible_orgs,
+                "org_id": visible_orgs[0] if visible_orgs else None,
+            }
+        result = mask_changes_for_scope(main, mask_scope, result)
     return JSONResponse({"changes": result, "sampled_at": main._now_iso()})
 
 

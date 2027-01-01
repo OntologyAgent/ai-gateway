@@ -300,7 +300,6 @@ def query_keys(main, scope, params: dict | None = None, *, now: datetime | None 
         if "is_service_account" in r:
             r["is_service_account"] = bool(r["is_service_account"])
     rows = [r for r in rows if key_row_visible(main, scope, r)]
-    rows = [r for r in rows if _key_matches(r, filters)]
     now = now or datetime.now(timezone.utc)
     for r in rows:
         if "allowed_models" in r:
@@ -311,6 +310,9 @@ def query_keys(main, scope, params: dict | None = None, *, now: datetime | None 
         r["subject_enabled"] = None if r["subject_enabled"] is None else bool(r["subject_enabled"])
         r["org_enabled"] = None if r["org_enabled"] is None else bool(r["org_enabled"])
         r["status"] = main._new_model_key_status(r, status_maps, int(now.timestamp()))
+        # 先按可见范围脱敏归属标识，再做筛选匹配：受限角色不会凭范围外团队/项目编号命中已脱敏行
+        mask_key_attribution(main, scope, r, teams, projects)
+    rows = [r for r in rows if _key_matches(r, filters)]
     if status_filter:
         rows = [r for r in rows if r["status"] == status_filter]
     # 有创建时间的按新到旧排在前头；没有的（签发功能上线前就在库里的）按编号排在后面
@@ -331,6 +333,4 @@ def query_keys(main, scope, params: dict | None = None, *, now: datetime | None 
             r["month_calls"] = (month or {}).get("calls") or 0
             r["month_tokens_in"] = (month or {}).get("tokens_in") or 0
             r["month_tokens_out"] = (month or {}).get("tokens_out") or 0
-    for r in rows:
-        mask_key_attribution(main, scope, r, teams, projects)
     return {"sampled_at": main._now_iso(), "keys": rows, "usage": usage}

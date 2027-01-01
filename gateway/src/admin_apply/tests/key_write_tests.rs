@@ -1644,3 +1644,357 @@ async fn ac3_preview_then_state_change_rejects_and_rolls_back_the_whole_document
         .await
         .unwrap();
 }
+
+// ─── #99：限制密钥可用模型（允许名单接受 * 并统一形状规则） ──────────────────
+
+#[test]
+fn allowed_models_accept_wildcard_for_key_ops_only_and_check_shape() {
+    let create_error = |items: Vec<&str>| -> String {
+        let op = Op::KeyCreate {
+            user_id: Some("u1".into()),
+            team_id: None,
+            organization_id: Some("o1".into()),
+            agent_id: None,
+            service_account: false,
+            id: None,
+            project_id: None,
+            application_id: None,
+            tool_id: None,
+            expires_at: None,
+            note: None,
+            allowed_models: Some(items.into_iter().map(Into::into).collect()),
+            key_alias: None,
+        };
+        validate_key(&op).join("；")
+    };
+    let set_error = |items: Vec<&str>| -> String {
+        validate_key(&Op::KeySetAllowedModels {
+            id: "vk_1".into(),
+            allowed_models: items.into_iter().map(Into::into).collect(),
+        })
+        .join("；")
+    };
+
+    // * 单独、与模型组名混写、空数组都合法；非 * 项存在性由管理面另查，形状层不误报
+    for items in [
+        vec!["*"],
+        vec!["*", "m-alpha"],
+        vec!["*", "m-missing"],
+        vec!["m-alpha", "m-beta"],
+        vec!["a/b:c.d-e_f9"],
+    ] {
+        assert!(create_error(items.clone()).is_empty(), "{items:?}");
+        assert!(set_error(items).is_empty());
+    }
+    assert!(set_error(vec![]).is_empty(), "空数组表示清空");
+
+    // 重复项一律拒绝（含 * 重复与 * 混写重复）
+    for items in [
+        vec!["m-alpha", "m-alpha"],
+        vec!["*", "*"],
+        vec!["*", "m-alpha", "m-alpha"],
+    ] {
+        assert!(create_error(items.clone()).contains("重复"), "{items:?}");
+        assert!(set_error(items).contains("重复"));
+    }
+
+    // 非法字符、空白、首尾空白、超长逐项报错并带原值
+    for bad in ["bad!name", "bad name", "坏模型", " m-alpha "] {
+        for text in [create_error(vec!["*", bad]), set_error(vec![bad])] {
+            assert!(text.contains(bad), "{bad:?} -> {text}");
+            assert!(text.contains("不认识"), "{bad:?} -> {text}");
+        }
+    }
+    let long = "a".repeat(65);
+    assert!(set_error(vec![long.as_str()]).contains(&long));
+
+    // 最多 16 项：16 通过（含 * 占一项），17 拒绝
+    let sixteen: Vec<String> = (0..15)
+        .map(|index| format!("m-{index:02}"))
+        .chain(std::iter::once("*".to_string()))
+        .collect();
+    let sixteen_refs: Vec<&str> = sixteen.iter().map(String::as_str).collect();
+    assert!(create_error(sixteen_refs.clone()).is_empty());
+    assert!(set_error(sixteen_refs).is_empty());
+    let seventeen: Vec<String> = (0..16)
+        .map(|index| format!("m-{index:02}"))
+        .chain(std::iter::once("*".to_string()))
+        .collect();
+    let seventeen_refs: Vec<&str> = seventeen.iter().map(String::as_str).collect();
+    let text = create_error(seventeen_refs.clone());
+    assert!(text.contains("16"), "{text}");
+    assert!(set_error(seventeen_refs).contains("16"));
+
+    // 其余模型字段（组织 / 团队 / 项目）保持拒绝 *
+    let org = Op::OrgUpsert {
+        id: "o1".into(),
+        tenant_id: "t1".into(),
+        kind: "internal".into(),
+        enabled: true,
+        name: None,
+        cost_center: None,
+        contact_name: None,
+        contact_email: None,
+        models: Some(vec!["*".into()]),
+    };
+    assert!(validate_org(&org)
+        .join("；")
+        .contains("models 里有不认识的值：*"));
+    let team = Op::TeamUpsert {
+        id: "tm1".into(),
+        tenant_id: "t1".into(),
+        organization_id: Some("o1".into()),
+        name: None,
+        team_alias: None,
+        description: None,
+        models: Some(vec!["*".into()]),
+        enabled: true,
+    };
+    assert!(validate_team(&team)
+        .join("；")
+        .contains("models 里有不认识的值：*"));
+    let project = Op::ProjectUpsert {
+        id: "p1".into(),
+        tenant_id: "t1".into(),
+        team_id: "tm1".into(),
+        project_alias: None,
+        name: None,
+        description: None,
+        models: Some(vec!["*".into()]),
+        enabled: true,
+    };
+    assert!(validate_project(&project)
+        .join("；")
+        .contains("models 里有不认识的值：*"));
+}
+
+#[tokio::test]
+async fn allowed_models_wildcard_is_stored_raw_cleared_and_legacy_column_rejects_nonempty() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(ALL_KEY_COLUMNS).await;
+    seed_pair(&keys, "o1", "u1").await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+
+    // 签发带 * 混写的名单：按提交值原样落 JSON 数组，不进审计敏感信息
+    let created = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_99_create",
+            vec![Op::KeyCreate {
+                user_id: Some("u1".into()),
+                team_id: None,
+                organization_id: Some("o1".into()),
+                agent_id: None,
+                service_account: false,
+                id: None,
+                project_id: None,
+                application_id: None,
+                tool_id: None,
+                expires_at: None,
+                note: None,
+                allowed_models: Some(vec!["*".into(), "m-alpha".into()]),
+                key_alias: None,
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(created.ok, "{:?}", created.errors);
+    assert!(!created.reload_required, "密钥身份库改动不需要重载");
+    let id = created.changes[0].id.clone();
+    assert_eq!(
+        key_text(&keys, &id, "allowed_models").await.as_deref(),
+        Some(r#"["*","m-alpha"]"#)
+    );
+    let after = created.changes[0].after.as_ref().unwrap();
+    assert_eq!(
+        after["allowed_models"],
+        serde_json::json!(["*", "m-alpha"]),
+        "报告里原样呈现提交的名单"
+    );
+    let plains = plaintexts_of(&created);
+    assert_eq!(plains.len(), 1);
+    let audit = audit_column(&registry, "c_99_create", "changes_json").await;
+    assert!(
+        audit.contains("allowed_models") && audit.contains("*"),
+        "{audit}"
+    );
+    assert!(!audit.contains(&plains[0]));
+
+    // 修改为单独 *：原样存 ["*"]，不折叠成空；报告改前改后都带名单
+    let set_wild = change(
+        "c_99_set_wild",
+        vec![Op::KeySetAllowedModels {
+            id: id.clone(),
+            allowed_models: vec!["*".into()],
+        }],
+    );
+    let applied = apply_keys(&registry, &keys, &set_wild, display)
+        .await
+        .unwrap();
+    assert!(applied.ok, "{:?}", applied.errors);
+    assert!(!applied.reload_required);
+    assert!(no_plaintext(&applied));
+    assert_eq!(
+        key_text(&keys, &id, "allowed_models").await.as_deref(),
+        Some(r#"["*"]"#)
+    );
+    let change = &applied.changes[0];
+    assert_eq!(
+        change.before.as_ref().unwrap()["allowed_models"],
+        serde_json::json!(["*", "m-alpha"])
+    );
+    assert_eq!(
+        change.after.as_ref().unwrap()["allowed_models"],
+        serde_json::json!(["*"])
+    );
+    let audit = audit_column(&registry, "c_99_set_wild", "changes_json").await;
+    assert!(audit.contains("allowed_models"), "{audit}");
+    assert!(audit.contains("\"*\""), "{audit}");
+
+    // 清空：空数组落 NULL；报告改后不再带名单
+    let clear = change(
+        "c_99_clear",
+        vec![Op::KeySetAllowedModels {
+            id: id.clone(),
+            allowed_models: vec![],
+        }],
+    );
+    let cleared = apply_keys(&registry, &keys, &clear, display).await.unwrap();
+    assert!(cleared.ok, "{:?}", cleared.errors);
+    assert!(key_text(&keys, &id, "allowed_models").await.is_none());
+    let after = cleared.changes[0].after.as_ref().unwrap();
+    assert!(
+        after
+            .get("allowed_models")
+            .map_or(true, |value| value.is_null()),
+        "{after}"
+    );
+
+    // 重复项在应用阶段被网关拒绝：整单拒绝、密钥行零变化、留 rejected 审计
+    let before_rows = count_keys(&keys).await;
+    let duplicate = change(
+        "c_99_dup",
+        vec![Op::KeySetAllowedModels {
+            id: id.clone(),
+            allowed_models: vec!["m-alpha".into(), "m-alpha".into()],
+        }],
+    );
+    let rejected = apply_keys(&registry, &keys, &duplicate, display)
+        .await
+        .unwrap();
+    assert!(!rejected.ok);
+    assert_eq!(rejected.exit_code, EXIT_INVALID);
+    assert!(rejected.errors.iter().any(|error| error.contains("重复")));
+    assert_eq!(count_keys(&keys).await, before_rows);
+    assert!(key_text(&keys, &id, "allowed_models").await.is_none());
+    assert_eq!(
+        audit_column(&registry, "c_99_dup", "result").await,
+        "rejected"
+    );
+
+    // 老库缺 allowed_models 列：非空名单（含 *）拒绝并指名补列，空名单/不带字段照常
+    let legacy_registry = registry_pool().await;
+    let legacy = keys_pool(&[]).await;
+    seed_pair(&legacy, "org-old", "u-old").await;
+    let legacy_display = DisplayColumns::detect_keys(&legacy).await;
+    let with_wild = Op::KeyCreate {
+        user_id: Some("u-old".into()),
+        team_id: None,
+        organization_id: Some("org-old".into()),
+        agent_id: None,
+        service_account: false,
+        id: None,
+        project_id: None,
+        application_id: None,
+        tool_id: None,
+        expires_at: None,
+        note: None,
+        allowed_models: Some(vec!["*".into()]),
+        key_alias: None,
+    };
+    let legacy_doc = change("c_99_legacy_create", vec![with_wild.clone()]);
+    let (preview, _) = plan_keys(&legacy, &legacy_doc, legacy_display, false)
+        .await
+        .unwrap();
+    assert!(!preview.ok);
+    assert!(preview
+        .errors
+        .iter()
+        .any(|error| error.contains("virtual_keys.allowed_models")));
+    let blocked = apply_keys(&legacy_registry, &legacy, &legacy_doc, legacy_display)
+        .await
+        .unwrap();
+    assert!(!blocked.ok);
+    assert!(blocked
+        .errors
+        .iter()
+        .any(|error| error.contains("virtual_keys.allowed_models")));
+    assert_eq!(count_keys(&legacy).await, 0);
+    assert_eq!(
+        audit_column(&legacy_registry, "c_99_legacy_create", "result").await,
+        "rejected"
+    );
+
+    // 老库已有密钥：set 非空（含 *）拒绝指名列；set 空数组照常清空；不带名单签发照常
+    sqlx::query(
+        "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id) VALUES ('vk_legacy','t1','hash',1,'u-old','org-old')",
+    )
+    .execute(&legacy)
+    .await
+    .unwrap();
+    for models in [vec!["*".to_string()], vec!["m-alpha".to_string()]] {
+        let doc = change(
+            "c_99_legacy_set",
+            vec![Op::KeySetAllowedModels {
+                id: "vk_legacy".into(),
+                allowed_models: models,
+            }],
+        );
+        let report = apply_keys(&legacy_registry, &legacy, &doc, legacy_display)
+            .await
+            .unwrap();
+        assert!(!report.ok);
+        assert!(report
+            .errors
+            .iter()
+            .any(|error| error.contains("virtual_keys.allowed_models")));
+    }
+    let clear_doc = change(
+        "c_99_legacy_clear",
+        vec![Op::KeySetAllowedModels {
+            id: "vk_legacy".into(),
+            allowed_models: vec![],
+        }],
+    );
+    let cleared = apply_keys(&legacy_registry, &legacy, &clear_doc, legacy_display)
+        .await
+        .unwrap();
+    assert!(cleared.ok, "{:?}", cleared.errors);
+    let no_models = Op::KeyCreate {
+        user_id: Some("u-old".into()),
+        team_id: None,
+        organization_id: Some("org-old".into()),
+        agent_id: None,
+        service_account: false,
+        id: None,
+        project_id: None,
+        application_id: None,
+        tool_id: None,
+        expires_at: None,
+        note: None,
+        allowed_models: None,
+        key_alias: None,
+    };
+    let issued = apply_keys(
+        &legacy_registry,
+        &legacy,
+        &change("c_99_legacy_plain", vec![no_models]),
+        legacy_display,
+    )
+    .await
+    .unwrap();
+    assert!(issued.ok, "{:?}", issued.errors);
+}

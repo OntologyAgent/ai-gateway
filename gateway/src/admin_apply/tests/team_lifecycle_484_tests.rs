@@ -69,6 +69,7 @@ async fn seed_org(pool: &SqlitePool, id: &str, tenant: &str, enabled: bool) {
     .expect("seed org");
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn seed_team(
     pool: &SqlitePool,
     id: &str,

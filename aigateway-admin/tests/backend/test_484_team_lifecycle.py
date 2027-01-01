@@ -731,6 +731,22 @@ class TeamLifecycle484Tests(unittest.IsolatedAsyncioTestCase):
     def _changes_by_id(self, body: dict) -> dict[str, dict]:
         return {row["change_id"]: row for row in body.get("changes", [])}
 
+    def _add_cross_scope_project_and_key(self) -> None:
+        """最小夹具：org-a 可见团队 tm-a 下的密钥指向 org-b 的项目 p-b-1（跨范围项目标识）。
+
+        只在单个用例内插入，不改共享夹具的既有计数断言；密钥哈希/前缀为明显哨兵。
+        """
+        self._exec_keys(
+            "INSERT INTO projects (id, tenant_id, team_id, project_alias, name, description, models, enabled) "
+            "VALUES ('p-b-1','t1','tm-b','pb-1','项目 B1',NULL,NULL,1)"
+        )
+        self._exec_keys(
+            "INSERT INTO virtual_keys "
+            "(id, tenant_id, key_hash, enabled, key_prefix, user_id, organization_id, team_id, project_id, is_service_account) "
+            "VALUES ('k-a-cross-proj','t1','SENTINEL-HASH-484-CROSS-PROJ',1,'SENTINEL-PREFIX-484-CROSS-PROJ',"
+            "NULL,'org-a','tm-a','p-b-1',0)"
+        )
+
     # ── AC-1：团队新建/编辑、写范围收紧与字段校验 ─────────────────────────────
 
     async def test_ac1_org_admin_team_upsert_scope_fields_and_boundaries(self):
@@ -984,6 +1000,152 @@ class TeamLifecycle484Tests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.client.get("/api/teams/tm-a")).json()["team"]["enabled"])
         self.assertEqual(self.reload_calls, 0)
 
+    # ── 可见行内跨范围归属标识/来源字段：可见性与计数、脱敏口径、平台超管原始 ──
+
+    async def test_ac2_ac3_team_directory_and_detail_visibility_counts_and_superadmin_raw(self):
+        def team_rows(body: dict) -> dict[str, dict]:
+            return {row["id"]: row for row in body["teams"]}
+
+        # 平台超管保持原始展示：全部团队、组织编号（含独立团队空值）与原始计数。
+        self._use_root()
+        root_teams = team_rows((await self.client.get("/api/teams")).json())
+        self.assertIn("tm-b", root_teams, "平台超管可见外部组织团队")
+        self.assertEqual(root_teams["tm-b"]["organization_id"], "org-b")
+        self.assertIsNone(root_teams["tm-free"]["organization_id"], "独立团队 organization_id 为空")
+        self.assertEqual(root_teams["tm-off"]["organization_id"], "org-off")
+        self.assertEqual(root_teams["tm-a"]["key_count"], 2)
+        root_detail = (await self.client.get("/api/teams/tm-a")).json()
+        self.assertEqual(root_detail["team"]["organization_id"], "org-a")
+        self.assertEqual(
+            (len(root_detail["members"]), len(root_detail["projects"]), len(root_detail["keys"])),
+            (3, 1, 2),
+        )
+        root_tm_b = (await self.client.get("/api/teams/tm-b")).json()
+        self.assertEqual(root_tm_b["team"]["organization_id"], "org-b")
+        self.assertEqual({key["id"] for key in root_tm_b["keys"]}, {"k-b-1"})
+        root_b_key = root_tm_b["keys"][0]
+        self.assertEqual(root_b_key["team_id"], "tm-b", "平台超管保持原始团队标识")
+        self.assertEqual(root_b_key["organization_id"], "org-b", "平台超管保持原始组织标识")
+
+        # 绑定组织管理员 A：只看到本组织团队，行内归属与可见范围一致，计数与平台超管相同。
+        self._use("acct-orgadmin-a", "orgadmin-a")
+        teams_a = team_rows((await self.client.get("/api/teams")).json())
+        self.assertEqual(set(teams_a), {"tm-a", "tm-a2", "tm-migrate", "tm-del-a", "tm-del-fail"})
+        self.assertEqual({row["organization_id"] for row in teams_a.values()}, {"org-a"})
+        for field in ("member_count", "project_count", "key_count"):
+            self.assertEqual(teams_a["tm-a"][field], root_teams["tm-a"][field], field + " 不受隐藏影响")
+        list_text = json.dumps(teams_a, ensure_ascii=False)
+        for hidden in (
+            "org-b", "org-off", "tm-b", "tm-del-b", "tm-free", "tm-del-free", "tm-off",
+            "k-b-1", "u-other-org", "外部组织", "停用组织团队",
+        ):
+            self.assertNotIn(hidden, list_text, "受限角色团队列表不展示范围外可识别标识：" + hidden)
+        detail_a = (await self.client.get("/api/teams/tm-a")).json()
+        self.assertEqual(detail_a["team"]["organization_id"], "org-a")
+        self.assertEqual(
+            (len(detail_a["members"]), len(detail_a["projects"]), len(detail_a["keys"])),
+            (3, 1, 2),
+        )
+        self.assertEqual({key["id"] for key in detail_a["keys"]}, {"k-a-1", "k-a-sa"})
+        for key in detail_a["keys"]:
+            self.assertEqual(key["team_id"], "tm-a", "本组织可见团队标识保留")
+            self.assertEqual(key["organization_id"], "org-a")
+        detail_text = json.dumps(detail_a, ensure_ascii=False)
+        for hidden in ("org-b", "org-off", "tm-b", "tm-free", "k-b-1", "u-other-org", "p-b-1", "项目 B1"):
+            self.assertNotIn(hidden, detail_text, "受限角色团队详情不展示范围外可识别标识：" + hidden)
+        # 跨组织、独立、停用组织与不存在团队统一 404，不泄露隐藏团队存在性。
+        ghost = await self.client.get("/api/teams/tm-ghost-484")
+        self.assertEqual(ghost.status_code, 404)
+        self.assertEqual(ghost.json(), {"error": "team_not_found"})
+        for hidden_team in ("tm-b", "tm-free", "tm-off"):
+            resp = await self.client.get("/api/teams/" + hidden_team)
+            self.assertEqual(resp.status_code, 404, hidden_team)
+            self.assertEqual(resp.json(), ghost.json(), "跨范围团队与不存在团队同响应：" + hidden_team)
+            self.assertNotIn(hidden_team, resp.text)
+        # 按范围外组织筛选返回空，不泄露存在性。
+        filtered = await self.client.get("/api/teams?org=org-b")
+        self.assertEqual(filtered.status_code, 200, filtered.text)
+        self.assertEqual(filtered.json()["teams"], [])
+        self.assertNotIn("tm-b", filtered.text)
+
+        # 组织成员（普通成员/团队管理员）与 internal_member 同样只看到本组织团队。
+        for account_id, login, kind in (
+            ("acct-member", "member-a", "external"),
+            ("acct-teama", "teamadmin-a", "external"),
+            ("acct-intmember", "intmember484", "internal"),
+        ):
+            with self.subTest(account=account_id):
+                self._use(account_id, login, kind)
+                rows = team_rows((await self.client.get("/api/teams")).json())
+                self.assertEqual(
+                    set(rows), {"tm-a", "tm-a2", "tm-migrate", "tm-del-a", "tm-del-fail"}, account_id
+                )
+                text = json.dumps(rows, ensure_ascii=False)
+                for hidden in ("org-b", "tm-b", "tm-free", "tm-off", "k-b-1", "u-other-org"):
+                    self.assertNotIn(hidden, text, (account_id, hidden))
+                self.assertEqual((await self.client.get("/api/teams/tm-b")).status_code, 404, account_id)
+
+    async def test_ac2_ac3_ac5_team_detail_masks_cross_scope_key_attribution_for_restricted_roles(self):
+        # 最小夹具：tm-a（org-a）下密钥 k-a-cross-proj 的项目 p-b-1 属于 org-b。
+        self._add_cross_scope_project_and_key()
+        cross_sentinels = (
+            "SENTINEL-HASH-484-CROSS-PROJ",
+            "SENTINEL-PREFIX-484-CROSS-PROJ",
+        )
+
+        # 平台超管保持原始展示：可见密钥、计数与跨范围项目标识均原样返回。
+        self._use_root()
+        root = (await self.client.get("/api/teams/tm-a")).json()
+        root_keys = {key["id"]: key for key in root["keys"]}
+        self.assertIn("k-a-cross-proj", root_keys)
+        cross_root = root_keys["k-a-cross-proj"]
+        self.assertEqual(cross_root["project_id"], "p-b-1", "平台超管保持原始项目标识")
+        self.assertEqual(cross_root["team_id"], "tm-a")
+        self.assertEqual(cross_root["organization_id"], "org-a")
+        self.assertEqual(cross_root["subject_id"], "tm-a")
+        self.assertEqual(len(root_keys), 3)
+        root_listed = {row["id"]: row for row in (await self.client.get("/api/teams")).json()["teams"]}
+        self.assertEqual(root_listed["tm-a"]["key_count"], 3)
+        self.assertNotIn(cross_sentinels[0], json.dumps(root, ensure_ascii=False))
+
+        # 受限角色（绑定组织管理员/团队管理员）：行可见性与计数不变，
+        # 跨范围项目标识按 #143 D-3 的 attribution_maps/mask_key_attribution 口径清空；
+        # 可见范围内的团队/组织/成员标识保留。
+        for account_id, login, kind in (
+            ("acct-orgadmin-a", "orgadmin-a", "external"),
+            ("acct-teama", "teamadmin-a", "external"),
+        ):
+            with self.subTest(account=account_id):
+                self._use(account_id, login, kind)
+                detail = await self.client.get("/api/teams/tm-a")
+                self.assertEqual(detail.status_code, 200, detail.text)
+                data = detail.json()
+                keys = {key["id"]: key for key in data["keys"]}
+                self.assertEqual(set(keys), set(root_keys), "密钥可见集合不变：" + account_id)
+                self.assertEqual(len(data["keys"]), 3, "脱敏不改变密钥计数")
+                self.assertEqual(len(data["members"]), 3, "成员计数不变")
+                self.assertEqual(len(data["projects"]), 1, "项目计数不变")
+                cross = keys["k-a-cross-proj"]
+                self.assertIsNone(cross.get("project_id"), "跨范围项目标识 p-b-1 必须清空")
+                self.assertEqual(cross.get("team_id"), "tm-a", "本组织可见团队标识保留")
+                self.assertEqual(cross.get("organization_id"), "org-a")
+                self.assertEqual(cross.get("subject_id"), "tm-a", "可见团队主体标识保留")
+                self.assertEqual(keys["k-a-1"].get("team_id"), "tm-a")
+                self.assertIsNone(keys["k-a-1"].get("project_id"))
+                self.assertEqual(keys["k-a-sa"].get("subject_id"), "tm-a")
+                serialized = json.dumps(data, ensure_ascii=False)
+                for hidden in ("p-b-1", "项目 B1", "tm-b", "org-b", "k-b-1", "u-other-org"):
+                    self.assertNotIn(hidden, serialized, "受限角色团队详情不展示范围外标识：" + hidden)
+                for sentinel in cross_sentinels:
+                    self.assertNotIn(sentinel, serialized, "团队详情不返回密钥哈希/前缀")
+                listed = {
+                    row["id"]: row for row in (await self.client.get("/api/teams")).json()["teams"]
+                }
+                self.assertEqual(listed["tm-a"]["key_count"], 3, "列表密钥计数与详情一致")
+                self.assertEqual(listed["tm-a"]["member_count"], 3)
+                self.assertEqual(listed["tm-a"]["project_count"], 1)
+                self.assertNotIn("p-b-1", json.dumps(listed, ensure_ascii=False))
+
     # ── AC-4：删除后不可访问与审计快照形状（真实引用与快照写入由 Rust 用例覆盖） ──
 
     async def test_ac4_delete_removes_team_from_directory_and_not_found_with_snapshot(self):
@@ -1183,7 +1345,7 @@ class TeamLifecycle484Tests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(cid, rows_root, key)
 
         # 团队管理员（org_member）无变更来源：/api/changes 403，团队详情时间线不含 change 事件。
-        self._use("acct-teamadmin-a", "teamadmin-a")
+        self._use("acct-teama", "teamadmin-a")
         admin_changes = await self.client.get("/api/changes")
         self.assertEqual(admin_changes.status_code, 403, admin_changes.text)
         self.assertEqual(admin_changes.json().get("action"), "audit.read")
@@ -1273,6 +1435,181 @@ class TeamLifecycle484Tests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(no_org.status_code, 200, no_org.text)
         self.assertEqual(captured["doc"].get("affected_orgs"), [], "解析不到组织时 scope 保持空")
+
+    # ── AC-5：可见行内跨范围归属标识/来源字段展示口径（审计、时间线与引用清单） ──
+
+    async def test_ac5_changes_visible_rows_hide_cross_scope_attribution_and_keep_superadmin_raw(self):
+        def row_text(row: dict) -> str:
+            return json.dumps(row, ensure_ascii=False)
+
+        self._use_root()
+        change_ids: dict[str, str] = {}
+        _, created, _, _ = await self._plan_and_apply(
+            [{
+                "op": "team.upsert", "id": "tm-audit-a", "organization_id": "org-a",
+                "name": "审计组织 A 团队", "team_alias": "aud-a", "enabled": True,
+            }],
+            reason="归属标识-新建 A",
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        change_ids["created"] = created.json()["change_id"]
+        _, migrated, _, _ = await self._plan_and_apply(
+            [{"op": "team.upsert", "id": "tm-migrate", "organization_id": "org-b", "name": "迁移团队", "enabled": True}],
+            reason="归属标识-迁移",
+        )
+        self.assertEqual(migrated.status_code, 200, migrated.text)
+        change_ids["migrated"] = migrated.json()["change_id"]
+        _, disabled, _, _ = await self._plan_and_apply(
+            [{"op": "team.disable", "id": "tm-b"}], reason="归属标识-停用 B"
+        )
+        self.assertEqual(disabled.status_code, 200, disabled.text)
+        change_ids["disabled"] = disabled.json()["change_id"]
+        _, free_created, _, _ = await self._plan_and_apply(
+            [{"op": "team.upsert", "id": "tm-audit-free", "organization_id": None, "name": "审计独立团队", "enabled": True}],
+            reason="归属标识-新建独立团队",
+        )
+        self.assertEqual(free_created.status_code, 200, free_created.text)
+        change_ids["free_created"] = free_created.json()["change_id"]
+        _, free_deleted, _, _ = await self._plan_and_apply(
+            [{"op": "team.delete", "id": "tm-del-free"}], reason="归属标识-删除独立团队", reauth=True
+        )
+        self.assertEqual(free_deleted.status_code, 200, free_deleted.text)
+        change_ids["free_deleted"] = free_deleted.json()["change_id"]
+        _, deleted, _, _ = await self._plan_and_apply(
+            [{"op": "team.delete", "id": "tm-del-a"}], reason="归属标识-删除 A", reauth=True
+        )
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        change_ids["deleted"] = deleted.json()["change_id"]
+
+        # 绑定组织管理员 A：只看到 scope 含 org-a 的团队生命周期行；行内不含范围外团队/项目/密钥/用户标识。
+        self._use("acct-orgadmin-a", "orgadmin-a")
+        rows_a = self._changes_by_id((await self.client.get("/api/changes?limit=200")).json())
+        self.assertEqual(
+            {key for key, cid in change_ids.items() if cid in rows_a}, {"created", "migrated", "deleted"}
+        )
+        for key in ("created", "migrated", "deleted"):
+            row = rows_a[change_ids[key]]
+            self.assertIn("org-a", row.get("scope") or [], key)
+            self.assertTrue(all(org in ("org-a", "org-b") for org in row.get("scope") or []), key)
+            text = row_text(row)
+            for hidden in (
+                "tm-b", "tm-free", "tm-audit-free", "tm-del-free", "org-c",
+                "p-a-1", "p-b-1", "k-a-1", "k-a-sa", "k-b-1", "u-other-org", "u-member-a",
+            ):
+                self.assertNotIn(hidden, text, (key, hidden))
+        snapshot_a = rows_a[change_ids["deleted"]]["changes"][0]["snapshot"]
+        self.assertEqual(
+            set(snapshot_a),
+            {"id", "organization_id", "name", "team_alias", "description", "models", "enabled"},
+            "快照只含团队自身非机密字段",
+        )
+        self.assertEqual(snapshot_a["organization_id"], "org-a", "受限角色可见快照只含本组织归属")
+        self.assertNotIn("tenant_id", snapshot_a)
+
+        # 绑定组织管理员 B：只看到 scope 含 org-b 的行（迁移并集与 org-b 停用），看不到 org-a 与独立团队。
+        self._use("acct-orgadmin-b", "orgadmin-b")
+        rows_b = self._changes_by_id((await self.client.get("/api/changes?limit=200")).json())
+        self.assertEqual(
+            {key for key, cid in change_ids.items() if cid in rows_b}, {"migrated", "disabled"}
+        )
+        for key in ("migrated", "disabled"):
+            row = rows_b[change_ids[key]]
+            self.assertIn("org-b", row.get("scope") or [], key)
+            text = row_text(row)
+            for hidden in (
+                "tm-audit-a", "tm-del-a", "tm-audit-free", "tm-del-free", "org-c",
+                "p-a-1", "p-b-1", "k-a-1", "k-b-1", "u-other-org",
+            ):
+                self.assertNotIn(hidden, text, (key, hidden))
+
+        # 第三组织管理员看不到任一团队生命周期行。
+        self._use("acct-orgadmin-c", "orgadmin-c")
+        rows_c = self._changes_by_id((await self.client.get("/api/changes?limit=200")).json())
+        for key, cid in change_ids.items():
+            self.assertNotIn(cid, rows_c, key)
+
+        # 平台超管看到全部（含独立团队），保持原始展示与独立团队显式 null。
+        self._use_root()
+        rows_root = self._changes_by_id((await self.client.get("/api/changes?limit=200")).json())
+        for key, cid in change_ids.items():
+            self.assertIn(cid, rows_root, key)
+        free_entry = rows_root[change_ids["free_deleted"]]["changes"][0]
+        self.assertIn("snapshot", free_entry)
+        self.assertIsNone(free_entry["snapshot"]["organization_id"], "独立团队快照 organization_id 显式 null")
+        self.assertEqual(free_entry["snapshot"]["name"], "待删独立团队")
+        self.assertNotIn("tenant_id", free_entry["snapshot"])
+        root_migrated = rows_root[change_ids["migrated"]]
+        self.assertEqual(root_migrated["scope"], ["org-a", "org-b"])
+        self.assertIn("org-b", row_text(root_migrated), "平台超管保持原始迁移组织展示")
+        self._assert_no_sensitive(json.dumps([rows_root, rows_a, rows_b], ensure_ascii=False))
+
+        # 团队详情时间线：change 事件的 ops 只含操作名，不含跨范围团队/项目/密钥/用户标识。
+        self._use("acct-orgadmin-a", "orgadmin-a")
+        timeline = (await self.client.get("/api/teams/tm-audit-a")).json()["timeline"]
+        change_events = [event for event in timeline if event.get("source") == "change"]
+        self.assertTrue(any(event.get("change_id") == change_ids["created"] for event in change_events), timeline)
+        for event in change_events:
+            self.assertTrue(
+                all(isinstance(op, str) and op.startswith("team.") for op in event.get("ops") or []),
+                event,
+            )
+            text = json.dumps(event, ensure_ascii=False)
+            for hidden in (
+                "tm-b", "tm-free", "tm-audit-free", "org-b", "org-c",
+                "p-a-1", "p-b-1", "k-a-1", "k-b-1", "u-other-org",
+            ):
+                self.assertNotIn(hidden, text, "时间线事件不展示范围外归属/来源标识：" + hidden)
+
+        # 删除引用清单：本组织团队的项目/密钥编号与名称别名原样返回；跨组织与不存在团队同 403 不泄露存在性。
+        ref_errors = [
+            "团队下还有项目引用（1 个），先清理再删除：p-a-1（项目 A1）",
+            "团队下还有密钥引用（1 个），先清理再删除：k-a-1（团队密钥一）",
+        ]
+        report = {
+            "ok": False, "mode": "plan", "change_id": "c_refs_484", "replayed": False,
+            "exit_code": 2, "changes": [], "errors": list(ref_errors), "reload_required": False,
+        }
+        self._use("acct-orgadmin-a", "orgadmin-a")
+        with mock.patch.object(
+            main, "_run_admin", new=mock.AsyncMock(return_value=(2, report, None, None))
+        ) as run_admin:
+            planned = await self._plan(
+                [{"op": "team.delete", "id": "tm-a"}], reason="引用清单展示（本组织团队）"
+            )
+            self.assertEqual(planned.status_code, 200, planned.text)
+            body = planned.json()
+            self.assertFalse(body["report"]["ok"])
+            self.assertEqual(
+                body["report"]["errors"], ref_errors, "引用清单原样返回本团队项目/密钥编号与名称别名"
+            )
+            self.assertIsNone(body["change_token"], "引用未清理不签发确认令牌")
+            self.assertTrue(body["reauth"]["required"])
+            text = json.dumps(body, ensure_ascii=False)
+            for hidden in ("p-b-1", "k-b-1", "org-b", "tm-b", "u-other-org"):
+                self.assertNotIn(hidden, text, "引用清单不展示范围外标识：" + hidden)
+            self._assert_no_sensitive(text)
+            calls_before = run_admin.call_count
+            cross = await self._plan([{"op": "team.delete", "id": "tm-b"}], reason="跨组织删除")
+            ghost = await self._plan([{"op": "team.delete", "id": "tm-ghost-484"}], reason="不存在团队删除")
+            self.assertEqual(cross.status_code, 403, cross.text)
+            self.assertEqual(ghost.status_code, 403, ghost.text)
+            self.assertEqual(cross.json(), ghost.json(), "跨组织与不存在团队同响应不泄露存在性")
+            for hidden in ("tm-b", "org-b"):
+                self.assertNotIn(hidden, cross.text)
+            self.assertEqual(run_admin.call_count, calls_before, "范围拒绝不调用网关")
+
+        # 平台超管保持原始引用清单展示。
+        self._use_root()
+        with mock.patch.object(
+            main, "_run_admin", new=mock.AsyncMock(return_value=(2, report, None, None))
+        ):
+            planned_root = await self._plan(
+                [{"op": "team.delete", "id": "tm-a"}], reason="引用清单展示（平台超管）"
+            )
+        self.assertEqual(planned_root.status_code, 200, planned_root.text)
+        self.assertEqual(
+            planned_root.json()["report"]["errors"], ref_errors, "平台超管保持原始引用清单"
+        )
 
     # ── AC-5：二次验证零点与正确通过 ─────────────────────────────────────────
 

@@ -70,6 +70,13 @@ test("AC-4 团队详情未找到提示：identity.ts 映射 team_not_found 为�
   assert.match(teamDetail, /title=\{errorTitle\}/, "错误态标题使用映射后的标题");
   assert.match(teamDetail, /description=\{errorDescription\}/, "错误态说明使用映射后的说明");
   assert.match(teamDetail, /onRetry=\{load\}/, "团队详情错误态保留重试");
+  const errorReturn = /if \(error \|\| !data\) return([\s\S]{0,400}?);/.exec(teamDetail);
+  assert.ok(errorReturn, "团队详情应有错误态渲染分支");
+  assert.equal(
+    /\bid\b/.test(errorReturn[1]),
+    false,
+    "团队详情 404 错误态只展示中文标题与说明，不展示路由里的团队编号"
+  );
 });
 
 test("AC-4 删除快照展示：team_alias/models 中文标签、独立团队/不限/无取值与 Changes 展开快照兼容旧行", () => {

@@ -17,6 +17,7 @@
 | 改动面 | 先读 |
 | --- | --- |
 | 通用 | [clean-code.md](clean-code.md) |
+| 测试与回归脚本的时间假设 | [clean-code.md](clean-code.md)「时间假设检查」 |
 | 数据面 `gateway/`（Rust） | [rust.md](rust.md) |
 | 管理面后端 `aigateway-admin/server/`（Python） | [admin-python.md](admin-python.md) |
 | 管理面前端 `aigateway-admin/src/`（React + 用户界面(User Interface, UI)） | [frontend.md](frontend.md) |

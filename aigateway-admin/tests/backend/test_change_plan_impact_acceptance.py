@@ -33,7 +33,9 @@ from server.auth.permissions import PermissionStore
 from server.auth.store import AuthStore
 
 PASSWORD = "StrongPassw0rd!"
-TODAY = datetime.now(timezone.utc).date().isoformat()
+def _today() -> str:
+    """按调用时刻取当前 UTC 日期，避免模块加载时固化日期随跨日漂移。"""
+    return datetime.now(timezone.utc).date().isoformat()
 
 STUB_TEMPLATE = r'''#!/usr/bin/env python3
 import copy
@@ -276,13 +278,14 @@ class ChangePlanImpactAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             " failed INTEGER, rejected INTEGER, tokens_in INTEGER, tokens_out INTEGER, cached_tokens INTEGER,"
             " not_captured INTEGER, last_ts TEXT);"
         )
+        today = _today()
         conn.executemany(
             "INSERT INTO usage_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [
-                (TODAY, "org-a", "internal", "p1", "app1", "k1", "m-alpha", "deepseek", "e1",
-                 200, 3, 0, 0, 30, 15, 0, 0, f"{TODAY}T08:00:00Z"),
-                (TODAY, "org-b", "external", "", "", "k2", "m-beta", "deepseek", "e2",
-                 200, 2, 0, 0, 20, 10, 0, 0, f"{TODAY}T09:00:00Z"),
+                (today, "org-a", "internal", "p1", "app1", "k1", "m-alpha", "deepseek", "e1",
+                 200, 3, 0, 0, 30, 15, 0, 0, f"{today}T08:00:00Z"),
+                (today, "org-b", "external", "", "", "k2", "m-beta", "deepseek", "e2",
+                 200, 2, 0, 0, 20, 10, 0, 0, f"{today}T09:00:00Z"),
             ],
         )
         conn.commit()
@@ -511,7 +514,7 @@ class ChangePlanImpactAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._snapshot(), before)
 
         # 过期：apply 在落库前拒绝，不新增审计行，网关状态不变
-        self.plans[token]["expires_at"] = time.time() - 1
+        self.plans[token]["expires_at"] = time.time() - 60
         expired = await self.client.post("/api/change/apply", json={"change_token": token})
         self.assertEqual(expired.status_code, 422, expired.text)
         self.assertEqual(expired.json()["error"], "change_token_expired")

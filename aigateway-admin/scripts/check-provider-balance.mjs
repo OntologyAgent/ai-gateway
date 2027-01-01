@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "./browser-runtime.mjs";
 import { allocatePort, createTempDir, validateBaseEnv } from "./regression-runtime.mjs";
 import { requestWithConfirm } from "./confirm-helper.mjs";
-import { unreachableUrl } from "./test-resources.mjs";
+import { nowAnchor, unreachableUrl, utcSeconds } from "./test-resources.mjs";
 
 validateBaseEnv();
 
@@ -62,7 +62,7 @@ secrets.push(P_ROOT, P_COST, P_VIEWER, P_EXT);
 
 const iso = (msAgo) => new Date(Date.now() - msAgo).toISOString().replace(/\.\d+Z$/, "Z");
 const NOW = iso(0);
-const TODAY = new Date().toISOString().slice(0, 10);
+const TODAY = utcSeconds(nowAnchor()).slice(0, 10);
 const FETCHED_AT = iso(0);
 const FETCHED_LATER = iso(60e3);
 const LAST_OK = iso(2 * 86400e3);

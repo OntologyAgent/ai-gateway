@@ -26,8 +26,8 @@ import {
   userStatusText,
   type UserDetailPayload,
 } from "@/lib/identity";
-import { useCan } from "@/lib/permissions";
-import { disableAccount, enableAccount, type AccountRow } from "@/lib/accounts";
+import { canManageOrgMembers, useCan, usePermissions } from "@/lib/permissions";
+import { type AccountRow } from "@/lib/accounts";
 import {
   SsoApiError,
   getAccountSsoIdentities,
@@ -59,8 +59,9 @@ export function UserDetail() {
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const can = useCan();
+  const permissions = usePermissions();
   const canWriteUser = can("user.write");
-  const canWriteOrgMember = can("team.write");
+  const canWriteOrgMember = canManageOrgMembers(permissions);
   const canWriteTeamMember = can("team.write");
   const [data, setData] = useState<UserDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -71,8 +72,6 @@ export function UserDetail() {
   const [pending, setPending] = useState<Pending | null>(null);
   const [authAccount, setAuthAccount] = useState<AccountRow | null | undefined>(undefined);
   const [authRefresh, setAuthRefresh] = useState(0);
-  const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -88,23 +87,7 @@ export function UserDetail() {
   if (error || !data) return <TableState kind="error" title="读取用户详情失败" description={error ?? ""} detail={error ?? ""} onRetry={load} />;
   const { user } = data;
 
-  const toggleUser = async () => {
-    if (authAccount) {
-      setAuthBusy(true);
-      setAuthError(null);
-      try {
-        const shouldEnable = !(user.enabled && user.status !== "disabled");
-        if (shouldEnable) await enableAccount(user.id);
-        else await disableAccount(user.id);
-        load();
-        setAuthRefresh((n) => n + 1);
-      } catch (e) {
-        setAuthError(e instanceof Error ? e.message : "操作失败");
-      } finally {
-        setAuthBusy(false);
-      }
-      return;
-    }
+  const toggleUser = () => {
     if (user.enabled && user.status !== "disabled") setPending({ title: "停用用户 " + user.id, ops: [{ op: "user.disable", id: user.id }] });
     else setPending({ title: "启用用户 " + user.id, ops: [{ op: "user.enable", id: user.id }] });
   };
@@ -122,12 +105,11 @@ export function UserDetail() {
         {canWriteUser ? (
           <div className="ml-auto flex items-center gap-2">
             <Button variant="outline" className="h-8.5" onClick={() => setUserFormOpen(true)}>编辑用户</Button>
-            <Button variant="ghost" className="h-8.5 text-warn" onClick={() => void toggleUser()} disabled={authBusy}>{user.enabled && user.status !== "disabled" ? "停用" : "启用"}</Button>
+            <Button variant="ghost" className="h-8.5 text-warn" onClick={toggleUser}>{user.enabled && user.status !== "disabled" ? "停用" : "启用"}</Button>
             <Button variant="ghost" className="h-8.5 text-warn" onClick={() => setPending({ title: "删除用户 " + user.id, ops: [{ op: "user.delete", id: user.id }], deleting: true })}>删除</Button>
           </div>
         ) : null}
       </div>
-      {authError ? <p className="mb-3 rounded-ctl border border-destructive/30 bg-destructive/5 px-3 py-2 text-[length:var(--text-table)] text-destructive">{authError}</p> : null}
 
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <MetricCard label="密钥总数" value={String(user.key_count)} hint="user_id 归属本用户的密钥" />

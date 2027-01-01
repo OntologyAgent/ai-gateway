@@ -1133,8 +1133,9 @@ pub(super) fn valid_model_name(raw: &str) -> bool {
 }
 
 /// 密钥可用模型名单的单项：`*` 表示不限制（与数据面既有通配一致），其余沿用模型组名形状。
+/// 模型组名不允许首尾空白：`valid_model_name` 内部会先 trim，这里按原值判，带空白照原样报错。
 pub(super) fn valid_allowed_model_name(raw: &str) -> bool {
-    raw == "*" || valid_model_name(raw)
+    raw == "*" || (raw.trim() == raw && valid_model_name(raw))
 }
 
 pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {

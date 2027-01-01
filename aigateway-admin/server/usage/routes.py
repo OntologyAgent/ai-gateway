@@ -204,6 +204,12 @@ async def organizations(request: Request) -> JSONResponse:
                     expiry_args,
                 ).fetchall()
             ]
+            visible_counts: dict[str, tuple[int, int]] = {}
+            if not scope.get("unrestricted"):
+                org_enabled = {str(r["id"]): bool(r["enabled"]) for r in rows}
+                visible_counts = _visible_org_key_counts(
+                    main, scope, conn, fragment, expiry_args, org_enabled
+                )
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -211,6 +217,10 @@ async def organizations(request: Request) -> JSONResponse:
 
     if not scope.get("unrestricted"):
         rows = [row for row in rows if main.bindings_module.can_see_org(scope, row.get("id"))]
+        for row in rows:
+            total, enabled_total = visible_counts.get(str(row["id"]), (0, 0))
+            row["key_count"] = total
+            row["enabled_key_count"] = enabled_total
     for row in rows:
         row["enabled"] = bool(row["enabled"])
         if "models" in row:
@@ -276,15 +286,22 @@ async def organization_detail(request: Request, org_id: str) -> JSONResponse:
             ]
             project_key_counts = _visible_key_counts(main, scope, conn, "project_id")
             team_key_counts = _visible_key_counts(main, scope, conn, "team_id")
+            keys_sql = (
+                "SELECT k.id, COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id, k.enabled, "
+                "k.user_id, k.organization_id, k.team_id, k.project_id, k.agent_id, k.is_service_account, "
+                "COALESCE(k.organization_id, t.organization_id) AS _org_id"
+                + (
+                    ", k.default_project_id AS _default_project_id"
+                    if "default_project_id" in main._optional_columns(conn, "virtual_keys", ("default_project_id",))
+                    else ""
+                )
+                + " FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id "
+                "WHERE k.organization_id = ? OR k.team_id IN (SELECT id FROM teams WHERE organization_id = ?) "
+                "ORDER BY k.id"
+            )
             keys = [
                 dict(row)
-                for row in conn.execute(
-                    "SELECT k.id, COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id, k.enabled, "
-                    "k.user_id, k.organization_id, k.team_id, k.project_id, k.agent_id, k.is_service_account FROM virtual_keys k "
-                    "WHERE k.organization_id = ? OR k.team_id IN (SELECT id FROM teams WHERE organization_id = ?) "
-                    "ORDER BY k.id",
-                    (org_id, org_id),
-                ).fetchall()
+                for row in conn.execute(keys_sql, (org_id, org_id)).fetchall()
             ]
         finally:
             conn.close()
@@ -303,13 +320,16 @@ async def organization_detail(request: Request, org_id: str) -> JSONResponse:
             display_ids = None
         if display_ids is not None:
             projects = [row for row in projects if row["id"] in display_ids]
-    if allowed_projects is not None:
-        allowed = set(allowed_projects)
-        keys = [
-            row
-            for row in keys
-            if row.get("project_id") is None or row.get("project_id") in allowed
-        ]
+    visible_keys = []
+    for row in keys:
+        org_id_for_key = row.pop("_org_id", None)
+        default_project_id = row.pop("_default_project_id", None)
+        candidate = {**row, "org_id": org_id_for_key}
+        if default_project_id is not None:
+            candidate["default_project_id"] = default_project_id
+        if scope.get("unrestricted") or _key_row_visible(main, scope, candidate):
+            visible_keys.append(row)
+    keys = visible_keys
     for column in ("enabled",):
         if column in organization:
             organization[column] = bool(organization[column])
@@ -1025,30 +1045,71 @@ def _connect_keys(main):
     return conn
 
 
+_KEY_COUNT_GROUPS = {
+    "project_id": "k.project_id",
+    "team_id": "k.team_id",
+}
+
+
+def _default_project_column(main, conn) -> str:
+    """#98 默认归属列老库可能没有：有列才选，供 _key_row_visible 回退口径使用。"""
+    if "default_project_id" in main._optional_columns(conn, "virtual_keys", ("default_project_id",)):
+        return ", k.default_project_id"
+    return ""
+
+
 def _visible_key_counts(main, scope, conn, column: str) -> dict[str, int]:
-    """按 project_id / team_id 统计当前范围可见的密钥数。
+    """按项目 / 团队统计当前范围可见的密钥数。
 
     不受限角色数全部引用；受限角色用密钥列表同一 _key_row_visible 口径逐把判定，
     不泄露不可见密钥的存在性或计数（#143 AC-4）。
     """
-    if column not in ("project_id", "team_id"):
+    if column not in _KEY_COUNT_GROUPS:
         raise ValueError(f"unsupported key count column: {column}")
+    group_expr = _KEY_COUNT_GROUPS[column]
+    base = f"FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id WHERE {group_expr} IS NOT NULL"
     if scope.get("unrestricted"):
         return {
-            row[column]: int(row["n"] or 0)
+            row["key_group"]: int(row["n"] or 0)
             for row in conn.execute(
-                f"SELECT {column}, COUNT(*) AS n FROM virtual_keys WHERE {column} IS NOT NULL GROUP BY {column}"
+                f"SELECT {group_expr} AS key_group, COUNT(*) AS n {base} GROUP BY {group_expr}"
             ).fetchall()
         }
     counts: dict[str, int] = {}
     for row in conn.execute(
         "SELECT k.id, k.project_id, k.organization_id, k.team_id, "
-        "COALESCE(k.organization_id, t.organization_id) AS org_id "
-        f"FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id WHERE k.{column} IS NOT NULL"
+        f"COALESCE(k.organization_id, t.organization_id) AS org_id, {group_expr} AS key_group"
+        f"{_default_project_column(main, conn)} {base}"
     ).fetchall():
         key_row = dict(row)
         if _key_row_visible(main, scope, key_row):
-            counts[key_row[column]] = counts.get(key_row[column], 0) + 1
+            counts[key_row["key_group"]] = counts.get(key_row["key_group"], 0) + 1
+    return counts
+
+
+def _visible_org_key_counts(
+    main, scope, conn, fragment: str, expiry_args: list, org_enabled: dict[str, bool]
+) -> dict[str, tuple[int, int]]:
+    """受限角色组织列表的密钥计数：按可见密钥重算总数与启用中数（密钥启用、组织启用且未过期）。"""
+    counts: dict[str, tuple[int, int]] = {}
+    for row in conn.execute(
+        "SELECT k.id, k.enabled, k.project_id, k.organization_id, k.team_id, "
+        f"COALESCE(k.organization_id, t.organization_id) AS org_id, ({fragment}) AS not_expired"
+        f"{_default_project_column(main, conn)} "
+        "FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id",
+        tuple(expiry_args),
+    ).fetchall():
+        key_row = dict(row)
+        if not _key_row_visible(main, scope, key_row):
+            continue
+        org_id = str(key_row.get("org_id") or "")
+        if not org_id:
+            continue
+        total, enabled_total = counts.get(org_id, (0, 0))
+        total += 1
+        if key_row["enabled"] and org_enabled.get(org_id, False) and bool(key_row["not_expired"]):
+            enabled_total += 1
+        counts[org_id] = (total, enabled_total)
     return counts
 
 
@@ -1522,6 +1583,21 @@ async def teams(request: Request, org: str | None = None, q: str | None = None) 
                     "SELECT team_id, COUNT(*) AS n FROM virtual_keys WHERE team_id IS NOT NULL GROUP BY team_id"
                 ).fetchall()
             }
+            if not scope.get("unrestricted"):
+                visible_project_counts: dict[str, int] = {}
+                for row in conn.execute(
+                    "SELECT p.id, p.team_id, t.organization_id "
+                    "FROM projects p LEFT JOIN teams t ON t.id = p.team_id"
+                ).fetchall():
+                    project = dict(row)
+                    if main.bindings_module.can_see_project_display(
+                        scope, project["id"], project.get("organization_id")
+                    ):
+                        visible_project_counts[project["team_id"]] = (
+                            visible_project_counts.get(project["team_id"], 0) + 1
+                        )
+                project_counts = visible_project_counts
+                key_counts = _visible_key_counts(main, scope, conn, "team_id")
         finally:
             conn.close()
     except sqlite3.Error as exc:

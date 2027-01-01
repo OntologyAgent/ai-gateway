@@ -187,11 +187,22 @@ where
             }
             if display.org_models {
                 if let Some(list) = models {
-                    sqlx::query(ORG_MODELS_UPDATE_SQL)
-                        .bind(id)
-                        .bind(Some(json_text(list)))
-                        .execute(&mut *conn)
-                        .await?;
+                    // 规范化名单不变（顺序不同或 NULL↔空名单）不算修改：保留库里原值，不重排也不误写
+                    let existing = sqlx::query_scalar::<_, Option<String>>(
+                        "SELECT models FROM organizations WHERE id = ?1",
+                    )
+                    .bind(id)
+                    .fetch_optional(&mut *conn)
+                    .await?
+                    .flatten()
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+                    if normalized_models_list(list) != normalized_org_models(existing.as_ref()) {
+                        sqlx::query(ORG_MODELS_UPDATE_SQL)
+                            .bind(id)
+                            .bind(Some(json_text(list)))
+                            .execute(&mut *conn)
+                            .await?;
+                    }
                 }
             }
             if display.org_contact {
@@ -1315,7 +1326,7 @@ where
                     "apply".into()
                 };
                 report.exit_code = if report.ok { EXIT_OK } else { EXIT_CONFLICT };
-                report.reload_required = report.ok;
+                report.reload_required = report.ok && report.reload_required;
                 report.errors = if report.ok {
                     Vec::new()
                 } else {

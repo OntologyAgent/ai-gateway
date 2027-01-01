@@ -22,7 +22,7 @@ def _org_row(org_id: str) -> tuple[dict | None, str | None]:
         conn = _ro(path)
         try:
             cols = main._optional_columns(
-                conn, "organizations", ("name", "cost_center", "contact_name", "contact_email")
+                conn, "organizations", ("name", "cost_center", "contact_name", "contact_email", "models")
             )
             extra = "".join(", " + column for column in cols)
             row = conn.execute(
@@ -248,8 +248,15 @@ def prefill_org_upsert(args: dict) -> tuple[dict | None, str | None]:
     row, err = _org_row(org_id)
     if err:
         return None, err
+    from server.chat.prefills.identity_prefills import _models_text, _table_has_column
+
+    supported, err = _table_has_column("organizations", "models")
+    if err:
+        return None, err
     if row:
         row["cost_center"] = row.get("cost_center") or ""
+        row["models"] = _models_text(row.get("models"))
+        row["models_supported"] = "1" if supported else "0"
         return row, None
     return {
         "id": org_id,
@@ -257,6 +264,8 @@ def prefill_org_upsert(args: dict) -> tuple[dict | None, str | None]:
         "enabled": True,
         "name": "",
         "cost_center": "",
+        "models": _models_text(args.get("models")),
+        "models_supported": "1" if supported else "0",
     }, None
 
 

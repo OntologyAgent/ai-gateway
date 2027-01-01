@@ -52,6 +52,7 @@ export function Organizations() {
   const hasNameColumn = rows.length === 0 || rows.some((row) => row.name !== undefined);
   const hasCostCenterColumn = rows.length === 0 || rows.some((row) => row.cost_center !== undefined);
   const hasContactColumn = rows.length === 0 || rows.some((row) => row.contact_name !== undefined || row.contact_email !== undefined);
+  const hasModelsColumn = rows.length === 0 || rows.some((row) => row.models !== undefined);
 
   const openNew = () => {
     setEditing(null);
@@ -212,6 +213,7 @@ export function Organizations() {
         hasNameColumn={hasNameColumn}
         hasCostCenterColumn={hasCostCenterColumn}
         hasContactColumn={hasContactColumn}
+        hasModelsColumn={hasModelsColumn}
         onSubmit={(ops, form) => {
           const title = editing ? "编辑组织 " + editing.id : "新建组织";
           setFormOpen(false);

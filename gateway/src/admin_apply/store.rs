@@ -17,6 +17,31 @@ pub(super) fn json_text(list: &[String]) -> String {
     serde_json::to_string(list).unwrap_or_else(|_| "[]".into())
 }
 
+/// 模型名单的规范化比较口径：去空、排序、去重；NULL 与空名单同视为未设置。
+pub(super) fn normalized_models_list(list: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = list
+        .iter()
+        .filter(|item| !item.is_empty())
+        .cloned()
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// 库里 `models` 列（解析后的 JSON 值）按同一口径规范化。
+pub(super) fn normalized_org_models(value: Option<&serde_json::Value>) -> Vec<String> {
+    let list: Vec<String> = match value {
+        None | Some(serde_json::Value::Null) => Vec::new(),
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect(),
+        Some(other) => vec![other.to_string()],
+    };
+    normalized_models_list(&list)
+}
+
 /// #352：读一条已保存 MCP 凭证的元数据（不含密文）。
 pub(super) async fn existing_mcp_credential(
     pool: &SqlitePool,

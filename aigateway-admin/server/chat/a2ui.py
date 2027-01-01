@@ -1449,6 +1449,22 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
         def _limit(value):
             return "继承" if value is None else str(value)
 
+        def _usd_limit(value):
+            if value is None:
+                return "继承"
+            try:
+                micros = int(value)
+            except (TypeError, ValueError):
+                return str(value)
+            if micros == -1:
+                return "不限"
+            if micros == 0:
+                return "禁止"
+            sign = "-" if micros < 0 else ""
+            whole, frac = divmod(abs(micros), 1_000_000)
+            frac_text = ("%06d" % frac).rstrip("0")
+            return sign + "$" + format(whole, ",") + ("." + frac_text if frac_text else "")
+
         rows = [
             [
                 str(item.get("scope_kind") or "—"),
@@ -1456,7 +1472,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 str(item.get("period") or "month"),
                 _limit(item.get("max_requests")),
                 _limit(item.get("max_tokens")),
-                _limit(item.get("max_amount_micros")),
+                _usd_limit(item.get("max_amount_micros")),
                 "—" if item.get("used_percent") is None else "%s%%" % item.get("used_percent"),
                 ("硬限" if item.get("limit_mode") == "hard" else "软限")
                 + " · "

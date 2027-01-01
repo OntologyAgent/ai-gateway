@@ -531,3 +531,43 @@ test("AC-2 AC-3 AC-4 组织本身与配额入口按动作显隐、无写权限�
   const userDetail = readSource("pages/UserDetail.tsx");
   assert.equal(/canManageTeamMembers/.test(userDetail), false, "UserDetail 不新增团队管理员判定");
 });
+
+test("AC-1 AC-2 AC-4 可见行内跨范围归属标识：前端推导与选项只使用可见组织/团队，不展示范围外标识", () => {
+  const { deriveWriteScope, scopedOrgOptions, keyFormTeamOptions } = permissionsModule;
+  const orgs = [{ id: "org-a" }, { id: "org-b" }, { id: "org-off" }];
+  const teams = [{ id: "tm-a" }, { id: "tm-b" }, { id: "tm-b2" }];
+
+  // self 权限接口裁剪后的嵌套数据：范围外组织/团队不在 organizations/teams 数组中，接口字段形状不变。
+  const selfClipped = {
+    organizations: [{ organization_id: "org-a", user_role: "org_admin", enabled: true }],
+    teams: [{ team_id: "tm-a", role: "admin", enabled: true }],
+    keys: [
+      { id: "k-cross", team_id: null, project_id: null, subject_id: "u-shared", organization_id: "org-a" },
+    ],
+  };
+  const teamsVisible = { teams: [{ id: "tm-a", enabled: true }, { id: "tm-b", enabled: true }] };
+  assert.deepEqual(
+    deriveWriteScope(T("org_admin"), selfClipped, teamsVisible),
+    { adminOrgIds: ["org-a"], managedTeamIds: ["tm-a"] },
+    "前端推导只用 self 返回的可见组织与启用团队，不补全范围外标识"
+  );
+
+  // 组织选项：管理员只列 adminOrgIds，非管理员空集合失败关闭（加入组织/团队/签发表单共用）。
+  const adminA = T("org_admin", { adminOrgIds: ["org-a"], managedTeamIds: ["tm-b"] });
+  assert.deepEqual(scopedOrgOptions(adminA, orgs).map((org) => org.id), ["org-a"], "表单组织选项不展示范围外组织");
+  assert.deepEqual(scopedOrgOptions(T("org_member", { managedTeamIds: ["tm-b"] }), orgs), [], "非管理员不展示组织选项");
+  assert.deepEqual(scopedOrgOptions(T("internal_member", { managedTeamIds: ["tm-b"] }), orgs), []);
+
+  // 团队选项：绑定团队管理员只列 managedTeamIds；无管理团队为空集合。
+  assert.deepEqual(
+    keyFormTeamOptions(T("org_member", { managedTeamIds: ["tm-b"] }), teams).map((team) => team.id),
+    ["tm-b"],
+    "团队管理员签发表单团队选项不展示范围外团队"
+  );
+  assert.deepEqual(keyFormTeamOptions(T("internal_member", { managedTeamIds: ["tm-a"] }), teams).map((team) => team.id), ["tm-a"]);
+  assert.deepEqual(keyFormTeamOptions(T("org_member", { managedTeamIds: [] }), teams), []);
+  assert.deepEqual(keyFormTeamOptions(T("org_admin", { adminOrgIds: [] }), teams), []);
+  // 平台超管保持原始展示（全量选项）
+  assert.deepEqual(scopedOrgOptions(T("platform_admin"), orgs), orgs);
+  assert.deepEqual(keyFormTeamOptions(T("platform_admin"), teams), teams);
+});

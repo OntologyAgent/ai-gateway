@@ -1013,7 +1013,7 @@ class OrgAdminScope482Tests(PortalTestBase):
         # internal_member 团队管理员：仅本管理团队可维护团队成员，不能改团队本身/组织成员。
         self.use_account(self.intmember_teama, "internal")
         allowed = await self._plan(
-            [{"op": "team.member.upsert", "team_id": "tm-a", "user_id": "u-added482", "role": "user", "enabled": True}]
+            [{"op": "team.member.upsert", "team_id": "tm-a", "user_id": "u-a-only", "role": "user", "enabled": True}]
         )
         self.assertEqual(allowed.status_code, 200, allowed.text)
         lifecycle = await self._plan([{"op": "team.disable", "id": "tm-a"}])
@@ -1056,8 +1056,10 @@ class OrgAdminScope482Tests(PortalTestBase):
         conn.execute("INSERT OR REPLACE INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES (?, 'org-off', 'org_admin', 1)", (self.admin_b,))
         conn.commit()
         conn.close()
+        # admin_a 仍有启用中的 org-b 普通成员绑定（有效角色/范围），但无组织管理员权限，不能管理 org-b 团队。
+        self._membership(self.admin_a, "org-b", "org_member", 1)
         before_org_off = self._snapshot()
-        self.use_account(self.admin_b, "external")
+        self.use_account(self.admin_a, "external")
         org_off = await self.client.get("/api/organizations/org-off")
         self.assertEqual(org_off.status_code, 404, org_off.text)
         ghost_off = await self.client.get("/api/organizations/org-ghost-482")
@@ -1109,7 +1111,7 @@ class OrgAdminScope482Tests(PortalTestBase):
 
         # 跨组织用户与不存在用户同为 404 同响应
         cross = await self.client.get("/api/users/u-b-only")
-        ghost = await self.client.get("/api/users/u-ghost-482")
+        ghost = await self.client.get("/api/users/u-no-such-482")
         self.assertEqual(cross.status_code, 404, cross.text)
         self.assertEqual(ghost.status_code, 404, ghost.text)
         self.assertEqual(cross.json(), ghost.json())
@@ -1138,7 +1140,7 @@ class OrgAdminScope482Tests(PortalTestBase):
         self.assertEqual(im_detail.status_code, 200, im_detail.text)
         im_body = im_detail.json()
         self.assertEqual({item["organization_id"] for item in im_body["organizations"]}, {"org-a"})
-        self.assertEqual({item["team_id"] for item in im_body["teams"]}, {"tm-a", "tm-a2"})
+        self.assertEqual({item["team_id"] for item in im_body["teams"]}, {"tm-a"})
         self.assertEqual({item["id"] for item in im_body["keys"]}, {"k-a1", "k-a2", "k-a-teamonly"})
         self.assertEqual(im_body["user"]["key_count"], 3)
         self.assertEqual(im_body["user"]["enabled_key_count"], 2)
@@ -1525,6 +1527,497 @@ class OrgAdminScope482Tests(PortalTestBase):
         self.assertEqual(self._snapshot(), cost_before, "成本管理员无权限写操作零变化")
         await self._apply_plan([{"op": "quota.remove", "scope_kind": "org", "scope_id": "org-a"}], "成本管理员清空组织预算对照")
         self.assertIsNone(self._quota("org", "org-a"))
+
+    # ── AC-1：可见行内跨范围归属标识脱敏与计数不变（COO 2027-01-02 新规）─────
+
+    async def test_ac1_visible_rows_hide_out_of_scope_attribution_identifiers_and_counts_unchanged(self):
+        # 设计补充：受限角色可见行不展示可见范围外团队/项目/归属人标识，沿用 #143
+        # key_row_visible / attribution_maps / mask_key_attribution 口径；密钥可见性与计数不变；
+        # 平台超管保持原始展示；跨组织与不存在同 404 不泄露。
+        def attribution_values(row: dict) -> dict:
+            names = (
+                "team_id", "team_name", "project_id", "project_name", "default_project_id",
+                "subject_id", "subject_name", "organization_id", "organization_name", "user_id",
+            )
+            return {name: row.get(name) for name in names if name in row}
+
+        # 最小夹具：既有账号与组织不变，补可见密钥行关联范围外团队/项目，以及 self 权限接口所用账号行。
+        conn = sqlite3.connect(self.keys)
+        conn.executescript(
+            "ALTER TABLE virtual_keys ADD COLUMN default_project_id TEXT;"
+            "ALTER TABLE virtual_keys ADD COLUMN default_application_id TEXT;"
+            "ALTER TABLE virtual_keys ADD COLUMN default_tool_id TEXT;"
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO users (id, tenant_id, kind, login_name, display_name, name, enabled, status) "
+            "VALUES (?, 't1', 'external', 'admina482self', 'admina482self', 'admina482self', 1, 'active')",
+            (self.admin_a,),
+        )
+        for kid, uid, org, team, project, default_project in (
+            ("k-482-cross-team", "u-shared", "org-a", "tm-b", "p-a", None),
+            ("k-482-cross-proj", "u-shared", "org-a", "tm-a", "p-b", "p-b"),
+            ("k-482-team-cross", None, "org-a", "tm-b", "p-a", None),
+            ("k-482-b-cross", "u-shared", "org-b", "tm-b", "p-a", None),
+        ):
+            conn.execute(
+                "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, key_prefix, expires_at, created_at, "
+                "note, allowed_models, user_id, organization_id, team_id, project_id, agent_id, is_service_account, "
+                "default_project_id) VALUES (?, 't1', ?, 1, ?, NULL, NULL, ?, NULL, ?, ?, ?, ?, NULL, 0, ?)",
+                (
+                    kid, HASH_SENTINEL + kid, PREFIX_SENTINEL + kid, NOTE_SENTINEL + kid,
+                    uid, org, team, project, default_project,
+                ),
+            )
+        conn.commit()
+        conn.close()
+
+        # 1) 单组织管理员 org-a：用户列表/详情、self、密钥列表/详情、组织/团队/项目详情内嵌 keys。
+        self.use_account(self.admin_a, "external")
+        listing = await self.client.get("/api/users")
+        self.assertEqual(listing.status_code, 200, listing.text)
+        self._assert_no_sensitive(listing.text)
+        row_by_id = {row["id"]: row for row in listing.json()["users"]}
+        shared_row = row_by_id["u-shared"]
+        self.assertEqual(shared_row["org_ids"], ["org-a"], "用户列表组织标识只留可见绑定组织")
+        self.assertEqual(shared_row["team_ids"], ["tm-a"], "用户列表团队标识只留可见组织团队")
+        self.assertEqual(shared_row["key_count"], 6, "可见密钥计数含跨归属标识的可见密钥，脱敏不改计数")
+        self.assertEqual(shared_row["enabled_key_count"], 5)
+        for needle in ("org-b", "tm-b", "tm-b2", "p-b", "p-b2", "团队 B", "外部组织"):
+            self.assertNotIn(needle, listing.text, "用户列表不出现可见范围外组织/团队标识：" + needle)
+
+        self_resp = await self.client.get("/api/users/" + self.admin_a)
+        self.assertEqual(self_resp.status_code, 200, self_resp.text)
+        self_body = self_resp.json()
+        self.assertEqual(self_body["user"]["org_ids"], ["org-a"], "self 权限接口的组织列表只含可见绑定组织")
+        self.assertEqual({item["organization_id"] for item in self_body["organizations"]}, {"org-a"})
+        self.assertEqual(self_body["teams"], [])
+        for needle in ("org-b", "tm-b", "团队 B", "外部组织"):
+            self.assertNotIn(needle, self_resp.text, "self 权限接口不泄露范围外组织/团队标识：" + needle)
+
+        detail = await self.client.get("/api/users/u-shared")
+        self.assertEqual(detail.status_code, 200, detail.text)
+        body = detail.json()
+        self.assertEqual({item["organization_id"] for item in body["organizations"]}, {"org-a"})
+        self.assertEqual({item["team_id"] for item in body["teams"]}, {"tm-a"})
+        self.assertEqual(body["user"]["org_ids"], ["org-a"])
+        self.assertEqual(body["user"]["team_ids"], ["tm-a"])
+        keys = {row["id"]: row for row in body["keys"]}
+        self.assertEqual(
+            set(keys),
+            {"k-a1", "k-a2", "k-a-personal", "k-a-teamonly", "k-482-cross-team", "k-482-cross-proj"},
+            "用户详情可见密钥集合与脱敏前一致（可见性不变）",
+        )
+        self.assertEqual(body["user"]["key_count"], 6, "用户详情密钥计数不变")
+        self.assertEqual(body["user"]["enabled_key_count"], 5)
+        cross_team = keys["k-482-cross-team"]
+        self.assertIsNone(cross_team.get("team_id"), "用户详情可见密钥不展示范围外团队标识")
+        self.assertEqual(cross_team.get("project_id"), "p-a", "可见范围内项目标识保留")
+        self.assertEqual(cross_team.get("subject_id"), "u-shared", "可见归属人标识保留")
+        self.assertEqual(cross_team.get("organization_id"), "org-a")
+        cross_proj = keys["k-482-cross-proj"]
+        self.assertEqual(cross_proj.get("team_id"), "tm-a", "可见范围内团队标识保留")
+        self.assertIsNone(cross_proj.get("project_id"), "用户详情可见密钥不展示范围外项目标识")
+        self.assertEqual(
+            set(cross_proj),
+            {"id", "subject_id", "enabled", "organization_id", "team_id", "project_id", "agent_id", "is_service_account"},
+            "密钥字段形状不变",
+        )
+        for needle in ("org-b", "tm-b", "tm-b2", "p-b", "p-b2", "团队 B", "外部组织", "u-b-only"):
+            self.assertNotIn(needle, detail.text, "用户详情不出现可见范围外归属标识：" + needle)
+        self._assert_no_sensitive(detail.text)
+
+        keys_resp = await self.client.get("/api/keys")
+        self.assertEqual(keys_resp.status_code, 200, keys_resp.text)
+        key_rows = {row["id"]: row for row in keys_resp.json()["keys"]}
+        self.assertIn("k-482-cross-team", key_rows)
+        self.assertIn("k-482-cross-proj", key_rows)
+        self.assertIn("k-482-team-cross", key_rows, "团队主体可见密钥仍在列表中（可见性不变）")
+        self.assertNotIn("k-482-b-cross", key_rows, "其他组织密钥不可见")
+        key_team = key_rows["k-482-cross-team"]
+        self.assertIsNone(key_team.get("team_id"), "密钥列表清空范围外团队标识")
+        self.assertEqual(key_team.get("project_id"), "p-a")
+        key_proj = key_rows["k-482-cross-proj"]
+        self.assertEqual(key_proj.get("team_id"), "tm-a")
+        self.assertIsNone(key_proj.get("project_id"), "密钥列表清空范围外项目标识")
+        self.assertIsNone(key_proj.get("default_project_id"), "密钥列表清空范围外默认项目标识")
+        team_key = key_rows["k-482-team-cross"]
+        self.assertIsNone(team_key.get("team_id"), "团队主体密钥清空范围外 team_id")
+        self.assertEqual(team_key.get("project_id"), "p-a")
+        self.assertEqual(team_key.get("subject_id"), "", "团队主体密钥 subject_id 不残留范围外团队编号")
+        self.assertIsNone(team_key.get("subject_name"), "团队主体密钥 subject_name 不展示范围外团队名")
+        for row in key_rows.values():
+            values = set(attribution_values(row).values())
+            for hidden in ("tm-b", "tm-b2", "p-b", "p-b2", "团队 B"):
+                self.assertNotIn(hidden, values, "密钥列表行不展示可见范围外归属标识：" + hidden)
+        for needle in ("tm-b", "tm-b2", "p-b", "p-b2", "团队 B"):
+            self.assertNotIn(needle, keys_resp.text, "密钥列表不出现可见范围外归属标识：" + needle)
+
+        cross_team_detail = await self.client.get("/api/keys/k-482-cross-team")
+        self.assertEqual(cross_team_detail.status_code, 200, cross_team_detail.text)
+        ctd = cross_team_detail.json()["key"]
+        self.assertIsNone(ctd.get("team_id"))
+        self.assertEqual(ctd.get("project_id"), "p-a")
+        cross_proj_detail = await self.client.get("/api/keys/k-482-cross-proj")
+        self.assertEqual(cross_proj_detail.status_code, 200, cross_proj_detail.text)
+        cpd = cross_proj_detail.json()["key"]
+        self.assertEqual(cpd.get("team_id"), "tm-a")
+        self.assertIsNone(cpd.get("project_id"))
+        self.assertIsNone(cpd.get("default_project_id"))
+        team_key_detail = await self.client.get("/api/keys/k-482-team-cross")
+        self.assertEqual(team_key_detail.status_code, 200, team_key_detail.text)
+        tkd = team_key_detail.json()["key"]
+        self.assertIsNone(tkd.get("team_id"))
+        self.assertEqual(tkd.get("project_id"), "p-a")
+        self.assertEqual(tkd.get("subject_id"), "")
+        self.assertIsNone(tkd.get("subject_name"))
+        for needle in ("tm-b", "p-b", "团队 B"):
+            self.assertNotIn(needle, cross_team_detail.text + cross_proj_detail.text + team_key_detail.text)
+
+        # 跨组织密钥详情与不存在密钥同 404 同响应
+        cross_key = await self.client.get("/api/keys/k-b1")
+        ghost_key = await self.client.get("/api/keys/k-ghost-482")
+        self.assertEqual(cross_key.status_code, 404, cross_key.text)
+        self.assertEqual(ghost_key.status_code, 404, ghost_key.text)
+        self.assertEqual(cross_key.json(), ghost_key.json())
+
+        org_detail = await self.client.get("/api/organizations/org-a")
+        self.assertEqual(org_detail.status_code, 200, org_detail.text)
+        embedded = {row["id"]: row for row in org_detail.json()["keys"]}
+        self.assertIn("k-482-cross-team", embedded)
+        self.assertIsNone(embedded["k-482-cross-team"].get("team_id"))
+        self.assertEqual(embedded["k-482-cross-team"].get("project_id"), "p-a")
+        self.assertIn("k-482-cross-proj", embedded)
+        self.assertEqual(embedded["k-482-cross-proj"].get("team_id"), "tm-a")
+        self.assertIsNone(embedded["k-482-cross-proj"].get("project_id"))
+        self.assertIn("k-482-team-cross", embedded)
+        self.assertIsNone(embedded["k-482-team-cross"].get("team_id"))
+        self.assertEqual(embedded["k-482-team-cross"].get("subject_id"), "")
+        for needle in ("org-b", "tm-b", "p-b", "团队 B"):
+            self.assertNotIn(needle, org_detail.text, "组织详情内嵌行不出现可见范围外归属标识：" + needle)
+
+        team_detail = await self.client.get("/api/teams/tm-a")
+        self.assertEqual(team_detail.status_code, 200, team_detail.text)
+        team_keys = {row["id"]: row for row in team_detail.json()["keys"]}
+        self.assertIn("k-482-cross-proj", team_keys, "团队详情内嵌可见密钥不因脱敏被移除（计数不变）")
+        self.assertEqual(team_keys["k-482-cross-proj"].get("team_id"), "tm-a")
+        self.assertIsNone(team_keys["k-482-cross-proj"].get("project_id"), "团队详情内嵌密钥清空范围外项目标识")
+        for needle in ("tm-b", "p-b", "团队 B"):
+            self.assertNotIn(needle, team_detail.text, "团队详情不出现可见范围外归属标识：" + needle)
+
+        project_detail = await self.client.get("/api/projects/p-a")
+        self.assertEqual(project_detail.status_code, 200, project_detail.text)
+        project_keys = {row["id"]: row for row in project_detail.json()["keys"]}
+        self.assertIn("k-482-cross-team", project_keys, "项目详情内嵌可见密钥不因脱敏被移除（计数不变）")
+        self.assertIsNone(project_keys["k-482-cross-team"].get("team_id"), "项目详情内嵌密钥清空范围外团队标识")
+        self.assertEqual(project_keys["k-482-cross-team"].get("project_id"), "p-a")
+        self.assertIn("k-482-team-cross", project_keys)
+        self.assertIsNone(project_keys["k-482-team-cross"].get("team_id"))
+        self.assertEqual(project_keys["k-482-team-cross"].get("subject_id"), "")
+        for needle in ("tm-b", "p-b", "团队 B"):
+            self.assertNotIn(needle, project_detail.text, "项目详情不出现可见范围外归属标识：" + needle)
+
+        # 团队/项目跨组织与不存在同 404 同响应
+        for path, ghost_path in (
+            ("/api/teams/tm-b", "/api/teams/tm-ghost-482"),
+            ("/api/projects/p-b", "/api/projects/p-ghost-482"),
+        ):
+            with self.subTest(path=path):
+                cross = await self.client.get(path)
+                ghost = await self.client.get(ghost_path)
+                self.assertEqual(cross.status_code, 404, cross.text)
+                self.assertEqual(ghost.status_code, 404, ghost.text)
+                self.assertEqual(cross.json(), ghost.json())
+
+        # 2) org_member / 团队管理员：可见密钥仍保留，范围外标识同样脱敏；计数不变。
+        self.use_account(self.member_a, "external")
+        member_detail = await self.client.get("/api/users/u-shared")
+        self.assertEqual(member_detail.status_code, 200, member_detail.text)
+        member_keys = {row["id"]: row for row in member_detail.json()["keys"]}
+        self.assertEqual(
+            set(member_keys),
+            {"k-a1", "k-a2", "k-a-personal", "k-a-teamonly", "k-482-cross-team", "k-482-cross-proj"},
+        )
+        self.assertEqual(member_detail.json()["user"]["key_count"], 6)
+        self.assertEqual(member_detail.json()["user"]["enabled_key_count"], 5)
+        self.assertIsNone(member_keys["k-482-cross-team"].get("team_id"))
+        self.assertIsNone(member_keys["k-482-cross-proj"].get("project_id"))
+        for needle in ("org-b", "tm-b", "p-b", "团队 B", "外部组织"):
+            self.assertNotIn(needle, member_detail.text, "组织成员用户详情不出现范围外标识：" + needle)
+
+        self.use_account(self.teamadmin_a, "external")
+        ta_listing = await self.client.get("/api/users")
+        self.assertEqual(ta_listing.status_code, 200, ta_listing.text)
+        ta_row = {row["id"]: row for row in ta_listing.json()["users"]}["u-shared"]
+        self.assertEqual(ta_row["org_ids"], ["org-a"])
+        self.assertEqual(ta_row["team_ids"], ["tm-a"])
+        self.assertEqual(ta_row["key_count"], 5)
+        self.assertEqual(ta_row["enabled_key_count"], 4)
+        ta_detail = await self.client.get("/api/users/u-shared")
+        self.assertEqual(ta_detail.status_code, 200, ta_detail.text)
+        ta_body = ta_detail.json()
+        ta_keys = {row["id"]: row for row in ta_body["keys"]}
+        self.assertEqual(
+            set(ta_keys),
+            {"k-a1", "k-a2", "k-a-teamonly", "k-482-cross-team", "k-482-cross-proj"},
+        )
+        self.assertEqual(ta_body["user"]["key_count"], 5)
+        self.assertEqual(ta_body["user"]["enabled_key_count"], 4)
+        self.assertIsNone(ta_keys["k-482-cross-team"].get("team_id"))
+        self.assertEqual(ta_keys["k-482-cross-team"].get("project_id"), "p-a")
+        self.assertEqual(ta_keys["k-482-cross-proj"].get("team_id"), "tm-a")
+        self.assertIsNone(ta_keys["k-482-cross-proj"].get("project_id"))
+        for needle in ("org-b", "tm-b", "p-b", "团队 B", "外部组织"):
+            self.assertNotIn(needle, ta_detail.text, "团队管理员用户详情不出现范围外标识：" + needle)
+            self.assertNotIn(needle, ta_listing.text, "团队管理员用户列表不出现范围外标识：" + needle)
+
+        # 3) 混合角色：绑定可见组织 A/B 内的团队/项目标识按可见范围保留（不误隐藏）。
+        self.use_account(self.mixed_id, "external")
+        mixed_detail = await self.client.get("/api/users/u-shared")
+        self.assertEqual(mixed_detail.status_code, 200, mixed_detail.text)
+        mixed_keys = {row["id"]: row for row in mixed_detail.json()["keys"]}
+        self.assertEqual(mixed_keys["k-482-cross-team"].get("team_id"), "tm-b", "绑定可见组织 B 的团队标识保留")
+        self.assertEqual(mixed_keys["k-482-cross-proj"].get("project_id"), "p-b", "绑定可见组织 B 的项目标识保留")
+        self.assertIn("k-482-b-cross", mixed_keys, "绑定可见组织 B 的密钥可见")
+        self.assertEqual(mixed_keys["k-482-b-cross"].get("project_id"), "p-a", "绑定可见组织 A 的项目标识保留")
+        self.assertEqual(mixed_detail.json()["user"]["key_count"], 9)
+        self.assertEqual(mixed_detail.json()["user"]["enabled_key_count"], 7)
+
+        # 4) org-b 管理员对称验证：跨组织项目标识清空，本组织团队标识保留。
+        self.use_account(self.admin_b, "external")
+        b_keys_resp = await self.client.get("/api/keys")
+        self.assertEqual(b_keys_resp.status_code, 200, b_keys_resp.text)
+        b_rows = {row["id"]: row for row in b_keys_resp.json()["keys"]}
+        self.assertIn("k-482-b-cross", b_rows)
+        self.assertEqual(b_rows["k-482-b-cross"].get("team_id"), "tm-b")
+        self.assertIsNone(b_rows["k-482-b-cross"].get("project_id"), "org-b 管理员清空 org-a 项目标识")
+        self.assertNotIn("k-482-cross-team", b_rows, "org-a 密钥对 org-b 管理员不可见")
+        for needle in ("tm-a", "p-a", "团队 A", "研发部"):
+            self.assertNotIn(needle, b_keys_resp.text, "org-b 管理员密钥列表不出现 org-a 标识：" + needle)
+        b_detail = await self.client.get("/api/users/u-shared")
+        self.assertEqual(b_detail.status_code, 200, b_detail.text)
+        b_body = b_detail.json()
+        self.assertEqual(
+            {row["id"] for row in b_body["keys"]},
+            {"k-b1", "k-b2", "k-482-b-cross"},
+            "org-b 管理员用户详情可见密钥计数含跨标识密钥且不丢行",
+        )
+        self.assertEqual(b_body["user"]["key_count"], 3)
+        self.assertEqual(b_body["user"]["enabled_key_count"], 2)
+        b_cross = {row["id"]: row for row in b_body["keys"]}["k-482-b-cross"]
+        self.assertIsNone(b_cross.get("project_id"), "org-b 管理员用户详情清空 org-a 项目标识")
+        for needle in ("tm-a", "p-a", "团队 A", "研发部"):
+            self.assertNotIn(needle, b_detail.text, "org-b 管理员用户详情不出现 org-a 标识：" + needle)
+
+        # 5) 平台超管：全部原始展示（标识、归属名与计数不被裁剪或脱敏）。
+        self.use_account(self.root_id, "internal")
+        root_keys_resp = await self.client.get("/api/keys")
+        self.assertEqual(root_keys_resp.status_code, 200, root_keys_resp.text)
+        root_rows = {row["id"]: row for row in root_keys_resp.json()["keys"]}
+        root_team = root_rows["k-482-cross-team"]
+        self.assertEqual(root_team.get("team_id"), "tm-b")
+        self.assertEqual(root_team.get("project_id"), "p-a")
+        root_proj = root_rows["k-482-cross-proj"]
+        self.assertEqual(root_proj.get("team_id"), "tm-a")
+        self.assertEqual(root_proj.get("project_id"), "p-b")
+        self.assertEqual(root_proj.get("default_project_id"), "p-b")
+        root_team_key = root_rows["k-482-team-cross"]
+        self.assertEqual(root_team_key.get("team_id"), "tm-b")
+        self.assertEqual(root_team_key.get("subject_id"), "tm-b")
+        self.assertEqual(root_team_key.get("subject_name"), "团队 B")
+        self.assertEqual(root_team_key.get("project_id"), "p-a")
+
+        root_cross_detail = await self.client.get("/api/keys/k-482-cross-proj")
+        self.assertEqual(root_cross_detail.status_code, 200, root_cross_detail.text)
+        root_cpd = root_cross_detail.json()["key"]
+        self.assertEqual(root_cpd.get("project_id"), "p-b")
+        self.assertEqual(root_cpd.get("default_project_id"), "p-b")
+        root_team_key_detail = await self.client.get("/api/keys/k-482-team-cross")
+        self.assertEqual(root_team_key_detail.status_code, 200, root_team_key_detail.text)
+        root_tkd = root_team_key_detail.json()["key"]
+        self.assertEqual(root_tkd.get("team_id"), "tm-b")
+        self.assertEqual(root_tkd.get("subject_id"), "tm-b")
+        self.assertEqual(root_tkd.get("subject_name"), "团队 B")
+
+        root_org = await self.client.get("/api/organizations/org-a")
+        self.assertEqual(root_org.status_code, 200, root_org.text)
+        root_embedded = {row["id"]: row for row in root_org.json()["keys"]}
+        self.assertEqual(root_embedded["k-482-cross-team"].get("team_id"), "tm-b")
+        self.assertEqual(root_embedded["k-482-cross-proj"].get("project_id"), "p-b")
+        root_team_detail = await self.client.get("/api/teams/tm-a")
+        self.assertEqual(root_team_detail.status_code, 200, root_team_detail.text)
+        self.assertEqual(
+            {row["id"]: row for row in root_team_detail.json()["keys"]}["k-482-cross-proj"].get("project_id"),
+            "p-b",
+        )
+        root_project_detail = await self.client.get("/api/projects/p-a")
+        self.assertEqual(root_project_detail.status_code, 200, root_project_detail.text)
+        root_project_keys = {row["id"]: row for row in root_project_detail.json()["keys"]}
+        self.assertEqual(root_project_keys["k-482-cross-team"].get("team_id"), "tm-b")
+        self.assertEqual(root_project_keys["k-482-team-cross"].get("subject_id"), "tm-b")
+        root_user_detail = await self.client.get("/api/users/u-shared")
+        self.assertEqual(root_user_detail.status_code, 200, root_user_detail.text)
+        root_user = root_user_detail.json()
+        root_user_keys = {row["id"]: row for row in root_user["keys"]}
+        self.assertEqual(root_user_keys["k-482-cross-team"].get("team_id"), "tm-b")
+        self.assertEqual(root_user_keys["k-482-cross-proj"].get("project_id"), "p-b")
+        self.assertEqual(root_user_keys["k-482-b-cross"].get("project_id"), "p-a")
+        self.assertEqual(root_user["user"]["key_count"], 9)
+        self.assertEqual(root_user["user"]["enabled_key_count"], 7)
+
+    async def test_ac1_audit_and_usage_rows_hide_out_of_scope_attribution_identifiers(self):
+        # 设计补充：审计/认证/被拒/用量事件与详情时间线先按 admin_org_ids（用量另按既有 projects）过滤；
+        # 可见行内范围外归属/来源标识不展示；可见行/计数不因脱敏被删除；平台超管保持原始展示。
+        conn = sqlite3.connect(self.registry)
+        for cid, offset, scope, target in (
+            ("c-482-attr-a", 8200, "org-a", "u-shared@org-a"),
+            ("c-482-attr-ab", 8100, "org-a,org-b", "u-shared@org-a"),
+            ("c-482-attr-b", 8000, "org-b", "u-shared@org-b"),
+            ("c-482-attr-empty", 7900, "", "tm-a"),
+        ):
+            op_name = "team.disable" if not scope else "org.member.upsert"
+            ops = [{"op": op_name, "id": target}]
+            conn.execute(
+                "INSERT INTO admin_changes (change_id, ts, actor, reason, result, ops_json, category, scope, changes_json) "
+                "VALUES (?,?,?,'测试归属口径','applied',?,?,?,?)",
+                (
+                    cid, self._iso(offset), "root", json.dumps(ops), "permission", scope,
+                    json.dumps([{**ops[0], "diff": {}}]),
+                ),
+            )
+        conn.commit()
+        conn.close()
+
+        conn = sqlite3.connect(self.usage)
+        conn.execute(
+            "INSERT INTO usage_events (request_id, ts, user_id, team_id, org_id, subject_kind, subject_id, "
+            "virtual_key_id, project_id, model, status_code, tokens_in, tokens_out) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "req-482-attr", self._iso(7200), "u-shared", "tm-b", "org-a", "team", "tm-b",
+                "k-b1", "p-b", "m-alpha", 200, 3, 1,
+            ),
+        )
+        conn.commit()
+        conn.close()
+
+        # 1) org-a 管理员：变更 scope 裁剪、认证/被拒/用量事件过滤与行内标识脱敏、时间线同口径。
+        self.use_account(self.admin_a, "external")
+        changes_resp = await self.client.get("/api/changes?limit=200")
+        self.assertEqual(changes_resp.status_code, 200, changes_resp.text)
+        change_rows = {row["change_id"]: row for row in changes_resp.json()["changes"]}
+        self.assertIn("c-482-attr-a", change_rows)
+        self.assertIn("c-482-attr-ab", change_rows, "含本组织 scope 的记录仍返回，不丢行")
+        self.assertNotIn("c-482-attr-b", change_rows, "其他组织记录不可见")
+        self.assertNotIn("c-482-attr-empty", change_rows, "空 scope 记录不可见")
+        for row in change_rows.values():
+            self.assertTrue(
+                set(row.get("scope") or []) <= {"org-a"},
+                "变更行 scope 只展示 admin_org_ids 内组织标识：" + repr(row.get("scope")),
+            )
+        self.assertNotIn("org-b", changes_resp.text, "变更记录不出现可见范围外组织标识")
+
+        events_resp = await self.client.get("/api/auth/events?limit=100")
+        self.assertEqual(events_resp.status_code, 200, events_resp.text)
+        actors = {(item.get("actor_id"), item.get("target_account_id")) for item in events_resp.json()["events"]}
+        self.assertIn(("u-a-only", "u-a-only"), actors)
+        self.assertNotIn(("u-b-only", "u-b-only"), actors, "其他组织成员认证事件不可见")
+        for needle in ("u-b-only", "org-b", "tm-b"):
+            self.assertNotIn(needle, events_resp.text, "认证事件不出现可见范围外标识：" + needle)
+
+        denied_resp = await self.client.get("/api/denied-requests?limit=100")
+        self.assertEqual(denied_resp.status_code, 200, denied_resp.text)
+        denied_ids = {row["request_id"] for row in denied_resp.json()["rejected"]}
+        self.assertIn("rej-482-a", denied_ids)
+        self.assertNotIn("rej-482-b", denied_ids, "其他组织被拒请求不可见")
+        self.assertNotIn("org-b", denied_resp.text, "被拒请求不出现可见范围外组织标识")
+
+        usage_resp = await self.client.get("/api/usage/events?hours=24&limit=100")
+        self.assertEqual(usage_resp.status_code, 200, usage_resp.text)
+        usage_body = usage_resp.json()
+        usage_rows = {row["request_id"]: row for row in usage_body["rows"]}
+        self.assertIn("req-482-a", usage_rows)
+        self.assertIn("req-482-attr", usage_rows, "可见用量事件行不因脱敏被删除")
+        self.assertNotIn("req-482-b", usage_rows, "其他组织用量事件不可见")
+        self.assertEqual(usage_body["total"], 2, "可见事件总数不变（含跨归属标识行）")
+        attr_row = usage_rows["req-482-attr"]
+        self.assertEqual(attr_row.get("org_id"), "org-a")
+        self.assertIn(attr_row.get("subject_id"), (None, ""), "用量事件行不展示范围外团队主体标识")
+        self.assertIn(attr_row.get("virtual_key_id"), (None, ""), "用量事件行不展示范围外密钥标识")
+        self.assertIn(attr_row.get("project_id"), (None, ""), "用量事件行不展示范围外项目标识")
+        for needle in ("tm-b", "k-b1", "p-b"):
+            self.assertNotIn(needle, usage_resp.text, "用量事件不出现可见范围外归属/来源标识：" + needle)
+
+        summary_resp = await self.client.get("/api/usage/events/summary?hours=24")
+        self.assertEqual(summary_resp.status_code, 200, summary_resp.text)
+        self.assertEqual(summary_resp.json()["total"], 2, "用量事件汇总计数不因脱敏变化")
+
+        by_req = await self.client.get("/api/usage/events/by-request/req-482-attr")
+        self.assertEqual(by_req.status_code, 200, by_req.text)
+        by_req_body = by_req.json()
+        self.assertIsNotNone(by_req_body["event"])
+        self.assertIn(by_req_body["event"].get("subject_id"), (None, ""))
+        self.assertIn(by_req_body["event"].get("virtual_key_id"), (None, ""))
+        self.assertIn(by_req_body["event"].get("project_id"), (None, ""))
+        self.assertIsNone(by_req_body["rejected"], "受限角色 by-request 不返回被拒记录")
+
+        detail = await self.client.get("/api/users/u-shared")
+        self.assertEqual(detail.status_code, 200, detail.text)
+        timeline = detail.json()["timeline"]
+        usage_timeline = {item.get("request_id"): item for item in timeline if item.get("source") == "usage"}
+        self.assertIn("req-482-attr", usage_timeline, "时间线可见行不因脱敏被删除")
+        self.assertIn(usage_timeline["req-482-attr"].get("virtual_key_id"), (None, ""), "时间线不展示范围外密钥标识")
+        self.assertNotIn("k-b1", detail.text, "详情时间线不出现可见范围外密钥标识")
+        self._assert_no_sensitive(detail.text)
+
+        # 混合角色（A 组织管理员 + B 组织成员）：审计/用量按 admin_org_ids=[org-a] 同口径裁剪与脱敏。
+        self.use_account(self.mixed_id, "external")
+        mixed_changes = {
+            row["change_id"]: row
+            for row in (await self.client.get("/api/changes?limit=200")).json()["changes"]
+        }
+        self.assertIn("c-482-attr-ab", mixed_changes)
+        self.assertTrue(set(mixed_changes["c-482-attr-ab"].get("scope") or []) <= {"org-a"})
+        mixed_usage = (await self.client.get("/api/usage/events?hours=24&limit=100")).json()
+        mixed_attr = {row["request_id"]: row for row in mixed_usage["rows"]}["req-482-attr"]
+        self.assertIn(mixed_attr.get("subject_id"), (None, ""))
+        self.assertIn(mixed_attr.get("virtual_key_id"), (None, ""))
+        self.assertIn(mixed_attr.get("project_id"), (None, ""))
+
+        # 2) org_member（含团队管理员）无 usage.events.read：直接 403，不返回事件明细。
+        self.use_account(self.teamadmin_a, "external")
+        ta_usage = await self.client.get("/api/usage/events?hours=24&limit=100")
+        self.assertEqual(ta_usage.status_code, 403, ta_usage.text)
+        self.assertEqual(ta_usage.json().get("action"), "usage.events.read")
+        ta_by = await self.client.get("/api/usage/events/by-request/req-482-attr")
+        self.assertEqual(ta_by.status_code, 403, ta_by.text)
+        self.assertEqual(ta_by.json().get("action"), "usage.events.read")
+
+        # 3) 平台超管：原始展示与全量计数不变。
+        self.use_account(self.root_id, "internal")
+        root_changes = {
+            row["change_id"]: row
+            for row in (await self.client.get("/api/changes?limit=200")).json()["changes"]
+        }
+        self.assertEqual(set(root_changes["c-482-attr-ab"].get("scope") or []), {"org-a", "org-b"}, "平台超管保持原始 scope")
+        self.assertIn("c-482-attr-empty", root_changes, "平台超管可见空 scope 记录")
+        root_events = (await self.client.get("/api/auth/events?limit=100")).json()["events"]
+        root_actors = {(item.get("actor_id"), item.get("target_account_id")) for item in root_events}
+        self.assertIn(("u-b-only", "u-b-only"), root_actors)
+        root_denied = {row["request_id"] for row in (await self.client.get("/api/denied-requests?limit=100")).json()["rejected"]}
+        self.assertIn("rej-482-b", root_denied)
+        root_usage_resp = await self.client.get("/api/usage/events?hours=24&limit=100")
+        root_usage = root_usage_resp.json()
+        root_row = {row["request_id"]: row for row in root_usage["rows"]}["req-482-attr"]
+        self.assertEqual(root_row.get("subject_id"), "tm-b", "平台超管保持原始团队主体标识")
+        self.assertEqual(root_row.get("virtual_key_id"), "k-b1", "平台超管保持原始密钥标识")
+        self.assertEqual(root_row.get("project_id"), "p-b", "平台超管保持原始项目标识")
+        self.assertEqual(root_usage["total"], 3)
+        root_by = await self.client.get("/api/usage/events/by-request/req-482-attr")
+        self.assertEqual(root_by.status_code, 200, root_by.text)
+        self.assertEqual(root_by.json()["event"].get("virtual_key_id"), "k-b1")
+        root_detail = await self.client.get("/api/users/u-shared")
+        root_timeline = {item.get("request_id"): item for item in root_detail.json()["timeline"] if item.get("source") == "usage"}
+        self.assertEqual(root_timeline["req-482-attr"].get("virtual_key_id"), "k-b1", "平台超管时间线保持原始密钥标识")
 
 
 if __name__ == "__main__":

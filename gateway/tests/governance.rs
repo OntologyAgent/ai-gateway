@@ -296,9 +296,20 @@ async fn agent_quota_layer_rejects_second_request() {
     let keys = build_lite_keys().await;
     let usage = TempFile::new("agw-gov-usage-agent");
     let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+    let upstream_before = up.received_requests().await.expect("recorded").len();
     assert_eq!(messages(&gw, AGENT_QUOTA_KEY, "g2").await.status(), 200);
+    assert_eq!(
+        up.received_requests().await.expect("recorded").len(),
+        upstream_before + 1,
+        "首请求应到达上游"
+    );
     let second = messages(&gw, AGENT_QUOTA_KEY, "g2").await;
     assert_eq!(second.status(), 429);
+    assert_eq!(
+        up.received_requests().await.expect("recorded").len(),
+        upstream_before + 1,
+        "Agent 配额硬限拒绝的下一请求不得到达上游"
+    );
     assert!(second
         .text()
         .await

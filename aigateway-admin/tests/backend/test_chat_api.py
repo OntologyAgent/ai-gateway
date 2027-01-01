@@ -287,7 +287,7 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
             ("usage_unpriced", {}), ("usage_timezone_status", {}), ("usage_health", {}),
         ]
         for name, args in cases:
-            context = self.ctx if name == "list_keys" else None
+            context = self.ctx if name in ("list_keys", "list_organizations") else None
             result = chat_tools.dispatch(name, args, role="platform_admin", ctx=context)
             self.assertTrue(result.get("ok"), (name, result))
         # 声明表里的每个只读工具都能被分发器找到（缺 handler 会返回“没有这个工具”）
@@ -308,7 +308,7 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
         self.assertIn("events", alerts)
         self.assertIn("channels", alerts)
         self.assertIn("silences", alerts)
-        orgs = chat_tools.dispatch("list_organizations", {})
+        orgs = chat_tools.dispatch("list_organizations", {}, role="platform_admin", ctx=self.ctx)
         self.assertEqual(orgs["ok"], True)
         self.assertTrue(orgs.get("organizations"))
         changes = chat_tools.dispatch("list_changes", {"limit": 5})

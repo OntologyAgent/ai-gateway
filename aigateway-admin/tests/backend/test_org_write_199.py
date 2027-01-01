@@ -404,7 +404,7 @@ class OrgWriteRoutes199Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(page_row["contact_email"], CONTACT_EMAIL)
         self.assertEqual(page_row["name"], "研发部")
 
-        listed = chat_tools.dispatch("list_organizations", {})
+        listed = chat_tools.dispatch("list_organizations", {}, role="platform_admin", ctx=self.ctx)
         self.assertTrue(listed.get("ok"), listed)
         chat_row = {row["id"]: row for row in listed["organizations"]}["org-a"]
         for key in ("id", "kind", "enabled", "name", "cost_center"):
@@ -423,7 +423,7 @@ class OrgWriteRoutes199Tests(unittest.IsolatedAsyncioTestCase):
             row["id"]: row for row in (await self.client.get("/api/organizations")).json()["organizations"]
         }["org-a"]
         chat_after = {
-            row["id"]: row for row in chat_tools.dispatch("list_organizations", {})["organizations"]
+            row["id"]: row for row in chat_tools.dispatch("list_organizations", {}, role="platform_admin", ctx=self.ctx)["organizations"]
         }["org-a"]
         for key in ("id", "kind", "enabled", "name", "cost_center"):
             self.assertEqual(chat_after.get(key), page_after.get(key), key)

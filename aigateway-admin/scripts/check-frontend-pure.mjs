@@ -68,6 +68,7 @@ import "../tests/frontend/unifiedWriteConfirm.test.mjs";
 import "../tests/frontend/accountBackupDualLine.test.mjs";
 import "../tests/frontend/identityKeyWriteForms.test.mjs";
 import "../tests/frontend/dualLineWriteCoverage.test.mjs";
+import "../tests/frontend/keyDictionaryRefs.test.mjs";
 import "../tests/frontend/chatReadToolsCoverage.test.mjs";
 import "../tests/frontend/usageEventObservability.test.mjs";
 import "../tests/frontend/confirmCard.test.mjs";

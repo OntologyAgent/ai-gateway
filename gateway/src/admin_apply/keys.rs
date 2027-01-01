@@ -561,14 +561,20 @@ pub(super) async fn write_keys(
     display: DisplayColumns,
     issued: &[Option<KeyDraft>],
 ) -> KeysWrite {
-    let mut tx = match keys.begin().await {
-        Ok(tx) => tx,
+    let mut conn = match keys.acquire().await {
+        Ok(conn) => conn,
         Err(error) => return KeysWrite::Io(error),
     };
+    // 一开始就按写事务进入（BEGIN IMMEDIATE）：两个进程同时写同一份签发变更时，后到者在
+    // 连接的 busy_timeout 内排队等先到者提交，而不会在「读后写升级」时被 SQLite 立刻判 BUSY；
+    // 轮到后再读现状，密钥已在库里就按编号占用被拒，由调用方走重放/补完判定。
+    if let Err(error) = sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await {
+        return KeysWrite::Io(error);
+    }
     for (index, op) in doc.ops.iter().enumerate() {
         let issued = issued.get(index).and_then(Option::as_ref);
-        if let Err(error) = apply_op(&mut tx, op, display, issued, &doc.actor).await {
-            let _ = tx.rollback().await;
+        if let Err(error) = apply_op(&mut conn, op, display, issued, &doc.actor).await {
+            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
             return match error {
                 sqlx::Error::Protocol(message) => match message.strip_prefix(REJECTED_PREFIX) {
                     Some(reason) => KeysWrite::Rejected(reason.to_string()),
@@ -578,8 +584,8 @@ pub(super) async fn write_keys(
             };
         }
     }
-    match tx.commit().await {
-        Ok(()) => KeysWrite::Ok,
+    match sqlx::query("COMMIT").execute(&mut *conn).await {
+        Ok(_) => KeysWrite::Ok,
         Err(error) => KeysWrite::Io(error),
     }
 }

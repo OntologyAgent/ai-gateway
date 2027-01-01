@@ -126,7 +126,7 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
           <b className="font-semibold tabular-nums">{changes.length}</b>
           <span className="text-faint"> 条改动：不涉及模型组与密钥，确认后立即生效，不需要重载网关。</span>
         </div>
-        <p className="text-[length:var(--text-caption)] text-faint">停用条目只影响后续新签发密钥的默认项目引用校验，已签发密钥照常可用。</p>
+        <p className="text-[length:var(--text-caption)] text-faint">停用条目只影响后续新签发密钥的默认应用／工具引用校验，已签发密钥照常可用。</p>
       </div>
     );
   }

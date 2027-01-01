@@ -50,6 +50,23 @@ function ProbeBadge({ probe }: { probe: UsageEvent["circuit_probe"] }) {
   return null;
 }
 
+const SOURCE_LABEL: Record<string, string> = { key: "密钥", request: "请求" };
+
+/** #98：项目 / 应用 / 工具归属与来源；空值「—」，来源为空不显示来源标签。 */
+function attributionText(event: UsageEvent): string {
+  const parts = [
+    { label: "项目", value: event.project_id, source: event.project_source },
+    { label: "应用", value: event.application_id, source: event.application_source },
+    { label: "工具", value: event.tool_id, source: event.tool_source },
+  ];
+  return parts
+    .map((part) => {
+      const source = part.source ? SOURCE_LABEL[part.source] : "";
+      return `${part.label} ${part.value ?? "—"}${source ? `（${source}）` : ""}`;
+    })
+    .join(" · ");
+}
+
 function Filter({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex items-center gap-2 text-[length:var(--text-table)] text-muted-foreground">
@@ -284,6 +301,7 @@ export function UsageEvents() {
               <TableRow className="border-border hover:bg-transparent">
                 <TableHead className="h-10 px-4.5">时间</TableHead>
                 <TableHead>组织 / 主体</TableHead>
+                <TableHead className="w-[150px]">归属（来源）</TableHead>
                 <TableHead>密钥</TableHead>
                 <TableHead>模型</TableHead>
                 <TableHead className="w-[56px]">状态</TableHead>
@@ -303,6 +321,14 @@ export function UsageEvents() {
                     <div className="truncate font-mono text-[length:var(--text-mono)] text-ink-2" title={event.org_id ?? ""}>{event.org_id ?? "—"}</div>
                     <div className="truncate text-[length:var(--text-caption)] text-faint" title={event.subject_id ?? ""}>
                       {event.subject_kind ? event.subject_kind + " · " : ""}{event.subject_id ?? "—"}
+                    </div>
+                  </TableCell>
+                  <TableCell className="py-2.5">
+                    <div
+                      className="truncate font-mono text-[length:var(--text-mono)] text-ink-2"
+                      title={attributionText(event)}
+                    >
+                      {attributionText(event)}
                     </div>
                   </TableCell>
                   <TableCell className="py-2.5">

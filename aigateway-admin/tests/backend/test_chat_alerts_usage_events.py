@@ -30,17 +30,18 @@ W_TO = "2026-12-22T00:00:00Z"
 USAGE_EVENT_ROWS = [
     # request_id, ts, org_id, org_kind, subject_kind, subject_id, virtual_key_id, project_id,
     # application_id, tool_id, model, endpoint_id, status_code, tokens_in, tokens_out,
-    # cached_tokens, usage_state, latency_ms, ttft_ms
+    # cached_tokens, usage_state, latency_ms, ttft_ms,
+    # project_source, application_source, tool_source
     ("req-a", "2026-12-20T01:00:00Z", "org-a", "internal", "user", "sub-1", "k1", "p1",
-     "app1", "tool1", "m-alpha", "e1", 200, 10, 5, 0, "captured", 12, 3),
+     "app1", "tool1", "m-alpha", "e1", 200, 10, 5, 0, "captured", 12, 3, "key", "request", None),
     ("req-b", "2026-12-20T02:00:00Z", "org-b", "external", "", "", "k2", "",
-     "", "", "m-beta", "e2", 401, None, None, 0, "not_captured", 8, None),
+     "", "", "m-beta", "e2", 401, None, None, 0, "not_captured", 8, None, None, None, None),
     ("req-c", "2026-12-20T03:00:00Z", "org-a", "internal", "user", "sub-1", "k1", "p1",
-     "app1", "tool1", "m-alpha", "e1", 500, 0, 0, 0, "captured", 20, 5),
+     "app1", "tool1", "m-alpha", "e1", 500, 0, 0, 0, "captured", 20, 5, "request", "key", "key"),
     ("req-d", "2026-12-21T00:00:00Z", "org-a", "internal", "user", "sub-1", "k1", "p1",
-     "app1", "tool1", "m-alpha", "e1", 502, 1, 2, 0, "captured", 30, 7),
+     "app1", "tool1", "m-alpha", "e1", 502, 1, 2, 0, "captured", 30, 7, "key", "key", "key"),
     ("req-aa", "2026-12-21T00:00:00Z", "org-a", "internal", "user", "sub-1", "k1", "p1",
-     "app1", "tool1", "m-alpha", "e1", 200, 2, 3, 0, "captured", 11, 4),
+     "app1", "tool1", "m-alpha", "e1", 200, 2, 3, 0, "captured", 11, 4, None, None, None),
 ]
 
 
@@ -151,18 +152,18 @@ class ChatAlertsUsageEventsBase(unittest.IsolatedAsyncioTestCase):
         conn.executescript(
             "CREATE TABLE usage_meta (key TEXT PRIMARY KEY, value TEXT);"
             "CREATE TABLE usage_daily (day TEXT, org_id TEXT, org_kind TEXT, project_id TEXT, application_id TEXT, virtual_key_id TEXT, model TEXT, provider TEXT, endpoint_id TEXT, status_code INTEGER, calls INTEGER, failed INTEGER, rejected INTEGER, tokens_in INTEGER, tokens_out INTEGER, cached_tokens INTEGER, not_captured INTEGER, last_ts TEXT, PRIMARY KEY(day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code));"
-            "CREATE TABLE usage_events (request_id TEXT, ts TEXT, org_id TEXT, org_kind TEXT, subject_kind TEXT, subject_id TEXT, virtual_key_id TEXT, project_id TEXT, application_id TEXT, tool_id TEXT, model TEXT, endpoint_id TEXT, status_code INTEGER, tokens_in INTEGER, tokens_out INTEGER, cached_tokens INTEGER, usage_state TEXT, latency_ms INTEGER, ttft_ms INTEGER);"
+            "CREATE TABLE usage_events (request_id TEXT, ts TEXT, org_id TEXT, org_kind TEXT, subject_kind TEXT, subject_id TEXT, virtual_key_id TEXT, project_id TEXT, application_id TEXT, tool_id TEXT, model TEXT, endpoint_id TEXT, status_code INTEGER, tokens_in INTEGER, tokens_out INTEGER, cached_tokens INTEGER, usage_state TEXT, latency_ms INTEGER, ttft_ms INTEGER, project_source TEXT, application_source TEXT, tool_source TEXT);"
             "INSERT INTO usage_meta VALUES ('day_offset_minutes','0');"
         )
         conn.executemany(
-            "INSERT INTO usage_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO usage_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             USAGE_EVENT_ROWS,
         )
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         conn.execute(
-            "INSERT INTO usage_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO usage_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             ("req-now", now, "org-a", "internal", "user", "sub-1", "k1", "p1", "app1", "tool1",
-             "m-alpha", "e1", 500, 4, 6, 0, "captured", 15, 2),
+             "m-alpha", "e1", 500, 4, 6, 0, "captured", 15, 2, "key", None, "request"),
         )
         conn.commit()
         conn.close()
@@ -421,6 +422,15 @@ class ChatAlertsUsageEventsBase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(req_b["usage_state"], "not_captured")
         self.assertIsNone(req_b["tokens_in"])
         self.assertEqual(req_b["latency_ms"], 8)
+        events_by_id = {row["request_id"]: row for row in result["events"]}
+        self.assertEqual(events_by_id["req-a"]["project_source"], "key")
+        self.assertEqual(events_by_id["req-a"]["application_source"], "request")
+        self.assertIsNone(events_by_id["req-a"]["tool_source"])
+        self.assertIsNone(events_by_id["req-b"]["project_source"], "无归属时来源为 null")
+        self.assertEqual(events_by_id["req-c"]["project_source"], "request")
+        self.assertEqual(events_by_id["req-c"]["application_source"], "key")
+        self.assertEqual(events_by_id["req-c"]["tool_source"], "key")
+        self.assertIsNone(events_by_id["req-aa"]["project_source"])
 
         # 状态类别与具体状态码
         cases = {

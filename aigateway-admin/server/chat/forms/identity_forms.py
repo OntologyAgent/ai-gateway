@@ -206,7 +206,7 @@ def build(prefills: dict) -> dict:
         },
         "team_member_upsert": {
             "title": "新增 / 修改团队成员",
-            "description": "团队内角色只有 admin（团队管理员）/ user（团队成员）；至少保留一个启用中的团队管理员。",
+            "description": "团队内角色只有 admin（团队管理员）/ user（团队成员）；至少保留一个启用中的团队管理员。重复添加已有成员按修改处理，不新增成员行；停用用户仅新加入时被拒，已有成员关系仍可改角色、启停或移除。停用成员关系或移除成员只停其在本团队的非服务账号密钥（立即失效，不需要重载），重新加入或重新启用不会恢复旧密钥。",
             "op": "team.member.upsert",
             "prefill": prefills["prefill_team_member_upsert"],
             "summary": "给团队添加成员或改成员角色 / 启用状态。出表单，不写库。",
@@ -226,7 +226,7 @@ def build(prefills: dict) -> dict:
         },
         "team_member_remove": {
             "title": "移除团队成员",
-            "description": "移除团队成员关系并级联停用该用户在该团队下的非服务账号密钥；最后一个启用中的团队管理员不能被移除。",
+            "description": "移除团队成员关系并级联停用该用户在该团队下的非服务账号密钥（立即失效，不需要重载）；重新加入或重新启用不会恢复旧密钥。至少保留一个启用中的团队管理员，最后一个启用中的团队管理员不能被移除或停用。",
             "op": "team.member.remove",
             "prefill": prefills["prefill_team_member_remove"],
             "summary": "把用户从团队成员关系中移除。出表单，人确认后才落库。",

@@ -32,6 +32,7 @@ import {
   type VirtualKey,
 } from "@/lib/keys";
 import { fetchGatewaySchema } from "@/lib/gateway";
+import { identityErrorText } from "@/lib/identity";
 import { fetchQuotas, type QuotaPolicyRow } from "@/lib/v12";
 import { orgKindText } from "@/lib/organizations";
 import { cn } from "@/lib/utils";
@@ -124,7 +125,8 @@ export function Keys() {
   const active = rows.filter((row) => row.status === "active").length;
   const revoked = rows.filter((row) => row.status === "revoked").length;
   const usageWhy = usage && !usage.available ? (usageUnavailableWhy[usage.reason ?? ""] ?? "用量库不可用") : null;
-  const storeError = error ? (STORE_ERRORS[error.code] ?? null) : null;
+  // 旧身份模型库（identity_model_not_ready）复用身份页共享文案，给出「身份模型尚未迁移 + 先运行 admin migrate --keys」的可读提示
+  const storeError = error ? (STORE_ERRORS[error.code] ?? identityErrorText(error.code)) : null;
 
   const revoke = (row: VirtualKey) => {
     setConfirming(null);

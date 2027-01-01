@@ -81,6 +81,9 @@ mod schema_guard_tests;
 #[path = "tests/setting_tests.rs"]
 mod setting_tests;
 #[cfg(test)]
+#[path = "tests/team_member_tests.rs"]
+mod team_member_tests;
+#[cfg(test)]
 #[path = "tests/team_project_write_tests.rs"]
 mod team_project_write_tests;
 #[cfg(test)]

@@ -273,6 +273,8 @@ from server.usage.impact import (
     _org_ids,
     _org_impact,
     _org_recent_calls,
+    team_member_affected_orgs,
+    team_member_preview_affected_orgs,
 )
 
 
@@ -682,6 +684,7 @@ EVENT_COLUMNS = [
     "project_id", "application_id", "tool_id", "model", "endpoint_id", "status_code",
     "tokens_in", "tokens_out", "cached_tokens", "usage_state", "latency_ms", "ttft_ms",
     "mcp_tool_calls", "mcp_rounds", "upstream_attempts", "circuit_probe",
+    "project_source", "application_source", "tool_source",
 ]
 
 

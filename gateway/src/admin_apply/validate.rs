@@ -1335,7 +1335,10 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
             .collect::<Vec<_>>()
             .join("、");
         let (store, advice) = if table == "organizations" {
-            ("身份库", "给 organizations 表补上这一列再来")
+            (
+                "身份库",
+                "先运行 admin migrate --keys <path> 升级身份库补上这一列（或给 organizations 表补上这一列）再来",
+            )
         } else {
             ("登记库", "按 registry-schema.sql 给这张表补上这几列再来")
         };

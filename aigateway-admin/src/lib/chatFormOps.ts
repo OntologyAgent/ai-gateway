@@ -486,14 +486,16 @@ const TITLE_BUILDERS: Record<string, (ctx: FormContext) => string> = {
 
 const orgUpsert: OpsHandler = (ctx) => {
   const id = ctx.pick("id");
-  return {
-    ops: [
-      ctx.optional({ op: "org.upsert", id, kind: ctx.pick("kind") || "internal", enabled: ctx.flag("enabled") }, [
-        ["name", ctx.pick("name")],
-        ["cost_center", ctx.pick("cost_center")],
-      ]),
-    ],
-  };
+  const op = ctx.optional({ op: "org.upsert", id, kind: ctx.pick("kind") || "internal", enabled: ctx.flag("enabled") }, [
+    ["name", ctx.pick("name")],
+    ["cost_center", ctx.pick("cost_center")],
+  ]);
+  // 对话表单不显示联系人，但网关按整组展示信息写入：原样带回存量值，不 trim、不校验、空值不伪造
+  for (const key of ["contact_name", "contact_email"] as const) {
+    const value = ctx.defaults[key];
+    if (value !== undefined && value !== "") op[key] = value;
+  }
+  return { ops: [op] };
 };
 
 const dictionaryUpsert: OpsHandler = (ctx) => {

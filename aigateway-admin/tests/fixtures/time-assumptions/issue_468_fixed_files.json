@@ -1,6 +1,6 @@
 {
   "aigateway-admin/tests/backend/test_api_change.py": "5717cb7f5f221d52313db4f3f9d4d1955f33a18930c328212502802f955e9952",
-  "aigateway-admin/tests/backend/test_chat_prefills.py": "aca0b84b69e64956e33de9417aa02b707990d2abf53c45e98a6034d08bdbbfbc",
+  "aigateway-admin/tests/backend/test_chat_prefills.py": "8b33dca07717e320673197804133bd42bb253dad04ffd80a86d05c59d42b3dac",
   "aigateway-admin/tests/backend/test_governance_and_bindings.py": "95e6e7288374b26c62282fcc2c13c1d220bc970383ab7d3334b46e3ec4a83ef1",
   "aigateway-admin/tests/backend/test_quotas.py": "06806477feccc87a8e95ed216d433bd10451d28ef041893a367f1c8c88989ab2"
 }

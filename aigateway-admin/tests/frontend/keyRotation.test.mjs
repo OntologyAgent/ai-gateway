@@ -248,10 +248,12 @@ test("AC-1 页面只为启用中且网关识别到期能力的密钥显示轮换
     /expirySupported\s*===\s*true\s*&&\s*k\.status\s*===\s*"active"/,
     "轮换入口必须同时要求网关识别到期能力且密钥状态为启用中（active）"
   );
+  // #145：操作列按 quota.write/key.write 分权，不再整格只按 key.write 门控；轮换按钮仍只对 key.write 显示。
+  assert.doesNotMatch(keysPage, /!\s*canWrite\s*\?\s*null/, "操作列不得整格只按 key.write 门控（quota.write 仍需配额入口）");
   assert.match(
     keysPage,
-    /!canWrite\s*\?\s*null/,
-    "无密钥写权限不显示轮换入口"
+    /canWrite\s*&&\s*expirySupported\s*===\s*true\s*&&\s*k\.status\s*===\s*"active"[\s\S]{0,650}setRotateFor\(k\)/,
+    "无密钥写权限不显示轮换入口（轮换按钮按 key.write 门控）"
   );
   const sheet = readSource("components/app/KeyRotateSheet.tsx");
   assert.match(sheet, /原到期更早[\s\S]{0,30}?保持原到期[\s\S]{0,10}?不延长/, "页面宽限期提示应写明原到期更早不延长");

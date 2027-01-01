@@ -1334,8 +1334,27 @@ where
     let (mut report, _) = plan_with(pool, doc, display, false).await?;
     report.mode = "apply".into();
     if !report.ok {
-        // 被拒绝的变更没有落到数据上，所以没有改前改后
+        // 幂等删除类操作（如配额移除）第二次预览会因目标已不存在而报错；已应用的同内容
+        // 变更号在这里认出重放，保留计划算出的免重载口径，不再记成被拒绝。
         let mut conn = pool.acquire().await?;
+        if let Some((prior_hash, prior_result)) = prior_change(&mut conn, &doc.change_id).await? {
+            if prior_result == "applied" && prior_hash == hash {
+                report.ok = true;
+                report.replayed = true;
+                report.mode = "replay".into();
+                report.exit_code = EXIT_OK;
+                report.errors.clear();
+                report.reload_required = !doc.ops.iter().all(|op| {
+                    matches!(
+                        op,
+                        Op::QuotaUpsert { scope_kind, .. } | Op::QuotaRemove { scope_kind, .. }
+                            if scope_kind == "org" || scope_kind == "key"
+                    )
+                });
+                return Ok(report);
+            }
+        }
+        // 被拒绝的变更没有落到数据上，所以没有改前改后
         Audit::new(doc, &hash, &category, "[]", "rejected")
             .insert(&mut conn, true)
             .await?;

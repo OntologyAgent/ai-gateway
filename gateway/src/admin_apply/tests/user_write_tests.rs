@@ -3,19 +3,19 @@ use super::*;
 
 /// 身份库：v7 关键表（users / organization_memberships）再加上组织表。
 async fn keys_pool(with_model_tables: bool) -> SqlitePool {
+    if with_model_tables {
+        // #137：用户写操作要求完整身份模型（六核心表 + virtual_keys 六归属列）；旧库用 keys_pool(false)。
+        return full_identity_pool().await;
+    }
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
         .expect("memory sqlite");
-    let mut ddls = vec![
+    let ddls = [
         "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL)",
         "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL)",
     ];
-    if with_model_tables {
-        ddls.push("CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, login_name TEXT, display_name TEXT, password_hash TEXT, enabled INTEGER NOT NULL, status TEXT NOT NULL, must_change_password INTEGER NOT NULL DEFAULT 0, user_role TEXT, budget_id TEXT, spend_micros INTEGER NOT NULL DEFAULT 0, last_login_at TEXT, name TEXT, created_by TEXT, created_at TEXT, updated_by TEXT, updated_at TEXT)");
-        ddls.push("CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL, enabled INTEGER NOT NULL, spend_micros INTEGER NOT NULL DEFAULT 0, budget_id TEXT, created_by TEXT, created_at TEXT, updated_by TEXT, updated_at TEXT, PRIMARY KEY (user_id, organization_id))");
-    }
     for ddl in ddls {
         sqlx::query(ddl).execute(&pool).await.unwrap();
     }

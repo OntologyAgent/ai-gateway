@@ -194,7 +194,7 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
         </div>
         <div>
           {impact.calls === null ? (
-            <span className="text-warn">用量未接入，未计入</span>
+            <span className="text-warn">近 {impact.window_days} 天调用数算不出来（没接用量库或读不了）</span>
           ) : (
             <>
               <span className="text-faint">近 {impact.window_days} 天调用 </span>

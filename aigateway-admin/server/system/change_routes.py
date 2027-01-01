@@ -22,6 +22,10 @@ def _confirm_layer():
     return write_confirm
 
 
+def _identity_failure_reason(detail: object, report: object) -> str | None:
+    return _confirm_layer().identity_failure_reason(detail, report)
+
+
 def _main():
     from server import main
 
@@ -173,6 +177,7 @@ async def change_plan(request: Request) -> JSONResponse:
     if report is None:
         # 二进制连变更文档都没解析出来（stdout 为空），stderr 是唯一线索
         status = 422 if code == 2 else 500
+        detail = _identity_failure_reason(detail, report) or detail
         return JSONResponse({"error": "change_document_rejected", "detail": detail, "exit_code": code}, status_code=status)
     if code not in (0, 2):
         # 退出码 4 多是库打不开或结构不匹配：报告里有逐条原因，要带给前端，别只剩一句 plan_failed
@@ -180,7 +185,7 @@ async def change_plan(request: Request) -> JSONResponse:
         return JSONResponse(
             {
                 "error": "plan_failed",
-                "detail": errors or detail,
+                "detail": _identity_failure_reason(detail, report) or errors or detail,
                 "exit_code": code,
                 "write_blocked": report.get("write_blocked"),
                 "report": report,
@@ -477,6 +482,7 @@ async def _apply_change_after_lock(
         report_errors = report.get("errors")
         if isinstance(report_errors, list) and report_errors:
             error_detail = "；".join(str(item) for item in report_errors)
+    error_detail = _identity_failure_reason(detail, report) or error_detail
     response = {
         "change_id": entry["doc"]["change_id"],
         "exit_code": code,

@@ -249,6 +249,17 @@ pub(super) async fn plan_with(
                             before.tenant_id
                         ));
                     }
+                    let stays_enabled = *enabled && status.as_str() != "disabled";
+                    if display.users
+                        && display.org_memberships
+                        && user_enabled(before)
+                        && !stays_enabled
+                    {
+                        let mut conn = pool.acquire().await?;
+                        report
+                            .errors
+                            .extend(user_disable_last_admin_errors(&mut conn, id).await?);
+                    }
                 }
                 report.changes.push(Change {
                     op: "user.upsert".into(),
@@ -274,6 +285,14 @@ pub(super) async fn plan_with(
                 };
                 if before.is_none() {
                     report.errors.push(format!("用户不存在：{id}"));
+                }
+                if let Some(before) = &before {
+                    if display.users && display.org_memberships && user_enabled(before) {
+                        let mut conn = pool.acquire().await?;
+                        report
+                            .errors
+                            .extend(user_disable_last_admin_errors(&mut conn, id).await?);
+                    }
                 }
                 let after = before.clone().map(|mut row| {
                     row.enabled = false;
@@ -436,13 +455,16 @@ pub(super) async fn plan_with(
                             }
                         }
                     }
-                    let stays_enabled_admin = *enabled && user_role == "org_admin";
+                    let was_user_enabled = user.as_ref().is_some_and(user_enabled);
+                    let stays_enabled_admin =
+                        *enabled && user_role == "org_admin" && was_user_enabled;
                     if let Some(error) = removed_last_admin_error(
                         &mut conn,
                         before.as_ref(),
                         organization_id,
                         user_id,
                         stays_enabled_admin,
+                        was_user_enabled,
                     )
                     .await?
                     {
@@ -476,14 +498,17 @@ pub(super) async fn plan_with(
                         .errors
                         .push(format!("组织成员关系不存在：{user_id}@{organization_id}"));
                 }
-                if display.org_memberships {
+                if display.users && display.org_memberships {
                     let mut conn = pool.acquire().await?;
+                    let user = existing_user(&mut *conn, user_id).await?;
+                    let was_user_enabled = user.as_ref().is_some_and(user_enabled);
                     if let Some(error) = removed_last_admin_error(
                         &mut conn,
                         before.as_ref(),
                         organization_id,
                         user_id,
                         false,
+                        was_user_enabled,
                     )
                     .await?
                     {

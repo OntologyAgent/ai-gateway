@@ -235,7 +235,7 @@ def build(prefills: dict) -> dict:
             "fields": [
                 _field("target", "旧密钥（只读展示）", placeholder=""),
                 _field("expires_at", "当前到期（只读展示）", placeholder="永不过期"),
-                _field("grace_hours", "旧密钥宽限期（小时）", required=True, placeholder="72", help_text="旧密钥将在 min(原到期, 现在+宽限期) 失效；范围 0～8760 小时，默认 72（3 天）"),
+                _field("grace_hours", "旧密钥宽限期（小时）", required=True, placeholder="72", help_text="旧密钥将在 min(原到期, 现在+宽限期) 失效；原到期更早时保持原到期，不延长；范围大于 0 且不超过 8760 小时（允许小数），默认 72（3 天）"),
                 _field("project_id", "新密钥所属项目（可选，须同团队）", placeholder="payment-gateway"),
                 _field("application_id", "新密钥应用（可选）", placeholder="payment-ui"),
                 _field("tool_id", "新密钥工具（可选）", placeholder="billing-bot"),

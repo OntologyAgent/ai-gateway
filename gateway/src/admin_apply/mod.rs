@@ -69,6 +69,9 @@ mod key_write_tests;
 #[path = "tests/model_group_tests.rs"]
 mod model_group_tests;
 #[cfg(test)]
+#[path = "tests/org_admin_guard_tests.rs"]
+mod org_admin_guard_tests;
+#[cfg(test)]
 #[path = "tests/org_write_tests.rs"]
 mod org_write_tests;
 #[cfg(test)]

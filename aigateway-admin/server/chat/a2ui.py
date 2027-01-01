@@ -1465,7 +1465,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 str(item.get("id") or "—"),
                 str(item.get("name") or "—"),
                 str(item.get("project_alias") or "—"),
-                str(item.get("team_id") or "—"),
+                str(item.get("team_name") or item.get("team_id") or "未归属团队"),
                 str(item.get("organization_id") or "—"),
                 "启用" if item.get("enabled") else "停用",
                 str(item.get("key_count") or 0),

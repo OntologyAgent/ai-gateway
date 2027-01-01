@@ -142,6 +142,59 @@ def _team_scoped_projects(main: Any, account_id: str, org_ids: list[str]) -> lis
         conn.close()
 
 
+def _display_scoped_projects(
+    main: Any, account_id: str, org_ids: list[str], effective_role: str
+) -> list[str]:
+    """项目展示范围：启用团队下本账号可见的项目（启用与停用都收），失败关闭返回空列表。
+
+    只用于项目列表、项目详情、团队/组织详情内嵌项目与启用入口的可见性；
+    `_team_scoped_projects` 与用量/配额/密钥/计费范围保持只收启用项目，不随展示放宽。
+    """
+    try:
+        conn = _keys_conn(main.KEYS_DB)
+    except sqlite3.Error:
+        return []
+    if conn is None:
+        return []
+    try:
+        if not all(_table_exists(conn, table) for table in ("teams", "projects")):
+            return []
+        if not org_ids:
+            return []
+        placeholders = ",".join("?" for _ in org_ids)
+        org_filter = f"t.enabled = 1 AND t.organization_id IN ({placeholders})"
+        if effective_role == "org_admin" or not _table_exists(conn, "team_memberships"):
+            rows = conn.execute(
+                "SELECT DISTINCT p.id FROM teams t JOIN projects p ON p.team_id = t.id "
+                f"WHERE {org_filter} ORDER BY p.id",
+                org_ids,
+            ).fetchall()
+            return [str(row["id"]) for row in rows]
+        has_any_team = conn.execute(
+            "SELECT 1 FROM team_memberships WHERE user_id = ? AND enabled = 1 LIMIT 1",
+            (account_id,),
+        ).fetchone()
+        if has_any_team is None:
+            rows = conn.execute(
+                "SELECT DISTINCT p.id FROM teams t JOIN projects p ON p.team_id = t.id "
+                f"WHERE {org_filter} ORDER BY p.id",
+                org_ids,
+            ).fetchall()
+            return [str(row["id"]) for row in rows]
+        rows = conn.execute(
+            "SELECT DISTINCT p.id FROM team_memberships tm "
+            "JOIN teams t ON t.id = tm.team_id "
+            "JOIN projects p ON p.team_id = t.id "
+            f"WHERE tm.user_id = ? AND tm.enabled = 1 AND {org_filter} ORDER BY p.id",
+            (account_id, *org_ids),
+        ).fetchall()
+        return [str(row["id"]) for row in rows]
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+
 def _admin_team_ids(main: Any, account_id: str | None, org_ids: list[str]) -> list[str]:
     """当前账号在绑定组织内担任管理员（team_memberships.role=admin）的启用团队。"""
     if not account_id or not org_ids:
@@ -251,12 +304,14 @@ def scope_for_ctx(main: Any, ctx: dict | None) -> dict[str, Any]:
     projects = None
     if effective_role != "org_admin":
         projects = _team_scoped_projects(main, str(account_id), org_ids)
+    display_projects = _display_scoped_projects(main, str(account_id), org_ids, effective_role)
     return {
         "unrestricted": False,
         "org_id": org_ids[0],
         "org_ids": org_ids,
         "admin_org_ids": admin_org_ids,
         "projects": projects,
+        "display_project_ids": display_projects,
         "scope_kind": "project" if projects is not None else "org",
         "role": effective_role,
         "memberships": rows,
@@ -365,3 +420,18 @@ def can_see_project(scope: dict[str, Any], project_id: str | None) -> bool:
     if scope.get("projects") is None:
         return True
     return project_id in (scope.get("projects") or [])
+
+
+def can_see_project_display(
+    scope: dict[str, Any], project_id: str | None, organization_id: str | None = None
+) -> bool:
+    """项目展示可见性：启用团队下的停用项目也放行，其它范围规则与展示范围一致。"""
+    if scope.get("unrestricted"):
+        return True
+    if scope.get("invalid") or not project_id:
+        return False
+    if "display_project_ids" in scope:
+        return project_id in (scope.get("display_project_ids") or [])
+    if organization_id is not None and not can_see_org(scope, organization_id):
+        return False
+    return can_see_project(scope, project_id)

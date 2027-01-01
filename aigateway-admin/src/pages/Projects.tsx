@@ -12,6 +12,12 @@ import { BatchActionBar } from "@/components/app/BatchActionBar";
 import { canCreateProject, canManageProject, usePermissions } from "@/lib/permissions";
 import { fetchProjects, type IdentityProject } from "@/lib/identity";
 import { selectedRows, toggleAllSelection, toggleSelection } from "@/lib/batch";
+import {
+  projectEnableBlocked,
+  projectEnableHint,
+  projectFilterParams,
+  projectModelsText,
+} from "@/lib/projectMaintenance";
 
 type Pending = { title: string; ops: Record<string, unknown>[] };
 
@@ -30,7 +36,7 @@ export function Projects() {
   const load = useCallback(() => {
     setSelected(new Set());
     setLoading(true);
-    fetchProjects({ q: q.trim(), team: teamFilter.trim() || undefined })
+    fetchProjects(projectFilterParams({ q, team: teamFilter }))
       .then((payload) => { setRows(payload.projects); setError(null); })
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false));
@@ -136,7 +142,8 @@ export function Projects() {
                   </TableHead>
                   <TableHead className="h-10 px-4.5">项目</TableHead>
                   <TableHead>所属团队</TableHead>
-                  <TableHead className="w-[80px]">类型</TableHead>
+                  <TableHead className="w-[80px]">所属组织</TableHead>
+                  <TableHead className="w-[150px]">模型限制</TableHead>
                   <TableHead className="w-[80px] text-right">密钥数</TableHead>
                   <TableHead className="w-[92px]">状态</TableHead>
                   <TableHead className="w-[130px]" />
@@ -161,9 +168,13 @@ export function Projects() {
                         {project.name || project.project_alias || project.id}
                       </Link>
                       <div className="font-mono text-[length:var(--text-mono)] text-faint">{project.id}</div>
+                      {projectEnableHint(project) ? (
+                        <div className="mt-1 text-[length:var(--text-caption)] text-warn">{projectEnableHint(project)}</div>
+                      ) : null}
                     </TableCell>
                     <TableCell className="text-[length:var(--text-table)] text-muted-foreground">{project.team_name ?? project.team_id ?? "未归属团队"}</TableCell>
                     <TableCell className="text-[length:var(--text-table)] text-muted-foreground">{project.organization_id ?? "—"}</TableCell>
+                    <TableCell className="text-[length:var(--text-table)] text-muted-foreground">{projectModelsText(project.models)}</TableCell>
                     <TableCell className="text-right font-mono text-[length:var(--text-table)] tabular-nums">{project.key_count}</TableCell>
                     <TableCell><StatusBadge tone={project.enabled ? "ok" : "off"} /></TableCell>
                     <TableCell className="pr-4.5 text-right">
@@ -173,8 +184,8 @@ export function Projects() {
                           <Button
                             variant="ghost"
                             className="h-7 px-2 text-[length:var(--text-section-title)] text-muted-foreground hover:text-warn disabled:cursor-not-allowed disabled:opacity-45"
-                            disabled={!project.enabled && !project.team_id}
-                            title={!project.enabled && !project.team_id ? "未归属团队：先编辑补选所属团队再启用" : undefined}
+                            disabled={projectEnableBlocked(project)}
+                            title={projectEnableHint(project) || undefined}
                             onClick={() => toggle(project)}
                           >
                             {project.enabled ? "停用" : "启用"}

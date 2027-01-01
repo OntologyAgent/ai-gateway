@@ -207,7 +207,7 @@ pub async fn serve(
     });
 
     // 登记是可选能力：没配库就完全不加载，行为与接线前一致。
-    // 同时保留一个只读连接池给数据面实时读取组织层与密钥层配额（#140 共享配额契约）。
+    // 同时保留一个只读连接池给数据面实时读取组织层、密钥层与团队成员预算（#140/#485 共享配额契约）。
     let (registry, registry_pool) = match cfg.registry_path.as_ref() {
         Some(path) => match crate::registry::Registry::load(path).await {
             Ok(loaded) => {

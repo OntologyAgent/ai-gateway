@@ -78,11 +78,12 @@ async fn seed_quota(pool: &SqlitePool, scope_kind: &str, scope_id: &str) {
     .unwrap();
 }
 
-/// #140 共享配额契约：组织层与密钥层配额（upsert / remove）免重载；其他作用域仍要求重载。
+/// #140 共享配额契约 / #485：组织层、密钥层与团队成员预算配额（upsert / remove）免重载；
+/// 团队、项目、用户、Agent 等其他作用域仍要求重载。
 #[tokio::test]
 async fn org_and_key_quota_ops_do_not_require_reload() {
     let pool = quota_pool(true).await;
-    for (kind, scope_id) in [("org", "org-a"), ("key", "k1")] {
+    for (kind, scope_id) in [("org", "org-a"), ("key", "k1"), ("team_member", "tm1:u1")] {
         let planned = plan(
             &pool,
             &change_doc(
@@ -111,7 +112,6 @@ async fn org_and_key_quota_ops_do_not_require_reload() {
 
     for (kind, scope_id) in [
         ("team", "tm1"),
-        ("team_member", "tm1:u1"),
         ("project", "p1"),
         ("user", "u1"),
         ("agent", "a1"),
@@ -143,7 +143,7 @@ async fn org_and_key_quota_ops_do_not_require_reload() {
     }
 }
 
-/// 同一份文档里同时改组织配额与其他作用域配额：只要有一条实时范围外的配额改动，整份仍要求重载。
+/// 同一份文档里同时改实时范围配额与其他作用域配额：只要有一条实时范围外的配额改动，整份仍要求重载。
 #[tokio::test]
 async fn org_quota_mixed_with_other_scope_still_requires_reload() {
     let pool = quota_pool(true).await;
@@ -160,6 +160,113 @@ async fn org_quota_mixed_with_other_scope_still_requires_reload() {
     assert!(
         planned.reload_required,
         "混合文档含其他作用域配额时仍要求重载"
+    );
+
+    // #485：团队成员预算 + 非实时作用域（团队）混合仍要求重载。
+    let mixed_member = plan(
+        &pool,
+        &change_doc(
+            "c_q_mixed_member_team",
+            vec![
+                quota_upsert("team_member", "tm1:u1"),
+                quota_upsert("team", "tm1"),
+            ],
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(mixed_member.ok, "{:?}", mixed_member.errors);
+    assert!(
+        mixed_member.reload_required,
+        "团队成员预算与非实时作用域混合时整份仍要求重载"
+    );
+
+    // 全部属于实时范围（组织 / 密钥 / 团队成员）时免重载。
+    let all_realtime = plan(
+        &pool,
+        &change_doc(
+            "c_q_all_realtime",
+            vec![
+                quota_upsert("org", "org-a"),
+                quota_upsert("key", "k1"),
+                quota_upsert("team_member", "tm1:u1"),
+            ],
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(all_realtime.ok, "{:?}", all_realtime.errors);
+    assert!(
+        !all_realtime.reload_required,
+        "只含实时范围配额（组织 / 密钥 / 团队成员）的文档应免重载"
+    );
+}
+
+/// #485：团队成员预算 upsert/remove 的幂等重放保持免重载；与非实时作用域混合重放仍要求重载。
+#[tokio::test]
+async fn team_member_quota_replay_keeps_no_reload_and_mixed_keeps_reload_485() {
+    let pool = quota_pool(true).await;
+    let upsert = change_doc(
+        "c_485_member_up",
+        vec![quota_upsert("team_member", "tm1:u1")],
+    );
+    let planned = plan(&pool, &upsert).await.unwrap();
+    assert!(planned.ok, "{:?}", planned.errors);
+    assert!(!planned.reload_required, "团队成员预算 upsert 计划应免重载");
+    let first = apply(&pool, &upsert).await.unwrap();
+    assert!(first.ok, "{:?}", first.errors);
+    assert!(
+        !first.replayed && !first.reload_required,
+        "团队成员预算 apply 应免重载"
+    );
+    let replay = apply(&pool, &upsert).await.unwrap();
+    assert!(replay.ok && replay.replayed, "{:?}", replay.errors);
+    assert!(
+        !replay.reload_required,
+        "团队成员预算 upsert 重放应保留免重载"
+    );
+
+    let remove = change_doc(
+        "c_485_member_rm",
+        vec![quota_remove("team_member", "tm1:u1")],
+    );
+    let planned_remove = plan(&pool, &remove).await.unwrap();
+    assert!(planned_remove.ok, "{:?}", planned_remove.errors);
+    assert!(
+        !planned_remove.reload_required,
+        "团队成员预算 remove 计划应免重载"
+    );
+    let first_remove = apply(&pool, &remove).await.unwrap();
+    assert!(first_remove.ok && !first_remove.replayed && !first_remove.reload_required);
+    let replay_remove = apply(&pool, &remove).await.unwrap();
+    assert!(
+        replay_remove.ok && replay_remove.replayed,
+        "{:?}",
+        replay_remove.errors
+    );
+    assert!(
+        !replay_remove.reload_required,
+        "团队成员预算 remove 重放应保留免重载"
+    );
+
+    let mixed = change_doc(
+        "c_485_member_mixed",
+        vec![
+            quota_upsert("team_member", "tm1:u1"),
+            quota_upsert("team", "tm1"),
+        ],
+    );
+    let first_mixed = apply(&pool, &mixed).await.unwrap();
+    assert!(first_mixed.ok && !first_mixed.replayed && first_mixed.reload_required);
+    let replay_mixed = apply(&pool, &mixed).await.unwrap();
+    assert!(
+        replay_mixed.ok && replay_mixed.replayed,
+        "{:?}",
+        replay_mixed.errors
+    );
+    assert!(
+        replay_mixed.reload_required,
+        "团队成员预算与非实时作用域混合重放仍要求重载"
     );
 }
 

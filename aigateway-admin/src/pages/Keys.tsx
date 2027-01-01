@@ -348,7 +348,7 @@ export function Keys() {
                             </div>
                           ) : null}
                           {k.agent_id ? <div className="truncate" title={k.agent_id}><span className="text-faint">Agent </span><span className="font-mono">{k.agent_id}</span></div> : null}
-                          {k.organization_id ? <div className="truncate" title={k.organization_id}><span className="text-faint">组织 </span><span className="font-mono">{k.organization_id}</span></div> : null}
+                          {k.organization_id || k.org_id ? <div className="truncate" title={k.organization_id || k.org_id || undefined}><span className="text-faint">组织 </span><span className="font-mono">{k.organization_id || k.org_id}</span></div> : null}
                           {k.is_service_account ? <div className="truncate text-[length:var(--text-table)] text-faint">服务账号密钥（无持有人）</div> : null}
                           {!k.user_id && !k.team_id && !k.agent_id ? <div className="text-warn">未绑定归属</div> : null}
                         </div>

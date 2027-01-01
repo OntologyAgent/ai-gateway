@@ -626,6 +626,16 @@ try {
   if (uiKey) {
     await page.goto(BASE + "/keys/" + uiKey.id, { waitUntil: "networkidle" });
     await page.getByText("基本信息").first().waitFor({ timeout: 15000 });
+    const detailDefaultsText = await page.evaluate(() => document.body.innerText);
+    out.keyDetailDefaults = {
+      hasProjectLabel: detailDefaultsText.includes("默认项目"),
+      hasApplicationLabel: detailDefaultsText.includes("默认应用"),
+      hasToolLabel: detailDefaultsText.includes("默认工具"),
+      noMergedLabel: !detailDefaultsText.includes("默认应用 / 工具"),
+      showsProject: detailDefaultsText.includes("ui-project"),
+      showsApplication: detailDefaultsText.includes("ui-application"),
+      showsTool: detailDefaultsText.includes("ui-tool"),
+    };
     await page.getByRole("button", { name: "编辑密钥" }).click();
     await page.locator("#key-edit-note").fill("详情页备注");
     await page.locator("#key-edit-alias").fill("详情页别名");
@@ -889,6 +899,14 @@ const checks = {
     same(out.keyDetailEdit?.models, [MODEL]) &&
     out.keyDetailEdit?.hasTimeline === true &&
     out.keyDetailEdit?.bodyHasNote === true,
+  keyDetailDefaultAttribution:
+    out.keyDetailDefaults?.hasProjectLabel === true &&
+    out.keyDetailDefaults?.hasApplicationLabel === true &&
+    out.keyDetailDefaults?.hasToolLabel === true &&
+    out.keyDetailDefaults?.noMergedLabel === true &&
+    out.keyDetailDefaults?.showsProject === true &&
+    out.keyDetailDefaults?.showsApplication === true &&
+    out.keyDetailDefaults?.showsTool === true,
   keyDetailExpiryEditable: out.keyDetailExpiry?.set === FUTURE_AT && out.keyDetailExpiry?.cleared === null,
   keyQuotaFormCreatedEditedRemoved:
     out.keyQuota?.created === true &&

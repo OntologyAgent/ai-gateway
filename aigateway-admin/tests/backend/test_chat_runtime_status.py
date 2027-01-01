@@ -241,6 +241,10 @@ class ChatRuntimeStatusTests(unittest.IsolatedAsyncioTestCase):
                 (key_id, "t1", key_hash, enabled, expires_at, prefix, "2026-12-01T00:00:00Z",
                  user_id, org_id, team_id, agent_id, 0),
             )
+        conn.execute(
+            "UPDATE virtual_keys SET default_project_id = 'p1', default_application_id = 'app1', "
+            "default_tool_id = 'tool1' WHERE id = 'k-active'"
+        )
         conn.commit()
         conn.close()
 
@@ -773,10 +777,17 @@ class ChatRuntimeStatusTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(tool_row["status"], page_row["status"], (role, key_id))
                 self.assertEqual(tool_row["key_prefix"], page_row["key_prefix"], (role, key_id))
                 self.assertEqual(tool_row["expires_at"], page_row["expires_at"], (role, key_id))
+                for field in ("default_project_id", "default_application_id", "default_tool_id"):
+                    self.assertIn(field, tool_row, (role, key_id, field))
+                    self.assertEqual(tool_row[field], page_row.get(field), (role, key_id, field))
                 self.assertNotIn("key_hash", tool_row, (role, key_id))
                 self.assertNotIn("hash", json.dumps(tool_row, ensure_ascii=False).lower(), (role, key_id))
             self.assertEqual(tool_by_id["k-active"]["status"], "active")
             self.assertEqual(tool_by_id["k-active"]["status_text"], "启用中")
+            self.assertEqual(tool_by_id["k-active"]["default_project_id"], "p1")
+            self.assertEqual(tool_by_id["k-active"]["default_application_id"], "app1")
+            self.assertEqual(tool_by_id["k-active"]["default_tool_id"], "tool1")
+            self.assertIsNone(tool_by_id["k-soon"]["default_project_id"])
             self.assertEqual(tool_by_id["k-soon"]["status"], "active")
             self.assertEqual(tool_by_id["k-soon"]["expires_at"], SOON)
             self.assertEqual(tool_by_id["k-expired"]["status"], "expired")
@@ -791,13 +802,23 @@ class ChatRuntimeStatusTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(diag, [])
             block_text = json.dumps(blocks, ensure_ascii=False)
             self.assertNotIn(HASH_SENTINEL_PREFIX, block_text)
-            columns = blocks[0]["columns"]
-            status_col = columns.index("状态")
-            expiry_col = columns.index("到期")
+            headers = blocks[0]["columns"]
+            # main #144 表头定位 + #98 默认归属末列（合并后 6 列：main 五列 + 末尾「默认归属」）。
+            self.assertIn("默认归属", headers, "对话密钥表应补「默认归属」列")
+            self.assertEqual(headers[-1], "默认归属", "「默认归属」列应排在既有归属列之后（末尾）")
+            for marker in ("密钥", "状态", "到期"):
+                self.assertIn(marker, headers)
+            if "归属类型与对象" in headers:
+                self.assertLess(headers.index("归属类型与对象"), headers.index("默认归属"))
+            status_col = headers.index("状态")
+            expiry_col = headers.index("到期")
+            default_index = headers.index("默认归属")
             rows_by_key = {row[0]: row for row in blocks[0]["rows"]}
             self.assertEqual(rows_by_key["agw-exp"][status_col], "已过期")
             self.assertEqual(rows_by_key["agw-soo"][expiry_col], SOON)
             self.assertEqual(rows_by_key["agw-rev"][status_col], "已吊销")
+            self.assertEqual(rows_by_key["agw-act"][default_index], "项目 p1 · 应用 app1 · 工具 tool1")
+            self.assertEqual(rows_by_key["agw-soo"][default_index], "—", "无默认归属显示「—」")
 
     async def test_ac2_list_keys_truncation_hint_present_in_tool_summary_and_result(self) -> None:
         conn = sqlite3.connect(self.keys)
@@ -824,6 +845,8 @@ class ChatRuntimeStatusTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("50", summary, "list_keys 工具说明应写明条数上限 50")
             self.assertIn("页面", summary, "list_keys 工具说明应提示回页面核对")
             self.assertIn("完整列表", summary, "list_keys 工具说明应提示核对完整列表")
+            self.assertIn("默认归属", summary, "list_keys 工具说明应说明返回默认归属")
+            self.assertIn("回退", summary, "list_keys 工具说明应说明请求未声明时回退默认归属")
 
         blocks, diag = chat_a2ui.blocks_for_tool("list_keys", result, "p")
         self.assertEqual(diag, [])

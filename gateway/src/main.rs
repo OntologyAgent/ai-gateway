@@ -207,11 +207,19 @@ pub async fn serve(
     });
 
     // 登记是可选能力：没配库就完全不加载，行为与接线前一致。
-    let registry = match cfg.registry_path.as_ref() {
+    // 同时保留一个只读连接池给数据面实时读取组织层与密钥层配额（#140 共享配额契约）。
+    let (registry, registry_pool) = match cfg.registry_path.as_ref() {
         Some(path) => match crate::registry::Registry::load(path).await {
             Ok(loaded) => {
+                let pool = match crate::registry::open_runtime_pool(path).await {
+                    Ok(pool) => pool,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::exit(2);
+                    }
+                };
                 info!(groups = loaded.group_count(), "registry loaded");
-                Some(std::sync::Arc::new(loaded))
+                (Some(std::sync::Arc::new(loaded)), Some(pool))
             }
             Err(e) => {
                 // 配了却读不出来：明确失败退出，不静默退回单上游。
@@ -219,7 +227,7 @@ pub async fn serve(
                 std::process::exit(2);
             }
         },
-        None => None,
+        None => (None, None),
     };
 
     // 登记快照加载完成后把统计时区偏移交给 sink；没配登记库或设置缺失就是 0（UTC）。
@@ -301,6 +309,7 @@ pub async fn serve(
         usage_day_offset,
         usage_write,
         quotas: std::sync::Arc::new(crate::governance::QuotaGovernor::new()),
+        registry_pool,
         rejected,
         timing: std::sync::Arc::new(std::sync::RwLock::new(timing_initial)),
         balance: std::sync::Arc::new(crate::balance::BalanceService::new(balance_client)),

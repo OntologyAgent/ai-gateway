@@ -9,13 +9,14 @@ def build(prefills: dict) -> dict:
     return {
         "quota_upsert": {
             "title": "新建 / 修改配额策略",
-            "description": "组织 / 项目 / 密钥三级配额与限流；留空 = 继承上级，0 = 禁止，-1 = 不限。硬限 + 拒绝时网关返回 429，需要重载生效。",
+            "description": "配置配额与限流（组织 / 团队 / 团队成员 / 项目 / 用户 / 密钥 / Agent）；留空 = 继承上级（组织是顶层，表示不设组织层限制），0 = 禁止，-1 = 不限；金额按美元填写，最多 6 位小数。组织层与密钥层配额保存后下一次请求立即生效、不需要重载；团队、团队成员、项目、用户、Agent 等其他作用域确认后会自动重载。硬限 + 拒绝时网关返回 429。",
             "op": "quota.upsert",
             "prefill": prefills["prefill_quota_upsert"],
-            "summary": "配置配额或速率限制（组织 / 项目 / 密钥）；先出表单，人确认后才落库。",
+            "summary": "配置配额或速率限制（组织 / 团队 / 团队成员 / 项目 / 用户 / 密钥 / Agent；组织层与密钥层立即生效、不需要重载，其他作用域需重载）；先出表单，人确认后才落库。",
             "properties": {
                 "scope_kind": {"type": "string", "enum": ["org", "team", "team_member", "project", "user", "key", "agent"]},
                 "scope_id": {"type": "string"},
+                "max_amount": {"type": "string", "description": "金额上限（美元文本，最多 6 位小数；留空继承 / 0 禁止 / -1 不限）"},
             },
             "required": ["scope_kind", "scope_id"],
             "fields": [
@@ -24,7 +25,7 @@ def build(prefills: dict) -> dict:
                 _field("period", "周期", kind="select", options=(("day", "按日"), ("month", "按月"), ("total", "按总量"))),
                 _field("max_requests", "请求上限", placeholder="留空继承 / 0 禁止 / -1 不限"),
                 _field("max_tokens", "令牌上限"),
-                _field("max_amount_micros", "金额上限（1e-6）"),
+                _field("max_amount", "金额上限（美元）", placeholder="留空继承 / 0 禁止 / -1 不限；最多 6 位小数"),
                 _field("rpm", "每分钟请求数"),
                 _field("tpm", "每分钟令牌数"),
                 _field("concurrency", "并发上限"),
@@ -35,10 +36,10 @@ def build(prefills: dict) -> dict:
         },
         "quota_remove": {
             "title": "移除配额策略",
-            "description": "撤销一个范围上的配额与限流限制，需要重载生效。",
+            "description": "移除一个范围（组织 / 团队 / 团队成员 / 项目 / 用户 / 密钥 / Agent）上的配额与限流限制：组织层与密钥层移除后下一次请求立即生效、不需要重载；团队、团队成员、项目、用户、Agent 等其他作用域仍需重载生效。",
             "op": "quota.remove",
             "prefill": prefills["prefill_quota_remove"],
-            "summary": "移除一条配额策略；先出表单，人确认后才落库。",
+            "summary": "移除一条配额策略（组织 / 团队 / 团队成员 / 项目 / 用户 / 密钥 / Agent；组织层与密钥层免重载，其他作用域需重载）；先出表单，人确认后才落库。",
             "properties": {"scope_kind": {"type": "string", "enum": ["org", "team", "team_member", "project", "user", "key", "agent"]}, "scope_id": {"type": "string"}},
             "required": ["scope_kind", "scope_id"],
             "fields": [

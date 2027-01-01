@@ -10,6 +10,7 @@ import { TRACKING_ID_RE, trackingRunTargetLabel } from "@/lib/trackingChat";
 import { deriveCredentialRef } from "@/lib/providers";
 import { computeGraceDeadline, parseGraceHours } from "@/lib/keyRotation";
 import { buildRoutingPolicyOps } from "@/lib/routingPolicy";
+import { buildQuotaUpsertOp } from "@/lib/quotaForm";
 import { orgCostCenterForOp } from "@/lib/organizations";
 import {
   buildBillOp,
@@ -499,6 +500,10 @@ const orgUpsert: OpsHandler = (ctx) => {
     const value = ctx.defaults[key];
     if (value !== undefined && value !== "") op[key] = value;
   }
+  // 对话表单带 models 字段时才参与拼装（旧调用方不带该字段则保留原值）；
+  // 旧库缺列（models_supported=0）且未填模型时不发 models，避免误清空；填写则交给网关缺列校验失败关闭
+  const models = splitNameList(ctx.pick("models"));
+  if ("models" in ctx.values && (ctx.defaults.models_supported !== "0" || models.length > 0)) op.models = models;
   return { ops: [op] };
 };
 
@@ -967,28 +972,29 @@ const mcpCredentialRemove: OpsHandler = (ctx) => {
   return { ops: [{ op: "mcp_credential.remove", origin }] };
 };
 
-const quotaNumber = (text: string): number | undefined => {
-  const trimmed = text.trim();
-  if (!trimmed) return undefined;
-  const n = Number(trimmed);
-  return Number.isFinite(n) ? Math.trunc(n) : undefined;
-};
-
 const quotaUpsert: OpsHandler = (ctx) => {
   const scopeKind = ctx.pick("scope_kind") || "org";
   const scopeId = ctx.pick("scope_id");
   if (!scopeId) return { notice: "要给范围对象编号" };
-  const op: Record<string, unknown> = {
-    op: "quota.upsert", scope_kind: scopeKind, scope_id: scopeId,
-    period: ctx.pick("period") || "month", limit_mode: ctx.pick("limit_mode") || "soft",
-    overage_action: ctx.pick("overage_action") || "alert",
-  };
-  for (const field of ["max_amount_micros", "max_tokens", "max_requests", "rpm", "tpm", "concurrency"]) {
-    const value = quotaNumber(ctx.pick(field));
-    if (value !== undefined) op[field] = value;
+  if (ctx.pick("max_amount_micros")) {
+    return { notice: "金额上限字段已改为 max_amount（美元文本，最多 6 位小数），不再接受 max_amount_micros" };
   }
-  if (ctx.pick("reason")) op.reason = ctx.pick("reason");
-  return { ops: [op] };
+  const result = buildQuotaUpsertOp(scopeKind, scopeId, {
+    period: ctx.pick("period") || "month",
+    maxRequests: ctx.pick("max_requests"),
+    maxTokens: ctx.pick("max_tokens"),
+    maxAmount: ctx.pick("max_amount"),
+    rpm: ctx.pick("rpm"),
+    tpm: ctx.pick("tpm"),
+    concurrency: ctx.pick("concurrency"),
+    limitMode: ctx.pick("limit_mode") || "soft",
+    overageAction: ctx.pick("overage_action") || "alert",
+    reason: ctx.pick("reason"),
+  });
+  if (!result.ok) {
+    return { notice: Object.values(result.errors).filter(Boolean).join("；") || "配额表单校验未通过" };
+  }
+  return { ops: [result.op] };
 };
 
 const modelGroupUpsert: OpsHandler = (ctx) => {

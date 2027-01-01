@@ -618,5 +618,52 @@ class ChatConfigFormTests(ChatConfigFormBase):
         self.assertEqual(self._snapshot(), before)
 
 
+class KeyCreateDefaultAttributionFormContractTests(unittest.TestCase):
+    """#98：key_create / key_rotate 默认归属字段帮助文案与属性描述契约（两线共用同一份规格）。"""
+
+    def test_key_create_default_attribution_help_is_single_source_and_explicit(self):
+        fields = {field["name"]: field for field in chat_write.form_fields("key_create")}
+        expected_names = {
+            "user_id", "team_id", "organization_id", "agent_id", "service_account",
+            "id", "project_id", "application_id", "tool_id", "note", "expires_at",
+        }
+        self.assertTrue(expected_names.issubset(fields), f"key_create 字段名不得减少：{sorted(fields)}")
+        self.assertEqual(chat_write.WRITE_KINDS["key_create"]["op"], "key.create")
+        self.assertEqual(chat_write.form_spec("key_create", {})["action"], "plan_key_create")
+
+        for name in ("project_id", "application_id", "tool_id"):
+            help_text = str(fields[name].get("help") or "")
+            self.assertTrue(help_text, f"{name} 必须带帮助文案")
+            self.assertIn("不可原地修改", help_text, name)
+            self.assertTrue(
+                "轮换重签" in help_text or "重新签发" in help_text,
+                f"{name} 帮助文案要写明更换归属需轮换重签：{help_text}",
+            )
+            self.assertNotIn("稍后可调整", help_text, name)
+
+        project_help = str(fields["project_id"].get("help") or "")
+        for phrase in ("团队成员", "团队服务账号", "projects", "不走归属字典"):
+            self.assertIn(phrase, project_help, f"项目帮助文案缺少「{phrase}」：{project_help}")
+
+        for name in ("application_id", "tool_id"):
+            help_text = str(fields[name].get("help") or "")
+            for phrase in ("存在", "同租户", "启用"):
+                self.assertIn(phrase, help_text, f"{name} 帮助文案缺少「{phrase}」：{help_text}")
+
+        properties = chat_write.WRITE_KINDS["key_create"]["properties"]
+        for name in ("application_id", "tool_id"):
+            description = str(properties[name].get("description") or "")
+            for phrase in ("同租户", "启用"):
+                self.assertIn(phrase, description, f"{name} 属性描述缺少「{phrase}」：{description}")
+
+    def test_key_rotate_default_attribution_help_says_prefilled_and_editable(self):
+        fields = {field["name"]: field for field in chat_write.form_fields("key_rotate")}
+        for name in ("project_id", "application_id", "tool_id"):
+            help_text = str(fields[name].get("help") or "")
+            self.assertIn("预填自旧密钥", help_text, f"{name} 轮换帮助文案应说明预填自旧密钥：{help_text}")
+            self.assertIn("可改", help_text, f"{name} 轮换帮助文案应说明可改新密钥默认归属：{help_text}")
+            self.assertIn("默认归属", help_text, name)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -42,7 +42,7 @@ export function OrganizationFormSheet({
   const [contactEmail, setContactEmail] = useState("");
   const [modelsText, setModelsText] = useState("");
   const [enabled, setEnabled] = useState("1");
-  const [fieldErrors, setFieldErrors] = useState<{ id?: string; name?: string; costCenter?: string; contactEmail?: string }>({});
+  const [fieldErrors, setFieldErrors] = useState<{ id?: string; name?: string; costCenter?: string; contactEmail?: string; models?: string }>({});
   const [spec, setSpec] = useState<FormSpec | null>(null);
 
   useEffect(() => {
@@ -105,20 +105,23 @@ export function OrganizationFormSheet({
     const orgId = id.trim();
     const trimmedName = name.trim();
     const trimmedCostCenter = costCenter.trim();
+    const trimmedModels = modelsText.trim();
     const values: Record<string, unknown> = {
       id: orgId,
       kind,
       enabled: enabled === "1" ? "true" : "false",
       name: trimmedName,
       cost_center: trimmedCostCenter,
+      models: canModels ? trimmedModels : "",
     };
     const checked = await validateForm("org_upsert", values);
-    const next: { id?: string; name?: string; costCenter?: string; contactEmail?: string } = {};
+    const next: { id?: string; name?: string; costCenter?: string; contactEmail?: string; models?: string } = {};
     if (!checked.ok) {
       const mapped = formErrorMap(checked.errors);
       next.id = mapped.id;
       next.name = mapped.name;
       next.costCenter = mapped.cost_center;
+      next.models = mapped.models;
     }
     const trimmedContactName = contactName.trim();
     const trimmedContactEmail = contactEmail.trim();
@@ -229,7 +232,7 @@ export function OrganizationFormSheet({
           ) : null}
 
           {canModels ? (
-            <FormField id="org-models" label="可用模型上限（可选）" help="逗号分隔的模型组名单；留空表示组织不额外限制模型，团队、项目与密钥仍受各自模型限制。">
+            <FormField id="org-models" label="可用模型上限（可选）" error={fieldErrors.models} help="逗号分隔的模型组名单；留空表示组织不额外限制模型，团队、项目与密钥仍受各自模型限制。">
               <Input id="org-models" value={modelsText} onChange={(e) => setModelsText(e.target.value)} placeholder="例如 deepseek-flash, deepseek-v4-pro" className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]" />
             </FormField>
           ) : null}

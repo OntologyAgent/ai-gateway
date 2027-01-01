@@ -1771,8 +1771,13 @@ async fn team_member_quota_applies_realtime_isolated_and_fails_open_485() {
         PERSONAL_KEY,
         TEAM_KEY,
         REASON,
+        "tm1:u1",
+        "tm2:u1",
     ] {
-        assert!(!log.contains(secret), "日志不得泄露密钥明文或配额理由/值");
+        assert!(
+            !log.contains(secret),
+            "日志不得泄露密钥明文、配额理由/值或 scope_id"
+        );
     }
     drop(up);
 }

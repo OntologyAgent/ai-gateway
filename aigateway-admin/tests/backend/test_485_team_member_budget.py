@@ -38,6 +38,7 @@ from server.auth import permissions as perm
 from server.auth.permissions import PermissionStore
 from server.auth.store import AuthStore, LoginRateLimiter
 from server.chat import a2ui as chat_a2ui
+from server.chat import routes as chat_routes
 from server.chat import tools as chat_tools
 from server.chat import write as chat_write
 from server.chat.prefills import v12_prefills as v12
@@ -859,6 +860,67 @@ class TeamMemberBudgetValidation485Tests(_BaseData485, unittest.TestCase):
             self.assertNotIn(foreign, message, f"拒绝文案不拼入范围外归属标识/字段：{foreign}")
 
 
+    def test_ac4_chat_propose_quota_requires_quota_write_and_denial_no_scope_id_leak(self):
+        # 设计补充（a75e9213 审核 8290330324）：对话写表单 propose_quota_upsert / propose_quota_remove
+        # 与 list_quotas 工具仅内部不受限角色按对应动作可用；无 quota.write 调用被拒不回显
+        # scope_id、策略内容或范围外标识；预填保持原始 scope_id 且不携带归属/来源字段。
+        allowed_write_roles = {"platform_admin", "cost_admin"}
+        internal_chat_roles = {"platform_admin", "ops", "cost_admin", "internal_readonly"}
+        for role in (
+            "platform_admin", "cost_admin", "ops", "internal_readonly",
+            "internal_member", "org_admin", "org_member",
+        ):
+            with self.subTest(role=role):
+                write_expected = role in allowed_write_roles
+                for tool in ("propose_quota_upsert", "propose_quota_remove"):
+                    self.assertEqual(
+                        chat_routes._tool_allowed(role, tool, {}), write_expected,
+                        f"{role} 对话配额写表单工具权限按 quota.write 口径",
+                    )
+                tool_names = {item["function"]["name"] for item in chat_routes._tool_schemas(role)}
+                for tool in ("propose_quota_upsert", "propose_quota_remove"):
+                    self.assertEqual(
+                        tool in tool_names, write_expected,
+                        f"{role} 对话工具清单中的配额写表单与 quota.write 一致",
+                    )
+                self.assertEqual(
+                    chat_routes._tool_allowed(role, "list_quotas", {}),
+                    role in internal_chat_roles,
+                    f"{role} list_quotas 仅内部不受限角色可用",
+                )
+
+        before = self._all_quota_rows()
+        for role in ("ops", "internal_readonly", "internal_member", "org_admin", "org_member"):
+            for tool, args in (
+                ("propose_quota_upsert", {"scope_kind": "team_member", "scope_id": "tm-b:u1", "max_requests": "10"}),
+                ("propose_quota_remove", {"scope_kind": "team_member", "scope_id": "tm-b:u1"}),
+            ):
+                with self.subTest(denied_role=role, tool=tool):
+                    result = chat_routes.run_tool(tool, args, role=role)
+                    self.assertEqual(result, {"ok": False, "error": "当前账号没有该工具权限"})
+                    dumped = json.dumps(result, ensure_ascii=False)
+                    for leak in (
+                        "tm-b", "tm-b:u1", "其他组织成员预算-485", "max_requests",
+                        PLAIN_SENTINEL, KEY_HASH_SENTINEL,
+                    ):
+                        self.assertNotIn(leak, dumped, f"无写权限对话工具拒绝文案不得回显 {leak}")
+        self.assertEqual(self._all_quota_rows(), before, "无写权限对话表单预填被拒零落库")
+
+        # 有写权限的内部角色（cost_admin）可预填；保持原始 scope_id，不携带归属/来源字段。
+        ok = chat_routes.run_tool(
+            "propose_quota_upsert",
+            {"scope_kind": "team_member", "scope_id": "tm-b:u1"},
+            role="cost_admin",
+        )
+        self.assertTrue(ok.get("ok"), ok)
+        self.assertEqual(ok["prefill"]["scope_id"], "tm-b:u1", "有写权限角色预填保持原始 scope_id")
+        self.assertFalse(
+            {"team_id", "team_name", "project_id", "project_name", "owner", "subject_id", "organization_id"}
+            & set(ok["prefill"].keys()),
+            "预填值不携带归属/来源字段",
+        )
+
+
 class TeamMemberBudgetRoutes485Tests(_BaseData485, unittest.IsolatedAsyncioTestCase):
     """路由与写链路：plan/apply/重放、权限、/api/quotas、旧库 503 与带状态读取。"""
 
@@ -1572,8 +1634,8 @@ class TeamMemberBudgetRoutes485Tests(_BaseData485, unittest.IsolatedAsyncioTestC
         for row in root_body["policies"]:
             self.assertFalse(forbidden_attr_keys & set(row.keys()), "配额行不新增归属/来源字段")
 
-        # 内部不受限角色（ops/readonly）与平台超管同口径原始展示。
-        for login in ("ops", "readonly"):
+        # 内部不受限角色（ops/readonly/cost）与平台超管同口径原始展示。
+        for login in ("ops", "readonly", "cost"):
             self._as(login)
             with self.subTest(login=login):
                 resp = await self.client.get("/api/quotas")
@@ -1673,7 +1735,8 @@ class TeamMemberBudgetRoutes485Tests(_BaseData485, unittest.IsolatedAsyncioTestC
             admin_old_resp.text, admin_old, ("tm-b", "tm-indep", "tm-missing", "p-b", "org-b"), "orgadmin-old-db"
         )
 
-        # 受限角色直接提交成员预算写入：403 不回显 scope_id、策略内容或范围外标识。
+        # 受限角色直接提交成员预算写入：403 不回显 scope_id、策略内容或范围外标识；
+        # 表单规格/校验接口同按 quota.write 拒绝且不回显范围标识。
         for login in ("ops", "readonly", "orgadmin", "orgmember", "intmember", "otherorg"):
             self._as(login)
             with self.subTest(denied_login=login):
@@ -1686,7 +1749,25 @@ class TeamMemberBudgetRoutes485Tests(_BaseData485, unittest.IsolatedAsyncioTestC
                 for needle in ("tm-b", "tm-b:u1", "其他组织成员预算-485"):
                     self.assertNotIn(needle, denied.text, f"{login} 403 响应不得回显范围/策略内容：{needle}")
                 self.assertNotIn("max_requests", denied.text)
+                for kind in ("quota_upsert", "quota_remove"):
+                    spec = await self.client.get("/api/forms/" + kind)
+                    self.assertEqual(spec.status_code, 403, spec.text)
+                    self.assertEqual(spec.json().get("action"), "quota.write")
+                    self.assertNotIn("tm-b", spec.text)
+                validate = await self.client.post(
+                    "/api/forms/validate",
+                    json={
+                        "kind": "quota_upsert",
+                        "values": {"scope_kind": "team_member", "scope_id": "tm-b:u1", "period": "month", "max_requests": "10"},
+                    },
+                )
+                self.assertEqual(validate.status_code, 403, validate.text)
+                self.assertEqual(validate.json().get("error"), "forbidden")
+                self.assertEqual(validate.json().get("action"), "quota.write")
+                for needle in ("tm-b", "tm-b:u1", "其他组织成员预算-485", "max_requests"):
+                    self.assertNotIn(needle, validate.text, f"{login} 表单校验 403 响应不得回显：{needle}")
         self.assertEqual(self.admin_calls, [], "无写权限直提不进入网关")
+        self.assertEqual(main._plans, {}, "无写权限直提不签发计划")
         self.assertEqual(self.record_reload.await_count, 0)
 
 

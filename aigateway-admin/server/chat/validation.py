@@ -890,7 +890,8 @@ def _validate_key_set_expiry(values: dict, errors: _Errors, *, partial: bool = F
     if parsed is None:
         errors.add("expires_at", "到期时间 要是带时区的秒级 RFC 3339（留空表示永不过期）")
         return
-    if parsed <= datetime.now(timezone.utc):
+    # 草稿预填允许回显已过期的原到期；完整提交与 op 还原校验（present_fields）仍要求晚于当前时刻。
+    if not errors.partial and parsed <= datetime.now(timezone.utc):
         errors.add("expires_at", "到期时间 必须晚于当前时刻；留空表示永不过期")
 
 

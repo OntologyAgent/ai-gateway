@@ -155,16 +155,20 @@ INSERT INTO dictionary_entries VALUES ('application', 'app1', 't1', '应用一',
 INSERT INTO dictionary_entries VALUES ('tool', 'tool1', 't1', '工具一', 1);
 """
 
-_FUTURE = (datetime.now(timezone.utc) + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
-_PAST = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+def _keys_seed_sql() -> str:
+    """运行时单锚点生成到期/过期时间，避免模块加载固化日期与贴近周期阈值（#469 时间假设检查）。"""
+    anchor = datetime.now(timezone.utc)
+    future = (anchor + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    past = (anchor - timedelta(hours=36)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _KEYS_SEED_TEMPLATE.replace("__FUTURE__", future).replace("__PAST__", past)
 
 # k-full：同时带齐归属、默认归属、到期、可用模型、别名、备注，用于 AC-4 不误清空与层级校验。
-_KEYS_SEED_SQL = f"""
+_KEYS_SEED_TEMPLATE = f"""
 INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, default_project_id, default_application_id, default_tool_id,
     expires_at, key_prefix, created_at, note, allowed_models, blocked, key_alias,
     user_id, organization_id, team_id, project_id, agent_id, is_service_account, metadata)
 VALUES ('k-full', 't1', '{KEY_HASH_SENTINEL}-full', 1, 'p-a', 'app1', 'tool1',
-    '{_FUTURE}', 'agw-145f', '2026-12-01T00:00:00Z', '备注-哨兵-145', '["m-alpha"]', 0, '生产密钥-145',
+    '__FUTURE__', 'agw-145f', '2026-12-01T00:00:00Z', '备注-哨兵-145', '["m-alpha"]', 0, '生产密钥-145',
     'u1', 'org-a', 'tm-a', 'p-a', 'agent-a', 0, '{{"note":"sentinel-145"}}');
 INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, default_project_id, default_application_id, default_tool_id,
     expires_at, key_prefix, created_at, note, allowed_models, blocked, key_alias,
@@ -182,7 +186,7 @@ VALUES ('k-blocked', 't1', '{KEY_HASH_SENTINEL}-blocked', 1, 'agw-145b', 1,
     'u1', 'org-a', 'tm-a', 'p-a', NULL, 0);
 INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, key_prefix, expires_at,
     user_id, organization_id, team_id, project_id, agent_id, is_service_account)
-VALUES ('k-expired', 't1', '{KEY_HASH_SENTINEL}-expired', 1, 'agw-145e', '{_PAST}',
+VALUES ('k-expired', 't1', '{KEY_HASH_SENTINEL}-expired', 1, 'agw-145e', '__PAST__',
     'u1', 'org-a', 'tm-a', 'p-a', NULL, 0);
 INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, key_prefix,
     user_id, organization_id, team_id, project_id, agent_id, is_service_account)
@@ -285,7 +289,7 @@ class _Base145(unittest.TestCase):
         AuthStore(self.admin).initialize()
         _write_sqlite(self.admin, V12_SCHEMA_SQL)
         _write_sqlite(self.registry, REGISTRY_DDL + SEED_QUOTA_SQL)
-        _write_sqlite(self.keys, KEYS_DDL + _KEYS_SEED_SQL)
+        _write_sqlite(self.keys, KEYS_DDL + _keys_seed_sql())
         _write_sqlite(
             self.usage,
             "CREATE TABLE usage_meta (key TEXT PRIMARY KEY, value TEXT);"
@@ -721,14 +725,14 @@ class KeyQuotaValidation145Tests(_Base145):
         kw = self._kw()
         # 缺表：身份库缺 team_memberships
         old_table = Path(self.tmp.name) / "old-no-team-memberships.db"
-        _write_sqlite(old_table, KEYS_DDL + _KEYS_SEED_SQL)
+        _write_sqlite(old_table, KEYS_DDL + _keys_seed_sql())
         conn = sqlite3.connect(old_table)
         conn.execute("DROP TABLE team_memberships")
         conn.commit()
         conn.close()
         # 缺列：virtual_keys 缺 agent_id 归属列
         old_col = Path(self.tmp.name) / "old-no-agent-col.db"
-        _write_sqlite(old_col, KEYS_DDL + _KEYS_SEED_SQL)
+        _write_sqlite(old_col, KEYS_DDL + _keys_seed_sql())
         conn = sqlite3.connect(old_col)
         conn.execute("ALTER TABLE virtual_keys DROP COLUMN agent_id")
         conn.commit()
@@ -814,7 +818,7 @@ class KeyQuotaRoutes145Tests(unittest.IsolatedAsyncioTestCase):
         _write_sqlite(self.admin, V12_SCHEMA_SQL)
         self.perm = PermissionStore(self.admin)
         _write_sqlite(self.registry, REGISTRY_DDL + SEED_QUOTA_SQL)
-        _write_sqlite(self.keys, KEYS_DDL + _KEYS_SEED_SQL)
+        _write_sqlite(self.keys, KEYS_DDL + _keys_seed_sql())
         _write_sqlite(
             self.usage,
             "CREATE TABLE usage_meta (key TEXT PRIMARY KEY, value TEXT);"
@@ -1528,7 +1532,7 @@ class KeyQuotaRoutes145Tests(unittest.IsolatedAsyncioTestCase):
         before_keys = self._all_keys()
         # 旧身份库缺表：密钥配额 upsert/remove 预览拒绝，提示迁移；其他作用域/操作照常
         old_keys = Path(self.tmp.name) / "old-keys.db"
-        _write_sqlite(old_keys, KEYS_DDL + _KEYS_SEED_SQL)
+        _write_sqlite(old_keys, KEYS_DDL + _keys_seed_sql())
         conn = sqlite3.connect(old_keys)
         conn.execute("DROP TABLE team_memberships")
         conn.commit()

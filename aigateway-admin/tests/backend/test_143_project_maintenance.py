@@ -538,6 +538,27 @@ class ProjectMaintenance143Tests(PortalTestBase):
         self.assertNotIn("k-a-off", key_ids, "停用项目下不可见密钥不随展示范围放开")
         self.assertEqual((await self.client.get("/api/organizations/org-b")).status_code, 404)
 
+        # D-1 回归：组织详情内嵌 projects 的 key_count 按当前角色可见密钥重算（与项目列表同口径），
+        # 内嵌 teams 的 key_count/project_count 亦按可见密钥与展示范围重算，不泄露停用项目/隐藏密钥计数。
+        embedded = {row["id"]: row for row in detail["projects"]}
+        for project_id, row in embedded.items():
+            visible_keys = await self._visible_key_ids(project=project_id)
+            self.assertEqual(row["key_count"], len(visible_keys), f"组织详情内嵌项目 {project_id} key_count 只计可见密钥")
+        self.assertEqual(embedded["p-a"]["key_count"], 3)
+        self.assertEqual(embedded["p-a-off"]["key_count"], 0, "停用项目下不可见密钥不得计入组织详情内嵌 key_count")
+        embedded_teams = {row["id"]: row for row in detail["teams"]}
+        for team_id, row in embedded_teams.items():
+            visible_team_keys = await self._visible_key_ids(team=team_id)
+            self.assertEqual(row["key_count"], len(visible_team_keys), f"组织详情内嵌团队 {team_id} key_count 只计可见密钥")
+            expected_projects = sum(1 for p_row in detail["projects"] if p_row["team_id"] == team_id)
+            self.assertEqual(row["project_count"], expected_projects, f"组织详情内嵌团队 {team_id} project_count 按展示范围")
+        self.assertEqual(embedded_teams["tm-a"]["key_count"], 3)
+        self.assertEqual(embedded_teams["tm-a"]["project_count"], 2)
+        self.assertEqual(embedded_teams["tm-c"]["key_count"], 0)
+        self.assertEqual(embedded_teams["tm-c"]["project_count"], 0)
+        self.assertEqual(embedded_teams["tm-off"]["key_count"], 0)
+        self.assertEqual(embedded_teams["tm-off"]["project_count"], 0)
+
         # 受限角色项目目录密钥计数只计可见密钥：与密钥列表逐项目对齐
         listing = await self._get_json("/api/projects")
         by_id = {row["id"]: row for row in listing["projects"]}
@@ -556,6 +577,18 @@ class ProjectMaintenance143Tests(PortalTestBase):
         self.assertEqual(admin_listing["p-a"]["key_count"], 3)
         admin_org = await self._get_json("/api/organizations/org-a")
         self.assertIn("k-a-off", {k["id"] for k in admin_org["keys"]}, "组织管理员组织详情内嵌密钥沿用原范围")
+        admin_embedded = {row["id"]: row for row in admin_org["projects"]}
+        for project_id, row in admin_embedded.items():
+            self.assertEqual(row["key_count"], len(await self._visible_key_ids(project=project_id)), project_id)
+        self.assertEqual(admin_embedded["p-a"]["key_count"], 3)
+        self.assertEqual(admin_embedded["p-a-off"]["key_count"], 1)
+        self.assertEqual(admin_embedded["p-c"]["key_count"], 1)
+        admin_teams = {row["id"]: row for row in admin_org["teams"]}
+        for team_id, row in admin_teams.items():
+            self.assertEqual(row["key_count"], len(await self._visible_key_ids(team=team_id)), team_id)
+            self.assertEqual(row["project_count"], sum(1 for p_row in admin_org["projects"] if p_row["team_id"] == team_id), team_id)
+        self.assertEqual(admin_teams["tm-a"]["key_count"], 5)
+        self.assertEqual(admin_teams["tm-c"]["key_count"], 1)
 
         # 平台超管全量且计数等于原始引用数
         self.use_account(self.root_id, "internal")
@@ -563,6 +596,16 @@ class ProjectMaintenance143Tests(PortalTestBase):
         for project_id, row in root_listing.items():
             self.assertEqual(row["key_count"], len(await self._visible_key_ids(project=project_id)))
         self.assertEqual(root_listing["p-a"]["key_count"], 4)
+        root_org = await self._get_json("/api/organizations/org-a")
+        root_embedded = {row["id"]: row for row in root_org["projects"]}
+        for project_id, row in root_embedded.items():
+            self.assertEqual(row["key_count"], len(await self._visible_key_ids(project=project_id)), project_id)
+        self.assertEqual(root_embedded["p-a"]["key_count"], 4)
+        root_teams = {row["id"]: row for row in root_org["teams"]}
+        for team_id, row in root_teams.items():
+            self.assertEqual(row["key_count"], len(await self._visible_key_ids(team=team_id)), team_id)
+            self.assertEqual(row["project_count"], sum(1 for p_row in root_org["projects"] if p_row["team_id"] == team_id), team_id)
+        self.assertEqual(root_teams["tm-a"]["key_count"], 6)
 
     async def test_ac2_project_maintenance_models_status_and_reauth_zero_change(self):
         self.use_account(self.root_id, "internal")
@@ -749,6 +792,41 @@ class ProjectMaintenance143Tests(PortalTestBase):
         self.assertNotIn("m-gamma", confirm_groups)
         self.assertNotIn("不涉及", confirm_groups)
         self.assertNotIn(PLAINTEXT_SENTINEL, plan.text)
+
+        # O-1 回归：API 直接 key.create 不带 organization_id 时，确认卡四层交集按团队所属组织推导组织层
+        # （与网关 effective_org 同口径），显式 organization_id 仍优先。
+        conn = sqlite3.connect(self.keys)
+        conn.execute("UPDATE organizations SET models='[\"m-alpha\"]' WHERE id='org-a'")
+        conn.execute("UPDATE organizations SET models='[\"m-beta\"]' WHERE id='org-b'")
+        conn.execute("UPDATE teams SET models='[\"m-alpha\",\"m-beta\"]' WHERE id='tm-a'")
+        conn.execute("UPDATE projects SET models='[\"m-alpha\",\"m-beta\"]' WHERE id='p-a'")
+        conn.commit(); conn.close()
+        derived = confirm_for(["m-alpha", "m-beta"], org=None)
+        self.assertEqual(derived["model_groups"].strip(), "m-alpha", "未带 organization_id 时按团队所属组织（org-a）推导组织层交集")
+        self.assertNotIn("m-beta", derived["model_groups"])
+        explicit = confirm_for(["m-alpha", "m-beta"], org="org-b")
+        self.assertEqual(explicit["model_groups"].strip(), "m-beta", "显式 organization_id 优先于团队推导组织")
+        self.assertNotIn("m-alpha", explicit["model_groups"])
+        direct_plan = await self.client.post(
+            "/api/change/plan",
+            json={
+                "ops": [{
+                    "op": "key.create",
+                    "user_id": "sub-a",
+                    "team_id": "tm-a",
+                    "project_id": "p-a",
+                    "allowed_models": ["m-alpha", "m-beta"],
+                }],
+                "reason": "API 直连签发不带组织",
+            },
+        )
+        self.assertEqual(direct_plan.status_code, 200, direct_plan.text)
+        direct_body = direct_plan.json()
+        self.assertTrue(direct_body["report"]["ok"], direct_body)
+        self.assertNotIn("organization_id", direct_body["report"]["changes"][0]["after"])
+        self.assertEqual(direct_body["confirm"]["model_groups"].strip(), "m-alpha", "计划报告未带 organization_id 时确认卡按团队推导组织层")
+        self.assertNotIn("m-beta", direct_body["confirm"]["model_groups"])
+        self.assertNotIn(PLAINTEXT_SENTINEL, direct_plan.text)
 
     async def test_ac3_key_create_validation_quota_hierarchy_and_reauth_zero_change(self):
         self.use_account(self.root_id, "internal")

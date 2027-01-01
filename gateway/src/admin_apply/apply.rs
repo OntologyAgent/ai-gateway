@@ -1085,16 +1085,20 @@ where
                     "{REJECTED_PREFIX}密钥不存在：{id}"
                 )));
             }
-            let value = if allowed_models.is_empty() {
-                None
-            } else {
-                Some(json_text(allowed_models))
-            };
-            sqlx::query(KEY_SET_ALLOWED_MODELS_SQL)
-                .bind(value)
-                .bind(id.as_str())
-                .execute(&mut *conn)
-                .await?;
+            // 老库没有 allowed_models 列：空数组是清空，本就无可清，跳过写列照常成功；
+            // 非空名单已在 validate 阶段按缺列拒绝，到不了这里。
+            if display.key.allowed_models {
+                let value = if allowed_models.is_empty() {
+                    None
+                } else {
+                    Some(json_text(allowed_models))
+                };
+                sqlx::query(KEY_SET_ALLOWED_MODELS_SQL)
+                    .bind(value)
+                    .bind(id.as_str())
+                    .execute(&mut *conn)
+                    .await?;
+            }
         }
         Op::ModelGroupUpsert {
             id,

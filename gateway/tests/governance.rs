@@ -1096,6 +1096,130 @@ async fn selected_org_visibility_sort_order_and_strategy_apply_after_reload() {
     drop(up);
 }
 
+/// #99：密钥可用模型名单限制在数据面立即生效，修改/清空下一请求即变、不重载；
+/// 名单外已发布模型与不存在模型返回一致的不存在结果且上游零请求；可见模型列表叠加密钥名单；
+/// `*` 表示不限，仍受组织模型名单与发布矩阵叠加限制。
+#[tokio::test]
+async fn allowed_models_limit_requests_and_model_list_and_take_effect_without_reload() {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&up)
+        .await;
+    // wiremock 0.6.5 的 reset() 会同时卸载已挂载 mock 并清空请求记录；每次 reset 后需重新挂载 200 mock。
+    async fn remount_ok(up: &wiremock::MockServer) {
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+            .mount(up)
+            .await;
+    }
+    let registry = build_registry(&base, false).await;
+    let keys = build_keys(Some(r#"["g2"]"#)).await;
+    let usage = TempFile::new("agw-gov-usage-allowed-models");
+    let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+
+    // 名单内 g2 放行，且上游确实收到请求
+    up.reset().await;
+    remount_ok(&up).await;
+    let ok = messages(&gw, KEY, "g2").await;
+    assert_eq!(ok.status(), 200);
+    assert_eq!(up.received_requests().await.expect("recorded").len(), 1);
+
+    // 名单外已发布 g4：与不存在模型返回一致的不存在结果，不泄露存在性，上游零请求
+    up.reset().await;
+    remount_ok(&up).await;
+    let denied = messages(&gw, KEY, "g4").await;
+    let denied_status = denied.status().as_u16();
+    let denied_body: serde_json::Value = denied.json().await.expect("denied json");
+    let missing = messages(&gw, KEY, "no-such-model-99").await;
+    let missing_status = missing.status().as_u16();
+    let missing_body: serde_json::Value = missing.json().await.expect("missing json");
+    assert_eq!(denied_status, 404);
+    assert_eq!(missing_status, denied_status, "名单外与不存在模型状态一致");
+    assert_eq!(
+        denied_body["error"]["type"], missing_body["error"]["type"],
+        "错误类型一致，不泄露模型是否存在"
+    );
+    assert_eq!(
+        denied_body["error"]["message"], missing_body["error"]["message"],
+        "错误文案一致，不泄露模型是否存在"
+    );
+    assert!(!denied_body.to_string().contains("g4"));
+    assert_eq!(
+        up.received_requests().await.expect("recorded").len(),
+        0,
+        "名单外模型不得触达上游"
+    );
+
+    // 可见模型列表只返回该密钥可见模型（g2 允许；g4 不在名单；g1 未发布）
+    let list = client()
+        .get(format!("{}/v1/models", gw.base))
+        .header("authorization", format!("Bearer {KEY}"))
+        .send()
+        .await
+        .expect("models");
+    assert_eq!(list.status(), 200);
+    let body: serde_json::Value = list.json().await.expect("models json");
+    let ids: Vec<&str> = body["data"]
+        .as_array()
+        .expect("data")
+        .iter()
+        .map(|item| item["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(ids, ["g2"]);
+
+    // 修改名单为 g4：下一请求立即按新名单生效（无需重载）：g4 通、g2 拒
+    let pool = open(&keys.path).await;
+    sqlx::query("UPDATE virtual_keys SET allowed_models = '[\"g4\"]' WHERE id = 'k1'")
+        .execute(&pool)
+        .await
+        .expect("set g4");
+    pool.close().await;
+    up.reset().await;
+    remount_ok(&up).await;
+    assert_eq!(messages(&gw, KEY, "g4").await.status(), 200);
+    assert_eq!(messages(&gw, KEY, "g2").await.status(), 404);
+    assert_eq!(up.received_requests().await.expect("recorded").len(), 1);
+
+    // 清空名单：下一请求立即恢复不限（g2、g4 都通；g1 仍受发布矩阵限制）
+    let pool = open(&keys.path).await;
+    sqlx::query("UPDATE virtual_keys SET allowed_models = NULL WHERE id = 'k1'")
+        .execute(&pool)
+        .await
+        .expect("clear");
+    pool.close().await;
+    assert_eq!(messages(&gw, KEY, "g2").await.status(), 200);
+    assert_eq!(messages(&gw, KEY, "g4").await.status(), 200);
+    assert_eq!(messages(&gw, KEY, "g1").await.status(), 404);
+
+    // 通配 * 表示不限，但组织模型名单仍叠加：任一不允许即不可见
+    let pool = open(&keys.path).await;
+    sqlx::query("UPDATE virtual_keys SET allowed_models = '[\"*\"]' WHERE id = 'k1'")
+        .execute(&pool)
+        .await
+        .expect("set wildcard");
+    pool.close().await;
+    assert_eq!(messages(&gw, KEY, "g2").await.status(), 200);
+    assert_eq!(messages(&gw, KEY, "g4").await.status(), 200);
+    let pool = open(&keys.path).await;
+    sqlx::query("UPDATE organizations SET models = '[\"g2\"]' WHERE id = 'o1'")
+        .execute(&pool)
+        .await
+        .expect("org models");
+    pool.close().await;
+    assert_eq!(
+        messages(&gw, KEY, "g2").await.status(),
+        200,
+        "密钥 * 且组织允许 g2"
+    );
+    assert_eq!(
+        messages(&gw, KEY, "g4").await.status(),
+        404,
+        "密钥 * 但组织名单不允许 g4"
+    );
+    drop(up);
+}
+
 // ─── #140 组织层与密钥层配额实时读取、免重载与失败放行 ─────────────────────
 
 /// 写入或覆盖一条配额策略（实时测试用，含 limit_mode / overage_action / reason）。

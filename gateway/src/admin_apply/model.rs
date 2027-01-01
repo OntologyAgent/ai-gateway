@@ -604,10 +604,11 @@ pub(super) enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key_alias: Option<String>,
     },
-    /// 改写密钥可用模型（M4.7）：空数组 = 不限；立即生效，不需要重载。
+    /// 改写密钥可用模型（M4.7）：空数组 = 不限；不带字段按清空处理（同空数组）；立即生效，不需要重载。
     #[serde(rename = "key.set_allowed_models")]
     KeySetAllowedModels {
         id: String,
+        #[serde(default)]
         allowed_models: Vec<String>,
     },
     /// 改写密钥备注（M16.14）：置空就是清空；不改归属与可用模型。

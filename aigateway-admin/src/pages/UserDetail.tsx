@@ -27,8 +27,8 @@ import {
   userStatusText,
   type UserDetailPayload,
 } from "@/lib/identity";
-import { useCan } from "@/lib/permissions";
-import type { AccountRow } from "@/lib/accounts";
+import { canManageOrgMembers, useCan, usePermissions } from "@/lib/permissions";
+import { type AccountRow } from "@/lib/accounts";
 import {
   SsoApiError,
   getAccountSsoIdentities,
@@ -61,8 +61,9 @@ export function UserDetail() {
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const can = useCan();
+  const permissions = usePermissions();
   const canWriteUser = can("user.write");
-  const canWriteOrgMember = can("team.write");
+  const canWriteOrgMember = canManageOrgMembers(permissions);
   const canWriteTeamMember = can("team.write");
   const [data, setData] = useState<UserDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -116,11 +117,12 @@ export function UserDetail() {
         {canWriteUser ? (
           <div className="ml-auto flex items-center gap-2">
             <Button variant="outline" className="h-8.5" onClick={() => setUserFormOpen(true)}>编辑用户</Button>
-            <Button variant="ghost" className="h-8.5 text-warn" onClick={() => toggleUser()}>{user.enabled && user.status !== "disabled" ? "停用" : "启用"}</Button>
+            <Button variant="ghost" className="h-8.5 text-warn" onClick={toggleUser}>{user.enabled && user.status !== "disabled" ? "停用" : "启用"}</Button>
             <Button variant="ghost" className="h-8.5 text-warn" onClick={() => setPending({ title: "删除用户 " + user.id, ops: [{ op: "user.delete", id: user.id }], deleting: true })}>删除</Button>
           </div>
         ) : null}
       </div>
+
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <MetricCard label="密钥总数" value={String(user.key_count)} hint="user_id 归属本用户的密钥" />
         <MetricCard label="启用中密钥" value={String(user.enabled_key_count)} hint="当前可认证的密钥" />

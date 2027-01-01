@@ -17,6 +17,16 @@ _USERS_COLUMNS = (
 _ORG_MEMBERSHIP_COLUMNS = ("user_id", "organization_id", "user_role", "enabled")
 _KEY_OWNERSHIP_COLUMNS = ("user_id", "is_service_account")
 
+LAST_ORG_ADMIN_PREFIX = "至少保留一个启用中的组织管理员"
+
+
+class LastOrgAdminError(Exception):
+    """与网关同口径的最后一名启用组织管理员冲突；org_id 是会让启用管理员归零的组织。"""
+
+    def __init__(self, org_id: str) -> None:
+        self.org_id = org_id
+        super().__init__(f"{LAST_ORG_ADMIN_PREFIX}：{org_id}")
+
 
 def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -36,6 +46,112 @@ def _open(keys_db: str | None) -> sqlite3.Connection | None:
 def _has_columns(conn: sqlite3.Connection, table: str, columns: tuple[str, ...]) -> bool:
     present = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
     return set(columns).issubset(present)
+
+
+def _guard_ready(conn: sqlite3.Connection) -> bool:
+    """身份库具备 users 与 organization_memberships 全列时才有成员关系数据。"""
+    return _has_columns(conn, "users", _USERS_COLUMNS) and _has_columns(
+        conn, "organization_memberships", _ORG_MEMBERSHIP_COLUMNS
+    )
+
+
+def _account_enabled(account: dict[str, Any]) -> bool:
+    return str(account.get("status") or "invited") == "active"
+
+
+def _user_enabled(conn: sqlite3.Connection, user_id: str) -> bool:
+    row = conn.execute(
+        "SELECT enabled, status FROM users WHERE id = ?", (user_id,)
+    ).fetchone()
+    return bool(row) and bool(row["enabled"]) and str(row["status"]) != "disabled"
+
+
+def _other_enabled_org_admins(
+    conn: sqlite3.Connection, org_id: str, exclude_user_id: str
+) -> int:
+    row = conn.execute(
+        "SELECT COUNT(*) FROM organization_memberships m JOIN users u ON u.id = m.user_id "
+        "WHERE m.organization_id = ? AND m.user_role = 'org_admin' AND m.enabled = 1 "
+        "AND m.user_id <> ? AND u.enabled = 1 AND u.status <> 'disabled'",
+        (org_id, exclude_user_id),
+    ).fetchone()
+    return int(row[0]) if row else 0
+
+
+def _sole_admin_orgs(conn: sqlite3.Connection, user_id: str) -> list[str]:
+    rows = conn.execute(
+        "SELECT m.organization_id FROM organization_memberships m JOIN users u ON u.id = m.user_id "
+        "WHERE m.user_id = ? AND m.user_role = 'org_admin' AND m.enabled = 1 "
+        "AND u.enabled = 1 AND u.status <> 'disabled' "
+        "AND NOT EXISTS ("
+        "SELECT 1 FROM organization_memberships o JOIN users ou ON ou.id = o.user_id "
+        "WHERE o.organization_id = m.organization_id AND o.user_role = 'org_admin' AND o.enabled = 1 "
+        "AND o.user_id <> m.user_id AND ou.enabled = 1 AND ou.status <> 'disabled') "
+        "ORDER BY m.organization_id",
+        (user_id,),
+    ).fetchall()
+    return [str(row[0]) for row in rows]
+
+
+def _last_admin_for_disable(conn: sqlite3.Connection, user_id: str) -> str | None:
+    """停用该用户会归零启用管理员的第一个组织（按组织编号升序）。"""
+    if not _guard_ready(conn) or not _user_enabled(conn, user_id):
+        return None
+    orgs = _sole_admin_orgs(conn, user_id)
+    return orgs[0] if orgs else None
+
+
+def _membership_change_conflict(
+    conn: sqlite3.Connection,
+    user_id: str,
+    org_id: str,
+    *,
+    new_role: str,
+    new_enabled: bool,
+    user_will_be_enabled: bool,
+) -> str | None:
+    if not _guard_ready(conn):
+        return None
+    row = conn.execute(
+        "SELECT user_role, enabled FROM organization_memberships WHERE user_id = ? AND organization_id = ?",
+        (user_id, org_id),
+    ).fetchone()
+    was_enabled_admin = (
+        row is not None
+        and bool(row["enabled"])
+        and row["user_role"] == "org_admin"
+        and _user_enabled(conn, user_id)
+    )
+    stays_enabled_admin = new_enabled and new_role == "org_admin" and user_will_be_enabled
+    if (
+        was_enabled_admin
+        and not stays_enabled_admin
+        and _other_enabled_org_admins(conn, org_id, user_id) == 0
+    ):
+        return org_id
+    return None
+
+
+def _rollback_quietly(conn: sqlite3.Connection) -> None:
+    try:
+        conn.rollback()
+    except sqlite3.Error:
+        pass
+
+
+def last_org_admin_conflict_on_disable(keys_db: str | None, user_id: str) -> str | None:
+    """预检：停用该用户是否会让某组织失去最后一名启用组织管理员。
+
+    返回冲突的组织编号（按组织编号升序取第一个）；不冲突返回 None；身份库未配置或
+    缺表按无成员关系处理；身份库存在但读取失败时抛出 sqlite3.Error，由调用方失败关闭。
+    """
+    conn = _open(keys_db)
+    if conn is None:
+        return None
+    try:
+        return _last_admin_for_disable(conn, user_id)
+    finally:
+        conn.close()
 
 
 def _default_tenant(conn: sqlite3.Connection) -> str:
@@ -95,10 +211,17 @@ def ensure_user(keys_db: str | None, account: dict[str, Any], *, org_id: str | N
     if conn is None:
         return False
     try:
+        if not _account_enabled(account):
+            org = _last_admin_for_disable(conn, str(account.get("id") or ""))
+            if org is not None:
+                raise LastOrgAdminError(org)
         ok = _ensure_user_conn(conn, account, org_id=org_id)
         if ok:
             conn.commit()
         return ok
+    except LastOrgAdminError:
+        _rollback_quietly(conn)
+        raise
     finally:
         conn.close()
 
@@ -109,6 +232,10 @@ def sync_account_status(keys_db: str | None, account: dict[str, Any]) -> bool:
     if conn is None:
         return False
     try:
+        if not _account_enabled(account):
+            org = _last_admin_for_disable(conn, str(account.get("id") or ""))
+            if org is not None:
+                raise LastOrgAdminError(org)
         if not _ensure_user_conn(conn, account):
             return False
         if str(account.get("status") or "") != "active" and _has_columns(
@@ -124,6 +251,9 @@ def sync_account_status(keys_db: str | None, account: dict[str, Any]) -> bool:
                 return False
         conn.commit()
         return True
+    except LastOrgAdminError:
+        _rollback_quietly(conn)
+        raise
     finally:
         conn.close()
 
@@ -138,6 +268,22 @@ def set_binding(
     try:
         if not _has_columns(conn, "organization_memberships", _ORG_MEMBERSHIP_COLUMNS):
             return False
+        user_id = str(account.get("id") or "")
+        user_will_be_enabled = _account_enabled(account)
+        if not user_will_be_enabled:
+            org = _last_admin_for_disable(conn, user_id)
+            if org is not None:
+                raise LastOrgAdminError(org)
+        conflict = _membership_change_conflict(
+            conn,
+            user_id,
+            org_id,
+            new_role=role,
+            new_enabled=True,
+            user_will_be_enabled=user_will_be_enabled,
+        )
+        if conflict is not None:
+            raise LastOrgAdminError(conflict)
         if not _ensure_user_conn(conn, account, org_id=org_id):
             return False
         now = _now_iso()
@@ -146,12 +292,16 @@ def set_binding(
                 "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled, updated_at) "
                 "VALUES (?,?,?,1,?) ON CONFLICT(user_id, organization_id) DO UPDATE SET "
                 "user_role=excluded.user_role, enabled=excluded.enabled, updated_at=excluded.updated_at",
-                (str(account.get("id")), org_id, role, now),
+                (user_id, org_id, role, now),
             )
             conn.commit()
         except sqlite3.Error:
+            _rollback_quietly(conn)
             return False
         return True
+    except LastOrgAdminError:
+        _rollback_quietly(conn)
+        raise
     finally:
         conn.close()
 
@@ -163,6 +313,16 @@ def remove_binding(keys_db: str | None, account_id: str, org_id: str) -> bool:
     try:
         if not _has_columns(conn, "organization_memberships", _ORG_MEMBERSHIP_COLUMNS):
             return False
+        conflict = _membership_change_conflict(
+            conn,
+            account_id,
+            org_id,
+            new_role="",
+            new_enabled=False,
+            user_will_be_enabled=False,
+        )
+        if conflict is not None:
+            raise LastOrgAdminError(conflict)
         try:
             conn.execute(
                 "DELETE FROM organization_memberships WHERE user_id = ? AND organization_id = ?",
@@ -170,8 +330,12 @@ def remove_binding(keys_db: str | None, account_id: str, org_id: str) -> bool:
             )
             conn.commit()
         except sqlite3.Error:
+            _rollback_quietly(conn)
             return False
         return True
+    except LastOrgAdminError:
+        _rollback_quietly(conn)
+        raise
     finally:
         conn.close()
 

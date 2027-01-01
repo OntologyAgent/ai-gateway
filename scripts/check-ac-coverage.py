@@ -20,14 +20,21 @@ from pathlib import Path
 
 PRODUCT_CODE_PREFIXES = (
     "gateway/src/",
-    "gateway/tests/",
     "aigateway-admin/server/",
     "aigateway-admin/src/",
 )
 
 
+def is_test_file(path: str) -> bool:
+    """测试模块与测试目录改动不算产品代码（如 Rust tests.rs / *_tests.rs / tests/ 目录）。"""
+    name = path.rsplit("/", 1)[-1]
+    return "/tests/" in path or name == "tests.rs" or name.endswith("_tests.rs")
+
+
 def touches_product_code(files: list[str]) -> bool:
     for f in files:
+        if is_test_file(f):
+            continue
         if f.startswith(PRODUCT_CODE_PREFIXES) or f in ("gateway/Cargo.toml", "gateway/Cargo.lock"):
             return True
     return False

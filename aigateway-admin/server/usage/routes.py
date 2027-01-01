@@ -21,7 +21,7 @@ from server.usage.key_query import (
     KeyListError,
     _normalize_allowed_models,
     key_row_visible as _key_row_visible,
-    missing_identity_model,
+    missing_identity_model as _missing_identity_model,
     query_keys,
 )
 
@@ -954,7 +954,7 @@ async def usage_event_by_request(request: Request, request_id: str) -> JSONRespo
 
 
 def _identity_model_ready(main, conn) -> JSONResponse | None:
-    missing = missing_identity_model(main, conn)
+    missing = _missing_identity_model(main, conn)
     if not missing:
         return None
     return JSONResponse(

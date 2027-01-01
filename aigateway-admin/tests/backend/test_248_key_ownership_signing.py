@@ -476,7 +476,7 @@ class KeyOwnershipSigningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._key_rows(), before, "出表单不写库")
 
     async def test_ac2_chat_list_keys_matches_page_api_ownership_fields_and_org_fallback(self):
-        listed = chat_tools.tool_list_keys({})
+        listed = chat_tools.tool_list_keys({}, self.ctx)
         self.assertTrue(listed["ok"], listed)
         by_id = {row["id"]: row for row in listed["keys"]}
         self.assertEqual(set(by_id), {"k-personal", "k-member", "k-sa", "k-agent", "k-team"})
@@ -520,30 +520,38 @@ class KeyOwnershipSigningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(key["org_id"], "o-a")
 
     async def test_ac2_chat_list_keys_a2ui_shows_ownership_columns_and_tool_summary(self):
-        listed = chat_tools.tool_list_keys({})
+        listed = chat_tools.tool_list_keys({}, self.ctx)
         self.assertTrue(listed["ok"], listed)
         blocks, _diagnostics = chat_a2ui.blocks_for_tool("list_keys", listed, "p")
         table = next(block for block in blocks if block.get("component") == "Table")
         columns = table["columns"]
         rows = table["rows"]
         self.assertNotIn("主体", columns, "A2UI 密钥列表替掉旧词「主体」")
-        for expected in ("归属类型", "用户", "团队", "项目", "Agent", "组织"):
-            self.assertIn(expected, columns, columns)
+        # #144 已审设计（含产品总监确认 8274511409）：A2UI list_keys 表格五列，不再输出旧九列/组织列。
+        # #144 五列（产品总监确认 8274511409）+ #98 末列「默认归属」（产品总监确认 8270516261）：合并后六列。
+        self.assertEqual(
+            columns,
+            ["密钥", "归属类型与对象", "状态", "近况", "到期", "默认归属"],
+        )
+        self.assertNotIn("组织", columns)
         col = {name: index for index, name in enumerate(columns)}
         self.assertEqual(len(rows), len(listed["keys"]))
         by_prefix = {row[col["密钥"]]: row for row in rows}
-        expected_rows = {
-            "agw-per": {"归属类型": "个人", "用户": "u-a", "团队": "—", "项目": "—", "Agent": "—", "组织": "o-a"},
-            "agw-mem": {"归属类型": "团队成员", "用户": "u-a", "团队": "tm-a", "项目": "p-a", "Agent": "—", "组织": "o-a"},
-            "agw-san": {"归属类型": "服务账号", "用户": "—", "团队": "tm-a", "项目": "—", "Agent": "—", "组织": "o-a"},
-            "agw-agt": {"归属类型": "Agent", "用户": "—", "团队": "—", "项目": "—", "Agent": "a-a", "组织": "o-a"},
-            "agw-tem": {"归属类型": "团队", "用户": "—", "团队": "tm-a", "项目": "—", "Agent": "—", "组织": "o-a"},
+        expected_object = {
+            "agw-per": ("个人", "u-a"),
+            "agw-mem": ("团队成员", "u-a"),
+            "agw-san": ("服务账号（无持有人）", None),
+            "agw-agt": ("Agent", "a-a"),
+            "agw-tem": ("团队", "tm-a"),
         }
-        for prefix, expected in expected_rows.items():
+        for prefix, (label, object_id) in expected_object.items():
             self.assertIn(prefix, by_prefix, prefix)
-            row = by_prefix[prefix]
-            for column, value in expected.items():
-                self.assertEqual(row[col[column]], value, (prefix, column))
+            value = str(by_prefix[prefix][col["归属类型与对象"]])
+            self.assertIn(label, value, (prefix, value))
+            if object_id:
+                self.assertIn(object_id, value, (prefix, value))
+            self.assertTrue(str(by_prefix[prefix][col["状态"]]).strip())
+            self.assertTrue(str(by_prefix[prefix][col["到期"]]).strip())
 
         summary = next(item["summary"] for item in chat_tools.READ_TOOLS if item["name"] == "list_keys")
         self.assertNotIn("主体", summary, "工具说明替掉旧词「主体」")

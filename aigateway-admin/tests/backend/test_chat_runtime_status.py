@@ -761,7 +761,9 @@ class ChatRuntimeStatusTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(tool_row["at"], page_row["ts"], role)
                 self.assertEqual(tool_row["ops"], self._page_ops(page_row.get("ops")), role)
 
-            tool_keys = chat_routes.run_tool("list_keys", {}, role=role)
+            tool_keys = chat_routes.run_tool(
+                "list_keys", {}, role=role, account_id=self.ctx["account_id"]
+            )
             self.assertTrue(tool_keys["ok"], (role, tool_keys))
             page_keys = await self.client.get("/api/keys")
             self.assertEqual(page_keys.status_code, 200, (role, page_keys.text))
@@ -801,19 +803,20 @@ class ChatRuntimeStatusTests(unittest.IsolatedAsyncioTestCase):
             block_text = json.dumps(blocks, ensure_ascii=False)
             self.assertNotIn(HASH_SENTINEL_PREFIX, block_text)
             headers = blocks[0]["columns"]
+            # main #144 表头定位 + #98 默认归属末列（合并后 6 列：main 五列 + 末尾「默认归属」）。
             self.assertIn("默认归属", headers, "对话密钥表应补「默认归属」列")
-            self.assertEqual(headers[-1], "默认归属", "「默认归属」列应排在 #248 归属列之后（末尾）")
+            self.assertEqual(headers[-1], "默认归属", "「默认归属」列应排在既有归属列之后（末尾）")
             for marker in ("密钥", "状态", "到期"):
                 self.assertIn(marker, headers)
-            if "归属类型" in headers:
-                self.assertLess(headers.index("归属类型"), headers.index("默认归属"))
-            status_index = headers.index("状态")
-            expires_index = headers.index("到期")
+            if "归属类型与对象" in headers:
+                self.assertLess(headers.index("归属类型与对象"), headers.index("默认归属"))
+            status_col = headers.index("状态")
+            expiry_col = headers.index("到期")
             default_index = headers.index("默认归属")
             rows_by_key = {row[0]: row for row in blocks[0]["rows"]}
-            self.assertEqual(rows_by_key["agw-exp"][status_index], "已过期")
-            self.assertEqual(rows_by_key["agw-soo"][expires_index], SOON)
-            self.assertEqual(rows_by_key["agw-rev"][status_index], "已吊销")
+            self.assertEqual(rows_by_key["agw-exp"][status_col], "已过期")
+            self.assertEqual(rows_by_key["agw-soo"][expiry_col], SOON)
+            self.assertEqual(rows_by_key["agw-rev"][status_col], "已吊销")
             self.assertEqual(rows_by_key["agw-act"][default_index], "项目 p1 · 应用 app1 · 工具 tool1")
             self.assertEqual(rows_by_key["agw-soo"][default_index], "—", "无默认归属显示「—」")
 
@@ -832,7 +835,7 @@ class ChatRuntimeStatusTests(unittest.IsolatedAsyncioTestCase):
         conn.commit()
         conn.close()
 
-        result = chat_tools.tool_list_keys({})
+        result = chat_tools.tool_list_keys({}, self.ctx)
         self.assertTrue(result["ok"], result)
         self.assertEqual(len(result["keys"]), 50, "不扩大条数上限")
         self.assertEqual(result["total"], 64)

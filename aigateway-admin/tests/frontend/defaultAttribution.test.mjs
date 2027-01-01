@@ -203,7 +203,7 @@ test("AC-4 旧身份模型库 /keys 页错误态展示可读迁移提示、禁�
   assert.match(keysPage, /import\s*\{[^}]*identityErrorText[^}]*\}\s*from\s*"@\/lib\/identity"/);
   assert.match(
     keysPage,
-    /STORE_ERRORS\[error\]\s*\?\?\s*identityErrorText\(error\)/,
+    /STORE_ERRORS\[error\.code\]\s*\?\?\s*identityErrorText\(error\.code\)/,
     "/keys 错误态须先查 STORE_ERRORS 再复用 identityErrorText，不直接显示原始错误码",
   );
   assert.match(keysPage, /title=\{storeError \? storeError\[0\]/);

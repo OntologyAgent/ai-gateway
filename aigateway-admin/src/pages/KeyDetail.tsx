@@ -33,7 +33,7 @@ export function KeyDetail() {
   const canQuota = can("quota.write");
   const [data, setData] = useState<KeyDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ code: string; message: string } | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [expirySupported, setExpirySupported] = useState<boolean | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
@@ -42,7 +42,7 @@ export function KeyDetail() {
     setLoading(true);
     fetchKeyDetail(id)
       .then((payload) => { setData(payload); setError(null); })
-      .catch((e: Error) => setError(e.message))
+      .catch((e: Error & { code?: string }) => setError({ code: e.code ?? "unknown", message: e.message }))
       .finally(() => setLoading(false));
   }, [id]);
 
@@ -54,7 +54,28 @@ export function KeyDetail() {
   }, []);
 
   if (loading && !data) return <TableState kind="loading" title="读取密钥详情…" />;
-  if (error || !data) return <TableState kind="error" title="读取密钥详情失败" description={error ?? ""} detail={error ?? ""} onRetry={load} />;
+  if (error || !data) {
+    if (error?.code === "key_not_found") {
+      return (
+        <TableState
+          kind="error"
+          title="未找到该密钥，或当前账号无权查看"
+          description="密钥不存在，或当前账号无权查看。请返回密钥列表重新选择。"
+          detail="key_not_found"
+          onRetry={load}
+        />
+      );
+    }
+    return (
+      <TableState
+        kind="error"
+        title="读取密钥详情失败"
+        description={error?.message ?? ""}
+        detail={error?.code}
+        onRetry={load}
+      />
+    );
+  }
   const { key } = data;
   const usageWhy = data.usage && !data.usage.available ? (usageUnavailableWhy[data.usage.reason ?? ""] ?? "用量库不可用") : null;
   const label = key.key_prefix ? key.key_prefix + "…" : key.id;
@@ -108,7 +129,7 @@ export function KeyDetail() {
           <div><dt className="text-faint">到期时间</dt><dd className="mt-0.5 text-ink-2">{key.expires_at === undefined ? "库缺到期列" : key.expires_at === null ? "永不过期" : fmtTimeShort(key.expires_at)}</dd></div>
           <div><dt className="text-faint">可用模型</dt><dd className="mt-0.5 font-mono text-ink-2">{key.allowed_models && key.allowed_models.length > 0 ? key.allowed_models.join("、") : "不限制"}</dd></div>
           <div><dt className="text-faint">创建时间</dt><dd className="mt-0.5 text-ink-2">{key.created_at ? fmtTimeShort(key.created_at) : "—"}</dd></div>
-          <div><dt className="text-faint">用户</dt><dd className="mt-0.5 font-mono text-ink-2">{key.user_id ? <Link to={`/users/${encodeURIComponent(key.user_id)}`} className="text-primary hover:underline">{key.user_id}</Link> : "—"}</dd></div>
+          <div><dt className="text-faint">用户</dt><dd className="mt-0.5 font-mono text-ink-2">{key.is_service_account ? "服务账号（无持有人）" : key.user_id ? <Link to={`/users/${encodeURIComponent(key.user_id)}`} className="text-primary hover:underline">{key.user_id}</Link> : "—"}</dd></div>
           <div><dt className="text-faint">团队</dt><dd className="mt-0.5 font-mono text-ink-2">{key.team_id ? <Link to={`/teams/${encodeURIComponent(key.team_id)}`} className="text-primary hover:underline">{key.team_id}</Link> : "—"}</dd></div>
           <div><dt className="text-faint">项目</dt><dd className="mt-0.5 font-mono text-ink-2">{key.project_id ? <Link to={`/projects/${encodeURIComponent(key.project_id)}`} className="text-primary hover:underline">{key.project_id}</Link> : "—"}</dd></div>
           <div><dt className="text-faint">Agent</dt><dd className="mt-0.5 font-mono text-ink-2">{key.agent_id ? <Link to={`/agents/${encodeURIComponent(key.agent_id)}`} className="text-primary hover:underline">{key.agent_id}</Link> : "—"}</dd></div>

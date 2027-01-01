@@ -28,6 +28,12 @@ from server.core.db import (
     admin_handle as _admin,
     readonly_connect as _ro,
 )
+from server.core.key_status import KEY_STATUSES
+from server.usage.key_query import (
+    KeyListError,
+    key_type_of,
+    query_keys,
+)
 
 
 def _gateway_json(method: str, path: str) -> tuple[object | None, str | None]:
@@ -52,6 +58,7 @@ def _gateway_json(method: str, path: str) -> tuple[object | None, str | None]:
 STATUS_TEXT = {
     "active": "启用中",
     "revoked": "已吊销",
+    "blocked": "已封禁",
     "expired": "已过期",
     "expiry_invalid": "到期时间无效",
     "subject_disabled": "主体已停用",
@@ -1704,46 +1711,38 @@ def tool_list_endpoints(args: dict) -> dict:
     return {"ok": True, "endpoints": items, "total": len(items)}
 
 
-def tool_list_keys(args: dict) -> dict:
-    """虚拟密钥清单：脱敏前缀、归属、状态、到期；不含哈希与明文（M4.2）。"""
+def tool_list_keys(args: dict, ctx: dict | None = None) -> dict:
+    """虚拟密钥清单：脱敏前缀、归属类型与对象、状态、近况、到期；不含哈希与明文（M4.2）。
+
+    与页面 /api/keys 共用同一份只读查询与可见范围口径。调用方必须显式传会话上下文 ctx；
+    缺上下文、无账号、无效范围或无绑定关系一律失败关闭零数据，不设缺省全量。
+    """
     main = _admin()
-    path = _keys_store()
-    if not path or not Path(path).exists():
-        return {"ok": False, "error": "管理面没有接身份库"}
-    wanted_status = str(args.get("status") or "").strip()
-    now = datetime.now(timezone.utc)
+    if not isinstance(ctx, dict) or not str(ctx.get("account_id") or "").strip():
+        return {"ok": False, "error": "缺少有效的会话上下文，无法确定密钥可见范围"}
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    if (
+        not isinstance(scope, dict)
+        or scope.get("invalid")
+        or not (scope.get("unrestricted") or scope.get("org_ids") or scope.get("org_id"))
+    ):
+        return {"ok": False, "error": "当前会话的数据范围无效或未绑定，不能查询密钥"}
+    params = args if isinstance(args, dict) else {}
     try:
-        conn = _ro(path)
-        try:
-            columns = main._optional_columns(
-                conn,
-                "virtual_keys",
-                ("key_prefix", "expires_at", "user_id", "organization_id", "team_id",
-                 "project_id", "agent_id", "is_service_account",
-                 "default_project_id", "default_application_id", "default_tool_id"),
-            )
-            select_columns = "".join(", k." + column for column in columns)
-            rows = [
-                dict(row)
-                for row in conn.execute(
-                    "SELECT k.id, k.enabled, k.organization_id, k.user_id, k.team_id, k.project_id, k.agent_id,"
-                    " k.is_service_account, COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id,"
-                    " COALESCE(k.organization_id, t.organization_id) AS org_id" + select_columns
-                    + " FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id ORDER BY k.id LIMIT 200"
-                ).fetchall()
-            ]
-            status_maps = main._load_key_status_maps(conn)
-            if status_maps is None:
-                return {"ok": False, "error": "身份库缺少新身份模型表，先运行 admin migrate --keys <path> 补齐"}
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
-        return {"ok": False, "error": "身份库读不了（%s）" % type(exc).__name__}
-    keys = []
-    expiry_column_present = "expires_at" in columns
-    for row in rows:
-        row["organization_id"] = row.get("organization_id")
-        status = main._new_model_key_status(row, status_maps, int(now.timestamp()))
+        result = query_keys(main, scope, params)
+    except KeyListError as exc:
+        if exc.code == "keys_store_not_configured":
+            return {"ok": False, "error": "管理面没有接身份库"}
+        if exc.code == "identity_model_not_ready":
+            return {"ok": False, "error": exc.detail}
+        if exc.code == "keys_unreadable":
+            return {"ok": False, "error": "身份库读不了（%s）" % type(exc.__cause__).__name__}
+        return {"ok": False, "error": exc.detail}
+    usage = result.get("usage") or {}
+    usage_available = bool(usage.get("available"))
+    keys: list[dict] = []
+    for row in result.get("keys", []):
+        status = row.get("status")
         item = {
             "id": row.get("id"),
             "key_prefix": row.get("key_prefix"),
@@ -1757,16 +1756,24 @@ def tool_list_keys(args: dict) -> dict:
             "default_project_id": row.get("default_project_id"),
             "default_application_id": row.get("default_application_id"),
             "default_tool_id": row.get("default_tool_id"),
+            "key_type": key_type_of(row),
+            "organization_id": row.get("organization_id"),
             "status": status,
             "status_text": STATUS_TEXT.get(status, status),
         }
         # 老库缺到期列时不返回到期键，与页面列表「缺列不显示到期行」口径一致
-        if expiry_column_present:
+        if "expires_at" in row:
             item["expires_at"] = row.get("expires_at")
+        if usage_available:
+            for field in ("last_used_at", "month_calls", "month_tokens_in", "month_tokens_out"):
+                item[field] = row.get(field)
         keys.append(item)
-    if wanted_status:
-        keys = [item for item in keys if item["status"] == wanted_status]
-    return {"ok": True, "keys": keys[:50], "total": len(keys)}
+    return {
+        "ok": True,
+        "keys": keys[:50],
+        "total": len(keys),
+        "usage": usage,
+    }
 
 
 def tool_usage_summary(args: dict) -> dict:
@@ -3022,21 +3029,28 @@ READ_TOOLS = [
     },
     {
         "name": "list_keys",
-        "summary": "虚拟密钥清单：脱敏前缀、归属类型、默认归属（默认项目 / 默认应用 / 默认工具；请求未声明归属时回退使用）、用户、团队、项目、Agent、组织、状态、到期。不含哈希与明文。最多返回 50 条，结果可能不完整，请回虚拟密钥页面核对完整列表。",
+        "summary": "虚拟密钥清单：脱敏前缀、归属类型（个人 / 团队成员 / 团队 / 服务账号 / Agent）与归属对象（用户、团队、项目、Agent、组织）、默认归属（默认项目 / 默认应用 / 默认工具；请求未声明归属时回退使用）、状态、近况、到期；可按归属类型与用户、团队、组织、项目、Agent、服务账号筛选（组合同时满足）。不含哈希与明文。最多返回 50 条，结果可能不完整，请回虚拟密钥页面核对完整列表。",
         "properties": {
             "status": {
                 "type": "string",
-                "enum": [
-                    "active", "revoked", "expired", "expiry_invalid", "subject_disabled",
-                    "org_disabled", "key_owner_missing", "service_account_invalid",
-                    "user_missing", "user_disabled", "team_missing", "team_disabled",
-                    "project_missing", "project_disabled", "project_team_mismatch",
-                    "agent_missing", "agent_disabled", "organization_team_mismatch",
-                    "org_member_missing", "org_member_disabled", "team_member_missing",
-                    "team_member_disabled",
-                ],
-                "description": "只看某种状态；不给就全列",
-            }
+                "enum": list(KEY_STATUSES),
+                "description": "只看某种状态；不给就全列，非法值拒绝",
+            },
+            "type": {
+                "type": "string",
+                "enum": ["personal", "team_member", "team", "service_account", "agent"],
+                "description": "归属类型：personal / team_member / team / service_account / agent",
+            },
+            "service_account": {
+                "type": "string",
+                "enum": ["true", "false"],
+                "description": "是否服务账号密钥：true 只看服务账号，false 排除服务账号；不给就全列",
+            },
+            "user": {"type": "string", "description": "按用户编号精确筛选"},
+            "team": {"type": "string", "description": "按团队编号精确筛选"},
+            "org": {"type": "string", "description": "按组织编号精确筛选（密钥组织缺省取团队组织）"},
+            "project": {"type": "string", "description": "按项目编号精确筛选（含默认项目回退）"},
+            "agent": {"type": "string", "description": "按 Agent 编号精确筛选"},
         },
         "required": [],
         "handler": tool_list_keys,
@@ -3311,6 +3325,7 @@ def handlers() -> dict:
 
 ROLE_AWARE_TOOLS = {"list_changes", "list_auth_events"}
 CONTEXT_AWARE_TOOLS = {
+    "list_keys",
     "onboarding_mail_settings",
     "list_onboarding_templates",
     "onboarding_policy",

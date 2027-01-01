@@ -54,7 +54,7 @@ def _keys_db(path: Path, *, with_default_columns: bool = True) -> None:
         );
         CREATE TABLE users (
             id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, login_name TEXT,
-            display_name TEXT, enabled INTEGER NOT NULL, status TEXT NOT NULL
+            display_name TEXT, name TEXT, enabled INTEGER NOT NULL, status TEXT NOT NULL
         );
         CREATE TABLE organization_memberships (
             user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL, enabled INTEGER NOT NULL,
@@ -145,15 +145,28 @@ class DefaultAttributionReadTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.keys = self.root / "keys.db"
         _keys_db(self.keys)
+        self.ctx = {
+            "account_id": "acc-1",
+            "login_name": "root",
+            "display_name": "Root",
+            "kind": "internal",
+            "session_id": "sess-1",
+        }
         self.patch = mock.patch.object(main, "KEYS_DB", str(self.keys))
         self.patch.start()
+        # #144 起共享查询要求显式会话上下文；本类只验证读取与 A2UI，按不受限内部角色桩。
+        self.role_patch = mock.patch.object(
+            main, "_role_of", side_effect=lambda account_id=None: "platform_admin"
+        )
+        self.role_patch.start()
 
     def tearDown(self) -> None:
+        self.role_patch.stop()
         self.patch.stop()
         self.tmp.cleanup()
 
     def test_ac1_list_keys_returns_default_attribution_and_a2ui_default_column(self):
-        result = chat_tools.tool_list_keys({})
+        result = chat_tools.tool_list_keys({}, self.ctx)
         self.assertTrue(result["ok"], result)
         rows = {row["id"]: row for row in result["keys"]}
         for key_id, row in rows.items():
@@ -199,7 +212,7 @@ class DefaultAttributionReadTests(unittest.TestCase):
         legacy = self.root / "legacy-defaults.db"
         _keys_db(legacy, with_default_columns=False)
         with mock.patch.object(main, "KEYS_DB", str(legacy)):
-            result = chat_tools.tool_list_keys({})
+            result = chat_tools.tool_list_keys({}, self.ctx)
         self.assertTrue(result["ok"], result)
         row = result["keys"][0]
         for field in DEFAULTS:

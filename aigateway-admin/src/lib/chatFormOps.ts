@@ -1204,7 +1204,8 @@ const OPS_HANDLERS: Record<string, OpsHandler> = {
       const value = ctx.pick(field);
       if (value) op[field] = value;
     }
-    if (ctx.pick("service_account") === "1") op.service_account = true;
+    const serviceAccount = ctx.pick("service_account");
+    if (serviceAccount === "1" || serviceAccount === "true") op.service_account = true;
     return {
       ops: [
         ctx.optional(op, [

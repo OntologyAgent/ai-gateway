@@ -482,6 +482,7 @@ async fn denied_requests_record_401_413_415_and_route_preview_works() {
 }
 
 const QUOTA_KEY: &str = "test-key-lite-quota";
+const SERVICE_ACCOUNT_QUOTA_KEY: &str = "test-key-lite-sa-quota";
 const AGENT_QUOTA_KEY: &str = "test-key-lite-agent-quota";
 
 /// keys v7 形状的身份库：用户 u1 + 组织 o1 + 团队 tm1 + 成员关系 + 项目 p1 + 一把全归属密钥。
@@ -654,6 +655,57 @@ async fn new_model_quota_layers_each_reject_second_request() {
         let body = second.text().await.expect("body");
         assert!(body.contains("quota exceeded"), "{scope_kind}: {body}");
     }
+    drop(up);
+}
+
+/// 议题 #144 AC-4：团队成员预算只命中带 user_id 的团队成员密钥；服务账号密钥无持有人不继承成员预算。
+#[tokio::test]
+async fn service_account_key_does_not_hit_team_member_quota() {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&up)
+        .await;
+    let registry = build_registry(&base, false).await;
+    insert_quota(&registry, "team_member", "tm1:u1", 1).await;
+    let keys = build_lite_keys().await;
+    let usage = TempFile::new("agw-gov-usage-sa-quota");
+    let pool = open(&keys.path).await;
+    let sa_hash = Sha256::digest(SERVICE_ACCOUNT_QUOTA_KEY.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    sqlx::query(
+        "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, organization_id, team_id, is_service_account) VALUES ('k-sa','t1',?1,1,'o1','tm1',1)",
+    )
+    .bind(sa_hash)
+    .execute(&pool)
+    .await
+    .expect("seed service account key");
+    pool.close().await;
+    let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+
+    // 团队成员密钥命中 tm1:u1 的硬限：第一请求通过、第二请求 429
+    assert_eq!(messages(&gw, QUOTA_KEY, "g2").await.status(), 200);
+    assert_eq!(
+        messages(&gw, QUOTA_KEY, "g2").await.status(),
+        429,
+        "团队成员预算应拒绝成员密钥的第二请求"
+    );
+    // 服务账号密钥（无 user_id）不命中团队成员预算：连续请求都放行
+    assert_eq!(
+        messages(&gw, SERVICE_ACCOUNT_QUOTA_KEY, "g2")
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(
+        messages(&gw, SERVICE_ACCOUNT_QUOTA_KEY, "g2")
+            .await
+            .status(),
+        200,
+        "服务账号密钥不得命中 team_id:user_id 的团队成员预算"
+    );
     drop(up);
 }
 

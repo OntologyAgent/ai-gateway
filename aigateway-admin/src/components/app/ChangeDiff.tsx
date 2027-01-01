@@ -53,6 +53,11 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
     const onlyCreating = changes.length > 0 && changes.every((change) => change.op === "key.create");
     const creating = changes.some((change) => change.op === "key.create");
     const settingExpiry = changes.some((change) => change.op === "key.set_expiry");
+    const clearingExpiry = changes.some((change) => {
+      if (change.op !== "key.set_expiry") return false;
+      const after = change.after as Record<string, unknown> | null | undefined;
+      return typeof after?.expires_at !== "string" || !after.expires_at;
+    });
     const rotating = creating && settingExpiry;
     const revokingLive = impact.key_ops.some((item) => item.op === "key.revoke" && item.enabled_before !== false);
     return (
@@ -61,6 +66,7 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
           const change = changes.find((row) => row.op === item.op && row.id === item.id);
           const after = change?.after as Record<string, unknown> | null | undefined;
           const expiry = after?.expires_at;
+          const clearing = typeof expiry !== "string" || !expiry;
           const ownership = item.op === "key.create" ? keyOwnershipOf(after) : null;
           return (
             <div key={item.op + item.id}>
@@ -82,7 +88,7 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
                 </>
               ) : item.op === "key.set_expiry" ? (
                 <>
-                  <span className="text-faint">把密钥 </span>
+                  <span className="text-faint">{clearing ? "到期改为永不过期：密钥 " : "把密钥 "}</span>
                   <b className="font-mono font-medium">{item.key_prefix ? item.key_prefix + "…" : item.id}</b>
                   {item.subject_id ? (
                     <>
@@ -91,10 +97,12 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
                       <span className="text-faint">）</span>
                     </>
                   ) : null}
-                  <span className="text-faint"> 的到期时间改为 </span>
-                  <b className="font-medium">
-                    {typeof expiry === "string" ? utcStamp(expiry) : "宽限截止"}
-                  </b>
+                  {clearing ? null : (
+                    <>
+                      <span className="text-faint"> 的到期时间改为 </span>
+                      <b className="font-medium">{utcStamp(String(expiry))}</b>
+                    </>
+                  )}
                 </>
               ) : (
                 <>
@@ -136,7 +144,9 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
             : rotating
               ? "轮换：新密钥立刻可用，明文只在成功后显示这一次；旧密钥在宽限期结束前仍可用，到点自动认证失败，不需要重载；原到期更早时保持原到期，不延长。"
               : settingExpiry
-                ? "改到期后立即生效，不需要重载；到这一刻这把密钥自动认证失败。"
+                ? clearingExpiry
+                  ? "清空到期后立即生效，改为永不过期，不需要重载；以后不再按到期自动失效。"
+                  : "改到期后立即生效，不需要重载；到这一刻这把密钥自动认证失败。"
                 : revokingLive
                   ? "吊销后这把密钥立即认证失败，不需要重载。吊销不可逆，要恢复只能重新签发。"
                   : "这把密钥已经是吊销状态，这次不产生变化。"}

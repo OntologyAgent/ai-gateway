@@ -1998,3 +1998,100 @@ async fn allowed_models_wildcard_is_stored_raw_cleared_and_legacy_column_rejects
     .unwrap();
     assert!(issued.ok, "{:?}", issued.errors);
 }
+
+/// #99：设计口径「不带字段按清空」——key.set_allowed_models 省略 allowed_models 与显式空数组等价；
+/// 显式 null 仍按类型非法拒绝（保持原有语义）。
+#[test]
+fn allowed_models_omitted_field_clears_like_empty_array_and_rejects_null() {
+    let omitted: Op =
+        serde_json::from_str(r#"{"op":"key.set_allowed_models","id":"vk_1"}"#).unwrap();
+    let empty: Op =
+        serde_json::from_str(r#"{"op":"key.set_allowed_models","id":"vk_1","allowed_models":[]}"#)
+            .unwrap();
+    match (omitted, empty) {
+        (
+            Op::KeySetAllowedModels {
+                id: omitted_id,
+                allowed_models: omitted_models,
+            },
+            Op::KeySetAllowedModels {
+                id: empty_id,
+                allowed_models: empty_models,
+            },
+        ) => {
+            assert_eq!(omitted_id, "vk_1");
+            assert_eq!(omitted_id, empty_id);
+            assert!(
+                omitted_models.is_empty(),
+                "省略字段按清空处理：{omitted_models:?}"
+            );
+            assert_eq!(omitted_models, empty_models);
+        }
+        other => panic!("应解析为 key.set_allowed_models：{other:?}"),
+    }
+    let err = serde_json::from_str::<Op>(
+        r#"{"op":"key.set_allowed_models","id":"vk_1","allowed_models":null}"#,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("invalid type"), "{err}");
+}
+
+/// #99：省略 allowed_models 的变更文档经 apply 落库为清空（NULL），不重载；老库缺列时跳过写列照常成功。
+#[tokio::test]
+async fn allowed_models_omitted_field_clears_on_apply_and_legacy_column_skips_write() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(ALL_KEY_COLUMNS).await;
+    sqlx::query(
+        "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, allowed_models) VALUES ('vk_99','t1','hash99',1,'u1','o1','[\"m-alpha\"]')",
+    )
+    .execute(&keys)
+    .await
+    .unwrap();
+    let display = DisplayColumns::detect_keys(&keys).await;
+    let doc: ChangeDoc = serde_json::from_str(
+        r#"{"change_id":"c_99_omitted","actor":"admin","reason":"test","source_ip":"127.0.0.1","ops":[{"op":"key.set_allowed_models","id":"vk_99"}]}"#,
+    )
+    .unwrap();
+    let applied = apply_keys(&registry, &keys, &doc, display).await.unwrap();
+    assert!(applied.ok, "{:?}", applied.errors);
+    assert!(!applied.reload_required);
+    assert!(no_plaintext(&applied));
+    assert!(
+        key_text(&keys, "vk_99", "allowed_models").await.is_none(),
+        "省略字段按清空落 NULL"
+    );
+    let change = &applied.changes[0];
+    assert_eq!(
+        change.before.as_ref().unwrap()["allowed_models"],
+        serde_json::json!(["m-alpha"])
+    );
+    assert!(
+        change
+            .after
+            .as_ref()
+            .unwrap()
+            .get("allowed_models")
+            .is_none_or(|value| value.is_null()),
+        "{:?}",
+        change.after
+    );
+
+    // 老库缺 allowed_models 列：显式空数组与省略字段都不写缺列、照常成功
+    let legacy_registry = registry_pool().await;
+    let legacy = keys_pool(&[]).await;
+    sqlx::query(
+        "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id) VALUES ('vk_legacy','t1','hash-legacy',1,'u1','o1')",
+    )
+    .execute(&legacy)
+    .await
+    .unwrap();
+    let legacy_display = DisplayColumns::detect_keys(&legacy).await;
+    let legacy_doc: ChangeDoc = serde_json::from_str(
+        r#"{"change_id":"c_99_omitted_legacy","actor":"admin","reason":"test","source_ip":"127.0.0.1","ops":[{"op":"key.set_allowed_models","id":"vk_legacy"}]}"#,
+    )
+    .unwrap();
+    let cleared = apply_keys(&legacy_registry, &legacy, &legacy_doc, legacy_display)
+        .await
+        .unwrap();
+    assert!(cleared.ok, "{:?}", cleared.errors);
+}

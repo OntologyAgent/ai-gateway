@@ -291,15 +291,48 @@ export function keyCreateOp(input: {
   return op;
 }
 
+/** 密钥读取接口错误：带服务端错误码与可读中文原因，页面按 code 映射错误态而非展示原始码。 */
+export class KeyApiError extends Error {
+  code: string;
+  status: number;
+  detail?: string;
+
+  constructor(code: string, message: string, status: number, detail?: string) {
+    super(message);
+    this.name = "KeyApiError";
+    this.code = code;
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+const KEY_ERROR_TEXT: Record<string, string> = {
+  invalid_parameters: "筛选参数不合法",
+  key_not_found: "未找到该密钥，或当前账号无权查看",
+  keys_store_not_configured: "管理面没有接身份库",
+  keys_unreadable: "身份库读不了",
+  identity_model_not_ready: "身份库缺少新身份模型表",
+};
+
+function keyErrorFromResponse(status: number, body: { error?: string; detail?: string }): KeyApiError {
+  const code = body.error ?? "http_" + status;
+  const detail = typeof body.detail === "string" && body.detail.trim() ? body.detail.trim() : undefined;
+  const message =
+    code === "invalid_parameters" && detail
+      ? detail
+      : detail ?? KEY_ERROR_TEXT[code] ?? "请求失败（HTTP " + status + "）";
+  return new KeyApiError(code, message, status, detail);
+}
+
 export async function fetchKeyDetail(id: string): Promise<KeyDetailPayload> {
   const res = await fetch(`${BASE}/api/keys/${encodeURIComponent(id)}`, { headers: { Accept: "application/json" } });
   if (res.status === 401) {
     window.dispatchEvent(new Event("agw:unauthorized"));
-    throw new Error("会话已失效");
+    throw new KeyApiError("unauthorized", "会话已失效", 401);
   }
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error ?? `HTTP ${res.status}`);
+    const body = (await res.json().catch(() => ({}))) as { error?: string; detail?: string };
+    throw keyErrorFromResponse(res.status, body);
   }
   return (await res.json()) as KeyDetailPayload;
 }
@@ -308,11 +341,11 @@ export async function fetchKeys(filter: KeyFilter = {}): Promise<KeysPayload> {
   const res = await fetch(`${BASE}/api/keys${keysQueryString(filter)}`, { headers: { Accept: "application/json" } });
   if (res.status === 401) {
     window.dispatchEvent(new Event("agw:unauthorized"));
-    throw new Error("会话已失效");
+    throw new KeyApiError("unauthorized", "会话已失效", 401);
   }
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error ?? `HTTP ${res.status}`);
+    const body = (await res.json().catch(() => ({}))) as { error?: string; detail?: string };
+    throw keyErrorFromResponse(res.status, body);
   }
   return (await res.json()) as KeysPayload;
 }

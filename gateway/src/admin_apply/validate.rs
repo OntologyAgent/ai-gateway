@@ -708,6 +708,9 @@ pub(super) fn validate_key(op: &Op) -> Vec<String> {
             if *service_account && (team_id.is_none() || user_id.is_some()) {
                 errors.push("服务账号密钥必须指定 team_id，且 user_id 必须为空".into());
             }
+            if *service_account && agent_id.is_some() {
+                errors.push("服务账号密钥不能同时指定 agent_id".into());
+            }
             if let Some(id) = id {
                 if !valid_id(id) {
                     errors.push(format!("密钥 id 非法（只允许小写字母、数字、- _）：{id}"));

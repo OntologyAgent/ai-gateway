@@ -1,7 +1,7 @@
 import { cn } from "@/lib/utils";
 import { utcStamp } from "@/lib/time";
 import { changedFields, fieldLabel, formatValue, opLabels, operationLabel } from "@/components/app/changeFormat";
-import type { ChangeImpactInfo, ChangeRow } from "@/lib/changes";
+import type { ChangeImpactInfo, ChangeRow, MemberImpact, OrgDeleteInfo } from "@/lib/changes";
 import { modelGroupChangeLines } from "@/lib/impact";
 import { keyTypeOf, keyTypeText } from "@/lib/keys";
 
@@ -415,6 +415,73 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
   );
 }
 
+/** #481：随删除一并清理的成员关系影响面（页面与对话共用）。 */
+function MemberImpactList({ impact }: { impact: MemberImpact }) {
+  return (
+    <div className="space-y-1">
+      <div className="text-[length:var(--text-table)] text-ink-2">
+        随删除一并清理的成员关系 <b className="font-semibold tabular-nums">{impact.count}</b> 人（含已停用成员关系）
+      </div>
+      {impact.members.length > 0 ? (
+        <ul className="space-y-0.5 font-mono text-[length:var(--text-table)] text-muted-foreground">
+          {impact.members.map((member) => (
+            <li key={member.user_id}>
+              {member.user_id}
+              {member.login_name ? " · " + member.login_name : ""}
+              {member.display_name ? " · " + member.display_name : ""}
+              {member.user_role ? " · " + member.user_role : ""}
+              {" · " + (member.enabled ? "启用" : "停用")}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+/** #481：组织删除预览/阻断清单：一次列全团队与密钥引用，并列出随删成员影响面。 */
+function OrgDeletePreview({ info }: { info: OrgDeleteInfo }) {
+  const teams = info.blocking.teams;
+  const keys = info.blocking.keys;
+  return (
+    <div className="space-y-2 text-[length:var(--text-table)] leading-relaxed text-ink-2">
+      {info.enabled ? (
+        <p className="text-warn">启用中的组织不可删除，请先停用：{info.id}</p>
+      ) : null}
+      <div className="space-y-1">
+        <div className="text-faint">
+          团队引用 <b className="font-semibold tabular-nums">{teams.length}</b> 个
+          {teams.length > 0 ? "（项目随团队列出，请先按既有规则清理项目再删团队）" : ""}
+        </div>
+        {teams.length > 0 ? (
+          <ul className="space-y-0.5 font-mono text-[length:var(--text-table)]">
+            {teams.map((team) => (
+              <li key={team.id}>
+                {team.name || team.team_alias || team.id}（{team.id}） · 项目 {team.project_count} 个 · {team.enabled ? "启用中" : "已停用"}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+      <div className="space-y-1">
+        <div className="text-faint">
+          密钥引用 <b className="font-semibold tabular-nums">{keys.length}</b> 个
+        </div>
+        {keys.length > 0 ? (
+          <ul className="space-y-0.5 font-mono text-[length:var(--text-table)]">
+            {keys.map((key) => (
+              <li key={key.id}>
+                {key.key_prefix || key.id}（{key.id}） · {key.enabled ? "启用中" : "已停用"}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+      <MemberImpactList impact={info.member_impact} />
+    </div>
+  );
+}
+
 export function ChangeDiff({ changes }: { changes: ChangeRow[] }) {
   if (changes.length === 0) {
     return <p className="text-[length:var(--text-section-title)] text-muted-foreground">这份变更没有可展示的差异。</p>;
@@ -423,11 +490,30 @@ export function ChangeDiff({ changes }: { changes: ChangeRow[] }) {
   return (
     <div className="space-y-2.5">
       {changes.map((change) => {
+        if (change.org_delete) {
+          return (
+            <div key={change.op + change.id} className="rounded-ctl border border-border bg-white/70 px-3.5 py-3">
+              <div className="mb-2 flex items-center gap-2">
+                <span className="rounded-tag bg-warn/12 px-1.5 py-0.5 text-[length:var(--text-caption)] font-medium text-warn">
+                  删除
+                </span>
+                <span className="text-[length:var(--text-table)] text-faint">{operationLabel(change.op)}</span>
+                <b className="font-mono text-[length:var(--text-section-title)] font-semibold">{change.id}</b>
+              </div>
+              <OrgDeletePreview info={change.org_delete} />
+            </div>
+          );
+        }
         const meta = opLabels[change.op];
         const created = change.before === null && change.after !== null;
         const removed = change.after === null;
         const kind = removed ? "停用" : created ? "新增" : meta?.verb || "修改";
         const label = operationLabel(change.op);
+        const legacyPairs = change.diff
+          ? Object.entries(change.diff)
+              .filter(([field]) => field !== "tenant_id")
+              .map(([field, pair]) => ({ field, before: Array.isArray(pair) ? pair[0] : undefined, after: Array.isArray(pair) ? pair[1] : undefined }))
+          : [];
         const fields = changedFields(change.before, change.after, change.op);
         return (
           <div key={change.op + change.id} className="rounded-ctl border border-border bg-white/70 px-3.5 py-3">
@@ -443,7 +529,20 @@ export function ChangeDiff({ changes }: { changes: ChangeRow[] }) {
               <span className="text-[length:var(--text-table)] text-faint">{label}</span>
               <b className="font-mono text-[length:var(--text-section-title)] font-semibold">{change.id}</b>
             </div>
-            {removed ? (
+            {legacyPairs.length > 0 ? (
+              <dl className="grid grid-cols-1 gap-1.5">
+                {legacyPairs.map((pair) => (
+                  <div key={pair.field} className="flex items-baseline gap-2 text-[length:var(--text-section-title)]">
+                    <dt className="w-[76px] shrink-0 text-faint">{fieldLabel(pair.field, change.op)}</dt>
+                    <dd className="flex flex-wrap items-baseline gap-1.5 font-mono text-[length:var(--text-mono)]">
+                      <span className="text-faint line-through decoration-faint/60">{formatValue(pair.field, pair.before, change.op)}</span>
+                      <span className="text-faint">→</span>
+                      <span className="text-ink-2">{formatValue(pair.field, pair.after, change.op)}</span>
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            ) : removed ? (
               <p className="text-[length:var(--text-section-title)] text-muted-foreground">标记为停用（不删行，历史用量仍可回溯）。</p>
             ) : (
               <dl className="grid grid-cols-1 gap-1.5">

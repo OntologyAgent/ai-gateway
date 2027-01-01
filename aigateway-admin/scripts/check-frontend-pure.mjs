@@ -112,6 +112,7 @@ import "../tests/frontend/timeAssumptions.test.mjs";
 import "../tests/frontend/userAuthActions138.test.mjs";
 import "../tests/frontend/keyOwnership144.test.mjs";
 import "../tests/frontend/orgAdminProtection.test.mjs";
+import "../tests/frontend/orgDelete481.test.mjs";
 import "../tests/frontend/teamMemberBudget485.test.mjs";
 import "../tests/frontend/identityChain281.test.mjs";
 

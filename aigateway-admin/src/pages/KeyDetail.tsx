@@ -35,7 +35,7 @@ export function KeyDetail() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editOpen, setEditOpen] = useState(false);
-  const [expirySupported, setExpirySupported] = useState(false);
+  const [expirySupported, setExpirySupported] = useState<boolean | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
 
   const load = useCallback(() => {

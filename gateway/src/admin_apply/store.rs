@@ -249,14 +249,13 @@ where
 /// 归属字典种类的中文名（校验消息用）；未知种类按「条目」兜底。
 pub(super) fn dictionary_kind_label(kind: &str) -> &'static str {
     match kind {
-        "project" => "项目",
         "application" => "应用",
         "tool" => "工具",
         _ => "条目",
     }
 }
 
-/// 新密钥的默认项目 / 应用 / 工具引用校验（只在身份库具备字典表全列时调用）：
+/// 新密钥的默认应用 / 工具引用校验（只在身份库具备字典表全列时调用）：
 /// 条目必须存在、与主体同租户、处于启用状态。
 pub(super) fn dictionary_ref_errors(
     entry: Option<DictionaryRow>,

@@ -1707,25 +1707,27 @@ def tool_list_keys(args: dict) -> dict:
     except sqlite3.Error as exc:
         return {"ok": False, "error": "身份库读不了（%s）" % type(exc).__name__}
     keys = []
+    expiry_column_present = "expires_at" in columns
     for row in rows:
         row["organization_id"] = row.get("organization_id")
         status = main._new_model_key_status(row, status_maps, int(now.timestamp()))
-        keys.append(
-            {
-                "id": row.get("id"),
-                "key_prefix": row.get("key_prefix"),
-                "subject_id": row.get("subject_id"),
-                "org_id": row.get("org_id"),
-                "user_id": row.get("user_id"),
-                "team_id": row.get("team_id"),
-                "project_id": row.get("project_id"),
-                "agent_id": row.get("agent_id"),
-                "is_service_account": bool(row.get("is_service_account", False)),
-                "status": status,
-                "status_text": STATUS_TEXT.get(status, status),
-                "expires_at": row.get("expires_at"),
-            }
-        )
+        item = {
+            "id": row.get("id"),
+            "key_prefix": row.get("key_prefix"),
+            "subject_id": row.get("subject_id"),
+            "org_id": row.get("org_id"),
+            "user_id": row.get("user_id"),
+            "team_id": row.get("team_id"),
+            "project_id": row.get("project_id"),
+            "agent_id": row.get("agent_id"),
+            "is_service_account": bool(row.get("is_service_account", False)),
+            "status": status,
+            "status_text": STATUS_TEXT.get(status, status),
+        }
+        # 老库缺到期列时不返回到期键，与页面列表「缺列不显示到期行」口径一致
+        if expiry_column_present:
+            item["expires_at"] = row.get("expires_at")
+        keys.append(item)
     if wanted_status:
         keys = [item for item in keys if item["status"] == wanted_status]
     return {"ok": True, "keys": keys[:50], "total": len(keys)}

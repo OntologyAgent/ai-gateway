@@ -155,7 +155,7 @@ pub struct QuotaScopes<'a> {
     pub agent_id: Option<&'a str>,
 }
 
-/// 实时读取组织层 / 密钥层配额策略；读库失败或缺配额表按失败放行跳过该层，并记错误类别日志
+/// 实时读取组织层 / 密钥层 / 团队成员层配额策略；读库失败或缺配额表按失败放行跳过该层，并记错误类别日志
 /// （不含配额值、密钥、口令等敏感信息）。
 async fn read_realtime_quota(
     pool: Option<&sqlx::SqlitePool>,
@@ -184,8 +184,9 @@ impl QuotaGovernor {
     /// 检查并占用配额。所有层级（组织 / 团队 / 用户 / 团队成员 / 项目 / 密钥 / Agent）都在这里判定，
     /// 任一层硬限触发即拒绝。同一项目 id 只计一次（所有权项目与归属标签可能是同一个）。
     ///
-    /// #140 共享配额契约：组织层与密钥层配额按请求实时读取登记库（`pool`），读取失败或
-    /// 缺配额表时按既有「配额是成本控制、失败放行」口径跳过该层并留可观测日志；其他作用域仍读快照。
+    /// #140/#485 共享配额契约：组织层、密钥层与团队成员预算按请求实时读取登记库（`pool`），
+    /// 读取失败或缺配额表时按既有「配额是成本控制、失败放行」口径跳过该层并留可观测日志；
+    /// 其他作用域仍读快照。
     pub async fn check_and_acquire(
         self: &Arc<Self>,
         registry: &crate::registry::Registry,
@@ -194,6 +195,13 @@ impl QuotaGovernor {
     ) -> Result<QuotaLease, QuotaReject> {
         let org_policy = read_realtime_quota(pool, "org", scopes.org_id).await;
         let key_policy = read_realtime_quota(pool, "key", scopes.key_id).await;
+        let member_policy = match (scopes.team_id, scopes.user_id) {
+            (Some(team_id), Some(user_id)) => {
+                let member_id = format!("{team_id}:{user_id}");
+                read_realtime_quota(pool, "team_member", &member_id).await
+            }
+            _ => None,
+        };
         let mut policies: Vec<QuotaPolicy> = Vec::new();
         let mut push = |policy: Option<&QuotaPolicy>| {
             if let Some(policy) = policy {
@@ -207,10 +215,7 @@ impl QuotaGovernor {
         if let Some(user_id) = scopes.user_id {
             push(registry.quota("user", user_id));
         }
-        if let (Some(team_id), Some(user_id)) = (scopes.team_id, scopes.user_id) {
-            let member_id = format!("{team_id}:{user_id}");
-            push(registry.quota("team_member", &member_id));
-        }
+        push(member_policy.as_ref());
         let mut seen_projects: Vec<&str> = Vec::new();
         for project_id in [scopes.owner_project_id, scopes.attr_project_id]
             .into_iter()

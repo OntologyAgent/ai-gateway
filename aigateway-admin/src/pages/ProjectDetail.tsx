@@ -19,7 +19,6 @@ import { useCan } from "@/lib/permissions";
 import {
   projectEnableBlocked,
   projectEnableHint,
-  projectIssueKeyAllowed,
   projectModelsText,
 } from "@/lib/projectMaintenance";
 
@@ -115,7 +114,7 @@ export function ProjectDetail() {
         </div>
         {canWrite ? (
           <div className="ml-auto flex items-center gap-2">
-            {projectIssueKeyAllowed({ canProjectWrite: canWrite, canKeyWrite, hasTeam: Boolean(project.team_id) }) ? (
+            {canKeyWrite && project.team_id ? (
               <Button variant="outline" className="h-8.5" onClick={() => setKeyFormOpen(true)}>签发项目密钥</Button>
             ) : null}
             <Button variant="outline" className="h-8.5" onClick={() => setFormOpen(true)}>编辑项目</Button>

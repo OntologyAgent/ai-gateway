@@ -530,6 +530,13 @@ class KeyQuotaValidation145Tests(_Base145):
                 self.assertIsNone(err)
                 self.assertEqual(got["max_amount"], expected)
 
+        # 上循环最后一项把 max_amount_micros 置为 NULL；复原为 5_000_000 后再验证 propose 回填。
+        conn = sqlite3.connect(self.registry)
+        conn.execute(
+            "UPDATE quota_policies SET max_amount_micros = 5000000 WHERE scope_kind = 'key' AND scope_id = 'k-full'"
+        )
+        conn.commit()
+        conn.close()
         overridden, err = v12.prefill_quota_upsert(
             {"scope_kind": "key", "scope_id": "k-full", "max_amount": "99.5", "period": "day", "reason": "新理由"}
         )

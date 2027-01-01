@@ -693,7 +693,7 @@ class TeamMemberBudgetValidation485Tests(_BaseData485, unittest.TestCase):
         self.assertEqual(visible("acc-nobind-2", "org_member"), [], "绑定失效失败关闭")
 
         # 旧身份库未就绪：team_member 失败关闭隐藏；其他作用域照常；根账号也不例外。
-        old_path = self._old_keys_db("old-485-filter.db", drop=("team_memberships",))
+        old_path = self._old_copy_of_current_keys("old-485-filter.db", drop=("team_memberships",))
         with mock.patch.object(main, "KEYS_DB", str(old_path)):
             root_old = visible("acc-root", "platform_admin")
             admin_old = visible("acc-orgadmin-a", "org_admin")
@@ -751,6 +751,112 @@ class TeamMemberBudgetValidation485Tests(_BaseData485, unittest.TestCase):
         )
         self.assertNotIn(PLAIN_SENTINEL, json.dumps(old_blocks, ensure_ascii=False))
         self.assertNotIn(KEY_HASH_SENTINEL, json.dumps(old_blocks, ensure_ascii=False))
+
+
+    def test_ac4_list_quotas_a2ui_and_chat_prefill_attribution_display_raw_for_internal(self):
+        # D-3 同根因（COO 2027-01-02 新规 + 设计补充）：可见行内归属/来源字段展示口径。
+        # 对话 list_quotas 与 A2UI 仅内部不受限角色可用（角色门禁见权限用例），保持原始展示；
+        # 旧库 team_member 整行隐藏且不进入表行数，迁移提示走既有 note/A2UI 文本块；
+        # 对话写表单预填/规格只带配额字段与 scope_kind/scope_id，不携带跨范围归属/来源字段。
+        forbidden_attr_keys = {
+            "team_id", "team_name", "project_id", "project_name", "default_project_id",
+            "owner", "owner_id", "subject_id", "subject_name", "organization_id",
+            "org_id", "org_name", "user_name",
+        }
+        all_member_ids = {
+            "tm-a:u1", "tm-a:u2", "tm-a2:u1", "tm-a:u-dm", "tm-a:u-nomem",
+            "tm-b:u1", "tm-indep:u1", "tm-off:u1", "tm-missing:u1",
+        }
+        raw_markers = ("tm-a:u1", "tm-b:u1", "tm-indep:u1", "tm-off:u1", "tm-missing:u1")
+
+        # list_quotas：内部不受限角色原始展示全部团队成员预算行（含跨组织/独立/停用/缺失团队）。
+        result = chat_tools.dispatch("list_quotas", {})
+        self.assertTrue(result.get("ok"), result)
+        member_rows = [row for row in result["policies"] if row["scope_kind"] == "team_member"]
+        self.assertEqual({row["scope_id"] for row in member_rows}, all_member_ids, "list_quotas 保持原始展示")
+        self.assertEqual(len(result["policies"]), 17, "list_quotas 策略计数不变")
+        for row in result["policies"]:
+            self.assertFalse(forbidden_attr_keys & set(row.keys()), "list_quotas 行不携带归属/来源字段")
+        dumped = json.dumps(result, ensure_ascii=False)
+        for needle in raw_markers:
+            self.assertIn(needle, dumped, f"内部不受限 list_quotas 原始展示 {needle}")
+
+        # A2UI 配额表：行数与可见策略一致、原样展示 scope_id、无迁移提示文本块。
+        blocks, diag = chat_a2ui.blocks_for_tool("list_quotas", result, "p485d3")
+        self.assertEqual(diag, [])
+        self.assertEqual(len(blocks[0]["rows"]), 17, "A2UI 配额表行数与策略计数一致")
+        table_text = json.dumps(blocks[0]["rows"], ensure_ascii=False)
+        for needle in raw_markers:
+            self.assertIn(needle, table_text, f"内部不受限 A2UI 原始展示 {needle}")
+        for row in blocks[0]["rows"]:
+            self.assertFalse(set(row) & forbidden_attr_keys, "A2UI 行不新增归属/来源字段")
+        self.assertFalse(
+            any(block.get("component") == "Text" and "admin migrate --keys" in str(block.get("text") or "") for block in blocks),
+            "正常库 A2UI 不出现迁移提示",
+        )
+
+        # 旧身份库：team_member 整行隐藏、其他作用域计数不变；A2UI 不计入隐藏行；迁移提示只在既有文本块。
+        old_path = self._old_keys_db("old-485-attribution-tools.db", drop=("team_memberships",))
+        with mock.patch.object(main, "KEYS_DB", str(old_path)):
+            old_result = chat_tools.dispatch("list_quotas", {})
+        self.assertTrue(old_result.get("ok"), old_result)
+        old_non_member = [row for row in old_result["policies"] if row["scope_kind"] != "team_member"]
+        self.assertEqual(len(old_non_member), 8, "旧库其他作用域行数不变（17 - 9 条团队成员预算）")
+        self.assertFalse([row for row in old_result["policies"] if row["scope_kind"] == "team_member"])
+        old_blocks, old_diag = chat_a2ui.blocks_for_tool("list_quotas", old_result, "p485d3")
+        self.assertEqual(old_diag, [])
+        self.assertEqual(len(old_blocks[0]["rows"]), 8, "旧库 A2UI 表行数与可见策略一致")
+        old_table_text = json.dumps(old_blocks[0]["rows"], ensure_ascii=False)
+        for needle in raw_markers:
+            self.assertNotIn(needle, old_table_text, f"旧库 A2UI 不展示隐藏的团队成员预算 {needle}")
+        old_message = str(old_result.get("note") or "")
+        self.assertIn("admin migrate --keys", old_message, "迁移提示写入既有 note")
+        for row in old_result["policies"]:
+            self.assertFalse(forbidden_attr_keys & set(row.keys()), "旧库行不携带归属/来源字段")
+        self.assertTrue(
+            any(
+                block.get("component") == "Text" and "admin migrate --keys" in str(block.get("text") or "")
+                for block in old_blocks
+            ),
+            "旧库迁移提示由 A2UI 既有文本块渲染",
+        )
+
+        # 对话写表单预填/提案：跨组织 tm-b:u1 与独立团队 tm-indep:u1 保持原始 scope_id（写权限仅内部不受限角色），
+        # 只返回配额字段与范围，不附加归属/来源字段；表单规格字段集合也不含归属/来源字段。
+        for scope_id in ("tm-a:u1", "tm-b:u1", "tm-indep:u1"):
+            with self.subTest(scope_id=scope_id):
+                values, err = v12.prefill_quota_upsert({"scope_kind": "team_member", "scope_id": scope_id})
+                self.assertIsNone(err)
+                self.assertIsNotNone(values)
+                values = values or {}
+                self.assertEqual(values["scope_kind"], "team_member")
+                self.assertEqual(values["scope_id"], scope_id, "预填保持原始 scope_id")
+                self.assertFalse(forbidden_attr_keys & set(values.keys()), "预填值不携带归属/来源字段")
+                proposed = chat_write.propose("quota_upsert", {"scope_kind": "team_member", "scope_id": scope_id})
+                self.assertTrue(proposed.get("ok"), proposed)
+                field_names = {field["name"] for field in proposed["form"]["fields"]}
+                self.assertFalse(forbidden_attr_keys & field_names, "对话配额表单字段不含归属/来源字段")
+                self.assertIn("scope_kind", field_names)
+                self.assertIn("scope_id", field_names)
+        remove_values, remove_err = v12.prefill_quota_remove({"scope_kind": "team_member", "scope_id": "tm-b:u1"})
+        self.assertIsNone(remove_err)
+        self.assertEqual(set(remove_values), {"scope_kind", "scope_id"}, "移除表单只带范围类型与对象编号")
+        self.assertEqual(remove_values["scope_id"], "tm-b:u1")
+        remove_proposed = chat_write.propose("quota_remove", {"scope_kind": "team_member", "scope_id": "tm-b:u1"})
+        self.assertTrue(remove_proposed.get("ok"), remove_proposed)
+        remove_field_names = {field["name"] for field in remove_proposed["form"]["fields"]}
+        self.assertEqual(remove_field_names, {"scope_kind", "scope_id"}, "移除表单字段不含归属/来源字段")
+
+        # 非法 scope_id 拒绝文案只提示格式并回显用户提交值，不拼入其他范围/归属标识。
+        detailed = validate_detailed(
+            "quota_upsert", {"scope_kind": "team_member", "scope_id": "tm-a"}, chat_write.WRITE_KINDS
+        )
+        scope_errors = [item for item in detailed if item.get("field") == "scope_id"]
+        self.assertTrue(scope_errors)
+        message = " ".join(str(item.get("message") or "") for item in scope_errors)
+        self.assertIn("团队成员", message)
+        for foreign in ("tm-b", "tm-indep", "project_id", "owner", "subject_id", "team_name", "project_name"):
+            self.assertNotIn(foreign, message, f"拒绝文案不拼入范围外归属标识/字段：{foreign}")
 
 
 class TeamMemberBudgetRoutes485Tests(_BaseData485, unittest.IsolatedAsyncioTestCase):
@@ -1421,6 +1527,167 @@ class TeamMemberBudgetRoutes485Tests(_BaseData485, unittest.IsolatedAsyncioTestC
         for field in ("period", "max_requests", "max_tokens", "max_amount_micros", "rpm", "tpm", "concurrency",
                       "limit_mode", "overage_action", "usage", "used_percent", "remaining", "over_by"):
             self.assertEqual(tool_row[field], page_row[field], f"/api/quotas 与 list_quotas {field} 同源一致")
+
+
+    async def test_ac4_quotas_visible_rows_cross_scope_attribution_hidden_and_counts_unchanged(self):
+        # D-3 同根因（COO 2027-01-02 新规 + 设计补充）：/api/quotas 可见预算行内跨范围归属/来源字段口径。
+        # 受限角色按所属团队绑定组织裁剪（裁决 8287297167）：范围外团队/项目整行隐藏，响应不出现
+        # 范围外 team/project/org 标识，行内不携带 team_id/project_id/owner/subject_id/organization_id/
+        # team_name/project_name 等字段；绑定组织内可见行（含同组织其他团队、停用团队、无组织归属成员）
+        # 原样展示 scope_id，不按用户组织/项目二次收紧；可见性与计数不变；平台超管与内部不受限角色
+        # 保持原始展示；无绑定失败关闭；受限角色直提 403 不回显 scope_id 或策略内容。
+        forbidden_attr_keys = {
+            "team_id", "team_name", "project_id", "project_name", "default_project_id",
+            "owner", "owner_id", "subject_id", "subject_name", "organization_id",
+            "org_id", "org_name", "user_name",
+        }
+        all_member_ids = {
+            "tm-a:u1", "tm-a:u2", "tm-a2:u1", "tm-a:u-dm", "tm-a:u-nomem",
+            "tm-b:u1", "tm-indep:u1", "tm-off:u1", "tm-missing:u1",
+        }
+        org_a_member_ids = {
+            "tm-a:u1", "tm-a:u2", "tm-a2:u1", "tm-a:u-dm", "tm-a:u-nomem", "tm-off:u1",
+        }
+
+        def member_ids(body: dict) -> set[str]:
+            return {row["scope_id"] for row in body["policies"] if row["scope_kind"] == "team_member"}
+
+        def assert_rows_clean(resp_text: str, body: dict, forbidden_ids: tuple[str, ...], label: str) -> None:
+            for row in body.get("policies", []):
+                leaked = forbidden_attr_keys & set(row.keys())
+                self.assertFalse(leaked, f"{label} 配额行不得携带归属/来源字段：{leaked}")
+            for needle in forbidden_ids:
+                self.assertNotIn(needle, resp_text, f"{label} 响应不得泄露范围外标识：{needle}")
+
+        # 平台超管：原始展示全部 9 条团队成员预算行（含跨组织/独立团队/停用/缺失团队）与原始来源/理由。
+        self._as("root")
+        root_resp = await self.client.get("/api/quotas")
+        self.assertEqual(root_resp.status_code, 200, root_resp.text)
+        root_body = root_resp.json()
+        self.assertEqual(member_ids(root_body), all_member_ids, "平台超管保持原始展示，团队成员预算计数不变")
+        self.assertEqual(len(root_body["policies"]), 17, "平台超管可见策略计数不变")
+        root_rows = {row["scope_id"]: row for row in root_body["policies"] if row["scope_kind"] == "team_member"}
+        self.assertEqual(root_rows["tm-b:u1"]["reason"], "其他组织成员预算-485", "平台超管保持原始理由")
+        self.assertEqual(root_rows["tm-a:u1"]["updated_by"], "root", "平台超管保持原始更新人字段")
+        for row in root_body["policies"]:
+            self.assertFalse(forbidden_attr_keys & set(row.keys()), "配额行不新增归属/来源字段")
+
+        # 内部不受限角色（ops/readonly）与平台超管同口径原始展示。
+        for login in ("ops", "readonly"):
+            self._as(login)
+            with self.subTest(login=login):
+                resp = await self.client.get("/api/quotas")
+                self.assertEqual(resp.status_code, 200, resp.text)
+                body = resp.json()
+                self.assertEqual(member_ids(body), all_member_ids, f"{login} 内部不受限保持原始展示")
+                self.assertEqual(len(body["policies"]), 17, f"{login} 可见策略计数不变")
+
+        # 绑定 org-a 的角色（org_admin_a / org_member / internal_member）：仅见所属团队绑定组织内的成员预算，
+        # 跨组织/独立/缺失团队整行隐藏；同组织其他团队、停用团队与无组织归属成员按裁决 A 原样展示；
+        # 可见行数（6 条团队成员预算）与策略总数不变，用量与超管视图一致。
+        forbidden_for_org_a = (
+            "tm-b", "tm-b:u1", "tm-indep", "tm-indep:u1", "tm-missing", "tm-missing:u1",
+            "tm-a-u-missing", "p-b", "org-b", "团队 B", "项目 B", "合作方",
+        )
+        expected_totals = {"orgadmin": 12, "orgmember": 12, "intmember": 12}
+        for login in ("orgadmin", "orgmember", "intmember"):
+            self._as(login)
+            with self.subTest(login=login):
+                resp = await self.client.get("/api/quotas")
+                self.assertEqual(resp.status_code, 200, resp.text)
+                body = resp.json()
+                if login == "orgadmin":
+                    admin_body = body
+                self.assertEqual(
+                    member_ids(body), org_a_member_ids,
+                    f"{login} 成员预算按所属团队绑定组织裁剪（裁决 A，不按用户组织或项目二次收紧），可见性与计数不变",
+                )
+                self.assertEqual(len(body["policies"]), expected_totals[login], f"{login} 可见策略计数不变")
+                assert_rows_clean(resp.text, body, forbidden_for_org_a, login)
+                rows = {row["scope_id"]: row for row in body["policies"] if row["scope_kind"] == "team_member"}
+                self.assertEqual(rows["tm-a:u-dm"]["scope_id"], "tm-a:u-dm", "可见团队内无组织归属成员按裁决 A 原样展示")
+                self.assertEqual(rows["tm-a:u1"]["usage"]["requests"], 3, "可见行用量口径不变（tm-a:u1）")
+                self.assertEqual(rows["tm-a2:u1"]["usage"]["requests"], 7, "同组织其他团队可见且用量不变（tm-a2:u1）")
+                self.assertEqual(rows["tm-a:u1"]["reason"], "成员预算-485", "可见行既有理由/来源字段原样保留")
+
+        # org_admin_b（org-b 绑定组织管理员）：只见 tm-b:u1 并原样展示（u1 属 org-a，按裁决 A 不二次收紧）。
+        self._as("otherorg")
+        other_resp = await self.client.get("/api/quotas")
+        self.assertEqual(other_resp.status_code, 200, other_resp.text)
+        other_body = other_resp.json()
+        self.assertEqual(member_ids(other_body), {"tm-b:u1"}, "org_admin_b 仅见绑定组织团队预算，计数不变")
+        self.assertEqual(len(other_body["policies"]), 3, "org_admin_b 可见策略计数不变（org-b + tm-b + tm-b:u1）")
+        assert_rows_clean(
+            other_resp.text, other_body,
+            ("tm-a", "tm-a2", "tm-a:u1", "tm-off", "tm-indep", "tm-missing", "p-a", "org-a", "团队 A", "研发部", "独立团队"),
+            "org_admin_b",
+        )
+        other_rows = {row["scope_id"]: row for row in other_body["policies"] if row["scope_kind"] == "team_member"}
+        self.assertEqual(other_rows["tm-b:u1"]["reason"], "其他组织成员预算-485", "可见行原样展示")
+
+        # 无绑定失败关闭：403 且不返回任何策略与归属标识。
+        self._as("nobind")
+        nobind = await self.client.get("/api/quotas")
+        self.assertEqual(nobind.status_code, 403, nobind.text)
+        self.assertEqual(nobind.json().get("error"), "forbidden")
+        self.assertNotIn("policies", nobind.json(), "无绑定失败关闭，不返回任何策略")
+        for needle in ("tm-a", "tm-b", "p-a", "org-a"):
+            self.assertNotIn(needle, nobind.text, "失败关闭响应不泄露范围标识")
+
+        # 旧身份库：team_member 整行隐藏（根账号也不例外），非 team_member 行数与内容不变；
+        # 迁移提示只在既有 note；可见行仍不携带归属/来源字段。
+        old_path = self._old_copy_of_current_keys("old-485-attribution-routes.db", drop=("team_memberships",))
+        with mock.patch.object(main, "KEYS_DB", str(old_path)):
+            self._as("root")
+            root_old_resp = await self.client.get("/api/quotas")
+            self._as("orgadmin")
+            admin_old_resp = await self.client.get("/api/quotas")
+        root_old = root_old_resp.json()
+        admin_old = admin_old_resp.json()
+        self.assertEqual(root_old_resp.status_code, 200, root_old_resp.text)
+        self.assertEqual(admin_old_resp.status_code, 200, admin_old_resp.text)
+        self.assertEqual(member_ids(root_old), set(), "旧库根账号也不返回团队成员预算")
+        self.assertEqual(member_ids(admin_old), set(), "旧库绑定角色不返回团队成员预算")
+        self.assertEqual(
+            {row["scope_kind"] for row in root_old["policies"]},
+            {row["scope_kind"] for row in root_body["policies"] if row["scope_kind"] != "team_member"},
+            "旧库非 team_member 作用域集合不变",
+        )
+        self.assertEqual(
+            len(root_old["policies"]),
+            len([row for row in root_body["policies"] if row["scope_kind"] != "team_member"]),
+            "旧库根账号非 team_member 行数不变（8 条）",
+        )
+        normal_admin_non_member = len([row for row in admin_body["policies"] if row["scope_kind"] != "team_member"])
+        self.assertEqual(
+            len(admin_old["policies"]),
+            normal_admin_non_member,
+            "旧库 orgadmin 非 team_member 行数不变（6 条）",
+        )
+        for body, label in ((root_old, "root"), (admin_old, "orgadmin")):
+            note = str(body.get("note") or "")
+            self.assertIn("admin migrate --keys", note, f"旧库 {label} 迁移提示写入既有 note")
+            for row in body["policies"]:
+                self.assertFalse(forbidden_attr_keys & set(row.keys()), f"旧库 {label} 行不携带归属/来源字段")
+        assert_rows_clean(
+            admin_old_resp.text, admin_old, ("tm-b", "tm-indep", "tm-missing", "p-b", "org-b"), "orgadmin-old-db"
+        )
+
+        # 受限角色直接提交成员预算写入：403 不回显 scope_id、策略内容或范围外标识。
+        for login in ("ops", "readonly", "orgadmin", "orgmember", "intmember", "otherorg"):
+            self._as(login)
+            with self.subTest(denied_login=login):
+                denied = await self._plan(
+                    {"op": "quota.upsert", "scope_kind": "team_member", "scope_id": "tm-b:u1", "period": "month", "max_requests": 10}
+                )
+                self.assertEqual(denied.status_code, 403, denied.text)
+                self.assertEqual(denied.json().get("error"), "forbidden")
+                self.assertEqual(denied.json().get("action"), "quota.write")
+                for needle in ("tm-b", "tm-b:u1", "其他组织成员预算-485"):
+                    self.assertNotIn(needle, denied.text, f"{login} 403 响应不得回显范围/策略内容：{needle}")
+                self.assertNotIn("max_requests", denied.text)
+        self.assertEqual(self.admin_calls, [], "无写权限直提不进入网关")
+        self.assertEqual(self.record_reload.await_count, 0)
 
 
 if __name__ == "__main__":

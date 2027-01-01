@@ -1529,7 +1529,7 @@ async fn team_member_quota_applies_realtime_isolated_and_fails_open_485() {
         ] {
             sqlx::query(sql).execute(&pool).await.expect("seed member test");
         }
-        let extra_keys: [(&str, &str, Option<&str>, Option<&str>, i64); 4] = [
+        let extra_keys = [
             (
                 "k-485-other-team",
                 OTHER_TEAM_KEY,

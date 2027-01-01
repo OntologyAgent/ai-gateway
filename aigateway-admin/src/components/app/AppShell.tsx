@@ -45,7 +45,8 @@ export function AppShell({ session }: { session: Session }) {
   const [writeScope, setWriteScope] = useState<WriteScope>({ adminOrgIds: [], managedTeamIds: [] });
   useEffect(() => {
     let alive = true;
-    loadWriteScope({ ...basePermissions, accountId: session.account?.id ?? null })
+    const base = session.permissions ?? { role: null, actions: [], scope: null };
+    loadWriteScope({ ...base, accountId: session.account?.id ?? null })
       .then((scope) => {
         if (alive) setWriteScope(scope);
       })

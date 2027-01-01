@@ -22,7 +22,6 @@ import {
   type IdentityUser,
 } from "@/lib/identity";
 import { keyCreateOp, splitAllowedModels } from "@/lib/keys";
-import { usePermissions } from "@/lib/permissions";
 import { fetchFormSpec, formErrorMap, validateForm, type FormSpec } from "@/lib/formValidation";
 import { keyFormGrantTypes, keyFormTeamOptions, scopedOrgOptions, usePermissions } from "@/lib/permissions";
 import {
@@ -86,7 +85,6 @@ export function KeyFormSheet({
 }) {
   const permissions = usePermissions();
   const [grantType, setGrantType] = useState<GrantType>("personal");
-  const permissions = usePermissions();
   const [userId, setUserId] = useState("");
   const [teamId, setTeamId] = useState("");
   const [organizationId, setOrganizationId] = useState("");

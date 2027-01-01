@@ -3,9 +3,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
+import json
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent / "check-ac-coverage.py"
 SPEC = importlib.util.spec_from_file_location("check_ac_coverage", SCRIPT)
@@ -95,6 +99,82 @@ class AcCoverageTests(unittest.TestCase):
     def test_no_ac_in_issue_fails(self) -> None:
         errors = MOD.check_coverage("只有描述没有编号", GOOD_PLAN)
         self.assertEqual(len(errors), 1)
+
+
+def run_pr_main(pr_payload: dict, issue_payloads: dict[int, dict] | None = None):
+    issue_payloads = issue_payloads or {}
+    calls: list[list[str]] = []
+
+    def fake_run_gh(args: list[str]) -> str:
+        calls.append(args)
+        if args[:2] == ["pr", "view"]:
+            return json.dumps(pr_payload)
+        if args[:2] == ["issue", "view"]:
+            return json.dumps(issue_payloads[int(args[2])])
+        raise AssertionError(f"unexpected gh args: {args}")
+
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.object(MOD, "run_gh", fake_run_gh), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = MOD.main(["--pr", "999", "--repo", "OntologyAgent/ai-gateway"])
+    return code, out.getvalue(), err.getvalue(), calls
+
+
+class DependencyUpgradePrTests(unittest.TestCase):
+    # PR #511 元数据：app/dependabot 作者 + dependencies 标签 + 只改 Cargo 依赖
+    PR_511 = {
+        "author": {"is_bot": True, "login": "app/dependabot"},
+        "labels": [{"name": "dependencies"}, {"name": "rust"}],
+        "state": "OPEN",
+        "files": [{"path": "gateway/Cargo.lock"}, {"path": "gateway/Cargo.toml"}],
+        "body": "Bumps the cargo group in /gateway with 3 updates: tokio, tracing and tracing-subscriber.",
+    }
+    PRODUCT_PR = {
+        "author": {"is_bot": False, "login": "luofisher"},
+        "labels": [],
+        "state": "OPEN",
+        "files": [{"path": "gateway/src/main.rs"}],
+        "body": "普通产品改动说明",
+    }
+
+    def test_is_dependency_upgrade_pr(self) -> None:
+        self.assertTrue(MOD.is_dependency_upgrade_pr({"author": {"login": "dependabot[bot]"}, "labels": []}))
+        self.assertTrue(MOD.is_dependency_upgrade_pr({"author": {"login": "app/dependabot"}, "labels": []}))
+        self.assertTrue(
+            MOD.is_dependency_upgrade_pr({"author": {"login": "someone"}, "labels": [{"name": "dependencies"}]})
+        )
+        self.assertFalse(MOD.is_dependency_upgrade_pr({"author": {"login": "someone"}, "labels": [{"name": "rust"}]}))
+        self.assertFalse(MOD.is_dependency_upgrade_pr({}))
+
+    def test_pr_511_dependabot_skips_and_exits_zero(self) -> None:
+        code, out, err, calls = run_pr_main(self.PR_511)
+        self.assertEqual(code, 0, err)
+        self.assertIn("依赖升级", out)
+        self.assertEqual(calls, [["pr", "view", "999", "-R", "OntologyAgent/ai-gateway", "--json", "body,state,files,author,labels"]])
+
+    def test_dependabot_author_without_label_skips(self) -> None:
+        payload = dict(self.PRODUCT_PR, author={"is_bot": True, "login": "dependabot[bot]"})
+        code, out, _, _ = run_pr_main(payload)
+        self.assertEqual(code, 0)
+        self.assertIn("跳过", out)
+
+    def test_dependencies_label_without_bot_author_skips(self) -> None:
+        payload = dict(self.PRODUCT_PR, labels=[{"name": "dependencies"}])
+        code, out, _, _ = run_pr_main(payload)
+        self.assertEqual(code, 0)
+        self.assertIn("跳过", out)
+
+    def test_normal_product_pr_without_issue_still_fails(self) -> None:
+        code, _, err, _ = run_pr_main(self.PRODUCT_PR)
+        self.assertEqual(code, 1)
+        self.assertIn("修改了产品代码，但正文未用 Closes/Fixes/Refs #编号 关联 Issue", err)
+
+    def test_normal_pr_with_issue_still_checks_coverage(self) -> None:
+        payload = dict(self.PRODUCT_PR, body="Refs #777")
+        issue = {"title": "功能", "body": "AC-1 说明", "labels": []}
+        code, _, err, calls = run_pr_main(payload, {777: issue})
+        self.assertEqual(code, 1)
+        self.assertIn("#777: 缺少测试方案文件", err)
+        self.assertEqual(calls[1], ["issue", "view", "777", "-R", "OntologyAgent/ai-gateway", "--json", "title,body,labels"])
 
 
 if __name__ == "__main__":

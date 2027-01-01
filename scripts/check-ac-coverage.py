@@ -2,7 +2,7 @@
 """功能 PR 的 AC 覆盖映射机械检查。
 
 在 CI 中核对：
-1. PR 正文用 Closes/Fixes/Refs 关联了 Issue（流程与文档类跳过）。
+1. PR 正文用 Closes/Fixes/Refs 关联了 Issue（流程与文档类和依赖升级 PR 跳过）。
 2. Issue 正文的每条 AC-x 都在测试方案 docs/test/<号>-*.md 的「逐条 AC 覆盖」或「逐条验收条件（AC）覆盖」小节中有对应条目，
    且该行写明了测试名或人工验收方式。
 支持纯离线模式（--issue-body-file + --test-plan）用于单测与本地预检。
@@ -23,6 +23,20 @@ PRODUCT_CODE_PREFIXES = (
     "aigateway-admin/server/",
     "aigateway-admin/src/",
 )
+
+# dependabot 在 GraphQL/REST 中显示为 dependabot[bot] 或 app/dependabot
+DEPENDABOT_AUTHOR_LOGINS = {"dependabot[bot]", "app/dependabot"}
+
+
+def is_dependency_upgrade_pr(pr: dict) -> bool:
+    """依赖升级 PR（dependabot 作者或 dependencies 标签）豁免 Issue 关联与 AC 覆盖映射。"""
+    author = pr.get("author") or {}
+    login = (author.get("login") or "").strip().lower()
+    if login in DEPENDABOT_AUTHOR_LOGINS:
+        return True
+    labels = pr.get("labels") or []
+    names = {l.get("name", "") if isinstance(l, dict) else str(l) for l in labels}
+    return "dependencies" in names
 
 
 def is_test_file(path: str) -> bool:
@@ -162,9 +176,14 @@ def main(argv: list[str]) -> int:
         print("[ac-coverage] 请提供 --pr（在线模式）或 --issue-body-file + --test-plan（离线模式）", file=sys.stderr)
         return 2
 
-    pr = json.loads(run_gh(["pr", "view", str(args.pr), "-R", args.repo, "--json", "body,state,files"]))
+    pr = json.loads(
+        run_gh(["pr", "view", str(args.pr), "-R", args.repo, "--json", "body,state,files,author,labels"])
+    )
     if pr.get("state") != "OPEN":
         print(f"[ac-coverage] PR #{args.pr} 非 OPEN（{pr.get('state')}），跳过")
+        return 0
+    if is_dependency_upgrade_pr(pr):
+        print(f"[ac-coverage] PR #{args.pr} 为依赖升级 PR（dependabot / dependencies 标签），跳过 Issue 关联与 AC 覆盖检查")
         return 0
 
     issue_numbers = extract_issue_numbers(pr.get("body") or "")

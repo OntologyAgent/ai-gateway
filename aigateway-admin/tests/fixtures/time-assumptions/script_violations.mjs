@@ -13,3 +13,4 @@ export function fixedDateAssert() {
 export function nearThresholdFixture() {
   return Date.now() + 1000; // r4-hit
 }
+export { TODAY };

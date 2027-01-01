@@ -197,8 +197,26 @@ function writeRepoFile(root, rel, content, { executable = false } = {}) {
   if (executable) chmodSync(full, 0o755);
 }
 
+// pre-push 钩子会导出 GIT_DIR 等变量（Orca 链接工作树）；临时仓库与检查器必须用自身 .git，不能被外部 git 环境劫持。
+const GIT_ENV_KEYS = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_COMMON_DIR",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_PREFIX",
+  "GIT_NAMESPACE",
+];
+
+function cleanGitEnv() {
+  const env = { ...process.env };
+  for (const key of GIT_ENV_KEYS) delete env[key];
+  return env;
+}
+
 function git(root, args) {
-  const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  const result = spawnSync("git", args, { cwd: root, encoding: "utf8", env: cleanGitEnv() });
   assert.equal(result.status, 0, `git ${args.join(" ")} 失败：${result.stderr}`);
   return result.stdout.trim();
 }
@@ -261,7 +279,7 @@ function runChecker(root, { env = {}, fakeNowMs, timezone } = {}) {
   const nodeArgs = [];
   if (fakeNowMs !== undefined) nodeArgs.push("--import", pathToFileURL(PRELOAD).href);
   nodeArgs.push(CHECKER);
-  const mergedEnv = { ...process.env, GITHUB_BASE_REF: "main" };
+  const mergedEnv = { ...cleanGitEnv(), GITHUB_BASE_REF: "main" };
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined) delete mergedEnv[key];
     else mergedEnv[key] = value;

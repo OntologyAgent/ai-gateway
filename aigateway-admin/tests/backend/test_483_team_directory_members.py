@@ -1299,28 +1299,29 @@ class TeamDirectory483Tests(unittest.IsolatedAsyncioTestCase):
         # key_row_visible / attribution_maps / mask_key_attribution 口径；可见性与计数不变；
         # 平台超管保持原始展示。本用例只在临时库内追加自用密钥夹具，不改既有用例样本：
         # 密钥挂在可见团队 tm-a1 下，但项目/默认归属指向范围外项目（跨组织 p-b1-on 与同组织
-        # 停用团队项目 p-a2-on），用于验证可见行内跨范围归属标识脱敏且计数不变。
+        # 停用团队项目 p-a2-on），另加一把纯团队密钥（is_service_account=0）验证用户/项目占位「—」。
         conn = sqlite3.connect(self.keys)
         conn.execute("ALTER TABLE virtual_keys ADD COLUMN default_project_id TEXT")
         extra_keys = [
-            ("k-a1-crossproj", "org-a", "tm-a1", "p-b1-on", "p-b1-on"),
-            ("k-a1-a2proj", "org-a", "tm-a1", "p-a2-on", None),
-            ("k-a1-defaultproj", "org-a", "tm-a1", None, "p-b1-on"),
+            ("k-a1-crossproj", "u-bob", "org-a", "tm-a1", "p-b1-on", "p-b1-on", 0),
+            ("k-a1-a2proj", "u-bob", "org-a", "tm-a1", "p-a2-on", None, 0),
+            ("k-a1-defaultproj", "u-bob", "org-a", "tm-a1", None, "p-b1-on", 0),
+            ("k-a1-teampure", None, "org-a", "tm-a1", None, None, 0),
         ]
-        for kid, org_id, team_id, project_id, default_project_id in extra_keys:
+        for kid, user_id, org_id, team_id, project_id, default_project_id, sa in extra_keys:
             conn.execute(
                 "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, key_prefix, user_id, "
                 "organization_id, team_id, project_id, agent_id, is_service_account, default_project_id) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (kid, "t1", HASH_SENTINEL + "-" + kid, 1, PREFIX_SENTINEL + "-" + kid,
-                 "u-bob", org_id, team_id, project_id, None, 0, default_project_id),
+                 user_id, org_id, team_id, project_id, None, sa, default_project_id),
             )
         conn.commit()
         conn.close()
 
         base_a1_keys = {
             "k-a1-on", "k-a1-offproj", "k-a1-disabled", "k-a1-team",
-            "k-a1-crossproj", "k-a1-a2proj", "k-a1-defaultproj",
+            "k-a1-crossproj", "k-a1-a2proj", "k-a1-defaultproj", "k-a1-teampure",
         }
         hidden_project_markers = ("p-b1-on", "p-a2-on")
         hidden_cross_markers = hidden_project_markers + ("tm-b1", "tm-b2", "org-b", "合作方", "u-erin")
@@ -1353,7 +1354,7 @@ class TeamDirectory483Tests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(marker, listing_text, "受限角色目录响应不出现范围外团队/组织标识")
         row_a1 = next(row for row in listing["teams"] if row["id"] == "tm-a1")
         row_a2 = next(row for row in listing["teams"] if row["id"] == "tm-a2")
-        self.assertEqual(row_a1["key_count"], 7, "新增可见密钥计入计数（含指向范围外项目的可见行）")
+        self.assertEqual(row_a1["key_count"], 8, "新增可见密钥计入计数（含指向范围外项目的可见行）")
         self.assertEqual(row_a1["project_count"], 2, "项目计数不变，不含范围外项目")
         self.assertEqual(row_a1["member_count"], 7)
         self.assertEqual(row_a2["project_count"], 0)
@@ -1375,6 +1376,15 @@ class TeamDirectory483Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(keys_a1["k-a1-offproj"]["project_id"], "p-a1-off")
         self.assertEqual(keys_a1["k-a1-team"]["team_id"], "tm-a1")
         self.assertEqual(keys_a1["k-a1-team"]["subject_id"], "tm-a1", "可见团队主体标识保留")
+        self.assertEqual(keys_a1["k-a1-teampure"]["team_id"], "tm-a1")
+        self.assertEqual(keys_a1["k-a1-teampure"]["subject_id"], "tm-a1",
+                         "可见团队下的纯团队密钥保留可见主体标识，不残留不可见团队/项目编号")
+        for key_id in ("k-a1-team", "k-a1-teampure"):
+            self.assertNotIn("subject_name", keys_a1[key_id])
+            self.assertNotIn("team_name", keys_a1[key_id])
+        for key in detail_a1["keys"]:
+            self.assertNotIn(key.get("subject_id"), ("tm-b1", "tm-b2", "u-erin"),
+                             "subject_id 不残留可见范围外团队/成员编号")
         detail_text = json.dumps(detail_a1, ensure_ascii=False)
         for marker in hidden_cross_markers + ("k-b1-on", "k-b1-team", "k-a2-on", "k-a2-off"):
             self.assertNotIn(marker, detail_text, "受限角色团队详情不出现范围外标识")
@@ -1415,6 +1425,10 @@ class TeamDirectory483Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(a2ui_keys["k-a1-crossproj"][2], "—", "密钥项目字段清空后在 A2UI 显示占位「—」")
         self.assertEqual(a2ui_keys["k-a1-a2proj"][2], "—")
         self.assertEqual(a2ui_keys["k-a1-on"][2], "p-a1-on")
+        self.assertEqual(a2ui_keys["k-a1-teampure"][1], "—", "纯团队密钥归属用户为空时 A2UI 显示「—」")
+        self.assertEqual(a2ui_keys["k-a1-teampure"][2], "—", "纯团队密钥项目为空时 A2UI 显示「—」")
+        overview_table = next(block for block in blocks if block.get("id") == "p483-team-overview")
+        self.assertEqual(overview_table["rows"][0][3], "研发部", "A2UI 概览组织列只展示可见团队自身组织名")
 
         # 同组织但停用团队项目 p-a2-on 对 org_admin_a 不在可见项目内：密钥可见但项目标识清空。
         _, detail_a2 = await self._get_json("/api/teams/tm-a2")
@@ -1471,7 +1485,7 @@ class TeamDirectory483Tests(unittest.IsolatedAsyncioTestCase):
         self._use("team_admin_a")
         _, admin_listing = await self._get_json("/api/teams")
         admin_row = next(row for row in admin_listing["teams"] if row["id"] == "tm-a1")
-        self.assertEqual(admin_row["key_count"], 7, "团队管理员可看本管理团队密钥，计数含可见行")
+        self.assertEqual(admin_row["key_count"], 8, "团队管理员可看本管理团队密钥，计数含可见行")
         self.assertEqual(admin_row["project_count"], 2)
         _, admin_detail = await self._get_json("/api/teams/tm-a1")
         admin_keys = {key["id"]: key for key in admin_detail["keys"]}
@@ -1493,6 +1507,62 @@ class TeamDirectory483Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({key["id"] for key in int_detail["keys"]}, {"k-a1-on", "k-a1-disabled"})
         self.assertNotIn("p-b1-on", json.dumps(int_detail, ensure_ascii=False))
 
+        # ── 反向绑定视角 org_admin_b：只看到 org-b 团队，不出现 org-a 团队/组织/项目标识 ──
+        self._use("org_admin_b")
+        _, b_listing = await self._get_json("/api/teams")
+        self.assertEqual({row["id"] for row in b_listing["teams"]}, ORG_B_TEAMS)
+        for row in b_listing["teams"]:
+            self.assertEqual(row["organization_id"], "org-b")
+            self.assertEqual(row["organization_name"], "合作方")
+        b_listing_text = json.dumps(b_listing, ensure_ascii=False)
+        for marker in ("tm-a1", "tm-a2", "tm-c1", "tm-free", "org-a", "研发部", "团队 A1"):
+            self.assertNotIn(marker, b_listing_text)
+        b_row = next(row for row in b_listing["teams"] if row["id"] == "tm-b1")
+        self.assertEqual(b_row["key_count"], 2)
+        self.assertEqual(b_row["project_count"], 1)
+        _, b_detail = await self._get_json("/api/teams/tm-b1")
+        self.assertEqual(b_detail["team"]["organization_id"], "org-b")
+        self.assertEqual(b_detail["team"]["organization_name"], "合作方")
+        self.assertEqual({p["id"] for p in b_detail["projects"]}, {"p-b1-on"})
+        b_keys = {key["id"]: key for key in b_detail["keys"]}
+        self.assertEqual(set(b_keys), {"k-b1-on", "k-b1-team"})
+        self.assertEqual(b_keys["k-b1-on"].get("project_id"), "p-b1-on")
+        self.assertEqual(b_keys["k-b1-team"].get("team_id"), "tm-b1")
+        self.assertEqual(b_keys["k-b1-team"].get("subject_id"), "tm-b1")
+        self.assertEqual(b_row["key_count"], len(b_detail["keys"]))
+        self.assertEqual(b_row["project_count"], len(b_detail["projects"]))
+        b_text = json.dumps(b_detail, ensure_ascii=False)
+        for marker in ("tm-a1", "tm-a2", "org-a", "研发部", "p-a1-on", "k-a1-on"):
+            self.assertNotIn(marker, b_text)
+        b_chat_list = self._list_teams({}, role="org_member", ctx=self.ctx)
+        self.assertTrue(b_chat_list.get("ok"), b_chat_list)
+        self.assertEqual({row["id"] for row in b_chat_list["teams"]}, ORG_B_TEAMS)
+        b_list_blocks, _ = chat_a2ui.blocks_for_tool("list_teams", b_chat_list, "p483")
+        b_list_text = json.dumps(b_list_blocks, ensure_ascii=False)
+        self.assertIn("合作方", b_list_text)
+        self.assertNotIn("研发部", b_list_text)
+        self.assertNotIn("团队 A1", b_list_text)
+        b_chat_detail = self._team_detail("tm-b1", role="org_member", ctx=self.ctx)
+        self.assertTrue(b_chat_detail.get("ok"), b_chat_detail)
+        self.assertEqual({p["id"] for p in b_chat_detail["projects"]}, {"p-b1-on"})
+        self.assertEqual({key["id"] for key in b_chat_detail["keys"]}, {"k-b1-on", "k-b1-team"})
+
+        # ── 内部不受限角色（运维/成本管理员/内部只读）：与平台超管一致保持原始展示 ──
+        for role_name in ("ops", "cost_admin", "internal_readonly"):
+            with self.subTest(internal_role=role_name):
+                self._use(role_name, "internal")
+                _, internal_listing = await self._get_json("/api/teams")
+                self.assertEqual({row["id"] for row in internal_listing["teams"]}, ALL_TEAMS)
+                _, internal_detail = await self._get_json("/api/teams/tm-a1")
+                internal_keys = {key["id"]: key for key in internal_detail["keys"]}
+                self.assertEqual(set(internal_keys), base_a1_keys)
+                self.assertEqual(internal_keys["k-a1-crossproj"].get("project_id"), "p-b1-on")
+                self.assertEqual(internal_keys["k-a1-a2proj"].get("project_id"), "p-a2-on")
+                internal_chat = self._team_detail("tm-a1", role=role_name, ctx=self.ctx)
+                self.assertTrue(internal_chat.get("ok"), internal_chat)
+                internal_chat_keys = {key["id"]: key for key in internal_chat["keys"]}
+                self.assertEqual(internal_chat_keys["k-a1-crossproj"].get("project_id"), "p-b1-on")
+
         # ── 平台超管：保持原始展示（团队/组织与密钥归属字段均不脱敏） ──
         self._use_root()
         _, root_listing = await self._get_json("/api/teams")
@@ -1506,7 +1576,7 @@ class TeamDirectory483Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(root_rows["tm-free"]["organization_name"])
         self.assertEqual(root_rows["tm-ghost-org"]["organization_id"], "org-ghost")
         self.assertIsNone(root_rows["tm-ghost-org"]["organization_name"])
-        self.assertEqual(root_rows["tm-a1"]["key_count"], 7)
+        self.assertEqual(root_rows["tm-a1"]["key_count"], 8)
 
         _, root_detail = await self._get_json("/api/teams/tm-a1")
         root_keys = {key["id"]: key for key in root_detail["keys"]}
@@ -1518,6 +1588,7 @@ class TeamDirectory483Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(root_keys["k-a1-on"].get("project_id"), "p-a1-on")
         self.assertEqual(root_keys["k-a1-team"].get("team_id"), "tm-a1")
         self.assertEqual(root_keys["k-a1-team"].get("subject_id"), "tm-a1")
+        self.assertEqual(root_keys["k-a1-teampure"].get("subject_id"), "tm-a1")
         if "default_project_id" in root_keys["k-a1-crossproj"]:
             self.assertEqual(root_keys["k-a1-crossproj"]["default_project_id"], "p-b1-on",
                              "平台超管保持原始默认归属标识")
@@ -1525,12 +1596,14 @@ class TeamDirectory483Tests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(root_chat.get("ok"), root_chat)
         root_chat_keys = {key["id"]: key for key in root_chat["keys"]}
         self.assertEqual(root_chat_keys["k-a1-crossproj"].get("project_id"), "p-b1-on")
-        self.assertEqual(root_chat["key_count"], 7)
+        self.assertEqual(root_chat["key_count"], 8)
         root_blocks, _ = chat_a2ui.blocks_for_tool("team_detail", root_chat, "p483")
         root_key_table = next(block for block in root_blocks if block.get("id") == "p483-team-keys")
         root_a2ui_keys = {row[0]: row for row in root_key_table["rows"]}
         self.assertEqual(root_a2ui_keys["k-a1-crossproj"][2], "p-b1-on",
                          "平台超管 A2UI 密钥表保持原始项目归属展示")
+        self.assertEqual(root_a2ui_keys["k-a1-teampure"][1], "—")
+        self.assertEqual(root_a2ui_keys["k-a1-teampure"][2], "—")
         root_chat_list = self._list_teams({}, ctx=self.ctx)
         self.assertTrue(root_chat_list.get("ok"), root_chat_list)
         root_list_blocks, _ = chat_a2ui.blocks_for_tool("list_teams", root_chat_list, "p483")
@@ -1546,6 +1619,107 @@ class TeamDirectory483Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(b1_keys["k-b1-team"].get("subject_id"), "tm-b1")
         self._assert_no_secrets(root_detail)
         self._assert_no_secrets(root_chat)
+
+
+    async def test_ac3_team_detail_timeline_restricted_no_out_of_scope_project_or_key_ids(self):
+        # 设计补充（a65555e7）时间线行：沿用 #136/#143 既有规则、不新增字段；受限角色团队详情
+        # timeline 的变更/用量事件不出现范围外项目/密钥编号；平台超管保持既有字段与原始展示。
+        # 本用例只在临时库内追加时间线夹具（不改既有用例样本）；时间戳相对当前时刻生成。
+        ts_on = (self.now - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ts_cross = (self.now - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ts_visible_change = (self.now - timedelta(minutes=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        conn = sqlite3.connect(self.usage)
+        conn.executescript(
+            """
+            CREATE TABLE usage_events (
+                request_id TEXT, ts TEXT, model TEXT, status_code INTEGER,
+                tokens_in INTEGER, tokens_out INTEGER, virtual_key_id TEXT,
+                team_id TEXT, org_id TEXT, project_id TEXT
+            );
+            """
+        )
+        conn.executemany(
+            "INSERT INTO usage_events (request_id, ts, model, status_code, tokens_in, tokens_out, "
+            "virtual_key_id, team_id, org_id, project_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            [
+                ("req-on-483", ts_on, "m-alpha", 200, 10, 5, "k-a1-on", "tm-a1", "org-a", "p-a1-on"),
+                ("req-cross-483", ts_cross, "m-alpha", 200, 1, 1, "k-b1-on", "tm-a1", "org-b", "p-b1-on"),
+            ],
+        )
+        conn.commit()
+        conn.close()
+        conn = sqlite3.connect(self.registry)
+        conn.executemany(
+            "INSERT INTO admin_changes (change_id, payload_sha256, ts, actor, source_ip, reason, ops_json, "
+            "result, category, scope, detail, changes_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            [
+                ("c-a1-visible-483", "", ts_visible_change, "root", "", "团队变更",
+                 '[{"op":"team.upsert","id":"tm-a1"}]', "applied", "permission", "org-a", "",
+                 '[{"op":"team.upsert","id":"tm-a1"}]'),
+                ("c-cross-org-483", "", ts_cross, "root", "", "跨组织团队变更",
+                 '[{"op":"key.rotate","id":"tm-a1","key_id":"k-b1-on","project_id":"p-b1-on"}]',
+                 "applied", "permission", "org-b", "",
+                 '[{"op":"key.rotate","id":"tm-a1"}]'),
+            ],
+        )
+        conn.commit()
+        conn.close()
+
+        change_event_keys = {"source", "ts", "change_id", "category", "actor", "reason", "result", "ops"}
+        usage_event_keys = {"source", "ts", "request_id", "model", "status_code", "tokens_in",
+                            "tokens_out", "virtual_key_id"}
+
+        # 绑定组织管理员 org-a：仅本组织事件；跨组织事件与范围外编号不出现。
+        self._use("org_admin_a")
+        _, detail = await self._get_json("/api/teams/tm-a1")
+        timeline = detail["timeline"]
+        change_events = [e for e in timeline if e.get("source") == "change"]
+        usage_events = [e for e in timeline if e.get("source") == "usage"]
+        self.assertEqual({e["change_id"] for e in change_events}, {"c-a1-visible-483"})
+        self.assertEqual({e["request_id"] for e in usage_events}, {"req-on-483"})
+        for event in change_events:
+            self.assertEqual(set(event), change_event_keys, "变更事件沿用既有字段，不新增字段")
+            self.assertEqual(event["ops"], ["team.upsert"])
+        for event in usage_events:
+            self.assertEqual(set(event), usage_event_keys, "用量事件沿用既有字段，不新增字段")
+            self.assertNotIn("project_id", event)
+        timeline_text = json.dumps(timeline, ensure_ascii=False)
+        for marker in ("p-b1-on", "k-b1-on", "req-cross-483", "c-cross-org-483", '"key_id"', '"project_id"'):
+            self.assertNotIn(marker, timeline_text, "受限角色时间线不出现范围外项目/密钥编号或新增字段")
+
+        # 组织成员/团队管理员/内部成员无 audit.read 与 usage.events.read：不返回变更/用量事件，零外泄。
+        for name in ("org_member_a", "team_admin_a", "internal_member_a"):
+            with self.subTest(account=name):
+                self._use(name)
+                _, member_detail = await self._get_json("/api/teams/tm-a1")
+                member_timeline = member_detail["timeline"]
+                self.assertFalse(
+                    [e for e in member_timeline if e.get("source") in ("change", "usage")],
+                    "无审计/用量事件权限的受限角色不返回变更与用量事件",
+                )
+                member_text = json.dumps(member_timeline, ensure_ascii=False)
+                for marker in ("p-b1-on", "p-a2-on", "k-b1-on", "k-a1-offproj",
+                               "req-cross-483", "c-cross-org-483"):
+                    self.assertNotIn(marker, member_text)
+
+        # 平台超管：既有字段原样返回，raw 展示跨组织事件且不新增 project_id 等字段。
+        self._use_root()
+        _, root_detail = await self._get_json("/api/teams/tm-a1")
+        root_timeline = root_detail["timeline"]
+        root_changes = {e["change_id"]: e for e in root_timeline if e.get("source") == "change"}
+        root_usage = {e["request_id"]: e for e in root_timeline if e.get("source") == "usage"}
+        self.assertIn("c-a1-visible-483", root_changes)
+        self.assertIn("c-cross-org-483", root_changes)
+        self.assertIn("req-on-483", root_usage)
+        self.assertIn("req-cross-483", root_usage)
+        self.assertEqual(set(root_changes["c-cross-org-483"]), change_event_keys)
+        self.assertEqual(root_changes["c-cross-org-483"]["ops"], ["key.rotate"],
+                         "变更事件只给 op 名，不带出 key_id/project_id")
+        self.assertEqual(set(root_usage["req-cross-483"]), usage_event_keys)
+        self.assertEqual(root_usage["req-cross-483"]["virtual_key_id"], "k-b1-on",
+                         "平台超管保持既有原始事件字段")
+        self.assertNotIn("project_id", root_usage["req-cross-483"])
+        self._assert_no_secrets(root_detail)
 
 
 if __name__ == "__main__":

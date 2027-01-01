@@ -221,30 +221,7 @@ where
                 .await?;
         }
         Op::OrgDelete { id } => {
-            let exists = sqlx::query("SELECT 1 FROM organizations WHERE id = ?1")
-                .bind(id)
-                .fetch_optional(&mut *conn)
-                .await?;
-            if exists.is_none() {
-                return Err(sqlx::Error::Protocol(format!(
-                    "{REJECTED_PREFIX}组织不存在：{id}"
-                )));
-            }
-            for (table, column, label) in [
-                ("organization_memberships", "organization_id", "成员关系"),
-                ("teams", "organization_id", "团队"),
-                ("virtual_keys", "organization_id", "密钥"),
-            ] {
-                if count_refs(&mut *conn, table, column, id).await? > 0 {
-                    return Err(sqlx::Error::Protocol(format!(
-                        "{REJECTED_PREFIX}组织下还有{label}引用，先清理再删除：{id}"
-                    )));
-                }
-            }
-            sqlx::query(ORG_DELETE_SQL)
-                .bind(id)
-                .execute(&mut *conn)
-                .await?;
+            apply_org_delete_row(&mut *conn, id, display, None).await?;
         }
         Op::UserUpsert {
             id,
@@ -1337,10 +1314,10 @@ where
                 return Ok(report);
             }
         }
-        // 被拒绝的变更没有落到数据上，所以没有改前改后
-        Audit::new(doc, &hash, &category, "[]", "rejected")
-            .insert(&mut conn, true)
-            .await?;
+        // 被拒绝的变更没有落到数据上，所以没有改前改后；detail 写明可读拒绝原因（#481）
+        let mut audit = Audit::new(doc, &hash, &category, "[]", "rejected");
+        audit.detail = rejection_detail(&report.errors);
+        audit.insert(&mut conn, true).await?;
         report.exit_code = EXIT_INVALID;
         report.reload_required = false;
         return Ok(report);

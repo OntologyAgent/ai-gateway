@@ -558,11 +558,25 @@ pub(super) enum KeysWrite {
 }
 
 /// `issued` 是 `plan_keys` 定下来的签发材料，与 `doc.ops` 按下标对应——签发操作缺了它写不进去。
+/// 只要写入结果、不要组织删除审计材料时的入口（测试与旧调用点用）。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) async fn write_keys(
     keys: &SqlitePool,
     doc: &ChangeDoc,
     display: DisplayColumns,
     issued: &[Option<KeyDraft>],
+) -> KeysWrite {
+    let mut audits: Vec<Option<OrgDeleteAudit>> = vec![None; doc.ops.len()];
+    write_keys_with_audit(keys, doc, display, issued, &mut audits).await
+}
+
+/// 同 [`write_keys`]，另外收集组织删除时事务内取到的删除前快照与成员影响面（审计用）。
+async fn write_keys_with_audit(
+    keys: &SqlitePool,
+    doc: &ChangeDoc,
+    display: DisplayColumns,
+    issued: &[Option<KeyDraft>],
+    audits: &mut [Option<OrgDeleteAudit>],
 ) -> KeysWrite {
     let mut conn = match keys.acquire().await {
         Ok(conn) => conn,
@@ -576,7 +590,13 @@ pub(super) async fn write_keys(
     }
     for (index, op) in doc.ops.iter().enumerate() {
         let issued = issued.get(index).and_then(Option::as_ref);
-        if let Err(error) = apply_op(&mut conn, op, display, issued, &doc.actor).await {
+        let result = match op {
+            Op::OrgDelete { id } => {
+                apply_org_delete_row(&mut conn, id, display, audits.get_mut(index)).await
+            }
+            _ => apply_op(&mut conn, op, display, issued, &doc.actor).await,
+        };
+        if let Err(error) = result {
             let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
             return match error {
                 sqlx::Error::Protocol(message) => match message.strip_prefix(REJECTED_PREFIX) {
@@ -591,6 +611,24 @@ pub(super) async fn write_keys(
         Ok(_) => KeysWrite::Ok,
         Err(error) => KeysWrite::Io(error),
     }
+}
+
+/// 成功审计的 changes_json：组织删除条目写删除前快照与成员影响面（不再写旧 diff），其余条目照旧。
+fn audit_changes(changes: &[Change], org_audits: &[Option<OrgDeleteAudit>]) -> serde_json::Value {
+    let mut entries = key_changes(changes);
+    if let Some(items) = entries.as_array_mut() {
+        for (entry, audit) in items.iter_mut().zip(org_audits.iter()) {
+            if let Some(audit) = audit {
+                *entry = serde_json::json!({
+                    "op": "org.delete",
+                    "id": audit.id,
+                    "snapshot": audit.snapshot,
+                    "member_impact": audit.member_impact,
+                });
+            }
+        }
+    }
+    entries
 }
 
 /// 审计表里这个变更号的那一行：(内容哈希, 结果)。没有就是 None。
@@ -847,10 +885,10 @@ pub(super) async fn apply_keys(
                 return Ok(report);
             }
         }
-        // 被拒绝的变更没有落到数据上，所以没有改前改后
-        Audit::new(doc, &hash, &category, "[]", "rejected")
-            .insert(&mut conn, true)
-            .await?;
+        // 被拒绝的变更没有落到数据上，所以没有改前改后；detail 写明可读拒绝原因（#481）
+        let mut audit = Audit::new(doc, &hash, &category, "[]", "rejected");
+        audit.detail = rejection_detail(&report.errors);
+        audit.insert(&mut conn, true).await?;
         report.exit_code = EXIT_INVALID;
         return Ok(report);
     }
@@ -895,7 +933,8 @@ pub(super) async fn apply_keys(
         }
     }
 
-    match write_keys(keys, doc, display, &issued).await {
+    let mut org_audits: Vec<Option<OrgDeleteAudit>> = vec![None; doc.ops.len()];
+    match write_keys_with_audit(keys, doc, display, &issued, &mut org_audits).await {
         KeysWrite::Ok => {}
         KeysWrite::Rejected(message) => {
             // 只有并发才会走到：另一个进程刚把同一份变更签完（或签完数据、还没记审计就挂了）。
@@ -910,9 +949,9 @@ pub(super) async fn apply_keys(
             report.errors.push(message);
             report.ok = false;
             report.exit_code = EXIT_INVALID;
-            Audit::new(doc, &hash, &category, "[]", "rejected")
-                .overwrite(&mut conn)
-                .await?;
+            let mut audit = Audit::new(doc, &hash, &category, "[]", "rejected");
+            audit.detail = rejection_detail(&report.errors);
+            audit.overwrite(&mut conn).await?;
             return Ok(report);
         }
         KeysWrite::Io(error) => {
@@ -924,7 +963,7 @@ pub(super) async fn apply_keys(
         }
     }
 
-    let mut audit_changes = key_changes(&report.changes);
+    let mut audit_changes = audit_changes(&report.changes, &org_audits);
     attach_cascade_key_ids(&mut audit_changes, &cascade_ids);
     let changes_json = serde_json::to_string(&audit_changes).unwrap_or_else(|_| "[]".into());
     Audit::new(doc, &hash, &category, &changes_json, result)

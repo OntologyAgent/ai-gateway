@@ -111,6 +111,9 @@ export async function fetchOrganizationDetail(id: string): Promise<OrganizationD
   }
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string; detail?: string };
+    if (res.status === 404 || body.error === "organization_not_found") {
+      throw new Error("未找到该组织");
+    }
     throw new Error(body.detail || body.error || `HTTP ${res.status}`);
   }
   return (await res.json()) as OrganizationDetailPayload;

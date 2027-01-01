@@ -607,6 +607,113 @@ class ProjectMaintenance143Tests(PortalTestBase):
             self.assertEqual(row["project_count"], sum(1 for p_row in root_org["projects"] if p_row["team_id"] == team_id), team_id)
         self.assertEqual(root_teams["tm-a"]["key_count"], 6)
 
+    async def test_ac4_teams_orgs_list_counts_and_org_detail_embedded_keys_match_visible(self):
+        # D-2 回归：/api/teams 列表、/api/organizations 列表受限角色计数按可见密钥/展示范围重算；
+        # 组织详情内嵌 keys 与当前角色可见密钥口径一致，不泄露隐藏密钥的存在性、编号与计数。
+        async def teams_by_id() -> dict:
+            return {row["id"]: row for row in (await self._get_json("/api/teams"))["teams"]}
+
+        async def orgs_by_id() -> dict:
+            return {row["id"]: row for row in (await self._get_json("/api/organizations"))["organizations"]}
+
+        async def projects_by_team() -> dict:
+            counts: dict[str, int] = {}
+            for row in (await self._get_json("/api/projects"))["projects"]:
+                team_id = row.get("team_id")
+                if team_id:
+                    counts[team_id] = counts.get(team_id, 0) + 1
+            return counts
+
+        # 外部组织成员（org-a org_member + tm-a user）：列表计数只计可见密钥与展示范围项目
+        self.use_account(self.org_member_team_a, "external")
+        teams = await teams_by_id()
+        projects_per_team = await projects_by_team()
+        for team_id, row in teams.items():
+            visible_team_keys = await self._visible_key_ids(team=team_id)
+            self.assertEqual(row["key_count"], len(visible_team_keys), f"受限成员 teams 列表 {team_id} key_count 只计可见密钥")
+            self.assertEqual(row["project_count"], projects_per_team.get(team_id, 0), f"受限成员 teams 列表 {team_id} project_count 按展示范围")
+        self.assertEqual(teams["tm-a"]["key_count"], 3)
+        self.assertEqual(teams["tm-a"]["project_count"], 2)
+        self.assertEqual(teams["tm-c"]["key_count"], 0)
+        self.assertEqual(teams["tm-c"]["project_count"], 0)
+        self.assertEqual(teams["tm-off"]["key_count"], 0)
+        self.assertEqual(teams["tm-off"]["project_count"], 0)
+        orgs = await orgs_by_id()
+        self.assertEqual(orgs["org-a"]["key_count"], 3)
+        self.assertEqual(orgs["org-a"]["enabled_key_count"], 3)
+        detail = await self._get_json("/api/organizations/org-a")
+        embedded_key_ids = {row["id"] for row in detail["keys"]}
+        self.assertEqual(embedded_key_ids, await self._visible_key_ids(), "组织成员组织详情内嵌 keys 与可见密钥列表一致")
+        self.assertEqual(embedded_key_ids, {"k-a", "k-a2", "k-a-nullorg"})
+        for hidden in ("k-team-only", "k-other-org-on-pa", "k-a-off"):
+            self.assertNotIn(hidden, embedded_key_ids, "组织成员内嵌 keys 不泄露不可见密钥编号")
+
+        # 团队管理员（tm-a admin）：组织与团队列表计数按可见口径
+        self.use_account(self.team_admin_a, "external")
+        teams = await teams_by_id()
+        projects_per_team = await projects_by_team()
+        for team_id, row in teams.items():
+            self.assertEqual(row["key_count"], len(await self._visible_key_ids(team=team_id)), team_id)
+            self.assertEqual(row["project_count"], projects_per_team.get(team_id, 0), team_id)
+        self.assertEqual(teams["tm-a"]["key_count"], 5)
+        self.assertEqual(teams["tm-a"]["project_count"], 2)
+        orgs = await orgs_by_id()
+        self.assertEqual(orgs["org-a"]["key_count"], 5)
+        self.assertEqual(orgs["org-a"]["enabled_key_count"], 5)
+        detail = await self._get_json("/api/organizations/org-a")
+        self.assertEqual({row["id"] for row in detail["keys"]}, await self._visible_key_ids())
+        self.assertNotIn("k-other-org-on-pa", {row["id"] for row in detail["keys"]})
+
+        # 绑定组织管理员（org-a）：跨组织密钥编号不进入计数与内嵌 keys
+        self.use_account(self.org_admin_a, "external")
+        teams = await teams_by_id()
+        projects_per_team = await projects_by_team()
+        for team_id, row in teams.items():
+            self.assertEqual(row["key_count"], len(await self._visible_key_ids(team=team_id)), team_id)
+            self.assertEqual(row["project_count"], projects_per_team.get(team_id, 0), team_id)
+        self.assertEqual(teams["tm-a"]["key_count"], 5)
+        self.assertEqual(teams["tm-a"]["project_count"], 2)
+        self.assertEqual(teams["tm-c"]["key_count"], 1)
+        self.assertEqual(teams["tm-c"]["project_count"], 1)
+        orgs = await orgs_by_id()
+        self.assertEqual(orgs["org-a"]["key_count"], 6)
+        self.assertEqual(orgs["org-a"]["enabled_key_count"], 6)
+        admin_detail = await self._get_json("/api/organizations/org-a")
+        admin_keys = {row["id"] for row in admin_detail["keys"]}
+        self.assertEqual(admin_keys, await self._visible_key_ids())
+        self.assertEqual(len(admin_keys), 6)
+        self.assertNotIn("k-other-org-on-pa", admin_keys, "跨组织编号密钥不进入组织管理员内嵌 keys")
+
+        # 绑定组织管理员（org-b）：只看到本组织计数
+        self.use_account(self.org_admin_b, "external")
+        orgs = await orgs_by_id()
+        self.assertEqual(set(orgs), {"org-b"})
+        self.assertEqual(orgs["org-b"]["key_count"], 2)
+        self.assertEqual(orgs["org-b"]["enabled_key_count"], 2)
+
+        # 平台超管：全量原始口径不回归
+        self.use_account(self.root_id, "internal")
+        teams = await teams_by_id()
+        projects_per_team = await projects_by_team()
+        for team_id, row in teams.items():
+            self.assertEqual(row["key_count"], len(await self._visible_key_ids(team=team_id)), team_id)
+            self.assertEqual(row["project_count"], projects_per_team.get(team_id, 0), team_id)
+        self.assertEqual(teams["tm-a"]["key_count"], 6)
+        self.assertEqual(teams["tm-a"]["project_count"], 2)
+        self.assertEqual(teams["tm-c"]["key_count"], 1)
+        self.assertEqual(teams["tm-c"]["project_count"], 1)
+        self.assertEqual(teams["tm-off"]["key_count"], 0)
+        self.assertEqual(teams["tm-off"]["project_count"], 1)
+        orgs = await orgs_by_id()
+        self.assertEqual(orgs["org-a"]["key_count"], 6)
+        self.assertEqual(orgs["org-a"]["enabled_key_count"], 6)
+        self.assertEqual(orgs["org-b"]["key_count"], 2)
+        self.assertEqual(orgs["org-b"]["enabled_key_count"], 2)
+        root_detail = await self._get_json("/api/organizations/org-a")
+        root_keys = {row["id"] for row in root_detail["keys"]}
+        self.assertEqual(root_keys, {"k-a", "k-a2", "k-a-nullorg", "k-a-off", "k-team-only", "k-c", "k-other-org-on-pa"})
+        self.assertEqual(len(root_keys), 7)
+
     async def test_ac2_project_maintenance_models_status_and_reauth_zero_change(self):
         self.use_account(self.root_id, "internal")
         # 模型保留/清空预填与不存在模型预览拒绝

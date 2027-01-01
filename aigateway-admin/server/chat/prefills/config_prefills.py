@@ -241,6 +241,23 @@ def prefill_dictionary_disable(args: dict) -> tuple[dict | None, str | None]:
     }, None
 
 
+def _org_has_cost_center_column() -> tuple[bool, str | None]:
+    """身份库 organizations 表有没有 cost_center 列；旧库缺列时预填不伪造该键。"""
+    main = _admin()
+    path = main.KEYS_DB or ""
+    if not path or not Path(path).exists():
+        return False, "管理面没有接身份库"
+    try:
+        conn = _ro(path)
+        try:
+            present = main._optional_columns(conn, "organizations", ("cost_center",))
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return False, "身份库读不了（%s）" % type(exc).__name__
+    return ("cost_center" in present), None
+
+
 def prefill_org_upsert(args: dict) -> tuple[dict | None, str | None]:
     org_id = str(args.get("id") or "").strip()
     if not org_id:
@@ -249,15 +266,21 @@ def prefill_org_upsert(args: dict) -> tuple[dict | None, str | None]:
     if err:
         return None, err
     if row:
-        row["cost_center"] = row.get("cost_center") or ""
+        if "cost_center" in row:
+            row["cost_center"] = row.get("cost_center") or ""
         return row, None
-    return {
+    has_cost_center, err = _org_has_cost_center_column()
+    if err:
+        return None, err
+    values: dict = {
         "id": org_id,
         "kind": "internal",
         "enabled": True,
         "name": "",
-        "cost_center": "",
-    }, None
+    }
+    if has_cost_center:
+        values["cost_center"] = ""
+    return values, None
 
 
 def prefill_org_disable(args: dict) -> tuple[dict | None, str | None]:

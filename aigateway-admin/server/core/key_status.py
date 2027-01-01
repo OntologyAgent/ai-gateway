@@ -14,6 +14,35 @@ from server.core.read_helpers import (
     _rfc3339_unix,
 )
 
+# 密钥展示状态全集（与页面 keyStatusLabel 同口径）：对话 list_keys 的 status 筛选只接受这些值。
+KEY_STATUSES = (
+    "active",
+    "revoked",
+    "blocked",
+    "expired",
+    "expiry_invalid",
+    "subject_disabled",
+    "org_disabled",
+    "subject_missing",
+    "org_missing",
+    "key_owner_missing",
+    "service_account_invalid",
+    "user_missing",
+    "user_disabled",
+    "team_missing",
+    "team_disabled",
+    "project_missing",
+    "project_disabled",
+    "project_team_mismatch",
+    "agent_missing",
+    "agent_disabled",
+    "organization_team_mismatch",
+    "org_member_missing",
+    "org_member_disabled",
+    "team_member_missing",
+    "team_member_disabled",
+)
+
 # 近况查询里 IN 列表的上限：SQLite 默认一行最多 999 个绑定参数，留出余量
 _KEY_USAGE_LOOKUP_MAX = 500
 

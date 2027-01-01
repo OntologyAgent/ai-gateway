@@ -33,7 +33,38 @@ export function orgKindText(kind: string | null | undefined): string {
   return orgKindLabel[kind ?? ""] ?? kind ?? "未知";
 }
 
-const BASE = import.meta.env.VITE_ADMIN_API_BASE ?? "";
+/** 成本中心进 org.upsert 的口径：空串/缺省＝清空（省略字段）；仅空白原样带入交网关拒绝；其他 trim。 */
+export function orgCostCenterForOp(raw: string | null | undefined): string | undefined {
+  if (raw === null || raw === undefined || raw === "") return undefined;
+  if (raw.trim() === "") return raw;
+  return raw.trim();
+}
+
+/** 详情展示成本中心：接口缺 cost_center 键（旧库）返回 null 不展示；有列未填或清空显示 —。 */
+export function orgCostCenterDisplay(organization: Pick<Organization, "cost_center"> | null | undefined): string | null {
+  if (!organization || organization.cost_center === undefined) return null;
+  return organization.cost_center || "—";
+}
+
+/** 列表是否显示成本中心列：非空表按行里有没有该键；空表看结构报告里 organizations 的列清单；取不到回退显示。 */
+export function orgHasCostCenterColumn(
+  rows: Organization[],
+  schemaState: { kind?: string; info?: { keys?: { tables?: { name?: string; columns?: string[] }[] } } } | null | undefined,
+): boolean {
+  if (rows.length > 0) return rows.some((row) => row.cost_center !== undefined);
+  if (schemaState?.kind === "ok") {
+    const tables = schemaState.info?.keys?.tables;
+    if (Array.isArray(tables)) {
+      const organizations = tables.find((table) => table.name === "organizations");
+      if (organizations && Array.isArray(organizations.columns)) {
+        return organizations.columns.includes("cost_center");
+      }
+    }
+  }
+  return true;
+}
+
+const BASE = import.meta.env?.VITE_ADMIN_API_BASE ?? "";
 
 export async function fetchOrganizations(): Promise<OrganizationsPayload> {
   const res = await fetch(`${BASE}/api/organizations`, { headers: { Accept: "application/json" } });

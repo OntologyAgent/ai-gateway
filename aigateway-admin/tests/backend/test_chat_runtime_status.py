@@ -757,7 +757,9 @@ class ChatRuntimeStatusTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(tool_row["at"], page_row["ts"], role)
                 self.assertEqual(tool_row["ops"], self._page_ops(page_row.get("ops")), role)
 
-            tool_keys = chat_routes.run_tool("list_keys", {}, role=role)
+            tool_keys = chat_routes.run_tool(
+                "list_keys", {}, role=role, account_id=self.ctx["account_id"]
+            )
             self.assertTrue(tool_keys["ok"], (role, tool_keys))
             page_keys = await self.client.get("/api/keys")
             self.assertEqual(page_keys.status_code, 200, (role, page_keys.text))
@@ -789,10 +791,13 @@ class ChatRuntimeStatusTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(diag, [])
             block_text = json.dumps(blocks, ensure_ascii=False)
             self.assertNotIn(HASH_SENTINEL_PREFIX, block_text)
+            columns = blocks[0]["columns"]
+            status_col = columns.index("状态")
+            expiry_col = columns.index("到期")
             rows_by_key = {row[0]: row for row in blocks[0]["rows"]}
-            self.assertEqual(rows_by_key["agw-exp"][3], "已过期")
-            self.assertEqual(rows_by_key["agw-soo"][4], SOON)
-            self.assertEqual(rows_by_key["agw-rev"][3], "已吊销")
+            self.assertEqual(rows_by_key["agw-exp"][status_col], "已过期")
+            self.assertEqual(rows_by_key["agw-soo"][expiry_col], SOON)
+            self.assertEqual(rows_by_key["agw-rev"][status_col], "已吊销")
 
     async def test_ac2_list_keys_truncation_hint_present_in_tool_summary_and_result(self) -> None:
         conn = sqlite3.connect(self.keys)
@@ -809,7 +814,7 @@ class ChatRuntimeStatusTests(unittest.IsolatedAsyncioTestCase):
         conn.commit()
         conn.close()
 
-        result = chat_tools.tool_list_keys({})
+        result = chat_tools.tool_list_keys({}, self.ctx)
         self.assertTrue(result["ok"], result)
         self.assertEqual(len(result["keys"]), 50, "不扩大条数上限")
         self.assertEqual(result["total"], 64)

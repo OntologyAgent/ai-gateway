@@ -327,6 +327,7 @@ export async function fetchUsageSpend(params: {
   toDay?: string;
   groupBy: string;
   limit?: number;
+  filters?: UsageAggregateFilter;
 }): Promise<UsageSpend> {
   const query = new URLSearchParams({
     group_by: params.groupBy,
@@ -337,6 +338,9 @@ export async function fetchUsageSpend(params: {
     query.set("to_day", params.toDay);
   } else {
     query.set("window_days", String(params.windowDays ?? 1));
+  }
+  for (const [name, value] of Object.entries(params.filters ?? {})) {
+    if (value) query.set(name, value);
   }
   return (await get("/api/usage/spend?" + query.toString())) as UsageSpend;
 }

@@ -12,9 +12,16 @@ import { KeyFormSheet } from "@/components/app/KeyFormSheet";
 import { OneTimeKeyCard } from "@/components/app/OneTimeKeyCard";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { fetchProjectDetail, type ProjectDetailPayload } from "@/lib/identity";
+import { fetchProjectDetail, fetchTeamDetail, type ProjectDetailPayload } from "@/lib/identity";
+import { fetchOrganizationDetail } from "@/lib/organizations";
 import { fetchGatewaySchema } from "@/lib/gateway";
 import { useCan } from "@/lib/permissions";
+import {
+  projectEnableBlocked,
+  projectEnableHint,
+  projectIssueKeyAllowed,
+  projectModelsText,
+} from "@/lib/projectMaintenance";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; form?: { kind: string; values: Record<string, unknown> }; issuing?: boolean; label?: string; deleting?: boolean };
 
@@ -30,13 +37,33 @@ export function ProjectDetail() {
   const [formOpen, setFormOpen] = useState(false);
   const [keyFormOpen, setKeyFormOpen] = useState(false);
   const [expirySupported, setExpirySupported] = useState<boolean | null>(null);
+  const [teamModels, setTeamModels] = useState<string[] | null>(null);
+  const [orgModels, setOrgModels] = useState<string[] | null>(null);
   const [issued, setIssued] = useState<{ secret: string; label: string } | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
 
   const load = useCallback(() => {
     setLoading(true);
     fetchProjectDetail(id)
-      .then((payload) => { setData(payload); setError(null); })
+      .then((payload) => {
+        setData(payload);
+        setError(null);
+        const { team_id: teamId, organization_id: orgId } = payload.project;
+        if (teamId) {
+          fetchTeamDetail(teamId)
+            .then((teamPayload) => setTeamModels(teamPayload.team.models ?? null))
+            .catch(() => setTeamModels(null));
+        } else {
+          setTeamModels(null);
+        }
+        if (orgId) {
+          fetchOrganizationDetail(orgId)
+            .then((orgPayload) => setOrgModels(orgPayload.organization.models ?? null))
+            .catch(() => setOrgModels(null));
+        } else {
+          setOrgModels(null);
+        }
+      })
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false));
   }, [id]);
@@ -80,20 +107,23 @@ export function ProjectDetail() {
             {project.team_id ? (
               <Link to={`/teams/${encodeURIComponent(project.team_id)}`} className="text-primary hover:underline">{project.team_name ?? project.team_id}</Link>
             ) : "未归属团队"}{" "}· {project.organization_id ?? "—"}
-            {project.models && project.models.length > 0 ? " · 模型限制：" + project.models.join("、") : ""}
+            {" · 模型限制：" + projectModelsText(project.models)}
           </p>
+          {projectEnableHint(project) ? (
+            <p className="mt-1 text-[length:var(--text-caption)] text-warn">{projectEnableHint(project)}</p>
+          ) : null}
         </div>
         {canWrite ? (
           <div className="ml-auto flex items-center gap-2">
-            {canKeyWrite && project.team_id ? (
+            {projectIssueKeyAllowed({ canProjectWrite: canWrite, canKeyWrite, hasTeam: Boolean(project.team_id) }) ? (
               <Button variant="outline" className="h-8.5" onClick={() => setKeyFormOpen(true)}>签发项目密钥</Button>
             ) : null}
             <Button variant="outline" className="h-8.5" onClick={() => setFormOpen(true)}>编辑项目</Button>
             <Button
               variant="ghost"
               className="h-8.5 text-warn disabled:cursor-not-allowed disabled:opacity-45"
-              disabled={!project.enabled && !project.team_id}
-              title={!project.enabled && !project.team_id ? "未归属团队：先编辑补选所属团队再启用" : undefined}
+              disabled={projectEnableBlocked(project)}
+              title={projectEnableHint(project) || undefined}
               onClick={toggle}
             >
               {project.enabled ? "停用" : "启用"}
@@ -168,6 +198,7 @@ export function ProjectDetail() {
         initialGrantType="service_account"
         fixedTeamId={project.team_id ?? undefined}
         fixedProjectId={project.id}
+        modelLimits={{ project: project.models ?? null, team: teamModels, org: orgModels }}
         onSubmit={(ops, form) => {
           const label = "项目 " + project.id + " 服务账号";
           setKeyFormOpen(false);

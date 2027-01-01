@@ -424,9 +424,17 @@ async def organization_detail(request: Request, org_id: str) -> JSONResponse:
     if not main.bindings_module.can_see_org(scope, org_id):
         return JSONResponse({"error": "organization_not_found"}, status_code=404)
     allowed_projects = scope.get("projects") if not scope.get("unrestricted") else None
+    if not scope.get("unrestricted"):
+        if "display_project_ids" in scope:
+            display_ids = set(scope.get("display_project_ids") or [])
+        elif allowed_projects is not None:
+            display_ids = set(allowed_projects)
+        else:
+            display_ids = None
+        if display_ids is not None:
+            projects = [row for row in projects if row["id"] in display_ids]
     if allowed_projects is not None:
         allowed = set(allowed_projects)
-        projects = [row for row in projects if row["id"] in allowed]
         keys = [
             row
             for row in keys
@@ -568,6 +576,24 @@ async def usage_summary_window(
     return JSONResponse({"sampled_at": main._now_iso(), **body})
 
 
+def _usage_filters(main, scope, query: dict) -> dict:
+    """合并查询过滤与数据范围：同一维度取交集，范围外查询落空（不返回范围外数据）。"""
+    merged = {key: value for key, value in query.items() if value not in (None, "")}
+    for key, scoped in main.bindings_module.scope_filters(scope).items():
+        if scoped == "__no_permission__":
+            merged[key] = scoped
+            continue
+        if key not in merged:
+            merged[key] = scoped
+            continue
+        query_values = merged[key] if isinstance(merged[key], (list, tuple, set)) else [merged[key]]
+        scoped_values = scoped if isinstance(scoped, (list, tuple, set)) else [scoped]
+        scoped_set = {str(item) for item in scoped_values if str(item)}
+        common = [str(item) for item in query_values if str(item) and str(item) in scoped_set]
+        merged[key] = common if common else ["__no_permission__"]
+    return merged
+
+
 @router.get("/api/usage/aggregate")
 async def usage_aggregate(
     request: Request,
@@ -599,7 +625,7 @@ async def usage_aggregate(
         "key": key, "user": user, "team": team, "agent": agent,
         "model": model, "provider": provider, "status": status,
     }
-    filters.update(main.bindings_module.scope_filters(scope))
+    filters = _usage_filters(main, scope, filters)
     try:
         body = main.aggregate_usage(
             main.USAGE_DB,
@@ -625,6 +651,16 @@ async def usage_spend(
     from_day: str | None = None,
     to_day: str | None = None,
     group_by: str | None = None,
+    org: str | None = None,
+    project: str | None = None,
+    application: str | None = None,
+    key: str | None = None,
+    user: str | None = None,
+    team: str | None = None,
+    agent: str | None = None,
+    model: str | None = None,
+    provider: str | None = None,
+    status: str | None = None,
     limit: str | None = None,
 ) -> JSONResponse:
     """花费估算 Top 榜：按单一维度聚合 usage_daily 并用最新模型价格估算花费，只读。"""
@@ -635,6 +671,12 @@ async def usage_spend(
     scope = main.bindings_module.scope_for_ctx(main, ctx)
     from server.system import catalog_governance as catalog_governance
 
+    filters = {
+        "org": org, "project": project, "application": application,
+        "key": key, "user": user, "team": team, "agent": agent,
+        "model": model, "provider": provider, "status": status,
+    }
+    filters = _usage_filters(main, scope, filters)
     try:
         body = catalog_governance.spend_breakdown(
             main.USAGE_DB,
@@ -644,7 +686,7 @@ async def usage_spend(
             from_day=from_day,
             to_day=to_day,
             group_by=group_by if group_by not in (None, "") else "agent",
-            filters=main.bindings_module.scope_filters(scope),
+            filters=filters,
             limit=10 if limit in (None, "") else limit,
             offset_minutes=main._usage_offset_minutes(),
             registry_db=main.REGISTRY_DB,
@@ -1145,16 +1187,6 @@ def _team_visibility_ok(scope, organization_id: str | None) -> bool:
     if scope.get("unrestricted"):
         return True
     return scope_bindings_ok(scope, organization_id)
-
-
-def _project_visibility_ok(scope, project_id: str, organization_id: str | None) -> bool:
-    from server.auth import bindings as bindings_module
-
-    if scope.get("unrestricted"):
-        return True
-    return bindings_module.can_see_org(scope, organization_id) and bindings_module.can_see_project(
-        scope, project_id
-    )
 
 
 def _load_user_bundle(main, conn):
@@ -1676,7 +1708,11 @@ async def team_detail(request: Request, team_id: str) -> JSONResponse:
             keys = [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT id, COALESCE(user_id, agent_id, team_id, '') AS subject_id, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account FROM virtual_keys WHERE team_id = ? ORDER BY id",
+                    "SELECT k.id, COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id, "
+                    "k.enabled, k.user_id, k.organization_id, k.team_id, k.project_id, k.agent_id, "
+                    "k.is_service_account, COALESCE(k.organization_id, t.organization_id) AS _org_id "
+                    "FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id "
+                    "WHERE k.team_id = ? ORDER BY k.id",
                     (team_id,),
                 ).fetchall()
             ]
@@ -1692,11 +1728,25 @@ async def team_detail(request: Request, team_id: str) -> JSONResponse:
         team["models"] = _normalize_allowed_models(team["models"])
     for member in members:
         member["enabled"] = bool(member["enabled"])
+    if not scope.get("unrestricted"):
+        if "display_project_ids" in scope:
+            display_ids = set(scope.get("display_project_ids") or [])
+            projects = [project for project in projects if project["id"] in display_ids]
+        elif scope.get("projects") is not None:
+            allowed = set(scope.get("projects") or [])
+            projects = [project for project in projects if project["id"] in allowed]
     for project in projects:
         project["enabled"] = bool(project["enabled"])
+    visible_keys = []
     for key in keys:
+        org_id = key.pop("_org_id", None)
         key["enabled"] = bool(key["enabled"])
         key["is_service_account"] = bool(key["is_service_account"])
+        if scope.get("unrestricted") or _key_row_visible(
+            main, scope, {**key, "org_id": org_id}
+        ):
+            visible_keys.append(key)
+    keys = visible_keys
     return JSONResponse(
         {
             "sampled_at": main._now_iso(),
@@ -1854,6 +1904,19 @@ async def projects(request: Request, team: str | None = None, q: str | None = No
                     "SELECT project_id, COUNT(*) AS n FROM virtual_keys WHERE project_id IS NOT NULL GROUP BY project_id"
                 ).fetchall()
             }
+            visible_key_counts: dict[str, int] = {}
+            if not scope.get("unrestricted"):
+                for row in conn.execute(
+                    "SELECT k.id, k.project_id, k.organization_id, k.team_id, "
+                    "COALESCE(k.organization_id, t.organization_id) AS org_id "
+                    "FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id "
+                    "WHERE k.project_id IS NOT NULL"
+                ).fetchall():
+                    key_row = dict(row)
+                    if _key_row_visible(main, scope, key_row):
+                        visible_key_counts[key_row["project_id"]] = (
+                            visible_key_counts.get(key_row["project_id"], 0) + 1
+                        )
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -1866,12 +1929,18 @@ async def projects(request: Request, team: str | None = None, q: str | None = No
             continue
         if needle and needle not in " ".join(str(row.get(k) or "") for k in ("id", "name", "project_alias")).lower():
             continue
-        if not _project_visibility_ok(scope, row["id"], row.get("organization_id")):
+        if not main.bindings_module.can_see_project_display(
+            scope, row["id"], row.get("organization_id")
+        ):
             continue
         row["enabled"] = bool(row["enabled"])
         if "models" in row:
             row["models"] = _normalize_allowed_models(row["models"])
-        row["key_count"] = key_counts.get(row["id"], 0)
+        row["key_count"] = (
+            key_counts.get(row["id"], 0)
+            if scope.get("unrestricted")
+            else visible_key_counts.get(row["id"], 0)
+        )
         out.append(row)
     return JSONResponse({"sampled_at": main._now_iso(), "projects": out})
 
@@ -1905,7 +1974,11 @@ async def project_detail(request: Request, project_id: str) -> JSONResponse:
             keys = [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT id, COALESCE(user_id, agent_id, team_id, '') AS subject_id, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account FROM virtual_keys WHERE project_id = ? ORDER BY id",
+                    "SELECT k.id, COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id, "
+                    "k.enabled, k.user_id, k.organization_id, k.team_id, k.project_id, k.agent_id, "
+                    "k.is_service_account, COALESCE(k.organization_id, t.organization_id) AS _org_id "
+                    "FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id "
+                    "WHERE k.project_id = ? ORDER BY k.id",
                     (project_id,),
                 ).fetchall()
             ]
@@ -1914,12 +1987,25 @@ async def project_detail(request: Request, project_id: str) -> JSONResponse:
     except sqlite3.Error as exc:
         return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
 
-    if not _project_visibility_ok(scope, project_id, project.get("organization_id")):
+    if not main.bindings_module.can_see_project_display(
+        scope, project_id, project.get("organization_id")
+    ):
         return JSONResponse({"error": "project_not_found"}, status_code=404)
     project["enabled"] = bool(project["enabled"])
+    if "models" in project:
+        project["models"] = _normalize_allowed_models(project["models"])
+    visible_keys = []
     for key in keys:
+        org_id = key.pop("_org_id", None)
         key["enabled"] = bool(key["enabled"])
         key["is_service_account"] = bool(key["is_service_account"])
+        if scope.get("unrestricted"):
+            visible_keys.append(key)
+            continue
+        visible_row = {**key, "org_id": org_id}
+        if _key_row_visible(main, scope, visible_row):
+            visible_keys.append(key)
+    keys = visible_keys
     return JSONResponse(
         {
             "sampled_at": main._now_iso(),

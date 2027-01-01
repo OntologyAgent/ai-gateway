@@ -841,9 +841,26 @@ where
                     "{REJECTED_PREFIX}项目不存在：{id}"
                 )));
             }
-            if count_refs(&mut *conn, "virtual_keys", "project_id", id).await? > 0 {
+            let key_ids: Vec<String> =
+                sqlx::query_scalar("SELECT id FROM virtual_keys WHERE project_id = ?1 ORDER BY id")
+                    .bind(id)
+                    .fetch_all(&mut *conn)
+                    .await?;
+            if !key_ids.is_empty() {
+                const LIST_LIMIT: usize = 20;
+                let listed = key_ids
+                    .iter()
+                    .take(LIST_LIMIT)
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join("、");
+                let detail = if key_ids.len() > LIST_LIMIT {
+                    format!("共 {} 把，前 {} 把：{}", key_ids.len(), LIST_LIMIT, listed)
+                } else {
+                    format!("{} 把：{}", key_ids.len(), listed)
+                };
                 return Err(sqlx::Error::Protocol(format!(
-                    "{REJECTED_PREFIX}项目下还有密钥引用，先清理再删除：{id}"
+                    "{REJECTED_PREFIX}项目下还有密钥引用（{detail}），先清理再删除：{id}"
                 )));
             }
             sqlx::query(PROJECT_DELETE_SQL)

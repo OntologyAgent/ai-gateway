@@ -13,6 +13,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TableState } from "@/components/app/TableState";
 import { fetchFormSpec, formErrorMap, validateForm, type FormSpec } from "@/lib/formValidation";
 import { buildRoutingPolicyOps } from "@/lib/routingPolicy";
+import { buildQuotaUpsertOp, emptyQuotaDraft, quotaPolicyToDraft, type QuotaDraft, type QuotaField } from "@/lib/quotaForm";
+import { formatMicrosAmount } from "@/lib/money";
 import { useCan } from "@/lib/permissions";
 import { canReadProviderBalance } from "@/lib/providerBalance";
 import { fetchKeys, type VirtualKey } from "@/lib/keys";
@@ -56,10 +58,27 @@ const MCP_POLICY_FIELDS: Array<[keyof McpPolicy, string]> = [
 ];
 
 const EMPTY_QUOTA: FormState = {
-  scope_kind: "org", scope_id: "", period: "month", max_amount_micros: "", max_tokens: "",
+  scope_kind: "org", scope_id: "", period: "month", max_amount: "", max_tokens: "",
   max_requests: "", rpm: "", tpm: "", concurrency: "", limit_mode: "soft",
   overage_action: "alert", reason: "",
 };
+
+function quotaFormFromDraft(scopeKind: string, scopeId: string, draft: QuotaDraft): FormState {
+  return {
+    scope_kind: scopeKind,
+    scope_id: scopeId,
+    period: draft.period,
+    max_amount: draft.maxAmount,
+    max_tokens: draft.maxTokens,
+    max_requests: draft.maxRequests,
+    rpm: draft.rpm,
+    tpm: draft.tpm,
+    concurrency: draft.concurrency,
+    limit_mode: draft.limitMode,
+    overage_action: draft.overageAction,
+    reason: draft.reason,
+  };
+}
 
 function numOrUndefined(value: string): number | undefined {
   const trimmed = value.trim();
@@ -93,6 +112,7 @@ export function Governance() {
   const [quotaOpen, setQuotaOpen] = useState(false);
   const [quotaForm, setQuotaForm] = useState<FormState>(EMPTY_QUOTA);
   const [quotaEditing, setQuotaEditing] = useState<QuotaPolicyRow | null>(null);
+  const [quotaErrors, setQuotaErrors] = useState<Partial<Record<QuotaField, string>>>({});
   const [routingOpen, setRoutingOpen] = useState(false);
   const [routingForm, setRoutingForm] = useState<FormState>({});
   const [routingSpec, setRoutingSpec] = useState<FormSpec | null>(null);
@@ -167,37 +187,42 @@ export function Governance() {
 
   const openQuota = (row: QuotaPolicyRow | null) => {
     setQuotaEditing(row);
+    setQuotaErrors({});
     setQuotaForm(
       row
-        ? {
-            scope_kind: row.scope_kind, scope_id: row.scope_id, period: row.period,
-            max_amount_micros: row.max_amount_micros === null ? "" : String(row.max_amount_micros),
-            max_tokens: row.max_tokens === null ? "" : String(row.max_tokens),
-            max_requests: row.max_requests === null ? "" : String(row.max_requests),
-            rpm: row.rpm === null ? "" : String(row.rpm), tpm: row.tpm === null ? "" : String(row.tpm),
-            concurrency: row.concurrency === null ? "" : String(row.concurrency),
-            limit_mode: row.limit_mode, overage_action: row.overage_action, reason: row.reason,
-          }
-        : EMPTY_QUOTA,
+        ? quotaFormFromDraft(row.scope_kind, row.scope_id, quotaPolicyToDraft(row, row.scope_kind, row.scope_id))
+        : { ...EMPTY_QUOTA },
     );
     setQuotaOpen(true);
   };
 
+  const quotaError = (field: QuotaField) =>
+    quotaErrors[field] ? (
+      <p role="alert" className="text-[length:var(--text-caption)] text-destructive">{quotaErrors[field]}</p>
+    ) : null;
+
   const submitQuota = () => {
-    const op: Record<string, unknown> = {
-      op: "quota.upsert",
-      scope_kind: quotaForm.scope_kind,
-      scope_id: quotaForm.scope_id.trim(),
-      period: quotaForm.period,
-      limit_mode: quotaForm.limit_mode,
-      overage_action: quotaForm.overage_action,
-      reason: quotaForm.reason.trim(),
+    const draft: QuotaDraft = {
+      ...emptyQuotaDraft(),
+      period: quotaForm.period ?? "month",
+      maxRequests: quotaForm.max_requests ?? "",
+      maxTokens: quotaForm.max_tokens ?? "",
+      maxAmount: quotaForm.max_amount ?? "",
+      rpm: quotaForm.rpm ?? "",
+      tpm: quotaForm.tpm ?? "",
+      concurrency: quotaForm.concurrency ?? "",
+      limitMode: quotaForm.limit_mode ?? "soft",
+      overageAction: quotaForm.overage_action ?? "alert",
+      reason: quotaForm.reason ?? "",
     };
-    for (const field of ["max_amount_micros", "max_tokens", "max_requests", "rpm", "tpm", "concurrency"]) {
-      const value = numOrUndefined(quotaForm[field]);
-      if (value !== undefined) op[field] = value;
+    const result = buildQuotaUpsertOp(quotaForm.scope_kind ?? "org", quotaForm.scope_id.trim(), draft);
+    if (!result.ok) {
+      setQuotaErrors(result.errors);
+      return;
     }
+    setQuotaErrors({});
     setQuotaOpen(false);
+    const op: Record<string, unknown> = { op: "quota.upsert", ...result.op };
     setPending({ title: "配额 " + op.scope_kind + "/" + op.scope_id, ops: [op] });
   };
 
@@ -434,11 +459,19 @@ export function Governance() {
                     <TableCell>{row.period}</TableCell>
                     <TableCell className="font-mono">{formatNumber(row.max_requests)}</TableCell>
                     <TableCell className="font-mono">{formatNumber(row.max_tokens)}</TableCell>
-                    <TableCell className="font-mono">{formatNumber(row.max_amount_micros)}</TableCell>
+                    <TableCell className="font-mono">
+                      {row.max_amount_micros === null
+                        ? "继承"
+                        : row.max_amount_micros === -1
+                          ? "不限"
+                          : row.max_amount_micros === 0
+                            ? "禁止"
+                            : formatMicrosAmount(row.max_amount_micros, "USD")}
+                    </TableCell>
                     <TableCell className="font-mono text-[length:var(--text-table)]">{formatNumber(row.rpm)} / {formatNumber(row.tpm)} / {formatNumber(row.concurrency)}</TableCell>
                     <TableCell>{row.limit_mode === "hard" ? "硬限" : "软限"} · {row.overage_action === "reject" ? "拒绝" : row.overage_action === "alert" ? "只告警" : "降级"}</TableCell>
                     <TableCell className="text-[length:var(--text-table)]">
-                      请求 {row.usage.requests} · 令牌 {row.usage.tokens} · 金额 {row.usage.spent_micros}
+                      请求 {row.usage.requests} · 令牌 {row.usage.tokens} · 金额 {formatMicrosAmount(row.usage.spent_micros, "USD")}
                       {row.used_percent !== null ? <span className="ml-1 text-warn">{row.used_percent}%</span> : null}
                     </TableCell>
                     <TableCell className="pr-4.5 text-right">
@@ -626,20 +659,20 @@ export function Governance() {
 
       <Dialog open={quotaOpen} onOpenChange={setQuotaOpen}>
         <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
-          <DialogHeader><DialogTitle>{quotaEditing ? "编辑配额策略" : "新建配额策略"}</DialogTitle><DialogDescription>留空 = 继承上级，0 = 禁止使用，-1 = 不限。硬限且超额行为为「拒绝」时网关返回 429。</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>{quotaEditing ? "编辑配额策略" : "新建配额策略"}</DialogTitle><DialogDescription>金额按美元填写（最多 6 位小数）；留空 = 继承上级（组织是顶层，表示不设组织层限制），0 = 禁止使用，-1 = 不限。组织层与密钥层保存后立即生效、不需要重载，其他作用域确认后自动重载。硬限且超额行为为「拒绝」时网关返回 429。</DialogDescription></DialogHeader>
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="space-y-1 text-[length:var(--text-table)]">范围类型<Select value={quotaForm.scope_kind} onValueChange={(v) => setQuotaForm({ ...quotaForm, scope_kind: v })}><SelectTrigger id="quota-scope-kind"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="org">组织</SelectItem><SelectItem value="project">项目</SelectItem><SelectItem value="key">密钥</SelectItem></SelectContent></Select></label>
+            <label className="space-y-1 text-[length:var(--text-table)]">范围类型<Select value={quotaForm.scope_kind} onValueChange={(v) => setQuotaForm({ ...quotaForm, scope_kind: v })}><SelectTrigger id="quota-scope-kind"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="org">组织</SelectItem><SelectItem value="team">团队</SelectItem><SelectItem value="team_member">团队成员</SelectItem><SelectItem value="project">项目</SelectItem><SelectItem value="user">用户</SelectItem><SelectItem value="key">密钥</SelectItem><SelectItem value="agent">Agent</SelectItem></SelectContent></Select></label>
             <label className="space-y-1 text-[length:var(--text-table)]">范围对象编号<input id="quota-scope-id" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={quotaForm.scope_id} onChange={(e) => setQuotaForm({ ...quotaForm, scope_id: e.target.value })} /></label>
             <label className="space-y-1 text-[length:var(--text-table)]">周期<Select value={quotaForm.period} onValueChange={(v) => setQuotaForm({ ...quotaForm, period: v })}><SelectTrigger id="quota-period"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="day">按日</SelectItem><SelectItem value="month">按月</SelectItem><SelectItem value="total">按总量</SelectItem></SelectContent></Select></label>
             <label className="space-y-1 text-[length:var(--text-table)]">软限 / 硬限<Select value={quotaForm.limit_mode} onValueChange={(v) => setQuotaForm({ ...quotaForm, limit_mode: v })}><SelectTrigger id="quota-mode"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="soft">软限（只告警）</SelectItem><SelectItem value="hard">硬限（拒绝请求）</SelectItem></SelectContent></Select></label>
             <label className="space-y-1 text-[length:var(--text-table)]">超额行为<Select value={quotaForm.overage_action} onValueChange={(v) => setQuotaForm({ ...quotaForm, overage_action: v })}><SelectTrigger id="quota-overage"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="alert">只告警</SelectItem><SelectItem value="reject">拒绝</SelectItem><SelectItem value="downgrade">降级（预留）</SelectItem></SelectContent></Select></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">请求上限<input id="quota-requests" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={quotaForm.max_requests} onChange={(e) => setQuotaForm({ ...quotaForm, max_requests: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">令牌上限<input id="quota-tokens" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={quotaForm.max_tokens} onChange={(e) => setQuotaForm({ ...quotaForm, max_tokens: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">金额上限（1e-6）<input id="quota-amount" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={quotaForm.max_amount_micros} onChange={(e) => setQuotaForm({ ...quotaForm, max_amount_micros: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">每分钟请求数<input id="quota-rpm" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={quotaForm.rpm} onChange={(e) => setQuotaForm({ ...quotaForm, rpm: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">每分钟令牌数<input id="quota-tpm" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={quotaForm.tpm} onChange={(e) => setQuotaForm({ ...quotaForm, tpm: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">并发上限<input id="quota-concurrency" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={quotaForm.concurrency} onChange={(e) => setQuotaForm({ ...quotaForm, concurrency: e.target.value })} /></label>
-            <label className="space-y-1 text-[length:var(--text-table)]">理由<input id="quota-reason" className="h-9 w-full rounded-ctl border border-border px-2 text-[length:var(--text-control)]" value={quotaForm.reason} onChange={(e) => setQuotaForm({ ...quotaForm, reason: e.target.value })} /></label>
+            <label className="space-y-1 text-[length:var(--text-table)]">请求上限<input id="quota-requests" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={quotaForm.max_requests} onChange={(e) => setQuotaForm({ ...quotaForm, max_requests: e.target.value })} />{quotaError("maxRequests")}</label>
+            <label className="space-y-1 text-[length:var(--text-table)]">令牌上限<input id="quota-tokens" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={quotaForm.max_tokens} onChange={(e) => setQuotaForm({ ...quotaForm, max_tokens: e.target.value })} />{quotaError("maxTokens")}</label>
+            <label className="space-y-1 text-[length:var(--text-table)]">金额上限（美元）<input id="quota-amount" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={quotaForm.max_amount} onChange={(e) => setQuotaForm({ ...quotaForm, max_amount: e.target.value })} />{quotaError("maxAmount")}</label>
+            <label className="space-y-1 text-[length:var(--text-table)]">每分钟请求数<input id="quota-rpm" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={quotaForm.rpm} onChange={(e) => setQuotaForm({ ...quotaForm, rpm: e.target.value })} />{quotaError("rpm")}</label>
+            <label className="space-y-1 text-[length:var(--text-table)]">每分钟令牌数<input id="quota-tpm" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={quotaForm.tpm} onChange={(e) => setQuotaForm({ ...quotaForm, tpm: e.target.value })} />{quotaError("tpm")}</label>
+            <label className="space-y-1 text-[length:var(--text-table)]">并发上限<input id="quota-concurrency" className="h-9 w-full rounded-ctl border border-border px-2 font-mono text-[length:var(--text-control)]" value={quotaForm.concurrency} onChange={(e) => setQuotaForm({ ...quotaForm, concurrency: e.target.value })} />{quotaError("concurrency")}</label>
+            <label className="space-y-1 text-[length:var(--text-table)]">理由<input id="quota-reason" className="h-9 w-full rounded-ctl border border-border px-2 text-[length:var(--text-control)]" value={quotaForm.reason} onChange={(e) => setQuotaForm({ ...quotaForm, reason: e.target.value })} />{quotaError("reason")}</label>
           </div>
           <DialogFooter><Button variant="outline" onClick={() => setQuotaOpen(false)}>取消</Button><Button className="bg-primary" onClick={submitQuota} disabled={!quotaForm.scope_id.trim()}>预览变更</Button></DialogFooter>
         </DialogContent>

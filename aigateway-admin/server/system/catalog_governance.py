@@ -947,13 +947,73 @@ def unpriced_breakdown(
 
 
 _QUOTA_FIELDS = (
-    "max_amount_micros",
-    "max_tokens",
     "max_requests",
+    "max_tokens",
+    "max_amount_micros",
     "rpm",
     "tpm",
     "concurrency",
 )
+
+_QUOTA_FIELD_LABELS = {
+    "max_amount_micros": "金额上限",
+    "max_tokens": "令牌上限",
+    "max_requests": "请求上限",
+    "rpm": "每分钟请求数",
+    "tpm": "每分钟令牌数",
+    "concurrency": "并发上限",
+}
+
+_QUOTA_KIND_LABELS = {
+    "org": "组织",
+    "team": "团队",
+    "team_member": "团队成员",
+    "project": "项目",
+    "user": "用户",
+    "key": "密钥",
+    "agent": "Agent",
+}
+
+_IDENTITY_MODEL_TABLES = {
+    "users": ("id", "tenant_id", "kind", "login_name", "display_name", "enabled", "status"),
+    "organization_memberships": ("user_id", "organization_id", "user_role", "enabled"),
+    "teams": ("id", "tenant_id", "organization_id", "name", "team_alias", "description", "enabled"),
+    "team_memberships": ("team_id", "user_id", "role", "enabled"),
+    "projects": ("id", "tenant_id", "team_id", "project_alias", "name", "description", "enabled"),
+    "agents": ("id", "tenant_id", "name", "enabled", "kill_switch"),
+}
+_KEY_OWNERSHIP_COLUMNS = (
+    "user_id",
+    "organization_id",
+    "team_id",
+    "project_id",
+    "agent_id",
+    "is_service_account",
+)
+
+
+def _quota_child_label(kind: str, scope_id: str) -> str:
+    return f"{_QUOTA_KIND_LABELS.get(kind, kind)} {scope_id}"
+
+
+def _quota_parent_label(kind: str, scope_id: str) -> str:
+    # 保留 kind 英文标记（既有调用方与审计文案兼容），并点名中文层名。
+    return f"{kind} {scope_id}（{_QUOTA_KIND_LABELS.get(kind, kind)} {scope_id}）"
+
+
+def _identity_model_missing(conn: sqlite3.Connection) -> list[str]:
+    """新身份模型表或密钥归属列缺失清单（与 #137 同一套要求）；就绪返回空列表。"""
+    missing: list[str] = []
+    for table, columns in _IDENTITY_MODEL_TABLES.items():
+        if not _table_exists(conn, table):
+            missing.append(table)
+            continue
+        present = _quota_columns(conn, table)
+        if not set(columns).issubset(present):
+            missing.append(table)
+    if not set(_KEY_OWNERSHIP_COLUMNS).issubset(_quota_columns(conn, "virtual_keys")):
+        missing.append("virtual_keys(新归属列)")
+    return missing
 
 
 def _quota_violation(child_label: str, child: dict[str, Any], parent_label: str, parent: dict[str, Any]) -> str | None:
@@ -971,8 +1031,9 @@ def _quota_violation(child_label: str, child: dict[str, Any], parent_label: str,
         if parent_value == -1:
             continue
         if child_value == -1 or child_value > parent_value:
+            label = _QUOTA_FIELD_LABELS.get(field, field)
             return (
-                f"{child_label} 的 {field}（{child_value}）超过了上级 {parent_label} 的上限（{parent_value}）"
+                f"{child_label} 的 {label}（{child_value}）超过了上级 {parent_label} 的上限（{parent_value}）"
             )
     return None
 
@@ -1030,7 +1091,10 @@ def _check_quota_hierarchy(
             if parent_policy is None:
                 continue
             problem = _quota_violation(
-                child_label, child_policy, f"{parent_kind} {parent_id}", parent_policy
+                child_label,
+                child_policy,
+                _quota_parent_label(parent_kind, parent_id),
+                parent_policy,
             )
             if problem:
                 return problem
@@ -1040,7 +1104,7 @@ def _check_quota_hierarchy(
     if kind == "team":
         org_id = team_org(scope_id)
         if org_id:
-            problem = check_ancestors("team", scope_id, f"team {scope_id}", [("org", org_id)])
+            problem = check_ancestors("team", scope_id, _quota_child_label("team", scope_id), [("org", org_id)])
             if problem:
                 return problem
     elif kind == "project":
@@ -1050,7 +1114,7 @@ def _check_quota_hierarchy(
             org_id = team_org(team_id)
             if org_id:
                 chain.append(("org", org_id))
-            problem = check_ancestors("project", scope_id, f"project {scope_id}", chain)
+            problem = check_ancestors("project", scope_id, _quota_child_label("project", scope_id), chain)
             if problem:
                 return problem
     elif kind == "team_member":
@@ -1059,7 +1123,7 @@ def _check_quota_hierarchy(
         org_id = team_org(team_id)
         if org_id:
             chain.append(("org", org_id))
-        problem = check_ancestors("team_member", scope_id, f"team_member {scope_id}", chain)
+        problem = check_ancestors("team_member", scope_id, _quota_child_label("team_member", scope_id), chain)
         if problem:
             return problem
     elif kind == "key":
@@ -1072,20 +1136,24 @@ def _check_quota_hierarchy(
             chain: list[tuple[str, str]] = []
             if "project_id" in columns and row_map.get("project_id"):
                 chain.append(("project", str(row_map["project_id"])))
-            if "team_id" in columns and row_map.get("team_id"):
-                chain.append(("team", str(row_map["team_id"])))
-                org_id = team_org(str(row_map["team_id"]))
+            team_id = str(row_map["team_id"]) if "team_id" in columns and row_map.get("team_id") else None
+            user_id = str(row_map["user_id"]) if "user_id" in columns and row_map.get("user_id") else None
+            if team_id:
+                chain.append(("team", team_id))
+                org_id = team_org(team_id)
                 if org_id:
                     chain.append(("org", org_id))
-            if "user_id" in columns and row_map.get("user_id"):
-                chain.append(("user", str(row_map["user_id"])))
+            if team_id and user_id:
+                chain.append(("team_member", f"{team_id}:{user_id}"))
+            if user_id:
+                chain.append(("user", user_id))
             if "organization_id" in columns and row_map.get("organization_id"):
                 org_id = str(row_map["organization_id"])
                 if ("org", org_id) not in chain:
                     chain.append(("org", org_id))
             if "agent_id" in columns and row_map.get("agent_id"):
                 chain.append(("agent", str(row_map["agent_id"])))
-            problem = check_ancestors("key", scope_id, f"key {scope_id}", chain)
+            problem = check_ancestors("key", scope_id, _quota_child_label("key", scope_id), chain)
             if problem:
                 return problem
 
@@ -1113,7 +1181,7 @@ def _check_quota_hierarchy(
             if child is None:
                 continue
             problem = _quota_violation(
-                f"team {team_id}", child, f"org {scope_id}", candidate
+                _quota_child_label("team", team_id), child, _quota_parent_label("org", scope_id), candidate
             )
             if problem:
                 return problem
@@ -1122,7 +1190,7 @@ def _check_quota_hierarchy(
             if child is None:
                 continue
             problem = _quota_violation(
-                f"project {project_id}", child, f"org {scope_id}", candidate
+                _quota_child_label("project", project_id), child, _quota_parent_label("org", scope_id), candidate
             )
             if problem:
                 return problem
@@ -1132,7 +1200,7 @@ def _check_quota_hierarchy(
             if not any(child_id.startswith(team_id + ":") for team_id in team_ids):
                 continue
             problem = _quota_violation(
-                f"team_member {child_id}", child, f"org {scope_id}", candidate
+                _quota_child_label("team_member", child_id), child, _quota_parent_label("org", scope_id), candidate
             )
             if problem:
                 return problem
@@ -1166,7 +1234,7 @@ def _check_quota_hierarchy(
             if child is None:
                 continue
             problem = _quota_violation(
-                f"key {key_id}", child, f"org {scope_id}", candidate
+                _quota_child_label("key", key_id), child, _quota_parent_label("org", scope_id), candidate
             )
             if problem:
                 return problem
@@ -1184,7 +1252,7 @@ def _check_quota_hierarchy(
             if child is None:
                 continue
             problem = _quota_violation(
-                f"project {project_id}", child, f"team {scope_id}", candidate
+                _quota_child_label("project", project_id), child, _quota_parent_label("team", scope_id), candidate
             )
             if problem:
                 return problem
@@ -1192,7 +1260,7 @@ def _check_quota_hierarchy(
         for (child_kind, child_id), child in existing.items():
             if child_kind == "team_member" and child_id.startswith(prefix):
                 problem = _quota_violation(
-                    f"team_member {child_id}", child, f"team {scope_id}", candidate
+                    _quota_child_label("team_member", child_id), child, _quota_parent_label("team", scope_id), candidate
                 )
                 if problem:
                     return problem
@@ -1218,10 +1286,34 @@ def _check_quota_hierarchy(
             if child is None:
                 continue
             problem = _quota_violation(
-                f"key {key_id}", child, f"team {scope_id}", candidate
+                _quota_child_label("key", key_id), child, _quota_parent_label("team", scope_id), candidate
             )
             if problem:
                 return problem
+    elif kind == "team_member":
+        parts = scope_id.split(":", 1)
+        if len(parts) == 2 and parts[0] and parts[1]:
+            team_id, user_id = parts
+            key_columns = _quota_columns(keys_conn, "virtual_keys")
+            if "team_id" in key_columns and "user_id" in key_columns:
+                key_ids = {
+                    str(row[0])
+                    for row in keys_conn.execute(
+                        "SELECT id FROM virtual_keys WHERE team_id=? AND user_id=?", (team_id, user_id)
+                    ).fetchall()
+                }
+                for key_id in sorted(key_ids):
+                    child = policy_of("key", key_id)
+                    if child is None:
+                        continue
+                    problem = _quota_violation(
+                        _quota_child_label("key", key_id),
+                        child,
+                        _quota_parent_label("team_member", scope_id),
+                        candidate,
+                    )
+                    if problem:
+                        return problem
     elif kind == "project" and "project_id" in _quota_columns(keys_conn, "virtual_keys"):
         keys = keys_conn.execute(
             "SELECT id FROM virtual_keys WHERE project_id=?", (scope_id,)
@@ -1231,7 +1323,7 @@ def _check_quota_hierarchy(
             if child is None:
                 continue
             problem = _quota_violation(
-                f"key {key_id}", child, f"project {scope_id}", candidate
+                _quota_child_label("key", str(key_id)), child, _quota_parent_label("project", scope_id), candidate
             )
             if problem:
                 return problem
@@ -1244,7 +1336,7 @@ def _check_quota_hierarchy(
             if child is None:
                 continue
             problem = _quota_violation(
-                f"key {key_id}", child, f"user {scope_id}", candidate
+                _quota_child_label("key", str(key_id)), child, _quota_parent_label("user", scope_id), candidate
             )
             if problem:
                 return problem
@@ -1257,7 +1349,7 @@ def _check_quota_hierarchy(
             if child is None:
                 continue
             problem = _quota_violation(
-                f"key {key_id}", child, f"agent {scope_id}", candidate
+                _quota_child_label("key", str(key_id)), child, _quota_parent_label("agent", scope_id), candidate
             )
             if problem:
                 return problem
@@ -1323,11 +1415,39 @@ def validate_v12_ops(ops: list[Any], *, registry_db: str | None, keys_db: str | 
                     if not bool(row["enabled"]):
                         return f"配额对象组织已停用：{scope_id}"
                 elif kind == "key":
+                    # 旧身份库未就绪时只拦密钥配额写入（缺表/缺列失败关闭），其他作用域与操作照常。
+                    missing = _identity_model_missing(keys_conn)
+                    if missing:
+                        return (
+                            "身份库缺少新身份模型表或列（缺：" + "、".join(missing)
+                            + "），先运行 admin migrate --keys <path> 补齐"
+                        )
                     row = keys_conn.execute(
-                        "SELECT enabled FROM virtual_keys WHERE id=?", (scope_id,)
+                        "SELECT * FROM virtual_keys WHERE id=?", (scope_id,)
                     ).fetchone()
                     if row is None:
                         return f"配额对象密钥不存在：{scope_id}"
+                    if not bool(row["enabled"]):
+                        return f"配额对象密钥已停用：{scope_id}"
+                    if name == "quota.upsert":
+                        row_map = dict(row)
+                        for field, label, table in (
+                            ("project_id", "项目", "projects"),
+                            ("team_id", "团队", "teams"),
+                            ("user_id", "用户", "users"),
+                            ("agent_id", "Agent", "agents"),
+                            ("organization_id", "组织", "organizations"),
+                        ):
+                            ref = row_map.get(field)
+                            if not ref:
+                                continue
+                            found = (
+                                keys_conn.execute(f"SELECT 1 FROM {table} WHERE id=?", (str(ref),)).fetchone()
+                                if _table_exists(keys_conn, table)
+                                else None
+                            )
+                            if found is None:
+                                return f"密钥的上级{label}不存在：{ref}"
                 elif kind == "project":
                     if not _table_exists(keys_conn, "projects"):
                         return f"配额对象项目不存在：{scope_id}"

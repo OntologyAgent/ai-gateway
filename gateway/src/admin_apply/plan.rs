@@ -1319,13 +1319,23 @@ pub(super) async fn plan_with(
     }
 
     report.ok = report.errors.is_empty();
-    // 要不要重载按「网关眼里的前后」算：只动了展示用列的操作免重载，其余一律要（含原样重试与停用）。
+    // 要不要重载按「网关眼里的前后」算：只动了展示用列的操作免重载；组织层与密钥层配额
+    // 按请求实时读取，也免重载（#140 共享配额契约）；其余一律要（含原样重试与停用）。
     // 被拒绝的变更没有落到数据上，自然也不需要。
     report.reload_required = report.ok
-        && report
-            .changes
-            .iter()
-            .any(|change| !touches_only_display_columns(change));
+        && doc.ops.iter().enumerate().any(|(index, op)| {
+            if matches!(
+                op,
+                Op::QuotaUpsert { scope_kind, .. } | Op::QuotaRemove { scope_kind, .. }
+                    if scope_kind == "org" || scope_kind == "key"
+            ) {
+                return false;
+            }
+            report
+                .changes
+                .get(index)
+                .is_some_and(|change| !touches_only_display_columns(change))
+        });
     report.exit_code = if report.ok { EXIT_OK } else { EXIT_INVALID };
     Ok((report, issued))
 }

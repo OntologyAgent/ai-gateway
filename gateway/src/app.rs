@@ -42,6 +42,8 @@ pub struct AppState {
         std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<crate::registry::Registry>>>>,
     /// V1.2 配额与限流计数（进程内近似值）。
     pub quotas: std::sync::Arc<crate::governance::QuotaGovernor>,
+    /// 登记库只读连接池（#140 共享配额契约）：组织层与密钥层配额按请求实时读取。
+    pub registry_pool: Option<sqlx::SqlitePool>,
     /// V1.2 被拒请求落库端（用量库为 sqlite 时才有）。
     pub rejected: Option<std::sync::Arc<crate::usage::sink::RejectedSink>>,
     /// V1.2 运行时上游时序与重试（来自登记库 settings，重载时更新）。

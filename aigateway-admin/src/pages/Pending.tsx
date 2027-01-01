@@ -201,7 +201,7 @@ export function Pending() {
           stored={snapshot?.db_sampled_at ? "采样于 " + localTime(snapshot.db_sampled_at) : "—"}
         />
         <p className="border-t border-border/60 px-4.5 py-2.5 text-[length:var(--text-table)] text-faint">
-          指纹覆盖启用的接入点与接入方（含凭证来源）、模型组属性与可见性、配额策略、选路策略、超时重试设置、熔断阈值和统计时区；停用的接入点、非对话模型和不影响网关生效结果的展示字段不计入。
+          指纹覆盖启用的接入点与接入方（含凭证来源）、模型组属性与可见性、配额策略、选路策略、超时重试设置、熔断阈值和统计时区；停用的接入点、非对话模型和不影响网关生效结果的展示字段不计入。组织层与密钥层配额实时生效、不计入指纹。
         </p>
       </div>
 

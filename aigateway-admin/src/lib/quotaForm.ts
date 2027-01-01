@@ -110,8 +110,8 @@ function parseAmount(raw: string): { ok: true; value: number | null } | { ok: fa
   const whole = Number(matched[1]);
   const frac = Number((matched[2] ?? "").padEnd(6, "0"));
   const value = whole * 1_000_000 + frac;
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    return { ok: false, error: "金额上限超出可表示范围" };
+  if (!Number.isSafeInteger(value)) {
+    return { ok: false, error: "金额上限超出可表示范围（美元，最多 6 位小数）" };
   }
   return { ok: true, value };
 }

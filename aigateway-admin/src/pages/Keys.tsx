@@ -31,6 +31,7 @@ import {
 } from "@/lib/keys";
 import { fetchGatewaySchema } from "@/lib/gateway";
 import { fetchQuotas, type QuotaPolicyRow } from "@/lib/v12";
+import { formatMicrosAmount } from "@/lib/money";
 import { orgKindText } from "@/lib/organizations";
 import { cn } from "@/lib/utils";
 import { MAX_BATCH_OPS, revocableRows, toggleAllSelection, toggleSelection } from "@/lib/batch";
@@ -93,9 +94,17 @@ export function Keys() {
     [filterType, filterUser, filterTeam, filterOrg, filterProject, filterServiceAccount],
   );
 
+  const loadQuotas = useCallback(() => {
+    setQuotaError(null);
+    fetchQuotas()
+      .then((payload) => setQuotaPolicies(payload.policies))
+      .catch((e: Error) => setQuotaError(e.message));
+  }, []);
+
   const load = useCallback(() => {
     setSelected(new Set());
     setLoading(true);
+    loadQuotas();
     fetchKeys(filter)
       .then((payload) => {
         setRows(payload.keys);
@@ -104,7 +113,7 @@ export function Keys() {
       })
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false));
-  }, [filter]);
+  }, [filter, loadQuotas]);
 
   useEffect(() => {
     load();
@@ -121,6 +130,13 @@ export function Keys() {
   const revoked = rows.filter((row) => row.status === "revoked").length;
   const usageWhy = usage && !usage.available ? (usageUnavailableWhy[usage.reason ?? ""] ?? "用量库不可用") : null;
   const storeError = error ? (STORE_ERRORS[error] ?? null) : null;
+  const quotaByKey = useMemo(() => {
+    const map = new Map<string, QuotaPolicyRow>();
+    for (const policy of quotaPolicies) {
+      if (policy.scope_kind === "key") map.set(policy.scope_id, policy);
+    }
+    return map;
+  }, [quotaPolicies]);
 
   const revoke = (row: VirtualKey) => {
     setConfirming(null);
@@ -193,7 +209,7 @@ export function Keys() {
         <span className="text-faint">已吊销 {loading ? "—" : revoked}</span>
       </div>
 
-      {(() => {
+      {canWrite ? (() => {
         const picked = revocableRows(rows, selected);
         const tooMany = picked.length > MAX_BATCH_OPS;
         return (
@@ -220,7 +236,7 @@ export function Keys() {
             ].filter(() => picked.length > 0)}
           />
         );
-      })()}
+      })() : null}
 
       <div className="glass overflow-hidden rounded-card">
         <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
@@ -256,18 +272,21 @@ export function Keys() {
               <TableHeader>
                 <TableRow className="border-border hover:bg-transparent">
                   <TableHead className="relative h-10 w-[170px] pr-2 pl-8">
-                    <input
-                      type="checkbox"
-                      aria-label="全选密钥"
-                      className="absolute left-3 top-[13px] size-3.5 accent-[var(--color-primary)]"
-                      checked={rows.length > 0 && rows.every((row) => selected.has(row.id))}
-                      onChange={(e) => setSelected(toggleAllSelection(selected, rows.map((row) => row.id), e.target.checked))}
-                    />
+                    {canWrite ? (
+                      <input
+                        type="checkbox"
+                        aria-label="全选密钥"
+                        className="absolute left-3 top-[13px] size-3.5 accent-[var(--color-primary)]"
+                        checked={rows.length > 0 && rows.every((row) => selected.has(row.id))}
+                        onChange={(e) => setSelected(toggleAllSelection(selected, rows.map((row) => row.id), e.target.checked))}
+                      />
+                    ) : null}
                     Key
                   </TableHead>
                   <TableHead className="w-[136px]">归属</TableHead>
                   <TableHead className="w-[76px]">状态</TableHead>
                   <TableHead className="w-[112px]">近况</TableHead>
+                  <TableHead className="w-[200px]">配额</TableHead>
                   {/* 右侧 Agent 面板打开时主区只有七百多像素：操作列固定在右边，窄的时候也看得见 */}
                   <TableHead className="sticky right-0 w-[184px] border-l border-border/60 bg-white/95 px-2 text-right">操作</TableHead>
                 </TableRow>
@@ -276,13 +295,15 @@ export function Keys() {
                 {rows.map((k) => (
                   <TableRow key={k.id} className="border-border/60 hover:bg-white/60">
                     <TableCell className="relative py-3 pr-2 pl-8 align-top">
-                      <input
-                        type="checkbox"
-                        aria-label={"选择密钥 " + k.id}
-                        className="absolute left-3 top-3.5 size-3.5 accent-[var(--color-primary)]"
-                        checked={selected.has(k.id)}
-                        onChange={(e) => setSelected(toggleSelection(selected, k.id, e.target.checked))}
-                      />
+                      {canWrite ? (
+                        <input
+                          type="checkbox"
+                          aria-label={"选择密钥 " + k.id}
+                          className="absolute left-3 top-3.5 size-3.5 accent-[var(--color-primary)]"
+                          checked={selected.has(k.id)}
+                          onChange={(e) => setSelected(toggleSelection(selected, k.id, e.target.checked))}
+                        />
+                      ) : null}
                       {k.key_alias ? <div className="truncate text-[length:var(--text-table)] text-ink-2">{k.key_alias}</div> : null}
                       <Link to={`/keys/${encodeURIComponent(k.id)}`} className="block truncate hover:text-primary hover:underline">
                         {k.key_prefix ? (
@@ -397,42 +418,68 @@ export function Keys() {
                         )}
                       </div>
                     </TableCell>
+                    <TableCell className="py-3 align-top text-[length:var(--text-table)] text-ink-2">
+                      {(() => {
+                        if (quotaError) return <span className="text-faint">—</span>;
+                        const policy = quotaByKey.get(k.id);
+                        if (!policy) return <span className="text-faint">未配置配额</span>;
+                        const limitText = (value: number | null) => (value === null ? "继承" : value === -1 ? "不限" : value === 0 ? "禁止" : String(value));
+                        const amountLimit = policy.max_amount_micros === null
+                          ? "继承"
+                          : policy.max_amount_micros === -1
+                            ? "不限"
+                            : policy.max_amount_micros === 0
+                              ? "禁止"
+                              : formatMicrosAmount(policy.max_amount_micros, "USD");
+                        return (
+                          <div className="space-y-0.5">
+                            <div className="whitespace-nowrap text-faint">
+                              {policy.period} · {policy.limit_mode === "hard" ? "硬限" : "软限"} · 请求 {policy.usage.requests}/{limitText(policy.max_requests)} · 令牌 {policy.usage.tokens}/{limitText(policy.max_tokens)}
+                            </div>
+                            <div className="whitespace-nowrap">
+                              金额 {formatMicrosAmount(policy.usage.spent_micros, "USD")} / {amountLimit}
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    </TableCell>
                     <TableCell className="sticky right-0 border-l border-border/60 bg-white/95 px-2 py-3 text-right align-top">
                       {k.status === "revoked" ? (
                         <span className="text-[length:var(--text-table)] text-faint">已吊销</span>
-                      ) : !canWrite ? null : confirming === k.id ? (
+                      ) : canWrite && confirming === k.id ? (
                         <div className="flex items-center justify-end gap-0.5">
-                          <Button variant="ghost" className="h-7 px-1.5 text-[length:var(--text-section-title)] text-muted-foreground" onClick={() => setConfirming(null)}>
-                            取消
-                          </Button>
-                          <Button variant="ghost" className="h-7 px-1.5 text-[length:var(--text-section-title)] text-warn" onClick={() => revoke(k)}>
-                            确认吊销
-                          </Button>
+                          {canWrite ? (
+                            <Button variant="ghost" className="h-7 px-1.5 text-[length:var(--text-section-title)] text-muted-foreground" onClick={() => setConfirming(null)}>
+                              取消
+                            </Button>
+                          ) : null}
+                          {canWrite ? (
+                            <Button variant="ghost" className="h-7 px-1.5 text-[length:var(--text-section-title)] text-warn" onClick={() => revoke(k)}>
+                              确认吊销
+                            </Button>
+                          ) : null}
                         </div>
-                      ) : (
+                      ) : canWrite || canQuotaWrite ? (
                         <div className="flex items-center justify-end gap-0.5">
                           {canQuotaWrite ? (
                             <Button
                               variant="ghost"
                               className="h-7 px-1.5 text-[length:var(--text-section-title)] text-muted-foreground hover:text-primary"
-                              onClick={() => {
-                                setQuotaError(null);
-                                fetchQuotas()
-                                  .then((payload) => { setQuotaPolicies(payload.policies); setQuotaFor(k); })
-                                  .catch((e: Error) => setQuotaError(e.message));
-                              }}
+                              onClick={() => { setQuotaFor(k); }}
                             >
                               配额
                             </Button>
                           ) : null}
-                          <Button
-                            variant="ghost"
-                            className="h-7 px-1.5 text-[length:var(--text-section-title)] text-muted-foreground hover:text-primary"
-                            onClick={() => { setModelsFor(k); setModelsText((k.allowed_models ?? []).join(",")); }}
-                          >
-                            模型
-                          </Button>
-                          {expirySupported === true && k.status === "active" ? (
+                          {canWrite ? (
+                            <Button
+                              variant="ghost"
+                              className="h-7 px-1.5 text-[length:var(--text-section-title)] text-muted-foreground hover:text-primary"
+                              onClick={() => { setModelsFor(k); setModelsText((k.allowed_models ?? []).join(",")); }}
+                            >
+                              模型
+                            </Button>
+                          ) : null}
+                          {canWrite && expirySupported === true && k.status === "active" ? (
                             <Button
                               variant="ghost"
                               className="h-7 px-1.5 text-[length:var(--text-section-title)] text-muted-foreground hover:text-primary"
@@ -441,15 +488,17 @@ export function Keys() {
                               轮换
                             </Button>
                           ) : null}
-                          <Button
-                            variant="ghost"
-                            className="h-7 px-1.5 text-[length:var(--text-section-title)] text-muted-foreground hover:text-warn"
-                            onClick={() => setConfirming(k.id)}
-                          >
-                            吊销
-                          </Button>
+                          {canWrite ? (
+                            <Button
+                              variant="ghost"
+                              className="h-7 px-1.5 text-[length:var(--text-section-title)] text-muted-foreground hover:text-warn"
+                              onClick={() => setConfirming(k.id)}
+                            >
+                              吊销
+                            </Button>
+                          ) : null}
                         </div>
-                      )}
+                      ) : null}
                     </TableCell>
                   </TableRow>
                 ))}

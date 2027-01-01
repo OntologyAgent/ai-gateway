@@ -21,7 +21,9 @@ def _org_row(org_id: str) -> tuple[dict | None, str | None]:
     try:
         conn = _ro(path)
         try:
-            cols = main._optional_columns(conn, "organizations", ("name", "cost_center"))
+            cols = main._optional_columns(
+                conn, "organizations", ("name", "cost_center", "contact_name", "contact_email")
+            )
             extra = "".join(", " + column for column in cols)
             row = conn.execute(
                 "SELECT id, kind, enabled" + extra + " FROM organizations WHERE id = ?", (org_id,)

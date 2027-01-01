@@ -800,6 +800,14 @@ pub(super) async fn apply_keys(
     let (mut report, issued) = plan_keys(keys, doc, display, issuing).await?;
     report.mode = "apply".into();
     if !report.ok {
+        // 并发的另一个进程可能刚把同一份签发做完：开头查重放时还没有审计行，等这里校验
+        // 读到「编号已存在」时，对方已经写完了密钥并（或还没）把审计记成已应用。回头再认
+        // 一次重放/补完，认出来就按成功返回，不能记成被拒绝。
+        if issuing {
+            if let Some(report) = key_create_replay(&mut conn, keys, doc, &hash, &category).await? {
+                return Ok(report);
+            }
+        }
         // 被拒绝的变更没有落到数据上，所以没有改前改后
         Audit::new(doc, &hash, &category, "[]", "rejected")
             .insert(&mut conn, true)

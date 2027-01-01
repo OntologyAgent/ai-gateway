@@ -377,6 +377,43 @@ async fn new_model_key_issue_rejects_broken_ownership() {
 }
 
 #[tokio::test]
+async fn new_model_key_issue_rejects_service_account_with_agent() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(true).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    let report = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_own_bad_sa_agent",
+            vec![key_op(
+                None,
+                Some("tm1"),
+                Some("o1"),
+                Some("a1"),
+                None,
+                true,
+            )],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(!report.ok, "服务账号 + Agent 应被拒绝");
+    let message = report.errors.join("；");
+    assert!(message.contains("agent_id"), "{message}");
+    assert!(
+        !message.contains("服务账号密钥必须指定 team_id，且 user_id 必须为空"),
+        "不应复用带用户/无团队的旧文案：{message}"
+    );
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM virtual_keys")
+        .fetch_one(&keys)
+        .await
+        .unwrap();
+    assert_eq!(count, 0, "拒绝后不应落库");
+}
+
+#[tokio::test]
 async fn new_ownership_fields_require_columns_on_old_keys_store() {
     let registry = registry_pool().await;
     let keys = keys_pool(false).await;

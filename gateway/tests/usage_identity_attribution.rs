@@ -1228,7 +1228,8 @@ async fn ac1_usage_events_sqlite_sink_persists_key_fields_and_keeps_daily_summar
         ],
         "日汇总按有效项目分组且 calls 不因新字段变化"
     );
-    let quota_cols = column_names(&table_columns(&usage_path, "quota_usage").await);
+    let quota_cols_raw = table_columns(&usage_path, "quota_usage").await;
+    let quota_cols = column_names(&quota_cols_raw);
     assert_eq!(
         quota_cols,
         vec![
@@ -1248,9 +1249,11 @@ async fn ac1_usage_events_sqlite_sink_persists_key_fields_and_keeps_daily_summar
             .await
             .expect("读配额计数");
     assert_eq!(quota_requests, 6, "配额请求计数与调用数一致");
-    let meta_cols = column_names(&table_columns(&usage_path, "usage_meta").await);
+    let meta_cols_raw = table_columns(&usage_path, "usage_meta").await;
+    let meta_cols = column_names(&meta_cols_raw);
     assert_eq!(meta_cols, vec!["key", "value"]);
-    let rejected_cols = column_names(&table_columns(&usage_path, "rejected_requests").await);
+    let rejected_cols_raw = table_columns(&usage_path, "rejected_requests").await;
+    let rejected_cols = column_names(&rejected_cols_raw);
     assert_eq!(
         rejected_cols,
         vec![
@@ -1311,7 +1314,8 @@ async fn ac3_usage_statistics_quota_and_audit_surfaces_unchanged() {
                 .await
                 .expect("数事件");
         if count == 2 {
-            let daily_cols = column_names(&table_columns(&usage_path, "usage_daily").await);
+            let daily_cols_raw = table_columns(&usage_path, "usage_daily").await;
+            let daily_cols = column_names(&daily_cols_raw);
             assert_eq!(
                 daily_cols,
                 vec![
@@ -1988,10 +1992,12 @@ async fn ac1_usage_v10_migration_adds_columns_without_backfill() {
         .await
         .expect("读迁移版本");
     assert_eq!(max_version, 10);
-    let daily_cols = column_names(&table_columns(&path, "usage_daily").await);
+    let daily_cols_raw = table_columns(&path, "usage_daily").await;
+    let daily_cols = column_names(&daily_cols_raw);
     assert!(!daily_cols.contains(&"key_type"));
     assert!(!daily_cols.contains(&"key_project_id"));
-    let quota_cols = column_names(&table_columns(&path, "quota_usage").await);
+    let quota_cols_raw = table_columns(&path, "quota_usage").await;
+    let quota_cols = column_names(&quota_cols_raw);
     assert_eq!(
         quota_cols,
         vec![
@@ -2004,9 +2010,11 @@ async fn ac1_usage_v10_migration_adds_columns_without_backfill() {
             "updated_at"
         ]
     );
-    let meta_cols = column_names(&table_columns(&path, "usage_meta").await);
+    let meta_cols_raw = table_columns(&path, "usage_meta").await;
+    let meta_cols = column_names(&meta_cols_raw);
     assert_eq!(meta_cols, vec!["key", "value"]);
-    let rejected_cols = column_names(&table_columns(&path, "rejected_requests").await);
+    let rejected_cols_raw = table_columns(&path, "rejected_requests").await;
+    let rejected_cols = column_names(&rejected_cols_raw);
     assert_eq!(
         rejected_cols,
         vec![

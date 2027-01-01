@@ -262,10 +262,9 @@ class UsageEventIdentityReadTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row["subject_id"], subject_id, request_id)
             self.assertEqual(row["org_id"], org_id, request_id)
             self.assertEqual(row["org_kind"], org_kind, request_id)
-            self.assertEqual(row["tenant_id"], tenant_id, request_id)
-            self.assertEqual(row["user_id"], user_id, request_id)
-            self.assertEqual(row["team_id"], team_id, request_id)
-            self.assertEqual(row["agent_id"], agent_id, request_id)
+            # 设计 C-4：共享读取面仅末尾追加 key_type/key_project_id，不追加 tenant_id/user_id/team_id/agent_id
+            for name in ("tenant_id", "user_id", "team_id", "agent_id"):
+                self.assertNotIn(name, row, f"固定列不得追加 {name}")
         self.assertEqual(
             rows["req-team"]["subject_id"], rows["req-service-account"]["subject_id"],
             "团队与服务账号沿用同一主体字段值",
@@ -374,7 +373,7 @@ class UsageEventIdentityReadTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(row["project_source"], "key")
             self.assertEqual(row["subject_kind"], "person")
             self.assertEqual(row["subject_id"], "u1")
-            self.assertEqual(row["user_id"], "u1")
+            self.assertNotIn("user_id", row, "固定列不得追加 user_id")
 
             by_request = await self.client.get("/api/usage/events/by-request/req-old-2025")
             self.assertEqual(by_request.status_code, 200, by_request.text)

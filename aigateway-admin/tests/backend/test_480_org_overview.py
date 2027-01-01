@@ -354,7 +354,9 @@ class OrgOverview480Base(PortalTestBase):
     ) -> None:
         for key_id, digest in self.hashes.items():
             self.assertNotIn(digest, text, f"{label} 响应包含密钥哈希哨兵（{key_id}）")
-        for forbidden in ("key_hash", "key_prefix", "password", "reauth_token", "secret"):
+        # key_prefix 是 #144/#246 既有脱敏展示前缀契约（/api/keys/{id} 与列表同值），不属敏感材料；
+        # 真敏感字段名仍禁止。
+        for forbidden in ("key_hash", "password", "reauth_token", "secret", "key_plaintext"):
             self.assertIsNone(
                 re.search(r'"' + re.escape(forbidden) + r'"\s*:', text),
                 f"{label} 响应包含敏感字段名 {forbidden}",

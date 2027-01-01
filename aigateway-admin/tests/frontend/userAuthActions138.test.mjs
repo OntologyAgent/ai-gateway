@@ -221,7 +221,8 @@ test("AC-1 邀请发送与重发统一走共享确认层并带确认令牌，一
   assert.match(sendInviteBlock, /export async function sendAccountInvite\([^)]*confirmToken/);
   assert.match(sendInviteBlock, /confirmHeaders\(confirmToken\)/);
   assert.doesNotMatch(sendInviteBlock, /reauthToken|x-reauth-token/);
-  assert.match(invitationsLib, /import\s*\{[^}]*confirmHeaders[^}]*\}\s*from\s*"@\/lib\/confirm"/);
+  // invitations.ts 被 Node 纯函数测试直接导入，须用相对导入（与 subscriptions.ts 的 "./confirm.ts" 同口径；@/ 别名不被 Node 解析）。
+  assert.match(invitationsLib, /import\s*\{[^}]*confirmHeaders[^}]*\}\s*from\s*"\.\/confirm\.ts"/);
 
   // 「账号邮箱与邀请」卡的发送邀请与重发都经共享确认层：kind account_invite、确认后带 token
   assert.match(accountEmailCard, /useWriteConfirm/);

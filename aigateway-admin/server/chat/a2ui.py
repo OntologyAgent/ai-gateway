@@ -228,7 +228,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 item.get("subject_id") or "—",
                 item.get("org_id") or "—",
                 item.get("status_text") or "—",
-                item.get("expires_at") or "永不过期",
+                "库缺到期列" if "expires_at" not in item else item.get("expires_at") or "永不过期",
             ]
             for item in result.get("keys", [])
         ]

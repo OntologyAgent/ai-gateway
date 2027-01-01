@@ -91,6 +91,7 @@ import "../tests/frontend/pulsoIconMigration.test.mjs";
 import "../tests/frontend/scriptSyntax.test.mjs";
 import "../tests/frontend/endpointControls.test.mjs";
 import "../tests/frontend/endpointCapability.test.mjs";
+import "../tests/frontend/keyExpiry.test.mjs";
 import "../tests/frontend/dictionaryMaintenance.test.mjs";
 import "../tests/frontend/singleKeyRevoke.test.mjs";
 

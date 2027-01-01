@@ -23,7 +23,7 @@ export function KeyEditSheet({
   onOpenChange: (open: boolean) => void;
   row: VirtualKey | null;
   onSubmit: (ops: Record<string, unknown>[]) => void;
-  expirySupported?: boolean;
+  expirySupported?: boolean | null;
 }) {
   const [note, setNote] = useState("");
   const [alias, setAlias] = useState("");
@@ -105,6 +105,11 @@ export function KeyEditSheet({
           <FormField id="key-edit-models" label="可用模型（可选）" help="用逗号分隔模型组名单；留空表示不限制模型。">
             <Input id="key-edit-models" value={modelsText} onChange={(e) => setModelsText(e.target.value)} placeholder="deepseek-chat, deepseek-v4-pro" className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]" />
           </FormField>
+          {expirySupported === false ? (
+            <p className="rounded-ctl border border-warn/30 bg-warn/8 px-3 py-2 text-[length:var(--text-section-title)] text-warn">
+              网关启动时没有看到密钥库的到期列（virtual_keys.expires_at），到期时间不会生效，所以这里先不显示到期项。给 virtual_keys 表补上这一列、重启网关后再来改到期时间。
+            </p>
+          ) : null}
           {expirySupported ? (
             <FormField id="key-edit-expires" label="到期时间（可选）" error={fieldErrors.expires} help="留空就是永不过期。到期时间改动属于敏感操作，预览确认时需要二次验证；已过期的密钥改到将来会重新可用。">
               <DateTimePicker

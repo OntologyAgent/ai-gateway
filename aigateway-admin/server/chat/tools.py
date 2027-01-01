@@ -75,7 +75,7 @@ STATUS_TEXT = {
     "project_disabled": "项目已停用",
     "project_team_mismatch": "项目与团队不一致",
     "agent_missing": "Agent 缺失",
-    "agent_disabled": "Agent 已停用",
+    "agent_disabled": "Agent 已停用或已隔离",
     "organization_team_mismatch": "组织与团队不一致",
     "org_member_missing": "非组织成员",
     "org_member_disabled": "组织成员关系已停用",

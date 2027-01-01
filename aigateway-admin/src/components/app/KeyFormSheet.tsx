@@ -481,7 +481,7 @@ export function KeyFormSheet({
               ) : null}
 
               {grantType === "team_member" || grantType === "service_account" ? (
-                <FormField id="key-project" label={labelOf("project_id", "所属项目（可选）")} error={fieldErrors.project} help={helpOf("project_id", "默认项目仅团队成员 / 团队服务账号可选，须属于已选团队；项目按 projects 表校验，不走归属字典。归属签发后不可原地修改，要更换归属需轮换重签（重新签发一把带新归属的密钥）")}>
+                <FormField id="key-project" label={labelOf("project_id", "所属项目（可选）")} error={fieldErrors.project} help={helpOf("project_id", "默认项目仅团队成员 / 团队服务账号可选，须属于已选团队；项目按 projects 表校验，不走归属字典。归属签发后不可原地修改，要换归属需轮换重签（重新签发一把带新归属的密钥）")}>
                   <select
                     id="key-project"
                     className={selectClass}
@@ -506,7 +506,7 @@ export function KeyFormSheet({
                 id="key-application"
                 label={labelOf("application_id", "默认应用（可选）")}
                 error={fieldErrors.application}
-                help={helpOf("application_id", "默认应用在身份库具备归属字典时校验存在、同租户且启用（缺字典的旧库不校验）。归属签发后不可原地修改，要更换归属需轮换重签（重新签发一把带新归属的密钥）")}
+                help={helpOf("application_id", "默认应用在身份库具备归属字典时校验存在、同租户且启用（缺字典的旧库不校验）。归属签发后不可原地修改，要换归属需轮换重签（重新签发一把带新归属的密钥）")}
               >
                 <Input
                   id="key-application"
@@ -521,7 +521,7 @@ export function KeyFormSheet({
                 id="key-tool"
                 label={labelOf("tool_id", "默认工具（可选）")}
                 error={fieldErrors.tool}
-                help={helpOf("tool_id", "默认工具在身份库具备归属字典时校验存在、同租户且启用（缺字典的旧库不校验）。归属签发后不可原地修改，要更换归属需轮换重签（重新签发一把带新归属的密钥）")}
+                help={helpOf("tool_id", "默认工具在身份库具备归属字典时校验存在、同租户且启用（缺字典的旧库不校验）。归属签发后不可原地修改，要换归属需轮换重签（重新签发一把带新归属的密钥）")}
               >
                 <Input
                   id="key-tool"

@@ -91,6 +91,7 @@ export const fieldLabels: Record<string, string> = {
   // M9.10 权限审计的差异字段
   role: "角色",
   status: "状态",
+  cascade_key_ids: "级联停用的密钥",
   must_change_password: "下次登录须改密",
   binding: "组织绑定",
   // V1.2：模型组、配额、组织联系人、运行时设置

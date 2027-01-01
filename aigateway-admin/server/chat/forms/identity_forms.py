@@ -37,10 +37,10 @@ def build(prefills: dict) -> dict:
         },
         "user_disable": {
             "title": "停用用户",
-            "description": "停用用户并级联停用其名下非服务账号密钥（失败关闭），不需要重载。可用「启用用户」恢复。",
+            "description": "停用用户并级联停用其名下非服务账号密钥（普通与团队成员密钥）；下一个请求立即认证失败，不需要重载；服务账号密钥与其他用户密钥不受影响。可用「启用用户」恢复，但此前被停用的密钥不会自动恢复。",
             "op": "user.disable",
             "prefill": prefills["prefill_user_disable"],
-            "summary": "停用一个用户；先出表单与影响面，人确认后才落库。",
+            "summary": "停用一个用户，其名下非服务账号密钥立即停用并认证失败，服务账号与其他用户密钥不受影响，不需要重载；先出表单与影响面，人确认后才落库。",
             "properties": {"id": _id_prop("用户编号")},
             "required": ["id"],
             "fields": [
@@ -52,10 +52,10 @@ def build(prefills: dict) -> dict:
         },
         "user_enable": {
             "title": "启用用户",
-            "description": "把停用的用户恢复启用；不会自动恢复已停用的密钥。",
+            "description": "把停用的用户恢复启用并同步恢复关联登录账号，不需要重载；启用不会自动恢复此前被级联停用的密钥，需单独启用或重发。",
             "op": "user.enable",
             "prefill": prefills["prefill_user_enable"],
-            "summary": "启用一个用户；先出表单，人确认后才落库。",
+            "summary": "启用一个用户并恢复关联登录账号；不会自动恢复已停用的密钥，仍需单独启用或重发；先出表单，人确认后才落库。",
             "properties": {"id": _id_prop("用户编号")},
             "required": ["id"],
             "fields": [

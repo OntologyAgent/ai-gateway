@@ -713,9 +713,11 @@ async fn verify_trace(
             "观测行 path"
         );
         assert_eq!(
-            observation.pointer("/fields/upstream_ms"),
-            Some(&Value::Null),
-            "认证失败观测行 upstream_ms 必须为 null"
+            observation
+                .pointer("/fields/upstream_ms")
+                .and_then(Value::as_str),
+            Some("None"),
+            "认证失败观测行 upstream_ms 保持基线输出 None（设计不改运维日志字段与输出）"
         );
         assert_eq!(
             observation
@@ -761,7 +763,7 @@ async fn verify_trace(
 
 async fn exec_sql(path: &Path, sql: &str) {
     let pool = open_rw(path).await;
-    sqlx::query(sql)
+    sqlx::query(sqlx::AssertSqlSafe(sql))
         .execute(&pool)
         .await
         .expect("exec fixture sql");
@@ -1410,7 +1412,7 @@ async fn ac3_disable_or_missing_member_fails_closed_and_recovers_without_reload(
     ];
     let db = build_db(SEED_AC3, &keys).await;
     let usage = TempFile::new("aigateway-usage281-ac3");
-    let (upstream, gw) = spawn_with_usage(&db, &usage.path).await;
+    let (upstream, mut gw) = spawn_with_usage(&db, &usage.path).await;
     let process_id = gw.child.id();
     let forbidden: Vec<&str> = keys.iter().map(|key| key.plaintext).collect();
     let mut rejections = Vec::new();

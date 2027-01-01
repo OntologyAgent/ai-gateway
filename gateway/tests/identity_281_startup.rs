@@ -45,23 +45,23 @@ const FULL_TABLES: [(&str, &str); 8] = [
     ),
     (
         "users",
-        "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, enabled INTEGER NOT NULL, status TEXT NOT NULL)",
+        "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT, login_name TEXT, display_name TEXT, name TEXT, enabled INTEGER NOT NULL, status TEXT NOT NULL)",
     ),
     (
         "organization_memberships",
-        "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id))",
+        "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT, enabled INTEGER NOT NULL, PRIMARY KEY (user_id, organization_id))",
     ),
     (
         "teams",
-        "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, enabled INTEGER NOT NULL, models TEXT)",
+        "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL, models TEXT)",
     ),
     (
         "team_memberships",
-        "CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, enabled INTEGER NOT NULL, PRIMARY KEY (team_id, user_id))",
+        "CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT, enabled INTEGER NOT NULL, PRIMARY KEY (team_id, user_id))",
     ),
     (
         "projects",
-        "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, enabled INTEGER NOT NULL, models TEXT)",
+        "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER NOT NULL, models TEXT)",
     ),
     (
         "agents",
@@ -124,11 +124,11 @@ const VALID_SEED: &str = "
 
 const SIGNING_SEED: &str = "
     INSERT INTO organizations (id, tenant_id, kind, enabled) VALUES ('o1','t1','internal',1);
-    INSERT INTO users (id, tenant_id, enabled, status) VALUES ('u1','t1',1,'active');
-    INSERT INTO organization_memberships (user_id, organization_id, enabled) VALUES ('u1','o1',1);
-    INSERT INTO teams (id, tenant_id, organization_id, enabled) VALUES ('tm1','t1','o1',1);
-    INSERT INTO team_memberships (team_id, user_id, enabled) VALUES ('tm1','u1',1);
-    INSERT INTO projects (id, tenant_id, team_id, enabled) VALUES ('p1','t1','tm1',1);
+    INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('u1','t1','internal','u1','用户一',1,'active');
+    INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES ('u1','o1','org_admin',1);
+    INSERT INTO teams (id, tenant_id, organization_id, name, team_alias, description, enabled) VALUES ('tm1','t1','o1','团队一','tm1-alias','描述',1);
+    INSERT INTO team_memberships (team_id, user_id, role, enabled) VALUES ('tm1','u1','admin',1);
+    INSERT INTO projects (id, tenant_id, team_id, project_alias, name, description, enabled) VALUES ('p1','t1','tm1','p1-alias','项目一','描述',1);
     INSERT INTO agents (id, tenant_id, enabled, kill_switch) VALUES ('a1','t1',1,0);
 ";
 
@@ -210,7 +210,10 @@ async fn write_db(
         assert_eq!(mode.to_lowercase(), "wal");
     }
     for (_, ddl) in tables {
-        sqlx::query(ddl).execute(&pool).await.expect("create table");
+        sqlx::query(sqlx::AssertSqlSafe(*ddl))
+            .execute(&pool)
+            .await
+            .expect("create table");
     }
     for statement in seed.split(';') {
         let statement = statement.trim();

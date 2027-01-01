@@ -127,7 +127,7 @@ export const keyStatusLabel: Record<string, string> = {
   project_disabled: "项目已停用",
   project_team_mismatch: "项目与团队不一致",
   agent_missing: "Agent 缺失",
-  agent_disabled: "Agent 已停用",
+  agent_disabled: "Agent 已停用或已隔离",
   organization_team_mismatch: "组织与团队不一致",
   org_member_missing: "非组织成员",
   org_member_disabled: "组织成员关系已停用",
@@ -215,6 +215,26 @@ export function keysQueryString(filter: KeyFilter): string {
 
 export function keyStatusText(status: string): string {
   return keyStatusLabel[status] ?? status;
+}
+
+/** Agent 详情里名下密钥的状态：密钥自身未启用优先显示已停用，其余再按 Agent 隔离/停用派生。 */
+export function agentKeyStatusText(
+  key: Pick<VirtualKey, "enabled" | "status">,
+  agent: { enabled: boolean; kill_switch: boolean },
+): string {
+  if (!key.enabled) return "已停用";
+  if (agent.kill_switch) return "因 Agent 隔离不可用";
+  if (!agent.enabled) return "因 Agent 停用不可用";
+  return keyStatusText(key.status);
+}
+
+/** Agent 详情「当前可用密钥」：密钥自身启用且状态为 active，同时 Agent 启用且未隔离。 */
+export function agentAvailableKeyCount(
+  keys: Pick<VirtualKey, "enabled" | "status">[],
+  agent: { enabled: boolean; kill_switch: boolean },
+): number {
+  if (!agent.enabled || agent.kill_switch) return 0;
+  return keys.filter((key) => key.enabled && key.status === "active").length;
 }
 
 /** 状态卡片的说明文字：按有效状态解释，不再只看 enabled 标志。 */

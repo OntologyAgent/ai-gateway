@@ -222,18 +222,40 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
     if not result.get("ok"):
         return [text_block(prefix + "-err", "这项查不到：" + str(result.get("error") or "原因未知"), "warn")], []
     if name == "list_keys":
+        def ownership_type(item: dict) -> str:
+            if item.get("is_service_account"):
+                return "服务账号"
+            if item.get("agent_id"):
+                return "Agent"
+            if item.get("team_id") and not item.get("user_id"):
+                return "团队"
+            if item.get("user_id") and item.get("team_id"):
+                return "团队成员"
+            if item.get("user_id"):
+                return "个人"
+            return "—"
+
         rows = [
             [
                 item.get("key_prefix") or item.get("id") or "—",
-                item.get("subject_id") or "—",
+                ownership_type(item),
                 item.get("org_id") or "—",
                 item.get("status_text") or "—",
                 item.get("expires_at") or "永不过期",
+                item.get("user_id") or "—",
+                item.get("team_id") or "—",
+                item.get("project_id") or "—",
+                item.get("agent_id") or "—",
             ]
             for item in result.get("keys", [])
         ]
         return [
-            table_block(prefix + "-keys", "虚拟密钥", ["密钥", "主体", "组织", "状态", "到期"], rows),
+            table_block(
+                prefix + "-keys",
+                "虚拟密钥",
+                ["密钥", "归属类型", "组织", "状态", "到期", "用户", "团队", "项目", "Agent"],
+                rows,
+            ),
             text_block(
                 prefix + "-keys-hint",
                 "最多返回 50 条，结果可能不完整，请回虚拟密钥页面核对完整列表。",

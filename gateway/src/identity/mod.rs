@@ -250,7 +250,9 @@ pub(crate) fn validate_chain(
             return Err(ChainReason::KeyExpired);
         }
     }
-    if key.is_service_account && (key.user_id.is_some() || key.team_id.is_none()) {
+    if key.is_service_account
+        && (key.user_id.is_some() || key.team_id.is_none() || key.agent_id.is_some())
+    {
         return Err(ChainReason::ServiceAccountInvalid);
     }
     if key.user_id.is_none() && key.team_id.is_none() && key.agent_id.is_none() {
@@ -851,6 +853,38 @@ mod tests {
             validate_lite(lite_key(), rows, NOW).unwrap_err(),
             ChainReason::OrganizationDisabled
         );
+    }
+
+    #[test]
+    fn validate_chain_rejects_service_account_with_agent() {
+        // #281 确认 A：服务账号只能归团队（可带项目），不能同时带 Agent。
+        let mut key = lite_key();
+        key.user_id = None;
+        key.team_id = Some("tm1".into());
+        key.agent_id = Some("a1".into());
+        key.is_service_account = true;
+        let mut rows = lite_rows();
+        rows.user = None;
+        rows.org_membership = None;
+        rows.team = Some(lite_team());
+        rows.agent = Some(lite_agent());
+        assert_eq!(
+            validate_lite(key, rows, NOW).unwrap_err(),
+            ChainReason::ServiceAccountInvalid
+        );
+    }
+
+    #[test]
+    fn validate_chain_rejects_unknown_organization_kind() {
+        for kind in ["Internal", "partner", ""] {
+            let mut rows = lite_rows();
+            rows.organization.as_mut().unwrap().kind = kind.into();
+            assert_eq!(
+                validate_lite(lite_key(), rows, NOW).unwrap_err(),
+                ChainReason::OrganizationKindInvalid,
+                "kind={kind:?}"
+            );
+        }
     }
 
     #[test]

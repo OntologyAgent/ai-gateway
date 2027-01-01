@@ -213,6 +213,9 @@ async def change_plan(request: Request) -> JSONResponse:
     }
     if proposal_id is not None:
         doc["proposal_id"] = proposal_id
+    preview_orgs = main.team_member_preview_affected_orgs(ops)
+    if preview_orgs is not None:
+        doc["affected_orgs"] = preview_orgs
     if main.subscription_service.has_subscription_ops(ops):
         code, report, detail = main.subscription_service.plan_change(ops, doc["change_id"], main.ADMIN_DB, main.REGISTRY_DB)
     elif main.pricing_service.has_price_ops(ops):
@@ -244,7 +247,11 @@ async def change_plan(request: Request) -> JSONResponse:
     impact = main._estimate_impact(report)
     # M9.1 数据范围：影响面估出来了，就把受影响的组织记进这份计划，应用时随文档落进审计；
     # 没估出来（没接用量库）就不带这个字段——审计里记的是「未知」，不是「没有人用」。
-    if impact.get("available"):
+    team_orgs = main.team_member_affected_orgs(report)
+    if team_orgs:
+        base = [org["org_id"] for org in impact.get("organizations", [])] if impact.get("available") else []
+        doc["affected_orgs"] = sorted({str(org_id) for org_id in [*base, *team_orgs]})
+    elif impact.get("available"):
         doc["affected_orgs"] = [org["org_id"] for org in impact.get("organizations", [])]
     sensitive = main._sensitive_ops(ops)
     confirm = _confirm_layer().build_plan_confirm(report, impact)

@@ -122,6 +122,17 @@ class ChangeSchemaMismatchRouteTests(unittest.IsolatedAsyncioTestCase):
             "write_blocked": "schema_mismatch",
         }
 
+    def _assert_readable_identity_reason(self, text: str) -> None:
+        """#200 AC-3：身份数据不可读的拒绝原因须为可读中文，说明影响面算不出来且不能确认停用。"""
+        self.assertRegex(text, r"[\u4e00-\u9fff]", text)
+        for code in ("keys_store_not_configured", "keys_store_unreadable", "schema_mismatch"):
+            self.assertNotIn(code, text, f"不得暴露内部标识 {code}：{text}")
+        self.assertRegex(text, r"身份(数据|库)|组织[^。；\n]{0,12}成员[^。；\n]{0,12}密钥", text)
+        self.assertIn("影响面", text)
+        self.assertRegex(text, r"算不出|无法计算|无法估算|算不了|不可用|没法", text)
+        self.assertRegex(text, r"(不能|不可|无法|不允许|不给)[^。；\n]{0,10}确认", text)
+        self.assertIn("停用", text)
+
     async def test_plan_schema_mismatch_returns_detail_write_blocked_and_report(self):
         cases = [
             (
@@ -145,10 +156,14 @@ class ChangeSchemaMismatchRouteTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status_code, 500, response.text)
                 body = response.json()
                 self.assertEqual(body["error"], "plan_failed")
-                self.assertEqual(body["detail"], error)
                 self.assertEqual(body["write_blocked"], "schema_mismatch")
                 self.assertEqual(body["report"], report)
                 self.assertEqual(body["exit_code"], 4)
+                if store == "keys":
+                    # #200 ②：身份库结构不匹配的拒绝映射为可读中文原因，保留既有字段与状态码
+                    self._assert_readable_identity_reason(body["detail"])
+                else:
+                    self.assertEqual(body["detail"], error)
                 self.assertEqual(self.calls[-1][1], True)
 
     async def test_apply_schema_mismatch_after_successful_preview_surfaces_report_errors(self):
@@ -183,7 +198,11 @@ class ChangeSchemaMismatchRouteTests(unittest.IsolatedAsyncioTestCase):
                 body = applied.json()
                 self.assertEqual(body["exit_code"], 4)
                 self.assertEqual(body["report"], report)
-                self.assertEqual(body["detail"], error)
+                if store == "keys" and body["detail"] != error:
+                    # #200 ②：若共享错误映射覆盖提交阶段，原因须为可读中文；否则保留网关报告原文
+                    self._assert_readable_identity_reason(body["detail"])
+                else:
+                    self.assertEqual(body["detail"], error)
                 self.assertEqual(body["reload"], {"called": False, "ok": None, "detail": None})
                 self.assertIn(token, main._plans, "被拒的提交不应消费变更令牌")
                 self.assertFalse(main._plans[token]["used"])

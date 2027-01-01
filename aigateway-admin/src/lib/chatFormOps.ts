@@ -8,6 +8,7 @@ import { fetchBillingPlans } from "@/lib/billingPlans";
 import { parseJsonObjectField, RFC3339_SECONDS_RE } from "@/lib/formValidation";
 import { TRACKING_ID_RE, trackingRunTargetLabel } from "@/lib/trackingChat";
 import { deriveCredentialRef } from "@/lib/providers";
+import { computeGraceDeadline, parseGraceHours } from "@/lib/keyRotation";
 import { buildRoutingPolicyOps } from "@/lib/routingPolicy";
 import {
   buildBillOp,
@@ -857,22 +858,19 @@ const keyRotate: OpsHandler = (ctx) => {
   const agentId = (ctx.defaults.agent_id ?? "").trim();
   const serviceAccount = (ctx.defaults.service_account ?? "") === "1";
   const targetLabel = ctx.pick("target") || targetId;
-  const graceHours = Number(ctx.pick("grace_hours"));
-  const graceMs = Number.isFinite(graceHours) && graceHours > 0 && graceHours <= 8760 ? Math.round(graceHours * 3_600_000) : 0;
-  if (!targetId || !(userId || teamId || agentId) || !graceMs) {
+  if (!targetId || !(userId || teamId || agentId)) {
     return { notice: "轮换参数不完整：需要旧密钥编号、用户 / 团队 / Agent 归属之一和 0～8760 小时之间的宽限期" };
   }
+  const parsedGrace = parseGraceHours(ctx.pick("grace_hours"));
+  if (!parsedGrace.ok) return { notice: parsedGrace.error };
+  const plan = computeGraceDeadline({
+    oldExpiresAt: ctx.defaults.old_expires_at ?? "",
+    graceHours: parsedGrace.hours,
+    nowMs: Date.now(),
+  });
+  if (!plan.ok) return { notice: plan.error };
+  const until = plan.until;
   const now = Date.now();
-  let effective = now + graceMs;
-  const oldExpires = (ctx.defaults.old_expires_at ?? "").trim();
-  if (oldExpires) {
-    const parsed = Date.parse(oldExpires);
-    if (Number.isFinite(parsed)) effective = Math.min(effective, parsed);
-  }
-  if (effective <= now) {
-    return { notice: "宽限截止已经过去（旧密钥原到期更早或已过期），这把密钥不能轮换" };
-  }
-  const until = new Date(effective).toISOString().slice(0, 19) + "Z";
   const newExpires = ctx.pick("new_expires_at");
   if (newExpires) {
     const parsed = Date.parse(newExpires);
@@ -1204,7 +1202,8 @@ const OPS_HANDLERS: Record<string, OpsHandler> = {
       const value = ctx.pick(field);
       if (value) op[field] = value;
     }
-    if (ctx.pick("service_account") === "1") op.service_account = true;
+    const serviceAccount = ctx.pick("service_account");
+    if (serviceAccount === "1" || serviceAccount === "true") op.service_account = true;
     return {
       ops: [
         ctx.optional(op, [

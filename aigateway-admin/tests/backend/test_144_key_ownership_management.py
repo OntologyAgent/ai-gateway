@@ -913,7 +913,9 @@ class KeyOwnershipReadTests(Ownership144Base):
         sa_row = by_key["agw-144-sa-a"]
         self.assertIn("服务账号（无持有人）", sa_row[columns.index("归属类型与对象")])
         self.assertEqual(sa_row[columns.index("状态")], "启用中")
-        self.assertIn("3", "".join(by_key["agw-144-mem"]), "近况列带调用数信息或算不出来")
+        recent = by_key["agw-144-mem"][columns.index("近况")]
+        self.assertTrue(str(recent).strip(), "近况列不得为空")
+        self.assertNotEqual(recent, "算不出来", "用量库可用时近况应带用量/最近使用信息")
         self.assertEqual(by_key["agw-144-exp"][columns.index("到期")], PAST_Z)
         self.assertEqual(by_key["agw-144-team"][columns.index("到期")], "永不过期")
 

@@ -404,14 +404,15 @@ def main():
     change_id = doc.get("change_id") or "c_unknown"
     conn = None
     try:
-        if keys:
-            conn = sqlite3.connect(keys)
-            conn.row_factory = sqlite3.Row
-            try:
+        try:
+            if keys:
+                conn = sqlite3.connect(keys)
+                conn.row_factory = sqlite3.Row
                 report = build_plan(conn, doc)
-            except sqlite3.Error:
+            else:
                 report = fallback_plan(doc)
-        else:
+        except sqlite3.Error:
+            # 身份库不可读（含 connect 打开目录失败）时用兜底计划，仅用于验证管理面审计范围计算。
             report = fallback_plan(doc)
         code = 0 if report["ok"] else 2
         if plan_only:

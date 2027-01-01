@@ -1621,8 +1621,11 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             status = item.get("latest_status")
             if status is None:
                 return "未查询"
+            label = item.get("status_text")
+            if not isinstance(label, str) or not label:
+                label = "查询失败" if status == "error" else "已查询"
             if status != "error":
-                return "成功"
+                return label
             reason = item.get("error_text")
             if not isinstance(reason, str) or not reason:
                 code = item.get("error_code")
@@ -1631,7 +1634,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                     if isinstance(code, str) and code
                     else provider_balance.error_text(None)
                 )
-            return "失败：" + reason
+            return label + "：" + reason
 
         def quota_text(item):
             windows = item.get("quota_windows")

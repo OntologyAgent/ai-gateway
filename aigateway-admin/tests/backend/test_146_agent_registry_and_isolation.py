@@ -1073,7 +1073,7 @@ class AgentRegistry146Tests(Agent146Base):
     async def test_ac2_key_status_text_agent_disabled_shared_label(self) -> None:
         self.use_account(self.root_id, "internal")
         self.assertEqual(chat_tools.STATUS_TEXT["agent_disabled"], "Agent 已停用或已隔离")
-        result = chat_tools.tool_list_keys({})
+        result = chat_tools.tool_list_keys({}, self.ctx)
         self.assertTrue(result.get("ok"), result)
         rows = {row["id"]: row for row in result["keys"]}
         self.assertEqual(rows["k-iso-1"]["status"], "agent_disabled")
@@ -1082,7 +1082,7 @@ class AgentRegistry146Tests(Agent146Base):
         self.assertEqual(rows["k-off-1"]["status_text"], "Agent 已停用或已隔离")
         self.assertEqual(rows["k-on-1"]["status"], "active")
         self.assertEqual(rows["k-on-1"]["status_text"], "启用中")
-        filtered = chat_tools.tool_list_keys({"status": "agent_disabled"})
+        filtered = chat_tools.tool_list_keys({"status": "agent_disabled"}, self.ctx)
         self.assertEqual(
             {row["id"] for row in filtered["keys"]}, {"k-off-1", "k-iso-1"}
         )

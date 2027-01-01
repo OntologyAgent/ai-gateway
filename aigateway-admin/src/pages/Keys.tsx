@@ -54,7 +54,7 @@ export function Keys() {
   const [rows, setRows] = useState<VirtualKey[]>([]);
   const [usage, setUsage] = useState<KeyUsageInfo | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ code: string; message: string } | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [formGrant, setFormGrant] = useState<"personal" | "service_account">("personal");
   // 正在轮换的那一把（null = 没开弹窗）
@@ -77,6 +77,7 @@ export function Keys() {
   const [filterTeam, setFilterTeam] = useState("");
   const [filterOrg, setFilterOrg] = useState("");
   const [filterProject, setFilterProject] = useState("");
+  const [filterAgent, setFilterAgent] = useState("");
   const [filterServiceAccount, setFilterServiceAccount] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
@@ -87,10 +88,11 @@ export function Keys() {
       team: filterTeam.trim() || undefined,
       org: filterOrg.trim() || undefined,
       project: filterProject.trim() || undefined,
+      agent: filterAgent.trim() || undefined,
       service_account:
         filterServiceAccount === "true" ? true : filterServiceAccount === "false" ? false : undefined,
     }),
-    [filterType, filterUser, filterTeam, filterOrg, filterProject, filterServiceAccount],
+    [filterType, filterUser, filterTeam, filterOrg, filterProject, filterAgent, filterServiceAccount],
   );
 
   const load = useCallback(() => {
@@ -102,7 +104,7 @@ export function Keys() {
         setUsage(payload.usage ?? null);
         setError(null);
       })
-      .catch((e: Error) => setError(e.message))
+      .catch((e: Error & { code?: string }) => setError({ code: e.code ?? "unknown", message: e.message }))
       .finally(() => setLoading(false));
   }, [filter]);
 
@@ -120,7 +122,7 @@ export function Keys() {
   const active = rows.filter((row) => row.status === "active").length;
   const revoked = rows.filter((row) => row.status === "revoked").length;
   const usageWhy = usage && !usage.available ? (usageUnavailableWhy[usage.reason ?? ""] ?? "用量库不可用") : null;
-  const storeError = error ? (STORE_ERRORS[error] ?? null) : null;
+  const storeError = error ? (STORE_ERRORS[error.code] ?? null) : null;
 
   const revoke = (row: VirtualKey) => {
     setConfirming(null);
@@ -171,6 +173,7 @@ export function Keys() {
         <Input className="h-8 w-[120px] font-mono" placeholder="团队 id" value={filterTeam} onChange={(event) => setFilterTeam(event.target.value)} />
         <Input className="h-8 w-[120px] font-mono" placeholder="组织 id" value={filterOrg} onChange={(event) => setFilterOrg(event.target.value)} />
         <Input className="h-8 w-[120px] font-mono" placeholder="项目 id" value={filterProject} onChange={(event) => setFilterProject(event.target.value)} />
+        <Input className="h-8 w-[120px] font-mono" placeholder="Agent id" value={filterAgent} onChange={(event) => setFilterAgent(event.target.value)} />
         <select
           className="h-8 rounded-md border border-input bg-transparent px-2 text-[length:var(--text-control)]"
           value={filterServiceAccount}
@@ -237,15 +240,15 @@ export function Keys() {
         ) : error ? (
           <TableState
             kind="error"
-            title={storeError ? storeError[0] : "读取失败"}
-            description={storeError ? storeError[1] : error}
-            detail={error}
+            title={storeError ? storeError[0] : error.code === "invalid_parameters" ? "筛选参数不合法" : "读取失败"}
+            description={storeError ? storeError[1] : error.message}
+            detail={error.code === "invalid_parameters" ? undefined : error.code}
           />
         ) : rows.length === 0 ? (
           <TableState
             kind="empty"
             title={
-              filterType || filterUser || filterTeam || filterOrg || filterProject || filterServiceAccount
+              filterType || filterUser || filterTeam || filterOrg || filterProject || filterAgent || filterServiceAccount
                 ? "没有匹配筛选条件的密钥。"
                 : "密钥库里还没有密钥。点右上角「签发 Key」签第一把。"
             }
@@ -341,7 +344,7 @@ export function Keys() {
                             </div>
                           ) : null}
                           {k.agent_id ? <div className="truncate" title={k.agent_id}><span className="text-faint">Agent </span><span className="font-mono">{k.agent_id}</span></div> : null}
-                          {k.organization_id ? <div className="truncate" title={k.organization_id}><span className="text-faint">组织 </span><span className="font-mono">{k.organization_id}</span></div> : null}
+                          {k.organization_id || k.org_id ? <div className="truncate" title={k.organization_id || k.org_id || undefined}><span className="text-faint">组织 </span><span className="font-mono">{k.organization_id || k.org_id}</span></div> : null}
                           {k.is_service_account ? <div className="truncate text-[length:var(--text-table)] text-faint">服务账号密钥（无持有人）</div> : null}
                           {!k.user_id && !k.team_id && !k.agent_id ? <div className="text-warn">未绑定归属</div> : null}
                         </div>

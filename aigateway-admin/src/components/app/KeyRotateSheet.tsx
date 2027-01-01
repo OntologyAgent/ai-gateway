@@ -10,31 +10,16 @@ import { FormSheet, FormSheetCancel } from "@/components/app/FormSheet";
 import { isFormDirty } from "@/lib/unsavedChanges";
 import { FormField } from "@/components/app/FormField";
 import { fmtTimeShort, keyCreateOp, type VirtualKey } from "@/lib/keys";
+import { GRACE_PRESETS, MAX_GRACE_HOURS, computeGraceDeadline, parseGraceHours } from "@/lib/keyRotation";
 
 const MAX_NOTE_CHARS = 256;
-const MAX_GRACE_HOURS = 8760;
-const GRACE_OPTIONS: { value: string; label: string; ms: number }[] = [
-  { value: "1h", label: "1 小时", ms: 3_600_000 },
-  { value: "1d", label: "1 天", ms: 86_400_000 },
-  { value: "3d", label: "3 天", ms: 259_200_000 },
-  { value: "7d", label: "7 天", ms: 604_800_000 },
-];
 
-function graceMsOf(choice: string, customHours: string): number | null {
-  if (choice !== "custom") return GRACE_OPTIONS.find((item) => item.value === choice)?.ms ?? null;
-  const hours = Number(customHours);
-  if (!Number.isFinite(hours) || hours <= 0 || hours > MAX_GRACE_HOURS) return null;
-  return Math.round(hours * 3_600_000);
-}
-
-/** 旧密钥的宽限截止 = min(原到期（若有）, 现在 + 宽限期)：不延长原有到期。 */
-function graceEndIso(keyRow: VirtualKey, graceMs: number): string | null {
-  const now = Date.now();
-  const graceEnd = now + graceMs;
-  const oldExpires = keyRow.expires_at ? Date.parse(keyRow.expires_at) : Number.NaN;
-  const effective = Number.isFinite(oldExpires) ? Math.min(graceEnd, oldExpires) : graceEnd;
-  if (effective <= now) return null;
-  return new Date(effective).toISOString().slice(0, 19) + "Z";
+function graceHoursOf(choice: string, customHours: string): number | null {
+  if (choice === "custom") {
+    const parsed = parseGraceHours(customHours);
+    return parsed.ok ? parsed.hours : null;
+  }
+  return GRACE_PRESETS.find((item) => item.value === choice)?.hours ?? null;
 }
 
 /** 轮换密钥：新签一把（同主体、继承默认项目），旧 key 在宽限期结束（min(原到期, 现在+宽限期)）后自动失效。
@@ -75,18 +60,29 @@ export function KeyRotateSheet({
 
   const dirty = isFormDirty(open, initialValues, { graceChoice, customHours, note, expiresAt });
 
-  const graceMs = graceMsOf(graceChoice, customHours);
-  const graceUntil = keyRow && graceMs ? graceEndIso(keyRow, graceMs) : null;
-  const oldExpiresMs = keyRow?.expires_at ? Date.parse(keyRow.expires_at) : Number.NaN;
-  const oldExpiresEarlier = Number.isFinite(oldExpiresMs) && graceMs !== null && oldExpiresMs < Date.now() + graceMs;
+  const graceHours = graceHoursOf(graceChoice, customHours);
+  const deadline =
+    keyRow && graceHours !== null
+      ? computeGraceDeadline({ oldExpiresAt: keyRow.expires_at ?? "", graceHours, nowMs: Date.now() })
+      : null;
+  const graceUntil = deadline && deadline.ok ? deadline.until : null;
+  const oldExpiresEarlier = Boolean(deadline && deadline.ok && deadline.oldExpiresEarlier);
 
   const submit = () => {
     if (!keyRow) return;
     const next: { grace?: string; note?: string; expires?: string } = {};
-    const ms = graceMsOf(graceChoice, customHours);
-    if (!ms) next.grace = graceChoice === "custom" ? "自定义宽限期要是 0 到 " + MAX_GRACE_HOURS + " 之间的小时数" : "选一个宽限期";
-    const until = ms ? graceEndIso(keyRow, ms) : null;
-    if (ms && !until) next.grace = "宽限截止已经过去（旧密钥原到期更早或已过期），这把密钥不能轮换";
+    let deadline = null;
+    if (graceChoice === "custom") {
+      const parsed = parseGraceHours(customHours);
+      if (!parsed.ok) next.grace = parsed.error;
+      else deadline = computeGraceDeadline({ oldExpiresAt: keyRow.expires_at ?? "", graceHours: parsed.hours, nowMs: Date.now() });
+    } else {
+      const preset = GRACE_PRESETS.find((item) => item.value === graceChoice);
+      if (!preset) next.grace = "选一个宽限期";
+      else deadline = computeGraceDeadline({ oldExpiresAt: keyRow.expires_at ?? "", graceHours: preset.hours, nowMs: Date.now() });
+    }
+    if (deadline && !deadline.ok) next.grace = deadline.error;
+    const until = deadline && deadline.ok ? deadline.until : null;
     const trimmedNote = note.trim();
     if (Array.from(trimmedNote).length > MAX_NOTE_CHARS) {
       next.note = "备注最长 " + MAX_NOTE_CHARS + " 个字，现在 " + Array.from(trimmedNote).length + " 个";
@@ -165,7 +161,9 @@ export function KeyRotateSheet({
             help={
               graceUntil
                 ? "旧密钥将在 " + fmtTimeShort(graceUntil) + " 到期" + (oldExpiresEarlier ? "（原到期更早，保持原到期，不延长）" : "") + "；到点自动认证失败，不用重载。"
-                : "宽限期要是一个正数。"
+                : deadline && !deadline.ok
+                  ? deadline.error
+                  : "宽限期要是一个正数。"
             }
           >
             <div className="space-y-2">
@@ -174,7 +172,7 @@ export function KeyRotateSheet({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {GRACE_OPTIONS.map((item) => (
+                  {GRACE_PRESETS.map((item) => (
                     <SelectItem key={item.value} value={item.value} className="text-[length:var(--text-control)]">
                       {item.label}
                     </SelectItem>
@@ -209,7 +207,7 @@ export function KeyRotateSheet({
             />
           </FormField>
 
-          <FormField id="rotate-expires" label="新密钥到期时间（可选）" error={fieldErrors.expires} help="留空就是永不过期。到期时刻按本地时区选择；创建后不能改。">
+          <FormField id="rotate-expires" label="新密钥到期时间（可选）" error={fieldErrors.expires} help="留空就是永不过期。到期时刻按本地时区选择；创建后可在密钥详情或对话独立修改或清空到期。">
             <DateTimePicker
               id="rotate-expires"
               value={expiresAt}

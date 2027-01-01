@@ -466,14 +466,24 @@ where
     }))
 }
 
-/// 组织里除指定用户外还有多少个启用中的组织管理员。
+/// 用户本身是否启用：与数据面认证链同一判定（enabled=1 且 status 不是 disabled）。
+pub(super) fn user_enabled(user: &UserRow) -> bool {
+    user.enabled && user.status != "disabled"
+}
+
+/// 最后一名启用组织管理员的冲突文案（网关与管理面共用同一句）。
+fn last_org_admin_error(organization_id: &str) -> String {
+    format!("至少保留一个启用中的组织管理员：{organization_id}")
+}
+
+/// 组织里除指定用户外还有多少个启用中的组织管理员（成员关系与用户本身都要启用）。
 pub(super) async fn other_enabled_org_admins(
     conn: &mut sqlx::SqliteConnection,
     organization_id: &str,
     exclude_user_id: &str,
 ) -> Result<i64, sqlx::Error> {
     let row = sqlx::query(
-        "SELECT COUNT(*) AS n FROM organization_memberships WHERE organization_id = ?1 AND user_role = 'org_admin' AND enabled = 1 AND user_id <> ?2",
+        "SELECT COUNT(*) AS n FROM organization_memberships m JOIN users u ON u.id = m.user_id WHERE m.organization_id = ?1 AND m.user_role = 'org_admin' AND m.enabled = 1 AND m.user_id <> ?2 AND u.enabled = 1 AND u.status <> 'disabled'",
     )
     .bind(organization_id)
     .bind(exclude_user_id)
@@ -483,24 +493,42 @@ pub(super) async fn other_enabled_org_admins(
 }
 
 /// 组织成员关系变更的最后一道保护：不能把组织最后一个启用中的管理员删掉/降级/停用。
+/// `was_user_enabled` 是变更前用户本身是否启用——已停用用户的成员关系不算启用管理员。
 pub(super) async fn removed_last_admin_error(
     conn: &mut sqlx::SqliteConnection,
     existing: Option<&OrgMemberRow>,
     organization_id: &str,
     user_id: &str,
     stays_enabled_admin: bool,
+    was_user_enabled: bool,
 ) -> Result<Option<String>, sqlx::Error> {
-    let was_enabled_admin =
-        existing.is_some_and(|member| member.enabled && member.user_role == "org_admin");
+    let was_enabled_admin = was_user_enabled
+        && existing.is_some_and(|member| member.enabled && member.user_role == "org_admin");
     if was_enabled_admin
         && !stays_enabled_admin
         && other_enabled_org_admins(conn, organization_id, user_id).await? == 0
     {
-        return Ok(Some(format!(
-            "至少保留一个启用中的组织管理员：{organization_id}"
-        )));
+        return Ok(Some(last_org_admin_error(organization_id)));
     }
     Ok(None)
+}
+
+/// 用户丧失启用状态时，逐个检查其所有启用 org_admin 成员关系所在组织：返回会让这些组织
+/// 失去最后一名启用管理员的冲突文案（按组织编号排序；本来就没有启用管理员的组织不加阻塞）。
+pub(super) async fn user_disable_last_admin_errors(
+    conn: &mut sqlx::SqliteConnection,
+    user_id: &str,
+) -> Result<Vec<String>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT m.organization_id FROM organization_memberships m JOIN users u ON u.id = m.user_id WHERE m.user_id = ?1 AND m.user_role = 'org_admin' AND m.enabled = 1 AND u.enabled = 1 AND u.status <> 'disabled' AND NOT EXISTS (SELECT 1 FROM organization_memberships o JOIN users ou ON ou.id = o.user_id WHERE o.organization_id = m.organization_id AND o.user_role = 'org_admin' AND o.enabled = 1 AND o.user_id <> m.user_id AND ou.enabled = 1 AND ou.status <> 'disabled') ORDER BY m.organization_id",
+    )
+    .bind(user_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows
+        .iter()
+        .map(|row| last_org_admin_error(&row.get::<String, _>("organization_id")))
+        .collect())
 }
 
 /// 团队里除指定用户外还有多少个启用中的团队管理员。

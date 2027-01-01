@@ -13,8 +13,8 @@ import { InvitationDialog } from "@/components/app/InvitationDialog";
 import { InvitationList } from "@/components/app/InvitationList";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { membershipRoleText } from "@/lib/identity";
-import { useCan } from "@/lib/permissions";
-import { fetchOrganizationDetail, orgKindText, type OrganizationDetailPayload } from "@/lib/organizations";
+import { canManageOrgMembers, useCan, usePermissions } from "@/lib/permissions";
+import { fetchOrganizationDetail, orgCostCenterDisplay, orgKindText, type OrganizationDetailPayload } from "@/lib/organizations";
 import {
   fetchOrgInvitations,
   invitationErrorTextFrom,
@@ -29,8 +29,9 @@ export function OrganizationDetail() {
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const can = useCan();
+  const permissions = usePermissions();
   const canWrite = can("identity.write");
-  const canWriteMember = can("team.write");
+  const canWriteMember = canManageOrgMembers(permissions);
   const canInvite = can("org.invite");
   const [data, setData] = useState<OrganizationDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -104,7 +105,7 @@ export function OrganizationDetail() {
         <div>
           <Link to="/organizations" className="text-[length:var(--text-table)] text-muted-foreground hover:text-primary">← 返回组织管理</Link>
           <h1 className="mt-1.5 mb-1 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">{organization.name || organization.id}</h1>
-          <p className="font-mono text-[length:var(--text-table)] text-faint">{organization.id} · {orgKindText(organization.kind)} · {organization.enabled ? "启用中" : "已停用"}{organization.models && organization.models.length > 0 ? " · 模型上限：" + organization.models.join("、") : ""}</p>
+          <p className="font-mono text-[length:var(--text-table)] text-faint">{organization.id} · {orgKindText(organization.kind)} · {organization.enabled ? "启用中" : "已停用"}{organization.models && organization.models.length > 0 ? " · 模型上限：" + organization.models.join("、") : ""}{orgCostCenterDisplay(organization) !== null ? " · 成本中心：" + orgCostCenterDisplay(organization) : ""}</p>
         </div>
         {canWrite ? (
           <div className="ml-auto flex items-center gap-2">

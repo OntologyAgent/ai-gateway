@@ -54,3 +54,11 @@ export function useCan(): (action: string) => boolean {
   const permissions = usePermissions();
   return (action: string) => permissions.actions.includes(action);
 }
+
+/** 组织成员写入口判权：与后端 check_org_member 同口径——具备 team.write 且为平台超管或组织管理员。 */
+export function canManageOrgMembers(permissions: Permissions): boolean {
+  return (
+    permissions.actions.includes("team.write") &&
+    (permissions.role === "platform_admin" || permissions.role === "org_admin")
+  );
+}

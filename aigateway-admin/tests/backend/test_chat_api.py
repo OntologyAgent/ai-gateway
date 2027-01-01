@@ -287,7 +287,8 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
             ("usage_unpriced", {}), ("usage_timezone_status", {}), ("usage_health", {}),
         ]
         for name, args in cases:
-            result = chat_tools.dispatch(name, args, role="platform_admin")
+            context = self.ctx if name == "list_keys" else None
+            result = chat_tools.dispatch(name, args, role="platform_admin", ctx=context)
             self.assertTrue(result.get("ok"), (name, result))
         # 声明表里的每个只读工具都能被分发器找到（缺 handler 会返回“没有这个工具”）
         self.assertEqual({item["name"] for item in chat_tools.DECLARATIONS}, set(perm.READ_TOOL_ACTIONS))

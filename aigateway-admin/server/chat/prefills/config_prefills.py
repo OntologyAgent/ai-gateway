@@ -21,7 +21,9 @@ def _org_row(org_id: str) -> tuple[dict | None, str | None]:
     try:
         conn = _ro(path)
         try:
-            cols = main._optional_columns(conn, "organizations", ("name", "cost_center"))
+            cols = main._optional_columns(
+                conn, "organizations", ("name", "cost_center", "contact_name", "contact_email")
+            )
             extra = "".join(", " + column for column in cols)
             row = conn.execute(
                 "SELECT id, kind, enabled" + extra + " FROM organizations WHERE id = ?", (org_id,)
@@ -53,12 +55,12 @@ def _key_row(key_id: str) -> tuple[dict | None, str | None]:
     return (dict(row) if row else None), None
 
 
-def _key_rotate_row(key_id: str) -> tuple[dict | None, str | None]:
-    """轮换预填：多取默认项目列；没有到期列的老库不能轮换。"""
+def _key_rotate_snapshot(key_id: str) -> tuple[dict | None, dict | None, str | None]:
+    """轮换预填：同一连接读旧密钥行与新身份模型映射；缺到期列或旧身份模型失败关闭。"""
     main = _admin()
     path = main.KEYS_DB or ""
     if not path or not Path(path).exists():
-        return None, "管理面没有接身份库"
+        return None, None, "管理面没有接身份库"
     try:
         conn = _ro(path)
         try:
@@ -84,13 +86,36 @@ def _key_rotate_row(key_id: str) -> tuple[dict | None, str | None]:
             row = conn.execute(
                 "SELECT id, enabled" + extra + " FROM virtual_keys WHERE id = ?", (key_id,)
             ).fetchone()
+            status_maps = main._load_key_status_maps(conn)
         finally:
             conn.close()
     except sqlite3.Error as exc:
-        return None, "身份库读不了（%s）" % type(exc).__name__
+        return None, None, "身份库读不了（%s）" % type(exc).__name__
     if "expires_at" not in cols:
-        return None, "密钥库没有到期列，不能轮换（先给 virtual_keys 补 expires_at 列并重启网关）"
-    return (dict(row) if row else None), None
+        return None, None, "密钥库没有到期列，不能轮换（先给 virtual_keys 补 expires_at 列并重启网关）"
+    if row is None:
+        return None, None, None
+    if status_maps is None:
+        return None, None, "身份库缺少新身份模型表，先运行 admin migrate --keys <path> 补齐"
+    return dict(row), status_maps, None
+
+
+def _key_rotate_row(key_id: str) -> tuple[dict | None, str | None]:
+    row, _maps, err = _key_rotate_snapshot(key_id)
+    return row, err
+
+
+def _key_rotate_status_reason(status: str, row: dict) -> str:
+    """非 active 密钥的拒绝原因：保留既有三类措辞，其余复用列表状态文案。"""
+    if status == "revoked":
+        return "这把密钥已停用或吊销，不能轮换"
+    if status == "blocked":
+        return "这把密钥已被临时封禁，解封后才能轮换"
+    if status == "expired":
+        return "这把密钥已经过期（%s），不能轮换" % str(row.get("expires_at") or "")
+    from server.chat.tools import STATUS_TEXT
+
+    return "这把密钥当前状态为「%s」，不能轮换" % STATUS_TEXT.get(status, status)
 
 
 def _past_iso(value: str) -> bool:
@@ -216,6 +241,23 @@ def prefill_dictionary_disable(args: dict) -> tuple[dict | None, str | None]:
     }, None
 
 
+def _org_has_cost_center_column() -> tuple[bool, str | None]:
+    """身份库 organizations 表有没有 cost_center 列；旧库缺列时预填不伪造该键。"""
+    main = _admin()
+    path = main.KEYS_DB or ""
+    if not path or not Path(path).exists():
+        return False, "管理面没有接身份库"
+    try:
+        conn = _ro(path)
+        try:
+            present = main._optional_columns(conn, "organizations", ("cost_center",))
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return False, "身份库读不了（%s）" % type(exc).__name__
+    return ("cost_center" in present), None
+
+
 def prefill_org_upsert(args: dict) -> tuple[dict | None, str | None]:
     org_id = str(args.get("id") or "").strip()
     if not org_id:
@@ -224,15 +266,21 @@ def prefill_org_upsert(args: dict) -> tuple[dict | None, str | None]:
     if err:
         return None, err
     if row:
-        row["cost_center"] = row.get("cost_center") or ""
+        if "cost_center" in row:
+            row["cost_center"] = row.get("cost_center") or ""
         return row, None
-    return {
+    has_cost_center, err = _org_has_cost_center_column()
+    if err:
+        return None, err
+    values: dict = {
         "id": org_id,
         "kind": "internal",
         "enabled": True,
         "name": "",
-        "cost_center": "",
-    }, None
+    }
+    if has_cost_center:
+        values["cost_center"] = ""
+    return values, None
 
 
 def prefill_org_disable(args: dict) -> tuple[dict | None, str | None]:
@@ -404,18 +452,19 @@ def prefill_key_rotate(args: dict) -> tuple[dict | None, str | None]:
     key_id = str(args.get("id") or "").strip()
     if not key_id:
         return None, "要给密钥编号"
-    row, err = _key_rotate_row(key_id)
+    row, status_maps, err = _key_rotate_snapshot(key_id)
     if err:
         return None, err
     if not row:
         return None, "没有这把密钥：" + key_id
-    if not row.get("enabled"):
-        return None, "这把密钥已停用或吊销，不能轮换"
-    if row.get("blocked"):
-        return None, "这把密钥已被临时封禁，解封后才能轮换"
+    if status_maps is None:
+        return None, "身份库缺少新身份模型表，先运行 admin migrate --keys <path> 补齐"
+    status = _admin()._new_model_key_status(
+        row, status_maps, int(datetime.now(timezone.utc).timestamp())
+    )
+    if status != "active":
+        return None, _key_rotate_status_reason(status, row)
     expires_at = str(row.get("expires_at") or "")
-    if expires_at and _past_iso(expires_at):
-        return None, "这把密钥已经过期（" + expires_at + "），不能轮换"
     raw_grace = args.get("grace_hours")
     if raw_grace in (None, ""):
         raw_grace = 72

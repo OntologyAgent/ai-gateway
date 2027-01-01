@@ -398,7 +398,11 @@ class IdentityKeyWriteFormsTests(unittest.TestCase):
         disabled["display_name"] = "Bob 改名"
         self.assertIs(disabled["enabled"], False)
         self.assertEqual(chat_write.validate_values("user_upsert", disabled), [])
+        # #137：显式启用必须同时把状态改成 active；只翻 enabled 会与 status=disabled 矛盾，必须被拒
         disabled["enabled"] = True
+        conflict = chat_write.validate_values("user_upsert", disabled)
+        self.assertTrue(any("启用" in item and "状态" in item for item in conflict), conflict)
+        disabled["status"] = "active"
         self.assertEqual(chat_write.validate_values("user_upsert", disabled), [])
 
         # 新建对象默认启用
@@ -484,7 +488,7 @@ class IdentityKeyWriteFormsTests(unittest.TestCase):
         past = chat_write.propose("key_set_expiry", {"id": "k-expired"})
         self.assertTrue(past["ok"], past)
         self.assertEqual(past["prefill"]["current_expires_at"], "2020-01-01T00:00:00Z")
-        self.assertEqual(past["prefill"]["expires_at"], "")
+        self.assertEqual(past["prefill"]["expires_at"], "2020-01-01T00:00:00Z")
         blocked = chat_write.propose("key_block", {"id": "k-blocked"})
         self.assertTrue(blocked["ok"], blocked)
         self.assertIs(blocked["prefill"]["blocked"], True)
@@ -579,7 +583,10 @@ class IdentityKeyWriteFormsTests(unittest.TestCase):
             conn.close()
         self.assertNotIn(PLAINTEXT_SENTINEL, str(raw_rows))
 
-        listed = chat_tools.tool_list_keys({})
+        # 共享查询显式传调用者范围：该测试类不建账号库，直接给不受限内部角色上下文
+        unrestricted_ctx = {"account_id": "acc-144-test", "role": "platform_admin"}
+        with mock.patch.object(main, "_role_of", return_value="platform_admin"):
+            listed = chat_tools.tool_list_keys({}, unrestricted_ctx)
         self.assertTrue(listed.get("ok"), listed)
         active = next(row for row in listed["keys"] if row["id"] == "k-active")
         self.assertEqual(active["key_prefix"], "agw-act")

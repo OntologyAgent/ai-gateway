@@ -79,6 +79,14 @@ export const fieldLabels: Record<string, string> = {
   created_at: "创建时间",
   note: "备注",
   default_project_id: "默认项目",
+  // 密钥归属列（签发预览与变更记录共用）
+  user_id: "用户",
+  team_id: "团队",
+  organization_id: "组织",
+  agent_id: "Agent",
+  owner_project_id: "项目",
+  project_id: "项目",
+  service_account: "服务账号",
   cost_center: "成本中心",
   // M2.1 接入方目录四列与凭证三列（以前这些键会原样露在差异卡上）
   type: "接入方类型",
@@ -91,6 +99,7 @@ export const fieldLabels: Record<string, string> = {
   // M9.10 权限审计的差异字段
   role: "角色",
   status: "状态",
+  cascade_key_ids: "级联停用的密钥",
   must_change_password: "下次登录须改密",
   binding: "组织绑定",
   // V1.2：模型组、配额、组织联系人、运行时设置
@@ -288,6 +297,9 @@ export function formatValue(field: string, value: unknown, op?: string): string 
     return value.map((item) => (field === "input_modalities" ? modalityLabel[String(item)] ?? String(item) : String(item))).join("、");
   }
   if (isKeyOp(op) && field === "enabled" && value === false) return "已吊销";
+  if (isKeyOp(op) && field === "service_account") return value ? "是（团队服务账号）" : "否（普通密钥）";
+  // #210：改到期时清空表示永不过期（签发时未填到期仍按空值显示「—」）。
+  if (op === "key.set_expiry" && field === "expires_at" && (value === null || value === undefined || value === "")) return "永不过期";
   if ((field === "expires_at" || field === "created_at" || field === "effective_from" || field === "effective_to" || field === "closed_previous_effective_to") && typeof value === "string") {
     return utcStamp(value);
   }

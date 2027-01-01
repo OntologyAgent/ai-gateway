@@ -3,6 +3,27 @@ import { utcStamp } from "@/lib/time";
 import { changedFields, fieldLabel, formatValue, opLabels, operationLabel } from "@/components/app/changeFormat";
 import type { ChangeImpactInfo, ChangeRow } from "@/lib/changes";
 import { modelGroupChangeLines } from "@/lib/impact";
+import { keyTypeOf, keyTypeText } from "@/lib/keys";
+
+/** 签发密钥的归属摘要：用 changes[].after 的归属字段（owner_project_id 即项目）拼出类型与明细。 */
+function keyOwnershipOf(after: Record<string, unknown> | null | undefined) {
+  const text = (value: unknown) => (typeof value === "string" && value ? value : null);
+  const user = text(after?.user_id);
+  const team = text(after?.team_id);
+  const project = text(after?.owner_project_id) || text(after?.project_id);
+  const agent = text(after?.agent_id);
+  const organization = text(after?.organization_id);
+  const serviceAccount = after?.service_account === true;
+  const type = keyTypeOf({ user_id: user, team_id: team, agent_id: agent, is_service_account: serviceAccount });
+  const detail = [
+    user ? "用户 " + user : "",
+    team ? "团队 " + team : "",
+    project ? "项目 " + project : "",
+    agent ? "Agent " + agent : "",
+    organization ? "组织 " + organization : "",
+  ].filter(Boolean).join("、");
+  return { typeText: type === "unknown" ? "" : keyTypeText(type), detail };
+}
 
 /** M2.8 / M8.2 的影响面：模型组、组织、密钥数量。
  *
@@ -32,24 +53,42 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
     const onlyCreating = changes.length > 0 && changes.every((change) => change.op === "key.create");
     const creating = changes.some((change) => change.op === "key.create");
     const settingExpiry = changes.some((change) => change.op === "key.set_expiry");
+    const clearingExpiry = changes.some((change) => {
+      if (change.op !== "key.set_expiry") return false;
+      const after = change.after as Record<string, unknown> | null | undefined;
+      return typeof after?.expires_at !== "string" || !after.expires_at;
+    });
     const rotating = creating && settingExpiry;
     const revokingLive = impact.key_ops.some((item) => item.op === "key.revoke" && item.enabled_before !== false);
     return (
       <div className="space-y-1.5 rounded-ctl border border-border bg-white/60 px-3 py-2.5 text-[length:var(--text-table)] leading-relaxed text-ink-2">
         {impact.key_ops.map((item) => {
           const change = changes.find((row) => row.op === item.op && row.id === item.id);
-          const expiry = (change?.after as Record<string, unknown> | null | undefined)?.expires_at;
+          const after = change?.after as Record<string, unknown> | null | undefined;
+          const expiry = after?.expires_at;
+          const clearing = typeof expiry !== "string" || !expiry;
+          const ownership = item.op === "key.create" ? keyOwnershipOf(after) : null;
           return (
             <div key={item.op + item.id}>
               {item.op === "key.create" ? (
                 <>
-                  <span className="text-faint">在主体 </span>
-                  <b className="font-mono font-medium">{item.subject_id}</b>
-                  <span className="text-faint"> 下签发一把密钥</span>
+                  <span className="text-faint">签发 </span>
+                  {ownership?.typeText ? (
+                    <>
+                      <b className="font-medium">{ownership.typeText}</b>
+                      <span className="text-faint"> </span>
+                    </>
+                  ) : null}
+                  <span className="text-faint">密钥</span>
+                  {ownership?.detail ? (
+                    <span className="text-ink-2">：{ownership.detail}</span>
+                  ) : item.subject_id ? (
+                    <span className="text-ink-2">：{item.subject_id}</span>
+                  ) : null}
                 </>
               ) : item.op === "key.set_expiry" ? (
                 <>
-                  <span className="text-faint">把密钥 </span>
+                  <span className="text-faint">{clearing ? "到期改为永不过期：密钥 " : "把密钥 "}</span>
                   <b className="font-mono font-medium">{item.key_prefix ? item.key_prefix + "…" : item.id}</b>
                   {item.subject_id ? (
                     <>
@@ -58,10 +97,12 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
                       <span className="text-faint">）</span>
                     </>
                   ) : null}
-                  <span className="text-faint"> 的到期时间改为 </span>
-                  <b className="font-medium">
-                    {typeof expiry === "string" ? utcStamp(expiry) : "宽限截止"}
-                  </b>
+                  {clearing ? null : (
+                    <>
+                      <span className="text-faint"> 的到期时间改为 </span>
+                      <b className="font-medium">{utcStamp(String(expiry))}</b>
+                    </>
+                  )}
                 </>
               ) : (
                 <>
@@ -101,9 +142,11 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
           {onlyCreating
             ? "签发后立刻可用，不需要重载。明文只在签发成功时显示这一次。"
             : rotating
-              ? "轮换：新密钥立刻可用，明文只在成功后显示这一次；旧密钥在宽限期结束前仍可用，到点自动认证失败，不需要重载。"
+              ? "轮换：新密钥立刻可用，明文只在成功后显示这一次；旧密钥在宽限期结束前仍可用，到点自动认证失败，不需要重载；原到期更早时保持原到期，不延长。"
               : settingExpiry
-                ? "改到期后立即生效，不需要重载；到这一刻这把密钥自动认证失败。"
+                ? clearingExpiry
+                  ? "清空到期后立即生效，改为永不过期，不需要重载；以后不再按到期自动失效。"
+                  : "改到期后立即生效，不需要重载；到这一刻这把密钥自动认证失败。"
                 : revokingLive
                   ? "吊销后这把密钥立即认证失败，不需要重载。吊销不可逆，要恢复只能重新签发。"
                   : "这把密钥已经是吊销状态，这次不产生变化。"}
@@ -152,6 +195,36 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
     );
   }
 
+  // 停用 / 启用用户（#137）：说明级联密钥与登录账号同步边界
+  if (
+    impact &&
+    impact.available &&
+    changes.length > 0 &&
+    changes.every((change) => change.op === "user.disable" || change.op === "user.enable")
+  ) {
+    const disabling = changes.some((change) => change.op === "user.disable");
+    const enabling = changes.some((change) => change.op === "user.enable");
+    return (
+      <div className="space-y-1.5 rounded-ctl border border-border bg-white/60 px-3 py-2.5 text-[length:var(--text-table)] leading-relaxed text-ink-2">
+        <div>
+          <span className="text-faint">用户停用 / 启用 </span>
+          <b className="font-semibold tabular-nums">{changes.length}</b>
+          <span className="text-faint"> 条改动：不需要重载网关。</span>
+        </div>
+        {disabling ? (
+          <p className="text-[length:var(--text-caption)] text-faint">
+            user.disable：停用后名下非服务账号密钥立即停用并立即认证失败，服务账号密钥与其他用户密钥不受影响，不需要重载；关联登录账号同步停用并使现有会话失效。
+          </p>
+        ) : null}
+        {enabling ? (
+          <p className="text-[length:var(--text-caption)] text-faint">
+            user.enable：启用只恢复用户与关联登录账号，此前被级联停用的密钥不会自动恢复，需单独启用或重发，不需要重载。
+          </p>
+        ) : null}
+      </div>
+    );
+  }
+
   // 维护用户 / 团队 / 项目 / Agent 等身份库对象：不涉及模型组与密钥
   if (
     impact &&
@@ -194,7 +267,7 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
         </div>
         <div>
           {impact.calls === null ? (
-            <span className="text-warn">用量未接入，未计入</span>
+            <span className="text-warn">近 {impact.window_days} 天调用数算不出来（没接用量库或读不了）</span>
           ) : (
             <>
               <span className="text-faint">近 {impact.window_days} 天调用 </span>

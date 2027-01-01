@@ -4,6 +4,7 @@
  * AgentPanel 只负责打开计划卡/共享确认卡与显示结果，不直接执行写接口。
  * 字段名与 admin apply 的 op 同名；表单文案、pending 标题与 ops 结构保持与拆分前逐字一致。
  */
+import { splitAllowedModels } from "@/lib/keys";
 import { fetchBillingPlans } from "@/lib/billingPlans";
 import { parseJsonObjectField, RFC3339_SECONDS_RE } from "@/lib/formValidation";
 import { TRACKING_ID_RE, trackingRunTargetLabel } from "@/lib/trackingChat";
@@ -1017,7 +1018,7 @@ const modelGroupUpsert: OpsHandler = (ctx) => {
 const keySetAllowedModels: OpsHandler = (ctx) => {
   const id = ctx.pick("id");
   if (!id) return { notice: "要给密钥编号" };
-  const allowed = ctx.pick("allowed_models").split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+  const allowed = splitAllowedModels(ctx.pick("allowed_models"));
   return { ops: [{ op: "key.set_allowed_models", id, allowed_models: allowed }] };
 };
 

@@ -373,6 +373,17 @@ async def _apply_change_after_lock(
     entry_ops,
     is_timezone_change: bool,
 ) -> JSONResponse:
+    # 应用前按当前登记库复核密钥可用模型仍存在；期间模型组消失或登记库不可读则整单拒绝，
+    # 不写任何状态、不消耗计划令牌。
+    if isinstance(entry_ops, list):
+        problem = main.catalog_governance_module.validate_key_allowed_models(
+            entry_ops, registry_db=main.REGISTRY_DB
+        )
+        if problem is not None:
+            return JSONResponse(
+                {"error": "change_document_rejected", "detail": problem, "exit_code": 2},
+                status_code=422,
+            )
     proposal_id = entry["doc"].get("proposal_id")
     proposal_began = False
     if proposal_id:

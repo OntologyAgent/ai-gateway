@@ -95,6 +95,10 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# 跨请求响应逐字段比较用固定时间锚点：同一进程内每次构造的 reset_at 一致，避免跨秒差 1 秒偶发失败。
+_RESET_ANCHOR = _now()
+
+
 def _iso(value: datetime) -> str:
     return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -131,7 +135,7 @@ def _quota_pool(
         "limit": limit,
         "used": used,
         "remaining": remaining,
-        "reset_at": reset_at or _iso(_now() + timedelta(hours=5)),
+        "reset_at": reset_at or _iso(_RESET_ANCHOR + timedelta(hours=5)),
         "unlimited": False,
         "state": state,
     }

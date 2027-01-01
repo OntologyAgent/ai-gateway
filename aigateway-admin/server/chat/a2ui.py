@@ -2492,6 +2492,8 @@ FORM_FIELDS = {
         {"name": "organization_id", "label": "组织编号（个人 / Agent）", "placeholder": "org-int", "required": False},
         {"name": "agent_id", "label": "Agent 编号", "placeholder": "agent-1", "required": False},
         {"name": "project_id", "label": "所属项目（可选，须同团队）", "placeholder": "payment-gateway", "required": False},
+        {"name": "application_id", "label": "默认应用（可选）", "placeholder": "payment-ui", "required": False},
+        {"name": "tool_id", "label": "默认工具（可选）", "placeholder": "billing-bot", "required": False},
         {"name": "note", "label": "备注（可选）", "placeholder": "谁在用、干什么", "required": False},
         {"name": "expires_at", "label": "到期时间（可选）", "type": "datetime", "placeholder": "留空 = 永不过期", "required": False},
     ],

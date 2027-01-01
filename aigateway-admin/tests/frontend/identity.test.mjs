@@ -73,6 +73,34 @@ test("keys：归属类型判定与查询串组装", () => {
       project_id: "p1",
     },
   );
+  // #91：默认应用 / 工具作为 key.create 的顶层字段随签发带入，留空不带键
+  assert.deepEqual(
+    keyCreateOp({
+      user_id: "u1",
+      organization_id: "o1",
+      application_id: "payment-ui",
+      tool_id: "billing-bot",
+    }),
+    {
+      op: "key.create",
+      user_id: "u1",
+      organization_id: "o1",
+      application_id: "payment-ui",
+      tool_id: "billing-bot",
+    },
+  );
+  assert.deepEqual(
+    keyCreateOp({ user_id: "u1", organization_id: "o1", application_id: "payment-ui" }),
+    { op: "key.create", user_id: "u1", organization_id: "o1", application_id: "payment-ui" },
+  );
+  assert.deepEqual(
+    keyCreateOp({ user_id: "u1", organization_id: "o1", tool_id: "billing-bot" }),
+    { op: "key.create", user_id: "u1", organization_id: "o1", tool_id: "billing-bot" },
+  );
+  assert.deepEqual(
+    keyCreateOp({ user_id: "u1", organization_id: "o1", application_id: "", tool_id: "" }),
+    { op: "key.create", user_id: "u1", organization_id: "o1" },
+  );
   assert.equal(keysQueryString({}), "");
   assert.equal(
     keysQueryString({ user: "u1", team: "tm1", org: "", type: "personal", service_account: true }),

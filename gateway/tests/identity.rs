@@ -504,3 +504,155 @@ fn missing_table_refuses_to_start() {
         assert!(!err.contains(&db_path), "stderr 不得回显库路径: {err}");
     });
 }
+
+// ─── 议题 #146：Agent 隔离/停用即时失败关闭、恢复即时生效、不重载、不改密钥行 ───
+
+const AGENT_CONTROL_SEED: &str = "
+    INSERT INTO organizations VALUES ('o1','t1','internal',1);
+    INSERT INTO users VALUES ('u1','t1',1,'active');
+    INSERT INTO organization_memberships VALUES ('u1','o1',1);
+    INSERT INTO teams VALUES ('tm1','t1','o1',1);
+    INSERT INTO team_memberships VALUES ('tm1','u1',1);
+    INSERT INTO projects VALUES ('p1','t1','tm1',1);
+    INSERT INTO agents VALUES ('a1','t1',1,0);
+    INSERT INTO agents VALUES ('a2','t1',1,0);
+";
+
+async fn set_agent_flags(db: &TempDb, agent_id: &str, enabled: bool, kill_switch: bool) {
+    let pool = open_db(&db.path).await;
+    sqlx::query("UPDATE agents SET enabled = ?1, kill_switch = ?2 WHERE id = ?3")
+        .bind(i64::from(enabled))
+        .bind(i64::from(kill_switch))
+        .bind(agent_id)
+        .execute(&pool)
+        .await
+        .expect("update agent flags");
+    pool.close().await;
+}
+
+async fn agent_key_rows(db: &TempDb) -> Vec<(String, String, String, i64, Option<String>)> {
+    let pool = open_db(&db.path).await;
+    let rows = sqlx::query_as::<_, (String, String, String, i64, Option<String>)>(
+        "SELECT id, tenant_id, key_hash, enabled, agent_id FROM virtual_keys ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("snapshot key rows");
+    pool.close().await;
+    rows
+}
+
+async fn assert_agent_keys_fail_closed(gw: &TestGateway, upstream: &MockServer, keys: &[&str]) {
+    let before = upstream.received_requests().await.expect("recorded").len();
+    for &key in keys {
+        let resp = probe()
+            .post(format!("{}/v1/messages", gw.base))
+            .header("authorization", format!("Bearer {key}"))
+            .header("content-type", "application/json")
+            .body(
+                json!({"model":"claude-x","max_tokens":8,"messages":[{"role":"user","content":"hi"}]})
+                    .to_string(),
+            )
+            .send()
+            .await
+            .expect("send");
+        assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+        let body = resp.text().await.expect("body");
+        for leak in ["agent_disabled", "Agent 已停用", "隔离", "停用"] {
+            assert!(
+                !body.contains(leak),
+                "401 响应不得泄露失败原因 {leak}: {body}"
+            );
+        }
+        assert!(!body.contains(key), "401 响应不得回显密钥明文: {body}");
+    }
+    assert_eq!(
+        upstream.received_requests().await.expect("recorded").len(),
+        before,
+        "失败关闭的请求上游零请求"
+    );
+}
+
+#[tokio::test]
+async fn agent_isolation_and_disable_fail_closed_and_recover_without_reload() {
+    let keys = [
+        {
+            let mut k = LiteKey::new("ka1", "aigateway-146-agent-a1-1");
+            k.organization_id = Some("o1");
+            k.agent_id = Some("a1");
+            k
+        },
+        {
+            let mut k = LiteKey::new("ka2", "aigateway-146-agent-a1-2");
+            k.organization_id = Some("o1");
+            k.agent_id = Some("a1");
+            k
+        },
+        {
+            let mut k = LiteKey::new("ko", "aigateway-146-agent-other");
+            k.organization_id = Some("o1");
+            k.agent_id = Some("a2");
+            k
+        },
+        {
+            let mut k = LiteKey::new("kp", "aigateway-146-personal");
+            k.user_id = Some("u1");
+            k.organization_id = Some("o1");
+            k
+        },
+    ];
+    let db = build_lite_db(AGENT_CONTROL_SEED, &keys).await;
+    let (up, gw) = spawn_with_keys(&db).await;
+    let snapshot = agent_key_rows(&db).await;
+    for key in &keys {
+        assert_key_reaches_upstream(&gw, &up, key.plaintext).await;
+    }
+
+    // 隔离 a1：名下两把密钥的下一请求立即 401、上游零请求、响应不泄露原因；其他 Agent 与非 Agent 密钥不受影响
+    set_agent_flags(&db, "a1", true, true).await;
+    assert_agent_keys_fail_closed(
+        &gw,
+        &up,
+        &["aigateway-146-agent-a1-1", "aigateway-146-agent-a1-2"],
+    )
+    .await;
+    assert_key_reaches_upstream(&gw, &up, "aigateway-146-agent-other").await;
+    assert_key_reaches_upstream(&gw, &up, "aigateway-146-personal").await;
+    assert_eq!(
+        agent_key_rows(&db).await,
+        snapshot,
+        "隔离不改写、不删除密钥行，归属与明文哈希不变"
+    );
+    let log = common::read_log(&gw).await;
+    assert!(
+        log.contains("agent_disabled"),
+        "失败原因只写身份错误事件: {log}"
+    );
+    for key in &keys {
+        assert!(!log.contains(key.plaintext), "日志不得含密钥明文");
+    }
+
+    // 恢复隔离：同一个网关进程（不重载）下一次请求立即 200
+    set_agent_flags(&db, "a1", true, false).await;
+    assert_key_reaches_upstream(&gw, &up, "aigateway-146-agent-a1-1").await;
+    assert_key_reaches_upstream(&gw, &up, "aigateway-146-agent-a1-2").await;
+
+    // 停用 a1：同样立即失败关闭、不误伤其他密钥；启用后立即恢复
+    set_agent_flags(&db, "a1", false, false).await;
+    assert_agent_keys_fail_closed(
+        &gw,
+        &up,
+        &["aigateway-146-agent-a1-1", "aigateway-146-agent-a1-2"],
+    )
+    .await;
+    assert_key_reaches_upstream(&gw, &up, "aigateway-146-agent-other").await;
+    assert_key_reaches_upstream(&gw, &up, "aigateway-146-personal").await;
+    set_agent_flags(&db, "a1", true, false).await;
+    assert_key_reaches_upstream(&gw, &up, "aigateway-146-agent-a1-1").await;
+    assert_key_reaches_upstream(&gw, &up, "aigateway-146-agent-a1-2").await;
+    assert_eq!(
+        agent_key_rows(&db).await,
+        snapshot,
+        "停用/启用不改写、不删除密钥行，归属与明文哈希不变"
+    );
+}

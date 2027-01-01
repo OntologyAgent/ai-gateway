@@ -398,6 +398,7 @@ class BalanceHistoricalGuardTests(BalanceCostAdminBase):
             ("exp", "套餐接入方", 1, "exp"),
             ("openai", "OpenAI", 1, "openai"),
         ])
+        shared_pool = _quota_pool()
         self.gateway_behavior = {
             "deepseek": lambda provider_id, kwargs: (
                 self._ok_envelope("deepseek", fetched_at=self.fetched_at, remaining="12.34", total="20.00"),
@@ -406,7 +407,7 @@ class BalanceHistoricalGuardTests(BalanceCostAdminBase):
             "exp": lambda provider_id, kwargs: (
                 self._ok_envelope(
                     "exp", preset_id="exp", experimental=True, fetched_at=self.fetched_at,
-                    quota_pools=[_quota_pool()],
+                    quota_pools=[shared_pool],
                 ),
                 None,
             ),
@@ -596,6 +597,7 @@ class BalanceCostAdminParityTests(BalanceCostAdminBase):
             ("openai", "OpenAI", 1, "openai"),
             ("nobalance", "无余额模板", 1, "nobalance"),
         ])
+        shared_pool = _quota_pool()
         self.gateway_behavior = {
             "deepseek": lambda provider_id, kwargs: (
                 self._ok_envelope("deepseek", fetched_at=self.fetched_at), None,
@@ -603,7 +605,7 @@ class BalanceCostAdminParityTests(BalanceCostAdminBase):
             "exp": lambda provider_id, kwargs: (
                 self._ok_envelope(
                     "exp", preset_id="exp", experimental=True, fetched_at=self.fetched_at,
-                    quota_pools=[_quota_pool()],
+                    quota_pools=[shared_pool],
                 ),
                 None,
             ),
@@ -1148,6 +1150,7 @@ class BalanceCostAdminParityTests(BalanceCostAdminBase):
             ("openai", "OpenAI", 1, "openai"),
             ("fail", "失败接入方", 1, "deepseek"),
         ])
+        shared_pool = _quota_pool()
         self.gateway_behavior = {
             "deepseek": lambda provider_id, kwargs: (
                 self._ok_envelope("deepseek", fetched_at=self.fetched_at), None,
@@ -1155,7 +1158,7 @@ class BalanceCostAdminParityTests(BalanceCostAdminBase):
             "exp": lambda provider_id, kwargs: (
                 self._ok_envelope(
                     "exp", preset_id="exp", experimental=True, fetched_at=self.fetched_at,
-                    quota_pools=[_quota_pool()],
+                    quota_pools=[shared_pool],
                 ),
                 None,
             ),

@@ -1088,7 +1088,7 @@ fn quota_policy_from_row(row: &SqliteRow, scope_kind: String, scope_id: String) 
     }
 }
 
-/// 快照只加载其他作用域配额；组织层与密钥层配额由数据面按请求实时读取（#140 共享配额契约）。
+/// 快照只加载其他作用域配额；组织层、密钥层与团队成员预算由数据面按请求实时读取（#140/#485 共享配额契约）。
 async fn load_quotas(pool: &sqlx::SqlitePool) -> HashMap<(String, String), QuotaPolicy> {
     let mut out = HashMap::new();
     let Ok(rows) = sqlx::query(QUOTA_SELECT_SQL).fetch_all(pool).await else {
@@ -1101,6 +1101,7 @@ async fn load_quotas(pool: &sqlx::SqlitePool) -> HashMap<(String, String), Quota
             || scope_id.is_empty()
             || scope_kind == "org"
             || scope_kind == "key"
+            || scope_kind == "team_member"
         {
             continue;
         }
@@ -1110,7 +1111,7 @@ async fn load_quotas(pool: &sqlx::SqlitePool) -> HashMap<(String, String), Quota
     out
 }
 
-/// 按请求实时读取一条配额策略（数据面用于组织层与密钥层）；缺配额表或读失败由调用方按失败放行处理。
+/// 按请求实时读取一条配额策略（数据面用于组织层、密钥层与团队成员预算）；缺配额表或读失败由调用方按失败放行处理。
 pub async fn load_quota_for(
     pool: &sqlx::SqlitePool,
     scope_kind: &str,

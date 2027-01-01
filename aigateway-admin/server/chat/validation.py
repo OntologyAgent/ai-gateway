@@ -32,6 +32,7 @@ from server.subscriptions import cost as subscription_cost_service
 
 _SIMPLE_ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 _PATH_ID_RE = re.compile(r"^[A-Za-z0-9._/:-]{1,64}$")
+_TEAM_MEMBER_SCOPE_ID_RE = re.compile(r"^[a-z0-9_-]+:[a-z0-9_-]+$")
 _ENV_REF_RE = ENV_REF_RE
 _LOGO_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _EFFORT_LEVEL_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
@@ -1051,6 +1052,18 @@ def _validate_key_set_allowed_models(values: dict, errors: _Errors, *, partial: 
     _validate_allowed_models(values, errors)
 
 
+def _validate_team_member_scope_id(scope_kind: str, scope_id: str, errors: _Errors, *, partial: bool) -> None:
+    # 从原始 op 还原的预览校验（present_fields）交给 validate_v12_ops 统一报 change_document_rejected；
+    # 表单值与草稿在这里按同一格式拒绝。
+    if partial:
+        return
+    if scope_kind == "team_member" and scope_id and not _TEAM_MEMBER_SCOPE_ID_RE.fullmatch(scope_id):
+        errors.add(
+            "scope_id",
+            "团队成员范围的范围对象编号必须填「团队编号:用户编号」（team_id:user_id）：" + scope_id,
+        )
+
+
 def _validate_quota_upsert(values: dict, errors: _Errors, *, partial: bool = False) -> None:
     scope_kind = _trim(values, "scope_kind")
     if scope_kind and scope_kind not in ("org", "team", "team_member", "project", "user", "key", "agent"):
@@ -1058,6 +1071,8 @@ def _validate_quota_upsert(values: dict, errors: _Errors, *, partial: bool = Fal
     scope_id = _trim(values, "scope_id")
     if scope_id and len(scope_id) > 64:
         errors.add("scope_id", "范围对象编号 最长 64 个字")
+    _validate_team_member_scope_id(scope_kind, scope_id, errors, partial=partial)
+
     legacy_amount = _trim(values, "max_amount_micros")
     if legacy_amount:
         errors.add(
@@ -1100,6 +1115,10 @@ def _validate_quota_remove(values: dict, errors: _Errors, *, partial: bool = Fal
     scope_kind = _trim(values, "scope_kind")
     if scope_kind and scope_kind not in ("org", "team", "team_member", "project", "user", "key", "agent"):
         errors.add("scope_kind", "范围类型 只能是 org / team / team_member / project / user / key / agent")
+    scope_id = _trim(values, "scope_id")
+    if scope_id and len(scope_id) > 64:
+        errors.add("scope_id", "范围对象编号 最长 64 个字")
+    _validate_team_member_scope_id(scope_kind, scope_id, errors, partial=partial)
 
 
 def _validate_model_group_upsert(values: dict, errors: _Errors, *, partial: bool = False) -> None:

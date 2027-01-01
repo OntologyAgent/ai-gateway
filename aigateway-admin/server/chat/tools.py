@@ -1245,7 +1245,7 @@ def tool_list_tracking_runs(args: dict) -> dict:
 
 def tool_list_provider_balances(args: dict) -> dict:
     """上游余额 / 套餐额度最新快照：查询时对缺失或超过 5 分钟的支持类接入方按页面同一规则刷新一次并重读。"""
-    from server.system import provider_balance
+    from server.system import balance_history, provider_balance
 
     main = _admin()
     raw = args.get("provider_ids")
@@ -1270,8 +1270,8 @@ def tool_list_provider_balances(args: dict) -> dict:
     if status != 200:
         code = str((payload or {}).get("error") or "provider_balance_unavailable")
         return {"ok": False, "error": provider_balance.ERROR_TEXT.get(code, code)}
-    balance_fields = ("type", "currency", "remaining", "total", "used", "unlimited")
-    pool_fields = ("id", "window", "unit", "limit", "used", "remaining", "reset_at", "unlimited", "state")
+    balance_fields = balance_history.BALANCE_ITEM_FIELDS
+    pool_fields = balance_history.QUOTA_POOL_FIELDS
     rows = []
     for item in (payload or {}).get("providers") or []:
         if not isinstance(item, dict):

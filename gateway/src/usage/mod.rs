@@ -12,7 +12,7 @@
 //! - 归属三字段**各自独立**合并，不存在一个总的 `attribution_source`；
 //! - 字段命名不含 query / headers / body / 凭证形状（沿用 `observe.rs` 不变量）。
 
-use crate::identity::{OrgKind, ResolvedKey, SubjectKind};
+use crate::identity::{KeyType, OrgKind, ResolvedKey, SubjectKind};
 
 pub mod extract;
 pub mod sender;
@@ -244,6 +244,10 @@ pub struct UsageFact {
     pub user_id: Option<String>,
     pub team_id: Option<String>,
     pub agent_id: Option<String>,
+    /// #280：密钥归属类别（五类固定值）。
+    pub key_type: KeyType,
+    /// #280：密钥默认归属项目（合法值）；请求声明覆盖有效项目时仍保留。
+    pub key_project_id: Option<String>,
 
     // ---- 可选归属 ----
     pub attributions: Attributions,
@@ -405,6 +409,13 @@ impl CallRecord {
             user_id: self.resolved.user_id.clone(),
             team_id: self.resolved.team_id.clone(),
             agent_id: self.resolved.agent_id.clone(),
+            key_type: self.resolved.key_type,
+            key_project_id: self
+                .resolved
+                .key
+                .default_project_id
+                .as_deref()
+                .and_then(valid_value),
             attributions: self.attributions,
             provider: if self.served {
                 self.upstream_host.clone()

@@ -624,10 +624,11 @@ def _event_columns_sql(main) -> str:
     finally:
         conn.close()
     # 新增的可空列允许缺列按 NULL 读（#352 的 MCP 计数列、#279 的上游尝试与半开探测列、
-    # #98 的三归属来源列）；其余既有列缺失仍按失败关闭报错。
+    # #98 的三归属来源列、#280 的密钥归属类别与密钥项目列）；其余既有列缺失仍按失败关闭报错。
     optional = {
         "mcp_tool_calls", "mcp_rounds", "upstream_attempts", "circuit_probe",
         "project_source", "application_source", "tool_source",
+        "key_type", "key_project_id",
     }
     return ", ".join(
         name if name in present or name not in optional else f"NULL AS {name}"

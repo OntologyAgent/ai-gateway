@@ -443,7 +443,8 @@ async fn team_member_ops_on_old_users_store_fail_closed_with_exit_code_2_migrati
         (
             "c_141_old_upsert",
             json!({"op": "team.member.upsert", "team_id": "tm1", "user_id": "u2", "role": "user", "enabled": true}),
-            false,
+            // 被拒的 upsert 不得改动存量成员关系：种子里的 u1 仍存在（u2 不新增由下方断言覆盖）。
+            true,
         ),
         (
             "c_141_old_remove",

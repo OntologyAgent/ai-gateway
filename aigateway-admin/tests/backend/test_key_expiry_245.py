@@ -647,7 +647,9 @@ class KeyExpiryBackendTests(unittest.IsolatedAsyncioTestCase):
         expired_prefill = chat_write.propose("key_set_expiry", {"id": "k-expired"})
         self.assertTrue(expired_prefill["ok"], expired_prefill)
         self.assertEqual(expired_prefill["prefill"]["current_expires_at"], PAST_Z)
-        self.assertEqual(expired_prefill["prefill"]["expires_at"], "", "已过期的到期时间不预填为建议值")
+        self.assertEqual(
+            expired_prefill["prefill"]["expires_at"], PAST_Z, "已过期密钥回显库内原到期，不自动置空（#210 AC-3）"
+        )
 
         # 对话表单校验：过去/无时区/不可解析被拒，合法带时区通过
         naive_future = (datetime.now(timezone.utc) + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%S")

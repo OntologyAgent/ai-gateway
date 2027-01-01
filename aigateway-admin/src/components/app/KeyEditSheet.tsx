@@ -11,7 +11,7 @@ import { keyTypeText, keyTypeOf, type VirtualKey } from "@/lib/keys";
 
 const MAX_NOTE_CHARS = 256;
 
-/** 密钥编辑：只改备注与可用模型（归属不可原地改，换归属只能轮换重签）；产出 key.set_note / key.set_allowed_models。 */
+/** 密钥编辑：改备注、别名、可用模型与到期（归属不可原地改，换归属只能轮换重签；到期可独立修改或清空）；产出 key.set_note / key.set_alias / key.set_allowed_models / key.set_expiry。 */
 export function KeyEditSheet({
   open,
   onOpenChange,
@@ -90,7 +90,7 @@ export function KeyEditSheet({
         <SheetHeader className="border-b border-border px-5 py-4">
           <SheetTitle className="text-[length:var(--text-sheet-title)]">编辑密钥</SheetTitle>
           <SheetDescription className="text-[length:var(--text-table)] text-muted-foreground">
-            {row ? row.key_prefix ? row.key_prefix + "… · " + row.id : row.id : ""}（{row ? keyTypeText(keyTypeOf(row)) : ""}）。归属不可原地修改，要换归属或组织只能轮换重签；到期时间由轮换宽限设置维护。
+            {row ? row.key_prefix ? row.key_prefix + "… · " + row.id : row.id : ""}（{row ? keyTypeText(keyTypeOf(row)) : ""}）。归属不可原地修改，要换归属或组织只能轮换重签；到期时间可在此独立修改或清空（留空为永不过期），不必通过轮换。
           </SheetDescription>
         </SheetHeader>
         <div className="flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
@@ -111,7 +111,7 @@ export function KeyEditSheet({
             </p>
           ) : null}
           {expirySupported ? (
-            <FormField id="key-edit-expires" label="到期时间（可选）" error={fieldErrors.expires} help="留空就是永不过期。到期时间改动属于敏感操作，预览确认时需要二次验证；已过期的密钥改到将来会重新可用。">
+            <FormField id="key-edit-expires" label="到期时间（可选）" error={fieldErrors.expires} help="到期时间可在此独立修改或清空（留空为永不过期）；修改属于敏感操作，预览确认时需要二次验证。已过期密钥改到将来或清空为永不过期后都会重新可用。">
               <DateTimePicker
                 id="key-edit-expires"
                 value={expiresAt}

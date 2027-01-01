@@ -56,7 +56,11 @@ test("AC-1 对话身份表单提交停用对象保留 enabled=false，显式启�
     assert.equal(outcome.ops[0].op, opName, action);
     assert.equal(outcome.ops[0].enabled, false, `${action} 不应把停用对象按默认值重新启用`);
 
-    const enabled = await buildChatFormOutcome(action, { ...values, enabled: "true" }, defaults, deps);
+    // #137：用户显式启用必须同时把状态改成 active，否则与 status=disabled 矛盾被拒
+    const enabledValues = action === "plan_user_upsert"
+      ? { ...values, status: "active", enabled: "true" }
+      : { ...values, enabled: "true" };
+    const enabled = await buildChatFormOutcome(action, enabledValues, defaults, deps);
     assert.equal(enabled.type, "pending", action);
     assert.equal(enabled.ops[0].enabled, true, `${action} 显式启用才启用`);
   }

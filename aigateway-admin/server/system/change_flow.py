@@ -234,9 +234,11 @@ def _scope_problem(
     account_id = str(ctx.get("account_id") or "")
     is_org_admin = role == "org_admin"
     admin_team_ids = set(scope.get("admin_team_ids") or [])
+    # 拒绝时带上本次操作对应的权限动作，便于调用方区分是哪项写权限不够。
+    current_action: list[str | None] = [None]
 
     def deny(message: str) -> JSONResponse:
-        return main._forbidden(None, message, reason="out_of_scope")
+        return main._forbidden(current_action[0], message, reason="out_of_scope")
 
     def is_team_admin(team_id: str) -> JSONResponse | bool:
         if not account_id:
@@ -399,6 +401,8 @@ def _scope_problem(
         if not isinstance(op, dict):
             return deny("操作形状不合法。")
         name = str(op.get("op") or "")
+        op_actions = main.actions_for_ops([op]) or []
+        current_action[0] = op_actions[0] if op_actions else None
         if name.startswith("key."):
             problem = check_key(op)
         elif name in ("org.member.upsert", "org.member.remove"):

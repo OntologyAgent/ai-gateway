@@ -97,8 +97,11 @@ export function UserDetail() {
   const { user } = data;
 
   const toggleUser = () => {
-    if (user.enabled && user.status !== "disabled") setPending({ title: "停用用户 " + user.id, ops: [{ op: "user.disable", id: user.id }] });
-    else setPending({ title: "启用用户 " + user.id, ops: [{ op: "user.enable", id: user.id }] });
+    if (user.enabled && user.status !== "disabled") {
+      setPending({ title: "停用用户 " + user.id, ops: [{ op: "user.disable", id: user.id }] });
+    } else {
+      setPending({ title: "启用用户 " + user.id, ops: [{ op: "user.enable", id: user.id }] });
+    }
   };
   const removeOrg = (orgId: string) => setPending({ title: "移除组织成员 " + user.id + "@" + orgId, ops: [{ op: "org.member.remove", user_id: user.id, organization_id: orgId }] });
   const removeTeam = (teamId: string) => setPending({ title: "移除团队成员 " + user.id + "@" + teamId, ops: [{ op: "team.member.remove", team_id: teamId, user_id: user.id }] });

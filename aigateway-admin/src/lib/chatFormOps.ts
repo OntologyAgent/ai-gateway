@@ -1032,6 +1032,14 @@ const identityIdOnly = (op: string): OpsHandler => (ctx) => {
 const userUpsert: OpsHandler = (ctx) => {
   const id = ctx.pick("id");
   if (!id) return { notice: "要给用户编号" };
+  const status = ctx.pick("status") || "active";
+  const enabled = ctx.flag("enabled");
+  if (enabled !== (status === "active")) {
+    return {
+      notice:
+        "启用与状态不一致：只有状态为 active（启用中）时才能启用，invited（待激活）/ disabled（已停用）不能启用。请把启用与状态改成一致",
+    };
+  }
   return {
     ops: [
       {
@@ -1040,8 +1048,8 @@ const userUpsert: OpsHandler = (ctx) => {
         kind: ctx.pick("kind") || "internal",
         login_name: ctx.pick("login_name") || null,
         display_name: ctx.pick("display_name") || null,
-        enabled: ctx.flag("enabled"),
-        status: ctx.pick("status") || "active",
+        enabled,
+        status,
       },
     ],
   };

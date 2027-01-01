@@ -1283,8 +1283,11 @@ class AgentRegistry146Tests(Agent146Base):
         )
         self.assertEqual(too_low.status_code, 422, too_low.text)
         detail = str(too_low.json()["detail"])
-        self.assertIn("key k-on-1", detail)
-        self.assertIn("agent agent-on", detail)
+        self.assertIn(
+            "密钥 k-on-1 的 请求上限（50）超过了上级 agent agent-on（Agent agent-on） 的上限（20）",
+            detail,
+            "层级冲突按 #145 统一中文点名文案点名下层密钥、上级 Agent 与双方上限",
+        )
         # 层级：密钥配额不得超过 Agent 层上限（当前已落库 agent-on max_requests=100）
         over_key = await self._plan(
             [{"op": "quota.upsert", "scope_kind": "key", "scope_id": "k-on-1", "period": "month",
@@ -1293,8 +1296,11 @@ class AgentRegistry146Tests(Agent146Base):
         )
         self.assertEqual(over_key.status_code, 422, over_key.text)
         over_detail = str(over_key.json()["detail"])
-        self.assertIn("key k-on-1", over_detail)
-        self.assertIn("agent agent-on", over_detail)
+        self.assertIn(
+            "密钥 k-on-1 的 请求上限（200）超过了上级 agent agent-on（Agent agent-on） 的上限（100）",
+            over_detail,
+            "密钥超 Agent 上限按 #145 统一中文点名文案点名双方",
+        )
 
     async def test_ac3_role_visibility_bound_org_admin_empty_and_detail_not_found_no_leak(self) -> None:
         # 不受限角色可见列表与详情

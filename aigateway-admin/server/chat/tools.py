@@ -374,12 +374,33 @@ def _models_list(raw) -> list[str]:
     return [item.strip() for item in str(raw).split(",") if item.strip()]
 
 
+_USER_LIST_TABLES = {
+    "users": ("id", "tenant_id", "kind", "login_name", "display_name", "enabled", "status"),
+    "organization_memberships": ("user_id", "organization_id", "user_role", "enabled"),
+    "team_memberships": ("team_id", "user_id", "role", "enabled"),
+    "virtual_keys": ("user_id", "enabled"),
+}
+
+
+def _user_list_schema_missing(main, conn) -> list[str]:
+    """用户目录工具所需的表/列；缺表缺列返回缺失清单（生成迁移提示）。"""
+    missing: list[str] = []
+    for table, columns in _USER_LIST_TABLES.items():
+        present = set(main._optional_columns(conn, table, columns))
+        if not set(columns).issubset(present):
+            missing.append(table)
+    return missing
+
+
 def tool_list_users(args: dict) -> dict:
     """内部用户清单（身份模型）：登录名、展示名、类型、启停、组织/团队关系与名下密钥数。"""
     main = _admin()
     path = _keys_store()
     if not path or not Path(path).exists():
-        return {"ok": False, "error": "管理面没有接身份库"}
+        return {
+            "ok": False,
+            "error": "管理面没有接身份库：请先配置 GATEWAY_KEYS_SQLITE_PATH 指向网关身份库",
+        }
     wanted_org = str(args.get("org") or "").strip()
     wanted_team = str(args.get("team") or "").strip()
     wanted_status = str(args.get("status") or "").strip()
@@ -389,6 +410,14 @@ def tool_list_users(args: dict) -> dict:
     try:
         conn = _ro(path)
         try:
+            missing = _user_list_schema_missing(main, conn)
+            if missing:
+                return {
+                    "ok": False,
+                    "error": "身份库缺少新身份模型表/列（缺："
+                    + "、".join(missing)
+                    + "），请运行迁移 admin migrate --keys <path> 补齐",
+                }
             raw_users = [
                 dict(row)
                 for row in conn.execute(
@@ -418,7 +447,10 @@ def tool_list_users(args: dict) -> dict:
         finally:
             conn.close()
     except sqlite3.Error as exc:
-        return {"ok": False, "error": "身份库缺少新身份模型表或读不了（%s）" % type(exc).__name__}
+        return {
+            "ok": False,
+            "error": "身份库读不了（%s）：请检查身份库文件是否存在、管理面是否有读权限" % type(exc).__name__,
+        }
     out = []
     for user in raw_users:
         orgs = memberships.get(user["id"], [])

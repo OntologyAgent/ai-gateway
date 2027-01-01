@@ -280,6 +280,9 @@ def _validate_org_upsert(values: dict, errors: _Errors, *, partial: bool = False
         errors.add("cost_center", "成本中心 最长 64 个字（现在 %d 个）" % len(center))
     if _control_chars(center):
         errors.add("cost_center", "成本中心 不能包含控制字符")
+    for item in _split_csv(_text(values, "models")):
+        if not _PATH_ID_RE.fullmatch(item):
+            errors.add("models", "可用模型名称非法：" + item)
 
 
 def _validate_dictionary(values: dict, errors: _Errors, *, partial: bool = False) -> None:

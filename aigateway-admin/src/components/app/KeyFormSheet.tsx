@@ -204,6 +204,7 @@ export function KeyFormSheet({
   const specField = (name: string) => spec?.fields.find((field) => field.name === name);
   const labelOf = (name: string, fallback: string) => specField(name)?.label ?? fallback;
   const requiredOf = (name: string, fallback: boolean) => specField(name)?.required ?? fallback;
+  const helpOf = (name: string, fallback: string) => specField(name)?.help ?? fallback;
 
   const submit = async () => {
     const next: typeof fieldErrors = {};
@@ -480,7 +481,7 @@ export function KeyFormSheet({
               ) : null}
 
               {grantType === "team_member" || grantType === "service_account" ? (
-                <FormField id="key-project" label={labelOf("project_id", "所属项目（可选）")} error={fieldErrors.project} help="项目必须属于已选团队；归属签发后不可原地修改，要换归属需轮换重签。">
+                <FormField id="key-project" label={labelOf("project_id", "所属项目（可选）")} error={fieldErrors.project} help={helpOf("project_id", "默认项目仅团队成员 / 团队服务账号可选，须属于已选团队；项目按 projects 表校验，不走归属字典。归属签发后不可原地修改，要换归属需轮换重签（重新签发一把带新归属的密钥）")}>
                   <select
                     id="key-project"
                     className={selectClass}
@@ -500,6 +501,36 @@ export function KeyFormSheet({
                   </select>
                 </FormField>
               ) : null}
+
+              <FormField
+                id="key-application"
+                label={labelOf("application_id", "默认应用（可选）")}
+                error={fieldErrors.application}
+                help={helpOf("application_id", "默认应用在身份库具备归属字典时校验存在、同租户且启用（缺字典的旧库不校验）。归属签发后不可原地修改，要换归属需轮换重签（重新签发一把带新归属的密钥）")}
+              >
+                <Input
+                  id="key-application"
+                  value={applicationId}
+                  onChange={(e) => setApplicationId(e.target.value)}
+                  placeholder="payment-ui"
+                  className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
+                />
+              </FormField>
+
+              <FormField
+                id="key-tool"
+                label={labelOf("tool_id", "默认工具（可选）")}
+                error={fieldErrors.tool}
+                help={helpOf("tool_id", "默认工具在身份库具备归属字典时校验存在、同租户且启用（缺字典的旧库不校验）。归属签发后不可原地修改，要换归属需轮换重签（重新签发一把带新归属的密钥）")}
+              >
+                <Input
+                  id="key-tool"
+                  value={toolId}
+                  onChange={(e) => setToolId(e.target.value)}
+                  placeholder="billing-bot"
+                  className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
+                />
+              </FormField>
             </>
           ) : newModel === null ? (
             <p className="py-2 text-[length:var(--text-section-title)] text-faint">正在读取身份模型数据…</p>
@@ -532,53 +563,6 @@ export function KeyFormSheet({
               disabled={expirySupported !== true}
               clearable
               placeholder="留空 = 永不过期"
-            />
-          </FormField>
-
-          {newModel !== true ? (
-            <FormField
-              id="key-project"
-              label={labelOf("project_id", "默认项目（可选）")}
-              error={fieldErrors.project}
-              help="请求不带项目归属时，用量记到它名下。归属字典表齐全时，网关会校验项目存在、同租户且启用。"
-            >
-              <Input
-                id="key-project"
-                value={projectId}
-                onChange={(e) => setProjectId(e.target.value)}
-                placeholder="payment-gateway"
-                className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
-              />
-            </FormField>
-          ) : null}
-
-          <FormField
-            id="key-application"
-            label={labelOf("application_id", "默认应用（可选）")}
-            error={fieldErrors.application}
-            help="请求不带应用归属时，用量记到它名下；字典表齐全时同样校验存在、同租户且启用。"
-          >
-            <Input
-              id="key-application"
-              value={applicationId}
-              onChange={(e) => setApplicationId(e.target.value)}
-              placeholder="payment-ui"
-              className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
-            />
-          </FormField>
-
-          <FormField
-            id="key-tool"
-            label={labelOf("tool_id", "默认工具（可选）")}
-            error={fieldErrors.tool}
-            help="请求不带工具归属时，用量记到它名下；字典表齐全时同样校验存在、同租户且启用。"
-          >
-            <Input
-              id="key-tool"
-              value={toolId}
-              onChange={(e) => setToolId(e.target.value)}
-              placeholder="billing-bot"
-              className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
             />
           </FormField>
 

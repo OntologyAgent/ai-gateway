@@ -74,7 +74,7 @@ def _identity_db(path: Path) -> None:
         "INSERT INTO projects VALUES ('p1','t1','tm1','proj-one','项目一','研发项目',1)",
         "INSERT INTO projects VALUES ('p2','t1','tm2',NULL,'项目二',NULL,1)",
         "INSERT INTO agents VALUES ('a1','t1','Agent 1',1,0)",
-        "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k1','t1','h1',1,'u1','o1','tm1','p1',NULL,0)",
+        "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, default_project_id, default_application_id, default_tool_id, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k1','t1','h1',1,'p1','app1','tool1','u1','o1','tm1','p1',NULL,0)",
         "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k2','t1','h2',1,NULL,'o1','tm1',NULL,NULL,1)",
         "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k3','t1','h3',1,'u2','o1',NULL,NULL,NULL,0)",
         "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account) VALUES ('k4','t1','h4',1,'u1','o2','tm2','p2',NULL,0)",
@@ -267,6 +267,9 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
         body = response.json()
         self.assertEqual(body["key"]["id"], "k1")
         self.assertEqual(body["key"]["status"], "active")
+        self.assertEqual(body["key"]["default_project_id"], "p1")
+        self.assertEqual(body["key"]["default_application_id"], "app1")
+        self.assertEqual(body["key"]["default_tool_id"], "tool1")
         # allowed_models 列存 JSON 文本，读接口必须还原成数组
         conn = sqlite3.connect(self.keys)
         conn.execute("UPDATE virtual_keys SET allowed_models='[\"m-alpha\"]' WHERE id='k1'")
@@ -358,6 +361,10 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows["k1"]["team_id"], "tm1")
         self.assertEqual(rows["k1"]["organization_id"], "o1")
         self.assertEqual(rows["k1"]["project_id"], "p1")
+        self.assertEqual(rows["k1"]["default_project_id"], "p1")
+        self.assertEqual(rows["k1"]["default_application_id"], "app1")
+        self.assertEqual(rows["k1"]["default_tool_id"], "tool1")
+        self.assertIsNone(rows["k2"]["default_project_id"])
         self.assertFalse(rows["k1"]["is_service_account"])
         self.assertTrue(rows["k2"]["is_service_account"])
         self.assertIsNone(rows["k2"]["user_id"])
@@ -515,9 +522,15 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["ok"], result)
         rows = {row["id"]: row for row in result["keys"]}
         self.assertEqual(rows["k1"]["status"], "active")
+        self.assertEqual(rows["k1"]["default_project_id"], "p1")
+        self.assertEqual(rows["k1"]["default_application_id"], "app1")
+        self.assertEqual(rows["k1"]["default_tool_id"], "tool1")
+        self.assertIsNone(rows["k2"]["default_application_id"])
         self.assertEqual(rows["k3"]["status"], "user_disabled")
         self.assertEqual(rows["k3"]["status_text"], "用户已停用")
         self.assertEqual(rows["k6"]["agent_id"], "a1")
+        for field in ("default_project_id", "default_application_id", "default_tool_id"):
+            self.assertIn(field, rows["k1"], field)
         filtered = chat_tools.tool_list_keys({"status": "user_disabled"}, self.ctx)
         self.assertEqual([row["id"] for row in filtered["keys"]], ["k3"])
 

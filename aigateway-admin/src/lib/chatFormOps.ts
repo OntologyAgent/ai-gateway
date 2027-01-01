@@ -503,6 +503,10 @@ const orgUpsert: OpsHandler = (ctx) => {
     const value = ctx.defaults[key];
     if (value !== undefined && value !== "") op[key] = value;
   }
+  // 对话表单带 models 字段时才参与拼装（旧调用方不带该字段则保留原值）；
+  // 旧库缺列（models_supported=0）且未填模型时不发 models，避免误清空；填写则交给网关缺列校验失败关闭
+  const models = splitNameList(ctx.pick("models"));
+  if ("models" in ctx.values && (ctx.defaults.models_supported !== "0" || models.length > 0)) op.models = models;
   return { ops: [op] };
 };
 

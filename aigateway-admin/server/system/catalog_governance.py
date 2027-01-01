@@ -52,7 +52,10 @@ def _main():
 def _ro(path: str | None) -> sqlite3.Connection | None:
     if not path or not Path(path).exists():
         return None
-    conn = sqlite3.connect("file:" + path + "?mode=ro", uri=True, timeout=5)
+    try:
+        conn = sqlite3.connect("file:" + path + "?mode=ro", uri=True, timeout=5)
+    except sqlite3.Error:
+        return None
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -1015,7 +1018,6 @@ def _identity_model_missing(conn: sqlite3.Connection) -> list[str]:
         missing.append("virtual_keys(新归属列)")
     return missing
 
-
 def _quota_violation(child_label: str, child: dict[str, Any], parent_label: str, parent: dict[str, Any]) -> str | None:
     """下层上限不得超过上层：None 继承跳过；-1 不限只允许上层也不限或更高。"""
     for field in _QUOTA_FIELDS:
@@ -1528,7 +1530,7 @@ def validate_v12_ops(ops: list[Any], *, registry_db: str | None, keys_db: str | 
                     if not isinstance(models, list):
                         return "models 必须是模型组名单"
                     if registry_conn is None:
-                        return "登记库不可读，无法校验团队/项目可用模型"
+                        return "登记库不可读，无法校验组织/团队/项目可用模型"
                     for model in models:
                         exists = registry_conn.execute(
                             "SELECT 1 FROM endpoints WHERE model_name=? LIMIT 1", (str(model),)

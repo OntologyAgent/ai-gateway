@@ -409,6 +409,10 @@ class UsageEventsSummaryTests(UsageEventsSummaryTestBase):
         self.assertEqual(body["failed"], 1)
         self.assertEqual(body["rejected"], 3, "既有 rejected 仍按 4xx 统计（含 404）")
         self.assertEqual(set(body["rows"][0]), set(main.EVENT_COLUMNS))
+        row = body["rows"][0]
+        for source_column in ("project_source", "application_source", "tool_source"):
+            self.assertIn(source_column, row, "老用量库缺来源列也要保留固定列形状")
+            self.assertIsNone(row[source_column], "老库缺来源列必须按 null 返回，不得伪造来源")
 
         invalid = await self.client.get("/api/usage/events?status=weird")
         self.assertEqual(invalid.status_code, 422)

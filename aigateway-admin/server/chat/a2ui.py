@@ -268,6 +268,16 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
     if not result.get("ok"):
         return [text_block(prefix + "-err", "这项查不到：" + str(result.get("error") or "原因未知"), "warn")], []
     if name == "list_keys":
+        def default_attribution_text(item: dict) -> str:
+            pairs = (
+                ("项目", item.get("default_project_id")),
+                ("应用", item.get("default_application_id")),
+                ("工具", item.get("default_tool_id")),
+            )
+            if not any(value for _, value in pairs):
+                return "—"
+            return " · ".join("%s %s" % (label, value or "—") for label, value in pairs)
+
         usage_available = bool((result.get("usage") or {}).get("available"))
         rows = [
             [
@@ -276,6 +286,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 item.get("status_text") or "—",
                 _key_recent_cell(item, usage_available),
                 "库缺到期列" if "expires_at" not in item else item.get("expires_at") or "永不过期",
+                default_attribution_text(item),
             ]
             for item in result.get("keys", [])
         ]
@@ -283,7 +294,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             table_block(
                 prefix + "-keys",
                 "虚拟密钥",
-                ["密钥", "归属类型与对象", "状态", "近况", "到期"],
+                ["密钥", "归属类型与对象", "状态", "近况", "到期", "默认归属"],
                 rows,
             ),
             text_block(
@@ -318,11 +329,28 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
         ], []
     if name == "usage_events":
         events = [item for item in result.get("events", []) if isinstance(item, dict)]
+        source_labels = {"key": "密钥", "request": "请求"}
+
+        def attribution_text(item: dict) -> str:
+            parts = []
+            for label, value_key, source_key in (
+                ("项目", "project_id", "project_source"),
+                ("应用", "application_id", "application_source"),
+                ("工具", "tool_id", "tool_source"),
+            ):
+                text = "%s %s" % (label, item.get(value_key) or "—")
+                source = source_labels.get(item.get(source_key))
+                if source:
+                    text += "（%s）" % source
+                parts.append(text)
+            return " · ".join(parts)
+
         rows = [
             [
                 str(item.get("ts") or "—"),
                 str(item.get("request_id") or "—"),
                 str(item.get("org_id") or "—"),
+                attribution_text(item),
                 str(item.get("model") or "—"),
                 "—" if item.get("status_code") is None else str(item.get("status_code")),
                 "%s → %s" % (
@@ -358,7 +386,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
         table = table_block(
             prefix + "-usage-events",
             "用量事件",
-            ["时间", "请求编号", "组织", "模型", "状态码", "令牌 入 → 出", "耗时", "用量状态"],
+            ["时间", "请求编号", "组织", "归属（来源）", "模型", "状态码", "令牌 入 → 出", "耗时", "用量状态"],
             rows,
         )
         if len(events) > MAX_TABLE_ROWS:

@@ -1124,3 +1124,56 @@ async fn reload_restores_in_sync_clears_categories_and_updates_loaded_at() {
     assert_eq!(after["content_hash"], reloaded["content_hash"]);
     assert_eq!(after["endpoint_count"], endpoint_count);
 }
+
+/// #140 共享配额契约：组织层与密钥层配额移出快照与指纹，变化不报待重载；其他作用域仍报 quotas。
+#[tokio::test]
+async fn org_and_key_quota_changes_do_not_flag_quotas_or_change_fingerprint() {
+    let db = build_full_registry_db(&[RegistrySeed::chat("d1", "g", 10)]).await;
+    exec_db(
+        &db.path,
+        "INSERT INTO quota_policies (scope_kind, scope_id, period, max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode, overage_action, reason) VALUES \
+         ('org', 'o1', 'month', 1000, 100, 10, 5, 500, 2, 'soft', 'alert', '组织预算'), \
+         ('key', 'k1', 'month', 2000, 200, 20, 6, 600, 3, 'hard', 'reject', '密钥预算')",
+    )
+    .await;
+    let admin = random_token();
+    let gw = spawn_with(&db, &admin, &[]).await;
+    let (_, before) = get_snapshot(&gw, &admin).await;
+    assert_synced(&before);
+    let baseline_hash = before["content_hash"].clone();
+
+    for mutation in [
+        "UPDATE quota_policies SET period = 'day' WHERE scope_kind = 'org' AND scope_id = 'o1'",
+        "UPDATE quota_policies SET max_amount_micros = 999999 WHERE scope_kind = 'org' AND scope_id = 'o1'",
+        "UPDATE quota_policies SET limit_mode = 'hard', overage_action = 'reject' WHERE scope_kind = 'key' AND scope_id = 'k1'",
+        "UPDATE quota_policies SET max_tokens = NULL WHERE scope_kind = 'key' AND scope_id = 'k1'",
+        "DELETE FROM quota_policies WHERE scope_kind = 'key' AND scope_id = 'k1'",
+        "INSERT INTO quota_policies (scope_kind, scope_id, period, max_requests, limit_mode, overage_action, reason) VALUES ('org', 'o2', 'total', 0, 'hard', 'reject', '新增组织配额')",
+    ] {
+        exec_db(&db.path, mutation).await;
+        let (_, body) = get_snapshot(&gw, &admin).await;
+        assert_synced(&body);
+        assert_eq!(
+            body["content_hash"], baseline_hash,
+            "组织/密钥配额变化不得改变快照内容哈希: {mutation}: {body}"
+        );
+    }
+
+    // 其他作用域仍进入快照与指纹：团队配额变化报 quotas
+    exec_db(
+        &db.path,
+        "INSERT INTO quota_policies (scope_kind, scope_id, period, max_requests, limit_mode, overage_action, reason) VALUES ('team', 'tm1', 'month', 5, 'hard', 'reject', '团队配额')",
+    )
+    .await;
+    let (_, pending) = get_snapshot(&gw, &admin).await;
+    assert_pending(&pending, &["quotas"]);
+    // 未重载前已加载快照哈希不变；team 配额变化体现在数据库侧哈希（db_content_hash）。
+    assert_eq!(
+        pending["content_hash"], baseline_hash,
+        "未重载前 content_hash 应保持已加载快照哈希: {pending}"
+    );
+    assert_ne!(
+        pending["db_content_hash"], baseline_hash,
+        "team 配额变化应改变 db_content_hash: {pending}"
+    );
+}

@@ -21,9 +21,19 @@ import server.main as main
 from server.auth.store import AuthStore
 from tests.backend.confirm_fixture import confirm_headers
 
-UTC_TODAY = datetime.now(timezone.utc).date().isoformat()
-# 测试夹具的登记库时区是 +08:00，日汇总的「今天」按统计时区算，跨零点前后与 UTC 日可能差一天
-REPORT_DAY = (datetime.now(timezone.utc) + timedelta(hours=8)).date().isoformat()
+def _utc_today() -> str:
+    """按调用时刻取当前 UTC 日期，避免模块加载时固化日期随跨日漂移。"""
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def _report_day() -> str:
+    """测试夹具的登记库时区是 +08:00，日汇总的「今天」按统计时区算，跨零点前后与 UTC 日可能差一天。"""
+    return (datetime.now(timezone.utc) + timedelta(hours=8)).date().isoformat()
+
+
+def _next_day(day_text: str) -> str:
+    """日期字符串的次日，供闭开区间 [今日 00:00, 次日 00:00) 覆盖整天（含 23:59:59）。"""
+    return (datetime.fromisoformat(day_text) + timedelta(days=1)).date().isoformat()
 
 
 def _registry_db(path: Path) -> None:
@@ -162,21 +172,22 @@ def _usage_db(path: Path) -> None:
         );
         """
     )
+    report_day = _report_day()
     conn.execute("INSERT INTO usage_meta(key, value) VALUES ('day_offset_minutes', '480')")
     conn.execute(
         "INSERT INTO usage_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (REPORT_DAY, "org-a", "internal", "p1", "app1", "k1", "deepseek-v4", "deepseek", "e1",
-         200, 3, 0, 0, 120, 60, 10, 0, f"{REPORT_DAY}T08:00:00Z"),
+        (report_day, "org-a", "internal", "p1", "app1", "k1", "deepseek-v4", "deepseek", "e1",
+         200, 3, 0, 0, 120, 60, 10, 0, f"{report_day}T08:00:00Z"),
     )
     conn.execute(
         "INSERT INTO usage_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (REPORT_DAY, "org-b", "external", "", "", "k2", "deepseek-v4", "deepseek", "e1",
-         500, 1, 1, 0, 20, 0, 0, 0, f"{REPORT_DAY}T09:00:00Z"),
+        (report_day, "org-b", "external", "", "", "k2", "deepseek-v4", "deepseek", "e1",
+         500, 1, 1, 0, 20, 0, 0, 0, f"{report_day}T09:00:00Z"),
     )
     conn.execute(
         "INSERT INTO rejected_requests (ts, request_id, path, status_code, reason, key_prefix, source_ip, client_id, detail) "
         "VALUES (?, 'req-rejected-1', '/v1/messages', 429, 'quota_exceeded', 'agw-abc', '127.0.0.1', 'c1', 'quota exceeded')",
-        (f"{REPORT_DAY}T10:00:00Z",),
+        (f"{report_day}T10:00:00Z",),
     )
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     conn.executemany(
@@ -336,8 +347,10 @@ class IdentityAndUsageRoutesTests(ReadRoutesTestBase):
         invalid_status = await self.client.get("/api/usage/events?status=weird")
         self.assertEqual(invalid_status.status_code, 422)
         self.assertEqual(invalid_status.json()["error"], "invalid_status")
+        utc_today = _utc_today()
+        utc_tomorrow = _next_day(utc_today)
         dated = await self.client.get(
-            f"/api/usage/events?from={UTC_TODAY}T00:00:00Z&to={UTC_TODAY}T23:59:59Z&org=org-a"
+            f"/api/usage/events?from={utc_today}T00:00:00Z&to={utc_tomorrow}T00:00:00Z&org=org-a"
         )
         self.assertEqual(dated.status_code, 200, dated.text)
         self.assertEqual(dated.json()["total"], 1)

@@ -122,10 +122,16 @@ test("AC-1 页面与 ChatUI 签发默认应用/工具产出同一 key.create，�
   // 密钥列表 / 详情展示默认应用与默认工具
   assert.ok(keysPage.includes("k.default_application_id") && keysPage.includes("k.default_tool_id"), "密钥列表展示默认应用/工具");
   const keyDetail = readSource("pages/KeyDetail.tsx");
-  assert.ok(keyDetail.includes("默认应用 / 工具"), "密钥详情有默认应用/工具行");
+  // #98 设计 §1：详情页把默认归属拆成默认项目/默认应用/默认工具三项并列。
   assert.ok(
-    keyDetail.includes("key.default_application_id") && keyDetail.includes("key.default_tool_id"),
-    "密钥详情展示默认应用与默认工具",
+    keyDetail.includes("默认项目") && keyDetail.includes("默认应用") && keyDetail.includes("默认工具"),
+    "密钥详情并列展示默认项目、默认应用与默认工具",
+  );
+  assert.ok(
+    keyDetail.includes("key.default_project_id") &&
+      keyDetail.includes("key.default_application_id") &&
+      keyDetail.includes("key.default_tool_id"),
+    "密钥详情读取默认项目、默认应用与默认工具字段",
   );
 
   // 归属字典默认密钥数按条目实时展示

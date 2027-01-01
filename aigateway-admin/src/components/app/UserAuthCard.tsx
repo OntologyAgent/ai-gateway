@@ -15,6 +15,7 @@ import { useWriteConfirm } from "@/hooks/use-write-confirm";
 import type { ConfirmActionResult } from "@/lib/confirm";
 import { useCan } from "@/lib/permissions";
 import { INTERNAL_ROLE_OPTIONS, ROLE_LABELS } from "@/lib/permissions";
+import { userAuthActionVisibility, type ResetLinkResult } from "@/lib/userAuthActions";
 import {
   disableAccount,
   enableAccount,
@@ -89,7 +90,7 @@ export function UserAuthCard({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [inviteBox, setInviteBox] = useState<{ login_name: string; url: string } | null>(null);
-  const [resetLink, setResetLink] = useState<{ link: string; expires_at?: string; delivered?: boolean } | null>(null);
+  const [resetLink, setResetLink] = useState<ResetLinkResult | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [createLogin, setCreateLogin] = useState("");
   const [createDisplay, setCreateDisplay] = useState("");
@@ -284,8 +285,13 @@ export function UserAuthCard({
 
   const generateResetLink = () => {
     void run("reset-link", async () => {
-      const res = await issueResetLink(userId);
-      setResetLink({ link: window.location.origin + (res.link ?? ""), expires_at: res.expires_at, delivered: res.delivered });
+      const result = await issueResetLink(userId);
+      if (result.kind === "error") {
+        setResetLink(null);
+        setError(result.statusText);
+        return;
+      }
+      setResetLink(result);
     });
   };
 
@@ -331,17 +337,11 @@ export function UserAuthCard({
   };
 
   const title = "登录账号";
-  if (!canRead) {
-    return (
-      <div className="glass mt-4 overflow-hidden rounded-card">
-        <div className="border-b border-border px-4.5 py-3 text-[length:var(--text-section-title)] font-medium">{title}</div>
-        <div className="px-4.5 py-4 text-[length:var(--text-table)] text-faint">当前角色没有 account.read，不能查看或维护登录账号（邀请、角色、重置密码与会话）。</div>
-      </div>
-    );
-  }
+  if (!canRead) return null;
 
   const account = detail?.account ?? null;
   const sessions = detail?.sessions ?? [];
+  const visibility = userAuthActionVisibility({ canRead, canWrite, account });
 
   return (
     <div className="glass mt-4 overflow-hidden rounded-card">
@@ -373,16 +373,20 @@ export function UserAuthCard({
           </div>
         </div>
       ) : null}
-      {resetLink?.link ? (
+      {resetLink && resetLink.kind !== "error" ? (
         <div className="mx-4.5 mt-3 rounded-ctl border border-border bg-white/70 p-3 text-[length:var(--text-table)]">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <p>{resetLink.delivered ? "重置链接已发送到账号邮箱。" : "一次性重置链接（未配置邮件渠道，请人工转发，只显示一次）："}</p>
-              {resetLink.expires_at ? <p className="mt-1 text-muted-foreground">{resetLink.expires_at} 过期</p> : null}
-              <code id="auth-reset-link" className="mt-2 block break-all rounded-md bg-muted px-2 py-1.5 font-mono text-[length:var(--text-table)]">{resetLink.link}</code>
+              <p>{resetLink.statusText}</p>
+              {resetLink.detail ? <p className="mt-1 text-muted-foreground">{resetLink.detail}</p> : null}
+              {resetLink.expiresAt ? <p className="mt-1 text-muted-foreground">{resetLink.expiresAt} 过期</p> : null}
+              {resetLink.hint ? <p className="mt-1 text-muted-foreground">{resetLink.hint}</p> : null}
+              {resetLink.showLink && resetLink.link ? (
+                <code id="auth-reset-link" className="mt-2 block break-all rounded-md bg-muted px-2 py-1.5 font-mono text-[length:var(--text-table)]">{window.location.origin + resetLink.link}</code>
+              ) : null}
             </div>
             <div className="flex shrink-0 gap-1">
-              <CopyButton text={resetLink.link} />
+              {resetLink.showLink && resetLink.link ? <CopyButton text={window.location.origin + resetLink.link} /> : null}
               <Button type="button" size="sm" variant="ghost" className="h-7" onClick={() => setResetLink(null)}>关闭</Button>
             </div>
           </div>
@@ -394,7 +398,7 @@ export function UserAuthCard({
       ) : !account ? (
         <div className="flex flex-wrap items-center justify-between gap-3 px-4.5 py-4 text-[length:var(--text-table)]">
           <span className="text-muted-foreground">该用户还没有登录账号。开通后可用登录名与邀请链接激活登录。</span>
-          {canWrite ? (
+          {visibility.createAccount ? (
             <Button className="h-8 bg-primary" onClick={openCreate} disabled={busy === "create"}>开通登录账号</Button>
           ) : null}
         </div>
@@ -418,25 +422,38 @@ export function UserAuthCard({
           </div>
 
           {canWrite ? (
-            <div className="flex flex-wrap gap-1.5">
-              <Button size="sm" variant="outline" className="h-7 text-[length:var(--text-table)]" onClick={() => { setRoleValue(account.role ?? "internal_readonly"); setRoleOpen(true); }} disabled={account.kind !== "internal" || busy !== null}>改角色</Button>
-              <Button size="sm" variant="outline" className="h-7 text-[length:var(--text-table)]" onClick={reissueInvite} disabled={busy !== null || account.status === "active"}>
-                <UserPlus className="mr-1 size-3" /> 重发邀请
-              </Button>
-              <Button size="sm" variant="outline" className="h-7 text-[length:var(--text-table)]" onClick={openReset} disabled={busy !== null || account.status !== "active"}>重置密码</Button>
-              <Button size="sm" variant="outline" className="h-7 text-[length:var(--text-table)]" onClick={generateResetLink} disabled={busy !== null || account.status !== "active"}>
-                {busy === "reset-link" ? <Loader2 animated={false} className="mr-1 size-3 animate-spin" /> : null}生成重置链接
-              </Button>
-              <Button size="sm" variant="outline" className="h-7 text-[length:var(--text-table)]" onClick={toggleAccount} disabled={busy !== null}>
-                {account.status === "disabled" ? "启用登录账号" : "停用登录账号"}
-              </Button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {visibility.changeRole ? (
+                <Button size="sm" variant="outline" className="h-7 text-[length:var(--text-table)]" onClick={() => { setRoleValue(account.role ?? "internal_readonly"); setRoleOpen(true); }} disabled={busy !== null}>改角色</Button>
+              ) : null}
+              {visibility.resendInvite ? (
+                <Button size="sm" variant="outline" className="h-7 text-[length:var(--text-table)]" onClick={reissueInvite} disabled={busy !== null}>
+                  <UserPlus className="mr-1 size-3" /> 重发邀请
+                </Button>
+              ) : null}
+              {visibility.resetPassword ? (
+                <Button size="sm" variant="outline" className="h-7 text-[length:var(--text-table)]" onClick={openReset} disabled={busy !== null}>重置密码</Button>
+              ) : null}
+              {visibility.resetLink || visibility.resetLinkDisabled ? (
+                <Button size="sm" variant="outline" className="h-7 text-[length:var(--text-table)]" onClick={generateResetLink} disabled={busy !== null || visibility.resetLinkDisabled}>
+                  {busy === "reset-link" ? <Loader2 animated={false} className="mr-1 size-3 animate-spin" /> : null}生成重置链接
+                </Button>
+              ) : null}
+              {visibility.toggleAccount ? (
+                <Button size="sm" variant="outline" className="h-7 text-[length:var(--text-table)]" onClick={toggleAccount} disabled={busy !== null}>
+                  {account.status === "disabled" ? "启用登录账号" : "停用登录账号"}
+                </Button>
+              ) : null}
+              {visibility.resetLinkHint ? (
+                <p className="w-full text-[length:var(--text-caption)] text-muted-foreground">{visibility.resetLinkHint}</p>
+              ) : null}
             </div>
           ) : null}
 
           <div>
             <div className="mb-2 flex items-center justify-between gap-2">
               <span className="font-medium">登录会话（{sessions.length}）</span>
-              {canWrite && sessions.length > 0 ? (
+              {visibility.revokeSessions && sessions.length > 0 ? (
                 <Button size="sm" variant="ghost" className="h-7 text-[length:var(--text-table)] text-warn" onClick={revokeAll} disabled={busy !== null}>踢出全部会话</Button>
               ) : null}
             </div>
@@ -463,7 +480,7 @@ export function UserAuthCard({
                         <td className="max-w-[280px] truncate py-1.5 pr-3 text-muted-foreground" title={session.user_agent ?? ""}>{session.user_agent ?? "—"}</td>
                         <td className="py-1.5 text-right">
                           {session.is_current ? <span className="mr-2 text-primary">当前会话</span> : null}
-                          {canWrite ? (
+                          {visibility.revokeSessions ? (
                             <Button
                               size="sm"
                               variant="ghost"

@@ -34,6 +34,8 @@ _IDENTITY_TABLES = {
     "agents": ("id", "tenant_id", "name", "enabled", "kill_switch"),
 }
 _KEY_OWNERSHIP_COLUMNS = ("user_id", "organization_id", "team_id", "project_id", "agent_id", "is_service_account")
+# #98：默认归属三列老库可能没有，按可选列读；缺列以 NULL 返回，不拦读取。
+_DEFAULT_ATTRIBUTION_COLUMNS = ("default_project_id", "default_application_id", "default_tool_id")
 
 
 class KeyListError(Exception):
@@ -179,7 +181,6 @@ def query_keys(main, scope, params: dict | None = None, *, now: datetime | None 
     status_filter = normalize_status((params or {}).get("status")) if isinstance(params, dict) else None
     sql = """
         SELECT k.id, k.enabled,
-               k.default_project_id, k.default_application_id, k.default_tool_id,
                COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id,
                CASE WHEN k.user_id IS NOT NULL THEN 'person'
                     WHEN k.agent_id IS NOT NULL THEN 'agent' ELSE 'team' END AS subject_kind,
@@ -208,7 +209,9 @@ def query_keys(main, scope, params: dict | None = None, *, now: datetime | None 
                     "identity_model_not_ready",
                     "身份库还没有新身份模型表/列（缺：" + "、".join(missing) + "），先运行 admin migrate --keys <path> 补齐",
                 )
-            key_columns_present = main._optional_columns(conn, "virtual_keys", main._KEY_OPTIONAL_COLUMNS)
+            key_columns_present = main._optional_columns(
+                conn, "virtual_keys", main._KEY_OPTIONAL_COLUMNS + _DEFAULT_ATTRIBUTION_COLUMNS
+            )
             key_columns = main._select_columns("k", key_columns_present)
             rows = [
                 dict(r)
@@ -226,6 +229,8 @@ def query_keys(main, scope, params: dict | None = None, *, now: datetime | None 
         raise KeyListError("keys_unreadable", str(exc)) from exc
 
     for r in rows:
+        for column in _DEFAULT_ATTRIBUTION_COLUMNS:
+            r.setdefault(column, None)
         if "is_service_account" in r:
             r["is_service_account"] = bool(r["is_service_account"])
     rows = [r for r in rows if key_row_visible(main, scope, r)]

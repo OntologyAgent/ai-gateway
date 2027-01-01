@@ -1255,11 +1255,17 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
     if matches!(
         op,
         Op::TeamMemberUpsert { .. } | Op::TeamMemberRemove { .. }
-    ) && !display.team_memberships
-    {
-        errors.push(
-            "身份库缺少团队成员表或列不全（需要 team_memberships：team_id / user_id / role / enabled），先运行 admin migrate --keys <path> 补齐".into(),
-        );
+    ) {
+        if !display.users {
+            errors.push(
+                "身份库缺少用户表或列不全（需要 users：id / tenant_id / kind / login_name / display_name / enabled / status），先运行 admin migrate --keys <path> 补齐".into(),
+            );
+        }
+        if !display.team_memberships {
+            errors.push(
+                "身份库缺少团队成员表或列不全（需要 team_memberships：team_id / user_id / role / enabled），先运行 admin migrate --keys <path> 补齐".into(),
+            );
+        }
     }
     if matches!(
         op,

@@ -232,6 +232,13 @@ class IdentitySyncOrgAdminGuardTests(unittest.TestCase):
         self.assertTrue(
             identity_sync.set_binding(str(self.keys), _account("u2", "active"), "o1", "org_admin")
         )
+        # 移除 u2 前先移除 o1 的另一名启用管理员 u9，使 u2 成为唯一启用管理员（前提自洽）。
+        conn = sqlite3.connect(self.keys)
+        conn.execute(
+            "DELETE FROM organization_memberships WHERE user_id='u9' AND organization_id='o1'"
+        )
+        conn.commit()
+        conn.close()
         self._assert_conflict(
             identity_sync.set_binding,
             _account("u2", "active"),

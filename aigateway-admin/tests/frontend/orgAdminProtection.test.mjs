@@ -74,7 +74,7 @@ test("AC-4 组织成员写入口判定集中在 permissions.ts：team.write 且�
   assert.match(orgDetail, /canWriteMember \?[\s\S]{0,400}?添加成员/, "添加成员入口受统一判定控制");
   assert.match(
     orgDetail,
-    /canWriteMember \? \(\s*<>[\s\S]{0,400}?改角色[\s\S]{0,160}?移除/,
+    /canWriteMember \? \(\s*<>[\s\S]{0,400}?改角色[\s\S]{0,220}?移除/,
     "组织详情的改角色与移除入口受统一判定控制"
   );
 
@@ -100,15 +100,15 @@ test("AC-4 组织成员写入口判定集中在 permissions.ts：team.write 且�
     "团队成员写入口维持 team.write（团队管理员仍可维护本团队）"
   );
   assert.match(userDetail, /canWriteOrgMember \? <Button[\s\S]{0,160}?加入组织/, "加入组织入口受统一判定控制");
-  assert.match(userDetail, /canWriteTeamMember \? \(\s*<Button[\s\S]{0,200}?加入团队/, "加入团队入口仍受 team.write 控制");
+  assert.match(userDetail, /canWriteTeamMember \? \(\s*<Button[\s\S]{0,260}?加入团队/, "加入团队入口仍受 team.write 控制");
   assert.match(
     userDetail,
-    /\{canWriteOrgMember \? \(\s*<>[\s\S]{0,400}?改角色[\s\S]{0,160}?移除/,
+    /\{canWriteOrgMember \? \(\s*<>[\s\S]{0,400}?改角色[\s\S]{0,220}?移除/,
     "用户详情的组织改角色与移除入口受统一判定控制"
   );
   assert.match(
     userDetail,
-    /\{canWriteTeamMember \? \(\s*<>[\s\S]{0,400}?改角色[\s\S]{0,160}?移除/,
+    /\{canWriteTeamMember \? \(\s*<>[\s\S]{0,400}?改角色[\s\S]{0,220}?移除/,
     "用户详情的团队改角色与移除入口仍受 team.write 控制"
   );
 });

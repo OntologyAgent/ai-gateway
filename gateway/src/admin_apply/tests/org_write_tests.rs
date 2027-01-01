@@ -1373,6 +1373,10 @@ async fn org_cost_center_is_set_cleared_and_guarded_by_column() {
     assert!(!report.ok);
     let text = report.errors.join("；");
     assert!(text.contains("organizations.cost_center"), "{text}");
+    assert!(
+        text.contains("admin migrate --keys"),
+        "缺列拒绝提示要带升级/迁移命令：{text}"
+    );
     let plain = apply_keys(
         &registry,
         &legacy,
@@ -1385,6 +1389,61 @@ async fn org_cost_center_is_set_cleared_and_guarded_by_column() {
     .await
     .unwrap();
     assert!(plain.ok, "{:?}", plain.errors);
+}
+
+/// #92 AC-1：成本中心仅空白 / 显式空串 / 超长 / 控制字符都由网关预览按既有文案拒绝，零落库、零审计。
+/// 既有校验守卫（网关行为不变）；本次只补断言，执行由 CI 的 cargo test 覆盖。
+#[tokio::test]
+async fn cost_center_validation_rejects_blank_overlong_and_control_at_preview() {
+    let registry = registry_pool().await;
+    let keys = full_keys_pool().await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    let mut seed = org("org-cc-keep", "internal", Some("成本中心测试"));
+    if let Op::OrgUpsert { cost_center, .. } = &mut seed {
+        *cost_center = Some("CC-1001".into());
+    }
+    let seeded = apply_keys(&registry, &keys, &change("c_cc_seed", vec![seed]), display)
+        .await
+        .unwrap();
+    assert!(seeded.ok, "{:?}", seeded.errors);
+    assert_eq!(audit_rows(&registry).await, 1);
+
+    let long = "C".repeat(MAX_NAME_CHARS + 1);
+    for (change_id, value, needle) in [
+        (
+            "c_cc_blank",
+            "   ",
+            "成本中心不能是空白（不想要成本中心就不带这一项）",
+        ),
+        (
+            "c_cc_empty",
+            "",
+            "成本中心不能是空白（不想要成本中心就不带这一项）",
+        ),
+        ("c_cc_long", long.as_str(), "成本中心最长 64 字"),
+        ("c_cc_control", "CC-1\u{0007}X", "成本中心里不能有控制字符"),
+    ] {
+        let mut op = org("org-cc-keep", "internal", Some("成本中心测试"));
+        if let Op::OrgUpsert { cost_center, .. } = &mut op {
+            *cost_center = Some(value.into());
+        }
+        let (report, _) = plan_keys(&keys, &change(change_id, vec![op]), display, false)
+            .await
+            .unwrap();
+        assert!(!report.ok, "{change_id}");
+        let text = report.errors.join("；");
+        assert!(text.contains(needle), "{change_id}: {text}");
+        assert_eq!(
+            cost_center_row(&keys, "org-cc-keep").await,
+            Some(Some("CC-1001".into())),
+            "{change_id} 预览被拒不得改动成本中心"
+        );
+        assert_eq!(
+            audit_rows(&registry).await,
+            1,
+            "{change_id} 预览被拒不写审计"
+        );
+    }
 }
 
 /// 组织整组展示列（展示名、成本中心、联系人两列、模型上限）齐全的身份库。

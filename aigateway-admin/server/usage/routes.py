@@ -17,6 +17,13 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
 from server.usage.events_window import summarize_events_window
+from server.usage.key_query import (
+    KeyListError,
+    _normalize_allowed_models,
+    key_row_visible as _key_row_visible,
+    missing_identity_model as _missing_identity_model,
+    query_keys,
+)
 
 router = APIRouter()
 
@@ -25,32 +32,6 @@ def _main():
     from server import main
 
     return main
-
-
-def _key_row_visible(main, scope, row) -> bool:
-    """密钥对当前数据范围是否可见：绑定组织 + 项目范围；团队管理员额外可看本团队密钥。"""
-    if scope.get("unrestricted"):
-        return True
-    if not main.bindings_module.can_see_org(scope, row.get("organization_id") or row.get("org_id")):
-        return False
-    if scope.get("role") == "org_member" and row.get("team_id") in (scope.get("admin_team_ids") or []):
-        return True
-    return main.bindings_module.can_see_project(
-        scope, row.get("project_id") or row.get("default_project_id")
-    )
-
-
-def _normalize_allowed_models(value):
-    """密钥可用模型列是 JSON 数组文本：读接口统一还原成数组（NULL / 坏值当作不限）。"""
-    if value is None or isinstance(value, list):
-        return value
-    if isinstance(value, str):
-        try:
-            parsed = json.loads(value)
-        except ValueError:
-            return None
-        return parsed if isinstance(parsed, list) else None
-    return None
 
 
 @router.get("/api/keys")
@@ -76,139 +57,29 @@ async def keys(
     ctx = main._session(request)
     if ctx is None:
         return main._unauthorized()
-    if not main.KEYS_DB or not Path(main.KEYS_DB).exists():
-        return JSONResponse({"error": "keys_store_not_configured"}, status_code=503)
-    sa_filter: bool | None = None
-    if service_account not in (None, ""):
-        lowered = service_account.strip().lower()
-        if lowered in ("true", "1"):
-            sa_filter = True
-        elif lowered in ("false", "0"):
-            sa_filter = False
-        else:
-            return JSONResponse(
-                {"error": "invalid_parameters", "detail": "service_account 只能是 true / false"},
-                status_code=422,
-            )
-    if key_type not in (None, "") and key_type not in (
-        "personal", "team_member", "team", "service_account", "agent"
-    ):
-        return JSONResponse(
-            {
-                "error": "invalid_parameters",
-                "detail": "type 只能是 personal / team_member / team / service_account / agent",
-            },
-            status_code=422,
-        )
     scope = main.bindings_module.scope_for_ctx(main, ctx)
-
-    sql = """
-        SELECT k.id, k.enabled,
-               k.default_project_id, k.default_application_id, k.default_tool_id,
-               COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id,
-               CASE WHEN k.user_id IS NOT NULL THEN 'person'
-                    WHEN k.agent_id IS NOT NULL THEN 'agent' ELSE 'team' END AS subject_kind,
-               CASE WHEN k.user_id IS NOT NULL THEN u.enabled
-                    WHEN k.agent_id IS NOT NULL THEN a.enabled
-                    ELSE t.enabled END AS subject_enabled,
-               COALESCE(k.organization_id, t.organization_id) AS org_id,
-               o.kind AS org_kind, o.enabled AS org_enabled, o.name AS org_name,
-               CASE WHEN k.user_id IS NOT NULL THEN COALESCE(u.display_name, u.name, u.login_name, u.id)
-                    WHEN k.agent_id IS NOT NULL THEN COALESCE(a.name, a.id)
-                    ELSE COALESCE(t.name, t.team_alias, t.id) END AS subject_name{key_columns}
-        FROM virtual_keys k
-        LEFT JOIN users u ON u.id = k.user_id
-        LEFT JOIN teams t ON t.id = k.team_id
-        LEFT JOIN agents a ON a.id = k.agent_id
-        LEFT JOIN organizations o ON o.id = COALESCE(k.organization_id, t.organization_id)
-        ORDER BY k.id
-    """
     try:
-        conn = sqlite3.connect(f"file:{main.KEYS_DB}?mode=ro", uri=True, timeout=5)
-        conn.row_factory = sqlite3.Row
-        try:
-            if (resp := _identity_model_ready(main, conn)) is not None:
-                return resp
-            key_columns_present = main._optional_columns(conn, "virtual_keys", main._KEY_OPTIONAL_COLUMNS)
-            key_columns = main._select_columns("k", key_columns_present)
-            rows = [
-                dict(r)
-                for r in conn.execute(sql.format(key_columns=key_columns)).fetchall()
-            ]
-            status_maps = main._load_key_status_maps(conn)
-            if status_maps is None:
-                return JSONResponse({"error": "identity_model_not_ready"}, status_code=503)
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
-        return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
-
-    for r in rows:
-        if "is_service_account" in r:
-            r["is_service_account"] = bool(r["is_service_account"])
-    if not scope.get("unrestricted"):
-        rows = [r for r in rows if _key_row_visible(main, scope, r)]
-    def _key_matches(r: dict) -> bool:
-        if user and r.get("user_id") != user:
-            return False
-        if team and r.get("team_id") != team:
-            return False
-        if org and (r.get("organization_id") or r.get("org_id")) != org:
-            return False
-        if project and (r.get("project_id") or r.get("default_project_id")) != project:
-            return False
-        if agent and r.get("agent_id") != agent:
-            return False
-        if sa_filter is not None and bool(r.get("is_service_account", False)) != sa_filter:
-            return False
-        if key_type not in (None, ""):
-            is_sa = bool(r.get("is_service_account", False))
-            if key_type == "service_account" and not is_sa:
-                return False
-            if key_type == "personal" and not (
-                r.get("user_id") and not r.get("team_id") and not r.get("agent_id")
-            ):
-                return False
-            if key_type == "team_member" and not (
-                r.get("user_id") and r.get("team_id") and not is_sa
-            ):
-                return False
-            if key_type == "team" and not (r.get("team_id") and not r.get("user_id") and not is_sa):
-                return False
-            if key_type == "agent" and not r.get("agent_id"):
-                return False
-        return True
-    rows = [r for r in rows if _key_matches(r)]
-    now = datetime.now(timezone.utc)
-    for r in rows:
-        if "allowed_models" in r:
-            r["allowed_models"] = _normalize_allowed_models(r["allowed_models"])
-        if "blocked" in r:
-            r["blocked"] = bool(r["blocked"])
-        r["enabled"] = bool(r["enabled"])
-        r["subject_enabled"] = None if r["subject_enabled"] is None else bool(r["subject_enabled"])
-        r["org_enabled"] = None if r["org_enabled"] is None else bool(r["org_enabled"])
-        r["status"] = main._new_model_key_status(r, status_maps, int(now.timestamp()))
-    # 有创建时间的按新到旧排在前头；没有的（签发功能上线前就在库里的）按编号排在后面
-    rows.sort(
-        key=lambda r: (
-            r.get("created_at") is None,
-            -(main._rfc3339_unix(r["created_at"]) or 0) if r.get("created_at") else 0,
-            r["id"],
+        result = query_keys(
+            main,
+            scope,
+            {
+                "type": key_type,
+                "user": user,
+                "team": team,
+                "org": org,
+                "project": project,
+                "agent": agent,
+                "service_account": service_account,
+            },
         )
-    )
-
-    usage = main._key_usage([r["id"] for r in rows], now)
-    if usage.get("available"):
-        last_used = usage.pop("last_used")
-        monthly = usage.pop("monthly")
-        for r in rows:
-            r["last_used_at"] = last_used.get(r["id"])
-            month = monthly.get(r["id"])
-            r["month_calls"] = (month or {}).get("calls") or 0
-            r["month_tokens_in"] = (month or {}).get("tokens_in") or 0
-            r["month_tokens_out"] = (month or {}).get("tokens_out") or 0
-    return JSONResponse({"sampled_at": main._now_iso(), "keys": rows, "usage": usage})
+    except KeyListError as exc:
+        if exc.code == "invalid_parameters":
+            return JSONResponse({"error": exc.code, "detail": exc.detail}, status_code=422)
+        payload = {"error": exc.code}
+        if exc.code != "keys_store_not_configured":
+            payload["detail"] = exc.detail
+        return JSONResponse(payload, status_code=503)
+    return JSONResponse(result)
 
 
 @router.get("/api/keys/{key_id}")
@@ -1080,28 +951,6 @@ async def usage_event_by_request(request: Request, request_id: str) -> JSONRespo
 
 
 # ─── keys v7 新身份模型：用户 / 团队 / 项目只读路由 ────────────────────────────
-
-_IDENTITY_TABLES = {
-    "users": ("id", "tenant_id", "kind", "login_name", "display_name", "enabled", "status"),
-    "organization_memberships": ("user_id", "organization_id", "user_role", "enabled"),
-    "teams": ("id", "tenant_id", "organization_id", "name", "team_alias", "description", "enabled"),
-    "team_memberships": ("team_id", "user_id", "role", "enabled"),
-    "projects": ("id", "tenant_id", "team_id", "project_alias", "name", "description", "enabled"),
-    "agents": ("id", "tenant_id", "name", "enabled", "kill_switch"),
-}
-_KEY_OWNERSHIP_COLUMNS = ("user_id", "organization_id", "team_id", "project_id", "agent_id", "is_service_account")
-
-
-def _missing_identity_model(main, conn) -> list[str]:
-    missing: list[str] = []
-    for table, columns in _IDENTITY_TABLES.items():
-        present = set(main._optional_columns(conn, table, columns))
-        if not set(columns).issubset(present):
-            missing.append(table)
-    key_cols = set(main._optional_columns(conn, "virtual_keys", _KEY_OWNERSHIP_COLUMNS))
-    if not set(_KEY_OWNERSHIP_COLUMNS).issubset(key_cols):
-        missing.append("virtual_keys(新归属列)")
-    return missing
 
 
 def _identity_model_ready(main, conn) -> JSONResponse | None:

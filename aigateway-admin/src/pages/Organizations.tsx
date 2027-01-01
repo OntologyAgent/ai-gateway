@@ -8,7 +8,8 @@ import { TableState } from "@/components/app/TableState";
 import { StatusBadge } from "@/components/app/StatusBadge";
 import { OrganizationFormSheet } from "@/components/app/OrganizationFormSheet";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
-import { fetchOrganizations, orgKindText, type Organization } from "@/lib/organizations";
+import { fetchGatewaySchema, type GatewaySchemaState } from "@/lib/gateway";
+import { fetchOrganizations, orgHasCostCenterColumn, orgKindText, type Organization } from "@/lib/organizations";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; form?: { kind: string; values: Record<string, unknown> } };
 
@@ -31,6 +32,22 @@ export function Organizations() {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Organization | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
+  const [schemaState, setSchemaState] = useState<GatewaySchemaState | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    // 空表时行里看不出有没有成本中心列，读既有结构报告判断；取不到回退显示，由网关预览拒绝兜底
+    fetchGatewaySchema()
+      .then((state) => {
+        if (alive) setSchemaState(state);
+      })
+      .catch(() => {
+        if (alive) setSchemaState(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -50,7 +67,7 @@ export function Organizations() {
   const enabledCount = rows.filter((row) => row.enabled).length;
   // 身份库没有展示名列 / 成本中心列时接口不带对应键
   const hasNameColumn = rows.length === 0 || rows.some((row) => row.name !== undefined);
-  const hasCostCenterColumn = rows.length === 0 || rows.some((row) => row.cost_center !== undefined);
+  const hasCostCenterColumn = orgHasCostCenterColumn(rows, schemaState);
   const hasContactColumn = rows.length === 0 || rows.some((row) => row.contact_name !== undefined || row.contact_email !== undefined);
   const hasModelsColumn = rows.length === 0 || rows.some((row) => row.models !== undefined);
 
@@ -120,6 +137,9 @@ export function Organizations() {
             {hasNameColumn
               ? "停用不删行；停用后它名下的密钥立即认证失败，不需要重载网关"
               : "身份库还没有展示名列，补上后这里才会显示展示名"}
+            {hasCostCenterColumn
+              ? ""
+              : " 身份库还没有成本中心列（organizations.cost_center），请运行 admin migrate --keys <路径> 完成升级/迁移后才能设置。"}
           </span>
         </div>
 
@@ -141,7 +161,7 @@ export function Organizations() {
                 <TableRow className="border-border hover:bg-transparent">
                   <TableHead className="h-10 px-4.5">编号</TableHead>
                   <TableHead>展示名</TableHead>
-                  <TableHead className="w-[130px]">成本中心</TableHead>
+                  {hasCostCenterColumn ? <TableHead className="w-[130px]">成本中心</TableHead> : null}
                   <TableHead>联系人</TableHead>
                   <TableHead className="w-[80px]">类型</TableHead>
                   <TableHead className="w-[80px] text-right">主体数</TableHead>
@@ -161,7 +181,9 @@ export function Organizations() {
                     <TableCell className="text-[length:var(--text-table)] text-ink-2">
                       <Link to={`/organizations/${encodeURIComponent(org.id)}`} className="hover:text-primary hover:underline">{org.name || "—"}</Link>
                     </TableCell>
-                    <TableCell className="font-mono text-[length:var(--text-mono)] text-muted-foreground">{org.cost_center || "—"}</TableCell>
+                    {hasCostCenterColumn ? (
+                      <TableCell className="font-mono text-[length:var(--text-mono)] text-muted-foreground">{org.cost_center || "—"}</TableCell>
+                    ) : null}
                     <TableCell className="text-[length:var(--text-table)] text-ink-2">
                       {org.contact_name || org.contact_email ? (
                         <div className="max-w-[180px] truncate" title={[org.contact_name, org.contact_email].filter(Boolean).join(" · ")}>

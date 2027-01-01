@@ -299,6 +299,8 @@ export function formatValue(field: string, value: unknown, op?: string): string 
   }
   if (isKeyOp(op) && field === "enabled" && value === false) return "已吊销";
   if (isKeyOp(op) && field === "service_account") return value ? "是（团队服务账号）" : "否（普通密钥）";
+  // #210：改到期时清空表示永不过期（签发时未填到期仍按空值显示「—」）。
+  if (op === "key.set_expiry" && field === "expires_at" && (value === null || value === undefined || value === "")) return "永不过期";
   if ((field === "expires_at" || field === "created_at" || field === "effective_from" || field === "effective_to" || field === "closed_previous_effective_to") && typeof value === "string") {
     return utcStamp(value);
   }

@@ -97,10 +97,13 @@ import "../tests/frontend/endpointCapability.test.mjs";
 import "../tests/frontend/userLifecycle137.test.mjs";
 import "../tests/frontend/orgWrite199.test.mjs";
 import "../tests/frontend/orgBudget140.test.mjs";
+import "../tests/frontend/orgCostCenter92.test.mjs";
 import "../tests/frontend/keyExpiry.test.mjs";
+import "../tests/frontend/keyExpiryEdit210.test.mjs";
 import "../tests/frontend/keyRotation.test.mjs";
 import "../tests/frontend/dictionaryMaintenance.test.mjs";
 import "../tests/frontend/singleKeyRevoke.test.mjs";
+import "../tests/frontend/keyOwnership144.test.mjs";
 import "../tests/frontend/orgAdminProtection.test.mjs";
 
 test("编号与时间正则的边界", () => {

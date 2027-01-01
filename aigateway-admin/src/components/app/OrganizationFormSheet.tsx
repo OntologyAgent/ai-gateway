@@ -6,7 +6,7 @@ import { SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/compon
 import { FormSheetContent } from "@/components/app/FormSheetContent";
 import { FormSheet, FormSheetCancel } from "@/components/app/FormSheet";
 import { isFormDirty } from "@/lib/unsavedChanges";
-import { orgKindLabel, type Organization } from "@/lib/organizations";
+import { orgCostCenterForOp, orgKindLabel, type Organization } from "@/lib/organizations";
 import { FormField } from "@/components/app/FormField";
 import { fetchFormSpec, formErrorMap, validateForm, type FormSpec } from "@/lib/formValidation";
 
@@ -132,7 +132,11 @@ export function OrganizationFormSheet({
     if (Object.keys(next).length > 0) return;
     const op: Record<string, unknown> = { op: "org.upsert", id: orgId, kind, enabled: enabled === "1" };
     if (canName && trimmedName) op.name = trimmedName;
-    if (canCostCenter && trimmedCostCenter) op.cost_center = trimmedCostCenter;
+    if (canCostCenter) {
+      // 空串省略＝清空；仅空白原样带入，由网关预览拒绝，不当作清空
+      const center = orgCostCenterForOp(costCenter);
+      if (center !== undefined) op.cost_center = center;
+    }
     if (canContact && trimmedContactName) op.contact_name = trimmedContactName;
     if (canContact && trimmedContactEmail) op.contact_email = trimmedContactEmail;
     if (canModels && (modelsText.trim() || (editing && organization.models !== undefined))) {
@@ -213,7 +217,7 @@ export function OrganizationFormSheet({
               />
             </FormField>
           ) : (
-            <p className="text-[length:var(--text-caption)] text-muted-foreground">身份库还没有成本中心这一列（organizations.cost_center），补上后才能设置。</p>
+            <p className="text-[length:var(--text-caption)] text-muted-foreground">身份库还没有成本中心这一列（organizations.cost_center），请运行 admin migrate --keys &lt;路径&gt; 完成升级/迁移后才能设置。</p>
           )}
 
           {canContact ? (

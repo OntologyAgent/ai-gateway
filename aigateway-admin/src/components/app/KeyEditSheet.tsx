@@ -7,7 +7,7 @@ import { FormSheetContent } from "@/components/app/FormSheetContent";
 import { FormSheet, FormSheetCancel } from "@/components/app/FormSheet";
 import { FormField } from "@/components/app/FormField";
 import { isFormDirty } from "@/lib/unsavedChanges";
-import { keyTypeText, keyTypeOf, type VirtualKey } from "@/lib/keys";
+import { keyTypeText, keyTypeOf, splitAllowedModels, type VirtualKey } from "@/lib/keys";
 
 const MAX_NOTE_CHARS = 256;
 
@@ -73,7 +73,7 @@ export function KeyEditSheet({
     if (row.key_alias !== undefined && trimmedAlias !== (row.key_alias ?? "")) {
       ops.push({ op: "key.set_alias", id: row.id, key_alias: trimmedAlias || null });
     }
-    const nextModels = Array.from(new Set(modelsText.split(",").map((item) => item.trim()).filter(Boolean)));
+    const nextModels = splitAllowedModels(modelsText);
     const currentModels = row.allowed_models ?? [];
     if (nextModels.join(",") !== currentModels.join(",")) {
       ops.push({ op: "key.set_allowed_models", id: row.id, allowed_models: nextModels });

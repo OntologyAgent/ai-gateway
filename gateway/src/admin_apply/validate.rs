@@ -737,7 +737,11 @@ pub(super) fn validate_key(op: &Op) -> Vec<String> {
                 errors.push(error);
             }
             if let Some(list) = allowed_models {
-                errors.extend(validate_list("allowed_models", list, valid_model_name));
+                errors.extend(validate_list(
+                    "allowed_models",
+                    list,
+                    valid_allowed_model_name,
+                ));
             }
         }
         Op::KeySetAllowedModels { id, allowed_models } => {
@@ -747,7 +751,7 @@ pub(super) fn validate_key(op: &Op) -> Vec<String> {
             errors.extend(validate_list(
                 "allowed_models",
                 allowed_models,
-                valid_model_name,
+                valid_allowed_model_name,
             ));
         }
         Op::KeySetExpiry { id, expires_at } => {
@@ -1132,6 +1136,12 @@ pub(super) fn validate_quota(op: &Op) -> Vec<String> {
 
 pub(super) fn valid_model_name(raw: &str) -> bool {
     crate::usage::valid_value(raw).is_some()
+}
+
+/// 密钥可用模型名单的单项：`*` 表示不限制（与数据面既有通配一致），其余沿用模型组名形状。
+/// 模型组名不允许首尾空白：`valid_model_name` 内部会先 trim，这里按原值判，带空白照原样报错。
+pub(super) fn valid_allowed_model_name(raw: &str) -> bool {
+    raw == "*" || (raw.trim() == raw && valid_model_name(raw))
 }
 
 pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {

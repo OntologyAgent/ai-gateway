@@ -1280,6 +1280,49 @@ def _check_quota_hierarchy(
 # ─── 写入前跨库校验（供 change_routes 调用）────────────────────────────────────
 
 
+def _check_key_allowed_models_exist(ops: list[Any], registry_conn: sqlite3.Connection | None) -> str | None:
+    """key.create / key.set_allowed_models 的 allowed_models 逐项核对登记库；* 跳过，其余须存在。"""
+    required: list[str] = []
+    for op in ops:
+        if not isinstance(op, dict):
+            continue
+        if str(op.get("op") or "") not in ("key.create", "key.set_allowed_models"):
+            continue
+        models = op.get("allowed_models")
+        if not models:
+            continue
+        if not isinstance(models, list):
+            return "allowed_models 必须是模型组名单"
+        for model in models:
+            item = str(model)
+            if item != "*" and item not in required:
+                required.append(item)
+    if not required:
+        return None
+    if registry_conn is None:
+        return "登记库不可读，无法校验可用模型"
+    for model in required:
+        exists = registry_conn.execute(
+            "SELECT 1 FROM endpoints WHERE model_name=? LIMIT 1", (model,)
+        ).fetchone()
+        if exists is None:
+            return f"可用模型不存在：{model}"
+    return None
+
+
+def validate_key_allowed_models(ops: list[Any], *, registry_db: str | None) -> str | None:
+    """预览与应用前复核共用：按当前登记库核对密钥可用模型名单（* 跳过存在性）。"""
+    registry_conn = None
+    try:
+        registry_conn = _ro(registry_db)
+        return _check_key_allowed_models_exist(ops, registry_conn)
+    except sqlite3.Error:
+        return "登记库不可读，无法校验可用模型"
+    finally:
+        if registry_conn is not None:
+            registry_conn.close()
+
+
 def validate_v12_ops(ops: list[Any], *, registry_db: str | None, keys_db: str | None, admin_db: str | None, usage_db: str | None) -> str | None:
     """返回拒绝原因（None = 通过）。只校验跨库引用与文档纯度，形状校验在 Rust。"""
     quota_ops = []
@@ -1429,18 +1472,9 @@ def validate_v12_ops(ops: list[Any], *, registry_db: str | None, keys_db: str | 
                         if exists is None:
                             return f"可用模型不存在：{model}"
             elif name in ("key.create", "key.set_allowed_models"):
-                models = op.get("allowed_models")
-                if models:
-                    if not isinstance(models, list):
-                        return "allowed_models 必须是模型组名单"
-                    if registry_conn is None:
-                        return "登记库不可读，无法校验可用模型"
-                    for model in models:
-                        exists = registry_conn.execute(
-                            "SELECT 1 FROM endpoints WHERE model_name=? LIMIT 1", (str(model),)
-                        ).fetchone()
-                        if exists is None:
-                            return f"可用模型不存在：{model}"
+                problem = _check_key_allowed_models_exist([op], registry_conn)
+                if problem is not None:
+                    return problem
             elif name == "setting.upsert" and str(op.get("key") or "") == "mcp.policy":
                 _normalized, policy_errors = validate_policy_value(str(op.get("value") or ""))
                 if policy_errors:

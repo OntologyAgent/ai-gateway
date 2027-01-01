@@ -259,6 +259,29 @@ export function fmtTimeShort(value: string | null | undefined): string {
   return sameYear ? day + " " + time : date.getFullYear() + "-" + day + " " + time;
 }
 
+/** 可用模型名单文本拆分：英文或中文逗号分隔、逐项去空白并丢弃空项；保留重复项交校验层指名拒绝。 */
+export function splitAllowedModels(text: string): string[] {
+  return text.split(/[,，]/).map((item) => item.trim()).filter(Boolean);
+}
+
+/** 空名单或含 * 通配都表示不限制可用模型。 */
+export function isAllowedModelsUnrestricted(models: string[] | null | undefined): boolean {
+  if (!models || models.length === 0) return true;
+  return models.includes("*");
+}
+
+/** 详情页可用模型展示：不受限显示「不限制」，否则顿号连接。 */
+export function allowedModelsDetailText(models: string[] | null | undefined): string {
+  if (isAllowedModelsUnrestricted(models)) return "不限制";
+  return (models ?? []).join("、");
+}
+
+/** 列表可用模型展示：不受限返回空串，否则「模型限制：a,b」。 */
+export function allowedModelsListText(models: string[] | null | undefined): string {
+  if (isAllowedModelsUnrestricted(models)) return "";
+  return "模型限制：" + (models ?? []).join(",");
+}
+
 /** 签发操作：不带编号（网关从变更号推出来）。留空的项不带键。 */
 
 export function keyCreateOp(input: {

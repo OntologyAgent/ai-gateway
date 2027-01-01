@@ -154,7 +154,7 @@ test("AC-2 停用项目展示与启用写入口按 project.write 门控", () => 
   assert.match(detail, /const canWrite = can\("project\.write"\)/);
   assert.match(detail, /const canKeyWrite = can\("key\.write"\)/);
   assertCanWriteGated(detail, "编辑项目", "编辑项目按钮");
-  assertCanWriteGated(detail, "项目.delete", "删除按钮");
+  assertCanWriteGated(detail, "project.delete", "删除按钮");
   assertCanWriteGated(detail, "签发项目密钥", "签发项目密钥按钮");
   assert.match(detail, /canKeyWrite\s*&&\s*project\.team_id|projectIssueKeyAllowed\s*\(/, "签发入口需 key.write 且项目有团队");
 

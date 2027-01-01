@@ -481,8 +481,8 @@ async fn key_create_allowed_models_must_stay_within_project_models() {
 
     // 项目未配置模型 / 含 * 时不限制密钥名单
     for (change_id, project_models, key_id) in [
-        ("c_pm_project_empty", "[]", "k-pm-pempty"),
-        ("c_pm_project_star", "[\"*\"]", "k-pm-pstar"),
+        ("c_pm_project_empty", "'[]'", "k-pm-pempty"),
+        ("c_pm_project_star", "'[\"*\"]'", "k-pm-pstar"),
         ("c_pm_project_null", "NULL", "k-pm-pnull"),
     ] {
         sqlx::query(sqlx::AssertSqlSafe(format!(

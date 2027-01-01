@@ -288,7 +288,8 @@ class KeyIssueOnceTests(PortalTestBase):
         self.assertTrue(confirm["confirmable"], confirm)
         self.assertIn("key.create", confirm["what"])
         self.assertIn("vk-244", confirm["what"])
-        self.assertIn("不涉及（这份变更动的是身份库", confirm["model_groups"])
+        # #143 契约增量：key.create 确认卡 model_groups 改为最终可用模型交集；各层不限时为「不限制」。
+        self.assertIn("不限制", confirm["model_groups"])
         self.assertEqual(confirm["reload"], "不需要重载")
         self.assertTrue(body["change_token"])
         self.assertNotIn("secret", body)

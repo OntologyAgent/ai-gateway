@@ -865,6 +865,8 @@ class ProjectMaintenance143Tests(PortalTestBase):
             json={"ops": [{"op": "project.upsert", "id": "p-new", "team_id": "tm-a", "name": "本团队项目"}], "reason": "本团队新建"},
         )
         self.assertEqual(own_team.status_code, 200, own_team.text)
+        # 成功计划会按既有链路写入 main._plans；清掉后再验证跨范围拒绝不签发新令牌。
+        main._plans.clear()
         cross_team = await self.client.post(
             "/api/change/plan",
             json={"ops": [{"op": "project.upsert", "id": "p-new", "team_id": "tm-c", "name": "跨团队项目"}], "reason": "跨团队"},

@@ -172,7 +172,7 @@ pub(super) const PROJECT_UPSERT_SQL_MODELS: &str = "INSERT INTO projects (id, te
 pub(super) const PROJECT_DISABLE_SQL: &str = "UPDATE projects SET enabled = 0 WHERE id = ?1";
 pub(super) const PROJECT_DELETE_SQL: &str = "DELETE FROM projects WHERE id = ?1";
 
-/// 归属字典（M1.4）：项目 / 应用 / 工具三类共表，kind + id 为主键。放身份库，供密钥默认归属引用。
+/// 归属字典（M1.4）：应用 / 工具两类共表，kind + id 为主键。放身份库，供密钥默认归属引用。
 pub(super) const DICTIONARY_KINDS: [&str; 2] = ["application", "tool"];
 pub(super) const DICTIONARY_COLUMNS: [&str; 5] = ["kind", "id", "tenant_id", "name", "enabled"];
 pub(super) const DICTIONARY_SELECT_SQL: &str =

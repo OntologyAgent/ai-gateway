@@ -1,30 +1,31 @@
 import { useEffect, useState } from "react";
-import { fetchUsageAggregate } from "@/lib/usage";
+import { fetchUsageAggregate, fetchUsageSpend } from "@/lib/usage";
 import { usageTrendSeries, type TrendPoint } from "@/lib/identity";
+import { formatMicrosAmount } from "@/lib/money";
 
 type TrendKind = "user" | "team" | "project" | "agent" | "key";
 
-/** 实体近 7 天调用趋势迷你条：只读 usage_daily 按天聚合，自己按实体维度过滤。 */
+/** 实体近 7 天调用趋势与花费：只读用量汇总，按实体维度过滤。 */
 export function EntityUsageTrend({ kind, id }: { kind: TrendKind; id: string }) {
   const [points, setPoints] = useState<TrendPoint[] | null>(null);
   const [total, setTotal] = useState(0);
+  const [spentMicros, setSpentMicros] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
     setPoints(null);
     setError(null);
-    const filters =
-      kind === "user" ? { user: id }
-        : kind === "team" ? { team: id }
-          : kind === "agent" ? { agent: id }
-            : kind === "key" ? { key: id }
-                : { project: id };
-    fetchUsageAggregate({ windowDays: 7, groupBy: "day", limit: 7, filters })
-      .then((payload) => {
+    const filters = { [kind]: id };
+    Promise.all([
+      fetchUsageAggregate({ windowDays: 7, groupBy: "day", limit: 7, filters }),
+      fetchUsageSpend({ windowDays: 7, groupBy: kind, limit: 10, filters }),
+    ])
+      .then(([aggregate, spend]) => {
         if (!alive) return;
-        setPoints(usageTrendSeries(payload.rows));
-        setTotal(payload.totals.calls);
+        setPoints(usageTrendSeries(aggregate.rows));
+        setTotal(aggregate.totals.calls);
+        setSpentMicros(spend.totals.spent_micros);
       })
       .catch((e: Error) => alive && setError(e.message));
     return () => {
@@ -37,7 +38,7 @@ export function EntityUsageTrend({ kind, id }: { kind: TrendKind; id: string }) 
       <div className="mb-2 flex items-center justify-between gap-2">
         <span className="text-[length:var(--text-section-title)] font-medium">近 7 天调用趋势</span>
         <span className="font-mono text-[length:var(--text-table)] text-muted-foreground">
-          {points === null ? "…" : total + " 次"}
+          {points === null ? "…" : total + " 次 · 花费 " + formatMicrosAmount(spentMicros, "USD")}
         </span>
       </div>
       {error ? (

@@ -45,7 +45,7 @@ export const REJECTION_REASON_LABELS: Record<string, string> = {
   project_disabled: "项目已停用",
   project_team_mismatch: "项目不属于该团队",
   agent_missing: "Agent 不存在",
-  agent_disabled: "Agent 已停用",
+  agent_disabled: "Agent 已停用或已隔离",
   organization_team_mismatch: "团队不属于该组织",
   quota_exceeded: "配额超限",
   rate_limited: "触发限流",

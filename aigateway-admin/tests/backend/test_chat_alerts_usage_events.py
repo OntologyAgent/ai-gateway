@@ -592,6 +592,7 @@ class ChatAlertsUsageEventsBase(unittest.IsolatedAsyncioTestCase):
                 "org_ids": ["org-a"],
                 "projects": None,
                 "role": "org_member",
+                "admin_org_ids": ["org-a"],
             }
 
         ask_state = {"round": 0}

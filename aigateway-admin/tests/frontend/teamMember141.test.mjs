@@ -51,10 +51,31 @@ test("AC-1/AC-4 团队成员写入口判定集中在 permissions.ts：team.write
     "src/lib/permissions.ts 应导出共用的团队本身写入口判定 canManageTeam(permissions)"
   );
   const canManage = permissionsModule.canManageTeamMembers;
-  const team = { teamEnabled: true, members: MEMBERS };
+  // #482 Q1/Q5：组织管理员按 adminOrgIds 判定（非管理员绑定组织走启用中团队管理员分支）；
+  // internal_member 团队管理员与后端 is_team_admin 同口径补齐。
+  const team = { teamEnabled: true, members: MEMBERS, teamOrgId: "org-a" };
   const cases = [
     [{ role: "platform_admin", actions: ["team.write"], scope: null, accountId: "acct-root" }, team, true],
-    [{ role: "org_admin", actions: ["team.write"], scope: "org", accountId: "acct-orgadmin" }, team, true],
+    [
+      { role: "org_admin", actions: ["team.write"], scope: "org", accountId: "acct-orgadmin", adminOrgIds: ["org-a"] },
+      team,
+      true,
+    ],
+    [
+      { role: "org_admin", actions: ["team.write"], scope: "org", accountId: "acct-orgadmin" },
+      team,
+      false,
+    ],
+    [
+      { role: "org_admin", actions: ["team.write"], scope: "org", accountId: "acct-orgadmin", adminOrgIds: ["org-a"] },
+      { teamEnabled: true, members: MEMBERS, teamOrgId: "org-b" },
+      false,
+    ],
+    [
+      { role: "org_admin", actions: ["team.write"], scope: "org", accountId: "acct-teama", adminOrgIds: ["org-a"] },
+      { teamEnabled: true, members: MEMBERS, teamOrgId: "org-b" },
+      true,
+    ],
     [{ role: "org_member", actions: ["team.write"], scope: "org", accountId: "acct-teama" }, team, true],
     [{ role: "org_member", actions: ["team.write"], scope: "org", accountId: "acct-member" }, team, false],
     [{ role: "org_member", actions: ["team.write"], scope: "org", accountId: "acct-off" }, team, false],
@@ -72,10 +93,16 @@ test("AC-1/AC-4 团队成员写入口判定集中在 permissions.ts：team.write
     [{ role: "internal_readonly", actions: ["team.write"], scope: null, accountId: "acct-ro" }, team, false],
     [{ role: "ops", actions: ["team.write"], scope: null, accountId: "acct-ops" }, team, false],
     [{ role: "cost_admin", actions: ["team.write"], scope: null, accountId: "acct-cost" }, team, false],
-    [{ role: "internal_member", actions: ["team.write"], scope: "org", accountId: "acct-teama" }, team, false],
+    [{ role: "internal_member", actions: ["team.write"], scope: "org", accountId: "acct-teama" }, team, true],
+    [{ role: "internal_member", actions: ["team.write"], scope: "org", accountId: "acct-other" }, team, false],
+    [
+      { role: "internal_member", actions: ["team.write"], scope: "org", accountId: "acct-teama" },
+      { teamEnabled: false, members: MEMBERS, teamOrgId: "org-a" },
+      false,
+    ],
     [{ role: "machine", actions: ["team.write"], scope: null, accountId: "acct-teama" }, team, false],
     [{ role: "platform_admin", actions: [], scope: null, accountId: "acct-root" }, team, false],
-    [{ role: "org_admin", actions: [], scope: "org", accountId: "acct-orgadmin" }, team, false],
+    [{ role: "org_admin", actions: [], scope: "org", accountId: "acct-orgadmin", adminOrgIds: ["org-a"] }, team, false],
     [{ role: null, actions: ["team.write"], scope: null, accountId: "acct-teama" }, team, false],
   ];
   for (const [permissions, context, expected] of cases) {
@@ -89,12 +116,14 @@ test("AC-1/AC-4 团队成员写入口判定集中在 permissions.ts：team.write
   const canTeam = permissionsModule.canManageTeam;
   const teamCases = [
     [{ role: "platform_admin", actions: ["team.write"], scope: null }, true],
-    [{ role: "org_admin", actions: ["team.write"], scope: "org" }, true],
+    [{ role: "org_admin", actions: ["team.write"], scope: "org", adminOrgIds: ["org-a"] }, true],
+    [{ role: "org_admin", actions: ["team.write"], scope: "org", adminOrgIds: [] }, false],
+    [{ role: "org_admin", actions: ["team.write"], scope: "org" }, false],
     [{ role: "org_member", actions: ["team.write"], scope: "org" }, false],
     [{ role: "ops", actions: ["team.write"], scope: null }, false],
     [{ role: "internal_readonly", actions: ["team.write"], scope: null }, false],
     [{ role: "platform_admin", actions: [], scope: null }, false],
-    [{ role: "org_admin", actions: [], scope: "org" }, false],
+    [{ role: "org_admin", actions: [], scope: "org", adminOrgIds: ["org-a"] }, false],
     [{ role: null, actions: ["team.write"], scope: null }, false],
   ];
   for (const [permissions, expected] of teamCases) {
@@ -130,6 +159,7 @@ test("AC-4 页面写入口按角色显隐：团队详情成员入口用 canManag
   const memberGateCall = teamDetail.slice(memberGate.index, memberGate.index + 260);
   assert.match(memberGateCall, /team\.enabled/, "canManageTeamMembers 传入团队启用状态 team.enabled");
   assert.match(memberGateCall, /data\.members/, "canManageTeamMembers 传入当前成员列表 data.members");
+  assert.match(memberGateCall, /team\.organization_id|teamOrgId/, "canManageTeamMembers 传入团队所属组织（#482）");
   const memberGateName = memberGate[1];
   assert.match(
     teamDetail,
@@ -141,8 +171,10 @@ test("AC-4 页面写入口按角色显隐：团队详情成员入口用 canManag
     new RegExp(`${memberGateName} \\? \\(\\s*<>[\\s\\S]{0,520}?改角色[\\s\\S]{0,320}?移除`),
     "改角色与移除入口受 canManageTeamMembers 结果控制"
   );
-  const teamGate = /const\s+(\w+)\s*=\s*canManageTeam\((\w+)\)/.exec(teamDetail);
-  assert.ok(teamGate, "团队详情应有 `const <团队写变量> = canManageTeam(permissions)`");
+  const teamGate = /const\s+(\w+)\s*=\s*canManageTeam\(([^;\n]*)\)/.exec(teamDetail);
+  assert.ok(teamGate, "团队详情应有 `const <团队写变量> = canManageTeam(permissions, team.organization_id)`");
+  assert.match(teamGate[2], /permissions/, "canManageTeam 传入权限上下文");
+  assert.match(teamGate[2], /organization_id|orgId/, "canManageTeam 传入团队所属组织（#482 逐组织判定）");
   const teamGateName = teamGate[1];
   assert.match(
     teamDetail,

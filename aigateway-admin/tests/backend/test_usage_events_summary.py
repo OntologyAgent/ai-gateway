@@ -365,7 +365,7 @@ class UsageEventsSummaryTests(UsageEventsSummaryTestBase):
         self._add_event("a-p2-500", self.now - timedelta(minutes=7), 500, org_id="org-a", project_id="p2")
         self._add_event("b-p1-200", self.now - timedelta(minutes=8), 200, org_id="org-b", project_id="p1")
 
-        org_scope = {"unrestricted": False, "org_ids": ["org-a"], "projects": None, "role": "org_admin"}
+        org_scope = {"unrestricted": False, "org_ids": ["org-a"], "projects": None, "role": "org_admin", "admin_org_ids": ["org-a"]}
         with mock.patch.object(main.bindings_module, "scope_for_ctx", return_value=org_scope):
             scoped = await self.client.get("/api/usage/events/summary?hours=24")
             self.assertEqual(scoped.status_code, 200, scoped.text)
@@ -377,7 +377,7 @@ class UsageEventsSummaryTests(UsageEventsSummaryTestBase):
             listing = await self.client.get("/api/usage/events?hours=24&limit=500")
             self.assertEqual(listing.json()["total"], body["total"])
 
-        project_scope = {"unrestricted": False, "org_ids": ["org-a"], "projects": ["p1"], "role": "org_member"}
+        project_scope = {"unrestricted": False, "org_ids": ["org-a"], "projects": ["p1"], "role": "org_member", "admin_org_ids": ["org-a"]}
         with mock.patch.object(main.bindings_module, "scope_for_ctx", return_value=project_scope):
             narrowed = await self.client.get("/api/usage/events/summary?hours=24")
             self.assertEqual(narrowed.status_code, 200, narrowed.text)

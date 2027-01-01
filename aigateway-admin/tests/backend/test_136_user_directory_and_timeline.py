@@ -921,7 +921,7 @@ class UserTimelineScopeTests(UserDirectoryBase):
                            virtual_key_id="k-both-a")
         project_scope = {
             "unrestricted": False, "invalid": False, "org_id": "org-a", "org_ids": ["org-a"],
-            "projects": ["p-scoped"], "scope_kind": "project", "role": "org_admin",
+            "projects": ["p-scoped"], "scope_kind": "project", "role": "org_admin", "admin_org_ids": ["org-a"],
         }
         with mock.patch.object(main.bindings_module, "scope_for_ctx", return_value=project_scope):
             scoped = await self.client.get("/api/users/u-both")

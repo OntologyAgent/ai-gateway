@@ -38,17 +38,20 @@ test("AC-4 组织成员写入口判定集中在 permissions.ts：team.write 且�
     "src/lib/permissions.ts 应导出共用的组织成员写入口判定 canManageOrgMembers(permissions)"
   );
   const canManage = permissionsModule.canManageOrgMembers;
+  // #482 Q1：组织管理员按 adminOrgIds 判定（多组织混合角色逐组织收紧，读取失败空集合失败关闭）。
   const cases = [
     [{ role: "platform_admin", actions: ["team.write"], scope: null }, true],
-    [{ role: "org_admin", actions: ["team.write"], scope: "org" }, true],
-    [{ role: "org_member", actions: ["team.write"], scope: "org" }, false],
+    [{ role: "org_admin", actions: ["team.write"], scope: "org", adminOrgIds: ["org-a"] }, true],
+    [{ role: "org_admin", actions: ["team.write"], scope: "org", adminOrgIds: [] }, false],
+    [{ role: "org_admin", actions: ["team.write"], scope: "org" }, false],
+    [{ role: "org_member", actions: ["team.write"], scope: "org", adminOrgIds: ["org-a"] }, false],
     [{ role: "internal_readonly", actions: ["team.write"], scope: null }, false],
     [{ role: "ops", actions: ["team.write"], scope: null }, false],
     [{ role: "cost_admin", actions: ["team.write"], scope: null }, false],
     [{ role: "internal_member", actions: ["team.write"], scope: "org" }, false],
     [{ role: "machine", actions: ["team.write"], scope: null }, false],
     [{ role: "platform_admin", actions: [], scope: null }, false],
-    [{ role: "org_admin", actions: [], scope: "org" }, false],
+    [{ role: "org_admin", actions: [], scope: "org", adminOrgIds: ["org-a"] }, false],
     [{ role: null, actions: ["team.write"], scope: null }, false],
   ];
   for (const [permissions, expected] of cases) {
@@ -63,8 +66,8 @@ test("AC-4 组织成员写入口判定集中在 permissions.ts：team.write 且�
   );
   assert.match(
     orgDetail,
-    /const canWriteMember\s*=\s*canManageOrgMembers\(/,
-    "组织详情的组织成员写入口改用统一判定"
+    /const canWriteMember\s*=\s*canManageOrgMembers\(permissions,\s*id\)/,
+    "组织详情的组织成员写入口按当前组织 id 判定（#482）"
   );
   assert.equal(
     /const canWriteMember\s*=\s*can\("team\.write"\)/.test(orgDetail),
@@ -119,8 +122,8 @@ test("AC-4 组织成员写入口判定集中在 permissions.ts：team.write 且�
   );
   assert.match(
     userDetail,
-    /\{canWriteOrgMember \? \(\s*<>[\s\S]{0,400}?改角色[\s\S]{0,220}?移除/,
-    "用户详情的组织改角色与移除入口受统一判定控制"
+    /canManageOrgMembers\(permissions,\s*org\.organization_id\) \? \(\s*<>[\s\S]{0,400}?改角色[\s\S]{0,220}?移除/,
+    "用户详情的组织行按行组织判定，改角色与移除入口受统一判定控制"
   );
   const teamsBlock = userDetail.slice(userDetail.indexOf("data.teams.map"));
   assert.match(

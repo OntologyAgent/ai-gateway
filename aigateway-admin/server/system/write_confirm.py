@@ -689,6 +689,19 @@ def _identity_layer_models(conn: sqlite3.Connection, table: str, row_id: str | N
     return _identity_models_list(row[0])
 
 
+def _identity_team_org(conn: sqlite3.Connection, team_id: str | None) -> str | None:
+    """团队所属组织：key.create 未显式给 organization_id 时按团队推导（与网关 effective_org 同口径）。"""
+    if not team_id:
+        return None
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(teams)").fetchall()}
+    if "organization_id" not in columns:
+        return None
+    row = conn.execute("SELECT organization_id FROM teams WHERE id = ?", (team_id,)).fetchone()
+    if row is None or not row[0]:
+        return None
+    return str(row[0])
+
+
 def _key_create_final_models(changes: list) -> str | None:
     """key.create 的最终可用模型：密钥、项目、团队、组织四层名单取交集。
 
@@ -710,6 +723,8 @@ def _key_create_final_models(changes: list) -> str | None:
                 continue
             after = change.get("after")
             row = after if isinstance(after, dict) else {}
+            team_id = row.get("team_id")
+            org_id = row.get("organization_id") or _identity_team_org(conn, team_id)
             layers = [
                 _identity_models_list(row.get("allowed_models")),
                 _identity_layer_models(
@@ -717,8 +732,8 @@ def _key_create_final_models(changes: list) -> str | None:
                     "projects",
                     row.get("owner_project_id") or row.get("default_project_id"),
                 ),
-                _identity_layer_models(conn, "teams", row.get("team_id")),
-                _identity_layer_models(conn, "organizations", row.get("organization_id")),
+                _identity_layer_models(conn, "teams", team_id),
+                _identity_layer_models(conn, "organizations", org_id),
             ]
             constrained = [layer for layer in layers if layer and "*" not in layer]
             if not constrained:

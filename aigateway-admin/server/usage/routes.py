@@ -259,9 +259,7 @@ async def organization_detail(request: Request, org_id: str) -> JSONResponse:
                 dict(row)
                 for row in conn.execute(
                     "SELECT t.id, t.tenant_id, t.organization_id, t.name, t.team_alias, t.description, t.enabled, "
-                    "(SELECT COUNT(*) FROM team_memberships tm WHERE tm.team_id = t.id) AS member_count, "
-                    "(SELECT COUNT(*) FROM projects p WHERE p.team_id = t.id) AS project_count, "
-                    "(SELECT COUNT(*) FROM virtual_keys k WHERE k.team_id = t.id) AS key_count "
+                    "(SELECT COUNT(*) FROM team_memberships tm WHERE tm.team_id = t.id) AS member_count "
                     "FROM teams t WHERE t.organization_id = ? ORDER BY t.id",
                     (org_id,),
                 ).fetchall()
@@ -270,13 +268,14 @@ async def organization_detail(request: Request, org_id: str) -> JSONResponse:
                 dict(row)
                 for row in conn.execute(
                     "SELECT p.id, p.tenant_id, p.team_id, p.project_alias, p.name, p.description, p.enabled, "
-                    "t.name AS team_name, t.organization_id AS organization_id, "
-                    "(SELECT COUNT(*) FROM virtual_keys k WHERE k.project_id = p.id) AS key_count "
+                    "t.name AS team_name, t.organization_id AS organization_id "
                     "FROM projects p JOIN teams t ON t.id = p.team_id "
                     "WHERE t.organization_id = ? ORDER BY p.id",
                     (org_id,),
                 ).fetchall()
             ]
+            project_key_counts = _visible_key_counts(main, scope, conn, "project_id")
+            team_key_counts = _visible_key_counts(main, scope, conn, "team_id")
             keys = [
                 dict(row)
                 for row in conn.execute(
@@ -321,8 +320,11 @@ async def organization_detail(request: Request, org_id: str) -> JSONResponse:
         member["user_enabled"] = None if member.get("user_enabled") is None else bool(member["user_enabled"])
     for team in teams:
         team["enabled"] = bool(team["enabled"])
+        team["project_count"] = sum(1 for project in projects if project["team_id"] == team["id"])
+        team["key_count"] = team_key_counts.get(team["id"], 0)
     for project in projects:
         project["enabled"] = bool(project["enabled"])
+        project["key_count"] = project_key_counts.get(project["id"], 0)
         if "models" in project:
             project["models"] = _normalize_allowed_models(project["models"])
     for key in keys:
@@ -1018,6 +1020,33 @@ def _connect_keys(main):
     conn = sqlite3.connect(f"file:{main.KEYS_DB}?mode=ro", uri=True, timeout=5)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def _visible_key_counts(main, scope, conn, column: str) -> dict[str, int]:
+    """按 project_id / team_id 统计当前范围可见的密钥数。
+
+    不受限角色数全部引用；受限角色用密钥列表同一 _key_row_visible 口径逐把判定，
+    不泄露不可见密钥的存在性或计数（#143 AC-4）。
+    """
+    if column not in ("project_id", "team_id"):
+        raise ValueError(f"unsupported key count column: {column}")
+    if scope.get("unrestricted"):
+        return {
+            row[column]: int(row["n"] or 0)
+            for row in conn.execute(
+                f"SELECT {column}, COUNT(*) AS n FROM virtual_keys WHERE {column} IS NOT NULL GROUP BY {column}"
+            ).fetchall()
+        }
+    counts: dict[str, int] = {}
+    for row in conn.execute(
+        "SELECT k.id, k.project_id, k.organization_id, k.team_id, "
+        "COALESCE(k.organization_id, t.organization_id) AS org_id "
+        f"FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id WHERE k.{column} IS NOT NULL"
+    ).fetchall():
+        key_row = dict(row)
+        if _key_row_visible(main, scope, key_row):
+            counts[key_row[column]] = counts.get(key_row[column], 0) + 1
+    return counts
 
 
 def _user_visibility_ok(scope, org_ids: list[str]) -> bool:
@@ -1747,25 +1776,7 @@ async def projects(request: Request, team: str | None = None, q: str | None = No
                     "FROM projects p LEFT JOIN teams t ON t.id = p.team_id ORDER BY p.id"
                 ).fetchall()
             ]
-            key_counts = {
-                row["project_id"]: int(row["n"] or 0)
-                for row in conn.execute(
-                    "SELECT project_id, COUNT(*) AS n FROM virtual_keys WHERE project_id IS NOT NULL GROUP BY project_id"
-                ).fetchall()
-            }
-            visible_key_counts: dict[str, int] = {}
-            if not scope.get("unrestricted"):
-                for row in conn.execute(
-                    "SELECT k.id, k.project_id, k.organization_id, k.team_id, "
-                    "COALESCE(k.organization_id, t.organization_id) AS org_id "
-                    "FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id "
-                    "WHERE k.project_id IS NOT NULL"
-                ).fetchall():
-                    key_row = dict(row)
-                    if _key_row_visible(main, scope, key_row):
-                        visible_key_counts[key_row["project_id"]] = (
-                            visible_key_counts.get(key_row["project_id"], 0) + 1
-                        )
+            key_counts = _visible_key_counts(main, scope, conn, "project_id")
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -1785,11 +1796,7 @@ async def projects(request: Request, team: str | None = None, q: str | None = No
         row["enabled"] = bool(row["enabled"])
         if "models" in row:
             row["models"] = _normalize_allowed_models(row["models"])
-        row["key_count"] = (
-            key_counts.get(row["id"], 0)
-            if scope.get("unrestricted")
-            else visible_key_counts.get(row["id"], 0)
-        )
+        row["key_count"] = key_counts.get(row["id"], 0)
         out.append(row)
     return JSONResponse({"sampled_at": main._now_iso(), "projects": out})
 

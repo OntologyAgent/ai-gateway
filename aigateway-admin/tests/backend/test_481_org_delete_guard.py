@@ -2170,8 +2170,13 @@ class OrgDeleteGuardTests(unittest.IsolatedAsyncioTestCase):
         row_scope_text = json.dumps(row.get("scope"), ensure_ascii=False)
         self._assert_no_identifiers(row_scope_text, ["org-x-481"], "绑定组织管理员可见行 scope 不得含范围外组织")
         self.assertIn("org-y-481", row_scope_text, "本组织 range 保持可见")
-        self.assertNotIn('"organization_id": "org-x-481"', json.dumps(row.get("ops"), ensure_ascii=False),
-                         "ops[].organization_id 不得呈现范围外组织编号")
+        row_ops = row.get("ops") or []
+        self.assertEqual(len(row_ops), 1, "ops[] 只保留本组织条目（范围外 org.delete 条目省略）")
+        self.assertIn("org-y-481", json.dumps(row_ops, ensure_ascii=False), "本组织 ops 条目保留")
+        self._assert_no_identifiers(json.dumps(row_ops, ensure_ascii=False), ["org-x-481"], "ops[] 不得呈现范围外组织")
+        # 设计修订 031349eb：被拒 detail 自由文本按最长优先替换为固定占位「[已隐藏]」，不留范围外标识。
+        self.assertIn("[已隐藏]", row.get("detail") or "", "范围外标识按固定占位替换")
+        self._assert_no_identifiers(row.get("detail") or "", out_of_scope, "被拒 detail 不得残留范围外标识")
 
     async def test_attribution_bound_org_admin_masks_cross_scope_snapshot_on_multi_scope_audit_row(self):
         # 多组织 scope 的成功删除审计行：scope 与本组织有交集，对绑定管理员仍可见、行数不变，
@@ -2260,8 +2265,12 @@ class OrgDeleteGuardTests(unittest.IsolatedAsyncioTestCase):
         multi_scope_text = json.dumps(multi.get("scope"), ensure_ascii=False)
         self._assert_no_identifiers(multi_scope_text, ["org-x-481"], "多组织可见行 scope 不得含范围外组织")
         self.assertIn("org-y-481", multi_scope_text, "本组织范围保持可见")
-        self.assertNotIn('"organization_id": "org-x-481"', json.dumps(multi.get("ops"), ensure_ascii=False),
-                         "多组织可见行 ops[].organization_id 不得呈现范围外组织编号")
+        multi_ops = multi.get("ops") or []
+        self.assertEqual(len(multi_ops), 1, "ops[] 只保留本组织条目（范围外 org.delete 条目省略）")
+        self.assertIn("org-y-481", json.dumps(multi_ops, ensure_ascii=False), "本组织 ops 条目保留")
+        self._assert_no_identifiers(json.dumps(multi_ops, ensure_ascii=False), ["org-x-481"], "ops[] 不得呈现范围外组织")
+        multi_changes_list = multi.get("changes") or []
+        self.assertEqual(len(multi_changes_list), 1, "changes[] 只保留本组织条目（范围外 org.delete 快照整条不返回）")
         bound_text = json.dumps(bound.json(), ensure_ascii=False)
         for field in attribution_fields:
             self.assertNotIn('"' + field + '"', bound_text, f"可见行不得出现归属/来源字段 {field}")

@@ -20,6 +20,7 @@ import { InvitationList } from "@/components/app/InvitationList";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
   fetchUserDetail,
+  identityErrorText,
   identityKindText,
   membershipRoleText,
   userDisplayName,
@@ -52,6 +53,7 @@ import {
 } from "@/lib/invitations";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; deleting?: boolean };
+type LoadError = { code?: string; message: string };
 type EditingMembership = { mode: "org" | "team"; user_id: string; role: string; enabled?: boolean; orgId?: string; teamId?: string } | null;
 type AccountWithEmail = AccountRow & { email?: string | null; email_verified_at?: string | null };
 
@@ -64,7 +66,7 @@ export function UserDetail() {
   const canWriteTeamMember = can("team.write");
   const [data, setData] = useState<UserDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LoadError | null>(null);
   const [userFormOpen, setUserFormOpen] = useState(false);
   const [memberFormOpen, setMemberFormOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<EditingMembership>(null);
@@ -76,14 +78,21 @@ export function UserDetail() {
     setLoading(true);
     fetchUserDetail(id)
       .then((payload) => { setData(payload); setError(null); })
-      .catch((e: Error) => setError(e.message))
+      .catch((e: unknown) => {
+        const err = e as { code?: string; message?: string };
+        setError({ code: err.code, message: err.message || "读取用户详情失败" });
+      })
       .finally(() => setLoading(false));
   }, [id]);
 
   useEffect(() => { load(); }, [load]);
 
+  const errorText = identityErrorText(error?.code);
+  const errorTitle = errorText ? errorText[0] : "读取用户详情失败";
+  const errorDescription = errorText ? errorText[1] : (error?.message ?? "");
+
   if (loading && !data) return <TableState kind="loading" title="读取用户详情…" />;
-  if (error || !data) return <TableState kind="error" title="读取用户详情失败" description={error ?? ""} detail={error ?? ""} onRetry={load} />;
+  if (error || !data) return (<TableState kind="error" title={errorTitle} description={errorDescription} detail={error?.message ?? errorDescription} onRetry={load} />);
   const { user } = data;
 
   const toggleUser = () => {

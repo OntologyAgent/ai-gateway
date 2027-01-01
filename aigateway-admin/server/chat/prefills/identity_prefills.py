@@ -89,6 +89,50 @@ def _models_text(raw) -> str:
 
 # ─── 用户 ──────────────────────────────────────────────────────────────────
 
+# 用户写操作要求的身份模型（与网关 DisplayColumns、/api/users 的 _identity_model_ready 同口径）。
+_IDENTITY_MODEL_TABLES = {
+    "users": ("id", "tenant_id", "kind", "login_name", "display_name", "enabled", "status"),
+    "organization_memberships": ("user_id", "organization_id", "user_role", "enabled"),
+    "teams": ("id", "tenant_id", "organization_id", "name", "team_alias", "description", "enabled"),
+    "team_memberships": ("team_id", "user_id", "role", "enabled"),
+    "projects": ("id", "tenant_id", "team_id", "project_alias", "name", "description", "enabled"),
+    "agents": ("id", "tenant_id", "name", "enabled", "kill_switch"),
+}
+_KEY_OWNERSHIP_COLUMNS = (
+    "user_id",
+    "organization_id",
+    "team_id",
+    "project_id",
+    "agent_id",
+    "is_service_account",
+)
+
+
+def _identity_model_error() -> str | None:
+    """身份模型没就绪（缺表或缺密钥归属列）时返回统一迁移提示；就绪返回 None。"""
+    main = _admin()
+    path, err = _keys_path(main)
+    if err:
+        return err
+    try:
+        conn = _ro(path)
+        try:
+            missing: list[str] = []
+            for table, columns in _IDENTITY_MODEL_TABLES.items():
+                present = set(main._optional_columns(conn, table, columns))
+                if not set(columns).issubset(present):
+                    missing.append(table)
+            key_columns = set(main._optional_columns(conn, "virtual_keys", _KEY_OWNERSHIP_COLUMNS))
+            if not set(_KEY_OWNERSHIP_COLUMNS).issubset(key_columns):
+                missing.append("virtual_keys(新归属列)")
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return "身份库读不了（%s）" % type(exc).__name__
+    if not missing:
+        return None
+    return "身份库还没有新身份模型表/列（缺：" + "、".join(missing) + "），先运行 admin migrate --keys <path> 补齐"
+
 
 def _user_row(user_id: str) -> tuple[dict | None, str | None]:
     return _load_row("users", user_id, ("tenant_id", "kind", "login_name", "display_name", "enabled", "status"))
@@ -98,17 +142,22 @@ def prefill_user_upsert(args: dict) -> tuple[dict | None, str | None]:
     user_id = str(args.get("id") or "").strip()
     if not user_id:
         return None, "要给用户编号"
+    model_error = _identity_model_error()
+    if model_error:
+        return None, model_error
     row, err = _user_row(user_id)
     if err:
         return None, err
     if row:
+        status = row.get("status") or "active"
         return {
             "id": user_id,
             "kind": row.get("kind") or "internal",
             "login_name": row.get("login_name") or "",
             "display_name": row.get("display_name") or "",
-            "enabled": bool(row.get("enabled")),
-            "status": row.get("status") or "active",
+            # 旧矛盾行按 status 归一启用，避免原样回写矛盾值（#137）
+            "enabled": status == "active",
+            "status": status,
         }, None
     return {
         "id": user_id,
@@ -138,12 +187,19 @@ def _user_target(args: dict) -> tuple[dict | None, str | None]:
     }, None
 
 
-def prefill_user_disable(args: dict) -> tuple[dict | None, str | None]:
+def _user_target_ready(args: dict) -> tuple[dict | None, str | None]:
+    model_error = _identity_model_error()
+    if model_error:
+        return None, model_error
     return _user_target(args)
+
+
+def prefill_user_disable(args: dict) -> tuple[dict | None, str | None]:
+    return _user_target_ready(args)
 
 
 def prefill_user_enable(args: dict) -> tuple[dict | None, str | None]:
-    return _user_target(args)
+    return _user_target_ready(args)
 
 
 def prefill_user_delete(args: dict) -> tuple[dict | None, str | None]:

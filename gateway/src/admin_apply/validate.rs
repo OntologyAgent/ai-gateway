@@ -338,8 +338,8 @@ pub(super) fn validate_user(op: &Op) -> Vec<String> {
         kind,
         login_name,
         display_name,
+        enabled,
         status,
-        ..
     } = op
     else {
         return errors;
@@ -360,6 +360,12 @@ pub(super) fn validate_user(op: &Op) -> Vec<String> {
     if !USER_STATUSES.contains(&status.as_str()) {
         errors.push(format!(
             "用户状态非法：{status}（只能是 invited / active / disabled）"
+        ));
+    }
+    // 启停口径唯一：只有 active 才能启用，invited / disabled 一律不启用（#137）。
+    if USER_STATUSES.contains(&status.as_str()) && *enabled != (*status == "active") {
+        errors.push(format!(
+            "用户启用与状态矛盾：只有状态为 active（启用中）时才能启用，{status} 状态不能启用（当前 enabled={enabled}）。请把启用与状态改成一致"
         ));
     }
     if let Some(name) = login_name {
@@ -1180,17 +1186,22 @@ pub(super) fn validate_op(op: &Op, display: DisplayColumns) -> Vec<String> {
             "身份库缺少归属字典表或列不全（需要 dictionary_entries：kind / id / tenant_id / name / enabled），先运行 admin migrate --keys <path> 补齐".into(),
         );
     }
-    if matches!(
-        op,
-        Op::UserUpsert { .. }
-            | Op::UserDisable { .. }
-            | Op::UserEnable { .. }
-            | Op::UserDelete { .. }
-    ) && !display.users
-    {
+    if matches!(op, Op::UserDelete { .. }) && !display.users {
         errors.push(
             "身份库缺少用户表或列不全（需要 users：id / tenant_id / kind / login_name / display_name / enabled / status），先运行 admin migrate --keys <path> 补齐".into(),
         );
+    }
+    if matches!(
+        op,
+        Op::UserUpsert { .. } | Op::UserDisable { .. } | Op::UserEnable { .. }
+    ) {
+        let missing = missing_identity_model(display);
+        if !missing.is_empty() {
+            errors.push(format!(
+                "身份库缺少用户写操作所需的表或列（缺：{}），先运行 admin migrate --keys <path> 补齐",
+                missing.join("、")
+            ));
+        }
     }
     if matches!(op, Op::UserMerge { .. }) {
         let mut missing = Vec::new();
@@ -1567,6 +1578,41 @@ impl KeyColumns {
             && self.agent
             && self.service_account
     }
+}
+
+/// 用户写操作要求的身份模型：六张核心表 + virtual_keys 六列归属列全齐。
+/// 缺任一项都拒绝，避免出现用户已停用但密钥没级联之类的半截状态（#137）。
+pub(super) fn missing_identity_model(display: DisplayColumns) -> Vec<String> {
+    let mut missing = Vec::new();
+    for (name, present) in [
+        ("users", display.users),
+        ("organization_memberships", display.org_memberships),
+        ("teams", display.teams),
+        ("team_memberships", display.team_memberships),
+        ("projects", display.projects),
+        ("agents", display.agents),
+    ] {
+        if !present {
+            missing.push(name.to_string());
+        }
+    }
+    if !display.key.ownership_ready() {
+        let mut columns = Vec::new();
+        for (name, present) in [
+            ("user_id", display.key.user),
+            ("organization_id", display.key.organization),
+            ("team_id", display.key.team),
+            ("project_id", display.key.owner_project),
+            ("agent_id", display.key.agent),
+            ("is_service_account", display.key.service_account),
+        ] {
+            if !present {
+                columns.push(name);
+            }
+        }
+        missing.push(format!("virtual_keys 归属列（{}）", columns.join(" / ")));
+    }
+    missing
 }
 
 impl DisplayColumns {

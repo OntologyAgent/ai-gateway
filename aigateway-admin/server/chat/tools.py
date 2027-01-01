@@ -1719,7 +1719,8 @@ def tool_list_keys(args: dict) -> dict:
                 conn,
                 "virtual_keys",
                 ("key_prefix", "expires_at", "user_id", "organization_id", "team_id",
-                 "project_id", "agent_id", "is_service_account"),
+                 "project_id", "agent_id", "is_service_account",
+                 "default_project_id", "default_application_id", "default_tool_id"),
             )
             select_columns = "".join(", k." + column for column in columns)
             rows = [
@@ -1753,6 +1754,9 @@ def tool_list_keys(args: dict) -> dict:
             "project_id": row.get("project_id"),
             "agent_id": row.get("agent_id"),
             "is_service_account": bool(row.get("is_service_account", False)),
+            "default_project_id": row.get("default_project_id"),
+            "default_application_id": row.get("default_application_id"),
+            "default_tool_id": row.get("default_tool_id"),
             "status": status,
             "status_text": STATUS_TEXT.get(status, status),
         }
@@ -3018,7 +3022,7 @@ READ_TOOLS = [
     },
     {
         "name": "list_keys",
-        "summary": "虚拟密钥清单：脱敏前缀、归属类型、用户、团队、项目、Agent、组织、状态、到期。不含哈希与明文。最多返回 50 条，结果可能不完整，请回虚拟密钥页面核对完整列表。",
+        "summary": "虚拟密钥清单：脱敏前缀、归属类型、默认归属（默认项目 / 默认应用 / 默认工具；请求未声明归属时回退使用）、用户、团队、项目、Agent、组织、状态、到期。不含哈希与明文。最多返回 50 条，结果可能不完整，请回虚拟密钥页面核对完整列表。",
         "properties": {
             "status": {
                 "type": "string",
@@ -3050,7 +3054,7 @@ READ_TOOLS = [
     },
     {
         "name": "usage_events",
-        "summary": "检索具体调用记录：时间、请求编号、组织、项目、主体、密钥、模型、状态类别或状态码、令牌、耗时、上游尝试次数、半开探测结果与用量状态；支持日期范围、分页与汇总（总数、5xx、4xx、令牌），与用量事件页同口径。等价于“被拒”的状态类别是 4xx。",
+        "summary": "检索具体调用记录：时间、请求编号、组织、项目、主体、密钥、模型、状态类别或状态码、令牌、耗时、上游尝试次数、半开探测结果、归属来源（项目 / 应用 / 工具分别来自密钥默认还是请求声明）与用量状态；支持日期范围、分页与汇总（总数、5xx、4xx、令牌），与用量事件页同口径。等价于“被拒”的状态类别是 4xx。",
         "properties": {
             "hours": {"type": "integer", "description": "最近多少小时，默认 24，最多 8784（366 天）"},
             "window_hours": {"type": "integer", "description": "兼容旧参数：hours 未给时按这个时间窗（小时）"},

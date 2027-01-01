@@ -87,6 +87,11 @@ def _key_rotate_snapshot(key_id: str) -> tuple[dict | None, dict | None, str | N
                 "SELECT id, enabled" + extra + " FROM virtual_keys WHERE id = ?", (key_id,)
             ).fetchone()
             status_maps = main._load_key_status_maps(conn)
+            missing: list[str] = []
+            if status_maps is None:
+                from server.usage import routes as usage_routes
+
+                missing = list(usage_routes._missing_identity_model(main, conn)) or ["organizations"]
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -96,7 +101,7 @@ def _key_rotate_snapshot(key_id: str) -> tuple[dict | None, dict | None, str | N
     if row is None:
         return None, None, None
     if status_maps is None:
-        return None, None, "身份库缺少新身份模型表，先运行 admin migrate --keys <path> 补齐"
+        return None, None, _identity_model_not_ready_error(missing)
     return dict(row), status_maps, None
 
 
@@ -392,12 +397,42 @@ def prefill_endpoint_disable(args: dict) -> tuple[dict | None, str | None]:
     return row, None
 
 
+def _identity_model_missing() -> tuple[list[str] | None, str | None]:
+    """新身份模型就绪检查：返回 (缺失项, 错误)；就绪时为 (None, None)。"""
+    main = _admin()
+    path = main.KEYS_DB or ""
+    if not path or not Path(path).exists():
+        return None, "管理面没有接身份库"
+    from server.usage import routes as usage_routes
+
+    try:
+        conn = _ro(path)
+        try:
+            missing = list(usage_routes._missing_identity_model(main, conn))
+            if not missing and main._load_key_status_maps(conn) is None:
+                missing = ["organizations"]
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return None, "身份库读不了（%s）" % type(exc).__name__
+    return (missing or None), None
+
+
+def _identity_model_not_ready_error(missing: list[str]) -> str:
+    return "身份库缺少新身份模型表/列（缺：" + "、".join(missing) + "），先运行 admin migrate --keys <path> 补齐"
+
+
 def prefill_key_create(args: dict) -> tuple[dict | None, str | None]:
     user_id = str(args.get("user_id") or "").strip()
     team_id = str(args.get("team_id") or "").strip()
     agent_id = str(args.get("agent_id") or "").strip()
     if not (user_id or team_id or agent_id):
         return None, "要给 user_id / team_id / agent_id 之一（组织不是所有者；旧主体兼容路径已退场）"
+    missing, err = _identity_model_missing()
+    if err:
+        return None, err
+    if missing:
+        return None, _identity_model_not_ready_error(missing)
     return {
         "user_id": user_id,
         "team_id": team_id,

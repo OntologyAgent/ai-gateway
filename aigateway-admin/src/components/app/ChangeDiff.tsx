@@ -185,6 +185,36 @@ export function ChangeImpact({ changes, impact }: { changes: ChangeRow[]; impact
     );
   }
 
+  // 停用 / 启用用户（#137）：说明级联密钥与登录账号同步边界
+  if (
+    impact &&
+    impact.available &&
+    changes.length > 0 &&
+    changes.every((change) => change.op === "user.disable" || change.op === "user.enable")
+  ) {
+    const disabling = changes.some((change) => change.op === "user.disable");
+    const enabling = changes.some((change) => change.op === "user.enable");
+    return (
+      <div className="space-y-1.5 rounded-ctl border border-border bg-white/60 px-3 py-2.5 text-[length:var(--text-table)] leading-relaxed text-ink-2">
+        <div>
+          <span className="text-faint">用户停用 / 启用 </span>
+          <b className="font-semibold tabular-nums">{changes.length}</b>
+          <span className="text-faint"> 条改动：不需要重载网关。</span>
+        </div>
+        {disabling ? (
+          <p className="text-[length:var(--text-caption)] text-faint">
+            user.disable：停用后名下非服务账号密钥立即停用并立即认证失败，服务账号密钥与其他用户密钥不受影响，不需要重载；关联登录账号同步停用并使现有会话失效。
+          </p>
+        ) : null}
+        {enabling ? (
+          <p className="text-[length:var(--text-caption)] text-faint">
+            user.enable：启用只恢复用户与关联登录账号，此前被级联停用的密钥不会自动恢复，需单独启用或重发，不需要重载。
+          </p>
+        ) : null}
+      </div>
+    );
+  }
+
   // 维护用户 / 团队 / 项目 / Agent 等身份库对象：不涉及模型组与密钥
   if (
     impact &&

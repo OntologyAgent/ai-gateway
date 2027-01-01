@@ -136,11 +136,14 @@ class QuotaRoutesTests(PortalTestBase):
         conn = sqlite3.connect(self.registry)
         conn.execute("UPDATE quota_policies SET max_requests=10 WHERE scope_kind='org' AND scope_id='org-a'")
         conn.commit(); conn.close()
-        # 用量固定到 2026-12-15，固定 now 2026-12-15T12:00Z（UTC）
+        # read_quotas 当前周期用量按当前 UTC 日期汇总：usage_daily 日期取今天（相对当前周期），
+        # 固定 now 仅用于预计耗尽时间估算，保证断言确定性。
+        usage_day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         conn = sqlite3.connect(self.usage)
         conn.execute("DELETE FROM usage_daily")
         conn.execute(
-            "INSERT INTO usage_daily VALUES ('2026-12-15','org-a','internal','p-a','','k-a','m-alpha','p-a','e-alpha-chat',200,5,0,0,50,20,0,0,'2026-12-15T08:00:00Z')"
+            "INSERT INTO usage_daily VALUES (?, 'org-a','internal','p-a','','k-a','m-alpha','p-a','e-alpha-chat',200,5,0,0,50,20,0,0,?)",
+            (usage_day, usage_day + "T08:00:00Z"),
         )
         conn.commit(); conn.close()
         fixed = datetime(2026, 12, 15, 12, 0, 0, tzinfo=timezone.utc)

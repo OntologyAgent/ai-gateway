@@ -747,6 +747,42 @@ pub(super) async fn key_create_replay(
     Ok(None)
 }
 
+/// 用户停用前实际会被级联停用的密钥编号：名下非服务账号且启用中的密钥（#137 审计用）。
+/// 只按既有 user_id 与 is_service_account 两列判断；缺列时用户写操作已被校验拒绝。
+async fn cascade_key_ids(keys: &SqlitePool, op: &Op) -> Result<Option<Vec<String>>, sqlx::Error> {
+    let Op::UserDisable { id } = op else {
+        return Ok(None);
+    };
+    let ids = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM virtual_keys WHERE user_id = ?1 AND is_service_account = 0 AND enabled = 1 ORDER BY id",
+    )
+    .bind(id)
+    .fetch_all(keys)
+    .await?;
+    Ok(Some(ids))
+}
+
+/// 把级联停用的密钥编号写进审计差异（只进 admin_changes.changes_json，不进报告/响应结构）。
+fn attach_cascade_key_ids(changes: &mut serde_json::Value, cascade_ids: &[Option<Vec<String>>]) {
+    let Some(entries) = changes.as_array_mut() else {
+        return;
+    };
+    for (entry, ids) in entries.iter_mut().zip(cascade_ids.iter()) {
+        let Some(ids) = ids else {
+            continue;
+        };
+        if let Some(diff) = entry
+            .get_mut("diff")
+            .and_then(|value| value.as_object_mut())
+        {
+            diff.insert(
+                "cascade_key_ids".into(),
+                serde_json::json!([serde_json::Value::Null, ids]),
+            );
+        }
+    }
+}
+
 /// 身份库的写入。审计表在登记库，两个文件做不到同一个事务，所以分三步：
 /// 先在登记库给同一变更号占位（记一行「未完成」，带内容哈希）→ 身份库一个事务写数据 →
 /// 成功后把那一行改成「已应用」。
@@ -800,12 +836,26 @@ pub(super) async fn apply_keys(
     let (mut report, issued) = plan_keys(keys, doc, display, issuing).await?;
     report.mode = "apply".into();
     if !report.ok {
+        // 并发的另一个进程可能刚把同一份签发做完：开头查重放时还没有审计行，等这里校验
+        // 读到「编号已存在」时，对方已经写完了密钥并（或还没）把审计记成已应用。回头再认
+        // 一次重放/补完，认出来就按成功返回，不能记成被拒绝。
+        if issuing {
+            if let Some(report) = key_create_replay(&mut conn, keys, doc, &hash, &category).await? {
+                return Ok(report);
+            }
+        }
         // 被拒绝的变更没有落到数据上，所以没有改前改后
         Audit::new(doc, &hash, &category, "[]", "rejected")
             .insert(&mut conn, true)
             .await?;
         report.exit_code = EXIT_INVALID;
         return Ok(report);
+    }
+
+    // 写前记下每步 user.disable 实际会级联停用的密钥编号；只进审计差异，不改报告形状。
+    let mut cascade_ids: Vec<Option<Vec<String>>> = Vec::with_capacity(doc.ops.len());
+    for op in &doc.ops {
+        cascade_ids.push(cascade_key_ids(keys, op).await?);
     }
 
     // 占位。就在这个连接上开事务：登记库的连接池只有一个连接，另开一个会自己等自己。
@@ -871,8 +921,9 @@ pub(super) async fn apply_keys(
         }
     }
 
-    let changes_json =
-        serde_json::to_string(&key_changes(&report.changes)).unwrap_or_else(|_| "[]".into());
+    let mut audit_changes = key_changes(&report.changes);
+    attach_cascade_key_ids(&mut audit_changes, &cascade_ids);
+    let changes_json = serde_json::to_string(&audit_changes).unwrap_or_else(|_| "[]".into());
     Audit::new(doc, &hash, &category, &changes_json, result)
         .overwrite(&mut conn)
         .await?;

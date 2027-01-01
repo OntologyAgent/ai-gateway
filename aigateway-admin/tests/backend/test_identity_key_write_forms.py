@@ -398,7 +398,11 @@ class IdentityKeyWriteFormsTests(unittest.TestCase):
         disabled["display_name"] = "Bob 改名"
         self.assertIs(disabled["enabled"], False)
         self.assertEqual(chat_write.validate_values("user_upsert", disabled), [])
+        # #137：显式启用必须同时把状态改成 active；只翻 enabled 会与 status=disabled 矛盾，必须被拒
         disabled["enabled"] = True
+        conflict = chat_write.validate_values("user_upsert", disabled)
+        self.assertTrue(any("启用" in item and "状态" in item for item in conflict), conflict)
+        disabled["status"] = "active"
         self.assertEqual(chat_write.validate_values("user_upsert", disabled), [])
 
         # 新建对象默认启用
@@ -484,7 +488,7 @@ class IdentityKeyWriteFormsTests(unittest.TestCase):
         past = chat_write.propose("key_set_expiry", {"id": "k-expired"})
         self.assertTrue(past["ok"], past)
         self.assertEqual(past["prefill"]["current_expires_at"], "2020-01-01T00:00:00Z")
-        self.assertEqual(past["prefill"]["expires_at"], "")
+        self.assertEqual(past["prefill"]["expires_at"], "2020-01-01T00:00:00Z")
         blocked = chat_write.propose("key_block", {"id": "k-blocked"})
         self.assertTrue(blocked["ok"], blocked)
         self.assertIs(blocked["prefill"]["blocked"], True)

@@ -37,22 +37,65 @@ class PrefillsTests(unittest.TestCase):
         conn.executescript(
             """
             CREATE TABLE organizations (
-                id TEXT PRIMARY KEY, kind TEXT, enabled INTEGER, name TEXT, cost_center TEXT
+                id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT, enabled INTEGER, name TEXT, cost_center TEXT
+            );
+            CREATE TABLE users (
+                id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT, login_name TEXT,
+                display_name TEXT, name TEXT, enabled INTEGER, status TEXT
+            );
+            CREATE TABLE organization_memberships (
+                user_id TEXT, organization_id TEXT, user_role TEXT, enabled INTEGER,
+                PRIMARY KEY (user_id, organization_id)
+            );
+            CREATE TABLE teams (
+                id TEXT PRIMARY KEY, tenant_id TEXT, organization_id TEXT, name TEXT,
+                team_alias TEXT, description TEXT, enabled INTEGER
+            );
+            CREATE TABLE team_memberships (
+                team_id TEXT, user_id TEXT, role TEXT, enabled INTEGER,
+                PRIMARY KEY (team_id, user_id)
+            );
+            CREATE TABLE projects (
+                id TEXT PRIMARY KEY, tenant_id TEXT, team_id TEXT, project_alias TEXT,
+                name TEXT, description TEXT, enabled INTEGER
+            );
+            CREATE TABLE agents (
+                id TEXT PRIMARY KEY, tenant_id TEXT, name TEXT, enabled INTEGER,
+                kill_switch INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE dictionary_entries (
                 kind TEXT, id TEXT, tenant_id TEXT, name TEXT, enabled INTEGER
             );
             CREATE TABLE virtual_keys (
-                id TEXT PRIMARY KEY, enabled INTEGER, key_prefix TEXT, expires_at TEXT,
-                default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT
+                id TEXT PRIMARY KEY, tenant_id TEXT, key_hash TEXT, enabled INTEGER,
+                key_prefix TEXT, expires_at TEXT, default_project_id TEXT,
+                default_application_id TEXT, default_tool_id TEXT, note TEXT,
+                allowed_models TEXT, blocked INTEGER NOT NULL DEFAULT 0, key_alias TEXT,
+                user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT,
+                agent_id TEXT, is_service_account INTEGER NOT NULL DEFAULT 0
             );
-            INSERT INTO organizations VALUES ('org-a','internal',1,'研发部','CC-01');
+            INSERT INTO organizations (id, tenant_id, kind, enabled, name, cost_center)
+                VALUES ('org-a','t1','internal',1,'研发部','CC-01');
+            INSERT INTO users VALUES ('u-1','t1','internal','alice','Alice','Alice',1,'active');
+            INSERT INTO organization_memberships VALUES ('u-1','org-a','org_member',1);
+            INSERT INTO teams (id, tenant_id, organization_id, name, team_alias, description, enabled)
+                VALUES ('tm-a','t1','org-a','团队一','team-one','研发团队',1);
+            INSERT INTO team_memberships VALUES ('tm-a','u-1','admin',1);
+            INSERT INTO projects (id, tenant_id, team_id, project_alias, name, description, enabled)
+                VALUES ('p-a','t1','tm-a','proj-a','项目一','研发项目',1);
             INSERT INTO dictionary_entries VALUES ('application','app1','t1','应用一',1);
             INSERT INTO dictionary_entries VALUES ('application','app-off','t1','停用应用',0);
             INSERT INTO dictionary_entries VALUES ('tool','tool1','t1','工具一',1);
-            INSERT INTO virtual_keys VALUES ('k1',1,'agw-abc','%s','p1','app1',NULL);
-            INSERT INTO virtual_keys VALUES ('k2',0,'agw-off',NULL,NULL,NULL,NULL);
-            INSERT INTO virtual_keys VALUES ('k3',1,'agw-old','%s',NULL,NULL,NULL);
+            INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, key_prefix, expires_at,
+                default_project_id, default_application_id, default_tool_id, user_id,
+                organization_id, team_id, is_service_account)
+                VALUES ('k1','t1','hash-k1',1,'agw-abc','%s','p1','app1',NULL,'u-1','org-a','tm-a',0);
+            INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, key_prefix, expires_at,
+                user_id, organization_id, team_id, is_service_account)
+                VALUES ('k2','t1','hash-k2',0,'agw-off',NULL,'u-1','org-a','tm-a',0);
+            INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, key_prefix, expires_at,
+                user_id, organization_id, team_id, is_service_account)
+                VALUES ('k3','t1','hash-k3',1,'agw-old','%s','u-1','org-a','tm-a',0);
             """ % (self.future_expiry, self.past_expiry)
         )
         conn.commit(); conn.close()
@@ -210,7 +253,6 @@ class PrefillsTests(unittest.TestCase):
 
     def test_key_rotate_rejects_blocked_key(self):
         conn = sqlite3.connect(self.keys)
-        conn.execute("ALTER TABLE virtual_keys ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0")
         conn.execute("UPDATE virtual_keys SET blocked = 1 WHERE id = 'k1'")
         conn.commit(); conn.close()
         values, err = cp.prefill_key_rotate({"id": "k1"})
@@ -353,7 +395,7 @@ class PrefillsTests(unittest.TestCase):
         self.assertEqual((expiry["key_prefix"], expiry["current_expires_at"], expiry["expires_at"]), ("agw-abc", self.future_expiry, self.future_expiry))
         past, err = ip.prefill_key_set_expiry({"id": "k-past"})
         self.assertIsNone(err)
-        self.assertEqual((past["current_expires_at"], past["expires_at"]), (self.past_expiry, ""))
+        self.assertEqual((past["current_expires_at"], past["expires_at"]), (self.past_expiry, self.past_expiry))
         explicit, err = ip.prefill_key_set_expiry({"id": "k1", "expires_at": self.explicit_expiry})
         self.assertIsNone(err)
         self.assertEqual(explicit["expires_at"], self.explicit_expiry)

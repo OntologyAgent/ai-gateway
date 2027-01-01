@@ -890,7 +890,8 @@ def _validate_key_set_expiry(values: dict, errors: _Errors, *, partial: bool = F
     if parsed is None:
         errors.add("expires_at", "到期时间 要是带时区的秒级 RFC 3339（留空表示永不过期）")
         return
-    if parsed <= datetime.now(timezone.utc):
+    # 草稿预填允许回显已过期的原到期；完整提交与 op 还原校验（present_fields）仍要求晚于当前时刻。
+    if not errors.partial and parsed <= datetime.now(timezone.utc):
         errors.add("expires_at", "到期时间 必须晚于当前时刻；留空表示永不过期")
 
 
@@ -1113,6 +1114,21 @@ def _validate_user_upsert(values: dict, errors: _Errors, *, partial: bool = Fals
         errors.add("display_name", "展示名 最长 64 个字")
     if _control_chars(display_name):
         errors.add("display_name", "展示名 不能有控制字符")
+    # 启停口径唯一（#137）：只有 status=active 才能启用；缺省按网关默认值（enabled=true / status=active）判。
+    status = _trim(values, "status") or "active"
+    raw_enabled = _trim(values, "enabled").lower()
+    if raw_enabled in ("", "1", "true", "yes", "on"):
+        enabled = True
+    elif raw_enabled in ("0", "false", "no", "off"):
+        enabled = False
+    else:
+        enabled = None
+    if enabled is not None and status in ("active", "invited", "disabled"):
+        if enabled != (status == "active"):
+            errors.add(
+                "enabled",
+                "启用与状态不一致：只有状态为 active（启用中）时才能启用，invited（待激活）/ disabled（已停用）不能启用。请把启用与状态改成一致",
+            )
 
 
 def _validate_org_member_upsert(values: dict, errors: _Errors, *, partial: bool = False) -> None:

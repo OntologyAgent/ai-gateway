@@ -94,22 +94,39 @@ test("AC-4 组织成员写入口判定集中在 permissions.ts：team.write 且�
     false,
     "用户详情不得再直接用 team.write 决定组织成员写入口"
   );
+  // #141 已审设计 §5（后续设计，优先于 #139 旧口径）：用户详情页团队成员写入口
+  // （加入团队、团队行改角色/移除）只对平台超管或绑定组织管理员显示；团队管理员从
+  // 本管理团队的团队详情维护，不再用 team.write 直接门控用户详情入口。
   assert.match(
     userDetail,
-    /const canWriteTeamMember\s*=\s*can\("team\.write"\)/,
-    "团队成员写入口维持 team.write（团队管理员仍可维护本团队）"
+    /import\s*\{[^}]*canManageTeam[^}]*\}\s*from\s*"@\/lib\/permissions"/,
+    "用户详情从 permissions.ts 引入团队写入口判定 canManageTeam"
+  );
+  assert.match(userDetail, /usePermissions\(\)/, "用户详情从权限上下文取当前账号与权限");
+  const userTeamGate = /const\s+(\w+)\s*=\s*canManageTeam\(/.exec(userDetail);
+  assert.ok(userTeamGate, "用户详情团队写入口应使用 canManageTeam(permissions)（团队管理员从团队详情维护）");
+  const userTeamGateName = userTeamGate[1];
+  assert.equal(
+    new RegExp(`const\\s+${userTeamGateName}\\s*=\\s*can\\("team\\.write"\\)`).test(userDetail),
+    false,
+    "用户详情团队写入口不得再直接用 team.write"
   );
   assert.match(userDetail, /canWriteOrgMember \? <Button[\s\S]{0,160}?加入组织/, "加入组织入口受统一判定控制");
-  assert.match(userDetail, /canWriteTeamMember \? \(\s*<Button[\s\S]{0,260}?加入团队/, "加入团队入口仍受 team.write 控制");
+  assert.match(
+    userDetail,
+    new RegExp(`${userTeamGateName} \\? \\(\\s*<Button[\\s\\S]{0,260}?加入团队`),
+    "加入团队入口只在平台超管或绑定组织管理员可见"
+  );
   assert.match(
     userDetail,
     /\{canWriteOrgMember \? \(\s*<>[\s\S]{0,400}?改角色[\s\S]{0,220}?移除/,
     "用户详情的组织改角色与移除入口受统一判定控制"
   );
+  const teamsBlock = userDetail.slice(userDetail.indexOf("data.teams.map"));
   assert.match(
-    userDetail,
-    /\{canWriteTeamMember \? \(\s*<>[\s\S]{0,400}?改角色[\s\S]{0,220}?移除/,
-    "用户详情的团队改角色与移除入口仍受 team.write 控制"
+    teamsBlock,
+    new RegExp(`${userTeamGateName} \\? \\(\\s*<>[\\s\\S]{0,560}?改角色[\\s\\S]{0,320}?移除`),
+    "用户详情团队行改角色与移除只对平台超管或绑定组织管理员显示"
   );
 });
 

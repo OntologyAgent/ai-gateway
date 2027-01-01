@@ -1531,6 +1531,124 @@ async fn org_contact_and_models_column_guards_keep_existing_rejection() {
 }
 
 #[tokio::test]
+async fn org_upsert_with_name_and_contacts_rejected_when_contacts_columns_missing() {
+    // 缺 contact_name/contact_email 两列但 name 列存在：同时写 name 与联系人不能被 name 分支短路
+    let registry = registry_pool().await;
+    let keys = full_keys_pool().await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    assert!(display.org_name && display.org_cost_center && !display.org_contact);
+    sqlx::query(
+        "INSERT INTO organizations (id, tenant_id, kind, enabled, name, cost_center) \
+         VALUES ('org-old', 't1', 'internal', 1, '老名录', 'CC-9')",
+    )
+    .execute(&keys)
+    .await
+    .unwrap();
+
+    let update = change(
+        "c_guard_name_contact",
+        vec![org_full(
+            "org-old",
+            "internal",
+            Some("老名录·改名"),
+            None,
+            Some("张三"),
+            Some("owner@example.com"),
+            None,
+        )],
+    );
+    let (preview, _) = plan_keys(&keys, &update, display, false).await.unwrap();
+    assert!(!preview.ok, "缺联系人列时同时写 name 与联系人应在预览被拒");
+    let text = preview.errors.join("；");
+    assert!(
+        text.contains("organizations.contact_name、organizations.contact_email"),
+        "{text}"
+    );
+    assert!(text.contains("组织联系人"), "{text}");
+    assert!(text.contains("admin migrate --keys"), "{text}");
+    assert_eq!(org_count(&keys).await, 1);
+    assert_eq!(audit_rows(&registry).await, 0, "预览被拒不写审计");
+    assert_eq!(
+        org_row(&keys, "org-old").await,
+        Some((true, Some("老名录".into())))
+    );
+    assert_eq!(
+        cost_center_row(&keys, "org-old").await,
+        Some(Some("CC-9".into()))
+    );
+
+    let applied = apply_keys(&registry, &keys, &update, display)
+        .await
+        .unwrap();
+    assert!(!applied.ok, "缺联系人列的应用也必须被拒");
+    let applied_text = applied.errors.join("；");
+    assert!(
+        applied_text.contains("organizations.contact_name、organizations.contact_email"),
+        "{applied_text}"
+    );
+    assert_eq!(
+        org_row(&keys, "org-old").await,
+        Some((true, Some("老名录".into()))),
+        "被拒应用不得改展示名"
+    );
+    assert_eq!(
+        cost_center_row(&keys, "org-old").await,
+        Some(Some("CC-9".into())),
+        "被拒应用不得清空成本中心"
+    );
+    assert_eq!(
+        audit_column(&registry, "c_guard_name_contact", "result").await,
+        "rejected"
+    );
+}
+
+#[tokio::test]
+async fn org_upsert_reports_all_missing_display_columns_together() {
+    // name、联系人、cost_center 都缺：并列检查要把三组缺失列都报出来，不能只报第一组
+    let registry = registry_pool().await;
+    let keys = keys_pool(false).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    assert!(!display.org_name && !display.org_contact && !display.org_cost_center);
+    let (report, _) = plan_keys(
+        &keys,
+        &change(
+            "c_guard_all_missing",
+            vec![org_full(
+                "org-all",
+                "internal",
+                Some("新名录"),
+                Some("CC-1"),
+                Some("张三"),
+                Some("owner@example.com"),
+                None,
+            )],
+        ),
+        display,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(!report.ok);
+    let text = report.errors.join("；");
+    assert!(
+        text.contains("organizations.name") && text.contains("组织展示名"),
+        "{text}"
+    );
+    assert!(
+        text.contains("organizations.contact_name、organizations.contact_email")
+            && text.contains("组织联系人"),
+        "{text}"
+    );
+    assert!(
+        text.contains("organizations.cost_center") && text.contains("成本中心"),
+        "{text}"
+    );
+    assert!(text.contains("admin migrate --keys"), "{text}");
+    assert_eq!(org_count(&keys).await, 0, "缺列被拒不写库");
+    assert_eq!(audit_rows(&registry).await, 0, "预览被拒不写审计");
+}
+
+#[tokio::test]
 async fn legacy_bad_contact_rejected_at_preview_and_fixable_from_page() {
     let registry = registry_pool().await;
     let keys = org_full_keys_pool().await;

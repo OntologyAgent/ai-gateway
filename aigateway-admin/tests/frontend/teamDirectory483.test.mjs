@@ -198,3 +198,27 @@ test("AC-3 团队错误文案映射、统一未找到、指标按清单长度与
     assert.ok(!source.includes("key_prefix"), `${file} 不得渲染密钥前缀/明文`);
   }
 });
+
+test("AC-3 可见行内跨范围归属标识展示口径：密钥项目为空显示占位「—」、不渲染范围外归属与预算标识", () => {
+  // 设计补充（COO 2027-01-02 新规）：受限角色可见行不展示可见范围外的团队/项目/归属标识；
+  // 页面只渲染后端已过滤/脱敏字段，密钥的项目字段为空时显示占位「—」，不展示隐藏编号。
+  const detail = readSource("pages/TeamDetail.tsx");
+  assert.match(
+    detail,
+    /key\.project_id\s*\?\?\s*"—"/,
+    "团队详情密钥行项目字段为空（被脱敏）时显示占位「—」，不展示隐藏编号",
+  );
+  assert.match(
+    detail,
+    /key\.user_id\s*\?\?\s*\(key\.is_service_account\s*\?\s*"服务账号"\s*:\s*"—"\)/,
+    "密钥归属用户为空时显示服务账号/占位，不展示范围外归属人标识",
+  );
+  for (const forbidden of ["key.team_id", "key.default_project_id", "key.subject_id", "scope_id"]) {
+    assert.ok(!detail.includes(forbidden), `团队详情不得渲染范围外归属/预算标识 ${forbidden}`);
+  }
+  // 团队目录只展示当前可见团队自身的组织归属（可读名、回落组织编号、独立团队）。
+  const teams = readSource("pages/Teams.tsx");
+  for (const field of ["team.organization_name", "team.organization_id"]) {
+    assert.ok(teams.includes(field), `团队目录组织列只使用当前团队自身归属字段 ${field}`);
+  }
+});

@@ -1683,6 +1683,12 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
         ]
         return [table_block(prefix + "-projects", "项目", ["项目", "名称", "别名", "团队", "组织", "状态", "密钥数", "模型限制"], rows)], []
     if name == "list_agents":
+        def available_key_count(item: dict) -> int:
+            # 可用密钥数：Agent 停用或隔离时名下密钥全部失败关闭，否则沿用 enabled_key_count
+            if not item.get("enabled") or item.get("kill_switch"):
+                return 0
+            return int(item.get("enabled_key_count") or 0)
+
         rows = [
             [
                 str(item.get("id") or "—"),
@@ -1690,12 +1696,12 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 "启用" if item.get("enabled") else "停用",
                 "隔离中" if item.get("kill_switch") else "正常",
                 str(item.get("key_count") or 0),
-                str(item.get("enabled_key_count") or 0),
+                str(available_key_count(item)),
             ]
             for item in result.get("agents", [])
             if isinstance(item, dict)
         ]
-        return [table_block(prefix + "-agents", "Agent 清单", ["Agent", "名称", "状态", "隔离开关", "密钥数", "启用密钥数"], rows)], []
+        return [table_block(prefix + "-agents", "Agent 清单", ["Agent", "名称", "状态", "隔离开关", "密钥数", "可用密钥数"], rows)], []
     if name == "list_dictionary":
         kind_labels = {"application": "应用", "tool": "工具"}
         rows = [
@@ -1766,7 +1772,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             for item in result.get("policies", [])
             if isinstance(item, dict)
         ]
-        return [
+        blocks = [
             table_block(
                 prefix + "-quotas",
                 "配额策略",
@@ -1774,7 +1780,11 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 rows,
             ),
             text_block(prefix + "-quotas-local-note", "以上为网关本地配额与限流策略，不是上游接入方账户余额或套餐额度。"),
-        ], []
+        ]
+        note = str(result.get("note") or "")
+        if "admin migrate --keys" in note:
+            blocks.append(text_block(prefix + "-quotas-identity-note", note))
+        return blocks, []
     if name == "list_alerts":
         kind_labels = {
             "quota_threshold": "配额阈值", "cost_anomaly": "成本异常",

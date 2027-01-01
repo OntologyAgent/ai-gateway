@@ -328,9 +328,20 @@ async fn agent_quota_layer_rejects_second_request() {
     let keys = build_lite_keys().await;
     let usage = TempFile::new("agw-gov-usage-agent");
     let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+    let upstream_before = up.received_requests().await.expect("recorded").len();
     assert_eq!(messages(&gw, AGENT_QUOTA_KEY, "g2").await.status(), 200);
+    assert_eq!(
+        up.received_requests().await.expect("recorded").len(),
+        upstream_before + 1,
+        "首请求应到达上游"
+    );
     let second = messages(&gw, AGENT_QUOTA_KEY, "g2").await;
     assert_eq!(second.status(), 429);
+    assert_eq!(
+        up.received_requests().await.expect("recorded").len(),
+        upstream_before + 1,
+        "Agent 配额硬限拒绝的下一请求不得到达上游"
+    );
     assert!(second
         .text()
         .await
@@ -1477,6 +1488,298 @@ async fn other_scope_quota_remains_snapshot_based_until_reload() {
         "重载后团队配额收紧生效"
     );
     assert_eq!(upstream_hits(&up).await, 3, "拒绝时上游零请求");
+}
+
+/// #485 团队成员预算实时生效：本团队密钥按请求实时读 team_member 策略；硬限拒绝且上游零请求；
+/// 放宽/收紧/清空下一次请求立即生效且进程内当期计数保留；个人/其他团队/其他成员/团队密钥不按此预算
+/// 判定；读库失败缺配额表按失败放行跳过该层并记脱敏日志。
+#[tokio::test]
+async fn team_member_quota_applies_realtime_isolated_and_fails_open_485() {
+    const OTHER_TEAM_KEY: &str = "test-key-485-other-team";
+    const OTHER_USER_KEY: &str = "test-key-485-other-user";
+    const PERSONAL_KEY: &str = "test-key-485-personal";
+    const TEAM_KEY: &str = "test-key-485-team";
+    const REASON: &str = "AGW-485-MEMBER-REASON";
+
+    async fn request_and_count(
+        up: &wiremock::MockServer,
+        gw: &TestGateway,
+        key: &str,
+        expected: u16,
+        hits: &mut i64,
+        label: &str,
+    ) -> reqwest::Response {
+        let resp = messages(gw, key, "g2").await;
+        assert_eq!(resp.status(), expected, "{label}");
+        if expected == 200 {
+            *hits += 1;
+        }
+        assert_eq!(
+            upstream_hits(up).await as i64,
+            *hits,
+            "{label}：上游请求数（拒绝必须在转发前，放行才计 1 次）"
+        );
+        resp
+    }
+
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&up)
+        .await;
+    let registry = build_registry(&base, false).await;
+    let keys = build_lite_keys().await;
+    {
+        let pool = open(&keys.path).await;
+        for sql in [
+            "INSERT INTO users (id, tenant_id, kind, enabled, status) VALUES ('u2','t1','internal',1,'active')",
+            "INSERT INTO organization_memberships VALUES ('u2','o1','org_member',1)",
+            "INSERT INTO teams (id, tenant_id, organization_id, name, team_alias, description, enabled) VALUES ('tm2','t1','o1','团队2',NULL,NULL,1)",
+            "INSERT INTO team_memberships VALUES ('tm1','u2','user',1)",
+            "INSERT INTO team_memberships VALUES ('tm2','u1','user',1)",
+        ] {
+            sqlx::query(sql).execute(&pool).await.expect("seed member test");
+        }
+        let extra_keys = [
+            (
+                "k-485-other-team",
+                OTHER_TEAM_KEY,
+                Some("u1"),
+                Some("tm2"),
+                0,
+            ),
+            (
+                "k-485-other-user",
+                OTHER_USER_KEY,
+                Some("u2"),
+                Some("tm1"),
+                0,
+            ),
+            ("k-485-personal", PERSONAL_KEY, Some("u1"), None, 0),
+            ("k-485-team", TEAM_KEY, None, Some("tm1"), 1),
+        ];
+        for (id, plain, user_id, team_id, service_account) in extra_keys {
+            let hash = Sha256::digest(plain.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            sqlx::query(
+                "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id, team_id, is_service_account) \
+                 VALUES (?1, 't1', ?2, 1, ?3, 'o1', ?4, ?5)",
+            )
+            .bind(id)
+            .bind(hash)
+            .bind(user_id)
+            .bind(team_id)
+            .bind(service_account)
+            .execute(&pool)
+            .await
+            .expect("seed member control key");
+        }
+        pool.close().await;
+    }
+    let usage = TempFile::new("agw-gov-usage-team-member-485");
+    let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+    let mut hits = 0_i64;
+
+    // 硬限 2：本团队密钥（u1/tm1）计入 tm1:u1；第二请求后再请求被拒且上游零新增请求。
+    set_quota(
+        &registry,
+        "team_member",
+        "tm1:u1",
+        2,
+        "hard",
+        "reject",
+        REASON,
+    )
+    .await;
+    request_and_count(
+        &up,
+        &gw,
+        QUOTA_KEY,
+        200,
+        &mut hits,
+        "硬限 2 第 1 次请求放行",
+    )
+    .await;
+    request_and_count(
+        &up,
+        &gw,
+        QUOTA_KEY,
+        200,
+        &mut hits,
+        "硬限 2 第 2 次请求放行",
+    )
+    .await;
+    let denied = request_and_count(
+        &up,
+        &gw,
+        QUOTA_KEY,
+        429,
+        &mut hits,
+        "硬限 2 第 3 次请求被拒",
+    )
+    .await;
+    let denied_body = denied.text().await.expect("body");
+    assert!(denied_body.contains("quota exceeded"), "{denied_body}");
+
+    // 放宽到 100：下一请求立即恢复（当前计数 2，未重置）；进程内计数保留到 3。
+    set_quota(
+        &registry,
+        "team_member",
+        "tm1:u1",
+        100,
+        "hard",
+        "reject",
+        "放宽",
+    )
+    .await;
+    request_and_count(
+        &up,
+        &gw,
+        QUOTA_KEY,
+        200,
+        &mut hits,
+        "放宽后下一请求立即恢复",
+    )
+    .await;
+    // 收紧到 5：计数 3 再放行一次到 4；再收紧到 4 应立刻拒绝，证明计数没有因改策略被重置。
+    set_quota(
+        &registry,
+        "team_member",
+        "tm1:u1",
+        5,
+        "hard",
+        "reject",
+        "收紧",
+    )
+    .await;
+    request_and_count(&up, &gw, QUOTA_KEY, 200, &mut hits, "收紧到 5 仍放行一次").await;
+    set_quota(
+        &registry,
+        "team_member",
+        "tm1:u1",
+        4,
+        "hard",
+        "reject",
+        "再收紧",
+    )
+    .await;
+    request_and_count(
+        &up,
+        &gw,
+        QUOTA_KEY,
+        429,
+        &mut hits,
+        "收紧后下一请求立即被拒且计数保留",
+    )
+    .await;
+
+    // 清空预算：下一请求立即恢复；软限与硬限只告警只计数不拦截。
+    clear_quota(&registry, "team_member", "tm1:u1").await;
+    request_and_count(
+        &up,
+        &gw,
+        QUOTA_KEY,
+        200,
+        &mut hits,
+        "清空成员预算后下一请求立即恢复",
+    )
+    .await;
+    set_quota(
+        &registry,
+        "team_member",
+        "tm1:u1",
+        1,
+        "soft",
+        "alert",
+        "软限",
+    )
+    .await;
+    request_and_count(&up, &gw, QUOTA_KEY, 200, &mut hits, "软限第 1 次只计数放行").await;
+    request_and_count(&up, &gw, QUOTA_KEY, 200, &mut hits, "软限第 2 次只计数放行").await;
+    set_quota(
+        &registry,
+        "team_member",
+        "tm1:u1",
+        1,
+        "hard",
+        "alert",
+        "硬限只告警",
+    )
+    .await;
+    request_and_count(&up, &gw, QUOTA_KEY, 200, &mut hits, "硬限只告警第 1 次放行").await;
+    request_and_count(&up, &gw, QUOTA_KEY, 200, &mut hits, "硬限只告警第 2 次放行").await;
+
+    // 对照密钥不按 tm1:u1 成员预算判定：其他团队、其他成员、个人、团队服务账号密钥。
+    set_quota(
+        &registry,
+        "team_member",
+        "tm1:u1",
+        0,
+        "hard",
+        "reject",
+        "只限本团队成员",
+    )
+    .await;
+    for (key, label) in [
+        (OTHER_TEAM_KEY, "该成员其他团队密钥"),
+        (OTHER_USER_KEY, "同团队其他成员密钥"),
+        (PERSONAL_KEY, "该成员个人密钥"),
+        (TEAM_KEY, "团队密钥（服务账号）"),
+    ] {
+        request_and_count(&up, &gw, key, 200, &mut hits, label).await;
+        request_and_count(&up, &gw, key, 200, &mut hits, label).await;
+    }
+
+    // 读库失败：缺配额表按既有配额失败放行口径跳过该层，不泄露内部原因。
+    let pool = open(&registry.path).await;
+    sqlx::query("DROP TABLE quota_policies")
+        .execute(&pool)
+        .await
+        .expect("drop quota table");
+    pool.close().await;
+    let open_ok =
+        request_and_count(&up, &gw, QUOTA_KEY, 200, &mut hits, "缺配额表时失败放行").await;
+    let open_body = open_ok.text().await.expect("body");
+    for leak in ["quota_policies", "no such table", "sqlite", REASON] {
+        assert!(
+            !open_body.contains(leak),
+            "响应不得泄露内部原因 {leak}: {open_body}"
+        );
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let log = std::fs::read_to_string(&gw.log_path).unwrap_or_default();
+    let lower = log.to_lowercase();
+    assert!(
+        lower.contains("quota") || log.contains("配额"),
+        "实时读配额失败要留可观测日志：{log}"
+    );
+    assert!(
+        lower.contains("fail")
+            || lower.contains("error")
+            || lower.contains("unavailable")
+            || lower.contains("read")
+            || lower.contains("skip")
+            || log.contains("跳过"),
+        "日志要记录错误类别：{log}"
+    );
+    for secret in [
+        QUOTA_KEY,
+        OTHER_TEAM_KEY,
+        OTHER_USER_KEY,
+        PERSONAL_KEY,
+        TEAM_KEY,
+        REASON,
+        "tm1:u1",
+        "tm2:u1",
+    ] {
+        assert!(
+            !log.contains(secret),
+            "日志不得泄露密钥明文、配额理由/值或 scope_id"
+        );
+    }
+    drop(up);
 }
 
 // ─── #145 密钥层配额实时读取、即时生效与失败放行 ──────────────────────────────

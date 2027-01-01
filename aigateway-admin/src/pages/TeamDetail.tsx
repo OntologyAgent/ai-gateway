@@ -5,6 +5,7 @@ import { MetricCard } from "@/components/app/MetricCard";
 import { IdentityTimeline } from "@/components/app/IdentityTimeline";
 import { EntityUsageTrend } from "@/components/app/EntityUsageTrend";
 import { EntityQuotaCard } from "@/components/app/EntityQuotaCard";
+import { QuotaFormSheet } from "@/components/app/QuotaFormSheet";
 import { StatusBadge } from "@/components/app/StatusBadge";
 import { TableState } from "@/components/app/TableState";
 import { TeamFormSheet } from "@/components/app/TeamFormSheet";
@@ -14,7 +15,9 @@ import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { InvitationDialog } from "@/components/app/InvitationDialog";
 import { InvitationList } from "@/components/app/InvitationList";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { fetchTeamDetail, membershipRoleText, type TeamDetailPayload } from "@/lib/identity";
+import { fetchTeamDetail, membershipRoleText, quotaLimitText, type TeamDetailPayload } from "@/lib/identity";
+import { formatMicrosAmount } from "@/lib/money";
+import { fetchQuotas, type QuotaPolicyRow } from "@/lib/v12";
 import { canManageTeam, canManageTeamMembers, useCan, usePermissions } from "@/lib/permissions";
 import {
   fetchTeamInvitations,
@@ -45,6 +48,11 @@ export function TeamDetail() {
   const [invLoading, setInvLoading] = useState(false);
   const [invError, setInvError] = useState<string | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const canWriteQuota = can("quota.write");
+  const [memberPolicies, setMemberPolicies] = useState<QuotaPolicyRow[] | null>(null);
+  const [memberQuotaError, setMemberQuotaError] = useState<string | null>(null);
+  const [quotaFormMember, setQuotaFormMember] = useState<{ user_id: string; label: string } | null>(null);
+  const [quotaPending, setQuotaPending] = useState<Pending | null>(null);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -53,6 +61,18 @@ export function TeamDetail() {
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false));
   }, [id]);
+
+  const loadMemberQuotas = useCallback(() => {
+    fetchQuotas()
+      .then((payload) => {
+        setMemberPolicies(payload.policies);
+        setMemberQuotaError(null);
+      })
+      .catch((e: Error) => {
+        setMemberPolicies([]);
+        setMemberQuotaError(e.message);
+      });
+  }, []);
 
   const teamEnabled = data?.team.id === id && data.team.enabled === true;
 
@@ -72,6 +92,7 @@ export function TeamDetail() {
 
   useEffect(() => { load(); }, [load]);
   useEffect(() => { loadInvitations(); }, [loadInvitations]);
+  useEffect(() => { loadMemberQuotas(); }, [loadMemberQuotas]);
 
   if (loading && !data) return <TableState kind="loading" title="读取团队详情…" />;
   if (error || !data) return <TableState kind="error" title="读取团队详情失败" description={error ?? ""} detail={error ?? ""} onRetry={load} />;
@@ -88,6 +109,25 @@ export function TeamDetail() {
   };
   const removeMember = (userId: string) => {
     setPending({ title: "移除团队成员 " + userId, ops: [{ op: "team.member.remove", team_id: team.id, user_id: userId }] });
+  };
+  const memberScopeId = (userId: string) => team.id + ":" + userId;
+  const memberPolicyOf = (userId: string) => (memberPolicies ?? []).find(
+    (policy) => policy.scope_kind === "team_member" && policy.scope_id === memberScopeId(userId),
+  ) ?? null;
+  const amountLimitText = (micros: number | null) => {
+    if (micros === null) return "继承";
+    if (micros === -1) return "不限";
+    if (micros === 0) return "禁止";
+    return formatMicrosAmount(micros, "USD");
+  };
+  const openMemberQuotaForm = (userId: string, label: string) => {
+    setQuotaFormMember({ user_id: userId, label });
+  };
+  const removeMemberQuota = (userId: string, label: string) => {
+    setQuotaPending({
+      title: "移除成员预算 · " + label,
+      ops: [{ op: "quota.remove", scope_kind: "team_member", scope_id: memberScopeId(userId) }],
+    });
   };
 
   return (
@@ -140,20 +180,55 @@ export function TeamDetail() {
             <div className="px-4.5 py-5 text-[length:var(--text-table)] text-faint">暂无成员</div>
           ) : (
             <div className="divide-y divide-border/60">
-              {data.members.map((member) => (
-                <div key={member.user_id} className="flex items-center justify-between gap-2 px-4.5 py-2.5 text-[length:var(--text-table)]">
-                  <Link to={`/users/${encodeURIComponent(member.user_id)}`} className="text-primary hover:underline">{member.display_name || member.login_name || member.user_id}</Link>
-                  <span className="flex items-center gap-1.5 text-muted-foreground">
-                    {membershipRoleText(member.role)} · {member.enabled ? "启用" : "停用"}
-                    {canManageMembers ? (
-                      <>
-                        <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)]" onClick={() => { setEditingMember({ user_id: member.user_id, role: member.role, enabled: member.enabled }); setMemberFormOpen(true); }}>改角色</Button>
-                        <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)] text-warn" onClick={() => removeMember(member.user_id)}>移除</Button>
-                      </>
+              {data.members.map((member) => {
+                const label = member.display_name || member.login_name || member.user_id;
+                const policy = memberPolicyOf(member.user_id);
+                const quotaDisabledReason = !team.enabled
+                  ? "团队已停用，不能配置成员预算"
+                  : member.enabled ? null : "团队成员关系已停用，不能配置成员预算";
+                return (
+                <div key={member.user_id} className="flex flex-col gap-1 px-4.5 py-2.5 text-[length:var(--text-table)]">
+                  <div className="flex items-center justify-between gap-2">
+                    <Link to={`/users/${encodeURIComponent(member.user_id)}`} className="text-primary hover:underline">{label}</Link>
+                    <span className="flex items-center gap-1.5 text-muted-foreground">
+                      {membershipRoleText(member.role)} · {member.enabled ? "启用" : "停用"}
+                      {canManageMembers ? (
+                        <>
+                          <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)]" onClick={() => { setEditingMember({ user_id: member.user_id, role: member.role, enabled: member.enabled }); setMemberFormOpen(true); }}>改角色</Button>
+                          <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)] text-warn" onClick={() => removeMember(member.user_id)}>移除</Button>
+                        </>
+                      ) : null}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[length:var(--text-caption)] text-faint">
+                    {memberQuotaError ? (
+                      <span>配额读不了</span>
+                    ) : memberPolicies === null ? (
+                      <span>正在读取成员预算…</span>
+                    ) : policy ? (
+                      <span>
+                        成员预算：请求 {policy.usage.requests} / {quotaLimitText(policy.max_requests)} · 令牌 {policy.usage.tokens} / {quotaLimitText(policy.max_tokens)} · 花费 {formatMicrosAmount(policy.usage.spent_micros, "USD")} / {amountLimitText(policy.max_amount_micros)}
+                      </span>
+                    ) : (
+                      <span>未配置预算</span>
+                    )}
+                    {canWriteQuota ? (
+                      <span className="flex items-center gap-1">
+                        {quotaDisabledReason ? <span className="text-warn">{quotaDisabledReason}</span> : null}
+                        {policy ? (
+                          <>
+                            <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)]" disabled={quotaDisabledReason !== null} title={quotaDisabledReason ?? undefined} onClick={() => openMemberQuotaForm(member.user_id, label)}>编辑预算</Button>
+                            <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)] text-warn" disabled={quotaDisabledReason !== null} title={quotaDisabledReason ?? undefined} onClick={() => removeMemberQuota(member.user_id, label)}>移除预算</Button>
+                          </>
+                        ) : (
+                          <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)] text-primary" disabled={quotaDisabledReason !== null} title={quotaDisabledReason ?? undefined} onClick={() => openMemberQuotaForm(member.user_id, label)}>配置预算</Button>
+                        )}
+                      </span>
                     ) : null}
-                  </span>
+                  </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -232,7 +307,7 @@ export function TeamDetail() {
       <EntityQuotaCard
         scopes={[{ kind: "team", id: team.id, label: team.name || team.team_alias || team.id }]}
         canWrite={can("quota.write")}
-        onChanged={load}
+        onChanged={() => { load(); loadMemberQuotas(); }}
       />
 
       <div className="glass mt-4 overflow-hidden rounded-card">
@@ -277,6 +352,25 @@ export function TeamDetail() {
         title={pending?.title ?? ""}
         ops={pending?.ops ?? null}
         onApplied={pending?.deleting ? () => { setPending(null); navigate("/teams"); } : load}
+      />
+      <QuotaFormSheet
+        open={quotaFormMember !== null}
+        onOpenChange={(open) => { if (!open) setQuotaFormMember(null); }}
+        scopes={quotaFormMember ? [{ kind: "team_member", id: memberScopeId(quotaFormMember.user_id), label: quotaFormMember.label }] : []}
+        policies={memberPolicies ?? []}
+        initialScopeKey={quotaFormMember ? "team_member:" + memberScopeId(quotaFormMember.user_id) : undefined}
+        onSubmit={(ops) => {
+          const member = quotaFormMember;
+          setQuotaFormMember(null);
+          setQuotaPending({ title: "配置成员预算 · " + (member?.label ?? ""), ops });
+        }}
+      />
+      <PlanApplyDialog
+        open={quotaPending !== null}
+        onOpenChange={(open) => { if (!open) setQuotaPending(null); }}
+        title={quotaPending?.title ?? ""}
+        ops={quotaPending?.ops ?? null}
+        onApplied={() => { setQuotaPending(null); load(); loadMemberQuotas(); }}
       />
     </>
   );

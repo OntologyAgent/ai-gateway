@@ -831,6 +831,9 @@ async fn ac3_new_fields_do_not_leak_secrets_or_bodies() {
         "status_code",
         "upstream_attempts",
         "circuit_probe",
+        // #280 末尾追加：密钥归属类别与密钥项目（C-1、C-2、C-4）。
+        "key_type",
+        "key_project_id",
     ];
     for fact in [&fact1, &fact2] {
         let mut keys: Vec<&str> = fact
@@ -842,7 +845,10 @@ async fn ac3_new_fields_do_not_leak_secrets_or_bodies() {
         keys.sort_unstable();
         let mut expected = expected_keys.clone();
         expected.sort_unstable();
-        assert_eq!(keys, expected, "事件字段只能比既有字段多这两个：{fact}");
+        assert_eq!(
+            keys, expected,
+            "事件字段集合应与固定契约一致（含 #279 与 #280 追加字段）：{fact}"
+        );
         assert!(
             fact["upstream_attempts"].is_u64(),
             "尝试次数必须是整数：{fact}"

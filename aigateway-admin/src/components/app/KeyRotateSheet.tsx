@@ -22,7 +22,7 @@ function graceHoursOf(choice: string, customHours: string): number | null {
   return GRACE_PRESETS.find((item) => item.value === choice)?.hours ?? null;
 }
 
-/** 轮换密钥：新签一把（同主体、继承默认项目），旧 key 在宽限期结束（min(原到期, 现在+宽限期)）后自动失效。
+/** 轮换密钥：新签一把（同主体、继承默认归属：默认项目、默认应用与默认工具），旧 key 在宽限期结束（min(原到期, 现在+宽限期)）后自动失效。
  *  只产出变更文档的 ops，预览、确认、落库与明文卡沿用既有链路。 */
 export function KeyRotateSheet({
   open,
@@ -119,7 +119,7 @@ export function KeyRotateSheet({
         <SheetHeader className="border-b border-border px-5 py-4">
           <SheetTitle className="text-[length:var(--text-sheet-title)]">轮换密钥</SheetTitle>
           <SheetDescription className="text-[length:var(--text-table)] text-muted-foreground">
-            签发一把同归属的新密钥，旧密钥在宽限期结束后自动失效。提交后先预览，确认才生效；新明文只在成功时显示一次。
+            签发一把同归属的新密钥，继承旧密钥默认归属（默认项目 / 默认应用 / 默认工具），旧密钥在宽限期结束后自动失效。要更换默认归属需重新签发，不支持原地修改。提交后先预览，确认才生效；新明文只在成功时显示一次。
           </SheetDescription>
         </SheetHeader>
 

@@ -905,7 +905,7 @@ class KeyOwnershipReadTests(Ownership144Base):
         blocks, diag = chat_a2ui.blocks_for_tool("list_keys", tool, "p")
         self.assertEqual(diag, [])
         table = next(block for block in blocks if block.get("component") == "Table")
-        self.assertEqual(table["columns"], ["密钥", "归属类型与对象", "状态", "近况", "到期"])
+        self.assertEqual(table["columns"], ["密钥", "归属类型与对象", "状态", "近况", "到期", "默认归属"])
         self.assertNotIn("主体", table["columns"])
         self.assertNotIn("组织", table["columns"])
         columns = table["columns"]

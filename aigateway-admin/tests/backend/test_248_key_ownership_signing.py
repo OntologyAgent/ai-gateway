@@ -528,7 +528,11 @@ class KeyOwnershipSigningTests(unittest.IsolatedAsyncioTestCase):
         rows = table["rows"]
         self.assertNotIn("主体", columns, "A2UI 密钥列表替掉旧词「主体」")
         # #144 已审设计（含产品总监确认 8274511409）：A2UI list_keys 表格五列，不再输出旧九列/组织列。
-        self.assertEqual(columns, ["密钥", "归属类型与对象", "状态", "近况", "到期"])
+        # #144 五列（产品总监确认 8274511409）+ #98 末列「默认归属」（产品总监确认 8270516261）：合并后六列。
+        self.assertEqual(
+            columns,
+            ["密钥", "归属类型与对象", "状态", "近况", "到期", "默认归属"],
+        )
         self.assertNotIn("组织", columns)
         col = {name: index for index, name in enumerate(columns)}
         self.assertEqual(len(rows), len(listed["keys"]))

@@ -17,6 +17,7 @@ const COLUMNS = [
   "tokens_in", "tokens_out", "cached_tokens", "usage_state", "latency_ms", "ttft_ms",
   "mcp_tool_calls", "mcp_rounds",
   "upstream_attempts", "circuit_probe",
+  "project_source", "application_source", "tool_source",
 ].sort();
 
 const cutoff = (hours) => new Date(Date.now() - hours * 3600e3).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -53,6 +54,13 @@ try {
   await page.getByText(/^共\s*\d+\s*条$/).waitFor({ timeout: 15000 });
   const d = await page.evaluate(() => fetch("/api/usage/events?hours=24&limit=20").then((r) => r.json()));
   out.default = { ui: await uiTotal(), api: d.total, sql: sqlCount("ts >= '" + cutoff(24) + "'"), rows: await uiRows() };
+  const attributionHeader = await page.getByText("归属（来源）", { exact: true }).count();
+  const projectRow = await page.locator("tbody tr", { hasText: "proj-x" }).first().innerText().catch(() => "");
+  out.attribution = {
+    header: attributionHeader > 0,
+    projectRowHasProject: projectRow.includes("proj-x"),
+    projectRowSourceKey: projectRow.includes("密钥"),
+  };
   await page.screenshot({ path: tmpFile("m051-usage-1440.png") });
 
   // ── 近 1 小时：12 条种子 ──
@@ -153,6 +161,7 @@ const checks = {
   // 第二页最多也是每页 10 条：用量库里还会留着别的脚本产生的调用，总数可能超过 20
   pagination: out.page1.rows === 10 && out.page1.total > 10 && out.page2.rows === Math.min(10, out.page1.total - 10) && /^第 11–/.test(out.page2.footer),
   apiColumnsExact: out.contract.status === 200 && out.contract.keysMatch,
+  attributionColumnShowsSource: out.attribution?.header === true && out.attribution?.projectRowHasProject === true && out.attribution?.projectRowSourceKey === true,
   noContentLikeField: !out.contract.keys.some((k) => /content|prompt|message|body|text/i.test(k)),
   invalidStatusIs422: out.contract.badStatus === 422,
   noOverflowAt1280: out.overflow.scrollW === out.overflow.clientW && out.overflow.body <= 1280 && out.overflow.tableScrollW <= out.overflow.tableClientW,

@@ -92,6 +92,10 @@ export type UsageEvent = {
   mcp_rounds: number | null;
   upstream_attempts: number | null;
   circuit_probe: "recovered" | "unrecovered" | "reopened" | null;
+  /** #98：项目 / 应用 / 工具归属来源：key = 密钥默认，request = 请求声明，null = 无来源（老库缺列）。 */
+  project_source: "key" | "request" | null;
+  application_source: "key" | "request" | null;
+  tool_source: "key" | "request" | null;
 };
 
 /** #352：按请求的 MCP 工具调用明细（不含地址、令牌、参数与结果正文）。 */

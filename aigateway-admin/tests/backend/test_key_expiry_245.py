@@ -586,7 +586,7 @@ class KeyExpiryBackendTests(unittest.IsolatedAsyncioTestCase):
         page = await self.client.get("/api/keys")
         self.assertEqual(page.status_code, 200, page.text)
         page_rows = {row["id"]: row for row in page.json()["keys"]}
-        tool = chat_tools.tool_list_keys({})
+        tool = chat_tools.tool_list_keys({}, self.ctx)
         self.assertTrue(tool["ok"], tool)
         tool_rows = {row["id"]: row for row in tool["keys"]}
         self.assertEqual(set(tool_rows), set(page_rows), "对话与页面返回同一批密钥")
@@ -619,15 +619,18 @@ class KeyExpiryBackendTests(unittest.IsolatedAsyncioTestCase):
         block_text = json.dumps(blocks, ensure_ascii=False)
         self.assertNotIn(HASH_SENTINEL_PREFIX, block_text)
         table = next(block for block in blocks if block.get("component") == "Table")
+        columns = table["columns"]
+        status_col = columns.index("状态")
+        expiry_col = columns.index("到期")
         rows_by_prefix = {row[0]: row for row in table["rows"]}
-        self.assertEqual(rows_by_prefix["agw-nul"][3], "启用中")
-        self.assertEqual(rows_by_prefix["agw-nul"][4], "永不过期")
-        self.assertEqual(rows_by_prefix["agw-exp"][3], "已过期")
-        self.assertEqual(rows_by_prefix["agw-exo"][3], "已过期")
-        self.assertEqual(rows_by_prefix["agw-inv"][3], "到期时间无效")
-        self.assertEqual(rows_by_prefix["agw-ntz"][3], "到期时间无效")
-        self.assertEqual(rows_by_prefix["agw-rve"][3], "已吊销")
-        self.assertEqual(rows_by_prefix["agw-soo"][4], SOON_Z)
+        self.assertEqual(rows_by_prefix["agw-nul"][status_col], "启用中")
+        self.assertEqual(rows_by_prefix["agw-nul"][expiry_col], "永不过期")
+        self.assertEqual(rows_by_prefix["agw-exp"][status_col], "已过期")
+        self.assertEqual(rows_by_prefix["agw-exo"][status_col], "已过期")
+        self.assertEqual(rows_by_prefix["agw-inv"][status_col], "到期时间无效")
+        self.assertEqual(rows_by_prefix["agw-ntz"][status_col], "到期时间无效")
+        self.assertEqual(rows_by_prefix["agw-rve"][status_col], "已吊销")
+        self.assertEqual(rows_by_prefix["agw-soo"][expiry_col], SOON_Z)
 
     async def test_ac2_chat_key_create_and_set_expiry_forms_chain_and_plaintext_once(self):
         created = chat_write.propose(
@@ -718,13 +721,14 @@ class KeyExpiryBackendTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_ac2_chat_list_keys_legacy_missing_expiry_column_does_not_show_never_expires(self):
         # 对照：列存在且到期为 NULL，对话结果与 A2UI 都显示「永不过期」
-        tool_full = chat_tools.tool_list_keys({})
+        tool_full = chat_tools.tool_list_keys({}, self.ctx)
         self.assertTrue(tool_full["ok"], tool_full)
         null_item = next(item for item in tool_full["keys"] if item["id"] == "k-null")
         blocks_full, diag_full = chat_a2ui.blocks_for_tool("list_keys", tool_full, "p")
         self.assertEqual(diag_full, [])
         table_full = next(block for block in blocks_full if block.get("component") == "Table")
-        self.assertEqual({row[0]: row for row in table_full["rows"]}["agw-nul"][4], "永不过期")
+        full_expiry_col = table_full["columns"].index("到期")
+        self.assertEqual({row[0]: row for row in table_full["rows"]}["agw-nul"][full_expiry_col], "永不过期")
 
         # 老库缺 expires_at 列：页面列表/详情不返回到期键、状态不误判过期（页面口径）
         with mock.patch.object(main, "KEYS_DB", str(self.keys_legacy)):
@@ -738,7 +742,7 @@ class KeyExpiryBackendTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("expires_at", detail.json()["key"])
             self.assertEqual(detail.json()["key"]["status"], "active")
 
-            tool_legacy = chat_tools.tool_list_keys({})
+            tool_legacy = chat_tools.tool_list_keys({}, self.ctx)
             self.assertTrue(tool_legacy["ok"], tool_legacy)
             legacy_item = next(item for item in tool_legacy["keys"] if item["id"] == "k-legacy")
             self.assertEqual(legacy_item["status"], "active", "老库缺列不误判过期")

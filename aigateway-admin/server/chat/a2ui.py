@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import sys
 
+from server.usage.key_query import KEY_TYPE_TEXT, key_type_of
+
 A2UI_VERSION = "1.0"
 CATALOG_ID = "aigw.chat"
 
@@ -217,35 +219,63 @@ def _quota_window_line(window: dict) -> str:
     )
 
 
+def _key_type_of(item: dict) -> str:
+    """优先用工具结果里的 key_type，旧结果没带时按归属字段兜底分类。"""
+    key_type = str(item.get("key_type") or "")
+    return key_type or key_type_of(item)
+
+
+def _key_owner_cell(item: dict) -> str:
+    """归属类型与归属对象：服务账号标「服务账号（无持有人）」，其余带出用户/团队/项目/Agent/组织。"""
+    key_type = _key_type_of(item)
+    if key_type == "service_account":
+        parts = ["服务账号（无持有人）"]
+    else:
+        parts = [KEY_TYPE_TEXT.get(key_type, "其它")]
+    if item.get("user_id"):
+        parts.append("用户 " + str(item["user_id"]))
+    if item.get("team_id"):
+        parts.append("团队 " + str(item["team_id"]))
+    if item.get("project_id"):
+        parts.append("项目 " + str(item["project_id"]))
+    if item.get("agent_id"):
+        parts.append("Agent " + str(item["agent_id"]))
+    org = item.get("organization_id") or item.get("org_id")
+    if org:
+        parts.append("组织 " + str(org))
+    return " · ".join(parts)
+
+
+def _key_recent_cell(item: dict, usage_available: bool) -> str:
+    """近况：算不出来写「算不出来」，有本月用量或最近调用时给摘要。"""
+    if not usage_available:
+        return "算不出来"
+    calls = item.get("month_calls")
+    if calls is None:
+        if item.get("last_used_at"):
+            return "最近 " + str(item["last_used_at"])
+        return "算不出来"
+    tokens = int(item.get("month_tokens_in") or 0) + int(item.get("month_tokens_out") or 0)
+    last = str(item.get("last_used_at")) if item.get("last_used_at") else ""
+    if calls or tokens or last:
+        text = "本月 %d 次 · %d 令牌" % (int(calls), tokens)
+        return text + (" · 最近 " + last if last else "")
+    return "本月无调用"
+
+
 def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], list[str]]:
     """把一个只读工具的结果整理成组件。列与数值都在这里定，不交给模型拼 JSON。"""
     if not result.get("ok"):
         return [text_block(prefix + "-err", "这项查不到：" + str(result.get("error") or "原因未知"), "warn")], []
     if name == "list_keys":
-        def ownership_type(item: dict) -> str:
-            if item.get("is_service_account"):
-                return "服务账号"
-            if item.get("agent_id"):
-                return "Agent"
-            if item.get("team_id") and not item.get("user_id"):
-                return "团队"
-            if item.get("user_id") and item.get("team_id"):
-                return "团队成员"
-            if item.get("user_id"):
-                return "个人"
-            return "—"
-
+        usage_available = bool((result.get("usage") or {}).get("available"))
         rows = [
             [
                 item.get("key_prefix") or item.get("id") or "—",
-                ownership_type(item),
-                item.get("org_id") or "—",
+                _key_owner_cell(item),
                 item.get("status_text") or "—",
+                _key_recent_cell(item, usage_available),
                 "库缺到期列" if "expires_at" not in item else item.get("expires_at") or "永不过期",
-                item.get("user_id") or "—",
-                item.get("team_id") or "—",
-                item.get("project_id") or "—",
-                item.get("agent_id") or "—",
             ]
             for item in result.get("keys", [])
         ]
@@ -253,7 +283,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             table_block(
                 prefix + "-keys",
                 "虚拟密钥",
-                ["密钥", "归属类型", "组织", "状态", "到期", "用户", "团队", "项目", "Agent"],
+                ["密钥", "归属类型与对象", "状态", "近况", "到期"],
                 rows,
             ),
             text_block(

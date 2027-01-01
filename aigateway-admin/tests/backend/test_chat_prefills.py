@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -20,6 +21,12 @@ class PrefillsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory()
         root = Path(self.tmp.name)
+        # 相对当前 UTC 时间生成未来/过期密钥边界，避免跨日跨月后硬编码日期失效。
+        _now = datetime.now(timezone.utc)
+        self.future_expiry = (_now + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.rotated_expiry = (_now + timedelta(days=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.explicit_expiry = (_now + timedelta(days=3650)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.past_expiry = (_now - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.admin = root / "admin.db"
         self.registry = root / "reg.db"
         self.keys = root / "keys.db"
@@ -43,10 +50,10 @@ class PrefillsTests(unittest.TestCase):
             INSERT INTO dictionary_entries VALUES ('application','app1','t1','应用一',1);
             INSERT INTO dictionary_entries VALUES ('application','app-off','t1','停用应用',0);
             INSERT INTO dictionary_entries VALUES ('tool','tool1','t1','工具一',1);
-            INSERT INTO virtual_keys VALUES ('k1',1,'agw-abc','2027-01-01T00:00:00Z','p1','app1',NULL);
+            INSERT INTO virtual_keys VALUES ('k1',1,'agw-abc','%s','p1','app1',NULL);
             INSERT INTO virtual_keys VALUES ('k2',0,'agw-off',NULL,NULL,NULL,NULL);
-            INSERT INTO virtual_keys VALUES ('k3',1,'agw-old','2020-01-01T00:00:00Z',NULL,NULL,NULL);
-            """
+            INSERT INTO virtual_keys VALUES ('k3',1,'agw-old','%s',NULL,NULL,NULL);
+            """ % (self.future_expiry, self.past_expiry)
         )
         conn.commit(); conn.close()
 
@@ -181,11 +188,11 @@ class PrefillsTests(unittest.TestCase):
         self.assertEqual(values["grace_hours"], "72")
         self.assertEqual(values["project_id"], "p1")
         self.assertIn("agw-abc", values["target"])
-        values, err = cp.prefill_key_rotate({"id": "k1", "grace_hours": 12.5, "project_id": "", "new_expires_at": "2027-02-01T00:00:00Z"})
+        values, err = cp.prefill_key_rotate({"id": "k1", "grace_hours": 12.5, "project_id": "", "new_expires_at": self.rotated_expiry})
         self.assertIsNone(err)
         self.assertEqual(values["grace_hours"], "12.5")
         self.assertEqual(values["project_id"], "")
-        self.assertEqual(values["new_expires_at"], "2027-02-01T00:00:00Z")
+        self.assertEqual(values["new_expires_at"], self.rotated_expiry)
         self.assertIn("已停用或吊销", cp.prefill_key_rotate({"id": "k2"})[1])
         self.assertIn("已经过期", cp.prefill_key_rotate({"id": "k3"})[1])
         self.assertIn("没有这把密钥", cp.prefill_key_rotate({"id": "missing"})[1])
@@ -332,17 +339,17 @@ class PrefillsTests(unittest.TestCase):
         self.assertIn("需要同时填写接入方编号", cp.prefill_tracking_run({"source_id": "pricing"})[0]["scope"])
 
         conn = sqlite3.connect(self.keys)
-        conn.execute("INSERT INTO virtual_keys (id, enabled, key_prefix, expires_at) VALUES ('k-past',1,'agw-past','2020-01-01T00:00:00Z')")
+        conn.execute("INSERT INTO virtual_keys (id, enabled, key_prefix, expires_at) VALUES ('k-past',1,'agw-past',?)", (self.past_expiry,))
         conn.commit(); conn.close()
         expiry, err = ip.prefill_key_set_expiry({"id": "k1"})
         self.assertIsNone(err)
-        self.assertEqual((expiry["key_prefix"], expiry["current_expires_at"], expiry["expires_at"]), ("agw-abc", "2027-01-01T00:00:00Z", "2027-01-01T00:00:00Z"))
+        self.assertEqual((expiry["key_prefix"], expiry["current_expires_at"], expiry["expires_at"]), ("agw-abc", self.future_expiry, self.future_expiry))
         past, err = ip.prefill_key_set_expiry({"id": "k-past"})
         self.assertIsNone(err)
-        self.assertEqual((past["current_expires_at"], past["expires_at"]), ("2020-01-01T00:00:00Z", ""))
-        explicit, err = ip.prefill_key_set_expiry({"id": "k1", "expires_at": "2031-01-01T00:00:00Z"})
+        self.assertEqual((past["current_expires_at"], past["expires_at"]), (self.past_expiry, ""))
+        explicit, err = ip.prefill_key_set_expiry({"id": "k1", "expires_at": self.explicit_expiry})
         self.assertIsNone(err)
-        self.assertEqual(explicit["expires_at"], "2031-01-01T00:00:00Z")
+        self.assertEqual(explicit["expires_at"], self.explicit_expiry)
         self.assertIn("没有这把密钥", ip.prefill_key_set_expiry({"id": "missing"})[1])
         self.assertIn("要给密钥编号", ip.prefill_key_set_expiry({})[1])
 

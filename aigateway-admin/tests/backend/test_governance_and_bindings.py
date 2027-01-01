@@ -155,16 +155,21 @@ class GovernanceTestBase(unittest.IsolatedAsyncioTestCase):
             INSERT INTO usage_meta VALUES ('day_offset_minutes', '0');
             """
         )
+        # 用量日期取相对当前 UTC 日（read_quotas 按当前周期汇总），避免跨日/跨月后固定日期不在当前周期。
+        usage_day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         conn.execute(
-            "INSERT INTO usage_daily VALUES ('2026-12-19','org-a','internal','p1','app1','k1','m-alpha','deepseek','e1',200,5,0,0,50,20,0,0,'2026-12-19T00:00:00Z')"
+            "INSERT INTO usage_daily VALUES (?, 'org-a','internal','p1','app1','k1','m-alpha','deepseek','e1',200,5,0,0,50,20,0,0,?)",
+            (usage_day, usage_day + "T00:00:00Z"),
         )
         conn.execute(
             "INSERT INTO rejected_requests(ts, request_id, path, status_code, reason, key_prefix, source_ip, client_id, detail) "
-            "VALUES ('2026-12-19T01:00:00Z','r1','/v1/chat/completions',429,'quota_exceeded','agw-abcd','127.0.0.1','c1','{}')"
+            "VALUES (?,'r1','/v1/chat/completions',429,'quota_exceeded','agw-abcd','127.0.0.1','c1','{}')",
+            (usage_day + "T01:00:00Z",),
         )
         conn.execute(
             "INSERT INTO rejected_requests(ts, request_id, path, status_code, reason, key_prefix, source_ip, client_id, detail) "
-            "VALUES ('2026-12-19T02:00:00Z','r2','/v1/chat/completions',401,'key_expired','agw-efgh','127.0.0.1','c2','{}')"
+            "VALUES (?,'r2','/v1/chat/completions',401,'key_expired','agw-efgh','127.0.0.1','c2','{}')",
+            (usage_day + "T02:00:00Z",),
         )
         conn.commit(); conn.close()
 

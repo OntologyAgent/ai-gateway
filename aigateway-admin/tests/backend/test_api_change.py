@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -119,10 +120,11 @@ class ChangeRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bad_proposal.status_code, 422)
         self.assertEqual(bad_proposal.json()["error"], "invalid_proposal_id")
 
+        future_expiry = (datetime.now(timezone.utc) + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
         with mock.patch.object(main, "_gateway_sees_expiry", new=mock.AsyncMock(return_value=False)):
             expiry = await self.client.post(
                 "/api/change/plan",
-                json={"ops": [{"op": "key.create", "expires_at": "2027-01-01T00:00:00Z"}]},
+                json={"ops": [{"op": "key.create", "expires_at": future_expiry}]},
             )
         self.assertEqual(expiry.status_code, 422)
         self.assertEqual(expiry.json()["error"], "expiry_column_not_seen_by_gateway")

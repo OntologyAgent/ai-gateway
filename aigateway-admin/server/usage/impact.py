@@ -96,6 +96,62 @@ def _org_ids(report: dict) -> list[str]:
     return sorted(ids)
 
 
+def team_member_affected_orgs(report: dict) -> list[str]:
+    """团队成员变更涉及哪些组织：按改前/改后的团队编号只读身份库 teams.organization_id。
+
+    只对 team.member.upsert / team.member.remove 生效；独立团队、身份库没接或读不了返回空列表（失败关闭）。
+    """
+    main = _main()
+    team_ids: set[str] = set()
+    for change in report.get("changes", []):
+        if str(change.get("op", "")) not in ("team.member.upsert", "team.member.remove"):
+            continue
+        row = change.get("before") or change.get("after") or {}
+        team_id = row.get("team_id")
+        if not team_id:
+            raw = str(change.get("id") or "")
+            team_id = raw.rsplit("@", 1)[1] if "@" in raw else ""
+        if team_id:
+            team_ids.add(str(team_id))
+    if not team_ids or not main.KEYS_DB or not Path(main.KEYS_DB).exists():
+        return []
+    placeholders = ",".join("?" for _ in team_ids)
+    try:
+        conn = sqlite3.connect(f"file:{main.KEYS_DB}?mode=ro", uri=True, timeout=5)
+        try:
+            rows = conn.execute(
+                f"SELECT DISTINCT organization_id FROM teams WHERE id IN ({placeholders})",
+                sorted(team_ids),
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return []
+    return sorted({str(row[0]) for row in rows if row and row[0]})
+
+
+def team_member_preview_affected_orgs(ops: list) -> list[str] | None:
+    """预览文档发送前预填的 affected_orgs：仅当 ops 含团队成员写操作时返回列表，否则 None（不改既有口径）。
+
+    团队所属组织按 ops 里的 team_id 只读身份库解析；同批其他组织类操作按既有 org.* 规则并入。
+    """
+    team_member = any(
+        isinstance(op, dict)
+        and str(op.get("op") or "") in ("team.member.upsert", "team.member.remove")
+        for op in ops
+    )
+    if not team_member:
+        return None
+    report = {
+        "changes": [
+            {"op": op.get("op"), "id": op.get("id"), "before": None, "after": op}
+            for op in ops
+            if isinstance(op, dict)
+        ]
+    }
+    return sorted(set(_org_ids(report)) | set(team_member_affected_orgs(report)))
+
+
 def _org_recent_calls(org_ids: list[str]) -> int | None:
     """近 N 天这些组织的调用次数（日汇总）。用量库没接或读不了返回 None——只是少一个参考数，不挡确认。"""
     main = _main()

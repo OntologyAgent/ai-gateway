@@ -39,11 +39,20 @@ export async function fetchPermissionMatrix(): Promise<PermissionMatrix> {
   return { roles: body.roles ?? [], actions: body.actions ?? [] };
 }
 
-const DEFAULT_PERMISSIONS: Permissions = { role: null, actions: [], scope: null };
+const DEFAULT_PERMISSIONS: Permissions = { role: null, actions: [], scope: null, accountId: null };
 const PermissionsContext = createContext<Permissions>(DEFAULT_PERMISSIONS);
 
-export function PermissionsProvider({ permissions, children }: { permissions: Permissions; children: ReactNode }) {
-  return createElement(PermissionsContext.Provider, { value: permissions }, children);
+export function PermissionsProvider({
+  permissions,
+  accountId,
+  children,
+}: {
+  permissions: Permissions;
+  accountId?: string | null;
+  children: ReactNode;
+}) {
+  const value: Permissions = { ...permissions, accountId: accountId ?? permissions.accountId ?? null };
+  return createElement(PermissionsContext.Provider, { value }, children);
 }
 
 export function usePermissions(): Permissions {
@@ -55,10 +64,33 @@ export function useCan(): (action: string) => boolean {
   return (action: string) => permissions.actions.includes(action);
 }
 
-/** 组织成员写入口判权：与后端 check_org_member 同口径——具备 team.write 且为平台超管或组织管理员。 */
-export function canManageOrgMembers(permissions: Permissions): boolean {
+/** 团队本身（编辑/停用/启用/删除）写入口判权：与后端 check_team 同口径——具备 team.write 且为平台超管或组织管理员。 */
+export function canManageTeam(permissions: Permissions): boolean {
   return (
     permissions.actions.includes("team.write") &&
     (permissions.role === "platform_admin" || permissions.role === "org_admin")
+  );
+}
+
+/** 组织成员写入口判权：与后端 check_org_member 同口径——具备 team.write 且为平台超管或组织管理员。 */
+export function canManageOrgMembers(permissions: Permissions): boolean {
+  return canManageTeam(permissions);
+}
+
+/**
+ * 团队成员写入口判权：与后端 check_team_member 同口径——具备 team.write 且为平台超管、
+ * 绑定组织管理员，或当前账号是该启用团队里启用中的团队管理员。
+ */
+export function canManageTeamMembers(
+  permissions: Permissions,
+  context: { teamEnabled: boolean; members: { user_id: string; role: string; enabled: boolean }[] },
+): boolean {
+  if (!permissions.actions.includes("team.write")) return false;
+  if (permissions.role === "platform_admin" || permissions.role === "org_admin") return true;
+  if (permissions.role !== "org_member") return false;
+  const accountId = permissions.accountId;
+  if (!accountId || !context.teamEnabled) return false;
+  return context.members.some(
+    (member) => member.user_id === accountId && member.role === "admin" && member.enabled === true,
   );
 }

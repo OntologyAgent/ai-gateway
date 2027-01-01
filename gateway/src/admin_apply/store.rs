@@ -531,14 +531,14 @@ pub(super) async fn user_disable_last_admin_errors(
         .collect())
 }
 
-/// 团队里除指定用户外还有多少个启用中的团队管理员。
+/// 团队里除指定用户外还有多少个启用中的团队管理员（成员关系与用户本身都要启用）。
 pub(super) async fn other_enabled_team_admins(
     conn: &mut sqlx::SqliteConnection,
     team_id: &str,
     exclude_user_id: &str,
 ) -> Result<i64, sqlx::Error> {
     let row = sqlx::query(
-        "SELECT COUNT(*) AS n FROM team_memberships WHERE team_id = ?1 AND role = 'admin' AND enabled = 1 AND user_id <> ?2",
+        "SELECT COUNT(*) AS n FROM team_memberships tm JOIN users u ON u.id = tm.user_id WHERE tm.team_id = ?1 AND tm.role = 'admin' AND tm.enabled = 1 AND tm.user_id <> ?2 AND u.enabled = 1 AND u.status <> 'disabled'",
     )
     .bind(team_id)
     .bind(exclude_user_id)
@@ -548,14 +548,17 @@ pub(super) async fn other_enabled_team_admins(
 }
 
 /// 团队成员变更的保护：每个团队至少保留一个启用中的团队管理员。
+/// `was_user_enabled` 是变更前用户本身是否启用——已停用用户的成员关系不算启用管理员。
 pub(super) async fn removed_last_team_admin_error(
     conn: &mut sqlx::SqliteConnection,
     existing: Option<&TeamMemberRow>,
     team_id: &str,
     user_id: &str,
     stays_enabled_admin: bool,
+    was_user_enabled: bool,
 ) -> Result<Option<String>, sqlx::Error> {
-    let was_enabled_admin = existing.is_some_and(|member| member.enabled && member.role == "admin");
+    let was_enabled_admin =
+        was_user_enabled && existing.is_some_and(|member| member.enabled && member.role == "admin");
     if was_enabled_admin
         && !stays_enabled_admin
         && other_enabled_team_admins(conn, team_id, user_id).await? == 0

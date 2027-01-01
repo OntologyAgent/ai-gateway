@@ -27,7 +27,7 @@ import {
   userStatusText,
   type UserDetailPayload,
 } from "@/lib/identity";
-import { canManageOrgMembers, useCan, usePermissions } from "@/lib/permissions";
+import { canManageOrgMembers, canManageTeam, useCan, usePermissions } from "@/lib/permissions";
 import { type AccountRow } from "@/lib/accounts";
 import {
   SsoApiError,
@@ -64,7 +64,7 @@ export function UserDetail() {
   const permissions = usePermissions();
   const canWriteUser = can("user.write");
   const canWriteOrgMember = canManageOrgMembers(permissions);
-  const canWriteTeamMember = can("team.write");
+  const canWriteTeamMember = canManageTeam(permissions);
   const [data, setData] = useState<UserDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<LoadError | null>(null);

@@ -130,7 +130,12 @@ pub(super) fn key_changes(changes: &[Change]) -> serde_json::Value {
                     }
                 }
                 (Some(before), None) => {
-                    if change.op.ends_with(".delete") {
+                    if change.op == "team.delete" {
+                        // #484 确认④：团队删除保留既有 diff（只记启用位），改前完整信息另放 snapshot。
+                        if let Some(enabled) = before.get("enabled") {
+                            diff.insert("enabled".into(), serde_json::json!([enabled, false]));
+                        }
+                    } else if change.op.ends_with(".delete") {
                         // 物理删除：保留改前快照，便于追溯删掉的是哪一行。
                         if let Some(map) = before.as_object() {
                             for (name, value) in map {

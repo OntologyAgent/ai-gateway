@@ -53,10 +53,15 @@ async def changes(request: Request, limit: int = 50, category: str | None = None
         if scope.get("invalid") or not org_ids:
             result = []
         else:
-            result = [
-                row for row in result
-                if isinstance(row.get("scope"), list) and any(oid in row["scope"] for oid in org_ids)
-            ]
+            allowed_orgs = set(str(org_id) for org_id in org_ids)
+            masked = []
+            for row in result:
+                if not (isinstance(row.get("scope"), list) and any(oid in allowed_orgs for oid in row["scope"])):
+                    continue
+                row = dict(row)
+                row["scope"] = [oid for oid in row["scope"] if oid in allowed_orgs]
+                masked.append(row)
+            result = masked
     return JSONResponse({"changes": result, "sampled_at": main._now_iso()})
 
 

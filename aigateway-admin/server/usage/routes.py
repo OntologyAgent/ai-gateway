@@ -689,6 +689,85 @@ def _events_scope_where(scope, *, org_key: str = "admin_org_ids") -> tuple[list[
     return where, args
 
 
+def _usage_attribution_maps(main) -> tuple[dict, dict, dict]:
+    """团队 / 项目 / 密钥到所属组织的映射；身份库不可读返回空映射（失败关闭隐藏标识）。"""
+    if not main.KEYS_DB or not Path(main.KEYS_DB).exists():
+        return {}, {}, {}
+    try:
+        conn = sqlite3.connect(f"file:{main.KEYS_DB}?mode=ro", uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+        try:
+            teams, projects = _attribution_maps(conn)
+            key_orgs: dict[str, str | None] = {}
+            try:
+                for row in conn.execute(
+                    "SELECT k.id, COALESCE(k.organization_id, t.organization_id) AS organization_id "
+                    "FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id"
+                ).fetchall():
+                    key_orgs[str(row["id"])] = row["organization_id"]
+            except sqlite3.Error:
+                key_orgs = {}
+            return teams, projects, key_orgs
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return {}, {}, {}
+
+
+def _mask_usage_row_attribution(
+    scope,
+    row: dict,
+    teams: dict[str, str | None],
+    projects: dict[str, str | None],
+    key_orgs: dict[str, str | None],
+) -> None:
+    """受限角色用量事件行隐藏 admin_org_ids 可见范围外的团队/项目/主体/密钥标识，计数不变。"""
+    if not isinstance(scope, dict) or scope.get("unrestricted"):
+        return
+    admin_org_ids = {str(item) for item in (scope.get("admin_org_ids") or []) if item}
+    projects_scope = scope.get("projects")
+    allowed_projects = None if projects_scope is None else {str(item) for item in projects_scope}
+
+    def team_visible(team_id) -> bool:
+        org = teams.get(str(team_id))
+        return org is not None and str(org) in admin_org_ids
+
+    def project_visible(project_id) -> bool:
+        org = projects.get(str(project_id))
+        if org is None or str(org) not in admin_org_ids:
+            return False
+        if allowed_projects is not None and str(project_id) not in allowed_projects:
+            return False
+        return True
+
+    team_id = row.get("team_id")
+    if team_id and not team_visible(team_id):
+        row["team_id"] = None
+    project_id = row.get("project_id")
+    if project_id and not project_visible(project_id):
+        row["project_id"] = None
+    default_project_id = row.get("default_project_id")
+    if default_project_id and not project_visible(default_project_id):
+        row["default_project_id"] = None
+    if str(row.get("subject_kind") or "") == "team":
+        subject_id = row.get("subject_id")
+        if subject_id and not team_visible(subject_id):
+            row["subject_id"] = None
+    key_id = row.get("virtual_key_id")
+    if key_id:
+        key_org = key_orgs.get(str(key_id))
+        if key_org is None or str(key_org) not in admin_org_ids:
+            row["virtual_key_id"] = None
+
+
+def _mask_usage_rows_attribution(main, scope, rows: list[dict]) -> None:
+    if not isinstance(scope, dict) or scope.get("unrestricted") or not rows:
+        return
+    teams, projects, key_orgs = _usage_attribution_maps(main)
+    for row in rows:
+        _mask_usage_row_attribution(scope, row, teams, projects, key_orgs)
+
+
 def _event_columns_sql(main) -> str:
     """固定列清单；老用量库缺新列时以 NULL 别名占位，不拦读取。"""
     conn = sqlite3.connect(f"file:{main.USAGE_DB}?mode=ro", uri=True, timeout=5)
@@ -884,6 +963,7 @@ def query_usage_events(
     # 按具体 5xx 状态码定位时只返回该状态码的事件，类别失败汇总记 0（与查询契约一致）。
     if status is not None and str(status).isdigit() and int(str(status)) >= 500:
         failed = 0
+    _mask_usage_rows_attribution(main, scope, rows)
     return {
         "total": totals["total"] or 0,
         "failed": failed,
@@ -1195,7 +1275,7 @@ def _bound_visible_keys(main, scope, keys: list[dict]) -> list[dict]:
     return [key for key in keys if _key_row_visible(main, scope, key)]
 
 
-def _visible_key_counts(keys: list[dict]) -> dict:
+def _bound_key_counts(keys: list[dict]) -> dict:
     return {
         "key_count": len(keys),
         "enabled_key_count": sum(1 for key in keys if key.get("enabled")),
@@ -1424,6 +1504,8 @@ def _timeline_usage_events(main, target: str, usage_column: str, scope: dict | N
             conn.close()
     except sqlite3.Error:
         return events
+    if scope is not None:
+        _mask_usage_rows_attribution(main, scope, events)
     return events
 
 
@@ -1531,7 +1613,7 @@ async def users(
         if bounded:
             orgs = _bound_visible_orgs(scope, all_orgs)
             teams = _bound_visible_teams(scope, teams, team_orgs)
-            counts = _visible_key_counts(visible_keys_by_user.get(user["id"], []))
+            counts = _bound_key_counts(visible_keys_by_user.get(user["id"], []))
         else:
             counts = key_counts.get(user["id"], {})
         rows.append(_user_payload(user, orgs, teams, counts))
@@ -1585,7 +1667,7 @@ async def user_detail(request: Request, user_id: str) -> JSONResponse:
         orgs = _bound_visible_orgs(scope, orgs)
         teams = _bound_visible_teams(scope, teams, team_orgs)
         keys = _bound_visible_keys(main, scope, keys)
-        counts = _visible_key_counts(keys)
+        counts = _bound_key_counts(keys)
     else:
         counts = key_counts.get(user_id, {})
     for org in orgs:

@@ -80,7 +80,7 @@ export function TeamDetail() {
   if (error || !data) return <TableState kind="error" title="读取团队详情失败" description={error ?? ""} detail={error ?? ""} onRetry={load} />;
   const { team } = data;
   const canWriteTeam = canManageTeam(permissions, team.organization_id);
-  const canWriteProject = canManageProject(permissions, team.organization_id, team.id);
+  const canWriteProject = can("project.write") && canManageProject(permissions, team.organization_id, team.id);
   const canManageMembers = canManageTeamMembers(permissions, {
     teamEnabled: team.enabled,
     members: data.members,

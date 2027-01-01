@@ -20,7 +20,9 @@ from server.usage.events_window import summarize_events_window
 from server.usage.key_query import (
     KeyListError,
     _normalize_allowed_models,
+    attribution_maps as _attribution_maps,
     key_row_visible as _key_row_visible,
+    mask_key_attribution as _mask_key_attribution,
     missing_identity_model as _missing_identity_model,
     query_keys,
 )
@@ -131,6 +133,7 @@ async def key_detail(request: Request, key_id: str) -> JSONResponse:
             status_maps = main._load_key_status_maps(conn)
             if status_maps is None:
                 return JSONResponse({"error": "identity_model_not_ready"}, status_code=503)
+            attribution_teams, attribution_projects = _attribution_maps(conn)
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -160,6 +163,7 @@ async def key_detail(request: Request, key_id: str) -> JSONResponse:
         key["month_calls"] = (month or {}).get("calls") or 0
         key["month_tokens_in"] = (month or {}).get("tokens_in") or 0
         key["month_tokens_out"] = (month or {}).get("tokens_out") or 0
+    _mask_key_attribution(main, scope, key, attribution_teams, attribution_projects)
     return JSONResponse(
         {
             "sampled_at": main._now_iso(),
@@ -310,6 +314,7 @@ async def organization_detail(request: Request, org_id: str) -> JSONResponse:
                 dict(row)
                 for row in conn.execute(keys_sql, (org_id, org_id)).fetchall()
             ]
+            attribution_teams, attribution_projects = _attribution_maps(conn)
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -357,6 +362,7 @@ async def organization_detail(request: Request, org_id: str) -> JSONResponse:
     for key in keys:
         key["enabled"] = bool(key["enabled"])
         key["is_service_account"] = bool(key.get("is_service_account"))
+        _mask_key_attribution(main, scope, key, attribution_teams, attribution_projects)
     return JSONResponse(
         {
             "sampled_at": main._now_iso(),
@@ -1478,6 +1484,7 @@ async def user_detail(request: Request, user_id: str) -> JSONResponse:
                 for row in conn.execute("SELECT id, name FROM organizations").fetchall()
             } if "name" in main._optional_columns(conn, "organizations", ("name",)) else {}
             team_names = {row["id"]: row["name"] for row in conn.execute("SELECT id, name FROM teams").fetchall()}
+            attribution_teams, attribution_projects = _attribution_maps(conn)
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -1495,6 +1502,7 @@ async def user_detail(request: Request, user_id: str) -> JSONResponse:
     for key in keys:
         key["enabled"] = bool(key["enabled"])
         key["is_service_account"] = bool(key["is_service_account"])
+        _mask_key_attribution(main, scope, key, attribution_teams, attribution_projects)
     return JSONResponse(
         {
             "sampled_at": main._now_iso(),
@@ -1760,6 +1768,7 @@ async def project_detail(request: Request, project_id: str) -> JSONResponse:
                     (project_id,),
                 ).fetchall()
             ]
+            attribution_teams, attribution_projects = _attribution_maps(conn)
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -1782,6 +1791,7 @@ async def project_detail(request: Request, project_id: str) -> JSONResponse:
             continue
         visible_row = {**key, "org_id": org_id}
         if _key_row_visible(main, scope, visible_row):
+            _mask_key_attribution(main, scope, key, attribution_teams, attribution_projects)
             visible_keys.append(key)
     keys = visible_keys
     return JSONResponse(

@@ -256,6 +256,20 @@ where
                         "{REJECTED_PREFIX}用户所属租户建好后不可修改：{id}"
                     )));
                 }
+                let stays_enabled = *enabled && status.as_str() != "disabled";
+                if display.users
+                    && display.org_memberships
+                    && user_enabled(before)
+                    && !stays_enabled
+                {
+                    let errors = user_disable_last_admin_errors(conn, id).await?;
+                    if !errors.is_empty() {
+                        return Err(sqlx::Error::Protocol(format!(
+                            "{REJECTED_PREFIX}{}",
+                            errors.join("；")
+                        )));
+                    }
+                }
             }
             let done = sqlx::query(USER_UPSERT_SQL)
                 .bind(id)
@@ -274,10 +288,19 @@ where
             }
         }
         Op::UserDisable { id } => {
-            if existing_user(&mut *conn, id).await?.is_none() {
+            let Some(before) = existing_user(&mut *conn, id).await? else {
                 return Err(sqlx::Error::Protocol(format!(
                     "{REJECTED_PREFIX}用户不存在：{id}"
                 )));
+            };
+            if display.users && display.org_memberships && user_enabled(&before) {
+                let errors = user_disable_last_admin_errors(conn, id).await?;
+                if !errors.is_empty() {
+                    return Err(sqlx::Error::Protocol(format!(
+                        "{REJECTED_PREFIX}{}",
+                        errors.join("；")
+                    )));
+                }
             }
             sqlx::query(USER_DISABLE_SQL)
                 .bind(id)
@@ -503,13 +526,15 @@ where
                     "{REJECTED_PREFIX}组织成员的用户与组织必须在同一个租户：{user_id}@{organization_id}"
                 )));
             }
-            let stays_enabled_admin = *enabled && user_role == "org_admin";
+            let was_user_enabled = user_enabled(&user);
+            let stays_enabled_admin = *enabled && user_role == "org_admin" && was_user_enabled;
             if let Some(error) = removed_last_admin_error(
                 conn,
                 before.as_ref(),
                 organization_id,
                 user_id,
                 stays_enabled_admin,
+                was_user_enabled,
             )
             .await?
             {
@@ -533,10 +558,19 @@ where
                     "{REJECTED_PREFIX}组织成员关系不存在：{user_id}@{organization_id}"
                 )));
             }
-            if let Some(error) =
-                removed_last_admin_error(conn, before.as_ref(), organization_id, user_id, false)
-                    .await?
-            {
+            if let Some(error) = {
+                let user = existing_user(&mut *conn, user_id).await?;
+                let was_user_enabled = user.as_ref().is_some_and(user_enabled);
+                removed_last_admin_error(
+                    conn,
+                    before.as_ref(),
+                    organization_id,
+                    user_id,
+                    false,
+                    was_user_enabled,
+                )
+                .await?
+            } {
                 return Err(sqlx::Error::Protocol(format!("{REJECTED_PREFIX}{error}")));
             }
             sqlx::query(ORG_MEMBER_REMOVE_SQL)

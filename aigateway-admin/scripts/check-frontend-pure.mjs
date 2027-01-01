@@ -67,6 +67,7 @@ import "../tests/frontend/chatLogs.test.mjs";
 import "../tests/frontend/unifiedWriteConfirm.test.mjs";
 import "../tests/frontend/accountBackupDualLine.test.mjs";
 import "../tests/frontend/identityKeyWriteForms.test.mjs";
+import "../tests/frontend/keyOwnershipSigning.test.mjs";
 import "../tests/frontend/userDirectoryTimeline.test.mjs";
 import "../tests/frontend/keyIssueOnce.test.mjs";
 import "../tests/frontend/dualLineWriteCoverage.test.mjs";
@@ -75,6 +76,7 @@ import "../tests/frontend/chatReadToolsCoverage.test.mjs";
 import "../tests/frontend/usageEventObservability.test.mjs";
 import "../tests/frontend/confirmCard.test.mjs";
 import "../tests/frontend/changePlanImpact.test.mjs";
+import "../tests/frontend/orgDisableImpact.test.mjs";
 import "../tests/frontend/keyReplayNoReissue.test.mjs";
 import "../tests/frontend/multiSegmentConfirm.test.mjs";
 import "../tests/frontend/chatSessionNotice.test.mjs";
@@ -95,8 +97,10 @@ import "../tests/frontend/endpointCapability.test.mjs";
 import "../tests/frontend/orgWrite199.test.mjs";
 import "../tests/frontend/orgBudget140.test.mjs";
 import "../tests/frontend/keyExpiry.test.mjs";
+import "../tests/frontend/keyRotation.test.mjs";
 import "../tests/frontend/dictionaryMaintenance.test.mjs";
 import "../tests/frontend/singleKeyRevoke.test.mjs";
+import "../tests/frontend/orgAdminProtection.test.mjs";
 
 test("编号与时间正则的边界", () => {
   assert.equal(ITEM_ID_RE.test("abc-123_x"), true);

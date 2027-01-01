@@ -14,13 +14,29 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-fn temp_dir(tag: &str) -> PathBuf {
+/// 迁移测试临时目录：离开作用域自动删除，失败/早退也清理，避免在系统 TMPDIR 留下大量目录。
+struct TempDirGuard(PathBuf);
+
+impl std::ops::Deref for TempDirGuard {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_dir(tag: &str) -> TempDirGuard {
     let dir = std::env::temp_dir().join(format!(
         "aigateway-migrate-{tag}-{}",
         uuid::Uuid::new_v4().simple()
     ));
     std::fs::create_dir_all(&dir).expect("建临时目录");
-    dir
+    TempDirGuard(dir)
 }
 
 async fn exec(path: &Path, sql: &str) {

@@ -93,6 +93,7 @@ import "../tests/frontend/scriptSyntax.test.mjs";
 import "../tests/frontend/endpointControls.test.mjs";
 import "../tests/frontend/endpointCapability.test.mjs";
 import "../tests/frontend/userLifecycle137.test.mjs";
+import "../tests/frontend/orgWrite199.test.mjs";
 import "../tests/frontend/keyExpiry.test.mjs";
 import "../tests/frontend/dictionaryMaintenance.test.mjs";
 import "../tests/frontend/singleKeyRevoke.test.mjs";

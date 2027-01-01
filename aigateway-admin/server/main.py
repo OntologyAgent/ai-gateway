@@ -273,6 +273,8 @@ from server.usage.impact import (
     _org_ids,
     _org_impact,
     _org_recent_calls,
+    team_member_affected_orgs,
+    team_member_preview_affected_orgs,
 )
 
 

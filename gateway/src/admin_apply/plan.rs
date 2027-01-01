@@ -685,6 +685,11 @@ pub(super) async fn plan_with(
                                     }
                                 }
                             }
+                            if before.is_none() && !user_enabled(user) {
+                                report
+                                    .errors
+                                    .push(format!("用户已停用，不能加入团队：{user_id}"));
+                            }
                             let stays_enabled_admin = *enabled && role == "admin";
                             if let Some(error) = removed_last_team_admin_error(
                                 &mut conn,
@@ -692,6 +697,7 @@ pub(super) async fn plan_with(
                                 team_id,
                                 user_id,
                                 stays_enabled_admin,
+                                user_enabled(user),
                             )
                             .await?
                             {
@@ -724,14 +730,19 @@ pub(super) async fn plan_with(
                         .errors
                         .push(format!("团队成员关系不存在：{user_id}@{team_id}"));
                 }
-                if display.team_memberships {
+                if display.team_memberships && display.users {
                     let mut conn = pool.acquire().await?;
+                    let was_user_enabled = existing_user(&mut *conn, user_id)
+                        .await?
+                        .as_ref()
+                        .is_some_and(user_enabled);
                     if let Some(error) = removed_last_team_admin_error(
                         &mut conn,
                         before.as_ref(),
                         team_id,
                         user_id,
                         false,
+                        was_user_enabled,
                     )
                     .await?
                     {

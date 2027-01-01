@@ -4,6 +4,8 @@ export type Permissions = {
   actions: string[];
   scope?: string | null;
   audit_filter?: boolean | string | null;
+  /** 当前账号编号（仅前端权限上下文内部传递，不来自接口响应字段）。 */
+  accountId?: string | null;
 };
 
 export type Account = {

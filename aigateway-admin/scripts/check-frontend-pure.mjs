@@ -69,6 +69,7 @@ import "../tests/frontend/accountBackupDualLine.test.mjs";
 import "../tests/frontend/identityKeyWriteForms.test.mjs";
 import "../tests/frontend/keyOwnershipSigning.test.mjs";
 import "../tests/frontend/userDirectoryTimeline.test.mjs";
+import "../tests/frontend/teamMember141.test.mjs";
 import "../tests/frontend/keyIssueOnce.test.mjs";
 import "../tests/frontend/dualLineWriteCoverage.test.mjs";
 import "../tests/frontend/keyDictionaryRefs.test.mjs";
@@ -103,6 +104,7 @@ import "../tests/frontend/keyRotation.test.mjs";
 import "../tests/frontend/dictionaryMaintenance.test.mjs";
 import "../tests/frontend/singleKeyRevoke.test.mjs";
 import "../tests/frontend/timeAssumptions.test.mjs";
+import "../tests/frontend/userAuthActions138.test.mjs";
 import "../tests/frontend/keyOwnership144.test.mjs";
 import "../tests/frontend/orgAdminProtection.test.mjs";
 

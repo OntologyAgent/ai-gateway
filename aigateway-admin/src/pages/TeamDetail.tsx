@@ -15,7 +15,7 @@ import { InvitationDialog } from "@/components/app/InvitationDialog";
 import { InvitationList } from "@/components/app/InvitationList";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { fetchTeamDetail, membershipRoleText, type TeamDetailPayload } from "@/lib/identity";
-import { useCan } from "@/lib/permissions";
+import { canManageTeam, canManageTeamMembers, useCan, usePermissions } from "@/lib/permissions";
 import {
   fetchTeamInvitations,
   invitationErrorTextFrom,
@@ -30,7 +30,7 @@ export function TeamDetail() {
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const can = useCan();
-  const canWriteTeam = can("team.write");
+  const permissions = usePermissions();
   const canWriteProject = can("project.write");
   const canInvite = can("team.invite");
   const [data, setData] = useState<TeamDetailPayload | null>(null);
@@ -76,6 +76,11 @@ export function TeamDetail() {
   if (loading && !data) return <TableState kind="loading" title="读取团队详情…" />;
   if (error || !data) return <TableState kind="error" title="读取团队详情失败" description={error ?? ""} detail={error ?? ""} onRetry={load} />;
   const { team } = data;
+  const canWriteTeam = canManageTeam(permissions);
+  const canManageMembers = canManageTeamMembers(permissions, {
+    teamEnabled: team.enabled,
+    members: data.members,
+  });
 
   const toggleTeam = () => {
     if (team.enabled) setPending({ title: "停用团队 " + team.id, ops: [{ op: "team.disable", id: team.id }] });
@@ -117,7 +122,7 @@ export function TeamDetail() {
           <div className="flex items-center justify-between border-b border-border px-4.5 py-3">
             <span className="text-[length:var(--text-section-title)] font-medium">成员</span>
             <div className="flex items-center gap-1">
-              {canWriteTeam ? <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-primary" onClick={() => { setEditingMember(null); setMemberFormOpen(true); }}>添加成员</Button> : null}
+              {canManageMembers ? <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-primary" onClick={() => { setEditingMember(null); setMemberFormOpen(true); }}>添加成员</Button> : null}
               {canInvite ? (
                 <Button
                   variant="ghost"
@@ -140,7 +145,7 @@ export function TeamDetail() {
                   <Link to={`/users/${encodeURIComponent(member.user_id)}`} className="text-primary hover:underline">{member.display_name || member.login_name || member.user_id}</Link>
                   <span className="flex items-center gap-1.5 text-muted-foreground">
                     {membershipRoleText(member.role)} · {member.enabled ? "启用" : "停用"}
-                    {canWriteTeam ? (
+                    {canManageMembers ? (
                       <>
                         <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)]" onClick={() => { setEditingMember({ user_id: member.user_id, role: member.role, enabled: member.enabled }); setMemberFormOpen(true); }}>改角色</Button>
                         <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)] text-warn" onClick={() => removeMember(member.user_id)}>移除</Button>

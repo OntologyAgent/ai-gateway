@@ -52,7 +52,10 @@ def _main():
 def _ro(path: str | None) -> sqlite3.Connection | None:
     if not path or not Path(path).exists():
         return None
-    conn = sqlite3.connect("file:" + path + "?mode=ro", uri=True, timeout=5)
+    try:
+        conn = sqlite3.connect("file:" + path + "?mode=ro", uri=True, timeout=5)
+    except sqlite3.Error:
+        return None
     conn.row_factory = sqlite3.Row
     return conn
 

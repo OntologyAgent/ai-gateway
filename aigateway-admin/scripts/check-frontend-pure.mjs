@@ -113,6 +113,7 @@ import "../tests/frontend/userAuthActions138.test.mjs";
 import "../tests/frontend/keyOwnership144.test.mjs";
 import "../tests/frontend/orgAdminProtection.test.mjs";
 import "../tests/frontend/teamMemberBudget485.test.mjs";
+import "../tests/frontend/identityChain281.test.mjs";
 
 test("编号与时间正则的边界", () => {
   assert.equal(ITEM_ID_RE.test("abc-123_x"), true);

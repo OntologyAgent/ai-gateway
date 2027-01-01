@@ -97,6 +97,38 @@ async fn build_registry(base_url: &str, with_quota: bool) -> TempFile {
     file
 }
 
+/// 全新登记库：直接执行仓库建表脚本 `gateway/registry-schema.sql`（与 `dev-init-db.sh` 同形）。
+async fn build_fresh_registry_from_schema(base_url: &str) -> TempFile {
+    let file = TempFile::new("agw-gov-registry-fresh");
+    let pool = open(&file.path).await;
+    let schema = include_str!("../registry-schema.sql");
+    for statement in schema.split(';') {
+        let statement = statement.trim();
+        if statement.is_empty() {
+            continue;
+        }
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&pool)
+            .await
+            .expect("执行 registry-schema.sql");
+    }
+    sqlx::query("INSERT OR IGNORE INTO providers (id, name, credential_ref, enabled) VALUES ('p1', 'Provider One', 'DEEPSEEK_API_KEY', 1)")
+        .execute(&pool)
+        .await
+        .expect("seed provider");
+    sqlx::query("INSERT INTO model_groups (id, display_name, published, sort_strategy) VALUES ('g2', 'Visible', 1, 'priority')")
+        .execute(&pool)
+        .await
+        .expect("seed group g2");
+    sqlx::query("INSERT INTO endpoints (id, provider_id, model_name, native_format, upstream_model, base_url, model_kind, priority, enabled) VALUES ('ep-g2', 'p1', 'g2', 'anthropic_messages', 'g2', ?1, 'chat', 20, 1)")
+        .bind(base_url)
+        .execute(&pool)
+        .await
+        .expect("seed endpoint");
+    pool.close().await;
+    file
+}
+
 async fn build_keys(allowed_models: Option<&str>) -> TempFile {
     let file = TempFile::new("agw-gov-keys");
     let pool = open(&file.path).await;
@@ -305,6 +337,72 @@ async fn agent_quota_layer_rejects_second_request() {
         .expect("body")
         .contains("quota exceeded"));
 
+    drop(up);
+}
+
+/// #506 AC-1：全新建表脚本初始化的登记库能保存 Agent 配额；超限请求被拒且零上游请求，
+/// 放宽或清空并重载后下一次请求立即恢复。
+#[tokio::test]
+async fn fresh_schema_agent_quota_rejects_over_limit_zero_upstream_and_recovers_after_relax_or_clear(
+) {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&up)
+        .await;
+    let registry = build_fresh_registry_from_schema(&base).await;
+    // 修复前 registry-schema.sql 的 quota_policies.scope_kind CHECK 不含 agent，这里会被库层拒绝。
+    insert_quota(&registry, "agent", "a1", 1).await;
+    let keys = build_lite_keys().await;
+    let usage = TempFile::new("agw-gov-usage-agent-fresh");
+    let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-gov").await;
+
+    assert_eq!(messages(&gw, AGENT_QUOTA_KEY, "g2").await.status(), 200);
+    let second = messages(&gw, AGENT_QUOTA_KEY, "g2").await;
+    assert_eq!(second.status(), 429, "Agent 硬限第二请求应被拒");
+    assert!(second
+        .text()
+        .await
+        .expect("body")
+        .contains("quota exceeded"));
+    assert_eq!(
+        up.received_requests().await.expect("recorded").len(),
+        1,
+        "超配额被拒的请求不得触达上游"
+    );
+
+    // 放宽上限并重载后，下一请求恢复放行。
+    let pool = open(&registry.path).await;
+    sqlx::query("UPDATE quota_policies SET max_requests = 10 WHERE scope_kind = 'agent' AND scope_id = 'a1'")
+        .execute(&pool)
+        .await
+        .expect("relax agent quota");
+    pool.close().await;
+    post_admin_reload(&gw, "admin-token-gov").await;
+    assert_eq!(
+        messages(&gw, AGENT_QUOTA_KEY, "g2").await.status(),
+        200,
+        "放宽 Agent 配额并重载后下一请求应恢复"
+    );
+
+    // 清空配额并重载后，下一请求同样恢复放行。
+    let pool = open(&registry.path).await;
+    sqlx::query("DELETE FROM quota_policies WHERE scope_kind = 'agent' AND scope_id = 'a1'")
+        .execute(&pool)
+        .await
+        .expect("clear agent quota");
+    pool.close().await;
+    post_admin_reload(&gw, "admin-token-gov").await;
+    assert_eq!(
+        messages(&gw, AGENT_QUOTA_KEY, "g2").await.status(),
+        200,
+        "清空 Agent 配额并重载后下一请求应恢复"
+    );
+    assert_eq!(
+        up.received_requests().await.expect("recorded").len(),
+        3,
+        "两次恢复后的放行请求各触达上游一次"
+    );
     drop(up);
 }
 

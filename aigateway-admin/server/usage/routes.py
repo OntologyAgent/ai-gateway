@@ -512,8 +512,7 @@ async def dictionary(request: Request, kind: str | None = None) -> JSONResponse:
     except sqlite3.Error as exc:
         return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
     if not scope.get("unrestricted"):
-        if scope.get("invalid") or not scope.get("org_id") or scope.get("projects") is not None:
-            rows = []
+        rows = []
     for row in rows:
         row["enabled"] = bool(row["enabled"])
         row["default_key_count"] = counts.get((str(row["kind"]), str(row["id"])), 0)

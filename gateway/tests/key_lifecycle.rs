@@ -1115,3 +1115,162 @@ async fn block_unblock_and_delete_key_lifecycle() {
         "{audit}"
     );
 }
+
+/// 议题 #249 AC-2：有未完成的签发记录但密钥尚未生成 → 重试按首次签发写入一次、只给一次明文；
+/// 完成后再重试按重放处理，不给明文、不新增密钥与审计行。
+#[tokio::test]
+async fn pending_without_a_key_retry_issues_once_then_replays_without_plaintext() {
+    let keys = build_keys_db(true).await;
+    let registry = build_registry_db(&[]).await;
+    let doc = issue_doc("c_pending_nokey_249", json!({"id": "vk_pending_nokey_249"}));
+
+    // 造一个「有未完成的签发记录、密钥尚未生成」的中断现场：
+    // 先让签发因主体停用被拒（同一份文档、同一内容哈希），把那条审计改成未完成，再恢复主体重试。
+    exec_db(
+        &keys.path,
+        "UPDATE users SET enabled = 0, status = 'disabled' WHERE id = 'u1'",
+    )
+    .await;
+    let (code, report, _, _) = run_apply(&registry.path, &keys.path, &doc, false).await;
+    assert_eq!(code, 2, "{report}");
+    assert_eq!(audit_results(&registry.path).await, vec!["rejected"]);
+    assert_eq!(
+        count(&keys.path, "SELECT count(*) FROM virtual_keys").await,
+        0
+    );
+    exec_db(
+        &registry.path,
+        "UPDATE admin_changes SET result = 'pending' WHERE change_id = 'c_pending_nokey_249'",
+    )
+    .await;
+    exec_db(
+        &keys.path,
+        "UPDATE users SET enabled = 1, status = 'active' WHERE id = 'u1'",
+    )
+    .await;
+
+    // 首次重试（未生成密钥）：按首次签发写入一次、只给一次明文
+    let (code, report, stdout, stderr) = run_apply(&registry.path, &keys.path, &doc, false).await;
+    assert_eq!(code, 0, "stderr: {stderr}; {report}");
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["replayed"], false);
+    assert_eq!(report["mode"], "apply");
+    let secret = report["changes"][0]["secret"]
+        .as_str()
+        .expect("首次签发要给一次明文")
+        .to_string();
+    assert!(!secret.is_empty());
+    assert_eq!(
+        stdout.matches("\"secret\"").count(),
+        1,
+        "明文只在一条改动的 secret 字段里出现一次"
+    );
+    assert_eq!(
+        stdout.matches(&secret).count(),
+        1,
+        "整份输出里明文恰好出现一次"
+    );
+    assert_eq!(
+        count(&keys.path, "SELECT count(*) FROM virtual_keys").await,
+        1,
+        "只签发一把"
+    );
+    assert_eq!(
+        audit_results(&registry.path).await,
+        vec!["applied"],
+        "审计补成已应用且不新增行"
+    );
+    assert_eq!(
+        count(&registry.path, "SELECT count(*) FROM admin_changes").await,
+        1
+    );
+    let records = key_records(&keys.path).await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].id, "vk_pending_nokey_249");
+    assert_eq!(records[0].key_hash, sha256_hex(&secret), "库里只存哈希");
+
+    // 完成后再重试：按重放处理，不给明文、不新增密钥与审计
+    let (code, report, stdout, stderr) = run_apply(&registry.path, &keys.path, &doc, false).await;
+    assert_eq!(code, 0, "stderr: {stderr}; {report}");
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["replayed"], true);
+    assert_eq!(report["mode"], "replay");
+    assert!(!report["notes"].is_null(), "重放带可识别提示");
+    assert!(!stdout.contains(&secret), "重放不给明文");
+    assert!(
+        !report.to_string().contains("secret"),
+        "重放报告里没有 secret 字段"
+    );
+    assert_eq!(
+        count(&keys.path, "SELECT count(*) FROM virtual_keys").await,
+        1,
+        "重放不再签发"
+    );
+    assert_eq!(audit_results(&registry.path).await, vec!["applied"]);
+    assert_eq!(
+        count(&registry.path, "SELECT count(*) FROM admin_changes").await,
+        1,
+        "重放不新增审计行"
+    );
+}
+
+/// 议题 #249 AC-3：两个执行者并发提交同一份签发变更（真实两个进程），
+/// 后到者按幂等重放/补完返回成功、不给明文、不被记成失败/被拒；最终一把密钥、一行审计、明文总计一次。
+#[tokio::test]
+async fn two_processes_racing_the_same_issuance_keep_one_key_one_audit_and_one_plaintext() {
+    let keys = build_keys_db(true).await;
+    let registry = build_registry_db(&[]).await;
+    for round in 1..=8 {
+        let change_id = format!("c_race_249_{round}");
+        let doc = issue_doc(&change_id, json!({}));
+        let (left, right) = tokio::join!(
+            run_apply(&registry.path, &keys.path, &doc, false),
+            run_apply(&registry.path, &keys.path, &doc, false),
+        );
+        let mut secrets: Vec<String> = Vec::new();
+        for (label, (code, report, stdout, stderr)) in [("left", &left), ("right", &right)] {
+            assert_eq!(
+                *code, 0,
+                "round {round} {label} 并发提交应成功退出（后到者按重放/补完）：stderr: {stderr}; {report}"
+            );
+            assert_eq!(report["ok"], true, "round {round} {label}: {report}");
+            assert_eq!(report["exit_code"], 0, "round {round} {label}: {report}");
+            if let Some(secret) = report["changes"][0]["secret"].as_str() {
+                assert!(!secret.is_empty());
+                assert_eq!(
+                    stdout.matches(secret).count(),
+                    1,
+                    "round {round} {label} 明文在该进程输出里只出现一次"
+                );
+                secrets.push(secret.to_string());
+            } else {
+                assert!(
+                    !stdout.contains("\"secret\""),
+                    "round {round} {label} 无明文的一方可不能带 secret 字段"
+                );
+            }
+        }
+        assert_eq!(secrets.len(), 1, "round {round} 两个进程合计只给一次明文");
+        let secret = &secrets[0];
+        assert_eq!(
+            count(&keys.path, "SELECT count(*) FROM virtual_keys").await,
+            round as i64,
+            "round {round} 只新增一把密钥"
+        );
+        let results = audit_results(&registry.path).await;
+        assert_eq!(
+            results,
+            vec!["applied"; round as usize],
+            "round {round} 审计只有已应用、没有被拒/失败"
+        );
+        let audit = audit_dump(&registry.path).await;
+        assert!(!audit.contains(secret), "round {round} 审计里不得出现明文");
+        let records = key_records(&keys.path).await;
+        assert!(
+            records
+                .iter()
+                .any(|record| record.key_hash == sha256_hex(secret)),
+            "round {round} 明文与库里新密钥的哈希对得上"
+        );
+    }
+}

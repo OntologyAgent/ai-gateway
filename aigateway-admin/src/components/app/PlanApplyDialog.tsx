@@ -144,7 +144,6 @@ export function PlanApplyDialog({
   const runApply = async (password: string): Promise<ConfirmActionResult> => {
     const applyKey = segmentKey;
     let usableToken = token;
-    let currentReport = report;
     let needReauth = reauthRequired;
     if (reason.trim() !== plannedReason) {
       const replanned = await planChange(ops ?? [], reason.trim(), proposalId, form);
@@ -156,7 +155,6 @@ export function PlanApplyDialog({
       setReauthRequired(Boolean(replanned.reauth?.required));
       setReauthOps(replanned.reauth?.ops ?? []);
       usableToken = replanned.change_token;
-      currentReport = replanned.report;
       needReauth = Boolean(replanned.reauth?.required);
       if (!replanned.report.ok || !usableToken || !replanned.confirm?.confirmable) {
         return {
@@ -191,10 +189,12 @@ export function PlanApplyDialog({
         const errors = result.report?.errors?.join("；") || result.detail || "退出码 " + result.exit_code;
         return { ok: false, failure: "未生效（退出码 " + result.exit_code + "）：" + errors, reload: result.reload };
       }
+      // 重放与中断补完的提示由 apply 响应带回（预览报告没有 notes），结果卡按这份报告展示
+      const notes = result.report?.notes ?? [];
       let message =
         "已落库 · " +
         (result.report?.replayed ? "内容与上次一致，按幂等重放处理" : "变更号 " + result.change_id) +
-        ((currentReport?.notes ?? []).length > 0 ? "；" + currentReport?.notes?.join("；") : "");
+        (notes.length > 0 ? "；" + notes.join("；") : "");
       let warning: string | undefined;
       let retryLabel: string | undefined;
       const reloadFailed = result.reload?.called === true && result.reload?.ok === false;

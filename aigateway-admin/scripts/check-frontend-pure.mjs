@@ -74,6 +74,7 @@ import "../tests/frontend/chatReadToolsCoverage.test.mjs";
 import "../tests/frontend/usageEventObservability.test.mjs";
 import "../tests/frontend/confirmCard.test.mjs";
 import "../tests/frontend/changePlanImpact.test.mjs";
+import "../tests/frontend/keyReplayNoReissue.test.mjs";
 import "../tests/frontend/multiSegmentConfirm.test.mjs";
 import "../tests/frontend/chatSessionNotice.test.mjs";
 import "../tests/frontend/overviewMetrics.test.mjs";
@@ -90,6 +91,7 @@ import "../tests/frontend/pulsoIconMigration.test.mjs";
 import "../tests/frontend/scriptSyntax.test.mjs";
 import "../tests/frontend/endpointControls.test.mjs";
 import "../tests/frontend/endpointCapability.test.mjs";
+import "../tests/frontend/dictionaryMaintenance.test.mjs";
 import "../tests/frontend/singleKeyRevoke.test.mjs";
 
 test("编号与时间正则的边界", () => {

@@ -1167,5 +1167,13 @@ async fn org_and_key_quota_changes_do_not_flag_quotas_or_change_fingerprint() {
     .await;
     let (_, pending) = get_snapshot(&gw, &admin).await;
     assert_pending(&pending, &["quotas"]);
-    assert_ne!(pending["content_hash"], baseline_hash);
+    // 未重载前已加载快照哈希不变；team 配额变化体现在数据库侧哈希（db_content_hash）。
+    assert_eq!(
+        pending["content_hash"], baseline_hash,
+        "未重载前 content_hash 应保持已加载快照哈希: {pending}"
+    );
+    assert_ne!(
+        pending["db_content_hash"], baseline_hash,
+        "team 配额变化应改变 db_content_hash: {pending}"
+    );
 }

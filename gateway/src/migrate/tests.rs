@@ -33,7 +33,23 @@ fn schema_file_columns(sql: &str, table: &str) -> Vec<String> {
     columns
 }
 
-fn temp_store(tag: &str) -> (PathBuf, PathBuf) {
+/// 迁移测试临时目录：离开作用域自动删除，失败/早退也清理，避免在系统 TMPDIR 留下大量目录。
+struct TempDirGuard(PathBuf);
+
+impl std::ops::Deref for TempDirGuard {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_store(tag: &str) -> (TempDirGuard, PathBuf) {
     let dir = std::env::temp_dir().join(format!(
         "m13-migrate-{tag}-{}",
         uuid::Uuid::new_v4().simple()
@@ -41,7 +57,7 @@ fn temp_store(tag: &str) -> (PathBuf, PathBuf) {
     std::fs::create_dir_all(&dir).expect("建临时目录");
     let path = dir.join("store.db");
     std::fs::File::create(&path).expect("建空库文件");
-    (dir, path)
+    (TempDirGuard(dir), path)
 }
 
 fn store(name: &'static str, path: &Path, migrations: &'static [Migration]) -> Store {
@@ -697,6 +713,7 @@ async fn a_missing_store_is_reported_not_created() {
         uuid::Uuid::new_v4().simple()
     ));
     std::fs::create_dir_all(&dir).expect("建目录");
+    let dir = TempDirGuard(dir);
     let path = dir.join("absent.db");
     let report = run_store(&store("keys", &path, KEYS), false, None).await;
     assert!(!report.ok);
@@ -1124,17 +1141,18 @@ async fn kill_at_hook_267(mut spawned: HookChild267, what: &str) {
     }
 }
 
-fn case_dir_267(tag: &str) -> PathBuf {
+fn case_dir_267(tag: &str) -> TempDirGuard {
     let dir = std::env::temp_dir().join(format!(
         "m13-migrate-267-{tag}-{}",
         uuid::Uuid::new_v4().simple()
     ));
     std::fs::create_dir_all(&dir).expect("建用例目录");
-    dir
+    TempDirGuard(dir)
 }
 
 struct PreparedStore267 {
     dir: PathBuf,
+    _temp: TempDirGuard,
     name: &'static str,
     path: PathBuf,
     reference: PathBuf,
@@ -1152,8 +1170,8 @@ async fn exec_raw_267(path: &Path, sql: &str) {
     pool.close().await;
 }
 
-async fn prepare_store_267(dir: PathBuf, kind: &'static str) -> PreparedStore267 {
-    std::fs::create_dir_all(&dir).expect("建样本目录");
+async fn prepare_store_267(dir: TempDirGuard, kind: &'static str) -> PreparedStore267 {
+    std::fs::create_dir_all(&*dir).expect("建样本目录");
     let (name, migrations, before_version, latest_version) = match kind {
         "registry" => ("registry", REGISTRY, 7, 13),
         "keys" => ("keys", KEYS, 9, 14),
@@ -1286,8 +1304,10 @@ async fn prepare_store_267(dir: PathBuf, kind: &'static str) -> PreparedStore267
         }
         _ => unreachable!(),
     }
+    let dir_path = dir.to_path_buf();
     PreparedStore267 {
-        dir,
+        dir: dir_path,
+        _temp: dir,
         name,
         path,
         reference,
@@ -1325,7 +1345,7 @@ async fn insert_usage_rows_267(path: &Path) {
 /// 收尾重建 `usage_daily` 时每行事件各成一行汇总，写放大最大，确保超过缓存。
 const HOT_JOURNAL_USAGE_ROWS_267: usize = 50_000;
 
-async fn prepare_usage_hot_journal_store_267(dir: PathBuf) -> PreparedStore267 {
+async fn prepare_usage_hot_journal_store_267(dir: TempDirGuard) -> PreparedStore267 {
     let case = prepare_store_267(dir, "usage_v7").await;
     let rows = HOT_JOURNAL_USAGE_ROWS_267;
     exec_raw_267(

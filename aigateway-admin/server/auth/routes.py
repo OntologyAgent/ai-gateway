@@ -577,6 +577,29 @@ def _identity_user_row(main, user_id: str) -> tuple[dict | None, int | None, str
     return (dict(row), None, None) if row is not None else (None, 404, "user_not_found")
 
 
+def _last_org_admin_guard_response(main, user_id: str) -> JSONResponse | None:
+    """停用身份库用户前的最后组织管理员预检；身份库存在但读取失败按失败关闭拒绝。"""
+    try:
+        conflict_org = identity_sync.last_org_admin_conflict_on_disable(main.KEYS_DB, user_id)
+    except Exception:
+        return JSONResponse(
+            {
+                "error": "identity_model_not_ready",
+                "message": "读取身份库失败，无法校验最后一名启用组织管理员，已拒绝操作。",
+            },
+            status_code=503,
+        )
+    if conflict_org is None:
+        return None
+    return JSONResponse(
+        {
+            "error": "last_org_admin",
+            "message": f"至少保留一个启用中的组织管理员：{conflict_org}",
+        },
+        status_code=409,
+    )
+
+
 @router.post("/api/auth/accounts")
 async def create_auth_account(request: Request) -> JSONResponse:
     main = _main()
@@ -651,6 +674,10 @@ async def create_auth_account(request: Request) -> JSONResponse:
     perm = main._get_permission_store()
     if kind == "internal" and perm is None:
         return main._admin_db_unavailable()
+    if user_id is not None:
+        guarded = _last_org_admin_guard_response(main, user_id)
+        if guarded is not None:
+            return guarded
     actor_id = main._actor_id(ctx)
     client_ip = main._client_ip(request)
     user_agent = request.headers.get("user-agent")
@@ -814,6 +841,9 @@ async def _set_account_enabled(account_id: str, request: Request, *, enabled: bo
                 pass
             except main.PermissionStoreError:
                 return main._admin_db_unavailable()
+        guarded = _last_org_admin_guard_response(main, account_id)
+        if guarded is not None:
+            return guarded
     status_after = "disabled" if not enabled else ("invited" if target.get("status") == "invited" else "active")
     audit = {
         "event": "account_enabled" if enabled else "account_disabled",

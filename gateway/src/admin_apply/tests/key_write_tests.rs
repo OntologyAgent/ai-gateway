@@ -1869,7 +1869,7 @@ async fn allowed_models_wildcard_is_stored_raw_cleared_and_legacy_column_rejects
     assert!(
         after
             .get("allowed_models")
-            .map_or(true, |value| value.is_null()),
+            .is_none_or(|value| value.is_null()),
         "{after}"
     );
 

@@ -450,7 +450,13 @@ async def enforce_password_change(request: Request, call_next):
                     bound = bindings.bound_ok(main_module, ctx.get("account_id"))
                 decision = evaluate(role, action, bound=bound)
                 if not decision.allowed:
-                    return _forbidden(action, reason=decision.reason)
+                    # #480：组织目录/详情对无绑定或绑定失效账号按「看不到任何组织」处理：
+                    # 放行到只读处理层，由数据范围失败关闭返回空目录与 404（不泄露存在性）。
+                    org_read_route = action == "identity.read" and re.match(
+                        r"^/api/organizations(?:/[^/]+)?$", path
+                    ) is not None
+                    if not (org_read_route and decision.reason in ("no_role", "no_binding")):
+                        return _forbidden(action, reason=decision.reason)
         elif ctx is not None and requirement is None:
             if _path_registered_on_other_method(path):
                 return await call_next(request)

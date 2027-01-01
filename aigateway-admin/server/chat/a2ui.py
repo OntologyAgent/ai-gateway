@@ -263,6 +263,63 @@ def _key_recent_cell(item: dict, usage_available: bool) -> str:
     return "本月无调用"
 
 
+def _org_limit_value_text(value) -> str:
+    if value is None:
+        return "未设上限"
+    if value == -1:
+        return "不限"
+    if value == 0:
+        return "禁止"
+    return str(value)
+
+
+def _org_quota_remaining_text(quota) -> str:
+    """组织目录/详情的配额余量文本：与页面同口径，未配置与暂时无法计算分开。"""
+    quota = quota if isinstance(quota, dict) else {}
+    status = str(quota.get("status") or "")
+    if status == "not_configured":
+        return "未配置预算"
+    policy = quota.get("policy") if isinstance(quota.get("policy"), dict) else None
+    if status != "ok" or policy is None:
+        return "暂时无法计算：" + str(quota.get("reason_text") or "原因未知")
+    remaining = policy.get("remaining") if isinstance(policy.get("remaining"), dict) else {}
+    parts: list[str] = []
+    positive: list[str] = []
+    for limit_key, rem_key, label in (
+        ("max_requests", "requests", "请求"),
+        ("max_tokens", "tokens", "令牌"),
+        ("max_amount_micros", "spent_micros", "金额"),
+    ):
+        limit = policy.get(limit_key)
+        if isinstance(limit, int) and limit > 0:
+            positive.append(limit_key)
+            value = remaining.get(rem_key)
+            if limit_key == "max_amount_micros":
+                parts.append(label + "剩 " + _money_text(value, "USD"))
+            else:
+                parts.append(label + "剩 " + str(value if value is not None else "—"))
+    if parts:
+        if positive == ["max_amount_micros"] and policy.get("used_percent") is not None:
+            parts.append("已用 %s%%" % policy.get("used_percent"))
+        return " · ".join(parts)
+    return " · ".join(
+        label + " " + _org_limit_value_text(policy.get(limit_key))
+        for limit_key, label in (
+            ("max_requests", "请求"),
+            ("max_tokens", "令牌"),
+            ("max_amount_micros", "金额"),
+        )
+    )
+
+
+def _org_usage_calls_text(usage) -> str:
+    usage = usage if isinstance(usage, dict) else {}
+    if usage.get("status") == "ok":
+        calls = usage.get("calls_30d")
+        return "—" if calls is None else str(calls)
+    return "暂时无法计算：" + str(usage.get("reason_text") or "原因未知")
+
+
 def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], list[str]]:
     """把一个只读工具的结果整理成组件。列与数值都在这里定，不交给模型拼 JSON。"""
     if not result.get("ok"):
@@ -1424,6 +1481,156 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 ]
             )
         return [table_block(prefix + "-official-drafts", "官方计价草案", ["草案", "基础价", "规则", "待核对", "来源"], rows)], []
+    if name == "list_organizations":
+        kind_labels = {"internal": "内部", "external": "外部"}
+        rows = [
+            [
+                str(item.get("id") or "—"),
+                str(item.get("name") or "—"),
+                kind_labels.get(str(item.get("kind") or ""), str(item.get("kind") or "—")),
+                "启用" if item.get("enabled") else "停用",
+                str(item.get("subjects") or 0),
+                "%s / %s" % (item.get("keys_enabled") or 0, item.get("keys") or 0),
+                str(item.get("team_count") or 0),
+                str(item.get("project_count") or 0),
+                _org_usage_calls_text(item.get("usage")),
+                _org_quota_remaining_text(item.get("quota")),
+            ]
+            for item in result.get("organizations", [])
+            if isinstance(item, dict)
+        ]
+        return [
+            table_block(
+                prefix + "-orgs",
+                "组织目录",
+                ["组织", "名称", "类型", "状态", "成员", "密钥（启用中 / 合计）", "团队", "项目", "近 30 天调用", "配额余量"],
+                rows,
+            )
+        ], []
+    if name == "organization_detail":
+        org = result.get("organization") if isinstance(result.get("organization"), dict) else {}
+        summary = result.get("summary") if isinstance(result.get("summary"), dict) else {}
+        usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+        if "models" in org:
+            models = org.get("models")
+            models_text = (
+                "、".join(str(model) for model in models)
+                if isinstance(models, list) and models
+                else "未设置（不限）"
+            )
+        else:
+            models_text = str(org.get("models_status") or "未迁移")
+        kind_labels = {"internal": "内部", "external": "外部"}
+        blocks = [
+            table_block(
+                prefix + "-org-overview",
+                "组织概览",
+                ["项目", "值"],
+                [
+                    ["组织", str(org.get("id") or "—")],
+                    ["名称", str(org.get("name") or "—")],
+                    ["类型", kind_labels.get(str(org.get("kind") or ""), str(org.get("kind") or "—"))],
+                    ["状态", "启用" if org.get("enabled") else "停用"],
+                    ["模型上限", models_text],
+                    ["成员", str(summary.get("subject_count", 0))],
+                    ["团队", str(summary.get("team_count", 0))],
+                    ["项目", str(summary.get("project_count", 0))],
+                    [
+                        "组织归属密钥",
+                        "%s / %s（启用中 / 合计）" % (
+                            summary.get("enabled_key_count", 0), summary.get("key_count", 0)
+                        ),
+                    ],
+                    ["近 30 天调用", _org_usage_calls_text(usage)],
+                    ["配额余量", _org_quota_remaining_text(result.get("quota"))],
+                ],
+            ),
+            table_block(
+                prefix + "-org-members",
+                "组织成员",
+                ["用户", "角色", "状态"],
+                [
+                    [
+                        str(member.get("user_id") or "—"),
+                        str(member.get("user_role") or "—"),
+                        "启用" if member.get("enabled") else "停用",
+                    ]
+                    for member in result.get("members", [])
+                    if isinstance(member, dict)
+                ],
+            ),
+            table_block(
+                prefix + "-org-teams",
+                "组织团队",
+                ["团队", "名称", "状态", "成员", "项目", "密钥"],
+                [
+                    [
+                        str(team.get("id") or "—"),
+                        str(team.get("name") or team.get("team_alias") or "—"),
+                        "启用" if team.get("enabled") else "停用",
+                        str(team.get("member_count") or 0),
+                        str(team.get("project_count") or 0),
+                        str(team.get("key_count") or 0),
+                    ]
+                    for team in result.get("teams", [])
+                    if isinstance(team, dict)
+                ],
+            ),
+            table_block(
+                prefix + "-org-projects",
+                "组织项目",
+                ["项目", "名称", "团队", "状态", "密钥"],
+                [
+                    [
+                        str(project.get("id") or "—"),
+                        str(project.get("name") or project.get("project_alias") or "—"),
+                        str(project.get("team_name") or project.get("team_id") or "—"),
+                        "启用" if project.get("enabled") else "停用",
+                        str(project.get("key_count") or 0),
+                    ]
+                    for project in result.get("projects", [])
+                    if isinstance(project, dict)
+                ],
+            ),
+            table_block(
+                prefix + "-org-keys",
+                "组织归属密钥",
+                ["密钥", "用户", "团队 / 项目", "状态"],
+                [
+                    [
+                        str(key.get("id") or "—"),
+                        str(key.get("user_id") or ("服务账号" if key.get("is_service_account") else "—")),
+                        "%s / %s" % (key.get("team_id") or "—", key.get("project_id") or "—"),
+                        "启用" if key.get("enabled") else "停用",
+                    ]
+                    for key in result.get("keys", [])
+                    if isinstance(key, dict)
+                ],
+            ),
+        ]
+        trend = usage.get("trend_7d") if isinstance(usage.get("trend_7d"), list) else []
+        if usage.get("status") == "ok" and trend:
+            blocks.append(
+                bar_block(
+                    prefix + "-org-trend",
+                    "近 7 天调用趋势",
+                    [
+                        {"label": str(point.get("day") or ""), "value": int(point.get("calls") or 0)}
+                        for point in trend
+                        if isinstance(point, dict)
+                    ],
+                    "次",
+                )
+            )
+        elif usage.get("status") != "ok":
+            blocks.append(
+                text_block(
+                    prefix + "-org-trend-unavailable",
+                    "用量暂时无法计算：" + str(usage.get("reason_text") or "原因未知"),
+                    "warn",
+                )
+            )
+        return blocks, []
     if name == "list_users":
         status_labels = {"invited": "待激活", "active": "启用中", "disabled": "已停用"}
         kind_labels = {"internal": "内部", "external": "外部"}

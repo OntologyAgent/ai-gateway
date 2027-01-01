@@ -9,9 +9,10 @@ import { StatusBadge } from "@/components/app/StatusBadge";
 import { OrganizationFormSheet } from "@/components/app/OrganizationFormSheet";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { fetchGatewaySchema, type GatewaySchemaState } from "@/lib/gateway";
-import { fetchOrganizations, orgHasCostCenterColumn, orgKindText, type Organization } from "@/lib/organizations";
+import { fetchOrganizations, orgHasCostCenterColumn, orgKindText, orgQuotaRemainingText, type Organization } from "@/lib/organizations";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; form?: { kind: string; values: Record<string, unknown> } };
+type LoadError = { code?: string; message: string };
 
 /** 读不了身份库时，把错误码翻成一句人话：[标题, 怎么办]。 */
 const STORE_ERRORS: Record<string, [string, string]> = {
@@ -20,6 +21,10 @@ const STORE_ERRORS: Record<string, [string, string]> = {
     "把 GATEWAY_KEYS_SQLITE_PATH 指向网关用的身份库，刷新后就能在这里维护组织。",
   ],
   keys_unreadable: ["身份库读不了", "检查文件在不在、管理面有没有读权限。"],
+  identity_model_not_ready: [
+    "身份模型尚未迁移",
+    "身份库缺少新身份模型表或列，先运行 admin migrate --keys <path> 补齐。",
+  ],
 };
 
 /** 组织管理：新建、改名、停用与启用。写入走变更文档的 org.upsert / org.disable，落库在网关二进制里。 */
@@ -28,7 +33,7 @@ export function Organizations() {
   const canWrite = can("identity.write");
   const [rows, setRows] = useState<Organization[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LoadError | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Organization | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
@@ -56,7 +61,7 @@ export function Organizations() {
         setRows(payload.organizations);
         setError(null);
       })
-      .catch((e: Error) => setError(e.message))
+      .catch((e: Error & { code?: string }) => setError({ code: e.code, message: e.message }))
       .finally(() => setLoading(false));
   }, []);
 
@@ -104,7 +109,7 @@ export function Organizations() {
     });
   };
 
-  const storeError = error ? (STORE_ERRORS[error] ?? null) : null;
+  const storeError = error ? (error.code ? STORE_ERRORS[error.code] ?? null : null) : null;
 
   return (
     <>
@@ -149,8 +154,8 @@ export function Organizations() {
           <TableState
             kind="error"
             title={storeError ? storeError[0] : "读取失败"}
-            description={storeError ? storeError[1] : error}
-            detail={error}
+            description={storeError ? storeError[1] : error.message}
+            detail={error.message}
           />
         ) : rows.length === 0 ? (
           <TableState kind="empty" title="身份库里还没有组织。" />
@@ -164,10 +169,14 @@ export function Organizations() {
                   {hasCostCenterColumn ? <TableHead className="w-[130px]">成本中心</TableHead> : null}
                   <TableHead>联系人</TableHead>
                   <TableHead className="w-[80px]">类型</TableHead>
-                  <TableHead className="w-[80px] text-right">主体数</TableHead>
+                  <TableHead className="w-[80px] text-right">成员数</TableHead>
                   <TableHead className="w-[140px] text-right">
                     密钥数（启用中/合计）
                   </TableHead>
+                  <TableHead className="w-[70px] text-right">团队</TableHead>
+                  <TableHead className="w-[70px] text-right">项目</TableHead>
+                  <TableHead className="w-[110px] text-right">近 30 天调用</TableHead>
+                  <TableHead className="w-[200px]">配额余量</TableHead>
                   <TableHead className="w-[92px]">状态</TableHead>
                   <TableHead className="w-[120px]" />
                 </TableRow>
@@ -196,6 +205,26 @@ export function Organizations() {
                     <TableCell className="pr-4.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums">
                       <span className="text-ok">{org.enabled_key_count}</span>
                       <span className="text-faint"> / {org.key_count}</span>
+                    </TableCell>
+                    <TableCell className="text-right font-mono text-[length:var(--text-mono)] tabular-nums">{org.team_count}</TableCell>
+                    <TableCell className="text-right font-mono text-[length:var(--text-mono)] tabular-nums">{org.project_count}</TableCell>
+                    <TableCell className="text-right font-mono text-[length:var(--text-mono)] tabular-nums">
+                      {org.usage.status === "ok" ? (
+                        org.usage.calls_30d === null ? "—" : org.usage.calls_30d
+                      ) : (
+                        <span className="font-sans text-[length:var(--text-caption)] text-warn">
+                          暂时无法计算：{org.usage.reason_text || "原因未知"}
+                        </span>
+                      )}
+                    </TableCell>
+                    <TableCell className="pr-4.5 text-[length:var(--text-caption)] text-muted-foreground">
+                      {org.quota.status === "unavailable" ? (
+                        <span className="text-warn">暂时无法计算：{org.quota.reason_text || "原因未知"}</span>
+                      ) : org.quota.status === "not_configured" ? (
+                        <span className="text-faint">未配置预算</span>
+                      ) : (
+                        <span className="font-mono tabular-nums text-ink-2">{orgQuotaRemainingText(org.quota)}</span>
+                      )}
                     </TableCell>
                     <TableCell>
                       <StatusBadge tone={org.enabled ? "ok" : "off"} />

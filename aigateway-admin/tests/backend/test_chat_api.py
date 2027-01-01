@@ -23,7 +23,9 @@ from server.chat import tools as chat_tools
 from server.chat import write as chat_write
 from tests.backend.portal_fixture import expected_chat_tool_count
 
-TODAY = datetime.now(timezone.utc).date().isoformat()
+def _today() -> str:
+    """按调用时刻取当前 UTC 日期，避免模块加载时固化日期随跨日漂移。"""
+    return datetime.now(timezone.utc).date().isoformat()
 
 
 class DsmlTests(unittest.TestCase):
@@ -113,8 +115,9 @@ class ChatApiTestBase(unittest.IsolatedAsyncioTestCase):
             "CREATE TABLE usage_events (request_id TEXT, ts TEXT, org_id TEXT, org_kind TEXT, subject_kind TEXT, subject_id TEXT, virtual_key_id TEXT, project_id TEXT, application_id TEXT, tool_id TEXT, model TEXT, endpoint_id TEXT, status_code INTEGER, tokens_in INTEGER, tokens_out INTEGER, cached_tokens INTEGER, usage_state TEXT, latency_ms INTEGER, ttft_ms INTEGER);"
             "INSERT INTO usage_meta VALUES ('day_offset_minutes','0');"
         )
+        today = _today()
         conn.execute("INSERT INTO usage_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                     (TODAY, "org-a", "internal", "p1", "app1", "k1", "m-alpha", "deepseek", "e1", 200, 1, 0, 0, 10, 5, 0, 0, f"{TODAY}T00:00:00Z"))
+                     (today, "org-a", "internal", "p1", "app1", "k1", "m-alpha", "deepseek", "e1", 200, 1, 0, 0, 10, 5, 0, 0, f"{today}T00:00:00Z"))
         conn.commit(); conn.close()
         self.ctx = {"account_id": "acc-1", "login_name": "root", "display_name": "Root", "kind": "internal", "session_id": "s1"}
         self.role = "platform_admin"

@@ -1,0 +1,2358 @@
+{
+  "baseline": [
+    {
+      "path": "aigateway-admin/scripts/check-chat.mjs",
+      "rule": "R1",
+      "fingerprint": "1cb74062ab2990ef41fe41b7cf9e7f44196aa9e797b63ccdfed311de38333f44",
+      "reason": "模块加载时固化当前日期，待改运行时相对时间或显式注入",
+      "owner": "管理面回归脚本（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/scripts/check-chat.mjs",
+      "rule": "R4",
+      "fingerprint": "90131634e4e432ab60b071a1eb7f9a4464c52452e41c2ba4483a4599c02e2a2e",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面回归脚本（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/scripts/check-chat.mjs",
+      "rule": "R4",
+      "fingerprint": "a0b6714d26160d8c07369a31ac208960b9df4392193d30df060d924f7ef6c136",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面回归脚本（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/scripts/check-keys.mjs",
+      "rule": "R4",
+      "fingerprint": "463071ac725d25d6f3745536cb71930bce399c79de6ed6e5463a0647c4139124",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面回归脚本（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_136_user_directory_and_timeline.py",
+      "rule": "R4",
+      "fingerprint": "858b959f512d15ae1ed2374c0c517bd44c6212b5a00b54111387c661a3ba99f2",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_193_subscription_quota_chat.py",
+      "rule": "R4",
+      "fingerprint": "c09e74de64c3d12f27dc529878fbaa5c5438f2c31c360dc98c324f68d5a5aa11",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_246_single_key_revoke.py",
+      "rule": "R4",
+      "fingerprint": "1cb7a97c823421bdf155ff776555d185d25aa7f379c67e8c7ca9ff70cb957617",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_246_single_key_revoke.py",
+      "rule": "R4",
+      "fingerprint": "51c55eda403372442acab1c1da27370a8e5e1b448c5c38cfd83feaa9ec566d73",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_api_change.py",
+      "rule": "R4",
+      "fingerprint": "46dfbdd6ef10d3506291fe0ff2c8f5e6a1915aacc4638f35c125d51c639119e3",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_batch_balance.py",
+      "rule": "R4",
+      "fingerprint": "932aec6c4456dc6ec8b17da85e68438c2604b0f9dbab77eccdb22e7c126419bb",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_ops_coverage.py",
+      "rule": "R3",
+      "fingerprint": "34da5a24ec0968b22f38ea36bb9d24928fceb83c474e2d1f7e6f6ad881b71b77",
+      "reason": "密钥到期表单校验依赖当前时刻，固定未来/过去日期样例待改显式时间注入",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_ops_coverage.py",
+      "rule": "R3",
+      "fingerprint": "593b6253573fdee09928a155ac0319f0b61b58bab6f573a4667271d0f815c666",
+      "reason": "密钥到期表单校验依赖当前时刻，固定未来/过去日期样例待改显式时间注入",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_ops_coverage.py",
+      "rule": "R3",
+      "fingerprint": "f5e89bf2f6b84affcf93d4f351e1b547b2216456f043776fb9daa2657e488f9b",
+      "reason": "密钥到期表单校验依赖当前时刻，固定未来/过去日期样例待改显式时间注入",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_ops_coverage.py",
+      "rule": "R3",
+      "fingerprint": "fef21416963a0609cb51faea402af8a1d6ed464d5f8f080b6efbd42c75d8afb4",
+      "reason": "密钥到期表单校验依赖当前时刻，固定未来/过去日期样例待改显式时间注入",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_provider_balance_query.py",
+      "rule": "R4",
+      "fingerprint": "f80f414c430bd07fd00264fee1a8a53461f9e17d47d3b74bc528d0a4205eec0c",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_provider_balance_query.py",
+      "rule": "R4",
+      "fingerprint": "83bbb46c60db244b7466b62096345961c6733b1122142bb8e78a31003b809e58",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_provider_balance_query.py",
+      "rule": "R4",
+      "fingerprint": "fb8c9d9aced8dd14077cdb9d600d4a460dcbc6456f0820ee61fd9f5e9187da1f",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_provider_balance_query.py",
+      "rule": "R4",
+      "fingerprint": "a4dcb8de88a4584d55d459b24cff765aefee70e24b1910bee66218dd44d905e4",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_provider_balance_query.py",
+      "rule": "R4",
+      "fingerprint": "1ea90be58738d5b208ae85df10dd7e1b85266381bf6bbfc40c9821b9f932e664",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_runtime_status.py",
+      "rule": "R1",
+      "fingerprint": "4a54e04dded56e02a59aeb39c380bbc5b001d28223dc038c5f4e4701affb3b54",
+      "reason": "模块加载时固化当前日期，待改运行时相对时间或显式注入",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_runtime_status.py",
+      "rule": "R1",
+      "fingerprint": "53b9342413f81114325be6f8fe846203b2e5e415a28077a99e72713fefa25b50",
+      "reason": "模块加载时固化当前日期，待改运行时相对时间或显式注入",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_runtime_status.py",
+      "rule": "R1",
+      "fingerprint": "e18f9da109781c129454f9eb62b39c7eb90762ec093f1c1e55538c62c033ba6d",
+      "reason": "模块加载时固化当前日期，待改运行时相对时间或显式注入",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_runtime_status.py",
+      "rule": "R4",
+      "fingerprint": "dc82b89312a9db43c718f211a02680a805ff4b1c2628294e9a198c2b2d7ce396",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_form_chat_parity.py",
+      "rule": "R3",
+      "fingerprint": "3ced8cba6b42d113034c893919ca850e3e8a51a8ef0a35bf06d9cad6fb01ed58",
+      "reason": "到期表单合法样例固定未来日期依赖当前时刻，待改相对时间或显式注入",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_identity_key_write_forms.py",
+      "rule": "R3",
+      "fingerprint": "6198e8ecd362d07d37aa3042460740168689c06fa4ff2433c34938b8011aa1fd",
+      "reason": "轮换密钥新到期时间校验依赖当前时刻，固定未来日期样例待改显式时间注入",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_identity_key_write_forms.py",
+      "rule": "R3",
+      "fingerprint": "9d12d860bb76665dd85bb4fce5512d8d2b8b2c44d787203c7453f5abae13d9cb",
+      "reason": "轮换密钥新到期时间校验依赖当前时刻，固定未来日期样例待改显式时间注入",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_key_dictionary_refs.py",
+      "rule": "R4",
+      "fingerprint": "8bb4255a692b7510ab5bd2aec86cf66f53a3ee43437cf6549077ad950a118873",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_key_expiry_245.py",
+      "rule": "R4",
+      "fingerprint": "a37481633481c6bbb592d9fa6ffc5d5ec96eb468ac16f03b4bf34e22ca01b54b",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_mail_service.py",
+      "rule": "R4",
+      "fingerprint": "ac37e0191fb2f2928f70ad1497035e86106a5bc9aa339334a55f65c11f97f1a4",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_mail_service.py",
+      "rule": "R4",
+      "fingerprint": "1a2a76232dc81650461c1e91f3597b96a5572d5b287aae4e822465d0d327b109",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_mail_service.py",
+      "rule": "R4",
+      "fingerprint": "dc4d882ea2eb3a1ff6a2900b39d786046cb772956c72a43f7fbc4fe82dcb62bd",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_onboarding_retry_worker.py",
+      "rule": "R4",
+      "fingerprint": "913cb3b72d4d18e4ef65f15f9e6513395301660ccbdc72ef97cb16e30798cda8",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_overview_metrics.py",
+      "rule": "R4",
+      "fingerprint": "e95b86fbd32b71828729699e6bac88dd6b3f36bb31a7580dfa72bcd796cef58a",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_overview_metrics.py",
+      "rule": "R4",
+      "fingerprint": "20f2f430af57fdbb544c39a1343ef536c97373ed4b676ae2c8816f0a3adcc666",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_overview_metrics.py",
+      "rule": "R4",
+      "fingerprint": "8bd4f30142b170137d2e92375e9eda4519e2e2e24f6c6142c263eb35f0d944dd",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_overview_metrics.py",
+      "rule": "R4",
+      "fingerprint": "a5b809af3e25512378b1cbfcc4b51fd389cc1b61b52e5e4809b4de14eb046a2a",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_provider_balance.py",
+      "rule": "R4",
+      "fingerprint": "7ee135055691c080660fbf284bb3ca5dcfc99847094234b5a74d073de185d8bb",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_provider_balance.py",
+      "rule": "R4",
+      "fingerprint": "e404cd67edf0705ccb578d3dd4ff9f37ac9d65dfd222952c4dfbc0845ecaf26c",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_provider_balance.py",
+      "rule": "R4",
+      "fingerprint": "bd182975ecd80a6b1a50cfa8a37c8b2d5d940140410b0a7020afae775ac9996e",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_provider_balance.py",
+      "rule": "R4",
+      "fingerprint": "8af7221c7b64ec7613472dcd84491016f604f4fadc65ef9612aeac997a873039",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_quotas.py",
+      "rule": "R2",
+      "fingerprint": "988116c69e9a6c170d91c125d572ded12c703a9edfdac9149e833d3cd5cd9e40",
+      "reason": "真实时钟与固定日期断言混用，待改显式时间注入",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_regression_runtime.py",
+      "rule": "R4",
+      "fingerprint": "72639c2378cd4af4bcb6a68a08b763917f8eb01a925d370dc05eb3216bb0a5bc",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_regression_runtime.py",
+      "rule": "R4",
+      "fingerprint": "427dcf76fb1ccf213fb9186d58028c21e0960ed1489e333b5c64c1d4e9cd81e9",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/frontend/identityKeyWriteForms.test.mjs",
+      "rule": "R3",
+      "fingerprint": "387857a0da6d7ecc7999583b4e612be2058c015c975bc3f9ee5e557c656be181",
+      "reason": "到期/校验字段固定日期依赖当前时刻，待改相对时间或显式注入",
+      "owner": "管理面前端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/frontend/identityKeyWriteForms.test.mjs",
+      "rule": "R3",
+      "fingerprint": "3720cda0df540a687343d1368af9476fb997171c07eec609a2ad013efe86f355",
+      "reason": "到期/校验字段固定日期依赖当前时刻，待改相对时间或显式注入",
+      "owner": "管理面前端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/frontend/identityKeyWriteForms.test.mjs",
+      "rule": "R3",
+      "fingerprint": "9f0a3665ccd2d80cb073d0e43b58833d30ab792c803c8040b1c934eafa9c4c6e",
+      "reason": "到期/校验字段固定日期依赖当前时刻，待改相对时间或显式注入",
+      "owner": "管理面前端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/frontend/keyExpiry.test.mjs",
+      "rule": "R4",
+      "fingerprint": "e519bdf6e45417fe507c1cecbb9cda73719b98a9a2fdf08eb1e6276e26273a91",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面前端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/frontend/keyExpiry.test.mjs",
+      "rule": "R4",
+      "fingerprint": "d9660f705a28463b3813fb5aaf6f2bd4969fb4ece26ab385c8a4093c0c2512b8",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面前端测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/chat_stream.rs",
+      "rule": "R4",
+      "fingerprint": "f7f742c3d0196cb1c5713a12be888ac15c485a82c6fdd4cd4039ac44d84985b1",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/config.rs",
+      "rule": "R4",
+      "fingerprint": "32776675b916938d2d01221dfe8ee60c8b8e7a39e3928dad56cd85667585473d",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/error_diagnostics.rs",
+      "rule": "R4",
+      "fingerprint": "25ef3832aff2a0c2ddee73c89c5939ccbbc2a9764adfce70eaf76af0865f5cdd",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/fault_recovery.rs",
+      "rule": "R4",
+      "fingerprint": "25ef3832aff2a0c2ddee73c89c5939ccbbc2a9764adfce70eaf76af0865f5cdd",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/fault_recovery.rs",
+      "rule": "R4",
+      "fingerprint": "ed036636cd08a83a3a5dba74a2ff457665548cce1f39b8bdf4b1e2f51171b9a2",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/identity.rs",
+      "rule": "R3",
+      "fingerprint": "8b66936bbdee897b8f1b3c862806302d8697af84d375210f46d414ace3213fc6",
+      "reason": "密钥过期状态固定日期依赖真实墙钟，待改显式时间注入",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/key_lifecycle.rs",
+      "rule": "R3",
+      "fingerprint": "209a46e7abe8a75a266d66c808260d567d57b0713ee6af67e33f6a5fdc14a0d0",
+      "reason": "到期/校验字段固定日期依赖当前时刻，待改相对时间或显式注入",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/key_lifecycle.rs",
+      "rule": "R3",
+      "fingerprint": "c594cb18cf03a9d8102d5c1d567ea61dbb7e51c544b1aeb00b138b2a5b4fc825",
+      "reason": "到期/校验字段固定日期依赖当前时刻，待改相对时间或显式注入",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/key_lifecycle.rs",
+      "rule": "R3",
+      "fingerprint": "0a4cac41cf84128b4207df9abd9fab3b684bc2f1bb86fa30a59a2edfc1fec168",
+      "reason": "到期/校验字段固定日期依赖当前时刻，待改相对时间或显式注入",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/mcp_governance_support/mod.rs",
+      "rule": "R4",
+      "fingerprint": "32776675b916938d2d01221dfe8ee60c8b8e7a39e3928dad56cd85667585473d",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/mcp_governance_support/mod.rs",
+      "rule": "R4",
+      "fingerprint": "b2c1de2b56071fa46907db85d1a8512fb9c304473803a5a58ba2510f2110187f",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/mcp_governance_support/mod.rs",
+      "rule": "R4",
+      "fingerprint": "a6fb06185c968efa432274006599c52b0cef6b16229412b352ef5bf414256e48",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/migrate.rs",
+      "rule": "R4",
+      "fingerprint": "c74a6cb00b9269b4d3c4948c8d0f434fd761ba09e2cab0a99604ae2a045251f6",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/migrate.rs",
+      "rule": "R4",
+      "fingerprint": "76278690516ba578867d429ab6035f399ef8327967df4224409ef6b39fa01ba4",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/migrate.rs",
+      "rule": "R4",
+      "fingerprint": "334bb62204f881cade0df8dd2000723be3c010aa8f21cae39f1e3d78d23ef81c",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/models.rs",
+      "rule": "R3",
+      "fingerprint": "41081ac96abcf12720bc3a51549d239737101d5212f4ed00db4c48ef89f78eff",
+      "reason": "到期/校验字段固定日期依赖当前时刻，待改相对时间或显式注入",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/provider_secret_lifecycle.rs",
+      "rule": "R4",
+      "fingerprint": "25ef3832aff2a0c2ddee73c89c5939ccbbc2a9764adfce70eaf76af0865f5cdd",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/skeleton.rs",
+      "rule": "R4",
+      "fingerprint": "32776675b916938d2d01221dfe8ee60c8b8e7a39e3928dad56cd85667585473d",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/startup_config_boundary.rs",
+      "rule": "R4",
+      "fingerprint": "32776675b916938d2d01221dfe8ee60c8b8e7a39e3928dad56cd85667585473d",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/streaming.rs",
+      "rule": "R4",
+      "fingerprint": "24944a16e01156af66aa74ac01a58a6ac76aef1ba8c4a8fcd7f922e247a08b5e",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/usage_observability.rs",
+      "rule": "R4",
+      "fingerprint": "25ef3832aff2a0c2ddee73c89c5939ccbbc2a9764adfce70eaf76af0865f5cdd",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/usage_observability.rs",
+      "rule": "R4",
+      "fingerprint": "6a9a288618a85272fdad336b1301617a7b4856d6f3e2a70875c14c5f102454b1",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/usage_observability.rs",
+      "rule": "R4",
+      "fingerprint": "90f53594df55515e4b51dc404deb8008639884866f3a98f89be95ff1150d50a9",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "数据面测试（测试工程师）"
+    },
+    {
+      "path": "gateway/tests/usage_observability.rs",
+      "rule": "R4",
+      "fingerprint": "2b2a41389a02c61fd1c4a7d89e7cf042ac334e6e4252af8d3306111f724cd789",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "数据面测试（测试工程师）"
+    }
+  ],
+  "waivers": [
+    {
+      "path": "aigateway-admin/scripts/check-usage-summary.mjs",
+      "rule": "R3",
+      "fingerprint": "8503674e140ea95a70749e19daa585a598a7f3b3b83fa37ddfb02d0202d525e6",
+      "reason": "参数校验用例固定非法日期字面量（无效月份），输入输出固定，不依赖当前时间",
+      "owner": "管理面回归脚本（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_balance_history.py",
+      "rule": "R3",
+      "fingerprint": "9c26c57862cd10cb7a46c83676d7670ee48a1e4ab794fc78654ad22075af6ee1",
+      "reason": "固定上游响应快照的 reset_at 解析与存储回读断言，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_balance_history.py",
+      "rule": "R3",
+      "fingerprint": "b3da316da2c99da3756d9f3cddcae18becc05f6b6050211fa19c795ce259ca5b",
+      "reason": "固定上游响应快照的 reset_at 解析与存储回读断言，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "a6dcd82dc5fd8bb91feb1ba048ba0e1c1e0960e034894952012d756ae8301b48",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "8b847903f4ac1cc1d60092909201ad5ad67b81e5915fb930a09841e35dc6afba",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "a1df838fc2e7e7db03e4663f7234f52346bb3d2ad52cb29868fe8bf01f9abf9d",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "24e27172b3dae750cd49ff25221da73009c2dd42351c50e4c7600728a155f246",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "c39f24b43997c787fbc069d1cd9628af5ab6e35f3e15187abb78151637dcdc82",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "7ebc8edd75dd5e57265bd2fa55ba50ed7f69771fdaafdcef9ae41fbf128a1ed3",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "7c626323eedd03e1dfe9d86f683a2ba973dcf691a9529cd1df4a102d8ad81502",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "33afcce32039f95485f7f9e164fe65ab840d4447094b28889b702399edda0402",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "0d07680f478b8fe30b5366a026e67adf815faa17aa0a2c0a63258596166f799a",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "b8e816ce64e5801da0fc7a755cb269803b4efd9a7e7d2f999b779c0573b92e85",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "fc9f0b29c4b5d43a933c4006b2c8aff1d87f2a96a533522cea75136e94812fe2",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "4c9395bf2a77500812355f63d0d86549669b29faccd27a7cf921389731b0428a",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "128c3c07cf2bcb9e380f6f0068e6ff9ea5dd26a7428de0d0f584ffb93e8d7f5d",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "5c79ac49e8fb77c613909978dbfd2c849178af85e595b4a6b0bc439973089ee9",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "92ea0cb56e67cca2114c5e0c71efc6b68d3727f61daad582928a119bc9c469b4",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "705e39b2391ffc5e323e4715e71e8c911bcce7980e352ce31a4844f92e38a6ac",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "219528c3835393dc80be1e5eab91e778e5662afda93ac31e34da818a4e20f51b",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "9c9252880fe679c6d9bb0fdfdf8b4291637ee98aac9e983aabebe16743267d78",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "74a06e641cad45ca492454134cc9cb3dc26388c54c054c6ebd802d716bd796c7",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "7d853f1d6640ece8b2fee2c7d35d89d3e98a6206e6d770bc905e8678faf59171",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "d82a70e5892e8c62b3d63e7df5cced84e538cae119ae8fbdf661a7696933f25e",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "cc091cc2c05c2abd5b07fcc503f64cf16bdd94b9a033b11a1dc320b28dd2c081",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "8629185b8ab5878b45ce45e814a7145e1b8cb52f997d42476420dd3b908d42cd",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "38dad518070d4ee78723e8254c3c025d6b7d53a2fc7e43691eca41323d06d05d",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "040544bfe081a07a742c17d6d4baf303e17e019c02fff8a80a0e6068aa23f9fc",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "d7a6a457e8ba87f9108640201826e7fffbc91a7866893792e190d37b9f28be69",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "580a7a4bb4f281a6bd3c81382dd1c6d05a3f609a3010766d5dce8dda07e7528b",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "a472f125a1064d7f1eec69b9b66419fd136a28c1a207011b1a4aae2d7c6cd5b7",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "afceb5c06ffec9e8a4f1075ff8a38e61191de1fa7aa55ec56e937d5674b32e1a",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "4e8c0e05da4cc2b5e91f16d5cb8ff6cdd3d92ba2affdc86a4cf3d227f61becf0",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "934149c307d2ab6ca0d281cb5a963dddd010dc28fa6dc7294c65570b65dc3b5e",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "dda9b1d2536cecc196d924e399a1f6e5ecad08c3176b7c937d1c422f71500010",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "dba564b6eaa43d45307e1ceaea11f4fe5689527754cabe144e940675f90843e7",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "1fd0dcbdb781b3a3972b1a9d6825de89e435b8c3bc453f288c37dc0cbdb874b9",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "2141b68aa4445b4e053bfe961545e183b8b0ddac435349ebf46b3155151e9696",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "7b098f8f8c1f0c999e786d3498092c102f211883d649c9a40a1384c2d58f20cb",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "4544dbc65fd25304ce3fb49df4bf70b146cb9988369728f8aea32db89d017c72",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "f084dbd68b654fc768bd32a1c541eead36681b18db7b9c5ce5938be8a1da1270",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "530adaec164efa24378c8715cb2a028be812cf48f2d86b8ff0029ce099ef2adf",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "f1e185cfaee680c09fe0f932389a0e23688d366e2ddf6770dc4d461562c08e4c",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "490326f8bc07542c253aa802b49232e59b1ce6e950587723f7a7b9398a8e7e74",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_billing_plans.py",
+      "rule": "R3",
+      "fingerprint": "e67478372d43dfa677a32f4fe77a9b643541a2aca4080a22718e276fc6a8e16b",
+      "reason": "套餐与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_balance_auto_refresh.py",
+      "rule": "R3",
+      "fingerprint": "c8b87217ade2848a36e592255971226ece0b14fe71b69ab2d1e747e49d665fcc",
+      "reason": "固定上游响应的 reset_at 展示字段，未与当前时间比较",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_display"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_ops_coverage.py",
+      "rule": "R3",
+      "fingerprint": "7ec06ac8aadb088db1008eead33d04d6119a261af7a4a1a45c52c29a99af7a27",
+      "reason": "缺少时区的非法到期格式输入校验，固定输入",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_ops_coverage.py",
+      "rule": "R3",
+      "fingerprint": "4f991f467667034e36d6c6437b454a5fc6f81da521b04a2b796e0d9a5943e810",
+      "reason": "缺少时区的非法到期格式输入校验，固定输入",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_prefills.py",
+      "rule": "R3",
+      "fingerprint": "c62dc460c034b2c024d0a7bb5e7c655c772edded3ad576c92945ad01bd9b8247",
+      "reason": "告警静默预填展示固定结束时间，固定输入到固定展示",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_display"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_provider_balance_query.py",
+      "rule": "R3",
+      "fingerprint": "dd97a17688b8672c8ba2b75e7948edd217b2fce1de113e9ac7d48b37e975ec34",
+      "reason": "固定上游响应的 reset_at 展示字段，固定输入到固定展示",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_display"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_provider_balance_query.py",
+      "rule": "R3",
+      "fingerprint": "16411839abcf3cf92502a0023736df73ae1cf494541f59b10d8732be5b564b74",
+      "reason": "固定上游响应的 reset_at 展示字段，固定输入到固定展示",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_display"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_chat_runtime_status.py",
+      "rule": "R3",
+      "fingerprint": "818ba0f1455a5eea5c18c06a1d713d5fbfac446975ecc0a2c9ed71f08e8d3fc7",
+      "reason": "密钥 created_at 固定历史时间字面量，到期判定字段使用相对时间变量",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "a6dcd82dc5fd8bb91feb1ba048ba0e1c1e0960e034894952012d756ae8301b48",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "8b847903f4ac1cc1d60092909201ad5ad67b81e5915fb930a09841e35dc6afba",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "6758a04a821914b375e51312e70d8e34a6e6278c55e15cc347fe8e6b63a8a7c0",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "20ace2339d45937225b2cf6de4f2230db3d0bf80d12b16409ab15cf04bbc1bcd",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "f271101346aa9081dfab78d0fcc7ae13708020b1d0efeaafba00c3189c64f0f1",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "f2824b215aa2b1e7e66e81073c2074573647b08f0386090b6f4c59ef78474de7",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "d7145ef3a360c1303d086d8bdf97c1d55c52126b85de7299d06e9df9b84479ea",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "2583e53ab8843f6fcf1d6b16e699b1cedff998eb11f56d41e5d1423ae7c27f80",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "399a2c42c630c8dff3e3a5265ddd09ecd4bb489c443f1db6a9cedb3ffd61ae47",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "12fa079e87c1164686e32757745673971468198fb1af52d78d01381163c04aae",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "83ba767ac03f436693719ba0f5eda2df39f8d2b86b52e62d6779d899da127a68",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "57bdd3e022cfcb53d18a2b4ec20e1768080289b94a47a5c3a2df01cd022e2724",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "3604eb5d586350e8167e8812a547da5520b162e58617c59fd57986dc136ea4b1",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "87b34a5d0b6c8d2d361d4df1f35ebcd42b5172fb1db2eda15295c17d02ee2bfe",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "ff22baec3f3cc0a38996d0db3fcba08458a6223dcc42cfe93306289defee2774",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "65b6d78a589f30a3c8ec81f34561f25bceebdb5080229ea8d4a0c811dfa72908",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "c7e6e6872bafe432076af37dcd7e635581d44bfcec3fd25a6e75a7733b476e67",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "1237f6679e4337869e102db6ea3923fd9f3f96410dfe7ef0aa979b3a6540a600",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "5c9f8d3b8592aee8c890eea68214303caf8d09953f77a320d317f03250d3a5a0",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "e91909ec2596579d0c161449f544578680a7ecf2702e6c28125ea0c69a923248",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "43de9f494eba8c5f502b507046d9a73d5d884b5bae10a7c37d970602a7d110a0",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "b8587b181da6d7479c2d64112940c2ccb450140b7f5aeee82d0a11acc39f8071",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "fd16a93df767ad095383afacc12a7da0157f284aa83b243ea0009175bc603dfb",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "a4cb5112fc114b9dee138c8f4521c17a61d203ce345f100ba7a68875a38cb6d4",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "a8a0e7ec4a9cd56e8228604f42be25b0840f0414f93cb222bd6f714278428769",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "eeb5a687fdd8982d6023394295eafe1a1f3eb2fe8f517d1fc370306ac4b10595",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "bef8fcb60d9a801c069273e766e4bd86955fc8d62fbbd95c13af21ec4f179b6a",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "07b7d25577ce17da22da78bac6abc944d31121b26a9e8e5711802b074c4a8c77",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "a7aa503891bcc13283fc8d043f1b1583fae36865189262ebc264045b6c5d36c9",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "a85322ac27e68a822556eabcecd874d98ee4fcb53177c7692fd73433f2330d36",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "442081ebd8d5f57cb888f1c7f35ca6ba83932fea53761884eb9bd8e12ca2cf3d",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "02bd763cf971d7901bc4bcd79617fc08f9a083f705586cadfe465ccc31b83c36",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "0c2fc6af3db6fb37e2d090a8a653e420abb5582284397bc913367f89a3e8a549",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "6bc70f5e88ce34aedf2b707fcf96ae46b87aa81e5eab49c0b8ea3961c4422967",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "1a3d0ab041bbf82b6cb785ed8500d8c8cc6e42573e46f370fbd43724bcfd3115",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "de8de5ad416543d59795cf20edfce38848b962f8db3f11a2df11db9566968f0c",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "f14cf91085594151a34202c2043b56d9dbab2f015aacf5227fcda790cc7e5423",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "c791acf4100b1a7ab5db59ce504fa43290d3a2f4c984c32b334e46d0b433c2b8",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "b2dd8fcd95ea82e7ebda7d8944bd36f2e4594afa17f5befdf4dbe666d301911e",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "0028104ff9aef28a404d5b0eb92e642852899d71f30ca809e8c5cc36117f3e63",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "f605dc4b0121243ef4e5a5679164f5158b41e91e1ba837df7f7a1d5569e3959c",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "888e72d3ccd1d50f69bdb8af7de5c04b3855972ba11b2bb162bc8441d6d66612",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "402e6da8ca40d42146130c2efc7ec49847dfa95c9151488617a76eb9949d345e",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "30661f5e58f152b5989db0c65ea1329b20791487d1714d10253d2911debb1d5a",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "d1c80885291282977355f7f6f347407e056ce273f7dfb6d029601fe9bf8aff0b",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "51497f47a292b2769f2b974b022d16099abcde373838f04bff742fbc8519ac48",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "d3e76d43c75051e94e2400bf01a82c4ce831a3ea4fcdb1849c60c35a09cad05b",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "34515003c8874f9cbed7999b3dee86c7d567cb58e9753b77ac8aa78c74ef19d8",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "7a09340e62f224cc53057253351b618ef4be80b2801cdb83791bd32b6bb6a8bd",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "499ca73c095510d1a973900f27f46cb5926b3864fd342541b00068abbef270bd",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "63cd8de9421b79a038eae9ab56b331a8c12460243b9e9ac5c542a5e9c7861557",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_credit_packs.py",
+      "rule": "R3",
+      "fingerprint": "a30621371d3c5d973608be49aa8eeccde5b05dff5357a4cfb03dbf038562888e",
+      "reason": "积分包与定价纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_dual_line_write_coverage.py",
+      "rule": "R3",
+      "fingerprint": "ad253271c67aca99f16325bef27b00a7073dd6855810b0e94a76befe30a54962",
+      "reason": "写操作与告警静默固定输入校验样例，输入输出固定，不依赖当前时间",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_dual_line_write_coverage.py",
+      "rule": "R3",
+      "fingerprint": "b783028430e7b8e1d2ea12b0dafd882f98795c2c6ee43057f153ccfbe1cd4c0f",
+      "reason": "写操作与告警静默固定输入校验样例，输入输出固定，不依赖当前时间",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_dual_line_write_coverage.py",
+      "rule": "R3",
+      "fingerprint": "f52588dc9c9097736ff128bfb845629b079c212270682b054ceac90388160031",
+      "reason": "写操作与告警静默固定输入校验样例，输入输出固定，不依赖当前时间",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_dual_line_write_coverage.py",
+      "rule": "R3",
+      "fingerprint": "8a996903c9a29c2a0b8870f526f9fc0cf926f97f9aecb1f798c1220917f87b61",
+      "reason": "写操作与告警静默固定输入校验样例，输入输出固定，不依赖当前时间",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_form_chat_parity.py",
+      "rule": "R3",
+      "fingerprint": "36e61943df3725ad8d4e12e792a5cbb9cd717a81cf3e3e1790cbb2c5e80d1a10",
+      "reason": "缺少时区的非法到期格式输入校验，固定输入",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_identity_key_write_forms.py",
+      "rule": "R3",
+      "fingerprint": "8c5a4203d11746f05a2776bd2ae1505f5a711a8b4ee63b827e2096bc2633a425",
+      "reason": "密钥预填展示固定到期值（固定种子数据回显），不依赖当前时间",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_display"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_identity_key_write_forms.py",
+      "rule": "R3",
+      "fingerprint": "4eb9993ddf3316c66bd4d71b40c3ae3f22da5af89ae5c2fe4dae0e9393fe8789",
+      "reason": "密钥预填展示固定到期值（固定种子数据回显），不依赖当前时间",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_display"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_identity_key_write_forms.py",
+      "rule": "R3",
+      "fingerprint": "533f3bd589e8ad3bb4b52cce00144cb01a8eaffe6f90f6967e2721e528ac26b4",
+      "reason": "密钥预填展示固定到期值（固定种子数据回显），不依赖当前时间",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_display"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_identity_key_write_forms.py",
+      "rule": "R3",
+      "fingerprint": "80ed95dff838c62b00bb0e27fa598c24713e06a5ad5ec08f2a9db5e3d9d8bd8e",
+      "reason": "密钥预填展示固定到期值（固定种子数据回显），不依赖当前时间",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_display"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_identity_key_write_forms.py",
+      "rule": "R3",
+      "fingerprint": "dfbc4fa3b16d1c1fa03872d4991375ab8d49b3bcc60f097a32ce86f5955315b4",
+      "reason": "密钥预填展示固定到期值（固定种子数据回显），不依赖当前时间",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_display"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_key_expiry_245.py",
+      "rule": "R3",
+      "fingerprint": "dc4c98f071ce63454521452c264f52aa2352506c5a7a0b245c9cef047a061796",
+      "reason": "密钥 created_at 固定历史时间字面量，到期判定使用相对时间变量",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_kimi_subscription_models.py",
+      "rule": "R3",
+      "fingerprint": "bdd2b81bcbb68a689fd395ebe0a0e8a05fbb07fa694e18846c12221bada6876c",
+      "reason": "订阅模板与套餐发布固定 effective_from 输入样例，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_kimi_subscription_models.py",
+      "rule": "R3",
+      "fingerprint": "800270325582817982778a7558018bb2ca51fe25d9751e3305add1c143ab1f19",
+      "reason": "订阅模板与套餐发布固定 effective_from 输入样例，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_kimi_subscription_models.py",
+      "rule": "R3",
+      "fingerprint": "f62371d6bfb091d1d6218f26593c6ca87e6586505533a6ba4935bc56c24d1ae6",
+      "reason": "订阅模板与套餐发布固定 effective_from 输入样例，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_kimi_subscription_models.py",
+      "rule": "R3",
+      "fingerprint": "59c488deaf7c839a3017fd67384310cd913ed52e85e1b62d0260ac2734df55eb",
+      "reason": "订阅模板与套餐发布固定 effective_from 输入样例，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_kimi_subscription_models.py",
+      "rule": "R3",
+      "fingerprint": "54ccbf6f34b13c52c48cd3a6affdda3b5ceab45190ea71060f7781e222ab00ed",
+      "reason": "订阅模板与套餐发布固定 effective_from 输入样例，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_mail_service.py",
+      "rule": "R3",
+      "fingerprint": "eba9eb6390a5fd984f3f56a579661b9fe5ebc95f391d82ae77a62459cd404ab8",
+      "reason": "邀请邮件模板渲染上下文固定 expires_at 文本，纯展示输入",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_display"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_onboarding_templates.py",
+      "rule": "R3",
+      "fingerprint": "eba9eb6390a5fd984f3f56a579661b9fe5ebc95f391d82ae77a62459cd404ab8",
+      "reason": "引导邮件模板渲染上下文固定 expires_at 文本，纯展示输入",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_display"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_prices.py",
+      "rule": "R3",
+      "fingerprint": "a29648d87b544c536a9bd0d28158511a0932c549f1919c262a4261eb94e92c07",
+      "reason": "价格状态与表单校验纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_prices.py",
+      "rule": "R3",
+      "fingerprint": "c88bf2189e6d52879561871ef6786db00e6f11b4497cb0221e8fda1a3a37519d",
+      "reason": "价格状态与表单校验纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_prices.py",
+      "rule": "R3",
+      "fingerprint": "7174a12d701c698ca1fbfacaa66240653731a0265160c8817d69eb81f543989d",
+      "reason": "价格状态与表单校验纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_prices.py",
+      "rule": "R3",
+      "fingerprint": "f205600c108549f001dffd95257dd2a70b37731ef5bd400dd8f49874a36da99b",
+      "reason": "价格状态与表单校验纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_prices.py",
+      "rule": "R3",
+      "fingerprint": "2364e1e6955ebf7671b019566852f86fff145bb75451beb79c9da28941ffbe60",
+      "reason": "价格状态与表单校验纯函数显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "6a5aaa975c44fb7f422cdc2a34a6873d2cfd962e553bbb5dbd43f3bd85edc062",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "aeb2f1b69e19ffeec11365ed148c5605db2aeb5d8bae364c35f4ca411fda2162",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "e0d6f1042514265908299fb3be6b5ae168e487e707e9f48443be75fd74ed7b75",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "93f85bd711ca27ddd5d18d17361ea150cfe3402d80e6b06dfdda2be3ef2226bb",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "2327d6392b6a7b6e7e26af70f344177a219dc20038737cf1e213ec7b1f76792e",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "dfbc2a659195cf8fee638e9a3517f10b2f3dc753d52ac4508d41b12835f37427",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "0e5e50c9d5bdbb20684806c1965b4627780cf17f5930d12bf6c9b55b0f56f175",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "0f708cb029d504bed6408ab1e9330ba0d8d43f2374f764d21c361712ee14ce79",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "91bf8a9a8f45dd671bb8b9199d1f041d0685dab39a12eb2a6c56cfa3ccb536b3",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "edf102a5659b57600fca724f1b201912f08378c857db4705282870fba0ed8377",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "ff3c5366a01a4153205fb6d8d009e83b5b41392fed70a91ee5c9f91f108c5398",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "0dda4cb524103b6b8fb760829b7b1ea7272ce303ecf19fa31a94d5530fda2d07",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "23dfd211cb4540d9dac9e6600cb2858c7ea62e87939315683fef2b00c7c9c520",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "4d40f555cc8fbf2345193ac946eff8c025ed20a5be81c92d546dde70a26120a7",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "212b9036437fc98d838294d3c6572902aca96b07b43af20a72d4655ecfcd4aa9",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "31dd6e273c37b1db33fded5c1fd9e2431ea0e6ca235b987644b75f50c44c8dfa",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "df8a3a57f4266dfa7b735b5030f911dd85a72232fd22945f8d16a8c65e1520ad",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "e5d950f2f279ccc50fe26916bb38f800e4fb4e777b4c7df534bfabb3293d8ce5",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "eae862b529d77e8e6856836bad65a28da36f87ad3e135b37c396085b0e3f0523",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "16aef787fe615f702ed221c5083acf0634af3971f20247ea072588ddd52a6dd4",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "6bffd0c96c1105508bda9936356359ec986b3d1451878a3f5de90ca516377756",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "5213a380d6ed09d27274d4935c256ca938843185fc4a50184b2817a3973b392b",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "5fe5f616f5d0cb9d42a3bd361c9c737180511879cc0e7e216adca1a695392ddc",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "355d7be5dc5c4048b657780064a8f400892002ef0595ee4ef996950878beb7a4",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "930a329aef82b16065b87ea0e6567e102c2eb0b1b784d2273a276e97a32ed6e7",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_drafts.py",
+      "rule": "R3",
+      "fingerprint": "d3262e1aadc82b9ac85e25b0c6b6fa2bb1b27c02627fd343ec18aed35c4612df",
+      "reason": "定价草稿解析显式传入固定 now，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_simulate.py",
+      "rule": "R3",
+      "fingerprint": "a6dcd82dc5fd8bb91feb1ba048ba0e1c1e0960e034894952012d756ae8301b48",
+      "reason": "计价试算显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_simulate.py",
+      "rule": "R3",
+      "fingerprint": "d21e36ae1105a0d21d87c981a264c460a2bbc74527059702f8a404a5a5da72a5",
+      "reason": "计价试算显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_simulate.py",
+      "rule": "R3",
+      "fingerprint": "069efa51a2aa7c86ce4e296cba8fc8a272a1dcf5c55974bc0dcf8921068c93de",
+      "reason": "计价试算显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_simulate.py",
+      "rule": "R3",
+      "fingerprint": "cdc825f20adac1b71f7ddef7fa432bea2bb0df3c4baa35df4bd5d611b4cb2c60",
+      "reason": "计价试算显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_simulate.py",
+      "rule": "R3",
+      "fingerprint": "4eb89258f9aa2c16f29977a30f57dddfe5f2dca63ebbabb816fb62539899630a",
+      "reason": "计价试算显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_simulate.py",
+      "rule": "R3",
+      "fingerprint": "8902a610c27930d0bd872382753e1d3677d997a4b8446b5a6978a179cbc86fb7",
+      "reason": "计价试算显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_simulate.py",
+      "rule": "R3",
+      "fingerprint": "f133477185cc65e594b2c8c08f19490ff99da4d49f815c0e711fb893c9dada9f",
+      "reason": "计价试算显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_simulate.py",
+      "rule": "R3",
+      "fingerprint": "96af02ca0eecfe35915e248d8d8a268afb20c0bcbfb41169f4e09f87cb4222ed",
+      "reason": "计价试算显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_simulate.py",
+      "rule": "R3",
+      "fingerprint": "1691ff10572bf46122991b22c7559112eb58c469fd714a54a0015340c3b59612",
+      "reason": "计价试算显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_pricing_simulate.py",
+      "rule": "R3",
+      "fingerprint": "56e2b380564b5377e42fa0e5946a98f27b86f5a00bc9f62a898f031a3a8e8998",
+      "reason": "计价试算显式传入固定 now 与固定生效区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_subscription_lifecycle.py",
+      "rule": "R3",
+      "fingerprint": "371cbd32f62341fa802cd54faa3230a4d8401bf4d0f2b07a0298af6f18d77130",
+      "reason": "订阅生命周期纯函数显式传入固定 now 与固定起止区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_subscription_lifecycle.py",
+      "rule": "R3",
+      "fingerprint": "1f4780d9b69aa3044b0f0da62a7a39f8d8b58c9257de3511292e8664acd18809",
+      "reason": "订阅生命周期纯函数显式传入固定 now 与固定起止区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_subscription_lifecycle.py",
+      "rule": "R3",
+      "fingerprint": "324afb386fc2a8b6c6d8cf073e727337a10cd87a1d2844a8ec823c5f4ee38aa0",
+      "reason": "订阅生命周期纯函数显式传入固定 now 与固定起止区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_subscription_lifecycle.py",
+      "rule": "R3",
+      "fingerprint": "d615a373e0dd9a9a39054ceeb21f0cce98aad3c6321f47c818566e3399465d12",
+      "reason": "订阅生命周期纯函数显式传入固定 now 与固定起止区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_subscription_lifecycle.py",
+      "rule": "R3",
+      "fingerprint": "0c793f867bf4273de0297586d48202761f33b582be7c45a5e5ef12cb38655443",
+      "reason": "订阅生命周期纯函数显式传入固定 now 与固定起止区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_subscription_lifecycle.py",
+      "rule": "R3",
+      "fingerprint": "09486d1d5450ec83be77f88c813b4fde085d04a3375563e54a03aca8b02c7d71",
+      "reason": "订阅生命周期纯函数显式传入固定 now 与固定起止区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_subscription_lifecycle.py",
+      "rule": "R3",
+      "fingerprint": "949fe83eef621971ee5a9096cfa82356593bcf66eec1c5c9193db8cd921ec017",
+      "reason": "订阅生命周期纯函数显式传入固定 now 与固定起止区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_subscription_lifecycle.py",
+      "rule": "R3",
+      "fingerprint": "eec8e02f2eb0c376449054240e5d1f3ad6949af221cd04858b33b254ef344ff8",
+      "reason": "订阅生命周期纯函数显式传入固定 now 与固定起止区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_subscription_lifecycle.py",
+      "rule": "R3",
+      "fingerprint": "01e721ce067c6e70ac7cd211bce792d3c8baef678a1d2cbd277fb90ca961be58",
+      "reason": "订阅生命周期纯函数显式传入固定 now 与固定起止区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_subscription_lifecycle.py",
+      "rule": "R3",
+      "fingerprint": "5d4be0c346c693fe994f8f5b08ad953659dd9543d175bbcf5bccc58afd1107fc",
+      "reason": "订阅生命周期纯函数显式传入固定 now 与固定起止区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_subscription_lifecycle.py",
+      "rule": "R3",
+      "fingerprint": "6cd24414025cf0e8d53ff32acdc38b665ddddb68f73807e9394fb707fb050403",
+      "reason": "订阅生命周期纯函数显式传入固定 now 与固定起止区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_subscription_lifecycle.py",
+      "rule": "R3",
+      "fingerprint": "052d922672647e7dfaf725a6f232118ba44ddaad8f7a80c533368856fe4d214f",
+      "reason": "订阅生命周期纯函数显式传入固定 now 与固定起止区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_subscription_lifecycle.py",
+      "rule": "R3",
+      "fingerprint": "d50e9d99a0cd279c9b5f2a79f661a344e1d44c465f80f1c55c0620026cc679a7",
+      "reason": "订阅生命周期纯函数显式传入固定 now 与固定起止区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_subscription_lifecycle.py",
+      "rule": "R3",
+      "fingerprint": "4b9abfbd8c7de22f85c972d5975de384b168c88581409fb5cdd4fbdd82abff94",
+      "reason": "订阅生命周期纯函数显式传入固定 now 与固定起止区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_subscription_lifecycle.py",
+      "rule": "R3",
+      "fingerprint": "5fc005bad96df8e230f6bcdf6aac5129c1bf55a321d97ed66ed806140ca428d6",
+      "reason": "订阅生命周期纯函数显式传入固定 now 与固定起止区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_subscription_lifecycle.py",
+      "rule": "R3",
+      "fingerprint": "a058cc5fef80bea765b7f11192cdfdcda0bcbec463ba38bf09fcb410bbcc7e8e",
+      "reason": "订阅生命周期纯函数显式传入固定 now 与固定起止区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_subscription_lifecycle.py",
+      "rule": "R3",
+      "fingerprint": "3d3c6026c58b6023fb92433694f8a6d02705f2c0a6608470f4afd0f0182f357c",
+      "reason": "订阅生命周期纯函数显式传入固定 now 与固定起止区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_subscription_lifecycle.py",
+      "rule": "R3",
+      "fingerprint": "288ce27370aecfa873fad277179d212ad7c718f946f9296ef869da663996124a",
+      "reason": "订阅生命周期纯函数显式传入固定 now 与固定起止区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_subscription_lifecycle.py",
+      "rule": "R3",
+      "fingerprint": "35a2dfd2eb9f151b367cb2fe34bdb1e6f9ba3583ff95d023f62c0ce9708a3f19",
+      "reason": "订阅生命周期纯函数显式传入固定 now 与固定起止区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "822f4b5168c66748664285653bfecb38c015d5364b1f18b3dd8b4ebaba70f023",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "657fc14037ccbba0ddb5d9546183ed13c2d69ef78ba9f33f3154353c525bc269",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "ec879c2afebf2952c30ddab195fc48588b62cbc836bf41ce2925439eeceecbe8",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "5330c86089a77ded6464341a90ecfa83bbc029110693aa2fa5f11c2867c7b494",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "c26aa5e82478c782209abfe6e7d4a02d317f02e1a8563eda4daf5006a4004f6e",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "00630162953797865b71b8dc613a9268e7a2f3a2dce41a3a1324ba4488248320",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "caa445b9a823593f18b2773d2769cfaef7afbaa40b165a3a4a459128c5395bce",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "5936990922ffe70e88480755389eb65094d57f893ae694dfca556501afde2d34",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "8a5e739d26717b1cb20ffc83eb836390475b75c7f9e41cb0a8ac81c4981c793f",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "03b27e42158597c8a3ff86e6c690d35985edd3ee671c7129c16d98829b1dca5b",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "f99a2b51ca3da7939a04357c7938121f2591c11b37a4bfc761837f5a02450010",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "ee6d065b2f2cd99895e8ef6af0d717a984dd0b581df7b7090e5dfe75a356f5d4",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "114799b002845578854e4d8dd68625ae3a81508e2160aadc8a3fbaa0b44e7947",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "45b061a54ef3691405dd38ad0b05667fa5a4f893bc77fbf89caa979315b60fa3",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "d20f297a2027925cdc429d8249feabcd2df7fc84e8e70b852b9b1020206faa93",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "cff886836aa6aed20b51ac03c7d737516f7fcbf83c289b273a88d9c1a23e0985",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "daaf531ce720654a2360a2110f803e9bc7cbeda71928decad29947ea3b634e6c",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "1ca774c744caa89966f3eaed5c72ecb628ac5d954ef65d062eddab4b98f013e8",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "f99cb8a50db02709bc00fcbc1d2de8bfc9f1bd2a3ffe87de38c3d6861a32303a",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "1837a8d4b4c5905b506df66f49ba5b3a41c009825626729b01ee636df4d5aa23",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_summary.py",
+      "rule": "R3",
+      "fingerprint": "3bd82d9ff80ef5cd1aad8cee50903d3a811d54d7c8b3cf07e9a054a3b0651133",
+      "reason": "用量汇总纯函数显式传入固定 today 与固定日期区间，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_timezone_auto_rebuild.py",
+      "rule": "R3",
+      "fingerprint": "e4752bc46d1e92c52bc463b5339cbead26c82664dcca6baf2d8c62fa509e8650",
+      "reason": "用量聚合接口固定起止日期输入与固定种子数据，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_timezone_auto_rebuild.py",
+      "rule": "R3",
+      "fingerprint": "255ed9e1da8eb15c4b30ace3546e9ea71f73961004f35daa181edcaf22ae3341",
+      "reason": "用量聚合接口固定起止日期输入与固定种子数据，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_timezone_auto_rebuild.py",
+      "rule": "R3",
+      "fingerprint": "455c545e3faaaca81325d2a1341fdde59cf8d740803101cb9f7380c446d13ec1",
+      "reason": "用量聚合接口固定起止日期输入与固定种子数据，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_usage_timezone_auto_rebuild.py",
+      "rule": "R3",
+      "fingerprint": "204aa98970a7fb080d340803974519dbe1f66d18244acf4f99a5515d5c05fca6",
+      "reason": "用量聚合接口固定起止日期输入与固定种子数据，输入输出固定",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/frontend/chatFormOps.test.mjs",
+      "rule": "R3",
+      "fingerprint": "12e3351a1c430acbb0e3891c6b703f1721e88f1d70d94982e16027eec483c62a",
+      "reason": "对话表单操作纯函数固定 expires_at 输入与期望输出",
+      "owner": "管理面前端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/frontend/chatFormOps.test.mjs",
+      "rule": "R3",
+      "fingerprint": "abcd3fe910a52f3872cdd0e37bdc68380e5e74ea64b645ed5fc8cd7cc58f8150",
+      "reason": "对话表单操作纯函数固定 expires_at 输入与期望输出",
+      "owner": "管理面前端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/frontend/chatFormOps.test.mjs",
+      "rule": "R3",
+      "fingerprint": "fdd99809391e5d4bc220d5d1144d0c6e6e1181092d88b69cb54b29c6eafbbe19",
+      "reason": "对话表单操作纯函数固定 expires_at 输入与期望输出",
+      "owner": "管理面前端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/frontend/chatFormOps.test.mjs",
+      "rule": "R3",
+      "fingerprint": "2bd6a1cc5db992f9bee6b3a1debc2dee95ff1d65b0fca3cc11391c8c56bded8f",
+      "reason": "对话表单操作纯函数固定 expires_at 输入与期望输出",
+      "owner": "管理面前端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/frontend/chatFormOps.test.mjs",
+      "rule": "R3",
+      "fingerprint": "091868baeeff14cd6b605edf0001989380dd5c30a3c87f5b3b9d8d1a1d2a4be7",
+      "reason": "对话表单操作纯函数固定 expires_at 输入与期望输出",
+      "owner": "管理面前端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/frontend/chatFormOps.test.mjs",
+      "rule": "R3",
+      "fingerprint": "abf1b306c9dd1ddda4aa8e9099ad2d36570720e53da019bea97eca350aa89ccd",
+      "reason": "对话表单操作纯函数固定 expires_at 输入与期望输出",
+      "owner": "管理面前端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/frontend/dualLineWriteCoverage.test.mjs",
+      "rule": "R3",
+      "fingerprint": "bf83dba74eb4f1f0a29de8afe8f72687a0ba6fe252c91eec9f056c2c96d29344",
+      "reason": "双线写覆盖表单固定 expires_at 样例输入与期望输出",
+      "owner": "管理面前端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/frontend/kimiSubscriptionModels.test.mjs",
+      "rule": "R3",
+      "fingerprint": "4797d90e7b7311991150aa105ce19806889cbca21ab7231858cdb9dd0ef46eec",
+      "reason": "订阅模板固定 starts_at 输入与期望输出",
+      "owner": "管理面前端测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "aigateway-admin/tests/frontend/providerBalance.test.mjs",
+      "rule": "R3",
+      "fingerprint": "caa2c4700401a835aa132f3c9b16d0b7aefb8c4ec27d54415d2eb82425aa1a87",
+      "reason": "余额额度固定 reset_at 输入与展示格式化断言",
+      "owner": "管理面前端测试（测试工程师）",
+      "category": "fixed_input_display"
+    },
+    {
+      "path": "aigateway-admin/tests/frontend/providerBalance.test.mjs",
+      "rule": "R3",
+      "fingerprint": "8027bdabde6dc6c53c537d472102fd7911ef3ae458bde818a44228efdcd32e32",
+      "reason": "余额额度固定 reset_at 输入与展示格式化断言",
+      "owner": "管理面前端测试（测试工程师）",
+      "category": "fixed_input_display"
+    },
+    {
+      "path": "aigateway-admin/tests/frontend/providerBalance.test.mjs",
+      "rule": "R3",
+      "fingerprint": "1ef56ea0c6dde113fed0e72e5140cd53a1f69e28387a5da826d09c43647b6e5e",
+      "reason": "余额额度固定 reset_at 输入与展示格式化断言",
+      "owner": "管理面前端测试（测试工程师）",
+      "category": "fixed_input_display"
+    },
+    {
+      "path": "aigateway-admin/tests/frontend/providerBalance.test.mjs",
+      "rule": "R3",
+      "fingerprint": "f33881fc75fbda2d1e136a7de91202b51827178ca525fc31c6b14645d4b59cdf",
+      "reason": "余额额度固定 reset_at 输入与展示格式化断言",
+      "owner": "管理面前端测试（测试工程师）",
+      "category": "fixed_input_display"
+    },
+    {
+      "path": "gateway/src/balance/parsers.rs",
+      "rule": "R3",
+      "fingerprint": "37e3ce3cb3a0f84f740bcf3019d79bba10122b619a9fab083e7c9014fe50d227",
+      "reason": "余额解析器固定输入与固定输出断言，无真实时钟参与",
+      "owner": "数据面测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "gateway/src/balance/parsers.rs",
+      "rule": "R3",
+      "fingerprint": "8d8ceb4a8e50d7eb01440575f52d50d38bf9348f33bf19c720657e760e82785c",
+      "reason": "余额解析器固定输入与固定输出断言，无真实时钟参与",
+      "owner": "数据面测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "gateway/src/balance/parsers.rs",
+      "rule": "R3",
+      "fingerprint": "7764306b2f469afb8175f3502e1fe4c715463a9381ae6909a03ab9f6913a04f7",
+      "reason": "余额解析器固定输入与固定输出断言，无真实时钟参与",
+      "owner": "数据面测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "gateway/src/balance/parsers.rs",
+      "rule": "R3",
+      "fingerprint": "8a5a5c5a768eaa32c68dbb1b4d500225ea134b6e9a4d37f6e3cdaef25ea8ef9b",
+      "reason": "余额解析器固定输入与固定输出断言，无真实时钟参与",
+      "owner": "数据面测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "gateway/src/balance/parsers.rs",
+      "rule": "R3",
+      "fingerprint": "1a1d317db733ded6aaf8dc1966dca1fe9c5b2c5abbcdc5978d5b3983f0f9d8ca",
+      "reason": "余额解析器固定输入与固定输出断言，无真实时钟参与",
+      "owner": "数据面测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "gateway/src/balance/parsers.rs",
+      "rule": "R3",
+      "fingerprint": "046d9dcfb686cb9746cb519a18bc9ee00e0d8e1040b7828206dfc9fbe1c39436",
+      "reason": "余额解析器固定输入与固定输出断言，无真实时钟参与",
+      "owner": "数据面测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "gateway/src/balance/parsers.rs",
+      "rule": "R3",
+      "fingerprint": "5af3c45f8b1c8a6485bdf372ddadf73f35aea0234ecadd8342afb6ec6a00fc44",
+      "reason": "余额解析器固定输入与固定输出断言，无真实时钟参与",
+      "owner": "数据面测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "gateway/src/balance/parsers.rs",
+      "rule": "R3",
+      "fingerprint": "ee22eba8b739b8a71345c2fe72e835361f6b3cad97e612b3df11caea72b62624",
+      "reason": "余额解析器固定输入与固定输出断言，无真实时钟参与",
+      "owner": "数据面测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "gateway/src/balance/parsers.rs",
+      "rule": "R3",
+      "fingerprint": "e38f25050f95b2bd6bce983d410204b212c08f4830a02aca835f90c835473722",
+      "reason": "余额解析器固定输入与固定输出断言，无真实时钟参与",
+      "owner": "数据面测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "gateway/src/balance/parsers.rs",
+      "rule": "R3",
+      "fingerprint": "70e06e7989aae51316ccf8b02b43f2631932cee716bfe10efa3446cfe8ba5e6e",
+      "reason": "余额解析器固定输入与固定输出断言，无真实时钟参与",
+      "owner": "数据面测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "gateway/src/identity/store_sqlite.rs",
+      "rule": "R3",
+      "fingerprint": "cf329b7013a5df655ca5cd5e47b8f18033e0fc27fb342cfd629a232daaa57962",
+      "reason": "SQLite 密钥读取固定 expires_at 列值回读断言，无真实时钟参与",
+      "owner": "数据面测试（测试工程师）",
+      "category": "fixed_input_parse"
+    },
+    {
+      "path": "gateway/tests/identity.rs",
+      "rule": "R3",
+      "fingerprint": "5a6207a921ab5fdc6571c148e8e0cc6bc7c8de7146bbd5c83cf12ed940ce263e",
+      "reason": "缺少时区的非法到期格式输入，固定输入解析失败断言",
+      "owner": "数据面测试（测试工程师）",
+      "category": "fixed_input_parse"
+    }
+  ]
+}

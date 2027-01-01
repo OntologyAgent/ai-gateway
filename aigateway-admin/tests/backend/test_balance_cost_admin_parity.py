@@ -131,7 +131,7 @@ def _quota_pool(
         "limit": limit,
         "used": used,
         "remaining": remaining,
-        "reset_at": reset_at or _iso(_now() + timedelta(hours=5)),
+        "reset_at": reset_at or _iso(_now() + timedelta(hours=5, minutes=30)),
         "unlimited": False,
         "state": state,
     }
@@ -153,7 +153,7 @@ class BalanceCostAdminBase(ChatErrorClosingBase):
             ("nobalance", "无余额模板", 1, "nobalance"),
         ])
         # 成功信封/快照时间取相对现在过去的秒，避免与失败分支写错误快照的当前秒撞 (provider_id, fetched_at) 唯一索引。
-        self.fetched_at = _iso(_now() - timedelta(seconds=5))
+        self.fetched_at = _iso(_now() - timedelta(seconds=45))
         self.gateway_calls: list[dict] = []
         self.presets_calls: list[dict] = []
         self.call_lock = threading.Lock()
@@ -1064,7 +1064,7 @@ class BalanceCostAdminParityTests(BalanceCostAdminBase):
         self._set_providers([("deepseek", "DeepSeek 主号", 1, "deepseek")])
         now = _now()
         self._seed_snapshot(
-            "deepseek", _iso(now - timedelta(hours=1)), snapshot_id="snap-1h",
+            "deepseek", _iso(now - timedelta(hours=1, minutes=10)), snapshot_id="snap-1h",
             remaining="10.00", total="50.00", quota_pools=[_quota_pool(used=30, remaining=70)],
         )
         self._seed_snapshot(

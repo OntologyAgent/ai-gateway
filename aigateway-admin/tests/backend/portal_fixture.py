@@ -23,7 +23,9 @@ HASH_A = hashlib.sha256(b"sk-portal-a").hexdigest()
 HASH_B = hashlib.sha256(b"sk-portal-b").hexdigest()
 HASH_NULL_ORG = hashlib.sha256(b"sk-portal-null").hexdigest()
 
-UTC_TODAY = datetime.now(timezone.utc).date()
+def utc_today():
+    """按调用时刻取当前 UTC 日期，避免模块加载时固化日期随跨日漂移。"""
+    return datetime.now(timezone.utc).date()
 
 
 class FakeGatewayResponse:
@@ -245,10 +247,11 @@ class PortalTestBase(unittest.IsolatedAsyncioTestCase):
             INSERT INTO usage_meta VALUES ('day_offset_minutes', '0');
             """
         )
-        today = UTC_TODAY.isoformat()
-        d6 = (UTC_TODAY - timedelta(days=6)).isoformat()
-        d7 = (UTC_TODAY - timedelta(days=7)).isoformat()
-        d3 = (UTC_TODAY - timedelta(days=3)).isoformat()
+        today_date = utc_today()
+        today = today_date.isoformat()
+        d6 = (today_date - timedelta(days=6)).isoformat()
+        d7 = (today_date - timedelta(days=7)).isoformat()
+        d3 = (today_date - timedelta(days=3)).isoformat()
         daily = [
             (today, "org-a", "internal", "p-a", "", "k-a", "m-alpha", "p-a", "e-alpha-chat", 200, 5, 0, 0, 50, 20, 0, 0, today + "T08:00:00Z"),
             (today, "org-b", "external", "p-b", "", "k-b", "m-gamma", "p-b", "e-gamma", 500, 7, 7, 0, 70, 30, 0, 0, today + "T09:00:00Z"),

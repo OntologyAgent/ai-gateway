@@ -583,7 +583,7 @@ class KeyIssueOnceTests(PortalTestBase):
             self.assertNotIn(SECRET_SENTINEL, text)
             self.assertNotIn("key_hash", text)
 
-        listed_tool = chat_tools.tool_list_keys({})
+        listed_tool = chat_tools.tool_list_keys({}, self.ctx)
         self.assertTrue(listed_tool.get("ok"), listed_tool)
         tool_row = next(row for row in listed_tool["keys"] if row["id"] == "vk-244-chat")
         self.assertEqual(tool_row["key_prefix"], "agw-t2-2440")

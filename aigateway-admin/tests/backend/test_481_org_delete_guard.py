@@ -751,6 +751,46 @@ class OrgDeleteGuardTests(unittest.IsolatedAsyncioTestCase):
         for needle in SENSITIVE_NEEDLES:
             self.assertNotIn(needle, text, f"{label} 不得泄露敏感字段或哨兵：{needle}")
 
+    def _assert_no_identifiers(self, text: str, needles, label: str = "") -> None:
+        leaked = [needle for needle in needles if needle and needle in text]
+        self.assertEqual(leaked, [], f"{label} 不得出现可见范围外可识别标识：{leaked}")
+
+    def _seed_audit_row(
+        self,
+        change_id: str,
+        *,
+        scope: str | None,
+        ops_json: str = "[]",
+        changes_json: str = "[]",
+        result: str = "applied",
+        category: str = "permission",
+        detail: str = "",
+    ) -> None:
+        conn = self._conn(self.registry)
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO admin_changes "
+                "(change_id, payload_sha256, ts, actor, source_ip, reason, ops_json, result, category, scope, detail, changes_json) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    change_id,
+                    "hash-" + change_id,
+                    "ts-" + change_id,
+                    "admin",
+                    "127.0.0.1",
+                    "测试 481",
+                    ops_json,
+                    result,
+                    category,
+                    scope,
+                    detail,
+                    changes_json,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
     async def _plan(self, ops: list[dict], *, form: dict | None = None, reason: str = "测试 481"):
         body: dict = {"ops": ops, "reason": reason}
         if form is not None:
@@ -953,6 +993,16 @@ class OrgDeleteGuardTests(unittest.IsolatedAsyncioTestCase):
             set(members_a[0]),
             {"user_id", "login_name", "display_name", "user_role", "enabled"},
         )
+        # 可见行内跨范围归属标识：平台超管原始展示团队/密钥/成员标识，但预览不列项目编号、
+        # 不出现范围外组织/团队/密钥标识，也不出现归属/来源字段（COO 2027-01-02 新规）。
+        self.assertIn("平台组", errors_a)
+        self.assertIn("agw-p1", errors_a)
+        body_a_text = json.dumps(body_a, ensure_ascii=False)
+        info_a_text = json.dumps(info_a, ensure_ascii=False)
+        for field in ("team_id", "project_id", "owner_project_id", "default_project_id", "subject_id", "agent_id"):
+            self.assertNotIn('"' + field + '"', info_a_text, f"删除预览不得出现归属/来源字段 {field}")
+        for needle in ("org-other", "k-other", "agw-other", "p-a1"):
+            self.assertNotIn(needle, body_a_text, f"删除预览不得出现范围外或项目可识别标识 {needle}")
         # 与组织详情/列表/停用影响面同一口径
         self.assertEqual(len(detail_body["members"]), info_a["member_impact"]["count"])
         self.assertEqual(len(detail_body["teams"]), len(info_a["blocking"]["teams"]))
@@ -1078,6 +1128,7 @@ class OrgDeleteGuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["changes_json"], "[]")
         self.assertEqual(row["scope"], "org-p")
         self.assertIn("并发新增团队", row["detail"])
+        self.assertIn("tm-p", row["detail"], "平台超管被拒 detail 保持原始团队标识")
         self.assertLessEqual(len(row["detail"]), 500)
         self.assertTrue(row["detail"].strip())
         self._assert_no_sensitive(row["detail"], "被拒审计")
@@ -1301,6 +1352,14 @@ class OrgDeleteGuardTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 bodies[2], bodies[0], f"{role}: 不存在组织必须同一响应不泄露存在性"
             )
+            for item in bodies:
+                item_text = json.dumps(item, ensure_ascii=False)
+                self.assertNotIn("org_delete", item_text, f"{role}: 403 不得带删除清单")
+                self.assertNotIn("blocking", item_text, f"{role}: 403 不得带阻断清单")
+                self.assertNotIn("member_impact", item_text, f"{role}: 403 不得带成员影响面")
+                self.assertNotIn("org-d", item_text, f"{role}: 403 不得泄露组织编号")
+                self.assertNotIn("org-b", item_text, f"{role}: 403 不得泄露组织编号")
+                self.assertNotIn("待删组织", item_text, f"{role}: 403 不得泄露组织名称")
             self.assertEqual(self._apply_calls(), [], f"{role}: 不得进入网关应用")
             # 对话写工具：入口不可见且直接调用被拒
             self.assertFalse(
@@ -1589,6 +1648,14 @@ class OrgDeleteGuardTests(unittest.IsolatedAsyncioTestCase):
             [member["user_id"] for member in entry["member_impact"]["members"]],
             sorted(member["user_id"] for member in detail_body["members"]),
         )
+        # 平台超管保持原始展示：快照/成员影响面可识别标识原样返回，审计行不含归属/来源字段。
+        for needle in ("研发一部", "CC-481", "张三", "owner-481@example.com", "alice", "Alice", "u-1"):
+            self.assertIn(needle, listed.text, f"平台超管 /api/changes 保持原始展示 {needle}")
+        listed_payload = json.dumps(
+            [item["changes"] for item in listed.json()["changes"]], ensure_ascii=False
+        )
+        for field in ("team_id", "project_id", "owner_project_id", "default_project_id", "subject_id", "agent_id"):
+            self.assertNotIn('"' + field + '"', listed_payload, f"/api/changes 审计行不得出现归属/来源字段 {field}")
 
         # 旧审计行旧格式保留：仍带 diff、不带 snapshot/member_impact
         legacy = rows["c-legacy-481"]
@@ -1618,7 +1685,8 @@ class OrgDeleteGuardTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("c-legacy-481", found, login)
                 self.assertNotIn("c-scope-z-481", found, login)
 
-        # 绑定启用中组织管理员：按 scope 与启用中组织交集可见
+        # 绑定启用中组织管理员：按 scope 与启用中组织交集可见；可见行不含范围外组织/团队/
+        # 项目/归属标识，可见性与计数不变（COO 2027-01-02 新规、#143 D-3 口径）。
         self._as("acct-orgadmin-z", "orgadmin-z")
         bound_list = await self.client.get("/api/changes?limit=100")
         self.assertEqual(bound_list.status_code, 200, bound_list.text)
@@ -1626,6 +1694,7 @@ class OrgDeleteGuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("c-scope-z-481", bound_ids)
         self.assertNotIn(change_id, bound_ids, "不得看到其他组织的删除审计")
         self.assertNotIn("c-legacy-481", bound_ids)
+        self.assertEqual(len(bound_list.json()["changes"]), 1, "绑定组织管理员可见行计数不变")
         self.assertTrue(
             all(
                 row.get("scope") and "org-z" in row["scope"]
@@ -1633,6 +1702,14 @@ class OrgDeleteGuardTests(unittest.IsolatedAsyncioTestCase):
             ),
             "绑定组织管理员只能看到 scope 含本组织的记录",
         )
+        out_of_scope = (
+            "org-x", "研发一部", "CC-481", "张三", "owner-481@example.com", "m-a", "m-b",
+            "alice", "bob", "carol", "org-old", "xadmin", "XAdmin",
+        )
+        self._assert_no_identifiers(bound_list.text, out_of_scope, "绑定组织管理员 /api/changes")
+        bound_payload = json.dumps(bound_list.json(), ensure_ascii=False)
+        for field in ("team_id", "project_id", "owner_project_id", "default_project_id", "subject_id", "agent_id"):
+            self.assertNotIn('"' + field + '"', bound_payload, f"绑定组织管理员可见行不得出现归属/来源字段 {field}")
 
         # 被删/停用组织的原管理员：绑定失效失败关闭
         self._as("acct-orgadmin-x", "orgadmin-x")
@@ -1653,6 +1730,8 @@ class OrgDeleteGuardTests(unittest.IsolatedAsyncioTestCase):
             {"count": len(expected_members), "members": expected_members},
         )
         self.assertEqual(tool_rows["c-legacy-481"]["changes"][0]["diff"], {"enabled": [False, False]})
+        self.assertEqual(tool_rows[change_id]["changes"][0]["snapshot"]["name"], "研发一部")
+        self.assertIn("alice", json.dumps(tool_rows, ensure_ascii=False), "对话 list_changes 原始展示成员标识")
         readonly_tool = {
             r["change_id"]: r
             for r in chat_tools.dispatch("list_changes", {"limit": 100}, role="internal_readonly")["changes"]
@@ -1661,12 +1740,519 @@ class OrgDeleteGuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             readonly_tool[change_id]["changes"][0]["snapshot"]["tenant_id"], expected_snapshot["tenant_id"]
         )
+        self.assertEqual(readonly_tool[change_id]["changes"][0]["snapshot"]["name"], "研发一部")
         for role in ("ops", "cost_admin"):
             trimmed = chat_tools.dispatch("list_changes", {"limit": 100}, role=role)
             self.assertTrue(trimmed["ok"], (role, trimmed))
             ids = {r["change_id"] for r in trimmed["changes"]}
             self.assertNotIn(change_id, ids, role)
             self.assertNotIn("c-legacy-481", ids, role)
+            self._assert_no_identifiers(
+                json.dumps(trimmed, ensure_ascii=False),
+                ("研发一部", "owner-481@example.com", "alice", "u-1"),
+                f"{role} list_changes",
+            )
+
+    # ── 可见行内跨范围归属标识/来源字段（COO 2027-01-02 新规、#143 D-3 口径）──────
+
+    async def test_attribution_preview_and_audit_platform_admin_keeps_raw_identifiers(self):
+        self._as_root()
+        self._seed_org(
+            "org-a",
+            False,
+            name="甲组织-481",
+            cost_center="CC-A-481",
+            contact_name="联系人A-481",
+            contact_email="owner-a-481@example.com",
+            models='["m-a-481"]',
+        )
+        self._seed_org("org-d", False, name="丁组织-481")
+        self._seed_org("org-other", False, name="无关组织-481")
+        for user_id, login, display_name in [
+            ("u-a-481", "alice481", "Alice481"),
+            ("u-d-481", "dave481", "Dave481"),
+            ("u-other-481", "other481", "Other481"),
+        ]:
+            self._seed_user(user_id, login, display_name, True)
+        self._seed_team("tm-a-481", "org-a", name="平台组-481", team_alias="platform-alias-481", enabled=True)
+        self._seed_project("p-a-481", "tm-a-481")
+        self._seed_key("k-a-481", org_id="org-a", prefix="agw-a-481", alias="主密钥-481", enabled=True)
+        self._seed_member("u-a-481", "org-a", "org_admin", True)
+        self._seed_member("u-d-481", "org-d", "org_admin", True)
+        self._seed_team("tm-other-481", "org-other", name="其他团队-481", enabled=True)
+        self._seed_project("p-other-481", "tm-other-481")
+        self._seed_key("k-other-481", org_id="org-other", prefix="agw-other-481", alias="其他密钥-481", enabled=True)
+        self._seed_member("u-other-481", "org-other", "org_member", True)
+        out_of_scope = (
+            "org-other", "tm-other-481", "其他团队-481", "p-other-481",
+            "k-other-481", "agw-other-481", "其他密钥-481", "u-other-481", "other481", "Other481",
+        )
+        attribution_fields = (
+            "team_id", "project_id", "owner_project_id", "default_project_id", "subject_id", "agent_id",
+        )
+
+        # 平台超管预览：团队/密钥/成员可识别标识保持原始展示，白名单外字段与范围外标识不出现。
+        preview = await self._plan([{"op": "org.delete", "id": "org-a"}])
+        self.assertEqual(preview.status_code, 200, preview.text)
+        body = preview.json()
+        info = body["report"]["changes"][0]["org_delete"]
+        self.assertEqual(
+            info["blocking"]["teams"],
+            [{"id": "tm-a-481", "name": "平台组-481", "team_alias": "platform-alias-481", "enabled": True, "project_count": 1}],
+        )
+        self.assertEqual(
+            info["blocking"]["keys"],
+            [{"id": "k-a-481", "key_prefix": "agw-a-481", "key_alias": "主密钥-481", "enabled": True}],
+        )
+        self.assertEqual(
+            info["member_impact"],
+            {
+                "count": 1,
+                "members": [{
+                    "user_id": "u-a-481",
+                    "login_name": "alice481",
+                    "display_name": "Alice481",
+                    "user_role": "org_admin",
+                    "enabled": True,
+                }],
+            },
+        )
+        for needle in ("tm-a-481", "平台组-481", "platform-alias-481", "agw-a-481", "主密钥-481", "u-a-481", "alice481", "Alice481"):
+            self.assertIn(needle, preview.text, f"平台超管预览保持原始展示 {needle}")
+        self._assert_no_identifiers(preview.text, out_of_scope, "平台超管预览")
+        self.assertNotIn("p-a-481", preview.text, "删除预览不单列项目编号")
+        self.assertEqual(set(info["blocking"]["teams"][0]), {"id", "name", "team_alias", "enabled", "project_count"})
+        self.assertEqual(set(info["blocking"]["keys"][0]), {"id", "key_prefix", "key_alias", "enabled"})
+        self.assertEqual(
+            set(info["member_impact"]["members"][0]),
+            {"user_id", "login_name", "display_name", "user_role", "enabled"},
+        )
+        preview_info_text = json.dumps({"report": body["report"], "impact": body["impact"]}, ensure_ascii=False)
+        for field in attribution_fields:
+            self.assertNotIn('"' + field + '"', preview_info_text, f"删除预览不得出现归属/来源字段 {field}")
+
+        # 平台超管审计与对话 list_changes：新格式快照/影响面原样展示，范围外标识不出现。
+        _, plan_body, applied = await self._plan_apply_with_reauth([{"op": "org.delete", "id": "org-d"}])
+        self.assertEqual(applied.status_code, 200, applied.text)
+        listed = await self.client.get("/api/changes?limit=100")
+        self.assertEqual(listed.status_code, 200, listed.text)
+        self._assert_no_sensitive(listed.text, "/api/changes")
+        row = {r["change_id"]: r for r in listed.json()["changes"]}[plan_body["change_id"]]
+        self.assertEqual(row["changes"][0]["snapshot"]["name"], "丁组织-481")
+        self.assertEqual(row["changes"][0]["member_impact"]["members"][0]["user_id"], "u-d-481")
+        for needle in ("丁组织-481", "u-d-481", "dave481", "Dave481"):
+            self.assertIn(needle, listed.text, f"平台超管审计保持原始展示 {needle}")
+        self._assert_no_identifiers(
+            listed.text,
+            out_of_scope + ("tm-a-481", "平台组-481", "agw-a-481", "u-a-481"),
+            "平台超管审计",
+        )
+        changes_text = json.dumps(row["changes"], ensure_ascii=False)
+        for field in attribution_fields:
+            self.assertNotIn('"' + field + '"', changes_text, f"审计快照/影响面不得出现归属/来源字段 {field}")
+        tool_rows = {
+            r["change_id"]: r
+            for r in chat_tools.dispatch("list_changes", {"limit": 100}, role="platform_admin")["changes"]
+        }
+        self.assertEqual(tool_rows[plan_body["change_id"]]["changes"][0]["snapshot"]["name"], "丁组织-481")
+
+    async def test_attribution_restricted_roles_visible_rows_guard_no_cross_scope_identifiers(self):
+        self._as_root()
+        # 绑定组织 org-z（公共夹具启用并绑定 orgadmin-z/orgmember-z）与其可识别标识
+        self._seed_team("tm-z-481", "org-z", name="本组织团队Z-481", enabled=True)
+        self._seed_project("p-z-481", "tm-z-481")
+        self._seed_key("k-z-481", org_id="org-z", prefix="agw-z-481", alias="本组织密钥Z-481", enabled=True)
+        self._seed_user("u-z-481", "zuser481", "ZUser481", True)
+        self._seed_user("u-zm-481", "zmember481", "ZMember481", True)
+        self._seed_member("u-z-481", "org-z", "org_admin", True)
+        self._seed_member("u-zm-481", "org-z", "org_member", True)
+        # 范围外组织 org-x / org-other（停用）与完整可识别标识
+        self._seed_org("org-x-481", False, name="机密组织X-481")
+        self._seed_team("tm-x-481", "org-x-481", name="机密团队X-481", enabled=True)
+        self._seed_project("p-x-481", "tm-x-481")
+        self._seed_key("k-x-481", org_id="org-x-481", prefix="agw-x-481", alias="机密密钥X-481", enabled=True)
+        self._seed_user("u-x-481", "xuser481", "XUser481", True)
+        self._seed_member("u-x-481", "org-x-481", "org_admin", True)
+        # org-x-481 已停用：其原管理员因绑定失效应失败关闭（403）。
+        self._seed_member("acct-orgadmin-x", "org-x-481", "org_admin", True)
+        self._seed_org("org-other-481", False, name="无关组织O-481")
+        self._seed_team("tm-o-481", "org-other-481", name="无关团队O-481", enabled=True)
+        self._seed_key("k-o-481", org_id="org-other-481", prefix="agw-o-481", alias="无关密钥O-481", enabled=True)
+        out_of_scope = (
+            "org-x-481", "机密组织X-481", "CC-X-481", "联系人X-481", "owner-x-481@example.com",
+            "m-x-481", "tm-x-481", "机密团队X-481", "p-x-481", "k-x-481", "agw-x-481",
+            "机密密钥X-481", "u-x-481", "xuser481", "XUser481",
+            "org-other-481", "无关组织O-481", "tm-o-481", "无关团队O-481", "k-o-481",
+            "agw-o-481", "无关密钥O-481",
+        )
+        attribution_fields = (
+            "team_id", "project_id", "owner_project_id", "default_project_id", "subject_id", "agent_id",
+        )
+        # 审计行：本组织 scope（绑定管理员可见）、范围外 scope（绑定管理员不可见）
+        self._seed_audit_row(
+            "c-z-rejected-481",
+            scope="org-z",
+            result="rejected",
+            ops_json='[{"op":"org.delete","id":"org-z"}]',
+            detail=(
+                "启用中的组织不可删除，请先停用：org-z；组织仍有团队引用 1 个：本组织团队Z-481（tm-z-481）"
+                "（项目请先按既有规则清理，不单列阻断类别）；组织仍有密钥引用 1 个：agw-z-481（k-z-481）"
+            ),
+            changes_json="[]",
+        )
+        self._seed_audit_row(
+            "c-z-applied-481",
+            scope="org-z",
+            ops_json='[{"op":"org.member.upsert","id":"u-zm-481@org-z"}]',
+            changes_json='[{"op":"org.member.upsert","id":"u-zm-481@org-z","diff":{"enabled":[false,true]}}]',
+        )
+        self._seed_audit_row(
+            "c-z-legacy-481",
+            scope="org-z",
+            ops_json='[{"op":"org.disable","id":"org-z"}]',
+            changes_json='[{"op":"org.disable","id":"org-z","diff":{"enabled":[true,false]}}]',
+        )
+        self._seed_audit_row(
+            "c-x-delete-481",
+            scope="org-x-481",
+            ops_json='[{"op":"org.delete","id":"org-x-481"}]',
+            changes_json=json.dumps(
+                [{
+                    "op": "org.delete",
+                    "id": "org-x-481",
+                    "snapshot": {
+                        "id": "org-x-481",
+                        "tenant_id": "t1",
+                        "kind": "internal",
+                        "enabled": False,
+                        "name": "机密组织X-481",
+                        "cost_center": "CC-X-481",
+                        "contact_name": "联系人X-481",
+                        "contact_email": "owner-x-481@example.com",
+                        "models": ["m-x-481"],
+                    },
+                    "member_impact": {
+                        "count": 1,
+                        "members": [{
+                            "user_id": "u-x-481",
+                            "login_name": "xuser481",
+                            "display_name": "XUser481",
+                            "user_role": "org_admin",
+                            "enabled": True,
+                        }],
+                    },
+                }],
+                ensure_ascii=False,
+            ),
+        )
+        self._seed_audit_row(
+            "c-legacy-x-481",
+            scope="org-x-481",
+            ops_json='[{"op":"org.delete","id":"org-x-481"}]',
+            changes_json='[{"op":"org.delete","id":"org-x-481","diff":{"enabled":[false,false]}}]',
+        )
+
+        # 绑定启用中组织管理员：只看到 scope 含本组织的行，可见行数与内容不变，无范围外标识。
+        self._as("acct-orgadmin-z", "orgadmin-z")
+        bound = await self.client.get("/api/changes?limit=100")
+        self.assertEqual(bound.status_code, 200, bound.text)
+        bound_rows = {row["change_id"]: row for row in bound.json()["changes"]}
+        self.assertEqual(set(bound_rows), {"c-z-rejected-481", "c-z-applied-481", "c-z-legacy-481"})
+        self.assertEqual(len(bound.json()["changes"]), 3, "可见行计数不因范围裁剪改变")
+        for row in bound.json()["changes"]:
+            self.assertEqual(row.get("scope"), ["org-z"], "绑定组织管理员可见行 scope 只含本组织")
+        self._assert_no_identifiers(bound.text, out_of_scope, "绑定组织管理员 /api/changes")
+        for needle in ("本组织团队Z-481", "tm-z-481", "agw-z-481", "k-z-481", "u-zm-481@org-z"):
+            self.assertIn(needle, bound.text, "本组织可见行内容保持原样")
+        bound_payload = json.dumps(
+            {
+                "changes": [row["changes"] for row in bound.json()["changes"]],
+                "detail": [row["detail"] for row in bound.json()["changes"]],
+            },
+            ensure_ascii=False,
+        )
+        for field in attribution_fields:
+            self.assertNotIn('"' + field + '"', bound_payload, f"可见行不得出现归属/来源字段 {field}")
+
+        # 组织成员无权读审计；运维/成本管理员看不到 permission 类行；被删/停用组织原管理员失败关闭。
+        self._as("acct-orgmember-z", "orgmember-z")
+        member_resp = await self.client.get("/api/changes?limit=100")
+        self.assertEqual(member_resp.status_code, 403, member_resp.text)
+        self._assert_no_identifiers(member_resp.text, out_of_scope, "组织成员 /api/changes")
+        for account_id, login in ((self.account_ops, "ops481"), (self.account_cost, "cost481")):
+            self._as(account_id, login)
+            trimmed = await self.client.get("/api/changes?limit=100")
+            self.assertEqual(trimmed.status_code, 200, f"{login}: {trimmed.text}")
+            self.assertEqual(trimmed.json()["changes"], [], f"{login}: permission 类行不可见")
+            self._assert_no_identifiers(trimmed.text, out_of_scope, f"{login} /api/changes")
+        for account_id, login in (("acct-orgadmin-x", "orgadmin-x"), ("acct-orgadmin-w", "orgadmin-w")):
+            self._as(account_id, login)
+            denied = await self.client.get("/api/changes?limit=100")
+            self.assertEqual(denied.status_code, 403, f"{login}: {denied.text}")
+            self._assert_no_identifiers(denied.text, out_of_scope, f"{login} /api/changes")
+
+        # 内部只读完整可见并保持原始展示（含范围外新格式快照/成员影响面与旧审计行）。
+        self._as(self.account_readonly, "readonly481")
+        readonly = await self.client.get("/api/changes?limit=100")
+        self.assertEqual(readonly.status_code, 200, readonly.text)
+        readonly_rows = {row["change_id"]: row for row in readonly.json()["changes"]}
+        self.assertIn("c-x-delete-481", readonly_rows, "内部只读完整可见")
+        self.assertEqual(readonly_rows["c-x-delete-481"]["changes"][0]["snapshot"]["name"], "机密组织X-481")
+        self.assertEqual(
+            readonly_rows["c-x-delete-481"]["changes"][0]["member_impact"]["members"][0]["user_id"],
+            "u-x-481",
+        )
+        self.assertEqual(
+            readonly_rows["c-legacy-x-481"]["changes"][0]["diff"],
+            {"enabled": [False, False]},
+        )
+
+        # 页面 /api/changes 与对话 list_changes 同源：平台超管/内部只读原样透传，受限角色无行或无权。
+        root_tool = chat_routes.run_tool("list_changes", {"limit": 100}, role="platform_admin")
+        self.assertTrue(root_tool["ok"], root_tool)
+        root_tool_rows = {r["change_id"]: r for r in root_tool["changes"]}
+        self.assertEqual(
+            root_tool_rows["c-x-delete-481"]["changes"],
+            readonly_rows["c-x-delete-481"]["changes"],
+            "对话 list_changes 与 /api/changes 同源透传新字段",
+        )
+        readonly_tool = chat_routes.run_tool("list_changes", {"limit": 100}, role="internal_readonly")
+        self.assertTrue(readonly_tool["ok"], readonly_tool)
+        self.assertEqual(
+            {r["change_id"]: r for r in readonly_tool["changes"]}["c-x-delete-481"]["changes"],
+            readonly_rows["c-x-delete-481"]["changes"],
+        )
+        for role in ("ops", "cost_admin"):
+            trimmed_tool = chat_routes.run_tool("list_changes", {"limit": 100}, role=role)
+            self.assertTrue(trimmed_tool["ok"], (role, trimmed_tool))
+            self.assertEqual(trimmed_tool["changes"], [], f"{role}: permission 类行不可见")
+            self._assert_no_identifiers(
+                json.dumps(trimmed_tool, ensure_ascii=False), out_of_scope, f"{role} list_changes"
+            )
+        for role in ("org_admin", "org_member"):
+            denied_tool = chat_routes.run_tool("list_changes", {"limit": 100}, role=role)
+            self.assertFalse(denied_tool["ok"], (role, denied_tool))
+            self.assertIn("权限", denied_tool["error"])
+            self._assert_no_identifiers(
+                json.dumps(denied_tool, ensure_ascii=False), out_of_scope, f"{role} list_changes"
+            )
+
+        # 预览仅平台超管：受限角色 403 无行、跨组织与不存在同一响应，不泄露任何标识。
+        restricted = (
+            (self.account_ops, "ops481"),
+            (self.account_cost, "cost481"),
+            (self.account_readonly, "readonly481"),
+            (self.account_member, "member481"),
+            ("acct-orgadmin-z", "orgadmin-z"),
+            ("acct-orgmember-z", "orgmember-z"),
+        )
+        for account_id, login in restricted:
+            self._as(account_id, login)
+            previews = []
+            for target in ("org-x-481", "org-z", "org-missing-481"):
+                response = await self._plan([{"op": "org.delete", "id": target}])
+                self.assertEqual(response.status_code, 403, f"{login}/{target}: {response.text}")
+                previews.append(response.json())
+                self._assert_no_identifiers(response.text, out_of_scope, f"{login} 预览 {target}")
+                for token in (
+                    "org_delete", "blocking", "member_impact", "org-z", "org-x-481",
+                    "tm-z-481", "k-z-481", "agw-z-481", "本组织团队Z-481",
+                ):
+                    self.assertNotIn(token, response.text, f"{login} 预览不得出现 {token}")
+            self.assertEqual(previews[1], previews[0], f"{login}: 跨组织同响应")
+            self.assertEqual(previews[2], previews[0], f"{login}: 不存在组织同响应")
+
+        # 组织详情既有范围裁剪回归：本组织详情不含范围外标识；跨组织与不存在同 404 不泄露存在性。
+        self._as("acct-orgadmin-z", "orgadmin-z")
+        z_detail = await self.client.get("/api/organizations/org-z")
+        self.assertEqual(z_detail.status_code, 200, z_detail.text)
+        for needle in ("本组织团队Z-481", "tm-z-481", "p-z-481", "k-z-481", "u-z-481", "u-zm-481"):
+            self.assertIn(needle, z_detail.text, f"本组织详情保持既有可见范围 {needle}")
+        self._assert_no_identifiers(z_detail.text, out_of_scope, "绑定组织管理员组织详情")
+        x_detail = await self.client.get("/api/organizations/org-x-481")
+        self.assertEqual(x_detail.status_code, 404, x_detail.text)
+        missing_detail = await self.client.get("/api/organizations/org-missing-481")
+        self.assertEqual(missing_detail.status_code, 404)
+        self.assertEqual(x_detail.json(), missing_detail.json())
+        self.assertEqual(x_detail.json(), {"error": "organization_not_found"})
+        self._assert_no_identifiers(x_detail.text, out_of_scope, "跨组织详情 404")
+
+    async def test_attribution_bound_org_admin_masks_cross_scope_rejected_detail_on_multi_org_change(self):
+        # 多组织变更的被拒审计行：scope 与本组织有交集，对绑定管理员仍可见（可见性与计数不变），
+        # 但可见行载荷不得展示范围外组织的团队/项目/密钥/成员标识。
+        self._as_root()
+        self._seed_org("org-x-481", False, name="机密组织X-481")
+        self._seed_org("org-y-481", True, name="协作组织Y-481")
+        self._seed_user("u-x-481", "xuser481", "XUser481", True)
+        self._seed_member("u-x-481", "org-x-481", "org_admin", True)
+        # org_admin-z 同时绑定启用中的 org-y-481 与 org-z（公共夹具 org-z）
+        self._seed_member("acct-orgadmin-z", "org-y-481", "org_admin", True)
+
+        plan = await self._plan([
+            {"op": "org.disable", "id": "org-y-481"},
+            {"op": "org.delete", "id": "org-x-481"},
+        ])
+        self.assertEqual(plan.status_code, 200, plan.text)
+        plan_body = plan.json()
+        self.assertTrue(plan_body["report"]["ok"], plan_body)
+        token = plan_body["change_token"]
+        self.assertTrue(token, plan_body)
+        self.assertIn("org.delete", plan_body["reauth"]["ops"])
+
+        # 预览后并发新增引用：应用阶段复查拒绝、零变化、写被拒审计
+        self._seed_team("tm-x-481", "org-x-481", name="机密团队X-481", enabled=True)
+        self._seed_project("p-x-481", "tm-x-481")
+        self._seed_key("k-x-481", org_id="org-x-481", prefix="agw-x-481", alias="机密密钥X-481", enabled=True)
+        proof = self._issue_proof(token)
+        applied = await self._apply(token, proof)
+        self.assertEqual(applied.status_code, 422, applied.text)
+        self.assertEqual(applied.json()["exit_code"], 2, applied)
+        self.assertIs(applied.json()["report"]["ok"], False)
+        self.assertEqual(
+            self._rows(self.keys, "SELECT enabled FROM organizations WHERE id='org-y-481'"),
+            [{"enabled": 1}],
+            "被拒零变化：org-y 仍启用",
+        )
+        self.assertEqual(
+            self._rows(self.keys, "SELECT id FROM organizations WHERE id='org-x-481'"),
+            [{"id": "org-x-481"}],
+            "被拒零变化：org-x 未删",
+        )
+        self.assertEqual(
+            self._rows(self.keys, "SELECT id FROM teams WHERE id='tm-x-481'"),
+            [{"id": "tm-x-481"}],
+        )
+
+        audit_rows = {r["change_id"]: r for r in self._audit_rows()}
+        audit_row = audit_rows.get(plan_body["change_id"])
+        self.assertIsNotNone(audit_row, self._audit_rows())
+        self.assertEqual(audit_row["result"], "rejected")
+        self.assertEqual(audit_row["category"], "permission")
+        self.assertEqual(audit_row["changes_json"], "[]")
+        self.assertIn("org-x-481", audit_row["scope"] or "")
+        self.assertIn("org-y-481", audit_row["scope"] or "")
+        self.assertIn("机密团队X-481", audit_row["detail"])
+        self.assertIn("tm-x-481", audit_row["detail"])
+
+        out_of_scope = (
+            "org-x-481", "机密组织X-481", "tm-x-481", "机密团队X-481", "p-x-481",
+            "k-x-481", "agw-x-481", "机密密钥X-481", "u-x-481", "xuser481", "XUser481",
+        )
+        attribution_fields = (
+            "team_id", "project_id", "owner_project_id", "default_project_id", "subject_id", "agent_id",
+        )
+
+        # 平台超管保持原始展示（同一行含完整范围外团队/密钥标识）。
+        self._as_root()
+        root_listed = await self.client.get("/api/changes?limit=100")
+        self.assertEqual(root_listed.status_code, 200, root_listed.text)
+        root_row = {r["change_id"]: r for r in root_listed.json()["changes"]}[plan_body["change_id"]]
+        for needle in ("机密团队X-481", "tm-x-481", "agw-x-481", "k-x-481"):
+            self.assertIn(needle, root_row["detail"], f"平台超管被拒 detail 保持原始展示 {needle}")
+
+        # 绑定启用中组织管理员：行仍可见（scope 交集、计数不变），载荷不得出现范围外团队/密钥/项目标识。
+        self._as("acct-orgadmin-z", "orgadmin-z")
+        bound = await self.client.get("/api/changes?limit=100")
+        self.assertEqual(bound.status_code, 200, bound.text)
+        bound_rows = {r["change_id"]: r for r in bound.json()["changes"]}
+        self.assertIn(plan_body["change_id"], bound_rows, "scope 含本组织的行仍可见（可见性与计数不变）")
+        self.assertEqual(len(bound.json()["changes"]), 1)
+        row = bound_rows[plan_body["change_id"]]
+        visible_payload = json.dumps(
+            {"changes": row.get("changes"), "detail": row.get("detail")},
+            ensure_ascii=False,
+        )
+        self._assert_no_identifiers(visible_payload, out_of_scope, "绑定组织管理员可见行载荷")
+        for field in attribution_fields:
+            self.assertNotIn('"' + field + '"', visible_payload, f"可见行不得出现归属/来源字段 {field}")
+
+    async def test_attribution_bound_org_admin_masks_cross_scope_snapshot_on_multi_scope_audit_row(self):
+        # 多组织 scope 的成功删除审计行：scope 与本组织有交集，对绑定管理员仍可见、行数不变，
+        # 但可见行 changes 不得展示范围外组织的快照、成员影响面与其标识。
+        self._as_root()
+        self._seed_org("org-x-481", False, name="机密组织X-481")
+        self._seed_org("org-y-481", True, name="协作组织Y-481")
+        self._seed_member("acct-orgadmin-z", "org-y-481", "org_admin", True)
+        snapshot_x = {
+            "id": "org-x-481",
+            "tenant_id": "t1",
+            "kind": "internal",
+            "enabled": False,
+            "name": "机密组织X-481",
+            "cost_center": "CC-X-481",
+            "contact_name": "联系人X-481",
+            "contact_email": "owner-x-481@example.com",
+            "models": ["m-x-481"],
+        }
+        self._seed_audit_row(
+            "c-multi-success-481",
+            scope="org-x-481,org-y-481",
+            ops_json='[{"op":"org.member.upsert","id":"u-y-481@org-y-481"},{"op":"org.delete","id":"org-x-481"}]',
+            changes_json=json.dumps(
+                [
+                    {"op": "org.member.upsert", "id": "u-y-481@org-y-481", "diff": {"enabled": [False, True]}},
+                    {
+                        "op": "org.delete",
+                        "id": "org-x-481",
+                        "snapshot": snapshot_x,
+                        "member_impact": {
+                            "count": 1,
+                            "members": [{
+                                "user_id": "u-x-481",
+                                "login_name": "xuser481",
+                                "display_name": "XUser481",
+                                "user_role": "org_admin",
+                                "enabled": True,
+                            }],
+                        },
+                    },
+                ],
+                ensure_ascii=False,
+            ),
+        )
+        self._seed_audit_row(
+            "c-z-only-481",
+            scope="org-z",
+            ops_json='[{"op":"org.member.upsert","id":"u-zm-481@org-z"}]',
+            changes_json='[{"op":"org.member.upsert","id":"u-zm-481@org-z","diff":{"enabled":[false,true]}}]',
+        )
+        out_of_scope = (
+            "org-x-481", "机密组织X-481", "CC-X-481", "联系人X-481", "owner-x-481@example.com",
+            "m-x-481", "u-x-481", "xuser481", "XUser481",
+        )
+        attribution_fields = (
+            "team_id", "project_id", "owner_project_id", "default_project_id", "subject_id", "agent_id",
+        )
+
+        # 平台超管与内部只读保持原始展示，对话 list_changes 同源透传。
+        for account_id, login, role in (
+            (self.root_id, "root481", "platform_admin"),
+            (self.account_readonly, "readonly481", "internal_readonly"),
+        ):
+            self._as(account_id, login)
+            listed = await self.client.get("/api/changes?limit=100")
+            self.assertEqual(listed.status_code, 200, listed.text)
+            row = {r["change_id"]: r for r in listed.json()["changes"]}["c-multi-success-481"]
+            self.assertEqual(row["changes"][1]["snapshot"], snapshot_x)
+            self.assertEqual(row["changes"][1]["member_impact"]["members"][0]["user_id"], "u-x-481")
+            tool = chat_routes.run_tool("list_changes", {"limit": 100}, role=role)
+            self.assertTrue(tool["ok"], tool)
+            tool_row = {r["change_id"]: r for r in tool["changes"]}["c-multi-success-481"]
+            self.assertEqual(tool_row["changes"][1]["snapshot"], snapshot_x)
+
+        self._as("acct-orgadmin-z", "orgadmin-z")
+        bound = await self.client.get("/api/changes?limit=100")
+        self.assertEqual(bound.status_code, 200, bound.text)
+        rows = {r["change_id"]: r for r in bound.json()["changes"]}
+        self.assertEqual(set(rows), {"c-multi-success-481", "c-z-only-481"}, "可见性与计数不变")
+        self.assertEqual(len(bound.json()["changes"]), 2)
+        multi = rows["c-multi-success-481"]
+        multi_changes = json.dumps(multi.get("changes") or [], ensure_ascii=False)
+        self.assertIn("u-y-481@org-y-481", multi_changes, "本组织 scope 内条目保持可见")
+        self._assert_no_identifiers(multi_changes, out_of_scope, "绑定组织管理员多组织可见行 changes")
+        bound_text = json.dumps(bound.json(), ensure_ascii=False)
+        for field in attribution_fields:
+            self.assertNotIn('"' + field + '"', bound_text, f"可见行不得出现归属/来源字段 {field}")
 
     # ── AC-4 / 风险：对话表单新口径、六类跨库引用不清理、大清单完整 ──────────
 

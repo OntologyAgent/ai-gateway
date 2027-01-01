@@ -150,3 +150,67 @@ test("AC-4 变更记录展示删除快照（含所属租户）、成员影响面
     (!/row\.category === "permission" && row\.detail/.test(changes) && /row\.detail/.test(changes));
   assert.ok(rejectedDetailShown, "被拒记录（含非 permission 分类）要展示可读的 detail 原因");
 });
+
+test("AC-4 可见行归属标识口径：组织删除预览与快照只渲染服务端白名单字段，不读取范围外归属/来源字段", () => {
+  // COO 2027-01-02 新规 / #143 D-3：受限角色可见行不展示可见范围外团队/项目/归属标识；
+  // 页面组织删除预览、删除快照与成员影响面只消费服务端返回的白名单字段与计数，不自行拼字段。
+  function functionBody(source, name) {
+    const match = new RegExp(`(?:^|\\n)(?:export\\s+)?function\\s+${name}\\s*\\(`).exec(source);
+    assert.ok(match, `缺少函数 ${name}`);
+    const start = match.index + (match[0].startsWith("\n") ? 1 : 0);
+    const rest = source.slice(start);
+    const next = rest.slice(1).search(/\n(?:export\s+)?function\s+/);
+    return next >= 0 ? rest.slice(0, next + 1) : rest;
+  }
+  const forbiddenAttributionFields = [
+    "team_id",
+    "project_id",
+    "owner_project_id",
+    "default_project_id",
+    "subject_id",
+    "agent_id",
+    "organization_id",
+  ];
+
+  const diff = readSource("components/app/ChangeDiff.tsx");
+  const preview = functionBody(diff, "OrgDeletePreview");
+  const memberList = functionBody(diff, "MemberImpactList");
+  for (const token of ["blocking", "teams.length", "keys.length", "project_count", "key_prefix", "MemberImpactList"]) {
+    assert.ok(preview.includes(token), `组织删除预览只消费服务端白名单字段/计数，缺少 ${token}`);
+  }
+  for (const token of ["user_id", "login_name", "display_name", "user_role", "impact.count"]) {
+    assert.ok(memberList.includes(token), `成员影响面只展示服务端白名单成员字段与计数，缺少 ${token}`);
+  }
+  for (const field of forbiddenAttributionFields) {
+    assert.ok(!preview.includes(field), `组织删除预览不得读取归属/来源字段 ${field}`);
+    assert.ok(!memberList.includes(field), `成员影响面不得读取归属/来源字段 ${field}`);
+  }
+
+  const changes = readSource("pages/Changes.tsx");
+  const snapshotPanel = functionBody(changes, "OrgDeleteSnapshotPanel");
+  for (const token of [
+    "snapshot.tenant_id",
+    "snapshot.kind",
+    "snapshot.enabled",
+    "snapshot.name",
+    "snapshot.cost_center",
+    "snapshot.contact_name",
+    "snapshot.contact_email",
+    "snapshot.models",
+    "snapshot.id",
+    "member_impact",
+    "impact.count",
+    "user_id",
+    "login_name",
+    "display_name",
+    "user_role",
+  ]) {
+    assert.ok(snapshotPanel.includes(token), `删除快照/成员影响面只展示服务端白名单字段，缺少 ${token}`);
+  }
+  for (const field of forbiddenAttributionFields) {
+    assert.ok(!snapshotPanel.includes(field), `删除快照/成员影响面不得读取归属/来源字段 ${field}`);
+  }
+  // 页面与对话同源：页面经 /api/changes 读取，对话 list_changes 由服务端按同一规则裁剪与透传。
+  assert.match(changes, /fetchChanges\(/, "变更记录页面数据来自 /api/changes");
+  assert.match(readSource("lib/changes.ts"), /\/api\/changes\?limit=/, "变更记录请求指向 /api/changes");
+});

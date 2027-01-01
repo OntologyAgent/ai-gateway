@@ -33,14 +33,14 @@ const OLD_KEYS_DDL: &[&str] = &[
     "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, enabled INTEGER NOT NULL, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT)",
 ];
 
-async fn pool_with(ddls: &[&str]) -> SqlitePool {
+async fn pool_with(ddls: &[&'static str]) -> SqlitePool {
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
         .expect("memory sqlite");
     for ddl in ddls {
-        sqlx::query(ddl).execute(&pool).await.unwrap();
+        sqlx::query(*ddl).execute(&pool).await.unwrap();
     }
     pool
 }
@@ -53,6 +53,7 @@ async fn old_keys_pool() -> SqlitePool {
     pool_with(OLD_KEYS_DDL).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn seed_org(
     pool: &SqlitePool,
     id: &str,
@@ -210,10 +211,30 @@ async fn audit_scope(pool: &SqlitePool, change_id: &str) -> Option<String> {
 }
 
 async fn audit_row_count(pool: &SqlitePool) -> i64 {
-    sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM admin_changes")
+    match sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM admin_changes")
         .fetch_one(pool)
         .await
-        .unwrap()
+    {
+        Ok(count) => count,
+        // 仅 --plan 预览不得建表或写审计：登记库还没有 admin_changes 表时按 0 条审计处理。
+        Err(error) => {
+            assert!(
+                error.to_string().contains("no such table"),
+                "读取审计条数失败：{error}"
+            );
+            0
+        }
+    }
+}
+
+async fn audit_table_exists(pool: &SqlitePool) -> bool {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'admin_changes'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+        > 0
 }
 
 fn report_json(report: &Report) -> serde_json::Value {
@@ -389,6 +410,10 @@ async fn org_delete_plan_lists_all_teams_keys_and_member_impact_and_blocks() {
         "member_impact 必须按 user_id 升序并只给白名单字段"
     );
     assert_no_sensitive(&report_json(&report).to_string());
+    assert!(
+        !audit_table_exists(&registry).await,
+        "仅 --plan 预览不得建 admin_changes 表"
+    );
     assert_eq!(audit_row_count(&registry).await, 0, "预览被拒不得写审计");
 
     // 绕过预览直接提交（文档未带受影响组织）：同一份完整清单拒绝、零变化、被拒审计有 detail 与 scope。

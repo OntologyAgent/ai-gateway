@@ -356,7 +356,13 @@ test("AC-4 页面按到期能力与写权限门控轮换和到期编辑入口，
     /expirySupported === true && k\.status === "active"[\s\S]{0,700}setRotateFor/,
     "网关未认到期能力、缺到期列或探测未完成时不显示轮换入口"
   );
-  assert.match(keysPage, /!canWrite \? null/, "无 key.write 不显示密钥操作入口");
+  // #145：操作列按 quota.write/key.write 分权，不再整格只按 key.write 门控；轮换按钮仍只对 key.write 显示。
+  assert.doesNotMatch(keysPage, /!\s*canWrite\s*\?\s*null/, "操作列不得整格只按 key.write 门控（quota.write 仍需配额入口）");
+  assert.match(
+    keysPage,
+    /canWrite\s*&&\s*expirySupported\s*===\s*true\s*&&\s*k\.status\s*===\s*"active"[\s\S]{0,650}setRotateFor\(k\)/,
+    "无 key.write 不显示轮换入口"
+  );
 
   const keyDetail = readSource("pages/KeyDetail.tsx");
   assert.match(keyDetail, /const canWrite = can\("key\.write"\)/, "详情页入口按 key.write 门控");

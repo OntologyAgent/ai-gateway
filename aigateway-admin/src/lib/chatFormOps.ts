@@ -62,7 +62,10 @@ type OpsHandler = (ctx: FormContext) => OpsHandlerResult;
 type OutcomeHandler = (ctx: FormContext) => ChatFormOutcome | Promise<ChatFormOutcome>;
 
 function makeContext(name: string, values: ChatFormValues, defaults: ChatFormValues, deps: ChatFormDeps): FormContext {
-  const pick = (key: string) => (values[key] ?? "").trim();
+  const pick = (key: string) => {
+    const raw = values[key];
+    return (raw === undefined || raw === null ? "" : String(raw)).trim();
+  };
   const number = (key: string) => {
     const parsed = Number(pick(key));
     return Number.isFinite(parsed) ? parsed : 0;

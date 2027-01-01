@@ -1507,7 +1507,19 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
         def _limit(value):
             return "继承" if value is None else str(value)
 
-        def _usd_limit(value):
+        def _usd_amount(value):
+            if value is None:
+                return "—"
+            try:
+                micros = int(value)
+            except (TypeError, ValueError):
+                return str(value)
+            sign = "-" if micros < 0 else ""
+            whole, frac = divmod(abs(micros), 1_000_000)
+            frac_text = ("%06d" % frac).rstrip("0")
+            return sign + "$" + format(whole, ",") + ("." + frac_text if frac_text else "")
+
+        def _usd_text(value):
             if value is None:
                 return "继承"
             try:
@@ -1518,10 +1530,17 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 return "不限"
             if micros == 0:
                 return "禁止"
-            sign = "-" if micros < 0 else ""
-            whole, frac = divmod(abs(micros), 1_000_000)
-            frac_text = ("%06d" % frac).rstrip("0")
-            return sign + "$" + format(whole, ",") + ("." + frac_text if frac_text else "")
+            return _usd_amount(micros)
+
+        def _used(item):
+            usage = item.get("usage")
+            if not isinstance(usage, dict):
+                return "—"
+            return "请求 %s · 令牌 %s · %s" % (
+                usage.get("requests", 0),
+                usage.get("tokens", 0),
+                _usd_amount(usage.get("spent_micros", 0)),
+            )
 
         rows = [
             [
@@ -1530,7 +1549,8 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 str(item.get("period") or "month"),
                 _limit(item.get("max_requests")),
                 _limit(item.get("max_tokens")),
-                _usd_limit(item.get("max_amount_micros")),
+                _usd_text(item.get("max_amount_micros")),
+                _used(item),
                 "—" if item.get("used_percent") is None else "%s%%" % item.get("used_percent"),
                 ("硬限" if item.get("limit_mode") == "hard" else "软限")
                 + " · "
@@ -1543,7 +1563,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             table_block(
                 prefix + "-quotas",
                 "配额策略",
-                ["范围", "编号", "周期", "请求上限", "令牌上限", "金额上限", "已用", "模式"],
+                ["范围", "编号", "周期", "请求上限", "令牌上限", "金额上限", "已用", "百分比", "模式"],
                 rows,
             ),
             text_block(prefix + "-quotas-local-note", "以上为网关本地配额与限流策略，不是上游接入方账户余额或套餐额度。"),

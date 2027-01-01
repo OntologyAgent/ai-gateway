@@ -133,7 +133,19 @@ test("AC-1 编辑抽屉不再静默去重，签发/列表弹窗/对话统一拆�
 test("AC-4 模型设置入口只在 key.write 操作区渲染，权限页展示服务端说明", () => {
   const keysPage = readSource("pages/Keys.tsx");
   assert.match(keysPage, /const canWrite = can\("key\.write"\)/);
-  assert.match(keysPage, /!canWrite \? null :/, "操作列按 key.write 门控");
+  // #145 AC-4：操作列按 quota.write/key.write 分按钮分权，不再整格只按 key.write 门控；
+  // 模型设置入口仍只按 key.write 渲染（#99 语义保留）。
+  assert.doesNotMatch(keysPage, /!\s*canWrite\s*\?\s*null/, "操作列不整格只按 key.write 门控（quota.write 仍需配额入口）");
+  assert.match(
+    keysPage,
+    /canWrite\s*\|\|\s*canQuotaWrite|canQuotaWrite\s*\|\|\s*canWrite/,
+    "操作列按 quota.write/key.write 分权渲染"
+  );
+  assert.match(
+    keysPage,
+    /canWrite\s*\?\s*\(\s*<Button[\s\S]{0,420}setModelsFor\(k\)/,
+    "模型设置入口只在 key.write 操作区渲染"
+  );
   assert.match(keysPage, /限制可用模型/, "模型弹窗口径说明保留");
   assert.doesNotMatch(
     keysPage,

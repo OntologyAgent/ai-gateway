@@ -19,6 +19,11 @@ import {
 } from "@/lib/identity";
 import { keyCreateOp, splitAllowedModels } from "@/lib/keys";
 import { fetchFormSpec, formErrorMap, validateForm, type FormSpec } from "@/lib/formValidation";
+import {
+  finalModelIntersection,
+  modelLayerText,
+  type ModelLayerLimits,
+} from "@/lib/projectMaintenance";
 
 const MAX_NOTE_CHARS = 256;
 
@@ -59,6 +64,7 @@ export function KeyFormSheet({
   initialGrantType,
   fixedTeamId,
   fixedProjectId,
+  modelLimits,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -69,6 +75,8 @@ export function KeyFormSheet({
   initialGrantType?: GrantType;
   fixedTeamId?: string;
   fixedProjectId?: string;
+  /** 项目详情入口传入当前项目/团队/组织的模型上限，用于展示最终可用模型交集。 */
+  modelLimits?: ModelLayerLimits | null;
 }) {
   const [grantType, setGrantType] = useState<GrantType>("personal");
   const [userId, setUserId] = useState("");
@@ -205,6 +213,20 @@ export function KeyFormSheet({
   const labelOf = (name: string, fallback: string) => specField(name)?.label ?? fallback;
   const requiredOf = (name: string, fallback: boolean) => specField(name)?.required ?? fallback;
   const helpOf = (name: string, fallback: string) => specField(name)?.help ?? fallback;
+
+  const keyModels = splitAllowedModels(allowedModels);
+  const finalModels = finalModelIntersection({
+    keyModels,
+    projectModels: modelLimits?.project ?? null,
+    teamModels: modelLimits?.team ?? null,
+    orgModels: modelLimits?.org ?? null,
+  });
+  const layerTexts = {
+    key: modelLayerText(keyModels),
+    project: modelLayerText(modelLimits?.project ?? null),
+    team: modelLayerText(modelLimits?.team ?? null),
+    org: modelLayerText(modelLimits?.org ?? null),
+  };
 
   const submit = async () => {
     const next: typeof fieldErrors = {};
@@ -578,6 +600,15 @@ export function KeyFormSheet({
               className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
             />
           </FormField>
+          <div className="space-y-1 rounded-ctl border border-border bg-white/60 px-3 py-2 text-[length:var(--text-table)] leading-relaxed text-muted-foreground">
+            <div>
+              <span className="text-faint">最终可用模型：</span>
+              <span className={finalModels.empty ? "text-warn" : "text-ink-2"}>{finalModels.text}</span>
+            </div>
+            <div className="text-[length:var(--text-caption)] text-faint">
+              密钥：{layerTexts.key} · 项目：{layerTexts.project} · 团队：{layerTexts.team} · 组织：{layerTexts.org}
+            </div>
+          </div>
 
           <FormField id="key-note" label={labelOf("note", "备注（可选）")} error={fieldErrors.note}>
             <Textarea

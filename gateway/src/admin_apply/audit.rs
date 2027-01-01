@@ -130,7 +130,19 @@ pub(super) fn key_changes(changes: &[Change]) -> serde_json::Value {
                     }
                 }
                 (Some(before), None) => {
-                    if let Some(enabled) = before.get("enabled") {
+                    if change.op.ends_with(".delete") {
+                        // 物理删除：保留改前快照，便于追溯删掉的是哪一行。
+                        if let Some(map) = before.as_object() {
+                            for (name, value) in map {
+                                if !value.is_null() {
+                                    diff.insert(
+                                        name.clone(),
+                                        serde_json::json!([value, serde_json::Value::Null]),
+                                    );
+                                }
+                            }
+                        }
+                    } else if let Some(enabled) = before.get("enabled") {
                         diff.insert("enabled".into(), serde_json::json!([enabled, false]));
                     }
                 }

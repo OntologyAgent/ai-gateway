@@ -10,14 +10,19 @@ import { FormField } from "@/components/app/FormField";
 import { isFormDirty } from "@/lib/unsavedChanges";
 import { fetchOrganizations, orgKindText, type Organization } from "@/lib/organizations";
 import {
+  agentKeyOptionLabel,
+  agentPickerMode,
+  fetchAgents,
   fetchProjects,
   fetchTeams,
   fetchUsers,
+  type IdentityAgent,
   type IdentityProject,
   type IdentityTeam,
   type IdentityUser,
 } from "@/lib/identity";
 import { keyCreateOp, splitAllowedModels } from "@/lib/keys";
+import { usePermissions } from "@/lib/permissions";
 import { fetchFormSpec, formErrorMap, validateForm, type FormSpec } from "@/lib/formValidation";
 
 const MAX_NOTE_CHARS = 256;
@@ -71,6 +76,7 @@ export function KeyFormSheet({
   fixedProjectId?: string;
 }) {
   const [grantType, setGrantType] = useState<GrantType>("personal");
+  const permissions = usePermissions();
   const [userId, setUserId] = useState("");
   const [teamId, setTeamId] = useState("");
   const [organizationId, setOrganizationId] = useState("");
@@ -88,6 +94,8 @@ export function KeyFormSheet({
   const [users, setUsers] = useState<IdentityUser[]>([]);
   const [teams, setTeams] = useState<IdentityTeam[]>([]);
   const [projects, setProjects] = useState<IdentityProject[]>([]);
+  const [agents, setAgents] = useState<IdentityAgent[]>([]);
+  const [agentsFailed, setAgentsFailed] = useState(false);
   const [spec, setSpec] = useState<FormSpec | null>(null);
   const [fieldErrors, setFieldErrors] = useState<{
     user?: string;
@@ -145,6 +153,26 @@ export function KeyFormSheet({
     setExpiresAt("");
     setNewModel(null);
   }, [open, initialForm]);
+
+  useEffect(() => {
+    // 只有不受组织范围限制的账号能看到 Agent 清单；其余账号保持手填并经受预览校验
+    if (!open || permissions.scope !== "tenant") return;
+    let alive = true;
+    fetchAgents()
+      .then((payload) => {
+        if (!alive) return;
+        setAgents(payload.agents);
+        setAgentsFailed(false);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setAgents([]);
+        setAgentsFailed(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open, permissions.scope]);
 
   useEffect(() => {
     if (!open) return;
@@ -456,15 +484,39 @@ export function KeyFormSheet({
 
               {grantType === "agent" ? (
                 <>
-                  <FormField id="key-agent" label={labelOf("agent_id", "Agent 编号")} required={requiredOf("agent_id", false)} error={fieldErrors.agent} help="必须引用一个已登记的 Agent；Agent 停用或被隔离时密钥不可用。">
-                    <Input
+                  {agentPickerMode(permissions.scope, agentsFailed) === "select" ? (
+                    <FormField
                       id="key-agent"
-                      value={agentId}
-                      onChange={(event) => setAgentId(event.target.value)}
-                      placeholder="agent-1"
-                      className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
-                    />
-                  </FormField>
+                      label={labelOf("agent_id", "Agent 编号")}
+                      required={requiredOf("agent_id", false)}
+                      error={fieldErrors.agent}
+                      help="从已登记的 Agent 中选择；停用或已隔离的 Agent 仍可选中，预览阶段会被拒绝并说明原因。"
+                    >
+                      <select
+                        id="key-agent"
+                        className={selectClass}
+                        value={agentId}
+                        onChange={(event) => setAgentId(event.target.value)}
+                      >
+                        <option value="">选一个已登记的 Agent</option>
+                        {agents.map((agent) => (
+                          <option key={agent.id} value={agent.id}>
+                            {agentKeyOptionLabel(agent)}
+                          </option>
+                        ))}
+                      </select>
+                    </FormField>
+                  ) : (
+                    <FormField id="key-agent" label={labelOf("agent_id", "Agent 编号")} required={requiredOf("agent_id", false)} error={fieldErrors.agent} help="必须引用一个已登记的 Agent；Agent 停用或被隔离时密钥不可用。">
+                      <Input
+                        id="key-agent"
+                        value={agentId}
+                        onChange={(event) => setAgentId(event.target.value)}
+                        placeholder="agent-1"
+                        className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]"
+                      />
+                    </FormField>
+                  )}
                   <FormField id="key-organization" label={labelOf("organization_id", "所属组织")} required={requiredOf("organization_id", false)} error={fieldErrors.organization}>
                     <select
                       id="key-organization"

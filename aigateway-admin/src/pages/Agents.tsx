@@ -10,17 +10,24 @@ import { AgentFormSheet } from "@/components/app/AgentFormSheet";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { BatchActionBar } from "@/components/app/BatchActionBar";
 import { useCan } from "@/lib/permissions";
-import { agentDisplayName, fetchAgents, type IdentityAgent } from "@/lib/identity";
+import {
+  agentDisplayName,
+  agentListAvailableKeyCount,
+  fetchAgents,
+  identityErrorText,
+  type IdentityAgent,
+} from "@/lib/identity";
 import { selectedRows, toggleAllSelection, toggleSelection } from "@/lib/batch";
 
 type Pending = { title: string; ops: Record<string, unknown>[] };
+type LoadError = { code?: string; message: string };
 
 export function Agents() {
   const can = useCan();
   const canWrite = can("identity.write");
   const [rows, setRows] = useState<IdentityAgent[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LoadError | null>(null);
   const [q, setQ] = useState("");
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<IdentityAgent | null>(null);
@@ -32,11 +39,18 @@ export function Agents() {
     setLoading(true);
     fetchAgents({ q: q.trim() })
       .then((payload) => { setRows(payload.agents); setError(null); })
-      .catch((e: Error) => setError(e.message))
+      .catch((e: unknown) => {
+        const err = e as { code?: string; message?: string };
+        setError({ code: err.code, message: err.message || "读取 Agent 失败" });
+      })
       .finally(() => setLoading(false));
   }, [q]);
 
   useEffect(() => { load(); }, [load]);
+
+  const errorText = identityErrorText(error?.code);
+  const errorTitle = errorText ? errorText[0] : "读取 Agent 失败";
+  const errorDescription = errorText ? errorText[1] : (error?.message ?? "");
 
   const toggle = (agent: IdentityAgent) => {
     if (agent.enabled) setPending({ title: "停用 Agent " + agent.id, ops: [{ op: "agent.disable", id: agent.id }] });
@@ -63,7 +77,7 @@ export function Agents() {
         <div>
           <h1 className="mb-1.5 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">Agent 管理</h1>
           <p className="text-[length:var(--text-page-desc)] text-muted-foreground">
-            登记调用网关的 Agent 实体；密钥通过 agent_id 归属到 Agent。停用或隔离后名下密钥立即认证失败（重载网关后生效）。
+            登记调用网关的 Agent 实体；密钥通过 agent_id 归属到 Agent。停用或隔离后名下密钥立即认证失败，不需要重载网关。
           </p>
         </div>
         {canWrite ? (
@@ -80,33 +94,35 @@ export function Agents() {
         <span className="ml-auto text-[length:var(--text-table)] text-muted-foreground">共 {loading ? "—" : rows.length} 个 Agent</span>
       </div>
 
-      <BatchActionBar
-        count={selected.size}
-        onClear={() => setSelected(new Set())}
-        actions={[
-          {
-            label: "批量停用",
-            tone: "warn" as const,
-            onClick: () => {
-              const picked = selectedRows(rows, selected).filter((a) => a.enabled);
-              if (picked.length) setPending({ title: "批量停用 " + picked.length + " 个 Agent", ops: picked.map((a) => ({ op: "agent.disable", id: a.id })) });
+      {canWrite ? (
+        <BatchActionBar
+          count={selected.size}
+          onClear={() => setSelected(new Set())}
+          actions={[
+            {
+              label: "批量停用",
+              tone: "warn" as const,
+              onClick: () => {
+                const picked = selectedRows(rows, selected).filter((a) => a.enabled);
+                if (picked.length) setPending({ title: "批量停用 " + picked.length + " 个 Agent", ops: picked.map((a) => ({ op: "agent.disable", id: a.id })) });
+              },
             },
-          },
-          {
-            label: "批量启用",
-            onClick: () => {
-              const picked = selectedRows(rows, selected).filter((a) => !a.enabled);
-              if (picked.length) setPending({ title: "批量启用 " + picked.length + " 个 Agent", ops: picked.map((a) => ({ op: "agent.enable", id: a.id })) });
+            {
+              label: "批量启用",
+              onClick: () => {
+                const picked = selectedRows(rows, selected).filter((a) => !a.enabled);
+                if (picked.length) setPending({ title: "批量启用 " + picked.length + " 个 Agent", ops: picked.map((a) => ({ op: "agent.enable", id: a.id })) });
+              },
             },
-          },
-        ].filter((action) => selectedRows(rows, selected).some((a) => action.label === "批量停用" ? a.enabled : !a.enabled))}
-      />
+          ].filter((action) => selectedRows(rows, selected).some((a) => action.label === "批量停用" ? a.enabled : !a.enabled))}
+        />
+      ) : null}
 
       <div className="glass overflow-hidden rounded-card">
         {loading && rows.length === 0 ? (
           <TableState kind="loading" title="读取身份库…" />
         ) : error ? (
-          <TableState kind="error" title="读取 Agent 失败" description={error} detail={error} onRetry={load} />
+          <TableState kind="error" title={errorTitle} description={errorDescription} detail={error?.message ?? errorDescription} onRetry={load} />
         ) : rows.length === 0 ? (
           <TableState kind="empty" title="没有匹配的 Agent。" description="点右上角「新建 Agent」登记第一个实体，或调整筛选条件。" />
         ) : (
@@ -114,18 +130,20 @@ export function Agents() {
             <Table>
               <TableHeader>
                 <TableRow className="border-border hover:bg-transparent">
-                  <TableHead className="w-[36px] px-3">
-                    <input
-                      type="checkbox"
-                      aria-label="全选 Agent"
-                      className="size-3.5 accent-[var(--color-primary)]"
-                      checked={rows.length > 0 && rows.every((a) => selected.has(a.id))}
-                      onChange={(e) => setSelected(toggleAllSelection(selected, rows.map((a) => a.id), e.target.checked))}
-                    />
-                  </TableHead>
+                  {canWrite ? (
+                    <TableHead className="w-[36px] px-3">
+                      <input
+                        type="checkbox"
+                        aria-label="全选 Agent"
+                        className="size-3.5 accent-[var(--color-primary)]"
+                        checked={rows.length > 0 && rows.every((a) => selected.has(a.id))}
+                        onChange={(e) => setSelected(toggleAllSelection(selected, rows.map((a) => a.id), e.target.checked))}
+                      />
+                    </TableHead>
+                  ) : null}
                   <TableHead className="h-10 px-4.5">Agent</TableHead>
                   <TableHead className="w-[140px]">隔离</TableHead>
-                  <TableHead className="w-[140px] text-right">密钥数（启用中/合计）</TableHead>
+                  <TableHead className="w-[140px] text-right">密钥数（可用/合计）</TableHead>
                   <TableHead className="w-[92px]">状态</TableHead>
                   <TableHead className="w-[190px]" />
                 </TableRow>
@@ -133,15 +151,17 @@ export function Agents() {
               <TableBody>
                 {rows.map((agent) => (
                   <TableRow key={agent.id} className="border-border/60 hover:bg-white/60">
-                    <TableCell className="px-3 py-3">
-                      <input
-                        type="checkbox"
-                        aria-label={"选择 Agent " + agent.id}
-                        className="size-3.5 accent-[var(--color-primary)]"
-                        checked={selected.has(agent.id)}
-                        onChange={(e) => setSelected(toggleSelection(selected, agent.id, e.target.checked))}
-                      />
-                    </TableCell>
+                    {canWrite ? (
+                      <TableCell className="px-3 py-3">
+                        <input
+                          type="checkbox"
+                          aria-label={"选择 Agent " + agent.id}
+                          className="size-3.5 accent-[var(--color-primary)]"
+                          checked={selected.has(agent.id)}
+                          onChange={(e) => setSelected(toggleSelection(selected, agent.id, e.target.checked))}
+                        />
+                      </TableCell>
+                    ) : null}
                     <TableCell className="px-4.5 py-3">
                       <Link to={`/agents/${encodeURIComponent(agent.id)}`} className="text-[length:var(--text-page-desc)] font-medium text-primary hover:underline">{agentDisplayName(agent)}</Link>
                       <div className="font-mono text-[length:var(--text-mono)] text-faint">{agent.id}</div>
@@ -150,7 +170,7 @@ export function Agents() {
                       <StatusBadge tone={agent.kill_switch ? "pending" : "ok"}>{agent.kill_switch ? "已隔离" : "正常"}</StatusBadge>
                     </TableCell>
                     <TableCell className="pr-4.5 text-right font-mono text-[length:var(--text-mono)] tabular-nums">
-                      <span className="text-ok">{agent.enabled_key_count}</span>
+                      <span className="text-ok">{agentListAvailableKeyCount(agent)}</span>
                       <span className="text-faint"> / {agent.key_count}</span>
                     </TableCell>
                     <TableCell><StatusBadge tone={agent.enabled ? "ok" : "off"}>{agent.enabled ? "启用中" : "已停用"}</StatusBadge></TableCell>

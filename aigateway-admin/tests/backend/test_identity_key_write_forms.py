@@ -488,7 +488,7 @@ class IdentityKeyWriteFormsTests(unittest.TestCase):
         past = chat_write.propose("key_set_expiry", {"id": "k-expired"})
         self.assertTrue(past["ok"], past)
         self.assertEqual(past["prefill"]["current_expires_at"], "2020-01-01T00:00:00Z")
-        self.assertEqual(past["prefill"]["expires_at"], "")
+        self.assertEqual(past["prefill"]["expires_at"], "2020-01-01T00:00:00Z")
         blocked = chat_write.propose("key_block", {"id": "k-blocked"})
         self.assertTrue(blocked["ok"], blocked)
         self.assertIs(blocked["prefill"]["blocked"], True)

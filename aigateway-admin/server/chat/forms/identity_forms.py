@@ -384,13 +384,13 @@ def build(prefills: dict) -> dict:
         },
         "key_set_expiry": {
             "title": "修改密钥到期时间",
-            "description": "只改到期时间，不动归属与可用模型；留空就是永不过期。到期时间改动属于敏感操作，预览确认时需要二次验证；已过期的密钥改到将来会重新可用。",
+            "description": "只改到期时间，不动归属与可用模型。改到期选将来的时间；清空为永不过期就留空并提交；两种选择都要你明确操作，原到期不会自动清空。到期时间改动属于敏感操作，预览确认时需要二次验证；已过期的密钥改到将来或清空为永不过期后都会重新可用。",
             "op": "key.set_expiry",
             "prefill": prefills["prefill_key_set_expiry"],
-            "summary": "修改一把密钥的到期时间（留空 = 永不过期）；出表单，预览确认后才落库。",
+            "summary": "修改一把密钥的到期时间（改到期选将来时间，清空为永不过期就留空并提交；两者都需明确操作，原到期不会自动清空；已过期密钥改到将来或清空为永不过期后都会重新可用）；出表单，预览确认后才落库。",
             "properties": {
                 "id": _id_prop("密钥编号"),
-                "expires_at": {"type": "string", "description": "到期时间（带时区秒级 RFC 3339）；留空表示永不过期"},
+                "expires_at": {"type": "string", "description": "到期时间（带时区秒级 RFC 3339；改到期选将来时间，清空为永不过期就留空）"},
             },
             "required": ["id"],
             "submit_label": "下一步：预览到期修改",
@@ -398,7 +398,7 @@ def build(prefills: dict) -> dict:
                 _field("id", "密钥编号", required=True, placeholder="k-1"),
                 _field("key_prefix", "脱敏前缀（只读展示）"),
                 _field("current_expires_at", "当前到期时间（只读展示，空 = 永不过期）"),
-                _field("expires_at", "新的到期时间（可选，留空 = 永不过期）", kind="datetime", placeholder="2030-01-01T00:00:00Z", help_text="按本地时区选择；必须晚于当前时刻，留空即永不过期"),
+                _field("expires_at", "新的到期时间（改到期选将来时间；清空为永不过期就留空并提交）", kind="datetime", placeholder="例如 2030-01-01T00:00:00Z（留空并提交 = 清空为永不过期）", help_text="改到期选将来时间；清空为永不过期就留空并提交；两者都要明确操作，原到期不会自动清空。已过期密钥改到将来或清空为永不过期后都会重新可用；按本地时区选择。"),
             ],
         },
         "key_block": {

@@ -1,5 +1,6 @@
 import type { InviteInfo } from "@/lib/auth";
 import { confirmHeaders } from "@/lib/confirm";
+import { classifyResetLinkResult, type ResetLinkResult } from "@/lib/userAuthActions";
 
 export type AccountRow = {
   id: string;
@@ -164,8 +165,17 @@ export async function getAccountDetail(id: string): Promise<AccountDetail | null
   return body as unknown as AccountDetail;
 }
 
-export async function issueResetLink(id: string): Promise<{ ok?: boolean; link?: string; expires_at?: string; delivered?: boolean; detail?: string; error?: string }> {
-  return request(`/api/auth/accounts/${encodeURIComponent(id)}/reset-link`, { method: "POST", body: "{}" });
+export async function issueResetLink(id: string): Promise<ResetLinkResult> {
+  const res = await fetch(`${BASE}/api/auth/accounts/${encodeURIComponent(id)}/reset-link`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: "{}",
+  });
+  if (res.status === 401) {
+    window.dispatchEvent(new Event("agw:unauthorized"));
+  }
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  return classifyResetLinkResult(res.status, body);
 }
 
 export async function revokeAccountSession(accountId: string, sessionId: string): Promise<void> {

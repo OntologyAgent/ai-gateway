@@ -5,6 +5,8 @@
  * 所有写操作不持久化一次性令牌或邀请链接，令牌只在响应对象里短暂存在。
  */
 
+import { confirmHeaders } from "./confirm.ts";
+
 export type InvitationMode = "account" | "organization" | "team";
 export type InvitationTargetType = "account" | "organization" | "team" | string;
 export type InvitationRole = "org_admin" | "org_member" | "user" | "admin" | string;
@@ -503,6 +505,7 @@ type RequestOptions = {
   method?: string;
   body?: unknown;
   reauthToken?: string | null;
+  headers?: Record<string, string>;
 };
 
 async function readJson(res: Response): Promise<Record<string, unknown>> {
@@ -513,6 +516,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   const headers: Record<string, string> = { Accept: "application/json" };
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
   if (options.reauthToken) headers["x-reauth-token"] = options.reauthToken;
+  if (options.headers) Object.assign(headers, options.headers);
   const res = await fetch(`${apiBase()}${path}`, {
     method: options.method ?? "GET",
     headers,
@@ -580,11 +584,11 @@ export async function updateAccountEmail(
   return data.account ?? {};
 }
 
-export async function sendAccountInvite(accountId: string, reauthToken?: string | null): Promise<AccountInviteResult> {
+export async function sendAccountInvite(accountId: string, confirmToken?: string | null): Promise<AccountInviteResult> {
   const data = await request<AccountInviteResult>(`/api/auth/accounts/${enc(accountId)}/invite`, {
     method: "POST",
     body: {},
-    reauthToken,
+    headers: confirmHeaders(confirmToken),
   });
   return {
     account: data.account,

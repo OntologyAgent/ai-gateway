@@ -42,7 +42,7 @@ export type InvitationListProps = {
   loading?: boolean;
   error?: string | null;
   onRefresh?: () => void;
-  onResend?: (invitation: InvitationDisplayRow) => Promise<InvitationListResendResult>;
+  onResend?: (invitation: InvitationDisplayRow) => Promise<InvitationListResendResult | void>;
   onRevoke?: (invitation: InvitationDisplayRow) => Promise<unknown>;
   resendDisabledReason?: string | null;
   teamNames?: Record<string, string>;
@@ -84,12 +84,14 @@ export function InvitationList({
     setActionError(null);
     try {
       const result = await onResend(row);
-      setIssued({
-        id: row.id,
-        email: row.email ?? "—",
-        link: invitationLinkDisplay(result.invite),
-        delivery: result.delivery ?? result.invitation?.delivery ?? null,
-      });
+      if (result) {
+        setIssued({
+          id: row.id,
+          email: row.email ?? "—",
+          link: invitationLinkDisplay(result.invite),
+          delivery: result.delivery ?? result.invitation?.delivery ?? null,
+        });
+      }
       onRefresh?.();
     } catch (e) {
       setActionError(invitationErrorTextFrom(e));

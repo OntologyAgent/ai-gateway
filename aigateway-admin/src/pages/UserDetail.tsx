@@ -15,7 +15,10 @@ import { MembershipFormSheet } from "@/components/app/MembershipFormSheet";
 import { UserAuthCard } from "@/components/app/UserAuthCard";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { FormField } from "@/components/app/FormField";
-import { InvitationDialog } from "@/components/app/InvitationDialog";
+import { ActionConfirmDialog } from "@/components/app/ActionConfirmDialog";
+import { useWriteConfirm } from "@/hooks/use-write-confirm";
+import type { ConfirmActionResult } from "@/lib/confirm";
+import { InvitationLinkBox } from "@/components/app/InvitationDialog";
 import { InvitationList } from "@/components/app/InvitationList";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
@@ -44,12 +47,15 @@ import {
   emailInputError,
   fetchAccountInvitations,
   invitationErrorTextFrom,
+  invitationLinkDisplay,
   normalizeEmailInput,
   reauthForAccountEmail,
   revokeAccountInvitation,
   sendAccountInvite,
   updateAccountEmail,
+  type DeliverySummary,
   type InvitationRow,
+  type InviteLink,
 } from "@/lib/invitations";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; deleting?: boolean };
@@ -212,6 +218,7 @@ export function UserDetail() {
       />
 
       <AccountEmailInvitationsCard
+        key={user.id}
         userId={user.id}
         account={authAccount}
         canRead={can("account.read")}
@@ -293,7 +300,7 @@ function AccountEmailInvitationsCard({
   const [invitations, setInvitations] = useState<InvitationRow[]>([]);
   const [invLoading, setInvLoading] = useState(false);
   const [invError, setInvError] = useState<string | null>(null);
-  const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteResult, setInviteResult] = useState<{ link: string; delivery: DeliverySummary | null } | null>(null);
   const [emailOpen, setEmailOpen] = useState(false);
   const [emailValue, setEmailValue] = useState("");
   const [verified, setVerified] = useState(false);
@@ -301,6 +308,7 @@ function AccountEmailInvitationsCard({
   const [emailFieldError, setEmailFieldError] = useState<string | null>(null);
   const [emailError, setEmailError] = useState<string | null>(null);
   const [emailBusy, setEmailBusy] = useState(false);
+  const writer = useWriteConfirm();
 
   const loadInvitations = useCallback(() => {
     if (!canRead || !hasAccount) {
@@ -317,6 +325,33 @@ function AccountEmailInvitationsCard({
   }, [canRead, hasAccount, userId]);
 
   useEffect(() => { loadInvitations(); }, [loadInvitations]);
+
+  const openAccountInvite = (title: string, confirmLabel: string) => {
+    writer.open({
+      kind: "account_invite",
+      target: userId,
+      params: {},
+      title,
+      confirmLabel,
+      execute: async ({ token }): Promise<ConfirmActionResult> => {
+        const res = await sendAccountInvite(userId, token);
+        return {
+          ok: true,
+          message: "已发送账号邀请；一次性链接只在本次结果区显示。",
+          data: { invite: res.invite ?? null, delivery: res.delivery ?? null },
+        };
+      },
+      onDone: (result) => {
+        const invite = result.data?.invite as InviteLink | null | undefined;
+        const delivery = (result.data?.delivery as DeliverySummary | null | undefined) ?? null;
+        setInviteResult({ link: invitationLinkDisplay(invite), delivery });
+        loadInvitations();
+        onAccountChanged();
+      },
+    });
+  };
+
+  if (!canRead) return null;
 
   const blockedReason = account
     ? accountInviteBlockedReason({ hasAccount: true, email: info.email, status: account.status })
@@ -375,9 +410,7 @@ function AccountEmailInvitationsCard({
           <Button variant="outline" size="sm" className="h-7" onClick={openEmailDialog}>编辑邮箱</Button>
         ) : null}
       </div>
-      {!canRead ? (
-        <div className="px-4.5 py-4 text-[length:var(--text-table)] text-faint">当前角色没有 account.read，不能查看或维护账号邮箱与账号邀请。</div>
-      ) : account === undefined ? (
+      {account === undefined ? (
         <div className="px-4.5 py-4 text-[length:var(--text-table)] text-faint">正在读取账号邮箱…</div>
       ) : account === null ? (
         <div className="px-4.5 py-4 text-[length:var(--text-table)] text-faint">该用户还没有登录账号，无法设置权威邮箱或发送账号邀请；请先在上方“登录账号”区开通登录账号。</div>
@@ -402,6 +435,19 @@ function AccountEmailInvitationsCard({
             </div>
           </div>
           {blockedReason ? <p className="text-muted-foreground">{blockedReason}</p> : null}
+          {inviteResult ? (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <b>一次性邀请链接</b>
+                <Button type="button" size="sm" variant="ghost" className="h-7" onClick={() => setInviteResult(null)}>关闭</Button>
+              </div>
+              <InvitationLinkBox
+                link={inviteResult.link}
+                delivery={inviteResult.delivery}
+                note="链接只显示这一次，关闭或刷新页面后不再可见；重发邀请后旧链接立即失效。"
+              />
+            </div>
+          ) : null}
           <div>
             <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
               <span className="font-medium">账号邀请记录</span>
@@ -410,7 +456,7 @@ function AccountEmailInvitationsCard({
                   variant="ghost"
                   size="sm"
                   className="h-7 px-2 text-[length:var(--text-section-title)] text-primary"
-                  onClick={() => setInviteOpen(true)}
+                  onClick={() => openAccountInvite("确认发送账号邀请", "确认发送邀请")}
                   disabled={Boolean(blockedReason)}
                   title={blockedReason ?? undefined}
                 >
@@ -424,10 +470,9 @@ function AccountEmailInvitationsCard({
               loading={invLoading}
               error={invError}
               onRefresh={loadInvitations}
-              onResend={async () => {
-                const result = await sendAccountInvite(userId);
-                onAccountChanged();
-                return result;
+              onResend={() => {
+                openAccountInvite("确认重发邀请", "确认重发");
+                return Promise.resolve();
               }}
               resendDisabledReason={blockedReason}
               onRevoke={async (row) => {
@@ -438,17 +483,8 @@ function AccountEmailInvitationsCard({
           </div>
         </div>
       )}
-      {canRead && account ? (
+      {account ? (
         <>
-          <InvitationDialog
-            open={inviteOpen}
-            onOpenChange={setInviteOpen}
-            mode="account"
-            targetId={userId}
-            targetLabel={account.login_name || userId}
-            accountEmail={info.email}
-            onCreated={() => { loadInvitations(); onAccountChanged(); }}
-          />
           <Dialog open={emailOpen} onOpenChange={(next) => { if (!next) closeEmailDialog(); else setEmailOpen(true); }}>
             <DialogContent className="max-w-lg">
               <DialogHeader>
@@ -509,6 +545,7 @@ function AccountEmailInvitationsCard({
           </Dialog>
         </>
       ) : null}
+      <ActionConfirmDialog {...writer.dialogProps} />
     </div>
   );
 }

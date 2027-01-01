@@ -104,6 +104,7 @@ import "../tests/frontend/keyRotation.test.mjs";
 import "../tests/frontend/dictionaryMaintenance.test.mjs";
 import "../tests/frontend/singleKeyRevoke.test.mjs";
 import "../tests/frontend/projectMaintenance143.test.mjs";
+import "../tests/frontend/userAuthActions138.test.mjs";
 import "../tests/frontend/keyOwnership144.test.mjs";
 import "../tests/frontend/orgAdminProtection.test.mjs";
 

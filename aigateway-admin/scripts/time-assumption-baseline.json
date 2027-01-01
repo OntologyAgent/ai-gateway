@@ -43,6 +43,62 @@
       "owner": "管理面后端测试（测试工程师）"
     },
     {
+      "path": "aigateway-admin/tests/backend/test_210_rotation_expiry.py",
+      "rule": "R1",
+      "fingerprint": "846d1c9a01f2e79cc6ae45085733a3cc7d8ff3d7ec462fa61ff0f2de08ba1a70",
+      "reason": "模块加载时固化当前日期，待改运行时相对时间或显式注入",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_210_rotation_expiry.py",
+      "rule": "R1",
+      "fingerprint": "dc9ee2a39ee6fce80acf0ed3efe8dec8bd5907cef1222ffa5aad575d2665500f",
+      "reason": "模块加载时固化当前日期，待改运行时相对时间或显式注入",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_210_rotation_expiry.py",
+      "rule": "R1",
+      "fingerprint": "961f4ac53e85b5861fb8e7106a659a4578f521f7cf96e4ffa55a5030087e626f",
+      "reason": "模块加载时固化当前日期，待改运行时相对时间或显式注入",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_210_rotation_expiry.py",
+      "rule": "R4",
+      "fingerprint": "0c14f42d96787bd264a4c7137035e813d5eed85525ace6bd1ec59be448ac2f93",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_210_rotation_expiry.py",
+      "rule": "R1",
+      "fingerprint": "57024f3b6135d52ddbac5d50466af499a8776f7f52d6522d1f90d8f781861feb",
+      "reason": "模块加载时固化当前日期，待改运行时相对时间或显式注入",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_210_rotation_expiry.py",
+      "rule": "R4",
+      "fingerprint": "288655768dab10ed035e0c867db0bd3c7521f8ff594128da820ce3391ea0265e",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_210_rotation_expiry.py",
+      "rule": "R1",
+      "fingerprint": "11366a709862d10d7e574e879c3da9e5c35f5efc8cb2d00ddf3b1acd03d16618",
+      "reason": "模块加载时固化当前日期，待改运行时相对时间或显式注入",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_210_rotation_expiry.py",
+      "rule": "R4",
+      "fingerprint": "a7d69b58e20778c74afe9da4e728c9d3c976bd2564c1aa24aa2d90aca9f1e806",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
       "path": "aigateway-admin/tests/backend/test_246_single_key_revoke.py",
       "rule": "R4",
       "fingerprint": "1cb7a97c823421bdf155ff776555d185d25aa7f379c67e8c7ca9ff70cb957617",
@@ -53,6 +109,20 @@
       "path": "aigateway-admin/tests/backend/test_246_single_key_revoke.py",
       "rule": "R4",
       "fingerprint": "51c55eda403372442acab1c1da27370a8e5e1b448c5c38cfd83feaa9ec566d73",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_92_org_cost_center.py",
+      "rule": "R4",
+      "fingerprint": "140d1fe77cd6785ee3313bbe62318f86f281dc8080dc332453a97570bacdc94c",
+      "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
+      "owner": "管理面后端测试（测试工程师）"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_92_org_cost_center.py",
+      "rule": "R4",
+      "fingerprint": "2bfdc70a27bb82a9e8823cc2743c255fd5c1dce6b7abbf3f4e4d5df3edd27858",
       "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
       "owner": "管理面后端测试（测试工程师）"
     },
@@ -171,14 +241,7 @@
     {
       "path": "aigateway-admin/tests/backend/test_identity_key_write_forms.py",
       "rule": "R3",
-      "fingerprint": "6198e8ecd362d07d37aa3042460740168689c06fa4ff2433c34938b8011aa1fd",
-      "reason": "轮换密钥新到期时间校验依赖当前时刻，固定未来日期样例待改显式时间注入",
-      "owner": "管理面后端测试（测试工程师）"
-    },
-    {
-      "path": "aigateway-admin/tests/backend/test_identity_key_write_forms.py",
-      "rule": "R3",
-      "fingerprint": "9d12d860bb76665dd85bb4fce5512d8d2b8b2c44d787203c7453f5abae13d9cb",
+      "fingerprint": "b47eb2deb2ab6f44d04bd607ba291a711765c992fb9fa1c82d8e7662c8930cda",
       "reason": "轮换密钥新到期时间校验依赖当前时刻，固定未来日期样例待改显式时间注入",
       "owner": "管理面后端测试（测试工程师）"
     },
@@ -1413,7 +1476,23 @@
     {
       "path": "aigateway-admin/tests/backend/test_identity_key_write_forms.py",
       "rule": "R3",
-      "fingerprint": "dfbc4fa3b16d1c1fa03872d4991375ab8d49b3bcc60f097a32ce86f5955315b4",
+      "fingerprint": "89984a58cdfba2dc54ba26661802a58efd62b589eeaba317ac658f1e2bd04f5b",
+      "reason": "密钥预填展示固定到期值（固定种子数据回显），不依赖当前时间",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_display"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_identity_key_write_forms.py",
+      "rule": "R3",
+      "fingerprint": "b0af6a241a16331591ead5b6c82cc043dc6cfdadbadaf51abb4c4304ac2afd02",
+      "reason": "密钥预填展示固定到期值（固定种子数据回显），不依赖当前时间",
+      "owner": "管理面后端测试（测试工程师）",
+      "category": "fixed_input_display"
+    },
+    {
+      "path": "aigateway-admin/tests/backend/test_identity_key_write_forms.py",
+      "rule": "R3",
+      "fingerprint": "6c6a2882c7f6217cc05c0b7964e44ee6b088a154f118f2621cfc12fb95884ebc",
       "reason": "密钥预填展示固定到期值（固定种子数据回显），不依赖当前时间",
       "owner": "管理面后端测试（测试工程师）",
       "category": "fixed_input_display"

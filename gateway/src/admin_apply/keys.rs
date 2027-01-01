@@ -350,6 +350,9 @@ pub(super) async fn check_key_issue(
         if draft.service_account && (draft.user_id.is_some() || draft.team_id.is_none()) {
             errors.push("服务账号密钥必须指定 team_id，且 user_id 必须为空".into());
         }
+        if draft.service_account && draft.agent_id.is_some() {
+            errors.push("服务账号密钥不能同时指定 agent_id".into());
+        }
         if draft.user_id.is_none() && draft.team_id.is_none() && draft.agent_id.is_none() {
             errors.push(
                 "新模型密钥至少要有 user_id / team_id / agent_id 之一（组织不是所有者）".into(),

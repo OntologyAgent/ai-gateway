@@ -189,3 +189,39 @@ test("AC-4 旧口径文案已从页面、对话表单与说明文档清除", () 
     }
   }
 });
+
+
+test("AC-4 旧身份模型库 /keys 页错误态展示可读迁移提示、禁用签发且不渲染默认归属输入", () => {
+  const keysPage = readSrc("pages", "Keys.tsx");
+  const identityLib = readSrc("lib", "identity.ts");
+  // 共享映射：旧身份模型库错误码有可读标题与处理说明（含 admin migrate --keys）
+  assert.match(
+    identityLib,
+    /identity_model_not_ready:\s*\[\s*"身份模型尚未迁移",\s*"身份库缺少新身份模型表或列，先运行 admin migrate --keys <path> 补齐。"/,
+    "identityErrorText 应为 identity_model_not_ready 提供可读迁移提示",
+  );
+  assert.match(keysPage, /import\s*\{[^}]*identityErrorText[^}]*\}\s*from\s*"@\/lib\/identity"/);
+  assert.match(
+    keysPage,
+    /STORE_ERRORS\[error\]\s*\?\?\s*identityErrorText\(error\)/,
+    "/keys 错误态须先查 STORE_ERRORS 再复用 identityErrorText，不直接显示原始错误码",
+  );
+  assert.match(keysPage, /title=\{storeError \? storeError\[0\]/);
+  assert.match(keysPage, /description=\{storeError \? storeError\[1\]/);
+  assert.equal(/title=\{error\}/.test(keysPage), false, "错误态标题不得直接使用原始错误码");
+  // 错误态下签发入口保持禁用（无提交路径）
+  assert.match(
+    keysPage,
+    /disabled=\{loading \|\| error !== null\}[\s\S]{0,80}签发服务账号/,
+    "错误态下签发服务账号按钮保持 disabled",
+  );
+  assert.match(
+    keysPage,
+    /disabled=\{loading \|\| error !== null\}[\s\S]{0,200}签发 Key/,
+    "错误态下签发 Key 按钮保持 disabled",
+  );
+  // 页面不渲染默认归属输入（由 KeyFormSheet 新模型分支控制；错误态不打开表单）
+  for (const id of ["key-project", "key-application", "key-tool"]) {
+    assert.equal(keysPage.includes(`id="${id}"`), false, `/keys 页不应直接渲染默认归属输入 ${id}`);
+  }
+});

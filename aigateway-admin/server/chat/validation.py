@@ -1074,7 +1074,7 @@ def _validate_quota_upsert(values: dict, errors: _Errors, *, partial: bool = Fal
             whole_text, _, frac_text = amount_text.partition(".")
             micros = int(whole_text) * 1_000_000 + int((frac_text or "").ljust(6, "0"))
             if micros > 9_007_199_254_740_991:
-                errors.add("max_amount", "金额上限超出可表示范围")
+                errors.add("max_amount", "金额上限超出可表示范围（美元，最多 6 位小数）")
     for key, label in (
         ("max_tokens", "令牌上限"),
         ("max_requests", "请求上限"),

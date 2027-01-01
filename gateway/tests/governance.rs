@@ -1489,3 +1489,228 @@ async fn other_scope_quota_remains_snapshot_based_until_reload() {
     );
     assert_eq!(upstream_hits(&up).await, 3, "拒绝时上游零请求");
 }
+
+// ─── #145 密钥层配额实时读取、即时生效与失败放行 ──────────────────────────────
+
+async fn set_key_quota_145(
+    registry: &TempFile,
+    scope_id: &str,
+    max_requests: i64,
+    limit_mode: &str,
+    overage_action: &str,
+    reason: &str,
+) {
+    let pool = open(&registry.path).await;
+    sqlx::query(
+        "INSERT INTO quota_policies (scope_kind, scope_id, period, max_requests, limit_mode, overage_action, reason) \
+         VALUES ('key', ?1, 'total', ?2, ?3, ?4, ?5) \
+         ON CONFLICT(scope_kind, scope_id) DO UPDATE SET period = excluded.period, \
+         max_requests = excluded.max_requests, limit_mode = excluded.limit_mode, \
+         overage_action = excluded.overage_action, reason = excluded.reason",
+    )
+    .bind(scope_id)
+    .bind(max_requests)
+    .bind(limit_mode)
+    .bind(overage_action)
+    .bind(reason)
+    .execute(&pool)
+    .await
+    .expect("set key quota");
+    pool.close().await;
+}
+
+async fn clear_key_quota_145(registry: &TempFile, scope_id: &str) {
+    let pool = open(&registry.path).await;
+    sqlx::query("DELETE FROM quota_policies WHERE scope_kind = 'key' AND scope_id = ?1")
+        .bind(scope_id)
+        .execute(&pool)
+        .await
+        .expect("clear key quota");
+    pool.close().await;
+}
+
+async fn hits_145(up: &wiremock::MockServer) -> usize {
+    up.received_requests()
+        .await
+        .expect("recorded requests")
+        .len()
+}
+
+/// #145 AC-1：密钥层配额改完下一请求立即生效（不重载）：硬限 429 且上游零请求、软限只计数放行、
+/// 放宽/清空后恢复。
+#[tokio::test]
+async fn key_quota_hard_limit_soft_limit_and_clear_recovery_145() {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&up)
+        .await;
+    let registry = build_registry(&base, false).await;
+    let keys = build_lite_keys().await;
+    let usage = TempFile::new("agw-gov-usage-key-145");
+    let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-145").await;
+
+    assert_eq!(messages(&gw, QUOTA_KEY, "g2").await.status(), 200);
+    assert_eq!(hits_145(&up).await, 1);
+
+    // 不重载写入密钥层硬限 1：首个请求放行，第二个立即 429 且上游零新增请求
+    set_key_quota_145(
+        &registry,
+        "k1",
+        1,
+        "hard",
+        "reject",
+        "AGW-KEY-QUOTA-REASON-145",
+    )
+    .await;
+    assert_eq!(
+        messages(&gw, QUOTA_KEY, "g2").await.status(),
+        200,
+        "密钥层硬限 1：首个请求放行"
+    );
+    let denied = messages(&gw, QUOTA_KEY, "g2").await;
+    assert_eq!(denied.status(), 429, "密钥层硬限实时拒绝，不需要重载");
+    let denied_body = denied.text().await.expect("body");
+    assert!(denied_body.contains("quota exceeded"), "{denied_body}");
+    assert_eq!(hits_145(&up).await, 2, "密钥层硬限拒绝时上游零请求");
+
+    // 放宽：下一请求立即恢复
+    set_key_quota_145(&registry, "k1", 100, "hard", "reject", "放宽密钥预算").await;
+    assert_eq!(
+        messages(&gw, QUOTA_KEY, "g2").await.status(),
+        200,
+        "放宽后下一请求立即恢复"
+    );
+    assert_eq!(hits_145(&up).await, 3);
+
+    // 清空（移除策略）：下一请求立即恢复
+    clear_key_quota_145(&registry, "k1").await;
+    assert_eq!(
+        messages(&gw, QUOTA_KEY, "g2").await.status(),
+        200,
+        "清空密钥配额后下一请求立即恢复"
+    );
+    assert_eq!(hits_145(&up).await, 4);
+
+    // 软限：只计数告警、不拦截
+    set_key_quota_145(&registry, "k1", 0, "soft", "alert", "软限只告警").await;
+    for attempt in 0..2 {
+        assert_eq!(
+            messages(&gw, QUOTA_KEY, "g2").await.status(),
+            200,
+            "密钥层软限只计数不拦截（第 {} 次）",
+            attempt + 1
+        );
+    }
+    assert_eq!(hits_145(&up).await, 6);
+
+    // 硬限但超额行为不是拒绝：只计数放行
+    set_key_quota_145(&registry, "k1", 0, "hard", "alert", "硬限只告警").await;
+    for attempt in 0..2 {
+        assert_eq!(
+            messages(&gw, QUOTA_KEY, "g2").await.status(),
+            200,
+            "密钥层硬限+只告警不拦截（第 {} 次）",
+            attempt + 1
+        );
+    }
+    assert_eq!(hits_145(&up).await, 8);
+
+    // 收紧回拒绝并确认不需要重载：直接改库即可拦住下一请求
+    set_key_quota_145(&registry, "k1", 0, "hard", "reject", "重新收紧").await;
+    assert_eq!(
+        messages(&gw, QUOTA_KEY, "g2").await.status(),
+        429,
+        "重新收紧后不重载立即生效"
+    );
+    assert_eq!(hits_145(&up).await, 8, "拒绝时上游零请求");
+    drop(up);
+}
+
+/// #145 AC-3：数据面实时读密钥层配额失败/缺表时按既有失败放行口径跳过该层，
+/// 留可观测日志且日志与响应不含策略值、密钥编号或明文。
+#[tokio::test]
+async fn key_quota_read_failure_skips_layer_and_logs_without_sensitive_values_145() {
+    let (up, base) = mock_upstream().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&up)
+        .await;
+    let registry = build_registry(&base, false).await;
+    let key_id = "AGW-KEY-ID-145";
+    let reason = "AGW-KEY-QUOTA-REASON-145";
+    // 先写入一条会把该密钥拦死的硬限策略；随后模拟读取失败（缺配额表）。
+    let pool = open(&registry.path).await;
+    sqlx::query(
+        "INSERT INTO quota_policies (scope_kind, scope_id, period, max_requests, limit_mode, overage_action, reason) \
+         VALUES ('key', ?1, 'total', 0, 'hard', 'reject', ?2)",
+    )
+    .bind(key_id)
+    .bind(reason)
+    .execute(&pool)
+    .await
+    .expect("seed key quota");
+    pool.close().await;
+
+    let keys = build_lite_keys().await;
+    let pool = open(&keys.path).await;
+    sqlx::query("UPDATE virtual_keys SET id = ?1 WHERE id = 'k1'")
+        .bind(key_id)
+        .execute(&pool)
+        .await
+        .expect("rename key id");
+    pool.close().await;
+
+    let usage = TempFile::new("agw-gov-usage-key-failopen-145");
+    let gw = spawn_governance(&base, &registry, &keys, &usage, "admin-token-145").await;
+
+    // 读库失败（缺配额表）：跳过密钥层并放行，不误判超额
+    let pool = open(&registry.path).await;
+    sqlx::query("DROP TABLE quota_policies")
+        .execute(&pool)
+        .await
+        .expect("drop quota table");
+    pool.close().await;
+    let resp = messages(&gw, QUOTA_KEY, "g2").await;
+    assert_eq!(
+        resp.status(),
+        200,
+        "缺配额表时按既有配额失败放行口径跳过密钥层"
+    );
+    let body = resp.text().await.expect("body");
+    for leak in [
+        "quota_policies",
+        "no such table",
+        "sqlite",
+        QUOTA_KEY,
+        key_id,
+        reason,
+    ] {
+        assert!(
+            !body.contains(leak),
+            "响应不得泄露内部原因或敏感信息 {leak}: {body}"
+        );
+    }
+    assert_eq!(hits_145(&up).await, 1, "失败放行后请求继续到上游");
+
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    let log = std::fs::read_to_string(&gw.log_path).unwrap_or_default();
+    let lower = log.to_lowercase();
+    assert!(
+        lower.contains("quota") || log.contains("配额"),
+        "实时读密钥配额失败要留可观测日志：{log}"
+    );
+    assert!(
+        lower.contains("fail")
+            || lower.contains("error")
+            || lower.contains("unavailable")
+            || lower.contains("read")
+            || lower.contains("skip")
+            || log.contains("跳过"),
+        "日志要记录失败类别：{log}"
+    );
+    assert!(!log.contains(QUOTA_KEY), "日志不得泄露密钥明文");
+    assert!(!log.contains(key_id), "日志不得记录密钥编号：{log}");
+    assert!(!log.contains(reason), "日志不得泄露配额策略值或理由：{log}");
+    drop(up);
+}

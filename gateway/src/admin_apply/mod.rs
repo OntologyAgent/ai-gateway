@@ -60,6 +60,9 @@ mod display_columns_tests;
 #[path = "tests/endpoint_model_manage_tests.rs"]
 mod endpoint_model_manage_tests;
 #[cfg(test)]
+#[path = "tests/key_budget_tests.rs"]
+mod key_budget_tests;
+#[cfg(test)]
 #[path = "tests/key_ownership_tests.rs"]
 mod key_ownership_tests;
 #[cfg(test)]

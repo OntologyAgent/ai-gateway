@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import time
 import uuid
+from pathlib import Path
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -20,6 +21,10 @@ def _confirm_layer():
     from server.system import write_confirm
 
     return write_confirm
+
+
+def _identity_failure_reason(detail: object, report: object) -> str | None:
+    return _confirm_layer().identity_failure_reason(detail, report)
 
 
 def _main():
@@ -65,6 +70,49 @@ def _plan_form_errors(body: dict, ops: list) -> list[dict]:
     return errors
 
 
+_USER_WRITE_OPS = ("user.upsert", "user.disable", "user.enable")
+
+
+def _user_write_identity_problem(main, ops: list) -> JSONResponse | None:
+    """老库身份模型未就绪时，用户写操作在管理面写前即拒绝并给迁移提示（#137）。"""
+    if not any(isinstance(op, dict) and op.get("op") in _USER_WRITE_OPS for op in ops):
+        return None
+    detail_prefix = "身份库还没有新身份模型表/列"
+    if not main.KEYS_DB or not Path(main.KEYS_DB).exists():
+        return JSONResponse(
+            {
+                "error": "identity_model_not_ready",
+                "detail": detail_prefix + "，先运行 admin migrate --keys <path> 补齐",
+            },
+            status_code=503,
+        )
+    from server.usage import routes as usage_routes
+
+    try:
+        conn = usage_routes._connect_keys(main)
+        try:
+            missing = usage_routes._missing_identity_model(main, conn)
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        return JSONResponse(
+            {
+                "error": "identity_model_not_ready",
+                "detail": "身份库读不了，先确认可读并运行 admin migrate --keys <path> 补齐",
+            },
+            status_code=503,
+        )
+    if not missing:
+        return None
+    return JSONResponse(
+        {
+            "error": "identity_model_not_ready",
+            "detail": detail_prefix + "（缺：" + "、".join(missing) + "），先运行 admin migrate --keys <path> 补齐",
+        },
+        status_code=503,
+    )
+
+
 @router.post("/api/change/plan")
 async def change_plan(request: Request) -> JSONResponse:
     main = _main()
@@ -89,6 +137,9 @@ async def change_plan(request: Request) -> JSONResponse:
         return JSONResponse(form_validation_payload(form_errors), status_code=422)
     # 租户只是内置参数，不由用户/界面提供：这里统一注入。
     main._inject_builtin_tenant(ops)
+    identity_problem = _user_write_identity_problem(main, ops)
+    if identity_problem is not None:
+        return identity_problem
     v12_problem = main.catalog_governance_module.validate_v12_ops(
         ops,
         registry_db=main.REGISTRY_DB,
@@ -173,6 +224,7 @@ async def change_plan(request: Request) -> JSONResponse:
     if report is None:
         # 二进制连变更文档都没解析出来（stdout 为空），stderr 是唯一线索
         status = 422 if code == 2 else 500
+        detail = _identity_failure_reason(detail, report) or detail
         return JSONResponse({"error": "change_document_rejected", "detail": detail, "exit_code": code}, status_code=status)
     if code not in (0, 2):
         # 退出码 4 多是库打不开或结构不匹配：报告里有逐条原因，要带给前端，别只剩一句 plan_failed
@@ -180,7 +232,7 @@ async def change_plan(request: Request) -> JSONResponse:
         return JSONResponse(
             {
                 "error": "plan_failed",
-                "detail": errors or detail,
+                "detail": _identity_failure_reason(detail, report) or errors or detail,
                 "exit_code": code,
                 "write_blocked": report.get("write_blocked"),
                 "report": report,
@@ -236,6 +288,26 @@ async def change_plan(request: Request) -> JSONResponse:
     return JSONResponse(response)
 
 
+def _restorable_identity_account(store, account_id: str) -> bool:
+    """启用用户时只恢复由用户停用同步停用、且停用前为 active 的关联登录账号；读不到按不能恢复（失败关闭）。"""
+    try:
+        events = store.list_auth_events(limit=200, account_id=account_id)
+    except Exception:  # noqa: BLE001
+        return False
+    for item in events:
+        if item.get("target_account_id") != account_id:
+            continue
+        if item.get("event") not in ("account_disabled", "account_enabled"):
+            continue
+        detail = item.get("detail") if isinstance(item.get("detail"), dict) else {}
+        return (
+            item.get("event") == "account_disabled"
+            and item.get("method") == "identity_change"
+            and detail.get("status_before") == "active"
+        )
+    return False
+
+
 async def _sync_auth_account_status(main, ctx: dict, request: Request, ops: list, report: dict | None) -> None:
     """身份库 user.disable / user.enable 落库后，把同一编号的登录账号状态一并同步。"""
     if not isinstance(report, dict) or report.get("ok") is not True:
@@ -259,11 +331,10 @@ async def _sync_auth_account_status(main, ctx: dict, request: Request, ops: list
         except Exception:
             continue
         before_status = account.get("status")
-        if want_enabled and before_status == "disabled":
-            pass
-        elif not want_enabled and before_status != "disabled":
-            pass
-        else:
+        if want_enabled:
+            if before_status != "disabled" or not _restorable_identity_account(store, account_id):
+                continue
+        elif before_status == "disabled":
             continue
         try:
             updated = store.set_account_status(account_id, want_enabled)
@@ -481,6 +552,7 @@ async def _apply_change_after_lock(
         report_errors = report.get("errors")
         if isinstance(report_errors, list) and report_errors:
             error_detail = "；".join(str(item) for item in report_errors)
+    error_detail = _identity_failure_reason(detail, report) or error_detail
     response = {
         "change_id": entry["doc"]["change_id"],
         "exit_code": code,

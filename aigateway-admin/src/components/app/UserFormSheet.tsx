@@ -61,14 +61,15 @@ export function UserFormSheet({
     if (Array.from(dn).length > MAX_NAME_CHARS) next.displayName = "展示名最长 " + MAX_NAME_CHARS + " 个字";
     setFieldErrors(next);
     if (Object.keys(next).length) return;
+    const status = editing ? user.status : "active";
     const op: Record<string, unknown> = {
       op: "user.upsert",
       id: trimmedId,
       kind,
       login_name: ln || null,
       display_name: dn || null,
-      enabled: editing ? user.enabled : true,
-      status: editing ? user.status : "active",
+      enabled: status === "active",
+      status,
     };
     onSubmit([op]);
   };

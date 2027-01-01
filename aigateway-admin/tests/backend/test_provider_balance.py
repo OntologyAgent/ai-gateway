@@ -681,20 +681,28 @@ class BatchQueryTests(ProviderBalanceTestCase):
         self.assertEqual(body["results"][0]["error"], "gateway_unreachable")
 
     def test_item_timeout(self):
+        finished = threading.Event()
+
         def slow(provider_id: str, **kwargs):
-            time.sleep(0.25)
-            return _ok_envelope(provider_id), None
+            try:
+                time.sleep(0.25)
+                return _ok_envelope(provider_id), None
+            finally:
+                finished.set()
 
         with mock.patch.object(provider_balance, "load_gateway_presets", return_value=PRESETS), \
                 mock.patch.object(provider_balance, "_gateway_call", side_effect=slow):
             started = time.monotonic()
             status, body = self._batch(["a-ok"], timeout=0.05)
             elapsed = time.monotonic() - started
-        self.assertEqual(status, 200)
-        self.assertLess(elapsed, 0.2)
-        self.assertEqual(body["summary"], {"total": 1, "ok": 0, "unsupported": 0, "error": 1})
-        self.assertEqual(body["results"][0]["status"], "error")
-        self.assertEqual(body["results"][0]["error"], "gateway_unreachable")
+            self.assertEqual(status, 200)
+            self.assertLess(elapsed, 0.2)
+            self.assertEqual(body["summary"], {"total": 1, "ok": 0, "unsupported": 0, "error": 1})
+            self.assertEqual(body["results"][0]["status"], "error")
+            self.assertEqual(body["results"][0]["error"], "gateway_unreachable")
+            # 超时后线程池 shutdown(wait=False) 不会等待已运行的慢 worker；在离开 mock 作用域前
+            # 等它收尾，避免遗留线程在后续用例的全局 mock（如 record_snapshot）期间调用被记录的调用。
+            self.assertTrue(finished.wait(2), "超时用例的慢 worker 未在 2s 内结束")
 
 
 class HistoryTests(ProviderBalanceTestCase):

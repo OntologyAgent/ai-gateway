@@ -202,6 +202,11 @@ test("AC-3 团队错误文案映射、统一未找到、指标按清单长度与
 test("AC-3 可见行内跨范围归属标识展示口径：密钥项目为空显示占位「—」、不渲染范围外归属与预算标识", () => {
   // 设计补充（COO 2027-01-02 新规）：受限角色可见行不展示可见范围外的团队/项目/归属标识；
   // 页面只渲染后端已过滤/脱敏字段，密钥的项目字段为空时显示占位「—」，不展示隐藏编号。
+  // 与 #485 的边界（方案 A）：#483 要求成员预算响应不返回、页面不渲染 scope_id；
+  // #485 只在「当前团队 + 当前成员」精确匹配 team_member 策略及对应配额操作/成员配额表单接线中使用 scope_id。
+  // 因此 scope_id 不再做源码级全禁，而是收窄为：除下方白名单的精确匹配用法外，源码任何位置
+  //（尤其 JSX/文本/成员预算摘要等渲染与输出层）出现 scope_id 或 memberScopeId 一律判失败；
+  // 跨范围归属字段 key.team_id/key.default_project_id/key.subject_id 仍保持源码级禁止。
   const detail = readSource("pages/TeamDetail.tsx");
   assert.match(
     detail,
@@ -213,8 +218,37 @@ test("AC-3 可见行内跨范围归属标识展示口径：密钥项目为空显
     /key\.user_id\s*\?\?\s*\(key\.is_service_account\s*\?\s*"服务账号"\s*:\s*"—"\)/,
     "密钥归属用户为空时显示服务账号/占位，不展示范围外归属人标识",
   );
-  for (const forbidden of ["key.team_id", "key.default_project_id", "key.subject_id", "scope_id"]) {
-    assert.ok(!detail.includes(forbidden), `团队详情不得渲染范围外归属/预算标识 ${forbidden}`);
+  for (const forbidden of ["key.team_id", "key.default_project_id", "key.subject_id"]) {
+    assert.ok(!detail.includes(forbidden), `团队详情不得渲染范围外归属标识 ${forbidden}`);
+  }
+  const allowedScopeUses = [
+    /const\s+memberScopeId\s*=\s*\(userId:\s*string\)\s*=>\s*team\.id\s*\+\s*":"\s*\+\s*userId/,
+    /policy\.scope_kind\s*===\s*["']team_member["']\s*&&\s*policy\.scope_id\s*===\s*memberScopeId\(userId\)/,
+    /op:\s*["']quota\.remove["'],\s*scope_kind:\s*["']team_member["'],\s*scope_id:\s*memberScopeId\(userId\)/,
+    /\{\s*kind:\s*["']team_member["'],\s*id:\s*memberScopeId\(quotaFormMember\.user_id\),\s*label:\s*quotaFormMember\.label\s*\}/,
+    /["']team_member:["']\s*\+\s*memberScopeId\(quotaFormMember\.user_id\)/,
+  ];
+  let scopeResidual = detail;
+  for (const allowed of allowedScopeUses) {
+    scopeResidual = scopeResidual.replace(new RegExp(allowed.source, "g"), "");
+  }
+  for (const identifier of ["scope_id", "memberScopeId"]) {
+    assert.ok(
+      !scopeResidual.includes(identifier),
+      `团队详情仅允许 #485 的当前团队+当前成员精确匹配使用 ${identifier}，渲染/输出层与其他位置一律禁止`,
+    );
+  }
+  if (detail.includes("memberScopeId")) {
+    assert.match(
+      detail,
+      /const\s+memberScopeId\s*=\s*\(userId:\s*string\)\s*=>\s*team\.id\s*\+\s*":"\s*\+\s*userId/,
+      "成员预算 scope_id 只能由当前页面团队编号与当前成员用户编号组成",
+    );
+    assert.match(
+      detail,
+      /policy\.scope_kind\s*===\s*["']team_member["']\s*&&\s*policy\.scope_id\s*===\s*memberScopeId\(userId\)/,
+      "成员预算只按当前页面团队 + 当前成员精确匹配 team_member 策略",
+    );
   }
   // 团队目录只展示当前可见团队自身的组织归属（可读名、回落组织编号、独立团队）。
   const teams = readSource("pages/Teams.tsx");

@@ -64,7 +64,7 @@ def build(prefills: dict) -> dict:
         },
         "dictionary_disable": {
             "title": "停用归属字典条目",
-            "description": "停用后不能再作为新密钥的默认项目；已签发密钥照常可用。不删行，可再启用恢复。",
+            "description": "停用后不能再作为新密钥的默认应用／工具；已签发密钥照常可用。不删行，可再启用恢复。",
             "op": "dictionary.disable",
             "prefill": prefills["prefill_dictionary_disable"],
             "summary": "停用一个归属字典条目；先出表单，人确认后才落库。",

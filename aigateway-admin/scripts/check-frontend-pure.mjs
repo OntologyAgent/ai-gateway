@@ -72,6 +72,7 @@ import "../tests/frontend/chatReadToolsCoverage.test.mjs";
 import "../tests/frontend/usageEventObservability.test.mjs";
 import "../tests/frontend/confirmCard.test.mjs";
 import "../tests/frontend/changePlanImpact.test.mjs";
+import "../tests/frontend/orgDisableImpact.test.mjs";
 import "../tests/frontend/multiSegmentConfirm.test.mjs";
 import "../tests/frontend/chatSessionNotice.test.mjs";
 import "../tests/frontend/overviewMetrics.test.mjs";

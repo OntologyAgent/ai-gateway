@@ -10,17 +10,18 @@ import { UserFormSheet } from "@/components/app/UserFormSheet";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { BatchActionBar } from "@/components/app/BatchActionBar";
 import { useCan } from "@/lib/permissions";
-import { fetchUsers, userDisplayName, userStatusText, type IdentityUser } from "@/lib/identity";
+import { fetchUsers, identityErrorText, userDisplayName, userStatusText, type IdentityUser } from "@/lib/identity";
 import { selectedRows, toggleAllSelection, toggleSelection } from "@/lib/batch";
 
 type Pending = { title: string; ops: Record<string, unknown>[] };
+type LoadError = { code?: string; message: string };
 
 export function Users() {
   const can = useCan();
   const canWrite = can("user.write");
   const [rows, setRows] = useState<IdentityUser[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LoadError | null>(null);
   const [q, setQ] = useState("");
   const [status, setStatus] = useState("");
   const [formOpen, setFormOpen] = useState(false);
@@ -36,13 +37,20 @@ export function Users() {
         setRows(payload.users);
         setError(null);
       })
-      .catch((e: Error) => setError(e.message))
+      .catch((e: unknown) => {
+        const err = e as { code?: string; message?: string };
+        setError({ code: err.code, message: err.message || "读取用户失败" });
+      })
       .finally(() => setLoading(false));
   }, [q, status]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  const errorText = identityErrorText(error?.code);
+  const errorTitle = errorText ? errorText[0] : "读取用户失败";
+  const errorDescription = errorText ? errorText[1] : (error?.message ?? "");
 
   const toggle = (user: IdentityUser) => {
     if (user.enabled && user.status !== "disabled") {
@@ -81,36 +89,38 @@ export function Users() {
         <span className="ml-auto text-[length:var(--text-table)] text-muted-foreground">共 {loading ? "—" : rows.length} 个用户</span>
       </div>
 
-      <BatchActionBar
-        count={selected.size}
-        onClear={() => setSelected(new Set())}
-        actions={[
-          {
-            label: "批量停用",
-            tone: "warn" as const,
-            onClick: () => {
-              const picked = selectedRows(rows, selected).filter((u) => u.enabled && u.status !== "disabled");
-              if (picked.length) setPending({ title: "批量停用 " + picked.length + " 个用户", ops: picked.map((u) => ({ op: "user.disable", id: u.id })) });
+      {canWrite ? (
+        <BatchActionBar
+          count={selected.size}
+          onClear={() => setSelected(new Set())}
+          actions={[
+            {
+              label: "批量停用",
+              tone: "warn" as const,
+              onClick: () => {
+                const picked = selectedRows(rows, selected).filter((u) => u.enabled && u.status !== "disabled");
+                if (picked.length) setPending({ title: "批量停用 " + picked.length + " 个用户", ops: picked.map((u) => ({ op: "user.disable", id: u.id })) });
+              },
             },
-          },
-          {
-            label: "批量启用",
-            onClick: () => {
-              const picked = selectedRows(rows, selected).filter((u) => !u.enabled || u.status === "disabled");
-              if (picked.length) setPending({ title: "批量启用 " + picked.length + " 个用户", ops: picked.map((u) => ({ op: "user.enable", id: u.id })) });
+            {
+              label: "批量启用",
+              onClick: () => {
+                const picked = selectedRows(rows, selected).filter((u) => !u.enabled || u.status === "disabled");
+                if (picked.length) setPending({ title: "批量启用 " + picked.length + " 个用户", ops: picked.map((u) => ({ op: "user.enable", id: u.id })) });
+              },
             },
-          },
-        ].filter((action) => {
-          if (action.label === "批量停用") return selectedRows(rows, selected).some((u) => u.enabled && u.status !== "disabled");
-          return selectedRows(rows, selected).some((u) => !u.enabled || u.status === "disabled");
-        })}
-      />
+          ].filter((action) => {
+            if (action.label === "批量停用") return selectedRows(rows, selected).some((u) => u.enabled && u.status !== "disabled");
+            return selectedRows(rows, selected).some((u) => !u.enabled || u.status === "disabled");
+          })}
+        />
+      ) : null}
 
       <div className="glass overflow-hidden rounded-card">
         {loading && rows.length === 0 ? (
           <TableState kind="loading" title="读取身份库…" />
         ) : error ? (
-          <TableState kind="error" title="读取用户失败" description={error} detail={error} onRetry={load} />
+          <TableState kind="error" title={errorTitle} description={errorDescription} detail={error?.message ?? errorDescription} onRetry={load} />
         ) : rows.length === 0 ? (
           <TableState kind="empty" title="没有匹配的用户。" description="点右上角「新建用户」创建第一用户，或调整筛选条件。" />
         ) : (
@@ -118,15 +128,17 @@ export function Users() {
             <Table>
               <TableHeader>
                 <TableRow className="border-border hover:bg-transparent">
-                  <TableHead className="w-[36px] px-3">
-                    <input
-                      type="checkbox"
-                      aria-label="全选用户"
-                      className="size-3.5 accent-[var(--color-primary)]"
-                      checked={rows.length > 0 && rows.every((u) => selected.has(u.id))}
-                      onChange={(e) => setSelected(toggleAllSelection(selected, rows.map((u) => u.id), e.target.checked))}
-                    />
-                  </TableHead>
+                  {canWrite ? (
+                    <TableHead className="w-[36px] px-3">
+                      <input
+                        type="checkbox"
+                        aria-label="全选用户"
+                        className="size-3.5 accent-[var(--color-primary)]"
+                        checked={rows.length > 0 && rows.every((u) => selected.has(u.id))}
+                        onChange={(e) => setSelected(toggleAllSelection(selected, rows.map((u) => u.id), e.target.checked))}
+                      />
+                    </TableHead>
+                  ) : null}
                   <TableHead className="h-10 px-4.5">用户</TableHead>
                   <TableHead className="w-[80px]">类型</TableHead>
                   <TableHead>组织</TableHead>
@@ -139,15 +151,17 @@ export function Users() {
               <TableBody>
                 {rows.map((user) => (
                   <TableRow key={user.id} className="border-border/60 hover:bg-white/60">
-                    <TableCell className="px-3 py-3">
-                      <input
-                        type="checkbox"
-                        aria-label={"选择用户 " + user.id}
-                        className="size-3.5 accent-[var(--color-primary)]"
-                        checked={selected.has(user.id)}
-                        onChange={(e) => setSelected(toggleSelection(selected, user.id, e.target.checked))}
-                      />
-                    </TableCell>
+                    {canWrite ? (
+                      <TableCell className="px-3 py-3">
+                        <input
+                          type="checkbox"
+                          aria-label={"选择用户 " + user.id}
+                          className="size-3.5 accent-[var(--color-primary)]"
+                          checked={selected.has(user.id)}
+                          onChange={(e) => setSelected(toggleSelection(selected, user.id, e.target.checked))}
+                        />
+                      </TableCell>
+                    ) : null}
                     <TableCell className="px-4.5 py-3">
                       <Link to={`/users/${encodeURIComponent(user.id)}`} className="text-[length:var(--text-page-desc)] font-medium text-primary hover:underline">{userDisplayName(user)}</Link>
                       <div className="font-mono text-[length:var(--text-mono)] text-faint">{user.id}</div>

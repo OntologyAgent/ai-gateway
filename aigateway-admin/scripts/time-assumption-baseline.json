@@ -17,7 +17,7 @@
     {
       "path": "aigateway-admin/scripts/check-chat.mjs",
       "rule": "R4",
-      "fingerprint": "a0b6714d26160d8c07369a31ac208960b9df4392193d30df060d924f7ef6c136",
+      "fingerprint": "58570f9e92d557281f7b0b4a511b50fd47b18eae86d332fa051a519b08c64443",
       "reason": "贴近秒/周期阈值的真实时钟偏移夹具，待改显式注入或留足安全余量",
       "owner": "管理面回归脚本（测试工程师）"
     },

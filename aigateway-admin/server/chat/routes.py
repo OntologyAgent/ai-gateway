@@ -330,6 +330,8 @@ def tool_propose_change(args: dict) -> dict:
         "agent_id",
         "service_account",
         "project_id",
+        "application_id",
+        "tool_id",
         "note",
     )
     prefill = {key: args[key] for key in allowed if args.get(key)}
@@ -393,6 +395,8 @@ def _tool_schemas(role: str | None = None) -> list:
                     "agent_id": {"type": "string", "description": "Agent 编号"},
                     "service_account": {"type": "boolean", "description": "团队服务账号"},
                     "project_id": {"type": "string"},
+                    "application_id": {"type": "string", "description": "默认应用（可选，字典表齐全时校验存在且启用）"},
+                    "tool_id": {"type": "string", "description": "默认工具（可选，字典表齐全时校验存在且启用）"},
                     "note": {"type": "string"},
                 },
                 "required": ["kind"],

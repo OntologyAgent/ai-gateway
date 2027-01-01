@@ -70,6 +70,7 @@ import "../tests/frontend/identityKeyWriteForms.test.mjs";
 import "../tests/frontend/keyOwnershipSigning.test.mjs";
 import "../tests/frontend/keyIssueOnce.test.mjs";
 import "../tests/frontend/dualLineWriteCoverage.test.mjs";
+import "../tests/frontend/keyDictionaryRefs.test.mjs";
 import "../tests/frontend/chatReadToolsCoverage.test.mjs";
 import "../tests/frontend/usageEventObservability.test.mjs";
 import "../tests/frontend/confirmCard.test.mjs";
@@ -91,6 +92,7 @@ import "../tests/frontend/pulsoIconMigration.test.mjs";
 import "../tests/frontend/scriptSyntax.test.mjs";
 import "../tests/frontend/endpointControls.test.mjs";
 import "../tests/frontend/endpointCapability.test.mjs";
+import "../tests/frontend/keyExpiry.test.mjs";
 import "../tests/frontend/dictionaryMaintenance.test.mjs";
 import "../tests/frontend/singleKeyRevoke.test.mjs";
 

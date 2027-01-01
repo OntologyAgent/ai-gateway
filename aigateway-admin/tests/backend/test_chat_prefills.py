@@ -172,9 +172,16 @@ class PrefillsTests(unittest.TestCase):
         self.assertIsNotNone(cp.prefill_endpoint_disable({})[1])
 
     def test_key_prefills_and_rotation_rules(self):
-        values, err = cp.prefill_key_create({"user_id": "sub-1", "organization_id": "org-a", "id": "k9", "note": "备注"})
+        values, err = cp.prefill_key_create({
+            "user_id": "sub-1", "organization_id": "org-a", "id": "k9", "note": "备注",
+            "application_id": "app1", "tool_id": "tool1",
+        })
         self.assertIsNone(err)
         self.assertEqual((values["user_id"], values["organization_id"], values["id"], values["note"]), ("sub-1", "org-a", "k9", "备注"))
+        self.assertEqual((values["application_id"], values["tool_id"]), ("app1", "tool1"))
+        blank_defaults, err = cp.prefill_key_create({"user_id": "sub-1", "organization_id": "org-a"})
+        self.assertIsNone(err)
+        self.assertEqual((blank_defaults["application_id"], blank_defaults["tool_id"]), ("", ""))
         self.assertIn("要给 user_id", cp.prefill_key_create({})[1])
 
         values, err = cp.prefill_key_revoke({"id": "k1"})

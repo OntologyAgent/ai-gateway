@@ -28,6 +28,8 @@ export type ChangeDiffEntry = {
   diff?: Record<string, [unknown, unknown]>;
   before?: Record<string, unknown> | null;
   after?: Record<string, unknown> | null;
+  /** 团队删除成功审计保留的改前完整快照（不含 tenant_id）；旧审计行没有这个键。 */
+  snapshot?: Record<string, unknown>;
 };
 
 /** 一条审计记录（M9.1）：除变更本身之外，还有分类、数据范围、结果摘要与改前改后。

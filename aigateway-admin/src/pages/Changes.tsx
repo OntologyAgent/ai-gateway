@@ -186,11 +186,11 @@ function diffPairs(change: ChangeDiffEntry): DiffPair[] {
   }));
 }
 
-/** 改前改后：只有关键字段的差异，字段旧值划掉、新值在后。 */
+/** 改前改后：只有关键字段的差异，字段旧值划掉、新值在后；团队删除带改前快照时按同一套字段标签展示。 */
 function DiffPanel({ changes }: { changes: ChangeDiffEntry[] }) {
   const withDiff = changes
     .map((change) => ({ change, pairs: diffPairs(change) }))
-    .filter((item) => item.pairs.length > 0);
+    .filter((item) => item.pairs.length > 0 || Boolean(item.change.snapshot));
   if (withDiff.length === 0) {
     return (
       <p className="text-[length:var(--text-table)] text-faint">这条记录没有存改前改后（审计补全之前的记录只存了操作内容）。</p>
@@ -204,18 +204,32 @@ function DiffPanel({ changes }: { changes: ChangeDiffEntry[] }) {
             {operationLabel(change.op)}
             <b className="ml-2 font-mono text-[length:var(--text-mono)] text-ink-2">{change.id}</b>
           </div>
-          <dl className="mt-1 grid max-w-[640px] grid-cols-[max-content_1fr] gap-x-4 gap-y-0.5">
-            {pairs.map(({ field, before, after }) => (
-              <Fragment key={field}>
-                <dt className="text-[length:var(--text-table)] text-muted-foreground">{fieldLabel(field, change.op)}</dt>
-                <dd className="break-all font-mono text-[length:var(--text-mono)] tabular-nums">
-                  <span className="text-faint line-through decoration-faint/60">{formatValue(field, before, change.op)}</span>
-                  <span className="mx-1.5 text-faint">→</span>
-                  <span className="text-ink-2">{formatValue(field, after, change.op)}</span>
-                </dd>
-              </Fragment>
-            ))}
-          </dl>
+          {pairs.length > 0 ? (
+            <dl className="mt-1 grid max-w-[640px] grid-cols-[max-content_1fr] gap-x-4 gap-y-0.5">
+              {pairs.map(({ field, before, after }) => (
+                <Fragment key={field}>
+                  <dt className="text-[length:var(--text-table)] text-muted-foreground">{fieldLabel(field, change.op)}</dt>
+                  <dd className="break-all font-mono text-[length:var(--text-mono)] tabular-nums">
+                    <span className="text-faint line-through decoration-faint/60">{formatValue(field, before, change.op)}</span>
+                    <span className="mx-1.5 text-faint">→</span>
+                    <span className="text-ink-2">{formatValue(field, after, change.op)}</span>
+                  </dd>
+                </Fragment>
+              ))}
+            </dl>
+          ) : null}
+          {change.snapshot ? (
+            <dl className="mt-1 grid max-w-[640px] grid-cols-[max-content_1fr] gap-x-4 gap-y-0.5">
+              {Object.entries(change.snapshot)
+                .filter(([field]) => field !== "id")
+                .map(([field, value]) => (
+                  <Fragment key={field}>
+                    <dt className="text-[length:var(--text-table)] text-muted-foreground">{fieldLabel(field, change.op)}</dt>
+                    <dd className="break-all font-mono text-[length:var(--text-mono)]">{formatValue(field, value, change.op)}</dd>
+                  </Fragment>
+                ))}
+            </dl>
+          ) : null}
         </div>
       ))}
     </div>

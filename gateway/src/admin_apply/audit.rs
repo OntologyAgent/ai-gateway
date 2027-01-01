@@ -150,7 +150,24 @@ pub(super) fn key_changes(changes: &[Change]) -> serde_json::Value {
                 }
                 (None, None) => {}
             }
-            serde_json::json!({ "op": change.op, "id": change.id, "diff": diff })
+            let mut entry = serde_json::json!({ "op": change.op, "id": change.id, "diff": diff });
+            // 团队删除成功审计附带改前完整快照（仅团队自身非机密字段，独立团队组织显式 null）；其他删除不变。
+            if change.op == "team.delete" {
+                if let Some(before) = &change.before {
+                    let field =
+                        |name: &str| before.get(name).cloned().unwrap_or(serde_json::Value::Null);
+                    entry["snapshot"] = serde_json::json!({
+                        "id": field("id"),
+                        "organization_id": field("organization_id"),
+                        "name": field("name"),
+                        "team_alias": field("team_alias"),
+                        "description": field("description"),
+                        "models": field("models"),
+                        "enabled": field("enabled"),
+                    });
+                }
+            }
+            entry
         })
         .collect()
 }

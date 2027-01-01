@@ -568,12 +568,9 @@ pub(super) async fn plan_with(
                                         "团队与所属组织必须在同一个租户（组织 {org_id} 属于租户 {org_tenant}，团队属于 {tenant_id}）"
                                     ));
                                 }
-                                let newly_attached = before.as_ref().is_none_or(|row| {
-                                    row.organization_id.as_deref() != Some(org_id.as_str())
-                                });
-                                if newly_attached && !org_enabled {
+                                if !org_enabled {
                                     report.errors.push(format!(
-                                        "所属组织已停用，不能把团队挂到它下面：{org_id}（先启用组织再来）"
+                                        "所属组织已停用，不能保存团队：{org_id}（先启用组织再来）"
                                     ));
                                 }
                             }
@@ -646,6 +643,11 @@ pub(super) async fn plan_with(
                 let before = existing_team(pool, id).await?;
                 if before.is_none() {
                     report.errors.push(format!("团队不存在：{id}"));
+                } else {
+                    let mut conn = pool.acquire().await?;
+                    report
+                        .errors
+                        .extend(team_delete_reference_errors(&mut conn, id, display).await?);
                 }
                 report.changes.push(Change {
                     op: "team.delete".into(),

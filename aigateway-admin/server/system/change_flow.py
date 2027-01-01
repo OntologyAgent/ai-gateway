@@ -253,7 +253,7 @@ def _scope_problem(
         if not isinstance(op, dict):
             return deny("操作形状不合法。")
         team_id = str(op.get("id") or op.get("team_id") or "")
-        if not team_id:
+        if not team_id and not is_upsert:
             return deny("缺少团队 id。")
         rows = _keys_rows(main, "SELECT organization_id FROM teams WHERE id = ?", (team_id,))
         if rows is None:
@@ -263,7 +263,7 @@ def _scope_problem(
             if existing_org not in org_ids:
                 return deny("只能操作所属组织下的团队。")
             new_org = op.get("organization_id")
-            if is_upsert and new_org is not None and new_org not in org_ids:
+            if is_upsert and new_org not in org_ids:
                 return deny("不能把团队移出所属组织。")
         elif is_upsert:
             if op.get("organization_id") not in org_ids:

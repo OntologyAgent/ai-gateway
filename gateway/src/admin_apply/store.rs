@@ -705,3 +705,85 @@ pub(super) async fn count_refs(
         .await?;
     Ok(row.get::<i64, _>("n"))
 }
+
+/// 团队删除前的引用清单：预览与事务内复查共用同一份检查，项目与密钥两类各一行、按编号排序、一次列全不截断。
+/// 旧库缺 projects 表或必需列时失败关闭并给迁移提示；virtual_keys 缺 key_alias 列时只列密钥编号。
+pub(super) async fn team_delete_reference_errors(
+    conn: &mut sqlx::SqliteConnection,
+    team_id: &str,
+    display: DisplayColumns,
+) -> Result<Vec<String>, sqlx::Error> {
+    let mut errors = Vec::new();
+    if !display.projects {
+        errors.push(
+            "身份库缺少项目表或列不全（需要 projects：id / tenant_id / team_id / project_alias / name / description / enabled），先运行 admin migrate --keys <path> 补齐".into(),
+        );
+    } else {
+        let rows = sqlx::query(
+            "SELECT id, name, project_alias FROM projects WHERE team_id = ?1 ORDER BY id",
+        )
+        .bind(team_id)
+        .fetch_all(&mut *conn)
+        .await?;
+        if !rows.is_empty() {
+            let items: Vec<String> = rows
+                .iter()
+                .map(|row| {
+                    let id: String = row.get("id");
+                    let labels = [text_column(row, "name"), text_column(row, "project_alias")];
+                    reference_item(&id, &labels)
+                })
+                .collect();
+            errors.push(format!(
+                "团队下还有项目引用 {} 个，先清理再删除：{team_id}（{}）",
+                rows.len(),
+                items.join("、")
+            ));
+        }
+    }
+    let key_sql = if display.key.key_alias {
+        "SELECT id, key_alias FROM virtual_keys WHERE team_id = ?1 ORDER BY id"
+    } else {
+        "SELECT id FROM virtual_keys WHERE team_id = ?1 ORDER BY id"
+    };
+    let rows = sqlx::query(key_sql)
+        .bind(team_id)
+        .fetch_all(&mut *conn)
+        .await?;
+    if !rows.is_empty() {
+        let items: Vec<String> = rows
+            .iter()
+            .map(|row| {
+                let id: String = row.get("id");
+                let alias = if display.key.key_alias {
+                    text_column(row, "key_alias")
+                } else {
+                    None
+                };
+                reference_item(&id, &[alias])
+            })
+            .collect();
+        errors.push(format!(
+            "团队下还有密钥引用 {} 把，先清理再删除：{team_id}（{}）",
+            rows.len(),
+            items.join("、")
+        ));
+    }
+    Ok(errors)
+}
+
+/// 引用清单里的一个对象：编号有名称/别名时附在括号里，多个标签用「/」分隔。
+fn reference_item(id: &str, labels: &[Option<String>]) -> String {
+    let labels: Vec<&str> = labels
+        .iter()
+        .flatten()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .collect();
+    if labels.is_empty() {
+        id.to_string()
+    } else {
+        format!("{id}（{}）", labels.join("/"))
+    }
+}

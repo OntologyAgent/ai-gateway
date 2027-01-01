@@ -14,7 +14,7 @@ import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { InvitationDialog } from "@/components/app/InvitationDialog";
 import { InvitationList } from "@/components/app/InvitationList";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { fetchTeamDetail, membershipRoleText, type TeamDetailPayload } from "@/lib/identity";
+import { fetchTeamDetail, identityErrorText, membershipRoleText, type TeamDetailPayload } from "@/lib/identity";
 import { canManageTeam, canManageTeamMembers, useCan, usePermissions } from "@/lib/permissions";
 import {
   fetchTeamInvitations,
@@ -25,6 +25,7 @@ import {
 } from "@/lib/invitations";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; deleting?: boolean };
+type LoadError = { code?: string; message: string };
 
 export function TeamDetail() {
   const { id = "" } = useParams<{ id: string }>();
@@ -35,7 +36,7 @@ export function TeamDetail() {
   const canInvite = can("team.invite");
   const [data, setData] = useState<TeamDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LoadError | null>(null);
   const [teamFormOpen, setTeamFormOpen] = useState(false);
   const [memberFormOpen, setMemberFormOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<{ user_id: string; role: string; enabled?: boolean } | null>(null);
@@ -50,7 +51,10 @@ export function TeamDetail() {
     setLoading(true);
     fetchTeamDetail(id)
       .then((payload) => { setData(payload); setError(null); })
-      .catch((e: Error) => setError(e.message))
+      .catch((e: unknown) => {
+        const err = e as { code?: string; message?: string };
+        setError({ code: err.code, message: err.message || "读取团队详情失败" });
+      })
       .finally(() => setLoading(false));
   }, [id]);
 
@@ -73,8 +77,12 @@ export function TeamDetail() {
   useEffect(() => { load(); }, [load]);
   useEffect(() => { loadInvitations(); }, [loadInvitations]);
 
+  const errorText = identityErrorText(error?.code);
+  const errorTitle = errorText ? errorText[0] : "读取团队详情失败";
+  const errorDescription = errorText ? errorText[1] : (error?.message ?? "");
+
   if (loading && !data) return <TableState kind="loading" title="读取团队详情…" />;
-  if (error || !data) return <TableState kind="error" title="读取团队详情失败" description={error ?? ""} detail={error ?? ""} onRetry={load} />;
+  if (error || !data) return (<TableState kind="error" title={errorTitle} description={errorDescription} detail={error?.message ?? errorDescription} onRetry={load} />);
   const { team } = data;
   const canWriteTeam = canManageTeam(permissions);
   const canManageMembers = canManageTeamMembers(permissions, {

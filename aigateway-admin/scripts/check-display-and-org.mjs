@@ -421,7 +421,12 @@ const checks = {
   orgKindLocked: out.orgKindLocked?.ok === false && JSON.stringify(out.orgKindLocked?.errors).includes("组织类型建好后不可修改"),
   orgPageShown: out.orgPage?.title === 1 && out.orgPage?.newButton === 1 && out.orgPage?.rows >= 1,
   orgCreatedFromPage: out.orgUiCreated?.name === "界面上建的" && out.orgUiCreated?.enabled === true,
-  orgImpactShown: /个主体/.test(out.orgImpactText ?? "") && /把密钥/.test(out.orgImpactText ?? ""),
+  orgImpactShown:
+    /个主体/.test(out.orgImpactText ?? "") &&
+    /把密钥/.test(out.orgImpactText ?? "") &&
+    /其中 \d+ 把启用中/.test(out.orgImpactText ?? "") &&
+    /停用后这些密钥立即认证失败，不需要重载。/.test(out.orgImpactText ?? "") &&
+    /(近 30 天调用\s*\d+\s*次|近 30 天调用数算不出来（没接用量库或读不了）)/.test(out.orgImpactText ?? ""),
   orgDisableFailsClosed: out.afterDisable === 401,
   orgEnableRestores: out.afterEnable === 200,
   plainDbHidesDisplayKeys:

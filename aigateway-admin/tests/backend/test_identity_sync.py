@@ -383,6 +383,15 @@ class IdentitySyncRouteTests(unittest.IsolatedAsyncioTestCase):
             "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES (?, 'o1', 'org_admin', 1)",
             (account_id,),
         )
+        # #139 起停用登录账号会拦最后一名启用组织管理员：补一名启用管理员，继续验证同步与密钥级联。
+        conn.execute(
+            "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) "
+            "VALUES ('u-co-admin','t1','internal','co-admin','Co Admin',1,'active')"
+        )
+        conn.execute(
+            "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) "
+            "VALUES ('u-co-admin','o1','org_admin',1)"
+        )
         conn.execute(
             "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, is_service_account) "
             "VALUES ('k-ext','t1','h-ext',1,?,0)",

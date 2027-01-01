@@ -6,6 +6,9 @@ export type Permissions = {
   audit_filter?: boolean | string | null;
   /** 当前账号编号（仅前端权限上下文内部传递，不来自接口响应字段）。 */
   accountId?: string | null;
+  /** #482：逐组织 / 逐团队写范围，由既有只读接口在前端推导，不来自接口响应字段。 */
+  adminOrgIds?: string[];
+  managedTeamIds?: string[];
 };
 
 export type Account = {

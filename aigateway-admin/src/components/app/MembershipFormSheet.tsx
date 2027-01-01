@@ -9,6 +9,7 @@ import { isFormDirty } from "@/lib/unsavedChanges";
 import { fetchUsers, type IdentityUser } from "@/lib/identity";
 import { fetchOrganizations, type Organization } from "@/lib/organizations";
 import { fetchTeams, type IdentityTeam } from "@/lib/identity";
+import { scopedOrgOptions, usePermissions } from "@/lib/permissions";
 
 const selectClass = "h-9 w-full rounded-ctl border border-input bg-transparent px-2.5 text-[length:var(--text-control)] outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50";
 
@@ -34,6 +35,7 @@ export function MembershipFormSheet({
   editing?: { user_id: string; role: string; enabled?: boolean } | null;
   onSubmit: (ops: Record<string, unknown>[]) => void;
 }) {
+  const permissions = usePermissions();
   const [users, setUsers] = useState<IdentityUser[]>([]);
   const [orgs, setOrgs] = useState<Organization[]>([]);
   const [teams, setTeams] = useState<IdentityTeam[]>([]);
@@ -71,6 +73,7 @@ export function MembershipFormSheet({
 
   const dirty = isFormDirty(open, initialValues, { userId, manualUserId, orgId, teamId, role, enabled });
   const editingMode = Boolean(editing);
+  const orgOptions = scopedOrgOptions(permissions, orgs);
 
   const submit = () => {
     const effectiveUserId = (manualUserId.trim() || userId).trim();
@@ -122,7 +125,7 @@ export function MembershipFormSheet({
             <FormField id="member-form-org" label="组织" required>
               <select id="member-form-org" className={selectClass} value={orgId} onChange={(e) => setOrgId(e.target.value)}>
                 <option value="">选一个启用中的组织</option>
-                {orgs.map((o) => <option key={o.id} value={o.id}>{o.name || o.id}</option>)}
+                {orgOptions.map((o) => <option key={o.id} value={o.id}>{o.name || o.id}</option>)}
               </select>
             </FormField>
           ) : null}

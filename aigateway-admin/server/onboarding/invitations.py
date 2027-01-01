@@ -330,6 +330,17 @@ def _org_in_scope(main: Any, ctx: Any, org_id: str | None) -> bool:
     return bindings.can_see_org(scope, org_id)
 
 
+def _org_in_admin_scope(main: Any, ctx: Any, org_id: str | None) -> bool:
+    if not org_id:
+        return False
+    scope = _scope_for_ctx(main, ctx)
+    if scope.get("unrestricted"):
+        return True
+    if scope.get("invalid"):
+        return False
+    return org_id in (scope.get("admin_org_ids") or [])
+
+
 def _has_enabled_org_membership(main: Any, account_id: str, org_id: str) -> bool:
     with _keys_connection(main) as conn:
         row = conn.execute(
@@ -373,7 +384,7 @@ def _authorize_org_scope(main: Any, ctx: Any, org_id: Any) -> dict[str, Any]:
     role = _resolve_role(main, ctx)
     if role not in ("platform_admin", "org_admin"):
         raise _out_of_scope()
-    if role == "org_admin" and not _org_in_scope(main, ctx, normalized_org):
+    if role == "org_admin" and not _org_in_admin_scope(main, ctx, normalized_org):
         raise _out_of_scope()
     with _keys_connection(main) as conn:
         org = _fetch_org(conn, normalized_org)
@@ -388,14 +399,7 @@ def _authorize_team_scope(main: Any, ctx: Any, team_id: Any) -> dict[str, Any]:
     normalized_team = team_id.strip()
     role = _resolve_role(main, ctx)
     account_id = _ctx_account_id(ctx)
-    if role == "platform_admin":
-        pass
-    elif role == "org_admin":
-        pass
-    elif role in ("org_member", "internal_member"):
-        if not bindings.is_team_admin(main, account_id, normalized_team):
-            raise _out_of_scope()
-    else:
+    if role not in ("platform_admin", "org_admin", "org_member", "internal_member"):
         raise _out_of_scope()
     with _keys_connection(main) as conn:
         team = _fetch_team(conn, normalized_team)
@@ -407,7 +411,11 @@ def _authorize_team_scope(main: Any, ctx: Any, team_id: Any) -> dict[str, Any]:
             if org is None or not org["enabled"]:
                 raise _out_of_scope()
     if role == "org_admin":
-        if not team["organization_id"] or not _org_in_scope(main, ctx, team["organization_id"]):
+        in_admin_scope = _org_in_admin_scope(main, ctx, team["organization_id"])
+        if not in_admin_scope and not bindings.is_team_admin(main, account_id, normalized_team):
+            raise _out_of_scope()
+    elif role in ("org_member", "internal_member"):
+        if not bindings.is_team_admin(main, account_id, normalized_team):
             raise _out_of_scope()
     return {"actor_role": role, "team": team, "organization": org}
 

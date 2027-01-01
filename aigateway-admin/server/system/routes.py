@@ -49,7 +49,7 @@ async def changes(request: Request, limit: int = 50, category: str | None = None
     if isinstance(result, JSONResponse):
         return result
     if scope is not None:
-        org_ids = scope.get("org_ids") or ([scope["org_id"]] if scope.get("org_id") else [])
+        org_ids = scope.get("admin_org_ids") or []
         if scope.get("invalid") or not org_ids:
             result = []
         else:

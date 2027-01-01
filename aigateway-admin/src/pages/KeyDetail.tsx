@@ -21,7 +21,7 @@ import {
   usageUnavailableWhy,
   type KeyDetailPayload,
 } from "@/lib/keys";
-import { useCan } from "@/lib/permissions";
+import { canManageKey, useCan, usePermissions } from "@/lib/permissions";
 import { fetchGatewaySchema } from "@/lib/gateway";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; deleting?: boolean };
@@ -30,7 +30,7 @@ export function KeyDetail() {
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const can = useCan();
-  const canWrite = can("key.write");
+  const permissions = usePermissions();
   const canQuota = can("quota.write");
   const [data, setData] = useState<KeyDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -78,6 +78,7 @@ export function KeyDetail() {
     );
   }
   const { key } = data;
+  const canWrite = can("key.write") && canManageKey(permissions, key.organization_id, key.team_id);
   const usageWhy = data.usage && !data.usage.available ? (usageUnavailableWhy[data.usage.reason ?? ""] ?? "用量库不可用") : null;
   const label = key.key_prefix ? key.key_prefix + "…" : key.id;
   const revoke = () => setPending({

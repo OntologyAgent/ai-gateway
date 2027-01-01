@@ -233,6 +233,7 @@ def _scope_problem(
     org_id = str(scope.get("org_id") or next(iter(org_ids)))
     account_id = str(ctx.get("account_id") or "")
     is_org_admin = role == "org_admin"
+    admin_org_ids = set(scope.get("admin_org_ids") or [])
     admin_team_ids = set(scope.get("admin_team_ids") or [])
 
     def deny(message: str) -> JSONResponse:
@@ -258,16 +259,15 @@ def _scope_problem(
         rows = _keys_rows(main, "SELECT organization_id FROM teams WHERE id = ?", (team_id,))
         if rows is None:
             return deny("身份库读不了，无法校验团队范围。")
-        existing_org = rows[0]["organization_id"] if rows else None
+        allowed_orgs = admin_org_ids if require_org_admin else org_ids
         if rows:
-            if existing_org not in org_ids:
+            if rows[0]["organization_id"] not in allowed_orgs:
                 return deny("只能操作所属组织下的团队。")
-            new_org = op.get("organization_id")
-            if is_upsert and new_org is not None and new_org not in org_ids:
-                return deny("不能把团队移出所属组织。")
+            if is_upsert and op.get("organization_id") not in allowed_orgs:
+                return deny("只能操作所属组织下的团队。")
         elif is_upsert:
-            if op.get("organization_id") not in org_ids:
-                return deny("新团队必须挂在所属组织下。")
+            if op.get("organization_id") not in allowed_orgs:
+                return deny("只能操作所属组织下的团队。")
         else:
             return deny("只能操作所属组织下的团队。")
         return None
@@ -277,17 +277,17 @@ def _scope_problem(
         problem = check_team({"team_id": team_id}, is_upsert=False, require_org_admin=False)
         if problem is not None:
             return problem
-        if not is_org_admin:
+        team_rows = _keys_rows(main, "SELECT organization_id FROM teams WHERE id = ?", (team_id,))
+        if team_rows is None or not team_rows or team_rows[0]["organization_id"] not in org_ids:
+            return deny("只能维护所属组织下的团队成员。")
+        team_org = str(team_rows[0]["organization_id"])
+        if not (is_org_admin and team_org in admin_org_ids):
             admin = is_team_admin(team_id)
             if admin is not True:
                 return admin
         user_id = str(op.get("user_id") or "")
         if not user_id:
             return deny("缺少用户 id。")
-        team_rows = _keys_rows(main, "SELECT organization_id FROM teams WHERE id = ?", (team_id,))
-        if team_rows is None or not team_rows or team_rows[0]["organization_id"] not in org_ids:
-            return deny("只能维护所属组织下的团队成员。")
-        team_org = str(team_rows[0]["organization_id"])
         rows = _keys_rows(
             main,
             "SELECT enabled FROM organization_memberships WHERE user_id = ? AND organization_id = ?",
@@ -309,7 +309,7 @@ def _scope_problem(
         org_id = str(op.get("organization_id") or "")
         if not org_id:
             return deny("缺少组织 id。")
-        if org_id not in org_ids:
+        if org_id not in admin_org_ids:
             return deny("只能维护所属组织的成员关系。")
         if not str(op.get("user_id") or ""):
             return deny("缺少用户 id。")
@@ -331,12 +331,16 @@ def _scope_problem(
                     )
                     if rows is None:
                         return deny("身份库读不了，无法校验团队范围。")
-                    if not rows or rows[0]["organization_id"] not in org_ids:
-                        return deny("只能签发所属组织下的团队密钥。")
-                    return None
+                    if rows and rows[0]["organization_id"] in admin_org_ids:
+                        return None
+                    if team_id in admin_team_ids:
+                        return None
+                    return deny("只能签发所属组织下的团队密钥。")
                 if not explicit_org:
                     return deny("组织管理员签发个人或 Agent 密钥必须指定所属组织。")
-                return None
+                if explicit_org in admin_org_ids:
+                    return None
+                return deny("不能签发到其他组织的密钥。")
             if not team_id:
                 return deny("团队管理员只能签发归属本团队的密钥。")
             if team_id not in admin_team_ids:
@@ -355,19 +359,20 @@ def _scope_problem(
             return deny("身份库读不了，无法校验密钥范围。")
         if not rows:
             return deny("只能操作所属组织或本团队的密钥。")
-        if is_org_admin:
-            if rows[0]["organization_id"] not in org_ids:
-                return deny("只能操作所属组织下的密钥。")
+        key_org = rows[0]["organization_id"]
+        key_team = rows[0]["team_id"]
+        if is_org_admin and key_org in admin_org_ids:
             return None
-        if rows[0]["team_id"] not in admin_team_ids:
-            return deny("只能管理自己担任管理员的团队密钥。")
-        return None
+        if key_team and key_team in admin_team_ids:
+            return None
+        return deny("只能操作所属组织或本团队的密钥。")
 
     def check_project(op: dict, is_upsert: bool) -> JSONResponse | None:
         project_id = str(op.get("id") or "")
         if not project_id:
             return deny("缺少项目 id。")
         target_team_id = ""
+        target_org = None
         if is_upsert:
             target_team_id = str(op.get("team_id") or "")
             rows = _keys_rows(
@@ -377,6 +382,7 @@ def _scope_problem(
                 return deny("身份库读不了，无法校验团队范围。")
             if not rows or rows[0]["organization_id"] not in org_ids:
                 return deny("项目只能挂在所属组织下的团队。")
+            target_org = rows[0]["organization_id"]
         existing = _keys_rows(
             main,
             "SELECT p.team_id AS team_id, t.organization_id AS organization_id FROM projects p LEFT JOIN teams t ON t.id = p.team_id WHERE p.id = ?",
@@ -388,8 +394,11 @@ def _scope_problem(
             return deny("只能操作所属组织下的项目。")
         if not existing and not is_upsert:
             return deny("只能操作所属组织下的项目。")
-        if not is_org_admin:
+        project_org = existing[0]["organization_id"] if existing else target_org
+        if not (is_org_admin and project_org in admin_org_ids):
             team_id = target_team_id or (str(existing[0]["team_id"] or "") if existing else "")
+            if team_id and team_id in admin_team_ids:
+                return None
             admin = is_team_admin(team_id)
             if admin is not True:
                 return admin
@@ -436,10 +445,32 @@ def _check_ops_permission(ctx: dict, ops: object) -> JSONResponse | None:
             bound = bindings_module.bound_ok(main, ctx.get("account_id"))
         except Exception:
             bound = False
+    internal_team_admin = False
+    if (
+        role == "internal_member"
+        and isinstance(ops, list)
+        and bool(ops)
+        and all(isinstance(op, dict) and str(op.get("op") or "").startswith("team.") for op in ops)
+    ):
+        try:
+            from server.auth import bindings as bindings_module
+
+            scope = bindings_module.scope_for_ctx(main, ctx)
+            internal_team_admin = bool(scope.get("admin_team_ids"))
+        except Exception:
+            internal_team_admin = False
     for action in needed:
         decision = main.evaluate(role, action, bound=bound)
-        if not decision.allowed:
-            return main._forbidden(action, reason=decision.reason)
+        if decision.allowed:
+            continue
+        # internal_member 角色矩阵不含 team.write，但启用中团队管理员按 #482 设计保留本团队
+        # 成员维护，并可经由范围守卫拒绝团队生命周期/其他团队（仍按矩阵拒绝非团队操作）。
+        if action == "team.write" and internal_team_admin:
+            problem = _scope_problem(main, ctx, ops, role)
+            if problem is not None:
+                return problem
+            continue
+        return main._forbidden(action, reason=decision.reason)
     if role in BOUND_SCOPE_ROLES:
         problem = _scope_problem(main, ctx, ops, role)
         if problem is not None:

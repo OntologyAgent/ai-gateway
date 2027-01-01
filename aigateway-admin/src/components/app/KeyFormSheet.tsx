@@ -19,6 +19,7 @@ import {
 } from "@/lib/identity";
 import { keyCreateOp, splitAllowedModels } from "@/lib/keys";
 import { fetchFormSpec, formErrorMap, validateForm, type FormSpec } from "@/lib/formValidation";
+import { keyFormGrantTypes, keyFormTeamOptions, scopedOrgOptions, usePermissions } from "@/lib/permissions";
 
 const MAX_NOTE_CHARS = 256;
 
@@ -70,6 +71,7 @@ export function KeyFormSheet({
   fixedTeamId?: string;
   fixedProjectId?: string;
 }) {
+  const permissions = usePermissions();
   const [grantType, setGrantType] = useState<GrantType>("personal");
   const [userId, setUserId] = useState("");
   const [teamId, setTeamId] = useState("");
@@ -187,20 +189,25 @@ export function KeyFormSheet({
   }, [open]);
 
   const selectedUser = users.find((user) => user.id === userId) ?? null;
+  const effectiveGrantTypes = GRANT_TYPES.filter((type) => keyFormGrantTypes(permissions).includes(type));
+  const keyFormTeams = keyFormTeamOptions(permissions, teams);
   const eligibleTeams =
     grantType === "team_member"
       ? teams.filter((team) => (selectedUser ? selectedUser.team_ids.includes(team.id) : false))
-      : teams;
+          .filter((team) => keyFormTeams.some((item) => item.id === team.id))
+      : keyFormTeams;
   const teamProjects = projects.filter((project) => project.team_id === teamId);
   const selectedTeam = teams.find((team) => team.id === teamId) ?? null;
   const teamOrgId = selectedTeam?.organization_id ?? "";
   const effectiveOrgId = teamOrgId || organizationId;
   const enabledOrgs = orgs.filter((org) => org.enabled);
+  const scopedOrgs = scopedOrgOptions(permissions, orgs);
+  const scopedEnabledOrgs = enabledOrgs.filter((org) => scopedOrgs.some((item) => item.id === org.id));
   const activeUsers = users.filter((user) => user.org_ids.some((orgId) => enabledOrgs.some((org) => org.id === orgId)));
   const userOrgOptions = (selectedUser?.org_ids ?? []).map((orgId) => ({
     id: orgId,
     name: orgs.find((org) => org.id === orgId)?.name || orgId,
-  }));
+  })).filter((org) => scopedOrgs.some((item) => item.id === org.id));
   const specField = (name: string) => spec?.fields.find((field) => field.name === name);
   const labelOf = (name: string, fallback: string) => specField(name)?.label ?? fallback;
   const requiredOf = (name: string, fallback: boolean) => specField(name)?.required ?? fallback;
@@ -346,7 +353,7 @@ export function KeyFormSheet({
                     setProjectId(fixedProjectId ?? "");
                   }}
                 >
-                  {GRANT_TYPES.map((type) => (
+                  {effectiveGrantTypes.map((type) => (
                     <option key={type} value={type}>{GRANT_LABEL[type]}</option>
                   ))}
                 </select>
@@ -439,7 +446,7 @@ export function KeyFormSheet({
                     {teamOrgId && !enabledOrgs.some((org) => org.id === teamOrgId) ? (
                       <option value={teamOrgId}>{teamOrgId}（团队所属组织）</option>
                     ) : null}
-                    {enabledOrgs.map((org) => (
+                    {scopedEnabledOrgs.map((org) => (
                       <option key={org.id} value={org.id}>
                         {(org.name || org.id) + "（" + orgKindText(org.kind) + "）"}
                       </option>

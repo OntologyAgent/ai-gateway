@@ -8,6 +8,7 @@ import { FormField } from "@/components/app/FormField";
 import { isFormDirty } from "@/lib/unsavedChanges";
 import { fetchOrganizations, type Organization } from "@/lib/organizations";
 import type { IdentityTeam } from "@/lib/identity";
+import { allowIndependentTeam, scopedOrgOptions, usePermissions } from "@/lib/permissions";
 
 const ID_RE = /^[a-z0-9_-]{1,64}$/;
 const MAX_NAME_CHARS = 64;
@@ -27,6 +28,7 @@ export function TeamFormSheet({
   onSubmit: (ops: Record<string, unknown>[]) => void;
   fixedOrganizationId?: string;
 }) {
+  const permissions = usePermissions();
   const [id, setId] = useState("");
   const [organizationId, setOrganizationId] = useState("");
   const [name, setName] = useState("");
@@ -39,13 +41,15 @@ export function TeamFormSheet({
   const initialValues = useMemo(
     () => ({
       id: team?.id ?? "",
-      organizationId: team ? (team.organization_id ?? "") : (fixedOrganizationId ?? ""),
+      organizationId: team
+        ? (team.organization_id ?? "")
+        : (fixedOrganizationId ?? (permissions.role === "org_admin" ? (permissions.adminOrgIds?.[0] ?? "") : "")),
       name: team?.name ?? "",
       teamAlias: team?.team_alias ?? "",
       description: team?.description ?? "",
       modelsText: (team?.models ?? []).join(", "),
     }),
-    [team, fixedOrganizationId],
+    [team, fixedOrganizationId, permissions.role, permissions.adminOrgIds],
   );
   useEffect(() => {
     if (!open) return;
@@ -62,6 +66,8 @@ export function TeamFormSheet({
   const dirty = isFormDirty(open, initialValues, { id, organizationId, name, teamAlias, description, modelsText });
   const editing = team !== null;
   const canModels = !editing || team.models !== undefined;
+  const independentAllowed = allowIndependentTeam(permissions);
+  const scopedOrgs = scopedOrgOptions(permissions, orgs);
 
   const submit = () => {
     const next: { id?: string; name?: string; description?: string } = {};
@@ -103,8 +109,8 @@ export function TeamFormSheet({
           </FormField>
           <FormField id="team-form-org" label="所属组织（可选）" help="留空为独立团队；挂组织后团队受组织上限约束。">
             <select id="team-form-org" className={selectClass} value={organizationId} onChange={(e) => setOrganizationId(e.target.value)} disabled={Boolean(fixedOrganizationId)}>
-              <option value="">独立团队（不挂组织）</option>
-              {orgs.map((org) => (
+              {independentAllowed ? <option value="">独立团队（不挂组织）</option> : null}
+              {scopedOrgs.map((org) => (
                 <option key={org.id} value={org.id}>{(org.name || org.id) + (org.enabled ? "" : "（已停用）")}</option>
               ))}
             </select>

@@ -14,7 +14,7 @@ import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { fetchProjectDetail, type ProjectDetailPayload } from "@/lib/identity";
 import { fetchGatewaySchema } from "@/lib/gateway";
-import { useCan } from "@/lib/permissions";
+import { canManageKey, canManageProject, useCan, usePermissions } from "@/lib/permissions";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; form?: { kind: string; values: Record<string, unknown> }; issuing?: boolean; label?: string; deleting?: boolean };
 
@@ -22,8 +22,7 @@ export function ProjectDetail() {
   const { id = "" } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const can = useCan();
-  const canWrite = can("project.write");
-  const canKeyWrite = can("key.write");
+  const permissions = usePermissions();
   const [data, setData] = useState<ProjectDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -52,6 +51,8 @@ export function ProjectDetail() {
   if (loading && !data) return <TableState kind="loading" title="读取项目详情…" />;
   if (error || !data) return <TableState kind="error" title="读取项目详情失败" description={error ?? ""} detail={error ?? ""} onRetry={load} />;
   const { project } = data;
+  const canWrite = can("project.write") && canManageProject(permissions, project.organization_id, project.team_id);
+  const canKeyWrite = can("key.write") && canManageKey(permissions, project.organization_id, project.team_id);
 
   const toggle = () => {
     if (project.enabled) {

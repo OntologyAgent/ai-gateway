@@ -9,15 +9,15 @@ import { StatusBadge } from "@/components/app/StatusBadge";
 import { TeamFormSheet } from "@/components/app/TeamFormSheet";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { BatchActionBar } from "@/components/app/BatchActionBar";
-import { useCan } from "@/lib/permissions";
+import { canManageTeam, usePermissions } from "@/lib/permissions";
 import { fetchTeams, type IdentityTeam } from "@/lib/identity";
 import { selectedRows, toggleAllSelection, toggleSelection } from "@/lib/batch";
 
 type Pending = { title: string; ops: Record<string, unknown>[] };
 
 export function Teams() {
-  const can = useCan();
-  const canWrite = can("team.write");
+  const permissions = usePermissions();
+  const canCreateTeam = canManageTeam(permissions);
   const [rows, setRows] = useState<IdentityTeam[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -44,6 +44,8 @@ export function Teams() {
     else setPending({ title: "启用团队 " + team.id, ops: [{ op: "team.enable", id: team.id }] });
   };
 
+  const selectableTeams = rows.filter((team) => canManageTeam(permissions, team.organization_id));
+
   return (
     <>
       <div className="mb-5.5 flex items-start gap-4">
@@ -53,7 +55,7 @@ export function Teams() {
             团队是核心授权单元：可挂组织或独立存在，拥有成员、项目与团队密钥。点击团队查看成员、项目与活动。
           </p>
         </div>
-        {canWrite ? (
+        {canCreateTeam ? (
           <div className="ml-auto flex gap-2">
             <Button className="h-8.5 bg-primary" onClick={() => { setEditing(null); setFormOpen(true); }} disabled={loading || error !== null}>
               <Plus animated={false} className="mr-1.5 size-3.5" /> 新建团队
@@ -76,18 +78,18 @@ export function Teams() {
             label: "批量停用",
             tone: "warn" as const,
             onClick: () => {
-              const picked = selectedRows(rows, selected).filter((t) => t.enabled);
+              const picked = selectedRows(rows, selected).filter((t) => t.enabled && canManageTeam(permissions, t.organization_id));
               if (picked.length) setPending({ title: "批量停用 " + picked.length + " 个团队", ops: picked.map((t) => ({ op: "team.disable", id: t.id })) });
             },
           },
           {
             label: "批量启用",
             onClick: () => {
-              const picked = selectedRows(rows, selected).filter((t) => !t.enabled);
+              const picked = selectedRows(rows, selected).filter((t) => !t.enabled && canManageTeam(permissions, t.organization_id));
               if (picked.length) setPending({ title: "批量启用 " + picked.length + " 个团队", ops: picked.map((t) => ({ op: "team.enable", id: t.id })) });
             },
           },
-        ].filter((action) => selectedRows(rows, selected).some((t) => action.label === "批量停用" ? t.enabled : !t.enabled))}
+        ].filter((action) => selectedRows(rows, selected).some((t) => canManageTeam(permissions, t.organization_id) && (action.label === "批量停用" ? t.enabled : !t.enabled)))}
       />
 
       <div className="glass overflow-hidden rounded-card">
@@ -103,13 +105,15 @@ export function Teams() {
               <TableHeader>
                 <TableRow className="border-border hover:bg-transparent">
                   <TableHead className="w-[36px] px-3">
-                    <input
-                      type="checkbox"
-                      aria-label="全选团队"
-                      className="size-3.5 accent-[var(--color-primary)]"
-                      checked={rows.length > 0 && rows.every((t) => selected.has(t.id))}
-                      onChange={(e) => setSelected(toggleAllSelection(selected, rows.map((t) => t.id), e.target.checked))}
-                    />
+                    {selectableTeams.length > 0 ? (
+                      <input
+                        type="checkbox"
+                        aria-label="全选团队"
+                        className="size-3.5 accent-[var(--color-primary)]"
+                        checked={selectableTeams.length > 0 && selectableTeams.every((t) => selected.has(t.id))}
+                        onChange={(e) => setSelected(toggleAllSelection(selected, selectableTeams.map((t) => t.id), e.target.checked))}
+                      />
+                    ) : null}
                   </TableHead>
                   <TableHead className="h-10 px-4.5">团队</TableHead>
                   <TableHead>所属组织</TableHead>
@@ -124,13 +128,15 @@ export function Teams() {
                 {rows.map((team) => (
                   <TableRow key={team.id} className="border-border/60 hover:bg-white/60">
                     <TableCell className="px-3 py-3">
-                      <input
-                        type="checkbox"
-                        aria-label={"选择团队 " + team.id}
-                        className="size-3.5 accent-[var(--color-primary)]"
-                        checked={selected.has(team.id)}
-                        onChange={(e) => setSelected(toggleSelection(selected, team.id, e.target.checked))}
-                      />
+                      {canManageTeam(permissions, team.organization_id) ? (
+                        <input
+                          type="checkbox"
+                          aria-label={"选择团队 " + team.id}
+                          className="size-3.5 accent-[var(--color-primary)]"
+                          checked={selected.has(team.id)}
+                          onChange={(e) => setSelected(toggleSelection(selected, team.id, e.target.checked))}
+                        />
+                      ) : null}
                     </TableCell>
                     <TableCell className="px-4.5 py-3">
                       <Link to={`/teams/${encodeURIComponent(team.id)}`} className="text-[length:var(--text-page-desc)] font-medium text-primary hover:underline">
@@ -144,7 +150,7 @@ export function Teams() {
                     <TableCell className="text-right font-mono text-[length:var(--text-table)] tabular-nums">{team.key_count}</TableCell>
                     <TableCell><StatusBadge tone={team.enabled ? "ok" : "off"} /></TableCell>
                     <TableCell className="pr-4.5 text-right">
-                      {canWrite ? (
+                      {canManageTeam(permissions, team.organization_id) ? (
                         <>
                           <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-muted-foreground hover:text-primary" onClick={() => { setEditing(team); setFormOpen(true); }}>编辑</Button>
                           <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-muted-foreground hover:text-warn" onClick={() => toggle(team)}>{team.enabled ? "停用" : "启用"}</Button>

@@ -31,11 +31,11 @@ const deps = {
   fetchBillingPlans: async () => ({ plans: [] }),
 };
 
-test("AC-3 对话组织改名/恢复原样带回隐藏联系人且不传模型上限，新建不伪造联系人", async () => {
+test("AC-3 对话组织改名/恢复原样带回隐藏联系人并提交模型上限，新建不伪造联系人", async () => {
   const renamed = await buildChatFormOutcome(
     "plan_org_upsert",
-    { id: "org-a", kind: "internal", enabled: "true", name: "财务一部", cost_center: "CC-1001" },
-    { contact_name: "  张三  ", contact_email: "legacy@@bad" },
+    { id: "org-a", kind: "internal", enabled: "true", name: "财务一部", cost_center: "CC-1001", models: "m-alpha" },
+    { contact_name: "  张三  ", contact_email: "legacy@@bad", models_supported: "1" },
     deps
   );
   assert.equal(renamed.type, "pending");
@@ -51,16 +51,16 @@ test("AC-3 对话组织改名/恢复原样带回隐藏联系人且不传模型�
         cost_center: "CC-1001",
         contact_name: "  张三  ",
         contact_email: "legacy@@bad",
+        models: ["m-alpha"],
       },
     ],
-    "对话改名要把隐藏默认值里的联系人原样带回：不 trim、不校验形状、不传模型上限"
+    "对话改名要把隐藏默认值里的联系人原样带回，并按 #140 口径提交模型上限"
   );
-  assert.equal("models" in renamed.ops[0], false, "models 不传，由网关保留原值");
 
   const disabled = await buildChatFormOutcome(
     "plan_org_upsert",
-    { id: "org-off", kind: "external", enabled: "false", name: "外部改名", cost_center: "" },
-    { contact_name: "李四", contact_email: "lisi@example.com" },
+    { id: "org-off", kind: "external", enabled: "false", name: "外部改名", cost_center: "", models: "" },
+    { contact_name: "李四", contact_email: "lisi@example.com", models_supported: "1" },
     deps
   );
   assert.equal(disabled.type, "pending");
@@ -69,33 +69,35 @@ test("AC-3 对话组织改名/恢复原样带回隐藏联系人且不传模型�
   assert.equal(disabled.ops[0].contact_name, "李四");
   assert.equal(disabled.ops[0].contact_email, "lisi@example.com");
   assert.equal("cost_center" in disabled.ops[0], false);
+  assert.deepEqual(disabled.ops[0].models, [], "清空输入提交空名单（#140 口径）");
 
   const restored = await buildChatFormOutcome(
     "plan_org_upsert",
-    { id: "org-off", kind: "external", enabled: "true", name: "外部", cost_center: "CC-2" },
-    { contact_name: "张三", contact_email: "owner@example.com" },
+    { id: "org-off", kind: "external", enabled: "true", name: "外部", cost_center: "CC-2", models: "m-alpha" },
+    { contact_name: "张三", contact_email: "owner@example.com", models_supported: "1" },
     deps
   );
   assert.equal(restored.type, "pending");
   assert.equal(restored.ops[0].enabled, true);
   assert.equal(restored.ops[0].contact_name, "张三");
   assert.equal(restored.ops[0].contact_email, "owner@example.com");
+  assert.deepEqual(restored.ops[0].models, ["m-alpha"]);
 
   const created = await buildChatFormOutcome(
     "plan_org_upsert",
-    { id: "org-new", kind: "internal", enabled: "true", name: "新组织", cost_center: "" },
-    {},
+    { id: "org-new", kind: "internal", enabled: "true", name: "新组织", cost_center: "", models: "" },
+    { models_supported: "1" },
     deps
   );
   assert.equal(created.type, "pending");
   assert.deepEqual(created.ops, [
-    { op: "org.upsert", id: "org-new", kind: "internal", enabled: true, name: "新组织" },
+    { op: "org.upsert", id: "org-new", kind: "internal", enabled: true, name: "新组织", models: [] },
   ]);
 
   const empty = await buildChatFormOutcome(
     "plan_org_upsert",
-    { id: "org-a", kind: "internal", enabled: "true", name: "改名" },
-    { contact_name: "", contact_email: "" },
+    { id: "org-a", kind: "internal", enabled: "true", name: "改名", models: "" },
+    { contact_name: "", contact_email: "", models_supported: "1" },
     deps
   );
   assert.equal("contact_name" in empty.ops[0], false, "空串默认值不带回，不伪造空联系人");
@@ -103,19 +105,27 @@ test("AC-3 对话组织改名/恢复原样带回隐藏联系人且不传模型�
 
   const blank = await buildChatFormOutcome(
     "plan_org_upsert",
-    { id: "org-a", kind: "internal", enabled: "true", name: "改名" },
-    { contact_name: "   ", contact_email: "" },
+    { id: "org-a", kind: "internal", enabled: "true", name: "改名", models: "" },
+    { contact_name: "   ", contact_email: "", models_supported: "1" },
     deps
   );
   assert.equal(blank.ops[0].contact_name, "   ", "非空存量值原样带回，交给网关失败关闭而不是静默清空");
 
   const withModels = await buildChatFormOutcome(
     "plan_org_upsert",
-    { id: "org-a", kind: "internal", enabled: "true", name: "改名" },
-    { contact_name: "张三", contact_email: "owner@example.com", models: "m-alpha" },
+    { id: "org-a", kind: "internal", enabled: "true", name: "改名", models: "m-alpha" },
+    { contact_name: "张三", contact_email: "owner@example.com", models_supported: "1" },
     deps
   );
-  assert.equal("models" in withModels.ops[0], false, "默认值里混入模型上限也不随对话提交");
+  assert.deepEqual(withModels.ops[0].models, ["m-alpha"], "对话表单提交可见的模型上限（#140 口径）");
+
+  const oldDbBlank = await buildChatFormOutcome(
+    "plan_org_upsert",
+    { id: "org-old", kind: "internal", enabled: "true", name: "旧库改名", models: "" },
+    { models_supported: "0" },
+    deps
+  );
+  assert.equal("models" in oldDbBlank.ops[0], false, "旧库缺列且未填模型时不发送空名单");
 
   const disabledOp = await buildChatFormOutcome("plan_org_disable", { id: "org-a" }, {}, deps);
   assert.deepEqual(disabledOp, {

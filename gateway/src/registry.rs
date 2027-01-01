@@ -1064,44 +1064,70 @@ async fn load_model_groups(pool: &sqlx::SqlitePool) -> HashMap<String, ModelGrou
     out
 }
 
+const QUOTA_SELECT_SQL: &str = "SELECT scope_kind, scope_id, period, max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode, overage_action, reason FROM quota_policies";
+
+fn quota_policy_from_row(row: &SqliteRow, scope_kind: String, scope_id: String) -> QuotaPolicy {
+    QuotaPolicy {
+        scope_kind,
+        scope_id,
+        period: row.try_get("period").unwrap_or_else(|_| "month".into()),
+        max_amount_micros: row
+            .try_get::<Option<i64>, _>("max_amount_micros")
+            .ok()
+            .flatten(),
+        max_tokens: row.try_get::<Option<i64>, _>("max_tokens").ok().flatten(),
+        max_requests: row.try_get::<Option<i64>, _>("max_requests").ok().flatten(),
+        rpm: row.try_get::<Option<i64>, _>("rpm").ok().flatten(),
+        tpm: row.try_get::<Option<i64>, _>("tpm").ok().flatten(),
+        concurrency: row.try_get::<Option<i64>, _>("concurrency").ok().flatten(),
+        limit_mode: row.try_get("limit_mode").unwrap_or_else(|_| "soft".into()),
+        overage_action: row
+            .try_get("overage_action")
+            .unwrap_or_else(|_| "alert".into()),
+        reason: row.try_get("reason").unwrap_or_default(),
+    }
+}
+
+/// 快照只加载其他作用域配额；组织层与密钥层配额由数据面按请求实时读取（#140 共享配额契约）。
 async fn load_quotas(pool: &sqlx::SqlitePool) -> HashMap<(String, String), QuotaPolicy> {
     let mut out = HashMap::new();
-    let Ok(rows) = sqlx::query(
-        "SELECT scope_kind, scope_id, period, max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode, overage_action, reason FROM quota_policies",
-    )
-    .fetch_all(pool)
-    .await
-    else {
+    let Ok(rows) = sqlx::query(QUOTA_SELECT_SQL).fetch_all(pool).await else {
         return out;
     };
     for row in rows {
         let scope_kind: String = row.try_get("scope_kind").unwrap_or_default();
         let scope_id: String = row.try_get("scope_id").unwrap_or_default();
-        if scope_kind.is_empty() || scope_id.is_empty() {
+        if scope_kind.is_empty()
+            || scope_id.is_empty()
+            || scope_kind == "org"
+            || scope_kind == "key"
+        {
             continue;
         }
-        let policy = QuotaPolicy {
-            scope_kind: scope_kind.clone(),
-            scope_id: scope_id.clone(),
-            period: row.try_get("period").unwrap_or_else(|_| "month".into()),
-            max_amount_micros: row
-                .try_get::<Option<i64>, _>("max_amount_micros")
-                .ok()
-                .flatten(),
-            max_tokens: row.try_get::<Option<i64>, _>("max_tokens").ok().flatten(),
-            max_requests: row.try_get::<Option<i64>, _>("max_requests").ok().flatten(),
-            rpm: row.try_get::<Option<i64>, _>("rpm").ok().flatten(),
-            tpm: row.try_get::<Option<i64>, _>("tpm").ok().flatten(),
-            concurrency: row.try_get::<Option<i64>, _>("concurrency").ok().flatten(),
-            limit_mode: row.try_get("limit_mode").unwrap_or_else(|_| "soft".into()),
-            overage_action: row
-                .try_get("overage_action")
-                .unwrap_or_else(|_| "alert".into()),
-            reason: row.try_get("reason").unwrap_or_default(),
-        };
+        let policy = quota_policy_from_row(&row, scope_kind.clone(), scope_id.clone());
         out.insert((scope_kind, scope_id), policy);
     }
     out
+}
+
+/// 按请求实时读取一条配额策略（数据面用于组织层与密钥层）；缺配额表或读失败由调用方按失败放行处理。
+pub async fn load_quota_for(
+    pool: &sqlx::SqlitePool,
+    scope_kind: &str,
+    scope_id: &str,
+) -> Result<Option<QuotaPolicy>, sqlx::Error> {
+    let sql = format!("{QUOTA_SELECT_SQL} WHERE scope_kind = ?1 AND scope_id = ?2");
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(scope_kind)
+        .bind(scope_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map(|row| quota_policy_from_row(&row, scope_kind.to_string(), scope_id.to_string())))
+}
+
+/// 数据面实时读配额用的只读连接池（#140 共享配额契约）。
+pub async fn open_runtime_pool(path: &Path) -> Result<sqlx::SqlitePool, RegistryError> {
+    open_read_only(path).await
 }
 
 async fn load_routing_policy(pool: &sqlx::SqlitePool) -> RoutingPolicy {

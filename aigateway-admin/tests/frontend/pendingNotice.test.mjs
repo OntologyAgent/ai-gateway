@@ -392,12 +392,24 @@ test("Pending.tsx 使用 pendingReason 展示原因句并更新指纹说明", ()
   const pending = readFileSync(join(sourceRoot, "pages/Pending.tsx"), "utf8");
   const compact = pending.replace(/\s+/g, "");
   assert.match(pending, /pendingReason\(/);
-  assert.ok(
-    compact.includes(
-      "指纹覆盖启用的接入点与接入方（含凭证来源）、模型组属性与可见性、配额策略、选路策略、超时重试设置、熔断阈值和统计时区；停用的接入点、非对话模型和不影响网关生效结果的展示字段不计入。",
-    ),
-    "指纹说明必须列出七类覆盖范围与停用行、展示字段排除说明",
-  );
+  for (const fragment of [
+    "指纹覆盖",
+    "接入点与接入方（含凭证来源）",
+    "模型组属性与可见性",
+    "配额策略",
+    "选路策略",
+    "超时重试",
+    "熔断阈值",
+    "统计时区",
+    "停用的接入点",
+    "不影响网关生效结果的展示字段不计入",
+  ]) {
+    assert.ok(compact.includes(fragment), `指纹说明仍要包含：${fragment}`);
+  }
+  // #140 共享配额契约：组织层与密钥层配额实时生效、不计入指纹
+  assert.ok(compact.includes("配额实时生效"), "指纹说明要写明组织/密钥配额实时生效");
+  assert.ok(compact.includes("不计入"), "指纹说明要写明这两类配额不计入指纹");
+  assert.match(compact, /组织.{0,12}密钥/, "指纹说明点名组织层与密钥层配额");
   assert.equal(
     compact.includes("只覆盖真正参与选路的行"),
     false,

@@ -1110,3 +1110,188 @@ async fn org_cost_center_is_set_cleared_and_guarded_by_column() {
     .unwrap();
     assert!(plain.ok, "{:?}", plain.errors);
 }
+
+// ─── #90 应用 / 工具归属字典：类型标签、校验、停用不删行与老库预览拒绝 ─────────
+
+#[test]
+fn dictionary_kind_label_no_longer_treats_project_as_dictionary_kind() {
+    assert_eq!(super::store::dictionary_kind_label("application"), "应用");
+    assert_eq!(super::store::dictionary_kind_label("tool"), "工具");
+    assert_ne!(
+        super::store::dictionary_kind_label("project"),
+        "项目",
+        "project 已不再是归属字典类型，不应再显示为项目"
+    );
+}
+
+#[tokio::test]
+async fn dictionary_validation_rejects_project_unknown_kind_bad_id_and_long_name() {
+    let registry = registry_pool().await;
+    let keys = full_keys_pool().await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    let long_id = "a".repeat(65);
+    let long_name = "长".repeat(65);
+    let cases: Vec<(Op, &str)> = vec![
+        (
+            dict_upsert("project", "p1", "t1", true, Some("项目")),
+            "只能是 application / tool",
+        ),
+        (
+            dict_upsert("bogus", "x1", "t1", true, None),
+            "只能是 application / tool",
+        ),
+        (
+            dict_upsert("application", "bad id", "t1", true, None),
+            "归属字典 id 非法",
+        ),
+        (
+            dict_upsert("application", &long_id, "t1", true, None),
+            "归属字典 id 非法",
+        ),
+        (
+            dict_upsert("application", "app-long", "t1", true, Some(&long_name)),
+            "字典条目名称最长 64 字",
+        ),
+        (
+            Op::DictionaryDisable {
+                kind: "project".into(),
+                id: "p1".into(),
+            },
+            "只能是 application / tool",
+        ),
+        (
+            Op::DictionaryDisable {
+                kind: "tool".into(),
+                id: "bad id".into(),
+            },
+            "归属字典 id 非法",
+        ),
+    ];
+    for (index, (op, needle)) in cases.into_iter().enumerate() {
+        let change_id = format!("c_dict_bad_{index}");
+        let report = apply_keys(&registry, &keys, &change(&change_id, vec![op]), display)
+            .await
+            .unwrap();
+        assert!(!report.ok, "{change_id} 应被拒绝");
+        let text = report.errors.join("；");
+        assert!(text.contains(needle), "{change_id}: {text}");
+    }
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM dictionary_entries")
+        .fetch_one(&keys)
+        .await
+        .unwrap();
+    assert_eq!(count, 0, "非法字典写入不得落库");
+}
+
+#[tokio::test]
+async fn dictionary_entry_supports_reenable_and_keeps_row_through_disable_and_rename() {
+    let registry = registry_pool().await;
+    let keys = full_keys_pool().await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+
+    let created = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_dict_re_1",
+            vec![dict_upsert(
+                "tool",
+                "codex-cli",
+                "t1",
+                true,
+                Some("命令行工具"),
+            )],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(created.ok, "{:?}", created.errors);
+    assert_eq!(
+        dictionary_row(&keys, "tool", "codex-cli").await,
+        Some(("t1".into(), Some("命令行工具".into()), true))
+    );
+
+    let disabled = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_dict_re_2",
+            vec![Op::DictionaryDisable {
+                kind: "tool".into(),
+                id: "codex-cli".into(),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(disabled.ok, "{:?}", disabled.errors);
+    assert_eq!(
+        dictionary_row(&keys, "tool", "codex-cli").await,
+        Some(("t1".into(), Some("命令行工具".into()), false)),
+        "停用只置 enabled=0，不删行"
+    );
+
+    let reenabled = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_dict_re_3",
+            vec![dict_upsert(
+                "tool",
+                "codex-cli",
+                "t1",
+                true,
+                Some("命令行工具二期"),
+            )],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(reenabled.ok, "{:?}", reenabled.errors);
+    assert_eq!(
+        dictionary_row(&keys, "tool", "codex-cli").await,
+        Some(("t1".into(), Some("命令行工具二期".into()), true)),
+        "同类型同编号重新启用按修改处理，租户保持不变"
+    );
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM dictionary_entries")
+        .fetch_one(&keys)
+        .await
+        .unwrap();
+    assert_eq!(count, 1, "归属字典只有停用 / 启用，不存在物理删除");
+}
+
+#[tokio::test]
+async fn legacy_dictionary_preview_rejects_and_leaves_no_table_or_rows() {
+    let keys = full_keys_pool().await;
+    sqlx::query("DROP TABLE dictionary_entries")
+        .execute(&keys)
+        .await
+        .unwrap();
+    let display = DisplayColumns::detect_keys(&keys).await;
+    assert!(!display.dictionary);
+    let doc = change(
+        "c_dict_legacy_1",
+        vec![dict_upsert(
+            "application",
+            "app-x",
+            "t1",
+            true,
+            Some("新应用"),
+        )],
+    );
+    let (preview, _) = plan_keys(&keys, &doc, display, false).await.unwrap();
+    assert!(!preview.ok, "未迁移老库写预览应被拒绝");
+    let text = preview.errors.join("；");
+    assert!(text.contains("身份库缺少归属字典表"), "{text}");
+    assert!(text.contains("dictionary_entries"), "{text}");
+    let leftovers: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='dictionary_entries'",
+    )
+    .fetch_one(&keys)
+    .await
+    .unwrap();
+    assert_eq!(leftovers, 0, "预览被拒后不得建表或写库");
+}

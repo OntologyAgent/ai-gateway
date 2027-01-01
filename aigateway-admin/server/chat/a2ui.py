@@ -1410,7 +1410,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
         ]
         return [table_block(prefix + "-agents", "Agent 清单", ["Agent", "名称", "状态", "隔离开关", "密钥数", "启用密钥数"], rows)], []
     if name == "list_dictionary":
-        kind_labels = {"project": "项目", "application": "应用", "tool": "工具"}
+        kind_labels = {"application": "应用", "tool": "工具"}
         rows = [
             [
                 kind_labels.get(str(item.get("kind") or ""), str(item.get("kind") or "—")),

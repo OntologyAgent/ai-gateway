@@ -17,7 +17,7 @@ import {
   type IdentityTeam,
   type IdentityUser,
 } from "@/lib/identity";
-import { keyCreateOp } from "@/lib/keys";
+import { keyCreateOp, splitAllowedModels } from "@/lib/keys";
 import { fetchFormSpec, formErrorMap, validateForm, type FormSpec } from "@/lib/formValidation";
 
 const MAX_NOTE_CHARS = 256;
@@ -213,6 +213,7 @@ export function KeyFormSheet({
     const tool = toolId.trim();
     const trimmedNote = note.trim();
     const trimmedAlias = keyAlias.trim();
+    const allowedModelsList = splitAllowedModels(allowedModels);
     const values: Record<string, unknown> = {
       user_id: grantType === "personal" || grantType === "team_member" ? userId : "",
       team_id: grantType === "team_member" || grantType === "service_account" ? teamId : "",
@@ -228,6 +229,7 @@ export function KeyFormSheet({
       application_id: application,
       tool_id: tool,
       note: trimmedNote,
+      allowed_models: allowedModelsList,
       expires_at: expirySupported === true ? expiresAt.trim() : "",
     };
     const checked = await validateForm("key_create", values);
@@ -241,6 +243,7 @@ export function KeyFormSheet({
       next.application = mapped.application_id;
       next.tool = mapped.tool_id;
       next.note = mapped.note;
+      next.allowedModels = mapped.allowed_models;
       next.expires = mapped.expires_at;
     }
     // 跨库 / 归属关系规则仍由这里与执行层把关（字段形状与长度已交服务端统一校验）
@@ -290,7 +293,7 @@ export function KeyFormSheet({
         tool_id: tool || undefined,
         note: trimmedNote || undefined,
         key_alias: trimmedAlias || undefined,
-        allowed_models: allowedModels.split(",").map((s) => s.trim()).filter(Boolean),
+        allowed_models: allowedModelsList,
       });
       if (expiresAt && expirySupported === true) op.expires_at = expiresAt.trim();
     }

@@ -883,6 +883,7 @@ def _validate_key_create(values: dict, errors: _Errors, *, partial: bool = False
     expires_at = _trim(values, "expires_at")
     if expires_at:
         _validate_expiry_value(expires_at, errors, "expires_at", "到期时间", "留空表示永不过期")
+    _validate_allowed_models(values, errors)
 
 
 def _validate_key_set_expiry(values: dict, errors: _Errors, *, partial: bool = False) -> None:
@@ -1026,14 +1027,28 @@ def _validate_model_sync(values: dict, errors: _Errors, *, partial: bool = False
         errors.add("provider_id", "接入方编号 非法")
 
 
-def _validate_key_set_allowed_models(values: dict, errors: _Errors, *, partial: bool = False) -> None:
-    raw = _text(values, "allowed_models")
-    parts = _split_csv(raw)
-    if len(parts) > 64:
-        errors.add("allowed_models", "可用模型 最多 64 个")
+_MAX_ALLOWED_MODELS = 16
+
+
+def _validate_allowed_models(values: dict, errors: _Errors, *, field: str = "allowed_models", label: str = "可用模型") -> None:
+    """密钥可用模型名单：中英文逗号分隔、逐项去空白；* 表示不限，其余须是模型组名；最多 16 项，重复项指名拒绝。"""
+    parts = _split_csv(_text(values, field))
+    if not parts:
+        return
+    if len(parts) > _MAX_ALLOWED_MODELS:
+        errors.add(field, f"{label} 最多 {_MAX_ALLOWED_MODELS} 项（现在 {len(parts)} 项）")
+    seen: set[str] = set()
     for item in parts:
-        if len(item) > 64 or any(ch.isspace() for ch in item):
-            errors.add("allowed_models", "可用模型名称非法：" + item)
+        if item in seen:
+            errors.add(field, f"{label} 有重复项：{item}")
+        seen.add(item)
+    for item in parts:
+        if item != "*" and not _PATH_ID_RE.fullmatch(item):
+            errors.add(field, f"{label} 里有非法名称：{item}")
+
+
+def _validate_key_set_allowed_models(values: dict, errors: _Errors, *, partial: bool = False) -> None:
+    _validate_allowed_models(values, errors)
 
 
 def _validate_quota_upsert(values: dict, errors: _Errors, *, partial: bool = False) -> None:

@@ -1177,3 +1177,54 @@ async fn org_and_key_quota_changes_do_not_flag_quotas_or_change_fingerprint() {
         "team 配额变化应改变 db_content_hash: {pending}"
     );
 }
+
+/// #485：团队成员预算移出快照与指纹，变化不报待重载也不改变内容哈希；团队配额仍报 quotas。
+#[tokio::test]
+async fn team_member_quota_changes_do_not_flag_quotas_or_change_fingerprint_485() {
+    let db = build_full_registry_db(&[RegistrySeed::chat("d1", "g", 10)]).await;
+    exec_db(
+        &db.path,
+        "INSERT INTO quota_policies (scope_kind, scope_id, period, max_amount_micros, max_tokens, max_requests, rpm, tpm, concurrency, limit_mode, overage_action, reason) VALUES \
+         ('team_member', 'tm1:u1', 'month', 20000000, 500000, 200, 50, 500, 5, 'hard', 'reject', '团队成员预算')",
+    )
+    .await;
+    let admin = random_token();
+    let gw = spawn_with(&db, &admin, &[]).await;
+    let (_, before) = get_snapshot(&gw, &admin).await;
+    assert_synced(&before);
+    let baseline_hash = before["content_hash"].clone();
+
+    for mutation in [
+        "UPDATE quota_policies SET period = 'day' WHERE scope_kind = 'team_member' AND scope_id = 'tm1:u1'",
+        "UPDATE quota_policies SET max_amount_micros = 999999 WHERE scope_kind = 'team_member' AND scope_id = 'tm1:u1'",
+        "UPDATE quota_policies SET limit_mode = 'soft', overage_action = 'alert' WHERE scope_kind = 'team_member' AND scope_id = 'tm1:u1'",
+        "UPDATE quota_policies SET max_requests = NULL WHERE scope_kind = 'team_member' AND scope_id = 'tm1:u1'",
+        "DELETE FROM quota_policies WHERE scope_kind = 'team_member' AND scope_id = 'tm1:u1'",
+        "INSERT INTO quota_policies (scope_kind, scope_id, period, max_requests, limit_mode, overage_action, reason) VALUES ('team_member', 'tm1:u2', 'total', 0, 'hard', 'reject', '新增团队成员预算')",
+    ] {
+        exec_db(&db.path, mutation).await;
+        let (_, body) = get_snapshot(&gw, &admin).await;
+        assert_synced(&body);
+        assert_eq!(
+            body["content_hash"], baseline_hash,
+            "团队成员预算变化不得改变快照内容哈希或报待重载: {mutation}: {body}"
+        );
+    }
+
+    // 对照：团队层配额变化仍进入快照与指纹并报 quotas。
+    exec_db(
+        &db.path,
+        "INSERT INTO quota_policies (scope_kind, scope_id, period, max_requests, limit_mode, overage_action, reason) VALUES ('team', 'tm1', 'month', 5, 'hard', 'reject', '团队配额')",
+    )
+    .await;
+    let (_, pending) = get_snapshot(&gw, &admin).await;
+    assert_pending(&pending, &["quotas"]);
+    assert_eq!(
+        pending["content_hash"], baseline_hash,
+        "未重载前 content_hash 应保持已加载快照哈希: {pending}"
+    );
+    assert_ne!(
+        pending["db_content_hash"], baseline_hash,
+        "团队配额变化应改变 db_content_hash: {pending}"
+    );
+}

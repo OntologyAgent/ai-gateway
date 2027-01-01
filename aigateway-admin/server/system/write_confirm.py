@@ -788,12 +788,46 @@ def _describe_plan_model_groups(changes: list, impact: dict) -> str:
     return "没有匹配的模型组（这份变更还不涉及客户端模型）"
 
 
+# #200 AC-3：身份数据不可读时面向用户的拒绝原因（不暴露 keys_store_* 内部标识与底层英文 stderr）。
+_IDENTITY_IMPACT_CAUSES = {
+    "keys_store_not_configured": "管理面没有配置身份库",
+    "keys_store_unreadable": "身份库文件打不开或读不了",
+}
+
+
+def identity_unreadable_reason(cause: str) -> str:
+    return (
+        f"无法读取组织、成员、密钥等身份数据（{cause}），影响面算不出来，不能确认停用。"
+        "请检查管理面的身份库文件路径与结构（GATEWAY_KEYS_SQLITE_PATH）。"
+    )
+
+
+def _identity_failure_cause(detail: object, report: object) -> str | None:
+    errors = report.get("errors") if isinstance(report, dict) else None
+    joined = "；".join(str(item) for item in errors) if isinstance(errors, list) else ""
+    haystack = (str(detail or "") + "\n" + joined).lower()
+    if "cannot open keys store" in haystack:
+        return "身份库文件打不开或读不了"
+    if "身份库结构与本二进制不匹配" in haystack:
+        return "身份库结构与网关不匹配"
+    if "必须用 --keys 指定身份库文件" in haystack:
+        return "管理面没有配置身份库"
+    return None
+
+
+def identity_failure_reason(detail: object, report: object) -> str | None:
+    """身份库打不开/读不了/结构不匹配的拒绝统一映射为可读中文原因；其他失败返回 None。"""
+    cause = _identity_failure_cause(detail, report)
+    return identity_unreadable_reason(cause) if cause else None
+
+
 def build_plan_confirm(report: dict, impact: object) -> dict:
     """计划类三项投影：what 取 report.changes、model_groups 取影响面、reload 取 reload_required。"""
     report = report if isinstance(report, dict) else {}
     raw_changes = report.get("changes")
     changes: list = raw_changes if isinstance(raw_changes, list) else []
     missing: list[str] = []
+    identity_reason = identity_failure_reason("", report)
     if changes:
         parts = []
         for change in changes:
@@ -808,13 +842,18 @@ def build_plan_confirm(report: dict, impact: object) -> dict:
         missing.append("改了什么：这份计划没有任何改动")
     if not isinstance(impact, dict) or impact.get("available") is not True:
         reason = impact.get("reason") if isinstance(impact, dict) else None
-        detail = f"影响面不可用（{reason}）" if reason else "影响面算不出来"
+        if reason in _IDENTITY_IMPACT_CAUSES:
+            detail = identity_unreadable_reason(_IDENTITY_IMPACT_CAUSES[reason])
+        else:
+            detail = f"影响面不可用（{reason}）" if reason else "影响面算不出来"
         model_groups = ""
         missing.append("影响哪些模型组：" + detail)
     else:
         model_groups = _describe_plan_model_groups(changes, impact)
         if not model_groups:
             missing.append("影响哪些模型组：无法归类")
+    if identity_reason and not any(identity_reason in item for item in missing):
+        missing.append(identity_reason)
     if "reload_required" not in report or report.get("reload_required") is None:
         reload_line = ""
         missing.append("是否需要重载：计划缺少 reload_required")

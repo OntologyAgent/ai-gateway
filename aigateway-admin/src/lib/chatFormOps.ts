@@ -434,8 +434,8 @@ const TITLE_BUILDERS: Record<string, (ctx: FormContext) => string> = {
   key_set_allowed_models: (ctx) => "对话表单：密钥可用模型 " + ctx.pick("id"),
   org_upsert: (ctx) => "对话表单：新建 / 修改组织 " + ctx.pick("id"),
   org_disable: (ctx) => "对话表单：停用组织 " + ctx.pick("id"),
-  dictionary_upsert: (ctx) => "对话表单：新建 / 修改归属字典 " + (ctx.pick("kind") || "project") + "/" + ctx.pick("id"),
-  dictionary_disable: (ctx) => "对话表单：停用归属字典 " + (ctx.pick("kind") || "project") + "/" + ctx.pick("id"),
+  dictionary_upsert: (ctx) => "对话表单：新建 / 修改归属字典 " + (ctx.pick("kind") || "application") + "/" + ctx.pick("id"),
+  dictionary_disable: (ctx) => "对话表单：停用归属字典 " + (ctx.pick("kind") || "application") + "/" + ctx.pick("id"),
   price_publish: (ctx) => "对话表单：发布价格版本 " + ctx.pick("id"),
   model_alias_upsert: (ctx) => "对话表单：保存模型别名 " + ctx.pick("alias"),
   endpoint_price_binding_upsert: (ctx) => "对话表单：绑定接入点 " + ctx.pick("endpoint_id") + " 价格",
@@ -486,14 +486,16 @@ const TITLE_BUILDERS: Record<string, (ctx: FormContext) => string> = {
 
 const orgUpsert: OpsHandler = (ctx) => {
   const id = ctx.pick("id");
-  return {
-    ops: [
-      ctx.optional({ op: "org.upsert", id, kind: ctx.pick("kind") || "internal", enabled: ctx.flag("enabled") }, [
-        ["name", ctx.pick("name")],
-        ["cost_center", ctx.pick("cost_center")],
-      ]),
-    ],
-  };
+  const op = ctx.optional({ op: "org.upsert", id, kind: ctx.pick("kind") || "internal", enabled: ctx.flag("enabled") }, [
+    ["name", ctx.pick("name")],
+    ["cost_center", ctx.pick("cost_center")],
+  ]);
+  // 对话表单不显示联系人，但网关按整组展示信息写入：原样带回存量值，不 trim、不校验、空值不伪造
+  for (const key of ["contact_name", "contact_email"] as const) {
+    const value = ctx.defaults[key];
+    if (value !== undefined && value !== "") op[key] = value;
+  }
+  return { ops: [op] };
 };
 
 const dictionaryUpsert: OpsHandler = (ctx) => {
@@ -1202,7 +1204,8 @@ const OPS_HANDLERS: Record<string, OpsHandler> = {
       const value = ctx.pick(field);
       if (value) op[field] = value;
     }
-    if (ctx.pick("service_account") === "1") op.service_account = true;
+    const serviceAccount = ctx.pick("service_account");
+    if (serviceAccount === "1" || serviceAccount === "true") op.service_account = true;
     return {
       ops: [
         ctx.optional(op, [

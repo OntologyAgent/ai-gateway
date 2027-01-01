@@ -13,7 +13,7 @@ def build(prefills: dict) -> dict:
     return {
         "org_upsert": {
             "title": "新建 / 修改组织",
-            "description": "编号、类型建好后不可改；改已有组织只能改展示名、成本中心与启用状态。填完先预览，确认后才落库。",
+            "description": "编号、类型建好后不可改；改已有组织只能改展示名、成本中心与启用状态，联系人、模型上限保留原值，不在对话修改。填完先预览，确认后才落库。",
             "op": "org.upsert",
             "prefill": prefills["prefill_org_upsert"],
             "summary": "新建组织或改已有组织的展示名 / 成本中心 / 启用状态。出表单，不写库。",
@@ -22,6 +22,7 @@ def build(prefills: dict) -> dict:
                 "cost_center": {"type": "string", "description": "财务成本中心编码，可空"},
             },
             "required": ["id"],
+            "hidden": ("contact_name", "contact_email"),
             "fields": [
                 _field("id", "组织编号", required=True, placeholder="org-fin"),
                 _field("kind", "类型", required=True, kind="select", options=(("internal", "内部"), ("external", "外部"))),
@@ -64,7 +65,7 @@ def build(prefills: dict) -> dict:
         },
         "dictionary_disable": {
             "title": "停用归属字典条目",
-            "description": "停用后不能再作为新密钥的默认项目；已签发密钥照常可用。不删行，可再启用恢复。",
+            "description": "停用后不能再作为新密钥的默认应用／工具；已签发密钥照常可用。不删行，可再启用恢复。",
             "op": "dictionary.disable",
             "prefill": prefills["prefill_dictionary_disable"],
             "summary": "停用一个归属字典条目；先出表单，人确认后才落库。",

@@ -22,6 +22,9 @@ from urllib.parse import urlparse
 
 
 _plans: dict[str, dict] = {}
+# 已成功应用过的令牌与到期时间：计划表里不保留已用项（既有行为保持不变），再次提交凭这张表
+# 命中 422 change_token_used 而不是落到未知令牌。与计划同生命周期，随 _prune_plans 清理，内存有界。
+_used_tokens: dict[str, float] = {}
 _REDACT_KEYS = {"secret", "plaintext", "key_hash", "token", "authorization"}
 
 # 需要有效组织成员关系（bound=True）才能写入的全局角色。internal_member 与组织角色一样受绑定裁剪。
@@ -54,6 +57,8 @@ def _prune_plans() -> None:
     now = time.time()
     for token in [t for t, entry in main._plans.items() if entry["expires_at"] < now]:
         main._plans.pop(token, None)
+    for token in [t for t, expires_at in _used_tokens.items() if expires_at < now]:
+        _used_tokens.pop(token, None)
 
 
 async def _run_admin(doc: dict, plan_only: bool) -> tuple[int, dict | None, str, str | None]:

@@ -286,6 +286,7 @@ async fn keys_store_without_the_name_column_allows_the_rest() {
         org_row_core(&keys, "org-plain").await,
         Some((true, "internal".into()))
     );
+    assert_eq!(audit_rows(&registry).await, 1, "不带展示名的新建照常落审计");
 
     let blocked = apply_keys(
         &registry,
@@ -302,6 +303,19 @@ async fn keys_store_without_the_name_column_allows_the_rest() {
         "{text}"
     );
     assert!(text.contains("组织展示名"), "{text}");
+    assert!(
+        text.contains("admin migrate --keys"),
+        "缺展示名拒绝提示要带迁移命令：{text}"
+    );
+    assert!(
+        text.contains("升级") || text.contains("迁移"),
+        "缺展示名拒绝提示要写清当前库需先升级/迁移：{text}"
+    );
+    assert_eq!(
+        org_row_core(&keys, "org-plain").await,
+        Some((true, "internal".into())),
+        "被拒的改名不得改动已有组织"
+    );
 }
 
 #[tokio::test]
@@ -685,7 +699,7 @@ async fn cost_center_row(pool: &SqlitePool, id: &str) -> Option<Option<String>> 
     )
 }
 
-fn key_create(id: &str, project: Option<&str>) -> Op {
+fn key_create_with_refs(id: &str, application: Option<&str>, tool: Option<&str>) -> Op {
     Op::KeyCreate {
         user_id: Some("sub-x".into()),
         team_id: None,
@@ -693,9 +707,9 @@ fn key_create(id: &str, project: Option<&str>) -> Op {
         agent_id: None,
         service_account: false,
         id: Some(id.into()),
-        project_id: project.map(Into::into),
-        application_id: None,
-        tool_id: None,
+        project_id: None,
+        application_id: application.map(Into::into),
+        tool_id: tool.map(Into::into),
         expires_at: None,
         note: None,
         allowed_models: None,
@@ -969,7 +983,7 @@ async fn key_create_checks_application_and_tool_references_against_dictionary_en
             "k-app-cross",
             Some("app-t2"),
             None,
-            "不一致",
+            "应用 app-t2 属于租户 t2，与主体租户 t1 不一致",
         ),
         (
             "c_key_tool_off",
@@ -990,7 +1004,7 @@ async fn key_create_checks_application_and_tool_references_against_dictionary_en
             "k-tool-cross",
             None,
             Some("tool-t2"),
-            "不一致",
+            "工具 tool-t2 属于租户 t2，与主体租户 t1 不一致",
         ),
     ] {
         let report = apply_keys(
@@ -1011,6 +1025,183 @@ async fn key_create_checks_application_and_tool_references_against_dictionary_en
             .unwrap();
         assert_eq!(count, 0, "{change_id} 被拒绝却写了库");
     }
+
+    // 应用与工具同时无效：两条原因分别指明种类，整份拒绝、零落库
+    let both_bad = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_key_both_bad",
+            vec![make("k-both-bad", Some("app-t2"), Some("tool-off"))],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(!both_bad.ok, "应用与工具同时无效也应被拒");
+    let text = both_bad.errors.join("；");
+    assert!(
+        text.contains("应用 app-t2 属于租户 t2，与主体租户 t1 不一致"),
+        "{text}"
+    );
+    assert!(text.contains("工具已停用"), "{text}");
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM virtual_keys WHERE id = 'k-both-bad'")
+            .fetch_one(&keys)
+            .await
+            .unwrap();
+    assert_eq!(count, 0, "两条引用都无效时不得落库");
+
+    // 编号形状非法先被拒：错误只报形状，不进入字典存在性 / 启停 / 租户校验
+    let bad_shape = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_key_bad_shape",
+            vec![make("k-bad-shape", Some("bad app"), Some("bad tool"))],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(!bad_shape.ok, "非法形状应被拒");
+    let text = bad_shape.errors.join("；");
+    assert!(text.contains("application_id 非法"), "{text}");
+    assert!(text.contains("tool_id 非法"), "{text}");
+    assert!(
+        !text.contains("归属字典"),
+        "形状非法不应进入字典查询：{text}"
+    );
+    assert!(!text.contains("已停用"), "形状非法不应进入字典查询：{text}");
+    assert!(!text.contains("不一致"), "形状非法不应进入字典查询：{text}");
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM virtual_keys WHERE id = 'k-bad-shape'")
+            .fetch_one(&keys)
+            .await
+            .unwrap();
+    assert_eq!(count, 0, "形状非法不得落库");
+}
+
+#[tokio::test]
+async fn key_create_rechecks_dictionary_reference_after_preview_on_disable_and_tenant_change() {
+    let registry = registry_pool().await;
+    let keys = full_keys_pool().await;
+    seed_org_and_subject(&keys).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    for (change_id, op) in [
+        (
+            "seed-ref-app",
+            dict_upsert("application", "app-ok", "t1", true, None),
+        ),
+        (
+            "seed-ref-tool",
+            dict_upsert("tool", "tool-ok", "t1", true, None),
+        ),
+    ] {
+        let report = apply_keys(&registry, &keys, &change(change_id, vec![op]), display)
+            .await
+            .unwrap();
+        assert!(report.ok, "{:?}", report.errors);
+    }
+
+    // 预览通过：不生成明文、不写密钥
+    let disable_doc = change(
+        "c_preview_then_disable",
+        vec![key_create_with_refs(
+            "k-after-disable",
+            Some("app-ok"),
+            Some("tool-ok"),
+        )],
+    );
+    let (preview, _) = plan_keys(&keys, &disable_doc, display, false)
+        .await
+        .unwrap();
+    assert!(preview.ok, "{:?}", preview.errors);
+    assert!(
+        preview.changes.iter().all(|change| change.secret.is_none()),
+        "预览不生成明文"
+    );
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM virtual_keys")
+        .fetch_one(&keys)
+        .await
+        .unwrap();
+    assert_eq!(count, 0, "预览不得写库");
+
+    // 预览之后、应用之前停用应用：应用整单拒绝、零落库、无明文、审计记 rejected
+    let disabled = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_disable_after_preview",
+            vec![Op::DictionaryDisable {
+                kind: "application".into(),
+                id: "app-ok".into(),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(disabled.ok, "{:?}", disabled.errors);
+    let report = apply_keys(&registry, &keys, &disable_doc, display)
+        .await
+        .unwrap();
+    assert!(!report.ok, "预览后条目停用，应用应整单拒绝");
+    let text = report.errors.join("；");
+    assert!(text.contains("应用已停用"), "{text}");
+    assert!(
+        report.changes.iter().all(|change| change.secret.is_none()),
+        "拒绝路径不得返回明文"
+    );
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM virtual_keys")
+        .fetch_one(&keys)
+        .await
+        .unwrap();
+    assert_eq!(count, 0, "被拒绝的签发不得落库");
+    assert_eq!(
+        audit_column(&registry, "c_preview_then_disable", "result").await,
+        "rejected"
+    );
+
+    // 预览之后、应用之前条目归属租户被改：事务内/计划重读拒绝、零落库、无明文
+    let tenant_doc = change(
+        "c_preview_then_tenant_change",
+        vec![key_create_with_refs(
+            "k-after-tenant",
+            None,
+            Some("tool-ok"),
+        )],
+    );
+    let (preview, _) = plan_keys(&keys, &tenant_doc, display, false).await.unwrap();
+    assert!(preview.ok, "{:?}", preview.errors);
+    sqlx::query(
+        "UPDATE dictionary_entries SET tenant_id = 't2' WHERE kind = 'tool' AND id = 'tool-ok'",
+    )
+    .execute(&keys)
+    .await
+    .unwrap();
+    let report = apply_keys(&registry, &keys, &tenant_doc, display)
+        .await
+        .unwrap();
+    assert!(!report.ok, "预览后条目租户变更，应用应整单拒绝");
+    let text = report.errors.join("；");
+    assert!(
+        text.contains("工具 tool-ok 属于租户 t2，与主体租户 t1 不一致"),
+        "{text}"
+    );
+    assert!(
+        report.changes.iter().all(|change| change.secret.is_none()),
+        "拒绝路径不得返回明文"
+    );
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM virtual_keys")
+        .fetch_one(&keys)
+        .await
+        .unwrap();
+    assert_eq!(count, 0, "被拒绝的签发不得落库");
+    assert_eq!(
+        audit_column(&registry, "c_preview_then_tenant_change", "result").await,
+        "rejected"
+    );
 }
 
 #[tokio::test]
@@ -1027,19 +1218,104 @@ async fn key_create_keeps_legacy_behaviour_when_dictionary_table_is_absent() {
     let report = apply_keys(
         &registry,
         &keys,
-        &change("c_key_legacy", vec![key_create("k-legacy", None)]),
+        &change(
+            "c_key_legacy",
+            vec![key_create_with_refs(
+                "k-legacy",
+                Some("legacy-app"),
+                Some("legacy-tool"),
+            )],
+        ),
         display,
     )
     .await
     .unwrap();
     assert!(report.ok, "{:?}", report.errors);
-    let row = sqlx::query("SELECT user_id FROM virtual_keys WHERE id = 'k-legacy'")
-        .fetch_one(&keys)
-        .await
-        .unwrap();
+    let row = sqlx::query(
+        "SELECT user_id, default_application_id, default_tool_id FROM virtual_keys WHERE id = 'k-legacy'",
+    )
+    .fetch_one(&keys)
+    .await
+    .unwrap();
     assert_eq!(
         row.get::<Option<String>, _>("user_id").as_deref(),
         Some("sub-x")
+    );
+    assert_eq!(
+        row.get::<Option<String>, _>("default_application_id")
+            .as_deref(),
+        Some("legacy-app"),
+        "旧库带默认应用签发仍应写默认列"
+    );
+    assert_eq!(
+        row.get::<Option<String>, _>("default_tool_id").as_deref(),
+        Some("legacy-tool"),
+        "旧库带默认工具签发仍应写默认列"
+    );
+    assert_eq!(
+        audit_column(&registry, "c_key_legacy", "result").await,
+        "applied"
+    );
+    assert_eq!(
+        audit_column(&registry, "c_key_legacy", "category").await,
+        "key"
+    );
+    let diff = audit_column(&registry, "c_key_legacy", "changes_json").await;
+    assert!(diff.contains("legacy-app"), "审计差异应有默认应用：{diff}");
+    assert!(diff.contains("legacy-tool"), "审计差异应有默认工具：{diff}");
+}
+
+#[tokio::test]
+async fn key_create_keeps_legacy_behaviour_when_dictionary_columns_are_incomplete() {
+    let registry = registry_pool().await;
+    let keys = full_keys_pool().await;
+    sqlx::query("DROP TABLE dictionary_entries")
+        .execute(&keys)
+        .await
+        .unwrap();
+    sqlx::query(
+        "CREATE TABLE dictionary_entries (kind TEXT NOT NULL, id TEXT NOT NULL, tenant_id TEXT NOT NULL, name TEXT)",
+    )
+    .execute(&keys)
+    .await
+    .unwrap();
+    seed_org_and_subject(&keys).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    assert!(!display.dictionary, "字典表缺启用列时按不具备字典能力处理");
+    let report = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_key_legacy_partial",
+            vec![key_create_with_refs(
+                "k-legacy-partial",
+                Some("legacy-app"),
+                Some("legacy-tool"),
+            )],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(report.ok, "{:?}", report.errors);
+    let row = sqlx::query(
+        "SELECT default_application_id, default_tool_id FROM virtual_keys WHERE id = 'k-legacy-partial'",
+    )
+    .fetch_one(&keys)
+    .await
+    .unwrap();
+    assert_eq!(
+        row.get::<Option<String>, _>("default_application_id")
+            .as_deref(),
+        Some("legacy-app")
+    );
+    assert_eq!(
+        row.get::<Option<String>, _>("default_tool_id").as_deref(),
+        Some("legacy-tool")
+    );
+    assert_eq!(
+        audit_column(&registry, "c_key_legacy_partial", "result").await,
+        "applied"
     );
 }
 
@@ -1109,4 +1385,819 @@ async fn org_cost_center_is_set_cleared_and_guarded_by_column() {
     .await
     .unwrap();
     assert!(plain.ok, "{:?}", plain.errors);
+}
+
+/// 组织整组展示列（展示名、成本中心、联系人两列、模型上限）齐全的身份库。
+async fn org_full_keys_pool() -> SqlitePool {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("memory sqlite");
+    for ddl in [
+        "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, enabled INTEGER NOT NULL, name TEXT, cost_center TEXT, contact_name TEXT, contact_email TEXT, models TEXT)",
+        SUBJECTS_DDL,
+        KEYS_DDL,
+    ] {
+        sqlx::query(ddl).execute(&pool).await.unwrap();
+    }
+    pool
+}
+
+async fn org_full_row(
+    pool: &SqlitePool,
+    id: &str,
+) -> Option<(
+    bool,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<serde_json::Value>,
+)> {
+    let row = sqlx::query(
+        "SELECT enabled, name, cost_center, contact_name, contact_email, models FROM organizations WHERE id = ?1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .unwrap()?;
+    let models = row
+        .try_get::<Option<String>, _>("models")
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+    Some((
+        row.get::<i64, _>("enabled") != 0,
+        row.try_get::<Option<String>, _>("name").ok().flatten(),
+        row.try_get::<Option<String>, _>("cost_center")
+            .ok()
+            .flatten(),
+        row.try_get::<Option<String>, _>("contact_name")
+            .ok()
+            .flatten(),
+        row.try_get::<Option<String>, _>("contact_email")
+            .ok()
+            .flatten(),
+        models,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn org_full(
+    id: &str,
+    kind: &str,
+    name: Option<&str>,
+    cost_center: Option<&str>,
+    contact_name: Option<&str>,
+    contact_email: Option<&str>,
+    models: Option<&[&str]>,
+) -> Op {
+    let mut op = org(id, kind, name);
+    if let Op::OrgUpsert {
+        cost_center: cc,
+        contact_name: cn,
+        contact_email: ce,
+        models: m,
+        ..
+    } = &mut op
+    {
+        *cc = cost_center.map(Into::into);
+        *cn = contact_name.map(Into::into);
+        *ce = contact_email.map(Into::into);
+        *m = models.map(|items| items.iter().map(|item| item.to_string()).collect());
+    }
+    op
+}
+
+async fn org_count(pool: &SqlitePool) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM organizations")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn org_preview_rejects_kind_and_tenant_change_without_touching_data_or_audit() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(true).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    let seed = change("c_org_k1", vec![org("org-x", "internal", Some("原名"))]);
+    let (preview_seed, _) = plan_keys(&keys, &seed, display, false).await.unwrap();
+    assert!(preview_seed.ok, "{:?}", preview_seed.errors);
+    assert_eq!(audit_rows(&registry).await, 0, "预览不写审计");
+    let applied = apply_keys(&registry, &keys, &seed, display).await.unwrap();
+    assert!(applied.ok, "{:?}", applied.errors);
+    assert_eq!(audit_rows(&registry).await, 1);
+
+    let (rekind, _) = plan_keys(
+        &keys,
+        &change("c_org_k2", vec![org("org-x", "external", Some("原名"))]),
+        display,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(!rekind.ok);
+    let text = rekind.errors.join("；");
+    assert!(text.contains("组织类型建好后不可修改"), "{text}");
+    assert_eq!(
+        org_row(&keys, "org-x").await,
+        Some((true, Some("原名".into()))),
+        "改类型预览被拒不得改动数据"
+    );
+    assert_eq!(audit_rows(&registry).await, 1, "改类型预览被拒不写审计");
+
+    let mut moved = org("org-x", "internal", Some("原名"));
+    if let Op::OrgUpsert { tenant_id, .. } = &mut moved {
+        *tenant_id = "t2".into();
+    }
+    let (retenanted, _) = plan_keys(&keys, &change("c_org_k3", vec![moved]), display, false)
+        .await
+        .unwrap();
+    assert!(!retenanted.ok);
+    let text = retenanted.errors.join("；");
+    assert!(text.contains("组织所属租户建好后不可修改"), "{text}");
+    assert_eq!(
+        org_row(&keys, "org-x").await,
+        Some((true, Some("原名".into()))),
+        "改租户预览被拒不得改动数据"
+    );
+    assert_eq!(audit_rows(&registry).await, 1, "改租户预览被拒不写审计");
+}
+
+#[tokio::test]
+async fn org_same_id_same_kind_updates_in_place_and_cancel_plan_writes_nothing() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(true).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    let created = apply_keys(
+        &registry,
+        &keys,
+        &change("c_dup_1", vec![org("org-fin", "internal", Some("财务部"))]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(created.ok, "{:?}", created.errors);
+    assert_eq!(org_count(&keys).await, 1);
+    assert_eq!(audit_rows(&registry).await, 1);
+
+    let update = change(
+        "c_dup_2",
+        vec![org("org-fin", "internal", Some("财务一部"))],
+    );
+    let (preview, _) = plan_keys(&keys, &update, display, false).await.unwrap();
+    assert!(preview.ok, "{:?}", preview.errors);
+    assert!(!preview.reload_required, "身份库改动不触发重载");
+    assert_eq!(preview.changes.len(), 1);
+    let planned = serde_json::to_value(&preview.changes[0]).unwrap();
+    assert_eq!(planned["op"], "org.upsert");
+    assert_eq!(planned["before"]["name"], "财务部");
+    assert_eq!(planned["after"]["name"], "财务一部");
+    // 只预览不应用（取消）：不新增行、不改名、不写审计
+    assert_eq!(
+        org_row(&keys, "org-fin").await,
+        Some((true, Some("财务部".into())))
+    );
+    assert_eq!(org_count(&keys).await, 1);
+    assert_eq!(audit_rows(&registry).await, 1, "取消预览零变化");
+
+    let updated = apply_keys(&registry, &keys, &update, display)
+        .await
+        .unwrap();
+    assert!(updated.ok, "{:?}", updated.errors);
+    assert!(!updated.reload_required);
+    assert_eq!(
+        org_row(&keys, "org-fin").await,
+        Some((true, Some("财务一部".into())))
+    );
+    assert_eq!(
+        org_count(&keys).await,
+        1,
+        "同类型同编号按修改更新，不新增行"
+    );
+    assert_eq!(audit_rows(&registry).await, 2);
+    let diff: serde_json::Value =
+        serde_json::from_str(&audit_column(&registry, "c_dup_2", "changes_json").await).unwrap();
+    assert_eq!(
+        diff[0]["diff"]["name"],
+        serde_json::json!(["财务部", "财务一部"])
+    );
+    let changes_json = audit_column(&registry, "c_dup_2", "changes_json").await;
+    for forbidden in ["password", "key_hash", "reauth_token", "secret"] {
+        assert!(
+            !changes_json.contains(forbidden),
+            "审计不应含凭据字段：{changes_json}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn org_disable_and_restore_preserve_display_fields() {
+    let registry = registry_pool().await;
+    let keys = org_full_keys_pool().await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    assert!(
+        display.org_name && display.org_cost_center && display.org_contact && display.org_models
+    );
+    let created = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_full_1",
+            vec![org_full(
+                "org-fin",
+                "internal",
+                Some("财务部"),
+                Some("CC-1001"),
+                Some("张三"),
+                Some("owner@example.com"),
+                Some(&["m-alpha", "m-beta"]),
+            )],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(created.ok, "{:?}", created.errors);
+    assert!(!created.reload_required);
+    let expected_models = serde_json::json!(["m-alpha", "m-beta"]);
+    assert_eq!(
+        org_full_row(&keys, "org-fin").await,
+        Some((
+            true,
+            Some("财务部".into()),
+            Some("CC-1001".into()),
+            Some("张三".into()),
+            Some("owner@example.com".into()),
+            Some(expected_models.clone()),
+        ))
+    );
+
+    // 停用：只改启用标志，展示名、成本中心、联系人、模型上限都保留
+    let disabled = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_full_2",
+            vec![Op::OrgDisable {
+                id: "org-fin".into(),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(disabled.ok, "{:?}", disabled.errors);
+    assert!(!disabled.reload_required);
+    assert_eq!(
+        audit_column(&registry, "c_full_2", "category").await,
+        "permission"
+    );
+    assert_eq!(
+        org_full_row(&keys, "org-fin").await,
+        Some((
+            false,
+            Some("财务部".into()),
+            Some("CC-1001".into()),
+            Some("张三".into()),
+            Some("owner@example.com".into()),
+            Some(expected_models.clone()),
+        )),
+        "停用不得清空展示名、成本中心、联系人或模型上限"
+    );
+
+    // 恢复：页面与对话都带回展示名、成本中心、联系人，models 不传由网关保留原值
+    let restored = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_full_3",
+            vec![org_full(
+                "org-fin",
+                "internal",
+                Some("财务部"),
+                Some("CC-1001"),
+                Some("张三"),
+                Some("owner@example.com"),
+                None,
+            )],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(restored.ok, "{:?}", restored.errors);
+    assert!(!restored.reload_required);
+    assert_eq!(
+        audit_column(&registry, "c_full_3", "category").await,
+        "permission"
+    );
+    assert_eq!(
+        org_full_row(&keys, "org-fin").await,
+        Some((
+            true,
+            Some("财务部".into()),
+            Some("CC-1001".into()),
+            Some("张三".into()),
+            Some("owner@example.com".into()),
+            Some(expected_models),
+        )),
+        "恢复重新启用且不被误清空；不传 models 时保留原值"
+    );
+}
+
+#[tokio::test]
+async fn org_contact_and_models_column_guards_keep_existing_rejection() {
+    // full_keys_pool 只有 name 与 cost_center 列：缺联系人两列与 models 列
+    let registry = registry_pool().await;
+    let keys = full_keys_pool().await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    assert!(!display.org_contact && !display.org_models);
+
+    let (contact_plan, _) = plan_keys(
+        &keys,
+        &change(
+            "c_guard_1",
+            vec![org_full(
+                "org-contact",
+                "internal",
+                None,
+                None,
+                Some("张三"),
+                Some("owner@example.com"),
+                None,
+            )],
+        ),
+        display,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(!contact_plan.ok);
+    let text = contact_plan.errors.join("；");
+    assert!(
+        text.contains("organizations.contact_name、organizations.contact_email"),
+        "{text}"
+    );
+    assert!(text.contains("组织联系人"), "{text}");
+    assert_eq!(org_count(&keys).await, 0, "缺联系人列被拒不得写库");
+    assert_eq!(audit_rows(&registry).await, 0, "预览被拒不写审计");
+
+    let (models_plan, _) = plan_keys(
+        &keys,
+        &change(
+            "c_guard_2",
+            vec![org_full(
+                "org-models",
+                "internal",
+                Some("模型组织"),
+                None,
+                None,
+                None,
+                Some(&["m-alpha"]),
+            )],
+        ),
+        display,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(!models_plan.ok);
+    let text = models_plan.errors.join("；");
+    assert!(text.contains("organizations.models"), "{text}");
+    assert!(text.contains("admin migrate --keys"), "{text}");
+    assert_eq!(org_count(&keys).await, 0, "缺 models 列被拒不得写库");
+    assert_eq!(audit_rows(&registry).await, 0);
+
+    // 只写已有列的组织照常成功
+    let plain = change(
+        "c_guard_3",
+        vec![org_full(
+            "org-plain",
+            "internal",
+            Some("只用已有列"),
+            Some("CC-3"),
+            None,
+            None,
+            None,
+        )],
+    );
+    let (plain_preview, _) = plan_keys(&keys, &plain, display, false).await.unwrap();
+    assert!(plain_preview.ok, "{:?}", plain_preview.errors);
+    let applied = apply_keys(&registry, &keys, &plain, display).await.unwrap();
+    assert!(applied.ok, "{:?}", applied.errors);
+    assert_eq!(org_count(&keys).await, 1);
+    assert_eq!(audit_rows(&registry).await, 1);
+}
+
+#[tokio::test]
+async fn org_upsert_with_name_and_contacts_rejected_when_contacts_columns_missing() {
+    // 缺 contact_name/contact_email 两列但 name 列存在：同时写 name 与联系人不能被 name 分支短路
+    let registry = registry_pool().await;
+    let keys = full_keys_pool().await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    assert!(display.org_name && display.org_cost_center && !display.org_contact);
+    sqlx::query(
+        "INSERT INTO organizations (id, tenant_id, kind, enabled, name, cost_center) \
+         VALUES ('org-old', 't1', 'internal', 1, '老名录', 'CC-9')",
+    )
+    .execute(&keys)
+    .await
+    .unwrap();
+
+    let update = change(
+        "c_guard_name_contact",
+        vec![org_full(
+            "org-old",
+            "internal",
+            Some("老名录·改名"),
+            None,
+            Some("张三"),
+            Some("owner@example.com"),
+            None,
+        )],
+    );
+    let (preview, _) = plan_keys(&keys, &update, display, false).await.unwrap();
+    assert!(!preview.ok, "缺联系人列时同时写 name 与联系人应在预览被拒");
+    let text = preview.errors.join("；");
+    assert!(
+        text.contains("organizations.contact_name、organizations.contact_email"),
+        "{text}"
+    );
+    assert!(text.contains("组织联系人"), "{text}");
+    assert!(text.contains("admin migrate --keys"), "{text}");
+    assert_eq!(org_count(&keys).await, 1);
+    assert_eq!(audit_rows(&registry).await, 0, "预览被拒不写审计");
+    assert_eq!(
+        org_row(&keys, "org-old").await,
+        Some((true, Some("老名录".into())))
+    );
+    assert_eq!(
+        cost_center_row(&keys, "org-old").await,
+        Some(Some("CC-9".into()))
+    );
+
+    let applied = apply_keys(&registry, &keys, &update, display)
+        .await
+        .unwrap();
+    assert!(!applied.ok, "缺联系人列的应用也必须被拒");
+    let applied_text = applied.errors.join("；");
+    assert!(
+        applied_text.contains("organizations.contact_name、organizations.contact_email"),
+        "{applied_text}"
+    );
+    assert_eq!(
+        org_row(&keys, "org-old").await,
+        Some((true, Some("老名录".into()))),
+        "被拒应用不得改展示名"
+    );
+    assert_eq!(
+        cost_center_row(&keys, "org-old").await,
+        Some(Some("CC-9".into())),
+        "被拒应用不得清空成本中心"
+    );
+    assert_eq!(
+        audit_column(&registry, "c_guard_name_contact", "result").await,
+        "rejected"
+    );
+}
+
+#[tokio::test]
+async fn org_upsert_reports_all_missing_display_columns_together() {
+    // name、联系人、cost_center 都缺：并列检查要把三组缺失列都报出来，不能只报第一组
+    let registry = registry_pool().await;
+    let keys = keys_pool(false).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    assert!(!display.org_name && !display.org_contact && !display.org_cost_center);
+    let (report, _) = plan_keys(
+        &keys,
+        &change(
+            "c_guard_all_missing",
+            vec![org_full(
+                "org-all",
+                "internal",
+                Some("新名录"),
+                Some("CC-1"),
+                Some("张三"),
+                Some("owner@example.com"),
+                None,
+            )],
+        ),
+        display,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(!report.ok);
+    let text = report.errors.join("；");
+    assert!(
+        text.contains("organizations.name") && text.contains("组织展示名"),
+        "{text}"
+    );
+    assert!(
+        text.contains("organizations.contact_name、organizations.contact_email")
+            && text.contains("组织联系人"),
+        "{text}"
+    );
+    assert!(
+        text.contains("organizations.cost_center") && text.contains("成本中心"),
+        "{text}"
+    );
+    assert!(text.contains("admin migrate --keys"), "{text}");
+    assert_eq!(org_count(&keys).await, 0, "缺列被拒不写库");
+    assert_eq!(audit_rows(&registry).await, 0, "预览被拒不写审计");
+}
+
+#[tokio::test]
+async fn legacy_bad_contact_rejected_at_preview_and_fixable_from_page() {
+    let registry = registry_pool().await;
+    let keys = org_full_keys_pool().await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    sqlx::query(
+        "INSERT INTO organizations (id, tenant_id, kind, enabled, name, cost_center, contact_name, contact_email, models) \
+         VALUES ('org-legacy', 't1', 'external', 1, '老组织', 'CC-9', '张三', 'legacy@@bad', '[\"m-alpha\"]')",
+    )
+    .execute(&keys)
+    .await
+    .unwrap();
+
+    // 对话改名原样带回存量坏邮箱：网关预览失败关闭，不写库、不改写、不清空
+    let rename = change(
+        "c_bad_contact_1",
+        vec![org_full(
+            "org-legacy",
+            "external",
+            Some("老组织·改名"),
+            Some("CC-9"),
+            Some("张三"),
+            Some("legacy@@bad"),
+            None,
+        )],
+    );
+    let (preview, _) = plan_keys(&keys, &rename, display, false).await.unwrap();
+    assert!(!preview.ok);
+    let text = preview.errors.join("；");
+    assert!(text.contains("联系人邮箱"), "{text}");
+    assert_eq!(audit_rows(&registry).await, 0);
+    assert_eq!(
+        org_full_row(&keys, "org-legacy").await,
+        Some((
+            true,
+            Some("老组织".into()),
+            Some("CC-9".into()),
+            Some("张三".into()),
+            Some("legacy@@bad".into()),
+            Some(serde_json::json!(["m-alpha"])),
+        )),
+        "预览被拒零变化，存量联系人不被静默清空或改写"
+    );
+
+    // 到页面把联系人改成合法值后再改名：通过并落库，模型上限仍保留
+    let fixed = change(
+        "c_bad_contact_2",
+        vec![org_full(
+            "org-legacy",
+            "external",
+            Some("老组织·改名"),
+            Some("CC-9"),
+            Some("张三"),
+            Some("owner@example.com"),
+            None,
+        )],
+    );
+    let applied = apply_keys(&registry, &keys, &fixed, display).await.unwrap();
+    assert!(applied.ok, "{:?}", applied.errors);
+    assert_eq!(
+        org_full_row(&keys, "org-legacy").await,
+        Some((
+            true,
+            Some("老组织·改名".into()),
+            Some("CC-9".into()),
+            Some("张三".into()),
+            Some("owner@example.com".into()),
+            Some(serde_json::json!(["m-alpha"])),
+        ))
+    );
+    assert_eq!(audit_rows(&registry).await, 1);
+}
+
+#[tokio::test]
+async fn invalid_org_inputs_are_rejected_at_preview_without_writing() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(true).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    let long = "长".repeat(MAX_NAME_CHARS + 1);
+    for (change_id, op, needle) in [
+        ("c_bad_1", org("Org Bad", "internal", None), "组织 id 非法"),
+        (
+            "c_bad_2",
+            org("org-long", "internal", Some(&long)),
+            "组织展示名最长",
+        ),
+        (
+            "c_bad_3",
+            org("org-partner", "partner", None),
+            "组织类型非法",
+        ),
+    ] {
+        let (report, _) = plan_keys(&keys, &change(change_id, vec![op]), display, false)
+            .await
+            .unwrap();
+        assert!(!report.ok, "{change_id}");
+        let text = report.errors.join("；");
+        assert!(text.contains(needle), "{change_id}: {text}");
+        assert_eq!(org_count(&keys).await, 0, "{change_id} 预览被拒不得写库");
+        assert_eq!(
+            audit_rows(&registry).await,
+            0,
+            "{change_id} 预览被拒不写审计"
+        );
+    }
+}
+
+// ─── #90 应用 / 工具归属字典：类型标签、校验、停用不删行与老库预览拒绝 ─────────
+
+#[test]
+fn dictionary_kind_label_no_longer_treats_project_as_dictionary_kind() {
+    assert_eq!(super::store::dictionary_kind_label("application"), "应用");
+    assert_eq!(super::store::dictionary_kind_label("tool"), "工具");
+    assert_ne!(
+        super::store::dictionary_kind_label("project"),
+        "项目",
+        "project 已不再是归属字典类型，不应再显示为项目"
+    );
+}
+
+#[tokio::test]
+async fn dictionary_validation_rejects_project_unknown_kind_bad_id_and_long_name() {
+    let registry = registry_pool().await;
+    let keys = full_keys_pool().await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    let long_id = "a".repeat(65);
+    let long_name = "长".repeat(65);
+    let cases: Vec<(Op, &str)> = vec![
+        (
+            dict_upsert("project", "p1", "t1", true, Some("项目")),
+            "只能是 application / tool",
+        ),
+        (
+            dict_upsert("bogus", "x1", "t1", true, None),
+            "只能是 application / tool",
+        ),
+        (
+            dict_upsert("application", "bad id", "t1", true, None),
+            "归属字典 id 非法",
+        ),
+        (
+            dict_upsert("application", &long_id, "t1", true, None),
+            "归属字典 id 非法",
+        ),
+        (
+            dict_upsert("application", "app-long", "t1", true, Some(&long_name)),
+            "字典条目名称最长 64 字",
+        ),
+        (
+            Op::DictionaryDisable {
+                kind: "project".into(),
+                id: "p1".into(),
+            },
+            "只能是 application / tool",
+        ),
+        (
+            Op::DictionaryDisable {
+                kind: "tool".into(),
+                id: "bad id".into(),
+            },
+            "归属字典 id 非法",
+        ),
+    ];
+    for (index, (op, needle)) in cases.into_iter().enumerate() {
+        let change_id = format!("c_dict_bad_{index}");
+        let report = apply_keys(&registry, &keys, &change(&change_id, vec![op]), display)
+            .await
+            .unwrap();
+        assert!(!report.ok, "{change_id} 应被拒绝");
+        let text = report.errors.join("；");
+        assert!(text.contains(needle), "{change_id}: {text}");
+    }
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM dictionary_entries")
+        .fetch_one(&keys)
+        .await
+        .unwrap();
+    assert_eq!(count, 0, "非法字典写入不得落库");
+}
+
+#[tokio::test]
+async fn dictionary_entry_supports_reenable_and_keeps_row_through_disable_and_rename() {
+    let registry = registry_pool().await;
+    let keys = full_keys_pool().await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+
+    let created = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_dict_re_1",
+            vec![dict_upsert(
+                "tool",
+                "codex-cli",
+                "t1",
+                true,
+                Some("命令行工具"),
+            )],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(created.ok, "{:?}", created.errors);
+    assert_eq!(
+        dictionary_row(&keys, "tool", "codex-cli").await,
+        Some(("t1".into(), Some("命令行工具".into()), true))
+    );
+
+    let disabled = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_dict_re_2",
+            vec![Op::DictionaryDisable {
+                kind: "tool".into(),
+                id: "codex-cli".into(),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(disabled.ok, "{:?}", disabled.errors);
+    assert_eq!(
+        dictionary_row(&keys, "tool", "codex-cli").await,
+        Some(("t1".into(), Some("命令行工具".into()), false)),
+        "停用只置 enabled=0，不删行"
+    );
+
+    let reenabled = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_dict_re_3",
+            vec![dict_upsert(
+                "tool",
+                "codex-cli",
+                "t1",
+                true,
+                Some("命令行工具二期"),
+            )],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(reenabled.ok, "{:?}", reenabled.errors);
+    assert_eq!(
+        dictionary_row(&keys, "tool", "codex-cli").await,
+        Some(("t1".into(), Some("命令行工具二期".into()), true)),
+        "同类型同编号重新启用按修改处理，租户保持不变"
+    );
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM dictionary_entries")
+        .fetch_one(&keys)
+        .await
+        .unwrap();
+    assert_eq!(count, 1, "归属字典只有停用 / 启用，不存在物理删除");
+}
+
+#[tokio::test]
+async fn legacy_dictionary_preview_rejects_and_leaves_no_table_or_rows() {
+    let keys = full_keys_pool().await;
+    sqlx::query("DROP TABLE dictionary_entries")
+        .execute(&keys)
+        .await
+        .unwrap();
+    let display = DisplayColumns::detect_keys(&keys).await;
+    assert!(!display.dictionary);
+    let doc = change(
+        "c_dict_legacy_1",
+        vec![dict_upsert(
+            "application",
+            "app-x",
+            "t1",
+            true,
+            Some("新应用"),
+        )],
+    );
+    let (preview, _) = plan_keys(&keys, &doc, display, false).await.unwrap();
+    assert!(!preview.ok, "未迁移老库写预览应被拒绝");
+    let text = preview.errors.join("；");
+    assert!(text.contains("身份库缺少归属字典表"), "{text}");
+    assert!(text.contains("dictionary_entries"), "{text}");
+    let leftovers: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='dictionary_entries'",
+    )
+    .fetch_one(&keys)
+    .await
+    .unwrap();
+    assert_eq!(leftovers, 0, "预览被拒后不得建表或写库");
 }

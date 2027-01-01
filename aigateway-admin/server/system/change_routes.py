@@ -308,6 +308,9 @@ async def change_apply(request: Request) -> JSONResponse:
     token = str(body.get("change_token", ""))
     entry = main._plans.get(token)
     if entry is None:
+        if main._used_tokens.get(token, 0) > time.time():
+            return JSONResponse({"error": "change_token_used", "detail": "这份计划已经应用过"}, status_code=422)
+        main._used_tokens.pop(token, None)
         return JSONResponse({"error": "change_token_invalid", "detail": "先预览再应用"}, status_code=422)
     if entry["used"]:
         return JSONResponse({"error": "change_token_used", "detail": "这份计划已经应用过"}, status_code=422)
@@ -412,6 +415,7 @@ async def _apply_change_after_lock(
     if code == 0:
         entry["used"] = True
         main._plans.pop(token, None)
+        main._used_tokens[token] = entry["expires_at"]
         if isinstance(entry_ops, list):
             await _sync_auth_account_status(main, ctx, request, entry_ops, report)
 

@@ -1503,3 +1503,144 @@ async fn set_note_updates_and_clears_note() {
         .unwrap();
     assert_eq!(note, None);
 }
+
+/// 议题 #249 AC-2：有未完成的签发记录、密钥尚未生成 → 重试按首次签发写入一次，只给一次明文；
+/// 写入完成后再重试 → 按重放处理，不再给明文、不再签发第二把、审计不新增行。
+#[tokio::test]
+async fn ac2_pending_without_a_key_issues_once_then_replays_without_plaintext() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(ALL_KEY_COLUMNS).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    seed_pair(&keys, "org-p", "u-p").await;
+    let doc = change("c_key_249_pending_nokey", vec![create_in("u-p", "org-p")]);
+
+    // 只占位、密钥尚未生成的中断现场
+    ensure_audit(&registry).await.unwrap();
+    let mut conn = registry.acquire().await.unwrap();
+    Audit::new(&doc, &payload_hash(&doc), "key", "[]", RESULT_PENDING)
+        .insert(&mut conn, true)
+        .await
+        .unwrap();
+    drop(conn);
+    assert_eq!(count_keys(&keys).await, 0);
+    assert_eq!(audit_rows(&registry).await, 1);
+
+    let first = apply_keys(&registry, &keys, &doc, display).await.unwrap();
+    assert!(first.ok, "{:?}", first.errors);
+    assert_eq!(first.exit_code, EXIT_OK);
+    assert!(!first.replayed);
+    assert_eq!(first.mode, "apply");
+    assert_eq!(
+        plaintexts_of(&first).len(),
+        1,
+        "未生成密钥的中断重试只签发一次、只给一次明文"
+    );
+    assert_eq!(count_keys(&keys).await, 1, "最终只有一把密钥");
+    assert_eq!(
+        audit_column(&registry, "c_key_249_pending_nokey", "result").await,
+        "applied"
+    );
+    assert_eq!(audit_rows(&registry).await, 1, "补写同一行审计，不新增行");
+    let id = first.changes[0].id.clone();
+    let (_, _, hash, _) = key_row_core(&keys, &id).await.unwrap();
+    let plain = plaintexts_of(&first).remove(0);
+    assert_eq!(hash, crate::identity::key_hash(plain.as_bytes()));
+
+    let replay = apply_keys(&registry, &keys, &doc, display).await.unwrap();
+    assert!(replay.ok, "{:?}", replay.errors);
+    assert!(replay.replayed);
+    assert_eq!(replay.mode, "replay");
+    assert!(no_plaintext(&replay), "已完成后再重试不再返回明文");
+    assert!(replay.changes.is_empty());
+    assert!(replay.notes.as_ref().is_some_and(|notes| notes
+        .iter()
+        .any(|note| note.contains("明文只在第一次应用时给过"))));
+    assert_eq!(count_keys(&keys).await, 1, "重放不再签发第二把");
+    assert_eq!(audit_rows(&registry).await, 1, "重放不新增审计行");
+    assert_eq!(
+        audit_column(&registry, "c_key_249_pending_nokey", "result").await,
+        "applied"
+    );
+}
+
+/// 议题 #249 AC-3：预览通过后、写入前主体被停用 / 编号被占 / 归属租户变化，
+/// 多操作变更整单拒绝并回滚：第一条操作也不能落库，已有密钥不被覆盖。
+#[tokio::test]
+async fn ac3_preview_then_state_change_rejects_and_rolls_back_the_whole_document() {
+    let keys = keys_pool(ALL_KEY_COLUMNS).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    seed_pair(&keys, "org-r", "u-r1").await;
+    seed_pair(&keys, "org-r", "u-r2").await;
+    let op_for = |subject: &str, id: &str| {
+        let mut op = create_in(subject, "org-r");
+        if let Op::KeyCreate { id: slot, .. } = &mut op {
+            *slot = Some(id.into());
+        }
+        op
+    };
+    let doc = change(
+        "c_key_249_multi",
+        vec![
+            op_for("u-r1", "vk_multi_249_a"),
+            op_for("u-r2", "vk_multi_249_b"),
+        ],
+    );
+    let (preview, issued) = plan_keys(&keys, &doc, display, true).await.unwrap();
+    assert!(preview.ok, "{:?}", preview.errors);
+    assert_eq!(issued.iter().flatten().count(), 2, "两份签发材料都生成");
+
+    // 1) 预览后主体被停用：第二条操作在事务里被拒，第一条已插入的行随整单回滚
+    sqlx::query("UPDATE users SET enabled = 0, status = 'disabled' WHERE id = 'u-r2'")
+        .execute(&keys)
+        .await
+        .unwrap();
+    match write_keys(&keys, &doc, display, &issued).await {
+        KeysWrite::Rejected(message) => assert!(message.contains("用户已停用"), "{message}"),
+        other => panic!("预览后主体停用应整单被拒，实际是 {other:?}"),
+    }
+    assert_eq!(count_keys(&keys).await, 0, "整单回滚：第一条也不能落库");
+    sqlx::query("UPDATE users SET enabled = 1, status = 'active' WHERE id = 'u-r2'")
+        .execute(&keys)
+        .await
+        .unwrap();
+
+    // 2) 预览后第二把的编号被占：不覆盖已有密钥，第一条也回滚
+    sqlx::query(
+        "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled) VALUES ('vk_multi_249_b', 't1', 'someone-elses-hash', 1)",
+    )
+    .execute(&keys)
+    .await
+    .unwrap();
+    match write_keys(&keys, &doc, display, &issued).await {
+        KeysWrite::Rejected(message) => assert!(message.contains("密钥编号已存在"), "{message}"),
+        other => panic!("预览后编号被占应整单被拒，实际是 {other:?}"),
+    }
+    assert!(
+        key_row_core(&keys, "vk_multi_249_a").await.is_none(),
+        "整单回滚：第一把不能留下"
+    );
+    assert_eq!(
+        key_row_core(&keys, "vk_multi_249_b").await.map(|row| row.2),
+        Some("someone-elses-hash".into()),
+        "已有密钥不能被覆盖"
+    );
+    sqlx::query("DELETE FROM virtual_keys WHERE id = 'vk_multi_249_b'")
+        .execute(&keys)
+        .await
+        .unwrap();
+
+    // 3) 预览后归属租户变化：与明文租户/组织对不上，整单拒绝且无任何写入
+    sqlx::query("UPDATE users SET tenant_id = 't2' WHERE id = 'u-r2'")
+        .execute(&keys)
+        .await
+        .unwrap();
+    match write_keys(&keys, &doc, display, &issued).await {
+        KeysWrite::Rejected(message) => assert!(message.contains("租户"), "{message}"),
+        other => panic!("预览后归属变化应整单被拒，实际是 {other:?}"),
+    }
+    assert_eq!(count_keys(&keys).await, 0, "归属变化整单拒绝，不留任何密钥");
+    sqlx::query("UPDATE users SET tenant_id = 't1' WHERE id = 'u-r2'")
+        .execute(&keys)
+        .await
+        .unwrap();
+}

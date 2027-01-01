@@ -167,7 +167,7 @@ class BalanceAutoRefreshToolTests(unittest.TestCase):
                 _latest_entry("error-fresh", fetched_at=at(1), status="error", error_code="balance_timeout"),
                 _latest_entry("unsupported", support="unsupported", fetched_at=None),
                 _latest_entry("unknown", support="unknown", fetched_at=None),
-                _latest_entry("almost", fetched_at=_iso(now - timedelta(seconds=290))),
+                _latest_entry("almost", fetched_at=_iso(now - timedelta(seconds=200))),
             ],
             sampled_at=at(0),
         )
@@ -181,9 +181,9 @@ class BalanceAutoRefreshToolTests(unittest.TestCase):
                 _latest_entry("error-fresh", fetched_at=at(1), status="error", error_code="balance_timeout"),
                 _latest_entry("unsupported", support="unsupported", fetched_at=None),
                 _latest_entry("unknown", support="unknown", fetched_at=None),
-                _latest_entry("almost", fetched_at=_iso(now - timedelta(seconds=290))),
+                _latest_entry("almost", fetched_at=_iso(now - timedelta(seconds=200))),
             ],
-            sampled_at=_iso(now + timedelta(seconds=1)),
+            sampled_at=_iso(now + timedelta(seconds=60)),
         )
         expected_stale = ["old", "never", "bad-time", "error-old"]
         with mock.patch.object(provider_balance, "latest_balances", side_effect=[(200, first), (200, second)]) as latest, \
@@ -227,7 +227,7 @@ class BalanceAutoRefreshToolTests(unittest.TestCase):
                 _latest_entry("unknown", support="unknown", fetched_at=None),
                 _latest_entry("disabled-stale", fetched_at=at(0), enabled=False, remaining="88.00"),
             ],
-            sampled_at=_iso(now + timedelta(seconds=1)),
+            sampled_at=_iso(now + timedelta(seconds=60)),
         )
         expected_stale = ["old", "never", "bad-time", "error-old", "disabled-stale"]
         calls = {"latest": 0}

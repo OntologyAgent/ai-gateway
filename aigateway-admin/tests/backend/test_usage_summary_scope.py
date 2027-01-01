@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from tests.backend.portal_fixture import UTC_TODAY, PortalTestBase
+from tests.backend.portal_fixture import PortalTestBase, utc_today
 
 
 class UsageSummaryScopeTests(PortalTestBase):
@@ -14,9 +14,10 @@ class UsageSummaryScopeTests(PortalTestBase):
         response = await self.client.get("/api/usage/summary?window_days=7")
         self.assertEqual(response.status_code, 200, response.text)
         body = response.json()
-        today = UTC_TODAY.isoformat()
+        today_date = utc_today()
+        today = today_date.isoformat()
         self.assertEqual(body["window_days"], 7)
-        self.assertEqual(body["from_day"], (UTC_TODAY - timedelta(days=6)).isoformat())
+        self.assertEqual(body["from_day"], (today_date - timedelta(days=6)).isoformat())
         self.assertEqual(body["to_day"], today)
         # 只统计 org-a 近 7 天：今日 5 次 + 6 天前 1 次；7 天前（第 8 天）的 100 次与 org-b 的 7 次都不计入
         self.assertEqual(body["total"], 6)
@@ -53,11 +54,12 @@ class UsageSummaryScopeTests(PortalTestBase):
         conn.execute("INSERT INTO team_memberships (team_id, user_id, role, enabled) VALUES ('tm-a', ?, 'user', 1)", (self.ext_id,))
         conn.commit(); conn.close()
         conn = sqlite3.connect(self.usage)
+        today = utc_today().isoformat()
         conn.execute(
             "INSERT INTO usage_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
-                UTC_TODAY.isoformat(), "org-a", "internal", "p-other", "", "k-a", "m-alpha", "p-a",
-                "e-alpha-chat", 200, 9, 0, 0, 90, 9, 0, 0, UTC_TODAY.isoformat() + "T10:00:00Z",
+                today, "org-a", "internal", "p-other", "", "k-a", "m-alpha", "p-a",
+                "e-alpha-chat", 200, 9, 0, 0, 90, 9, 0, 0, today + "T10:00:00Z",
             ),
         )
         conn.commit(); conn.close()

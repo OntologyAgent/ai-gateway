@@ -13,7 +13,9 @@ import server.main as main
 from server.usage import impact
 from server.usage import summary as usage_summary
 
-TODAY = datetime.now(timezone.utc).date().isoformat()
+def _today() -> str:
+    """按调用时刻取当前 UTC 日期，避免模块加载时固化日期随跨日漂移。"""
+    return datetime.now(timezone.utc).date().isoformat()
 USAGE_DAILY_SQL = """CREATE TABLE usage_daily (
     day TEXT NOT NULL, org_id TEXT NOT NULL, org_kind TEXT NOT NULL,
     project_id TEXT NOT NULL, application_id TEXT NOT NULL, virtual_key_id TEXT NOT NULL,
@@ -71,13 +73,14 @@ class ImpactTests(unittest.TestCase):
         conn.execute(USAGE_DAILY_SQL)
         conn.execute("CREATE TABLE usage_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         conn.execute("INSERT INTO usage_meta VALUES ('day_offset_minutes', '0')")
+        today = _today()
         conn.executemany(
             "INSERT INTO usage_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [
-                (TODAY, "org-a", "internal", "p1", "app1", "k1", "m-alpha", "deepseek", "e1",
-                 200, 5, 0, 0, 50, 25, 0, 0, f"{TODAY}T08:00:00Z"),
-                (TODAY, "org-b", "external", "", "", "k2", "m-beta", "deepseek", "e2",
-                 200, 2, 0, 0, 20, 10, 0, 0, f"{TODAY}T09:00:00Z"),
+                (today, "org-a", "internal", "p1", "app1", "k1", "m-alpha", "deepseek", "e1",
+                 200, 5, 0, 0, 50, 25, 0, 0, f"{today}T08:00:00Z"),
+                (today, "org-b", "external", "", "", "k2", "m-beta", "deepseek", "e2",
+                 200, 2, 0, 0, 20, 10, 0, 0, f"{today}T09:00:00Z"),
             ],
         )
         conn.commit()

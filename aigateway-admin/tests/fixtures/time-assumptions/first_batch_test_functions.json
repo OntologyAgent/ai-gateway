@@ -1,0 +1,99 @@
+{
+  "aigateway-admin/tests/backend/test_api_read.py": {
+    "testNames": [
+      "test_identity_read_routes",
+      "test_identity_routes_without_keys_db",
+      "test_usage_routes",
+      "test_by_request_respects_data_scope",
+      "test_pricing_catalog_routes_empty_catalog",
+      "test_subscription_and_cost_routes_validation",
+      "test_prices_with_row_and_state",
+      "test_changes_merges_sources_and_filters",
+      "test_changes_legacy_registry_schema",
+      "test_system_config_backups_and_timezone",
+      "test_system_usage_health_and_degraded_modes",
+      "test_inventory_gateway_and_provider_routes",
+      "test_endpoints_exposes_mcp_bridge_boolean_and_missing_column_defaults_false",
+      "test_playground_preflight_route_and_quotas",
+      "test_playground_models_respects_publish_and_org_visibility"
+    ],
+    "assertions": 249
+  },
+  "aigateway-admin/tests/backend/test_usage_impact.py": {
+    "testNames": [
+      "test_non_identity_ops_available_without_models",
+      "test_endpoint_change_models_and_usage_orgs",
+      "test_provider_changes_lookup_registry_models",
+      "test_registry_and_usage_unavailable",
+      "test_org_impact_counts_and_missing_keys_store",
+      "test_identity_ops_are_model_neutral_without_usage_db",
+      "test_org_member_impact_parses_organization_id",
+      "test_key_impact_orgs_and_calls",
+      "test_recent_calls_fallbacks_and_id_helpers",
+      "test_affected_models_ignores_unknown_ops"
+    ],
+    "assertions": 55
+  },
+  "aigateway-admin/tests/backend/test_chat_api.py": {
+    "testNames": [
+      "test_looks_like_and_parse",
+      "test_text_gate_holds_prefix_and_shuts",
+      "test_selftest_passes",
+      "test_chat_routes_info_logs_and_validation",
+      "test_chat_selftests_pass",
+      "test_tool_usage_events_filters_status_code_and_keeps_not_captured",
+      "test_tool_dispatch_read_tools",
+      "test_gateway_tools_with_fake_gateway"
+    ],
+    "assertions": 93
+  },
+  "aigateway-admin/tests/backend/test_change_plan_impact_acceptance.py": {
+    "testNames": [
+      "test_ac1_page_and_chat_plan_share_changes_impact_reload_without_writes",
+      "test_ac2_impact_unavailable_or_missing_items_block_until_ready_and_cancel_is_noop",
+      "test_ac3_cancel_expire_and_reuse_leave_admin_changes_and_gateway_state_unchanged",
+      "test_ac3_apply_audit_scope_and_reload_failure_then_retry_success_trail",
+      "test_ac3_key_plaintext_once_in_first_apply_response_and_never_in_plan_or_audit"
+    ],
+    "assertions": 114
+  },
+  "aigateway-admin/tests/backend/test_chat_balance_auto_refresh.py": {
+    "testNames": [
+      "test_ac3_stale_selection_matches_page_five_minute_rule_fixture",
+      "test_ac3_refreshes_only_stale_supported_providers_and_rereads",
+      "test_ac3_fresh_unsupported_and_unknown_never_call_upstream",
+      "test_ac3_refresh_chunks_stale_ids_by_100_in_order",
+      "test_ac3_refresh_failure_keeps_first_snapshot_and_reports_error",
+      "test_ac3_multi_chunk_failure_does_not_reread_or_overwrite",
+      "test_ac3_refresh_exception_and_reread_failure_preserve_first_snapshot",
+      "test_ac3_partial_upstream_error_after_refresh_shows_error_and_no_fake_zero",
+      "test_ac3_specified_scope_ignores_unknown_and_whitelists_rows",
+      "test_ac3_first_read_failure_and_invalid_args_do_not_refresh",
+      "test_ac3_tool_declaration_note_and_readme_describe_auto_refresh",
+      "test_ac2_a2ui_refresh_title_columns_failure_reason_and_query_time",
+      "test_ac2_no_permission_does_not_read_snapshot_or_request_upstream"
+    ],
+    "assertions": 160
+  },
+  "aigateway-admin/tests/backend/test_balance_cost_admin_parity.py": {
+    "testNames": [
+      "test_ac1_cost_admin_page_balance_routes_match_platform_admin_and_keep_writes_denied",
+      "test_ac2_forbidden_roles_rejected_on_page_and_chat_without_upstream_or_snapshot",
+      "test_ac2_provider_balance_matrix_and_chat_gating_unchanged",
+      "test_ac3_list_provider_balances_fresh_and_unsupported_do_not_call_upstream",
+      "test_ac1_cost_admin_chat_balance_tools_match_page_and_platform_admin_without_secret_leak",
+      "test_ac3_list_provider_balances_auto_refreshes_stale_supported_only_with_summary_and_derived_fields",
+      "test_ac3_list_provider_balances_upstream_error_records_failure_without_fake_zero",
+      "test_ac3_list_provider_balances_refresh_failure_keeps_first_read_snapshot",
+      "test_ac3_query_provider_balance_matches_page_and_handles_unsupported_failure_refresh",
+      "test_ac3_list_provider_balance_history_matches_page_for_7_30_90_days",
+      "test_ac3_query_provider_balances_matches_page_summary_reason_and_error_text",
+      "test_ac3_merged_balance_tools_mapping_role_catalog_and_denied_direct_calls",
+      "test_ac3_cost_admin_chat_sse_exposes_balance_tools_without_write_escalation"
+    ],
+    "assertions": 347
+  },
+  "aigateway-admin/tests/backend/portal_fixture.py": {
+    "symbols": ["PortalTestBase", "expected_chat_tool_count"]
+  }
+}

@@ -187,6 +187,11 @@ class ChatA2uiRouteTests(unittest.IsolatedAsyncioTestCase):
 
         table = by_id.get("t0-keys")
         self.assertIsNotNone(table, "缺少表格组件 t0-keys：%s" % sorted(by_id))
+        self.assertEqual(table.get("columns", [])[-1], "默认归属", "对话密钥表末尾应补「默认归属」列")
+        self.assertTrue(
+            all(row[-1] == "—" for row in table.get("rows") or []),
+            "假数据缺默认归属字段时该列显示「—」",
+        )
         self.assertEqual(len(table.get("rows") or []), 50, "表格只应下发前 50 行")
         self.assertIs(table.get("truncated"), True, "表格必须带 truncated=true")
         self.assertNotIn("row-50", a2ui_payload_text(events), "下发浏览器的事件不得包含第 51 行")
@@ -341,6 +346,8 @@ class ChatA2uiRouteTests(unittest.IsolatedAsyncioTestCase):
         components, data_blocks = a2ui_components(events)
         by_id = {item.get("id"): item for item in components}
         self.assertEqual(len(by_id["t0-keys"]["rows"]), 50)
+        self.assertEqual(by_id["t0-keys"]["columns"][-1], "默认归属")
+        self.assertTrue(all(row[-1] == "—" for row in by_id["t0-keys"]["rows"]))
         self.assertFalse(by_id["t0-keys"].get("truncated", False), "恰好 50 行不得标截断")
         self.assertEqual(len(by_id["t1-chart"]["series"]), 12)
         self.assertFalse(by_id["t1-chart"].get("truncated", False), "恰好 12 根不得标截断")

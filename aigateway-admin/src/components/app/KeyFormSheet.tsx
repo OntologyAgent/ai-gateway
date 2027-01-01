@@ -214,7 +214,7 @@ export function KeyFormSheet({
   const requiredOf = (name: string, fallback: boolean) => specField(name)?.required ?? fallback;
   const helpOf = (name: string, fallback: string) => specField(name)?.help ?? fallback;
 
-  const keyModels = allowedModels.split(",").map((item) => item.trim()).filter(Boolean);
+  const keyModels = splitAllowedModels(allowedModels);
   const finalModels = finalModelIntersection({
     keyModels,
     projectModels: modelLimits?.project ?? null,

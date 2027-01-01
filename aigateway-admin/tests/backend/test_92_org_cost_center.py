@@ -826,20 +826,27 @@ class OrgCostCenter92Tests(OrgCostCenter92Base):
         self.assertTrue(proposed_a.get("ok"), proposed_a)
         self.assertEqual(proposed_a["prefill"]["cost_center"], "CC-1001")
         self.assertEqual(proposed_a["prefill"]["name"], "研发部（测试）")
-        self.assertEqual(proposed_a["defaults"], {"contact_name": CONTACT_NAME, "contact_email": CONTACT_EMAIL})
+        # #140 起对话组织表单开放模型上限字段并在隐藏默认值带出 models_supported（按列探测）
+        self.assertEqual(proposed_a["prefill"].get("models"), "m-alpha", "#140 对话组织表单预填模型上限")
+        self.assertEqual(
+            proposed_a["defaults"],
+            {"contact_name": CONTACT_NAME, "contact_email": CONTACT_EMAIL, "models_supported": "1"},
+        )
         fields = [field["name"] for field in proposed_a["form"]["fields"]]
         self.assertIn("cost_center", fields, "对话组织表单保留可选成本中心字段")
-        for forbidden in ("contact_name", "contact_email", "models"):
+        self.assertIn("models", fields, "对话组织表单应有可用模型上限字段")
+        for forbidden in ("contact_name", "contact_email"):
             self.assertNotIn(forbidden, fields)
 
         proposed_b = chat_write.propose("org_upsert", {"id": "org-b"})
         self.assertTrue(proposed_b.get("ok"), proposed_b)
         self.assertEqual(proposed_b["prefill"]["cost_center"], "", "有列未填回填空串")
-        self.assertEqual(proposed_b["defaults"], {})
+        self.assertEqual(proposed_b["defaults"], {"models_supported": "1"})
 
         proposed_new = chat_write.propose("org_upsert", {"id": "org-new"})
         self.assertTrue(proposed_new.get("ok"), proposed_new)
         self.assertEqual(proposed_new["prefill"]["cost_center"], "", "有列的新建组织保持现状返回空串")
+        self.assertEqual(proposed_new["defaults"], {"models_supported": "1"})
         self.assertEqual([field["name"] for field in proposed_new["form"]["fields"]], fields)
         for key in ("org-a", "org-b"):
             self.assertEqual(self._org_row(key), before[key], "查询与预填不得改库")
@@ -1061,10 +1068,15 @@ class OrgCostCenter92Tests(OrgCostCenter92Base):
         self.assertTrue(proposed_old.get("ok"), proposed_old)
         self.assertNotIn("cost_center", proposed_old["prefill"], "propose 旧库已有组织不返回 cost_center 键")
         fields = [field["name"] for field in proposed_old["form"]["fields"]]
-        self.assertIn("cost_center", fields, "对话表单字段清单不变（仍是 #199 的五个核心字段）")
-        for forbidden in ("contact_name", "contact_email", "models"):
+        self.assertIn("cost_center", fields, "对话表单字段清单不变（核心字段 + #140 模型上限）")
+        self.assertIn("models", fields, "#140 起缺 cost_center 列的库仍有 models 列，表单含模型上限字段")
+        for forbidden in ("contact_name", "contact_email"):
             self.assertNotIn(forbidden, fields)
-        self.assertEqual(proposed_old["defaults"], {"contact_name": CONTACT_NAME, "contact_email": CONTACT_EMAIL})
+        self.assertEqual(proposed_old["prefill"].get("models"), "m-alpha")
+        self.assertEqual(
+            proposed_old["defaults"],
+            {"contact_name": CONTACT_NAME, "contact_email": CONTACT_EMAIL, "models_supported": "1"},
+        )
 
         # 新建组织预填：同样先探测列，不再伪造空串
         new_values, new_err = cp.prefill_org_upsert({"id": "org-new"})
@@ -1074,7 +1086,7 @@ class OrgCostCenter92Tests(OrgCostCenter92Base):
         self.assertTrue(proposed_new.get("ok"), proposed_new)
         self.assertNotIn("cost_center", proposed_new["prefill"])
         self.assertEqual([field["name"] for field in proposed_new["form"]["fields"]], fields)
-        self.assertEqual(proposed_new["defaults"], {})
+        self.assertEqual(proposed_new["defaults"], {"models_supported": "1"})
 
     async def test_ac3_old_db_plain_save_succeeds_with_audit_and_cost_center_value_rejected_with_migration_hint(self):
         self._setup_keys(

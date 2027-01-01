@@ -113,7 +113,7 @@ export function EntityQuotaCard({
                 <span>令牌 {policy.usage.tokens} / {quotaLimitText(policy.max_tokens)}</span>
                 <span>
                   花费 {formatMicrosAmount(policy.usage.spent_micros, "USD")} /{" "}
-                  {policy.max_amount_micros === null ? "继承" : quotaLimitText(policy.max_amount_micros)}
+                  {policy.max_amount_micros === null ? "继承" : policy.max_amount_micros === -1 ? "不限" : policy.max_amount_micros === 0 ? "禁止" : formatMicrosAmount(policy.max_amount_micros, "USD")}
                 </span>
               </div>
               <div className="mt-1 text-[length:var(--text-caption)] text-faint" data-testid="entity-quota-expected-exhaust">

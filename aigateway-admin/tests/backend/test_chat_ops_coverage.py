@@ -346,7 +346,7 @@ class ReadToolsCoverageTests(ChatOpsCoverageBase):
         blocks, diag = chat_a2ui.blocks_for_tool("list_quotas", result, "p")
         self.assertEqual(diag, [])
         self.assertEqual(blocks[0]["title"], "配额策略")
-        self.assertEqual(blocks[0]["rows"][0], ["org", "org-a", "month", "100", "继承", "5000000", "42%", "硬限 · block"])
+        self.assertEqual(blocks[0]["rows"][0], ["org", "org-a", "month", "100", "继承", "$5", "42%", "硬限 · block"])
         with mock.patch("server.system.catalog_governance.read_quotas", side_effect=RuntimeError("boom")):
             failed = chat_tools.dispatch("list_quotas", {})
         self.assertFalse(failed["ok"])

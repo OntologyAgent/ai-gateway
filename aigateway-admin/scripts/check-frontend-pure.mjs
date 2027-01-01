@@ -70,6 +70,7 @@ import "../tests/frontend/identityKeyWriteForms.test.mjs";
 import "../tests/frontend/dualLineWriteCoverage.test.mjs";
 import "../tests/frontend/chatReadToolsCoverage.test.mjs";
 import "../tests/frontend/usageEventObservability.test.mjs";
+import "../tests/frontend/defaultAttribution.test.mjs";
 import "../tests/frontend/confirmCard.test.mjs";
 import "../tests/frontend/changePlanImpact.test.mjs";
 import "../tests/frontend/multiSegmentConfirm.test.mjs";

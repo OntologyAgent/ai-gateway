@@ -359,6 +359,8 @@ test("AC-2 代表类别：密钥/订阅/配额/模型组页面与对话产出同
     user_id: "user-1",
     organization_id: "org-fin",
     project_id: "payment-gateway",
+    application_id: "payment-ui",
+    tool_id: "billing-bot",
     note: "回归密钥",
   };
   const keyOutcome = await buildChatFormOutcome("plan_key_create", keyValues);
@@ -367,6 +369,8 @@ test("AC-2 代表类别：密钥/订阅/配额/模型组页面与对话产出同
     user_id: "user-1",
     organization_id: "org-fin",
     project_id: "payment-gateway",
+    application_id: "payment-ui",
+    tool_id: "billing-bot",
     note: "回归密钥",
   }));
 

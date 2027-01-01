@@ -583,6 +583,9 @@ class IdentityKeyWriteFormsTests(unittest.TestCase):
         self.assertTrue(listed.get("ok"), listed)
         active = next(row for row in listed["keys"] if row["id"] == "k-active")
         self.assertEqual(active["key_prefix"], "agw-act")
+        self.assertEqual(active["default_project_id"], "p-on")
+        self.assertEqual(active["default_application_id"], "app1")
+        self.assertEqual(active["default_tool_id"], "tool1")
         self.assertNotIn("key_hash", active)
         self.assertNotIn(PLAINTEXT_SENTINEL, json.dumps(listed, ensure_ascii=False))
 

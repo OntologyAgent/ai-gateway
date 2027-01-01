@@ -17,6 +17,89 @@ from server.chat.prefills import config_prefills as cp
 from server.chat.prefills import v12_prefills as v12
 
 
+def _new_model_keys_db(
+    path: Path,
+    *,
+    future_expiry: str,
+    past_expiry: str,
+    with_dictionary: bool = True,
+) -> None:
+    """新身份模型就绪的身份库夹具（新模型表 + virtual_keys 新归属六列 + 默认归属三列）。"""
+    conn = sqlite3.connect(path)
+    dictionary_ddl = (
+        "CREATE TABLE dictionary_entries ("
+        "kind TEXT, id TEXT, tenant_id TEXT, name TEXT, enabled INTEGER);"
+        if with_dictionary
+        else ""
+    )
+    dictionary_rows = (
+        "INSERT INTO dictionary_entries VALUES ('application','app1','t1','应用一',1);"
+        "INSERT INTO dictionary_entries VALUES ('application','app-off','t1','停用应用',0);"
+        "INSERT INTO dictionary_entries VALUES ('tool','tool1','t1','工具一',1);"
+        if with_dictionary
+        else ""
+    )
+    conn.executescript(
+        f"""
+        CREATE TABLE organizations (
+            id TEXT PRIMARY KEY, kind TEXT, enabled INTEGER, name TEXT, cost_center TEXT
+        );
+        CREATE TABLE users (
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, login_name TEXT,
+            display_name TEXT, enabled INTEGER NOT NULL, status TEXT NOT NULL
+        );
+        CREATE TABLE organization_memberships (
+            user_id TEXT NOT NULL, organization_id TEXT NOT NULL, user_role TEXT NOT NULL, enabled INTEGER NOT NULL,
+            PRIMARY KEY (user_id, organization_id)
+        );
+        CREATE TABLE teams (
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, name TEXT,
+            team_alias TEXT, description TEXT, enabled INTEGER NOT NULL
+        );
+        CREATE TABLE team_memberships (
+            team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, enabled INTEGER NOT NULL,
+            PRIMARY KEY (team_id, user_id)
+        );
+        CREATE TABLE projects (
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT,
+            name TEXT, description TEXT, enabled INTEGER NOT NULL
+        );
+        CREATE TABLE agents (
+            id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL,
+            kill_switch INTEGER NOT NULL DEFAULT 0
+        );
+        {dictionary_ddl}
+        CREATE TABLE virtual_keys (
+            id TEXT PRIMARY KEY, enabled INTEGER, key_prefix TEXT, expires_at TEXT,
+            default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT,
+            user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT,
+            is_service_account INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO organizations VALUES ('org-a','internal',1,'研发部','CC-01');
+        INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status)
+            VALUES ('u1','t1','internal','alice','Alice',1,'active');
+        INSERT INTO organization_memberships VALUES ('u1','org-a','org_member',1);
+        INSERT INTO teams VALUES ('tm1','t1','org-a','团队一',NULL,NULL,1);
+        INSERT INTO team_memberships VALUES ('tm1','u1','user',1);
+        INSERT INTO projects VALUES ('p1','t1','tm1','proj-one','项目一',NULL,1);
+        INSERT INTO agents VALUES ('a1','t1','Agent 1',1,0);
+        {dictionary_rows}
+        INSERT INTO virtual_keys (
+            id, enabled, key_prefix, expires_at, default_project_id, default_application_id,
+            default_tool_id, user_id, organization_id, team_id, project_id, agent_id, is_service_account
+        ) VALUES ('k1',1,'agw-abc','{future_expiry}','p1','app1',NULL,'u1','org-a','tm1','p1',NULL,0);
+        INSERT INTO virtual_keys (
+            id, enabled, key_prefix, expires_at, user_id, organization_id
+        ) VALUES ('k2',0,'agw-off',NULL,'u1','org-a');
+        INSERT INTO virtual_keys (
+            id, enabled, key_prefix, expires_at, user_id, organization_id
+        ) VALUES ('k3',1,'agw-old','{past_expiry}','u1','org-a');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
 class PrefillsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory()
@@ -33,29 +116,11 @@ class PrefillsTests(unittest.TestCase):
         self.usage = root / "usage.db"
         AuthStore(self.admin).initialize()
 
-        conn = sqlite3.connect(self.keys)
-        conn.executescript(
-            """
-            CREATE TABLE organizations (
-                id TEXT PRIMARY KEY, kind TEXT, enabled INTEGER, name TEXT, cost_center TEXT
-            );
-            CREATE TABLE dictionary_entries (
-                kind TEXT, id TEXT, tenant_id TEXT, name TEXT, enabled INTEGER
-            );
-            CREATE TABLE virtual_keys (
-                id TEXT PRIMARY KEY, enabled INTEGER, key_prefix TEXT, expires_at TEXT,
-                default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT
-            );
-            INSERT INTO organizations VALUES ('org-a','internal',1,'研发部','CC-01');
-            INSERT INTO dictionary_entries VALUES ('application','app1','t1','应用一',1);
-            INSERT INTO dictionary_entries VALUES ('application','app-off','t1','停用应用',0);
-            INSERT INTO dictionary_entries VALUES ('tool','tool1','t1','工具一',1);
-            INSERT INTO virtual_keys VALUES ('k1',1,'agw-abc','%s','p1','app1',NULL);
-            INSERT INTO virtual_keys VALUES ('k2',0,'agw-off',NULL,NULL,NULL,NULL);
-            INSERT INTO virtual_keys VALUES ('k3',1,'agw-old','%s',NULL,NULL,NULL);
-            """ % (self.future_expiry, self.past_expiry)
+        _new_model_keys_db(
+            self.keys,
+            future_expiry=self.future_expiry,
+            past_expiry=self.past_expiry,
         )
-        conn.commit(); conn.close()
 
         conn = sqlite3.connect(self.registry)
         conn.executescript(
@@ -209,6 +274,70 @@ class PrefillsTests(unittest.TestCase):
         values, err = cp.prefill_key_rotate({"id": "k1"})
         self.assertIsNone(values)
         self.assertIn("临时封禁", err)
+
+    def test_key_prefills_fail_closed_when_new_identity_model_is_not_ready(self):
+        old = Path(self.tmp.name) / "old-keys.db"
+        conn = sqlite3.connect(old)
+        conn.executescript(
+            f"""
+            CREATE TABLE organizations (
+                id TEXT PRIMARY KEY, kind TEXT, enabled INTEGER, name TEXT, cost_center TEXT
+            );
+            CREATE TABLE dictionary_entries (
+                kind TEXT, id TEXT, tenant_id TEXT, name TEXT, enabled INTEGER
+            );
+            CREATE TABLE virtual_keys (
+                id TEXT PRIMARY KEY, enabled INTEGER, key_prefix TEXT, expires_at TEXT,
+                default_project_id TEXT, default_application_id TEXT, default_tool_id TEXT
+            );
+            INSERT INTO organizations VALUES ('org-a','internal',1,'研发部','CC-01');
+            INSERT INTO virtual_keys VALUES ('k1',1,'agw-old','{self.future_expiry}','p1','app1',NULL);
+            """
+        )
+        conn.commit()
+        conn.close()
+        with mock.patch.object(main, "KEYS_DB", str(old)):
+            for args in (
+                {"user_id": "u1", "organization_id": "org-a"},
+                {"user_id": "u1", "organization_id": "org-a", "project_id": "p1", "application_id": "app1"},
+            ):
+                values, err = cp.prefill_key_create(args)
+                self.assertIsNone(values, "旧身份模型库不得产出可提交表单")
+                self.assertIn("新身份模型", err or "")
+                self.assertIn("缺", err or "")
+                self.assertIn("virtual_keys", err or "", "迁移提示应指出虚拟密钥表缺新归属列")
+                self.assertIn("admin migrate --keys", err or "")
+                proposed = chat_write.propose("key_create", args)
+                self.assertFalse(proposed["ok"])
+                self.assertNotIn("form", proposed, "失败关闭时不返回表单规格")
+
+            values, err = cp.prefill_key_rotate({"id": "k1"})
+            self.assertIsNone(values, "旧身份模型库轮换也不得产出可提交表单")
+            self.assertIn("新身份模型", err or "")
+            self.assertIn("admin migrate --keys", err or "")
+            proposed = chat_write.propose("key_rotate", {"id": "k1"})
+            self.assertFalse(proposed["ok"])
+            self.assertNotIn("form", proposed)
+
+    def test_key_prefills_only_require_new_identity_model_not_dictionary_entries(self):
+        """#91 旧库（身份模型就绪、仅缺归属字典能力）与 #98 旧库（未迁移新身份模型）区分：预填照常成功。"""
+        no_dictionary = Path(self.tmp.name) / "keys-no-dictionary.db"
+        _new_model_keys_db(
+            no_dictionary,
+            future_expiry=self.future_expiry,
+            past_expiry=self.past_expiry,
+            with_dictionary=False,
+        )
+        with mock.patch.object(main, "KEYS_DB", str(no_dictionary)):
+            values, err = cp.prefill_key_create(
+                {"user_id": "u1", "organization_id": "org-a", "application_id": "app-free"}
+            )
+            self.assertIsNone(err)
+            self.assertEqual(values["application_id"], "app-free")
+            rotate, err = cp.prefill_key_rotate({"id": "k1"})
+            self.assertIsNone(err)
+            self.assertEqual(rotate["application_id"], "app1")
+            self.assertTrue(chat_write.propose("key_create", {"user_id": "u1", "organization_id": "org-a"})["ok"])
 
     def test_reload_setting_and_time_helpers(self):
         values, err = cp.prefill_reload({})

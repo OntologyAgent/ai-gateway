@@ -18,7 +18,9 @@ from server.pricing.lookup import load_registry_usage_context, resolve_usage_pro
 from server.system import catalog_governance
 from server.usage.key_query import (
     _normalize_allowed_models,
+    attribution_maps,
     key_row_visible,
+    mask_key_attribution,
     missing_identity_model,
 )
 from server.usage.summary import reporting_offset_minutes
@@ -462,6 +464,7 @@ def get_team_detail(main, scope: dict[str, Any] | None, team_id: str) -> dict[st
                     (team_id,),
                 ).fetchall()
             ]
+            attribution_teams, attribution_projects = attribution_maps(conn)
             org_names = _organization_names(main, conn)
         finally:
             conn.close()
@@ -494,12 +497,8 @@ def get_team_detail(main, scope: dict[str, Any] | None, team_id: str) -> dict[st
         if scope.get("unrestricted") or key_row_visible(
             main, scope, {**key, "org_id": key_org_id}
         ):
+            mask_key_attribution(main, scope, key, attribution_teams, attribution_projects)
             visible_keys.append(key)
-    visible_project_ids = {project["id"] for project in projects}
-    for key in visible_keys:
-        project_id = key.get("project_id")
-        if project_id and project_id not in visible_project_ids:
-            key["project_id"] = None
     _attach_member_spend(main, team_id, members)
     return {
         "team": team,

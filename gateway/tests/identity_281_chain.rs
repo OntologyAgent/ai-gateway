@@ -1163,7 +1163,7 @@ async fn ac2_all_chain_reasons_fail_closed_and_allowed_combinations_reach_upstre
 
     for entry in Entry::INFERENCE {
         for (key, reason) in &broken_keys {
-            let reason: &'static str = *reason;
+            let reason: &'static str = reason;
             for cred in [Cred::bearer(key.plaintext), Cred::api_key(key.plaintext)] {
                 assert_rejected(
                     entry,
@@ -1644,8 +1644,8 @@ async fn ac5_unified_rejection_trace_no_usage_and_repair_recovers_without_reload
     for entry in Entry::ALL {
         let mut bodies: HashSet<String> = HashSet::new();
         for (index, (key, reason)) in cases.iter().enumerate() {
-            let key: &'static str = *key;
-            let reason: &'static str = *reason;
+            let key: &'static str = key;
+            let reason: &'static str = reason;
             let cred = if index % 2 == 0 {
                 Cred::bearer(key)
             } else {

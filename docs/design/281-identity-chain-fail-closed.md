@@ -162,3 +162,24 @@ AC-3 / AC-5：每次请求实时读库、无身份缓存，修复后下一请求
 - `rg | rg -n "服务账号密钥必须指定" gateway/src/admin_apply/tests/key_ownership_tests.rs` | 仓库测试 | 既有测试断言旧文案，新增 `agent_id` 拒绝用独立原因可保持旧断言 | 2027-01-02
 - `git | git log --oneline -5 origin/main；git diff HEAD origin/main -- gateway/src/identity gateway/src/auth.rs gateway/src/request_ctx.rs` | 仓库 git 历史 | `origin/main` `d16e978c`；身份链、鉴权与四入口代码与盘点基线一致 | 2027-01-02
 - 参考实现未核对：本议题沿用仓库既有身份模型与 #248/#268 已审口径，不移植第三方实现，LiteLLM / new-api / cc-switch 仅作机制背景，未据此新增规则 | 2027-01-02
+
+## 设计补充（2027-01-02 COO 新规）：可见行内跨范围归属标识展示口径
+
+- 依据：COO 2027-01-02 `design.md` 同类接口/字段清单新规（#143 D-3 同根因）。本补充不扩大 #281 范围，不改产品总监确认 A–L 与唯一产品行为改动 A（服务账号不得同时带 Agent），不改权限、库结构、计价/配额与对外协议；只一次列全本议题涉及的各输出面是否出现跨范围归属/来源标识。
+
+### 适用性结论：不适用（无新增或改动的管理面可读列表/详情/内嵌行）
+
+本议题只做数据面身份链失败关闭（认证拒绝）与既有签发校验收紧，不新增或改动任何管理面列表、目录、详情、内嵌计数/内嵌密钥或统计口径，也不做可见性裁剪，没有按角色查看的「行」，因此不存在「可见行内跨范围归属标识（如 `team_id`/`project_id`/`owner` 等展示字段）」的新增或变化。逐输出面核对如下：
+
+| #281 涉及输出面 | 是否含归属/来源标识 | 展示口径 |
+| --- | --- | --- |
+| 四入口认证失败响应（`POST /v1/messages`、`POST /v1/chat/completions`、`POST /v1/responses`、`GET /v1/models`） | 否 | 统一 401 信封与消息 `invalid gateway token`，同入口同协议逐字一致；不含任何归属主体、组织、团队、项目、Agent 标识或断链原因（确认 F 不改） |
+| 身份失败运维日志（`identity rejected`） | 否 | 仅 `request_id`、`reason`（27 个固定取值，不新增不改名，确认 H）；不新增归属主体或组织字段（确认 G） |
+| 请求观测行与 `rejected_requests` 拒绝记录 | 既有字段不改；认证失败 `organization_id` 为 NULL；`key_prefix` 仅 `agw-` 开头 Bearer 取前 14 字符加省略号，其余 NULL | `path`/`status_code`/`reason`/`detail` 沿用既有写入，不新增归属主体或组织字段（确认 G） |
+| 管理面/对话签发预览与应用（`admin apply --plan` / `admin apply` / 对话 `key_create` 共享校验） | 报告与错误信息不新增归属或跨范围标识字段 | 服务账号 + Agent 预览与应用拒绝（exit 2、错误点名 `agent_id`/Agent、零落库、无明文）；合法服务账号 + 项目预览放行；表单/对话不本地拒绝、不吞字段、不改写；管理面密钥列表/详情展示口径不在本议题（确认 K） |
+| 启动失败输出 | 否 | 退出码 2，stderr 仅配置项名或表名，不含库路径、密钥或文件内容（确认 I 不改） |
+
+### 统一口径与验证映射
+
+- 本议题无受限角色可见范围裁剪场景；若后续议题新增管理面可读行（密钥/归属展示等），按 #143 可见范围与归属标识脱敏助手（`key_row_visible`、`display_project_ids` / `can_see_project_display`、`attribution_maps` / `mask_key_attribution`）统一处理，本议题不另写第二套口径。
+- 验证：AC-1~AC-5 自动化用例逐请求断言统一 401 响应体逐字一致、日志与拒绝记录仅含既有字段、`organization_id` 为 NULL、`key_prefix` 规则与无明文/哈希/完整凭证；AC-2 签发用例断言拒绝报告不含明文、零落库；AC-6 断言启动 stderr 不含路径与敏感信息。对应 `docs/test/281-身份链不成立必须失败关闭.md` 的 AC 覆盖与同类接口/字段一次列全表，不新增测试名。

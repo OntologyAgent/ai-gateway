@@ -1233,6 +1233,195 @@ def _action_allowed(main, ctx, action: str) -> bool:
         return False
 
 
+def _timeline_scope(main, ctx) -> dict | None:
+    """详情时间线的数据范围：不受限内部角色返回 None；受限角色返回绑定范围。"""
+    try:
+        scope = main.bindings_module.scope_for_ctx(main, ctx)
+    except Exception:
+        return {"invalid": True, "org_ids": []}
+    return None if scope.get("unrestricted") else scope
+
+
+def _timeline_org_ids(scope: dict) -> list[str]:
+    org_ids = list(scope.get("org_ids") or [])
+    if not org_ids and scope.get("org_id"):
+        org_ids = [str(scope["org_id"])]
+    if scope.get("invalid"):
+        return []
+    return org_ids
+
+
+def _timeline_change_events(main, target_set: set[str], org_ids: list[str] | None) -> list[dict]:
+    """变更审计：受限范围按 admin_changes.scope 逗号精确匹配绑定组织，先过滤再取最近 200 条。"""
+    events: list[dict] = []
+    reg = main.REGISTRY_DB
+    if not reg or not Path(reg).exists():
+        return events
+    try:
+        conn = sqlite3.connect(f"file:{reg}?mode=ro", uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+        try:
+            tables = {
+                row["name"]
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            if "admin_changes" not in tables:
+                return events
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(admin_changes)")}
+            where, args = "", []
+            if org_ids is not None:
+                if "scope" not in columns or not org_ids:
+                    return events
+                clauses = []
+                for org_id in org_ids:
+                    clauses.append("instr(',' || COALESCE(scope, '') || ',', ',' || ? || ',') > 0")
+                    args.append(org_id)
+                where = " WHERE (" + " OR ".join(clauses) + ")"
+            select = "change_id, ts, actor, reason, result, ops_json"
+            if "changes_json" in columns:
+                select += ", changes_json"
+            if "category" in columns:
+                select += ", category"
+            for row in conn.execute(
+                f"SELECT {select} FROM admin_changes{where} ORDER BY ts DESC, rowid DESC LIMIT 200",
+                args,
+            ).fetchall():
+                raw_changes = row["changes_json"] if "changes_json" in row.keys() else ""
+                try:
+                    changes = json.loads(raw_changes or "[]")
+                except ValueError:
+                    changes = []
+                if not any(
+                    isinstance(change, dict)
+                    and _change_matches(str(change.get("id") or ""), target_set)
+                    for change in (changes if isinstance(changes, list) else [])
+                ):
+                    continue
+                try:
+                    ops = json.loads(row["ops_json"] or "[]")
+                except ValueError:
+                    ops = []
+                events.append(
+                    {
+                        "source": "change",
+                        "ts": row["ts"],
+                        "change_id": row["change_id"],
+                        "category": row["category"] if "category" in row.keys() else "config",
+                        "actor": row["actor"],
+                        "reason": row["reason"],
+                        "result": row["result"],
+                        "ops": [
+                            str(item.get("op"))
+                            for item in ops
+                            if isinstance(item, dict) and item.get("op")
+                        ],
+                    }
+                )
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        pass
+    return events
+
+
+def _timeline_auth_events(main, auth_user_id: str | None, org_ids: list[str] | None) -> list[dict]:
+    """认证事件：受限范围只保留绑定组织启用成员作为操作人或目标的事件，先过滤再取最近 20 条。"""
+    events: list[dict] = []
+    if not auth_user_id or not main.ADMIN_DB or not Path(main.ADMIN_DB).exists():
+        return events
+    member_ids: list[str] | None = None
+    if org_ids is not None:
+        try:
+            member_ids = main.bindings_module.org_member_ids(main, org_ids)
+        except Exception:
+            return events
+        if not member_ids:
+            return events
+    try:
+        conn = sqlite3.connect(f"file:{main.ADMIN_DB}?mode=ro", uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+        try:
+            tables = {
+                row["name"]
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            if "admin_auth_events" not in tables:
+                return events
+            sql = (
+                "SELECT ts, event, actor_id, result, method FROM admin_auth_events "
+                "WHERE (target_account_id = ? OR actor_id = ?)"
+            )
+            args: list = [auth_user_id, auth_user_id]
+            if member_ids is not None:
+                placeholders = ",".join("?" for _ in member_ids)
+                sql += f" AND (actor_id IN ({placeholders}) OR target_account_id IN ({placeholders}))"
+                args.extend(member_ids)
+                args.extend(member_ids)
+            sql += " ORDER BY ts DESC, id DESC LIMIT 20"
+            for row in conn.execute(sql, args).fetchall():
+                events.append(
+                    {
+                        "source": "auth",
+                        "ts": row["ts"],
+                        "event": row["event"],
+                        "actor_id": row["actor_id"],
+                        "result": row["result"],
+                        "method": row["method"],
+                    }
+                )
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return events
+    return events
+
+
+def _timeline_usage_events(main, target: str, usage_column: str, scope: dict | None) -> list[dict]:
+    """用量事件：受限范围按组织与可选项目范围先过滤再取最近 20 条；缺所需列时不返回。"""
+    events: list[dict] = []
+    if not main.USAGE_DB or not Path(main.USAGE_DB).exists():
+        return events
+    try:
+        conn = sqlite3.connect(f"file:{main.USAGE_DB}?mode=ro", uri=True, timeout=5)
+        conn.row_factory = sqlite3.Row
+        try:
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(usage_events)")}
+            if usage_column not in columns or "request_id" not in columns:
+                return events
+            sql = (
+                "SELECT request_id, ts, model, status_code, tokens_in, tokens_out, virtual_key_id "
+                f"FROM usage_events WHERE {usage_column} = ?"
+            )
+            args: list = [target]
+            if scope is not None:
+                org_ids = _timeline_org_ids(scope)
+                required = {"org_id"} | ({"project_id"} if scope.get("projects") is not None else set())
+                if not org_ids or not required.issubset(columns):
+                    return events
+                where, where_args = _events_scope_where(scope)
+                sql += " AND " + " AND ".join(where)
+                args.extend(where_args)
+            sql += " ORDER BY ts DESC LIMIT 20"
+            for row in conn.execute(sql, args).fetchall():
+                events.append(
+                    {
+                        "source": "usage",
+                        "ts": row["ts"],
+                        "request_id": row["request_id"],
+                        "model": row["model"],
+                        "status_code": row["status_code"],
+                        "tokens_in": row["tokens_in"],
+                        "tokens_out": row["tokens_out"],
+                        "virtual_key_id": row["virtual_key_id"],
+                    }
+                )
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return events
+    return events
+
+
 def _identity_timeline(
     main,
     ctx,
@@ -1242,132 +1431,27 @@ def _identity_timeline(
     auth_user_id: str | None = None,
     limit: int = 20,
 ) -> list[dict]:
-    """实体活动时间线：变更审计（按实体 id 匹配）+ 认证事件 + 用量事件，新到旧。"""
+    """实体活动时间线：变更审计（按实体 id 匹配）+ 认证事件 + 用量事件，新到旧。
+
+    各来源先按读取权限与数据范围在取数时过滤，再合并取最近 limit 条。
+    """
     events: list[dict] = []
     target_set = {str(item) for item in targets if item}
     if not target_set:
         return events
+    scope = _timeline_scope(main, ctx)
+    org_ids: list[str] | None = None
+    if scope is not None:
+        org_ids = _timeline_org_ids(scope)
+        if not org_ids:
+            return events
     audit_allowed = _action_allowed(main, ctx, "audit.read")
     usage_allowed = _action_allowed(main, ctx, "usage.events.read")
     if audit_allowed:
-        reg = main.REGISTRY_DB
-        if reg and Path(reg).exists():
-            try:
-                conn = sqlite3.connect(f"file:{reg}?mode=ro", uri=True, timeout=5)
-                conn.row_factory = sqlite3.Row
-                try:
-                    tables = {
-                        row["name"]
-                        for row in conn.execute(
-                            "SELECT name FROM sqlite_master WHERE type='table'"
-                        ).fetchall()
-                    }
-                    if "admin_changes" in tables:
-                        columns = {row["name"] for row in conn.execute("PRAGMA table_info(admin_changes)")}
-                        select = "change_id, ts, actor, reason, result, ops_json"
-                        if "changes_json" in columns:
-                            select += ", changes_json"
-                        if "category" in columns:
-                            select += ", category"
-                        for row in conn.execute(
-                            f"SELECT {select} FROM admin_changes ORDER BY ts DESC, rowid DESC LIMIT 200"
-                        ).fetchall():
-                            raw_changes = row["changes_json"] if "changes_json" in row.keys() else ""
-                            try:
-                                changes = json.loads(raw_changes or "[]")
-                            except ValueError:
-                                changes = []
-                            if not any(
-                                isinstance(change, dict)
-                                and _change_matches(str(change.get("id") or ""), target_set)
-                                for change in (changes if isinstance(changes, list) else [])
-                            ):
-                                continue
-                            try:
-                                ops = json.loads(row["ops_json"] or "[]")
-                            except ValueError:
-                                ops = []
-                            events.append(
-                                {
-                                    "source": "change",
-                                    "ts": row["ts"],
-                                    "change_id": row["change_id"],
-                                    "category": row["category"] if "category" in row.keys() else "config",
-                                    "actor": row["actor"],
-                                    "reason": row["reason"],
-                                    "result": row["result"],
-                                    "ops": [
-                                        str(item.get("op"))
-                                        for item in ops
-                                        if isinstance(item, dict) and item.get("op")
-                                    ],
-                                }
-                            )
-                finally:
-                    conn.close()
-            except sqlite3.Error:
-                pass
-    if audit_allowed and auth_user_id and main.ADMIN_DB and Path(main.ADMIN_DB).exists():
-        try:
-            conn = sqlite3.connect(f"file:{main.ADMIN_DB}?mode=ro", uri=True, timeout=5)
-            conn.row_factory = sqlite3.Row
-            try:
-                tables = {
-                    row["name"]
-                    for row in conn.execute(
-                        "SELECT name FROM sqlite_master WHERE type='table'"
-                    ).fetchall()
-                }
-                if "admin_auth_events" in tables:
-                    for row in conn.execute(
-                        "SELECT ts, event, actor_id, result, method FROM admin_auth_events "
-                        "WHERE target_account_id = ? OR actor_id = ? ORDER BY ts DESC, id DESC LIMIT 20",
-                        (auth_user_id, auth_user_id),
-                    ).fetchall():
-                        events.append(
-                            {
-                                "source": "auth",
-                                "ts": row["ts"],
-                                "event": row["event"],
-                                "actor_id": row["actor_id"],
-                                "result": row["result"],
-                                "method": row["method"],
-                            }
-                        )
-            finally:
-                conn.close()
-        except sqlite3.Error:
-            pass
-    if usage_allowed and usage_column and main.USAGE_DB and Path(main.USAGE_DB).exists():
-        try:
-            conn = sqlite3.connect(f"file:{main.USAGE_DB}?mode=ro", uri=True, timeout=5)
-            conn.row_factory = sqlite3.Row
-            try:
-                columns = {
-                    row["name"] for row in conn.execute("PRAGMA table_info(usage_events)")
-                }
-                if usage_column in columns and "request_id" in columns:
-                    for row in conn.execute(
-                        f"SELECT request_id, ts, model, status_code, tokens_in, tokens_out, virtual_key_id "
-                        f"FROM usage_events WHERE {usage_column} = ? ORDER BY ts DESC LIMIT 10",
-                        (targets[0],),
-                    ).fetchall():
-                        events.append(
-                            {
-                                "source": "usage",
-                                "ts": row["ts"],
-                                "request_id": row["request_id"],
-                                "model": row["model"],
-                                "status_code": row["status_code"],
-                                "tokens_in": row["tokens_in"],
-                                "tokens_out": row["tokens_out"],
-                                "virtual_key_id": row["virtual_key_id"],
-                            }
-                        )
-            finally:
-                conn.close()
-        except sqlite3.Error:
-            pass
+        events.extend(_timeline_change_events(main, target_set, org_ids))
+        events.extend(_timeline_auth_events(main, auth_user_id, org_ids))
+    if usage_allowed and usage_column:
+        events.extend(_timeline_usage_events(main, targets[0], usage_column, scope))
     events.sort(key=lambda item: str(item.get("ts") or ""), reverse=True)
     return events[:limit]
 

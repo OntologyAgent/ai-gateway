@@ -511,14 +511,14 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
     async def test_chat_list_keys_uses_new_model_status(self):
         from server.chat import tools as chat_tools
 
-        result = chat_tools.tool_list_keys({})
+        result = chat_tools.tool_list_keys({}, self.ctx)
         self.assertTrue(result["ok"], result)
         rows = {row["id"]: row for row in result["keys"]}
         self.assertEqual(rows["k1"]["status"], "active")
         self.assertEqual(rows["k3"]["status"], "user_disabled")
         self.assertEqual(rows["k3"]["status_text"], "用户已停用")
         self.assertEqual(rows["k6"]["agent_id"], "a1")
-        filtered = chat_tools.tool_list_keys({"status": "user_disabled"})
+        filtered = chat_tools.tool_list_keys({"status": "user_disabled"}, self.ctx)
         self.assertEqual([row["id"] for row in filtered["keys"]], ["k3"])
 
     async def test_chat_identity_list_tools(self):

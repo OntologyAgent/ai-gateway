@@ -207,7 +207,7 @@ export function KeyRotateSheet({
             />
           </FormField>
 
-          <FormField id="rotate-expires" label="新密钥到期时间（可选）" error={fieldErrors.expires} help="留空就是永不过期。到期时刻按本地时区选择；创建后不能改。">
+          <FormField id="rotate-expires" label="新密钥到期时间（可选）" error={fieldErrors.expires} help="留空就是永不过期。到期时刻按本地时区选择；创建后可在密钥详情或对话独立修改或清空到期。">
             <DateTimePicker
               id="rotate-expires"
               value={expiresAt}

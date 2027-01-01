@@ -395,7 +395,7 @@ class PrefillsTests(unittest.TestCase):
         self.assertEqual((expiry["key_prefix"], expiry["current_expires_at"], expiry["expires_at"]), ("agw-abc", self.future_expiry, self.future_expiry))
         past, err = ip.prefill_key_set_expiry({"id": "k-past"})
         self.assertIsNone(err)
-        self.assertEqual((past["current_expires_at"], past["expires_at"]), (self.past_expiry, ""))
+        self.assertEqual((past["current_expires_at"], past["expires_at"]), (self.past_expiry, self.past_expiry))
         explicit, err = ip.prefill_key_set_expiry({"id": "k1", "expires_at": self.explicit_expiry})
         self.assertIsNone(err)
         self.assertEqual(explicit["expires_at"], self.explicit_expiry)

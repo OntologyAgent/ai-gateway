@@ -564,14 +564,23 @@ def prefill_key_set_expiry(args: dict) -> tuple[dict | None, str | None]:
     if "expires_at" not in row:
         return None, "身份库还没有密钥到期列，先运行 admin migrate --keys <path> 补齐"
     expires_at = str(row.get("expires_at") or "")
-    suggested = str(args.get("expires_at") if args.get("expires_at") is not None else expires_at)
-    if suggested and args.get("expires_at") is None:
-        try:
-            parsed = datetime.fromisoformat(suggested.replace("Z", "+00:00"))
-        except ValueError:
-            parsed = None
-        if parsed is not None and parsed.tzinfo is not None and parsed <= datetime.now(timezone.utc):
-            suggested = ""
+    explicit = args.get("expires_at")
+    if explicit is None:
+        # 回显库内原到期（含已过期原值），不自动置空；草稿校验允许回显过去时间，完整提交仍拦。
+        suggested = expires_at
+    else:
+        suggested = str(explicit)
+        if suggested.strip():
+            try:
+                parsed = datetime.fromisoformat(suggested.strip().replace("Z", "+00:00"))
+            except ValueError:
+                parsed = None
+            if (
+                parsed is not None
+                and parsed.tzinfo is not None
+                and parsed <= datetime.now(timezone.utc)
+            ):
+                return None, "到期时间必须晚于当前时刻；留空表示永不过期"
     return {
         "id": str(args.get("id") or "").strip(),
         "key_prefix": row.get("key_prefix") or "",

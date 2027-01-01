@@ -197,6 +197,7 @@ const IDENTITY_ERRORS: Record<string, [string, string]> = {
   ],
   user_not_found: ["未找到该用户", "该用户不存在，或当前账号无权查看。"],
   team_not_found: ["未找到该团队", "该团队不存在，或当前账号无权查看。"],
+  agent_not_found: ["未找到该 Agent", "该 Agent 不存在，或当前账号无权查看。"],
 };
 
 export function identityErrorText(code: string | null | undefined): [string, string] | null {
@@ -304,6 +305,47 @@ export function agentDisplayName(agent: Pick<IdentityAgent, "id" | "name">): str
 export function agentStatusText(agent: Pick<IdentityAgent, "enabled" | "kill_switch">): string {
   if (agent.kill_switch) return "已隔离";
   return agent.enabled ? "启用中" : "已停用";
+}
+
+export const AGENT_ID_RE = /^[a-z0-9_-]{1,64}$/;
+export const AGENT_NAME_MAX_CHARS = 64;
+
+/** Agent 编号与名称校验：页面与对话表单同一口径（去首尾空白，名称按字符数算）。 */
+export function validateAgentForm({ id, name }: { id: string; name: string }): { id?: string; name?: string } {
+  const errors: { id?: string; name?: string } = {};
+  if (!AGENT_ID_RE.test(id.trim())) {
+    errors.id = "Agent 编号只能用小写字母、数字、- 和 _，最长 64 个字符";
+  }
+  if (Array.from(name.trim()).length > AGENT_NAME_MAX_CHARS) {
+    errors.name = "名称最长 " + AGENT_NAME_MAX_CHARS + " 个字";
+  }
+  return errors;
+}
+
+/** Agent 列表「密钥数（可用/合计）」的可用数：Agent 停用或隔离时为 0。 */
+export function agentListAvailableKeyCount(
+  agent: Pick<IdentityAgent, "enabled" | "kill_switch" | "enabled_key_count">,
+): number {
+  if (!agent.enabled || agent.kill_switch) return 0;
+  return agent.enabled_key_count;
+}
+
+/** 签发密钥时 Agent 选项文案：名称、编号与状态；停用/隔离标注不可签发但仍可选中。 */
+export function agentKeyOptionLabel(
+  agent: Pick<IdentityAgent, "id" | "name" | "enabled" | "kill_switch">,
+): string {
+  const display = agent.name ? agentDisplayName(agent) + " · " + agent.id : agent.id;
+  if (agent.kill_switch) return display + "（已隔离，不可签发）";
+  if (!agent.enabled) return display + "（已停用，不可签发）";
+  return display + "（启用中）";
+}
+
+/** 签发表单 Agent 归属字段的控件模式：仅不受限账号能读 Agent 清单；读取失败退回手填。 */
+export function agentPickerMode(
+  scope: string | null | undefined,
+  loadFailed: boolean,
+): "select" | "input" {
+  return scope === "tenant" && !loadFailed ? "select" : "input";
 }
 
 /** 时间线按 ts 倒序；没有时间的排最后（保持原相对顺序）。 */

@@ -98,6 +98,7 @@ import "../tests/frontend/endpointControls.test.mjs";
 import "../tests/frontend/endpointCapability.test.mjs";
 import "../tests/frontend/userLifecycle137.test.mjs";
 import "../tests/frontend/orgWrite199.test.mjs";
+import "../tests/frontend/agentRegistry146.test.mjs";
 import "../tests/frontend/orgBudget140.test.mjs";
 import "../tests/frontend/orgCostCenter92.test.mjs";
 import "../tests/frontend/keyExpiry.test.mjs";

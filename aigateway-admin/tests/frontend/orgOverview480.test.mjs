@@ -210,6 +210,31 @@ test("AC-2/AC-4 404 与 503 可读错误文案：组织未找到不泄露、旧�
   }
 });
 
+test("AC-4 可见行归属标识脱敏展示接线：页面与 A2UI 的团队/项目列只消费后端行值，不回落 subject_id/default_project_id", () => {
+  const detail = readSource("pages/OrganizationDetail.tsx");
+  assert.match(detail, /key\.team_id\s*\?\?\s*"—"/, "详情密钥行团队列使用后端 team_id，空值显示 —");
+  assert.match(detail, /key\.project_id\s*\?\?\s*"—"/, "详情密钥行项目列使用后端 project_id，空值显示 —");
+  assert.doesNotMatch(
+    detail,
+    /key\.(?:subject_id|subject_name|default_project_id)/,
+    "详情页不得从 subject_id/subject_name/default_project_id 回落展示归属标识",
+  );
+
+  const a2ui = readServerFile("chat/a2ui.py");
+  const start = a2ui.indexOf('if name == "organization_detail":');
+  const end = a2ui.indexOf('if name == "list_users":', start);
+  assert.ok(start >= 0 && end > start, "a2ui.py 需有 organization_detail 组织详情块");
+  const orgBlock = a2ui.slice(start, end);
+  assert.match(orgBlock, /key\.get\("team_id"\)\s*or\s*"—"/, "A2UI 团队列消费后端脱敏后的 team_id");
+  assert.match(orgBlock, /key\.get\("project_id"\)\s*or\s*"—"/, "A2UI 项目列消费后端脱敏后的 project_id");
+  assert.doesNotMatch(
+    orgBlock,
+    /subject_id|subject_name|default_project_id/,
+    "A2UI 组织详情块不得渲染密钥归属人/默认项目等隐藏标识字段",
+  );
+  assert.doesNotMatch(orgBlock, /contact_name|contact_email/, "A2UI 组织详情块不得渲染联系人");
+});
+
 test("AC-3/AC-4 对话组织工具与 A2UI 后端接线：动态注册、只读、无联系人/时间线/凭据，目录与详情块由结果生成", () => {
   const a2ui = readServerFile("chat/a2ui.py");
   assert.match(a2ui, /if name == "list_organizations":/, "A2UI 需为 list_organizations 生成组件");

@@ -406,10 +406,10 @@ test("Pending.tsx 使用 pendingReason 展示原因句并更新指纹说明", ()
   ]) {
     assert.ok(compact.includes(fragment), `指纹说明仍要包含：${fragment}`);
   }
-  // #140 共享配额契约：组织层与密钥层配额实时生效、不计入指纹
-  assert.ok(compact.includes("配额实时生效"), "指纹说明要写明组织/密钥配额实时生效");
-  assert.ok(compact.includes("不计入"), "指纹说明要写明这两类配额不计入指纹");
-  assert.match(compact, /组织.{0,12}密钥/, "指纹说明点名组织层与密钥层配额");
+  // #140 共享配额契约 / #485：组织层、密钥层与团队成员预算实时生效、不计入指纹
+  assert.ok(compact.includes("实时生效"), "指纹说明要写明组织层、密钥层与团队成员预算实时生效");
+  assert.ok(compact.includes("不计入"), "指纹说明要写明这些实时作用域预算不计入指纹");
+  assert.match(compact, /组织.{0,20}密钥.{0,20}团队成员/, "指纹说明点名组织层、密钥层与团队成员预算");
   assert.equal(
     compact.includes("只覆盖真正参与选路的行"),
     false,

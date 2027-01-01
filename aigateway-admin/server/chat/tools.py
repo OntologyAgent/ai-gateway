@@ -2601,6 +2601,9 @@ def tool_list_quotas(args: dict) -> dict:
         policies = catalog_governance.read_quotas(main.REGISTRY_DB, main.ADMIN_DB, main.USAGE_DB)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": "读取配额失败：" + type(exc).__name__}
+    migration_note = catalog_governance.team_member_migration_note(main.KEYS_DB)
+    if migration_note:
+        policies = [item for item in policies if str(item.get("scope_kind") or "") != "team_member"]
     rows = [
         {
             "scope_kind": item.get("scope_kind"),
@@ -2621,7 +2624,10 @@ def tool_list_quotas(args: dict) -> dict:
         }
         for item in policies
     ]
-    return {"ok": True, "policies": rows, "note": "配额计数为进程内近似值，结算以用量事件为准"}
+    note = "配额计数为进程内近似值，结算以用量事件为准"
+    if migration_note:
+        note += "；" + migration_note
+    return {"ok": True, "policies": rows, "note": note}
 
 
 def tool_list_alerts(args: dict) -> dict:

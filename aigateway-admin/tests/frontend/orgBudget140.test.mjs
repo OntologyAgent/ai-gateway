@@ -312,9 +312,11 @@ test("AC-2 确认卡重载行按计划返回的 reload_required 展示", () => {
 test("AC-2 配额表单与通用配额页说明区分实时作用域与其他作用域，并拦截非法金额", () => {
   const sheet = readSource("components/app/QuotaFormSheet.tsx");
   const sheetText = sheet.replace(/\s+/g, "");
-  assert.match(sheetText, /组织与密钥|组织层与密钥层/, "配额表单说明要区分组织/密钥实时作用域");
-  assert.match(sheetText, /不需要重载|免重载|立即生效/, "组织/密钥保存或移除不需要重载");
+  // #485：实时作用域扩展为组织层、密钥层与团队成员预算
+  assert.match(sheetText, /组织.{0,16}密钥.{0,16}团队成员/, "配额表单说明要区分组织层、密钥层与团队成员预算实时作用域");
+  assert.match(sheetText, /不需要重载|免重载|立即生效/, "实时作用域保存或移除不需要重载");
   assert.match(sheetText, /自动重载|仍需重载/, "其他作用域确认后自动重载");
+  assert.doesNotMatch(sheetText, /团队、团队成员、项目/, "不得再写团队成员仍需重载");
   assert.doesNotMatch(sheetText, /生效需要网关重载（确认后会自动重载）/, "不得保留旧的统一重载说明");
 
   const gov = readSource("pages/Governance.tsx");
@@ -331,15 +333,15 @@ test("AC-2 配额表单与通用配额页说明区分实时作用域与其他作
   assert.doesNotMatch(gov, /for \(const field of \["max_amount_micros"/, "提交循环不得再把 max_amount_micros 当普通整数截断");
 });
 
-test("AC-3 待重载页指纹说明注明组织/密钥配额实时生效不计入", () => {
+test("AC-3 待重载页指纹说明注明组织层/密钥层配额与团队成员预算实时生效不计入", () => {
   const pending = readSource("pages/Pending.tsx");
   const compact = pending.replace(/\s+/g, "");
   for (const name of ["接入点", "接入方", "模型组", "配额策略", "选路策略", "超时重试", "熔断阈值", "统计时区"]) {
     assert.ok(compact.includes(name), `指纹说明仍要列出 ${name}`);
   }
-  assert.match(compact, /组织.{0,12}密钥.{0,12}配额/, "指纹说明点名组织层与密钥层配额");
-  assert.match(compact, /配额实时生效/, "指纹说明写明配额实时生效");
-  assert.match(compact, /不计入/, "指纹说明写明这两类配额不计入指纹");
+  assert.match(compact, /组织.{0,20}密钥.{0,20}团队成员/, "指纹说明点名组织层、密钥层与团队成员预算");
+  assert.match(compact, /实时生效/, "指纹说明写明实时生效");
+  assert.match(compact, /不计入/, "指纹说明写明这些实时作用域预算不计入指纹");
 });
 
 test("AC-4 组织模型上限与组织预算写入口按权限门控", () => {

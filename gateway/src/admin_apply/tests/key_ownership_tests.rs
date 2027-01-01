@@ -398,3 +398,128 @@ async fn new_ownership_fields_require_columns_on_old_keys_store() {
     assert!(message.contains("缺少新归属列"), "{message}");
     assert!(message.contains("admin migrate --keys"), "{message}");
 }
+
+#[tokio::test]
+async fn key_create_allowed_models_must_stay_within_project_models() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(true).await;
+    sqlx::query("ALTER TABLE projects ADD COLUMN models TEXT")
+        .execute(&keys)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE projects SET models = '[\"g1\",\"g2\"]' WHERE id = 'p1'")
+        .execute(&keys)
+        .await
+        .unwrap();
+    let display = DisplayColumns::detect_keys(&keys).await;
+
+    let make_op = |key_id: &str, allowed: Option<Vec<&str>>| {
+        let mut op = key_op(Some("u1"), Some("tm1"), Some("o1"), None, Some("p1"), false);
+        if let Op::KeyCreate {
+            id, allowed_models, ..
+        } = &mut op
+        {
+            *id = Some(key_id.to_string());
+            *allowed_models = allowed.map(|items| items.into_iter().map(String::from).collect());
+        }
+        op
+    };
+
+    let ok = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_pm_ok_subset",
+            vec![make_op("k-pm-ok", Some(vec!["g1", "g2"]))],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(ok.ok, "{:?}", ok.errors);
+
+    for (change_id, key_id, allowed) in [
+        ("c_pm_bad_one", "k-pm-bad1", vec!["g3"]),
+        ("c_pm_bad_partial", "k-pm-bad2", vec!["g1", "g3"]),
+    ] {
+        let report = apply_keys(
+            &registry,
+            &keys,
+            &change(change_id, vec![make_op(key_id, Some(allowed))]),
+            display,
+        )
+        .await
+        .unwrap();
+        assert!(!report.ok, "{change_id}");
+        let text = report.errors.join("；");
+        assert!(text.contains("密钥可用模型超出项目模型上限"), "{text}");
+        assert!(text.contains("g3"), "缺失项按原文点名：{text}");
+        assert!(
+            owned_key(&keys, key_id).await.is_none(),
+            "{change_id} 零落库"
+        );
+        assert!(report.changes.iter().all(|change| change.secret.is_none()));
+    }
+
+    // 密钥名单为空或含 * 视为不限，放行
+    for (change_id, key_id, allowed) in [
+        ("c_pm_empty", "k-pm-empty", Some(vec![])),
+        ("c_pm_star", "k-pm-star", Some(vec!["*"])),
+        ("c_pm_star_mixed", "k-pm-star2", Some(vec!["g3", "*"])),
+        ("c_pm_unset", "k-pm-unset", None),
+    ] {
+        let report = apply_keys(
+            &registry,
+            &keys,
+            &change(change_id, vec![make_op(key_id, allowed)]),
+            display,
+        )
+        .await
+        .unwrap();
+        assert!(report.ok, "{change_id}: {:?}", report.errors);
+    }
+
+    // 项目未配置模型 / 含 * 时不限制密钥名单
+    for (change_id, project_models, key_id) in [
+        ("c_pm_project_empty", "[]", "k-pm-pempty"),
+        ("c_pm_project_star", "[\"*\"]", "k-pm-pstar"),
+        ("c_pm_project_null", "NULL", "k-pm-pnull"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE projects SET models = {project_models} WHERE id = 'p1'"
+        )))
+        .execute(&keys)
+        .await
+        .unwrap();
+        let report = apply_keys(
+            &registry,
+            &keys,
+            &change(change_id, vec![make_op(key_id, Some(vec!["g3"]))]),
+            display,
+        )
+        .await
+        .unwrap();
+        assert!(report.ok, "{change_id}: {:?}", report.errors);
+    }
+
+    // key.set_allowed_models 不新增项目模型上限校验（保持 #99 口径）
+    sqlx::query("UPDATE projects SET models = '[\"g1\"]' WHERE id = 'p1'")
+        .execute(&keys)
+        .await
+        .unwrap();
+    let set_report = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_pm_set_allowed",
+            vec![Op::KeySetAllowedModels {
+                id: "k-pm-ok".into(),
+                allowed_models: vec!["g2".into()],
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(set_report.ok, "{:?}", set_report.errors);
+}

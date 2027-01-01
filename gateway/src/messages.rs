@@ -233,7 +233,11 @@ pub async fn handle_messages(State(state): State<AppState>, req: Request) -> Res
                 key_id: &key_id,
                 agent_id: agent_id.as_deref(),
             };
-            match state.quotas.check_and_acquire(&registry, &scopes) {
+            match state
+                .quotas
+                .check_and_acquire(&registry, state.registry_pool.as_ref(), &scopes)
+                .await
+            {
                 Ok(lease) => crate::governance::attach_lease(&mut usage, Some(lease)),
                 Err(reject) => {
                     crate::governance::record_rejection(

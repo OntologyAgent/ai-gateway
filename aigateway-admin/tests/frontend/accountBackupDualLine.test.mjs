@@ -257,8 +257,9 @@ test("AC-3 非平台管理员账号与备份入口按权限隐藏，敏感字段
   // 页面路径：账号卡按 account.read 显示、按 account.write 隐藏六类写入口
   assert.match(userAuthCard, /const canRead = can\("account\.read"\)/);
   assert.match(userAuthCard, /const canWrite = can\("account\.write"\)/);
-  assert.match(userAuthCard, /if \(!canRead\)/);
-  assert.match(userAuthCard, /当前角色没有 account\.read/);
+  // #138：无 account.read 时整块不渲染（不再输出占位卡与占位文案），写入口仍按 account.write 门控
+  assert.match(userAuthCard, /if \(!canRead\)\s*\{?\s*return null/);
+  assert.doesNotMatch(userAuthCard, /当前角色没有 account\.read/);
   assert.match(userAuthCard, /\{canWrite \? \(/);
   assert.match(userAuthCard, /改角色/);
   assert.match(userAuthCard, /重发邀请/);

@@ -87,6 +87,7 @@ pub(crate) fn test_state() -> AppState {
         mcp_circuits: Arc::new(CircuitBreakers::new(CircuitBreakerConfig::default())),
         registry: Arc::new(std::sync::RwLock::new(None)),
         quotas: Arc::new(QuotaGovernor::new()),
+        registry_pool: None,
         rejected: None,
         timing: Arc::new(std::sync::RwLock::new(UpstreamTiming::default())),
         balance: Arc::new(BalanceService::new(client)),

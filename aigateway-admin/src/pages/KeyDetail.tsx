@@ -134,7 +134,9 @@ export function KeyDetail() {
           <div><dt className="text-faint">项目</dt><dd className="mt-0.5 font-mono text-ink-2">{key.project_id ? <Link to={`/projects/${encodeURIComponent(key.project_id)}`} className="text-primary hover:underline">{key.project_id}</Link> : "—"}</dd></div>
           <div><dt className="text-faint">Agent</dt><dd className="mt-0.5 font-mono text-ink-2">{key.agent_id ? <Link to={`/agents/${encodeURIComponent(key.agent_id)}`} className="text-primary hover:underline">{key.agent_id}</Link> : "—"}</dd></div>
           <div><dt className="text-faint">所属组织</dt><dd className="mt-0.5 font-mono text-ink-2">{key.organization_id || key.org_id || "—"}</dd></div>
-          <div><dt className="text-faint">默认应用 / 工具</dt><dd className="mt-0.5 font-mono text-ink-2">{[key.default_application_id, key.default_tool_id].filter(Boolean).join(" / ") || "—"}</dd></div>
+          <div><dt className="text-faint">默认项目</dt><dd className="mt-0.5 font-mono text-ink-2">{key.default_project_id || "—"}</dd></div>
+          <div><dt className="text-faint">默认应用</dt><dd className="mt-0.5 font-mono text-ink-2">{key.default_application_id || "—"}</dd></div>
+          <div><dt className="text-faint">默认工具</dt><dd className="mt-0.5 font-mono text-ink-2">{key.default_tool_id || "—"}</dd></div>
         </dl>
       </div>
 

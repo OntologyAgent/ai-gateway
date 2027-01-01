@@ -95,7 +95,7 @@ export function MembershipFormSheet({
           <SheetDescription className="text-[length:var(--text-table)] text-muted-foreground">
             {mode === "org"
               ? "组织成员关系带组织内角色（组织管理员 / 组织成员）；最后一名启用中的组织管理员不能移除或降级。"
-              : "团队成员关系带团队角色（管理员 / 普通成员）；团队成员必须属于团队所在组织（独立团队除外）。"}
+              : "团队成员关系带团队角色（管理员 / 普通成员）；团队成员必须属于团队所在组织（独立团队除外）。重复添加已有成员按修改处理，不新增成员行；停用用户仅新加入时被拒，已有成员关系仍可改角色、启停或移除；至少保留一个启用中的团队管理员。停用或移除成员只停本团队非服务账号密钥，立即失效且不需要重载；重新加入或重新启用不会恢复旧密钥。"}
           </SheetDescription>
         </SheetHeader>
         <div className="flex-1 space-y-3.5 overflow-y-auto px-5 py-4">
@@ -107,7 +107,7 @@ export function MembershipFormSheet({
                   {users.map((u) => <option key={u.id} value={u.id}>{(u.display_name || u.login_name || u.id) + " · " + u.id}</option>)}
                 </select>
               </FormField>
-              {mode === "org" && !editingMode ? (
+              {!editingMode ? (
                 <FormField id="member-form-user-manual" label="或直接填用户编号（可选）" help="不在下拉列表里的用户可在这里填编号；填了就优先用它。">
                   <Input id="member-form-user-manual" value={manualUserId} onChange={(e) => setManualUserId(e.target.value)} placeholder="user-1" className="h-9 rounded-ctl font-mono text-[length:var(--text-control)]" />
                 </FormField>

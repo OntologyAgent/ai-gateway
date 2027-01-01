@@ -155,6 +155,27 @@ pub struct QuotaScopes<'a> {
     pub agent_id: Option<&'a str>,
 }
 
+/// 实时读取组织层 / 密钥层配额策略；读库失败或缺配额表按失败放行跳过该层，并记错误类别日志
+/// （不含配额值、密钥、口令等敏感信息）。
+async fn read_realtime_quota(
+    pool: Option<&sqlx::SqlitePool>,
+    scope_kind: &str,
+    scope_id: &str,
+) -> Option<QuotaPolicy> {
+    let pool = pool?;
+    match crate::registry::load_quota_for(pool, scope_kind, scope_id).await {
+        Ok(policy) => policy,
+        Err(_) => {
+            tracing::warn!(
+                scope_kind,
+                reason = "quota_policy_read_failed",
+                "quota realtime read failed; skip layer"
+            );
+            None
+        }
+    }
+}
+
 impl QuotaGovernor {
     pub fn new() -> Self {
         Self::default()
@@ -162,18 +183,24 @@ impl QuotaGovernor {
 
     /// 检查并占用配额。所有层级（组织 / 团队 / 用户 / 团队成员 / 项目 / 密钥 / Agent）都在这里判定，
     /// 任一层硬限触发即拒绝。同一项目 id 只计一次（所有权项目与归属标签可能是同一个）。
-    pub fn check_and_acquire(
+    ///
+    /// #140 共享配额契约：组织层与密钥层配额按请求实时读取登记库（`pool`），读取失败或
+    /// 缺配额表时按既有「配额是成本控制、失败放行」口径跳过该层并留可观测日志；其他作用域仍读快照。
+    pub async fn check_and_acquire(
         self: &Arc<Self>,
         registry: &crate::registry::Registry,
+        pool: Option<&sqlx::SqlitePool>,
         scopes: &QuotaScopes<'_>,
     ) -> Result<QuotaLease, QuotaReject> {
+        let org_policy = read_realtime_quota(pool, "org", scopes.org_id).await;
+        let key_policy = read_realtime_quota(pool, "key", scopes.key_id).await;
         let mut policies: Vec<QuotaPolicy> = Vec::new();
         let mut push = |policy: Option<&QuotaPolicy>| {
             if let Some(policy) = policy {
                 policies.push(policy.clone());
             }
         };
-        push(registry.quota("org", scopes.org_id));
+        push(org_policy.as_ref());
         if let Some(team_id) = scopes.team_id {
             push(registry.quota("team", team_id));
         }
@@ -194,7 +221,7 @@ impl QuotaGovernor {
                 push(registry.quota("project", project_id));
             }
         }
-        push(registry.quota("key", scopes.key_id));
+        push(key_policy.as_ref());
         if let Some(agent_id) = scopes.agent_id {
             push(registry.quota("agent", agent_id));
         }

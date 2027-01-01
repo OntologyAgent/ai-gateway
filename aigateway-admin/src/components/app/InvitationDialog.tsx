@@ -21,7 +21,6 @@ import {
   invitationLinkDisplay,
   invitationRolesFor,
   normalizeEmailInput,
-  sendAccountInvite,
   type DeliverySummary,
   type InvitationMode,
   type InvitationRow,
@@ -273,7 +272,7 @@ export function InvitationDialog({
             })
           : mode === "team"
             ? await createTeamInvitation(targetId, { email: input.email, role: input.role })
-            : await sendAccountInvite(targetId);
+            : await Promise.reject(new Error("账号邀请需要通过共享确认层发送。"));
       const link = invitationLinkDisplay(result.invite);
       const delivery = result.delivery ?? result.invitation?.delivery ?? null;
       setCreated({

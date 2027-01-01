@@ -187,11 +187,22 @@ where
             }
             if display.org_models {
                 if let Some(list) = models {
-                    sqlx::query(ORG_MODELS_UPDATE_SQL)
-                        .bind(id)
-                        .bind(Some(json_text(list)))
-                        .execute(&mut *conn)
-                        .await?;
+                    // 规范化名单不变（顺序不同或 NULL↔空名单）不算修改：保留库里原值，不重排也不误写
+                    let existing = sqlx::query_scalar::<_, Option<String>>(
+                        "SELECT models FROM organizations WHERE id = ?1",
+                    )
+                    .bind(id)
+                    .fetch_optional(&mut *conn)
+                    .await?
+                    .flatten()
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+                    if normalized_models_list(list) != normalized_org_models(existing.as_ref()) {
+                        sqlx::query(ORG_MODELS_UPDATE_SQL)
+                            .bind(id)
+                            .bind(Some(json_text(list)))
+                            .execute(&mut *conn)
+                            .await?;
+                    }
                 }
             }
             if display.org_contact {
@@ -736,6 +747,11 @@ where
                     }
                 }
             }
+            if before.is_none() && !user_enabled(&user) {
+                return Err(sqlx::Error::Protocol(format!(
+                    "{REJECTED_PREFIX}用户已停用，不能加入团队：{user_id}"
+                )));
+            }
             let stays_enabled_admin = *enabled && role == "admin";
             if let Some(error) = removed_last_team_admin_error(
                 conn,
@@ -743,6 +759,7 @@ where
                 team_id,
                 user_id,
                 stays_enabled_admin,
+                user_enabled(&user),
             )
             .await?
             {
@@ -771,9 +788,19 @@ where
                     "{REJECTED_PREFIX}团队成员关系不存在：{user_id}@{team_id}"
                 )));
             }
-            if let Some(error) =
-                removed_last_team_admin_error(conn, before.as_ref(), team_id, user_id, false)
-                    .await?
+            let was_user_enabled = existing_user(&mut *conn, user_id)
+                .await?
+                .as_ref()
+                .is_some_and(user_enabled);
+            if let Some(error) = removed_last_team_admin_error(
+                conn,
+                before.as_ref(),
+                team_id,
+                user_id,
+                false,
+                was_user_enabled,
+            )
+            .await?
             {
                 return Err(sqlx::Error::Protocol(format!("{REJECTED_PREFIX}{error}")));
             }
@@ -1315,7 +1342,7 @@ where
                     "apply".into()
                 };
                 report.exit_code = if report.ok { EXIT_OK } else { EXIT_CONFLICT };
-                report.reload_required = report.ok;
+                report.reload_required = report.ok && report.reload_required;
                 report.errors = if report.ok {
                     Vec::new()
                 } else {

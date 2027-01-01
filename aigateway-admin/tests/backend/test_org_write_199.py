@@ -346,27 +346,30 @@ class OrgWriteRoutes199Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(proposed["prefill"].get("contact_email"), CONTACT_EMAIL)
         self.assertEqual(
             proposed["defaults"],
-            {"contact_name": CONTACT_NAME, "contact_email": CONTACT_EMAIL},
-            "已有组织预填应把联系人放进隐藏默认值，且不夹带模型上限",
+            {"contact_name": CONTACT_NAME, "contact_email": CONTACT_EMAIL, "models_supported": "1"},
+            "已有组织预填应把联系人放进隐藏默认值，并按 #140 带出 models_supported 与模型上限",
         )
+        self.assertEqual(proposed["prefill"].get("models"), "m-alpha", "#140 对话组织表单预填模型上限")
         fields = [field["name"] for field in proposed["form"]["fields"]]
-        self.assertEqual(fields, ["id", "kind", "enabled", "name", "cost_center"])
-        for forbidden in ("contact_name", "contact_email", "models"):
-            self.assertNotIn(forbidden, fields, "对话组织表单不得出现页面独有的扩展维护输入")
+        self.assertEqual(len(fields), 6)
+        for name in ("id", "kind", "enabled", "name", "cost_center", "models"):
+            self.assertIn(name, fields)
+        for forbidden in ("contact_name", "contact_email"):
+            self.assertNotIn(forbidden, fields, "联系人仍不在对话表单显示，只隐藏带回")
         description = chat_write.WRITE_KINDS["org_upsert"].get("description", "")
         for needle in ("联系人", "模型上限", "保留原值"):
-            self.assertIn(needle, description, "表单说明要写清联系人、模型上限保留原值，不在对话修改")
+            self.assertIn(needle, description, "表单说明要写清联系人、模型上限保留原值")
 
-        # 新建组织：不伪造联系人默认值
+        # 新建组织：不伪造联系人默认值；models_supported 按列探测仍带出
         created = chat_write.propose("org_upsert", {"id": "org-new"})
         self.assertTrue(created.get("ok"), created)
-        self.assertEqual(created["defaults"], {})
+        self.assertEqual(created["defaults"], {"models_supported": "1"})
         self.assertEqual([f["name"] for f in created["form"]["fields"]], fields)
 
-        # null / 空串联系人：不伪造默认值，避免把空值当改动写回
+        # null / 空串联系人：不伪造联系人默认值，避免把空值当改动写回
         empty = chat_write.propose("org_upsert", {"id": "org-empty"})
         self.assertTrue(empty.get("ok"), empty)
-        self.assertEqual(empty["defaults"], {})
+        self.assertEqual(empty["defaults"], {"models_supported": "1"})
 
         # 停用表单不把联系人带进表单或默认值
         disable = chat_write.propose("org_disable", {"id": "org-a"})
@@ -378,11 +381,11 @@ class OrgWriteRoutes199Tests(unittest.IsolatedAsyncioTestCase):
         self._create_keys_db(full=False, rows=[("org-a", "t1", "internal", 1, "研发部", "CC-01")])
         proposed = chat_write.propose("org_upsert", {"id": "org-a"})
         self.assertTrue(proposed.get("ok"), proposed)
-        self.assertEqual(proposed["defaults"], {}, "缺联系人列的老库不传联系人也并不伪造")
-        self.assertEqual(
-            [field["name"] for field in proposed["form"]["fields"]],
-            ["id", "kind", "enabled", "name", "cost_center"],
-        )
+        self.assertEqual(proposed["defaults"], {"models_supported": "0"}, "缺列老库不传联系人也并不伪造，models_supported=0")
+        old_fields = [field["name"] for field in proposed["form"]["fields"]]
+        self.assertEqual(len(old_fields), 6)
+        for name in ("id", "kind", "enabled", "name", "cost_center", "models"):
+            self.assertIn(name, old_fields)
         self.assertEqual(proposed["prefill"]["name"], "研发部")
         self.assertEqual(proposed["prefill"]["cost_center"], "CC-01")
         disable = chat_write.propose("org_disable", {"id": "org-a"})
@@ -429,9 +432,10 @@ class OrgWriteRoutes199Tests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(proposed.get("ok"), proposed)
         self.assertEqual(
             proposed["defaults"],
-            {"contact_name": UPDATED_CONTACT_NAME, "contact_email": UPDATED_CONTACT_EMAIL},
+            {"contact_name": UPDATED_CONTACT_NAME, "contact_email": UPDATED_CONTACT_EMAIL, "models_supported": "1"},
             "页面改联系人后，对话再改名必须带回最新联系人",
         )
+        self.assertEqual(proposed["prefill"].get("models"), "m-alpha")
 
     # ── AC-4 ───────────────────────────────────────────────────────────────
 
@@ -628,6 +632,7 @@ class OrgPrefillLegacyContact199Tests(unittest.TestCase):
                 self.assertTrue(proposed.get("ok"), proposed)
                 self.assertEqual(proposed["defaults"]["contact_name"], " 保留空格 ")
                 self.assertEqual(proposed["defaults"]["contact_email"], LEGACY_BAD_EMAIL)
+                self.assertEqual(proposed["defaults"].get("models_supported"), "1")
 
 
 if __name__ == "__main__":

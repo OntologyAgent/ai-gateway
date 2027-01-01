@@ -1753,6 +1753,9 @@ def tool_list_keys(args: dict, ctx: dict | None = None) -> dict:
             "project_id": row.get("project_id"),
             "agent_id": row.get("agent_id"),
             "is_service_account": bool(row.get("is_service_account", False)),
+            "default_project_id": row.get("default_project_id"),
+            "default_application_id": row.get("default_application_id"),
+            "default_tool_id": row.get("default_tool_id"),
             "key_type": key_type_of(row),
             "organization_id": row.get("organization_id"),
             "status": status,
@@ -3026,7 +3029,7 @@ READ_TOOLS = [
     },
     {
         "name": "list_keys",
-        "summary": "虚拟密钥清单：脱敏前缀、归属类型（个人 / 团队成员 / 团队 / 服务账号 / Agent）与归属对象（用户、团队、项目、Agent、组织）、状态、近况、到期；可按归属类型与用户、团队、组织、项目、Agent、服务账号筛选（组合同时满足）。不含哈希与明文。最多返回 50 条，结果可能不完整，请回虚拟密钥页面核对完整列表。",
+        "summary": "虚拟密钥清单：脱敏前缀、归属类型（个人 / 团队成员 / 团队 / 服务账号 / Agent）与归属对象（用户、团队、项目、Agent、组织）、默认归属（默认项目 / 默认应用 / 默认工具；请求未声明归属时回退使用）、状态、近况、到期；可按归属类型与用户、团队、组织、项目、Agent、服务账号筛选（组合同时满足）。不含哈希与明文。最多返回 50 条，结果可能不完整，请回虚拟密钥页面核对完整列表。",
         "properties": {
             "status": {
                 "type": "string",
@@ -3065,7 +3068,7 @@ READ_TOOLS = [
     },
     {
         "name": "usage_events",
-        "summary": "检索具体调用记录：时间、请求编号、组织、项目、主体、密钥、模型、状态类别或状态码、令牌、耗时、上游尝试次数、半开探测结果与用量状态；支持日期范围、分页与汇总（总数、5xx、4xx、令牌），与用量事件页同口径。等价于“被拒”的状态类别是 4xx。",
+        "summary": "检索具体调用记录：时间、请求编号、组织、项目、主体、密钥、模型、状态类别或状态码、令牌、耗时、上游尝试次数、半开探测结果、归属来源（项目 / 应用 / 工具分别来自密钥默认还是请求声明）与用量状态；支持日期范围、分页与汇总（总数、5xx、4xx、令牌），与用量事件页同口径。等价于“被拒”的状态类别是 4xx。",
         "properties": {
             "hours": {"type": "integer", "description": "最近多少小时，默认 24，最多 8784（366 天）"},
             "window_hours": {"type": "integer", "description": "兼容旧参数：hours 未给时按这个时间窗（小时）"},
@@ -3184,7 +3187,7 @@ READ_TOOLS = [
     },
     {
         "name": "list_quotas",
-        "summary": "网关本地配额与限流策略：组织 / 项目 / 密钥三级、周期、请求 / 令牌 / 金额上限、速率限制、软硬限与当前用量占比。属于网关本地配额口径，不是上游接入方账户余额或套餐额度。",
+        "summary": "网关本地配额与限流策略（组织 / 团队 / 团队成员 / 项目 / 用户 / 密钥 / Agent）、周期、请求 / 令牌 / 金额上限（微美元整数返回，展示按美元）、速率限制、软硬限与当前用量占比。属于网关本地配额口径，不是上游接入方账户余额或套餐额度。",
         "properties": {},
         "required": [],
         "handler": tool_list_quotas,

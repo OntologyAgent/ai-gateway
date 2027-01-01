@@ -52,7 +52,10 @@ def _main():
 def _ro(path: str | None) -> sqlite3.Connection | None:
     if not path or not Path(path).exists():
         return None
-    conn = sqlite3.connect("file:" + path + "?mode=ro", uri=True, timeout=5)
+    try:
+        conn = sqlite3.connect("file:" + path + "?mode=ro", uri=True, timeout=5)
+    except sqlite3.Error:
+        return None
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -955,6 +958,15 @@ _QUOTA_FIELDS = (
     "concurrency",
 )
 
+_QUOTA_FIELD_LABELS = {
+    "max_amount_micros": "金额上限",
+    "max_tokens": "令牌上限",
+    "max_requests": "请求上限",
+    "rpm": "每分钟请求数",
+    "tpm": "每分钟令牌数",
+    "concurrency": "并发上限",
+}
+
 
 def _quota_violation(child_label: str, child: dict[str, Any], parent_label: str, parent: dict[str, Any]) -> str | None:
     """下层上限不得超过上层：None 继承跳过；-1 不限只允许上层也不限或更高。"""
@@ -971,8 +983,9 @@ def _quota_violation(child_label: str, child: dict[str, Any], parent_label: str,
         if parent_value == -1:
             continue
         if child_value == -1 or child_value > parent_value:
+            label = _QUOTA_FIELD_LABELS.get(field, field)
             return (
-                f"{child_label} 的 {field}（{child_value}）超过了上级 {parent_label} 的上限（{parent_value}）"
+                f"{child_label} 的 {label}（{child_value}）超过了上级 {parent_label} 的上限（{parent_value}）"
             )
     return None
 
@@ -1408,7 +1421,7 @@ def validate_v12_ops(ops: list[Any], *, registry_db: str | None, keys_db: str | 
                     if not isinstance(models, list):
                         return "models 必须是模型组名单"
                     if registry_conn is None:
-                        return "登记库不可读，无法校验团队/项目可用模型"
+                        return "登记库不可读，无法校验组织/团队/项目可用模型"
                     for model in models:
                         exists = registry_conn.execute(
                             "SELECT 1 FROM endpoints WHERE model_name=? LIMIT 1", (str(model),)

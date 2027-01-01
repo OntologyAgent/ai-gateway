@@ -75,11 +75,17 @@ mod org_admin_guard_tests;
 #[path = "tests/org_write_tests.rs"]
 mod org_write_tests;
 #[cfg(test)]
+#[path = "tests/quota_reload_tests.rs"]
+mod quota_reload_tests;
+#[cfg(test)]
 #[path = "tests/schema_guard_tests.rs"]
 mod schema_guard_tests;
 #[cfg(test)]
 #[path = "tests/setting_tests.rs"]
 mod setting_tests;
+#[cfg(test)]
+#[path = "tests/team_member_tests.rs"]
+mod team_member_tests;
 #[cfg(test)]
 #[path = "tests/team_project_write_tests.rs"]
 mod team_project_write_tests;

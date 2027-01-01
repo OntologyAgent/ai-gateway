@@ -174,6 +174,18 @@ pub(super) async fn plan_with(
                             before.tenant_id
                         ));
                     }
+                    // #140：已停用组织不得修改或清空模型上限（规范化名单比较，NULL 视同空名单）
+                    if !before.enabled {
+                        if let Some(requested) = models {
+                            let current = normalized_org_models(before.models.as_ref());
+                            let wanted = normalized_models_list(requested);
+                            if wanted != current {
+                                report.errors.push(format!(
+                                    "组织 {id} 已停用，不能修改或清空模型上限；请先启用组织，再修改模型名单"
+                                ));
+                            }
+                        }
+                    }
                 }
                 report.changes.push(Change {
                     op: "org.upsert".into(),
@@ -685,6 +697,11 @@ pub(super) async fn plan_with(
                                     }
                                 }
                             }
+                            if before.is_none() && !user_enabled(user) {
+                                report
+                                    .errors
+                                    .push(format!("用户已停用，不能加入团队：{user_id}"));
+                            }
                             let stays_enabled_admin = *enabled && role == "admin";
                             if let Some(error) = removed_last_team_admin_error(
                                 &mut conn,
@@ -692,6 +709,7 @@ pub(super) async fn plan_with(
                                 team_id,
                                 user_id,
                                 stays_enabled_admin,
+                                user_enabled(user),
                             )
                             .await?
                             {
@@ -724,14 +742,19 @@ pub(super) async fn plan_with(
                         .errors
                         .push(format!("团队成员关系不存在：{user_id}@{team_id}"));
                 }
-                if display.team_memberships {
+                if display.team_memberships && display.users {
                     let mut conn = pool.acquire().await?;
+                    let was_user_enabled = existing_user(&mut *conn, user_id)
+                        .await?
+                        .as_ref()
+                        .is_some_and(user_enabled);
                     if let Some(error) = removed_last_team_admin_error(
                         &mut conn,
                         before.as_ref(),
                         team_id,
                         user_id,
                         false,
+                        was_user_enabled,
                     )
                     .await?
                     {
@@ -1319,13 +1342,23 @@ pub(super) async fn plan_with(
     }
 
     report.ok = report.errors.is_empty();
-    // 要不要重载按「网关眼里的前后」算：只动了展示用列的操作免重载，其余一律要（含原样重试与停用）。
+    // 要不要重载按「网关眼里的前后」算：只动了展示用列的操作免重载；组织层与密钥层配额
+    // 按请求实时读取，也免重载（#140 共享配额契约）；其余一律要（含原样重试与停用）。
     // 被拒绝的变更没有落到数据上，自然也不需要。
     report.reload_required = report.ok
-        && report
-            .changes
-            .iter()
-            .any(|change| !touches_only_display_columns(change));
+        && doc.ops.iter().enumerate().any(|(index, op)| {
+            if matches!(
+                op,
+                Op::QuotaUpsert { scope_kind, .. } | Op::QuotaRemove { scope_kind, .. }
+                    if scope_kind == "org" || scope_kind == "key"
+            ) {
+                return false;
+            }
+            report
+                .changes
+                .get(index)
+                .is_some_and(|change| !touches_only_display_columns(change))
+        });
     report.exit_code = if report.ok { EXIT_OK } else { EXIT_INVALID };
     Ok((report, issued))
 }

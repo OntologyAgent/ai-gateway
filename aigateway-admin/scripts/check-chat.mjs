@@ -103,14 +103,19 @@ try {
     "INSERT INTO organizations (id,tenant_id,kind,enabled,name) VALUES ('org-chat','t1','internal',1,'对话回归组织');" +
     "INSERT INTO users (id, tenant_id, kind, login_name, display_name, enabled, status) VALUES ('subj-chat','t1','internal','subj-chat','对话回归用户',1,'active');" +
     "INSERT INTO organization_memberships (user_id, organization_id, user_role, enabled) VALUES ('subj-chat','org-chat','org_member',1);" +
-    "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, key_prefix, user_id, organization_id) VALUES ('vk-chat','t1','hash-not-used',1,'agw-t1-abcdef12','subj-chat','org-chat');" +
-    "INSERT INTO dictionary_entries (kind,id,tenant_id,name,enabled) VALUES ('application','payment-gateway','t1','支付网关应用',1);");
+    "INSERT INTO teams (id, tenant_id, organization_id, name, enabled) VALUES ('team-chat','t1','org-chat','对话回归团队',1);" +
+    "INSERT INTO team_memberships (team_id, user_id, role, enabled) VALUES ('team-chat','subj-chat','admin',1);" +
+    "INSERT INTO projects (id, tenant_id, team_id, project_alias, name, enabled) VALUES ('proj-chat','t1','team-chat','proj-chat','对话回归项目',1);" +
+    "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, key_prefix, user_id, organization_id, team_id, default_project_id, default_application_id, default_tool_id) VALUES ('vk-chat','t1','hash-not-used',1,'agw-t1-abcdef12','subj-chat','org-chat','team-chat','proj-chat','app-chat','tool-chat');" +
+    "INSERT INTO dictionary_entries (kind,id,tenant_id,name,enabled) VALUES ('application','payment-gateway','t1','支付网关应用',1);" +
+    "INSERT INTO dictionary_entries (kind,id,tenant_id,name,enabled) VALUES ('application','app-chat','t1','对话默认应用',1);" +
+    "INSERT INTO dictionary_entries (kind,id,tenant_id,name,enabled) VALUES ('tool','tool-chat','t1','对话默认工具',1);");
   fs.writeFileSync(USAGE_DB, "");
   const chatToday = new Date(Date.now() + tzOffsetMinutes * 60000).toISOString().slice(0, 10);
   const chatLast = new Date(Date.now() - 3600e3).toISOString().slice(0, 19) + "Z";
   sql(USAGE_DB,
-    "CREATE TABLE usage_events (request_id TEXT PRIMARY KEY, ts TEXT NOT NULL, tenant_id TEXT NOT NULL, virtual_key_id TEXT, org_id TEXT, org_kind TEXT, model TEXT, tokens_in INTEGER, tokens_out INTEGER, provider TEXT, project_id TEXT, application_id TEXT, tool_id TEXT, subject_id TEXT, status_code INTEGER, cached_tokens INTEGER DEFAULT 0, usage_state TEXT, endpoint_id TEXT);" +
-    "INSERT INTO usage_events (request_id, ts, tenant_id, virtual_key_id, org_id, org_kind, model, tokens_in, tokens_out) VALUES ('r1','" + new Date(Date.now() - 3600e3).toISOString().slice(0, 19) + "Z','t1','vk-chat','org-chat','internal','deepseek-flash',10,5);" +
+    "CREATE TABLE usage_events (request_id TEXT PRIMARY KEY, ts TEXT NOT NULL, tenant_id TEXT NOT NULL, virtual_key_id TEXT, org_id TEXT, org_kind TEXT, model TEXT, tokens_in INTEGER, tokens_out INTEGER, provider TEXT, project_id TEXT, project_source TEXT, application_id TEXT, application_source TEXT, tool_id TEXT, tool_source TEXT, subject_id TEXT, status_code INTEGER, cached_tokens INTEGER DEFAULT 0, usage_state TEXT, endpoint_id TEXT);" +
+    "INSERT INTO usage_events (request_id, ts, tenant_id, virtual_key_id, org_id, org_kind, model, tokens_in, tokens_out, project_id, project_source, application_id, application_source) VALUES ('r1','" + new Date(Date.now() - 3600e3).toISOString().slice(0, 19) + "Z','t1','vk-chat','org-chat','internal','deepseek-flash',10,5,'proj-chat','key','app-chat','request');" +
     "INSERT INTO usage_events (request_id, ts, tenant_id, virtual_key_id, org_id, org_kind, model, tokens_in, tokens_out) VALUES ('r2','" + new Date(Date.now() - 7200e3).toISOString().slice(0, 19) + "Z','t1','vk-chat','org-chat','internal','deepseek-flash',7,3);" +
     "CREATE TABLE usage_daily (day TEXT NOT NULL, org_id TEXT NOT NULL, org_kind TEXT NOT NULL, project_id TEXT NOT NULL, application_id TEXT NOT NULL, virtual_key_id TEXT NOT NULL, model TEXT NOT NULL, provider TEXT NOT NULL, endpoint_id TEXT NOT NULL, status_code INTEGER NOT NULL, calls INTEGER NOT NULL, failed INTEGER NOT NULL, rejected INTEGER NOT NULL, tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL, cached_tokens INTEGER NOT NULL, not_captured INTEGER NOT NULL, last_ts TEXT NOT NULL, PRIMARY KEY (day, org_id, org_kind, project_id, application_id, virtual_key_id, model, provider, endpoint_id, status_code));" +
     "CREATE TABLE usage_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);" +
@@ -238,6 +243,10 @@ try {
     prefix: keysText.includes("agw-t1-abcdef12"),
     status: keysText.includes("启用中"),
     noHash: !keysText.includes("hash-not-used"),
+    hasDefaultColumn: keysText.includes("默认归属"),
+    showsDefaultProject: keysText.includes("proj-chat"),
+    showsDefaultApplication: keysText.includes("app-chat"),
+    showsDefaultTool: keysText.includes("tool-chat"),
   };
   // 工具轮次必须把思考内容带回上游：假模型照 DeepSeek 的规矩，缺了回 400。
   out.toolTurnNoBadRequest = !keysText.includes("模型返回了");
@@ -1337,6 +1346,7 @@ const checks = {
   indexHtmlRevalidates: out.indexHead?.status === 200 && out.indexHead?.cache === "no-cache",
   panelIsReal: out.panel?.agent >= 1 && out.panel?.model === true && out.panel?.noPrototypeBadge === true,
   keysTableRenders: out.keysTable?.prefix === true && out.keysTable?.status === true && out.keysTable?.noHash === true,
+  keysDefaultAttributionColumn: out.keysTable?.hasDefaultColumn === true && out.keysTable?.showsDefaultProject === true && out.keysTable?.showsDefaultApplication === true && out.keysTable?.showsDefaultTool === true,
   toolTurnCarriesReasoning: out.toolTurnNoBadRequest === true,
   usageChartAndTable: out.usage?.chart >= 1 && out.usage?.orgRow === true && out.usage?.table === true,
   formOpensPlanAndCancelIsClean: out.form?.shown >= 1 && out.form?.hasFormAction === true && out.formOpensPlan === true,

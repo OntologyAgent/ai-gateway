@@ -45,7 +45,7 @@ export function AppShell({ session }: { session: Session }) {
   const chatAllowed = permissions.actions.includes("chat.use");
 
   return (
-    <PermissionsProvider permissions={permissions}>
+    <PermissionsProvider permissions={permissions} accountId={session.account?.id ?? null}>
       <SidebarProvider
         defaultOpen
         style={{ ["--sidebar-width" as string]: "250px" }}

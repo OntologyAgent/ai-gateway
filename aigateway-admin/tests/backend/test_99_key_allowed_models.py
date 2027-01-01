@@ -703,7 +703,7 @@ class KeyAllowedModelsTests(PortalTestBase):
         for actions in (page_actions, chat_actions):
             self.assertIn("限制密钥可用模型", actions["key.write"])
             self.assertIn("不含限制密钥可用模型", actions["model_catalog.write"])
-            self.assertNotIn("限制密钥可用模型", actions["key.revoke"])
+            self.assertNotIn("限制密钥可用模型", actions["key.read"])
             self.assertEqual(actions["key.write"], perm.ACTION_META["key.write"]["label"])
             self.assertEqual(
                 actions["model_catalog.write"], perm.ACTION_META["model_catalog.write"]["label"]

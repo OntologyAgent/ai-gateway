@@ -945,6 +945,13 @@ async fn allowed_models_limit_requests_and_model_list_and_take_effect_without_re
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
         .mount(&up)
         .await;
+    // wiremock 0.6.5 的 reset() 会同时卸载已挂载 mock 并清空请求记录；每次 reset 后需重新挂载 200 mock。
+    async fn remount_ok(up: &wiremock::MockServer) {
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+            .mount(up)
+            .await;
+    }
     let registry = build_registry(&base, false).await;
     let keys = build_keys(Some(r#"["g2"]"#)).await;
     let usage = TempFile::new("agw-gov-usage-allowed-models");
@@ -952,12 +959,14 @@ async fn allowed_models_limit_requests_and_model_list_and_take_effect_without_re
 
     // 名单内 g2 放行，且上游确实收到请求
     up.reset().await;
+    remount_ok(&up).await;
     let ok = messages(&gw, KEY, "g2").await;
     assert_eq!(ok.status(), 200);
     assert_eq!(up.received_requests().await.expect("recorded").len(), 1);
 
     // 名单外已发布 g4：与不存在模型返回一致的不存在结果，不泄露存在性，上游零请求
     up.reset().await;
+    remount_ok(&up).await;
     let denied = messages(&gw, KEY, "g4").await;
     let denied_status = denied.status().as_u16();
     let denied_body: serde_json::Value = denied.json().await.expect("denied json");
@@ -1006,6 +1015,7 @@ async fn allowed_models_limit_requests_and_model_list_and_take_effect_without_re
         .expect("set g4");
     pool.close().await;
     up.reset().await;
+    remount_ok(&up).await;
     assert_eq!(messages(&gw, KEY, "g4").await.status(), 200);
     assert_eq!(messages(&gw, KEY, "g2").await.status(), 404);
     assert_eq!(up.received_requests().await.expect("recorded").len(), 1);

@@ -1841,13 +1841,13 @@ async fn allowed_models_wildcard_is_stored_raw_cleared_and_legacy_column_rejects
         key_text(&keys, &id, "allowed_models").await.as_deref(),
         Some(r#"["*"]"#)
     );
-    let change = &applied.changes[0];
+    let set_change = &applied.changes[0];
     assert_eq!(
-        change.before.as_ref().unwrap()["allowed_models"],
+        set_change.before.as_ref().unwrap()["allowed_models"],
         serde_json::json!(["*", "m-alpha"])
     );
     assert_eq!(
-        change.after.as_ref().unwrap()["allowed_models"],
+        set_change.after.as_ref().unwrap()["allowed_models"],
         serde_json::json!(["*"])
     );
     let audit = audit_column(&registry, "c_99_set_wild", "changes_json").await;

@@ -267,9 +267,20 @@ pub async fn maybe_run() -> Option<i32> {
         } else {
             missing.join("、")
         };
+        // #270：封禁/解封要读新身份模型判定状态，缺表缺列时给出迁移入口（其余变更保持原文案）。
+        let needs_key_status = store == "身份库"
+            && doc
+                .ops
+                .iter()
+                .any(|op| matches!(op, Op::KeyBlock { .. } | Op::KeyUnblock { .. }));
+        let migrate_hint = if needs_key_status {
+            "；先运行 admin migrate --keys <path> 补齐"
+        } else {
+            ""
+        };
         let mut report = Report::empty(if plan_only { "plan" } else { "apply" }, &doc.change_id);
         report.errors.push(format!(
-            "{store}结构与本二进制不匹配，已禁止写入（缺：{missing}）"
+            "{store}结构与本二进制不匹配，已禁止写入（缺：{missing}）{migrate_hint}"
         ));
         report.write_blocked = Some("schema_mismatch".into());
         report.exit_code = 4;

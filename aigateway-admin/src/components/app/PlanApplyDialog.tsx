@@ -11,6 +11,7 @@ import { reloadGatewayState } from "@/lib/gateway-store";
 import { rebuildUsageDaily } from "@/lib/usage";
 import {
   applyChange,
+  errorTextOf,
   planChange,
   reauthForChange,
   type ChangeImpactInfo,
@@ -186,8 +187,18 @@ export function PlanApplyDialog({
       // 未生效不算已应用：不推进多段队列，留在确认卡内显示失败原因供重试
       if (result.exit_code !== 0) {
         if (handedOver) onOpenChange(false);
-        const errors = result.report?.errors?.join("；") || result.detail || "退出码 " + result.exit_code;
-        return { ok: false, failure: "未生效（退出码 " + result.exit_code + "）：" + errors, reload: result.reload };
+        const errors =
+          result.report?.errors?.join("；") ||
+          (result.detail
+            ? result.detail
+            : typeof result.exit_code === "number"
+              ? "退出码 " + result.exit_code
+              : errorTextOf(result, 0));
+        const failure =
+          typeof result.exit_code === "number"
+            ? "未生效（退出码 " + result.exit_code + "）：" + errors
+            : "未生效：" + errors;
+        return { ok: false, failure, reload: result.reload };
       }
       // 重放与中断补完的提示由 apply 响应带回（预览报告没有 notes），结果卡按这份报告展示
       const notes = result.report?.notes ?? [];

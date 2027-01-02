@@ -36,16 +36,28 @@ UPDATED_CONTACT_NAME = "李四（测试联系人）"
 UPDATED_CONTACT_EMAIL = "lisi-199@example.com"
 LEGACY_BAD_EMAIL = "legacy@@bad"
 
+# #544 C-6：组织目录入口改用完整 missing_identity_model 检查（7 表 + virtual_keys 归属列），
+# 原先只建 2 张身份表的精简夹具补全到与当前结构一致的必需表/列，保留本文件目录 200 的验证语义；
+# OLD_ORGS_DDL 仍用于「缺联系人列旧库」预填用例（不经过组织目录入口），故意保持缺列。
 FULL_ORGS_DDL = (
     "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, "
     "enabled INTEGER NOT NULL, name TEXT, cost_center TEXT, contact_name TEXT, contact_email TEXT, models TEXT);"
+    "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, kind TEXT NOT NULL, login_name TEXT, "
+    "display_name TEXT, enabled INTEGER NOT NULL, status TEXT NOT NULL);"
     "CREATE TABLE organization_memberships (user_id TEXT NOT NULL, organization_id TEXT NOT NULL, "
     "user_role TEXT NOT NULL DEFAULT 'org_member', enabled INTEGER NOT NULL DEFAULT 1, "
     "PRIMARY KEY (user_id, organization_id));"
     "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, organization_id TEXT, "
     "name TEXT, team_alias TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1);"
+    "CREATE TABLE team_memberships (team_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user', "
+    "enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (team_id, user_id));"
+    "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, team_id TEXT, project_alias TEXT, "
+    "name TEXT, description TEXT, enabled INTEGER NOT NULL DEFAULT 1);"
+    "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT, enabled INTEGER NOT NULL DEFAULT 1, "
+    "kill_switch INTEGER NOT NULL DEFAULT 0);"
     "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_hash TEXT NOT NULL, "
-    "enabled INTEGER NOT NULL, organization_id TEXT, team_id TEXT);"
+    "enabled INTEGER NOT NULL, organization_id TEXT, team_id TEXT, user_id TEXT, project_id TEXT, agent_id TEXT, "
+    "is_service_account INTEGER NOT NULL DEFAULT 0);"
 )
 
 OLD_ORGS_DDL = (

@@ -73,10 +73,8 @@ def _plan_form_errors(body: dict, ops: list) -> list[dict]:
 _USER_WRITE_OPS = ("user.upsert", "user.disable", "user.enable")
 
 
-def _user_write_identity_problem(main, ops: list) -> JSONResponse | None:
-    """老库身份模型未就绪时，用户写操作在管理面写前即拒绝并给迁移提示（#137）。"""
-    if not any(isinstance(op, dict) and op.get("op") in _USER_WRITE_OPS for op in ops):
-        return None
+def _identity_model_not_ready_problem(main) -> JSONResponse | None:
+    """身份库新身份模型表/列未就绪时返回既有 503 与迁移提示（读接口、用户写前与密钥写前同口径）。"""
     detail_prefix = "身份库还没有新身份模型表/列"
     if not main.KEYS_DB or not Path(main.KEYS_DB).exists():
         return JSONResponse(
@@ -111,6 +109,13 @@ def _user_write_identity_problem(main, ops: list) -> JSONResponse | None:
         },
         status_code=503,
     )
+
+
+def _user_write_identity_problem(main, ops: list) -> JSONResponse | None:
+    """老库身份模型未就绪时，用户写操作在管理面写前即拒绝并给迁移提示（#137）。"""
+    if not any(isinstance(op, dict) and op.get("op") in _USER_WRITE_OPS for op in ops):
+        return None
+    return _identity_model_not_ready_problem(main)
 
 
 @router.post("/api/change/plan")

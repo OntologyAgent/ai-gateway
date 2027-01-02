@@ -1089,15 +1089,17 @@ function isMainModule() {
 function main() {
   try {
     const { status, stdoutLines } = runChecker(process.cwd());
-    for (const line of stdoutLines) console.log(line);
-    process.exit(status);
+    // 用 exitCode 让 stdout 写完再自然退出；console.log 后立即 process.exit 会在管道下截断输出
+    if (stdoutLines.length > 0) process.stdout.write(`${stdoutLines.join("\n")}\n`);
+    process.exitCode = status;
   } catch (error) {
     if (error instanceof CheckerError) {
       console.error(`[check-time-assumptions] ${error.message}`);
-      process.exit(2);
+      process.exitCode = 2;
+      return;
     }
     console.error(`[check-time-assumptions] 内部错误：${error && error.stack ? error.stack : error}`);
-    process.exit(2);
+    process.exitCode = 2;
   }
 }
 

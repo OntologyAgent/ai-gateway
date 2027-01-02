@@ -230,6 +230,13 @@ def _scope_problem(
     org_ids = set(scope.get("org_ids") or ([scope["org_id"]] if scope.get("org_id") else []))
     if scope.get("invalid") or not org_ids:
         return main._forbidden(None, "组织成员关系无效或缺失，不能执行写入。", reason="no_binding")
+    # #101 Q3：绑定角色在旧身份库上提交密钥写时，写前失败关闭 503 并给迁移提示（detail 同读接口与用户写前）。
+    if any(isinstance(op, dict) and str(op.get("op") or "").startswith("key.") for op in ops):
+        from server.system.change_routes import _identity_model_not_ready_problem
+
+        problem = _identity_model_not_ready_problem(main)
+        if problem is not None:
+            return problem
     org_id = str(scope.get("org_id") or next(iter(org_ids)))
     account_id = str(ctx.get("account_id") or "")
     is_org_admin = role == "org_admin"
@@ -317,6 +324,48 @@ def _scope_problem(
             return deny("缺少用户 id。")
         return None
 
+    def check_key_create_target(op: dict, team_id: str, explicit_org: str) -> JSONResponse | None:
+        """#101 Q2：绑定角色签发密钥前校验用户/项目目标范围与归属；范围外与不存在统一固定文案。
+
+        只校验记录是否存在：记录存在但停用（成员关系/用户/组织/团队/项目停用）仍交网关给可读原因。
+        """
+        user_id = str(op.get("user_id") or "")
+        project_id = str(op.get("project_id") or "")
+        if user_id:
+            target_org = explicit_org
+            if team_id:
+                team_rows = _keys_rows(main, "SELECT organization_id FROM teams WHERE id = ?", (team_id,))
+                if team_rows is None:
+                    return deny("身份库读不了，无法校验目标用户范围。")
+                if not target_org and team_rows:
+                    target_org = str(team_rows[0]["organization_id"] or "")
+                team_member = _keys_rows(
+                    main,
+                    "SELECT enabled FROM team_memberships WHERE team_id = ? AND user_id = ?",
+                    (team_id, user_id),
+                )
+                if team_member is None:
+                    return deny("身份库读不了，无法校验目标用户范围。")
+                if not team_member:
+                    return deny("用户不存在或不属于所选团队。")
+            if target_org:
+                member = _keys_rows(
+                    main,
+                    "SELECT enabled FROM organization_memberships WHERE organization_id = ? AND user_id = ?",
+                    (target_org, user_id),
+                )
+                if member is None:
+                    return deny("身份库读不了，无法校验目标用户范围。")
+                if not member:
+                    return deny("用户不存在或不属于所选团队。" if team_id else "用户不存在或不属于所选组织。")
+        if project_id and team_id:
+            project_rows = _keys_rows(main, "SELECT team_id FROM projects WHERE id = ?", (project_id,))
+            if project_rows is None:
+                return deny("身份库读不了，无法校验项目范围。")
+            if not project_rows or str(project_rows[0]["team_id"] or "") != team_id:
+                return deny("项目不存在或不属于所选团队。")
+        return None
+
     def check_key(op: dict) -> JSONResponse | None:
         if not isinstance(op, dict):
             return deny("操作形状不合法。")
@@ -333,21 +382,19 @@ def _scope_problem(
                     )
                     if rows is None:
                         return deny("身份库读不了，无法校验团队范围。")
-                    if rows and rows[0]["organization_id"] in admin_org_ids:
-                        return None
-                    if team_id in admin_team_ids:
-                        return None
-                    return deny("只能签发所属组织下的团队密钥。")
-                if not explicit_org:
-                    return deny("组织管理员签发个人或 Agent 密钥必须指定所属组织。")
-                if explicit_org in admin_org_ids:
-                    return None
-                return deny("不能签发到其他组织的密钥。")
-            if not team_id:
-                return deny("团队管理员只能签发归属本团队的密钥。")
-            if team_id not in admin_team_ids:
-                return deny("只能管理自己担任管理员的团队密钥。")
-            return None
+                    if not (rows and rows[0]["organization_id"] in admin_org_ids) and team_id not in admin_team_ids:
+                        return deny("只能签发所属组织下的团队密钥。")
+                else:
+                    if not explicit_org:
+                        return deny("组织管理员签发个人或 Agent 密钥必须指定所属组织。")
+                    if explicit_org not in admin_org_ids:
+                        return deny("不能签发到其他组织的密钥。")
+            else:
+                if not team_id:
+                    return deny("团队管理员只能签发归属本团队的密钥。")
+                if team_id not in admin_team_ids:
+                    return deny("只能管理自己担任管理员的团队密钥。")
+            return check_key_create_target(op, team_id, explicit_org)
         key_id = str(op.get("id") or "")
         if not key_id:
             return deny("缺少密钥 id。")

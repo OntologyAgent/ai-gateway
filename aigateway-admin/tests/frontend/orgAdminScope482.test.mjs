@@ -419,11 +419,25 @@ test("AC-2 AC-4 密钥入口判定：平台超管/组织管理员范围或 manag
   assert.deepEqual(keyFormGrantTypes(T("org_member", { managedTeamIds: [] })), []);
   assert.deepEqual(keyFormGrantTypes(T("org_admin", { adminOrgIds: [] })), []);
 
-  const teams = [{ id: "tm-a" }, { id: "tm-a2" }, { id: "tm-b" }];
+  // #101 Q6②：团队夹具补组织归属；组织管理员按「团队所属组织 ∈ adminOrgIds 或团队 id ∈ managedTeamIds」过滤。
+  const teams = [
+    { id: "tm-a", organization_id: "org-a" },
+    { id: "tm-a2", organization_id: "org-a" },
+    { id: "tm-b", organization_id: "org-b" },
+  ];
   assert.deepEqual(keyFormTeamOptions(T("platform_admin"), teams), teams);
-  assert.deepEqual(keyFormTeamOptions(T("org_admin", { adminOrgIds: ["org-a"] }), teams), teams);
-  assert.deepEqual(keyFormTeamOptions(T("org_member", { managedTeamIds: ["tm-b"] }), teams), [{ id: "tm-b" }]);
-  assert.deepEqual(keyFormTeamOptions(T("internal_member", { managedTeamIds: ["tm-b"] }), teams), [{ id: "tm-b" }]);
+  assert.deepEqual(
+    keyFormTeamOptions(T("org_admin", { adminOrgIds: ["org-a"] }), teams),
+    [teams[0], teams[1]],
+    "组织管理员签发团队选项只列管理组织团队（#101 Q6）"
+  );
+  assert.deepEqual(
+    keyFormTeamOptions(T("org_admin", { adminOrgIds: ["org-a"], managedTeamIds: ["tm-b"] }), teams),
+    teams,
+    "混合角色组织管理员管理的跨组织团队仍列（#101 Q6）"
+  );
+  assert.deepEqual(keyFormTeamOptions(T("org_member", { managedTeamIds: ["tm-b"] }), teams), [teams[2]]);
+  assert.deepEqual(keyFormTeamOptions(T("internal_member", { managedTeamIds: ["tm-b"] }), teams), [teams[2]]);
   assert.deepEqual(keyFormTeamOptions(T("org_member", { managedTeamIds: [] }), teams), []);
 
   const keysPage = readSource("pages/Keys.tsx");
@@ -448,7 +462,7 @@ test("AC-2 AC-4 密钥入口判定：平台超管/组织管理员范围或 manag
   const keyForm = readSource("components/app/KeyFormSheet.tsx");
   assert.match(keyForm, /keyFormGrantTypes\(permissions\)/, "签发表单归属类型按能力限定");
   assert.match(keyForm, /keyFormTeamOptions\(permissions,\s*teams\)/, "签发表单团队选项限管理团队");
-  assert.match(keyForm, /scopedOrgOptions\(permissions,\s*orgs\)/, "签发表单组织选项按 adminOrgIds 限定");
+  assert.match(keyForm, /(?:scopedOrgOptions|keyFormOrgOptions)\(permissions,\s*orgs\)/, "签发表单组织选项按 adminOrgIds 限定（#101 Q6 复用/封装同口径）");
   assert.match(keyForm, /GRANT_TYPES:\s*GrantType\[\]\s*=\s*\["personal",\s*"team_member",\s*"service_account",\s*"agent"\]/, "保留四类归属常量供类型推导");
   assert.match(keyForm, /GRANT_TYPES\.filter\(/, "按可签发能力过滤归属类型");
 });
@@ -776,7 +790,19 @@ test("AC-2 AC-4 嵌套 enabled 数值 1/0 回归：写范围推导与团队管�
   assert.equal(canManageKey(orgAdminA, "org-a", null), true, "本组织个人/Agent 密钥行可管理");
   assert.equal(canManageKey(orgAdminA, "org-b", "tm-b"), false, "非管理组织密钥行不显示写入口");
   assert.deepEqual(keyFormGrantTypes(orgAdminA), ["personal", "team_member", "service_account", "agent"], "组织管理员签发表单四类归属可用");
-  assert.deepEqual(keyFormTeamOptions(orgAdminA, [{ id: "tm-a" }, { id: "tm-b" }]), [{ id: "tm-a" }, { id: "tm-b" }], "组织管理员签发团队选项全量");
+  assert.deepEqual(
+    keyFormTeamOptions(orgAdminA, [{ id: "tm-a", organization_id: "org-a" }, { id: "tm-b", organization_id: "org-b" }]),
+    [{ id: "tm-a", organization_id: "org-a" }],
+    "组织管理员签发团队选项只列管理组织团队（#101 Q6）"
+  );
+  assert.deepEqual(
+    keyFormTeamOptions(
+      { ...orgAdminA, managedTeamIds: ["tm-b"] },
+      [{ id: "tm-a", organization_id: "org-a" }, { id: "tm-b", organization_id: "org-b" }]
+    ),
+    [{ id: "tm-a", organization_id: "org-a" }, { id: "tm-b", organization_id: "org-b" }],
+    "混合角色管理团队仍列（#101 Q6）"
+  );
   assert.deepEqual(scopedOrgOptions(orgAdminA, [{ id: "org-a" }, { id: "org-b" }]), [{ id: "org-a" }], "组织选项只列管理组织");
   assert.equal(canManageTeamMembers(orgAdminA, teamCtx({ teamOrgId: "org-a" })), true, "本组织团队成员写入口可见");
   assert.equal(canManageTeamInvites(orgAdminA, teamCtx({ teamOrgId: "org-a" })), true, "本组织团队邀请入口可见");

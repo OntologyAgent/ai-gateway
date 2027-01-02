@@ -28,10 +28,6 @@ from server.usage.key_query import (
 )
 
 _ORG_OPTIONAL_COLUMNS = ("name", "cost_center", "contact_name", "contact_email", "models")
-_DIRECTORY_TABLES = {
-    "organization_memberships": ("user_id", "organization_id", "enabled"),
-    "teams": ("id", "organization_id"),
-}
 
 
 class OrgViewError(Exception):
@@ -54,19 +50,8 @@ def _not_ready_message(missing: list[str]) -> str:
     return "身份库还没有新身份模型表/列（缺：" + "、".join(missing) + "），先运行 admin migrate --keys <path> 补齐"
 
 
-def _check_directory_ready(main, conn: sqlite3.Connection) -> None:
-    """目录读取所需的新身份模型表：缺表按旧库统一失败关闭（FULL 精简夹具保留可用）。"""
-    missing = []
-    for table, columns in _DIRECTORY_TABLES.items():
-        present = set(main._optional_columns(conn, table, columns))
-        if not set(columns).issubset(present):
-            missing.append(table)
-    if missing:
-        full_missing = _missing_identity_model(main, conn) or missing
-        raise OrgViewError("identity_model_not_ready", _not_ready_message(full_missing))
-
-
 def _check_detail_ready(main, conn: sqlite3.Connection) -> None:
+    """完整身份模型就绪检查（#250/#544）：目录与详情共用，缺任一必需表/列即失败关闭。"""
     missing = _missing_identity_model(main, conn)
     if missing:
         raise OrgViewError("identity_model_not_ready", _not_ready_message(missing))
@@ -158,47 +143,6 @@ def _detail_usage(main, org_id: str) -> dict[str, Any]:
     return {"status": "ok", "reason": None, "reason_text": None, **data}
 
 
-_STATUS_KEY_COLUMNS = ("tenant_id", "enabled", "user_id", "organization_id", "team_id", "project_id", "agent_id", "is_service_account")
-
-
-def _directory_key_counts(main, scope, conn: sqlite3.Connection):
-    """目录密钥合计与启用中计数：可见密钥总数与 status == "active" 数（#250 统一口径）。
-
-    精简/旧库夹具缺状态推导所需的身份表或归属列时（目录表本身已由 _check_directory_ready 把关），
-    沿用既有兜底，不让组织目录因缺可选身份表整体不可用；受限角色仍失败关闭。
-    """
-    present = set(main._optional_columns(conn, "virtual_keys", _STATUS_KEY_COLUMNS))
-    if set(_STATUS_KEY_COLUMNS).issubset(present) and main._load_key_status_maps(conn) is not None:
-        from server.usage import routes as usage_routes
-
-        return usage_routes._visible_org_key_counts(main, scope, conn)
-    if not scope.get("unrestricted"):
-        raise OrgViewError("identity_model_not_ready", _not_ready_message(_missing_identity_model(main, conn) or ["virtual_keys"]))
-    cols = set(
-        main._optional_columns(
-            conn,
-            "virtual_keys",
-            ("id", "enabled", "organization_id", "team_id", "project_id", "expires_at"),
-        )
-    )
-    if not {"enabled", "organization_id", "team_id"}.issubset(cols):
-        return {}
-    fragment, expiry_args = main._not_expired(conn, "k", datetime.now(timezone.utc))
-    rows = conn.execute(
-        "SELECT COALESCE(k.organization_id, t.organization_id) AS org_id, COUNT(*) AS n, "
-        "SUM(CASE WHEN k.enabled = 1 AND o.enabled = 1 AND " + fragment + " THEN 1 ELSE 0 END) AS enabled_n "
-        "FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id "
-        "JOIN organizations o ON o.id = COALESCE(k.organization_id, t.organization_id) "
-        "GROUP BY COALESCE(k.organization_id, t.organization_id)",
-        expiry_args,
-    ).fetchall()
-    return {
-        str(row["org_id"]): (int(row["n"] or 0), int(row["enabled_n"] or 0))
-        for row in rows
-        if row["org_id"]
-    }
-
-
 def build_org_directory(main, scope: dict[str, Any]) -> list[dict[str, Any]]:
     """构建组织目录（已按绑定范围裁剪）：每行带成员/密钥/团队/项目计数、用量与配额状态。"""
     if not main.KEYS_DB or not Path(main.KEYS_DB).exists():
@@ -206,7 +150,8 @@ def build_org_directory(main, scope: dict[str, Any]) -> list[dict[str, Any]]:
     try:
         conn = _connect_keys(main)
         try:
-            _check_directory_ready(main, conn)
+            # 任何查询、范围裁剪与空结果返回之前先做完整就绪检查（#544），旧库统一失败关闭。
+            _check_detail_ready(main, conn)
             optional = main._optional_columns(conn, "organizations", _ORG_OPTIONAL_COLUMNS)
             org_rows = [
                 dict(row)
@@ -247,7 +192,9 @@ def build_org_directory(main, scope: dict[str, Any]) -> list[dict[str, Any]]:
             if not visible_orgs:
                 return []
             visible_ids = [str(row["id"]) for row in visible_orgs]
-            key_counts = _directory_key_counts(main, scope, conn)
+            from server.usage import routes as usage_routes
+
+            key_counts = usage_routes._visible_org_key_counts(main, scope, conn)
         finally:
             conn.close()
     except OrgViewError:

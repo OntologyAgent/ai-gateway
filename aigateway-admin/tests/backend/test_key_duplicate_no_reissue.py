@@ -102,23 +102,29 @@ class KeyDuplicateNoReissueTests(unittest.IsolatedAsyncioTestCase):
 
         conn = sqlite3.connect(self.keys)
         conn.executescript(
+            # #101 Q3：绑定角色密钥写前要求完整新身份模型表/列；夹具补齐 users/memberships/teams/projects/agents 必需列，
+            # 保持本用例只验证跨绑定范围拒绝与二次验证零变化。
             "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT, enabled INTEGER, name TEXT);"
-            "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT, enabled INTEGER, status TEXT);"
-            "CREATE TABLE organization_memberships (user_id TEXT, organization_id TEXT, enabled INTEGER,"
+            "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT, login_name TEXT, display_name TEXT,"
+            " enabled INTEGER, status TEXT);"
+            "CREATE TABLE organization_memberships (user_id TEXT, organization_id TEXT, user_role TEXT, enabled INTEGER,"
             " PRIMARY KEY (user_id, organization_id));"
-            "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT, organization_id TEXT, enabled INTEGER);"
-            "CREATE TABLE team_memberships (team_id TEXT, user_id TEXT, enabled INTEGER,"
+            "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT, organization_id TEXT, name TEXT, team_alias TEXT,"
+            " description TEXT, enabled INTEGER);"
+            "CREATE TABLE team_memberships (team_id TEXT, user_id TEXT, role TEXT, enabled INTEGER,"
             " PRIMARY KEY (team_id, user_id));"
-            "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT, team_id TEXT, enabled INTEGER);"
-            "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT, enabled INTEGER, kill_switch INTEGER DEFAULT 0);"
+            "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT, team_id TEXT, project_alias TEXT, name TEXT,"
+            " description TEXT, enabled INTEGER);"
+            "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT, name TEXT, enabled INTEGER,"
+            " kill_switch INTEGER DEFAULT 0);"
             "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT, key_hash TEXT, enabled INTEGER,"
             " expires_at TEXT, key_prefix TEXT, created_at TEXT, user_id TEXT, organization_id TEXT, team_id TEXT,"
             " project_id TEXT, agent_id TEXT, is_service_account INTEGER DEFAULT 0);"
             "CREATE TABLE dictionary_entries (kind TEXT, id TEXT, tenant_id TEXT, name TEXT, enabled INTEGER);"
             "INSERT INTO organizations VALUES ('org-a','t1','internal',1,'研发');"
             "INSERT INTO organizations VALUES ('org-b','t1','external',1,'外部');"
-            "INSERT INTO users VALUES ('sub-1','t1',1,'active');"
-            "INSERT INTO organization_memberships VALUES ('sub-1','org-a',1);"
+            "INSERT INTO users VALUES ('sub-1','t1','internal','sub-1','sub-1',1,'active');"
+            "INSERT INTO organization_memberships VALUES ('sub-1','org-a','org_member',1);"
             "INSERT INTO teams (id, tenant_id, organization_id, enabled) VALUES ('tm-a','t1','org-a',1);"
             "INSERT INTO teams (id, tenant_id, organization_id, enabled) VALUES ('tm-b','t1','org-b',1);"
         )

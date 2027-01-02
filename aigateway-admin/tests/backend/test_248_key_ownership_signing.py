@@ -733,13 +733,30 @@ class KeyOwnershipSigningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._key_rows(), keys_after)
         self.assertEqual(self._audit_rows(), audit_after)
 
-        # 团队管理员带本团队 + 他团队项目：管理面范围允许，共享网关校验拒绝项目不同团队（Rust 测试覆盖）
-        self.assertIsNone(
-            main._check_ops_permission(
-                self.ctx,
-                [{"op": "key.create", "user_id": "u-a", "team_id": "tm-a", "organization_id": "o-a", "project_id": "p-b"}],
-            )
+        # #101 Q2 收紧：团队管理员带本团队 + 他团队项目，管理面目标范围前置校验直接拒绝固定文案，
+        # 不再放行到网关；他团队项目与不存在项目同 403 同响应体（不泄露存在性，零变化）。
+        # 网关项目团队校验仍由 Rust 测试与平台超管路径覆盖。
+        denied_row = main._check_ops_permission(
+            self.ctx,
+            [{"op": "key.create", "user_id": "u-a", "team_id": "tm-a", "organization_id": "o-a", "project_id": "p-b"}],
         )
+        self.assertIsNotNone(denied_row, "团队管理员带他团队项目应在管理面被拒")
+        self.assertEqual(denied_row.status_code, 403)
+        denied_body = json.loads(denied_row.body)
+        self.assertEqual(
+            (denied_body.get("error"), denied_body.get("reason"), denied_body.get("action"), denied_body.get("message")),
+            ("forbidden", "out_of_scope", "key.write", "项目不存在或不属于所选团队。"),
+        )
+        ghost_row = main._check_ops_permission(
+            self.ctx,
+            [{"op": "key.create", "user_id": "u-a", "team_id": "tm-a", "organization_id": "o-a", "project_id": "p-ghost-248"}],
+        )
+        self.assertIsNotNone(ghost_row)
+        self.assertEqual(ghost_row.status_code, 403)
+        self.assertEqual(json.loads(ghost_row.body), denied_body, "他团队项目与不存在项目同 403 同响应体")
+        self.assertNotIn("p-b", json.dumps(denied_body, ensure_ascii=False))
+        self.assertEqual(self._key_rows(), keys_after)
+        self.assertEqual(self._audit_rows(), audit_after)
 
     async def test_ac4_no_key_write_roles_rejected_zero_change(self):
         keys_before = self._key_rows()

@@ -13,16 +13,18 @@ import {
   allowedModelsDetailText,
   fetchKeyDetail,
   fmtTimeShort,
+  keyBlockControl,
   keyStatusHint,
   keyStatusText,
   keyStatusTone,
   keyTypeOf,
   keyTypeText,
+  resolveExpirySupported,
   usageUnavailableWhy,
   type KeyDetailPayload,
 } from "@/lib/keys";
 import { canManageKey, useCan, usePermissions } from "@/lib/permissions";
-import { fetchGatewaySchema } from "@/lib/gateway";
+import { fetchGatewaySchema, type GatewaySchemaState } from "@/lib/gateway";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; deleting?: boolean };
 
@@ -36,7 +38,8 @@ export function KeyDetail() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
   const [editOpen, setEditOpen] = useState(false);
-  const [expirySupported, setExpirySupported] = useState<boolean | null>(null);
+  // 探测被拒/失败时不误报缺列，回退按当前密钥行 expires_at 推断
+  const [schemaState, setSchemaState] = useState<GatewaySchemaState | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
 
   const load = useCallback(() => {
@@ -50,8 +53,8 @@ export function KeyDetail() {
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
     fetchGatewaySchema()
-      .then((state) => setExpirySupported(state.kind === "ok" && state.info.keys?.gateway_sees?.expires_at === true))
-      .catch(() => setExpirySupported(false));
+      .then((state) => setSchemaState(state))
+      .catch(() => setSchemaState({ kind: "unreachable", detail: "network" }));
   }, []);
 
   if (loading && !data) return <TableState kind="loading" title="读取密钥详情…" />;
@@ -78,16 +81,18 @@ export function KeyDetail() {
     );
   }
   const { key } = data;
+  const expirySupported = resolveExpirySupported(schemaState, [key]);
   const canWrite = can("key.write") && canManageKey(permissions, key.organization_id || key.org_id, key.team_id);
   const usageWhy = data.usage && !data.usage.available ? (usageUnavailableWhy[data.usage.reason ?? ""] ?? "用量库不可用") : null;
   const label = key.key_prefix ? key.key_prefix + "…" : key.id;
+  const blockControl = keyBlockControl(key);
   const revoke = () => setPending({
     title: "吊销密钥 " + label,
     ops: [{ op: "key.revoke", id: key.id }],
   });
   const toggleBlocked = () => setPending({
-    title: (key.blocked ? "解封密钥 " : "封禁密钥 ") + label,
-    ops: [{ op: key.blocked ? "key.unblock" : "key.block", id: key.id }],
+    title: (blockControl.op === "key.unblock" ? "解封密钥 " : "封禁密钥 ") + label,
+    ops: [{ op: blockControl.op === "key.unblock" ? "key.unblock" : "key.block", id: key.id }],
   });
   const deleteKey = () => setPending({
     title: "删除密钥 " + label,
@@ -106,7 +111,13 @@ export function KeyDetail() {
         {canWrite ? (
           <div className="ml-auto flex items-center gap-2">
             <Button variant="outline" className="h-8.5" onClick={() => setEditOpen(true)}>编辑密钥</Button>
-            <Button variant="ghost" className="h-8.5 text-warn" disabled={!key.enabled} onClick={toggleBlocked}>{key.blocked ? "解除封禁" : "封禁"}</Button>
+            <Button
+              variant="ghost"
+              className="h-8.5 text-warn"
+              disabled={!blockControl.allowed}
+              title={blockControl.reason || undefined}
+              onClick={toggleBlocked}
+            >{blockControl.op === "key.unblock" ? "解除封禁" : "封禁"}</Button>
             <Button variant="ghost" className="h-8.5 text-warn" disabled={!key.enabled} onClick={revoke}>吊销</Button>
             <Button variant="ghost" className="h-8.5 text-warn" onClick={deleteKey}>删除</Button>
           </div>

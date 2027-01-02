@@ -114,6 +114,7 @@ import "../tests/frontend/userAuthActions138.test.mjs";
 import "../tests/frontend/keyOwnership144.test.mjs";
 import "../tests/frontend/orgAdminProtection.test.mjs";
 import "../tests/frontend/orgOverview480.test.mjs";
+import "../tests/frontend/teamDirectory483.test.mjs";
 import "../tests/frontend/teamLifecycle484.test.mjs";
 import "../tests/frontend/usageIdentityAttribution.test.mjs";
 import "../tests/frontend/orgDelete481.test.mjs";

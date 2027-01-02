@@ -105,6 +105,7 @@ export function TeamDetail() {
   if (loading && !data) return <TableState kind="loading" title="读取团队详情…" />;
   if (error || !data) return (<TableState kind="error" title={errorTitle} description={errorDescription} detail={error?.message ?? errorDescription} onRetry={load} />);
   const { team } = data;
+  const orgLabel = team.organization_name || team.organization_id || "独立团队";
   const canWriteTeam = canManageTeam(permissions);
   const canManageMembers = canManageTeamMembers(permissions, {
     teamEnabled: team.enabled,
@@ -144,7 +145,7 @@ export function TeamDetail() {
         <div>
           <Link to="/teams" className="text-[length:var(--text-table)] text-muted-foreground hover:text-primary">← 返回团队列表</Link>
           <h1 className="mt-1.5 mb-1 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">{team.name || team.team_alias || team.id}</h1>
-          <p className="font-mono text-[length:var(--text-table)] text-faint">{team.id} · {team.organization_id ?? "独立团队"} · {team.enabled ? "启用中" : "已停用"}{team.models && team.models.length > 0 ? " · 模型限制：" + team.models.join("、") : ""}</p>
+          <p className="font-mono text-[length:var(--text-table)] text-faint">{team.id} · {orgLabel} · {team.enabled ? "启用中" : "已停用"}{team.models && team.models.length > 0 ? " · 模型限制：" + team.models.join("、") : ""}</p>
         </div>
         <div className="ml-auto flex items-center gap-2">
           {canWriteTeam ? (
@@ -162,7 +163,7 @@ export function TeamDetail() {
         <MetricCard label="成员" value={String(data.members.length)} hint="团队成员关系" />
         <MetricCard label="项目" value={String(data.projects.length)} hint="团队下的项目" />
         <MetricCard label="团队密钥" value={String(data.keys.length)} hint="team_id 归属本团队的密钥" />
-        <MetricCard label="所属组织" value={team.organization_id ?? "独立"} hint="团队可独立或挂一个组织" />
+        <MetricCard label="所属组织" value={orgLabel} hint="团队可独立或挂一个组织" />
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -207,6 +208,46 @@ export function TeamDetail() {
                         </>
                       ) : null}
                     </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[length:var(--text-caption)] text-muted-foreground">
+                    {member.spend_state === "unavailable" ? (
+                      <span>花费暂时无法计算</span>
+                    ) : (
+                      <span>
+                        花费 {formatMicrosAmount(member.spend_micros ?? 0, "USD")}（周期 {member.spend_period || "month"}）
+                        {member.unpriced_tokens > 0 ? ` · 未计价令牌 ${member.unpriced_tokens}（未计入估算）` : ""}
+                      </span>
+                    )}
+                    {member.budget_state === "unconfigured" ? (
+                      <span>未配置预算</span>
+                    ) : member.budget_state === "unavailable" ? (
+                      <span>预算暂时无法读取</span>
+                    ) : member.budget ? (
+                      <span>
+                        预算：请求 {quotaLimitText(member.budget.max_requests)} · 令牌 {quotaLimitText(member.budget.max_tokens)} · 金额{" "}
+                        {member.budget.max_amount_micros === null
+                          ? "继承"
+                          : member.budget.max_amount_micros === -1
+                            ? "不限"
+                            : member.budget.max_amount_micros === 0
+                              ? "禁止"
+                              : formatMicrosAmount(member.budget.max_amount_micros, "USD")}
+                        {member.spend_state === "unavailable" ? (
+                          <> · 已用与余量暂时无法计算</>
+                        ) : (
+                          <>
+                            {" "}· 已用 请求 {member.budget.usage?.requests ?? 0} · 令牌 {member.budget.usage?.tokens ?? 0} · 金额{" "}
+                            {formatMicrosAmount(member.budget.usage?.spent_micros ?? 0, "USD")}
+                            {" "}· 余量 请求 {member.budget.remaining?.requests ?? "—"} · 令牌 {member.budget.remaining?.tokens ?? "—"} · 金额{" "}
+                            {member.budget.remaining?.spent_micros == null ? "—" : formatMicrosAmount(member.budget.remaining.spent_micros, "USD")}
+                            {member.budget.over_by && (member.budget.over_by.requests > 0 || member.budget.over_by.tokens > 0 || member.budget.over_by.spent_micros > 0) ? (
+                              <> · 超出 请求 {member.budget.over_by.requests} · 令牌 {member.budget.over_by.tokens} · 金额 {formatMicrosAmount(member.budget.over_by.spent_micros, "USD")}</>
+                            ) : null}
+                            {member.budget.used_percent !== null ? <> · 已用 {member.budget.used_percent}%</> : null}
+                          </>
+                        )}
+                      </span>
+                    ) : null}
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[length:var(--text-caption)] text-faint">
                     {memberQuotaError ? (

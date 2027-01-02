@@ -241,6 +241,7 @@ READ_TOOL_ACTIONS: dict[str, str] = {
     "organization_detail": "identity.read",
     "list_users": "user.read",
     "list_teams": "team.read",
+    "team_detail": "team.read",
     "list_projects": "project.read",
     "list_agents": "identity.read",
     "list_dictionary": "identity.read",

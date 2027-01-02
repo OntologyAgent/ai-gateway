@@ -410,12 +410,14 @@ def build_org_detail(main, scope: dict[str, Any], org_id: str) -> dict[str, Any]
                 "COALESCE(k.organization_id, t.organization_id) AS _org_id, "
                 f"({fragment}) AS _not_expired{default_project} "
                 "FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id "
-                "WHERE k.organization_id = ? OR k.team_id IN (SELECT id FROM teams WHERE organization_id = ?) "
+                # 唯一组织归属与目录计数同口径：有显式组织归属以显式为准，否则按所属团队的组织；
+                # 跨组织挂靠密钥不再因团队归属二次计入另一个组织（#480 产品经理口径）。
+                "WHERE COALESCE(k.organization_id, t.organization_id) = ? "
                 "ORDER BY k.id"
             )
             key_rows = [
                 dict(row)
-                for row in conn.execute(keys_sql, [*expiry_args, org_id, org_id]).fetchall()
+                for row in conn.execute(keys_sql, [*expiry_args, org_id]).fetchall()
             ]
             attribution_teams, attribution_projects = _attribution_maps(conn)
         finally:

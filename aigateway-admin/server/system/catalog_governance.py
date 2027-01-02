@@ -1947,17 +1947,31 @@ def filter_quotas_for_scope(main: Any, ctx: dict[str, Any], policies: list[dict[
                         ).fetchone()
                         ok = row is not None
                 elif kind == "key":
+                    # #143 K5：key 作用域策略行与 /api/keys 可见密钥同集合
+                    # （组织绑定 + 项目范围 + 管理团队；无绑定/无法证明归属失败关闭）。
                     if has_tables("virtual_keys"):
                         cols = table_columns("virtual_keys")
+                        fields = ["v.id"]
+                        for name in ("organization_id", "team_id", "project_id", "default_project_id"):
+                            if name in cols:
+                                fields.append(f"v.{name}")
                         join = ""
-                        org_expr = "NULL"
-                        if "organization_id" in cols:
-                            org_expr = "v.organization_id"
                         if "team_id" in cols and has_tables("teams"):
                             join = " LEFT JOIN teams t ON t.id = v.team_id"
-                            org_expr = "COALESCE(v.organization_id, t.organization_id)" if "organization_id" in cols else "t.organization_id"
-                        row = conn.execute(f"SELECT {org_expr} FROM virtual_keys v{join} WHERE v.id=?", (sid,)).fetchone()
-                        ok = bool(row and row[0] is not None and str(row[0]) in org_ids)
+                            if "organization_id" in cols:
+                                fields.append("COALESCE(v.organization_id, t.organization_id) AS org_id")
+                            else:
+                                fields.append("t.organization_id AS org_id")
+                        elif "organization_id" in cols:
+                            fields.append("v.organization_id AS org_id")
+                        row = conn.execute(
+                            f"SELECT {', '.join(fields)} FROM virtual_keys v{join} WHERE v.id=?",
+                            (sid,),
+                        ).fetchone()
+                        if row is not None:
+                            from server.usage.key_query import key_row_visible
+
+                            ok = key_row_visible(main, scope, dict(row))
                 elif kind == "agent":
                     if has_tables("virtual_keys") and "agent_id" in table_columns("virtual_keys"):
                         cols = table_columns("virtual_keys")

@@ -77,6 +77,71 @@ def key_row_visible(main, scope, row) -> bool:
     )
 
 
+def attribution_maps(conn) -> tuple[dict[str, str | None], dict[str, str | None]]:
+    """团队/项目到所属组织的映射，用于判断密钥行的团队/项目归属标识是否在当前可见范围。"""
+    teams = {
+        str(row["id"]): (str(row["organization_id"]) if row["organization_id"] else None)
+        for row in conn.execute("SELECT id, organization_id FROM teams").fetchall()
+    }
+    projects = {
+        str(row["id"]): (str(row["organization_id"]) if row["organization_id"] else None)
+        for row in conn.execute(
+            "SELECT p.id, t.organization_id AS organization_id "
+            "FROM projects p LEFT JOIN teams t ON t.id = p.team_id"
+        ).fetchall()
+    }
+    return teams, projects
+
+
+def mask_key_attribution(
+    main,
+    scope,
+    row: dict,
+    teams: dict[str, str | None],
+    projects: dict[str, str | None],
+) -> None:
+    """受限角色不展示可见范围外的团队/项目可识别标识（#143 AC-4）。
+
+    密钥本身是否可见与计数不变，只把不可见团队/项目对应的归属标识清空；
+    团队可见性与团队详情一致（can_see_org），项目可见性与项目列表/详情一致
+    （can_see_project_display）；平台超管保持原始展示。
+    """
+    if not isinstance(scope, dict) or scope.get("unrestricted"):
+        return
+    bindings = main.bindings_module
+    team_id = row.get("team_id")
+    project_id = row.get("project_id")
+    default_project_id = row.get("default_project_id")
+
+    def _team_visible(value: str) -> bool:
+        return value in teams and bindings.can_see_org(scope, teams.get(value))
+
+    def _project_visible(value: str) -> bool:
+        return value in projects and bindings.can_see_project_display(
+            scope, value, projects.get(value)
+        )
+
+    hidden_team = bool(team_id) and not _team_visible(str(team_id))
+    hidden_project = bool(project_id) and not _project_visible(str(project_id))
+    hidden_default_project = bool(default_project_id) and not _project_visible(
+        str(default_project_id)
+    )
+    if hidden_team:
+        row["team_id"] = None
+        if (
+            not row.get("user_id")
+            and not row.get("agent_id")
+            and str(row.get("subject_id") or "") == str(team_id)
+        ):
+            row["subject_id"] = ""
+        if "subject_name" in row and row.get("subject_kind") == "team":
+            row["subject_name"] = None
+    if hidden_project:
+        row["project_id"] = None
+    if hidden_default_project and "default_project_id" in row:
+        row["default_project_id"] = None
+
+
 def missing_identity_model(main, conn) -> list[str]:
     missing: list[str] = []
     for table, columns in _IDENTITY_TABLES.items():
@@ -223,6 +288,7 @@ def query_keys(main, scope, params: dict | None = None, *, now: datetime | None 
                     "identity_model_not_ready",
                     "身份库缺少新身份模型表，先运行 admin migrate --keys <path> 补齐",
                 )
+            teams, projects = attribution_maps(conn)
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -234,7 +300,6 @@ def query_keys(main, scope, params: dict | None = None, *, now: datetime | None 
         if "is_service_account" in r:
             r["is_service_account"] = bool(r["is_service_account"])
     rows = [r for r in rows if key_row_visible(main, scope, r)]
-    rows = [r for r in rows if _key_matches(r, filters)]
     now = now or datetime.now(timezone.utc)
     for r in rows:
         if "allowed_models" in r:
@@ -245,6 +310,9 @@ def query_keys(main, scope, params: dict | None = None, *, now: datetime | None 
         r["subject_enabled"] = None if r["subject_enabled"] is None else bool(r["subject_enabled"])
         r["org_enabled"] = None if r["org_enabled"] is None else bool(r["org_enabled"])
         r["status"] = main._new_model_key_status(r, status_maps, int(now.timestamp()))
+        # 先按可见范围脱敏归属标识，再做筛选匹配：受限角色不会凭范围外团队/项目编号命中已脱敏行
+        mask_key_attribution(main, scope, r, teams, projects)
+    rows = [r for r in rows if _key_matches(r, filters)]
     if status_filter:
         rows = [r for r in rows if r["status"] == status_filter]
     # 有创建时间的按新到旧排在前头；没有的（签发功能上线前就在库里的）按编号排在后面

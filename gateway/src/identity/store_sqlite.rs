@@ -7,18 +7,44 @@
 //! 列在才读。新归属列与 users / teams / projects / agents / 成员关系表是硬要求。
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
 use sqlx::{Row, SqlitePool};
 
+use super::adapter::{
+    OpenedStore, StartupFailure, StartupFailureKind, StartupFuture, StoreAdapter,
+};
 use super::port::{
     AgentFact, IdentityFacts, KeyFacts, KeyStore, OrgMembershipFact, OrganizationFact, ProjectFact,
     StoreFuture, StoreUnavailable, SubjectFacts, TeamFact, TeamMembershipFact, UserFact,
 };
 use super::KeyResolver;
-use crate::schema::OptionalColumns;
+use crate::schema::{CapabilitySnapshot, SchemaFuture, SchemaSource};
+
+/// 密钥表上四个**可选**列的探测结果：每列在不在。
+///
+/// 由存储适配器在启动时逐列探测，随启动能力快照交给装配点，
+/// `GET /admin/schema` 密钥库那一份原样报出；快照 JSON 键就是列名。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OptionalColumns {
+    pub default_project_id: bool,
+    pub default_application_id: bool,
+    pub default_tool_id: bool,
+    /// 到期列在不在。不在 = 老库，数据面完全不判到期。
+    pub expires_at: bool,
+    /// 密钥可用模型列（M4.7）在不在。不在 = 不限制模型可见性。
+    pub allowed_models: bool,
+    /// 密钥封禁列在不在。不在 = 不判封禁（老库兼容）。
+    pub blocked: bool,
+    /// teams.models / projects.models 列在不在（模型可见性约束；不进 gateway_sees 对外 JSON）。
+    pub team_models: bool,
+    pub project_models: bool,
+    /// organizations.models 列在不在（组织级模型可见性上限）。
+    pub org_models: bool,
+}
 
 /// 探测连接显式忙等待超时：与 sqlx 默认值及 `schema.rs` 探针一致。
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -593,6 +619,85 @@ impl SqliteKeyResolver {
         store.probe_optional_columns().await?;
         let optional_columns = store.optional_columns;
         Ok((Self::new(store), optional_columns))
+    }
+}
+
+/// 启动能力快照：把可选列探测结果按既有 JSON 字段原样交出去。
+fn capability_snapshot(columns: OptionalColumns) -> CapabilitySnapshot {
+    CapabilitySnapshot::new(serde_json::json!({
+        "default_project_id": columns.default_project_id,
+        "default_application_id": columns.default_application_id,
+        "default_tool_id": columns.default_tool_id,
+        "expires_at": columns.expires_at,
+        "allowed_models": columns.allowed_models,
+        "blocked": columns.blocked,
+    }))
+}
+
+/// SQLite 结构报告来源：现查库结构，并附启动时能力快照（启动后加列不改变快照）。
+struct SqliteSchemaSource {
+    path: PathBuf,
+    snapshot: CapabilitySnapshot,
+}
+
+impl SchemaSource for SqliteSchemaSource {
+    fn inspect<'a>(&'a self) -> SchemaFuture<'a> {
+        Box::pin(async move {
+            let mut report = crate::schema::inspect(&self.path, &REQUIRED_TABLES).await;
+            report.gateway_sees = Some(self.snapshot.clone());
+            report
+        })
+    }
+}
+
+/// SQLite 生命周期适配器：打开只读库、探测结构，把解析器、能力快照与结构报告来源交给装配点。
+pub(crate) struct SqliteStoreAdapter {
+    path: PathBuf,
+}
+
+impl SqliteStoreAdapter {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+}
+
+impl StoreAdapter for SqliteStoreAdapter {
+    fn open(&self) -> StartupFuture<'_> {
+        Box::pin(async move {
+            let (resolver, columns) = SqliteKeyResolver::open(&self.path)
+                .await
+                .map_err(StartupFailure::from)?;
+            let capabilities = capability_snapshot(columns);
+            Ok(OpenedStore {
+                resolver: Arc::new(resolver),
+                capabilities: Some(capabilities.clone()),
+                schema: Some(Arc::new(SqliteSchemaSource {
+                    path: self.path.clone(),
+                    snapshot: capabilities,
+                })),
+            })
+        })
+    }
+}
+
+impl From<SqliteStartupError> for StartupFailure {
+    fn from(error: SqliteStartupError) -> Self {
+        let (kind, structure) = match error {
+            SqliteStartupError::Open => (StartupFailureKind::Open, None),
+            SqliteStartupError::Unreadable => (StartupFailureKind::Unreadable, None),
+            SqliteStartupError::MissingTable(table) => {
+                (StartupFailureKind::Schema, Some(table.to_string()))
+            }
+            SqliteStartupError::MissingColumn(table, column) => (
+                StartupFailureKind::Schema,
+                Some(format!("{table}.{column}")),
+            ),
+        };
+        Self {
+            kind,
+            structure,
+            message: error.to_string(),
+        }
     }
 }
 

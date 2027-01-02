@@ -91,16 +91,12 @@ pub async fn schema(State(state): State<AppState>, headers: HeaderMap) -> Respon
         Some(path) => inspect(path, &crate::registry::REQUIRED_TABLES).await,
         None => StoreSchema::not_configured(),
     };
-    let keys_path = match state.cfg.keys_store.as_ref() {
-        Some(KeysStoreConfig::Sqlite { path }) => Some(path.clone()),
-        _ => None,
-    };
-    let mut keys = match keys_path.as_deref() {
-        Some(path) => inspect(path, &crate::identity::store_sqlite::REQUIRED_TABLES).await,
+    let mut keys = match state.schema_source.as_ref() {
+        Some(source) => source.inspect().await,
         None => StoreSchema::not_configured(),
     };
-    // 没接密钥库时应用状态里本来就是空，这一项就不出现。
-    keys.gateway_sees = state.key_columns;
+    // 启动能力快照只由装配点原样透传；没接密钥库时应用状态里本来就是空，这一项就不出现。
+    keys.gateway_sees = state.key_capabilities.clone();
     ok_json(json!({
         "registry": registry,
         "keys": keys,
@@ -823,7 +819,7 @@ use serde_json::json;
 use crate::app::AppState;
 use crate::auth::verify_static_token;
 use crate::balance::{query_provider_balance, BalanceEnvelope, BalanceError, ProviderBalanceQuery};
-use crate::config::{Config, KeysStoreConfig};
+use crate::config::Config;
 use crate::presets::PresetBalance;
 use crate::registry::{
     probe_db, provider_models_credential, DbProbe, ProviderModelsCredential, Registry,

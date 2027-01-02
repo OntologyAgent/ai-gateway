@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -18,10 +19,12 @@ from server.pricing.lookup import load_registry_usage_context, resolve_usage_pro
 from server.system import catalog_governance
 from server.usage.key_query import (
     _normalize_allowed_models,
+    attach_key_status,
     attribution_maps,
     key_row_visible,
     mask_key_attribution,
     missing_identity_model,
+    status_optional_select,
 )
 from server.usage.summary import reporting_offset_minutes
 
@@ -458,12 +461,20 @@ def get_team_detail(main, scope: dict[str, Any] | None, team_id: str) -> dict[st
                 for row in conn.execute(
                     "SELECT k.id, COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id, "
                     "k.enabled, k.user_id, k.organization_id, k.team_id, k.project_id, k.agent_id, "
-                    "k.is_service_account, COALESCE(k.organization_id, t.organization_id) AS _org_id "
-                    "FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id "
+                    "k.is_service_account, COALESCE(k.organization_id, t.organization_id) AS _org_id, "
+                    "k.tenant_id AS _tenant_id" + status_optional_select(main, conn) +
+                    " FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id "
                     "WHERE k.team_id = ? ORDER BY k.id",
                     (team_id,),
                 ).fetchall()
             ]
+            status_maps = main._load_key_status_maps(conn)
+            if status_maps is None:
+                missing = missing_identity_model(main, conn) or ["organizations"]
+                raise TeamQueryError(
+                    "identity_model_not_ready",
+                    "身份库还没有新身份模型表/列（缺：" + "、".join(missing) + "），先运行 admin migrate --keys <path> 补齐",
+                )
             attribution_teams, attribution_projects = attribution_maps(conn)
             org_names = _organization_names(main, conn)
         finally:
@@ -489,6 +500,7 @@ def get_team_detail(main, scope: dict[str, Any] | None, team_id: str) -> dict[st
             projects = [project for project in projects if project["id"] in allowed]
     for project in projects:
         project["enabled"] = bool(project["enabled"])
+    now_unix = int(datetime.now(timezone.utc).timestamp())
     visible_keys = []
     for key in keys:
         key_org_id = key.pop("_org_id", None)
@@ -497,6 +509,7 @@ def get_team_detail(main, scope: dict[str, Any] | None, team_id: str) -> dict[st
         if scope.get("unrestricted") or key_row_visible(
             main, scope, {**key, "org_id": key_org_id}
         ):
+            attach_key_status(main, key, status_maps, now_unix)
             mask_key_attribution(main, scope, key, attribution_teams, attribution_projects)
             visible_keys.append(key)
     _attach_member_spend(main, team_id, members)

@@ -26,6 +26,8 @@ export type IdentityKey = {
   project_id?: string | null;
   agent_id?: string | null;
   is_service_account?: boolean;
+  /** 读取时推导的状态（#250）：与 /api/keys 的 status 同一口径。 */
+  status: string;
 };
 
 export type IdentityUser = {

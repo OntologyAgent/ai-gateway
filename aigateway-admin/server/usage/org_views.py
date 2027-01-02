@@ -19,10 +19,12 @@ from server.system import catalog_governance as catalog_governance
 from server.usage import summary as usage_summary
 from server.usage.key_query import (
     _normalize_allowed_models,
+    attach_key_status,
     attribution_maps as _attribution_maps,
     key_row_visible as _key_row_visible,
     mask_key_attribution as _mask_key_attribution,
     missing_identity_model as _missing_identity_model,
+    status_optional_select as _status_optional_select,
 )
 
 _ORG_OPTIONAL_COLUMNS = ("name", "cost_center", "contact_name", "contact_email", "models")
@@ -156,27 +158,32 @@ def _detail_usage(main, org_id: str) -> dict[str, Any]:
     return {"status": "ok", "reason": None, "reason_text": None, **data}
 
 
-def _directory_key_counts(main, scope, conn: sqlite3.Connection, org_enabled: dict[str, bool]):
-    """目录密钥合计与启用中计数：沿用 #143 _visible_org_key_counts（受限按可见密钥重算）。"""
+_STATUS_KEY_COLUMNS = ("tenant_id", "enabled", "user_id", "organization_id", "team_id", "project_id", "agent_id", "is_service_account")
+
+
+def _directory_key_counts(main, scope, conn: sqlite3.Connection):
+    """目录密钥合计与启用中计数：可见密钥总数与 status == "active" 数（#250 统一口径）。
+
+    精简/旧库夹具缺状态推导所需的身份表或归属列时（目录表本身已由 _check_directory_ready 把关），
+    沿用既有兜底，不让组织目录因缺可选身份表整体不可用；受限角色仍失败关闭。
+    """
+    present = set(main._optional_columns(conn, "virtual_keys", _STATUS_KEY_COLUMNS))
+    if set(_STATUS_KEY_COLUMNS).issubset(present) and main._load_key_status_maps(conn) is not None:
+        from server.usage import routes as usage_routes
+
+        return usage_routes._visible_org_key_counts(main, scope, conn)
+    if not scope.get("unrestricted"):
+        raise OrgViewError("identity_model_not_ready", _not_ready_message(_missing_identity_model(main, conn) or ["virtual_keys"]))
     cols = set(
         main._optional_columns(
             conn,
             "virtual_keys",
-            ("id", "enabled", "organization_id", "team_id", "project_id", "expires_at", "default_project_id"),
+            ("id", "enabled", "organization_id", "team_id", "project_id", "expires_at"),
         )
     )
-    fragment, expiry_args = main._not_expired(conn, "k", datetime.now(timezone.utc))
-    if {"id", "enabled", "organization_id", "team_id", "project_id"}.issubset(cols):
-        from server.usage import routes as usage_routes
-
-        return usage_routes._visible_org_key_counts(main, scope, conn, fragment, expiry_args, org_enabled)
-    if not scope.get("unrestricted"):
-        raise OrgViewError(
-            "identity_model_not_ready",
-            "身份库 virtual_keys 缺少归属列，先运行 admin migrate --keys <path> 补齐",
-        )
     if not {"enabled", "organization_id", "team_id"}.issubset(cols):
         return {}
+    fragment, expiry_args = main._not_expired(conn, "k", datetime.now(timezone.utc))
     rows = conn.execute(
         "SELECT COALESCE(k.organization_id, t.organization_id) AS org_id, COUNT(*) AS n, "
         "SUM(CASE WHEN k.enabled = 1 AND o.enabled = 1 AND " + fragment + " THEN 1 ELSE 0 END) AS enabled_n "
@@ -240,8 +247,7 @@ def build_org_directory(main, scope: dict[str, Any]) -> list[dict[str, Any]]:
             if not visible_orgs:
                 return []
             visible_ids = [str(row["id"]) for row in visible_orgs]
-            org_enabled = {str(row["id"]): bool(row["enabled"]) for row in visible_orgs}
-            key_counts = _directory_key_counts(main, scope, conn, org_enabled)
+            key_counts = _directory_key_counts(main, scope, conn)
         finally:
             conn.close()
     except OrgViewError:
@@ -400,16 +406,15 @@ def build_org_detail(main, scope: dict[str, Any], org_id: str) -> dict[str, Any]
 
             project_key_counts = usage_routes._visible_key_counts(main, scope, conn, "project_id")
             team_key_counts = usage_routes._visible_key_counts(main, scope, conn, "team_id")
-            fragment, expiry_args = main._not_expired(conn, "k", datetime.now(timezone.utc))
             default_project = ""
             if "default_project_id" in main._optional_columns(conn, "virtual_keys", ("default_project_id",)):
                 default_project = ", k.default_project_id AS _default_project_id"
             keys_sql = (
                 "SELECT k.id, COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id, k.enabled, "
                 "k.user_id, k.organization_id, k.team_id, k.project_id, k.agent_id, k.is_service_account, "
-                "COALESCE(k.organization_id, t.organization_id) AS _org_id, "
-                f"({fragment}) AS _not_expired{default_project} "
-                "FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id "
+                "COALESCE(k.organization_id, t.organization_id) AS _org_id, k.tenant_id AS _tenant_id"
+                + _status_optional_select(main, conn) + default_project +
+                " FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id "
                 # 唯一组织归属与目录计数同口径：有显式组织归属以显式为准，否则按所属团队的组织；
                 # 跨组织挂靠密钥不再因团队归属二次计入另一个组织（#480 产品经理口径）。
                 "WHERE COALESCE(k.organization_id, t.organization_id) = ? "
@@ -417,8 +422,11 @@ def build_org_detail(main, scope: dict[str, Any], org_id: str) -> dict[str, Any]
             )
             key_rows = [
                 dict(row)
-                for row in conn.execute(keys_sql, [*expiry_args, org_id]).fetchall()
+                for row in conn.execute(keys_sql, (org_id,)).fetchall()
             ]
+            status_maps = main._load_key_status_maps(conn)
+            if status_maps is None:
+                raise OrgViewError("identity_model_not_ready", _not_ready_message(_missing_identity_model(main, conn) or ["organizations"]))
             attribution_teams, attribution_projects = _attribution_maps(conn)
         finally:
             conn.close()
@@ -439,20 +447,20 @@ def build_org_detail(main, scope: dict[str, Any], org_id: str) -> dict[str, Any]
         if display_ids is not None:
             projects = [project for project in projects if project["id"] in display_ids]
 
-    org_enabled = bool(organization.get("enabled"))
     keys: list[dict[str, Any]] = []
     enabled_key_count = 0
+    now_unix = int(datetime.now(timezone.utc).timestamp())
     for row in key_rows:
         row_org = row.pop("_org_id", None)
-        not_expired = bool(row.pop("_not_expired", 0))
         default_project_id = row.pop("_default_project_id", None)
         candidate = {**row, "org_id": row_org}
         if default_project_id is not None:
             candidate["default_project_id"] = default_project_id
         if not (scope.get("unrestricted") or _key_row_visible(main, scope, candidate)):
             continue
+        attach_key_status(main, row, status_maps, now_unix)
         keys.append(row)
-        if row.get("enabled") and org_enabled and not_expired:
+        if row["status"] == "active":
             enabled_key_count += 1
 
     if "enabled" in organization:
@@ -515,6 +523,12 @@ def chat_organization_detail(detail: dict[str, Any]) -> dict[str, Any]:
         organization["models_status"] = (
             "身份库 organizations 表缺少 models 列（模型上限未迁移），请运行 admin migrate --keys <路径> 补齐"
         )
+    from server.chat.tools import STATUS_TEXT
+
+    keys = [
+        {**key, "status_text": STATUS_TEXT.get(key.get("status"), key.get("status"))}
+        for key in detail["keys"]
+    ]
     return {
         "ok": True,
         "organization": organization,
@@ -522,7 +536,7 @@ def chat_organization_detail(detail: dict[str, Any]) -> dict[str, Any]:
         "members": detail["members"],
         "teams": detail["teams"],
         "projects": detail["projects"],
-        "keys": detail["keys"],
+        "keys": keys,
         "usage": detail["usage"],
         "quota": detail["quota"],
     }

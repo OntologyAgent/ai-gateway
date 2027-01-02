@@ -30,6 +30,7 @@ import "../tests/frontend/pricingLookup.test.mjs";
 import "../tests/frontend/providerModelSync.test.mjs";
 import "../tests/frontend/onboarding.test.mjs";
 import "../tests/frontend/invitations.test.mjs";
+import "../tests/frontend/invitationRetry543.test.mjs";
 import "../tests/frontend/sso.test.mjs";
 import "../tests/frontend/providerBalance.test.mjs";
 import "../tests/frontend/presets.test.mjs";

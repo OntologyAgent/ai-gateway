@@ -1235,7 +1235,7 @@ async def auth_invite_accept(request: Request) -> JSONResponse:
             {
                 "error": "provisioning_failed",
                 "accepted": True,
-                "message": "邀请已接受，但默认开通失败，请联系管理员重试。",
+                "message": "开通未完成，可点击「重试开通」再试；若仍失败，请联系组织管理员或平台管理员重试。",
             },
             status_code=503,
         )

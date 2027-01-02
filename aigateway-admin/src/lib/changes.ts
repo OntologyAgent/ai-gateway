@@ -6,6 +6,59 @@ export type ChangeRow = {
   id: string;
   before: Record<string, unknown> | null;
   after: Record<string, unknown> | null;
+  /** 字段级差异（旧审计行与预览回执）；组织删除新审计写 snapshot/member_impact，不再写 diff。 */
+  diff?: Record<string, [unknown, unknown]>;
+  /** #481：组织删除的影响清单（阻断引用与随删成员关系影响面）。 */
+  org_delete?: OrgDeleteInfo;
+};
+
+/** #481：组织删除影响清单条目。 */
+export type OrgDeleteTeam = {
+  id: string;
+  name?: string | null;
+  team_alias?: string | null;
+  enabled: boolean;
+  project_count: number;
+};
+
+export type OrgDeleteKey = {
+  id: string;
+  key_prefix?: string | null;
+  key_alias?: string | null;
+  enabled: boolean;
+};
+
+export type OrgDeleteMember = {
+  user_id: string;
+  login_name?: string | null;
+  display_name?: string | null;
+  user_role?: string | null;
+  enabled: boolean;
+};
+
+export type MemberImpact = {
+  count: number;
+  members: OrgDeleteMember[];
+};
+
+export type OrgDeleteInfo = {
+  id: string;
+  enabled: boolean;
+  blocking: { teams: OrgDeleteTeam[]; keys: OrgDeleteKey[] };
+  member_impact: MemberImpact;
+};
+
+/** #481：组织删除成功审计里的删除前快照（缺可选列时对应键不出现）。 */
+export type OrgDeleteSnapshot = {
+  id: string;
+  tenant_id?: string | null;
+  kind?: string | null;
+  enabled?: boolean;
+  name?: string | null;
+  cost_center?: string | null;
+  contact_name?: string | null;
+  contact_email?: string | null;
+  models?: string[] | null;
 };
 
 export type PlanReport = {
@@ -28,8 +81,12 @@ export type ChangeDiffEntry = {
   diff?: Record<string, [unknown, unknown]>;
   before?: Record<string, unknown> | null;
   after?: Record<string, unknown> | null;
-  /** 团队删除成功审计保留的改前完整快照（不含 tenant_id）；旧审计行没有这个键。 */
+  /** #484 团队删除 / #481 组织删除成功审计保留的改前快照（团队快照不含 tenant_id）；旧审计行没有这个键。 */
   snapshot?: Record<string, unknown>;
+  /** #481：组织删除成功审计的成员关系影响面。 */
+  member_impact?: MemberImpact;
+  /** #481：预览时的组织删除影响清单。 */
+  org_delete?: OrgDeleteInfo;
 };
 
 /** 一条审计记录（M9.1）：除变更本身之外，还有分类、数据范围、结果摘要与改前改后。

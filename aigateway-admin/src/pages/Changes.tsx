@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, RefreshCw } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { TableState } from "@/components/app/TableState";
-import { fetchChanges, type ChangeDiffEntry, type ChangeRecord } from "@/lib/changes";
+import { fetchChanges, type ChangeDiffEntry, type ChangeRecord, type OrgDeleteSnapshot } from "@/lib/changes";
 import { changedFields, fieldLabel, formatValue, operationLabel } from "@/components/app/changeFormat";
 import { cn } from "@/lib/utils";
 
@@ -186,11 +186,74 @@ function diffPairs(change: ChangeDiffEntry): DiffPair[] {
   }));
 }
 
+/** #481：组织删除成功审计的删除前快照与成员关系影响面（旧审计行无这些字段，仍按 diff 展示）。 */
+function OrgDeleteSnapshotPanel({ changes }: { changes: ChangeDiffEntry[] }) {
+  const entries = changes.filter((change) => change.op === "org.delete" && (change.snapshot || change.member_impact));
+  if (entries.length === 0) return null;
+  return (
+    <div className="space-y-2.5">
+      {entries.map((change) => {
+        const snapshot = change.snapshot as OrgDeleteSnapshot | undefined;
+        const impact = change.member_impact;
+        return (
+          <div key={change.op + change.id}>
+            <div className="text-[length:var(--text-caption)] text-faint">
+              {operationLabel(change.op)}
+              <b className="ml-2 font-mono text-[length:var(--text-mono)] text-ink-2">{change.id}</b>
+              <span className="ml-2">删除前快照与成员影响面</span>
+            </div>
+            {snapshot ? (
+              <dl className="mt-1 grid max-w-[640px] grid-cols-[max-content_1fr] gap-x-4 gap-y-0.5 text-[length:var(--text-table)]">
+                <dt className="text-muted-foreground">所属租户</dt>
+                <dd className="break-all font-mono text-[length:var(--text-mono)] text-ink-2">{snapshot.tenant_id ?? "—"}</dd>
+                <dt className="text-muted-foreground">类型</dt>
+                <dd className="break-all font-mono text-[length:var(--text-mono)] text-ink-2">{snapshot.kind ?? "—"}</dd>
+                <dt className="text-muted-foreground">状态</dt>
+                <dd className="break-all font-mono text-[length:var(--text-mono)] text-ink-2">{snapshot.enabled === false ? "已停用" : snapshot.enabled === true ? "启用中" : "—"}</dd>
+                <dt className="text-muted-foreground">展示名</dt>
+                <dd className="break-all font-mono text-[length:var(--text-mono)] text-ink-2">{snapshot.name ?? "—"}</dd>
+                <dt className="text-muted-foreground">成本中心</dt>
+                <dd className="break-all font-mono text-[length:var(--text-mono)] text-ink-2">{snapshot.cost_center ?? "—"}</dd>
+                <dt className="text-muted-foreground">联系人</dt>
+                <dd className="break-all font-mono text-[length:var(--text-mono)] text-ink-2">{snapshot.contact_name ?? "—"}{snapshot.contact_email ? " · " + snapshot.contact_email : ""}</dd>
+                <dt className="text-muted-foreground">模型上限</dt>
+                <dd className="break-all font-mono text-[length:var(--text-mono)] text-ink-2">{snapshot.models && snapshot.models.length > 0 ? snapshot.models.join("、") : "—"}</dd>
+                <dt className="text-muted-foreground">组织编号</dt>
+                <dd className="break-all font-mono text-[length:var(--text-mono)] text-ink-2">{snapshot.id}</dd>
+              </dl>
+            ) : null}
+            {impact ? (
+              <div className="mt-2 space-y-1 text-[length:var(--text-table)]">
+                <div className="text-muted-foreground">
+                  随删除清理的成员关系 <b className="font-semibold tabular-nums">{impact.count}</b> 人
+                </div>
+                {impact.members.length > 0 ? (
+                  <ul className="space-y-0.5 font-mono text-[length:var(--text-table)] text-ink-2">
+                    {impact.members.map((member) => (
+                      <li key={member.user_id}>
+                        {member.user_id}
+                        {member.login_name ? " · " + member.login_name : ""}
+                        {member.display_name ? " · " + member.display_name : ""}
+                        {member.user_role ? " · " + member.user_role : ""}
+                        {" · " + (member.enabled ? "启用" : "停用")}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /** 改前改后：只有关键字段的差异，字段旧值划掉、新值在后；团队删除带改前快照时按同一套字段标签展示。 */
 function DiffPanel({ changes }: { changes: ChangeDiffEntry[] }) {
   const withDiff = changes
     .map((change) => ({ change, pairs: diffPairs(change) }))
-    .filter((item) => item.pairs.length > 0 || Boolean(item.change.snapshot));
+    .filter((item) => item.pairs.length > 0 || (item.change.op === "team.delete" && Boolean(item.change.snapshot)));
   if (withDiff.length === 0) {
     return (
       <p className="text-[length:var(--text-table)] text-faint">这条记录没有存改前改后（审计补全之前的记录只存了操作内容）。</p>
@@ -218,7 +281,7 @@ function DiffPanel({ changes }: { changes: ChangeDiffEntry[] }) {
               ))}
             </dl>
           ) : null}
-          {change.snapshot ? (
+          {change.op === "team.delete" && change.snapshot ? (
             <dl className="mt-1 grid max-w-[640px] grid-cols-[max-content_1fr] gap-x-4 gap-y-0.5">
               {Object.entries(change.snapshot)
                 .filter(([field]) => field !== "id")
@@ -324,6 +387,10 @@ export function Changes() {
               {rows.map((row) => {
                 const open = expanded.has(row.change_id);
                 const hasDiff = (row.changes ?? []).some((change) => diffPairs(change).length > 0);
+                const hasSnapshot = (row.changes ?? []).some(
+                  (change) => change.op === "org.delete" && (Boolean(change.snapshot) || Boolean(change.member_impact)),
+                );
+                const expandable = hasDiff || hasSnapshot;
                 return (
                   <Fragment key={row.change_id}>
                     <TableRow className="border-border/60 hover:bg-white/60">
@@ -353,15 +420,17 @@ export function Changes() {
                                   {opChip(op)}
                                 </code>
                               ))}
-                              {hasDiff ? (
+                              {expandable ? (
                                 <button
                                   type="button"
                                   onClick={() => toggle(row.change_id)}
                                   className="inline-flex items-center gap-1 rounded-tag px-1.5 py-0.5 text-[length:var(--text-caption)] text-primary transition hover:bg-primary/8"
                                 >
                                   {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
-                                  改前 → 改后
+                                  {hasDiff ? "改前 → 改后" : "删除快照与影响面"}
                                 </button>
+                              ) : row.result === "rejected" && row.detail ? (
+                                <span className="text-[length:var(--text-caption)] text-warn">{row.detail}</span>
                               ) : row.category === "permission" && row.detail ? (
                                 <span className="text-[length:var(--text-caption)] text-faint">{row.detail}</span>
                               ) : row.ops.length > 0 ? (
@@ -381,10 +450,11 @@ export function Changes() {
                         <small className="mt-0.5 block font-mono text-[length:var(--text-caption)] text-faint">{row.source_ip || "—"}</small>
                       </TableCell>
                     </TableRow>
-                    {open && hasDiff ? (
+                    {open && expandable ? (
                       <TableRow className="border-border/60 bg-white/40 hover:bg-white/40">
-                        <TableCell colSpan={6} className="px-4.5 py-3">
-                          <DiffPanel changes={row.changes ?? []} />
+                        <TableCell colSpan={6} className="space-y-3 px-4.5 py-3">
+                          {hasDiff ? <DiffPanel changes={row.changes ?? []} /> : null}
+                          {hasSnapshot ? <OrgDeleteSnapshotPanel changes={row.changes ?? []} /> : null}
                         </TableCell>
                       </TableRow>
                     ) : null}

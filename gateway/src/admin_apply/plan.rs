@@ -222,17 +222,22 @@ pub(super) async fn plan_with(
                 });
             }
             Op::OrgDelete { id } => {
-                let before = existing_org(pool, id, display).await?;
-                if before.is_none() {
-                    report.errors.push(format!("组织不存在：{id}"));
-                }
+                let mut conn = pool.acquire().await?;
+                let check = org_delete_check(&mut conn, id, display).await?;
+                drop(conn);
+                let before = check.row.as_ref().and_then(to_value);
+                report.errors.extend(check.errors);
+                let index = report.changes.len();
                 report.changes.push(Change {
                     op: "org.delete".into(),
                     id: id.clone(),
                     secret: None,
-                    before: before.as_ref().and_then(to_value),
+                    before,
                     after: None,
                 });
+                if let Some(info) = check.info {
+                    report.org_deletes.insert(index, info);
+                }
             }
             Op::UserUpsert {
                 id,

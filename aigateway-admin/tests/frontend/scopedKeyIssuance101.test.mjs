@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { registerHooks } from "node:module";
+import { registerHooks, stripTypeScriptTypes } from "node:module";
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -19,6 +19,17 @@ registerHooks({
 // React 组件不在本进程渲染：归属类型/选项推导用纯函数断言，页面与表单接线用源码断言；
 // 页面交互与截图由人工验收（FM-18/FM-19/FM-20/FM-21）覆盖。
 const permissionsModule = await import("../../src/lib/permissions.ts");
+const keysModule = await import("../../src/lib/keys.ts");
+
+let changesModule = {};
+try {
+  const raw = readFileSync(new URL("../../src/lib/changes.ts", import.meta.url), "utf8")
+    .replaceAll("import.meta.env", "({})");
+  const js = stripTypeScriptTypes(raw, { mode: "strip" });
+  changesModule = await import("data:text/javascript;base64," + Buffer.from(js).toString("base64"));
+} catch {
+  changesModule = {};
+}
 
 const sourceRoot = fileURLToPath(new URL("../../src", import.meta.url));
 
@@ -313,4 +324,374 @@ test("AC-1 AC-2 AC-3 负向角色入口不可见且允许集合为空时不打�
   assert.match(projectDetail, /\{canKeyWrite && project\.team_id \? \(/, "项目详情签发项目密钥入口受 canKeyWrite 门控");
   const keyForm = readSource("components/app/KeyFormSheet.tsx");
   assert.doesNotMatch(keyForm, /grantType:\s*initialGrantType\s*\?\?\s*"personal"/, "空集合或范围外类型不得静默落 personal");
+});
+
+
+// ── D-1/D-2 缺陷回归（PM 8305291774 判缺陷阻断）────────────────────────────
+
+function jsonResponse(status, body) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+async function withFetch(handler, fn) {
+  const original = globalThis.fetch;
+  globalThis.fetch = handler;
+  try {
+    return await fn();
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+test("AC-1 AC-2 D-1 到期能力推断：探测 403 不误报缺列、按密钥行 expires_at 回退且绑定管理员可见到期/轮换入口", () => {
+  const { inferExpirySupportedFromKeys, resolveExpirySupported } = keysModule;
+  assert.equal(typeof inferExpirySupportedFromKeys, "function", "keys.ts 应导出 inferExpirySupportedFromKeys");
+  assert.equal(typeof resolveExpirySupported, "function", "keys.ts 应导出 resolveExpirySupported");
+
+  // 行数据推断：后端缺可选列时省略 expires_at 键，带键（含 null=永不过期）即为支持
+  assert.equal(
+    inferExpirySupportedFromKeys([{ id: "k-a", expires_at: null }]),
+    true,
+    "密钥行带 expires_at 键（即使值为 null）视为支持到期能力"
+  );
+  assert.equal(
+    inferExpirySupportedFromKeys([{ id: "k-a", expires_at: "later-value" }]),
+    true,
+    "密钥行带有效期值视为支持到期能力"
+  );
+  assert.equal(
+    inferExpirySupportedFromKeys([{ id: "k-old" }]),
+    false,
+    "密钥行存在但不含 expires_at 键才视为旧库缺列"
+  );
+  assert.equal(inferExpirySupportedFromKeys([]), null, "无行数据时保持未知，不判缺列");
+  assert.equal(inferExpirySupportedFromKeys(null), null);
+  assert.equal(inferExpirySupportedFromKeys(undefined), null);
+
+  // 探测因权限被拒/未开启/不可达/认证失败时不得返回「缺到期列」，按行数据回退
+  for (const state of [
+    { kind: "unauthorized", detail: "无 system.read 权限" },
+    { kind: "disabled", detail: "网关管理接口未开启" },
+    { kind: "unreachable", detail: "管理面不可达" },
+    { kind: "gateway_auth_failed", detail: "认证失败" },
+    null,
+    undefined,
+  ]) {
+    const label = state ? state.kind : String(state);
+    assert.equal(
+      resolveExpirySupported(state, [{ id: "k-a", expires_at: null }]),
+      true,
+      `${label}: 探测失败不得误报缺到期列，行带 expires_at 键应回退为支持`
+    );
+    assert.equal(
+      resolveExpirySupported(state, [{ id: "k-old" }]),
+      false,
+      `${label}: 行存在且明确缺 expires_at 键才判不支持`
+    );
+    assert.equal(
+      resolveExpirySupported(state, []),
+      null,
+      `${label}: 无行数据时保持未知，不显示缺列提示`
+    );
+  }
+
+  // schema 探测成功时以网关明确报告为准；成功但未报告时按行数据回退
+  const schemaOk = (seen) => ({
+    kind: "ok",
+    info: { keys: { gateway_sees: seen === undefined ? {} : { expires_at: seen } } },
+  });
+  assert.equal(
+    resolveExpirySupported(schemaOk(true), [{ id: "k-old" }]),
+    true,
+    "成功且明确支持到期 → true"
+  );
+  assert.equal(
+    resolveExpirySupported(schemaOk(false), [{ id: "k-a", expires_at: null }]),
+    false,
+    "成功且明确缺列 → false"
+  );
+  assert.equal(
+    resolveExpirySupported(schemaOk(undefined), [{ id: "k-a", expires_at: null }]),
+    true,
+    "成功但未报告到期列时按行数据回退"
+  );
+
+  // 权限与范围门控语义保留：范围内组织管理员/团队管理员可设定到期与轮换，范围外仍隐藏/直拒
+  const { canManageKey } = permissionsModule;
+  const orgAdmin = T("org_admin", { adminOrgIds: ["org-a"], managedTeamIds: [] });
+  const teamAdmin = T("org_member", { managedTeamIds: ["tm-a"] });
+  const detect403 = { kind: "unauthorized", detail: "GET /api/gateway/schema 403" };
+  const inScopeRows = [
+    { id: "k-in", organization_id: "org-a", org_id: "org-a", team_id: "tm-a", status: "active", expires_at: null },
+  ];
+  const teamOnlyRow = {
+    id: "k-team-only",
+    organization_id: null,
+    org_id: "org-a",
+    team_id: "tm-a",
+    status: "active",
+    expires_at: null,
+  };
+  const outScopeRow = {
+    id: "k-out",
+    organization_id: "org-b",
+    org_id: "org-b",
+    team_id: "tm-b",
+    status: "active",
+    expires_at: null,
+  };
+  const expirySupported = resolveExpirySupported(detect403, inScopeRows);
+  assert.equal(expirySupported, true, "探测 403 时范围内绑定角色按行推断支持到期");
+  assert.equal(canManageKey(orgAdmin, inScopeRows[0].organization_id, inScopeRows[0].team_id), true);
+  assert.equal(canManageKey(teamAdmin, teamOnlyRow.organization_id || teamOnlyRow.org_id, teamOnlyRow.team_id), true);
+  assert.equal(canManageKey(orgAdmin, outScopeRow.organization_id, outScopeRow.team_id), false, "范围外仍不可管理");
+  assert.equal(canManageKey(teamAdmin, outScopeRow.organization_id, outScopeRow.team_id), false, "非管理团队仍不可管理");
+  const rotateVisible = (perms, row) => {
+    const canWrite = canManageKey(perms, row.organization_id || row.org_id, row.team_id);
+    return canWrite && expirySupported === true && row.status === "active";
+  };
+  assert.equal(rotateVisible(orgAdmin, inScopeRows[0]), true, "组织管理员范围内启用中密钥可显示轮换入口");
+  assert.equal(rotateVisible(teamAdmin, teamOnlyRow), true, "团队管理员本团队启用中密钥可显示轮换入口");
+  assert.equal(rotateVisible(orgAdmin, outScopeRow), false, "范围外密钥不显示轮换入口");
+  assert.equal(rotateVisible(orgAdmin, { ...inScopeRows[0], status: "revoked" }), false, "非启用中密钥不显示轮换入口");
+
+  // 源码接线：Keys/KeyDetail 不再仅凭 fetchGatewaySchema 失败/403 判 false，权限拒绝路径用行数据回退
+  const keysPage = readSource("pages/Keys.tsx");
+  const keyDetail = readSource("pages/KeyDetail.tsx");
+  for (const [name, source] of [
+    ["Keys.tsx", keysPage],
+    ["KeyDetail.tsx", keyDetail],
+  ]) {
+    assert.match(source, /resolveExpirySupported\(/, `${name} 用 resolveExpirySupported 结合探测与行数据推断到期能力`);
+    assert.ok(
+      /resolveExpirySupported\([\s\S]{0,200}?(rows|keys|payload|key|data)/.test(source) ||
+        /inferExpirySupportedFromKeys\(/.test(source),
+      `${name} 必须在权限拒绝/探测失败路径用密钥行数据回退，不能只凭探测常量`
+    );
+    assert.doesNotMatch(
+      source,
+      /gateway_sees\?\.expires_at/,
+      `${name} 不得在页面里直接把 schema 探测结果（含 403 失败）当做到期能力`
+    );
+    assert.doesNotMatch(
+      source,
+      /\.catch\(\(\)\s*=>\s*setExpirySupported\(false\)\)/,
+      `${name} 不得把权限拒绝/探测失败误报为缺到期列`
+    );
+  }
+  assert.match(keysPage, /fetchGatewaySchema\(/, "Keys 仍尝试探测网关 schema，仅在其明确成功时采信");
+  assert.match(keyDetail, /fetchGatewaySchema\(/, "KeyDetail 仍尝试探测网关 schema，仅在其明确成功时采信");
+  assert.match(
+    keysPage,
+    /\{canWrite && expirySupported === true && k\.status === "active" \?/,
+    "密钥列表「轮换」入口按范围内写权限 + 到期能力 + 启用中显示，不被权限拒绝误隐藏"
+  );
+  assert.match(keysPage, /expirySupported=\{expirySupported\}/, "Keys 把推断后的到期能力传给签发表单");
+  assert.match(keyDetail, /expirySupported=\{expirySupported\}/, "KeyDetail 把推断后的到期能力传给编辑抽屉");
+
+  const keyForm = readSource("components/app/KeyFormSheet.tsx");
+  assert.match(keyForm, /disabled=\{expirySupported !== true\}/, "到期输入在 expirySupported=true 时启用");
+  assert.match(keyForm, /expirySupported === false[\s\S]{0,120}没有看到密钥库的到期列/, "仅 expirySupported=false 时显示缺列提示");
+  const editSheet = readSource("components/app/KeyEditSheet.tsx");
+  assert.match(editSheet, /\{expirySupported \? \(/, "编辑抽屉在 expirySupported=true 时渲染到期项");
+  assert.match(editSheet, /expirySupported === false \?/, "真正缺列（expirySupported=false）时才显示缺列提示");
+});
+
+test("AC-1 AC-2 AC-4 D-2 errorTextOf 优先中文 message/detail，不返回裸 forbidden", () => {
+  const errorTextOf = changesModule.errorTextOf;
+  assert.equal(typeof errorTextOf, "function", "changes.ts 应导出 errorTextOf(body, status)");
+
+  // 403 权限不足/范围外：接口已给中文 message，必须优先展示，不显示裸 forbidden
+  assert.equal(
+    errorTextOf(
+      {
+        error: "forbidden",
+        action: "key.write",
+        reason: "out_of_scope",
+        message: "只能管理自己担任管理员的团队密钥。",
+      },
+      403
+    ),
+    "只能管理自己担任管理员的团队密钥。",
+    "403 响应优先展示 message 中文原因"
+  );
+  // detail 透传（既有 403/422 形状）
+  assert.equal(errorTextOf({ detail: "用户不存在或不属于所选团队。" }, 403), "用户不存在或不属于所选团队。");
+  // message 与 detail 同时存在时按 message 优先
+  assert.equal(
+    errorTextOf({ error: "reauth_invalid", message: "二次验证无效，请重新输入当前密码。", detail: "旧 detail" }, 403),
+    "二次验证无效，请重新输入当前密码。",
+    "二次验证失败按 message 优先"
+  );
+  // 结构未就绪 503：detail 给出迁移提示
+  const notReady = "身份库还没有新身份模型表/列（缺：users、teams），先运行 admin migrate --keys <path> 补齐";
+  assert.equal(errorTextOf({ error: "identity_model_not_ready", detail: notReady }, 503), notReady);
+  assert.equal(
+    errorTextOf({ error: "identity_model_not_ready", message: "身份库未迁移，请先运行迁移", detail: "缺：users" }, 503),
+    "身份库未迁移，请先运行迁移",
+    "结构未就绪 scenario 同样按 message 优先"
+  );
+  assert.equal(errorTextOf({ error: "change_document_rejected", detail: "字段校验失败" }, 422), "字段校验失败");
+  // 无 message/detail 时回退既有文案（error → HTTP status）
+  assert.equal(errorTextOf({ error: "forbidden" }, 403), "forbidden", "无 message/detail 时回退既有 error 文案");
+  assert.equal(
+    errorTextOf({ error: "forbidden", reason: "out_of_scope" }, 403),
+    "forbidden",
+    "仅有 error/reason 无 message 时回退既有文案"
+  );
+  assert.equal(errorTextOf({ message: "   ", detail: "回退 detail" }, 403), "回退 detail", "空白 message 视为缺失");
+  assert.equal(errorTextOf({}, 500), "HTTP 500");
+  assert.equal(errorTextOf({}, 418), "HTTP 418");
+  assert.equal(errorTextOf(null, 502), "HTTP 502");
+  assert.equal(errorTextOf("bad", 502), "HTTP 502");
+
+  const changesSource = readSource("lib/changes.ts");
+  assert.match(changesSource, /export function errorTextOf\(/, "changes.ts 导出纯函数 errorTextOf");
+  assert.match(changesSource, /errorTextOf\(res,\s*body\)/, "errorOf 统一委托 errorTextOf，避免各处再拼 error/detail");
+});
+
+test("AC-1 AC-2 AC-4 D-2 planChange/applyChange/reauthForChange mock fetch：403/503 拒绝展示中文可读原因且确认框接线不显示裸 forbidden", async () => {
+  const { planChange, applyChange, reauthForChange } = changesModule;
+  assert.equal(typeof planChange, "function", "changes.ts 应导出 planChange");
+  assert.equal(typeof applyChange, "function", "changes.ts 应导出 applyChange");
+  assert.equal(typeof reauthForChange, "function", "changes.ts 应导出 reauthForChange");
+
+  // 1) 计划被 403 拒绝（团队管理员降级后签发）：rejected Error 必须是中文 message，不是裸 forbidden
+  await withFetch(
+    async () =>
+      jsonResponse(403, {
+        error: "forbidden",
+        action: "key.write",
+        reason: "out_of_scope",
+        message: "只能管理自己担任管理员的团队密钥。",
+      }),
+    async () => {
+      await assert.rejects(
+        () => planChange([{ op: "key.create", team_id: "tm-a", service_account: true }], "签发密钥"),
+        (err) => {
+          assert.ok(err instanceof Error, "非 ok 计划应抛 Error");
+          assert.equal(err.message, "只能管理自己担任管理员的团队密钥。");
+          assert.notEqual(err.message, "forbidden");
+          assert.notEqual(err.message, "HTTP 403");
+          return true;
+        }
+      );
+    }
+  );
+
+  // 2) 计划 403 仅有 detail：透传 detail
+  await withFetch(
+    async () => jsonResponse(403, { error: "forbidden", detail: "用户不存在或不属于所选团队。" }),
+    async () => {
+      await assert.rejects(
+        () => planChange([{ op: "key.create", user_id: "u-ghost" }], "签发密钥"),
+        /用户不存在或不属于所选团队。/
+      );
+    }
+  );
+
+  // 3) 计划 503 结构未就绪：展示迁移提示（message 优先于 detail）
+  const migrateText = "身份库还没有新身份模型表/列（缺：users），先运行 admin migrate --keys <path> 补齐";
+  await withFetch(
+    async () =>
+      jsonResponse(503, {
+        error: "identity_model_not_ready",
+        message: migrateText,
+        detail: "缺：users",
+      }),
+    async () => {
+      await assert.rejects(
+        () => planChange([{ op: "key.create", user_id: "u-a", organization_id: "org-a" }], "旧库签发"),
+        (err) => {
+          assert.equal(err.message, migrateText);
+          return true;
+        }
+      );
+    }
+  );
+
+  // 4) 计划 422 表单校验失败：detail 既有行为保持
+  await withFetch(
+    async () =>
+      jsonResponse(422, {
+        error: "form_validation_failed",
+        detail: "应用编号 非法（1 到 64 字节）：Bad App",
+      }),
+    async () => {
+      await assert.rejects(
+        () => planChange([{ op: "key.create" }], "签发", undefined, { kind: "key_create", values: {} }),
+        /应用编号 非法/
+      );
+    }
+  );
+
+  // 5) 应用被 403 拒绝（无结构化 report）：返回结果带可读 detail（确认框按 detail 展示），不出现裸 forbidden
+  await withFetch(
+    async () =>
+      jsonResponse(403, {
+        error: "forbidden",
+        action: "key.write",
+        reason: "out_of_scope",
+        message: "只能管理自己担任管理员的团队密钥。",
+      }),
+    async () => {
+      const result = await applyChange("token-101", undefined);
+      assert.equal(result.detail, "只能管理自己担任管理员的团队密钥。", "apply 403 可读原因写入 detail");
+      assert.notEqual(result.detail, "forbidden");
+    }
+  );
+
+  // 6) 应用被 403 拒绝且无 message/detail：回退既有 error 文案
+  await withFetch(
+    async () => jsonResponse(403, { error: "forbidden", reason: "out_of_scope" }),
+    async () => {
+      const result = await applyChange("token-101b", undefined);
+      assert.equal(result.detail, "forbidden", "无 message/detail 时回退既有 error 文案");
+    }
+  );
+
+  // 7) 应用 503（>=500）抛错时展示可读 message/detail
+  await withFetch(
+    async () => jsonResponse(503, { error: "identity_model_not_ready", message: migrateText }),
+    async () => {
+      await assert.rejects(() => applyChange("token-101c", undefined), (err) => {
+        assert.equal(err.message, migrateText);
+        return true;
+      });
+    }
+  );
+
+  // 8) 二次验证失败（403）：按 message 展示可读原因（既有行为回归）
+  await withFetch(
+    async () => jsonResponse(403, { error: "reauth_invalid", message: "二次验证无效，请重新输入当前密码。" }),
+    async () => {
+      await assert.rejects(
+        () => reauthForChange("token-101d", "wrong-password"),
+        /二次验证无效，请重新输入当前密码。/
+      );
+    }
+  );
+
+  // 源码接线：确认框相关渲染路径消费 changes 的可读错误文本，不直接拼 body.error
+  const dialog = readSource("components/app/PlanApplyDialog.tsx");
+  assert.match(dialog, /import\s*\{[\s\S]{0,260}?errorTextOf[\s\S]{0,260}?\}\s*from\s*"@\/lib\/changes"/, "PlanApplyDialog 复用 changes.errorTextOf");
+  assert.match(dialog, /errorTextOf\(/, "确认框错误渲染路径调用 errorTextOf");
+  assert.match(dialog, /setPlanError\(e\.message\)/, "计划拒绝时展示抛出的中文原因");
+  assert.ok(/result\.detail|errorTextOf\(/.test(dialog), "应用失败时展示 changes 给出的可读错误文本");
+  assert.doesNotMatch(dialog, /body\.error/, "确认框不直接拼 body.error");
+
+  const changesSource = readSource("lib/changes.ts");
+  assert.match(changesSource, /body\.detail\s*=[\s\S]{0,120}?errorTextOf\(body,\s*res\.status\)/, "apply 非报告失败时用 errorTextOf 补充 detail");
+
+  for (const [name, source] of [
+    ["Keys.tsx", readSource("pages/Keys.tsx")],
+    ["KeyFormSheet.tsx", readSource("components/app/KeyFormSheet.tsx")],
+  ]) {
+    assert.doesNotMatch(source, /body\.error/, `${name} 不直接拼裸 error 字段，错误文案经 changes/共享文案给出`);
+  }
+  const keysPage = readSource("pages/Keys.tsx");
+  assert.match(keysPage, /message:\s*e\.message/, "Keys 页读取错误时透传可读 message");
 });

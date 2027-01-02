@@ -547,12 +547,16 @@ class IdentityModelRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row["id"] for row in chat_tools.tool_list_users({"status": "disabled"})["users"]], ["u2"])
         self.assertEqual([row["id"] for row in chat_tools.tool_list_users({"q": "carol"})["users"]], ["u3"])
 
-        teams = chat_tools.tool_list_teams({})
+        teams = chat_tools.dispatch("list_teams", {}, role="platform_admin", ctx=self.ctx)
         self.assertTrue(teams["ok"], teams)
         team = next(row for row in teams["teams"] if row["id"] == "tm1")
         self.assertEqual((team["member_count"], team["project_count"], team["key_count"]), (2, 1, 3))
+        self.assertEqual(team["organization_name"], "研发部")
         self.assertNotIn("models", team)
-        self.assertEqual([row["id"] for row in chat_tools.tool_list_teams({"org": "o1"})["teams"]], ["tm1"])
+        self.assertEqual(
+            [row["id"] for row in chat_tools.dispatch("list_teams", {"org": "o1"}, role="platform_admin", ctx=self.ctx)["teams"]],
+            ["tm1"],
+        )
 
         projects = chat_tools.tool_list_projects({})
         self.assertTrue(projects["ok"], projects)

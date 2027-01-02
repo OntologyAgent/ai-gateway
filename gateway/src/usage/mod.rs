@@ -152,15 +152,15 @@ pub fn merge_attributions(
     let attributions = Attributions {
         project: merge_attribution(
             request.project,
-            key.default_project_id.as_deref(),
+            key.default_project_ref.as_deref(),
             &mut discards,
         ),
         application: merge_attribution(
             request.application,
-            key.default_application_id.as_deref(),
+            key.default_application_ref.as_deref(),
             &mut discards,
         ),
-        tool: merge_attribution(request.tool, key.default_tool_id.as_deref(), &mut discards),
+        tool: merge_attribution(request.tool, key.default_tool_ref.as_deref(), &mut discards),
     };
     (attributions, discards)
 }
@@ -400,20 +400,20 @@ impl CallRecord {
         Finish::Fact(Box::new(UsageFact {
             ts: self.ts,
             request_id: self.request_id,
-            tenant_id: self.resolved.key.tenant_id.clone(),
+            tenant_id: self.resolved.key.tenant.clone(),
             virtual_key_id: self.resolved.key.id.clone(),
-            subject_kind: self.resolved.subject.kind,
+            subject_kind: self.resolved.subject.subject_type,
             subject_id: self.resolved.subject.id.clone(),
             org_id: self.resolved.organization.id.clone(),
-            org_kind: self.resolved.organization.kind,
-            user_id: self.resolved.user_id.clone(),
-            team_id: self.resolved.team_id.clone(),
-            agent_id: self.resolved.agent_id.clone(),
+            org_kind: self.resolved.organization.org_type,
+            user_id: self.resolved.user_ref.clone(),
+            team_id: self.resolved.team_ref.clone(),
+            agent_id: self.resolved.agent_ref.clone(),
             key_type: self.resolved.key_type,
             key_project_id: self
                 .resolved
                 .key
-                .default_project_id
+                .default_project_ref
                 .as_deref()
                 .and_then(valid_value),
             attributions: self.attributions,

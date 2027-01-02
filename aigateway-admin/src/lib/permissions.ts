@@ -185,8 +185,10 @@ export function canManageOrgInvites(permissions: Permissions, orgId?: string | n
 }
 
 /**
- * 团队成员写入口判权：与后端 check_team_member 同口径——具备 team.write 且为平台超管、
- * 目标组织的管理员（adminOrgIds），或当前账号是该启用团队里启用中的团队管理员。
+ * 团队成员写入口判权：与后端 check_team_member 同口径——平台超管、目标组织的管理员
+ * （adminOrgIds，需 team.write），或当前账号是该启用团队里启用中的团队管理员。
+ * internal_member 角色矩阵不含 team.write，与后端 _check_ops_permission 特判一致：
+ * 启用中团队管理员仅按 isActiveTeamAdmin 放行本团队成员维护，不依赖 team.write。
  */
 export function canManageTeamMembers(
   permissions: Permissions,
@@ -196,14 +198,13 @@ export function canManageTeamMembers(
     teamOrgId?: string | null;
   },
 ): boolean {
+  if (permissions.role === "internal_member") {
+    return isActiveTeamAdmin(permissions, context);
+  }
   if (!permissions.actions.includes("team.write")) return false;
   if (permissions.role === "platform_admin") return true;
   if (permissions.role === "org_admin" && isOrgAdminFor(permissions, context.teamOrgId)) return true;
-  if (
-    permissions.role === "org_admin" ||
-    permissions.role === "org_member" ||
-    permissions.role === "internal_member"
-  ) {
+  if (permissions.role === "org_admin" || permissions.role === "org_member") {
     return isActiveTeamAdmin(permissions, context);
   }
   return false;

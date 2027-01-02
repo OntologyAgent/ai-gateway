@@ -598,12 +598,9 @@ where
                         "{REJECTED_PREFIX}团队与所属组织必须在同一个租户：{id}@{org_id}"
                     )));
                 }
-                let newly_attached = before
-                    .as_ref()
-                    .is_none_or(|row| row.organization_id.as_deref() != Some(org_id.as_str()));
-                if newly_attached && !org_enabled {
+                if !org_enabled {
                     return Err(sqlx::Error::Protocol(format!(
-                        "{REJECTED_PREFIX}所属组织已停用，不能把团队挂到它下面：{org_id}"
+                        "{REJECTED_PREFIX}所属组织已停用，不能保存团队：{org_id}（先启用组织再来）"
                     )));
                 }
             }
@@ -666,15 +663,12 @@ where
                     "{REJECTED_PREFIX}团队不存在：{id}"
                 )));
             }
-            for (table, column, label) in [
-                ("projects", "team_id", "项目"),
-                ("virtual_keys", "team_id", "密钥"),
-            ] {
-                if count_refs(&mut *conn, table, column, id).await? > 0 {
-                    return Err(sqlx::Error::Protocol(format!(
-                        "{REJECTED_PREFIX}团队下还有{label}引用，先清理再删除：{id}"
-                    )));
-                }
+            if let Some(error) = team_delete_reference_errors(&mut *conn, id, display)
+                .await?
+                .into_iter()
+                .next()
+            {
+                return Err(sqlx::Error::Protocol(format!("{REJECTED_PREFIX}{error}")));
             }
             sqlx::query("DELETE FROM team_memberships WHERE team_id = ?1")
                 .bind(id)

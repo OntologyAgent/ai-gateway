@@ -256,7 +256,7 @@ def _scope_problem(
         if not isinstance(op, dict):
             return deny("操作形状不合法。")
         team_id = str(op.get("id") or op.get("team_id") or "")
-        if not team_id:
+        if not team_id and not is_upsert:
             return deny("缺少团队 id。")
         rows = _keys_rows(main, "SELECT organization_id FROM teams WHERE id = ?", (team_id,))
         if rows is None:

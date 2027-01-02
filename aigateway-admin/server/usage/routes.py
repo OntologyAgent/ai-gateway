@@ -21,11 +21,13 @@ from server.usage.events_window import summarize_events_window
 from server.usage.key_query import (
     KeyListError,
     _normalize_allowed_models,
+    attach_key_status,
     attribution_maps as _attribution_maps,
     key_row_visible as _key_row_visible,
     mask_key_attribution as _mask_key_attribution,
     missing_identity_model as _missing_identity_model,
     query_keys,
+    status_optional_select as _status_optional_select,
 )
 from server.usage.team_query import (
     TeamQueryError,
@@ -53,14 +55,15 @@ async def keys(
     project: str | None = None,
     agent: str | None = None,
     service_account: str | None = None,
+    status: str | None = None,
     key_type: str | None = Query(None, alias="type"),
 ) -> JSONResponse:
     """虚拟密钥（M4.2）。只读身份库；签发与吊销走变更文档的 key.create / key.revoke。
 
     库里只有哈希，这里永远不返回它，也没有明文可返回。四个新列（到期、前缀、创建时间、备注）、展示名与 keys v7
     归属列（user_id / organization_id / team_id / project_id / agent_id / is_service_account）都是后加的列：
-    有这一列才带键，没有就不带。支持按归属/类型筛选：`type` = personal / team_member / team / service_account / agent。
-    状态在读取时推导，顺序和网关的判定一致：已吊销 → 已过期 → 主体 → 组织。
+    有这一列才带键，没有就不带。支持按归属/类型/状态筛选：`type` = personal / team_member / team / service_account / agent；
+    `status` 单选、非法值 422 拒绝。状态在读取时推导，与网关 validate_chain 判定顺序逐项一致（#250）。
     近况（最后使用时间、本月用量）从用量库算，算不出来就在 usage 里写明原因，密钥列表本身照常。
     """
     main = _main()
@@ -80,6 +83,7 @@ async def keys(
                 "project": project,
                 "agent": agent,
                 "service_account": service_account,
+                "status": status,
             },
         )
     except KeyListError as exc:
@@ -103,7 +107,7 @@ async def key_detail(request: Request, key_id: str) -> JSONResponse:
         return resp
     scope = main.bindings_module.scope_for_ctx(main, ctx)
     sql = """
-        SELECT k.id, k.enabled,
+        SELECT k.id, k.enabled, k.tenant_id AS _tenant_id,
                k.default_project_id, k.default_application_id, k.default_tool_id,
                COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id,
                CASE WHEN k.user_id IS NOT NULL THEN 'person'
@@ -154,7 +158,7 @@ async def key_detail(request: Request, key_id: str) -> JSONResponse:
     key["enabled"] = bool(key["enabled"])
     key["subject_enabled"] = None if key["subject_enabled"] is None else bool(key["subject_enabled"])
     key["org_enabled"] = None if key["org_enabled"] is None else bool(key["org_enabled"])
-    key["status"] = main._new_model_key_status(key, status_maps, int(now.timestamp()))
+    attach_key_status(main, key, status_maps, int(now.timestamp()))
     usage = main._key_usage([key["id"]], now)
     if usage.get("available"):
         last_used = usage.pop("last_used")
@@ -1063,17 +1067,19 @@ def _team_query_error_response(exc: TeamQueryError) -> JSONResponse:
     return JSONResponse({"error": exc.code, "detail": exc.detail}, status_code=503)
 
 
-def _visible_org_key_counts(
-    main, scope, conn, fragment: str, expiry_args: list, org_enabled: dict[str, bool]
-) -> dict[str, tuple[int, int]]:
-    """受限角色组织列表的密钥计数：按可见密钥重算总数与启用中数（密钥启用、组织启用且未过期）。"""
+def _visible_org_key_counts(main, scope, conn) -> dict[str, tuple[int, int]]:
+    """组织目录的密钥计数：可见密钥总数与启用中数（status == "active"，#250 统一口径）。"""
+    status_maps = main._load_key_status_maps(conn)
+    if status_maps is None:
+        raise sqlite3.Error("身份库缺少新身份模型表")
+    optional = _status_optional_select(main, conn)
+    now_unix = int(datetime.now(timezone.utc).timestamp())
     counts: dict[str, tuple[int, int]] = {}
     for row in conn.execute(
-        "SELECT k.id, k.enabled, k.project_id, k.organization_id, k.team_id, "
-        f"COALESCE(k.organization_id, t.organization_id) AS org_id, ({fragment}) AS not_expired"
-        f"{_default_project_column(main, conn)} "
-        "FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id",
-        tuple(expiry_args),
+        "SELECT k.id, k.enabled, k.user_id, k.project_id, k.organization_id, k.team_id, k.agent_id, "
+        "k.is_service_account, k.tenant_id AS _tenant_id, "
+        f"COALESCE(k.organization_id, t.organization_id) AS org_id{_default_project_column(main, conn)}{optional} "
+        "FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id"
     ).fetchall():
         key_row = dict(row)
         if not _key_row_visible(main, scope, key_row):
@@ -1081,34 +1087,42 @@ def _visible_org_key_counts(
         org_id = str(key_row.get("org_id") or "")
         if not org_id:
             continue
-        total, enabled_total = counts.get(org_id, (0, 0))
+        attach_key_status(main, key_row, status_maps, now_unix)
+        total, active_total = counts.get(org_id, (0, 0))
         total += 1
-        if key_row["enabled"] and org_enabled.get(org_id, False) and bool(key_row["not_expired"]):
-            enabled_total += 1
-        counts[org_id] = (total, enabled_total)
+        if key_row["status"] == "active":
+            active_total += 1
+        counts[org_id] = (total, active_total)
     return counts
 
 
 def _visible_user_key_counts(main, scope, conn) -> dict[str, dict[str, int]]:
-    """受限角色用户列表/详情的密钥计数：按可见密钥（_key_row_visible）重算总数与启用中数。"""
+    """用户列表的密钥计数：按可见密钥（_key_row_visible）重算总数与启用中数（status == "active"）。"""
+    status_maps = main._load_key_status_maps(conn)
+    if status_maps is None:
+        raise sqlite3.Error("身份库缺少新身份模型表")
+    optional = _status_optional_select(main, conn)
+    now_unix = int(datetime.now(timezone.utc).timestamp())
     counts: dict[str, tuple[int, int]] = {}
     for row in conn.execute(
-        "SELECT k.id, k.enabled, k.user_id, k.project_id, k.organization_id, k.team_id, "
-        f"COALESCE(k.organization_id, t.organization_id) AS org_id{_default_project_column(main, conn)} "
+        "SELECT k.id, k.enabled, k.user_id, k.project_id, k.organization_id, k.team_id, k.agent_id, "
+        "k.is_service_account, k.tenant_id AS _tenant_id, "
+        f"COALESCE(k.organization_id, t.organization_id) AS org_id{_default_project_column(main, conn)}{optional} "
         "FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id WHERE k.user_id IS NOT NULL"
     ).fetchall():
         key_row = dict(row)
         if not _key_row_visible(main, scope, key_row):
             continue
+        attach_key_status(main, key_row, status_maps, now_unix)
         user_id = str(key_row["user_id"])
-        total, enabled_total = counts.get(user_id, (0, 0))
+        total, active_total = counts.get(user_id, (0, 0))
         total += 1
-        if key_row["enabled"]:
-            enabled_total += 1
-        counts[user_id] = (total, enabled_total)
+        if key_row["status"] == "active":
+            active_total += 1
+        counts[user_id] = (total, active_total)
     return {
-        user_id: {"key_count": total, "enabled_key_count": enabled_total}
-        for user_id, (total, enabled_total) in counts.items()
+        user_id: {"key_count": total, "enabled_key_count": active_total}
+        for user_id, (total, active_total) in counts.items()
     }
 
 
@@ -1168,13 +1182,24 @@ def _load_user_bundle(main, conn):
         team_members.setdefault(row["user_id"], []).append(dict(row))
     key_counts: dict[str, dict] = {}
     if "user_id" in main._optional_columns(conn, "virtual_keys", ("user_id",)):
+        status_maps = main._load_key_status_maps(conn)
+        if status_maps is None:
+            raise sqlite3.Error("身份库缺少新身份模型表")
+        optional = _status_optional_select(main, conn)
+        now_unix = int(datetime.now(timezone.utc).timestamp())
         for row in conn.execute(
-            "SELECT user_id, COUNT(*) AS key_count, SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END) AS enabled_key_count FROM virtual_keys WHERE user_id IS NOT NULL GROUP BY user_id"
+            "SELECT k.id, k.enabled, k.user_id, k.organization_id, k.team_id, k.project_id, k.agent_id, "
+            "k.is_service_account, k.tenant_id AS _tenant_id"
+            f"{optional} FROM virtual_keys k WHERE k.user_id IS NOT NULL"
         ).fetchall():
-            key_counts[str(row["user_id"])] = {
-                "key_count": int(row["key_count"] or 0),
-                "enabled_key_count": int(row["enabled_key_count"] or 0),
-            }
+            key_row = dict(row)
+            attach_key_status(main, key_row, status_maps, now_unix)
+            entry = key_counts.setdefault(
+                str(key_row["user_id"]), {"key_count": 0, "enabled_key_count": 0}
+            )
+            entry["key_count"] += 1
+            if key_row["status"] == "active":
+                entry["enabled_key_count"] += 1
     return users, memberships, team_members, key_counts
 
 
@@ -1571,23 +1596,28 @@ async def user_detail(request: Request, user_id: str) -> JSONResponse:
         try:
             if (resp := _identity_model_ready(main, conn)) is not None:
                 return resp
-            raw_users, memberships, team_members, key_counts = _load_user_bundle(main, conn)
+            raw_users, memberships, team_members, _key_counts = _load_user_bundle(main, conn)
             default_project_column = (
                 ", k.default_project_id AS _default_project_id"
                 if "default_project_id" in main._optional_columns(conn, "virtual_keys", ("default_project_id",))
                 else ""
             )
+            status_optional = _status_optional_select(main, conn)
             keys = [
                 dict(row)
                 for row in conn.execute(
                     "SELECT k.id, COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id, k.enabled, "
                     "k.organization_id, k.team_id, k.project_id, k.agent_id, k.is_service_account, "
-                    "COALESCE(k.organization_id, t.organization_id) AS _org_id"
-                    + default_project_column
-                    + " FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id WHERE k.user_id = ? ORDER BY k.id",
+                    "COALESCE(k.organization_id, t.organization_id) AS _org_id, k.tenant_id AS _tenant_id, "
+                    "k.user_id AS _user_id"
+                    + default_project_column + status_optional +
+                    " FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id WHERE k.user_id = ? ORDER BY k.id",
                     (user_id,),
                 ).fetchall()
             ]
+            status_maps = main._load_key_status_maps(conn)
+            if status_maps is None:
+                raise sqlite3.Error("身份库缺少新身份模型表")
             org_names = {
                 row["id"]: row["name"]
                 for row in conn.execute("SELECT id, name FROM organizations").fetchall()
@@ -1609,6 +1639,7 @@ async def user_detail(request: Request, user_id: str) -> JSONResponse:
         org["organization_name"] = org_names.get(org["organization_id"])
     for team in teams:
         team["team_name"] = team_names.get(team["team_id"])
+    now_unix = int(datetime.now(timezone.utc).timestamp())
     visible_keys = []
     for key in keys:
         org_id_for_key = key.pop("_org_id", None)
@@ -1620,16 +1651,14 @@ async def user_detail(request: Request, user_id: str) -> JSONResponse:
             continue
         key["enabled"] = bool(key["enabled"])
         key["is_service_account"] = bool(key["is_service_account"])
+        attach_key_status(main, key, status_maps, now_unix)
         _mask_key_attribution(main, scope, key, attribution_teams, attribution_projects)
         visible_keys.append(key)
     keys = visible_keys
-    if scope.get("unrestricted"):
-        user_counts = key_counts.get(user_id, {})
-    else:
-        user_counts = {
-            "key_count": len(keys),
-            "enabled_key_count": sum(1 for key in keys if key["enabled"]),
-        }
+    user_counts = {
+        "key_count": len(keys),
+        "enabled_key_count": sum(1 for key in keys if key["status"] == "active"),
+    }
     return JSONResponse(
         {
             "sampled_at": main._now_iso(),
@@ -1722,13 +1751,25 @@ async def agents(request: Request, q: str | None = None) -> JSONResponse:
                     "SELECT id, tenant_id, name, enabled, kill_switch FROM agents ORDER BY id"
                 ).fetchall()
             ]
-            key_counts = {
-                row["agent_id"]: (int(row["n"] or 0), int(row["enabled_n"] or 0))
-                for row in conn.execute(
-                    "SELECT agent_id, COUNT(*) AS n, SUM(CASE WHEN enabled != 0 THEN 1 ELSE 0 END) AS enabled_n "
-                    "FROM virtual_keys WHERE agent_id IS NOT NULL GROUP BY agent_id"
-                ).fetchall()
-            }
+            status_maps = main._load_key_status_maps(conn)
+            if status_maps is None:
+                raise sqlite3.Error("身份库缺少新身份模型表")
+            status_optional = _status_optional_select(main, conn)
+            now_unix = int(datetime.now(timezone.utc).timestamp())
+            key_counts: dict[str, tuple[int, int]] = {}
+            for key_row_raw in conn.execute(
+                "SELECT k.id, k.enabled, k.user_id, k.organization_id, k.team_id, k.project_id, k.agent_id, "
+                "k.is_service_account, k.tenant_id AS _tenant_id"
+                f"{status_optional} FROM virtual_keys k WHERE k.agent_id IS NOT NULL"
+            ).fetchall():
+                key_row = dict(key_row_raw)
+                attach_key_status(main, key_row, status_maps, now_unix)
+                agent_key_id = str(key_row["agent_id"])
+                total, active_total = key_counts.get(agent_key_id, (0, 0))
+                total += 1
+                if key_row["status"] == "active":
+                    active_total += 1
+                key_counts[agent_key_id] = (total, active_total)
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -1772,13 +1813,20 @@ async def agent_detail(request: Request, agent_id: str) -> JSONResponse:
             if row is None:
                 return JSONResponse({"error": "agent_not_found"}, status_code=404)
             agent = dict(row)
+            status_optional = _status_optional_select(main, conn, alias="virtual_keys")
             keys = [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT id, COALESCE(user_id, agent_id, team_id, '') AS subject_id, enabled, user_id, organization_id, team_id, project_id, agent_id, is_service_account FROM virtual_keys WHERE agent_id = ? ORDER BY id",
+                    "SELECT id, COALESCE(user_id, agent_id, team_id, '') AS subject_id, enabled, user_id, "
+                    "organization_id, team_id, project_id, agent_id, is_service_account, "
+                    "tenant_id AS _tenant_id" + status_optional +
+                    " FROM virtual_keys WHERE agent_id = ? ORDER BY id",
                     (agent_id,),
                 ).fetchall()
             ]
+            status_maps = main._load_key_status_maps(conn)
+            if status_maps is None:
+                raise sqlite3.Error("身份库缺少新身份模型表")
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -1786,9 +1834,11 @@ async def agent_detail(request: Request, agent_id: str) -> JSONResponse:
 
     agent["enabled"] = bool(agent["enabled"])
     agent["kill_switch"] = bool(agent["kill_switch"])
+    now_unix = int(datetime.now(timezone.utc).timestamp())
     for key in keys:
         key["enabled"] = bool(key["enabled"])
         key["is_service_account"] = bool(key["is_service_account"])
+        attach_key_status(main, key, status_maps, now_unix)
     from server.system import catalog_governance as catalog_governance
 
     usage = catalog_governance._scope_usage(
@@ -1884,17 +1934,22 @@ async def project_detail(request: Request, project_id: str) -> JSONResponse:
             if row is None:
                 return JSONResponse({"error": "project_not_found"}, status_code=404)
             project = dict(row)
+            status_optional = _status_optional_select(main, conn)
             keys = [
                 dict(row)
                 for row in conn.execute(
                     "SELECT k.id, COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id, "
                     "k.enabled, k.user_id, k.organization_id, k.team_id, k.project_id, k.agent_id, "
-                    "k.is_service_account, COALESCE(k.organization_id, t.organization_id) AS _org_id "
-                    "FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id "
+                    "k.is_service_account, COALESCE(k.organization_id, t.organization_id) AS _org_id, "
+                    "k.tenant_id AS _tenant_id" + status_optional +
+                    " FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id "
                     "WHERE k.project_id = ? ORDER BY k.id",
                     (project_id,),
                 ).fetchall()
             ]
+            status_maps = main._load_key_status_maps(conn)
+            if status_maps is None:
+                raise sqlite3.Error("身份库缺少新身份模型表")
             attribution_teams, attribution_projects = _attribution_maps(conn)
         finally:
             conn.close()
@@ -1908,11 +1963,13 @@ async def project_detail(request: Request, project_id: str) -> JSONResponse:
     project["enabled"] = bool(project["enabled"])
     if "models" in project:
         project["models"] = _normalize_allowed_models(project["models"])
+    now_unix = int(datetime.now(timezone.utc).timestamp())
     visible_keys = []
     for key in keys:
         org_id = key.pop("_org_id", None)
         key["enabled"] = bool(key["enabled"])
         key["is_service_account"] = bool(key["is_service_account"])
+        attach_key_status(main, key, status_maps, now_unix)
         if scope.get("unrestricted"):
             visible_keys.append(key)
             continue

@@ -80,6 +80,7 @@ def _key_rotate_snapshot(key_id: str) -> tuple[dict | None, dict | None, str | N
                     "is_service_account",
                     "project_id",
                     "blocked",
+                    "tenant_id",
                 ),
             )
             extra = "".join(", " + column for column in cols)

@@ -12,6 +12,11 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
+from server.usage.key_query import (
+    attach_key_status,
+    status_optional_select,
+)
+
 
 
 def _main():
@@ -205,7 +210,10 @@ def _org_recent_calls(org_ids: list[str]) -> int | None:
 
 
 def _org_impact(org_ids: list[str], impact: dict) -> dict:
-    """组织改动的影响面：组织成员数、名下密钥数与近 N 天调用次数。"""
+    """组织改动的影响面：组织成员数、名下密钥数与近 N 天调用次数。
+
+    启用中密钥数 = 可见密钥中 status == "active" 的行数（#250 统一口径，与目录/详情/对话一致）。
+    """
     main = _main()
     impact["organizations"] = [{"org_id": org_id} for org_id in org_ids]
     if not main.KEYS_DB or not Path(main.KEYS_DB).exists():
@@ -217,21 +225,31 @@ def _org_impact(org_ids: list[str], impact: dict) -> dict:
         conn = sqlite3.connect(f"file:{main.KEYS_DB}?mode=ro", uri=True, timeout=5)
         conn.row_factory = sqlite3.Row
         try:
-            fragment, expiry_args = main._not_expired(conn, "k", datetime.now(timezone.utc))
-            not_expired = " AND " + fragment
+            status_maps = main._load_key_status_maps(conn)
+            if status_maps is None:
+                impact["reason"] = "keys_store_unreadable"
+                return impact
             subjects = conn.execute(
                 f"SELECT COUNT(DISTINCT user_id) AS n FROM organization_memberships WHERE organization_id IN ({placeholders})",
                 org_ids,
             ).fetchone()["n"]
-            counts = conn.execute(
-                f"""SELECT COUNT(DISTINCT k.id) AS keys,
-                           COUNT(DISTINCT CASE WHEN k.enabled = 1 AND o.enabled = 1{not_expired} THEN k.id END) AS enabled_keys
-                    FROM virtual_keys k
-                    LEFT JOIN teams t ON t.id = k.team_id
-                    JOIN organizations o ON o.id = COALESCE(k.organization_id, t.organization_id)
-                    WHERE o.id IN ({placeholders})""",
-                [*expiry_args, *org_ids],
-            ).fetchone()
+            optional = status_optional_select(main, conn)
+            now_unix = int(datetime.now(timezone.utc).timestamp())
+            key_ids: set[str] = set()
+            active_ids: set[str] = set()
+            for row in conn.execute(
+                "SELECT k.id, k.enabled, k.user_id, k.organization_id, k.team_id, k.project_id, k.agent_id, "
+                "k.is_service_account, k.tenant_id AS _tenant_id"
+                f"{optional} FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id "
+                "JOIN organizations o ON o.id = COALESCE(k.organization_id, t.organization_id) "
+                f"WHERE o.id IN ({placeholders})",
+                org_ids,
+            ).fetchall():
+                key_row = dict(row)
+                attach_key_status(main, key_row, status_maps, now_unix)
+                key_ids.add(str(key_row["id"]))
+                if key_row["status"] == "active":
+                    active_ids.add(str(key_row["id"]))
         finally:
             conn.close()
     except sqlite3.Error:
@@ -242,8 +260,8 @@ def _org_impact(org_ids: list[str], impact: dict) -> dict:
         {
             "available": True,
             "subjects": int(subjects or 0),
-            "keys": counts["keys"] or 0,
-            "enabled_keys": counts["enabled_keys"] or 0,
+            "keys": len(key_ids),
+            "enabled_keys": len(active_ids),
             "calls": _org_recent_calls(org_ids),
         }
     )

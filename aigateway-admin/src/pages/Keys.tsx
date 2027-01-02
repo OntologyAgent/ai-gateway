@@ -19,6 +19,7 @@ import {
   allowedModelsListText,
   fetchKeys,
   fmtTimeShort,
+  keyStatusLabel,
   keyStatusText,
   keyStatusTone,
   keyTypeOf,
@@ -27,6 +28,7 @@ import {
   subjectKindText,
   usageUnavailableWhy,
   type KeyFilter,
+  type KeyStatus,
   type KeyTypeFilter,
   type KeyUsageInfo,
   type VirtualKey,
@@ -84,6 +86,7 @@ export function Keys() {
   const [filterProject, setFilterProject] = useState("");
   const [filterAgent, setFilterAgent] = useState("");
   const [filterServiceAccount, setFilterServiceAccount] = useState("");
+  const [filterStatus, setFilterStatus] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const filter = useMemo<KeyFilter>(
@@ -96,8 +99,9 @@ export function Keys() {
       agent: filterAgent.trim() || undefined,
       service_account:
         filterServiceAccount === "true" ? true : filterServiceAccount === "false" ? false : undefined,
+      status: (filterStatus || undefined) as KeyStatus | undefined,
     }),
-    [filterType, filterUser, filterTeam, filterOrg, filterProject, filterAgent, filterServiceAccount],
+    [filterType, filterUser, filterTeam, filterOrg, filterProject, filterAgent, filterServiceAccount, filterStatus],
   );
 
   const loadQuotas = useCallback(() => {
@@ -205,6 +209,17 @@ export function Keys() {
           <option value="true">仅服务账号</option>
           <option value="false">排除服务账号</option>
         </select>
+        <select
+          className="h-8 rounded-md border border-input bg-transparent px-2 text-[length:var(--text-control)]"
+          value={filterStatus}
+          onChange={(event) => setFilterStatus(event.target.value)}
+          aria-label="密钥状态"
+        >
+          <option value="">全部状态</option>
+          {Object.entries(keyStatusLabel).map(([value, label]) => (
+            <option key={value} value={value}>{label}</option>
+          ))}
+        </select>
       </div>
 
       {quotaError ? (
@@ -271,7 +286,7 @@ export function Keys() {
           <TableState
             kind="empty"
             title={
-              filterType || filterUser || filterTeam || filterOrg || filterProject || filterAgent || filterServiceAccount
+              filterType || filterUser || filterTeam || filterOrg || filterProject || filterAgent || filterServiceAccount || filterStatus
                 ? "没有匹配筛选条件的密钥。"
                 : "密钥库里还没有密钥。点右上角「签发 Key」签第一把。"
             }

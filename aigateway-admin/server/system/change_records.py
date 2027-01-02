@@ -336,13 +336,20 @@ def restrict_changes_for_scope(main, scope: dict, rows: list[dict]) -> list[dict
                     if not main.bindings_module.can_see_org(scope, oid):
                         out_orgs.add(oid)
         if out_orgs:
+            def _keep_entry(entry) -> bool:
+                # #481 的整条省略适用于组织/组织成员条目；密钥/项目/配额等条目保留
+                # 并按 #143 K6 脱敏字段与文本（可见性与条目数不变）。
+                if not isinstance(entry, dict):
+                    return True
+                if not str(entry.get("op") or "").startswith("org."):
+                    return True
+                return _entry_visible_for_scope(main, scope, entry, out_orgs)
+
             row["scope"] = visible_scope
             if isinstance(row.get("ops"), list):
-                row["ops"] = [entry for entry in ops if _entry_visible_for_scope(main, scope, entry, out_orgs)]
+                row["ops"] = [entry for entry in ops if _keep_entry(entry)]
             if isinstance(row.get("changes"), list):
-                row["changes"] = [
-                    entry for entry in changes if _entry_visible_for_scope(main, scope, entry, out_orgs)
-                ]
+                row["changes"] = [entry for entry in changes if _keep_entry(entry)]
             identifiers = _out_of_scope_identifiers(main, sorted(out_orgs))
             detail = row.get("detail")
             if isinstance(detail, str) and detail:
@@ -376,6 +383,10 @@ _CHANGE_OP_ENTITY_KINDS = (
 
 
 def _change_entry_kind(op: str) -> str | None:
+    # 成员操作的 id 是 user@org / user@team 形式，不按组织或团队编号脱敏；
+    # 其 organization_id / team_id 字段仍由字段级规则处理。
+    if op.startswith(("org.member.", "team.member.")):
+        return None
     for prefix, kind in _CHANGE_OP_ENTITY_KINDS:
         if op.startswith(prefix):
             return kind
@@ -403,6 +414,8 @@ def _changes_visibility_context(main, scope: dict) -> dict:
     visible_projects: set[str] = set()
     visible_keys: set[str] = set()
     hidden_identifiers: set[str] = set()
+    hidden_orgs: set[str] = {oid for oid in org_ids if not bindings.can_see_org(scope, oid)}
+    known_orgs: set[str] = set()
     db_ok = False
     keys_db = getattr(main, "KEYS_DB", None)
     if keys_db and Path(keys_db).exists():
@@ -419,9 +432,11 @@ def _changes_visibility_context(main, scope: dict) -> dict:
                     columns = ", ".join(org_cols)
                     for row in conn.execute(f"SELECT {columns} FROM organizations").fetchall():
                         oid = str(row["id"])
+                        known_orgs.add(oid)
                         if bindings.can_see_org(scope, oid):
                             visible_orgs.add(oid)
                         else:
+                            hidden_orgs.add(oid)
                             _add_identifier(hidden_identifiers, oid)
                             if "name" in row.keys():
                                 _add_identifier(hidden_identifiers, row["name"])
@@ -432,6 +447,8 @@ def _changes_visibility_context(main, scope: dict) -> dict:
                     for row in conn.execute(f"SELECT {columns} FROM teams").fetchall():
                         team_details[str(row["id"])] = dict(row)
                 for tid, org in teams_map.items():
+                    if org:
+                        known_orgs.add(str(org))
                     if bindings.can_see_org(scope, org):
                         visible_teams.add(tid)
                     else:
@@ -449,6 +466,8 @@ def _changes_visibility_context(main, scope: dict) -> dict:
                     for row in conn.execute(f"SELECT {columns} FROM projects").fetchall():
                         project_details[str(row["id"])] = dict(row)
                 for pid, org in projects_map.items():
+                    if org:
+                        known_orgs.add(str(org))
                     if bindings.can_see_project_display(scope, pid, org):
                         visible_projects.add(pid)
                     else:
@@ -492,6 +511,16 @@ def _changes_visibility_context(main, scope: dict) -> dict:
                                     _add_identifier(hidden_identifiers, key_row[name])
             finally:
                 conn.close()
+            # 复用 #481 的范围外标识解析（含成员 user_id/展示名、组织联系人等）供文本脱敏。
+            hidden_orgs |= {
+                oid for oid in known_orgs if not bindings.can_see_org(scope, oid)
+            }
+            extra_identifiers = _out_of_scope_identifiers(main, sorted(hidden_orgs))
+            if extra_identifiers is None:
+                db_ok = False
+                hidden_identifiers = set()
+            else:
+                hidden_identifiers.update(extra_identifiers)
         except sqlite3.Error:
             db_ok = False
             visible_teams = set()

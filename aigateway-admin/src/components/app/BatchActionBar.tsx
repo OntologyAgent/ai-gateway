@@ -11,11 +11,13 @@ export type BatchAction = {
 /** 列表批量选择后出现的操作条：显示已选数量、批量动作与取消选择。 */
 export function BatchActionBar({
   count,
+  summary,
   actions,
   onClear,
   note,
 }: {
   count: number;
+  summary?: string;
   actions: BatchAction[];
   onClear: () => void;
   note?: string;
@@ -23,7 +25,7 @@ export function BatchActionBar({
   if (count <= 0) return null;
   return (
     <div className="mb-3 flex flex-wrap items-center gap-2 rounded-ctl border border-primary/25 bg-primary/5 px-3 py-2 text-[length:var(--text-table)]">
-      <span className="text-ink-2">已选 {count} 项</span>
+      {summary ? <span className="text-ink-2">{summary}</span> : <span className="text-ink-2">已选 {count} 项</span>}
       {actions.map((action) => (
         <Button
           key={action.label}

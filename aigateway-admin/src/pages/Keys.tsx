@@ -37,7 +37,7 @@ import { fetchQuotas, type QuotaPolicyRow } from "@/lib/v12";
 import { formatMicrosAmount } from "@/lib/money";
 import { orgKindText } from "@/lib/organizations";
 import { cn } from "@/lib/utils";
-import { MAX_BATCH_OPS, revocableRows, toggleAllSelection, toggleSelection } from "@/lib/batch";
+import { MAX_BATCH_OPS, batchRevokeTexts, summarizeBatchRevoke, toggleAllSelection, toggleSelection } from "@/lib/batch";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; form?: { kind: string; values: Record<string, unknown> }; issuing: boolean; label: string };
 
@@ -218,32 +218,35 @@ export function Keys() {
       </div>
 
       {canWrite ? (() => {
-        const picked = revocableRows(rows, selected).filter(
-          (row) => can("key.write") && canManageKey(permissions, row.organization_id, row.team_id),
+        const batchSummary = summarizeBatchRevoke(rows, selected, (row) =>
+          can("key.write") && canManageKey(permissions, row.organization_id || row.org_id, row.team_id),
         );
-        const tooMany = picked.length > MAX_BATCH_OPS;
+        const batchTexts = batchRevokeTexts(batchSummary);
+        const showAction = batchTexts.showAction;
+        const picked = batchSummary.revocable;
         return (
           <BatchActionBar
-            count={selected.size}
-            note={tooMany ? `启用中已选 ${picked.length} 把，一份变更最多吊销 ${MAX_BATCH_OPS} 把，请分批操作。` : undefined}
+            count={batchSummary.selected}
+            summary={batchTexts.bar}
+            note={batchTexts.note ?? undefined}
             onClear={() => setSelected(new Set())}
             actions={[
               {
-                label: tooMany ? `批量吊销（最多 ${MAX_BATCH_OPS} 把）` : "批量吊销",
+                label: batchTexts.disabled ? `批量吊销（最多 ${MAX_BATCH_OPS} 把）` : "批量吊销",
                 tone: "warn" as const,
-                disabled: tooMany,
-                title: tooMany ? `一份变更最多 ${MAX_BATCH_OPS} 条操作，请减少选择后分批吊销` : undefined,
+                disabled: batchTexts.disabled,
+                title: batchTexts.disabled ? `一次确认最多吊销 ${MAX_BATCH_OPS} 把，请减少选择后分批吊销` : undefined,
                 onClick: () => {
-                  if (!picked.length || tooMany) return;
+                  if (!picked.length || batchTexts.disabled) return;
                   setPending({
-                    title: "批量吊销 " + picked.length + " 把密钥",
+                    title: batchTexts.confirmTitle ?? "",
                     ops: picked.map((row) => ({ op: "key.revoke", id: row.id })),
                     issuing: false,
                     label: "",
                   });
                 },
               },
-            ].filter(() => picked.length > 0)}
+            ].filter(() => showAction)}
           />
         );
       })() : null}
@@ -303,7 +306,7 @@ export function Keys() {
               </TableHeader>
               <TableBody>
                 {rows.map((k) => {
-                  const canWrite = can("key.write") && canManageKey(permissions, k.organization_id, k.team_id);
+                  const canWrite = can("key.write") && canManageKey(permissions, k.organization_id || k.org_id, k.team_id);
                   return (
                   <TableRow key={k.id} className="border-border/60 hover:bg-white/60">
                     <TableCell className="relative py-3 pr-2 pl-8 align-top">

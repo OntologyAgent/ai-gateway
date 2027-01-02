@@ -185,11 +185,17 @@ class ChatErrorClosingBase(unittest.IsolatedAsyncioTestCase):
         conn.commit()
         conn.close()
         conn = sqlite3.connect(self.keys)
+        # #544 C-6：对话 list_organizations 入口做完整身份模型就绪检查（7 表 + virtual_keys 归属列），
+        # 原精简夹具缺 team_memberships/projects/agents 会让工具变 ok:false；补全为空表保留原有
+        # 「工具轮次正常执行/异常收尾」验证语义。
         conn.executescript(
             "CREATE TABLE organizations (id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT, enabled INTEGER, name TEXT);"
             "CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT, kind TEXT, login_name TEXT, display_name TEXT, name TEXT, enabled INTEGER, status TEXT);"
             "CREATE TABLE organization_memberships (user_id TEXT, organization_id TEXT, user_role TEXT, enabled INTEGER, PRIMARY KEY (user_id, organization_id));"
             "CREATE TABLE teams (id TEXT PRIMARY KEY, tenant_id TEXT, organization_id TEXT, name TEXT, team_alias TEXT, description TEXT, enabled INTEGER);"
+            "CREATE TABLE team_memberships (team_id TEXT, user_id TEXT, role TEXT, enabled INTEGER, PRIMARY KEY (team_id, user_id));"
+            "CREATE TABLE projects (id TEXT PRIMARY KEY, tenant_id TEXT, team_id TEXT, project_alias TEXT, name TEXT, description TEXT, enabled INTEGER);"
+            "CREATE TABLE agents (id TEXT PRIMARY KEY, tenant_id TEXT, name TEXT, enabled INTEGER, kill_switch INTEGER DEFAULT 0);"
             "CREATE TABLE virtual_keys (id TEXT PRIMARY KEY, tenant_id TEXT, key_hash TEXT, enabled INTEGER, user_id TEXT, organization_id TEXT, team_id TEXT, project_id TEXT, agent_id TEXT, is_service_account INTEGER DEFAULT 0, key_prefix TEXT, expires_at TEXT);"
             "INSERT INTO organizations VALUES ('org-a','t1','internal',1,'研发');"
             "INSERT INTO users VALUES ('sub-1','t1','internal','alice','alice','alice',1,'active');"

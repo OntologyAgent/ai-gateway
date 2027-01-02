@@ -219,7 +219,7 @@ export function Keys() {
 
       {canWrite ? (() => {
         const batchSummary = summarizeBatchRevoke(rows, selected, (row) =>
-          can("key.write") && canManageKey(permissions, row.organization_id, row.team_id),
+          can("key.write") && canManageKey(permissions, row.organization_id || row.org_id, row.team_id),
         );
         const batchTexts = batchRevokeTexts(batchSummary);
         const showAction = batchTexts.showAction;
@@ -306,7 +306,7 @@ export function Keys() {
               </TableHeader>
               <TableBody>
                 {rows.map((k) => {
-                  const canWrite = can("key.write") && canManageKey(permissions, k.organization_id, k.team_id);
+                  const canWrite = can("key.write") && canManageKey(permissions, k.organization_id || k.org_id, k.team_id);
                   return (
                   <TableRow key={k.id} className="border-border/60 hover:bg-white/60">
                     <TableCell className="relative py-3 pr-2 pl-8 align-top">

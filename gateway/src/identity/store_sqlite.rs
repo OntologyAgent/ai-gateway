@@ -497,33 +497,106 @@ impl SqliteKeyResolver {
 mod tests {
     use super::*;
 
-    #[test]
-    fn startup_error_names_own_variable_and_table_only() {
-        let open = SqliteStartupError::Open.to_string();
-        assert!(open.contains("GATEWAY_KEYS_SQLITE_PATH"), "{open}");
-        assert!(!open.contains("GATEWAY_KEYS_DB"), "{open}");
-        let schema = SqliteStartupError::Schema("users").to_string();
-        assert!(
-            schema.contains("GATEWAY_KEYS_SQLITE_PATH") && schema.contains("users"),
-            "{schema}"
-        );
+    // 启动失败三类文案（#309 设计 A1/A2/A3）：只含配置项名与静态表/列名。
+    const OPEN_ERROR: &str =
+        "GATEWAY_KEYS_SQLITE_PATH cannot be opened as a read-only SQLite database";
+    const UNREADABLE_ERROR: &str = "GATEWAY_KEYS_SQLITE_PATH cannot be read by a read-only connection (the database may be locked, corrupted or truncated, may not be a valid SQLite database, or a read failed with an I/O or read-only error; for a WAL database this also happens when the -wal/-shm files are absent and the directory is not writable)";
+
+    /// 失败路径也要自清临时库文件。
+    struct RemoveFileOnDrop(PathBuf);
+
+    impl Drop for RemoveFileOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
     }
 
-    #[test]
-    fn unreadable_error_is_distinct_from_schema_error() {
-        let unreadable = SqliteStartupError::Unreadable.to_string();
+    async fn drop_table(path: &Path, table: &str) {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(path))
+            .await
+            .expect("open fixture");
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&pool)
+            .await
+            .expect("drop table");
+        pool.close().await;
+    }
+
+    async fn drop_column(path: &Path, table: &str, column: &str) {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(path))
+            .await
+            .expect("open fixture");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {table} DROP COLUMN {column}"
+        )))
+        .execute(&pool)
+        .await
+        .expect("drop column");
+        pool.close().await;
+    }
+
+    /// 走公开入口 `open` 取失败文案，不依赖错误枚举的内部形状。
+    async fn open_error_text(path: &Path) -> String {
+        match SqliteKeyResolver::open(path).await {
+            Ok(_) => panic!("must fail: {}", path.display()),
+            Err(err) => err.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_error_names_own_variable_and_table_only() {
+        let open = SqliteStartupError::Open.to_string();
+        assert_eq!(open, OPEN_ERROR);
+        assert!(open.contains("GATEWAY_KEYS_SQLITE_PATH"), "{open}");
+        assert!(!open.contains("GATEWAY_KEYS_DB"), "{open}");
+
+        let path = attribution_db(&[], None).await;
+        let _guard = RemoveFileOnDrop(path.clone());
+        drop_table(&path, "users").await;
+        let schema = open_error_text(&path).await;
+        assert_eq!(
+            schema,
+            "GATEWAY_KEYS_SQLITE_PATH is missing a required table `users`"
+        );
+        assert!(!schema.contains("GATEWAY_KEYS_DB"), "{schema}");
+    }
+
+    #[tokio::test]
+    async fn unreadable_error_is_distinct_from_schema_error() {
+        let garbage = std::env::temp_dir().join(format!(
+            "aigateway-309-garbage-{}.db",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _garbage_guard = RemoveFileOnDrop(garbage.clone());
+        std::fs::write(&garbage, "agw-309-not-a-sqlite-sentinel").expect("write garbage");
+
+        let unreadable = open_error_text(&garbage).await;
+        assert_eq!(unreadable, UNREADABLE_ERROR);
         assert!(
             unreadable.contains("GATEWAY_KEYS_SQLITE_PATH"),
             "{unreadable}"
         );
         assert!(unreadable.contains("cannot be read"), "{unreadable}");
-        assert!(
-            !unreadable.contains("missing a required table"),
-            "{unreadable}"
+        assert!(!unreadable.contains("table"), "{unreadable}");
+        assert!(!unreadable.contains("column"), "{unreadable}");
+        assert!(!unreadable.contains("missing"), "{unreadable}");
+        assert!(!unreadable.contains("cannot be opened"), "{unreadable}");
+
+        let path = attribution_db(&[], None).await;
+        let _guard = RemoveFileOnDrop(path.clone());
+        drop_table(&path, "users").await;
+        let schema = open_error_text(&path).await;
+        assert_eq!(
+            schema,
+            "GATEWAY_KEYS_SQLITE_PATH is missing a required table `users`"
         );
-        let schema = SqliteStartupError::Schema("users").to_string();
-        assert!(schema.contains("missing a required table"), "{schema}");
         assert!(!schema.contains("cannot be read"), "{schema}");
+        assert!(!schema.contains("cannot be opened"), "{schema}");
+        assert_ne!(unreadable, schema);
     }
 
     use crate::identity::key_hash;
@@ -763,22 +836,20 @@ mod tests {
     #[tokio::test]
     async fn probe_schema_rejects_missing_required_table_or_column() {
         let path = attribution_db(&[], None).await;
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(SqliteConnectOptions::new().filename(&path))
-            .await
-            .expect("open fixture");
-        sqlx::query("DROP TABLE agents")
-            .execute(&pool)
-            .await
-            .unwrap();
-        pool.close().await;
-        let err = match SqliteKeyResolver::open(&path).await {
-            Ok(_) => panic!("must fail"),
-            Err(err) => err,
-        };
-        assert_eq!(err, SqliteStartupError::Schema("agents"));
-        let _ = std::fs::remove_file(path);
+        let _guard = RemoveFileOnDrop(path.clone());
+        drop_table(&path, "agents").await;
+        assert_eq!(
+            open_error_text(&path).await,
+            "GATEWAY_KEYS_SQLITE_PATH is missing a required table `agents`"
+        );
+
+        let column_path = attribution_db(&[], None).await;
+        let _column_guard = RemoveFileOnDrop(column_path.clone());
+        drop_column(&column_path, "agents", "kill_switch").await;
+        assert_eq!(
+            open_error_text(&column_path).await,
+            "GATEWAY_KEYS_SQLITE_PATH is missing a required column `agents.kill_switch`"
+        );
     }
 }
 

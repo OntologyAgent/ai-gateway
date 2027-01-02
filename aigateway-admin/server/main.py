@@ -402,6 +402,24 @@ _MUST_CHANGE_ALLOWED_PATHS = {"/api/auth/invite/accept"}
 
 
 
+_TEAM_INVITE_LIST_ROUTE = re.compile(r"^/api/teams/([^/]+)/invitations$")
+_TEAM_INVITE_ACTION_ROUTE = re.compile(r"^/api/teams/([^/]+)/invitations/([^/]+)/(?:resend|revoke)$")
+
+
+def _team_invite_route_team_id(method: str, path: str) -> str | None:
+    """命中四个已登记团队邀请路由时返回路径中的 team_id，否则返回 None（精确形状，不做宽匹配）。"""
+    verb = method.upper()
+    if verb in ("GET", "POST"):
+        match = _TEAM_INVITE_LIST_ROUTE.match(path)
+        if match:
+            return match.group(1)
+    if verb == "POST":
+        match = _TEAM_INVITE_ACTION_ROUTE.match(path)
+        if match:
+            return match.group(1)
+    return None
+
+
 def _path_registered_on_other_method(path: str) -> bool:
     """路径已登记为某个 /api/ 路由（方法可能不同），把方法不匹配交给路由层返回 405。"""
     from starlette.routing import compile_path
@@ -456,7 +474,25 @@ async def enforce_password_change(request: Request, call_next):
                     org_read_route = action == "identity.read" and re.match(
                         r"^/api/organizations(?:/[^/]+)?$", path
                     ) is not None
-                    if not (org_read_route and decision.reason in ("no_role", "no_binding")):
+                    allowed_by_org_read = org_read_route and decision.reason in ("no_role", "no_binding")
+                    # #142 C1：独立团队管理员经四个已登记团队邀请路由放行到处理器，
+                    # 处理器仍是范围权威（团队启用、角色、团队管理员与邀请资格）。
+                    allowed_team_invite = False
+                    if (
+                        not allowed_by_org_read
+                        and action == "team.invite"
+                        and decision.reason == "no_binding"
+                        and role in ("org_admin", "org_member", "internal_member")
+                    ):
+                        team_id = _team_invite_route_team_id(request.method, path)
+                        if team_id:
+                            from server import main as main_module
+                            from server.auth import bindings as bindings
+
+                            allowed_team_invite = bindings.is_team_admin(
+                                main_module, ctx.get("account_id"), team_id
+                            )
+                    if not (allowed_by_org_read or allowed_team_invite):
                         return _forbidden(action, reason=decision.reason)
         elif ctx is not None and requirement is None:
             if _path_registered_on_other_method(path):

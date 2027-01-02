@@ -100,6 +100,39 @@ test("AC-1/AC-4 团队成员写入口判定集中在 permissions.ts：team.write
       { teamEnabled: false, members: MEMBERS, teamOrgId: "org-a" },
       false,
     ],
+    // #482 D-1：internal_member 真实会话 actions 不含 team.write（server/auth/permissions.py MATRIX_ZH），
+    // 团队管理员由后端 change_flow.py _check_ops_permission 特判 + check_team_member/is_team_admin 放行。
+    [
+      { role: "internal_member", actions: ["team.read", "team.invite"], scope: "org", accountId: "acct-teama" },
+      team,
+      true,
+    ],
+    [
+      { role: "internal_member", actions: ["team.read", "team.invite"], scope: "org", accountId: "acct-member" },
+      team,
+      false,
+    ],
+    [
+      { role: "internal_member", actions: ["team.read", "team.invite"], scope: "org", accountId: "acct-off" },
+      team,
+      false,
+    ],
+    [
+      { role: "internal_member", actions: ["team.read", "team.invite"], scope: "org", accountId: "acct-teama" },
+      { teamEnabled: false, members: MEMBERS, teamOrgId: "org-a" },
+      false,
+    ],
+    // 特判仅限 internal_member：org_member / org_admin 缺 team.write 仍拒绝团队成员维护。
+    [
+      { role: "org_member", actions: ["team.read", "team.invite"], scope: "org", accountId: "acct-teama" },
+      team,
+      false,
+    ],
+    [
+      { role: "org_admin", actions: ["team.read", "team.invite"], scope: "org", accountId: "acct-orgadmin", adminOrgIds: ["org-a"] },
+      team,
+      false,
+    ],
     [{ role: "machine", actions: ["team.write"], scope: null, accountId: "acct-teama" }, team, false],
     [{ role: "platform_admin", actions: [], scope: null, accountId: "acct-root" }, team, false],
     [{ role: "org_admin", actions: [], scope: "org", accountId: "acct-orgadmin", adminOrgIds: ["org-a"] }, team, false],

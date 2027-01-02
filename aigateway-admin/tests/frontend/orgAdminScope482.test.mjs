@@ -917,3 +917,199 @@ test("AC-2 AC-4 嵌套 enabled 数值 1/0 回归：写范围推导与团队管�
   assert.match(orgDetail, /\{canWriteMember \? <Button[\s\S]{0,260}?添加成员<\/Button>/, "OrganizationDetail 添加成员入口受门控");
   assert.match(orgDetail, /\{canInvite \? \(\s*<Button[\s\S]{0,360}?邀请成员/, "OrganizationDetail 邀请成员入口受门控");
 });
+
+test("AC-2 AC-4 D-1 回归：internal_member 团队管理员真实 actions（无 team.write）放行本团队成员维护与邀请，其他写入口与停用场景不误开", () => {
+  const {
+    canManageTeam,
+    canManageOrgMembers,
+    canManageOrgInvites,
+    canManageTeamMembers,
+    canManageTeamInvites,
+    canManageProject,
+    canCreateProject,
+    canManageKey,
+    canIssueKeys,
+    keyFormGrantTypes,
+    keyFormTeamOptions,
+    scopedOrgOptions,
+  } = permissionsModule;
+
+  // 真实会话 actions：对齐 server/auth/permissions.py MATRIX_ZH 的 internal_member（有效绑定）：
+  // 仅绑定范围读动作 + team.invite；明确不含 team.write。
+  // 后端特判见 server/system/change_flow.py _check_ops_permission（role == "internal_member" 且操作全为
+  // team.* 时，scope.admin_team_ids 非空则 team.write 放行）与 _scope_problem/check_team_member
+  // （只放行启用中团队管理员的 team.member.upsert/remove；团队生命周期与 org.member.* 仍拒绝）。
+  const INTERNAL_MEMBER_ACTIONS = [
+    "identity.read",
+    "catalog.read",
+    "key.read",
+    "usage.summary.read",
+    "user.read",
+    "team.read",
+    "project.read",
+    "team.invite",
+  ];
+  assert.equal(INTERNAL_MEMBER_ACTIONS.includes("team.write"), false, "internal_member 真实 actions 不含 team.write");
+  assert.equal(INTERNAL_MEMBER_ACTIONS.includes("team.invite"), true, "internal_member 真实 actions 含 team.invite");
+  for (const action of ["team.write", "project.write", "key.write", "org.invite", "identity.write", "quota.write", "chat.use"]) {
+    assert.equal(INTERNAL_MEMBER_ACTIONS.includes(action), false, `internal_member 真实 actions 不含 ${action}`);
+  }
+  const internal = {
+    role: "internal_member",
+    actions: INTERNAL_MEMBER_ACTIONS,
+    scope: "org",
+    accountId: "acct-self-482",
+  };
+  const teamCtx = (teamEnabled, selfEnabled, overrides = {}) => ({
+    teamEnabled,
+    members: [
+      { user_id: "acct-self-482", role: "admin", enabled: selfEnabled },
+      { user_id: "acct-other", role: "user", enabled: true },
+    ],
+    teamOrgId: "org-a",
+    ...overrides,
+  });
+
+  // 1) 启用团队（enabled true / 数值 1）与启用团队管理员（member.enabled true / 数值 1）交叉：
+  //    与后端 _check_ops_permission 特判 + check_team_member/is_team_admin 同口径，
+  //    internal_member 团队管理员可维护本团队成员（team.member.*），邀请按 team.invite + 本团队启用中团队管理员放行。
+  for (const teamEnabled of [true, 1]) {
+    for (const selfEnabled of [true, 1]) {
+      const ctx = teamCtx(teamEnabled, selfEnabled);
+      assert.equal(
+        canManageTeamMembers(internal, ctx),
+        true,
+        `internal_member 团队管理员（teamEnabled=${JSON.stringify(teamEnabled)}, member.enabled=${JSON.stringify(selfEnabled)}）可维护本团队成员`
+      );
+      assert.equal(
+        canManageTeamInvites(internal, ctx),
+        true,
+        `internal_member 团队管理员（teamEnabled=${JSON.stringify(teamEnabled)}）可按 team.invite 邀请团队成员`
+      );
+    }
+    // 其他 internal_member 团队写与组织成员写不放行：后端团队生命周期与 org.member.* 由范围守卫拒绝。
+    assert.equal(canManageTeam(internal, "org-a"), false, "internal_member 不得编辑/停用/删除团队本身");
+    assert.equal(canManageTeam(internal), false, "internal_member 不显示团队列表「新建团队」");
+    assert.equal(canManageOrgMembers(internal, "org-a"), false, "internal_member 不得维护组织成员");
+    assert.equal(canManageOrgInvites(internal, "org-a"), false, "internal_member 不得创建/撤销组织邀请");
+    assert.equal(canManageProject(internal, "org-a", "tm-a"), false, "internal_member 不得写项目");
+    assert.equal(canManageKey(internal, "org-a", "tm-a"), false, "internal_member 不得写密钥");
+  }
+  // 即使推导出 managedTeamIds（团队管理员写范围），真实 actions 缺 project.write/key.write 也不得误开项目/密钥入口。
+  const internalWithScope = { ...internal, managedTeamIds: ["tm-a"] };
+  assert.equal(canManageProject(internalWithScope, "org-a", "tm-a"), false, "缺 project.write 不误开项目写入口");
+  assert.equal(canCreateProject(internalWithScope), false, "internal_member 不显示项目列表顶部新建");
+  assert.equal(canManageKey(internalWithScope, "org-a", "tm-a"), false, "缺 key.write 不误开团队密钥写入口");
+  assert.equal(canManageKey(internalWithScope, "org-a", null), false, "缺 key.write 不误开个人/Agent 密钥");
+  assert.equal(canIssueKeys(internalWithScope), false, "缺 key.write 不显示密钥列表顶部签发");
+  assert.deepEqual(keyFormGrantTypes(internalWithScope), [], "缺 key.write 无签发归属类型");
+  assert.deepEqual(keyFormTeamOptions(internalWithScope, [{ id: "tm-a" }]), [], "缺 key.write 无签发团队选项");
+  assert.deepEqual(scopedOrgOptions(internalWithScope, [{ id: "org-a" }]), [], "internal_member 组织选项失败关闭");
+  assert.equal(canManageTeamInvites(internalWithScope, teamCtx(true, true)), true, "internal_member 团队管理员仍可按 team.invite 邀请");
+
+  // 2) 页面成员写入口：TeamDetail 成员门控即 canManageTeamMembers(permissions, { teamEnabled, members, teamOrgId })；
+  //    不渲染 React，沿用源码接线断言确认「添加成员」「改角色」「移除」都在同一门控分支内且各只有一处。
+  const teamDetail = readSource("pages/TeamDetail.tsx");
+  const memberGate = /const\s+(\w+)\s*=\s*canManageTeamMembers\(permissions,\s*\{[\s\S]{0,260}?teamEnabled:\s*team\.enabled,[\s\S]{0,160}?members:\s*data\.members,[\s\S]{0,120}?teamOrgId:\s*team\.organization_id,/.exec(teamDetail);
+  assert.ok(memberGate, "TeamDetail 成员门控调用 canManageTeamMembers 并原样传入团队 enabled/members/所属组织");
+  const memberGateVar = memberGate[1];
+  const addMemberPattern = new RegExp(`\\{${memberGateVar} \\? <Button[\\s\\S]{0,260}?>添加成员</Button> : null\\}`);
+  const rowActionsPattern = new RegExp(`\\{${memberGateVar} \\? \\(\\s*<>[\\s\\S]{0,320}?>改角色</Button>[\\s\\S]{0,320}?>移除</Button>[\\s\\S]{0,80}?</>\\s*\\) : null\\}`);
+  assert.match(teamDetail, addMemberPattern, "「添加成员」只在成员门控为 true 时渲染");
+  assert.match(teamDetail, rowActionsPattern, "「改角色」「移除」只在成员门控为 true 时渲染");
+  assert.equal((teamDetail.match(/>添加成员<\/Button>/g) || []).length, 1, "「添加成员」仅一处且受成员门控");
+  assert.equal((teamDetail.match(/>改角色<\/Button>/g) || []).length, 1, "「改角色」仅一处且受成员门控");
+  assert.equal((teamDetail.match(/>移除<\/Button>/g) || []).length, 1, "「移除」仅一处且受成员门控");
+
+  // 3) 同一团队内其他写入口仍按各自动作/团队本身门控隐藏：团队本身、新建项目、组织成员/邀请、项目、密钥。
+  const teamWriteGate = /const\s+(\w+)\s*=\s*canManageTeam\(permissions,\s*team\.organization_id\)/.exec(teamDetail);
+  assert.ok(teamWriteGate, "TeamDetail 团队本身门控调用 canManageTeam");
+  assert.match(
+    teamDetail,
+    new RegExp(`\\{${teamWriteGate[1]} \\? \\(\\s*<>[\\s\\S]{0,420}?编辑团队</Button>[\\s\\S]{0,360}?\\{team\\.enabled \\? "停用" : "启用"\\}[\\s\\S]{0,360}?删除</Button>`),
+    "TeamDetail 编辑/停用/删除团队入口受团队本身门控"
+  );
+  assert.match(teamDetail, /const canWriteProject = can\("project\.write"\) && canManageProject\(permissions, team\.organization_id, team\.id\)/, "TeamDetail 新建项目门控保留 project.write");
+  assert.match(teamDetail, /\{canWriteProject \? <Button[\s\S]{0,160}?新建项目<\/Button>/, "TeamDetail 新建项目入口受门控");
+
+  const orgDetail = readSource("pages/OrganizationDetail.tsx");
+  assert.match(orgDetail, /const canWriteMember = canManageOrgMembers\(permissions, id\)/, "OrganizationDetail 组织成员门控调用 canManageOrgMembers");
+  assert.match(orgDetail, /\{canWriteMember \? <Button[\s\S]{0,260}?>添加成员<\/Button> : null\}/, "OrganizationDetail 添加成员入口受组织成员门控");
+  assert.match(orgDetail, /const canInvite = canManageOrgInvites\(permissions, id\)/, "OrganizationDetail 组织邀请门控调用 canManageOrgInvites");
+  assert.match(orgDetail, /\{canInvite \? \(\s*<Button[\s\S]{0,360}?邀请成员/, "OrganizationDetail 邀请成员入口受组织邀请门控");
+
+  const projectsPage = readSource("pages/Projects.tsx");
+  assert.match(projectsPage, /\{canCreateProject\(permissions\) \? \([\s\S]{0,260}?新建项目/, "Projects 新建项目入口受 canCreateProject 门控");
+  assert.match(
+    projectsPage,
+    /\{canManageProject\(permissions, project\.organization_id, project\.team_id\) \? \(\s*<>[\s\S]{0,420}?编辑<\/Button>[\s\S]{0,760}?\{project\.enabled \? "停用" : "启用"\}/,
+    "Projects 行内编辑/停用入口受逐行门控"
+  );
+
+  const keysPage = readSource("pages/Keys.tsx");
+  assert.match(keysPage, /const canWrite = can\("key\.write"\) && canIssueKeys\(permissions\)/, "Keys 顶部签发门控保留 key.write");
+  assert.match(keysPage, /\{canWrite \? \(\s*<>[\s\S]{0,720}?签发 Key/, "Keys 顶部签发 Key 入口受门控");
+  assert.match(
+    keysPage,
+    /const canWrite = can\("key\.write"\) && canManageKey\(permissions, k\.organization_id, k\.team_id\);/,
+    "Keys 行内写入口保留 key.write 与归属判定"
+  );
+
+  // 4) 负向：普通成员、成员非管理员/停用、其他账号、停用团队（enabled 0/false）、跨团队、缺账号编号都不放行，
+  //    同一成员门控为 false 时上述成员写入口分支不渲染。
+  const negativeCases = [
+    ["普通成员（role=user）", internal, { teamEnabled: true, members: [{ user_id: "acct-self-482", role: "user", enabled: true }], teamOrgId: "org-a" }],
+    ["成员关系停用（enabled=false）", internal, { teamEnabled: true, members: [{ user_id: "acct-self-482", role: "admin", enabled: false }], teamOrgId: "org-a" }],
+    ["成员关系停用（enabled=0）", internal, { teamEnabled: true, members: [{ user_id: "acct-self-482", role: "admin", enabled: 0 }], teamOrgId: "org-a" }],
+    ["团队停用（teamEnabled=false）", internal, teamCtx(false, true)],
+    ["团队停用（teamEnabled=0）", internal, teamCtx(0, 1)],
+    ["其他账号是团队管理员", internal, { teamEnabled: true, members: [{ user_id: "acct-other", role: "admin", enabled: true }], teamOrgId: "org-a" }],
+    ["成员列表为空", internal, { teamEnabled: true, members: [], teamOrgId: "org-a" }],
+    [
+      "跨团队（本账号在目标团队只是普通成员）",
+      internalWithScope,
+      {
+        teamEnabled: true,
+        members: [
+          { user_id: "acct-other", role: "admin", enabled: true },
+          { user_id: "acct-self-482", role: "user", enabled: true },
+        ],
+        teamOrgId: "org-b",
+      },
+    ],
+    ["缺少当前账号编号", { ...internal, accountId: null }, teamCtx(true, true)],
+    ["缺少当前账号编号（数值夹具）", { ...internal, accountId: undefined }, teamCtx(1, 1)],
+  ];
+  for (const [label, perms, ctx] of negativeCases) {
+    assert.equal(canManageTeamMembers(perms, ctx), false, `负向：${label} 不显示团队成员写入口`);
+    assert.equal(canManageTeamInvites(perms, ctx), false, `负向：${label} 不显示团队邀请入口`);
+  }
+  assert.match(teamDetail, addMemberPattern, "负向时同一成员门控分支不渲染「添加成员」");
+  assert.match(teamDetail, rowActionsPattern, "负向时同一成员门控分支不渲染「改角色」「移除」");
+
+  // 非 internal_member 仍要求 team.write：只有 internal_member 有团队管理员特判（change_flow.py 仅匹配 role == "internal_member"）。
+  const orgMemberTeamAdminNoWrite = T("org_member", { actions: INTERNAL_MEMBER_ACTIONS, accountId: "acct-self-482", managedTeamIds: ["tm-a"] });
+  const orgAdminNoWrite = T("org_admin", { actions: INTERNAL_MEMBER_ACTIONS, adminOrgIds: ["org-a"], accountId: "acct-self-482" });
+  assert.equal(canManageTeamMembers(orgMemberTeamAdminNoWrite, teamCtx(true, true)), false, "org_member 团队管理员缺 team.write 不放行（仅 internal_member 有特判）");
+  assert.equal(canManageTeamMembers(orgAdminNoWrite, teamCtx(true, true)), false, "org_admin 缺 team.write 不放行（仅 internal_member 有特判）");
+  // org_member 团队管理员持有 team.write 的既有口径不变；非管理员/停用团队仍拒绝。
+  const orgMemberTeamAdmin = T("org_member", { actions: ["team.write"], accountId: "acct-self-482" });
+  assert.equal(canManageTeamMembers(orgMemberTeamAdmin, teamCtx(true, true)), true, "org_member 团队管理员有 team.write 时仍可维护成员");
+  assert.equal(
+    canManageTeamMembers(orgMemberTeamAdmin, teamCtx(true, true, { members: [{ user_id: "acct-self-482", role: "user", enabled: true }] })),
+    false,
+    "org_member 普通成员不放行"
+  );
+  assert.equal(canManageTeamMembers(orgMemberTeamAdmin, teamCtx(false, true)), false, "org_member 团队管理员停用团队不放行");
+  assert.equal(canManageTeamMembers(orgMemberTeamAdmin, teamCtx(0, 1)), false, "org_member 团队管理员停用团队（0）不放行");
+
+  // 5) 与后端 change_flow.py 特判口径的文本对照守卫：特判只看 role == "internal_member" 的团队管理员，
+  //    成员维护仍落到 check_team_member/is_team_admin；不重跑后端契约，只核对前端判权与注释口径未漂移。
+  const permissionsSource = readSource("lib/permissions.ts");
+  assert.match(
+    permissionsSource,
+    /if \(permissions\.role === "internal_member"\) \{\s*return isActiveTeamAdmin\(permissions, context\);/,
+    "canManageTeamMembers 保留 internal_member 团队管理员特判"
+  );
+  assert.match(permissionsSource, /与后端 _check_ops_permission 特判一致/, "permissions.ts 注释标明对齐 change_flow.py 特判");
+});

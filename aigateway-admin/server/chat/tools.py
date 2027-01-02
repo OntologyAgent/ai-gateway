@@ -2581,6 +2581,9 @@ def tool_list_quotas(args: dict) -> dict:
         policies = catalog_governance.read_quotas(main.REGISTRY_DB, main.ADMIN_DB, main.USAGE_DB)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": "读取配额失败：" + type(exc).__name__}
+    migration_note = catalog_governance.team_member_migration_note(main.KEYS_DB)
+    if migration_note:
+        policies = [item for item in policies if str(item.get("scope_kind") or "") != "team_member"]
     rows = [
         {
             "scope_kind": item.get("scope_kind"),
@@ -2601,7 +2604,10 @@ def tool_list_quotas(args: dict) -> dict:
         }
         for item in policies
     ]
-    return {"ok": True, "policies": rows, "note": "配额计数为进程内近似值，结算以用量事件为准"}
+    note = "配额计数为进程内近似值，结算以用量事件为准"
+    if migration_note:
+        note += "；" + migration_note
+    return {"ok": True, "policies": rows, "note": note}
 
 
 def tool_list_alerts(args: dict) -> dict:
@@ -3068,7 +3074,7 @@ READ_TOOLS = [
     },
     {
         "name": "usage_events",
-        "summary": "检索具体调用记录：时间、请求编号、组织、项目、主体、密钥、模型、状态类别或状态码、令牌、耗时、上游尝试次数、半开探测结果、归属来源（项目 / 应用 / 工具分别来自密钥默认还是请求声明）与用量状态；支持日期范围、分页与汇总（总数、5xx、4xx、令牌），与用量事件页同口径。等价于“被拒”的状态类别是 4xx。",
+        "summary": "检索具体调用记录：时间、请求编号、组织、项目、主体、密钥、模型、状态类别或状态码、令牌、耗时、上游尝试次数、半开探测结果、归属类别（密钥归属类型：个人 / 团队成员 / 团队 / 服务账号 / Agent）、归属来源（项目 / 应用 / 工具分别来自密钥默认还是请求声明）、密钥项目（密钥默认归属项目，老库为空）与用量状态；支持日期范围、分页与汇总（总数、5xx、4xx、令牌），与用量事件页同口径。等价于“被拒”的状态类别是 4xx。",
         "properties": {
             "hours": {"type": "integer", "description": "最近多少小时，默认 24，最多 8784（366 天）"},
             "window_hours": {"type": "integer", "description": "兼容旧参数：hours 未给时按这个时间窗（小时）"},

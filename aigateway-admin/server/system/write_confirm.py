@@ -657,8 +657,108 @@ def _model_group_change_lines(changes: list) -> list[str]:
     return lines
 
 
+def _identity_models_list(value: object) -> list[str]:
+    """身份库 models 列（JSON 数组文本 / 数组 / NULL）解析成名单；NULL / 坏值按不限（空名单）。"""
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return [str(item) for item in value if str(item)]
+    if isinstance(value, str):
+        trimmed = value.strip()
+        if not trimmed:
+            return []
+        try:
+            parsed = json.loads(trimmed)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, list):
+            return [str(item) for item in parsed if str(item)]
+        return [item.strip() for item in trimmed.split(",") if item.strip()]
+    return []
+
+
+def _identity_layer_models(conn: sqlite3.Connection, table: str, row_id: str | None) -> list[str]:
+    if not row_id:
+        return []
+    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if "models" not in columns:
+        return []
+    row = conn.execute(f"SELECT models FROM {table} WHERE id = ?", (row_id,)).fetchone()
+    if row is None:
+        return []
+    return _identity_models_list(row[0])
+
+
+def _identity_team_org(conn: sqlite3.Connection, team_id: str | None) -> str | None:
+    """团队所属组织：key.create 未显式给 organization_id 时按团队推导（与网关 effective_org 同口径）。"""
+    if not team_id:
+        return None
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(teams)").fetchall()}
+    if "organization_id" not in columns:
+        return None
+    row = conn.execute("SELECT organization_id FROM teams WHERE id = ?", (team_id,)).fetchone()
+    if row is None or not row[0]:
+        return None
+    return str(row[0])
+
+
+def _key_create_final_models(changes: list) -> str | None:
+    """key.create 的最终可用模型：密钥、项目、团队、组织四层名单取交集。
+
+    该层为空或含 `*` 视为不限，不参与交集；四层都不限 => 「不限制」；
+    交集为空 => 明确提示没有可用模型。读身份库失败返回 None（退回原文案）。
+    """
+    main = _main()
+    keys_db = getattr(main, "KEYS_DB", None)
+    if not keys_db or not Path(keys_db).exists():
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{keys_db}?mode=ro", uri=True, timeout=5)
+    except sqlite3.Error:
+        return None
+    parts: list[str] = []
+    try:
+        for change in changes:
+            if not isinstance(change, dict) or str(change.get("op") or "") != "key.create":
+                continue
+            after = change.get("after")
+            row = after if isinstance(after, dict) else {}
+            team_id = row.get("team_id")
+            org_id = row.get("organization_id") or _identity_team_org(conn, team_id)
+            layers = [
+                _identity_models_list(row.get("allowed_models")),
+                _identity_layer_models(
+                    conn,
+                    "projects",
+                    row.get("owner_project_id") or row.get("default_project_id"),
+                ),
+                _identity_layer_models(conn, "teams", team_id),
+                _identity_layer_models(conn, "organizations", org_id),
+            ]
+            constrained = [layer for layer in layers if layer and "*" not in layer]
+            if not constrained:
+                parts.append("不限制")
+                continue
+            models = [model for model in constrained[0] if all(model in layer for layer in constrained[1:])]
+            if not models:
+                parts.append("各层上限没有交集，没有任何可用模型")
+                continue
+            parts.append("、".join(models))
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    if not parts:
+        return None
+    return "；".join(parts)
+
+
 def _describe_plan_model_groups(changes: list, impact: dict) -> str:
     ops = [str(change.get("op") or "") for change in changes if isinstance(change, dict)]
+    if ops and all(op == "key.create" for op in ops):
+        final_models = _key_create_final_models(changes)
+        if final_models is not None:
+            return final_models
     identity = bool(ops) and all(
         any(op.startswith(prefix) for prefix in _IDENTITY_PREFIXES) for op in ops
     )
@@ -769,6 +869,15 @@ def build_plan_confirm(report: dict, impact: object) -> dict:
             missing.append("影响哪些模型组：无法归类")
     if identity_reason and not any(identity_reason in item for item in missing):
         missing.append(identity_reason)
+    # #481：报告未通过（如组织删除被引用/启用状态阻断）时不可确认，拒绝原因逐条写入 missing。
+    report_ok = report.get("ok") is True
+    if not report_ok:
+        raw_errors = report.get("errors")
+        error_items = raw_errors if isinstance(raw_errors, list) else []
+        for item in error_items:
+            text = str(item)
+            if text and text not in missing:
+                missing.append(text)
     if "reload_required" not in report or report.get("reload_required") is None:
         reload_line = ""
         missing.append("是否需要重载：计划缺少 reload_required")
@@ -790,7 +899,7 @@ def build_plan_confirm(report: dict, impact: object) -> dict:
         "what": what,
         "model_groups": model_groups,
         "reload": reload_line,
-        "confirmable": bool(what and model_groups and reload_line),
+        "confirmable": bool(report_ok and what and model_groups and reload_line),
         "missing": missing,
     }
 

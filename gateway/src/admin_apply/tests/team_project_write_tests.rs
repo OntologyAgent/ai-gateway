@@ -742,6 +742,21 @@ async fn physical_delete_checks_references_and_keeps_audit_snapshot() {
     .unwrap();
     assert!(deleted_team.ok, "{:?}", deleted_team.errors);
     assert!(team_row(&keys, "tm-del").await.is_none());
+    // #481 起启用中的组织不可删除，先停用再删；成员关系随组织一并清理。
+    let disabled_org = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_del_org_disable",
+            vec![Op::OrgDisable {
+                id: "org-del".into(),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(disabled_org.ok, "{:?}", disabled_org.errors);
     let deleted_org = apply_keys(
         &registry,
         &keys,
@@ -815,4 +830,96 @@ async fn physical_delete_checks_references_and_keeps_audit_snapshot() {
     .unwrap();
     assert!(deleted_user.ok, "{:?}", deleted_user.errors);
     assert!(existing_user(&keys, "u-del").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn project_delete_rejection_lists_remaining_key_ids_first_20_with_total() {
+    let registry = registry_pool().await;
+    let keys = keys_pool(true).await;
+    let display = DisplayColumns::detect_keys(&keys).await;
+    seed_org(&keys, "org-a", "t1", true).await;
+    let created_team = apply_keys(
+        &registry,
+        &keys,
+        &change("c_pk_team", vec![team("tm-pk", Some("org-a"), None, true)]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(created_team.ok, "{:?}", created_team.errors);
+    let created_project = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_pk_proj",
+            vec![project("p-pk", "tm-pk", Some("待删项目"), true)],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(created_project.ok, "{:?}", created_project.errors);
+    for i in (1..=25).rev() {
+        sqlx::query(
+            "INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, project_id) VALUES (?1, 't1', ?2, 1, 'p-pk')",
+        )
+        .bind(format!("k-pk-{i:03}"))
+        .bind(format!("hash-pk-{i:03}"))
+        .execute(&keys)
+        .await
+        .unwrap();
+    }
+
+    let blocked = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_pk_del_blocked",
+            vec![Op::ProjectDelete { id: "p-pk".into() }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(!blocked.ok);
+    assert_eq!(blocked.exit_code, EXIT_INVALID);
+    let message = blocked.errors.join(" ");
+    assert!(message.contains("项目下还有密钥引用"), "{message}");
+    assert!(message.contains("p-pk"), "{message}");
+    for i in 1..=20 {
+        assert!(
+            message.contains(&format!("k-pk-{i:03}")),
+            "应列出前 20 把密钥中的 k-pk-{i:03}：{message}"
+        );
+    }
+    assert!(message.contains("25"), "超过 20 把时注明总数：{message}");
+    assert!(
+        !message.contains("k-pk-021"),
+        "超过 20 把只列前 20 把：{message}"
+    );
+    assert!(
+        project_row(&keys, "p-pk").await.is_some(),
+        "被拒删除不删项目"
+    );
+
+    // 清理引用后可删，且审计保留改前快照
+    sqlx::query("DELETE FROM virtual_keys WHERE project_id = 'p-pk'")
+        .execute(&keys)
+        .await
+        .unwrap();
+    let deleted = apply_keys(
+        &registry,
+        &keys,
+        &change("c_pk_del_ok", vec![Op::ProjectDelete { id: "p-pk".into() }]),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(deleted.ok, "{:?}", deleted.errors);
+    assert!(project_row(&keys, "p-pk").await.is_none());
+    let audit = audit_column(&registry, "c_pk_del_ok", "changes_json").await;
+    assert!(
+        audit.contains("p-pk") && audit.contains("待删项目"),
+        "删除审计保留改前快照：{audit}"
+    );
 }

@@ -96,6 +96,10 @@ export type UsageEvent = {
   project_source: "key" | "request" | null;
   application_source: "key" | "request" | null;
   tool_source: "key" | "request" | null;
+  /** #280：密钥归属类别：personal / team_member / team / service_account / agent；老库与历史行为 null。 */
+  key_type: "personal" | "team_member" | "team" | "service_account" | "agent" | null;
+  /** #280：密钥默认归属项目；请求声明覆盖有效项目时仍保留；无绑定与老库为 null。 */
+  key_project_id: string | null;
 };
 
 /** #352：按请求的 MCP 工具调用明细（不含地址、令牌、参数与结果正文）。 */
@@ -331,6 +335,7 @@ export async function fetchUsageSpend(params: {
   toDay?: string;
   groupBy: string;
   limit?: number;
+  filters?: UsageAggregateFilter;
 }): Promise<UsageSpend> {
   const query = new URLSearchParams({
     group_by: params.groupBy,
@@ -341,6 +346,9 @@ export async function fetchUsageSpend(params: {
     query.set("to_day", params.toDay);
   } else {
     query.set("window_days", String(params.windowDays ?? 1));
+  }
+  for (const [name, value] of Object.entries(params.filters ?? {})) {
+    if (value) query.set(name, value);
   }
   return (await get("/api/usage/spend?" + query.toString())) as UsageSpend;
 }

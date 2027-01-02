@@ -49,14 +49,12 @@ async def changes(request: Request, limit: int = 50, category: str | None = None
     if isinstance(result, JSONResponse):
         return result
     if scope is not None:
-        org_ids = scope.get("org_ids") or ([scope["org_id"]] if scope.get("org_id") else [])
-        if scope.get("invalid") or not org_ids:
-            result = []
-        else:
-            result = [
-                row for row in result
-                if isinstance(row.get("scope"), list) and any(oid in row["scope"] for oid in org_ids)
-            ]
+        from server.system.change_records import mask_changes_for_scope, restrict_changes_for_scope
+
+        # #481 选项 A：先按可见范围隐藏范围外组织/成员条目与自由文本；
+        # #143 K6：再按可见范围清空范围外团队/项目/密钥等归属标识（含历史不一致快照）。
+        result = restrict_changes_for_scope(main, scope, result)
+        result = mask_changes_for_scope(main, scope, result)
     return JSONResponse({"changes": result, "sampled_at": main._now_iso()})
 
 

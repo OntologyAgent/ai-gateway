@@ -51,6 +51,29 @@ pub enum SubjectKind {
     Team,
 }
 
+/// 密钥归属类别（#280）：五类固定值，判定顺序与页面 / 对话密钥列表的 `key_type_of` 一致：
+/// 服务账号 → Agent → 纯团队 → 团队成员 → 个人。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyType {
+    Personal,
+    TeamMember,
+    Team,
+    ServiceAccount,
+    Agent,
+}
+
+impl KeyType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Personal => "personal",
+            Self::TeamMember => "team_member",
+            Self::Team => "team",
+            Self::ServiceAccount => "service_account",
+            Self::Agent => "agent",
+        }
+    }
+}
+
 /// 组织类型：内部或外部。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrgKind {
@@ -111,6 +134,8 @@ pub struct ResolvedKey {
     pub team_id: Option<String>,
     pub project_id: Option<String>,
     pub agent_id: Option<String>,
+    /// #280 密钥归属类别（五类固定值），分辨团队密钥与服务账号、供用量记录保真。
+    pub key_type: KeyType,
     /// 组织级 / 团队级 / 项目级模型限制（models 列原文）；None = 不限制。
     pub org_models: Option<String>,
     pub team_models: Option<String>,
@@ -250,7 +275,9 @@ pub(crate) fn validate_chain(
             return Err(ChainReason::KeyExpired);
         }
     }
-    if key.is_service_account && (key.user_id.is_some() || key.team_id.is_none()) {
+    if key.is_service_account
+        && (key.user_id.is_some() || key.team_id.is_none() || key.agent_id.is_some())
+    {
         return Err(ChainReason::ServiceAccountInvalid);
     }
     if key.user_id.is_none() && key.team_id.is_none() && key.agent_id.is_none() {
@@ -365,6 +392,18 @@ pub(crate) fn validate_chain(
     } else {
         (key.team_id.clone().unwrap_or_default(), SubjectKind::Team)
     };
+    // #280：归属类别五选一，顺序与页面/对话密钥列表的 key_type_of 一致。
+    let key_type = if key.is_service_account {
+        KeyType::ServiceAccount
+    } else if key.agent_id.is_some() {
+        KeyType::Agent
+    } else if key.team_id.is_some() && key.user_id.is_none() {
+        KeyType::Team
+    } else if key.team_id.is_some() {
+        KeyType::TeamMember
+    } else {
+        KeyType::Personal
+    };
     Ok(ResolvedKey {
         key: VirtualKey {
             id: key.id,
@@ -392,6 +431,7 @@ pub(crate) fn validate_chain(
         team_id: key.team_id.clone(),
         project_id: key.project_id.clone(),
         agent_id: key.agent_id.clone(),
+        key_type,
         org_models: rows
             .organization
             .as_ref()
@@ -851,6 +891,38 @@ mod tests {
             validate_lite(lite_key(), rows, NOW).unwrap_err(),
             ChainReason::OrganizationDisabled
         );
+    }
+
+    #[test]
+    fn validate_chain_rejects_service_account_with_agent() {
+        // #281 确认 A：服务账号只能归团队（可带项目），不能同时带 Agent。
+        let mut key = lite_key();
+        key.user_id = None;
+        key.team_id = Some("tm1".into());
+        key.agent_id = Some("a1".into());
+        key.is_service_account = true;
+        let mut rows = lite_rows();
+        rows.user = None;
+        rows.org_membership = None;
+        rows.team = Some(lite_team());
+        rows.agent = Some(lite_agent());
+        assert_eq!(
+            validate_lite(key, rows, NOW).unwrap_err(),
+            ChainReason::ServiceAccountInvalid
+        );
+    }
+
+    #[test]
+    fn validate_chain_rejects_unknown_organization_kind() {
+        for kind in ["Internal", "partner", ""] {
+            let mut rows = lite_rows();
+            rows.organization.as_mut().unwrap().kind = kind.into();
+            assert_eq!(
+                validate_lite(lite_key(), rows, NOW).unwrap_err(),
+                ChainReason::OrganizationKindInvalid,
+                "kind={kind:?}"
+            );
+        }
     }
 
     #[test]

@@ -130,7 +130,19 @@ pub(super) fn key_changes(changes: &[Change]) -> serde_json::Value {
                     }
                 }
                 (Some(before), None) => {
-                    if let Some(enabled) = before.get("enabled") {
+                    if change.op.ends_with(".delete") {
+                        // 物理删除：保留改前快照，便于追溯删掉的是哪一行。
+                        if let Some(map) = before.as_object() {
+                            for (name, value) in map {
+                                if !value.is_null() {
+                                    diff.insert(
+                                        name.clone(),
+                                        serde_json::json!([value, serde_json::Value::Null]),
+                                    );
+                                }
+                            }
+                        }
+                    } else if let Some(enabled) = before.get("enabled") {
                         diff.insert("enabled".into(), serde_json::json!([enabled, false]));
                     }
                 }
@@ -173,6 +185,37 @@ pub(super) struct Audit {
     pub(super) result: String,
 }
 
+/// 应用阶段被拒变更的 detail：多条原因以「；」连接，超过 500 字时截断并以「…」收尾。
+pub(super) fn rejection_detail(errors: &[String]) -> String {
+    let joined = errors.join("；");
+    if joined.chars().count() <= 500 {
+        return joined;
+    }
+    let mut out: String = joined.chars().take(499).collect();
+    out.push('…');
+    out
+}
+
+/// 一份变更文档的审计数据范围：优先取文档自带的受影响组织；未带且含 `org.delete` 时取被删组织编号（#481）。
+pub(super) fn audit_scope(doc: &ChangeDoc) -> Option<String> {
+    if let Some(orgs) = &doc.affected_orgs {
+        return Some(orgs.join(","));
+    }
+    let mut ids: Vec<String> = Vec::new();
+    for op in &doc.ops {
+        if let Op::OrgDelete { id } = op {
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+    }
+    if ids.is_empty() {
+        None
+    } else {
+        Some(ids.join(","))
+    }
+}
+
 impl Audit {
     pub(super) fn new(
         doc: &ChangeDoc,
@@ -190,7 +233,7 @@ impl Audit {
             reason: doc.reason.clone(),
             ops_json: serde_json::to_string(&doc.ops).unwrap_or_else(|_| "[]".into()),
             category: category.to_string(),
-            scope: doc.affected_orgs.as_ref().map(|orgs| orgs.join(",")),
+            scope: audit_scope(doc),
             detail: doc.detail.clone().unwrap_or_default(),
             changes_json: changes_json.to_string(),
             result: result.to_string(),

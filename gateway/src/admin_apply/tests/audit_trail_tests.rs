@@ -260,7 +260,19 @@ async fn rejected_changes_are_audited_without_a_diff() {
     );
     assert_eq!(changes, serde_json::json!([]));
     assert_eq!(result, "rejected");
-    assert_eq!(detail, "");
+    assert!(
+        !detail.trim().is_empty(),
+        "#481 起所有应用阶段被拒变更的 detail 写明可读拒绝原因，不再为空"
+    );
+    assert!(
+        detail.contains("base_url") && detail.contains('y'),
+        "被拒原因应包含校验失败的具体字段与目标：{detail}"
+    );
+    assert!(
+        detail.chars().count() <= 500,
+        "被拒原因最多 500 字：{}",
+        detail.chars().count()
+    );
 }
 
 /// 老库自动补列：这一版之前的两种表结构都能继续写。

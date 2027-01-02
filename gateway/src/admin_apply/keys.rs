@@ -322,6 +322,72 @@ impl SealedKey {
     }
 }
 
+/// 项目模型上限校验：密钥可用模型名单每一项都须在项目模型名单内。
+/// 密钥名单为空或含 `*`、项目未配置模型或含 `*` 时都不限制；只作用于 `key.create`。
+fn project_models_limit_error(
+    project_id: &str,
+    project_models: &Option<serde_json::Value>,
+    key_models: &Option<Vec<String>>,
+) -> Option<String> {
+    let key_models = key_models.as_deref().unwrap_or(&[]);
+    if key_models.is_empty() || key_models.iter().any(|model| model == "*") {
+        return None;
+    }
+    let project_models = models_value_list(project_models.as_ref());
+    if project_models.is_empty() || project_models.iter().any(|model| model == "*") {
+        return None;
+    }
+    let missing: Vec<&str> = key_models
+        .iter()
+        .filter(|model| !project_models.contains(model))
+        .map(String::as_str)
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "密钥可用模型超出项目模型上限：{}（项目 {project_id} 可用模型：{}）",
+        missing.join("、"),
+        project_models.join("、")
+    ))
+}
+
+/// projects.models 列的解析结果转名单：JSON 数组或逗号分隔文本；NULL / 坏值按不限（空名单）。
+fn models_value_list(value: Option<&serde_json::Value>) -> Vec<String> {
+    let raw = match value {
+        None | Some(serde_json::Value::Null) => return Vec::new(),
+        Some(serde_json::Value::Array(items)) => {
+            return items
+                .iter()
+                .map(|item| match item {
+                    serde_json::Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                })
+                .filter(|item| !item.is_empty())
+                .collect();
+        }
+        Some(serde_json::Value::String(text)) => text.trim(),
+        Some(other) => {
+            let text = other.to_string();
+            return models_text_list(text.trim());
+        }
+    };
+    models_text_list(raw)
+}
+
+fn models_text_list(raw: &str) -> Vec<String> {
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    if let Ok(parsed) = serde_json::from_str::<Vec<String>>(raw) {
+        return parsed.into_iter().filter(|item| !item.is_empty()).collect();
+    }
+    raw.split(',')
+        .map(|item| item.trim().to_string())
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
 /// 签发要查库才判得了的三条规则：主体存在且启用、主体的所属组织存在且启用、编号没被占用。
 /// 返回（错误, 主体行）——主体在就带回来，调用方还要用它的租户拼明文和差异。
 ///
@@ -349,6 +415,9 @@ pub(super) async fn check_key_issue(
         let mut tenants: Vec<(&'static str, String)> = Vec::new();
         if draft.service_account && (draft.user_id.is_some() || draft.team_id.is_none()) {
             errors.push("服务账号密钥必须指定 team_id，且 user_id 必须为空".into());
+        }
+        if draft.service_account && draft.agent_id.is_some() {
+            errors.push("服务账号密钥不能同时指定 agent_id".into());
         }
         if draft.user_id.is_none() && draft.team_id.is_none() && draft.agent_id.is_none() {
             errors.push(
@@ -399,6 +468,11 @@ pub(super) async fn check_key_issue(
                                 "项目 {pid} 属于团队 {}，与密钥团队 {tid} 不一致",
                                 project.team_id
                             ));
+                        }
+                        if let Some(limit_error) =
+                            project_models_limit_error(pid, &project.models, &draft.allowed_models)
+                        {
+                            errors.push(limit_error);
                         }
                     }
                 },
@@ -555,11 +629,25 @@ pub(super) enum KeysWrite {
 }
 
 /// `issued` 是 `plan_keys` 定下来的签发材料，与 `doc.ops` 按下标对应——签发操作缺了它写不进去。
+/// 只要写入结果、不要组织删除审计材料时的入口（测试与旧调用点用）。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) async fn write_keys(
     keys: &SqlitePool,
     doc: &ChangeDoc,
     display: DisplayColumns,
     issued: &[Option<KeyDraft>],
+) -> KeysWrite {
+    let mut audits: Vec<Option<OrgDeleteAudit>> = vec![None; doc.ops.len()];
+    write_keys_with_audit(keys, doc, display, issued, &mut audits).await
+}
+
+/// 同 [`write_keys`]，另外收集组织删除时事务内取到的删除前快照与成员影响面（审计用）。
+async fn write_keys_with_audit(
+    keys: &SqlitePool,
+    doc: &ChangeDoc,
+    display: DisplayColumns,
+    issued: &[Option<KeyDraft>],
+    audits: &mut [Option<OrgDeleteAudit>],
 ) -> KeysWrite {
     let mut conn = match keys.acquire().await {
         Ok(conn) => conn,
@@ -573,7 +661,13 @@ pub(super) async fn write_keys(
     }
     for (index, op) in doc.ops.iter().enumerate() {
         let issued = issued.get(index).and_then(Option::as_ref);
-        if let Err(error) = apply_op(&mut conn, op, display, issued, &doc.actor).await {
+        let result = match op {
+            Op::OrgDelete { id } => {
+                apply_org_delete_row(&mut conn, id, display, audits.get_mut(index)).await
+            }
+            _ => apply_op(&mut conn, op, display, issued, &doc.actor).await,
+        };
+        if let Err(error) = result {
             let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
             return match error {
                 sqlx::Error::Protocol(message) => match message.strip_prefix(REJECTED_PREFIX) {
@@ -588,6 +682,24 @@ pub(super) async fn write_keys(
         Ok(_) => KeysWrite::Ok,
         Err(error) => KeysWrite::Io(error),
     }
+}
+
+/// 成功审计的 changes_json：组织删除条目写删除前快照与成员影响面（不再写旧 diff），其余条目照旧。
+fn audit_changes(changes: &[Change], org_audits: &[Option<OrgDeleteAudit>]) -> serde_json::Value {
+    let mut entries = key_changes(changes);
+    if let Some(items) = entries.as_array_mut() {
+        for (entry, audit) in items.iter_mut().zip(org_audits.iter()) {
+            if let Some(audit) = audit {
+                *entry = serde_json::json!({
+                    "op": "org.delete",
+                    "id": audit.id,
+                    "snapshot": audit.snapshot,
+                    "member_impact": audit.member_impact,
+                });
+            }
+        }
+    }
+    entries
 }
 
 /// 审计表里这个变更号的那一行：(内容哈希, 结果)。没有就是 None。
@@ -844,10 +956,10 @@ pub(super) async fn apply_keys(
                 return Ok(report);
             }
         }
-        // 被拒绝的变更没有落到数据上，所以没有改前改后
-        Audit::new(doc, &hash, &category, "[]", "rejected")
-            .insert(&mut conn, true)
-            .await?;
+        // 被拒绝的变更没有落到数据上，所以没有改前改后；detail 写明可读拒绝原因（#481）
+        let mut audit = Audit::new(doc, &hash, &category, "[]", "rejected");
+        audit.detail = rejection_detail(&report.errors);
+        audit.insert(&mut conn, true).await?;
         report.exit_code = EXIT_INVALID;
         return Ok(report);
     }
@@ -892,7 +1004,8 @@ pub(super) async fn apply_keys(
         }
     }
 
-    match write_keys(keys, doc, display, &issued).await {
+    let mut org_audits: Vec<Option<OrgDeleteAudit>> = vec![None; doc.ops.len()];
+    match write_keys_with_audit(keys, doc, display, &issued, &mut org_audits).await {
         KeysWrite::Ok => {}
         KeysWrite::Rejected(message) => {
             // 只有并发才会走到：另一个进程刚把同一份变更签完（或签完数据、还没记审计就挂了）。
@@ -907,9 +1020,9 @@ pub(super) async fn apply_keys(
             report.errors.push(message);
             report.ok = false;
             report.exit_code = EXIT_INVALID;
-            Audit::new(doc, &hash, &category, "[]", "rejected")
-                .overwrite(&mut conn)
-                .await?;
+            let mut audit = Audit::new(doc, &hash, &category, "[]", "rejected");
+            audit.detail = rejection_detail(&report.errors);
+            audit.overwrite(&mut conn).await?;
             return Ok(report);
         }
         KeysWrite::Io(error) => {
@@ -921,7 +1034,7 @@ pub(super) async fn apply_keys(
         }
     }
 
-    let mut audit_changes = key_changes(&report.changes);
+    let mut audit_changes = audit_changes(&report.changes, &org_audits);
     attach_cascade_key_ids(&mut audit_changes, &cascade_ids);
     let changes_json = serde_json::to_string(&audit_changes).unwrap_or_else(|_| "[]".into());
     Audit::new(doc, &hash, &category, &changes_json, result)

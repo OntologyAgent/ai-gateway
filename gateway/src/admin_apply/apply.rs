@@ -221,30 +221,7 @@ where
                 .await?;
         }
         Op::OrgDelete { id } => {
-            let exists = sqlx::query("SELECT 1 FROM organizations WHERE id = ?1")
-                .bind(id)
-                .fetch_optional(&mut *conn)
-                .await?;
-            if exists.is_none() {
-                return Err(sqlx::Error::Protocol(format!(
-                    "{REJECTED_PREFIX}组织不存在：{id}"
-                )));
-            }
-            for (table, column, label) in [
-                ("organization_memberships", "organization_id", "成员关系"),
-                ("teams", "organization_id", "团队"),
-                ("virtual_keys", "organization_id", "密钥"),
-            ] {
-                if count_refs(&mut *conn, table, column, id).await? > 0 {
-                    return Err(sqlx::Error::Protocol(format!(
-                        "{REJECTED_PREFIX}组织下还有{label}引用，先清理再删除：{id}"
-                    )));
-                }
-            }
-            sqlx::query(ORG_DELETE_SQL)
-                .bind(id)
-                .execute(&mut *conn)
-                .await?;
+            apply_org_delete_row(&mut *conn, id, display, None).await?;
         }
         Op::UserUpsert {
             id,
@@ -902,9 +879,26 @@ where
                     "{REJECTED_PREFIX}项目不存在：{id}"
                 )));
             }
-            if count_refs(&mut *conn, "virtual_keys", "project_id", id).await? > 0 {
+            let key_ids: Vec<String> =
+                sqlx::query_scalar("SELECT id FROM virtual_keys WHERE project_id = ?1 ORDER BY id")
+                    .bind(id)
+                    .fetch_all(&mut *conn)
+                    .await?;
+            if !key_ids.is_empty() {
+                const LIST_LIMIT: usize = 20;
+                let listed = key_ids
+                    .iter()
+                    .take(LIST_LIMIT)
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join("、");
+                let detail = if key_ids.len() > LIST_LIMIT {
+                    format!("共 {} 把，前 {} 把：{}", key_ids.len(), LIST_LIMIT, listed)
+                } else {
+                    format!("{} 把：{}", key_ids.len(), listed)
+                };
                 return Err(sqlx::Error::Protocol(format!(
-                    "{REJECTED_PREFIX}项目下还有密钥引用，先清理再删除：{id}"
+                    "{REJECTED_PREFIX}项目下还有密钥引用（{detail}），先清理再删除：{id}"
                 )));
             }
             sqlx::query(PROJECT_DELETE_SQL)
@@ -1331,16 +1325,16 @@ where
                     matches!(
                         op,
                         Op::QuotaUpsert { scope_kind, .. } | Op::QuotaRemove { scope_kind, .. }
-                            if scope_kind == "org" || scope_kind == "key"
+                            if scope_kind == "org" || scope_kind == "key" || scope_kind == "team_member"
                     )
                 });
                 return Ok(report);
             }
         }
-        // 被拒绝的变更没有落到数据上，所以没有改前改后
-        Audit::new(doc, &hash, &category, "[]", "rejected")
-            .insert(&mut conn, true)
-            .await?;
+        // 被拒绝的变更没有落到数据上，所以没有改前改后；detail 写明可读拒绝原因（#481）
+        let mut audit = Audit::new(doc, &hash, &category, "[]", "rejected");
+        audit.detail = rejection_detail(&report.errors);
+        audit.insert(&mut conn, true).await?;
         report.exit_code = EXIT_INVALID;
         report.reload_required = false;
         return Ok(report);

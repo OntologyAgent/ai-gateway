@@ -7,6 +7,7 @@ import { FormSheet, FormSheetCancel } from "@/components/app/FormSheet";
 import { FormField } from "@/components/app/FormField";
 import { isFormDirty } from "@/lib/unsavedChanges";
 import { fetchTeams, type IdentityProject, type IdentityTeam } from "@/lib/identity";
+import { projectModelsFromText, projectModelsInputText } from "@/lib/projectMaintenance";
 
 const ID_RE = /^[a-z0-9_-]{1,64}$/;
 const MAX_NAME_CHARS = 64;
@@ -42,7 +43,7 @@ export function ProjectFormSheet({
       projectAlias: project?.project_alias ?? "",
       name: project?.name ?? "",
       description: project?.description ?? "",
-      modelsText: (project?.models ?? []).join(", "),
+      modelsText: projectModelsInputText(project?.models),
     }),
     [project, fixedTeamId],
   );
@@ -83,7 +84,7 @@ export function ProjectFormSheet({
       enabled: editing ? project.enabled : true,
     };
     if (canModels && (modelsText.trim() || (editing && project.models !== undefined))) {
-      op.models = modelsText.split(",").map((item) => item.trim()).filter(Boolean);
+      op.models = projectModelsFromText(modelsText);
     }
     onSubmit([op]);
   };

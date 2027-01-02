@@ -331,6 +331,21 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
         events = [item for item in result.get("events", []) if isinstance(item, dict)]
         source_labels = {"key": "密钥", "request": "请求"}
 
+        def subject_text(item: dict) -> str:
+            key_type = item.get("key_type")
+            if key_type and key_type in KEY_TYPE_TEXT:
+                return KEY_TYPE_TEXT[key_type]
+            kind = item.get("subject_kind")
+            subject_id = item.get("subject_id")
+            if kind or subject_id:
+                return " · ".join(str(part) for part in (kind, subject_id) if part)
+            return ""
+
+        def org_text(item: dict) -> str:
+            org = str(item.get("org_id") or "—")
+            subject = subject_text(item)
+            return "%s · %s" % (org, subject) if subject else org
+
         def attribution_text(item: dict) -> str:
             parts = []
             for label, value_key, source_key in (
@@ -343,13 +358,16 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 if source:
                     text += "（%s）" % source
                 parts.append(text)
+            key_project = item.get("key_project_id")
+            if key_project and key_project != item.get("project_id"):
+                parts[0] += " · 密钥项目 %s" % key_project
             return " · ".join(parts)
 
         rows = [
             [
                 str(item.get("ts") or "—"),
                 str(item.get("request_id") or "—"),
-                str(item.get("org_id") or "—"),
+                org_text(item),
                 attribution_text(item),
                 str(item.get("model") or "—"),
                 "—" if item.get("status_code") is None else str(item.get("status_code")),
@@ -1465,7 +1483,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 str(item.get("id") or "—"),
                 str(item.get("name") or "—"),
                 str(item.get("project_alias") or "—"),
-                str(item.get("team_id") or "—"),
+                str(item.get("team_name") or item.get("team_id") or "未归属团队"),
                 str(item.get("organization_id") or "—"),
                 "启用" if item.get("enabled") else "停用",
                 str(item.get("key_count") or 0),
@@ -1565,7 +1583,7 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
             for item in result.get("policies", [])
             if isinstance(item, dict)
         ]
-        return [
+        blocks = [
             table_block(
                 prefix + "-quotas",
                 "配额策略",
@@ -1573,7 +1591,11 @@ def blocks_for_tool(name: str, result: dict, prefix: str) -> tuple[list[dict], l
                 rows,
             ),
             text_block(prefix + "-quotas-local-note", "以上为网关本地配额与限流策略，不是上游接入方账户余额或套餐额度。"),
-        ], []
+        ]
+        note = str(result.get("note") or "")
+        if "admin migrate --keys" in note:
+            blocks.append(text_block(prefix + "-quotas-identity-note", note))
+        return blocks, []
     if name == "list_alerts":
         kind_labels = {
             "quota_threshold": "配额阈值", "cost_anomaly": "成本异常",

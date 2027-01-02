@@ -18,11 +18,12 @@ import {
   keyStatusTone,
   keyTypeOf,
   keyTypeText,
+  resolveExpirySupported,
   usageUnavailableWhy,
   type KeyDetailPayload,
 } from "@/lib/keys";
 import { canManageKey, useCan, usePermissions } from "@/lib/permissions";
-import { fetchGatewaySchema } from "@/lib/gateway";
+import { fetchGatewaySchema, type GatewaySchemaState } from "@/lib/gateway";
 
 type Pending = { title: string; ops: Record<string, unknown>[]; deleting?: boolean };
 
@@ -36,7 +37,8 @@ export function KeyDetail() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
   const [editOpen, setEditOpen] = useState(false);
-  const [expirySupported, setExpirySupported] = useState<boolean | null>(null);
+  // 探测被拒/失败时不误报缺列，回退按当前密钥行 expires_at 推断
+  const [schemaState, setSchemaState] = useState<GatewaySchemaState | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
 
   const load = useCallback(() => {
@@ -50,8 +52,8 @@ export function KeyDetail() {
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
     fetchGatewaySchema()
-      .then((state) => setExpirySupported(state.kind === "ok" && state.info.keys?.gateway_sees?.expires_at === true))
-      .catch(() => setExpirySupported(false));
+      .then((state) => setSchemaState(state))
+      .catch(() => setSchemaState({ kind: "unreachable", detail: "network" }));
   }, []);
 
   if (loading && !data) return <TableState kind="loading" title="读取密钥详情…" />;
@@ -78,6 +80,7 @@ export function KeyDetail() {
     );
   }
   const { key } = data;
+  const expirySupported = resolveExpirySupported(schemaState, [key]);
   const canWrite = can("key.write") && canManageKey(permissions, key.organization_id || key.org_id, key.team_id);
   const usageWhy = data.usage && !data.usage.available ? (usageUnavailableWhy[data.usage.reason ?? ""] ?? "用量库不可用") : null;
   const label = key.key_prefix ? key.key_prefix + "…" : key.id;

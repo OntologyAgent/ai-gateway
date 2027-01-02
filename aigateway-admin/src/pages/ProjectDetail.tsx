@@ -15,6 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { fetchProjectDetail, fetchTeamDetail, type ProjectDetailPayload } from "@/lib/identity";
 import { fetchOrganizationDetail } from "@/lib/organizations";
 import { fetchGatewaySchema } from "@/lib/gateway";
+import { resolveExpirySupported } from "@/lib/keys";
 import { canManageKey, canManageProject, useCan, usePermissions } from "@/lib/permissions";
 import {
   projectEnableBlocked,
@@ -69,9 +70,10 @@ export function ProjectDetail() {
   useEffect(() => { load(); }, [load]);
   useEffect(() => {
     if (!keyFormOpen) return;
+    // 探测被拒/失败不误报缺列：取不到结构报告时按可用兜底，由预览时的网关校验给真实原因
     fetchGatewaySchema()
-      .then((state) => setExpirySupported(state.kind === "ok" && state.info.keys?.gateway_sees?.expires_at === true))
-      .catch(() => setExpirySupported(false));
+      .then((state) => setExpirySupported(resolveExpirySupported(state, null) ?? true))
+      .catch(() => setExpirySupported(true));
   }, [keyFormOpen]);
 
   if (loading && !data) return <TableState kind="loading" title="读取项目详情…" />;

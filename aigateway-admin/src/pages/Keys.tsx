@@ -23,6 +23,7 @@ import {
   keyStatusTone,
   keyTypeOf,
   keyTypeText,
+  resolveExpirySupported,
   splitAllowedModels,
   subjectKindText,
   usageUnavailableWhy,
@@ -31,7 +32,7 @@ import {
   type KeyUsageInfo,
   type VirtualKey,
 } from "@/lib/keys";
-import { fetchGatewaySchema } from "@/lib/gateway";
+import { fetchGatewaySchema, type GatewaySchemaState } from "@/lib/gateway";
 import { identityErrorText } from "@/lib/identity";
 import { fetchQuotas, type QuotaPolicyRow } from "@/lib/v12";
 import { formatMicrosAmount } from "@/lib/money";
@@ -74,8 +75,8 @@ export function Keys() {
   const [issued, setIssued] = useState<{ secret: string; label: string } | null>(null);
   // 正在原地确认吊销的那一把
   const [confirming, setConfirming] = useState<string | null>(null);
-  // null = 还在向网关确认；false = 签发表单不收到期时间
-  const [expirySupported, setExpirySupported] = useState<boolean | null>(null);
+  // 网关启动时看到的密钥库可选列；探测被拒/失败时回退按密钥行 expires_at 推断，不误报缺列
+  const [schemaState, setSchemaState] = useState<GatewaySchemaState | null>(null);
   // 归属筛选：服务端过滤，输入即请求
   const [filterType, setFilterType] = useState("");
   const [filterUser, setFilterUser] = useState("");
@@ -126,11 +127,15 @@ export function Keys() {
   }, [load]);
 
   useEffect(() => {
-    // 网关启动时看到的密钥库可选列：没看到到期列，签发表单就不收到期时间（收了也不会生效）
+    // 网关启动时看到的密钥库可选列：没看到到期列，签发表单就不收到期时间（收了也不会生效）；
+    // 权限被拒/探测失败不算缺列，由 resolveExpirySupported 按密钥行回退，取不到再交预览拒绝兜底
     fetchGatewaySchema()
-      .then((state) => setExpirySupported(state.kind === "ok" && state.info.keys?.gateway_sees?.expires_at === true))
-      .catch(() => setExpirySupported(false));
+      .then((state) => setSchemaState(state))
+      .catch(() => setSchemaState({ kind: "unreachable", detail: "network" }));
   }, []);
+
+  // null = 还在确认；false = 明确缺到期列；未知时回退为可用，由预览时的网关校验给真实原因
+  const expirySupported: boolean | null = resolveExpirySupported(schemaState, rows) ?? true;
 
   const active = rows.filter((row) => row.status === "active").length;
   const revoked = rows.filter((row) => row.status === "revoked").length;

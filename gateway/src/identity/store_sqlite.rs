@@ -903,7 +903,8 @@ mod tests {
             }
         );
         let key = rows.key.expect("key facts");
-        assert_eq!(key.expiry_raw.as_deref(), Some("2000-01-01T00:00:00Z"));
+        let expiry = key.expiry_raw.as_deref();
+        assert_eq!(expiry, Some("2000-01-01T00:00:00Z"));
         assert_eq!(key.default_project_ref, None);
     }
 

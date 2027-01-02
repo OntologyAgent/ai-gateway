@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// 同一变更文档内某用户在某组织的成员关系有效状态（按文档顺序累计，覆盖改前库状态）。
+#[derive(Clone, Copy)]
+enum DocOrgMemberState {
+    Enabled,
+    Disabled,
+    Removed,
+}
+
 pub(super) async fn plan(pool: &SqlitePool, doc: &ChangeDoc) -> Result<Report, sqlx::Error> {
     let display = DisplayColumns::detect(pool).await;
     plan_with(pool, doc, display, false)
@@ -21,8 +29,13 @@ pub(super) async fn plan_with(
 ) -> Result<(Report, Vec<Option<KeyDraft>>), sqlx::Error> {
     let mut report = Report::empty("plan", &doc.change_id);
     let mut issued: Vec<Option<KeyDraft>> = doc.ops.iter().map(|_| None).collect();
+    // #543：同一份变更文档内按顺序累计组织成员关系的有效状态，后续团队成员操作据此
+    // 认可「先入组织再入团队」；仅记录本操作校验通过的写入，后续停用/移除会撤销累计。
+    let mut doc_org_members: std::collections::HashMap<(String, String), DocOrgMemberState> =
+        std::collections::HashMap::new();
 
     for (index, op) in doc.ops.iter().enumerate() {
+        let errors_before = report.errors.len();
         report.errors.extend(validate_op(op, display));
         match op {
             Op::ProviderUpsert {
@@ -500,6 +513,16 @@ pub(super) async fn plan_with(
                         enabled: *enabled,
                     }),
                 });
+                if report.errors.len() == errors_before {
+                    doc_org_members.insert(
+                        (user_id.clone(), organization_id.clone()),
+                        if *enabled {
+                            DocOrgMemberState::Enabled
+                        } else {
+                            DocOrgMemberState::Disabled
+                        },
+                    );
+                }
             }
             Op::OrgMemberRemove {
                 user_id,
@@ -539,6 +562,12 @@ pub(super) async fn plan_with(
                     before: before.as_ref().and_then(to_value),
                     after: None,
                 });
+                if report.errors.len() == errors_before {
+                    doc_org_members.insert(
+                        (user_id.clone(), organization_id.clone()),
+                        DocOrgMemberState::Removed,
+                    );
+                }
             }
             Op::TeamUpsert {
                 id,
@@ -693,14 +722,39 @@ pub(super) async fn plan_with(
                                         "身份库缺少组织成员表，无法校验团队成员是否属于团队所属组织；先运行 admin migrate --keys <path> 补齐".into(),
                                     );
                                 } else {
-                                    match existing_org_member(&mut *conn, user_id, org_id).await? {
-                                        Some(member) if member.enabled => {}
-                                        Some(_) => report.errors.push(format!(
-                                            "用户 {user_id} 在团队所属组织 {org_id} 的成员关系已停用，不能加入该团队"
-                                        )),
-                                        None => report.errors.push(format!(
-                                            "用户 {user_id} 还不是团队所属组织 {org_id} 的成员，不能加入该团队（先加入组织）"
-                                        )),
+                                    let doc_state = doc_org_members
+                                        .get(&(user_id.clone(), org_id.clone()))
+                                        .copied();
+                                    match doc_state {
+                                        Some(DocOrgMemberState::Enabled) => {}
+                                        Some(DocOrgMemberState::Disabled) => {
+                                            match existing_org_member(&mut *conn, user_id, org_id)
+                                                .await?
+                                            {
+                                                Some(_) => report.errors.push(format!(
+                                                    "用户 {user_id} 在团队所属组织 {org_id} 的成员关系已停用，不能加入该团队"
+                                                )),
+                                                None => report.errors.push(format!(
+                                                    "用户 {user_id} 还不是团队所属组织 {org_id} 的成员，不能加入该团队（先加入组织）"
+                                                )),
+                                            }
+                                        }
+                                        Some(DocOrgMemberState::Removed) => {
+                                            report.errors.push(format!(
+                                                "用户 {user_id} 还不是团队所属组织 {org_id} 的成员，不能加入该团队（先加入组织）"
+                                            ));
+                                        }
+                                        None => match existing_org_member(&mut *conn, user_id, org_id)
+                                            .await?
+                                        {
+                                            Some(member) if member.enabled => {}
+                                            Some(_) => report.errors.push(format!(
+                                                "用户 {user_id} 在团队所属组织 {org_id} 的成员关系已停用，不能加入该团队"
+                                            )),
+                                            None => report.errors.push(format!(
+                                                "用户 {user_id} 还不是团队所属组织 {org_id} 的成员，不能加入该团队（先加入组织）"
+                                            )),
+                                        },
                                     }
                                 }
                             }

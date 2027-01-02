@@ -465,8 +465,8 @@ export function inviteAcceptOutcome(input: {
   if (provisioning === "failed") {
     return {
       tone: "warn",
-      title: "邀请已接受，但默认开通失败",
-      detail: "邀请已生效但默认开通未完成，请联系平台管理员重试开通任务。",
+      title: "邀请已接受，但开通失败",
+      detail: "开通未完成，可点击「重试开通」再试；若仍失败，请联系组织管理员或平台管理员重试。",
     };
   }
   return {

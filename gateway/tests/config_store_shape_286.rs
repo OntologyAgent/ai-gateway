@@ -1070,7 +1070,7 @@ fn production_source_files() -> Vec<(String, String)> {
             .unwrap_or_default();
         let components: Vec<&str> = rel.split('/').collect();
         let stem = file_name.strip_suffix(".rs").unwrap_or(file_name);
-        let is_test_only = components.iter().any(|part| *part == "tests")
+        let is_test_only = components.contains(&"tests")
             || file_name.ends_with("_tests.rs")
             || file_name == "test_support.rs"
             || stems.contains(stem)

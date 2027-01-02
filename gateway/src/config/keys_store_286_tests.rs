@@ -21,13 +21,13 @@ use super::{Config, ConfigError};
 
 const TOKEN: &str = "agw286-config-token-sentinel";
 const KEY: &str = "agw286-config-upstream-key-sentinel";
-const VALID: &[(&'static str, &str)] = &[("GATEWAY_TOKEN", TOKEN), ("DEEPSEEK_API_KEY", KEY)];
+const VALID: &[(&str, &str)] = &[("GATEWAY_TOKEN", TOKEN), ("DEEPSEEK_API_KEY", KEY)];
 
 const INVALID_CHOICE: &str = "GATEWAY_KEYS_STORE must be one of: sqlite, redis";
 const MISSING_SQLITE_PATH: &str = "GATEWAY_KEYS_SQLITE_PATH is required but not set";
 const EMPTY_SQLITE_PATH: &str = "GATEWAY_KEYS_SQLITE_PATH is required to be a non-empty value";
 
-fn cfg<'a>(pairs: &[(&'static str, &'a str)]) -> Result<Config, ConfigError> {
+fn cfg(pairs: &[(&'static str, &str)]) -> Result<Config, ConfigError> {
     let map: HashMap<&'static str, String> =
         pairs.iter().map(|(k, v)| (*k, (*v).to_string())).collect();
     let get = move |key: &'static str| map.get(key).cloned().ok_or(env::VarError::NotPresent);
@@ -40,7 +40,7 @@ fn with_valid<'a>(extra: &[(&'static str, &'a str)]) -> Vec<(&'static str, &'a s
     v
 }
 
-fn err_msg<'a>(pairs: &[(&'static str, &'a str)]) -> String {
+fn err_msg(pairs: &[(&'static str, &str)]) -> String {
     match cfg(pairs) {
         Ok(_) => panic!("配置应被拒绝：{pairs:?}"),
         Err(err) => err.to_string(),

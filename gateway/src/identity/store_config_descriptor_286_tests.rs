@@ -301,8 +301,8 @@ fn standin_descriptor_is_registered_only_in_test_registry() {
         .iter()
         .find(|item| item.name == "GATEWAY_KEYS_STANDIN_ENDPOINT")
         .expect("测试注册表聚合清单应包含 standin 连接项");
-    assert_eq!(standin.required, false, "standin 连接项全局 required=false");
-    assert_eq!(standin.secret, false, "standin 连接项全局 secret=false");
+    assert!(!standin.required, "standin 连接项全局 required=false");
+    assert!(!standin.secret, "standin 连接项全局 secret=false");
     assert!(
         !standin.description.trim().is_empty(),
         "standin 连接项应有非空说明"
@@ -426,7 +426,7 @@ async fn standin_valid_config_opens_and_serves_through_same_assembly_and_entry()
         let addr = probe.local_addr().expect("probe local addr");
         drop(probe);
 
-        let resolved = resolve_ok(&registry, &pairs).expect("合法 standin 配置应解析成功");
+        let resolved = resolve_ok(&registry, &pairs);
         let dbg = format!("{resolved:?}");
         assert!(
             !dbg.contains(sqlite_path_marker) && !dbg.contains("memory://"),

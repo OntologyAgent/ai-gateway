@@ -382,8 +382,6 @@ def expected_exhaustion(
         return None, None
     seconds, dimension = best
     at = current + timedelta(seconds=seconds)
-    # 预计耗尽是展示估算：对齐到整点，避免跨请求的秒级抖动让页面与对话同一组织读数不一致
-    at = (at + timedelta(minutes=30)).replace(minute=0, second=0, microsecond=0)
     return at.strftime("%Y-%m-%dT%H:%M:%SZ"), dimension
 
 
@@ -575,12 +573,25 @@ def _usage_error_text(code: str, detail: str | None) -> str:
     return detail or ("用量暂时无法计算（%s）" % code)
 
 
+# 组织配额批量聚合与 /api/quotas 用量读取共用的日汇总必需列：缺列属于用量读不了，不能当 0 可读。
+_USAGE_DAILY_REQUIRED_COLUMNS = (
+    "day", "org_id", "model", "calls", "tokens_in", "tokens_out", "cached_tokens",
+)
+
+
 def usage_read_status(usage_db: str | None, offset_minutes: int) -> tuple[str, str | None, str | None]:
-    """检查用量库能否按当前统计时区计算用量：返回 (status, reason, reason_text)。"""
+    """检查用量库能否按当前统计时区与必需列计算用量：返回 (status, reason, reason_text)。"""
     from server.usage import summary as usage_summary
 
     def probe(conn: sqlite3.Connection) -> None:
         usage_summary._check_meta(conn, offset_minutes)
+        present = {info[1] for info in conn.execute("PRAGMA table_info(usage_daily)").fetchall()}
+        missing = [column for column in _USAGE_DAILY_REQUIRED_COLUMNS if column not in present]
+        if missing:
+            raise usage_summary.UsageSummaryError(
+                "usage_summary_not_ready",
+                "用量汇总表缺少必需列（" + "、".join(missing) + "），请先运行 admin migrate --usage 补齐",
+            )
 
     try:
         usage_summary._with_conn(usage_db, probe)
@@ -704,7 +715,7 @@ def _org_usages_batch(
     result: dict[str, dict[str, int]] = {}
     conn = _ro(usage_db)
     if conn is None:
-        return result
+        raise sqlite3.OperationalError("无法打开用量库")
     try:
         present = {info[1] for info in conn.execute("PRAGMA table_info(usage_daily)").fetchall()}
         ep_expr = "endpoint_id" if "endpoint_id" in present else "''"
@@ -758,8 +769,6 @@ def _org_usages_batch(
                     out["unpriced_tokens"] += ti + to_
                     continue
                 out["spent_micros"] += estimate_cost_micros(price, ti, to_, cached)
-    except sqlite3.Error:
-        pass
     finally:
         conn.close()
     return result
@@ -834,9 +843,23 @@ def read_org_quota_map(
                 "policy": policy,
             }
         return result
-    usages = _org_usages_batch(
-        usage_db, admin_db, registry_db, org_policies, offset_minutes=offset
-    )
+    try:
+        usages = _org_usages_batch(
+            usage_db, admin_db, registry_db, org_policies, offset_minutes=offset
+        )
+    except sqlite3.Error as exc:
+        # 批量用量读取失败必须失败关闭：不静默归零，保留上限等静态字段、用量相关字段置 null。
+        reason = "usage_db_unreadable"
+        reason_text = _usage_error_text(reason, str(exc))
+        for policy in org_policies:
+            _unavailable_policy(policy, reason, reason_text)
+            result[str(policy["scope_id"])] = {
+                "status": "unavailable",
+                "reason": reason,
+                "reason_text": reason_text,
+                "policy": policy,
+            }
+        return result
     for policy in org_policies:
         org_id = str(policy["scope_id"])
         period = str(policy.get("period") or "month")

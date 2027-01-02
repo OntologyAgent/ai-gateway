@@ -15,6 +15,7 @@ import {
   type UsageFacets,
 } from "@/lib/usage";
 import { cn } from "@/lib/utils";
+import { keyTypeText } from "@/lib/keys";
 
 const ALL = "all";
 const RANGES = [
@@ -52,19 +53,28 @@ function ProbeBadge({ probe }: { probe: UsageEvent["circuit_probe"] }) {
 
 const SOURCE_LABEL: Record<string, string> = { key: "密钥", request: "请求" };
 
-/** #98：项目 / 应用 / 工具归属与来源；空值「—」，来源为空不显示来源标签。 */
+/** #98/#280：项目 / 应用 / 工具归属与来源；空值「—」，来源为空不显示来源标签；
+ * key_project_id 非空且与有效项目不同时追加后缀。 */
 function attributionText(event: UsageEvent): string {
   const parts = [
     { label: "项目", value: event.project_id, source: event.project_source },
     { label: "应用", value: event.application_id, source: event.application_source },
     { label: "工具", value: event.tool_id, source: event.tool_source },
   ];
-  return parts
-    .map((part) => {
-      const source = part.source ? SOURCE_LABEL[part.source] : "";
-      return `${part.label} ${part.value ?? "—"}${source ? `（${source}）` : ""}`;
-    })
-    .join(" · ");
+  const texts = parts.map((part) => {
+    const source = part.source ? SOURCE_LABEL[part.source] : "";
+    return `${part.label} ${part.value ?? "—"}${source ? `（${source}）` : ""}`;
+  });
+  if (event.key_project_id && event.key_project_id !== event.project_id) {
+    texts[0] += ` · 密钥项目 ${event.key_project_id}`;
+  }
+  return texts.join(" · ");
+}
+
+/** #280：组织 / 主体第二行：有归属类别显示中文，否则回退既有 subject_kind · subject_id。 */
+function subjectText(event: UsageEvent): string {
+  if (event.key_type) return keyTypeText(event.key_type);
+  return `${event.subject_kind ? event.subject_kind + " · " : ""}${event.subject_id ?? "—"}`;
 }
 
 function Filter({ label, children }: { label: string; children: ReactNode }) {
@@ -320,7 +330,7 @@ export function UsageEvents() {
                   <TableCell className="py-2.5">
                     <div className="truncate font-mono text-[length:var(--text-mono)] text-ink-2" title={event.org_id ?? ""}>{event.org_id ?? "—"}</div>
                     <div className="truncate text-[length:var(--text-caption)] text-faint" title={event.subject_id ?? ""}>
-                      {event.subject_kind ? event.subject_kind + " · " : ""}{event.subject_id ?? "—"}
+                      {subjectText(event)}
                     </div>
                   </TableCell>
                   <TableCell className="py-2.5">

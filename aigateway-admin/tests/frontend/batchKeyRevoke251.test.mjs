@@ -168,6 +168,99 @@ test("AC-1 AC-2 批量可吊销按绑定范围过滤：范围内且启用中才�
   );
 });
 
+test("AC-2 D-1 组织管理员对本组织团队密钥（organization_id 为空、org_id 回退）可批量吊销，他组织/无组织/非启用中仍拒绝", () => {
+  const orgAdmin = T("org_admin", { adminOrgIds: ["org-a"], managedTeamIds: [] });
+  const fallbackOrgOf = (row) => row.organization_id || row.org_id;
+  const allowed = (row) => permissionsModule.canManageKey(orgAdmin, fallbackOrgOf(row), row.team_id);
+
+  const ownTeam = {
+    id: "k-team-a",
+    enabled: true,
+    status: "active",
+    organization_id: null,
+    org_id: "org-a",
+    team_id: "tm-a",
+  };
+  const otherTeam = {
+    id: "k-team-b",
+    enabled: true,
+    status: "active",
+    organization_id: null,
+    org_id: "org-b",
+    team_id: "tm-b",
+  };
+  const noOrgTeam = {
+    id: "k-team-none",
+    enabled: true,
+    status: "active",
+    organization_id: null,
+    org_id: null,
+    team_id: "tm-a",
+  };
+  const revokedOwnTeam = {
+    id: "k-team-a-revoked",
+    enabled: false,
+    status: "revoked",
+    organization_id: null,
+    org_id: "org-a",
+    team_id: "tm-a",
+  };
+  const rows = [ownTeam, otherTeam, noOrgTeam, revokedOwnTeam];
+
+  assert.equal(
+    permissionsModule.canManageKey(orgAdmin, ownTeam.organization_id, ownTeam.team_id),
+    false,
+    "不回退 org_id 时组织管理员无法管理本组织团队密钥（D-1 根因）"
+  );
+  assert.equal(
+    permissionsModule.canManageKey(orgAdmin, fallbackOrgOf(ownTeam), ownTeam.team_id),
+    true,
+    "organization_id || org_id 回退后组织管理员可管理本组织团队密钥"
+  );
+  assert.equal(allowed(otherTeam), false, "他组织团队密钥仍不可管理");
+  assert.equal(allowed(noOrgTeam), false, "无组织团队密钥仍不可管理");
+  assert.equal(allowed(revokedOwnTeam), true, "已吊销本组织团队密钥范围判定为真，但批量按状态忽略");
+
+  const selected = new Set(rows.map((row) => row.id));
+  const summary = summarize(rows, selected, allowed);
+  assert.equal(summary.selected, 4, "已选 4 项（含他组织/无组织/非启用中对照）");
+  assert.deepEqual(
+    summary.revocable.map((row) => row.id),
+    ["k-team-a"],
+    "仅 organization_id 为空、org_id 属本组织且启用中的团队密钥可批量吊销"
+  );
+  assert.equal(summary.ignored, 3);
+  assert.deepEqual(
+    summary.ignoredByReason,
+    { revoked: 1, blocked: 0, expired: 0, unavailable: 2 },
+    "他组织与无组织归其他不可用，已吊销归已吊销"
+  );
+
+  const texts = textsOf(summary);
+  assert.equal(texts.confirmTitle, "一次确认变更多条吊销：1 把密钥", "确认标题按实际可吊销数量计");
+  assert.ok(texts.bar.includes("已选 4 项"));
+  assert.ok(texts.bar.includes("实际可吊销 1 把启用中"));
+  assert.ok(texts.bar.includes("已忽略 3 把"));
+
+  const ownOnly = summarize([ownTeam], new Set([ownTeam.id]), allowed);
+  assert.deepEqual(ownOnly.revocable.map((row) => row.id), ["k-team-a"]);
+  assert.equal(ownOnly.ignored, 0);
+  assert.equal(textsOf(ownOnly).confirmTitle, "一次确认变更多条吊销：1 把密钥");
+
+  // 详情写入口与列表同口径（#101 Q6④ / D-1）：组参同样使用 organization_id || org_id 回退。
+  const detailPage = readSource("pages/KeyDetail.tsx");
+  assert.match(
+    detailPage,
+    /canManageKey\(permissions,\s*\(?\s*key\.organization_id\s*\|\|\s*key\.org_id\s*\)?,\s*key\.team_id\)/,
+    "KeyDetail 写入口 canManageKey 组参使用 organization_id || org_id 回退（D-1）"
+  );
+  assert.doesNotMatch(
+    detailPage,
+    /canManageKey\(permissions,\s*key\.organization_id,\s*key\.team_id\)/,
+    "KeyDetail 不得再直接使用 organization_id 而忽略 org_id 回退（D-1）"
+  );
+});
+
 test("AC-1 AC-3 批量条文案与阈值：统计口径、N=0 无需吊销、确认标题逐字、超 50 禁用且忽略项不占额度", () => {
   const mixed = [
     ...rowsFor("active", 6),
@@ -302,10 +395,30 @@ test("AC-1 AC-2 AC-3 页面接线：统计条、N=0 隐藏不预览、超 50 禁
   const sumIdx = keys.indexOf("summarizeBatchRevoke(");
   assert.ok(sumIdx >= 0, "Keys.tsx 调用 summarizeBatchRevoke");
   const scopeWindow = keys.slice(Math.max(0, sumIdx - 1200), sumIdx + 1200);
+  const fallbackCallPattern =
+    /canManageKey\(permissions,\s*\(?\s*(?:row|k)\.organization_id\s*\|\|\s*(?:row|k)\.org_id\s*\)?,\s*(?:row|k)\.team_id\)/;
+  // D-1：组织管理员可见本组织团队密钥行（organization_id 为空、实际组织在 org_id），
+  // 批量 allowed 回调与行写入口都必须用 organization_id || org_id 回退，否则页面无勾选框/行内吊销入口，
+  // 与后端 _scope_problem.check_key 的 COALESCE(organization_id, team.organization_id) 范围不一致。
   assert.match(
     scopeWindow,
-    /canManageKey\(permissions,\s*row\.organization_id,\s*row\.team_id\)/,
-    "批量可吊销再叠加逐行 canManageKey 范围过滤（#482）"
+    fallbackCallPattern,
+    "批量可吊销再叠加逐行 canManageKey 范围过滤，组参使用 organization_id || org_id 回退（#482 / D-1）"
+  );
+  const fallbackCalls = keys.match(new RegExp(fallbackCallPattern.source, "g")) ?? [];
+  assert.ok(
+    fallbackCalls.length >= 2,
+    `Keys.tsx 批量 allowed 回调与行写入口两处都使用 organization_id || org_id 回退（当前 ${fallbackCalls.length} 处）`
+  );
+  assert.match(
+    keys,
+    /const canWrite = can\("key\.write"\)\s*&&\s*canManageKey\(permissions,\s*\(?\s*(?:row|k)\.organization_id\s*\|\|\s*(?:row|k)\.org_id\s*\)?,\s*(?:row|k)\.team_id\)/,
+    "列表行写入口（选择框/行内吊销）canManageKey 组参使用 organization_id || org_id 回退（D-1）"
+  );
+  assert.doesNotMatch(
+    keys,
+    /canManageKey\(permissions,\s*(?:row|k)\.organization_id,\s*(?:row|k)\.team_id\)/,
+    "Keys.tsx 批量与行入口不得再直接使用 organization_id 而忽略 org_id 回退（D-1）"
   );
   assert.ok(keys.indexOf("batchRevokeTexts(") >= 0, "Keys.tsx 使用 batchRevokeTexts 生成用户文案");
 

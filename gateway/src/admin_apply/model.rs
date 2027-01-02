@@ -1015,7 +1015,7 @@ pub(super) struct Change {
     pub(super) secret: Option<SecretString>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub(super) struct Report {
     pub(super) ok: bool,
     pub(super) mode: String,
@@ -1026,11 +1026,12 @@ pub(super) struct Report {
     pub(super) errors: Vec<String>,
     pub(super) reload_required: bool,
     /// 写入被拦下的原因（M0.4）。只有被拦时才出现这个字段。
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) write_blocked: Option<String>,
     /// 给调用方看的提示（M4.1）：签发的重放与补完不再返回明文，在这里说一声。没有就不出现。
-    #[serde(skip_serializing_if = "no_notes")]
     pub(super) notes: Option<Vec<String>>,
+    /// #481：按 changes 下标挂上的 `org_delete` 清单，序列化时合并进对应改动条目。
+    /// 不进 `Change` 本身，旧构造点不必逐个补字段。
+    pub(super) org_deletes: std::collections::BTreeMap<usize, serde_json::Value>,
 }
 
 /// `notes` 没有或为空时都不序列化。
@@ -1040,6 +1041,104 @@ pub(super) fn no_notes(notes: &Option<Vec<String>>) -> bool {
 
 pub(super) fn is_false(value: &bool) -> bool {
     !*value
+}
+
+impl Serialize for Report {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("ok", &self.ok)?;
+        map.serialize_entry("mode", &self.mode)?;
+        map.serialize_entry("change_id", &self.change_id)?;
+        map.serialize_entry("replayed", &self.replayed)?;
+        map.serialize_entry("exit_code", &self.exit_code)?;
+        let changes: Vec<serde_json::Value> = self
+            .changes
+            .iter()
+            .enumerate()
+            .map(|(index, change)| {
+                let mut item = serde_json::to_value(change).unwrap_or(serde_json::Value::Null);
+                if let Some(info) = self.org_deletes.get(&index) {
+                    if let Some(object) = item.as_object_mut() {
+                        object.insert("org_delete".into(), info.clone());
+                    }
+                }
+                item
+            })
+            .collect();
+        map.serialize_entry("changes", &changes)?;
+        map.serialize_entry("errors", &self.errors)?;
+        map.serialize_entry("reload_required", &self.reload_required)?;
+        if let Some(blocked) = &self.write_blocked {
+            map.serialize_entry("write_blocked", blocked)?;
+        }
+        if !no_notes(&self.notes) {
+            map.serialize_entry("notes", &self.notes)?;
+        }
+        map.end()
+    }
+}
+
+/// #481：`org.delete` 报告里的影响清单（一次列全）。
+#[derive(Debug, Serialize, Clone)]
+pub(super) struct OrgDeleteTeam {
+    pub(super) id: String,
+    /// 有该列时原样写入（空值写 null）；老库缺列时整组不出现。
+    #[serde(flatten)]
+    pub(super) display: serde_json::Map<String, serde_json::Value>,
+    #[serde(skip)]
+    pub(super) label: String,
+    pub(super) enabled: bool,
+    pub(super) project_count: i64,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub(super) struct OrgDeleteKey {
+    pub(super) id: String,
+    #[serde(flatten)]
+    pub(super) display: serde_json::Map<String, serde_json::Value>,
+    #[serde(skip)]
+    pub(super) label: String,
+    pub(super) enabled: bool,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub(super) struct OrgDeleteMember {
+    pub(super) user_id: String,
+    #[serde(flatten)]
+    pub(super) extra: serde_json::Map<String, serde_json::Value>,
+    pub(super) enabled: bool,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub(super) struct MemberImpact {
+    pub(super) count: usize,
+    pub(super) members: Vec<OrgDeleteMember>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub(super) struct OrgDeleteBlocking {
+    pub(super) teams: Vec<OrgDeleteTeam>,
+    pub(super) keys: Vec<OrgDeleteKey>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub(super) struct OrgDeleteInfo {
+    pub(super) id: String,
+    pub(super) enabled: bool,
+    pub(super) blocking: OrgDeleteBlocking,
+    pub(super) member_impact: MemberImpact,
+}
+
+/// 事务内删除组织前采集的审计材料：删除前快照与随删成员关系影响面。
+#[derive(Debug, Clone)]
+pub(super) struct OrgDeleteAudit {
+    pub(super) id: String,
+    pub(super) snapshot: serde_json::Value,
+    pub(super) member_impact: serde_json::Value,
 }
 
 impl Report {
@@ -1055,6 +1154,7 @@ impl Report {
             reload_required: false,
             write_blocked: None,
             notes: None,
+            org_deletes: std::collections::BTreeMap::new(),
         }
     }
 }

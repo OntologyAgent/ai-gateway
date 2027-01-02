@@ -869,6 +869,15 @@ def build_plan_confirm(report: dict, impact: object) -> dict:
             missing.append("影响哪些模型组：无法归类")
     if identity_reason and not any(identity_reason in item for item in missing):
         missing.append(identity_reason)
+    # #481：报告未通过（如组织删除被引用/启用状态阻断）时不可确认，拒绝原因逐条写入 missing。
+    report_ok = report.get("ok") is True
+    if not report_ok:
+        raw_errors = report.get("errors")
+        error_items = raw_errors if isinstance(raw_errors, list) else []
+        for item in error_items:
+            text = str(item)
+            if text and text not in missing:
+                missing.append(text)
     if "reload_required" not in report or report.get("reload_required") is None:
         reload_line = ""
         missing.append("是否需要重载：计划缺少 reload_required")
@@ -890,7 +899,7 @@ def build_plan_confirm(report: dict, impact: object) -> dict:
         "what": what,
         "model_groups": model_groups,
         "reload": reload_line,
-        "confirmable": bool(what and model_groups and reload_line),
+        "confirmable": bool(report_ok and what and model_groups and reload_line),
         "missing": missing,
     }
 

@@ -34,6 +34,9 @@ pub(super) struct OutputChange {
     /// 明文。只有 apply 第一次成功签发的那一条才有。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) secret: Option<Exposed>,
+    /// #481：组织删除的影响清单。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) org_delete: Option<serde_json::Value>,
 }
 
 /// 只为序列化明文而存在的包装：不产出中间的明文副本，直接写进输出缓冲。
@@ -59,6 +62,7 @@ impl From<Report> for OutputReport {
             reload_required,
             write_blocked,
             notes,
+            org_deletes,
         } = report;
         Self {
             ok,
@@ -66,7 +70,13 @@ impl From<Report> for OutputReport {
             change_id,
             replayed,
             exit_code,
-            changes: changes.into_iter().map(OutputChange::from).collect(),
+            changes: changes
+                .into_iter()
+                .enumerate()
+                .map(|(index, change)| {
+                    OutputChange::from_change(change, org_deletes.get(&index).cloned())
+                })
+                .collect(),
             errors,
             reload_required,
             write_blocked,
@@ -75,8 +85,8 @@ impl From<Report> for OutputReport {
     }
 }
 
-impl From<Change> for OutputChange {
-    fn from(change: Change) -> Self {
+impl OutputChange {
+    pub(super) fn from_change(change: Change, org_delete: Option<serde_json::Value>) -> Self {
         let Change {
             op,
             id,
@@ -90,6 +100,7 @@ impl From<Change> for OutputChange {
             before,
             after,
             secret: secret.map(Exposed),
+            org_delete,
         }
     }
 }

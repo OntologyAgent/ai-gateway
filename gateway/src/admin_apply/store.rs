@@ -705,3 +705,366 @@ pub(super) async fn count_refs(
         .await?;
     Ok(row.get::<i64, _>("n"))
 }
+
+// ─── #481 组织删除：一次列全的引用/成员影响面检查与事务内删除 ─────────────────
+
+/// 一次组织删除检查的完整结果：组织行（不存在为 None）、删除前快照、报告用清单、审计用成员影响面与拒绝原因。
+pub(super) struct OrgDeleteCheck {
+    pub(super) row: Option<OrgRow>,
+    pub(super) snapshot: Option<serde_json::Value>,
+    pub(super) info: Option<serde_json::Value>,
+    pub(super) member_impact: Option<serde_json::Value>,
+    pub(super) errors: Vec<String>,
+}
+
+/// 在当前连接上探测一张表的列（与 `schema::table_columns` 同口径，事务内也能用）。
+async fn conn_columns(conn: &mut sqlx::SqliteConnection, table: &str) -> Vec<String> {
+    let quoted = format!("\"{}\"", table.replace('"', "\"\""));
+    match sqlx::query(sqlx::AssertSqlSafe(format!("PRAGMA table_info({quoted})")))
+        .fetch_all(&mut *conn)
+        .await
+    {
+        Ok(rows) => rows
+            .iter()
+            .filter_map(|row| row.try_get::<String, _>("name").ok())
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn has_column(columns: &[String], name: &str) -> bool {
+    columns.iter().any(|column| column == name)
+}
+
+/// 预览与应用共用的组织删除检查：存在、启用状态、团队与密钥引用（一次列全）、随删成员关系影响面。
+/// 老库缺可选列时降级（不出现该字段、标识退回编号），不得报缺列。
+pub(super) async fn org_delete_check(
+    conn: &mut sqlx::SqliteConnection,
+    id: &str,
+    display: DisplayColumns,
+) -> Result<OrgDeleteCheck, sqlx::Error> {
+    let mut sql = String::from("SELECT id, tenant_id, kind, enabled");
+    if display.org_name {
+        sql.push_str(", name");
+    }
+    if display.org_cost_center {
+        sql.push_str(", cost_center");
+    }
+    if display.org_contact {
+        sql.push_str(", contact_name, contact_email");
+    }
+    if display.org_models {
+        sql.push_str(", models");
+    }
+    sql.push_str(" FROM organizations WHERE id = ?1");
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let Some(row) = row else {
+        return Ok(OrgDeleteCheck {
+            row: None,
+            snapshot: None,
+            info: None,
+            member_impact: None,
+            errors: vec![format!("组织不存在：{id}")],
+        });
+    };
+    let mut org = OrgRow {
+        id: row.get("id"),
+        tenant_id: row.get("tenant_id"),
+        kind: row.get("kind"),
+        enabled: row.get::<i64, _>("enabled") != 0,
+        name: None,
+        cost_center: None,
+        contact_name: None,
+        contact_email: None,
+        models: None,
+    };
+    if display.org_name {
+        org.name = text_column(&row, "name");
+    }
+    if display.org_cost_center {
+        org.cost_center = text_column(&row, ORG_COST_CENTER_COLUMN);
+    }
+    if display.org_contact {
+        org.contact_name = text_column(&row, "contact_name");
+        org.contact_email = text_column(&row, "contact_email");
+    }
+    if display.org_models {
+        org.models = json_column(text_column(&row, ORG_MODELS_COLUMN));
+    }
+
+    // 删除前快照：固定四列 + 身份库存在的展示列（空值写 null，不省略、不臆造；缺列不出现）。
+    let mut snapshot = serde_json::Map::new();
+    snapshot.insert("id".into(), serde_json::json!(org.id));
+    snapshot.insert("tenant_id".into(), serde_json::json!(org.tenant_id));
+    snapshot.insert("kind".into(), serde_json::json!(org.kind));
+    snapshot.insert("enabled".into(), serde_json::json!(org.enabled));
+    if display.org_name {
+        snapshot.insert("name".into(), serde_json::json!(org.name));
+    }
+    if display.org_cost_center {
+        snapshot.insert("cost_center".into(), serde_json::json!(org.cost_center));
+    }
+    if display.org_contact {
+        snapshot.insert("contact_name".into(), serde_json::json!(org.contact_name));
+        snapshot.insert("contact_email".into(), serde_json::json!(org.contact_email));
+    }
+    if display.org_models {
+        snapshot.insert(
+            "models".into(),
+            org.models.clone().unwrap_or(serde_json::Value::Null),
+        );
+    }
+
+    let team_columns = conn_columns(&mut *conn, "teams").await;
+    let project_columns = conn_columns(&mut *conn, "projects").await;
+    let user_columns = conn_columns(&mut *conn, "users").await;
+    let member_columns = conn_columns(&mut *conn, "organization_memberships").await;
+    let teams_table = !team_columns.is_empty();
+    let team_name = has_column(&team_columns, "name");
+    let team_alias = has_column(&team_columns, "team_alias");
+    let projects_table = !project_columns.is_empty();
+    let users_table = !user_columns.is_empty();
+    let user_login_name = has_column(&user_columns, "login_name");
+    let user_display_name = has_column(&user_columns, "display_name");
+    let memberships_table = !member_columns.is_empty();
+    let membership_role = has_column(&member_columns, "user_role");
+
+    let mut teams: Vec<OrgDeleteTeam> = Vec::new();
+    if teams_table {
+        let mut team_sql = String::from("SELECT id, enabled");
+        if team_name {
+            team_sql.push_str(", name");
+        }
+        if team_alias {
+            team_sql.push_str(", team_alias");
+        }
+        team_sql.push_str(" FROM teams WHERE organization_id = ?1 ORDER BY id");
+        let rows = sqlx::query(sqlx::AssertSqlSafe(team_sql))
+            .bind(id)
+            .fetch_all(&mut *conn)
+            .await?;
+        for row in rows {
+            let team_id: String = row.get("id");
+            let enabled = row.get::<i64, _>("enabled") != 0;
+            let mut extra = serde_json::Map::new();
+            let mut name = None;
+            let mut alias = None;
+            if team_name {
+                let value = text_column(&row, "name");
+                name = value.clone();
+                extra.insert("name".into(), serde_json::json!(value));
+            }
+            if team_alias {
+                let value = text_column(&row, "team_alias");
+                alias = value.clone();
+                extra.insert("team_alias".into(), serde_json::json!(value));
+            }
+            let project_count = if projects_table {
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE team_id = ?1")
+                    .bind(&team_id)
+                    .fetch_one(&mut *conn)
+                    .await?
+            } else {
+                0
+            };
+            let label = name
+                .filter(|value| !value.is_empty())
+                .or_else(|| alias.filter(|value| !value.is_empty()))
+                .unwrap_or_else(|| team_id.clone());
+            teams.push(OrgDeleteTeam {
+                id: team_id,
+                display: extra,
+                label,
+                enabled,
+                project_count,
+            });
+        }
+    }
+
+    // 组织归属密钥口径与组织目录/详情一致：COALESCE(virtual_keys.organization_id, teams.organization_id)。
+    let mut keys: Vec<OrgDeleteKey> = Vec::new();
+    if display.key.organization {
+        let mut key_sql = String::from("SELECT k.id, k.enabled");
+        if display.key.key_prefix {
+            key_sql.push_str(", k.key_prefix");
+        }
+        if display.key.key_alias {
+            key_sql.push_str(", k.key_alias");
+        }
+        if display.key.team && teams_table {
+            key_sql.push_str(
+                " FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id \
+                 WHERE COALESCE(k.organization_id, t.organization_id) = ?1 ORDER BY k.id",
+            );
+        } else {
+            key_sql.push_str(" FROM virtual_keys k WHERE k.organization_id = ?1 ORDER BY k.id");
+        }
+        let rows = sqlx::query(sqlx::AssertSqlSafe(key_sql))
+            .bind(id)
+            .fetch_all(&mut *conn)
+            .await?;
+        for row in rows {
+            let key_id: String = row.get("id");
+            let enabled = row.get::<i64, _>("enabled") != 0;
+            let mut extra = serde_json::Map::new();
+            let mut prefix = None;
+            if display.key.key_prefix {
+                let value = text_column(&row, "key_prefix");
+                prefix = value.clone();
+                extra.insert("key_prefix".into(), serde_json::json!(value));
+            }
+            if display.key.key_alias {
+                let value = text_column(&row, "key_alias");
+                extra.insert("key_alias".into(), serde_json::json!(value));
+            }
+            let label = prefix
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| key_id.clone());
+            keys.push(OrgDeleteKey {
+                id: key_id,
+                display: extra,
+                label,
+                enabled,
+            });
+        }
+    }
+
+    let mut members: Vec<OrgDeleteMember> = Vec::new();
+    if memberships_table {
+        let mut member_sql = String::from("SELECT m.user_id, m.enabled AS membership_enabled");
+        if membership_role {
+            member_sql.push_str(", m.user_role");
+        }
+        if users_table {
+            if user_login_name {
+                member_sql.push_str(", u.login_name");
+            }
+            if user_display_name {
+                member_sql.push_str(", u.display_name");
+            }
+        }
+        member_sql.push_str(" FROM organization_memberships m");
+        if users_table {
+            member_sql.push_str(" LEFT JOIN users u ON u.id = m.user_id");
+        }
+        member_sql.push_str(" WHERE m.organization_id = ?1 ORDER BY m.user_id");
+        let rows = sqlx::query(sqlx::AssertSqlSafe(member_sql))
+            .bind(id)
+            .fetch_all(&mut *conn)
+            .await?;
+        for row in rows {
+            let mut extra = serde_json::Map::new();
+            if user_login_name {
+                extra.insert(
+                    "login_name".into(),
+                    serde_json::json!(text_column(&row, "login_name")),
+                );
+            }
+            if user_display_name {
+                extra.insert(
+                    "display_name".into(),
+                    serde_json::json!(text_column(&row, "display_name")),
+                );
+            }
+            if membership_role {
+                extra.insert(
+                    "user_role".into(),
+                    serde_json::json!(text_column(&row, "user_role")),
+                );
+            }
+            members.push(OrgDeleteMember {
+                user_id: row.get("user_id"),
+                extra,
+                enabled: row.get::<i64, _>("membership_enabled") != 0,
+            });
+        }
+    }
+
+    let mut errors = Vec::new();
+    if org.enabled {
+        errors.push(format!("启用中的组织不可删除，请先停用：{id}"));
+    }
+    if !teams.is_empty() {
+        let labels = teams
+            .iter()
+            .map(|team| format!("{}（{}）", team.label, team.id))
+            .collect::<Vec<_>>()
+            .join("、");
+        errors.push(format!(
+            "组织仍有团队引用 {} 个：{labels}（项目请先按既有规则清理，不单列阻断类别）",
+            teams.len()
+        ));
+    }
+    if !keys.is_empty() {
+        let labels = keys
+            .iter()
+            .map(|key| format!("{}（{}）", key.label, key.id))
+            .collect::<Vec<_>>()
+            .join("、");
+        errors.push(format!("组织仍有密钥引用 {} 个：{labels}", keys.len()));
+    }
+
+    let member_impact = MemberImpact {
+        count: members.len(),
+        members,
+    };
+    let info = OrgDeleteInfo {
+        id: id.to_string(),
+        enabled: org.enabled,
+        blocking: OrgDeleteBlocking { teams, keys },
+        member_impact,
+    };
+    let info_value = serde_json::to_value(&info).ok();
+    let member_impact_value = serde_json::to_value(&info.member_impact).ok();
+    Ok(OrgDeleteCheck {
+        row: Some(org),
+        snapshot: Some(serde_json::Value::Object(snapshot)),
+        info: info_value,
+        member_impact: member_impact_value,
+        errors,
+    })
+}
+
+/// 事务内复查并删除组织：先检查存在、启用状态与引用，全部通过后取删除前快照与成员影响面，
+/// 再一并删除成员关系行与组织行；被拒时返回带 `REJECTED_PREFIX` 的完整原因（零改库）。
+pub(super) async fn apply_org_delete_row(
+    conn: &mut sqlx::SqliteConnection,
+    id: &str,
+    display: DisplayColumns,
+    audit: Option<&mut Option<OrgDeleteAudit>>,
+) -> Result<(), sqlx::Error> {
+    let check = org_delete_check(&mut *conn, id, display).await?;
+    if !check.errors.is_empty() {
+        return Err(sqlx::Error::Protocol(format!(
+            "{REJECTED_PREFIX}{}",
+            check.errors.join("；")
+        )));
+    }
+    if conn_columns(&mut *conn, "organization_memberships")
+        .await
+        .iter()
+        .any(|column| column == "organization_id")
+    {
+        sqlx::query("DELETE FROM organization_memberships WHERE organization_id = ?1")
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+    }
+    sqlx::query(ORG_DELETE_SQL)
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    if let Some(slot) = audit {
+        *slot = Some(OrgDeleteAudit {
+            id: id.to_string(),
+            snapshot: check.snapshot.unwrap_or(serde_json::Value::Null),
+            member_impact: check
+                .member_impact
+                .unwrap_or_else(|| serde_json::json!({"count": 0, "members": []})),
+        });
+    }
+    Ok(())
+}

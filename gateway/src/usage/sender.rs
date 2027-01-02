@@ -176,6 +176,8 @@ impl UsageFact {
             "status_code": self.status_code,
             "upstream_attempts": self.upstream_attempts,
             "circuit_probe": self.circuit_probe.map(|probe| probe.as_str()),
+            "key_type": self.key_type.as_str(),
+            "key_project_id": self.key_project_id,
         })
         .to_string()
     }
@@ -184,7 +186,7 @@ impl UsageFact {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::identity::{Organization, Subject, VirtualKey};
+    use crate::identity::{KeyType, Organization, Subject, VirtualKey};
     use crate::usage::{merge_attributions, CallRecord, RequestAttributionInput, TokenUsage};
 
     fn fact() -> UsageFact {
@@ -217,6 +219,7 @@ mod tests {
             team_id: None,
             project_id: None,
             agent_id: None,
+            key_type: KeyType::Personal,
             org_models: None,
             team_models: None,
             project_models: None,

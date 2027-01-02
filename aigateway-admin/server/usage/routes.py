@@ -616,6 +616,46 @@ def _events_scope_where(scope) -> tuple[list[str], list]:
     return where, args
 
 
+def _mask_restricted_key_projects(main, scope, rows: list[dict]) -> None:
+    """受限角色读取用量事件时裁剪不可见项目的 key_project_id（#280 设计补充）。
+
+    `org_admin` 是唯一受限的 `usage.events.read` 角色；非受限 scope 原始返回。
+    可见项目与项目展示口径对齐：项目存在、所属团队启用且团队组织在绑定组织内；
+    若 scope 另含项目级限定，项目还须在限定集合内。身份库缺失/不可读/缺表或
+    任何无法确认归属的值一律清空为 null（失败关闭），不改行集合与计数。
+    """
+    if not isinstance(scope, dict) or scope.get("unrestricted") or not rows:
+        return
+    visible: set[str] = set()
+    org_ids = [str(item) for item in (scope.get("org_ids") or ([scope["org_id"]] if scope.get("org_id") else [])) if item]
+    if not scope.get("invalid") and org_ids and main.KEYS_DB and Path(main.KEYS_DB).exists():
+        try:
+            conn = sqlite3.connect(f"file:{main.KEYS_DB}?mode=ro", uri=True, timeout=5)
+            try:
+                tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+                if {"projects", "teams"}.issubset(tables):
+                    placeholders = ",".join("?" for _ in org_ids)
+                    visible = {
+                        str(row[0])
+                        for row in conn.execute(
+                            "SELECT DISTINCT p.id FROM projects p JOIN teams t ON t.id = p.team_id "
+                            f"WHERE t.enabled = 1 AND t.organization_id IN ({placeholders})",
+                            org_ids,
+                        ).fetchall()
+                    }
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            visible = set()
+    limited = scope.get("projects")
+    if limited is not None:
+        visible &= {str(item) for item in limited if item}
+    for row in rows:
+        key_project = row.get("key_project_id")
+        if key_project is not None and str(key_project) not in visible:
+            row["key_project_id"] = None
+
+
 def _event_columns_sql(main) -> str:
     """固定列清单；老用量库缺新列时以 NULL 别名占位，不拦读取。"""
     conn = sqlite3.connect(f"file:{main.USAGE_DB}?mode=ro", uri=True, timeout=5)
@@ -624,10 +664,11 @@ def _event_columns_sql(main) -> str:
     finally:
         conn.close()
     # 新增的可空列允许缺列按 NULL 读（#352 的 MCP 计数列、#279 的上游尝试与半开探测列、
-    # #98 的三归属来源列）；其余既有列缺失仍按失败关闭报错。
+    # #98 的三归属来源列、#280 的密钥归属类别与密钥项目列）；其余既有列缺失仍按失败关闭报错。
     optional = {
         "mcp_tool_calls", "mcp_rounds", "upstream_attempts", "circuit_probe",
         "project_source", "application_source", "tool_source",
+        "key_type", "key_project_id",
     }
     return ", ".join(
         name if name in present or name not in optional else f"NULL AS {name}"
@@ -811,6 +852,7 @@ def query_usage_events(
     # 按具体 5xx 状态码定位时只返回该状态码的事件，类别失败汇总记 0（与查询契约一致）。
     if status is not None and str(status).isdigit() and int(str(status)) >= 500:
         failed = 0
+    _mask_restricted_key_projects(main, scope, rows)
     return {
         "total": totals["total"] or 0,
         "failed": failed,

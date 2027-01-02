@@ -18,6 +18,7 @@ const COLUMNS = [
   "mcp_tool_calls", "mcp_rounds",
   "upstream_attempts", "circuit_probe",
   "project_source", "application_source", "tool_source",
+  "key_type", "key_project_id",
 ].sort();
 
 const cutoff = (hours) => new Date(Date.now() - hours * 3600e3).toISOString().replace(/\.\d{3}Z$/, "Z");

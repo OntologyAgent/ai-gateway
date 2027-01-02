@@ -649,6 +649,7 @@ class ProjectMaintenance143Tests(PortalTestBase):
         self.assertEqual(teams["tm-off"]["project_count"], 0)
         orgs = await orgs_by_id()
         self.assertEqual(orgs["org-a"]["key_count"], 3)
+        # #250：启用中只数可见密钥中 status=="active"（k-a、k-a2、k-a-nullorg）
         self.assertEqual(orgs["org-a"]["enabled_key_count"], 3)
         detail = await self._get_json("/api/organizations/org-a")
         embedded_key_ids = {row["id"] for row in detail["keys"]}
@@ -668,7 +669,7 @@ class ProjectMaintenance143Tests(PortalTestBase):
         self.assertEqual(teams["tm-a"]["project_count"], 2)
         orgs = await orgs_by_id()
         self.assertEqual(orgs["org-a"]["key_count"], 5)
-        self.assertEqual(orgs["org-a"]["enabled_key_count"], 5)
+        self.assertEqual(orgs["org-a"]["enabled_key_count"], 4, "可见 5 把中 k-a-off 项目停用不计入")
         detail = await self._get_json("/api/organizations/org-a")
         self.assertEqual({row["id"] for row in detail["keys"]}, await self._visible_key_ids())
         self.assertNotIn("k-other-org-on-pa", {row["id"] for row in detail["keys"]})
@@ -686,7 +687,7 @@ class ProjectMaintenance143Tests(PortalTestBase):
         self.assertEqual(teams["tm-c"]["project_count"], 1)
         orgs = await orgs_by_id()
         self.assertEqual(orgs["org-a"]["key_count"], 6)
-        self.assertEqual(orgs["org-a"]["enabled_key_count"], 6)
+        self.assertEqual(orgs["org-a"]["enabled_key_count"], 4, "k-a-off 项目停用、k-c 非团队成员不计入")
         admin_detail = await self._get_json("/api/organizations/org-a")
         admin_keys = {row["id"] for row in admin_detail["keys"]}
         self.assertEqual(admin_keys, await self._visible_key_ids())
@@ -698,12 +699,12 @@ class ProjectMaintenance143Tests(PortalTestBase):
         orgs = await orgs_by_id()
         self.assertEqual(set(orgs), {"org-b"})
         self.assertEqual(orgs["org-b"]["key_count"], 2)
-        self.assertEqual(orgs["org-b"]["enabled_key_count"], 2)
+        self.assertEqual(orgs["org-b"]["enabled_key_count"], 0, "k-b 非团队成员、k-other-org-on-pa 组织团队不一致都不计入")
         admin_b_detail = await self._get_json("/api/organizations/org-b")
         admin_b_keys = {row["id"] for row in admin_b_detail["keys"]}
         self.assertEqual(admin_b_keys, {"k-b", "k-other-org-on-pa"}, "org-b 详情 keys 按唯一组织归属含显式归属 org-b 的跨组织挂靠密钥")
         self.assertEqual(admin_b_detail["summary"]["key_count"], 2)
-        self.assertEqual(admin_b_detail["summary"]["enabled_key_count"], 2)
+        self.assertEqual(admin_b_detail["summary"]["enabled_key_count"], 0)
 
         # 平台超管：全量原始口径不回归
         self.use_account(self.root_id, "internal")
@@ -720,9 +721,9 @@ class ProjectMaintenance143Tests(PortalTestBase):
         self.assertEqual(teams["tm-off"]["project_count"], 1)
         orgs = await orgs_by_id()
         self.assertEqual(orgs["org-a"]["key_count"], 6)
-        self.assertEqual(orgs["org-a"]["enabled_key_count"], 6)
+        self.assertEqual(orgs["org-a"]["enabled_key_count"], 4)
         self.assertEqual(orgs["org-b"]["key_count"], 2)
-        self.assertEqual(orgs["org-b"]["enabled_key_count"], 2)
+        self.assertEqual(orgs["org-b"]["enabled_key_count"], 0)
         root_detail = await self._get_json("/api/organizations/org-a")
         root_keys = {row["id"] for row in root_detail["keys"]}
         # 唯一组织归属口径（PM 8296758206 / #480 D1-D3）：COALESCE(k.organization_id, t.organization_id)=org-a；
@@ -730,14 +731,14 @@ class ProjectMaintenance143Tests(PortalTestBase):
         self.assertEqual(root_keys, {"k-a", "k-a2", "k-a-nullorg", "k-a-off", "k-team-only", "k-c"})
         self.assertEqual(len(root_keys), 6)
         self.assertEqual(root_detail["summary"]["key_count"], 6)
-        self.assertEqual(root_detail["summary"]["enabled_key_count"], 6)
+        self.assertEqual(root_detail["summary"]["enabled_key_count"], 4)
         self.assertEqual(root_detail["summary"]["key_count"], orgs["org-a"]["key_count"])
         self.assertEqual(root_detail["summary"]["enabled_key_count"], orgs["org-a"]["enabled_key_count"])
         root_detail_b = await self._get_json("/api/organizations/org-b")
         root_keys_b = {row["id"]: row for row in root_detail_b["keys"]}
         self.assertEqual(set(root_keys_b), {"k-b", "k-other-org-on-pa"})
         self.assertEqual(root_detail_b["summary"]["key_count"], 2)
-        self.assertEqual(root_detail_b["summary"]["enabled_key_count"], 2)
+        self.assertEqual(root_detail_b["summary"]["enabled_key_count"], 0)
         self.assertEqual(root_detail_b["summary"]["key_count"], orgs["org-b"]["key_count"])
         self.assertEqual(root_detail_b["summary"]["enabled_key_count"], orgs["org-b"]["enabled_key_count"])
         self.assertEqual(root_keys_b["k-other-org-on-pa"].get("team_id"), "tm-a", "平台超管保持原始跨组织团队标识")
@@ -804,10 +805,10 @@ class ProjectMaintenance143Tests(PortalTestBase):
         embedded = {row["id"]: row for row in org_detail["keys"]}
         self.assertEqual(set(embedded), {"k-b", "k-other-org-on-pa", "k-team-orgb"})
         self.assertEqual(org_detail["summary"]["key_count"], 3)
-        self.assertEqual(org_detail["summary"]["enabled_key_count"], 3)
+        self.assertEqual(org_detail["summary"]["enabled_key_count"], 0, "org-b 三把均非 active：非团队成员/组织团队不一致")
         org_list = await self._get_json("/api/organizations")
         org_b_row = next(row for row in org_list["organizations"] if row["id"] == "org-b")
-        self.assertEqual((org_b_row["key_count"], org_b_row["enabled_key_count"]), (3, 3))
+        self.assertEqual((org_b_row["key_count"], org_b_row["enabled_key_count"]), (3, 0))
         self.assertIn("k-other-org-on-pa", embedded)
         self.assertIsNone(embedded["k-other-org-on-pa"].get("team_id"))
         self.assertIsNone(embedded["k-other-org-on-pa"].get("project_id"))
@@ -1019,25 +1020,29 @@ class ProjectMaintenance143Tests(PortalTestBase):
             (
                 self.org_member_team_a, "external",
                 {"k-a", "k-a2", "k-a-nullorg"},
+                {"k-a", "k-a2", "k-a-nullorg"},
                 ("k-a-off", "k-c", "k-team-only", "k-null"),
             ),
             (
                 self.internal_member_a, "external",
+                {"k-a", "k-a2", "k-a-nullorg"},
                 {"k-a", "k-a2", "k-a-nullorg"},
                 ("k-a-off", "k-c", "k-team-only", "k-null"),
             ),
             (
                 self.team_admin_a, "external",
                 {"k-a", "k-a2", "k-a-nullorg", "k-a-off", "k-team-only"},
+                {"k-a", "k-a2", "k-a-nullorg", "k-team-only"},
                 ("k-c", "k-null"),
             ),
             (
                 self.org_admin_a, "external",
                 {"k-a", "k-a2", "k-a-nullorg", "k-a-off", "k-team-only", "k-c"},
+                {"k-a", "k-a2", "k-a-nullorg", "k-team-only"},
                 ("k-null", "k-b", "k-other-org-on-pa"),
             ),
         )
-        for account, kind, expected, hidden in scoped_cases:
+        for account, kind, expected, expected_active, hidden in scoped_cases:
             self.use_account(account, kind)
             visible_ids = await self._visible_key_ids(user="sub-a")
             self.assertEqual(visible_ids, expected, "用户详情内嵌 keys 必须与 /api/keys 可见集合一致")
@@ -1049,7 +1054,12 @@ class ProjectMaintenance143Tests(PortalTestBase):
             for key_id in hidden:
                 self.assertNotIn(key_id, detail_text, f"用户详情不得出现范围外密钥编号 {key_id}")
             self.assertEqual(detail["user"]["key_count"], len(expected))
-            self.assertEqual(detail["user"]["enabled_key_count"], len(expected))
+            # #250：启用中只数可见密钥中 status=="active"（k-a-off 项目停用、k-c 非团队成员等不计）
+            self.assertEqual(detail["user"]["enabled_key_count"], len(expected_active))
+            self.assertEqual(
+                {key["id"] for key in detail["keys"] if key.get("status") == "active"},
+                expected_active,
+            )
             listing = await self._users_by_id()
             self.assertEqual(listing["sub-a"]["key_count"], detail["user"]["key_count"])
             self.assertEqual(listing["sub-a"]["enabled_key_count"], detail["user"]["enabled_key_count"])
@@ -1078,10 +1088,10 @@ class ProjectMaintenance143Tests(PortalTestBase):
         self.assertIsNone(rows_b["k-other-org-on-pa"].get("team_id"))
         self.assertIsNone(rows_b["k-other-org-on-pa"].get("project_id"))
         self.assertEqual(detail_b["user"]["key_count"], 2)
-        self.assertEqual(detail_b["user"]["enabled_key_count"], 2)
+        self.assertEqual(detail_b["user"]["enabled_key_count"], 0, "k-b 非团队成员、k-other-org-on-pa 组织团队不一致均非 active")
         listing_b = await self._users_by_id()
         self.assertEqual(listing_b["sub-b"]["key_count"], 2)
-        self.assertEqual(listing_b["sub-b"]["enabled_key_count"], 2)
+        self.assertEqual(listing_b["sub-b"]["enabled_key_count"], 0)
         for user_id, row in listing_b.items():
             user_detail = await self._get_json(f"/api/users/{user_id}")
             self.assertEqual(row["key_count"], user_detail["user"]["key_count"], f"列表与详情 key_count 一致：{user_id}")
@@ -1108,10 +1118,10 @@ class ProjectMaintenance143Tests(PortalTestBase):
             detail = await self._get_json("/api/users/sub-a")
             self.assertEqual({row["id"] for row in detail["keys"]}, raw_sub_a)
             self.assertEqual(detail["user"]["key_count"], len(raw_sub_a))
-            self.assertEqual(detail["user"]["enabled_key_count"], len(raw_sub_a))
+            self.assertEqual(detail["user"]["enabled_key_count"], 4, "raw_sub_a 中仅 k-a/k-a2/k-a-nullorg/k-team-only 为 active")
             listing = await self._users_by_id()
             self.assertEqual(listing["sub-a"]["key_count"], len(raw_sub_a))
-            self.assertEqual(listing["sub-a"]["enabled_key_count"], len(raw_sub_a))
+            self.assertEqual(listing["sub-a"]["enabled_key_count"], 4)
             detail_b = await self._get_json("/api/users/sub-b")
             raw_rows_b = {row["id"]: row for row in detail_b["keys"]}
             self.assertEqual(set(raw_rows_b), {"k-b", "k-other-org-on-pa"})

@@ -396,8 +396,9 @@ class OrgDisableImpactAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out["subjects"], 3, out)
         # 密钥数含已停用/到期/封禁/坏到期与团队归属行（显式或团队归属 org-a 共 8 把）
         self.assertEqual(out["keys"], 8, out)
-        # 启用中密钥数：enabled=1 且组织启用且未过期（含团队继承；当前口径不区分封禁）
-        self.assertEqual(out["enabled_keys"], 4, out)
+        # #250：启用中密钥数=可见密钥中 status=="active"（k-en、k-future；k-team 缺团队成员关系、
+        # k-expired 到期、k-bad-expiry 到期无效、k-revoked 吊销、k-blocked 封禁均不计入）
+        self.assertEqual(out["enabled_keys"], 2, out)
         # 近 30 天调用数按 org_id 汇总，排除窗口外与其他组织
         self.assertEqual(out["calls"], 12, out)
 
@@ -435,7 +436,7 @@ class OrgDisableImpactAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(body["impact"]["available"], label)
             self.assertEqual(body["impact"]["subjects"], 3, label)
             self.assertEqual(body["impact"]["keys"], 8, label)
-            self.assertEqual(body["impact"]["enabled_keys"], 4, label)
+            self.assertEqual(body["impact"]["enabled_keys"], 2, label)
             self.assertEqual(body["impact"]["calls"], 12, label)
             confirm = body["confirm"]
             self.assertTrue(confirm["confirmable"], f"{label}: {confirm}")
@@ -484,7 +485,7 @@ class OrgDisableImpactAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotEqual(body["impact"]["calls"], 0, f"{label}: 不得把未知调用数显示为 0")
                     self.assertEqual(body["impact"]["subjects"], 3, label)
                     self.assertEqual(body["impact"]["keys"], 8, label)
-                    self.assertEqual(body["impact"]["enabled_keys"], 4, label)
+                    self.assertEqual(body["impact"]["enabled_keys"], 2, label)
                     confirm = body["confirm"]
                     self.assertTrue(confirm["confirmable"], f"{label}: {confirm}")
                     self.assertEqual(confirm["missing"], [], label)

@@ -259,7 +259,7 @@ struct RunningGateway {
     base: String,
     addr: SocketAddr,
     usage_path: PathBuf,
-    task: tokio::task::JoinHandle<()>,
+    task: tokio::task::JoinHandle<std::io::Result<()>>,
 }
 
 impl Drop for RunningGateway {
@@ -338,9 +338,7 @@ async fn start_gateway(
             .await
             .expect("真实装配打开存储不应失败")
             .expect("应返回已打开存储");
-        let task = tokio::spawn(async move {
-            let _ = crate::serve(cfg, client, Some(opened)).await;
-        });
+        let task = tokio::spawn(async move { crate::serve(cfg, client, Some(opened)).await });
         let base = format!("http://{addr}");
         let wait = Duration::from_secs(5);
         let deadline = Instant::now() + wait;
@@ -853,6 +851,7 @@ async fn rejected_count(usage: &Path) -> i64 {
     count
 }
 
+#[allow(clippy::too_many_arguments)]
 fn identity_cols(
     key_id: &str,
     subject_kind: &str,
@@ -1240,7 +1239,8 @@ async fn ac1_adapter_startup_failure_contract_and_redis_seam() {
     // 适配器能打开合法库：返回解析器与启动能力快照 + 结构报告来源。
     let full = root.join("full.db");
     create_sqlite_from_facts(&full, &[&personal_facts()]).await;
-    let selection = StoreSelection::from_config(Some(&KeysStoreConfig::Sqlite { path: full }));
+    let selection =
+        StoreSelection::from_config(Some(&KeysStoreConfig::Sqlite { path: full.clone() }));
     let opened = open_store(selection)
         .await
         .expect("合法库应打开成功")
@@ -1867,9 +1867,9 @@ async fn ac2_entry_envelopes_and_unknown_malformed_match_across_stores() {
     ];
 
     let mut store_maps: Vec<HashMap<String, RejectedRow>> = Vec::new();
-    for store_index in 0..2 {
+    for store in &stores {
         reset_logs();
-        let gw = start_gateway(&root.path, &stores[store_index], &upstream_base, None).await;
+        let gw = start_gateway(&root.path, store, &upstream_base, None).await;
         let mut request_ids = Vec::new();
         let mut planned: Vec<(String, Entry, Cred, String, String, String)> = Vec::new();
         for entry in Entry::ALL {
@@ -2395,7 +2395,7 @@ async fn ac3_runtime_disable_and_recover_without_reload_on_sqlite_and_double() {
                 "{name} {store_index} 网关应仍在运行"
             );
 
-            let rows = wait_rejected_rows(&gw.usage_path, &[request_id.clone()]).await;
+            let rows = wait_rejected_rows(&gw.usage_path, std::slice::from_ref(&request_id)).await;
             let row = rows.get(&request_id).expect("被拒记录存在");
             assert_eq!(row.reason, toggle.reason(), "{name} 被拒记录 reason");
             assert_eq!(row.path, "/v1/messages");
@@ -2586,7 +2586,7 @@ async fn ac1_admin_schema_passes_sqlite_snapshot_and_marks_non_current_store_unc
     let _guard = contract_lock().lock().await;
     install_log_capture();
     let root = TempRoot::new("admin-schema");
-    let (upstream, upstream_base) = start_upstream().await;
+    let (_upstream, upstream_base) = start_upstream().await;
     let client = http_client();
 
     // SQLite：部分可选列（仅 expires_at），启动后加列不改变启动时快照。

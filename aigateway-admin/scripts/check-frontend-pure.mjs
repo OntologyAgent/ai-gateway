@@ -108,6 +108,7 @@ import "../tests/frontend/keyRotation.test.mjs";
 import "../tests/frontend/dictionaryMaintenance.test.mjs";
 import "../tests/frontend/singleKeyRevoke.test.mjs";
 import "../tests/frontend/batchKeyRevoke251.test.mjs";
+import "../tests/frontend/keyBlock270.test.mjs";
 import "../tests/frontend/projectMaintenance143.test.mjs";
 import "../tests/frontend/keyBudget145.test.mjs";
 import "../tests/frontend/timeAssumptions.test.mjs";

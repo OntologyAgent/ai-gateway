@@ -1173,13 +1173,17 @@ where
                 .await?;
         }
         Op::KeyBlock { id } => {
-            if existing_key(&mut *conn, id.as_str(), display.key)
-                .await?
-                .is_none()
-            {
+            let Some(row) = existing_key(&mut *conn, id.as_str(), display.key).await? else {
                 return Err(sqlx::Error::Protocol(format!(
                     "{REJECTED_PREFIX}密钥不存在：{id}"
                 )));
+            };
+            // 预览之后状态可能被并发改掉：事务里按同一套判定重读，非法状态按被拒绝处理、零变化。
+            if display.key.blocked {
+                let status = apply_key_status(&mut *conn, &row).await?;
+                if let Some(reason) = block_rejection(status) {
+                    return Err(sqlx::Error::Protocol(format!("{REJECTED_PREFIX}{reason}")));
+                }
             }
             sqlx::query(KEY_BLOCK_SQL)
                 .bind(id.as_str())
@@ -1187,13 +1191,16 @@ where
                 .await?;
         }
         Op::KeyUnblock { id } => {
-            if existing_key(&mut *conn, id.as_str(), display.key)
-                .await?
-                .is_none()
-            {
+            let Some(row) = existing_key(&mut *conn, id.as_str(), display.key).await? else {
                 return Err(sqlx::Error::Protocol(format!(
                     "{REJECTED_PREFIX}密钥不存在：{id}"
                 )));
+            };
+            if display.key.blocked {
+                let status = apply_key_status(&mut *conn, &row).await?;
+                if let Some(reason) = unblock_rejection(status) {
+                    return Err(sqlx::Error::Protocol(format!("{REJECTED_PREFIX}{reason}")));
+                }
             }
             sqlx::query(KEY_UNBLOCK_SQL)
                 .bind(id.as_str())

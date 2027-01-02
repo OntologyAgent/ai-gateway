@@ -251,6 +251,25 @@ export function keyStatusHint(status: string): string {
   return "当前不可用：" + keyStatusText(status);
 }
 
+/** 详情页封禁 / 解封入口（#270）：仅启用中可封禁、仅已封禁可解封；其余状态禁用并说明原因。 */
+export function keyBlockControl(key: Pick<VirtualKey, "status">): {
+  op: "key.block" | "key.unblock";
+  allowed: boolean;
+  reason: string;
+} {
+  if (key.status === "active") {
+    return { op: "key.block", allowed: true, reason: "" };
+  }
+  if (key.status === "blocked") {
+    return { op: "key.unblock", allowed: true, reason: "" };
+  }
+  const reason =
+    key.status === "revoked"
+      ? "密钥已吊销，不能封禁或解封"
+      : `密钥当前不是启用中（${keyStatusText(key.status)}），不能封禁或解封`;
+  return { op: "key.block", allowed: false, reason };
+}
+
 /** 近况算不出来的原因。 */
 export const usageUnavailableWhy: Record<string, string> = {
   usage_db_not_configured: "管理面没有接用量库",

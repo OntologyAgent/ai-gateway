@@ -138,11 +138,23 @@ function A2uiTable({ item }: { item: A2uiComponent }) {
             ) : (
               rows.map((row, index) => (
                 <tr key={index} className="border-t border-border/40">
-                  {row.map((cell, cellIndex) => (
-                    <td key={cellIndex} className="whitespace-nowrap px-2.5 py-1.5 font-mono text-[length:var(--text-mono)]">
-                      {cell}
-                    </td>
-                  ))}
+                  {row.map((cell, cellIndex) => {
+                    // #247：备注列值不截断下发，展示时限制最大宽度并单行省略，悬浮显示全文
+                    const isNote = columns[cellIndex] === "备注";
+                    return (
+                      <td
+                        key={cellIndex}
+                        className={
+                          isNote
+                            ? "max-w-[240px] truncate whitespace-nowrap px-2.5 py-1.5 font-mono text-[length:var(--text-mono)]"
+                            : "whitespace-nowrap px-2.5 py-1.5 font-mono text-[length:var(--text-mono)]"
+                        }
+                        title={isNote ? cell : undefined}
+                      >
+                        {cell}
+                      </td>
+                    );
+                  })}
                 </tr>
               ))
             )}

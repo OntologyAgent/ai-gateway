@@ -264,32 +264,56 @@ def _key_matches(row: dict, filters: dict) -> bool:
     return True
 
 
+def key_row_select(main, conn, where: str = "") -> str:
+    """列表与详情共用的密钥单行 SELECT（#247 / #551 C-3、C-4、C-5）。
+
+    可选列按库实际列探测后拼进 SELECT，缺列就不带这个键（不是 null）；default_* 三列缺列时由调用方补 null。
+    缺 organizations.name 时不选 org_name（省略键）；缺 users.name 时 subject_name 按
+    display_name → login_name → id 回退。缺必需表/列由调用方在此之前失败关闭。
+    """
+    org_columns = main._optional_columns(conn, "organizations", ("name",))
+    user_columns = main._optional_columns(conn, "users", ("name",))
+    org_name_select = ", o.name AS org_name" if "name" in org_columns else ""
+    user_name_expr = (
+        "COALESCE(u.display_name, u.name, u.login_name, u.id)"
+        if "name" in user_columns
+        else "COALESCE(u.display_name, u.login_name, u.id)"
+    )
+    key_columns_present = main._optional_columns(
+        conn, "virtual_keys", main._KEY_OPTIONAL_COLUMNS + _DEFAULT_ATTRIBUTION_COLUMNS
+    )
+    key_columns = main._select_columns("k", key_columns_present)
+    return (
+        "SELECT k.id, k.enabled, k.tenant_id AS _tenant_id,"
+        " COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id,"
+        " CASE WHEN k.user_id IS NOT NULL THEN 'person'"
+        " WHEN k.agent_id IS NOT NULL THEN 'agent' ELSE 'team' END AS subject_kind,"
+        " CASE WHEN k.user_id IS NOT NULL THEN u.enabled"
+        " WHEN k.agent_id IS NOT NULL THEN a.enabled"
+        " ELSE t.enabled END AS subject_enabled,"
+        " COALESCE(k.organization_id, t.organization_id) AS org_id,"
+        " o.kind AS org_kind, o.enabled AS org_enabled"
+        f"{org_name_select},"
+        f" CASE WHEN k.user_id IS NOT NULL THEN {user_name_expr}"
+        " WHEN k.agent_id IS NOT NULL THEN COALESCE(a.name, a.id)"
+        " ELSE COALESCE(t.name, t.team_alias, t.id) END AS subject_name"
+        f"{key_columns}"
+        " FROM virtual_keys k"
+        " LEFT JOIN users u ON u.id = k.user_id"
+        " LEFT JOIN teams t ON t.id = k.team_id"
+        " LEFT JOIN agents a ON a.id = k.agent_id"
+        " LEFT JOIN organizations o ON o.id = COALESCE(k.organization_id, t.organization_id)"
+        f" {where}"
+        " ORDER BY k.id"
+    )
+
+
 def query_keys(main, scope, params: dict | None = None, *, now: datetime | None = None) -> dict:
     """共享只读密钥查找。scope 必须显式传入；缺失/无效范围由 key_row_visible 失败关闭为零行。"""
     if not main.KEYS_DB or not Path(main.KEYS_DB).exists():
         raise KeyListError("keys_store_not_configured", "管理面没有接身份库")
     filters = normalize_filters(params)
     status_filter = normalize_status((params or {}).get("status")) if isinstance(params, dict) else None
-    sql = """
-        SELECT k.id, k.enabled, k.tenant_id AS _tenant_id,
-               COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id,
-               CASE WHEN k.user_id IS NOT NULL THEN 'person'
-                    WHEN k.agent_id IS NOT NULL THEN 'agent' ELSE 'team' END AS subject_kind,
-               CASE WHEN k.user_id IS NOT NULL THEN u.enabled
-                    WHEN k.agent_id IS NOT NULL THEN a.enabled
-                    ELSE t.enabled END AS subject_enabled,
-               COALESCE(k.organization_id, t.organization_id) AS org_id,
-               o.kind AS org_kind, o.enabled AS org_enabled, o.name AS org_name,
-               CASE WHEN k.user_id IS NOT NULL THEN COALESCE(u.display_name, u.name, u.login_name, u.id)
-                    WHEN k.agent_id IS NOT NULL THEN COALESCE(a.name, a.id)
-                    ELSE COALESCE(t.name, t.team_alias, t.id) END AS subject_name{key_columns}
-        FROM virtual_keys k
-        LEFT JOIN users u ON u.id = k.user_id
-        LEFT JOIN teams t ON t.id = k.team_id
-        LEFT JOIN agents a ON a.id = k.agent_id
-        LEFT JOIN organizations o ON o.id = COALESCE(k.organization_id, t.organization_id)
-        ORDER BY k.id
-    """
     try:
         conn = sqlite3.connect(f"file:{main.KEYS_DB}?mode=ro", uri=True, timeout=5)
         conn.row_factory = sqlite3.Row
@@ -300,14 +324,8 @@ def query_keys(main, scope, params: dict | None = None, *, now: datetime | None 
                     "identity_model_not_ready",
                     "身份库还没有新身份模型表/列（缺：" + "、".join(missing) + "），先运行 admin migrate --keys <path> 补齐",
                 )
-            key_columns_present = main._optional_columns(
-                conn, "virtual_keys", main._KEY_OPTIONAL_COLUMNS + _DEFAULT_ATTRIBUTION_COLUMNS
-            )
-            key_columns = main._select_columns("k", key_columns_present)
-            rows = [
-                dict(r)
-                for r in conn.execute(sql.format(key_columns=key_columns)).fetchall()
-            ]
+            sql = key_row_select(main, conn)
+            rows = [dict(r) for r in conn.execute(sql).fetchall()]
             status_maps = main._load_key_status_maps(conn)
             if status_maps is None:
                 raise KeyListError(

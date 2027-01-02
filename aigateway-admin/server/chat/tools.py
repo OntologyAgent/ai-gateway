@@ -1750,7 +1750,7 @@ def tool_list_endpoints(args: dict) -> dict:
 
 
 def tool_list_keys(args: dict, ctx: dict | None = None) -> dict:
-    """虚拟密钥清单：脱敏前缀、归属类型与对象、状态、近况、到期；不含哈希与明文（M4.2）。
+    """虚拟密钥清单：脱敏前缀、归属类型与对象、状态、近况、创建时间、别名、备注、到期；不含哈希与明文（M4.2）。
 
     与页面 /api/keys 共用同一份只读查询与可见范围口径。调用方必须显式传会话上下文 ctx；
     缺上下文、无账号、无效范围或无绑定关系一律失败关闭零数据，不设缺省全量。
@@ -1802,6 +1802,10 @@ def tool_list_keys(args: dict, ctx: dict | None = None) -> dict:
         # 老库缺到期列时不返回到期键，与页面列表「缺列不显示到期行」口径一致
         if "expires_at" in row:
             item["expires_at"] = row.get("expires_at")
+        # #247 C-1：向后兼容追加创建时间、别名、备注；与 expires_at 同口径，库有列才带、缺列不带
+        for field in ("created_at", "key_alias", "note"):
+            if field in row:
+                item[field] = row.get(field)
         if usage_available:
             for field in ("last_used_at", "month_calls", "month_tokens_in", "month_tokens_out"):
                 item[field] = row.get(field)
@@ -3092,7 +3096,7 @@ READ_TOOLS = [
     },
     {
         "name": "list_keys",
-        "summary": "虚拟密钥清单：脱敏前缀、归属类型（个人 / 团队成员 / 团队 / 服务账号 / Agent）与归属对象（用户、团队、项目、Agent、组织）、默认归属（默认项目 / 默认应用 / 默认工具；请求未声明归属时回退使用）、状态、近况、到期；可按归属类型与用户、团队、组织、项目、Agent、服务账号筛选（组合同时满足）。不含哈希与明文。最多返回 50 条，结果可能不完整，请回虚拟密钥页面核对完整列表。",
+        "summary": "虚拟密钥清单：脱敏前缀、归属类型（个人 / 团队成员 / 团队 / 服务账号 / Agent）与归属对象（用户、团队、项目、Agent、组织）、默认归属（默认项目 / 默认应用 / 默认工具；请求未声明归属时回退使用）、状态、近况、创建时间、别名、备注、到期；可按归属类型与用户、团队、组织、项目、Agent、服务账号筛选（组合同时满足）。不含哈希与明文。最多返回 50 条，结果可能不完整，请回虚拟密钥页面核对完整列表。",
         "properties": {
             "status": {
                 "type": "string",

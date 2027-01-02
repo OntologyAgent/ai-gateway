@@ -127,6 +127,8 @@ export const fieldLabels: Record<string, string> = {
   kill_switch: "隔离状态",
   blocked: "封禁状态",
   key_alias: "密钥别名",
+  team_alias: "别名",
+  models: "模型上限",
   contact_name: "联系人",
   contact_email: "联系人邮箱",
   key: "设置项",
@@ -297,6 +299,9 @@ export function formatValue(field: string, value: unknown, op?: string): string 
     if (value.length === 0) return "无";
     return value.map((item) => (field === "input_modalities" ? modalityLabel[String(item)] ?? String(item) : String(item))).join("、");
   }
+  // 团队删除快照：所属组织为空是独立团队，模型上限为空是不限（与清空后的空列表「无」区分）。
+  if (op === "team.delete" && field === "organization_id" && (value === null || value === undefined || value === "")) return "独立团队";
+  if (op === "team.delete" && field === "models" && (value === null || value === undefined)) return "不限";
   if (isKeyOp(op) && field === "enabled" && value === false) return "已吊销";
   if (isKeyOp(op) && field === "service_account") return value ? "是（团队服务账号）" : "否（普通密钥）";
   // #210：改到期时清空表示永不过期（签发时未填到期仍按空值显示「—」）。

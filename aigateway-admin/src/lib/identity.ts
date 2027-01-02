@@ -179,6 +179,7 @@ const IDENTITY_ERRORS: Record<string, [string, string]> = {
   ],
   user_not_found: ["未找到该用户", "该用户不存在，或当前账号无权查看。"],
   organization_not_found: ["未找到该组织", "未找到该组织，或当前账号无权查看。"],
+  team_not_found: ["未找到该团队", "该团队不存在，或当前账号无权查看。"],
   agent_not_found: ["未找到该 Agent", "该 Agent 不存在，或当前账号无权查看。"],
 };
 

@@ -39,6 +39,8 @@ export type ModelGroupRow = {
 };
 export type ModelGroupsPayload = { sampled_at: string; model_groups: ModelGroupRow[]; organizations: OrgOption[] };
 
+export type QuotaUsage = { requests: number; tokens: number; spent_micros: number; unpriced_tokens: number };
+
 export type QuotaPolicyRow = {
   scope_kind: "org" | "project" | "key" | string;
   scope_id: string;
@@ -52,16 +54,29 @@ export type QuotaPolicyRow = {
   limit_mode: string;
   overage_action: string;
   reason: string;
-  usage: { requests: number; tokens: number; spent_micros: number; unpriced_tokens: number };
+  /** 用量不可读时为 null（不伪造 0）；可读时与既有字段一致。 */
+  usage: QuotaUsage | null;
+  /** 用量读取状态：ok / unavailable（#480）。 */
+  usage_status?: string;
+  usage_reason?: string | null;
+  usage_reason_text?: string | null;
   used_percent: number | null;
-  remaining?: { requests: number | null; tokens: number | null; spent_micros: number | null };
-  over_by?: { requests: number; tokens: number; spent_micros: number };
+  remaining?: { requests: number | null; tokens: number | null; spent_micros: number | null } | null;
+  over_by?: { requests: number; tokens: number; spent_micros: number } | null;
   /** 按当前周期已用速率估算的预计耗尽时间（ISO UTC）；无上限 / 零用量 / 不会耗尽时为 null。 */
   expected_exhaust_at?: string | null;
   /** 触发预计耗尽的主要维度：requests / tokens / spent_micros；无估算时为 null。 */
   expected_exhaust_dimension?: string | null;
 };
-export type QuotasPayload = { sampled_at: string; policies: QuotaPolicyRow[]; note?: string };
+export type QuotasPayload = {
+  sampled_at: string;
+  policies: QuotaPolicyRow[];
+  note?: string;
+  /** 策略读取状态：ok / unavailable（#480）。 */
+  read_status?: string;
+  read_reason?: string | null;
+  read_reason_text?: string | null;
+};
 export type RoutingPayload = {
   sampled_at: string;
   available: boolean;

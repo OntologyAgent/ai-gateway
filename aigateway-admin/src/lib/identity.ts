@@ -196,6 +196,7 @@ const IDENTITY_ERRORS: Record<string, [string, string]> = {
     "身份库缺少新身份模型表或列，先运行 admin migrate --keys <path> 补齐。",
   ],
   user_not_found: ["未找到该用户", "该用户不存在，或当前账号无权查看。"],
+  organization_not_found: ["未找到该组织", "未找到该组织，或当前账号无权查看。"],
   team_not_found: ["未找到该团队", "该团队不存在，或当前账号无权查看。"],
   agent_not_found: ["未找到该 Agent", "该 Agent 不存在，或当前账号无权查看。"],
 };

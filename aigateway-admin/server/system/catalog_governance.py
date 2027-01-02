@@ -474,6 +474,48 @@ def _scope_usage(
     return out
 
 
+def _decorate_policy(
+    policy: dict[str, Any],
+    usage: dict[str, int],
+    period: str,
+    *,
+    now: datetime | None,
+    offset: int,
+) -> None:
+    """把周期用量、百分比、余量与预计耗尽写进策略行（口径唯一实现）。"""
+    policy["usage"] = usage
+    ratios = []
+    for limit_key, usage_key in (
+        ("max_requests", "requests"),
+        ("max_tokens", "tokens"),
+        ("max_amount_micros", "spent_micros"),
+    ):
+        limit = policy.get(limit_key)
+        if isinstance(limit, int) and limit > 0:
+            ratios.append(round(100.0 * usage[usage_key] / limit, 2))
+    policy["used_percent"] = max(ratios) if ratios else None
+    remaining: dict[str, Any] = {}
+    over_by: dict[str, int] = {}
+    for limit_key, usage_key, name in (
+        ("max_requests", "requests", "requests"),
+        ("max_tokens", "tokens", "tokens"),
+        ("max_amount_micros", "spent_micros", "spent_micros"),
+    ):
+        limit = policy.get(limit_key)
+        used = int(usage[usage_key])
+        if isinstance(limit, int) and limit >= 0:
+            remaining[name] = limit - used
+            over_by[name] = max(used - limit, 0)
+        else:
+            remaining[name] = None
+            over_by[name] = 0
+    policy["remaining"] = remaining
+    policy["over_by"] = over_by
+    policy["expected_exhaust_at"], policy["expected_exhaust_dimension"] = expected_exhaustion(
+        policy, usage, now=now, offset_minutes=offset, period=period
+    )
+
+
 def read_quotas(
     registry_db: str | None,
     admin_db: str | None,
@@ -509,43 +551,326 @@ def read_quotas(
                 registry_db=registry_db,
                 offset_minutes=offset,
             )
-            policy["usage"] = usage
-            ratios = []
-            for limit_key, usage_key in (
-                ("max_requests", "requests"),
-                ("max_tokens", "tokens"),
-                ("max_amount_micros", "spent_micros"),
-            ):
-                limit = policy.get(limit_key)
-                if isinstance(limit, int) and limit > 0:
-                    ratios.append(round(100.0 * usage[usage_key] / limit, 2))
-            policy["used_percent"] = max(ratios) if ratios else None
-            remaining: dict[str, Any] = {}
-            over_by: dict[str, int] = {}
-            for limit_key, usage_key, name in (
-                ("max_requests", "requests", "requests"),
-                ("max_tokens", "tokens", "tokens"),
-                ("max_amount_micros", "spent_micros", "spent_micros"),
-            ):
-                limit = policy.get(limit_key)
-                used = int(usage[usage_key])
-                if isinstance(limit, int) and limit >= 0:
-                    remaining[name] = limit - used
-                    over_by[name] = max(used - limit, 0)
-                else:
-                    remaining[name] = None
-                    over_by[name] = 0
-            policy["remaining"] = remaining
-            policy["over_by"] = over_by
-            policy["expected_exhaust_at"], policy["expected_exhaust_dimension"] = expected_exhaustion(
-                policy, usage, now=now, offset_minutes=offset, period=period
-            )
+            _decorate_policy(policy, usage, period, now=now, offset=offset)
             rows.append(policy)
     except sqlite3.Error:
         return []
     finally:
         conn.close()
     return rows
+
+
+def _usage_error_text(code: str, detail: str | None) -> str:
+    """配额与组织视图共用的用量不可读说明（含可操作的迁移/配置提示）。"""
+    if code == "usage_db_not_configured":
+        return "用量库未配置或文件不存在，暂时无法计算用量；请配置 GATEWAY_USAGE_SQLITE_PATH"
+    if code == "usage_summary_not_ready":
+        return detail or "用量汇总表未建，请先运行 admin migrate --usage"
+    if code == "usage_summary_rebuild_required":
+        return detail or "统计时区已变更，日汇总正在重建或需要重试"
+    if code == "usage_db_unreadable":
+        return "用量库读不了：%s" % (detail or "未知错误")
+    return detail or ("用量暂时无法计算（%s）" % code)
+
+
+# 组织配额批量聚合与 /api/quotas 用量读取共用的日汇总必需列：缺列属于用量读不了，不能当 0 可读。
+_USAGE_DAILY_REQUIRED_COLUMNS = (
+    "day", "org_id", "model", "calls", "tokens_in", "tokens_out", "cached_tokens",
+)
+
+
+def usage_read_status(usage_db: str | None, offset_minutes: int) -> tuple[str, str | None, str | None]:
+    """检查用量库能否按当前统计时区与必需列计算用量：返回 (status, reason, reason_text)。"""
+    from server.usage import summary as usage_summary
+
+    def probe(conn: sqlite3.Connection) -> None:
+        usage_summary._check_meta(conn, offset_minutes)
+        present = {info[1] for info in conn.execute("PRAGMA table_info(usage_daily)").fetchall()}
+        missing = [column for column in _USAGE_DAILY_REQUIRED_COLUMNS if column not in present]
+        if missing:
+            raise usage_summary.UsageSummaryError(
+                "usage_summary_not_ready",
+                "用量汇总表缺少必需列（" + "、".join(missing) + "），请先运行 admin migrate --usage 补齐",
+            )
+
+    try:
+        usage_summary._with_conn(usage_db, probe)
+    except usage_summary.UsageSummaryError as exc:
+        return "unavailable", exc.code, _usage_error_text(exc.code, exc.detail)
+    return "ok", None, None
+
+
+def _registry_policy_status(registry_db: str | None) -> tuple[str, str | None, str | None]:
+    """检查登记库能否读取配额策略表：返回 (status, reason, reason_text)。"""
+    if not registry_db or not Path(registry_db).exists():
+        return (
+            "unavailable",
+            "registry_not_configured",
+            "登记库未配置或文件不存在，暂时无法读取配额策略；请配置 GATEWAY_REGISTRY_SQLITE_PATH",
+        )
+    try:
+        conn = sqlite3.connect(f"file:{registry_db}?mode=ro", uri=True, timeout=5)
+    except sqlite3.Error as exc:
+        return "unavailable", "registry_unreadable", "登记库读不了（%s）" % type(exc).__name__
+    try:
+        if not _table_exists(conn, "quota_policies"):
+            return (
+                "unavailable",
+                "quota_policies_not_ready",
+                "登记库还没有配额策略表（quota_policies），请先运行 admin migrate --registry <登记库路径> 补齐",
+            )
+        conn.execute("SELECT 1 FROM quota_policies LIMIT 0").fetchall()
+    except sqlite3.Error as exc:
+        return "unavailable", "registry_unreadable", "登记库读不了（%s）" % type(exc).__name__
+    finally:
+        conn.close()
+    return "ok", None, None
+
+
+def _unavailable_policy(policy: dict[str, Any], reason: str, reason_text: str) -> dict[str, Any]:
+    """用量不可读时的策略行：保留上限等静态字段，用量相关字段置 null，不伪造 0。"""
+    policy["usage_status"] = "unavailable"
+    policy["usage_reason"] = reason
+    policy["usage_reason_text"] = reason_text
+    policy["usage"] = None
+    policy["used_percent"] = None
+    policy["remaining"] = None
+    policy["over_by"] = None
+    policy["expected_exhaust_at"] = None
+    policy["expected_exhaust_dimension"] = None
+    return policy
+
+
+def read_quotas_status(
+    registry_db: str | None,
+    admin_db: str | None,
+    usage_db: str | None,
+    *,
+    now: datetime | None = None,
+    offset_minutes: int | None = None,
+) -> dict[str, Any]:
+    """带读取状态的配额策略：区分「未配置」与「暂时算不出来」（#480 AC-1/AC-2）。"""
+    from server.usage.summary import reporting_offset_minutes
+
+    status, reason, reason_text = _registry_policy_status(registry_db)
+    if status != "ok":
+        return {
+            "status": "unavailable",
+            "reason": reason,
+            "reason_text": reason_text,
+            "policies": [],
+        }
+    offset = reporting_offset_minutes(registry_db) if offset_minutes is None else int(offset_minutes)
+    usage_status, usage_reason, usage_reason_text = usage_read_status(usage_db, offset)
+    conn = _ro(registry_db)
+    if conn is None:
+        return {
+            "status": "unavailable",
+            "reason": "registry_unreadable",
+            "reason_text": "登记库读不了：无法打开配额策略库",
+            "policies": [],
+        }
+    policies: list[dict[str, Any]] = []
+    try:
+        for row in conn.execute(
+            "SELECT * FROM quota_policies ORDER BY scope_kind, scope_id"
+        ).fetchall():
+            policy = dict(row)
+            if usage_status != "ok":
+                policies.append(_unavailable_policy(policy, str(usage_reason), str(usage_reason_text)))
+                continue
+            period = str(policy.get("period") or "month")
+            usage = _scope_usage(
+                usage_db, admin_db, str(policy["scope_kind"]), str(policy["scope_id"]),
+                period,
+                registry_db=registry_db,
+                offset_minutes=offset,
+            )
+            policy["usage_status"] = "ok"
+            policy["usage_reason"] = None
+            policy["usage_reason_text"] = None
+            _decorate_policy(policy, usage, period, now=now, offset=offset)
+            policies.append(policy)
+    except sqlite3.Error:
+        return {
+            "status": "unavailable",
+            "reason": "registry_unreadable",
+            "reason_text": "登记库读不了：读取配额策略失败",
+            "policies": [],
+        }
+    finally:
+        conn.close()
+    return {"status": "ok", "reason": None, "reason_text": None, "policies": policies}
+
+
+def _org_usages_batch(
+    usage_db: str | None,
+    admin_db: str | None,
+    registry_db: str | None,
+    policies: list[dict[str, Any]],
+    *,
+    offset_minutes: int,
+) -> dict[str, dict[str, int]]:
+    """按组织批量聚合当前周期用量（一次按周期边界分组查询，避免逐组织 N+1）。"""
+    result: dict[str, dict[str, int]] = {}
+    conn = _ro(usage_db)
+    if conn is None:
+        raise sqlite3.OperationalError("无法打开用量库")
+    try:
+        present = {info[1] for info in conn.execute("PRAGMA table_info(usage_daily)").fetchall()}
+        ep_expr = "endpoint_id" if "endpoint_id" in present else "''"
+        provider_expr = "provider" if "provider" in present else "''"
+        lookup = _price_lookup(admin_db)
+        endpoints, provider_ids = load_registry_usage_context(registry_db)
+        by_bounds: dict[tuple[str | None, str | None], list[str]] = {}
+        for policy in policies:
+            period = str(policy.get("period") or "month")
+            bounds = _period_bounds(period, offset_minutes)
+            by_bounds.setdefault(bounds, []).append(str(policy["scope_id"]))
+        for (start, end), org_ids in by_bounds.items():
+            placeholders = ",".join("?" for _ in org_ids)
+            where = f"org_id IN ({placeholders})"
+            args: list[Any] = list(org_ids)
+            if start and end:
+                where += " AND day >= ? AND day <= ?"
+                args.extend([start, end])
+            rows = conn.execute(
+                f"SELECT org_id, model, {ep_expr} AS endpoint_id, {provider_expr} AS provider, "
+                "COALESCE(SUM(calls),0) AS calls, COALESCE(SUM(tokens_in),0) AS ti, "
+                "COALESCE(SUM(tokens_out),0) AS to_, COALESCE(SUM(cached_tokens),0) AS cached "
+                f"FROM usage_daily WHERE {where} GROUP BY org_id, model, {ep_expr}, {provider_expr}",
+                args,
+            ).fetchall()
+            for row in rows:
+                org_id = str(row["org_id"] or "")
+                if not org_id:
+                    continue
+                out = result.setdefault(
+                    org_id,
+                    {"requests": 0, "tokens": 0, "spent_micros": 0, "unpriced_tokens": 0},
+                )
+                calls = int(row["calls"] or 0)
+                ti = int(row["ti"] or 0)
+                to_ = int(row["to_"] or 0)
+                cached = min(int(row["cached"] or 0), ti)
+                out["requests"] += calls
+                out["tokens"] += ti + to_
+                endpoint_id = str(row["endpoint_id"] or "")
+                provider_id, native_format = resolve_usage_provider(
+                    endpoints, provider_ids, endpoint_id, row["provider"]
+                )
+                price = lookup.resolve(
+                    str(row["model"] or ""),
+                    endpoint_id=endpoint_id,
+                    provider_id=provider_id,
+                    native_format=native_format,
+                )
+                if price is None:
+                    out["unpriced_tokens"] += ti + to_
+                    continue
+                out["spent_micros"] += estimate_cost_micros(price, ti, to_, cached)
+    finally:
+        conn.close()
+    return result
+
+
+_CONTRACT_ZERO_USAGE = {"requests": 0, "tokens": 0, "spent_micros": 0, "unpriced_tokens": 0}
+
+
+def read_org_quota_map(
+    registry_db: str | None,
+    admin_db: str | None,
+    usage_db: str | None,
+    org_ids: list[str],
+    *,
+    now: datetime | None = None,
+    offset_minutes: int | None = None,
+) -> dict[str, dict[str, Any]]:
+    """组织四类读取面共用的配额状态对象（按组织 id 映射）。
+
+    - ok：带与 /api/quotas 同字段的策略行；
+    - not_configured：策略可读且该组织没有组织级策略行；
+    - unavailable：配额策略或用量读不了，policy 保留上限、用量相关字段为 null。
+    """
+    from server.usage.summary import reporting_offset_minutes
+
+    wanted = [str(org_id) for org_id in org_ids]
+    status, reason, reason_text = _registry_policy_status(registry_db)
+    if status != "ok":
+        return {
+            org_id: {"status": "unavailable", "reason": reason, "reason_text": reason_text, "policy": None}
+            for org_id in wanted
+        }
+    result: dict[str, dict[str, Any]] = {
+        org_id: {"status": "not_configured", "reason": None, "reason_text": None, "policy": None}
+        for org_id in wanted
+    }
+    offset = reporting_offset_minutes(registry_db) if offset_minutes is None else int(offset_minutes)
+    conn = _ro(registry_db)
+    if conn is None:
+        return {
+            org_id: {"status": "unavailable", "reason": "registry_unreadable",
+                     "reason_text": "登记库读不了：无法打开配额策略库", "policy": None}
+            for org_id in wanted
+        }
+    wanted_set = set(wanted)
+    try:
+        org_policies = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT * FROM quota_policies WHERE scope_kind = 'org' ORDER BY scope_id"
+            ).fetchall()
+            if str(row["scope_id"]) in wanted_set
+        ]
+    except sqlite3.Error:
+        return {
+            org_id: {"status": "unavailable", "reason": "registry_unreadable",
+                     "reason_text": "登记库读不了：读取配额策略失败", "policy": None}
+            for org_id in wanted
+        }
+    finally:
+        conn.close()
+    if not org_policies:
+        return result
+    usage_status, usage_reason, usage_reason_text = usage_read_status(usage_db, offset)
+    if usage_status != "ok":
+        for policy in org_policies:
+            _unavailable_policy(policy, str(usage_reason), str(usage_reason_text))
+            result[str(policy["scope_id"])] = {
+                "status": "unavailable",
+                "reason": usage_reason,
+                "reason_text": usage_reason_text,
+                "policy": policy,
+            }
+        return result
+    try:
+        usages = _org_usages_batch(
+            usage_db, admin_db, registry_db, org_policies, offset_minutes=offset
+        )
+    except sqlite3.Error as exc:
+        # 批量用量读取失败必须失败关闭：不静默归零，保留上限等静态字段、用量相关字段置 null。
+        reason = "usage_db_unreadable"
+        reason_text = _usage_error_text(reason, str(exc))
+        for policy in org_policies:
+            _unavailable_policy(policy, reason, reason_text)
+            result[str(policy["scope_id"])] = {
+                "status": "unavailable",
+                "reason": reason,
+                "reason_text": reason_text,
+                "policy": policy,
+            }
+        return result
+    for policy in org_policies:
+        org_id = str(policy["scope_id"])
+        period = str(policy.get("period") or "month")
+        policy["usage_status"] = "ok"
+        policy["usage_reason"] = None
+        policy["usage_reason_text"] = None
+        _decorate_policy(
+            policy, usages.get(org_id, dict(_CONTRACT_ZERO_USAGE)), period, now=now, offset=offset
+        )
+        result[org_id] = {"status": "ok", "reason": None, "reason_text": None, "policy": policy}
+    return result
 
 
 _SPEND_GROUP_COLUMNS = {
@@ -2002,9 +2327,8 @@ async def list_quotas(request: Request) -> JSONResponse:
     ctx = main._session(request)
     if ctx is None:
         return main._unauthorized()
-    policies = filter_quotas_for_scope(
-        main, ctx, read_quotas(main.REGISTRY_DB, main.ADMIN_DB, main.USAGE_DB)
-    )
+    status = read_quotas_status(main.REGISTRY_DB, main.ADMIN_DB, main.USAGE_DB)
+    policies = filter_quotas_for_scope(main, ctx, status["policies"])
     note = (
         "配额计数为进程内近似值，结算以用量事件为准；金额消耗按管理库最新价格近似估算；"
         "预计耗尽时间按当前周期已用速率与剩余额度估算（无上限 / 零用量 / period=total 时为 null）。"
@@ -2017,6 +2341,9 @@ async def list_quotas(request: Request) -> JSONResponse:
             "sampled_at": _now_iso(),
             "policies": policies,
             "note": note,
+            "read_status": status["status"],
+            "read_reason": status["reason"],
+            "read_reason_text": status["reason_text"],
         }
     )
 

@@ -260,9 +260,13 @@ export function TeamDetail() {
                     ) : memberPolicies === null ? (
                       <span>正在读取成员预算…</span>
                     ) : policy ? (
-                      <span>
-                        成员预算：请求 {policy.usage.requests} / {quotaLimitText(policy.max_requests)} · 令牌 {policy.usage.tokens} / {quotaLimitText(policy.max_tokens)} · 花费 {formatMicrosAmount(policy.usage.spent_micros, "USD")} / {amountLimitText(policy.max_amount_micros)}
-                      </span>
+                      policy.usage ? (
+                        <span>
+                          成员预算：请求 {policy.usage.requests} / {quotaLimitText(policy.max_requests)} · 令牌 {policy.usage.tokens} / {quotaLimitText(policy.max_tokens)} · 花费 {formatMicrosAmount(policy.usage.spent_micros, "USD")} / {amountLimitText(policy.max_amount_micros)}
+                        </span>
+                      ) : (
+                        <span>用量暂时无法计算：{policy.usage_reason_text || "原因未知"}</span>
+                      )
                     ) : (
                       <span>未配置预算</span>
                     )}

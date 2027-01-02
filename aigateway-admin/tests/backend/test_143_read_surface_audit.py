@@ -1251,14 +1251,37 @@ class ReadSurfaceAudit143Tests(PortalTestBase):
         root_orgs = {row["id"]: row for row in (await self._get_json("/api/organizations"))["organizations"]}
         self.assertTrue({"org-a", "org-b", "org-c", "org-off"}.issubset(root_orgs))
         root_detail = await self._get_json("/api/organizations/org-a")
-        # 组织详情 keys 口径：organization_id=org-a 或 team_id 属 org-a 团队（含跨组织 team tm-a 密钥）
+        # 唯一组织归属口径（PM 8296758206 / #480 D1-D3）：COALESCE(k.organization_id, t.organization_id)=org-a；
+        # 显式归属 org-b 的跨组织挂靠密钥 k-other-org-on-pa / k-team-orgb 只计 org-b，不进入 org-a 详情 keys。
         self.assertEqual(
             {row["id"] for row in root_detail["keys"]},
-            set(KEY_IDS) - {"k-b", "k-null", "k-dangling"},
+            set(KEY_IDS) - {"k-b", "k-other-org-on-pa", "k-team-orgb", "k-null", "k-dangling"},
         )
+        self.assertEqual(len(root_detail["keys"]), 9)
+        self.assertEqual(root_detail["summary"]["key_count"], 9)
+        self.assertEqual(root_detail["summary"]["key_count"], root_orgs["org-a"]["key_count"])
+        self.assertEqual(root_detail["summary"]["enabled_key_count"], root_orgs["org-a"]["enabled_key_count"])
+        root_detail_b = await self._get_json("/api/organizations/org-b")
+        self.assertEqual(
+            {row["id"] for row in root_detail_b["keys"]},
+            {"k-b", "k-other-org-on-pa", "k-team-orgb"},
+        )
+        self.assertEqual(root_detail_b["summary"]["key_count"], 3)
+        self.assertEqual(root_detail_b["summary"]["key_count"], root_orgs["org-b"]["key_count"])
+        self.assertEqual(root_detail_b["summary"]["enabled_key_count"], root_orgs["org-b"]["enabled_key_count"])
         for org_id, row in root_orgs.items():
             org_keys = await self._visible_key_ids(org=org_id)
             self.assertEqual(row["key_count"], len(org_keys), f"平台超管 {org_id} key_count 原始计数")
+            detail_org = await self._get_json(f"/api/organizations/{org_id}")
+            self.assertEqual(
+                {item["id"] for item in detail_org["keys"]}, org_keys,
+                f"平台超管 {org_id} 组织详情 keys 与 /api/keys?org= 唯一组织归属同口径",
+            )
+            self.assertEqual(detail_org["summary"]["key_count"], len(detail_org["keys"]), org_id)
+            self.assertEqual(
+                detail_org["summary"]["enabled_key_count"], row["enabled_key_count"],
+                f"平台超管 {org_id} 详情启用中计数与目录一致",
+            )
 
     # ── E3 / E4 ─────────────────────────────────────────────────────────────
 

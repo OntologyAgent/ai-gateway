@@ -813,7 +813,7 @@ class OrgCostCenter92Tests(OrgCostCenter92Base):
         self.assertIn("cost_center", page_rows["org-b"])
         self.assertFalse(page_rows["org-b"]["cost_center"])
 
-        listed = chat_tools.dispatch("list_organizations", {})
+        listed = chat_tools.dispatch("list_organizations", {}, role="platform_admin", ctx=self.ctx)
         self.assertTrue(listed.get("ok"), listed)
         chat_rows = {row["id"]: row for row in listed["organizations"]}
         self.assertEqual(chat_rows["org-a"]["cost_center"], "CC-1001")
@@ -888,7 +888,7 @@ class OrgCostCenter92Tests(OrgCostCenter92Base):
         self.assertEqual(page_rows["org-b"]["cost_center"], "CC-3003")
         detail_b = await self.client.get("/api/organizations/org-b")
         self.assertEqual(detail_b.json()["organization"]["cost_center"], "CC-3003")
-        chat_rows = {row["id"]: row for row in chat_tools.dispatch("list_organizations", {})["organizations"]}
+        chat_rows = {row["id"]: row for row in chat_tools.dispatch("list_organizations", {}, role="platform_admin", ctx=self.ctx)["organizations"]}
         self.assertEqual(chat_rows["org-b"]["cost_center"], "CC-3003")
 
         # 对话修改：先取消预览零变化，再正式预览应用；窗口与页面/详情一致
@@ -928,7 +928,7 @@ class OrgCostCenter92Tests(OrgCostCenter92Base):
         detail_a = await self.client.get("/api/organizations/org-a")
         self.assertEqual(detail_a.json()["organization"]["cost_center"], "CC-9009")
         chat_after_modify = {
-            row["id"]: row for row in chat_tools.dispatch("list_organizations", {})["organizations"]
+            row["id"]: row for row in chat_tools.dispatch("list_organizations", {}, role="platform_admin", ctx=self.ctx)["organizations"]
         }
         self.assertEqual(chat_after_modify["org-a"]["cost_center"], "CC-9009")
 
@@ -953,7 +953,7 @@ class OrgCostCenter92Tests(OrgCostCenter92Base):
         detail_clear = await self.client.get("/api/organizations/org-a")
         self.assertIsNone(detail_clear.json()["organization"]["cost_center"])
         chat_after_clear = {
-            row["id"]: row for row in chat_tools.dispatch("list_organizations", {})["organizations"]
+            row["id"]: row for row in chat_tools.dispatch("list_organizations", {}, role="platform_admin", ctx=self.ctx)["organizations"]
         }
         self.assertFalse(chat_after_clear["org-a"]["cost_center"])
 
@@ -1043,7 +1043,7 @@ class OrgCostCenter92Tests(OrgCostCenter92Base):
         self.assertEqual(organization["name"], OLD_NAME)
         self.assertEqual(organization["contact_name"], CONTACT_NAME)
 
-        listed = chat_tools.dispatch("list_organizations", {})
+        listed = chat_tools.dispatch("list_organizations", {}, role="platform_admin", ctx=self.ctx)
         self.assertTrue(listed.get("ok"), listed)
         chat_row = {row["id"]: row for row in listed["organizations"]}["org-old"]
         self.assertNotIn("cost_center", chat_row, "旧库缺列时对话查询不得带 cost_center 键")

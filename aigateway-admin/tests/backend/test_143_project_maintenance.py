@@ -693,12 +693,17 @@ class ProjectMaintenance143Tests(PortalTestBase):
         self.assertEqual(len(admin_keys), 6)
         self.assertNotIn("k-other-org-on-pa", admin_keys, "跨组织编号密钥不进入组织管理员内嵌 keys")
 
-        # 绑定组织管理员（org-b）：只看到本组织计数
+        # 绑定组织管理员（org-b）：只看到本组织计数；组织归属按唯一组织口径（PM 8296758206 / #480 D1-D3）
         self.use_account(self.org_admin_b, "external")
         orgs = await orgs_by_id()
         self.assertEqual(set(orgs), {"org-b"})
         self.assertEqual(orgs["org-b"]["key_count"], 2)
         self.assertEqual(orgs["org-b"]["enabled_key_count"], 2)
+        admin_b_detail = await self._get_json("/api/organizations/org-b")
+        admin_b_keys = {row["id"] for row in admin_b_detail["keys"]}
+        self.assertEqual(admin_b_keys, {"k-b", "k-other-org-on-pa"}, "org-b 详情 keys 按唯一组织归属含显式归属 org-b 的跨组织挂靠密钥")
+        self.assertEqual(admin_b_detail["summary"]["key_count"], 2)
+        self.assertEqual(admin_b_detail["summary"]["enabled_key_count"], 2)
 
         # 平台超管：全量原始口径不回归
         self.use_account(self.root_id, "internal")
@@ -720,8 +725,23 @@ class ProjectMaintenance143Tests(PortalTestBase):
         self.assertEqual(orgs["org-b"]["enabled_key_count"], 2)
         root_detail = await self._get_json("/api/organizations/org-a")
         root_keys = {row["id"] for row in root_detail["keys"]}
-        self.assertEqual(root_keys, {"k-a", "k-a2", "k-a-nullorg", "k-a-off", "k-team-only", "k-c", "k-other-org-on-pa"})
-        self.assertEqual(len(root_keys), 7)
+        # 唯一组织归属口径（PM 8296758206 / #480 D1-D3）：COALESCE(k.organization_id, t.organization_id)=org-a；
+        # k-other-org-on-pa 显式归属 org-b，只计入 org-b，不进入 org-a 组织归属 keys/计数。
+        self.assertEqual(root_keys, {"k-a", "k-a2", "k-a-nullorg", "k-a-off", "k-team-only", "k-c"})
+        self.assertEqual(len(root_keys), 6)
+        self.assertEqual(root_detail["summary"]["key_count"], 6)
+        self.assertEqual(root_detail["summary"]["enabled_key_count"], 6)
+        self.assertEqual(root_detail["summary"]["key_count"], orgs["org-a"]["key_count"])
+        self.assertEqual(root_detail["summary"]["enabled_key_count"], orgs["org-a"]["enabled_key_count"])
+        root_detail_b = await self._get_json("/api/organizations/org-b")
+        root_keys_b = {row["id"]: row for row in root_detail_b["keys"]}
+        self.assertEqual(set(root_keys_b), {"k-b", "k-other-org-on-pa"})
+        self.assertEqual(root_detail_b["summary"]["key_count"], 2)
+        self.assertEqual(root_detail_b["summary"]["enabled_key_count"], 2)
+        self.assertEqual(root_detail_b["summary"]["key_count"], orgs["org-b"]["key_count"])
+        self.assertEqual(root_detail_b["summary"]["enabled_key_count"], orgs["org-b"]["enabled_key_count"])
+        self.assertEqual(root_keys_b["k-other-org-on-pa"].get("team_id"), "tm-a", "平台超管保持原始跨组织团队标识")
+        self.assertEqual(root_keys_b["k-other-org-on-pa"].get("project_id"), "p-a", "平台超管保持原始跨组织项目标识")
 
     async def test_ac4_masked_attribution_identifiers_for_cross_scope_keys(self):
         # D-3 回归：受限角色读取密钥行（/api/keys、/api/keys/{id}、组织/用户/团队/项目详情内嵌 keys）
@@ -779,9 +799,15 @@ class ProjectMaintenance143Tests(PortalTestBase):
         self.assertIn(team_key_detail.get("subject_id"), ("", None), "团队主体密钥详情不残留隐藏团队编号")
         self.assertIsNone(team_key_detail.get("subject_name"))
 
-        # 组织详情内嵌 keys 同口径：org-b 仍 2 把原始可见密钥 + 新增团队主体密钥不破坏计数
+        # 组织详情内嵌 keys 同口径：org-b 3 把（2 把原始可见密钥 + 新增团队主体密钥），与目录/详情计数一致
         org_detail = await self._get_json("/api/organizations/org-b")
         embedded = {row["id"]: row for row in org_detail["keys"]}
+        self.assertEqual(set(embedded), {"k-b", "k-other-org-on-pa", "k-team-orgb"})
+        self.assertEqual(org_detail["summary"]["key_count"], 3)
+        self.assertEqual(org_detail["summary"]["enabled_key_count"], 3)
+        org_list = await self._get_json("/api/organizations")
+        org_b_row = next(row for row in org_list["organizations"] if row["id"] == "org-b")
+        self.assertEqual((org_b_row["key_count"], org_b_row["enabled_key_count"]), (3, 3))
         self.assertIn("k-other-org-on-pa", embedded)
         self.assertIsNone(embedded["k-other-org-on-pa"].get("team_id"))
         self.assertIsNone(embedded["k-other-org-on-pa"].get("project_id"))
@@ -837,10 +863,21 @@ class ProjectMaintenance143Tests(PortalTestBase):
         root_team_key = root_rows["k-team-orgb"]
         self.assertEqual(root_team_key.get("team_id"), "tm-a")
         self.assertEqual(root_team_key.get("subject_id"), "tm-a")
-        root_org = await self._get_json("/api/organizations/org-a")
-        root_embedded = {row["id"]: row for row in root_org["keys"]}
-        self.assertEqual(root_embedded["k-other-org-on-pa"].get("team_id"), "tm-a")
-        self.assertEqual(root_embedded["k-other-org-on-pa"].get("project_id"), "p-a")
+        root_org_a = await self._get_json("/api/organizations/org-a")
+        root_a_embedded = {row["id"]: row for row in root_org_a["keys"]}
+        self.assertNotIn(
+            "k-other-org-on-pa", root_a_embedded,
+            "唯一组织归属口径（PM 8296758206 / #480 D1-D3）：显式归属 org-b 的密钥不进入 org-a 组织归属 keys",
+        )
+        # 平台超管原始展示落在归属组织 org-b 详情：跨组织 team/project 标识保持原值
+        root_org_b = await self._get_json("/api/organizations/org-b")
+        root_b_embedded = {row["id"]: row for row in root_org_b["keys"]}
+        self.assertEqual(set(root_b_embedded), {"k-b", "k-other-org-on-pa", "k-team-orgb"})
+        self.assertEqual(root_org_b["summary"]["key_count"], 3)
+        self.assertEqual(root_b_embedded["k-other-org-on-pa"].get("team_id"), "tm-a")
+        self.assertEqual(root_b_embedded["k-other-org-on-pa"].get("project_id"), "p-a")
+        self.assertEqual(root_b_embedded["k-team-orgb"].get("team_id"), "tm-a")
+        self.assertEqual(root_b_embedded["k-team-orgb"].get("subject_id"), "tm-a")
 
     async def test_ac4_restricted_role_key_filters_match_visible_attribution_only(self):
         # D-4a 回归（PM 确认 8291277717 / 不通过记录 8291284881）：

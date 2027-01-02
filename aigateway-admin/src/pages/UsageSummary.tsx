@@ -367,9 +367,15 @@ export function UsageSummary() {
                 <span className={"font-mono tabular-nums " + ((policy.used_percent ?? 0) >= 100 ? "text-destructive" : (policy.used_percent ?? 0) >= 80 ? "text-warn" : "text-ink-2")}>
                   {policy.used_percent === null ? "—" : "已用 " + policy.used_percent + "%"}
                 </span>
-                <span className="text-muted-foreground">请求 {policy.usage.requests} / {policy.max_requests === null ? "继承" : policy.max_requests}（{remainingText(policy.max_requests, policy.remaining?.requests)}）</span>
-                <span className="text-muted-foreground">令牌 {policy.usage.tokens} / {policy.max_tokens === null ? "继承" : policy.max_tokens}（{remainingText(policy.max_tokens, policy.remaining?.tokens)}）</span>
-                <span className="text-muted-foreground">花费 {formatMicrosAmount(policy.usage.spent_micros, "USD")} / {policy.max_amount_micros === null ? "继承" : formatMicrosAmount(policy.max_amount_micros, "USD")}（{remainingText(policy.max_amount_micros, policy.remaining?.spent_micros)}）</span>
+                {policy.usage_status === "unavailable" || !policy.usage ? (
+                  <span className="text-warn">用量暂时无法计算：{policy.usage_reason_text || "原因未知"}</span>
+                ) : (
+                  <>
+                    <span className="text-muted-foreground">请求 {policy.usage.requests} / {policy.max_requests === null ? "继承" : policy.max_requests}（{remainingText(policy.max_requests, policy.remaining?.requests)}）</span>
+                    <span className="text-muted-foreground">令牌 {policy.usage.tokens} / {policy.max_tokens === null ? "继承" : policy.max_tokens}（{remainingText(policy.max_tokens, policy.remaining?.tokens)}）</span>
+                    <span className="text-muted-foreground">花费 {formatMicrosAmount(policy.usage.spent_micros, "USD")} / {policy.max_amount_micros === null ? "继承" : formatMicrosAmount(policy.max_amount_micros, "USD")}（{remainingText(policy.max_amount_micros, policy.remaining?.spent_micros)}）</span>
+                  </>
+                )}
                 <span className="text-faint" data-testid="quota-expected-exhaust">
                   预计耗尽 {quotaExhaustText(policy.expected_exhaust_at, policy.expected_exhaust_dimension)}
                 </span>

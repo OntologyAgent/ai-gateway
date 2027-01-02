@@ -74,10 +74,16 @@ export function OrganizationDetail() {
 
   if (loading && !data) return <TableState kind="loading" title="读取组织详情…" />;
   if (error || !data) {
-    const notFound = error === "未找到该组织";
+    const notFound = error !== null && error.includes("未找到该组织");
     return <TableState kind="error" title={notFound ? "未找到该组织" : "读取组织详情失败"} description={error ?? ""} detail={error ?? ""} onRetry={notFound ? undefined : load} />;
   }
   const { organization } = data;
+  const modelsKnown = organization.models !== undefined;
+  const modelsText = modelsKnown
+    ? organization.models && organization.models.length > 0
+      ? organization.models.join("、")
+      : "未设置（不限）"
+    : "未迁移（旧库缺 organizations.models 列，请运行 admin migrate --keys <path> 补齐）";
   const teamNameMap: Record<string, string> = {};
   for (const team of data.teams) teamNameMap[team.id] = team.name || team.team_alias || team.id;
 
@@ -108,7 +114,7 @@ export function OrganizationDetail() {
         <div>
           <Link to="/organizations" className="text-[length:var(--text-table)] text-muted-foreground hover:text-primary">← 返回组织管理</Link>
           <h1 className="mt-1.5 mb-1 text-[length:var(--text-page-title)] leading-tight font-semibold tracking-tight">{organization.name || organization.id}</h1>
-          <p className="font-mono text-[length:var(--text-table)] text-faint">{organization.id} · {orgKindText(organization.kind)} · {organization.enabled ? "启用中" : "已停用"}{organization.models && organization.models.length > 0 ? " · 模型上限：" + organization.models.join("、") : ""}{orgCostCenterDisplay(organization) !== null ? " · 成本中心：" + orgCostCenterDisplay(organization) : ""}</p>
+          <p className="font-mono text-[length:var(--text-table)] text-faint">{organization.id} · {orgKindText(organization.kind)} · {organization.enabled ? "启用中" : "已停用"} · 模型上限：{modelsText}{orgCostCenterDisplay(organization) !== null ? " · 成本中心：" + orgCostCenterDisplay(organization) : ""}</p>
         </div>
         {canWrite ? (
           <div className="ml-auto flex items-center gap-2">
@@ -120,10 +126,10 @@ export function OrganizationDetail() {
       </div>
 
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <MetricCard label="成员" value={String(data.members.length)} hint="organization_memberships" />
-        <MetricCard label="团队" value={String(data.teams.length)} hint="挂在本组织下的团队" />
-        <MetricCard label="项目" value={String(data.projects.length)} hint="团队下的项目" />
-        <MetricCard label="组织归属密钥" value={String(data.keys.length)} hint="显式组织或团队继承" />
+        <MetricCard label="成员" value={String(data.summary.subject_count)} hint="organization_memberships（含停用）" />
+        <MetricCard label="团队" value={String(data.summary.team_count)} hint="挂在本组织下的团队（含停用）" />
+        <MetricCard label="项目" value={String(data.summary.project_count)} hint="团队下的项目（展示范围）" />
+        <MetricCard label="组织归属密钥" value={String(data.summary.key_count)} hint={"启用中 " + data.summary.enabled_key_count + " · 显式组织或团队继承"} />
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -259,6 +265,44 @@ export function OrganizationDetail() {
         canWrite={can("quota.write")}
         onChanged={load}
       />
+
+      <div className="glass mt-4 rounded-card px-4.5 py-3.5">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <span className="text-[length:var(--text-section-title)] font-medium">近 7 天调用趋势</span>
+          <span className="font-mono text-[length:var(--text-table)] text-muted-foreground">
+            {data.usage.status === "ok"
+              ? "近 30 天 " + (data.usage.calls_30d === null ? "—" : data.usage.calls_30d) + " 次 · 近 7 天 " + (data.usage.trend_7d ?? []).reduce((sum, point) => sum + point.calls, 0) + " 次"
+              : "暂时无法计算"}
+          </span>
+        </div>
+        {data.usage.status !== "ok" ? (
+          <div className="text-[length:var(--text-table)] text-faint">
+            趋势暂时无法计算：{data.usage.reason_text || "原因未知"}
+          </div>
+        ) : (
+          (() => {
+            const trend = data.usage.trend_7d ?? [];
+            const max = Math.max(1, ...trend.map((point) => point.calls));
+            return trend.length === 0 ? (
+              <div className="text-[length:var(--text-table)] text-faint">近 7 天没有调用记录</div>
+            ) : (
+              <div className="flex h-16 items-end gap-1.5">
+                {trend.map((point) => (
+                  <div key={point.day} className="flex h-full min-w-0 flex-1 flex-col justify-end" title={`${point.day} · ${point.calls} 次`}>
+                    <div
+                      className="w-full rounded-sm bg-primary/70"
+                      style={{ height: Math.max(Math.round((point.calls / max) * 100), point.calls > 0 ? 4 : 0) + "%" }}
+                    />
+                    <span className="mt-1 truncate text-center font-mono text-[length:var(--text-caption)] text-faint">
+                      {point.day.slice(5)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            );
+          })()
+        )}
+      </div>
 
       <div className="glass mt-4 overflow-hidden rounded-card">
         <div className="border-b border-border px-4.5 py-3 text-[length:var(--text-section-title)] font-medium">活动时间线</div>

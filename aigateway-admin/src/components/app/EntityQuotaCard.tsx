@@ -35,6 +35,8 @@ export function EntityQuotaCard({
   onChanged?: () => void;
 }) {
   const [allPolicies, setAllPolicies] = useState<QuotaPolicyRow[] | null>(null);
+  const [readStatus, setReadStatus] = useState<string>("ok");
+  const [readReasonText, setReadReasonText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [formInitialScope, setFormInitialScope] = useState<string | undefined>(undefined);
@@ -45,7 +47,11 @@ export function EntityQuotaCard({
     setAllPolicies(null);
     setError(null);
     fetchQuotas()
-      .then((payload) => setAllPolicies(payload.policies))
+      .then((payload) => {
+        setAllPolicies(payload.policies);
+        setReadStatus(payload.read_status ?? "ok");
+        setReadReasonText(payload.read_reason_text ?? null);
+      })
       .catch((e: Error) => {
         setAllPolicies([]);
         setError(e.message);
@@ -86,13 +92,20 @@ export function EntityQuotaCard({
         <div className="px-4.5 py-4 text-[length:var(--text-table)] text-faint">配额读不了：{error}</div>
       ) : allPolicies === null ? (
         <div className="px-4.5 py-4 text-[length:var(--text-table)] text-faint">正在读取配额策略…</div>
+      ) : readStatus === "unavailable" ? (
+        <div className="px-4.5 py-4 text-[length:var(--text-table)] text-warn">
+          配额暂时无法计算：{readReasonText || "原因未知"}
+        </div>
       ) : policies.length === 0 ? (
         <div className="px-4.5 py-4 text-[length:var(--text-table)] text-faint">
-          未配置该实体的配额或预算{canWrite ? "；点右上角「配置配额」新增" : ""}
+          未配置预算{canWrite ? "；点右上角「配置配额」新增" : ""}
         </div>
       ) : (
         <div className="divide-y divide-border/60">
-          {policies.map((policy) => (
+          {policies.map((policy) => {
+            const usageUnavailable = policy.usage_status === "unavailable" || policy.usage === null;
+            const amountLimit = policy.max_amount_micros === null ? "继承" : policy.max_amount_micros === -1 ? "不限" : policy.max_amount_micros === 0 ? "禁止" : formatMicrosAmount(policy.max_amount_micros, "USD");
+            return (
             <div key={policy.scope_kind + ":" + policy.scope_id} className="px-4.5 py-3">
               <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-[length:var(--text-table)]">
                 <span className="font-medium text-ink-2">
@@ -108,19 +121,29 @@ export function EntityQuotaCard({
                   ) : null}
                 </span>
               </div>
-              <div className="grid grid-cols-3 gap-2 text-[length:var(--text-table)] text-muted-foreground">
-                <span>请求 {policy.usage.requests} / {quotaLimitText(policy.max_requests)}</span>
-                <span>令牌 {policy.usage.tokens} / {quotaLimitText(policy.max_tokens)}</span>
-                <span>
-                  花费 {formatMicrosAmount(policy.usage.spent_micros, "USD")} /{" "}
-                  {policy.max_amount_micros === null ? "继承" : policy.max_amount_micros === -1 ? "不限" : policy.max_amount_micros === 0 ? "禁止" : formatMicrosAmount(policy.max_amount_micros, "USD")}
-                </span>
-              </div>
+              {usageUnavailable ? (
+                <>
+                  <div className="grid grid-cols-3 gap-2 text-[length:var(--text-table)] text-muted-foreground">
+                    <span>请求上限 {quotaLimitText(policy.max_requests)}</span>
+                    <span>令牌上限 {quotaLimitText(policy.max_tokens)}</span>
+                    <span>金额上限 {amountLimit}</span>
+                  </div>
+                  <div className="mt-1 text-[length:var(--text-caption)] text-warn" data-testid="entity-quota-usage-unavailable">
+                    用量暂时无法计算：{policy.usage_reason_text || "原因未知"}
+                  </div>
+                </>
+              ) : policy.usage ? (
+                <div className="grid grid-cols-3 gap-2 text-[length:var(--text-table)] text-muted-foreground">
+                  <span>请求 {policy.usage.requests} / {quotaLimitText(policy.max_requests)}</span>
+                  <span>令牌 {policy.usage.tokens} / {quotaLimitText(policy.max_tokens)}</span>
+                  <span>花费 {formatMicrosAmount(policy.usage.spent_micros, "USD")} / {amountLimit}</span>
+                </div>
+              ) : null}
               <div className="mt-1 text-[length:var(--text-caption)] text-faint" data-testid="entity-quota-expected-exhaust">
                 预计耗尽 {quotaExhaustText(policy.expected_exhaust_at, policy.expected_exhaust_dimension)}
               </div>
               {policy.reason ? <div className="mt-1 text-[length:var(--text-caption)] text-faint">理由：{policy.reason}</div> : null}
-              {policy.used_percent !== null ? (
+              {policy.used_percent !== null && policy.used_percent !== undefined ? (
                 <div className="mt-1.5 flex items-center gap-2">
                   <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-border/60">
                     <div
@@ -134,7 +157,8 @@ export function EntityQuotaCard({
                 </div>
               ) : null}
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

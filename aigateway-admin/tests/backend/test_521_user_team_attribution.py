@@ -532,17 +532,104 @@ class UserTeamAttributionApiTests(UserTeamAttributionBase):
             self.assertEqual(cross.json(), ghost.json(), "跨范围用户必须与不存在用户同一响应：" + user_id)
             self.assertNotIn(user_id, cross.text)
 
-        # 组织成员关系与组织数保持现状（#522 范围外）：仍返回用户全部组织关系
-        detail = await self.client.get("/api/users/u-jia")
-        self.assertEqual(detail.status_code, 200, detail.text)
-        body = detail.json()
-        self.assertEqual(body["user"]["org_ids"], ["org-a", "org-b"])
-        self.assertEqual(
-            {item["organization_id"] for item in body["organizations"]}, {"org-a", "org-b"}
-        )
+        # 组织归属按 #482 Q2（产品总监确认 8297250156，同意纳入 #482 按绑定范围二次裁剪）与 #522 设计
+        #（用户组织归属按可见范围裁剪）收敛为裁剪口径：绑定 org-a 的四类受限角色看双组织用户甲只保留 org-a 整行，
+        # 组织数等于可见组织清单条数。
+        for account_id, kind in self._assert_bound_roles():
+            self.use_account(account_id, kind)
+            detail = await self.client.get("/api/users/u-jia")
+            self.assertEqual(detail.status_code, 200, (account_id, detail.text))
+            body = detail.json()
+            self.assertEqual(body["user"]["org_ids"], ["org-a"], account_id)
+            self.assertEqual(
+                body["organizations"],
+                [
+                    {
+                        "user_id": "u-jia",
+                        "organization_id": "org-a",
+                        "user_role": "org_member",
+                        "enabled": True,
+                        "organization_name": "研发",
+                    }
+                ],
+                account_id,
+            )
+            self.assertEqual(len(body["organizations"]), len(body["user"]["org_ids"]), account_id)
+            self.assertNotIn("org-b", detail.text, "受限角色响应不得泄露范围外组织：" + account_id)
+            self._assert_no_secret_sentinels(self, detail.text)
 
-        # 绑定 org-b 的组织管理员：用户可见范围不变
+            # 仅属 org-a 且无团队的用户丙仍可见：组织只留 org-a 整行，团队归属仍为空
+            bing = await self.client.get("/api/users/u-bing")
+            self.assertEqual(bing.status_code, 200, (account_id, bing.text))
+            bing_body = bing.json()
+            self.assertEqual(bing_body["user"]["org_ids"], ["org-a"], account_id)
+            self.assertEqual(
+                bing_body["organizations"],
+                [
+                    {
+                        "user_id": "u-bing",
+                        "organization_id": "org-a",
+                        "user_role": "org_member",
+                        "enabled": True,
+                        "organization_name": "研发",
+                    }
+                ],
+                account_id,
+            )
+            self.assertEqual(len(bing_body["organizations"]), len(bing_body["user"]["org_ids"]), account_id)
+            self.assertEqual(bing_body["teams"], [], account_id)
+            self.assertEqual(bing_body["user"]["team_ids"], [], account_id)
+            self.assertNotIn("org-b", bing.text, "受限角色响应不得泄露范围外组织：" + account_id)
+
+        # 不受限四角色对照：组织归属仍为原始全量（org-a 与 org-b 整行）
+        for account_id, kind in self._assert_unrestricted_roles():
+            self.use_account(account_id, kind)
+            unrestricted = await self.client.get("/api/users/u-jia")
+            self.assertEqual(unrestricted.status_code, 200, (account_id, unrestricted.text))
+            full = unrestricted.json()
+            self.assertEqual(full["user"]["org_ids"], ["org-a", "org-b"], account_id)
+            self.assertEqual(
+                full["organizations"],
+                [
+                    {
+                        "user_id": "u-jia",
+                        "organization_id": "org-a",
+                        "user_role": "org_member",
+                        "enabled": True,
+                        "organization_name": "研发",
+                    },
+                    {
+                        "user_id": "u-jia",
+                        "organization_id": "org-b",
+                        "user_role": "org_member",
+                        "enabled": True,
+                        "organization_name": "外部",
+                    },
+                ],
+                account_id,
+            )
+            self.assertEqual(len(full["organizations"]), len(full["user"]["org_ids"]), account_id)
+
+        # 绑定 org-b 的组织管理员：甲只保留 org-b 整行；用户可见范围不变
         self.use_account(self.admin_b, "external")
+        detail_b = await self.client.get("/api/users/u-jia")
+        self.assertEqual(detail_b.status_code, 200, detail_b.text)
+        body_b = detail_b.json()
+        self.assertEqual(body_b["user"]["org_ids"], ["org-b"])
+        self.assertEqual(
+            body_b["organizations"],
+            [
+                {
+                    "user_id": "u-jia",
+                    "organization_id": "org-b",
+                    "user_role": "org_member",
+                    "enabled": True,
+                    "organization_name": "外部",
+                }
+            ],
+        )
+        self.assertEqual(len(body_b["organizations"]), len(body_b["user"]["org_ids"]))
+        self.assertNotIn("org-a", detail_b.text, "org-b 管理员响应不得泄露 org-a")
         listing_b = await self.client.get("/api/users")
         self.assertEqual([r["id"] for r in listing_b.json()["users"]], ORG_B_USERS)
         cross_b = await self.client.get("/api/users/u-yi")

@@ -1455,20 +1455,36 @@ class TeamMemberMaintenanceTests(unittest.IsolatedAsyncioTestCase):
             "团队管理员无 audit.read 不返回变更来源",
         )
 
-        # 团队生命周期操作审计范围不改：team.disable 的 scope 仍为空串，绑定组织管理员 /api/changes 看不到。
+        # #484 确认①（issuecomment-8287247222，2027-01-02）：团队生命周期四类操作补 scope 为团队所属组织，
+        # 绑定组织管理员 /api/changes 与团队时间线可见、跨组织不可见；team.member.* 口径不变。
         self._use_root()
         _, lifecycle = await self._plan_and_apply(
-            [{"op": "team.disable", "id": "tm-a"}], reason="团队生命周期审计范围不改"
+            [{"op": "team.disable", "id": "tm-a"}], reason="团队生命周期审计范围补齐"
         )
         self.assertEqual(lifecycle.status_code, 200, lifecycle.text)
         self.assertEqual(lifecycle.json()["exit_code"], 0)
-        self.assertEqual(self._calls()[-1]["doc"].get("affected_orgs"), [], "团队生命周期不改 affected_orgs")
+        self.assertEqual(
+            self._calls()[-1]["doc"].get("affected_orgs"), ["org-a"], "团队生命周期操作写入团队所属组织"
+        )
         lifecycle_id = lifecycle.json()["change_id"]
         lifecycle_row = {row["change_id"]: row for row in self._audit_rows()}[lifecycle_id]
-        self.assertEqual(lifecycle_row["scope"], "")
+        self.assertEqual(lifecycle_row["scope"], "org-a")
         self._use("acct-orgadmin-a", "orgadmin-a")
         rows_a = {row["change_id"] for row in (await self.client.get("/api/changes")).json()["changes"]}
-        self.assertNotIn(lifecycle_id, rows_a, "团队生命周期审计范围保持空串")
+        self.assertIn(lifecycle_id, rows_a, "团队生命周期审计对本组织绑定组织管理员可见")
+        lifecycle_timeline = (await self.client.get("/api/teams/tm-a")).json()["timeline"]
+        self.assertTrue(
+            any(
+                event.get("source") == "change"
+                and event.get("change_id") == lifecycle_id
+                and "team.disable" in (event.get("ops") or [])
+                for event in lifecycle_timeline
+            ),
+            lifecycle_timeline,
+        )
+        self._use("acct-orgadmin-b", "orgadmin-b")
+        rows_b = {row["change_id"] for row in (await self.client.get("/api/changes")).json()["changes"]}
+        self.assertNotIn(lifecycle_id, rows_b, "团队生命周期审计跨组织不可见")
 
     async def test_ac1_ac4_audit_scope_merges_multi_team_mixed_independent_unavailable_and_unreadable(self):
         self._use_root()

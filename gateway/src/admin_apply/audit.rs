@@ -130,7 +130,12 @@ pub(super) fn key_changes(changes: &[Change]) -> serde_json::Value {
                     }
                 }
                 (Some(before), None) => {
-                    if change.op.ends_with(".delete") {
+                    if change.op == "team.delete" {
+                        // #484 确认④：团队删除保留既有 diff（只记启用位），改前完整信息另放 snapshot。
+                        if let Some(enabled) = before.get("enabled") {
+                            diff.insert("enabled".into(), serde_json::json!([enabled, false]));
+                        }
+                    } else if change.op.ends_with(".delete") {
                         // 物理删除：保留改前快照，便于追溯删掉的是哪一行。
                         if let Some(map) = before.as_object() {
                             for (name, value) in map {
@@ -162,7 +167,24 @@ pub(super) fn key_changes(changes: &[Change]) -> serde_json::Value {
                 }
                 (None, None) => {}
             }
-            serde_json::json!({ "op": change.op, "id": change.id, "diff": diff })
+            let mut entry = serde_json::json!({ "op": change.op, "id": change.id, "diff": diff });
+            // 团队删除成功审计附带改前完整快照（仅团队自身非机密字段，独立团队组织显式 null）；其他删除不变。
+            if change.op == "team.delete" {
+                if let Some(before) = &change.before {
+                    let field =
+                        |name: &str| before.get(name).cloned().unwrap_or(serde_json::Value::Null);
+                    entry["snapshot"] = serde_json::json!({
+                        "id": field("id"),
+                        "organization_id": field("organization_id"),
+                        "name": field("name"),
+                        "team_alias": field("team_alias"),
+                        "description": field("description"),
+                        "models": field("models"),
+                        "enabled": field("enabled"),
+                    });
+                }
+            }
+            entry
         })
         .collect()
 }

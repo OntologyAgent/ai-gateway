@@ -303,8 +303,10 @@ test("onboarding：邀请目标摘要与接受结果文案", () => {
     info: { valid: true, target_type: "team", requires_password: false },
   });
   assert.equal(failed.tone, "warn");
-  assert.match(failed.title, /默认开通失败/);
+  // #543：失败标题保留「开通失败」语义（「默认开通失败」或「开通失败」均可），说明保留可重试与管理员提示。
+  assert.match(failed.title, /开通失败/);
   assert.match(failed.detail, /管理员/);
+  assert.match(failed.detail, /重试/);
 });
 
 

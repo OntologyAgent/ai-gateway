@@ -518,6 +518,8 @@ class InvitationAcceptProvisioning543Tests(OnboardingApiTestBase):
                 _utc_now_iso(), _utc_now_iso(),
             ),
         )
+        org_rows_before = [dict(row) for row in self._org_rows(self.existing_org_member)]
+        self.assertEqual(len(org_rows_before), 1, "夹具预置启用中的 org-a 成员关系")
         accounts_before = self._count("SELECT COUNT(*) AS n FROM admin_accounts")
         jobs_before = self._count("SELECT COUNT(*) AS n FROM admin_onboarding_jobs")
         self.runner.calls.clear()
@@ -539,7 +541,11 @@ class InvitationAcceptProvisioning543Tests(OnboardingApiTestBase):
         item = self._list_item(listed.json()["invitations"], inv_id)
         self.assertEqual(item["status"], "failed")
         self.assertEqual(item["error"], "provisioning_target_invalid")
-        self.assertEqual(self._org_rows(self.existing_org_member), [])
+        self.assertEqual(
+            [dict(row) for row in self._org_rows(self.existing_org_member)],
+            org_rows_before,
+            "失败路径不新增、不改写夹具预置的 org-a 成员关系（零写入）",
+        )
         self.assertEqual(self._team_rows(self.existing_org_member), [])
         self.assertEqual(self._count("SELECT COUNT(*) AS n FROM admin_accounts"), accounts_before)
         self.assertEqual(self._count("SELECT COUNT(*) AS n FROM admin_onboarding_jobs"), jobs_before + 1)
@@ -1134,9 +1140,9 @@ class InvitationAcceptProvisioning543Tests(OnboardingApiTestBase):
         self.assertEqual(self._org_rows(self.disabled_account), [])
         self.assertEqual(self._team_rows(self.disabled_account), [])
         self.assertEqual(
-            self.raw_row(
+            self.raw_rows(
                 "SELECT status FROM admin_accounts WHERE id=?", (self.disabled_account,),
-            )["status"],
+            )[0]["status"],
             "disabled",
         )
 

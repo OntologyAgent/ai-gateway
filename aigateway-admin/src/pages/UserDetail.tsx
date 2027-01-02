@@ -154,7 +154,7 @@ export function UserDetail() {
                 <span>{org.organization_name ?? org.organization_id}</span>
                 <span className="flex items-center gap-1.5 text-muted-foreground">
                   {membershipRoleText(org.user_role)} · {org.enabled ? "启用" : "停用"}
-                  {canWriteOrgMember ? (
+                  {canManageOrgMembers(permissions, org.organization_id) ? (
                     <>
                       <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)]" onClick={() => { setEditingMember({ mode: "org", user_id: user.id, role: org.user_role, enabled: org.enabled, orgId: org.organization_id }); setMemberFormOpen(true); }}>改角色</Button>
                       <Button variant="ghost" className="h-6 px-1.5 text-[length:var(--text-caption)] text-warn" onClick={() => removeOrg(org.organization_id)}>移除</Button>

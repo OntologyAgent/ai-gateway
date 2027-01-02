@@ -47,7 +47,7 @@ class OrgMemberScopeTests(unittest.TestCase):
     def test_org_admin_can_manage_members_only_in_own_org(self):
         scope = {
             "unrestricted": False, "invalid": False, "org_id": "o1", "org_ids": ["o1"],
-            "projects": None, "role": "org_admin",
+            "projects": None, "role": "org_admin", "admin_org_ids": ["o1"],
         }
         with mock.patch.object(main.bindings_module, "scope_for_ctx", return_value=scope):
             allowed = change_flow._scope_problem(

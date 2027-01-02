@@ -80,9 +80,13 @@ test("AC-1 组织成员写入口仅平台超管或绑定组织管理员可见：
   const canManage = permissionsModule.canManageOrgMembers;
   assert.equal(typeof canManage, "function", "src/lib/permissions.ts 应导出 canManageOrgMembers");
 
+  // #482 已确认口径：组织管理员按 adminOrgIds 逐组织判定，缺 adminOrgIds 按空集合失败关闭；
+  // 顶层单参入口在存在管理组织时可用，无管理组织时不放开。
   const cases = [
     [{ role: "platform_admin", actions: ["team.write"], scope: null }, true],
-    [{ role: "org_admin", actions: ["team.write"], scope: "org" }, true],
+    [{ role: "org_admin", actions: ["team.write"], scope: "org" }, false],
+    [{ role: "org_admin", actions: ["team.write"], scope: "org", adminOrgIds: ["org-522-a"] }, true],
+    [{ role: "org_admin", actions: ["team.write"], scope: "org", adminOrgIds: [] }, false],
     [{ role: "org_member", actions: ["team.write"], scope: "org" }, false],
     [{ role: "org_member", actions: ["team.write"], scope: "org", accountId: "acct-522-team-admin" }, false],
     [{ role: "internal_member", actions: ["team.write"], scope: "org" }, false],
@@ -91,11 +95,20 @@ test("AC-1 组织成员写入口仅平台超管或绑定组织管理员可见：
     [{ role: "cost_admin", actions: ["team.write"], scope: null }, false],
     [{ role: "platform_admin", actions: [], scope: null }, false],
     [{ role: "org_admin", actions: [], scope: "org" }, false],
+    [{ role: "org_admin", actions: [], scope: "org", adminOrgIds: ["org-522-a"] }, false],
     [{ role: null, actions: ["team.write"], scope: null }, false],
   ];
   for (const [permissions, expected] of cases) {
     assert.equal(canManage(permissions), expected, JSON.stringify(permissions));
   }
+
+  // 逐组织判定对照：仅 adminOrgIds 内组织行可写，范围外行与缺 adminOrgIds 同样失败关闭。
+  const orgAdminA = { role: "org_admin", actions: ["team.write"], scope: "org", adminOrgIds: ["org-522-a"] };
+  assert.equal(canManage(orgAdminA, "org-522-a"), true, "管理范围内组织行可写");
+  assert.equal(canManage(orgAdminA, "org-522-b"), false, "管理范围外组织行不可写");
+  assert.equal(canManage(orgAdminA, undefined), true, "存在管理组织时顶层加入组织入口可用");
+  assert.equal(canManage({ role: "org_admin", actions: ["team.write"], scope: "org" }, "org-522-a"), false, "缺 adminOrgIds 按行同样失败关闭");
+  assert.equal(canManage({ role: "platform_admin", actions: ["team.write"], scope: null }, "org-522-any"), true, "平台超管任意组织行可写");
 
   const source = readSource("pages/UserDetail.tsx");
   assert.match(
@@ -116,8 +129,13 @@ test("AC-1 组织成员写入口仅平台超管或绑定组织管理员可见：
   const block = orgBlockOfUserDetail(source);
   assert.match(
     block,
-    /canWriteOrgMember \? \(\s*<>[\s\S]{0,400}?改角色[\s\S]{0,220}?移除[\s\S]{0,80}?\)\s*:\s*null/,
-    "可见组织行的改角色与移除入口必须受组织成员写入口判定控制，范围外行不返回因此入口随行消失",
+    /canManageOrgMembers\(permissions,\s*org\.organization_id\) \? \(\s*<>[\s\S]{0,400}?改角色[\s\S]{0,220}?移除[\s\S]{0,80}?\)\s*:\s*null/,
+    "可见组织行的改角色与移除入口必须按行调用 canManageOrgMembers(permissions, org.organization_id) 判定，范围外行不返回因此入口随行消失",
+  );
+  assert.equal(
+    /canWriteOrgMember \? \(\s*<>[\s\S]{0,400}?改角色/.test(block),
+    false,
+    "组织行入口不得退回顶层 canWriteOrgMember 单参门控",
   );
 });
 
@@ -274,7 +292,22 @@ test("AC-1 加入组织只列可见启用组织；个人密钥组织下拉取选
     "加入组织下拉取 /api/organizations（既有可见范围）并只列启用组织",
   );
   assert.match(sheet, /<option value="">选一个启用中的组织<\/option>/, "加入组织只提示选择启用中的组织");
-  assert.match(sheet, /\{orgs\.map\(\(o\) => <option key=\{o\.id\}/, "组织下拉选项来自可见启用组织列表");
+  assert.match(
+    sheet,
+    /const orgOptions = scopedOrgOptions\(permissions,\s*orgs\)/,
+    "加入组织下拉按 #482 adminOrgIds 写范围限定可见组织（读取失败空集合失败关闭）",
+  );
+  assert.match(sheet, /usePermissions\(\)/, "成员表单从权限上下文取当前账号与权限");
+  assert.match(
+    sheet,
+    /\{orgOptions\.map\(\(o\) => <option key=\{o\.id\}/,
+    "组织下拉选项来自 scopedOrgOptions 过滤后的可见启用组织列表",
+  );
+  assert.equal(
+    /\{orgs\.map\(\(o\) => <option/.test(sheet),
+    false,
+    "组织下拉不得绕过 scopedOrgOptions 直接渲染未限定 orgs",
+  );
 
   const userDetail = readSource("pages/UserDetail.tsx");
   assert.match(userDetail, /fixedUserId=\{user\.id\}/, "用户详情打开加入组织表单时固定当前用户");

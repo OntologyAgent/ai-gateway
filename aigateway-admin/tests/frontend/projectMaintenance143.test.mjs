@@ -145,14 +145,24 @@ test("AC-2 项目表单团队必填、模型保留清空与预览拒绝提示", 
 });
 
 test("AC-2 停用项目展示与启用写入口按 project.write 门控", () => {
+  // #482 权限收紧后：列表顶部新建按 canCreateProject，行内与批量按 canManageProject(permissions, org, team) 逐行判定；
+  // 不再整页只按 project.write（与 orgAdminScope482.test.mjs 断言一致）。
   const projects = readSource("pages/Projects.tsx");
-  assert.match(projects, /const canWrite = can\("project\.write"\)/);
-  assertCanWriteGated(projects, "新建项目", "新建项目按钮");
-  assertCanWriteGated(projects, "编辑", "编辑按钮");
-  assertCanWriteGated(projects, 'project.enabled ? "停用" : "启用"', "停用/启用按钮", "canWrite", 1000);
-  assertCanWriteGated(projects, "<BatchActionBar", "批量停用/启用条", "canWrite", 200);
-  assertCanWriteGated(projects, 'aria-label="全选项目"', "表头全选复选框", "canWrite", 200);
-  assertCanWriteGated(projects, 'aria-label={"选择项目 " + project.id}', "行选择复选框", "canWrite", 200);
+  assert.doesNotMatch(projects, /const canWrite = can\("project\.write"\)/, "Projects 不再只按 project.write 决定写入口");
+  assertCanWriteGated(projects, "新建项目", "新建项目按钮", "canCreateProject\\(permissions\\)", 400);
+  const rowGate = "canManageProject\\(permissions,\\s*project\\.organization_id,\\s*project\\.team_id\\)";
+  assertCanWriteGated(projects, "编辑", "编辑按钮", rowGate, 500);
+  assertCanWriteGated(projects, 'project.enabled ? "停用" : "启用"', "停用/启用按钮", rowGate, 1600);
+  assert.match(
+    projects,
+    /const canManageRow = \(project: IdentityProject\) =>\s*canManageProject\(permissions, project\.organization_id, project\.team_id\)/,
+    "批量操作按行 canManageRow 判定"
+  );
+  assert.match(projects, /\.filter\(\(row\) => row\.enabled && canManageRow\(row\)\)/, "批量停用逐行判定可管理");
+  assert.match(projects, /\.filter\(\(row\) => !row\.enabled && row\.team_id && canManageRow\(row\)\)/, "批量启用逐行判定可管理");
+  assert.match(projects, /selectableRows = rows\.filter\(\(project\) => canManageRow\(project\)\)/, "仅可管理行可勾选");
+  assert.match(projects, /selectableRows\.length > 0 \? \(\s*<input[\s\S]{0,160}aria-label="全选项目"/, "表头全选仅对可管理行渲染");
+  assertCanWriteGated(projects, 'aria-label={"选择项目 " + project.id}', "行选择复选框", rowGate, 400);
 
   const detail = readSource("pages/ProjectDetail.tsx");
   assert.match(detail, /const canWrite = can\("project\.write"\)/);
@@ -292,8 +302,10 @@ test("AC-3 项目详情签发预选固定归属、上限来源与确认卡服务
 
 test("AC-4 无写权限入口隐藏、写入口门控与权限来源不变", () => {
   const projects = readSource("pages/Projects.tsx");
-  assert.match(projects, /const canWrite = can\("project\.write"\)/);
+  assert.doesNotMatch(projects, /const canWrite = can\("project\.write"\)/, "Projects 按 canManageProject 逐行门控（#482）");
   assert.doesNotMatch(projects, /const canWrite = true|const canWrite = false/, "写入口不得硬编码权限");
+  assert.match(projects, /canCreateProject\(permissions\)/, "顶部新建按 canCreateProject 门控");
+  assert.match(projects, /canManageProject\(permissions,\s*project\.organization_id,\s*project\.team_id\)/, "行内操作按 canManageProject 逐行判定");
 
   const detail = readSource("pages/ProjectDetail.tsx");
   assert.match(detail, /const canWrite = can\("project\.write"\)/);

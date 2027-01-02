@@ -1401,7 +1401,7 @@ async def list_auth_events(request: Request, event: str | None = None, account_i
         if scope.get("invalid"):
             events = []
         else:
-            member_ids = set(bindings.org_member_ids(main, list(scope.get("org_ids") or [])))
+            member_ids = set(bindings.org_member_ids(main, list(scope.get("admin_org_ids") or [])))
             events = [
                 item for item in events
                 if str(item.get("actor_id") or "") in member_ids

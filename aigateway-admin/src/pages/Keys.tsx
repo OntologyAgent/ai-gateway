@@ -5,7 +5,7 @@ import { Plus } from "pulsoicon-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { useCan } from "@/lib/permissions";
+import { canIssueKeys, canManageKey, useCan, usePermissions } from "@/lib/permissions";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { TableState } from "@/components/app/TableState";
 import { StatusBadge } from "@/components/app/StatusBadge";
@@ -53,7 +53,8 @@ const STORE_ERRORS: Record<string, [string, string]> = {
 /** 虚拟密钥：签发、吊销、列表。写入走变更文档的 key.create / key.revoke，落库在网关二进制里；明文只在签发成功时显示一次。 */
 export function Keys() {
   const can = useCan();
-  const canWrite = can("key.write");
+  const permissions = usePermissions();
+  const canWrite = can("key.write") && canIssueKeys(permissions);
   const canQuotaWrite = can("quota.write");
   const [rows, setRows] = useState<VirtualKey[]>([]);
   const [usage, setUsage] = useState<KeyUsageInfo | null>(null);
@@ -217,7 +218,9 @@ export function Keys() {
       </div>
 
       {canWrite ? (() => {
-        const picked = revocableRows(rows, selected);
+        const picked = revocableRows(rows, selected).filter(
+          (row) => can("key.write") && canManageKey(permissions, row.organization_id, row.team_id),
+        );
         const tooMany = picked.length > MAX_BATCH_OPS;
         return (
           <BatchActionBar
@@ -299,7 +302,9 @@ export function Keys() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {rows.map((k) => (
+                {rows.map((k) => {
+                  const canWrite = can("key.write") && canManageKey(permissions, k.organization_id, k.team_id);
+                  return (
                   <TableRow key={k.id} className="border-border/60 hover:bg-white/60">
                     <TableCell className="relative py-3 pr-2 pl-8 align-top">
                       {canWrite ? (
@@ -516,7 +521,8 @@ export function Keys() {
                       ) : null}
                     </TableCell>
                   </TableRow>
-                ))}
+                  );
+                })}
               </TableBody>
             </Table>
           </div>

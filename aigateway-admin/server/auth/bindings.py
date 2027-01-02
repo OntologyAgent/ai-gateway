@@ -297,8 +297,10 @@ def scope_for_ctx(main: Any, ctx: dict | None) -> dict[str, Any]:
     org_ids = sorted({row["organization_id"] for row in rows})
     if role == "internal_member":
         effective_role = "internal_member"
+        admin_org_ids: list[str] = []
     else:
-        effective_role = "org_admin" if any(row["role"] == "org_admin" for row in rows) else "org_member"
+        admin_org_ids = sorted({row["organization_id"] for row in rows if row["role"] == "org_admin"})
+        effective_role = "org_admin" if admin_org_ids else "org_member"
     projects = None
     if effective_role != "org_admin":
         projects = _team_scoped_projects(main, str(account_id), org_ids)
@@ -307,6 +309,7 @@ def scope_for_ctx(main: Any, ctx: dict | None) -> dict[str, Any]:
         "unrestricted": False,
         "org_id": org_ids[0],
         "org_ids": org_ids,
+        "admin_org_ids": admin_org_ids,
         "projects": projects,
         "display_project_ids": display_projects,
         "scope_kind": "project" if projects is not None else "org",
@@ -326,6 +329,7 @@ def effective_binding(main: Any, account_id: str | None) -> dict[str, Any] | Non
         "account_id": account_id,
         "org_id": org_ids[0] if org_ids else None,
         "org_ids": org_ids,
+        "admin_org_ids": list(scope.get("admin_org_ids") or []),
         "scope_kind": scope.get("scope_kind"),
         "project_ids": list(projects or []),
         "role": scope.get("role"),

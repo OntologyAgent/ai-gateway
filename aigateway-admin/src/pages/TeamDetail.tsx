@@ -18,7 +18,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { fetchTeamDetail, identityErrorText, membershipRoleText, quotaLimitText, type TeamDetailPayload } from "@/lib/identity";
 import { formatMicrosAmount } from "@/lib/money";
 import { fetchQuotas, type QuotaPolicyRow } from "@/lib/v12";
-import { canManageTeam, canManageTeamMembers, useCan, usePermissions } from "@/lib/permissions";
+import { canManageProject, canManageTeam, canManageTeamInvites, canManageTeamMembers, useCan, usePermissions } from "@/lib/permissions";
 import {
   fetchTeamInvitations,
   invitationErrorTextFrom,
@@ -35,8 +35,6 @@ export function TeamDetail() {
   const navigate = useNavigate();
   const can = useCan();
   const permissions = usePermissions();
-  const canWriteProject = can("project.write");
-  const canInvite = can("team.invite");
   const [data, setData] = useState<TeamDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<LoadError | null>(null);
@@ -79,6 +77,11 @@ export function TeamDetail() {
   }, []);
 
   const teamEnabled = data?.team.id === id && data.team.enabled === true;
+  const canInvite = canManageTeamInvites(permissions, {
+    teamEnabled: teamEnabled,
+    members: data?.members ?? [],
+    teamOrgId: data?.team.id === id ? (data.team.organization_id ?? null) : null,
+  });
 
   const loadInvitations = useCallback(() => {
     if (!canInvite || !id || !teamEnabled) {
@@ -106,10 +109,12 @@ export function TeamDetail() {
   if (error || !data) return (<TableState kind="error" title={errorTitle} description={errorDescription} detail={error?.message ?? errorDescription} onRetry={load} />);
   const { team } = data;
   const orgLabel = team.organization_name || team.organization_id || "独立团队";
-  const canWriteTeam = canManageTeam(permissions);
+  const canWriteTeam = canManageTeam(permissions, team.organization_id);
+  const canWriteProject = can("project.write") && canManageProject(permissions, team.organization_id, team.id);
   const canManageMembers = canManageTeamMembers(permissions, {
     teamEnabled: team.enabled,
     members: data.members,
+    teamOrgId: team.organization_id,
   });
 
   const toggleTeam = () => {

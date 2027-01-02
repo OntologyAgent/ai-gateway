@@ -768,6 +768,7 @@ class McpGovernanceTests(unittest.IsolatedAsyncioTestCase):
             "org_ids": ["org-a"],
             "projects": None,
             "role": "org_member",
+            "admin_org_ids": ["org-a"],
         }
         with mock.patch.object(main.bindings_module, "scope_for_ctx", return_value=scoped):
             scoped_events = await self.client.get("/api/usage/events?limit=20")

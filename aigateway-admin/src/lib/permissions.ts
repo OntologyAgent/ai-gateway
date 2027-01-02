@@ -64,33 +64,271 @@ export function useCan(): (action: string) => boolean {
   return (action: string) => permissions.actions.includes(action);
 }
 
-/** 团队本身（编辑/停用/启用/删除）写入口判权：与后端 check_team 同口径——具备 team.write 且为平台超管或组织管理员。 */
-export function canManageTeam(permissions: Permissions): boolean {
-  return (
-    permissions.actions.includes("team.write") &&
-    (permissions.role === "platform_admin" || permissions.role === "org_admin")
+export type WriteScope = {
+  adminOrgIds: string[];
+  managedTeamIds: string[];
+};
+
+const EMPTY_WRITE_SCOPE: WriteScope = { adminOrgIds: [], managedTeamIds: [] };
+
+type SelfScopePayload = {
+  organizations?: { organization_id?: string | null; user_role?: string | null; enabled?: boolean | number | null }[] | null;
+  teams?: { team_id?: string | null; role?: string | null; enabled?: boolean | number | null }[] | null;
+} | null | undefined;
+
+type TeamsScopePayload = {
+  teams?: { id?: string | null; enabled?: boolean | number | null }[] | null;
+} | null | undefined;
+
+/** 嵌套组织/团队 enabled 在真实响应中可能是布尔 true/false 或数值 1/0：只认这两类真值，其他值不算启用。 */
+function enabledFlag(value: unknown): boolean {
+  return value === true || value === 1;
+}
+
+/** 从既有只读接口响应推导逐组织 / 逐团队写范围：任何读取缺失都按空集合失败关闭。 */
+export function deriveWriteScope(
+  permissions: Permissions,
+  self: SelfScopePayload,
+  teamsPayload: TeamsScopePayload,
+): WriteScope {
+  if (permissions.role === "platform_admin") return { ...EMPTY_WRITE_SCOPE };
+  if (!self || !teamsPayload) return { ...EMPTY_WRITE_SCOPE };
+  if (!Array.isArray(self.organizations) || !Array.isArray(self.teams) || !Array.isArray(teamsPayload.teams)) {
+    return { ...EMPTY_WRITE_SCOPE };
+  }
+  const adminOrgIds =
+    permissions.role === "org_admin"
+      ? self.organizations
+          .filter((org) => enabledFlag(org.enabled) && org.user_role === "org_admin" && Boolean(org.organization_id))
+          .map((org) => String(org.organization_id))
+      : [];
+  const enabledTeamIds = new Set(
+    teamsPayload.teams
+      .filter((team) => enabledFlag(team.enabled) && Boolean(team.id))
+      .map((team) => String(team.id)),
+  );
+  const managedTeamIds = self.teams
+    .filter(
+      (team) =>
+        enabledFlag(team.enabled) &&
+        team.role === "admin" &&
+        Boolean(team.team_id) &&
+        enabledTeamIds.has(String(team.team_id)),
+    )
+    .map((team) => String(team.team_id));
+  return {
+    adminOrgIds: Array.from(new Set(adminOrgIds)),
+    managedTeamIds: Array.from(new Set(managedTeamIds)),
+  };
+}
+
+/** 读取当前账号详情与团队列表推导写范围；任一请求失败或响应异常按空集合失败关闭。 */
+export async function loadWriteScope(permissions: Permissions): Promise<WriteScope> {
+  if (permissions.role === "platform_admin") return { ...EMPTY_WRITE_SCOPE };
+  const accountId = permissions.accountId;
+  if (!accountId) return { ...EMPTY_WRITE_SCOPE };
+  try {
+    const [userRes, teamsRes] = await Promise.all([
+      fetch("/api/users/" + encodeURIComponent(accountId), { headers: { Accept: "application/json" } }),
+      fetch("/api/teams", { headers: { Accept: "application/json" } }),
+    ]);
+    if (!userRes.ok || !teamsRes.ok) return { ...EMPTY_WRITE_SCOPE };
+    const [userBody, teamsBody] = await Promise.all([userRes.json(), teamsRes.json()]);
+    return deriveWriteScope(permissions, userBody, teamsBody);
+  } catch {
+    return { ...EMPTY_WRITE_SCOPE };
+  }
+}
+
+function isOrgAdminFor(permissions: Permissions, orgId: string | null | undefined): boolean {
+  if (!orgId) return false;
+  const adminOrgIds = permissions.adminOrgIds ?? [];
+  return adminOrgIds.includes(orgId);
+}
+
+function isActiveTeamAdmin(
+  permissions: Permissions,
+  context: { teamEnabled: boolean | number; members: { user_id: string; role: string; enabled: boolean | number }[] },
+): boolean {
+  const accountId = permissions.accountId;
+  if (!accountId || !enabledFlag(context.teamEnabled)) return false;
+  return context.members.some(
+    (member) => member.user_id === accountId && member.role === "admin" && enabledFlag(member.enabled),
   );
 }
 
-/** 组织成员写入口判权：与后端 check_org_member 同口径——具备 team.write 且为平台超管或组织管理员。 */
-export function canManageOrgMembers(permissions: Permissions): boolean {
-  return canManageTeam(permissions);
+/** 团队本身（编辑/停用/启用/删除）与组织成员写入口判权：与后端 check_team / check_org_member 同口径。 */
+export function canManageTeam(permissions: Permissions, orgId?: string | null): boolean {
+  if (!permissions.actions.includes("team.write")) return false;
+  if (permissions.role === "platform_admin") return true;
+  if (permissions.role !== "org_admin") return false;
+  const adminOrgIds = permissions.adminOrgIds ?? [];
+  if (orgId === undefined) return adminOrgIds.length > 0;
+  if (!orgId) return false;
+  return adminOrgIds.includes(orgId);
+}
+
+/** 组织成员写入口判权：与后端 check_org_member 同口径——具备 team.write 且为平台超管或该组织管理员。 */
+export function canManageOrgMembers(permissions: Permissions, orgId?: string | null): boolean {
+  return canManageTeam(permissions, orgId);
+}
+
+/** 组织邀请入口判权：与后端 org.invite + 逐组织 admin_org_ids 同口径。 */
+export function canManageOrgInvites(permissions: Permissions, orgId?: string | null): boolean {
+  if (!permissions.actions.includes("org.invite")) return false;
+  if (permissions.role === "platform_admin") return true;
+  if (permissions.role !== "org_admin") return false;
+  const adminOrgIds = permissions.adminOrgIds ?? [];
+  if (orgId === undefined) return adminOrgIds.length > 0;
+  if (!orgId) return false;
+  return adminOrgIds.includes(orgId);
 }
 
 /**
- * 团队成员写入口判权：与后端 check_team_member 同口径——具备 team.write 且为平台超管、
- * 绑定组织管理员，或当前账号是该启用团队里启用中的团队管理员。
+ * 团队成员写入口判权：与后端 check_team_member 同口径——平台超管、目标组织的管理员
+ * （adminOrgIds，需 team.write），或当前账号是该启用团队里启用中的团队管理员。
+ * internal_member 角色矩阵不含 team.write，与后端 _check_ops_permission 特判一致：
+ * 启用中团队管理员仅按 isActiveTeamAdmin 放行本团队成员维护，不依赖 team.write。
  */
 export function canManageTeamMembers(
   permissions: Permissions,
-  context: { teamEnabled: boolean; members: { user_id: string; role: string; enabled: boolean }[] },
+  context: {
+    teamEnabled: boolean | number;
+    members: { user_id: string; role: string; enabled: boolean | number }[];
+    teamOrgId?: string | null;
+  },
 ): boolean {
+  if (permissions.role === "internal_member") {
+    return isActiveTeamAdmin(permissions, context);
+  }
   if (!permissions.actions.includes("team.write")) return false;
-  if (permissions.role === "platform_admin" || permissions.role === "org_admin") return true;
-  if (permissions.role !== "org_member") return false;
-  const accountId = permissions.accountId;
-  if (!accountId || !context.teamEnabled) return false;
-  return context.members.some(
-    (member) => member.user_id === accountId && member.role === "admin" && member.enabled === true,
-  );
+  if (permissions.role === "platform_admin") return true;
+  if (permissions.role === "org_admin" && isOrgAdminFor(permissions, context.teamOrgId)) return true;
+  if (permissions.role === "org_admin" || permissions.role === "org_member") {
+    return isActiveTeamAdmin(permissions, context);
+  }
+  return false;
+}
+
+/** 团队邀请入口判权：team.invite 且为平台超管、目标组织管理员或本团队启用中团队管理员。 */
+export function canManageTeamInvites(
+  permissions: Permissions,
+  context: {
+    teamEnabled: boolean | number;
+    members: { user_id: string; role: string; enabled: boolean | number }[];
+    teamOrgId?: string | null;
+  },
+): boolean {
+  if (!permissions.actions.includes("team.invite")) return false;
+  if (permissions.role === "platform_admin") return true;
+  if (permissions.role === "org_admin") return isOrgAdminFor(permissions, context.teamOrgId);
+  if (permissions.role === "org_member" || permissions.role === "internal_member") {
+    return isActiveTeamAdmin(permissions, context);
+  }
+  return false;
+}
+
+/** 项目写入口判权：project.write 且为平台超管、目标组织管理员或该团队启用中团队管理员。 */
+export function canManageProject(
+  permissions: Permissions,
+  orgId: string | null | undefined,
+  teamId: string | null | undefined,
+): boolean {
+  if (!permissions.actions.includes("project.write")) return false;
+  if (permissions.role === "platform_admin") return true;
+  if (permissions.role === "org_admin" && isOrgAdminFor(permissions, orgId)) return true;
+  if (
+    permissions.role === "org_admin" ||
+    permissions.role === "org_member" ||
+    permissions.role === "internal_member"
+  ) {
+    const managedTeamIds = permissions.managedTeamIds ?? [];
+    return Boolean(teamId) && managedTeamIds.includes(String(teamId));
+  }
+  return false;
+}
+
+/** 项目列表顶部新建入口：仅平台超管或有管理组织的组织管理员（团队管理员从团队详情新建）。 */
+export function canCreateProject(permissions: Permissions): boolean {
+  if (!permissions.actions.includes("project.write")) return false;
+  if (permissions.role === "platform_admin") return true;
+  return permissions.role === "org_admin" && (permissions.adminOrgIds ?? []).length > 0;
+}
+
+/** 密钥写入口判权：key.write 且为平台超管、密钥所属组织管理员或密钥所属团队启用中团队管理员。 */
+export function canManageKey(
+  permissions: Permissions,
+  orgId: string | null | undefined,
+  teamId: string | null | undefined,
+): boolean {
+  if (!permissions.actions.includes("key.write")) return false;
+  if (permissions.role === "platform_admin") return true;
+  if (permissions.role === "org_admin" && isOrgAdminFor(permissions, orgId)) return true;
+  if (
+    permissions.role === "org_admin" ||
+    permissions.role === "org_member" ||
+    permissions.role === "internal_member"
+  ) {
+    const managedTeamIds = permissions.managedTeamIds ?? [];
+    return Boolean(teamId) && managedTeamIds.includes(String(teamId));
+  }
+  return false;
+}
+
+/** 密钥列表顶部签发入口：平台超管、有管理组织的组织管理员或有管理团队的绑定团队管理员。 */
+export function canIssueKeys(permissions: Permissions): boolean {
+  if (!permissions.actions.includes("key.write")) return false;
+  if (permissions.role === "platform_admin") return true;
+  if (permissions.role === "org_admin") return (permissions.adminOrgIds ?? []).length > 0;
+  if (permissions.role === "org_member" || permissions.role === "internal_member") {
+    return (permissions.managedTeamIds ?? []).length > 0;
+  }
+  return false;
+}
+
+/** 签发表单可选归属类型：组织管理员与平台超管四类；绑定团队管理员仅团队成员密钥 / 团队服务账号。 */
+export function keyFormGrantTypes(permissions: Permissions): string[] {
+  if (!permissions.actions.includes("key.write")) return [];
+  if (
+    permissions.role === "platform_admin" ||
+    (permissions.role === "org_admin" && (permissions.adminOrgIds ?? []).length > 0)
+  ) {
+    return ["personal", "team_member", "service_account", "agent"];
+  }
+  if (
+    (permissions.role === "org_member" || permissions.role === "internal_member") &&
+    (permissions.managedTeamIds ?? []).length > 0
+  ) {
+    return ["team_member", "service_account"];
+  }
+  return [];
+}
+
+/** 签发表单团队选项：平台超管与组织管理员全部；绑定团队管理员限 managedTeamIds。 */
+export function keyFormTeamOptions<T extends { id: string }>(permissions: Permissions, teams: T[]): T[] {
+  if (!permissions.actions.includes("key.write")) return [];
+  if (
+    permissions.role === "platform_admin" ||
+    (permissions.role === "org_admin" && (permissions.adminOrgIds ?? []).length > 0)
+  ) {
+    return teams;
+  }
+  if (permissions.role === "org_member" || permissions.role === "internal_member") {
+    const managedTeamIds = permissions.managedTeamIds ?? [];
+    return teams.filter((team) => managedTeamIds.includes(team.id));
+  }
+  return [];
+}
+
+/** 组织选项按写范围限定：平台超管与组织管理员取 adminOrgIds，其余角色空集合失败关闭。 */
+export function scopedOrgOptions<T extends { id: string }>(permissions: Permissions, orgs: T[]): T[] {
+  if (permissions.role === "platform_admin") return orgs;
+  if (permissions.role !== "org_admin") return [];
+  const adminOrgIds = permissions.adminOrgIds ?? [];
+  return orgs.filter((org) => adminOrgIds.includes(org.id));
+}
+
+/** 是否允许新建独立团队：只有平台超管可以；组织管理员只能挂管理范围内的组织。 */
+export function allowIndependentTeam(permissions: Permissions): boolean {
+  return permissions.role === "platform_admin";
 }

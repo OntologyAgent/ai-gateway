@@ -9,7 +9,7 @@ import { StatusBadge } from "@/components/app/StatusBadge";
 import { ProjectFormSheet } from "@/components/app/ProjectFormSheet";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { BatchActionBar } from "@/components/app/BatchActionBar";
-import { useCan } from "@/lib/permissions";
+import { canCreateProject, canManageProject, usePermissions } from "@/lib/permissions";
 import { fetchProjects, type IdentityProject } from "@/lib/identity";
 import { selectedRows, toggleAllSelection, toggleSelection } from "@/lib/batch";
 import {
@@ -22,8 +22,7 @@ import {
 type Pending = { title: string; ops: Record<string, unknown>[] };
 
 export function Projects() {
-  const can = useCan();
-  const canWrite = can("project.write");
+  const permissions = usePermissions();
   const [rows, setRows] = useState<IdentityProject[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -61,6 +60,10 @@ export function Projects() {
     });
   };
 
+  const canManageRow = (project: IdentityProject) =>
+    canManageProject(permissions, project.organization_id, project.team_id);
+  const selectableRows = rows.filter((project) => canManageRow(project));
+
   return (
     <>
       <div className="mb-5.5 flex items-start gap-4">
@@ -70,7 +73,7 @@ export function Projects() {
             项目属于团队，是密钥与用量的子范围。点击项目查看所属团队与项目下密钥。
           </p>
         </div>
-        {canWrite ? (
+        {canCreateProject(permissions) ? (
           <div className="ml-auto flex gap-2">
             <Button className="h-8.5 bg-primary" onClick={() => { setEditing(null); setFormOpen(true); }} disabled={loading || error !== null}>
               <Plus animated={false} className="mr-1.5 size-3.5" /> 新建项目
@@ -85,36 +88,34 @@ export function Projects() {
         <span className="ml-auto text-[length:var(--text-table)] text-muted-foreground">共 {loading ? "—" : rows.length} 个项目</span>
       </div>
 
-      {canWrite ? (
-        <BatchActionBar
-          count={selected.size}
-          onClear={() => setSelected(new Set())}
-          actions={[
-            {
-              label: "批量停用",
-              tone: "warn" as const,
-              onClick: () => {
-                const picked = selectedRows(rows, selected).filter((row) => row.enabled);
-                if (picked.length) setPending({ title: "批量停用 " + picked.length + " 个项目", ops: picked.map((row) => ({ op: "project.disable", id: row.id })) });
-              },
+      <BatchActionBar
+        count={selected.size}
+        onClear={() => setSelected(new Set())}
+        actions={[
+          {
+            label: "批量停用",
+            tone: "warn" as const,
+            onClick: () => {
+              const picked = selectedRows(rows, selected).filter((row) => row.enabled && canManageRow(row));
+              if (picked.length) setPending({ title: "批量停用 " + picked.length + " 个项目", ops: picked.map((row) => ({ op: "project.disable", id: row.id })) });
             },
-            {
-              label: "批量启用",
-              onClick: () => {
-                const picked = selectedRows(rows, selected).filter((row) => !row.enabled && row.team_id);
-                if (picked.length) setPending({
-                  title: "批量启用 " + picked.length + " 个项目",
-                  ops: picked.map((row) => ({
-                    op: "project.upsert", id: row.id, team_id: row.team_id,
-                    project_alias: row.project_alias ?? null, name: row.name ?? null,
-                    description: row.description ?? null, enabled: true,
-                  })),
-                });
-              },
+          },
+          {
+            label: "批量启用",
+            onClick: () => {
+              const picked = selectedRows(rows, selected).filter((row) => !row.enabled && row.team_id && canManageRow(row));
+              if (picked.length) setPending({
+                title: "批量启用 " + picked.length + " 个项目",
+                ops: picked.map((row) => ({
+                  op: "project.upsert", id: row.id, team_id: row.team_id,
+                  project_alias: row.project_alias ?? null, name: row.name ?? null,
+                  description: row.description ?? null, enabled: true,
+                })),
+              });
             },
-          ].filter((action) => selectedRows(rows, selected).some((row) => action.label === "批量停用" ? row.enabled : !row.enabled && Boolean(row.team_id)))}
-        />
-      ) : null}
+          },
+        ].filter((action) => selectedRows(rows, selected).some((row) => canManageRow(row) && (action.label === "批量停用" ? row.enabled : !row.enabled && Boolean(row.team_id))))}
+      />
 
       <div className="glass overflow-hidden rounded-card">
         {loading && rows.length === 0 ? (
@@ -129,13 +130,13 @@ export function Projects() {
               <TableHeader>
                 <TableRow className="border-border hover:bg-transparent">
                   <TableHead className="w-[36px] px-3">
-                    {canWrite ? (
+                    {selectableRows.length > 0 ? (
                       <input
                         type="checkbox"
                         aria-label="全选项目"
                         className="size-3.5 accent-[var(--color-primary)]"
-                        checked={rows.length > 0 && rows.every((p) => selected.has(p.id))}
-                        onChange={(e) => setSelected(toggleAllSelection(selected, rows.map((p) => p.id), e.target.checked))}
+                        checked={selectableRows.length > 0 && selectableRows.every((p) => selected.has(p.id))}
+                        onChange={(e) => setSelected(toggleAllSelection(selected, selectableRows.map((p) => p.id), e.target.checked))}
                       />
                     ) : null}
                   </TableHead>
@@ -152,7 +153,7 @@ export function Projects() {
                 {rows.map((project) => (
                   <TableRow key={project.id} className="border-border/60 hover:bg-white/60">
                     <TableCell className="px-3 py-3">
-                      {canWrite ? (
+                      {canManageProject(permissions, project.organization_id, project.team_id) ? (
                         <input
                           type="checkbox"
                           aria-label={"选择项目 " + project.id}
@@ -177,7 +178,7 @@ export function Projects() {
                     <TableCell className="text-right font-mono text-[length:var(--text-table)] tabular-nums">{project.key_count}</TableCell>
                     <TableCell><StatusBadge tone={project.enabled ? "ok" : "off"} /></TableCell>
                     <TableCell className="pr-4.5 text-right">
-                      {canWrite ? (
+                      {canManageProject(permissions, project.organization_id, project.team_id) ? (
                         <>
                           <Button variant="ghost" className="h-7 px-2 text-[length:var(--text-section-title)] text-muted-foreground hover:text-primary" onClick={() => { setEditing(project); setFormOpen(true); }}>编辑</Button>
                           <Button

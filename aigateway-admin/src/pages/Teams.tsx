@@ -10,19 +10,21 @@ import { TeamFormSheet } from "@/components/app/TeamFormSheet";
 import { PlanApplyDialog } from "@/components/app/PlanApplyDialog";
 import { BatchActionBar } from "@/components/app/BatchActionBar";
 import { canManageTeam, usePermissions } from "@/lib/permissions";
-import { fetchTeams, type IdentityTeam } from "@/lib/identity";
+import { fetchTeams, identityErrorText, type IdentityTeam } from "@/lib/identity";
 import { selectedRows, toggleAllSelection, toggleSelection } from "@/lib/batch";
 
 type Pending = { title: string; ops: Record<string, unknown>[] };
+type LoadError = { code?: string; message: string };
 
 export function Teams() {
   const permissions = usePermissions();
   const canCreateTeam = canManageTeam(permissions);
   const [rows, setRows] = useState<IdentityTeam[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LoadError | null>(null);
   const [q, setQ] = useState("");
   const [orgFilter, setOrgFilter] = useState("");
+  const [memberFilter, setMemberFilter] = useState("");
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<IdentityTeam | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
@@ -31,13 +33,20 @@ export function Teams() {
   const load = useCallback(() => {
     setSelected(new Set());
     setLoading(true);
-    fetchTeams({ q: q.trim(), org: orgFilter.trim() || undefined })
+    fetchTeams({ q: q.trim(), org: orgFilter.trim() || undefined, member: memberFilter.trim() || undefined })
       .then((payload) => { setRows(payload.teams); setError(null); })
-      .catch((e: Error) => setError(e.message))
+      .catch((e: unknown) => {
+        const err = e as { code?: string; message?: string };
+        setError({ code: err.code, message: err.message || "读取团队失败" });
+      })
       .finally(() => setLoading(false));
-  }, [q, orgFilter]);
+  }, [q, orgFilter, memberFilter]);
 
   useEffect(() => { load(); }, [load]);
+
+  const errorText = identityErrorText(error?.code);
+  const errorTitle = errorText ? errorText[0] : "读取团队失败";
+  const errorDescription = errorText ? errorText[1] : (error?.message ?? "");
 
   const toggle = (team: IdentityTeam) => {
     if (team.enabled) setPending({ title: "停用团队 " + team.id, ops: [{ op: "team.disable", id: team.id }] });
@@ -67,6 +76,7 @@ export function Teams() {
       <div className="mb-4 flex flex-wrap items-center gap-2.5">
         <Input className="h-8 w-[240px]" placeholder="搜索团队编号 / 名称 / 别名" value={q} onChange={(event) => setQ(event.target.value)} />
         <Input className="h-8 w-[180px] font-mono" placeholder="按组织 id 筛选" value={orgFilter} onChange={(event) => setOrgFilter(event.target.value)} />
+        <Input className="h-8 w-[180px] font-mono" placeholder="按成员编号筛选" value={memberFilter} onChange={(event) => setMemberFilter(event.target.value)} />
         <span className="ml-auto text-[length:var(--text-table)] text-muted-foreground">共 {loading ? "—" : rows.length} 个团队</span>
       </div>
 
@@ -96,7 +106,7 @@ export function Teams() {
         {loading && rows.length === 0 ? (
           <TableState kind="loading" title="读取身份库…" />
         ) : error ? (
-          <TableState kind="error" title="读取团队失败" description={error} detail={error} onRetry={load} />
+          <TableState kind="error" title={errorTitle} description={errorDescription} detail={errorDescription} onRetry={load} />
         ) : rows.length === 0 ? (
           <TableState kind="empty" title="没有匹配的团队。" description="点右上角「新建团队」创建第一支团队，或调整筛选条件。" />
         ) : (
@@ -144,7 +154,7 @@ export function Teams() {
                       </Link>
                       <div className="font-mono text-[length:var(--text-mono)] text-faint">{team.id}</div>
                     </TableCell>
-                    <TableCell className="text-[length:var(--text-table)] text-muted-foreground">{team.organization_id ?? "独立团队"}</TableCell>
+                    <TableCell className="text-[length:var(--text-table)] text-muted-foreground">{team.organization_name || team.organization_id || "独立团队"}</TableCell>
                     <TableCell className="text-right font-mono text-[length:var(--text-table)] tabular-nums">{team.member_count}</TableCell>
                     <TableCell className="text-right font-mono text-[length:var(--text-table)] tabular-nums">{team.project_count}</TableCell>
                     <TableCell className="text-right font-mono text-[length:var(--text-table)] tabular-nums">{team.key_count}</TableCell>

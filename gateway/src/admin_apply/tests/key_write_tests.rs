@@ -241,7 +241,7 @@ async fn issuing_lands_the_row_and_hands_out_the_plaintext_once() {
     assert!(enabled);
     assert_eq!(
         hash,
-        crate::identity::key_hash(plain.as_bytes()),
+        crate::identity::query_digest(plain.as_bytes()),
         "库里的哈希必须对得上明文"
     );
     let prefix = format!("{PLAIN_HEAD}{}", &random[..KEY_PREFIX_RANDOM_CHARS]);
@@ -588,7 +588,7 @@ async fn a_keys_store_without_the_expiry_column_rejects_expiry_but_issues_the_re
     assert_eq!(plains.len(), 1);
     let id = &issued.changes[0].id;
     let (_, _, hash, _) = key_row_core(&keys, id).await.unwrap();
-    assert_eq!(hash, crate::identity::key_hash(plains[0].as_bytes()));
+    assert_eq!(hash, crate::identity::query_digest(plains[0].as_bytes()));
     let after = issued.changes[0].after.as_ref().unwrap();
     for absent in [
         "expires_at",
@@ -839,7 +839,7 @@ async fn completing_an_interrupted_issuance_marks_it_applied_without_the_plainte
     let (_, _, hash, _) = key_row_core(&keys, &id).await.unwrap();
     assert_eq!(
         hash,
-        crate::identity::key_hash(plain.as_bytes()),
+        crate::identity::query_digest(plain.as_bytes()),
         "库里还是原来那一把"
     );
 
@@ -1048,7 +1048,7 @@ async fn two_issuances_in_one_document_get_different_ids_and_secrets() {
     assert_eq!(count_keys(&keys).await, 2);
     for (change, plain) in report.changes.iter().zip(&plains) {
         let (_, _, hash, _) = key_row_core(&keys, &change.id).await.unwrap();
-        assert_eq!(hash, crate::identity::key_hash(plain.as_bytes()));
+        assert_eq!(hash, crate::identity::query_digest(plain.as_bytes()));
     }
     // 同一份变更再推一次，编号还是这两个
     let again = change(
@@ -1544,7 +1544,7 @@ async fn ac2_pending_without_a_key_issues_once_then_replays_without_plaintext() 
     let id = first.changes[0].id.clone();
     let (_, _, hash, _) = key_row_core(&keys, &id).await.unwrap();
     let plain = plaintexts_of(&first).remove(0);
-    assert_eq!(hash, crate::identity::key_hash(plain.as_bytes()));
+    assert_eq!(hash, crate::identity::query_digest(plain.as_bytes()));
 
     let replay = apply_keys(&registry, &keys, &doc, display).await.unwrap();
     assert!(replay.ok, "{:?}", replay.errors);

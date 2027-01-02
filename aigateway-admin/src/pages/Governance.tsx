@@ -437,6 +437,9 @@ export function Governance() {
             </div>
           </div>
           {syncMessage ? <p className="text-[length:var(--text-table)] text-muted-foreground">{syncMessage}</p> : null}
+          {quotas?.read_status === "unavailable" ? (
+            <p className="text-[length:var(--text-table)] text-warn">配额暂时无法计算：{quotas.read_reason_text || "原因未知"}</p>
+          ) : null}
           <div className="rounded-card border border-border bg-white/70">
             <Table>
               <TableHeader>
@@ -471,8 +474,14 @@ export function Governance() {
                     <TableCell className="font-mono text-[length:var(--text-table)]">{formatNumber(row.rpm)} / {formatNumber(row.tpm)} / {formatNumber(row.concurrency)}</TableCell>
                     <TableCell>{row.limit_mode === "hard" ? "硬限" : "软限"} · {row.overage_action === "reject" ? "拒绝" : row.overage_action === "alert" ? "只告警" : "降级"}</TableCell>
                     <TableCell className="text-[length:var(--text-table)]">
-                      请求 {row.usage.requests} · 令牌 {row.usage.tokens} · 金额 {formatMicrosAmount(row.usage.spent_micros, "USD")}
-                      {row.used_percent !== null ? <span className="ml-1 text-warn">{row.used_percent}%</span> : null}
+                      {row.usage_status === "unavailable" || !row.usage ? (
+                        <span className="text-warn">用量暂时无法计算：{row.usage_reason_text || "原因未知"}</span>
+                      ) : (
+                        <>
+                          请求 {row.usage.requests} · 令牌 {row.usage.tokens} · 金额 {formatMicrosAmount(row.usage.spent_micros, "USD")}
+                          {row.used_percent !== null ? <span className="ml-1 text-warn">{row.used_percent}%</span> : null}
+                        </>
+                      )}
                     </TableCell>
                     <TableCell className="pr-4.5 text-right">
                       {canQuotaWrite ? (
@@ -486,7 +495,7 @@ export function Governance() {
                 ))}
               </TableBody>
             </Table>
-            {!quotas ? <TableState kind="loading" /> : quotas.policies.length === 0 ? <TableState kind="empty" title="还没有配额策略" /> : null}
+            {!quotas ? <TableState kind="loading" /> : quotas.read_status === "unavailable" ? null : quotas.policies.length === 0 ? <TableState kind="empty" title="还没有配额策略" /> : null}
           </div>
         </div>
       </TabsContent>

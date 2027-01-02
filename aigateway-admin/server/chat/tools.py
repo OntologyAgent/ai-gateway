@@ -34,6 +34,11 @@ from server.usage.key_query import (
     key_type_of,
     query_keys,
 )
+from server.usage.team_query import (
+    TeamQueryError,
+    get_team_detail as _query_team_detail,
+    list_teams as _query_teams_list,
+)
 
 
 def _gateway_json(method: str, path: str) -> tuple[object | None, str | None]:
@@ -317,54 +322,65 @@ def _keys_store() -> str:
     return _admin().KEYS_DB or ""
 
 
-def tool_list_organizations(args: dict) -> dict:
-    """组织清单：类型、启停、名下主体数与密钥数（M1.1 / M1.2）。"""
+def tool_list_organizations(args: dict, ctx: dict | None = None) -> dict:
+    """组织目录：类型、启停、成员/密钥/团队/项目计数、近 30 天调用量与配额状态（按数据范围裁剪）。"""
     main = _admin()
-    path = _keys_store()
-    if not path or not Path(path).exists():
+    if not isinstance(ctx, dict) or not ctx.get("account_id"):
+        return {"ok": False, "error": "缺少会话上下文，无法读取组织目录"}
+    if not _keys_store() or not Path(_keys_store()).exists():
         return {"ok": False, "error": "管理面没有接身份库"}
+    from server.usage import org_views
+
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
     try:
-        conn = _ro(path)
-        try:
-            cols = main._optional_columns(conn, "organizations", ("name", "cost_center"))
-            extra_cols = "".join(", o." + column for column in cols)
-            orgs = [
-                dict(row)
-                for row in conn.execute(
-                    "SELECT o.id, o.kind, o.enabled" + extra_cols
-                    + " FROM organizations o ORDER BY o.id LIMIT 200"
-                ).fetchall()
-            ]
-            memberships = [dict(row) for row in conn.execute("SELECT user_id, organization_id, enabled FROM organization_memberships").fetchall()]
-            keys = [
-                dict(row)
-                for row in conn.execute(
-                    "SELECT k.id, k.enabled, COALESCE(k.organization_id, t.organization_id) AS org_id"
-                    " FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id"
-                ).fetchall()
-            ]
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
-        return {"ok": False, "error": "身份库读不了（%s）" % type(exc).__name__}
-    items = []
-    for org in orgs:
-        mine = [row for row in memberships if row.get("organization_id") == org["id"]]
-        keys_mine = [row for row in keys if row.get("org_id") == org["id"]]
-        item = {
-            "id": org["id"],
-            "name": org.get("name"),
-            "kind": org.get("kind"),
-            "enabled": bool(org.get("enabled")),
-            "subjects": len({row.get("user_id") for row in mine}),
-            "subjects_enabled": len({row.get("user_id") for row in mine if row.get("enabled")}),
-            "keys": len(keys_mine),
-            "keys_enabled": sum(1 for row in keys_mine if row.get("enabled")),
-        }
-        if "cost_center" in org:
-            item["cost_center"] = org.get("cost_center")
-        items.append(item)
+        rows = org_views.build_org_directory(main, scope)
+    except org_views.OrgViewError as exc:
+        if exc.code == "identity_model_not_ready":
+            return {
+                "ok": False,
+                "error": exc.detail or "身份库缺少新身份模型表或列，请运行迁移 admin migrate --keys <path> 补齐",
+            }
+        if exc.code == "keys_store_not_configured":
+            return {"ok": False, "error": "管理面没有接身份库"}
+        return {"ok": False, "error": "身份库读不了（%s）" % (exc.detail or exc.code)}
+    items = [org_views.chat_directory_item(row) for row in rows][:200]
     return {"ok": True, "organizations": items, "total": len(items)}
+
+
+def tool_organization_detail(args: dict, ctx: dict | None = None) -> dict:
+    """单个组织全貌：组织信息（旧库缺 models 列时带 models_status）、成员/团队/项目/密钥概览、
+    近 30 天调用量、近 7 天趋势（trend_7d）与配额余量；不含联系人、时间线与密钥凭据。
+
+    不存在、跨组织、无绑定统一返回同一句可读提示，不泄露存在性。按 scope_for_ctx / can_see_org 裁剪。
+    """
+    main = _admin()
+    if not isinstance(ctx, dict) or not ctx.get("account_id"):
+        return {"ok": False, "error": "缺少会话上下文，无法读取组织详情"}
+    org_id = str((args or {}).get("id") or "").strip()
+    if not org_id:
+        return {"ok": False, "error": "缺少参数 id：请提供组织编号"}
+    if not _keys_store() or not Path(_keys_store()).exists():
+        return {"ok": False, "error": "管理面没有接身份库"}
+    from server.usage import org_views
+
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    not_found = {"ok": False, "error": "未找到该组织，或当前账号无权查看"}
+    if not scope.get("unrestricted") and not main.bindings_module.can_see_org(scope, org_id):
+        return not_found
+    try:
+        detail = org_views.build_org_detail(main, scope, org_id)
+    except org_views.OrgViewError as exc:
+        if exc.code == "identity_model_not_ready":
+            return {
+                "ok": False,
+                "error": exc.detail or "身份库缺少新身份模型表或列，请运行迁移 admin migrate --keys <path> 补齐",
+            }
+        if exc.code == "keys_store_not_configured":
+            return {"ok": False, "error": "管理面没有接身份库"}
+        return {"ok": False, "error": "身份库读不了（%s）" % (exc.detail or exc.code)}
+    if detail is None:
+        return not_found
+    return org_views.chat_organization_detail(detail)
 
 
 def _models_list(raw) -> list[str]:
@@ -489,65 +505,80 @@ def tool_list_users(args: dict) -> dict:
     return {"ok": True, "users": out[:200], "total": len(out)}
 
 
-def tool_list_teams(args: dict) -> dict:
-    """团队清单（身份模型）：所属组织、启停、模型名单与成员/项目/密钥计数。"""
+def _team_query_error_text(exc: TeamQueryError) -> str:
+    if exc.code == "keys_store_not_configured":
+        return "管理面没有接身份库"
+    if exc.code == "identity_model_not_ready":
+        return exc.detail or "身份库还没有新身份模型表/列，先运行 admin migrate --keys <path> 补齐"
+    if exc.code == "keys_unreadable":
+        cause = type(exc.__cause__).__name__ if exc.__cause__ is not None else "读取失败"
+        return "身份库读不了（%s）" % cause
+    return exc.detail or exc.code or "团队查询失败"
+
+
+def _team_scope(ctx: dict | None, action: str) -> tuple[dict | None, dict | None]:
+    """团队类对话工具的会话上下文与数据范围：缺上下文、无效范围或无绑定一律失败关闭。"""
     main = _admin()
-    path = _keys_store()
-    if not path or not Path(path).exists():
-        return {"ok": False, "error": "管理面没有接身份库"}
-    wanted_org = str(args.get("org") or "").strip()
-    needle = str(args.get("q") or "").strip().lower()
+    if not isinstance(ctx, dict) or not str(ctx.get("account_id") or "").strip():
+        return None, {"ok": False, "error": "缺少有效的会话上下文，无法确定%s可见范围" % action}
+    scope = main.bindings_module.scope_for_ctx(main, ctx)
+    if (
+        not isinstance(scope, dict)
+        or scope.get("invalid")
+        or not (scope.get("unrestricted") or scope.get("org_ids") or scope.get("org_id"))
+    ):
+        return None, {"ok": False, "error": "当前会话的数据范围无效或未绑定，不能查询%s" % action}
+    return scope, None
+
+
+def tool_list_teams(args: dict, ctx: dict | None = None) -> dict:
+    """团队清单（身份模型）：所属组织可读名、启停、模型名单与可见的成员/项目/密钥计数。
+
+    与页面 /api/teams 共用同一只读逻辑与可见范围；要求显式会话上下文，缺上下文、
+    无账号、无效范围或无绑定一律失败关闭零数据。
+    """
+    scope, error = _team_scope(ctx, "团队")
+    if error is not None:
+        return error
+    params = args if isinstance(args, dict) else {}
     try:
-        conn = _ro(path)
-        try:
-            cols = main._optional_columns(conn, "teams", ("models",))
-            extra = ", models" if "models" in cols else ""
-            rows = [
-                dict(row)
-                for row in conn.execute(
-                    "SELECT id, tenant_id, organization_id, name, team_alias, description, enabled" + extra + " FROM teams ORDER BY id"
-                ).fetchall()
-            ]
-            member_counts = {
-                row["team_id"]: int(row["n"] or 0)
-                for row in conn.execute("SELECT team_id, COUNT(*) AS n FROM team_memberships GROUP BY team_id").fetchall()
-            }
-            project_counts = {
-                row["team_id"]: int(row["n"] or 0)
-                for row in conn.execute("SELECT team_id, COUNT(*) AS n FROM projects GROUP BY team_id").fetchall()
-            }
-            key_counts = {
-                row["team_id"]: int(row["n"] or 0)
-                for row in conn.execute(
-                    "SELECT team_id, COUNT(*) AS n FROM virtual_keys WHERE team_id IS NOT NULL GROUP BY team_id"
-                ).fetchall()
-            }
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
-        return {"ok": False, "error": "身份库缺少新身份模型表或读不了（%s）" % type(exc).__name__}
-    out = []
-    for row in rows:
-        if wanted_org and row.get("organization_id") != wanted_org:
-            continue
-        if needle and needle not in " ".join(str(row.get(key) or "") for key in ("id", "name", "team_alias")).lower():
-            continue
-        item = {
-            "id": row["id"],
-            "tenant_id": row.get("tenant_id"),
-            "organization_id": row.get("organization_id"),
-            "name": row.get("name"),
-            "team_alias": row.get("team_alias"),
-            "description": row.get("description"),
-            "enabled": bool(row.get("enabled")),
-            "member_count": member_counts.get(row["id"], 0),
-            "project_count": project_counts.get(row["id"], 0),
-            "key_count": key_counts.get(row["id"], 0),
-        }
-        if "models" in row:
-            item["models"] = _models_list(row.get("models"))
-        out.append(item)
-    return {"ok": True, "teams": out[:200], "total": len(out)}
+        rows = _query_teams_list(
+            _admin(),
+            scope,
+            org=params.get("org"),
+            q=params.get("q"),
+            member=params.get("member"),
+        )
+    except TeamQueryError as exc:
+        return {"ok": False, "error": _team_query_error_text(exc)}
+    return {"ok": True, "teams": rows[:200], "total": len(rows)}
+
+
+def tool_team_detail(args: dict, ctx: dict | None = None) -> dict:
+    """团队详情：与页面 /api/teams/{team_id} 同口径（含成员花费/预算、可见项目与脱敏密钥）。"""
+    scope, error = _team_scope(ctx, "团队")
+    if error is not None:
+        return error
+    params = args if isinstance(args, dict) else {}
+    team_id = str(params.get("team_id") or "").strip()
+    if not team_id:
+        return {"ok": False, "error": "未找到该团队，或当前账号无权查看"}
+    try:
+        detail = _query_team_detail(_admin(), scope, team_id)
+    except TeamQueryError as exc:
+        return {"ok": False, "error": _team_query_error_text(exc)}
+    if detail is None:
+        return {"ok": False, "error": "未找到该团队，或当前账号无权查看"}
+    return {
+        "ok": True,
+        "team": detail["team"],
+        "members": detail["members"],
+        "projects": detail["projects"],
+        "keys": detail["keys"],
+        "member_count": len(detail["members"]),
+        "project_count": len(detail["projects"]),
+        "key_count": len(detail["keys"]),
+    }
 
 
 def tool_list_projects(args: dict) -> dict:
@@ -2709,10 +2740,19 @@ READ_TOOLS = [
     },
     {
         "name": "list_organizations",
-        "summary": "组织清单：类型（内部 / 外部）、启停、名下主体数与密钥数。",
+        "summary": "组织目录：类型（内部 / 外部）、启停、成员与密钥数（合计与启用中）、团队数、项目数、近 30 天调用量与配额余量；按当前角色范围裁剪。",
         "properties": {},
         "required": [],
         "handler": tool_list_organizations,
+    },
+    {
+        "name": "organization_detail",
+        "summary": "单个组织全貌：组织信息与模型上限、成员/团队/项目/密钥概览、近 30 天调用量、近 7 天趋势与配额余量；不含联系人、时间线与密钥凭据。",
+        "properties": {
+            "id": {"type": "string", "description": "组织编号"},
+        },
+        "required": ["id"],
+        "handler": tool_organization_detail,
     },
     {
         "name": "list_users",
@@ -2728,13 +2768,23 @@ READ_TOOLS = [
     },
     {
         "name": "list_teams",
-        "summary": "团队清单：所属组织、名称与别名、启停、模型名单，以及成员、项目与密钥数量；可按组织或关键词过滤。",
+        "summary": "团队清单：所属组织可读名、名称与别名、启停、模型名单，以及可见的成员、项目与密钥数量；可按组织、成员编号或关键词过滤。",
         "properties": {
             "org": {"type": "string", "description": "只看这个组织下的团队"},
+            "member": {"type": "string", "description": "只看该成员编号所在的团队（含停用成员关系）"},
             "q": {"type": "string", "description": "按编号、名称或别名模糊搜索"},
         },
         "required": [],
         "handler": tool_list_teams,
+    },
+    {
+        "name": "team_detail",
+        "summary": "团队详情：基础信息、所属组织可读名、成员（角色、启用、花费与预算余量）、可见项目与脱敏团队密钥；不存在与无权查看统一返回未找到。",
+        "properties": {
+            "team_id": {"type": "string", "description": "团队编号"},
+        },
+        "required": ["team_id"],
+        "handler": tool_team_detail,
     },
     {
         "name": "list_projects",
@@ -3331,7 +3381,11 @@ def handlers() -> dict:
 
 ROLE_AWARE_TOOLS = {"list_changes", "list_auth_events"}
 CONTEXT_AWARE_TOOLS = {
+    "list_organizations",
+    "organization_detail",
     "list_keys",
+    "list_teams",
+    "team_detail",
     "onboarding_mail_settings",
     "list_onboarding_templates",
     "onboarding_policy",

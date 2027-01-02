@@ -113,11 +113,15 @@ import "../tests/frontend/timeAssumptions.test.mjs";
 import "../tests/frontend/userAuthActions138.test.mjs";
 import "../tests/frontend/keyOwnership144.test.mjs";
 import "../tests/frontend/orgAdminProtection.test.mjs";
+import "../tests/frontend/orgOverview480.test.mjs";
+import "../tests/frontend/userOrgAttribution522.test.mjs";
+import "../tests/frontend/teamDirectory483.test.mjs";
 import "../tests/frontend/teamLifecycle484.test.mjs";
 import "../tests/frontend/usageIdentityAttribution.test.mjs";
 import "../tests/frontend/orgDelete481.test.mjs";
 import "../tests/frontend/teamMemberBudget485.test.mjs";
 import "../tests/frontend/identityChain281.test.mjs";
+import "../tests/frontend/userTeamAttribution521.test.mjs";
 
 test("编号与时间正则的边界", () => {
   assert.equal(ITEM_ID_RE.test("abc-123_x"), true);

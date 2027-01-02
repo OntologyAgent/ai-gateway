@@ -46,6 +46,7 @@ export type IdentityTeam = {
   id: string;
   tenant_id: string;
   organization_id: string | null;
+  organization_name?: string | null;
   name?: string | null;
   team_alias?: string | null;
   description?: string | null;
@@ -123,6 +124,17 @@ export type UserDetailPayload = {
   timeline: TimelineEvent[];
 };
 
+export type TeamMemberBudget = {
+  period: string;
+  max_requests: number | null;
+  max_tokens: number | null;
+  max_amount_micros: number | null;
+  usage: ScopeUsageStat | null;
+  used_percent: number | null;
+  remaining: { requests: number | null; tokens: number | null; spent_micros: number | null } | null;
+  over_by: { requests: number; tokens: number; spent_micros: number } | null;
+};
+
 export type TeamDetailPayload = {
   sampled_at: string;
   team: IdentityTeam;
@@ -132,6 +144,12 @@ export type TeamDetailPayload = {
     enabled: boolean;
     login_name?: string | null;
     display_name?: string | null;
+    spend_micros: number | null;
+    spend_period: string;
+    spend_state: string;
+    unpriced_tokens: number;
+    budget_state: string;
+    budget: TeamMemberBudget | null;
   }[];
   projects: IdentityProject[];
   keys: IdentityKey[];
@@ -178,6 +196,7 @@ const IDENTITY_ERRORS: Record<string, [string, string]> = {
     "身份库缺少新身份模型表或列，先运行 admin migrate --keys <path> 补齐。",
   ],
   user_not_found: ["未找到该用户", "该用户不存在，或当前账号无权查看。"],
+  organization_not_found: ["未找到该组织", "未找到该组织，或当前账号无权查看。"],
   team_not_found: ["未找到该团队", "该团队不存在，或当前账号无权查看。"],
   agent_not_found: ["未找到该 Agent", "该 Agent 不存在，或当前账号无权查看。"],
 };
@@ -198,7 +217,7 @@ export function identityQueryString(params: Record<string, string | null | undef
 }
 
 export type UserFilter = { org?: string; team?: string; status?: string; q?: string };
-export type TeamFilter = { org?: string; q?: string };
+export type TeamFilter = { org?: string; member?: string; q?: string };
 export type ProjectFilter = { team?: string; q?: string };
 export type AgentFilter = { q?: string };
 
@@ -224,7 +243,7 @@ export async function fetchAgentDetail(id: string) {
 
 export async function fetchTeams(filter: TeamFilter = {}) {
   return getJson<{ sampled_at: string; teams: IdentityTeam[] }>(
-    "/api/teams" + identityQueryString({ org: filter.org, q: filter.q }),
+    "/api/teams" + identityQueryString({ org: filter.org, member: filter.member, q: filter.q }),
   );
 }
 

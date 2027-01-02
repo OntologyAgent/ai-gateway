@@ -2,7 +2,7 @@
 //! `VirtualKey → Subject → Organization`，任何一环不成立即失败关闭。
 //!
 //! 分层（依赖单向）：
-//!   key_hash → model → error → validate_chain → resolver
+//!   query_digest → model → error → validate_chain → resolver
 //! 存储在端口（`port.rs`）后面；具体存储实现是适配器（`store_sqlite.rs`，将来还会有别的）。
 //! 本文件**不依赖任何存储库**，只认端口。
 //!
@@ -21,19 +21,20 @@ use std::pin::Pin;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use port::{IdentityRows, KeyStore, StoreUnavailable, VirtualKeyRow};
+pub(crate) use port::StoreUnavailable;
+use port::{IdentityFacts, KeyFacts, KeyStore};
 
-// ─── key_hash ────────────────────────────────────────────────────────────────
+// ─── query_digest ────────────────────────────────────────────────────────────
 
-/// 出示的 key → 64 位小写十六进制 SHA-256。
+/// 出示的 key → 64 位小写十六进制 SHA-256 查询摘要。
 ///
 /// 存储里的哈希列存的就是这个值；端口按它做一次逻辑读，明文不落库。
-pub fn key_hash(presented: &[u8]) -> String {
+pub fn query_digest(presented: &[u8]) -> String {
     let digest = Sha256::digest(presented);
     let mut out = String::with_capacity(digest.len() * 2);
     for byte in digest {
-        out.push(char::from_digit(u32::from(byte >> 4), 16).expect("nibble is a hex digit"));
-        out.push(char::from_digit(u32::from(byte & 0x0f), 16).expect("nibble is a hex digit"));
+        out.push(char::from_digit((byte >> 4) as u32, 16).expect("nibble is a hex digit"));
+        out.push(char::from_digit((byte & 0x0f) as u32, 16).expect("nibble is a hex digit"));
     }
     out
 }
@@ -91,36 +92,36 @@ impl OrgKind {
     }
 }
 
-/// 解析后的虚拟 key。**不带哈希**：哈希只用于查询与常量时间复核，不随身份流转。
+/// 解析后的虚拟 key。**不带摘要**：摘要只用于查询与常量时间复核，不随身份流转。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VirtualKey {
     pub id: String,
-    pub tenant_id: String,
-    pub enabled: bool,
+    pub tenant: String,
+    pub active: bool,
     /// 可选默认归属；调用端合法非空值可按用量主题的规则覆盖。
     /// 语义层不知道「列是否存在」——缺列由适配器映射为 `None`。
-    pub default_project_id: Option<String>,
-    pub default_application_id: Option<String>,
-    pub default_tool_id: Option<String>,
+    pub default_project_ref: Option<String>,
+    pub default_application_ref: Option<String>,
+    pub default_tool_ref: Option<String>,
     /// 密钥级模型可见性（M4.7）：空格分隔的模型组名单；None / 空 = 不限。
-    pub allowed_models: Option<String>,
+    pub model_allowlist: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subject {
     pub id: String,
-    pub tenant_id: String,
-    pub kind: SubjectKind,
-    pub org_id: String,
-    pub enabled: bool,
+    pub tenant: String,
+    pub subject_type: SubjectKind,
+    pub organization_ref: String,
+    pub active: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Organization {
     pub id: String,
-    pub tenant_id: String,
-    pub kind: OrgKind,
-    pub enabled: bool,
+    pub tenant: String,
+    pub org_type: OrgKind,
+    pub active: bool,
 }
 
 /// 一次解析的完整结果。
@@ -130,16 +131,16 @@ pub struct ResolvedKey {
     pub subject: Subject,
     pub organization: Organization,
     /// keys v7 新模型归属（用量落库的新维度）：旧模型下 user/agent 从 subject 推导，team/project 为空。
-    pub user_id: Option<String>,
-    pub team_id: Option<String>,
-    pub project_id: Option<String>,
-    pub agent_id: Option<String>,
+    pub user_ref: Option<String>,
+    pub team_ref: Option<String>,
+    pub project_ref: Option<String>,
+    pub agent_ref: Option<String>,
     /// #280 密钥归属类别（五类固定值），分辨团队密钥与服务账号、供用量记录保真。
     pub key_type: KeyType,
-    /// 组织级 / 团队级 / 项目级模型限制（models 列原文）；None = 不限制。
-    pub org_models: Option<String>,
-    pub team_models: Option<String>,
-    pub project_models: Option<String>,
+    /// 组织级 / 团队级 / 项目级模型限制原文；None = 不限制。
+    pub organization_model_limit: Option<String>,
+    pub team_model_limit: Option<String>,
+    pub project_model_limit: Option<String>,
 }
 
 // ─── error ───────────────────────────────────────────────────────────────────
@@ -219,12 +220,6 @@ pub enum IdentityError {
     StoreUnavailable,
 }
 
-impl From<StoreUnavailable> for IdentityError {
-    fn from(_: StoreUnavailable) -> Self {
-        Self::StoreUnavailable
-    }
-}
-
 /// 入口看到的失败类别。响应一律是现有 401，区别只体现在身份错误事件里。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdentityFailure {
@@ -258,52 +253,55 @@ impl IdentityFailure {
 /// 判定顺序：key 状态（已吊销 → 到期）→ 服务账号形状 → 归属存在性 → 团队/项目一致性 →
 /// Agent 存在性 → 组织一致性 → 租户一致 → 用户启用 → 成员关系 → 团队/项目/Agent/组织启用。
 pub(crate) fn validate_chain(
-    key: VirtualKeyRow,
-    rows: IdentityRows,
+    key: KeyFacts,
+    facts: IdentityFacts,
     now_unix: i64,
 ) -> Result<ResolvedKey, ChainReason> {
-    if !key.enabled {
+    if !key.active {
         return Err(ChainReason::KeyDisabled);
     }
-    if key.blocked {
+    if key.banned.unwrap_or(false) {
         return Err(ChainReason::KeyBlocked);
     }
-    if let Some(expires_at) = key.expires_at.as_deref() {
+    if let Some(expiry_raw) = key.expiry_raw.as_deref() {
         let expires_unix =
-            crate::time::unix_from_rfc3339(expires_at).ok_or(ChainReason::KeyExpiryInvalid)?;
+            crate::time::unix_from_rfc3339(expiry_raw).ok_or(ChainReason::KeyExpiryInvalid)?;
         if now_unix >= expires_unix {
             return Err(ChainReason::KeyExpired);
         }
     }
-    if key.is_service_account
-        && (key.user_id.is_some() || key.team_id.is_none() || key.agent_id.is_some())
+    let service_account = key.service_account.unwrap_or(false);
+    if service_account
+        && (key.user_ref.is_some() || key.team_ref.is_none() || key.agent_ref.is_some())
     {
         return Err(ChainReason::ServiceAccountInvalid);
     }
-    if key.user_id.is_none() && key.team_id.is_none() && key.agent_id.is_none() {
+    if key.user_ref.is_none() && key.team_ref.is_none() && key.agent_ref.is_none() {
         return Err(ChainReason::KeyOwnerMissing);
     }
-    if key.team_id.is_some() && rows.team.is_none() {
+    let subject_facts = facts.subject.unwrap_or_default();
+    let team = subject_facts.team.as_ref();
+    if key.team_ref.is_some() && team.is_none() {
         return Err(ChainReason::TeamMissing);
     }
-    if key.project_id.is_some() {
-        let project = rows.project.as_ref().ok_or(ChainReason::ProjectMissing)?;
-        let Some(key_team) = key.team_id.as_deref() else {
+    if key.project_ref.is_some() {
+        let project = subject_facts
+            .project
+            .as_ref()
+            .ok_or(ChainReason::ProjectMissing)?;
+        let Some(key_team) = key.team_ref.as_deref() else {
             return Err(ChainReason::ProjectTeamMismatch);
         };
-        if project.team_id.as_deref() != Some(key_team) {
+        if project.team_ref.as_deref() != Some(key_team) {
             return Err(ChainReason::ProjectTeamMismatch);
         }
     }
-    if key.agent_id.is_some() && rows.agent.is_none() {
+    if key.agent_ref.is_some() && subject_facts.agent.is_none() {
         return Err(ChainReason::AgentMissing);
     }
 
-    let key_org = key.organization_id.as_deref();
-    let team_org = rows
-        .team
-        .as_ref()
-        .and_then(|team| team.organization_id.as_deref());
+    let key_org = key.organization_ref.as_deref();
+    let team_org = team.and_then(|team| team.organization_ref.as_deref());
     if let (Some(left), Some(right)) = (key_org, team_org) {
         if left != right {
             return Err(ChainReason::OrganizationTeamMismatch);
@@ -312,94 +310,103 @@ pub(crate) fn validate_chain(
     let effective_org = key_org
         .or(team_org)
         .ok_or(ChainReason::OrganizationMissing)?;
-    let organization = rows
-        .organization
-        .as_ref()
+    let organization = facts
+        .candidate_organizations
+        .iter()
+        .find(|candidate| candidate.id == effective_org)
         .ok_or(ChainReason::OrganizationMissing)?;
-    if organization.id != effective_org {
-        return Err(ChainReason::OrganizationMissing);
-    }
     let org_kind =
-        OrgKind::parse(&organization.kind).ok_or(ChainReason::OrganizationKindInvalid)?;
+        OrgKind::parse(&organization.org_type_raw).ok_or(ChainReason::OrganizationKindInvalid)?;
 
-    let tenant = key.tenant_id.clone();
-    if organization.tenant_id != tenant {
+    let tenant = key.tenant.clone();
+    if organization.tenant != tenant {
         return Err(ChainReason::TenantMismatch);
     }
-    if let Some(team) = &rows.team {
-        if team.tenant_id != tenant {
+    if let Some(team) = team {
+        if team.tenant != tenant {
             return Err(ChainReason::TenantMismatch);
         }
     }
-    if let Some(project) = &rows.project {
-        if project.tenant_id != tenant {
+    if let Some(project) = &subject_facts.project {
+        if project.tenant != tenant {
             return Err(ChainReason::TenantMismatch);
         }
     }
-    if let Some(user) = &rows.user {
-        if user.tenant_id != tenant {
+    if let Some(user) = &subject_facts.user {
+        if user.tenant != tenant {
             return Err(ChainReason::TenantMismatch);
         }
     }
-    if let Some(agent) = &rows.agent {
-        if agent.tenant_id != tenant {
+    if let Some(agent) = &subject_facts.agent {
+        if agent.tenant != tenant {
             return Err(ChainReason::TenantMismatch);
         }
     }
 
-    if key.user_id.is_some() {
-        let user = rows.user.as_ref().ok_or(ChainReason::UserMissing)?;
-        if !user.enabled || user.status == "disabled" {
+    if key.user_ref.is_some() {
+        let user = subject_facts
+            .user
+            .as_ref()
+            .ok_or(ChainReason::UserMissing)?;
+        if !user.active || user.account_state_raw == "disabled" {
             return Err(ChainReason::UserDisabled);
         }
-        match &rows.org_membership {
-            Some(membership) if membership.enabled => {}
+        match subject_facts
+            .org_membership_records
+            .iter()
+            .find(|record| record.organization_ref == effective_org)
+        {
+            Some(record) if record.active => {}
             Some(_) => return Err(ChainReason::OrgMemberDisabled),
             None => return Err(ChainReason::OrgMemberMissing),
         }
-        if key.team_id.is_some() {
-            match &rows.team_membership {
-                Some(membership) if membership.enabled => {}
+        if let Some(team_ref) = key.team_ref.as_deref() {
+            match subject_facts
+                .team_membership_records
+                .iter()
+                .find(|record| record.team_ref == team_ref)
+            {
+                Some(record) if record.active => {}
                 Some(_) => return Err(ChainReason::TeamMemberDisabled),
                 None => return Err(ChainReason::TeamMemberMissing),
             }
         }
     }
 
-    if let Some(team) = &rows.team {
-        if !team.enabled {
+    if let Some(team) = team {
+        if !team.active {
             return Err(ChainReason::TeamDisabled);
         }
     }
-    if let Some(project) = &rows.project {
-        if !project.enabled {
+    if let Some(project) = &subject_facts.project {
+        if !project.active {
             return Err(ChainReason::ProjectDisabled);
         }
     }
-    if let Some(agent) = &rows.agent {
-        if !agent.enabled || agent.kill_switch {
+    if let Some(agent) = &subject_facts.agent {
+        if !agent.active || agent.stop_switch.unwrap_or(false) {
             return Err(ChainReason::AgentDisabled);
         }
     }
-    if !organization.enabled {
+    if !organization.active {
         return Err(ChainReason::OrganizationDisabled);
     }
 
-    let (subject_id, subject_kind) = if let Some(user_id) = &key.user_id {
-        (user_id.clone(), SubjectKind::Person)
-    } else if let Some(agent_id) = &key.agent_id {
-        (agent_id.clone(), SubjectKind::Agent)
+    let (subject_id, subject_type) = if let Some(user_ref) = &key.user_ref {
+        (user_ref.clone(), SubjectKind::Person)
+    } else if let Some(agent_ref) = &key.agent_ref {
+        (agent_ref.clone(), SubjectKind::Agent)
     } else {
-        (key.team_id.clone().unwrap_or_default(), SubjectKind::Team)
+        (key.team_ref.clone().unwrap_or_default(), SubjectKind::Team)
     };
     // #280：归属类别五选一，顺序与页面/对话密钥列表的 key_type_of 一致。
-    let key_type = if key.is_service_account {
+    let key_type = if service_account {
         KeyType::ServiceAccount
-    } else if key.agent_id.is_some() {
+    } else if key.agent_ref.is_some() {
         KeyType::Agent
-    } else if key.team_id.is_some() && key.user_id.is_none() {
+    } else if key.team_ref.is_some() && key.user_ref.is_none() {
         KeyType::Team
-    } else if key.team_id.is_some() {
+    } else if key.team_ref.is_some() {
         KeyType::TeamMember
     } else {
         KeyType::Personal
@@ -407,40 +414,37 @@ pub(crate) fn validate_chain(
     Ok(ResolvedKey {
         key: VirtualKey {
             id: key.id,
-            tenant_id: key.tenant_id,
-            enabled: key.enabled,
-            default_project_id: key.default_project_id,
-            default_application_id: key.default_application_id,
-            default_tool_id: key.default_tool_id,
-            allowed_models: key.allowed_models,
+            tenant: key.tenant,
+            active: key.active,
+            default_project_ref: key.default_project_ref,
+            default_application_ref: key.default_application_ref,
+            default_tool_ref: key.default_tool_ref,
+            model_allowlist: key.model_allowlist_raw,
         },
         subject: Subject {
             id: subject_id,
-            tenant_id: tenant.clone(),
-            kind: subject_kind,
-            org_id: organization.id.clone(),
-            enabled: true,
+            tenant: tenant.clone(),
+            subject_type,
+            organization_ref: organization.id.clone(),
+            active: true,
         },
         organization: Organization {
             id: organization.id.clone(),
-            tenant_id: organization.tenant_id.clone(),
-            kind: org_kind,
-            enabled: organization.enabled,
+            tenant: organization.tenant.clone(),
+            org_type: org_kind,
+            active: organization.active,
         },
-        user_id: key.user_id.clone(),
-        team_id: key.team_id.clone(),
-        project_id: key.project_id.clone(),
-        agent_id: key.agent_id.clone(),
+        user_ref: key.user_ref.clone(),
+        team_ref: key.team_ref.clone(),
+        project_ref: key.project_ref.clone(),
+        agent_ref: key.agent_ref.clone(),
         key_type,
-        org_models: rows
-            .organization
-            .as_ref()
-            .and_then(|org| org.models.clone()),
-        team_models: rows.team.as_ref().and_then(|team| team.models.clone()),
-        project_models: rows
+        organization_model_limit: organization.model_limit_raw.clone(),
+        team_model_limit: team.and_then(|team| team.model_limit_raw.clone()),
+        project_model_limit: subject_facts
             .project
             .as_ref()
-            .and_then(|project| project.models.clone()),
+            .and_then(|project| project.model_limit_raw.clone()),
     })
 }
 
@@ -474,18 +478,28 @@ impl<S: KeyStore> KeyResolver<S> {
 impl<S: KeyStore> VirtualKeyResolver for KeyResolver<S> {
     fn resolve<'a>(&'a self, presented: &'a [u8]) -> ResolveFuture<'a> {
         Box::pin(async move {
-            let hash = key_hash(presented);
-            let rows = self.store.load(&hash).await?;
-            let Some(key) = rows.key.clone() else {
+            let digest = query_digest(presented);
+            let facts = self
+                .store
+                .load(&digest)
+                .await
+                .map_err(|_| IdentityError::StoreUnavailable)?;
+            let Some(key) = facts.key.clone() else {
                 return Ok(None);
             };
             // 命中后再做一次常量时间复核：存储侧的匹配不是常量时间路径。
-            if !bool::from(key.key_hash.as_bytes().ct_eq(hash.as_bytes())) {
+            if key
+                .query_digest
+                .as_bytes()
+                .ct_eq(digest.as_bytes())
+                .unwrap_u8()
+                != 1
+            {
                 return Ok(None);
             }
             // 时钟只在这里取一次；`validate_chain` 是纯函数，单测里可以钉死「现在」。
             let now_unix = crate::time::unix_now();
-            validate_chain(key, rows, now_unix)
+            validate_chain(key, facts, now_unix)
                 .map(Some)
                 .map_err(IdentityError::ChainBroken)
         })
@@ -495,31 +509,31 @@ impl<S: KeyStore> VirtualKeyResolver for KeyResolver<S> {
 #[cfg(test)]
 mod tests {
     use super::port::{
-        AgentRow, IdentityRows, MembershipRow, OrganizationRow, ProjectRow, StoreFuture, TeamRow,
-        UserRow,
+        AgentFact, IdentityFacts, KeyFacts, OrgMembershipFact, OrganizationFact, ProjectFact,
+        StoreFuture, SubjectFacts, TeamFact, TeamMembershipFact, UserFact,
     };
     use super::*;
 
-    // ─── key_hash ───
+    // ─── query_digest ───
 
     #[test]
     fn key_hash_matches_sha256_test_vector() {
         assert_eq!(
-            key_hash(b"abc"),
+            query_digest(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
 
     #[test]
     fn key_hash_is_64_lowercase_hex_and_input_sensitive() {
-        let a = key_hash(b"key-one");
-        let b = key_hash(b"key-two");
+        let a = query_digest(b"key-one");
+        let b = query_digest(b"key-two");
         assert_eq!(a.len(), 64);
         assert!(a
             .chars()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         assert_ne!(a, b);
-        assert_eq!(a, key_hash(b"key-one"), "同输入必须同哈希");
+        assert_eq!(a, query_digest(b"key-one"), "同输入必须同哈希");
     }
 
     // ─── kind 解析 ───
@@ -536,13 +550,13 @@ mod tests {
     /// 链校验用例里随便取的一个「现在」（2023-11-14），与到期无关的用例都传它。
     const NOW: i64 = 1_700_000_000;
 
-    fn org_row() -> OrganizationRow {
-        OrganizationRow {
+    fn org_fact() -> OrganizationFact {
+        OrganizationFact {
             id: "o1".into(),
-            tenant_id: "t1".into(),
-            kind: "internal".into(),
-            enabled: true,
-            models: None,
+            tenant: "t1".into(),
+            org_type_raw: "internal".into(),
+            active: true,
+            model_limit_raw: None,
         }
     }
 
@@ -551,344 +565,430 @@ mod tests {
 
     // ─── keys v7 新模型（LiteLLM 归属）链校验 ───
 
-    fn key_expiring_at(expires_at: &str) -> VirtualKeyRow {
+    fn key_expiring_at(expires_at: &str) -> KeyFacts {
         let mut key = lite_key();
-        key.expires_at = Some(expires_at.into());
+        key.expiry_raw = Some(expires_at.into());
         key
     }
 
-    fn lite_key() -> VirtualKeyRow {
-        VirtualKeyRow {
+    fn lite_key() -> KeyFacts {
+        KeyFacts {
             id: "k1".into(),
-            tenant_id: "t1".into(),
-            key_hash: key_hash(b"plain"),
-            enabled: true,
-            default_project_id: None,
-            default_application_id: None,
-            default_tool_id: None,
-            expires_at: None,
-            allowed_models: None,
-            blocked: false,
-            user_id: Some("u1".into()),
-            organization_id: Some("o1".into()),
-            team_id: None,
-            project_id: None,
-            agent_id: None,
-            is_service_account: false,
+            tenant: "t1".into(),
+            query_digest: query_digest(b"plain"),
+            active: true,
+            banned: None,
+            expiry_raw: None,
+            model_allowlist_raw: None,
+            default_project_ref: None,
+            default_application_ref: None,
+            default_tool_ref: None,
+            user_ref: Some("u1".into()),
+            organization_ref: Some("o1".into()),
+            team_ref: None,
+            project_ref: None,
+            agent_ref: None,
+            service_account: None,
         }
     }
 
-    fn lite_user() -> UserRow {
-        UserRow {
+    fn lite_user() -> UserFact {
+        UserFact {
             id: "u1".into(),
-            tenant_id: "t1".into(),
-            enabled: true,
-            status: "active".into(),
+            tenant: "t1".into(),
+            active: true,
+            account_state_raw: "active".into(),
         }
     }
 
-    fn lite_team() -> TeamRow {
-        TeamRow {
+    fn lite_team() -> TeamFact {
+        TeamFact {
             id: "tm1".into(),
-            tenant_id: "t1".into(),
-            organization_id: Some("o1".into()),
-            enabled: true,
-            models: None,
+            tenant: "t1".into(),
+            organization_ref: Some("o1".into()),
+            active: true,
+            model_limit_raw: None,
         }
     }
 
-    fn lite_project() -> ProjectRow {
-        ProjectRow {
+    fn lite_project() -> ProjectFact {
+        ProjectFact {
             id: "p1".into(),
-            tenant_id: "t1".into(),
-            team_id: Some("tm1".into()),
-            enabled: true,
-            models: None,
+            tenant: "t1".into(),
+            team_ref: Some("tm1".into()),
+            active: true,
+            model_limit_raw: None,
         }
     }
 
-    fn lite_agent() -> AgentRow {
-        AgentRow {
+    fn lite_agent() -> AgentFact {
+        AgentFact {
             id: "a1".into(),
-            tenant_id: "t1".into(),
-            enabled: true,
-            kill_switch: false,
+            tenant: "t1".into(),
+            active: true,
+            stop_switch: None,
         }
     }
 
-    /// 个人密钥的完整新模型行：用户 u1 + 组织 o1 + 两条成员关系。
-    fn lite_rows() -> IdentityRows {
-        IdentityRows {
-            organization: Some(org_row()),
+    fn lite_subject() -> SubjectFacts {
+        SubjectFacts {
             user: Some(lite_user()),
-            org_membership: Some(MembershipRow { enabled: true }),
-            ..IdentityRows::default()
+            team: None,
+            project: None,
+            agent: None,
+            org_membership_records: vec![OrgMembershipFact {
+                organization_ref: "o1".into(),
+                active: true,
+            }],
+            team_membership_records: Vec::new(),
+        }
+    }
+
+    /// 个人密钥的完整新模型事实：用户 u1 + 候选组织 o1 + 组织成员关系记录。
+    fn lite_facts() -> IdentityFacts {
+        IdentityFacts {
+            key: Some(lite_key()),
+            subject: Some(lite_subject()),
+            candidate_organizations: vec![org_fact()],
         }
     }
 
     fn validate_lite(
-        key: VirtualKeyRow,
-        rows: IdentityRows,
+        key: KeyFacts,
+        facts: IdentityFacts,
         now: i64,
     ) -> Result<ResolvedKey, ChainReason> {
-        validate_chain(key, rows, now)
+        validate_chain(key, facts, now)
     }
 
     #[test]
     fn validate_chain_accepts_personal_team_service_account_and_agent_keys() {
-        // 个人密钥：user_id + organization_id。
-        let resolved = validate_lite(lite_key(), lite_rows(), NOW).unwrap();
+        // 个人密钥：user_ref + organization_ref。
+        let resolved = validate_lite(lite_key(), lite_facts(), NOW).unwrap();
         assert_eq!(resolved.subject.id, "u1");
-        assert_eq!(resolved.subject.kind, SubjectKind::Person);
+        assert_eq!(resolved.subject.subject_type, SubjectKind::Person);
         assert_eq!(resolved.organization.id, "o1");
-        assert_eq!(resolved.user_id.as_deref(), Some("u1"));
-        assert_eq!(resolved.team_id, None);
+        assert_eq!(resolved.user_ref.as_deref(), Some("u1"));
+        assert_eq!(resolved.team_ref, None);
 
-        // 团队成员密钥：user_id + team_id + 两条成员关系。
+        // 团队成员密钥：user_ref + team_ref + 两条成员关系。
         let mut key = lite_key();
-        key.team_id = Some("tm1".into());
-        let mut rows = lite_rows();
-        rows.team = Some(lite_team());
-        rows.team_membership = Some(MembershipRow { enabled: true });
-        let resolved = validate_lite(key, rows, NOW).unwrap();
+        key.team_ref = Some("tm1".into());
+        let mut facts = lite_facts();
+        {
+            let subject = facts.subject.as_mut().unwrap();
+            subject.team = Some(lite_team());
+            subject.team_membership_records = vec![TeamMembershipFact {
+                team_ref: "tm1".into(),
+                active: true,
+            }];
+        }
+        let resolved = validate_lite(key, facts, NOW).unwrap();
         assert_eq!(resolved.subject.id, "u1");
-        assert_eq!(resolved.subject.kind, SubjectKind::Person);
+        assert_eq!(resolved.subject.subject_type, SubjectKind::Person);
 
-        // 团队密钥：user_id 为空，归属从团队组织继承。
+        // 团队密钥：user_ref 为空，归属从团队组织继承。
         let mut key = lite_key();
-        key.user_id = None;
-        key.organization_id = None;
-        key.team_id = Some("tm1".into());
-        let mut rows = lite_rows();
-        rows.team = Some(lite_team());
-        rows.user = None;
-        rows.org_membership = None;
-        let resolved = validate_lite(key.clone(), rows.clone(), NOW).unwrap();
+        key.user_ref = None;
+        key.organization_ref = None;
+        key.team_ref = Some("tm1".into());
+        let mut facts = lite_facts();
+        {
+            let subject = facts.subject.as_mut().unwrap();
+            subject.team = Some(lite_team());
+            subject.user = None;
+            subject.org_membership_records.clear();
+        }
+        let resolved = validate_lite(key.clone(), facts.clone(), NOW).unwrap();
         assert_eq!(resolved.subject.id, "tm1");
-        assert_eq!(resolved.subject.kind, SubjectKind::Team);
+        assert_eq!(resolved.subject.subject_type, SubjectKind::Team);
         assert_eq!(resolved.organization.id, "o1");
-        assert_eq!(resolved.team_id.as_deref(), Some("tm1"));
-        assert_eq!(resolved.user_id, None);
+        assert_eq!(resolved.team_ref.as_deref(), Some("tm1"));
+        assert_eq!(resolved.user_ref, None);
 
-        // 服务账号：团队密钥 + is_service_account 标记。
+        // 服务账号：团队密钥 + service_account 标记。
         let mut service = key.clone();
-        service.is_service_account = true;
-        let resolved = validate_lite(service, rows, NOW).unwrap();
-        assert_eq!(resolved.subject.kind, SubjectKind::Team);
+        service.service_account = Some(true);
+        let resolved = validate_lite(service, facts, NOW).unwrap();
+        assert_eq!(resolved.subject.subject_type, SubjectKind::Team);
 
-        // Agent 密钥：agent_id + organization_id，主体取 Agent。
+        // Agent 密钥：agent_ref + organization_ref，主体取 Agent。
         let mut key = lite_key();
-        key.user_id = None;
-        key.agent_id = Some("a1".into());
-        let mut rows = lite_rows();
-        rows.user = None;
-        rows.org_membership = None;
-        rows.agent = Some(lite_agent());
-        let resolved = validate_lite(key, rows, NOW).unwrap();
+        key.user_ref = None;
+        key.agent_ref = Some("a1".into());
+        let mut facts = lite_facts();
+        {
+            let subject = facts.subject.as_mut().unwrap();
+            subject.user = None;
+            subject.org_membership_records.clear();
+            subject.agent = Some(lite_agent());
+        }
+        let resolved = validate_lite(key, facts, NOW).unwrap();
         assert_eq!(resolved.subject.id, "a1");
-        assert_eq!(resolved.subject.kind, SubjectKind::Agent);
-        assert_eq!(resolved.agent_id.as_deref(), Some("a1"));
+        assert_eq!(resolved.subject.subject_type, SubjectKind::Agent);
+        assert_eq!(resolved.agent_ref.as_deref(), Some("a1"));
     }
 
     #[test]
     fn validate_chain_rejects_each_broken_link() {
         // key 自己的状态优先。
         let mut key = lite_key();
-        key.enabled = false;
+        key.active = false;
         assert_eq!(
-            validate_lite(key, lite_rows(), NOW).unwrap_err(),
+            validate_lite(key, lite_facts(), NOW).unwrap_err(),
             ChainReason::KeyDisabled
         );
         let mut key = lite_key();
-        key.expires_at = Some(EXPIRY_UTC.into());
+        key.expiry_raw = Some(EXPIRY_UTC.into());
         assert_eq!(
-            validate_lite(key, lite_rows(), EXPIRY_UNIX).unwrap_err(),
+            validate_lite(key, lite_facts(), EXPIRY_UNIX).unwrap_err(),
             ChainReason::KeyExpired
         );
         let mut key = lite_key();
-        key.expires_at = Some("not-a-timestamp".into());
+        key.expiry_raw = Some("not-a-timestamp".into());
         assert_eq!(
-            validate_lite(key, lite_rows(), NOW).unwrap_err(),
+            validate_lite(key, lite_facts(), NOW).unwrap_err(),
             ChainReason::KeyExpiryInvalid
         );
 
         // 服务账号必须无主人且有团队。
         let mut key = lite_key();
-        key.is_service_account = true;
+        key.service_account = Some(true);
         assert_eq!(
-            validate_lite(key, lite_rows(), NOW).unwrap_err(),
+            validate_lite(key, lite_facts(), NOW).unwrap_err(),
             ChainReason::ServiceAccountInvalid
         );
         let mut key = lite_key();
-        key.user_id = None;
-        key.is_service_account = true;
+        key.user_ref = None;
+        key.service_account = Some(true);
         assert_eq!(
-            validate_lite(key, lite_rows(), NOW).unwrap_err(),
+            validate_lite(key, lite_facts(), NOW).unwrap_err(),
             ChainReason::ServiceAccountInvalid
         );
 
         // 没有任何归属。
         let mut key = lite_key();
-        key.user_id = None;
-        key.organization_id = None;
+        key.user_ref = None;
+        key.organization_ref = None;
         assert_eq!(
-            validate_lite(key, lite_rows(), NOW).unwrap_err(),
+            validate_lite(key, lite_facts(), NOW).unwrap_err(),
             ChainReason::KeyOwnerMissing
         );
 
         // 团队/项目/Agent 缺失或不一致。
         let mut key = lite_key();
-        key.team_id = Some("tm1".into());
+        key.team_ref = Some("tm1".into());
         assert_eq!(
-            validate_lite(key.clone(), lite_rows(), NOW).unwrap_err(),
+            validate_lite(key.clone(), lite_facts(), NOW).unwrap_err(),
             ChainReason::TeamMissing
         );
-        let mut rows = lite_rows();
-        rows.team = Some(lite_team());
+        let mut facts = lite_facts();
+        facts.subject.as_mut().unwrap().team = Some(lite_team());
         let mut project_key = key.clone();
-        project_key.project_id = Some("p1".into());
+        project_key.project_ref = Some("p1".into());
         assert_eq!(
-            validate_lite(project_key.clone(), rows.clone(), NOW).unwrap_err(),
+            validate_lite(project_key.clone(), facts.clone(), NOW).unwrap_err(),
             ChainReason::ProjectMissing
         );
-        let mut rows_with_project = rows.clone();
-        rows_with_project.project = Some(lite_project());
-        let mut wrong_project = rows_with_project.project.clone().unwrap();
-        wrong_project.team_id = Some("other".into());
-        let mut wrong_rows = rows_with_project.clone();
-        wrong_rows.project = Some(wrong_project);
+        let mut facts_with_project = facts.clone();
+        facts_with_project.subject.as_mut().unwrap().project = Some(lite_project());
+        let mut wrong_project = facts_with_project
+            .subject
+            .as_ref()
+            .unwrap()
+            .project
+            .clone()
+            .unwrap();
+        wrong_project.team_ref = Some("other".into());
+        let mut wrong_facts = facts_with_project.clone();
+        wrong_facts.subject.as_mut().unwrap().project = Some(wrong_project);
         assert_eq!(
-            validate_lite(project_key.clone(), wrong_rows, NOW).unwrap_err(),
+            validate_lite(project_key.clone(), wrong_facts, NOW).unwrap_err(),
             ChainReason::ProjectTeamMismatch
         );
         let mut no_team = lite_key();
-        no_team.project_id = Some("p1".into());
-        let mut rows_project_only = lite_rows();
-        rows_project_only.project = Some(lite_project());
+        no_team.project_ref = Some("p1".into());
+        let mut facts_project_only = lite_facts();
+        facts_project_only.subject.as_mut().unwrap().project = Some(lite_project());
         assert_eq!(
-            validate_lite(no_team, rows_project_only, NOW).unwrap_err(),
+            validate_lite(no_team, facts_project_only, NOW).unwrap_err(),
             ChainReason::ProjectTeamMismatch
         );
         let mut agent_key = lite_key();
-        agent_key.user_id = None;
-        agent_key.agent_id = Some("a1".into());
-        let mut rows_no_agent = lite_rows();
-        rows_no_agent.user = None;
-        rows_no_agent.org_membership = None;
+        agent_key.user_ref = None;
+        agent_key.agent_ref = Some("a1".into());
+        let mut facts_no_agent = lite_facts();
+        {
+            let subject = facts_no_agent.subject.as_mut().unwrap();
+            subject.user = None;
+            subject.org_membership_records.clear();
+        }
         assert_eq!(
-            validate_lite(agent_key.clone(), rows_no_agent.clone(), NOW).unwrap_err(),
+            validate_lite(agent_key.clone(), facts_no_agent.clone(), NOW).unwrap_err(),
             ChainReason::AgentMissing
         );
-        rows_no_agent.agent = Some(lite_agent());
+        facts_no_agent.subject.as_mut().unwrap().agent = Some(lite_agent());
 
         // 组织：团队组织与显式组织冲突、有效组织缺失、组织缺行。
         let mut conflict_team = lite_team();
-        conflict_team.organization_id = Some("o2".into());
-        let mut rows_conflict = rows_with_project.clone();
-        rows_conflict.team = Some(conflict_team);
+        conflict_team.organization_ref = Some("o2".into());
+        let mut facts_conflict = facts_with_project.clone();
+        facts_conflict.subject.as_mut().unwrap().team = Some(conflict_team);
         assert_eq!(
-            validate_lite(project_key.clone(), rows_conflict, NOW).unwrap_err(),
+            validate_lite(project_key.clone(), facts_conflict, NOW).unwrap_err(),
             ChainReason::OrganizationTeamMismatch
         );
         let mut no_org = lite_key();
-        no_org.organization_id = None;
-        let mut rows_no_org = lite_rows();
-        rows_no_org.team = Some(lite_team());
-        rows_no_org.team.as_mut().unwrap().organization_id = None;
+        no_org.organization_ref = None;
+        let mut facts_no_org = lite_facts();
+        {
+            let subject = facts_no_org.subject.as_mut().unwrap();
+            subject.team = Some(lite_team());
+            subject.team.as_mut().unwrap().organization_ref = None;
+        }
         assert_eq!(
-            validate_lite(no_org, rows_no_org, NOW).unwrap_err(),
+            validate_lite(no_org, facts_no_org, NOW).unwrap_err(),
             ChainReason::OrganizationMissing
         );
 
         // 用户：缺行、禁用、状态 disabled。
-        let mut rows = lite_rows();
-        rows.user = None;
+        let mut facts = lite_facts();
+        facts.subject.as_mut().unwrap().user = None;
         assert_eq!(
-            validate_lite(lite_key(), rows, NOW).unwrap_err(),
+            validate_lite(lite_key(), facts, NOW).unwrap_err(),
             ChainReason::UserMissing
         );
-        let mut rows = lite_rows();
-        rows.user.as_mut().unwrap().enabled = false;
+        let mut facts = lite_facts();
+        facts
+            .subject
+            .as_mut()
+            .unwrap()
+            .user
+            .as_mut()
+            .unwrap()
+            .active = false;
         assert_eq!(
-            validate_lite(lite_key(), rows, NOW).unwrap_err(),
+            validate_lite(lite_key(), facts, NOW).unwrap_err(),
             ChainReason::UserDisabled
         );
-        let mut rows = lite_rows();
-        rows.user.as_mut().unwrap().status = "disabled".into();
+        let mut facts = lite_facts();
+        facts
+            .subject
+            .as_mut()
+            .unwrap()
+            .user
+            .as_mut()
+            .unwrap()
+            .account_state_raw = "disabled".into();
         assert_eq!(
-            validate_lite(lite_key(), rows, NOW).unwrap_err(),
+            validate_lite(lite_key(), facts, NOW).unwrap_err(),
             ChainReason::UserDisabled
         );
 
         // 用户成员关系：组织、团队。
-        let mut rows = lite_rows();
-        rows.org_membership = None;
+        let mut facts = lite_facts();
+        facts
+            .subject
+            .as_mut()
+            .unwrap()
+            .org_membership_records
+            .clear();
         assert_eq!(
-            validate_lite(lite_key(), rows, NOW).unwrap_err(),
+            validate_lite(lite_key(), facts, NOW).unwrap_err(),
             ChainReason::OrgMemberMissing
         );
-        let mut rows = lite_rows();
-        rows.org_membership = Some(MembershipRow { enabled: false });
+        let mut facts = lite_facts();
+        facts.subject.as_mut().unwrap().org_membership_records[0].active = false;
         assert_eq!(
-            validate_lite(lite_key(), rows, NOW).unwrap_err(),
+            validate_lite(lite_key(), facts, NOW).unwrap_err(),
             ChainReason::OrgMemberDisabled
         );
         let mut team_key = lite_key();
-        team_key.team_id = Some("tm1".into());
-        let mut rows = lite_rows();
-        rows.team = Some(lite_team());
+        team_key.team_ref = Some("tm1".into());
+        let mut facts = lite_facts();
+        facts.subject.as_mut().unwrap().team = Some(lite_team());
         assert_eq!(
-            validate_lite(team_key.clone(), rows.clone(), NOW).unwrap_err(),
+            validate_lite(team_key.clone(), facts.clone(), NOW).unwrap_err(),
             ChainReason::TeamMemberMissing
         );
-        rows.team_membership = Some(MembershipRow { enabled: false });
+        facts
+            .subject
+            .as_mut()
+            .unwrap()
+            .team_membership_records
+            .push(TeamMembershipFact {
+                team_ref: "tm1".into(),
+                active: false,
+            });
         assert_eq!(
-            validate_lite(team_key.clone(), rows, NOW).unwrap_err(),
+            validate_lite(team_key.clone(), facts, NOW).unwrap_err(),
             ChainReason::TeamMemberDisabled
         );
 
         // 启用标志：团队、项目、Agent、组织。
-        let mut rows = lite_rows();
-        rows.team = Some(lite_team());
-        rows.team_membership = Some(MembershipRow { enabled: true });
-        rows.team.as_mut().unwrap().enabled = false;
+        let mut facts = lite_facts();
+        {
+            let subject = facts.subject.as_mut().unwrap();
+            subject.team = Some(lite_team());
+            subject.team_membership_records = vec![TeamMembershipFact {
+                team_ref: "tm1".into(),
+                active: true,
+            }];
+            subject.team.as_mut().unwrap().active = false;
+        }
         assert_eq!(
-            validate_lite(team_key.clone(), rows, NOW).unwrap_err(),
+            validate_lite(team_key.clone(), facts, NOW).unwrap_err(),
             ChainReason::TeamDisabled
         );
-        let mut rows = lite_rows();
-        rows.team = Some(lite_team());
-        rows.team_membership = Some(MembershipRow { enabled: true });
-        rows.project = Some(lite_project());
-        rows.project.as_mut().unwrap().enabled = false;
+        let mut facts = lite_facts();
+        {
+            let subject = facts.subject.as_mut().unwrap();
+            subject.team = Some(lite_team());
+            subject.team_membership_records = vec![TeamMembershipFact {
+                team_ref: "tm1".into(),
+                active: true,
+            }];
+            subject.project = Some(lite_project());
+            subject.project.as_mut().unwrap().active = false;
+        }
         let mut key = team_key.clone();
-        key.project_id = Some("p1".into());
+        key.project_ref = Some("p1".into());
         assert_eq!(
-            validate_lite(key, rows, NOW).unwrap_err(),
+            validate_lite(key, facts, NOW).unwrap_err(),
             ChainReason::ProjectDisabled
         );
-        let mut rows = rows_no_agent;
-        rows.agent.as_mut().unwrap().enabled = false;
+        let mut facts = facts_no_agent;
+        facts
+            .subject
+            .as_mut()
+            .unwrap()
+            .agent
+            .as_mut()
+            .unwrap()
+            .active = false;
         assert_eq!(
-            validate_lite(agent_key.clone(), rows, NOW).unwrap_err(),
+            validate_lite(agent_key.clone(), facts, NOW).unwrap_err(),
             ChainReason::AgentDisabled
         );
-        let mut rows = lite_rows();
-        rows.user = None;
-        rows.org_membership = None;
-        rows.agent = Some(lite_agent());
-        rows.agent.as_mut().unwrap().kill_switch = true;
+        let mut facts = lite_facts();
+        {
+            let subject = facts.subject.as_mut().unwrap();
+            subject.user = None;
+            subject.org_membership_records.clear();
+            subject.agent = Some(lite_agent());
+            subject.agent.as_mut().unwrap().stop_switch = Some(true);
+        }
         let mut agent_key = lite_key();
-        agent_key.user_id = None;
-        agent_key.agent_id = Some("a1".into());
+        agent_key.user_ref = None;
+        agent_key.agent_ref = Some("a1".into());
         assert_eq!(
-            validate_lite(agent_key, rows, NOW).unwrap_err(),
+            validate_lite(agent_key, facts, NOW).unwrap_err(),
             ChainReason::AgentDisabled
         );
-        let mut rows = lite_rows();
-        rows.organization.as_mut().unwrap().enabled = false;
+        let mut facts = lite_facts();
+        facts.candidate_organizations[0].active = false;
         assert_eq!(
-            validate_lite(lite_key(), rows, NOW).unwrap_err(),
+            validate_lite(lite_key(), facts, NOW).unwrap_err(),
             ChainReason::OrganizationDisabled
         );
     }
@@ -897,17 +997,20 @@ mod tests {
     fn validate_chain_rejects_service_account_with_agent() {
         // #281 确认 A：服务账号只能归团队（可带项目），不能同时带 Agent。
         let mut key = lite_key();
-        key.user_id = None;
-        key.team_id = Some("tm1".into());
-        key.agent_id = Some("a1".into());
-        key.is_service_account = true;
-        let mut rows = lite_rows();
-        rows.user = None;
-        rows.org_membership = None;
-        rows.team = Some(lite_team());
-        rows.agent = Some(lite_agent());
+        key.user_ref = None;
+        key.team_ref = Some("tm1".into());
+        key.agent_ref = Some("a1".into());
+        key.service_account = Some(true);
+        let mut facts = lite_facts();
+        {
+            let subject = facts.subject.as_mut().unwrap();
+            subject.user = None;
+            subject.org_membership_records.clear();
+            subject.team = Some(lite_team());
+            subject.agent = Some(lite_agent());
+        }
         assert_eq!(
-            validate_lite(key, rows, NOW).unwrap_err(),
+            validate_lite(key, facts, NOW).unwrap_err(),
             ChainReason::ServiceAccountInvalid
         );
     }
@@ -915,10 +1018,10 @@ mod tests {
     #[test]
     fn validate_chain_rejects_unknown_organization_kind() {
         for kind in ["Internal", "partner", ""] {
-            let mut rows = lite_rows();
-            rows.organization.as_mut().unwrap().kind = kind.into();
+            let mut facts = lite_facts();
+            facts.candidate_organizations[0].org_type_raw = kind.into();
             assert_eq!(
-                validate_lite(lite_key(), rows, NOW).unwrap_err(),
+                validate_lite(lite_key(), facts, NOW).unwrap_err(),
                 ChainReason::OrganizationKindInvalid,
                 "kind={kind:?}"
             );
@@ -927,49 +1030,73 @@ mod tests {
 
     #[test]
     fn validate_chain_checks_tenant_across_every_row() {
-        for mutate in [
-            |rows: &mut IdentityRows| rows.organization.as_mut().unwrap().tenant_id = "t2".into(),
-            |rows: &mut IdentityRows| rows.user.as_mut().unwrap().tenant_id = "t2".into(),
-        ] {
-            let mut rows = lite_rows();
-            mutate(&mut rows);
-            assert_eq!(
-                validate_lite(lite_key(), rows, NOW).unwrap_err(),
-                ChainReason::TenantMismatch
-            );
-        }
-        // 团队、项目、Agent 行同理。
-        let mut key = lite_key();
-        key.team_id = Some("tm1".into());
-        key.project_id = Some("p1".into());
-        let mut rows = lite_rows();
-        rows.team = Some(lite_team());
-        rows.team_membership = Some(MembershipRow { enabled: true });
-        rows.project = Some(lite_project());
-        rows.team.as_mut().unwrap().tenant_id = "t2".into();
+        let mut facts = lite_facts();
+        facts.candidate_organizations[0].tenant = "t2".into();
         assert_eq!(
-            validate_lite(key.clone(), rows.clone(), NOW).unwrap_err(),
+            validate_lite(lite_key(), facts, NOW).unwrap_err(),
             ChainReason::TenantMismatch
         );
-        let mut rows = lite_rows();
-        rows.team = Some(lite_team());
-        rows.team_membership = Some(MembershipRow { enabled: true });
-        rows.project = Some(lite_project());
-        rows.project.as_mut().unwrap().tenant_id = "t2".into();
+        let mut facts = lite_facts();
+        facts
+            .subject
+            .as_mut()
+            .unwrap()
+            .user
+            .as_mut()
+            .unwrap()
+            .tenant = "t2".into();
         assert_eq!(
-            validate_lite(key, rows, NOW).unwrap_err(),
+            validate_lite(lite_key(), facts, NOW).unwrap_err(),
+            ChainReason::TenantMismatch
+        );
+
+        // 团队、项目、Agent 同理。
+        let mut key = lite_key();
+        key.team_ref = Some("tm1".into());
+        key.project_ref = Some("p1".into());
+        let mut facts = lite_facts();
+        {
+            let subject = facts.subject.as_mut().unwrap();
+            subject.team = Some(lite_team());
+            subject.team_membership_records = vec![TeamMembershipFact {
+                team_ref: "tm1".into(),
+                active: true,
+            }];
+            subject.project = Some(lite_project());
+            subject.team.as_mut().unwrap().tenant = "t2".into();
+        }
+        assert_eq!(
+            validate_lite(key.clone(), facts.clone(), NOW).unwrap_err(),
+            ChainReason::TenantMismatch
+        );
+        let mut facts = lite_facts();
+        {
+            let subject = facts.subject.as_mut().unwrap();
+            subject.team = Some(lite_team());
+            subject.team_membership_records = vec![TeamMembershipFact {
+                team_ref: "tm1".into(),
+                active: true,
+            }];
+            subject.project = Some(lite_project());
+            subject.project.as_mut().unwrap().tenant = "t2".into();
+        }
+        assert_eq!(
+            validate_lite(key, facts, NOW).unwrap_err(),
             ChainReason::TenantMismatch
         );
         let mut agent_key = lite_key();
-        agent_key.user_id = None;
-        agent_key.agent_id = Some("a1".into());
-        let mut rows = lite_rows();
-        rows.user = None;
-        rows.org_membership = None;
-        rows.agent = Some(lite_agent());
-        rows.agent.as_mut().unwrap().tenant_id = "t2".into();
+        agent_key.user_ref = None;
+        agent_key.agent_ref = Some("a1".into());
+        let mut facts = lite_facts();
+        {
+            let subject = facts.subject.as_mut().unwrap();
+            subject.user = None;
+            subject.org_membership_records.clear();
+            subject.agent = Some(lite_agent());
+            subject.agent.as_mut().unwrap().tenant = "t2".into();
+        }
         assert_eq!(
-            validate_lite(agent_key, rows, NOW).unwrap_err(),
+            validate_lite(agent_key, facts, NOW).unwrap_err(),
             ChainReason::TenantMismatch
         );
     }
@@ -978,29 +1105,26 @@ mod tests {
 
     #[derive(Default)]
     struct FakeStore {
-        rows: IdentityRows,
+        facts: IdentityFacts,
         fail: bool,
     }
 
     impl FakeStore {
         fn healthy() -> Self {
             Self {
-                rows: IdentityRows {
-                    key: Some(lite_key()),
-                    ..lite_rows()
-                },
+                facts: lite_facts(),
                 fail: false,
             }
         }
     }
 
     impl KeyStore for FakeStore {
-        fn load<'a>(&'a self, _key_hash: &'a str) -> StoreFuture<'a, IdentityRows> {
+        fn load<'a>(&'a self, _query_digest: &'a str) -> StoreFuture<'a, IdentityFacts> {
             Box::pin(async move {
                 if self.fail {
                     return Err(StoreUnavailable);
                 }
-                Ok(self.rows.clone())
+                Ok(self.facts.clone())
             })
         }
     }
@@ -1017,7 +1141,7 @@ mod tests {
     #[tokio::test]
     async fn resolver_returns_none_when_key_is_absent() {
         let mut store = FakeStore::healthy();
-        store.rows.key = None;
+        store.facts.key = None;
         let resolver = KeyResolver::new(store);
         assert_eq!(resolver.resolve(b"plain").await.unwrap(), None);
     }
@@ -1025,9 +1149,9 @@ mod tests {
     #[tokio::test]
     async fn resolver_returns_none_when_stored_hash_differs() {
         let mut store = FakeStore::healthy();
-        // 存储返回的 key 行哈希与查询用的哈希不一致：常量时间复核必须拒绝。
-        if let Some(key) = store.rows.key.as_mut() {
-            key.key_hash = key_hash(b"someone-else");
+        // 存储返回的密钥段摘要与查询用的摘要不一致：常量时间复核必须拒绝。
+        if let Some(key) = store.facts.key.as_mut() {
+            key.query_digest = query_digest(b"someone-else");
         }
         let resolver = KeyResolver::new(store);
         assert_eq!(resolver.resolve(b"plain").await.unwrap(), None);
@@ -1036,8 +1160,14 @@ mod tests {
     #[tokio::test]
     async fn resolver_fails_closed_when_organization_or_user_is_missing() {
         let mut no_user = FakeStore::healthy();
-        no_user.rows.user = None;
-        no_user.rows.org_membership = None;
+        no_user.facts.subject.as_mut().unwrap().user = None;
+        no_user
+            .facts
+            .subject
+            .as_mut()
+            .unwrap()
+            .org_membership_records
+            .clear();
         let resolver = KeyResolver::new(no_user);
         assert_eq!(
             resolver.resolve(b"plain").await.unwrap_err(),
@@ -1045,7 +1175,7 @@ mod tests {
         );
 
         let mut no_org = FakeStore::healthy();
-        no_org.rows.organization = None;
+        no_org.facts.candidate_organizations.clear();
         let resolver = KeyResolver::new(no_org);
         assert_eq!(
             resolver.resolve(b"plain").await.unwrap_err(),
@@ -1057,7 +1187,7 @@ mod tests {
     async fn resolver_fails_closed_for_an_expired_key_on_the_wall_clock() {
         // 解析器里取的是真实时钟；2000 年早就过了。到期判定经 resolve 真的走得到。
         let mut store = FakeStore::healthy();
-        store.rows.key = Some(key_expiring_at("2000-01-01T00:00:00Z"));
+        store.facts.key = Some(key_expiring_at("2000-01-01T00:00:00Z"));
         let resolver = KeyResolver::new(store);
         assert_eq!(
             resolver.resolve(b"plain").await.unwrap_err(),
@@ -1135,3 +1265,8 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod test_support;
+#[cfg(test)]
+mod tests_284;

@@ -4,12 +4,12 @@ use crate::identity::{Organization, Subject, VirtualKey};
 fn key_with(project: Option<&str>, application: Option<&str>, tool: Option<&str>) -> VirtualKey {
     VirtualKey {
         id: "k1".into(),
-        tenant_id: "t1".into(),
-        enabled: true,
-        default_project_id: project.map(str::to_string),
-        default_application_id: application.map(str::to_string),
-        default_tool_id: tool.map(str::to_string),
-        allowed_models: None,
+        tenant: "t1".into(),
+        active: true,
+        default_project_ref: project.map(str::to_string),
+        default_application_ref: application.map(str::to_string),
+        default_tool_ref: tool.map(str::to_string),
+        model_allowlist: None,
     }
 }
 
@@ -18,25 +18,25 @@ fn resolved() -> ResolvedKey {
         key: key_with(Some("proj-key"), Some("app-key"), Some("tool-key")),
         subject: Subject {
             id: "u1".into(),
-            tenant_id: "t1".into(),
-            kind: SubjectKind::Person,
-            org_id: "o1".into(),
-            enabled: true,
+            tenant: "t1".into(),
+            subject_type: SubjectKind::Person,
+            organization_ref: "o1".into(),
+            active: true,
         },
         organization: Organization {
             id: "o1".into(),
-            tenant_id: "t1".into(),
-            kind: OrgKind::Internal,
-            enabled: true,
+            tenant: "t1".into(),
+            org_type: OrgKind::Internal,
+            active: true,
         },
-        user_id: Some("u1".into()),
-        team_id: None,
-        project_id: None,
-        agent_id: None,
+        user_ref: Some("u1".into()),
+        team_ref: None,
+        project_ref: None,
+        agent_ref: None,
         key_type: KeyType::Personal,
-        org_models: None,
-        team_models: None,
-        project_models: None,
+        organization_model_limit: None,
+        team_model_limit: None,
+        project_model_limit: None,
     }
 }
 

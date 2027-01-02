@@ -21,8 +21,19 @@ use axum::{
 };
 use subtle::ConstantTimeEq;
 
-use crate::identity::{IdentityError, IdentityFailure, ResolvedKey, VirtualKeyResolver};
+use crate::identity::{
+    IdentityError, IdentityFailure, ResolvedKey, StoreUnavailable, VirtualKeyResolver,
+};
 use crate::secret::SecretString;
+
+// 保留 `StoreUnavailable → IdentityError::StoreUnavailable` 的转换。
+// 语义层生产代码不得出现 SQL 关键字 `FROM`（AC-1 检索口径，见 docs/design/284-语义与存储各管各的.md），
+// 因此转换实现放在读取错误类别的入口模块，不放进 `identity/mod.rs`。
+impl From<StoreUnavailable> for IdentityError {
+    fn from(_: StoreUnavailable) -> Self {
+        Self::StoreUnavailable
+    }
+}
 
 /// 契约 contracts/http.md「网关 token 无效」响应体。
 pub const AUTH_ERROR_BODY: &str =

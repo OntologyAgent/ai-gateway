@@ -878,27 +878,33 @@ class UserTimelineScopeTests(UserDirectoryBase):
             self.assertEqual(body["user"]["id"], "u-a1")
             self.assertEqual({item["id"] for item in body["keys"]}, {"k-a1", "k-a2"})
 
-        # cost_admin：没有 usage.events.read，不返回用量，但变更/认证正常且页面 200
+        # cost_admin：#480 起时间线按审计分类裁剪（仅价格与配额类），且无认证事件与用量事件；
+        # 本用例插入的变更均为 permission 分类，故时间线为空且页面 200。
         cost = self._new_internal_account("perm-cost", "cost_admin")
         self.use_account(cost, "internal")
         cost_detail = await self.client.get("/api/users/u-a1")
         self.assertEqual(cost_detail.status_code, 200, cost_detail.text)
         cost_timeline = cost_detail.json()["timeline"]
         self.assertNotIn("usage", self._sources(cost_timeline))
-        self.assertEqual(len(cost_timeline), 20)
-        self.assertIn("change", self._sources(cost_timeline))
-        self.assertIn("auth", self._sources(cost_timeline))
+        self.assertNotIn("auth", self._sources(cost_timeline))
+        self.assertEqual(
+            [e for e in cost_timeline if e.get("source") == "change" and e.get("category") == "permission"],
+            [],
+            "cost_admin 只能看到价格与配额类审计事件",
+        )
         self._assert_desc(self, cost_timeline)
 
-        # 运维（不受限）行为不变：跨组织 scope 与空 scope 的变更都返回，用量也返回
+        # 运维：#480 起时间线仅配置类与重载类，且不再返回认证事件；用量事件仍按 usage.events.read 返回
         ops = self._new_internal_account("perm-ops", "ops")
         self.use_account(ops, "internal")
         ops_detail = await self.client.get("/api/users/u-a1")
         self.assertEqual(ops_detail.status_code, 200, ops_detail.text)
         ops_timeline = ops_detail.json()["timeline"]
-        change_ids = {item["change_id"] for item in ops_timeline if item["source"] == "change"}
-        self.assertIn("c-perm-b", change_ids)
-        self.assertIn("c-perm-null-scope", change_ids)
+        self.assertNotIn("auth", self._sources(ops_timeline))
+        ops_changes = [e for e in ops_timeline if e.get("source") == "change"]
+        self.assertTrue(all(e.get("category") in ("config", "reload") for e in ops_changes), ops_changes)
+        self.assertNotIn("c-perm-b", {e.get("change_id") for e in ops_changes})
+        self.assertNotIn("c-perm-null-scope", {e.get("change_id") for e in ops_changes})
         self.assertIn("usage", self._sources(ops_timeline))
 
     # ── AC-3：项目范围与缺列失败关闭 ───────────────────────────────────────

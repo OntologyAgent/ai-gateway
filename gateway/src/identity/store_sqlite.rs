@@ -8,28 +8,34 @@
 
 use std::fmt;
 use std::path::Path;
+use std::time::Duration;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow};
 use sqlx::{Row, SqlitePool};
 
 use super::port::{
-    AgentRow, IdentityRows, KeyStore, MembershipRow, OrganizationRow, ProjectRow, StoreFuture,
-    StoreUnavailable, TeamRow, UserRow, VirtualKeyRow,
+    AgentFact, IdentityFacts, KeyFacts, KeyStore, OrgMembershipFact, OrganizationFact, ProjectFact,
+    StoreFuture, StoreUnavailable, SubjectFacts, TeamFact, TeamMembershipFact, UserFact,
 };
 use super::KeyResolver;
 use crate::schema::OptionalColumns;
 
-/// 启动阶段的失败：库打不开、读不出来，或缺表 / 缺列。
+/// 探测连接显式忙等待超时：与 sqlx 默认值及 `schema.rs` 探针一致。
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 启动阶段的失败：库打不开、读不出来，或缺必需表 / 缺必需列。
 ///
-/// 文案只含**本适配器自己的变量名**与表名，不含路径。
+/// 文案只含**本适配器自己的变量名**与静态表名/列名，不含路径或底层错误原文。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SqliteStartupError {
-    /// 连接建不起来：文件不存在、不是 SQLite、无权限。
+    /// 连接建不起来：路径不存在、是目录、无权限。
     Open,
-    /// 连接建起来了但读不出来。
+    /// 连接建起来了但读不出来：锁等待超时、损坏或截断、非有效 SQLite、IO 或只读异常、WAL 缺旁路。
     Unreadable,
-    /// 能读，但缺表或缺列。
-    Schema(&'static str),
+    /// 能读，但缺必需表。
+    MissingTable(&'static str),
+    /// 能读，但缺必需列。
+    MissingColumn(&'static str, &'static str),
 }
 
 impl fmt::Display for SqliteStartupError {
@@ -39,17 +45,21 @@ impl fmt::Display for SqliteStartupError {
                 "GATEWAY_KEYS_SQLITE_PATH cannot be opened as a read-only SQLite database",
             ),
             Self::Unreadable => f.write_str(
-                "GATEWAY_KEYS_SQLITE_PATH cannot be read by a read-only connection (for a WAL database this usually means the -wal/-shm files are absent and the directory is not writable)",
+                "GATEWAY_KEYS_SQLITE_PATH cannot be read by a read-only connection (the database may be locked, corrupted or truncated, may not be a valid SQLite database, or a read failed with an I/O or read-only error; for a WAL database this also happens when the -wal/-shm files are absent and the directory is not writable)",
             ),
-            Self::Schema(table) => write!(
+            Self::MissingTable(table) => write!(
                 f,
-                "GATEWAY_KEYS_SQLITE_PATH is missing a required table or column in `{table}`"
+                "GATEWAY_KEYS_SQLITE_PATH is missing a required table `{table}`"
+            ),
+            Self::MissingColumn(table, column) => write!(
+                f,
+                "GATEWAY_KEYS_SQLITE_PATH is missing a required column `{table}.{column}`"
             ),
         }
     }
 }
 
-/// 启动探测：每张必需表各做一次零行查询。缺表或缺列 → [`SqliteStartupError::Schema`]。
+/// 启动探测：每张必需表各做一次零行查询；失败后复核结构元数据归类（见 [`SqliteKeyStore::probe_schema`]）。
 const REQUIRED_QUERIES: [(&str, &str); 8] = [
     (
         "virtual_keys",
@@ -179,7 +189,8 @@ impl SqliteKeyStore {
         let options = SqliteConnectOptions::new()
             .filename(path)
             .read_only(true)
-            .create_if_missing(false);
+            .create_if_missing(false)
+            .busy_timeout(BUSY_TIMEOUT);
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
             .connect_with(options)
@@ -191,9 +202,79 @@ impl SqliteKeyStore {
         })
     }
 
-    /// 可选列探测，逐列各探一次零行查询。缺列不报错。
-    pub async fn probe_optional_columns(&mut self) {
+    /// 读取表的列名元数据；元数据本身读不出来（锁、损坏、虚拟表构造失败等）归读不出来。
+    async fn table_columns(&self, table: &str) -> Result<Vec<String>, SqliteStartupError> {
+        sqlx::query_scalar::<_, String>("SELECT name FROM pragma_table_info(?1)")
+            .bind(table)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|_| SqliteStartupError::Unreadable)
+    }
+
+    /// 必需表探测失败后的结构复核：不解析驱动错误文案，只认只读元数据。
+    ///
+    /// 返回 `Ok(None)` 表示元数据齐全（探测失败仍归读不出来）；元数据查询本身失败也归读不出来。
+    async fn required_metadata_problem(
+        &self,
+        table: &'static str,
+    ) -> Result<Option<SqliteStartupError>, ()> {
+        let exists = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        )
+        .bind(table)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|_| ())?
+            > 0;
+        if !exists {
+            return Ok(Some(SqliteStartupError::MissingTable(table)));
+        }
+        let present = self.table_columns(table).await.map_err(|_| ())?;
+        let declared = REQUIRED_TABLES
+            .iter()
+            .find(|entry| entry.name == table)
+            .ok_or(())?;
+        for column in declared.columns {
+            if !present.iter().any(|name| name == *column) {
+                return Ok(Some(SqliteStartupError::MissingColumn(table, column)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// 元数据确认列存在时跑一次零行查询：查询失败是读错误，不能当作缺列吞掉。
+    async fn optional_column_available(
+        &self,
+        table: &'static str,
+        column: &'static str,
+        metadata_columns: &[String],
+    ) -> Result<bool, SqliteStartupError> {
+        if !metadata_columns.iter().any(|name| name == column) {
+            return Ok(false);
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {column} FROM {table} LIMIT 0"
+        )))
+        .fetch_optional(&self.pool)
+        .await
+        .map(|_| true)
+        .map_err(|_| SqliteStartupError::Unreadable)
+    }
+
+    async fn probe_table_optional_column(
+        &self,
+        table: &'static str,
+        column: &'static str,
+    ) -> Result<bool, SqliteStartupError> {
+        let metadata_columns = self.table_columns(table).await?;
+        self.optional_column_available(table, column, &metadata_columns)
+            .await
+    }
+
+    /// 可选列探测：真缺可选列仍按缺席（旧库兼容）；元数据不可读或列存在但查询失败归读不出来并启动失败。
+    pub async fn probe_optional_columns(&mut self) -> Result<(), SqliteStartupError> {
         let mut columns = OptionalColumns::default();
+        let key_metadata = self.table_columns("virtual_keys").await?;
         let slots = [
             &mut columns.default_project_id,
             &mut columns.default_application_id,
@@ -203,40 +284,38 @@ impl SqliteKeyStore {
             &mut columns.blocked,
         ];
         for (slot, (column, _)) in slots.into_iter().zip(OPTIONAL_KEY_COLUMNS.iter()) {
-            let exists = sqlx::query(sqlx::AssertSqlSafe(format!(
-                "SELECT {column} FROM virtual_keys LIMIT 0"
-            )))
-            .fetch_optional(&self.pool)
-            .await
-            .is_ok();
-            *slot = exists;
+            *slot = self
+                .optional_column_available("virtual_keys", column, &key_metadata)
+                .await?;
         }
-        columns.team_models = sqlx::query("SELECT models FROM teams LIMIT 0")
-            .fetch_optional(&self.pool)
-            .await
-            .is_ok();
-        columns.project_models = sqlx::query("SELECT models FROM projects LIMIT 0")
-            .fetch_optional(&self.pool)
-            .await
-            .is_ok();
-        columns.org_models = sqlx::query("SELECT models FROM organizations LIMIT 0")
-            .fetch_optional(&self.pool)
-            .await
-            .is_ok();
+        columns.team_models = self.probe_table_optional_column("teams", "models").await?;
+        columns.project_models = self
+            .probe_table_optional_column("projects", "models")
+            .await?;
+        columns.org_models = self
+            .probe_table_optional_column("organizations", "models")
+            .await?;
         self.optional_columns = columns;
+        Ok(())
     }
 
     /// 启动探测：先确认库能读，再逐表零行查询确认表与必需列齐全。
+    ///
+    /// 逐表查询失败后按只读结构元数据复核归类：元数据不可读或齐全仍失败归读不出来；
+    /// 确认缺表/缺列才报结构不对并点第一个缺失项，不解析驱动错误文案。
     pub async fn probe_schema(&self) -> Result<(), SqliteStartupError> {
         sqlx::query("SELECT count(*) FROM sqlite_master")
             .fetch_optional(&self.pool)
             .await
             .map_err(|_| SqliteStartupError::Unreadable)?;
         for (table, sql) in REQUIRED_QUERIES {
-            sqlx::query(sql)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|_| SqliteStartupError::Schema(table))?;
+            if sqlx::query(sql).fetch_optional(&self.pool).await.is_ok() {
+                continue;
+            }
+            match self.required_metadata_problem(table).await {
+                Ok(Some(problem)) => return Err(problem),
+                Ok(None) | Err(()) => return Err(SqliteStartupError::Unreadable),
+            }
         }
         Ok(())
     }
@@ -273,13 +352,16 @@ fn optional_text(row: &SqliteRow, column: &str) -> Result<Option<String>, StoreU
     }
 }
 
-/// 新模型的关联行：按 key 上已有的归属列逐项读取，缺表/读失败都算存储不可用（失败关闭）。
-async fn load_lite_rows(
+/// 按密钥声明的归属引用逐项取回主体事实、候选组织与成员关系记录。
+///
+/// 只做取数：不预选有效组织、不判断成员关系是否必需、不对空值或可缺列折叠业务默认。
+/// 必需列缺失或为空按存储不可用失败关闭；可缺列或可空标志只交回无值。
+async fn load_subject_facts(
     pool: &SqlitePool,
-    key: &VirtualKeyRow,
+    key: &KeyFacts,
     columns: OptionalColumns,
-) -> Result<IdentityRows, StoreUnavailable> {
-    let team = match key.team_id.as_deref() {
+) -> Result<IdentityFacts, StoreUnavailable> {
+    let team = match key.team_ref.as_deref() {
         Some(id) => {
             let sql = if columns.team_models {
                 "SELECT id, tenant_id, organization_id, enabled, models FROM teams WHERE id = ?1"
@@ -292,19 +374,19 @@ async fn load_lite_rows(
                 .await
                 .map_err(|_| StoreUnavailable)?
                 .map(|row| {
-                    Ok::<TeamRow, StoreUnavailable>(TeamRow {
+                    Ok::<TeamFact, StoreUnavailable>(TeamFact {
                         id: required(text(&row, "id")?)?,
-                        tenant_id: required(text(&row, "tenant_id")?)?,
-                        organization_id: text(&row, "organization_id")?,
-                        enabled: required(flag(&row, "enabled")?)?,
-                        models: optional_text(&row, "models")?,
+                        tenant: required(text(&row, "tenant_id")?)?,
+                        organization_ref: text(&row, "organization_id")?,
+                        active: required(flag(&row, "enabled")?)?,
+                        model_limit_raw: optional_text(&row, "models")?,
                     })
                 })
                 .transpose()?
         }
         None => None,
     };
-    let project = match key.project_id.as_deref() {
+    let project = match key.project_ref.as_deref() {
         Some(id) => {
             let sql = if columns.project_models {
                 "SELECT id, tenant_id, team_id, enabled, models FROM projects WHERE id = ?1"
@@ -317,36 +399,36 @@ async fn load_lite_rows(
                 .await
                 .map_err(|_| StoreUnavailable)?
                 .map(|row| {
-                    Ok::<ProjectRow, StoreUnavailable>(ProjectRow {
+                    Ok::<ProjectFact, StoreUnavailable>(ProjectFact {
                         id: required(text(&row, "id")?)?,
-                        tenant_id: required(text(&row, "tenant_id")?)?,
-                        team_id: text(&row, "team_id")?,
-                        enabled: required(flag(&row, "enabled")?)?,
-                        models: optional_text(&row, "models")?,
+                        tenant: required(text(&row, "tenant_id")?)?,
+                        team_ref: text(&row, "team_id")?,
+                        active: required(flag(&row, "enabled")?)?,
+                        model_limit_raw: optional_text(&row, "models")?,
                     })
                 })
                 .transpose()?
         }
         None => None,
     };
-    let user = match key.user_id.as_deref() {
+    let user = match key.user_ref.as_deref() {
         Some(id) => sqlx::query("SELECT id, tenant_id, enabled, status FROM users WHERE id = ?1")
             .bind(id)
             .fetch_optional(pool)
             .await
             .map_err(|_| StoreUnavailable)?
             .map(|row| {
-                Ok::<UserRow, StoreUnavailable>(UserRow {
+                Ok::<UserFact, StoreUnavailable>(UserFact {
                     id: required(text(&row, "id")?)?,
-                    tenant_id: required(text(&row, "tenant_id")?)?,
-                    enabled: required(flag(&row, "enabled")?)?,
-                    status: required(text(&row, "status")?)?,
+                    tenant: required(text(&row, "tenant_id")?)?,
+                    active: required(flag(&row, "enabled")?)?,
+                    account_state_raw: required(text(&row, "status")?)?,
                 })
             })
             .transpose()?,
         None => None,
     };
-    let agent = match key.agent_id.as_deref() {
+    let agent = match key.agent_ref.as_deref() {
         Some(id) => {
             sqlx::query("SELECT id, tenant_id, enabled, kill_switch FROM agents WHERE id = ?1")
                 .bind(id)
@@ -354,127 +436,148 @@ async fn load_lite_rows(
                 .await
                 .map_err(|_| StoreUnavailable)?
                 .map(|row| {
-                    Ok::<AgentRow, StoreUnavailable>(AgentRow {
+                    Ok::<AgentFact, StoreUnavailable>(AgentFact {
                         id: required(text(&row, "id")?)?,
-                        tenant_id: required(text(&row, "tenant_id")?)?,
-                        enabled: required(flag(&row, "enabled")?)?,
-                        kill_switch: flag(&row, "kill_switch")?.unwrap_or(false),
+                        tenant: required(text(&row, "tenant_id")?)?,
+                        active: required(flag(&row, "enabled")?)?,
+                        stop_switch: flag(&row, "kill_switch")?,
                     })
                 })
                 .transpose()?
         }
         None => None,
     };
-    let effective_org = key
-        .organization_id
-        .clone()
-        .or_else(|| team.as_ref().and_then(|t| t.organization_id.clone()));
-    let organization = match effective_org.as_deref() {
-        Some(id) => {
-            let sql = if columns.org_models {
-                "SELECT id, tenant_id, kind, enabled, models FROM organizations WHERE id = ?1"
-            } else {
-                "SELECT id, tenant_id, kind, enabled, NULL AS models FROM organizations WHERE id = ?1"
-            };
-            sqlx::query(sql)
-                .bind(id)
-                .fetch_optional(pool)
-                .await
-                .map_err(|_| StoreUnavailable)?
-                .map(|row| {
-                    Ok::<OrganizationRow, StoreUnavailable>(OrganizationRow {
-                        id: required(text(&row, "id")?)?,
-                        tenant_id: required(text(&row, "tenant_id")?)?,
-                        kind: required(text(&row, "kind")?)?,
-                        enabled: required(flag(&row, "enabled")?)?,
-                        models: optional_text(&row, "models")?,
-                    })
-                })
-                .transpose()?
+    // 候选组织引用：密钥声明的组织引用与团队声明的组织引用，去重后逐项取回，不预选。
+    let mut candidate_refs: Vec<String> = Vec::new();
+    if let Some(id) = key.organization_ref.as_deref() {
+        candidate_refs.push(id.to_string());
+    }
+    if let Some(id) = team
+        .as_ref()
+        .and_then(|team| team.organization_ref.as_deref())
+    {
+        if !candidate_refs.iter().any(|known| known == id) {
+            candidate_refs.push(id.to_string());
         }
-        None => None,
-    };
-    let org_membership = match (key.user_id.as_deref(), effective_org.as_deref()) {
-        (Some(user), Some(org)) => sqlx::query(
-            "SELECT enabled FROM organization_memberships WHERE user_id = ?1 AND organization_id = ?2",
-        )
-        .bind(user)
-        .bind(org)
-        .fetch_optional(pool)
-        .await
-        .map_err(|_| StoreUnavailable)?
-        .map(|row| {
-            Ok::<MembershipRow, StoreUnavailable>(MembershipRow {
-                enabled: required(flag(&row, "enabled")?)?,
+    }
+    let mut candidate_organizations = Vec::new();
+    for id in &candidate_refs {
+        let sql = if columns.org_models {
+            "SELECT id, tenant_id, kind, enabled, models FROM organizations WHERE id = ?1"
+        } else {
+            "SELECT id, tenant_id, kind, enabled, NULL AS models FROM organizations WHERE id = ?1"
+        };
+        let found = sqlx::query(sql)
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|_| StoreUnavailable)?
+            .map(|row| {
+                Ok::<OrganizationFact, StoreUnavailable>(OrganizationFact {
+                    id: required(text(&row, "id")?)?,
+                    tenant: required(text(&row, "tenant_id")?)?,
+                    org_type_raw: required(text(&row, "kind")?)?,
+                    active: required(flag(&row, "enabled")?)?,
+                    model_limit_raw: optional_text(&row, "models")?,
+                })
             })
-        })
-        .transpose()?,
-        _ => None,
-    };
-    let team_membership = match (key.team_id.as_deref(), key.user_id.as_deref()) {
-        (Some(team), Some(user)) => {
+            .transpose()?;
+        if let Some(organization) = found {
+            candidate_organizations.push(organization);
+        }
+    }
+    // 组织成员关系：已声明用户 × 各候选组织，逐项取回，不判断是否必需。
+    let mut org_membership_records = Vec::new();
+    if let Some(user) = key.user_ref.as_deref() {
+        for org in &candidate_refs {
+            let record = sqlx::query(
+                "SELECT enabled FROM organization_memberships WHERE user_id = ?1 AND organization_id = ?2",
+            )
+            .bind(user)
+            .bind(org)
+            .fetch_optional(pool)
+            .await
+            .map_err(|_| StoreUnavailable)?
+            .map(|row| {
+                Ok::<OrgMembershipFact, StoreUnavailable>(OrgMembershipFact {
+                    organization_ref: org.clone(),
+                    active: required(flag(&row, "enabled")?)?,
+                })
+            })
+            .transpose()?;
+            if let Some(record) = record {
+                org_membership_records.push(record);
+            }
+        }
+    }
+    // 团队成员关系：已声明团队 × 已声明用户，逐项取回，不判断是否必需。
+    let mut team_membership_records = Vec::new();
+    if let (Some(team_id), Some(user_id)) = (key.team_ref.as_deref(), key.user_ref.as_deref()) {
+        let record =
             sqlx::query("SELECT enabled FROM team_memberships WHERE team_id = ?1 AND user_id = ?2")
-                .bind(team)
-                .bind(user)
+                .bind(team_id)
+                .bind(user_id)
                 .fetch_optional(pool)
                 .await
                 .map_err(|_| StoreUnavailable)?
                 .map(|row| {
-                    Ok::<MembershipRow, StoreUnavailable>(MembershipRow {
-                        enabled: required(flag(&row, "enabled")?)?,
+                    Ok::<TeamMembershipFact, StoreUnavailable>(TeamMembershipFact {
+                        team_ref: team_id.to_string(),
+                        active: required(flag(&row, "enabled")?)?,
                     })
                 })
-                .transpose()?
+                .transpose()?;
+        if let Some(record) = record {
+            team_membership_records.push(record);
         }
-        _ => None,
-    };
-    Ok(IdentityRows {
+    }
+    Ok(IdentityFacts {
         key: None,
-        organization,
-        user,
-        team,
-        project,
-        agent,
-        org_membership,
-        team_membership,
+        subject: Some(SubjectFacts {
+            user,
+            team,
+            project,
+            agent,
+            org_membership_records,
+            team_membership_records,
+        }),
+        candidate_organizations,
     })
 }
 
 impl KeyStore for SqliteKeyStore {
-    fn load<'a>(&'a self, key_hash: &'a str) -> StoreFuture<'a, IdentityRows> {
+    fn load<'a>(&'a self, query_digest: &'a str) -> StoreFuture<'a, IdentityFacts> {
         Box::pin(async move {
             let Some(row) = sqlx::query(sqlx::AssertSqlSafe(load_sql(self.optional_columns)))
-                .bind(key_hash)
+                .bind(query_digest)
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(|_| StoreUnavailable)?
             else {
-                return Ok(IdentityRows::default());
+                return Ok(IdentityFacts::default());
             };
 
-            let key = VirtualKeyRow {
+            let key = KeyFacts {
                 id: required(text(&row, "k_id")?)?,
-                tenant_id: required(text(&row, "k_tenant")?)?,
-                key_hash: required(text(&row, "k_hash")?)?,
-                enabled: required(flag(&row, "k_enabled")?)?,
-                default_project_id: optional_text(&row, "k_project")?,
-                default_application_id: optional_text(&row, "k_application")?,
-                default_tool_id: optional_text(&row, "k_tool")?,
-                expires_at: optional_text(&row, "k_expires_at")?,
-                allowed_models: optional_text(&row, "k_allowed_models")?,
-                blocked: optional_flag(&row, "k_blocked")?.unwrap_or(false),
-                user_id: optional_text(&row, "k_own_user")?,
-                organization_id: optional_text(&row, "k_own_org")?,
-                team_id: optional_text(&row, "k_own_team")?,
-                project_id: optional_text(&row, "k_own_project")?,
-                agent_id: optional_text(&row, "k_own_agent")?,
-                is_service_account: optional_flag(&row, "k_service_account")?.unwrap_or(false),
+                tenant: required(text(&row, "k_tenant")?)?,
+                query_digest: required(text(&row, "k_hash")?)?,
+                active: required(flag(&row, "k_enabled")?)?,
+                banned: optional_flag(&row, "k_blocked")?,
+                expiry_raw: optional_text(&row, "k_expires_at")?,
+                model_allowlist_raw: optional_text(&row, "k_allowed_models")?,
+                default_project_ref: optional_text(&row, "k_project")?,
+                default_application_ref: optional_text(&row, "k_application")?,
+                default_tool_ref: optional_text(&row, "k_tool")?,
+                user_ref: optional_text(&row, "k_own_user")?,
+                organization_ref: optional_text(&row, "k_own_org")?,
+                team_ref: optional_text(&row, "k_own_team")?,
+                project_ref: optional_text(&row, "k_own_project")?,
+                agent_ref: optional_text(&row, "k_own_agent")?,
+                service_account: optional_flag(&row, "k_service_account")?,
             };
-            let lite = load_lite_rows(&self.pool, &key, self.optional_columns).await?;
-            Ok(IdentityRows {
-                key: Some(key),
-                ..lite
-            })
+            let mut facts = load_subject_facts(&self.pool, &key, self.optional_columns).await?;
+            facts.key = Some(key);
+            Ok(facts)
         })
     }
 }
@@ -487,7 +590,7 @@ impl SqliteKeyResolver {
     pub async fn open(path: &Path) -> Result<(Self, OptionalColumns), SqliteStartupError> {
         let mut store = SqliteKeyStore::open_read_only(path).await?;
         store.probe_schema().await?;
-        store.probe_optional_columns().await;
+        store.probe_optional_columns().await?;
         let optional_columns = store.optional_columns;
         Ok((Self::new(store), optional_columns))
     }
@@ -497,37 +600,122 @@ impl SqliteKeyResolver {
 mod tests {
     use super::*;
 
-    #[test]
-    fn startup_error_names_own_variable_and_table_only() {
-        let open = SqliteStartupError::Open.to_string();
-        assert!(open.contains("GATEWAY_KEYS_SQLITE_PATH"), "{open}");
-        assert!(!open.contains("GATEWAY_KEYS_DB"), "{open}");
-        let schema = SqliteStartupError::Schema("users").to_string();
-        assert!(
-            schema.contains("GATEWAY_KEYS_SQLITE_PATH") && schema.contains("users"),
-            "{schema}"
-        );
+    // 启动失败三类文案（#309 设计 A1/A2/A3）：只含配置项名与静态表/列名。
+    const OPEN_ERROR: &str =
+        "GATEWAY_KEYS_SQLITE_PATH cannot be opened as a read-only SQLite database";
+    const UNREADABLE_ERROR: &str = "GATEWAY_KEYS_SQLITE_PATH cannot be read by a read-only connection (the database may be locked, corrupted or truncated, may not be a valid SQLite database, or a read failed with an I/O or read-only error; for a WAL database this also happens when the -wal/-shm files are absent and the directory is not writable)";
+
+    /// 失败路径也要自清临时库文件。
+    struct RemoveFileOnDrop(PathBuf);
+
+    impl Drop for RemoveFileOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
     }
 
-    #[test]
-    fn unreadable_error_is_distinct_from_schema_error() {
-        let unreadable = SqliteStartupError::Unreadable.to_string();
+    async fn drop_table(path: &Path, table: &str) {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(path))
+            .await
+            .expect("open fixture");
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+            .execute(&pool)
+            .await
+            .expect("drop table");
+        pool.close().await;
+    }
+
+    async fn drop_column(path: &Path, table: &str, column: &str) {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(path))
+            .await
+            .expect("open fixture");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {table} DROP COLUMN {column}"
+        )))
+        .execute(&pool)
+        .await
+        .expect("drop column");
+        pool.close().await;
+    }
+
+    /// 走公开入口 `open` 取失败文案，不依赖错误枚举的内部形状。
+    async fn open_error_text(path: &Path) -> String {
+        match SqliteKeyResolver::open(path).await {
+            Ok(_) => panic!("must fail: {}", path.display()),
+            Err(err) => err.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_error_names_own_variable_and_table_only() {
+        let open = SqliteStartupError::Open.to_string();
+        assert_eq!(open, OPEN_ERROR);
+        assert!(open.contains("GATEWAY_KEYS_SQLITE_PATH"), "{open}");
+        assert!(!open.contains("GATEWAY_KEYS_DB"), "{open}");
+
+        let path = attribution_db(&[], None).await;
+        let _guard = RemoveFileOnDrop(path.clone());
+        drop_table(&path, "users").await;
+        let schema = open_error_text(&path).await;
+        assert_eq!(
+            schema,
+            "GATEWAY_KEYS_SQLITE_PATH is missing a required table `users`"
+        );
+        assert!(!schema.contains("GATEWAY_KEYS_DB"), "{schema}");
+    }
+
+    /// A2 文案不得出现缺表/缺列提示。
+    ///
+    /// 已审定稿 A2 含 `writable`（内含子串 `table`），不能用裸子串禁止；改为词边界语义检查：
+    /// 独立词 `table`/`tables`/`column`/`columns` 与 `missing` 均不得出现，`writable` 不命中。
+    fn contains_missing_schema_hint(text: &str) -> bool {
+        let lower = text.to_lowercase();
+        if lower.contains("missing") {
+            return true;
+        }
+        lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|token| matches!(token, "table" | "tables" | "column" | "columns"))
+    }
+
+    #[tokio::test]
+    async fn unreadable_error_is_distinct_from_schema_error() {
+        let garbage = std::env::temp_dir().join(format!(
+            "aigateway-309-garbage-{}.db",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _garbage_guard = RemoveFileOnDrop(garbage.clone());
+        std::fs::write(&garbage, "agw-309-not-a-sqlite-sentinel").expect("write garbage");
+
+        let unreadable = open_error_text(&garbage).await;
+        assert_eq!(unreadable, UNREADABLE_ERROR);
         assert!(
             unreadable.contains("GATEWAY_KEYS_SQLITE_PATH"),
             "{unreadable}"
         );
         assert!(unreadable.contains("cannot be read"), "{unreadable}");
-        assert!(
-            !unreadable.contains("missing a required table"),
-            "{unreadable}"
+        assert!(!contains_missing_schema_hint(&unreadable), "{unreadable}");
+        assert!(!unreadable.contains("cannot be opened"), "{unreadable}");
+
+        let path = attribution_db(&[], None).await;
+        let _guard = RemoveFileOnDrop(path.clone());
+        drop_table(&path, "users").await;
+        let schema = open_error_text(&path).await;
+        assert_eq!(
+            schema,
+            "GATEWAY_KEYS_SQLITE_PATH is missing a required table `users`"
         );
-        let schema = SqliteStartupError::Schema("users").to_string();
-        assert!(schema.contains("missing a required table"), "{schema}");
         assert!(!schema.contains("cannot be read"), "{schema}");
+        assert!(!schema.contains("cannot be opened"), "{schema}");
+        assert_ne!(unreadable, schema);
     }
 
-    use crate::identity::key_hash;
-    use crate::identity::port::{IdentityRows, KeyStore};
+    use crate::identity::port::{IdentityFacts, KeyStore};
+    use crate::identity::query_digest;
     use sqlx::sqlite::SqliteConnectOptions;
     use std::path::PathBuf;
 
@@ -577,7 +765,7 @@ mod tests {
             sqlx::query(seed).execute(&pool).await.expect("seed");
         }
         sqlx::query("INSERT INTO virtual_keys (id, tenant_id, key_hash, enabled, user_id, organization_id) VALUES ('k1','t1',?1,1,'u1','o1')")
-            .bind(key_hash(b"plain"))
+            .bind(query_digest(b"plain"))
             .execute(&pool)
             .await
             .expect("seed key");
@@ -616,17 +804,17 @@ mod tests {
         pool.close().await;
     }
 
-    async fn open_and_load(path: &Path) -> (OptionalColumns, IdentityRows) {
+    async fn open_and_load(path: &Path) -> (OptionalColumns, IdentityFacts) {
         let (resolver, columns) = SqliteKeyResolver::open(path)
             .await
             .expect("open read-only resolver");
-        let rows = resolver
+        let facts = resolver
             .store
-            .load(&key_hash(b"plain"))
+            .load(&query_digest(b"plain"))
             .await
             .expect("load");
         let _ = std::fs::remove_file(path);
-        (columns, rows)
+        (columns, facts)
     }
 
     const ALL_OPTIONAL_COLUMNS: &[&str] = &[
@@ -657,11 +845,11 @@ mod tests {
                 org_models: false,
             }
         );
-        let key = rows.key.expect("key row");
-        assert_eq!(key.default_project_id.as_deref(), Some("proj-1"));
-        assert_eq!(key.default_application_id.as_deref(), Some("app-1"));
-        assert_eq!(key.default_tool_id.as_deref(), Some("tool-1"));
-        assert_eq!(key.expires_at.as_deref(), Some("2999-12-31T23:59:59Z"));
+        let key = rows.key.expect("key facts");
+        assert_eq!(key.default_project_ref.as_deref(), Some("proj-1"));
+        assert_eq!(key.default_application_ref.as_deref(), Some("app-1"));
+        assert_eq!(key.default_tool_ref.as_deref(), Some("tool-1"));
+        assert_eq!(key.expiry_raw.as_deref(), Some("2999-12-31T23:59:59Z"));
     }
 
     #[tokio::test]
@@ -669,9 +857,9 @@ mod tests {
         let path = attribution_db(&[], None).await;
         let (columns, rows) = open_and_load(&path).await;
         assert_eq!(columns, OptionalColumns::default());
-        let key = rows.key.expect("key row");
-        assert_eq!(key.default_project_id, None);
-        assert_eq!(key.expires_at, None);
+        let key = rows.key.expect("key facts");
+        assert_eq!(key.default_project_ref, None);
+        assert_eq!(key.expiry_raw, None);
     }
 
     #[tokio::test]
@@ -679,9 +867,9 @@ mod tests {
         let path = attribution_db(ALL_OPTIONAL_COLUMNS, None).await;
         let (columns, rows) = open_and_load(&path).await;
         assert!(columns.expires_at);
-        let key = rows.key.expect("key row");
-        assert_eq!(key.default_project_id, None);
-        assert_eq!(key.expires_at, None);
+        let key = rows.key.expect("key facts");
+        assert_eq!(key.default_project_ref, None);
+        assert_eq!(key.expiry_raw, None);
     }
 
     #[tokio::test]
@@ -696,10 +884,10 @@ mod tests {
                 ..OptionalColumns::default()
             }
         );
-        let key = rows.key.expect("key row");
-        assert_eq!(key.default_project_id.as_deref(), Some("proj-1"));
-        assert_eq!(key.default_application_id, None);
-        assert_eq!(key.expires_at, None);
+        let key = rows.key.expect("key facts");
+        assert_eq!(key.default_project_ref.as_deref(), Some("proj-1"));
+        assert_eq!(key.default_application_ref, None);
+        assert_eq!(key.expiry_raw, None);
     }
 
     #[tokio::test]
@@ -714,9 +902,10 @@ mod tests {
                 ..OptionalColumns::default()
             }
         );
-        let key = rows.key.expect("key row");
-        assert_eq!(key.expires_at.as_deref(), Some("2000-01-01T00:00:00Z"));
-        assert_eq!(key.default_project_id, None);
+        let key = rows.key.expect("key facts");
+        let expiry = key.expiry_raw.as_deref();
+        assert_eq!(expiry, Some("2000-01-01T00:00:00Z"));
+        assert_eq!(key.default_project_ref, None);
     }
 
     #[test]
@@ -752,33 +941,32 @@ mod tests {
     async fn load_reads_new_model_related_rows() {
         let path = attribution_db(&[], None).await;
         let (_, rows) = open_and_load(&path).await;
-        let key = rows.key.expect("key row");
-        assert_eq!(key.user_id.as_deref(), Some("u1"));
-        assert_eq!(key.organization_id.as_deref(), Some("o1"));
-        assert_eq!(rows.user.expect("user").id, "u1");
-        assert!(rows.org_membership.expect("org membership").enabled);
-        assert_eq!(rows.organization.expect("organization").id, "o1");
+        let key = rows.key.expect("key facts");
+        assert_eq!(key.user_ref.as_deref(), Some("u1"));
+        assert_eq!(key.organization_ref.as_deref(), Some("o1"));
+        let subject = rows.subject.expect("subject facts");
+        assert_eq!(subject.user.expect("user").id, "u1");
+        assert!(subject.org_membership_records[0].active);
+        assert_eq!(rows.candidate_organizations[0].id, "o1");
     }
 
     #[tokio::test]
     async fn probe_schema_rejects_missing_required_table_or_column() {
         let path = attribution_db(&[], None).await;
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(SqliteConnectOptions::new().filename(&path))
-            .await
-            .expect("open fixture");
-        sqlx::query("DROP TABLE agents")
-            .execute(&pool)
-            .await
-            .unwrap();
-        pool.close().await;
-        let err = match SqliteKeyResolver::open(&path).await {
-            Ok(_) => panic!("must fail"),
-            Err(err) => err,
-        };
-        assert_eq!(err, SqliteStartupError::Schema("agents"));
-        let _ = std::fs::remove_file(path);
+        let _guard = RemoveFileOnDrop(path.clone());
+        drop_table(&path, "agents").await;
+        assert_eq!(
+            open_error_text(&path).await,
+            "GATEWAY_KEYS_SQLITE_PATH is missing a required table `agents`"
+        );
+
+        let column_path = attribution_db(&[], None).await;
+        let _column_guard = RemoveFileOnDrop(column_path.clone());
+        drop_column(&column_path, "agents", "kill_switch").await;
+        assert_eq!(
+            open_error_text(&column_path).await,
+            "GATEWAY_KEYS_SQLITE_PATH is missing a required column `agents.kill_switch`"
+        );
     }
 }
 

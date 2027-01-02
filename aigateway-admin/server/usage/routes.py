@@ -16,6 +16,7 @@ from pathlib import Path
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
+from server.usage import org_views
 from server.usage.events_window import summarize_events_window
 from server.usage.key_query import (
     KeyListError,
@@ -25,6 +26,13 @@ from server.usage.key_query import (
     mask_key_attribution as _mask_key_attribution,
     missing_identity_model as _missing_identity_model,
     query_keys,
+)
+from server.usage.team_query import (
+    TeamQueryError,
+    default_project_column as _default_project_column,
+    get_team_detail as _team_query_detail,
+    list_teams as _team_query_list,
+    visible_key_counts as _visible_key_counts,
 )
 
 router = APIRouter()
@@ -169,202 +177,59 @@ async def key_detail(request: Request, key_id: str) -> JSONResponse:
     )
 
 
+def _org_view_error_response(exc: org_views.OrgViewError) -> JSONResponse:
+    body: dict[str, str] = {"error": exc.code}
+    if exc.detail:
+        body["detail"] = exc.detail
+    return JSONResponse(body, status_code=503)
+
+
 @router.get("/api/organizations")
 async def organizations(request: Request) -> JSONResponse:
-    """组织（归属字典的第一节）。只读身份库；写入走变更文档的 org.upsert / org.disable。
-
-    三个数量在同一条查询里数出来：名下主体数、经主体挂在该组织下的密钥数、其中主体和密钥都启用的。
-    「启用中」是现在能通过认证的把数：密钥启用、主体启用，库里有了到期列还要没过期（过期的密钥认证不了）。
-    """
+    """组织目录（#480）：成员/密钥/团队/项目计数、近 30 天调用量与配额状态（共用只读构建层）。"""
     main = _main()
     ctx = main._session(request)
     if ctx is None:
         return main._unauthorized()
-    if not main.KEYS_DB or not Path(main.KEYS_DB).exists():
-        return JSONResponse({"error": "keys_store_not_configured"}, status_code=503)
     scope = main.bindings_module.scope_for_ctx(main, ctx)
-
-    sql = """
-        SELECT o.id, o.kind, o.enabled{display},
-               (SELECT COUNT(*) FROM organization_memberships om WHERE om.organization_id = o.id) AS subject_count,
-               (SELECT COUNT(*) FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id
-                 WHERE COALESCE(k.organization_id, t.organization_id) = o.id) AS key_count,
-               (SELECT COUNT(*) FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id
-                 WHERE COALESCE(k.organization_id, t.organization_id) = o.id AND k.enabled = 1 AND o.enabled = 1{not_expired}) AS enabled_key_count
-        FROM organizations o
-        ORDER BY o.id
-    """
     try:
-        conn = sqlite3.connect(f"file:{main.KEYS_DB}?mode=ro", uri=True, timeout=5)
-        conn.row_factory = sqlite3.Row
-        try:
-            # 展示名列与成本中心列是后加的：有这一列才带（null = 有列但没填），没有就不带这个键
-            display = main._optional_columns(conn, "organizations", ("name", "cost_center", "contact_name", "contact_email", "models"))
-            fragment, expiry_args = main._not_expired(conn, "k", datetime.now(timezone.utc))
-            rows = [
-                dict(r)
-                for r in conn.execute(
-                    sql.format(display=main._select_columns("o", display), not_expired=" AND " + fragment),
-                    expiry_args,
-                ).fetchall()
-            ]
-            visible_counts: dict[str, tuple[int, int]] = {}
-            if not scope.get("unrestricted"):
-                org_enabled = {str(r["id"]): bool(r["enabled"]) for r in rows}
-                visible_counts = _visible_org_key_counts(
-                    main, scope, conn, fragment, expiry_args, org_enabled
-                )
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
-        return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
-
-    if not scope.get("unrestricted"):
-        rows = [row for row in rows if main.bindings_module.can_see_org(scope, row.get("id"))]
-        for row in rows:
-            total, enabled_total = visible_counts.get(str(row["id"]), (0, 0))
-            row["key_count"] = total
-            row["enabled_key_count"] = enabled_total
-    for row in rows:
-        row["enabled"] = bool(row["enabled"])
-        if "models" in row:
-            row["models"] = _normalize_allowed_models(row["models"])
-    return JSONResponse({"sampled_at": main._now_iso(), "organizations": rows})
+        rows = org_views.build_org_directory(main, scope)
+    except org_views.OrgViewError as exc:
+        return _org_view_error_response(exc)
+    return JSONResponse(
+        {
+            "sampled_at": main._now_iso(),
+            "organizations": [org_views.page_directory_row(row) for row in rows],
+        }
+    )
 
 
 @router.get("/api/organizations/{org_id}")
 async def organization_detail(request: Request, org_id: str) -> JSONResponse:
-    """组织详情：基础信息 + 成员、团队、项目、组织归属密钥与活动时间线（只读身份库 keys v7）。"""
+    """组织详情（#480）：基础信息 + 成员/团队/项目/组织归属密钥概览、用量趋势、配额与时间线。"""
     main = _main()
     ctx = main._session(request)
     if ctx is None:
         return main._unauthorized()
-    if (resp := _keys_store_guard(main)) is not None:
-        return resp
     scope = main.bindings_module.scope_for_ctx(main, ctx)
     try:
-        conn = _connect_keys(main)
-        try:
-            optional = main._optional_columns(
-                conn, "organizations", ("tenant_id", "name", "cost_center", "contact_name", "contact_email", "models")
-            )
-            select_org = "id, kind, enabled"
-            for column in optional:
-                select_org += ", " + column
-            org_row = conn.execute(
-                f"SELECT {select_org} FROM organizations WHERE id = ?", (org_id,)
-            ).fetchone()
-            if org_row is None:
-                return JSONResponse({"error": "organization_not_found"}, status_code=404)
-            organization = dict(org_row)
-            if (resp := _identity_model_ready(main, conn)) is not None:
-                return resp
-            members = [
-                dict(row)
-                for row in conn.execute(
-                    "SELECT om.user_id, om.user_role, om.enabled, u.login_name, u.display_name, "
-                    "u.enabled AS user_enabled, u.status AS user_status "
-                    "FROM organization_memberships om LEFT JOIN users u ON u.id = om.user_id "
-                    "WHERE om.organization_id = ? ORDER BY om.user_id",
-                    (org_id,),
-                ).fetchall()
-            ]
-            teams = [
-                dict(row)
-                for row in conn.execute(
-                    "SELECT t.id, t.tenant_id, t.organization_id, t.name, t.team_alias, t.description, t.enabled, "
-                    "(SELECT COUNT(*) FROM team_memberships tm WHERE tm.team_id = t.id) AS member_count "
-                    "FROM teams t WHERE t.organization_id = ? ORDER BY t.id",
-                    (org_id,),
-                ).fetchall()
-            ]
-            projects = [
-                dict(row)
-                for row in conn.execute(
-                    "SELECT p.id, p.tenant_id, p.team_id, p.project_alias, p.name, p.description, p.enabled, "
-                    "t.name AS team_name, t.organization_id AS organization_id "
-                    "FROM projects p JOIN teams t ON t.id = p.team_id "
-                    "WHERE t.organization_id = ? ORDER BY p.id",
-                    (org_id,),
-                ).fetchall()
-            ]
-            project_key_counts = _visible_key_counts(main, scope, conn, "project_id")
-            team_key_counts = _visible_key_counts(main, scope, conn, "team_id")
-            keys_sql = (
-                "SELECT k.id, COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id, k.enabled, "
-                "k.user_id, k.organization_id, k.team_id, k.project_id, k.agent_id, k.is_service_account, "
-                "COALESCE(k.organization_id, t.organization_id) AS _org_id"
-                + (
-                    ", k.default_project_id AS _default_project_id"
-                    if "default_project_id" in main._optional_columns(conn, "virtual_keys", ("default_project_id",))
-                    else ""
-                )
-                + " FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id "
-                "WHERE k.organization_id = ? OR k.team_id IN (SELECT id FROM teams WHERE organization_id = ?) "
-                "ORDER BY k.id"
-            )
-            keys = [
-                dict(row)
-                for row in conn.execute(keys_sql, (org_id, org_id)).fetchall()
-            ]
-            attribution_teams, attribution_projects = _attribution_maps(conn)
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
-        return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
-
-    if not main.bindings_module.can_see_org(scope, org_id):
+        detail = org_views.build_org_detail(main, scope, org_id)
+    except org_views.OrgViewError as exc:
+        return _org_view_error_response(exc)
+    if detail is None:
         return JSONResponse({"error": "organization_not_found"}, status_code=404)
-    allowed_projects = scope.get("projects") if not scope.get("unrestricted") else None
-    if not scope.get("unrestricted"):
-        if "display_project_ids" in scope:
-            display_ids = set(scope.get("display_project_ids") or [])
-        elif allowed_projects is not None:
-            display_ids = set(allowed_projects)
-        else:
-            display_ids = None
-        if display_ids is not None:
-            projects = [row for row in projects if row["id"] in display_ids]
-    visible_keys = []
-    for row in keys:
-        org_id_for_key = row.pop("_org_id", None)
-        default_project_id = row.pop("_default_project_id", None)
-        candidate = {**row, "org_id": org_id_for_key}
-        if default_project_id is not None:
-            candidate["default_project_id"] = default_project_id
-        if scope.get("unrestricted") or _key_row_visible(main, scope, candidate):
-            visible_keys.append(row)
-    keys = visible_keys
-    for column in ("enabled",):
-        if column in organization:
-            organization[column] = bool(organization[column])
-    if "models" in organization:
-        organization["models"] = _normalize_allowed_models(organization["models"])
-    for member in members:
-        member["enabled"] = bool(member["enabled"])
-        member["user_enabled"] = None if member.get("user_enabled") is None else bool(member["user_enabled"])
-    for team in teams:
-        team["enabled"] = bool(team["enabled"])
-        team["project_count"] = sum(1 for project in projects if project["team_id"] == team["id"])
-        team["key_count"] = team_key_counts.get(team["id"], 0)
-    for project in projects:
-        project["enabled"] = bool(project["enabled"])
-        project["key_count"] = project_key_counts.get(project["id"], 0)
-        if "models" in project:
-            project["models"] = _normalize_allowed_models(project["models"])
-    for key in keys:
-        key["enabled"] = bool(key["enabled"])
-        key["is_service_account"] = bool(key.get("is_service_account"))
-        _mask_key_attribution(main, scope, key, attribution_teams, attribution_projects)
     return JSONResponse(
         {
             "sampled_at": main._now_iso(),
-            "organization": organization,
-            "members": members,
-            "teams": teams,
-            "projects": projects,
-            "keys": keys,
+            "organization": detail["organization"],
+            "members": detail["members"],
+            "teams": detail["teams"],
+            "projects": detail["projects"],
+            "keys": detail["keys"],
             "timeline": _identity_timeline(main, ctx, [org_id], usage_column="org_id"),
+            "summary": detail["summary"],
+            "usage": detail["usage"],
+            "quota": detail["quota"],
         }
     )
 
@@ -1093,46 +958,12 @@ def _connect_keys(main):
     return conn
 
 
-_KEY_COUNT_GROUPS = {
-    "project_id": "k.project_id",
-    "team_id": "k.team_id",
-}
-
-
-def _default_project_column(main, conn) -> str:
-    """#98 默认归属列老库可能没有：有列才选，供 _key_row_visible 回退口径使用。"""
-    if "default_project_id" in main._optional_columns(conn, "virtual_keys", ("default_project_id",)):
-        return ", k.default_project_id"
-    return ""
-
-
-def _visible_key_counts(main, scope, conn, column: str) -> dict[str, int]:
-    """按项目 / 团队统计当前范围可见的密钥数。
-
-    不受限角色数全部引用；受限角色用密钥列表同一 _key_row_visible 口径逐把判定，
-    不泄露不可见密钥的存在性或计数（#143 AC-4）。
-    """
-    if column not in _KEY_COUNT_GROUPS:
-        raise ValueError(f"unsupported key count column: {column}")
-    group_expr = _KEY_COUNT_GROUPS[column]
-    base = f"FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id WHERE {group_expr} IS NOT NULL"
-    if scope.get("unrestricted"):
-        return {
-            row["key_group"]: int(row["n"] or 0)
-            for row in conn.execute(
-                f"SELECT {group_expr} AS key_group, COUNT(*) AS n {base} GROUP BY {group_expr}"
-            ).fetchall()
-        }
-    counts: dict[str, int] = {}
-    for row in conn.execute(
-        "SELECT k.id, k.project_id, k.organization_id, k.team_id, "
-        f"COALESCE(k.organization_id, t.organization_id) AS org_id, {group_expr} AS key_group"
-        f"{_default_project_column(main, conn)} {base}"
-    ).fetchall():
-        key_row = dict(row)
-        if _key_row_visible(main, scope, key_row):
-            counts[key_row["key_group"]] = counts.get(key_row["key_group"], 0) + 1
-    return counts
+def _team_query_error_response(exc: TeamQueryError) -> JSONResponse:
+    if exc.code == "keys_store_not_configured":
+        return JSONResponse({"error": exc.code}, status_code=503)
+    if exc.code == "team_not_found":
+        return JSONResponse({"error": exc.code}, status_code=404)
+    return JSONResponse({"error": exc.code, "detail": exc.detail}, status_code=503)
 
 
 def _visible_org_key_counts(
@@ -1190,6 +1021,13 @@ def _user_visibility_ok(scope, org_ids: list[str]) -> bool:
     return any(scope_bindings_ok(scope, org_id) for org_id in org_ids)
 
 
+def _visible_orgs(scope, orgs: list[dict]) -> list[dict]:
+    """按查看者可见范围裁剪用户的组织成员关系；不受限原样返回，受限/失效按空集合失败关闭。"""
+    if scope.get("unrestricted"):
+        return orgs
+    return [m for m in orgs if scope_bindings_ok(scope, m["organization_id"])]
+
+
 def scope_bindings_ok(scope, org_id: str | None) -> bool:
     from server.auth import bindings as bindings_module
 
@@ -1200,6 +1038,18 @@ def _team_visibility_ok(scope, organization_id: str | None) -> bool:
     if scope.get("unrestricted"):
         return True
     return scope_bindings_ok(scope, organization_id)
+
+
+def _visible_user_teams(scope, teams: list[dict], attribution_teams: dict[str, str | None]) -> list[dict]:
+    """用户团队成员关系按可见团队裁剪：团队不存在或所属组织不可见的一律不返回。"""
+    if scope.get("unrestricted"):
+        return teams
+    return [
+        team
+        for team in teams
+        if team["team_id"] in attribution_teams
+        and _team_visibility_ok(scope, attribution_teams[team["team_id"]])
+    ]
 
 
 def _load_user_bundle(main, conn):
@@ -1242,20 +1092,6 @@ def _user_payload(user: dict, orgs: list[dict], teams: list[dict], counts: dict)
     }
 
 
-def _audit_read_allowed(main, ctx) -> bool:
-    role = main._role_of(ctx.get("account_id"))
-    bound = False
-    if role in ("org_admin", "org_member"):
-        try:
-            bound = main.bindings_module.bound_ok(main, ctx.get("account_id"))
-        except Exception:
-            bound = False
-    try:
-        return bool(main.evaluate(role, "audit.read", bound=bound).allowed)
-    except Exception:
-        return False
-
-
 def _change_matches(change_id: str, targets: set[str]) -> bool:
     if change_id in targets:
         return True
@@ -1267,7 +1103,7 @@ def _change_matches(change_id: str, targets: set[str]) -> bool:
 def _action_allowed(main, ctx, action: str) -> bool:
     role = main._role_of(ctx.get("account_id"))
     bound = False
-    if role in ("org_admin", "org_member"):
+    if role in ("org_admin", "org_member", "internal_member"):
         try:
             bound = main.bindings_module.bound_ok(main, ctx.get("account_id"))
         except Exception:
@@ -1276,6 +1112,35 @@ def _action_allowed(main, ctx, action: str) -> bool:
         return bool(main.evaluate(role, action, bound=bound).allowed)
     except Exception:
         return False
+
+
+def _audit_filter_config(main, ctx) -> tuple[bool, str | None | bool]:
+    """时间线审计裁剪：返回 (allowed, audit_filter)；与 /api/changes、/api/auth/events 同映射。"""
+    role = main._role_of(ctx.get("account_id"))
+    bound = False
+    if role in ("org_admin", "org_member", "internal_member"):
+        try:
+            bound = main.bindings_module.bound_ok(main, ctx.get("account_id"))
+        except Exception:
+            bound = False
+    try:
+        decision = main.evaluate(role, "audit.read", bound=bound)
+    except Exception:
+        return False, False
+    if not decision.allowed:
+        return False, False
+    return True, decision.audit_filter
+
+
+def _audit_categories(audit_filter: str | None | bool) -> set[str] | None:
+    """审计过滤 → 可见变更类别集合；None=全部，空集合=无可见变更。"""
+    if audit_filter is None:
+        return None
+    if audit_filter == "config":
+        return {"config", "reload"}
+    if audit_filter == "price_quota":
+        return {"price", "quota"}
+    return set()
 
 
 def _timeline_scope(main, ctx) -> dict | None:
@@ -1296,9 +1161,19 @@ def _timeline_org_ids(scope: dict) -> list[str]:
     return org_ids
 
 
-def _timeline_change_events(main, target_set: set[str], org_ids: list[str] | None) -> list[dict]:
-    """变更审计：受限范围按 admin_changes.scope 逗号精确匹配绑定组织，先过滤再取最近 200 条。"""
+def _timeline_change_events(
+    main,
+    target_set: set[str],
+    org_ids: list[str] | None,
+    categories: set[str] | None = None,
+) -> list[dict]:
+    """变更审计：按角色审计类别与绑定范围先过滤再取最近 200 条（#480）。
+
+    categories=None 表示全部类别；空集合直接无事件；缺失 category 列的旧库按默认 config 归类。
+    """
     events: list[dict] = []
+    if categories is not None and not categories:
+        return events
     reg = main.REGISTRY_DB
     if not reg or not Path(reg).exists():
         return events
@@ -1313,15 +1188,24 @@ def _timeline_change_events(main, target_set: set[str], org_ids: list[str] | Non
             if "admin_changes" not in tables:
                 return events
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(admin_changes)")}
-            where, args = "", []
+            clauses: list[str] = []
+            args: list = []
             if org_ids is not None:
                 if "scope" not in columns or not org_ids:
                     return events
-                clauses = []
+                scope_clauses = []
                 for org_id in org_ids:
-                    clauses.append("instr(',' || COALESCE(scope, '') || ',', ',' || ? || ',') > 0")
+                    scope_clauses.append("instr(',' || COALESCE(scope, '') || ',', ',' || ? || ',') > 0")
                     args.append(org_id)
-                where = " WHERE (" + " OR ".join(clauses) + ")"
+                clauses.append("(" + " OR ".join(scope_clauses) + ")")
+            if categories is not None:
+                if "category" in columns:
+                    ordered = sorted(categories)
+                    clauses.append("category IN (" + ",".join("?" for _ in ordered) + ")")
+                    args.extend(ordered)
+                elif "config" not in categories:
+                    return events
+            where = " WHERE " + " AND ".join(clauses) if clauses else ""
             select = "change_id, ts, actor, reason, result, ops_json"
             if "changes_json" in columns:
                 select += ", changes_json"
@@ -1342,6 +1226,9 @@ def _timeline_change_events(main, target_set: set[str], org_ids: list[str] | Non
                     for change in (changes if isinstance(changes, list) else [])
                 ):
                     continue
+                category = row["category"] if "category" in row.keys() else "config"
+                if categories is not None and category not in categories:
+                    continue
                 try:
                     ops = json.loads(row["ops_json"] or "[]")
                 except ValueError:
@@ -1351,7 +1238,7 @@ def _timeline_change_events(main, target_set: set[str], org_ids: list[str] | Non
                         "source": "change",
                         "ts": row["ts"],
                         "change_id": row["change_id"],
-                        "category": row["category"] if "category" in row.keys() else "config",
+                        "category": category,
                         "actor": row["actor"],
                         "reason": row["reason"],
                         "result": row["result"],
@@ -1490,11 +1377,15 @@ def _identity_timeline(
         org_ids = _timeline_org_ids(scope)
         if not org_ids:
             return events
-    audit_allowed = _action_allowed(main, ctx, "audit.read")
+    audit_allowed, audit_filter = _audit_filter_config(main, ctx)
     usage_allowed = _action_allowed(main, ctx, "usage.events.read")
     if audit_allowed:
-        events.extend(_timeline_change_events(main, target_set, org_ids))
-        events.extend(_timeline_auth_events(main, auth_user_id, org_ids))
+        events.extend(
+            _timeline_change_events(main, target_set, org_ids, _audit_categories(audit_filter))
+        )
+        # 认证事件仅完整审计角色可见（与 /api/auth/events 对部分审计角色拒绝一致）
+        if audit_filter is None:
+            events.extend(_timeline_auth_events(main, auth_user_id, org_ids))
     if usage_allowed and usage_column:
         events.extend(_timeline_usage_events(main, targets[0], usage_column, scope))
     events.sort(key=lambda item: str(item.get("ts") or ""), reverse=True)
@@ -1529,8 +1420,10 @@ async def users(
                 return resp
             raw_users, memberships, team_members, key_counts = _load_user_bundle(main, conn)
             visible_user_key_counts: dict[str, dict[str, int]] = {}
+            attribution_teams: dict[str, str | None] = {}
             if not scope.get("unrestricted"):
                 visible_user_key_counts = _visible_user_key_counts(main, scope, conn)
+                attribution_teams, _ = _attribution_maps(conn)
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -1539,8 +1432,11 @@ async def users(
     needle = q.strip().lower() if q else ""
     rows = []
     for user in raw_users:
-        orgs = memberships.get(user["id"], [])
-        teams = team_members.get(user["id"], [])
+        raw_orgs = memberships.get(user["id"], [])
+        if not _user_visibility_ok(scope, [m["organization_id"] for m in raw_orgs]):
+            continue
+        orgs = _visible_orgs(scope, raw_orgs)
+        teams = _visible_user_teams(scope, team_members.get(user["id"], []), attribution_teams)
         if org and not any(m["organization_id"] == org for m in orgs):
             continue
         if team and not any(m["team_id"] == team for m in teams):
@@ -1550,8 +1446,6 @@ async def users(
         if needle and needle not in " ".join(
             str(v or "") for v in (user["id"], user["login_name"], user["display_name"])
         ).lower():
-            continue
-        if not _user_visibility_ok(scope, [m["organization_id"] for m in orgs]):
             continue
         counts = (
             key_counts.get(user["id"], {})
@@ -1606,12 +1500,13 @@ async def user_detail(request: Request, user_id: str) -> JSONResponse:
         return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
 
     user = next((u for u in raw_users if u["id"] == user_id), None)
-    orgs = memberships.get(user_id, [])
-    if user is None or not _user_visibility_ok(scope, [m["organization_id"] for m in orgs]):
+    raw_orgs = memberships.get(user_id, [])
+    if user is None or not _user_visibility_ok(scope, [m["organization_id"] for m in raw_orgs]):
         return JSONResponse({"error": "user_not_found"}, status_code=404)
+    orgs = _visible_orgs(scope, raw_orgs)
     for org in orgs:
         org["organization_name"] = org_names.get(org["organization_id"])
-    teams = team_members.get(user_id, [])
+    teams = _visible_user_teams(scope, team_members.get(user_id, []), attribution_teams)
     for team in teams:
         team["team_name"] = team_names.get(team["team_id"])
     visible_keys = []
@@ -1654,172 +1549,46 @@ async def user_detail(request: Request, user_id: str) -> JSONResponse:
 
 
 @router.get("/api/teams")
-async def teams(request: Request, org: str | None = None, q: str | None = None) -> JSONResponse:
-    """团队列表（只读身份库 keys v7 teams，带成员/项目/密钥计数）。"""
+async def teams(
+    request: Request,
+    org: str | None = None,
+    q: str | None = None,
+    member: str | None = None,
+) -> JSONResponse:
+    """团队列表（只读身份库 keys v7 teams，带组织可读名与成员/项目/密钥可见计数）。"""
     main = _main()
     ctx = main._session(request)
     if ctx is None:
         return main._unauthorized()
-    if (resp := _keys_store_guard(main)) is not None:
-        return resp
     scope = main.bindings_module.scope_for_ctx(main, ctx)
     try:
-        conn = _connect_keys(main)
-        try:
-            if (resp := _identity_model_ready(main, conn)) is not None:
-                return resp
-            team_cols = main._optional_columns(conn, "teams", ("models",))
-            extra = ", models" if "models" in team_cols else ""
-            rows = [
-                dict(row)
-                for row in conn.execute(
-                    f"SELECT id, tenant_id, organization_id, name, team_alias, description, enabled{extra} FROM teams ORDER BY id"
-                ).fetchall()
-            ]
-            member_counts = {
-                row["team_id"]: int(row["n"] or 0)
-                for row in conn.execute("SELECT team_id, COUNT(*) AS n FROM team_memberships GROUP BY team_id").fetchall()
-            }
-            project_counts = {
-                row["team_id"]: int(row["n"] or 0)
-                for row in conn.execute("SELECT team_id, COUNT(*) AS n FROM projects GROUP BY team_id").fetchall()
-            }
-            key_counts = {
-                row["team_id"]: int(row["n"] or 0)
-                for row in conn.execute(
-                    "SELECT team_id, COUNT(*) AS n FROM virtual_keys WHERE team_id IS NOT NULL GROUP BY team_id"
-                ).fetchall()
-            }
-            if not scope.get("unrestricted"):
-                visible_project_counts: dict[str, int] = {}
-                for row in conn.execute(
-                    "SELECT p.id, p.team_id, t.organization_id "
-                    "FROM projects p LEFT JOIN teams t ON t.id = p.team_id"
-                ).fetchall():
-                    project = dict(row)
-                    if main.bindings_module.can_see_project_display(
-                        scope, project["id"], project.get("organization_id")
-                    ):
-                        visible_project_counts[project["team_id"]] = (
-                            visible_project_counts.get(project["team_id"], 0) + 1
-                        )
-                project_counts = visible_project_counts
-                key_counts = _visible_key_counts(main, scope, conn, "team_id")
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
-        return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
-
-    needle = q.strip().lower() if q else ""
-    out = []
-    for row in rows:
-        if org and row["organization_id"] != org:
-            continue
-        if needle and needle not in " ".join(str(row.get(k) or "") for k in ("id", "name", "team_alias")).lower():
-            continue
-        if not _team_visibility_ok(scope, row["organization_id"]):
-            continue
-        row["enabled"] = bool(row["enabled"])
-        if "models" in row:
-            row["models"] = _normalize_allowed_models(row["models"])
-        row["member_count"] = member_counts.get(row["id"], 0)
-        row["project_count"] = project_counts.get(row["id"], 0)
-        row["key_count"] = key_counts.get(row["id"], 0)
-        out.append(row)
-    return JSONResponse({"sampled_at": main._now_iso(), "teams": out})
+        rows = _team_query_list(main, scope, org=org, q=q, member=member)
+    except TeamQueryError as exc:
+        return _team_query_error_response(exc)
+    return JSONResponse({"sampled_at": main._now_iso(), "teams": rows})
 
 
 @router.get("/api/teams/{team_id}")
 async def team_detail(request: Request, team_id: str) -> JSONResponse:
-    """团队详情：基础信息、成员（含用户展示名）、项目、团队密钥。"""
+    """团队详情：基础信息、成员（含花费与预算余量）、可见项目、可见密钥。"""
     main = _main()
     ctx = main._session(request)
     if ctx is None:
         return main._unauthorized()
-    if (resp := _keys_store_guard(main)) is not None:
-        return resp
     scope = main.bindings_module.scope_for_ctx(main, ctx)
     try:
-        conn = _connect_keys(main)
-        try:
-            if (resp := _identity_model_ready(main, conn)) is not None:
-                return resp
-            team_cols = main._optional_columns(conn, "teams", ("models",))
-            extra = ", models" if "models" in team_cols else ""
-            team_row = conn.execute(
-                f"SELECT id, tenant_id, organization_id, name, team_alias, description, enabled{extra} FROM teams WHERE id = ?",
-                (team_id,),
-            ).fetchone()
-            if team_row is None:
-                return JSONResponse({"error": "team_not_found"}, status_code=404)
-            team = dict(team_row)
-            members = [
-                dict(row)
-                for row in conn.execute(
-                    "SELECT tm.user_id, tm.role, tm.enabled, u.login_name, u.display_name "
-                    "FROM team_memberships tm LEFT JOIN users u ON u.id = tm.user_id "
-                    "WHERE tm.team_id = ? ORDER BY tm.user_id",
-                    (team_id,),
-                ).fetchall()
-            ]
-            projects = [
-                dict(row)
-                for row in conn.execute(
-                    "SELECT id, tenant_id, team_id, project_alias, name, description, enabled FROM projects WHERE team_id = ? ORDER BY id",
-                    (team_id,),
-                ).fetchall()
-            ]
-            keys = [
-                dict(row)
-                for row in conn.execute(
-                    "SELECT k.id, COALESCE(k.user_id, k.agent_id, k.team_id, '') AS subject_id, "
-                    "k.enabled, k.user_id, k.organization_id, k.team_id, k.project_id, k.agent_id, "
-                    "k.is_service_account, COALESCE(k.organization_id, t.organization_id) AS _org_id "
-                    "FROM virtual_keys k LEFT JOIN teams t ON t.id = k.team_id "
-                    "WHERE k.team_id = ? ORDER BY k.id",
-                    (team_id,),
-                ).fetchall()
-            ]
-            attribution_teams, attribution_projects = _attribution_maps(conn)
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
-        return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
-
-    if not _team_visibility_ok(scope, team.get("organization_id")):
+        detail = _team_query_detail(main, scope, team_id)
+    except TeamQueryError as exc:
+        return _team_query_error_response(exc)
+    if detail is None:
         return JSONResponse({"error": "team_not_found"}, status_code=404)
-    team["enabled"] = bool(team["enabled"])
-    if "models" in team:
-        team["models"] = _normalize_allowed_models(team["models"])
-    for member in members:
-        member["enabled"] = bool(member["enabled"])
-    if not scope.get("unrestricted"):
-        if "display_project_ids" in scope:
-            display_ids = set(scope.get("display_project_ids") or [])
-            projects = [project for project in projects if project["id"] in display_ids]
-        elif scope.get("projects") is not None:
-            allowed = set(scope.get("projects") or [])
-            projects = [project for project in projects if project["id"] in allowed]
-    for project in projects:
-        project["enabled"] = bool(project["enabled"])
-    visible_keys = []
-    for key in keys:
-        org_id = key.pop("_org_id", None)
-        key["enabled"] = bool(key["enabled"])
-        key["is_service_account"] = bool(key["is_service_account"])
-        if scope.get("unrestricted") or _key_row_visible(
-            main, scope, {**key, "org_id": org_id}
-        ):
-            _mask_key_attribution(main, scope, key, attribution_teams, attribution_projects)
-            visible_keys.append(key)
-    keys = visible_keys
     return JSONResponse(
         {
             "sampled_at": main._now_iso(),
-            "team": team,
-            "members": members,
-            "projects": projects,
-            "keys": keys,
+            "team": detail["team"],
+            "members": detail["members"],
+            "projects": detail["projects"],
+            "keys": detail["keys"],
             "timeline": _identity_timeline(
                 main, ctx, [team_id], usage_column="team_id"
             ),

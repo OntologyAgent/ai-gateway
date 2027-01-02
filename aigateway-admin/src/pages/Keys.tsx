@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { Plus } from "pulsoicon-react";
@@ -89,6 +89,8 @@ export function Keys() {
   const [filterServiceAccount, setFilterServiceAccount] = useState("");
   const [filterStatus, setFilterStatus] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  // 列表加载请求序号：筛选连续切换时只采用最新一次请求的响应、错误与收尾
+  const requestId = useRef(0);
 
   const filter = useMemo<KeyFilter>(
     () => ({
@@ -113,21 +115,33 @@ export function Keys() {
   }, []);
 
   const load = useCallback(() => {
+    const seq = ++requestId.current;
     setSelected(new Set());
     setLoading(true);
+    setError(null);
     loadQuotas();
     fetchKeys(filter)
       .then((payload) => {
+        if (seq !== requestId.current) return;
         setRows(payload.keys);
         setUsage(payload.usage ?? null);
         setError(null);
       })
-      .catch((e: Error & { code?: string }) => setError({ code: e.code ?? "unknown", message: e.message }))
-      .finally(() => setLoading(false));
+      .catch((e: Error & { code?: string }) => {
+        if (seq !== requestId.current) return;
+        setError({ code: e.code ?? "unknown", message: e.message });
+      })
+      .finally(() => {
+        if (seq !== requestId.current) return;
+        setLoading(false);
+      });
   }, [filter, loadQuotas]);
 
   useEffect(() => {
     load();
+    return () => {
+      requestId.current += 1;
+    };
   }, [load]);
 
   useEffect(() => {

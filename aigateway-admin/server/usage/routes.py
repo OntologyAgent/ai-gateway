@@ -1163,6 +1163,13 @@ def _user_visibility_ok(scope, org_ids: list[str]) -> bool:
     return any(scope_bindings_ok(scope, org_id) for org_id in org_ids)
 
 
+def _visible_orgs(scope, orgs: list[dict]) -> list[dict]:
+    """按查看者可见范围裁剪用户的组织成员关系；不受限原样返回，受限/失效按空集合失败关闭。"""
+    if scope.get("unrestricted"):
+        return orgs
+    return [m for m in orgs if scope_bindings_ok(scope, m["organization_id"])]
+
+
 def scope_bindings_ok(scope, org_id: str | None) -> bool:
     from server.auth import bindings as bindings_module
 
@@ -1526,7 +1533,10 @@ async def users(
     needle = q.strip().lower() if q else ""
     rows = []
     for user in raw_users:
-        orgs = memberships.get(user["id"], [])
+        raw_orgs = memberships.get(user["id"], [])
+        if not _user_visibility_ok(scope, [m["organization_id"] for m in raw_orgs]):
+            continue
+        orgs = _visible_orgs(scope, raw_orgs)
         teams = _visible_user_teams(scope, team_members.get(user["id"], []), attribution_teams)
         if org and not any(m["organization_id"] == org for m in orgs):
             continue
@@ -1537,8 +1547,6 @@ async def users(
         if needle and needle not in " ".join(
             str(v or "") for v in (user["id"], user["login_name"], user["display_name"])
         ).lower():
-            continue
-        if not _user_visibility_ok(scope, [m["organization_id"] for m in orgs]):
             continue
         counts = (
             key_counts.get(user["id"], {})
@@ -1593,9 +1601,10 @@ async def user_detail(request: Request, user_id: str) -> JSONResponse:
         return JSONResponse({"error": "keys_unreadable", "detail": str(exc)}, status_code=503)
 
     user = next((u for u in raw_users if u["id"] == user_id), None)
-    orgs = memberships.get(user_id, [])
-    if user is None or not _user_visibility_ok(scope, [m["organization_id"] for m in orgs]):
+    raw_orgs = memberships.get(user_id, [])
+    if user is None or not _user_visibility_ok(scope, [m["organization_id"] for m in raw_orgs]):
         return JSONResponse({"error": "user_not_found"}, status_code=404)
+    orgs = _visible_orgs(scope, raw_orgs)
     for org in orgs:
         org["organization_name"] = org_names.get(org["organization_id"])
     teams = _visible_user_teams(scope, team_members.get(user_id, []), attribution_teams)

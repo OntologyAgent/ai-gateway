@@ -420,16 +420,29 @@ fn assert_a1(result: &StartupResult, forbidden: &[&str]) {
     }
 }
 
+/// A2 文案不得出现缺表/缺列提示。
+///
+/// 已审定稿 A2 含 `writable`（内含子串 `table`），不能用裸子串禁止；改为词边界语义检查：
+/// 独立词 `table`/`tables`/`column`/`columns` 与 `missing` 均不得出现（覆盖
+/// `missing a required table`、`required column`、`no such table` 等缺表缺列短语），
+/// `writable` 不命中。
+fn contains_missing_schema_hint(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    if lower.contains("missing") {
+        return true;
+    }
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|token| matches!(token, "table" | "tables" | "column" | "columns"))
+}
+
 fn assert_a2(result: &StartupResult, forbidden: &[&str]) {
     assert_failure(result, A2_UNREADABLE, forbidden);
-    let stderr = result.stderr.to_lowercase();
-    for word in ["missing", "table", "column"] {
-        assert!(
-            !stderr.contains(word),
-            "读不出来文案不得出现 `{word}`：{}",
-            result.stderr
-        );
-    }
+    assert!(
+        !contains_missing_schema_hint(&result.stderr),
+        "读不出来文案不得出现缺表/缺列提示：{}",
+        result.stderr
+    );
 }
 
 fn assert_a3(result: &StartupResult, expected_line: &str, forbidden: &[&str]) {
@@ -887,8 +900,12 @@ async fn ac3_three_classes_are_distinguishable_stable_and_leak_free() {
     // 三类互不混淆的关键语义。
     assert!(!observed[0].1.contains("cannot be read"));
     assert!(!observed[0].1.contains("missing"));
-    assert!(!observed[1].1.to_lowercase().contains("table"));
-    assert!(!observed[1].1.to_lowercase().contains("column"));
+    // A2 已审定稿含 `writable`（内含子串 `table`），按缺表/缺列语义检查而非裸子串。
+    assert!(
+        !contains_missing_schema_hint(&observed[1].1),
+        "读不出来文案不得出现缺表/缺列提示：{:?}",
+        observed[1].1
+    );
     assert!(!observed[2].1.contains("cannot be read"));
     assert!(!observed[3].1.contains("cannot be read"));
 

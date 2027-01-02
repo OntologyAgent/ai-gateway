@@ -644,6 +644,20 @@ mod tests {
         assert!(!schema.contains("GATEWAY_KEYS_DB"), "{schema}");
     }
 
+    /// A2 文案不得出现缺表/缺列提示。
+    ///
+    /// 已审定稿 A2 含 `writable`（内含子串 `table`），不能用裸子串禁止；改为词边界语义检查：
+    /// 独立词 `table`/`tables`/`column`/`columns` 与 `missing` 均不得出现，`writable` 不命中。
+    fn contains_missing_schema_hint(text: &str) -> bool {
+        let lower = text.to_lowercase();
+        if lower.contains("missing") {
+            return true;
+        }
+        lower
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|token| matches!(token, "table" | "tables" | "column" | "columns"))
+    }
+
     #[tokio::test]
     async fn unreadable_error_is_distinct_from_schema_error() {
         let garbage = std::env::temp_dir().join(format!(
@@ -660,9 +674,7 @@ mod tests {
             "{unreadable}"
         );
         assert!(unreadable.contains("cannot be read"), "{unreadable}");
-        assert!(!unreadable.contains("table"), "{unreadable}");
-        assert!(!unreadable.contains("column"), "{unreadable}");
-        assert!(!unreadable.contains("missing"), "{unreadable}");
+        assert!(!contains_missing_schema_hint(&unreadable), "{unreadable}");
         assert!(!unreadable.contains("cannot be opened"), "{unreadable}");
 
         let path = attribution_db(&[], None).await;

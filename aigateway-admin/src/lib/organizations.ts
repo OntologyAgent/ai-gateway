@@ -237,6 +237,13 @@ export async function fetchOrganizationDetail(id: string): Promise<OrganizationD
     window.dispatchEvent(new Event("agw:unauthorized"));
     throw new Error("会话已失效");
   }
-  if (!res.ok) throw await orgRequestError(res);
+  if (!res.ok) {
+    if (res.status === 404) {
+      const error = new Error("未找到该组织，或当前账号无权查看") as OrgApiError;
+      error.code = "organization_not_found";
+      throw error;
+    }
+    throw await orgRequestError(res);
+  }
   return (await res.json()) as OrganizationDetailPayload;
 }

@@ -73,7 +73,10 @@ export function OrganizationDetail() {
   useEffect(() => { loadInvitations(); }, [loadInvitations]);
 
   if (loading && !data) return <TableState kind="loading" title="读取组织详情…" />;
-  if (error || !data) return <TableState kind="error" title="读取组织详情失败" description={error ?? ""} detail={error ?? ""} onRetry={load} />;
+  if (error || !data) {
+    const notFound = error !== null && error.includes("未找到该组织");
+    return <TableState kind="error" title={notFound ? "未找到该组织" : "读取组织详情失败"} description={error ?? ""} detail={error ?? ""} onRetry={notFound ? undefined : load} />;
+  }
   const { organization } = data;
   const modelsKnown = organization.models !== undefined;
   const modelsText = modelsKnown

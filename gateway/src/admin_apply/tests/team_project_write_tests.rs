@@ -742,6 +742,21 @@ async fn physical_delete_checks_references_and_keeps_audit_snapshot() {
     .unwrap();
     assert!(deleted_team.ok, "{:?}", deleted_team.errors);
     assert!(team_row(&keys, "tm-del").await.is_none());
+    // #481 起启用中的组织不可删除，先停用再删；成员关系随组织一并清理。
+    let disabled_org = apply_keys(
+        &registry,
+        &keys,
+        &change(
+            "c_del_org_disable",
+            vec![Op::OrgDisable {
+                id: "org-del".into(),
+            }],
+        ),
+        display,
+    )
+    .await
+    .unwrap();
+    assert!(disabled_org.ok, "{:?}", disabled_org.errors);
     let deleted_org = apply_keys(
         &registry,
         &keys,
